@@ -59,8 +59,8 @@ private data class ChatBubble(
 @Composable
 fun ChatScreen(
     apiClient: RuntimeApiClient,
-    onStartVoiceSession: () -> Unit = {},
-    onStopVoiceSession: () -> Unit = {},
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -75,7 +75,6 @@ fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
-    var voiceActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { connection ->
@@ -213,11 +212,11 @@ fun ChatScreen(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .padding(16.dp),
     ) {
-        // 헤더: 이름 + 연결 상태 + 음성 세션 토글
+        // 헤더: 이름 + 연결 상태 + 서버 연결 설정
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -234,18 +233,8 @@ fun ChatScreen(
                     }
                 }
             }
-            Button(
-                onClick = {
-                    if (voiceActive) {
-                        onStopVoiceSession()
-                        voiceActive = false
-                    } else {
-                        onStartVoiceSession()
-                        voiceActive = true
-                    }
-                },
-            ) {
-                Text(if (voiceActive) "음성 끄기" else "음성 세션")
+            OutlinedButton(onClick = onOpenSettings) {
+                Text("설정")
             }
         }
 
