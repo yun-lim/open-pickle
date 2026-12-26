@@ -26,8 +26,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+from collections.abc import Coroutine
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Annotated, Any
 
@@ -51,11 +52,14 @@ from pydantic import ValidationError
 from . import schemas as s
 from .config import Settings, get_settings
 from .events import EventBus, RedisStreamsEventBus, utcnow
+from .postgres_store import PostgresStore
 from .router.model_router import Capability, ModelRequest, ModelRouter, build_default_router
 from .store import (
     ApprovalAlreadyDecided,
     ApprovalNotFound,
+    CursorNotFound,
     InMemoryStore,
+    Store,
     new_id,
 )
 
@@ -69,12 +73,27 @@ DEMO_APPROVAL_TRIGGER = "!demo-approval"
 @dataclass
 class Runtime:
     settings: Settings
-    store: InMemoryStore
+    store: Store
     bus: EventBus | RedisStreamsEventBus
     router: ModelRouter
+    # 승인 대기 중인 태스크 코루틴이 기다리는 Future
+    approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
+    voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> None:
         await self.bus.publish(event_type, data)
+
+    def spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(coro)
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
+
+    async def stop_background_tasks(self) -> None:
+        tasks = list(self.background_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def build_event_bus(settings: Settings) -> EventBus | RedisStreamsEventBus:
@@ -85,9 +104,12 @@ def build_event_bus(settings: Settings) -> EventBus | RedisStreamsEventBus:
 
 
 def build_runtime(settings: Settings) -> Runtime:
+    store: Store = (
+        PostgresStore(settings.database_url) if settings.store == "postgres" else InMemoryStore()
+    )
     return Runtime(
         settings=settings,
-        store=InMemoryStore(),
+        store=store,
         bus=build_event_bus(settings),
         router=build_default_router(settings),
     )
@@ -163,9 +185,9 @@ async def _create_chat_run(
     client_message_id: str | None = None,
 ) -> s.ChatMessageResponse:
     """사용자 메시지를 저장하고 백그라운드 태스크를 시작한다."""
-    conv_id = rt.store.ensure_conversation(conversation_id)
-    user_message = rt.store.add_message(conv_id, "user", text)
-    task = rt.store.create_task(kind="chat", conversation_id=conv_id, title=text.strip()[:60])
+    conv_id = await rt.store.ensure_conversation(conversation_id)
+    user_message = await rt.store.add_message(conv_id, "user", text)
+    task = await rt.store.create_task(kind="chat", conversation_id=conv_id, title=text.strip()[:60])
     run_id = new_id("run")
     logger.info(
         "chat run created run_id=%s task_id=%s client_message_id=%s",
@@ -173,7 +195,7 @@ async def _create_chat_run(
         task.id,
         client_message_id,
     )
-    asyncio.create_task(_run_chat(rt, task.id, conv_id, text))
+    rt.spawn(_run_chat(rt, task.id, conv_id, text))
     return s.ChatMessageResponse(
         message_id=user_message.id,
         conversation_id=conv_id,
@@ -185,7 +207,7 @@ async def _create_chat_run(
 
 
 async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
-    task = rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
+    task = await rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
 
     if text.strip().startswith(DEMO_APPROVAL_TRIGGER):
@@ -215,8 +237,8 @@ async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) 
                 },
             )
         reply = "".join(collected).strip() or "(빈 응답)"
-        rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
-        task = rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
+        await rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
+        task = await rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
         await rt.publish(
             "chat.completed",
             {
@@ -229,15 +251,24 @@ async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) 
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     except Exception as exc:
         logger.exception("chat task failed: %s", task_id)
-        task = rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=str(exc))
+        task = await rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=str(exc))
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
         await rt.publish("error", {"code": "chat_failed", "message": str(exc)})
+
+
+def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
+    waiter = asyncio.get_running_loop().create_future()
+    rt.approval_waiters[approval_id] = waiter
+    return waiter
 
 
 async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
     """고위험 툴 호출 → 승인 요청 → (승인/거절/만료) → 태스크 완료까지의 스텁 흐름."""
     summary = text.strip()[len(DEMO_APPROVAL_TRIGGER) :].strip() or "고위험 작업 예시"
-    approval = rt.store.create_approval(
+    approval_id = new_id("apr")
+    waiter = _register_waiter(rt, approval_id)
+    approval = await rt.store.create_approval(
+        approval_id=approval_id,
         task_id=task_id,
         conversation_id=conversation_id,
         tool_name="demo.high_risk_action",
@@ -246,16 +277,13 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
         arguments={"requested_text": text.strip()},
         ttl_seconds=rt.settings.approval_ttl_seconds,
     )
-    task = rt.store.update_task(
-        task_id, status=s.TaskStatus.WAITING_APPROVAL, approval_id=approval.id, title=summary[:60]
-    )
+    task = await rt.store.get_task(task_id)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     await rt.publish("approval.requested", {"approval": approval.model_dump(mode="json")})
 
     # 기기 알림(outbox): 등록된 기기마다, 없으면 broadcast 로 1건 적재
-    target_devices = list(rt.store.devices.keys()) or ["broadcast"]
-    for device_id in target_devices:
-        notification = rt.store.add_outbox(
+    for device_id in await rt.store.list_device_ids() or ["broadcast"]:
+        notification = await rt.store.add_outbox(
             device_id,
             kind="approval_requested",
             title="승인이 필요해요",
@@ -265,32 +293,42 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
         )
         await rt.publish("notification.created", {"notification": notification.model_dump(mode="json")})
 
-    waiter = rt.store.approval_waiters.get(approval.id)
-    try:
-        if waiter is None:
-            raise TimeoutError
-        decision = await asyncio.wait_for(waiter, timeout=rt.settings.approval_ttl_seconds)
-    except TimeoutError:
-        rt.store.pop_waiter(approval.id)
-        expired = rt.store.expire_approval(approval.id)
-        if expired is not None:
-            await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
-        task = rt.store.update_task(
-            task_id,
-            status=s.TaskStatus.CANCELED,
-            error="승인 시간이 만료되어 거절되었습니다 (기본 거절)",
-        )
-        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-        return
+    await _finish_approval_demo(rt, approval, waiter)
 
-    if decision != "approve":
+
+async def _finish_approval_demo(
+    rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
+) -> None:
+    """승인 결정이나 만료를 기다렸다가 태스크를 마무리한다. 재시작 뒤에도 여기서 이어 간다."""
+    try:
+        remaining = (approval.expires_at - utcnow()).total_seconds()
+        done, _ = await asyncio.wait({waiter}, timeout=max(remaining, 0))
+        if not done:
+            expired = await rt.store.expire_approval(approval.id)
+            if expired is not None:
+                task = await rt.store.update_task(
+                    approval.task_id,
+                    status=s.TaskStatus.CANCELED,
+                    error="승인 시간이 만료되어 거절되었습니다 (기본 거절)",
+                )
+                await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
+                await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+                return
+            # 만료 직전에 결정이 저장됐다. 결정 처리가 태스크를 갱신할 때까지 기다린다.
+            await waiter
+    finally:
+        rt.approval_waiters.pop(approval.id, None)
+
+    approval = await rt.store.get_approval(approval.id)
+    if approval.status != s.ApprovalStatus.APPROVED:
         # decide 엔드포인트가 이미 task를 canceled 로 바꿔 두었다.
         return
 
+    task_id, conversation_id, summary = approval.task_id, approval.conversation_id, approval.summary
     message_id = new_id("msg")
     reply = f"[스텁] 승인된 고위험 작업을 실행했습니다: {summary}"
-    rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
-    task = rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
+    await rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
+    task = await rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
     await rt.publish(
         "chat.completed",
         {
@@ -306,19 +344,41 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
 async def _apply_approval_decision(
     rt: Runtime, approval_id: str, decision: str, note: str | None
 ) -> tuple[s.Approval, s.Task]:
-    approval = rt.store.decide_approval(approval_id, decision, note)
-    task = rt.store.tasks.get(approval.task_id)
+    approval = await rt.store.decide_approval(approval_id, decision, note)
+    task = await rt.store.get_task(approval.task_id)
     if task is None:
         raise ApprovalNotFound(approval_id)
     if approval.status == s.ApprovalStatus.APPROVED:
-        task = rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
+        task = await rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
     else:
-        task = rt.store.update_task(
+        task = await rt.store.update_task(
             task.id, status=s.TaskStatus.CANCELED, error="사용자가 승인을 거절했습니다"
         )
     await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    waiter = rt.approval_waiters.get(approval_id)
+    if waiter is not None and not waiter.done():
+        waiter.set_result(None)
     return approval, task
+
+
+async def _recover_tasks(rt: Runtime) -> None:
+    """재시작 전에 끝나지 않은 태스크를 정리한다.
+
+    승인을 기다리던 태스크는 남은 시간만큼 계속 기다린다. 실행 중이던 태스크는 어디까지
+    실행됐는지 알 수 없으므로 다시 실행하지 않고 실패로 남긴다.
+    """
+    pending = {a.task_id: a for a in await rt.store.list_approvals(s.ApprovalStatus.PENDING)}
+    for task in await rt.store.list_unfinished_tasks():
+        approval = pending.get(task.id)
+        if approval is not None:
+            rt.spawn(_finish_approval_demo(rt, approval, _register_waiter(rt, approval.id)))
+        else:
+            await rt.store.update_task(
+                task.id,
+                status=s.TaskStatus.FAILED,
+                error="런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -339,11 +399,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime.router.is_stub_only,
             settings.event_bus,
         )
+        await runtime.store.open()
         await runtime.bus.start()
         try:
+            await _recover_tasks(runtime)
             yield
         finally:
+            await runtime.stop_background_tasks()
             await runtime.bus.close()
+            await runtime.store.close()
             logger.info("Open Pickle Runtime stopped")
 
     app = FastAPI(
@@ -406,9 +470,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health", response_model=s.HealthResponse, tags=["system"])
     async def health(rt: RuntimeDep) -> s.HealthResponse:
         configured = [name for name, ok in rt.settings.provider_keys_present.items() if ok]
+        try:
+            database = s.DependencyStatus(name="database", ok=True, detail=await rt.store.check())
+        except Exception as exc:
+            logger.warning("database health check failed: %s", exc)
+            database = s.DependencyStatus(name="database", ok=False, detail=type(exc).__name__)
         redis_ok, redis_detail = await rt.bus.health()
         dependencies = [
-            s.DependencyStatus(name="database", ok=True, detail="in-memory store (Week 1 stub)"),
+            database,
             s.DependencyStatus(name="redis", ok=redis_ok, detail=redis_detail),
             s.DependencyStatus(
                 name="model_router",
@@ -455,8 +524,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: AuthDep = None,
         conversation_id: str = Query(..., description="대화 ID"),
         limit: int = Query(default=100, ge=1, le=500),
+        cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
     ) -> s.ChatMessageList:
-        return s.ChatMessageList(items=rt.store.list_messages(conversation_id, limit=limit))
+        try:
+            items, next_cursor = await rt.store.list_messages(
+                conversation_id, limit=limit, cursor=cursor
+            )
+        except CursorNotFound:
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        return s.ChatMessageList(items=items, next_cursor=next_cursor)
 
     # --- 태스크 ---
 
@@ -467,11 +543,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status_filter: s.TaskStatus | None = Query(default=None, alias="status"),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> s.TaskList:
-        return s.TaskList(items=rt.store.list_tasks(status=status_filter, limit=limit))
+        return s.TaskList(items=await rt.store.list_tasks(status=status_filter, limit=limit))
 
     @app.get("/api/v1/tasks/{task_id}", response_model=s.Task, tags=["tasks"])
     async def get_task(task_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Task:
-        task = rt.store.tasks.get(task_id)
+        task = await rt.store.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="task not found")
         return task
@@ -486,12 +562,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> s.ApprovalList:
         if status_filter is None:
             status_filter = s.ApprovalStatus.PENDING
-        return s.ApprovalList(items=rt.store.list_approvals(status=status_filter))
+        return s.ApprovalList(items=await rt.store.list_approvals(status=status_filter))
 
     @app.get("/api/v1/approvals/{approval_id}", response_model=s.Approval, tags=["approvals"])
     async def get_approval(approval_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Approval:
         try:
-            return rt.store.get_approval(approval_id)
+            return await rt.store.get_approval(approval_id)
         except ApprovalNotFound:
             raise HTTPException(status_code=404, detail="approval not found")
 
@@ -527,10 +603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def register_device(
         body: s.DeviceRegisterRequest, rt: RuntimeDep, _: AuthDep = None
     ) -> s.DeviceRegisterResponse:
-        record = rt.store.register_device(body)
-        return s.DeviceRegisterResponse(
-            device_id=record["device_id"], registered_at=record["registered_at"]
-        )
+        return await rt.store.register_device(body)
 
     @app.post(
         "/api/v1/devices/{device_id}/notifications/sync",
@@ -544,7 +617,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: AuthDep = None,
     ) -> s.DeviceNotificationSyncResponse:
         """기기에서 읽은 알림을 런타임으로 올린다 (사용자가 허용한 알림만)."""
-        accepted, dropped, cursor = rt.store.sync_device_notifications(device_id, body)
+        accepted, dropped, cursor = await rt.store.sync_device_notifications(device_id, body)
         return s.DeviceNotificationSyncResponse(
             accepted=accepted, dropped=dropped, server_cursor=cursor
         )
@@ -562,7 +635,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit: int = Query(default=50, ge=1, le=200),
     ) -> s.OutboxNotificationList:
         """런타임이 기기로 보내는 알림(승인 요청, 태스크 완료 등)을 가져간다."""
-        items, next_cursor = rt.store.list_outbox(device_id, since_id=since_id, limit=limit)
+        items, next_cursor = await rt.store.list_outbox(device_id, since_id=since_id, limit=limit)
         return s.OutboxNotificationList(items=items, next_cursor=next_cursor)
 
     # --- 음성 세션 (스텁) ---
@@ -579,7 +652,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session_id = new_id("vs")
         token = secrets.token_urlsafe(24)
         expires_at = utcnow() + timedelta(seconds=rt.settings.voice_session_ttl_seconds)
-        rt.store.voice_sessions[session_id] = {
+        rt.voice_sessions[session_id] = {
             "conversation_id": body.conversation_id,
             "token": token,
             "expires_at": expires_at,
@@ -691,7 +764,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rt: Runtime = websocket.app.state.runtime
         session_id = websocket.query_params.get("session_id") or ""
         token = websocket.query_params.get("token") or ""
-        session = rt.store.voice_sessions.get(session_id)
+        session = rt.voice_sessions.get(session_id)
         if (
             session is None
             or not secrets.compare_digest(session["token"], token)

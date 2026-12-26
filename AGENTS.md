@@ -105,7 +105,7 @@
 | 설계 문서 3종 + OpenAPI 3.1.0 (14 paths / 40 schemas) | `docs/architecture.md`, `docs/week1-mvp.md`, `docs/openapi.yaml` — YAML 파싱 통과 |
 | 설정·API 스키마 | `server/app/config.py`, `server/app/schemas.py` |
 | 런타임 REST·WS 뼈대 (스텁 모델 E2E) | `server/app/main.py:430` 채팅 접수, `:589` `WS /ws/chat`, `:490` 승인 결정 — TestClient 로 스트리밍·승인/거절/TTL/409·기기 등록·알림 outbox 확인 |
-| 인메모리 저장소 (Week 1 범위) | `server/app/store.py:32` |
+| 저장소: `InMemoryStore`(기본) · `PostgresStore`, 감사 로그, 재시작 복구 | `server/app/store.py`, `server/app/postgres_store.py`, `main.py` 의 `_recover_tasks` — `server/tests/test_postgres.py` |
 | 이벤트 버스 — 인프로세스 `EventBus`(기본) + `RedisStreamsEventBus`(XADD/XREAD, `OPEN_PICKLE_EVENT_BUS=redis`) | `server/app/events.py`, `server/tests/test_events.py` — 2026-12-26 실제 Redis 로 검증 (#3) |
 | `StubProvider` + 폴백 라우팅 | `server/app/router/model_router.py:91,235` |
 | Postgres 스키마·docker 구성 | `server/db/init.sql`, `server/docker-compose.yml`, `server/Dockerfile` (기동은 미검증) |
@@ -115,7 +115,6 @@
 
 | 영역 | 근거 · 한계 |
 | --- | --- |
-| 저장소 | `InMemoryStore` 만 존재 — `PostgresStore` 없음, 재시작 시 소실 (`store.py:32`) |
 | DeepSeek 프로바이더 | SSE 스트리밍 코드 있음, 실키 미검증, 툴콜 루프·usage 집계·`provider_error` 없음 (`model_router.py:119`) |
 | Gemini Live | `stream()` 이 항상 `NotImplementedError` (`model_router.py:216`); `/ws/voice` 는 `voice.bridge.not_implemented` 만 반환 (`main.py:677,709`) |
 | 승인 게이트 | `!demo-approval` 시뮬레이션만 (`main.py:184,230`); 실제 툴 호출 경로·위험도 분류·범위 대조 없음 |
@@ -131,7 +130,7 @@
 - `android/gradlew`, `android/gradle/wrapper/` — 저장소만으로 Android 빌드 불가
 - Android CI (서버는 `server/tests/` + `.github/workflows/server.yml`)
 - `LICENSE`(미확정), `scripts/demo.sh`
-- `PostgresStore`, `RedisStreamsEventBus`, `audit_log` 기록 헬퍼
+- `RedisStreamsEventBus`
 - 툴 레지스트리·오케스트레이터·툴콜 루프, `app/approvals.py` 위험도 분류기
 - 승인 범위 코드 대조, 동일 실패 N회/시간/토큰 상한, `client_message_id` 중복 차단, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구
 - 메모리(임베딩·pgvector 검색)·데이터 export/삭제 API
@@ -158,7 +157,8 @@ open-pickle/
 │       ├── main.py                ← REST·WS·채팅 실행·승인 데모·voice 세션 발급
 │       ├── config.py              ← pydantic-settings (OPEN_PICKLE_*)
 │       ├── schemas.py             ← API 스키마 (openapi.yaml 과 1:1)
-│       ├── store.py               ← InMemoryStore (Day 2 PostgresStore 로 교체)
+│       ├── store.py               ← Store 인터페이스 + InMemoryStore
+│       ├── postgres_store.py      ← PostgresStore (OPEN_PICKLE_STORE=postgres)
 │       ├── events.py              ← EventBus(인프로세스) + RedisStreamsEventBus(XADD/XREAD)
 │       ├── router/model_router.py ← BYOK 프로바이더 인터페이스·Stub/DeepSeek/GeminiLive·폴백 라우터
 │       └── tools/browser_worker.py← Playwright CDP 워커(허용 도메인·사람 확인 감지) — 아직 미연결
@@ -272,7 +272,8 @@ gradle wrapper          # gradlew 가 저장소에 없다 — 한 번 생성해�
 
 ### Day 2 — 저장소 · 이벤트 버스 실구현
 - `server/app/store.py` 에 `PostgresStore`(asyncpg 풀, `db/init.sql` 스키마, `InMemoryStore` 와 동일 인터페이스) + `OPEN_PICKLE_STORE=memory|postgres` 스위치.
-- ✅ `server/app/events.py` 에 `RedisStreamsEventBus`(XADD/XREAD, 구독자별 마지막 id) — 2026-12-26 완료: `OPEN_PICKLE_EVENT_BUS=redis` 로 선택(기본 `memory`), `/health` redis 항목 실제 점검, `server/tests/test_events.py` (#3).
+- ✅ `server/app/events.py` 에 `RedisStreamsEventBus`(XADD/XREAD, 인스턴스별 마지막 id — 인스턴스당 리더 1개가 구독자 큐로 fan-out) — 2026-12-26 완료: `OPEN_PICKLE_EVENT_BUS=redis` 로 선택(기본 `memory`), `/health` redis 항목 실제 점검, `server/tests/test_events.py` (#3).
+  - 주의: 프로세스를 2개 이상 띄우면 `_recover_tasks` 가 워커마다 돌아 다른 워커가 실행 중인 태스크를 `failed` 로 바꿀 수 있다. 멀티 워커를 켜기 전에 복구를 한 프로세스만 하도록 잠금(또는 리더 하나)을 둔다.
 - `audit_log` 기록 헬퍼(승인 생성/결정, 태스크 시작/완료/실패, 툴 실행).
 - `/health` dependencies 를 실제 DB/Redis 헬스체크로(실패 시 `degraded`). 메시지 목록 커서 페이지네이션.
 - **DoD**: 재시작 후 대화·태스크·승인·기기 등록 유지 / WS 클라이언트 2개가 같은 이벤트 수신 / `memories` 에 샘플 임베딩 1건 + cosine 검색 동작 / 승인·실행 이력이 `audit_log` 에 남음. (합격 테스트 E 통과)

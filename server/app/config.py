@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     )
 
     # --- 저장소 ---
+    # memory 는 재시작하면 데이터가 사라진다. postgres 는 db/init.sql 이 적용된 DB 가 필요하다.
+    store: Literal["memory", "postgres"] = "memory"
     database_url: str = "postgresql://openpickle:openpickle@localhost:5432/openpickle"
     redis_url: str = "redis://localhost:6379/0"
     # 이벤트 버스: memory(기본, 인프로세스) | redis(Redis Streams — 여러 워커·프로세스가 같은 이벤트 수신)

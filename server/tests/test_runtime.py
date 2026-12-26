@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -109,3 +110,56 @@ def test_device_notifications_are_deduplicated(client):
     url = "/api/v1/devices/phone/notifications/sync"
     assert client.post(url, json={"items": [item]}).json()["accepted"] == 1
     assert client.post(url, json={"items": [item]}).json()["accepted"] == 0
+
+
+def test_messages_are_paginated(client):
+    conversation_id = "conv_page"
+    for i in range(3):
+        accepted = client.post(
+            "/api/v1/chat/messages", json={"conversation_id": conversation_id, "text": f"m{i}"}
+        ).json()
+        wait_for_task(client, accepted["task_id"], "completed")
+    params = {"conversation_id": conversation_id, "limit": 4}
+    newest = client.get("/api/v1/chat/messages", params=params).json()
+    oldest = client.get(
+        "/api/v1/chat/messages", params={**params, "cursor": newest["next_cursor"]}
+    ).json()
+    items = oldest["items"] + newest["items"]
+    assert [m["text"] for m in items if m["role"] == "user"] == ["m0", "m1", "m2"]
+    assert len({m["id"] for m in items}) == 6
+    assert oldest["next_cursor"] is None
+    bad = client.get("/api/v1/chat/messages", params={**params, "cursor": "nope"})
+    assert bad.status_code == 400
+
+
+def test_approval_flow_is_audited(client):
+    task_id, approval_id = request_approval(client)
+    decide(client, approval_id, "approve")
+    wait_for_task(client, task_id, "completed")
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    assert [(e["actor"], e["action"], e["target"]) for e in audit] == [
+        ("system", "task.started", task_id),
+        ("system", "approval.requested", approval_id),
+        ("user", "approval.approved", approval_id),
+        ("system", "task.started", task_id),
+        ("system", "task.completed", task_id),
+    ]
+
+
+def test_decision_racing_expiry_still_completes(make_client, monkeypatch):
+    client = make_client(approval_ttl_seconds=1)
+    store = client.app.state.runtime.store
+    get_task = store.get_task
+    slow = []
+
+    async def slow_get_task(task_id):
+        if slow:
+            await asyncio.sleep(1.2)
+        return await get_task(task_id)
+
+    monkeypatch.setattr(store, "get_task", slow_get_task)
+    task_id, approval_id = request_approval(client)
+    slow.append(True)
+    assert decide(client, approval_id, "approve").status_code == 200
+    slow.clear()
+    wait_for_task(client, task_id, "completed")

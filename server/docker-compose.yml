@@ -9,6 +9,7 @@ services:
     env_file:
       - .env
     environment:
+      OPEN_PICKLE_STORE: postgres
       OPEN_PICKLE_DATABASE_URL: postgresql://openpickle:openpickle@postgres:5432/openpickle
       OPEN_PICKLE_REDIS_URL: redis://redis:6379/0
     ports:

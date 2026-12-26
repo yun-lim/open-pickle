@@ -70,7 +70,8 @@ open-pickle/
 │       ├── main.py               ← health · chat · tasks · approvals · devices · voice · WS
 │       ├── config.py             ← 환경 변수 설정 (pydantic-settings)
 │       ├── schemas.py            ← API 스키마 (openapi.yaml 과 1:1)
-│       ├── store.py              ← Week 1 인메모리 저장소 (Day 2 Postgres로 교체)
+│       ├── store.py              ← 저장소 인터페이스 + 인메모리 구현
+│       ├── postgres_store.py     ← PostgreSQL 저장소 (OPEN_PICKLE_STORE=postgres)
 │       ├── events.py             ← 인프로세스 이벤트 버스 (Day 2 Redis Streams로 교체)
 │       ├── router/model_router.py← BYOK 프로바이더 인터페이스 + 라우터 (Stub/DeepSeek/Gemini Live)
 │       └── tools/browser_worker.py ← Playwright 연동 스텁 (본인 맥북 Chrome CDP)
@@ -118,7 +119,7 @@ cp .env.example .env
 # .env 에서 OPEN_PICKLE_API_TOKEN 을 반드시 바꾸세요.
 # (선택) DEEPSEEK_API_KEY / GEMINI_API_KEY 를 넣으면 실제 모델이 붙습니다. 비워 두면 스텁 모델로 동작합니다.
 
-docker compose up -d postgres redis     # 선택: DB/Redis (Week 1 런타임은 인메모리로도 동작)
+docker compose up -d postgres redis     # 선택: 데이터를 유지하려면 .env 에 OPEN_PICKLE_STORE=postgres
 uvicorn app.main:app --reload --port 8000
 ```
 
