@@ -7,28 +7,29 @@ Kotlin 2.1 + Jetpack Compose 로 만든 얇은 클라이언트입니다. 모델 
 
 ```text
 app/src/main/java/com/openpickle/app/
-├── MainActivity.kt                진입점, 권한 요청(마이크·알림), 클라이언트 생성
+├── MainActivity.kt                진입점, 서버 연결 설정, 클라이언트 생성
 ├── data/RuntimeApiClient.kt       REST + /ws/chat WebSocket (OkHttp, kotlinx.serialization)
-├── ui/ChatScreen.kt               채팅 말풍선 + 승인 카드(승인/거절) + 음성 세션 토글
+├── ui/ChatScreen.kt               채팅 말풍선 + 승인 카드(승인/거절)
+├── data/ConnectionSettings.kt     서버 주소·토큰 검증과 저장
+├── ui/ConnectionSettingsDialog.kt 서버 연결 설정 창
 └── service/VoiceSessionService.kt 포그라운드 음성 세션 (Week 1 스텁)
 ```
 
+## 폰에 설치하기
+
+1. GitHub 에 로그인한 뒤 Actions → Android → 최근 `main` 실행에서 `open-pickle-debug-apk` 를 받습니다.
+2. 압축을 풀고 `app-debug.apk` 를 폰에 설치합니다.
+3. 앱을 처음 열면 나오는 **서버 연결**에 서버 주소와 토큰(`OPEN_PICKLE_API_TOKEN`)을 넣습니다. 나중에는 오른쪽 위 **설정**에서 바꿉니다.
+
+CI 는 실행마다 다른 디버그 키로 서명합니다. "앱이 설치되지 않음"이 나오면 기존 앱을 지우고 다시 설치하세요. 이때 저장한 주소와 토큰도 지워집니다.
+
 ## 연결 설정
 
-`gradle.properties` (또는 커밋하지 않는 `~/.gradle/gradle.properties`)에 값을 둡니다.
+- 주소는 `https://` 여야 합니다. `http://` 는 Tailscale(`*.ts.net`), `localhost`, `127.0.0.1`, `10.0.2.2` 에서만 됩니다.
+- 토큰은 앱 전용 저장소에만 저장하고 백업에서 제외합니다.
+- 앱에서 저장하기 전에는 `gradle.properties` 의 `openpickle.runtimeUrl`, `openpickle.apiToken` 을 씁니다. 실제 토큰은 커밋하지 마세요.
 
-```properties
-openpickle.runtimeUrl=http://10.0.2.2:8000     # 에뮬레이터 → 호스트 런타임
-# openpickle.runtimeUrl=https://<host>.ts.net  # 실기기 + Tailscale
-openpickle.apiToken=<OPEN_PICKLE_API_TOKEN>
-```
-
-실기기를 USB 로 연결해 테스트할 때:
-
-```bash
-adb reverse tcp:8000 tcp:8000
-# 이 경우 runtimeUrl 은 http://127.0.0.1:8000 (network_security_config 에서 http 허용 필요)
-```
+실기기를 USB 로 연결해 테스트할 때는 `adb reverse tcp:8000 tcp:8000` 을 실행하고 주소에 `http://127.0.0.1:8000` 을 넣습니다.
 
 ## 빌드
 
@@ -53,6 +54,6 @@ bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
 ## Week 1 에서 아직 스텁인 것
 
-- `VoiceSessionService`: 포그라운드 알림·상태까지. 오디오 브리지는 Day 5.
+- `VoiceSessionService`: 포그라운드 알림·상태까지. 오디오 브리지(#12)가 생기면 화면에 버튼과 마이크 권한 요청을 다시 연결합니다.
 - `ChatScreen`: 실시간 연결 상태를 표시하고, 재연결 때 대기 승인을 다시 가져옵니다. 승인 결정과 채팅 전송은 자동으로 재시도하지 않습니다. 알림 리스너/outbox 폴링은 Day 7.
 - BLE 글래스 허브 없음 (Week 2).

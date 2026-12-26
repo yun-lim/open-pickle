@@ -1,6 +1,11 @@
 name: Android
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
   pull_request:
     paths:
       - 'android/**'
@@ -10,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-pr-${{ github.event.pull_request.number }}
+  group: android-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -37,3 +42,10 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
       - name: Assemble debug APK and run JVM tests
         run: bash ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: open-pickle-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
