@@ -4,7 +4,11 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.sp
+
+/** 한국어를 음절 중간이 아니라 어절 단위로 줄바꿈한다 (Android 13 이상). */
+private val WordLineBreak = LineBreak.Simple.copy(wordBreak = LineBreak.WordBreak.Phrase)
 
 val OpenPickleTypography = Typography(
     titleLarge  = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold,
@@ -14,11 +18,11 @@ val OpenPickleTypography = Typography(
     titleSmall  = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = (-0.1).sp),
     bodyLarge   = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal,
-        fontSize = 16.sp, lineHeight = 25.sp),                       // ≈1.55
+        fontSize = 16.sp, lineHeight = 25.sp, lineBreak = WordLineBreak),                       // ≈1.55
     bodyMedium  = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal,
-        fontSize = 14.sp, lineHeight = 20.sp),
+        fontSize = 14.sp, lineHeight = 20.sp, lineBreak = WordLineBreak),
     bodySmall   = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal,
-        fontSize = 12.sp, lineHeight = 16.sp),
+        fontSize = 12.sp, lineHeight = 16.sp, lineBreak = WordLineBreak),
     labelLarge  = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp, lineHeight = 20.sp),
     labelMedium = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium,
@@ -27,7 +31,7 @@ val OpenPickleTypography = Typography(
         fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.2.sp),
 )
 val ChatUserStyle = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal,
-    fontSize = 15.sp, lineHeight = 22.sp)
+    fontSize = 15.sp, lineHeight = 22.sp, lineBreak = WordLineBreak)
 val MonoStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp)
 val MonoCodeSpan = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 25.sp)
 

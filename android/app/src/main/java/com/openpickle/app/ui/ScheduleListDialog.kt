@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -62,7 +63,7 @@ internal fun ScheduleListContent(state: ScheduleListState?, onRefresh: () -> Uni
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         SheetTitle("스케줄", Modifier.weight(1f))
         if (state is ScheduleListState.Available || state == ScheduleListState.Unavailable) {
-            IconAction(R.drawable.ic_refresh, "새로고침", onRefresh)
+            IconAction(R.drawable.ic_refresh, "새로고침", onRefresh, Modifier.offset(x = 14.dp))
         }
     }
     Text(
@@ -79,7 +80,7 @@ internal fun ScheduleListContent(state: ScheduleListState?, onRefresh: () -> Uni
         ScheduleListState.InsecureConnection -> ScheduleMessage("스케줄 목록을 보려면 HTTPS 서버 연결이 필요합니다.")
         ScheduleListState.Unavailable -> {
             ScheduleMessage("스케줄 목록을 확인하지 못했습니다. 다시 확인할 수 있습니다.")
-            PlainTextButton("새로고침", onRefresh)
+            PlainTextButton("새로고침", onRefresh, Modifier.offset(x = (-10).dp))
         }
         is ScheduleListState.Available -> if (state.items.isEmpty()) {
             ScheduleMessage("등록된 스케줄이 없습니다.", R.drawable.ic_clock)

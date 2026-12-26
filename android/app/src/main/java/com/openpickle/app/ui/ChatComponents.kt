@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -315,10 +316,12 @@ internal fun ApprovalCard(
 
 @Composable
 private fun ApprovalDetail(key: String, value: String, monospace: Boolean = false) {
+    // 글자를 키우면 이름 열도 함께 넓혀 짧은 인자 이름이 중간에서 끊기지 않게 한다.
+    val keyWidth = with(LocalDensity.current) { 62.sp.toDp() }.coerceIn(62.dp, 100.dp)
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).semantics(mergeDescendants = true) {}) {
         Text(
             key,
-            modifier = Modifier.width(62.dp).padding(end = 6.dp).alignByBaseline(),
+            modifier = Modifier.width(keyWidth).padding(end = 6.dp).alignByBaseline(),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -94,6 +95,8 @@ internal fun OpenPickleSheet(
 
     ModalBottomSheet(
         onDismissRequest = { currentOnDismiss() },
+        // 키보드나 큰 글자로 시트가 길어져도 상태 표시줄 아래에서 멈춘다.
+        modifier = Modifier.statusBarsPadding(),
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = extras.card,
