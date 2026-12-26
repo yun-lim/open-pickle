@@ -17,10 +17,12 @@ import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
+import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.VaultInputClient
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
 import com.openpickle.app.ui.VaultInputDialog
+import com.openpickle.app.ui.ScheduleListDialog
 
 /**
  * Open Pickle Android — 얇은 클라이언트의 단일 화면 진입점.
@@ -41,6 +43,7 @@ class MainActivity : ComponentActivity() {
                     var saved by remember { mutableStateOf(store.load()) }
                     var editing by remember { mutableStateOf(saved == null) }
                     var enteringVault by remember { mutableStateOf(false) }
+                    var viewingSchedules by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
 
@@ -59,6 +62,9 @@ class MainActivity : ComponentActivity() {
                     if (enteringVault) {
                         val vaultClient = remember(active) { VaultInputClient(active.runtimeUrl, active.apiToken) }
                         VaultInputDialog(vaultClient) { enteringVault = false }
+                    } else if (viewingSchedules) {
+                        val schedules = remember(active) { ScheduleListClient(active) }
+                        ScheduleListDialog(schedules) { viewingSchedules = false }
                     } else if (editing) {
                         ConnectionSettingsDialog(
                             current = saved,
@@ -68,6 +74,10 @@ class MainActivity : ComponentActivity() {
                                 editing = false
                             },
                             onDismiss = { editing = false },
+                            onOpenSchedules = if (saved == null) null else ({
+                                editing = false
+                                viewingSchedules = true
+                            }),
                             onOpenVault = {
                                 editing = false
                                 enteringVault = true
