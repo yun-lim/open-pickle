@@ -133,6 +133,10 @@ class Store(Protocol):
         self, device_id: str, since_id: str | None = None, limit: int = 50
     ) -> tuple[list[s.OutboxNotification], str | None]: ...
 
+    async def add_audit(
+        self, actor: str, action: str, target: str, detail: dict[str, Any]
+    ) -> None: ...
+
     async def list_audit(self) -> list[dict[str, Any]]: ...
 
 
@@ -163,6 +167,11 @@ class InMemoryStore:
         self.audit_log.append(
             {"actor": actor, "action": action, "target": target, "detail": detail}
         )
+
+    async def add_audit(
+        self, actor: str, action: str, target: str, detail: dict[str, Any]
+    ) -> None:
+        self._audit(actor, action, target, detail)
 
     async def list_audit(self) -> list[dict[str, Any]]:
         return list(self.audit_log)

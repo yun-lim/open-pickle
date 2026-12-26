@@ -50,10 +50,11 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from . import schemas as s
+from .agent import LimitExceeded, Limits, ToolOutcome, run_agent
 from .config import Settings, get_settings
 from .events import EventBus, RedisStreamsEventBus, utcnow
 from .postgres_store import PostgresStore
-from .router.model_router import Capability, ModelRequest, ModelRouter, build_default_router
+from .router import ModelRouter, ProviderError, build_default_router
 from .store import (
     ApprovalAlreadyDecided,
     ApprovalNotFound,
@@ -62,12 +63,16 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.registry import ToolRegistry, build_default_registry
 
 logger = logging.getLogger("open_pickle")
 
 # 채팅 텍스트가 이 접두사로 시작하면 고위험 작업 승인 흐름을 시뮬레이션한다 (스캐폴딩 데모용).
 # 예) "!demo-approval 받은편지함 정리 메일 발송"
 DEMO_APPROVAL_TRIGGER = "!demo-approval"
+
+# 모델에 함께 보내는 이전 메시지 수
+HISTORY_LIMIT = 40
 
 
 @dataclass
@@ -76,6 +81,8 @@ class Runtime:
     store: Store
     bus: EventBus | RedisStreamsEventBus
     router: ModelRouter
+    tools: ToolRegistry
+    limits: Limits
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -112,6 +119,13 @@ def build_runtime(settings: Settings) -> Runtime:
         store=store,
         bus=build_event_bus(settings),
         router=build_default_router(settings),
+        tools=build_default_registry(),
+        limits=Limits(
+            max_steps=settings.agent_max_steps,
+            max_seconds=settings.agent_max_seconds,
+            max_tokens=settings.agent_max_tokens,
+            max_same_failures=settings.agent_max_same_failures,
+        ),
     )
 
 
@@ -195,7 +209,7 @@ async def _create_chat_run(
         task.id,
         client_message_id,
     )
-    rt.spawn(_run_chat(rt, task.id, conv_id, text))
+    rt.spawn(_run_chat(rt, task.id, conv_id, user_message.id, text))
     return s.ChatMessageResponse(
         message_id=user_message.id,
         conversation_id=conv_id,
@@ -206,7 +220,9 @@ async def _create_chat_run(
     )
 
 
-async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
+async def _run_chat(
+    rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
+) -> None:
     task = await rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
 
@@ -215,28 +231,31 @@ async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) 
         return
 
     message_id = new_id("msg")
-    collected: list[str] = []
-    try:
-        request = ModelRequest(
-            capability=Capability.REASONING,
-            prompt=text,
-            conversation_id=conversation_id,
-            metadata={"task_id": task_id},
+
+    async def on_text(delta: str) -> None:
+        await rt.publish(
+            "chat.delta",
+            {
+                "conversation_id": conversation_id,
+                "task_id": task_id,
+                "message_id": message_id,
+                "delta": delta,
+            },
         )
-        async for chunk in rt.router.stream(request):
-            if not chunk.text:
-                continue
-            collected.append(chunk.text)
-            await rt.publish(
-                "chat.delta",
-                {
-                    "conversation_id": conversation_id,
-                    "task_id": task_id,
-                    "message_id": message_id,
-                    "delta": chunk.text,
-                },
-            )
-        reply = "".join(collected).strip() or "(빈 응답)"
+
+    async def on_tool(outcome: ToolOutcome) -> None:
+        await rt.store.add_audit(
+            "system", "tool.executed", task_id, {"tool_name": outcome.name, "ok": outcome.ok}
+        )
+        await rt.store.add_message(
+            conversation_id, "tool", f"{outcome.name}: {outcome.content}", task_id=task_id
+        )
+
+    try:
+        history = await _load_history(rt, conversation_id, user_message_id)
+        history.append({"role": "user", "content": text})
+        reply = await run_agent(rt.router, rt.tools, rt.limits, history, on_text, on_tool)
+        reply = reply.strip() or "(빈 응답)"
         await rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
         task = await rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
         await rt.publish(
@@ -249,11 +268,31 @@ async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) 
             },
         )
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-    except Exception as exc:
+    except ProviderError as exc:
+        await _fail_chat(rt, task_id, "provider_error", str(exc))
+    except LimitExceeded as exc:
+        await _fail_chat(rt, task_id, "limit_exceeded", str(exc))
+    except Exception:
         logger.exception("chat task failed: %s", task_id)
-        task = await rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=str(exc))
-        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-        await rt.publish("error", {"code": "chat_failed", "message": str(exc)})
+        await _fail_chat(rt, task_id, "chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+
+
+async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None:
+    task = await rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=message)
+    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    await rt.publish("error", {"code": code, "message": message, "task_id": task_id})
+
+
+async def _load_history(
+    rt: Runtime, conversation_id: str, before_message_id: str
+) -> list[dict[str, Any]]:
+    """이번 메시지보다 앞선 대화. 툴 기록은 호출 정보 없이 다시 보낼 수 없어 뺀다."""
+    messages, _ = await rt.store.list_messages(
+        conversation_id, limit=HISTORY_LIMIT, cursor=before_message_id
+    )
+    return [
+        {"role": m.role, "content": m.text} for m in messages if m.role in ("user", "assistant")
+    ]
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:

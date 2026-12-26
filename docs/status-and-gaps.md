@@ -107,7 +107,7 @@
 2. **이벤트 버스 기본값은 프로세스 한정** — 인프로세스 `EventBus` 가 기본이고, `OPEN_PICKLE_EVENT_BUS=redis` 로 `RedisStreamsEventBus` 를 고른다(2026-12-26 구현·실제 Redis 검증). 기본값 전환·docker-compose 기본 활성화와, 멀티 워커일 때 `_recover_tasks` 를 한 프로세스만 돌게 하는 잠금은 남아 있다.
 3. **테스트·CI** — 서버는 `server/tests/` 와 `.github/workflows/server.yml` 로 채팅·승인·인증·알림 중복·도메인 허용목록을 검증한다. Android CI 는 아직 없다.
 4. **승인 게이트가 데모에만 연결** — 실제 툴 호출 경로가 없고, 위험도 분류기·승인 범위 대조·승인 후 실행 단계가 없다. `auto_approve_max_risk`·`approval_expired_decision` 설정은 미사용.
-5. **툴콜 루프 없음** — 모델이 어떤 도구도 호출할 수 없다. 툴 레지스트리·오케스트레이터 모듈이 없다.
+5. **툴콜 루프** — `app/agent.py` 와 `app/tools/registry.py` 로 동작한다. 자동 실행은 낮은 위험도 툴(`get_current_time`)만 되고, 나머지는 승인 연결(#11) 전까지 거부한다. 단계·시간·토큰·같은 실패 상한을 코드로 강제한다. 실제 DeepSeek 키로는 아직 검증하지 않았다.
 6. **감사 로그** — 승인 요청/결정/만료와 태스크 시작/완료/실패/취소를 기록한다. 툴 실행 기록은 툴 레지스트리와 함께 추가한다.
 
 ### P1 — Day 5~7 또는 그 전에 필요한 것

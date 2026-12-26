@@ -585,6 +585,12 @@ components:
           type: boolean
         is_default:
           type: boolean
+        requests:
+          type: integer
+          description: 런타임이 시작된 뒤의 호출 수
+        total_tokens:
+          type: integer
+          description: 런타임이 시작된 뒤 쓴 토큰 수
 
     ModelListResponse:
       type: object
@@ -645,7 +651,7 @@ components:
           type: string
         role:
           type: string
-          enum: [user, assistant, system]
+          enum: [user, assistant, system, tool]
         text:
           type: string
         task_id:

@@ -7,8 +7,8 @@
     * voice_realtime  -> Gemini Live  (실시간 음성 I/O)
     * reasoning / vision / tool_calling -> DeepSeek Flash 계열 등 OpenAI 호환 모델
     * embedding       -> (Week 3) 로컬 임베딩 모델
-- API 키가 없거나 `OPEN_PICKLE_FORCE_STUB_MODELS=true` 이면 항상 `StubProvider`가
-  마지막 폴백으로 응답하므로 서버는 키 없이도 부팅·데모가 가능하다.
+- API 키가 없거나 `OPEN_PICKLE_FORCE_STUB_MODELS=true` 이면 `StubProvider`가 응답하므로
+  서버는 키 없이도 부팅·데모가 가능하다. 키가 있는데 실패하면 스텁으로 가리지 않고 오류를 알린다.
 
 프로바이더 추가 방법
     class MyProvider(ModelProvider):
@@ -26,9 +26,12 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+
+import httpx
 
 from ..config import Settings
 
@@ -43,7 +46,11 @@ class Capability(str, Enum):
     EMBEDDING = "embedding"
 
 
-class ProviderNotConfigured(RuntimeError):
+class ProviderError(RuntimeError):
+    """모델 호출 실패. 메시지는 사용자에게 그대로 보여 주므로 비밀 값이나 내부 주소를 넣지 않는다."""
+
+
+class ProviderNotConfigured(ProviderError):
     """API 키가 없거나 비활성화된 프로바이더를 호출했을 때."""
 
 
@@ -56,22 +63,40 @@ class ToolSpec:
     parameters: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ToolCall:
+    """모델이 요청한 툴 호출. arguments 는 모델이 쓴 JSON 문자열 그대로다."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int
+    output_tokens: int
+
+    @property
+    def total(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+
 @dataclass
 class ModelRequest:
     capability: Capability
-    prompt: str
-    system: str | None = None
+    # OpenAI Chat Completions 형식의 메시지 (system/user/assistant/tool)
+    messages: list[dict[str, Any]]
     tools: list[ToolSpec] = field(default_factory=list)
-    conversation_id: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
+    max_tokens: int | None = None
 
 
 @dataclass
 class ModelChunk:
     text: str = ""
-    done: bool = False
-    tool_calls: list[dict[str, Any]] = field(default_factory=list)
-    usage: dict[str, Any] | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: Usage | None = None
+    truncated: bool = False
 
 
 class ModelProvider(ABC):
@@ -104,7 +129,10 @@ class StubProvider(ModelProvider):
         return True
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
-        preview = request.prompt.strip().replace("\n", " ")[:120]
+        prompt = next(
+            (m["content"] for m in reversed(request.messages) if m["role"] == "user"), ""
+        )
+        preview = prompt.strip().replace("\n", " ")[:120]
         reply = (
             "[스텁 응답] 아직 실제 모델이 연결되지 않았어요. "
             f"요청을 받았습니다: \"{preview}\". "
@@ -114,45 +142,37 @@ class StubProvider(ModelProvider):
             if self._delay:
                 await asyncio.sleep(self._delay)
             yield ModelChunk(text=reply[i : i + self._chunk_size])
-        yield ModelChunk(text="", done=True, usage={"stub": True})
 
 
 class DeepSeekProvider(ModelProvider):
-    """OpenAI 호환 Chat Completions 스트리밍 프로바이더 (DeepSeek 등).
-
-    Week 1: 기본 스캐폴딩 구현. 키가 없으면 라우터가 StubProvider로 폴백한다.
-    """
+    """OpenAI 호환 Chat Completions 스트리밍 프로바이더 (DeepSeek 등)."""
 
     name = "deepseek"
     capabilities = frozenset(
         {Capability.REASONING, Capability.VISION, Capability.TOOL_CALLING}
     )
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
         self._settings = settings
+        self._transport = transport
         self.model = settings.deepseek_model
 
     def configured(self) -> bool:
         return bool(self._settings.deepseek_api_key) and not self._settings.force_stub_models
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
-        if not self.configured():
-            raise ProviderNotConfigured(self.name)
-        try:
-            import httpx
-        except ImportError as exc:  # pragma: no cover
-            raise ProviderNotConfigured("httpx is not installed") from exc
-
-        messages: list[dict[str, Any]] = []
-        if request.system:
-            messages.append({"role": "system", "content": request.system})
-        messages.append({"role": "user", "content": request.prompt})
-
+    def _payload(self, request: ModelRequest) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "stream": True,
-            "messages": messages,
+            "stream_options": {"include_usage": True},
+            # 첫 토큰을 빨리 받고, 툴 대화에서 reasoning_content 를 되돌려 보내지 않아도 되게 끈다.
+            "thinking": {"type": "disabled"},
+            "messages": request.messages,
         }
+        if request.max_tokens is not None:
+            payload["max_tokens"] = request.max_tokens
         if request.tools:
             payload["tools"] = [
                 {
@@ -165,36 +185,86 @@ class DeepSeekProvider(ModelProvider):
                 }
                 for tool in request.tools
             ]
+        return payload
 
+    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
+        if not self.configured():
+            raise ProviderNotConfigured(self.name)
         url = f"{self._settings.deepseek_base_url.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self._settings.deepseek_api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Authorization": f"Bearer {self._settings.deepseek_api_key}"}
         timeout = httpx.Timeout(self._settings.request_timeout_seconds, connect=10.0)
+        try:
+            async with (
+                httpx.AsyncClient(timeout=timeout, transport=self._transport) as client,
+                client.stream(
+                    "POST", url, headers=headers, json=self._payload(request)
+                ) as response,
+            ):
+                if response.status_code != 200:
+                    raise ProviderError(_describe_status(response.status_code))
+                async for chunk in _parse_stream(response.aiter_lines()):
+                    yield chunk
+        except httpx.TimeoutException as exc:
+            raise ProviderError("모델 응답이 너무 늦어 중단했습니다") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError("모델 서버에 연결하지 못했습니다") from exc
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[len("data:") :].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        event = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    choices = event.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-                    content = delta.get("content") or ""
-                    tool_calls = delta.get("tool_calls") or []
-                    if content or tool_calls:
-                        yield ModelChunk(text=content, tool_calls=tool_calls)
-        yield ModelChunk(text="", done=True)
+
+def _describe_status(status: int) -> str:
+    if status in (401, 403):
+        return "모델 API 키가 올바르지 않습니다. 서버의 DEEPSEEK_API_KEY 를 확인해 주세요"
+    if status == 402:
+        return "모델 계정의 잔액이 부족합니다"
+    if status == 429:
+        return "모델 요청이 너무 많습니다. 잠시 뒤 다시 시도해 주세요"
+    if status >= 500:
+        return "모델 서버에 문제가 있습니다. 잠시 뒤 다시 시도해 주세요"
+    return f"모델 서버가 요청을 거부했습니다 (HTTP {status})"
+
+
+async def _parse_stream(lines: AsyncIterator[str]) -> AsyncIterator[ModelChunk]:
+    """SSE 를 읽는다. 조각으로 오는 툴 호출은 모두 모은 뒤 마지막에 한 번 내보낸다."""
+    calls: dict[int, dict[str, str]] = {}
+    usage: Usage | None = None
+    finish_reason: str | None = None
+    async for line in lines:
+        if not line.startswith("data:"):
+            continue
+        data = line[len("data:") :].strip()
+        if data == "[DONE]":
+            break
+        try:
+            event = json.loads(data)
+        except json.JSONDecodeError as exc:
+            raise ProviderError("모델 응답을 해석하지 못했습니다") from exc
+        if event.get("error"):
+            raise ProviderError("모델 서버가 응답 중 오류를 보냈습니다")
+        if event.get("usage"):
+            usage = Usage(
+                input_tokens=event["usage"].get("prompt_tokens") or 0,
+                output_tokens=event["usage"].get("completion_tokens") or 0,
+            )
+        for choice in event.get("choices") or []:
+            finish_reason = choice.get("finish_reason") or finish_reason
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                yield ModelChunk(text=delta["content"])
+            for part in delta.get("tool_calls") or []:
+                call = calls.setdefault(
+                    part.get("index", 0), {"id": "", "name": "", "arguments": ""}
+                )
+                function = part.get("function") or {}
+                call["id"] = part.get("id") or call["id"]
+                call["name"] = function.get("name") or call["name"]
+                call["arguments"] += function.get("arguments") or ""
+    if finish_reason not in ("stop", "tool_calls", "length"):
+        raise ProviderError("모델 응답이 중간에 끊겼습니다")
+    truncated = finish_reason == "length"
+    yield ModelChunk(
+        tool_calls=[] if truncated else [ToolCall(**calls[i]) for i in sorted(calls)],
+        usage=usage,
+        truncated=truncated,
+    )
 
 
 class GeminiLiveProvider(ModelProvider):
@@ -217,13 +287,13 @@ class GeminiLiveProvider(ModelProvider):
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
         if not self.configured():
             raise ProviderNotConfigured(self.name)
-        raise NotImplementedError(
+        raise ProviderError(
             "Gemini Live 실시간 스트리밍은 Week 1 Day 5에 연결합니다 (/ws/voice 참고)."
         )
-        yield ModelChunk(text="", done=True)  # pragma: no cover - async generator 표식
+        yield ModelChunk()  # pragma: no cover - async generator 표식
 
 
-# 능력(capability)별 기본 프로바이더 우선순위. 마지막에는 항상 stub이 폴백으로 붙는다.
+# 능력(capability)별 기본 프로바이더 우선순위. stub 은 설정된 프로바이더가 없을 때만 쓴다.
 DEFAULT_ROUTING: dict[Capability, tuple[str, ...]] = {
     Capability.VOICE_REALTIME: ("gemini_live", "stub"),
     Capability.REASONING: ("deepseek", "stub"),
@@ -243,6 +313,7 @@ class ModelRouter:
         self._settings = settings
         self._providers = {p.name: p for p in providers}
         self._routing = routing or DEFAULT_ROUTING
+        self._usage = {p.name: {"requests": 0, "total_tokens": 0} for p in providers}
 
     @property
     def providers(self) -> list[ModelProvider]:
@@ -255,44 +326,40 @@ class ModelRouter:
         )
 
     def resolve(self, capability: Capability) -> list[ModelProvider]:
-        """능력에 맞는 프로바이더를 우선순위대로 반환한다 (stub은 항상 마지막)."""
-        order = self._routing.get(capability, ("stub",))
-        resolved: list[ModelProvider] = []
-        for name in order:
-            provider = self._providers.get(name)
-            if provider is not None and provider not in resolved:
-                resolved.append(provider)
-        stub = self._providers.get("stub")
-        if stub is not None and stub not in resolved:
-            resolved.append(stub)
-        return resolved
+        """쓸 수 있는 프로바이더를 우선순위대로 돌려준다.
+
+        stub 은 설정된 실제 프로바이더가 하나도 없을 때만 쓴다. 키가 틀렸거나 서버가
+        실패했는데 스텁 응답으로 가리면 사용자가 문제를 알 수 없기 때문이다.
+        """
+        real = [
+            self._providers[name]
+            for name in self._routing.get(capability, ())
+            if name != "stub" and name in self._providers and self._providers[name].configured()
+        ]
+        return real or [self._providers["stub"]]
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
-        """첫 청크가 나오기 전에 실패하면 다음 프로바이더로 폴백한다."""
-        errors: list[str] = []
+        """첫 청크가 나오기 전에 실패하면 다음 실제 프로바이더로 넘어간다."""
+        error: ProviderError | None = None
         for provider in self.resolve(request.capability):
-            if not provider.configured():
-                errors.append(f"{provider.name}: not configured")
-                continue
+            usage = self._usage[provider.name]
+            usage["requests"] += 1
             started = False
             try:
-                async for chunk in provider.stream(request):
-                    started = True
-                    yield chunk
+                async with aclosing(provider.stream(request)) as chunks:
+                    async for chunk in chunks:
+                        started = True
+                        if chunk.usage:
+                            usage["total_tokens"] += chunk.usage.total
+                        yield chunk
                 return
-            except (ProviderNotConfigured, NotImplementedError) as exc:
+            except ProviderError as exc:
+                logger.warning("provider %s failed: %s", provider.name, exc)
                 if started:
                     raise
-                logger.warning("provider %s skipped: %s", provider.name, exc)
-                errors.append(f"{provider.name}: {exc}")
-                continue
-            except Exception as exc:
-                if started:
-                    raise
-                logger.warning("provider %s failed before first chunk: %s", provider.name, exc)
-                errors.append(f"{provider.name}: {exc}")
-                continue
-        raise RuntimeError("no model provider available: " + "; ".join(errors))
+                error = exc
+        assert error is not None
+        raise error
 
     def list_models(self) -> list[dict[str, Any]]:
         models: list[dict[str, Any]] = []
@@ -306,15 +373,18 @@ class ModelRouter:
                     "configured": provider.configured(),
                     "is_default": provider.name
                     in {names[0] for names in self._routing.values() if names},
+                    **self._usage[provider.name],
                 }
             )
         return models
 
 
-def build_default_router(settings: Settings) -> ModelRouter:
+def build_default_router(
+    settings: Settings, transport: httpx.AsyncBaseTransport | None = None
+) -> ModelRouter:
     providers: list[ModelProvider] = [
         GeminiLiveProvider(settings),
-        DeepSeekProvider(settings),
+        DeepSeekProvider(settings, transport),
         StubProvider(),
     ]
     return ModelRouter(settings, providers)

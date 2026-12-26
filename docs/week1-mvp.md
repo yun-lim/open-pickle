@@ -85,11 +85,11 @@ psql "$OPEN_PICKLE_DATABASE_URL" -c "\dt"        # conversations, messages, task
 **목표**: 키만 넣으면 실제 모델이 붙고, 툴콜 루프까지 돈다.
 
 - [ ] `DeepSeekProvider.stream` 실키로 검증 (스트리밍 SSE, 오류/타임아웃 처리)
-- [ ] 툴콜 루프: 모델 `tool_calls` → `툴 레지스트리` 조회 → 위험도 판정 → (low) 실행 → 결과를 모델에 재투입 → 최종 응답
+- [x] 툴콜 루프: 모델 `tool_calls` → `툴 레지스트리` 조회 → 위험도 판정 → (low) 실행 → 결과를 모델에 재투입 → 최종 응답
 - [ ] `ToolSpec` → OpenAI `tools` 변환 검증, 툴 실행 결과의 `role: tool` 메시지를 대화 로그에 저장
-- [ ] 프로바이더별 `usage` 집계(요청 수, 토큰 수)를 로그/`/api/v1/models` 에 표시
+- [x] 프로바이더별 `usage` 집계(요청 수, 토큰 수)를 로그/`/api/v1/models` 에 표시
 - [ ] 라우팅 환경 변수: `OPEN_PICKLE_ROUTING_REASONING=deepseek` 등으로 능력별 우선순위 변경 가능
-- [ ] 실패 시나리오: 잘못된 키 → StubProvider 폴백 대신 명확한 오류 이벤트(`error.code=provider_error`)
+- [x] 실패 시나리오: 잘못된 키 → StubProvider 폴백 대신 명확한 오류 이벤트(`error.code=provider_error`)
 
 **검증**
 
@@ -102,7 +102,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"                             
 **DoD**
 
 - [ ] 실제 키로 `chat.delta` 스트리밍이 1초 이내 첫 토큰을 보내고 `chat.completed.text` 가 최종 텍스트와 같다.
-- [ ] 툴콜이 필요한 프롬프트에서 모델 → 툴 1회 이상 → 최종 응답까지 이어지고, 각 단계가 `messages` 에 남는다.
+- [x] 툴콜이 필요한 프롬프트에서 모델 → 툴 1회 이상 → 최종 응답까지 이어지고, 각 단계가 `messages` 에 남는다.
 - [ ] 키를 지우면(또는 `FORCE_STUB_MODELS=true`) 모든 요청이 스텁으로 안전하게 폴백한다.
 
 ---
