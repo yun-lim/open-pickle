@@ -45,6 +45,7 @@ class VaultInputTest {
         assertEquals(VaultSave.Unconfirmed, classifyVaultSave(200, """{"id":"vlt_fixture","kind":"login"}""", "login"))
         assertEquals(VaultSave.Unconfirmed, classifyVaultSave(503))
         assertEquals(VaultSave.Unavailable, classifyVaultSave(503, """{"detail":{"code":"vault_disabled"}}"""))
+        assertEquals(VaultSave.Unavailable, classifyVaultSave(503, """{"error":{"code":"vault_disabled","message":"Unavailable"}}"""))
         assertEquals(VaultSave.Invalid, classifyVaultSave(422, "untrusted response"))
     }
 }
