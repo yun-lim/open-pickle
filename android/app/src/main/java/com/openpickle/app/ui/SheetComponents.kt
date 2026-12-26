@@ -1,0 +1,337 @@
+package com.openpickle.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.openpickle.app.R
+import com.openpickle.app.ui.theme.LocalOpenPickleColors
+import kotlinx.coroutines.launch
+
+/**
+ * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다.
+ *
+ * material3 1.3.1은 뒤로 가기 허용 여부를 시트를 만들 때 읽은 값으로 굳힌다. 저장 중에만 닫기를
+ * 막아야 하므로 시트 자체의 뒤로 가기는 끄고, 시트 창 안의 BackHandler가 현재 값을 확인한다.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun OpenPickleSheet(
+    onDismiss: () -> Unit,
+    dismissible: Boolean = true,
+    securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
+    actions: @Composable RowScope.(close: () -> Unit) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val extras = LocalOpenPickleColors.current
+    val scope = rememberCoroutineScope()
+    val canDismiss by rememberUpdatedState(dismissible)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || canDismiss } }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = confirmValueChange,
+    )
+    val close: () -> Unit = {
+        if (canDismiss) {
+            scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnDismiss() }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { currentOnDismiss() },
+        // 키보드나 큰 글자로 시트가 길어져도 상태 표시줄 아래에서 멈춘다.
+        modifier = Modifier.statusBarsPadding(),
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        containerColor = extras.card,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        scrimColor = MaterialTheme.colorScheme.scrim,
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 8.dp, bottom = 10.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .background(extras.sheetHandle, CircleShape),
+            )
+        },
+        properties = ModalBottomSheetProperties(
+            securePolicy = securePolicy,
+            shouldDismissOnBackPress = false,
+        ),
+    ) {
+        BackHandler(onBack = close)
+        Column(Modifier.padding(horizontal = 22.dp)) {
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                content = content,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) { actions(close) }
+        }
+    }
+}
+
+@Composable
+internal fun SheetTitle(title: String, modifier: Modifier = Modifier) {
+    Text(title, style = MaterialTheme.typography.titleLarge, modifier = modifier.semantics { heading() })
+}
+
+@Composable
+internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val extras = LocalOpenPickleColors.current
+    ActionButton(text, onClick, modifier, enabled, container = extras.cta, contentColor = extras.onCta)
+}
+
+@Composable
+internal fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    ActionButton(
+        text, onClick, modifier, enabled,
+        container = LocalOpenPickleColors.current.surfaceSubtle,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    )
+}
+
+@Composable
+private fun ActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    container: Color,
+    contentColor: Color,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(46.dp),
+        shape = MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = container,
+            contentColor = contentColor,
+            disabledContainerColor = container.copy(alpha = 0.38f),
+            disabledContentColor = contentColor.copy(alpha = 0.55f),
+        ),
+        elevation = null,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 화면에 보이는 크기는 작아도 터치 영역은 48dp를 유지하는 텍스트 버튼. */
+@Composable
+internal fun PlainTextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
+        )
+    }
+}
+
+/**
+ * 라벨·입력칸·힌트를 한 입력 요소로 묶어 TalkBack이 함께 읽게 한다.
+ * 값은 저장하지 않으며, 호출하는 쪽의 상태만 그대로 표시한다.
+ */
+@Composable
+internal fun SheetField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    hint: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val extras = LocalOpenPickleColors.current
+    val scheme = MaterialTheme.colorScheme
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { if (isError) error(hint ?: label) },
+        enabled = enabled,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+        cursorBrush = SolidColor(scheme.onSurface),
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        interactionSource = interactions,
+        decorationBox = { innerTextField ->
+            Column(Modifier.alpha(if (enabled) 1f else 0.5f)) {
+                Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier
+                        .padding(top = 5.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .border(
+                            1.dp,
+                            when {
+                                isError -> scheme.error
+                                focused -> scheme.onSurface
+                                else -> extras.hairline
+                            },
+                            MaterialTheme.shapes.medium,
+                        )
+                        .padding(start = 13.dp, end = if (trailing == null) 13.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty() && placeholder != null) {
+                            Text(
+                                placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = extras.inkTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        innerTextField()
+                    }
+                    trailing?.invoke()
+                }
+                hint?.let {
+                    Text(
+                        it,
+                        modifier = Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) scheme.error else extras.inkTertiary,
+                    )
+                }
+            }
+        },
+    )
+}
+
+/** 구분선 사이에 놓는 48dp 이동 행. */
+@Composable
+internal fun SheetLinkRow(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(10.dp))
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Icon(
+            painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp),
+            tint = LocalOpenPickleColors.current.minor,
+        )
+    }
+}
+
+/** 의미색은 글자에만 쓰고 배경은 항상 무채색으로 둔다. */
+@Composable
+internal fun Notice(text: String, color: Color, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(LocalOpenPickleColors.current.surfaceSubtle, MaterialTheme.shapes.medium)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+        color = color,
+    )
+}
+
+@Composable
+internal fun IconAction(
+    @DrawableRes icon: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(icon), contentDescription, Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

@@ -6,7 +6,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -23,6 +22,7 @@ import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
 import com.openpickle.app.ui.VaultInputDialog
 import com.openpickle.app.ui.ScheduleListDialog
+import com.openpickle.app.ui.theme.OpenPickleTheme
 
 /**
  * Open Pickle Android — 얇은 클라이언트의 단일 화면 진입점.
@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
         val store = ConnectionSettingsStore(this)
 
         setContent {
-            MaterialTheme {
+            OpenPickleTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var saved by remember { mutableStateOf(store.load()) }
                     var editing by remember { mutableStateOf(saved == null) }
