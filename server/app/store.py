@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from . import schemas as s
@@ -110,6 +110,16 @@ class Store(Protocol):
 
     async def expire_approval(self, approval_id: str) -> s.Approval | None:
         """TTL 만료를 기록한다. 이미 결정된 승인은 건드리지 않고 None을 돌려준다."""
+        ...
+
+    async def start_execution(self, approval_id: str) -> s.Approval | None:
+        """승인된 작업의 실행 시작을 원자적으로 기록한다. 승인되지 않았거나 이미 시작했으면 None."""
+        ...
+
+    async def finish_execution(
+        self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
+    ) -> None:
+        """시작한 실행의 결과를 기록한다. 이미 결과가 있으면 바꾸지 않는다."""
         ...
 
     async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse: ...
@@ -366,6 +376,21 @@ class InMemoryStore:
         if approval is None or approval.status != s.ApprovalStatus.PENDING:
             return None
         return self._mark_expired(approval)
+
+    async def start_execution(self, approval_id: str) -> s.Approval | None:
+        approval = await self.get_approval(approval_id)
+        if approval.status != s.ApprovalStatus.APPROVED or approval.execution is not None:
+            return None
+        updated = approval.model_copy(update={"execution": "started"})
+        self.approvals[approval_id] = updated
+        return updated
+
+    async def finish_execution(
+        self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
+    ) -> None:
+        approval = await self.get_approval(approval_id)
+        if approval.execution == "started":
+            self.approvals[approval_id] = approval.model_copy(update={"execution": outcome})
 
     # --- 기기 / 알림 ---
 

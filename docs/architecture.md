@@ -119,9 +119,9 @@ embedding              (Week 3) 로컬 임베딩      → stub
 툴 호출 요청
    │
    ▼
-위험도 판정 (RiskClassifier)
+위험도 판정 (approvals.assess_risk: 툴에 선언된 위험도가 하한, 인자 검사는 올리기만)
    ├─ low    ──► 자동 실행 (읽기 전용 조회 등)                       [auto_approve_max_risk=low]
-   ├─ medium ──► 실행 후 알림 (되돌릴 수 있는 초안 작성 등)
+   ├─ medium ──► 기본은 high 와 같음. auto_approve_max_risk=medium 이면 자동 실행
    └─ high   ──► Approval 생성 (status=pending, expires_at=now+TTL)
                   │  publish: approval.requested  (WS) + notification.created (outbox)
                   ▼
@@ -138,7 +138,11 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **고위험(high) 예시**: 메시지·메일 발송, 결제/구매, 파일·데이터 삭제, 공개 게시, 전화, 계정 설정 변경, 폼 제출.
 - **승인 객체**(`Approval`): `tool_name`, `summary`(사용자에게 보여 줄 한 줄), `risk`, `arguments`, `expires_at`, `status(pending|approved|rejected|expired)`.
 - **TTL 만료**: 기본 300초(`OPEN_PICKLE_APPROVAL_TTL_SECONDS`). 시간 안에 결정이 없으면 `expired` 로 기록하고 태스크를 취소한다 (기본 거절 원칙).
-- **중복 결정 방지**: 이미 결정/만료된 승인에 대한 재요청은 `409 Conflict`.
+- **중복 결정**: 같은 결정을 다시 보내면 상태나 이벤트를 바꾸지 않고 `200` 으로 답한다. 반대 결정과 만료 뒤의 결정은 `409 Conflict`.
+- **승인된 인자로 한 번만 실행**: 서버는 `approvals.arguments` 에 저장된 값만 실행하고, 실행 직전에 `approvals.execution=started` 를 원자적으로 기록한다. 인자가 달라지면 새 승인이 필요하다.
+- **미확인**: 실행 중 시간이 초과되거나, 연결이 끊기거나, 런타임이 재시작되면 `execution=unknown` 으로 남기고 다시 실행하지 않는다. 태스크는 `failed` 가 된다.
+- **완료 검증**: 답변 끝의 `[실행 기록]` 은 모델이 아니라 서버가 실제 실행 결과로 붙인다. 승인된 작업이 끝내 실패하면 모델이 성공했다고 답해도 태스크를 `completed` 로 두지 않는다.
+- **시간 상한**: 사용자의 승인을 기다리는 시간은 `agent_max_seconds` 에서 뺀다.
 - **스캐폴딩 데모**: 채팅 텍스트가 `!demo-approval <요약>` 로 시작하면 위 전체 흐름을 스텁으로 시뮬레이션한다 (`demo.high_risk_action`, risk=high).
 - **알림**: 승인 요청은 `notification_outbox` 에도 적재되어 앱이 폴링(`GET .../notifications/outbox`)이나 WS 로 받을 수 있다.
 
@@ -194,7 +198,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 
 - **소유·통제**: export/전체 삭제 API 와 UI 를 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
 - `app/store.py` 의 `Store` 인터페이스를 `InMemoryStore` 와 `PostgresStore`(`app/postgres_store.py`)가 함께 구현하고 `OPEN_PICKLE_STORE` 로 고른다.
-- 재시작하면 대기 중이던 승인은 `expires_at` 까지 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던 태스크는 다시 실행하지 않고 `failed` 로 남긴다. Postgres 에 연결하지 못하면 런타임은 시작하지 않는다. 이 복구는 런타임 프로세스가 하나라고 전제한다.
+- 재시작하면 대기 중이던 승인은 `expires_at` 까지 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던 태스크는 다시 실행하지 않고 `failed` 로 남긴다. 재시작 뒤 승인되면 모델 대화는 잇지 않고, 승인된 작업만 실행해 결과를 알린다. Postgres 에 연결하지 못하면 런타임은 시작하지 않는다. 이 복구는 런타임 프로세스가 하나라고 전제한다.
 
 ### 3.7 툴 레이어와 브라우저 워커 (`app/tools/browser_worker.py`)
 

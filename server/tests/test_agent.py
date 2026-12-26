@@ -188,9 +188,9 @@ def test_risky_tools_never_run_without_approval(deepseek, risk):
         return "ran"
 
     client, sent = deepseek(
-        [tool_reply("probe"), text_reply("못 했습니다")], auto_approve_max_risk="high"
+        [tool_reply("probe"), text_reply("못 했습니다")]
     )
     client.app.state.runtime.tools = make_registry(risk, handler)
-    wait_for_task(client, chat(client)["task_id"], "completed")
+    wait_for_task(client, chat(client)["task_id"], "waiting_approval")
     assert ran == []
-    assert "승인" in sent[1]["messages"][-1]["content"]
+    assert len(sent) == 1
