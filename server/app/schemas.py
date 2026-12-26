@@ -76,6 +76,9 @@ class ModelInfo(APIModel):
     capabilities: list[str]
     configured: bool
     is_default: bool = False
+    # 런타임이 시작된 뒤의 누적값
+    requests: int = 0
+    total_tokens: int = 0
 
 
 class ModelListResponse(APIModel):
@@ -104,7 +107,7 @@ class ChatMessageResponse(APIModel):
 class ChatMessage(APIModel):
     id: str
     conversation_id: str
-    role: Literal["user", "assistant", "system"]
+    role: Literal["user", "assistant", "system", "tool"]
     text: str
     task_id: str | None = None
     created_at: datetime

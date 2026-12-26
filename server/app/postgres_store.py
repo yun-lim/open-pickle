@@ -66,6 +66,12 @@ class PostgresStore:
             await self.pool.fetchval("SELECT 1")
         return "postgres"
 
+    async def add_audit(
+        self, actor: str, action: str, target: str, detail: dict[str, Any]
+    ) -> None:
+        async with self.pool.acquire() as conn:
+            await _audit(conn, actor, action, target, detail)
+
     async def list_audit(self) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
             "SELECT actor, action, target, detail FROM audit_log ORDER BY id"

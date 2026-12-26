@@ -5,9 +5,12 @@ from .model_router import (
     ModelProvider,
     ModelRequest,
     ModelRouter,
+    ProviderError,
     ProviderNotConfigured,
     StubProvider,
+    ToolCall,
     ToolSpec,
+    Usage,
     build_default_router,
 )
 
@@ -17,8 +20,11 @@ __all__ = [
     "ModelProvider",
     "ModelRequest",
     "ModelRouter",
+    "ProviderError",
     "ProviderNotConfigured",
     "StubProvider",
+    "ToolCall",
     "ToolSpec",
+    "Usage",
     "build_default_router",
 ]

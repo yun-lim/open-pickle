@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     force_stub_models: bool = False
     request_timeout_seconds: float = 60.0
 
+    # --- 실행 상한 (메시지 하나를 처리하는 동안) ---
+    agent_max_steps: int = Field(default=8, ge=1)
+    agent_max_seconds: float = Field(default=120.0, gt=0)
+    agent_max_tokens: int = Field(default=50_000, ge=1)
+    agent_max_same_failures: int = Field(default=3, ge=1)
+
     # --- 승인 게이트 ---
     approval_ttl_seconds: int = 300
     # TTL이 지나도록 응답이 없으면 어떤 결정을 기록할지 (기본: 거절)

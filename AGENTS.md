@@ -116,7 +116,7 @@
 
 | 영역 | 근거 · 한계 |
 | --- | --- |
-| DeepSeek 프로바이더 | SSE 스트리밍 코드 있음, 실키 미검증, 툴콜 루프·usage 집계·`provider_error` 없음 (`model_router.py:119`) |
+| DeepSeek·툴 루프 | 스트리밍, 툴 호출, 사용량 집계, 오류 구분, 실행 상한 (`app/agent.py`, `app/router/model_router.py`). 실제 키는 미검증, 승인이 필요한 툴은 #11 전까지 거부 |
 | Gemini Live | `stream()` 이 항상 `NotImplementedError` (`model_router.py:216`); `/ws/voice` 는 `voice.bridge.not_implemented` 만 반환 (`main.py:677,709`) |
 | 승인 게이트 | `!demo-approval` 시뮬레이션만 (`main.py:184,230`); 실제 툴 호출 경로·위험도 분류·범위 대조 없음 |
 | 브라우저 워커 | `browser_worker.py:108` 코드 있으나 어디서도 import 안 됨; Playwright CDP 실연결 미검증; `snapshot()` 의 `screenshot_path` 항상 None; `click/fill` 에 도메인 재검사 없음; `PROFILE` 모드·`max_steps_per_task` 미구현 |

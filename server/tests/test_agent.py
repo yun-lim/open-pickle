@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from app.router import ToolSpec, build_default_router
+from app.schemas import RiskLevel
+from app.tools.registry import Tool, ToolRegistry
+
+from .conftest import TOKEN
+from .test_runtime import receive_until, wait_for_task
+
+KEY = "test-key-value"
+
+
+def sse(*events):
+    lines = [f"data: {json.dumps(e)}\n\n" for e in events]
+    return httpx.Response(200, text=": keep-alive\n\n" + "".join(lines) + "data: [DONE]\n\n")
+
+
+def text_reply(*parts, tokens=10, finish="stop"):
+    return sse(
+        *({"choices": [{"delta": {"content": p}}]} for p in parts),
+        {"choices": [{"delta": {}, "finish_reason": finish}]},
+        {"choices": [], "usage": {"prompt_tokens": tokens, "completion_tokens": 0}},
+    )
+
+
+def tool_reply(name, arguments="{}", tokens=10):
+    half = len(arguments) // 2
+    first = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": arguments[:half]}}
+    second = {"index": 0, "function": {"arguments": arguments[half:]}}
+    return sse(
+        {"choices": [{"delta": {"tool_calls": [first]}}]},
+        {"choices": [{"delta": {"tool_calls": [second]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        {"choices": [], "usage": {"prompt_tokens": tokens, "completion_tokens": 0}},
+    )
+
+
+@pytest.fixture
+def deepseek(make_client):
+    def start(replies, **overrides):
+        """replies 의 마지막 응답은 계속 반복한다. 보낸 요청 본문을 함께 돌려준다."""
+        sent = []
+        replies = list(replies)
+
+        def handle(request):
+            assert request.headers["authorization"] == f"Bearer {KEY}"
+            sent.append(json.loads(request.content))
+            reply = replies.pop(0) if len(replies) > 1 else replies[0]
+            if isinstance(reply, Exception):
+                raise reply
+            return httpx.Response(reply.status_code, content=reply.content)
+
+        client = make_client(force_stub_models=False, DEEPSEEK_API_KEY=KEY, **overrides)
+        runtime = client.app.state.runtime
+        runtime.router = build_default_router(runtime.settings, httpx.MockTransport(handle))
+        return client, sent
+
+    return start
+
+
+def chat(client, text="안녕", conversation_id=None):
+    body = {"text": text, "conversation_id": conversation_id}
+    return client.post("/api/v1/chat/messages", json=body).json()
+
+
+def failed_chat(client):
+    """실패로 끝나는 메시지를 보내고 (task, error 이벤트) 를 돌려준다."""
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        accepted = chat(client)
+        error = receive_until(ws, "error")[-1]["data"]
+    return wait_for_task(client, accepted["task_id"], "failed"), error
+
+
+def test_tool_round_trip_streams_and_is_recorded(deepseek):
+    client, sent = deepseek(
+        [
+            tool_reply("get_current_time", '{"timezone": "UTC"}'),
+            text_reply("지금은 ", "낮입니다"),
+        ]
+    )
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        accepted = chat(client, "몇 시야?")
+        events = receive_until(ws, "chat.completed")
+    assert [e["data"]["delta"] for e in events if e["type"] == "chat.delta"] == ["지금은 ", "낮입니다"]
+    assert events[-1]["data"]["text"] == "지금은 낮입니다"
+    wait_for_task(client, accepted["task_id"], "completed")
+
+    call, result = sent[1]["messages"][-2:]
+    assert call["tool_calls"][0]["function"]["arguments"] == '{"timezone": "UTC"}'
+    assert result["tool_call_id"] == call["tool_calls"][0]["id"]
+    assert "UTC" in result["content"]
+
+    messages = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
+    ).json()["items"]
+    assert [m["role"] for m in messages] == ["user", "tool", "assistant"]
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    assert {"tool_name": "get_current_time", "ok": True} in [e["detail"] for e in audit]
+    models = {m["id"]: m for m in client.get("/api/v1/models").json()["models"]}
+    assert (models["deepseek"]["requests"], models["deepseek"]["total_tokens"]) == (2, 20)
+
+
+def test_earlier_messages_are_sent_in_order(deepseek):
+    client, sent = deepseek([text_reply("첫 답"), text_reply("둘째 답")])
+    first = chat(client, "첫 질문")
+    wait_for_task(client, first["task_id"], "completed")
+    second = chat(client, "둘째 질문", first["conversation_id"])
+    wait_for_task(client, second["task_id"], "completed")
+    assert [(m["role"], m["content"]) for m in sent[1]["messages"][1:]] == [
+        ("user", "첫 질문"),
+        ("assistant", "첫 답"),
+        ("user", "둘째 질문"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        (httpx.Response(401, json={"error": {"message": KEY}}), "API 키"),
+        (httpx.Response(402), "잔액"),
+        (httpx.Response(429), "너무 많습니다"),
+        (httpx.Response(503), "모델 서버에 문제"),
+        (httpx.ReadTimeout("slow"), "너무 늦어"),
+        (httpx.ConnectError("10.1.2.3 refused"), "연결하지 못했습니다"),
+        (sse({"choices": [{"delta": {"content": "중간"}}]}), "끊겼습니다"),
+    ],
+)
+def test_provider_failure_is_reported_not_hidden_by_stub(deepseek, reply, expected):
+    client, _ = deepseek([reply])
+    task, error = failed_chat(client)
+    assert error["code"] == "provider_error"
+    assert expected in error["message"] == task["error"]
+    assert KEY not in error["message"] and "10.1.2.3" not in error["message"]
+
+
+def test_stub_is_used_only_without_a_key(make_client):
+    client = make_client(force_stub_models=False)
+    task = wait_for_task(client, chat(client)["task_id"], "completed")
+    assert "스텁" in task["result"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "limits", "expected", "requests"),
+    [
+        (tool_reply("get_current_time"), {"agent_max_steps": 2}, "2단계", 2),
+        (tool_reply("get_current_time", tokens=60), {"agent_max_tokens": 100}, "토큰", 2),
+        (text_reply("긴 답", finish="length"), {}, "토큰", 1),
+        (tool_reply("no_such_tool"), {}, "3번 반복", 3),
+        (tool_reply("get_current_time", "not json"), {}, "3번 반복", 3),
+        (tool_reply("get_current_time", '{"timezone": "../etc"}'), {}, "3번 반복", 3),
+    ],
+)
+def test_limits_stop_the_task(deepseek, reply, limits, expected, requests):
+    client, sent = deepseek([reply], **limits)
+    task, error = failed_chat(client)
+    assert error["code"] == "limit_exceeded"
+    assert expected in task["error"]
+    assert len(sent) == requests
+
+
+def make_registry(risk, handler):
+    return ToolRegistry([Tool(ToolSpec("probe", "테스트"), risk, handler)])
+
+
+def test_time_limit_stops_a_hanging_tool(deepseek):
+    async def hang(arguments):
+        await asyncio.sleep(60)
+
+    client, _ = deepseek([tool_reply("probe")], agent_max_seconds=0.3)
+    client.app.state.runtime.tools = make_registry(RiskLevel.LOW, hang)
+    _, error = failed_chat(client)
+    assert error["code"] == "limit_exceeded"
+    assert "0.3초" in error["message"]
+
+
+@pytest.mark.parametrize("risk", [RiskLevel.MEDIUM, RiskLevel.HIGH])
+def test_risky_tools_never_run_without_approval(deepseek, risk):
+    ran = []
+
+    async def handler(arguments):
+        ran.append(arguments)
+        return "ran"
+
+    client, sent = deepseek(
+        [tool_reply("probe"), text_reply("못 했습니다")], auto_approve_max_risk="high"
+    )
+    client.app.state.runtime.tools = make_registry(risk, handler)
+    wait_for_task(client, chat(client)["task_id"], "completed")
+    assert ran == []
+    assert "승인" in sent[1]["messages"][-1]["content"]

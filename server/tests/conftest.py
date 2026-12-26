@@ -42,7 +42,8 @@ def database_url() -> str:
 
 
 def build_client(**overrides: object) -> TestClient:
-    settings = Settings(_env_file=None, api_token=TOKEN, force_stub_models=True, **overrides)
+    options = {"force_stub_models": True, **overrides}
+    settings = Settings(_env_file=None, api_token=TOKEN, **options)
     return TestClient(create_app(settings), headers={"Authorization": f"Bearer {TOKEN}"})
 
 
