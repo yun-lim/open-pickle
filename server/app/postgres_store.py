@@ -12,6 +12,7 @@ from . import schemas as s
 from .store import (
     AUDITED_TASK_STATUSES,
     ApprovalAlreadyDecided,
+    ApprovalExpired,
     ApprovalNotFound,
     CursorNotFound,
     new_id,
@@ -276,13 +277,20 @@ class PostgresStore:
         return [s.Approval(**r) for r in rows]
 
     async def _resolve_approval(
-        self, approval_id: str, status: s.ApprovalStatus, note: str | None, actor: str
+        self,
+        approval_id: str,
+        status: s.ApprovalStatus,
+        note: str | None,
+        actor: str,
+        *,
+        only_before_expiry: bool = False,
     ) -> s.Approval | None:
+        expiry_condition = " AND expires_at > now()" if only_before_expiry else ""
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                """
+                f"""
                 UPDATE approvals SET status = $2, decision_note = $3, decided_at = now()
-                WHERE id = $1 AND status = 'pending' RETURNING *
+                WHERE id = $1 AND status = 'pending'{expiry_condition} RETURNING *
                 """,
                 approval_id,
                 status.value,
@@ -301,13 +309,25 @@ class PostgresStore:
         status = (
             s.ApprovalStatus.APPROVED if decision == "approve" else s.ApprovalStatus.REJECTED
         )
-        approval = await self._resolve_approval(approval_id, status, note, "user")
-        if approval is None:
-            current = await self.get_approval(approval_id)
-            raise ApprovalAlreadyDecided(
-                f"approval {approval_id} is already {current.status.value}"
-            )
-        return approval
+        approval = await self._resolve_approval(
+            approval_id, status, note, "user", only_before_expiry=True
+        )
+        if approval is not None:
+            return approval
+        # 결정하지 못했다: 이미 결정됐거나, 결정 시점에 이미 만료됐다.
+        expired = await self._resolve_approval(
+            approval_id,
+            s.ApprovalStatus.EXPIRED,
+            "ttl_expired_default_reject",
+            "system",
+        )
+        if expired is not None:
+            # 만료 타이머가 돌지 않았더라도 결정 시점에 만료됐으면 실행하지 않는다 (기본 거절).
+            raise ApprovalExpired(f"approval {approval_id} is expired")
+        current = await self.get_approval(approval_id)
+        raise ApprovalAlreadyDecided(
+            f"approval {approval_id} is already {current.status.value}"
+        )
 
     async def expire_approval(self, approval_id: str) -> s.Approval | None:
         return await self._resolve_approval(

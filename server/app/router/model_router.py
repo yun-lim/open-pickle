@@ -336,7 +336,14 @@ class ModelRouter:
             for name in self._routing.get(capability, ())
             if name != "stub" and name in self._providers and self._providers[name].configured()
         ]
-        return real or [self._providers["stub"]]
+        if real:
+            return real
+        stub = self._providers.get("stub")
+        if stub is not None:
+            return [stub]
+        raise ProviderNotConfigured(
+            "사용할 수 있는 모델이 없습니다. 서버 .env 에 모델 API 키를 넣어 주세요"
+        )
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
         """첫 청크가 나오기 전에 실패하면 다음 실제 프로바이더로 넘어간다."""

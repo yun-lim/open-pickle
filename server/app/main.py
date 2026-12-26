@@ -24,6 +24,7 @@ WebSocket
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 from collections.abc import Coroutine
@@ -57,6 +58,7 @@ from .postgres_store import PostgresStore
 from .router import ModelRouter, ProviderError, build_default_router
 from .store import (
     ApprovalAlreadyDecided,
+    ApprovalExpired,
     ApprovalNotFound,
     CursorNotFound,
     InMemoryStore,
@@ -185,6 +187,18 @@ def _ws_event(event_type: str, data: dict[str, Any]) -> dict[str, Any]:
 
 def _ws_error(code: str, message: str) -> dict[str, Any]:
     return _ws_event("error", {"code": code, "message": message})
+
+
+# REST ChatMessageRequest.text 와 같은 WS chat.message 상한 (schemas.WsClientMessage.text)
+WS_TEXT_MAX_LENGTH = 8000
+APPROVAL_EXPIRED_MESSAGE = "승인 시간이 만료되어 거절되었습니다 (기본 거절)"
+
+
+def _ws_validation_message(exc: ValidationError) -> str:
+    for error in exc.errors():
+        if error.get("type") == "string_too_long" and tuple(error.get("loc", ())) == ("text",):
+            return f"text 는 {WS_TEXT_MAX_LENGTH}자 이하여야 합니다"
+    return "WebSocket 메시지 형식이 올바르지 않습니다"
 
 
 # ---------------------------------------------------------------------------
@@ -348,7 +362,7 @@ async def _finish_approval_demo(
                 task = await rt.store.update_task(
                     approval.task_id,
                     status=s.TaskStatus.CANCELED,
-                    error="승인 시간이 만료되어 거절되었습니다 (기본 거절)",
+                    error=APPROVAL_EXPIRED_MESSAGE,
                 )
                 await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
                 await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
@@ -383,7 +397,26 @@ async def _finish_approval_demo(
 async def _apply_approval_decision(
     rt: Runtime, approval_id: str, decision: str, note: str | None
 ) -> tuple[s.Approval, s.Task]:
-    approval = await rt.store.decide_approval(approval_id, decision, note)
+    try:
+        approval = await rt.store.decide_approval(approval_id, decision, note)
+    except ApprovalExpired:
+        # 타이머가 만료를 기록하지 못했어도 결정 시점에 만료됐다. 실행하지 않고 태스크를 취소한다.
+        approval = await rt.store.get_approval(approval_id)
+        task = await rt.store.get_task(approval.task_id)
+        if task is not None and task.status not in (
+            s.TaskStatus.COMPLETED,
+            s.TaskStatus.FAILED,
+            s.TaskStatus.CANCELED,
+        ):
+            task = await rt.store.update_task(
+                task.id, status=s.TaskStatus.CANCELED, error=APPROVAL_EXPIRED_MESSAGE
+            )
+            await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
+            await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        waiter = rt.approval_waiters.get(approval_id)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(None)
+        raise
     task = await rt.store.get_task(approval.task_id)
     if task is None:
         raise ApprovalNotFound(approval_id)
@@ -628,6 +661,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except ApprovalNotFound:
             raise HTTPException(status_code=404, detail="approval not found")
+        except ApprovalExpired:
+            raise HTTPException(
+                status_code=409, detail="승인 시간이 만료되어 실행하지 않았습니다"
+            )
         except ApprovalAlreadyDecided as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return s.ApprovalDecisionResponse(approval=approval, task=task)
@@ -742,12 +779,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         send_task = asyncio.create_task(sender())
         try:
             while True:
-                payload = await websocket.receive_json()
+                raw = await websocket.receive()
+                if raw.get("type") == "websocket.disconnect":
+                    break
+                text = raw.get("text")
+                if raw.get("bytes") is not None or text is None:
+                    # 이진 프레임 등 JSON 텍스트가 아닌 프레임: 연결을 유지하고 오류만 알린다.
+                    await websocket.send_json(
+                        _ws_error("invalid_message", "텍스트(JSON) 프레임만 지원합니다")
+                    )
+                    continue
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    await websocket.send_json(
+                        _ws_error("invalid_message", "WebSocket 메시지는 JSON 이어야 합니다")
+                    )
+                    continue
                 try:
                     message = s.WsClientMessage.model_validate(payload)
-                except ValidationError:
+                except ValidationError as exc:
                     await websocket.send_json(
-                        _ws_error("invalid_message", "WebSocket 메시지 형식이 올바르지 않습니다")
+                        _ws_error("invalid_message", _ws_validation_message(exc))
                     )
                     continue
 
@@ -788,6 +841,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     except ApprovalNotFound:
                         await websocket.send_json(
                             _ws_error("approval_not_found", "승인 요청을 찾을 수 없습니다")
+                        )
+                    except ApprovalExpired:
+                        await websocket.send_json(
+                            _ws_error(
+                                "approval_expired",
+                                "승인 시간이 만료되어 실행하지 않았습니다",
+                            )
                         )
                     except ApprovalAlreadyDecided as exc:
                         await websocket.send_json(_ws_error("approval_conflict", str(exc)))

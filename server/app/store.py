@@ -28,6 +28,10 @@ class ApprovalAlreadyDecided(RuntimeError):
     pass
 
 
+class ApprovalExpired(ApprovalAlreadyDecided):
+    """결정 시점에 이미 expires_at 이 지난 승인. 만료로 기록하고 실행하지 않는다."""
+
+
 class CursorNotFound(ValueError):
     pass
 
@@ -325,6 +329,10 @@ class InMemoryStore:
             raise ApprovalAlreadyDecided(
                 f"approval {approval_id} is already {approval.status.value}"
             )
+        if approval.expires_at <= utcnow():
+            # 만료 타이머가 돌지 않았더라도 결정 시점에 만료됐으면 실행하지 않는다 (기본 거절).
+            self._mark_expired(approval)
+            raise ApprovalExpired(f"approval {approval_id} is expired")
         new_status = (
             s.ApprovalStatus.APPROVED if decision == "approve" else s.ApprovalStatus.REJECTED
         )
@@ -341,10 +349,7 @@ class InMemoryStore:
         )
         return updated
 
-    async def expire_approval(self, approval_id: str) -> s.Approval | None:
-        approval = self.approvals.get(approval_id)
-        if approval is None or approval.status != s.ApprovalStatus.PENDING:
-            return None
+    def _mark_expired(self, approval: s.Approval) -> s.Approval:
         updated = approval.model_copy(
             update={
                 "status": s.ApprovalStatus.EXPIRED,
@@ -352,9 +357,15 @@ class InMemoryStore:
                 "decision_note": "ttl_expired_default_reject",
             }
         )
-        self.approvals[approval_id] = updated
-        self._audit("system", "approval.expired", approval_id, {"task_id": approval.task_id})
+        self.approvals[approval.id] = updated
+        self._audit("system", "approval.expired", approval.id, {"task_id": approval.task_id})
         return updated
+
+    async def expire_approval(self, approval_id: str) -> s.Approval | None:
+        approval = self.approvals.get(approval_id)
+        if approval is None or approval.status != s.ApprovalStatus.PENDING:
+            return None
+        return self._mark_expired(approval)
 
     # --- 기기 / 알림 ---
 

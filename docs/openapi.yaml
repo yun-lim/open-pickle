@@ -615,6 +615,7 @@ components:
           type: string
           minLength: 1
           maxLength: 8000
+          description: 공백만 있는 문자열은 422 로 거부합니다
         stream:
           type: boolean
           default: true
@@ -966,7 +967,10 @@ components:
           type: [string, 'null']
         text:
           type: [string, 'null']
-          description: chat.message 일 때 필수
+          maxLength: 8000
+          description: |
+            chat.message 일 때 필수. 공백만 있으면 error `empty_text`,
+            8000자 초과·그 밖의 스키마 위반은 error `invalid_message` (연결 유지)
         approval_id:
           type: [string, 'null']
           description: approval.decision 일 때 필수
