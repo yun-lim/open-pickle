@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,9 +30,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.RuntimeApiClient
+import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.data.RuntimeApiClient.ApprovalEventData
 import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
@@ -39,6 +51,8 @@ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import java.io.IOException
+import java.time.Instant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -54,6 +68,7 @@ private data class ChatBubble(
     val id: String,
     val fromUser: Boolean,
     val text: String,
+    val unconfirmed: Boolean = false,
 )
 
 @Composable
@@ -64,6 +79,7 @@ fun ChatScreen(
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
+    val listState = rememberLazyListState()
 
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
     var input by remember { mutableStateOf("") }
@@ -75,6 +91,19 @@ fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var nextLocalId by remember { mutableStateOf(0L) }
+    var unconfirmedDraft by remember { mutableStateOf<String?>(null) }
+    var now by remember { mutableStateOf(Instant.now()) }
+
+    LaunchedEffect(pendingApprovals.isNotEmpty()) {
+        if (pendingApprovals.isNotEmpty()) {
+            while (true) {
+                now = Instant.now()
+                delay(1_000)
+            }
+        }
+    }
 
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { connection ->
@@ -133,7 +162,7 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             bubbles = finalizeBubble(bubbles, d.messageId, d.text)
-                            taskStatus = "완료"
+                            taskStatus = "답변 수신됨"
                         }
                 }
                 "task.updated" -> event.data?.let { data ->
@@ -161,7 +190,7 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             bubbles = bubbles + ChatBubble(
-                                id = "err-${System.currentTimeMillis()}",
+                                id = "err-${nextLocalId++}",
                                 fromUser = false,
                                 text = "[오류] ${d.message}",
                             )
@@ -174,37 +203,54 @@ fun ChatScreen(
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() || sending || unconfirmedDraft != null) return
+        sending = true
         input = ""
-        bubbles = bubbles + ChatBubble("u-${System.currentTimeMillis()}", true, text)
+        val bubbleId = "u-${nextLocalId++}"
+        bubbles = bubbles + ChatBubble(bubbleId, true, text)
+        val targetConversation = conversationId
         scope.launch {
-            runCatching { apiClient.sendMessage(text, conversationId) }
-                .onSuccess { res ->
-                    conversationId = res.conversationId
-                    taskStatus = "태스크 ${res.taskId} 접수됨"
-                }
-                .onFailure { e ->
-                    bubbles = bubbles + ChatBubble(
-                        id = "err-${System.currentTimeMillis()}",
-                        fromUser = false,
-                        text = "전송 실패: ${e.message ?: "런타임 연결을 확인하세요"}",
-                    )
-                }
+            try {
+                val res = apiClient.sendMessage(text, targetConversation)
+                conversationId = res.conversationId
+                taskStatus = "태스크 ${res.taskId} 접수됨"
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                // A lost response is not proof the server missed the message. Never replay it here.
+                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(unconfirmed = true) else it }
+                unconfirmedDraft = text
+            } finally {
+                sending = false
+            }
         }
     }
 
     fun decide(approval: ApprovalDto, decision: String) {
-        if (!approvalsSynced || approval.id !in pendingApprovals || approval.id in decidingIds) return
+        val latest = pendingApprovals[approval.id] ?: return
+        if (latest != approval || approvalAvailability(latest, approvalsSynced, approval.id in decidingIds, Instant.now())
+            != ApprovalAvailability.Actionable
+        ) return
         decidingIds = decidingIds + approval.id
         scope.launch {
             try {
-                apiClient.decideApproval(approval.id, decision)
+                val result = apiClient.decideApproval(approval.id, decision)
                 pendingApprovals = pendingApprovals - approval.id
+                taskStatus = when (result.approval.status) {
+                    "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
+                    "rejected" -> "거절 기록됨"
+                    "expired" -> "승인 만료됨"
+                    else -> "승인 상태: ${result.approval.status}"
+                }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
-                taskStatus = "승인 처리 결과를 확인하지 못했습니다. 대기 목록을 다시 불러오세요."
-                approvalsSynced = false
-                canRetryNow = true
+                if (error is RuntimeHttpException && error.approvalExpired) {
+                    pendingApprovals = pendingApprovals - approval.id
+                    taskStatus = "승인 시간이 만료되어 실행하지 않았습니다."
+                } else {
+                    taskStatus = "승인 처리 결과를 확인하지 못했습니다. 대기 목록을 다시 불러오세요."
+                    approvalsSynced = false
+                    canRetryNow = true
+                }
             } finally {
                 decidingIds = decidingIds - approval.id
             }
@@ -238,10 +284,16 @@ fun ChatScreen(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        if (pendingApprovals.isNotEmpty()) {
+            OutlinedButton(onClick = { scope.launch { listState.scrollToItem(0) } }) {
+                Text("대기 승인 ${pendingApprovals.size}건 보기")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
 
         // 승인 카드와 메시지를 함께 스크롤하고 승인 ID 별로 갱신한다.
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -250,7 +302,7 @@ fun ChatScreen(
             items(pendingApprovals.values.toList(), key = { "approval:${it.id}" }) { approval ->
                 ApprovalCard(
                     approval = approval,
-                    enabled = approvalsSynced && approval.id !in decidingIds,
+                    availability = approvalAvailability(approval, approvalsSynced, approval.id in decidingIds, now),
                     onApprove = { decide(approval, "approve") },
                     onReject = { decide(approval, "reject") },
                 )
@@ -268,6 +320,19 @@ fun ChatScreen(
             )
         }
 
+        unconfirmedDraft?.let { draft ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있어 자동으로 다시 보내지 않습니다.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = input.isBlank(), onClick = {
+                        input = draft
+                        unconfirmedDraft = null
+                    }) { Text("입력칸에 복사") }
+                    OutlinedButton(onClick = { unconfirmedDraft = null }) { Text("닫기") }
+                }
+            }
+        }
+
         // 입력 줄
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -281,8 +346,8 @@ fun ChatScreen(
                 maxLines = 4,
             )
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { send() }) {
-                Text("전송")
+            Button(onClick = { send() }, enabled = input.isNotBlank() && !sending && unconfirmedDraft == null) {
+                Text(if (sending) "전송 중" else "전송")
             }
         }
     }
@@ -302,19 +367,49 @@ private fun BubbleRow(bubble: ChatBubble) {
                 MaterialTheme.colorScheme.surfaceVariant
             },
         ) {
-            Text(
-                text = bubble.text,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                SelectionContainer {
+                    if (bubble.fromUser) {
+                        Text(bubble.text, style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        AssistantReplyText(bubble.text)
+                    }
+                }
+                if (bubble.unconfirmed) {
+                    Text("전송 미확인", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 }
 
 @Composable
+private fun AssistantReplyText(reply: String) {
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(reply, linkColor) {
+        buildAnnotatedString {
+            parseAssistantReply(reply).forEach { span ->
+                when (span.style) {
+                    ReplyStyle.Link -> withLink(
+                        LinkAnnotation.Url(
+                            checkNotNull(span.url),
+                            TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                        ),
+                    ) { append(span.text) }
+                    ReplyStyle.Bold, ReplyStyle.Heading -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
+                    ReplyStyle.Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(span.text) }
+                    ReplyStyle.Plain -> append(span.text)
+                }
+            }
+        }
+    }
+    Text(annotated, style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
 private fun ApprovalCard(
     approval: ApprovalDto,
-    enabled: Boolean,
+    availability: ApprovalAvailability,
     onApprove: () -> Unit,
     onReject: () -> Unit,
 ) {
@@ -337,7 +432,7 @@ private fun ApprovalCard(
             )
             approval.arguments.forEach { (key, value) ->
                 Text(
-                    text = "· $key = ${value.toString().take(120)}",
+                    text = "· $key = $value",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -345,6 +440,13 @@ private fun ApprovalCard(
                 text = "만료: ${approval.expiresAt}",
                 style = MaterialTheme.typography.bodySmall,
             )
+            val enabled = availability == ApprovalAvailability.Actionable
+            when (availability) {
+                ApprovalAvailability.Submitting -> Text("처리 중…", style = MaterialTheme.typography.bodySmall)
+                ApprovalAvailability.Expired -> Text("만료된 승인 요청입니다.", style = MaterialTheme.typography.bodySmall)
+                ApprovalAvailability.RefreshRequired -> Text("대기 목록을 확인한 뒤 처리할 수 있습니다.", style = MaterialTheme.typography.bodySmall)
+                ApprovalAvailability.Actionable -> Unit
+            }
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
