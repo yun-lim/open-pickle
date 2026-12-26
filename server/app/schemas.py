@@ -4,11 +4,13 @@ docs/openapi.yaml 의 components.schemas 와 1:1로 대응시킨다.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class RiskLevel(str, Enum):
@@ -178,6 +180,137 @@ class ApprovalDecisionResponse(APIModel):
     task: Task
 
 
+# --- 스케줄러 / 크론 ---
+
+
+class ScheduleType(str, Enum):
+    ONCE = "once"
+    INTERVAL = "interval"
+    DAILY = "daily"
+
+
+_DAILY_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_DAILY_TIME_HELP = "daily_time 은 HH:MM 형식이어야 합니다 (예: 09:00)"
+
+
+def _to_utc(value: datetime, zone: ZoneInfo) -> datetime:
+    """tz 없는 시각은 스케줄 시간대로 해석하고, 모든 시각은 UTC tz-aware 로 맞춘다."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=zone).astimezone(UTC)
+    return value.astimezone(UTC)
+
+
+class ScheduleCreate(APIModel):
+    """스케줄 생성 요청. 종류마다 필요한 필드가 다르고, 다른 종류 전용 필드는 함께 보낼 수 없다."""
+
+    title: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=8000, description="실행 시 에이전트에게 보낼 지시")
+    schedule_type: ScheduleType
+    run_at: datetime | None = Field(
+        default=None, description="once: 실행할 시각 (tz 가 없으면 timezone 기준으로 해석)"
+    )
+    interval_seconds: int | None = Field(
+        default=None, ge=1, le=366 * 24 * 3600, description="interval: 반복 간격(초)"
+    )
+    daily_time: str | None = Field(default=None, description="daily: 매일 실행할 HH:MM")
+    timezone: str = "Asia/Seoul"
+    enabled: bool = True
+    silent_if_unchanged: bool = Field(
+        default=False, description="지난 실행 결과와 같으면 알리지 않는다 (조용한 조건부 체크)"
+    )
+
+    @field_validator("title", "prompt")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("공백만 있을 수 없습니다")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise ValueError(
+                "알 수 없는 시간대입니다. Asia/Seoul 같은 IANA 이름을 쓰세요"
+            ) from None
+        return value
+
+    @model_validator(mode="after")
+    def _check_type_fields(self) -> ScheduleCreate:
+        if self.schedule_type is ScheduleType.ONCE:
+            if self.run_at is None:
+                raise ValueError("once 스케줄에는 run_at 이 필요합니다")
+            if self.interval_seconds is not None or self.daily_time is not None:
+                raise ValueError(
+                    "once 스케줄에는 interval_seconds·daily_time 을 함께 보낼 수 없습니다"
+                )
+            self.run_at = _to_utc(self.run_at, ZoneInfo(self.timezone))
+        elif self.schedule_type is ScheduleType.INTERVAL:
+            if self.interval_seconds is None:
+                raise ValueError("interval 스케줄에는 interval_seconds 가 필요합니다")
+            if self.run_at is not None or self.daily_time is not None:
+                raise ValueError(
+                    "interval 스케줄에는 run_at·daily_time 을 함께 보낼 수 없습니다"
+                )
+        else:
+            if not self.daily_time:
+                raise ValueError("daily 스케줄에는 daily_time(HH:MM) 이 필요합니다")
+            if not _DAILY_TIME_RE.match(self.daily_time):
+                raise ValueError(_DAILY_TIME_HELP)
+            if self.run_at is not None or self.interval_seconds is not None:
+                raise ValueError(
+                    "daily 스케줄에는 run_at·interval_seconds 를 함께 보낼 수 없습니다"
+                )
+        return self
+
+
+class ScheduleUpdate(APIModel):
+    """스케줄 부분 수정 요청. 보낸 필드만 바꾼다 (null 은 해제)."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    prompt: str | None = Field(default=None, min_length=1, max_length=8000)
+    schedule_type: ScheduleType | None = None
+    run_at: datetime | None = None
+    interval_seconds: int | None = Field(default=None, ge=1, le=366 * 24 * 3600)
+    daily_time: str | None = None
+    timezone: str | None = None
+    enabled: bool | None = None
+    silent_if_unchanged: bool | None = None
+
+
+class Schedule(APIModel):
+    id: str
+    title: str
+    prompt: str
+    schedule_type: ScheduleType
+    run_at: datetime | None = None
+    interval_seconds: int | None = None
+    daily_time: str | None = None
+    timezone: str = "Asia/Seoul"
+    enabled: bool = True
+    next_run_at: datetime | None = None
+    last_run_at: datetime | None = None
+    last_status: Literal["running", "completed", "failed"] | None = None
+    last_result: str | None = None
+    silent_if_unchanged: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
+class ScheduleList(APIModel):
+    items: list[Schedule]
+
+
+class ScheduleRunResponse(APIModel):
+    """수동 즉시 실행 접수 응답. 실행 결과는 태스크와 이벤트·알림으로 받는다."""
+
+    schedule: Schedule
+    task_id: str
+    conversation_id: str
+
+
 # --- 기기 / 알림 동기화 ---
 
 
@@ -283,6 +416,8 @@ class WsServerEvent(APIModel):
         "approval.requested",
         "approval.resolved",
         "notification.created",
+        "schedule.run_requested",
+        "schedule.updated",
         "pong",
         "error",
     ]

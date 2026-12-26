@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from . import schemas as s
+from .scheduler import compute_next_run_at, ensure_utc
 
 
 def utcnow() -> datetime:
@@ -35,6 +36,27 @@ class ApprovalExpired(ApprovalAlreadyDecided):
 class CursorNotFound(ValueError):
     pass
 
+
+class ScheduleNotFound(KeyError):
+    pass
+
+
+# update_schedule 이 바꿀 수 있는 필드
+SCHEDULE_FIELDS = {
+    "title",
+    "prompt",
+    "schedule_type",
+    "run_at",
+    "interval_seconds",
+    "daily_time",
+    "timezone",
+    "enabled",
+    "next_run_at",
+    "last_run_at",
+    "last_status",
+    "last_result",
+    "silent_if_unchanged",
+}
 
 AUDITED_TASK_STATUSES = {
     s.TaskStatus.RUNNING: "task.started",
@@ -143,6 +165,51 @@ class Store(Protocol):
 
     async def list_audit(self) -> list[dict[str, Any]]: ...
 
+    # --- 스케줄러 ---
+
+    async def create_schedule(
+        self,
+        *,
+        title: str,
+        prompt: str,
+        schedule_type: s.ScheduleType,
+        run_at: datetime | None = None,
+        interval_seconds: int | None = None,
+        daily_time: str | None = None,
+        timezone: str = "Asia/Seoul",
+        enabled: bool = True,
+        silent_if_unchanged: bool = False,
+    ) -> s.Schedule:
+        """스케줄을 만든다. 활성이면 지금 기준 다음 실행 시각(next_run_at)을 계산해 둔다."""
+        ...
+
+    async def get_schedule(self, schedule_id: str) -> s.Schedule: ...
+
+    async def list_schedules(self) -> list[s.Schedule]: ...
+
+    async def update_schedule(self, schedule_id: str, **fields: Any) -> s.Schedule: ...
+
+    async def delete_schedule(self, schedule_id: str) -> None: ...
+
+    async def claim_due_schedule(self, now: datetime) -> s.Schedule | None:
+        """next_run_at <= now 인 활성 스케줄 하나를 원자적으로 클레임하고 다음 실행을 예약한다.
+
+        클레임과 동시에 다음 next_run_at 을 저장하고(once 는 enabled=False, next_run_at=None),
+        last_run_at=now, last_status='running' 으로 바꾼다. 실행할 스케줄이 없으면 None.
+        """
+        ...
+
+    async def finish_schedule_run(
+        self,
+        schedule_id: str,
+        *,
+        status: Literal["completed", "failed"],
+        result: str | None = None,
+        last_run_at: datetime | None = None,
+    ) -> s.Schedule | None:
+        """실행 결과를 기록한다. result 가 None 이면 지난 결과를 유지하고, 없어진 스케줄은 None."""
+        ...
+
 
 class InMemoryStore:
     def __init__(self) -> None:
@@ -157,6 +224,7 @@ class InMemoryStore:
         self.outbox: list[s.OutboxNotification] = []
         self._outbox_seq = 0
         self.audit_log: list[dict[str, Any]] = []
+        self.schedules: dict[str, s.Schedule] = {}
 
     async def open(self) -> None:
         pass
@@ -438,6 +506,130 @@ class InMemoryStore:
         items = items[:limit]
         next_cursor = items[-1].id if items else since_id
         return items, next_cursor
+
+    # --- 스케줄러 ---
+
+    async def create_schedule(
+        self,
+        *,
+        title: str,
+        prompt: str,
+        schedule_type: s.ScheduleType,
+        run_at: datetime | None = None,
+        interval_seconds: int | None = None,
+        daily_time: str | None = None,
+        timezone: str = "Asia/Seoul",
+        enabled: bool = True,
+        silent_if_unchanged: bool = False,
+    ) -> s.Schedule:
+        now = utcnow()
+        schedule = s.Schedule(
+            id=new_id("sch"),
+            title=title,
+            prompt=prompt,
+            schedule_type=s.ScheduleType(schedule_type),
+            run_at=ensure_utc(run_at) if run_at is not None else None,
+            interval_seconds=interval_seconds,
+            daily_time=daily_time,
+            timezone=timezone,
+            enabled=enabled,
+            silent_if_unchanged=silent_if_unchanged,
+            created_at=now,
+            updated_at=now,
+        )
+        if enabled:
+            next_run_at = compute_next_run_at(schedule, now)
+            schedule = schedule.model_copy(update={"next_run_at": next_run_at})
+        self.schedules[schedule.id] = schedule
+        self._audit(
+            "system", "schedule.created", schedule.id, {"schedule_type": schedule.schedule_type.value}
+        )
+        return schedule
+
+    async def get_schedule(self, schedule_id: str) -> s.Schedule:
+        schedule = self.schedules.get(schedule_id)
+        if schedule is None:
+            raise ScheduleNotFound(schedule_id)
+        return schedule
+
+    async def list_schedules(self) -> list[s.Schedule]:
+        items = sorted(
+            self.schedules.values(), key=lambda item: (item.created_at, item.id), reverse=True
+        )
+        return items
+
+    async def update_schedule(self, schedule_id: str, **fields: Any) -> s.Schedule:
+        unknown = fields.keys() - SCHEDULE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown schedule fields: {sorted(unknown)}")
+        schedule = self.schedules.get(schedule_id)
+        if schedule is None:
+            raise ScheduleNotFound(schedule_id)
+        if "schedule_type" in fields:
+            fields["schedule_type"] = s.ScheduleType(fields["schedule_type"])
+        if not fields:
+            return schedule
+        updated = schedule.model_copy(update={**fields, "updated_at": utcnow()})
+        self.schedules[schedule_id] = updated
+        return updated
+
+    async def delete_schedule(self, schedule_id: str) -> None:
+        if self.schedules.pop(schedule_id, None) is None:
+            raise ScheduleNotFound(schedule_id)
+        self._audit("system", "schedule.deleted", schedule_id, {})
+
+    async def claim_due_schedule(self, now: datetime) -> s.Schedule | None:
+        moment = ensure_utc(now)
+        due = [
+            item
+            for item in self.schedules.values()
+            if item.enabled
+            and item.next_run_at is not None
+            and ensure_utc(item.next_run_at) <= moment
+        ]
+        if not due:
+            return None
+        due.sort(key=lambda item: (ensure_utc(item.next_run_at), item.id))
+        schedule = due[0]
+        if schedule.schedule_type is s.ScheduleType.ONCE:
+            enabled, next_run_at = False, None
+        else:
+            enabled, next_run_at = True, compute_next_run_at(schedule, moment)
+        updated = schedule.model_copy(
+            update={
+                "enabled": enabled,
+                "next_run_at": next_run_at,
+                "last_run_at": moment,
+                "last_status": "running",
+                "updated_at": moment,
+            }
+        )
+        self.schedules[updated.id] = updated
+        self._audit(
+            "system", "schedule.claimed", updated.id, {"schedule_type": updated.schedule_type.value}
+        )
+        return updated
+
+    async def finish_schedule_run(
+        self,
+        schedule_id: str,
+        *,
+        status: Literal["completed", "failed"],
+        result: str | None = None,
+        last_run_at: datetime | None = None,
+    ) -> s.Schedule | None:
+        schedule = self.schedules.get(schedule_id)
+        if schedule is None:
+            return None
+        fields: dict[str, Any] = {"last_status": status, "updated_at": utcnow()}
+        if result is not None:
+            fields["last_result"] = result
+        if last_run_at is not None:
+            fields["last_run_at"] = ensure_utc(last_run_at)
+        updated = schedule.model_copy(update=fields)
+        self.schedules[schedule_id] = updated
+        self._audit("system", f"schedule.{status}", schedule_id, {})
+        return updated
 
 
 def parse_outbox_seq(value: str | None) -> int:

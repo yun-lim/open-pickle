@@ -1,7 +1,7 @@
 """툴 레지스트리. 여기에 등록한 툴만 실행할 수 있고, 위험도는 모델이 아니라 여기서 정한다."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -28,6 +28,14 @@ class ToolRegistry:
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
+
+    def register(self, tool: Tool) -> None:
+        """툴 하나를 추가한다 (같은 이름이면 대체)."""
+        self._tools[tool.spec.name] = tool
+
+    def extend(self, tools: Iterable[Tool]) -> None:
+        for tool in tools:
+            self.register(tool)
 
     @property
     def specs(self) -> list[ToolSpec]:

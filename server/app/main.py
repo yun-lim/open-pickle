@@ -14,6 +14,12 @@ REST
   POST /api/v1/devices/{device_id}/notifications/sync     기기 알림 -> 런타임 동기화
   GET  /api/v1/devices/{device_id}/notifications/outbox   런타임 -> 기기 알림(outbox)
   POST /api/v1/voice/sessions           음성 세션 생성 (스텁)
+  GET  /api/v1/schedules                스케줄 목록
+  POST /api/v1/schedules                스케줄 생성 (once / interval / daily)
+  GET  /api/v1/schedules/{id}           스케줄 단건
+  PATCH /api/v1/schedules/{id}          스케줄 부분 수정
+  DELETE /api/v1/schedules/{id}         스케줄 삭제
+  POST /api/v1/schedules/{id}/run       스케줄 수동 즉시 실행
 
 WebSocket
   /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
@@ -31,7 +37,7 @@ from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     Depends,
@@ -40,6 +46,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
     status,
@@ -56,16 +63,19 @@ from .config import Settings, get_settings
 from .events import EventBus, RedisStreamsEventBus, utcnow
 from .postgres_store import PostgresStore
 from .router import ModelRouter, ProviderError, build_default_router
+from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
 from .store import (
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
     CursorNotFound,
     InMemoryStore,
+    ScheduleNotFound,
     Store,
     new_id,
 )
 from .tools.registry import ToolRegistry, build_default_registry
+from .tools.schedules import build_schedule_tools
 
 logger = logging.getLogger("open_pickle")
 
@@ -75,6 +85,10 @@ DEMO_APPROVAL_TRIGGER = "!demo-approval"
 
 # 모델에 함께 보내는 이전 메시지 수
 HISTORY_LIMIT = 40
+
+# 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
+SCHEDULE_RESULT_MAX_CHARS = 2000
+SCHEDULE_NOTIFY_BODY_MAX_CHARS = 500
 
 
 @dataclass
@@ -89,6 +103,8 @@ class Runtime:
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    # 경량 스케줄러 루프 (lifespan 에서 start/stop). 테스트는 run_once(now) 를 직접 부른다.
+    scheduler: SchedulerService | None = None
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> None:
         await self.bus.publish(event_type, data)
@@ -116,7 +132,7 @@ def build_runtime(settings: Settings) -> Runtime:
     store: Store = (
         PostgresStore(settings.database_url) if settings.store == "postgres" else InMemoryStore()
     )
-    return Runtime(
+    runtime = Runtime(
         settings=settings,
         store=store,
         bus=build_event_bus(settings),
@@ -129,6 +145,13 @@ def build_runtime(settings: Settings) -> Runtime:
             max_same_failures=settings.agent_max_same_failures,
         ),
     )
+    runtime.tools.extend(build_schedule_tools(store))
+    runtime.scheduler = SchedulerService(
+        store,
+        on_due=lambda schedule: _run_schedule(runtime, schedule),
+        poll_interval=settings.scheduler_poll_seconds,
+    )
+    return runtime
 
 
 def get_runtime(request: Request) -> Runtime:
@@ -451,6 +474,137 @@ async def _recover_tasks(rt: Runtime) -> None:
                 status=s.TaskStatus.FAILED,
                 error="런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
             )
+    # 클레임 시점에 다음 실행을 이미 예약해 두었으므로 다시 실행하지 않고 실패로만 남긴다.
+    for schedule in await rt.store.list_schedules():
+        if schedule.last_status == "running":
+            await rt.store.finish_schedule_run(schedule.id, status="failed")
+
+
+# ---------------------------------------------------------------------------
+# 스케줄러 실행 흐름
+# ---------------------------------------------------------------------------
+
+
+async def _start_schedule_run(
+    rt: Runtime, schedule: s.Schedule, *, trigger: str
+) -> tuple[s.Task, str]:
+    """스케줄 prompt 를 새 대화의 사용자 메시지로 보내 에이전트 실행을 백그라운드로 시작한다."""
+    conversation_id = await rt.store.ensure_conversation(None)
+    user_message = await rt.store.add_message(conversation_id, "user", schedule.prompt)
+    task = await rt.store.create_task(
+        kind="chat",
+        conversation_id=conversation_id,
+        title=f"[스케줄] {schedule.title}"[:60],
+    )
+    if trigger == "manual":
+        await rt.store.add_audit("system", "schedule.run", schedule.id, {"task_id": task.id})
+    await rt.publish(
+        "schedule.run_requested",
+        {
+            "schedule_id": schedule.id,
+            "task_id": task.id,
+            "conversation_id": conversation_id,
+            "trigger": trigger,
+        },
+    )
+    rt.spawn(
+        _finish_schedule_run(
+            rt,
+            schedule,
+            task.id,
+            conversation_id,
+            user_message.id,
+            manual=trigger == "manual",
+        )
+    )
+    return task, conversation_id
+
+
+async def _run_schedule(rt: Runtime, schedule: s.Schedule) -> None:
+    """SchedulerService 가 클레임한 스케줄의 실행을 시작한다."""
+    try:
+        await _start_schedule_run(rt, schedule, trigger="scheduler")
+    except Exception:
+        logger.exception("failed to start schedule run: %s", schedule.id)
+        try:
+            await rt.store.finish_schedule_run(schedule.id, status="failed")
+        except Exception:
+            logger.exception("failed to mark schedule failed: %s", schedule.id)
+
+
+async def _finish_schedule_run(
+    rt: Runtime,
+    schedule: s.Schedule,
+    task_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    *,
+    manual: bool = False,
+) -> None:
+    """스케줄 실행이 끝나면 상태를 기록하고, 조건(silent_if_unchanged)에 따라 알린다."""
+    try:
+        await _run_chat(rt, task_id, conversation_id, user_message_id, schedule.prompt)
+    except Exception:
+        logger.exception("schedule run crashed: %s", schedule.id)
+    task = await rt.store.get_task(task_id)
+    completed = task is not None and task.status == s.TaskStatus.COMPLETED
+    status: Literal["completed", "failed"] = "completed" if completed else "failed"
+    result = task.result[:SCHEDULE_RESULT_MAX_CHARS] if task is not None and task.result else None
+    try:
+        previous = await rt.store.get_schedule(schedule.id)
+    except ScheduleNotFound:
+        return  # 실행 중에 스케줄이 삭제됐다
+    updated = await rt.store.finish_schedule_run(
+        schedule.id,
+        status=status,
+        result=result,
+        last_run_at=utcnow() if manual else None,
+    )
+    if updated is None:
+        return
+    unchanged = status == "completed" and result is not None and result == previous.last_result
+    if updated.silent_if_unchanged and unchanged:
+        notified = False
+    else:
+        notified = True
+        if status == "completed":
+            body = result or "(결과 없음)"
+        else:
+            error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
+            body = f"실패: {error}"
+        await _notify_schedule_result(
+            rt, updated, body=body, task_id=task_id, conversation_id=conversation_id
+        )
+    await rt.publish(
+        "schedule.updated",
+        {"schedule": updated.model_dump(mode="json"), "task_id": task_id, "notified": notified},
+    )
+
+
+async def _notify_schedule_result(
+    rt: Runtime,
+    schedule: s.Schedule,
+    *,
+    body: str,
+    task_id: str,
+    conversation_id: str,
+) -> None:
+    text = body[:SCHEDULE_NOTIFY_BODY_MAX_CHARS]
+    for device_id in await rt.store.list_device_ids() or ["broadcast"]:
+        notification = await rt.store.add_outbox(
+            device_id,
+            kind="chat_completed",
+            title=f"스케줄 · {schedule.title}"[:100],
+            body=text,
+            payload={
+                "schedule_id": schedule.id,
+                "task_id": task_id,
+                "conversation_id": conversation_id,
+            },
+        )
+        await rt.publish(
+            "notification.created", {"notification": notification.model_dump(mode="json")}
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -476,8 +630,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # bus.start() 가 예상 못 한 예외를 올려도 아래 finally 가 DB 풀·버스를 정리한다.
             await runtime.bus.start()
             await _recover_tasks(runtime)
+            if settings.scheduler_enabled and runtime.scheduler is not None:
+                await runtime.scheduler.start()
             yield
         finally:
+            if runtime.scheduler is not None:
+                await runtime.scheduler.stop()
             await runtime.stop_background_tasks()
             await runtime.bus.close()
             await runtime.store.close()
@@ -744,6 +902,97 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 f"{rt.settings.ws_base_url}{rt.settings.voice_relay_path}"
                 f"?session_id={session_id}&token={token}"
             ),
+        )
+
+    # --- 스케줄러 / 크론 ---
+
+    @app.get("/api/v1/schedules", response_model=s.ScheduleList, tags=["schedules"])
+    async def list_schedules(rt: RuntimeDep, _: AuthDep = None) -> s.ScheduleList:
+        return s.ScheduleList(items=await rt.store.list_schedules())
+
+    @app.get("/api/v1/schedules/{schedule_id}", response_model=s.Schedule, tags=["schedules"])
+    async def get_schedule(schedule_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Schedule:
+        try:
+            return await rt.store.get_schedule(schedule_id)
+        except ScheduleNotFound:
+            raise HTTPException(status_code=404, detail="schedule not found")
+
+    @app.post(
+        "/api/v1/schedules",
+        response_model=s.Schedule,
+        status_code=status.HTTP_201_CREATED,
+        tags=["schedules"],
+    )
+    async def create_schedule(
+        body: s.ScheduleCreate, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.Schedule:
+        schedule = await rt.store.create_schedule(
+            title=body.title,
+            prompt=body.prompt,
+            schedule_type=body.schedule_type,
+            run_at=body.run_at,
+            interval_seconds=body.interval_seconds,
+            daily_time=body.daily_time,
+            timezone=body.timezone,
+            enabled=body.enabled,
+            silent_if_unchanged=body.silent_if_unchanged,
+        )
+        await rt.publish("schedule.updated", {"schedule": schedule.model_dump(mode="json")})
+        return schedule
+
+    @app.patch("/api/v1/schedules/{schedule_id}", response_model=s.Schedule, tags=["schedules"])
+    async def patch_schedule(
+        schedule_id: str, body: s.ScheduleUpdate, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.Schedule:
+        try:
+            current = await rt.store.get_schedule(schedule_id)
+        except ScheduleNotFound:
+            raise HTTPException(status_code=404, detail="schedule not found")
+        try:
+            fields = merge_schedule_update(current, body, utcnow())
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=schedule_validation_message(exc))
+        try:
+            schedule = await rt.store.update_schedule(schedule_id, **fields)
+        except ScheduleNotFound:
+            raise HTTPException(status_code=404, detail="schedule not found")
+        await rt.publish("schedule.updated", {"schedule": schedule.model_dump(mode="json")})
+        return schedule
+
+    @app.delete(
+        "/api/v1/schedules/{schedule_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["schedules"],
+    )
+    async def delete_schedule(
+        schedule_id: str, rt: RuntimeDep, _: AuthDep = None
+    ) -> Response:
+        try:
+            await rt.store.delete_schedule(schedule_id)
+        except ScheduleNotFound:
+            raise HTTPException(status_code=404, detail="schedule not found")
+        await rt.publish("schedule.updated", {"schedule_id": schedule_id, "deleted": True})
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post(
+        "/api/v1/schedules/{schedule_id}/run",
+        response_model=s.ScheduleRunResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["schedules"],
+    )
+    async def run_schedule(
+        schedule_id: str, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.ScheduleRunResponse:
+        """수동 즉시 실행. 예약 시각(next_run_at)은 바꾸지 않고 지금 한 번 실행한다."""
+        try:
+            schedule = await rt.store.get_schedule(schedule_id)
+        except ScheduleNotFound:
+            raise HTTPException(status_code=404, detail="schedule not found")
+        if not schedule.enabled:
+            raise HTTPException(status_code=409, detail="비활성화된 스케줄은 실행할 수 없습니다")
+        task, conversation_id = await _start_schedule_run(rt, schedule, trigger="manual")
+        return s.ScheduleRunResponse(
+            schedule=schedule, task_id=task.id, conversation_id=conversation_id
         )
 
     # --- WebSocket: /ws/chat ---
