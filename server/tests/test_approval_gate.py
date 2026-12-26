@@ -90,6 +90,24 @@ def test_approved_tool_runs_once_with_stored_arguments(mail_client):
     ]
 
 
+def test_approval_card_shows_a_short_title_not_the_model_description(deepseek):  # noqa: F811
+    arguments = '{"title": "날씨", "prompt": "날씨 알려줘", "schedule_type": "daily", "daily_time": "09:00"}'
+    client, sent = deepseek([tool_reply("create_schedule", arguments), text_reply("끝")])
+    accepted = chat(client, "매일 날씨 알려줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval = approval_of(client, task["approval_id"])
+    assert approval["summary"] == "스케줄 만들기"
+    assert approval["arguments"]["daily_time"] == "09:00"
+    offered = {tool["function"]["name"]: tool["function"] for tool in sent[0]["tools"]}
+    assert "schedule_type" in offered["create_schedule"]["description"]
+
+
+def test_every_built_in_tool_has_a_short_title(client):
+    tools = client.app.state.runtime.tools
+    titles = {spec.name: tools.get(spec.name).title for spec in tools.specs}
+    assert all(0 < len(title) <= 20 for title in titles.values()), titles
+
+
 def test_rejected_tool_never_runs(mail_client):
     mailer = Mailer()
     client, sent = mail_client([tool_reply("send_mail", ARGS), text_reply("끝")], mailer)

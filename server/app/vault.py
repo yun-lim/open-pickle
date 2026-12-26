@@ -182,4 +182,5 @@ def vault_list_tool(vault: Vault) -> Tool:
         ),
         s.RiskLevel.LOW,
         list_items,
+        title="볼트 항목 목록 보기",
     )

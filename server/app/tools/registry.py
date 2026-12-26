@@ -36,6 +36,8 @@ class Tool:
     handler: Callable[[dict[str, Any]], Awaitable[str]]
     # 인자를 보고 위험도를 올린다. risk 보다 낮은 값은 무시한다.
     assess: Callable[[dict[str, Any]], RiskLevel] | None = None
+    # 승인 카드와 알림에 보일 짧은 제목. 모델용 설명(spec.description)은 사람에게 보이기엔 길다.
+    title: str = ""
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,7 @@ def build_default_registry(
                 ),
                 risk=RiskLevel.LOW,
                 handler=_current_time,
+                title="현재 시각 확인",
             ),
             Tool(
                 spec=ToolSpec(
@@ -152,6 +155,7 @@ def build_default_registry(
                 ),
                 risk=RiskLevel.LOW,
                 handler=_browser_open_url_handler(browser_reader),
+                title="웹페이지 읽기",
             ),
             *extra,
         ]

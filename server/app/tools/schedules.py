@@ -133,6 +133,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             ),
             risk=s.RiskLevel.MEDIUM,
             handler=create_schedule,
+            title="스케줄 만들기",
         ),
         Tool(
             spec=ToolSpec(
@@ -146,6 +147,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             ),
             risk=s.RiskLevel.LOW,
             handler=list_schedules,
+            title="스케줄 목록 보기",
         ),
         Tool(
             spec=ToolSpec(
@@ -162,5 +164,6 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             ),
             risk=s.RiskLevel.LOW,
             handler=disable_schedule,
+            title="스케줄 끄기",
         ),
     ]
