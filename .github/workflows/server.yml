@@ -46,3 +46,30 @@ jobs:
       - run: ruff check .
       - run: pytest -q
       - run: docker build -t open-pickle-runtime .
+
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install twice and use the API
+        run: |
+          ./deploy/oci/install.sh
+          cp deploy/oci/.env /tmp/first.env
+          ./deploy/oci/install.sh
+          cmp /tmp/first.env deploy/oci/.env
+          token=$(sed -n 's/^OPEN_PICKLE_API_TOKEN=//p' deploy/oci/.env)
+          api=http://127.0.0.1:8010
+          curl -fsS $api/health | jq -e '.status == "ok" and .env == "prod"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' $api/api/v1/tasks)" = 401
+          task=$(curl -fsS $api/api/v1/chat/messages -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' -d '{"text":"안녕"}' | jq -r .task_id)
+          sleep 5
+          curl -fsS $api/api/v1/tasks/$task -H "Authorization: Bearer $token" | jq -e '.status == "completed"'
+          cd deploy/oci && docker compose restart api && sleep 5
+          curl -fsS --retry 10 --retry-all-errors $api/api/v1/tasks/$task \
+            -H "Authorization: Bearer $token" | jq -e '.status == "completed"'
+      - name: Show logs on failure
+        if: failure()
+        working-directory: deploy/oci
+        run: docker compose logs --no-color

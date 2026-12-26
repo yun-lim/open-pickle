@@ -29,7 +29,7 @@ services:
       POSTGRES_PASSWORD: openpickle
       POSTGRES_DB: openpickle
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - openpickle_pgdata:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
@@ -44,7 +44,7 @@ services:
     image: redis:7-alpine
     container_name: open-pickle-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - openpickle_redisdata:/data
     healthcheck:
