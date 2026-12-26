@@ -35,8 +35,9 @@ import logging
 import secrets
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
+from functools import partial
 from typing import Annotated, Any, Literal
 
 from fastapi import (
@@ -58,11 +59,18 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from . import schemas as s
-from .agent import LimitExceeded, Limits, ToolOutcome, run_agent
+from .agent import ApprovalGate, LimitExceeded, Limits, run_agent
+from .approvals import (
+    ApprovalDenied,
+    OutcomeUnknown,
+    execute_approved,
+    failed_action,
+    receipt,
+)
 from .config import Settings, get_settings
 from .events import EventBus, RedisStreamsEventBus, utcnow
 from .postgres_store import PostgresStore
-from .router import ModelRouter, ProviderError, build_default_router
+from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
 from .store import (
     ApprovalAlreadyDecided,
@@ -74,8 +82,9 @@ from .store import (
     Store,
     new_id,
 )
-from .tools.registry import ToolRegistry, build_default_registry
+from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import build_schedule_tools
+from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
 
@@ -99,6 +108,7 @@ class Runtime:
     router: ModelRouter
     tools: ToolRegistry
     limits: Limits
+    vault: Vault
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -132,12 +142,17 @@ def build_runtime(settings: Settings) -> Runtime:
     store: Store = (
         PostgresStore(settings.database_url) if settings.store == "postgres" else InMemoryStore()
     )
+    vault = Vault(
+        store,
+        bytes.fromhex(settings.vault_key.get_secret_value()) if settings.vault_key else None,
+    )
     runtime = Runtime(
         settings=settings,
         store=store,
         bus=build_event_bus(settings),
         router=build_default_router(settings),
-        tools=build_default_registry(),
+        tools=build_default_registry([vault_list_tool(vault)] if vault.enabled else []),
+        vault=vault,
         limits=Limits(
             max_steps=settings.agent_max_steps,
             max_seconds=settings.agent_max_seconds,
@@ -269,7 +284,11 @@ async def _run_chat(
 
     message_id = new_id("msg")
 
+    streamed: list[str] = []
+    outcomes: list[ToolOutcome] = []
+
     async def on_text(delta: str) -> None:
+        streamed.append(delta)
         await rt.publish(
             "chat.delta",
             {
@@ -281,37 +300,112 @@ async def _run_chat(
         )
 
     async def on_tool(outcome: ToolOutcome) -> None:
-        await rt.store.add_audit(
-            "system", "tool.executed", task_id, {"tool_name": outcome.name, "ok": outcome.ok}
-        )
-        await rt.store.add_message(
-            conversation_id, "tool", f"{outcome.name}: {outcome.content}", task_id=task_id
-        )
+        outcomes.append(outcome)
+        await _record_tool(rt, task_id, conversation_id, outcome)
 
+    async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
+        approval, waiter = await _request_approval(
+            rt,
+            task_id=task_id,
+            conversation_id=conversation_id,
+            tool_name=tool.spec.name,
+            summary=tool.spec.description,
+            risk=risk,
+            arguments=arguments,
+        )
+        if not await _wait_for_approval(rt, approval, waiter):
+            raise ApprovalDenied(approval.id)
+        return approval.id
+
+    gate = ApprovalGate(
+        auto_approve_max_risk=s.RiskLevel(rt.settings.auto_approve_max_risk),
+        approve=approve,
+        execute=partial(execute_approved, rt.store),
+    )
+    failure: tuple[str, str] | None = None
+    denied = False
     try:
         history = await _load_history(rt, conversation_id, user_message_id)
         history.append({"role": "user", "content": text})
-        reply = await run_agent(rt.router, rt.tools, rt.limits, history, on_text, on_tool)
-        reply = reply.strip() or "(빈 응답)"
-        await rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
-        task = await rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
-        await rt.publish(
-            "chat.completed",
-            {
-                "conversation_id": conversation_id,
-                "task_id": task_id,
-                "message_id": message_id,
-                "text": reply,
-            },
+        await run_agent(
+            rt.router, rt.tools, rt.limits, gate, history, on_text, on_tool, rt.vault.redact
         )
-        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        unfinished = failed_action(outcomes)
+        if unfinished is not None:
+            failure = (
+                "action_failed",
+                f"승인된 작업({unfinished.name})을 끝내지 못했습니다: {unfinished.content}",
+            )
+    except ApprovalDenied:
+        denied = True
+    except OutcomeUnknown as exc:
+        failure = ("outcome_unknown", str(exc))
     except ProviderError as exc:
-        await _fail_chat(rt, task_id, "provider_error", str(exc))
+        failure = ("provider_error", str(exc))
     except LimitExceeded as exc:
-        await _fail_chat(rt, task_id, "limit_exceeded", str(exc))
+        failure = ("limit_exceeded", str(exc))
     except Exception:
         logger.exception("chat task failed: %s", task_id)
-        await _fail_chat(rt, task_id, "chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+        failure = ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+
+    try:
+        interrupted = denied or failure is not None
+        # 중간에 멈췄어도 승인받아 실행한 작업이 있으면 대화에 남긴다.
+        if not interrupted or any(o.approval_id for o in outcomes):
+            footer = receipt(outcomes)
+            if footer:
+                await on_text("\n\n" + footer if streamed else footer)
+            reply = "".join(streamed).strip() or "(빈 응답)"
+            await _complete_chat(
+                rt, task_id, conversation_id, message_id, reply, finish_task=not interrupted
+            )
+    except Exception:
+        logger.exception("chat reply was not saved: %s", task_id)
+        failure = failure or ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+    if failure is not None:
+        await _fail_chat(rt, task_id, *failure)
+
+
+async def _record_tool(
+    rt: Runtime, task_id: str, conversation_id: str, outcome: ToolOutcome
+) -> None:
+    detail: dict[str, Any] = {"tool_name": outcome.name, "ok": outcome.ok}
+    if outcome.approval_id:
+        detail["approval_id"] = outcome.approval_id
+    await rt.store.add_audit("system", "tool.executed", task_id, detail)
+    await rt.store.add_message(
+        conversation_id, "tool", f"{outcome.name}: {outcome.content}", task_id=task_id
+    )
+
+
+async def _complete_chat(
+    rt: Runtime,
+    task_id: str,
+    conversation_id: str,
+    message_id: str,
+    reply: str,
+    *,
+    finish_task: bool = True,
+) -> None:
+    await rt.store.add_message(
+        conversation_id, "assistant", reply, task_id=task_id, message_id=message_id
+    )
+    task = None
+    if finish_task:
+        task = await rt.store.update_task(
+            task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply
+        )
+    await rt.publish(
+        "chat.completed",
+        {
+            "conversation_id": conversation_id,
+            "task_id": task_id,
+            "message_id": message_id,
+            "text": reply,
+        },
+    )
+    if task is not None:
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
 
 
 async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None:
@@ -339,20 +433,56 @@ def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
 
 
 async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
-    """고위험 툴 호출 → 승인 요청 → (승인/거절/만료) → 태스크 완료까지의 스텁 흐름."""
+    """모델 없이 승인 흐름을 확인하는 데모. 실제 툴과 같은 게이트를 지난다."""
     summary = text.strip()[len(DEMO_APPROVAL_TRIGGER) :].strip() or "고위험 작업 예시"
-    approval_id = new_id("apr")
-    waiter = _register_waiter(rt, approval_id)
-    approval = await rt.store.create_approval(
-        approval_id=approval_id,
+    approval, waiter = await _request_approval(
+        rt,
         task_id=task_id,
         conversation_id=conversation_id,
-        tool_name="demo.high_risk_action",
+        tool_name=DEMO_TOOL.spec.name,
         summary=summary,
-        risk=s.RiskLevel.HIGH,
-        arguments={"requested_text": text.strip()},
-        ttl_seconds=rt.settings.approval_ttl_seconds,
+        risk=DEMO_TOOL.risk,
+        arguments={"requested_text": summary},
     )
+    await _finish_approval(rt, approval, waiter)
+
+
+async def _demo_action(arguments: dict[str, Any]) -> str:
+    return f"[스텁] 승인된 고위험 작업을 실행했습니다: {arguments['requested_text']}"
+
+
+# 레지스트리에 넣지 않으므로 모델은 호출할 수 없다.
+DEMO_TOOL = Tool(
+    ToolSpec("demo.high_risk_action", "고위험 작업 데모"), s.RiskLevel.HIGH, _demo_action
+)
+
+
+async def _request_approval(
+    rt: Runtime,
+    *,
+    task_id: str,
+    conversation_id: str,
+    tool_name: str,
+    summary: str,
+    risk: s.RiskLevel,
+    arguments: dict[str, Any],
+) -> tuple[s.Approval, asyncio.Future[None]]:
+    approval_id = new_id("apr")
+    waiter = _register_waiter(rt, approval_id)
+    try:
+        approval = await rt.store.create_approval(
+            approval_id=approval_id,
+            task_id=task_id,
+            conversation_id=conversation_id,
+            tool_name=tool_name,
+            summary=summary,
+            risk=risk,
+            arguments=arguments,
+            ttl_seconds=rt.settings.approval_ttl_seconds,
+        )
+    except BaseException:
+        rt.approval_waiters.pop(approval_id, None)
+        raise
     task = await rt.store.get_task(task_id)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     await rt.publish("approval.requested", {"approval": approval.model_dump(mode="json")})
@@ -368,14 +498,13 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
             payload={"approval_id": approval.id, "task_id": task_id},
         )
         await rt.publish("notification.created", {"notification": notification.model_dump(mode="json")})
+    return approval, waiter
 
-    await _finish_approval_demo(rt, approval, waiter)
 
-
-async def _finish_approval_demo(
+async def _wait_for_approval(
     rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
-) -> None:
-    """승인 결정이나 만료를 기다렸다가 태스크를 마무리한다. 재시작 뒤에도 여기서 이어 간다."""
+) -> bool:
+    """결정이나 만료를 기다려 승인 여부를 돌려준다. 거절과 만료는 태스크가 canceled 로 끝나 있다."""
     try:
         remaining = (approval.expires_at - utcnow()).total_seconds()
         done, _ = await asyncio.wait({waiter}, timeout=max(remaining, 0))
@@ -389,37 +518,54 @@ async def _finish_approval_demo(
                 )
                 await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
                 await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-                return
+                return False
             # 만료 직전에 결정이 저장됐다. 결정 처리가 태스크를 갱신할 때까지 기다린다.
             await waiter
     finally:
         rt.approval_waiters.pop(approval.id, None)
+    return (await rt.store.get_approval(approval.id)).status == s.ApprovalStatus.APPROVED
 
-    approval = await rt.store.get_approval(approval.id)
-    if approval.status != s.ApprovalStatus.APPROVED:
-        # decide 엔드포인트가 이미 task를 canceled 로 바꿔 두었다.
-        return
 
-    task_id, conversation_id, summary = approval.task_id, approval.conversation_id, approval.summary
-    message_id = new_id("msg")
-    reply = f"[스텁] 승인된 고위험 작업을 실행했습니다: {summary}"
-    await rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
-    task = await rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
-    await rt.publish(
-        "chat.completed",
-        {
-            "conversation_id": conversation_id,
-            "task_id": task_id,
-            "message_id": message_id,
-            "text": reply,
-        },
-    )
-    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+async def _finish_approval(
+    rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
+) -> None:
+    """모델 없이 승인된 작업만 실행하고 태스크를 끝낸다. 재시작 전에 요청한 승인도 여기서 잇는다."""
+    task_id, conversation_id = approval.task_id, approval.conversation_id
+    try:
+        if not await _wait_for_approval(rt, approval, waiter):
+            return
+        demo = approval.tool_name == DEMO_TOOL.spec.name
+        tool = DEMO_TOOL if demo else rt.tools.get(approval.tool_name)
+        if tool is None:
+            await _fail_chat(
+                rt, task_id, "action_failed", "더 이상 없는 툴이라 실행하지 않았습니다"
+            )
+            return
+        outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
+        outcome = replace(outcome, content=rt.vault.redact(outcome.content))
+        if not demo:
+            await _record_tool(rt, task_id, conversation_id, outcome)
+        if not outcome.ok:
+            await _fail_chat(
+                rt,
+                task_id,
+                "action_failed",
+                f"승인된 작업({outcome.name})을 끝내지 못했습니다: {outcome.content}",
+            )
+            return
+        reply = f"{outcome.content}\n\n{receipt([outcome])}"
+        await _complete_chat(rt, task_id, conversation_id, new_id("msg"), reply)
+    except OutcomeUnknown as exc:
+        await _fail_chat(rt, task_id, "outcome_unknown", str(exc))
+    except Exception:
+        logger.exception("approved task failed: %s", task_id)
+        await _fail_chat(rt, task_id, "chat_failed", "서버 내부 오류로 처리하지 못했습니다")
 
 
 async def _apply_approval_decision(
     rt: Runtime, approval_id: str, decision: str, note: str | None
-) -> tuple[s.Approval, s.Task]:
+) -> tuple[s.Approval, s.Task, bool]:
+    """결정을 기록한다. 같은 결정을 다시 보내면 아무것도 바꾸지 않고 마지막 값을 False 로 돌려준다."""
     try:
         approval = await rt.store.decide_approval(approval_id, decision, note)
     except ApprovalExpired:
@@ -440,21 +586,31 @@ async def _apply_approval_decision(
         if waiter is not None and not waiter.done():
             waiter.set_result(None)
         raise
-    task = await rt.store.get_task(approval.task_id)
-    if task is None:
-        raise ApprovalNotFound(approval_id)
-    if approval.status == s.ApprovalStatus.APPROVED:
-        task = await rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
-    else:
-        task = await rt.store.update_task(
-            task.id, status=s.TaskStatus.CANCELED, error="사용자가 승인을 거절했습니다"
-        )
-    await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
-    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-    waiter = rt.approval_waiters.get(approval_id)
-    if waiter is not None and not waiter.done():
-        waiter.set_result(None)
-    return approval, task
+    except ApprovalAlreadyDecided:
+        approval = await rt.store.get_approval(approval_id)
+        decided = s.ApprovalStatus.APPROVED if decision == "approve" else s.ApprovalStatus.REJECTED
+        task = await rt.store.get_task(approval.task_id)
+        if approval.status != decided or task is None:
+            raise
+        return approval, task, False
+    try:
+        task = await rt.store.get_task(approval.task_id)
+        if task is None:
+            raise ApprovalNotFound(approval_id)
+        if approval.status == s.ApprovalStatus.APPROVED:
+            task = await rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
+        else:
+            task = await rt.store.update_task(
+                task.id, status=s.TaskStatus.CANCELED, error="사용자가 승인을 거절했습니다"
+            )
+        await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    finally:
+        # 결정은 이미 저장됐으므로 위에서 실패해도 기다리는 쪽을 깨운다.
+        waiter = rt.approval_waiters.get(approval_id)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(None)
+    return approval, task, True
 
 
 async def _recover_tasks(rt: Runtime) -> None:
@@ -462,17 +618,25 @@ async def _recover_tasks(rt: Runtime) -> None:
 
     승인을 기다리던 태스크는 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던
     태스크는 어디까지 실행됐는지 알 수 없으므로 다시 실행하지 않고 실패로 남긴다.
+    승인된 작업을 실행하다가 멈췄으면 결과를 '미확인' 으로 남긴다.
     """
+    unknown: dict[str, s.Approval] = {}
+    for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
+        if approval.execution == "started":
+            await rt.store.finish_execution(approval.id, "unknown")
+            unknown[approval.task_id] = approval
     pending = {a.task_id: a for a in await rt.store.list_approvals(s.ApprovalStatus.PENDING)}
     for task in await rt.store.list_unfinished_tasks():
         approval = pending.get(task.id)
         if approval is not None:
-            rt.spawn(_finish_approval_demo(rt, approval, _register_waiter(rt, approval.id)))
+            rt.spawn(_finish_approval(rt, approval, _register_waiter(rt, approval.id)))
         else:
             await rt.store.update_task(
                 task.id,
                 status=s.TaskStatus.FAILED,
-                error="런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
+                error=str(OutcomeUnknown(unknown[task.id].tool_name))
+                if task.id in unknown
+                else "런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
             )
     # 클레임 시점에 다음 실행을 이미 예약해 두었으므로 다시 실행하지 않고 실패로만 남긴다.
     for schedule in await rt.store.list_schedules():
@@ -691,7 +855,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "error": {
                     "code": "validation_error",
                     "message": "요청 값이 올바르지 않습니다",
-                    "details": {"errors": jsonable_encoder(exc.errors())},
+                    # 입력값에는 볼트에 넣으려던 비밀이 있을 수 있어 돌려주지 않는다.
+                    "details": {
+                        "errors": jsonable_encoder(
+                            [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+                        )
+                    },
+                }
+            },
+        )
+
+    @app.exception_handler(VaultDisabled)
+    async def vault_disabled_handler(request: Request, exc: VaultDisabled) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": {
+                    "code": "vault_disabled",
+                    "message": "서버에 볼트 키(OPEN_PICKLE_VAULT_KEY)가 없어 볼트를 쓸 수 없습니다",
                 }
             },
         )
@@ -814,7 +995,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: AuthDep = None,
     ) -> s.ApprovalDecisionResponse:
         try:
-            approval, task = await _apply_approval_decision(
+            approval, task, _ = await _apply_approval_decision(
                 rt, approval_id, body.decision, body.note
             )
         except ApprovalNotFound:
@@ -826,6 +1007,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ApprovalAlreadyDecided as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return s.ApprovalDecisionResponse(approval=approval, task=task)
+
+    # --- 암호화 볼트 (값을 돌려주는 엔드포인트는 만들지 않는다) ---
+
+    @app.post(
+        "/api/v1/vault/items",
+        response_model=s.VaultItem,
+        status_code=status.HTTP_201_CREATED,
+        tags=["vault"],
+    )
+    async def add_vault_item(
+        body: s.VaultItemCreate, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.VaultItem:
+        return await rt.vault.add(body)
+
+    @app.get("/api/v1/vault/items", response_model=s.VaultItemList, tags=["vault"])
+    async def list_vault_items(rt: RuntimeDep, _: AuthDep = None) -> s.VaultItemList:
+        return s.VaultItemList(items=await rt.vault.list())
+
+    @app.delete(
+        "/api/v1/vault/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["vault"]
+    )
+    async def delete_vault_item(item_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
+        if not await rt.vault.delete(item_id):
+            raise HTTPException(status_code=404, detail="vault item not found")
 
     # --- 기기 / 알림 동기화 ---
 
@@ -1084,9 +1289,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
                         continue
                     try:
-                        await _apply_approval_decision(
+                        approval, _, changed = await _apply_approval_decision(
                             rt, message.approval_id, message.decision, message.note
                         )
+                        if not changed:
+                            await websocket.send_json(
+                                _ws_event(
+                                    "approval.resolved",
+                                    {"approval": approval.model_dump(mode="json")},
+                                )
+                            )
                     except ApprovalNotFound:
                         await websocket.send_json(
                             _ws_error("approval_not_found", "승인 요청을 찾을 수 없습니다")

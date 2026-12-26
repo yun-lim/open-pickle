@@ -1,0 +1,185 @@
+"""암호화 볼트: 비밀을 암호화해 저장하고, 모델을 거치지 않고 서버가 직접 입력한다.
+
+- 저장한 값을 돌려주는 함수나 API 는 없다. 쓰는 길은 inject() 하나뿐이다.
+- 항목의 id, 종류, 이름, 도메인을 인증 데이터(AAD)로 묶는다. DB 에서 도메인만 바꿔 다른
+  사이트에 입력하게 만들면 복호화가 실패한다.
+- 키는 DB 가 아니라 서버 환경 변수에 둔다. 키를 잃으면 저장한 값은 복구할 수 없다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from urllib.parse import quote, urlparse
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from . import schemas as s
+from .router import ToolSpec
+from .store import Store, new_id, utcnow
+from .tools.browser_worker import is_domain_allowed
+from .tools.registry import Tool, ToolError
+
+FORMAT_VERSION = b"\x01"
+NONCE_BYTES = 12
+REDACTED = "[볼트 값 숨김]"
+# 페이지에 다시 나타나면 가릴 필드. 도시나 유효기간은 흔한 말이라 가리면 본문을 읽을 수 없다.
+REDACTED_FIELDS = {
+    "username", "password", "number", "cvc", "holder", "value", "name", "line1", "line2", "phone",
+}
+MIN_REDACTED_LENGTH = 4
+
+
+class VaultDisabled(Exception):
+    """OPEN_PICKLE_VAULT_KEY 가 없어 볼트를 쓸 수 없다."""
+
+
+@dataclass(frozen=True)
+class VaultRecord:
+    id: str
+    kind: str
+    label: str
+    domains: list[str]
+    fields: list[str]
+    ciphertext: bytes
+    created_at: datetime
+
+    @property
+    def aad(self) -> bytes:
+        return json.dumps(
+            [self.id, self.kind, self.label, self.domains, self.fields], ensure_ascii=False
+        ).encode()
+
+    def public(self) -> s.VaultItem:
+        return s.VaultItem(
+            id=self.id,
+            kind=self.kind,  # type: ignore[arg-type]
+            label=self.label,
+            domains=self.domains,
+            fields=self.fields,
+            created_at=self.created_at,
+        )
+
+
+def _redaction_pattern(value: str) -> str:
+    if value.isdigit() and len(value) >= 8:
+        return r"[\s-]?".join(value)
+    variants = {value, quote(value, safe=""), json.dumps(value)[1:-1]}
+    return "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
+
+
+class Vault:
+    def __init__(self, store: Store, key: bytes | None) -> None:
+        self._store = store
+        self._cipher = AESGCM(key) if key else None
+        self._injected: dict[str, re.Pattern[str]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return self._cipher is not None
+
+    def _require_cipher(self) -> AESGCM:
+        if self._cipher is None:
+            raise VaultDisabled
+        return self._cipher
+
+    async def add(self, request: s.VaultItemCreate) -> s.VaultItem:
+        cipher = self._require_cipher()
+        values = {name: value.get_secret_value() for name, value in request.fields.items()}
+        nonce = os.urandom(NONCE_BYTES)
+        draft = VaultRecord(
+            id=new_id("vlt"),
+            kind=request.kind,
+            label=request.label,
+            domains=request.domains,
+            fields=sorted(values),
+            ciphertext=b"",
+            created_at=utcnow(),
+        )
+        sealed = cipher.encrypt(nonce, json.dumps(values).encode(), draft.aad)
+        record = VaultRecord(**{**vars(draft), "ciphertext": FORMAT_VERSION + nonce + sealed})
+        await self._store.add_vault_record(record)
+        return record.public()
+
+    async def list(self) -> list[s.VaultItem]:
+        self._require_cipher()
+        return [record.public() for record in await self._store.list_vault_records()]
+
+    async def delete(self, item_id: str) -> bool:
+        self._require_cipher()
+        return await self._store.delete_vault_record(item_id)
+
+    def _decrypt(self, record: VaultRecord) -> dict[str, str]:
+        body = record.ciphertext[len(FORMAT_VERSION) :]
+        if not record.ciphertext.startswith(FORMAT_VERSION):
+            raise ToolError("볼트 항목의 형식을 알 수 없습니다")
+        try:
+            plain = self._require_cipher().decrypt(
+                body[:NONCE_BYTES], body[NONCE_BYTES:], record.aad
+            )
+        except InvalidTag:
+            raise ToolError(
+                "볼트 항목을 열 수 없습니다. 서버의 볼트 키가 바뀌었거나 저장된 항목이 변경됐습니다"
+            ) from None
+        return json.loads(plain)
+
+    async def inject(
+        self, item_id: str, field: str, *, url: str, write: Callable[[str], Awaitable[Any]]
+    ) -> None:
+        """url 이 항목의 도메인일 때만 값을 풀어 write 에 넘긴다. 값은 돌려주지 않는다.
+
+        write 를 부르기 전에 막히면 ToolError, write 가 실패하면 결과를 알 수 없으므로
+        RuntimeError 다. write 의 오류에는 값이 들어 있을 수 있어 내용을 전달하지 않는다.
+        """
+        self._require_cipher()
+        record = await self._store.get_vault_record(item_id)
+        if record is None:
+            raise ToolError("볼트에 없는 항목입니다")
+        if field not in record.fields:
+            raise ToolError("볼트 항목에 없는 필드입니다")
+        target = urlparse(url)
+        host = target.hostname or ""
+        if target.scheme != "https" or not is_domain_allowed(host, record.domains):
+            raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
+        value = self._decrypt(record)[field]
+        if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
+            self._injected[value] = re.compile(_redaction_pattern(value))
+        await self._store.add_audit(
+            "system", "vault.injected", item_id, {"field": field, "host": host}
+        )
+        failed = False
+        try:
+            await write(value)
+        except Exception:
+            failed = True
+        if failed:
+            raise RuntimeError("vault value could not be written")
+
+    def redact(self, text: str) -> str:
+        """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다."""
+        for value in sorted(self._injected, key=len, reverse=True):
+            text = self._injected[value].sub(REDACTED, text)
+        return text
+
+
+def vault_list_tool(vault: Vault) -> Tool:
+    async def list_items(arguments: dict[str, Any]) -> str:
+        items = [
+            item.model_dump(mode="json", exclude={"created_at"}) for item in await vault.list()
+        ]
+        return json.dumps(items, ensure_ascii=False) if items else "저장된 항목이 없습니다"
+
+    return Tool(
+        ToolSpec(
+            "vault_list",
+            "사용자가 볼트에 저장한 항목의 id, 이름, 도메인, 필드 이름을 알려준다. 값은 볼 수 없다.",
+            {"type": "object", "properties": {}},
+        ),
+        s.RiskLevel.LOW,
+        list_items,
+    )

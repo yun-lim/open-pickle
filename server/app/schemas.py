@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 class RiskLevel(str, Enum):
@@ -164,6 +164,8 @@ class Approval(APIModel):
     expires_at: datetime
     decided_at: datetime | None = None
     decision_note: str | None = None
+    # 승인된 작업의 실행 상태. 아직 시작하지 않았으면 None, 결과를 모르면 unknown.
+    execution: Literal["started", "succeeded", "failed", "unknown"] | None = None
 
 
 class ApprovalList(APIModel):
@@ -309,6 +311,72 @@ class ScheduleRunResponse(APIModel):
     schedule: Schedule
     task_id: str
     conversation_id: str
+
+
+# --- 암호화 볼트 ---
+
+VaultKind = Literal["login", "card", "address", "secret"]
+# 종류별 (필수, 선택) 필드
+VAULT_FIELDS: dict[str, tuple[set[str], set[str]]] = {
+    "login": ({"username", "password"}, set()),
+    "card": ({"number", "exp_month", "exp_year"}, {"holder", "cvc"}),
+    "address": (
+        {"name", "line1"},
+        {"line2", "city", "region", "postal_code", "country", "phone"},
+    ),
+    "secret": ({"value"}, set()),
+}
+HOST_PATTERN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
+# co.kr 처럼 여러 주인이 나눠 쓰는 도메인. 허용하면 그 아래 모든 사이트에 입력할 수 있게 된다.
+SHARED_SUFFIX_PATTERN = re.compile(r"(?:ac|co|com|edu|go|gov|ne|net|or|org|pe|re)\.[a-z]{2}")
+
+
+class VaultItemCreate(APIModel):
+    kind: VaultKind
+    label: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
+    domains: list[str] = Field(min_length=1, max_length=20)
+    fields: dict[str, SecretStr]
+
+    @field_validator("domains")
+    @classmethod
+    def _host_names_only(cls, value: list[str]) -> list[str]:
+        hosts = []
+        for domain in value:
+            try:
+                host = domain.strip().lower().rstrip(".").encode("idna").decode()
+            except UnicodeError:
+                host = ""
+            if not HOST_PATTERN.fullmatch(host) or SHARED_SUFFIX_PATTERN.fullmatch(host):
+                raise ValueError("domains 에는 example.com 같은 호스트 이름만 넣을 수 있습니다")
+            hosts.append(host)
+        return sorted(set(hosts))
+
+    @model_validator(mode="after")
+    def _known_fields(self) -> VaultItemCreate:
+        required, optional = VAULT_FIELDS[self.kind]
+        names = set(self.fields)
+        if not required <= names or not names <= required | optional:
+            raise ValueError(
+                f"{self.kind} 의 필수 필드는 {sorted(required)}, 선택 필드는 {sorted(optional)} 입니다"
+            )
+        if any(not 1 <= len(v.get_secret_value()) <= 8000 for v in self.fields.values()):
+            raise ValueError("필드 값은 1~8000자여야 합니다")
+        return self
+
+
+class VaultItem(APIModel):
+    """저장된 항목. fields 는 이름만 담고 값은 어떤 응답에도 넣지 않는다."""
+
+    id: str
+    kind: VaultKind
+    label: str
+    domains: list[str]
+    fields: list[str]
+    created_at: datetime
+
+
+class VaultItemList(APIModel):
+    items: list[VaultItem]
 
 
 # --- 기기 / 알림 동기화 ---

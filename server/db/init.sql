@@ -54,9 +54,21 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at       TIMESTAMPTZ NOT NULL,
     decided_at       TIMESTAMPTZ,
-    decision_note    TEXT
+    decision_note    TEXT,
+    execution        TEXT  -- started, succeeded, failed, unknown (시작 전이면 NULL)
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
+
+-- 암호화 볼트 (ciphertext 는 AES-256-GCM. 키는 DB 에 두지 않는다)
+CREATE TABLE IF NOT EXISTS vault_items (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    domains     TEXT[] NOT NULL,
+    fields      TEXT[] NOT NULL,
+    ciphertext  BYTEA NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL
+);
 
 -- 장기 기억 (일반 Vector DB 방식: 임베딩 + 메타데이터, 사용자별 소유)
 CREATE TABLE IF NOT EXISTS memories (

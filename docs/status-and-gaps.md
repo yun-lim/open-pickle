@@ -17,7 +17,7 @@
 | 채팅 실행 | `POST /api/v1/chat/messages {"text":"hello"}` | ✅ 202 `queued` → 백그라운드 실행 → 태스크 `completed`, 메시지 `user`→`assistant` 저장 |
 | 승인 데모 | `!demo-approval 메일 발송` → `approve` | ✅ `pending` → `approved` → 태스크 `completed`, `chat.completed` 발행 |
 | 승인 거절·TTL | `reject` / 무응답 1초 (`OPEN_PICKLE_APPROVAL_TTL_SECONDS=1`) | ✅ `rejected` + `canceled` / `expired` + `canceled` |
-| 중복 결정 | 같은 승인에 결정 재전송 | ✅ `409 conflict` |
+| 중복 결정 (자동 테스트) | 같은 결정 재전송 / 반대 결정 | ✅ `200` (변경 없음) / `409 conflict` |
 | WebSocket `/ws/chat` | `session.ready`, `chat.message`, `ping`, 잘못된 type, 잘못된 토큰 | ✅ `session.ready` → `chat.accepted` → `task.updated` → `chat.delta`×N → `chat.completed` → `task.updated`; `pong`; `error invalid_message`; 잘못된 토큰은 거부(4401) |
 | WS 승인 결정 | `{"type":"approval.decision","decision":"approve"}` | ✅ `approval.resolved` → `task.updated` → `chat.completed` → `task.updated` |
 | 기기·알림 | `devices/register`, `notifications/sync`, `notifications/outbox` | ✅ 201 / 200(`accepted:1`) / 목록 반환 |
@@ -47,12 +47,12 @@
 | # | 파일 | 역할 | 상태 | 구체적 한계 | 다음 작업 |
 | --- | --- | --- | --- | --- | --- |
 | 8 | `server/pyproject.toml` | 의존성(fastapi, uvicorn, pydantic-settings, httpx, redis, asyncpg), extras(`browser`=playwright, `dev`=pytest/ruff), pytest `testpaths=["tests"]` | ✅ | redis·asyncpg 의존성은 아직 미사용; 라이선스 TBD | Day 2 에 asyncpg/redis 사용 |
-| 9 | `server/.env.example` | `OPEN_PICKLE_*`·`GEMINI_API_KEY`·`DEEPSEEK_API_KEY` 예시 | ✅ | `OPEN_PICKLE_AUTO_APPROVE_MAX_RISK` 는 정의만, 미사용; `dev-token-change-me` 플레이스홀더 | 실제 소비하는 변수만 남김 |
+| 9 | `server/.env.example` | `OPEN_PICKLE_*`·`GEMINI_API_KEY`·`DEEPSEEK_API_KEY` 예시 | ✅ | `dev-token-change-me` 플레이스홀더 | 실제 소비하는 변수만 남김 |
 | 10 | `server/Dockerfile` | python:3.12-slim, `pip install .`, uvicorn 8000 | ✅ (미검증) | `docker build` 미실행; browser extras 미설치 | 빌드 검증(로컬/CI) |
 | 11 | `server/docker-compose.yml` | `api` + `postgres(pgvector/pgvector:pg16, init.sql 마운트)` + `redis:7-alpine` + (선택 profile `browser`) `browser-worker` | 🟡 | 런타임이 아직 DB/Redis 에 연결하지 않음(환경 변수만 주입), `browser-worker` 는 placeholder 명령(`print(...)`)만 실행 | Day 2 런타임 연결, Day 6 워커 실구현 |
 | 12 | `server/db/init.sql` | 9개 테이블: `conversations`, `messages`, `tasks`, `approvals`, `memories`(`VECTOR(1536)` + HNSW cosine), `audit_log`, `device_notifications`, `notification_outbox`, `devices` | ✅ (미연결) | `PostgresStore` 가 아직 사용 안 함; `messages.role` CHECK 는 `'tool'` 허용하나 `schemas.ChatMessage.role` 은 `user/assistant/system` 만; `devices` 에 푸시 토큰 없음 | Day 2 `PostgresStore` 가 그대로 사용 |
 | 13 | `server/app/__init__.py` | `__version__` | ✅ | — | — |
-| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `approval_expired_decision`·`auto_approve_max_risk`·`browser_*` 는 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 2·3·6 에서 소비(특히 만료 결정은 TTL 처리에 연결), 운영 배포 시 강한 토큰 필수 |
+| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_*` 는 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 2·3·6 에서 소비(특히 만료 결정은 TTL 처리에 연결), 운영 배포 시 강한 토큰 필수 |
 | 15 | `server/app/schemas.py` | Pydantic API 스키마 (`openapi.yaml` 과 1:1) | ✅ | `WsServerEvent.type` Literal 에 `/ws/voice` 스텁 이벤트 2종 미포함; `ChatMessage.role` 에 `tool` 없음 | Day 3·5 에 맞춤 |
 | 16 | `server/app/store.py`, `server/app/postgres_store.py` | `Store` 인터페이스와 `InMemoryStore`·`PostgresStore`: 대화·메시지(커서)·태스크·승인·기기·기기알림(dedupe)·outbox·감사 로그 | ✅ | 음성 세션 토큰은 프로세스 메모리에만 있음; 재시작 복구는 단일 프로세스 전제; 툴 실행 감사는 툴이 생긴 뒤 | Day 3 툴 실행 감사 |
 | 17 | `server/app/events.py` | 인프로세스 `EventBus`(기본) + Redis Streams `RedisStreamsEventBus`(XADD/XREAD, MAXLEN 제한, 재연결·놓친 이벤트 따라잡기, `start/close/health`) | ✅ | Redis 는 인스턴스당 리더 1개가 읽어 구독자 큐로 fan-out(구독자별 id 아님, consumer group 아님); 느린 구독자는 이벤트를 건너뜀; MAXLEN 을 넘긴 오래된 이벤트는 따라잡기 불가 | 필요 시 consumer group·구독자별 읽기 위치로 업그레이드 |
@@ -106,9 +106,9 @@
 1. **영속성** — `OPEN_PICKLE_STORE=postgres` 로 해결(2026-12-26). 기본값 `memory` 는 여전히 재시작하면 사라진다.
 2. **이벤트 버스 기본값은 프로세스 한정** — 인프로세스 `EventBus` 가 기본이고, `OPEN_PICKLE_EVENT_BUS=redis` 로 `RedisStreamsEventBus` 를 고른다(2026-12-26 구현·실제 Redis 검증). 기본값 전환·docker-compose 기본 활성화와, 멀티 워커일 때 `_recover_tasks` 를 한 프로세스만 돌게 하는 잠금은 남아 있다.
 3. **테스트·CI** — 서버는 `server/tests/` 와 `.github/workflows/server.yml` 로 채팅·승인·인증·알림 중복·도메인 허용목록을 검증한다. Android CI 는 아직 없다.
-4. **승인 게이트가 데모에만 연결** — 실제 툴 호출 경로가 없고, 위험도 분류기·승인 범위 대조·승인 후 실행 단계가 없다. `auto_approve_max_risk`·`approval_expired_decision` 설정은 미사용.
-5. **툴콜 루프** — `app/agent.py` 와 `app/tools/registry.py` 로 동작한다. 자동 실행은 낮은 위험도 툴(`get_current_time`)만 되고, 나머지는 승인 연결(#11) 전까지 거부한다. 단계·시간·토큰·같은 실패 상한을 코드로 강제한다. 실제 DeepSeek 키로는 아직 검증하지 않았다.
-6. **감사 로그** — 승인 요청/결정/만료와 태스크 시작/완료/실패/취소를 기록한다. 툴 실행 기록은 툴 레지스트리와 함께 추가한다.
+4. **승인 게이트** — `app/approvals.py` 가 위험도를 판단하고, 승인된 인자로 한 번만 실행한다. 실제 툴콜 경로에 연결돼 있지만 승인이 필요한 실제 툴은 아직 등록되지 않았다. `approval_expired_decision` 은 `reject` 만 허용하며 항상 거절로 처리한다.
+5. **툴콜 루프** — `app/agent.py` 와 `app/tools/registry.py` 로 동작한다. 기본 설정에서 자동 실행은 낮은 위험도 툴만 되고, 나머지는 승인을 거친다. 단계·시간·토큰·같은 실패 상한을 코드로 강제한다. 실제 DeepSeek 키로는 아직 검증하지 않았다.
+6. **감사 로그** — 승인 요청/결정/만료와 태스크 시작/완료/실패/취소를 기록한다. 툴 실행도 승인 ID 와 함께 기록한다.
 
 ### P1 — Day 5~7 또는 그 전에 필요한 것
 

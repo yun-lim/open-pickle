@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from . import schemas as s
 from .scheduler import compute_next_run_at, ensure_utc
+
+if TYPE_CHECKING:
+    from .vault import VaultRecord
 
 
 def utcnow() -> datetime:
@@ -134,6 +137,16 @@ class Store(Protocol):
         """TTL 만료를 기록한다. 이미 결정된 승인은 건드리지 않고 None을 돌려준다."""
         ...
 
+    async def start_execution(self, approval_id: str) -> s.Approval | None:
+        """승인된 작업의 실행 시작을 원자적으로 기록한다. 승인되지 않았거나 이미 시작했으면 None."""
+        ...
+
+    async def finish_execution(
+        self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
+    ) -> None:
+        """시작한 실행의 결과를 기록한다. 이미 결과가 있으면 바꾸지 않는다."""
+        ...
+
     async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse: ...
 
     async def list_device_ids(self) -> list[str]: ...
@@ -158,6 +171,14 @@ class Store(Protocol):
     async def list_outbox(
         self, device_id: str, since_id: str | None = None, limit: int = 50
     ) -> tuple[list[s.OutboxNotification], str | None]: ...
+
+    async def add_vault_record(self, record: VaultRecord) -> None: ...
+
+    async def get_vault_record(self, item_id: str) -> VaultRecord | None: ...
+
+    async def list_vault_records(self) -> list[VaultRecord]: ...
+
+    async def delete_vault_record(self, item_id: str) -> bool: ...
 
     async def add_audit(
         self, actor: str, action: str, target: str, detail: dict[str, Any]
@@ -225,6 +246,7 @@ class InMemoryStore:
         self._outbox_seq = 0
         self.audit_log: list[dict[str, Any]] = []
         self.schedules: dict[str, s.Schedule] = {}
+        self.vault: dict[str, VaultRecord] = {}
 
     async def open(self) -> None:
         pass
@@ -247,6 +269,24 @@ class InMemoryStore:
 
     async def list_audit(self) -> list[dict[str, Any]]:
         return list(self.audit_log)
+
+    # --- 볼트 ---
+
+    async def add_vault_record(self, record: VaultRecord) -> None:
+        self.vault[record.id] = record
+        self._audit("user", "vault.created", record.id, {"kind": record.kind})
+
+    async def get_vault_record(self, item_id: str) -> VaultRecord | None:
+        return self.vault.get(item_id)
+
+    async def list_vault_records(self) -> list[VaultRecord]:
+        return list(self.vault.values())
+
+    async def delete_vault_record(self, item_id: str) -> bool:
+        if self.vault.pop(item_id, None) is None:
+            return False
+        self._audit("user", "vault.deleted", item_id, {})
+        return True
 
     # --- 대화 / 메시지 ---
 
@@ -434,6 +474,21 @@ class InMemoryStore:
         if approval is None or approval.status != s.ApprovalStatus.PENDING:
             return None
         return self._mark_expired(approval)
+
+    async def start_execution(self, approval_id: str) -> s.Approval | None:
+        approval = await self.get_approval(approval_id)
+        if approval.status != s.ApprovalStatus.APPROVED or approval.execution is not None:
+            return None
+        updated = approval.model_copy(update={"execution": "started"})
+        self.approvals[approval_id] = updated
+        return updated
+
+    async def finish_execution(
+        self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
+    ) -> None:
+        approval = await self.get_approval(approval_id)
+        if approval.execution == "started":
+            self.approvals[approval_id] = approval.model_copy(update={"execution": outcome})
 
     # --- 기기 / 알림 ---
 

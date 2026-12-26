@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -24,6 +25,7 @@ fun ConnectionSettingsDialog(
     current: ConnectionSettings?,
     onSave: (ConnectionSettings) -> Unit,
     onDismiss: () -> Unit,
+    onOpenVault: (() -> Unit)? = null,
 ) {
     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
     var token by remember { mutableStateOf(current?.apiToken.orEmpty()) }
@@ -66,6 +68,11 @@ fun ConnectionSettingsDialog(
                 },
             ) { Text("저장") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+        dismissButton = {
+            Row {
+                onOpenVault?.let { TextButton(onClick = it) { Text("볼트") } }
+                TextButton(onClick = onDismiss) { Text("취소") }
+            }
+        },
     )
 }
