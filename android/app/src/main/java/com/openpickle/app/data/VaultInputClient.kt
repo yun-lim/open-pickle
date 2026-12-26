@@ -83,7 +83,8 @@ internal fun classifyVaultSave(status: Int, body: String = "", expectedKind: Str
         400, 422 -> VaultSave.Invalid
         404 -> VaultSave.Unavailable
         503 -> if (field(data, "code") == "vault_disabled" || field(data, "detail") == "vault_disabled" ||
-            field(data?.get("detail") as? JsonObject, "code") == "vault_disabled") VaultSave.Unavailable else VaultSave.Unconfirmed
+            field(data?.get("detail") as? JsonObject, "code") == "vault_disabled" ||
+            field(data?.get("error") as? JsonObject, "code") == "vault_disabled") VaultSave.Unavailable else VaultSave.Unconfirmed
         else -> VaultSave.Unconfirmed
     }
 }
