@@ -163,6 +163,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 **목표**: 내 소유 기기의 로그인 세션으로 브라우저 작업을 하고, 사람 확인은 사용자에게 넘긴다.
 
+> 진행(2026-12-26): **읽기 전용 v1** — `browser_open_url` (헤드리스 Chromium, SSRF 가드, 도메인 허용목록, 본문 8,000자·시간 15초 상한)을 `ToolRegistry` 에 LOW 로 등록했다. 아래 CDP 세션·승인 게이트·사람 확인 인계 항목은 아직 미완이다.
+
 - [ ] `BrowserWorker` 를 오케스트레이터 툴로 등록: `browser.open`, `browser.read_text`, `browser.screenshot`, `browser.click`, `browser.fill`
 - [ ] `browser.open`/`read_text`/`screenshot` = low, `browser.fill` = medium, `browser.click`(제출·전송) = high → 승인 게이트 통과
 - [ ] 허용 도메인 외 탐색 차단 (`BrowserPolicyError` → 모델에 오류 반환, 사용자 알림)
