@@ -11,7 +11,6 @@ from typing import Literal
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 DEFAULT_API_TOKEN = "dev-token-change-me"
 
 
@@ -21,6 +20,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_prefix="OPEN_PICKLE_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # --- 코어 ---
