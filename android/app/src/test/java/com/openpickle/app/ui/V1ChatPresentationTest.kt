@@ -111,6 +111,45 @@ class V1ChatPresentationTest {
         }
     }
 
+    @Test fun `ambiguous conflict checks only the target approval and never repeats the decision`() {
+        val requests = mutableListOf<String>()
+        ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
+            val fixture = thread(name = "loopback-approval-state", isDaemon = true) {
+                runCatching {
+                    while (!server.isClosed) {
+                        server.accept().use { call ->
+                            call.soTimeout = 2_000
+                            val reader = call.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            val line = reader.readLine().orEmpty()
+                            synchronized(requests) { requests += line }
+                            while (!reader.readLine().isNullOrEmpty()) Unit
+                            val id = if (line.contains("fixture-expired")) "fixture-expired" else "fixture-other"
+                            val status = if (id == "fixture-expired") "expired" else "approved"
+                            val body = """{"id":"$id","task_id":"t","tool_name":"demo","summary":"fixture","risk":"high","status":"$status","expires_at":"2026-12-26T18:00:01+09:00"}"""
+                            call.getOutputStream().write(
+                                ("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body")
+                                    .toByteArray(Charsets.US_ASCII),
+                            )
+                        }
+                    }
+                }
+            }
+            try {
+                val api = RuntimeApiClient("http://127.0.0.1:${server.localPort}", "fixture-token")
+                val conflict = RuntimeHttpException(409, """{"error":{"code":"conflict","message":"already decided"}}""")
+                assertTrue(runBlocking { api.resolveApprovalExpiry("fixture-expired", conflict) })
+                assertFalse(runBlocking { api.resolveApprovalExpiry("fixture-other", conflict) })
+                assertFalse(runBlocking { api.resolveApprovalExpiry("fixture-expired", RuntimeHttpException(503, "")) })
+                assertTrue(runBlocking { api.resolveApprovalExpiry("fixture-expired", RuntimeHttpException(409, """{"error":{"code":"approval_expired"}}""")) })
+                assertEquals(listOf("GET /api/v1/approvals/fixture-expired HTTP/1.1", "GET /api/v1/approvals/fixture-other HTTP/1.1"),
+                    synchronized(requests) { requests.toList() })
+            } finally {
+                server.close()
+                fixture.join(2_000)
+            }
+        }
+    }
+
     @Test fun `chat and decision POST helper marks request body as non-replayable`() {
         val body = oneShotRuntimePost("""{"decision":"approve"}""")
         val sink = Buffer()

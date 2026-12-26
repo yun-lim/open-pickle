@@ -186,7 +186,12 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             pendingApprovals = pendingApprovals - d.approval.id
-                            taskStatus = "승인 처리됨: ${d.approval.status}"
+                            taskStatus = when (d.approval.status) {
+                            "expired" -> "승인 시간이 만료되어 실행하지 않았습니다."
+                            "rejected" -> "거절 기록됨"
+                            "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
+                            else -> "승인 상태: ${d.approval.status}"
+                        }
                         }
                 }
                 "error" -> event.data?.let { data ->
@@ -252,7 +257,7 @@ fun ChatScreen(
                 }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
-                if (error is RuntimeHttpException && error.approvalExpired) {
+                if (error is IOException && apiClient.resolveApprovalExpiry(approval.id, error)) {
                     pendingApprovals = pendingApprovals - approval.id
                     taskStatus = "승인 시간이 만료되어 실행하지 않았습니다."
                 } else {
