@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from .. import schemas as s
 from ..router import ToolSpec
-from ..store import Store
+from ..store import ScheduleNotFound, Store
 from .registry import Tool, ToolError
 
 TOOL_MIN_INTERVAL_SECONDS = s.MIN_INTERVAL_SECONDS
@@ -72,6 +72,16 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             {"items": [record.model_dump(mode="json") for record in records]},
             ensure_ascii=False,
         )
+
+    async def disable_schedule(arguments: dict[str, Any]) -> str:
+        schedule_id = arguments.get("schedule_id")
+        if not isinstance(schedule_id, str):
+            raise ToolError("schedule_id 가 필요합니다. list_schedules 로 확인하세요")
+        try:
+            record = await store.update_schedule(schedule_id, enabled=False, next_run_at=None)
+        except ScheduleNotFound:
+            raise ToolError("없는 스케줄입니다. list_schedules 로 id 를 확인하세요") from None
+        return f"스케줄 '{record.title}' 을 껐습니다"
 
     return [
         Tool(
@@ -136,5 +146,21 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             ),
             risk=s.RiskLevel.LOW,
             handler=list_schedules,
+        ),
+        Tool(
+            spec=ToolSpec(
+                name="disable_schedule",
+                description=(
+                    "스케줄을 꺼서 더 이상 실행되지 않게 한다. id 는 list_schedules 로 확인한다. "
+                    "이미 시작한 실행은 멈추지 않는다."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {"schedule_id": {"type": "string"}},
+                    "required": ["schedule_id"],
+                },
+            ),
+            risk=s.RiskLevel.LOW,
+            handler=disable_schedule,
         ),
     ]

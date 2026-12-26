@@ -163,3 +163,18 @@ def test_decision_racing_expiry_still_completes(make_client, monkeypatch):
     assert decide(client, approval_id, "approve").status_code == 200
     slow.clear()
     wait_for_task(client, task_id, "completed")
+
+
+def test_deciding_a_recorded_expiry_says_it_expired(make_client):
+    client = make_client(approval_ttl_seconds=0)
+    task_id, approval_id = request_approval_that_expires(client)
+    for decision in ("approve", "reject"):
+        response = decide(client, approval_id, decision)
+        assert response.status_code == 409
+        assert "만료" in response.json()["error"]["message"]
+
+
+def request_approval_that_expires(client):
+    response = client.post("/api/v1/chat/messages", json={"text": "!demo-approval 메일 발송"})
+    task = wait_for_task(client, response.json()["task_id"], "canceled")
+    return task["id"], task["approval_id"]

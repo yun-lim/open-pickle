@@ -30,7 +30,7 @@ NONCE_BYTES = 12
 REDACTED = "[볼트 값 숨김]"
 # 페이지에 다시 나타나면 가릴 필드. 도시나 유효기간은 흔한 말이라 가리면 본문을 읽을 수 없다.
 REDACTED_FIELDS = {
-    "username", "password", "number", "cvc", "holder", "value", "name", "line1", "line2", "phone",
+    "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
 

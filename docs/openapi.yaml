@@ -821,7 +821,7 @@ components:
           writeOnly: true
           description: |
             login - username, password
-            card - number, exp_month, exp_year (선택 holder, cvc)
+            card - number, exp_month, exp_year (선택 holder). CVC 는 저장하지 않는다
             address - name, line1 (선택 line2, city, region, postal_code, country, phone)
             secret - value
           additionalProperties:
