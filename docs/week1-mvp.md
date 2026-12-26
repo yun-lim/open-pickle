@@ -55,8 +55,8 @@ python3 -c "import yaml; d = yaml.safe_load(open('../docs/openapi.yaml')); print
 **목표**: 인메모리 구현을 PostgreSQL(pgvector) + Redis Streams 로 교체해 재시작에도 상태가 유지되게 한다.
 
 - [x] `PostgresStore` 추가 (`server/app/postgres_store.py`, `asyncpg` 풀, `db/init.sql` 스키마) — 인터페이스는 `InMemoryStore` 와 동일
-- [ ] `app/events.py` 에 `RedisStreamsEventBus` 추가 (`XADD`/`XREAD` 기반 fan-out, 구독자별 마지막 id 추적)
-- [ ] `app/main.py` 시작 시 DB/Redis 헬스체크를 `/health` 의 `dependencies` 에 실제 반영, 연결 실패 시 `degraded`
+- [x] `app/events.py` 에 `RedisStreamsEventBus` 추가 (`XADD`/`XREAD` 기반 fan-out, 인스턴스별 마지막 id 추적 — 인스턴스당 리더 1개가 구독자 큐로 fan-out, 2026-12-26 #3)
+- [x] `app/main.py` 시작 시 DB/Redis 헬스체크를 `/health` 의 `dependencies` 에 실제 반영, 연결 실패 시 `degraded` (DB #2 · Redis #3, 2026-12-26)
 - [x] `audit_log` 기록 추가: 승인 생성/결정/만료, 태스크 시작/완료/실패/취소 (툴 실행 기록은 Day 3 툴 레지스트리와 함께)
 - [x] `OPEN_PICKLE_STORE=memory|postgres` 스위치 (개발 편의)
 - [x] `conversations`/`messages` 조회 API 에 페이지네이션 커서 적용

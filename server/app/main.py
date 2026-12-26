@@ -51,7 +51,7 @@ from pydantic import ValidationError
 
 from . import schemas as s
 from .config import Settings, get_settings
-from .events import EventBus, utcnow
+from .events import EventBus, RedisStreamsEventBus, utcnow
 from .postgres_store import PostgresStore
 from .router.model_router import Capability, ModelRequest, ModelRouter, build_default_router
 from .store import (
@@ -74,7 +74,7 @@ DEMO_APPROVAL_TRIGGER = "!demo-approval"
 class Runtime:
     settings: Settings
     store: Store
-    bus: EventBus
+    bus: EventBus | RedisStreamsEventBus
     router: ModelRouter
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
@@ -96,6 +96,13 @@ class Runtime:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def build_event_bus(settings: Settings) -> EventBus | RedisStreamsEventBus:
+    """`OPEN_PICKLE_EVENT_BUS=memory|redis` 로 버스를 고른다 (기본 memory)."""
+    if settings.event_bus == "redis":
+        return RedisStreamsEventBus(settings.redis_url)
+    return EventBus()
+
+
 def build_runtime(settings: Settings) -> Runtime:
     store: Store = (
         PostgresStore(settings.database_url) if settings.store == "postgres" else InMemoryStore()
@@ -103,7 +110,7 @@ def build_runtime(settings: Settings) -> Runtime:
     return Runtime(
         settings=settings,
         store=store,
-        bus=EventBus(),
+        bus=build_event_bus(settings),
         router=build_default_router(settings),
     )
 
@@ -386,17 +393,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info(
-            "Open Pickle Runtime %s starting (env=%s, stub_only=%s)",
+            "Open Pickle Runtime %s starting (env=%s, stub_only=%s, event_bus=%s)",
             settings.version,
             settings.env,
             runtime.router.is_stub_only,
+            settings.event_bus,
         )
         await runtime.store.open()
         try:
+            # bus.start() 가 예상 못 한 예외를 올려도 아래 finally 가 DB 풀·버스를 정리한다.
+            await runtime.bus.start()
             await _recover_tasks(runtime)
             yield
         finally:
             await runtime.stop_background_tasks()
+            await runtime.bus.close()
             await runtime.store.close()
             logger.info("Open Pickle Runtime stopped")
 
@@ -465,9 +476,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             logger.warning("database health check failed: %s", exc)
             database = s.DependencyStatus(name="database", ok=False, detail=type(exc).__name__)
+        redis_ok, redis_detail = await rt.bus.health()
         dependencies = [
             database,
-            s.DependencyStatus(name="redis", ok=True, detail="in-process event bus (Week 1 stub)"),
+            s.DependencyStatus(name="redis", ok=redis_ok, detail=redis_detail),
             s.DependencyStatus(
                 name="model_router",
                 ok=True,

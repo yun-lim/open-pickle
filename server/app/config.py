@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     store: Literal["memory", "postgres"] = "memory"
     database_url: str = "postgresql://openpickle:openpickle@localhost:5432/openpickle"
     redis_url: str = "redis://localhost:6379/0"
+    # 이벤트 버스: memory(기본, 인프로세스) | redis(Redis Streams — 여러 워커·프로세스가 같은 이벤트 수신)
+    event_bus: Literal["memory", "redis"] = "memory"
 
     # --- BYOK 모델 프로바이더 ---
     gemini_api_key: str | None = Field(
