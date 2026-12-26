@@ -3,18 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import asyncpg
 
 from . import schemas as s
+from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
+    SCHEDULE_FIELDS,
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
     CursorNotFound,
+    ScheduleNotFound,
     new_id,
     parse_outbox_seq,
     utcnow,
@@ -22,6 +25,31 @@ from .store import (
 from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
+
+# db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
+# PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
+SCHEDULES_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS schedules (
+    id                   TEXT PRIMARY KEY,
+    title                TEXT NOT NULL,
+    prompt               TEXT NOT NULL,
+    schedule_type        TEXT NOT NULL CHECK (schedule_type IN ('once', 'interval', 'daily')),
+    run_at               TIMESTAMPTZ,
+    interval_seconds     INTEGER CHECK (interval_seconds IS NULL OR interval_seconds >= 1),
+    daily_time           TEXT,
+    timezone             TEXT NOT NULL DEFAULT 'Asia/Seoul',
+    enabled              BOOLEAN NOT NULL DEFAULT true,
+    next_run_at          TIMESTAMPTZ,
+    last_run_at          TIMESTAMPTZ,
+    last_status          TEXT CHECK (last_status IS NULL OR last_status IN (
+                             'running', 'completed', 'failed')),
+    last_result          TEXT,
+    silent_if_unchanged  BOOLEAN NOT NULL DEFAULT false,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules (enabled, next_run_at);
+"""
 
 
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
@@ -73,6 +101,7 @@ class PostgresStore:
             self._dsn, min_size=1, max_size=10, command_timeout=30, init=_init_connection
         )
         await self._pool.execute(MIGRATIONS)
+        await self._pool.execute(SCHEDULES_SCHEMA_SQL)
 
     async def close(self) -> None:
         if self._pool is not None:
@@ -497,6 +526,177 @@ class PostgresStore:
         )
         items = [_outbox_item(r) for r in rows]
         return items, items[-1].id if items else since_id
+
+    # --- 스케줄러 ---
+
+    async def create_schedule(
+        self,
+        *,
+        title: str,
+        prompt: str,
+        schedule_type: s.ScheduleType,
+        run_at: datetime | None = None,
+        interval_seconds: int | None = None,
+        daily_time: str | None = None,
+        timezone: str = "Asia/Seoul",
+        enabled: bool = True,
+        silent_if_unchanged: bool = False,
+    ) -> s.Schedule:
+        now = utcnow()
+        schedule = s.Schedule(
+            id=new_id("sch"),
+            title=title,
+            prompt=prompt,
+            schedule_type=s.ScheduleType(schedule_type),
+            run_at=ensure_utc(run_at) if run_at is not None else None,
+            interval_seconds=interval_seconds,
+            daily_time=daily_time,
+            timezone=timezone,
+            enabled=enabled,
+            silent_if_unchanged=silent_if_unchanged,
+            created_at=now,
+            updated_at=now,
+        )
+        if enabled:
+            next_run_at = compute_next_run_at(schedule, now)
+            schedule = schedule.model_copy(update={"next_run_at": next_run_at})
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                INSERT INTO schedules (id, title, prompt, schedule_type, run_at,
+                                       interval_seconds, daily_time, timezone, enabled,
+                                       next_run_at, silent_if_unchanged, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                RETURNING *
+                """,
+                schedule.id,
+                schedule.title,
+                schedule.prompt,
+                schedule.schedule_type.value,
+                schedule.run_at,
+                schedule.interval_seconds,
+                schedule.daily_time,
+                schedule.timezone,
+                schedule.enabled,
+                schedule.next_run_at,
+                schedule.silent_if_unchanged,
+                schedule.created_at,
+                schedule.updated_at,
+            )
+            await _audit(
+                conn,
+                "system",
+                "schedule.created",
+                schedule.id,
+                {"schedule_type": schedule.schedule_type.value},
+            )
+        return s.Schedule(**row)
+
+    async def get_schedule(self, schedule_id: str) -> s.Schedule:
+        row = await self.pool.fetchrow("SELECT * FROM schedules WHERE id = $1", schedule_id)
+        if row is None:
+            raise ScheduleNotFound(schedule_id)
+        return s.Schedule(**row)
+
+    async def list_schedules(self) -> list[s.Schedule]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM schedules ORDER BY created_at DESC, id DESC"
+        )
+        return [s.Schedule(**r) for r in rows]
+
+    async def update_schedule(self, schedule_id: str, **fields: Any) -> s.Schedule:
+        unknown = fields.keys() - SCHEDULE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown schedule fields: {sorted(unknown)}")
+        if not fields:
+            return await self.get_schedule(schedule_id)
+        if "schedule_type" in fields:
+            fields["schedule_type"] = s.ScheduleType(fields["schedule_type"]).value
+        assignments = "".join(f"{name} = ${i}, " for i, name in enumerate(fields, start=2))
+        row = await self.pool.fetchrow(
+            f"UPDATE schedules SET {assignments}updated_at = now() WHERE id = $1 RETURNING *",
+            schedule_id,
+            *fields.values(),
+        )
+        if row is None:
+            raise ScheduleNotFound(schedule_id)
+        return s.Schedule(**row)
+
+    async def delete_schedule(self, schedule_id: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval(
+                "DELETE FROM schedules WHERE id = $1 RETURNING id", schedule_id
+            )
+            if deleted is None:
+                raise ScheduleNotFound(schedule_id)
+            await _audit(conn, "system", "schedule.deleted", schedule_id, {})
+
+    async def claim_due_schedule(self, now: datetime) -> s.Schedule | None:
+        moment = ensure_utc(now)
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                SELECT * FROM schedules
+                WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= $1
+                  AND last_status IS DISTINCT FROM 'running'
+                ORDER BY next_run_at, id
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                """,
+                moment,
+            )
+            if row is None:
+                return None
+            schedule = s.Schedule(**row)
+            is_once = schedule.schedule_type is s.ScheduleType.ONCE
+            updated = await conn.fetchrow(
+                """
+                UPDATE schedules
+                   SET enabled = $2, next_run_at = $3, last_run_at = $4,
+                       last_status = 'running', updated_at = now()
+                 WHERE id = $1 RETURNING *
+                """,
+                schedule.id,
+                False if is_once else True,
+                None if is_once else compute_next_run_at(schedule, moment),
+                moment,
+            )
+            await _audit(
+                conn,
+                "system",
+                "schedule.claimed",
+                schedule.id,
+                {"schedule_type": schedule.schedule_type.value},
+            )
+        return s.Schedule(**updated)
+
+    async def finish_schedule_run(
+        self,
+        schedule_id: str,
+        *,
+        status: Literal["completed", "failed"],
+        result: str | None = None,
+        last_run_at: datetime | None = None,
+    ) -> s.Schedule | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                UPDATE schedules
+                   SET last_status = $2,
+                       last_result = COALESCE($3, last_result),
+                       last_run_at = COALESCE($4, last_run_at),
+                       updated_at = now()
+                 WHERE id = $1 RETURNING *
+                """,
+                schedule_id,
+                status,
+                result,
+                ensure_utc(last_run_at) if last_run_at is not None else None,
+            )
+            if row is None:
+                return None
+            await _audit(conn, "system", f"schedule.{status}", schedule_id, {})
+        return s.Schedule(**row)
 
 
 def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:

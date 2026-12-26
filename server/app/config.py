@@ -102,6 +102,16 @@ class Settings(BaseSettings):
     voice_session_ttl_seconds: int = 300
     voice_relay_path: str = "/ws/voice"
 
+    # --- 스케줄러 / 크론 ---
+    # 백그라운드 스케줄러 루프. 끄면 예약 실행은 멈추지만 수동 실행(POST /run)과 API 는 남는다.
+    # 환경 변수는 OPEN_PICKLE_SCHEDULER_ENABLED 또는 SCHEDULER_ENABLED.
+    scheduler_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("OPEN_PICKLE_SCHEDULER_ENABLED", "SCHEDULER_ENABLED"),
+    )
+    # 루프가 next_run_at <= now 인 스케줄을 확인하는 주기(초)
+    scheduler_poll_seconds: float = Field(default=5.0, ge=0.01, le=3600)
+
     # --- CORS ---
     cors_origins: str = "*"
 

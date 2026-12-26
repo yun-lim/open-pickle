@@ -54,6 +54,14 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def register(self, tool: Tool) -> None:
+        """툴 하나를 추가한다 (같은 이름이면 대체)."""
+        self._tools[tool.spec.name] = tool
+
+    def extend(self, tools: Iterable[Tool]) -> None:
+        for tool in tools:
+            self.register(tool)
+
     @property
     def specs(self) -> list[ToolSpec]:
         return [tool.spec for tool in self._tools.values()]

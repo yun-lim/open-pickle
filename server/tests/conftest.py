@@ -17,7 +17,7 @@ DATABASE_URL = os.environ.get("OPEN_PICKLE_TEST_DATABASE_URL")
 SCHEMA = Path(__file__).parents[1] / "db" / "init.sql"
 TABLES = (
     "conversations, messages, tasks, approvals, memories, audit_log, "
-    "device_notifications, notification_outbox, devices, vault_items"
+    "device_notifications, notification_outbox, devices, vault_items, schedules"
 )
 
 needs_postgres = pytest.mark.skipif(
@@ -42,7 +42,8 @@ def database_url() -> str:
 
 
 def build_client(**overrides: object) -> TestClient:
-    options = {"force_stub_models": True, **overrides}
+    # 스케줄러 백그라운드 루프는 기본적으로 끄고, 필요한 테스트만 scheduler_enabled=True 로 켠다.
+    options = {"force_stub_models": True, "scheduler_enabled": False, **overrides}
     settings = Settings(_env_file=None, api_token=TOKEN, **options)
     return TestClient(create_app(settings), headers={"Authorization": f"Bearer {TOKEN}"})
 

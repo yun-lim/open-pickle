@@ -129,3 +129,26 @@ CREATE TABLE IF NOT EXISTS devices (
     app_version   TEXT,
     registered_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 스케줄러 / 크론 (1회·간격 반복·매일 실행 + 조건부 알림)
+-- app/postgres_store.py 의 SCHEDULES_SCHEMA_SQL 과 같은 정의를 유지한다.
+CREATE TABLE IF NOT EXISTS schedules (
+    id                   TEXT PRIMARY KEY,
+    title                TEXT NOT NULL,
+    prompt               TEXT NOT NULL,
+    schedule_type        TEXT NOT NULL CHECK (schedule_type IN ('once', 'interval', 'daily')),
+    run_at               TIMESTAMPTZ,
+    interval_seconds     INTEGER CHECK (interval_seconds IS NULL OR interval_seconds >= 1),
+    daily_time           TEXT,
+    timezone             TEXT NOT NULL DEFAULT 'Asia/Seoul',
+    enabled              BOOLEAN NOT NULL DEFAULT true,
+    next_run_at          TIMESTAMPTZ,
+    last_run_at          TIMESTAMPTZ,
+    last_status          TEXT CHECK (last_status IS NULL OR last_status IN (
+                             'running', 'completed', 'failed')),
+    last_result          TEXT,
+    silent_if_unchanged  BOOLEAN NOT NULL DEFAULT false,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules (enabled, next_run_at);
