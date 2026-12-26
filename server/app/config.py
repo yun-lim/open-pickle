@@ -35,7 +35,9 @@ class Settings(BaseSettings):
         description="Android 앱이 Authorization: Bearer 로 보내는 개인 페어링 토큰",
     )
 
-    # --- 저장소 (Week 2부터 실제 연결) ---
+    # --- 저장소 ---
+    # memory 는 재시작하면 데이터가 사라진다. postgres 는 db/init.sql 이 적용된 DB 가 필요하다.
+    store: Literal["memory", "postgres"] = "memory"
     database_url: str = "postgresql://openpickle:openpickle@localhost:5432/openpickle"
     redis_url: str = "redis://localhost:6379/0"
 

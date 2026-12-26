@@ -105,7 +105,7 @@
 | 설계 문서 3종 + OpenAPI 3.1.0 (14 paths / 40 schemas) | `docs/architecture.md`, `docs/week1-mvp.md`, `docs/openapi.yaml` — YAML 파싱 통과 |
 | 설정·API 스키마 | `server/app/config.py`, `server/app/schemas.py` |
 | 런타임 REST·WS 뼈대 (스텁 모델 E2E) | `server/app/main.py:430` 채팅 접수, `:589` `WS /ws/chat`, `:490` 승인 결정 — TestClient 로 스트리밍·승인/거절/TTL/409·기기 등록·알림 outbox 확인 |
-| 인메모리 저장소 (Week 1 범위) | `server/app/store.py:32` |
+| 저장소: `InMemoryStore`(기본) · `PostgresStore`, 감사 로그, 재시작 복구 | `server/app/store.py`, `server/app/postgres_store.py`, `main.py` 의 `_recover_tasks` — `server/tests/test_postgres.py` |
 | 인프로세스 이벤트 버스 (Week 1 범위) | `server/app/events.py:17` |
 | `StubProvider` + 폴백 라우팅 | `server/app/router/model_router.py:91,235` |
 | Postgres 스키마·docker 구성 | `server/db/init.sql`, `server/docker-compose.yml`, `server/Dockerfile` (기동은 미검증) |
@@ -115,7 +115,6 @@
 
 | 영역 | 근거 · 한계 |
 | --- | --- |
-| 저장소 | `InMemoryStore` 만 존재 — `PostgresStore` 없음, 재시작 시 소실 (`store.py:32`) |
 | 이벤트 버스 | 인프로세스 `EventBus` 만 — `RedisStreamsEventBus` 없음 (`events.py:17`) |
 | DeepSeek 프로바이더 | SSE 스트리밍 코드 있음, 실키 미검증, 툴콜 루프·usage 집계·`provider_error` 없음 (`model_router.py:119`) |
 | Gemini Live | `stream()` 이 항상 `NotImplementedError` (`model_router.py:216`); `/ws/voice` 는 `voice.bridge.not_implemented` 만 반환 (`main.py:677,709`) |
@@ -132,7 +131,7 @@
 - `android/gradlew`, `android/gradle/wrapper/` — 저장소만으로 Android 빌드 불가
 - Android CI (서버는 `server/tests/` + `.github/workflows/server.yml`)
 - `LICENSE`(미확정), `scripts/demo.sh`
-- `PostgresStore`, `RedisStreamsEventBus`, `audit_log` 기록 헬퍼
+- `RedisStreamsEventBus`
 - 툴 레지스트리·오케스트레이터·툴콜 루프, `app/approvals.py` 위험도 분류기
 - 승인 범위 코드 대조, 동일 실패 N회/시간/토큰 상한, `client_message_id` 중복 차단, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구
 - 메모리(임베딩·pgvector 검색)·데이터 export/삭제 API
@@ -159,7 +158,8 @@ open-pickle/
 │       ├── main.py                ← REST·WS·채팅 실행·승인 데모·voice 세션 발급
 │       ├── config.py              ← pydantic-settings (OPEN_PICKLE_*)
 │       ├── schemas.py             ← API 스키마 (openapi.yaml 과 1:1)
-│       ├── store.py               ← InMemoryStore (Day 2 PostgresStore 로 교체)
+│       ├── store.py               ← Store 인터페이스 + InMemoryStore
+│       ├── postgres_store.py      ← PostgresStore (OPEN_PICKLE_STORE=postgres)
 │       ├── events.py              ← 인프로세스 EventBus (Day 2 Redis Streams 로 교체)
 │       ├── router/model_router.py ← BYOK 프로바이더 인터페이스·Stub/DeepSeek/GeminiLive·폴백 라우터
 │       └── tools/browser_worker.py← Playwright CDP 워커(허용 도메인·사람 확인 감지) — 아직 미연결
