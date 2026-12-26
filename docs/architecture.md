@@ -82,7 +82,7 @@
 | `app/main.py` | REST/WS 엔드포인트, 채팅 실행·승인 흐름 오케스트레이션 | 스텁 + 스텁 모델로 E2E 동작 |
 | `app/config.py` | `.env` 기반 설정 (`pydantic-settings`) | 완료 |
 | `app/schemas.py` | API 스키마 — `docs/openapi.yaml` 과 1:1 | 완료 |
-| `app/store.py` | 대화·메시지·태스크·승인·기기·알림 저장 | 인메모리 (Day 2 Postgres/Redis로 교체) |
+| `app/store.py` | 대화·메시지·태스크·승인·기기·알림 저장 | 인메모리 또는 Postgres (`OPEN_PICKLE_STORE`) |
 | `app/events.py` | 이벤트 팬아웃 (세션/태스크/승인/알림) | 인프로세스 pub/sub (Day 2 Redis Streams) |
 | `app/router/model_router.py` | BYOK 프로바이더 인터페이스와 라우팅 | Stub/DeepSeek/GeminiLive 구현·스텁 |
 | `app/tools/browser_worker.py` | Playwright 브라우저 자동화 | 인터페이스 + 기본 구현 (Day 6 승인 연동) |
@@ -192,7 +192,8 @@ embedding              (Week 3) 로컬 임베딩      → stub
   ```
 
 - **소유·통제**: export/전체 삭제 API 와 UI 를 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
-- **Week 1**: `app/store.py` 인메모리 구현이 같은 메서드 시그니처를 제공 → Day 2 에 `PostgresStore` 로 교체.
+- `app/store.py` 의 `Store` 인터페이스를 `InMemoryStore` 와 `PostgresStore`(`app/postgres_store.py`)가 함께 구현하고 `OPEN_PICKLE_STORE` 로 고른다.
+- 재시작하면 대기 중이던 승인은 `expires_at` 까지 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던 태스크는 다시 실행하지 않고 `failed` 로 남긴다. Postgres 에 연결하지 못하면 런타임은 시작하지 않는다. 이 복구는 런타임 프로세스가 하나라고 전제한다.
 
 ### 3.7 툴 레이어와 브라우저 워커 (`app/tools/browser_worker.py`)
 

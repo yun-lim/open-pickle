@@ -1,9 +1,7 @@
 -- Open Pickle Runtime — PostgreSQL + pgvector 초기 스키마
--- Week 1: docker-compose 기동 시 자동 적용됨 (런타임은 아직 InMemoryStore 사용)
--- Week 2 (Day 2): app/store.py 의 PostgresStore 가 이 스키마를 사용한다.
+-- docker-compose 기동 시 자동 적용되고, app/postgres_store.py 의 PostgresStore 가 사용한다.
 
 CREATE EXTENSION IF NOT EXISTS vector;
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- 대화
 CREATE TABLE IF NOT EXISTS conversations (

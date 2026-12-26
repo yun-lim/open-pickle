@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import os
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
+import asyncpg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -9,17 +13,48 @@ from app.config import Settings
 from app.main import create_app
 
 TOKEN = "test-token"
+DATABASE_URL = os.environ.get("OPEN_PICKLE_TEST_DATABASE_URL")
+SCHEMA = Path(__file__).parents[1] / "db" / "init.sql"
+TABLES = (
+    "conversations, messages, tasks, approvals, memories, audit_log, "
+    "device_notifications, notification_outbox, devices"
+)
+
+needs_postgres = pytest.mark.skipif(
+    not DATABASE_URL, reason="OPEN_PICKLE_TEST_DATABASE_URL is not set"
+)
+
+
+async def _reset_database() -> None:
+    conn = await asyncpg.connect(DATABASE_URL)
+    try:
+        await conn.execute(SCHEMA.read_text(encoding="utf-8"))
+        await conn.execute(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE")
+    finally:
+        await conn.close()
 
 
 @pytest.fixture
-def make_client() -> Iterator[Callable[..., TestClient]]:
+def database_url() -> str:
+    assert DATABASE_URL
+    asyncio.run(_reset_database())
+    return DATABASE_URL
+
+
+def build_client(**overrides: object) -> TestClient:
+    settings = Settings(_env_file=None, api_token=TOKEN, force_stub_models=True, **overrides)
+    return TestClient(create_app(settings), headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=needs_postgres)])
+def make_client(request: pytest.FixtureRequest) -> Iterator[Callable[..., TestClient]]:
+    store = {"store": request.param}
+    if request.param == "postgres":
+        store["database_url"] = request.getfixturevalue("database_url")
     clients: list[TestClient] = []
 
     def factory(**overrides: object) -> TestClient:
-        settings = Settings(
-            _env_file=None, api_token=TOKEN, force_stub_models=True, **overrides
-        )
-        client = TestClient(create_app(settings), headers={"Authorization": f"Bearer {TOKEN}"})
+        client = build_client(**store, **overrides)
         client.__enter__()
         clients.append(client)
         return client

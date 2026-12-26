@@ -1,0 +1,405 @@
+"""db/init.sql 스키마를 쓰는 PostgreSQL 저장소."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+from typing import Any
+
+import asyncpg
+
+from . import schemas as s
+from .store import (
+    AUDITED_TASK_STATUSES,
+    ApprovalAlreadyDecided,
+    ApprovalNotFound,
+    CursorNotFound,
+    new_id,
+    parse_outbox_seq,
+    utcnow,
+)
+
+TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
+
+
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    await conn.set_type_codec(
+        "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+    )
+
+
+async def _audit(
+    conn: asyncpg.Connection, actor: str, action: str, target: str, detail: dict[str, Any]
+) -> None:
+    await conn.execute(
+        "INSERT INTO audit_log (actor, action, target, detail) VALUES ($1, $2, $3, $4)",
+        actor,
+        action,
+        target,
+        detail,
+    )
+
+
+class PostgresStore:
+    def __init__(self, dsn: str) -> None:
+        self._dsn = dsn
+        self._pool: asyncpg.Pool | None = None
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        if self._pool is None:
+            raise RuntimeError("PostgresStore is not open")
+        return self._pool
+
+    async def open(self) -> None:
+        self._pool = await asyncpg.create_pool(
+            self._dsn, min_size=1, max_size=10, command_timeout=30, init=_init_connection
+        )
+
+    async def close(self) -> None:
+        if self._pool is not None:
+            await self._pool.close()
+            self._pool = None
+
+    async def check(self) -> str:
+        async with asyncio.timeout(3):
+            await self.pool.fetchval("SELECT 1")
+        return "postgres"
+
+    async def list_audit(self) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "SELECT actor, action, target, detail FROM audit_log ORDER BY id"
+        )
+        return [dict(r) for r in rows]
+
+    # --- 대화 / 메시지 ---
+
+    async def ensure_conversation(self, conversation_id: str | None) -> str:
+        conversation_id = conversation_id or new_id("conv")
+        await self.pool.execute(
+            "INSERT INTO conversations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+            conversation_id,
+        )
+        return conversation_id
+
+    async def add_message(
+        self,
+        conversation_id: str,
+        role: str,
+        text: str,
+        *,
+        task_id: str | None = None,
+        message_id: str | None = None,
+    ) -> s.ChatMessage:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
+                """,
+                message_id or new_id("msg"),
+                conversation_id,
+                role,
+                text,
+                task_id,
+                utcnow(),
+            )
+            await conn.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
+            )
+        return s.ChatMessage(**row)
+
+    async def list_messages(
+        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
+        before = None
+        if cursor is not None:
+            before = await self.pool.fetchval(
+                "SELECT created_at FROM messages WHERE id = $1 AND conversation_id = $2",
+                cursor,
+                conversation_id,
+            )
+            if before is None:
+                raise CursorNotFound(cursor)
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM messages
+            WHERE conversation_id = $1
+              AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3))
+            ORDER BY created_at DESC, id DESC
+            LIMIT $4
+            """,
+            conversation_id,
+            before,
+            cursor,
+            limit + 1,
+        )
+        items = [s.ChatMessage(**r) for r in reversed(rows[:limit])]
+        return items, items[0].id if len(rows) > limit else None
+
+    # --- 태스크 ---
+
+    async def create_task(
+        self, *, kind: str, conversation_id: str | None = None, title: str | None = None
+    ) -> s.Task:
+        row = await self.pool.fetchrow(
+            """
+            INSERT INTO tasks (id, kind, status, conversation_id, title)
+            VALUES ($1, $2, $3, $4, $5) RETURNING *
+            """,
+            new_id("task"),
+            kind,
+            s.TaskStatus.QUEUED.value,
+            conversation_id,
+            title,
+        )
+        return s.Task(**row)
+
+    async def get_task(self, task_id: str) -> s.Task | None:
+        row = await self.pool.fetchrow("SELECT * FROM tasks WHERE id = $1", task_id)
+        return s.Task(**row) if row else None
+
+    async def update_task(self, task_id: str, **fields: Any) -> s.Task:
+        unknown = fields.keys() - TASK_FIELDS
+        if unknown:
+            raise ValueError(f"unknown task fields: {sorted(unknown)}")
+        if "status" in fields:
+            fields["status"] = s.TaskStatus(fields["status"]).value
+        assignments = "".join(f"{name} = ${i}, " for i, name in enumerate(fields, start=2))
+        async with self.pool.acquire() as conn, conn.transaction():
+            previous = await conn.fetchval(
+                "SELECT status FROM tasks WHERE id = $1 FOR UPDATE", task_id
+            )
+            if previous is None:
+                raise KeyError(task_id)
+            row = await conn.fetchrow(
+                f"UPDATE tasks SET {assignments}updated_at = now() WHERE id = $1 RETURNING *",
+                task_id,
+                *fields.values(),
+            )
+            task = s.Task(**row)
+            action = AUDITED_TASK_STATUSES.get(task.status)
+            if action and task.status.value != previous:
+                await _audit(conn, "system", action, task_id, {"kind": task.kind})
+        return task
+
+    async def list_tasks(
+        self, status: s.TaskStatus | None = None, limit: int = 50
+    ) -> list[s.Task]:
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM tasks WHERE $1::text IS NULL OR status = $1
+            ORDER BY created_at DESC LIMIT $2
+            """,
+            status.value if status else None,
+            limit,
+        )
+        return [s.Task(**r) for r in rows]
+
+    async def list_unfinished_tasks(self) -> list[s.Task]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM tasks WHERE status NOT IN ('completed', 'failed', 'canceled')"
+        )
+        return [s.Task(**r) for r in rows]
+
+    # --- 승인 ---
+
+    async def create_approval(
+        self,
+        *,
+        approval_id: str,
+        task_id: str,
+        conversation_id: str | None,
+        tool_name: str,
+        summary: str,
+        risk: s.RiskLevel,
+        arguments: dict[str, Any],
+        ttl_seconds: int,
+    ) -> s.Approval:
+        now = utcnow()
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                INSERT INTO approvals (id, task_id, conversation_id, tool_name, summary, risk,
+                                       arguments, status, created_at, expires_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING *
+                """,
+                approval_id,
+                task_id,
+                conversation_id,
+                tool_name,
+                summary,
+                risk.value,
+                arguments,
+                now,
+                now + timedelta(seconds=ttl_seconds),
+            )
+            await conn.execute(
+                """
+                UPDATE tasks SET status = 'waiting_approval', approval_id = $2, title = $3,
+                                 updated_at = now()
+                WHERE id = $1
+                """,
+                task_id,
+                approval_id,
+                summary[:60],
+            )
+            await _audit(
+                conn,
+                "system",
+                "approval.requested",
+                row["id"],
+                {"task_id": task_id, "tool_name": tool_name, "risk": risk.value},
+            )
+        return s.Approval(**row)
+
+    async def get_approval(self, approval_id: str) -> s.Approval:
+        row = await self.pool.fetchrow("SELECT * FROM approvals WHERE id = $1", approval_id)
+        if row is None:
+            raise ApprovalNotFound(approval_id)
+        return s.Approval(**row)
+
+    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM approvals WHERE $1::text IS NULL OR status = $1
+            ORDER BY created_at DESC
+            """,
+            status.value if status else None,
+        )
+        return [s.Approval(**r) for r in rows]
+
+    async def _resolve_approval(
+        self, approval_id: str, status: s.ApprovalStatus, note: str | None, actor: str
+    ) -> s.Approval | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                UPDATE approvals SET status = $2, decision_note = $3, decided_at = now()
+                WHERE id = $1 AND status = 'pending' RETURNING *
+                """,
+                approval_id,
+                status.value,
+                note,
+            )
+            if row is None:
+                return None
+            await _audit(
+                conn, actor, f"approval.{status.value}", approval_id, {"task_id": row["task_id"]}
+            )
+        return s.Approval(**row)
+
+    async def decide_approval(
+        self, approval_id: str, decision: str, note: str | None = None
+    ) -> s.Approval:
+        status = (
+            s.ApprovalStatus.APPROVED if decision == "approve" else s.ApprovalStatus.REJECTED
+        )
+        approval = await self._resolve_approval(approval_id, status, note, "user")
+        if approval is None:
+            current = await self.get_approval(approval_id)
+            raise ApprovalAlreadyDecided(
+                f"approval {approval_id} is already {current.status.value}"
+            )
+        return approval
+
+    async def expire_approval(self, approval_id: str) -> s.Approval | None:
+        return await self._resolve_approval(
+            approval_id, s.ApprovalStatus.EXPIRED, "ttl_expired_default_reject", "system"
+        )
+
+    # --- 기기 / 알림 ---
+
+    async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse:
+        row = await self.pool.fetchrow(
+            """
+            INSERT INTO devices (device_id, name, platform, app_version)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (device_id) DO UPDATE SET
+                name = EXCLUDED.name, platform = EXCLUDED.platform,
+                app_version = EXCLUDED.app_version, registered_at = now()
+            RETURNING device_id, registered_at
+            """,
+            req.device_id,
+            req.name,
+            req.platform,
+            req.app_version,
+        )
+        return s.DeviceRegisterResponse(**row)
+
+    async def list_device_ids(self) -> list[str]:
+        rows = await self.pool.fetch("SELECT device_id FROM devices ORDER BY registered_at")
+        return [r["device_id"] for r in rows]
+
+    async def sync_device_notifications(
+        self, device_id: str, req: s.DeviceNotificationSyncRequest
+    ) -> tuple[int, int, str]:
+        accepted = 0
+        async with self.pool.acquire() as conn, conn.transaction():
+            for item in req.items:
+                inserted = await conn.fetchval(
+                    """
+                    INSERT INTO device_notifications (device_id, notification_id, package_name,
+                                                      app_name, title, text, posted_at, is_ongoing)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                    ON CONFLICT DO NOTHING RETURNING 1
+                    """,
+                    device_id,
+                    item.notification_id,
+                    item.package_name,
+                    item.app_name,
+                    item.title,
+                    item.text,
+                    item.posted_at,
+                    item.is_ongoing,
+                )
+                accepted += inserted or 0
+            stored = await conn.fetchval(
+                "SELECT count(*) FROM device_notifications WHERE device_id = $1", device_id
+            )
+        return accepted, len(req.items) - accepted, f"{device_id}:{stored}"
+
+    async def add_outbox(
+        self,
+        device_id: str,
+        *,
+        kind: str,
+        title: str,
+        body: str,
+        approval_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> s.OutboxNotification:
+        row = await self.pool.fetchrow(
+            """
+            INSERT INTO notification_outbox (device_id, kind, title, body, approval_id, payload)
+            VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
+            """,
+            device_id,
+            kind,
+            title,
+            body,
+            approval_id,
+            payload or {},
+        )
+        return _outbox_item(row)
+
+    async def list_outbox(
+        self, device_id: str, since_id: str | None = None, limit: int = 50
+    ) -> tuple[list[s.OutboxNotification], str | None]:
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM notification_outbox
+            WHERE device_id IN ($1, 'broadcast') AND seq > $2
+            ORDER BY seq LIMIT $3
+            """,
+            device_id,
+            parse_outbox_seq(since_id),
+            limit,
+        )
+        items = [_outbox_item(r) for r in rows]
+        return items, items[-1].id if items else since_id
+
+
+def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:
+    fields = dict(row)
+    return s.OutboxNotification(id=f"ob_{fields.pop('seq'):06d}", **fields)

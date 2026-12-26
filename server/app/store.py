@@ -1,13 +1,12 @@
-"""Week 1 인메모리 저장소 스텁.
+"""런타임 저장소.
 
-Day 2에서 PostgreSQL(+pgvector) / Redis 구현으로 교체한다 (db/init.sql 참고).
-여기서는 단일 프로세스 개발·데모용으로만 동작하며 재시작 시 데이터가 사라진다.
+`Store` 인터페이스의 구현은 둘이다. `InMemoryStore` 는 개발·데모용이라 재시작하면
+데이터가 사라지고, `postgres_store.PostgresStore` 는 db/init.sql 스키마에 영속화한다.
 """
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from . import schemas as s
@@ -29,6 +28,114 @@ class ApprovalAlreadyDecided(RuntimeError):
     pass
 
 
+class CursorNotFound(ValueError):
+    pass
+
+
+AUDITED_TASK_STATUSES = {
+    s.TaskStatus.RUNNING: "task.started",
+    s.TaskStatus.COMPLETED: "task.completed",
+    s.TaskStatus.FAILED: "task.failed",
+    s.TaskStatus.CANCELED: "task.canceled",
+}
+
+
+class Store(Protocol):
+    async def open(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    async def check(self) -> str:
+        """연결을 확인하고 상태 설명을 돌려준다. 사용할 수 없으면 예외를 던진다."""
+        ...
+
+    async def ensure_conversation(self, conversation_id: str | None) -> str: ...
+
+    async def add_message(
+        self,
+        conversation_id: str,
+        role: str,
+        text: str,
+        *,
+        task_id: str | None = None,
+        message_id: str | None = None,
+    ) -> s.ChatMessage: ...
+
+    async def list_messages(
+        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
+        """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다."""
+        ...
+
+    async def create_task(
+        self, *, kind: str, conversation_id: str | None = None, title: str | None = None
+    ) -> s.Task: ...
+
+    async def get_task(self, task_id: str) -> s.Task | None: ...
+
+    async def update_task(self, task_id: str, **fields: Any) -> s.Task: ...
+
+    async def list_tasks(
+        self, status: s.TaskStatus | None = None, limit: int = 50
+    ) -> list[s.Task]: ...
+
+    async def list_unfinished_tasks(self) -> list[s.Task]: ...
+
+    async def create_approval(
+        self,
+        *,
+        approval_id: str,
+        task_id: str,
+        conversation_id: str | None,
+        tool_name: str,
+        summary: str,
+        risk: s.RiskLevel,
+        arguments: dict[str, Any],
+        ttl_seconds: int,
+    ) -> s.Approval:
+        """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다."""
+        ...
+
+    async def get_approval(self, approval_id: str) -> s.Approval: ...
+
+    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]: ...
+
+    async def decide_approval(
+        self, approval_id: str, decision: str, note: str | None = None
+    ) -> s.Approval: ...
+
+    async def expire_approval(self, approval_id: str) -> s.Approval | None:
+        """TTL 만료를 기록한다. 이미 결정된 승인은 건드리지 않고 None을 돌려준다."""
+        ...
+
+    async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse: ...
+
+    async def list_device_ids(self) -> list[str]: ...
+
+    async def sync_device_notifications(
+        self, device_id: str, req: s.DeviceNotificationSyncRequest
+    ) -> tuple[int, int, str]:
+        """기기에서 올라온 알림을 저장한다. 같은 notification_id는 중복으로 버린다."""
+        ...
+
+    async def add_outbox(
+        self,
+        device_id: str,
+        *,
+        kind: str,
+        title: str,
+        body: str,
+        approval_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> s.OutboxNotification: ...
+
+    async def list_outbox(
+        self, device_id: str, since_id: str | None = None, limit: int = 50
+    ) -> tuple[list[s.OutboxNotification], str | None]: ...
+
+    async def list_audit(self) -> list[dict[str, Any]]: ...
+
+
 class InMemoryStore:
     def __init__(self) -> None:
         self.conversations: dict[str, datetime] = {}
@@ -36,18 +143,33 @@ class InMemoryStore:
         self.messages_by_conversation: dict[str, list[str]] = {}
         self.tasks: dict[str, s.Task] = {}
         self.approvals: dict[str, s.Approval] = {}
-        # 승인 대기 중인 태스크 코루틴이 기다리는 Future (decision 문자열로 resolve)
-        self.approval_waiters: dict[str, asyncio.Future[str]] = {}
-        self.devices: dict[str, dict[str, Any]] = {}
+        self.devices: dict[str, s.DeviceRegisterResponse] = {}
         self.device_notifications: dict[str, list[s.DeviceNotificationItem]] = {}
         self.device_notification_ids: dict[str, set[str]] = {}
         self.outbox: list[s.OutboxNotification] = []
         self._outbox_seq = 0
-        self.voice_sessions: dict[str, dict[str, Any]] = {}
+        self.audit_log: list[dict[str, Any]] = []
+
+    async def open(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+    async def check(self) -> str:
+        return "in-memory store"
+
+    def _audit(self, actor: str, action: str, target: str, detail: dict[str, Any]) -> None:
+        self.audit_log.append(
+            {"actor": actor, "action": action, "target": target, "detail": detail}
+        )
+
+    async def list_audit(self) -> list[dict[str, Any]]:
+        return list(self.audit_log)
 
     # --- 대화 / 메시지 ---
 
-    def ensure_conversation(self, conversation_id: str | None) -> str:
+    async def ensure_conversation(self, conversation_id: str | None) -> str:
         if conversation_id and conversation_id in self.conversations:
             return conversation_id
         new_conversation_id = conversation_id or new_id("conv")
@@ -55,7 +177,7 @@ class InMemoryStore:
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
 
-    def add_message(
+    async def add_message(
         self,
         conversation_id: str,
         role: str,
@@ -76,19 +198,26 @@ class InMemoryStore:
         self.messages_by_conversation.setdefault(conversation_id, []).append(message.id)
         return message
 
-    def list_messages(self, conversation_id: str, limit: int = 100) -> list[s.ChatMessage]:
+    async def list_messages(
+        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
         ids = self.messages_by_conversation.get(conversation_id, [])
-        return [self.messages[i] for i in ids[-limit:]]
+        if cursor is not None:
+            if cursor not in ids:
+                raise CursorNotFound(cursor)
+            ids = ids[: ids.index(cursor)]
+        page = ids[-limit:]
+        next_cursor = page[0] if len(ids) > limit else None
+        return [self.messages[i] for i in page], next_cursor
 
     # --- 태스크 ---
 
-    def create_task(
+    async def create_task(
         self,
         *,
         kind: str,
         conversation_id: str | None = None,
         title: str | None = None,
-        approval_id: str | None = None,
     ) -> s.Task:
         now = utcnow()
         task = s.Task(
@@ -97,20 +226,29 @@ class InMemoryStore:
             status=s.TaskStatus.QUEUED,
             conversation_id=conversation_id,
             title=title,
-            approval_id=approval_id,
             created_at=now,
             updated_at=now,
         )
         self.tasks[task.id] = task
         return task
 
-    def update_task(self, task_id: str, **fields: Any) -> s.Task:
+    async def get_task(self, task_id: str) -> s.Task | None:
+        return self.tasks.get(task_id)
+
+    async def update_task(self, task_id: str, **fields: Any) -> s.Task:
         task = self.tasks[task_id]
         updated = task.model_copy(update={**fields, "updated_at": utcnow()})
         self.tasks[task_id] = updated
+        action = AUDITED_TASK_STATUSES.get(updated.status)
+        if action and updated.status != task.status:
+            self._audit("system", action, task_id, {"kind": task.kind})
         return updated
 
-    def list_tasks(self, status: s.TaskStatus | None = None, limit: int = 50) -> list[s.Task]:
+    async def list_unfinished_tasks(self) -> list[s.Task]:
+        done = {s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED}
+        return [t for t in self.tasks.values() if t.status not in done]
+
+    async def list_tasks(self, status: s.TaskStatus | None = None, limit: int = 50) -> list[s.Task]:
         items = list(self.tasks.values())
         if status is not None:
             items = [t for t in items if t.status == status]
@@ -119,9 +257,10 @@ class InMemoryStore:
 
     # --- 승인 ---
 
-    def create_approval(
+    async def create_approval(
         self,
         *,
+        approval_id: str,
         task_id: str,
         conversation_id: str | None,
         tool_name: str,
@@ -132,7 +271,7 @@ class InMemoryStore:
     ) -> s.Approval:
         now = utcnow()
         approval = s.Approval(
-            id=new_id("apr"),
+            id=approval_id,
             task_id=task_id,
             conversation_id=conversation_id,
             tool_name=tool_name,
@@ -144,28 +283,35 @@ class InMemoryStore:
             expires_at=now + timedelta(seconds=ttl_seconds),
         )
         self.approvals[approval.id] = approval
-        try:
-            loop = asyncio.get_running_loop()
-            self.approval_waiters[approval.id] = loop.create_future()
-        except RuntimeError:  # 이벤트 루프 밖에서 호출된 경우 (테스트 등)
-            pass
+        await self.update_task(
+            task_id,
+            status=s.TaskStatus.WAITING_APPROVAL,
+            approval_id=approval.id,
+            title=summary[:60],
+        )
+        self._audit(
+            "system",
+            "approval.requested",
+            approval.id,
+            {"task_id": task_id, "tool_name": tool_name, "risk": risk.value},
+        )
         return approval
 
-    def get_approval(self, approval_id: str) -> s.Approval:
+    async def get_approval(self, approval_id: str) -> s.Approval:
         approval = self.approvals.get(approval_id)
         if approval is None:
             raise ApprovalNotFound(approval_id)
         return approval
 
-    def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
+    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
         items = list(self.approvals.values())
         if status is not None:
             items = [a for a in items if a.status == status]
         items.sort(key=lambda a: a.created_at, reverse=True)
         return items
 
-    def decide_approval(self, approval_id: str, decision: str, note: str | None = None) -> s.Approval:
-        approval = self.get_approval(approval_id)
+    async def decide_approval(self, approval_id: str, decision: str, note: str | None = None) -> s.Approval:
+        approval = await self.get_approval(approval_id)
         if approval.status != s.ApprovalStatus.PENDING:
             raise ApprovalAlreadyDecided(
                 f"approval {approval_id} is already {approval.status.value}"
@@ -181,11 +327,12 @@ class InMemoryStore:
             }
         )
         self.approvals[approval_id] = updated
-        self._resolve_waiter(approval_id, decision)
+        self._audit(
+            "user", f"approval.{new_status.value}", approval_id, {"task_id": approval.task_id}
+        )
         return updated
 
-    def expire_approval(self, approval_id: str) -> s.Approval | None:
-        """TTL 만료를 기록한다. 이미 결정된 승인은 건드리지 않고 None을 돌려준다."""
+    async def expire_approval(self, approval_id: str) -> s.Approval | None:
         approval = self.approvals.get(approval_id)
         if approval is None or approval.status != s.ApprovalStatus.PENDING:
             return None
@@ -197,33 +344,22 @@ class InMemoryStore:
             }
         )
         self.approvals[approval_id] = updated
+        self._audit("system", "approval.expired", approval_id, {"task_id": approval.task_id})
         return updated
-
-    def pop_waiter(self, approval_id: str) -> None:
-        self.approval_waiters.pop(approval_id, None)
-
-    def _resolve_waiter(self, approval_id: str, decision: str) -> None:
-        waiter = self.approval_waiters.pop(approval_id, None)
-        if waiter is not None and not waiter.done():
-            waiter.set_result(decision)
 
     # --- 기기 / 알림 ---
 
-    def register_device(self, req: s.DeviceRegisterRequest) -> dict[str, Any]:
-        record = {
-            "device_id": req.device_id,
-            "name": req.name,
-            "platform": req.platform,
-            "app_version": req.app_version,
-            "registered_at": utcnow(),
-        }
+    async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse:
+        record = s.DeviceRegisterResponse(device_id=req.device_id, registered_at=utcnow())
         self.devices[req.device_id] = record
         return record
 
-    def sync_device_notifications(
+    async def list_device_ids(self) -> list[str]:
+        return list(self.devices)
+
+    async def sync_device_notifications(
         self, device_id: str, req: s.DeviceNotificationSyncRequest
     ) -> tuple[int, int, str]:
-        """기기에서 올라온 알림을 저장한다. 같은 notification_id는 중복으로 버린다."""
         seen = self.device_notification_ids.setdefault(device_id, set())
         stored = self.device_notifications.setdefault(device_id, [])
         accepted = 0
@@ -235,7 +371,7 @@ class InMemoryStore:
             seen.add(item.notification_id)
             stored.append(item)
             accepted += 1
-        # 메모리 상한 (Week 2 Postgres 전환 전까지)
+        # 메모리 상한
         if len(stored) > 1000:
             overflow = len(stored) - 1000
             for old in stored[:overflow]:
@@ -243,7 +379,7 @@ class InMemoryStore:
             del stored[:overflow]
         return accepted, dropped, f"{device_id}:{len(stored)}"
 
-    def add_outbox(
+    async def add_outbox(
         self,
         device_id: str,
         *,
@@ -269,22 +405,22 @@ class InMemoryStore:
             del self.outbox[: len(self.outbox) - 500]
         return item
 
-    def list_outbox(
+    async def list_outbox(
         self, device_id: str, since_id: str | None = None, limit: int = 50
     ) -> tuple[list[s.OutboxNotification], str | None]:
-        since_seq = _parse_outbox_seq(since_id)
+        since_seq = parse_outbox_seq(since_id)
         items = [
             n
             for n in self.outbox
             if (n.device_id == device_id or n.device_id == "broadcast")
-            and _parse_outbox_seq(n.id) > since_seq
+            and parse_outbox_seq(n.id) > since_seq
         ]
         items = items[:limit]
         next_cursor = items[-1].id if items else since_id
         return items, next_cursor
 
 
-def _parse_outbox_seq(value: str | None) -> int:
+def parse_outbox_seq(value: str | None) -> int:
     if not value:
         return 0
     try:

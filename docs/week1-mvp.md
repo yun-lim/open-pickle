@@ -54,12 +54,12 @@ python3 -c "import yaml; d = yaml.safe_load(open('../docs/openapi.yaml')); print
 
 **목표**: 인메모리 구현을 PostgreSQL(pgvector) + Redis Streams 로 교체해 재시작에도 상태가 유지되게 한다.
 
-- [ ] `server/app/store.py` 에 `PostgresStore` 추가 (`asyncpg` 풀, `db/init.sql` 스키마 사용) — 인터페이스는 `InMemoryStore` 와 동일
+- [x] `PostgresStore` 추가 (`server/app/postgres_store.py`, `asyncpg` 풀, `db/init.sql` 스키마) — 인터페이스는 `InMemoryStore` 와 동일
 - [ ] `app/events.py` 에 `RedisStreamsEventBus` 추가 (`XADD`/`XREAD` 기반 fan-out, 구독자별 마지막 id 추적)
 - [ ] `app/main.py` 시작 시 DB/Redis 헬스체크를 `/health` 의 `dependencies` 에 실제 반영, 연결 실패 시 `degraded`
-- [ ] `audit_log` 기록 헬퍼 추가: 승인 생성/결정, 태스크 시작/완료/실패, 툴 실행
-- [ ] `OPEN_PICKLE_STORE=memory|postgres` 스위치 (개발 편의)
-- [ ] `conversations`/`messages` 조회 API 에 페이지네이션 커서 적용
+- [x] `audit_log` 기록 추가: 승인 생성/결정/만료, 태스크 시작/완료/실패/취소 (툴 실행 기록은 Day 3 툴 레지스트리와 함께)
+- [x] `OPEN_PICKLE_STORE=memory|postgres` 스위치 (개발 편의)
+- [x] `conversations`/`messages` 조회 API 에 페이지네이션 커서 적용
 
 **검증**
 
@@ -73,9 +73,9 @@ psql "$OPEN_PICKLE_DATABASE_URL" -c "\dt"        # conversations, messages, task
 
 **DoD**
 
-- [ ] 런타임을 재시작해도 대화·태스크·승인·기기 등록이 유지된다.
+- [x] 런타임을 재시작해도 대화·태스크·승인·기기 등록이 유지된다.
 - [ ] WS 클라이언트 두 개가 동일한 이벤트를 모두 수신한다 (`EventBus` 인스턴스가 프로세스 간 공유).
-- [ ] `memories` 테이블에 샘플 임베딩 1건을 넣고 `ORDER BY embedding <=> $1::vector LIMIT 5` 검색이 동작한다.
+- [x] `memories` 테이블에 샘플 임베딩 1건을 넣고 `ORDER BY embedding <=> $1::vector LIMIT 5` 검색이 동작한다.
 - [ ] 승인·실행 이력이 `audit_log` 에 남는다.
 
 ---
