@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at       TIMESTAMPTZ NOT NULL,
     decided_at       TIMESTAMPTZ,
-    decision_note    TEXT
+    decision_note    TEXT,
+    execution        TEXT  -- started, succeeded, failed, unknown (시작 전이면 NULL)
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
 

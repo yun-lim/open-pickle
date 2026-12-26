@@ -162,6 +162,8 @@ class Approval(APIModel):
     expires_at: datetime
     decided_at: datetime | None = None
     decision_note: str | None = None
+    # 승인된 작업의 실행 상태. 아직 시작하지 않았으면 None, 결과를 모르면 unknown.
+    execution: Literal["started", "succeeded", "failed", "unknown"] | None = None
 
 
 class ApprovalList(APIModel):

@@ -72,7 +72,8 @@ class Settings(BaseSettings):
     approval_ttl_seconds: int = 300
     # TTL이 지나도록 응답이 없으면 어떤 결정을 기록할지 (기본: 거절)
     approval_expired_decision: Literal["reject"] = "reject"
-    auto_approve_max_risk: Literal["low", "medium", "high"] = "low"
+    # 이 위험도까지는 승인 없이 실행한다. high 는 항상 승인을 받아야 하므로 고를 수 없다.
+    auto_approve_max_risk: Literal["low", "medium"] = "low"
 
     # --- 브라우저 워커 ---
     browser_mode: Literal["local_cdp", "profile"] = "local_cdp"

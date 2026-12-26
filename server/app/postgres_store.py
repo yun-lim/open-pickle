@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 import asyncpg
 
@@ -56,6 +56,8 @@ class PostgresStore:
         self._pool = await asyncpg.create_pool(
             self._dsn, min_size=1, max_size=10, command_timeout=30, init=_init_connection
         )
+        # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 여기서 추가한다.
+        await self._pool.execute("ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT")
 
     async def close(self) -> None:
         if self._pool is not None:
@@ -332,6 +334,25 @@ class PostgresStore:
     async def expire_approval(self, approval_id: str) -> s.Approval | None:
         return await self._resolve_approval(
             approval_id, s.ApprovalStatus.EXPIRED, "ttl_expired_default_reject", "system"
+        )
+
+    async def start_execution(self, approval_id: str) -> s.Approval | None:
+        row = await self.pool.fetchrow(
+            """
+            UPDATE approvals SET execution = 'started'
+            WHERE id = $1 AND status = 'approved' AND execution IS NULL RETURNING *
+            """,
+            approval_id,
+        )
+        return s.Approval(**row) if row else None
+
+    async def finish_execution(
+        self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
+    ) -> None:
+        await self.pool.execute(
+            "UPDATE approvals SET execution = $2 WHERE id = $1 AND execution = 'started'",
+            approval_id,
+            outcome,
         )
 
     # --- 기기 / 알림 ---
