@@ -52,7 +52,7 @@
 | 11 | `server/docker-compose.yml` | `api` + `postgres(pgvector/pgvector:pg16, init.sql 마운트)` + `redis:7-alpine` + (선택 profile `browser`) `browser-worker` | 🟡 | 런타임이 아직 DB/Redis 에 연결하지 않음(환경 변수만 주입), `browser-worker` 는 placeholder 명령(`print(...)`)만 실행 | Day 2 런타임 연결, Day 6 워커 실구현 |
 | 12 | `server/db/init.sql` | 9개 테이블: `conversations`, `messages`, `tasks`, `approvals`, `memories`(`VECTOR(1536)` + HNSW cosine), `audit_log`, `device_notifications`, `notification_outbox`, `devices` | ✅ (미연결) | `PostgresStore` 가 아직 사용 안 함; `messages.role` CHECK 는 `'tool'` 허용하나 `schemas.ChatMessage.role` 은 `user/assistant/system` 만; `devices` 에 푸시 토큰 없음 | Day 2 `PostgresStore` 가 그대로 사용 |
 | 13 | `server/app/__init__.py` | `__version__` | ✅ | — | — |
-| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_*` 는 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 2·3·6 에서 소비(특히 만료 결정은 TTL 처리에 연결), 운영 배포 시 강한 토큰 필수 |
+| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_allowed_domains`·`browser_navigation_timeout_ms`·`browser_max_text_chars` 는 읽기 전용 `WebPageReader`·`browser_open_url` 이 소비; `browser_mode`·`browser_cdp_url`(CDP 워커)과 `approval_expired_decision` 은 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 6 CDP 연동 시 나머지 `browser_*` 소비, 운영 배포 시 강한 토큰 필수 |
 | 15 | `server/app/schemas.py` | Pydantic API 스키마 (`openapi.yaml` 과 1:1) | ✅ | `WsServerEvent.type` Literal 에 `/ws/voice` 스텁 이벤트 2종 미포함; `ChatMessage.role` 에 `tool` 없음 | Day 3·5 에 맞춤 |
 | 16 | `server/app/store.py`, `server/app/postgres_store.py` | `Store` 인터페이스와 `InMemoryStore`·`PostgresStore`: 대화·메시지(커서)·태스크·승인·기기·기기알림(dedupe)·outbox·감사 로그 | ✅ | 음성 세션 토큰은 프로세스 메모리에만 있음; 재시작 복구는 단일 프로세스 전제; 툴 실행 감사는 툴이 생긴 뒤 | Day 3 툴 실행 감사 |
 | 17 | `server/app/events.py` | 인프로세스 `EventBus`(기본) + Redis Streams `RedisStreamsEventBus`(XADD/XREAD, MAXLEN 제한, 재연결·놓친 이벤트 따라잡기, `start/close/health`) | ✅ | Redis 는 인스턴스당 리더 1개가 읽어 구독자 큐로 fan-out(구독자별 id 아님, consumer group 아님); 느린 구독자는 이벤트를 건너뜀; MAXLEN 을 넘긴 오래된 이벤트는 따라잡기 불가 | 필요 시 consumer group·구독자별 읽기 위치로 업그레이드 |
@@ -60,7 +60,7 @@
 | 19 | `server/app/router/__init__.py` | 라우터 공개 심볼 재수출 | ✅ | `DeepSeekProvider`·`GeminiLiveProvider` 는 비공개(의도) | — |
 | 20 | `server/app/router/model_router.py` | `Capability`, `ToolSpec`, `ModelRequest/Chunk`, `ModelProvider` ABC, `StubProvider`, `DeepSeekProvider`(OpenAI 호환 SSE), `GeminiLiveProvider`(스텁), `ModelRouter`(첫 청크 전 실패 시 폴백), `DEFAULT_ROUTING`, `build_default_router` | 🟡 | Stub·폴백 라우팅은 동작 확인; DeepSeek 코드는 있으나 실키 미검증·`usage` 미수집·오류 코드 없음(잘못된 키도 Stub 로 조용히 폴백); `GeminiLiveProvider.stream` 은 항상 `NotImplementedError`(`:216`); `ToolSpec` 을 넘기는 호출자 없음(툴 루프 없음); `EMBEDDING` 은 stub | Day 3 |
 | 21 | `server/app/tools/__init__.py` | 패키지 표식(독스트링만) | 🟡 | 툴 레지스트리 없음 | Day 3/6 툴 레지스트리 |
-| 22 | `server/app/tools/browser_worker.py` | `BrowserWorker`(CDP 연결·`open/snapshot/read_text/click/fill/screenshot`), `BrowserWorkerConfig`, `is_domain_allowed`, `detect_human_verification`, `HUMAN_VERIFICATION_MARKERS` 10종, `human_verification_guidance`, `cdp_launch_command` | 🟡 (미연결·미검증) | 서버 코드 어디서도 import 하지 않음; 승인 게이트·오케스트레이터·툴 등록 없음; Playwright/CDP 실연결 미검증; `snapshot()` 의 `screenshot_path` 항상 None; `click`/`fill` 에 도메인·사람확인 사전검사 없음; `BrowserMode.PROFILE` 미구현; `max_steps_per_task` 미강제 | Day 6 |
+| 22 | `server/app/tools/browser_worker.py` | `WebPageReader`(읽기 전용 v1: 헤드리스 Chromium, SSRF 가드·DNS 검사·CDP Fetch 로 리다이렉트/하위 요청 차단, 허용목록, 15초 상한, 본문 8,000자 상한), `browser_open_url` 툴로 레지스트리 등록(LOW) · `BrowserWorker` 스텁(CDP 연결·`open/snapshot/read_text/click/fill/screenshot`), `BrowserWorkerConfig`, `is_domain_allowed`, `detect_human_verification`, `HUMAN_VERIFICATION_MARKERS` 10종, `human_verification_guidance`, `cdp_launch_command` | 🟡 읽기 v1 연결 / CDP·쓰기 미연결 | `browser_open_url` 은 런타임에서 동작(로컬 헤드리스 Chromium 실측·테스트, CI 는 Playwright 없이 가짜 fetcher). 단 `BrowserWorker`(CDP)는 여전히 어디서도 import 되지 않음; 클릭·입력·스크린샷·사람 확인 인계(waiting_approval) 없음; `snapshot()` 의 `screenshot_path` 항상 None; `BrowserMode.PROFILE` 미구현; `max_steps_per_task` 미강제 | Day 6 나머지(CDP 세션·승인 게이트·사람 확인 인계) |
 
 ### Android (`android/` — Thin APK, Kotlin 2.1 + Compose, `com.openpickle.app`)
 
@@ -114,7 +114,7 @@
 
 7. **Android 저장소만으로 빌드 불가** — `android/gradlew`·wrapper jar 부재. APK 빌드·설치가 한 번도 검증되지 않았다.
 8. **음성 경로 없음** — `/ws/voice` 는 연결만 받고 `voice.bridge.not_implemented` 를 돌려준다. `VoiceSessionService` 는 포그라운드 알림 껍데기이고 `RECORD_AUDIO` 권한 확인도 없다. Gemini Live 프로바이더는 `NotImplementedError`.
-9. **브라우저 워커 미연결·미검증** — `browser_worker.py` 는 import 하는 곳이 없다. Playwright CDP 실연결, 사람 확인 인계(합격 테스트 D)가 코드 경로에 없다.
+9. **브라우저 워커 일부만 연결** — 읽기 전용 `browser_open_url`(헤드리스 Chromium·SSRF 가드, LOW)은 런타임 툴 레지스트리에 연결됐다. 사용자 맥북 Chrome CDP 실연결, 사람 확인 인계(합격 테스트 D), 클릭·입력·스크린샷(승인 게이트)은 아직 코드 경로에 없다.
 10. **안전 상한·멱등성 누락** — 동일 실패 N회/시간/토큰 상한 없음, `client_message_id` 중복 차단 없음, 같은 알림 1회 처리 없음, 재개 시 중복 발송 방지 없음.
 11. **`'미확인'` 상태·출구 없음** — 작업 결과를 확인할 수 없을 때 남길 상태와 사용자 확인 1회 요청 경로가 없다.
 12. **`/health` 가 거짓 ok** — DB·Redis 연결 여부를 실제로 확인하지 않는다(`main.py:398-403`).
@@ -195,7 +195,7 @@
 - 재개 시 처음부터 다시 하지 않고 같은 페이지·같은 스텝에서 이어 간다.
 - 테스트에서 사람 확인 페이지로 판정되는 픽스처로 정지·안내·재개를 검증.
 
-**현재 상태**: 🟡 스텁 — `HUMAN_VERIFICATION_MARKERS`·`detect_human_verification`·`is_domain_allowed` 는 있으나 오케스트레이터 미연결, Playwright/CDP 미검증.
+**현재 상태**: 🟡 부분 — 읽기 전용 `browser_open_url` 은 사람 확인 문구가 보이면 우회하지 않고 `needs_human_verification` 으로 표시만 한다. CDP 실연결·`waiting_approval` 정지·안내·스크린샷·재개는 아직 없다. (허용목록이 빈 경우 공개 http/https 읽기를 허용하는 것은 읽기 전용 툴 한정이며, CDP `BrowserWorker` 의 `allowed_domains` 규칙은 그대로다.)
 
 ### E. 재시작 영속성 (Restart Persistence)
 

@@ -74,7 +74,7 @@ open-pickle/
 │       ├── postgres_store.py     ← PostgreSQL 저장소 (OPEN_PICKLE_STORE=postgres)
 │       ├── events.py             ← 인프로세스 이벤트 버스 (Day 2 Redis Streams로 교체)
 │       ├── router/model_router.py← BYOK 프로바이더 인터페이스 + 라우터 (Stub/DeepSeek/Gemini Live)
-│       └── tools/browser_worker.py ← Playwright 연동 스텁 (본인 맥북 Chrome CDP)
+│       └── tools/browser_worker.py ← 읽기 전용 웹 읽기(헤드리스 Chromium·SSRF 가드) + 맥북 Chrome CDP 워커 스텁
 └── android/                      ← Thin Android APK (Kotlin + Jetpack Compose)
     ├── settings.gradle.kts · build.gradle.kts · gradle.properties
     ├── gradle/libs.versions.toml
@@ -100,7 +100,7 @@ open-pickle/
 | 모델 라우터 | BYOK 인터페이스 + StubProvider + DeepSeek(OpenAI 호환) 스트리밍 + Gemini Live 스텁 | 스캐폴딩 완료 |
 | 승인 게이트 | 고위험 작업 → 승인 요청 → 터치 승인/거절/TTL 만료(기본 거절) | 스캐폴딩 완료 |
 | Android 앱 | 채팅 UI, 승인 카드, WebSocket 스트리밍, 포그라운드 음성 세션 껍데기 | 스캐폴딩 완료 |
-| 브라우저 워커 | 본인 맥북 Chrome CDP 연결 인터페이스, 도메인 허용목록, 사람 확인 시 정지 | 스텁 |
+| 브라우저 워커 | 읽기 전용 웹 읽기 툴 `browser_open_url`(헤드리스 Chromium, SSRF 가드, 도메인 허용목록). 본인 맥북 Chrome CDP 세션·사람 확인 인계는 스텁 | 읽기 v1 동작 |
 | 저장소/이벤트 버스 | docker-compose(Postgres+pgvector, Redis) + 초기 스키마, Week 1 은 인메모리 구현 | 준비 완료 |
 
 상세 체크리스트와 완료 기준은 [`docs/week1-mvp.md`](docs/week1-mvp.md).
@@ -117,6 +117,7 @@ open-pickle/
 cd open-pickle/server
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,browser]"
+playwright install chromium      # browser_open_url 툴용 헤드리스 Chromium (리눅스에서 시스템 라이브러리가 없으면: playwright install --with-deps chromium)
 cp .env.example .env
 # .env 에서 OPEN_PICKLE_API_TOKEN 을 반드시 바꾸세요.
 # (선택) DEEPSEEK_API_KEY / GEMINI_API_KEY 를 넣으면 실제 모델이 붙습니다. 비워 두면 스텁 모델로 동작합니다.
@@ -204,11 +205,33 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 만료 시 기본 거절 |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
-| `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 워커가 탐색할 수 있는 도메인 허용 목록 (쉼표 구분) |
+| `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
+| `OPEN_PICKLE_BROWSER_NAVIGATION_TIMEOUT_MS` | 페이지 열기 제한 시간(ms). 기본 15000, 최대 15000 |
+| `OPEN_PICKLE_BROWSER_MAX_TEXT_CHARS` | 툴이 돌려주는 본문 최대 글자 수. 기본 8000 |
 
 ---
 
-## 브라우저 워커: 내 맥북 세션을 쓰는 방법
+## 브라우저 워커: 읽기 전용 웹 읽기(`browser_open_url`)와 내 맥북 세션
+
+### 읽기 전용 웹 읽기 툴 (v1)
+
+- 모델이 호출할 수 있는 **읽기 전용(LOW)** 툴 `browser_open_url` 이다. 공개 http/https 페이지를 서버의 **헤드리스 Chromium(Playwright)** 으로 열어 `title`·`final_url`·`status_code`·`text`(최대 `OPEN_PICKLE_BROWSER_MAX_TEXT_CHARS`, 기본 8,000자)·`truncated`·`needs_human_verification` 를 JSON 으로 돌려주고, 모델이 한국어로 요약·답변한다.
+- **보안 가드 (SSRF)**: `http`/`https` 스킴만 허용. `localhost`·`127.0.0.1`·`::1`·사설/링크로컬 IP(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, IPv6 ULA·링크로컬 등)로 풀리는 호스트, 사용자 정보(`@`)가 든 URL 을 차단한다. DNS 해석 결과를 검사하고, **리다이렉트와 하위 요청까지 CDP Fetch 가로채기에서 같은 검사**를 거친다. 열기 시간 상한은 15초다.
+- `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` 가 **비어 있으면** 허용목록 없이 SSRF 가드만 거치고 공개 인터넷 읽기를 허용한다. **값이 있으면** 그 도메인과 서브도메인만 연다.
+- 상태를 바꾸는 동작(클릭·입력·폼 제출)은 이 툴에 없다. 로그인 세션·쿠키도 쓰지 않으며, 페이지에 사람 확인(캡차·2단계 인증 등)이 보이면 우회하지 않고 `needs_human_verification` 으로 표시만 한다.
+- 설치:
+
+  ```bash
+  cd server
+  pip install -e ".[dev,browser]"
+  playwright install chromium     # 리눅스에 시스템 라이브러리가 없으면: playwright install --with-deps chromium
+  ```
+
+- Playwright/Chromium 이 없는 환경(최소 컨테이너·CI)에서도 서버는 정상 기동한다. 이때 툴을 호출하면 설치 안내 메시지를 모델에게 돌려주고 다른 기능은 그대로 동작한다.
+- **CI**(`.github/workflows/server.yml`)는 Playwright 없이 `pip install -e ".[dev]"` 로 돌고, `server/tests/test_browser_worker.py` 는 가짜 resolver/fetcher 로만 검증한다.
+- **Docker**: 기본 `server/Dockerfile` 은 가벼운 `pip install .` 을 유지한다(브라우저 미포함). 브라우저 툴까지 쓰는 이미지를 만들려면 Dockerfile 의 `pip install .` 을 `pip install ".[browser]" && playwright install --with-deps chromium` 으로 바꿔 빌드한다. OCI 컨테이너에서 Chromium 메모리 사용량은 아직 미검증이다.
+
+### 내 맥북 Chrome 세션 (CDP — 스텁)
 
 ```bash
 # 내 맥북에서 (집 IP, 로그인된 프로필)

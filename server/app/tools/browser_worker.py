@@ -1,4 +1,18 @@
-"""브라우저 워커 (Playwright 연동 인터페이스 스텁).
+"""브라우저 워커 — 읽기 전용 웹 읽기 v1 + (향후) 내 맥북 Chrome CDP 세션 스텁.
+
+이 파일에는 두 가지가 있다.
+
+1. `WebPageReader` — Issue #13 의 최소 실동작 v1. 서버에서 헤드리스 Chromium(Playwright)을
+   직접 실행해 공개 http/https 페이지를 읽고 제목·본문(길이 상한)·최종 URL·상태 코드를
+   돌려준다. `browser_open_url` 툴(읽기 전용, LOW)이 이 리더를 호출한다.
+   - SSRF 가드: http/https 만 허용, localhost·루프백·사설·링크로컬 등 비공개 IP 로
+     해석되는 호스트 차단, 리다이렉트와 모든 하위 요청에도 같은 검사(CDP Fetch 가로채기),
+     열기 시간 상한 15초.
+   - `allowed_domains` 가 비어 있지 않으면 그 도메인(서브도메인 포함)만 허용한다.
+   - 클릭·입력·폼 제출 등 상태를 바꾸는 동작은 없다. 로그인 세션/쿠키도 쓰지 않는다.
+
+2. `BrowserWorker` — 원래 스텁. 사용자 소유 맥북의 Chrome 에 CDP 로 붙는 인터페이스로,
+   아직 오케스트레이터·승인 게이트와 연결되지 않았다(아래 설계 원칙 참고).
 
 설계 원칙 — 합법적이고 안정적인 "내 기기 세션" 사용
 --------------------------------------------------
@@ -26,11 +40,15 @@ Week 1 Day 6 에서 아래 메서드들의 실제 Playwright 흐름과 승인 �
 """
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
+import socket
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -247,4 +265,438 @@ class BrowserWorker:
             '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" '
             "--remote-debugging-port=9222 "
             '--user-data-dir="$HOME/.open-pickle/chrome-profile"'
+        )
+
+
+# ---------------------------------------------------------------------------
+# 읽기 전용 웹 읽기 v1 (Issue #13 — 헤드리스 Chromium + SSRF 가드)
+# ---------------------------------------------------------------------------
+
+MAX_NAVIGATION_TIMEOUT_MS = 15_000
+MAX_PAGE_TEXT_CHARS = 8000
+# domcontentloaded 뒤 load 이벤트를 기다려 주는 최대 시간(JS 로 그리는 페이지의 본문을 더 얻기 위해)
+_LOAD_SETTLE_TIMEOUT_MS = 3000
+
+# 텍스트 읽기에는 필요 없고 메모리·트래픽만 쓰는 리소스
+_SKIPPED_RESOURCE_TYPES = frozenset({"Image", "Media", "Font"})
+
+PLAYWRIGHT_MISSING_MESSAGE = (
+    "브라우저 엔진(Playwright)이 설치되어 있지 않습니다. 서버에서 "
+    "`pip install -e \".[browser]\"` 와 `playwright install chromium` 을 실행해 주세요."
+)
+BROWSER_LAUNCH_FAILED_MESSAGE = (
+    "헤드리스 브라우저(Chromium)를 실행하지 못했습니다. Playwright Chromium 설치를 확인해 주세요 "
+    "(`playwright install chromium`, 리눅스는 `playwright install --with-deps chromium`)."
+)
+
+
+class BrowserToolError(RuntimeError):
+    """브라우저 툴 실패. 메시지는 모델과 사용자에게 그대로 보여 줄 수 있어야 한다."""
+
+
+class BrowserUnavailable(BrowserToolError):
+    """Playwright 또는 Chromium 실행 파일을 쓸 수 없다."""
+
+
+class BrowserLoadError(BrowserToolError):
+    """URL 열기·응답 대기 실패 (타임아웃, DNS 실패, 연결 오류)."""
+
+
+Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
+
+
+@dataclass(frozen=True)
+class FetchedPage:
+    """fetcher 가 읽어 온 원본 페이지."""
+
+    final_url: str
+    status_code: int | None
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
+class WebPage:
+    """읽기 전용 브라우징 결과. 툴 결과로 JSON 직렬화된다."""
+
+    url: str
+    final_url: str
+    status_code: int | None
+    title: str
+    text: str
+    truncated: bool = False
+    needs_human_verification: bool = False
+    verification_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "url": self.url,
+            "final_url": self.final_url,
+            "status_code": self.status_code,
+            "title": self.title,
+            "text": self.text,
+            "truncated": self.truncated,
+            "needs_human_verification": self.needs_human_verification,
+        }
+        if self.needs_human_verification:
+            payload["note"] = WebPageReader.human_verification_note(self.verification_reason)
+        return payload
+
+
+async def _system_resolver(host: str, port: int) -> list[str]:
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    candidate = (host or "").strip().strip("[]")
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+
+
+def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """루프백·사설·링크로컬·CGNAT·예약 등 공용 인터넷이 아닌 주소인지."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_global
+
+
+def _validate_url(url: str) -> tuple[str, int]:
+    """http/https URL의 형식과 호스트를 검사한다 (스킴·사용자 정보·로컬 이름·IP 리터럴)."""
+    if not isinstance(url, str) or not url.strip():
+        raise BrowserPolicyError("URL이 비어 있습니다")
+    try:
+        parsed = urlsplit(url.strip())
+        port = parsed.port
+    except ValueError:
+        raise BrowserPolicyError("URL 형식이 올바르지 않습니다") from None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise BrowserPolicyError("http 또는 https URL만 열 수 있습니다")
+    if parsed.username is not None or parsed.password is not None:
+        raise BrowserPolicyError("사용자 정보(@)가 들어간 URL은 열 수 없습니다")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise BrowserPolicyError("호스트가 없는 URL입니다")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        raise BrowserPolicyError(f"'{host}' 은(는) 로컬 주소라 열 수 없습니다")
+    ip = _parse_ip(host)
+    if ip is not None and _is_non_public_ip(ip):
+        raise BrowserPolicyError(f"'{host}' 은(는) 내부·사설 네트워크 주소라 열 수 없습니다")
+    return host, port or (443 if scheme == "https" else 80)
+
+
+class _UrlGuard:
+    """URL 하나하나를 검사한다: 스킴, 허용목록(있으면), DNS 결과가 전부 공용 IP 인지."""
+
+    def __init__(self, allowed_domains: Sequence[str], resolver: Resolver | None = None) -> None:
+        self.allowed_domains = tuple(
+            domain.strip().lower() for domain in allowed_domains if domain and domain.strip()
+        )
+        self._resolver = resolver or _system_resolver
+        self._addresses: dict[str, tuple[str, ...]] = {}
+
+    async def check(self, url: str, *, fresh: bool = False) -> None:
+        host, port = _validate_url(url)
+        if self.allowed_domains and not is_domain_allowed(host, self.allowed_domains):
+            raise BrowserPolicyError(
+                f"도메인 '{host}' 은(는) 허용 목록(OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS)에 없습니다"
+            )
+        if _parse_ip(host) is not None:
+            return
+        addresses = None if fresh else self._addresses.get(host)
+        if addresses is None:
+            try:
+                addresses = tuple(await self._resolver(host, port))
+            except BrowserPolicyError:
+                raise
+            except (OSError, UnicodeError):
+                raise BrowserLoadError(f"도메인 '{host}' 의 주소를 찾을 수 없습니다") from None
+            if not addresses:
+                raise BrowserLoadError(f"도메인 '{host}' 의 주소를 찾을 수 없습니다")
+            self._addresses[host] = addresses
+        for address in addresses:
+            ip = _parse_ip(address)
+            if ip is None or _is_non_public_ip(ip):
+                raise BrowserPolicyError(
+                    f"'{host}' 은(는) 내부·사설 네트워크 주소로 연결되어 차단했습니다"
+                )
+
+
+Fetcher = Callable[[str, _UrlGuard], Awaitable[FetchedPage]]
+
+
+class WebPageReader:
+    """읽기 전용 웹페이지 리더 (Playwright 헤드리스 Chromium).
+
+    - http/https 공개 URL만 연다. localhost·사설/링크로컬 IP 로 해석되는 호스트는 차단한다.
+    - `allowed_domains` 가 비어 있지 않으면 그 도메인(서브도메인 포함)만 허용한다.
+    - 리다이렉트와 모든 하위 요청도 CDP Fetch 가로채기에서 같은 검사를 거친다.
+    - 클릭·입력·폼 제출·로그인 세션은 없다.
+    """
+
+    def __init__(
+        self,
+        *,
+        allowed_domains: Sequence[str] = (),
+        timeout_ms: int = MAX_NAVIGATION_TIMEOUT_MS,
+        max_text_chars: int = MAX_PAGE_TEXT_CHARS,
+        resolver: Resolver | None = None,
+        fetcher: Fetcher | None = None,
+    ) -> None:
+        self.allowed_domains = tuple(
+            domain.strip().lower() for domain in allowed_domains if domain and domain.strip()
+        )
+        self.timeout_ms = max(1, min(int(timeout_ms), MAX_NAVIGATION_TIMEOUT_MS))
+        self.max_text_chars = max(1, int(max_text_chars))
+        self._resolver = resolver
+        self._fetcher: Fetcher = fetcher or self._playwright_fetch
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._lock = asyncio.Lock()
+
+    async def read(self, url: str) -> WebPage:
+        """URL 을 열어 WebPage 를 돌려준다. 정책 위반은 BrowserPolicyError,
+        로딩 실패는 BrowserLoadError, 브라우저 엔진이 없으면 BrowserUnavailable."""
+        requested = url.strip() if isinstance(url, str) else ""
+        guard = _UrlGuard(self.allowed_domains, resolver=self._resolver)
+        timeout_seconds = self.timeout_ms / 1000
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                await guard.check(requested, fresh=True)
+                fetched = await self._fetcher(requested, guard)
+                await guard.check(fetched.final_url, fresh=True)
+        except TimeoutError:
+            raise BrowserLoadError(
+                f"페이지를 여는 데 {timeout_seconds:g}초가 넘어 중단했습니다. 잠시 뒤 다시 시도해 주세요"
+            ) from None
+        body = (fetched.body or "").strip()
+        truncated = len(body) > self.max_text_chars
+        if truncated:
+            body = body[: self.max_text_chars]
+        title = (fetched.title or "").strip()
+        reason = detect_human_verification(title, body)
+        return WebPage(
+            url=requested,
+            final_url=fetched.final_url,
+            status_code=fetched.status_code,
+            title=title,
+            text=body,
+            truncated=truncated,
+            needs_human_verification=reason is not None,
+            verification_reason=reason,
+        )
+
+    async def close(self) -> None:
+        """공유 헤드리스 브라우저를 닫는다. 앱 종료(lifespan)에서 호출한다."""
+        async with self._lock:
+            browser, self._browser = self._browser, None
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    logger.debug("browser close failed")
+            await self._stop_playwright()
+
+    # --- 내부: Playwright 헤드리스 Chromium ---
+
+    async def _ensure_browser(self) -> Any:
+        if self._browser is not None:
+            try:
+                if self._browser.is_connected():
+                    return self._browser
+            except Exception:
+                pass
+        async with self._lock:
+            if self._browser is not None:
+                try:
+                    if self._browser.is_connected():
+                        return self._browser
+                except Exception:
+                    pass
+                # 끊긴 브라우저·플레이라이트 인스턴스는 정리하고 새로 띄운다.
+                await self._stop_playwright()
+            try:
+                from playwright.async_api import async_playwright
+            except ImportError:
+                raise BrowserUnavailable(PLAYWRIGHT_MISSING_MESSAGE) from None
+            try:
+                self._playwright = await async_playwright().start()
+                self._browser = await self._playwright.chromium.launch(headless=True)
+            except Exception as exc:
+                logger.warning("headless chromium launch failed: %s", type(exc).__name__)
+                await self._stop_playwright()
+                raise BrowserUnavailable(BROWSER_LAUNCH_FAILED_MESSAGE) from None
+            return self._browser
+
+    async def _stop_playwright(self) -> None:
+        playwright, self._playwright = self._playwright, None
+        self._browser = None
+        if playwright is not None:
+            try:
+                await playwright.stop()
+            except Exception:
+                logger.debug("playwright stop failed")
+
+    async def _playwright_fetch(self, url: str, guard: _UrlGuard) -> FetchedPage:
+        try:
+            from playwright.async_api import Error as PlaywrightError
+            from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+        except ImportError:
+            raise BrowserUnavailable(PLAYWRIGHT_MISSING_MESSAGE) from None
+
+        browser = await self._ensure_browser()
+        timeout_seconds = self.timeout_ms / 1000
+        context: Any = None
+        blocked: list[str] = []
+        pending: set[asyncio.Task[None]] = set()
+        try:
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 900},
+                locale="ko-KR",
+            )
+            # 읽기 전용: 스크립트가 팝업/새 창을 열지 못하게 한다.
+            await context.add_init_script("window.open = () => null;")
+            page = await context.new_page()
+            cdp = await context.new_cdp_session(page)
+
+            async def handle_paused(event: dict[str, Any]) -> None:
+                request = event.get("request") or {}
+                request_id = event.get("requestId")
+                if not request_id:
+                    return
+                request_url = str(request.get("url") or "")
+                resource_type = str(event.get("resourceType") or "")
+                is_document = resource_type == "Document"
+                try:
+                    if resource_type in _SKIPPED_RESOURCE_TYPES:
+                        await cdp.send(
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                        return
+                    lowered = request_url.lower()
+                    if not lowered.startswith(("http://", "https://")):
+                        if lowered.startswith(("data:", "blob:", "about:")):
+                            await cdp.send("Fetch.continueRequest", {"requestId": request_id})
+                        else:
+                            if is_document:
+                                blocked.append("허용되지 않은 요청 형식이라 차단했습니다")
+                            await cdp.send(
+                                "Fetch.failRequest",
+                                {"requestId": request_id, "errorReason": "BlockedByClient"},
+                            )
+                        return
+                    try:
+                        await guard.check(request_url, fresh=is_document)
+                    except (BrowserPolicyError, BrowserLoadError) as exc:
+                        if is_document:
+                            blocked.append(str(exc))
+                        await cdp.send(
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                        return
+                    await cdp.send("Fetch.continueRequest", {"requestId": request_id})
+                except PlaywrightError:
+                    # 페이지/컨텍스트가 닫히는 중이면 요청이 이미 사라졌을 수 있다.
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("browser request guard failed: %s", type(exc).__name__)
+                    try:
+                        await cdp.send(
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                    except Exception:
+                        pass
+
+            def on_request_paused(event: dict[str, Any]) -> None:
+                task = asyncio.create_task(handle_paused(event))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+
+            cdp.on("Fetch.requestPaused", on_request_paused)
+            await cdp.send(
+                "Fetch.enable",
+                {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
+            )
+            try:
+                response = await page.goto(
+                    url, timeout=self.timeout_ms, wait_until="domcontentloaded"
+                )
+            except PlaywrightTimeoutError:
+                raise BrowserLoadError(
+                    f"페이지 응답이 {timeout_seconds:g}초 안에 오지 않아 중단했습니다. "
+                    "잠시 뒤 다시 시도해 주세요"
+                ) from None
+            except PlaywrightError:
+                if blocked:
+                    raise BrowserPolicyError(blocked[0]) from None
+                raise BrowserLoadError(
+                    "페이지에 연결하지 못했습니다. 주소가 올바른지 확인해 주세요"
+                ) from None
+            if response is None:
+                raise BrowserLoadError("페이지 응답을 받지 못했습니다")
+            final_url = response.url or page.url
+            await guard.check(final_url, fresh=True)
+            # domcontentloaded 직후에는 JS 로 그리는 본문이 비어 있을 수 있어 load 까지 잠깐 기다린다.
+            # 끝까지 load 가 오지 않아도 지금까지 렌더링된 텍스트를 읽는다.
+            try:
+                await page.wait_for_load_state(
+                    "load", timeout=min(_LOAD_SETTLE_TIMEOUT_MS, self.timeout_ms)
+                )
+            except PlaywrightTimeoutError:
+                pass
+            title = (await page.title()) or ""
+            try:
+                body_text = await page.inner_text("body")
+            except PlaywrightError:
+                body_text = ""
+            return FetchedPage(
+                final_url=final_url,
+                status_code=response.status,
+                title=title,
+                body=body_text,
+            )
+        except (BrowserPolicyError, BrowserLoadError, BrowserUnavailable):
+            raise
+        except PlaywrightTimeoutError:
+            raise BrowserLoadError(
+                f"페이지를 여는 데 {timeout_seconds:g}초가 넘어 중단했습니다. 잠시 뒤 다시 시도해 주세요"
+            ) from None
+        except PlaywrightError:
+            if blocked:
+                raise BrowserPolicyError(blocked[0]) from None
+            raise BrowserLoadError("페이지를 읽는 중 브라우저 오류가 발생했습니다") from None
+        finally:
+            for task in list(pending):
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    logger.debug("browser context close failed")
+
+    @staticmethod
+    def human_verification_note(reason: str | None = None) -> str:
+        detail = f" ({reason})" if reason else ""
+        return (
+            "이 페이지는 사람 확인이 필요해 보입니다"
+            + detail
+            + ". 우회하거나 자동으로 풀지 않았고, 읽은 텍스트만 돌려줍니다."
         )

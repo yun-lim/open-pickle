@@ -73,6 +73,7 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.browser_worker import WebPageReader
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 
 logger = logging.getLogger("open_pickle")
@@ -93,6 +94,8 @@ class Runtime:
     router: ModelRouter
     tools: ToolRegistry
     limits: Limits
+    # 읽기 전용 웹 읽기 툴(browser_open_url)이 쓰는 헤드리스 브라우저. 종료 시 닫는다.
+    browser_reader: WebPageReader | None = None
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -124,18 +127,24 @@ def build_runtime(settings: Settings) -> Runtime:
     store: Store = (
         PostgresStore(settings.database_url) if settings.store == "postgres" else InMemoryStore()
     )
+    browser_reader = WebPageReader(
+        allowed_domains=settings.allowed_domains,
+        timeout_ms=settings.browser_navigation_timeout_ms,
+        max_text_chars=settings.browser_max_text_chars,
+    )
     return Runtime(
         settings=settings,
         store=store,
         bus=build_event_bus(settings),
         router=build_default_router(settings),
-        tools=build_default_registry(),
+        tools=build_default_registry(settings, browser_reader=browser_reader),
         limits=Limits(
             max_steps=settings.agent_max_steps,
             max_seconds=settings.agent_max_seconds,
             max_tokens=settings.agent_max_tokens,
             max_same_failures=settings.agent_max_same_failures,
         ),
+        browser_reader=browser_reader,
     )
 
 
@@ -633,6 +642,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             await runtime.stop_background_tasks()
+            if runtime.browser_reader is not None:
+                await runtime.browser_reader.close()
             await runtime.bus.close()
             await runtime.store.close()
             logger.info("Open Pickle Runtime stopped")

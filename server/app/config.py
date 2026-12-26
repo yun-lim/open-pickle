@@ -76,11 +76,17 @@ class Settings(BaseSettings):
     auto_approve_max_risk: Literal["low", "medium"] = "low"
 
     # --- 브라우저 워커 ---
+    # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
+    # 아래 mode·cdp_url 은 사용자 맥북 Chrome 세션에 CDP 로 붙는 BrowserWorker 용(향후)이다.
     browser_mode: Literal["local_cdp", "profile"] = "local_cdp"
     browser_cdp_url: str = "http://127.0.0.1:9222"
-    # 쉼표로 구분한 허용 도메인. 비어 있으면 모든 탐색을 차단한다(안전한 기본값).
+    # 쉼표로 구분한 허용 도메인. 비어 있으면 허용목록 없이 SSRF 가드(로컬·사설 IP 차단)만 거치고
+    # 공개 http/https 읽기를 허용한다. 값이 있으면 그 도메인과 서브도메인만 연다.
     browser_allowed_domains: str = ""
-    browser_navigation_timeout_ms: int = 15000
+    # 페이지 열기 제한 시간(ms). 기본·최대 15000.
+    browser_navigation_timeout_ms: int = Field(default=15_000, ge=1_000, le=15_000)
+    # 툴 결과로 돌려주는 본문 최대 글자 수.
+    browser_max_text_chars: int = Field(default=8_000, ge=500, le=50_000)
 
     # --- 음성 세션 ---
     voice_session_ttl_seconds: int = 300
