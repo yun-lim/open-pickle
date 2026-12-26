@@ -358,8 +358,8 @@ async def _apply_approval_decision(
 async def _recover_tasks(rt: Runtime) -> None:
     """재시작 전에 끝나지 않은 태스크를 정리한다.
 
-    승인을 기다리던 태스크는 남은 시간만큼 계속 기다린다. 실행 중이던 태스크는 어디까지
-    실행됐는지 알 수 없으므로 다시 실행하지 않고 실패로 남긴다.
+    승인을 기다리던 태스크는 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던
+    태스크는 어디까지 실행됐는지 알 수 없으므로 다시 실행하지 않고 실패로 남긴다.
     """
     pending = {a.task_id: a for a in await rt.store.list_approvals(s.ApprovalStatus.PENDING)}
     for task in await rt.store.list_unfinished_tasks():

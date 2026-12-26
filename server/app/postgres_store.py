@@ -1,6 +1,7 @@
 """db/init.sql 스키마를 쓰는 PostgreSQL 저장소."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 from typing import Any
@@ -61,8 +62,8 @@ class PostgresStore:
             self._pool = None
 
     async def check(self) -> str:
-        async with self.pool.acquire(timeout=3) as conn:
-            await conn.fetchval("SELECT 1", timeout=3)
+        async with asyncio.timeout(3):
+            await self.pool.fetchval("SELECT 1")
         return "postgres"
 
     async def list_audit(self) -> list[dict[str, Any]]:

@@ -127,6 +127,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChatMessageList'
+        '400':
+          description: 잘못된 `cursor`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '422':
