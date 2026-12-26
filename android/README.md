@@ -33,13 +33,13 @@ adb reverse tcp:8000 tcp:8000
 ## 빌드
 
 ```bash
-# Android Studio 로 android/ 폴더를 열거나
-gradle wrapper
-./gradlew :app:assembleDebug
+cd android
+bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
+- JDK 17, Android SDK Platform 35, Build Tools 34.0.0이 필요합니다.
+- Gradle 8.9 Wrapper가 포함되어 있습니다. 배포 파일 SHA-256과 CI의 wrapper JAR 검증을 사용합니다.
 - `minSdk 26`, `targetSdk 35`, `namespace = com.openpickle.app`
-- Gradle Wrapper 바이너리는 저장소에 포함하지 않았습니다(Android Studio 가 생성/안내).
 
 ## 권한
 
@@ -54,5 +54,5 @@ gradle wrapper
 ## Week 1 에서 아직 스텁인 것
 
 - `VoiceSessionService`: 포그라운드 알림·상태까지. 오디오 브리지는 Day 5.
-- `ChatScreen`: 승인 카드·스트리밍·재연결 기본만. 알림 리스너/outbox 폴링은 Day 7.
+- `ChatScreen`: 실시간 연결 상태를 표시하고, 재연결 때 대기 승인을 다시 가져옵니다. 승인 결정과 채팅 전송은 자동으로 재시도하지 않습니다. 알림 리스너/outbox 폴링은 Day 7.
 - BLE 글래스 허브 없음 (Week 2).
