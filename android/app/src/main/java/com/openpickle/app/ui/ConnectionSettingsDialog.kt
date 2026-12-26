@@ -26,6 +26,7 @@ fun ConnectionSettingsDialog(
     onSave: (ConnectionSettings) -> Unit,
     onDismiss: () -> Unit,
     onOpenVault: (() -> Unit)? = null,
+    onOpenSchedules: (() -> Unit)? = null,
 ) {
     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
     var token by remember { mutableStateOf(current?.apiToken.orEmpty()) }
@@ -58,6 +59,7 @@ fun ConnectionSettingsDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
                 )
+                onOpenSchedules?.let { TextButton(onClick = it) { Text("저장된 서버의 스케줄") } }
             }
         },
         confirmButton = {
