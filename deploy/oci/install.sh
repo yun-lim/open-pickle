@@ -14,6 +14,11 @@ DEEPSEEK_API_KEY=
 ENV
 fi
 
+# 예전 버전에서 만든 .env 에는 볼트 키가 없다.
+if ! grep -q '^OPEN_PICKLE_VAULT_KEY=' .env; then
+  echo "OPEN_PICKLE_VAULT_KEY=$(openssl rand -hex 32)" >> .env
+fi
+
 docker compose up --build --detach --wait --wait-timeout 180
 
 port=$(sed -n 's/^OPEN_PICKLE_HOST_PORT=//p' .env)

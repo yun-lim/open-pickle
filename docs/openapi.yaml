@@ -29,6 +29,8 @@ tags:
     description: 채팅 메시지 전송/조회
   - name: tasks
     description: 태스크 상태 조회
+  - name: vault
+    description: 암호화 볼트
   - name: approvals
     description: 고위험 작업 승인 게이트
   - name: devices
@@ -273,6 +275,73 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/vault/items:
+    get:
+      tags: [vault]
+      operationId: listVaultItems
+      summary: 볼트 항목 목록 (값은 포함하지 않음)
+      responses:
+        '200':
+          description: 항목 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VaultItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/VaultDisabled'
+    post:
+      tags: [vault]
+      operationId: addVaultItem
+      summary: 볼트에 저장 (저장한 값은 다시 읽을 수 없음)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VaultItemCreate'
+      responses:
+        '201':
+          description: 저장됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/VaultDisabled'
+
+  /api/v1/vault/items/{item_id}:
+    delete:
+      tags: [vault]
+      operationId: deleteVaultItem
+      summary: 볼트 항목 삭제
+      parameters:
+        - name: item_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: 삭제됨
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/VaultDisabled'
+
   /api/v1/devices/register:
     post:
       tags: [devices]
@@ -483,6 +552,12 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     NotFound:
       description: 리소스를 찾을 수 없음
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    VaultDisabled:
+      description: 서버에 볼트 키가 없음 (code vault_disabled)
       content:
         application/json:
           schema:
@@ -722,6 +797,61 @@ components:
     RiskLevel:
       type: string
       enum: [low, medium, high]
+
+    VaultItemCreate:
+      type: object
+      required: [kind, label, domains, fields]
+      properties:
+        kind:
+          type: string
+          enum: [login, card, address, secret]
+        label:
+          type: string
+          minLength: 1
+          maxLength: 100
+        domains:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: 입력을 허용할 호스트 이름. 하위 도메인을 포함한다
+          items:
+            type: string
+        fields:
+          type: object
+          writeOnly: true
+          description: |
+            login - username, password
+            card - number, exp_month, exp_year (선택 holder, cvc)
+            address - name, line1 (선택 line2, city, region, postal_code, country, phone)
+            secret - value
+          additionalProperties:
+            type: string
+            minLength: 1
+            maxLength: 8000
+
+    VaultItem:
+      type: object
+      required: [id, kind, label, domains, fields, created_at]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [login, card, address, secret]
+        label:
+          type: string
+        domains:
+          type: array
+          items:
+            type: string
+        fields:
+          type: array
+          description: 저장된 필드 이름. 값은 포함하지 않는다
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
 
     ApprovalStatus:
       type: string

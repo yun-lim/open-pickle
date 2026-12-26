@@ -29,7 +29,7 @@ import logging
 import secrets
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any
@@ -74,6 +74,7 @@ from .store import (
     new_id,
 )
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
+from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
 
@@ -93,6 +94,7 @@ class Runtime:
     router: ModelRouter
     tools: ToolRegistry
     limits: Limits
+    vault: Vault
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -124,12 +126,17 @@ def build_runtime(settings: Settings) -> Runtime:
     store: Store = (
         PostgresStore(settings.database_url) if settings.store == "postgres" else InMemoryStore()
     )
+    vault = Vault(
+        store,
+        bytes.fromhex(settings.vault_key.get_secret_value()) if settings.vault_key else None,
+    )
     return Runtime(
         settings=settings,
         store=store,
         bus=build_event_bus(settings),
         router=build_default_router(settings),
-        tools=build_default_registry(),
+        tools=build_default_registry([vault_list_tool(vault)] if vault.enabled else []),
+        vault=vault,
         limits=Limits(
             max_steps=settings.agent_max_steps,
             max_seconds=settings.agent_max_seconds,
@@ -297,7 +304,9 @@ async def _run_chat(
     try:
         history = await _load_history(rt, conversation_id, user_message_id)
         history.append({"role": "user", "content": text})
-        await run_agent(rt.router, rt.tools, rt.limits, gate, history, on_text, on_tool)
+        await run_agent(
+            rt.router, rt.tools, rt.limits, gate, history, on_text, on_tool, rt.vault.redact
+        )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
             failure = (
@@ -510,6 +519,7 @@ async def _finish_approval(
             )
             return
         outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
+        outcome = replace(outcome, content=rt.vault.redact(outcome.content))
         if not demo:
             await _record_tool(rt, task_id, conversation_id, outcome)
         if not outcome.ok:
@@ -687,7 +697,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "error": {
                     "code": "validation_error",
                     "message": "요청 값이 올바르지 않습니다",
-                    "details": {"errors": jsonable_encoder(exc.errors())},
+                    # 입력값에는 볼트에 넣으려던 비밀이 있을 수 있어 돌려주지 않는다.
+                    "details": {
+                        "errors": jsonable_encoder(
+                            [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+                        )
+                    },
+                }
+            },
+        )
+
+    @app.exception_handler(VaultDisabled)
+    async def vault_disabled_handler(request: Request, exc: VaultDisabled) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": {
+                    "code": "vault_disabled",
+                    "message": "서버에 볼트 키(OPEN_PICKLE_VAULT_KEY)가 없어 볼트를 쓸 수 없습니다",
                 }
             },
         )
@@ -822,6 +849,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ApprovalAlreadyDecided as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         return s.ApprovalDecisionResponse(approval=approval, task=task)
+
+    # --- 암호화 볼트 (값을 돌려주는 엔드포인트는 만들지 않는다) ---
+
+    @app.post(
+        "/api/v1/vault/items",
+        response_model=s.VaultItem,
+        status_code=status.HTTP_201_CREATED,
+        tags=["vault"],
+    )
+    async def add_vault_item(
+        body: s.VaultItemCreate, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.VaultItem:
+        return await rt.vault.add(body)
+
+    @app.get("/api/v1/vault/items", response_model=s.VaultItemList, tags=["vault"])
+    async def list_vault_items(rt: RuntimeDep, _: AuthDep = None) -> s.VaultItemList:
+        return s.VaultItemList(items=await rt.vault.list())
+
+    @app.delete(
+        "/api/v1/vault/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["vault"]
+    )
+    async def delete_vault_item(item_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
+        if not await rt.vault.delete(item_id):
+            raise HTTPException(status_code=404, detail="vault item not found")
 
     # --- 기기 / 알림 동기화 ---
 
