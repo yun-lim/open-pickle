@@ -68,8 +68,12 @@ private data class ChatBubble(
     val id: String,
     val fromUser: Boolean,
     val text: String,
-    val unconfirmed: Boolean = false,
+    val deliveryIssue: ChatDeliveryIssue? = null,
 )
+
+private enum class ChatDeliveryIssue { Rejected, Unconfirmed }
+
+private data class FailedChatDraft(val text: String, val issue: ChatDeliveryIssue)
 
 @Composable
 fun ChatScreen(
@@ -93,7 +97,7 @@ fun ChatScreen(
     var taskStatus by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
-    var unconfirmedDraft by remember { mutableStateOf<String?>(null) }
+    var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
 
     LaunchedEffect(pendingApprovals.isNotEmpty()) {
@@ -203,7 +207,7 @@ fun ChatScreen(
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || sending || unconfirmedDraft != null) return
+        if (text.isEmpty() || sending || failedDraft != null) return
         sending = true
         input = ""
         val bubbleId = "u-${nextLocalId++}"
@@ -217,8 +221,13 @@ fun ChatScreen(
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 // A lost response is not proof the server missed the message. Never replay it here.
-                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(unconfirmed = true) else it }
-                unconfirmedDraft = text
+                val issue = if (error is RuntimeHttpException && error.chatExplicitlyRejected) {
+                    ChatDeliveryIssue.Rejected
+                } else {
+                    ChatDeliveryIssue.Unconfirmed
+                }
+                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
+                failedDraft = FailedChatDraft(text, issue)
             } finally {
                 sending = false
             }
@@ -320,15 +329,19 @@ fun ChatScreen(
             )
         }
 
-        unconfirmedDraft?.let { draft ->
+        failedDraft?.let { draft ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있어 자동으로 다시 보내지 않습니다.")
+                Text(if (draft.issue == ChatDeliveryIssue.Rejected) {
+                    "서버가 요청을 거절했습니다. 연결 또는 내용을 확인한 뒤 다시 보낼 수 있습니다."
+                } else {
+                    "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있어 자동으로 다시 보내지 않습니다."
+                })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = input.isBlank(), onClick = {
-                        input = draft
-                        unconfirmedDraft = null
+                        input = draft.text
+                        failedDraft = null
                     }) { Text("입력칸에 복사") }
-                    OutlinedButton(onClick = { unconfirmedDraft = null }) { Text("닫기") }
+                    OutlinedButton(onClick = { failedDraft = null }) { Text("닫기") }
                 }
             }
         }
@@ -346,7 +359,7 @@ fun ChatScreen(
                 maxLines = 4,
             )
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { send() }, enabled = input.isNotBlank() && !sending && unconfirmedDraft == null) {
+            Button(onClick = { send() }, enabled = input.isNotBlank() && !sending && failedDraft == null) {
                 Text(if (sending) "전송 중" else "전송")
             }
         }
@@ -375,8 +388,9 @@ private fun BubbleRow(bubble: ChatBubble) {
                         AssistantReplyText(bubble.text)
                     }
                 }
-                if (bubble.unconfirmed) {
-                    Text("전송 미확인", style = MaterialTheme.typography.labelSmall)
+                bubble.deliveryIssue?.let { issue ->
+                    Text(if (issue == ChatDeliveryIssue.Rejected) "전송되지 않음" else "전송 미확인",
+                        style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
