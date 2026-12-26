@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RiskLevel(str, Enum):
@@ -93,6 +93,13 @@ class ChatMessageRequest(APIModel):
     client_message_id: str | None = Field(default=None, max_length=128)
     text: str = Field(min_length=1, max_length=8000)
     stream: bool = True
+
+    @field_validator("text")
+    @classmethod
+    def _text_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("text 는 공백만 있을 수 없습니다")
+        return value
 
 
 class ChatMessageResponse(APIModel):
@@ -257,7 +264,8 @@ class WsClientMessage(APIModel):
     type: Literal["chat.message", "approval.decision", "ping"]
     conversation_id: str | None = None
     client_message_id: str | None = None
-    text: str | None = None
+    # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
+    text: str | None = Field(default=None, max_length=8000)
     approval_id: str | None = None
     decision: Literal["approve", "reject"] | None = None
     note: str | None = None
