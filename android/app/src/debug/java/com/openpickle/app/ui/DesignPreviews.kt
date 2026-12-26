@@ -1,0 +1,57 @@
+package com.openpickle.app.ui
+
+import android.content.res.Configuration.UI_MODE_NIGHT_YES
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
+import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.time.Instant
+import kotlinx.serialization.json.JsonPrimitive
+
+@Preview(name = "라이트", widthDp = 390)
+@Preview(name = "다크", widthDp = 390, uiMode = UI_MODE_NIGHT_YES)
+@Preview(name = "큰 글자", widthDp = 390, fontScale = 2f)
+private annotation class PhonePreviews
+
+@Composable
+private fun PreviewFrame(content: @Composable () -> Unit) {
+    OpenPickleTheme { Surface { Column { content() } } }
+}
+
+@PhonePreviews
+@Composable
+private fun ApprovalPreview() = PreviewFrame {
+    val now = Instant.parse("2026-12-26T10:40:19Z")
+    ChatTopBar(connected = true, onOpenSettings = {})
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        ApprovalCard(
+            approval = ApprovalDto(
+                id = "a", taskId = "t", toolName = "send_email", summary = "메일 발송 요청", risk = "high",
+                arguments = mapOf("to" to JsonPrimitive("test@example.com"), "subject" to JsonPrimitive("확인 요청")),
+                status = "pending", expiresAt = "2026-12-26T19:45:00+09:00",
+            ),
+            availability = ApprovalAvailability.Actionable,
+            now = now,
+            onApprove = {},
+            onReject = {},
+        )
+        BubbleRow(ChatBubble("u", true, "오늘 일정 알려줘"))
+        BubbleRow(ChatBubble("a", false, "**오전 10시** 회의가 있어요. [자료](https://example.com/guide)"))
+    }
+}
+
+@PhonePreviews
+@Composable
+private fun RecoveryPreview() = PreviewFrame {
+    ConnectionStatusLine(ConnectionStatus("연결 끊김 · 4초 후 재연결", ConnectionTone.Pending), canRetryNow = true) {}
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        BubbleRow(ChatBubble("u", true, "메일 보내줘", ChatDeliveryIssue.Unconfirmed))
+    }
+    FailedDraftCard(ChatDeliveryIssue.Unconfirmed, canCopy = true, onCopy = {}, onDismiss = {})
+    Composer("", {}, sending = false, canSend = false, onSend = {})
+}
