@@ -53,11 +53,21 @@ class V1ChatPresentationTest {
     }
 
     @Test fun `only explicit HTTP 409 expiry means the tool was not run`() {
+        assertTrue(RuntimeHttpException(409, """{"error":{"code":"conflict","message":"승인 시간이 만료되어 실행하지 않았습니다"}}""").approvalExpired)
+        assertTrue(RuntimeHttpException(409, """{"error":{"code":"approval_expired","message":"expired"}}""").approvalExpired)
+        assertFalse(RuntimeHttpException(409, """{"error":{"code":"conflict","message":"Already decided"}}""").approvalExpired)
         assertTrue(RuntimeHttpException(409, """{"detail":"승인 시간이 만료되어 실행하지 않았습니다"}""").approvalExpired)
         assertTrue(RuntimeHttpException(409, """{"detail":{"code":"approval_expired"}}""").approvalExpired)
         assertFalse(RuntimeHttpException(409, """{"detail":"already decided"}""").approvalExpired)
         assertFalse(RuntimeHttpException(503, """{"detail":"approval_expired"}""").approvalExpired)
         assertFalse(RuntimeHttpException(409, "?").approvalExpired)
+    }
+
+    @Test fun `chat says rejected only for a matching pre-execution server error`() {
+        assertTrue(RuntimeHttpException(401, """{"error":{"code":"unauthorized"}}""").chatExplicitlyRejected)
+        assertTrue(RuntimeHttpException(422, """{"error":{"code":"validation_error"}}""").chatExplicitlyRejected)
+        assertFalse(RuntimeHttpException(503, """{"error":{"code":"validation_error"}}""").chatExplicitlyRejected)
+        assertFalse(RuntimeHttpException(401, "<html>gateway</html>").chatExplicitlyRejected)
     }
 
     @Test fun `a transient response does not replay chat or approval`() {
