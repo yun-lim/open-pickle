@@ -25,9 +25,10 @@ import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, AsyncIterator
+from typing import Any
 
 from ..config import Settings
 
@@ -285,7 +286,7 @@ class ModelRouter:
                 logger.warning("provider %s skipped: %s", provider.name, exc)
                 errors.append(f"{provider.name}: {exc}")
                 continue
-            except Exception as exc:  # noqa: BLE001 - 폴백 판단을 위해 넓게 잡는다
+            except Exception as exc:
                 if started:
                     raise
                 logger.warning("provider %s failed before first chunk: %s", provider.name, exc)

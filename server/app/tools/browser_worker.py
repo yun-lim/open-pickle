@@ -136,7 +136,7 @@ class BrowserWorker:
         self._playwright = await async_playwright().start()
         try:
             self._browser = await self._playwright.chromium.connect_over_cdp(self.config.cdp_url)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             await self._playwright.stop()
             self._playwright = None
             raise RuntimeError(

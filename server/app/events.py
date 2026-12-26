@@ -6,12 +6,12 @@ Week 2: Redis Streams 기반 구현으로 교체한다 (인터페이스 동일: 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class EventBus:

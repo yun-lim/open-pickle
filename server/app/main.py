@@ -220,7 +220,7 @@ async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) 
             },
         )
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception("chat task failed: %s", task_id)
         task = rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=str(exc))
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
@@ -261,9 +261,9 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
     waiter = rt.store.approval_waiters.get(approval.id)
     try:
         if waiter is None:
-            raise asyncio.TimeoutError
+            raise TimeoutError
         decision = await asyncio.wait_for(waiter, timeout=rt.settings.approval_ttl_seconds)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         rt.store.pop_waiter(approval.id)
         expired = rt.store.expire_approval(approval.id)
         if expired is not None:
