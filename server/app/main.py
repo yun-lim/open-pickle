@@ -82,6 +82,7 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.browser_worker import WebPageReader
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import build_schedule_tools
 from .vault import Vault, VaultDisabled, vault_list_tool
@@ -109,6 +110,8 @@ class Runtime:
     tools: ToolRegistry
     limits: Limits
     vault: Vault
+    # 읽기 전용 웹 읽기 툴(browser_open_url)이 쓰는 헤드리스 브라우저. 종료 시 닫는다.
+    browser_reader: WebPageReader | None = None
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -146,12 +149,21 @@ def build_runtime(settings: Settings) -> Runtime:
         store,
         bytes.fromhex(settings.vault_key.get_secret_value()) if settings.vault_key else None,
     )
+    browser_reader = WebPageReader(
+        allowed_domains=settings.allowed_domains,
+        timeout_ms=settings.browser_navigation_timeout_ms,
+        max_text_chars=settings.browser_max_text_chars,
+    )
     runtime = Runtime(
         settings=settings,
         store=store,
         bus=build_event_bus(settings),
         router=build_default_router(settings),
-        tools=build_default_registry([vault_list_tool(vault)] if vault.enabled else []),
+        tools=build_default_registry(
+            settings,
+            browser_reader=browser_reader,
+            extra=[vault_list_tool(vault)] if vault.enabled else [],
+        ),
         vault=vault,
         limits=Limits(
             max_steps=settings.agent_max_steps,
@@ -159,6 +171,7 @@ def build_runtime(settings: Settings) -> Runtime:
             max_tokens=settings.agent_max_tokens,
             max_same_failures=settings.agent_max_same_failures,
         ),
+        browser_reader=browser_reader,
     )
     runtime.tools.extend(build_schedule_tools(store))
     runtime.scheduler = SchedulerService(
@@ -661,6 +674,8 @@ async def _start_schedule_run(
         title=f"[스케줄] {schedule.title}"[:60],
     )
     if trigger == "manual":
+        # 수동 실행도 진행 중에는 다시 실행되지 않도록 running 으로 표시한다(동시 /run 은 409).
+        await rt.store.update_schedule(schedule.id, last_status="running")
         await rt.store.add_audit("system", "schedule.run", schedule.id, {"task_id": task.id})
     await rt.publish(
         "schedule.run_requested",
@@ -801,6 +816,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if runtime.scheduler is not None:
                 await runtime.scheduler.stop()
             await runtime.stop_background_tasks()
+            if runtime.browser_reader is not None:
+                await runtime.browser_reader.close()
             await runtime.bus.close()
             await runtime.store.close()
             logger.info("Open Pickle Runtime stopped")
@@ -1195,6 +1212,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="schedule not found")
         if not schedule.enabled:
             raise HTTPException(status_code=409, detail="비활성화된 스케줄은 실행할 수 없습니다")
+        if schedule.last_status == "running":
+            raise HTTPException(status_code=409, detail="이전 실행이 아직 진행 중입니다")
         task, conversation_id = await _start_schedule_run(rt, schedule, trigger="manual")
         return s.ScheduleRunResponse(
             schedule=schedule, task_id=task.id, conversation_id=conversation_id

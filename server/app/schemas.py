@@ -193,6 +193,8 @@ class ScheduleType(str, Enum):
 
 _DAILY_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _DAILY_TIME_HELP = "daily_time 은 HH:MM 형식이어야 합니다 (예: 09:00)"
+# 반복 스케줄 최소 간격(초). LLM 툴(create_schedule)과 REST API 가 같은 값을 쓴다.
+MIN_INTERVAL_SECONDS = 60
 
 
 def _to_utc(value: datetime, zone: ZoneInfo) -> datetime:
@@ -212,7 +214,10 @@ class ScheduleCreate(APIModel):
         default=None, description="once: 실행할 시각 (tz 가 없으면 timezone 기준으로 해석)"
     )
     interval_seconds: int | None = Field(
-        default=None, ge=1, le=366 * 24 * 3600, description="interval: 반복 간격(초)"
+        default=None,
+        ge=MIN_INTERVAL_SECONDS,
+        le=366 * 24 * 3600,
+        description=f"interval: 반복 간격(초, {MIN_INTERVAL_SECONDS} 이상)",
     )
     daily_time: str | None = Field(default=None, description="daily: 매일 실행할 HH:MM")
     timezone: str = "Asia/Seoul"
@@ -275,7 +280,9 @@ class ScheduleUpdate(APIModel):
     prompt: str | None = Field(default=None, min_length=1, max_length=8000)
     schedule_type: ScheduleType | None = None
     run_at: datetime | None = None
-    interval_seconds: int | None = Field(default=None, ge=1, le=366 * 24 * 3600)
+    interval_seconds: int | None = Field(
+        default=None, ge=MIN_INTERVAL_SECONDS, le=366 * 24 * 3600
+    )
     daily_time: str | None = None
     timezone: str | None = None
     enabled: bool | None = None

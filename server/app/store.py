@@ -635,10 +635,13 @@ class InMemoryStore:
 
     async def claim_due_schedule(self, now: datetime) -> s.Schedule | None:
         moment = ensure_utc(now)
+        # 이전 실행이 아직 running 이면 다음 실행 시각이 지났어도 다시 가져오지 않는다(중복 실행 방지).
+        # 재시작 때 running 스케줄은 failed 로 바뀌므로 복구 후에는 다시 클레임된다.
         due = [
             item
             for item in self.schedules.values()
             if item.enabled
+            and item.last_status != "running"
             and item.next_run_at is not None
             and ensure_utc(item.next_run_at) <= moment
         ]

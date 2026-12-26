@@ -638,6 +638,7 @@ class PostgresStore:
                 """
                 SELECT * FROM schedules
                 WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= $1
+                  AND last_status IS DISTINCT FROM 'running'
                 ORDER BY next_run_at, id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED

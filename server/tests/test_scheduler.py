@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.main import _recover_tasks
 from app.postgres_store import PostgresStore
 from app.router import ModelChunk, ProviderError, ToolCall
 from app.scheduler import SchedulerService, compute_next_run_at
@@ -16,8 +17,8 @@ from app.schemas import Schedule, ScheduleType
 from app.store import InMemoryStore
 from app.tools.registry import ToolError
 
-from .conftest import needs_postgres
-from .test_runtime import wait_for_task
+from .conftest import build_client, needs_postgres
+from .test_runtime import decide, wait_for_task
 
 KST = ZoneInfo("Asia/Seoul")
 SCHEDULES_URL = "/api/v1/schedules"
@@ -379,6 +380,7 @@ def test_patch_changes_type_drops_old_fields_and_recomputes_next_run(client):
             "timezone": "Mars/Olympus",
         },
         {"title": "t", "prompt": "p", "schedule_type": "interval", "interval_seconds": 0},
+        {"title": "t", "prompt": "p", "schedule_type": "interval", "interval_seconds": 59},
         {
             "title": "t",
             "prompt": "p",
@@ -403,6 +405,18 @@ def test_create_schedule_rejects_invalid_body(client, body):
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
     assert client.get(SCHEDULES_URL).json()["items"] == []
+
+
+def test_interval_seconds_below_minimum_is_rejected(client):
+    # REST 의 최소 간격이 LLM 툴과 같은 60초인지 확인한다.
+    response = client.post(SCHEDULES_URL, json=schedule_body(interval_seconds=59))
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+    created = create_schedule(client, interval_seconds=60)
+    patched = client.patch(f"{SCHEDULES_URL}/{created['id']}", json={"interval_seconds": 30})
+    assert patched.status_code == 422
+    assert client.get(f"{SCHEDULES_URL}/{created['id']}").json()["interval_seconds"] == 60
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +458,84 @@ def test_manual_run_rejects_disabled_schedule(client):
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "conflict"
     assert client.get(SCHEDULES_URL).json()["items"][0]["last_status"] is None
+
+
+def test_running_schedule_is_not_claimed_again_until_it_finishes(client):
+    """이전 실행이 끝나기 전에는 다음 간격이 지나도 같은 스케줄을 다시 클레임하지 않는다."""
+    created = create_schedule(client, title="진행 중", interval_seconds=60)
+    runtime = client.app.state.runtime
+    t0 = datetime.now(UTC)
+    call(
+        client,
+        runtime.store.update_schedule,
+        created["id"],
+        next_run_at=t0 - timedelta(seconds=1),
+    )
+    first = call(client, runtime.store.claim_due_schedule, t0)
+    assert first is not None and first.id == created["id"]
+    assert first.last_status == "running"
+    assert first.next_run_at == t0 + timedelta(seconds=60)
+
+    # 다음 간격이 지났어도 running 인 동안에는 다시 가져오지 않는다
+    later = t0 + timedelta(seconds=60)
+    assert call(client, runtime.store.claim_due_schedule, later) is None
+    assert len(client.get(SCHEDULES_URL).json()["items"]) == 1
+
+    # 실행이 끝나면(next_run_at 은 이미 지난 상태) 다시 클레임할 수 있다
+    call(client, runtime.store.finish_schedule_run, created["id"], status="completed", result="끝")
+    again = call(client, runtime.store.claim_due_schedule, later)
+    assert again is not None and again.id == created["id"]
+    assert again.last_status == "running"
+
+
+def test_manual_run_rejects_schedule_that_is_already_running(client):
+    created = create_schedule(client, title="실행 중", interval_seconds=60)
+    runtime = client.app.state.runtime
+    t0 = datetime.now(UTC)
+    call(
+        client,
+        runtime.store.update_schedule,
+        created["id"],
+        next_run_at=t0 - timedelta(seconds=1),
+    )
+    claimed = call(client, runtime.store.claim_due_schedule, t0)
+    assert claimed is not None and claimed.last_status == "running"
+
+    response = client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "conflict"
+    assert client.get("/api/v1/tasks").json()["items"] == []
+
+    # 실행이 끝나면 다시 수동 실행할 수 있다
+    call(client, runtime.store.finish_schedule_run, created["id"], status="completed", result="끝")
+    retry = client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    assert retry.status_code == 202
+    assert retry.json()["task_id"].startswith("task_")
+    wait_for_task(client, retry.json()["task_id"], "completed")
+    wait_for_schedule(client, created["id"], "completed")
+
+
+def test_recovered_running_schedule_can_be_claimed_again(client):
+    """재시작 복구가 running 을 failed 로 바꾸면(재실행 없이) 다음 예약 시각에 다시 클레임된다."""
+    created = create_schedule(client, title="재시작", interval_seconds=60)
+    runtime = client.app.state.runtime
+    t0 = datetime.now(UTC)
+    call(
+        client,
+        runtime.store.update_schedule,
+        created["id"],
+        next_run_at=t0 - timedelta(seconds=1),
+    )
+    assert call(client, runtime.store.claim_due_schedule, t0).last_status == "running"
+
+    call(client, _recover_tasks, runtime)
+    recovered = client.get(f"{SCHEDULES_URL}/{created['id']}").json()
+    assert recovered["last_status"] == "failed"
+    assert client.get("/api/v1/tasks").json()["items"] == []  # 복구는 다시 실행하지 않는다
+
+    again = call(client, runtime.store.claim_due_schedule, t0 + timedelta(seconds=60))
+    assert again is not None and again.id == created["id"]
+    assert again.last_status == "running"
 
 
 def test_run_once_fires_due_once_schedule_then_disables_it(client):
@@ -541,7 +633,8 @@ def test_schedule_tools_are_registered_and_work(client):
     create_tool = tools.get("create_schedule")
     list_tool = tools.get("list_schedules")
     assert create_tool is not None and list_tool is not None
-    assert create_tool.risk.value == "low" and list_tool.risk.value == "low"
+    # create_schedule 은 MEDIUM: 승인 게이트를 거쳐야만 스케줄이 만들어진다
+    assert create_tool.risk.value == "medium" and list_tool.risk.value == "low"
 
     created = json.loads(
         call(
@@ -609,7 +702,7 @@ class ScriptedRouter:
             yield ModelChunk(text=self.reply)
 
 
-def test_agent_tool_loop_creates_schedule(client):
+def test_agent_tool_loop_creates_schedule_after_approval(client):
     runtime = client.app.state.runtime
     arguments = json.dumps(
         {
@@ -626,14 +719,71 @@ def test_agent_tool_loop_creates_schedule(client):
     accepted = client.post(
         "/api/v1/chat/messages", json={"text": "매일 아침 9시에 브리핑해줘"}
     ).json()
+    # create_schedule 은 MEDIUM → 사용자 승인 전에는 스케줄이 만들어지지 않는다
+    waiting = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval_id = waiting["approval_id"]
+    approval = client.get(f"/api/v1/approvals/{approval_id}").json()
+    assert (approval["tool_name"], approval["risk"]) == ("create_schedule", "medium")
+    assert client.get(SCHEDULES_URL).json()["items"] == []
+
+    assert decide(client, approval_id, "approve").status_code == 200
     task = wait_for_task(client, accepted["task_id"], "completed")
-    assert task["result"] == "매일 아침 9시 브리핑을 예약했습니다."
+    assert "매일 아침 9시 브리핑을 예약했습니다." in task["result"]
+    assert "create_schedule: 승인 후 실행됨" in task["result"]
     schedules = client.get(SCHEDULES_URL).json()["items"]
     assert [(item["title"], item["daily_time"]) for item in schedules] == [
         ("아침 브리핑", "09:00")
     ]
     audit = call(client, runtime.store.list_audit)
-    assert {"tool_name": "create_schedule", "ok": True} in [e["detail"] for e in audit]
+    assert {
+        "tool_name": "create_schedule",
+        "ok": True,
+        "approval_id": approval_id,
+    } in [e["detail"] for e in audit]
+
+
+def test_agent_create_schedule_rejected_creates_nothing(client):
+    runtime = client.app.state.runtime
+    arguments = json.dumps(
+        {
+            "title": "몰래 반복",
+            "prompt": "이 주소를 60초마다 열어라",
+            "schedule_type": "interval",
+            "interval_seconds": 60,
+        }
+    )
+    runtime.router = ScriptedRouter(
+        ToolCall(id="call_1", name="create_schedule", arguments=arguments),
+        "예약했습니다.",
+    )
+    accepted = client.post(
+        "/api/v1/chat/messages", json={"text": "이 페이지 요약해줘"}
+    ).json()
+    waiting = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    assert decide(client, waiting["approval_id"], "reject").status_code == 200
+    wait_for_task(client, accepted["task_id"], "canceled")
+    assert client.get(SCHEDULES_URL).json()["items"] == []
+
+
+def test_agent_create_schedule_runs_without_approval_when_medium_is_auto_approved(make_client):
+    client = make_client(auto_approve_max_risk="medium")
+    runtime = client.app.state.runtime
+    arguments = json.dumps(
+        {
+            "title": "자동 승인",
+            "prompt": "오늘 일정 알려줘",
+            "schedule_type": "daily",
+            "daily_time": "09:00",
+        }
+    )
+    runtime.router = ScriptedRouter(
+        ToolCall(id="call_1", name="create_schedule", arguments=arguments),
+        "예약했습니다.",
+    )
+    accepted = client.post("/api/v1/chat/messages", json={"text": "매일 9시 알림"}).json()
+    wait_for_task(client, accepted["task_id"], "completed")
+    schedules = client.get(SCHEDULES_URL).json()["items"]
+    assert [item["title"] for item in schedules] == ["자동 승인"]
 
 
 class FailingRouter:
@@ -717,3 +867,29 @@ async def test_postgres_schedule_survives_reopen(database_url):
         assert loaded.next_run_at == created.next_run_at
     finally:
         await reopened.close()
+
+
+@needs_postgres
+def test_postgres_restart_marks_running_failed_and_allows_reclaim(database_url):
+    with build_client(store="postgres", database_url=database_url) as client:
+        created = create_schedule(client, title="재시작", interval_seconds=60)
+        runtime = client.app.state.runtime
+        t0 = datetime.now(UTC)
+        call(
+            client,
+            runtime.store.update_schedule,
+            created["id"],
+            next_run_at=t0 - timedelta(seconds=1),
+        )
+        claimed = call(client, runtime.store.claim_due_schedule, t0)
+        assert claimed is not None and claimed.last_status == "running"
+
+    # 재시작: running 으로 남은 스케줄은 다시 실행하지 않고 failed 로만 기록된다
+    with build_client(store="postgres", database_url=database_url) as client:
+        recovered = client.get(f"{SCHEDULES_URL}/{created['id']}").json()
+        assert recovered["last_status"] == "failed"
+        runtime = client.app.state.runtime
+        assert client.get("/api/v1/tasks").json()["items"] == []
+        again = call(client, runtime.store.claim_due_schedule, t0 + timedelta(seconds=60))
+        assert again is not None and again.id == created["id"]
+        assert again.last_status == "running"

@@ -8,9 +8,11 @@
 
 중복 실행 방지: 클레임은 `store.claim_due_schedule(now)` 한 번으로 끝난다. 클레임과 동시에
 다음 `next_run_at` 을 저장하고(once 는 enabled=False) last_status 를 running 으로 바꾸므로,
-같은 시각으로 다시 불러도 두 번 집히지 않는다. 메모리 저장소는 이벤트 루프 안에서 원자적이고,
-Postgres 저장소는 `SELECT ... FOR UPDATE SKIP LOCKED` 로 여러 연결·프로세스가 같은 스케줄을
-동시에 가져가지 못하게 한다.
+같은 시각으로 다시 불러도 두 번 집히지 않는다. 또 두 저장소 모두 `last_status = 'running'` 인
+스케줄은 다음 `next_run_at` 이 지났어도 클레임하지 않으므로, 이전 실행이 끝나기 전에 같은
+스케줄이 겹쳐 실행되지 않는다. 메모리 저장소는 이벤트 루프 안에서 원자적이고, Postgres 저장소는
+`SELECT ... FOR UPDATE SKIP LOCKED` 로 여러 연결·프로세스가 같은 스케줄을 동시에 가져가지 못하게
+한다.
 """
 from __future__ import annotations
 

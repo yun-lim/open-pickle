@@ -1,8 +1,10 @@
 """스케줄러 LLM 툴: create_schedule / list_schedules.
 
 모델이 "매일 아침 9시에 날씨 알려줘" 같은 요청을 스케줄로 남길 수 있게 한다.
-두 툴 모두 LOW 위험도(되돌리기 쉬운 사용자 공간의 변경)라 현재 에이전트 루프에서 승인 없이
-실행된다. 대신 모델이 만드는 interval 은 최소 60초로 제한해 폭주를 막는다.
+`create_schedule` 은 MEDIUM 위험도다. 모델이 읽은 웹페이지 같은 외부 글에 속아 사용자 모르게
+반복 스케줄을 만들면 대화가 끝난 뒤에도 계속 실행되고 비용이 나가므로, #21 승인 게이트를 거쳐
+사용자 승인을 받은 뒤에만 실행된다. `list_schedules` 는 읽기 전용이라 LOW 로 승인 없이 실행된다.
+interval 은 REST API 와 같은 최소 간격(schemas.MIN_INTERVAL_SECONDS) 이상만 허용해 폭주를 막는다.
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from ..router import ToolSpec
 from ..store import Store
 from .registry import Tool, ToolError
 
-TOOL_MIN_INTERVAL_SECONDS = 60
+TOOL_MIN_INTERVAL_SECONDS = s.MIN_INTERVAL_SECONDS
 LIST_LIMIT = 50
 
 
@@ -30,19 +32,21 @@ def _validation_message(exc: ValidationError) -> str:
 
 def build_schedule_tools(store: Store) -> list[Tool]:
     async def create_schedule(arguments: dict[str, Any]) -> str:
-        try:
-            body = s.ScheduleCreate.model_validate(arguments)
-        except ValidationError as exc:
-            raise ToolError(_validation_message(exc)) from None
+        raw_interval = arguments.get("interval_seconds")
         if (
-            body.schedule_type is s.ScheduleType.INTERVAL
-            and body.interval_seconds is not None
-            and body.interval_seconds < TOOL_MIN_INTERVAL_SECONDS
+            arguments.get("schedule_type") == s.ScheduleType.INTERVAL.value
+            and isinstance(raw_interval, int)
+            and not isinstance(raw_interval, bool)
+            and raw_interval < TOOL_MIN_INTERVAL_SECONDS
         ):
             raise ToolError(
                 f"interval_seconds 는 {TOOL_MIN_INTERVAL_SECONDS} 이상이어야 합니다 "
                 "(너무 잦은 반복은 만들 수 없습니다)"
             )
+        try:
+            body = s.ScheduleCreate.model_validate(arguments)
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc)) from None
         if (
             body.schedule_type is s.ScheduleType.ONCE
             and body.run_at is not None
@@ -117,7 +121,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                     "required": ["title", "prompt", "schedule_type"],
                 },
             ),
-            risk=s.RiskLevel.LOW,
+            risk=s.RiskLevel.MEDIUM,
             handler=create_schedule,
         ),
         Tool(
