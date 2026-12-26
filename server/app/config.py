@@ -8,8 +8,10 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_API_TOKEN = "dev-token-change-me"
 
 
 class Settings(BaseSettings):
@@ -18,6 +20,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_prefix="OPEN_PICKLE_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # --- 코어 ---
@@ -31,7 +34,7 @@ class Settings(BaseSettings):
 
     # --- 인증 (앱 <-> 런타임 공유 페어링 토큰) ---
     api_token: str = Field(
-        default="dev-token-change-me",
+        default=DEFAULT_API_TOKEN,
         description="Android 앱이 Authorization: Bearer 로 보내는 개인 페어링 토큰",
     )
 
@@ -84,6 +87,12 @@ class Settings(BaseSettings):
 
     # --- CORS ---
     cors_origins: str = "*"
+
+    @model_validator(mode="after")
+    def _require_private_token(self) -> Settings:
+        if self.is_prod and (self.api_token == DEFAULT_API_TOKEN or len(self.api_token) < 32):
+            raise ValueError("env=prod 에서는 OPEN_PICKLE_API_TOKEN 을 32자 이상의 임의 값으로 바꿔야 합니다")
+        return self
 
     @property
     def is_prod(self) -> bool:

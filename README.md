@@ -109,6 +109,8 @@ open-pickle/
 
 ## 빠른 시작
 
+서버에 설치하려면 [`deploy/oci/README.md`](deploy/oci/README.md) 를 보세요. 아래는 개발용 실행 방법입니다.
+
 ### 1) 개인 런타임 — 로컬 실행
 
 ```bash

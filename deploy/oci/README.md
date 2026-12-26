@@ -1,0 +1,49 @@
+# Oracle Cloud(ARM64, Ubuntu 24.04)에 설치하기
+
+서버는 `127.0.0.1` 에만 열리고 DB 와 Redis 는 밖에서 접근할 수 없습니다. 폰은 Tailscale 사설망으로 연결하므로 80/443 을 쓰는 다른 서비스와 겹치지 않고, 인터넷에 새 포트를 열지 않습니다.
+
+준비물: Docker(compose 포함), 서버와 폰에 로그인된 Tailscale, 관리 콘솔에서 켠 MagicDNS 와 HTTPS 인증서.
+
+## 1. 설치
+
+```bash
+git clone https://github.com/yun-lim/open-pickle.git
+cd open-pickle
+sudo ./deploy/oci/install.sh
+```
+
+처음 실행할 때 임의의 토큰과 DB 비밀번호를 만들어 `deploy/oci/.env` 에 저장합니다. 이 파일은 커밋하지 마세요. 8010 포트를 이미 쓰고 있다면 첫 실행 때 `sudo OPEN_PICKLE_HOST_PORT=8011 ./deploy/oci/install.sh` 로 바꿉니다.
+
+## 2. 폰에서 접속할 HTTPS 주소 만들기
+
+```bash
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8010
+sudo tailscale serve status
+```
+
+`https://<서버이름>.<tailnet>.ts.net:8443` 형태의 주소가 나옵니다. `tailscale funnel` 은 인터넷 전체에 공개하므로 쓰지 마세요.
+
+## 3. 앱 연결
+
+폰에서 Tailscale 을 켜고, 앱의 **설정**에 위 주소와 토큰을 넣습니다. 토큰은 서버에서 확인합니다.
+
+```bash
+sudo grep OPEN_PICKLE_API_TOKEN deploy/oci/.env
+```
+
+## DeepSeek 연결
+
+키가 없으면 스텁 응답으로 동작합니다. 키가 생기면 서버에서 `sudo nano deploy/oci/.env` 로 `DEEPSEEK_API_KEY` 를 채우고 `install.sh` 를 다시 실행합니다. 키를 이슈나 채팅에 붙여 넣지 마세요.
+
+## 관리
+
+`deploy/oci` 에서 실행합니다.
+
+| 할 일 | 명령 |
+| --- | --- |
+| 업데이트 | `git pull && sudo ./install.sh` |
+| 로그 | `sudo docker compose logs -f api` |
+| 멈추기 (데이터 유지) | `sudo docker compose down` |
+| 백업 | `sudo docker compose exec -T postgres pg_dump -U openpickle openpickle > backup.sql` |
+
+`docker compose down -v` 는 대화와 승인 기록을 모두 지웁니다. 런타임은 한 개만 실행하세요.
