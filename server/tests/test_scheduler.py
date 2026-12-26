@@ -893,3 +893,17 @@ def test_postgres_restart_marks_running_failed_and_allows_reclaim(database_url):
         again = call(client, runtime.store.claim_due_schedule, t0 + timedelta(seconds=60))
         assert again is not None and again.id == created["id"]
         assert again.last_status == "running"
+
+
+def test_disable_schedule_tool_stops_future_runs(client):
+    runtime = client.app.state.runtime
+    created = client.post(
+        "/api/v1/schedules",
+        json={"title": "반복", "prompt": "확인", "schedule_type": "interval", "interval_seconds": 60},
+    ).json()
+    tool = runtime.tools.get("disable_schedule")
+    client.portal.call(tool.handler, {"schedule_id": created["id"]})
+    after = client.get(f"/api/v1/schedules/{created['id']}").json()
+    assert (after["enabled"], after["next_run_at"]) == (False, None)
+    with pytest.raises(ToolError):
+        client.portal.call(tool.handler, {"schedule_id": "sch_none"})

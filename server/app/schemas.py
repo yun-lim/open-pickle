@@ -326,7 +326,7 @@ VaultKind = Literal["login", "card", "address", "secret"]
 # 종류별 (필수, 선택) 필드
 VAULT_FIELDS: dict[str, tuple[set[str], set[str]]] = {
     "login": ({"username", "password"}, set()),
-    "card": ({"number", "exp_month", "exp_year"}, {"holder", "cvc"}),
+    "card": ({"number", "exp_month", "exp_year"}, {"holder"}),
     "address": (
         {"name", "line1"},
         {"line2", "city", "region", "postal_code", "country", "phone"},

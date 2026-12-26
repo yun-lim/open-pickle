@@ -85,6 +85,10 @@ def test_vault_requires_the_token(client, method):
         {"fields": {**LOGIN["fields"], "pin": PASSWORD}},
         {"fields": {**LOGIN["fields"], "password": [PASSWORD]}},
         {"fields": {**LOGIN["fields"], "password": PASSWORD * 1000}},
+        {
+            "kind": "card",
+            "fields": {"number": PASSWORD, "exp_month": "1", "exp_year": "2030", "cvc": "123"},
+        },
         {"domains": []},
         {"domains": ["https://naver.com/"]},
         {"domains": ["com"]},

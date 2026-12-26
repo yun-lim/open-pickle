@@ -603,6 +603,8 @@ async def _apply_approval_decision(
         raise
     except ApprovalAlreadyDecided:
         approval = await rt.store.get_approval(approval_id)
+        if approval.status == s.ApprovalStatus.EXPIRED:
+            raise ApprovalExpired(f"approval {approval_id} is expired") from None
         decided = s.ApprovalStatus.APPROVED if decision == "approve" else s.ApprovalStatus.REJECTED
         task = await rt.store.get_task(approval.task_id)
         if approval.status != decided or task is None:
