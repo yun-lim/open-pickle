@@ -85,6 +85,9 @@ class RedisStreamsEventBus:
       (`_last_id`)를 따로 기억하므로 서로 다른 인스턴스의 구독자도 같은 이벤트를 모두 받는다.
     - 연결이 끊기면 `reconnect_delay` 뒤 다시 읽으며 `_last_id` 이후 놓친 이벤트를 따라잡는다.
     - 새로 `start()` 한 인스턴스는 그 시점의 스트림 끝에서 읽기 시작한다 (지난 이벤트 재생 없음).
+    - `publish()` 는 알림 전달이라 기준(DB)이 아니다 — Redis 오류·지연은 기록만 하고 정상 반환하며
+      `publish_timeout` 안에 끝난다. 해석할 수 없는 항목도 읽기 위치(`_last_id`)를 옮겨
+      같은 항목을 다시 읽지 않는다.
     """
 
     def __init__(
@@ -96,6 +99,7 @@ class RedisStreamsEventBus:
         block_ms: int = 1_000,
         reconnect_delay: float = 0.5,
         connect_timeout: float = 2.0,
+        publish_timeout: float = 1.0,
         max_queue_size: int = 256,
         read_count: int = 100,
         health_timeout: float = 1.0,
@@ -106,6 +110,7 @@ class RedisStreamsEventBus:
         self._block_ms = block_ms
         self._reconnect_delay = reconnect_delay
         self._connect_timeout = connect_timeout
+        self._publish_timeout = publish_timeout
         self._max_queue_size = max_queue_size
         self._read_count = read_count
         self._health_timeout = health_timeout
@@ -134,7 +139,7 @@ class RedisStreamsEventBus:
             await asyncio.wait_for(self._position(), timeout=self._connect_timeout)
         except (RedisError, OSError, TimeoutError) as exc:
             self._connected = False
-            self._last_error = str(exc)
+            self._last_error = type(exc).__name__
             logger.warning("redis event bus: 시작 시 연결 실패 (%s) — 백그라운드에서 재시도", exc)
             await self._reset_client()
         self._reader_task = asyncio.create_task(self._reader_loop(), name="redis-event-bus-reader")
@@ -190,23 +195,39 @@ class RedisStreamsEventBus:
     # --- 발행 ---
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
-        """이벤트를 스트림에 XADD 한다. 리더가 읽어 각 인스턴스의 구독자에게 전달한다."""
+        """이벤트를 스트림에 XADD 한다. 리더가 읽어 각 인스턴스의 구독자에게 전달한다.
+
+        이벤트는 기준(DB)이 아니라 놓칠 수 있는 알림이므로 Redis 오류·시간 초과는 기록만 하고
+        정상 반환한다 — 여기서 예외를 올리면 DB 작업 사이(승인 결정·채팅·태스크 마무리)에서
+        흐름이 끊긴다. 응답 없는 Redis 에도 `publish_timeout` 이상 머물지 않는다.
+        """
+        event = _envelope(event_type, data)
         client = self._client
         if client is None:
-            raise RuntimeError("RedisStreamsEventBus.start() 를 먼저 호출해야 합니다")
-        event = _envelope(event_type, data)
+            logger.warning(
+                "redis event bus: start() 전 publish (%s) — 이벤트를 건너뜁니다", event_type
+            )
+            return event
         payload = json.dumps(event, ensure_ascii=False)
         try:
-            await client.xadd(
-                self._stream_key,
-                {"event": payload},
-                maxlen=self._maxlen,
-                approximate=False,
+            await asyncio.wait_for(
+                client.xadd(
+                    self._stream_key,
+                    {"event": payload},
+                    maxlen=self._maxlen,
+                    approximate=False,
+                ),
+                timeout=self._publish_timeout,
             )
-        except (RedisError, OSError) as exc:
+        except Exception as exc:  # RedisError·OSError·TimeoutError 등 — 알림 실패는 삼킨다
             self._connected = False
-            self._last_error = str(exc)
-            raise
+            self._last_error = type(exc).__name__
+            logger.warning(
+                "redis event bus: publish 실패 (%s) — 이벤트 %s 를 건너뜁니다: %s",
+                type(exc).__name__,
+                event_type,
+                exc,
+            )
         return event
 
     # --- 상태 ---
@@ -219,8 +240,10 @@ class RedisStreamsEventBus:
             await asyncio.wait_for(client.ping(), timeout=self._health_timeout)
         except Exception as exc:
             self._connected = False
-            self._last_error = str(exc)
-            return False, f"redis unavailable: {exc}"
+            self._last_error = type(exc).__name__
+            # /health 는 인증 없이 열리므로 내부 주소·DSN 은 detail 에 넣지 않고 로그에만 남긴다.
+            logger.warning("redis event bus: health check failed: %s", exc)
+            return False, f"redis unavailable: {type(exc).__name__}"
         self._connected = True
         self._last_error = None
         return (
@@ -251,21 +274,27 @@ class RedisStreamsEventBus:
                     await self._position()
                 entries = await self._read_entries()
                 for entry_id, event in entries:
+                    # 해석할 수 없는 항목이어도 읽기 위치를 옮긴다 — 같은 항목을 무한히 다시 읽지 않게.
                     self._last_id = entry_id
-                    self._deliver(event)
+                    if event is not None:
+                        self._deliver(event)
                 self._connected = True
                 self._last_error = None
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # RedisError·OSError 등 — 끊기면 다시 붙는다
                 self._connected = False
-                self._last_error = str(exc)
+                self._last_error = type(exc).__name__
                 logger.warning(
                     "redis event bus: 읽기 실패 (%s) — %.2fs 뒤 재연결", exc, self._reconnect_delay
                 )
                 await asyncio.sleep(self._reconnect_delay)
 
-    async def _read_entries(self) -> list[tuple[str, dict[str, Any]]]:
+    async def _read_entries(self) -> list[tuple[str, dict[str, Any] | None]]:
+        """읽은 항목을 (id, 이벤트 또는 None) 으로 돌려준다.
+
+        해석할 수 없는 항목도 id 를 함께 돌려줘 호출자가 `_last_id` 를 옮길 수 있게 한다.
+        """
         client = self._require_client()
         response = await client.xread(
             {self._stream_key: self._last_id},
@@ -274,20 +303,29 @@ class RedisStreamsEventBus:
         )
         if not response:
             return []
-        parsed: list[tuple[str, dict[str, Any]]] = []
+        parsed: list[tuple[str, dict[str, Any] | None]] = []
         for _stream, entries in response:
             for entry_id, fields in entries:
-                raw = fields.get("event") if isinstance(fields, dict) else None
-                if raw is None:
-                    continue
-                try:
-                    event = json.loads(raw)
-                except (TypeError, ValueError):
-                    logger.warning("redis event bus: 이벤트 JSON 을 해석할 수 없어 건너뜁니다")
-                    continue
-                if isinstance(event, dict) and "type" in event:
-                    parsed.append((str(entry_id), event))
+                entry_key = entry_id.decode() if isinstance(entry_id, bytes) else str(entry_id)
+                event = self._parse_entry(entry_key, fields)
+                parsed.append((entry_key, event))
         return parsed
+
+    @staticmethod
+    def _parse_entry(entry_id: str, fields: Any) -> dict[str, Any] | None:
+        raw = fields.get("event") if isinstance(fields, dict) else None
+        if raw is None:
+            logger.warning("redis event bus: event 필드가 없는 항목을 건너뜁니다 (id=%s)", entry_id)
+            return None
+        try:
+            event = json.loads(raw)
+        except (TypeError, ValueError):
+            logger.warning("redis event bus: 이벤트 JSON 을 해석할 수 없어 건너뜁니다 (id=%s)", entry_id)
+            return None
+        if isinstance(event, dict) and "type" in event:
+            return event
+        logger.warning("redis event bus: 이벤트 형식이 올바르지 않아 건너뜁니다 (id=%s)", entry_id)
+        return None
 
     def _require_client(self) -> AsyncRedis:
         client = self._client

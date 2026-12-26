@@ -106,7 +106,8 @@
 | 설정·API 스키마 | `server/app/config.py`, `server/app/schemas.py` |
 | 런타임 REST·WS 뼈대 (스텁 모델 E2E) | `server/app/main.py:430` 채팅 접수, `:589` `WS /ws/chat`, `:490` 승인 결정 — TestClient 로 스트리밍·승인/거절/TTL/409·기기 등록·알림 outbox 확인 |
 | 저장소: `InMemoryStore`(기본) · `PostgresStore`, 감사 로그, 재시작 복구 | `server/app/store.py`, `server/app/postgres_store.py`, `main.py` 의 `_recover_tasks` — `server/tests/test_postgres.py` |
-| 이벤트 버스 — 인프로세스 `EventBus`(기본) + `RedisStreamsEventBus`(XADD/XREAD, `OPEN_PICKLE_EVENT_BUS=redis`) | `server/app/events.py`, `server/tests/test_events.py` — 2026-12-26 실제 Redis 로 검증 (#3) |
+| 이벤트 버스 — 인프로세스 `EventBus`(기본) + `RedisStreamsEventBus`(XADD/XREAD, `OPEN_PICKLE_EVENT_BUS=redis`) | `server/app/events.py`, `server/tests/test_events.py` — 2026-12-26 실제 Redis 로 검증 (#3). `publish` 는 Redis 오류·시간 초과(기본 1초)에도 예외를 올리지 않는다 |
+| `/health` 실제 의존성 점검 | DB `store.check()`·Redis `bus.health()` ping 결과를 반영, 실패 시 `degraded`, detail 에 내부 주소 대신 예외 클래스 이름 — `server/tests/test_events.py` |
 | `StubProvider` + 폴백 라우팅 | `server/app/router/model_router.py:91,235` |
 | Postgres 스키마·docker 구성 | `server/db/init.sql`, `server/docker-compose.yml`, `server/Dockerfile` (기동은 미검증) |
 | Android 앱 뼈대 (UI·REST/WS 클라이언트·매니페스트) | `android/app/src/main/java/com/openpickle/app/**`, `android/app/build.gradle.kts` (빌드는 미검증 — `gradlew` 없음) |
@@ -119,7 +120,6 @@
 | Gemini Live | `stream()` 이 항상 `NotImplementedError` (`model_router.py:216`); `/ws/voice` 는 `voice.bridge.not_implemented` 만 반환 (`main.py:677,709`) |
 | 승인 게이트 | `!demo-approval` 시뮬레이션만 (`main.py:184,230`); 실제 툴 호출 경로·위험도 분류·범위 대조 없음 |
 | 브라우저 워커 | `browser_worker.py:108` 코드 있으나 어디서도 import 안 됨; Playwright CDP 실연결 미검증; `snapshot()` 의 `screenshot_path` 항상 None; `click/fill` 에 도메인 재검사 없음; `PROFILE` 모드·`max_steps_per_task` 미구현 |
-| `/health` | DB·Redis 상태가 하드코딩 `ok` (`main.py:398-403`) |
 | docker-compose `browser-worker` | placeholder 명령만 실행 (`docker-compose.yml:62`) |
 | Android 음성 서비스 | 포그라운드 알림 껍데기만, `AudioRecord`/`AudioTrack`/WS 없음 (`VoiceSessionService.kt:32,74`) |
 | Android 채팅 화면 | 스트리밍·승인 카드·시작 시 pending 복원은 됨; WS 재연결/지수 백오프 없음, 대기 승인 1건만, 대화 이력 복원·기기 등록·outbox 폴링 없음 (`ChatScreen.kt:74-148`) |
@@ -130,7 +130,6 @@
 - `android/gradlew`, `android/gradle/wrapper/` — 저장소만으로 Android 빌드 불가
 - Android CI (서버는 `server/tests/` + `.github/workflows/server.yml`)
 - `LICENSE`(미확정), `scripts/demo.sh`
-- `RedisStreamsEventBus`
 - 툴 레지스트리·오케스트레이터·툴콜 루프, `app/approvals.py` 위험도 분류기
 - 승인 범위 코드 대조, 동일 실패 N회/시간/토큰 상한, `client_message_id` 중복 차단, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구
 - 메모리(임베딩·pgvector 검색)·데이터 export/삭제 API

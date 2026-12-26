@@ -22,9 +22,9 @@
 | WS 승인 결정 | `{"type":"approval.decision","decision":"approve"}` | ✅ `approval.resolved` → `task.updated` → `chat.completed` → `task.updated` |
 | 기기·알림 | `devices/register`, `notifications/sync`, `notifications/outbox` | ✅ 201 / 200(`accepted:1`) / 목록 반환 |
 | 음성 세션 발급 | `POST /api/v1/voice/sessions` | ✅ 201, `relay_websocket_url` 반환 (스텁) |
-| 이벤트 버스 (자동 테스트) | `cd server && python3 -m pytest -q` (로컬 redis-server 6.2.14 + `OPEN_PICKLE_TEST_REDIS_URL`, Postgres 없음) | ✅ `30 passed, 21 skipped` — Redis Streams 6건(두 인스턴스 순서 보장 fan-out, 길이 제한, 연결 끊김 후 따라잡기, `/health` degraded/ok, Redis 경유 WS 채팅) 포함. Redis 없이 `24 passed, 27 skipped`. Postgres 테스트 21건은 이 환경에 DB 가 없어 건너뜀 |
+| 이벤트 버스 (자동 테스트) | `cd server && python3 -m pytest -q` (로컬 redis-server 6.2.14 + `OPEN_PICKLE_TEST_REDIS_URL`, Postgres 없음) | ✅ `36 passed, 22 skipped` — Redis Streams 7건(두 인스턴스 순서 보장 fan-out, 길이 제한, 연결 끊김 후 따라잡기, 해석 불가 항목 뒤 `_last_id` 전진, `/health` degraded/ok, Redis 경유 WS 채팅)과 Redis 없이 도는 회귀 테스트(끊긴 Redis 에서 승인·채팅 완료, `publish` 예외 삼킴·시간 상한, `/health` 내부 주소 비노출, `bus.start()` 실패 시 정리) 포함. Redis 없이 `29 passed, 29 skipped`. Postgres 테스트 22건은 이 환경에 DB 가 없어 건너뜀 |
 
-**미검증(이 문서 작업 환경의 제약)**: `uvicorn`·`docker`·Java/Gradle/Android SDK 없음 → uvicorn 실기동, `docker compose up`, Android Gradle 빌드, 실제 DeepSeek/Gemini API 호출, Playwright CDP 실연결은 실행하지 못했다. (`pip install -e ".[dev]"`·pytest·ruff 는 2026-12-26 로컬 Python 3.12 에서 통과. GitHub Actions 는 저장소 계정의 결제/한도 문제로 job 이 시작되지 않아 CI 실행은 미확인.)
+**미검증(이 문서 작업 환경의 제약)**: `uvicorn`·`docker`·Java/Gradle/Android SDK 없음 → uvicorn 실기동, `docker compose up`, Android Gradle 빌드, 실제 DeepSeek/Gemini API 호출, Playwright CDP 실연결은 실행하지 못했다. (`pip install -e ".[dev]"`·pytest·ruff 는 2026-12-26 로컬 Python 3.12 에서 통과. GitHub Actions CI(`server.yml`)는 PR #7·#8 에서 정상 실행됐다.)
 
 ---
 

@@ -400,8 +400,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.event_bus,
         )
         await runtime.store.open()
-        await runtime.bus.start()
         try:
+            # bus.start() 가 예상 못 한 예외를 올려도 아래 finally 가 DB 풀·버스를 정리한다.
+            await runtime.bus.start()
             await _recover_tasks(runtime)
             yield
         finally:

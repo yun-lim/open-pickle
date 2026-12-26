@@ -10,9 +10,10 @@ from redis.asyncio import Redis as AsyncRedis
 
 from app.config import Settings
 from app.events import DEFAULT_REDIS_STREAM_KEY, EventBus, RedisStreamsEventBus
-from app.main import build_event_bus
+from app.main import build_event_bus, create_app
 
 from .conftest import TOKEN
+from .test_runtime import wait_for_task
 
 TEST_REDIS_URL = os.environ.get("OPEN_PICKLE_TEST_REDIS_URL")
 requires_redis = pytest.mark.skipif(
@@ -119,8 +120,62 @@ async def test_redis_bus_start_tolerates_unavailable_redis_and_reports_degraded(
         ok, detail = await bus.health()
         assert ok is False
         assert "redis unavailable" in detail
+        # /health 는 인증 없이 열린다 — 내부 주소·DSN 대신 예외 클래스 이름만 보인다.
+        assert "127.0.0.1" not in detail
+        assert "redis://" not in detail
+        assert detail.removeprefix("redis unavailable: ").isidentifier()
     finally:
         await bus.close()
+
+
+async def test_redis_publish_without_start_returns_event():
+    bus = RedisStreamsEventBus("redis://127.0.0.1:1/0")
+    event = await bus.publish("test.event", {"n": 1})
+    assert event["type"] == "test.event"
+    assert event["data"] == {"n": 1}
+
+
+async def test_redis_publish_is_bounded_when_redis_hangs():
+    class HangingClient:
+        async def xadd(self, *args, **kwargs):
+            await asyncio.sleep(60)
+
+    bus = RedisStreamsEventBus("redis://127.0.0.1:1/0", publish_timeout=0.1)
+    bus._client = HangingClient()
+    started = asyncio.get_running_loop().time()
+    event = await asyncio.wait_for(bus.publish("chat.delta", {"n": 1}), 1.0)
+    elapsed = asyncio.get_running_loop().time() - started
+    assert event["type"] == "chat.delta"
+    assert elapsed < 0.8  # publish_timeout 안에 돌려준다
+
+
+async def test_redis_publish_swallows_connection_error():
+    bus = RedisStreamsEventBus("redis://127.0.0.1:1/0", publish_timeout=0.5)
+    await bus.start()
+    try:
+        event = await bus.publish("chat.delta", {"n": 1})
+        assert event["type"] == "chat.delta"
+    finally:
+        await bus.close()
+
+
+def test_approval_and_chat_complete_while_redis_is_unreachable(make_client):
+    client = make_client(event_bus="redis", redis_url="redis://127.0.0.1:1/0")
+    response = client.post("/api/v1/chat/messages", json={"text": "!demo-approval 메일 발송"})
+    assert response.status_code == 202
+    task_id = response.json()["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+
+    decided = client.post(
+        f"/api/v1/approvals/{approval_id}/decision", json={"decision": "approve"}
+    )
+    assert decided.status_code == 200
+    assert decided.json()["approval"]["status"] == "approved"
+    wait_for_task(client, task_id, "completed")
+
+    chat = client.post("/api/v1/chat/messages", json={"text": "안녕"})
+    assert chat.status_code == 202
+    wait_for_task(client, chat.json()["task_id"], "completed")
 
 
 def test_health_is_degraded_when_redis_bus_cannot_connect(make_client):
@@ -130,11 +185,84 @@ def test_health_is_degraded_when_redis_bus_cannot_connect(make_client):
     redis = next(d for d in body["dependencies"] if d["name"] == "redis")
     assert redis["ok"] is False
     assert "redis unavailable" in redis["detail"]
+    assert "127.0.0.1" not in redis["detail"]
+    assert "redis://" not in redis["detail"]
+
+
+async def test_lifespan_closes_bus_and_store_when_bus_start_fails():
+    app = create_app(Settings(_env_file=None, api_token=TOKEN, force_stub_models=True))
+    runtime = app.state.runtime
+    closed: list[str] = []
+
+    class SpyBus(EventBus):
+        async def start(self) -> None:
+            raise RuntimeError("bus start failed")
+
+        async def close(self) -> None:
+            closed.append("bus")
+            await super().close()
+
+    runtime.bus = SpyBus()
+    store_close = runtime.store.close
+
+    async def spy_store_close() -> None:
+        closed.append("store")
+        await store_close()
+
+    runtime.store.close = spy_store_close
+
+    with pytest.raises(RuntimeError, match="bus start failed"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert closed == ["bus", "store"]
 
 
 # ---------------------------------------------------------------------------
 # RedisStreamsEventBus — 실제 Redis (OPEN_PICKLE_TEST_REDIS_URL)
 # ---------------------------------------------------------------------------
+
+
+@requires_redis
+async def test_unparseable_entries_advance_last_id_without_spinning(stream_key):
+    bus = await make_redis_bus(stream_key, block_ms=100, reconnect_delay=0.05)
+    raw = AsyncRedis.from_url(TEST_REDIS_URL, decode_responses=True)
+    try:
+        queue = bus.subscribe()
+        bad_ids = [
+            await raw.xadd(stream_key, {"not_event": "x"}),
+            await raw.xadd(stream_key, {"event": "{not json"}),
+            await raw.xadd(stream_key, {"event": json.dumps({"no_type": True})}),
+        ]
+        deadline = asyncio.get_running_loop().time() + 2
+        while bus._last_id != bad_ids[-1]:
+            assert asyncio.get_running_loop().time() < deadline, f"_last_id={bus._last_id}"
+            await asyncio.sleep(0.02)
+
+        read_calls = 0
+        original = bus._read_entries
+
+        async def counting_read():
+            nonlocal read_calls
+            read_calls += 1
+            return await original()
+
+        bus._read_entries = counting_read
+        await asyncio.sleep(0.5)
+        assert bus._last_id == bad_ids[-1]
+        assert read_calls < 100  # block_ms=100 이면 0.5초에 ~5회. 고치기 전에는 수천 회 반복했다.
+        assert queue.empty()
+
+        good_id = await raw.xadd(
+            stream_key,
+            {"event": json.dumps({"type": "test.event", "ts": "t", "data": {"n": 1}})},
+        )
+        got = await asyncio.wait_for(queue.get(), 3)
+        assert got["type"] == "test.event"
+        assert got["data"]["n"] == 1
+        assert bus._last_id == good_id
+    finally:
+        await raw.aclose()
+        await close_bus(bus)
 
 
 @requires_redis

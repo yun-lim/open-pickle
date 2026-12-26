@@ -162,7 +162,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | `pong`, `error` | 해당 WS 연결 | `server_time` / `code`, `message` |
 
 - **Week 1**: `app/events.py` 의 인프로세스 `EventBus` (구독자별 `asyncio.Queue`). 느린 구독자는 이벤트를 건너뛴다.
-- **구현(2026-12-26)**: `OPEN_PICKLE_EVENT_BUS=redis` 를 고르면 `RedisStreamsEventBus` 가 이벤트를 `XADD`(MAXLEN 제한)로 스트림에 넣고, 버스 인스턴스마다 리더 하나가 `XREAD BLOCK` 으로 읽어 자기 구독자 큐에 순서대로 fan-out 한다. 인스턴스별로 마지막 id 를 기억하므로 여러 프로세스·워커의 구독자가 같은 이벤트를 모두 받고, 연결이 끊기면 다시 붙어 놓친 이벤트를 따라잡는다. 기본값은 `memory` 이며, `/health` 의 redis 항목은 버스 ping 결과를 반영한다(실패 시 `degraded`).
+- **구현(2026-12-26)**: `OPEN_PICKLE_EVENT_BUS=redis` 를 고르면 `RedisStreamsEventBus` 가 이벤트를 `XADD`(MAXLEN 제한)로 스트림에 넣고, 버스 인스턴스마다 리더 하나가 `XREAD BLOCK` 으로 읽어 자기 구독자 큐에 순서대로 fan-out 한다. 인스턴스별로 마지막 id 를 기억하므로 여러 프로세스·워커의 구독자가 같은 이벤트를 모두 받고, 연결이 끊기면 다시 붙어 놓친 이벤트를 따라잡는다. 기본값은 `memory` 이며, `/health` 의 redis 항목은 버스 ping 결과를 반영한다(실패 시 `degraded`, 내부 주소 대신 예외 클래스 이름만 노출). `publish` 는 알림이라 Redis 오류·시간 초과(기본 1초)를 기록만 하고 정상 반환해 승인·채팅 흐름을 멈추지 않으며, 해석할 수 없는 스트림 항목도 읽기 위치를 옮겨 같은 항목을 다시 읽지 않는다.
 - **Day 2**: 동일 인터페이스(`subscribe/publish/unsubscribe`)로 **Redis Streams**(`XADD`/`XREADGROUP`) 구현으로 교체 → 런타임을 여러 프로세스로 늘려도 이벤트가 유지되고, 내구성이 생긴다.
 - **WebSocket `/ws/chat`**: 인증된 연결마다 버스 구독자 하나를 만들고, 수신한 버스 이벤트를 그대로 JSON 프레임으로 전달한다.
 
