@@ -32,4 +32,12 @@ class ApprovalPresentationTest {
         assertEquals("null", approvalValueText(JsonNull))
         assertEquals("""{"to":"a@b.c"}""", approvalValueText(buildJsonObject { put("to", "a@b.c") }))
     }
+
+    @Test fun `edge whitespace and line breaks keep their JSON notation`() {
+        assertEquals("\" a@b.c\"", approvalValueText(JsonPrimitive(" a@b.c")))
+        assertEquals("\"a@b.c \"", approvalValueText(JsonPrimitive("a@b.c ")))
+        assertEquals(""""first\nsecond"""", approvalValueText(JsonPrimitive("first\nsecond")))
+        assertEquals(""""a\tb"""", approvalValueText(JsonPrimitive("a\tb")))
+        assertEquals("내일 오전 10시 회의", approvalValueText(JsonPrimitive("내일 오전 10시 회의")))
+    }
 }
