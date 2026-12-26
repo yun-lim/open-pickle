@@ -317,7 +317,7 @@ internal fun ApprovalCard(
 @Composable
 private fun ApprovalDetail(key: String, value: String, monospace: Boolean = false) {
     // 글자를 키우면 이름 열도 함께 넓혀 짧은 인자 이름이 중간에서 끊기지 않게 한다.
-    val keyWidth = with(LocalDensity.current) { 62.sp.toDp() }.coerceIn(62.dp, 100.dp)
+    val keyWidth = (62.dp * (with(LocalDensity.current) { 12.sp.toDp() } / 12.dp)).coerceIn(62.dp, 104.dp)
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).semantics(mergeDescendants = true) {}) {
         Text(
             key,

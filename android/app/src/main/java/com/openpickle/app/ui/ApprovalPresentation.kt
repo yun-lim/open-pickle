@@ -25,6 +25,12 @@ internal fun approvalExpiry(expiresAt: String, now: Instant, zone: ZoneId = Zone
     return ApprovalExpiry(remaining, expiry.atZone(zone).format(expiryClock))
 }
 
-/** 문자열은 따옴표 없이, 빈 문자열과 그 밖의 값은 JSON 그대로 보여 준다. */
-internal fun approvalValueText(value: JsonElement): String =
-    if (value is JsonPrimitive && value.isString && value.content.isNotBlank()) value.content else value.toString()
+/**
+ * 평범한 한 줄 문자열만 따옴표 없이 보여 준다. 눈으로 구분되지 않는 앞뒤 공백이나 줄바꿈이 있으면
+ * 실제로 실행될 값을 정확히 확인할 수 있게 JSON 표기를 유지한다.
+ */
+internal fun approvalValueText(value: JsonElement): String {
+    val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return value.toString()
+    val plain = text.isNotEmpty() && text == text.trim() && text.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+    return if (plain) text else value.toString()
+}
