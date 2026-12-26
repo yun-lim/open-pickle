@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .approvals import assess_risk, needs_approval
@@ -89,6 +89,7 @@ async def run_agent(
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
+    redact: Callable[[str], str],
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다."""
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history]
@@ -145,6 +146,7 @@ async def run_agent(
                 )
                 for call in calls:
                     outcome = await _run_tool(registry, gate, clock, call)
+                    outcome = replace(outcome, content=redact(outcome.content))
                     await on_tool(outcome)
                     messages.append(
                         {"role": "tool", "tool_call_id": call.id, "content": outcome.content}

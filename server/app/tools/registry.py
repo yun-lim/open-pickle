@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -91,6 +91,7 @@ def _browser_open_url_handler(
 def build_default_registry(
     settings: Settings | None = None,
     browser_reader: WebPageReader | None = None,
+    extra: Iterable[Tool] = (),
 ) -> ToolRegistry:
     if browser_reader is None:
         browser_reader = WebPageReader(
@@ -144,5 +145,6 @@ def build_default_registry(
                 risk=RiskLevel.LOW,
                 handler=_browser_open_url_handler(browser_reader),
             ),
+            *extra,
         ]
     )
