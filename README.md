@@ -3,6 +3,8 @@
 > **사용자가 100% 소유·제어하는 오픈소스 개인 AI 비서.**
 > 얇은 Android 앱 + 내가 직접 돌리는 개인 런타임(FastAPI) + BYOK 멀티모델 라우터.
 
+> 🤖 **AI 코딩 에이전트·기여자라면** → [`AGENTS.md`](AGENTS.md) (정체성·설계 원칙·현재 상태·작업 우선순위) · [`docs/status-and-gaps.md`](docs/status-and-gaps.md) (파일별 구현 상태 매트릭스·갭·합격 테스트)
+
 ---
 
 ## 왜 "안 기어오르는" 오픈 피클인가
@@ -51,10 +53,12 @@
 
 ```text
 open-pickle/
+├── AGENTS.md                     ← AI 에이전트·기여자 진입점 (원칙·현재 상태·작업 우선순위)
 ├── README.md                     ← 이 문서
 ├── docs/
 │   ├── architecture.md           ← 전체 설계 (컴포넌트·데이터 흐름·보안·확장점)
 │   ├── openapi.yaml              ← 앱 ↔ 런타임 REST/WebSocket OpenAPI 3.1 명세
+│   ├── status-and-gaps.md        ← 파일별 구현 상태 매트릭스·갭·합격 테스트
 │   └── week1-mvp.md              ← Day 1~7 체크리스트와 완료 기준(DoD)
 ├── server/                       ← 개인 런타임 (Python 3.12 + FastAPI)
 │   ├── pyproject.toml
