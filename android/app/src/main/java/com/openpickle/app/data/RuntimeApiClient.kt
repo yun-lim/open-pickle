@@ -11,21 +11,61 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+internal class RuntimeHttpException(val status: Int, body: String) : IOException("HTTP $status") {
+    private val root = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+    private val error = root?.get("error") as? JsonObject
+    private val errorCode = (error?.get("code") as? JsonPrimitive)?.content
+    private val errorMessage = (error?.get("message") as? JsonPrimitive)?.content
+
+    val approvalExpired: Boolean = status == 409 && if (error != null) {
+        errorCode == "approval_expired" || (errorCode == "conflict" && errorMessage == APPROVAL_EXPIRED)
+    } else {
+        // Older runtime deployments still use the FastAPI detail envelope.
+        val detail = root?.get("detail")
+        val code = (detail as? JsonObject)?.get("code") ?: root?.get("code") ?: detail
+        (code as? JsonPrimitive)?.content in setOf("approval_expired", APPROVAL_EXPIRED)
+    }
+
+    val chatExplicitlyRejected: Boolean = when (status) {
+        401 -> errorCode == "unauthorized"
+        422 -> errorCode == "validation_error"
+        else -> false
+    }
+
+    private companion object {
+        const val APPROVAL_EXPIRED = "승인 시간이 만료되어 실행하지 않았습니다"
+    }
+}
+
+/** An ambiguous response must not replay user chat or an approval decision. */
+internal fun oneShotRuntimePost(payload: String): RequestBody {
+    val delegate = payload.toRequestBody(JSON_MEDIA_TYPE)
+    return object : RequestBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength() = delegate.contentLength()
+        override fun isOneShot() = true
+        override fun writeTo(sink: BufferedSink) = delegate.writeTo(sink)
+    }
+}
 
 /**
  * Open Pickle 개인 런타임 REST + WebSocket 클라이언트 (docs/openapi.yaml 대응).
@@ -44,6 +84,7 @@ class RuntimeApiClient(
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
+        .followRedirects(false)
         .build()
 
     private fun httpUrl(path: String): String = baseUrl.trimEnd('/') + path
@@ -215,7 +256,7 @@ class RuntimeApiClient(
             ChatMessageRequest(conversationId = conversationId, text = text),
         )
         val request = authed("/api/v1/chat/messages")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .post(oneShotRuntimePost(payload))
             .build()
         return json.decodeFromString(execute(request))
     }
@@ -233,7 +274,7 @@ class RuntimeApiClient(
     ): ApprovalDecisionResponse {
         val payload = json.encodeToString(ApprovalDecisionRequest(decision = decision, note = note))
         val request = authed("/api/v1/approvals/$approvalId/decision")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .post(oneShotRuntimePost(payload))
             .build()
         return json.decodeFromString(execute(request))
     }
@@ -321,12 +362,17 @@ class RuntimeApiClient(
 
             override fun onResponse(call: Call, response: Response) {
                 response.use { res ->
-                    val body = res.body?.string().orEmpty()
+                    val body = try {
+                        res.body?.string().orEmpty()
+                    } catch (error: IOException) {
+                        if (cont.isActive) cont.resumeWithException(error)
+                        return
+                    }
                     if (res.isSuccessful) {
                         if (cont.isActive) cont.resume(body)
                     } else if (cont.isActive) {
                         cont.resumeWithException(
-                            IOException("HTTP ${res.code}: ${body.take(300)}"),
+                            RuntimeHttpException(res.code, body),
                         )
                     }
                 }

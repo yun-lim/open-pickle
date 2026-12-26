@@ -1,0 +1,121 @@
+package com.openpickle.app.ui
+
+import com.openpickle.app.data.RuntimeApiClient
+import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import com.openpickle.app.data.RuntimeHttpException
+import com.openpickle.app.data.oneShotRuntimePost
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class V1ChatPresentationTest {
+    @Test fun `long reply retains content and exposes clearly labeled HTTP links`() {
+        val longText = (1..160).joinToString("\n") { "- 설명 $it" }
+        val spans = parseAssistantReply("## 요약\n**근거**\n$longText\n[문서](https://example.com/guide)\n(https://example.org/test).")
+        val readable = spans.joinToString("") { it.text }
+        assertTrue(readable.startsWith("요약\n근거\n• 설명 1"))
+        assertTrue(readable.contains("• 설명 160"))
+        assertTrue(readable.endsWith("문서 (example.com)\n(https://example.org/test)."))
+        assertEquals(listOf("https://example.com/guide", "https://example.org/test"), spans.mapNotNull { it.url })
+    }
+
+    @Test fun `code, non web schemes, and credential URLs stay inert`() {
+        val spans = parseAssistantReply("""
+            [open](intent://test) [device](file:///test) [account](https://name:secret@example.com/)
+            `https://example.com/inline`
+            ```text
+            https://example.org/fenced
+            ```
+        """.trimIndent())
+        assertFalse(spans.any { it.url != null })
+        assertEquals(2, spans.count { it.style == ReplyStyle.Code })
+    }
+
+    @Test fun `expired or unreadable requests cannot be acted on`() {
+        val now = Instant.parse("2026-12-26T09:00:00Z")
+        val pending = ApprovalDto("a", "t", "demo", "Review", "medium", status = "pending", expiresAt = "2026-12-26T18:00:01+09:00")
+        assertEquals(ApprovalAvailability.Actionable, approvalAvailability(pending, true, false, now))
+        assertEquals(ApprovalAvailability.RefreshRequired, approvalAvailability(pending, false, false, now))
+        assertEquals(ApprovalAvailability.Submitting, approvalAvailability(pending, true, true, now))
+        assertEquals(ApprovalAvailability.Expired, approvalAvailability(pending, true, false, now.plusSeconds(1)))
+        assertEquals(ApprovalAvailability.RefreshRequired, approvalAvailability(pending.copy(expiresAt = "?"), true, false, now))
+        assertEquals(ApprovalAvailability.RefreshRequired, approvalAvailability(pending.copy(status = "approved"), true, false, now))
+    }
+
+    @Test fun `only explicit HTTP 409 expiry means the tool was not run`() {
+        assertTrue(RuntimeHttpException(409, """{"error":{"code":"conflict","message":"승인 시간이 만료되어 실행하지 않았습니다"}}""").approvalExpired)
+        assertTrue(RuntimeHttpException(409, """{"error":{"code":"approval_expired","message":"expired"}}""").approvalExpired)
+        assertFalse(RuntimeHttpException(409, """{"error":{"code":"conflict","message":"Already decided"}}""").approvalExpired)
+        assertTrue(RuntimeHttpException(409, """{"detail":"승인 시간이 만료되어 실행하지 않았습니다"}""").approvalExpired)
+        assertTrue(RuntimeHttpException(409, """{"detail":{"code":"approval_expired"}}""").approvalExpired)
+        assertFalse(RuntimeHttpException(409, """{"detail":"already decided"}""").approvalExpired)
+        assertFalse(RuntimeHttpException(503, """{"detail":"approval_expired"}""").approvalExpired)
+        assertFalse(RuntimeHttpException(409, "?").approvalExpired)
+    }
+
+    @Test fun `chat says rejected only for a matching pre-execution server error`() {
+        assertTrue(RuntimeHttpException(401, """{"error":{"code":"unauthorized"}}""").chatExplicitlyRejected)
+        assertTrue(RuntimeHttpException(422, """{"error":{"code":"validation_error"}}""").chatExplicitlyRejected)
+        assertFalse(RuntimeHttpException(503, """{"error":{"code":"validation_error"}}""").chatExplicitlyRejected)
+        assertFalse(RuntimeHttpException(401, "<html>gateway</html>").chatExplicitlyRejected)
+    }
+
+    @Test fun `a transient response does not replay chat or approval`() {
+        val posts = AtomicInteger(0)
+        ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
+            val fixture = thread(name = "loopback-retry-fixture", isDaemon = true) {
+                runCatching {
+                    while (!server.isClosed) {
+                        server.accept().use { call ->
+                            call.soTimeout = 2_000
+                            val request = call.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            if (request.readLine()?.startsWith("POST ") == true) posts.incrementAndGet()
+                            var length = 0
+                            while (true) {
+                                val header = request.readLine().orEmpty()
+                                if (header.isEmpty()) break
+                                if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                                    length = header.substringAfter(':').trim().toInt()
+                                }
+                            }
+                            repeat(length) { request.read() }
+                            call.getOutputStream().write(
+                                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                    .toByteArray(Charsets.US_ASCII),
+                            )
+                        }
+                    }
+                }
+            }
+            try {
+                val api = RuntimeApiClient("http://127.0.0.1:${server.localPort}", "fixture-token")
+                val chat = assertThrows(IOException::class.java) { runBlocking { api.sendMessage("fixture") } }
+                val approval = assertThrows(IOException::class.java) { runBlocking { api.decideApproval("fixture", "reject") } }
+                assertTrue(chat.message.orEmpty().startsWith("HTTP 503"))
+                assertTrue(approval.message.orEmpty().startsWith("HTTP 503"))
+                assertEquals(2, posts.get())
+            } finally {
+                server.close()
+                fixture.join(2_000)
+            }
+        }
+    }
+
+    @Test fun `chat and decision POST helper marks request body as non-replayable`() {
+        val body = oneShotRuntimePost("""{"decision":"approve"}""")
+        val sink = Buffer()
+        body.writeTo(sink)
+        assertTrue(body.isOneShot())
+        assertEquals("""{"decision":"approve"}""", sink.readUtf8())
+    }
+}
