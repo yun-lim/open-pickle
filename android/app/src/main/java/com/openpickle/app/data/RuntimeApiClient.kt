@@ -31,7 +31,7 @@ private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
  * Open Pickle 개인 런타임 REST + WebSocket 클라이언트 (docs/openapi.yaml 대응).
  *
  * - 인증: 모든 요청에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
- * - 스트리밍: `WS /ws/chat?token=<api_token>` 에서 chat.delta / approval.requested 등을 수신
+ * - 스트리밍: `WS /ws/chat` 에서 chat.delta / approval.requested 등을 수신
  * - 모델 API 키는 앱에 존재하지 않는다 (BYOK 키는 런타임에만 보관)
  */
 class RuntimeApiClient(
@@ -260,27 +260,54 @@ class RuntimeApiClient(
 
     // ------------------------------------------------------------------ WebSocket
 
-    /** `/ws/chat` 이벤트 스트림. 화면이 살아 있는 동안 collect 한다. */
-    fun chatEvents(): Flow<WsEvent> = callbackFlow {
-        val request = Request.Builder().url(wsUrl("/ws/chat?token=$apiToken")).build()
+    /** One socket session; callers that need recovery collect [chatConnection] instead. */
+    private fun chatEvents(): Flow<WsEvent> = callbackFlow {
+        val request = try {
+            Request.Builder().url(wsUrl("/ws/chat"))
+                .header("Authorization", "Bearer $apiToken")
+                .build()
+        } catch (_: IllegalArgumentException) {
+            close(ChatReconnectStopped())
+            return@callbackFlow
+        }
         val listener = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { json.decodeFromString<WsEvent>(text) }
-                    .getOrNull()
-                    ?.let { trySend(it) }
+                val event = runCatching { json.decodeFromString<WsEvent>(text) }.getOrNull()
+                    ?: return
+                if (trySend(event).isFailure) {
+                    close(IOException("WebSocket 이벤트 버퍼 초과"))
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                close(IOException("WebSocket 연결 실패: ${t.message ?: t.javaClass.simpleName}", t))
+                val code = response?.code
+                response?.body?.close()
+                val failure = if (code != null && code in 400..499 && code != 408) {
+                    ChatReconnectStopped()
+                } else {
+                    IOException("WebSocket 연결 실패", t)
+                }
+                close(failure)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                finish(code)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                close()
+                finish(code)
+            }
+
+            private fun finish(code: Int) {
+                if (code in setOf(1008, 4401, 4403)) close(ChatReconnectStopped()) else close()
             }
         }
         val webSocket = client.newWebSocket(request, listener)
-        awaitClose { webSocket.close(1000, "client closed") }
+        awaitClose { webSocket.cancel() }
     }
+
+    internal fun chatConnection(): Flow<ChatConnectionEvent> = reconnectChat(::chatEvents)
 
     // ------------------------------------------------------------------ 내부
 
