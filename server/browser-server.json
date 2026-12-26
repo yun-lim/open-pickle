@@ -1,0 +1,7 @@
+{
+  "headless": true,
+  "host": "0.0.0.0",
+  "port": 3000,
+  "wsPath": "/browser",
+  "args": ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+}
