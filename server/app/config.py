@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     # 쉼표로 구분한 허용 도메인. 비어 있으면 허용목록 없이 SSRF 가드(로컬·사설 IP 차단)만 거치고
     # 공개 http/https 읽기를 허용한다. 값이 있으면 그 도메인과 서브도메인만 연다.
     browser_allowed_domains: str = ""
+    # 별도 컨테이너의 브라우저 주소. 비어 있으면 이 서버에서 Chromium 을 직접 띄운다.
+    browser_server_url: str | None = None
+    # 그 브라우저가 이 런타임의 검사 프록시에 접속할 주소. browser_server_url 과 함께 정한다.
+    browser_proxy_url: str | None = None
     # 페이지 열기 제한 시간(ms). 기본·최대 15000.
     browser_navigation_timeout_ms: int = Field(default=15_000, ge=1_000, le=15_000)
     # 툴 결과로 돌려주는 본문 최대 글자 수.
@@ -114,6 +118,12 @@ class Settings(BaseSettings):
     def _require_private_token(self) -> Settings:
         if self.is_prod and (self.api_token == DEFAULT_API_TOKEN or len(self.api_token) < 32):
             raise ValueError("env=prod 에서는 OPEN_PICKLE_API_TOKEN 을 32자 이상의 임의 값으로 바꿔야 합니다")
+        return self
+
+    @model_validator(mode="after")
+    def _browser_urls_go_together(self) -> Settings:
+        if bool(self.browser_server_url) != bool(self.browser_proxy_url):
+            raise ValueError("BROWSER_SERVER_URL 과 BROWSER_PROXY_URL 은 함께 정해야 합니다")
         return self
 
     @property

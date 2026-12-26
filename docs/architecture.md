@@ -213,6 +213,8 @@ embedding              (Week 3) 로컬 임베딩      → stub
 **툴 레지스트리** (Week 2): `name`, `description`, `parameters(JSON Schema)`, `risk(low|medium|high)`, `handler`.
 모델의 `tool_calling` 결과는 레지스트리에서 위험도를 확인한 뒤 승인 게이트를 통과해야 실행된다.
 
+**웹 읽기의 격리**: `browser_open_url` 은 별도 컨테이너의 Chromium 으로 페이지를 연다. 브라우저의 모든 통신(하위 프레임, 워커, WebSocket 포함)은 `app/tools/egress_proxy.py` 를 지난다. 프록시는 연결마다 허용 도메인과 공용 IP 인지 검사하고, 검사한 IP 로 바로 연결해 DNS 리바인딩을 막는다. 브라우저 컨테이너에는 비밀이 없고 내부 네트워크만 있어서 프록시를 거치지 않으면 밖으로 나갈 수 없다.
+
 **브라우저 워커 — 합법적·안정적인 세션 유지**
 
 ```text

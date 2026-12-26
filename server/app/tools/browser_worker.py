@@ -5,6 +5,8 @@
 1. `WebPageReader` — Issue #13 의 최소 실동작 v1. 서버에서 헤드리스 Chromium(Playwright)을
    직접 실행해 공개 http/https 페이지를 읽고 제목·본문(길이 상한)·최종 URL·상태 코드를
    돌려준다. `browser_open_url` 툴(읽기 전용, LOW)이 이 리더를 호출한다.
+   - 브라우저의 모든 통신은 egress_proxy 를 지나며, 여기서 같은 검사를 하고 검사한 IP 로 연결한다.
+   - 배포본에서는 비밀이 없는 별도 컨테이너의 브라우저에 접속한다(browser_server_url).
    - SSRF 가드: http/https 만 허용, localhost·루프백·사설·링크로컬 등 비공개 IP 로
      해석되는 호스트 차단, 리다이렉트와 모든 하위 요청에도 같은 검사(CDP Fetch 가로채기),
      열기 시간 상한 15초.
@@ -49,6 +51,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 from urllib.parse import urlparse, urlsplit
+
+from .egress_proxy import EgressProxy, Streams, _open
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -280,6 +284,9 @@ _LOAD_SETTLE_TIMEOUT_MS = 3000
 # 텍스트 읽기에는 필요 없고 메모리·트래픽만 쓰는 리소스
 _SKIPPED_RESOURCE_TYPES = frozenset({"Image", "Media", "Font"})
 
+# WebRTC 는 프록시를 거치지 않고 UDP 로 직접 연결할 수 있어 막는다.
+CHROMIUM_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+
 PLAYWRIGHT_MISSING_MESSAGE = (
     "브라우저 엔진(Playwright)이 설치되어 있지 않습니다. 서버에서 "
     "`pip install -e \".[browser]\"` 와 `playwright install chromium` 을 실행해 주세요."
@@ -406,14 +413,15 @@ class _UrlGuard:
         self._resolver = resolver or _system_resolver
         self._addresses: dict[str, tuple[str, ...]] = {}
 
-    async def check(self, url: str, *, fresh: bool = False) -> None:
+    async def check(self, url: str, *, fresh: bool = False) -> Sequence[str]:
+        """허용되는 URL 이면 연결해도 되는 IP 를 돌려준다."""
         host, port = _validate_url(url)
         if self.allowed_domains and not is_domain_allowed(host, self.allowed_domains):
             raise BrowserPolicyError(
                 f"도메인 '{host}' 은(는) 허용 목록(OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS)에 없습니다"
             )
         if _parse_ip(host) is not None:
-            return
+            return (host,)
         addresses = None if fresh else self._addresses.get(host)
         if addresses is None:
             try:
@@ -431,6 +439,7 @@ class _UrlGuard:
                 raise BrowserPolicyError(
                     f"'{host}' 은(는) 내부·사설 네트워크 주소로 연결되어 차단했습니다"
                 )
+        return addresses
 
 
 Fetcher = Callable[[str, _UrlGuard], Awaitable[FetchedPage]]
@@ -453,6 +462,9 @@ class WebPageReader:
         max_text_chars: int = MAX_PAGE_TEXT_CHARS,
         resolver: Resolver | None = None,
         fetcher: Fetcher | None = None,
+        server_url: str | None = None,
+        proxy_url: str | None = None,
+        connect: Callable[[str, int], Awaitable[Streams]] = _open,
     ) -> None:
         self.allowed_domains = tuple(
             domain.strip().lower() for domain in allowed_domains if domain and domain.strip()
@@ -464,6 +476,13 @@ class WebPageReader:
         self._playwright: Any = None
         self._browser: Any = None
         self._lock = asyncio.Lock()
+        # server_url 이 있으면 그 브라우저에 접속한다. 그 브라우저는 proxy_url 로 이 프로세스의
+        # 프록시에 닿는다. 둘 다 없으면 이 서버에서 브라우저를 띄우고 루프백 프록시를 쓴다.
+        self._server_url = server_url
+        self._proxy_url = proxy_url
+        self._connect = connect
+        self._proxy: EgressProxy | None = None
+        self._proxy_address = ""
 
     async def read(self, url: str) -> WebPage:
         """URL 을 열어 WebPage 를 돌려준다. 정책 위반은 BrowserPolicyError,
@@ -507,6 +526,25 @@ class WebPageReader:
                 except Exception:
                     logger.debug("browser close failed")
             await self._stop_playwright()
+            proxy, self._proxy = self._proxy, None
+            if proxy is not None:
+                await proxy.close()
+
+    async def _ensure_proxy(self) -> None:
+        if self._proxy is not None:
+            return
+
+        async def authorize(url: str) -> Sequence[str]:
+            guard = _UrlGuard(self.allowed_domains, resolver=self._resolver)
+            return await guard.check(url, fresh=True)
+
+        proxy = EgressProxy(authorize, self._connect)
+        if self._proxy_url:
+            await proxy.start("0.0.0.0", urlsplit(self._proxy_url).port or 80)
+            self._proxy_address = self._proxy_url
+        else:
+            self._proxy_address = f"http://127.0.0.1:{await proxy.start('127.0.0.1', 0)}"
+        self._proxy = proxy
 
     # --- 내부: Playwright 헤드리스 Chromium ---
 
@@ -531,8 +569,13 @@ class WebPageReader:
             except ImportError:
                 raise BrowserUnavailable(PLAYWRIGHT_MISSING_MESSAGE) from None
             try:
+                await self._ensure_proxy()
                 self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(headless=True)
+                chromium = self._playwright.chromium
+                if self._server_url:
+                    self._browser = await chromium.connect(self._server_url, timeout=10_000)
+                else:
+                    self._browser = await chromium.launch(headless=True, args=CHROMIUM_ARGS)
             except Exception as exc:
                 logger.warning("headless chromium launch failed: %s", type(exc).__name__)
                 await self._stop_playwright()
@@ -564,6 +607,9 @@ class WebPageReader:
             context = await browser.new_context(
                 viewport={"width": 1280, "height": 900},
                 locale="ko-KR",
+                # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
+                proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
+                service_workers="block",
             )
             # 읽기 전용: 스크립트가 팝업/새 창을 열지 못하게 한다.
             await context.add_init_script("window.open = () => null;")

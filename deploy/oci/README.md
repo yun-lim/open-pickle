@@ -35,6 +35,10 @@ sudo grep OPEN_PICKLE_API_TOKEN deploy/oci/.env
 
 키가 없으면 스텁 응답으로 동작합니다. 키가 생기면 서버에서 `sudo nano deploy/oci/.env` 로 `DEEPSEEK_API_KEY` 를 채우고 `install.sh` 를 다시 실행합니다. 키를 이슈나 채팅에 붙여 넣지 마세요.
 
+## 웹페이지 읽기
+
+웹페이지는 별도 컨테이너(`browser`)의 Chromium 으로 엽니다. 이 컨테이너에는 토큰과 키가 없고 인터넷, DB, Redis 에 직접 연결되지 않습니다. 모든 통신은 `api` 의 검사 프록시를 지나며 내부·사설 주소는 막힙니다. 메모리를 최대 1.5GB 까지 씁니다.
+
 ## 관리
 
 `deploy/oci` 에서 실행합니다.

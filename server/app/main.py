@@ -137,6 +137,8 @@ def build_runtime(settings: Settings) -> Runtime:
         allowed_domains=settings.allowed_domains,
         timeout_ms=settings.browser_navigation_timeout_ms,
         max_text_chars=settings.browser_max_text_chars,
+        server_url=settings.browser_server_url,
+        proxy_url=settings.browser_proxy_url,
     )
     return Runtime(
         settings=settings,
