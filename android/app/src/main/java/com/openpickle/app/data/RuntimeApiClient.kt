@@ -11,6 +11,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,14 +30,30 @@ import kotlin.coroutines.resumeWithException
 
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-internal class RuntimeHttpException(val status: Int, body: String) : IOException("HTTP $status: ${body.take(300)}") {
-    val approvalExpired: Boolean = status == 409 && runCatching {
-        val root = Json.parseToJsonElement(body) as? JsonObject
+internal class RuntimeHttpException(val status: Int, body: String) : IOException("HTTP $status") {
+    private val root = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+    private val error = root?.get("error") as? JsonObject
+    private val errorCode = (error?.get("code") as? JsonPrimitive)?.content
+    private val errorMessage = (error?.get("message") as? JsonPrimitive)?.content
+
+    val approvalExpired: Boolean = status == 409 && if (error != null) {
+        errorCode == "approval_expired" || (errorCode == "conflict" && errorMessage == APPROVAL_EXPIRED)
+    } else {
+        // Older runtime deployments still use the FastAPI detail envelope.
         val detail = root?.get("detail")
         val code = (detail as? JsonObject)?.get("code") ?: root?.get("code") ?: detail
-        val value = (code as? kotlinx.serialization.json.JsonPrimitive)?.content
-        value == "approval_expired" || value == "승인 시간이 만료되어 실행하지 않았습니다"
-    }.getOrDefault(false)
+        (code as? JsonPrimitive)?.content in setOf("approval_expired", APPROVAL_EXPIRED)
+    }
+
+    val chatExplicitlyRejected: Boolean = when (status) {
+        401 -> errorCode == "unauthorized"
+        422 -> errorCode == "validation_error"
+        else -> false
+    }
+
+    private companion object {
+        const val APPROVAL_EXPIRED = "승인 시간이 만료되어 실행하지 않았습니다"
+    }
 }
 
 /** An ambiguous response must not replay user chat or an approval decision. */
