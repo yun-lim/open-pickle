@@ -66,7 +66,16 @@ jobs:
             -H 'Content-Type: application/json' -d '{"text":"안녕"}' | jq -r .task_id)
           sleep 5
           curl -fsS $api/api/v1/tasks/$task -H "Authorization: Bearer $token" | jq -e '.status == "completed"'
-          cd deploy/oci && docker compose restart api && sleep 5
+          secret=$(openssl rand -hex 16)
+          jq -n --arg v "$secret" '{kind:"secret",label:"ci",domains:["example.com"],fields:{value:$v}}' \
+            | curl -fsS $api/api/v1/vault/items -H "Authorization: Bearer $token" \
+              -H 'Content-Type: application/json' -d @- | jq -e '.fields == ["value"]'
+          cd deploy/oci
+          docker compose exec -T postgres pg_dump -U openpickle openpickle > /tmp/dump.sql
+          docker compose logs --no-color > /tmp/logs.txt
+          grep -q vlt_ /tmp/dump.sql
+          if grep -q "$secret" /tmp/dump.sql /tmp/logs.txt; then echo "vault value leaked"; exit 1; fi
+          docker compose restart api && sleep 5
           curl -fsS --retry 10 --retry-all-errors $api/api/v1/tasks/$task \
             -H "Authorization: Bearer $token" | jq -e '.status == "completed"'
       - name: Show logs on failure

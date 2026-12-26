@@ -1,7 +1,7 @@
 """툴 레지스트리. 여기에 등록한 툴만 실행할 수 있고, 위험도는 모델이 아니라 여기서 정한다."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -59,7 +59,7 @@ async def _current_time(arguments: dict[str, Any]) -> str:
     return datetime.now(UTC).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S %Z (%A)")
 
 
-def build_default_registry() -> ToolRegistry:
+def build_default_registry(extra: Iterable[Tool] = ()) -> ToolRegistry:
     return ToolRegistry(
         [
             Tool(
@@ -78,6 +78,7 @@ def build_default_registry() -> ToolRegistry:
                 ),
                 risk=RiskLevel.LOW,
                 handler=_current_time,
-            )
+            ),
+            *extra,
         ]
     )

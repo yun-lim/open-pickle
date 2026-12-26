@@ -19,8 +19,24 @@ from .store import (
     parse_outbox_seq,
     utcnow,
 )
+from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
+
+
+# init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
+MIGRATIONS = """
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
+CREATE TABLE IF NOT EXISTS vault_items (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    domains     TEXT[] NOT NULL,
+    fields      TEXT[] NOT NULL,
+    ciphertext  BYTEA NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL
+);
+"""
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -56,8 +72,7 @@ class PostgresStore:
         self._pool = await asyncpg.create_pool(
             self._dsn, min_size=1, max_size=10, command_timeout=30, init=_init_connection
         )
-        # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 여기서 추가한다.
-        await self._pool.execute("ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT")
+        await self._pool.execute(MIGRATIONS)
 
     async def close(self) -> None:
         if self._pool is not None:
@@ -80,6 +95,43 @@ class PostgresStore:
             "SELECT actor, action, target, detail FROM audit_log ORDER BY id"
         )
         return [dict(r) for r in rows]
+
+    # --- 볼트 ---
+
+    async def add_vault_record(self, record: VaultRecord) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO vault_items (id, kind, label, domains, fields, ciphertext, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """,
+                record.id,
+                record.kind,
+                record.label,
+                record.domains,
+                record.fields,
+                record.ciphertext,
+                record.created_at,
+            )
+            await _audit(conn, "user", "vault.created", record.id, {"kind": record.kind})
+
+    async def get_vault_record(self, item_id: str) -> VaultRecord | None:
+        row = await self.pool.fetchrow("SELECT * FROM vault_items WHERE id = $1", item_id)
+        return VaultRecord(**row) if row else None
+
+    async def list_vault_records(self) -> list[VaultRecord]:
+        rows = await self.pool.fetch("SELECT * FROM vault_items ORDER BY created_at, id")
+        return [VaultRecord(**r) for r in rows]
+
+    async def delete_vault_record(self, item_id: str) -> bool:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval(
+                "DELETE FROM vault_items WHERE id = $1 RETURNING id", item_id
+            )
+            if deleted is None:
+                return False
+            await _audit(conn, "user", "vault.deleted", item_id, {})
+        return True
 
     # --- 대화 / 메시지 ---
 

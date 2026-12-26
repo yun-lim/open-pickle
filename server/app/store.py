@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from . import schemas as s
+
+if TYPE_CHECKING:
+    from .vault import VaultRecord
 
 
 def utcnow() -> datetime:
@@ -147,6 +150,14 @@ class Store(Protocol):
         self, device_id: str, since_id: str | None = None, limit: int = 50
     ) -> tuple[list[s.OutboxNotification], str | None]: ...
 
+    async def add_vault_record(self, record: VaultRecord) -> None: ...
+
+    async def get_vault_record(self, item_id: str) -> VaultRecord | None: ...
+
+    async def list_vault_records(self) -> list[VaultRecord]: ...
+
+    async def delete_vault_record(self, item_id: str) -> bool: ...
+
     async def add_audit(
         self, actor: str, action: str, target: str, detail: dict[str, Any]
     ) -> None: ...
@@ -167,6 +178,7 @@ class InMemoryStore:
         self.outbox: list[s.OutboxNotification] = []
         self._outbox_seq = 0
         self.audit_log: list[dict[str, Any]] = []
+        self.vault: dict[str, VaultRecord] = {}
 
     async def open(self) -> None:
         pass
@@ -189,6 +201,24 @@ class InMemoryStore:
 
     async def list_audit(self) -> list[dict[str, Any]]:
         return list(self.audit_log)
+
+    # --- 볼트 ---
+
+    async def add_vault_record(self, record: VaultRecord) -> None:
+        self.vault[record.id] = record
+        self._audit("user", "vault.created", record.id, {"kind": record.kind})
+
+    async def get_vault_record(self, item_id: str) -> VaultRecord | None:
+        return self.vault.get(item_id)
+
+    async def list_vault_records(self) -> list[VaultRecord]:
+        return list(self.vault.values())
+
+    async def delete_vault_record(self, item_id: str) -> bool:
+        if self.vault.pop(item_id, None) is None:
+            return False
+        self._audit("user", "vault.deleted", item_id, {})
+        return True
 
     # --- 대화 / 메시지 ---
 

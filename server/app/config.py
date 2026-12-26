@@ -5,10 +5,11 @@ Android 앱에는 절대 전달하지 않는다.
 """
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_API_TOKEN = "dev-token-change-me"
@@ -75,6 +76,11 @@ class Settings(BaseSettings):
     # 이 위험도까지는 승인 없이 실행한다. high 는 항상 승인을 받아야 하므로 고를 수 없다.
     auto_approve_max_risk: Literal["low", "medium"] = "low"
 
+    # --- 암호화 볼트 ---
+    # 32바이트 키를 16진수 64자로 넣는다 (openssl rand -hex 32). 비어 있으면 볼트를 끈다.
+    # 키를 잃으면 저장한 값은 복구할 수 없다.
+    vault_key: SecretStr | None = None
+
     # --- 브라우저 워커 ---
     browser_mode: Literal["local_cdp", "profile"] = "local_cdp"
     browser_cdp_url: str = "http://127.0.0.1:9222"
@@ -88,6 +94,15 @@ class Settings(BaseSettings):
 
     # --- CORS ---
     cors_origins: str = "*"
+
+    @field_validator("vault_key")
+    @classmethod
+    def _valid_vault_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value():
+            return None
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", value.get_secret_value()):
+            raise ValueError("OPEN_PICKLE_VAULT_KEY 는 16진수 64자여야 합니다 (openssl rand -hex 32)")
+        return value
 
     @model_validator(mode="after")
     def _require_private_token(self) -> Settings:
