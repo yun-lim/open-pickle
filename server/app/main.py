@@ -324,7 +324,7 @@ async def _run_chat(
             task_id=task_id,
             conversation_id=conversation_id,
             tool_name=tool.spec.name,
-            summary=tool.spec.description,
+            summary=tool.title or tool.spec.description,
             risk=risk,
             arguments=arguments,
         )
