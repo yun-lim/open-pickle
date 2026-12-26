@@ -1,0 +1,309 @@
+package com.openpickle.app.data
+
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+/**
+ * Open Pickle 개인 런타임 REST + WebSocket 클라이언트 (docs/openapi.yaml 대응).
+ *
+ * - 인증: 모든 요청에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
+ * - 스트리밍: `WS /ws/chat?token=<api_token>` 에서 chat.delta / approval.requested 등을 수신
+ * - 모델 API 키는 앱에 존재하지 않는다 (BYOK 키는 런타임에만 보관)
+ */
+class RuntimeApiClient(
+    private val baseUrl: String,
+    private val apiToken: String,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun httpUrl(path: String): String = baseUrl.trimEnd('/') + path
+
+    private fun wsUrl(path: String): String =
+        baseUrl.trimEnd('/')
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://") + path
+
+    private fun authed(path: String): Request.Builder =
+        Request.Builder().url(httpUrl(path)).header("Authorization", "Bearer $apiToken")
+
+    // ------------------------------------------------------------------ DTO
+
+    @Serializable
+    data class HealthResponse(
+        val status: String,
+        val service: String = "",
+        val version: String = "",
+    )
+
+    @Serializable
+    data class ChatMessageRequest(
+        @SerialName("conversation_id") val conversationId: String? = null,
+        @SerialName("client_message_id") val clientMessageId: String? = null,
+        val text: String,
+        val stream: Boolean = true,
+    )
+
+    @Serializable
+    data class ChatMessageResponse(
+        @SerialName("message_id") val messageId: String,
+        @SerialName("conversation_id") val conversationId: String,
+        @SerialName("run_id") val runId: String,
+        @SerialName("task_id") val taskId: String,
+        val status: String,
+    )
+
+    @Serializable
+    data class TaskDto(
+        val id: String,
+        val kind: String = "",
+        val status: String,
+        val title: String? = null,
+        val result: String? = null,
+        val error: String? = null,
+        @SerialName("approval_id") val approvalId: String? = null,
+    )
+
+    @Serializable
+    data class ApprovalDto(
+        val id: String,
+        @SerialName("task_id") val taskId: String,
+        @SerialName("tool_name") val toolName: String,
+        val summary: String,
+        val risk: String,
+        val arguments: Map<String, JsonElement> = emptyMap(),
+        val status: String,
+        @SerialName("expires_at") val expiresAt: String,
+    )
+
+    @Serializable
+    data class ApprovalList(
+        val items: List<ApprovalDto> = emptyList(),
+    )
+
+    @Serializable
+    data class ApprovalDecisionRequest(
+        val decision: String,
+        val note: String? = null,
+    )
+
+    @Serializable
+    data class ApprovalDecisionResponse(
+        val approval: ApprovalDto,
+        val task: TaskDto,
+    )
+
+    @Serializable
+    data class DeviceNotificationItem(
+        @SerialName("notification_id") val notificationId: String,
+        @SerialName("package_name") val packageName: String,
+        val text: String,
+        @SerialName("posted_at") val postedAt: String,
+        @SerialName("app_name") val appName: String? = null,
+        val title: String? = null,
+        @SerialName("is_ongoing") val isOngoing: Boolean = false,
+    )
+
+    @Serializable
+    data class NotificationSyncRequest(
+        val items: List<DeviceNotificationItem>,
+        val cursor: String? = null,
+    )
+
+    @Serializable
+    data class NotificationSyncResponse(
+        val accepted: Int,
+        val dropped: Int,
+        @SerialName("server_cursor") val serverCursor: String,
+    )
+
+    @Serializable
+    data class OutboxNotificationDto(
+        val id: String,
+        @SerialName("device_id") val deviceId: String = "",
+        val kind: String = "",
+        val title: String = "",
+        val body: String = "",
+        @SerialName("approval_id") val approvalId: String? = null,
+        @SerialName("created_at") val createdAt: String = "",
+    )
+
+    @Serializable
+    data class OutboxNotificationList(
+        val items: List<OutboxNotificationDto> = emptyList(),
+        @SerialName("next_cursor") val nextCursor: String? = null,
+    )
+
+    @Serializable
+    data class WsEvent(
+        val type: String,
+        val ts: String = "",
+        val data: JsonObject? = null,
+    )
+
+    // WS 이벤트 data 페이로드
+
+    @Serializable
+    data class ChatAcceptedData(
+        @SerialName("conversation_id") val conversationId: String,
+        @SerialName("task_id") val taskId: String,
+        @SerialName("message_id") val messageId: String,
+    )
+
+    @Serializable
+    data class ChatDeltaData(
+        @SerialName("conversation_id") val conversationId: String,
+        @SerialName("task_id") val taskId: String,
+        @SerialName("message_id") val messageId: String,
+        val delta: String,
+    )
+
+    @Serializable
+    data class ChatCompletedData(
+        @SerialName("conversation_id") val conversationId: String,
+        @SerialName("task_id") val taskId: String,
+        @SerialName("message_id") val messageId: String,
+        val text: String,
+    )
+
+    @Serializable
+    data class ApprovalEventData(val approval: ApprovalDto)
+
+    @Serializable
+    data class TaskEventData(val task: TaskDto)
+
+    @Serializable
+    data class ErrorEventData(val code: String = "error", val message: String = "")
+
+    // ------------------------------------------------------------------ REST
+
+    suspend fun health(): HealthResponse =
+        json.decodeFromString(execute(Request.Builder().url(httpUrl("/health")).get().build()))
+
+    /** 채팅 메시지 전송. 스트리밍 응답은 [chatEvents] 로 수신한다. */
+    suspend fun sendMessage(text: String, conversationId: String? = null): ChatMessageResponse {
+        val payload = json.encodeToString(
+            ChatMessageRequest(conversationId = conversationId, text = text),
+        )
+        val request = authed("/api/v1/chat/messages")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return json.decodeFromString(execute(request))
+    }
+
+    suspend fun getTask(taskId: String): TaskDto =
+        json.decodeFromString(execute(authed("/api/v1/tasks/$taskId").get().build()))
+
+    suspend fun listPendingApprovals(): ApprovalList =
+        json.decodeFromString(execute(authed("/api/v1/approvals?status=pending").get().build()))
+
+    suspend fun decideApproval(
+        approvalId: String,
+        decision: String,
+        note: String? = null,
+    ): ApprovalDecisionResponse {
+        val payload = json.encodeToString(ApprovalDecisionRequest(decision = decision, note = note))
+        val request = authed("/api/v1/approvals/$approvalId/decision")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return json.decodeFromString(execute(request))
+    }
+
+    suspend fun syncDeviceNotifications(
+        deviceId: String,
+        items: List<DeviceNotificationItem>,
+        cursor: String? = null,
+    ): NotificationSyncResponse {
+        val payload = json.encodeToString(NotificationSyncRequest(items = items, cursor = cursor))
+        val request = authed("/api/v1/devices/$deviceId/notifications/sync")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return json.decodeFromString(execute(request))
+    }
+
+    suspend fun fetchOutbox(deviceId: String, sinceId: String? = null, limit: Int = 50): OutboxNotificationList {
+        val query = buildString {
+            append("/api/v1/devices/$deviceId/notifications/outbox?limit=$limit")
+            if (!sinceId.isNullOrBlank()) append("&since_id=$sinceId")
+        }
+        return json.decodeFromString(execute(authed(query).get().build()))
+    }
+
+    // ------------------------------------------------------------------ WebSocket
+
+    /** `/ws/chat` 이벤트 스트림. 화면이 살아 있는 동안 collect 한다. */
+    fun chatEvents(): Flow<WsEvent> = callbackFlow {
+        val request = Request.Builder().url(wsUrl("/ws/chat?token=$apiToken")).build()
+        val listener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching { json.decodeFromString<WsEvent>(text) }
+                    .getOrNull()
+                    ?.let { trySend(it) }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                close(IOException("WebSocket 연결 실패: ${t.message ?: t.javaClass.simpleName}", t))
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                close()
+            }
+        }
+        val webSocket = client.newWebSocket(request, listener)
+        awaitClose { webSocket.close(1000, "client closed") }
+    }
+
+    // ------------------------------------------------------------------ 내부
+
+    private suspend fun execute(request: Request): String = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    val body = res.body?.string().orEmpty()
+                    if (res.isSuccessful) {
+                        if (cont.isActive) cont.resume(body)
+                    } else if (cont.isActive) {
+                        cont.resumeWithException(
+                            IOException("HTTP ${res.code}: ${body.take(300)}"),
+                        )
+                    }
+                }
+            }
+        })
+    }
+}

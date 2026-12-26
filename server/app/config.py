@@ -1,0 +1,109 @@
+"""Open Pickle Runtime 설정.
+
+모든 값은 환경 변수(.env)로 주입한다. BYOK 모델 API 키는 이 서버에만 보관하며
+Android 앱에는 절대 전달하지 않는다.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(".env", "server/.env"),
+        env_file_encoding="utf-8",
+        env_prefix="OPEN_PICKLE_",
+        extra="ignore",
+    )
+
+    # --- 코어 ---
+    app_name: str = "Open Pickle Runtime"
+    version: str = "0.1.0-week1"
+    env: Literal["dev", "prod"] = "dev"
+    host: str = "0.0.0.0"
+    port: int = 8000
+    # 앱이 접속하는 런타임 주소 (로컬이면 http://10.0.2.2:8000, Tailscale이면 https://<host>.ts.net)
+    public_base_url: str = "http://localhost:8000"
+
+    # --- 인증 (앱 <-> 런타임 공유 페어링 토큰) ---
+    api_token: str = Field(
+        default="dev-token-change-me",
+        description="Android 앱이 Authorization: Bearer 로 보내는 개인 페어링 토큰",
+    )
+
+    # --- 저장소 (Week 2부터 실제 연결) ---
+    database_url: str = "postgresql://openpickle:openpickle@localhost:5432/openpickle"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # --- BYOK 모델 프로바이더 ---
+    gemini_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("GEMINI_API_KEY", "OPEN_PICKLE_GEMINI_API_KEY"),
+    )
+    deepseek_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DEEPSEEK_API_KEY", "OPEN_PICKLE_DEEPSEEK_API_KEY"),
+    )
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-flash"
+    gemini_live_model: str = "gemini-live"
+    # True면 API 키가 설정되어 있어도 항상 StubProvider를 사용한다 (오프라인 개발/CI).
+    force_stub_models: bool = False
+    request_timeout_seconds: float = 60.0
+
+    # --- 승인 게이트 ---
+    approval_ttl_seconds: int = 300
+    # TTL이 지나도록 응답이 없으면 어떤 결정을 기록할지 (기본: 거절)
+    approval_expired_decision: Literal["reject"] = "reject"
+    auto_approve_max_risk: Literal["low", "medium", "high"] = "low"
+
+    # --- 브라우저 워커 ---
+    browser_mode: Literal["local_cdp", "profile"] = "local_cdp"
+    browser_cdp_url: str = "http://127.0.0.1:9222"
+    # 쉼표로 구분한 허용 도메인. 비어 있으면 모든 탐색을 차단한다(안전한 기본값).
+    browser_allowed_domains: str = ""
+    browser_navigation_timeout_ms: int = 15000
+
+    # --- 음성 세션 ---
+    voice_session_ttl_seconds: int = 300
+    voice_relay_path: str = "/ws/voice"
+
+    # --- CORS ---
+    cors_origins: str = "*"
+
+    @property
+    def is_prod(self) -> bool:
+        return self.env == "prod"
+
+    @property
+    def provider_keys_present(self) -> dict[str, bool]:
+        return {
+            "gemini_live": bool(self.gemini_api_key),
+            "deepseek": bool(self.deepseek_api_key),
+        }
+
+    @property
+    def allowed_domains(self) -> list[str]:
+        return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()] or ["*"]
+
+    @property
+    def ws_base_url(self) -> str:
+        base = self.public_base_url.rstrip("/")
+        if base.startswith("https://"):
+            return "wss://" + base[len("https://") :]
+        if base.startswith("http://"):
+            return "ws://" + base[len("http://") :]
+        return base
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

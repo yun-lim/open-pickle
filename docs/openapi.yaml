@@ -1,0 +1,1085 @@
+openapi: 3.1.0
+info:
+  title: Open Pickle Runtime API
+  version: 0.1.0-week1
+  summary: 앱(Android) <-> 개인 런타임(FastAPI) REST/WebSocket API 명세
+  description: |
+    안 기어오르는 오픈 피클(Open Pickle) 개인 런타임의 Week 1 API 명세입니다.
+
+    - 인증: 모든 `/api/v1/*` 요청과 WebSocket 에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
+      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외입니다.
+    - 스트리밍 채팅: `POST /api/v1/chat/messages` 는 접수(202)만 하고, 토큰 델타는
+      `WS /ws/chat` 의 `chat.delta` 이벤트로 수신합니다.
+    - 승인 게이트: 고위험 작업은 `approval.requested` 이벤트 -> 사용자 터치 ->
+      `POST /api/v1/approvals/{approval_id}/decision` 순서로 진행됩니다.
+      TTL(기본 300초) 안에 결정이 없으면 기본 거절(expired)로 처리됩니다.
+    - 오류 형식: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
+    - 이 명세의 모든 스키마는 `server/app/schemas.py` 와 1:1 대응합니다.
+servers:
+  - url: http://localhost:8000
+    description: 로컬 개발 (에뮬레이터에서는 http://10.0.2.2:8000)
+  - url: https://runtime.example.ts.net
+    description: Tailscale 등 사설 네트워크의 개인 런타임 (예시)
+security:
+  - bearerAuth: []
+tags:
+  - name: system
+    description: 헬스체크, 모델 목록
+  - name: chat
+    description: 채팅 메시지 전송/조회
+  - name: tasks
+    description: 태스크 상태 조회
+  - name: approvals
+    description: 고위험 작업 승인 게이트
+  - name: devices
+    description: 기기 등록, 기기 알림 동기화(outbox/inbox)
+  - name: voice
+    description: 음성 세션 (Week 1 스텁)
+  - name: websocket
+    description: WebSocket 엔드포인트
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: 헬스체크
+      security: []
+      responses:
+        '200':
+          description: 런타임 상태
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/v1/models:
+    get:
+      tags: [system]
+      operationId: listModels
+      summary: 설정된 BYOK 모델 프로바이더 목록 (키 값은 노출하지 않음)
+      responses:
+        '200':
+          description: 모델 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/chat/messages:
+    post:
+      tags: [chat]
+      operationId: postChatMessage
+      summary: 채팅 메시지 전송 (비동기 실행 시작)
+      description: |
+        사용자 메시지를 저장하고 태스크를 백그라운드로 시작합니다.
+        스트리밍 응답은 `WS /ws/chat` 의 `chat.delta` -> `chat.completed` 이벤트로 받습니다.
+
+        스캐폴딩 데모: 텍스트가 `!demo-approval ` 로 시작하면 고위험 작업 승인 흐름
+        (`approval.requested` -> 승인/거절 -> 태스크 완료)을 시뮬레이션합니다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatMessageRequest'
+      responses:
+        '202':
+          description: 접수됨 (태스크 queued)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    get:
+      tags: [chat]
+      operationId: listChatMessages
+      summary: 대화 로그 조회
+      parameters:
+        - name: conversation_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: 메시지 목록 (오래된 순)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/tasks:
+    get:
+      tags: [tasks]
+      operationId: listTasks
+      summary: 태스크 목록 (최신순)
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TaskStatus'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 태스크 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/tasks/{task_id}:
+    get:
+      tags: [tasks]
+      operationId: getTask
+      summary: 태스크 상태 조회
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 태스크
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/approvals:
+    get:
+      tags: [approvals]
+      operationId: listApprovals
+      summary: "승인 요청 목록 (기본값: 대기 중인 것)"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ApprovalStatus'
+          description: 생략하면 pending 만 반환합니다.
+      responses:
+        '200':
+          description: 승인 요청 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/approvals/{approval_id}:
+    get:
+      tags: [approvals]
+      operationId: getApproval
+      summary: 승인 요청 단건 조회
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 승인 요청
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/approvals/{approval_id}/decision:
+    post:
+      tags: [approvals]
+      operationId: decideApproval
+      summary: 승인 / 거절 결정 (사용자 터치)
+      description: |
+        대기 중인 승인 요청에 대해 사용자의 결정을 기록합니다.
+        승인이면 연결된 태스크가 이어서 실행되고, 거절이면 태스크가 canceled 됩니다.
+        이미 결정되었거나 만료된 승인에 다시 요청하면 409 를 반환합니다.
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '200':
+          description: 결정이 기록됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalDecisionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/devices/register:
+    post:
+      tags: [devices]
+      operationId: registerDevice
+      summary: 기기 등록 (알림 동기화 대상)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceRegisterRequest'
+      responses:
+        '201':
+          description: 등록됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceRegisterResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/devices/{device_id}/notifications/sync:
+    post:
+      tags: [devices]
+      operationId: syncDeviceNotifications
+      summary: 기기 알림 -> 런타임 동기화 (사용자가 허용한 알림만)
+      description: |
+        Android 알림 리스너가 읽은 알림 항목을 배치로 올립니다.
+        같은 `notification_id` 는 중복으로 버려지고 `dropped` 에 집계됩니다.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceNotificationSyncRequest'
+      responses:
+        '200':
+          description: 동기화 결과
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceNotificationSyncResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/devices/{device_id}/notifications/outbox:
+    get:
+      tags: [devices]
+      operationId: listDeviceOutbox
+      summary: 런타임 -> 기기 알림(outbox) 가져가기
+      description: |
+        승인 요청, 태스크 완료 등 런타임이 기기로 보내는 알림을 `since_id` 이후 항목부터 가져옵니다.
+        `device_id` 가 `broadcast` 인 항목은 모든 기기에 전달됩니다.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: since_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 마지막으로 받은 알림 id (예 - ob_000003). 다음 폴링 때 그대로 넘깁니다.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 기기로 보낼 알림 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutboxNotificationList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/voice/sessions:
+    post:
+      tags: [voice]
+      operationId: createVoiceSession
+      summary: 음성 세션 생성 (Week 1 스텁)
+      description: |
+        단기 토큰과 오디오 릴레이 WebSocket 주소(`relay_websocket_url`)를 발급합니다.
+        Week 1 Day 5에서 `/ws/voice` 가 이 세션을 Gemini Live(BYOK)와 연결합니다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoiceSessionRequest'
+      responses:
+        '201':
+          description: 음성 세션
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoiceSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /ws/chat:
+    get:
+      tags: [websocket]
+      operationId: wsChat
+      summary: 실시간 채팅 + 승인 + 태스크 이벤트 WebSocket
+      description: |
+        업그레이드: `GET /ws/chat?token=<OPEN_PICKLE_API_TOKEN>` (또는 `Authorization: Bearer` 헤더).
+
+        연결 직후 서버가 `session.ready` 이벤트를 보냅니다.
+
+        클라이언트 -> 서버 프레임 (`WsClientMessage`):
+          - `{"type":"chat.message","text":"...","conversation_id":"conv_...","client_message_id":"..."}`
+          - `{"type":"approval.decision","approval_id":"apr_...","decision":"approve","note":"..."}`
+          - `{"type":"ping"}`
+
+        서버 -> 클라이언트 이벤트 봉투 (`WsServerEvent`): `{"type": "...", "ts": "ISO-8601", "data": { ... }}`
+          - `session.ready`         data: SessionReadyData
+          - `chat.accepted`         data: ChatAcceptedData
+          - `chat.delta`            data: ChatDeltaData            (토큰 스트리밍)
+          - `chat.completed`        data: ChatCompletedData        (최종 텍스트)
+          - `task.updated`          data: TaskUpdatedData
+          - `approval.requested`    data: ApprovalEventData
+          - `approval.resolved`     data: ApprovalEventData
+          - `notification.created`  data: NotificationCreatedData
+          - `pong`                  data: {"server_time": "..."}
+          - `error`                 data: ErrorData
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+          description: OPEN_PICKLE_API_TOKEN. 틀리면 close code 4401 로 종료됩니다.
+      responses:
+        '101':
+          description: Switching Protocols — 이후 위 이벤트 봉투(JSON 텍스트 프레임)로 통신
+      x-websocket:
+        subprotocol: null
+        clientMessageSchema: '#/components/schemas/WsClientMessage'
+        serverEventSchema: '#/components/schemas/WsServerEvent'
+        closeCodes:
+          4401: unauthorized (토큰 없음/불일치)
+
+  /ws/voice:
+    get:
+      tags: [websocket]
+      operationId: wsVoice
+      summary: 음성 오디오 릴레이 WebSocket (Week 1 스텁)
+      description: |
+        업그레이드: `GET /ws/voice?session_id=<id>&token=<세션 토큰>`
+        (`POST /api/v1/voice/sessions` 의 `relay_websocket_url`).
+
+        - 세션 토큰이 없거나 만료되면 close code 4401 로 종료됩니다.
+        - 연결 직후 `voice.session.ready` JSON 이벤트를 보냅니다.
+        - Week 1 스텁은 모든 입력에 `voice.bridge.not_implemented` 로 응답합니다.
+          Day 5에서 오디오 프레임(16kHz PCM16 업링크 / 24kHz 다운링크)을
+          Gemini Live 세션과 중계하도록 교체됩니다.
+      parameters:
+        - name: session_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '101':
+          description: Switching Protocols
+      x-websocket:
+        closeCodes:
+          4401: invalid_or_expired_voice_session
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: OPEN_PICKLE_API_TOKEN (앱 <-> 개인 런타임 공유 페어링 토큰)
+
+  responses:
+    Unauthorized:
+      description: 인증 실패 (Authorization Bearer 토큰 없음/불일치)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 리소스를 찾을 수 없음
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: 이미 결정되었거나 만료된 승인
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationError:
+      description: 요청 값 검증 실패
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          examples: [unauthorized]
+        message:
+          type: string
+        details:
+          type: [object, 'null']
+          additionalProperties: true
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+
+    DependencyStatus:
+      type: object
+      required: [name, ok]
+      properties:
+        name:
+          type: string
+          examples: [database]
+        ok:
+          type: boolean
+        detail:
+          type: [string, 'null']
+
+    HealthResponse:
+      type: object
+      required: [status, service, version, env, time, dependencies, providers_configured]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        service:
+          type: string
+          examples: [Open Pickle Runtime]
+        version:
+          type: string
+          examples: [0.1.0-week1]
+        env:
+          type: string
+          examples: [dev]
+        time:
+          type: string
+          format: date-time
+        dependencies:
+          type: array
+          items:
+            $ref: '#/components/schemas/DependencyStatus'
+        providers_configured:
+          type: array
+          description: API 키가 설정된 BYOK 프로바이더 이름 (키 값은 절대 포함하지 않음)
+          items:
+            type: string
+          examples:
+            - [deepseek]
+
+    ModelInfo:
+      type: object
+      required: [id, provider, model, capabilities, configured, is_default]
+      properties:
+        id:
+          type: string
+          examples: [deepseek]
+        provider:
+          type: string
+          examples: [deepseek]
+        model:
+          type: string
+          examples: [deepseek-flash]
+        capabilities:
+          type: array
+          items:
+            type: string
+            enum: [voice_realtime, reasoning, vision, tool_calling, embedding]
+        configured:
+          type: boolean
+        is_default:
+          type: boolean
+
+    ModelListResponse:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelInfo'
+
+    ChatMessageRequest:
+      type: object
+      required: [text]
+      properties:
+        conversation_id:
+          type: [string, 'null']
+          description: 없으면 새 대화를 만든다
+        client_message_id:
+          type: [string, 'null']
+          maxLength: 128
+        text:
+          type: string
+          minLength: 1
+          maxLength: 8000
+        stream:
+          type: boolean
+          default: true
+
+    ChatMessageResponse:
+      type: object
+      required: [message_id, conversation_id, run_id, task_id, status, created_at]
+      properties:
+        message_id:
+          type: string
+          examples: [msg_1a2b3c4d5e6f7788]
+        conversation_id:
+          type: string
+          examples: [conv_1a2b3c4d5e6f7788]
+        run_id:
+          type: string
+          examples: [run_1a2b3c4d5e6f7788]
+        task_id:
+          type: string
+          examples: [task_1a2b3c4d5e6f7788]
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        created_at:
+          type: string
+          format: date-time
+
+    ChatMessage:
+      type: object
+      required: [id, conversation_id, role, text, created_at]
+      properties:
+        id:
+          type: string
+        conversation_id:
+          type: string
+        role:
+          type: string
+          enum: [user, assistant, system]
+        text:
+          type: string
+        task_id:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+
+    ChatMessageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatMessage'
+        next_cursor:
+          type: [string, 'null']
+
+    TaskStatus:
+      type: string
+      enum: [queued, running, waiting_approval, completed, failed, canceled]
+
+    Task:
+      type: object
+      required: [id, kind, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          examples: [task_1a2b3c4d5e6f7788]
+        kind:
+          type: string
+          enum: [chat, tool, approval]
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        conversation_id:
+          type: [string, 'null']
+        title:
+          type: [string, 'null']
+        progress:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        result:
+          type: [string, 'null']
+        error:
+          type: [string, 'null']
+        approval_id:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TaskList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+
+    RiskLevel:
+      type: string
+      enum: [low, medium, high]
+
+    ApprovalStatus:
+      type: string
+      enum: [pending, approved, rejected, expired]
+
+    Approval:
+      type: object
+      required: [id, task_id, tool_name, summary, risk, arguments, status, created_at, expires_at]
+      properties:
+        id:
+          type: string
+          examples: [apr_1a2b3c4d5e6f7788]
+        task_id:
+          type: string
+        conversation_id:
+          type: [string, 'null']
+        tool_name:
+          type: string
+          examples: [demo.high_risk_action]
+        summary:
+          type: string
+          description: 사용자에게 보여 줄 한 줄 요약
+        risk:
+          $ref: '#/components/schemas/RiskLevel'
+        arguments:
+          type: object
+          additionalProperties: true
+        status:
+          $ref: '#/components/schemas/ApprovalStatus'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: [string, 'null']
+          format: date-time
+        decision_note:
+          type: [string, 'null']
+
+    ApprovalList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Approval'
+
+    ApprovalDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, reject]
+        note:
+          type: [string, 'null']
+          maxLength: 500
+
+    ApprovalDecisionResponse:
+      type: object
+      required: [approval, task]
+      properties:
+        approval:
+          $ref: '#/components/schemas/Approval'
+        task:
+          $ref: '#/components/schemas/Task'
+
+    DeviceRegisterRequest:
+      type: object
+      required: [device_id]
+      properties:
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        name:
+          type: [string, 'null']
+          maxLength: 100
+        platform:
+          type: string
+          enum: [android]
+          default: android
+        app_version:
+          type: [string, 'null']
+
+    DeviceRegisterResponse:
+      type: object
+      required: [device_id, registered_at]
+      properties:
+        device_id:
+          type: string
+        registered_at:
+          type: string
+          format: date-time
+
+    DeviceNotificationItem:
+      type: object
+      required: [notification_id, package_name, text, posted_at]
+      properties:
+        notification_id:
+          type: string
+          description: 기기에서 만든 안정적인 알림 키 (패키지+포스팅 시각+해시)
+        package_name:
+          type: string
+          examples: [com.example.mail]
+        app_name:
+          type: [string, 'null']
+        title:
+          type: [string, 'null']
+        text:
+          type: string
+        posted_at:
+          type: string
+          format: date-time
+        is_ongoing:
+          type: boolean
+          default: false
+
+    DeviceNotificationSyncRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/DeviceNotificationItem'
+        cursor:
+          type: [string, 'null']
+
+    DeviceNotificationSyncResponse:
+      type: object
+      required: [accepted, dropped, server_cursor]
+      properties:
+        accepted:
+          type: integer
+        dropped:
+          type: integer
+          description: 중복 notification_id 로 버린 개수
+        server_cursor:
+          type: string
+
+    OutboxNotification:
+      type: object
+      required: [id, device_id, kind, title, body, payload, created_at]
+      properties:
+        id:
+          type: string
+          examples: [ob_000001]
+        device_id:
+          type: string
+          description: 대상 기기 id 또는 broadcast
+        kind:
+          type: string
+          enum: [approval_requested, task_updated, chat_completed, system]
+        title:
+          type: string
+        body:
+          type: string
+        approval_id:
+          type: [string, 'null']
+        payload:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+
+    OutboxNotificationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OutboxNotification'
+        next_cursor:
+          type: [string, 'null']
+
+    VoiceSessionRequest:
+      type: object
+      properties:
+        conversation_id:
+          type: [string, 'null']
+        language:
+          type: string
+          default: ko-KR
+
+    VoiceAudioConfig:
+      type: object
+      required: [encoding, input_sample_rate_hz, output_sample_rate_hz]
+      properties:
+        encoding:
+          type: string
+          enum: [pcm16]
+        input_sample_rate_hz:
+          type: integer
+          examples: [16000]
+        output_sample_rate_hz:
+          type: integer
+          examples: [24000]
+
+    VoiceSession:
+      type: object
+      required: [session_id, provider, model, token, expires_at, relay_websocket_url, audio]
+      properties:
+        session_id:
+          type: string
+          examples: [vs_1a2b3c4d5e6f7788]
+        conversation_id:
+          type: [string, 'null']
+        provider:
+          type: string
+          enum: [gemini_live]
+        model:
+          type: string
+        token:
+          type: string
+          description: 음성 릴레이 WebSocket 전용 단기 토큰 (API 토큰과 다름)
+        expires_at:
+          type: string
+          format: date-time
+        relay_websocket_url:
+          type: string
+          examples: ["ws://localhost:8000/ws/voice?session_id=vs_...&token=..."]
+        audio:
+          $ref: '#/components/schemas/VoiceAudioConfig'
+
+    WsClientMessage:
+      type: object
+      description: WS /ws/chat 클라이언트 -> 서버 프레임
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [chat.message, approval.decision, ping]
+        conversation_id:
+          type: [string, 'null']
+        client_message_id:
+          type: [string, 'null']
+        text:
+          type: [string, 'null']
+          description: chat.message 일 때 필수
+        approval_id:
+          type: [string, 'null']
+          description: approval.decision 일 때 필수
+        decision:
+          type: [string, 'null']
+          enum: [approve, reject, null]
+        note:
+          type: [string, 'null']
+
+    WsServerEvent:
+      type: object
+      description: WS /ws/chat 서버 -> 클라이언트 이벤트 봉투
+      required: [type, ts, data]
+      properties:
+        type:
+          type: string
+          enum:
+            - session.ready
+            - chat.accepted
+            - chat.delta
+            - chat.completed
+            - task.updated
+            - approval.requested
+            - approval.resolved
+            - notification.created
+            - pong
+            - error
+        ts:
+          type: string
+          format: date-time
+        data:
+          type: object
+          additionalProperties: true
+          description: type 별 상세 스키마는 x-event-data 를 참고
+      x-event-data:
+        session.ready: '#/components/schemas/SessionReadyData'
+        chat.accepted: '#/components/schemas/ChatAcceptedData'
+        chat.delta: '#/components/schemas/ChatDeltaData'
+        chat.completed: '#/components/schemas/ChatCompletedData'
+        task.updated: '#/components/schemas/TaskUpdatedData'
+        approval.requested: '#/components/schemas/ApprovalEventData'
+        approval.resolved: '#/components/schemas/ApprovalEventData'
+        notification.created: '#/components/schemas/NotificationCreatedData'
+        pong: '#/components/schemas/PongData'
+        error: '#/components/schemas/ErrorData'
+
+    SessionReadyData:
+      type: object
+      required: [connection_id, server_time]
+      properties:
+        connection_id:
+          type: string
+        server_time:
+          type: string
+          format: date-time
+
+    ChatAcceptedData:
+      type: object
+      required: [conversation_id, task_id, message_id]
+      properties:
+        conversation_id:
+          type: string
+        task_id:
+          type: string
+        message_id:
+          type: string
+          description: 사용자 메시지 id
+
+    ChatDeltaData:
+      type: object
+      required: [conversation_id, task_id, message_id, delta]
+      properties:
+        conversation_id:
+          type: string
+        task_id:
+          type: string
+        message_id:
+          type: string
+          description: 어시스턴트 응답 메시지 id
+        delta:
+          type: string
+
+    ChatCompletedData:
+      type: object
+      required: [conversation_id, task_id, message_id, text]
+      properties:
+        conversation_id:
+          type: string
+        task_id:
+          type: string
+        message_id:
+          type: string
+        text:
+          type: string
+          description: 최종 전체 응답 텍스트
+
+    TaskUpdatedData:
+      type: object
+      required: [task]
+      properties:
+        task:
+          $ref: '#/components/schemas/Task'
+
+    ApprovalEventData:
+      type: object
+      required: [approval]
+      properties:
+        approval:
+          $ref: '#/components/schemas/Approval'
+
+    NotificationCreatedData:
+      type: object
+      required: [notification]
+      properties:
+        notification:
+          $ref: '#/components/schemas/OutboxNotification'
+
+    PongData:
+      type: object
+      required: [server_time]
+      properties:
+        server_time:
+          type: string
+          format: date-time
+
+    ErrorData:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          examples: [invalid_message]
+        message:
+          type: string

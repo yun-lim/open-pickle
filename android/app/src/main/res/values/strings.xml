@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">오픈 피클</string>
+    <string name="voice_channel_name">음성 세션</string>
+    <string name="voice_channel_description">오픈 피클 음성 세션이 켜져 있는 동안 표시됩니다</string>
+    <string name="voice_session_active_title">오픈 피클 음성 세션</string>
+    <string name="voice_session_active_text">듣고 있어요. 탭해서 앱으로 돌아가세요.</string>
+    <string name="voice_session_stop">중지</string>
+</resources>

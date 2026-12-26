@@ -1,0 +1,121 @@
+-- Open Pickle Runtime — PostgreSQL + pgvector 초기 스키마
+-- Week 1: docker-compose 기동 시 자동 적용됨 (런타임은 아직 InMemoryStore 사용)
+-- Week 2 (Day 2): app/store.py 의 PostgresStore 가 이 스키마를 사용한다.
+
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- 대화
+CREATE TABLE IF NOT EXISTS conversations (
+    id          TEXT PRIMARY KEY,
+    title       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 대화 로그 (SQLite 로도 대체 가능한 단순 구조)
+CREATE TABLE IF NOT EXISTS messages (
+    id               TEXT PRIMARY KEY,
+    conversation_id  TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role             TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'tool')),
+    text             TEXT NOT NULL,
+    task_id          TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS messages_conversation_idx
+    ON messages (conversation_id, created_at);
+
+-- 태스크 (채팅 실행, 툴 실행, 승인 대기)
+CREATE TABLE IF NOT EXISTS tasks (
+    id               TEXT PRIMARY KEY,
+    kind             TEXT NOT NULL CHECK (kind IN ('chat', 'tool', 'approval')),
+    status           TEXT NOT NULL CHECK (status IN (
+                         'queued', 'running', 'waiting_approval',
+                         'completed', 'failed', 'canceled')),
+    conversation_id  TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+    title            TEXT,
+    progress         REAL CHECK (progress IS NULL OR (progress >= 0 AND progress <= 1)),
+    result           TEXT,
+    error            TEXT,
+    approval_id      TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks (status, created_at DESC);
+
+-- 승인 게이트 (고위험 작업 전 사용자 터치 승인)
+CREATE TABLE IF NOT EXISTS approvals (
+    id               TEXT PRIMARY KEY,
+    task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    conversation_id  TEXT,
+    tool_name        TEXT NOT NULL,
+    summary          TEXT NOT NULL,
+    risk             TEXT NOT NULL CHECK (risk IN ('low', 'medium', 'high')),
+    arguments        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status           TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at       TIMESTAMPTZ NOT NULL,
+    decided_at       TIMESTAMPTZ,
+    decision_note    TEXT
+);
+CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
+
+-- 장기 기억 (일반 Vector DB 방식: 임베딩 + 메타데이터, 사용자별 소유)
+CREATE TABLE IF NOT EXISTS memories (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    namespace   TEXT NOT NULL DEFAULT 'default',
+    content     TEXT NOT NULL,
+    embedding   VECTOR(1536),
+    metadata    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS memories_embedding_idx
+    ON memories USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS memories_namespace_idx ON memories (namespace, created_at DESC);
+
+-- 감사 로그 (누가/언제/무엇을 승인하고 실행했는지)
+CREATE TABLE IF NOT EXISTS audit_log (
+    id           BIGSERIAL PRIMARY KEY,
+    actor        TEXT NOT NULL,
+    action       TEXT NOT NULL,
+    target       TEXT,
+    detail       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 기기에서 올라온 알림 (사용자가 허용한 것만)
+CREATE TABLE IF NOT EXISTS device_notifications (
+    device_id        TEXT NOT NULL,
+    notification_id  TEXT NOT NULL,
+    package_name     TEXT NOT NULL,
+    app_name         TEXT,
+    title            TEXT,
+    text             TEXT NOT NULL,
+    posted_at        TIMESTAMPTZ NOT NULL,
+    is_ongoing       BOOLEAN NOT NULL DEFAULT false,
+    received_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (device_id, notification_id)
+);
+
+-- 런타임 -> 기기 알림 outbox
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    seq          BIGSERIAL PRIMARY KEY,
+    device_id    TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    approval_id  TEXT,
+    payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notification_outbox_device_idx
+    ON notification_outbox (device_id, seq);
+
+-- 등록된 기기
+CREATE TABLE IF NOT EXISTS devices (
+    device_id     TEXT PRIMARY KEY,
+    name          TEXT,
+    platform      TEXT NOT NULL DEFAULT 'android',
+    app_version   TEXT,
+    registered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

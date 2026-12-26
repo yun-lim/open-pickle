@@ -1,0 +1,360 @@
+# Open Pickle 아키텍처
+
+> **안 기어오르는 오픈 피클 (Open Pickle)** — 사용자가 100% 소유·제어하는 오픈소스 개인 AI 비서.
+> 이 문서는 1주차 MVP 스캐폴딩이 기대는 설계를 설명한다. 구현 상태는 `docs/week1-mvp.md` 참고.
+
+---
+
+## 1. 목표와 설계 원칙
+
+| 원칙 | 의미 |
+| --- | --- |
+| **소유 (Ownership)** | 대화, 기억, API 키, 자동화 규칙, 로그가 전부 사용자 런타임(집 맥북/OCI)에만 존재한다. |
+| **동의 (Consent)** | 되돌리기 어려운 행동(발송·결제·삭제·공개 게시)은 사용자 터치 승인 없이 실행하지 않는다. |
+| **투명 (Transparency)** | 모든 툴 호출, 승인, 실행 결과를 감사 로그(`audit_log`)로 남긴다. |
+| **BYOK** | 모델은 교체 가능한 프로바이더 인터페이스 뒤에 있다. 키는 런타임에만 있고 앱에는 없다. |
+| **법과 규칙 준수** | 외부 플랫폼의 보안 장치(캡차, 2단계 인증 등)를 우회하지 않는다. 대신 사용자 소유 기기의 로그인 세션을 빌려 쓴다. |
+| **가벼운 클라이언트** | Android 앱은 얇게(UI·음성 I/O·승인·알림). 무거운 오케스트레이션·브라우저·DB 는 런타임에서. |
+
+---
+
+## 2. 시스템 개요
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Android — Thin APK  (Kotlin 2.1 · Jetpack Compose · minSdk 26)               │
+│                                                                              │
+│  MainActivity ── ChatScreen ──┬─ ChatBubble 목록 (스트리밍)                     │
+│                               ├─ ApprovalCard (승인/거절 터치)                  │
+│                               └─ RuntimeApiClient (OkHttp + kotlinx.serialization)
+│  VoiceSessionService (포그라운드, 마이크)                                        │
+│  BLE 허브 확장 포인트 (AR 글래스 — Week 2)                                       │
+│  ※ 보관하는 비밀: Bearer 페어링 토큰 하나. 모델 키·대화 DB 없음.                    │
+└───────────────┬───────────────────────────────────────────┬──────────────────┘
+                │ HTTPS REST  /api/v1/*                     │ WSS /ws/chat · /ws/voice
+                ▼                                           ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Open Pickle 개인 런타임  (Python 3.12 · FastAPI · docker compose)               │
+│  배포 위치: 사용자 OCI 인스턴스 또는 집 맥북                                       │
+│                                                                              │
+│  ┌────────────┐   ┌──────────────┐   ┌────────────┐   ┌───────────────────┐   │
+│  │ API 레이어  │──►│ 오케스트레이터 │──►│ 승인 게이트  │──►│ 이벤트 버스         │   │
+│  │ REST + WS  │   │ (태스크 실행)  │   │ (위험도 판정) │   │ Redis Streams/PS  │   │
+│  └────────────┘   └──────┬───────┘   └─────┬──────┘   └───────────────────┘   │
+│                          │                 │                                 │
+│       ┌──────────────────┼─────────────────┼──────────────────┐              │
+│       ▼                  ▼                 ▼                  ▼              │
+│  ┌───────────┐   ┌──────────────┐   ┌─────────────┐   ┌──────────────────┐   │
+│  │ 모델 라우터 │   │ 메모리         │   │ 툴 레지스트리 │   │ 스케줄러 (cron)   │   │
+│  │ (BYOK)    │   │ PostgreSQL +  │   │ Playwright  │   │ 정기 작업·알림     │   │
+│  │ Gemini Live│  │ pgvector      │   │ 파일/CLI    │   │                  │   │
+│  │ DeepSeek… │   │ Redis         │   │ 기기 알림 …  │   │                  │   │
+│  └─────┬─────┘   └──────────────┘   └──────┬──────┘   └──────────────────┘   │
+└────────┼──────────────────────────────────┼──────────────────────────────────┘
+         │ BYOK API (사용자 키)               │ CDP over Tailscale/WireGuard (사설망)
+         ▼                                  ▼
+   Gemini Live / DeepSeek …         사용자 소유 맥북의 Chrome (집 IP · 로그인 세션)
+                                     사람 확인은 사용자가 직접 완료 — 우회 없음
+```
+
+---
+
+## 3. 구성 요소
+
+### 3.1 Thin Android APK (`android/`)
+
+- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 음성 세션 포그라운드 서비스, AR 글래스 BLE 허브.
+- **핵심 파일**
+  - `MainActivity.kt` — Compose 진입점, 런타임 권한 요청(마이크·알림), `RuntimeApiClient` 생성
+  - `data/RuntimeApiClient.kt` — REST(OkHttp) + `/ws/chat` WebSocket(Flow)
+  - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태, 음성 세션 토글
+  - `service/VoiceSessionService.kt` — `foregroundServiceType="microphone"` 포그라운드 서비스 (Week 1 스텁)
+- **권한(최소)**: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`,
+  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
+- **네트워크 보안**: `network_security_config.xml` — 평문 HTTP 는 `localhost`, `10.0.2.2`, `*.ts.net` 만 허용. 그 외는 HTTPS 강제.
+- **비밀 관리**: 앱은 `OPEN_PICKLE_API_TOKEN` 하나만 `BuildConfig` 로 주입받는다.
+  모델 API 키는 절대 앱에 넣지 않는다.
+
+### 3.2 개인 런타임 (`server/`, FastAPI/Python)
+
+| 모듈 | 책임 | Week 1 상태 |
+| --- | --- | --- |
+| `app/main.py` | REST/WS 엔드포인트, 채팅 실행·승인 흐름 오케스트레이션 | 스텁 + 스텁 모델로 E2E 동작 |
+| `app/config.py` | `.env` 기반 설정 (`pydantic-settings`) | 완료 |
+| `app/schemas.py` | API 스키마 — `docs/openapi.yaml` 과 1:1 | 완료 |
+| `app/store.py` | 대화·메시지·태스크·승인·기기·알림 저장 | 인메모리 (Day 2 Postgres/Redis로 교체) |
+| `app/events.py` | 이벤트 팬아웃 (세션/태스크/승인/알림) | 인프로세스 pub/sub (Day 2 Redis Streams) |
+| `app/router/model_router.py` | BYOK 프로바이더 인터페이스와 라우팅 | Stub/DeepSeek/GeminiLive 구현·스텁 |
+| `app/tools/browser_worker.py` | Playwright 브라우저 자동화 | 인터페이스 + 기본 구현 (Day 6 승인 연동) |
+
+- **배포**: `docker compose up --build` → `api` + `postgres(pgvector/pgvector:pg16)` + `redis:7-alpine`.
+- **확장 지점**: 오케스트레이터(태스크 실행기), 툴 레지스트리, 스케줄러는 Week 2 에 별도 모듈로 분리한다.
+- **단일 사용자 전제**: 멀티테넌트 인증·과금·조직 개념은 두지 않는다. 앱↔런타임은 개인 페어링 토큰(Bearer) 하나로 인증한다.
+
+### 3.3 모델 라우터 — BYOK 멀티모델
+
+```text
+Capability             1순위 (BYOK)           폴백
+─────────────────────  ─────────────────────  ─────────
+voice_realtime         gemini_live (Gemini Live) → stub
+reasoning              deepseek (DeepSeek Flash 계열) → stub
+vision                 deepseek                → stub
+tool_calling           deepseek                → stub
+embedding              (Week 3) 로컬 임베딩      → stub
+```
+
+- **인터페이스** (`ModelProvider`): `name`, `model`, `capabilities`, `configured()`, `stream(request) -> AsyncIterator[ModelChunk]`.
+- **라우팅** (`ModelRouter`): `Capability` → 우선순위 목록. 첫 청크가 나오기 전 실패하면 다음 프로바이더로 폴백하고, `StubProvider` 가 항상 마지막 안전망이다.
+- **스텁 모드**: 키가 없거나 `OPEN_PICKLE_FORCE_STUB_MODELS=true` 면 `StubProvider` 가 스트리밍 응답을 만들어 준다 → 키 없이도 앱·API·승인 흐름을 끝까지 데모할 수 있다.
+- **DeepSeek 프로바이더**: OpenAI 호환 `/chat/completions` SSE 스트리밍(`httpx`). 모델 ID 는 `OPEN_PICKLE_DEEPSEEK_MODEL` 로 교체.
+- **Gemini Live 프로바이더**: 실시간 음성 세션용. `POST /api/v1/voice/sessions` 가 단기 토큰·릴레이 주소를 발급하고 `/ws/voice` 가 오디오를 중계한다 (Day 5 연결).
+- **키 보관**: `.env` (또는 배포 시 시크릿 저장소). `/api/v1/models` 는 `configured` 불리언만 노출하고 키 값은 절대 반환하지 않는다.
+- **비용·한도**: 프로바이더별 토큰 사용량(`ModelChunk.usage`)을 메시지/감사 로그에 남겨 사용자가 직접 통제한다 (Week 2).
+
+### 3.4 승인 게이트 (Approval Gate)
+
+되돌리기 어려운 행동은 **실행 전에 멈추고 사용자의 터치를 기다린다.**
+
+```text
+툴 호출 요청
+   │
+   ▼
+위험도 판정 (RiskClassifier)
+   ├─ low    ──► 자동 실행 (읽기 전용 조회 등)                       [auto_approve_max_risk=low]
+   ├─ medium ──► 실행 후 알림 (되돌릴 수 있는 초안 작성 등)
+   └─ high   ──► Approval 생성 (status=pending, expires_at=now+TTL)
+                  │  publish: approval.requested  (WS) + notification.created (outbox)
+                  ▼
+              사용자 터치: approve / reject  (REST 또는 WS approval.decision)
+                  │
+        ┌─────────┴──────────┐
+      approve               reject / TTL 만료(기본 거절)
+        │                      │
+   태스크 계속 실행          태스크 canceled
+        │
+   chat.completed + task.updated + audit_log
+```
+
+- **고위험(high) 예시**: 메시지·메일 발송, 결제/구매, 파일·데이터 삭제, 공개 게시, 전화, 계정 설정 변경, 폼 제출.
+- **승인 객체**(`Approval`): `tool_name`, `summary`(사용자에게 보여 줄 한 줄), `risk`, `arguments`, `expires_at`, `status(pending|approved|rejected|expired)`.
+- **TTL 만료**: 기본 300초(`OPEN_PICKLE_APPROVAL_TTL_SECONDS`). 시간 안에 결정이 없으면 `expired` 로 기록하고 태스크를 취소한다 (기본 거절 원칙).
+- **중복 결정 방지**: 이미 결정/만료된 승인에 대한 재요청은 `409 Conflict`.
+- **스캐폴딩 데모**: 채팅 텍스트가 `!demo-approval <요약>` 로 시작하면 위 전체 흐름을 스텁으로 시뮬레이션한다 (`demo.high_risk_action`, risk=high).
+- **알림**: 승인 요청은 `notification_outbox` 에도 적재되어 앱이 폴링(`GET .../notifications/outbox`)이나 WS 로 받을 수 있다.
+
+### 3.5 이벤트 버스
+
+모든 상태 변화는 이벤트 봉투 하나로 흐른다.
+
+```json
+{ "type": "chat.delta", "ts": "2026-12-25T12:00:00+00:00", "data": { "...": "..." } }
+```
+
+| 이벤트 | 대상 | data |
+| --- | --- | --- |
+| `session.ready` | WS 클라이언트 | `connection_id`, `server_time` |
+| `chat.accepted` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id` |
+| `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta` |
+| `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text` |
+| `task.updated` | WS 브로드캐스트 | `task` |
+| `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |
+| `notification.created` | WS 브로드캐스트 | `notification` (outbox 항목) |
+| `pong`, `error` | 해당 WS 연결 | `server_time` / `code`, `message` |
+
+- **Week 1**: `app/events.py` 의 인프로세스 `EventBus` (구독자별 `asyncio.Queue`). 느린 구독자는 이벤트를 건너뛴다.
+- **Day 2**: 동일 인터페이스(`subscribe/publish/unsubscribe`)로 **Redis Streams**(`XADD`/`XREADGROUP`) 구현으로 교체 → 런타임을 여러 프로세스로 늘려도 이벤트가 유지되고, 내구성이 생긴다.
+- **WebSocket `/ws/chat`**: 인증된 연결마다 버스 구독자 하나를 만들고, 수신한 버스 이벤트를 그대로 JSON 프레임으로 전달한다.
+
+### 3.6 메모리
+
+일반적인 오픈소스 조합을 그대로 쓴다 — 특수한 내부 구조 없이 **SQL 로그 + 벡터 검색**이 전부다.
+
+| 계층 | 저장소 | 내용 |
+| --- | --- | --- |
+| 대화 로그 | PostgreSQL `conversations`, `messages` (또는 단일 사용자 로컬은 SQLite) | 사용자/어시스턴트/시스템/툴 메시지 원문, 시각 |
+| 장기 기억 | PostgreSQL `memories (content, embedding VECTOR(1536), metadata JSONB, namespace)` + **pgvector** HNSW (cosine) | 사용자가 기억하길 원하는 사실·선호·메모. 검색은 임베딩 코사인 유사도 + namespace 필터 |
+| 단기 상태 | Redis | 진행 중 태스크/락, 최근 컨텍스트 버퍼, 레이트 리밋, 이벤트 스트림 |
+| 작업 기록 | PostgreSQL `tasks`, `approvals`, `audit_log` | 태스크 상태, 승인 이력, 실행 감사 |
+| 기기 알림 | PostgreSQL `device_notifications`, `notification_outbox` | 사용자가 허용한 알림의 동기화 |
+
+- **스키마**: `server/db/init.sql` (docker-compose 기동 시 자동 적용).
+- **삽입/검색 예시 (Day 2 예정)**
+
+  ```sql
+  INSERT INTO memories (namespace, content, embedding, metadata)
+  VALUES ('default', '사용자는 주말 오전에 정기 정산을 한다', $1::vector, '{"source":"chat"}');
+
+  SELECT content, 1 - (embedding <=> $1::vector) AS score
+  FROM memories
+  WHERE namespace = 'default'
+  ORDER BY embedding <=> $1::vector
+  LIMIT 5;
+  ```
+
+- **소유·통제**: export/전체 삭제 API 와 UI 를 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
+- **Week 1**: `app/store.py` 인메모리 구현이 같은 메서드 시그니처를 제공 → Day 2 에 `PostgresStore` 로 교체.
+
+### 3.7 툴 레이어와 브라우저 워커 (`app/tools/browser_worker.py`)
+
+**툴 레지스트리** (Week 2): `name`, `description`, `parameters(JSON Schema)`, `risk(low|medium|high)`, `handler`.
+모델의 `tool_calling` 결과는 레지스트리에서 위험도를 확인한 뒤 승인 게이트를 통과해야 실행된다.
+
+**브라우저 워커 — 합법적·안정적인 세션 유지**
+
+```text
+런타임(OCI 또는 다른 기기)
+   │  CDP  (Chrome DevTools Protocol, http://<맥북-tailscale-ip>:9222)
+   │  사설 터널(Tailscale/WireGuard)로만 접근
+   ▼
+사용자 소유 맥북의 Chrome  ── 집 IP, 사용자가 직접 로그인한 프로필
+   · --remote-debugging-port=9222 --user-data-dir="$HOME/.open-pickle/chrome-profile"
+```
+
+- `BrowserWorkerConfig`: `mode(local_cdp|profile)`, `cdp_url`, `allowed_domains`, `navigation_timeout_ms`, `max_steps_per_task`.
+- **허용 목록**: `allowed_domains` 는 서브도메인 포함 매칭. 비어 있으면 **모든 탐색 차단**(안전 기본값). 벗어나면 `BrowserPolicyError`.
+- **사람 확인 처리 (우회 금지)**: 제목/본문에서 마커(`captcha`, `are you a robot`, `로봇이 아닙니다`, `2단계 인증` …)를 찾으면
+  `PageState.needs_human_verification=True` / `HumanVerificationRequired` 로 멈춘다.
+  오케스트레이터는 태스크를 `waiting_approval` 로 두고 사용자에게 안내한다 —
+  사용자가 자기 기기 화면에서 직접 완료하면 워커가 이어서 진행한다. **자동 풀이·우회 코드는 넣지 않는다.**
+- **클릭·제출**: `click()` 처럼 부수 효과가 있는 동작은 항상 승인 게이트(high) 뒤에서 호출한다.
+- **Week 1 구현**: `start()` (CDP 연결), `open/snapshot/read_text/click/fill/screenshot`, 사람 확인 감지, 도메인 정책. Day 6 에서 오케스트레이터·승인 게이트와 연결.
+
+### 3.8 AR 글래스 BLE 허브 확장 포인트
+
+Week 1 에는 인터페이스 자리만 잡아 둔다 (권한은 Manifest 에 선언, 코드 미사용).
+
+```text
+AR 글래스 (BLE peripheral)
+     ▲  GATT: OpenPickle Audio Service / Display Service
+     │
+Android (BLE central hub — VoiceSessionService 옆 HubService 로 추가)
+     ├─ 음성 업링크: 글래스 마이크 → BLE → Android → /ws/voice → 런타임 → Gemini Live
+     ├─ 음성 다운링크: Gemini Live → 런타임 → /ws/voice → Android → BLE → 글래스 스피커
+     └─ 이벤트 표시: approval.requested / chat.completed → 글래스 HUD (승인은 폰 터치로)
+```
+
+- 확장 지점: `service/` 아래 `BleGlassesHub` (GATT 클라이언트, 오디오 라우팅) + `ChatScreen` 이 구독하는 `SessionEventBus`.
+- 권한: `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` (`neverForLocation`), `uses-feature bluetooth_le required=false`.
+- 보안: 글래스는 페어링된 기기만, 승인 같은 되돌리기 어려운 결정은 글래스에서 하지 않고 폰 터치 승인으로 유지한다.
+
+---
+
+## 4. 주요 데이터 흐름
+
+### 4.1 채팅 스트리밍
+
+```text
+App              Runtime API         Store            Router           EventBus → WS
+ │ POST /api/v1/chat/messages          │                │                    │
+ │───────────────►│ add user msg, task │                │                    │
+ │◄── 202 {task_id, conversation_id} ──│                │                    │
+ │                │ task.updated ──────────────────────────────────────────►│
+ │                │ router.stream(REASONING)           │                    │
+ │                │───────────────────────────────────►│ Stub/DeepSeek      │
+ │                │◄── chunk ──────────────────────────│                    │
+ │                │ chat.delta ───────────────────────────────────────────►│──► App
+ │                │ ... (반복)                                               │
+ │                │ chat.completed + task.updated ────────────────────────►│──► App
+```
+
+### 4.2 고위험 작업 승인
+
+```text
+오케스트레이터 ── 툴 호출(high) ──► Approval(pending) 생성
+        │  approval.requested + notification.created  → WS / outbox
+        ▼
+App: ApprovalCard 표시 ── 사용자 [승인] 터치 ──► POST /api/v1/approvals/{id}/decision {approve}
+        │                                              또는 WS {"type":"approval.decision",...}
+        ▼
+Runtime: approval.decided_at 기록 → task running → 툴 실행 → chat.completed + task.updated
+        └─ [거절] 또는 TTL 만료 → approval rejected/expired → task canceled (기본 거절)
+```
+
+### 4.3 음성 세션 (Day 5 완성)
+
+```text
+App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id, token, relay_websocket_url}
+        │ AudioRecord 16kHz PCM16
+        ▼
+   WSS /ws/voice?session_id&token  ◄──►  Runtime 오디오 브리지  ◄──►  Gemini Live (BYOK)
+        │ AudioTrack 24kHz PCM16
+        ▼
+직접 발화한 대화는 conversation_id 로 대화 로그에 기록된다.
+```
+
+### 4.4 브라우저 자동화 (사람 확인 시 정지)
+
+```text
+태스크 → browser.open(url) [허용 도메인 검사] → CDP 연결(내 맥북 Chrome)
+   ├─ 정상: PageState 반환 → 요약 → 필요 시 승인 게이트
+   └─ 사람 확인 감지: waiting_approval + "본인 기기에서 완료해 주세요" 안내 (우회 없음)
+```
+
+---
+
+## 5. 배포 토폴로지와 네트워크
+
+| 시나리오 | 런타임 위치 | 앱 → 런타임 | 브라우저 워커 |
+| --- | --- | --- | --- |
+| 개발 | 노트북 + emulator | `http://10.0.2.2:8000` | 로컬 Chrome CDP |
+| 개인 운영 A | OCI 인스턴스 (docker compose) | Tailscale MagicDNS `https://<host>.ts.net` | 맥북 Chrome CDP over Tailscale |
+| 개인 운영 B | 집 맥북 (docker compose) | 같은 사설망 `https://<mac>.ts.net` | 같은 맥북 localhost CDP |
+
+- 공용 인터넷에 포트를 열지 않는다. 노출이 필요하면 사설 VPN(Tailscale/WireGuard) + HTTPS 리버스 프록시.
+- 앱의 `network_security_config.xml` 은 사설 도메인 외 평문을 막는다.
+- `docker compose` 서비스: `api`(8000), `postgres`(5432, pgvector), `redis`(6379), `browser-worker`(선택 프로필).
+
+---
+
+## 6. 보안·프라이버시
+
+- **인증**: `OPEN_PICKLE_API_TOKEN` (Bearer). WebSocket 은 `?token=` 또는 Authorization 헤더. 상수 시간 비교(`secrets.compare_digest`).
+- **비밀 분리**: 모델 API 키는 런타임 `.env` 에만. 앱에는 페어링 토큰만. `/health`, `/api/v1/models` 는 키 값을 노출하지 않는다.
+- **승인·감사**: 고위험 작업은 승인 없이 불가, 모든 결정·실행은 `audit_log`(actor, action, target, detail)에 남긴다 (Day 2 연결).
+- **최소 권한**: Android 권한 최소화, BLE 는 미사용이어도 동작. 브라우저는 도메인 허용 목록 + 승인된 동작만.
+- **오류 응답**: 내부 예외 스택 대신 `{"error": {code, message}}` 만 반환.
+- **데이터 삭제/내보내기**: 모든 데이터가 내 PostgreSQL 한 곳에 있으므로 `pg_dump` 또는 API 로 그대로 가져가고 지울 수 있다.
+
+---
+
+## 7. API 요약
+
+전체 명세: [`docs/openapi.yaml`](openapi.yaml) · 자동 문서: `http://localhost:8000/docs`
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/health` | 헬스체크 (인증 없음) |
+| GET | `/api/v1/models` | BYOK 프로바이더 목록/설정 여부 |
+| POST | `/api/v1/chat/messages` | 메시지 전송 (202, 태스크 시작) |
+| GET | `/api/v1/chat/messages` | 대화 로그 |
+| GET | `/api/v1/tasks`, `/api/v1/tasks/{task_id}` | 태스크 목록/상태 |
+| GET | `/api/v1/approvals`, `/api/v1/approvals/{approval_id}` | 승인 요청 목록/단건 |
+| POST | `/api/v1/approvals/{approval_id}/decision` | 승인/거절 |
+| POST | `/api/v1/devices/register` | 기기 등록 |
+| POST | `/api/v1/devices/{device_id}/notifications/sync` | 기기 알림 → 런타임 |
+| GET | `/api/v1/devices/{device_id}/notifications/outbox` | 런타임 → 기기 알림 |
+| POST | `/api/v1/voice/sessions` | 음성 세션 발급 (스텁) |
+| WS | `/ws/chat?token=` | 스트리밍 채팅·승인·태스크 이벤트 |
+| WS | `/ws/voice?session_id=&token=` | 음성 오디오 릴레이 (스텁) |
+
+---
+
+## 8. 비목표 (명시)
+
+- 캡차·봇 차단·2단계 인증의 자동 우회·풀이, 탐지 회피
+- 앱이나 제3자 서버에 모델 키·대화 데이터 저장
+- 승인 없는 발송·결제·삭제·공개 게시
+- 멀티테넌트 SaaS, 조직/과금 기능
+
+---
+
+## 9. 확장 로드맵
+
+| 시기 | 내용 |
+| --- | --- |
+| Day 2 | `PostgresStore`(pgvector) + Redis Streams 이벤트 버스 + 감사 로그 연결 |
+| Day 3~4 | DeepSeek 툴콜 루프, 승인 게이트 실연동, Android 스트리밍 E2E |
+| Day 5 | Gemini Live 음성 세션 (`/ws/voice` 오디오 브리지) |
+| Day 6 | Playwright 브라우저 워커 → 승인 게이트 연동, 사람 확인 시 사용자 인계 |
+| Day 7 | 기기 알림 리스너, APK 빌드, 데모 시나리오, 문서 마감 |
+| Week 2+ | 기억 검색/편집 UI, 스케줄러, AR 글래스 BLE 허브, 비용/사용량 대시보드 |

@@ -1,0 +1,71 @@
+name: open-pickle
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: open-pickle-api
+    env_file:
+      - .env
+    environment:
+      OPEN_PICKLE_DATABASE_URL: postgresql://openpickle:openpickle@postgres:5432/openpickle
+      OPEN_PICKLE_REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: open-pickle-postgres
+    environment:
+      POSTGRES_USER: openpickle
+      POSTGRES_PASSWORD: openpickle
+      POSTGRES_DB: openpickle
+    ports:
+      - "5432:5432"
+    volumes:
+      - openpickle_pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openpickle -d openpickle"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: open-pickle-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - openpickle_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # 선택 사항: 브라우저 워커를 컨테이너에서 띄울 때 사용
+  #   docker compose --profile browser up -d browser-worker
+  # (기본 추천은 사용자 소유 맥북의 로그인된 Chrome 에 CDP 로 연결하는 것입니다)
+  browser-worker:
+    profiles: ["browser"]
+    image: mcr.microsoft.com/playwright/python:v1.49.0-noble
+    container_name: open-pickle-browser
+    working_dir: /app
+    command: ["python", "-c", "print('browser worker placeholder — app/tools/browser_worker.py 참고')"]
+    volumes:
+      - ./:/app:ro
+    restart: "no"
+
+volumes:
+  openpickle_pgdata:
+  openpickle_redisdata:

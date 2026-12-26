@@ -1,0 +1,238 @@
+# 안 기어오르는 오픈 피클 (Open Pickle)
+
+> **사용자가 100% 소유·제어하는 오픈소스 개인 AI 비서.**
+> 얇은 Android 앱 + 내가 직접 돌리는 개인 런타임(FastAPI) + BYOK 멀티모델 라우터.
+
+---
+
+## 왜 "안 기어오르는" 오픈 피클인가
+
+- **내 위에 올라앉지 않는다.** 클라우드에 내 데이터를 넘기거나, 내 이름으로 말하거나, 내가 승인하지 않은 일을 하지 않는다.
+- **100% 내 소유.** 대화 로그, 기억(메모리), API 키, 자동화 규칙은 전부 내 런타임(집 맥북 또는 내 OCI 서버)에만 있다.
+- **BYOK (Bring Your Own Key).** 음성은 Gemini Live, 추론·비전·툴콜은 DeepSeek Flash 계열 등 — 프로바이더를 내가 골라 끼운다.
+- **고위험 작업은 내 손으로.** 메시지 발송, 결제, 삭제, 공개 게시처럼 되돌리기 어려운 일은 항상 내 터치 승인을 거친다.
+- **플랫폼 규칙을 지킨다.** 캡차·2단계 인증 같은 사람 확인을 우회하거나 자동 풀이하지 않는다. 대신 내 소유 기기(집 IP의 맥북)의 로그인된 브라우저 세션을 합법적으로 빌려 쓴다.
+
+---
+
+## 아키텍처 한눈에 보기
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│  Android — Thin APK (Kotlin + Jetpack Compose)                             │
+│  ChatScreen · ApprovalCard · VoiceSessionService(포그라운드) · BLE 허브(확장) │
+│  모델 API 키 없음 · 대화 DB 없음 · Bearer 페어링 토큰만 보관                     │
+└───────────────┬──────────────────────────────────────────┬─────────────────┘
+                │ HTTPS REST  /api/v1/*                    │ WSS /ws/chat · /ws/voice
+                ▼                                          ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  Open Pickle 개인 런타임 (FastAPI · OCI 또는 맥북 · docker compose)             │
+│                                                                            │
+│   API 레이어 ──► 오케스트레이터 ──► 승인 게이트 ──► 이벤트 버스(Redis Streams)    │
+│                       │                 │                                  │
+│        ┌──────────────┼─────────────────┼────────────────────┐             │
+│        ▼              ▼                 ▼                    ▼             │
+│   모델 라우터(BYOK)  메모리(pgvector  툴 레지스트리         스케줄러          │
+│   · Gemini Live     + Postgres +    · Playwright 브라우저   (cron)          │
+│   · DeepSeek Flash    Redis)          · 파일/CLI, 알림 …                    │
+└────────┬───────────────────────────────────────────┬───────────────────────┘
+         │ BYOK API 호출 (내 키)                       │ CDP (Tailscale 사설망)
+         ▼                                           ▼
+  Gemini Live / DeepSeek …                 내 소유 맥북의 Chrome (집 IP · 로그인 세션)
+                                            사람 확인은 내가 직접 — 우회·자동 풀이 없음
+```
+
+자세한 설계는 [`docs/architecture.md`](docs/architecture.md), API 명세는 [`docs/openapi.yaml`](docs/openapi.yaml),
+1주차 일정은 [`docs/week1-mvp.md`](docs/week1-mvp.md) 를 보세요.
+
+---
+
+## 저장소 구조
+
+```text
+open-pickle/
+├── README.md                     ← 이 문서
+├── docs/
+│   ├── architecture.md           ← 전체 설계 (컴포넌트·데이터 흐름·보안·확장점)
+│   ├── openapi.yaml              ← 앱 ↔ 런타임 REST/WebSocket OpenAPI 3.1 명세
+│   └── week1-mvp.md              ← Day 1~7 체크리스트와 완료 기준(DoD)
+├── server/                       ← 개인 런타임 (Python 3.12 + FastAPI)
+│   ├── pyproject.toml
+│   ├── .env.example
+│   ├── Dockerfile
+│   ├── docker-compose.yml        ← api + postgres(pgvector) + redis
+│   ├── db/init.sql               ← Postgres + pgvector 초기 스키마
+│   └── app/
+│       ├── main.py               ← health · chat · tasks · approvals · devices · voice · WS
+│       ├── config.py             ← 환경 변수 설정 (pydantic-settings)
+│       ├── schemas.py            ← API 스키마 (openapi.yaml 과 1:1)
+│       ├── store.py              ← Week 1 인메모리 저장소 (Day 2 Postgres로 교체)
+│       ├── events.py             ← 인프로세스 이벤트 버스 (Day 2 Redis Streams로 교체)
+│       ├── router/model_router.py← BYOK 프로바이더 인터페이스 + 라우터 (Stub/DeepSeek/Gemini Live)
+│       └── tools/browser_worker.py ← Playwright 연동 스텁 (본인 맥북 Chrome CDP)
+└── android/                      ← Thin Android APK (Kotlin + Jetpack Compose)
+    ├── settings.gradle.kts · build.gradle.kts · gradle.properties
+    ├── gradle/libs.versions.toml
+    └── app/
+        ├── build.gradle.kts
+        └── src/main/
+            ├── AndroidManifest.xml
+            ├── java/com/openpickle/app/
+            │   ├── MainActivity.kt
+            │   ├── data/RuntimeApiClient.kt
+            │   ├── ui/ChatScreen.kt
+            │   └── service/VoiceSessionService.kt
+            └── res/ (strings · themes · network_security_config)
+```
+
+---
+
+## 1주차 MVP 범위 (요약)
+
+| 영역 | 1주차에 하는 것 | 상태 |
+| --- | --- | --- |
+| 런타임 API | 헬스체크, 채팅 접수, 스트리밍 WS, 태스크 조회, 승인/거절, 기기 알림 동기화 | 스캐폴딩 완료 |
+| 모델 라우터 | BYOK 인터페이스 + StubProvider + DeepSeek(OpenAI 호환) 스트리밍 + Gemini Live 스텁 | 스캐폴딩 완료 |
+| 승인 게이트 | 고위험 작업 → 승인 요청 → 터치 승인/거절/TTL 만료(기본 거절) | 스캐폴딩 완료 |
+| Android 앱 | 채팅 UI, 승인 카드, WebSocket 스트리밍, 포그라운드 음성 세션 껍데기 | 스캐폴딩 완료 |
+| 브라우저 워커 | 본인 맥북 Chrome CDP 연결 인터페이스, 도메인 허용목록, 사람 확인 시 정지 | 스텁 |
+| 저장소/이벤트 버스 | docker-compose(Postgres+pgvector, Redis) + 초기 스키마, Week 1 은 인메모리 구현 | 준비 완료 |
+
+상세 체크리스트와 완료 기준은 [`docs/week1-mvp.md`](docs/week1-mvp.md).
+
+---
+
+## 빠른 시작
+
+### 1) 개인 런타임 — 로컬 실행
+
+```bash
+cd open-pickle/server
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,browser]"
+cp .env.example .env
+# .env 에서 OPEN_PICKLE_API_TOKEN 을 반드시 바꾸세요.
+# (선택) DEEPSEEK_API_KEY / GEMINI_API_KEY 를 넣으면 실제 모델이 붙습니다. 비워 두면 스텁 모델로 동작합니다.
+
+docker compose up -d postgres redis     # 선택: DB/Redis (Week 1 런타임은 인메모리로도 동작)
+uvicorn app.main:app --reload --port 8000
+```
+
+- API 문서(자동): <http://localhost:8000/docs>
+- 헬스체크: <http://localhost:8000/health>
+
+### 2) Docker Compose 로 한 번에
+
+```bash
+cd open-pickle/server
+cp .env.example .env   # 토큰/키 설정
+docker compose up --build -d
+curl -s http://localhost:8000/health
+```
+
+### 3) Android 앱
+
+```bash
+# android/ 를 Android Studio 에서 열거나, Gradle 이 설치되어 있으면:
+cd open-pickle/android
+gradle wrapper          # wrapper 파일이 없는 경우 한 번 생성 (Android Studio 로 열면 자동 안내)
+./gradlew :app:assembleDebug
+```
+
+- 런타임 주소/토큰은 `android/gradle.properties` 의 `openpickle.runtimeUrl`, `openpickle.apiToken` 으로 주입됩니다
+  (개인 토큰은 커밋하지 말고 `~/.gradle/gradle.properties` 에 덮어쓰세요).
+- 에뮬레이터에서 호스트 런타임: `http://10.0.2.2:8000`
+- 실기기 + Tailscale: `https://<런타임-호스트>.ts.net` (HTTPS 강제, 평문은 localhost/10.0.2.2/*.ts.net 만 허용)
+
+### 4) 동작 확인 (curl)
+
+```bash
+cd open-pickle/server
+TOKEN=$(grep '^OPEN_PICKLE_API_TOKEN=' .env | cut -d= -f2-)
+
+# 헬스체크
+curl -s http://localhost:8000/health
+
+# 1. 일반 채팅 (202 접수 → WS 로 스트리밍)
+curl -s -X POST http://localhost:8000/api/v1/chat/messages \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"text":"안녕 오픈 피클, 오늘 할 일 정리해 줘"}'
+
+# 2. 고위험 작업 승인 흐름 데모
+curl -s -X POST http://localhost:8000/api/v1/chat/messages \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"text":"!demo-approval 받은편지함 정리 메일 발송"}'
+
+# 3. 대기 중인 승인 확인 → 승인/거절
+curl -s "http://localhost:8000/api/v1/approvals?status=pending" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST "http://localhost:8000/api/v1/approvals/<approval_id>/decision" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"decision":"approve","note":"확인 후 발송"}'
+
+# 4. 태스크 상태
+curl -s "http://localhost:8000/api/v1/tasks" -H "Authorization: Bearer $TOKEN"
+```
+
+WebSocket 스트리밍 (`websocat` 예시):
+
+```bash
+websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
+# 연결되면 session.ready 수신. 아래를 입력:
+# {"type":"chat.message","text":"스트리밍 테스트"}
+# → chat.accepted → chat.delta* → chat.completed → task.updated 수신
+```
+
+---
+
+## 주요 환경 변수 (`server/.env.example`)
+
+| 변수 | 설명 |
+| --- | --- |
+| `OPEN_PICKLE_API_TOKEN` | 앱 ↔ 런타임 공유 Bearer 토큰 (반드시 변경) |
+| `OPEN_PICKLE_PUBLIC_BASE_URL` | 앱이 접속할 런타임 주소 (WS URL 계산에 사용) |
+| `OPEN_PICKLE_DATABASE_URL` / `OPEN_PICKLE_REDIS_URL` | Postgres(pgvector) / Redis |
+| `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
+| `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
+| `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
+| `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 만료 시 기본 거절 |
+| `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
+| `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 워커가 탐색할 수 있는 도메인 허용 목록 (쉼표 구분) |
+
+---
+
+## 브라우저 워커: 내 맥북 세션을 쓰는 방법
+
+```bash
+# 내 맥북에서 (집 IP, 로그인된 프로필)
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 \
+  --user-data-dir="$HOME/.open-pickle/chrome-profile"
+```
+
+- Chrome 은 `127.0.0.1:9222` 에만 열립니다. 원격 런타임은 Tailscale 같은 사설 터널을 통해서만 접속합니다.
+- 페이지에 사람 확인(캡차, 2단계 인증 등)이 나오면 워커는 **우회하지 않고 멈춥니다**. 사용자가 자기 화면에서 직접 완료하면 이어서 진행합니다.
+
+---
+
+## 하지 않는 것 (Non-goals)
+
+- 캡차·봇 차단·2단계 인증의 자동 우회/풀이
+- 모델 API 키나 대화 데이터를 앱(APK)이나 제3자 서버에 보관
+- 사용자 승인 없는 발송·결제·삭제·공개 게시
+- 멀티테넌트 SaaS — 런타임은 1인(나) 소유를 전제로 한다
+
+---
+
+## 로드맵 (Week 2+)
+
+- Day 2: 인메모리 저장소 → PostgreSQL(pgvector) + Redis Streams 실제 구현
+- Day 3~4: 모델 라우터 실연동(툴콜 루프), 승인 게이트 + Android 스트리밍 E2E
+- Day 5: Gemini Live 음성 세션(`/ws/voice` 오디오 릴레이)
+- Day 6: Playwright 브라우저 워커 + 승인 게이트 연동
+- Week 2+: 기기 알림 리스너, 스케줄러, AR 글래스 BLE 허브, 기억 검색 UI
+
+---
+
+## 라이선스
+
+오픈소스 공개 전 확정 예정입니다 (제안: Apache-2.0 또는 MIT).

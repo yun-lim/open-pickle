@@ -1,0 +1,726 @@
+"""Open Pickle Runtime — Week 1 FastAPI 스캐폴딩.
+
+REST
+  GET  /health
+  GET  /api/v1/models
+  POST /api/v1/chat/messages            채팅 메시지 전송 (비동기 실행 시작)
+  GET  /api/v1/chat/messages            대화 로그 조회
+  GET  /api/v1/tasks                    태스크 목록
+  GET  /api/v1/tasks/{task_id}          태스크 상태 조회
+  GET  /api/v1/approvals                승인 요청 목록
+  GET  /api/v1/approvals/{approval_id}  승인 요청 단건
+  POST /api/v1/approvals/{approval_id}/decision   승인/거절
+  POST /api/v1/devices/register         기기 등록
+  POST /api/v1/devices/{device_id}/notifications/sync     기기 알림 -> 런타임 동기화
+  GET  /api/v1/devices/{device_id}/notifications/outbox   런타임 -> 기기 알림(outbox)
+  POST /api/v1/voice/sessions           음성 세션 생성 (스텁)
+
+WebSocket
+  /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
+  /ws/voice?session_id=&token= 음성 오디오 릴레이 스텁 (Day 5 연결)
+
+문서: docs/openapi.yaml
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Annotated, Any
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from . import schemas as s
+from .config import Settings, get_settings
+from .events import EventBus, utcnow
+from .router.model_router import Capability, ModelRequest, ModelRouter, build_default_router
+from .store import (
+    ApprovalAlreadyDecided,
+    ApprovalNotFound,
+    InMemoryStore,
+    new_id,
+)
+
+logger = logging.getLogger("open_pickle")
+
+# 채팅 텍스트가 이 접두사로 시작하면 고위험 작업 승인 흐름을 시뮬레이션한다 (스캐폴딩 데모용).
+# 예) "!demo-approval 받은편지함 정리 메일 발송"
+DEMO_APPROVAL_TRIGGER = "!demo-approval"
+
+
+@dataclass
+class Runtime:
+    settings: Settings
+    store: InMemoryStore
+    bus: EventBus
+    router: ModelRouter
+
+    async def publish(self, event_type: str, data: dict[str, Any]) -> None:
+        await self.bus.publish(event_type, data)
+
+
+def build_runtime(settings: Settings) -> Runtime:
+    return Runtime(
+        settings=settings,
+        store=InMemoryStore(),
+        bus=EventBus(),
+        router=build_default_router(settings),
+    )
+
+
+def get_runtime(request: Request) -> Runtime:
+    return request.app.state.runtime
+
+
+RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
+
+
+def _check_bearer(rt: Runtime, authorization: str | None) -> None:
+    expected = rt.settings.api_token
+    if not authorization:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="missing Authorization header",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    scheme, _, token = authorization.partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authorization: Bearer <api_token> 형식이어야 합니다",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not secrets.compare_digest(token, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid api token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def require_token(
+    rt: RuntimeDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    _check_bearer(rt, authorization)
+
+
+AuthDep = Annotated[None, Depends(require_token)]
+
+
+def _bearer_from_header(value: str | None) -> str | None:
+    if not value:
+        return None
+    scheme, _, token = value.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return token.strip() or None
+
+
+def _ws_event(event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+    return {"type": event_type, "ts": utcnow().isoformat(), "data": data}
+
+
+def _ws_error(code: str, message: str) -> dict[str, Any]:
+    return _ws_event("error", {"code": code, "message": message})
+
+
+# ---------------------------------------------------------------------------
+# 채팅 / 승인 실행 흐름 (REST 와 WebSocket 이 함께 사용)
+# ---------------------------------------------------------------------------
+
+
+async def _create_chat_run(
+    rt: Runtime,
+    text: str,
+    conversation_id: str | None,
+    client_message_id: str | None = None,
+) -> s.ChatMessageResponse:
+    """사용자 메시지를 저장하고 백그라운드 태스크를 시작한다."""
+    conv_id = rt.store.ensure_conversation(conversation_id)
+    user_message = rt.store.add_message(conv_id, "user", text)
+    task = rt.store.create_task(kind="chat", conversation_id=conv_id, title=text.strip()[:60])
+    run_id = new_id("run")
+    logger.info(
+        "chat run created run_id=%s task_id=%s client_message_id=%s",
+        run_id,
+        task.id,
+        client_message_id,
+    )
+    asyncio.create_task(_run_chat(rt, task.id, conv_id, text))
+    return s.ChatMessageResponse(
+        message_id=user_message.id,
+        conversation_id=conv_id,
+        run_id=run_id,
+        task_id=task.id,
+        status=task.status,
+        created_at=user_message.created_at,
+    )
+
+
+async def _run_chat(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
+    task = rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
+    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+
+    if text.strip().startswith(DEMO_APPROVAL_TRIGGER):
+        await _run_approval_demo(rt, task_id, conversation_id, text)
+        return
+
+    message_id = new_id("msg")
+    collected: list[str] = []
+    try:
+        request = ModelRequest(
+            capability=Capability.REASONING,
+            prompt=text,
+            conversation_id=conversation_id,
+            metadata={"task_id": task_id},
+        )
+        async for chunk in rt.router.stream(request):
+            if not chunk.text:
+                continue
+            collected.append(chunk.text)
+            await rt.publish(
+                "chat.delta",
+                {
+                    "conversation_id": conversation_id,
+                    "task_id": task_id,
+                    "message_id": message_id,
+                    "delta": chunk.text,
+                },
+            )
+        reply = "".join(collected).strip() or "(빈 응답)"
+        rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
+        task = rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
+        await rt.publish(
+            "chat.completed",
+            {
+                "conversation_id": conversation_id,
+                "task_id": task_id,
+                "message_id": message_id,
+                "text": reply,
+            },
+        )
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("chat task failed: %s", task_id)
+        task = rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=str(exc))
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        await rt.publish("error", {"code": "chat_failed", "message": str(exc)})
+
+
+async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
+    """고위험 툴 호출 → 승인 요청 → (승인/거절/만료) → 태스크 완료까지의 스텁 흐름."""
+    summary = text.strip()[len(DEMO_APPROVAL_TRIGGER) :].strip() or "고위험 작업 예시"
+    approval = rt.store.create_approval(
+        task_id=task_id,
+        conversation_id=conversation_id,
+        tool_name="demo.high_risk_action",
+        summary=summary,
+        risk=s.RiskLevel.HIGH,
+        arguments={"requested_text": text.strip()},
+        ttl_seconds=rt.settings.approval_ttl_seconds,
+    )
+    task = rt.store.update_task(
+        task_id, status=s.TaskStatus.WAITING_APPROVAL, approval_id=approval.id, title=summary[:60]
+    )
+    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    await rt.publish("approval.requested", {"approval": approval.model_dump(mode="json")})
+
+    # 기기 알림(outbox): 등록된 기기마다, 없으면 broadcast 로 1건 적재
+    target_devices = list(rt.store.devices.keys()) or ["broadcast"]
+    for device_id in target_devices:
+        notification = rt.store.add_outbox(
+            device_id,
+            kind="approval_requested",
+            title="승인이 필요해요",
+            body=summary,
+            approval_id=approval.id,
+            payload={"approval_id": approval.id, "task_id": task_id},
+        )
+        await rt.publish("notification.created", {"notification": notification.model_dump(mode="json")})
+
+    waiter = rt.store.approval_waiters.get(approval.id)
+    try:
+        if waiter is None:
+            raise asyncio.TimeoutError
+        decision = await asyncio.wait_for(waiter, timeout=rt.settings.approval_ttl_seconds)
+    except asyncio.TimeoutError:
+        rt.store.pop_waiter(approval.id)
+        expired = rt.store.expire_approval(approval.id)
+        if expired is not None:
+            await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
+        task = rt.store.update_task(
+            task_id,
+            status=s.TaskStatus.CANCELED,
+            error="승인 시간이 만료되어 거절되었습니다 (기본 거절)",
+        )
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        return
+
+    if decision != "approve":
+        # decide 엔드포인트가 이미 task를 canceled 로 바꿔 두었다.
+        return
+
+    message_id = new_id("msg")
+    reply = f"[스텁] 승인된 고위험 작업을 실행했습니다: {summary}"
+    rt.store.add_message(conversation_id, "assistant", reply, task_id=task_id, message_id=message_id)
+    task = rt.store.update_task(task_id, status=s.TaskStatus.COMPLETED, progress=1.0, result=reply)
+    await rt.publish(
+        "chat.completed",
+        {
+            "conversation_id": conversation_id,
+            "task_id": task_id,
+            "message_id": message_id,
+            "text": reply,
+        },
+    )
+    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+
+
+async def _apply_approval_decision(
+    rt: Runtime, approval_id: str, decision: str, note: str | None
+) -> tuple[s.Approval, s.Task]:
+    approval = rt.store.decide_approval(approval_id, decision, note)
+    task = rt.store.tasks.get(approval.task_id)
+    if task is None:
+        raise ApprovalNotFound(approval_id)
+    if approval.status == s.ApprovalStatus.APPROVED:
+        task = rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
+    else:
+        task = rt.store.update_task(
+            task.id, status=s.TaskStatus.CANCELED, error="사용자가 승인을 거절했습니다"
+        )
+    await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
+    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    return approval, task
+
+
+# ---------------------------------------------------------------------------
+# 앱 생성
+# ---------------------------------------------------------------------------
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    runtime = build_runtime(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        logger.info(
+            "Open Pickle Runtime %s starting (env=%s, stub_only=%s)",
+            settings.version,
+            settings.env,
+            runtime.router.is_stub_only,
+        )
+        yield
+        logger.info("Open Pickle Runtime stopped")
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.version,
+        description="Open Pickle 개인 런타임 API — 사용자가 100% 소유·제어하는 오픈소스 개인 AI 비서",
+        lifespan=lifespan,
+        docs_url="/docs",
+        redoc_url=None,
+    )
+    app.state.runtime = runtime
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # --- 공통 오류 형식 {"error": {"code", "message", "details"}} ---
+
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+        code_map = {
+            400: "bad_request",
+            401: "unauthorized",
+            403: "forbidden",
+            404: "not_found",
+            409: "conflict",
+            422: "validation_error",
+        }
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "code": code_map.get(exc.status_code, "http_error"),
+                    "message": str(exc.detail),
+                }
+            },
+            headers=getattr(exc, "headers", None),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "error": {
+                    "code": "validation_error",
+                    "message": "요청 값이 올바르지 않습니다",
+                    "details": {"errors": jsonable_encoder(exc.errors())},
+                }
+            },
+        )
+
+    # --- 시스템 ---
+
+    @app.get("/health", response_model=s.HealthResponse, tags=["system"])
+    async def health(rt: RuntimeDep) -> s.HealthResponse:
+        configured = [name for name, ok in rt.settings.provider_keys_present.items() if ok]
+        dependencies = [
+            s.DependencyStatus(name="database", ok=True, detail="in-memory store (Week 1 stub)"),
+            s.DependencyStatus(name="redis", ok=True, detail="in-process event bus (Week 1 stub)"),
+            s.DependencyStatus(
+                name="model_router",
+                ok=True,
+                detail="stub" if rt.router.is_stub_only else "byok",
+            ),
+        ]
+        return s.HealthResponse(
+            status="ok",
+            service=rt.settings.app_name,
+            version=rt.settings.version,
+            env=rt.settings.env,
+            time=utcnow(),
+            dependencies=dependencies,
+            providers_configured=configured,
+        )
+
+    @app.get("/api/v1/models", response_model=s.ModelListResponse, tags=["system"])
+    async def list_models(rt: RuntimeDep, _: AuthDep = None) -> s.ModelListResponse:
+        return s.ModelListResponse(
+            models=[s.ModelInfo(**m) for m in rt.router.list_models()]
+        )
+
+    # --- 채팅 ---
+
+    @app.post(
+        "/api/v1/chat/messages",
+        response_model=s.ChatMessageResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["chat"],
+    )
+    async def post_chat_message(
+        body: s.ChatMessageRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.ChatMessageResponse:
+        """메시지를 접수하고 태스크를 백그라운드로 시작한다.
+
+        스트리밍 응답(chat.delta)은 `WS /ws/chat` 으로 받는다.
+        """
+        return await _create_chat_run(rt, body.text, body.conversation_id, body.client_message_id)
+
+    @app.get("/api/v1/chat/messages", response_model=s.ChatMessageList, tags=["chat"])
+    async def list_chat_messages(
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        conversation_id: str = Query(..., description="대화 ID"),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> s.ChatMessageList:
+        return s.ChatMessageList(items=rt.store.list_messages(conversation_id, limit=limit))
+
+    # --- 태스크 ---
+
+    @app.get("/api/v1/tasks", response_model=s.TaskList, tags=["tasks"])
+    async def list_tasks(
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        status_filter: s.TaskStatus | None = Query(default=None, alias="status"),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> s.TaskList:
+        return s.TaskList(items=rt.store.list_tasks(status=status_filter, limit=limit))
+
+    @app.get("/api/v1/tasks/{task_id}", response_model=s.Task, tags=["tasks"])
+    async def get_task(task_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Task:
+        task = rt.store.tasks.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        return task
+
+    # --- 승인 ---
+
+    @app.get("/api/v1/approvals", response_model=s.ApprovalList, tags=["approvals"])
+    async def list_approvals(
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        status_filter: s.ApprovalStatus | None = Query(default=None, alias="status"),
+    ) -> s.ApprovalList:
+        if status_filter is None:
+            status_filter = s.ApprovalStatus.PENDING
+        return s.ApprovalList(items=rt.store.list_approvals(status=status_filter))
+
+    @app.get("/api/v1/approvals/{approval_id}", response_model=s.Approval, tags=["approvals"])
+    async def get_approval(approval_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Approval:
+        try:
+            return rt.store.get_approval(approval_id)
+        except ApprovalNotFound:
+            raise HTTPException(status_code=404, detail="approval not found")
+
+    @app.post(
+        "/api/v1/approvals/{approval_id}/decision",
+        response_model=s.ApprovalDecisionResponse,
+        tags=["approvals"],
+    )
+    async def decide_approval(
+        approval_id: str,
+        body: s.ApprovalDecisionRequest,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.ApprovalDecisionResponse:
+        try:
+            approval, task = await _apply_approval_decision(
+                rt, approval_id, body.decision, body.note
+            )
+        except ApprovalNotFound:
+            raise HTTPException(status_code=404, detail="approval not found")
+        except ApprovalAlreadyDecided as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return s.ApprovalDecisionResponse(approval=approval, task=task)
+
+    # --- 기기 / 알림 동기화 ---
+
+    @app.post(
+        "/api/v1/devices/register",
+        response_model=s.DeviceRegisterResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["devices"],
+    )
+    async def register_device(
+        body: s.DeviceRegisterRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.DeviceRegisterResponse:
+        record = rt.store.register_device(body)
+        return s.DeviceRegisterResponse(
+            device_id=record["device_id"], registered_at=record["registered_at"]
+        )
+
+    @app.post(
+        "/api/v1/devices/{device_id}/notifications/sync",
+        response_model=s.DeviceNotificationSyncResponse,
+        tags=["devices"],
+    )
+    async def sync_device_notifications(
+        device_id: str,
+        body: s.DeviceNotificationSyncRequest,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.DeviceNotificationSyncResponse:
+        """기기에서 읽은 알림을 런타임으로 올린다 (사용자가 허용한 알림만)."""
+        accepted, dropped, cursor = rt.store.sync_device_notifications(device_id, body)
+        return s.DeviceNotificationSyncResponse(
+            accepted=accepted, dropped=dropped, server_cursor=cursor
+        )
+
+    @app.get(
+        "/api/v1/devices/{device_id}/notifications/outbox",
+        response_model=s.OutboxNotificationList,
+        tags=["devices"],
+    )
+    async def list_device_outbox(
+        device_id: str,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        since_id: str | None = Query(default=None, description="마지막으로 받은 알림 id"),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> s.OutboxNotificationList:
+        """런타임이 기기로 보내는 알림(승인 요청, 태스크 완료 등)을 가져간다."""
+        items, next_cursor = rt.store.list_outbox(device_id, since_id=since_id, limit=limit)
+        return s.OutboxNotificationList(items=items, next_cursor=next_cursor)
+
+    # --- 음성 세션 (스텁) ---
+
+    @app.post(
+        "/api/v1/voice/sessions",
+        response_model=s.VoiceSession,
+        status_code=status.HTTP_201_CREATED,
+        tags=["voice"],
+    )
+    async def create_voice_session(
+        body: s.VoiceSessionRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.VoiceSession:
+        session_id = new_id("vs")
+        token = secrets.token_urlsafe(24)
+        expires_at = utcnow() + timedelta(seconds=rt.settings.voice_session_ttl_seconds)
+        rt.store.voice_sessions[session_id] = {
+            "conversation_id": body.conversation_id,
+            "token": token,
+            "expires_at": expires_at,
+        }
+        return s.VoiceSession(
+            session_id=session_id,
+            conversation_id=body.conversation_id,
+            model=rt.settings.gemini_live_model,
+            token=token,
+            expires_at=expires_at,
+            relay_websocket_url=(
+                f"{rt.settings.ws_base_url}{rt.settings.voice_relay_path}"
+                f"?session_id={session_id}&token={token}"
+            ),
+        )
+
+    # --- WebSocket: /ws/chat ---
+
+    @app.websocket("/ws/chat")
+    async def ws_chat(websocket: WebSocket) -> None:
+        rt: Runtime = websocket.app.state.runtime
+        token = websocket.query_params.get("token") or _bearer_from_header(
+            websocket.headers.get("authorization")
+        )
+        if not token or not secrets.compare_digest(token, rt.settings.api_token):
+            await websocket.close(code=4401, reason="unauthorized")
+            return
+
+        await websocket.accept()
+        connection_id = new_id("ws")
+        queue = rt.bus.subscribe()
+
+        async def sender() -> None:
+            try:
+                await websocket.send_json(
+                    _ws_event(
+                        "session.ready",
+                        {"connection_id": connection_id, "server_time": utcnow().isoformat()},
+                    )
+                )
+                while True:
+                    event = await queue.get()
+                    await websocket.send_json(event)
+            except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+                return
+
+        send_task = asyncio.create_task(sender())
+        try:
+            while True:
+                payload = await websocket.receive_json()
+                try:
+                    message = s.WsClientMessage.model_validate(payload)
+                except ValidationError:
+                    await websocket.send_json(
+                        _ws_error("invalid_message", "WebSocket 메시지 형식이 올바르지 않습니다")
+                    )
+                    continue
+
+                if message.type == "ping":
+                    await websocket.send_json(
+                        _ws_event("pong", {"server_time": utcnow().isoformat()})
+                    )
+                elif message.type == "chat.message":
+                    if not message.text or not message.text.strip():
+                        await websocket.send_json(
+                            _ws_error("empty_text", "text 가 비어 있습니다")
+                        )
+                        continue
+                    result = await _create_chat_run(
+                        rt, message.text, message.conversation_id, message.client_message_id
+                    )
+                    await rt.publish(
+                        "chat.accepted",
+                        {
+                            "conversation_id": result.conversation_id,
+                            "task_id": result.task_id,
+                            "message_id": result.message_id,
+                        },
+                    )
+                elif message.type == "approval.decision":
+                    if not message.approval_id or not message.decision:
+                        await websocket.send_json(
+                            _ws_error(
+                                "invalid_message",
+                                "approval.decision 에는 approval_id 와 decision 이 필요합니다",
+                            )
+                        )
+                        continue
+                    try:
+                        await _apply_approval_decision(
+                            rt, message.approval_id, message.decision, message.note
+                        )
+                    except ApprovalNotFound:
+                        await websocket.send_json(
+                            _ws_error("approval_not_found", "승인 요청을 찾을 수 없습니다")
+                        )
+                    except ApprovalAlreadyDecided as exc:
+                        await websocket.send_json(_ws_error("approval_conflict", str(exc)))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            send_task.cancel()
+            rt.bus.unsubscribe(queue)
+
+    # --- WebSocket: /ws/voice (Day 5 연결 예정 스텁) ---
+
+    @app.websocket("/ws/voice")
+    async def ws_voice(websocket: WebSocket) -> None:
+        rt: Runtime = websocket.app.state.runtime
+        session_id = websocket.query_params.get("session_id") or ""
+        token = websocket.query_params.get("token") or ""
+        session = rt.store.voice_sessions.get(session_id)
+        if (
+            session is None
+            or not secrets.compare_digest(session["token"], token)
+            or session["expires_at"] < utcnow()
+        ):
+            await websocket.close(code=4401, reason="invalid_or_expired_voice_session")
+            return
+        await websocket.accept()
+        await websocket.send_json(
+            _ws_event(
+                "voice.session.ready",
+                {
+                    "session_id": session_id,
+                    "provider": "gemini_live",
+                    "model": rt.settings.gemini_live_model,
+                    "note": "Week 1 스텁: Gemini Live 오디오 브리지는 Day 5에 연결됩니다",
+                },
+            )
+        )
+        try:
+            while True:
+                raw = await websocket.receive()
+                if raw.get("type") == "websocket.disconnect":
+                    break
+                # Day 5: 여기서 Gemini Live 세션으로 오디오 프레임을 중계한다.
+                await websocket.send_json(
+                    _ws_event(
+                        "voice.bridge.not_implemented",
+                        {"message": "오디오 브리지는 Week 1 Day 5에 연결됩니다"},
+                    )
+                )
+        except WebSocketDisconnect:
+            pass
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    import uvicorn
+
+    _settings = get_settings()
+    uvicorn.run("app.main:app", host=_settings.host, port=_settings.port, reload=not _settings.is_prod)

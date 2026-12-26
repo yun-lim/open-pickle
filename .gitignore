@@ -1,0 +1,71 @@
+# --- 환경 변수 / 비밀값 ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.keystore
+*.jks
+gradle.properties.local
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+.venv*/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# --- 데이터 / 로컬 산출물 ---
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
+
+# --- Android / Gradle ---
+.gradle/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+android/app/release/
+android/app/debug/
+android/build/
+android/app/build/
+*.iml
+.idea/
+*.hprof
+
+# --- macOS ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# --- 에디터 ---
+.vscode/
+*.swp
+*.swo
+*~
