@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -266,6 +267,26 @@ class RuntimeApiClient(
 
     suspend fun listPendingApprovals(): ApprovalList =
         json.decodeFromString(execute(authed("/api/v1/approvals?status=pending").get().build()))
+
+    /** A missed or generic-conflict response is never a reason to replay a decision. */
+    internal suspend fun resolveApprovalExpiry(approvalId: String, failure: IOException): Boolean {
+        if (failure is RuntimeHttpException) {
+            if (failure.approvalExpired) return true
+            if (failure.status != 409) return false
+        }
+        return try {
+            val url = httpUrl("/api/v1/approvals").toHttpUrl().newBuilder()
+                .addPathSegment(approvalId).build()
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer $apiToken").get().build()
+            val confirmed = json.decodeFromString<ApprovalDto>(execute(request))
+            confirmed.id == approvalId && confirmed.status == "expired"
+        } catch (_: IOException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
 
     suspend fun decideApproval(
         approvalId: String,
