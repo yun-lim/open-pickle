@@ -45,7 +45,7 @@
 
 | # | 파일 | 역할 | 상태 | 구체적 한계 | 다음 작업 |
 | --- | --- | --- | --- | --- | --- |
-| 8 | `server/pyproject.toml` | 의존성(fastapi, uvicorn, pydantic-settings, httpx, redis, asyncpg), extras(`browser`=playwright, `dev`=pytest/ruff), pytest `testpaths=["tests"]` | ✅ | `tests/` 폴더가 없어 pytest 수집 0건; redis·asyncpg 의존성은 아직 미사용; 라이선스 TBD | Day 2 에 asyncpg/redis 사용, `server/tests/` 생성 |
+| 8 | `server/pyproject.toml` | 의존성(fastapi, uvicorn, pydantic-settings, httpx, redis, asyncpg), extras(`browser`=playwright, `dev`=pytest/ruff), pytest `testpaths=["tests"]` | ✅ | redis·asyncpg 의존성은 아직 미사용; 라이선스 TBD | Day 2 에 asyncpg/redis 사용 |
 | 9 | `server/.env.example` | `OPEN_PICKLE_*`·`GEMINI_API_KEY`·`DEEPSEEK_API_KEY` 예시 | ✅ | `OPEN_PICKLE_AUTO_APPROVE_MAX_RISK` 는 정의만, 미사용; `dev-token-change-me` 플레이스홀더 | 실제 소비하는 변수만 남김 |
 | 10 | `server/Dockerfile` | python:3.12-slim, `pip install .`, uvicorn 8000 | ✅ (미검증) | `docker build` 미실행; browser extras 미설치 | 빌드 검증(로컬/CI) |
 | 11 | `server/docker-compose.yml` | `api` + `postgres(pgvector/pgvector:pg16, init.sql 마운트)` + `redis:7-alpine` + (선택 profile `browser`) `browser-worker` | 🟡 | 런타임이 아직 DB/Redis 에 연결하지 않음(환경 변수만 주입), `browser-worker` 는 placeholder 명령(`print(...)`)만 실행 | Day 2 런타임 연결, Day 6 워커 실구현 |
@@ -88,7 +88,6 @@
 | 영역 | 없는 것 | 연결되는 합격 테스트/DoD |
 | --- | --- | --- |
 | 빌드 | `android/gradlew`, `android/gradle/wrapper/` | Day 7 APK 빌드 |
-| 테스트·CI | `tests/`(pyproject 는 `testpaths=["tests"]`), `.github/workflows/` | 전체 회귀 방지 |
 | 법·스크립트 | `LICENSE`(README·pyproject TBD), `scripts/demo.sh` | Day 7 마감 |
 | 저장소·이벤트 | `PostgresStore`, `RedisStreamsEventBus`, `audit_log` 기록 헬퍼 | 합격 테스트 E, Day 2 |
 | 오케스트레이션 | 툴 레지스트리, 툴콜 루프, `app/approvals.py` 위험도 분류기, 승인 범위 대조 | 합격 테스트 C, Day 3·4 |
@@ -105,7 +104,7 @@
 
 1. **영속성 없음** — `InMemoryStore`(`store.py:32`). 재시작하면 대화·태스크·승인·기기·outbox 가 전부 사라진다. pending 승인이 소실되므로 TTL·복원 규칙도 성립하지 않는다. (합격 테스트 E 불가)
 2. **이벤트 버스가 프로세스 한정** — 인프로세스 `EventBus`(`events.py:17`). 멀티 워커·재시작 간 이벤트 전달 불가.
-3. **테스트·CI 부재** — `tests/` 도 `.github/workflows/` 도 없다. 지금까지의 검증은 수동 스모크뿐이라 회귀 방지 장치가 없다.
+3. **테스트·CI** — 서버는 `server/tests/` 와 `.github/workflows/server.yml` 로 채팅·승인·인증·알림 중복·도메인 허용목록을 검증한다. Android CI 는 아직 없다.
 4. **승인 게이트가 데모에만 연결** — 실제 툴 호출 경로가 없고, 위험도 분류기·승인 범위 대조·승인 후 실행 단계가 없다. `auto_approve_max_risk`·`approval_expired_decision` 설정은 미사용.
 5. **툴콜 루프 없음** — 모델이 어떤 도구도 호출할 수 없다. 툴 레지스트리·오케스트레이터 모듈이 없다.
 6. **감사 로그 없음** — `audit_log` 테이블만 있고 기록하는 코드가 없다.

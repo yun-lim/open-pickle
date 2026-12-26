@@ -130,7 +130,7 @@
 ### ❌ 아예 누락
 
 - `android/gradlew`, `android/gradle/wrapper/` — 저장소만으로 Android 빌드 불가
-- `tests/` (`pyproject.toml` 은 `testpaths = ["tests"]` 인데 폴더가 없음), `.github/workflows/` CI
+- Android CI (서버는 `server/tests/` + `.github/workflows/server.yml`)
 - `LICENSE`(미확정), `scripts/demo.sh`
 - `PostgresStore`, `RedisStreamsEventBus`, `audit_log` 기록 헬퍼
 - 툴 레지스트리·오케스트레이터·툴콜 루프, `app/approvals.py` 위험도 분류기
