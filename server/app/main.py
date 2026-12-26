@@ -50,7 +50,7 @@ from pydantic import ValidationError
 
 from . import schemas as s
 from .config import Settings, get_settings
-from .events import EventBus, utcnow
+from .events import EventBus, RedisStreamsEventBus, utcnow
 from .router.model_router import Capability, ModelRequest, ModelRouter, build_default_router
 from .store import (
     ApprovalAlreadyDecided,
@@ -70,18 +70,25 @@ DEMO_APPROVAL_TRIGGER = "!demo-approval"
 class Runtime:
     settings: Settings
     store: InMemoryStore
-    bus: EventBus
+    bus: EventBus | RedisStreamsEventBus
     router: ModelRouter
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> None:
         await self.bus.publish(event_type, data)
 
 
+def build_event_bus(settings: Settings) -> EventBus | RedisStreamsEventBus:
+    """`OPEN_PICKLE_EVENT_BUS=memory|redis` 로 버스를 고른다 (기본 memory)."""
+    if settings.event_bus == "redis":
+        return RedisStreamsEventBus(settings.redis_url)
+    return EventBus()
+
+
 def build_runtime(settings: Settings) -> Runtime:
     return Runtime(
         settings=settings,
         store=InMemoryStore(),
-        bus=EventBus(),
+        bus=build_event_bus(settings),
         router=build_default_router(settings),
     )
 
@@ -326,13 +333,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info(
-            "Open Pickle Runtime %s starting (env=%s, stub_only=%s)",
+            "Open Pickle Runtime %s starting (env=%s, stub_only=%s, event_bus=%s)",
             settings.version,
             settings.env,
             runtime.router.is_stub_only,
+            settings.event_bus,
         )
-        yield
-        logger.info("Open Pickle Runtime stopped")
+        await runtime.bus.start()
+        try:
+            yield
+        finally:
+            await runtime.bus.close()
+            logger.info("Open Pickle Runtime stopped")
 
     app = FastAPI(
         title=settings.app_name,
@@ -394,9 +406,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health", response_model=s.HealthResponse, tags=["system"])
     async def health(rt: RuntimeDep) -> s.HealthResponse:
         configured = [name for name, ok in rt.settings.provider_keys_present.items() if ok]
+        redis_ok, redis_detail = await rt.bus.health()
         dependencies = [
             s.DependencyStatus(name="database", ok=True, detail="in-memory store (Week 1 stub)"),
-            s.DependencyStatus(name="redis", ok=True, detail="in-process event bus (Week 1 stub)"),
+            s.DependencyStatus(name="redis", ok=redis_ok, detail=redis_detail),
             s.DependencyStatus(
                 name="model_router",
                 ok=True,
@@ -404,7 +417,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
         ]
         return s.HealthResponse(
-            status="ok",
+            status="ok" if all(d.ok for d in dependencies) else "degraded",
             service=rt.settings.app_name,
             version=rt.settings.version,
             env=rt.settings.env,

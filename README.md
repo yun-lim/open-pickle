@@ -195,6 +195,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_API_TOKEN` | 앱 ↔ 런타임 공유 Bearer 토큰 (반드시 변경) |
 | `OPEN_PICKLE_PUBLIC_BASE_URL` | 앱이 접속할 런타임 주소 (WS URL 계산에 사용) |
 | `OPEN_PICKLE_DATABASE_URL` / `OPEN_PICKLE_REDIS_URL` | Postgres(pgvector) / Redis |
+| `OPEN_PICKLE_EVENT_BUS` | 이벤트 버스: `memory`(기본, 인프로세스) 또는 `redis`(Redis Streams, `OPEN_PICKLE_REDIS_URL` 사용) |
 | `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
 | `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |

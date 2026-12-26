@@ -22,8 +22,9 @@
 | WS 승인 결정 | `{"type":"approval.decision","decision":"approve"}` | ✅ `approval.resolved` → `task.updated` → `chat.completed` → `task.updated` |
 | 기기·알림 | `devices/register`, `notifications/sync`, `notifications/outbox` | ✅ 201 / 200(`accepted:1`) / 목록 반환 |
 | 음성 세션 발급 | `POST /api/v1/voice/sessions` | ✅ 201, `relay_websocket_url` 반환 (스텁) |
+| 이벤트 버스 (자동 테스트) | `cd server && python3 -m pytest -q` (로컬 redis-server 6.2.14 + `OPEN_PICKLE_TEST_REDIS_URL`) | ✅ 27 passed — 메모리 버스 21건 + Redis Streams 6건(두 인스턴스 순서 보장 fan-out, 길이 제한, 연결 끊김 후 따라잡기, `/health` degraded/ok, Redis 경유 WS 채팅) |
 
-**미검증(이 문서 작업 환경의 제약)**: `uvicorn`·`docker`·Java/Gradle/Android SDK 없음 → `pip install -e .`, uvicorn 실기동, `docker compose up`, Android Gradle 빌드, 실제 DeepSeek/Gemini API 호출, Playwright CDP 실연결은 실행하지 못했다.
+**미검증(이 문서 작업 환경의 제약)**: `uvicorn`·`docker`·Java/Gradle/Android SDK 없음 → uvicorn 실기동, `docker compose up`, Android Gradle 빌드, 실제 DeepSeek/Gemini API 호출, Playwright CDP 실연결은 실행하지 못했다. (`pip install -e ".[dev]"`·pytest·ruff 는 2026-12-26 로컬 Python 3.12 에서 통과. GitHub Actions 는 저장소 계정의 결제/한도 문제로 job 이 시작되지 않아 CI 실행은 미확인.)
 
 ---
 
@@ -51,11 +52,11 @@
 | 11 | `server/docker-compose.yml` | `api` + `postgres(pgvector/pgvector:pg16, init.sql 마운트)` + `redis:7-alpine` + (선택 profile `browser`) `browser-worker` | 🟡 | 런타임이 아직 DB/Redis 에 연결하지 않음(환경 변수만 주입), `browser-worker` 는 placeholder 명령(`print(...)`)만 실행 | Day 2 런타임 연결, Day 6 워커 실구현 |
 | 12 | `server/db/init.sql` | 9개 테이블: `conversations`, `messages`, `tasks`, `approvals`, `memories`(`VECTOR(1536)` + HNSW cosine), `audit_log`, `device_notifications`, `notification_outbox`, `devices` | ✅ (미연결) | `PostgresStore` 가 아직 사용 안 함; `messages.role` CHECK 는 `'tool'` 허용하나 `schemas.ChatMessage.role` 은 `user/assistant/system` 만; `devices` 에 푸시 토큰 없음 | Day 2 `PostgresStore` 가 그대로 사용 |
 | 13 | `server/app/__init__.py` | `__version__` | ✅ | — | — |
-| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `database_url`·`redis_url`·`approval_expired_decision`·`auto_approve_max_risk`·`browser_*` 는 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 2·3·6 에서 소비(특히 만료 결정은 TTL 처리에 연결), 운영 배포 시 강한 토큰 필수 |
+| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `event_bus`·`redis_url` 은 `RedisStreamsEventBus` 가 소비; `database_url`·`approval_expired_decision`·`auto_approve_max_risk`·`browser_*` 는 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 2·3·6 에서 소비(특히 만료 결정은 TTL 처리에 연결), 운영 배포 시 강한 토큰 필수 |
 | 15 | `server/app/schemas.py` | Pydantic API 스키마 (`openapi.yaml` 과 1:1) | ✅ | `WsServerEvent.type` Literal 에 `/ws/voice` 스텁 이벤트 2종 미포함; `ChatMessage.role` 에 `tool` 없음 | Day 3·5 에 맞춤 |
 | 16 | `server/app/store.py` | `InMemoryStore`: 대화·메시지·태스크·승인(+waiter Future)·기기·기기알림(dedupe)·outbox(`since_id`)·voice 세션 | 🟡 | 인메모리 단일 프로세스 — 재시작 시 전부 소실; `PostgresStore` 없음; `audit_log` 없음; 커서 페이지네이션 없음; 만료 voice 세션 정리 없음; 태스크/승인 만료 스윕 없음(대기 코루틴의 `wait_for` 타임아웃에만 의존) | Day 2 `PostgresStore`(동일 인터페이스) + 감사 로그 |
-| 17 | `server/app/events.py` | 인프로세스 `EventBus` (구독자별 `asyncio.Queue(256)`, 느린 구독자 drop) | 🟡 | `RedisStreamsEventBus` 없음 — 프로세스 간·멀티 워커 공유 불가 | Day 2 XADD/XREAD 구현 |
-| 18 | `server/app/main.py` | FastAPI 앱: REST 13개, `WS /ws/chat`, `WS /ws/voice`(스텁), 채팅 백그라운드 실행(`_run_chat`), `!demo-approval` 승인 흐름, 승인 결정, 기기 등록·알림, voice 세션 발급, 공통 오류 형식 | 🟡 | ① 승인 게이트는 `!demo-approval` 접두사 데모만(`:66,:184,:230`) ② 툴 레지스트리·툴콜 루프 없음 ③ `/ws/voice` 오디오 릴레이 없음 — 매 프레임 `voice.bridge.not_implemented` 반환(`:677,:709`) ④ `/health` 의 DB/Redis `ok` 하드코딩(`:398-403`) ⑤ `audit_log` 기록 없음 ⑥ REST `POST /chat/messages` 는 `chat.accepted` 미발행 ⑦ `client_message_id` 는 로그만(`:164`) ⑧ 동일 실패/시간/토큰 상한 없음 ⑨ usage·비용 집계 없음 ⑩ 재시작 후 pending 승인 복원 없음 ⑪ `GET /api/v1/approvals` 기본 필터가 `pending` ⑫ outbox 는 승인 데모에서만 적재(태스크 완료 알림 없음) | Day 2~6 (영속화·감사·툴 루프·승인 실연동·음성) |
+| 17 | `server/app/events.py` | 인프로세스 `EventBus`(기본) + Redis Streams `RedisStreamsEventBus`(XADD/XREAD, MAXLEN 제한, 재연결·놓친 이벤트 따라잡기, `start/close/health`) | ✅ | Redis 는 인스턴스당 리더 1개가 읽어 구독자 큐로 fan-out(구독자별 id 아님, consumer group 아님); 느린 구독자는 이벤트를 건너뜀; MAXLEN 을 넘긴 오래된 이벤트는 따라잡기 불가 | 필요 시 consumer group·구독자별 읽기 위치로 업그레이드 |
+| 18 | `server/app/main.py` | FastAPI 앱: REST 13개, `WS /ws/chat`, `WS /ws/voice`(스텁), 채팅 백그라운드 실행(`_run_chat`), `!demo-approval` 승인 흐름, 승인 결정, 기기 등록·알림, voice 세션 발급, 공통 오류 형식 | 🟡 | ① 승인 게이트는 `!demo-approval` 접두사 데모만(`:66,:184,:230`) ② 툴 레지스트리·툴콜 루프 없음 ③ `/ws/voice` 오디오 릴레이 없음 — 매 프레임 `voice.bridge.not_implemented` 반환(`:677,:709`) ④ `/health` 의 DB `ok` 하드코딩(Redis 항목은 버스 ping 결과 반영, 2026-12-26) ⑤ `audit_log` 기록 없음 ⑥ REST `POST /chat/messages` 는 `chat.accepted` 미발행 ⑦ `client_message_id` 는 로그만(`:164`) ⑧ 동일 실패/시간/토큰 상한 없음 ⑨ usage·비용 집계 없음 ⑩ 재시작 후 pending 승인 복원 없음 ⑪ `GET /api/v1/approvals` 기본 필터가 `pending` ⑫ outbox 는 승인 데모에서만 적재(태스크 완료 알림 없음) | Day 2~6 (영속화·감사·툴 루프·승인 실연동·음성) |
 | 19 | `server/app/router/__init__.py` | 라우터 공개 심볼 재수출 | ✅ | `DeepSeekProvider`·`GeminiLiveProvider` 는 비공개(의도) | — |
 | 20 | `server/app/router/model_router.py` | `Capability`, `ToolSpec`, `ModelRequest/Chunk`, `ModelProvider` ABC, `StubProvider`, `DeepSeekProvider`(OpenAI 호환 SSE), `GeminiLiveProvider`(스텁), `ModelRouter`(첫 청크 전 실패 시 폴백), `DEFAULT_ROUTING`, `build_default_router` | 🟡 | Stub·폴백 라우팅은 동작 확인; DeepSeek 코드는 있으나 실키 미검증·`usage` 미수집·오류 코드 없음(잘못된 키도 Stub 로 조용히 폴백); `GeminiLiveProvider.stream` 은 항상 `NotImplementedError`(`:216`); `ToolSpec` 을 넘기는 호출자 없음(툴 루프 없음); `EMBEDDING` 은 stub | Day 3 |
 | 21 | `server/app/tools/__init__.py` | 패키지 표식(독스트링만) | 🟡 | 툴 레지스트리 없음 | Day 3/6 툴 레지스트리 |
@@ -103,7 +104,7 @@
 ### P0 — Day 2~4 안에 반드시 닫아야 하는 것
 
 1. **영속성 없음** — `InMemoryStore`(`store.py:32`). 재시작하면 대화·태스크·승인·기기·outbox 가 전부 사라진다. pending 승인이 소실되므로 TTL·복원 규칙도 성립하지 않는다. (합격 테스트 E 불가)
-2. **이벤트 버스가 프로세스 한정** — 인프로세스 `EventBus`(`events.py:17`). 멀티 워커·재시작 간 이벤트 전달 불가.
+2. **이벤트 버스 기본값은 프로세스 한정** — 인프로세스 `EventBus` 가 기본이고, `OPEN_PICKLE_EVENT_BUS=redis` 로 `RedisStreamsEventBus` 를 고른다(2026-12-26 구현·실제 Redis 검증). 기본값 전환과 docker-compose 기본 활성화는 남아 있다.
 3. **테스트·CI** — 서버는 `server/tests/` 와 `.github/workflows/server.yml` 로 채팅·승인·인증·알림 중복·도메인 허용목록을 검증한다. Android CI 는 아직 없다.
 4. **승인 게이트가 데모에만 연결** — 실제 툴 호출 경로가 없고, 위험도 분류기·승인 범위 대조·승인 후 실행 단계가 없다. `auto_approve_max_risk`·`approval_expired_decision` 설정은 미사용.
 5. **툴콜 루프 없음** — 모델이 어떤 도구도 호출할 수 없다. 툴 레지스트리·오케스트레이터 모듈이 없다.
