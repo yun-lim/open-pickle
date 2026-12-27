@@ -22,10 +22,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def read(port):
+async def read(port, host="page.site"):
     reader = WebPageReader(resolver=public_resolver, connect=connect_public_to_local)
     try:
-        return (await reader.read(f"http://page.site:{port}/")).to_dict()
+        return (await reader.read(f"http://{host}:{port}/")).to_dict()
     finally:
         await reader.close()
 
@@ -41,6 +41,16 @@ async def test_reader_waits_for_data_loaded_after_the_page(serve):  # noqa: F811
     text = (await read(web))["text"]
     assert "현재 기온 -3도" in text
     assert "Asia/Seoul" in text
+
+
+async def test_reader_unfolds_hours_only_on_place_pages(serve):  # noqa: F811
+    folded = (
+        "<body><a href='#' role=button aria-expanded=false onclick=\"this.textContent="
+        "'월 09:00 - 20:00 13:00 - 14:00 휴게시간'\">오늘 휴무 펼쳐보기</a></body>"
+    )
+    web, _ = serve(lambda host, path: ("text/html; charset=utf-8", folded))
+    assert "13:00 - 14:00 휴게시간" in (await read(web, "pcmap.place.naver.com"))["text"]
+    assert (await read(web))["text"] == "오늘 휴무 펼쳐보기"
 
 
 async def test_reader_includes_large_frames_but_not_small_or_hidden_ones(serve):  # noqa: F811

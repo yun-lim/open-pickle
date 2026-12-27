@@ -33,6 +33,8 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: connectors
+    description: 외부 서비스 연결 (Google 캘린더)
   - name: approvals
     description: 고위험 작업 승인 게이트
   - name: devices
@@ -520,6 +522,116 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/connectors:
+    get:
+      tags: [connectors]
+      operationId: listConnectors
+      summary: 외부 서비스 연결 상태 (토큰은 포함하지 않음)
+      responses:
+        '200':
+          description: 연결 상태
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Connector'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/connectors/{name}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    delete:
+      tags: [connectors]
+      operationId: disconnectConnector
+      summary: 연결 해제 (저장한 토큰을 지우고 서비스에서도 권한을 취소)
+      responses:
+        '200':
+          description: 해제됨. revoked 가 false 면 서버의 토큰만 지웠으므로 서비스의 계정 설정에서 취소해야 한다
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/connectors/{name}/authorize:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    post:
+      tags: [connectors]
+      operationId: authorizeConnector
+      summary: 브라우저에서 열 연결 링크 만들기 (10분, 한 번)
+      responses:
+        '200':
+          description: 연결 링크
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 서버에 이 서비스의 클라이언트 ID 가 설정되지 않음
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/connectors/{name}/start:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    get:
+      tags: [connectors]
+      operationId: startConnector
+      summary: 연결 링크. 서비스의 동의 화면으로 넘긴다 (브라우저용)
+      security: []
+      parameters:
+        - {name: state, in: query, required: true, schema: {type: string}}
+      responses:
+        '307':
+          description: 동의 화면으로 이동
+        '400':
+          description: 만료됐거나 이미 쓴 링크 (HTML)
+
+  /api/v1/connectors/{name}/callback:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    get:
+      tags: [connectors]
+      operationId: finishConnector
+      summary: 동의 화면에서 돌아오는 주소. OAuth 클라이언트에 등록한다 (브라우저용)
+      security: []
+      parameters:
+        - {name: state, in: query, schema: {type: string}}
+        - {name: code, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 연결됨 (HTML)
+        '400':
+          description: 연결하지 못했거나 권한이 일부 빠짐 (HTML)
+
   /api/v1/devices/register:
     post:
       tags: [devices]
@@ -716,6 +828,15 @@ paths:
           4401: invalid_or_expired_voice_session
 
 components:
+  parameters:
+    ConnectorName:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [google]
+
   securitySchemes:
     bearerAuth:
       type: http
@@ -1086,6 +1207,34 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    Connector:
+      type: object
+      required: [name, title, configured, connected]
+      properties:
+        name:
+          type: string
+          example: google
+        title:
+          type: string
+        configured:
+          type: boolean
+          description: 서버에 OAuth 클라이언트가 설정돼 있는지
+        connected:
+          type: boolean
+        account:
+          type: string
+          nullable: true
+          description: 연결한 계정의 이메일
+        missing_scopes:
+          type: array
+          items:
+            type: string
+          description: 동의 화면에서 체크하지 않아 빠진 권한
+        connected_at:
+          type: string
+          format: date-time
+          nullable: true
 
     ApprovalStatus:
       type: string

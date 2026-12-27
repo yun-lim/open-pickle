@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterable
 from contextlib import suppress
@@ -87,10 +88,19 @@ def failed_action(outcomes: list[ToolOutcome]) -> ToolOutcome | None:
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 
+def _link(outcome: ToolOutcome) -> str:
+    """툴이 확인할 주소(link)를 돌려줬으면 붙인다."""
+    try:
+        link = json.loads(outcome.content)["link"]
+    except (ValueError, TypeError, KeyError):
+        return ""
+    return f" · {link}" if isinstance(link, str) and link.startswith("https://") else ""
+
+
 def receipt(outcomes: list[ToolOutcome]) -> str:
     """모델의 말이 아니라 실제 실행 기록으로 만든 확인 문구. 보여 줄 것이 없으면 빈 문자열."""
     lines = [
-        f"✅ {o.name}: 승인 후 실행됨" if o.ok else f"⚠️ {o.name}: 실패 - {o.content}"
+        f"✅ {o.name}: 승인 후 실행됨{_link(o)}" if o.ok else f"⚠️ {o.name}: 실패 - {o.content}"
         for o in outcomes
         if o.approval_id
     ]

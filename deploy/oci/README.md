@@ -42,6 +42,21 @@ OPEN_PICKLE_DEEPSEEK_BASE_URL=https://inference.coralbricks.ai/v1
 OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 ```
 
+## Google 캘린더 연결
+
+캘린더 일정을 보고 등록하려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.
+
+1. 캘린더를 쓰는 Google 계정으로 [개인용 모드 설정 페이지](https://console.cloud.google.com/auth/overview/personal)를 엽니다. 개인용 모드는 앱 심사가 필요 없고, 테스트 모드처럼 7일마다 연결이 끊기지 않습니다.
+2. 유형은 **웹 애플리케이션**, 승인된 리디렉션 URI 는 `https://<서버이름>.<tailnet>.ts.net:8443/api/v1/connectors/google/callback` 으로 합니다. `.env` 의 `OPEN_PICKLE_PUBLIC_BASE_URL` 도 같은 주소여야 합니다.
+3. 같은 프로젝트에서 [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com)를 켭니다.
+4. `sudo nano deploy/oci/.env` 로 두 값을 넣고 `install.sh` 를 다시 실행합니다.
+
+   ```bash
+   OPEN_PICKLE_GOOGLE_CLIENT_ID=<클라이언트 ID>
+   OPEN_PICKLE_GOOGLE_CLIENT_SECRET=<보안 비밀번호>
+   ```
+5. 앱에서 "구글 캘린더 연결해 줘"라고 하고, 나온 링크를 Tailscale 이 켜진 기기에서 엽니다.
+
 ## 웹페이지 읽기
 
 웹페이지는 별도 컨테이너(`browser`)의 Chromium 으로 엽니다. 이 컨테이너에는 토큰과 키가 없고 인터넷, DB, Redis 에 직접 연결되지 않습니다. 모든 통신은 `api` 의 검사 프록시를 지나며 내부·사설 주소는 막힙니다. 메모리를 최대 1.5GB 까지 씁니다.
