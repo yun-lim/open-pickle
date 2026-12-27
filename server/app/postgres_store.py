@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -172,16 +175,52 @@ async def _attach_files(
         raise FileNotAttachable
 
 
+def connection_lost(exc: Exception) -> bool:
+    """DB 가 돌아오면 다시 해 볼 오류인지. 값이나 질의가 잘못됐으면 다시 해도 같다."""
+    lost = (
+        OSError,
+        asyncpg.PostgresConnectionError,
+        asyncpg.OperatorInterventionError,
+        asyncpg.TooManyConnectionsError,
+        asyncpg.InterfaceError,
+    )
+    return isinstance(exc, lost)
+
+
+class _Transaction:
+    """열려 있는 트랜잭션의 연결 하나를 풀처럼 쓴다."""
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[asyncpg.Connection]:
+        yield self._conn
+
+
 class PostgresStore:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
         self._pool: asyncpg.Pool | None = None
+        self._transaction: ContextVar[_Transaction | None] = ContextVar("transaction", default=None)
 
     @property
-    def pool(self) -> asyncpg.Pool:
+    def pool(self) -> asyncpg.Pool | _Transaction:
         if self._pool is None:
             raise RuntimeError("PostgresStore is not open")
-        return self._pool
+        return self._transaction.get() or self._pool
+
+    @asynccontextmanager
+    async def atomic(self) -> AsyncIterator[None]:
+        async with self.pool.acquire() as conn, conn.transaction():
+            token = self._transaction.set(_Transaction(conn))
+            try:
+                yield
+            finally:
+                self._transaction.reset(token)
 
     async def open(self) -> None:
         self._pool = await asyncpg.create_pool(

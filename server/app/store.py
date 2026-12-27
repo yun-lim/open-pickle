@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -152,6 +154,10 @@ class Store(Protocol):
 
     async def check(self) -> str:
         """연결을 확인하고 상태 설명을 돌려준다. 사용할 수 없으면 예외를 던진다."""
+        ...
+
+    def atomic(self) -> AbstractAsyncContextManager[None]:
+        """이 안에서 저장한 것은 모두 남거나 하나도 남지 않는다. 안에서 다른 태스크를 띄우지 않는다."""
         ...
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
@@ -509,6 +515,15 @@ class InMemoryStore:
 
     async def check(self) -> str:
         return "in-memory store"
+
+    @asynccontextmanager
+    async def atomic(self) -> AsyncIterator[None]:
+        before = {name: deepcopy(kept) for name, kept in vars(self).items() if not callable(kept)}
+        try:
+            yield
+        except BaseException:
+            vars(self).update(before)
+            raise
 
     def _audit(self, actor: str, action: str, target: str, detail: dict[str, Any]) -> None:
         self.audit_log.append(

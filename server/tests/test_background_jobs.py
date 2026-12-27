@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 
 import asyncpg
 import httpx
@@ -13,6 +14,7 @@ import pytest
 from app.agent import ANSWER_CUT
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
+from app.postgres_store import PostgresStore
 from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -620,6 +622,154 @@ def test_a_job_tells_how_it_ended_even_if_its_conversation_stays(assistant, monk
     wait_until_idle(client)
     notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
     assert ("맡긴 일을 마쳤어요" if starts else "맡긴 일을 끝내지 못했어요") in notices
+
+
+def at_saving(monkeypatch, store, step, then):
+    """맡긴 일이 끝났다고 남기는 순간, 저장소의 step 을 부르기 전에 then 을 한다."""
+    call = getattr(store, step)
+
+    async def watched(*args, **fields):
+        if step == "add_message":
+            saving = args[2].startswith("맡기신 일")
+        elif step == "add_outbox":
+            saving = "맡긴 일" in fields["title"]
+        elif step == "update_task":
+            task = await store.get_task(args[0])
+            saving = task.kind == "background" and fields["status"] in ("completed", "failed")
+        else:
+            saving = True
+        if saving:
+            await then()
+        return await call(*args, **fields)
+
+    monkeypatch.setattr(store, step, watched)
+
+
+def disconnect(store, times):
+    """처음 times 번은 DB 연결이 끊긴다. Postgres 는 정말로 끊는다."""
+    left = [None] * times
+
+    async def drop():
+        if left:
+            left.pop()
+            if isinstance(store, PostgresStore):
+                await store.pool.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+            raise OSError("DB 연결이 끊김")
+
+    return drop
+
+
+def told(client):
+    """맡긴 대화에 남은 결과와 기기 알림의 제목."""
+    said = [m for m in messages(client, MAIN_CONVERSATION_ID) if m.startswith("맡기신 일")]
+    notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
+    return said, [title for title in notices if "맡긴 일" in title]
+
+
+@pytest.mark.parametrize("step", ["add_message", "move_task_messages", "update_task", "add_outbox"])
+def test_a_result_is_told_once_even_if_the_database_drops_while_saving_it(
+    assistant, monkeypatch, step
+):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    store = client.app.state.runtime.store
+    at_saving(monkeypatch, store, step, disconnect(store, times=2))
+    ask(client)
+    wait_until_idle(client)
+    assert [job["status"] for job in jobs(client)] == ["completed"]
+    assert told(client) == (
+        ["맡기신 일을 마쳤습니다: 청소기 비교\n\nA 가 가장 쌉니다"], ["맡긴 일을 마쳤어요"]
+    )
+
+
+def test_a_saved_result_is_not_saved_again_when_only_the_answer_was_lost(assistant, monkeypatch):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    store = client.app.state.runtime.store
+    atomic, drop = store.atomic, disconnect(store, times=1)
+
+    @asynccontextmanager
+    async def saved_then_dropped():
+        async with atomic():
+            yield
+        await drop()
+
+    monkeypatch.setattr(store, "atomic", saved_then_dropped)
+    ask(client)
+    wait_until_idle(client)
+    assert [job["status"] for job in jobs(client)] == ["completed"]
+    said, notices = told(client)
+    assert len(said) == 1 and notices == ["맡긴 일을 마쳤어요"]
+
+
+@pytest.mark.parametrize("step", ["add_message", "update_task", "add_outbox"])
+def test_a_failure_is_told_once_even_if_the_database_drops_while_telling(
+    assistant, monkeypatch, step
+):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("끝")])
+    store = client.app.state.runtime.store
+    ensure = store.ensure_conversation
+
+    async def broken(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID:
+            raise RuntimeError("일을 시작하지 못함")
+        return await ensure(conversation_id)
+
+    monkeypatch.setattr(store, "ensure_conversation", broken)
+    at_saving(monkeypatch, store, step, disconnect(store, times=2))
+    ask(client)
+    wait_until_idle(client)
+    (job,) = jobs(client, "failed")
+    assert told(client) == (
+        [f"맡기신 일을 끝내지 못했습니다: 청소기 비교\n\n{job['error']}"], ["맡긴 일을 끝내지 못했어요"]
+    )
+
+
+@pytest.mark.parametrize("step", ["move_task_messages", "update_task", "add_outbox"])
+def test_a_restart_while_saving_leaves_one_ending(assistant, monkeypatch, step):
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    runtime = client.app.state.runtime
+    stopped = asyncio.Event()
+
+    async def hang():
+        if not stopped.is_set():
+            stopped.set()
+            await asyncio.Event().wait()
+
+    at_saving(monkeypatch, runtime.store, step, hang)
+    ask(client)
+    client.portal.call(asyncio.wait_for, stopped.wait(), 5)
+    client.portal.call(_restart, runtime)
+    (job,) = jobs(client)
+    said, notices = told(client)
+    assert len(said) == len(notices) == 1
+    assert said[0].startswith("맡기신 일을 끝내지 못했습니다") is (job["status"] == "failed")
+
+
+def test_a_broken_record_does_not_keep_the_place_of_a_job(assistant, monkeypatch):
+    """연결과 상관없는 오류는 다시 해도 같으므로 되풀이하지 않는다."""
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant(
+        [START, text_reply("시작했어요")] * 2, [text_reply("끝")], job_max_running=1
+    )
+    store = client.app.state.runtime.store
+    get_task = store.get_task
+
+    async def broken(task_id):
+        task = await get_task(task_id)
+        if task.kind == "background":
+            if isinstance(store, PostgresStore):
+                await store.pool.fetchval("SELECT $1::int", "숫자가 아님")
+            raise ValueError("읽을 수 없는 태스크")
+        return task
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get_task", broken)
+        ask(client)
+        wait_until_idle(client)
+    ask(client)
+    wait_for_job(client, "completed")
 
 
 @pytest.mark.skipif(

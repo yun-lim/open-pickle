@@ -528,7 +528,28 @@ def test_answer_and_notification_are_there_when_the_run_is_marked_done(client, m
     assert seen == [([done["last_result"]], [done["last_result"]])]
 
 
-def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monkeypatch):
+def test_a_restart_does_not_fail_a_run_that_was_already_told(client, monkeypatch):
+    """알림과 끝났다는 표시는 함께 남는다. 알림만 남으면 다시 켤 때 같은 실행이 실패로도 적힌다."""
+    created = create_schedule(client, title="수동", prompt="안녕")
+    runtime = client.app.state.runtime
+    stopped = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        stopped.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.store, "finish_schedule_run", hang)
+        client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+        client.portal.call(asyncio.wait_for, stopped.wait(), 5)
+        client.portal.call(runtime.stop_background_tasks)
+    client.portal.call(_recover_tasks, runtime)
+    assert client.get(SCHEDULES_URL).json()["items"][0]["last_status"] == "failed"
+    assert outbox_items(client) == []
+
+
+@pytest.mark.parametrize("step", ["move_task_messages", "add_outbox"])
+def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monkeypatch, step):
     created = create_schedule(client, title="수동", prompt="안녕")
     store = client.app.state.runtime.store
 
@@ -536,7 +557,7 @@ def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monke
         raise RuntimeError("옮기지 못했다")
 
     with monkeypatch.context() as patch:
-        patch.setattr(store, "move_task_messages", broken)
+        patch.setattr(store, step, broken)
         client.post(f"{SCHEDULES_URL}/{created['id']}/run")
         first = wait_for_schedule(client, created["id"], "completed")
     assert outbox_items(client) == []
