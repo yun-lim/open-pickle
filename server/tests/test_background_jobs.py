@@ -27,7 +27,7 @@ from .test_answer_notifications import OUTBOX_URL, wait_for_outbox
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import shop  # noqa: F401
 from .test_notes import tidy
-from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
+from .test_runtime import PATIENCE, decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, commit_late, disconnect, lose_answer
 
 START = tool_reply(
@@ -91,7 +91,7 @@ def jobs(client, status=None):
 
 
 def wait_for_job(client, status, count=1):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + PATIENCE
     while time.monotonic() < deadline:
         found = jobs(client, status)
         if len(found) >= count:
