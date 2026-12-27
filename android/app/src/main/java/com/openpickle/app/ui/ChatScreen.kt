@@ -114,6 +114,7 @@ fun ChatScreen(
     var caughtUp by remember { mutableStateOf(false) }
     var olderCursor by remember { mutableStateOf<String?>(null) }
     var olderFailed by remember { mutableStateOf(false) }
+    // 이 채팅에서 물어 도는 일. 뒤에서 도는 일과 구분한다.
     val chatTasks = remember { mutableSetOf<String>() }
     var online by remember { mutableStateOf(false) }
     var connection by remember { mutableStateOf(ConnectionStatus("실시간 연결 중…", ConnectionTone.Pending)) }
@@ -498,6 +499,7 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
+                                chatTasks += d.taskId
                                 taskStatus = "태스크 ${d.taskId} 실행 중…"
                                 // 다른 기기에서 보낸 글이다. 이 이벤트에는 글이 없어 서버에서 읽는다.
                                 if (!sending && bubbles.none { it.id == d.messageId }) scope.launch { syncHistory() }
@@ -521,7 +523,7 @@ fun ChatScreen(
                                 // 답이 나오기 시작하면 진행 줄은 할 일이 끝났다.
                                 toolProgress = null
                                 bubbles = if (d.replace) {
-                                    finalizeBubble(bubbles, d.messageId, d.delta)
+                                    finalizeBubble(bubbles, d.messageId, d.delta, taskId = d.taskId)
                                 } else {
                                     applyDelta(bubbles, d.messageId, d.delta, d.taskId)
                                 }
@@ -536,8 +538,11 @@ fun ChatScreen(
                                 bubbles = finalizeBubble(
                                     bubbles, d.messageId, d.text, d.attachments, serverTime(event.ts) ?: Instant.now(), d.taskId,
                                 )
-                                taskStatus = "답변 수신됨"
-                                toolProgress = null
+                                // 뒤에서 끝난 일의 결과가 끼어든 것이면 지금 나오는 답의 상태 줄은 그대로 둔다.
+                                if (d.taskId in chatTasks) {
+                                    taskStatus = "답변 수신됨"
+                                    toolProgress = null
+                                }
                             }
                         }
                 }
