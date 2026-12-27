@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
@@ -52,8 +53,11 @@ class MainActivity : ComponentActivity() {
                         val apiClient = remember {
                             RuntimeApiClient(baseUrl = active.runtimeUrl, apiToken = active.apiToken)
                         }
+                        // 마지막 conversationId 와 최근 대화는 서버 주소별로 이 기기에 저장한다.
+                        val sessionStore = remember { ChatSessionStore(applicationContext, active.runtimeUrl) }
                         ChatScreen(
                             apiClient = apiClient,
+                            sessionStore = sessionStore,
                             onOpenSettings = { editing = true },
                             modifier = Modifier.safeDrawingPadding(),
                         )

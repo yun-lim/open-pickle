@@ -23,6 +23,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.data.ChatConnectionEvent
+import com.openpickle.app.data.ChatSessionStore
+import com.openpickle.app.data.RecentConversation
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.data.RuntimeApiClient.ApprovalEventData
@@ -32,6 +34,8 @@ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeHttpException
+import com.openpickle.app.data.newClientMessageId
+import com.openpickle.app.data.rememberConversation
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
@@ -40,16 +44,24 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
+/** 히스토리 복원으로 한 번에 불러오는 메시지 수(서버 상한 500). */
+private const val HISTORY_LIMIT = 100
+
 /**
  * 채팅 + 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
  *
- * - 메시지 전송: REST POST /api/v1/chat/messages (202) 후 WS 로 chat.delta 수신
+ * - 메시지 전송: REST POST /api/v1/chat/messages (202) 후 WS 로 chat.delta 수신.
+ *   매 전송에 UUID `client_message_id` 를 붙이고(재시도는 같은 값), 실패한 초안은 따로 안내하며 입력은 잠그지 않는다.
+ * - 대화 영속: 마지막 conversationId 와 최근 대화 목록을 [ChatSessionStore] 에 저장하고,
+ *   첫 연결·재연결(`session.ready`) 때 `GET /api/v1/chat/messages` 로 서버 기록을 복원·병합한다.
+ * - 다른 대화의 `chat.delta` / `chat.completed` 는 현재 conversationId 와 다르면 버린다.
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  */
 @Composable
 fun ChatScreen(
     apiClient: RuntimeApiClient,
+    sessionStore: ChatSessionStore,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -57,9 +69,12 @@ fun ChatScreen(
     val json = remember { Json { ignoreUnknownKeys = true } }
     val listState = rememberLazyListState()
 
+    val initialSession = remember(sessionStore) { sessionStore.load() }
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
     var input by remember { mutableStateOf("") }
-    var conversationId by remember { mutableStateOf<String?>(null) }
+    var conversationId by remember { mutableStateOf(initialSession.conversationId) }
+    var recentConversations by remember { mutableStateOf(initialSession.recent) }
+    var showConversationList by remember { mutableStateOf(false) }
     var connection by remember { mutableStateOf(ConnectionStatus("실시간 연결 중…", ConnectionTone.Pending)) }
     var refreshConnection by remember { mutableStateOf(0) }
     var canRetryNow by remember { mutableStateOf(false) }
@@ -111,6 +126,141 @@ fun ChatScreen(
         }
     }
 
+    fun persist(conversation: String?, recent: List<RecentConversation> = recentConversations) {
+        conversationId = conversation
+        recentConversations = recent
+        sessionStore.save(conversation, recent)
+    }
+
+    /** 서버의 대화 기록을 불러와 현재 말풍선에 병합한다. 보던 대화가 바뀌었으면 결과를 버린다. */
+    suspend fun syncHistory(target: String?) {
+        if (target == null) return
+        val page = try {
+            apiClient.listMessages(target, limit = HISTORY_LIMIT)
+        } catch (error: Exception) {
+            if (error !is IOException && error !is IllegalArgumentException) throw error
+            return
+        }
+        if (conversationId != target) return
+        val merge = mergeServerHistory(bubbles, page.items)
+        bubbles = merge.bubbles
+        // 미확인으로 남은 초안이 서버 기록에서 확인되면 안내 행을 지운다.
+        failedDraft?.let { draft -> if (draft.bubbleId in merge.confirmedLocalIds) failedDraft = null }
+    }
+
+    fun startNewConversation() {
+        if (conversationId == null && bubbles.isEmpty() && failedDraft == null) return
+        bubbles = emptyList()
+        taskStatus = null
+        failedDraft = null
+        followLatest = true
+        persist(null)
+    }
+
+    fun openConversation(conversation: RecentConversation) {
+        showConversationList = false
+        if (conversation.id == conversationId) return
+        bubbles = emptyList()
+        taskStatus = null
+        failedDraft = null
+        followLatest = true
+        persist(
+            conversation.id,
+            rememberConversation(recentConversations, conversation.id, conversation.title, System.currentTimeMillis()),
+        )
+        scope.launch { syncHistory(conversation.id) }
+    }
+
+    fun dispatchSend(bubbleId: String, text: String, clientMessageId: String, targetConversation: String?) {
+        sending = true
+        scope.launch {
+            try {
+                val res = apiClient.sendMessage(text, targetConversation, clientMessageId)
+                val stillHere = conversationId == targetConversation
+                if (stillHere) {
+                    // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
+                    bubbles = bubbles.map {
+                        if (it.id == bubbleId) it.copy(id = res.messageId, deliveryIssue = null) else it
+                    }
+                    taskStatus = "태스크 ${res.taskId} 접수됨"
+                    conversationId = res.conversationId
+                }
+                val recent = rememberConversation(recentConversations, res.conversationId, text, System.currentTimeMillis())
+                recentConversations = recent
+                sessionStore.save(conversationId, recent)
+                if (stillHere && targetConversation == null) {
+                    // 새 대화의 첫 스트리밍 이벤트가 이 응답보다 먼저 도착해 버렸을 수 있다.
+                    syncHistory(res.conversationId)
+                }
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                if (conversationId != targetConversation) return@launch
+                // A lost response is not proof the server missed the message. Never replay it here.
+                val issue = if (error is RuntimeHttpException && error.chatExplicitlyRejected) {
+                    ChatDeliveryIssue.Rejected
+                } else {
+                    ChatDeliveryIssue.Unconfirmed
+                }
+                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
+                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId)
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    fun send() {
+        val text = input.trim()
+        if (text.isEmpty() || sending) return
+        input = ""
+        val bubbleId = "u-${nextLocalId++}"
+        bubbles = bubbles + ChatBubble(bubbleId, true, text)
+        followLatest = true
+        dispatchSend(bubbleId, text, newClientMessageId(), conversationId)
+    }
+
+    /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
+    fun retryFailedDraft() {
+        val draft = failedDraft ?: return
+        if (sending) return
+        failedDraft = null
+        bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
+        followLatest = true
+        dispatchSend(draft.bubbleId, draft.text, draft.clientMessageId, conversationId)
+    }
+
+    fun decide(approval: ApprovalDto, decision: String) {
+        val latest = pendingApprovals[approval.id] ?: return
+        if (latest != approval || approvalAvailability(latest, approvalsSynced, approval.id in decidingIds, Instant.now())
+            != ApprovalAvailability.Actionable
+        ) return
+        decidingIds = decidingIds + approval.id
+        scope.launch {
+            try {
+                val result = apiClient.decideApproval(approval.id, decision)
+                pendingApprovals = pendingApprovals - approval.id
+                taskStatus = when (result.approval.status) {
+                    "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
+                    "rejected" -> "거절 기록됨"
+                    "expired" -> "승인 만료됨"
+                    else -> "승인 상태: ${result.approval.status}"
+                }
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                if (error is IOException && apiClient.resolveApprovalExpiry(approval.id, error)) {
+                    pendingApprovals = pendingApprovals - approval.id
+                    taskStatus = "승인 시간이 만료되어 실행하지 않았습니다."
+                } else {
+                    taskStatus = "승인 처리 결과를 확인하지 못했습니다. 대기 목록을 다시 불러오세요."
+                    approvalsSynced = false
+                    canRetryNow = true
+                }
+            } finally {
+                decidingIds = decidingIds - approval.id
+            }
+        }
+    }
+
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { update ->
             val event = when (update) {
@@ -149,32 +299,47 @@ fun ChatScreen(
                         connection = ConnectionStatus("실시간 연결됨 · 승인 목록 확인 실패", ConnectionTone.Failed)
                         canRetryNow = true
                     }
+                    // 첫 연결과 재연결 모두, 저장된 대화의 서버 기록을 다시 맞춘다.
+                    syncHistory(conversationId)
                 }
                 "chat.accepted" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ChatAcceptedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            conversationId = d.conversationId
-                            taskStatus = "태스크 ${d.taskId} 실행 중…"
+                            if (conversationId == null || conversationId == d.conversationId) {
+                                conversationId = d.conversationId
+                                sessionStore.save(d.conversationId, recentConversations)
+                                taskStatus = "태스크 ${d.taskId} 실행 중…"
+                            }
                         }
                 }
                 "chat.delta" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ChatDeltaData>(data) }
                         .getOrNull()
-                        ?.let { d -> bubbles = applyDelta(bubbles, d.messageId, d.delta) }
+                        ?.let { d ->
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                bubbles = applyDelta(bubbles, d.messageId, d.delta)
+                            }
+                        }
                 }
                 "chat.completed" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ChatCompletedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            bubbles = finalizeBubble(bubbles, d.messageId, d.text)
-                            taskStatus = "답변 수신됨"
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                bubbles = finalizeBubble(bubbles, d.messageId, d.text)
+                                taskStatus = "답변 수신됨"
+                            }
                         }
                 }
                 "task.updated" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<TaskEventData>(data) }
                         .getOrNull()
-                        ?.let { d -> taskStatus = "태스크 ${d.task.status}" }
+                        ?.let { d ->
+                            if (d.task.conversationId == null || d.task.conversationId == conversationId) {
+                                taskStatus = "태스크 ${d.task.status}"
+                            }
+                        }
                 }
                 "approval.requested" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ApprovalEventData>(data) }
@@ -213,70 +378,13 @@ fun ChatScreen(
         }
     }
 
-    fun send() {
-        val text = input.trim()
-        if (text.isEmpty() || sending || failedDraft != null) return
-        sending = true
-        input = ""
-        val bubbleId = "u-${nextLocalId++}"
-        bubbles = bubbles + ChatBubble(bubbleId, true, text)
-        followLatest = true
-        val targetConversation = conversationId
-        scope.launch {
-            try {
-                val res = apiClient.sendMessage(text, targetConversation)
-                conversationId = res.conversationId
-                taskStatus = "태스크 ${res.taskId} 접수됨"
-            } catch (error: Exception) {
-                if (error !is IOException && error !is IllegalArgumentException) throw error
-                // A lost response is not proof the server missed the message. Never replay it here.
-                val issue = if (error is RuntimeHttpException && error.chatExplicitlyRejected) {
-                    ChatDeliveryIssue.Rejected
-                } else {
-                    ChatDeliveryIssue.Unconfirmed
-                }
-                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
-                failedDraft = FailedChatDraft(text, issue)
-            } finally {
-                sending = false
-            }
-        }
-    }
-
-    fun decide(approval: ApprovalDto, decision: String) {
-        val latest = pendingApprovals[approval.id] ?: return
-        if (latest != approval || approvalAvailability(latest, approvalsSynced, approval.id in decidingIds, Instant.now())
-            != ApprovalAvailability.Actionable
-        ) return
-        decidingIds = decidingIds + approval.id
-        scope.launch {
-            try {
-                val result = apiClient.decideApproval(approval.id, decision)
-                pendingApprovals = pendingApprovals - approval.id
-                taskStatus = when (result.approval.status) {
-                    "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
-                    "rejected" -> "거절 기록됨"
-                    "expired" -> "승인 만료됨"
-                    else -> "승인 상태: ${result.approval.status}"
-                }
-            } catch (error: Exception) {
-                if (error !is IOException && error !is IllegalArgumentException) throw error
-                if (error is IOException && apiClient.resolveApprovalExpiry(approval.id, error)) {
-                    pendingApprovals = pendingApprovals - approval.id
-                    taskStatus = "승인 시간이 만료되어 실행하지 않았습니다."
-                } else {
-                    taskStatus = "승인 처리 결과를 확인하지 못했습니다. 대기 목록을 다시 불러오세요."
-                    approvalsSynced = false
-                    canRetryNow = true
-                }
-            } finally {
-                decidingIds = decidingIds - approval.id
-            }
-        }
-    }
-
     Column(modifier.fillMaxSize()) {
-        ChatTopBar(connected = connection.tone == ConnectionTone.Connected, onOpenSettings = onOpenSettings)
+        ChatTopBar(
+            connected = connection.tone == ConnectionTone.Connected,
+            onOpenSettings = onOpenSettings,
+            onNewConversation = { startNewConversation() },
+            onOpenConversations = { showConversationList = true },
+        )
         ConnectionStatusLine(connection, canRetryNow) {
             canRetryNow = false
             refreshConnection++
@@ -318,11 +426,8 @@ fun ChatScreen(
         failedDraft?.let { draft ->
             FailedDraftCard(
                 issue = draft.issue,
-                canCopy = input.isBlank(),
-                onCopy = {
-                    input = draft.text
-                    failedDraft = null
-                },
+                canRetry = !sending,
+                onRetry = { retryFailedDraft() },
                 onDismiss = { failedDraft = null },
             )
         }
@@ -331,31 +436,20 @@ fun ChatScreen(
             value = input,
             onValueChange = { input = it },
             sending = sending,
-            canSend = input.isNotBlank() && !sending && failedDraft == null,
+            canSend = input.isNotBlank() && !sending,
             onSend = { send() },
+        )
+    }
+
+    if (showConversationList) {
+        ConversationListDialog(
+            recent = recentConversations,
+            currentConversationId = conversationId,
+            onSelect = { openConversation(it) },
+            onDismiss = { showConversationList = false },
         )
     }
 }
 
 /** 마지막 항목보다 큰 값을 주면 LazyColumn 이 목록 끝에서 멈춘다. */
 private const val SCROLL_TO_END = 1_000_000
-
-private fun applyDelta(bubbles: List<ChatBubble>, messageId: String, delta: String): List<ChatBubble> {
-    val index = bubbles.indexOfFirst { it.id == messageId }
-    if (index < 0) {
-        return bubbles + ChatBubble(id = messageId, fromUser = false, text = delta)
-    }
-    return bubbles.toMutableList().also {
-        it[index] = it[index].copy(text = it[index].text + delta)
-    }
-}
-
-private fun finalizeBubble(bubbles: List<ChatBubble>, messageId: String, fullText: String): List<ChatBubble> {
-    val index = bubbles.indexOfFirst { it.id == messageId }
-    if (index < 0) {
-        return bubbles + ChatBubble(id = messageId, fromUser = false, text = fullText)
-    }
-    return bubbles.toMutableList().also {
-        it[index] = it[index].copy(text = fullText)
-    }
-}

@@ -52,6 +52,6 @@ private fun RecoveryPreview() = PreviewFrame {
     Column(Modifier.padding(horizontal = 20.dp)) {
         BubbleRow(ChatBubble("u", true, "메일 보내줘", ChatDeliveryIssue.Unconfirmed))
     }
-    FailedDraftCard(ChatDeliveryIssue.Unconfirmed, canCopy = true, onCopy = {}, onDismiss = {})
+    FailedDraftCard(ChatDeliveryIssue.Unconfirmed, canRetry = true, onRetry = {}, onDismiss = {})
     Composer("", {}, sending = false, canSend = false, onSend = {})
 }
