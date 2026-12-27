@@ -786,6 +786,8 @@ internal fun ChatScreen(
     }
 
     HandoverScreen(handovers)
+    // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
+    LaunchedEffect(handovers.opened != null) { if (handovers.opened != null) voiceInput.leave() }
     // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
     LaunchedEffect(openTask) { if (openTask != null) handovers.close() }
     LaunchedEffect(openHandover) {
