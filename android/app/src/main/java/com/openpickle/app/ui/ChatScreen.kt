@@ -62,6 +62,7 @@ import com.openpickle.app.data.newClientMessageId
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -490,8 +491,9 @@ internal fun ChatScreen(
         sending = true
         endedWhileSending = null
         clearNotice()
-        // 다시 보낼 때는 처음 보낸 글의 답이 이미 와 있을 수 있어, 줄이 겹치지 않게 매번 새 이름을 쓴다.
-        val attempt = "${nextLocalId++}"
+        // 처음 보낸 글의 답이 이미 와 있을 때 다시 보내도 줄이 겹치지 않게 매번 새 이름을 쓴다. 화면을 다시 만들면
+        // nextLocalId 는 처음부터 세므로 쓰지 않는다. 이름이 같으면 전에 가로로 민 표의 자리를 새 답이 이어받는다.
+        val attempt = UUID.randomUUID().toString()
         bubbles = startLive(bubbles, attempt, uptime())
         scope.launch {
             var chat: String? = null
