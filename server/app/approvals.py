@@ -110,11 +110,6 @@ def receipt(outcomes: list[ToolOutcome]) -> str:
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
 
 
-def without_receipt(text: str) -> str:
-    """서버가 답 끝에 붙인 실행 기록을 뺀다."""
-    return f"\n{text}".partition(f"\n{RECEIPT_HEADER}\n")[0].strip()
-
-
 class ReceiptGuard:
     """모델이 쓴 실행 기록을 내보내지 않는다. 그 줄부터 남은 글을 버린다."""
 
@@ -145,3 +140,9 @@ class ReceiptGuard:
         held = self._line[self._sent :]
         self._sent = len(self._line)
         return held
+
+
+def without_receipt(text: str) -> str:
+    """저장한 답에서 실행 기록을 뺀다. 서버가 붙인 것과 전에 모델이 지어 쓴 것을 모두 뺀다."""
+    guard = ReceiptGuard()
+    return (guard.feed(text) + guard.flush()).strip()

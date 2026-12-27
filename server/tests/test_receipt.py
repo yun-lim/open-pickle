@@ -33,10 +33,11 @@ def test_model_written_receipts_are_dropped(text, kept):
         assert sent == text if kept is None else sent.strip() == kept
 
 
-def test_only_the_trailing_receipt_is_removed():
+def test_receipts_are_removed_from_saved_answers():
     assert without_receipt(f"보냈습니다.\n\n{FORGED}") == "보냈습니다."
+    assert without_receipt("보냈습니다.\n\n**[실행 기록]**\n✅ send_mail") == "보냈습니다."
     assert without_receipt(FORGED) == ""
-    assert without_receipt("[실행 기록] 은 맨 아래에 있습니다") == "[실행 기록] 은 맨 아래에 있습니다"
+    assert without_receipt("맨 아래 [실행 기록] 을 보세요") == "맨 아래 [실행 기록] 을 보세요"
 
 
 def test_a_forged_receipt_is_neither_shown_nor_saved(deepseek):  # noqa: F811
