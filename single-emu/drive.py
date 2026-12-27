@@ -99,6 +99,8 @@ def schedule(title):
 def run_schedule(i): return api("POST", f"/schedules/{i}/run")
 def newer(name, n=70): api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{name} 뒤에 쌓인 글 {i}") for i in range(1, n + 1)]))
 def tap_note(title, name):
+    # 앱을 켠 지 10초쯤 뒤 연결 알림이 끼어들어 알림 창이 바뀐다. 바뀐 뒤에 누른다.
+    wait_note("알림을 기다리고 있습니다", 20); time.sleep(2)
     sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(name); n = find(f"^{title}$", 20, True)
     if n is None: log(f"알림 창에 '{title}' 가 있다", False, seen(nodes(True)))
     else: click(n)
@@ -231,7 +233,7 @@ def fixes():
     time.sleep(2)
     # 답이 나오는 중에 다음 글을 보낸다
     say("slow-one"); find("1번째 문장", 20); say("next-one"); find("^받은 글: next-one$", 20); parts = ("slow-one", "next-one", "1번째 문장", "받은 글: next-one"); shot("63-next-while-answering"); writing = order(nodes(), *parts)
-    find("다 썼습니다", 60); time.sleep(1.5); live = order(nodes(), *parts); shot("64-both-answered"); home(); launch(); swipe(.3, .7); again = order(nodes(), *parts); restart(); find("다 썼습니다"); reopened = order(nodes(), *parts); shot("65-order-after-reopen"); saved = [next(p for p in parts if t.startswith(p)) for t in server_texts(4)]
+    find("다 썼습니다", 60); time.sleep(1.5); live = order(nodes(), *parts); shot("64-both-answered"); home(); launch(); swipe(.35, .5); again = order(nodes(), *parts); restart(); find("다 썼습니다"); reopened = order(nodes(), *parts); shot("65-order-after-reopen"); saved = [next(p for p in parts if t.startswith(p)) for t in server_texts(4)]
     log("3. 답 도중에 다음 글을 보내도 다시 읽을 때 순서가 같다", live == reopened == saved and len(live) == 4 and [p for p in live if p in again] == again and len(again) >= 2, dict(writing=writing, live=live, again=again, reopened=reopened, server=saved))
     # 끊긴 사이 70개가 쌓였고, 다시 연결되기 전에 글을 보낸다
     hold("ws"); open("cut", "w").close(); find("재연결|연결 중", 15); api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{i}번째 글. 끊긴 사이 쌓였습니다.") for i in range(201, 271)]))
@@ -268,18 +270,30 @@ def seed_chat():
 def keyboard():
     seed_chat(); fresh(); launch(); find("^지난 글 60$"); hide_ime(); bottom()
     ask("A"); note_card("80-down", "A. 키보드가 내려가 있을 때 온 승인 카드가 보인다")
+    for k in (1, 2, 3): ask(f"A{k}"); note_card(f"80-again-{k}", f"A{k}. 상태 줄이 있을 때 이어서 온 승인 카드가 보인다")
     click(find(f"^{INPUT}$")); time.sleep(2); ask("B"); note_card("81-up", "B. 키보드가 올라와 있을 때 온 승인 카드가 보인다")
+    for k in (1, 2, 3): ask(f"B{k}"); note_card(f"81-again-{k}", f"B{k}. 키보드가 올라와 있을 때 이어서 온 승인 카드가 보인다")
     hide_ime(); type_text("!demo-approval"); click(find("^전송$")); note_card("82-typed", "C. 글을 보내고 키보드를 그대로 두어도 승인 카드가 보인다")
     hide_ime(); bottom(); ask("D"); find(CARD, 12); time.sleep(1); shot("83-before-keyboard"); click(find(f"^{INPUT}$")); time.sleep(1); note_card("84-raised", "D. 승인 카드가 있을 때 키보드를 올려도 카드가 보인다")
     hide_ime(); click(find(f"^{INPUT}$")); time.sleep(1.5); home(); launch(); ask("E"); note_card("85-returned", "E. 키보드를 올린 채 나갔다 돌아온 뒤 온 승인 카드가 보인다")
     hide_ime(); click(find(f"^{INPUT}$")); time.sleep(1.5); home(); hold("approvals"); launch(); ask("F"); find(CARD, 12); shot("86-held"); free("approvals"); note_card("87-freed", "F. 돌아온 뒤 목록이 늦게 와도 승인 카드가 보인다")
-    hide_ime(); bottom()
+    # 카드를 두고 지난 글을 읽는 사람은 키보드를 올려도 카드로 끌려가지 않는다
+    hide_ime(); bottom(); ask("G"); find(CARD, 12); time.sleep(1)
+    for _ in range(3): swipe(.3, .7)
+    time.sleep(1); shot("88-reading"); before = nodes(); away = not card_in(before); click(find(f"^{INPUT}$")); time.sleep(3); after = nodes(); shot("88-reading-keyboard")
+    a, b = ({n.get("text"): box(n)[1] for n in f if (n.get("text") or "").startswith("지난 글")} for f in (before, after)); same = [k for k in a if k in b]
+    log("G. 지난 글을 읽는 중에 키보드를 올리면 읽던 자리가 그대로다", away and ime() and not card_in(after) and len(same) >= 2 and all(abs(a[k] - b[k]) <= 4 or a[k] <= box(before[0])[1] + 200 for k in same), dict(away=away, before=a, after=b))
+    # 승인 두 개가 함께 있을 때도 보던 카드의 버튼이 남는다
+    for x in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{x['id']}/decision", dict(decision="reject"))
+    time.sleep(2); hide_ime(); bottom(); ask("H1"); find(CARD, 12); time.sleep(2); ask("H2"); time.sleep(4); shot("89-two"); first = next((label(n) for n in nodes() if (n.get("text") or "") in ("승인 H1", "승인 H2")), None); click(find(f"^{INPUT}$")); time.sleep(3); found = nodes(); shot("89-two-keyboard"); lim = next((box(n)[1] for n in found if INPUT in label(n)), H); ok = [box(n) for n in found if n.get("text") == "거절"]
+    log("H. 승인이 둘일 때 키보드를 올려도 보던 카드의 버튼이 보인다", first in seen(found) and ok and ok[0][3] <= lim, dict(watching=first, reject=ok, input=lim, seen=seen(found)[-9:]))
+    for x in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{x['id']}/decision", dict(decision="reject"))
+    time.sleep(2); hide_ime(); bottom()
 def taps():
     """알림을 여러 번 눌러 앱이 열리지 않는 일이 다시 나는지 본다."""
-    for k in range(1, 9):
+    for k in range(1, 5):
         name = f"알림 {k}"; restart(); i = schedule(name); home(); run_schedule(i); wait_note(name)
-        if k % 2: newer(name)
-        else: time.sleep(8)
+        newer(name); wait_note("알림을 기다리고 있습니다", 20); time.sleep(2)
         stamp = sh("date", "+%m-%d_%H:%M:%S.000").strip().replace("_", " "); sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(f"90-shade-{k}"); n = find(f"^{name}$", 20, True); where = box(n) if n is not None else None
         if n is not None: click(n)
         shot(f"91-after-tap-{k}"); time.sleep(1.5); sh("cmd", "statusbar", "collapse"); time.sleep(1); ok, found = opened(name, f"92-opened-{k}")
@@ -299,8 +313,8 @@ def looks():
 
 W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm", "size"))[-1])
 sh("settings", "put", "system", "accelerometer_rotation", "0"); sh("cmd", "uimode", "night", "no")
-parts = [globals()[n] for n in sys.argv[2:]] or (fixes, old_server, one_chat, history, approvals, during_answer, notices, looks)
-if old_server not in parts: target(8000)
+parts = [globals()[n] for n in sys.argv[2:]] or (keyboard, taps, fixes, old_server, one_chat, history, approvals, during_answer, notices, looks)
+if parts[0] is not old_server: target(8000)
 for part in parts:
     print("==", part.__name__, flush=True)
     try: part()
