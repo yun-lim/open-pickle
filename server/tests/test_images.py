@@ -19,7 +19,9 @@ from app.images import NO_VIDEO, NOT_LINKED, ONLY_IN_CHAT, START_SECONDS
 from app.jobs import START_JOB
 from app.main import _recover_tasks
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.about import NO_IMAGES
 
+from .test_about_me import about
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
 from .test_background_jobs import add_gate, jobs, messages, offered, wait_for_job
@@ -423,6 +425,12 @@ def test_without_aws_there_is_no_tool_and_the_model_says_so(deepseek):  # noqa: 
     assert "create_image" not in offered(sent[1])
     # 말하지 않은 요청까지 길어지지 않고, 이어지는 말에는 남는다.
     assert [NOT_LINKED in body["messages"][0]["content"] for body in sent] == [False, True, True]
+    assert NO_IMAGES in about(client)
+
+
+def test_it_knows_that_it_can_draw(painter):
+    text = about(painter([])[0])
+    assert "그림 그리기 시작" in text and NO_IMAGES not in text
 
 
 def test_only_a_chat_can_ask_for_a_picture(painter):
