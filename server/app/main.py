@@ -93,7 +93,7 @@ from .agent import (
     asks_for_file,
     run_agent,
 )
-from .answer_check import find_claim
+from .answer_check import find_claim, without_emphasis
 from .approvals import (
     ApprovalDenied,
     OutcomeUnknown,
@@ -1974,7 +1974,8 @@ async def _finish_schedule_run(
         for name in ("prompt", "condition", "enabled")
     )
     if check is None:
-        unchanged = completed and result != "" and result == previous.last_result
+        same = without_emphasis(result) == without_emphasis(previous.last_result or "")
+        unchanged = completed and result != "" and same
         notified = not (previous.silent_if_unchanged and unchanged)
     elif outdated:
         notified = False

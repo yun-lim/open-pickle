@@ -25,6 +25,7 @@ UNCONFIRMED = "(됐는지 확인하지 못함)"
 NOT_ON_THE_LIST = "실행된 툴 목록에 없는 일은 하지 않은 것이니, 했다고 쓰지 말고 못 했다고 적는다."
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+_EMPHASIS = re.compile(r"\*+|__+|~~")
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
 _SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
@@ -217,7 +218,7 @@ def without_unseen(answer: str) -> str:
 
 def only_announces(text: str) -> bool:
     """답이 아니라 이제 무엇을 찾아볼지만 알리는 글인지."""
-    sentences = [x.strip() for x in _SENTENCE.findall(text) if x.strip()]
+    sentences = [x.strip() for x in _SENTENCE.findall(without_emphasis(text)) if x.strip()]
     return len(text) <= ANNOUNCE_MAX_CHARS and all(
         _ANNOUNCES.search(x) and not _KNOWN_SO_FAR.search(x) for x in sentences
     )
@@ -225,7 +226,7 @@ def only_announces(text: str) -> bool:
 
 def is_ok(answer: str) -> bool:
     """note() 에 고칠 것이 없다고 답했는지."""
-    return answer.strip(" \n.!'\"") == REVIEW_OK
+    return answer.strip(" \n.!'\"*") == REVIEW_OK
 
 
 def find_doubts(
@@ -258,6 +259,16 @@ def find_doubts(
     )
 
 
+def without_emphasis(text: str) -> str:
+    """굵은 표시를 뺀 글. "알림을 **등록**했습니다" 도 표시가 없을 때와 똑같이 본다."""
+    return _EMPHASIS.sub("", text)
+
+
+def _words(answer: str) -> str:
+    """코드와 굵은 표시를 뺀, 사용자가 읽는 말."""
+    return without_emphasis(_CODE.sub(" ", answer))
+
+
 def _searched(looked: Collection[str]) -> set[str]:
     return set(looked) - _NOT_A_SEARCH
 
@@ -268,7 +279,7 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
     if anywhere - _OUTSIDE:
         return ""
     suspects = [_NOT_ON_OUR_RECORD] if anywhere else [_NOT_ON_RECORD, _NOT_FOUND]
-    for sentence in _SENTENCE.findall(_CODE.sub(" ", answer)):
+    for sentence in _SENTENCE.findall(_words(answer)):
         if not _IN_GIVEN_TEXT.search(sentence) and any(x.search(sentence) for x in suspects):
             return sentence.strip(" *#>-_\n")
     return ""
@@ -280,14 +291,14 @@ def find_claim(answer: str) -> str:
 
 
 def _first_claim(answer: str, is_notice: bool = False) -> str:
-    sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
+    sentences = _SENTENCE.findall(_words(answer))
     return next((x for x in sentences if _claims(x, is_notice)), "").strip(" *#>-_")
 
 
 def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
     def add_mark(found: re.Match[str]) -> str:
         said = found[0]
-        if said.startswith("```") or not _claims(_CODE.sub(" ", said), is_notice):
+        if said.startswith("```") or not _claims(_words(said), is_notice):
             return said
         return f"{said.rstrip()} {mark}"
 

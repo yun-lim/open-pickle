@@ -190,6 +190,12 @@ async def test_korean_bold_and_checkboxes_are_typeset():
     assert "[ ]" not in body
 
 
+async def test_bold_links_and_code_before_a_particle_are_typeset():
+    body = await typeset("**[튼튼짐](https://a.example)**에서 **`코드`**는 `**그대로**`")
+    assert body.count("<strong>") == 2 and "</a></strong>에서" in body and "</code></strong>는" in body
+    assert body.count("**") == 2 and "<code>**그대로**</code>" in body
+
+
 async def typeset(content):
     """PDF 로 만들기 전의 본문. 끊지 않을 곳은 [ ], 끊어도 되는 주소는 { } 로 보인다."""
     pages = []

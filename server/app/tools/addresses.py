@@ -27,7 +27,7 @@ def find_addresses(text: str) -> list[str]:
     """글에 적힌 주소. 문장부호와 마크다운 괄호는 뺀다."""
     found = []
     for url in _ADDRESS.findall(text):
-        url = url[: _closed_at(url)]
+        url = url[: _closed_at(url)].partition("**")[0]
         while url and (url[-1] in ".,;:!?*_]}" or (url[-1] == ")" and url.count(")") > url.count("("))):
             url = url[:-1]
         found.append(url)

@@ -895,6 +895,13 @@ def test_silent_if_unchanged_notifies_only_when_result_changes(client):
     second = wait_for_schedule(client, created["id"], "completed", after=first["last_run_at"])
     assert len(outbox_items(client)) == 1
 
+    # 굵게 쓴 곳만 다르면 같은 결과다
+    call(client, runtime.store.update_schedule, created["id"], last_result="**이상** 없습니다.")
+    again = client.post(f"{SCHEDULES_URL}/{created['id']}/run").json()
+    wait_for_task(client, again["task_id"], "completed")
+    second = wait_for_schedule(client, created["id"], "completed", after=second["last_run_at"])
+    assert len(outbox_items(client)) == 1
+
     # 지난 결과와 달라지면 알림
     call(client, runtime.store.update_schedule, created["id"], last_result="이전과 다른 결과")
     run3 = client.post(f"{SCHEDULES_URL}/{created['id']}/run").json()

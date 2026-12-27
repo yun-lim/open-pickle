@@ -18,6 +18,7 @@ from app.answer_check import (
     Doubts,
     find_claim,
     find_doubts,
+    is_ok,
     only_announces,
     with_right_links,
 )
@@ -68,6 +69,40 @@ def test_words_that_claim_an_action(text):
     assert find_doubts(text, False, KnownAddresses()).claim
     # 실제로 무언가를 바꾼 뒤라면 의심하지 않는다.
     assert not find_doubts(text, True, KnownAddresses())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**보냈습니다**",
+        "알림을 **등록**했습니다.",
+        "일정을 등록**했습니다**.",
+        "**일정 등록**을 완료했습니다.",
+        "- **등록 완료**",
+        "**내일 9시**에 **알려** 드릴게요.",
+        "__등록__했습니다.",
+    ],
+)
+def test_bold_marks_do_not_hide_a_claim(text):
+    doubts = find_doubts(text, False, KnownAddresses())
+    assert doubts.claim and find_claim(text)
+    assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
+
+
+@pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
+def test_bold_marks_do_not_hide_that_nothing_was_looked_up(text):
+    assert find_doubts(text, False, KnownAddresses(), ()).unsearched
+
+
+def test_bold_marks_do_not_change_what_an_answer_means():
+    assert is_ok("**확인**") and only_announces("**일정**을 확인해 보겠습니다.")
+    assert not find_doubts("**등록**하지 **못했습니다**.", False, KnownAddresses())
+    known = KnownAddresses()
+    known.add_text("https://a.example/x")
+    seen = "**https://a.example/x**에서 확인. 출처: **[글](https://a.example/x)**"
+    assert not find_doubts(seen, False, known).links
+    unseen = find_doubts("**https://b.example/y**에서 확인", False, known)
+    assert unseen.settle("**https://b.example/y**에서") == f"**https://b.example/y {UNSEEN}**에서"
 
 
 @pytest.mark.parametrize(

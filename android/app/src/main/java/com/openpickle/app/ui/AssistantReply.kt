@@ -4,21 +4,30 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal enum class ReplyStyle { Plain, Heading, Bold, Code, Link }
 
-internal data class ReplySpan(val text: String, val style: ReplyStyle = ReplyStyle.Plain, val url: String? = null)
+/** [strong] 은 굵은 글이나 제목 안에 있는 링크와 코드다. */
+internal data class ReplySpan(
+    val text: String,
+    val style: ReplyStyle = ReplyStyle.Plain,
+    val url: String? = null,
+    val strong: Boolean = false,
+)
 
-private val inlineMarkup = Regex("""\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)|https?://[^\s<>`\[\]\"*]+|\*\*([^*\n]+)\*\*|`([^`\n]+)`""", RegexOption.IGNORE_CASE)
+private val inlineMarkup = Regex("""\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)|https?://[^\s<>`\[\]\"*]+|`([^`\n]+)`|(?<!\*)\*{2,3}(?!\*)""", RegexOption.IGNORE_CASE)
+private val boldMark = Regex("""(?<!\*)\*{2,3}(?!\*)""")
 private val heading = Regex("""^#{1,6}\s+""")
 private val bullet = Regex("""^(\s*)[-*]\s+""")
 
 /** 답을 위에서부터 그릴 조각. 표의 첫 줄은 제목이다. */
 internal sealed interface ReplyBlock {
     data class Prose(val spans: List<ReplySpan>) : ReplyBlock
+    data class Quote(val spans: List<ReplySpan>) : ReplyBlock
     data class Table(val rows: List<List<List<ReplySpan>>>) : ReplyBlock
     data object Rule : ReplyBlock
 }
 
 private val tableRule = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$""")
 private val rule = Regex("""^\s*(-{3,}|\*{3,}|_{3,})\s*$""")
+private val quote = Regex("""^\s{0,3}(>\s?)+""")
 private val cellBreak = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
 private val columnEdge = Regex("""(?<!\\)\|""")
 
@@ -38,6 +47,13 @@ internal fun parseReplyBlocks(text: String): List<ReplyBlock> = buildList {
         if (line.trimStart().startsWith("```")) inCode = !inCode
         when {
             inCode -> prose += line
+            quote.containsMatchIn(line) -> {
+                flush()
+                val body = lines.drop(at).takeWhile(quote::containsMatchIn)
+                val text = body.joinToString("\n") { quote.replaceFirst(it, "") }.trim('\n')
+                if (text.isNotBlank()) add(ReplyBlock.Quote(parseAssistantReply(text)))
+                at += body.size - 1
+            }
             '|' in line && next != null && '|' in next && tableRule.matches(next) &&
                 cells(line).size == cells(next).size -> {
                 flush()
@@ -94,6 +110,7 @@ internal fun columnWidths(words: List<Float>, lines: List<Float>, available: Flo
 internal fun replyPlainText(text: String): String = parseReplyBlocks(text).mapNotNull { block ->
     when (block) {
         is ReplyBlock.Prose -> block.spans.joinToString("") { it.text }
+        is ReplyBlock.Quote -> block.spans.joinToString("") { it.text }
         is ReplyBlock.Table -> block.rows.joinToString("\n") { row ->
             row.map { cell -> cell.joinToString("") { it.text } }.filter(String::isNotBlank).joinToString(" · ")
         }
@@ -104,7 +121,8 @@ internal fun replyPlainText(text: String): String = parseReplyBlocks(text).mapNo
 /** Reply text is data: no HTML, images, scripts, or URI schemes other than HTTP(S). */
 internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
     var inCode = false
-    text.lineSequence().forEachIndexed { index, original ->
+    val lines = text.lines()
+    lines.forEachIndexed { index, original ->
         if (index > 0) add(ReplySpan("\n"))
         if (original.trimStart().startsWith("```")) {
             inCode = !inCode
@@ -117,33 +135,96 @@ internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
         val isHeading = heading.containsMatchIn(original)
         val style = if (isHeading) ReplyStyle.Heading else ReplyStyle.Plain
         val line = if (isHeading) heading.replaceFirst(original, "") else bullet.replaceFirst(original, "\$1• ")
+        var bold = false
+        fun say(words: String) {
+            if (words.isNotEmpty()) add(ReplySpan(words, if (bold && !isHeading) ReplyStyle.Bold else style))
+        }
         var pos = 0
         for (match in inlineMarkup.findAll(line)) {
-            if (pos < match.range.first) add(ReplySpan(line.substring(pos, match.range.first), style))
+            say(line.substring(pos, match.range.first))
+            pos = match.range.last + 1
             val label = match.groups[1]?.value
             val link = match.groups[2]?.value
             when {
                 label != null && link != null -> {
                     val url = safeReplyUrl(link)
-                    if (url == null) add(ReplySpan(match.value, style))
-                    else add(ReplySpan("$label (${url.host})", ReplyStyle.Link, url.toString()))
+                    val name = boldMark.replace(label, "")
+                    if (url == null) say(match.value)
+                    else add(ReplySpan("$name (${url.host})", ReplyStyle.Link, url.toString(), bold || isHeading || name != label))
                 }
-                match.groups[3] != null -> add(ReplySpan(match.groupValues[3], ReplyStyle.Bold))
-                match.groups[4] != null -> add(ReplySpan(match.groupValues[4], ReplyStyle.Code))
+                match.groups[3] != null -> add(ReplySpan(match.groupValues[3], ReplyStyle.Code, strong = bold || isHeading))
+                match.value[0] == '*' ->
+                    if (bold) bold = false
+                    else if (boldMark.containsMatchIn(line.substring(pos)) || startsBold(line, match.range, index == lines.lastIndex)) bold = true
+                    else say(match.value)
                 else -> {
                     val candidate = bareLinkText(match.value)
                     val url = safeReplyUrl(candidate)
-                    if (url == null) add(ReplySpan(match.value, style))
+                    if (url == null) say(match.value)
                     else {
-                        add(ReplySpan(candidate, ReplyStyle.Link, url.toString()))
-                        val suffix = match.value.substring(candidate.length)
-                        if (suffix.isNotEmpty()) add(ReplySpan(suffix, style))
+                        add(ReplySpan(candidate, ReplyStyle.Link, url.toString(), bold || isHeading))
+                        say(match.value.substring(candidate.length))
                     }
                 }
             }
-            pos = match.range.last + 1
         }
-        if (pos < line.length) add(ReplySpan(line.substring(pos), style))
+        say(line.substring(pos).let { if (bold) it.removeSuffix("*") else it })
+    }
+}
+
+/** 짝이 없는 ** 로 굵은 글이 시작되는지. 답이 오는 중이면 닫는 표시가 아직 없다. 곱셈(2**3)과 가린 글자(kim***@)는 그대로 둔다. */
+private fun startsBold(line: String, mark: IntRange, lastLine: Boolean): Boolean {
+    val before = line.getOrNull(mark.first - 1)
+    val after = line.getOrNull(mark.last + 1)
+    return when {
+        after == null -> lastLine
+        after.isWhitespace() -> false
+        before == null || !(before.isLetterOrDigit() || before == ')') -> true
+        else -> lastLine && (before.code > 127 || after.code > 127)
+    }
+}
+
+/**
+ * 간격과 들여쓰기가 같은 줄의 묶음. [marker] 는 글머리나 들여 쓴 빈칸이고, 넘어간 줄은 그 뒤에 맞춘다.
+ * [gap] 은 앞 묶음과의 간격(sp), [breaks] 는 그 사이의 줄바꿈 수다.
+ */
+internal data class ReplyParagraph(
+    val spans: List<ReplySpan>,
+    val marker: String,
+    val isHeading: Boolean,
+    val gap: Int,
+    val breaks: Int,
+)
+
+private val lineStart = Regex("""^\s{0,8}(?:(?:•|\d{1,3}[.)])\s+)?""")
+
+internal fun replyParagraphs(spans: List<ReplySpan>): List<ReplyParagraph> {
+    val lines = mutableListOf(mutableListOf<ReplySpan>())
+    spans.forEach { if (it.text == "\n") lines += mutableListOf<ReplySpan>() else lines.last() += it }
+    return buildList {
+        var breaks = 0
+        lines.forEach { line ->
+            breaks++
+            if (line.all { it.text.isBlank() && it.style != ReplyStyle.Code }) return@forEach
+            val marker = line.first().takeIf { it.style == ReplyStyle.Plain }?.let { lineStart.find(it.text)?.value }.orEmpty()
+            val isHeading = line.any { it.style == ReplyStyle.Heading }
+            val before = lastOrNull()
+            val gap = when {
+                before == null -> 0
+                isHeading -> 18
+                before.isHeading -> 6
+                breaks > 1 -> 12
+                marker.isNotBlank() || marker.isEmpty() && before.marker.isNotEmpty() -> 6
+                marker != before.marker -> 2
+                else -> 0
+            }
+            if (before != null && gap == 0) {
+                set(lastIndex, before.copy(spans = before.spans + ReplySpan("\n") + line))
+            } else {
+                add(ReplyParagraph(line, marker, isHeading, gap, minOf(breaks, 2)))
+            }
+            breaks = 0
+        }
     }
 }
 
