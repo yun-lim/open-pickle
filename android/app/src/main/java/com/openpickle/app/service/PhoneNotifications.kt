@@ -16,7 +16,7 @@ import com.openpickle.app.MainActivity
 import com.openpickle.app.R
 import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
-import com.openpickle.app.ui.parseAssistantReply
+import com.openpickle.app.ui.replyPlainText
 import java.time.Duration
 import java.time.Instant
 
@@ -43,7 +43,7 @@ internal class PhoneNotifications(private val context: Context) {
             NoticeKind.Reminder -> REMINDER
             NoticeKind.Answer -> ANSWER
         }
-        val text = parseAssistantReply(notice.text).joinToString("") { it.text }.trim()
+        val text = replyPlainText(notice.text)
         val notification = base(channel, notice.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

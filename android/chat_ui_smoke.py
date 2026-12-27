@@ -149,6 +149,9 @@ class Device:
     def run(self, fixture, loop):
         self.check(self.shell("getprop", "ro.kernel.qemu") == "1", "named emulator, not a physical device")
         self.shell("pm", "clear", APP)
+        # Otherwise the system permission dialogs cover the chat on first launch (#55).
+        self.shell("pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+        self.shell("dumpsys", "deviceidle", "whitelist", f"+{APP}")
         self.adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
         self.shell("settings", "put", "system", "accelerometer_rotation", "0")
         self.shell("settings", "put", "system", "user_rotation", "0")
