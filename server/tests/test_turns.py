@@ -146,6 +146,8 @@ def test_an_added_word_is_answered_once_by_the_running_answer(talk):
         "answered_by_task_id": first["task_id"],
     }
     assert ADD_TO_ANSWER not in offered(old[0]) | offered(old[1])
+    # 말을 넘기는 것은 상태 줄에 보이지 않는다.
+    assert [e["data"]["tool_name"] for e in events if e["type"] == "tool.started"] == ["slow"]
     # 폰 알림도 한 번만 간다.
     wait_until_idle(client)
     outbox = client.get(OUTBOX_URL).json()["items"]

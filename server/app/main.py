@@ -721,13 +721,14 @@ async def _run_chat(
         said_before.append("".join(streamed).rstrip())
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
+        if tool.spec.name == ADD_TO_ANSWER:
+            return  # 말을 넘기는 것은 사용자에게 보일 일이 아니다
         label = _tool_label(tool, arguments)
         if job is not None:
             job.doing = label
         if turn is not None:
             turn.needs_hand = tool.waits_for_user
-            if tool.spec.name != ADD_TO_ANSWER:
-                turn.decide()
+            turn.decide()
         await rt.publish(
             "tool.started",
             {
