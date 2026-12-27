@@ -31,7 +31,7 @@ class Deep(smoke.Device):
         def approval(i, status="pending"):
             ends = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=290)).isoformat()
             return dict(id=i, task_id="fake", tool_name="mail_send", summary="메일 발송 요청", risk="high", arguments={"to": "a@example.com"}, status=status, expires_at=ends)
-        self.shell("pm", "clear", smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
+        self.shell("pm", "clear", smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}"); self.shell("pm", "grant", smoke.APP, "android.permission.POST_NOTIFICATIONS"); self.shell("dumpsys", "deviceidle", "whitelist", "+" + smoke.APP)
         for k, v in (("accelerometer_rotation", "0"), ("user_rotation", "0")): self.shell("settings", "put", "system", k, v)
         self.shell("cmd", "uimode", "night", "no"); self.shell("run-as", smoke.APP, "mkdir", "-p", "shared_prefs")
         prefs = f'<map><string name="runtime_url">http://127.0.0.1:{smoke.PORT}</string><string name="api_token">{smoke.TOKEN}</string></map>'
