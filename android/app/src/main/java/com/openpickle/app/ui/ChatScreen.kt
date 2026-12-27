@@ -345,6 +345,11 @@ internal fun ChatScreen(
         onTaskOpened()
     }
 
+    /** 지난 안내를 지운다. 승인 카드가 남아 있으면 지우지 않아, 누르려던 버튼이 내려가지 않는다. */
+    fun clearNotice() {
+        if (pendingApprovals.isEmpty()) notice = null
+    }
+
     fun taskError(taskId: String?, message: String?, at: Instant) = ChatBubble(
         id = "err-${nextLocalId++}",
         fromUser = false,
@@ -359,6 +364,8 @@ internal fun ChatScreen(
         if (task.kind == "background") return
         chatTasks += task.id
         if (sending && task.status in ENDED) endedWhileSending = task.id
+        // 답이 끝났으면 "승인 기록됨 · 도구 실행 결과는 별도 확인" 같은 안내는 할 일이 끝났다.
+        if (task.status == "completed" || task.status == "failed") clearNotice()
         bubbles = when (task.status) {
             "completed" -> dropLive(bubbles, task.id)
             "failed" -> failLive(bubbles, taskError(task.id, task.error, at))
@@ -472,11 +479,6 @@ internal fun ChatScreen(
         } catch (_: ActivityNotFoundException) {
             notice = "이 기기에서 열 수 있는 앱이 없습니다."
         }
-    }
-
-    /** 지난 안내를 지운다. 승인 카드가 남아 있으면 지우지 않아, 누르려던 버튼이 내려가지 않는다. */
-    fun clearNotice() {
-        if (pendingApprovals.isEmpty()) notice = null
     }
 
     fun dispatchSend(

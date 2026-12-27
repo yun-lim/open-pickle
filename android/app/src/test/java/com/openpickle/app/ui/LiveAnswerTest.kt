@@ -47,7 +47,9 @@ class LiveAnswerTest {
         assertEquals(row, bubbles.last().rowKey)
         assertNull(bubbles.last().live)
         // 서버에서 다시 읽어도 같은 줄이라 읽던 자리가 움직이지 않는다.
-        val read = mergeServerHistory(bubbles, listOf(saved("a1", "assistant", 2, "t1"))).bubbles
+        bubbles = confirmSent(bubbles, "u-1", "q1", at(1))
+        val read = mergeServerHistory(bubbles, listOf(saved("q1", "user", 1, "t1"), saved("a1", "assistant", 2, "t1"))).bubbles
+        assertEquals(listOf("q1", "a1"), read.ids())
         assertEquals(row, read.last().rowKey)
     }
 

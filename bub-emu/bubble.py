@@ -1,5 +1,5 @@
 """Scratch: 답을 준비하는 말풍선을 에뮬레이터에서 본다. 글과 서버는 모두 지어낸 것이다."""
-import asyncio, hashlib, re, subprocess, sys, time
+import asyncio, hashlib, json, re, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 sys.path.insert(0, "android")
 import chat_ui_smoke as smoke
@@ -56,7 +56,7 @@ class Fixture(smoke.Fixture):
             return web.json_response(task) if task else web.json_response({}, status=404)
         if req.path == "/api/v1/chat/messages" and req.method == "POST":
             payload = await req.json(); self.posts.append(payload)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(2)
             tid = await self.ask(payload["text"]); row = self.rows[-1]
             return web.json_response(dict(message_id=row["id"], conversation_id=smoke.CHAT, run_id="r", task_id=tid, status="queued", created_at=row["created_at"]), status=202)
         return await super().handle(req)
@@ -75,6 +75,12 @@ class Bubble(smoke.Device):
     def crop(self, name):
         self.shot(name); return hashlib.md5((self.evidence / f"{name}.png").read_bytes()).hexdigest()
 
+    def pill(self):
+        """말풍선의 점이 있는 곳만 견준다."""
+        n = self.find("답을 준비하고 있습니다"); x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds"))); raw = self.adb("exec-out", "screencap")
+        w = int.from_bytes(raw[:4], "little"); head = len(raw) - w * int.from_bytes(raw[4:8], "little") * 4
+        return b"".join(raw[head + (y * w + x1) * 4: head + (y * w + x1 + 70) * 4] for y in range(y1, y2))
+
     def record(self, name, seconds):
         return name, subprocess.Popen(["adb", "-s", self.serial, "shell", "screenrecord", "--bit-rate", "8000000", "--time-limit", str(seconds), f"/sdcard/{name}.mp4"])
 
@@ -92,13 +98,25 @@ class Bubble(smoke.Device):
         self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
         do(self.past(fx)); self.launch(); self.find("오픈 피클에게 메시지"); time.sleep(2)
 
+        # 0. 애니메이션만 8배 늦춰 한 장씩 찍는다. 되돌려 붙이면 실제 속도의 움직임이 된다
+        slow = 8; self.shell("settings", "put", "global", "animator_duration_scale", str(slow)); time.sleep(1.5)
+        async def story():
+            tid = await fx.ask("이번 주말 제주도 날씨 어때?"); await asyncio.sleep(11)
+            await fx.step(tid, "날씨 조회"); await asyncio.sleep(8); await fx.step(tid, "웹페이지 읽기 · visitjeju.net"); await asyncio.sleep(9)
+            await fx.write(tid, ANSWER, pause=0.7, size=9); await fx.finish(tid, ANSWER); await asyncio.sleep(2)
+        (self.evidence / "slow").mkdir(exist_ok=True); told = go(story()); began = time.monotonic(); times = []
+        while not told.done():
+            at = time.monotonic() - began; raw = self.adb("exec-out", "screencap"); (self.evidence / "slow" / f"{len(times):04d}.raw").write_bytes(raw); times.append(at)
+        told.result(5); (self.evidence / "slow" / "times.json").write_text(json.dumps(dict(slow=slow, times=times))); print("slow frames", len(times), flush=True)
+        self.shell("settings", "put", "global", "animator_duration_scale", "1"); time.sleep(1.5)
+
         # 1. 보내기부터 답까지 녹화
         self.tap("오픈 피클에게 메시지"); time.sleep(1); self.shell("input", "text", "jeju%sthis%sweekend?"); self.find("jeju this weekend?")
         send = tuple(map(int, re.findall(r"\d+", self.find("전송").get("bounds"))))
-        rec = self.record("1-send-to-answer", 32); time.sleep(1.5)
-        self.shell("input", "tap", str((send[0] + send[2]) // 2), str((send[1] + send[3]) // 2)); time.sleep(0.25); self.shot("01-just-sent")
+        before = fx.n
+        self.shell("input", "tap", str((send[0] + send[2]) // 2), str((send[1] + send[3]) // 2)); time.sleep(0.5); self.shot("01-just-sent"); self.check(fx.n == before, "the picture is from before the server accepted it")
         if "mInputShown=true" in self.shell("dumpsys", "input_method"): self.shell("input", "keyevent", "KEYCODE_BACK")
-        time.sleep(1.5); tid = f"task-{fx.n}"
+        time.sleep(3); tid = f"task-{fx.n}"
         do(fx.step(tid, "날씨 조회")); time.sleep(2); self.shot("02-step"); do(fx.step(tid, "웹 검색")); time.sleep(2.5)
         do(fx.step(tid, "웹페이지 읽기 · visitjeju.net")); time.sleep(3.5); self.shot("03-elapsed")
         w, h = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
@@ -106,7 +124,7 @@ class Bubble(smoke.Device):
         self.shell("input", "tap", str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2)); time.sleep(1); self.shot("04-steps-open")
         self.check(self.seen("날씨 조회") and self.seen("웹 검색"), "tapping the bubble opens the finished steps", labels=self.labels()[-6:])
         time.sleep(1); writing = go(fx.write(tid, ANSWER)); time.sleep(0.12); self.shot("05-first-letters"); time.sleep(1); self.shot("06-writing")
-        writing.result(60); do(fx.finish(tid, ANSWER)); time.sleep(1); self.shot("07-answer"); self.save(rec)
+        writing.result(60); do(fx.finish(tid, ANSWER)); time.sleep(1); self.shot("07-answer")
         self.check(not self.seen("답을 준비하고") and self.seen("맑고 8도"), "the bubble became the answer")
 
         # 2. 잇달아 보낸 질문 둘, 하나는 하던 답에 합쳐진다
@@ -131,13 +149,13 @@ class Bubble(smoke.Device):
         self.check(sum("모델 응답을 받지 못했습니다" in x for x in self.labels()) == 1, "a failure is told once, in the bubble's place")
 
         # 5. 끊김과 다시 연결 녹화
-        tid = do(fx.ask("오늘 저녁 메뉴 추천해 줘")); do(fx.step(tid, "웹 검색")); time.sleep(1); rec = self.record("2-reconnect", 20); time.sleep(2)
+        tid = do(fx.ask("오늘 저녁 메뉴 추천해 줘")); do(fx.step(tid, "웹 검색")); time.sleep(1); time.sleep(1)
         fx.down = True
         async def drop():
             for s in tuple(fx.sockets): await s.close()
         do(drop()); time.sleep(4); self.shot("14-offline"); self.check(self.seen("서버에 연결하고 있습니다."), "the bubble says the connection is gone")
         do(fx.finish(tid, "날이 추우니 김치찌개는 어떠세요?", tell=False)); fx.down = False
-        self.find("날이 추우니 김치찌개는 어떠세요?"); self.shot("15-reconnected"); self.save(rec)
+        self.find("날이 추우니 김치찌개는 어떠세요?"); self.shot("15-reconnected")
         self.check(not self.seen("웹 검색") and not self.seen("서버에 연결"), "the answer saved while offline took the bubble's place")
 
         # 6. 앱을 새로 열어도 준비 중이 보인다
@@ -145,10 +163,10 @@ class Bubble(smoke.Device):
         self.check(self.seen("답을 준비하고 있습니다"), "the bubble is back after a restart")
 
         # 7. 애니메이션을 껐을 때
-        moving = {self.crop(f"17-moving-{i}") for i in range(3)}
+        moving = {self.pill() for _ in range(3)}
         self.shell("settings", "put", "global", "animator_duration_scale", "0"); time.sleep(2)
         self.shell("cmd", "uimode", "night", "yes"); time.sleep(3)
-        rec = self.record("3-motion-off", 6); self.save(rec); self.shot("18-dark-motion-off")
+        time.sleep(1); self.shot("18-dark-motion-off"); a = self.pill(); time.sleep(0.7); b = self.pill(); self.check(a == b, "the dots stay still with animations off")
         self.shell("settings", "put", "global", "animator_duration_scale", "1"); time.sleep(1)
         self.check(len(moving) > 1, "the dots move", frames=len(moving))
         self.shell("settings", "put", "system", "font_scale", "1.6"); time.sleep(4); do(fx.step(tid, "웹페이지에서 입력하고 누르기 · card.example.com")); time.sleep(1.5); self.shot("19-dark-large-text")
