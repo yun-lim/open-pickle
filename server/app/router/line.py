@@ -31,12 +31,48 @@ class Work(IntEnum):
 # 부르는 쪽이 자기 태스크에서 정한다. 정하지 않으면 사용자가 기다리는 일로 본다.
 working_on: ContextVar[Work] = ContextVar("working_on", default=Work.CHAT)
 
-# 채팅이 오면 끊었다가 다시 보내는 일. 받은 글을 도중에 보여 줄 사람이 없다.
+# 채팅이 오면 바로 끊었다가 다시 보내는 일
 CUTTABLE = frozenset({Work.JOB, Work.TIDY})
-# 한 요청을 이만큼 끊었으면 더 끊지 않고 끝까지 받는다.
+# 한 요청을 이만큼 끊었으면 바로 끊지 않고 끝나기를 기다린다.
 MAX_CUTS = 3
-# 채팅은 툴을 실행하고 곧 다시 묻는다. 그사이에 시작했다가 끊기지 않게 CUTTABLE 은 이만큼(초) 기다린다.
-QUIET_SECONDS = 3.0
+# 채팅이 기다리는데 이만큼(초) 조각이 하나도 오지 않은 요청은 채팅이 아니면 몇 번을 끊었든, 무슨 일이든 끊는다.
+# 오고 있는 답은 끊지 않는다. 길어서 오래 걸리는 답을 끊으면 다시 보내도 같은 까닭으로 또 끊겨 끝내지 못한다.
+SILENT_SECONDS = 15.0
+
+
+class _Answer:
+    """사용자가 기다리는 답 하나. 툴을 실행하고 곧 다시 물으므로 그사이에도 자리를 맡아 둔다."""
+
+    def __init__(self) -> None:
+        self.lines: set[ModelLine] = set()
+        self.over = False
+
+    def let_go(self) -> None:
+        while self.lines:
+            self.lines.pop().forget(self)
+
+
+_answer: ContextVar[_Answer | None] = ContextVar("answer", default=None)
+
+
+@asynccontextmanager
+async def answering() -> AsyncIterator[None]:
+    """답 하나를 만드는 동안. 채팅이면 첫 요청부터 끝날 때까지 뒤에서 하는 일을 새로 시작하지 않는다."""
+    answer = _Answer()
+    token = _answer.set(answer)
+    try:
+        yield
+    finally:
+        _answer.reset(token)
+        answer.over = True
+        answer.let_go()
+
+
+def wait_for_user() -> None:
+    """사용자의 승인이나 손을 기다리기 전에 부른다. 다음 요청을 보낼 때까지 맡아 둔 자리를 내놓는다."""
+    answer = _answer.get()
+    if answer is not None:
+        answer.let_go()
 
 
 class _Place:
@@ -47,20 +83,33 @@ class _Place:
         self.work = work
         self.order = (work, number)
         self.clock = clock
+        answer = _answer.get()
+        self.answer = answer if work is Work.CHAT and answer and not answer.over else None
         self.turn: asyncio.Future[None]
         self.reader: asyncio.Task[None]
         self.cut = False
         self.cuts = 0
+        # 보낸 때나 마지막 조각이 온 때
+        self.heard_at = 0.0
+        # 조각이 오지 않아서 끊겼는지
+        self.silent = False
 
 
 _place: ContextVar[_Place | None] = ContextVar("place", default=None)
 
 
+def heard() -> None:
+    """모델 서버가 조각을 보낼 때마다 부른다. 툴 인자처럼 다 모은 뒤에 넘기는 조각도 센다."""
+    place = _place.get()
+    if place is not None:
+        place.heard_at = asyncio.get_running_loop().time()
+
+
 @asynccontextmanager
 async def stepped_aside() -> AsyncIterator[None]:
-    """모델 서버가 바빠 쉬는 동안 뒤에서 하는 일은 자리를 내주고, 끝나면 다시 줄을 선다."""
+    """모델 서버가 바빠 쉬는 동안 채팅이 아닌 일은 자리를 내주고, 끝나면 다시 줄을 선다."""
     place = _place.get()
-    if place is None or place.work not in CUTTABLE:
+    if place is None or place.work is Work.CHAT:
         yield
         return
     place.line.leave(place)
@@ -74,7 +123,7 @@ class ModelLine:
         self._numbers = count()
         self._waiting: list[_Place] = []
         self._sending: list[_Place] = []
-        self._quiet_until = 0.0
+        self._answers: set[_Answer] = set()
 
     async def stream(
         self, send: Callable[[], AsyncIterator[T]], clock: asyncio.Timeout | None = None
@@ -85,10 +134,13 @@ class ModelLine:
         읽어도 자리가 묶이지 않는다.
         """
         loop = asyncio.get_running_loop()
-        when = clock.when() if clock is not None else None
-        began = loop.time()
         place = _Place(self, working_on.get(), next(self._numbers), clock)
+        if place.answer is not None:
+            place.answer.lines.add(self)
+            self._answers.add(place.answer)
         while True:
+            when = clock.when() if clock is not None else None
+            began = loop.time()
             chunks: asyncio.Queue[T | None] = asyncio.Queue()
             place.cut = False
             place.reader = asyncio.create_task(self._read(place, send, chunks))
@@ -104,24 +156,25 @@ class ModelLine:
                 await asyncio.gather(place.reader, return_exceptions=True)
             place.cuts += 1
             logger.info("%s request was cut for a chat, sending it again", place.work.name.lower())
-            if clock is not None and when is not None:
-                # 끊겨서 버린 시간도 넣지 않는다.
+            if clock is not None and when is not None and not place.silent:
+                # 끊겨서 버린 시간은 넣지 않는다. 조각이 오지 않아 끊었을 때는 넣는다. 그래야 답이 멈춘 요청이
+                # 끝없이 되풀이되지 않고 자기 상한에서 끝난다.
                 clock.reschedule(when + loop.time() - began)
 
     async def _read(
         self, place: _Place, send: Callable[[], AsyncIterator[T]], chunks: asyncio.Queue[T | None]
     ) -> None:
         _place.set(place)
-        # 끊기면 처음부터 다시 받으므로 다 받은 뒤에 넘긴다.
+        # 채팅이 아니면 끊고 처음부터 다시 받을 수 있으므로 다 받은 뒤에 넘긴다. 도중에 보여 줄 사람도 없다.
         whole: list[T] = []
         try:
             await self.take_turn(place)
             async with aclosing(send()) as answer:
                 async for chunk in answer:
-                    if place.work in CUTTABLE:
-                        whole.append(chunk)
-                    else:
+                    if place.work is Work.CHAT:
                         chunks.put_nowait(chunk)
+                    else:
+                        whole.append(chunk)
         finally:
             self.leave(place)
         for chunk in whole:
@@ -134,45 +187,54 @@ class ModelLine:
         self._call_next()
         if place.turn.done():
             return
-        if place.work is Work.CHAT:
-            self._cut_one()
         clock = place.clock
         when = clock.when() if clock is not None else None
         began = loop.time()
         if clock is not None:
             clock.reschedule(None)
-        await place.turn
-        if clock is not None and when is not None:
-            clock.reschedule(when + loop.time() - began)
+        try:
+            while place.work is Work.CHAT and not place.turn.done():
+                await asyncio.wait({place.turn}, timeout=self._make_room())
+            await place.turn
+        finally:
+            if clock is not None and when is not None:
+                clock.reschedule(when + loop.time() - began)
 
     def leave(self, place: _Place) -> None:
         if place in self._waiting:
             self._waiting.remove(place)
         elif place in self._sending:
             self._sending.remove(place)
-            if place.work is Work.CHAT:
-                self._quiet_until = asyncio.get_running_loop().time() + QUIET_SECONDS
+        self._call_next()
+
+    def forget(self, answer: _Answer) -> None:
+        self._answers.discard(answer)
         self._call_next()
 
     def _call_next(self) -> None:
-        loop = asyncio.get_running_loop()
         while self._waiting and len(self._sending) < self._limit:
             place = min(self._waiting, key=lambda place: place.order)
-            if place.work in CUTTABLE and loop.time() < self._quiet_until:
-                loop.call_at(self._quiet_until, self._call_next)
-                return
+            if place.work in CUTTABLE:
+                # 답을 만드는 채팅마다 한 자리를 남긴다.
+                others = sum(place.answer is None for place in self._sending)
+                if len(self._answers) + others >= self._limit:
+                    return
             self._waiting.remove(place)
             self._sending.append(place)
+            place.heard_at = asyncio.get_running_loop().time()
             if not place.turn.done():
                 place.turn.set_result(None)
 
-    def _cut_one(self) -> None:
-        places = [
-            place
-            for place in self._sending
-            if place.work in CUTTABLE and not place.cut and place.cuts < MAX_CUTS
-        ]
-        if places:
+    def _make_room(self) -> float:
+        """기다리는 채팅을 위해 요청 하나를 끊는다. 끊어도 되는 것이 새로 생겼는지 다시 볼 때까지의 시간(초)을 돌려준다."""
+        now = asyncio.get_running_loop().time()
+        others = [p for p in self._sending if p.work is not Work.CHAT and not p.cut]
+        at_once = [p for p in others if p.work in CUTTABLE and p.cuts < MAX_CUTS]
+        silent = [p for p in others if p.heard_at + SILENT_SECONDS <= now]
+        if places := at_once or silent:
             place = max(places, key=lambda place: place.order)
             place.cut = True
+            place.silent = not at_once
             place.reader.cancel()
+        waits = [p.heard_at + SILENT_SECONDS - now for p in others if p not in silent]
+        return min(waits, default=SILENT_SECONDS)

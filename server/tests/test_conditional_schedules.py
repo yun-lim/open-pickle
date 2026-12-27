@@ -8,10 +8,14 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from app.router import ToolSpec
+from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.registry import Tool
 
 from .conftest import TOKEN
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
+from .test_memory import add_page_tool, remember
 from .test_runtime import receive_until
 from .test_scheduler import SCHEDULES_URL, call, create_schedule, outbox_items
 
@@ -197,3 +201,69 @@ def test_a_due_reminder_is_told_now_and_cannot_be_booked_again(deepseek, conditi
     asked = sent[0]["messages"][-1]["content"]
     assert "아래 부탁을 지금 한다" in asked and "약 먹으라고 알려 줘" in asked
     assert "create_schedule" in {tool.spec.name for tool in client.app.state.runtime.tools.tools}
+
+
+def run_now(client, schedule_id):
+    """사용자가 "지금 실행"을 누른 것."""
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        assert client.post(f"{SCHEDULES_URL}/{schedule_id}/run").status_code == 202
+        receive_until(ws, "schedule.updated")
+
+
+@pytest.mark.parametrize("condition", [None, CONDITION], ids=["always", "conditional"])
+@pytest.mark.parametrize("run", [run_due, run_now])
+def test_a_run_is_told_who_started_it_and_that_its_answer_is_the_notice(
+    deepseek, run, condition  # noqa: F811
+):
+    replies = checks("met") if condition else [text_reply("약 먹을 시간이에요")]
+    client, sent = deepseek(replies)
+    schedule = create_schedule(client, prompt="약 먹으라고 알려 줘", condition=condition)
+    run(client, schedule["id"])
+    asked = sent[0]["messages"][-1]["content"]
+    due = run is run_due
+    assert ("예약해 둔 시각이 되어" in asked) is ("이 자리에 없" in asked) is due
+    assert ("사용자가 예약해 둔 아래 부탁을 지금 해 보라고 직접 눌렀다" in asked) is not due
+    assert "알림을 보냈다거나 보내겠다고 쓰지 말고 알릴 내용만 쓴다" in asked
+    assert "하고 나서 결과를 쓰고, 못 했으면 못 했다고 쓴다" in asked
+    assert "다시 예약하지 않는다" in asked and "약 먹으라고 알려 줘" in asked
+    assert (CONDITION in asked) is bool(condition)
+
+
+@pytest.mark.parametrize("run", [run_due, run_now])
+@pytest.mark.parametrize(
+    "asked",
+    [{"prompt": "텐트 챙기라고 해 줘"}, {"prompt": "챙길 것", "condition": "텐트가 마른 날씨다"}],
+    ids=["prompt", "condition"],
+)
+def test_a_run_recalls_what_the_user_wrote_about(deepseek, run, asked):  # noqa: F811
+    client, sent = deepseek(checks("met") if "condition" in asked else [text_reply("챙기세요")])
+    remember(client, "텐트는 창고 왼쪽 선반의 파란 가방 안에 있다")
+    for sound in ("종", "새"):
+        words = f"예약 알림은 바로 {sound} 소리로 내용을 지금 시각과 다시 읽는다"
+        remember(client, words + "." * (230 - len(words)))
+    # 남는 자리에 우연히 들어가지 않게, 더 짧고 최근인 기억으로 채운다.
+    for size in [10] * 15 + [400] * 12:
+        remember(client, "가" * size)
+    run(client, create_schedule(client, **asked)["id"])
+    assert "파란 가방" in sent[0]["messages"][0]["content"]
+
+
+def test_an_address_in_the_condition_opens_without_approval(deepseek):  # noqa: F811
+    url = "https://shop.example/tent"
+    client, sent = deepseek(
+        [tool_reply("read_page"), tool_reply("open_page", json.dumps({"url": url})), *checks("met")]
+    )
+    add_page_tool(client)
+    opened = []
+
+    async def open_page(arguments):
+        opened.append(arguments["url"])
+        return "재고 있음"
+
+    spec = ToolSpec("open_page", "열기")
+    client.app.state.runtime.tools.register(
+        Tool(spec, RiskLevel.LOW, open_page, returns_untrusted=True, url_argument="url")
+    )
+    schedule = create_schedule(client, prompt="텐트 재고", condition=f"{url} 에 재고가 있다")
+    assert run_due(client, schedule["id"]) == [True]
+    assert opened == [url]

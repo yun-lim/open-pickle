@@ -30,7 +30,7 @@ from app.tools.browser_session import (
     browser_conversation_id,
     browser_task_id,
 )
-from app.tools.registry import ToolError
+from app.tools.registry import ToolError, ToolUnsure
 from app.vault import Vault
 
 from . import test_browser_session
@@ -214,8 +214,9 @@ async def test_finished_screens_stay_finished(phone, shop):  # noqa: F811
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()
     await phone.handovers.finish(handover.id, "canceled")
-    with pytest.raises(ToolError, match="하지 않겠다고"):
+    with pytest.raises(ToolError, match="하지 않겠다고") as refusal:
         await running
+    assert not isinstance(refusal.value, ToolUnsure)
     assert (await phone.handovers.finish(handover.id, "canceled")).status == "canceled"
     with pytest.raises(HandoverConflict):
         await phone.handovers.finish(handover.id, "done")
@@ -241,12 +242,24 @@ async def test_a_screen_nobody_takes_expires(phone, shop, monkeypatch):  # noqa:
     monkeypatch.setattr(browser_handover, "WAIT_SECONDS", 0.5)
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()
-    with pytest.raises(ToolError, match="안에 사용자가 끝내지 않아"):
+    # 사용자가 로그인이나 결제까지 하고 끝을 누르지 않았을 수 있다.
+    with pytest.raises(ToolUnsure, match="안에 사용자가 끝내지 않아"):
         await running
+    with pytest.raises(ToolUnsure, match="안에 사용자가 끝내지 않아"):
+        await phone.ask()
     assert phone.announced[-1].status == "expired" and phone.handovers.waiting() == []
     with pytest.raises(HandoverConflict):
         await phone.handovers.finish(handover.id, "done")
     assert "로그인" in str((await phone.call("browser_look"))["elements"])
+
+
+async def test_a_window_closed_after_the_user_finished_may_have_worked(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.window.close()
+    await phone.handovers.finish(handover.id, "done")
+    with pytest.raises(ToolUnsure, match="끝냈다고 했지만"):
+        await running
 
 
 async def test_a_stopped_run_closes_the_screen(phone, shop):  # noqa: F811

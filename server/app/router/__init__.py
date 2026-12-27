@@ -1,5 +1,5 @@
 """BYOK 모델 라우터 패키지."""
-from .line import Work, working_on
+from .line import Work, answering, wait_for_user, working_on
 from .model_router import (
     Capability,
     ModelChunk,
@@ -28,6 +28,8 @@ __all__ = [
     "ToolSpec",
     "Usage",
     "Work",
+    "answering",
     "build_default_router",
+    "wait_for_user",
     "working_on",
 ]
