@@ -84,8 +84,8 @@ class Settings(BaseSettings):
     # 키를 잃으면 저장한 값은 복구할 수 없다.
     vault_key: SecretStr | None = None
 
-    # --- 외부 서비스 연결 (Google 캘린더) ---
-    # Google Cloud 의 웹 애플리케이션 OAuth 클라이언트. 비워 두면 캘린더 툴을 넣지 않는다.
+    # --- 외부 서비스 연결 (Google 캘린더, Gmail, 할 일) ---
+    # Google Cloud 의 웹 애플리케이션 OAuth 클라이언트. 비워 두면 Google 툴을 넣지 않는다.
     # 승인된 리디렉션 URI 는 <PUBLIC_BASE_URL>/api/v1/connectors/google/callback 이다.
     google_client_id: str = ""
     google_client_secret: SecretStr | None = None
