@@ -10,7 +10,7 @@ import asyncpg
 import httpx
 import pytest
 
-from app.agent import ANSWER_CUT
+from app.agent import ANSWER_CUT, FILE_MADE
 from app.answer_check import UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
@@ -112,8 +112,8 @@ def messages(client, conversation_id, *roles):
     return [m["text"] for m in page["items"] if m["role"] in (roles or ("user", "assistant"))]
 
 
-def say_then_use(text, name):
-    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": "{}"}}
+def say_then_use(text, name, arguments="{}"):
+    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": arguments}}
     return sse(
         {"choices": [{"delta": {"content": text}}]},
         {"choices": [{"delta": {"tool_calls": [call]}}]},
@@ -313,6 +313,86 @@ def test_correcting_the_answer_of_a_job_does_not_bring_back_what_it_said_before(
     last = messages(client, conversation_id)[-1]
     assert last == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{answer}"
     assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == f"청소기 비교: {answer}"
+
+
+FOUND = "A 호텔은 10만원, B 호텔은 12만원이라 A 가 낫습니다."
+NOWHERE = "https://n.news.naver.com/mnews/article/029/0000000000"
+TABLE = json.dumps({"name": "비교.md", "content": "| 호텔 | 값 |\n|---|---|\n| A | 10 |"})
+
+
+@pytest.mark.parametrize(
+    ("replies", "delivered"),
+    [
+        (
+            [say_then_use(FOUND, "create_file", TABLE), httpx.Response(400)],
+            f"{FOUND}\n\n{FILE_MADE}",
+        ),
+        (
+            [
+                tool_reply("get_current_time"),
+                tool_reply("get_current_time"),
+                say_then_use(FOUND, "look"),
+                text_reply("위에 정리한 대로입니다."),
+            ],
+            f"{FOUND}\n\n위에 정리한 대로입니다.",
+        ),
+        (
+            [
+                say_then_use(FOUND, "save"),
+                text_reply(f"출처: {NOWHERE}"),
+                text_reply(f"{FOUND} 기억해 두었습니다."),
+            ],
+            f"{FOUND} 기억해 두었습니다.",
+        ),
+        (
+            [say_then_use(FOUND, "save"), text_reply(f"출처: {NOWHERE}"), text_reply("확인")],
+            f"{FOUND}\n\n출처: {NOWHERE} {UNSEEN}",
+        ),
+        (
+            [say_then_use(FOUND, "save"), text_reply("기억해 두었습니다.")],
+            f"{FOUND}\n\n기억해 두었습니다.",
+        ),
+        (
+            [say_then_use(FOUND, "broken_save"), text_reply("")],
+            f"{FOUND}\n\n[실행 기록]\n⚠️ broken_save: 하지 못함",
+        ),
+    ],
+    ids=["file then error", "search not run", "rewritten", "marked", "saved", "nothing more"],
+)
+def test_an_answer_written_while_saving_is_delivered(assistant, replies, delivered):
+    """답을 다 쓰면서 저장이나 파일을 부르거나, 마무리라 실행하지 않은 찾기를 불러도 그 답이 결과에 남는다."""
+    client, _, _ = assistant([START, text_reply("시작했어요")], replies, job_max_steps=4)
+
+    async def broken(arguments):
+        raise ToolError("안 됨")
+
+    add_tool(client, "look", returns_untrusted=True)
+    add_tool(client, "save", changes=True)
+    add_tool(client, "broken_save", broken, changes=True)
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{delivered}"
+    body = client.get(OUTBOX_URL).json()["items"][-1]["body"]
+    assert body == f"청소기 비교: {delivered.split('[실행 기록]')[0].strip()}"
+
+
+def test_an_address_a_job_was_not_allowed_to_open_is_marked(assistant):
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [
+            tool_reply("look"),
+            tool_reply("open", json.dumps({"url": f"{NOWHERE}?a=1"})),
+            text_reply(f"A 가 낫습니다: {NOWHERE}?a=1"),
+            text_reply("확인"),
+        ],
+    )
+    add_tool(client, "look", returns_untrusted=True)
+    add_tool(client, "open", returns_untrusted=True, url_argument="url")
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert f"A 가 낫습니다: {NOWHERE}?a=1 {UNSEEN}" in messages(client, conversation_id)[-1]
 
 
 def test_a_job_that_hits_its_limit_says_so_in_its_conversation(assistant):
