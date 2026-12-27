@@ -19,6 +19,7 @@ from .answer_check import (
     find_doubts,
     is_ok,
     only_announces,
+    with_right_links,
     without_unseen,
 )
 from .approvals import (
@@ -146,6 +147,7 @@ SYSTEM_PROMPT = (
     "한국 날씨는 네이버 날씨(weather.naver.com)나 기상청에서 찾는다. "
     "weather.com 은 단위 없이 화씨로 보여 준다. 찾지 못했으면 이름이나 숫자를 지어내지 않는다. "
     "네가 한 일, 할 수 있는 일, 부족한 점을 말할 때는 my_record 로 확인한 것만 말한다. "
+    "네 모델, 버전, 앱 화면을 말할 때는 about_me 로 확인한 것만 말한다. "
     "다른 서비스나 제품과 견줄 때는 그쪽 공식 안내를 찾아본 뒤 말한다. "
     "승인이 필요한 툴은 호출하면 시스템이 사용자에게 승인을 묻는다. "
     "로그인, 캡차, 2단계 인증이 볼트로 안 되면 browser_ask_user 로 사용자에게 넘기고, "
@@ -599,6 +601,11 @@ async def run_agent(
                     await emit(f"\n\n{only}" if text and before_aside is None else only)
                 if not calls:
                     answer = "".join(text)
+                    before = earlier if answer.startswith(earlier) else ""
+                    final = answer.removeprefix(before)
+                    if (right := with_right_links(final, known)) != final:
+                        await replace_answer(right, before)
+                        answer = before + right
                     if draft is not None and (is_ok(answer) or not answer.strip()):
                         # 툴로 확인해 보고 고칠 것이 없다고 했거나, 다시 쓴 답이 비었다.
                         answer = draft
@@ -755,6 +762,7 @@ async def run_agent(
                 draft = "\n\n".join(filter(None, [kept.rstrip(), FILE_MADE]))
         if draft is not None:
             # 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
+            draft = with_right_links(draft, known)
             await replace_answer(doubts_about(draft).settle(draft))
             return "".join(text)
         if isinstance(exc, TimeoutError):
