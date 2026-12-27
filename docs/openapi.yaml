@@ -294,6 +294,82 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/conversations/{conversation_id}:
+    delete:
+      tags: [chat]
+      operationId: deleteConversation
+      summary: 대화 삭제 (메시지·첨부 파일까지 함께 지운다)
+      description: |
+        대화와 그 메시지, 메시지에 붙은 첨부 파일을 지웁니다. 되돌릴 수 없습니다.
+        진행 중인 태스크(`queued`·`running`·`waiting_approval`)나 대기 중인 승인(`pending`)이
+        걸린 대화는 409 `conflict` 로 거절합니다.
+        태스크와 승인은 종류, 상태, 시각만 남기고 제목, 결과, 승인한 내용은 비웁니다. 이 대화에서 나간
+        기기 알림도 지웁니다. 이 대화에서 저장한 기억, 만든 스케줄과 그 마지막 결과, 이미 만든 백업은 남습니다.
+        지운 건수(메시지·첨부 파일 개수)는 감사 로그 `conversation.deleted` 에 개인정보 없이
+        남습니다. 성공하면 WS 로 `conversation.deleted` 이벤트(`conversation_id`, `messages`,
+        `files`)를 브로드캐스트합니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: 지웠다 (본문 없음)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 없는 대화
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 진행 중인 태스크나 대기 중인 승인이 있어 지울 수 없음 (error `conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/conversations/{conversation_id}/export:
+    get:
+      tags: [chat]
+      operationId: exportConversation
+      summary: 대화 전체 내보내기 (JSON 파일)
+      description: |
+        한 대화의 모든 메시지를 페이지 제한 없이 시간순(오래된 순)으로 돌려줍니다.
+        응답은 `Content-Disposition: attachment; filename="conversation-{id}.json"` 이 붙은
+        `ConversationExport` JSON 입니다.
+        첨부는 id·name·mime·size·kind·created_at 메타데이터만 담고 본문은 담지 않습니다.
+        첨부 본문은 `GET /api/v1/files/{file_id}` 로 받습니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 대화 전체 기록 (JSON 첨부 파일)
+          headers:
+            Content-Disposition:
+              description: '`attachment; filename="conversation-{safe_id}.json"`'
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationExport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 없는 대화
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/v1/tasks:
     get:
       tags: [tasks]
@@ -1169,6 +1245,30 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Conversation'
+
+    ConversationExport:
+      type: object
+      description: |
+        대화 하나의 전체 기록. 메시지는 페이지 제한 없이 시간순(오래된 순) 전부 담고,
+        첨부는 FileInfo 메타데이터만 담는다 (본문은 `GET /api/v1/files/{id}`).
+      required: [format_version, exported_at, conversation, message_count, messages]
+      properties:
+        format_version:
+          type: integer
+          enum: [1]
+          default: 1
+        exported_at:
+          type: string
+          format: date-time
+        conversation:
+          $ref: '#/components/schemas/Conversation'
+        message_count:
+          type: integer
+          examples: [4]
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatMessage'
 
     TaskStatus:
       type: string

@@ -8,7 +8,9 @@ REST
   POST /api/v1/files                    파일 올리기 (메시지의 file_ids 로 붙인다)
   GET  /api/v1/files/{id}               파일 받기
   GET  /api/v1/conversations            최근 대화 목록 (Android 대화 목록 복원)
+  DELETE /api/v1/conversations/{id}     대화와 메시지·첨부 파일 삭제
   GET  /api/v1/conversations/{id}/messages   한 대화의 메시지 (Android 히스토리 복원)
+  GET  /api/v1/conversations/{id}/export     한 대화의 전체 기록 내보내기 (JSON 첨부)
   GET  /api/v1/tasks                    태스크 목록
   GET  /api/v1/tasks/{task_id}          태스크 상태 조회
   GET  /api/v1/approvals                승인 요청 목록
@@ -43,6 +45,7 @@ import asyncio
 import html
 import json
 import logging
+import re
 import secrets
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
@@ -280,6 +283,10 @@ def build_runtime(settings: Settings) -> Runtime:
     from .tools.weather import build_weather_tool
 
     runtime.tools.register(build_weather_tool(redact=vault.redact))
+    # 장소 검색·길찾기 툴에도 같은 볼트 비밀값 가리기를 씌운다.
+    from .tools.places import build_places_tools
+
+    runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
@@ -1305,7 +1312,7 @@ async def _finish_schedule_run(
             rt, task_id, "" if completed else f"'{updated.title}' 스케줄을 끝내지 못했습니다. {error}"
         )
     # 실행하던 대화는 남기지 않는다. 알릴 것이 없던 자동 실행의 결과는 태스크에 남아 있다.
-    await rt.store.delete_conversation(conversation_id)
+    await rt.store.delete_conversation(conversation_id, actor="system")
     if notified:
         await _notify_schedule_result(
             rt,
@@ -1691,6 +1698,82 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except CursorNotFound:
             raise HTTPException(status_code=400, detail="invalid cursor")
         return s.ChatMessageList(items=items, next_cursor=next_cursor)
+
+    @app.get(
+        "/api/v1/conversations/{conversation_id}/export",
+        response_model=s.ConversationExport,
+        tags=["chat"],
+    )
+    async def export_conversation(
+        conversation_id: str, rt: RuntimeDep, _: AuthDep = None
+    ) -> Response:
+        """한 대화의 전체 기록을 JSON 파일로 내려준다 (첨부 파일 본문은 제외).
+
+        메시지는 페이지 제한 없이 시간순 전부 담는다. 첨부는 id·name·mime·size·kind·
+        created_at 메타데이터만 담고, 본문은 `GET /api/v1/files/{id}` 로 받는다.
+        """
+        conversation = await rt.store.get_conversation(conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="conversation not found")
+        messages = await rt.store.export_conversation(conversation_id)
+        export = s.ConversationExport(
+            exported_at=utcnow(),
+            conversation=conversation,
+            message_count=len(messages),
+            messages=messages,
+        )
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", conversation_id)[:80] or "conversation"
+        return Response(
+            content=export.model_dump_json(indent=2),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="conversation-{safe_id}.json"'
+            },
+        )
+
+    @app.delete(
+        "/api/v1/conversations/{conversation_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["chat"],
+    )
+    async def delete_conversation(
+        conversation_id: str, rt: RuntimeDep, _: AuthDep = None
+    ) -> Response:
+        """대화와 메시지·첨부 파일을 지운다. 없는 대화는 404.
+
+        진행 중인 태스크나 대기 중인 승인이 걸린 대화는 409 로 거절한다. 태스크와 승인은 종류, 상태,
+        시각만 남기고 옮겨 적힌 글을 비우며, 그 대화의 알림은 지운다. 감사 로그
+        `conversation.deleted` 에는 건수만 남긴다.
+        """
+        if await rt.store.get_conversation(conversation_id) is None:
+            raise HTTPException(status_code=404, detail="conversation not found")
+        unfinished = [
+            task
+            for task in await rt.store.list_unfinished_tasks()
+            if task.conversation_id == conversation_id
+        ]
+        pending = [
+            approval
+            for approval in await rt.store.list_approvals(s.ApprovalStatus.PENDING)
+            if approval.conversation_id == conversation_id
+        ]
+        if unfinished or pending:
+            raise HTTPException(
+                status_code=409,
+                detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
+            )
+        deleted = await rt.store.delete_conversation(conversation_id)
+        if deleted is None:
+            raise HTTPException(status_code=404, detail="conversation not found")
+        await rt.publish(
+            "conversation.deleted",
+            {
+                "conversation_id": conversation_id,
+                "messages": deleted.messages,
+                "files": deleted.files,
+            },
+        )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     # --- 태스크 ---
 

@@ -40,7 +40,9 @@ SAID_MAX_CHARS = 1_000
 # 모델에 보낼 때 툴 기록 하나가 차지하는 길이의 상한 (main.TOOL_HISTORY_RECORD_MAX_CHARS)
 RECORD_CHARS = 500
 
-LEARN_INPUT_CHARS = 12_000
+# 한 번에 조금씩 보아야 뒤에서 바뀐 사실이 앞에서 고른 기억을 고쳐 쓴다.
+LEARN_INPUT_CHARS = 3_000
+LEARN_MIN_CHARS = 300
 FACT_MAX_CHARS = 300
 QUOTE_MIN_CHARS = 4
 MEMORY_TOOLS = ("memory_save", "memory_forget")
@@ -78,6 +80,9 @@ LEARN_PROMPT = (
     "고르지 않는다: 한 번 하고 끝나는 부탁과 질문, 며칠 안에 지나가는 일, '~라면' 같은 가정, 농담, 시험 삼아 한 말, "
     "붙여 넣은 글이나 남이 한 말, 물어본 것만으로 짐작한 관심사, 잊거나 지워 달라고 한 것, "
     "비밀번호·카드번호·계좌번호·주민등록번호.\n"
+    "말한 때를 차례로 보고, 뒤에서 바뀐 것은 지금 상태만 적는다. 이사했다고 하면 앞에서 말한 사는 곳은 적지 않는다.\n"
+    "한 문장에 한 사람의 한 가지 사실만 적고, 누가 말하거나 겪은 일인지 바꾸지 않는다. 여행, 모임처럼 날이 정해진 "
+    "계획과 그때 무엇을 고른 이유는 대화 요약에 따로 남으므로 적지 않는다.\n"
     "[지금 기억]에 이미 있는 뜻이면 적지 않는다. 같은 일이 바뀌었으면 그 번호를 number 에 적고, 바뀌지 않은 내용까지 "
     "담아 전체를 다시 쓴다.\n"
     "JSON 배열만 답한다. 없으면 [] 이다. 대부분은 [] 이다.\n"
@@ -120,6 +125,11 @@ def _batches(items: list[Any], size: Callable[[Any], int], limit: int) -> Iterat
         used += size(item)
     if batch:
         yield batch
+
+
+def _learn_weight(message: s.ChatMessage) -> int:
+    """짧은 말도 하나로 세어 한 번에 열 개를 넘지 않게 한다."""
+    return max(LEARN_MIN_CHARS, min(len(message.text), SAID_MAX_CHARS))
 
 
 def _squeezed(text: str) -> str:
@@ -175,7 +185,7 @@ class Notes:
             if m.role == "tool" and m.text.partition(": ")[0] in MEMORY_TOOLS
         }
         said = [m for m in messages if m.role == "user" and m.text.strip()]
-        for batch in _batches(said, lambda m: min(len(m.text), SAID_MAX_CHARS), LEARN_INPUT_CHARS):
+        for batch in _batches(said, _learn_weight, LEARN_INPUT_CHARS):
             fresh = [m for m in batch if m.task_id not in handled]
             if fresh:
                 await self._learn_from(fresh)
