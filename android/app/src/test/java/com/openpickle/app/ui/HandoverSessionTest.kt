@@ -183,6 +183,21 @@ class HandoverSessionTest {
         assertEquals(1, told.size)
     }
 
+    @Test fun `a request that arrives while the list is read is not lost`() = runTest {
+        val handovers = BrowserHandovers(client, mutableStateOf(null)) {}
+        var reads = 0
+        status = {
+            when (++reads) {
+                1 -> handovers.onEvent(Json.parseToJsonElement("""{"handover":${handoverJson("hov_1")}}""").jsonObject)
+                else -> listed = "[${handoverJson("hov_1")}]"
+            }
+            200
+        }
+        handovers.sync()
+        assertEquals(2, reads)
+        assertEquals(listOf("hov_1"), handovers.waiting.map { it.id })
+    }
+
     @Test fun `giving up from the card removes it only when the server knows`() = runTest {
         listed = "[${handoverJson("hov_1")}]"
         val told = mutableListOf<String>()

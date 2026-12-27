@@ -46,13 +46,21 @@ internal class BrowserHandovers(
 
     /** 앱을 다시 열거나 다시 연결했을 때 놓친 것을 맞춘다. 확인하지 못하면 알던 것을 그대로 둔다. */
     suspend fun sync() {
-        val before = opened
-        waiting = try {
-            client.waiting()
-        } catch (_: IOException) {
-            return
-        }
-        if (before != null && opened == null) onStatus(ENDED)
+        do {
+            val known = waiting
+            val listed = try {
+                client.waiting()
+            } catch (_: IOException) {
+                return
+            }
+            // 읽는 사이 이벤트로 바뀌었으면 늦은 목록으로 덮지 않고 다시 읽는다.
+            val current = waiting === known
+            if (current) {
+                val before = opened
+                waiting = listed
+                if (before != null && opened == null) onStatus(ENDED)
+            }
+        } while (!current)
     }
 
     /** `browser.handover.*` 이벤트의 data. */
