@@ -373,3 +373,12 @@ def test_an_ongoing_conversation_asks_only_about_words_from_outside(deepseek, as
     client.portal.call(summarized)
     task_id = chat(client, asked)["task_id"]
     wait_for_task(client, task_id, "completed" if "땅콩" in asked else "waiting_approval")
+
+
+def test_an_old_false_answer_is_marked_for_the_next_one(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("등록된 예약은 없습니다.")])
+    say(client, ("치과 예약해 줘", "네, 내일 3시로 예약했습니다."), ("환율 어때", "1,400원입니다."))
+    wait_for_task(client, chat(client, "치과 예약 돼 있어?")["task_id"], "completed")
+    _, first, answer, second, *_ = sent[0]["messages"]
+    assert NEVER_DONE in first["content"] and NEVER_DONE not in answer["content"]
+    assert NEVER_DONE not in second["content"]

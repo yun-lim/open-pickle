@@ -87,6 +87,7 @@ from .agent import (
     Limits,
     run_agent,
 )
+from .answer_check import find_claim
 from .approvals import (
     ApprovalDenied,
     OutcomeUnknown,
@@ -135,6 +136,7 @@ from .tools.google_mail import build_mail_tools
 from .tools.google_tasks import build_task_tools
 from .tools.memory import (
     DISPLAY_ZONE,
+    NEVER_DONE,
     VAULT_VALUE_MESSAGE,
     asking_message_id,
     build_memory_tools,
@@ -890,6 +892,11 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             answer = without_receipt(message.text)
             if not answer:
                 continue
+            if find_claim(answer) and not (
+                message.task_id and await rt.store.changed_anything(message.task_id)
+            ):
+                # 하지 않은 일을 했다고 한 옛 답을 다음 답이 사실로 옮기지 않게 한다.
+                pending_tools.append(NEVER_DONE)
             if unanswered is None and (note := await _unasked(rt, message)):
                 history.append({"role": "user", "content": note})
                 if pending_tools:
