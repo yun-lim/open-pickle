@@ -1,6 +1,7 @@
 package com.openpickle.app.data
 
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -12,11 +13,15 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
+import com.openpickle.app.R
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -31,8 +36,8 @@ import kotlinx.coroutines.withContext
 /** 서버의 상한과 같다. */
 internal const val MAX_ATTACHMENTS = 5
 private const val MAX_FILE_BYTES = 20 * 1024 * 1024
-private const val PHOTO_LONG_SIDE = 2_048
-private const val THUMBNAIL_LONG_SIDE = 512
+internal const val PHOTO_LONG_SIDE = 2_048
+private const val PICTURE_CACHE_BYTES = 32 * 1024 * 1024
 private const val KEEP_MILLIS = 24 * 60 * 60 * 1_000L
 
 /** 사용자에게 그대로 보일 이유. */
@@ -59,7 +64,9 @@ internal fun localFileName(name: String): String {
 internal class AttachmentFiles(private val context: Context, private val api: RuntimeApiClient) {
     private val received = File(context.cacheDir, "attachments")
     private val camera = File(context.cacheDir, "camera")
-    private val thumbnails = LruCache<String, ImageBitmap>(30)
+    private val pictures = object : LruCache<String, ImageBitmap>(PICTURE_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
     private val receiving = Mutex()
 
     /** 카메라 앱이 사진을 저장할 주소. */
@@ -110,11 +117,43 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         file
     }
 
-    suspend fun thumbnail(file: FileDto): ImageBitmap? = thumbnails[file.id] ?: withContext(Dispatchers.IO) {
+    /** 이미 읽어 둔 그림. 대화를 오르내릴 때 빈자리가 깜빡이지 않게 바로 그린다. */
+    fun ready(file: FileDto, longSide: Int): ImageBitmap? = pictures["${file.id}/$longSide"]
+
+    /** 긴 쪽을 [longSide] 까지 줄여 읽은 그림. 받지 못했거나 읽을 수 없으면 null. */
+    suspend fun picture(file: FileDto, longSide: Int): ImageBitmap? = ready(file, longSide) ?: withContext(Dispatchers.IO) {
         try {
-            decode(Uri.fromFile(local(file)), THUMBNAIL_LONG_SIDE).asImageBitmap().also { thumbnails.put(file.id, it) }
+            decode(Uri.fromFile(local(file)), longSide).asImageBitmap().also { pictures.put("${file.id}/$longSide", it) }
         } catch (_: IOException) {
             null
+        }
+    }
+
+    /** 받은 그대로 사진첩의 앱 이름 앨범에 넣는다. 안드로이드 10 부터는 권한이 필요 없다. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    suspend fun saveToPhotos(file: FileDto) = withContext(Dispatchers.IO) {
+        val source = local(file)
+        val resolver = context.contentResolver
+        val album = "${Environment.DIRECTORY_PICTURES}/${context.getString(R.string.app_name)}"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, localFileName(file.name))
+            put(MediaStore.MediaColumns.MIME_TYPE, file.mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, album)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        try {
+            val photo = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: throw IOException()
+            try {
+                val out = resolver.openOutputStream(photo) ?: throw IOException()
+                out.use { to -> source.inputStream().use { it.copyTo(to) } }
+                resolver.update(photo, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            } catch (error: Exception) {
+                resolver.delete(photo, null, null)
+                throw error
+            }
+        } catch (error: RuntimeException) {
+            throw IOException(error)
         }
     }
 
