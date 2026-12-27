@@ -156,11 +156,17 @@ internal fun ChatScreen(
     var completedWhileSending by remember { mutableStateOf<String?>(null) }
 
     var followLatest by remember { mutableStateOf(true) }
+    // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
+    var answerWhenSent by remember { mutableStateOf<String?>(null) }
+    // 버튼까지 보이게 옮기는 중인 카드.
+    val cardToShow = remember { mutableStateOf<String?>(null) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
-            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 && pendingApprovals.isEmpty()) {
-                followLatest = !listState.canScrollForward
+            if (scrolling) {
+                answerWhenSent = null
+            } else if (listState.layoutInfo.totalItemsCount > 0) {
+                followLatest = !listState.canScrollForward && (followLatest || pendingApprovals.isEmpty())
             }
         }
     }
@@ -191,10 +197,18 @@ internal fun ChatScreen(
         }
         drawn[0] = listed
     }
-    LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
+    LaunchedEffect(listState, lastBubble, tailIndex, followLatest, answerWhenSent) {
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
             if (height > 0 && lastBubble != null && followLatest && !listState.isScrollInProgress) {
-                listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
+                val sent = sentAbove(bubbles, answerWhenSent, pendingApprovals.isNotEmpty())
+                    ?.let { rowIndex("$CHAT_KEY${it.id}") } ?: -1
+                if (sent < 0) {
+                    listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
+                } else {
+                    // 아래에 남은 글이 화면보다 짧으면 목록이 맨 아래까지만 옮겨 둘 다 보인다.
+                    cardToShow.value = null
+                    listState.requestScrollToItem(sent)
+                }
             }
         }
     }
@@ -211,8 +225,6 @@ internal fun ChatScreen(
                 listState.layoutInfo.visibleItemsInfo.any { it.key.toString().startsWith(APPROVAL_KEY) }
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
-    // 버튼까지 보이게 옮기는 중인 카드.
-    val cardToShow = remember { mutableStateOf<String?>(null) }
     LaunchedEffect(listState) { listState.keepApprovalInView(cardToShow) { rowIndex(it) } }
     LaunchedEffect(pendingApprovals.keys) {
         val before = shownApprovals
@@ -451,6 +463,7 @@ internal fun ChatScreen(
         input = ""
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
+        answerWhenSent = answerInProgress(bubbles)
         bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles))
         followLatest = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
@@ -461,6 +474,7 @@ internal fun ChatScreen(
         val draft = failedDraft ?: return
         if (sending) return
         failedDraft = null
+        answerWhenSent = answerInProgress(bubbles)
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
         dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)

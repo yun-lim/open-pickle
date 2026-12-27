@@ -24,6 +24,18 @@ internal fun serverTime(value: String): Instant? = runCatching { OffsetDateTime.
 /** 아직 쓰는 중이라 서버에 저장되지 않은 답인지. */
 private val ChatBubble.writing get() = !fromUser && !isError && createdAt == null
 
+/** 맨 끝에서 쓰는 중인 답의 id. */
+internal fun answerInProgress(bubbles: List<ChatBubble>): String? = bubbles.lastOrNull()?.takeIf { it.writing }?.id
+
+/**
+ * 맨 아래로 가면 가려질 수 있는, 방금 보낸 글. 보낸 글은 그때 나오던 답([answer])과 승인 카드([cards]) 위에 놓인다.
+ * 그 답 뒤에 다른 글이 오면 null 이고, 다시 맨 아래를 따라가면 된다.
+ */
+internal fun sentAbove(bubbles: List<ChatBubble>, answer: String?, cards: Boolean): ChatBubble? {
+    val last = bubbles.lastOrNull() ?: return null
+    return if (if (last.fromUser) cards else last.id == answer) bubbles.lastOrNull { it.fromUser } else null
+}
+
 /**
  * 글 하나를 서버에 저장되는 순서대로 넣는다. 쓰는 중인 답은 다 쓴 뒤에야 저장되므로 늘 맨 뒤에 남고,
  * 그래서 다시 읽어도 순서가 바뀌지 않는다.

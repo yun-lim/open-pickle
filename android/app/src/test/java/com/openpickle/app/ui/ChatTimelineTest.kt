@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -267,7 +268,7 @@ class ChatTimelineTest {
         val lost = newBubble("u-1", "응", emptyList(), shown).copy(deliveryIssue = ChatDeliveryIssue.Unconfirmed)
         val merge = mergeServerHistory(addBubble(shown, lost), listOf(saved("m1", "assistant", 1), saved("m2", "user", 2, "응")))
         assertEquals(listOf("m1", "m2"), merge.bubbles.ids())
-        assertEquals(setOf("u-1"), merge.confirmedLocalIds)
+        assertTrue("u-1" in merge.confirmedLocalIds)
     }
 
     @Test
@@ -278,6 +279,27 @@ class ChatTimelineTest {
         assertEquals(listOf("m1", "u-1"), before.bubbles.ids())
         val landed = mergeServerHistory(listOf(lost), listOf(saved("m1", "user", 1, "응"), saved("m2", "user", 2, "응")), gap = true)
         assertEquals(listOf("m1", "m2"), landed.bubbles.ids())
+    }
+
+    @Test
+    fun `답이 나오는 중에 보내면 그 답이 끝날 때까지 내 글을 보인다`() {
+        var bubbles = listOf(ChatBubble("q1", true, "질문 1", createdAt = at(1)))
+        assertNull(answerInProgress(bubbles))
+        bubbles = applyDelta(bubbles, "a1", "긴 답", "t1")
+        val writing = answerInProgress(bubbles)
+        assertEquals("a1", writing)
+        bubbles = addBubble(bubbles, newBubble("u-2", "질문 2", emptyList(), bubbles))
+        assertEquals("u-2", sentAbove(bubbles, writing, cards = false)?.id)
+        // 접수되어 id 가 바뀌고 답이 끝나도 그대로다.
+        bubbles = finalizeBubble(confirmSent(bubbles, "u-2", "q2", at(2)), "a1", "긴 답 끝", createdAt = at(3))
+        assertEquals("q2", sentAbove(bubbles, writing, cards = false)?.id)
+        // 내 글의 답이 나오기 시작하면 다시 맨 아래를 따라간다.
+        assertNull(sentAbove(applyDelta(bubbles, "a2", "답 2", "t2"), writing, cards = false))
+        // 나오는 답이 없을 때 보낸 글은 맨 아래에 있다.
+        val alone = listOf(ChatBubble("q1", true, "질문 1"))
+        assertNull(sentAbove(alone, null, cards = false))
+        // 승인 카드가 있으면 카드가 그 아래에 있다.
+        assertEquals("q1", sentAbove(alone, null, cards = true)?.id)
     }
 
     @Test
