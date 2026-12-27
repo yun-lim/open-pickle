@@ -67,6 +67,8 @@ class FileRecord:
     # 모델이 읽을 내용. 글은 쪽마다 나눠 두고, 사진과 스캔한 쪽은 JPEG 로 바꿔 둔다.
     pages: list[str] = field(default_factory=list)
     images: list[bytes] = field(default_factory=list)
+    # 메시지에 붙인 순서. 동시에 올리면 올라온 순서와 다르다.
+    position: int = 0
 
     @property
     def info(self) -> s.FileInfo:

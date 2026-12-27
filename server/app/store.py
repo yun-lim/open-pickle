@@ -157,7 +157,7 @@ class Store(Protocol):
     async def get_file(self, file_id: str) -> FileRecord | None: ...
 
     async def list_message_files(self, message_id: str) -> list[FileRecord]:
-        """메시지에 붙은 파일을 올린 순서로, 내용까지 돌려준다."""
+        """메시지에 붙은 파일을 붙인 순서로, 내용까지 돌려준다."""
         ...
 
     async def search_files(
@@ -657,7 +657,8 @@ class InMemoryStore:
         if any(i not in self.files or self.files[i].message_id for i in file_ids):
             raise FileNotAttachable
         for file_id in file_ids:
-            self.files[file_id] = replace(self.files[file_id], message_id=message_id)
+            # 다시 넣어 붙인 순서로 둔다.
+            self.files[file_id] = replace(self.files.pop(file_id), message_id=message_id)
 
     async def add_file(self, file: FileRecord) -> None:
         stale = utcnow() - UNSENT_FILE_TTL
