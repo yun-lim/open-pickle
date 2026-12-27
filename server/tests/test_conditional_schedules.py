@@ -182,3 +182,18 @@ def test_the_condition_can_be_changed_and_removed(client):
     assert (changed["condition_met"], changed["check_failing"]) == (None, False)
     assert client.patch(url, json={"condition": None}).json()["condition"] is None
     assert client.patch(url, json={"condition": "  "}).status_code == 422
+
+
+@pytest.mark.parametrize("condition", [None, "비가 온다"])
+def test_a_due_reminder_is_told_now_and_cannot_be_booked_again(deepseek, condition):  # noqa: F811
+    replies = checks("met") if condition else [text_reply("약 먹을 시간이에요")]
+    client, sent = deepseek(replies)
+    body = {"title": "약", "prompt": "약 먹으라고 알려 줘", "schedule_type": "daily", "daily_time": "08:00"}
+    created = client.post("/api/v1/schedules", json=body | {"condition": condition}).json()
+    run_due(client, created["id"])
+    offered = {tool["function"]["name"] for tool in sent[0]["tools"]}
+    assert not offered & {"create_schedule", "update_schedule"}
+    assert "list_schedules" in offered and ("report_condition" in offered) is bool(condition)
+    asked = sent[0]["messages"][-1]["content"]
+    assert "아래 부탁을 지금 한다" in asked and "약 먹으라고 알려 줘" in asked
+    assert "create_schedule" in {tool.spec.name for tool in client.app.state.runtime.tools.tools}
