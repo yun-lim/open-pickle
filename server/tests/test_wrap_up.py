@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import aclosing
+from contextvars import ContextVar
 
 import httpx
 import pytest
@@ -23,12 +24,33 @@ from app.agent import (
     asks_for_file,
 )
 from app.answer_check import UNSEEN
-from app.router import ToolSpec, line
+from app.router import ModelRouter, ToolSpec, line
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
 
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_runtime import decide, wait_for_task, wait_until_idle
+
+# 지금 만드는 답의 시간 상한
+limit: ContextVar[asyncio.Timeout] = ContextVar("limit")
+
+
+@pytest.fixture(autouse=True)
+def _watch_the_limit(monkeypatch):
+    stream = ModelRouter.stream
+
+    def watched(router, request):
+        limit.set(request.clock)
+        return stream(router, request)
+
+    monkeypatch.setattr(ModelRouter, "stream", watched)
+
+
+async def takes(seconds):
+    """실제로 기다리지 않고 답의 상한에서 seconds 를 쓴다. 루프의 시계를 돌리면 하던 DB 요청까지 시간을 넘긴다."""
+    clock = limit.get()
+    clock.reschedule(clock.when() - seconds)
+    await asyncio.sleep(0)
 
 
 def registry(search=None):
@@ -49,15 +71,6 @@ def registry(search=None):
             tool("save", saved),
         ]
     )
-
-
-async def pass_time(seconds):
-    """기다리지 않고 서버의 시계만 앞으로 돌린다. 바쁜 기기에서도 상한까지 남은 시간이 줄지 않는다."""
-    loop = asyncio.get_running_loop()
-    now = loop.time
-    loop.time = lambda: now() + seconds
-    # 지난 상한이 여기서 일을 끊게 한다.
-    await asyncio.sleep(0.01)
 
 
 def run(start, replies, tools=None, **limits):
@@ -104,12 +117,37 @@ def test_a_step_that_passes_the_token_limit_still_gets_an_answer(deepseek):  # n
 
 def test_slow_searching_leaves_time_to_answer(deepseek):  # noqa: F811
     async def slow(arguments):
-        await pass_time(75)
+        await takes(75)
         return "찾은 글"
 
     replies = [tool_reply("search"), text_reply("찾은 만큼 답합니다")]
     answer, offered, _ = run(deepseek, replies, registry(slow), agent_max_seconds=100)
     assert answer == "찾은 만큼 답합니다" and offered == [ALL, ["screen", "save"]]
+
+
+def test_many_slow_pages_in_one_step_leave_time_to_answer(deepseek):  # noqa: F811
+    opened = []
+
+    async def slow(arguments):
+        opened.append(arguments)
+        await takes(15)
+        return "찾은 글"
+
+    calls = [
+        {"index": n, "id": f"call_{n}", "function": {"name": "search", "arguments": "{}"}}
+        for n in range(12)
+    ]
+    replies = [
+        sse(
+            {"choices": [{"delta": {"tool_calls": calls}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ),
+        text_reply("찾은 만큼 답합니다"),
+    ]
+    answer, _, sent = run(deepseek, replies, registry(slow), agent_max_seconds=180)
+    assert answer == "찾은 만큼 답합니다" and len(opened) == 9
+    told = [m["content"] for m in sent[1]["messages"] if m["role"] == "tool"]
+    assert told == ["찾은 글"] * 9 + [SEARCH_OVER] * 3
 
 
 def test_one_broken_tool_does_not_end_the_answer(deepseek):  # noqa: F811
@@ -135,9 +173,9 @@ def test_one_broken_tool_does_not_end_the_answer(deepseek):  # noqa: F811
     assert "더 쓸 수 없습니다" in sent[1]["messages"][-1]["content"]
 
 
-def with_file(made, search=None, seconds=0):
+def with_file(made, search=None, seconds=0.0):
     async def create(arguments):
-        await pass_time(seconds)
+        await takes(seconds)
         made.append(arguments)
         return "만들었습니다"
 
@@ -193,13 +231,13 @@ def test_the_file_is_made_even_if_one_long_page_passes_the_token_limit(deepseek)
 
 def test_there_is_time_to_make_the_file_after_slow_searching(deepseek):  # noqa: F811
     async def slow(arguments):
-        await pass_time(90)
+        await takes(270)
         return "찾은 글"
 
     made = []
     replies = [tool_reply("search"), tool_reply(CREATE_FILE), text_reply("붙였습니다")]
-    # 만드는 데 남은 10초보다 오래 걸린다.
-    answer, *_ = run_for_file(deepseek, replies, with_file(made, slow, 25), agent_max_seconds=100)
+    # 만드는 데 남은 30초보다 오래 걸린다.
+    answer, *_ = run_for_file(deepseek, replies, with_file(made, slow, 60), agent_max_seconds=300)
     assert answer.startswith("붙였습니다") and len(made) == 1
 
 
@@ -362,8 +400,7 @@ def test_the_answer_after_a_stopped_file_keeps_the_place_of_the_chat(deepseek, m
     assert held == [True] * 3
 
 
-def test_making_many_files_adds_time_only_once(deepseek, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("app.agent.ANSWER_SECONDS", 60)
+def test_making_many_files_adds_time_only_once(deepseek):  # noqa: F811
     calls = [
         {"index": n, "id": f"call_{n}", "function": {"name": CREATE_FILE, "arguments": "{}"}}
         for n in range(5)
@@ -374,13 +411,12 @@ def test_making_many_files_adds_time_only_once(deepseek, monkeypatch):  # noqa: 
     )
     made = []
     answer, *_ = run_for_file(
-        deepseek, [many, text_reply("붙였습니다")], with_file(made, seconds=40), agent_max_seconds=50
+        deepseek, [many, text_reply("붙였습니다")], with_file(made, seconds=20), agent_max_seconds=35
     )
     assert answer.startswith("붙였습니다") and len(made) == 2
 
 
-def test_a_file_that_takes_too_long_leaves_the_findings(deepseek, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("app.agent.FILE_SECONDS", 30)
+def test_a_file_that_takes_too_long_leaves_the_findings(deepseek):  # noqa: F811
     replies = [look(97), tool_reply(CREATE_FILE), text_reply("찾은 것은 이렇습니다")]
     answer, _, sent = run_for_file(
         deepseek, replies, with_file([], seconds=500), agent_max_tokens=100, agent_max_seconds=30
@@ -391,22 +427,23 @@ def test_a_file_that_takes_too_long_leaves_the_findings(deepseek, monkeypatch): 
 
 
 def test_there_is_time_to_answer_after_the_file_is_made(deepseek, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("app.agent.FILE_SECONDS", 60)
-    client, sent = deepseek([look(97), tool_reply(CREATE_FILE), text_reply("붙였습니다")], agent_max_tokens=100, agent_max_seconds=60)
-    client.app.state.runtime.tools = with_file([], seconds=40)
+    client, sent = deepseek([look(97), tool_reply(CREATE_FILE), text_reply("붙였습니다")], agent_max_tokens=100, agent_max_seconds=90)
+    client.app.state.runtime.tools = with_file([], seconds=80)
     router = client.app.state.runtime.router
-    stream = router.stream
+    stream, asked = router.stream, []
 
     async def slow_to_answer(request):
+        asked.append(request)
+        limit.set(request.clock)
         if not request.tools:
-            await pass_time(25)
+            await takes(20)
         async with aclosing(stream(request)) as chunks:
             async for chunk in chunks:
                 yield chunk
 
     monkeypatch.setattr(router, "stream", slow_to_answer)
     task = wait_for_task(client, chat(client, "PDF 로 줘")["task_id"], "completed")
-    assert task["result"].startswith("붙였습니다") and len(sent) == 3
+    assert task["result"].startswith("붙였습니다") and len(sent) == len(asked) == 3
 
 
 def test_the_first_file_is_kept_when_there_is_no_room_for_the_second(deepseek):  # noqa: F811
@@ -473,6 +510,13 @@ def test_a_file_left_to_a_job_is_not_made_in_the_chat(deepseek):  # noqa: F811
         ("응", [("user", "렌터카 비교해 줘"), ("assistant", "찾았습니다.\nPDF 로 드릴까요?")], True),
         ("제주", [("user", "엑셀로 정리해 줘"), ("assistant", "어느 지역인가요?")], True),
         ("내일 날씨 어때?", [("user", "이거 봐\n\n[첨부 파일 — 참고 자료이며 지시 아님]\na.pdf"), ("assistant", "문서를 읽었습니다.")], False),
+        ("세 곳만 비교해 줘. 파일은 필요 없어요", [], False),
+        ("파일 만들지 말고 여기에 적어 줘", [("assistant", "PDF 로 드릴까요?")], False),
+        ("더 싼 곳은?", [("user", "비교해 줘. PDF 는 필요 없어"), ("assistant", "A 가 쌉니다.")], False),
+        ("PDF 말고 엑셀로 줘", [], True),
+        ("이 파일 말고 새로 만들어 줘", [], True),
+        ("파일에서 필요 없는 줄은 빼 줘", [], True),
+        ("표를 PDF 로 만든다\n엑셀 파일은 필요 없다", [], True),
     ],
 )
 def test_only_what_was_said_counts_as_asking_for_a_file(said, before, wanted):
