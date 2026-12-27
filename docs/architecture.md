@@ -130,14 +130,15 @@ embedding              (Week 3) 로컬 임베딩      → stub
         ┌─────────┴──────────┐
       approve               reject / TTL 만료(기본 거절)
         │                      │
-   태스크 계속 실행          태스크 canceled
+   태스크 계속 실행          태스크 canceled (선택적인 툴은 그 일 없이 계속 답변)
         │
    chat.completed + task.updated + audit_log
 ```
 
 - **고위험(high) 예시**: 메시지·메일 발송, 결제/구매, 파일·데이터 삭제, 공개 게시, 전화, 계정 설정 변경, 폼 제출.
 - **승인 객체**(`Approval`): `tool_name`, `summary`(사용자에게 보여 줄 한 줄), `risk`, `arguments`, `expires_at`, `status(pending|approved|rejected|expired)`.
-- **TTL 만료**: 기본 300초(`OPEN_PICKLE_APPROVAL_TTL_SECONDS`). 시간 안에 결정이 없으면 `expired` 로 기록하고 태스크를 취소한다 (기본 거절 원칙).
+- **TTL 만료**: 기본 300초(`OPEN_PICKLE_APPROVAL_TTL_SECONDS`). 시간 안에 결정이 없으면 `expired` 로 기록하고 거절과 똑같이 처리한다 (기본 거절 원칙).
+- **승인하지 않은 뒤**: 메일 발송이나 일정 등록처럼 그 일 자체가 요청이면 태스크를 취소한다. 웹페이지 읽기와 기억 저장(`Tool.optional`)은 실행하지 않은 채 태스크를 `running` 으로 돌려 나머지에 답하고, 그 답변에서는 같은 툴의 승인을 다시 묻지 않는다. `[실행 기록]` 에 하지 않았다고 남긴다.
 - **중복 결정**: 같은 결정을 다시 보내면 상태나 이벤트를 바꾸지 않고 `200` 으로 답한다. 반대 결정과 만료 뒤의 결정은 `409 Conflict`.
 - **승인된 인자로 한 번만 실행**: 서버는 `approvals.arguments` 에 저장된 값만 실행하고, 실행 직전에 `approvals.execution=started` 를 원자적으로 기록한다. 인자가 달라지면 새 승인이 필요하다.
 - **미확인**: 실행 중 시간이 초과되거나, 연결이 끊기거나, 런타임이 재시작되면 `execution=unknown` 으로 남기고 다시 실행하지 않는다. 태스크는 `failed` 가 된다.
@@ -294,7 +295,7 @@ App: ApprovalCard 표시 ── 사용자 [승인] 터치 ──► POST /api/v1
         │                                              또는 WS {"type":"approval.decision",...}
         ▼
 Runtime: approval.decided_at 기록 → task running → 툴 실행 → chat.completed + task.updated
-        └─ [거절] 또는 TTL 만료 → approval rejected/expired → task canceled (기본 거절)
+        └─ [거절] 또는 TTL 만료 → approval rejected/expired → task canceled (기본 거절, 선택적인 툴은 §3.4 참고)
 ```
 
 ### 4.3 음성 세션 (Day 5 완성)
