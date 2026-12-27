@@ -209,9 +209,6 @@ internal fun ChatScreen(
                 listState.layoutInfo.visibleItemsInfo.any { it.key.toString().startsWith(APPROVAL_KEY) }
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
-    // 버튼까지 보이게 옮기는 중인 카드.
-    val cardToShow = remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(listState) { listState.keepApprovalInView(cardToShow) { rowIndex(it) } }
     LaunchedEffect(pendingApprovals.keys) {
         val before = shownApprovals
         val arrived = (pendingApprovals.keys - before).isNotEmpty()
@@ -231,9 +228,7 @@ internal fun ChatScreen(
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
             if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
-                val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
-                val index = rowIndex(key)
-                cardToShow.value = key
+                val index = rowIndex("$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}")
                 if (index >= 0) listState.requestScrollToItem(index)
             }
         } else if (settled) {
@@ -320,7 +315,6 @@ internal fun ChatScreen(
         answer()?.let { found ->
             val index = snapshotFlow { rowIndex("$CHAT_KEY${found.id}") }.first { it >= 0 }
             followLatest = found.id == bubbles.last().id
-            cardToShow.value = null
             listState.requestScrollToItem(index)
         }
         onTaskOpened()
@@ -468,7 +462,8 @@ internal fun ChatScreen(
         voiceInput.onProblem = { taskStatus = it }
     }
     LaunchedEffect(editDictated) {
-        if (editDictated) runCatching { inputFocus.requestFocus() }
+        // 넘겨받은 화면은 같은 창을 덮는다. 뒤의 입력 칸에 커서를 두면 그 화면에서 친 비밀번호가 이 칸으로 들어온다.
+        if (editDictated && handovers.opened == null) runCatching { inputFocus.requestFocus() }
         editDictated = false
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -792,6 +787,10 @@ internal fun ChatScreen(
     }
 
     HandoverScreen(handovers)
+    // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
+    LaunchedEffect(handovers.opened != null, voiceInput.listening) {
+        if (handovers.opened != null) voiceInput.leave()
+    }
     // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
     LaunchedEffect(openTask) { if (openTask != null) handovers.close() }
     LaunchedEffect(openHandover) {
