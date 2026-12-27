@@ -81,6 +81,8 @@ class Vault:
         self._store = store
         self._cipher = AESGCM(key) if key else None
         self._injected: dict[str, re.Pattern[str]] = {}
+        # 이 시각까지 저장된 툴 결과에는 가릴 수 없게 된 볼트 값이 남아 있을 수 있다.
+        self.unredactable_until: datetime | None = None
 
     @property
     def enabled(self) -> bool:
@@ -170,22 +172,27 @@ class Vault:
         """재시작 전에 입력했던 값을 다시 가릴 목록에 올린다. 툴을 실행하기 전에 부른다.
 
         입력 사실은 write 전에 감사 로그에 남으므로 입력 도중 멈췄어도 빠지지 않는다.
-        열 수 없는 항목은 가릴 값을 알 수 없어 건너뛰고 경고만 남긴다.
+        지웠거나 열 수 없는 항목은 가릴 값을 알 수 없다. 값을 입력하기 전에 저장한 툴 결과에는 원문이
+        남아 있을 수 있으므로, 마지막으로 입력한 시각을 남겨 그때까지의 결과를 모델에 보내지 않게 한다.
         """
-        unreadable: set[str] = set()
-        for item_id, field in await self._store.list_vault_injections():
-            record = await self._store.get_vault_record(item_id)
-            if record is None:
+        lost: set[str] = set()
+        for item_id, field, last_at in await self._store.list_vault_injections():
+            if field not in REDACTED_FIELDS:
                 continue
+            record = await self._store.get_vault_record(item_id)
             try:
+                if record is None:
+                    raise ToolError("지운 항목")
                 self._remember(field, self._decrypt(record)[field])
             except (VaultDisabled, ToolError):
-                unreadable.add(item_id)
-        if unreadable:
+                lost.add(item_id)
+                self.unredactable_until = max(self.unredactable_until or last_at, last_at)
+        if lost:
             logger.warning(
-                "볼트 키로 열 수 없어 입력했던 값을 가릴 수 없는 항목 %d개: %s",
-                len(unreadable),
-                ", ".join(sorted(unreadable)),
+                "입력했던 값을 더는 가릴 수 없는 볼트 항목 %d개: %s. %s 까지의 툴 결과는 모델에 보내지 않습니다",
+                len(lost),
+                ", ".join(sorted(lost)),
+                self.unredactable_until,
             )
 
     def redact(self, text: str) -> str:

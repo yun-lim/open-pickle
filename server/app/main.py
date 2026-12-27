@@ -539,9 +539,11 @@ async def _load_history(
             history[-1]["content"] += "\n\n" + _tool_history_block(rt, pending_tools)
         pending_tools.clear()
 
+    unredactable_until = rt.vault.unredactable_until
     for message in messages:
         if message.role == "tool":
-            pending_tools.append(message.text)
+            if unredactable_until is None or message.created_at > unredactable_until:
+                pending_tools.append(message.text)
             continue
         attach_tools()
         if message.role in ("user", "assistant"):
