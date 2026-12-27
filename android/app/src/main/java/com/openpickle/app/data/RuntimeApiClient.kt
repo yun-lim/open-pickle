@@ -218,7 +218,14 @@ class RuntimeApiClient(
         val title: String = "",
         val body: String = "",
         @SerialName("approval_id") val approvalId: String? = null,
+        val payload: JsonObject = JsonObject(emptyMap()),
         @SerialName("created_at") val createdAt: String = "",
+    )
+
+    @Serializable
+    data class DeviceRegisterRequest(
+        @SerialName("device_id") val deviceId: String,
+        val name: String,
     )
 
     @Serializable
@@ -357,6 +364,12 @@ class RuntimeApiClient(
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         return json.decodeFromString(execute(request))
+    }
+
+    /** 등록한 기기마다 알림이 따로 쌓인다. 같은 기기를 다시 등록해도 된다. */
+    suspend fun registerDevice(deviceId: String, name: String) {
+        val payload = json.encodeToString(DeviceRegisterRequest(deviceId, name.take(100)))
+        execute(authed("/api/v1/devices/register").post(payload.toRequestBody(JSON_MEDIA_TYPE)).build())
     }
 
     suspend fun fetchOutbox(deviceId: String, sinceId: String? = null, limit: Int = 50): OutboxNotificationList {

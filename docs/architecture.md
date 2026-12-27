@@ -154,6 +154,16 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - 항목의 도메인을 DB 에서 바꾸면 복호화가 실패한다(AAD).
 - 주입한 값이 툴 결과에 다시 나타나면 저장하거나 모델에 보내기 전에 가린다. 런타임이 재시작되면 감사 로그(`vault.injected`)를 보고 주입했던 항목을 다시 풀어 가릴 목록을 복원한다. 주입한 뒤 볼트에서 지웠거나 볼트 키가 바뀌어 열 수 없는 값은 재시작하면 가릴 수 없다. 이때는 경고를 남기고, 그 값을 마지막으로 주입한 시각까지 저장된 툴 결과를 다음 턴의 모델 입력에서 뺀다. 그 뒤에 읽은 페이지에 같은 값이 다시 나오면 가리지 못한다. 4자 미만인 값과 스크린샷도 가리지 못한다.
 
+### 3.4.2 외부 서비스 연결 (`app/connectors.py`, `app/tools/google_calendar.py`)
+
+- OAuth 2.0 인가 코드 + PKCE. 지금은 Google 캘린더만 있다. 서버에 클라이언트 ID 를 넣어야 캘린더 툴이 생긴다.
+- 연결은 앱(`POST /api/v1/connectors/google/authorize`)이나 대화(`connect_google`)에서 만든 링크로 시작한다. 링크는 10분 안에 한 번만 쓸 수 있다. 브라우저가 여는 `start`, `callback` 은 API 토큰을 보낼 수 없어 링크의 `state` 로 확인한다.
+- DB 에는 갱신 토큰만 암호화해 둔다. 키는 볼트 키에서 따로 유도하고, 계정과 권한을 인증 데이터(AAD)로 묶는다. 접근 토큰은 메모리에만 있다. 토큰을 돌려주는 API 는 없고 모델, 로그, 승인 카드에도 나오지 않는다.
+- 일정 보기는 승인 없이 한다. 초대받은 일정에는 다른 사람이 쓴 글이 있으므로 결과를 외부 글로 다룬다. 등록과 수정은 medium, 삭제는 high 로 항상 승인을 받는다.
+- 등록은 서버가 정한 일정 id 로 요청하고 다시 읽어 확인한다. 답을 받지 못하면 같은 id 로 다시 요청하므로 두 번 등록되지 않는다. 확인하지 못하면 `미확인` 으로 남긴다.
+- 수정과 삭제는 승인을 묻기 전에 일정을 다시 읽어, 모델이 적은 제목(삭제는 시작 시각도)이 실제와 같은지 확인한다. 승인을 기다리는 동안 일정이 바뀌었으면 ETag 가 달라 실행되지 않는다.
+- 모델은 "3주 뒤 월요일" 같은 날짜를 틀리게 계산하기 쉽다. 그래서 요일을 따로 받아 날짜와 맞춰 보고, 승인 카드에도 요일을 보인다.
+
 ### 3.5 이벤트 버스
 
 모든 상태 변화는 이벤트 봉투 하나로 흐른다.
@@ -361,6 +371,9 @@ App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id
 | GET | `/api/v1/approvals`, `/api/v1/approvals/{approval_id}` | 승인 요청 목록/단건 |
 | GET, POST | `/api/v1/memories` | 장기 기억 목록/추가 |
 | PATCH, DELETE | `/api/v1/memories/{memory_id}` | 장기 기억 수정/삭제 |
+| GET | `/api/v1/connectors` | 외부 서비스 연결 상태 |
+| POST, DELETE | `/api/v1/connectors/{name}/authorize`, `/api/v1/connectors/{name}` | 연결 링크 만들기 / 연결 해제 |
+| GET | `/api/v1/connectors/{name}/start`, `.../callback` | 브라우저가 여는 연결 페이지 (인증 없음, 한 번 쓰는 `state`) |
 | POST | `/api/v1/approvals/{approval_id}/decision` | 승인/거절 |
 | POST | `/api/v1/devices/register` | 기기 등록 |
 | POST | `/api/v1/devices/{device_id}/notifications/sync` | 기기 알림 → 런타임 |

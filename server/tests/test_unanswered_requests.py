@@ -39,10 +39,44 @@ def test_the_next_request_sees_how_the_last_one_ended(deepseek, end, expected): 
 
     second = chat(client, DENTIST, first["conversation_id"])
     wait_for_task(client, second["task_id"], "completed")
-    asked, note, latest = history_of(sent[1])
-    assert asked == ("user", LAUNDRY) and latest == ("user", DENTIST)
-    assert note[0] == "assistant" and expected in note[1]
-    assert "다시 요청하기 전에는" in note[1]
+    # 어시스턴트의 답처럼 적으면 모델이 그 문구를 다음 답으로 따라 한다.
+    ((role, content),) = history_of(sent[1])
+    assert role == "user" and content.endswith(f"\n\n{DENTIST}")
+    (ended,) = [line for line in content.splitlines() if LAUNDRY in line]
+    assert expected in ended
+    assert "다시 부탁하기 전에는" in content
+
+
+def test_requests_ended_in_a_row_are_listed_with_what_was_read(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            tool_reply("get_current_time", '{"timezone": "UTC"}'),
+            tool_reply("create_schedule", SCHEDULE),
+            tool_reply("create_schedule", SCHEDULE),
+            text_reply("캘린더 연결이 없습니다"),
+            text_reply("천만에요"),
+        ]
+    )
+    conversation_id = None
+    for text in ("지금 몇 시인지 보고 알림 만들어 줘", LAUNDRY):
+        accepted = chat(client, text, conversation_id)
+        conversation_id = accepted["conversation_id"]
+        task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+        decide(client, task["approval_id"], "reject")
+        wait_for_task(client, accepted["task_id"], "canceled")
+    for text in (DENTIST, "고마워"):
+        accepted = chat(client, text, conversation_id)
+        wait_for_task(client, accepted["task_id"], "completed")
+
+    ((_, asked),) = history_of(sent[3])
+    lines = [line for line in asked.splitlines() if line.endswith("거절했습니다")]
+    assert ["몇 시인지" in lines[0], LAUNDRY in lines[1]] == [True, True] and len(lines) == 2
+    assert "- get_current_time: " in asked and asked.endswith(f"\n\n{DENTIST}")
+    assert history_of(sent[4]) == [
+        ("user", asked),
+        ("assistant", "캘린더 연결이 없습니다"),
+        ("user", "고마워"),
+    ]
 
 
 def test_failed_requests_are_closed_too_and_stored_messages_stay_as_they_are(deepseek):  # noqa: F811
@@ -53,9 +87,9 @@ def test_failed_requests_are_closed_too_and_stored_messages_stay_as_they_are(dee
         accepted = chat(client, text, first["conversation_id"])
         wait_for_task(client, accepted["task_id"], "completed")
 
-    roles = [role for role, _ in history_of(sent[2])]
-    assert roles == ["user", "assistant", "user", "assistant", "user"]
-    assert "너무 많습니다" in history_of(sent[2])[1][1]
+    (_, second), *rest = history_of(sent[2])
+    assert "첫 질문" in second and "너무 많습니다" in second and second.endswith("둘째 질문")
+    assert rest == [("assistant", "답"), ("user", "셋째 질문")]
     stored = client.get(
         "/api/v1/chat/messages", params={"conversation_id": first["conversation_id"]}
     ).json()["items"]

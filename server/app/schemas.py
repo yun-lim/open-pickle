@@ -243,13 +243,20 @@ class ScheduleCreate(APIModel):
     timezone: str = "Asia/Seoul"
     enabled: bool = True
     silent_if_unchanged: bool = Field(
-        default=False, description="지난 실행 결과와 같으면 알리지 않는다 (조용한 조건부 체크)"
+        default=False,
+        description="지난 실행과 같으면 알리지 않는다. condition 이 있으면 조건이 계속 맞는 동안 다시 알리지 않는다",
+    )
+    condition: str | None = Field(
+        default=None, max_length=500, description="실행할 때마다 확인해 맞을 때만 알릴 조건"
+    )
+    stop_when_met: bool = Field(
+        default=False, description="condition 이 맞아 한 번 알리면 스케줄을 끈다"
     )
 
-    @field_validator("title", "prompt")
+    @field_validator("title", "prompt", "condition")
     @classmethod
-    def _not_blank(cls, value: str) -> str:
-        if not value.strip():
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("공백만 있을 수 없습니다")
         return value
 
@@ -307,6 +314,8 @@ class ScheduleUpdate(APIModel):
     timezone: str | None = None
     enabled: bool | None = None
     silent_if_unchanged: bool | None = None
+    condition: str | None = Field(default=None, max_length=500)
+    stop_when_met: bool | None = None
 
 
 class Schedule(APIModel):
@@ -324,6 +333,12 @@ class Schedule(APIModel):
     last_status: Literal["running", "completed", "failed"] | None = None
     last_result: str | None = None
     silent_if_unchanged: bool = False
+    condition: str | None = None
+    stop_when_met: bool = False
+    condition_met: bool | None = Field(
+        default=None, description="마지막으로 확인했을 때 조건이 맞았는지. 확인한 적이 없으면 null"
+    )
+    check_failing: bool = Field(default=False, description="마지막 조건 확인이 실패했는지")
     created_at: datetime
     updated_at: datetime
 
@@ -404,6 +419,39 @@ class VaultItem(APIModel):
 
 class VaultItemList(APIModel):
     items: list[VaultItem]
+
+
+# --- 외부 서비스 연결 ---
+
+
+class Connector(APIModel):
+    """연결 상태. 토큰은 어떤 응답에도 넣지 않는다."""
+
+    name: str
+    title: str
+    # 서버에 OAuth 클라이언트가 설정돼 있는지
+    configured: bool
+    connected: bool
+    account: str | None = None
+    # 사용자가 동의 화면에서 빼 놓은 권한
+    missing_scopes: list[str] = Field(default_factory=list)
+    connected_at: datetime | None = None
+
+
+class ConnectorList(APIModel):
+    items: list[Connector]
+
+
+class ConnectorLink(APIModel):
+    """브라우저에서 열 연결 링크. 한 번만 쓸 수 있다."""
+
+    url: str
+    expires_at: datetime
+
+
+class ConnectorDisconnected(APIModel):
+    # 서비스 쪽에서도 권한을 취소했는지. False 면 서버의 토큰만 지웠다.
+    revoked: bool
 
 
 # --- 장기 기억 ---
