@@ -11,10 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 internal sealed interface RuntimeReply {
@@ -46,10 +44,11 @@ internal class RuntimeHttp(private val settings: ConnectionSettings, client: OkH
         val base = normalizeRuntimeUrl(settings.runtimeUrl)?.takeIf { it.startsWith("https://") }
             ?: return RuntimeReply.InsecureConnection
         if (!isValidToken(settings.apiToken)) return RuntimeReply.SignInRequired
-        val content = body?.toString() ?: "".takeIf { method == "POST" }
+        // OkHttp 는 503 에 Retry-After: 0 이 오면 스스로 다시 보낸다. 쓰기는 본문이 없어도 한 번만 보내는 본문을 붙여 막는다.
+        val content = body?.toString() ?: "".takeIf { method != "GET" }
         val request = Request.Builder().url("$base$path")
             .header("Authorization", "Bearer ${settings.apiToken}")
-            .method(method, content?.toRequestBody(JSON_TYPE)).build()
+            .method(method, content?.let(::oneShotRuntimePost)).build()
         val reply = call(request)
         val denied = reply is RuntimeReply.Answered && (reply.code == 401 || reply.code == 403)
         return if (denied) RuntimeReply.SignInRequired else reply
@@ -83,7 +82,6 @@ internal class RuntimeHttp(private val settings: ConnectionSettings, client: OkH
 
     private companion object {
         const val MAX_BYTES = 1024L * 1024
-        val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
 

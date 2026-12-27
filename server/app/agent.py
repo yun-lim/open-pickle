@@ -346,6 +346,7 @@ async def run_agent(
                     ),
                     patient=limits.patient,
                     must_call_tool=must_act,
+                    clock=clock,
                 )
                 step: list[str] = []
                 earlier = "".join(text) if before_aside is None else before_aside
