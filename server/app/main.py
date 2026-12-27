@@ -643,6 +643,9 @@ async def _run_chat(
     except Exception:
         logger.exception("chat task failed: %s", task_id)
         failure = ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+    finally:
+        if rt.browser_sessions is not None:
+            rt.browser_sessions.release(task_id)
 
     try:
         interrupted = denied or failure is not None
@@ -990,9 +993,14 @@ async def _notify(
         )
 
 
-async def _announce_handover(rt: Runtime, handover: s.BrowserHandover) -> None:
-    """화면을 넘겼거나 끝났다고 알린다. 감사 로그에는 넘긴 것과 끝난 것만 남긴다."""
+async def _announce_handover(
+    rt: Runtime, handover: s.BrowserHandover, moved: bool = False
+) -> None:
+    """화면을 넘겼거나, 다른 사이트로 옮겨 갔거나, 끝났다고 알린다. 감사 로그에는 넘긴 것과 끝난 것만 남긴다."""
     data = {"handover": handover.model_dump(mode="json")}
+    if moved:
+        await rt.publish("browser.handover.updated", data)
+        return
     if handover.status != "waiting":
         await rt.store.add_audit(
             "system", "browser.handover_ended", handover.id, {"status": handover.status}
@@ -1247,6 +1255,10 @@ async def _finish_schedule_run(
         )
     except Exception:
         logger.exception("schedule run crashed: %s", schedule.id)
+    finally:
+        # 실행마다 새 대화라 이어 쓸 일이 없다. 남겨 두면 사용자가 로그인해 둔 다른 대화의 화면을 밀어낸다.
+        if rt.browser_sessions is not None:
+            await rt.browser_sessions.close_conversation(conversation_id)
     task = await rt.store.get_task(task_id)
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
     result = (answer or task.result or "")[:SCHEDULE_RESULT_MAX_CHARS] if completed else ""
@@ -1821,9 +1833,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def browser_handover_screen(
         handover_id: str, rt: RuntimeDep, _: AuthDep = None
     ) -> Response:
-        """지금 보이는 화면 (JPEG)."""
+        """지금 보이는 화면 (JPEG). 그 그림의 사이트를 X-Handover-Site 에 싣는다."""
+        image, host = await rt.handovers.screen(handover_id)
         return Response(
-            await rt.handovers.screen(handover_id), media_type="image/jpeg", headers=NO_STORE
+            image, media_type="image/jpeg", headers={**NO_STORE, "X-Handover-Site": host}
         )
 
     @app.post(

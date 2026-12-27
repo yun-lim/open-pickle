@@ -1,6 +1,7 @@
 """대화형 브라우저: 페이지를 열어 둔 채 입력하고 누르며, 볼트 값으로 로그인한다.
 
 - 대화마다 쿠키가 분리된 브라우저 컨텍스트를 하나 쓴다. 잠시 쓰지 않으면 닫고, 저장하지 않는다.
+- 한 태스크가 쓰는 동안 같은 대화의 다른 태스크는 쓰지 못한다. 서로의 화면을 바꾸거나 넘기지 않게 한다.
 - 통신은 WebPageReader 와 같은 검사 프록시를 지난다. 내부 주소에는 닿지 못한다.
 - 모델은 페이지에서 찾은 요소의 번호와 이름만 고른다. 서버는 승인을 묻기 전과 실행하기 직전에
   번호, 이름, 사이트가 실제 페이지와 같은지 확인한다. 그래서 승인 카드에 보인 이름 그대로 실행된다.
@@ -46,6 +47,10 @@ PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
 
 HANDED_OVER = "사용자가 지금 이 화면을 직접 쓰고 있어 읽거나 누를 수 없습니다. 끝난 뒤 다시 시도하세요"
+IN_USE = (
+    "다른 일이 지금 브라우저를 쓰고 있어 이 일에서는 쓸 수 없습니다. 되풀이해서 시도하지 말고, "
+    "그 일이 끝난 뒤 다시 요청해 달라고 사용자에게 알리세요"
+)
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
 
@@ -169,14 +174,19 @@ class Session:
     # 넘겨받은 사용자에게 alert, confirm 창을 보여 준다. 없으면 닫고 모델에 알린다.
     on_dialog: Callable[[Any], None] | None = None
     # 넘겨받은 사용자가 입력한 글. 여기에만 두고, 페이지에 다시 보이면 가린다.
-    typed: list[str] = field(default_factory=list)
+    typed: dict[str, re.Pattern[str]] = field(default_factory=dict)
     # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
     declined: tuple[str | None, str] | None = None
 
+    def remember(self, written: str) -> None:
+        """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다."""
+        for value in (written.strip(), *(line.strip() for line in written.splitlines())):
+            if len(value) >= MIN_REDACTED_LENGTH and value not in self.typed:
+                self.typed[value] = re.compile(_redaction_pattern(value), re.IGNORECASE)
+
     def hide(self, text: str) -> str:
-        for value in sorted({typed.strip() for typed in self.typed}, key=len, reverse=True):
-            if len(value) >= MIN_REDACTED_LENGTH:
-                text = re.sub(_redaction_pattern(value), TYPED, text, flags=re.IGNORECASE)
+        for value in sorted(self.typed, key=len, reverse=True):
+            text = self.typed[value].sub(TYPED, text)
         return text
 
     def hide_url(self, url: str) -> str:
@@ -203,12 +213,29 @@ class BrowserSessions:
         self._reader = reader
         self._vault = vault
         self._sessions: dict[str, Session] = {}
+        # 대화마다 지금 브라우저를 쓰는 태스크
+        self._users: dict[str, str] = {}
         self._closing: set[asyncio.Task[None]] = set()
 
     async def close(self) -> None:
         for key in list(self._sessions):
             await self._drop(key)
         await asyncio.gather(*self._closing, return_exceptions=True)
+
+    async def close_conversation(self, key: str) -> None:
+        """다시 이어 쓰지 않을 대화의 페이지를 닫는다."""
+        await self._drop(key)
+
+    def _claim(self, key: str) -> None:
+        """이 대화의 브라우저를 지금 태스크만 쓰게 한다. 실행이 끝나면 release 로 놓는다."""
+        task_id = browser_task_id.get()
+        if self._users.get(key, task_id) != task_id:
+            raise ToolError(IN_USE)
+        if task_id is not None:
+            self._users[key] = task_id
+
+    def release(self, task_id: str) -> None:
+        self._users = {key: user for key, user in self._users.items() if user != task_id}
 
     async def _drop(self, key: str) -> None:
         session = self._sessions.pop(key, None)
@@ -236,6 +263,8 @@ class BrowserSessions:
 
     def _current(self) -> tuple[str, Session]:
         key = browser_conversation_id.get()
+        if key is not None:
+            self._claim(key)
         session = self._sessions.get(key) if key else None
         if session is not None and session.handed_over:
             raise ToolError(HANDED_OVER)
@@ -270,11 +299,19 @@ class BrowserSessions:
                 self._touch(key, session)
 
     async def _open(self, key: str) -> Session:
+        task_id = browser_task_id.get()
         while len(self._sessions) >= MAX_SESSIONS:
-            unused = next((k for k, s in self._sessions.items() if not s.handed_over), None)
+            unused = next(
+                (
+                    k
+                    for k, s in self._sessions.items()
+                    if not s.handed_over and self._users.get(k, task_id) == task_id
+                ),
+                None,
+            )
             if unused is None:
                 raise ToolError(
-                    "사용자가 다른 대화의 화면을 직접 쓰고 있어 새 페이지를 열 수 없습니다. "
+                    "다른 대화나 예약 작업이 브라우저를 쓰고 있어 새 페이지를 열 수 없습니다. "
                     "끝난 뒤 다시 시도하세요"
                 )
             await self._drop(unused)
@@ -313,6 +350,7 @@ class BrowserSessions:
             raise ToolError("url 인자에는 열 http/https 주소가 필요합니다")
         try:
             await self._reader.guard().check(url.strip(), fresh=True)
+            self._claim(key)
             session = self._sessions.get(key)
             if session is not None and session.handed_over:
                 raise ToolError(HANDED_OVER)

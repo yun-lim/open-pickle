@@ -40,6 +40,7 @@ JPEG_QUALITY = 70
 ACTION_SECONDS = 10
 READ_SECONDS = 60
 REASON_MAX_CHARS = 200
+READ_FIELD_SECONDS = 2
 MAX_REMEMBERED = 100
 
 DONE = "사용자가 끝냈다고 했습니다. 아래 화면에서 실제로 됐는지 확인하고 이어 가세요"
@@ -49,7 +50,7 @@ EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 끝내지 않아 넘긴 
 
 # alert 와 confirm 창은 화면 그림에 나오지 않아 같은 자리에 그려서 보여 준다. 버튼이 놓인 세로 범위(비율)
 DIALOG_BUTTONS = (0.6, 0.7)
-# 창을 보여 준 지 얼마 되지 않았으면 답으로 받지 않는다. "결제" 를 두 번 누른 것이 확인이 되지 않게 한다.
+# 창이 폰에 보인 지 얼마 되지 않았으면 답으로 받지 않는다. "결제" 를 두 번 누른 것이 확인이 되지 않게 한다.
 DIALOG_SECONDS = 0.7
 DIALOG_HTML = """<!doctype html><meta charset="utf-8"><style>
 body {{ margin: 0; height: 100vh; background: #5b5b60; font: 17px/1.5 sans-serif; color: #111 }}
@@ -59,6 +60,22 @@ p {{ margin: 8px 20px 20px; max-height: 340px; overflow: hidden; white-space: pr
 nav {{ display: flex; height: 80px; border-top: 1px solid #ddd }}
 b {{ flex: 1; text-align: center; line-height: 80px }} b + b {{ border-left: 1px solid #ddd }}
 </style><main><small>{site}</small><p>{message}</p><nav>{buttons}</nav></main>"""
+
+# 커서가 있는 요소와, 그것이 글을 쓰는 칸이면 지금 들어 있는 글
+FOCUSED_JS = """() => {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}"""
+WRITTEN_JS = """el => {
+  if (el.isContentEditable) return el.innerText;
+  const other = ['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color', 'file'];
+  return el.matches('textarea') || (el.matches('input') && !other.includes(el.type)) ? el.value : '';
+}"""
+
+
+def _site(url: str) -> str:
+    return _host(url) or "주소가 없는 화면"
 
 
 class HandoverError(Exception):
@@ -90,11 +107,14 @@ class _Handover:
     # 폰 크기로 바꾼 창과 그 창의 CDP 연결
     windows: dict[Any, Any] = field(default_factory=dict)
     dialogs: list[Any] = field(default_factory=list)
-    # 맨 앞 창을 처음 보여 준 때
-    dialog_shown_at: float | None = None
+    # 맨 앞 창의 그림을 보냈는지와, 그 뒤 앱이 다음 화면을 요청한 때. 앱은 앞 그림을 받아야 다음을 요청한다.
+    dialog_sent: bool = False
+    dialog_seen_at: float | None = None
     dialog_opened: asyncio.Event = field(default_factory=asyncio.Event)
-    # 앞의 입력도 글이어서 이어 쓰는 중이다.
-    typing: bool = False
+    # 앞의 입력도 글이나 지우기여서 한 칸에 쓰는 중이다.
+    writing: bool = False
+    # 이어서 보낸 글. 인증번호처럼 칸이 나뉘어도 하나로 가린다.
+    run: str = ""
 
     def on_dialog(self, dialog: Any) -> None:
         self.dialogs.append(dialog)
@@ -106,11 +126,11 @@ class BrowserHandovers:
         self,
         sessions: BrowserSessions,
         reader: WebPageReader,
-        announce: Callable[[s.BrowserHandover], Awaitable[None]],
+        announce: Callable[..., Awaitable[None]],
     ) -> None:
         self._sessions = sessions
         self._reader = reader
-        # 넘길 때와 끝날 때 부른다. 앱에 알리고 감사 로그를 남긴다.
+        # 넘길 때와 끝날 때, 그리고 다른 사이트로 옮겨 갔을 때(moved=True) 부른다.
         self._announce = announce
         self._handovers: dict[str, _Handover] = {}
 
@@ -142,7 +162,7 @@ class BrowserHandovers:
                 id=new_id("hov"),
                 conversation_id=browser_conversation_id.get() or "",
                 task_id=task_id or "",
-                site=_host(session.page.url),
+                site=_site(session.page.url),
                 title=title,
                 reason=reason,
                 status="waiting",
@@ -219,13 +239,18 @@ class BrowserHandovers:
             raise HandoverConflict("이미 끝난 화면입니다")
         return handover.info
 
-    async def screen(self, handover_id: str) -> bytes:
-        """지금 화면 (JPEG)."""
+    async def screen(self, handover_id: str) -> tuple[bytes, str]:
+        """지금 화면 (JPEG) 과 그 그림에 나온 페이지의 호스트. 주소가 없는 페이지면 빈 글이다."""
+        handover = self._find(handover_id)
+        if handover.dialog_sent and handover.dialog_seen_at is None:
+            handover.dialog_seen_at = asyncio.get_running_loop().time()
         return await self._with_page(handover_id, self._draw)
 
     async def send(self, handover_id: str, action: s.BrowserInput) -> None:
         """사용자가 누르거나 쓴 것을 페이지에 전한다."""
-        await self._with_page(handover_id, lambda handover: self._apply(handover, action))
+        # 앞의 일을 기다리다 늦게 처리돼도 누른 때로 판단한다.
+        sent_at = asyncio.get_running_loop().time()
+        await self._with_page(handover_id, lambda handover: self._apply(handover, action, sent_at))
 
     async def _with_page(
         self, handover_id: str, work: Callable[[_Handover], Awaitable[Any]]
@@ -269,7 +294,22 @@ class BrowserHandovers:
                 task.cancel()
         return task.result() if task.done() else None
 
-    async def _draw(self, handover: _Handover) -> bytes:
+    async def _draw(self, handover: _Handover) -> tuple[bytes, str]:
+        while True:
+            host = _host(handover.session.page.url)
+            image = await self._capture(handover)
+            # 그리는 사이 다른 사이트로 옮겨 갔으면 어느 쪽 그림인지 알 수 없어 다시 그린다.
+            if host == _host(handover.session.page.url):
+                break
+        # 그림에는 주소가 없다. 다른 사이트로 옮겨 갔으면 그 그림을 보내기 전에 이름부터 알린다.
+        site = _site(handover.session.page.url)
+        if site != handover.info.site:
+            moved = handover.info.model_copy(update={"site": site})
+            await self._announce(moved, moved=True)
+            handover.info = moved
+        return image, host
+
+    async def _capture(self, handover: _Handover) -> bytes:
         if not handover.dialogs:
             cdp = await self._window(handover)
             shot = await self._unless_dialog(
@@ -279,12 +319,10 @@ class BrowserHandovers:
             if shot is not None:
                 return base64.b64decode(shot["data"])
         dialog = handover.dialogs[0]
-        if handover.dialog_shown_at is None:
-            handover.dialog_shown_at = asyncio.get_running_loop().time()
         labels = ["확인"] if dialog.type == "alert" else ["취소", "확인"]
-        return await self._reader.draw(
+        image = await self._reader.draw(
             DIALOG_HTML.format(
-                site=html.escape(_host(handover.session.page.url)),
+                site=html.escape(_site(handover.session.page.url)),
                 message=html.escape(dialog.message[:600] or "이 페이지에서 나갈까요?"),
                 buttons="".join(f"<b>{label}</b>" for label in labels),
             ),
@@ -293,12 +331,22 @@ class BrowserHandovers:
             scale=PIXEL_RATIO,
             quality=JPEG_QUALITY,
         )
+        handover.dialog_sent = True
+        return image
 
-    async def _apply(self, handover: _Handover, action: s.BrowserInput) -> None:
+    async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
         if handover.dialogs:
-            await self._answer_dialog(handover, action)
+            await self._answer_dialog(handover, action, sent_at)
             return
-        self._remember_typed(handover, action)
+        was_writing = handover.writing
+        handover.writing = isinstance(action, s.BrowserText) or (
+            isinstance(action, s.BrowserKey) and action.key == "Backspace"
+        )
+        if isinstance(action, s.BrowserText):
+            handover.run += action.text.get_secret_value()
+            handover.session.remember(handover.run)
+        else:
+            handover.run = ""
         cdp = await self._window(handover)
         page = handover.session.page
         view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
@@ -306,6 +354,9 @@ class BrowserHandovers:
         mouse, keyboard = page.mouse, page.keyboard
 
         async def act() -> None:
+            # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
+            if was_writing and not handover.writing:
+                await self._remember_written(handover.session, page)
             match action:
                 case s.BrowserTap():
                     await mouse.click(action.x * width, action.y * height)
@@ -323,6 +374,8 @@ class BrowserHandovers:
                     await mouse.wheel(0, action.dy * height)
                 case s.BrowserBack():
                     await self._back(page, cdp)
+            if handover.writing:
+                await self._remember_written(handover.session, page)
 
         await self._unless_dialog(handover, act())
 
@@ -336,29 +389,31 @@ class BrowserHandovers:
             await page.close()
 
     @staticmethod
-    def _remember_typed(handover: _Handover, action: s.BrowserInput) -> None:
-        """한 칸에 나눠 써도 하나의 글로 모은다."""
-        typed = handover.session.typed
-        if isinstance(action, s.BrowserText):
-            if handover.typing:
-                typed[-1] += action.text.get_secret_value()
-            else:
-                typed.append(action.text.get_secret_value())
-            handover.typing = True
-        elif isinstance(action, s.BrowserKey) and action.key == "Backspace" and handover.typing:
-            typed[-1] = typed[-1][:-1]
-        else:
-            handover.typing = False
+    async def _remember_written(session: Session, page: Any) -> None:
+        """커서가 있는 칸에 실제로 들어 있는 글을 가릴 글에 더한다. 칸이 iframe 안에 있어도 읽는다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        # 쓰자마자 페이지가 넘어갔으면 읽을 칸이 없다.
+        with suppress(PlaywrightError, TimeoutError):
+            async with asyncio.timeout(READ_FIELD_SECONDS):
+                frame = page.main_frame
+                while frame is not None:
+                    focused = (await frame.evaluate_handle(FOCUSED_JS)).as_element()
+                    if focused is None:
+                        return
+                    frame = await focused.content_frame()
+                session.remember(await focused.evaluate(WRITTEN_JS))
 
     @staticmethod
-    async def _answer_dialog(handover: _Handover, action: s.BrowserInput) -> None:
+    async def _answer_dialog(
+        handover: _Handover, action: s.BrowserInput, sent_at: float
+    ) -> None:
         top, bottom = DIALOG_BUTTONS
         if not isinstance(action, s.BrowserTap) or not top <= action.y <= bottom:
             return
-        shown_at, now = handover.dialog_shown_at, asyncio.get_running_loop().time()
-        if shown_at is None or now - shown_at < DIALOG_SECONDS:
+        if handover.dialog_seen_at is None or sent_at - handover.dialog_seen_at < DIALOG_SECONDS:
             return
-        handover.dialog_shown_at = None
+        handover.dialog_sent, handover.dialog_seen_at = False, None
         dialog = handover.dialogs.pop(0)
         if not handover.dialogs:
             handover.dialog_opened.clear()

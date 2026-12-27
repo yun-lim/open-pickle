@@ -14,8 +14,9 @@ from PIL import Image
 
 from app import schemas as s
 from app.approvals import assess_risk
+from app.main import _announce_handover
 from app.schemas import RiskLevel
-from app.store import InMemoryStore
+from app.store import InMemoryStore, utcnow
 from app.tools import browser_handover, browser_session
 from app.tools.browser_handover import (
     BrowserHandovers,
@@ -59,6 +60,11 @@ TOOLS = PHONE + """<div contenteditable style="top:100px"></div><textarea></text
 <a href="http://10.0.0.5/secret" style="top:300px">내부</a><a href="/wide" style="top:400px">넓은 화면</a>
 <button style="top:500px" onclick="window.open('/popup')">새 창</button>
 <input id="slide" type="range" min="0" max="100" value="0" style="top:600px">"""
+# 확인 창의 "확인" 과 같은 자리에 있는 결제 버튼
+BUY = PHONE + """<button style="top:500px" onclick="if (confirm('5,000원을 결제할까요?')) location = '/paid'">
+결제하기</button>"""
+FRAMED = PHONE + "<iframe src='/' style='border:0;width:420px;height:780px'></iframe>"
+MOVES = PHONE + """<button style="top:100px" onclick="location.hostname = 'evil.example'">이벤트</button>"""
 WIDE = """<body style="margin:0;width:1200px;height:3000px">
 <button style="position:absolute;left:1000px;top:100px;width:150px;height:60px"
  onclick="document.title='오른쪽'">오른쪽 끝</button>"""
@@ -72,7 +78,10 @@ def page_for(method, path, form):
     pages = {
         "/": LOGIN,
         "/pay": PAY,
+        "/buy": BUY,
         "/paid": "<h1>결제 완료</h1>",
+        "/framed": FRAMED,
+        "/moves": MOVES,
         "/tools": TOOLS,
         "/wide": WIDE,
         "/popup": "<h1>새 창입니다</h1>",
@@ -108,6 +117,9 @@ class Phone(Browser):
                 "scroll": s.BrowserScroll, "back": s.BrowserBack}[action["type"]]
         await self.handovers.send(handover.id, kind(**action))
 
+    async def screen(self, handover):
+        return (await self.handovers.screen(handover.id))[0]
+
     async def tap(self, handover, top, x=0.5):
         """세로 위치가 top 픽셀인 요소의 가운데."""
         await self.send(handover, type="tap", x=x, y=(top + 20) / 800)
@@ -134,7 +146,7 @@ async def phone(shop):  # noqa: F811
     sessions = BrowserSessions(reader, vault)
     announced = []
 
-    async def announce(handover):
+    async def announce(handover, moved=False):
         announced.append(handover)
 
     browser_conversation_id.set("conv_test")
@@ -166,7 +178,7 @@ async def test_the_user_logs_in_and_the_model_goes_on(phone, shop, caplog):  # n
     assert 590 < (handover.expires_at - handover.created_at).total_seconds() <= 600
     assert phone.handovers.waiting() == [handover]
     # 화면은 약속한 비율로, 글자가 또렷하게 두 배로 그린다.
-    assert Image.open(io.BytesIO(await phone.handovers.screen(handover.id))).size == (840, 1600)
+    assert Image.open(io.BytesIO(await phone.screen(handover))).size == (840, 1600)
     # 넘긴 동안에는 모델이 이 화면을 읽거나 만질 수 없다.
     for name, arguments in (
         ("browser_look", {}),
@@ -208,7 +220,7 @@ async def test_finished_screens_stay_finished(phone, shop):  # noqa: F811
     with pytest.raises(HandoverConflict):
         await phone.handovers.finish(handover.id, "done")
     with pytest.raises(HandoverEnded):
-        await phone.handovers.screen(handover.id)
+        await phone.screen(handover)
     with pytest.raises(HandoverEnded):
         await phone.tap(handover, 100)
     with pytest.raises(HandoverNotFound):
@@ -218,6 +230,7 @@ async def test_finished_screens_stay_finished(phone, shop):  # noqa: F811
     with pytest.raises(ToolError, match="하지 않겠다고"):
         await phone.ask()
     assert len(phone.announced) == 2
+    phone.sessions.release("task_1")
     browser_task_id.set("task_2")
     running, handover = await phone.ask()
     await phone.handovers.finish(handover.id, "done")
@@ -262,7 +275,7 @@ async def test_a_lent_session_is_not_closed(phone, shop, monkeypatch):  # noqa: 
     with pytest.raises(ToolError, match="다른 대화"):
         await phone.call("browser_visit", url=shop[0])
     other.cancel()
-    await phone.handovers.screen(handover.id)
+    await phone.screen(handover)
     await phone.handovers.finish(handover.id, "done")
     assert "로그인" in await running
 
@@ -271,17 +284,19 @@ async def test_the_user_answers_the_payment_dialog(phone, shop):  # noqa: F811
     url, seen = shop
     await phone.call("browser_visit", url=f"{url}/pay")
     running, handover = await phone.ask("결제하기를 눌러 주세요")
-    page_screen = await phone.handovers.screen(handover.id)
+    page_screen = await phone.screen(handover)
     # alert 와 confirm 창은 페이지를 멈추므로 같은 자리에 그려 보여 준다.
     await phone.tap(handover, 200)
-    alert = await phone.handovers.screen(handover.id)
+    alert = await phone.screen(handover)
     assert alert != page_screen and Image.open(io.BytesIO(alert)).size == (840, 1600)
     await asyncio.sleep(browser_handover.DIALOG_SECONDS)
     await phone.tap(handover, 100)  # 버튼 밖을 누르면 그대로다.
-    assert await phone.handovers.screen(handover.id) == alert
+    assert await phone.screen(handover) == alert
 
     async def answer(x):
-        await phone.handovers.screen(handover.id)
+        # 앱처럼 앞 그림을 받은 뒤에 다음 그림을 요청한다.
+        for _ in range(2):
+            await phone.screen(handover)
         await asyncio.sleep(browser_handover.DIALOG_SECONDS)
         await phone.tap(handover, 500, x=x)
 
@@ -289,12 +304,48 @@ async def test_the_user_answers_the_payment_dialog(phone, shop):  # noqa: F811
     # 연달아 누른 것은 보지 못한 창의 답이 되지 않는다.
     await phone.tap(handover, 100)
     await phone.tap(handover, 500, x=0.8)
-    await phone.handovers.screen(handover.id)
+    await phone.screen(handover)
     await phone.tap(handover, 500, x=0.8)
     await answer(0.2)
     assert await phone.window.evaluate("location.pathname") == "/pay" and "GET /paid" not in seen
     await phone.tap(handover, 100)
     await answer(0.8)
+    await settled(lambda: asyncio.sleep(0, "GET /paid" in seen))
+    await phone.handovers.finish(handover.id, "done")
+    assert "결제 완료" in await running
+
+
+async def test_a_dialog_is_answered_only_after_the_phone_has_it(phone, shop, monkeypatch):  # noqa: F811
+    url, seen = shop
+    reader = phone.handovers._reader
+    draw = reader.draw
+
+    async def slow_draw(*args, **kwargs):
+        await asyncio.sleep(browser_handover.DIALOG_SECONDS + 0.2)
+        return await draw(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "draw", slow_draw)
+    await phone.call("browser_visit", url=f"{url}/buy")
+    running, handover = await phone.ask("결제하기를 눌러 주세요")
+    dialogs = phone.handovers._find(handover.id).dialogs
+
+    async def tap_while_drawing():
+        screen = asyncio.ensure_future(phone.screen(handover))
+        await asyncio.sleep(0.1)
+        await phone.tap(handover, 500, x=0.8)
+        await screen
+
+    # 화면이 늦어 같은 자리를 다시 눌러도, 그리는 동안과 그림이 가는 동안에는 답이 되지 않는다.
+    await phone.tap(handover, 500, x=0.8)
+    await tap_while_drawing()
+    assert len(dialogs) == 1
+    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+    await phone.tap(handover, 500, x=0.8)
+    assert len(dialogs) == 1
+    # 다음 그림을 요청했으니 앞 그림은 폰에 닿았다. 그때부터 센다.
+    await tap_while_drawing()
+    assert len(dialogs) == 1 and "GET /paid" not in seen
+    await phone.tap(handover, 500, x=0.8)
     await settled(lambda: asyncio.sleep(0, "GET /paid" in seen))
     await phone.handovers.finish(handover.id, "done")
     assert "결제 완료" in await running
@@ -331,7 +382,7 @@ async def test_scroll_drag_back_and_windows(phone, shop):  # noqa: F811
     await phone.tap(handover, 500)
     await settled(lambda: asyncio.sleep(0, phone.window is not first))
     await phone.window.wait_for_load_state()
-    assert Image.open(io.BytesIO(await phone.handovers.screen(handover.id))).size == (840, 1600)
+    assert Image.open(io.BytesIO(await phone.screen(handover))).size == (840, 1600)
     await phone.send(handover, type="back")
     await settled(lambda: asyncio.sleep(0, phone.window is first))
     # 사용자가 눌러도 검사 프록시를 지나므로 내부 주소로는 나가지 못한다.
@@ -358,6 +409,137 @@ async def test_what_the_user_wrote_stays_out_of_ordinary_fields_too(phone, shop)
     await phone.handovers.finish(handover.id, "done")
     page = json.loads(await running)
     assert page["url"].endswith(f"/find?q={TYPED}")
+
+
+@pytest.mark.parametrize("path", ["/", "/framed"])
+async def test_a_corrected_value_is_hidden_as_it_was_sent(phone, shop, path):  # noqa: F811
+    url, seen = shop
+    await phone.call("browser_visit", url=url + path)
+    running, handover = await phone.ask()
+    for top, text in ((100, "kim-user2"), (200, "S3cret-pwX")):
+        await phone.tap(handover, top)
+        await phone.send(handover, type="text", text=text)
+    # 칸을 다시 눌러 마지막 글자만 고친다.
+    for top, text in ((100, "1"), (200, "Y")):
+        await phone.tap(handover, top)
+        await phone.send(handover, type="key", key="Backspace")
+        await phone.send(handover, type="text", text=text)
+    await phone.tap(handover, 300)
+    await settled(lambda: asyncio.sleep(0, "POST /login" in seen))
+    await phone.handovers.finish(handover.id, "done")
+    result = await running
+    assert TYPED in result
+    assert "kim-user1" not in result and "S3cret-pwY" not in result
+
+
+async def test_the_site_name_follows_the_page(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/moves")
+    running, handover = await phone.ask()
+    await phone.screen(handover)
+    assert handover.site == "shop.example" and phone.announced == [handover]
+    await phone.tap(handover, 100)
+    await settled(lambda: phone.window.evaluate("location.hostname === 'evil.example'"))
+    # 바뀐 화면을 보내기 전에 바뀐 이름을 먼저 알리고, 그림에도 그 그림의 호스트를 붙인다.
+    assert (await phone.handovers.screen(handover.id))[1] == "evil.example"
+    moved = phone.announced[-1]
+    assert moved == handover.model_copy(update={"site": "evil.example"})
+    assert phone.handovers.waiting() == [moved]
+    await phone.screen(handover)
+    assert phone.announced == [handover, moved]
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+def test_a_new_site_name_is_only_an_update(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("네")])
+    runtime, now = client.app.state.runtime, utcnow()
+    handover = s.BrowserHandover(
+        id="hov_1", conversation_id="conv_1", task_id="task_1", site="evil.example", title="", reason="로그인",
+        status="waiting", width=420, height=800, created_at=now, expires_at=now,
+    )
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        client.portal.call(_announce_handover, runtime, handover, True)
+        event = receive_until(ws, "browser.handover.updated")[-1]["data"]["handover"]
+    assert (event["site"], event["status"]) == ("evil.example", "waiting")
+    assert client.get("/api/v1/devices/phone/notifications/outbox").json()["items"] == []
+    assert not [e for e in client.portal.call(runtime.store.list_audit) if e["target"] == "hov_1"]
+
+
+async def test_one_task_at_a_time_uses_the_browser(phone, shop):  # noqa: F811
+    url, _ = shop
+    await phone.call("browser_visit", url=f"{url}/pay")
+    pay = phone.arguments(("click", "결제하기", {}))
+    browser_task_id.set("task_2")
+    for name, arguments in (
+        ("browser_visit", {"url": url}),
+        ("browser_look", {}),
+        ("browser_act", pay),
+        ("browser_ask_user", {"reason": "로그인해 주세요"}),
+    ):
+        with pytest.raises(ToolError, match="다른 일이 지금 브라우저를 쓰고"):
+            await phone.tools[name].handler(arguments)
+    with pytest.raises(ToolError, match="다른 일이 지금 브라우저를 쓰고"):
+        await phone.risk(("click", "결제하기", {}))
+    # 앞의 일이 끝나면 같은 화면을 이어 쓴다.
+    phone.sessions.release("task_1")
+    assert "결제하기" in str((await phone.call("browser_look"))["elements"])
+    browser_task_id.set("task_1")
+    with pytest.raises(ToolError, match="다른 일이 지금 브라우저를 쓰고"):
+        await phone.call("browser_look")
+
+
+async def test_two_tasks_opening_at_once_do_not_replace_each_other(phone, shop):  # noqa: F811
+    async def visit(task_id):
+        browser_task_id.set(task_id)
+        return await phone.tools["browser_visit"].handler({"url": shop[0]})
+
+    opened = await asyncio.gather(visit("task_1"), visit("task_2"), return_exceptions=True)
+    assert sorted(type(result) for result in opened if isinstance(result, ToolError)) == [ToolError]
+    assert len(phone.window.context.browser.contexts) == 1
+
+
+async def test_a_page_in_use_is_not_closed_for_another_task(phone, shop):  # noqa: F811
+    async def visit(number):
+        browser_conversation_id.set(f"conv_{number}")
+        browser_task_id.set(f"task_{number}")
+        await phone.call("browser_visit", url=shop[0])
+
+    await visit(1)
+    await visit(2)
+    with pytest.raises(ToolError, match="다른 대화나 예약 작업"):
+        await visit(3)
+    phone.sessions.release("task_1")
+    await visit(3)
+    assert list(phone.sessions._sessions) == ["conv_2", "conv_3"]
+
+
+def test_a_finished_schedule_closes_only_its_own_page(deepseek, shop):  # noqa: F811
+    visit = tool_reply("browser_visit", json.dumps({"url": shop[0]}))
+    client, sent = deepseek(
+        [visit, text_reply("네"), visit, text_reply("네"), tool_reply("browser_look", "{}"), text_reply("네")]
+    )
+    runtime = client.app.state.runtime
+    reader = runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    accepted = chat(client, "시험 가게 열어 줘")
+    wait_for_task(client, accepted["task_id"], "completed")
+    conversation = accepted["conversation_id"]
+    assert list(runtime.browser_sessions._sessions) == [conversation]
+
+    schedules = "/api/v1/schedules"
+    schedule = client.post(
+        schedules,
+        json={"title": "가게", "prompt": "가게 확인", "schedule_type": "daily", "daily_time": "09:00"},
+    ).json()
+    client.post(f"{schedules}/{schedule['id']}/run")
+    while client.get(f"{schedules}/{schedule['id']}").json()["last_status"] != "completed":
+        time.sleep(0.05)
+    assert "로그인" in sent[3]["messages"][-1]["content"]
+    assert list(runtime.browser_sessions._sessions) == [conversation]
+    # 앞의 실행이 끝났으므로 같은 대화의 다음 요청이 그 화면을 이어 쓴다.
+    again = chat(client, "다시 봐 줘", conversation)
+    wait_for_task(client, again["task_id"], "completed")
+    assert "로그인" in sent[-1]["messages"][-1]["content"]
 
 
 def test_chat_hands_the_screen_over_and_goes_on(deepseek, shop, caplog):  # noqa: F811
@@ -387,6 +569,7 @@ def test_chat_hands_the_screen_over_and_goes_on(deepseek, shop, caplog):  # noqa
         one = f"{base}/{handover['id']}"
         screen = client.get(f"{one}/screen")
         assert (screen.headers["content-type"], screen.headers["cache-control"]) == ("image/jpeg", "no-store")
+        assert screen.headers["x-handover-site"] == "shop.example"
         for action in (
             {"type": "tap", "x": 0.5, "y": 0.15},
             {"type": "text", "text": USER_ID},
@@ -462,6 +645,16 @@ async def test_only_a_visible_check_stops_the_page(phone, shop, monkeypatch):  #
         "code": (f"<p>문자로 받은 인증번호 6자리를 입력해 주세요</p><div>{field}</div>", "인증번호"),
         "otp": ("<input autocomplete='one-time-code' aria-label='숫자'>", "인증번호"),
         "robot": ("<h1>로봇이 아닙니다</h1><button>확인</button>", "로봇이 아닌지 확인"),
+        "card": ("<form><label>Card number <input name='number'></label>"
+                 "<label>Security code <input name='cvc' aria-label='Security code'></label></form>", None),
+        "card_ko": ("<p>카드번호</p><input autocomplete='cc-number'><p>보안코드</p><input autocomplete='cc-csc'>", None),
+        "card_sms": ("<input aria-label='카드번호' value='1234'><p>문자로 받은 인증번호를 입력해 주세요</p>" + field,
+                     "인증번호"),
+        "coupon": ("<p>쿠폰 확인코드</p><input placeholder='쿠폰 확인코드'><button>적용</button>", None),
+        "coupon_sms": (f"<p>쿠폰을 받으려면 인증번호를 입력해 주세요</p>{field}", "인증번호"),
+        "faq": ("<input name='q' placeholder='검색어를 입력하세요'><h2>인증번호가 오지 않아요</h2><p>스팸함을 보세요</p>", None),
+        "signup": ("<p>이름</p><input name='name'><p>전화번호</p><input name='tel'><button>인증번호 받기</button>", None),
+        "offscreen": (f"{field}<input name='captcha' style='position:absolute;left:-9999px'>", None),
     }
     monkeypatch.setattr(test_browser_session, "page_for", lambda method, path, form: cases.get(path[1:], [""])[0])
     await phone.call("browser_visit", url=shop[0])
@@ -477,13 +670,3 @@ async def test_only_a_visible_check_stops_the_page(phone, shop, monkeypatch):  #
 def test_asking_the_user_needs_no_approval():
     tool = BrowserHandovers(None, None, None).tools()[0]
     assert assess_risk(tool, {"reason": "로그인"}) is RiskLevel.LOW
-        "card": ("<form><label>Card number <input name='number'></label>"
-                 "<label>Security code <input name='cvc' aria-label='Security code'></label></form>", None),
-        "card_ko": ("<p>카드번호</p><input autocomplete='cc-number'><p>보안코드</p><input autocomplete='cc-csc'>", None),
-        "card_sms": ("<input aria-label='카드번호' value='1234'><p>문자로 받은 인증번호를 입력해 주세요</p>" + field,
-                     "인증번호"),
-        "coupon": ("<p>쿠폰 확인코드</p><input placeholder='쿠폰 확인코드'><button>적용</button>", None),
-        "coupon_sms": (f"<p>쿠폰을 받으려면 인증번호를 입력해 주세요</p>{field}", "인증번호"),
-        "faq": ("<input name='q' placeholder='검색어를 입력하세요'><h2>인증번호가 오지 않아요</h2><p>스팸함을 보세요</p>", None),
-        "signup": ("<p>이름</p><input name='name'><p>전화번호</p><input name='tel'><button>인증번호 받기</button>", None),
-        "offscreen": (f"{field}<input name='captcha' style='position:absolute;left:-9999px'>", None),
