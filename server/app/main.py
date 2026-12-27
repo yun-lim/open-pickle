@@ -846,6 +846,10 @@ async def _run_chat(
         linked, here = (tools.get(CREATE_IMAGE) is not None for tools in (rt.tools, registry))
         if rule := media_rule(f"{said}\n{text}", linked, here):
             now += f"\n{rule}"
+        # 문서를 함께 붙였거나 끊기기 전에 외부 글을 읽었으면 그 글이 시킨 것일 수 있다.
+        pictures = [file.id for file in files] + history.last_pictures
+        if any(file.kind != "image" for file in files) or (earlier and earlier.read_untrusted):
+            pictures = []
         await run_agent(
             rt.router,
             registry,
@@ -860,10 +864,7 @@ async def _run_chat(
             context="\n\n".join(filter(None, [now, memories, history.summary])),
             read_untrusted=origin.read_untrusted,
             asked=asked,
-            # 문서를 함께 붙였거나 끊기기 전에 외부 글을 읽었으면 그 글이 시킨 것일 수 있다.
-            about_picture=all(file.kind == "image" for file in files)
-            and (bool(files) or history.after_picture)
-            and not (earlier and earlier.read_untrusted),
+            pictures=pictures,
             known=history.known,
             answer_is_notice=answer_is_notice,
             already_read=already_read,
@@ -1081,8 +1082,8 @@ class History:
     ended: str = ""
     # messages 보다 앞선 대화의 요약. 시스템 프롬프트 뒤에 붙인다.
     summary: str = ""
-    # 바로 앞의 비서 답에 만든 그림이 붙어 있는지
-    after_picture: bool = False
+    # 바로 앞의 비서 답에 붙은, 만든 그림의 id
+    last_pictures: list[str] = field(default_factory=list)
 
 
 async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
@@ -1114,7 +1115,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
     last_answer = next((m for m in reversed(messages) if m.role == "assistant"), None)
     if last_answer is not None:
-        result.after_picture = any(file.kind == "image" for file in last_answer.attachments)
+        result.last_pictures = [f.id for f in last_answer.attachments if f.kind == "image"]
     history = result.messages
     pending_tools: list[str] = []
     unanswered: s.ChatMessage | None = None

@@ -309,10 +309,11 @@ def test_only_so_many_pictures_a_day(painter):
     assert len(fake.asked) == 2 and len(jobs(client)) == 2
 
 
-def order(client, sent, text, *files, read=False):
-    """모델이 (웹페이지를 읽고) 그림을 맡긴 요청. 승인을 기다리면 그 승인을, 아니면 None 을 돌려준다."""
+def order(client, sent, text, *files, read=False, photos=()):
+    """모델이 (웹페이지를 읽고) photos 로 그림을 맡긴 요청. 승인을 기다리면 그 승인을, 아니면 None 을 돌려준다."""
     replies = [tool_reply("read_page")] if read else []
-    client.app.state.runtime.router = replay(client, [*replies, draw(), text_reply("네")], sent)
+    replies += [draw(file_ids=list(photos)), text_reply("네")]
+    client.app.state.runtime.router = replay(client, replies, sent)
     task_id = send(client, text, *files).json()["task_id"]
     deadline = time.monotonic() + 5
     while (task := client.get(f"/api/v1/tasks/{task_id}").json())["status"] != "completed":
@@ -377,6 +378,37 @@ def test_going_on_about_a_picture_needs_no_approval(painter):
     finish(3)
     reject(client, order(client, sent, "이 문서 요약해 줘", attach(client, "d.txt", b"hi")))
     assert len(fake.asked) == 3
+
+
+def test_another_photo_does_not_leave_without_the_user(painter):
+    client, sent, fake = painter([text_reply("네")])
+    earlier = attach(client, "신분증.jpg", jpeg())
+    ask(client, "이거 보관해 줘", earlier)
+    photo = attach(client, "a.jpg", jpeg())
+    for photos in ([earlier], [photo, earlier]):
+        reject(client, order(client, sent, "여기 어디야?", photo, photos=photos))
+        photo = attach(client, "a.jpg", jpeg())
+    assert order(client, sent, "여기를 초록색으로 바꿔 줘", photo, photos=[photo]) is None
+    wait_for_request(fake)
+    fake.finish()
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+
+    made = last_message(client)["attachments"][0]["id"]
+    reject(client, order(client, sent, "고마워. 더 밝게 해 줘", photos=[made, earlier]))
+    assert len(fake.asked) == 1
+
+
+def test_the_picture_just_made_and_a_new_photo_go_together(painter):
+    client, sent, fake = painter([draw(), text_reply("네")])
+    ask(client, "이 문서 보고 배너 그려 줘", attach(client, "공지.txt", b"hi"))
+    wait_for_request(fake)
+    fake.finish()
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    made, photo = last_message(client)["attachments"][0]["id"], attach(client, "a.jpg", jpeg())
+    assert order(client, sent, "여기에 넣어 줘", photo, photos=[made, photo]) is None
+    wait_for_request(fake, 2)
 
 
 def test_the_server_is_not_kept_on_all_day(painter):

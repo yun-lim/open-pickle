@@ -232,6 +232,14 @@ def _text_of(content: str | list[dict[str, Any]]) -> str:
     return "\n".join(part.get("text", "") for part in content)
 
 
+def _only_these(tool: Tool, arguments: dict[str, Any], pictures: Collection[str]) -> bool:
+    """사용자가 말한 그림(pictures)이 있고, 툴이 내보낼 사진이 그 밖에 없는지."""
+    if tool.pictures_argument is None or not pictures:
+        return False
+    sent = arguments.get(tool.pictures_argument) or []
+    return isinstance(sent, list) and all(file_id in pictures for file_id in sent)
+
+
 async def _run_tool(
     registry: ToolRegistry,
     gate: ApprovalGate,
@@ -239,7 +247,7 @@ async def _run_tool(
     call: ToolCall,
     read_untrusted: bool,
     asked: str,
-    about_picture: bool,
+    pictures: Collection[str],
     known: KnownAddresses,
     denied: dict[str, ToolOutcome],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
@@ -282,7 +290,7 @@ async def _run_tool(
                 f"읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다: {url} "
                 "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
             )
-        told = (tool.for_pictures and about_picture) or said_by_user(tool, arguments, asked)
+        told = _only_these(tool, arguments, pictures) or said_by_user(tool, arguments, asked)
         if made_up or (tool.confirm_after_untrusted and not told):
             risk = raise_risk(risk, RiskLevel.MEDIUM)
     if needs_approval(risk, gate.auto_approve_max_risk):
@@ -374,7 +382,7 @@ async def run_agent(
     context: str = "",
     read_untrusted: bool = False,
     asked: str = "",
-    about_picture: bool = False,
+    pictures: Collection[str] = (),
     known: KnownAddresses | None = None,
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
@@ -384,8 +392,8 @@ async def run_agent(
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
     context 는 시스템 프롬프트 뒤에 붙일 지금 시각, 기억, 지난 대화 요약이다. read_untrusted 는 history 에 외부 글을 읽은
-    툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. about_picture 는
-    붙인 사진이나 바로 앞의 그림을 두고 한 말인지이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 거짓이 된다. 외부 글을
+    툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. pictures 는
+    이번에 붙인 사진과 바로 앞의 그림의 id 이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 비운다. 외부 글을
     읽은 뒤에는 known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
     answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때,
     끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
@@ -694,7 +702,7 @@ async def run_agent(
                             call,
                             read_untrusted,
                             asked,
-                            about_picture,
+                            pictures,
                             known,
                             denied,
                             starting,
@@ -703,7 +711,7 @@ async def run_agent(
                         )
                         running = False
                     if registry.returns_untrusted(call.name):
-                        read_untrusted, about_picture = True, False
+                        read_untrusted, pictures = True, ()
                     outcome = replace(
                         outcome,
                         content=redact(outcome.content),
