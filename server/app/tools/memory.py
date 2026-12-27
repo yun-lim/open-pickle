@@ -299,7 +299,7 @@ def build_memory_tools(
             ],
             max_tokens=100,
         )
-        async with asyncio.timeout(PICK_SECONDS), aclosing(ask(request)) as chunks:
+        async with asyncio.timeout(PICK_SECONDS) as request.clock, aclosing(ask(request)) as chunks:
             reply = "".join([chunk.text async for chunk in chunks])
         # 첫 줄은 모델이 뜻을 풀어 쓴 것이고 번호는 마지막 줄에 있다.
         reply = reply.strip().rpartition("\n")[2]

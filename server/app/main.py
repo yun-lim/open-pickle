@@ -116,7 +116,14 @@ from .files import (
 )
 from .notes import Notes, recent
 from .postgres_store import PostgresStore
-from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
+from .router import (
+    ModelRouter,
+    ProviderError,
+    ToolSpec,
+    Work,
+    build_default_router,
+    working_on,
+)
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
 from .store import (
     MAIN_CONVERSATION_ID,
@@ -1348,6 +1355,7 @@ async def _finish_schedule_run(
     manual: bool = False,
 ) -> None:
     """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
+    working_on.set(Work.SCHEDULE)
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     tools = rt.tools.without(*SCHEDULING_TOOLS)

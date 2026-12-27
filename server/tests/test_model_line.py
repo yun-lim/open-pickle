@@ -1,0 +1,401 @@
+"""모델 서버가 한 번에 요청 하나만 받아도 채팅, 예약 실행, 맡긴 일, 기억 정리가 서로 막지 않는다."""
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import aclosing
+
+import httpx
+import pytest
+
+from app import main as main_module
+from app import notes as notes_module
+from app.config import Settings
+from app.router import (
+    Capability,
+    ModelRequest,
+    ProviderError,
+    ToolSpec,
+    Work,
+    build_default_router,
+    line,
+    working_on,
+)
+from app.schemas import RiskLevel
+from app.store import MAIN_CONVERSATION_ID
+from app.tools.registry import Tool
+
+from .test_agent import KEY, chat, tool_reply
+from .test_runtime import wait_for_task, wait_until_idle
+
+
+def event(**choice):
+    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+
+
+def text_of(body):
+    content = body["messages"][-1]["content"]
+    return content.rpartition("보냄)\n")[2]
+
+
+class Reply(httpx.AsyncByteStream):
+    def __init__(self, server, asked, parts):
+        self.server, self.asked, self.parts, self.closed = server, asked, parts, False
+
+    async def __aiter__(self):
+        yield self.parts[0]
+        await asyncio.sleep(0.001)
+        if self.asked in self.server.held:
+            await self.server.held[self.asked].wait()
+        for part in self.parts[1:]:
+            yield part
+
+    async def aclose(self):
+        if not self.closed:
+            self.closed = True
+            self.server.open -= 1
+
+
+class OneAtATime(httpx.AsyncBaseTransport):
+    """앞의 답을 다 보내기 전에 또 물으면 429 를 주는 모델 서버.
+
+    hold 에 넣은 말에는 앞부분만 답하고 let_go 할 때까지 붙잡아 둔다. replies 에 없는 말은 되풀이해 답한다.
+    """
+
+    def __init__(self, limit=1):
+        self.limit, self.open, self.refused = limit, 0, 0
+        self.asked, self.bodies, self.held, self.replies = [], [], {}, {}
+
+    def hold(self, *texts):
+        self.held.update({text: asyncio.Event() for text in texts})
+
+    def let_go(self, *texts):
+        for text in texts:
+            self.held.pop(text).set()
+
+    async def handle_async_request(self, request):
+        body = json.loads(await request.aread())
+        text = text_of(body)
+        if self.open >= self.limit:
+            self.refused += 1
+            return httpx.Response(429, json={"error": "allows 1 request at a time on this key"})
+        self.asked.append(text)
+        self.bodies.append(body)
+        reply = self.replies.get(text)
+        if isinstance(reply, httpx.Response) and reply.status_code != 200:
+            return reply
+        self.open += 1
+        parts = (
+            [reply.content]
+            if reply is not None
+            else [
+                event(delta={"content": f"{text}에 "}),
+                event(delta={"content": "답함"}, finish_reason="stop") + b"data: [DONE]\n\n",
+            ]
+        )
+        return httpx.Response(200, stream=Reply(self, text, parts))
+
+
+def model(limit=1, **settings):
+    server = OneAtATime(limit)
+    options = {"force_stub_models": False, "DEEPSEEK_API_KEY": KEY, **settings}
+    return server, build_default_router(Settings(_env_file=None, **options), server)
+
+
+def request(text, **extra):
+    return ModelRequest(
+        capability=Capability.REASONING, messages=[{"role": "user", "content": text}], **extra
+    )
+
+
+async def ask(router, text, **extra):
+    async with aclosing(router.stream(request(text, **extra))) as chunks:
+        return "".join([chunk.text async for chunk in chunks])
+
+
+async def until(ready):
+    async with asyncio.timeout(3):
+        while not ready():
+            await asyncio.sleep(0.001)
+
+
+def start(router, text, work=None):
+    """work 가 없으면 표시하지 않은 요청이다."""
+
+    async def run():
+        if work is not None:
+            working_on.set(work)
+        return await ask(router, text)
+
+    return asyncio.create_task(run())
+
+
+async def test_requests_that_overlap_are_sent_one_at_a_time():
+    server, router = model()
+    texts = ["채팅", "정리", "예약"]
+    assert await asyncio.gather(*(ask(router, t) for t in texts)) == [f"{t}에 답함" for t in texts]
+    assert server.refused == 0
+
+
+async def test_what_the_user_waits_for_goes_first():
+    server, router = model()
+    server.hold("먼저")
+    first = start(router, "먼저", Work.SCHEDULE)
+    await until(lambda: server.asked)
+    works = [("정리", Work.TIDY), ("맡긴 일", Work.JOB), ("예약", Work.SCHEDULE), ("채팅", None)]
+    later = [start(router, text, work) for text, work in [*works, ("다음 채팅", Work.CHAT)]]
+    await asyncio.sleep(0.02)
+    assert server.asked == ["먼저"]
+    server.let_go("먼저")
+    await asyncio.gather(first, *later)
+    assert server.asked == ["먼저", "채팅", "다음 채팅", "예약", "맡긴 일", "정리"]
+    assert server.refused == 0
+
+
+@pytest.mark.parametrize("work", [Work.JOB, Work.TIDY])
+async def test_a_chat_cuts_work_behind_it_and_only_that_request_is_sent_again(work):
+    server, router = model()
+    server.hold("뒤에서 하는 일", "채팅")
+    behind = start(router, "뒤에서 하는 일", work)
+    await until(lambda: server.asked)
+    asking = start(router, "채팅")
+    await until(lambda: len(server.asked) == 2)
+    assert server.asked[1] == "채팅" and server.open == 1
+    server.let_go("뒤에서 하는 일", "채팅")
+    # 끊기기 전에 받은 앞부분이 두 번 나오지 않는다.
+    assert await asking == "채팅에 답함" and await behind == "뒤에서 하는 일에 답함"
+    assert server.asked == ["뒤에서 하는 일", "채팅", "뒤에서 하는 일"]
+    assert server.bodies[0] == server.bodies[2] and server.refused == 0
+
+
+async def test_a_chat_waits_for_a_schedule_to_finish_its_request():
+    server, router = model()
+    server.hold("예약")
+    running = start(router, "예약", Work.SCHEDULE)
+    await until(lambda: server.asked)
+    asking = start(router, "채팅")
+    await asyncio.sleep(0.02)
+    assert server.asked == ["예약"]
+    server.let_go("예약")
+    assert await running == "예약에 답함" and await asking == "채팅에 답함"
+
+
+async def test_work_that_was_cut_often_is_finished_before_the_next_chat():
+    server, router = model()
+    server.hold("정리")
+    tidying = start(router, "정리", Work.TIDY)
+    for number in range(line.MAX_CUTS):
+        await until(lambda: server.asked.count("정리") == number + 1)
+        assert await ask(router, f"채팅 {number}") == f"채팅 {number}에 답함"
+    await until(lambda: server.asked.count("정리") == line.MAX_CUTS + 1)
+    last = start(router, "마지막 채팅")
+    await asyncio.sleep(0.02)
+    assert "마지막 채팅" not in server.asked
+    server.let_go("정리")
+    assert await tidying == "정리에 답함" and await last == "마지막 채팅에 답함"
+    assert server.refused == 0
+
+
+@pytest.mark.parametrize("work", [Work.JOB, Work.TIDY])
+async def test_work_waiting_for_a_busy_server_lets_others_go_ahead(work, monkeypatch):
+    server, router = model()
+    rest = asyncio.Event()
+
+    async def sleep(seconds):
+        await rest.wait()
+
+    monkeypatch.setattr("app.router.model_router._sleep", sleep)
+    server.replies["뒤에서 하는 일"] = httpx.Response(503)
+    behind = start(router, "뒤에서 하는 일", work)
+    await until(lambda: server.asked)
+    for number in range(line.MAX_CUTS + 1):
+        assert await ask(router, f"채팅 {number}") == f"채팅 {number}에 답함"
+    assert await start(router, "예약", Work.SCHEDULE) == "예약에 답함"
+    # 쉬고 나면 다시 줄을 선다.
+    del server.replies["뒤에서 하는 일"]
+    server.hold("다른 채팅")
+    asking = start(router, "다른 채팅")
+    await until(lambda: "다른 채팅" in server.asked)
+    rest.set()
+    await asyncio.sleep(0.02)
+    assert server.asked.count("뒤에서 하는 일") == 1
+    server.let_go("다른 채팅")
+    assert await asking == "다른 채팅에 답함" and await behind == "뒤에서 하는 일에 답함"
+    assert server.refused == 0
+
+
+async def test_work_behind_a_chat_waits_for_the_next_step_of_the_answer(monkeypatch):
+    monkeypatch.setattr(line, "QUIET_SECONDS", 0.1)
+    server, router = model()
+    await ask(router, "첫 단계")
+    tidying = start(router, "정리", Work.TIDY)
+    await asyncio.sleep(0.02)
+    await ask(router, "다음 단계")
+    assert await tidying == "정리에 답함"
+    assert server.asked == ["첫 단계", "다음 단계", "정리"]
+
+
+@pytest.mark.parametrize("work", list(Work))
+@pytest.mark.parametrize("ending", ["closed", "canceled", "canceled-in-line", "failed", "left-open"])
+async def test_the_place_is_always_given_back(ending, work):
+    server, router = model()
+    working_on.set(work)
+    server.hold("그만둘 일")
+    if ending == "failed":
+        server.replies["그만둘 일"] = httpx.Response(401)
+        with pytest.raises(ProviderError):
+            await ask(router, "그만둘 일")
+    elif ending in ("closed", "left-open"):
+        server.let_go("그만둘 일")
+        chunks = router.stream(request("그만둘 일"))
+        assert (await anext(chunks)).text == "그만둘 일에 "
+        if ending == "closed":
+            await chunks.aclose()
+            assert server.open == 0
+    else:
+        running = start(router, "그만둘 일", Work.SCHEDULE)
+        await until(lambda: server.asked)
+        stopped = running
+        if ending == "canceled-in-line":
+            stopped = start(router, "기다리는 일", work)
+            await asyncio.sleep(0.01)
+        stopped.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopped
+        if ending == "canceled-in-line":
+            server.let_go("그만둘 일")
+            await running
+    async with asyncio.timeout(1):
+        assert await ask(router, "다음") == "다음에 답함"
+    assert "기다리는 일" not in server.asked and server.refused == 0
+
+
+async def test_asking_again_while_reading_an_answer_does_not_hang():
+    server, router = model()
+    async with asyncio.timeout(1), aclosing(router.stream(request("바깥"))) as chunks:
+        heard = [(chunk.text, await ask(router, "안쪽")) async for chunk in chunks if chunk.text]
+    assert heard == [("바깥에 ", "안쪽에 답함"), ("답함", "안쪽에 답함")]
+    assert server.refused == 0
+
+
+@pytest.mark.parametrize("work", [Work.CHAT, Work.TIDY])
+async def test_waiting_in_line_does_not_use_up_the_time_limit(work):
+    server, router = model()
+    server.hold("먼저")
+    first = start(router, "먼저", Work.SCHEDULE)
+    await until(lambda: server.asked)
+    asyncio.get_running_loop().call_later(0.3, server.let_go, "먼저")
+    working_on.set(work)
+    async with asyncio.timeout(0.15) as clock:
+        assert await ask(router, "나중", clock=clock) == "나중에 답함"
+        assert clock.when() - asyncio.get_running_loop().time() < 0.15
+    await first
+    # 보낸 뒤부터는 다시 잰다.
+    server.hold("늦은 답")
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05) as clock:
+            await ask(router, "늦은 답", clock=clock)
+
+
+@pytest.mark.parametrize(("setting", "together"), [(0, 3), (2, 2)])
+async def test_the_number_sent_at_once_is_a_setting(setting, together):
+    server, router = model(limit=3, model_max_concurrent=setting)
+    texts = ["하나", "둘", "셋"]
+    server.hold(*texts)
+    asking = [start(router, text) for text in texts]
+    await until(lambda: len(server.asked) == together)
+    await asyncio.sleep(0.02)
+    assert server.open == together
+    server.let_go(*texts)
+    await asyncio.gather(*asking)
+
+
+# --- 앱에서 ---
+
+
+@pytest.fixture
+def one_at_a_time(make_client):
+    def start_app(**overrides):
+        client = make_client(force_stub_models=False, DEEPSEEK_API_KEY=KEY, **overrides)
+        runtime = client.app.state.runtime
+        server = OneAtATime()
+        runtime.router = build_default_router(runtime.settings, server)
+        return client, server
+
+    return start_app
+
+
+def test_a_job_cut_by_a_chat_does_not_run_its_tools_again(one_at_a_time):
+    client, server = one_at_a_time()
+    runtime = client.app.state.runtime
+    ran = []
+
+    async def handler(arguments):
+        ran.append(arguments)
+        return "툴 결과"
+
+    runtime.tools.register(Tool(ToolSpec("look", "보기"), RiskLevel.LOW, handler, title="보기"))
+    server.replies["오래 걸리는 일"] = tool_reply("look")
+
+    async def run():
+        server.hold("툴 결과")
+        store = runtime.store
+        work = await store.ensure_conversation("work")
+        message = await store.add_message(work, "user", "오래 걸리는 일")
+        task = await store.create_task(kind="chat", conversation_id=work, title="일")
+
+        async def job():
+            working_on.set(Work.JOB)
+            await main_module._run_chat(runtime, task.id, work, message.id, "오래 걸리는 일")
+
+        runtime.spawn(job())
+        await until(lambda: "툴 결과" in server.asked)
+        return task.id
+
+    job_id = client.portal.call(run)
+    answer = wait_for_task(client, chat(client, "지금 몇 시야?")["task_id"], "completed")
+    assert answer["result"] == "지금 몇 시야?에 답함"
+
+    async def let_go():
+        server.let_go("툴 결과")
+
+    client.portal.call(let_go)
+    assert wait_for_task(client, job_id, "completed")["result"].startswith("툴 결과에 답함")
+    assert len(ran) == 1 and server.refused == 0
+    assert server.asked == ["오래 걸리는 일", "툴 결과", "지금 몇 시야?", "툴 결과"]
+
+
+def test_tidying_and_schedules_say_what_they_are(one_at_a_time, monkeypatch):
+    client, server = one_at_a_time()
+    runtime = client.app.state.runtime
+    works = []
+    stream = runtime.router.stream
+
+    def watch(request):
+        works.append(working_on.get())
+        return stream(request)
+
+    monkeypatch.setattr(runtime.router, "stream", watch)
+    monkeypatch.setattr(notes_module, "SUMMARIZE_AT_CHARS", 0)
+    monkeypatch.setattr(notes_module, "KEEP_MESSAGES", 1)
+    for text in ("첫 말", "다음 말"):
+        wait_for_task(client, chat(client, text)["task_id"], "completed")
+    assert works == [Work.CHAT, Work.CHAT]
+    client.portal.call(runtime.notes.tidy, MAIN_CONVERSATION_ID)
+    assert set(works[2:]) == {Work.TIDY}
+    works.clear()
+    schedule = client.post(
+        "/api/v1/schedules",
+        json={
+            "title": "날씨",
+            "prompt": "날씨 알려 줘",
+            "schedule_type": "interval",
+            "interval_seconds": 3600,
+        },
+    ).json()
+    assert client.post(f"/api/v1/schedules/{schedule['id']}/run").is_success
+    wait_until_idle(client)
+    assert set(works) == {Work.SCHEDULE}
+    # 표시는 그 일에만 남는다.
+    wait_for_task(client, chat(client, "마지막 말")["task_id"], "completed")
+    assert works[-1] is Work.CHAT

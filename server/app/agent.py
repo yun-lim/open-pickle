@@ -307,6 +307,7 @@ async def run_agent(
                     messages=messages,
                     tools=offered,
                     max_tokens=max(limits.max_tokens - tokens, ANSWER_TOKENS),
+                    clock=clock,
                 )
                 step: list[str] = []
                 earlier = "".join(text) if before_aside is None else before_aside
