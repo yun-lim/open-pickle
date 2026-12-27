@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_runtime import decide, wait_for_task
 
 LAUNDRY = "30분 뒤에 빨래 꺼내라고 알려줘"
@@ -17,8 +17,8 @@ SCHEDULE = json.dumps(
 
 
 def history_of(request):
-    """시스템 프롬프트를 뺀 (역할, 내용)."""
-    return [(m["role"], m["content"]) for m in request["messages"][1:]]
+    """시스템 프롬프트와 보낸 때를 뺀 (역할, 내용)."""
+    return [(m["role"], unstamped(m["content"])) for m in request["messages"][1:]]
 
 
 @pytest.mark.parametrize(

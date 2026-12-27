@@ -19,7 +19,7 @@ from app.main import (
 )
 from app.vault import REDACTED
 
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_runtime import wait_for_task
 
 VAULT_KEY = "cd" * 32
@@ -51,14 +51,14 @@ def test_tool_result_of_previous_turn_is_sent_as_reference_block(deepseek):  # n
     # tool_call_id 없는 role="tool" 메시지를 보내면 OpenAI 호환 API 가 거부한다.
     assert all(m["role"] != "tool" for m in messages)
 
-    previous_user = messages[1]["content"]
+    previous_user = unstamped(messages[1]["content"])
     assert previous_user.startswith(f"몇 시야?\n\n{TOOL_HISTORY_HEADER}\n")
     assert previous_user.endswith(f"\n{TOOL_HISTORY_FOOTER}")
     assert "- get_current_time: " in previous_user
     assert "UTC" in previous_user
-    # 모델에 보내는 대화 구조는 그대로다: assistant 답과 이번 사용자 메시지는 원문 그대로.
+    # 모델에 보내는 대화 구조는 그대로다: assistant 답은 원문 그대로, 사용자 메시지에는 보낸 때만 붙는다.
     assert messages[2] == {"role": "assistant", "content": "지금 UTC 시각을 알려 줬어요"}
-    assert messages[3] == {"role": "user", "content": "그거 다시 말해 줘"}
+    assert unstamped(messages[3]["content"]) == "그거 다시 말해 줘"
 
 
 def test_multiple_tool_records_of_one_turn_are_grouped_once(deepseek):  # noqa: F811
@@ -140,7 +140,7 @@ def test_system_prompt_and_tool_block_keep_security_boundary(deepseek):  # noqa:
     assert messages[0]["content"].startswith(SYSTEM_PROMPT) and injection not in str(messages[0])
     user_turn = messages[1]
     assert user_turn["role"] == "user"
-    content = user_turn["content"]
+    content = unstamped(user_turn["content"])
     assert content.startswith("질문\n\n")
     # 주입 문구는 블록 안에만 들어간다 (블록 밖의 사용자 지시로 보이지 않는다).
     block_start = content.index(TOOL_HISTORY_HEADER)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import httpx
 import pytest
@@ -69,6 +70,11 @@ def chat(client, text="안녕", conversation_id=None):
     return client.post("/api/v1/chat/messages", json=body).json()
 
 
+def unstamped(content):
+    """사용자 메시지마다 앞에 붙는 "(… 보냄)" 을 뺀 글."""
+    return re.sub(r"\(\d{4}년 [^()\n]+에 보냄\)\n", "", content)
+
+
 def failed_chat(client):
     """실패로 끝나는 메시지를 보내고 (task, error 이벤트) 를 돌려준다."""
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
@@ -112,7 +118,7 @@ def test_earlier_messages_are_sent_in_order(deepseek):
     wait_for_task(client, first["task_id"], "completed")
     second = chat(client, "둘째 질문", first["conversation_id"])
     wait_for_task(client, second["task_id"], "completed")
-    assert [(m["role"], m["content"]) for m in sent[1]["messages"][1:]] == [
+    assert [(m["role"], unstamped(m["content"])) for m in sent[1]["messages"][1:]] == [
         ("user", "첫 질문"),
         ("assistant", "첫 답"),
         ("user", "둘째 질문"),

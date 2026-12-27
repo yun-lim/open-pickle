@@ -14,7 +14,7 @@ from app.events import utcnow
 from app.files import FILES_FOOTER, FILES_HEADER, READ_MAX_CHARS, clean_name
 
 from .conftest import TOKEN
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_runtime import receive_until, wait_for_task
 
 
@@ -73,14 +73,14 @@ def ask(client, text, *file_ids, conversation_id=None):
 
 
 def shown(message):
-    """모델에 보낸 메시지의 글과 사진."""
+    """모델에 보낸 메시지의 글(보낸 때는 뺀다)과 사진."""
     content = message["content"]
     if isinstance(content, str):
-        return content, []
+        return unstamped(content), []
     prefix = "data:image/jpeg;base64,"
     images = [part["image_url"]["url"] for part in content if part["type"] == "image_url"]
     assert all(url.startswith(prefix) for url in images)
-    return content[0]["text"], [base64.b64decode(url[len(prefix) :]) for url in images]
+    return unstamped(content[0]["text"]), [base64.b64decode(url[len(prefix) :]) for url in images]
 
 
 def test_a_photo_reaches_the_model_and_comes_back(deepseek):  # noqa: F811
@@ -107,7 +107,7 @@ def test_a_photo_reaches_the_model_and_comes_back(deepseek):  # noqa: F811
     ask(client, "무슨 색이었지?", conversation_id=conversation)
     earlier, images = shown(sent[1]["messages"][1])
     assert earlier.startswith("이거 뭐야?") and file_id in earlier and len(images) == 1
-    assert sent[1]["messages"][-1]["content"] == "무슨 색이었지?"
+    assert shown(sent[1]["messages"][-1]) == ("무슨 색이었지?", [])
 
 
 def test_photos_are_shrunk_turned_upright_and_lose_their_location(deepseek):  # noqa: F811

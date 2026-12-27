@@ -48,7 +48,7 @@ import secrets
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit
@@ -564,7 +564,7 @@ async def _run_chat(
         browser_conversation_id.set(conversation_id)
         history = await _load_history(rt, conversation_id, user_message_id)
         files = await rt.store.list_message_files(user_message_id)
-        content = history.ended + (text if text.strip() else FILES_ONLY)
+        content = history.ended + _said_at(utcnow(), text if text.strip() else FILES_ONLY)
         if files:
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
@@ -582,7 +582,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            context="\n\n".join(filter(None, [_now_line(), memories])),
+            context="\n\n".join(filter(None, [_today_line(), memories])),
             read_untrusted=history.read_untrusted or bool(files),
             known=history.known,
         )
@@ -686,13 +686,25 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _now_line() -> str:
-    """날짜를 모르면 "12월 20일" 같은 말에 지난해를 적는다."""
-    now = utcnow().astimezone(DISPLAY_ZONE)
+def _korean_time(moment: datetime) -> str:
+    local = moment.astimezone(DISPLAY_ZONE)
+    day = f"{local.year}년 {local.month}월 {local.day}일 {WEEKDAYS[local.weekday()]}요일"
+    return f"{day} {local:%H:%M}"
+
+
+def _today_line() -> str:
+    """모델은 날짜를 알려 줘도 "12월 20일" 같은 말에 지난해를 적기 쉬워 올해를 따로 적는다."""
+    now = utcnow()
     return (
-        f"지금은 {now.year}년 {now.month}월 {now.day}일({WEEKDAYS[now.weekday()]}) {now:%H:%M} "
-        "한국 시각이다. '내일'이나 연도 없는 날짜는 이 날짜를 기준으로 푼다."
+        f"지금은 {_korean_time(now)}(한국 시각)이다. "
+        f"올해는 {now.astimezone(DISPLAY_ZONE).year}년이다. "
+        "연도 없이 말한 날짜는 오늘과 가장 가까운 해로 적고, 요일은 오늘부터 세어 확인한다."
     )
+
+
+def _said_at(moment: datetime, text: str) -> str:
+    """며칠 뒤 이어진 대화에서도 '내일' 이 언제인지 알 수 있게 보낸 때를 붙인다."""
+    return f"({_korean_time(moment)}에 보냄)\n{text}"
 
 
 def _tool_history_block(rt: Runtime, records: list[str]) -> str:
@@ -784,7 +796,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 result.known.add_result(content)
             continue
         if message.role == "user":
-            content = await close_unanswered() + (message.text.strip() and message.text or FILES_ONLY)
+            said = message.text if message.text.strip() else FILES_ONLY
+            content = await close_unanswered() + _said_at(message.created_at, said)
             history.append({"role": "user", "content": content})
             unanswered = message
             if message.attachments:
