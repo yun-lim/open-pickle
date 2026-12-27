@@ -150,7 +150,7 @@ def test_a_new_request_gets_the_latest_memory_without_calling_memory_search(deep
     remember(client, "사용자는 땅콩 알레르기가 있다")
     finish(client, chat(client, "간식 추천해 줘"))
     remember(client, "사용자는 채식을 한다")
-    finish(client, chat(client, "점심 추천해 줘"))
+    finish(client, chat(client, "점심 추천해 줘", "conv_other"))
 
     system = sent[1]["messages"][0]["content"]
     assert "사용자는 땅콩 알레르기가 있다" in system

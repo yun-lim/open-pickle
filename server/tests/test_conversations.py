@@ -14,7 +14,7 @@ import json
 
 from app import schemas as s
 from app.router import ToolSpec
-from app.store import CONVERSATION_TITLE_MAX_CHARS
+from app.store import CONVERSATION_TITLE_MAX_CHARS, MAIN_CONVERSATION_ID
 from app.tools.registry import Tool
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -26,16 +26,19 @@ MESSAGE_KEYS = {"id", "conversation_id", "role", "text", "task_id", "created_at"
 
 def test_conversation_list_is_newest_first_and_restorable(make_client):
     client = make_client()
-    first = client.post("/api/v1/chat/messages", json={"text": "첫 대화야"}).json()
+    body = {"text": "첫 대화야", "conversation_id": "conv_a"}
+    first = client.post("/api/v1/chat/messages", json=body).json()
     wait_for_task(client, first["task_id"], "completed")
     conv_a = first["conversation_id"]
-    second = client.post("/api/v1/chat/messages", json={"text": "두 번째 대화야"}).json()
+    body = {"text": "두 번째 대화야", "conversation_id": "conv_b"}
+    second = client.post("/api/v1/chat/messages", json=body).json()
     wait_for_task(client, second["task_id"], "completed")
     conv_b = second["conversation_id"]
     assert conv_a != conv_b
 
     listed = client.get("/api/v1/conversations").json()["items"]
-    assert [c["id"] for c in listed] == [conv_b, conv_a]
+    assert [c["id"] for c in listed] == [conv_b, conv_a, MAIN_CONVERSATION_ID]
+    listed.pop()
     assert [c["title"] for c in listed] == ["두 번째 대화야", "첫 대화야"]
     assert all(c["created_at"] and c["updated_at"] for c in listed)
 
@@ -45,7 +48,7 @@ def test_conversation_list_is_newest_first_and_restorable(make_client):
     ).json()
     wait_for_task(client, follow["task_id"], "completed")
     listed = client.get("/api/v1/conversations").json()["items"]
-    assert [c["id"] for c in listed] == [conv_a, conv_b]
+    assert [c["id"] for c in listed] == [conv_a, conv_b, MAIN_CONVERSATION_ID]
     assert listed[0]["title"] == "첫 대화야"
     assert listed[0]["updated_at"] >= listed[1]["updated_at"]
     limited = client.get("/api/v1/conversations", params={"limit": 1}).json()["items"]
@@ -333,7 +336,7 @@ def test_a_deleted_conversation_leaves_no_words_behind(deepseek):  # noqa: F811
     task = wait_for_task(client, second["task_id"], "waiting_approval")
     decide(client, task["approval_id"], "approve")
     wait_for_task(client, second["task_id"], "completed")
-    kept = chat(client, "남길 질문")
+    kept = chat(client, "남길 질문", "conv_other")
     wait_for_task(client, kept["task_id"], "completed")
 
     outbox = "/api/v1/devices/phone/notifications/outbox"
