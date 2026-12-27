@@ -366,6 +366,28 @@ def test_the_time_between_events_is_counted_for_the_model(connected, google):
     ]
 
 
+def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected, google):
+    def add(title, start, end, **extra):
+        google.add(title, f"2027-01-18T{start}:00+09:00", f"2027-01-18T{end}:00+09:00", **extra)
+
+    add("회의", "10:00", "11:00", location="강남파이낸스센터")
+    add("치과", "11:20", "12:00", location="고양시 정발산로 24")
+    add("같은 건물 약국", "12:10", "12:20", location="고양시 정발산로 24")
+    add("팀 공유", "16:00", "16:30", location="온라인")
+    add("저녁", "18:00", "19:00", location="서울역")
+    add("장소 없는 일", "20:00", "21:00")
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
+    assert [e.get("after_previous") for e in events] == [
+        None,
+        "'회의' 이 끝나고 20분 뒤에 시작. 장소가 다르고 이동 시간은 모름 (directions 에 "
+        "leave_at 2027-01-18T11:00, arrive_by 2027-01-18T11:20 을 넣으면 늦는지 알 수 있음)",
+        "'치과' 이 끝나고 10분 뒤에 시작",
+        "'같은 건물 약국' 이 끝나고 220분 뒤에 시작",
+        "'팀 공유' 이 끝나고 90분 뒤에 시작",
+        "'저녁' 이 끝나고 60분 뒤에 시작",
+    ]
+
+
 def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_itself(
     connected, google
 ):
