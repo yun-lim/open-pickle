@@ -198,7 +198,7 @@ async def run_agent(
     gate: ApprovalGate,
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
-    on_replace: Callable[[str], Awaitable[None]],
+    on_replace: Callable[[str, str], Awaitable[None]],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
@@ -214,7 +214,8 @@ async def run_agent(
     known 에 없는 주소를 승인 없이 열지 않는다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
-    다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를 바꾼다.
+    다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를
+    바꾼다. on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -243,17 +244,17 @@ async def run_agent(
         left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
         return max(tokens / limits.max_tokens, 1 - left / limits.max_seconds)
 
-    async def replace_answer(answer: str) -> None:
+    async def replace_answer(answer: str, earlier: str = "") -> None:
         nonlocal before_aside
         before_aside = None
-        text[:] = [answer] if answer else []
-        await on_replace(answer)
+        text[:] = [part for part in (earlier, answer) if part]
+        await on_replace(answer, earlier)
 
     async def emit(part: str) -> None:
         if not part:
             return
         if before_aside is not None:
-            await replace_answer(before_aside + part)
+            await replace_answer(part, before_aside)
             return
         text.append(part)
         await on_text(part)

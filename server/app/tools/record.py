@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
@@ -34,7 +35,15 @@ def build_record_tool(
             + f" (마지막 {_day(u.last_at)})"
             for u in usage
         ]
-        names = {u.name for u in usage if u.ok}
+        # 실행하다 끊긴 일은 됐을 수도 있다. 안 했다고 하면 같은 메일을 두 번 보내게 된다.
+        unknown = Counter(
+            a.tool_name for a in await store.list_approvals() if a.execution == "unknown"
+        )
+        used += [
+            f"- {tools.title(name)}: 결과 미확인 {count}번 (이미 실행됐을 수 있다)"
+            for name, count in unknown.items()
+        ]
+        names = {u.name for u in usage if u.ok} | unknown.keys()
         unused = [t.title or t.spec.name for t in tools.tools if t.spec.name not in {*names, NAME}]
         schedules = await store.list_schedules()
         linked = [await connector.status() for connector in connectors.values()]

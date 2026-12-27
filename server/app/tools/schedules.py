@@ -80,6 +80,11 @@ FIELDS = {
 
 DAY_NAMES = "월화수목금토일"
 UNKNOWN_ID = "없는 스케줄입니다. list_schedules 로 id 를 확인하세요"
+OTHER_TITLE = "current_title 이 지금 스케줄 이름과 다릅니다. list_schedules 로 확인하세요"
+CURRENT_TITLE = {
+    "type": "string",
+    "description": "바꾸거나 끌 스케줄의 지금 이름. 승인 카드에서 사용자가 본다",
+}
 
 CONDITION_REPLIES = {
     "met": "사용자에게 알립니다. 알릴 내용만 짧게 답하세요.",
@@ -173,13 +178,13 @@ def _describe_change(arguments: dict[str, Any]) -> str:
 
 
 def build_schedule_tools(store: Store) -> list[Tool]:
-    async def update_schedule(arguments: dict[str, Any]) -> str:
+    async def planned(arguments: dict[str, Any]) -> tuple[s.Schedule, dict[str, Any]]:
         try:
             current = await store.get_schedule(str(arguments.get("schedule_id")))
         except ScheduleNotFound:
             raise ToolError(UNKNOWN_ID) from None
         if arguments.get("current_title") != current.title:
-            raise ToolError("current_title 이 지금 스케줄 이름과 다릅니다. list_schedules 로 확인하세요")
+            raise ToolError(OTHER_TITLE)
         try:
             patch = s.ScheduleUpdate.model_validate(
                 {name: arguments[name] for name in ("enabled", *FIELDS) if name in arguments}
@@ -194,6 +199,13 @@ def build_schedule_tools(store: Store) -> list[Tool]:
         if updated.enabled and updated.next_run_at is not None and updated.next_run_at <= now:
             # 지난 시각을 그대로 두고 다시 켜면 바로 실행된다.
             raise ToolError("run_at 은 현재보다 미래 시각이어야 합니다")
+        return current, changes
+
+    async def check_update(arguments: dict[str, Any]) -> None:
+        await planned(arguments)
+
+    async def update_schedule(arguments: dict[str, Any]) -> str:
+        current, changes = await planned(arguments)
         record = await store.update_schedule(current.id, **changes)
         return json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
 
@@ -242,6 +254,14 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             {"items": [record.model_dump(mode="json") for record in records]},
             ensure_ascii=False,
         )
+
+    async def check_disable(arguments: dict[str, Any]) -> None:
+        try:
+            current = await store.get_schedule(str(arguments.get("schedule_id")))
+        except ScheduleNotFound:
+            raise ToolError(UNKNOWN_ID) from None
+        if arguments.get("current_title") != current.title:
+            raise ToolError(OTHER_TITLE)
 
     async def disable_schedule(arguments: dict[str, Any]) -> str:
         schedule_id = arguments.get("schedule_id")
@@ -298,16 +318,14 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                 description=(
                     "이미 있는 스케줄의 시각이나 내용을 바꾸거나 껐던 스케줄을 다시 켠다(enabled=true). "
                     "새로 만들지 말고 이 툴로 고친다. 바꿀 값만 보낸다. id 는 list_schedules 로 확인한다. "
-                    "prompt 는 통째로 바뀌므로 지금 내용에서 고칠 곳만 고쳐 전부 보낸다."
+                    "prompt 는 통째로 바뀌므로 지금 내용에서 고칠 곳만 고쳐 전부 보낸다. "
+                    "조건을 없애려면 condition 에 null 을 보낸다."
                 ),
                 parameters={
                     "type": "object",
                     "properties": {
                         "schedule_id": {"type": "string"},
-                        "current_title": {
-                            "type": "string",
-                            "description": "바꿀 스케줄의 지금 이름. 무엇을 바꾸는지 사용자에게 보인다",
-                        },
+                        "current_title": CURRENT_TITLE,
                         "enabled": {"type": "boolean"},
                         **FIELDS,
                     },
@@ -316,6 +334,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             ),
             risk=s.RiskLevel.MEDIUM,
             handler=update_schedule,
+            check=check_update,
             title="스케줄 바꾸기",
             describe=_describe_change,
         ),
@@ -328,13 +347,19 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                 ),
                 parameters={
                     "type": "object",
-                    "properties": {"schedule_id": {"type": "string"}},
-                    "required": ["schedule_id"],
+                    "properties": {
+                        "schedule_id": {"type": "string"},
+                        "current_title": CURRENT_TITLE,
+                    },
+                    "required": ["schedule_id", "current_title"],
                 },
             ),
             risk=s.RiskLevel.LOW,
             handler=disable_schedule,
+            check=check_disable,
+            describe=lambda arguments: f"스케줄 끄기 · {arguments.get('current_title')}",
             title="스케줄 끄기",
             changes=True,
+            confirm_after_untrusted=True,
         ),
     ]

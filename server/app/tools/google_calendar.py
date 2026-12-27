@@ -126,10 +126,13 @@ def _show(moment: Moment) -> str:
 def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
     """같은 날 앞 일정과 얼마나 떨어졌거나 겹치는지 적는다. 모델은 이 시간을 자주 틀리게 센다."""
     before: tuple[datetime, str] | None = None
+    seen: set[tuple[datetime, datetime, str]] = set()
     for begins, ends, shown in items:
-        if not isinstance(ends, datetime):
+        if not isinstance(ends, datetime) or (begins, ends, shown["title"]) in seen:
             continue
-        if before is not None and before[0].date() == begins.date():
+        # 두 캘린더에 함께 있는 같은 일정은 한 번만 센다.
+        seen.add((begins, ends, shown["title"]))
+        if before is not None and (before[0] > begins or before[0].date() == begins.date()):
             minutes = round((begins - before[0]).total_seconds() / 60)
             shown["after_previous"] = (
                 f"'{before[1]}' 이 끝나고 {minutes}분 뒤에 시작"

@@ -997,6 +997,23 @@ def test_the_approval_card_says_when_it_runs(client, arguments, card):
     assert tool.describe({"title": "알림", **arguments}) == f"스케줄 만들기 · {card} · 알림"
 
 
+@pytest.mark.parametrize("name", ["update_schedule", "disable_schedule"])
+def test_a_change_names_the_schedule_and_is_checked_before_asking(client, name):
+    body = {"title": "약", "prompt": "약 먹기", "schedule_type": "daily", "daily_time": "07:00"}
+    schedule_id = client.post("/api/v1/schedules", json=body).json()["id"]
+    tool = client.app.state.runtime.tools.get(name)
+    good = {"schedule_id": schedule_id, "current_title": "약"}
+    good |= {"daily_time": "08:00"} if name == "update_schedule" else {}
+    client.portal.call(tool.check, good)
+    assert "약" in tool.describe(good)
+    for wrong in ({**good, "current_title": "물"}, {**good, "schedule_id": "sch_none"}):
+        with pytest.raises(ToolError):
+            client.portal.call(tool.check, wrong)
+    if name == "update_schedule":
+        with pytest.raises(ToolError, match="바꿀 내용이 없습니다"):
+            client.portal.call(tool.check, {**good, "daily_time": "07:00"})
+
+
 def test_update_schedule_tool_refuses_a_time_that_has_passed(client):
     runtime = client.app.state.runtime
     body = {"title": "약", "prompt": "약 먹기", "schedule_type": "once"}
