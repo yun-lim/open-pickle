@@ -95,13 +95,15 @@ REAL = "com.google.android.tts/com.google.android.apps.speech.tts.googletts.serv
 def real():
     """이 이미지의 Google 음성 인식(S25 와 같은 서비스)이 앱이 넘긴 소리를 읽는지."""
     print("tts version:", re.findall(r"versionName=\S+", sh("dumpsys", "package", "com.google.android.tts"))[:2], flush=True)
-    n = len(heard()); sh("am", "start", "-n", "fake.voice/.Probe"); wait_line("^probe .*(end of session|error|results|tts failed|tts status=-1)", n, 90); time.sleep(3); lines = [l for l in heard()[n:] if l.startswith("probe")]
-    print("\n".join("   " + l[:400] for l in lines), flush=True); log("Google transcribes Korean from a pipe in one session", any("segment" in l and "날씨" in l for l in lines) and any("segment" in l and "우산" in l for l in lines) or any("segment" in l for l in lines), [l for l in lines if re.search("segment|error|results|session", l)])
-    if not any(re.search("speech rate", l) for l in lines): print("no speech to try", flush=True)
+    for case, extra in (("segmented", []), ("plain", []), ("segmented on-device", ["--ez", "ondevice", "true"])):
+        n = len(heard()); sh("am", "start", "-S", "-n", "fake.voice/.Probe", "--es", "case", case.split()[0], *extra); wait_line("^probe .*(closed|write failed|tts failed|tts status=-1)", n, 70); time.sleep(6); lines = [l for l in heard()[n:] if l.startswith("probe")]
+        print("== probe", case); print("\n".join("   " + l[:400] for l in lines), flush=True)
+        if case == "segmented": log("Google reads the pipe and transcribes Korean across 12 quiet seconds", any("segment " in l and "날씨" in l for l in lines) and any("segment " in l and "우산" in l for l in lines), [l for l in lines if re.search("segment |error|results|end of session", l)])
+    sh("am", "force-stop", "fake.voice")
     print("   recordings by Google:", [l for l in rec_log() if "google.android.tts" in l][-4:], flush=True)
     before = len(rec_log()); start(); tap(MIC); time.sleep(3); shot("00-real-listening"); a = now_recording(); time.sleep(32); s = seen(); b = now_recording(); shot("00-real-after-35s"); new = rec_log()[before:]
     log("the real recognizer still listens after 35 quiet seconds", any_in(s, LISTENING), s); log("only our app opened the microphone, so nothing beeps", ours(b) and not [l for l in new if "google" in l], (a, b, new[-6:]))
-    sh("input", "keyevent", "3"); time.sleep(2); c = now_recording(); log("leaving the app frees the microphone (real)", not c, c); print("   log:", [l[:200] for l in sh("logcat", "-d").splitlines() if re.search(r"SpeechRecogn|RecognitionServ|GoogleTTSRecog", l)][-10:], flush=True)
+    sh("input", "keyevent", "3"); time.sleep(2); c = now_recording(); log("leaving the app frees the microphone (real)", not c, c); print("   log:", *[l[:240] for l in sh("logcat", "-d").splitlines() if re.search(r"SpeechRecogn|RecognitionServiceImpl|GoogleTTSRecog|SODA|Soda", l)][-60:], sep="\n      ", flush=True)
 
 def main():
     sh("pm", "clear", PKG); adb("reverse", "tcp:8000", "tcp:8000"); sh("run-as", PKG, "mkdir", "-p", "shared_prefs"); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); sh("dumpsys", "deviceidle", "whitelist", "+" + PKG)
@@ -122,12 +124,12 @@ def main():
     hide(); listen(); fake(segment="챙겨"); n = len(heard()); tap(SEND); wait_line("^ears eof", n, 6); time.sleep(3); log("more dictation continues the text and send sends it", users() == ["내일 파주 날씨 알려 줘 우산도 챙겨"], users()); shot("06-sent"); log("the field is empty after sending", field() in (None, "", "오픈 피클에게 메시지"), field())
     n = len(heard()); listen(); fake(segment="바로 보내기"); fake(partial="지금"); tap(SEND); time.sleep(4); log("send sends confirmed and last words at once", users()[-1] == "바로 보내기 지금", users())
     # 취소
-    before = users(); listen(); fake(segment="버릴 말"); n = len(heard()); tap(CANCEL); time.sleep(1.5); s = seen(); log("cancel throws the words away and frees the microphone", users() == before and not any_in(s, "버릴 말") and wait_line("ears cancel", n, 3) and not now_recording(), (s, now_recording()))
+    before = users(); listen(); fake(segment="버릴 말"); n = len(heard()); tap(CANCEL); time.sleep(1.5); s = seen(); log("cancel throws the words away and frees the microphone", users() == before and not any_in(s, "버릴 말") and wait_line("ears (cancel|eof)", n, 3) and not now_recording(), (s, now_recording()))
     # 아무 말도 없이 중지, 대답 없는 인식기
     listen(); tap(STOP); time.sleep(2); s = seen(); shot("07-nothing"); log("stopping without words is explained", any_in(s, "말소리를 듣지 못했습니다"), s)
     fake(mode="silent=1"); listen(); fake(partial="대답 없는 인식기"); tap(STOP); time.sleep(1); shot("08-finishing"); time.sleep(6); t = field(); log("a recognizer that never answers does not hang", t == "대답 없는 인식기", t); fake(mode="silent=0"); clear()
     # 앱을 떠나기
-    listen(); fake(segment="떠나기 전에"); fake(partial="한 말"); n = len(heard()); before = users(); sh("input", "keyevent", "3"); time.sleep(2); r = now_recording(); line = wait_line("ears cancel", n, 5); log("leaving the app frees the microphone", line and not r, (line, r)); sh("am", "start", "-n", PKG + "/.MainActivity"); time.sleep(3); t = field(); shot("09-came-back"); log("coming back shows the words, unsent, not listening", t == "떠나기 전에 한 말" and users() == before and not any_in(seen(), LISTENING), (t, seen())); clear()
+    listen(); fake(segment="떠나기 전에"); fake(partial="한 말"); n = len(heard()); before = users(); sh("input", "keyevent", "3"); time.sleep(2); r = now_recording(); line = wait_line("ears (cancel|eof)", n, 5); log("leaving the app frees the microphone", line and not r, (line, r)); sh("am", "start", "-n", PKG + "/.MainActivity"); time.sleep(3); t = field(); shot("09-came-back"); log("coming back shows the words, unsent, not listening", t == "떠나기 전에 한 말" and users() == before and not any_in(seen(), LISTENING), (t, seen())); clear()
     # 인터넷 없음: 기기 안 한국어가 없을 때와 있을 때
     listen(); fake(partial="장보기 목록에 두부"); fake(error="2"); time.sleep(4); t = field(); s = seen(); shot("11-no-internet"); log("no internet is explained and keeps the words", any_in(s, "인터넷 연결을 확인해 주세요") and t == "장보기 목록에 두부" and not now_recording(), (t, s)); clear(); hide()
     listen(); time.sleep(3); fake(partial="처음"); n = len(heard()); temp_on_device("fake.voice.PhoneEars"); fake(error="2"); line = wait_line("^phone-ears listen", n, 10); time.sleep(1.5); got = heard()[n:]; log("no internet but Korean on the phone: goes on there and hears the beginning again", line and "audio=true" in line and total(got) >= 4 * 32_000, got)

@@ -102,6 +102,7 @@ class Say : BroadcastReceiver() {
 /** 이 휴대폰의 진짜 인식기에 앱과 같은 방식으로 소리를 넘겨 본다. */
 class Probe : Activity() {
     private lateinit var tts: TextToSpeech
+    private var held: ParcelFileDescriptor? = null
     private fun note(text: String) { Log.i(TAG, "probe $text") }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -139,12 +140,18 @@ class Probe : Activity() {
         fun int(at: Int) = (0..3).sumOf { (b[at + it].toInt() and 255) shl (8 * it) }
         var at = 12
         while (String(b, at, 4) != "data") at += 8 + int(at + 4)
-        return int(24) to b.copyOfRange(at + 8, minOf(b.size, at + 8 + int(at + 4).let { if (it <= 0) b.size else it }))
+        val raw = b.copyOfRange(at + 8, minOf(b.size, at + 8 + int(at + 4).let { if (it <= 0) b.size else it }))
+        // 앱처럼 16kHz 로 넘긴다.
+        val step = int(24) / 16_000
+        fun sample(i: Int) = if (2 * i + 1 < raw.size) (raw[2 * i + 1].toInt() shl 8) or (raw[2 * i].toInt() and 255) else 0
+        val out = ByteArray(raw.size / 2 / step * 2)
+        for (i in 0 until out.size / 2) { val v = (0 until step).sumOf { sample(i * step + it) } / step; out[2 * i] = v.toByte(); out[2 * i + 1] = (v shr 8).toByte() }
+        return int(24) / step to out
     }
     private fun listen(onDevice: Boolean, one: File, two: File) {
         val (rate, first) = pcm(one); val second = pcm(two).second
-        note("speech rate=$rate bytes=${first.size},${second.size}")
-        val (read, write) = ParcelFileDescriptor.createPipe()
+        note("speech rate=$rate bytes=${first.size},${second.size} case=${intent.getStringExtra("case")}")
+        val (read, write) = ParcelFileDescriptor.createPipe(); held = read
         val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
         val from = System.currentTimeMillis()
         fun at() = "%.1fs".format((System.currentTimeMillis() - from) / 1000.0)
@@ -164,13 +171,14 @@ class Probe : Activity() {
         })
         r.startListening(request().putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, read).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
             .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT).putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, rate)
-            .putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE))
+            .apply { if (intent.getStringExtra("case") != "plain") putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE) })
         thread {
-            ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
+            var written = 0L; var told = 0
+            runCatching { ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
                 val step = rate / 10
-                fun play(sound: ByteArray) { for (i in sound.indices step step * 2) { out.write(sound, i, minOf(step * 2, sound.size - i)); Thread.sleep(100) } }
+                fun play(sound: ByteArray) { for (i in sound.indices step step * 2) { val n = minOf(step * 2, sound.size - i); out.write(sound, i, n); written += n; if (told++ % 20 == 0) note("${at()} written=$written unread=${java.io.FileInputStream(read.fileDescriptor).available()}"); Thread.sleep(100) } }
                 play(ByteArray(rate * 2)); play(first); note("${at()} first spoken"); play(ByteArray(rate * 2 * 12)); play(second); note("${at()} second spoken"); play(ByteArray(rate * 2 * 2))
-            }
+            } }.onFailure { note("${at()} write failed $it") }
             note("${at()} closed")
         }
     }
