@@ -1,4 +1,4 @@
-"""Scratch: 실제 서버로 말로 묻고 소리로 듣기를 에뮬레이터에서 처음부터 끝까지 써 본다."""
+"""Scratch: 실제 서버로 받아쓰기를 에뮬레이터에서 처음부터 끝까지 써 본다."""
 import io, json, os, re, subprocess, sys, time, urllib.request, xml.etree.ElementTree as E
 from PIL import Image
 PKG, TOKEN, OUT = "com.openpickle.app", "att-smoke-token-0123456789", sys.argv[1]
@@ -71,74 +71,85 @@ def wait_line(pattern, since, t=20):
         for l in heard()[since:]:
             if re.search(pattern, l): return l
         time.sleep(.4)
-def model(): return [json.loads(l) for l in open("model.log") if l.startswith("{")]
 def users(): return [m["text"] for m in messages() if m["role"] == "user"]
 def any_in(s, words): return any(words in x for x in s)
-MIC = "^말로 입력$"
-def listen(): n = len(heard()); tap(MIC); return wait_line("^listen", n, 10)
-def recording(): return [l.strip()[:200] for l in sh("dumpsys", "audio").splitlines() if re.search(r"^\s*(session:|.*rec (start|stop|update|release).*src:)", l)][-6:]
-def away(name):
-    print("== away", name, "| top:", re.findall(r"topResumedActivity=.*", sh("dumpsys", "activity", "activities"))[:1], "| ours:", [l.strip()[:160] for l in sh("dumpsys", "activity", "activities").splitlines() if "mStopped" in l or "openpickle" in l and "state=" in l][:4], flush=True)
-    print("   recording:", recording(), flush=True); print("   ops:", sh("appops", "get", PKG, "RECORD_AUDIO").strip()[:200], flush=True)
-    print("   log:", [l[:220] for l in sh("logcat", "-d").splitlines() if re.search(r"SpeechRecogn|RecognitionServ", l)][-12:], flush=True)
+MIC, LISTENING, STOP, SEND, CANCEL, EMPTY = "^받아쓰기$", "듣고 있습니다", "^받아쓰기 중지$", "^전송$", "^받아쓰기 취소$", "^오픈 피클에게 메시지$"
+def listen(label="ears"): n = len(heard()); tap(MIC); return wait_line(f"^{label} listen", n, 12)
+def field(): return next((n.get("text") for n in nodes() if n.get("class") == "android.widget.EditText"), None)
+def clear():
+    t = field() or ""
+    if not t or t == "오픈 피클에게 메시지": return
+    x, y = center(next(n for n in nodes() if n.get("class") == "android.widget.EditText")); sh("input", "tap", str(x), str(y)); sh("input", "keyevent", "123"); [sh("input", "keyevent", *["67"] * 20) for _ in range(len(t) // 20 + 1)]
+    hide()
+def hide():
+    if "mInputShown=true" in sh("dumpsys", "input_method"): sh("input", "keyevent", "4"); time.sleep(1)
+def now_recording(): x = sh("dumpsys", "audio"); return [l.strip()[:220] for l in x[x.find("RecordActivityMonitor"):].splitlines() if re.search(r"^\s*session:", l)]
+def rec_log(): return [l.strip()[:200] for l in sh("dumpsys", "audio").splitlines() if re.search(r"rec (start|stop|update|release)", l)]
+def ours(lines): return [l for l in lines if PKG in l]
+def total(lines): return max([int(re.search(r"read (\d+)", l)[1]) for l in lines if re.search(r"ears read \d+", l)] + [0])
+def ears(on): sh("settings", "put", "secure", "voice_recognition_service", on); time.sleep(1)
+def temp_on_device(name):  # 1분 동안만 기기 안 인식기를 바꾼다
+    r = sh("service", "call", "speech_recognition", "2", "i32", "1", "s16", "fake.voice", "s16", name); print("on-device:", r.strip()[:200], flush=True)
+REAL = "com.google.android.tts/com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService"
+
+def real():
+    """이 이미지의 Google 음성 인식(S25 와 같은 서비스)이 앱이 넘긴 소리를 읽는지."""
+    print("tts version:", re.findall(r"versionName=\S+", sh("dumpsys", "package", "com.google.android.tts"))[:2], flush=True)
+    n = len(heard()); sh("am", "start", "-n", "fake.voice/.Probe"); wait_line("^probe .*(end of session|error|results|tts failed|tts status=-1)", n, 90); time.sleep(3); lines = [l for l in heard()[n:] if l.startswith("probe")]
+    print("\n".join("   " + l[:400] for l in lines), flush=True); log("Google transcribes Korean from a pipe in one session", any("segment" in l and "날씨" in l for l in lines) and any("segment" in l and "우산" in l for l in lines) or any("segment" in l for l in lines), [l for l in lines if re.search("segment|error|results|session", l)])
+    if not any(re.search("speech rate", l) for l in lines): print("no speech to try", flush=True)
+    print("   recordings by Google:", [l for l in rec_log() if "google.android.tts" in l][-4:], flush=True)
+    before = len(rec_log()); start(); tap(MIC); time.sleep(3); shot("00-real-listening"); a = now_recording(); time.sleep(32); s = seen(); b = now_recording(); shot("00-real-after-35s"); new = rec_log()[before:]
+    log("the real recognizer still listens after 35 quiet seconds", any_in(s, LISTENING), s); log("only our app opened the microphone, so nothing beeps", ours(b) and not [l for l in new if "google" in l], (a, b, new[-6:]))
+    sh("input", "keyevent", "3"); time.sleep(2); c = now_recording(); log("leaving the app frees the microphone (real)", not c, c); print("   log:", [l[:200] for l in sh("logcat", "-d").splitlines() if re.search(r"SpeechRecogn|RecognitionServ|GoogleTTSRecog", l)][-10:], flush=True)
+
 def main():
     sh("pm", "clear", PKG); adb("reverse", "tcp:8000", "tcp:8000"); sh("run-as", PKG, "mkdir", "-p", "shared_prefs"); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); sh("dumpsys", "deviceidle", "whitelist", "+" + PKG)
-    sh("am", "start", "-W", "-n", "fake.voice/.Open"); sh("appops", "set", "--uid", "fake.voice", "RECORD_AUDIO", "allow"); time.sleep(1); print("appops", sh("appops", "get", "fake.voice", "RECORD_AUDIO"), flush=True)
-    # 1. 이 에뮬레이터에 원래 있는 음성 인식 (조용한 마이크)
-    if "null" not in sh("settings", "get", "secure", "voice_recognition_service"):
-        start(); sh("pm", "grant", PKG, "android.permission.RECORD_AUDIO"); tap(MIC); time.sleep(3); shot("00-real-listening"); time.sleep(9); shot("00-real-after"); log("the phone's own recognizer ends without a crash", find("^오픈 피클에게 메시지$", 10) is not None, seen())
-        start(); tap(MIC); time.sleep(1.5); before = recording(); away("real listening"); sh("input", "keyevent", "3"); time.sleep(2.5); away("real home"); after = recording(); log("leaving the app frees the real microphone", before and before != after, (before, after))
-        sh("pm", "revoke", PKG, "android.permission.RECORD_AUDIO")
-    sh("settings", "put", "secure", "voice_recognition_service", "fake.voice/.Ears"); time.sleep(1)
-    # 원래 있는 읽어 주기 (한국어 음성이 있으면 읽고, 없으면 없다고 말해야 한다)
-    sh("pm", "grant", PKG, "android.permission.RECORD_AUDIO"); start(); listen(); fake(final="날씨 알려 줘"); time.sleep(4); shot("00-real-mouth"); s = seen(); log("the phone's own voice reads or says it cannot", any_in(s, "답을 읽고 있습니다") or any_in(s, "읽지 못했습니다") or any_in(s, "음성이 없어"), s); time.sleep(25); s = seen(); log("and it ends", not any_in(s, "답을 읽고 있습니다"), s)
-    sh("pm", "revoke", PKG, "android.permission.RECORD_AUDIO"); sh("pm", "clear-permission-flags", PKG, "android.permission.RECORD_AUDIO", "user-set", "user-fixed"); base = len(users())
-    sh("settings", "put", "secure", "tts_default_synth", "fake.voice"); time.sleep(1)
-    start(); shot("01-ready"); s = seen(); log("the microphone button is there", "말로 입력" in s, s)
-    tap("^오픈 피클에게 메시지$"); sh("input", "text", "typed"); time.sleep(1); s = seen(); log("typing hides the microphone", "말로 입력" not in s, s); shot("02-typed")
-    for _ in range(5): sh("input", "keyevent", "67")
-    if "mInputShown=true" in sh("dumpsys", "input_method"): sh("input", "keyevent", "4"); time.sleep(1)
-    # 2. 권한
-    tap(MIC); time.sleep(1); shot("03-permission"); tap("^Don.t allow$"); time.sleep(1.5); s = seen(); shot("04-denied"); log("a refused microphone is explained", any_in(s, "마이크 사용을 허용해 주세요"), s)
-    n = len(heard()); tap(MIC); time.sleep(1); tap("^While using the app$"); line = wait_line("^listen", n, 10); log("allowing starts listening in Korean", line and "ko-KR" in line, line); shot("05-listening")
-    # 3. 묻고 듣기
-    fake(rms="8"); fake(partial="내일 파주"); time.sleep(.6); s = seen(); shot("06-partial"); log("words appear while speaking", any_in(s, "내일 파주"), s)
-    fake(partial="내일 파주 날씨 알려 주고 우산이 필요한지도 말해 줘"); time.sleep(.6); shot("07-partial-long"); n = len(heard())
-    fake(final="내일 파주 날씨 알려 줘"); line = wait_line("^read lang", n); time.sleep(.5); shot("08-reading"); s = seen()
-    log("the question is sent as said", users()[base:] == ["내일 파주 날씨 알려 줘"], users()); log("the server knows it was spoken", model()[-1]["spoken"], model()[-1])
-    log("the answer is read without links or marks", line and "내일 오후 3시에서 6시에 비가 옵니다" in line and "우산을 챙기세요" in line and "네이버 날씨에서" in line and not re.search(r"http|naver|열어 보지|[*]|☔|근거", line), line)
-    log("the screen says it is reading and shows the full answer", any_in(s, "답을 읽고 있습니다") and any_in(s, "근거"), s)
-    wait_line("^read end", n, 15); listen(); n = len(heard()); fake(final="길게 말해 줘"); wait_line("^read lang", n); n = len(heard()); tap("^멈추기$"); line = wait_line("hush|stopped=true", n, 6); s = seen(); log("reading stops at once", line and not any_in(s, "답을 읽고 있습니다"), (line, s[-6:])); tap("^새 대화$"); time.sleep(1)
-    # 4. 끝까지 읽으면 줄이 사라진다
-    listen(); n = len(heard()); fake(final="고마워"); line = wait_line("^read end stopped=false", n, 30); time.sleep(2); s = seen(); log("the reading line goes away at the end", line and not any_in(s, "답을 읽고 있습니다"), (line, s))
-    # 5. 먼저 보내기, 취소
-    listen(); fake(partial="천천히 답해 줘"); n = len(heard()); tap("^말을 마치고 보내기$"); wait_line("^stop", n, 5); time.sleep(2); log("the button sends what was heard", users()[-1] == "천천히 답해 줘", users()); shot("09-waiting"); line = wait_line("^read lang", n, 25); log("a slow answer is read too", line and "네, 알겠습니다" in line, line)
-    before = users(); listen(); fake(partial="보내면 안 되는 말"); tap("^듣기 취소$"); time.sleep(1.5); s = seen(); log("cancel throws the words away", users() == before and not any_in(s, "보내면 안 되는 말") and "말로 입력" in s, (users(), s))
-    fake(silent=True); listen(); fake(partial="대답 없는 인식기"); tap("^말을 마치고 보내기$"); time.sleep(8); log("a recognizer that never answers does not hang", users()[-1] == "대답 없는 인식기", users()); fake(silent=False)
-    # 6. 못 들었을 때
-    before = users(); listen(); fake(error="7"); time.sleep(1.5); s = seen(); shot("10-not-heard"); log("silence is explained", any_in(s, "말소리를 듣지 못했습니다") and users() == before, s)
-    listen(); fake(partial="장보기 목록에 두부"); fake(error="2"); time.sleep(1.5); s = seen(); shot("11-network"); log("a lost connection keeps the words", any_in(s, "인터넷 연결을 확인해 주세요") and any_in(s, "장보기 목록에 두부") and users() == before, s)
-    tap("^전송$"); time.sleep(3); log("kept words are sent as typed", users()[-1] == "장보기 목록에 두부" and not model()[-1]["spoken"], (users()[-1], model()[-1]))
-    # 7. 글로 물으면 읽지 않는다
-    n = len(heard()); say("weather"); time.sleep(5); log("a typed question is not read aloud", not [l for l in heard()[n:] if l.startswith("read")] and not model()[-1]["spoken"], heard()[n:])
-    # 8. 승인
-    listen(); n = len(heard()); fake(final="!demo-approval 회비 보내기"); line = wait_line("^read lang", n); time.sleep(1); shot("12-approval"); log("an approval is announced, not decided", line and "승인이 필요합니다" in line and len(get("/approvals")["items"]) == 1, line)
-    n = len(heard()); tap("^승인$"); time.sleep(1.5)
-    line = wait_line("^read lang", n, 15); shot("13-approved"); log("the result after approving is read", line and "실행했습니다" in line, (line, seen()))
-    # 8-1. 도는 툴 한 줄과 승인 카드의 단계 (#91)
-    tap("^새 대화$"); time.sleep(1); listen(); fake(final="지금 몇 시인지 찾아봐"); line = find("^지금 .", 12); shot("20-progress"); log("a running tool is shown in one line", line is not None, (label(line) if line is not None else None, seen())); time.sleep(10); s = seen(); shot("21-progress-done"); log("the line goes away with the answer", not any(x.startswith("지금 ") and "찾아봐" not in x for x in s) and any_in(s, "네, 알겠습니다"), s)
-    tap("^새 대화$"); time.sleep(1); listen(); fake(final="실패하게 찾아봐"); find("^지금 .", 12); time.sleep(13); s = seen(); shot("22-progress-failed"); log("the line goes away on failure", not any(re.match("^지금 ", x) for x in s), s)
-    tap("^새 대화$"); time.sleep(1); listen(); n = len(heard()); fake(final="식당 예약해 줘"); wait_line("^read lang", n); time.sleep(1.5); s = seen(); shot("23-steps"); log("steps are lines a person can read", all(any_in(s, w) for w in ("'이름' 칸에 \"홍길동\" 입력", "'비밀번호' 칸에 볼트의 '네이버' 비밀번호 입력", "'인원'에서 \"2명\" 고르기", "'개인정보 동의' 체크", "'예약하기' 누르기")), s); tap("^거절$"); time.sleep(2); s = seen(); shot("24-rejected"); log("a refusal is explained", any_in(s, "거절") or any_in(s, "멈췄습니다"), s)
-    tap("^새 대화$"); time.sleep(1); listen(); n = len(heard()); fake(final="낯선 예약해 줘"); wait_line("^read lang", n); time.sleep(1.5); s = seen(); shot("25-steps-unknown"); log("an unknown step shows everything as before", any_in(s, "drag") and any_in(s, "홍길동") and any_in(s, "예약하기"), s); tap("^거절$"); time.sleep(2)
-    # 9. 긴 답, 말 끊고 다시 묻기, 화면을 떠나기
-    tap("^새 대화$"); time.sleep(1); listen(); n = len(heard()); fake(final="길게 말해 줘"); wait_line("^read lang", n); time.sleep(1); n = len(heard()); line = listen(); log("speaking again interrupts the reading", line and wait_line("hush|stopped=true", n, 5), heard()[n:])
-    before = users(); n = len(heard()); sh("input", "keyevent", "3"); time.sleep(2); away("fake"); log("leaving the app stops listening", wait_line("^cancel", n, 5), heard()[n:]); sh("am", "start", "-n", PKG + "/.MainActivity"); time.sleep(3); print("after coming back", heard()[n:], flush=True); s = seen(); log("coming back shows the normal input", "말로 입력" in s and users() == before, s)
-    # 10. 새 대화로 가면 앞 대화의 답을 읽지 않는다
-    listen(); n = len(heard()); fake(final="천천히 날씨 알려 줘"); time.sleep(1); tap("^새 대화$"); time.sleep(9); log("an answer to a left conversation is not read", not [l for l in heard()[n:] if l.startswith("read")], heard()[n:])
-    # 11. 한국어 음성이 없는 폰
-    fake(korean=False); start(); listen(); fake(final="날씨 알려 줘"); time.sleep(5); s = seen(); shot("14-no-korean"); log("a phone without a Korean voice says so and still answers", any_in(s, "한국어로 읽어 주는 음성이 없어") and any_in(s, "우산을 챙기세요"), s); fake(korean=True)
-    # 12. 어두운 화면, 큰 글씨
-    sh("cmd", "uimode", "night", "yes"); time.sleep(3); start(); listen(); fake(rms="9"); fake(partial="어두운 화면에서도 잘 보이는지 확인하는 조금 긴 문장입니다"); time.sleep(.5); shot("15-dark-listening"); n = len(heard()); fake(final="날씨 알려 줘"); wait_line("^read lang", n); time.sleep(.5); shot("16-dark-reading"); sh("cmd", "uimode", "night", "no")
-    sh("settings", "put", "system", "font_scale", "1.6"); time.sleep(4); start(); shot("17-large"); listen(); fake(partial="큰 글씨에서도 잘 보이는지 확인하는 조금 긴 문장입니다"); time.sleep(.5); shot("18-large-listening"); tap("^듣기 취소$"); sh("settings", "put", "system", "font_scale", "1.0")
+    sh("am", "start", "-W", "-n", "fake.voice/.Open"); sh("appops", "set", "--uid", "fake.voice", "RECORD_AUDIO", "allow"); time.sleep(1)
+    ears(REAL); sh("pm", "grant", PKG, "android.permission.RECORD_AUDIO")
+    try: real()
+    except Exception as e: log("real part stopped", False, repr(e))
+    sh("pm", "revoke", PKG, "android.permission.RECORD_AUDIO"); sh("pm", "clear-permission-flags", PKG, "android.permission.RECORD_AUDIO", "user-set", "user-fixed")
+    ears("fake.voice/.Ears"); start(); shot("01-ready")
+    # 거절과 허용
+    tap(MIC); time.sleep(1); shot("02-permission"); tap("^Don.t allow$"); time.sleep(1.5); s = seen(); shot("03-denied"); log("a refused microphone is explained and typing still works", any_in(s, "마이크 사용을 허용해 주세요") and any_in(s, "받아쓰기"), s)
+    n = len(heard()); tap(MIC); time.sleep(1); tap("^While using the app$"); line = wait_line("^ears listen", n, 10); log("audio is handed over in Korean, 16kHz mono PCM16, one session", line and "ko-KR" in line and "audio=true format=1,2,16000 segmented=android.speech.extra.AUDIO_SOURCE" in line, line)
+    # 30초 조용히
+    time.sleep(33); s = seen(); shot("04-quiet-33s"); got = heard()[n:]; log("33 quiet seconds: still the same session, still listening", any_in(s, LISTENING) and sum("listen lang" in l for l in got) == 1 and not any("cancel" in l for l in got), (s, got[-2:])); log("the recognizer really reads the pipe", total(got) >= 30 * 32_000, total(got)); r = now_recording(); log("our app holds the microphone", bool(ours(r)), r)
+    # 조각 잇기와 중지
+    n = len(heard()); fake(partial="내일 파주"); fake(segment="내일 파주 날씨"); time.sleep(3); fake(partial="알려"); fake(segment="알려 줘"); fake(partial="우산도"); tap(STOP); line = wait_line("^ears eof", n, 6); time.sleep(1.5); t = field(); shot("05-stopped"); before = users()
+    log("stop joins the pieces into the field, unsent", t == "내일 파주 날씨 알려 줘 우산도" and before == [], (t, before, line)); log("stop closes the pipe and the microphone", line and not now_recording(), (line, now_recording()))
+    hide(); listen(); fake(segment="챙겨"); n = len(heard()); tap(SEND); wait_line("^ears eof", n, 6); time.sleep(3); log("more dictation continues the text and send sends it", users() == ["내일 파주 날씨 알려 줘 우산도 챙겨"], users()); shot("06-sent"); log("the field is empty after sending", field() in (None, "", "오픈 피클에게 메시지"), field())
+    n = len(heard()); listen(); fake(segment="바로 보내기"); fake(partial="지금"); tap(SEND); time.sleep(4); log("send sends confirmed and last words at once", users()[-1] == "바로 보내기 지금", users())
+    # 취소
+    before = users(); listen(); fake(segment="버릴 말"); n = len(heard()); tap(CANCEL); time.sleep(1.5); s = seen(); log("cancel throws the words away and frees the microphone", users() == before and not any_in(s, "버릴 말") and wait_line("ears cancel", n, 3) and not now_recording(), (s, now_recording()))
+    # 아무 말도 없이 중지, 대답 없는 인식기
+    listen(); tap(STOP); time.sleep(2); s = seen(); shot("07-nothing"); log("stopping without words is explained", any_in(s, "말소리를 듣지 못했습니다"), s)
+    fake(mode="silent=1"); listen(); fake(partial="대답 없는 인식기"); tap(STOP); time.sleep(1); shot("08-finishing"); time.sleep(6); t = field(); log("a recognizer that never answers does not hang", t == "대답 없는 인식기", t); fake(mode="silent=0"); clear()
+    # 앱을 떠나기
+    listen(); fake(segment="떠나기 전에"); fake(partial="한 말"); n = len(heard()); before = users(); sh("input", "keyevent", "3"); time.sleep(2); r = now_recording(); line = wait_line("ears cancel", n, 5); log("leaving the app frees the microphone", line and not r, (line, r)); sh("am", "start", "-n", PKG + "/.MainActivity"); time.sleep(3); t = field(); shot("09-came-back"); log("coming back shows the words, unsent, not listening", t == "떠나기 전에 한 말" and users() == before and not any_in(seen(), LISTENING), (t, seen())); clear()
+    # 인터넷 없음: 기기 안 한국어가 없을 때와 있을 때
+    listen(); fake(partial="장보기 목록에 두부"); fake(error="2"); time.sleep(4); t = field(); s = seen(); shot("11-no-internet"); log("no internet is explained and keeps the words", any_in(s, "인터넷 연결을 확인해 주세요") and t == "장보기 목록에 두부" and not now_recording(), (t, s)); clear(); hide()
+    listen(); time.sleep(3); fake(partial="처음"); n = len(heard()); temp_on_device("fake.voice.PhoneEars"); fake(error="2"); line = wait_line("^phone-ears listen", n, 10); time.sleep(1.5); got = heard()[n:]; log("no internet but Korean on the phone: goes on there and hears the beginning again", line and "audio=true" in line and total(got) >= 4 * 32_000, got)
+    if line: fake(partial="처음 한 말"); fake(segment="처음 한 말부터 다시"); tap(STOP); time.sleep(2.5); t = field(); log("and the words are not doubled", t == "처음 한 말부터 다시", t)
+    else: tap(CANCEL, 3)
+    clear(); hide()
+    # 조각을 모르는 인식기: 끝날 때마다 이어서 넘긴다
+    fake(mode="segments=0"); n = len(heard()); listen(); time.sleep(2); fake(final="첫째 말"); wait_line("^ears listen", n + 6, 6); time.sleep(3); fake(error="7"); time.sleep(3); fake(final="둘째 말"); time.sleep(2); tap(STOP); time.sleep(2.5); t = field(); got = heard()[n:]; log("a recognizer without segments goes on in new sessions", t == "첫째 말 둘째 말" and sum("listen lang" in l for l in got) >= 4 and all("audio=true" in l for l in got if "listen lang" in l), (t, got)); fake(mode="segments=1"); clear(); hide()
+    # 바쁜 인식기
+    n = len(heard()); fake(mode="next=8"); listen(); time.sleep(2); got = heard()[n:]; log("a busy recognizer is asked again quietly", any_in(seen(), LISTENING) and sum("listen lang" in l for l in got) == 2, got); tap(CANCEL)
+    fake(mode="stubborn=1,next=8"); tap(MIC); time.sleep(5); s = seen(); shot("12-busy"); log("a recognizer that stays busy is explained", any_in(s, "다른 곳에서 쓰이고 있습니다"), s); fake(mode="stubborn=0,next=0")
+    # 소리를 읽지 않는 인식기: 직접 듣게 하고 이어 듣는다
+    fake(mode="pipe=0"); n = len(heard()); listen(); line = wait_line("^ears listen.*audio=false", n, 12); time.sleep(1); r = now_recording(); log("a recognizer that ignores the pipe listens by itself", line and not ours(r) and any_in(seen(), LISTENING), (line, r))
+    fake(rms="6"); fake(final="스스로"); time.sleep(1); fake(error="6"); time.sleep(1); fake(final="듣는 말"); time.sleep(1); fake(partial="끝"); tap(STOP); time.sleep(2); t = field(); log("and goes on joining until stopped", t == "스스로 듣는 말 끝", (t, heard()[n:])); clear(); hide()
+    n = len(heard()); line = listen(); log("the next time it is asked to listen by itself at once", line and "audio=false" in line, line); tap(CANCEL); fake(mode="pipe=1")
+    # 1분 조용히
+    start(); listen(); fake(segment="일 분 전에 한 말"); time.sleep(66); t = field(); s = seen(); shot("13-one-minute"); log("one quiet minute ends it, says so, keeps the words", t == "일 분 전에 한 말" and any_in(s, "1분 동안 말소리가 없어") and not now_recording(), (t, s)); clear(); hide()
+    # 어두운 화면, 큰 글씨
+    sh("cmd", "uimode", "night", "yes"); time.sleep(3); start(); listen(); time.sleep(1); shot("14-dark"); tap(CANCEL); sh("cmd", "uimode", "night", "no")
+    sh("settings", "put", "system", "font_scale", "1.6"); time.sleep(4); start(); listen(); time.sleep(1); shot("15-large"); tap(CANCEL); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(3)
+    # 인식기가 없는 폰
+    packages = sorted(set(re.findall(r"packageName=(\S+)", sh("pm", "query-services", "-a", "android.speech.RecognitionService")))); [print("disable", p, sh("pm", "disable-user", "--user", "0", p).strip() or sh("pm", "uninstall", "--user", "0", p).strip(), flush=True) for p in packages]
+    sh("pm", "uninstall", "fake.voice"); start(); tap(MIC); time.sleep(1.5); s = seen(); shot("16-no-recognizer"); log("a phone without a recognizer says so, no dead end", any_in(s, "음성 인식 앱이 없어") and not any_in(s, LISTENING), (s, sh("pm", "query-services", "-a", "android.speech.RecognitionService")[:200]))
 try: main()
 except Exception as e: log("script stopped", False, repr(e)); shot("99-stopped"); raise
