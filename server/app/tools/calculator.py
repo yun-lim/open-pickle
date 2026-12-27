@@ -154,26 +154,13 @@ class _Reader:
             # 23:50 - (23:10 + 50분) 은 10분 늦은 것이다. 하루 이상 걸렸으면 몇째 날인지 몰라 도착한 날로 본다.
             days = int(start.count // DAY) - max(int(end.count // DAY), 0)
             if days <= 0 or start.count - start.written < DAY:
-                days = int(end.written < start.written)
+                # 23:50 - 24:10 은 24시를 넘겨 적었으니 앞 시각이 그 전날이다. 06:00 - 24:00 은 그날 아침이다.
+                late = start.written >= DAY and 2 * count > -DAY
+                days = int(end.written < start.written and not late)
         count += days * DAY
-        if days > 1:
-            seen, if_not = f"앞 시각을 {days:,}일 뒤로 계산", "하루 앞이면"
-        elif days:
-            seen, if_not = "자정을 넘긴 것으로 계산", "같은 날이면"
-        elif count >= DAY:
-            seen, if_not = "하루 이상 벌어진 것으로 계산", "하루를 빼면"
-        elif count >= NEARLY_A_DAY:
-            seen, if_not = "같은 날로 계산", "뒤 시각이 다음 날이면"
-        elif count < 0 and end.count < DAY <= start.count:
-            seen, if_not = "앞 시각을 출발한 날로 계산", "다음 날이면"
-        else:
-            return Minutes(count)
-        if NEARLY_A_DAY <= count < 2 * DAY:
-            seen += f". {if_not} {_shown(Minutes(count - DAY))}"
-        elif count < 0 and not days:
-            seen += f". {if_not} {_shown(Minutes(count + DAY))}"
-        if seen not in self.note:
-            self.note += f" ({seen})"
+        note = _gap_note(count, days, crossed=end.count < DAY <= start.count)
+        if note not in self.note:
+            self.note += note
         return Minutes(count)
 
     def products(self) -> Value:
@@ -226,7 +213,8 @@ class _Reader:
             return self.length(Decimal(text.replace(",", "")))
         if kind == "clock":
             hour, minute = map(int, text.split(":"))
-            if minute > 59 or hour * 60 + minute > DAY:
+            # 24:05 와 25:30 은 다음 날 00:05 와 01:30 이다.
+            if minute > 59 or hour > 29:
                 raise ToolError(f"없는 시각입니다: {text}")
             clock = Decimal(hour * 60 + minute)
             return Minutes(clock, clock=True, written=clock)
@@ -296,6 +284,31 @@ def _multiply(left: Value, right: Value, sign: str) -> Value:
         return Minutes(_number(_multiply(left.count, right, sign)))
     left, right = _number(left), _number(right)
     return _checked(left * right if sign == "*" else left / right)
+
+
+def _gap_note(count: Decimal, days: int, crossed: bool) -> str:
+    """시각끼리의 차이에 붙일 말. 앞 시각을 며칠 뒤로 보았는지와, 다른 날이면 얼마인지."""
+    # 모델이 -10분 을 10분 남은 것으로 읽은 일이 있어 늦었다는 것을 말로도 적는다.
+    parts = [f"뒤 시각이 {_shown_minutes(Minutes(-count))} 늦음"] if count < 0 else []
+    other = count - DAY if NEARLY_A_DAY <= count < 2 * DAY else None
+    if days > 1:
+        parts.append(f"앞 시각을 {days:,}일 뒤로 계산")
+        other_day = "하루 앞이면"
+    elif days:
+        parts.append("자정을 넘긴 것으로 계산")
+        other_day = "같은 날이면"
+    elif count >= DAY:
+        parts.append("하루 이상 벌어진 것으로 계산")
+        other_day = "하루를 빼면"
+    elif count >= NEARLY_A_DAY:
+        parts.append("같은 날로 계산")
+        other_day = "뒤 시각이 다음 날이면"
+    elif count < 0 and crossed:
+        parts.append("앞 시각을 출발한 날로 계산")
+        other_day, other = "다음 날이면", count + DAY
+    if other is not None:
+        parts.append(f"{other_day} {_shown_minutes(Minutes(abs(other)))}{' 늦음' if other < 0 else ''}")
+    return f" ({'. '.join(parts)})" if parts else ""
 
 
 def _add_minutes(left: Value, right: Value, sign: str) -> Minutes:
@@ -417,8 +430,8 @@ def build_calculator_tool() -> Tool:
                 "시각은 24시간으로 HH:MM, 걸리는 시간은 35분이나 1시간 20분처럼 적는다. "
                 "'11:00 + 35분' 은 시각을, '19:10 - 11:20' 은 걸린 시간을 돌려준다. "
                 "'06:30 - 23:50' 처럼 앞 시각이 이르면 다음 날로 본다. "
-                "늦는지 볼 때는 '23:50 - (23:10 + 50분)' 처럼 약속 - (출발 + 걸리는 시간) 을 한 식으로 적는다. "
-                "음수면 그만큼 늦는다. "
+                "늦는지 볼 때는 '출발 + 걸리는 시간' 으로 도착 시각을, '약속 - (출발 + 걸리는 시간)' 으로 남는 시간을 "
+                "함께 계산한다. 음수면 그만큼 늦는다. "
                 "걸린 시간에 시급을 곱할 때는 '(18:00 - 09:00) / 1시간 * 12000' 처럼 적는다."
             ),
             parameters={
