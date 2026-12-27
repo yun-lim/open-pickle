@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
 NOT_SEARCHED = "⚠️ 이번에는 찾아보지 못한 채 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
 UNSEEN = "(열어 보지 못한 주소)"
+NOT_ON_THE_LIST = "실행된 툴 목록에 없는 일은 하지 않은 것이니, 했다고 쓰지 말고 못 했다고 적는다."
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
@@ -93,13 +95,16 @@ class Doubts:
         return bool(self.claim or self.links or self.unsearched)
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
-        """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 다시 바꾸지 못하게 한다."""
+        """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 그 일을 되풀이하지 않게 한다."""
         lines = ["[답 확인] 방금 쓴 답을 실제 기록과 맞춰 봤다. 사용자는 이 확인을 모른다."]
-        titles = ", ".join(dict.fromkeys(done)) or "없음"
+        times = Counter(done)
+        titles = ", ".join(times) or "없음"
         if changed:
+            # 같은 툴로 할 일이 둘인데 하나만 했으면 횟수로만 알 수 있다.
+            ran = ", ".join(f"{title} {count}번" for title, count in times.items())
             lines.append(
-                f"- 이번 요청에서 이미 실행된 툴: {titles}. 등록·전송·저장처럼 바꾼 일은 끝났으므로 다시 하지 않고, "
-                "다시 쓰는 답에도 한 일로 적는다."
+                f"- 이번 요청에서 이미 실행된 툴: {ran}. 이 일은 다시 하지 않고, 다시 쓰는 답에도 한 일로 적는다. "
+                f"{NOT_ON_THE_LIST}"
             )
         if self.claim:
             lines.append(

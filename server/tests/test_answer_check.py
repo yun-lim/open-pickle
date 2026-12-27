@@ -141,6 +141,9 @@ def test_a_web_search_is_no_ground_for_our_own_record(text):
         "내일은 비 소식이 없습니다.",
         "기억해 두었던 대로 땅콩은 뺐어요.",
         "달빛병원이에요. 9월 1일 기록에 있어요.",
+        "말씀하신 목록에는 없습니다.",
+        "내일 예약은 없습니다.",
+        "그 집은 이제 없습니다.",
         "```\n검색 결과가 없습니다.\n```",
     ],
 )
@@ -232,18 +235,70 @@ def test_what_was_done_is_not_done_again_while_rewriting(deepseek):  # noqa: F81
     assert ["add_event" in names for names in offered] == [True, True, False, False, False]
     assert all("memory_search" in names for names in offered)
     note = sent[2]["messages"][-1]["content"]
-    assert "이미 실행된 툴: add_event" in note and "다시 하지 않고" in note
+    assert "이미 실행된 툴: add_event 1번" in note and "다시 하지 않고" in note
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][1]
+    assert all("했다고 쓰지 말고 못 했다고 적는다" in said for said in (note, told))
 
 
 def test_a_risk_seen_only_in_the_arguments_is_not_repeated_either(deepseek):  # noqa: F811
-    click = tool_reply("act", '{"text": "주문하기"}')
-    client, _ = deepseek(
-        [tool_reply("add_event"), text_reply("등록했습니다. 기록에서 못 찾았어요."), click, text_reply("등록했습니다.")]
+    """인자를 봐야 바꾸는 일인지 아는 툴은 읽기로는 계속 쓰고, 이미 한 일만 되풀이하지 않는다."""
+    order, look = (tool_reply("act", json.dumps({"text": x})) for x in ("주문하기", "주문 내역"))
+    client, sent = deepseek(
+        [order, text_reply("주문했습니다. https://made.example/up"), order, look, text_reply("주문했습니다.")],
+        auto_approve_max_risk="medium",
     )
-    add_tool(client, "add_event", changes=True)
-    ran = add_tool(client, "act", assess=lambda arguments: RiskLevel.HIGH)
+    ran = add_tool(
+        client,
+        "act",
+        assess=lambda arguments: RiskLevel.MEDIUM if "하기" in arguments["text"] else RiskLevel.LOW,
+    )
+    text, _ = ask(client, "주문해 줘")
+    assert text == "주문했습니다." and [x["text"] for x in ran] == ["주문하기", "주문 내역"]
+    assert len(sent) == 5
+
+
+@pytest.mark.parametrize(
+    ("done", "first", "missing", "final"),
+    [
+        (
+            "add_event",
+            "일정을 등록했습니다. 자세한 곳은 https://made.example/up 입니다.",
+            ["send_mail"],
+            "일정을 등록하고 메일을 보냈습니다.",
+        ),
+        (
+            "add_event",
+            "일정은 등록했지만 치과를 기록에서 못 찾아 메일은 못 보냈어요.",
+            ["memory_search", "send_mail"],
+            "일정을 등록하고 하늘치과에 메일을 보냈습니다.",
+        ),
+        (
+            "memory_save",
+            "기억해 두었습니다. 전화번호는 기록에서 못 찾았어요.",
+            ["memory_search", "add_event"],
+            "기억해 두었고, 전화번호를 적어 일정을 등록했습니다.",
+        ),
+    ],
+)
+def test_what_was_not_done_yet_can_be_done_while_rewriting(deepseek, done, first, missing, final):  # noqa: F811
+    calls = [tool_reply(name) for name in (*missing, done)]
+    client, sent = deepseek([tool_reply(done), text_reply(first), *calls, text_reply(final)])
+    ran = {
+        name: add_tool(client, name, changes=name != "memory_search") for name in (done, *missing)
+    }
     text, _ = ask(client)
-    assert text == "등록했습니다." and ran == []
+    assert text == final and {name: len(times) for name, times in ran.items()} == dict.fromkeys(ran, 1)
+    offered = {t["function"]["name"] for t in sent[2]["tools"]}
+    assert done not in offered and offered >= set(missing)
+
+
+def test_two_things_that_were_only_claimed_are_both_done(deepseek):  # noqa: F811
+    """한 일이 없던 답을 고칠 때는 같은 툴로 여러 가지를 할 수 있다."""
+    adds = [tool_reply("add_event", json.dumps({"title": x})) for x in ("치과", "안과")]
+    client, _ = deepseek([text_reply(LIE), *adds, text_reply("둘 다 등록했습니다.")])
+    ran = add_tool(client, "add_event", changes=True)
+    text, _ = ask(client)
+    assert text == "둘 다 등록했습니다." and [x["title"] for x in ran] == ["치과", "안과"]
 
 
 def test_what_is_missing_from_the_users_own_text_is_left_to_the_model(deepseek):  # noqa: F811
