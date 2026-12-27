@@ -62,6 +62,29 @@ internal class RuntimeHttpException(val status: Int, body: String) : IOException
 }
 
 /** 매 전송마다 새로 만드는 멱등키. 같은 초안의 재시도는 이 값을 그대로 쓴다. */
+/** 대화 지우기 결과. */
+internal sealed interface ConversationDeleteResult {
+    data object Deleted : ConversationDeleteResult
+    data object NotFound : ConversationDeleteResult
+
+    /** 서버가 이유를 말해 준 경우(진행 중인 태스크·대기 중인 승인). 그대로 보여 준다. */
+    data class Busy(val message: String) : ConversationDeleteResult
+    data object Failed : ConversationDeleteResult
+}
+
+/** 대화 내보내기 결과. */
+internal sealed interface ConversationExportResult {
+    data class Exported(val name: String, val json: String) : ConversationExportResult
+    data object NotFound : ConversationExportResult
+    data object Failed : ConversationExportResult
+}
+
+/** 서버가 첨부에 붙이는 내려받기 파일 이름과 같은 규칙(`server/app/main.py` 의 export). */
+internal fun conversationExportName(conversationId: String): String {
+    val safe = conversationId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80).ifEmpty { "conversation" }
+    return "conversation-$safe.json"
+}
+
 internal fun newClientMessageId(): String = UUID.randomUUID().toString()
 
 /** An ambiguous response must not replay user chat or an approval decision. */
@@ -365,6 +388,49 @@ class RuntimeApiClient(
         val request = Request.Builder().url(url)
             .header("Authorization", "Bearer $apiToken").get().build()
         return json.decodeFromString(execute(request))
+    }
+
+    /**
+     * 대화 하나를 지운다. 204 면 지워졌다. 진행 중인 태스크나 대기 중인 승인이 걸려 있으면
+     * 409 로 이유가 오므로 그 문장을 그대로 사용자에게 보여 준다.
+     */
+    internal suspend fun deleteConversation(conversationId: String): ConversationDeleteResult {
+        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
+            .addPathSegment(conversationId).build()
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $apiToken").delete().build()
+        return try {
+            execute(request)
+            ConversationDeleteResult.Deleted
+        } catch (error: RuntimeHttpException) {
+            when (error.status) {
+                404 -> ConversationDeleteResult.NotFound
+                409 -> ConversationDeleteResult.Busy(
+                    error.errorMessage ?: "답을 마친 뒤 지울 수 있습니다.",
+                )
+                else -> ConversationDeleteResult.Failed
+            }
+        } catch (_: IOException) {
+            ConversationDeleteResult.Failed
+        }
+    }
+
+    /** 대화 전체 기록(JSON)을 받는다. 첨부 본문은 들어 있지 않다. */
+    internal suspend fun exportConversation(conversationId: String): ConversationExportResult {
+        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
+            .addPathSegment(conversationId).addPathSegment("export").build()
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $apiToken").get().build()
+        return try {
+            ConversationExportResult.Exported(
+                name = conversationExportName(conversationId),
+                json = execute(request),
+            )
+        } catch (error: RuntimeHttpException) {
+            if (error.status == 404) ConversationExportResult.NotFound else ConversationExportResult.Failed
+        } catch (_: IOException) {
+            ConversationExportResult.Failed
+        }
     }
 
     suspend fun getTask(taskId: String): TaskDto =
