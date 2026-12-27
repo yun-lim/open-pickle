@@ -139,8 +139,8 @@ private fun LiveLine(
     val text = liveText(live, link)
     val working = live.phase == LivePhase.Working && link == LiveLink.Online
     var seconds by remember(live.since) { mutableLongStateOf((clock() - live.since) / 1_000) }
-    LaunchedEffect(live.since, clock) {
-        while (true) {
+    LaunchedEffect(live.since, working, clock) {
+        while (working) {
             val elapsed = clock() - live.since
             seconds = elapsed / 1_000
             delay(1_000 - elapsed.mod(1_000L))
