@@ -12,7 +12,7 @@ app/src/main/java/com/openpickle/app/
 ├── ui/ChatScreen.kt               채팅 말풍선 + 승인 카드(승인/거절)
 ├── data/ConnectionSettings.kt     서버 주소·토큰 검증과 저장
 ├── ui/ConnectionSettingsDialog.kt 서버 연결 설정 창
-└── service/VoiceSessionService.kt 포그라운드 음성 세션 (Week 1 스텁)
+└── ui/Voice.kt                    말로 묻기, 답을 소리로 읽기
 ```
 
 ## 폰에 설치하기
@@ -31,6 +31,14 @@ CI 는 실행마다 다른 디버그 키로 서명합니다. "앱이 설치되�
 
 실기기를 USB 로 연결해 테스트할 때는 `adb reverse tcp:8000 tcp:8000` 을 실행하고 주소에 `http://127.0.0.1:8000` 을 넣습니다.
 
+## 말로 묻기
+
+입력 칸의 마이크를 누르고 말하면, 말을 멈췄을 때 보내고 답을 소리로 읽습니다. 글로 물은 답은 읽지 않습니다.
+
+- 휴대폰에 설치된 음성 인식과 읽어 주기를 씁니다. 오픈 피클 서버에는 글만 갑니다. 음성 인식 앱(예: Google)은 소리를 자기 서버로 보낼 수 있습니다.
+- 주소, 출처 이름표, 실행 기록은 읽지 않고, 긴 답은 앞부분만 읽습니다. 화면에는 모두 나옵니다.
+- 승인은 말로 받지 않습니다. 승인이 필요하다고 읽어 주면 화면에서 확인하고 누릅니다.
+
 ## 빌드
 
 ```bash
@@ -47,13 +55,12 @@ bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | 권한 | 이유 |
 | --- | --- |
 | `INTERNET`, `ACCESS_NETWORK_STATE` | 개인 런타임 통신 |
-| `RECORD_AUDIO` | 음성 세션 |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE` | 백그라운드 음성 세션 |
+| `RECORD_AUDIO` | 말로 묻기. 마이크를 처음 누를 때 묻는다 |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | 앱을 닫아도 알림 받기 |
 | `POST_NOTIFICATIONS` | 승인 요청/완료 알림 |
 | `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` | AR 글래스 BLE 허브 확장 포인트 (미사용이어도 동작) |
 
 ## Week 1 에서 아직 스텁인 것
 
-- `VoiceSessionService`: 포그라운드 알림·상태까지. 오디오 브리지(#12)가 생기면 화면에 버튼과 마이크 권한 요청을 다시 연결합니다.
 - `ChatScreen`: 실시간 연결 상태를 표시하고, 재연결 때 대기 승인을 다시 가져옵니다. 승인 결정과 채팅 전송은 자동으로 재시도하지 않습니다. 알림 리스너/outbox 폴링은 Day 7.
 - BLE 글래스 허브 없음 (Week 2).

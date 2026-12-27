@@ -27,7 +27,7 @@
 │  MainActivity ── ChatScreen ──┬─ ChatBubble 목록 (스트리밍)                     │
 │                               ├─ ApprovalCard (승인/거절 터치)                  │
 │                               └─ RuntimeApiClient (OkHttp + kotlinx.serialization)
-│  VoiceSessionService (포그라운드, 마이크)                                        │
+│  Voice (휴대폰의 음성 인식과 읽어 주기)                                           │
 │  BLE 허브 확장 포인트 (AR 글래스 — Week 2)                                       │
 │  ※ 보관하는 비밀: Bearer 페어링 토큰 하나. 모델 키·대화 DB 없음.                    │
 └───────────────┬───────────────────────────────────────────┬──────────────────┘
@@ -63,14 +63,14 @@
 
 ### 3.1 Thin Android APK (`android/`)
 
-- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 음성 세션 포그라운드 서비스, AR 글래스 BLE 허브.
+- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 말로 묻고 듣기, AR 글래스 BLE 허브.
 - **핵심 파일**
   - `MainActivity.kt` — Compose 진입점, 런타임 권한 요청(마이크·알림), `RuntimeApiClient` 생성
   - `data/RuntimeApiClient.kt` — REST(OkHttp) + `/ws/chat` WebSocket(Flow)
-  - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태, 음성 세션 토글
-  - `service/VoiceSessionService.kt` — `foregroundServiceType="microphone"` 포그라운드 서비스 (Week 1 스텁)
+  - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태
+  - `ui/Voice.kt` — 휴대폰의 음성 인식으로 듣고(`VoiceInput`), 답을 읽을 글로 바꿔 소리 낸다(`VoiceOutput`)
 - **권한(최소)**: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`,
-  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
+  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
 - **네트워크 보안**: `network_security_config.xml` — 평문 HTTP 는 `localhost`, `10.0.2.2`, `*.ts.net` 만 허용. 그 외는 HTTPS 강제.
 - **비밀 관리**: 앱은 `OPEN_PICKLE_API_TOKEN` 하나만 `BuildConfig` 로 주입받는다.
   모델 API 키는 절대 앱에 넣지 않는다.
@@ -325,10 +325,14 @@ Runtime: approval.decided_at 기록 → task running → 툴 실행 → chat.com
         └─ [거절] 또는 TTL 만료 → approval rejected/expired → task canceled (기본 거절, 선택적인 툴은 §3.4 참고)
 ```
 
-### 4.3 음성 세션 (Day 5 완성)
+### 4.3 음성
+
+말로 묻기는 휴대폰의 음성 인식이 글로 바꾼 뒤 `spoken: true` 로 보낸다. 서버는 그 메시지에만 듣기 좋은 짧은 답을 부탁하고, 앱은 답이 끝나면 주소와 실행 기록을 뺀 글을 소리로 읽는다. 승인은 화면에서만 한다.
+
+아래의 실시간 음성 세션은 아직 스텁이다.
 
 ```text
-App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id, token, relay_websocket_url}
+App ── POST /api/v1/voice/sessions ──► {session_id, token, relay_websocket_url}
         │ AudioRecord 16kHz PCM16
         ▼
    WSS /ws/voice?session_id&token  ◄──►  Runtime 오디오 브리지  ◄──►  Gemini Live (BYOK)

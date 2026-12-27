@@ -18,6 +18,12 @@ class VoiceTest {
     }
 
     @Test
+    fun `열어 보지 못한 주소라는 표시는 주소와 함께 뺀다`() {
+        val spoken = spokenText("[민원24](https://www.gov.kr/a) (열어 보지 못한 주소)에서 신청하세요.\n근거: https://www.gov.kr/a (열어 보지 못한 주소)")
+        assertEquals("민원24 에서 신청하세요.", spoken)
+    }
+
+    @Test
     fun `실행 기록은 읽지 않는다`() {
         assertEquals("일정을 넣었습니다.", spokenText("일정을 넣었습니다.\n\n[실행 기록]\n- 일정 추가: 완료"))
         assertEquals("", spokenText("[실행 기록]\n- 일정 추가: 완료"))
