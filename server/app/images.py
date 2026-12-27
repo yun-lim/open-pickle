@@ -366,6 +366,7 @@ class ImageMaker:
             changes=True,
             confirm_after_untrusted=True,
             asked_with=MEDIA_ASKED.pattern,
+            for_pictures=True,
             optional=True,
             describe=_describe,
         )

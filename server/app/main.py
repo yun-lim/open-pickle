@@ -788,6 +788,9 @@ async def _run_chat(
             context="\n\n".join(filter(None, [now, memories, history.summary])),
             read_untrusted=origin.read_untrusted,
             asked=asked,
+            # 문서를 함께 붙였으면 그 글이 시킨 것일 수 있다.
+            about_picture=all(file.kind == "image" for file in files)
+            and (bool(files) or history.after_picture),
             known=history.known,
             answer_is_notice=answer_is_notice,
             already_read=already_read,
@@ -994,6 +997,8 @@ class History:
     ended: str = ""
     # messages 보다 앞선 대화의 요약. 시스템 프롬프트 뒤에 붙인다.
     summary: str = ""
+    # 바로 앞의 비서 답에 만든 그림이 붙어 있는지
+    after_picture: bool = False
 
 
 async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
@@ -1023,6 +1028,9 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         # 요약한 대화에 외부 글을 읽은 답이 있었을 수 있다.
         result.read_untrusted = True
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
+    last_answer = next((m for m in reversed(messages) if m.role == "assistant"), None)
+    if last_answer is not None:
+        result.after_picture = any(file.kind == "image" for file in last_answer.attachments)
     history = result.messages
     pending_tools: list[str] = []
     unanswered: s.ChatMessage | None = None
