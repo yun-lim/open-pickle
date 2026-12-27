@@ -1,33 +1,875 @@
-diff --git a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
-index 6bb3b34..e3db0a0 100644
---- a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
-+++ b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
-@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
- import androidx.compose.runtime.rememberCoroutineScope
- import androidx.compose.runtime.rememberUpdatedState
- import androidx.compose.runtime.setValue
-+import androidx.compose.runtime.snapshotFlow
- import androidx.compose.runtime.withFrameNanos
- import androidx.compose.ui.Alignment
- import androidx.compose.ui.Modifier
-@@ -77,6 +78,7 @@ import com.openpickle.app.R
- import com.openpickle.app.ui.theme.LocalOpenPickleColors
- import com.openpickle.app.ui.theme.tabular
- import kotlinx.coroutines.delay
-+import kotlinx.coroutines.flow.first
- import kotlinx.coroutines.launch
- 
- /** 되돌릴 수 없는 일을 하기 전에 한 번 더 묻는 말과 버튼. */
-@@ -120,6 +122,12 @@ internal fun OpenPickleSheet(
-         skipPartiallyExpanded = true,
-         confirmValueChange = confirmValueChange,
+diff --git a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
+index f61e286..1b7ebc4 100644
+--- a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
++++ b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
+@@ -129,6 +129,7 @@ class RuntimeApiClient(
+         @SerialName("client_message_id") val clientMessageId: String? = null,
+         val text: String,
+         @SerialName("file_ids") val fileIds: List<String> = emptyList(),
++        @SerialName("reply_to_message_id") val replyTo: String? = null,
+         val stream: Boolean = true,
      )
-+    // material3 1.3.1은 시트가 막 다 열린 순간 내용의 높이가 바뀌면 시트를 닫힌 것으로 기억한다. 그러면 다음에
-+    // 내용이 바뀔 때 시트가 화면 밖으로 사라지고 빈 창만 앱을 덮으므로, 열린 것으로 기억할 때까지 다시 연다.
-+    LaunchedEffect(sheetState) {
-+        snapshotFlow { sheetState.targetValue }.first { it != SheetValue.Hidden }
-+        while (!sheetState.isVisible) sheetState.show()
+ 
+@@ -167,6 +168,9 @@ class RuntimeApiClient(
+         @SerialName("task_id") val taskId: String? = null,
+         @SerialName("created_at") val createdAt: String = "",
+         val attachments: List<FileDto> = emptyList(),
++        @SerialName("reply_to_message_id") val replyTo: String? = null,
++        /** 하던 답에 합쳐진 말이면 그 답의 태스크 id. */
++        @SerialName("answered_by_task_id") val answeredBy: String? = null,
+     )
+ 
+     /** items 는 오래된 순이다. [nextCursor] 로 그보다 앞의 메시지를 이어 받고, null 이면 더 없다. */
+@@ -329,12 +333,14 @@ class RuntimeApiClient(
+     /**
+      * 채팅 메시지 전송. 스트리밍 응답은 [chatEvents] 로 수신한다.
+      * [clientMessageId] 는 같은 초안을 다시 보낼 때도 같은 값을 써서 서버가 중복 접수를 가릴 수 있게 한다.
++     * [replyTo] 는 답장한 글의 id 다. 이 필드를 모르는 옛 서버는 무시한다.
+      */
+     suspend fun sendMessage(
+         text: String,
+         conversationId: String? = null,
+         clientMessageId: String = newClientMessageId(),
+         fileIds: List<String> = emptyList(),
++        replyTo: String? = null,
+     ): ChatMessageResponse {
+         val payload = json.encodeToString(
+             ChatMessageRequest(
+@@ -342,6 +348,7 @@ class RuntimeApiClient(
+                 clientMessageId = clientMessageId,
+                 text = text,
+                 fileIds = fileIds,
++                replyTo = replyTo,
+             ),
+         )
+         val request = authed("/api/v1/chat/messages")
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt b/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt
+index f84cf87..35497da 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt
+@@ -2,10 +2,12 @@ package com.openpickle.app.ui
+ 
+ import android.content.ActivityNotFoundException
+ import android.net.Uri
++import androidx.compose.foundation.ExperimentalFoundationApi
+ import androidx.compose.foundation.Image
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.border
+ import androidx.compose.foundation.clickable
++import androidx.compose.foundation.combinedClickable
+ import androidx.compose.foundation.horizontalScroll
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+@@ -216,20 +218,27 @@ internal fun MessageFiles(
+     alignment: Alignment.Horizontal,
+     onProblem: (String) -> Unit,
+     modifier: Modifier = Modifier,
++    onReply: (() -> Unit)? = null,
+ ) {
+     val (photos, others) = attachments.partition { it.kind == "image" }
+     Column(modifier, horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+         photos.chunked(2).forEach { pair ->
+             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+-                pair.forEach { PhotoTile(it, files, onProblem) }
++                pair.forEach { PhotoTile(it, files, onProblem, onReply) }
+             }
+         }
+-        others.forEach { FileCard(it, files, onProblem) }
++        others.forEach { FileCard(it, files, onProblem, onReply) }
+     }
+ }
+ 
++/** 파일을 누르면 열고, 꾹 누르면 그 글에 답장한다. */
++@OptIn(ExperimentalFoundationApi::class)
++private fun Modifier.openOrReply(onReply: (() -> Unit)?, onOpen: () -> Unit): Modifier = combinedClickable(
++    role = Role.Button, onClickLabel = "열기", onLongClickLabel = "답장", onLongClick = onReply, onClick = onOpen,
++)
++
+ @Composable
+-private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
++private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit, onReply: (() -> Unit)?) {
+     val extras = LocalOpenPickleColors.current
+     val opener = rememberOpener(file, files, onProblem)
+     val thumbnail = rememberThumbnail(file, files)
+@@ -239,7 +248,7 @@ private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String
+             .clip(MaterialTheme.shapes.medium)
+             .background(extras.surfaceSubtle)
+             .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
+-            .clickable(role = Role.Button, onClickLabel = "열기") { opener.start(send = false) },
++            .openOrReply(onReply) { opener.start(send = false) },
+         contentAlignment = Alignment.Center,
+     ) {
+         if (thumbnail != null) {
+@@ -254,7 +263,7 @@ private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String
+ }
+ 
+ @Composable
+-private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
++private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit, onReply: (() -> Unit)?) {
+     val extras = LocalOpenPickleColors.current
+     val opener = rememberOpener(file, files, onProblem)
+     Row(
+@@ -264,7 +273,7 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String)
+             .clip(MaterialTheme.shapes.medium)
+             .background(extras.card)
+             .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
+-            .clickable(role = Role.Button, onClickLabel = "열기") { opener.start(send = false) }
++            .openOrReply(onReply) { opener.start(send = false) }
+             .padding(start = 14.dp),
+         verticalAlignment = Alignment.CenterVertically,
+     ) {
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
+index c2fc2e1..017e896 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
+@@ -108,6 +108,10 @@ internal data class ChatBubble(
+     val taskId: String? = null,
+     /** 서버 시각으로 이 뒤에 보냈다. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
+     val sentAfter: Instant? = null,
++    /** 이 글이 답장한 글의 id. */
++    val replyTo: String? = null,
++    /** 하던 답에 합쳐진 말이면 그 답의 태스크 id. 이 말의 태스크에는 따로 답이 없다. */
++    val answeredBy: String? = null,
+ )
+ 
+ /** Rejected 는 서버가 거절한 것, NotSent 는 서버에 닿지 못해 보내지 않은 것, Unconfirmed 는 결과를 모르는 것. */
+@@ -119,6 +123,7 @@ internal data class FailedChatDraft(
+     val bubbleId: String,
+     val clientMessageId: String,
+     val attachments: List<FileDto> = emptyList(),
++    val replyTo: String? = null,
+ )
+ 
+ internal enum class ConnectionTone { Connected, Pending, Failed }
+@@ -196,9 +201,16 @@ internal fun ConnectionStatusLine(status: ConnectionStatus, canRetryNow: Boolean
+ }
+ 
+ @Composable
+-internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onProblem: (String) -> Unit = {}) {
++internal fun BubbleRow(
++    bubble: ChatBubble,
++    files: AttachmentFiles? = null,
++    quote: Quote? = null,
++    onOpenQuote: (String) -> Unit = {},
++    onReply: (() -> Unit)? = null,
++    onProblem: (String) -> Unit = {},
++) = ReplyMenu(onReply) {
+     when {
+-        bubble.fromUser -> UserBubbleRow(bubble, files, onProblem)
++        bubble.fromUser -> UserBubbleRow(bubble, files, quote, onOpenQuote, onReply, onProblem)
+         bubble.isError -> Row(
+             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+             horizontalArrangement = Arrangement.spacedBy(8.dp),
+@@ -212,16 +224,24 @@ internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onPro
+             }
+         }
+         else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
+-            SelectionContainer { AssistantReplyText(bubble.text) }
++            quote?.let { QuoteLine(it, onOpenQuote) }
++            SelectionContainer(Modifier.replyAction(onReply)) { AssistantReplyText(bubble.text) }
+             if (bubble.attachments.isNotEmpty()) {
+-                MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
++                MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp), onReply)
+             }
+         }
+     }
+ }
+ 
+ @Composable
+-private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem: (String) -> Unit) {
++private fun UserBubbleRow(
++    bubble: ChatBubble,
++    files: AttachmentFiles?,
++    quote: Quote?,
++    onOpenQuote: (String) -> Unit,
++    onReply: (() -> Unit)?,
++    onProblem: (String) -> Unit,
++) {
+     val extras = LocalOpenPickleColors.current
+     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+         Column(
+@@ -229,11 +249,15 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
+             horizontalAlignment = Alignment.End,
+             verticalArrangement = Arrangement.spacedBy(6.dp),
+         ) {
+-            if (bubble.attachments.isNotEmpty()) MessageFiles(bubble.attachments, files, Alignment.End, onProblem)
++            quote?.let { QuoteLine(it, onOpenQuote) }
++            if (bubble.attachments.isNotEmpty()) {
++                MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onReply = onReply)
++            }
+             if (bubble.text.isNotBlank()) SelectionContainer {
+                 Text(
+                     bubble.text,
+                     modifier = Modifier
++                        .replyAction(onReply)
+                         .background(extras.userBubble, MaterialTheme.shapes.large)
+                         .padding(horizontal = 14.dp, vertical = 8.dp),
+                     style = ChatUserStyle,
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
+index 6230c09..fa9f3a6 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
+@@ -118,6 +118,7 @@ internal fun ChatScreen(
+     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
+     // 카메라를 쓰는 동안 앱이 꺼져도 쓰던 글과 고른 파일을 남긴다.
+     var input by rememberSaveable { mutableStateOf("") }
++    var replyingTo by rememberSaveable(stateSaver = QuoteSaver) { mutableStateOf(null) }
+     var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
+     var cameraPhoto by rememberSaveable { mutableStateOf("") }
+     var showAttach by remember { mutableStateOf(false) }
+@@ -175,6 +176,7 @@ internal fun ChatScreen(
+     }
+     val lastBubble = bubbles.lastOrNull()
+     val rows = remember(bubbles) { chatRows(bubbles) }
++    val quotes = remember(bubbles) { quotes(bubbles) }
+     val currentRows by rememberUpdatedState(rows)
+     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
+ 
+@@ -187,6 +189,19 @@ internal fun ChatScreen(
+         return if (card >= 0) head + currentRows.size + card else -1
+     }
+ 
++    fun goTo(messageId: String) {
++        val index = rowIndex("$CHAT_KEY$messageId")
++        if (index < 0) return
++        approvalInView.leave()
++        scope.launch { listState.animateScrollToItem(index) }
 +    }
-     val close: () -> Unit = {
-         if (canDismiss) {
-             scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnDismiss() }
++
++    fun replyTo(bubble: ChatBubble) {
++        replyingTo = quoteOf(bubble)
++        // 입력 칸으로 옮기면 골라 둔 글도 풀린다.
++        runCatching { inputFocus.requestFocus() }
++    }
++
+     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
+     val listed = remember(rows, olderCursor == null) { Any() }
+     val drawn = remember { arrayOf(listed) }
+@@ -432,6 +447,7 @@ internal fun ChatScreen(
+         text: String,
+         attachments: List<FileDto>,
+         clientMessageId: String,
++        replyTo: String?,
+     ) {
+         sending = true
+         completedWhileSending = null
+@@ -441,10 +457,10 @@ internal fun ChatScreen(
+                 chat = openChat()
+                 // 지난 글을 읽기 전에 보냈으면 이 채팅이 마지막으로 바뀐 때까지는 옛 글로 본다.
+                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(sentAfter = it.sentAfter ?: chatChangedAt) else it }
+-                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
+-                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments), res.messageId)
++                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id }, replyTo)
++                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments, replyTo = replyTo), res.messageId)
+                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
+-                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt))
++                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt), res.taskId)
+                 if (completedWhileSending != res.taskId) taskStatus = PREPARING
+             } catch (error: Exception) {
+                 if (error !is IOException && error !is IllegalArgumentException) throw error
+@@ -455,7 +471,7 @@ internal fun ChatScreen(
+                     else -> ChatDeliveryIssue.Unconfirmed
+                 }
+                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
+-                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
++                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments, replyTo)
+             } finally {
+                 sending = false
+             }
+@@ -466,14 +482,16 @@ internal fun ChatScreen(
+         val text = input.trim()
+         val attachments = drafts.mapNotNull { it.uploaded }
+         if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
++        val quoted = replyingTo?.id
+         input = ""
+         drafts = emptyList()
++        replyingTo = null
+         val bubbleId = "u-${nextLocalId++}"
+         answerWhenSent = answerInProgress(bubbles)
+-        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now()))
++        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now(), quoted))
+         followLatest = true
+         followBeforeApproval = true
+-        dispatchSend(bubbleId, text, attachments, newClientMessageId())
++        dispatchSend(bubbleId, text, attachments, newClientMessageId(), quoted)
+     }
+ 
+     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
+@@ -485,7 +503,7 @@ internal fun ChatScreen(
+         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
+         followLatest = true
+         followBeforeApproval = true
+-        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)
++        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, draft.replyTo)
+     }
+ 
+     SideEffect {
+@@ -653,6 +671,17 @@ internal fun ChatScreen(
+                                 if (d.task.status == "failed" || d.task.status == "canceled") {
+                                     bubbles = stopWriting(bubbles, serverTime(event.ts) ?: Instant.now(), d.task.id)
+                                 }
++                                if (endedWithoutAnswer(bubbles, d.task)) {
++                                    // 하던 답에 합쳐진 말이면 그 답의 상태 줄을 그대로 둔다.
++                                    scope.launch {
++                                        syncHistory()
++                                        if (bubbles.none { it.taskId == d.task.id && it.answeredBy != null }) {
++                                            taskStatus = restingStatus()
++                                            toolProgress = null
++                                        }
++                                    }
++                                    return@collect
++                                }
+                                 // 실패·취소로 끝나면 chat.completed 가 오지 않고, 승인을 기다리는 동안에는 도는 툴이 없다.
+                                 if (d.task.status != "queued" && d.task.status != "running") toolProgress = null
+                                 taskStatus = when (d.task.status) {
+@@ -752,7 +781,12 @@ internal fun ChatScreen(
+             items(rows, key = { it.key }, contentType = { (it as? ChatRow.Message)?.bubble?.fromUser }) { row ->
+                 when (row) {
+                     is ChatRow.Day -> DayRow(row.label)
+-                    is ChatRow.Message -> BubbleRow(row.bubble, files) { taskStatus = it }
++                    is ChatRow.Message -> BubbleRow(
++                        row.bubble, files,
++                        quote = quotes[row.bubble.id],
++                        onOpenQuote = { goTo(it) },
++                        onReply = if (canReply(row.bubble)) ({ replyTo(row.bubble) }) else null,
++                    ) { taskStatus = it }
+                 }
+             }
+             items(pendingApprovals.values.toList(), key = { "$APPROVAL_KEY${it.id}" }, contentType = { "approval" }) { approval ->
+@@ -797,6 +831,7 @@ internal fun ChatScreen(
+             )
+         }
+ 
++        replyingTo?.let { ReplyingLine(it, onCancel = { replyingTo = null }) }
+         if (voiceInput.listening) {
+             DictationBar(
+                 level = voiceInput.level,
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
+index 0191f9b..e882643 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
+@@ -108,11 +108,12 @@ internal fun confirmSent(
+     localId: String,
+     messageId: String,
+     createdAt: Instant?,
++    taskId: String? = null,
+ ): List<ChatBubble> {
+     val others = bubbles.filter { it.id != localId }
+     if (others.any { it.id == messageId }) return others
+     val sent = bubbles.firstOrNull { it.id == localId } ?: return bubbles
+-    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
++    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt, taskId = taskId))
+ }
+ 
+ /**
+@@ -125,9 +126,11 @@ internal fun newBubble(
+     attachments: List<FileDto>,
+     shown: List<ChatBubble>,
+     serverNow: Instant? = null,
++    replyTo: String? = null,
+ ): ChatBubble {
+     val last = shown.mapNotNull { it.createdAt }.maxOrNull()
+-    return ChatBubble(id, true, text, attachments = attachments, sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) })
++    val sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) }
++    return ChatBubble(id, true, text, attachments = attachments, sentAfter = sentAfter, replyTo = replyTo)
+ }
+ 
+ /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
+@@ -142,7 +145,7 @@ private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
+     .map {
+         ChatBubble(
+             id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments,
+-            createdAt = serverTime(it.createdAt), taskId = it.taskId,
++            createdAt = serverTime(it.createdAt), taskId = it.taskId, replyTo = it.replyTo, answeredBy = it.answeredBy,
+         )
+     }
+ 
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ReplyQuote.kt b/android/app/src/main/java/com/openpickle/app/ui/ReplyQuote.kt
+new file mode 100644
+index 0000000..ae3d0c0
+--- /dev/null
++++ b/android/app/src/main/java/com/openpickle/app/ui/ReplyQuote.kt
+@@ -0,0 +1,204 @@
++package com.openpickle.app.ui
++
++import android.graphics.Rect as AndroidRect
++import android.view.ActionMode
++import android.view.Menu
++import android.view.MenuItem
++import android.view.View
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.IntrinsicSize
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxHeight
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.saveable.listSaver
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.Rect
++import androidx.compose.ui.platform.LocalTextToolbar
++import androidx.compose.ui.platform.LocalView
++import androidx.compose.ui.platform.TextToolbar
++import androidx.compose.ui.platform.TextToolbarStatus
++import androidx.compose.ui.semantics.CustomAccessibilityAction
++import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.customActions
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import com.openpickle.app.R
++import com.openpickle.app.data.RuntimeApiClient.TaskDto
++import com.openpickle.app.ui.theme.LocalOpenPickleColors
++
++private const val REPLY = "답장"
++
++/** 다른 글이 가리키는 글 하나. [line] 은 그 글의 첫 줄이다. */
++internal data class Quote(val id: String, val line: String)
++
++/** 고른 글은 카메라를 쓰는 동안 앱이 꺼져도 남는다. */
++internal val QuoteSaver = listSaver<Quote?, String>(
++    save = { quote -> quote?.let { listOf(it.id, it.line) }.orEmpty() },
++    restore = { saved -> if (saved.size == 2) Quote(saved[0], saved[1]) else null },
++)
++
++internal fun quoteOf(bubble: ChatBubble): Quote {
++    val text = if (bubble.fromUser) bubble.text else replyPlainText(bubble.text)
++    val line = text.lineSequence().map(String::trim).firstOrNull(String::isNotEmpty)
++    return Quote(bubble.id, line ?: bubble.attachments.joinToString { it.name })
++}
++
++/** 서버에 저장된 글에만 답장할 수 있다. */
++internal fun canReply(bubble: ChatBubble): Boolean =
++    bubble.createdAt != null && !bubble.isError && bubble.deliveryIssue == null
++
++/** 따로 답이 없이 끝난 일인지. 하던 답에 합쳐진 말의 일이 그렇다. */
++internal fun endedWithoutAnswer(bubbles: List<ChatBubble>, task: TaskDto): Boolean =
++    task.status == "completed" && bubbles.none { !it.fromUser && it.taskId == task.id }
++
++/**
++ * 글 위에 한 줄로 보일 인용. 열쇠는 인용을 다는 글의 id 다.
++ * - 답장한 글에는 고른 글을 단다.
++ * - 답과 그 질문 사이에 다른 말이나 답이 끼면 답에 질문을 단다. 나중 말까지 합쳐 답했으면 달지 않는다.
++ * - 가리키는 글이 지워졌거나 아직 불러오지 않았으면 달지 않는다.
++ */
++internal fun quotes(bubbles: List<ChatBubble>): Map<String, Quote> = buildMap {
++    val byId = bubbles.associateBy { it.id }
++    val merged = bubbles.mapNotNullTo(HashSet()) { it.answeredBy }
++    val questions = HashMap<String, Int>()
++    bubbles.forEachIndexed { index, bubble ->
++        val task = bubble.taskId
++        if (bubble.fromUser) {
++            bubble.replyTo?.let(byId::get)?.let { put(bubble.id, quoteOf(it)) }
++            if (task != null) questions[task] = index
++        } else if (task != null && !bubble.isError && task !in merged) {
++            val question = questions[task] ?: return@forEachIndexed
++            val apart = bubbles.subList(question + 1, index).any { !it.isError && it.taskId != task }
++            if (apart) put(bubble.id, quoteOf(bubbles[question]))
++        }
++    }
++}
++
++/** 글 위의 인용 한 줄. 누르면 그 글로 간다. */
++@Composable
++internal fun QuoteLine(quote: Quote, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
++    QuoteText(
++        quote, "인용: ${quote.line}",
++        modifier
++            .clickable(role = Role.Button, onClickLabel = "그 글로 이동") { onOpen(quote.id) }
++            .padding(vertical = 6.dp),
++    )
++}
++
++/** 입력 칸 위에, 지금 어느 글에 답장하는지 보인다. */
++@Composable
++internal fun ReplyingLine(quote: Quote, onCancel: () -> Unit) {
++    Row(
++        Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp),
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        QuoteText(quote, "답장할 글: ${quote.line}", Modifier.weight(1f))
++        IconAction(R.drawable.ic_close, "답장 취소", onCancel)
++    }
++}
++
++@Composable
++private fun QuoteText(quote: Quote, spoken: String, modifier: Modifier) {
++    val extras = LocalOpenPickleColors.current
++    Row(modifier.height(IntrinsicSize.Min)) {
++        Box(Modifier.width(2.dp).fillMaxHeight().background(extras.minor))
++        Text(
++            quote.line,
++            modifier = Modifier.padding(start = 8.dp).semantics { contentDescription = spoken },
++            style = MaterialTheme.typography.bodySmall,
++            color = extras.inkTertiary,
++            maxLines = 1,
++            overflow = TextOverflow.Ellipsis,
++        )
++    }
++}
++
++/** [content] 의 글을 꾹 누르면 뜨는 복사 메뉴에 답장을 더한다. [onReply] 가 없으면 원래 메뉴다. */
++@Composable
++internal fun ReplyMenu(onReply: (() -> Unit)?, content: @Composable () -> Unit) {
++    val view = LocalView.current
++    val reply by rememberUpdatedState(onReply)
++    val toolbar = remember(view) { ReplyToolbar(view) { reply?.invoke() } }
++    val usual = LocalTextToolbar.current
++    CompositionLocalProvider(LocalTextToolbar provides if (onReply == null) usual else toolbar, content = content)
++}
++
++/** 화면 읽기 프로그램은 꾹 눌러 글을 고르기 어려우므로 동작으로도 알린다. */
++internal fun Modifier.replyAction(onReply: (() -> Unit)?): Modifier =
++    if (onReply == null) this else semantics(mergeDescendants = true) {
++        customActions = listOf(CustomAccessibilityAction(REPLY) { onReply(); true })
++    }
++
++private class ReplyToolbar(private val view: View, private val onReply: () -> Unit) : TextToolbar {
++    private var menu: ActionMode? = null
++    private var area = Rect.Zero
++    private var copy: (() -> Unit)? = null
++    private var selectAll: (() -> Unit)? = null
++
++    override val status get() = if (menu == null) TextToolbarStatus.Hidden else TextToolbarStatus.Shown
++
++    override fun showMenu(
++        rect: Rect,
++        onCopyRequested: (() -> Unit)?,
++        onPasteRequested: (() -> Unit)?,
++        onCutRequested: (() -> Unit)?,
++        onSelectAllRequested: (() -> Unit)?,
++    ) {
++        area = rect
++        copy = onCopyRequested
++        selectAll = onSelectAllRequested
++        menu?.invalidate() ?: run { menu = view.startActionMode(Actions(), ActionMode.TYPE_FLOATING) }
++    }
++
++    override fun hide() {
++        menu?.finish()
++        menu = null
++    }
++
++    private inner class Actions : ActionMode.Callback2() {
++        override fun onCreateActionMode(mode: ActionMode, items: Menu): Boolean = fill(items)
++
++        override fun onPrepareActionMode(mode: ActionMode, items: Menu): Boolean = fill(items)
++
++        private fun fill(items: Menu): Boolean {
++            items.clear()
++            fun add(id: Int, title: CharSequence, action: () -> Unit) {
++                val item = items.add(Menu.NONE, id, Menu.NONE, title)
++                item.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
++                item.setOnMenuItemClickListener {
++                    action()
++                    hide()
++                    true
++                }
++            }
++            copy?.let { add(android.R.id.copy, view.context.getText(android.R.string.copy), it) }
++            add(android.R.id.button1, REPLY, onReply)
++            selectAll?.let { add(android.R.id.selectAll, view.context.getText(android.R.string.selectAll), it) }
++            return true
++        }
++
++        override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = false
++
++        override fun onDestroyActionMode(mode: ActionMode) {
++            menu = null
++        }
++
++        override fun onGetContentRect(mode: ActionMode, view: View, outRect: AndroidRect) =
++            outRect.set(area.left.toInt(), area.top.toInt(), area.right.toInt(), area.bottom.toInt())
++    }
++}
+diff --git a/android/app/src/test/java/com/openpickle/app/data/ChatHistoryApiTest.kt b/android/app/src/test/java/com/openpickle/app/data/ChatHistoryApiTest.kt
+index 235598c..a50aa40 100644
+--- a/android/app/src/test/java/com/openpickle/app/data/ChatHistoryApiTest.kt
++++ b/android/app/src/test/java/com/openpickle/app/data/ChatHistoryApiTest.kt
+@@ -144,6 +144,23 @@ class ChatHistoryApiTest {
+         }
+     }
+ 
++    @Test
++    fun `답장한 글의 id 는 답장일 때만 보낸다`() {
++        val accepted = """{"message_id":"m","conversation_id":"c","run_id":"r","task_id":"t","status":"queued"}"""
++        withJsonServer(accepted) { api, requests ->
++            runBlocking { api.sendMessage("그거 내일로", "c", "id-1", replyTo = "msg_1") }
++            runBlocking { api.sendMessage("안녕", "c", "id-2") }
++            val (reply, plain) = requests().map { Json.parseToJsonElement(it.body).jsonObject }
++            assertEquals("msg_1", reply.getValue("reply_to_message_id").jsonPrimitive.content)
++            assertTrue("reply_to_message_id" !in plain)
++        }
++        val listed = """{"items":[{"id":"m2","conversation_id":"c","role":"user","text":"그거","reply_to_message_id":"m1","answered_by_task_id":"t1"}]}"""
++        withJsonServer(listed) { api, _ ->
++            val message = runBlocking { api.listMessages("c") }.items.single()
++            assertEquals("m1" to "t1", message.replyTo to message.answeredBy)
++        }
++    }
++
+     @Test
+     fun `a download keeps only a complete file`() {
+         val folder = Files.createTempDirectory("attachments").toFile()
+diff --git a/android/app/src/test/java/com/openpickle/app/ui/ReplyMenuTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ReplyMenuTest.kt
+new file mode 100644
+index 0000000..d0056d8
+--- /dev/null
++++ b/android/app/src/test/java/com/openpickle/app/ui/ReplyMenuTest.kt
+@@ -0,0 +1,146 @@
++package com.openpickle.app.ui
++
++import android.content.ComponentName
++import android.content.Context
++import android.view.ActionMode
++import android.view.Menu
++import android.view.View
++import android.widget.PopupMenu
++import androidx.activity.ComponentActivity
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.ui.geometry.Rect
++import androidx.compose.ui.platform.LocalTextToolbar
++import androidx.compose.ui.platform.LocalView
++import androidx.compose.ui.platform.TextToolbar
++import androidx.compose.ui.test.junit4.createAndroidComposeRule
++import androidx.compose.ui.test.onNodeWithContentDescription
++import androidx.compose.ui.test.performClick
++import com.openpickle.app.ui.theme.OpenPickleTheme
++import java.time.Instant
++import org.junit.Assert.assertEquals
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.ExternalResource
++import org.junit.rules.RuleChain
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++import org.robolectric.annotation.ConscryptMode
++import org.robolectric.annotation.GraphicsMode
++
++/** 말풍선을 꾹 눌렀을 때 뜨는 메뉴와 인용 줄. 실제로 꾹 누르는 것은 Robolectric 의 돋보기가 멈춰 여기서 보지 못한다. */
++@RunWith(RobolectricTestRunner::class)
++@ConscryptMode(ConscryptMode.Mode.OFF)
++@GraphicsMode(GraphicsMode.Mode.LEGACY)
++@Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi")
++class ReplyMenuTest {
++    private val compose = createAndroidComposeRule<ComponentActivity>()
++    private val blankActivity = object : ExternalResource() {
++        override fun before() {
++            val app = RuntimeEnvironment.getApplication()
++            shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
++        }
++    }
++
++    @get:Rule
++    val rules: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
++
++    /** 뜬 메뉴를 화면에 그리지 않고 받아 둔다. */
++    private class MenuView(context: Context) : View(context) {
++        var menu: Menu? = null
++
++        override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode {
++            val shown = PopupMenu(context, this).menu
++            return object : ActionMode() {
++                init {
++                    callback.onCreateActionMode(this, shown)
++                    this@MenuView.menu = shown
++                }
++                override fun finish() {
++                    this@MenuView.menu = null
++                    callback.onDestroyActionMode(this)
++                }
++                override fun invalidate() { callback.onPrepareActionMode(this, shown) }
++                override fun getMenu() = shown
++                override fun setTitle(title: CharSequence?) = Unit
++                override fun setTitle(resId: Int) = Unit
++                override fun setSubtitle(subtitle: CharSequence?) = Unit
++                override fun setSubtitle(resId: Int) = Unit
++                override fun setCustomView(view: View?) = Unit
++                override fun getTitle(): CharSequence = ""
++                override fun getSubtitle(): CharSequence = ""
++                override fun getCustomView(): View? = null
++                override fun getMenuInflater() = PopupMenu(context, this@MenuView).menuInflater
++            }
++        }
++
++        fun titles() = menu?.let { shown -> (0 until shown.size()).map { shown.getItem(it).title.toString() } }
++        fun choose(title: String) = menu!!.let { shown ->
++            shown.performIdentifierAction((0 until shown.size()).map(shown::getItem).first { it.title == title }.itemId, 0)
++        }
++    }
++
++    private lateinit var view: MenuView
++    private lateinit var toolbar: TextToolbar
++    private val done = mutableListOf<String>()
++
++    /** 글을 골랐을 때 Compose 가 하는 대로 메뉴를 띄운다. */
++    private fun select(onReply: (() -> Unit)?) {
++        view = MenuView(compose.activity)
++        compose.setContent {
++            CompositionLocalProvider(LocalView provides view) {
++                ReplyMenu(onReply) { toolbar = LocalTextToolbar.current }
++            }
++        }
++        compose.runOnIdle {
++            toolbar.showMenu(Rect.Zero, onCopyRequested = { done += "복사" }, onSelectAllRequested = { done += "모두 선택" })
++        }
++    }
++
++    @Test
++    fun `복사와 답장이 함께 있고 고르면 닫힌다`() {
++        select { done += "답장" }
++        for (title in listOf("복사", "답장", "모두 선택")) compose.runOnIdle {
++            if (view.titles() == null) toolbar.showMenu(Rect.Zero, { done += "복사" }, null, null, { done += "모두 선택" })
++            assertEquals(listOf("복사", "답장", "모두 선택"), view.titles())
++            view.choose(title)
++            assertEquals(title, done.last())
++            assertEquals(null, view.titles())
++        }
++        assertEquals(3, done.size)
++    }
++
++    @Test
++    fun `모두 고른 뒤에는 모두 선택이 빠진다`() {
++        select {}
++        compose.runOnIdle {
++            toolbar.showMenu(Rect.Zero, onCopyRequested = {})
++            assertEquals(listOf("복사", "답장"), view.titles())
++            toolbar.hide()
++            assertEquals(null, view.titles())
++        }
++    }
++
++    @Test
++    fun `답장할 수 없는 글에는 원래 메뉴가 뜬다`() {
++        select(null)
++        compose.runOnIdle { assertEquals(null, view.titles()) }
++    }
++
++    @Test
++    fun `인용 줄을 누르면 그 글로 간다`() {
++        compose.setContent {
++            OpenPickleTheme {
++                BubbleRow(
++                    ChatBubble("a1", false, "비가 옵니다", createdAt = Instant.parse("2026-12-27T01:00:00Z")),
++                    quote = Quote("q1", "우산 챙길까"),
++                    onOpenQuote = { done += it },
++                )
++            }
++        }
++        compose.onNodeWithContentDescription("인용: 우산 챙길까").performClick()
++        assertEquals(listOf("q1"), done)
++    }
++}
+diff --git a/android/app/src/test/java/com/openpickle/app/ui/ReplyQuoteTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ReplyQuoteTest.kt
+new file mode 100644
+index 0000000..30250cd
+--- /dev/null
++++ b/android/app/src/test/java/com/openpickle/app/ui/ReplyQuoteTest.kt
+@@ -0,0 +1,93 @@
++package com.openpickle.app.ui
++
++import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
++import com.openpickle.app.data.RuntimeApiClient.FileDto
++import com.openpickle.app.data.RuntimeApiClient.TaskDto
++import java.time.Instant
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class ReplyQuoteTest {
++    private val saved = Instant.parse("2026-12-27T01:00:00Z")
++    private fun asked(id: String, task: String, replyTo: String? = null, answeredBy: String? = null) =
++        ChatBubble(id, true, "질문 $id", createdAt = saved, taskId = task, replyTo = replyTo, answeredBy = answeredBy)
++    private fun answer(id: String, task: String) = ChatBubble(id, false, "답 $id", createdAt = saved, taskId = task)
++    private fun quoted(vararg bubbles: ChatBubble) = quotes(bubbles.toList()).mapValues { it.value.id }
++
++    @Test
++    fun `바로 아래에 온 답에는 질문을 달지 않는다`() {
++        assertEquals(emptyMap<String, String>(), quoted(asked("q1", "t1"), answer("a1", "t1"), asked("q2", "t2"), answer("a2", "t2")))
++    }
++
++    @Test
++    fun `질문을 잇달아 보내면 답마다 제 질문을 단다`() {
++        assertEquals(
++            mapOf("a1" to "q1", "a2" to "q2"),
++            quoted(asked("q1", "t1"), asked("q2", "t2"), answer("a1", "t1"), answer("a2", "t2")),
++        )
++        assertEquals("쓰는 중인 답에도 단다", mapOf("a1" to "q1"),
++            quoted(asked("q1", "t1"), asked("q2", "t2"), answer("a1", "t1").copy(createdAt = null)))
++    }
++
++    @Test
++    fun `예약 결과가 사이에 끼어도 질문을 달고, 예약 결과에는 달지 않는다`() {
++        assertEquals(mapOf("a1" to "q1"), quoted(asked("q1", "t1"), answer("r1", "job"), answer("a1", "t1")))
++    }
++
++    @Test
++    fun `같은 질문의 답이 여럿이거나 오류만 끼었으면 달지 않는다`() {
++        val error = ChatBubble("err-1", false, "[오류] 끊겼습니다", isError = true, createdAt = saved)
++        assertEquals(emptyMap<String, String>(), quoted(asked("q1", "t1"), answer("a1", "t1"), error, answer("a2", "t1")))
++    }
++
++    @Test
++    fun `나중 말까지 합쳐 답했으면 달지 않는다`() {
++        assertEquals(emptyMap<String, String>(), quoted(asked("q1", "t1"), asked("q2", "t2", answeredBy = "t1"), answer("a1", "t1")))
++    }
++
++    @Test
++    fun `답장한 글에는 고른 글을 달고, 없는 글이면 달지 않는다`() {
++        assertEquals(mapOf("q2" to "a1"), quoted(asked("q1", "t1"), answer("a1", "t1"), asked("q2", "t2", replyTo = "a1")))
++        assertEquals(emptyMap<String, String>(), quoted(asked("q2", "t2", replyTo = "gone")))
++    }
++
++    @Test
++    fun `인용은 첫 줄만 꾸밈 없이 보이고, 글이 없으면 파일 이름을 보인다`() {
++        assertEquals("오늘 할 일", quoteOf(ChatBubble("a1", false, "\n## 오늘 할 일\n- **장보기**")).line)
++        assertEquals("**별표** 그대로", quoteOf(ChatBubble("q1", true, "**별표** 그대로\n둘째 줄")).line)
++        val photo = FileDto("file_1", "영수증.jpg", "image/jpeg")
++        assertEquals("영수증.jpg", quoteOf(ChatBubble("q2", true, "", attachments = listOf(photo))).line)
++    }
++
++    @Test
++    fun `서버에 저장된 글에만 답장할 수 있다`() {
++        assertTrue(canReply(answer("a1", "t1")))
++        assertFalse("쓰는 중", canReply(answer("a1", "t1").copy(createdAt = null)))
++        assertFalse("보내지 못함", canReply(asked("u-1", "t1").copy(createdAt = null, deliveryIssue = ChatDeliveryIssue.Rejected)))
++        assertFalse("오류", canReply(answer("err-1", "t1").copy(isError = true)))
++    }
++
++    @Test
++    fun `합쳐진 말의 일은 따로 답이 없이 끝난다`() {
++        val bubbles = listOf(asked("q1", "t1"), asked("q2", "t2"), answer("a1", "t1"))
++        assertTrue(endedWithoutAnswer(bubbles, TaskDto("t2", status = "completed")))
++        assertFalse("아직 도는 중", endedWithoutAnswer(bubbles, TaskDto("t2", status = "running")))
++        assertFalse("답이 있음", endedWithoutAnswer(bubbles, TaskDto("t1", status = "completed")))
++    }
++
++    @Test
++    fun `보낸 글이 접수되면 태스크와 답장한 글을 지닌다`() {
++        val local = newBubble("u-1", "그거 내일로", emptyList(), emptyList(), replyTo = "a1")
++        val sent = confirmSent(listOf(local), "u-1", "q2", saved, "t2").single()
++        assertEquals(listOf("q2", "t2", "a1"), listOf(sent.id, sent.taskId, sent.replyTo))
++    }
++
++    @Test
++    fun `서버 기록의 답장과 합쳐진 답을 읽는다`() {
++        val merged = ChatMessageDto("q2", "c", "user", "그리고 우산도", taskId = "t2", replyTo = "a0", answeredBy = "t1")
++        val bubble = mergeServerHistory(emptyList(), listOf(merged)).bubbles.single()
++        assertEquals("a0" to "t1", bubble.replyTo to bubble.answeredBy)
++    }
++}

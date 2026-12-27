@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # run.sh <묶음>. 묶음 하나를 에뮬레이터 하나에서 돌리고 결과를 out/ 에 남긴다.
-cd "$(dirname "$0")"; GROUP="$1"; [ "$GROUP" = voice ] && cd ../voice-emu; [ "$GROUP" = finish ] && cd ../hov-emu; mkdir -p out
+cd "$(dirname "$0")"; GROUP="$1"; [ "$GROUP" = voice ] && cd ../voice-emu; [ "$GROUP" = finish ] && cd ../hov-emu; [ "$GROUP" = quote ] && cd ../quote-emu; mkdir -p out
 [ "$GROUP" = race-now ] && cp plain.apk app.apk
 adb wait-for-device; adb shell settings put global window_animation_scale 0; adb shell settings put global hide_error_dialogs 1; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 30
 adb logcat -G 16M; adb logcat -c; adb install -r app.apk
 # 에뮬레이터와 이어진 adb 가 저절로 끊겼다 이어지면 폰에서 시험 서버로 가는 길이 사라진다. 없어진 길을 바로 다시 만들고 적어 둔다.
 for p in 8000 8001 8443 8451 8452; do adb reverse tcp:$p tcp:$p > /dev/null; done
 ( while sleep 1; do have="$(adb reverse --list 2>/dev/null)"; for p in 8000 8001 8443 8451 8452; do case "$have" in *"tcp:$p tcp:$p"*) ;; *) adb reverse tcp:$p tcp:$p > /dev/null 2>&1 && echo "$(date +%T) $p" ;; esac; done; done >> /tmp/tunnel-lost.txt ) &
-KEEP=$!; trap 'kill $KEEP; for o in ../voice-emu/out ../hov-emu/out ../single-emu/out; do [ -d $o ] && cp /tmp/tunnel-lost.txt $o/; done; true' EXIT
+KEEP=$!; trap 'kill $KEEP; for o in ../quote-emu/out ../voice-emu/out ../hov-emu/out ../single-emu/out; do [ -d $o ] && cp /tmp/tunnel-lost.txt $o/; done; true' EXIT
 if [ "$GROUP" = finish ]; then PY=/tmp/v/bin/python bash run.sh; cp out/run.log run.log; adb logcat -d | gzip > out/logcat.txt.gz; exit 0; fi
 case "$GROUP" in
   chat) PARTS="old_server one_chat history during_answer looks fixes" ;;

@@ -1,0 +1,102 @@
+"""답과 질문이 떨어졌을 때의 인용, 꾹 눌러 답장, 합쳐진 말. 가짜 서버(server.py)와 에뮬레이터 하나로 돈다."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../single-emu"))
+from lib import *
+PREPARING = "답을 준비하고 있습니다…"
+
+
+def ask(path, body=None):
+    q = urllib.request.Request("http://127.0.0.1:8001" + path, data=None if body is None else json.dumps(body).encode())
+    with urllib.request.urlopen(q, timeout=10) as r: return json.loads(r.read())
+def ctl(**b): return ask("/_ctl", b)
+def got(): return ask("/_log")["got"]
+def windows():
+    """떠 있는 메뉴까지 모든 창의 노드."""
+    for _ in range(5):
+        sh("rm", "-f", "/sdcard/w.xml"); sh("uiautomator", "dump", "--windows", "/sdcard/w.xml"); x = adb("exec-out", "cat", "/sdcard/w.xml")
+        if x.startswith(b"<?xml"): return list(E.fromstring(x).iter("node"))
+        time.sleep(.6)
+    return []
+def at(found, text): return next((n for n in found if text in (n.get("text") or "") or text in (n.get("content-desc") or "")), None)
+def hold(n, x=None):
+    a, b, c, d = box(n); x = x or a + 60; y = b + min(40, (d - b) // 2); sh("input", "swipe", str(x), str(y), str(x), str(y), "900"); time.sleep(1.5)
+def choose(title):
+    """꾹 눌러 뜬 메뉴에서 고른다."""
+    w = windows(); n = next((n for n in w if (n.get("text") or "") == title or (n.get("content-desc") or "") == title), None)
+    if n is None: log(f"메뉴에 '{title}' 가 있다", False, [label(x) for x in w if label(x)][-12:]); return False
+    click(n); return True
+def menu(): return [t for n in windows() for t in [label(n)] if t in ("복사", "답장", "모두 선택", "Copy", "Select all")]
+def restart_with(*messages):
+    ids = ctl(clear=True, fail=0, add=list(messages)); restart(); find("^실시간 연결됨$", 30); time.sleep(1.5); return ids
+U = lambda text, task, **m: dict(role="user", text=text, task=task, **m)
+A = lambda text, task, **m: dict(role="assistant", text=text, task=task, **m)
+FLIGHT, BILL = "토요일 제주 가는 비행기 찾아 줘", "지난달 전기요금 얼마였지?"
+FARES = "토요일 제주행은 아침 비행기가 가장 쌉니다.\n\n- 07:10 김포 출발, 52,000원\n- 08:25 김포 출발, 61,000원"
+
+
+def quoting():
+    ids = restart_with(U(FLIGHT, "t1", ago=9), U(BILL, "t2", ago=8), A("지난달 전기요금은 48,200원입니다.", "t2", ago=7), A(FARES, "t1", ago=6), U("오후 비행기는 없어?", "t3", ago=5), A("오후에는 14:30 출발이 73,000원입니다.", "t3", ago=4))
+    found = nodes(); s = seen(found); shot("01-quote"); marks = [x for x in s if x.startswith("인용: ")]
+    log("인용: 질문과 떨어진 답에만 질문 한 줄이 있다", marks == [f"인용: {FLIGHT}"], marks)
+    q, a = at(found, "인용: "), at(found, "토요일 제주행은"); log("인용: 그 답 바로 위에 있다", q is not None and a is not None and 0 <= box(a)[1] - box(q)[3] < 60, (box(q), box(a)))
+    # 멀리 있는 질문으로 간다
+    filler = [A(f"{i}번째 소식입니다. 화면을 채우려고 조금 길게 씁니다. 읽던 자리가 그대로인지도 봅니다.", f"j{i}", ago=60 - i) for i in range(30)]
+    restart_with(U(FLIGHT, "t1", ago=70), *filler, A(FARES, "t1", ago=5)); log("인용: 처음에는 질문이 화면에 없다", at(nodes(), "인용: ") is not None and find(f"^{FLIGHT}$", 1) is None, seen()[:3])
+    tap(f"^인용: {FLIGHT}$"); time.sleep(2); before = find(f"^{FLIGHT}$", 5); shot("02-jumped"); log("인용: 누르면 그 질문으로 간다", before is not None, seen()[:5])
+    ctl(answer=dict(task="new", text="그사이 온 소식입니다.")); time.sleep(2); after = find(f"^{FLIGHT}$", 3)
+    log("인용: 간 뒤에 새 글이 와도 그 자리에 있다", before is not None and after is not None and box(before)[1] == box(after)[1], (before is not None and box(before), after is not None and box(after)))
+
+
+def replying():
+    ids = restart_with(U(FLIGHT, "t1", ago=9), A(FARES, "t1", ago=8), U(BILL, "t2", ago=7), A("지난달 전기요금은 48,200원입니다.", "t2", ago=6)); fares, bill = ids[1], ids[2]
+    hold(find("토요일 제주행은")); m = menu(); shot("10-menu"); log("답장: 답을 꾹 누르면 복사와 답장이 함께 있다", "답장" in m and len(m) >= 2, m)
+    choose("답장"); time.sleep(1.5); s = seen(); shot("11-replying"); typing = "mInputShown=true" in sh("dumpsys", "input_method")
+    log("답장: 고르면 입력 칸 위에 그 글의 첫 줄과 취소가 있고 바로 쓸 수 있다", "답장할 글: 토요일 제주행은 아침 비행기가 가장 쌉니다." in s and "답장 취소" in s and typing, (typing, s))
+    log("답장: 고른 글이 풀리고 메뉴가 닫힌다", "답장" not in menu(), menu())
+    rotate = lambda side: (sh("settings", "put", "system", "user_rotation", side), time.sleep(3)); rotate("1"); kept = any("답장할 글" in x for x in seen()); rotate("0"); log("답장: 화면을 돌려도 남는다", kept and any("답장할 글" in x for x in seen()), seen()[-6:])
+    say("book-0710"); time.sleep(1.5); s = seen(); shot("12-replied"); body = got()[-1]
+    log("답장: 고른 글의 id 를 함께 보낸다", body.get("reply_to_message_id") == fares and body["text"] == "book-0710", body)
+    log("답장: 보낸 말풍선 위에 인용이 있고 입력 칸 위의 줄은 없다", "인용: 토요일 제주행은 아침 비행기가 가장 쌉니다." in s and not any("답장할 글" in x for x in s), s)
+    restart(); find("^실시간 연결됨$", 30); time.sleep(1.5); s = seen(); log("답장: 다시 열어도 인용이 있다", "인용: 토요일 제주행은 아침 비행기가 가장 쌉니다." in s, s)
+    n = find(f"^{BILL}$"); hold(n); choose("답장"); time.sleep(1); tap("^답장 취소$"); say("plain"); time.sleep(1); body = got()[-1]
+    log("답장: 내 글에도 답장할 수 있고, 취소하면 그냥 보낸다", body["text"] == "plain" and "reply_to_message_id" not in body, body)
+    # 거절된 뒤 다시 보내도 답장이다
+    hold(find("전기요금은 48,200원")); choose("답장"); time.sleep(1); ctl(fail=1); say("why-so-much"); time.sleep(1.5); shot("13-rejected"); tap("^재시도$"); time.sleep(1.5); a, b = got()[-2:]
+    log("답장: 거절된 뒤 다시 보내도 같은 글에 답장한다", a.get("reply_to_message_id") == b.get("reply_to_message_id") == ids[3] and a["client_message_id"] == b["client_message_id"], (a, b))
+
+
+def copying():
+    restart_with(U(FLIGHT, "t1", ago=9), A("Flight 0710 leaves Gimpo", "t1", ago=8)); hold(find("Flight 0710")); shot("20-copy"); m = menu(); choose("복사" if "복사" in m else "Copy"); time.sleep(1)
+    tap(f"^{INPUT}$"); time.sleep(1); sh("input", "keyevent", "279"); time.sleep(1.5); s = seen(); shot("21-pasted")
+    field = next((n.get("text") for n in nodes() if n.get("class") == "android.widget.EditText"), None); log("복사: 고른 낱말만 복사된다", field in ("Flight", "0710", "leaves"), field)
+
+
+def files():
+    ids = restart_with(dict(role="user", text="", task="t1", ago=9, files=["영수증.jpg"]), A("영수증을 읽었습니다. 합계는 32,000원입니다.", "t1", ago=8)); n = find("영수증.jpg"); hold(n); time.sleep(1); s = seen(); shot("25-file")
+    log("답장: 사진만 있는 글도 꾹 누르면 답장한다", "답장할 글: 영수증.jpg" in s, s); say("split-by-two"); time.sleep(1); log("답장: 사진 글의 id 를 보낸다", got()[-1].get("reply_to_message_id") == ids[0], got()[-1])
+
+
+def merging():
+    restart_with(U("안녕", "t0", ago=9), A("안녕하세요.", "t0", ago=8)); say("trip-sat"); time.sleep(1); one = "task_1"; ctl(task=dict(id=one, status="running")); say("two-people"); time.sleep(1); two = "task_2"; ctl(task=dict(id=two, status="running")); time.sleep(1)
+    before = seen(); second = next(m["id"] for m in ask("/_log")["msgs"] if m["text"] == "two-people")
+    ctl(set={second: dict(answered_by_task_id=one)}, merged=dict(task=two, message=second, by=one), task=dict(id=two, status="completed")); time.sleep(2.5); s = seen(); shot("30-merged")
+    log("합쳐진 말: 조용히 끝나고, 하던 답은 계속 준비 중이다", PREPARING in before and PREPARING in s and not any("오류" in x or "못했" in x for x in s), (before[-6:], s[-6:]))
+    ctl(write=dict(task=one, text="두 사람 표를 ")); time.sleep(1.5); w = seen(); ctl(answer=dict(task=one, text="두 사람 표를 찾았습니다."), task=dict(id=one, status="completed")); time.sleep(2); s = seen(); shot("31-merged-answer")
+    log("합쳐진 말: 합쳐진 답에는 인용이 없다", "두 사람 표를 찾았습니다." in s and not any("인용: " in x for x in w + s) and PREPARING not in s, (w[-6:], s))
+    # 합쳐지지 않은 두 질문
+    say("weather"); time.sleep(1); say("tax"); time.sleep(1); ctl(write=dict(task="task_3", text="비가 ")); time.sleep(1.5); w = seen(); shot("32-live-quote"); ctl(answer=dict(task="task_3", text="비가 옵니다.")); time.sleep(1); ctl(answer=dict(task="task_4", text="다음 달입니다."), task=dict(id="task_4", status="completed")); time.sleep(2); s = seen(); shot("33-two-answers")
+    log("두 질문: 쓰는 중에도 어느 질문의 답인지 보인다", "인용: weather" in w, w); log("두 질문: 답마다 제 질문이 있다", "인용: weather" in s and "인용: tax" in s, s)
+
+
+def looks():
+    restart_with(U(FLIGHT, "t1", ago=9), U(BILL, "t2", ago=8), A("지난달 전기요금은 48,200원입니다.", "t2", ago=7), a := A(FARES, "t1", ago=6)); m = ask("/_log")["msgs"][-1]["id"]; ctl(add=[U("07:10 걸로 예약해 줘", "t3", reply_to=m, ago=5)])
+    restart(); find("^실시간 연결됨$", 30); time.sleep(1.5); shot("40-light"); hold(find("토요일 제주행은")); choose("답장"); time.sleep(1); sh("input", "keyevent", "4"); time.sleep(1); shot("41-light-replying")
+    sh("cmd", "uimode", "night", "yes"); time.sleep(2); shot("42-dark"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "1.6"); time.sleep(3); s = seen(); shot("43-large"); sh("settings", "put", "system", "font_scale", "1.0"); log("큰 글씨에서도 인용과 답장 줄이 있다", any("인용: " in x for x in s) and any("답장할 글" in x for x in s), s)
+
+
+fresh(); sh("cmd", "locale", "set-app-locales", PKG, "--locales", "ko-KR"); launch()
+for flow in [quoting, replying, copying, files, merging, looks]:
+    print("==", flow.__name__, flush=True)
+    try: flow()
+    except Exception as e: log(f"{flow.__name__} 가 멈췄다", False, repr(e))
+bad = [r["check"] for r in R if not r["ok"]]; print(f"TOTAL {len(R)} FAIL {len(bad)} {bad}", flush=True)
