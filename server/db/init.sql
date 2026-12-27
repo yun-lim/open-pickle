@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS chat_requests (
 -- 태스크 (채팅 실행, 툴 실행, 승인 대기)
 CREATE TABLE IF NOT EXISTS tasks (
     id               TEXT PRIMARY KEY,
-    kind             TEXT NOT NULL CHECK (kind IN ('chat', 'tool', 'approval')),
+    -- background 는 사용자가 뒤에서 하라고 맡긴 일. 이미 있는 DB 는 postgres_store.py 의 MIGRATIONS 가 바꾼다.
+    kind             TEXT NOT NULL CHECK (kind IN ('chat', 'tool', 'approval', 'background')),
     status           TEXT NOT NULL CHECK (status IN (
                          'queued', 'running', 'waiting_approval',
                          'completed', 'failed', 'canceled')),

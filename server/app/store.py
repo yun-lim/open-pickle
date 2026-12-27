@@ -160,7 +160,7 @@ class Store(Protocol):
         """다른 대화를 모두 이 대화로 합치고 합친 개수를 돌려준다. 메시지 순서는 보낸 시각을 따른다.
 
         이 대화가 없으면 만든다. 도중에 실패하면 아무것도 바뀌지 않는다. 스케줄 실행이 만든 대화의 첫 글은
-        스케줄이 스스로 보낸 지시라서 옮기지 않고, 나머지는 모두 옮긴다.
+        스케줄이 스스로 보낸 지시, 맡긴 일의 첫 글은 모델이 쓴 지시라서 옮기지 않고, 나머지는 모두 옮긴다.
         """
         ...
 
@@ -279,7 +279,7 @@ class Store(Protocol):
     async def update_task(self, task_id: str, **fields: Any) -> s.Task: ...
 
     async def list_tasks(
-        self, status: s.TaskStatus | None = None, limit: int = 50
+        self, status: s.TaskStatus | None = None, limit: int = 50, *, kind: str | None = None
     ) -> list[s.Task]: ...
 
     async def list_unfinished_tasks(self) -> list[s.Task]: ...
@@ -296,7 +296,10 @@ class Store(Protocol):
         arguments: dict[str, Any],
         ttl_seconds: int,
     ) -> s.Approval:
-        """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다."""
+        """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다.
+
+        태스크의 제목은 승인 요약이 된다. 맡긴 일(background)과 스케줄은 무엇의 실행인지 알 수 있게 그대로 둔다.
+        """
         ...
 
     async def get_approval(self, approval_id: str) -> s.Approval: ...
@@ -663,13 +666,17 @@ class InMemoryStore:
             for t in self.tasks.values()
             if (t.title or "").startswith(SCHEDULE_TITLE)
         }
+        jobs = {t.id for t in self.tasks.values() if t.kind == "background"}
         ids = self.messages_by_conversation[conversation_id]
         for other in others:
             moved = self.messages_by_conversation[other]
             first = self.messages[moved[0]] if moved and other in scheduled else None
-            count = 1 if first is not None and first.role == "user" and not first.task_id else 0
-            ids += moved[count:]
-            self.messages_by_conversation[other] = moved[:count]
+            orders = [m for m in map(self.messages.get, moved) if m.role == "user" and m.task_id in jobs]
+            if first is not None and first.role == "user" and not first.task_id:
+                orders.append(first)
+            left = [m.id for m in orders]
+            ids += [i for i in moved if i not in left]
+            self.messages_by_conversation[other] = left
         for message_id in ids:
             self.messages[message_id] = self.messages[message_id].model_copy(
                 update={"conversation_id": conversation_id}
@@ -702,6 +709,10 @@ class InMemoryStore:
                     update={"conversation_id": conversation_id}
                 )
             self.messages_by_conversation[conversation_id] += moved
+        self.messages_by_conversation[conversation_id].sort(
+            key=lambda i: (self.messages[i].created_at, i)
+        )
+        self.conversations[conversation_id].updated_at = utcnow()
         self._point_to(
             conversation_id, lambda item: task_id in (item.id, getattr(item, "task_id", None))
         )
@@ -992,10 +1003,14 @@ class InMemoryStore:
         done = {s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED}
         return [t for t in self.tasks.values() if t.status not in done]
 
-    async def list_tasks(self, status: s.TaskStatus | None = None, limit: int = 50) -> list[s.Task]:
+    async def list_tasks(
+        self, status: s.TaskStatus | None = None, limit: int = 50, *, kind: str | None = None
+    ) -> list[s.Task]:
         items = list(self.tasks.values())
         if status is not None:
             items = [t for t in items if t.status == status]
+        if kind is not None:
+            items = [t for t in items if t.kind == kind]
         items.sort(key=lambda t: t.created_at, reverse=True)
         return items[:limit]
 
@@ -1027,11 +1042,13 @@ class InMemoryStore:
             expires_at=now + timedelta(seconds=ttl_seconds),
         )
         self.approvals[approval.id] = approval
+        task = self.tasks[task_id]
+        named = task.kind == "background" or (task.title or "").startswith(SCHEDULE_TITLE)
         await self.update_task(
             task_id,
             status=s.TaskStatus.WAITING_APPROVAL,
             approval_id=approval.id,
-            title=summary[:60],
+            title=task.title if named else summary[:60],
         )
         self._audit(
             "system",

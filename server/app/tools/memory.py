@@ -368,6 +368,8 @@ def build_memory_tools(
             limit = PICKED_SNIPPET_CHARS if message.id in picked_ids else SEARCH_SNIPPET_CHARS
             snippet = _snippet(redact(message.text), terms, limit)
             task = await store.get_task(message.task_id) if message.task_id else None
+            if asked and task is not None and task.kind == "background":
+                continue  # 지금 뒤에서 하는 일에 모델이 적은 지시다
             answer = (task and task.result or "") if asked else message.text
             said = said or not asked
             if asked and task is not None and task.error:

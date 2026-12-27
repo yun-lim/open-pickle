@@ -132,6 +132,9 @@ CREATE TABLE IF NOT EXISTS conversation_notes (
 );
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
+ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
+    CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
 """
 
 
@@ -433,6 +436,14 @@ class PostgresStore:
                 """,
                 conversation_id,
                 SCHEDULE_TITLE,
+            )
+            await conn.execute(
+                """
+                DELETE FROM messages USING tasks
+                WHERE tasks.id = messages.task_id AND tasks.kind = 'background'
+                  AND messages.role = 'user' AND messages.conversation_id <> $1
+                """,
+                conversation_id,
             )
             for table in ("messages", "tasks", "approvals"):
                 await conn.execute(
@@ -844,15 +855,17 @@ class PostgresStore:
         return task
 
     async def list_tasks(
-        self, status: s.TaskStatus | None = None, limit: int = 50
+        self, status: s.TaskStatus | None = None, limit: int = 50, *, kind: str | None = None
     ) -> list[s.Task]:
         rows = await self.pool.fetch(
             """
-            SELECT * FROM tasks WHERE $1::text IS NULL OR status = $1
+            SELECT * FROM tasks
+            WHERE ($1::text IS NULL OR status = $1) AND ($3::text IS NULL OR kind = $3)
             ORDER BY created_at DESC LIMIT $2
             """,
             status.value if status else None,
             limit,
+            kind,
         )
         return [s.Task(**r) for r in rows]
 
@@ -896,13 +909,16 @@ class PostgresStore:
             )
             await conn.execute(
                 """
-                UPDATE tasks SET status = 'waiting_approval', approval_id = $2, title = $3,
+                UPDATE tasks SET status = 'waiting_approval', approval_id = $2,
+                                 title = CASE WHEN kind = 'background' OR starts_with(title, $4)
+                                              THEN title ELSE $3 END,
                                  updated_at = now()
                 WHERE id = $1
                 """,
                 task_id,
                 approval_id,
                 summary[:60],
+                SCHEDULE_TITLE,
             )
             await _audit(
                 conn,
