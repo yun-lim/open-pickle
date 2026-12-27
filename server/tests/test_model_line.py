@@ -576,6 +576,47 @@ def test_a_question_with_many_slow_steps_cuts_a_job_once(one_at_a_time):
     assert server.refused == 0
 
 
+def test_a_job_does_not_start_while_a_false_answer_is_checked_and_done_again(one_at_a_time):
+    client, server = one_at_a_time()
+    runtime = client.app.state.runtime
+
+    async def add(arguments):
+        await asyncio.sleep(0.05)
+        return "추가함"
+
+    runtime.tools.register(
+        Tool(ToolSpec("add_event", "일정 추가"), RiskLevel.LOW, add, title="일정 추가", changes=True)
+    )
+    said = text_reply("일정을 등록했습니다.")
+    chat_replies = iter([said, said, tool_reply("add_event"), said])
+
+    class Replies(dict):
+        def get(self, asked):
+            return None if asked == "맡긴 일" else next(chat_replies)
+
+    server.replies = Replies()
+
+    async def job():
+        server.hold("맡긴 일")
+        running = start(runtime.router, "맡긴 일", Work.JOB)
+        await until(lambda: server.asked)
+        return running
+
+    async def finish(running):
+        await until(lambda: len(server.asked) > 1 and server.asked[-1] == "맡긴 일")
+        server.let_go("맡긴 일")
+        return await running
+
+    running = client.portal.call(job)
+    done = wait_for_task(client, chat(client, "치과 넣어 줘")["task_id"], "completed")
+    assert done["result"] == "일정을 등록했습니다."
+    assert client.portal.call(finish, running) == "맡긴 일에 답함"
+    assert [asked == "맡긴 일" for asked in server.asked] == [True, *[False] * 4, True]
+    forced = [body.get("tool_choice") for body in server.bodies]
+    assert forced == [None, None, None, "required", None, None]
+    assert server.refused == 0
+
+
 @pytest.mark.parametrize("waiting", ["approval", "handover"])
 def test_a_chat_that_waits_for_the_user_does_not_hold_up_a_job(one_at_a_time, waiting):
     client, server = one_at_a_time()
