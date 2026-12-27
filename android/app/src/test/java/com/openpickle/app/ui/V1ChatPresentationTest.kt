@@ -41,6 +41,57 @@ class V1ChatPresentationTest {
         assertEquals(2, spans.count { it.style == ReplyStyle.Code })
     }
 
+    private fun ReplyBlock.Table.texts() = rows.map { row -> row.map { cell -> cell.joinToString("") { it.text } } }
+
+    @Test fun `a table becomes rows and cells and keeps its links and bold text`() {
+        val blocks = parseReplyBlocks("""
+            비교했습니다.
+
+            | 헬스장 | 월 요금 |
+            |:---|---:|
+            | **튼튼짐** | 55,000원 |
+            | [바디랩](https://example.com/lab) | 60,000원<br>3개월부터 |
+
+            ---
+            튼튼짐이 쌉니다.
+        """.trimIndent())
+        assertEquals(4, blocks.size)
+        assertEquals("비교했습니다.", (blocks[0] as ReplyBlock.Prose).spans.joinToString("") { it.text })
+        val table = blocks[1] as ReplyBlock.Table
+        assertEquals(
+            listOf(listOf("헬스장", "월 요금"), listOf("튼튼짐", "55,000원"), listOf("바디랩 (example.com)", "60,000원\n3개월부터")),
+            table.texts(),
+        )
+        assertEquals(ReplyStyle.Bold, table.rows[1][0].single().style)
+        assertEquals("https://example.com/lab", table.rows[2][0].single().url)
+        assertEquals(ReplyBlock.Rule, blocks[2])
+        assertEquals("튼튼짐이 쌉니다.", (blocks[3] as ReplyBlock.Prose).spans.joinToString("") { it.text })
+    }
+
+    @Test fun `uneven table rows lose nothing`() {
+        val table = parseReplyBlocks("날짜 | 할 일\n--- | ---\n월\\|화 | 수영 | 저녁\n수 |").single() as ReplyBlock.Table
+        assertEquals(listOf(listOf("날짜", "할 일"), listOf("월|화", "수영 | 저녁"), listOf("수", "")), table.texts())
+    }
+
+    @Test fun `pipes and dashes outside a table stay as text`() {
+        val code = "```\n| a | b |\n|---|---|\n---\n```"
+        listOf("월 | 화 중에 고르세요", "| 항목 | 금액 |", "- 하나\n- 둘", code, "").forEach { text ->
+            val blocks = parseReplyBlocks(text)
+            assertTrue(text, blocks.all { it is ReplyBlock.Prose })
+            assertEquals(
+                parseAssistantReply(text).joinToString("") { it.text },
+                blocks.joinToString("") { block -> (block as ReplyBlock.Prose).spans.joinToString("") { it.text } },
+            )
+        }
+    }
+
+    @Test fun `a notification shows a table without its drawing characters`() {
+        assertEquals(
+            "오늘 할 일\n\n시간 · 할 일 · 비고\n09:00 · 수영\n\n끝",
+            replyPlainText("## 오늘 할 일\n| 시간 | 할 일 | 비고 |\n|---|---|---|\n| 09:00 | **수영** | |\n\n---\n끝"),
+        )
+    }
+
     @Test fun `expired or unreadable requests cannot be acted on`() {
         val now = Instant.parse("2026-12-26T09:00:00Z")
         val pending = ApprovalDto("a", "t", "demo", "Review", "medium", status = "pending", expiresAt = "2026-12-26T18:00:01+09:00")

@@ -368,6 +368,8 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
   - 전송 문제 태그(말풍선 아래 4dp, 12sp 600): **"전송되지 않음"**(Rejected, `danger`) / **"전송 미확인"**(Unconfirmed, `warning`). 문구 그대로.
 - **AI 답변**: **말풍선 없음.** canvas 위 `bodyLarge` 16sp/25sp `ink`, 좌우 1dp, 위 여백 8dp. `SelectionContainer` 유지.
   - 마크다운(`AssistantReply.kt`) 그대로: 굵게 600, 제목 600, 코드 스팬 mono 14sp, 링크는 **`ink` + 1dp 밑줄**(v2의 그린 밑줄에서 변경 — 색이 아니라 밑줄로 표현; URL 없음 규칙 그대로).
+  - 표: 제목 줄은 `bodyMedium` 600 `inkSecondary`, 나머지 줄은 `bodyMedium` `ink`, 줄 사이 1dp 헤어라인, 세로줄·배경 없음. 칸 너비는 글자 수에 비례하고 한 칸에 76dp 가 안 되면 표만 가로로 민다. `---` 는 헤어라인.
+  - 기기 알림에는 표를 `칸 · 칸` 글로 보인다.
   - `[오류]` 말풍선: 아이콘 + `danger` 텍스트의 인라인 안내, 문구는 기존 `"[오류] ${d.message}"` 유지.
 - **태스크 상태 줄**: 기존 `taskStatus` 텍스트 그대로, 12sp 400 `inkTertiary`, 좌 22dp, 위 4dp·아래 6dp.
 

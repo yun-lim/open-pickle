@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,6 +53,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -224,10 +227,56 @@ private fun UserBubbleRow(bubble: ChatBubble) {
 
 @Composable
 private fun AssistantReplyText(reply: String) {
+    val blocks = remember(reply) { parseReplyBlocks(reply) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is ReplyBlock.Prose -> Text(replyText(block.spans), style = MaterialTheme.typography.bodyLarge)
+                is ReplyBlock.Table -> ReplyTable(block.rows)
+                ReplyBlock.Rule -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+    }
+}
+
+private val MinColumnWidth = 76.dp
+
+/** 칸이 화면에 다 들어가지 않으면 가로로 민다. */
+@Composable
+private fun ReplyTable(rows: List<List<List<ReplySpan>>>) {
+    val weights = remember(rows) {
+        rows.first().indices.map { column ->
+            rows.maxOf { row -> displayWidth(row[column].joinToString("") { it.text }) }.coerceIn(6, 28).toFloat()
+        }
+    }
+    val line = MaterialTheme.colorScheme.outlineVariant
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Column(Modifier.horizontalScroll(rememberScrollState()).width(maxOf(maxWidth, MinColumnWidth * weights.size))) {
+            rows.forEachIndexed { index, row ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
+                    row.forEachIndexed { column, cell ->
+                        Text(
+                            replyText(cell),
+                            modifier = Modifier.weight(weights[column]).padding(end = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (index == 0) FontWeight.SemiBold else null,
+                            color = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                if (index < rows.lastIndex) HorizontalDivider(color = line)
+            }
+        }
+    }
+}
+
+@Composable
+private fun replyText(spans: List<ReplySpan>): AnnotatedString {
     val ink = MaterialTheme.colorScheme.onSurface
-    val annotated = remember(reply, ink) {
+    return remember(spans, ink) {
         buildAnnotatedString {
-            parseAssistantReply(reply).forEach { span ->
+            spans.forEach { span ->
                 when (span.style) {
                     ReplyStyle.Link -> withLink(
                         LinkAnnotation.Url(
@@ -244,7 +293,6 @@ private fun AssistantReplyText(reply: String) {
             }
         }
     }
-    Text(annotated, style = MaterialTheme.typography.bodyLarge)
 }
 
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)

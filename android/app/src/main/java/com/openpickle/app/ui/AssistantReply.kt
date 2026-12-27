@@ -10,6 +10,77 @@ private val inlineMarkup = Regex("""\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)
 private val heading = Regex("""^#{1,6}\s+""")
 private val bullet = Regex("""^(\s*)[-*]\s+""")
 
+/** 답을 위에서부터 그릴 조각. 표의 첫 줄은 제목이다. */
+internal sealed interface ReplyBlock {
+    data class Prose(val spans: List<ReplySpan>) : ReplyBlock
+    data class Table(val rows: List<List<List<ReplySpan>>>) : ReplyBlock
+    data object Rule : ReplyBlock
+}
+
+private val tableRule = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$""")
+private val rule = Regex("""^\s*(-{3,}|\*{3,}|_{3,})\s*$""")
+private val cellBreak = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+private val columnEdge = Regex("""(?<!\\)\|""")
+
+internal fun parseReplyBlocks(text: String): List<ReplyBlock> = buildList {
+    val lines = text.lines()
+    val prose = mutableListOf<String>()
+    fun flush() {
+        val body = prose.dropWhile(String::isBlank).dropLastWhile(String::isBlank)
+        if (body.isNotEmpty()) add(ReplyBlock.Prose(parseAssistantReply(body.joinToString("\n"))))
+        prose.clear()
+    }
+    var inCode = false
+    var at = 0
+    while (at < lines.size) {
+        val line = lines[at]
+        val next = lines.getOrNull(at + 1)
+        if (line.trimStart().startsWith("```")) inCode = !inCode
+        when {
+            inCode -> prose += line
+            '|' in line && next != null && '|' in next && tableRule.matches(next) &&
+                cells(line).size == cells(next).size -> {
+                flush()
+                val body = lines.drop(at + 2).takeWhile { '|' in it }
+                val width = cells(line).size
+                add(ReplyBlock.Table((listOf(line) + body).map { row -> fit(cells(row), width).map(::parseAssistantReply) }))
+                at += 1 + body.size
+            }
+            rule.matches(line) -> {
+                flush()
+                add(ReplyBlock.Rule)
+            }
+            else -> prose += line
+        }
+        at++
+    }
+    flush()
+}
+
+private fun cells(row: String): List<String> =
+    row.trim().removePrefix("|").replace(Regex("""(?<!\\)\|$"""), "").split(columnEdge)
+        .map { it.trim().replace("\\|", "|").replace(cellBreak, "\n") }
+
+/** 모델이 칸을 빠뜨리거나 더 적어도 내용을 버리지 않는다. */
+private fun fit(row: List<String>, width: Int): List<String> =
+    if (row.size <= width) row + List(width - row.size) { "" }
+    else row.take(width - 1) + row.drop(width - 1).joinToString(" | ")
+
+/** 한글은 두 칸으로 센 가장 긴 줄의 너비. */
+internal fun displayWidth(text: String): Int =
+    text.lines().maxOf { line -> line.length + line.count { it.code >= 0x1100 } }
+
+/** 알림처럼 글만 보일 곳에 쓴다. */
+internal fun replyPlainText(text: String): String = parseReplyBlocks(text).mapNotNull { block ->
+    when (block) {
+        is ReplyBlock.Prose -> block.spans.joinToString("") { it.text }
+        is ReplyBlock.Table -> block.rows.joinToString("\n") { row ->
+            row.map { cell -> cell.joinToString("") { it.text } }.filter(String::isNotBlank).joinToString(" · ")
+        }
+        ReplyBlock.Rule -> null
+    }
+}.joinToString("\n\n").trim()
+
 /** Reply text is data: no HTML, images, scripts, or URI schemes other than HTTP(S). */
 internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
     var inCode = false
