@@ -40,8 +40,8 @@ logger = logging.getLogger("open_pickle.router")
 # 모델 서버가 잠깐 바쁠 때 다시 보내기까지 기다리는 시간(초)
 BUSY_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
 RETRY_DELAYS = (2.0, 5.0, 10.0)
-# 뒤에서 하는 일은 몇 분 알아본 것을 버리지 않도록 이만큼 더 기다린다.
-PATIENT_DELAYS = (30.0, 60.0, 60.0)
+# 뒤에서 하는 일은 몇 분 알아본 것을 버리지 않도록 5분쯤 더 기다린다.
+PATIENT_DELAYS = (30.0, 60.0, 60.0, 60.0, 60.0, 60.0)
 RETRY_MAX_SECONDS = 20.0
 _sleep = asyncio.sleep
 
