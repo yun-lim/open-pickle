@@ -157,7 +157,7 @@ def test_blank_client_message_id_is_treated_as_absent(deepseek):  # noqa: F811
     assert len(sent) == 2
 
 
-def test_retrying_the_first_message_of_a_new_conversation_runs_once(deepseek):  # noqa: F811
+def test_retrying_a_message_without_a_conversation_id_runs_once(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("답")])
     body = {"text": "안녕", "client_message_id": "cm-first"}
     first = client.post("/api/v1/chat/messages", json=body).json()
@@ -169,10 +169,10 @@ def test_retrying_the_first_message_of_a_new_conversation_runs_once(deepseek):  
     other = client.post(
         "/api/v1/chat/messages", json={**body, "client_message_id": "cm-second"}
     ).json()
-    assert other["conversation_id"] != first["conversation_id"]
+    assert other["conversation_id"] == first["conversation_id"], "대화는 하나로 이어진다"
     wait_for_task(client, other["task_id"], "completed")
     assert len(sent) == 2
-    assert len(client.get("/api/v1/conversations").json()["items"]) == 2
+    assert len(client.get("/api/v1/conversations").json()["items"]) == 1
 
 
 def test_rest_message_announces_chat_accepted_once(deepseek):  # noqa: F811

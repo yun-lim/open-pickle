@@ -105,7 +105,7 @@ class FileInfo(APIModel):
 
 
 class ChatMessageRequest(APIModel):
-    conversation_id: str | None = Field(default=None, description="없으면 새 대화를 만든다")
+    conversation_id: str | None = Field(default=None, description="없으면 하나로 이어지는 대화로 보낸다")
     client_message_id: str | None = Field(
         default=None,
         max_length=128,
@@ -164,6 +164,20 @@ class Conversation(APIModel):
 
 class ConversationList(APIModel):
     items: list[Conversation]
+
+
+class ConversationExport(APIModel):
+    """대화 하나의 전체 기록(내보내기 파일 내용).
+
+    메시지는 페이지 제한 없이 시간순(오래된 순) 전부 담는다. 첨부는 FileInfo 메타데이터만
+    담고 본문은 담지 않는다 (본문은 `GET /api/v1/files/{id}`).
+    """
+
+    format_version: Literal[1] = 1
+    exported_at: datetime
+    conversation: Conversation
+    message_count: int
+    messages: list[ChatMessage]
 
 
 # --- 태스크 ---
@@ -228,7 +242,21 @@ class ScheduleType(str, Enum):
     ONCE = "once"
     INTERVAL = "interval"
     DAILY = "daily"
+    WEEKLY = "weekly"
+    MONTHLY = "monthly"
 
+
+# 종류마다 반드시 있어야 하는 시각 필드. 나머지 시각 필드는 함께 보낼 수 없다.
+SCHEDULE_TIMING: dict[ScheduleType, tuple[str, ...]] = {
+    ScheduleType.ONCE: ("run_at",),
+    ScheduleType.INTERVAL: ("interval_seconds",),
+    ScheduleType.DAILY: ("daily_time",),
+    ScheduleType.WEEKLY: ("daily_time", "weekdays"),
+    ScheduleType.MONTHLY: ("daily_time", "month_day"),
+}
+SCHEDULE_TIMING_NAMES = ("run_at", "interval_seconds", "daily_time", "weekdays", "month_day")
+WEEKDAYS_HELP = "weekly: 실행할 요일 목록 (0=월 … 6=일). 평일은 [0,1,2,3,4]"
+MONTH_DAY_HELP = "monthly: 매월 실행할 날 (1~31). 그 달에 없는 날이면 말일에 실행한다"
 
 _DAILY_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _DAILY_TIME_HELP = "daily_time 은 HH:MM 형식이어야 합니다 (예: 09:00)"
@@ -258,7 +286,13 @@ class ScheduleCreate(APIModel):
         le=366 * 24 * 3600,
         description=f"interval: 반복 간격(초, {MIN_INTERVAL_SECONDS} 이상)",
     )
-    daily_time: str | None = Field(default=None, description="daily: 매일 실행할 HH:MM")
+    daily_time: str | None = Field(
+        default=None, description="daily·weekly·monthly: 실행할 HH:MM"
+    )
+    weekdays: list[Annotated[int, Field(ge=0, le=6)]] | None = Field(
+        default=None, min_length=1, description=WEEKDAYS_HELP
+    )
+    month_day: int | None = Field(default=None, ge=1, le=31, description=MONTH_DAY_HELP)
     timezone: str = "Asia/Seoul"
     enabled: bool = True
     silent_if_unchanged: bool = Field(
@@ -292,30 +326,23 @@ class ScheduleCreate(APIModel):
 
     @model_validator(mode="after")
     def _check_type_fields(self) -> ScheduleCreate:
-        if self.schedule_type is ScheduleType.ONCE:
-            if self.run_at is None:
-                raise ValueError("once 스케줄에는 run_at 이 필요합니다")
-            if self.interval_seconds is not None or self.daily_time is not None:
-                raise ValueError(
-                    "once 스케줄에는 interval_seconds·daily_time 을 함께 보낼 수 없습니다"
-                )
+        kind, needed = self.schedule_type.value, SCHEDULE_TIMING[self.schedule_type]
+        for name in needed:
+            if getattr(self, name) is None:
+                raise ValueError(f"{kind} 스케줄에는 {name} 이(가) 필요합니다")
+        extra = [
+            name
+            for name in SCHEDULE_TIMING_NAMES
+            if name not in needed and getattr(self, name) is not None
+        ]
+        if extra:
+            raise ValueError(f"{kind} 스케줄에는 {'·'.join(extra)} 을(를) 함께 보낼 수 없습니다")
+        if self.run_at is not None:
             self.run_at = _to_utc(self.run_at, ZoneInfo(self.timezone))
-        elif self.schedule_type is ScheduleType.INTERVAL:
-            if self.interval_seconds is None:
-                raise ValueError("interval 스케줄에는 interval_seconds 가 필요합니다")
-            if self.run_at is not None or self.daily_time is not None:
-                raise ValueError(
-                    "interval 스케줄에는 run_at·daily_time 을 함께 보낼 수 없습니다"
-                )
-        else:
-            if not self.daily_time:
-                raise ValueError("daily 스케줄에는 daily_time(HH:MM) 이 필요합니다")
-            if not _DAILY_TIME_RE.match(self.daily_time):
-                raise ValueError(_DAILY_TIME_HELP)
-            if self.run_at is not None or self.interval_seconds is not None:
-                raise ValueError(
-                    "daily 스케줄에는 run_at·interval_seconds 를 함께 보낼 수 없습니다"
-                )
+        if self.daily_time is not None and not _DAILY_TIME_RE.match(self.daily_time):
+            raise ValueError(_DAILY_TIME_HELP)
+        if self.weekdays is not None:
+            self.weekdays = sorted(set(self.weekdays))
         return self
 
 
@@ -330,6 +357,8 @@ class ScheduleUpdate(APIModel):
         default=None, ge=MIN_INTERVAL_SECONDS, le=366 * 24 * 3600
     )
     daily_time: str | None = None
+    weekdays: list[Annotated[int, Field(ge=0, le=6)]] | None = Field(default=None, min_length=1)
+    month_day: int | None = Field(default=None, ge=1, le=31)
     timezone: str | None = None
     enabled: bool | None = None
     silent_if_unchanged: bool | None = None
@@ -345,6 +374,8 @@ class Schedule(APIModel):
     run_at: datetime | None = None
     interval_seconds: int | None = None
     daily_time: str | None = None
+    weekdays: list[int] | None = None
+    month_day: int | None = None
     timezone: str = "Asia/Seoul"
     enabled: bool = True
     next_run_at: datetime | None = None

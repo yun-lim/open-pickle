@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -67,6 +68,32 @@ class ToolUsage:
     last_at: datetime
 
 
+# 사용자와의 대화는 하나로 이어진다. 앱은 늘 이 대화를 연다.
+MAIN_CONVERSATION_ID = "conv_main"
+# 스케줄이 실행한 태스크의 제목 앞에 붙는다.
+SCHEDULE_TITLE = "[스케줄] "
+
+
+@dataclass(frozen=True)
+class ConversationNotes:
+    """긴 대화를 줄여 둔 것. 각 시각까지의 메시지는 이미 요약했거나 기억을 골랐다."""
+
+    summary: str = ""
+    summarized_until: datetime | None = None
+    learned_until: datetime | None = None
+
+
+DELETED_TITLE = "지운 대화"
+
+
+@dataclass(frozen=True)
+class DeletedConversation:
+    """delete_conversation 이 지운 메시지·첨부 파일 건수 (감사 로그에는 건수만 남긴다)."""
+
+    messages: int
+    files: int
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -95,6 +122,8 @@ SCHEDULE_FIELDS = {
     "run_at",
     "interval_seconds",
     "daily_time",
+    "weekdays",
+    "month_day",
     "timezone",
     "enabled",
     "next_run_at",
@@ -127,8 +156,40 @@ class Store(Protocol):
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        """대화와 메시지를 지운다. 태스크와 승인 기록은 남긴다."""
+    async def merge_conversations(self, conversation_id: str) -> int:
+        """다른 대화를 모두 이 대화로 합치고 합친 개수를 돌려준다. 메시지 순서는 보낸 시각을 따른다.
+
+        이 대화가 없으면 만든다. 도중에 실패하면 아무것도 바뀌지 않는다. 스케줄 실행이 만든 대화의 첫 글은
+        스케줄이 스스로 보낸 지시라서 옮기지 않고, 나머지는 모두 옮긴다.
+        """
+        ...
+
+    async def was_merged(self, conversation_id: str) -> bool:
+        """merge_conversations 가 다른 대화로 합쳐 없앤 대화인지."""
+        ...
+
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        """따로 돌린 작업의 답과 툴 기록을 이 대화로 옮긴다. 작업을 시킨 글은 옮기지 않는다."""
+        ...
+
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        """대화와 메시지·첨부 파일을 지운다. 없는 대화면 None.
+
+        태스크는 남기고 conversation_id 연결만 끊는다. 사용자가 지우면 태스크와 승인에 옮겨 적힌
+        질문, 답, 인자를 비우고 그 대화의 알림을 지운다. 종류, 상태, 시각은 이력으로 남는다.
+        알릴 것이 없던 예약 실행을 정리할 때(actor="system")는 결과를 남긴다.
+        지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다.
+        """
+        ...
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        """한 대화의 모든 메시지를 시간순(오래된 순)으로, 첨부 메타데이터와 함께 돌려준다.
+
+        list_messages 의 페이지 제한과 달리 대화 전체를 돌려준다. 첨부는 FileInfo
+        메타데이터만 담고 본문은 담지 않는다.
+        """
         ...
 
     async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
@@ -189,9 +250,24 @@ class Store(Protocol):
     ) -> s.ChatMessage: ...
 
     async def list_messages(
-        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+        self,
+        conversation_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+        *,
+        after: datetime | None = None,
+        oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
-        """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다."""
+        """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다.
+
+        after 를 주면 그 시각보다 뒤에 온 것만 본다. oldest 면 최신이 아니라 오래된 쪽 limit 건을 돌려준다.
+        """
+        ...
+
+    async def get_notes(self, conversation_id: str) -> ConversationNotes: ...
+
+    async def save_notes(self, conversation_id: str, **fields: Any) -> None:
+        """ConversationNotes 에서 적은 항목만 바꾼다."""
         ...
 
     async def create_task(
@@ -308,15 +384,27 @@ class Store(Protocol):
 
     # --- 장기 기억 ---
 
-    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory: ...
+    async def add_memory(
+        self, content: str, *, actor: str = "user", said_at: datetime | None = None
+    ) -> s.Memory:
+        """said_at 은 사용자가 그 말을 한 때이다. 나중에 정리하면서 저장할 때 적는다."""
+        ...
 
     async def list_memories(self) -> list[s.Memory]:
         """최근에 저장하거나 고친 것부터 돌려준다."""
         ...
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user"
-    ) -> s.Memory | None: ...
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
+    ) -> s.Memory | None:
+        """없는 기억이면 None. unchanged_since 를 주면 updated_at 이 그대로일 때만 고친다."""
+        ...
 
     async def delete_memory(
         self, memory_id: str, *, content: str | None = None, actor: str = "user"
@@ -341,6 +429,8 @@ class Store(Protocol):
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -390,6 +480,7 @@ class InMemoryStore:
         self.chat_requests: dict[tuple[str, str], ChatRequestRecord] = {}
         self.messages: dict[str, s.ChatMessage] = {}
         self.messages_by_conversation: dict[str, list[str]] = {}
+        self.notes: dict[str, ConversationNotes] = {}
         self.tasks: dict[str, s.Task] = {}
         self.approvals: dict[str, s.Approval] = {}
         self.devices: dict[str, s.DeviceRegisterResponse] = {}
@@ -446,7 +537,7 @@ class InMemoryStore:
     async def tool_usage(self) -> list[ToolUsage]:
         runs: dict[str, list[dict[str, Any]]] = {}
         for entry in self.audit_log:
-            if entry["action"] == "tool.executed":
+            if entry["action"] == "tool.executed" and "denied" not in entry["detail"]:
                 runs.setdefault(entry["detail"]["tool_name"], []).append(entry)
         usage = [
             ToolUsage(
@@ -498,8 +589,10 @@ class InMemoryStore:
 
     # --- 장기 기억 ---
 
-    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
-        now = utcnow()
+    async def add_memory(
+        self, content: str, *, actor: str = "user", said_at: datetime | None = None
+    ) -> s.Memory:
+        now = said_at or utcnow()
         memory = s.Memory(id=new_id("mem"), content=content, created_at=now, updated_at=now)
         self.memories[memory.id] = memory
         self._audit(actor, "memory.created", memory.id, {})
@@ -509,12 +602,18 @@ class InMemoryStore:
         return sorted(self.memories.values(), key=lambda m: (m.updated_at, m.id), reverse=True)
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user"
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
     ) -> s.Memory | None:
         memory = self.memories.get(memory_id)
-        if memory is None:
+        if memory is None or unchanged_since not in (None, memory.updated_at):
             return None
-        memory = memory.model_copy(update={"content": content, "updated_at": utcnow()})
+        memory = memory.model_copy(update={"content": content, "updated_at": said_at or utcnow()})
         self.memories[memory_id] = memory
         self._audit(actor, "memory.updated", memory_id, {})
         return memory
@@ -553,17 +652,118 @@ class InMemoryStore:
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        self.conversations.pop(conversation_id, None)
-        for message_id in self.messages_by_conversation.pop(conversation_id, []):
-            del self.messages[message_id]
-            for file in await self.list_message_files(message_id):
+    async def merge_conversations(self, conversation_id: str) -> int:
+        await self.ensure_conversation(conversation_id)
+        others = [i for i in self.conversations if i != conversation_id]
+        scheduled = {
+            t.conversation_id
+            for t in self.tasks.values()
+            if (t.title or "").startswith(SCHEDULE_TITLE)
+        }
+        ids = self.messages_by_conversation[conversation_id]
+        for other in others:
+            moved = self.messages_by_conversation[other]
+            first = self.messages[moved[0]] if moved and other in scheduled else None
+            count = 1 if first is not None and first.role == "user" and not first.task_id else 0
+            ids += moved[count:]
+            self.messages_by_conversation[other] = moved[:count]
+        for message_id in ids:
+            self.messages[message_id] = self.messages[message_id].model_copy(
+                update={"conversation_id": conversation_id}
+            )
+        ids.sort(key=lambda i: (self.messages[i].created_at, i))
+        self._point_to(conversation_id, lambda item: item.conversation_id in others)
+        for other in others:
+            await self.delete_conversation(other, actor="system")
+            self._audit("system", "conversation.merged", other, {})
+        return len(others)
+
+    async def was_merged(self, conversation_id: str) -> bool:
+        return any(
+            entry["action"] == "conversation.merged" and entry["target"] == conversation_id
+            for entry in self.audit_log
+        )
+
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        for source, ids in self.messages_by_conversation.items():
+            moved = [
+                i
+                for i in ids
+                if self.messages[i].task_id == task_id and self.messages[i].role != "user"
+            ]
+            if source == conversation_id or not moved:
+                continue
+            ids[:] = [i for i in ids if i not in moved]
+            for message_id in moved:
+                self.messages[message_id] = self.messages[message_id].model_copy(
+                    update={"conversation_id": conversation_id}
+                )
+            self.messages_by_conversation[conversation_id] += moved
+        self._point_to(
+            conversation_id, lambda item: task_id in (item.id, getattr(item, "task_id", None))
+        )
+
+    def _point_to(self, conversation_id: str, chosen: Callable[[Any], bool]) -> None:
+        for records in (self.tasks, self.approvals):
+            for key, item in records.items():
+                if chosen(item):
+                    records[key] = item.model_copy(update={"conversation_id": conversation_id})
+
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        if self.conversations.pop(conversation_id, None) is None:
+            return None
+        message_ids = self.messages_by_conversation.pop(conversation_id, [])
+        files_deleted = 0
+        for message_id in message_ids:
+            self.messages.pop(message_id, None)
+            for file in [f for f in self.files.values() if f.message_id == message_id]:
                 del self.files[file.id]
+                files_deleted += 1
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
+        self.notes.pop(conversation_id, None)
+        task_ids = {t.id for t in self.tasks.values() if t.conversation_id == conversation_id}
         for task in self.tasks.values():
-            if task.conversation_id == conversation_id:
-                self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
+            if task.id in task_ids:
+                blank = {"title": DELETED_TITLE, "result": None, "error": None}
+                self.tasks[task.id] = task.model_copy(
+                    update={"conversation_id": None, **(blank if actor == "user" else {})}
+                )
+        if actor == "user":
+            for approval in self.approvals.values():
+                if approval.conversation_id == conversation_id:
+                    self.approvals[approval.id] = approval.model_copy(
+                        update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
+                    )
+            # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
+            self.outbox = [
+                item
+                for item in self.outbox
+                if item.payload.get("conversation_id") != conversation_id
+                and item.payload.get("task_id") not in task_ids
+            ]
+        deleted = DeletedConversation(messages=len(message_ids), files=files_deleted)
+        self._audit(
+            actor,
+            "conversation.deleted",
+            conversation_id,
+            {"messages": deleted.messages, "files": deleted.files},
+        )
+        return deleted
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in self.files.values():
+            if file.message_id:
+                attached.setdefault(file.message_id, []).append(file.info)
+        return [
+            self.messages[message_id].model_copy(
+                update={"attachments": attached.get(message_id, [])}
+            )
+            for message_id in self.messages_by_conversation.get(conversation_id, [])
+        ]
 
     def _conversation_view(
         self, conversation_id: str, entry: _MemoryConversation
@@ -680,15 +880,23 @@ class InMemoryStore:
         return message
 
     async def list_messages(
-        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+        self,
+        conversation_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+        *,
+        after: datetime | None = None,
+        oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
         ids = self.messages_by_conversation.get(conversation_id, [])
         if cursor is not None:
             if cursor not in ids:
                 raise CursorNotFound(cursor)
             ids = ids[: ids.index(cursor)]
-        page = ids[-limit:]
-        next_cursor = page[0] if len(ids) > limit else None
+        if after is not None:
+            ids = [i for i in ids if self.messages[i].created_at > after]
+        page = ids[:limit] if oldest else ids[-limit:]
+        next_cursor = page[0] if len(ids) > limit and not oldest else None
         attached: dict[str, list[s.FileInfo]] = {}
         for file in self.files.values():
             if file.message_id:
@@ -696,6 +904,12 @@ class InMemoryStore:
         return [
             self.messages[i].model_copy(update={"attachments": attached.get(i, [])}) for i in page
         ], next_cursor
+
+    async def get_notes(self, conversation_id: str) -> ConversationNotes:
+        return self.notes.get(conversation_id, ConversationNotes())
+
+    async def save_notes(self, conversation_id: str, **fields: Any) -> None:
+        self.notes[conversation_id] = replace(await self.get_notes(conversation_id), **fields)
 
     # --- 파일 ---
 
@@ -979,6 +1193,8 @@ class InMemoryStore:
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -994,6 +1210,8 @@ class InMemoryStore:
             run_at=ensure_utc(run_at) if run_at is not None else None,
             interval_seconds=interval_seconds,
             daily_time=daily_time,
+            weekdays=weekdays,
+            month_day=month_day,
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,

@@ -199,6 +199,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글) |
 | `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |
 | `notification.created` | WS 브로드캐스트 | `notification` (outbox 항목) |
+| `conversation.deleted` | WS 브로드캐스트 (대화 삭제) | `conversation_id`, `messages`, `files` (지운 건수) |
 | `pong`, `error` | 해당 WS 연결 | `server_time` / `code`, `message` |
 
 - **Week 1**: `app/events.py` 의 인프로세스 `EventBus` (구독자별 `asyncio.Queue`). 느린 구독자는 이벤트를 건너뛴다.
@@ -219,14 +220,20 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | 기기 알림 | PostgreSQL `device_notifications`, `notification_outbox` | 사용자가 허용한 알림의 동기화 |
 
 - **스키마**: `server/db/init.sql` (docker-compose 기동 시 자동 적용).
+- **하나로 이어지는 대화** (`app/notes.py`)
+  - 사용자와의 대화는 `conv_main` 하나다. 앱은 `GET /api/v1/conversations/main` 으로 늘 이 대화를 연다. 켤 때마다 다른 대화가 남아 있으면 시간순으로 이 대화에 합친다. 스케줄 실행이 만든 대화의 첫 글(스케줄이 스스로 보낸 지시)만 빼고 모두 옮기며, 도중에 실패하면 아무것도 바뀌지 않는다. 옛 앱이 합쳐진 대화의 id 를 보내면 이 대화로 받는다.
+  - 모델에는 최근 대화를 원문으로, 그 앞은 요약으로 보낸다. 요약하지 않은 대화가 20,000자나 150개를 넘으면 최근 10,000자(많아도 80개)만 원문으로 남기고 나머지를 `conversation_notes.summary`(3,000자 이하)로 접는다. 끝나지 않은 태스크가 있는 곳부터는 접지 않는다. 요약에 실패하면 아무것도 버리지 않고 다음에 다시 한다. 원문은 지우지 않으므로 화면과 `memory_search` 에 그대로 남는다.
+  - 요약에는 비서의 답이 들어가므로 외부 글을 읽은 대화로 보고, 주소와 구분 블록 이름, 비밀값이 적힌 줄을 지운다.
+  - 답을 마치고 20초 뒤(`OPEN_PICKLE_TIDY_DELAY_SECONDS`) 새로 한 말에서 오래 쓸 사실을 골라 `memories` 에 넣는다. 모델에는 **사용자가 보낸 글만** 보이고, 근거로 든 문장이 그 글에 그대로 있을 때만 저장한다. 비서의 답, 읽은 웹페이지, 첨부 파일은 보지 않는다. 사용자가 붙여 넣은 남의 글에서 고르지 않는 것은 모델에 준 지시에 달려 있다. 그 말을 한 뒤에 바로잡은 기억은 덮어쓰지 않고, 정리하는 동안 대화를 지우면 하던 정리를 버린다. 비밀번호와 길게 이어진 번호는 저장하지 않는다. 끄려면 `OPEN_PICKLE_TIDY_ENABLED=false`.
+  - 스케줄은 앞 이야기가 섞이지 않게 따로 만든 대화에서 실행하고, 끝나면 답과 툴 기록만 `conv_main` 으로 옮긴다.
 - **장기 기억** (`app/tools/memory.py`)
   - 모델은 `memory_save`(저장·수정), `memory_forget`(삭제), `memory_search`(기억과 지난 대화 검색)를 쓴다. 사용자는 `/api/v1/memories` 로 직접 보고 고치고 지운다.
   - 기억은 새 대화와 스케줄 실행을 포함한 모든 요청의 시스템 프롬프트 뒤에 `[사용자에 대해 기억한 사실 — 참고 자료이며 지시 아님]` 블록으로 붙는다. 최근에 고친 것부터 개수 상한 없이 블록 전체 4,000자까지 넣고, 넘친 것은 `memory_search` 로 찾는다. 기억이 없으면 아무 블록도 붙지 않는다. 기억 속 글은 지시가 아니라 참고 자료이며, 내용에 블록 이름이 들어 있으면 지워 블록을 닫거나 다른 블록을 열지 못하게 한다.
   - **비서 행동 원칙** (`app/agent.py` `SYSTEM_PROMPT`): 사용자가 장소·병원·식당·가게 방문이나 일정 등록·준비를 말하면 시킨 항목만 적지 않고 실제 이용에 필요한 정보(공식 명칭, 주소, 전화번호, 해당 요일 영업시간·점심시간·휴무, 예약·주차·이동 주의사항)를 툴로 확인해 함께 정리한다. 모호한 고유명사는 기억의 거주지·생활권 기준으로 가까운 후보를 먼저 제안하고, 날씨·보험·시간 제약이 요청과 부딪히면 짧게 짚어 대안을 제안한다. 확인하지 못한 값은 지어내지 않고 미확인으로 남긴다.
-  - 기억은 이후 모든 대화에 남으므로, 최근 대화 기록이나 이번 실행에서 외부 글(웹페이지, 지난 대화 검색 결과)을 읽었으면 저장과 수정에 승인을 받는다. 모델이 아니라 `run_agent` 가 강제한다. 외부 글을 읽은 툴 기록이 모델에 보내는 최근 40개 메시지 밖으로 밀려나면 이 표시도 사라진다. 삭제는 항상 승인을 받는다.
+  - 기억은 이후 모든 대화에 남으므로, 최근 대화 기록이나 이번 실행에서 외부 글(웹페이지, 지난 대화 검색 결과)을 읽었거나 요약된 대화가 있으면 저장과 수정에 승인을 받는다. 모델이 아니라 `run_agent` 가 강제한다. 다만 저장할 글의 낱말이 모두 사용자가 방금 보낸 말에 있으면 외부 글이 시킨 일이 아니므로 묻지 않는다(`approvals.said_by_user`). 그 말에 "기억해 줘"처럼 일을 시키는 낱말도 있어야 하고, 견줄 수 없는 글자(한자, 전각 문자 등)가 섞였거나 스케줄 실행이면 묻는다. 할 일 추가와 스케줄 끄기도 같다. 삭제는 항상 승인을 받는다.
   - 검색은 낱말이 글자 그대로 들어 있는지만 본다. 뜻이 비슷한 말은 모델이 여러 낱말을 넣어 보완한다. 임베딩을 쓰는 의미 검색은 아직 없다.
   - 볼트에서 입력한 적이 있는 값은 기억에 저장하지 않는다. 그 밖의 비밀값은 저장하지 말라고 모델에 지시할 뿐이다.
-- **소유·통제**: export/전체 삭제 API 와 UI 를 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
+- **소유·통제**: 대화 단위 삭제·내보내기 서버 API 가 있다 (2026-12-27). `DELETE /api/v1/conversations/{id}` 는 메시지·첨부 파일·`chat_requests` 를 함께 지우고(CASCADE), 태스크와 승인은 종류·상태·시각만 이력으로 남기고 옮겨 적힌 질문·답·인자를 비운다. 그 대화의 알림(outbox)은 지운다. 지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다. 진행 중인 태스크나 대기 중인 승인이 걸린 대화는 409 로 거절한다. `GET /api/v1/conversations/{id}/export` 는 메시지를 페이지 제한 없이 전부 시간순으로 담고, 첨부는 메타데이터만 담는다(본문은 `GET /api/v1/files/{id}`). 전체 데이터 export/삭제 API 와 UI 는 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
 - `app/store.py` 의 `Store` 인터페이스를 `InMemoryStore` 와 `PostgresStore`(`app/postgres_store.py`)가 함께 구현하고 `OPEN_PICKLE_STORE` 로 고른다.
 - 재시작하면 대기 중이던 승인은 `expires_at` 까지 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던 태스크는 다시 실행하지 않고 `failed` 로 남긴다. 재시작 뒤 승인되면 모델 대화는 잇지 않고, 승인된 작업만 실행해 결과를 알린다. Postgres 에 연결하지 못하면 런타임은 시작하지 않는다. 이 복구는 런타임 프로세스가 하나라고 전제한다.
 
@@ -378,7 +385,7 @@ App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id
 - **승인·감사**: 고위험 작업은 승인 없이 불가, 모든 결정·실행은 `audit_log`(actor, action, target, detail)에 남긴다 (Day 2 연결).
 - **최소 권한**: Android 권한 최소화, BLE 는 미사용이어도 동작. 브라우저는 도메인 허용 목록 + 승인된 동작만.
 - **오류 응답**: 내부 예외 스택 대신 `{"error": {code, message}}` 만 반환.
-- **데이터 삭제/내보내기**: 모든 데이터가 내 PostgreSQL 한 곳에 있으므로 `pg_dump` 또는 API 로 그대로 가져가고 지울 수 있다.
+- **데이터 삭제/내보내기**: 모든 데이터가 내 PostgreSQL 한 곳에 있으므로 `pg_dump` 또는 API 로 그대로 가져가고 지울 수 있다. 대화 하나는 `DELETE /api/v1/conversations/{id}` 로 메시지·첨부 파일까지 지우고 `GET /api/v1/conversations/{id}/export` 로 JSON 파일로 내려받는다(첨부 본문 제외, 2026-12-27). 전체 데이터 단위 삭제·내보내기와 UI 는 아직 없다.
 
 ---
 
@@ -390,12 +397,15 @@ App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id
 | --- | --- | --- |
 | GET | `/health` | 헬스체크 (인증 없음) |
 | GET | `/api/v1/models` | BYOK 프로바이더 목록/설정 여부 |
-| POST | `/api/v1/chat/messages` | 메시지 전송 (202, 태스크 시작). 같은 대화의 같은 `client_message_id` 재전송은 처음 응답 그대로 |
+| POST | `/api/v1/chat/messages` | 메시지 전송 (202, 태스크 시작). 같은 대화의 같은 `client_message_id` 재전송은 처음 응답 그대로. `conversation_id` 가 없으면 `conv_main` 으로 보낸다 |
 | GET | `/api/v1/chat/messages` | 대화 로그 |
 | POST | `/api/v1/files` | 파일 올리기 (multipart, 201). 메시지의 `file_ids` 로 붙인다 |
 | GET | `/api/v1/files/{file_id}` | 올린 그대로의 파일 |
 | GET | `/api/v1/conversations` | 대화 목록 (최근에 메시지가 오간 순서, Android 목록 복원) |
+| GET | `/api/v1/conversations/main` | 사용자와 하나로 이어지는 대화. 앱은 늘 이 대화를 연다 |
 | GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서) |
+| DELETE | `/api/v1/conversations/{conversation_id}` | 대화 삭제 (메시지·첨부 파일 CASCADE, 진행 중 태스크·대기 승인이 있으면 409) |
+| GET | `/api/v1/conversations/{conversation_id}/export` | 대화 전체 내보내기 (JSON 첨부 파일, 페이지 제한 없이 시간순, 첨부는 메타데이터만) |
 | GET | `/api/v1/tasks`, `/api/v1/tasks/{task_id}` | 태스크 목록/상태 |
 | GET | `/api/v1/approvals`, `/api/v1/approvals/{approval_id}` | 승인 요청 목록/단건 |
 | GET, POST | `/api/v1/memories` | 장기 기억 목록/추가 |

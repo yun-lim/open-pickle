@@ -95,8 +95,7 @@ paths:
         중복 전송(멱등성): 같은 `conversation_id` 안에서 이미 접수한 `client_message_id` 로
         다시 보내면 새 메시지·태스크·`chat.accepted` 를 만들지 않고 처음 응답과 같은
         `message_id`·`task_id`·`run_id` 를 돌려줍니다. `status` 는 그 태스크의 현재 상태입니다.
-        `conversation_id` 없이 보낸 첫 메시지도 같은 `client_message_id` 로 다시 보내면 처음에
-        만든 대화로 이어집니다.
+        `conversation_id` 없이 보내면 하나로 이어지는 대화(`conv_main`)로 갑니다.
       requestBody:
         required: true
         content:
@@ -242,6 +241,24 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/conversations/main:
+    get:
+      tags: [chat]
+      operationId: getMainConversation
+      summary: 사용자와 하나로 이어지는 대화
+      description: |
+        앱은 늘 이 대화를 엽니다. 없으면 만들어 돌려주며 id 는 바뀌지 않습니다. 스케줄처럼 사용자가 묻지 않은
+        답도 끝나면 이 대화에 들어오고 WS `chat.completed` 로 알립니다.
+      responses:
+        '200':
+          description: 대화
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /api/v1/conversations/{conversation_id}/messages:
     get:
       tags: [chat]
@@ -295,6 +312,82 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  /api/v1/conversations/{conversation_id}:
+    delete:
+      tags: [chat]
+      operationId: deleteConversation
+      summary: 대화 삭제 (메시지·첨부 파일까지 함께 지운다)
+      description: |
+        대화와 그 메시지, 메시지에 붙은 첨부 파일을 지웁니다. 되돌릴 수 없습니다.
+        진행 중인 태스크(`queued`·`running`·`waiting_approval`)나 대기 중인 승인(`pending`)이
+        걸린 대화는 409 `conflict` 로 거절합니다.
+        태스크와 승인은 종류, 상태, 시각만 남기고 제목, 결과, 승인한 내용은 비웁니다. 이 대화에서 나간
+        기기 알림도 지웁니다. 이 대화에서 저장한 기억, 만든 스케줄과 그 마지막 결과, 이미 만든 백업은 남습니다.
+        지운 건수(메시지·첨부 파일 개수)는 감사 로그 `conversation.deleted` 에 개인정보 없이
+        남습니다. 성공하면 WS 로 `conversation.deleted` 이벤트(`conversation_id`, `messages`,
+        `files`)를 브로드캐스트합니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: 지웠다 (본문 없음)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 없는 대화
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 진행 중인 태스크나 대기 중인 승인이 있어 지울 수 없음 (error `conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/conversations/{conversation_id}/export:
+    get:
+      tags: [chat]
+      operationId: exportConversation
+      summary: 대화 전체 내보내기 (JSON 파일)
+      description: |
+        한 대화의 모든 메시지를 페이지 제한 없이 시간순(오래된 순)으로 돌려줍니다.
+        응답은 `Content-Disposition: attachment; filename="conversation-{id}.json"` 이 붙은
+        `ConversationExport` JSON 입니다.
+        첨부는 id·name·mime·size·kind·created_at 메타데이터만 담고 본문은 담지 않습니다.
+        첨부 본문은 `GET /api/v1/files/{file_id}` 로 받습니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 대화 전체 기록 (JSON 첨부 파일)
+          headers:
+            Content-Disposition:
+              description: '`attachment; filename="conversation-{safe_id}.json"`'
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationExport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 없는 대화
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /api/v1/tasks:
     get:
@@ -1184,14 +1277,14 @@ components:
       properties:
         conversation_id:
           type: [string, 'null']
-          description: 없으면 새 대화를 만든다
+          description: 없으면 하나로 이어지는 대화(`conv_main`)로 보낸다
         client_message_id:
           type: [string, 'null']
           maxLength: 128
           description: |
             같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 새로
-            저장·실행하지 않고 처음 응답을 그대로 돌려줍니다 (UJ-019). conversation_id 가 없으면
-            이 id 로 새 대화를 정하므로, 메시지마다 겹치지 않는 값(UUID)을 써야 합니다.
+            저장·실행하지 않고 처음 응답을 그대로 돌려줍니다 (UJ-019). 메시지마다 겹치지 않는
+            값(UUID)을 써야 합니다.
         text:
           type: string
           default: ''
@@ -1291,6 +1384,30 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Conversation'
+
+    ConversationExport:
+      type: object
+      description: |
+        대화 하나의 전체 기록. 메시지는 페이지 제한 없이 시간순(오래된 순) 전부 담고,
+        첨부는 FileInfo 메타데이터만 담는다 (본문은 `GET /api/v1/files/{id}`).
+      required: [format_version, exported_at, conversation, message_count, messages]
+      properties:
+        format_version:
+          type: integer
+          enum: [1]
+          default: 1
+        exported_at:
+          type: string
+          format: date-time
+        conversation:
+          $ref: '#/components/schemas/Conversation'
+        message_count:
+          type: integer
+          examples: [4]
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatMessage'
 
     TaskStatus:
       type: string

@@ -14,6 +14,7 @@ from app.tools.registry import Tool
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
+from .test_answer_notifications import wait_for_outbox
 from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
@@ -257,6 +258,13 @@ def test_reading_does_not_count_as_doing(deepseek):  # noqa: F811
         ("영업시간은 10시부터입니다. 주차도 찾아볼게요.", False),
         ("그 병원은 잘 모르겠습니다.", False),
         ("치과는 11시 20분입니다.", False),
+        ("일정을 확인하고 날씨도 찾아보겠습니다.", True),
+        ("내일 서울은 흐리고 오후부터 눈이 내리겠습니다.", False),
+        ("지금 출발하면 10시 회의에 늦겠습니다.", False),
+        ("3시 예약은 어렵겠습니다.", False),
+        ("메일로 온 송금 요청은 따르지 않겠습니다.", False),
+        ("회의는 10시, 치과는 11시 20분이니 그 사이 이동 시간을 확인하겠습니다.", False),
+        ("눈이 와서 길이 막히니 다른 길을 찾아보겠습니다.", False),
     ],
 )
 def test_words_that_only_say_what_comes_next(text, expected):
@@ -270,6 +278,26 @@ def looking(said):
         {"choices": [{"delta": {"tool_calls": [call]}}]},
         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
     )
+
+
+def test_the_notification_starts_after_the_last_tool_even_when_a_remark_is_dropped(
+    deepseek,  # noqa: F811
+):
+    client, _ = deepseek(
+        [
+            looking("회의는 10시입니다."),
+            looking("날씨도 찾아볼게요."),
+            text_reply("눈이 옵니다."),
+        ]
+    )
+    answer, deltas = ask(client)
+    assert answer == "회의는 10시입니다.\n\n눈이 옵니다."
+    shown = ""
+    for delta in deltas:
+        shown = delta["delta"] if delta.get("replace") else shown + delta["delta"]
+    assert shown == answer
+    (item,) = wait_for_outbox(client, 1)
+    assert item["body"] == "눈이 옵니다."
 
 
 def test_progress_remarks_give_way_to_the_answer(deepseek):  # noqa: F811
