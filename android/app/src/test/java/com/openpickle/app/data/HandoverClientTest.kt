@@ -1,6 +1,9 @@
 package com.openpickle.app.data
 
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,10 +32,12 @@ class HandoverClientTest {
         body: ByteArray = ByteArray(0),
         url: String = "https://example.test/runtime",
         location: String? = null,
+        site: String? = null,
     ) = HandoverClient(ConnectionSettings(url, "fixture-only"), OkHttpClient.Builder().addInterceptor { chain ->
         requests += chain.request()
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
             .code(status).message("Synthetic fixture").apply { location?.let { header("Location", it) } }
+            .apply { site?.let { header("X-Handover-Site", it) } }
             .body(body.toResponseBody("application/octet-stream".toMediaType())).build()
     }.build())
 
@@ -63,6 +68,33 @@ class HandoverClientTest {
         assertEquals(HandoverReply.SignInRequired, client(401).screen("hov_1"))
         assertEquals(HandoverReply.Unconfirmed, client(502).screen("hov_1"))
         assertEquals(HandoverReply.Unconfirmed, client(200, ByteArray(8 * 1024 * 1024 + 1)).screen("hov_1"))
+    }
+
+    @Test fun `the picture says which site it shows`() = runBlocking {
+        fun site(name: String?) = runBlocking { (client(site = name).screen("hov_1") as HandoverReply.Ok).site }
+        assertEquals("pay.example.com", site("pay.example.com"))
+        assertEquals("", site(""))
+        assertEquals(null, site(null))
+    }
+
+    @Test fun `the list is read again when the server had closed the idle connection`() = runBlocking {
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+            val body = """{"items":[$waiting]}""".toByteArray()
+            thread(isDaemon = true) {
+                runCatching {
+                    while (true) server.accept().use { socket ->
+                        val lines = socket.getInputStream().bufferedReader()
+                        while (lines.readLine().isNotEmpty()) Unit
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\n\r\n".toByteArray() + body)
+                            flush()
+                        }
+                    }
+                }
+            }
+            val client = HandoverClient(ConnectionSettings("http://127.0.0.1:${server.localPort}", "fixture-only"))
+            repeat(5) { assertEquals("hov_1", client.waiting().single().id) }
+        }
     }
 
     @Test fun `every input is sent in the agreed shape`() = runBlocking {

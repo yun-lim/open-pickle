@@ -77,7 +77,8 @@ internal sealed interface HandoverInput {
 }
 
 internal sealed interface HandoverReply<out T> {
-    data class Ok<T>(val value: T) : HandoverReply<T>
+    /** [site] 는 화면 그림에 나온 페이지의 호스트다. 주소가 없는 페이지면 비어 있고, 서버가 알려 주지 않으면 null 이다. */
+    data class Ok<T>(val value: T, val site: String? = null) : HandoverReply<T>
 
     /** 다른 기기에서 끝냈거나, 시간이 지났거나, 서버가 다시 시작했다. */
     data object Ended : HandoverReply<Nothing>
@@ -102,6 +103,8 @@ internal class HandoverClient(
     // 서버는 화면 그리기와 입력을 10초까지 하나씩 처리한다. 앞의 것을 기다린 입력도 답을 받게 한다.
     private val http = client.newBuilder().callTimeout(25, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    // 쉬는 동안 끊긴 연결을 고르면 한 번은 실패한다. 읽기는 다시 보내도 된다.
+    private val reads = http.newBuilder().retryOnConnectionFailure(true).build()
     private val json = Json { ignoreUnknownKeys = true }
     private val base: HttpUrl? = normalizeRuntimeUrl(settings.runtimeUrl)?.toHttpUrl()
 
@@ -141,7 +144,8 @@ internal class HandoverClient(
     private suspend fun <T> call(request: Request.Builder?, read: (ByteArray) -> T): HandoverReply<T> {
         if (request == null) return HandoverReply.SignInRequired
         return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request.build())
+            val built = request.build()
+            val call = (if (built.method == "GET") reads else http).newCall(built)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -154,7 +158,7 @@ internal class HandoverClient(
                             in 200..299 -> runCatching {
                                 val source = requireNotNull(it.body).source()
                                 require(!source.request(MAX_BYTES + 1))
-                                HandoverReply.Ok(read(source.readByteArray()))
+                                HandoverReply.Ok(read(source.readByteArray()), it.header("X-Handover-Site"))
                             }.getOrDefault(HandoverReply.Unconfirmed)
                             401, 403 -> HandoverReply.SignInRequired
                             404, 409, 410 -> HandoverReply.Ended
