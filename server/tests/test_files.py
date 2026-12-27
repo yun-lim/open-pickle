@@ -225,7 +225,7 @@ def test_instructions_inside_a_file_need_approval_to_be_remembered(deepseek):  #
 def test_a_failed_request_keeps_its_file_reachable(deepseek):  # noqa: F811
     import httpx
 
-    client, sent = deepseek([httpx.Response(429), text_reply("네")])
+    client, sent = deepseek([httpx.Response(402), text_reply("네")])
     file_id = attach(client, "a.jpg", jpeg())
     failed = send(client, "", file_id).json()
     wait_for_task(client, failed["task_id"], "failed")

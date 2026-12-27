@@ -21,7 +21,10 @@ FROM base AS browser
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     HOME=/tmp
-RUN playwright install --with-deps --only-shell chromium
+# 한글 글꼴은 만든 PDF 에 쓴다.
+RUN playwright install --with-deps --only-shell chromium \
+    && apt-get update && apt-get install -y --no-install-recommends fonts-nanum \
+    && rm -rf /var/lib/apt/lists/*
 COPY browser-server.json ./
 USER 65534:65534
 EXPOSE 3000

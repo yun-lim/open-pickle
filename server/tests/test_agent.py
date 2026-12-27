@@ -55,7 +55,8 @@ def deepseek(make_client):
             reply = replies.pop(0) if len(replies) > 1 else replies[0]
             if isinstance(reply, Exception):
                 raise reply
-            return httpx.Response(reply.status_code, content=reply.content)
+            headers = getattr(reply, "headers", None)
+            return httpx.Response(reply.status_code, headers=headers, content=reply.content)
 
         client = make_client(force_stub_models=False, DEEPSEEK_API_KEY=KEY, **overrides)
         runtime = client.app.state.runtime
@@ -125,6 +126,23 @@ def test_earlier_messages_are_sent_in_order(deepseek):
     ]
 
 
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_busy_model_server_is_asked_again(deepseek, status, monkeypatch):
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr("app.router.model_router.RETRY_DELAYS", (2.0, 5.0, 10.0))
+    monkeypatch.setattr("app.router.model_router._sleep", sleep)
+    busy = [httpx.Response(status), httpx.Response(status, headers={"retry-after": "900"})]
+    client, sent = deepseek([*busy, text_reply("답")])
+    task = wait_for_task(client, chat(client)["task_id"], "completed")
+    # 상대가 알려 준 시간만큼 기다리되 끝없이 기다리지는 않는다.
+    assert task["result"] == "답" and waited == [2.0, 20.0]
+    assert sent[0] == sent[1] == sent[2]
+
+
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [
@@ -155,11 +173,12 @@ def test_stub_is_used_only_without_a_key(make_client):
     ("reply", "limits", "expected", "requests"),
     [
         (tool_reply("get_current_time"), {"agent_max_steps": 2}, "2단계", 2),
-        (tool_reply("get_current_time", tokens=60), {"agent_max_tokens": 100}, "토큰", 2),
+        (tool_reply("get_current_time", tokens=60), {"agent_max_tokens": 100}, "토큰", 3),
         (text_reply("긴 답", finish="length"), {}, "토큰", 1),
-        (tool_reply("no_such_tool"), {}, "3번 반복", 3),
-        (tool_reply("get_current_time", "not json"), {}, "3번 반복", 3),
-        (tool_reply("get_current_time", '{"timezone": "../etc"}'), {}, "3번 반복", 3),
+        # 세 번 실패하면 그 툴을 빼고 한 번 더 묻는다. 그래도 부르면 멈춘다.
+        (tool_reply("no_such_tool"), {}, "3번 반복", 4),
+        (tool_reply("get_current_time", "not json"), {}, "3번 반복", 4),
+        (tool_reply("get_current_time", '{"timezone": "../etc"}'), {}, "3번 반복", 4),
     ],
 )
 def test_limits_stop_the_task(deepseek, reply, limits, expected, requests):
