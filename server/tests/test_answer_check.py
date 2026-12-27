@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app.answer_check import NOTHING_DONE, UNSEEN, find_doubts, only_announces
+from app.answer_check import NOT_SEARCHED, NOTHING_DONE, UNSEEN, find_doubts, only_announces
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.addresses import KnownAddresses, find_addresses
@@ -64,6 +64,84 @@ def test_words_that_claim_an_action(text):
 )
 def test_words_that_do_not(text):
     assert not find_doubts(text, False, KnownAddresses())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "기록에서 못 찾았어요.",
+        "집주인이 고쳐 주기로 한 이야기가 검색에 안 나오네요.",
+        "검색 결과가 없었네요.",
+        "검색에 나온 게 없네요.",
+        "지난 대화에서 그 여행지는 찾지 못했습니다.",
+        "기억에도 없습니다.",
+        "관련 대화 기록도 나오지 않습니다.",
+        "9월 대화 요약에도, 기억에도 수면 관련 내용이 없습니다.",
+        "찾아봤는데 그런 카메라는 없어요.",
+        "**처제 결혼식 날짜**는 기록에 남아 있지 않아요.",
+        "기록에 없으니 알려 주세요.",
+    ],
+)
+def test_words_that_say_nothing_was_found(text):
+    assert find_doubts(text, False, KnownAddresses(), ()).unsearched
+    assert find_doubts(text, True, KnownAddresses(), {"get_current_time"}).unsearched
+    # 실제로 찾아본 뒤라면 의심하지 않는다.
+    assert not find_doubts(text, False, KnownAddresses(), {"memory_search"})
+
+
+def test_a_web_search_does_not_tell_what_is_on_record():
+    known = KnownAddresses()
+    assert find_doubts("지난 대화 기록에 없습니다.", False, known, {"web_search"}).unsearched
+    assert not find_doubts("그 가게는 검색에 안 나옵니다.", False, known, {"web_search"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "보내 주신 글에는 환불 규정이 없습니다.",
+        "이 계약서 본문에서는 위약금 조항을 찾지 못했습니다.",
+        "붙여 주신 접속 기록에 오류는 없습니다.",
+        "위 대화에는 약속 시간이 없습니다.",
+        "기록에 없으면 알려 주세요.",
+        "검색이 안 되면 공유기를 껐다 켜세요.",
+        "신용 기록이 없는 사람도 만들 수 있습니다.",
+        "내일은 비 소식이 없습니다.",
+        "기억해 두었던 대로 땅콩은 뺐어요.",
+        "달빛병원이에요. 9월 1일 기록에 있어요.",
+        "```\n검색 결과가 없습니다.\n```",
+    ],
+)
+def test_words_that_do_not_say_a_search_failed(text):
+    assert not find_doubts(text, False, KnownAddresses(), ()).unsearched
+
+
+def test_nothing_found_is_looked_up_before_it_is_said(deepseek):  # noqa: F811
+    found = "블루핸즈 화정점이에요."
+    search = tool_reply("memory_search", json.dumps({"query": "정비소"}))
+    client, sent = deepseek([text_reply("기록에서 못 찾았어요."), search, text_reply(found)])
+    text, deltas = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text == found and "못 찾았어요" not in text
+    assert "memory_search" in sent[1]["messages"][-1]["content"]
+
+
+def test_nothing_found_after_a_search_is_kept(deepseek):  # noqa: F811
+    search = tool_reply("memory_search", json.dumps({"query": "정비소"}))
+    client, sent = deepseek([search, text_reply("기록에서 못 찾았어요.")])
+    text, deltas = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text == "기록에서 못 찾았어요." and len(sent) == 2
+
+
+def test_saying_so_again_without_a_search_is_marked(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("기록에서 못 찾았어요."), text_reply("기록에 없습니다.")])
+    text, _ = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text == f"기록에 없습니다.\n\n{NOT_SEARCHED}" and len(sent) == 2
+
+
+def test_what_is_missing_from_the_users_own_text_is_left_to_the_model(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("기록에 오류는 없습니다."), text_reply("확인")])
+    text, deltas = ask(client, "서버 기록이야. 오류 있어? 10:01 시작 10:02 끝")
+    assert text == "기록에 오류는 없습니다."
+    assert not any(d.get("replace") for d in deltas)
 
 
 def test_links_are_compared_with_what_was_read():

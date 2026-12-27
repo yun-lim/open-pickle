@@ -226,8 +226,8 @@ async def run_agent(
     known 에 없는 주소를 승인 없이 열지 않는다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
-    다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를
-    바꾼다. on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
+    다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
+    on_replace 로 답 전체를 바꾼다. on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -247,6 +247,8 @@ async def run_agent(
     screen: dict[str, Any] | None = None
     done: list[str] = []
     changed = False
+    # 이번 요청에서 부른, 찾거나 읽는 툴
+    looked: set[str] = set()
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
     review: Doubts | None = None
     draft: str | None = None
@@ -329,9 +331,9 @@ async def run_agent(
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
-                        # 누가 한 일인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
+                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
                         if review.links:
-                            await replace_answer(replace(review, claim="").settle("".join(text)))
+                            await replace_answer(Doubts(links=review.links).settle("".join(text)))
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)
@@ -343,7 +345,7 @@ async def run_agent(
                         # 툴로 확인해 보고 고칠 것이 없다고 했다.
                         answer = draft
                         await replace_answer(answer)
-                    doubts = find_doubts(answer, changed, known)
+                    doubts = find_doubts(answer, changed, known, looked)
                     if not doubts:
                         return answer
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
@@ -396,6 +398,8 @@ async def run_agent(
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
+                    if not outcome.changed:
+                        looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
                         changed = changed or outcome.changed
@@ -424,7 +428,7 @@ async def run_agent(
     except (LimitExceeded, ProviderError, TimeoutError) as exc:
         if draft is not None:
             # 다시 보다가 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
-            await replace_answer(find_doubts(draft, changed, known).settle(draft))
+            await replace_answer(find_doubts(draft, changed, known, looked).settle(draft))
             return "".join(text)
         if isinstance(exc, TimeoutError):
             raise LimitExceeded(
