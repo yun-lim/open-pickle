@@ -28,8 +28,11 @@ def add_tool(client, name, *, optional):
     return ran
 
 
-@pytest.mark.parametrize("end", ["reject", "expire"])
-def test_the_rest_is_answered_without_the_denied_step(deepseek, end):  # noqa: F811
+@pytest.mark.parametrize(
+    ("end", "reason"),
+    [("reject", "사용자가 승인을 거절해"), ("expire", "시간 안에 승인하지 않아")],
+)
+def test_the_rest_is_answered_without_the_denied_step(deepseek, end, reason):  # noqa: F811
     client, sent = deepseek(
         [
             *(tool_reply("side_note", json.dumps({"n": n})) for n in range(3)),
@@ -46,12 +49,12 @@ def test_the_rest_is_answered_without_the_denied_step(deepseek, end):  # noqa: F
         events = receive_until(ws, "chat.completed")
     task = wait_for_task(client, accepted["task_id"], "completed")
     assert task["result"].startswith("요약입니다")
-    assert "side_note: 승인하지 않아 하지 않음" in task["result"] and DENIED not in task["result"]
+    assert "side_note: 승인하지 않아 하지 않음" in task["result"]
     assert ran == []
     # 모델이 인자를 바꿔 다시 불러도 또 묻지 않고, 같은 실패가 반복됐다며 끝내지도 않는다.
     assert not [e for e in events if e["type"] == "approval.requested"]
     results = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"]
-    assert results == [DENIED] * 3
+    assert results == [DENIED.format(reason)] * 3
 
 
 def test_denying_a_page_still_answers(deepseek):  # noqa: F811

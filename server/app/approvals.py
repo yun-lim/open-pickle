@@ -22,7 +22,7 @@ RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
 
 
 class ApprovalDenied(Exception):
-    """사용자가 거절했거나 시간이 지났다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
+    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
 
 
 class OutcomeUnknown(Exception):

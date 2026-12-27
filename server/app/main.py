@@ -510,7 +510,9 @@ async def _run_chat(
             arguments=arguments,
         )
         if not await _wait_for_approval(rt, approval, waiter):
-            raise ApprovalDenied(approval.id)
+            decided = await rt.store.get_approval(approval.id)
+            expired = decided is not None and decided.status == s.ApprovalStatus.EXPIRED
+            raise ApprovalDenied("시간 안에 승인하지 않아" if expired else "사용자가 승인을 거절해")
         return approval.id
 
     gate = ApprovalGate(
