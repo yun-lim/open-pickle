@@ -10,7 +10,8 @@ import asyncpg
 import httpx
 import pytest
 
-from app.agent import ANSWER_CUT
+from app.agent import ANSWER_CUT, FILE_MADE
+from app.answer_check import UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
 from app.postgres_store import PostgresStore
@@ -100,13 +101,19 @@ def wait_for_job(client, status, count=1):
     raise AssertionError(f"jobs are {[t['status'] for t in jobs(client)]}, expected {status}")
 
 
+def wait_for_call(ran):
+    deadline = time.monotonic() + 5
+    while not ran and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
 def messages(client, conversation_id, *roles):
     page = client.get("/api/v1/chat/messages", params={"conversation_id": conversation_id}).json()
     return [m["text"] for m in page["items"] if m["role"] in (roles or ("user", "assistant"))]
 
 
-def say_then_use(text, name):
-    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": "{}"}}
+def say_then_use(text, name, arguments="{}"):
+    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": arguments}}
     return sse(
         {"choices": [{"delta": {"content": text}}]},
         {"choices": [{"delta": {"tool_calls": [call]}}]},
@@ -133,6 +140,7 @@ def test_chat_goes_on_and_the_result_comes_back_to_the_same_conversation(assista
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         conversation_id = ask(client)
         (job,) = wait_for_job(client, "running")
+        wait_for_call(ran)
         assert ask(client, "몇 시야?", conversation_id) == conversation_id
         assert jobs(client, "running") and ran == ["slow"]
         release()
@@ -290,6 +298,103 @@ def test_only_the_last_words_of_a_job_are_delivered(assistant):
     assert last == "맡기신 일을 마쳤습니다: 청소기 비교\n\nA 가 낫습니다"
 
 
+def test_correcting_the_answer_of_a_job_does_not_bring_back_what_it_said_before(assistant):
+    said = "1~2월 기준으로 실제 페이지를 열어 확인하겠습니다. 먼저 이동 시간부터 조회합니다."
+    fake = "https://n.news.naver.com/mnews/article/029/0000000000"
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [say_then_use(said, "get_current_time"), text_reply(f"A 가 낫습니다: {fake}")],
+        job_max_steps=2,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    answer = f"A 가 낫습니다: {fake} {UNSEEN}"
+    last = messages(client, conversation_id)[-1]
+    assert last == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{answer}"
+    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == f"청소기 비교: {answer}"
+
+
+FOUND = "A 호텔은 10만원, B 호텔은 12만원이라 A 가 낫습니다."
+NOWHERE = "https://n.news.naver.com/mnews/article/029/0000000000"
+TABLE = json.dumps({"name": "비교.md", "content": "| 호텔 | 값 |\n|---|---|\n| A | 10 |"})
+
+
+@pytest.mark.parametrize(
+    ("replies", "delivered"),
+    [
+        (
+            [say_then_use(FOUND, "create_file", TABLE), httpx.Response(400)],
+            f"{FOUND}\n\n{FILE_MADE}",
+        ),
+        (
+            [
+                tool_reply("get_current_time"),
+                tool_reply("get_current_time"),
+                say_then_use(FOUND, "look"),
+                text_reply("위에 정리한 대로입니다."),
+            ],
+            f"{FOUND}\n\n위에 정리한 대로입니다.",
+        ),
+        (
+            [
+                say_then_use(FOUND, "save"),
+                text_reply(f"출처: {NOWHERE}"),
+                text_reply(f"{FOUND} 기억해 두었습니다."),
+            ],
+            f"{FOUND} 기억해 두었습니다.",
+        ),
+        (
+            [say_then_use(FOUND, "save"), text_reply(f"출처: {NOWHERE}"), text_reply("확인")],
+            f"{FOUND}\n\n출처: {NOWHERE} {UNSEEN}",
+        ),
+        (
+            [say_then_use(FOUND, "save"), text_reply("기억해 두었습니다.")],
+            f"{FOUND}\n\n기억해 두었습니다.",
+        ),
+        (
+            [say_then_use(FOUND, "broken_save"), text_reply("")],
+            f"{FOUND}\n\n[실행 기록]\n⚠️ broken_save: 하지 못함",
+        ),
+    ],
+    ids=["file then error", "search not run", "rewritten", "marked", "saved", "nothing more"],
+)
+def test_an_answer_written_while_saving_is_delivered(assistant, replies, delivered):
+    """답을 다 쓰면서 저장이나 파일을 부르거나, 마무리라 실행하지 않은 찾기를 불러도 그 답이 결과에 남는다."""
+    client, _, _ = assistant([START, text_reply("시작했어요")], replies, job_max_steps=4)
+
+    async def broken(arguments):
+        raise ToolError("안 됨")
+
+    add_tool(client, "look", returns_untrusted=True)
+    add_tool(client, "save", changes=True)
+    add_tool(client, "broken_save", broken, changes=True)
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{delivered}"
+    body = client.get(OUTBOX_URL).json()["items"][-1]["body"]
+    assert body == f"청소기 비교: {delivered.split('[실행 기록]')[0].strip()}"
+
+
+def test_an_address_a_job_was_not_allowed_to_open_is_marked(assistant):
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [
+            tool_reply("look"),
+            tool_reply("open", json.dumps({"url": f"{NOWHERE}?a=1"})),
+            text_reply(f"A 가 낫습니다: {NOWHERE}?a=1"),
+            text_reply("확인"),
+        ],
+    )
+    add_tool(client, "look", returns_untrusted=True)
+    add_tool(client, "open", returns_untrusted=True, url_argument="url")
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert f"A 가 낫습니다: {NOWHERE}?a=1 {UNSEEN}" in messages(client, conversation_id)[-1]
+
+
 def test_a_job_that_hits_its_limit_says_so_in_its_conversation(assistant):
     client, _, _ = assistant(
         [START, text_reply("시작했어요")], [tool_reply("get_current_time")], job_max_steps=2
@@ -323,6 +428,44 @@ def test_a_job_whose_file_is_cut_off_still_tells_what_it_found(assistant):
     wait_for_job(client, "completed")
     assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
     assert len(job_sent) == 3
+
+
+def test_a_job_does_not_wait_twice_for_a_busy_model(assistant, monkeypatch):
+    monkeypatch.setattr("app.router.model_router.PATIENT_DELAYS", (0.0, 0.0, 0.0))
+    client, _, job_sent = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [tool_reply("get_current_time"), httpx.Response(503)],
+    )
+    ask(client)
+    (job,) = wait_for_job(client, "failed")
+    assert "모델 서버에 문제가" in job["error"]
+    # 끝까지 기다린 요청 7번, 조사한 것으로 답하려는 요청 4번
+    assert len(job_sent) == 1 + 7 + 4
+
+
+def test_what_a_job_says_after_its_file_stopped_leaves_out_what_it_said_before(assistant):
+    cut = sse({"choices": [{"delta": {"content": "표를 "}, "finish_reason": "length"}]})
+    client, _, _ = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [
+            say_then_use("공식 정보를 확인합니다. \n", "get_current_time"),
+            tool_reply("get_current_time", tokens=97),
+            cut,
+            text_reply("A 가 낫습니다"),
+        ],
+        job_max_tokens=100,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
+    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == "비교: A 가 낫습니다"
 
 
 class Slow:

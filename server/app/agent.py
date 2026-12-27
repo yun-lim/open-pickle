@@ -96,8 +96,16 @@ START_JOB = "start_background_job"
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
 # 파일을 만든 뒤나 만들지 못한 뒤에 답할 시간. 만들지 못한 뒤에는 남은 시간이나 상한의 15% 가 더 길면 그만큼 준다.
+# 파일을 다 만든 뒤부터 센다. 실제 모델은 파일을 붙인 뒤의 답을 4~12초에 썼다.
 ANSWER_SECONDS = 30.0
-FILE_ASKED = re.compile(r"pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄", re.IGNORECASE)
+FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄"
+FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
+# "파일은 필요 없어요". 같은 줄에 만들라는 말이 이어지면 부탁으로 본다.
+FILE_REFUSED = re.compile(
+    rf"(?:{FILE_WORDS})\s*(?:은|는|이|가|을|를|도|로|으로|까지)?\s*"
+    r"(?:필요\s*없|말고|없이|만들지\s*(?:마|말)|안\s*만들)(?!.*만들)",
+    re.IGNORECASE,
+)
 WRAP_UP = (
     "찾아보는 단계는 끝났다. 지금까지 확인한 것으로 부탁받은 일을 마치고 답한다. "
     "부탁받은 파일을 아직 만들지 않았으면 지금 만든다. 확인하지 못한 것은 확인하지 못했다고 적는다."
@@ -277,7 +285,8 @@ async def _run_tool(
             return ToolOutcome(
                 call.name,
                 False,
-                f"읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다: {url} "
+                # 주소를 적으면 모델이 본 주소가 되어, 답에 적어도 열어 보지 못했다는 표시가 붙지 않는다.
+                "읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다. "
                 "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
             )
         if made_up or (tool.confirm_after_untrusted and not said_by_user(tool, arguments, asked)):
@@ -331,19 +340,33 @@ async def _run_tool(
 
 def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
     """이번 말이나 바로 앞에 나눈 말에서 파일을 부탁했는지. "PDF 로 드릴까요?" 에 "응" 이라고 할 수 있다."""
-    lines = [said]
+    lines = said.splitlines()
+    if FILE_REFUSED.search(said):
+        before = []
     for message in [m for m in before if m["role"] in ("user", "assistant")][-2:]:
         words = _text_of(message["content"])
         for block in (FILES_HEADER, TOOL_HISTORY_HEADER):
             words = words.split(block)[0]
         asking = message["role"] == "assistant"
         lines += [line for line in words.splitlines() if "?" in line or not asking]
-    return any(FILE_ASKED.search(line) for line in lines)
+    return any(FILE_ASKED.search(FILE_REFUSED.sub("", line)) for line in lines)
 
 
 def _only_looks(tool: Tool | None) -> bool:
     """마무리할 때 빼는, 찾아 읽기만 하는 툴. 쓰던 화면은 마칠 수 있게 둔다."""
     return tool is not None and tool.returns_untrusted and not tool.returns_screen
+
+
+def _runs_a_look(tool: Tool | None) -> bool:
+    return tool is not None and not changes_something(tool, tool.risk)
+
+
+def _failed_at(tool: Tool | None, arguments: str) -> str:
+    """열려던 주소. 서로 다른 페이지를 열지 못한 것은 같은 실패가 아니다."""
+    try:
+        return str(json.loads(arguments)[tool.url_argument]) if tool and tool.url_argument else ""
+    except (ValueError, TypeError, KeyError):
+        return ""
 
 
 def _answer_only(call: ToolCall) -> str:
@@ -364,6 +387,7 @@ async def run_agent(
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
     on_replace: Callable[[str, str], Awaitable[None]],
+    on_calls: Callable[[], None],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
@@ -390,6 +414,8 @@ async def run_agent(
     다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
     on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다.
     on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
+    on_calls 는 찾거나 읽는 툴을 실행하는 단계마다 부른다. 여기까지 한 말은 마지막 답이 아니다. 저장이나 파일처럼
+    무언가를 바꾸는 툴은 답을 다 쓰면서 부르기도 하므로 그 앞의 말은 답으로 본다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -401,7 +427,7 @@ async def run_agent(
     # text 끝에 "찾아보겠습니다" 같은 중간 말이 있으면 그 앞까지의 답. 다음 글이 나오면 중간 말을 지운다.
     before_aside: str | None = None
     tokens = 0
-    failures: Counter[tuple[str, str]] = Counter()
+    failures: Counter[tuple[str, str, str]] = Counter()
     denied: dict[str, ToolOutcome] = dict(resumed.denied) if resumed else {}
     used_before = resumed.used if resumed else frozenset()
     # 같은 실패를 되풀이해 이번 답에서 뺀 툴과 그 이유
@@ -432,10 +458,13 @@ async def run_agent(
     # 다시 보기 전에 이미 바꾼 툴. 답을 다시 쓰며 또 부르면 같은 일을 두 번 한다.
     finished: frozenset[str] = frozenset()
 
+    def time_used(clock: asyncio.Timeout) -> float:
+        left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
+        return 1 - left / limits.max_seconds
+
     def used(clock: asyncio.Timeout) -> float:
         """시간과 토큰 중 더 많이 쓴 쪽의 비율."""
-        left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
-        return max(tokens / limits.max_tokens, 1 - left / limits.max_seconds)
+        return max(tokens / limits.max_tokens, time_used(clock))
 
     def leave_time(clock: asyncio.Timeout, seconds: float) -> None:
         soon = asyncio.get_running_loop().time() + seconds
@@ -471,7 +500,7 @@ async def run_agent(
         text.append(part)
         await on_text(part)
 
-    async def answer_with_findings(seconds: float) -> str:
+    async def answer_with_findings(seconds: float, patient: bool) -> str:
         """파일을 만들다 멈췄을 때 조사한 것으로 툴 없이 쓴 답. 또 찾으려고만 하면 답하지 못한 것으로 보고 비운다."""
         # 결과가 빠진 툴 호출이 있으면 모델 서버가 요청을 거절한다.
         at = max((n for n, message in enumerate(messages) if "tool_calls" in message), default=0)
@@ -485,7 +514,7 @@ async def run_agent(
             capability=Capability.TOOL_CALLING,
             messages=messages,
             max_tokens=ANSWER_TOKENS,
-            patient=limits.patient,
+            patient=patient,
         )
         chunks: list[ModelChunk] = []
         cut = False
@@ -657,6 +686,8 @@ async def run_agent(
                         f"{limit} 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
                     )
 
+                if any(_runs_a_look(registry.get(c.name)) for c in calls if c.id not in over):
+                    on_calls()
                 messages.append(
                     {
                         "role": "assistant",
@@ -672,8 +703,10 @@ async def run_agent(
                     }
                 )
                 images: list[bytes] = []
-                for call in calls:
-                    if call.id in over:
+                for nth, call in enumerate(calls):
+                    # 한 단계에서 느린 페이지를 여럿 열다가 답할 시간까지 쓰지 않게 한다.
+                    late = nth and time_used(clock) >= WRAP_UP_AT
+                    if call.id in over or (late and _only_looks(registry.get(call.name))):
                         messages.append(
                             {"role": "tool", "tool_call_id": call.id, "content": SEARCH_OVER}
                         )
@@ -706,11 +739,7 @@ async def run_agent(
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
                     tool = registry.get(call.name)
-                    if (
-                        tool is not None
-                        and not changes_something(tool, tool.risk)
-                        and (outcome.ok or call.name not in RECORD_SEARCHES)
-                    ):
+                    if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
@@ -735,8 +764,9 @@ async def run_agent(
                             screen["content"] = SUPERSEDED
                         screen = result
                     if not (outcome.ok or outcome.denied or outcome.skipped):
-                        failures[(outcome.name, outcome.content)] += 1
-                        if failures[(outcome.name, outcome.content)] >= limits.max_same_failures:
+                        failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
+                        failures[failure] += 1
+                        if failures[failure] >= limits.max_same_failures:
                             blocked[call.name] = outcome.content
                             result["content"] = BLOCKED.format(
                                 outcome.content, limits.max_same_failures
@@ -754,7 +784,10 @@ async def run_agent(
         if stopped_file and (draft is None or CREATE_FILE in changed - finished):
             left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
             share = limits.max_seconds * (1 - ANSWER_NOW_AT)
-            if answer := await answer_with_findings(max(left, share, ANSWER_SECONDS)):
+            seconds = max(left, share, ANSWER_SECONDS)
+            # 바쁜 모델 서버를 이미 끝까지 기다렸으면 같은 기다림을 되풀이하지 않는다.
+            patient = limits.patient and not isinstance(exc, ProviderError)
+            if answer := await answer_with_findings(seconds, patient):
                 draft = "\n\n".join(filter(None, [earlier.rstrip(), answer]))
             elif made:
                 said = "".join(text) if before_aside is None else before_aside
