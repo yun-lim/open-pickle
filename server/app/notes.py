@@ -3,8 +3,9 @@
 - 요약: 오래된 대화는 잘라 버리지 않고 요약으로 접는다. 원문은 그대로 남아 memory_search 로 찾는다.
 - 기억: "기억해 줘" 라고 하지 않아도 사용자가 한 말에서 오래 쓸 사실을 골라 장기 기억에 넣는다.
 
-기억은 이후의 모든 답에 들어가므로 사용자가 직접 쓴 말만 모델에 보이고, 근거로 든 문장이 그 말에 그대로
-있을 때만 저장한다. 비서의 답과 읽은 웹페이지는 보지 않으므로 외부 글에 속아 저장하는 일이 없다.
+기억은 이후의 모든 답에 들어가므로 사용자가 보낸 글만 모델에 보이고, 근거로 든 문장이 그 글에 그대로
+있을 때만 저장한다. 비서의 답과 읽은 웹페이지는 보지 않는다. 사용자가 남의 글을 붙여 넣으면 그것도 사용자가 보낸
+글이라, 거기서 고르지 않는 것은 모델에 준 지시에 달려 있다. 저장한 기억은 앱에서 보고 지울 수 있다.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any
 
@@ -34,6 +35,9 @@ MODEL_TOKENS = 4_000
 # 요약하지 않은 대화가 이 길이를 넘으면 오래된 쪽을 요약하고, 최근 대화를 이만큼 원문으로 남긴다.
 SUMMARIZE_AT_CHARS = 20_000
 KEEP_CHARS = 10_000
+# 짧은 말이 많아도 모델에 보내는 개수(main.HISTORY_LIMIT)를 넘기 전에 접는다.
+SUMMARIZE_AT_MESSAGES = 150
+KEEP_MESSAGES = 80
 SUMMARY_INPUT_CHARS = 24_000
 SUMMARY_MAX_CHARS = 3_000
 SAID_MAX_CHARS = 1_000
@@ -53,6 +57,9 @@ SECRET = re.compile(
     r"\d{6}-?[1-4]\d{6}|(?:\d[ -]?){12,}",
     re.IGNORECASE,
 )
+# 비밀번호를 바꾸는 법을 물은 일은 요약에 남기고, 값이 함께 적힌 줄만 뺀다.
+SECRET_VALUE = re.compile(r"[A-Za-z0-9!@#$%^&*_-]{4,}")
+HANDLED = "이미 기억에 반영함. 고르지 않는다"
 
 SUMMARY_PROMPT = (
     "너는 개인 비서가 사용자와 하나로 이어지는 대화를 놓치지 않도록 지난 대화를 요약한다. "
@@ -84,6 +91,7 @@ LEARN_PROMPT = (
     "말한 때를 차례로 보고, 뒤에서 바뀐 것은 지금 상태만 적는다. 이사했다고 하면 앞에서 말한 사는 곳은 적지 않는다.\n"
     "한 문장에 한 사람의 한 가지 사실만 적고, 누가 말하거나 겪은 일인지 바꾸지 않는다. 여행, 모임처럼 날이 정해진 "
     "계획과 그때 무엇을 고른 이유는 대화 요약에 따로 남으므로 적지 않는다.\n"
+    f"'({HANDLED})'라고 적힌 말에서는 고르지 않고, 그 말이 바로잡은 앞의 말에서도 고르지 않는다.\n"
     "[지금 기억]에 이미 있는 뜻이면 적지 않는다. 같은 일이 바뀌었으면 그 번호를 number 에 적고, 바뀌지 않은 내용까지 "
     "담아 전체를 다시 쓴다.\n"
     "JSON 배열만 답한다. 없으면 [] 이다. 대부분은 [] 이다.\n"
@@ -156,15 +164,37 @@ class Notes:
         self._redact = redact
         self._ask = ask
         self._lock = asyncio.Lock()
+        self._work: asyncio.Task[None] | None = None
+        self._paused = 0
 
     async def tidy(self, conversation_id: str) -> None:
         """새로 오간 말에서 기억을 고르고, 길어진 대화를 접는다. 실패하면 다음에 이어서 한다."""
         async with self._lock:
-            for step in (self._learn, self._summarize):
-                try:
-                    await step(conversation_id)
-                except (ProviderError, TimeoutError) as exc:
-                    logger.warning("%s failed: %s", step.__name__, str(exc) or type(exc).__name__)
+            if self._paused:
+                return
+            self._work = asyncio.create_task(self._tidy(conversation_id))
+            (result,) = await asyncio.gather(self._work, return_exceptions=True)
+            if isinstance(result, Exception):
+                raise result
+
+    async def _tidy(self, conversation_id: str) -> None:
+        for step in (self._learn, self._summarize):
+            try:
+                await step(conversation_id)
+            except (ProviderError, TimeoutError) as exc:
+                logger.warning("%s failed: %s", step.__name__, str(exc) or type(exc).__name__)
+
+    @asynccontextmanager
+    async def paused(self) -> AsyncIterator[None]:
+        """대화를 지우는 동안 정리하지 않는다. 하던 정리는 버려 지운 말이 요약과 기억으로 남지 않게 한다."""
+        self._paused += 1
+        try:
+            if self._work is not None:
+                self._work.cancel()
+            async with self._lock:
+                yield
+        finally:
+            self._paused -= 1
 
     async def _reply(self, system: str, user: str) -> str:
         request = ModelRequest(
@@ -183,26 +213,49 @@ class Notes:
     # --- 기억 ---
 
     async def _learn(self, conversation_id: str) -> None:
-        notes = await self._store.get_notes(conversation_id)
-        messages, _ = await self._store.list_messages(
-            conversation_id, limit=BATCH_MESSAGES, after=notes.learned_until
-        )
-        # 답하면서 이미 저장하거나 지웠으면 그 말을 다시 보지 않는다. 지운 기억이 되살아나지 않게 한다.
-        handled = {
-            m.task_id
-            for m in messages
-            if m.role == "tool" and m.text.partition(": ")[0] in MEMORY_TOOLS
-        }
-        said = [m for m in messages if m.role == "user" and m.text.strip()]
-        for batch in _batches(said, _learn_weight, LEARN_INPUT_CHARS):
-            fresh = [m for m in batch if m.task_id not in handled]
-            if fresh:
-                await self._learn_from(fresh)
-            await self._store.save_notes(conversation_id, learned_until=batch[-1].created_at)
+        while messages := await self._ended_after(
+            conversation_id, (await self._store.get_notes(conversation_id)).learned_until
+        ):
+            # 답하면서 이미 저장하거나 지운 말에서는 다시 고르지 않는다. 지운 기억이 되살아나지 않게 한다.
+            handled = {
+                m.task_id
+                for m in messages
+                if m.role == "tool" and m.text.partition(": ")[0] in MEMORY_TOOLS
+            }
+            said = [m for m in messages if m.role == "user" and m.text.strip()]
+            for batch in _batches(said, _learn_weight, LEARN_INPUT_CHARS):
+                if any(m.task_id not in handled for m in batch):
+                    await self._learn_from(batch, handled)
+                await self._store.save_notes(conversation_id, learned_until=batch[-1].created_at)
+            await self._store.save_notes(conversation_id, learned_until=messages[-1].created_at)
 
-    async def _learn_from(self, said: list[s.ChatMessage]) -> None:
+    async def _ended_after(
+        self, conversation_id: str, after: datetime | None
+    ) -> list[s.ChatMessage]:
+        """after 뒤의 말을 오래된 것부터. 답하는 중에 기억을 고칠 수 있으므로 끝나지 않은 요청부터는 뺀다."""
+        messages, _ = await self._store.list_messages(
+            conversation_id, limit=BATCH_MESSAGES, after=after, oldest=True
+        )
+        asked = [i for i, m in enumerate(messages) if m.role == "user"]
+        for index in asked:
+            if await self._unfinished(messages[index]):
+                return messages[:index]
+        # 마지막 요청의 툴 기록이 다음 묶음으로 갈렸을 수 있다.
+        if len(messages) == BATCH_MESSAGES and len(asked) > 1:
+            return messages[: asked[-1]]
+        return messages
+
+    async def _unfinished(self, message: s.ChatMessage) -> bool:
+        task = await self._store.get_task(message.task_id) if message.task_id else None
+        return task is not None and task.status in UNFINISHED
+
+    async def _learn_from(self, said: list[s.ChatMessage], handled: set[str | None]) -> None:
         memories = await self._store.list_memories()
         words = [_clip(self._redact(m.text), SAID_MAX_CHARS) for m in said]
+        lines = [
+            f"({_spoken(m.created_at)}) {f'({HANDLED}) ' if m.task_id in handled else ''}{x}"
+            for m, x in zip(said, words, strict=True)
+        ]
         reply = await self._reply(
             LEARN_PROMPT,
             "\n".join(
@@ -211,19 +264,39 @@ class Notes:
                     *(f"{n}. {self._redact(m.content)}" for n, m in enumerate(memories, 1)),
                     "[/지금 기억]",
                     "[사용자가 한 말]",
-                    *(f"({_spoken(m.created_at)}) {x}" for m, x in zip(said, words, strict=True)),
+                    *lines,
                     "[/사용자가 한 말]",
                 ]
             ),
         )
-        for number, fact, source in self._grounded(reply, words):
+        sources = [
+            (m.created_at, x)
+            for m, x in zip(said, words, strict=True)
+            if m.task_id not in handled
+        ]
+        chosen: list[tuple[s.Memory | None, str, datetime]] = []
+        for number, fact, (said_at, source) in self._grounded(reply, sources):
             if any(memory.content == fact for memory in memories):
                 continue
             old = memories[number - 1] if 0 < number <= len(memories) else None
-            if old is not None and await self._replaces(old.content, fact, source):
-                await self._store.update_memory(old.id, fact, actor="system")
+            if old is not None and old.updated_at > said_at:
+                continue  # 그 말을 한 뒤에 사용자가 바로잡은 기억이다
+            if old is not None and not await self._replaces(old.content, fact, source):
+                old = None
+            chosen.append((old, fact, said_at))
+        # 모델에 묻는 일을 모두 마친 뒤에 저장한다. 중간에 실패하면 다음에 처음부터 다시 고르기 때문이다.
+        for old, fact, said_at in chosen:
+            if old is not None:
+                # 모델이 답하는 동안 사용자가 고치거나 지웠으면 그대로 둔다.
+                await self._store.update_memory(
+                    old.id,
+                    fact,
+                    actor="system",
+                    said_at=said_at,
+                    unchanged_since=old.updated_at,
+                )
             else:
-                await self._store.add_memory(fact, actor="system")
+                await self._store.add_memory(fact, actor="system", said_at=said_at)
 
     async def _replaces(self, old: str, new: str, said: str) -> bool:
         """old 를 지우고 new 로 바꿔도 되는지. 모델은 같은 사람의 다른 사실도 덮어쓰려 하므로 따로 묻는다."""
@@ -234,7 +307,9 @@ class Notes:
         )
         return reply.strip(" .'\"") == CHANGED
 
-    def _grounded(self, reply: str, words: list[str]) -> Iterator[tuple[int, str, str]]:
+    def _grounded(
+        self, reply: str, sources: list[tuple[datetime, str]]
+    ) -> Iterator[tuple[int, str, tuple[datetime, str]]]:
         """모델이 고른 것 중 근거 문장이 사용자의 말에 그대로 있는 것만 그 말과 함께 돌려준다."""
         found = re.search(r"\[.*\]", reply, re.DOTALL)
         try:
@@ -248,10 +323,11 @@ class Notes:
                 continue
             quote, fact = _squeezed(str(item.get("quote", ""))), item.get("fact")
             fact = " ".join(fact.split()) if isinstance(fact, str) else ""
-            source = next((text for text in words if quote in _squeezed(text)), "")
+            # 같은 말을 여러 번 했으면 마지막에 한 때로 본다.
+            source = next((x for x in reversed(sources) if quote in _squeezed(x[1])), None)
             if (
                 len(quote) >= QUOTE_MIN_CHARS
-                and source
+                and source is not None
                 and 0 < len(fact) <= FACT_MAX_CHARS
                 and not SECRET.search(fact)
                 and self._redact(fact) == fact
@@ -262,14 +338,24 @@ class Notes:
     # --- 요약 ---
 
     async def _summarize(self, conversation_id: str) -> None:
-        notes = await self._store.get_notes(conversation_id)
-        messages, _ = await self._store.list_messages(
-            conversation_id, limit=BATCH_MESSAGES, after=notes.summarized_until
-        )
-        if sum(map(weight, messages)) <= SUMMARIZE_AT_CHARS:
-            return
-        old = messages[: await self._cut(messages)]
-        summary = notes.summary
+        more = True
+        while more:
+            notes = await self._store.get_notes(conversation_id)
+            messages, _ = await self._store.list_messages(
+                conversation_id, limit=BATCH_MESSAGES, after=notes.summarized_until, oldest=True
+            )
+            more = len(messages) == BATCH_MESSAGES
+            if (
+                sum(map(weight, messages)) <= SUMMARIZE_AT_CHARS
+                and len(messages) <= SUMMARIZE_AT_MESSAGES
+            ):
+                return
+            old = messages[: await self._cut(messages)]
+            if not old:
+                return
+            await self._fold(conversation_id, notes.summary, old)
+
+    async def _fold(self, conversation_id: str, summary: str, old: list[s.ChatMessage]) -> None:
         for batch in _batches(old, lambda m: min(len(m.text), SAID_MAX_CHARS), SUMMARY_INPUT_CHARS):
             lines = [line for m in batch if (line := await self._line(m))]
             if lines:
@@ -290,21 +376,22 @@ class Notes:
 
     async def _cut(self, messages: list[s.ChatMessage]) -> int:
         """여기 앞까지 요약한다. 질문과 답을 가르지 않고, 끝나지 않은 일은 원문으로 남긴다."""
-        starts = [i for i, message in enumerate(messages) if message.role == "user"]
+        starts = [i for i, message in enumerate(messages) if i and message.role == "user"]
+        if not starts:
+            # 사용자가 며칠 말하지 않아 스케줄 결과만 이어졌으면 답이 끝난 곳에서 자른다.
+            starts = [i for i in range(1, len(messages)) if messages[i - 1].role == "assistant"]
         if not starts:
             return 0
         used = 0
         cut = starts[-1]
         for index in range(len(messages) - 1, -1, -1):
             used += weight(messages[index])
-            if used > KEEP_CHARS:
+            if used > KEEP_CHARS or len(messages) - index > KEEP_MESSAGES:
                 break
-            if messages[index].role == "user":
+            if index in starts:
                 cut = index
-        for index in starts:
-            task_id = messages[index].task_id
-            task = await self._store.get_task(task_id) if index < cut and task_id else None
-            if task is not None and task.status in UNFINISHED:
+        for index, message in enumerate(messages[:cut]):
+            if message.role == "user" and await self._unfinished(message):
                 return index
         return cut
 
@@ -328,7 +415,8 @@ class Notes:
             summary = summary.replace(name, "…")
         for url in sorted(find_addresses(summary), key=len, reverse=True):
             summary = summary.replace(url, "…")
-        summary = self._redact(summary).strip()
+        lines = self._redact(summary).strip().split("\n")
+        summary = "\n".join(x for x in lines if not (SECRET.search(x) and SECRET_VALUE.search(x)))
         while len(summary) > SUMMARY_MAX_CHARS and "\n" in summary:
             summary = summary.rpartition("\n")[0]
         return summary[:SUMMARY_MAX_CHARS]

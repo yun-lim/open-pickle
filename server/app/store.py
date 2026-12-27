@@ -70,6 +70,8 @@ class ToolUsage:
 
 # 사용자와의 대화는 하나로 이어진다. 앱은 늘 이 대화를 연다.
 MAIN_CONVERSATION_ID = "conv_main"
+# 스케줄이 실행한 태스크의 제목 앞에 붙는다.
+SCHEDULE_TITLE = "[스케줄] "
 
 
 @dataclass(frozen=True)
@@ -157,8 +159,13 @@ class Store(Protocol):
     async def merge_conversations(self, conversation_id: str) -> int:
         """다른 대화를 모두 이 대화로 합치고 합친 개수를 돌려준다. 메시지 순서는 보낸 시각을 따른다.
 
-        스케줄이 스스로 보낸 지시는 옮기지 않는다.
+        이 대화가 없으면 만든다. 도중에 실패하면 아무것도 바뀌지 않는다. 스케줄 실행이 만든 대화의 첫 글은
+        스케줄이 스스로 보낸 지시라서 옮기지 않고, 나머지는 모두 옮긴다.
         """
+        ...
+
+    async def was_merged(self, conversation_id: str) -> bool:
+        """merge_conversations 가 다른 대화로 합쳐 없앤 대화인지."""
         ...
 
     async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
@@ -249,10 +256,11 @@ class Store(Protocol):
         cursor: str | None = None,
         *,
         after: datetime | None = None,
+        oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
         """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다.
 
-        after 를 주면 그 시각보다 뒤에 온 것만 본다.
+        after 를 주면 그 시각보다 뒤에 온 것만 본다. oldest 면 최신이 아니라 오래된 쪽 limit 건을 돌려준다.
         """
         ...
 
@@ -376,15 +384,27 @@ class Store(Protocol):
 
     # --- 장기 기억 ---
 
-    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory: ...
+    async def add_memory(
+        self, content: str, *, actor: str = "user", said_at: datetime | None = None
+    ) -> s.Memory:
+        """said_at 은 사용자가 그 말을 한 때이다. 나중에 정리하면서 저장할 때 적는다."""
+        ...
 
     async def list_memories(self) -> list[s.Memory]:
         """최근에 저장하거나 고친 것부터 돌려준다."""
         ...
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user"
-    ) -> s.Memory | None: ...
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
+    ) -> s.Memory | None:
+        """없는 기억이면 None. unchanged_since 를 주면 updated_at 이 그대로일 때만 고친다."""
+        ...
 
     async def delete_memory(
         self, memory_id: str, *, content: str | None = None, actor: str = "user"
@@ -569,8 +589,10 @@ class InMemoryStore:
 
     # --- 장기 기억 ---
 
-    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
-        now = utcnow()
+    async def add_memory(
+        self, content: str, *, actor: str = "user", said_at: datetime | None = None
+    ) -> s.Memory:
+        now = said_at or utcnow()
         memory = s.Memory(id=new_id("mem"), content=content, created_at=now, updated_at=now)
         self.memories[memory.id] = memory
         self._audit(actor, "memory.created", memory.id, {})
@@ -580,12 +602,18 @@ class InMemoryStore:
         return sorted(self.memories.values(), key=lambda m: (m.updated_at, m.id), reverse=True)
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user"
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
     ) -> s.Memory | None:
         memory = self.memories.get(memory_id)
-        if memory is None:
+        if memory is None or unchanged_since not in (None, memory.updated_at):
             return None
-        memory = memory.model_copy(update={"content": content, "updated_at": utcnow()})
+        memory = memory.model_copy(update={"content": content, "updated_at": said_at or utcnow()})
         self.memories[memory_id] = memory
         self._audit(actor, "memory.updated", memory_id, {})
         return memory
@@ -625,14 +653,20 @@ class InMemoryStore:
         return new_conversation_id
 
     async def merge_conversations(self, conversation_id: str) -> int:
+        await self.ensure_conversation(conversation_id)
         others = [i for i in self.conversations if i != conversation_id]
+        scheduled = {
+            t.conversation_id
+            for t in self.tasks.values()
+            if (t.title or "").startswith(SCHEDULE_TITLE)
+        }
         ids = self.messages_by_conversation[conversation_id]
         for other in others:
-            # 태스크가 없는 사용자 글은 스케줄이 스스로 보낸 지시라서 대화와 함께 지운다.
-            moved = [self.messages[i] for i in self.messages_by_conversation[other]]
-            kept = [m.id for m in moved if m.role != "user" or m.task_id]
-            ids += kept
-            self.messages_by_conversation[other] = [m.id for m in moved if m.id not in kept]
+            moved = self.messages_by_conversation[other]
+            first = self.messages[moved[0]] if moved and other in scheduled else None
+            count = 1 if first is not None and first.role == "user" and not first.task_id else 0
+            ids += moved[count:]
+            self.messages_by_conversation[other] = moved[:count]
         for message_id in ids:
             self.messages[message_id] = self.messages[message_id].model_copy(
                 update={"conversation_id": conversation_id}
@@ -641,7 +675,14 @@ class InMemoryStore:
         self._point_to(conversation_id, lambda item: item.conversation_id in others)
         for other in others:
             await self.delete_conversation(other, actor="system")
+            self._audit("system", "conversation.merged", other, {})
         return len(others)
+
+    async def was_merged(self, conversation_id: str) -> bool:
+        return any(
+            entry["action"] == "conversation.merged" and entry["target"] == conversation_id
+            for entry in self.audit_log
+        )
 
     async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
         for source, ids in self.messages_by_conversation.items():
@@ -845,6 +886,7 @@ class InMemoryStore:
         cursor: str | None = None,
         *,
         after: datetime | None = None,
+        oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
         ids = self.messages_by_conversation.get(conversation_id, [])
         if cursor is not None:
@@ -853,8 +895,8 @@ class InMemoryStore:
             ids = ids[: ids.index(cursor)]
         if after is not None:
             ids = [i for i in ids if self.messages[i].created_at > after]
-        page = ids[-limit:]
-        next_cursor = page[0] if len(ids) > limit else None
+        page = ids[:limit] if oldest else ids[-limit:]
+        next_cursor = page[0] if len(ids) > limit and not oldest else None
         attached: dict[str, list[s.FileInfo]] = {}
         for file in self.files.values():
             if file.message_id:
