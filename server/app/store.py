@@ -559,8 +559,9 @@ class InMemoryStore:
                 files_deleted += 1
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
+        task_ids = {t.id for t in self.tasks.values() if t.conversation_id == conversation_id}
         for task in self.tasks.values():
-            if task.conversation_id == conversation_id:
+            if task.id in task_ids:
                 blank = {"title": DELETED_TITLE, "result": None, "error": None}
                 self.tasks[task.id] = task.model_copy(
                     update={"conversation_id": None, **(blank if actor == "user" else {})}
@@ -571,10 +572,12 @@ class InMemoryStore:
                     self.approvals[approval.id] = approval.model_copy(
                         update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
                     )
+            # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
             self.outbox = [
                 item
                 for item in self.outbox
                 if item.payload.get("conversation_id") != conversation_id
+                and item.payload.get("task_id") not in task_ids
             ]
         deleted = DeletedConversation(messages=len(message_ids), files=files_deleted)
         self._audit(

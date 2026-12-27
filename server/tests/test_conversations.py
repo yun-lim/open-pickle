@@ -13,7 +13,9 @@ from __future__ import annotations
 import json
 
 from app import schemas as s
+from app.router import ToolSpec
 from app.store import CONVERSATION_TITLE_MAX_CHARS
+from app.tools.registry import Tool
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_files import attach
@@ -286,6 +288,31 @@ def test_delete_and_export_validate_and_require_auth(make_client):
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "not_found"
 
+
+
+def test_deleting_a_conversation_removes_its_approval_notification(deepseek):  # noqa: F811
+    async def sent(_arguments):
+        return "보냈습니다"
+
+    client, _ = deepseek([tool_reply("send_mail", "{}"), text_reply("끝냈습니다.")])
+    client.app.state.runtime.tools.register(
+        Tool(
+            ToolSpec("send_mail", "메일을 보낸다"),
+            s.RiskLevel.HIGH,
+            sent,
+            describe=lambda _arguments: "메일 보내기 · secret@example.com",
+        )
+    )
+    client.post("/api/v1/devices/register", json={"device_id": "phone"})
+    accepted = chat(client, "메일 보내 줘")
+    waiting = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, waiting["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    wait_until_idle(client)
+    outbox = "/api/v1/devices/phone/notifications/outbox"
+    assert "secret@example.com" in client.get(outbox).text
+    assert client.delete(f"/api/v1/conversations/{accepted['conversation_id']}").status_code == 204
+    assert client.get(outbox).json()["items"] == []
 
 
 def test_a_deleted_conversation_leaves_no_words_behind(deepseek):  # noqa: F811

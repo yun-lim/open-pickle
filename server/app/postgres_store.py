@@ -381,6 +381,14 @@ class PostgresStore:
                 conversation_id,
             )
             if actor == "user":
+                # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
+                await conn.execute(
+                    """
+                    DELETE FROM notification_outbox WHERE payload->>'conversation_id' = $1
+                        OR payload->>'task_id' IN (SELECT id FROM tasks WHERE conversation_id = $1)
+                    """,
+                    conversation_id,
+                )
                 await conn.execute(
                     """
                     UPDATE tasks SET title = $2, result = NULL, error = NULL
@@ -396,10 +404,6 @@ class PostgresStore:
                     """,
                     conversation_id,
                     DELETED_TITLE,
-                )
-                await conn.execute(
-                    "DELETE FROM notification_outbox WHERE payload->>'conversation_id' = $1",
-                    conversation_id,
                 )
             await conn.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
             deleted = DeletedConversation(messages=counts["messages"], files=counts["files"])

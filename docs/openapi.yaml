@@ -303,8 +303,8 @@ paths:
         대화와 그 메시지, 메시지에 붙은 첨부 파일을 지웁니다. 되돌릴 수 없습니다.
         진행 중인 태스크(`queued`·`running`·`waiting_approval`)나 대기 중인 승인(`pending`)이
         걸린 대화는 409 `conflict` 로 거절합니다.
-        태스크 기록은 남기고 `conversation_id` 연결만 끊으며, 승인(`approvals.conversation_id`),
-        알림 outbox(`payload`), 감사 로그는 대화를 가리키는 FK 가 없어 남습니다.
+        태스크와 승인은 종류, 상태, 시각만 남기고 제목, 결과, 승인한 내용은 비웁니다. 이 대화에서 나간
+        기기 알림도 지웁니다. 이 대화에서 저장한 기억, 만든 스케줄과 그 마지막 결과, 이미 만든 백업은 남습니다.
         지운 건수(메시지·첨부 파일 개수)는 감사 로그 `conversation.deleted` 에 개인정보 없이
         남습니다. 성공하면 WS 로 `conversation.deleted` 이벤트(`conversation_id`, `messages`,
         `files`)를 브로드캐스트합니다.
