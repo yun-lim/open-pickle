@@ -1,5 +1,10 @@
 package com.openpickle.app.ui
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,14 +23,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.openpickle.app.data.AttachmentFiles
+import com.openpickle.app.data.AttachmentProblem
 import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.ChatSessionStore
+import com.openpickle.app.data.MAX_ATTACHMENTS
 import com.openpickle.app.data.RecentConversation
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
@@ -34,6 +44,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
@@ -72,9 +83,17 @@ fun ChatScreen(
     val json = remember { Json { ignoreUnknownKeys = true } }
     val listState = rememberLazyListState()
 
+    val context = LocalContext.current
+    val files = remember(apiClient) { AttachmentFiles(context, apiClient) }
+    LaunchedEffect(files) { files.clearOld() }
+
     val initialSession = remember(sessionStore) { sessionStore.load() }
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
-    var input by remember { mutableStateOf("") }
+    // 카메라를 쓰는 동안 앱이 꺼져도 쓰던 글과 고른 파일을 남긴다.
+    var input by rememberSaveable { mutableStateOf("") }
+    var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
+    var cameraPhoto by rememberSaveable { mutableStateOf("") }
+    var showAttach by remember { mutableStateOf(false) }
     var conversationId by remember { mutableStateOf(initialSession.conversationId) }
     var conversationViewVersion by remember { mutableStateOf(0L) }
     var recentConversations by remember { mutableStateOf(initialSession.recent) }
@@ -201,12 +220,60 @@ fun ChatScreen(
         scope.launch { syncHistory(conversation.id) }
     }
 
-    fun dispatchSend(bubbleId: String, text: String, clientMessageId: String, targetConversation: String?) {
+    fun upload(draft: DraftFile) {
+        val uri = draft.uri ?: return
+        fun update(change: (DraftFile) -> DraftFile) {
+            drafts = drafts.map { if (it.key == draft.key) change(it) else it }
+        }
+        update { it.copy(problem = null) }
+        scope.launch {
+            val name = files.describe(uri).name
+            update { it.copy(name = name) }
+            try {
+                val file = files.upload(uri)
+                update { it.copy(uploaded = file) }
+            } catch (problem: AttachmentProblem) {
+                update { it.copy(problem = problem.message) }
+            }
+        }
+    }
+
+    fun attach(uris: List<Uri>) {
+        val room = MAX_ATTACHMENTS - drafts.size
+        if (uris.size > room) taskStatus = "파일은 한 번에 ${MAX_ATTACHMENTS}개까지 보낼 수 있습니다."
+        val added = uris.take(room).map { DraftFile(nextLocalId++, it) }
+        drafts = drafts + added
+        added.forEach(::upload)
+    }
+
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { attach(it) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { attach(it) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        if (taken) attach(listOf(Uri.parse(cameraPhoto)))
+    }
+
+    /** 고르는 앱이 없는 기기에서도 채팅은 계속 쓸 수 있다. */
+    fun choose(open: () -> Unit) {
+        showAttach = false
+        try {
+            open()
+        } catch (_: ActivityNotFoundException) {
+            taskStatus = "이 기기에서 열 수 있는 앱이 없습니다."
+        }
+    }
+
+    fun dispatchSend(
+        bubbleId: String,
+        text: String,
+        attachments: List<FileDto>,
+        clientMessageId: String,
+        targetConversation: String?,
+    ) {
         sending = true
         val targetView = conversationViewVersion
         scope.launch {
             try {
-                val res = apiClient.sendMessage(text, targetConversation, clientMessageId)
+                val res = apiClient.sendMessage(text, targetConversation, clientMessageId, attachments.map { it.id })
                 val stillHere = conversationViewVersion == targetView && conversationId == targetConversation
                 if (stillHere) {
                     // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
@@ -216,7 +283,8 @@ fun ChatScreen(
                     taskStatus = "태스크 ${res.taskId} 접수됨"
                     conversationId = res.conversationId
                 }
-                val recent = rememberConversation(recentConversations, res.conversationId, text, System.currentTimeMillis())
+                val title = text.ifBlank { attachments.first().name }
+                val recent = rememberConversation(recentConversations, res.conversationId, title, System.currentTimeMillis())
                 recentConversations = recent
                 sessionStore.save(conversationId, recent)
                 if (stillHere && targetConversation == null) {
@@ -233,7 +301,7 @@ fun ChatScreen(
                     ChatDeliveryIssue.Unconfirmed
                 }
                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
-                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId)
+                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
             } finally {
                 sending = false
             }
@@ -242,12 +310,14 @@ fun ChatScreen(
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || sending) return
+        val attachments = drafts.mapNotNull { it.uploaded }
+        if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
         input = ""
+        drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
-        bubbles = bubbles + ChatBubble(bubbleId, true, text)
+        bubbles = bubbles + ChatBubble(bubbleId, true, text, attachments = attachments)
         followLatest = true
-        dispatchSend(bubbleId, text, newClientMessageId(), conversationId)
+        dispatchSend(bubbleId, text, attachments, newClientMessageId(), conversationId)
     }
 
     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
@@ -257,7 +327,7 @@ fun ChatScreen(
         failedDraft = null
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
-        dispatchSend(draft.bubbleId, draft.text, draft.clientMessageId, conversationId)
+        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, conversationId)
     }
 
     fun decide(approval: ApprovalDto, decision: String) {
@@ -357,7 +427,7 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
-                                bubbles = finalizeBubble(bubbles, d.messageId, d.text)
+                                bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
                                 taskStatus = "답변 수신됨"
                             }
                         }
@@ -452,7 +522,7 @@ fun ChatScreen(
                 }
             }
             items(bubbles, key = { "chat:${it.id}" }, contentType = { it.fromUser }) { bubble ->
-                BubbleRow(bubble)
+                BubbleRow(bubble, files) { taskStatus = it }
             }
         }
 
@@ -478,8 +548,27 @@ fun ChatScreen(
             value = input,
             onValueChange = { input = it },
             sending = sending,
-            canSend = input.isNotBlank() && !sending,
+            canSend = (input.isNotBlank() || drafts.isNotEmpty()) && drafts.all { it.uploaded != null } && !sending,
             onSend = { send() },
+            onAttach = { showAttach = true },
+            drafts = if (drafts.isEmpty()) null else ({
+                DraftStrip(drafts, files, onRemove = { drafts = drafts - it }, onRetry = { upload(it) })
+            }),
+        )
+    }
+
+    if (showAttach) {
+        AttachSheet(
+            onPhotos = { choose { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+            onCamera = {
+                choose {
+                    val photo = files.newCameraPhoto()
+                    cameraPhoto = photo.toString()
+                    takePhoto.launch(photo)
+                }
+            },
+            onFiles = { choose { pickFiles.launch(arrayOf("*/*")) } },
+            onDismiss = { showAttach = false },
         )
     }
 
