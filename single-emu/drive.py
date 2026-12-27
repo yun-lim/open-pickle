@@ -16,7 +16,7 @@ def log(name, ok, note=""):
     if not ok: shot("fail-%02d" % len(R))
 def api(method, path, body=None):
     q = urllib.request.Request("http://127.0.0.1:8000" + ("" if path.startswith("/_") else "/api/v1") + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+        headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json", "X-Drive": "1"})
     with urllib.request.urlopen(q, timeout=15) as r: return json.loads(r.read() or b"{}")
 def nodes():
     for _ in range(8):
@@ -61,7 +61,14 @@ def bottom():
 def home(): sh("input", "keyevent", "3"); time.sleep(1.5)
 def launch(): sh("am", "start", "-W", "-n", PKG + "/.MainActivity"); time.sleep(3)
 def restart(): sh("am", "force-stop", PKG); launch()
-def target(port): open("target", "w").write(str(port))
+def target(port): open("target", "w").write(str(port)); open("cut", "w").close(); time.sleep(1)
+def hold(name): open("hold-" + name, "w").close()
+def free(name): os.path.exists("hold-" + name) and os.remove("hold-" + name)
+def close_app():
+    """작업을 없애 화면을 닫는다. 알림 서비스는 남는다."""
+    home(); acts = sh("dumpsys", "activity", "activities"); ids = set(re.findall(r"Task\{\S+ #(\d+) type=standard A=\d+:" + re.escape(PKG), acts))
+    for i in ids: print("remove task", i, sh("am", "stack", "remove", i).strip(), flush=True)
+    time.sleep(2); return ids, "ActivityRecord" not in "".join(l for l in sh("dumpsys", "activity", "activities").splitlines() if PKG + "/.MainActivity" in l)
 def fresh(extra=None):
     sh("pm", "clear", PKG); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); sh("dumpsys", "deviceidle", "whitelist", "+" + PKG); adb("reverse", "tcp:8001", "tcp:8001")
     sh("run-as", PKG, "mkdir", "-p", "shared_prefs")
@@ -97,8 +104,8 @@ def old_server():
     log("옛 서버면 서버를 업데이트하라고 알린다", n is not None and "실시간 연결됨 · 서버 업데이트 필요" in s and "다시 연결" in s, s)
     say("before-update"); s = seen(); shot("02-old-server-send")
     log("옛 서버에서는 보내지 않고 그렇다고 말한다", any("채팅을 열지 못해 보내지 않았습니다" in x for x in s), s)
-    tap("^삭제$"); target(8000); tap("^다시 연결$"); ok = find("^실시간 연결됨$", 20) is not None; s = seen(); shot("03-after-update")
-    log("서버를 바꾼 뒤 '다시 연결'로 채팅이 열린다", ok and not any("업데이트" in x for x in s), s)
+    tap("^삭제$"); target(8000); ok = find("^실시간 연결됨$", 60) is not None; s = seen(); shot("03-after-update")
+    log("서버를 업데이트하면 다시 연결되며 채팅이 열린다", ok and not any("업데이트" in x for x in s), s)
     log("보내지 않은 글은 서버에 없다", server_texts() == [], server_texts())
 
 
@@ -119,12 +126,12 @@ def history():
     for i in range(1, 121): at[i] = now - D.timedelta(minutes=30 + 27 * (120 - i))
     words = ["짧은 글입니다.", "조금 더 긴 글이라서 화면에서 두 줄로 넘어가는지도 함께 봅니다.", "답입니다. 여러 줄이 되도록 길게 씁니다. 읽던 자리가 그대로인지 보려고 줄 수를 다르게 했습니다. 끝입니다."]
     api("POST", "/_seed", dict(before=True, items=[dict(role="user" if i % 2 else "assistant", text=f"{i:03d}번째 글. {words[i % 3]}", at=at[i].isoformat()) for i in range(1, 121)]))
-    open("hold", "w").close(); restart(); ok = find("^받은 글: again$") is not None; r = rows(); shot("10-latest"); log("최근 글부터 보인다", ok and max(r, default=0) == 120, r)
+    hold("older"); restart(); ok = find("^받은 글: again$") is not None; r = rows(); shot("10-latest"); log("최근 글부터 보인다", ok and max(r, default=0) == 120, r)
     for _ in range(40):
         swipe(.3, .7); found = nodes()
         if LOADING in seen(found): break
     before = rows(found); shot("11-loading-older"); log("위로 끝까지 올리면 앞의 글을 불러온다고 보인다", LOADING in seen(found), (sorted(before), seen(found)[:4]))
-    os.remove("hold"); time.sleep(4); found = nodes(); after = rows(found); shot("12-loaded-older"); ok, note = still(before, after)
+    free("older"); time.sleep(4); found = nodes(); after = rows(found); shot("12-loaded-older"); ok, note = still(before, after)
     log("앞의 50개가 이어져도 읽던 자리가 그대로다", ok and LOADING not in seen(found) and top(found, f"{min(before):03d}번째") >= before[min(before)], note)
     day = lambda i: (lambda t: f"{t.month}월 {t.day}일 {'월화수목금토일'[t.weekday()]}요일")(at[i].astimezone(KST))
     want = {day(i): i for i in range(120, 0, -1)}; got, gaps, wrong = {}, [], []
@@ -189,13 +196,45 @@ def notices():
     tap_note("점심 메뉴", "40-shade"); ok, found = opened("점심 메뉴", "41-opened-from-background"); log("알림을 누르면 70개 앞의 그 답이 보인다", ok, seen(found))
     before = {t: box(n)[1] for n in found for t in [n.get("text") or ""] if "뒤에 쌓인 글" in t}; api("POST", "/chat/messages", dict(text="알림을 보는 동안 온 글")); time.sleep(4); after = {t: box(n)[1] for n in nodes() for t in [n.get("text") or ""] if t in before}
     log("그 자리에서 새 글이 와도 움직이지 않는다", len(after) >= 3 and all(abs(after[t] - before[t]) <= 4 for t in after), sorted({after[t] - before[t] for t in after}))
-    sh("input", "keyevent", "187"); time.sleep(2); swipe(.5, .1, 150, 2); home(); log("최근 앱에서 쓸어 닫았다", "MainActivity" not in "".join(l for l in sh("dumpsys", "activity", "activities").splitlines() if "ActivityRecord" in l and PKG in l), "")
-    run_schedule(ids["저녁 산책"]); log("쓸어 닫은 뒤에도 알림이 온다", wait_note("저녁 산책"), posted()); newer("저녁 산책")
+    log("앱 화면을 닫았다", close_app()[1], close_app())
+    run_schedule(ids["저녁 산책"]); log("화면을 닫은 뒤에도 알림이 온다", wait_note("저녁 산책"), posted()); newer("저녁 산책")
     tap_note("저녁 산책", "42-shade"); ok, found = opened("저녁 산책", "43-opened-cold"); log("닫힌 앱에서도 알림을 누르면 그 답이 보인다", ok, seen(found))
     for _ in range(6): swipe(.3, .7, 200, .5)
     run_schedule(ids["잠잘 시간"]); ok = wait_note("잠잘 시간"); log("앱을 보는 중에도 예약 알림이 온다", ok, posted()); s = seen(); log("지난 글을 읽는 중이면 끌어내리지 않는다", "잠잘 시간 결과가 나왔습니다." not in s, s[:5])
     tap_note("잠잘 시간", "44-shade"); ok, found = opened("잠잘 시간", "45-opened-in-app"); log("보던 중에 알림을 눌러도 그 답으로 간다", ok, seen(found)[-4:])
     home(); api("POST", "/chat/messages", dict(text="앱을 닫고 물은 것")); log("답변 알림이 온다", wait_note("답변이 왔어요"), posted()); tap_note("답변이 왔어요", "46-shade"); ok = find("^받은 글: 앱을 닫고 물은 것$", 20) is not None; shot("47-opened-answer"); log("답변 알림을 누르면 그 답이 보인다", ok, seen()[-4:])
+
+
+def order(found, *starts): return [s for _, s in sorted((top(found, s), s) for s in starts if top(found, s) is not None)]
+def fixes():
+    now = D.datetime.now(D.timezone.utc); api("POST", "/_reset")
+    api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text="hello" if i == 57 else f"지난 글 {i}", at=(now - D.timedelta(minutes=5 * (70 - i))).isoformat()) for i in range(1, 61)]))
+    fresh(); hold("latest"); launch(); ok = find("^지난 대화를 불러오는 중…$", 10) is not None; shot("60-first-loading"); log("6. 지난 대화를 읽는 동안 불러오는 중이라고 보인다", ok, seen())
+    # 처음 읽은 목록이 늦게 오고, 그 전에 보낸 같은 말의 접수 응답은 더 늦게 온다
+    hold("post"); say("hello"); free("latest"); find("^지난 글 60$"); time.sleep(1); n = seen().count("hello"); shot("61-same-words"); log("2. 예전에 같은 말을 했어도 방금 보낸 말풍선이 남는다", n == 2, (n, seen()[-9:]))
+    free("post"); find("^받은 글: hello$"); time.sleep(1); n = seen().count("hello"); log("2. 접수된 뒤에도 하나씩만 보인다", n == 2, (n, seen()[-9:]))
+    # 앱으로 돌아오며 읽은 승인 목록이 늦게 온다
+    home(); hold("approvals"); sh("am", "start", "-W", "-n", PKG + "/.MainActivity"); time.sleep(3); api("POST", "/chat/messages", dict(text="!demo-approval 돌아오자마자 온 승인")); ok = find(CARD, 15) is not None; free("approvals"); time.sleep(4); s = seen(); shot("62-approval-kept")
+    log("1. 늦게 온 목록이 방금 온 승인 카드를 지우지 않는다", ok and any(re.search(CARD, x) for x in s), (ok, s[-9:]))
+    for a in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
+    time.sleep(2)
+    # 답이 나오는 중에 다음 글을 보낸다
+    say("slow-one"); find("1번째 문장", 20); say("next-one"); find("^받은 글: next-one$", 20); parts = ("slow-one", "next-one", "1번째 문장", "받은 글: next-one"); shot("63-next-while-answering"); writing = order(nodes(), *parts)
+    find("다 썼습니다", 60); time.sleep(1.5); live = order(nodes(), *parts); shot("64-both-answered"); home(); launch(); again = order(nodes(), *parts); restart(); find("다 썼습니다"); reopened = order(nodes(), *parts); shot("65-order-after-reopen"); saved = [next(p for p in parts if t.startswith(p)) for t in server_texts(4)]
+    log("3. 답 도중에 다음 글을 보내도 다시 읽을 때 순서가 같다", live == again == reopened == saved and len(live) == 4, dict(writing=writing, live=live, again=again, reopened=reopened, server=saved))
+    # 끊긴 사이 70개가 쌓였고, 다시 연결되기 전에 글을 보낸다
+    hold("ws"); open("cut", "w").close(); find("재연결|연결 중", 15); api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{i}번째 글. 끊긴 사이 쌓였습니다.") for i in range(201, 271)]))
+    say("while-cut"); time.sleep(2); shot("66-sent-while-cut"); free("ws"); ok = find("^실시간 연결됨$", 60) is not None; time.sleep(3); got = set()
+    for _ in range(30):
+        found = nodes(); got |= set(rows(found))
+        if any(re.match(r"(받은 글: next-one|지난 글)", x) for x in seen(found)): break
+        swipe(.3, .7)
+    miss = sorted(set(range(201, 271)) - got); shot("67-gap-filled"); log("5. 끊긴 사이 50개 넘게 쌓여도 못 본 글을 건너뛰지 않는다", ok and not miss, dict(missing=miss))
+    # 앱이 답을 받아 둔 뒤 못 본 글이 쌓였을 때 그 답의 알림을 누른다
+    restart(); i = schedule("약 먹기"); home(); run_schedule(i); wait_note("약 먹기"); newer("약 먹기"); tap_note("약 먹기", "68-shade"); ok, found = opened("약 먹기", "69-opened-far-answer"); log("7. 받아 둔 답 뒤로 70개가 쌓여도 알림을 누르면 그 답이 보인다", ok, seen(found)[:8])
+    # 최근 50개가 모두 툴 기록이다
+    api("POST", "/_seed", dict(items=[dict(role="tool", text=f"web_search: 결과 {i}") for i in range(60)])); restart(); time.sleep(3); s = seen(); shot("70-only-tool-records"); log("4. 최근 50개가 모두 툴 기록이어도 앞의 글이 보인다", EMPTY not in s and any("약 먹기 뒤에 쌓인 글" in x for x in s), s)
+    api("POST", "/_reset")
 
 
 def looks():
@@ -210,9 +249,12 @@ def looks():
 
 W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm", "size"))[-1])
 sh("settings", "put", "system", "accelerometer_rotation", "0"); sh("cmd", "uimode", "night", "no")
-for part in (old_server, one_chat, history, approvals, during_answer, notices, looks):
+parts = [globals()[n] for n in sys.argv[2:]] or (fixes, old_server, one_chat, history, approvals, during_answer, notices, looks)
+if fixes in parts: target(8000)
+for part in parts:
     print("==", part.__name__, flush=True)
     try: part()
     except Exception as e: log(f"{part.__name__} 가 멈췄다", False, repr(e))
+    for name in ("ws", "post", "latest", "older", "approvals"): free(name)
 bad = [r["check"] for r in R if not r["ok"]]
 print(f"TOTAL {len(R)} FAIL {len(bad)} {bad}", flush=True)
