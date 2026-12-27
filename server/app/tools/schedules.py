@@ -31,7 +31,7 @@ FIELDS = {
     },
     "schedule_type": {
         "type": "string",
-        "enum": ["once", "interval", "daily"],
+        "enum": [kind.value for kind in s.ScheduleType],
     },
     "run_at": {
         "type": "string",
@@ -43,8 +43,14 @@ FIELDS = {
     },
     "daily_time": {
         "type": "string",
-        "description": "daily: 매일 실행할 HH:MM (예: 09:00)",
+        "description": "daily·weekly·monthly: 실행할 HH:MM (예: 09:00)",
     },
+    "weekdays": {
+        "type": "array",
+        "items": {"type": "integer", "minimum": 0, "maximum": 6},
+        "description": s.WEEKDAYS_HELP,
+    },
+    "month_day": {"type": "integer", "description": s.MONTH_DAY_HELP},
     "timezone": {
         "type": "string",
         "description": "IANA 시간대 이름. 기본값 Asia/Seoul",
@@ -184,6 +190,8 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             run_at=body.run_at,
             interval_seconds=body.interval_seconds,
             daily_time=body.daily_time,
+            weekdays=body.weekdays,
+            month_day=body.month_day,
             timezone=body.timezone,
             enabled=body.enabled,
             silent_if_unchanged=body.silent_if_unchanged,
@@ -216,7 +224,8 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                 description=(
                     "스케줄을 만들어 예약 시각이 되면 서버가 prompt 를 사용자 메시지로 보내 "
                     "에이전트를 실행하게 한다. schedule_type 은 once(특정 시각 1회, run_at), "
-                    "interval(N초마다, interval_seconds), daily(매일 HH:MM, daily_time) 중 "
+                    "interval(N초마다, interval_seconds), daily(매일, daily_time), "
+                    "weekly(매주·평일·주말, daily_time 과 weekdays), monthly(매월, daily_time 과 month_day) 중 "
                     f"하나. interval 은 최소 {TOOL_MIN_INTERVAL_SECONDS}초 이상. timezone 기본값은 "
                     "Asia/Seoul. '비 오면 알려줘', '1400원 아래로 내려가면 알려줘'처럼 조건이 있는 부탁은 "
                     "condition 에 조건을 적는다. 그러면 실행할 때마다 조건을 확인해 맞을 때만 알린다. "

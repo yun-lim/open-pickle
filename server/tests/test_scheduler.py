@@ -146,6 +146,48 @@ def test_daily_next_run_respects_non_korean_timezone():
     assert compute_next_run_at(schedule, now) == datetime(2026, 12, 26, 14, 0, tzinfo=UTC)
 
 
+@pytest.mark.parametrize(
+    ("weekdays", "now", "expected"),
+    [
+        ([0], "2026-12-27T12:00", "2026-12-28T09:00"),  # 일요일 → 월요일
+        ([0], "2026-12-28T09:00", "2027-01-04T09:00"),  # 막 실행한 시각이면 다음 주
+        ([0, 1, 2, 3, 4], "2026-12-25T10:00", "2026-12-28T09:00"),  # 금요일 뒤에는 주말을 건너뛴다
+        ([5, 6], "2026-12-26T10:00", "2026-12-27T09:00"),
+    ],
+)
+def test_weekly_next_run(weekdays, now, expected):
+    schedule = make_schedule(
+        schedule_type=ScheduleType.WEEKLY,
+        interval_seconds=None,
+        daily_time="09:00",
+        weekdays=weekdays,
+    )
+    moment = datetime.fromisoformat(now).replace(tzinfo=KST)
+    due = compute_next_run_at(schedule, moment.astimezone(UTC))
+    assert due.astimezone(KST).strftime("%Y-%m-%dT%H:%M") == expected
+
+
+@pytest.mark.parametrize(
+    ("month_day", "now", "expected"),
+    [
+        (25, "2026-12-27T12:00", "2027-01-25T09:00"),
+        (31, "2027-01-31T09:00", "2027-02-28T09:00"),  # 31일이 없는 달은 말일
+        (31, "2028-02-01T00:00", "2028-02-29T09:00"),
+        (1, "2026-12-01T08:00", "2026-12-01T09:00"),
+    ],
+)
+def test_monthly_next_run(month_day, now, expected):
+    schedule = make_schedule(
+        schedule_type=ScheduleType.MONTHLY,
+        interval_seconds=None,
+        daily_time="09:00",
+        month_day=month_day,
+    )
+    moment = datetime.fromisoformat(now).replace(tzinfo=KST)
+    due = compute_next_run_at(schedule, moment.astimezone(UTC))
+    assert due.astimezone(KST).strftime("%Y-%m-%dT%H:%M") == expected
+
+
 def test_disabled_schedule_has_no_next_run():
     now = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
     assert compute_next_run_at(make_schedule(enabled=False), now) is None
@@ -311,6 +353,24 @@ def test_create_list_patch_delete_daily_schedule(client):
     assert client.patch(f"{SCHEDULES_URL}/{created['id']}", json={"title": "x"}).status_code == 404
     assert client.post(f"{SCHEDULES_URL}/{created['id']}/run").status_code == 404
     assert client.get(SCHEDULES_URL).json()["items"] == []
+
+
+def test_weekly_and_monthly_schedules_are_stored_and_changed(client):
+    weekly = create_schedule(
+        client, schedule_type="weekly", interval_seconds=None, daily_time="08:30", weekdays=[4, 0, 0]
+    )
+    assert weekly["weekdays"] == [0, 4] and weekly["month_day"] is None
+    due = datetime.fromisoformat(weekly["next_run_at"]).astimezone(KST)
+    assert due.weekday() in (0, 4) and due.strftime("%H:%M") == "08:30"
+
+    url = f"{SCHEDULES_URL}/{weekly['id']}"
+    monthly = client.patch(url, json={"schedule_type": "monthly", "month_day": 25}).json()
+    assert (monthly["month_day"], monthly["weekdays"], monthly["daily_time"]) == (25, None, "08:30")
+    assert datetime.fromisoformat(monthly["next_run_at"]).astimezone(KST).day == 25
+    assert client.get(url).json() == monthly
+
+    missing = client.patch(url, json={"schedule_type": "weekly"})
+    assert missing.status_code == 422 and "weekdays" in missing.json()["error"]["message"]
 
 
 def test_once_schedule_next_run_is_run_at_and_naive_uses_timezone(client):
