@@ -24,6 +24,7 @@ from app.tools.places import (
     PlaceError,
     PlacesClient,
     _format_duration,
+    _is_personal_place,
     _safe_name_keyword,
     _split_nearby_query,
     build_places_tools,
@@ -212,6 +213,101 @@ PANGYO_STATION = {
     },
     "extratags": {},
 }
+# 같은 이름 '시청역' 이 다른 시·군·구에 있는 후보들 — 시청역 검색은 서울이 먼저 온다.
+CITY_HALL_SEOUL = {
+    "osm_type": "node",
+    "osm_id": 5550001,
+    "lat": "37.5647180",
+    "lon": "126.9771500",
+    "category": "railway",
+    "type": "station",
+    "importance": 0.45,
+    "name": "시청역",
+    "display_name": "시청역, 세종대로, 정동, 중구, 서울특별시, 04524, 대한민국",
+    "address": {
+        "city": "서울특별시",
+        "borough": "중구",
+        "suburb": "정동",
+        "country": "대한민국",
+        "country_code": "kr",
+    },
+    "extratags": {},
+}
+CITY_HALL_BUSAN = {
+    "osm_type": "node",
+    "osm_id": 5550002,
+    "lat": "35.1795543",
+    "lon": "129.0756416",
+    "category": "railway",
+    "type": "station",
+    "importance": 0.3,
+    "name": "시청역",
+    "display_name": "시청역, 중앙대로, 연산동, 연제구, 부산광역시, 47545, 대한민국",
+    "address": {
+        "city": "부산광역시",
+        "borough": "연제구",
+        "suburb": "연산동",
+        "country": "대한민국",
+        "country_code": "kr",
+    },
+    "extratags": {},
+}
+CITY_HALL_DAEJEON = {
+    "osm_type": "node",
+    "osm_id": 5550003,
+    "lat": "36.3504119",
+    "lon": "127.3845475",
+    "category": "railway",
+    "type": "station",
+    "importance": 0.28,
+    "name": "시청역",
+    "display_name": "시청역, 대덕대로, 둔산동, 서구, 대전광역시, 35242, 대한민국",
+    "address": {
+        "city": "대전광역시",
+        "borough": "서구",
+        "suburb": "둔산동",
+        "country": "대한민국",
+        "country_code": "kr",
+    },
+    "extratags": {},
+}
+CITY_HALL_INCHEON = {
+    "osm_type": "node",
+    "osm_id": 5550004,
+    "lat": "37.4562557",
+    "lon": "126.7052062",
+    "category": "railway",
+    "type": "station",
+    "importance": 0.26,
+    "name": "시청역",
+    "display_name": "시청역, 인주대로, 구월동, 남동구, 인천광역시, 21554, 대한민국",
+    "address": {
+        "city": "인천광역시",
+        "borough": "남동구",
+        "suburb": "구월동",
+        "country": "대한민국",
+        "country_code": "kr",
+    },
+    "extratags": {},
+}
+# '중앙역' 검색이 벨기에 안트베르펜으로 돌아오는 실제 사례 (Capy 리뷰)
+ANTWERP_CENTRAL = {
+    "osm_type": "node",
+    "osm_id": 5550005,
+    "lat": "51.2172220",
+    "lon": "4.4210820",
+    "category": "railway",
+    "type": "station",
+    "importance": 0.41,
+    "name": "중앙역",
+    "display_name": "중앙역, 키에르스트라트, 안트베르펜, 플랑드르, 벨기에",
+    "address": {
+        "city": "안트베르펜",
+        "country": "벨기에",
+        "country_code": "be",
+    },
+    "extratags": {},
+}
 
 DEFAULT_NOMINATIM: dict[str, list[dict]] = {
     "운정": [UNJEONG_STATION],
@@ -223,6 +319,8 @@ DEFAULT_NOMINATIM: dict[str, list[dict]] = {
     "강남역": [GANGNAM_BUS_STOP],
     "강남": [GANGNAM_STATION],
     "판교": [PANGYO_NORTH_KOREA, PANGYO_STATION],
+    "시청역": [CITY_HALL_SEOUL, CITY_HALL_BUSAN, CITY_HALL_DAEJEON, CITY_HALL_INCHEON],
+    "중앙역": [ANTWERP_CENTRAL],
 }
 
 # 강남역(강남, 37.4970196, 127.0280069) 주변 약국 — 일부러 가까운 순서가 아니게 둔다.
@@ -454,6 +552,8 @@ async def test_text_search_returns_candidates_with_sources_and_unknown_fields():
     assert "세브란스병원 서울특별시 서대문구 신촌동" in unquote(result["naver_map_url"])
     assert "세브란스병원,37.562262,126.940392" in unquote(result["kakao_map_url"])
     assert "요일별 영업시간" in payload["field_note"] and "naver_map_url" in payload["field_note"]
+    # OSM 에 등록된 곳 중에서만 찾은 결과임을 밝힌다 (Capy 리뷰 3번).
+    assert "OSM 에 등록된 곳 중에서" in payload["coverage_note"]
 
     # 돌려준 링크는 모두 공개 http/https 주소이고 KnownAddresses 가 '아는 주소'로 읽는다.
     urls = [link["url"] for link in payload["links"]]
@@ -535,6 +635,69 @@ async def test_place_missing_from_osm_returns_zero_with_map_links_not_fabricatio
     assert all(safe_public_url(url) is not None for url in urls)
 
 
+# --- 개인·대명사 장소어 (Capy 리뷰 1번 막는 지적) ---
+
+
+@pytest.mark.parametrize(
+    "term",
+    ["집", "우리집", "우리 집", "회사", "직장", "여기", "지금 여기", "현재 위치", "Home"],
+)
+async def test_personal_place_terms_are_not_geocoded(term):
+    fake = FakeMaps()
+    client = make_places(fake)
+    with pytest.raises(PlaceError, match="기억에 저장된 주소") as search_error:
+        await client.search(term)
+    assert "정확한 장소/주소" in str(search_error.value)
+    with pytest.raises(PlaceError, match="개인적"):
+        await client.search("약국", near=term)
+    with pytest.raises(PlaceError, match="개인적"):
+        await client.search(f"{term} 주변 약국")
+    with pytest.raises(PlaceError, match="개인적"):
+        await client.directions(term, "서울역")
+    with pytest.raises(PlaceError, match="개인적"):
+        await client.directions(term, "서울역", "transit")
+    # 위의 어느 것도 지오코딩·OSRM 요청을 하나도 보내지 않았다.
+    assert fake.requests == []
+
+    # 도착지가 개인 장소어면 출발지만 찾고 OSRM 은 부르지 않는다.
+    fake_dest = FakeMaps()
+    with pytest.raises(PlaceError, match="개인적"):
+        await make_places(fake_dest).directions("서울역", term)
+    assert fake_dest.nominatim_queries() == ["서울역"]
+    assert fake_dest.osrm_paths == []
+
+
+async def test_personal_place_terms_raise_tool_error_from_handlers():
+    fake = FakeMaps()
+    places_tool, directions_tool = build_places_tools(client=make_places(fake))
+    with pytest.raises(ToolError, match="정확한 장소/주소"):
+        await places_tool.handler({"query": "회사"})
+    with pytest.raises(ToolError, match="기억에 저장된 주소"):
+        await places_tool.handler({"query": "약국", "near": "집"})
+    with pytest.raises(ToolError, match="개인적"):
+        await directions_tool.handler({"origin": "집", "destination": "회사"})
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("집", True),
+        ("우리 집", True),
+        ("지금 여기", True),
+        ("현재 위치", True),
+        ("현재위치", True),
+        ("home", True),
+        ("파주 운정", False),
+        ("집밥식당", False),
+        ("회사앞", False),
+        ("운정", False),
+    ],
+)
+def test_personal_place_detection_only_matches_whole_terms(text, expected):
+    assert _is_personal_place(text) is expected
+
+
 # --- 장소 검색: 주변 검색 ---
 
 
@@ -555,6 +718,8 @@ async def test_nearby_search_resolves_station_anchor_and_sorts_by_distance():
     assert payload["near"]["query"] == "강남역"
     assert payload["category"] == "약국"
     assert payload["radius_m"] == 1500
+    # distance_m 은 직선거리임을 밝힌다.
+    assert "직선거리" in payload["distance_note"]
     results = payload["results"]
     # 이름 없는 약국과 200m 안의 같은 이름 중복은 빠지고, 가까운 순으로 정렬된다.
     assert [r["name"] for r in results] == ["가까운약국", "중간약국", "먼약국"]
@@ -598,18 +763,18 @@ async def test_nearby_unknown_category_uses_safe_name_regex():
                 "id": 42,
                 "lat": 37.4975,
                 "lon": 127.0282,
-                "tags": {"amenity": "clinic", "name": "강남정형외과의원"},
+                "tags": {"shop": "photo", "name": "강남사진관"},
             }
         ]
     )
-    payload = await make_places(fake).search("강남역 주변 정형외과")
+    payload = await make_places(fake).search("강남역 주변 사진관")
     query = fake.overpass_queries[0]
-    assert 'nwr["name"~"정형외과"](around:1500,37.497020,127.028007);' in query
+    assert 'nwr["name"~"사진관"](around:1500,37.497020,127.028007);' in query
     assert "amenity" not in query
-    assert payload["category"] == "정형외과"
+    assert payload["category"] == "사진관"
     assert payload["count"] == 1
-    assert payload["results"][0]["name"] == "강남정형외과의원"
-    assert payload["results"][0]["category"] == "의원"
+    assert payload["results"][0]["name"] == "강남사진관"
+    assert payload["results"][0]["category"] == "shop=photo"
 
 
 async def test_nearby_category_with_overpass_syntax_cannot_inject_queries():
@@ -654,6 +819,65 @@ async def test_nearby_falls_back_to_text_search_when_anchor_cannot_be_found():
     assert fake2.overpass_queries == []
 
 
+@pytest.mark.parametrize(
+    ("word", "expected_tags"),
+    [
+        ("정형외과", ["clinic", "doctors"]),
+        ("내과", ["clinic", "doctors"]),
+        ("소아과", ["clinic", "doctors"]),
+        ("피부과", ["clinic", "doctors"]),
+        ("안과", ["clinic", "doctors"]),
+        ("치과", ["dentist"]),
+    ],
+)
+async def test_specialty_words_map_to_osm_health_tags(word, expected_tags):
+    fake = FakeMaps(overpass=[])
+    # '운정 정형외과' 처럼 '지역 + 진료과' 가 주변 검색으로 간다.
+    payload = await make_places(fake).search(f"운정 {word}")
+    assert payload["mode"] == "nearby_search"
+    assert payload["near"]["name"] == "운정"
+    query = fake.overpass_queries[0]
+    assert query.count("nwr[") == len(expected_tags)
+    for tag in expected_tags:
+        assert f'nwr["amenity"="{tag}"](around:1500,37.725329,126.767045);' in query
+    assert payload["category"] == word
+    if word in ("정형외과", "내과", "소아과", "피부과", "안과"):
+        assert "진료과" in payload["category_note"]
+    else:
+        assert "category_note" not in payload
+
+
+async def test_text_search_reports_other_same_name_candidates_in_other_districts():
+    fake = FakeMaps()
+    payload = await make_places(fake).search("시청역", limit=1)
+    # limit 1 이라 첫 후보만 결과에 있지만, 다른 시·군·구의 같은 이름 후보를 other_matches 로 알린다.
+    assert payload["count"] == 1
+    first = payload["results"][0]
+    assert first["name"] == "시청역" and first["address"].startswith("시청역, 세종대로")
+    others = first["other_matches"]
+    assert len(others) == 3  # 최대 3개
+    assert all(set(item) == {"name", "address"} for item in others)
+    text = " ".join(item["address"] for item in others)
+    assert "부산광역시" in text and "대전광역시" in text and "인천광역시" in text
+    assert "서울특별시" not in text
+    assert all(item["name"] == "시청역" for item in others)
+
+
+async def test_nearby_anchor_reports_other_same_name_candidates_in_other_districts():
+    fake = FakeMaps()
+    payload = await make_places(fake).search("약국", near="시청역")
+    near = payload["near"]
+    assert near["name"] == "시청역" and near["address"].startswith("시청역, 세종대로")
+    assert near["latitude"] == 37.564718 and near["longitude"] == 126.97715
+    others = near["other_matches"]
+    assert len(others) == 3
+    text = " ".join(item["address"] for item in others)
+    assert "부산광역시" in text and "대전광역시" in text and "인천광역시" in text
+    assert "서울특별시" not in text
+    # 서울 시청역 좌표로 주변 검색을 했다.
+    assert "(around:1500,37.564718,126.977150)" in fake.overpass_queries[0]
+
+
 # --- 길찾기 ---
 
 
@@ -673,6 +897,7 @@ async def test_directions_drive_returns_distance_duration_summary_and_links():
 
     assert payload["mode"] == "drive" and payload["mode_label"] == "자가용"
     assert payload["supported"] is True
+    assert "ambiguous" not in payload and "route_found" not in payload
     assert payload["distance_m"] == 32420
     assert payload["distance_km"] == 32.4
     assert payload["duration_seconds"] == 1902
@@ -683,7 +908,10 @@ async def test_directions_drive_returns_distance_duration_summary_and_links():
     assert payload["origin"]["name"] == "운정"
     assert payload["origin"]["query"] == "파주 운정"
     assert payload["origin"]["osm_url"] == "https://www.openstreetmap.org/node/4699450803"
+    assert payload["origin"]["country_code"] == "kr"
     assert payload["destination"]["name"] == "세브란스병원"
+    assert "other_matches" not in payload["origin"]
+    assert "other_matches" not in payload["destination"]
     assert payload["destination"]["osm_url"] == "https://www.openstreetmap.org/way/369559505"
 
     naver = payload["map_links"]["naver_directions"]
@@ -756,10 +984,120 @@ async def test_directions_unknown_place_names_the_endpoint():
         await make_places(fake).directions("없는장소", "서울역")
 
 
+async def test_directions_other_same_name_candidates_are_reported_not_silently_used():
+    fake = FakeMaps()
+    payload = await make_places(fake).directions("서울역", "시청역", "drive")
+    assert payload["origin"]["name"] == "서울역"
+    assert "other_matches" not in payload["origin"]
+    destination = payload["destination"]
+    assert destination["name"] == "시청역"
+    assert destination["address"].startswith("시청역, 세종대로")
+    others = destination["other_matches"]
+    assert len(others) == 3  # 최대 3개
+    assert all(set(item) == {"name", "address"} for item in others)
+    text = " ".join(item["address"] for item in others)
+    assert "부산광역시" in text and "대전광역시" in text and "인천광역시" in text
+    assert "서울특별시" not in text
+    # 같은 나라 안의 길찾기는 그대로 계산한다.
+    assert "ambiguous" not in payload and payload["distance_m"] == 32420
+
+
+async def test_directions_different_countries_returns_ambiguous_without_route():
+    fake = FakeMaps(nominatim={"서울역": [SEOUL_STATION], "중앙역": [ANTWERP_CENTRAL]})
+    payload = await make_places(fake).directions("서울역", "중앙역", "drive")
+
+    # 나라가 다르면 OSRM 을 부르지 않고 시간·거리를 내지 않는다.
+    assert fake.osrm_paths == []
+    assert payload["ambiguous"] is True and payload["supported"] is False
+    for key in (
+        "distance_m",
+        "distance_km",
+        "duration_seconds",
+        "duration_minutes",
+        "duration_text",
+        "summary",
+    ):
+        assert key not in payload
+    assert "서로 다른 나라" in payload["message"]
+    assert "어느 곳인지" in payload["message"] or "두 곳이 맞는지" in payload["message"]
+    # 찾은 두 곳의 이름·주소를 보여 준다.
+    assert payload["origin"]["name"] == "서울역"
+    assert payload["origin"]["address"].startswith("서울역, 378, 청파로")
+    assert payload["origin"]["country_code"] == "kr"
+    assert payload["destination"]["name"] == "중앙역"
+    assert payload["destination"]["address"].startswith("중앙역, 키에르스트라트")
+    assert payload["destination"]["country_code"] == "be"
+    assert "서울역" in payload["message"] and "중앙역" in payload["message"]
+    assert "벨기에" in payload["message"]
+    # 지도 링크는 함께 돌려주고, KnownAddresses 가 아는 주소로 읽는다.
+    naver = payload["map_links"]["naver_directions"]
+    kakao = payload["map_links"]["kakao_directions"]
+    urls = [link["url"] for link in payload["links"]]
+    assert naver in urls and kakao in urls
+    assert all(safe_public_url(url) is not None for url in urls)
+    known = KnownAddresses()
+    known.add_result(json.dumps(payload, ensure_ascii=False))
+    assert all(known.made_up(url) is False for url in urls)
+
+    # 대중교통 모드여도 나라가 다르면 ambiguous 안내를 먼저 돌려준다.
+    transit = await make_places(fake).directions("서울역", "중앙역", "transit")
+    assert transit["ambiguous"] is True and "서로 다른 나라" in transit["message"]
+
+
+async def test_directions_same_country_namesake_is_not_flagged_ambiguous():
+    fake = FakeMaps()
+    payload = await make_places(fake).directions("서울역", "부산역", "drive")
+    assert "ambiguous" not in payload
+    assert payload["destination"]["country_code"] == "kr"
+    assert payload["distance_m"] == 32420
+
+
 @pytest.mark.parametrize("code", ["NoRoute", "NoSegment"])
-async def test_osrm_no_route_is_reported_honestly(code):
-    fake = FakeMaps(osrm={"code": code, "routes": []})
-    with pytest.raises(PlaceError, match="경로를 찾지 못했습니다"):
+async def test_osrm_no_route_http_400_returns_guidance_and_map_links(code):
+    # 실제 OSRM 은 길이 없을 때 HTTP 400 + {"code": "NoRoute"} 를 돌려준다.
+    fake = FakeMaps(
+        osrm=httpx.Response(
+            400, json={"code": code, "message": "Impossible route between points"}
+        )
+    )
+    payload = await make_places(fake).directions("서울역", "세브란스병원", "drive")
+
+    assert payload["route_found"] is False and payload["supported"] is False
+    assert "자동 경로를 찾지 못했습니다" in payload["message"]
+    assert "지도 링크로 확인해 주세요" in payload["message"]
+    assert code in payload["message"]
+    for key in (
+        "distance_m",
+        "distance_km",
+        "duration_seconds",
+        "duration_minutes",
+        "duration_text",
+        "summary",
+    ):
+        assert key not in payload
+    # 네이버·카카오 길찾기 링크를 함께 돌려주고, KnownAddresses 가 아는 주소로 읽는다.
+    naver = payload["map_links"]["naver_directions"]
+    kakao = payload["map_links"]["kakao_directions"]
+    links = {link["text"]: link["url"] for link in payload["links"]}
+    assert links["네이버 지도 자가용 길찾기"] == naver
+    assert links["카카오맵 자가용 길찾기"] == kakao
+    urls = list(links.values())
+    assert all(safe_public_url(url) is not None for url in urls)
+    known = KnownAddresses()
+    known.add_result(json.dumps(payload, ensure_ascii=False))
+    assert all(known.made_up(url) is False for url in urls)
+
+
+async def test_osrm_no_route_in_success_body_also_returns_guidance():
+    fake = FakeMaps(osrm={"code": "NoRoute", "routes": []})
+    payload = await make_places(fake).directions("서울역", "세브란스병원", "drive")
+    assert payload["route_found"] is False
+    assert "자동 경로를 찾지 못했습니다" in payload["message"]
+
+
+async def test_osrm_http_400_with_other_code_is_still_an_error():
+    fake = FakeMaps(osrm=httpx.Response(400, json={"code": "InvalidQuery", "message": "bad"}))
+    with pytest.raises(PlaceError, match="HTTP 400"):
         await make_places(fake).directions("서울역", "세브란스병원", "drive")
 
 
@@ -866,6 +1204,18 @@ async def test_overpass_malformed_response_is_reported():
         await make_places(fake).search("강남역 주변 약국")
 
 
+async def test_overpass_non_object_json_is_reported_not_attribute_error():
+    fake = FakeMaps(overpass=httpx.Response(200, json=[{"name": "약국"}]))
+    with pytest.raises(PlaceError, match="해석하지 못했습니다"):
+        await make_places(fake).search("강남역 주변 약국")
+
+
+async def test_osrm_non_object_json_is_reported_not_attribute_error():
+    fake = FakeMaps(osrm=[1, 2, 3])
+    with pytest.raises(PlaceError, match="해석하지 못했습니다"):
+        await make_places(fake).directions("서울역", "세브란스병원", "drive")
+
+
 # --- 볼트 비밀값 보호 ---
 
 
@@ -932,6 +1282,8 @@ def test_registry_registers_places_and_directions_as_low_risk_untrusted_tools():
     assert "OpenStreetMap" in places_description
     assert "naver_map_url" in places_description and "browser_open_url" in places_description
     assert "지어내지 말고" in places_description and "미확인" in places_description
+    assert "등록된 곳 중에서" in places_description and "직선거리" in places_description
+    assert "other_matches" in places_description and "개인·대명사" in places_description
 
     directions = registry.get("directions")
     assert directions is not None and directions.risk is RiskLevel.LOW
@@ -949,6 +1301,8 @@ def test_registry_registers_places_and_directions_as_low_risk_untrusted_tools():
     directions_description = directions.spec.description
     assert "OSRM" in directions_description and "transit" in directions_description
     assert "supported=false" in directions_description and "지어내지" in directions_description
+    assert "ambiguous=true" in directions_description and "other_matches" in directions_description
+    assert "route_found=false" in directions_description
 
 
 @pytest.mark.parametrize(
