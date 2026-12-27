@@ -17,6 +17,7 @@ from .store import (
     AUDITED_TASK_STATUSES,
     DELETED_TITLE,
     SCHEDULE_FIELDS,
+    SCHEDULE_TITLE,
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
@@ -319,12 +320,18 @@ class PostgresStore:
 
     # --- 장기 기억 ---
 
-    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
+    async def add_memory(
+        self, content: str, *, actor: str = "user", said_at: datetime | None = None
+    ) -> s.Memory:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                "INSERT INTO memories (id, content) VALUES ($1, $2) RETURNING *",
+                """
+                INSERT INTO memories (id, content, created_at, updated_at)
+                VALUES ($1, $2, COALESCE($3, now()), COALESCE($3, now())) RETURNING *
+                """,
                 new_id("mem"),
                 content,
+                said_at,
             )
             await _audit(conn, actor, "memory.created", row["id"], {})
         return _memory(row)
@@ -334,16 +341,18 @@ class PostgresStore:
         return [_memory(r) for r in rows]
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user"
+        self, memory_id: str, content: str, *, actor: str = "user", said_at: datetime | None = None
     ) -> s.Memory | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
-                UPDATE memories SET content = $2, embedding = NULL, updated_at = now()
+                UPDATE memories
+                SET content = $2, embedding = NULL, updated_at = COALESCE($3, now())
                 WHERE id = $1 RETURNING *
                 """,
                 memory_id,
                 content,
+                said_at,
             )
             if row is None:
                 return None
@@ -397,26 +406,45 @@ class PostgresStore:
 
     async def merge_conversations(self, conversation_id: str) -> int:
         async with self.pool.acquire() as conn, conn.transaction():
-            # 태스크가 없는 사용자 글은 스케줄이 스스로 보낸 지시라서 대화와 함께 지운다.
             await conn.execute(
-                """
-                UPDATE messages SET conversation_id = $1
-                WHERE conversation_id <> $1 AND (role <> 'user' OR task_id IS NOT NULL)
-                """,
+                "INSERT INTO conversations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
                 conversation_id,
             )
-            for table in ("tasks", "approvals"):
+            await conn.execute(
+                """
+                WITH first AS (
+                    SELECT DISTINCT ON (m.conversation_id) m.id, m.role, m.task_id
+                    FROM messages m
+                    WHERE m.conversation_id <> $1 AND EXISTS (
+                        SELECT 1 FROM tasks t
+                        WHERE t.conversation_id = m.conversation_id AND starts_with(t.title, $2)
+                    )
+                    ORDER BY m.conversation_id, m.created_at, m.id
+                )
+                DELETE FROM messages USING first
+                WHERE messages.id = first.id AND first.role = 'user' AND first.task_id IS NULL
+                """,
+                conversation_id,
+                SCHEDULE_TITLE,
+            )
+            for table in ("messages", "tasks", "approvals"):
                 await conn.execute(
                     f"UPDATE {table} SET conversation_id = $1 WHERE conversation_id <> $1",
                     conversation_id,
                 )
-            return await conn.fetchval(
-                """
-                WITH gone AS (DELETE FROM conversations WHERE id <> $1 RETURNING 1)
-                SELECT count(*) FROM gone
-                """,
-                conversation_id,
+            merged = await conn.fetch(
+                "DELETE FROM conversations WHERE id <> $1 RETURNING id", conversation_id
             )
+            for row in merged:
+                await _audit(conn, "system", "conversation.merged", row["id"], {})
+        return len(merged)
+
+    async def was_merged(self, conversation_id: str) -> bool:
+        return await self.pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM audit_log WHERE target = $1 AND action = $2)",
+            conversation_id,
+            "conversation.merged",
+        )
 
     async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
         async with self.pool.acquire() as conn, conn.transaction():
@@ -660,6 +688,7 @@ class PostgresStore:
         cursor: str | None = None,
         *,
         after: datetime | None = None,
+        oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
         before = None
         if cursor is not None:
@@ -670,13 +699,14 @@ class PostgresStore:
             )
             if before is None:
                 raise CursorNotFound(cursor)
+        order = "ASC" if oldest else "DESC"
         rows = await self.pool.fetch(
-            """
+            f"""
             SELECT * FROM messages
             WHERE conversation_id = $1
               AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3))
               AND ($5::timestamptz IS NULL OR created_at > $5)
-            ORDER BY created_at DESC, id DESC
+            ORDER BY created_at {order}, id {order}
             LIMIT $4
             """,
             conversation_id,
@@ -695,9 +725,9 @@ class PostgresStore:
             attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
         items = [
             s.ChatMessage(**r, attachments=attached.get(r["id"], []))
-            for r in reversed(rows[:limit])
+            for r in (rows[:limit] if oldest else reversed(rows[:limit]))
         ]
-        return items, items[0].id if len(rows) > limit else None
+        return items, items[0].id if len(rows) > limit and not oldest else None
 
     # --- 파일 ---
 

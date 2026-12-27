@@ -117,6 +117,7 @@ from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
 from .store import (
     MAIN_CONVERSATION_ID,
+    SCHEDULE_TITLE,
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
@@ -176,7 +177,6 @@ FILES_ONLY = "(글 없이 파일만 보냈다)"
 MAX_UPLOAD_REQUEST_BYTES = 5 * MAX_FILE_BYTES
 
 # 스케줄 실행의 태스크 제목 앞에 붙는 말
-SCHEDULE_TITLE = "[스케줄] "
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
@@ -213,6 +213,7 @@ class Runtime:
 
     async def tidy_later(self, conversation_id: str) -> None:
         """사용자가 이어서 묻는 동안 모델을 함께 쓰지 않도록 잠시 기다렸다가 대화를 정리한다."""
+        # 이미 기다리는 정리가 있으면 이번 말도 그때 함께 본다.
         if self.tidying or not self.settings.tidy_enabled or self.router.is_stub_only:
             return
         self.tidying = True
@@ -403,6 +404,13 @@ async def _create_chat_run(
     return response
 
 
+async def _current_conversation(rt: Runtime, conversation_id: str | None) -> str:
+    """옛 앱은 저장해 둔 대화 id 를 계속 보낸다. 하나로 합친 대화면 합친 곳을 돌려준다."""
+    if not conversation_id or await rt.store.was_merged(conversation_id):
+        return MAIN_CONVERSATION_ID
+    return conversation_id
+
+
 async def _accept_chat(
     rt: Runtime,
     text: str,
@@ -420,7 +428,7 @@ async def _accept_chat(
     if file_ids and client_message_id is None:
         # 메시지 저장과 파일 붙이기가 함께 끝나야 하므로 id 가 있는 요청과 같은 길로 보낸다.
         client_message_id = new_id("req")
-    conv_id = await rt.store.ensure_conversation(conversation_id or MAIN_CONVERSATION_ID)
+    conv_id = await rt.store.ensure_conversation(await _current_conversation(rt, conversation_id))
     title = text.strip()[:60]
     run_id = new_id("run")
     if client_message_id is None:
@@ -497,7 +505,7 @@ async def _answer_chat(
     rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
 ) -> None:
     """사용자가 보낸 메시지에 답하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다."""
-    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text)
+    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text, asked=text)
     task = await rt.store.get_task(task_id)
     if task is None or task.status not in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
         return  # 사용자가 거절했거나 승인 시간이 지났다
@@ -520,10 +528,13 @@ async def _run_chat(
     user_message_id: str,
     text: str,
     *,
+    asked: str = "",
     tools: ToolRegistry | None = None,
     unattended: bool = False,
 ) -> str:
     """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
+
+    asked 는 사용자가 방금 쓴 글이다. 스케줄 지시문처럼 사용자가 지금 한 말이 아니면 비운다.
 
     "찾아볼게요" 같은 중간 말과 실행 기록은 뺀다. 그런 답이 없으면 빈 문자열이다.
     """
@@ -634,7 +645,7 @@ async def _run_chat(
             rt.vault.redact,
             context="\n\n".join(filter(None, [_today_line(), memories, history.summary])),
             read_untrusted=history.read_untrusted or bool(files),
-            asked=text,
+            asked=asked,
             known=history.known,
         )
         unfinished = failed_action(outcomes)
@@ -852,13 +863,17 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         ended.clear()
         ended_tools.clear()
 
-    async def close_unanswered() -> str:
+    async def close_unanswered() -> None:
+        nonlocal unanswered
         if unanswered is not None:
             popped = history.pop()
             pictures[:] = [picture for picture in pictures if picture[0] is not popped]
             ended.append(await _ended_request(rt, unanswered))
             ended_tools.extend(pending_tools)
+            unanswered = None
         pending_tools.clear()
+
+    def ended_block() -> str:
         if not ended:
             return ""
         block = "\n".join([ENDED_HEADER, *ended, ENDED_FOOTER])
@@ -867,7 +882,9 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         return block + "\n\n"
 
     unredactable_until = rt.vault.unredactable_until
-    for message in messages:
+    for message in _by_request(messages):
+        if unanswered is not None and unanswered.task_id not in (None, message.task_id):
+            await close_unanswered()
         if message.role == "tool":
             if unredactable_until is None or message.created_at > unredactable_until:
                 pending_tools.append(message.text)
@@ -878,7 +895,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             continue
         if message.role == "user":
             said = message.text if message.text.strip() else FILES_ONLY
-            content = await close_unanswered() + _said_at(message.created_at, said)
+            await close_unanswered()
+            content = ended_block() + _said_at(message.created_at, said)
             history.append({"role": "user", "content": content})
             unanswered = message
             if message.attachments:
@@ -898,13 +916,14 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 # 하지 않은 일을 했다고 한 옛 답을 다음 답이 사실로 옮기지 않게 한다.
                 pending_tools.append(NEVER_DONE)
             if unanswered is None and (note := await _unasked(rt, message)):
-                history.append({"role": "user", "content": note})
+                history.append({"role": "user", "content": ended_block() + note})
                 if pending_tools:
                     history[-1]["content"] += "\n\n" + _tool_history_block(rt, pending_tools)
             answered()
             history.append({"role": "assistant", "content": answer})
             unanswered = None
-    result.ended = await close_unanswered()
+    await close_unanswered()
+    result.ended = ended_block()
     images: dict[int, tuple[dict[str, Any], list[bytes]]] = {}
     for entry, file_id in pictures[-MAX_EARLIER_IMAGES:]:
         file = await rt.store.get_file(file_id)
@@ -913,6 +932,14 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     for entry, found in images.values():
         entry["content"] = with_images(entry["content"], found)
     return result
+
+
+def _by_request(messages: list[s.ChatMessage]) -> list[s.ChatMessage]:
+    """답이 오기 전에 다른 말이나 스케줄 결과가 끼어들었어도 요청과 그 답이 이어지게 놓는다."""
+    requests: dict[str, list[s.ChatMessage]] = {}
+    for message in messages:
+        requests.setdefault(message.task_id or message.id, []).append(message)
+    return [message for request in requests.values() for message in request]
 
 
 async def _unasked(rt: Runtime, message: s.ChatMessage) -> str:
@@ -1288,7 +1315,11 @@ async def _finish_schedule_run(
     try:
         previous = await rt.store.get_schedule(schedule.id)
     except ScheduleNotFound:
-        return  # 실행 중에 스케줄이 삭제됐다
+        # 실행 중에 스케줄이 삭제됐다. 이미 바꾼 것이 있으면 무엇을 했는지는 남긴다.
+        if await rt.store.changed_anything(task_id):
+            await _show_in_main(rt, task_id)
+        await rt.store.delete_conversation(conversation_id, actor="system")
+        return
     # 확인하는 동안 사용자가 스케줄을 끄거나 바꿨으면 옛 조건의 결과다. 태스크에만 남긴다.
     outdated = check is not None and any(
         getattr(previous, name) != getattr(schedule, name)
@@ -1441,10 +1472,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # bus.start() 가 예상 못 한 예외를 올려도 아래 finally 가 DB 풀·버스를 정리한다.
             await runtime.bus.start()
             await runtime.vault.restore_redactions()
-            if await runtime.store.get_conversation(MAIN_CONVERSATION_ID) is None:
-                # 대화가 여러 개이던 때의 기록을 시간순으로 하나로 잇는다.
-                await runtime.store.ensure_conversation(MAIN_CONVERSATION_ID)
-                merged = await runtime.store.merge_conversations(MAIN_CONVERSATION_ID)
+            # 대화가 여러 개이던 때의 기록과, 옛 앱이나 끊긴 스케줄이 남긴 대화를 시간순으로 하나로 잇는다.
+            if merged := await runtime.store.merge_conversations(MAIN_CONVERSATION_ID):
                 logger.info("merged %d conversations into one", merged)
             await _recover_tasks(runtime)
             google = await runtime.connectors["google"].status()
@@ -1616,7 +1645,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> s.ChatMessageList:
         try:
             items, next_cursor = await rt.store.list_messages(
-                conversation_id, limit=limit, cursor=cursor
+                await _current_conversation(rt, conversation_id), limit=limit, cursor=cursor
             )
         except CursorNotFound:
             raise HTTPException(status_code=400, detail="invalid cursor")
@@ -1697,6 +1726,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         최신 limit 건을 돌려주고, 더 오래된 메시지가 있으면 next_cursor 로 이어서 받는다.
         """
+        conversation_id = await _current_conversation(rt, conversation_id)
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")
         try:
@@ -1770,7 +1800,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=409,
                 detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
             )
-        deleted = await rt.store.delete_conversation(conversation_id)
+        async with rt.notes.paused():
+            deleted = await rt.store.delete_conversation(conversation_id)
         if deleted is None:
             raise HTTPException(status_code=404, detail="conversation not found")
         await rt.publish(
