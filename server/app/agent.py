@@ -346,6 +346,7 @@ async def run_agent(
                         max(limits.max_tokens - tokens, ANSWER_TOKENS), REPLY_MAX_TOKENS
                     ),
                     patient=limits.patient,
+                    clock=clock,
                 )
                 step: list[str] = []
                 earlier = "".join(text) if before_aside is None else before_aside
