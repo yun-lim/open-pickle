@@ -283,6 +283,7 @@ _LOAD_SETTLE_TIMEOUT_MS = 3000
 
 # 본문과 함께 돌려주는 링크. 기사 제목처럼 글이 긴 링크를 메뉴보다 먼저 넣는다.
 MAX_LINKS = 40
+MIN_TITLE_CHARS = 12
 LINKS_JS = """
 limit => {
   const here = location.href.split('#')[0], found = new Map();
@@ -301,6 +302,11 @@ limit => {
 }
 """
 
+# 네이버 지도의 검색 결과나 카페 글처럼 본문이 iframe 안에 있는 페이지가 있다. 이보다 작은 것은 광고나
+# 버튼으로 보고 읽지 않는다.
+MIN_FRAME_WIDTH, MIN_FRAME_HEIGHT = 300, 300
+_FRAME_TIMEOUT_MS = 2000
+
 # 텍스트 읽기에는 필요 없고 메모리·트래픽만 쓰는 리소스
 _SKIPPED_RESOURCE_TYPES = frozenset({"Image", "Media", "Font"})
 
@@ -315,6 +321,24 @@ BROWSER_LAUNCH_FAILED_MESSAGE = (
     "헤드리스 브라우저(Chromium)를 실행하지 못했습니다. Playwright Chromium 설치를 확인해 주세요 "
     "(`playwright install chromium`, 리눅스는 `playwright install --with-deps chromium`)."
 )
+
+
+async def _content_frames(page: Any) -> list[Any]:
+    """페이지와, 그 안에 본문을 담고 있을 만큼 크게 보이는 iframe."""
+    from playwright.async_api import Error as PlaywrightError
+
+    frames = [page.main_frame]
+    for frame in page.frames:
+        if frame.parent_frame not in frames:
+            continue
+        try:
+            element = await frame.frame_element()
+            box = await element.bounding_box() if await element.is_visible() else None
+        except PlaywrightError:
+            continue
+        if box and box["width"] >= MIN_FRAME_WIDTH and box["height"] >= MIN_FRAME_HEIGHT:
+            frames.append(frame)
+    return frames
 
 
 class BrowserToolError(RuntimeError):
@@ -740,20 +764,21 @@ class WebPageReader:
                 except PlaywrightTimeoutError:
                     pass
             title = (await page.title()) or ""
-            try:
-                body_text = await page.inner_text("body")
-            except PlaywrightError:
-                body_text = ""
-            try:
-                links = tuple(await page.evaluate(LINKS_JS, MAX_LINKS))
-            except PlaywrightError:
-                links = ()
+            texts: list[str] = []
+            links: list[dict[str, str]] = []
+            for frame in await _content_frames(page):
+                try:
+                    texts.append(await frame.inner_text("body", timeout=_FRAME_TIMEOUT_MS))
+                    links += await frame.evaluate(LINKS_JS, MAX_LINKS)
+                except PlaywrightError:
+                    continue
+            links.sort(key=lambda link: len(link["text"]) < MIN_TITLE_CHARS)
             return FetchedPage(
                 final_url=final_url,
                 status_code=response.status,
                 title=title,
-                body=body_text,
-                links=links,
+                body="\n\n".join(texts),
+                links=tuple(links[:MAX_LINKS]),
             )
         except (BrowserPolicyError, BrowserLoadError, BrowserUnavailable):
             raise

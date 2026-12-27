@@ -16,10 +16,20 @@ onload = () => setTimeout(async () => document.body.append(await (await fetch('/
 </script>"""
 
 
-@pytest.mark.skipif(
+pytestmark = pytest.mark.skipif(
     os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1",
     reason="Playwright Chromium 이 필요하다 (OPEN_PICKLE_TEST_CHROMIUM=1)",
 )
+
+
+async def read(port):
+    reader = WebPageReader(resolver=public_resolver, connect=connect_public_to_local)
+    try:
+        return (await reader.read(f"http://page.site:{port}/")).to_dict()
+    finally:
+        await reader.close()
+
+
 async def test_reader_waits_for_data_loaded_after_the_page(serve):  # noqa: F811
     def respond(host, path):
         if path == "/data":
@@ -28,11 +38,35 @@ async def test_reader_waits_for_data_loaded_after_the_page(serve):  # noqa: F811
         return "text/html; charset=utf-8", PAGE
 
     web, _ = serve(respond)
-    reader = WebPageReader(resolver=public_resolver, connect=connect_public_to_local)
-    try:
-        page = await reader.read(f"http://weather.site:{web}/")
-    finally:
-        await reader.close()
-    text = page.to_dict()["text"]
+    text = (await read(web))["text"]
     assert "현재 기온 -3도" in text
     assert "Asia/Seoul" in text
+
+
+async def test_reader_includes_large_frames_but_not_small_or_hidden_ones(serve):  # noqa: F811
+    frames = {
+        "/list": "<a href='/cafe/1'>첫째 카페 · 영업 중 · 리뷰 120</a>",
+        "/ad": "광고",
+        "/captcha": "숨은 글",
+    }
+    page = (
+        "<body>지도 메뉴 <a href='/home'>홈</a>"
+        "<iframe src='http://list.site:PORT/list' width=400 height=600></iframe>"
+        "<iframe src='/ad' width=300 height=100></iframe>"
+        "<iframe src='/captcha' width=400 height=600 style='visibility:hidden'></iframe></body>"
+    )
+    ports = []
+
+    def respond(host, path):
+        body = frames.get(path) or page.replace("PORT", str(ports[0]))
+        return "text/html; charset=utf-8", body
+
+    web, _ = serve(respond)
+    ports.append(web)
+    result = await read(web)
+    assert result["text"].startswith("지도 메뉴") and "첫째 카페 · 영업 중" in result["text"]
+    assert "광고" not in result["text"] and "숨은 글" not in result["text"]
+    assert [link["url"] for link in result["links"]] == [
+        f"http://list.site:{web}/cafe/1",
+        f"http://page.site:{web}/home",
+    ]
