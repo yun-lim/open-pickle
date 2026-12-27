@@ -92,11 +92,16 @@ internal fun classifyVaultSave(status: Int, body: String = "", expectedKind: Str
 private val JSON = "application/json; charset=utf-8".toMediaType()
 
 /** A distinct, explicit channel. Never sends through chat and never copies a value into an error. */
-internal class VaultInputClient(runtimeUrl: String, private val apiToken: String) {
+internal class VaultInputClient(
+    runtimeUrl: String,
+    private val apiToken: String,
+    client: OkHttpClient = OkHttpClient(),
+) {
     private val endpoint = vaultItemsEndpoint(runtimeUrl)
     val host: String? = endpoint?.host
-    private val client = OkHttpClient.Builder()
+    private val http = client.newBuilder()
         .retryOnConnectionFailure(false)
+        .freshConnections()
         .followRedirects(false)
         .build()
 
@@ -116,7 +121,7 @@ internal class VaultInputClient(runtimeUrl: String, private val apiToken: String
                 override fun writeTo(sink: BufferedSink) = payload.writeTo(sink)
             })
             .build()
-        val call = client.newCall(request)
+        val call = http.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
