@@ -40,6 +40,15 @@ DESCRIPTION_CLIP = 500
 MAX_REMINDERS = 5
 MAX_REMINDER_MINUTES = 40_320  # 4주. Google 의 상한
 RECURRENCE = re.compile(r"FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[0-9A-Z,+-]+)*")
+ONLINE = re.compile(
+    r"온라인|비대면|화상 ?(?:회의|통화|미팅|면접|상담|수업|강의)(?!실)|"
+    r"^(?:화상|유선|전화)(?:\s|$|으로|로|[(:]|(?:회의|통화|미팅|면접|상담)(?!실))|"
+    r"(?<![가-힣])(?:줌|구글 ?미트|팀즈|웨벡스|웹엑스)(?:$|[^가-힣]|회의|미팅|으로|로)|"
+    r"(?<![a-z])(?:zoom|google meet|teams|webex|skype)(?![a-z])|https?://",
+    re.IGNORECASE,
+)
+# "강남파이낸스센터 12층" 과 "강남파이낸스센터 7층 회의실" 은 같은 건물이고, "2호점" 과 "3호점" 은 다른 곳이다.
+_ROOM = re.compile(r"\s+(?:지하\s?|B)?\d+\s?층(?:\s.*)?$|\s+\d{3,4}\s?호$|\s+", re.IGNORECASE)
 
 Moment = date | datetime
 
@@ -126,15 +135,25 @@ def _show(moment: Moment) -> str:
     return f"{moment:%Y-%m-%d}({WEEKDAYS[moment.weekday()]}){clock}"
 
 
+def _must_travel(here: str, there: str) -> bool:
+    if not here.strip() or not there.strip() or ONLINE.search(here.strip()) or ONLINE.search(there.strip()):
+        return False
+    return _ROOM.sub("", here) != _ROOM.sub("", there)
+
+
 def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
-    """같은 날 앞 일정과 얼마나 떨어졌거나 겹치는지 적는다. 모델은 이 시간을 자주 틀리게 센다."""
-    before: tuple[datetime, str] | None = None
+    """같은 날 앞 일정과 얼마나 떨어졌거나 겹치는지 적는다. 모델은 이 시간을 자주 틀리게 센다.
+
+    장소가 다르면 이동 시간은 여기서 모르므로, 늦는지 세어 주는 directions 에 넣을 시각을 함께 적는다.
+    """
+    before: tuple[datetime, str, str] | None = None
     seen: set[tuple[datetime, datetime, str]] = set()
     for begins, ends, shown in items:
         if not isinstance(ends, datetime) or (begins, ends, shown["title"]) in seen:
             continue
         # 두 캘린더에 함께 있는 같은 일정은 한 번만 센다.
         seen.add((begins, ends, shown["title"]))
+        place = shown.get("location", "")
         if before is not None and (before[0] > begins or before[0].date() == begins.date()):
             minutes = round((begins - before[0]).total_seconds() / 60)
             shown["after_previous"] = (
@@ -142,8 +161,14 @@ def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
                 if minutes >= 0
                 else f"'{before[1]}' 과 시간이 겹침"
             )
+            if minutes >= 0 and _must_travel(before[2], place):
+                shown["after_previous"] += (
+                    ". 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
+                    f"leave_at {before[0]:%Y-%m-%dT%H:%M}, arrive_by {begins:%Y-%m-%dT%H:%M} 을 "
+                    "넣으면 늦는지 알 수 있음)"
+                )
         if before is None or ends > before[0]:
-            before = (ends, shown["title"])
+            before = (ends, shown["title"], place)
 
 
 def _card_time(moment: Moment) -> str:
