@@ -86,6 +86,7 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+CREATE_IMAGE = "create_image"
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -679,7 +680,7 @@ async def run_agent(
                         looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
-                        if call.name in (CREATE_FILE, START_JOB):
+                        if call.name in (CREATE_FILE, START_JOB, CREATE_IMAGE):
                             file.over()
                         if call.name == CREATE_FILE and CREATE_FILE not in changed:
                             leave_time(clock, ANSWER_SECONDS)

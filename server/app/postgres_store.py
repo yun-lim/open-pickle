@@ -268,6 +268,19 @@ class PostgresStore:
             "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
         )
 
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        rows = await self.pool.fetch(
+            """
+            SELECT action, target, created_at FROM audit_log
+            WHERE action = ANY($2) AND created_at >= $1 ORDER BY id
+            """,
+            since,
+            list(actions),
+        )
+        return [(r["action"], r["target"], r["created_at"]) for r in rows]
+
     async def tool_usage(self) -> list[ToolUsage]:
         rows = await self.pool.fetch(
             """

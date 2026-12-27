@@ -1,0 +1,485 @@
+"""그림을 사용자의 AWS 에 맡기고, 다 되면 부탁한 대화에 붙인다. 실제 AWS 는 부르지 않는다."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import time
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from PIL import Image
+from pydantic import SecretStr
+
+from app import images
+from app.aws import Aws, signed_headers
+from app.config import Settings
+from app.images import NO_VIDEO, NOT_LINKED, ONLY_IN_CHAT, START_SECONDS
+from app.jobs import START_JOB
+from app.main import _recover_tasks
+from app.store import MAIN_CONVERSATION_ID
+
+from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
+from .test_answer_notifications import wait_for_outbox
+from .test_background_jobs import add_gate, jobs, messages, offered, wait_for_job
+from .test_files import ask, attach, jpeg, replay
+from .test_runtime import wait_until_idle
+from .test_scheduler import SCHEDULES_URL
+from .test_vault import KEY as VAULT_KEY
+from .test_vault import PASSWORD, add, inject
+
+KEY_ID, SECRET = "AKIDTESTONLY", "aws-secret-for-tests"
+BUCKET = "pictures"
+AWS = {
+    "aws_access_key_id": KEY_ID,
+    "aws_secret_access_key": SECRET,
+    "image_bucket": BUCKET,
+}
+DRAW = {"title": "오픈 배너", "prompt": 'A warm bakery banner that says "오픈 기념"', "ratio": "16:9"}
+S3 = f"{BUCKET}.s3.us-west-2.amazonaws.com"
+
+
+def png(color="green"):
+    out = io.BytesIO()
+    Image.new("RGB", (64, 32), color).save(out, "PNG")
+    return out.getvalue()
+
+
+def drawn(data):
+    url = "data:image/png;base64," + base64.b64encode(data).decode()
+    content = [{"type": "image_url", "image_url": {"url": url}}]
+    return json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+
+class FakeAws:
+    """S3 와 SageMaker 를 흉내 낸다. 맡긴 그림은 finish 를 부를 때까지 나오지 않는다."""
+
+    def __init__(self):
+        self.objects = {}
+        self.instances = 0
+        self.asked = []
+        self.headers = []
+        self.refuse = {}
+
+    def __call__(self, request):
+        host, method = request.url.host, request.method
+        assert request.headers["authorization"].startswith(f"AWS4-HMAC-SHA256 Credential={KEY_ID}/")
+        kind = "s3" if host == S3 else host.split(".")[0]
+        if refused := self.refuse.get((kind, method)):
+            if isinstance(refused, Exception):
+                raise refused
+            return refused
+        if kind == "api":
+            assert request.headers["x-amz-target"] == "SageMaker.DescribeEndpoint"
+            assert json.loads(request.content) == {"EndpointName": "open-pickle-image"}
+            variant = {"CurrentInstanceCount": self.instances}
+            return httpx.Response(
+                200, json={"EndpointStatus": "InService", "ProductionVariants": [variant]}
+            )
+        if kind == "runtime":
+            assert request.url.path == "/endpoints/open-pickle-image/async-invocations"
+            self.headers.append(dict(request.headers))
+            uri = request.headers["x-amzn-sagemaker-inputlocation"]
+            self.asked.append(json.loads(self.objects[uri.removeprefix(f"s3://{BUCKET}/")]))
+            number = len(self.asked)
+            return httpx.Response(
+                202,
+                json={"InferenceId": str(number)},
+                headers={
+                    "X-Amzn-SageMaker-OutputLocation": f"s3://{BUCKET}/out/{number}.out",
+                    "X-Amzn-SageMaker-FailureLocation": f"s3://{BUCKET}/failed/{number}.out",
+                },
+            )
+        assert host == S3
+        key = request.url.path[1:]
+        if method == "PUT":
+            self.objects[key] = request.content
+            return httpx.Response(200)
+        if method == "DELETE":
+            self.objects.pop(key, None)
+            return httpx.Response(204)
+        if key in self.objects:
+            return httpx.Response(200, content=self.objects[key])
+        return httpx.Response(404, text="<Error><Code>NoSuchKey</Code></Error>")
+
+    def finish(self, number=1, body=None, folder="out"):
+        self.objects[f"{folder}/{number}.out"] = drawn(png()) if body is None else body
+
+
+@pytest.fixture
+def painter(deepseek, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(images, "POLL_SECONDS", 0.02)
+
+    def start(replies, **overrides):
+        client, sent = deepseek(replies, **AWS, **overrides)
+        fake = FakeAws()
+        client.app.state.runtime.images.aws = Aws(
+            SecretStr(KEY_ID), SecretStr(SECRET), httpx.MockTransport(fake)
+        )
+        client.post("/api/v1/devices/register", json={"device_id": "phone"})
+        return client, sent, fake
+
+    return start
+
+
+def draw(**changes):
+    return tool_reply("create_image", json.dumps({**DRAW, **changes}))
+
+
+def told(sent):
+    """모델이 마지막으로 받은 툴 결과."""
+    return [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+
+
+def last_message(client):
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID})
+    return page.json()["items"][-1]
+
+
+def wait_for_request(fake, count=1):
+    deadline = time.monotonic() + 5
+    while len(fake.asked) < count:
+        assert time.monotonic() < deadline, "nothing was sent to the image server"
+        time.sleep(0.02)
+
+
+def test_the_signature_matches_the_example_aws_publishes():
+    # https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html (GET Object)
+    headers = signed_headers(
+        "GET",
+        httpx.URL("https://examplebucket.s3.amazonaws.com/test.txt"),
+        "s3",
+        "us-east-1",
+        "AKIAIOSFODNN7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        {"Range": "bytes=0-9"},
+        b"",
+        datetime(2013, 5, 24, tzinfo=UTC),
+    )
+    assert headers["authorization"] == (
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, "
+        "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, "
+        "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    )
+
+
+def test_a_picture_is_drawn_behind_the_chat_and_joins_it(painter, caplog):
+    caplog.set_level("DEBUG")
+    client, sent, fake = painter([draw(), text_reply("10분쯤 걸려요")])
+    ask(client, "빵집 오픈 배너 그려 줘")
+
+    # 그림이 나오기 전에 켜는 중이라는 것과 걸릴 시간을 말한다.
+    assert "서버를 켜는 중입니다(약 10분)" in told(sent) and "오늘 1/20장" in told(sent)
+    (job,) = jobs(client)
+    assert job["title"] == "'오픈 배너' 그림"
+    listed = client.app.state.runtime.tools.get("list_background_jobs").handler
+    wait_for_request(fake)
+    assert "하는 중, 그림 서버를 켜는 중" in client.portal.call(listed, {})
+    assert last_message(client)["text"] == "10분쯤 걸려요"
+
+    fake.finish()
+    wait_for_job(client, "completed")
+    message = last_message(client)
+    assert message["text"] == "'오픈 배너' 그림을 만들었습니다."
+    (file,) = message["attachments"]
+    assert file["kind"] == "image" and file["name"] == "오픈 배너.png"
+    assert client.get(f"/api/v1/files/{file['id']}").content == png()
+    notice = wait_for_outbox(client, 2)[-1]
+    assert notice["body"] == "'오픈 배너' 그림: 다 그렸습니다"
+
+    (asked,), (headers,) = fake.asked, fake.headers
+    assert asked["model"] == "black-forest-labs/FLUX.2-klein-4B"
+    assert asked["extra_body"] == {"num_inference_steps": 4, "width": 1344, "height": 768}
+    assert asked["messages"][0]["content"] == [{"type": "text", "text": DRAW["prompt"]}]
+    assert headers["x-amzn-sagemaker-custom-attributes"] == "route=/v1/chat/completions"
+    assert headers["x-amzn-sagemaker-requestttlseconds"] == str(START_SECONDS)
+    # 받은 뒤에는 AWS 에 아무것도 남기지 않는다.
+    wait_until_idle(client)
+    assert fake.objects == {}
+
+    # 열쇠는 로그, 대화, 기록, 모델에 보낸 글 어디에도 없다.
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID})
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    everywhere = "".join([caplog.text, page.text, json.dumps(audit, default=str), json.dumps(sent)])
+    assert SECRET not in everywhere and KEY_ID not in everywhere
+    assert SECRET not in repr(client.app.state.runtime.settings)
+
+
+def test_a_photo_is_edited_and_the_result_can_be_edited_again(painter):
+    client, sent, fake = painter([text_reply("네")])
+    photo = attach(client, "가게.jpg", jpeg(color="blue"))
+    edit = [draw(file_ids=[photo], ratio=None), text_reply("바꿀게요")]
+    client.app.state.runtime.router = replay(client, edit, sent)
+    ask(client, "간판을 초록색으로 바꿔 줘", photo)
+    wait_for_request(fake)
+    (text, picture) = fake.asked[0]["messages"][0]["content"]
+    data = base64.b64decode(picture["image_url"]["url"].removeprefix("data:image/jpeg;base64,"))
+    assert Image.open(io.BytesIO(data)).getpixel((5, 5))[2] > 200
+    # 비율을 적지 않으면 사진의 비율을 따르도록 크기를 보내지 않는다.
+    assert fake.asked[0]["extra_body"] == {"num_inference_steps": 4}
+    fake.finish()
+    wait_for_job(client, "completed")
+    made = last_message(client)["attachments"][0]["id"]
+
+    again = [draw(file_ids=[made]), text_reply("다시 바꿀게요")]
+    client.app.state.runtime.router = replay(client, again, sent)
+    ask(client, "글자도 넣어 줘")
+    assert f"다 그려 대화에 붙였습니다: {made}: 오픈 배너.png" in json.dumps(
+        sent[-1]["messages"], ensure_ascii=False
+    )
+    wait_for_request(fake, 2)
+    assert len(fake.asked[1]["messages"][0]["content"]) == 2
+    fake.finish(2)
+    wait_for_job(client, "completed", 2)
+
+
+def test_a_running_server_is_said_to_be_quick(painter):
+    client, sent, fake = painter([draw(), text_reply("금방 됩니다")])
+    fake.instances = 1
+    ask(client, "배너")
+    assert "켜져 있어 1~2분쯤" in told(sent) and "켜는 중" not in told(sent)
+    wait_for_request(fake)
+    fake.finish()
+    wait_for_job(client, "completed")
+
+
+def test_only_so_many_pictures_a_day(painter):
+    client, sent, fake = painter([draw(), text_reply("네")], image_daily_count=2)
+    for number in (1, 2):
+        client.app.state.runtime.router = replay(client, [draw(), text_reply("네")], sent)
+        ask(client, "배너")
+        wait_for_request(fake, number)
+        fake.finish(number)
+        wait_for_job(client, "completed", number)
+    client.app.state.runtime.router = replay(client, [draw(), text_reply("내일요")], sent)
+    ask(client, "하나 더")
+    assert "오늘 만들 수 있는 그림 2장을 모두 맡겼습니다" in told(sent)
+    assert len(fake.asked) == 2 and len(jobs(client)) == 2
+
+
+def test_the_server_is_not_kept_on_all_day(painter):
+    # 켜는 데 10분, 그린 뒤 15분이므로 한 번 켜면 25분이다.
+    client, sent, fake = painter([draw(), text_reply("네")], image_daily_minutes=24)
+    ask(client, "배너")
+    assert "하루에 24분까지" in told(sent) and not fake.asked and not fake.objects
+
+
+def test_time_on_counts_overlaps_once_and_only_today(painter):
+    client, _, _ = painter([text_reply("네")])
+    maker = client.app.state.runtime.images
+    day = datetime(2026, 12, 28, tzinfo=UTC)
+
+    def minutes(*runs):
+        at = [tuple(day + timedelta(minutes=m) for m in run) for run in runs]
+        return maker._time_on(at, day) / timedelta(minutes=1)
+
+    assert minutes((60, 70)) == 25
+    assert minutes((60, 70), (75, 76)) == 31
+    assert minutes((60, 70), (62, 63)) == 25
+    assert minutes((60, 70), (200, 210)) == 50
+    assert minutes((-20, -5)) == 10
+    assert minutes((-60, -50)) == 0
+
+
+@pytest.mark.parametrize(
+    ("body", "folder", "reason"),
+    [
+        (b"model error", "failed", "이 그림을 그리지 못했습니다"),
+        (b"not json", "out", "답에 그림이 없습니다"),
+        (drawn(b"\x89PNG\r\n\x1a\nbroken"), "out", "손상되어 열지 못했습니다"),
+        (drawn("그림 대신 온 글".encode()), "out", "답에 그림이 없습니다"),
+    ],
+)
+def test_a_failed_picture_is_told_with_its_reason(painter, body, folder, reason):
+    client, _, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    fake.finish(body=body, folder=folder)
+    (job,) = wait_for_job(client, "failed")
+    message = last_message(client)
+    assert reason in job["error"] and not message["attachments"]
+    assert message["text"].startswith("'오픈 배너' 그림을 만들지 못했습니다.\n\n")
+    assert reason in wait_for_outbox(client, 2)[-1]["body"]
+    wait_until_idle(client)
+    assert fake.objects == {}
+
+
+def test_a_server_that_never_starts_is_given_up(painter, monkeypatch):
+    monkeypatch.setattr(images, "START_SECONDS", 0)
+    monkeypatch.setattr(images, "LONGEST", timedelta(seconds=0.2))
+    client, _, _ = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    (job,) = wait_for_job(client, "failed")
+    assert "안에 켜지지 않았습니다" in job["error"]
+
+
+def test_a_dropped_connection_does_not_lose_the_picture(painter):
+    client, _, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    fake.refuse["s3", "GET"] = httpx.ConnectError("down")
+    fake.finish()
+    time.sleep(0.1)
+    fake.refuse["s3", "GET"] = httpx.Response(503, text="<Error><Code>SlowDown</Code></Error>")
+    time.sleep(0.1)
+    assert jobs(client, "running")
+    fake.refuse.clear()
+    wait_for_job(client, "completed")
+
+
+def test_a_canceled_picture_never_arrives(painter):
+    client, _, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    (job,) = jobs(client)
+    cancel = client.app.state.runtime.tools.get("cancel_background_job").handler
+    assert "취소했습니다: '오픈 배너' 그림" in client.portal.call(cancel, {"job_id": job["id"]})
+    fake.finish()
+    time.sleep(0.1)
+    assert jobs(client, "canceled") and last_message(client)["text"] == "네"
+    # 맡길 때 올린 사진은 취소해도 지운다.
+    assert not any(key.startswith("in/") for key in fake.objects)
+
+
+@pytest.mark.parametrize(
+    ("where", "refused", "reason"),
+    [
+        (
+            ("api", "POST"),
+            httpx.Response(400, json={"__type": "UnrecognizedClientException"}),
+            "AWS 가 요청을 받지 않았습니다 (400 UnrecognizedClientException)",
+        ),
+        (
+            ("api", "POST"),
+            httpx.Response(400, json={"__type": "ValidationException", "message": "no endpoint"}),
+            "AWS 에 그림 서버나 저장소가 없습니다",
+        ),
+        (
+            ("s3", "PUT"),
+            httpx.Response(
+                403,
+                text=f"<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>{KEY_ID}"
+                "</AWSAccessKeyId></Error>",
+            ),
+            "AWS 열쇠가 맞지 않거나 권한이 없습니다",
+        ),
+        (("s3", "PUT"), httpx.ConnectError("no route"), "AWS 에 연결하지 못했습니다"),
+    ],
+)
+def test_nothing_starts_when_aws_says_no(painter, where, refused, reason):
+    client, sent, fake = painter([draw(), text_reply("못 했어요")])
+    fake.refuse[where] = refused
+    ask(client, "배너")
+    assert reason in told(sent) and KEY_ID not in told(sent)
+    assert not jobs(client) and not fake.asked
+    # 맡기지 못한 것은 오늘 장수에 넣지 않는다.
+    fake.refuse.clear()
+    client.app.state.runtime.router = replay(client, [draw(), text_reply("네")], sent)
+    ask(client, "다시")
+    assert "오늘 1/20장" in told(sent)
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"title": " "}, "title 을 적어 주세요"),
+        ({"prompt": "a" * 6_001}, "6,000자 이하"),
+        ({"ratio": "2:1"}, "ratio 는"),
+        ({"file_ids": ["file_none"]}, "그런 파일이 없습니다"),
+        ({"file_ids": ["file_none"] * 5}, "사진을 4장까지"),
+    ],
+)
+def test_a_wrong_request_is_explained_to_the_model(painter, changes, reason):
+    client, sent, fake = painter([draw(**changes), text_reply("네")])
+    ask(client, "배너")
+    assert reason in told(sent) and not fake.objects
+
+
+def test_only_photos_of_the_chat_are_sent(painter):
+    client, sent, fake = painter([text_reply("네")])
+    text, unsent = attach(client, "메모.txt", b"hi"), attach(client, "a.jpg", jpeg())
+    ask(client, "메모", text)
+    for file_id, reason in ((text, "사진만 고칠 수 있습니다"), (unsent, "그런 파일이 없습니다")):
+        replies = [draw(file_ids=[file_id]), text_reply("네")]
+        client.app.state.runtime.router = replay(client, replies, sent)
+        ask(client, "고쳐 줘")
+        assert reason in told(sent) and not fake.objects
+
+
+def test_values_in_the_vault_are_not_drawn(painter):
+    client, sent, fake = painter(
+        [draw(prompt=f"A card that says {PASSWORD}"), text_reply("네")], vault_key=VAULT_KEY
+    )
+    inject(client, add(client)["id"], "password")
+    ask(client, "카드")
+    assert "볼트에 있는 값은" in told(sent) and not fake.objects
+
+
+def test_without_aws_there_is_no_tool_and_the_model_says_so(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("아직 연결되지 않았습니다")])
+    ask(client, "그림 그려 줘")
+    assert "create_image" not in offered(sent[0])
+    assert NOT_LINKED in sent[0]["messages"][0]["content"]
+
+
+def test_only_a_chat_can_ask_for_a_picture(painter):
+    client, sent, _ = painter([text_reply("네")])
+    ask(client, "안녕")
+    assert "create_image" in offered(sent[0]) and NO_VIDEO in sent[0]["messages"][0]["content"]
+
+    start = tool_reply(START_JOB, json.dumps({"title": "조사", "instructions": "찾아 줘"}))
+    client.app.state.runtime.router = replay(client, [start, text_reply("네")], sent)
+    ask(client, "조사해 줘")
+    wait_for_job(client, "completed")
+    order = {"title": "아침", "prompt": "그림", "schedule_type": "daily", "daily_time": "09:00"}
+    schedule_id = client.post(SCHEDULES_URL, json=order).json()["id"]
+    client.post(f"{SCHEDULES_URL}/{schedule_id}/run")
+    wait_until_idle(client)
+    in_job, in_schedule = (
+        next(body for body in sent if mark in str(body["messages"][-1]["content"]))
+        for mark in ("[맡긴 일]", "그림")
+    )
+    for body in (in_job, in_schedule):
+        assert "create_image" not in offered(body)
+        assert ONLY_IN_CHAT in body["messages"][0]["content"]
+
+
+def test_a_picture_does_not_take_the_turn_of_other_work(painter):
+    client, sent, fake = painter([draw(), text_reply("네")], job_max_running=1)
+    ran, release = add_gate(client)
+    ask(client, "배너")
+    wait_for_request(fake)
+    start = tool_reply(START_JOB, json.dumps({"title": "조사", "instructions": "찾아 줘"}))
+    replies = [start, text_reply("네"), tool_reply("slow"), text_reply("찾았습니다")]
+    client.app.state.runtime.router = replay(client, replies, sent)
+    ask(client, "조사해 줘")
+    results = [m["content"] for body in sent for m in body["messages"] if m["role"] == "tool"]
+    assert any(text.startswith("시작했습니다") for text in results)
+    release()
+    wait_for_job(client, "completed")
+    assert ran == ["slow"] and len(jobs(client, "running")) == 1
+    fake.finish()
+    wait_for_job(client, "completed", 2)
+
+
+def test_a_restart_ends_the_wait_and_says_so(painter):
+    client, _, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    client.portal.call(_recover_tasks, client.app.state.runtime)
+    assert "맡기신 일을 끝내지 못했습니다: '오픈 배너' 그림" in messages(client, MAIN_CONVERSATION_ID)[-1]
+    # 뒤늦게 나온 그림이 끝난 일을 다시 끝내지 않는다.
+    fake.finish()
+    wait_until_idle(client)
+    assert jobs(client, "failed") and not last_message(client)["attachments"]
+
+
+def test_the_settings_go_together_and_common_names_are_ignored(monkeypatch):
+    with pytest.raises(ValueError, match="함께 정해야"):
+        Settings(_env_file=None, aws_access_key_id=KEY_ID)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", KEY_ID)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", SECRET)
+    settings = Settings(_env_file=None, image_bucket="")
+    assert settings.aws_access_key_id is None and not settings.can_make_images
+    assert Settings(_env_file=None, **AWS).can_make_images

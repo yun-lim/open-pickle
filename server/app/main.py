@@ -80,6 +80,7 @@ from starlette.datastructures import UploadFile
 
 from . import schemas as s
 from .agent import (
+    CREATE_IMAGE,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
     TOOL_HISTORY_FOOTER,
@@ -109,12 +110,14 @@ from .files import (
     MAX_FILE_BYTES,
     MAX_NEW_IMAGES,
     FileNotAttachable,
+    FileRecord,
     FileRejected,
     earlier_files_block,
     new_files_block,
     read_upload,
     with_images,
 )
+from .images import ImageFailed, ImageMaker, image_record, image_report, media_rule
 from .jobs import (
     FINISHED,
     JOB_RULE,
@@ -247,6 +250,8 @@ class Runtime:
     scheduler: SchedulerService | None = None
     # 대화에서 맡겨 뒤에서 하는 일
     jobs: BackgroundJobs | None = None
+    # 그림 만들기. AWS 를 설정하지 않았으면 없다.
+    images: ImageMaker | None = None
     notes: Notes = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
     tidying: bool = False
@@ -365,6 +370,11 @@ def build_runtime(settings: Settings) -> Runtime:
         settings.job_max_running,
     )
     runtime.tools.extend(runtime.jobs.tools())
+    if settings.can_make_images:
+        runtime.images = ImageMaker(
+            settings, store, runtime.jobs, partial(_run_image, runtime), vault.redact
+        )
+        runtime.tools.register(runtime.images.tool())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.scheduler = SchedulerService(
         store,
@@ -746,6 +756,8 @@ async def _run_chat(
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
+        linked = rt.tools.get(CREATE_IMAGE) is not None
+        now += f"\n{media_rule(linked, registry.get(CREATE_IMAGE) is not None)}"
         await run_agent(
             rt.router,
             registry,
@@ -1453,6 +1465,36 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             logger.exception("could not delete the conversation of a job: %s", job.id)
 
 
+async def _run_image(
+    rt: Runtime, job: Job, draw: Callable[[], Awaitable[FileRecord]]
+) -> None:
+    """맡긴 그림을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
+    picture, failure = None, ""
+    try:
+        task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        picture = await draw()
+    except ImageFailed as exc:
+        failure = str(exc)
+    except Exception:
+        logger.exception("could not make an image: %s", job.id)
+        failure = "서버 내부 오류로 처리하지 못했습니다"
+    async with job.busy:
+        await _when_store_answers(
+            partial(
+                _finish_job,
+                rt,
+                job.id,
+                image_report(job.title, failure),
+                failure=failure,
+                notice="다 그렸습니다",
+                record=image_record(picture.info) if picture else "",
+                files=[picture.info] if picture else [],
+                unsaved=picture,
+            )
+        )
+
+
 async def _when_store_answers(save: Callable[[], Awaitable[None]]) -> None:
     """저장한다. DB 가 끊겼으면 돌아올 때까지 다시 해, 끝난 일의 결과를 잃지 않게 한다."""
     while True:
@@ -1476,16 +1518,20 @@ async def _finish_job(
     record: str = "",
     message_id: str | None = None,
     files: Sequence[s.FileInfo] = (),
+    unsaved: FileRecord | None = None,
 ) -> None:
     """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
 
     이미 끝난 일이면 아무것도 하지 않는다. 저장한 뒤 답을 받기 전에 연결이 끊기면 다시 불린다.
+    unsaved 는 files 가운데 아직 저장하지 않은 것이다.
     """
     message = None
     async with rt.store.atomic():
         task = await rt.store.get_task(task_id)
         if task is None or task.status in FINISHED:
             return
+        if unsaved is not None:
+            await rt.store.add_file(unsaved)
         if task.conversation_id is not None:
             if record:
                 await rt.store.add_message(task.conversation_id, "tool", record, task_id=task_id)
@@ -1617,7 +1663,7 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(*JOB_TOOLS, *SCHEDULING_TOOLS)
+    tools = rt.tools.without(*JOB_TOOLS, CREATE_IMAGE, *SCHEDULING_TOOLS)
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         answer = await _run_chat(
