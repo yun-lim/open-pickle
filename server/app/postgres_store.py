@@ -18,6 +18,7 @@ from .store import (
     ApprovalNotFound,
     ChatRequestRecord,
     CursorNotFound,
+    MacHubTask,
     ScheduleNotFound,
     conversation_title_from,
     new_id,
@@ -77,6 +78,22 @@ CREATE TABLE IF NOT EXISTS chat_requests (
 );
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS machub_link (
+    id          TEXT PRIMARY KEY CHECK (id = 'machub'),
+    ciphertext  BYTEA NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS machub_tasks (
+    id               TEXT PRIMARY KEY,
+    conversation_id  TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    task_id          TEXT,
+    instruction      TEXT NOT NULL,
+    status           TEXT NOT NULL CHECK (status IN ('running', 'done', 'ended', 'unknown')),
+    result           TEXT,
+    created_at       TIMESTAMPTZ NOT NULL,
+    finished_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS machub_tasks_created_idx ON machub_tasks (created_at DESC);
 """
 
 
@@ -184,6 +201,68 @@ class PostgresStore:
                 return False
             await _audit(conn, "user", "vault.deleted", item_id, {})
         return True
+
+    # --- 맥헙 연결 ---
+
+    async def get_machub_link(self) -> bytes | None:
+        return await self.pool.fetchval("SELECT ciphertext FROM machub_link WHERE id = 'machub'")
+
+    async def save_machub_link(self, ciphertext: bytes) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO machub_link (id, ciphertext) VALUES ('machub', $1)
+                ON CONFLICT (id) DO UPDATE SET ciphertext = $1, updated_at = now()
+                """,
+                ciphertext,
+            )
+            await _audit(conn, "user", "machub.linked", "machub", {})
+
+    async def delete_machub_link(self) -> bool:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval("DELETE FROM machub_link RETURNING id")
+            if deleted is None:
+                return False
+            await _audit(conn, "user", "machub.unlinked", "machub", {})
+        return True
+
+    async def add_machub_task(self, task: MacHubTask) -> None:
+        await self.pool.execute(
+            """
+            INSERT INTO machub_tasks (
+                id, conversation_id, task_id, instruction, status, result, created_at, finished_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            """,
+            task.id,
+            task.conversation_id,
+            task.task_id,
+            task.instruction,
+            task.status,
+            task.result,
+            task.created_at,
+            task.finished_at,
+        )
+
+    async def finish_machub_task(self, item_id: str, *, status: str, result: str) -> None:
+        await self.pool.execute(
+            "UPDATE machub_tasks SET status = $2, result = $3, finished_at = now() WHERE id = $1",
+            item_id,
+            status,
+            result,
+        )
+
+    async def list_machub_tasks(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[MacHubTask]:
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM machub_tasks WHERE $1::text IS NULL OR status = $1
+            ORDER BY created_at DESC LIMIT $2
+            """,
+            status,
+            limit,
+        )
+        return [MacHubTask(**r) for r in rows]
 
     # --- 장기 기억 ---
 

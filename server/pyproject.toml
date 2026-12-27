@@ -18,6 +18,8 @@ dependencies = [
     "asyncpg>=0.29,<1.0",
     "cryptography>=43",
     "tzdata",
+    # 맥헙 Control Plane 접속 (app/machub/client.py). proxy 인자는 15 부터 있다.
+    "websockets>=15,<18",
 ]
 
 [project.optional-dependencies]

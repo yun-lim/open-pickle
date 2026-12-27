@@ -24,6 +24,10 @@ REST
   POST /api/v1/schedules/{id}/run       스케줄 수동 즉시 실행
   GET/POST /api/v1/memories             장기 기억 목록 / 추가
   PATCH/DELETE /api/v1/memories/{id}    장기 기억 수정 / 삭제
+  GET/DELETE /api/v1/machub             맥헙 연결 상태 / 끊기
+  POST /api/v1/machub/enroll/prepare    맥헙 등록 준비 (서버 키 생성)
+  POST /api/v1/machub/enroll/submit     맥헙 등록 제출
+  POST /api/v1/machub/relay             폰이 서명한 승인 조회·결정 옮기기
 
 WebSocket
   /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
@@ -83,6 +87,8 @@ from .approvals import (
 )
 from .config import Settings, get_settings
 from .events import EventBus, RedisStreamsEventBus, utcnow
+from .machub.enrollment import MacHubError
+from .machub.link import MacHub
 from .postgres_store import PostgresStore
 from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
@@ -93,6 +99,7 @@ from .store import (
     ChatRequestRecord,
     CursorNotFound,
     InMemoryStore,
+    MacHubTask,
     ScheduleNotFound,
     Store,
     new_id,
@@ -100,6 +107,7 @@ from .store import (
 from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
+from .tools.machub import build_machub_tools, machub_chat
 from .tools.memory import (
     VAULT_VALUE_MESSAGE,
     asking_message_id,
@@ -129,6 +137,14 @@ TOOL_HISTORY_MAX_CHARS = 2000
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
 
+# 늦게 온 맥헙 답을 대화에 남길 때의 머리말
+MACHUB_ANSWER_HEADS = {
+    "done": "맥헙의 답",
+    "ended": "맥헙에 맡긴 일이 답 없이 끝났습니다",
+    "unknown": "맥헙에 맡긴 일의 결과를 확인하지 못했습니다",
+}
+MACHUB_TITLE_MAX_CHARS = 60
+
 
 @dataclass
 class Runtime:
@@ -149,6 +165,8 @@ class Runtime:
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     # 경량 스케줄러 루프 (lifespan 에서 start/stop). 테스트는 run_once(now) 를 직접 부른다.
     scheduler: SchedulerService | None = None
+    # 맥헙 연결 (lifespan 에서 start/close)
+    machub: MacHub | None = None
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> None:
         await self.bus.publish(event_type, data)
@@ -210,6 +228,16 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(build_memory_tools(store, vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
+    runtime.machub = MacHub(
+        store=store,
+        vault=vault,
+        allowed_hosts=settings.machub_host_list,
+        app_version=settings.version,
+        publish=runtime.publish,
+        deliver=partial(_deliver_machub_answer, runtime),
+        spawn=runtime.spawn,
+    )
+    runtime.tools.extend(build_machub_tools(runtime.machub))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -481,6 +509,7 @@ async def _run_chat(
     try:
         asking_message_id.set(user_message_id)
         browser_conversation_id.set(conversation_id)
+        machub_chat.set((conversation_id, task_id))
         history = await _load_history(rt, conversation_id, user_message_id)
         history.messages.append({"role": "user", "content": text})
         history.known.user_text += text
@@ -826,6 +855,7 @@ async def _finish_approval(
                 rt, task_id, "action_failed", "더 이상 없는 툴이라 실행하지 않았습니다"
             )
             return
+        machub_chat.set((conversation_id, task_id))
         outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
         outcome = replace(outcome, content=rt.vault.redact(outcome.content))
         if not demo:
@@ -1055,6 +1085,35 @@ async def _notify_schedule_result(
     )
 
 
+async def _deliver_machub_answer(rt: Runtime, item: MacHubTask, status: str, text: str) -> None:
+    """툴이 기다리기를 멈춘 뒤에 온 맥헙의 답을 같은 대화와 기기 알림에 남긴다."""
+    title = _clip(" ".join(item.instruction.split()), MACHUB_TITLE_MAX_CHARS)
+    reply = rt.vault.redact(f"[{MACHUB_ANSWER_HEADS[status]} · {title}]\n{text}")
+    # 이 답은 외부 글이다. 툴 기록을 함께 남겨 다음 요청부터 외부 글을 읽은 대화로 다루게 한다.
+    await rt.store.add_message(
+        item.conversation_id, "tool", "machub_run: 늦게 온 답을 대화에 남김", task_id=item.task_id
+    )
+    message = await rt.store.add_message(
+        item.conversation_id, "assistant", reply, task_id=item.task_id
+    )
+    await rt.publish(
+        "chat.completed",
+        {
+            "conversation_id": item.conversation_id,
+            "task_id": item.task_id,
+            "message_id": message.id,
+            "text": reply,
+        },
+    )
+    await _notify(
+        rt,
+        kind="chat_completed",
+        title=f"맥헙 · {title}",
+        body=rt.vault.redact(text)[:NOTIFY_BODY_MAX_CHARS],
+        payload={"task_id": item.task_id, "conversation_id": item.conversation_id},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 앱 생성
 # ---------------------------------------------------------------------------
@@ -1080,6 +1139,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await runtime.bus.start()
             await runtime.vault.restore_redactions()
             await _recover_tasks(runtime)
+            if runtime.machub is not None:
+                await runtime.machub.start()
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
             yield
@@ -1087,6 +1148,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if runtime.scheduler is not None:
                 await runtime.scheduler.stop()
             await runtime.stop_background_tasks()
+            if runtime.machub is not None:
+                await runtime.machub.close()
             if runtime.browser_sessions is not None:
                 await runtime.browser_sessions.close()
             if runtime.browser_reader is not None:
@@ -1166,6 +1229,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "message": "서버에 볼트 키(OPEN_PICKLE_VAULT_KEY)가 없어 볼트를 쓸 수 없습니다",
                 }
             },
+        )
+
+    @app.exception_handler(MacHubError)
+    async def machub_error_handler(request: Request, exc: MacHubError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={"error": {"code": exc.code, "message": str(exc)}},
         )
 
     # --- 시스템 ---
@@ -1359,6 +1429,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_vault_item(item_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
         if not await rt.vault.delete(item_id):
             raise HTTPException(status_code=404, detail="vault item not found")
+
+    # --- 맥헙 연결 (페어링 토큰과 서버 개인키는 돌려주지 않는다) ---
+
+    @app.get("/api/v1/machub", response_model=s.MacHubStatus, tags=["machub"])
+    async def get_machub(rt: RuntimeDep, _: AuthDep = None) -> s.MacHubStatus:
+        return rt.machub.status()
+
+    @app.delete("/api/v1/machub", status_code=status.HTTP_204_NO_CONTENT, tags=["machub"])
+    async def delete_machub(rt: RuntimeDep, _: AuthDep = None) -> None:
+        """서버의 연결 정보만 지운다. 맥에 등록된 키는 맥에서 폐기한다."""
+        await rt.machub.delete()
+
+    @app.post(
+        "/api/v1/machub/enroll/prepare", response_model=s.MacHubPrepareResponse, tags=["machub"]
+    )
+    async def prepare_machub(
+        body: s.MacHubPrepareRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.MacHubPrepareResponse:
+        return await rt.machub.prepare(body)
+
+    @app.post(
+        "/api/v1/machub/enroll/submit", response_model=s.MacHubSubmitResponse, tags=["machub"]
+    )
+    async def submit_machub(
+        body: s.MacHubSubmitRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.MacHubSubmitResponse:
+        return s.MacHubSubmitResponse(status=await rt.machub.submit(body))
+
+    @app.post("/api/v1/machub/relay", tags=["machub"])
+    async def relay_machub(
+        body: s.MacHubRelayRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> dict[str, Any]:
+        """맥헙의 답을 {result} 또는 {error: {code, symbol, detail}} 로 그대로 돌려준다."""
+        return await rt.machub.relay(body.method, body.payload)
 
     # --- 장기 기억 ---
 

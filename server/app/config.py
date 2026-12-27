@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     # 키를 잃으면 저장한 값은 복구할 수 없다.
     vault_key: SecretStr | None = None
 
+    # --- 맥헙 연결 ---
+    # 연결할 수 있는 맥헙 주소의 이름 (쉼표로 구분). 점으로 시작하면 그 아래 이름 전부, 아니면
+    # 그 이름 하나만 받는다. 서버가 요청받은 아무 주소에나 접속하지 않게 막는다.
+    machub_allowed_hosts: str = ".ts.net"
+
     # --- 브라우저 워커 ---
     # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
     # 아래 mode·cdp_url 은 사용자 맥북 Chrome 세션에 CDP 로 붙는 BrowserWorker 용(향후)이다.
@@ -172,6 +177,10 @@ class Settings(BaseSettings):
     @property
     def allowed_domains(self) -> list[str]:
         return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
+
+    @property
+    def machub_host_list(self) -> tuple[str, ...]:
+        return tuple(h.strip().lower() for h in self.machub_allowed_hosts.split(",") if h.strip())
 
     @property
     def trusted_pages(self) -> tuple[str, ...]:

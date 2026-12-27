@@ -82,6 +82,27 @@ CREATE TABLE IF NOT EXISTS vault_items (
     created_at  TIMESTAMPTZ NOT NULL
 );
 
+-- 맥헙 연결 (ciphertext 는 볼트 키로 암호화. 페어링 토큰과 서버 개인키가 들어 있다)
+-- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
+CREATE TABLE IF NOT EXISTS machub_link (
+    id          TEXT PRIMARY KEY CHECK (id = 'machub'),
+    ciphertext  BYTEA NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 맥헙에 맡긴 일
+CREATE TABLE IF NOT EXISTS machub_tasks (
+    id               TEXT PRIMARY KEY,
+    conversation_id  TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    task_id          TEXT,
+    instruction      TEXT NOT NULL,
+    status           TEXT NOT NULL CHECK (status IN ('running', 'done', 'ended', 'unknown')),
+    result           TEXT,
+    created_at       TIMESTAMPTZ NOT NULL,
+    finished_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS machub_tasks_created_idx ON machub_tasks (created_at DESC);
+
 -- 장기 기억 (일반 Vector DB 방식: 임베딩 + 메타데이터, 사용자별 소유)
 CREATE TABLE IF NOT EXISTS memories (
     id          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,

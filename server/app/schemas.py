@@ -406,6 +406,68 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
+# --- 맥헙 연결 ---
+
+NODE_ID = r"^nd_[A-Za-z0-9_-]{1,40}$"
+
+
+class MacHubKey(APIModel):
+    key_id: str
+    public_key_x963_b64u: str
+
+
+class MacHubPrepareRequest(APIModel):
+    """맥의 QR 에 있는 값. QR 의 비밀(s)은 서버에 보내지 않는다."""
+
+    origin: str = Field(max_length=300)
+    pairing_token: SecretStr = Field(min_length=1, max_length=256)
+    commander_node_id: str = Field(pattern=NODE_ID)
+    executor_node_id: str = Field(pattern=NODE_ID)
+    executor_key_id: str = Field(pattern=r"^xk_[0-9a-f]{32}$")
+
+    @field_validator("pairing_token")
+    @classmethod
+    def _header_safe(cls, value: SecretStr) -> SecretStr:
+        if not re.fullmatch(r"[A-Za-z0-9_.~-]+", value.get_secret_value()):
+            raise ValueError("pairing_token 의 형식이 올바르지 않습니다")
+        return value
+
+
+class MacHubPrepareResponse(APIModel):
+    agent_key: MacHubKey
+    executor_key: MacHubKey
+
+
+class MacHubSubmitRequest(APIModel):
+    """폰이 만들고 서명한 등록 문장. 서버는 자기 서명을 붙여 맥에 보낸다."""
+
+    statement_canonical: str = Field(min_length=1, max_length=8192)
+    bind_tag: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    device_sig: str = Field(pattern=r"^[A-Za-z0-9_-]{86}$")
+
+
+class MacHubSubmitResponse(APIModel):
+    status: Literal["pending_local_confirmation", "rejected"]
+
+
+class MacHubStatus(APIModel):
+    """맥헙 연결 상태. 페어링 토큰과 서버 개인키는 어떤 응답에도 넣지 않는다."""
+
+    status: Literal["not_linked", "pending", "linked"]
+    connected: bool
+    device_key_id: str | None = None
+    agent_key_id: str | None = None
+    executor_node_id: str | None = None
+    executor_key: MacHubKey | None = None
+    # 맥이 봉인한 등록 결과 원본. 앱이 봉인을 직접 확인한다.
+    enroll_result: dict[str, Any] | None = None
+
+
+class MacHubRelayRequest(APIModel):
+    method: Literal["safety.fetch_pending", "safety.resolve_approval"]
+    payload: dict[str, Any]
+
+
 # --- 장기 기억 ---
 
 MEMORY_MAX_CHARS = 500
@@ -544,6 +606,9 @@ class WsServerEvent(APIModel):
         "notification.created",
         "schedule.run_requested",
         "schedule.updated",
+        "machub.enroll_result",
+        "machub.approval_requested",
+        "machub.task_event",
         "pong",
         "error",
     ]
