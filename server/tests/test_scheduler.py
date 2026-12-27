@@ -960,7 +960,8 @@ def test_update_schedule_tool_changes_only_what_was_sent(client):
     body = {"title": "브리핑", "prompt": "정리", "schedule_type": "daily", "daily_time": "07:00"}
     url = f"/api/v1/schedules/{client.post('/api/v1/schedules', json=body).json()['id']}"
     tool = runtime.tools.get("update_schedule")
-    arguments = {"schedule_id": url.rpartition("/")[2], "daily_time": "08:30"}
+    names = {"schedule_id": url.rpartition("/")[2], "current_title": "브리핑"}
+    arguments = {**names, "daily_time": "08:30"}
     client.portal.call(tool.handler, arguments)
     moved = client.get(url).json()
     assert (moved["daily_time"], moved["title"], moved["prompt"]) == ("08:30", "브리핑", "정리")
@@ -970,13 +971,30 @@ def test_update_schedule_tool_changes_only_what_was_sent(client):
         client.portal.call(tool.handler, arguments)
 
     client.patch(url, json={"enabled": False})
-    client.portal.call(tool.handler, {"schedule_id": moved["id"], "enabled": True})
+    client.portal.call(tool.handler, {**names, "enabled": True})
     again = client.get(url).json()
     assert again["enabled"] is True and again["next_run_at"].endswith("T23:30:00Z")
     with pytest.raises(ToolError, match="HH:MM"):
-        client.portal.call(tool.handler, {"schedule_id": moved["id"], "daily_time": "8시"})
+        client.portal.call(tool.handler, {**names, "daily_time": "8시"})
+    with pytest.raises(ToolError, match="current_title"):
+        client.portal.call(tool.handler, {**names, "current_title": "다른 것", "enabled": False})
     with pytest.raises(ToolError, match="없는 스케줄"):
         client.portal.call(tool.handler, {"schedule_id": "sch_none", "enabled": True})
+
+
+@pytest.mark.parametrize(
+    ("arguments", "card"),
+    [
+        ({"schedule_type": "weekly", "daily_time": "20:00", "weekdays": [1, 3]}, "매주 화·목요일 20:00"),
+        ({"schedule_type": "monthly", "daily_time": "10:00", "month_day": 25}, "매월 25일 10:00"),
+        ({"schedule_type": "daily", "daily_time": "07:00"}, "매일 07:00"),
+        ({"schedule_type": "interval", "interval_seconds": 5400}, "1시간 30분마다"),
+        ({"schedule_type": "once", "run_at": "2026-12-28T09:00:00+09:00"}, "12월 28일(월) 09:00"),
+    ],
+)
+def test_the_approval_card_says_when_it_runs(client, arguments, card):
+    tool = client.app.state.runtime.tools.get("create_schedule")
+    assert tool.describe({"title": "알림", **arguments}) == f"스케줄 만들기 · {card} · 알림"
 
 
 def test_update_schedule_tool_refuses_a_time_that_has_passed(client):
@@ -986,7 +1004,8 @@ def test_update_schedule_tool_refuses_a_time_that_has_passed(client):
     created = client.post("/api/v1/schedules", json={**body, "enabled": False}).json()
     tool = runtime.tools.get("update_schedule")
     with pytest.raises(ToolError, match="미래"):
-        client.portal.call(tool.handler, {"schedule_id": created["id"], "enabled": True})
+        arguments = {"schedule_id": created["id"], "current_title": "약", "enabled": True}
+        client.portal.call(tool.handler, arguments)
     assert client.get(f"/api/v1/schedules/{created['id']}").json()["enabled"] is False
 
 

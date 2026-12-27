@@ -78,6 +78,7 @@ FIELDS = {
     },
 }
 
+DAY_NAMES = "월화수목금토일"
 UNKNOWN_ID = "없는 스케줄입니다. list_schedules 로 id 를 확인하세요"
 
 CONDITION_REPLIES = {
@@ -138,12 +139,47 @@ def _validation_message(exc: ValidationError) -> str:
     return "인자가 올바르지 않습니다"
 
 
+def _when(arguments: dict[str, Any]) -> str:
+    """승인 카드에 보일 실행 시각. 값이 이상하면 있는 그대로 적는다."""
+    at = arguments.get("daily_time") or ""
+    days = arguments.get("weekdays")
+    if isinstance(days, list) and days:
+        names = [DAY_NAMES[d] if type(d) is int and 0 <= d <= 6 else str(d) for d in days]
+        return f"매주 {'·'.join(names)}요일 {at}".strip()
+    if arguments.get("month_day") is not None:
+        return f"매월 {arguments['month_day']}일 {at}".strip()
+    if at:
+        return f"매일 {at}" if arguments.get("schedule_type") == "daily" else str(at)
+    seconds = arguments.get("interval_seconds")
+    if type(seconds) is int:
+        hours, minutes = divmod(seconds // 60, 60)
+        spoken = " ".join([f"{hours}시간"] * bool(hours) + [f"{minutes}분"] * bool(minutes))
+        return f"{spoken or f'{seconds}초'}마다"
+    try:
+        run_at = datetime.fromisoformat(str(arguments.get("run_at")))
+    except ValueError:
+        return str(arguments.get("run_at") or "")
+    return f"{run_at.month}월 {run_at.day}일({DAY_NAMES[run_at.weekday()]}) {run_at:%H:%M}"
+
+
+def _describe_new(arguments: dict[str, Any]) -> str:
+    return " · ".join(filter(None, ["스케줄 만들기", _when(arguments), str(arguments.get("title"))]))
+
+
+def _describe_change(arguments: dict[str, Any]) -> str:
+    switched = {True: "켜기", False: "끄기"}.get(arguments.get("enabled"))
+    parts = ["스케줄 바꾸기", str(arguments.get("current_title")), _when(arguments), switched]
+    return " · ".join(filter(None, parts))
+
+
 def build_schedule_tools(store: Store) -> list[Tool]:
     async def update_schedule(arguments: dict[str, Any]) -> str:
         try:
             current = await store.get_schedule(str(arguments.get("schedule_id")))
         except ScheduleNotFound:
             raise ToolError(UNKNOWN_ID) from None
+        if arguments.get("current_title") != current.title:
+            raise ToolError("current_title 이 지금 스케줄 이름과 다릅니다. list_schedules 로 확인하세요")
         try:
             patch = s.ScheduleUpdate.model_validate(
                 {name: arguments[name] for name in ("enabled", *FIELDS) if name in arguments}
@@ -240,6 +276,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             risk=s.RiskLevel.MEDIUM,
             handler=create_schedule,
             title="스케줄 만들기",
+            describe=_describe_new,
         ),
         Tool(
             spec=ToolSpec(
@@ -267,15 +304,20 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                     "type": "object",
                     "properties": {
                         "schedule_id": {"type": "string"},
+                        "current_title": {
+                            "type": "string",
+                            "description": "바꿀 스케줄의 지금 이름. 무엇을 바꾸는지 사용자에게 보인다",
+                        },
                         "enabled": {"type": "boolean"},
                         **FIELDS,
                     },
-                    "required": ["schedule_id"],
+                    "required": ["schedule_id", "current_title"],
                 },
             ),
             risk=s.RiskLevel.MEDIUM,
             handler=update_schedule,
             title="스케줄 바꾸기",
+            describe=_describe_change,
         ),
         Tool(
             spec=ToolSpec(
