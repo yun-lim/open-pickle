@@ -69,6 +69,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 /** 히스토리 복원으로 한 번에 불러오는 메시지 수(서버 상한 500). */
 private const val HISTORY_LIMIT = 200
+private const val PREPARING = "답을 준비하고 있습니다…"
 
 /**
  * 채팅 + 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
@@ -314,10 +315,10 @@ fun ChatScreen(
                     bubbles = bubbles.map {
                         if (it.id == bubbleId) it.copy(id = res.messageId, deliveryIssue = null) else it
                     }
-                    taskStatus = "태스크 ${res.taskId} 접수됨"
                     conversationId = res.conversationId
+                    val early = completedWhileSending?.takeIf { it.taskId == res.taskId }
+                    if (early == null) taskStatus = PREPARING
                     if (spoken) {
-                        val early = completedWhileSending?.takeIf { it.taskId == res.taskId }
                         if (early == null) spokenTask = res.taskId else voiceOutput.speak(spokenText(early.text))
                     }
                 }
@@ -395,6 +396,7 @@ fun ChatScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
     fun listen() {
+        taskStatus = null
         voiceOutput.stop()
         voiceInput.start()
     }
@@ -483,7 +485,7 @@ fun ChatScreen(
                         ?.let { d ->
                             // 새 대화의 id 는 전송 응답에서만 받는다. 다른 기기가 시작한 대화일 수도 있다.
                             if (isCurrentConversation(conversationId, d.conversationId)) {
-                                taskStatus = "태스크 ${d.taskId} 실행 중…"
+                                taskStatus = PREPARING
                             }
                         }
                 }
@@ -518,7 +520,7 @@ fun ChatScreen(
                             if (sending) completedWhileSending = d
                             if (isCurrentConversation(conversationId, d.conversationId)) {
                                 bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
-                                taskStatus = "답변 수신됨"
+                                taskStatus = null
                                 toolProgress = null
                             }
                             if (d.taskId == spokenTask) {
@@ -532,17 +534,14 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (d.task.conversationId == null || d.task.conversationId == conversationId) {
-                                // 실패·취소로 끝나면 chat.completed 가 오지 않는다. 진행 줄을 남기지 않는다.
-                                if (d.task.status == "completed" || d.task.status == "failed" || d.task.status == "canceled") {
-                                    toolProgress = null
-                                }
+                                // 실패·취소로 끝나면 chat.completed 가 오지 않고, 승인을 기다리는 동안에는 도는 툴이 없다.
+                                if (d.task.status != "queued" && d.task.status != "running") toolProgress = null
                                 taskStatus = when (d.task.status) {
-                                    "completed" -> "답변 수신됨"
-                                    "failed" -> "태스크를 마치지 못했습니다."
-                                    "canceled" -> "태스크가 취소되었습니다."
-                                    "waiting_approval" -> "승인을 기다리는 중입니다."
-                                    "queued" -> "태스크 대기 중…"
-                                    else -> "태스크 실행 중…"
+                                    "completed" -> null
+                                    "failed" -> "답을 끝내지 못했습니다."
+                                    "canceled" -> "하지 않고 멈췄습니다."
+                                    "waiting_approval" -> "승인을 기다리고 있습니다."
+                                    else -> PREPARING
                                 }
                             }
                             if (d.task.id == spokenTask && d.task.status == "failed") {
