@@ -126,7 +126,7 @@ def test_nothing_found_is_looked_up_before_it_is_said(deepseek):  # noqa: F811
 
 def test_a_failed_change_is_not_a_search(deepseek):  # noqa: F811
     client, sent = deepseek(
-        [tool_reply("create_schedule", "{}"), text_reply("기록에서 못 찾았어요."), text_reply("확인")]
+        [tool_reply("create_schedule", "[]"), text_reply("기록에서 못 찾았어요."), text_reply("확인")]
     )
     ask(client, "차 수리 맡긴 곳 어디였지?")
     assert len(sent) == 3
