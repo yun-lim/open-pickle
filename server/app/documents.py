@@ -31,13 +31,19 @@ COLUMN_MAX_WIDTH = 50
 # 글에 섞인 HTML 은 글자로 보여 주고, 그림은 밖에서 받아 와야 하므로 뺀다.
 _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("table").disable("image")
 
+# 마크다운 규칙은 "**금액(3개월)**을" 처럼 괄호 바로 뒤에 한글이 오면 굵은 글씨로 보지 않는다.
+_LEFT_BOLD = re.compile(r"(<(pre|code)\b.*?</\2>)|\*\*(?=\S)([^*<]+?)(?<=\S)\*\*", re.DOTALL)
+_CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
+
 _PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8"><title>{title}</title><style>
 body {{ font: 11pt/1.65 "NanumGothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif; color: #111;
   margin: 0; word-break: keep-all; overflow-wrap: anywhere }}
-h1 {{ font-size: 19pt; line-height: 1.3; margin: 0 0 14pt }}
+h1 {{ font-size: 19pt; line-height: 1.3; margin: 20pt 0 12pt }}
 h2 {{ font-size: 14pt; margin: 18pt 0 6pt }}
 h3 {{ font-size: 12pt; margin: 14pt 0 4pt }}
 h1, h2, h3 {{ break-after: avoid }}
+body > :first-child {{ margin-top: 0 }}
+hr {{ border: 0; border-top: .6pt solid #bbb; margin: 14pt 0 }}
 p, ul, ol, table, blockquote, pre {{ margin: 0 0 9pt }}
 ul, ol {{ padding-left: 18pt }}
 table {{ border-collapse: collapse; width: 100% }}
@@ -47,6 +53,9 @@ th {{ background: #f3f3f3 }}
 blockquote {{ border-left: 2pt solid #bbb; padding-left: 9pt; color: #444 }}
 pre {{ background: #f6f6f6; padding: 8pt; white-space: pre-wrap }}
 a {{ color: inherit }}
+li.check {{ list-style: none; margin-left: -14pt }}
+.box {{ display: inline-block; width: 8pt; height: 8pt; border: .9pt solid #333; margin-right: 6pt }}
+.box.done {{ background: #333 }}
 </style>{body}</html>"""
 
 
@@ -59,7 +68,7 @@ async def make_file(
     if suffix not in FORMATS:
         raise FileRejected(f"name 은 {', '.join(FORMATS)} 중 하나로 끝나야 합니다")
     if suffix == ".pdf":
-        page = _PAGE.format(title=escape(Path(name).stem), body=_MARKDOWN.render(content))
+        page = _PAGE.format(title=escape(Path(name).stem), body=_html(content))
         data = await print_pdf(page)
     elif suffix in (".xlsx", ".csv"):
         rows = _rows(content)
@@ -79,6 +88,16 @@ async def make_file(
         data=data,
         # 조판하기 전 글로 남겨, 고쳐 달라고 할 때 제목과 표를 그대로 다시 쓴다.
         pages=split_text(content),
+    )
+
+
+def _html(content: str) -> str:
+    body = _MARKDOWN.render(content)
+    body = _LEFT_BOLD.sub(lambda m: m[1] or f"<strong>{m[3]}</strong>", body)
+    return _CHECKBOX.sub(
+        lambda m: f'<li class="check">{m[1] or ""}'
+        f'<span class="box{"" if m[2] == " " else " done"}"></span>',
+        body,
     )
 
 

@@ -136,6 +136,22 @@ async def test_odd_tables():
     assert load_workbook(io.BytesIO(file.data)).active["A2"].value == "벨소리"
 
 
+async def test_korean_bold_and_checkboxes_are_typeset():
+    pages = []
+
+    async def keep(html):
+        pages.append(html)
+        return b"%PDF-"
+
+    content = "**금 36만원(3개월분)**을 냈다. `**그대로**`\n\n- [ ] 두부\n- [x] 우유\n- 2 ** 3 ** 4\n"
+    await make_file("file_1", "a.pdf", content, keep)
+    body = pages[0].partition("</style>")[2]
+    assert "<strong>금 36만원(3개월분)</strong>을" in body
+    assert "<code>**그대로**</code>" in body and "2 ** 3 ** 4" in body
+    assert body.count('class="box"') == 1 and body.count('class="box done"') == 1
+    assert "[ ]" not in body
+
+
 @needs_chromium
 async def test_pdf_keeps_korean_text_and_loads_nothing():
     reader = WebPageReader()
