@@ -1,6 +1,7 @@
 package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import java.time.Instant
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -52,6 +53,38 @@ class ChatTimelineTest {
         )
     }
 
+    private val photo = FileDto("file_1", "영수증.jpg", "image/jpeg", 1_200, "image")
+    private val report = FileDto("file_2", "보고서.pdf", "application/pdf", 2_621_440, "pdf")
+
+    @Test
+    fun `files stay with their message and a message may be only a file`() {
+        val server = listOf(
+            msg("m1", "user", "").copy(attachments = listOf(photo)),
+            msg("m2", "assistant", "만들었습니다.").copy(attachments = listOf(report)),
+        )
+        val sentTwice = listOf(
+            ChatBubble("u-0", true, "", deliveryIssue = ChatDeliveryIssue.Unconfirmed, attachments = listOf(photo)),
+            ChatBubble("u-1", true, "", deliveryIssue = ChatDeliveryIssue.Unconfirmed, attachments = listOf(report)),
+        )
+        val merge = mergeServerHistory(sentTwice, server)
+        assertEquals(setOf("u-0"), merge.confirmedLocalIds)
+        assertEquals(listOf("m1", "m2", "u-1"), merge.bubbles.map { it.id })
+        assertEquals(listOf(listOf(photo), listOf(report), listOf(report)), merge.bubbles.map { it.attachments })
+
+        val streamed = applyDelta(emptyList(), "m2", "만들")
+        assertEquals(listOf(report), finalizeBubble(streamed, "m2", "만들었습니다.", listOf(report)).single().attachments)
+    }
+
+    @Test
+    fun `a file card says what it is`() {
+        assertEquals("사진 · 2KB", fileLabel(photo))
+        assertEquals("PDF · 2.5MB", fileLabel(report))
+        val sheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        assertEquals("엑셀 · 1KB", fileLabel(FileDto("f", "a.xlsx", sheet, 10, "text")))
+        assertEquals("CSV · 0KB", fileLabel(FileDto("f", "a.csv", "text/csv", 0, "text")))
+        assertEquals("글 · 1KB", fileLabel(FileDto("f", "a.txt", "text/plain", 1_024, "text")))
+    }
+
     @Test
     fun `optimistic user bubble adopts the server message instead of duplicating`() {
         val local = listOf(ChatBubble("u-0", true, "메일 보내줘", deliveryIssue = ChatDeliveryIssue.Unconfirmed))
@@ -91,6 +124,18 @@ class ChatTimelineTest {
         val merge = mergeServerHistory(local, server)
         assertEquals(listOf("m1", "m2", "m9", "u-3"), merge.bubbles.map { it.id })
         assertEquals(ChatDeliveryIssue.Rejected, merge.bubbles.last().deliveryIssue)
+    }
+
+    @Test
+    fun `long history does not confirm a new draft with already known text`() {
+        val server = (1..160).map { msg("m$it", "user", "같은 말") }
+        val local = server.map { ChatBubble(it.id, true, it.text) }
+        val draft = ChatBubble("u-1", true, "같은 말", deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        val rejected = ChatBubble("u-2", true, "같은 말", deliveryIssue = ChatDeliveryIssue.Rejected)
+        val merge = mergeServerHistory(local + draft + rejected, server)
+        assertEquals(local + draft + rejected, merge.bubbles)
+        assertFalse(draft.id in merge.confirmedLocalIds)
+        assertFalse(rejected.id in merge.confirmedLocalIds)
     }
 
     @Test

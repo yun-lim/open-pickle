@@ -5,15 +5,17 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from . import schemas as s
+from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 
 if TYPE_CHECKING:
+    from .connectors import ConnectionRecord
     from .vault import VaultRecord
 
 
@@ -92,6 +94,10 @@ SCHEDULE_FIELDS = {
     "last_status",
     "last_result",
     "silent_if_unchanged",
+    "condition",
+    "stop_when_met",
+    "condition_met",
+    "check_failing",
 }
 
 AUDITED_TASK_STATUSES = {
@@ -113,6 +119,10 @@ class Store(Protocol):
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
+    async def delete_conversation(self, conversation_id: str) -> None:
+        """대화와 메시지를 지운다. 태스크와 승인 기록은 남긴다."""
+        ...
+
     async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
         """최근에 메시지가 오간 대화부터 (updated_at 내림차순) 돌려준다."""
         ...
@@ -129,12 +139,33 @@ class Store(Protocol):
         run_id: str,
         text: str,
         title: str | None,
+        file_ids: list[str] | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         """같은 (conversation_id, client_message_id) 를 한 번만 접수한다.
 
         처음 보는 id 면 사용자 메시지와 queued 태스크를 함께 만들고 (record, True) 를
         돌려준다. 이미 접수된 id 면 아무것도 만들지 않고 기존 record 와 False 를 돌려준다.
         대화는 먼저 ensure_conversation 으로 만들어 두어야 한다.
+        file_ids 중 없거나 이미 붙은 것이 있으면 아무것도 남기지 않고 FileNotAttachable 을 던진다.
+        """
+        ...
+
+    async def add_file(self, file: FileRecord) -> None:
+        """아직 메시지에 붙지 않은 파일을 저장한다. 하루 넘게 보내지 않은 파일은 이때 지운다."""
+        ...
+
+    async def get_file(self, file_id: str) -> FileRecord | None: ...
+
+    async def list_message_files(self, message_id: str) -> list[FileRecord]:
+        """메시지에 붙은 파일을 붙인 순서로, 내용까지 돌려준다."""
+        ...
+
+    async def search_files(
+        self, words: list[str], limit: int = 20
+    ) -> list[tuple[s.FileInfo, str]]:
+        """메시지에 붙은 파일을 최근 것부터, 그때 주고받은 말과 함께 돌려준다.
+
+        words 가 있으면 이름, 파일의 글, 그때의 말 어딘가에 모두 들어 있는 것만 찾는다.
         """
         ...
 
@@ -146,6 +177,7 @@ class Store(Protocol):
         *,
         task_id: str | None = None,
         message_id: str | None = None,
+        file_ids: list[str] | None = None,
     ) -> s.ChatMessage: ...
 
     async def list_messages(
@@ -238,6 +270,12 @@ class Store(Protocol):
 
     async def delete_vault_record(self, item_id: str) -> bool: ...
 
+    async def save_connection(self, record: ConnectionRecord) -> None: ...
+
+    async def get_connection(self, name: str) -> ConnectionRecord | None: ...
+
+    async def delete_connection(self, name: str) -> None: ...
+
     async def add_audit(
         self, actor: str, action: str, target: str, detail: dict[str, Any]
     ) -> None: ...
@@ -286,6 +324,8 @@ class Store(Protocol):
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
+        condition: str | None = None,
+        stop_when_met: bool = False,
     ) -> s.Schedule:
         """스케줄을 만든다. 활성이면 지금 기준 다음 실행 시각(next_run_at)을 계산해 둔다."""
         ...
@@ -313,8 +353,14 @@ class Store(Protocol):
         status: Literal["completed", "failed"],
         result: str | None = None,
         last_run_at: datetime | None = None,
+        condition_met: bool | None = None,
+        check_failing: bool = False,
+        stop: bool = False,
     ) -> s.Schedule | None:
-        """실행 결과를 기록한다. result 가 None 이면 지난 결과를 유지하고, 없어진 스케줄은 None."""
+        """실행 결과를 기록한다. 없어진 스케줄은 None.
+
+        result, condition_met 이 None 이면 지난 값을 유지한다. stop 이면 스케줄을 끈다.
+        """
         ...
 
 
@@ -334,7 +380,9 @@ class InMemoryStore:
         self.audit_log: list[dict[str, Any]] = []
         self.schedules: dict[str, s.Schedule] = {}
         self.vault: dict[str, VaultRecord] = {}
+        self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
+        self.files: dict[str, FileRecord] = {}
 
     async def open(self) -> None:
         pass
@@ -389,6 +437,17 @@ class InMemoryStore:
             return False
         self._audit("user", "vault.deleted", item_id, {})
         return True
+
+    async def save_connection(self, record: ConnectionRecord) -> None:
+        self.connections[record.name] = record
+        self._audit("user", "connector.saved", record.name, {"scopes": record.scopes})
+
+    async def get_connection(self, name: str) -> ConnectionRecord | None:
+        return self.connections.get(name)
+
+    async def delete_connection(self, name: str) -> None:
+        if self.connections.pop(name, None) is not None:
+            self._audit("user", "connector.deleted", name, {})
 
     # --- 장기 기억 ---
 
@@ -447,6 +506,18 @@ class InMemoryStore:
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
 
+    async def delete_conversation(self, conversation_id: str) -> None:
+        self.conversations.pop(conversation_id, None)
+        for message_id in self.messages_by_conversation.pop(conversation_id, []):
+            del self.messages[message_id]
+            for file in await self.list_message_files(message_id):
+                del self.files[file.id]
+        for key in [key for key in self.chat_requests if key[0] == conversation_id]:
+            del self.chat_requests[key]
+        for task in self.tasks.values():
+            if task.conversation_id == conversation_id:
+                self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
+
     def _conversation_view(
         self, conversation_id: str, entry: _MemoryConversation
     ) -> s.Conversation:
@@ -489,12 +560,14 @@ class InMemoryStore:
         run_id: str,
         text: str,
         title: str | None,
+        file_ids: list[str] | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         # await 가 없으므로 확인과 기록이 한 번에 끝난다 (동시 중복 요청에도 하나만 접수).
         key = (conversation_id, client_message_id)
         existing = self.chat_requests.get(key)
         if existing is not None:
             return existing, False
+        self._attach_files(message_id, file_ids)
         now = utcnow()
         entry = self.conversations.get(conversation_id)
         if entry is None:
@@ -541,6 +614,7 @@ class InMemoryStore:
         *,
         task_id: str | None = None,
         message_id: str | None = None,
+        file_ids: list[str] | None = None,
     ) -> s.ChatMessage:
         message = s.ChatMessage(
             id=message_id or new_id("msg"),
@@ -550,6 +624,7 @@ class InMemoryStore:
             task_id=task_id,
             created_at=utcnow(),
         )
+        self._attach_files(message.id, file_ids)
         self.messages[message.id] = message
         self.messages_by_conversation.setdefault(conversation_id, []).append(message.id)
         entry = self.conversations.get(conversation_id)
@@ -567,7 +642,53 @@ class InMemoryStore:
             ids = ids[: ids.index(cursor)]
         page = ids[-limit:]
         next_cursor = page[0] if len(ids) > limit else None
-        return [self.messages[i] for i in page], next_cursor
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in self.files.values():
+            if file.message_id:
+                attached.setdefault(file.message_id, []).append(file.info)
+        return [
+            self.messages[i].model_copy(update={"attachments": attached.get(i, [])}) for i in page
+        ], next_cursor
+
+    # --- 파일 ---
+
+    def _attach_files(self, message_id: str, file_ids: list[str] | None) -> None:
+        file_ids = list(dict.fromkeys(file_ids or []))
+        if any(i not in self.files or self.files[i].message_id for i in file_ids):
+            raise FileNotAttachable
+        for file_id in file_ids:
+            # 다시 넣어 붙인 순서로 둔다.
+            self.files[file_id] = replace(self.files.pop(file_id), message_id=message_id)
+
+    async def add_file(self, file: FileRecord) -> None:
+        stale = utcnow() - UNSENT_FILE_TTL
+        for old in [f for f in self.files.values() if not f.message_id and f.created_at < stale]:
+            del self.files[old.id]
+        self.files[file.id] = file
+
+    async def get_file(self, file_id: str) -> FileRecord | None:
+        return self.files.get(file_id)
+
+    async def list_message_files(self, message_id: str) -> list[FileRecord]:
+        return [file for file in self.files.values() if file.message_id == message_id]
+
+    async def search_files(
+        self, words: list[str], limit: int = 20
+    ) -> list[tuple[s.FileInfo, str]]:
+        found = []
+        for file in self.files.values():
+            if not file.message_id:
+                continue
+            task_id = self.messages[file.message_id].task_id
+            talk = "\n".join(
+                m.text
+                for m in self.messages.values()
+                if m.task_id == task_id and m.role in ("user", "assistant")
+            ).strip()
+            text = "\n".join([file.name, *file.pages, talk]).lower()
+            if all(word.lower() in text for word in words):
+                found.append((file.info, talk))
+        return sorted(found, key=lambda item: item[0].created_at, reverse=True)[:limit]
 
     # --- 태스크 ---
 
@@ -814,6 +935,8 @@ class InMemoryStore:
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
+        condition: str | None = None,
+        stop_when_met: bool = False,
     ) -> s.Schedule:
         now = utcnow()
         schedule = s.Schedule(
@@ -827,6 +950,8 @@ class InMemoryStore:
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
+            condition=condition,
+            stop_when_met=stop_when_met,
             created_at=now,
             updated_at=now,
         )
@@ -913,11 +1038,22 @@ class InMemoryStore:
         status: Literal["completed", "failed"],
         result: str | None = None,
         last_run_at: datetime | None = None,
+        condition_met: bool | None = None,
+        check_failing: bool = False,
+        stop: bool = False,
     ) -> s.Schedule | None:
         schedule = self.schedules.get(schedule_id)
         if schedule is None:
             return None
-        fields: dict[str, Any] = {"last_status": status, "updated_at": utcnow()}
+        fields: dict[str, Any] = {
+            "last_status": status,
+            "check_failing": check_failing,
+            "updated_at": utcnow(),
+        }
+        if condition_met is not None:
+            fields["condition_met"] = condition_met
+        if stop:
+            fields.update(enabled=False, next_run_at=None)
         if result is not None:
             fields["last_result"] = result
         if last_run_at is not None:

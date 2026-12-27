@@ -21,7 +21,10 @@ FROM base AS browser
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     HOME=/tmp
-RUN playwright install --with-deps --only-shell chromium
+# 한글 글꼴은 만든 PDF 에 쓴다.
+RUN playwright install --with-deps --only-shell chromium \
+    && apt-get update && apt-get install -y --no-install-recommends fonts-nanum \
+    && rm -rf /var/lib/apt/lists/*
 COPY browser-server.json ./
 USER 65534:65534
 EXPOSE 3000
@@ -31,4 +34,5 @@ FROM base AS api
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# 앱은 연결을 5분까지 다시 쓴다. 서버가 먼저 끊으면(기본 5초) 그 순간 보낸 메시지가 사라진다.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "330"]

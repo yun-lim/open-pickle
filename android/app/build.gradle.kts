@@ -77,6 +77,11 @@ dependencies {
     implementation(libs.okhttp)
     // 카메라 권한 없이 맥 등록 QR 을 읽는다. 없는 기기에서는 주소 붙여넣기를 쓴다.
     implementation(libs.play.services.code.scanner)
+    constraints {
+        implementation(libs.androidx.fragment) {
+            because("스캐너가 끌어오는 옛 Fragment 는 권한 요청 결과(ActivityResult)와 맞지 않는다")
+        }
+    }
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

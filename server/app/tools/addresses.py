@@ -58,8 +58,10 @@ class KnownAddresses:
             return True
         if address in self.links or self._trusted(address):
             return False
-        if not (address.path or address.query or address.fragment):
-            if address.netloc in {link.netloc for link in self.links}:
+        if not (address.query or address.fragment):
+            # 읽은 링크에서 ? 뒤를 뺀 주소나 그 사이트의 첫 화면에는 새로 실어 보내는 글이 없다.
+            known = {(link.netloc, path) for link in self.links for path in (link.path, "")}
+            if (address.netloc, address.path) in known:
                 return False
         written = re.sub(r"https?://|www\.", " ", self.user_text, flags=re.IGNORECASE)
         bare = re.escape(address.geturl().removeprefix("//"))

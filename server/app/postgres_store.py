@@ -9,6 +9,8 @@ from typing import Any, Literal
 import asyncpg
 
 from . import schemas as s
+from .connectors import ConnectionRecord
+from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
@@ -27,6 +29,8 @@ from .store import (
 from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
+
+_FILE_INFO = "id, name, mime, kind, size, created_at"
 
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
@@ -47,10 +51,19 @@ CREATE TABLE IF NOT EXISTS schedules (
                              'running', 'completed', 'failed')),
     last_result          TEXT,
     silent_if_unchanged  BOOLEAN NOT NULL DEFAULT false,
+    condition            TEXT,
+    stop_when_met        BOOLEAN NOT NULL DEFAULT false,
+    condition_met        BOOLEAN,
+    check_failing        BOOLEAN NOT NULL DEFAULT false,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules (enabled, next_run_at);
+ALTER TABLE schedules
+    ADD COLUMN IF NOT EXISTS condition TEXT,
+    ADD COLUMN IF NOT EXISTS stop_when_met BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS condition_met BOOLEAN,
+    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false;
 """
 
 
@@ -66,6 +79,27 @@ CREATE TABLE IF NOT EXISTS vault_items (
     ciphertext  BYTEA NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
 );
+CREATE TABLE IF NOT EXISTS connections (
+    name          TEXT PRIMARY KEY,
+    account       TEXT NOT NULL,
+    scopes        TEXT[] NOT NULL,
+    ciphertext    BYTEA NOT NULL,
+    connected_at  TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+    id          TEXT PRIMARY KEY,
+    message_id  TEXT REFERENCES messages(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    mime        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    data        BYTEA NOT NULL,
+    pages       TEXT[] NOT NULL,
+    images      BYTEA[] NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE files ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     client_message_id TEXT NOT NULL,
@@ -96,6 +130,22 @@ async def _audit(
         target,
         detail,
     )
+
+
+async def _attach_files(
+    conn: asyncpg.Connection, message_id: str, file_ids: list[str] | None
+) -> None:
+    file_ids = list(dict.fromkeys(file_ids or []))
+    if not file_ids:
+        return
+    attached = await conn.fetch(
+        "UPDATE files SET message_id = $1, position = array_position($2::text[], id)"
+        " WHERE id = ANY($2) AND message_id IS NULL RETURNING id",
+        message_id,
+        file_ids,
+    )
+    if len(attached) != len(file_ids):
+        raise FileNotAttachable
 
 
 class PostgresStore:
@@ -185,6 +235,38 @@ class PostgresStore:
             await _audit(conn, "user", "vault.deleted", item_id, {})
         return True
 
+    # --- 외부 서비스 연결 ---
+
+    async def save_connection(self, record: ConnectionRecord) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO connections (name, account, scopes, ciphertext, connected_at)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (name) DO UPDATE SET
+                    account = EXCLUDED.account, scopes = EXCLUDED.scopes,
+                    ciphertext = EXCLUDED.ciphertext, connected_at = EXCLUDED.connected_at
+                """,
+                record.name,
+                record.account,
+                record.scopes,
+                record.ciphertext,
+                record.connected_at,
+            )
+            await _audit(conn, "user", "connector.saved", record.name, {"scopes": record.scopes})
+
+    async def get_connection(self, name: str) -> ConnectionRecord | None:
+        row = await self.pool.fetchrow("SELECT * FROM connections WHERE name = $1", name)
+        return ConnectionRecord(**row) if row else None
+
+    async def delete_connection(self, name: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval(
+                "DELETE FROM connections WHERE name = $1 RETURNING name", name
+            )
+            if deleted is not None:
+                await _audit(conn, "user", "connector.deleted", name, {})
+
     # --- 장기 기억 ---
 
     async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
@@ -263,6 +345,9 @@ class PostgresStore:
         )
         return conversation_id
 
+    async def delete_conversation(self, conversation_id: str) -> None:
+        await self.pool.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+
     # 대화 목록은 첫 사용자 메시지를 제목으로 쓰고, 마지막으로 메시지가 오간 순서로 돌려준다.
     _CONVERSATION_SELECT = """
         SELECT c.id, COALESCE(c.title, f.text) AS title_text, c.created_at, c.updated_at
@@ -298,6 +383,7 @@ class PostgresStore:
         run_id: str,
         text: str,
         title: str | None,
+        file_ids: list[str] | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
@@ -338,6 +424,7 @@ class PostgresStore:
                 task_id,
                 now,
             )
+            await _attach_files(conn, message_id, file_ids)
             await conn.execute(
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
             )
@@ -361,6 +448,7 @@ class PostgresStore:
         *,
         task_id: str | None = None,
         message_id: str | None = None,
+        file_ids: list[str] | None = None,
     ) -> s.ChatMessage:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -375,6 +463,7 @@ class PostgresStore:
                 task_id,
                 utcnow(),
             )
+            await _attach_files(conn, row["id"], file_ids)
             await conn.execute(
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
             )
@@ -405,8 +494,80 @@ class PostgresStore:
             cursor,
             limit + 1,
         )
-        items = [s.ChatMessage(**r) for r in reversed(rows[:limit])]
+        files = await self.pool.fetch(
+            f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
+            " ORDER BY position, created_at, id",
+            [r["id"] for r in rows[:limit]],
+        )
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in map(dict, files):
+            attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
+        items = [
+            s.ChatMessage(**r, attachments=attached.get(r["id"], []))
+            for r in reversed(rows[:limit])
+        ]
         return items, items[0].id if len(rows) > limit else None
+
+    # --- 파일 ---
+
+    async def add_file(self, file: FileRecord) -> None:
+        await self.pool.execute(
+            "DELETE FROM files WHERE message_id IS NULL AND created_at < $1",
+            utcnow() - UNSENT_FILE_TTL,
+        )
+        await self.pool.execute(
+            """
+            INSERT INTO files (id, name, mime, kind, size, data, pages, images, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            """,
+            file.id,
+            file.name,
+            file.mime,
+            file.kind,
+            file.size,
+            file.data,
+            file.pages,
+            file.images,
+            file.created_at,
+        )
+
+    async def get_file(self, file_id: str) -> FileRecord | None:
+        row = await self.pool.fetchrow("SELECT * FROM files WHERE id = $1", file_id)
+        return FileRecord(**row) if row is not None else None
+
+    async def list_message_files(self, message_id: str) -> list[FileRecord]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM files WHERE message_id = $1 ORDER BY position, created_at, id", message_id
+        )
+        return [FileRecord(**row) for row in rows]
+
+    async def search_files(
+        self, words: list[str], limit: int = 20
+    ) -> list[tuple[s.FileInfo, str]]:
+        rows = await self.pool.fetch(
+            f"""
+            SELECT {_FILE_INFO}, talk FROM files
+            JOIN LATERAL (
+                SELECT string_agg(m.text, E'\\n' ORDER BY m.created_at) AS talk
+                FROM messages asked JOIN messages m
+                  ON m.task_id = asked.task_id AND m.role IN ('user', 'assistant')
+                WHERE asked.id = files.message_id
+            ) t ON talk IS NOT NULL
+            WHERE NOT EXISTS (
+                SELECT 1 FROM unnest($1::text[]) AS word
+                WHERE strpos(
+                    lower(concat_ws(' ', name, array_to_string(pages, ' '), talk)), lower(word)
+                ) = 0
+            )
+            ORDER BY created_at DESC, id DESC LIMIT $2
+            """,
+            words,
+            limit,
+        )
+        return [
+            (s.FileInfo(**{k: v for k, v in row.items() if k != "talk"}), row["talk"].strip())
+            for row in rows
+        ]
 
     # --- 태스크 ---
 
@@ -722,6 +883,8 @@ class PostgresStore:
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
+        condition: str | None = None,
+        stop_when_met: bool = False,
     ) -> s.Schedule:
         now = utcnow()
         schedule = s.Schedule(
@@ -735,6 +898,8 @@ class PostgresStore:
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
+            condition=condition,
+            stop_when_met=stop_when_met,
             created_at=now,
             updated_at=now,
         )
@@ -746,8 +911,9 @@ class PostgresStore:
                 """
                 INSERT INTO schedules (id, title, prompt, schedule_type, run_at,
                                        interval_seconds, daily_time, timezone, enabled,
-                                       next_run_at, silent_if_unchanged, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                                       next_run_at, silent_if_unchanged, condition,
+                                       stop_when_met, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                 RETURNING *
                 """,
                 schedule.id,
@@ -761,6 +927,8 @@ class PostgresStore:
                 schedule.enabled,
                 schedule.next_run_at,
                 schedule.silent_if_unchanged,
+                schedule.condition,
+                schedule.stop_when_met,
                 schedule.created_at,
                 schedule.updated_at,
             )
@@ -858,6 +1026,9 @@ class PostgresStore:
         status: Literal["completed", "failed"],
         result: str | None = None,
         last_run_at: datetime | None = None,
+        condition_met: bool | None = None,
+        check_failing: bool = False,
+        stop: bool = False,
     ) -> s.Schedule | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -866,6 +1037,10 @@ class PostgresStore:
                    SET last_status = $2,
                        last_result = COALESCE($3, last_result),
                        last_run_at = COALESCE($4, last_run_at),
+                       condition_met = COALESCE($5, condition_met),
+                       check_failing = $6,
+                       enabled = enabled AND NOT $7,
+                       next_run_at = CASE WHEN $7 THEN NULL ELSE next_run_at END,
                        updated_at = now()
                  WHERE id = $1 RETURNING *
                 """,
@@ -873,6 +1048,9 @@ class PostgresStore:
                 status,
                 result,
                 ensure_utc(last_run_at) if last_run_at is not None else None,
+                condition_met,
+                check_failing,
+                stop,
             )
             if row is None:
                 return None

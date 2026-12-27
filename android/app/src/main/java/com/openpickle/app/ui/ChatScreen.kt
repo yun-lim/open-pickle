@@ -1,5 +1,10 @@
 package com.openpickle.app.ui
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,12 +24,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.openpickle.app.data.AttachmentFiles
+import com.openpickle.app.data.AttachmentProblem
 import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.ChatSessionStore
+import com.openpickle.app.data.MAX_ATTACHMENTS
 import com.openpickle.app.data.RecentConversation
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
@@ -33,6 +45,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
@@ -43,12 +56,13 @@ import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /** 히스토리 복원으로 한 번에 불러오는 메시지 수(서버 상한 500). */
-private const val HISTORY_LIMIT = 100
+private const val HISTORY_LIMIT = 200
 
 /**
  * 채팅 + 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
@@ -73,10 +87,19 @@ internal fun ChatScreen(
     val json = remember { Json { ignoreUnknownKeys = true } }
     val listState = rememberLazyListState()
 
+    val context = LocalContext.current
+    val files = remember(apiClient) { AttachmentFiles(context, apiClient) }
+    LaunchedEffect(files) { files.clearOld() }
+
     val initialSession = remember(sessionStore) { sessionStore.load() }
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
-    var input by remember { mutableStateOf("") }
+    // 카메라를 쓰는 동안 앱이 꺼져도 쓰던 글과 고른 파일을 남긴다.
+    var input by rememberSaveable { mutableStateOf("") }
+    var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
+    var cameraPhoto by rememberSaveable { mutableStateOf("") }
+    var showAttach by remember { mutableStateOf(false) }
     var conversationId by remember { mutableStateOf(initialSession.conversationId) }
+    var conversationViewVersion by remember { mutableStateOf(0L) }
     var recentConversations by remember { mutableStateOf(initialSession.recent) }
     var showConversationList by remember { mutableStateOf(false) }
     var connection by remember { mutableStateOf(ConnectionStatus("실시간 연결 중…", ConnectionTone.Pending)) }
@@ -92,35 +115,59 @@ internal fun ChatScreen(
     var now by remember { mutableStateOf(Instant.now()) }
     val macState by mac.state.collectAsState()
 
-    // 사용자가 위로 올려 읽는 중이면 새 글이 와도 화면을 끌어내리지 않는다.
     var followLatest by remember { mutableStateOf(true) }
-    suspend fun showLatest() {
-        if (bubbles.isNotEmpty()) listState.scrollToItem(
-            pendingApprovals.size + macState.feedItemCount + bubbles.lastIndex, SCROLL_TO_END,
-        )
-    }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) followLatest = !listState.canScrollForward
+            // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
+            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 &&
+                pendingApprovals.isEmpty() && macState.approvals.none { it.state == CardState.Pending }
+            ) {
+                followLatest = !listState.canScrollForward
+            }
         }
     }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { if (followLatest) showLatest() }
+    val lastBubble = bubbles.lastOrNull()
+    val approvalCount = pendingApprovals.size + macState.feedItemCount
+    val tailIndex = approvalCount + bubbles.lastIndex
+    LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
+            if (height > 0 && lastBubble != null && followLatest && !listState.isScrollInProgress) {
+                listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
+            }
+        }
     }
-    LaunchedEffect(bubbles) { if (followLatest) showLatest() }
 
-    // 승인 카드는 피드 첫 항목이다. 새 요청이 오면 카드로, 모두 처리되면 최신 대화로 이동한다.
+    // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat below.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
+    var followBeforeApproval by remember { mutableStateOf(true) }
+    var readingBeforeApproval by remember { mutableStateOf<Pair<Any, Int>?>(null) }
     LaunchedEffect(pendingApprovals.keys) {
         val arrived = (pendingApprovals.keys - shownApprovals).isNotEmpty()
         val settled = shownApprovals.isNotEmpty() && pendingApprovals.isEmpty()
+        if (arrived && shownApprovals.isEmpty()) {
+            followBeforeApproval = followLatest
+            readingBeforeApproval = null
+        }
         shownApprovals = pendingApprovals.keys
         if (arrived) {
             followLatest = false
-            listState.scrollToItem(0)
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            if (readingBeforeApproval == null) {
+                readingBeforeApproval = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.key.toString().startsWith("chat:") }
+                    ?.let { it.key to it.offset }
+            }
+            listState.requestScrollToItem(0)
         } else if (settled) {
-            followLatest = true
-            showLatest()
+            if (followBeforeApproval) {
+                followLatest = true
+            } else if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0) {
+                readingBeforeApproval?.let { (key, offset) ->
+                    val index = bubbles.indexOfFirst { "chat:${it.id}" == key }
+                    if (index >= 0) listState.requestScrollToItem(macState.feedItemCount + index, -offset)
+                }
+            }
+            readingBeforeApproval = null
         }
     }
 
@@ -133,16 +180,22 @@ internal fun ChatScreen(
         }
     }
 
-    // 새 맥 승인 요청이 오면 그 카드로 이동하고, 카드가 있는 동안 만료 시각을 갱신한다.
+    // 새 맥 승인 요청이 오면 손을 뗀 뒤 그 카드로 이동한다. 카드를 모두 닫으면 따라가던 대화로 돌아간다.
+    var showingMacCards by remember { mutableStateOf(false) }
+    var followBeforeMac by remember { mutableStateOf(true) }
     LaunchedEffect(macState.approvals.map { it.id }) {
         if (macState.approvals.any { it.state == CardState.Pending }) {
+            if (!showingMacCards) followBeforeMac = followLatest
+            showingMacCards = true
             followLatest = false
-            listState.scrollToItem(pendingApprovals.size)
-        } else if (macState.approvals.isEmpty() && pendingApprovals.isEmpty()) {
-            followLatest = true
-            showLatest()
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            listState.requestScrollToItem(pendingApprovals.size)
+        } else if (showingMacCards && macState.approvals.isEmpty()) {
+            showingMacCards = false
+            if (followBeforeMac && pendingApprovals.isEmpty()) followLatest = true
         }
     }
+    // 카드가 있는 동안 만료 시각을 갱신한다.
     LaunchedEffect(mac, macState.approvals.isNotEmpty()) {
         while (macState.approvals.isNotEmpty()) {
             mac.tick()
@@ -174,6 +227,7 @@ internal fun ChatScreen(
 
     fun startNewConversation() {
         if (conversationId == null && bubbles.isEmpty() && failedDraft == null) return
+        conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
         failedDraft = null
@@ -184,6 +238,7 @@ internal fun ChatScreen(
     fun openConversation(conversation: RecentConversation) {
         showConversationList = false
         if (conversation.id == conversationId) return
+        conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
         failedDraft = null
@@ -195,12 +250,61 @@ internal fun ChatScreen(
         scope.launch { syncHistory(conversation.id) }
     }
 
-    fun dispatchSend(bubbleId: String, text: String, clientMessageId: String, targetConversation: String?) {
+    fun upload(draft: DraftFile) {
+        val uri = draft.uri ?: return
+        fun update(change: (DraftFile) -> DraftFile) {
+            drafts = drafts.map { if (it.key == draft.key) change(it) else it }
+        }
+        update { it.copy(problem = null) }
+        scope.launch {
+            val name = files.describe(uri).name
+            update { it.copy(name = name) }
+            try {
+                val file = files.upload(uri)
+                update { it.copy(uploaded = file) }
+            } catch (problem: AttachmentProblem) {
+                update { it.copy(problem = problem.message) }
+            }
+        }
+    }
+
+    fun attach(uris: List<Uri>) {
+        val room = MAX_ATTACHMENTS - drafts.size
+        if (uris.size > room) taskStatus = "파일은 한 번에 ${MAX_ATTACHMENTS}개까지 보낼 수 있습니다."
+        val added = uris.take(room).map { DraftFile(nextLocalId++, it) }
+        drafts = drafts + added
+        added.forEach(::upload)
+    }
+
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { attach(it) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { attach(it) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        if (taken) attach(listOf(Uri.parse(cameraPhoto)))
+    }
+
+    /** 고르는 앱이 없는 기기에서도 채팅은 계속 쓸 수 있다. */
+    fun choose(open: () -> Unit) {
+        showAttach = false
+        try {
+            open()
+        } catch (_: ActivityNotFoundException) {
+            taskStatus = "이 기기에서 열 수 있는 앱이 없습니다."
+        }
+    }
+
+    fun dispatchSend(
+        bubbleId: String,
+        text: String,
+        attachments: List<FileDto>,
+        clientMessageId: String,
+        targetConversation: String?,
+    ) {
         sending = true
+        val targetView = conversationViewVersion
         scope.launch {
             try {
-                val res = apiClient.sendMessage(text, targetConversation, clientMessageId)
-                val stillHere = conversationId == targetConversation
+                val res = apiClient.sendMessage(text, targetConversation, clientMessageId, attachments.map { it.id })
+                val stillHere = conversationViewVersion == targetView && conversationId == targetConversation
                 if (stillHere) {
                     // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
                     bubbles = bubbles.map {
@@ -209,7 +313,8 @@ internal fun ChatScreen(
                     taskStatus = "태스크 ${res.taskId} 접수됨"
                     conversationId = res.conversationId
                 }
-                val recent = rememberConversation(recentConversations, res.conversationId, text, System.currentTimeMillis())
+                val title = text.ifBlank { attachments.first().name }
+                val recent = rememberConversation(recentConversations, res.conversationId, title, System.currentTimeMillis())
                 recentConversations = recent
                 sessionStore.save(conversationId, recent)
                 if (stillHere && targetConversation == null) {
@@ -218,7 +323,7 @@ internal fun ChatScreen(
                 }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
-                if (conversationId != targetConversation) return@launch
+                if (conversationViewVersion != targetView || conversationId != targetConversation) return@launch
                 // A lost response is not proof the server missed the message. Never replay it here.
                 val issue = if (error is RuntimeHttpException && error.chatExplicitlyRejected) {
                     ChatDeliveryIssue.Rejected
@@ -226,7 +331,7 @@ internal fun ChatScreen(
                     ChatDeliveryIssue.Unconfirmed
                 }
                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
-                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId)
+                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
             } finally {
                 sending = false
             }
@@ -235,12 +340,14 @@ internal fun ChatScreen(
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || sending) return
+        val attachments = drafts.mapNotNull { it.uploaded }
+        if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
         input = ""
+        drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
-        bubbles = bubbles + ChatBubble(bubbleId, true, text)
+        bubbles = bubbles + ChatBubble(bubbleId, true, text, attachments = attachments)
         followLatest = true
-        dispatchSend(bubbleId, text, newClientMessageId(), conversationId)
+        dispatchSend(bubbleId, text, attachments, newClientMessageId(), conversationId)
     }
 
     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
@@ -250,7 +357,7 @@ internal fun ChatScreen(
         failedDraft = null
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
-        dispatchSend(draft.bubbleId, draft.text, draft.clientMessageId, conversationId)
+        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, conversationId)
     }
 
     fun decide(approval: ApprovalDto, decision: String) {
@@ -351,7 +458,7 @@ internal fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
-                                bubbles = finalizeBubble(bubbles, d.messageId, d.text)
+                                bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
                                 taskStatus = "답변 수신됨"
                             }
                         }
@@ -415,14 +522,26 @@ internal fun ChatScreen(
         }
 
         // 승인 카드와 메시지를 함께 스크롤하고 승인 ID 별로 갱신한다.
-        LazyColumn(
+        if (conversationId == null && bubbles.isEmpty() && pendingApprovals.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "메시지를 입력해 대화를 시작하세요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
-            itemsIndexed(pendingApprovals.values.toList(), key = { _, it -> "approval:${it.id}" }) { index, approval ->
+            itemsIndexed(pendingApprovals.values.toList(), key = { _, it -> "approval:${it.id}" }, contentType = { _, _ -> "approval" }) { index, approval ->
                 Box(Modifier.padding(top = if (index == 0) 0.dp else 10.dp)) {
                     ApprovalCard(
                         approval = approval,
@@ -434,8 +553,8 @@ internal fun ChatScreen(
                 }
             }
             macApprovalItems(macState, mac)
-            items(bubbles, key = { "chat:${it.id}" }) { bubble ->
-                BubbleRow(bubble)
+            items(bubbles, key = { "chat:${it.id}" }, contentType = { it.fromUser }) { bubble ->
+                BubbleRow(bubble, files) { taskStatus = it }
             }
         }
 
@@ -461,8 +580,27 @@ internal fun ChatScreen(
             value = input,
             onValueChange = { input = it },
             sending = sending,
-            canSend = input.isNotBlank() && !sending,
+            canSend = (input.isNotBlank() || drafts.isNotEmpty()) && drafts.all { it.uploaded != null } && !sending,
             onSend = { send() },
+            onAttach = { showAttach = true },
+            drafts = if (drafts.isEmpty()) null else ({
+                DraftStrip(drafts, files, onRemove = { drafts = drafts - it }, onRetry = { upload(it) })
+            }),
+        )
+    }
+
+    if (showAttach) {
+        AttachSheet(
+            onPhotos = { choose { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+            onCamera = {
+                choose {
+                    val photo = files.newCameraPhoto()
+                    cameraPhoto = photo.toString()
+                    takePhoto.launch(photo)
+                }
+            },
+            onFiles = { choose { pickFiles.launch(arrayOf("*/*")) } },
+            onDismiss = { showAttach = false },
         )
     }
 
