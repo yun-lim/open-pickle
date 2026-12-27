@@ -349,6 +349,21 @@ def test_events_from_every_shown_calendar_are_listed_in_order(connected, google)
     vacation, meeting = result["events"]
     assert vacation["calendar"] == "가족" and vacation["end"] == "2027-01-19(화)"
     assert meeting["start"] == "2027-01-18(월) 15:00" and "calendar" not in meeting
+    assert "after_previous" not in meeting
+
+
+def test_the_time_between_events_is_counted_for_the_model(connected, google):
+    google.add("가스 점검", "2027-01-18T12:00:00+09:00", "2027-01-18T14:00:00+09:00")
+    google.add("전화 회의", "2027-01-18T13:00:00+09:00", "2027-01-18T13:30:00+09:00")
+    google.add("기차", "2027-01-18T14:20:00+09:00", "2027-01-18T17:00:00+09:00")
+    google.add("아침 운동", "2027-01-19T07:00:00+09:00", "2027-01-19T08:00:00+09:00")
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-19")["events"]
+    assert [e.get("after_previous") for e in events] == [
+        None,
+        "'가스 점검' 과 시간이 겹침",
+        "'가스 점검' 이 끝나고 20분 뒤에 시작",
+        None,
+    ]
 
 
 # --- 등록 ---

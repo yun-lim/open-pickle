@@ -63,7 +63,7 @@ def test_the_notification_leaves_out_what_was_said_before_using_a_tool(deepseek)
     messages = client.get(
         "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
     ).json()["items"]
-    assert messages[-1]["text"] == "찾아볼게요.\n\n3시입니다"
+    assert messages[-1]["text"] == "3시입니다"
 
 
 def test_a_rejected_request_leaves_only_the_approval_notification(deepseek):  # noqa: F811

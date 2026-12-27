@@ -21,6 +21,7 @@ from .store import (
     ChatRequestRecord,
     CursorNotFound,
     ScheduleNotFound,
+    ToolUsage,
     conversation_title_from,
     new_id,
     parse_outbox_seq,
@@ -200,6 +201,24 @@ class PostgresStore:
             """,
             task_id,
         )
+
+    async def was_recorded(self, action: str) -> bool:
+        return await self.pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
+        )
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        rows = await self.pool.fetch(
+            """
+            SELECT detail->>'tool_name' AS name,
+                   count(*) FILTER (WHERE detail @> '{"ok": true}') AS ok,
+                   count(*) FILTER (WHERE NOT detail @> '{"ok": true}') AS failed,
+                   max(created_at) AS last_at
+            FROM audit_log WHERE action = 'tool.executed'
+            GROUP BY 1 ORDER BY count(*) DESC, 1
+            """
+        )
+        return [ToolUsage(**r) for r in rows]
 
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         rows = await self.pool.fetch(

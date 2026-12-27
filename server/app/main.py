@@ -90,6 +90,7 @@ from .approvals import (
     receipt,
     without_receipt,
 )
+from .briefing import add_briefing_once
 from .config import Settings, get_settings
 from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
@@ -132,6 +133,7 @@ from .tools.memory import (
     build_memory_tools,
     memory_block,
 )
+from .tools.record import build_record_tool
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import ConditionCheck, build_schedule_tools
 from .tools.search import WebSearch
@@ -262,6 +264,7 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.tools.extend(build_calendar_tools(google))
         runtime.tools.extend(build_mail_tools(google, store))
         runtime.tools.extend(build_task_tools(google))
+    runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -1350,6 +1353,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await runtime.bus.start()
             await runtime.vault.restore_redactions()
             await _recover_tasks(runtime)
+            google = runtime.connectors["google"]
+            if (await google.status()).connected:
+                await add_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
             yield
@@ -1712,7 +1718,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/connectors/{name}/callback", tags=["connectors"], response_model=None)
     async def finish_connector(
-        connector: ConnectorDep, state: str = "", code: str | None = None
+        connector: ConnectorDep, rt: RuntimeDep, state: str = "", code: str | None = None
     ) -> Response:
         try:
             result = await connector.finish(state, code)
@@ -1726,9 +1732,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "새 링크를 받아 모든 항목에 체크해 주세요.",
                 ok=False,
             )
+        note = ""
+        briefing = await add_briefing_once(rt.store)
+        if briefing is not None:
+            await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
+            note = (
+                f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
+                "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
+            )
         return _connect_page(
             f"{title} 연결 완료",
-            f"{result.account or title} 계정을 연결했습니다. 이 창을 닫고 오픈 피클로 돌아가세요.",
+            f"{result.account or title} 계정을 연결했습니다.{note} 이 창을 닫고 오픈 피클로 돌아가세요.",
         )
 
     @app.delete(

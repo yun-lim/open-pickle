@@ -895,6 +895,41 @@ def test_postgres_restart_marks_running_failed_and_allows_reclaim(database_url):
         assert again.last_status == "running"
 
 
+def test_update_schedule_tool_changes_only_what_was_sent(client):
+    runtime = client.app.state.runtime
+    body = {"title": "브리핑", "prompt": "정리", "schedule_type": "daily", "daily_time": "07:00"}
+    url = f"/api/v1/schedules/{client.post('/api/v1/schedules', json=body).json()['id']}"
+    tool = runtime.tools.get("update_schedule")
+    arguments = {"schedule_id": url.rpartition("/")[2], "daily_time": "08:30"}
+    client.portal.call(tool.handler, arguments)
+    moved = client.get(url).json()
+    assert (moved["daily_time"], moved["title"], moved["prompt"]) == ("08:30", "브리핑", "정리")
+    assert moved["next_run_at"].endswith("T23:30:00Z")
+    assert arguments["schedule_id"] == moved["id"], "승인한 인자는 그대로 남는다"
+    with pytest.raises(ToolError, match="바꿀 내용이 없습니다"):
+        client.portal.call(tool.handler, arguments)
+
+    client.patch(url, json={"enabled": False})
+    client.portal.call(tool.handler, {"schedule_id": moved["id"], "enabled": True})
+    again = client.get(url).json()
+    assert again["enabled"] is True and again["next_run_at"].endswith("T23:30:00Z")
+    with pytest.raises(ToolError, match="HH:MM"):
+        client.portal.call(tool.handler, {"schedule_id": moved["id"], "daily_time": "8시"})
+    with pytest.raises(ToolError, match="없는 스케줄"):
+        client.portal.call(tool.handler, {"schedule_id": "sch_none", "enabled": True})
+
+
+def test_update_schedule_tool_refuses_a_time_that_has_passed(client):
+    runtime = client.app.state.runtime
+    body = {"title": "약", "prompt": "약 먹기", "schedule_type": "once"}
+    body["run_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    created = client.post("/api/v1/schedules", json={**body, "enabled": False}).json()
+    tool = runtime.tools.get("update_schedule")
+    with pytest.raises(ToolError, match="미래"):
+        client.portal.call(tool.handler, {"schedule_id": created["id"], "enabled": True})
+    assert client.get(f"/api/v1/schedules/{created['id']}").json()["enabled"] is False
+
+
 def test_disable_schedule_tool_stops_future_runs(client):
     runtime = client.app.state.runtime
     created = client.post(

@@ -1,4 +1,4 @@
-"""스케줄러 LLM 툴: create_schedule / list_schedules.
+"""스케줄러 LLM 툴: create_schedule / list_schedules / update_schedule / disable_schedule.
 
 모델이 "매일 아침 9시에 날씨 알려줘" 같은 요청을 스케줄로 남길 수 있게 한다.
 `create_schedule` 은 MEDIUM 위험도다. 모델이 읽은 웹페이지 같은 외부 글에 속아 사용자 모르게
@@ -17,11 +17,62 @@ from pydantic import ValidationError
 
 from .. import schemas as s
 from ..router import ToolSpec
+from ..scheduler import merge_schedule_update
 from ..store import ScheduleNotFound, Store
 from .registry import Tool, ToolError
 
 TOOL_MIN_INTERVAL_SECONDS = s.MIN_INTERVAL_SECONDS
 LIST_LIMIT = 50
+FIELDS = {
+    "title": {"type": "string", "description": "스케줄 이름 (짧게)"},
+    "prompt": {
+        "type": "string",
+        "description": "실행할 때 에이전트에게 보낼 지시",
+    },
+    "schedule_type": {
+        "type": "string",
+        "enum": ["once", "interval", "daily"],
+    },
+    "run_at": {
+        "type": "string",
+        "description": "once: 실행할 ISO 8601 시각 (예: 2026-12-27T09:00:00+09:00)",
+    },
+    "interval_seconds": {
+        "type": "integer",
+        "description": "interval: 반복 간격(초, 60 이상)",
+    },
+    "daily_time": {
+        "type": "string",
+        "description": "daily: 매일 실행할 HH:MM (예: 09:00)",
+    },
+    "timezone": {
+        "type": "string",
+        "description": "IANA 시간대 이름. 기본값 Asia/Seoul",
+    },
+    "silent_if_unchanged": {
+        "type": "boolean",
+        "description": (
+            "true 면 지난 결과와 같을 때 알리지 않는다. condition 과 함께 쓰면 "
+            "조건이 계속 맞는 동안 처음 한 번만 알린다"
+        ),
+    },
+    "condition": {
+        "type": "string",
+        "description": (
+            "알릴 조건. 실행할 때 참인지 거짓인지 확인할 수 있게 구체적으로 적는다 "
+            "(예: 서울에 오늘 비 예보가 있다)"
+        ),
+    },
+    "stop_when_met": {
+        "type": "boolean",
+        "description": (
+            "조건이 맞아 한 번 알리면 스케줄을 끈다. '내려가면 알려줘'처럼 한 번만 "
+            "알리면 되는 부탁은 true, '비 오는 날마다'처럼 계속 필요한 부탁은 false"
+        ),
+    },
+}
+
+UNKNOWN_ID = "없는 스케줄입니다. list_schedules 로 id 를 확인하세요"
 
 CONDITION_REPLIES = {
     "met": "사용자에게 알립니다. 알릴 내용만 짧게 답하세요.",
@@ -82,6 +133,28 @@ def _validation_message(exc: ValidationError) -> str:
 
 
 def build_schedule_tools(store: Store) -> list[Tool]:
+    async def update_schedule(arguments: dict[str, Any]) -> str:
+        try:
+            current = await store.get_schedule(str(arguments.get("schedule_id")))
+        except ScheduleNotFound:
+            raise ToolError(UNKNOWN_ID) from None
+        try:
+            patch = s.ScheduleUpdate.model_validate(
+                {name: arguments[name] for name in ("enabled", *FIELDS) if name in arguments}
+            )
+            now = datetime.now(UTC)
+            changes = merge_schedule_update(current, patch, now)
+        except ValidationError as exc:
+            raise ToolError(_validation_message(exc)) from None
+        if not changes:
+            raise ToolError("바꿀 내용이 없습니다. 이미 그렇게 되어 있습니다")
+        updated = current.model_copy(update=changes)
+        if updated.enabled and updated.next_run_at is not None and updated.next_run_at <= now:
+            # 지난 시각을 그대로 두고 다시 켜면 바로 실행된다.
+            raise ToolError("run_at 은 현재보다 미래 시각이어야 합니다")
+        record = await store.update_schedule(current.id, **changes)
+        return json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
+
     async def create_schedule(arguments: dict[str, Any]) -> str:
         raw_interval = arguments.get("interval_seconds")
         if (
@@ -133,7 +206,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
         try:
             record = await store.update_schedule(schedule_id, enabled=False, next_run_at=None)
         except ScheduleNotFound:
-            raise ToolError("없는 스케줄입니다. list_schedules 로 id 를 확인하세요") from None
+            raise ToolError(UNKNOWN_ID) from None
         return f"스케줄 '{record.title}' 을 껐습니다"
 
     return [
@@ -151,54 +224,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                 ),
                 parameters={
                     "type": "object",
-                    "properties": {
-                        "title": {"type": "string", "description": "스케줄 이름 (짧게)"},
-                        "prompt": {
-                            "type": "string",
-                            "description": "실행할 때 에이전트에게 보낼 지시",
-                        },
-                        "schedule_type": {
-                            "type": "string",
-                            "enum": ["once", "interval", "daily"],
-                        },
-                        "run_at": {
-                            "type": "string",
-                            "description": "once: 실행할 ISO 8601 시각 (예: 2026-12-27T09:00:00+09:00)",
-                        },
-                        "interval_seconds": {
-                            "type": "integer",
-                            "description": "interval: 반복 간격(초, 60 이상)",
-                        },
-                        "daily_time": {
-                            "type": "string",
-                            "description": "daily: 매일 실행할 HH:MM (예: 09:00)",
-                        },
-                        "timezone": {
-                            "type": "string",
-                            "description": "IANA 시간대 이름. 기본값 Asia/Seoul",
-                        },
-                        "silent_if_unchanged": {
-                            "type": "boolean",
-                            "description": (
-                                "true 면 지난 결과와 같을 때 알리지 않는다. condition 과 함께 쓰면 "
-                                "조건이 계속 맞는 동안 처음 한 번만 알린다"
-                            ),
-                        },
-                        "condition": {
-                            "type": "string",
-                            "description": (
-                                "알릴 조건. 실행할 때 참인지 거짓인지 확인할 수 있게 구체적으로 적는다 "
-                                "(예: 서울에 오늘 비 예보가 있다)"
-                            ),
-                        },
-                        "stop_when_met": {
-                            "type": "boolean",
-                            "description": (
-                                "조건이 맞아 한 번 알리면 스케줄을 끈다. '내려가면 알려줘'처럼 한 번만 "
-                                "알리면 되는 부탁은 true, '비 오는 날마다'처럼 계속 필요한 부탁은 false"
-                            ),
-                        },
-                    },
+                    "properties": FIELDS,
                     "required": ["title", "prompt", "schedule_type"],
                 },
             ),
@@ -219,6 +245,28 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             risk=s.RiskLevel.LOW,
             handler=list_schedules,
             title="스케줄 목록 보기",
+        ),
+        Tool(
+            spec=ToolSpec(
+                name="update_schedule",
+                description=(
+                    "이미 있는 스케줄의 시각이나 내용을 바꾸거나 껐던 스케줄을 다시 켠다(enabled=true). "
+                    "새로 만들지 말고 이 툴로 고친다. 바꿀 값만 보낸다. id 는 list_schedules 로 확인한다. "
+                    "prompt 는 통째로 바뀌므로 지금 내용에서 고칠 곳만 고쳐 전부 보낸다."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "schedule_id": {"type": "string"},
+                        "enabled": {"type": "boolean"},
+                        **FIELDS,
+                    },
+                    "required": ["schedule_id"],
+                },
+            ),
+            risk=s.RiskLevel.MEDIUM,
+            handler=update_schedule,
+            title="스케줄 바꾸기",
         ),
         Tool(
             spec=ToolSpec(

@@ -123,6 +123,23 @@ def _show(moment: Moment) -> str:
     return f"{moment:%Y-%m-%d}({WEEKDAYS[moment.weekday()]}){clock}"
 
 
+def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
+    """같은 날 앞 일정과 얼마나 떨어졌거나 겹치는지 적는다. 모델은 이 시간을 자주 틀리게 센다."""
+    before: tuple[datetime, str] | None = None
+    for begins, ends, shown in items:
+        if not isinstance(ends, datetime):
+            continue
+        if before is not None and before[0].date() == begins.date():
+            minutes = round((begins - before[0]).total_seconds() / 60)
+            shown["after_previous"] = (
+                f"'{before[1]}' 이 끝나고 {minutes}분 뒤에 시작"
+                if minutes >= 0
+                else f"'{before[1]}' 과 시간이 겹침"
+            )
+        if before is None or ends > before[0]:
+            before = (ends, shown["title"])
+
+
 def _card_time(moment: Moment) -> str:
     day = f"{moment.year}년 {moment.month}월 {moment.day}일({WEEKDAYS[moment.weekday()]})"
     if not isinstance(moment, datetime):
@@ -252,7 +269,7 @@ class GoogleCalendar:
         pages = await asyncio.gather(
             *(self._read(self._events(c["id"]), params) for c in calendars), return_exceptions=True
         )
-        items: list[tuple[datetime, dict[str, Any]]] = []
+        items: list[tuple[datetime, Moment, dict[str, Any]]] = []
         incomplete: list[str] = []
         for calendar, page in zip(calendars, pages, strict=True):
             name = calendar.get("summaryOverride") or calendar.get("summary") or calendar["id"]
@@ -270,12 +287,14 @@ class GoogleCalendar:
                 shown = self._show_event(event, zone)
                 if not calendar.get("primary"):
                     shown |= {"calendar": name, "calendar_id": calendar["id"]}
-                begins = _event_times(event, zone)[0]
+                begins, ends = _event_times(event, zone)
                 if not isinstance(begins, datetime):
                     begins = datetime.combine(begins, time(), zone)
-                items.append((begins, shown))
+                items.append((begins, ends, shown))
         items.sort(key=lambda item: item[0])
-        return [shown for _, shown in items], incomplete
+        if not query:
+            _add_gaps(items)
+        return [shown for _, _, shown in items], incomplete
 
     @staticmethod
     def _show_event(event: dict[str, Any], zone: ZoneInfo) -> dict[str, Any]:

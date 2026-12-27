@@ -6,14 +6,14 @@ import json
 
 import pytest
 
-from app.answer_check import NOTHING_DONE, UNSEEN, find_doubts
+from app.answer_check import NOTHING_DONE, UNSEEN, find_doubts, only_announces
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.addresses import KnownAddresses, find_addresses
 from app.tools.registry import Tool
 
 from .conftest import TOKEN
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
@@ -246,3 +246,63 @@ def test_reading_does_not_count_as_doing(deepseek):  # noqa: F811
     assert text == HONEST
     assert "실행된 툴: 현재 시각 확인" in sent[2]["messages"][-1]["content"]
     assert json.dumps(sent[2]["messages"], ensure_ascii=False).count(LIE.split("\n")[0]) >= 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("네 가지를 동시에 확인하겠습니다.", True),
+        ("알겠습니다. 영업시간을 찾아볼게요!", True),
+        ("네이버를 열지 못해 다른 곳에서 찾아보겠습니다.", True),
+        ("영업시간은 10시부터입니다. 주차도 찾아볼게요.", False),
+        ("그 병원은 잘 모르겠습니다.", False),
+        ("치과는 11시 20분입니다.", False),
+    ],
+)
+def test_words_that_only_say_what_comes_next(text, expected):
+    assert only_announces(text) is expected
+
+
+def looking(said):
+    call = {"index": 0, "id": "call_1", "function": {"name": "get_current_time", "arguments": "{}"}}
+    return sse(
+        {"choices": [{"delta": {"content": said}}]},
+        {"choices": [{"delta": {"tool_calls": [call]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+
+
+def test_progress_remarks_give_way_to_the_answer(deepseek):  # noqa: F811
+    client, _ = deepseek(
+        [
+            looking("일정을 확인하겠습니다."),
+            looking("\n\n"),
+            looking("날씨도 찾아볼게요."),
+            text_reply("\n\n회의는 ", "10시입니다."),
+        ]
+    )
+    answer, deltas = ask(client)
+    assert answer == "회의는 10시입니다."
+    shown = ""
+    for delta in deltas:
+        shown = delta["delta"] if delta.get("replace") else shown + delta["delta"]
+        assert shown.strip(), "답이 나오기 전에 빈 말풍선을 보이지 않는다"
+    assert shown == answer
+
+
+def test_facts_said_before_a_tool_stay_in_the_answer(deepseek):  # noqa: F811
+    client, _ = deepseek(
+        [
+            looking("회의는 10시입니다."),
+            looking("날씨도 찾아볼게요."),
+            text_reply("눈이 옵니다."),
+        ]
+    )
+    assert ask(client)[0] == "회의는 10시입니다.\n\n눈이 옵니다."
+
+
+def test_a_remark_during_the_review_does_not_bring_the_false_claim_back(deepseek):  # noqa: F811
+    client, _ = deepseek(
+        [text_reply(LIE), looking("다시 확인해 보겠습니다."), text_reply(HONEST)]
+    )
+    assert ask(client)[0] == HONEST

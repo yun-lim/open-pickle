@@ -39,6 +39,9 @@ _CITES = re.compile(r"(?:출처|근거)")
 # '출처:' 아래에 주소를 늘어놓은 줄.
 _LISTED = re.compile(r"\s*(?:$|[-*•\[|>]|\d+[.)]|https?:)")
 _OFFER = re.compile(r"원하시면|필요하시면|말씀해|주시면|하시면|되면|할까요|괜찮으시면")
+# "찾아보겠습니다" 처럼 다음에 할 일만 알리는 문장
+_ANNOUNCES = re.compile(r"(?<!모르)(?:겠습니다|겠어요|게요)\s*[.!…~]*$")
+ANNOUNCE_MAX_CHARS = 200
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,12 @@ class Doubts:
 def without_unseen(answer: str) -> str:
     """지난 답에서 settle() 이 표시한 주소를 뺀다. 한 번 지어낸 주소가 다음 답에서 본 주소가 되지 않게 한다."""
     return re.sub(rf"\S+ {re.escape(UNSEEN)}", "", answer)
+
+
+def only_announces(text: str) -> bool:
+    """답이 아니라 이제 무엇을 찾아볼지만 알리는 글인지."""
+    sentences = [x.strip() for x in _SENTENCE.findall(text) if x.strip()]
+    return len(text) <= ANNOUNCE_MAX_CHARS and all(_ANNOUNCES.search(x) for x in sentences)
 
 
 def is_ok(answer: str) -> bool:
