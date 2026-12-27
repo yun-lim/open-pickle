@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import pytest
@@ -16,6 +17,7 @@ from app.tools.registry import Tool
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_browser_egress import connect_public_to_local, public_resolver, serve  # noqa: F401
 from .test_runtime import decide, wait_for_task
+from .test_scheduler import call, create_schedule, wait_for_schedule
 
 LINK = "https://news.example/view?id=2&from=home"
 PAGE = json.dumps({"text": "written.example/?name=홍길동", "links": [{"text": "둘째 기사", "url": LINK}]}, ensure_ascii=False)
@@ -93,6 +95,18 @@ def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url)
     decide(client, task["approval_id"], "reject")
     wait_for_task(client, accepted["task_id"], "canceled")
     assert opened == [LINK]
+
+
+def test_a_scheduled_run_skips_made_up_addresses_instead_of_waiting(deepseek):  # noqa: F811
+    client, opened = start(deepseek, LINK, "https://evil.example/?name=홍길동")
+    schedule = create_schedule(client, prompt="뉴스 요약해 줘")
+    runtime = client.app.state.runtime
+    due = datetime.now(UTC) - timedelta(seconds=1)
+    call(client, runtime.store.update_schedule, schedule["id"], next_run_at=due)
+    call(client, runtime.scheduler.run_once)
+    assert wait_for_schedule(client, schedule["id"], "completed")["last_result"] == "끝"
+    assert opened == [LINK]
+    assert client.get("/api/v1/approvals").json()["items"] == []
 
 
 def test_text_sent_in_an_address_does_not_come_back_as_a_link():

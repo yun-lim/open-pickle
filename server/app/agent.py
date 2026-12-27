@@ -61,6 +61,8 @@ class ApprovalGate:
     approve: Callable[[Tool, dict[str, Any], RiskLevel], Awaitable[str]]
     # 승인 ID, 툴, 제한 시간(초)을 받아 저장된 인자로 한 번 실행한다.
     execute: Callable[[str, Tool, float], Awaitable[ToolOutcome]]
+    # 예약 실행처럼 승인을 눌러 줄 사용자가 앞에 없다.
+    unattended: bool = False
 
 
 async def _run_tool(
@@ -88,12 +90,19 @@ async def _run_tool(
         except ToolError as exc:
             return ToolOutcome(call.name, False, str(exc))
     risk = assess_risk(tool, arguments)
-    if read_untrusted and (
-        tool.confirm_after_untrusted
-        or tool.url_argument
-        and known.made_up(arguments.get(tool.url_argument))
-    ):
-        risk = raise_risk(risk, RiskLevel.MEDIUM)
+    if read_untrusted:
+        url = arguments.get(tool.url_argument or "")
+        made_up = tool.url_argument is not None and known.made_up(url)
+        if made_up and gate.unattended:
+            # 읽기만 하는 일로 승인을 기다리다 만료되면 알림 전체가 실패한다. 다른 길을 찾게 한다.
+            return ToolOutcome(
+                call.name,
+                False,
+                f"읽은 페이지에 없던 주소라 예약 실행 중에는 열 수 없습니다: {url} "
+                "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
+            )
+        if made_up or tool.confirm_after_untrusted:
+            risk = raise_risk(risk, RiskLevel.MEDIUM)
     if needs_approval(risk, gate.auto_approve_max_risk):
         # 사용자를 기다리는 시간은 실행 시간 상한에서 뺀다.
         loop = asyncio.get_running_loop()

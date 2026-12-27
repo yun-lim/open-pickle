@@ -1,6 +1,7 @@
 """조건이 맞을 때만 알리는 스케줄 (#47 P1)."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -83,6 +84,21 @@ def test_a_check_that_keeps_failing_is_announced_once(deepseek):  # noqa: F811
     ]
 
 
+@pytest.mark.parametrize(
+    ("status", "notified", "announced"),
+    [
+        ("not_met", False, []),
+        ("met", True, ["실패: 조건은 맞았지만 답을 끝내지 못했습니다. 모델 계정의 잔액이 부족합니다"]),
+    ],
+)
+def test_the_verdict_counts_even_if_the_answer_fails(deepseek, status, notified, announced):  # noqa: F811
+    client, _ = deepseek([checks(status)[0], httpx.Response(402)])
+    schedule = create_schedule(client, condition=CONDITION, stop_when_met=True)
+    assert run_due(client, schedule["id"]) == [notified]
+    assert bodies(client) == announced
+    assert client.get(f"{SCHEDULES_URL}/{schedule['id']}").json()["enabled"] is not notified
+
+
 def test_silent_checks_do_not_fill_the_conversation_list(deepseek):  # noqa: F811
     client, _ = deepseek(checks("not_met", "met", "not_met"))
     schedule = create_schedule(client, prompt="비 예보 확인", condition=CONDITION)
@@ -103,6 +119,46 @@ def test_a_manual_check_keeps_its_conversation(deepseek):  # noqa: F811
         assert receive_until(ws, "schedule.updated")[-1]["data"]["notified"] is False
     listed = client.get("/api/v1/conversations").json()["items"]
     assert [c["id"] for c in listed] == [run["conversation_id"]]
+
+
+async def _set(event):
+    event.set()
+
+
+@pytest.mark.parametrize(
+    ("change", "enabled", "notified"),
+    [
+        ({"condition": "눈 예보가 있다"}, True, False),
+        ({"enabled": False}, False, False),
+        ({"stop_when_met": False}, True, True),
+    ],
+    ids=["condition changed", "turned off", "told to keep going"],
+)
+def test_a_change_during_the_check_wins(deepseek, change, enabled, notified):  # noqa: F811
+    client, _ = deepseek(checks("met"))
+    schedule = create_schedule(client, condition=CONDITION, stop_when_met=True)
+    runtime = client.app.state.runtime
+    checked, changed = asyncio.Event(), asyncio.Event()
+    get_task = runtime.store.get_task
+
+    async def wait_for_change(task_id):
+        checked.set()
+        await changed.wait()
+        return await get_task(task_id)
+
+    runtime.store.get_task = wait_for_change
+    due = datetime.now(UTC) - timedelta(seconds=1)
+    call(client, runtime.store.update_schedule, schedule["id"], next_run_at=due)
+    call(client, runtime.scheduler.run_once)
+    call(client, checked.wait)
+    client.patch(f"{SCHEDULES_URL}/{schedule['id']}", json=change).raise_for_status()
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        call(client, _set, changed)
+        finished = receive_until(ws, "schedule.updated")[-1]["data"]
+    assert finished["notified"] is notified
+    assert finished["schedule"]["enabled"] is enabled
+    assert finished["schedule"]["condition_met"] is (True if notified else None)
+    assert len(outbox_items(client)) == notified
 
 
 def test_the_condition_can_be_changed_and_removed(client):
