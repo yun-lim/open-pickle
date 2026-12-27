@@ -10,6 +10,7 @@ import asyncpg
 import httpx
 import pytest
 
+from app.agent import ANSWER_CUT
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
 from app.router import ToolSpec, build_default_router
@@ -321,6 +322,45 @@ def test_a_job_whose_file_is_cut_off_still_tells_what_it_found(assistant):
     wait_for_job(client, "completed")
     assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
     assert len(job_sent) == 3
+
+
+class Slow:
+    """앞부분을 보내고 seconds 뒤에 나머지를 보내는 모델의 답."""
+
+    status_code = 200
+
+    def __init__(self, first, rest, seconds):
+        self.first, self.rest, self.seconds = text_reply(first).content, text_reply(rest).content, seconds
+
+    @property
+    async def content(self):
+        yield self.first.replace(b"data: [DONE]\n\n", b"")
+        await asyncio.sleep(self.seconds)
+        yield self.rest
+
+
+@pytest.mark.parametrize(
+    ("seconds", "limit", "expected"),
+    [(1, 900, "A 가 낫습니다"), (30, 1, f"A 가 \n\n{ANSWER_CUT}")],
+    ids=["enough time", "cut"],
+)
+def test_what_a_job_found_survives_a_slow_answer(assistant, monkeypatch, seconds, limit, expected):
+    monkeypatch.setattr("app.agent.FILE_SECONDS", 0.3)
+    monkeypatch.setattr("app.agent.ANSWER_SECONDS", 0.6)
+    cut = sse({"choices": [{"delta": {"content": "표를 "}, "finish_reason": "length"}]})
+    client, _, _ = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [tool_reply("get_current_time", tokens=1_490_000), cut, Slow("A 가 ", "낫습니다", seconds)],
+        job_max_tokens=1_500_000,
+        job_max_seconds=limit,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    last = messages(client, conversation_id)[-1]
+    assert last == f"맡기신 일을 마쳤습니다: 비교\n\n{expected}"
 
 
 def test_the_note_of_a_job_is_not_a_request_for_a_file(assistant):

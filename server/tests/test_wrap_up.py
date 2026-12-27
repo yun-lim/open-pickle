@@ -5,6 +5,7 @@ import asyncio
 import json
 from contextlib import aclosing
 
+import httpx
 import pytest
 
 from app.agent import (
@@ -21,6 +22,7 @@ from app.agent import (
     WRAP_UP,
     asks_for_file,
 )
+from app.answer_check import UNSEEN
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
@@ -280,6 +282,15 @@ def run_with_real_files(start, replies, text, **limits):
     return answer, sent
 
 
+def say_then_use(text, name):
+    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": "{}"}}
+    return sse(
+        {"choices": [{"delta": {"content": text}}]},
+        {"choices": [{"delta": {"tool_calls": [call]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+
+
 def names(answer):
     return [file["name"] for file in answer["attachments"]]
 
@@ -295,6 +306,44 @@ def test_a_file_cut_off_by_the_token_limit_leaves_the_findings(deepseek):  # noq
 def test_an_answer_cut_off_after_the_file_step_says_so(deepseek):  # noqa: F811
     answer, sent = run_with_real_files(deepseek, [look(290_000), CUT], "비교해서 PDF 로 줘")
     assert answer["text"].startswith(f"표를 \n\n{ANSWER_CUT}") and len(sent) == 3
+
+
+def test_only_a_promise_to_search_more_is_not_an_answer(deepseek):  # noqa: F811
+    more = say_then_use("가격을 더 찾아볼게요.", "search")
+    client, sent = deepseek([look(290_000), CUT, more])
+    client.app.state.runtime.tools = with_file([])
+    task = wait_for_task(client, chat(client, "비교해서 PDF 로 줘")["task_id"], "failed")
+    assert "토큰 상한에 닿아" in task["error"] and len(sent) == 3
+    # 만든 파일이 있으면 그 말 대신 파일을 붙였다고 적는다.
+    replies = [look(290_000), create("비교.md"), more]
+    answer, _ = run_with_real_files(deepseek, replies, "문서로 줘")
+    assert answer["text"].startswith(FILE_MADE) and names(answer) == ["비교.md"]
+
+
+def test_an_answer_kept_with_a_late_file_is_still_corrected(deepseek):  # noqa: F811
+    fake = "https://made.example/up"
+    draft = text_reply(f"{fake} 를 보고 정리했습니다")
+    replies = [look(1), draft, create("비교.md"), httpx.Response(400, json={"error": {"message": "x"}})]
+    answer, _ = run_with_real_files(deepseek, replies, "문서로 줘")
+    assert answer["text"].startswith(f"{fake} {UNSEEN} 를 보고 정리했습니다\n\n{FILE_MADE}")
+    assert names(answer) == ["비교.md"]
+
+
+def test_making_many_files_adds_time_only_once(deepseek, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("app.agent.ANSWER_SECONDS", 0.6)
+    calls = [
+        {"index": n, "id": f"call_{n}", "function": {"name": CREATE_FILE, "arguments": "{}"}}
+        for n in range(5)
+    ]
+    many = sse(
+        {"choices": [{"delta": {"tool_calls": calls}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+    made = []
+    answer, *_ = run_for_file(
+        deepseek, [many, text_reply("붙였습니다")], with_file(made, seconds=0.4), agent_max_seconds=0.5
+    )
+    assert answer.startswith("붙였습니다") and len(made) == 2
 
 
 def test_a_file_that_takes_too_long_leaves_the_findings(deepseek, monkeypatch):  # noqa: F811
