@@ -44,7 +44,7 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
-_TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|께)(?:도|만|는)?\s")
+_TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
 # "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
 _TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
 _NOT_AN_OWNER = re.compile(
@@ -56,12 +56,21 @@ _TO_CHANNEL = re.compile(
     # "메일로 온 청구서" 는 보낸 곳이 아니라 받은 곳이다.
     r"(?!\s|(?:온|오는|들어온|도착한|받은|받으신|올라온|남긴|적힌|나온|있는|있던)\s)"
 )
-# "강남역에 도착할 시간이라 알림을" 처럼 알린 내용에 든 곳이 많아, 알림 바로 앞에 있을 때만 보낸 곳으로 본다.
-_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?\s+$")
+_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?")
 _NOT_A_PLACE = re.compile(
     r"(?:\d(?:시|분|초|일|월|년|주)|시간|시각|정각|정오|자정|아침|점심|저녁|밤|낮|새벽|오전|오후|요일|주말|[평휴생당]일|"
     r"기념일|날|때|전|후|뒤|이번|제때|동안|사이|중|때문|덕분|폰|^반)$"
 )
+# "강남역에 도착할 시간이라 알림을" 처럼 까닭이나 동작을 적은 낱말. 그 앞의 곳은 알린 내용이다.
+# "경고", "청구서", "회의실", "정기" 처럼 무슨 알림인지 적는 이름은 걸리지 않게 앞 글자까지 본다.
+_CLAUSE = re.compile(
+    r"(?:[다라자냐]고|(?<!나)라|[어아여해겨져춰와워려돼라커나봐줘새]서|[맞않되하]게|"
+    r"(?<![육유영소])아|(?<![영언단국본용색니])어|(?<![참대기])여|"
+    r"(?<![피재올새이오방])해|[겨져춰와돼쳐]|(?<![머언구])니|며|(?<![화라냉정장서측])면|지만|[는은인한]데|므로|"
+    r"(?<![역관분])할|[갈올될칠]|[하가오드보으]실|[내열걸올버]릴|[하되오가나]기|대한|관한|,)$"
+)
+# 알림 바로 앞의 낱말을 이만큼 보고 보낸 곳을 찾는다. "고객사에 3시 회의 알림을"
+_WORDS_BEFORE_NOTICE = 4
 # 띄어쓰기 없는 긴 글에서 느려지지 않게, 알림 앞의 말은 이만큼만 본다.
 _BEFORE_NOTICE_CHARS = 200
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
@@ -281,8 +290,13 @@ def _to_someone_else(before: str) -> bool:
     for owner, joined in _TO_PHONE.findall(before):
         if (joined and joined != "사용자") or (owner and not _NOT_AN_OWNER.search(owner)):
             return True
-    place = _TO_PLACE.search(before)
-    return place is not None and not _NOT_A_PLACE.search(place[1])
+    for word in reversed(before.split()[-_WORDS_BEFORE_NOTICE:]):
+        place = _TO_PLACE.fullmatch(word)
+        if place is not None and not _NOT_A_PLACE.search(place[1]):
+            return True
+        if _CLAUSE.search(word):
+            return False
+    return False
 
 
 def _claims(sentence: str, is_notice: bool = False) -> bool:
