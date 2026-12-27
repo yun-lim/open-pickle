@@ -1,0 +1,7 @@
+*.log
+*.apk
+out/
+__pycache__/
+target
+cut
+hold-*
