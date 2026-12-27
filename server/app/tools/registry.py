@@ -123,6 +123,10 @@ class ToolRegistry:
         """한 번의 실행에서만 쓸 툴을 더한 새 레지스트리."""
         return ToolRegistry([*self._tools.values(), tool])
 
+    def without(self, *names: str) -> ToolRegistry:
+        """한 번의 실행에서 쓰지 않을 툴을 뺀 새 레지스트리."""
+        return ToolRegistry([tool for tool in self._tools.values() if tool.spec.name not in names])
+
     @property
     def tools(self) -> list[Tool]:
         return list(self._tools.values())
