@@ -430,6 +430,13 @@ def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected,
         ("본사 화상회의실", True),
         ("아줌마네 식당", True),
         ("생명의전화", True),
+        ("서울역 https://naver.me/xK3pQ7ab", True),
+        ("서울역 https://place.map.kakao.com/123", True),
+        ("서울역 https://maps.app.goo.gl/aB3dE", True),
+        ("강남파이낸스센터 https://naver.me/xK3pQ7ab", False),
+        ("https://naver.me/xK3pQ7ab", False),
+        ("주간 회의 https://meet.google.com/abc-defg-hij", False),
+        ("줌 https://naver.me/xK3pQ7ab", False),
         ("고양시 정발산로 24", True),
     ],
 )
@@ -448,6 +455,24 @@ def test_numbered_branches_of_one_shop_are_different_places(connected, google):
     google.add("다음", "2027-01-18T11:20:00+09:00", "2027-01-18T12:00:00+09:00", location=second)
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
     assert "directions" in events[1]["after_previous"]
+
+
+def test_events_close_together_across_midnight_follow_each_other(connected, google):
+    google.add("공연", "2027-01-18T22:00:00+09:00", "2027-01-18T23:50:00+09:00", location="서울역")
+    google.add("심야 버스", "2027-01-19T00:30:00+09:00", "2027-01-19T02:00:00+09:00", location="인천공항")
+    google.add("아침 회의", "2027-01-19T09:00:00+09:00", "2027-01-19T10:00:00+09:00", location="서울역")
+    google.add("저녁", "2027-01-19T18:00:00+09:00", "2027-01-19T21:00:00+09:00", location="서울역")
+    google.add("새벽 산책", "2027-01-20T00:01:00+09:00", "2027-01-20T01:00:00+09:00", location="남산")
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-20")["events"]
+    assert [e.get("after_previous") for e in events] == [
+        None,
+        "'공연' 이 끝나고 40분 뒤에 시작. 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
+        "leave_at 2027-01-18T23:50, arrive_by 2027-01-19T00:30 을 넣으면 늦는지 알 수 있음)",
+        "'심야 버스' 이 끝나고 420분 뒤에 시작. 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
+        "leave_at 2027-01-19T02:00, arrive_by 2027-01-19T09:00 을 넣으면 늦는지 알 수 있음)",
+        "'아침 회의' 이 끝나고 480분 뒤에 시작",
+        None,
+    ]
 
 
 def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_itself(
