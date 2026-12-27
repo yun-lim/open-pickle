@@ -109,9 +109,7 @@ fun ChatScreen(
     val readingHistory = remember { Mutex() }
     var historyLoaded by remember { mutableStateOf(false) }
     var historyProblem by remember { mutableStateOf<HistoryProblem?>(null) }
-    // readUntil 까지는 빠짐없이 읽었다. 그 뒤로 연결이 끊겨 다시 읽어야 하면 caughtUp 이 false 다.
-    var readUntil by remember { mutableStateOf<Instant?>(null) }
-    var caughtUp by remember { mutableStateOf(false) }
+    val readMark = remember { ReadMark() }
     var olderCursor by remember { mutableStateOf<String?>(null) }
     var olderFailed by remember { mutableStateOf(false) }
     // 이 채팅에서 물어 도는 일. 뒤에서 도는 일과 구분한다.
@@ -122,6 +120,7 @@ fun ChatScreen(
     var canRetryNow by remember { mutableStateOf(false) }
     var approvalsSynced by remember { mutableStateOf(false) }
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
+    var approvalEvents by remember { mutableStateOf(0) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
     var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
@@ -237,13 +236,10 @@ fun ChatScreen(
 
     /** 최근 글을 다시 읽어 합친다. 못 본 사이 글이 많이 쌓였으면 여기서부터 앞으로 다시 이어 읽는다. */
     suspend fun syncHistory() = readingHistory.withLock {
-        if (caughtUp) {
-            readUntil = bubbles.mapNotNull { it.createdAt }.maxOrNull()
-            caughtUp = false
-        }
+        readMark.lose(bubbles)
         try {
             val page = apiClient.listMessages(openChat(), HISTORY_PAGE)
-            val gap = hasGap(readUntil, page.items)
+            val gap = hasGap(readMark.until, page.items)
             val merge = mergeServerHistory(bubbles, page.items, gap)
             bubbles = merge.bubbles
             if (gap) {
@@ -252,7 +248,7 @@ fun ChatScreen(
             }
             // 미확인으로 남은 초안이 서버 기록에서 확인되면 안내 행을 지운다.
             failedDraft?.let { draft -> if (draft.bubbleId in merge.confirmedLocalIds) failedDraft = null }
-            caughtUp = true
+            readMark.catchUp(bubbles, online)
             historyLoaded = true
             historyProblem = null
         } catch (error: Exception) {
@@ -285,10 +281,12 @@ fun ChatScreen(
         loadOlder()
     }
 
-    LaunchedEffect(openTask, historyLoaded) {
-        if (openTask == null || !historyLoaded) return@LaunchedEffect
+    LaunchedEffect(openTask, historyLoaded, online) {
+        if (openTask == null || !historyLoaded || !online) return@LaunchedEffect
         fun answer() = bubbles.lastOrNull { !it.fromUser && it.taskId == openTask }
-        if (answer() == null) syncHistory()
+        // 못 본 글부터 맞춘다. 답을 찾은 뒤에 맞추면 그 답이 빈 구간과 함께 목록에서 빠질 수 있다.
+        syncHistory()
+        if (!readMark.caughtUp) return@LaunchedEffect
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
             val index = snapshotFlow { rowIndex("$CHAT_KEY${found.id}") }.first { it >= 0 }
@@ -304,7 +302,7 @@ fun ChatScreen(
         coroutineScope {
             launch { syncHistory() }
             try {
-                pendingApprovals = apiClient.listPendingApprovals().items
+                pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
                     .filter { it.status == "pending" }
                     .associateBy { it.id }
                 approvalsSynced = true
@@ -387,6 +385,7 @@ fun ChatScreen(
             try {
                 chat = openChat()
                 val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
+                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments), res.messageId)
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
                 bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt))
                 taskStatus = "태스크 ${res.taskId} 접수됨"
@@ -413,7 +412,7 @@ fun ChatScreen(
         input = ""
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
-        bubbles = bubbles + ChatBubble(bubbleId, true, text, attachments = attachments)
+        bubbles = addBubble(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments, sentAt = Instant.now()))
         followLatest = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
     }
@@ -462,7 +461,10 @@ fun ChatScreen(
 
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { update ->
-            if (update !is ChatConnectionEvent.Message) online = false
+            if (update !is ChatConnectionEvent.Message) {
+                online = false
+                readMark.lose(bubbles)
+            }
             val event = when (update) {
                 ChatConnectionEvent.Connecting -> {
                     approvalsSynced = false
@@ -574,6 +576,7 @@ fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<ApprovalEventData>(data) }
                         .getOrNull()
                         ?.let { d ->
+                            approvalEvents++
                             pendingApprovals = pendingApprovals + (d.approval.id to d.approval)
                         }
                 }
@@ -581,6 +584,7 @@ fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<ApprovalEventData>(data) }
                         .getOrNull()
                         ?.let { d ->
+                            approvalEvents++
                             pendingApprovals = pendingApprovals - d.approval.id
                             taskStatus = when (d.approval.status) {
                             "expired" -> "승인 시간이 만료되어 실행하지 않았습니다."
@@ -621,8 +625,9 @@ fun ChatScreen(
         }
 
         // 승인 카드와 메시지를 함께 스크롤하고 승인 ID 별로 갱신한다.
-        val emptyText = if (historyLoaded) "메시지를 입력해 대화를 시작하세요." else historyProblem?.explanation.orEmpty()
-        if (bubbles.isEmpty() && pendingApprovals.isEmpty()) {
+        val emptyText = if (bubbles.isNotEmpty() || pendingApprovals.isNotEmpty()) null
+        else emptyChatText(historyLoaded, online, historyProblem, hasOlder = olderCursor != null)
+        if (emptyText != null) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
