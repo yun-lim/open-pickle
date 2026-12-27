@@ -38,7 +38,7 @@ class ScheduleWriteClientTest {
 
     @Test
     fun `만들 때 쓰지 않는 값은 보내지 않는다`() = runBlocking {
-        val outcome = client(201 to saved).create(body, emptySet(), unsure = false)
+        val outcome = client(201 to saved).create(body, emptySet(), tried = emptyList())
         assertEquals("sch_2", (outcome as ScheduleWriteOutcome.Saved).schedule.id)
         assertEquals("POST https://example.test/api/v1/schedules", requests.single().let { "${it.method} ${it.url}" })
         assertEquals("Bearer fixture-only", requests.single().header("Authorization"))
@@ -81,26 +81,41 @@ class ScheduleWriteClientTest {
 
     @Test
     fun `만들다 끊기면 다시 보내지 않고 목록에서 확인한다`() = runBlocking {
-        val made = client(null, 200 to """{"items":[$saved]}""").create(body, setOf("sch_1"), unsure = false)
+        val made = client(null, 200 to """{"items":[$saved]}""").create(body, setOf("sch_1"), tried = emptyList())
         assertEquals("sch_2", (made as ScheduleWriteOutcome.Saved).schedule.id)
         assertEquals(listOf("POST", "GET"), requests.map { it.method })
 
         requests.clear()
-        val other = client(null, 200 to """{"items":[$saved]}""").create(body, setOf("sch_2"), unsure = false)
+        val other = client(null, 200 to """{"items":[$saved]}""").create(body, setOf("sch_2"), tried = emptyList())
         assertEquals(ScheduleWriteOutcome.Unavailable, other)
 
         requests.clear()
-        assertEquals(ScheduleWriteOutcome.Unconfirmed, client(null, null).create(body, emptySet(), unsure = false))
+        assertEquals(ScheduleWriteOutcome.Unconfirmed, client(null, null).create(body, emptySet(), tried = emptyList()))
+    }
+
+    @Test
+    fun `만들다 오류 답을 받아도 목록에서 확인한다`() = runBlocking {
+        val made = client(502 to "", 200 to """{"items":[$saved]}""").create(body, emptySet(), tried = emptyList())
+        assertEquals("sch_2", (made as ScheduleWriteOutcome.Saved).schedule.id)
+        assertEquals(listOf("POST", "GET"), requests.map { it.method })
     }
 
     @Test
     fun `결과를 모르는 채 다시 저장하면 먼저 목록을 본다`() = runBlocking {
-        assertTrue(client(200 to """{"items":[$saved]}""").create(body, emptySet(), unsure = true) is ScheduleWriteOutcome.Saved)
+        assertTrue(client(200 to """{"items":[$saved]}""").create(body, emptySet(), tried = listOf(body)) is ScheduleWriteOutcome.Saved)
         assertFalse(requests.any { it.method == "POST" })
 
         requests.clear()
-        client(200 to """{"items":[]}""", 201 to saved).create(body, emptySet(), unsure = true)
+        client(200 to """{"items":[]}""", 201 to saved).create(body, emptySet(), tried = listOf(body))
         assertEquals(listOf("GET", "POST"), requests.map { it.method })
+    }
+
+    @Test
+    fun `이미 만들어진 뒤에 입력을 바꿔 저장하면 또 만들지 않고 그 스케줄을 고친다`() = runBlocking {
+        val later = body.copy(title = "저녁 날씨", dailyTime = "18:00")
+        client(200 to """{"items":[$saved]}""", 200 to saved).create(later, emptySet(), tried = listOf(body))
+        assertEquals(listOf("GET", "PATCH"), requests.map { it.method })
+        assertEquals("""{"title":"저녁 날씨","daily_time":"18:00"}""", sent(requests[1]))
     }
 
     @Test

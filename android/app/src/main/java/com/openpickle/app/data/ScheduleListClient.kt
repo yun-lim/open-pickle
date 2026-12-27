@@ -1,5 +1,6 @@
 package com.openpickle.app.data
 
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -87,20 +88,40 @@ internal class ScheduleListClient(settings: ConnectionSettings, client: OkHttpCl
     }
 
     /**
-     * 스케줄을 만든다. 서버에 중복 방지 키가 없으므로 답을 놓치면 [known] 에 없던 같은 스케줄이 생겼는지
-     * 목록에서 확인한다. 앞선 시도의 결과를 모르면([unsure]) 만들기 전에 먼저 확인한다.
+     * 스케줄을 만든다. 서버에 중복 방지 키가 없으므로 만들어졌는지 확실하지 않으면 목록을 다시 읽어
+     * [known] 에 없던 스케줄이 생겼는지 본다. 앞서 보낸 것([tried])이 있으면 그것부터 찾고,
+     * 이미 만들어졌으면 또 만들지 않고 지금 입력대로 고친다.
      */
-    suspend fun create(body: ScheduleWriteBody, known: Set<String>, unsure: Boolean): ScheduleWriteOutcome {
-        if (unsure) findCreated(body, known).let { if (it != ScheduleWriteOutcome.Unavailable) return it }
+    suspend fun create(
+        body: ScheduleWriteBody,
+        known: Set<String>,
+        tried: List<ScheduleWriteBody>,
+    ): ScheduleWriteOutcome {
+        if (tried.isNotEmpty()) {
+            when (val earlier = findCreated(tried, known)) {
+                is ScheduleWriteOutcome.Saved -> return match(earlier, body)
+                ScheduleWriteOutcome.Unavailable -> Unit
+                else -> return earlier
+            }
+        }
         val outcome = write("POST", PATH, RuntimeJson.encodeToJsonElement(body).jsonObject)
-        return if (outcome == ScheduleWriteOutcome.Unconfirmed) findCreated(body, known) else outcome
+        val unclear = outcome == ScheduleWriteOutcome.Unconfirmed || outcome == ScheduleWriteOutcome.Unavailable
+        return if (unclear) findCreated(listOf(body), known) else outcome
     }
 
-    /** 만들어졌으면 Saved, 만들어지지 않았으면 Unavailable, 알 수 없으면 Unconfirmed. */
-    private suspend fun findCreated(body: ScheduleWriteBody, known: Set<String>): ScheduleWriteOutcome {
+    /** 만들어졌으면 Saved, 목록에 없으면 Unavailable, 알 수 없으면 Unconfirmed. */
+    private suspend fun findCreated(sent: List<ScheduleWriteBody>, known: Set<String>): ScheduleWriteOutcome {
         val listed = list() as? ScheduleListState.Available ?: return ScheduleWriteOutcome.Unconfirmed
-        return listed.items.find { it.id !in known && it.title == body.title && it.prompt == body.prompt }
-            ?.let(ScheduleWriteOutcome::Saved) ?: ScheduleWriteOutcome.Unavailable
+        return listed.items.find { item ->
+            item.id !in known && sent.any { it.title == item.title && it.prompt == item.prompt }
+        }?.let(ScheduleWriteOutcome::Saved) ?: ScheduleWriteOutcome.Unavailable
+    }
+
+    private suspend fun match(created: ScheduleWriteOutcome.Saved, body: ScheduleWriteBody): ScheduleWriteOutcome {
+        val schedule = created.schedule
+        val made = scheduleWrite(scheduleDraft(schedule, LocalDateTime.now()), schedule.timezone)
+        val patch = schedulePatch((made as? ScheduleWrite.Ready)?.body, body)
+        return if (patch.isEmpty()) created else update(schedule.id, patch)
     }
 
     /** 보낸 값만 바뀐다. */

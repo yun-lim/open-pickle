@@ -65,6 +65,7 @@ internal fun GoogleSheet(client: ConnectorClient, onDismiss: () -> Unit) {
         busy = true
         problem = null
         result = null
+        opened = null
         scope.launch {
             val outcome = try {
                 call()

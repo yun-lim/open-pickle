@@ -37,6 +37,7 @@ import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.ScheduleListState
 import com.openpickle.app.data.ScheduleSummary
 import com.openpickle.app.data.ScheduleWrite
+import com.openpickle.app.data.ScheduleWriteBody
 import com.openpickle.app.data.ScheduleWriteOutcome
 import com.openpickle.app.data.conditionLabel
 import com.openpickle.app.data.deviceTimeZone
@@ -63,8 +64,10 @@ private data class ScheduleEdit(
     val schedule: ScheduleSummary?,
     val before: ScheduleDraft,
     val draft: ScheduleDraft = before,
-    /** 만들기를 보냈지만 만들어졌는지 모르는 상태. */
-    val unsure: Boolean = false,
+    /** 새로 만들기를 열 때 이미 있던 스케줄. 그 뒤에 생긴 것과 구별한다. */
+    val known: Set<String> = emptySet(),
+    /** 만들려고 보냈지만 만들어졌다는 답을 받지 못한 것. */
+    val tried: List<ScheduleWriteBody> = emptyList(),
 ) {
     val changed get() = draft != before
 }
@@ -85,13 +88,18 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
 
     LaunchedEffect(client, generation) { state = client.list() }
 
+    /** 보던 목록을 둔 채 다시 읽는다. 읽지 못하면 그대로 둔다. */
+    suspend fun reread() {
+        val listed = client.list()
+        if (listed is ScheduleListState.Available && !busy) state = listed
+    }
+
     // 실행 중인 것이 있으면 끝날 때까지 목록을 다시 읽는다.
     val running = items.any { it.lastStatus == "running" }
     LaunchedEffect(client, running) {
         while (running) {
             delay(5_000)
-            val listed = client.list()
-            if (listed is ScheduleListState.Available && !busy) state = listed
+            reread()
         }
     }
 
@@ -128,8 +136,8 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
                 ScheduleWriteOutcome.InsecureConnection -> notice = ScheduleNotice("HTTPS 서버 연결이 필요합니다.")
                 ScheduleWriteOutcome.Unavailable -> notice = ScheduleNotice(failed)
                 ScheduleWriteOutcome.Unconfirmed -> {
-                    edit = edit?.copy(unsure = true)
                     notice = ScheduleNotice(unconfirmed)
+                    reread()
                 }
             }
         }
@@ -149,12 +157,13 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
             notice = ScheduleNotice(PAST_TIME)
             return
         }
+        if (current.schedule == null) edit = current.copy(tried = current.tried + body)
         send(
             unconfirmed = "저장됐는지 확인하지 못했습니다. 연결을 확인하고 다시 저장해 주세요.",
             failed = "저장하지 못했습니다. 다시 시도해 주세요.",
             call = {
                 if (current.schedule == null) {
-                    client.create(body, items.map { it.id }.toSet(), current.unsure)
+                    client.create(body, current.known, current.tried)
                 } else {
                     val before = scheduleWrite(current.before, timezone) as? ScheduleWrite.Ready
                     client.update(current.schedule.id, schedulePatch(before?.body, body))
@@ -207,13 +216,24 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
             if (edit == null) {
                 SecondaryButton(
                     "추가",
-                    { open(ScheduleEdit(null, newScheduleDraft(LocalDateTime.now()))) },
+                    {
+                        val known = items.map { it.id }.toSet()
+                        open(ScheduleEdit(null, newScheduleDraft(LocalDateTime.now()), known = known))
+                    },
                     Modifier.weight(1f),
                     enabled = !busy && state is ScheduleListState.Available,
                 )
                 PrimaryButton("닫기", close, Modifier.weight(1.4f), enabled = !busy)
             } else {
-                SecondaryButton("취소", { open(null) }, Modifier.weight(1f), enabled = !busy)
+                SecondaryButton(
+                    "취소",
+                    {
+                        if (edit?.tried?.isNotEmpty() == true) generation++
+                        open(null)
+                    },
+                    Modifier.weight(1f),
+                    enabled = !busy,
+                )
                 PrimaryButton(
                     text = if (busy) "처리 중…" else "저장",
                     onClick = ::save,
