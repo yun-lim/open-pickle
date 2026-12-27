@@ -538,6 +538,7 @@ class WsServerEvent(APIModel):
         "chat.delta",
         "chat.completed",
         "task.updated",
+        "tool.started",
         "approval.requested",
         "approval.resolved",
         "notification.created",

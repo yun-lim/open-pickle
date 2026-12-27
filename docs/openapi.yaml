@@ -659,6 +659,7 @@ paths:
           - `chat.delta`            data: ChatDeltaData            (토큰 스트리밍)
           - `chat.completed`        data: ChatCompletedData        (최종 텍스트)
           - `task.updated`          data: TaskUpdatedData
+          - `tool.started`          data: ToolStartedData          (툴을 실행하기 직전)
           - `approval.requested`    data: ApprovalEventData
           - `approval.resolved`     data: ApprovalEventData
           - `notification.created`  data: NotificationCreatedData
@@ -1361,6 +1362,7 @@ components:
             - chat.delta
             - chat.completed
             - task.updated
+            - tool.started
             - approval.requested
             - approval.resolved
             - notification.created
@@ -1379,11 +1381,27 @@ components:
         chat.delta: '#/components/schemas/ChatDeltaData'
         chat.completed: '#/components/schemas/ChatCompletedData'
         task.updated: '#/components/schemas/TaskUpdatedData'
+        tool.started: '#/components/schemas/ToolStartedData'
         approval.requested: '#/components/schemas/ApprovalEventData'
         approval.resolved: '#/components/schemas/ApprovalEventData'
         notification.created: '#/components/schemas/NotificationCreatedData'
         pong: '#/components/schemas/PongData'
         error: '#/components/schemas/ErrorData'
+
+    ToolStartedData:
+      type: object
+      required: [conversation_id, task_id, tool_name, text]
+      properties:
+        conversation_id:
+          type: string
+        task_id:
+          type: string
+        tool_name:
+          type: string
+        text:
+          type: string
+          description: 상태 줄에 보일 글. 웹페이지는 사이트 이름만 적고 전체 주소는 넣지 않는다
+          examples: ["웹페이지 읽기 · search.naver.com"]
 
     SessionReadyData:
       type: object

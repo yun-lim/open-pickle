@@ -26,7 +26,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -113,6 +113,9 @@ class ModelProvider(ABC):
         """토큰/청크 스트림. async generator 로 구현한다."""
         raise NotImplementedError
 
+    async def close(self) -> None:
+        """열어 둔 연결을 닫는다."""
+
 
 class StubProvider(ModelProvider):
     """키 없이도 동작하는 결정적 더미 프로바이더 (개발·데모·CI용)."""
@@ -156,8 +159,16 @@ class DeepSeekProvider(ModelProvider):
         self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None
     ) -> None:
         self._settings = settings
-        self._transport = transport
         self.model = settings.deepseek_model
+        # 질문 하나에 모델을 여러 번 부른다. 연결을 다시 맺는 시간이 매번 붙지 않게 이어서 쓴다.
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(settings.request_timeout_seconds, connect=10.0),
+            transport=transport,
+            limits=httpx.Limits(keepalive_expiry=120),
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
 
     def configured(self) -> bool:
         return bool(self._settings.deepseek_api_key) and not self._settings.force_stub_models
@@ -192,18 +203,26 @@ class DeepSeekProvider(ModelProvider):
             raise ProviderNotConfigured(self.name)
         url = f"{self._settings.deepseek_base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {self._settings.deepseek_api_key}"}
-        timeout = httpx.Timeout(self._settings.request_timeout_seconds, connect=10.0)
+        http_request = self._client.build_request(
+            "POST", url, headers=headers, json=self._payload(request)
+        )
         try:
-            async with (
-                httpx.AsyncClient(timeout=timeout, transport=self._transport) as client,
-                client.stream(
-                    "POST", url, headers=headers, json=self._payload(request)
-                ) as response,
-            ):
+            try:
+                response = await self._client.send(http_request, stream=True)
+            except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
+                # 쉬는 동안 상대가 끊은 연결을 골랐을 수 있다. 응답이 시작되기 전이라 한 번만 다시 보낸다.
+                response = await self._client.send(http_request, stream=True)
+            async with aclosing(response):
                 if response.status_code != 200:
                     raise ProviderError(_describe_status(response.status_code))
-                async for chunk in _parse_stream(response.aiter_lines()):
+                lines = response.aiter_lines()
+                async for chunk in _parse_stream(lines):
                     yield chunk
+                # [DONE] 뒤의 끝 표시까지 읽어야 이 연결을 다시 쓸 수 있다.
+                with suppress(TimeoutError, httpx.HTTPError):
+                    async with asyncio.timeout(1):
+                        async for _ in lines:
+                            pass
         except httpx.TimeoutException as exc:
             raise ProviderError("모델 응답이 너무 늦어 중단했습니다") from exc
         except httpx.HTTPError as exc:
@@ -318,6 +337,10 @@ class ModelRouter:
     @property
     def providers(self) -> list[ModelProvider]:
         return list(self._providers.values())
+
+    async def close(self) -> None:
+        for provider in self._providers.values():
+            await provider.close()
 
     @property
     def is_stub_only(self) -> bool:
