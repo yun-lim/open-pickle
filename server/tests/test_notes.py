@@ -20,6 +20,17 @@ from .test_answer_notifications import wait_for_outbox
 from .test_runtime import wait_for_task, wait_until_idle
 
 
+@pytest.fixture(autouse=True)
+def really_said(monkeypatch, request):
+    """고른 사실을 하나씩 다시 묻는 답. "asks" 표시가 없는 시험은 모두 맞다고 본다."""
+    if "asks" not in request.keywords:
+
+        async def yes(*_):
+            return True
+
+        monkeypatch.setattr(notes_module.Notes, "_really_said", yes)
+
+
 def store_of(client):
     return client.app.state.runtime.store
 
@@ -353,6 +364,53 @@ def test_a_backlog_longer_than_one_page_is_read_from_the_start(deepseek, monkeyp
     assert [folded.count(f"말 {n}.") for n in range(20)] == [1] * 18 + [0] * 2
 
 
+def test_many_schedule_results_without_a_word_from_the_user_are_folded(
+    deepseek, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(notes_module, "BATCH_MESSAGES", 8)
+    monkeypatch.setattr(notes_module, "SUMMARIZE_AT_MESSAGES", 6)
+    monkeypatch.setattr(notes_module, "KEEP_MESSAGES", 4)
+    client, sent = deepseek([text_reply("요약")])
+    store = store_of(client)
+
+    async def results():
+        for n in range(10):
+            task = await store.create_task(
+                kind="chat", conversation_id=MAIN_CONVERSATION_ID, title="[스케줄] 물"
+            )
+            await store.add_message(MAIN_CONVERSATION_ID, "tool", "search: 물", task_id=task.id)
+            await store.add_message(MAIN_CONVERSATION_ID, "assistant", f"결과 {n}.", task_id=task.id)
+
+    client.portal.call(results)
+    tidy(client)
+    folded = "".join(m["messages"][1]["content"] for m in sent)
+    assert [folded.count(f"결과 {n}.") for n in range(10)] == [1] * 8 + [0] * 2
+
+
+def test_deleting_does_not_wait_for_tidying_that_has_not_started(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("[]")])
+    notes = client.app.state.runtime.notes
+    say(client, ("하나", "둘"))
+
+    async def delete_with_one_waiting():
+        async with notes._lock:
+            waiting = asyncio.create_task(notes.tidy(MAIN_CONVERSATION_ID))
+            await asyncio.sleep(0)
+
+            async def pause():
+                async with notes.paused():
+                    pass
+
+            pausing = asyncio.create_task(pause())
+            await asyncio.sleep(0)
+        await asyncio.gather(waiting, pausing)
+
+    client.portal.call(delete_with_one_waiting)
+    assert sent == []
+    tidy(client)
+    assert len(sent) == 1, "지우기가 끝나면 다시 정리한다"
+
+
 @pytest.mark.parametrize("step", [0, 1], ids=["memory", "summary"])
 def test_a_conversation_deleted_while_tidying_leaves_nothing(deepseek, small, step):  # noqa: F811
     fact = {"quote": "질문 0", "fact": "사용자는 지운 말을 했다"}
@@ -432,6 +490,20 @@ def test_facts_said_in_passing_are_remembered(deepseek):  # noqa: F811
     assert "비서가 한 말" not in str(sent), "비서의 답에서는 기억을 고르지 않는다"
     tidy(client)
     assert len(sent) == 1, "이미 본 말은 다시 보지 않는다"
+
+
+@pytest.mark.asks
+@pytest.mark.parametrize(("verdict", "kept"), [("맞음", True), ("아님", False), ("글쎄요", False)])
+def test_each_picked_fact_is_asked_about_once_more(deepseek, verdict, kept):  # noqa: F811
+    said, fact = "나는 비행기 조종사야 라고 하면 뭐라고 답해?", "사용자는 비행기 조종사이다"
+    client, sent = deepseek(
+        [facts({"quote": "나는 비행기 조종사야", "fact": fact}), text_reply(verdict)]
+    )
+    say(client, (said, "멋진 직업이라고 답하겠습니다."))
+    tidy(client)
+    assert memories(client) == ([fact] if kept else [])
+    assert sent[1]["messages"][1]["content"] == f"[말] {said}\n[사실] {fact}"
+    assert notes_of(client).learned_until is not None, "아니라고 했으면 다시 묻지 않는다"
 
 
 @pytest.mark.parametrize(("verdict", "replaced"), [("바뀜", True), ("그대로", False), ("글쎄요", False)])
@@ -522,6 +594,64 @@ def test_a_correction_the_user_made_at_once_is_not_undone(deepseek):  # noqa: F8
     assert memories(client) == ["사용자는 대전에 산다"]
     asked = sent[0]["messages"][1]["content"]
     assert f"({notes_module.HANDLED}) 아니다 대전으로 이사했어" in asked
+
+
+@pytest.mark.parametrize("corrected", ["사용자는 대전에 산다", None])
+def test_a_memory_changed_while_the_model_thinks_is_left_alone(deepseek, corrected):  # noqa: F811
+    fact = {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다", "number": 1}
+    client, sent = deepseek([facts(fact), text_reply("바뀜")])
+    runtime = client.app.state.runtime
+    old = client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"}).json()
+    say(client, ("나 이번에 부산으로 이사했어", "축하합니다"))
+    answer = runtime.router.stream
+
+    async def change_while_answering(request):
+        async for chunk in answer(request):
+            if len(sent) == 2:
+                if corrected:
+                    await runtime.store.update_memory(old["id"], corrected)
+                else:
+                    await runtime.store.delete_memory(old["id"])
+            yield chunk
+
+    runtime.router.stream = change_while_answering
+    tidy(client)
+    assert len(sent) == 2 and memories(client) == ([corrected] if corrected else [])
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_the_later_of_two_changes_to_one_memory_wins(deepseek, order):  # noqa: F811
+    picked = [
+        {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다", "number": 1},
+        {"quote": "대전으로 이사했어", "fact": "사용자는 대전에 산다", "number": 1},
+    ]
+    client, _ = deepseek([facts(*picked[::order]), text_reply("바뀜")])
+    client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"})
+    say(client, ("나 부산으로 이사했어", "네"), ("아니다 잘못 말했네 대전으로 이사했어", "네"))
+    tidy(client)
+    assert memories(client) == ["사용자는 대전에 산다"]
+
+
+def test_a_memory_saved_while_the_model_thinks_is_seen_before_choosing_again(
+    deepseek,  # noqa: F811
+):
+    fact = {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다"}
+    client, sent = deepseek([facts(fact), text_reply("[]")])
+    runtime = client.app.state.runtime
+    say(client, ("나 이번에 부산으로 이사했어", "축하합니다"))
+    answer = runtime.router.stream
+
+    async def save_while_answering(request):
+        async for chunk in answer(request):
+            if len(sent) == 1 and not await runtime.store.list_memories():
+                await runtime.store.add_memory("사용자는 대전에 산다")
+            yield chunk
+
+    runtime.router.stream = save_while_answering
+    tidy(client)
+    assert memories(client) == ["사용자는 대전에 산다"] and notes_of(client).learned_until is None
+    tidy(client)
+    assert "1. 사용자는 대전에 산다" in sent[1]["messages"][1]["content"]
 
 
 def test_a_backlog_still_lets_later_words_change_earlier_ones(deepseek, monkeypatch):  # noqa: F811
@@ -621,6 +751,7 @@ def test_what_the_user_just_said_needs_no_second_look(make_client, content, aske
         ("아침 날씨", "아침 날씨 이제 그만 보내 줘", True),
         ("약 먹기", "약국에서 온 메일에 먹기 전 주의할 점이 뭐래?", False),
         ("약 먹기", "약 먹기 스케줄은 끄지 마", False),
+        ("약 먹기", "약 꺼내 먹기 전에 뭘 조심해?", False),
         ("메일 요약", "새 메일을 요약해 줘", False),
     ],
 )

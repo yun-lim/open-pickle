@@ -7,7 +7,6 @@ It never contacts an external backend or uses a real token.
 """
 import argparse
 import asyncio
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -21,30 +20,46 @@ from aiohttp import web
 APP = "com.openpickle.app"
 ACTIVITY = f"{APP}/.MainActivity"
 PORT = 18745
+CHAT = "conv_main"
 TOKEN = "synthetic-ui-smoke-only"
 EMPTY = "메시지를 입력해 대화를 시작하세요."
 
 
 class Fixture:
     def __init__(self):
-        self.rows = defaultdict(list)
+        self.rows = []
         self.sockets = set()
         self.posts = []
         self.requests = []
+        self.older_allowed = asyncio.Event()
 
-    def add(self, chat, role, text):
-        row = dict(id=f"{chat}-{len(self.rows[chat]) + 1}", conversation_id=chat, role=role, text=text)
-        self.rows[chat].append(row)
+    def add(self, role, text, days_ago=0):
+        sent = datetime.now(timezone.utc) - timedelta(days=days_ago)
+        row = dict(id=f"msg-{len(self.rows) + 1}", conversation_id=CHAT, role=role, text=text, created_at=sent.isoformat())
+        self.rows.append(row)
         return row
+
+    def page(self, limit, cursor):
+        end = next((i for i, row in enumerate(self.rows) if row["id"] == cursor), len(self.rows))
+        start = max(0, end - limit)
+        items = self.rows[start:end]
+        return dict(items=items, next_cursor=items[0]["id"] if start else None)
 
     async def emit(self, event, data):
         for socket in tuple(self.sockets):
             if not socket.closed:
-                await socket.send_json(dict(type=event, data=data))
+                await socket.send_json(dict(type=event, ts=datetime.now(timezone.utc).isoformat(), data=data))
 
-    async def reply(self, chat, text):
-        row = self.add(chat, "assistant", text)
-        await self.emit("chat.completed", dict(conversation_id=chat, task_id="fake", message_id=row["id"], text=text))
+    async def reply(self, text, task="fake"):
+        row = self.add("assistant", text)
+        await self.emit("chat.completed", dict(conversation_id=CHAT, task_id=task, message_id=row["id"], text=text))
+
+    async def result_during_answer(self):
+        """A scheduled result lands while an answer is still being written."""
+        for delta in ("half-", "answer"):
+            await self.emit("chat.delta", dict(conversation_id=CHAT, task_id="fake", message_id="writing", delta=delta))
+        await self.emit("chat.delta", dict(conversation_id="conv_schedule", task_id="s", message_id="hidden", delta="hidden-draft"))
+        await self.reply("scheduled-result", task="s")
 
     async def handle(self, req):
         if req.headers.get("Authorization") != f"Bearer {TOKEN}":
@@ -62,28 +77,35 @@ class Fixture:
             return socket
         if req.path == "/api/v1/approvals":
             return web.json_response(dict(items=[]))
-        if req.path == "/api/v1/chat/messages" and req.method == "GET":
-            chat = req.query["conversation_id"]
-            self.requests.append(chat)
-            return web.json_response(dict(items=self.rows[chat][-int(req.query["limit"]):], next_cursor=None))
+        if req.path == "/api/v1/conversations/main":
+            return web.json_response(dict(id=CHAT))
+        if req.path == f"/api/v1/conversations/{CHAT}/messages":
+            cursor = req.query.get("cursor")
+            self.requests.append(cursor or "latest")
+            if cursor:
+                await self.older_allowed.wait()
+            return web.json_response(self.page(int(req.query["limit"]), cursor))
         if req.path == "/api/v1/chat/messages" and req.method == "POST":
             payload = await req.json()
             self.posts.append(payload)
             text = payload["text"]
             if text == "reject-smoke":
                 return web.json_response(dict(error=dict(code="validation_error", message="synthetic rejection")), status=422)
-            chat = payload.get("conversation_id") or f"chat-{len(self.rows) + 1}"
-            row = self.add(chat, "user", text)
+            if payload.get("conversation_id") != CHAT:
+                raise web.HTTPNotFound()
             if text == "history-smoke":
                 for i in range(1, 161):
-                    self.add(chat, "assistant" if i % 2 else "user", f"history-row-{i:03d}")
+                    self.add("assistant" if i % 2 else "user", f"history-row-{i:03d}", days_ago=1 if i <= 60 else 0)
+            row = self.add("user", text)
             # REST acceptance can be broadcast before the REST receipt (Capy #42).
-            await self.emit("chat.accepted", dict(conversation_id=chat, task_id="fake", message_id=row["id"]))
+            await self.emit("chat.accepted", dict(conversation_id=CHAT, task_id="fake", message_id=row["id"]))
             async def send_reply():
                 await asyncio.sleep(0.4)
-                await self.reply(chat, f"reply-{text}")
+                await self.reply(f"reply-{text}")
             asyncio.create_task(send_reply())
-            return web.json_response(dict(message_id=row["id"], conversation_id=chat, run_id="fake", task_id="fake", status="queued"), status=202)
+            return web.json_response(dict(
+                message_id=row["id"], conversation_id=CHAT, run_id="fake", task_id="fake", status="queued", created_at=row["created_at"],
+            ), status=202)
         raise web.HTTPNotFound()
 
 
@@ -143,6 +165,11 @@ class Device:
             if (n.get("text") or "").startswith("history-row-")
         }
 
+    def swipe_down(self):
+        width, height = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
+        self.shell("input", "swipe", str(width // 2), str(height * 3 // 10), str(width // 2), str(height * 7 // 10), "400")
+        time.sleep(2)  # Compare the settled viewport, not two frames of the same fling.
+
     def shot(self, name):
         (self.evidence / f"{name}.png").write_bytes(self.adb("exec-out", "screencap", "-p"))
 
@@ -164,25 +191,25 @@ class Device:
         self.shot("01-empty-light")
         self.tell("history-smoke")
         self.find("reply-history-smoke")
-        self.find("history-row-160")
         self.shell("am", "force-stop", APP)
         self.launch()
         self.find("history-row-160")
-        self.check(fixture.requests.count("chat-1") >= 2, "same long history restored after process restart")
+        self.check(fixture.requests.count("latest") >= 2, "same chat restored after process restart")
+        self.check(set(fixture.requests) == {"latest"}, "older messages are not loaded before scrolling up")
+        labels = {n.get("content-desc") for n in self.nodes()}
+        self.check("서버 연결 설정" in labels and not labels & {"새 대화", "대화 목록"}, "there is only one chat")
         self.shell("settings", "put", "system", "user_rotation", "1")
         self.find("reply-history-smoke")
-        self.check(fixture.requests.count("chat-1") >= 3, "same history loaded after rotation")
+        self.check(fixture.requests.count("latest") >= 3, "same history loaded after rotation")
         self.shell("settings", "put", "system", "user_rotation", "0")
         self.find("history-row-160")
         self.shell("cmd", "uimode", "night", "yes")
         self.find("history-row-160")
         self.shot("02-restored-dark")
-        width, height = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
-        self.shell("input", "swipe", str(width // 2), str(height * 3 // 10), str(width // 2), str(height * 7 // 10), "400")
-        time.sleep(2)  # Compare the settled viewport, not two frames of the same fling.
+        self.swipe_down()
         before = self.reading_rows()
         self.check(bool(before) and "history-row-160" not in before, "moved up from latest in long history")
-        asyncio.run_coroutine_threadsafe(fixture.reply("chat-1", "fixture-tail-arrival"), loop).result(5)
+        asyncio.run_coroutine_threadsafe(fixture.reply("fixture-tail-arrival"), loop).result(5)
         after = self.reading_rows()
         shared = before.keys() & after.keys()
         self.check(bool(shared) and "history-row-160" not in after and all(before[row] == after[row] for row in shared),
@@ -201,19 +228,42 @@ class Device:
         shared = after.keys() & restored.keys()
         self.check(bool(shared) and all(abs(after[row] - restored[row]) <= 4 for row in shared),
                    "reader returns to the same rows after an approval")
-        self.tap("새 대화")
-        self.find(EMPTY)
-        self.shot("03-empty-dark")
+        for _ in range(20):
+            self.swipe_down()
+            if any(n.get("text") == "앞의 대화를 불러오는 중…" for n in self.nodes()):
+                break
+        before = self.reading_rows()
+        loop.call_soon_threadsafe(fixture.older_allowed.set)
+        time.sleep(3)
+        after = self.reading_rows()
+        shared = before.keys() & after.keys()
+        self.check(bool(shared) and all(abs(before[row] - after[row]) <= 4 for row in shared),
+                   "reader stays on the same rows when older messages load")
+        days = set()
+        for _ in range(40):
+            nodes = self.nodes()
+            days |= {n.get("text") for n in nodes if re.fullmatch(r"(\d+년 )?\d+월 \d+일 .요일", n.get("text") or "")}
+            rows = sorted(int(row[-3:]) for row in self.reading_rows())
+            self.check(rows == list(range(rows[0], rows[-1] + 1)), f"no missing row between {rows[0]} and {rows[-1]}")
+            if rows[0] == 1:
+                break
+            self.swipe_down()
+        self.check(rows[0] == 1 and len(days) == 2, "the whole history opens with one line per day")
+        self.shot("03-first-messages-dark")
         self.tell("reject-smoke")
         self.find("전송되지 않음")
         self.tell("next-smoke")
         self.find("reply-next-smoke")
         self.check([p["text"] for p in fixture.posts] == ["history-smoke", "reject-smoke", "next-smoke"], "new input works after rejection; no automatic replay")
-        self.tap("대화 목록")
-        self.tap("history-smoke")
-        self.find("fixture-tail-arrival")
-        self.check(fixture.requests[-1] == "chat-1", "chat-list selection reloaded original history")
-        self.shot("04-switched-dark")
+        asyncio.run_coroutine_threadsafe(fixture.result_during_answer(), loop).result(5)
+        top = {label: int(re.findall(r"\d+", self.find(label).get("bounds"))[1]) for label in ("scheduled-result", "half-answer")}
+        self.check(top["scheduled-result"] < top["half-answer"], "a scheduled result does not split the answer being written")
+        self.check(all(n.get("text") != "hidden-draft" for n in self.nodes()), "background drafts stay out of the chat")
+        self.shell("input", "keyevent", "KEYCODE_HOME")
+        fixture.add("assistant", "arrived-while-away")
+        self.launch()
+        self.find("arrived-while-away")
+        self.shot("04-back-from-home-dark")
 
 
 async def main():
