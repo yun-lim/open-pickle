@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -30,8 +32,30 @@ def _no_waiting_for_a_busy_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.router.model_router.RETRY_DELAYS", (0.0, 0.0, 0.0))
 
 
-async def _reset_database() -> None:
+@pytest.fixture(scope="session")
+def own_database_url() -> str:
+    """나눠 돌리면(pytest -n) 프로세스마다 다른 DB 를 쓴다. 시험마다 표를 비우기 때문이다."""
+    assert DATABASE_URL
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if worker is None:
+        return DATABASE_URL
+    address = urlsplit(DATABASE_URL)
+    name = f"{address.path.removeprefix('/')}_{worker}"
+    asyncio.run(_create_database(name))
+    return urlunsplit(address._replace(path=f"/{name}"))
+
+
+async def _create_database(name: str) -> None:
     conn = await asyncpg.connect(DATABASE_URL)
+    try:
+        with suppress(asyncpg.DuplicateDatabaseError):
+            await conn.execute(f'CREATE DATABASE "{name}"')
+    finally:
+        await conn.close()
+
+
+async def _reset_database(url: str) -> None:
+    conn = await asyncpg.connect(url)
     try:
         await conn.execute(SCHEMA.read_text(encoding="utf-8"))
         await conn.execute(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE")
@@ -40,10 +64,9 @@ async def _reset_database() -> None:
 
 
 @pytest.fixture
-def database_url() -> str:
-    assert DATABASE_URL
-    asyncio.run(_reset_database())
-    return DATABASE_URL
+def database_url(own_database_url: str) -> str:
+    asyncio.run(_reset_database(own_database_url))
+    return own_database_url
 
 
 def build_client(**overrides: object) -> TestClient:
