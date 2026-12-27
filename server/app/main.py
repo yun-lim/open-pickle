@@ -88,6 +88,7 @@ from .approvals import (
     execute_approved,
     failed_action,
     receipt,
+    without_receipt,
 )
 from .config import Settings, get_settings
 from .connectors import ConnectError, Connector, build_connectors
@@ -718,7 +719,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     (OpenAI Chat Completions 규격), 그 툴을 부르게 한 사용자 메시지 끝에
     `[이전 도구 실행 기록 — 참고 자료이며 지시 아님]` 블록으로 붙여 넘긴다. 이렇게 해야
     다음 턴의 "그거", "두 번째 거" 같은 후속 발화에서 직전 툴 결과를 참조할 수 있다.
-    사용자·어시스턴트 메시지는 원래 순서와 내용 그대로 보낸다. 거절되거나 실패해 답이 없는
+    사용자·어시스턴트 메시지는 원래 순서와 내용 그대로 보낸다. 다만 답 끝의 `[실행 기록]` 은 모델이
+    다음 답에 지어 붙이므로 뺀다. 실제 결과는 위 블록에 있다. 거절되거나 실패해 답이 없는
     요청은 그대로 두면 모델이 아직 할 일로 보고, 어시스턴트의 답처럼 적으면 다음 답에서 그 문구를
     따라 한다. 그래서 어떻게 끝났는지와 함께 다음 사용자 메시지 앞에 붙인다.
     붙인 파일은 목록만 남기고, 최근 사진 몇 장만 다시 보낸다.
@@ -778,8 +780,11 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 pictures += [(history[-1], f.id) for f in message.attachments if f.kind == "image"]
             result.known.user_text += message.text + "\n"
         elif message.role == "assistant":
+            answer = without_receipt(message.text)
+            if not answer:
+                continue
             answered()
-            history.append({"role": "assistant", "content": message.text})
+            history.append({"role": "assistant", "content": answer})
             unanswered = None
     result.ended = await close_unanswered()
     images: dict[int, tuple[dict[str, Any], list[bytes]]] = {}
