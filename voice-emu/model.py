@@ -1,7 +1,7 @@
 """Scratch: 앱 시험용 가짜 모델 서버. 말로 물었다는 안내가 왔는지 남기고 정해 둔 답을 준다."""
 import json, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-WEATHER = "**내일 오후 3시~6시**에 비가 옵니다 ☔\n\n- 우산을 챙기세요\n- [기상청 날씨누리](https://www.weather.go.kr/w/index.do)에서 더 볼 수 있습니다\n\n근거: https://www.weather.go.kr/w/index.do"
+WEATHER = "**내일 오후 3시~6시**에 비가 옵니다 ☔\n\n- 우산을 챙기세요\n- [네이버 날씨](https://search.naver.com/search.naver?query=날씨)에서 더 볼 수 있습니다\n\n근거: https://search.naver.com/search.naver?query=날씨"
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):

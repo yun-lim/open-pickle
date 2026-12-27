@@ -72,7 +72,7 @@ def wait_line(pattern, since, t=20):
             if re.search(pattern, l): return l
         time.sleep(.4)
 def model(): return [json.loads(l) for l in open("model.log") if l.startswith("{")]
-def users(): return [m["content"] for m in messages() if m["role"] == "user"]
+def users(): return [m["text"] for m in messages() if m["role"] == "user"]
 def any_in(s, words): return any(words in x for x in s)
 MIC = "^말로 입력$"
 def listen(): n = len(heard()); tap(MIC); return wait_line("^listen", n, 10)
@@ -100,7 +100,7 @@ def main():
     fake(partial="내일 파주 날씨 알려 주고 우산이 필요한지도 말해 줘"); time.sleep(.6); shot("07-partial-long"); n = len(heard())
     fake(final="내일 파주 날씨 알려 줘"); line = wait_line("^read lang", n); time.sleep(.5); shot("08-reading"); s = seen()
     log("the question is sent as said", users()[base:] == ["내일 파주 날씨 알려 줘"], users()); log("the server knows it was spoken", model()[-1]["spoken"], model()[-1])
-    log("the answer is read without links or marks", line and "내일 오후 3시에서 6시에 비가 옵니다" in line and "우산을 챙기세요" in line and "기상청 날씨누리에서" in line and not re.search(r"http|weather|[*]|☔|근거", line), line)
+    log("the answer is read without links or marks", line and "내일 오후 3시에서 6시에 비가 옵니다" in line and "우산을 챙기세요" in line and "네이버 날씨에서" in line and not re.search(r"http|naver|열어 보지|[*]|☔|근거", line), line)
     log("the screen says it is reading and shows the full answer", any_in(s, "답을 읽고 있습니다") and any_in(s, "근거"), s)
     n = len(heard()); tap("^멈추기$"); line = wait_line("hush|stopped=true", n, 6); s = seen(); log("reading stops at once", line and not any_in(s, "답을 읽고 있습니다"), (line, s))
     # 4. 끝까지 읽으면 줄이 사라진다

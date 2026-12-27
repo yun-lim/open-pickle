@@ -217,6 +217,8 @@ internal class VoiceOutput(private val context: Context) {
 
 private const val LINK = '\u0000'
 private const val LINK_LABEL_MAX_CHARS = 12
+// 서버가 링크 뒤에 붙이는 표시. 주소를 읽지 않으므로 함께 뺀다.
+private const val UNSEEN = "(열어 보지 못한 주소)"
 private val symbols = Regex("""[\p{So}&&[^°℃]]|[\uFE0F\u200D•]""")
 private val span = Regex("""(?<=[\d시분일월년])\s*[~∼]\s*(?=[\d가-힣])""")
 private val sentenceEnd = Regex("""(?<=[.!?…])\s+|\n+""")
@@ -233,7 +235,7 @@ internal fun spokenText(reply: String): String {
             ReplyBlock.Rule -> ""
         }
     }
-    val lines = text.replace(symbols, "").replace(span, "에서 ").lines()
+    val lines = text.replace(UNSEEN, "").replace(symbols, "").replace(span, "에서 ").lines()
         // "근거: 주소" 처럼 주소를 빼면 이름표만 남는 줄은 읽지 않는다.
         .filterNot { LINK in it && it.count(Char::isLetterOrDigit) <= LINK_LABEL_MAX_CHARS }
         .map { it.replace("$LINK", "").replace(Regex("""\(\s*\)"""), "").replace(Regex("""\s+"""), " ").trim() }
