@@ -205,6 +205,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_EVENT_BUS` | 이벤트 버스: `memory`(기본, 인프로세스) 또는 `redis`(Redis Streams, `OPEN_PICKLE_REDIS_URL` 사용) |
 | `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
 | `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
+| `OPEN_PICKLE_MODEL_MAX_CONCURRENT` | 한 모델 서버에 한 번에 보내는 요청 수. 기본 1, `0` 이면 제한하지 않는다. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다 |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 만료 시 기본 거절 |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |

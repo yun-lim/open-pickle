@@ -85,6 +85,7 @@
 | `app/store.py` | 대화·메시지·태스크·승인·기기·알림 저장 | 인메모리 또는 Postgres (`OPEN_PICKLE_STORE`) |
 | `app/events.py` | 이벤트 팬아웃 (세션/태스크/승인/알림) | 인프로세스 pub/sub(기본) + Redis Streams 선택 |
 | `app/router/model_router.py` | BYOK 프로바이더 인터페이스와 라우팅 | Stub/DeepSeek/GeminiLive 구현·스텁 |
+| `app/router/line.py` | 한 모델 서버로 가는 요청의 순서 (§3.3) | 동작 |
 | `app/tools/browser_worker.py` | Playwright 브라우저 자동화 | 인터페이스 + 기본 구현 (Day 6 승인 연동) |
 
 - **배포**: `docker compose up --build` → `api` + `postgres(pgvector/pgvector:pg16)` + `redis:7-alpine`.
@@ -108,6 +109,11 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **스텁 모드**: 키가 없거나 `OPEN_PICKLE_FORCE_STUB_MODELS=true` 면 `StubProvider` 가 스트리밍 응답을 만들어 준다 → 키 없이도 앱·API·승인 흐름을 끝까지 데모할 수 있다.
 - **DeepSeek 프로바이더**: OpenAI 호환 `/chat/completions` SSE 스트리밍(`httpx`). 모델 ID 는 `OPEN_PICKLE_DEEPSEEK_MODEL` 로 교체.
 - **모델 서버가 바쁠 때**: 429 와 5xx 는 답이 시작되기 전에 2, 5, 10초(상대가 `Retry-After` 를 주면 그만큼, 최대 20초) 기다려 세 번까지 다시 보낸다. 이 시간도 `agent_max_seconds` 에 들어간다.
+- **한 번에 보내는 요청 수** (`app/router/line.py`): 요청을 한 번에 하나만 받는 키가 있어, 같은 프로바이더로 가는 요청을 `OPEN_PICKLE_MODEL_MAX_CONCURRENT`(기본 1, 0이면 제한 없음)개까지만 보내고 나머지는 줄을 세운다. 스텁은 줄을 서지 않는다. 줄은 프로세스 안에만 있으므로 런타임을 둘 띄우거나 같은 키를 다른 곳에서 쓰면 429 가 날 수 있고, 그때는 위의 다시 보내기에 맡긴다.
+  - **순서**: 채팅(뜻으로 찾기와 답 확인 포함), 예약 실행, 맡긴 일, 기억 정리. 부르는 쪽이 자기 태스크에서 `working_on` 으로 정하고, 정하지 않으면 채팅으로 본다. 같은 종류는 온 순서대로다.
+  - **끊기**: 채팅이 왔는데 맡긴 일이나 정리가 자리를 쓰고 있으면 그 요청을 끊고, 채팅 뒤에 같은 요청만 다시 보낸다. 끝난 툴은 다시 실행하지 않는다. 두 일의 답은 다 받은 뒤에 넘기므로 앞부분이 두 번 나오지 않는다. 한 요청은 세 번까지만 끊고 그 뒤로는 채팅이 기다린다. 채팅은 툴을 실행하고 곧 다시 물으므로, 채팅 요청이 끝난 뒤 3초 동안은 두 일을 시작하지 않는다. 예약 실행은 끊지 않는다.
+  - **자리**: 답을 다 받거나, 실패하거나, 부른 쪽이 그만두면 돌려준다. 답은 따로 도는 태스크가 읽으므로 답을 읽는 도중에 모델을 또 불러도 멈추지 않는다.
+  - **시간 상한**: 줄에서 기다린 시간과 끊겨서 버린 시간은 채팅의 `agent_max_seconds`, 정리의 60초, 뜻으로 찾기의 8초에 넣지 않는다. 다만 뜻으로 찾기가 기다린 시간은 그 툴을 부른 답의 `agent_max_seconds` 에는 들어간다.
 - **Gemini Live 프로바이더**: 실시간 음성 세션용. `POST /api/v1/voice/sessions` 가 단기 토큰·릴레이 주소를 발급하고 `/ws/voice` 가 오디오를 중계한다 (Day 5 연결).
 - **키 보관**: `.env` (또는 배포 시 시크릿 저장소). `/api/v1/models` 는 `configured` 불리언만 노출하고 키 값은 절대 반환하지 않는다.
 - **비용·한도**: 프로바이더별 토큰 사용량(`ModelChunk.usage`)을 메시지/감사 로그에 남겨 사용자가 직접 통제한다 (Week 2).
