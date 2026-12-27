@@ -102,6 +102,8 @@ class ToolOutcome:
     images: tuple[bytes, ...] = ()
     # 이미 한 일을 되풀이하지 않으려고 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
     skipped: bool = False
+    # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
+    target: str | None = None
 
 
 class ToolRegistry:
@@ -230,7 +232,8 @@ def build_default_registry(
                 default_max_results=DEFAULT_MAX_RESULTS,
             )
         )
-    # 날씨·장소 툴은 레지스트리를 만들 때 들여와, 다른 툴 모듈과 import 블록이 부딪히지 않게 한다.
+    # 날씨·장소·계산 툴은 레지스트리를 만들 때 들여와, 다른 툴 모듈과 import 블록이 부딪히지 않게 한다.
+    from .calculator import build_calculator_tool
     from .places import build_places_tools
     from .weather import build_weather_tool
 
@@ -256,6 +259,7 @@ def build_default_registry(
                 handler=_current_time,
                 title="현재 시각 확인",
             ),
+            build_calculator_tool(),
             Tool(
                 spec=ToolSpec(
                     name="browser_open_url",
