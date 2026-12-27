@@ -247,6 +247,10 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(build_schedule_tools(store))
     runtime.tools.extend(build_memory_tools(store, vault.redact))
     runtime.tools.extend(build_file_tools(store, vault.redact))
+    # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
+    from .tools.weather import build_weather_tool
+
+    runtime.tools.register(build_weather_tool(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)

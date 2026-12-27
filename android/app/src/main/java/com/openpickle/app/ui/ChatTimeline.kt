@@ -54,7 +54,13 @@ internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessag
         .filter { it.text.isNotBlank() }
         .map { ChatBubble(id = it.id, fromUser = it.role == "user", text = it.text) }
     val serverIds = fromServer.mapTo(HashSet()) { it.id }
-    val unmatchedServer = fromServer.toMutableList()
+    val localIds = local.mapTo(HashSet()) { it.id }
+    // Exclude rows we already know by ID. One old identical message is not proof a new draft landed.
+    val unmatchedUserText = fromServer.asSequence()
+        .filter { it.fromUser && it.id !in localIds }
+        .groupingBy { it.text }
+        .eachCount()
+        .toMutableMap()
     val confirmed = mutableSetOf<String>()
     val remainingLocal = mutableListOf<ChatBubble>()
     for (bubble in local) {
@@ -62,9 +68,11 @@ internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessag
             confirmed += bubble.id
             continue
         }
-        val index = unmatchedServer.indexOfFirst { it.fromUser == bubble.fromUser && it.text == bubble.text }
-        if (index >= 0) {
-            unmatchedServer.removeAt(index)
+        val matches = unmatchedUserText[bubble.text] ?: 0
+        if (bubble.fromUser && bubble.id.startsWith("u-") &&
+            bubble.deliveryIssue != ChatDeliveryIssue.Rejected && matches > 0
+        ) {
+            unmatchedUserText[bubble.text] = matches - 1
             confirmed += bubble.id
         } else {
             remainingLocal += bubble
