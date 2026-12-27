@@ -55,6 +55,8 @@ class Tool:
     assess: Callable[[dict[str, Any]], RiskLevel] | None = None
     # 승인 카드와 알림에 보일 짧은 제목. 모델용 설명(spec.description)은 사람에게 보이기엔 길다.
     title: str = ""
+    # 승인 없이도 무언가를 바꾸거나 만드는 툴. 승인이 필요한 툴은 적지 않아도 그렇게 본다.
+    changes: bool = False
     # 결과에 웹페이지처럼 다른 사람이 쓴 글이 섞일 수 있다.
     returns_untrusted: bool = False
     # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
@@ -95,6 +97,11 @@ class ToolRegistry:
         """사용자에게 보일 이름."""
         tool = self._tools.get(name)
         return (tool and tool.title) or name
+
+    def changes(self, name: str) -> bool:
+        """성공하면 읽기만 한 것이 아니라 무언가를 바꾸거나 만드는 툴인지."""
+        tool = self._tools.get(name)
+        return tool is not None and (tool.changes or tool.risk is not RiskLevel.LOW)
 
     def returns_untrusted(self, name: str) -> bool:
         """등록되지 않은 툴이 남긴 기록은 출처를 알 수 없으므로 외부 글로 본다."""

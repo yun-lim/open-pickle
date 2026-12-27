@@ -244,6 +244,24 @@ def test_search_finds_facts_and_past_conversations(deepseek):  # noqa: F811
     ]
 
 
+def test_search_says_which_past_requests_never_happened(deepseek):  # noqa: F811
+    arguments = {"title": "치과", "prompt": "치과 갈 시간", "run_at": "2099-01-01T15:00:00+09:00"}
+    client, sent = deepseek(
+        [
+            tool_reply("create_schedule", json.dumps({**arguments, "schedule_type": "once"})),
+            tool_reply("memory_search", json.dumps({"query": "치과"})),
+            text_reply("잡힌 일정이 없어요"),
+        ]
+    )
+    asked = chat(client, "내일 치과 넣어 줘")
+    task = wait_for_task(client, asked["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "reject")
+    wait_for_task(client, asked["task_id"], "canceled")
+    finish(client, chat(client, "내일 뭐 있어?"))
+    found = sent[2]["messages"][-1]["content"]
+    assert found.endswith("사용자: 내일 치과 넣어 줘 → 하지 않고 끝남: 사용자가 승인을 거절했습니다")
+
+
 def test_search_treats_wildcards_as_text_and_reports_nothing_found(deepseek):  # noqa: F811
     client, _ = deepseek([text_reply("답")])
     finish(client, chat(client, "할인율은 30% 였어"))

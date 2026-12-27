@@ -10,9 +10,10 @@ from contextlib import aclosing
 from dataclasses import dataclass, replace
 from typing import Any
 
+from .answer_check import Doubts, find_doubts, is_ok
 from .approvals import ApprovalDenied, ReceiptGuard, assess_risk, needs_approval, raise_risk
 from .files import with_images
-from .router import Capability, ModelRequest, ModelRouter, ToolCall
+from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
 from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolResult
@@ -99,6 +100,12 @@ class ApprovalGate:
     unattended: bool = False
 
 
+def _text_of(content: str | list[dict[str, Any]]) -> str:
+    if isinstance(content, str):
+        return content
+    return "\n".join(part.get("text", "") for part in content)
+
+
 async def _run_tool(
     registry: ToolRegistry,
     gate: ApprovalGate,
@@ -179,6 +186,7 @@ async def run_agent(
     gate: ApprovalGate,
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
+    on_replace: Callable[[str], Awaitable[None]],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
@@ -194,8 +202,11 @@ async def run_agent(
     known 에 없는 주소를 승인 없이 열지 않는다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
+    다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를 바꾼다.
     """
     known = known or KnownAddresses()
+    for seen in (context, *(_text_of(message["content"]) for message in history)):
+        known.add_text(seen)
     system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
@@ -206,6 +217,11 @@ async def run_agent(
     blocked: dict[str, str] = {}
     wrap_up_from: int | None = None
     screen: dict[str, Any] | None = None
+    done: list[str] = []
+    changed = False
+    # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
+    review: Doubts | None = None
+    draft: str | None = None
 
     def used(clock: asyncio.Timeout) -> float:
         """시간과 토큰 중 더 많이 쓴 쪽의 비율."""
@@ -216,6 +232,10 @@ async def run_agent(
         if part:
             text.append(part)
             await on_text(part)
+
+    async def replace_answer(answer: str) -> None:
+        text[:] = [answer] if answer else []
+        await on_replace(answer)
 
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
@@ -246,26 +266,61 @@ async def run_agent(
                     max_tokens=max(limits.max_tokens - tokens, ANSWER_TOKENS),
                 )
                 step: list[str] = []
+                held: list[str] = []
                 guard = ReceiptGuard()
                 calls: list[ToolCall] = []
                 truncated = False
-                async with aclosing(router.stream(request)) as stream:
-                    async for chunk in stream:
-                        if chunk.text:
-                            if not step and text:
-                                await emit("\n\n")
-                            step.append(chunk.text)
-                            await emit(guard.feed(chunk.text))
-                        calls.extend(chunk.tool_calls)
-                        truncated = truncated or chunk.truncated
-                        tokens += chunk.usage.total if chunk.usage else 0
-                await emit(guard.flush())
+                try:
+                    async with aclosing(router.stream(request)) as stream:
+                        async for chunk in stream:
+                            if chunk.text:
+                                if not step and text and review is None:
+                                    await emit("\n\n")
+                                step.append(chunk.text)
+                                part = guard.feed(chunk.text)
+                                if review is None:
+                                    await emit(part)
+                                else:
+                                    held.append(part)
+                            calls.extend(chunk.tool_calls)
+                            truncated = truncated or chunk.truncated
+                            tokens += chunk.usage.total if chunk.usage else 0
+                except ProviderError:
+                    if review is None:
+                        raise
+                    # 다시 보지 못했을 뿐 답은 있다. 아래에서 사실만 바로잡는다.
+                    held, calls, truncated = [], [], False
+                if review is None:
+                    await emit(guard.flush())
                 if truncated:
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누거나 새 대화에서 다시 시도해 주세요"
                     )
+                if review is not None:
+                    fixed = ("".join(held) + guard.flush()).strip()
+                    if not calls and is_ok(fixed):
+                        return "".join(text)
+                    if fixed or calls:
+                        await replace_answer(fixed)
+                    review = None
                 if not calls:
-                    return "".join(text)
+                    answer = "".join(text)
+                    if draft is not None and is_ok(answer):
+                        # 툴로 확인해 보고 고칠 것이 없다고 했다.
+                        answer = draft
+                        await replace_answer(answer)
+                    doubts = find_doubts(answer, changed, known)
+                    if not doubts:
+                        return answer
+                    if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
+                        await replace_answer(doubts.settle(answer))
+                        return "".join(text)
+                    review, draft = doubts, answer
+                    messages += [
+                        {"role": "assistant", "content": answer},
+                        {"role": "system", "content": doubts.note(done)},
+                    ]
+                    continue
                 again = next((call.name for call in calls if call.name in blocked), None)
                 if again is not None:
                     raise LimitExceeded(
@@ -304,6 +359,10 @@ async def run_agent(
                     outcome = replace(outcome, content=redact(outcome.content))
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)
+                    known.add_text(outcome.content)
+                    if outcome.ok:
+                        done.append(registry.title(call.name))
+                        changed = changed or registry.changes(call.name)
                     await on_tool(outcome)
                     result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
                     messages.append(result)

@@ -136,6 +136,9 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
         ):
             who = "사용자" if message.role == "user" else "비서"
             snippet = _snippet(message.text, terms)
+            task = await store.get_task(message.task_id) if message.task_id else None
+            if message.role == "user" and task is not None and task.error:
+                snippet += f" → 하지 않고 끝남: {task.error}"
             lines.append(f"- 대화 {_day(message.created_at)} {who}: {snippet}")
         return "\n".join(lines) if lines else "찾은 기록이 없습니다"
 
@@ -163,6 +166,7 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
             s.RiskLevel.LOW,
             save,
             title="기억 저장",
+            changes=True,
             confirm_after_untrusted=True,
             optional=True,
         ),
@@ -191,6 +195,7 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
                 "memory_search",
                 "저장한 기억과 지난 대화 전체에서 낱말로 찾는다. 뜻이 아니라 글자를 찾으므로 "
                 "조사를 뺀 핵심 낱말과 비슷한 말을 띄어쓰기로 여러 개 넣는다. "
+                "부탁한 말이 나와도 실제로 됐다는 뜻은 아니므로, 일정이나 스케줄이 있는지는 그 툴로 확인한다. "
                 "예: '제주 여행 숙소 호텔'",
                 {
                     "type": "object",
