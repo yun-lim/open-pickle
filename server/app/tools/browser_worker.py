@@ -287,10 +287,13 @@ LINKS_JS = """
 limit => {
   const here = location.href.split('#')[0], found = new Map();
   for (const a of document.querySelectorAll('a[href]')) {
-    const text = (a.innerText || a.title || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    const text = (a.innerText || a.title || '').replace(/\\s+/g, ' ')
+      .replace(/ ?새 ?창 ?(에서 )?열림/g, '').trim().slice(0, 80);
     const url = a.href.split('#')[0];
     if (!text || url === here || !/^https?:/.test(url) || url.length > 300) continue;
-    if (!found.has(url) || found.get(url).length < text.length) found.set(url, text);
+    // 같은 기사로 가는 링크는 제목, 요약, 댓글 순으로 여럿일 때가 많다. 먼저 나온 긴 글을 쓴다.
+    const known = found.get(url) || '';
+    if (known.length < 12 && known.length < text.length) found.set(url, text);
   }
   const links = [...found].map(([url, text]) => ({text, url}));
   const isTitle = link => link.text.length >= 12;

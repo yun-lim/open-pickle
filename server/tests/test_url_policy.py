@@ -141,7 +141,8 @@ async def test_reader_returns_article_links_before_menus(serve):  # noqa: F811
             "text/html; charset=utf-8",
             f"{menus}<a href='#top'>맨 위로 가는 아주 긴 링크 글</a>"
             "<a href='javascript:void(0)'>스크립트로 여는 아주 긴 링크 글</a>"
-            "<a href='/view/1#comments'>  첫째 기사의\n 제목은 이렇게 깁니다 </a>"
+            "<a href='/view/1#comments'>  첫째 기사의\n 제목은 이렇게 깁니다 <i>새 창 열림</i></a>"
+            "<a href='/view/1'>제목보다 훨씬 더 길게 이어지는 기사 요약 글입니다</a>"
             "<a href='/view/1'>댓글</a><a href='/view/2'><img src=x></a>",
         )
     )
