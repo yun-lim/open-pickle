@@ -14,7 +14,7 @@ from typing import Any
 
 from .schemas import RiskLevel
 from .store import Store
-from .tools.registry import Tool, ToolError, ToolOutcome
+from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry
 
 logger = logging.getLogger("open_pickle.approvals")
 
@@ -29,9 +29,9 @@ class ApprovalDenied(Exception):
 class OutcomeUnknown(Exception):
     """실행을 시작했지만 결과를 모른다. 중복 실행을 막기 위해 다시 실행하지 않는다."""
 
-    def __init__(self, tool_name: str) -> None:
+    def __init__(self, title: str) -> None:
         super().__init__(
-            f"승인된 작업({tool_name})의 결과를 확인하지 못했습니다(미확인). "
+            f"승인된 작업({title})의 결과를 확인하지 못했습니다(미확인). "
             "이미 실행됐을 수 있어 다시 실행하지 않습니다. 직접 확인해 주세요"
         )
 
@@ -76,7 +76,7 @@ async def execute_approved(
         logger.exception("approved tool outcome unknown: %s", name)
         with suppress(Exception):
             await store.finish_execution(approval_id, "unknown")
-        raise OutcomeUnknown(name) from exc
+        raise OutcomeUnknown(tool.title or name) from exc
 
 
 def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
@@ -98,16 +98,21 @@ def _link(outcome: ToolOutcome) -> str:
     return f" · {link}" if isinstance(link, str) and link.startswith("https://") else ""
 
 
-def receipt(outcomes: list[ToolOutcome]) -> str:
-    """모델의 말이 아니라 실제 실행 기록으로 만든 확인 문구. 보여 줄 것이 없으면 빈 문자열."""
+def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
+    """모델의 말이 아니라 실제 실행 기록으로 만든 확인 문구. 보여 줄 것이 없으면 빈 문자열.
+
+    승인 없이 실행한 툴의 실패 이유는 모델에게 쓴 글이라 옮기지 않는다. 답하지 못한 것은 모델이 설명한다.
+    """
     lines = [
-        f"✅ {o.name}: 승인 후 실행됨{_link(o)}" if o.ok else f"⚠️ {o.name}: 실패 - {o.content}"
+        f"✅ {tools.title(o.name)}: 승인 후 실행됨{_link(o)}"
+        if o.ok
+        else f"⚠️ {tools.title(o.name)}: 실패 - {o.content}"
         for o in outcomes
         if o.approval_id
     ]
     unapproved = _last_by_tool(o for o in outcomes if not o.approval_id)
     lines += [
-        f"⚠️ {o.name}: 승인하지 않아 하지 않음" if o.denied else f"⚠️ {o.name}: 실패 - {o.content}"
+        f"⚠️ {tools.title(o.name)}: {'승인하지 않아 하지 않음' if o.denied else '하지 못함'}"
         for o in unapproved
         if not o.ok
     ]

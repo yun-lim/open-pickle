@@ -510,6 +510,12 @@ class _UrlGuard:
 Fetcher = Callable[[str, _UrlGuard], Awaitable[FetchedPage]]
 
 
+PDF_FOOTER = (
+    '<div style="width:100%;font-size:8px;color:#777;text-align:center">'
+    '<span class="pageNumber"></span> / <span class="totalPages"></span></div>'
+)
+
+
 class WebPageReader:
     """읽기 전용 웹페이지 리더 (Playwright 헤드리스 Chromium).
 
@@ -649,6 +655,28 @@ class WebPageReader:
 
     def guard(self) -> _UrlGuard:
         return _UrlGuard(self.allowed_domains, resolver=self._resolver)
+
+    async def print_pdf(self, html: str) -> bytes:
+        """HTML 을 A4 PDF 로 만든다. 스크립트와 통신은 모두 막는다."""
+        browser = await self._ensure_browser()
+        try:
+            async with asyncio.timeout(self.timeout_ms / 1000):
+                context = await browser.new_context(offline=True, java_script_enabled=False)
+                try:
+                    page = await context.new_page()
+                    await page.set_content(html)
+                    return await page.pdf(
+                        format="A4",
+                        print_background=True,
+                        margin={"top": "18mm", "bottom": "18mm", "left": "17mm", "right": "17mm"},
+                        display_header_footer=True,
+                        header_template="<span></span>",
+                        footer_template=PDF_FOOTER,
+                    )
+                finally:
+                    await context.close()
+        except TimeoutError:
+            raise BrowserLoadError("PDF 를 만드는 데 너무 오래 걸려 멈췄습니다") from None
 
     async def new_context(self) -> Any:
         """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다."""

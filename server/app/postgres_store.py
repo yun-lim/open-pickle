@@ -131,6 +131,21 @@ async def _audit(
     )
 
 
+async def _attach_files(
+    conn: asyncpg.Connection, message_id: str, file_ids: list[str] | None
+) -> None:
+    file_ids = list(dict.fromkeys(file_ids or []))
+    if not file_ids:
+        return
+    attached = await conn.fetch(
+        "UPDATE files SET message_id = $1 WHERE id = ANY($2) AND message_id IS NULL RETURNING id",
+        message_id,
+        file_ids,
+    )
+    if len(attached) != len(file_ids):
+        raise FileNotAttachable
+
+
 class PostgresStore:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
@@ -407,18 +422,7 @@ class PostgresStore:
                 task_id,
                 now,
             )
-            file_ids = list(dict.fromkeys(file_ids or []))
-            if file_ids:
-                attached = await conn.fetch(
-                    """
-                    UPDATE files SET message_id = $1
-                    WHERE id = ANY($2) AND message_id IS NULL RETURNING id
-                    """,
-                    message_id,
-                    file_ids,
-                )
-                if len(attached) != len(file_ids):
-                    raise FileNotAttachable
+            await _attach_files(conn, message_id, file_ids)
             await conn.execute(
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
             )
@@ -442,6 +446,7 @@ class PostgresStore:
         *,
         task_id: str | None = None,
         message_id: str | None = None,
+        file_ids: list[str] | None = None,
     ) -> s.ChatMessage:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -456,6 +461,7 @@ class PostgresStore:
                 task_id,
                 utcnow(),
             )
+            await _attach_files(conn, row["id"], file_ids)
             await conn.execute(
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
             )
@@ -542,7 +548,7 @@ class PostgresStore:
             JOIN LATERAL (
                 SELECT string_agg(m.text, E'\\n' ORDER BY m.created_at) AS talk
                 FROM messages asked JOIN messages m
-                  ON m.id = asked.id OR (m.role = 'assistant' AND m.task_id = asked.task_id)
+                  ON m.task_id = asked.task_id AND m.role IN ('user', 'assistant')
                 WHERE asked.id = files.message_id
             ) t ON talk IS NOT NULL
             WHERE NOT EXISTS (

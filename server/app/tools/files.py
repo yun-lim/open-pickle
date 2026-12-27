@@ -1,21 +1,49 @@
 """대화에 붙은 파일을 다시 읽고 찾는 툴 (#59). 새로 붙인 파일은 메시지와 함께 바로 보인다."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from .. import schemas as s
-from ..files import KIND_LABELS, READ_MAX_CHARS, read_pages
+from ..documents import FORMATS, make_file
+from ..files import KIND_LABELS, READ_MAX_CHARS, FileRejected, read_pages
 from ..router import ToolSpec
-from ..store import Store
+from ..store import Store, new_id
+from .browser_worker import BrowserToolError
 from .memory import DISPLAY_ZONE
 from .registry import Tool, ToolError, ToolResult
 
 SEARCH_MAX_WORDS = 5
 SEARCH_TALK_CHARS = 200
+CONTENT_MAX_CHARS = 100_000
+
+# 이번 답에 붙일, 모델이 만든 파일
+made_files: ContextVar[list[s.FileInfo]] = ContextVar("made_files")
 
 
-def build_file_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]:
+def build_file_tools(
+    store: Store, redact: Callable[[str], str], print_pdf: Callable[[str], Awaitable[bytes]]
+) -> list[Tool]:
+    async def create(arguments: dict[str, Any]) -> str:
+        name, content = arguments.get("name"), arguments.get("content")
+        if not isinstance(name, str) or not isinstance(content, str) or not content.strip():
+            raise ToolError("name 과 content 를 모두 넣어 주세요")
+        if len(content) > CONTENT_MAX_CHARS:
+            raise ToolError(f"content 는 {CONTENT_MAX_CHARS:,}자 이하여야 합니다")
+        if redact(name + content) != name + content:
+            raise ToolError("볼트에 있는 값은 파일에 넣을 수 없습니다")
+        made = made_files.get()
+        if len(made) >= s.MAX_MESSAGE_FILES:
+            raise ToolError(f"한 답에는 파일을 {s.MAX_MESSAGE_FILES}개까지만 붙일 수 있습니다")
+        try:
+            file = await make_file(new_id("file"), name, content, print_pdf)
+        except (FileRejected, BrowserToolError) as exc:
+            raise ToolError(str(exc)) from None
+        await store.add_file(file)
+        made.append(file.info)
+        return f"만들어 이번 답에 붙였습니다: {file.id}: {file.name}"
+
     async def read(arguments: dict[str, Any]) -> str | ToolResult:
         file = await store.get_file(str(arguments.get("file_id")))
         if file is None or file.message_id is None:
@@ -47,6 +75,36 @@ def build_file_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]:
         return redact("\n".join(lines))
 
     return [
+        Tool(
+            ToolSpec(
+                "create_file",
+                "내려받을 문서나 표를 만들어 이번 답에 붙인다. 사용자가 파일, PDF, 엑셀, 문서로 달라고 "
+                "하거나 인쇄하고 제출할 글일 때 쓴다. 그냥 물어본 것은 파일 없이 답한다. "
+                "PDF 는 content 에 쓴 마크다운(제목, 목록, 표)을 조판하고, 엑셀(xlsx)은 쉼표로 나눈 표로 "
+                "만든다. 만든 파일을 고쳐 달라고 하면 read_file 로 읽고 고친 전체 내용으로 새로 만든다. "
+                "답에는 파일에 무엇을 담았는지만 짧게 적고 내용을 되풀이하지 않는다.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": f"확장자({', '.join(FORMATS)})까지 쓴 파일 이름. "
+                            "예: '1월 가계부.xlsx'",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "pdf 와 md 는 마크다운. xlsx 와 csv 는 첫 줄이 제목인, "
+                            "쉼표로 나눈 표. 쉼표나 줄바꿈이 든 칸은 큰따옴표로 감싸고, "
+                            "합계는 수식 대신 계산한 값을 적는다",
+                        },
+                    },
+                    "required": ["name", "content"],
+                },
+            ),
+            s.RiskLevel.LOW,
+            create,
+            title="파일 만들기",
+        ),
         Tool(
             ToolSpec(
                 "read_file",

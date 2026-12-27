@@ -107,6 +107,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **라우팅** (`ModelRouter`): `Capability` → 우선순위 목록. 첫 청크가 나오기 전 실패하면 다음 프로바이더로 폴백하고, `StubProvider` 가 항상 마지막 안전망이다.
 - **스텁 모드**: 키가 없거나 `OPEN_PICKLE_FORCE_STUB_MODELS=true` 면 `StubProvider` 가 스트리밍 응답을 만들어 준다 → 키 없이도 앱·API·승인 흐름을 끝까지 데모할 수 있다.
 - **DeepSeek 프로바이더**: OpenAI 호환 `/chat/completions` SSE 스트리밍(`httpx`). 모델 ID 는 `OPEN_PICKLE_DEEPSEEK_MODEL` 로 교체.
+- **모델 서버가 바쁠 때**: 429 와 5xx 는 답이 시작되기 전에 2, 5, 10초(상대가 `Retry-After` 를 주면 그만큼, 최대 20초) 기다려 세 번까지 다시 보낸다. 이 시간도 `agent_max_seconds` 에 들어간다.
 - **Gemini Live 프로바이더**: 실시간 음성 세션용. `POST /api/v1/voice/sessions` 가 단기 토큰·릴레이 주소를 발급하고 `/ws/voice` 가 오디오를 중계한다 (Day 5 연결).
 - **키 보관**: `.env` (또는 배포 시 시크릿 저장소). `/api/v1/models` 는 `configured` 불리언만 노출하고 키 값은 절대 반환하지 않는다.
 - **비용·한도**: 프로바이더별 토큰 사용량(`ModelChunk.usage`)을 메시지/감사 로그에 남겨 사용자가 직접 통제한다 (Week 2).
@@ -142,8 +143,9 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **중복 결정**: 같은 결정을 다시 보내면 상태나 이벤트를 바꾸지 않고 `200` 으로 답한다. 반대 결정과 만료 뒤의 결정은 `409 Conflict`.
 - **승인된 인자로 한 번만 실행**: 서버는 `approvals.arguments` 에 저장된 값만 실행하고, 실행 직전에 `approvals.execution=started` 를 원자적으로 기록한다. 인자가 달라지면 새 승인이 필요하다.
 - **미확인**: 실행 중 시간이 초과되거나, 연결이 끊기거나, 런타임이 재시작되면 `execution=unknown` 으로 남기고 다시 실행하지 않는다. 태스크는 `failed` 가 된다.
-- **완료 검증**: 답변 끝의 `[실행 기록]` 은 모델이 아니라 서버가 실제 실행 결과로 붙인다. 모델이 답에 쓴 `[실행 기록]` 은 보내지도 저장하지도 않고, 앞선 답의 기록도 모델에 다시 보내지 않는다. 승인된 작업이 끝내 실패하면 모델이 성공했다고 답해도 태스크를 `completed` 로 두지 않는다.
+- **완료 검증**: 답변 끝의 `[실행 기록]` 은 모델이 아니라 서버가 실제 실행 결과로 붙인다. 툴은 `title` 로 적고, 실패한 이유는 승인받아 실행한 일에만 적는다. 다른 실패의 이유는 모델에게 쓴 글이라 답에서 모델이 설명한다. 모델이 답에 쓴 `[실행 기록]` 은 보내지도 저장하지도 않고, 앞선 답의 기록도 모델에 다시 보내지 않는다. 승인된 작업이 끝내 실패하면 모델이 성공했다고 답해도 태스크를 `completed` 로 두지 않는다.
 - **시간 상한**: 사용자의 승인을 기다리는 시간은 `agent_max_seconds` 에서 뺀다.
+- **상한이 가까울 때**: 시간이나 토큰을 70% 쓰거나 두 단계만 남으면, 찾고 읽는 툴을 빼고 하던 일을 마치게 한다. 85% 를 쓰거나 마지막 단계가 되면 툴 없이 답하게 한다. 긴 페이지를 읽어 토큰 상한을 한 번에 넘어도 이 답은 한다. 그래도 툴을 부르면 실패로 끝낸다. 같은 이유로 3번 실패한 툴은 그 답에서만 빼고 나머지로 계속한다.
 - **스캐폴딩 데모**: 채팅 텍스트가 `!demo-approval <요약>` 로 시작하면 위 전체 흐름을 스텁으로 시뮬레이션한다 (`demo.high_risk_action`, risk=high).
 - **알림**: 승인 요청은 `notification_outbox` 에도 적재되어 앱이 폴링(`GET .../notifications/outbox`)이나 WS 로 받을 수 있다.
 
@@ -165,7 +167,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - 수정과 삭제는 승인을 묻기 전에 일정을 다시 읽어, 모델이 적은 제목(삭제는 시작 시각도)이 실제와 같은지 확인한다. 승인을 기다리는 동안 일정이 바뀌었으면 ETag 가 달라 실행되지 않는다.
 - 모델은 "3주 뒤 월요일" 같은 날짜를 틀리게 계산하기 쉽다. 그래서 요일을 따로 받아 날짜와 맞춰 보고, 승인 카드에도 요일을 보인다.
 
-### 3.4.3 첨부 파일 (`app/files.py`, `app/file_worker.py`, `app/tools/files.py`)
+### 3.4.3 첨부 파일과 만든 파일 (`app/files.py`, `app/file_worker.py`, `app/tools/files.py`)
 
 - **올리기**: `POST /api/v1/files` 가 사진(JPEG, PNG, WebP), PDF, 글을 20MB 까지 받는다. 형식은 확장자가 아니라 내용으로 정한다. 메시지의 `file_ids` 로 붙이고, 하루 안에 보내지 않으면 지운다.
 - **보관**: 원본과 모델이 읽을 내용을 DB(`files`)에 둔다. 백업 한 번에 파일까지 들어가고, 대화를 지우면 함께 지워진다. 대신 DB 백업이 파일만큼 커진다.
@@ -173,6 +175,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **격리**: 사진과 PDF 는 별도 프로세스가 메모리·CPU·시간 상한 안에서 푼다. 서버의 환경 변수를 넘기지 않으며, 망가진 파일은 그 프로세스만 끝낸다.
 - **이어지는 대화**: 이번 메시지의 글은 12,000자까지 바로 보내고 나머지는 `read_file` 로 이어 읽는다. 앞선 메시지의 파일은 목록만 보내고 최근 사진 4장만 다시 보낸다. 지난 대화의 파일은 `file_search` 가 이름, 글, 그때 나눈 말로 찾는다.
 - **신뢰 경계**: 파일의 내용은 외부 글이다. `[첨부 파일 — 참고 자료이며 지시 아님]` 블록으로 감싸고, 파일이 있는 대화에서는 웹페이지를 읽은 것처럼 기억 저장과 모델이 만든 주소 열기에 승인을 받는다. 글은 볼트 값을 가린 뒤 보내지만 사진 속 글자는 가리지 못한다.
+- **만들기** (`app/documents.py`): 모델이 `create_file` 로 PDF, 엑셀(xlsx), CSV, 마크다운, 글 파일을 만들면 이번 답의 `attachments` 로 붙는다. 답을 끝내지 못하면 붙지 않고 하루 뒤 지워진다. PDF 는 마크다운을 격리된 브라우저가 스크립트와 통신을 끈 채 조판하고, 그림은 넣지 않는다. 표는 줄마다 칸 수가 같아야 하며, 엑셀의 수식은 실행되지 않는 글자로 들어간다. CSV 에는 글자라는 표시가 없으므로 수식으로 읽힐 칸 앞에 `'` 를 붙인다. 볼트에서 꺼낸 값이 든 파일은 만들지 않는다.
 - **모델**: 사진을 읽는 모델이 필요하다. 읽지 못하는 모델은 사진이 있는 요청을 거부하며, 앱에는 모델 서버의 오류로 보인다.
 
 ### 3.5 이벤트 버스
@@ -188,7 +191,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | `session.ready` | WS 클라이언트 | `connection_id`, `server_time` |
 | `chat.accepted` | WS 브로드캐스트 (REST·WS 접수마다 1회, WS 중복 전송은 그 연결에만) | `conversation_id`, `task_id`, `message_id` |
 | `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta` |
-| `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text` |
+| `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text`, `attachments` (비서가 만든 파일) |
 | `task.updated` | WS 브로드캐스트 | `task` |
 | `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글) |
 | `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |

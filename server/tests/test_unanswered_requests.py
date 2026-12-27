@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_runtime import decide, wait_for_task
 
 LAUNDRY = "30분 뒤에 빨래 꺼내라고 알려줘"
@@ -17,8 +17,8 @@ SCHEDULE = json.dumps(
 
 
 def history_of(request):
-    """시스템 프롬프트를 뺀 (역할, 내용)."""
-    return [(m["role"], m["content"]) for m in request["messages"][1:]]
+    """시스템 프롬프트와 보낸 때를 뺀 (역할, 내용)."""
+    return [(m["role"], unstamped(m["content"])) for m in request["messages"][1:]]
 
 
 @pytest.mark.parametrize(
@@ -80,7 +80,7 @@ def test_requests_ended_in_a_row_are_listed_with_what_was_read(deepseek):  # noq
 
 
 def test_failed_requests_are_closed_too_and_stored_messages_stay_as_they_are(deepseek):  # noqa: F811
-    client, sent = deepseek([httpx.Response(429), text_reply("답"), text_reply("둘째 답")])
+    client, sent = deepseek([httpx.Response(402), text_reply("답"), text_reply("둘째 답")])
     first = chat(client, "첫 질문")
     wait_for_task(client, first["task_id"], "failed")
     for text in ("둘째 질문", "셋째 질문"):
@@ -88,7 +88,7 @@ def test_failed_requests_are_closed_too_and_stored_messages_stay_as_they_are(dee
         wait_for_task(client, accepted["task_id"], "completed")
 
     (_, second), *rest = history_of(sent[2])
-    assert "첫 질문" in second and "너무 많습니다" in second and second.endswith("둘째 질문")
+    assert "첫 질문" in second and "잔액이 부족합니다" in second and second.endswith("둘째 질문")
     assert rest == [("assistant", "답"), ("user", "셋째 질문")]
     stored = client.get(
         "/api/v1/chat/messages", params={"conversation_id": first["conversation_id"]}

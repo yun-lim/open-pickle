@@ -48,7 +48,7 @@ import secrets
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit
@@ -121,9 +121,10 @@ from .store import (
 from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
-from .tools.files import build_file_tools
-from .tools.google_calendar import build_calendar_tools
+from .tools.files import build_file_tools, made_files
+from .tools.google_calendar import WEEKDAYS, build_calendar_tools
 from .tools.memory import (
+    DISPLAY_ZONE,
     VAULT_VALUE_MESSAGE,
     asking_message_id,
     build_memory_tools,
@@ -246,7 +247,7 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(build_schedule_tools(store))
     runtime.tools.extend(build_memory_tools(store, vault.redact))
-    runtime.tools.extend(build_file_tools(store, vault.redact))
+    runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
     # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
     from .tools.weather import build_weather_tool
 
@@ -500,6 +501,8 @@ async def _run_chat(
 
     streamed: list[str] = []
     outcomes: list[ToolOutcome] = []
+    made: list[s.FileInfo] = []
+    made_files.set(made)
     answer_from = 0
     answer = ""
 
@@ -563,13 +566,14 @@ async def _run_chat(
         browser_conversation_id.set(conversation_id)
         history = await _load_history(rt, conversation_id, user_message_id)
         files = await rt.store.list_message_files(user_message_id)
-        content = history.ended + (text if text.strip() else FILES_ONLY)
+        content = history.ended + _said_at(utcnow(), text if text.strip() else FILES_ONLY)
         if files:
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
         history.messages.append({"role": "user", "content": with_images(content, images)})
         history.known.user_text += text
         browser_user_text.set(history.known.user_text)
+        memories = rt.vault.redact(memory_block(await rt.store.list_memories()))
         await run_agent(
             rt.router,
             tools or rt.tools,
@@ -580,7 +584,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
+            context="\n\n".join(filter(None, [_today_line(), memories])),
             read_untrusted=history.read_untrusted or bool(files),
             known=history.known,
         )
@@ -588,7 +592,7 @@ async def _run_chat(
         if unfinished is not None:
             failure = (
                 "action_failed",
-                f"승인된 작업({unfinished.name})을 끝내지 못했습니다: {unfinished.content}",
+                f"승인된 작업({rt.tools.title(unfinished.name)})을 끝내지 못했습니다: {unfinished.content}",
             )
     except ApprovalDenied:
         denied = True
@@ -607,12 +611,18 @@ async def _run_chat(
         # 중간에 멈췄어도 승인받아 실행한 작업이 있으면 대화에 남긴다.
         if not interrupted or any(o.approval_id for o in outcomes):
             answer = "".join(streamed[answer_from:]).strip()
-            footer = receipt(outcomes)
+            footer = receipt(outcomes, rt.tools)
             if footer:
                 await on_text("\n\n" + footer if streamed else footer)
             reply = "".join(streamed).strip() or "(빈 응답)"
             await _complete_chat(
-                rt, task_id, conversation_id, message_id, reply, finish_task=not interrupted
+                rt,
+                task_id,
+                conversation_id,
+                message_id,
+                reply,
+                files=made,
+                finish_task=not interrupted,
             )
     except Exception:
         logger.exception("chat reply was not saved: %s", task_id)
@@ -651,10 +661,16 @@ async def _complete_chat(
     message_id: str,
     reply: str,
     *,
+    files: list[s.FileInfo] | None = None,
     finish_task: bool = True,
 ) -> None:
     await rt.store.add_message(
-        conversation_id, "assistant", reply, task_id=task_id, message_id=message_id
+        conversation_id,
+        "assistant",
+        reply,
+        task_id=task_id,
+        message_id=message_id,
+        file_ids=[file.id for file in files or []],
     )
     task = None
     if finish_task:
@@ -668,6 +684,7 @@ async def _complete_chat(
             "task_id": task_id,
             "message_id": message_id,
             "text": reply,
+            "attachments": [file.model_dump(mode="json") for file in files or []],
         },
     )
     if task is not None:
@@ -682,6 +699,27 @@ async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _korean_time(moment: datetime) -> str:
+    local = moment.astimezone(DISPLAY_ZONE)
+    day = f"{local.year}년 {local.month}월 {local.day}일 {WEEKDAYS[local.weekday()]}요일"
+    return f"{day} {local:%H:%M}"
+
+
+def _today_line() -> str:
+    """모델은 날짜를 알려 줘도 "12월 20일" 같은 말에 지난해를 적기 쉬워 올해를 따로 적는다."""
+    now = utcnow()
+    return (
+        f"지금은 {_korean_time(now)}(한국 시각)이다. "
+        f"올해는 {now.astimezone(DISPLAY_ZONE).year}년이다. "
+        "연도 없이 말한 날짜는 오늘과 가장 가까운 해로 적고, 요일은 오늘부터 세어 확인한다."
+    )
+
+
+def _said_at(moment: datetime, text: str) -> str:
+    """며칠 뒤 이어진 대화에서도 '내일' 이 언제인지 알 수 있게 보낸 때를 붙인다."""
+    return f"({_korean_time(moment)}에 보냄)\n{text}"
 
 
 def _tool_history_block(rt: Runtime, records: list[str]) -> str:
@@ -773,7 +811,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 result.known.add_result(content)
             continue
         if message.role == "user":
-            content = await close_unanswered() + (message.text.strip() and message.text or FILES_ONLY)
+            said = message.text if message.text.strip() else FILES_ONLY
+            content = await close_unanswered() + _said_at(message.created_at, said)
             history.append({"role": "user", "content": content})
             unanswered = message
             if message.attachments:
@@ -974,10 +1013,10 @@ async def _finish_approval(
                 rt,
                 task_id,
                 "action_failed",
-                f"승인된 작업({outcome.name})을 끝내지 못했습니다: {outcome.content}",
+                f"승인된 작업({rt.tools.title(outcome.name)})을 끝내지 못했습니다: {outcome.content}",
             )
             return
-        reply = f"{outcome.content}\n\n{receipt([outcome])}"
+        reply = f"{outcome.content}\n\n{receipt([outcome], rt.tools)}"
         await _complete_chat(rt, task_id, conversation_id, new_id("msg"), reply)
     except OutcomeUnknown as exc:
         await _fail_chat(rt, task_id, "outcome_unknown", str(exc))
@@ -1056,7 +1095,7 @@ async def _recover_tasks(rt: Runtime) -> None:
             await rt.store.update_task(
                 task.id,
                 status=s.TaskStatus.FAILED,
-                error=str(OutcomeUnknown(unknown[task.id].tool_name))
+                error=str(OutcomeUnknown(rt.tools.title(unknown[task.id].tool_name)))
                 if task.id in unknown
                 else "런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
             )

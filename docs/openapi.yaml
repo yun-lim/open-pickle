@@ -1700,6 +1700,11 @@ components:
         text:
           type: string
           description: 최종 전체 응답 텍스트
+        attachments:
+          type: array
+          description: 비서가 이번 답에 만들어 붙인 파일. 내용은 `GET /api/v1/files/{file_id}` 로 받는다.
+          items:
+            $ref: '#/components/schemas/FileInfo'
 
     TaskUpdatedData:
       type: object

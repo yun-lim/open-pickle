@@ -91,6 +91,11 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def title(self, name: str) -> str:
+        """사용자에게 보일 이름."""
+        tool = self._tools.get(name)
+        return (tool and tool.title) or name
+
     def returns_untrusted(self, name: str) -> bool:
         """등록되지 않은 툴이 남긴 기록은 출처를 알 수 없으므로 외부 글로 본다."""
         tool = self._tools.get(name)
@@ -107,6 +112,10 @@ class ToolRegistry:
     def with_tool(self, tool: Tool) -> ToolRegistry:
         """한 번의 실행에서만 쓸 툴을 더한 새 레지스트리."""
         return ToolRegistry([*self._tools.values(), tool])
+
+    @property
+    def tools(self) -> list[Tool]:
+        return list(self._tools.values())
 
     @property
     def specs(self) -> list[ToolSpec]:
