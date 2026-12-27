@@ -59,6 +59,14 @@ class _MemoryConversation:
     updated_at: datetime
 
 
+@dataclass(frozen=True)
+class ToolUsage:
+    name: str
+    ok: int
+    failed: int
+    last_at: datetime
+
+
 DELETED_TITLE = "지운 대화"
 
 
@@ -98,6 +106,8 @@ SCHEDULE_FIELDS = {
     "run_at",
     "interval_seconds",
     "daily_time",
+    "weekdays",
+    "month_day",
     "timezone",
     "enabled",
     "next_run_at",
@@ -313,6 +323,14 @@ class Store(Protocol):
         """그 태스크에서 등록, 전송, 저장처럼 무언가를 바꾼 툴이 성공했는지 감사 로그에서 찾는다."""
         ...
 
+    async def was_recorded(self, action: str) -> bool:
+        """감사 로그에 그 일이 한 번이라도 있는지."""
+        ...
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        """툴마다 실행한 횟수. 많이 쓴 순서."""
+        ...
+
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         """감사 로그에 남은 (볼트 항목 id, 필드, 마지막으로 입력한 시각). 지운 항목도 들어 있다."""
         ...
@@ -352,6 +370,8 @@ class Store(Protocol):
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -450,6 +470,25 @@ class InMemoryStore:
             for entry in self.audit_log
             if entry["action"] == "tool.executed" and entry["target"] == task_id
         )
+
+    async def was_recorded(self, action: str) -> bool:
+        return any(entry["action"] == action for entry in self.audit_log)
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        runs: dict[str, list[dict[str, Any]]] = {}
+        for entry in self.audit_log:
+            if entry["action"] == "tool.executed" and "denied" not in entry["detail"]:
+                runs.setdefault(entry["detail"]["tool_name"], []).append(entry)
+        usage = [
+            ToolUsage(
+                name,
+                sum(bool(e["detail"].get("ok")) for e in entries),
+                sum(not e["detail"].get("ok") for e in entries),
+                max(e["created_at"] for e in entries),
+            )
+            for name, entries in runs.items()
+        ]
+        return sorted(usage, key=lambda u: (-u.ok - u.failed, u.name))
 
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         latest = {
@@ -1014,6 +1053,8 @@ class InMemoryStore:
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -1029,6 +1070,8 @@ class InMemoryStore:
             run_at=ensure_utc(run_at) if run_at is not None else None,
             interval_seconds=interval_seconds,
             daily_time=daily_time,
+            weekdays=weekdays,
+            month_day=month_day,
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,

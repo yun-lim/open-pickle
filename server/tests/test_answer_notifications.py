@@ -52,7 +52,7 @@ def test_the_end_of_an_answer_is_left_for_every_device(deepseek, reply, kind, ti
 def test_the_notification_leaves_out_what_was_said_before_using_a_tool(deepseek):  # noqa: F811
     first = {"index": 0, "id": "call_1", "function": {"name": "get_current_time", "arguments": "{}"}}
     looking = sse(
-        {"choices": [{"delta": {"content": "찾아볼게요."}}]},
+        {"choices": [{"delta": {"content": "회의는 10시입니다."}}]},
         {"choices": [{"delta": {"tool_calls": [first]}}]},
         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
     )
@@ -63,7 +63,7 @@ def test_the_notification_leaves_out_what_was_said_before_using_a_tool(deepseek)
     messages = client.get(
         "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
     ).json()["items"]
-    assert messages[-1]["text"] == "찾아볼게요.\n\n3시입니다"
+    assert messages[-1]["text"] == "회의는 10시입니다.\n\n3시입니다"
 
 
 def test_a_rejected_request_leaves_only_the_approval_notification(deepseek):  # noqa: F811

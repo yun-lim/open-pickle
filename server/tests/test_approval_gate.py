@@ -102,7 +102,7 @@ def test_approval_card_shows_a_short_title_not_the_model_description(deepseek): 
     accepted = chat(client, "매일 날씨 알려줘")
     task = wait_for_task(client, accepted["task_id"], "waiting_approval")
     approval = approval_of(client, task["approval_id"])
-    assert approval["summary"] == "스케줄 만들기"
+    assert approval["summary"] == "스케줄 만들기 · 매일 09:00 · 날씨"
     assert approval["arguments"]["daily_time"] == "09:00"
     offered = {tool["function"]["name"]: tool["function"] for tool in sent[0]["tools"]}
     assert "schedule_type" in offered["create_schedule"]["description"]

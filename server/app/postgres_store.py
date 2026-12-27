@@ -23,6 +23,7 @@ from .store import (
     CursorNotFound,
     DeletedConversation,
     ScheduleNotFound,
+    ToolUsage,
     conversation_title_from,
     new_id,
     parse_outbox_seq,
@@ -41,10 +42,13 @@ CREATE TABLE IF NOT EXISTS schedules (
     id                   TEXT PRIMARY KEY,
     title                TEXT NOT NULL,
     prompt               TEXT NOT NULL,
-    schedule_type        TEXT NOT NULL CHECK (schedule_type IN ('once', 'interval', 'daily')),
+    schedule_type        TEXT NOT NULL CHECK (schedule_type IN (
+                             'once', 'interval', 'daily', 'weekly', 'monthly')),
     run_at               TIMESTAMPTZ,
     interval_seconds     INTEGER CHECK (interval_seconds IS NULL OR interval_seconds >= 1),
     daily_time           TEXT,
+    weekdays             SMALLINT[],
+    month_day            SMALLINT,
     timezone             TEXT NOT NULL DEFAULT 'Asia/Seoul',
     enabled              BOOLEAN NOT NULL DEFAULT true,
     next_run_at          TIMESTAMPTZ,
@@ -65,7 +69,12 @@ ALTER TABLE schedules
     ADD COLUMN IF NOT EXISTS condition TEXT,
     ADD COLUMN IF NOT EXISTS stop_when_met BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS condition_met BOOLEAN,
-    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false;
+    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS weekdays SMALLINT[],
+    ADD COLUMN IF NOT EXISTS month_day SMALLINT,
+    DROP CONSTRAINT IF EXISTS schedules_schedule_type_check,
+    ADD CONSTRAINT schedules_schedule_type_check CHECK (schedule_type IN (
+        'once', 'interval', 'daily', 'weekly', 'monthly'));
 """
 
 
@@ -202,6 +211,24 @@ class PostgresStore:
             """,
             task_id,
         )
+
+    async def was_recorded(self, action: str) -> bool:
+        return await self.pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
+        )
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        rows = await self.pool.fetch(
+            """
+            SELECT detail->>'tool_name' AS name,
+                   count(*) FILTER (WHERE detail @> '{"ok": true}') AS ok,
+                   count(*) FILTER (WHERE NOT detail @> '{"ok": true}') AS failed,
+                   max(created_at) AS last_at
+            FROM audit_log WHERE action = 'tool.executed' AND NOT detail ? 'denied'
+            GROUP BY 1 ORDER BY count(*) DESC, 1
+            """
+        )
+        return [ToolUsage(**r) for r in rows]
 
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         rows = await self.pool.fetch(
@@ -963,6 +990,8 @@ class PostgresStore:
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -978,6 +1007,8 @@ class PostgresStore:
             run_at=ensure_utc(run_at) if run_at is not None else None,
             interval_seconds=interval_seconds,
             daily_time=daily_time,
+            weekdays=weekdays,
+            month_day=month_day,
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
@@ -993,10 +1024,11 @@ class PostgresStore:
             row = await conn.fetchrow(
                 """
                 INSERT INTO schedules (id, title, prompt, schedule_type, run_at,
-                                       interval_seconds, daily_time, timezone, enabled,
-                                       next_run_at, silent_if_unchanged, condition,
-                                       stop_when_met, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                                       interval_seconds, daily_time, weekdays, month_day,
+                                       timezone, enabled, next_run_at, silent_if_unchanged,
+                                       condition, stop_when_met, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                        $16, $17)
                 RETURNING *
                 """,
                 schedule.id,
@@ -1006,6 +1038,8 @@ class PostgresStore:
                 schedule.run_at,
                 schedule.interval_seconds,
                 schedule.daily_time,
+                schedule.weekdays,
+                schedule.month_day,
                 schedule.timezone,
                 schedule.enabled,
                 schedule.next_run_at,
