@@ -215,7 +215,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_AWS_ACCESS_KEY_ID` / `OPEN_PICKLE_AWS_SECRET_ACCESS_KEY` / `OPEN_PICKLE_IMAGE_BUCKET` | 그림 만들기에 쓸 AWS 키와 S3 버킷. 셋을 함께 정하고, 비우면 그림 툴이 없다. 값은 [`deploy/aws/setup.sh`](deploy/aws/README.md) 가 만든다. 흔한 이름 `AWS_ACCESS_KEY_ID` 는 읽지 않는다 |
 | `OPEN_PICKLE_IMAGE_MODEL` / `_STEPS` | AWS 에 올린 그림 모델(기본 `black-forest-labs/FLUX.2-klein-4B`)과 그림 하나를 다듬는 횟수(기본 4, `0` 이면 모델의 기본값) |
 | `OPEN_PICKLE_IMAGE_DAILY_COUNT` / `_DAILY_MINUTES` | 하루(한국 시각)에 그릴 장수(기본 20)와 그림 서버(GPU)를 켜 둘 시간(기본 120분) |
-| `OPEN_PICKLE_IMAGE_WARM_UP_MINUTES` / `_KEEP_WARM_MINUTES` | 그림 서버가 켜지는 데 걸린다고 말할 시간(기본 10분)과 마지막 그림 뒤에 켜 두는 시간(기본 15분). 뒤의 것은 `setup.sh` 의 `--keep-warm` 과 같아야 한다 |
+| `OPEN_PICKLE_IMAGE_WARM_UP_MINUTES` / `_KEEP_WARM_MINUTES` | 그림 서버가 켜지는 데 걸리는 시간(기본 10분)과 마지막 그림 뒤에 켜 두는 시간(기본 15분). 앞의 것은 사용자에게 말하고 하루 상한을 셀 때 쓰므로 [실제로 잰 값](deploy/aws/README.md#준비)으로 맞추고, 뒤의 것은 `setup.sh` 의 `--keep-warm` 과 같아야 한다 |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
 | `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
 | `OPEN_PICKLE_BROWSER_TRUSTED_PAGES` | 웹페이지를 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표 구분, 끝이 `/` 이면 그 아래 전체). 기본값은 네이버 검색·뉴스·금융·날씨, 위키백과 등. 그 밖의 주소는 사용자가 적었거나 읽은 페이지에 링크로 있을 때만 그냥 연다 |

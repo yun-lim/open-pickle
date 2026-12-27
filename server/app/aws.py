@@ -21,6 +21,8 @@ from .events import utcnow
 # deploy/aws/setup.sh 가 모든 것을 만드는 곳
 REGION = "us-west-2"
 TIMEOUT_SECONDS = 30.0
+# 그림 하나는 몇 MB 다. 잘못 놓인 큰 파일로 서버의 메모리를 채우지 않는다.
+MAX_RESPONSE_BYTES = 30_000_000
 _ERROR_CODE = re.compile(r"<Code>(\w+)</Code>")
 
 
@@ -124,8 +126,17 @@ class Aws:
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(transport=self._transport, timeout=TIMEOUT_SECONDS) as client,
+                client.stream(method, url, headers=signed, content=body) as response,
             ):
-                return await client.request(method, url, headers=signed, content=body)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data += chunk
+                    if len(data) > MAX_RESPONSE_BYTES:
+                        raise AwsError("AWS 가 보낸 결과가 너무 커서 받지 않았습니다")
+                # 이미 풀어서 읽었으므로 압축했다는 표시는 뺀다.
+                kept = httpx.Headers(response.headers)
+                kept.pop("content-encoding", None)
+                return httpx.Response(response.status_code, headers=kept, content=bytes(data))
         except (httpx.HTTPError, TimeoutError):
             raise AwsUnreachable("AWS 에 연결하지 못했습니다") from None
 

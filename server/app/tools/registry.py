@@ -72,6 +72,7 @@ class Tool:
     # 이 인자에 적은 글이 모두 사용자가 방금 한 말에서 왔으면 위 확인을 묻지 않는다 (approvals.said_by_user).
     from_user: tuple[str, ...] = ()
     # 그 말에 이 일을 시키는 낱말도 있어야 한다. "약 먹기 전 주의할 점" 은 "약 먹기" 스케줄을 끄라는 말이 아니다.
+    # from_user 없이 이것만 적으면 낱말만 보고 확인을 묻지 않는다.
     asked_with: str = ""
     # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 모델이 만든 주소면 medium 이상으로 올린다.
     url_argument: str | None = None
