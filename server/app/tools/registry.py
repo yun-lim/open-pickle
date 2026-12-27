@@ -38,6 +38,10 @@ class Tool:
     assess: Callable[[dict[str, Any]], RiskLevel] | None = None
     # 승인 카드와 알림에 보일 짧은 제목. 모델용 설명(spec.description)은 사람에게 보이기엔 길다.
     title: str = ""
+    # 결과에 웹페이지처럼 다른 사람이 쓴 글이 섞일 수 있다.
+    returns_untrusted: bool = False
+    # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
+    confirm_after_untrusted: bool = False
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,11 @@ class ToolRegistry:
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
+
+    def returns_untrusted(self, name: str) -> bool:
+        """등록되지 않은 툴이 남긴 기록은 출처를 알 수 없으므로 외부 글로 본다."""
+        tool = self._tools.get(name)
+        return tool is None or tool.returns_untrusted
 
     def register(self, tool: Tool) -> None:
         """툴 하나를 추가한다 (같은 이름이면 대체)."""
@@ -156,6 +165,7 @@ def build_default_registry(
                 risk=RiskLevel.LOW,
                 handler=_browser_open_url_handler(browser_reader),
                 title="웹페이지 읽기",
+                returns_untrusted=True,
             ),
             *extra,
         ]

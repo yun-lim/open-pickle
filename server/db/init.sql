@@ -84,12 +84,13 @@ CREATE TABLE IF NOT EXISTS vault_items (
 
 -- 장기 기억 (일반 Vector DB 방식: 임베딩 + 메타데이터, 사용자별 소유)
 CREATE TABLE IF NOT EXISTS memories (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
     namespace   TEXT NOT NULL DEFAULT 'default',
     content     TEXT NOT NULL,
     embedding   VECTOR(1536),
     metadata    JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS memories_embedding_idx
     ON memories USING hnsw (embedding vector_cosine_ops);

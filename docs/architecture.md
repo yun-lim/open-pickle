@@ -185,25 +185,18 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | 계층 | 저장소 | 내용 |
 | --- | --- | --- |
 | 대화 로그 | PostgreSQL `conversations`, `messages` (또는 단일 사용자 로컬은 SQLite) | 사용자/어시스턴트/시스템/툴 메시지 원문, 시각 |
-| 장기 기억 | PostgreSQL `memories (content, embedding VECTOR(1536), metadata JSONB, namespace)` + **pgvector** HNSW (cosine) | 사용자가 기억하길 원하는 사실·선호·메모. 검색은 임베딩 코사인 유사도 + namespace 필터 |
+| 장기 기억 | PostgreSQL `memories (id, content, created_at, updated_at, …)` | 사용자에 대한 사실·선호를 한 문장씩 저장한다. `embedding`·`namespace`·`metadata` 는 의미 검색용으로 남겨 둔 열이며 아직 쓰지 않는다 |
 | 단기 상태 | Redis | 진행 중 태스크/락, 최근 컨텍스트 버퍼, 레이트 리밋, 이벤트 스트림 |
 | 작업 기록 | PostgreSQL `tasks`, `approvals`, `audit_log` | 태스크 상태, 승인 이력, 실행 감사 |
 | 기기 알림 | PostgreSQL `device_notifications`, `notification_outbox` | 사용자가 허용한 알림의 동기화 |
 
 - **스키마**: `server/db/init.sql` (docker-compose 기동 시 자동 적용).
-- **삽입/검색 예시 (Day 2 예정)**
-
-  ```sql
-  INSERT INTO memories (namespace, content, embedding, metadata)
-  VALUES ('default', '사용자는 주말 오전에 정기 정산을 한다', $1::vector, '{"source":"chat"}');
-
-  SELECT content, 1 - (embedding <=> $1::vector) AS score
-  FROM memories
-  WHERE namespace = 'default'
-  ORDER BY embedding <=> $1::vector
-  LIMIT 5;
-  ```
-
+- **장기 기억** (`app/tools/memory.py`)
+  - 모델은 `memory_save`(저장·수정), `memory_forget`(삭제), `memory_search`(기억과 지난 대화 검색)를 쓴다. 사용자는 `/api/v1/memories` 로 직접 보고 고치고 지운다.
+  - 기억은 새 대화와 스케줄 실행을 포함한 모든 요청의 시스템 프롬프트 뒤에 붙는다. 최근에 고친 것부터 약 4,000자까지 넣고, 넘친 것은 `memory_search` 로 찾는다.
+  - 기억은 이후 모든 대화에 남으므로, 최근 대화 기록이나 이번 실행에서 외부 글(웹페이지, 지난 대화 검색 결과)을 읽었으면 저장과 수정에 승인을 받는다. 모델이 아니라 `run_agent` 가 강제한다. 외부 글을 읽은 툴 기록이 모델에 보내는 최근 40개 메시지 밖으로 밀려나면 이 표시도 사라진다. 삭제는 항상 승인을 받는다.
+  - 검색은 낱말이 글자 그대로 들어 있는지만 본다. 뜻이 비슷한 말은 모델이 여러 낱말을 넣어 보완한다. 임베딩을 쓰는 의미 검색은 아직 없다.
+  - 볼트에서 입력한 적이 있는 값은 기억에 저장하지 않는다. 그 밖의 비밀값은 저장하지 말라고 모델에 지시할 뿐이다.
 - **소유·통제**: export/전체 삭제 API 와 UI 를 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
 - `app/store.py` 의 `Store` 인터페이스를 `InMemoryStore` 와 `PostgresStore`(`app/postgres_store.py`)가 함께 구현하고 `OPEN_PICKLE_STORE` 로 고른다.
 - 재시작하면 대기 중이던 승인은 `expires_at` 까지 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던 태스크는 다시 실행하지 않고 `failed` 로 남긴다. 재시작 뒤 승인되면 모델 대화는 잇지 않고, 승인된 작업만 실행해 결과를 알린다. Postgres 에 연결하지 못하면 런타임은 시작하지 않는다. 이 복구는 런타임 프로세스가 하나라고 전제한다.
@@ -347,6 +340,8 @@ App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id
 | GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서) |
 | GET | `/api/v1/tasks`, `/api/v1/tasks/{task_id}` | 태스크 목록/상태 |
 | GET | `/api/v1/approvals`, `/api/v1/approvals/{approval_id}` | 승인 요청 목록/단건 |
+| GET, POST | `/api/v1/memories` | 장기 기억 목록/추가 |
+| PATCH, DELETE | `/api/v1/memories/{memory_id}` | 장기 기억 수정/삭제 |
 | POST | `/api/v1/approvals/{approval_id}/decision` | 승인/거절 |
 | POST | `/api/v1/devices/register` | 기기 등록 |
 | POST | `/api/v1/devices/{device_id}/notifications/sync` | 기기 알림 → 런타임 |

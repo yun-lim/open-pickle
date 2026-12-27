@@ -22,6 +22,8 @@ REST
   PATCH /api/v1/schedules/{id}          스케줄 부분 수정
   DELETE /api/v1/schedules/{id}         스케줄 삭제
   POST /api/v1/schedules/{id}/run       스케줄 수동 즉시 실행
+  GET/POST /api/v1/memories             장기 기억 목록 / 추가
+  PATCH/DELETE /api/v1/memories/{id}    장기 기억 수정 / 삭제
 
 WebSocket
   /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
@@ -95,6 +97,12 @@ from .store import (
     new_id,
 )
 from .tools.browser_worker import WebPageReader
+from .tools.memory import (
+    VAULT_VALUE_MESSAGE,
+    asking_message_id,
+    build_memory_tools,
+    memory_block,
+)
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import build_schedule_tools
 from .vault import Vault, VaultDisabled, vault_list_tool
@@ -194,6 +202,7 @@ def build_runtime(settings: Settings) -> Runtime:
         browser_reader=browser_reader,
     )
     runtime.tools.extend(build_schedule_tools(store))
+    runtime.tools.extend(build_memory_tools(store, vault.redact))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -432,10 +441,20 @@ async def _run_chat(
     failure: tuple[str, str] | None = None
     denied = False
     try:
-        history = await _load_history(rt, conversation_id, user_message_id)
+        asking_message_id.set(user_message_id)
+        history, read_untrusted = await _load_history(rt, conversation_id, user_message_id)
         history.append({"role": "user", "content": text})
         await run_agent(
-            rt.router, rt.tools, rt.limits, gate, history, on_text, on_tool, rt.vault.redact
+            rt.router,
+            rt.tools,
+            rt.limits,
+            gate,
+            history,
+            on_text,
+            on_tool,
+            rt.vault.redact,
+            memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
+            read_untrusted=read_untrusted,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
@@ -548,8 +567,10 @@ def _tool_history_block(rt: Runtime, records: list[str]) -> str:
 
 async def _load_history(
     rt: Runtime, conversation_id: str, before_message_id: str
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     """이번 메시지보다 앞선 대화를 모델에 보낼 메시지 목록으로 만든다.
+
+    그 안에 웹페이지 같은 외부 글을 읽은 툴 기록이 있는지도 함께 돌려준다.
 
     DB 의 `tool` 메시지는 `tool_call_id` 없이 `role="tool"` 로 다시 보낼 수 없으므로
     (OpenAI Chat Completions 규격), 그 툴을 부르게 한 사용자 메시지 끝에
@@ -562,6 +583,7 @@ async def _load_history(
     )
     history: list[dict[str, Any]] = []
     pending_tools: list[str] = []
+    read_untrusted = False
 
     def attach_tools() -> None:
         # 창(window)이 툴 기록 중간에서 잘렸거나 붙일 사용자 메시지가 없으면 버린다.
@@ -574,12 +596,13 @@ async def _load_history(
         if message.role == "tool":
             if unredactable_until is None or message.created_at > unredactable_until:
                 pending_tools.append(message.text)
+            read_untrusted |= rt.tools.returns_untrusted(message.text.partition(":")[0])
             continue
         attach_tools()
         if message.role in ("user", "assistant"):
             history.append({"role": message.role, "content": message.text})
     attach_tools()
-    return history
+    return history, read_untrusted
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
@@ -1231,6 +1254,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_vault_item(item_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
         if not await rt.vault.delete(item_id):
             raise HTTPException(status_code=404, detail="vault item not found")
+
+    # --- 장기 기억 ---
+
+    def refuse_vault_values(rt: Runtime, content: str) -> None:
+        if rt.vault.redact(content) != content:
+            raise HTTPException(status_code=422, detail=VAULT_VALUE_MESSAGE)
+
+    @app.get("/api/v1/memories", response_model=s.MemoryList, tags=["memory"])
+    async def list_memories(rt: RuntimeDep, _: AuthDep = None) -> s.MemoryList:
+        return s.MemoryList(items=await rt.store.list_memories())
+
+    @app.post(
+        "/api/v1/memories",
+        response_model=s.Memory,
+        status_code=status.HTTP_201_CREATED,
+        tags=["memory"],
+    )
+    async def add_memory(body: s.MemoryWrite, rt: RuntimeDep, _: AuthDep = None) -> s.Memory:
+        refuse_vault_values(rt, body.content)
+        return await rt.store.add_memory(body.content)
+
+    @app.patch("/api/v1/memories/{memory_id}", response_model=s.Memory, tags=["memory"])
+    async def update_memory(
+        memory_id: str, body: s.MemoryWrite, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.Memory:
+        refuse_vault_values(rt, body.content)
+        memory = await rt.store.update_memory(memory_id, body.content)
+        if memory is None:
+            raise HTTPException(status_code=404, detail="memory not found")
+        return memory
+
+    @app.delete(
+        "/api/v1/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["memory"]
+    )
+    async def delete_memory(memory_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
+        if not await rt.store.delete_memory(memory_id):
+            raise HTTPException(status_code=404, detail="memory not found")
 
     # --- 기기 / 알림 동기화 ---
 

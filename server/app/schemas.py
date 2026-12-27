@@ -406,6 +406,36 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
+# --- 장기 기억 ---
+
+MEMORY_MAX_CHARS = 500
+
+
+class MemoryWrite(APIModel):
+    """사용자에 대해 기억할 사실 하나. 줄바꿈과 연속 공백은 한 칸으로 줄인다."""
+
+    content: str = Field(min_length=1, max_length=MEMORY_MAX_CHARS)
+
+    @field_validator("content")
+    @classmethod
+    def _single_line(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("content 는 공백만 보낼 수 없습니다")
+        return value
+
+
+class Memory(APIModel):
+    id: str
+    content: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class MemoryList(APIModel):
+    items: list[Memory]
+
+
 # --- 기기 / 알림 동기화 ---
 
 
