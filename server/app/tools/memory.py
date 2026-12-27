@@ -19,10 +19,10 @@ from ..store import Store
 from .registry import Tool, ToolError
 
 DISPLAY_ZONE = ZoneInfo("Asia/Seoul")
-# 모든 요청에 붙으므로 가볍게 유지한다. 최근에 저장하거나 고친 것부터 이 개수·길이까지 넣고,
-# 넘친 기억은 memory_search 로 찾는다.
-MEMORY_BLOCK_MAX_ITEMS = 15
-MEMORY_BLOCK_MAX_CHARS = 1_500
+# 모든 요청에 붙으므로 상한을 둔다. 최근에 저장하거나 고친 것부터 이 길이까지 넣고,
+# 넘친 기억은 memory_search 로 찾는다. 개수 상한은 두지 않는다 — 땅콩 알레르기·거주지처럼
+# 일찍 말한 중요한 사실이 새 기억에 밀려 잊히지 않게 한다.
+MEMORY_BLOCK_MAX_CHARS = 4_000
 MEMORY_LINE_MAX_CHARS = 600
 MEMORY_MORE_NOTE = "- (더 있음. memory_search 로 찾는다)"
 VAULT_VALUE_MESSAGE = "볼트에 있는 값은 기억에 저장할 수 없습니다"
@@ -52,9 +52,9 @@ def _memory_line(memory: s.Memory) -> str:
 def memory_block(memories: list[s.Memory]) -> str:
     """시스템 프롬프트에 붙일 기억 목록을 참고 자료 구분 블록으로 만든다.
 
-    최근에 저장하거나 고친 것부터 MEMORY_BLOCK_MAX_ITEMS 개, 블록 전체가
-    MEMORY_BLOCK_MAX_CHARS 자가 될 때까지 넣는다. 남은 기억이 있으면 memory_search 로
-    찾으라고 한 줄 덧붙인다. 기억이 없으면 빈 문자열이라 아무 블록도 붙지 않는다.
+    최근에 저장하거나 고친 것부터 블록 전체가 MEMORY_BLOCK_MAX_CHARS 자가 될 때까지
+    넣는다. 개수 상한은 두지 않는다. 남은 기억이 있으면 memory_search 로 찾으라고
+    한 줄 덧붙인다. 기억이 없으면 빈 문자열이라 아무 블록도 붙지 않는다.
     """
     if not memories:
         return ""
@@ -62,7 +62,7 @@ def memory_block(memories: list[s.Memory]) -> str:
     budget = MEMORY_BLOCK_MAX_CHARS - len(MEMORY_HEADER) - len(MEMORY_FOOTER) - 2
     lines: list[str] = []
     used = 0
-    for memory in memories[:MEMORY_BLOCK_MAX_ITEMS]:
+    for memory in memories:
         line = _memory_line(memory)
         extra = len(line) + (1 if lines else 0)
         if used + extra > budget:

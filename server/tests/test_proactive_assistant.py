@@ -3,7 +3,7 @@
 - SYSTEM_PROMPT 는 기존 보안·정직성 규칙을 그대로 두고, 의도 중심 선제 보강·생활 맥락 기준 추론·
   한 발 앞선 후속 체크 규칙을 더한다.
 - 저장된 기억은 매 요청의 시스템 프롬프트에 참고 자료 구분 블록으로 붙는다. 0건이면 아무 블록도
-  붙지 않고, 개수·길이 상한을 넘으면 최근 것부터 남기고 자른다.
+  붙지 않고, 길이 상한을 넘으면 최근 것부터 남기고 자른다.
 """
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from app.agent import (
 )
 from app.tools.memory import (
     MEMORY_BLOCK_MAX_CHARS,
-    MEMORY_BLOCK_MAX_ITEMS,
     MEMORY_MORE_NOTE,
 )
 
@@ -130,21 +129,20 @@ def test_a_new_request_gets_the_latest_memory_without_calling_memory_search(deep
     assert sent[1]["messages"][1] == {"role": "user", "content": "점심 추천해 줘"}
 
 
-def test_memory_block_caps_the_number_of_facts(deepseek):  # noqa: F811
+def test_old_important_fact_survives_many_newer_facts(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
-    total = MEMORY_BLOCK_MAX_ITEMS + 5
-    for n in range(total):
-        remember(client, f"기억 {n:02d}번")
-    finish(client, chat(client))
+    allergy = remember(client, "사용자는 땅콩 알레르기가 있다")
+    for n in range(19):
+        remember(client, f"사용자는 잡담 {n:02d}을 좋아한다")
+    finish(client, chat(client, "태국 음식점에서 뭐 시킬까"))
 
     block = memory_part(sent[0]["messages"][0]["content"])
     fact_lines = [line for line in block.splitlines() if line.startswith("- mem_")]
-    assert len(fact_lines) == MEMORY_BLOCK_MAX_ITEMS
-    assert MEMORY_MORE_NOTE in block
+    # 개수 상한 없이 짧은 기억 20개가 모두 들어가고, 가장 오래된 알레르기 기억이 남는다.
+    assert len(fact_lines) == 20
+    assert allergy["id"] in block and "땅콩 알레르기가 있다" in block
+    assert MEMORY_MORE_NOTE not in block
     assert len(block) <= MEMORY_BLOCK_MAX_CHARS
-    # 최근 것부터 남고 오래된 것은 빠진다.
-    assert f"기억 {total - 1:02d}번" in block
-    assert "기억 00번" not in block
 
 
 def test_memory_block_caps_the_total_length_and_points_to_search(deepseek):  # noqa: F811
