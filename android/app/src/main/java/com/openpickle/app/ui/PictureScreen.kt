@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +61,9 @@ internal fun PictureScreen(file: FileDto, files: AttachmentFiles, onClose: () ->
     val focus = LocalFocusManager.current
     LaunchedEffect(focus) { focus.clearFocus() }
     val scope = rememberCoroutineScope()
-    var message by remember { mutableStateOf<String?>(null) }
+    // 화면을 돌린 뒤 또 눌러 같은 사진이 두 장 생기지 않게, 저장을 마친 것은 남긴다.
+    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var saved by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val opener = rememberOpener(file, files) { message = it }
     val picture = rememberPicture(file, files, PHOTO_LONG_SIDE)
@@ -77,16 +80,19 @@ internal fun PictureScreen(file: FileDto, files: AttachmentFiles, onClose: () ->
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     IconAction(R.drawable.ic_download, "사진첩에 저장", {
-                        // 끝나기 전에 또 누르면 같은 사진이 두 장 생긴다.
-                        if (saving) return@IconAction
+                        if (saving || saved) return@IconAction
                         saving = true
+                        // 또 실패해도 화면과 화면 읽기 프로그램에 다시 알린다.
+                        message = null
                         scope.launch {
                             message = try {
                                 files.saveToPhotos(file)
+                                saved = true
                                 "사진첩에 저장했습니다."
                             } catch (_: IOException) {
-                                saving = false
                                 "사진첩에 저장하지 못했습니다."
+                            } finally {
+                                saving = false
                             }
                         }
                     })

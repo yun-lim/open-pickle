@@ -19,6 +19,7 @@ import android.provider.OpenableColumns
 import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import com.openpickle.app.R
@@ -65,7 +66,7 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
     private val received = File(context.cacheDir, "attachments")
     private val camera = File(context.cacheDir, "camera")
     private val pictures = object : LruCache<String, ImageBitmap>(PICTURE_CACHE_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+        override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
     }
     private val receiving = Mutex()
 
@@ -112,7 +113,8 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         try {
             place(file).writeBytes(bytes)
         } catch (_: IOException) {
-            // 저장 공간이 없으면 볼 때 서버에서 받는다.
+            // 저장 공간이 없으면 볼 때 서버에서 받는다. 쓰다 만 파일을 받은 것으로 보지 않게 지운다.
+            place(file).delete()
         }
         file
     }
@@ -122,9 +124,16 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
 
     /** 긴 쪽을 [longSide] 까지 줄여 읽은 그림. 받지 못했거나 읽을 수 없으면 null. */
     suspend fun picture(file: FileDto, longSide: Int): ImageBitmap? = ready(file, longSide) ?: withContext(Dispatchers.IO) {
-        try {
-            decode(Uri.fromFile(local(file)), longSide).asImageBitmap().also { pictures.put("${file.id}/$longSide", it) }
+        val source = try {
+            local(file)
         } catch (_: IOException) {
+            return@withContext null
+        }
+        try {
+            decode(Uri.fromFile(source), longSide).asImageBitmap().also { pictures.put("${file.id}/$longSide", it) }
+        } catch (_: IOException) {
+            // 깨진 파일이 남아 있으면 다시 받기를 눌러도 그 파일을 또 읽는다.
+            source.delete()
             null
         }
     }
