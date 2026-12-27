@@ -590,7 +590,7 @@ async def _run_chat(
         if unfinished is not None:
             failure = (
                 "action_failed",
-                f"승인된 작업({unfinished.name})을 끝내지 못했습니다: {unfinished.content}",
+                f"승인된 작업({rt.tools.title(unfinished.name)})을 끝내지 못했습니다: {unfinished.content}",
             )
     except ApprovalDenied:
         denied = True
@@ -609,7 +609,7 @@ async def _run_chat(
         # 중간에 멈췄어도 승인받아 실행한 작업이 있으면 대화에 남긴다.
         if not interrupted or any(o.approval_id for o in outcomes):
             answer = "".join(streamed[answer_from:]).strip()
-            footer = receipt(outcomes)
+            footer = receipt(outcomes, rt.tools)
             if footer:
                 await on_text("\n\n" + footer if streamed else footer)
             reply = "".join(streamed).strip() or "(빈 응답)"
@@ -989,10 +989,10 @@ async def _finish_approval(
                 rt,
                 task_id,
                 "action_failed",
-                f"승인된 작업({outcome.name})을 끝내지 못했습니다: {outcome.content}",
+                f"승인된 작업({rt.tools.title(outcome.name)})을 끝내지 못했습니다: {outcome.content}",
             )
             return
-        reply = f"{outcome.content}\n\n{receipt([outcome])}"
+        reply = f"{outcome.content}\n\n{receipt([outcome], rt.tools)}"
         await _complete_chat(rt, task_id, conversation_id, new_id("msg"), reply)
     except OutcomeUnknown as exc:
         await _fail_chat(rt, task_id, "outcome_unknown", str(exc))
@@ -1071,7 +1071,7 @@ async def _recover_tasks(rt: Runtime) -> None:
             await rt.store.update_task(
                 task.id,
                 status=s.TaskStatus.FAILED,
-                error=str(OutcomeUnknown(unknown[task.id].tool_name))
+                error=str(OutcomeUnknown(rt.tools.title(unknown[task.id].tool_name)))
                 if task.id in unknown
                 else "런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
             )
