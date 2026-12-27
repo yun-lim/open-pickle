@@ -93,7 +93,7 @@
 | 저장소·이벤트 | `RedisStreamsEventBus` | 합격 테스트 E, Day 2 |
 | 오케스트레이션 | 툴 레지스트리, 툴콜 루프, `app/approvals.py` 위험도 분류기, 승인 범위 대조 | 합격 테스트 C, Day 3·4 |
 | 안전 | 동일 실패 N회/시간/토큰 상한, `client_message_id` 중복 차단, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구, 발송 후 스레드 검증 | 합격 테스트 A·B, Day 6 |
-| 기억 | 임베딩 파이프라인·pgvector 검색, export/삭제 API | Day 2(검색), Week 3(export) |
+| 기억 | export/삭제 API | Week 3 |
 | 기기·확장 | 스케줄러, Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`, 앱 쪽 `registerDevice` | Day 7, Week 2+ |
 | 모델 운영 | 요청 단위 usage/비용 집계, `provider_error` 구분, 라우팅 env 오버라이드 | Day 3 |
 
@@ -123,7 +123,7 @@
 ### P2 — Week 2 이후
 
 14. 스케줄러(cron), Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`(스마트글래스: 빠른 음성 입력 + 병렬 텍스트 HUD 출력).
-15. 임베딩을 쓰는 기억 의미 검색(저장·수정·삭제와 낱말 검색은 있음), 앱의 기억 관리 화면, 데이터 export/전체 삭제 API·UI.
+15. 앱의 기억 관리 화면, 데이터 export/전체 삭제 API·UI.
 16. usage/비용 집계, 프로바이더 오류 코드(`provider_error`), 능력별 라우팅 env 오버라이드.
 17. 라이선스 미확정(Apache-2.0 또는 MIT 제안).
 18. 문서-코드 미세 불일치: `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.
