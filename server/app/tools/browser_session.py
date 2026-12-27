@@ -1,12 +1,13 @@
 """대화형 브라우저: 페이지를 열어 둔 채 입력하고 누르며, 볼트 값으로 로그인한다.
 
 - 대화마다 쿠키가 분리된 브라우저 컨텍스트를 하나 쓴다. 잠시 쓰지 않으면 닫고, 저장하지 않는다.
+- 한 태스크가 쓰는 동안 같은 대화의 다른 태스크는 쓰지 못한다. 서로의 화면을 바꾸거나 넘기지 않게 한다.
 - 통신은 WebPageReader 와 같은 검사 프록시를 지난다. 내부 주소에는 닿지 못한다.
 - 모델은 페이지에서 찾은 요소의 번호와 이름만 고른다. 서버는 승인을 묻기 전과 실행하기 직전에
   번호, 이름, 사이트가 실제 페이지와 같은지 확인한다. 그래서 승인 카드에 보인 이름 그대로 실행된다.
 - 위험도는 모델이 아니라 요소를 보고 정한다. 다른 페이지로 가는 링크와 사용자가 쓴 말로 하는
   검색은 low, 칸을 채우기만 하거나 다른 말로 검색하면 medium, 버튼을 누르거나 볼트 값을 넣으면 high 다.
-- 사람 확인(캡차, 2단계 인증)이 보이면 멈춘다. 풀거나 우회하지 않는다.
+- 사람 확인(캡차, 2단계 인증)이 보이면 멈춘다. 풀거나 우회하지 않고 사용자에게 넘긴다(browser_handover).
 """
 from __future__ import annotations
 
@@ -14,22 +15,25 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import urldefrag, urlsplit
+from urllib.parse import unquote_plus, urldefrag, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..router import ToolSpec
 from ..schemas import RiskLevel
+from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
 from .browser_worker import (
     BrowserPolicyError,
     BrowserToolError,
     WebPageReader,
-    detect_human_verification,
     is_domain_allowed,
 )
+from .human_check import find_human_check
 from .registry import Tool, ToolError
 
 logger = logging.getLogger("open_pickle.browser")
@@ -42,9 +46,18 @@ MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
 
+HANDED_OVER = "사용자가 지금 이 화면을 직접 쓰고 있어 읽거나 누를 수 없습니다. 끝난 뒤 다시 시도하세요"
+IN_USE = (
+    "다른 일이 지금 브라우저를 쓰고 있어 이 일에서는 쓸 수 없습니다. 되풀이해서 시도하지 말고, "
+    "그 일이 끝난 뒤 다시 요청해 달라고 사용자에게 알리세요"
+)
+ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
+TYPED = "[사용자가 입력한 값 숨김]"
+
 browser_conversation_id: ContextVar[str | None] = ContextVar(
     "browser_conversation_id", default=None
 )
+browser_task_id: ContextVar[str | None] = ContextVar("browser_task_id", default=None)
 # 이 대화에서 사용자가 직접 쓴 글
 browser_user_text: ContextVar[str] = ContextVar("browser_user_text", default="")
 
@@ -95,7 +108,7 @@ elements => elements.map(el => {
   const search = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
     form.hasAttribute('action') && !form.querySelector('input[type=password]');
   return {
-    visible, kind, href, name: name.slice(0, 80), submit: type === 'submit' || type === 'image',
+    visible, kind, href, name: name.slice(0, 500), submit: type === 'submit' || type === 'image',
     form: form ? [...document.forms].indexOf(form) : -1, search,
     checked: kind === 'toggle' ? el.checked : null,
     options: kind === 'select' ? [...el.options].slice(0, 40).map(o => o.label.trim()) : [],
@@ -156,15 +169,42 @@ class Session:
     stopped_by: str | None = None
     dialogs: list[str] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
+    # 사용자가 화면을 넘겨받아 쓰는 중이다.
+    handed_over: bool = False
+    # 넘겨받은 사용자에게 alert, confirm 창을 보여 준다. 없으면 닫고 모델에 알린다.
+    on_dialog: Callable[[Any], None] | None = None
+    # 넘겨받은 사용자가 입력한 글. 여기에만 두고, 페이지에 다시 보이면 가린다.
+    typed: dict[str, re.Pattern[str]] = field(default_factory=dict)
+    # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
+    declined: tuple[str | None, str] | None = None
+
+    def remember(self, written: str) -> None:
+        """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다."""
+        for value in (written.strip(), *(line.strip() for line in written.splitlines())):
+            if len(value) >= MIN_REDACTED_LENGTH and value not in self.typed:
+                self.typed[value] = re.compile(_redaction_pattern(value), re.IGNORECASE)
+
+    def hide(self, text: str) -> str:
+        for value in sorted(self.typed, key=len, reverse=True):
+            text = self.typed[value].sub(TYPED, text)
+        return text
+
+    def hide_url(self, url: str) -> str:
+        """검색 폼처럼 입력한 글이 주소에 들어가면 풀어서 가린다."""
+        plain = unquote_plus(url)
+        hidden = self.hide(plain)
+        return url if hidden == plain else hidden
 
 
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def _element_name(info: dict[str, Any], frame_index: int, frame_host: str) -> str:
+def _element_name(
+    session: Session, info: dict[str, Any], frame_index: int, frame_host: str
+) -> str:
     """이름은 승인 카드에 그대로 보인다. 다른 사이트의 프레임이면 어디로 가는지도 함께 적는다."""
-    name = info["name"] or "이름 없음"
+    name = session.hide(info["name"])[:80] or "이름 없음"
     return f"{name} ({frame_host})" if frame_index and frame_host else name
 
 
@@ -173,12 +213,29 @@ class BrowserSessions:
         self._reader = reader
         self._vault = vault
         self._sessions: dict[str, Session] = {}
+        # 대화마다 지금 브라우저를 쓰는 태스크
+        self._users: dict[str, str] = {}
         self._closing: set[asyncio.Task[None]] = set()
 
     async def close(self) -> None:
         for key in list(self._sessions):
             await self._drop(key)
         await asyncio.gather(*self._closing, return_exceptions=True)
+
+    async def close_conversation(self, key: str) -> None:
+        """다시 이어 쓰지 않을 대화의 페이지를 닫는다."""
+        await self._drop(key)
+
+    def _claim(self, key: str) -> None:
+        """이 대화의 브라우저를 지금 태스크만 쓰게 한다. 실행이 끝나면 release 로 놓는다."""
+        task_id = browser_task_id.get()
+        if self._users.get(key, task_id) != task_id:
+            raise ToolError(IN_USE)
+        if task_id is not None:
+            self._users[key] = task_id
+
+    def release(self, task_id: str) -> None:
+        self._users = {key: user for key, user in self._users.items() if user != task_id}
 
     async def _drop(self, key: str) -> None:
         session = self._sessions.pop(key, None)
@@ -206,14 +263,58 @@ class BrowserSessions:
 
     def _current(self) -> tuple[str, Session]:
         key = browser_conversation_id.get()
+        if key is not None:
+            self._claim(key)
         session = self._sessions.get(key) if key else None
+        if session is not None and session.handed_over:
+            raise ToolError(HANDED_OVER)
         if key is None or session is None or session.page.is_closed():
             raise ToolError("열려 있는 페이지가 없습니다. browser_visit 으로 먼저 여세요")
         return key, session
 
+    @asynccontextmanager
+    async def _hold(self, session: Session) -> AsyncIterator[None]:
+        async with session.lock:
+            # 차례를 기다리는 동안 사용자에게 넘어갔을 수 있다.
+            if session.handed_over:
+                raise ToolError(HANDED_OVER)
+            yield
+
+    @asynccontextmanager
+    async def lend(self) -> AsyncIterator[Session]:
+        """이 대화의 세션을 사용자에게 넘긴다.
+
+        그동안 모델 쪽 툴은 거절하고, 유휴 시간이나 MAX_SESSIONS 로 닫지 않는다.
+        """
+        key, session = self._current()
+        async with self._hold(session):
+            session.handed_over = True
+        if session.timer is not None:
+            session.timer.cancel()
+        try:
+            yield session
+        finally:
+            session.handed_over = False
+            if self._sessions.get(key) is session:
+                self._touch(key, session)
+
     async def _open(self, key: str) -> Session:
+        task_id = browser_task_id.get()
         while len(self._sessions) >= MAX_SESSIONS:
-            await self._drop(next(iter(self._sessions)))
+            unused = next(
+                (
+                    k
+                    for k, s in self._sessions.items()
+                    if not s.handed_over and self._users.get(k, task_id) == task_id
+                ),
+                None,
+            )
+            if unused is None:
+                raise ToolError(
+                    "다른 대화나 예약 작업이 브라우저를 쓰고 있어 새 페이지를 열 수 없습니다. "
+                    "끝난 뒤 다시 시도하세요"
+                )
+            await self._drop(unused)
         context = await self._reader.new_context()
         session = Session(context, await context.new_page())
         self._sessions[key] = session
@@ -229,7 +330,10 @@ class BrowserSessions:
             page.on("close", closed)
 
         async def dismiss(dialog: Any) -> None:
-            session.dialogs.append(" ".join(dialog.message.split())[:200])
+            if session.on_dialog is not None:
+                session.on_dialog(dialog)
+                return
+            session.dialogs.append(session.hide(" ".join(dialog.message.split()))[:200])
             await dialog.dismiss()
 
         adopt(session.page)
@@ -246,11 +350,14 @@ class BrowserSessions:
             raise ToolError("url 인자에는 열 http/https 주소가 필요합니다")
         try:
             await self._reader.guard().check(url.strip(), fresh=True)
+            self._claim(key)
             session = self._sessions.get(key)
+            if session is not None and session.handed_over:
+                raise ToolError(HANDED_OVER)
             if session is None or session.page.is_closed():
                 await self._drop(key)
                 session = await self._open(key)
-            async with session.lock:
+            async with self._hold(session):
                 return await self._goto(key, session, url.strip())
         except BrowserPolicyError as exc:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
@@ -272,7 +379,7 @@ class BrowserSessions:
 
     async def look(self, arguments: dict[str, Any]) -> str:
         key, session = self._current()
-        async with session.lock:
+        async with self._hold(session):
             self._touch(key, session)
             return await self._read(session)
 
@@ -290,10 +397,9 @@ class BrowserSessions:
     async def _read(self, session: Session) -> str:
         await self._settle(session)
         page = session.page
-        title = await page.title()
-        text = "\n".join(
-            line for line in (raw.strip() for raw in (await page.inner_text("body")).splitlines()) if line
-        )
+        title = session.hide(await page.title())
+        body = session.hide(await page.inner_text("body"))
+        text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
         session.elements = {}
         lines: list[str] = []
@@ -315,18 +421,18 @@ class BrowserSessions:
                     handle=handle,
                     frame=frame,
                     kind=info["kind"],
-                    name=_element_name(info, index, _host(frame.url)),
+                    name=_element_name(session, info, index, _host(frame.url)),
                     href=info["href"],
                     submit=info["submit"],
                     form=(index, info["form"]),
                     search=info["search"],
                 )
                 session.elements[ref] = element
-                lines.append(self._line(ref, element, info))
-        session.stopped_by = detect_human_verification(title, text)
+                lines.append(session.hide(self._line(ref, element, info, session.hide_url(info["href"]))))
+        session.stopped_by = await find_human_check(page)
         result: dict[str, Any] = {
             "site": session.site,
-            "url": page.url,
+            "url": session.hide_url(page.url),
             "title": title,
             "text": text[:PAGE_TEXT_CHARS],
             "truncated": len(text) > PAGE_TEXT_CHARS,
@@ -338,15 +444,15 @@ class BrowserSessions:
         if session.stopped_by:
             result["note"] = (
                 f"사람 확인이 필요해 보여 멈췄습니다 ({session.stopped_by}). "
-                "이 페이지에서는 입력하거나 누를 수 없습니다. 사용자에게 알리세요"
+                f"이 페이지에서는 입력하거나 누를 수 없습니다. {ASK_USER}"
             )
         return json.dumps(result, ensure_ascii=False)
 
     @staticmethod
-    def _line(ref: int, element: Element, info: dict[str, Any]) -> str:
+    def _line(ref: int, element: Element, info: dict[str, Any], href: str) -> str:
         line = f"[{ref}] {element.kind} '{element.name}'"
         if element.kind == "link":
-            line += f" -> {element.href[:120]}"
+            line += f" -> {href[:120]}"
         if element.kind == "toggle":
             line += " (켜짐)" if info["checked"] else " (꺼짐)"
         if element.kind == "select":
@@ -367,7 +473,7 @@ class BrowserSessions:
         """모델이 고른 번호와 이름이 마지막으로 읽은 페이지와 같은지 확인한다."""
         if session.stopped_by:
             raise ToolError(
-                f"사람 확인이 필요한 페이지라 멈췄습니다 ({session.stopped_by}). 사용자에게 알리세요"
+                f"사람 확인이 필요한 페이지라 멈췄습니다 ({session.stopped_by}). {ASK_USER}"
             )
         if act.site != session.site:
             raise ToolError(f"site 는 지금 열린 사이트인 '{session.site}' 이어야 합니다")
@@ -439,7 +545,7 @@ class BrowserSessions:
         그 뒤의 오류는 결과를 모르므로 그대로 올린다.
         """
         key, session = self._current()
-        async with session.lock:
+        async with self._hold(session):
             self._touch(key, session)
             act = self._parse(arguments)
             plan = self._plan(session, act)
@@ -479,7 +585,7 @@ class BrowserSessions:
             except Exception:
                 same = False
                 break
-            name = _element_name(info, index, _host(element.frame.url))
+            name = _element_name(session, info, index, _host(element.frame.url))
             same = same and info["visible"] and (info["kind"], name) == (element.kind, element.name)
             same = same and info["href"] == element.href
         if not same:

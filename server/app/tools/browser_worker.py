@@ -678,6 +678,22 @@ class WebPageReader:
         except TimeoutError:
             raise BrowserLoadError("PDF 를 만드는 데 너무 오래 걸려 멈췄습니다") from None
 
+    async def draw(self, html: str, *, width: int, height: int, scale: int, quality: int) -> bytes:
+        """HTML 을 JPEG 그림으로 그린다. 스크립트와 통신은 모두 막는다."""
+        browser = await self._ensure_browser()
+        context = await browser.new_context(
+            offline=True,
+            java_script_enabled=False,
+            viewport={"width": width, "height": height},
+            device_scale_factor=scale,
+        )
+        try:
+            page = await context.new_page()
+            await page.set_content(html)
+            return await page.screenshot(type="jpeg", quality=quality)
+        finally:
+            await context.close()
+
     async def new_context(self) -> Any:
         """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다."""
         browser = await self._ensure_browser()
