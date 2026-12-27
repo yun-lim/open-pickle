@@ -42,6 +42,7 @@ import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -94,7 +95,7 @@ fun ChatScreen(
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
-            if (!scrolling && listState.layoutInfo.totalItemsCount > 0) {
+            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 && pendingApprovals.isEmpty()) {
                 followLatest = !listState.canScrollForward
             }
         }
@@ -110,19 +111,37 @@ fun ChatScreen(
         }
     }
 
-    // 새 승인 요청은 피드 첫 항목에 있다. 카드가 사라지면 이전의 최신 메시지 따라가기 모드를 복원한다.
+    // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat below.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     var followBeforeApproval by remember { mutableStateOf(true) }
+    var readingBeforeApproval by remember { mutableStateOf<Pair<Any, Int>?>(null) }
     LaunchedEffect(pendingApprovals.keys) {
         val arrived = (pendingApprovals.keys - shownApprovals).isNotEmpty()
         val settled = shownApprovals.isNotEmpty() && pendingApprovals.isEmpty()
-        if (arrived && shownApprovals.isEmpty()) followBeforeApproval = followLatest
+        if (arrived && shownApprovals.isEmpty()) {
+            followBeforeApproval = followLatest
+            readingBeforeApproval = null
+        }
         shownApprovals = pendingApprovals.keys
         if (arrived) {
             followLatest = false
-            if (!listState.isScrollInProgress) listState.requestScrollToItem(0)
-        } else if (settled && followBeforeApproval && !listState.isScrollInProgress) {
-            followLatest = true
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            if (readingBeforeApproval == null) {
+                readingBeforeApproval = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.key.toString().startsWith("chat:") }
+                    ?.let { it.key to it.offset }
+            }
+            listState.requestScrollToItem(0)
+        } else if (settled) {
+            if (followBeforeApproval) {
+                followLatest = true
+            } else if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0) {
+                readingBeforeApproval?.let { (key, offset) ->
+                    val index = bubbles.indexOfFirst { "chat:${it.id}" == key }
+                    if (index >= 0) listState.requestScrollToItem(index, -offset)
+                }
+            }
+            readingBeforeApproval = null
         }
     }
 
