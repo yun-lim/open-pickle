@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import socket
@@ -365,6 +366,48 @@ async def test_coming_back_keeps_the_login(user, sites):
     assert "주문 3건" in page["text"] and "logged_in_elsewhere" not in page
     assert seen.logged_in == ["shop.example /orders"]
     assert await user.window.evaluate("localStorage.getItem('member')") == "kim"
+
+
+@chromium
+async def test_too_many_logins_drop_the_oldest(user, sites, monkeypatch):
+    where, seen = sites
+    monkeypatch.setattr(browser_session, "MAX_KEPT_LOGINS", 1)
+    await log_in(user, sites, "vault")
+    await user.call("browser_visit", url=f"{where['idp']}/signin")
+    await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
+    page = await user.call("browser_visit", url=where["evil"])
+    assert (page["logged_in_elsewhere"], page["login_ended"]) == (["idp.example"], ["shop.example"])
+    assert "login_ended" not in await user.call("browser_look")
+    await user.call("browser_visit", url=f"{where['shop']}/orders")
+    assert seen[-1] == "GET /orders" and seen.logged_in == []
+
+
+@chromium
+async def test_the_kept_login_is_not_written_anywhere(user, sites, caplog):
+    caplog.set_level(logging.DEBUG)
+    where, _ = sites
+    await log_in(user, sites, "vault")
+    await user.window.evaluate("localStorage.setItem('token', 'kept-secret')")
+    await click(user, "가격 비교")
+    session = user.sessions._sessions["conv_test"]
+    assert "kept-secret" in str(session.kept[0].state)
+    await user.call("browser_visit", url=f"{where['shop']}/member")
+    assert await user.window.evaluate("localStorage.getItem('token')") == "kept-secret"
+    await click(user, "가격 비교")
+    for text in (caplog.text, repr(session), repr(session.kept)):
+        assert "kept-secret" not in text and PASSWORD not in text
+
+
+@chromium
+async def test_an_address_without_words(user, sites):
+    """주소에서 알 수 없으면 이름으로, 다른 데서 읽은 주소면 그것만으로 승인을 받는다. 둘 다 아니면 알 수 없다."""
+    where, seen = sites
+    address = "/orders/8821/9f3a"
+    seen.pages["/member"] = f"<h1>환영합니다</h1><a href='{address}'>삭제</a><a href='{address}?a=1'>9f3a</a>"
+    await log_in(user, sites, "vault")
+    assert await user.risk(("click", "삭제", {})) is RiskLevel.HIGH
+    assert await user.risk(("click", "9f3a", {})) is RiskLevel.LOW
+    assert visit_risk(user, f"{where['shop']}{address}?a=2") is RiskLevel.HIGH
 
 
 @chromium
