@@ -213,6 +213,8 @@ internal fun SheetField(
     hint: String? = null,
     isError: Boolean = false,
     enabled: Boolean = true,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     trailing: (@Composable () -> Unit)? = null,
@@ -228,7 +230,8 @@ internal fun SheetField(
             .fillMaxWidth()
             .semantics { if (isError) error(hint ?: label) },
         enabled = enabled,
-        singleLine = true,
+        singleLine = singleLine,
+        minLines = minLines,
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
         cursorBrush = SolidColor(scheme.onSurface),
         visualTransformation = visualTransformation,
@@ -251,8 +254,13 @@ internal fun SheetField(
                             },
                             MaterialTheme.shapes.medium,
                         )
-                        .padding(start = 13.dp, end = if (trailing == null) 13.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(
+                            start = 13.dp,
+                            end = if (trailing == null) 13.dp else 0.dp,
+                            top = if (singleLine) 0.dp else 11.dp,
+                            bottom = if (singleLine) 0.dp else 11.dp,
+                        ),
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
                 ) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (value.isEmpty() && placeholder != null) {
