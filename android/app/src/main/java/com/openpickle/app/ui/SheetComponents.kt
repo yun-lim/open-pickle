@@ -120,7 +120,15 @@ internal fun OpenPickleSheet(
     val scope = rememberCoroutineScope()
     val canDismiss by rememberUpdatedState(dismissible)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || canDismiss } }
+    // 닫기 시작했으면 그 뒤에 저장이 시작돼도 끝까지 닫는다. 그때 막으면 시트는 이미 화면 밖이라 빈 창만 앱을 덮는다.
+    val confirmValueChange = remember {
+        var closing = false
+        val confirm = { value: SheetValue ->
+            closing = value == SheetValue.Hidden && (closing || canDismiss)
+            closing || value != SheetValue.Hidden
+        }
+        confirm
+    }
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = confirmValueChange,
