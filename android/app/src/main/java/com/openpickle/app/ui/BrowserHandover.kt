@@ -1,0 +1,458 @@
+package com.openpickle.app.ui
+
+import android.app.Activity
+import android.content.ContextWrapper
+import android.graphics.BitmapFactory
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.openpickle.app.R
+import com.openpickle.app.data.Handover
+import com.openpickle.app.data.HandoverInput
+import com.openpickle.app.data.PageKey
+import com.openpickle.app.ui.theme.LocalOpenPickleColors
+import com.openpickle.app.ui.theme.tabular
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 입력창 위에 놓는 카드. 여럿이면 먼저 온 것부터 하나씩 보인다. */
+@Composable
+internal fun HandoverCards(handovers: BrowserHandovers) {
+    val scope = rememberCoroutineScope()
+    var canceling by remember { mutableStateOf<String?>(null) }
+    val handover = handovers.waiting.firstOrNull() ?: return
+    HandoverCard(
+        handover = handover,
+        remaining = remainingTime(handover),
+        others = handovers.waiting.size - 1,
+        canceling = canceling == handover.id,
+        onOpen = { handovers.open(handover) },
+        onCancel = {
+            canceling = handover.id
+            scope.launch {
+                handovers.cancel(handover)
+                canceling = null
+            }
+        },
+    )
+}
+
+@Composable
+internal fun HandoverCard(
+    handover: Handover,
+    remaining: String?,
+    others: Int = 0,
+    canceling: Boolean = false,
+    onOpen: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val extras = LocalOpenPickleColors.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .fillMaxWidth()
+            .background(extras.card, MaterialTheme.shapes.large)
+            .border(1.dp, extras.hairline, MaterialTheme.shapes.large)
+            .padding(start = 16.dp, top = 13.dp, end = 16.dp, bottom = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(13.dp), tint = quiet)
+            Text(
+                "직접 확인 필요",
+                Modifier.weight(1f).padding(horizontal = 5.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = quiet,
+            )
+            RemainingTime(remaining)
+        }
+        Text(handover.site, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
+        Text(handover.reason, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium)
+        if (others > 0) {
+            Text(
+                "이 밖에 ${others}건이 더 기다리고 있습니다.",
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = extras.inkTertiary,
+            )
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton(if (canceling) "알리는 중…" else "그만두기", onCancel, Modifier.weight(1f), !canceling)
+            PrimaryButton("직접 하기", onOpen, Modifier.weight(1f), !canceling && remaining != null)
+        }
+    }
+}
+
+@Composable
+private fun RemainingTime(remaining: String?) = Text(
+    if (remaining == null) "시간 지남" else "$remaining 남음",
+    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp).tabular(),
+    color = if (remaining == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+)
+
+/** 1초마다 다시 센다. 시간이 지났으면 null 이다. */
+@Composable
+private fun remainingTime(handover: Handover): String? {
+    val now by produceState(Instant.now()) {
+        while (true) {
+            delay(1_000)
+            value = Instant.now()
+        }
+    }
+    return approvalExpiry(handover.expiresAt, now)?.remaining
+}
+
+/** 사용자가 연 브라우저 화면. 채팅 위를 모두 덮고, 연 것이 없으면 아무것도 그리지 않는다. */
+@Composable
+internal fun HandoverScreen(handovers: BrowserHandovers) {
+    val handover = handovers.opened ?: return
+    key(handover.id) {
+        val session = remember {
+            HandoverSession(handovers.client, handover.id) { ended ->
+                if (ended == null) handovers.ended(handover.id) else handovers.update(ended)
+            }
+        }
+        LaunchedEffect(session) { session.work() }
+        val lifecycle = LocalLifecycleOwner.current
+        LaunchedEffect(session, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { session.watch() } }
+        SecureWindow()
+        BackHandler { handovers.close() }
+        val focus = LocalFocusManager.current
+        LaunchedEffect(focus) { focus.clearFocus() }
+
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding()) {
+                ScreenHeader(handover, session, onClose = { handovers.close() })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Box(
+                    Modifier.weight(1f).fillMaxWidth().background(LocalOpenPickleColors.current.surfaceSubtle),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (handovers.client.secure) {
+                        Page(handover, session)
+                    } else {
+                        Notice(
+                            "서버를 HTTPS로 설정해야 직접 할 수 있습니다. 비밀번호가 새지 않도록 화면과 입력을 막았습니다.",
+                            MaterialTheme.colorScheme.error,
+                            Modifier.padding(16.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Controls(session, handovers.client.secure)
+            }
+        }
+    }
+}
+
+/** 화면이 떠 있는 동안 캡처와 최근 앱 미리보기를 막는다. */
+@Composable
+private fun SecureWindow() {
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val window = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
+@Composable
+private fun ScreenHeader(handover: Handover, session: HandoverSession, onClose: () -> Unit) {
+    val trouble = session.problem ?: session.notice
+    Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
+        Column(Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)) {
+            Text(handover.site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+            Text(
+                trouble ?: handover.reason,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (trouble == null) MaterialTheme.colorScheme.onSurfaceVariant
+                else LocalOpenPickleColors.current.warning,
+            )
+        }
+        RemainingTime(remainingTime(handover))
+    }
+}
+
+@Composable
+private fun Page(handover: Handover, session: HandoverSession) {
+    var image by remember { mutableStateOf<ImageBitmap?>(null) }
+    var view by remember { mutableStateOf(PageView(handover.width, handover.height)) }
+    var touched by remember { mutableStateOf<Offset?>(null) }
+    var touching by remember { mutableStateOf(false) }
+    // 손가락이 지나간 자리. 화면은 조금 늦게 바뀌므로 다음 그림이 올 때까지 보인다.
+    var trail by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
+    LaunchedEffect(session.frame) {
+        val jpeg = session.frame ?: return@LaunchedEffect
+        val next = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }
+        if (next != null) image = next.asImageBitmap()
+        if (!touching) trail = null
+    }
+    val shown = image
+    if (shown == null) {
+        Text(
+            "화면을 받고 있습니다…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val line = LocalOpenPickleColors.current.cta
+    val casing = LocalOpenPickleColors.current.onCta
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { view = view.resized(it.toSize(), touched) }
+            .semantics { contentDescription = "${handover.site} 화면. 누른 자리가 그대로 눌립니다." }
+            .pointerInput(session) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    var at = down.position
+                    var swipe: Swipe? = null
+                    var pinched = false
+                    touching = true
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } > 1) {
+                                pinched = true
+                                trail = null
+                                view = view.zoomed(
+                                    event.calculateCentroid(useCurrent = false), event.calculatePan(), event.calculateZoom(),
+                                )
+                            }
+                            val finger = event.changes.firstOrNull { it.id == down.id }
+                            if (!pinched && finger != null) {
+                                at = finger.position
+                                val moved = at - down.position
+                                if (swipe == null && moved.getDistance() > viewConfiguration.touchSlop) {
+                                    val held = finger.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                                    swipe = swipeOf(moved, held)
+                                }
+                                if (swipe == Swipe.Drag && session.ready) trail = down.position to at
+                            }
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        touching = false
+                    }
+                    val input = if (pinched || !session.ready) null else view.input(down.position, at, swipe)
+                    if (input != null) {
+                        if (input is HandoverInput.Tap) {
+                            touched = Offset(input.x, input.y)
+                            trail = at to at
+                        }
+                        session.send(input)
+                    }
+                }
+            },
+    ) {
+        drawImage(
+            shown,
+            dstOffset = IntOffset(view.origin.x.toInt(), view.origin.y.toInt()),
+            dstSize = IntSize(view.size.width.toInt(), view.size.height.toInt()),
+            alpha = if (session.problem == null) 1f else 0.4f,
+        )
+        trail?.let { (from, to) ->
+            drawLine(casing, from, to, 14.dp.toPx(), StrokeCap.Round)
+            drawLine(line, from, to, 8.dp.toPx(), StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun Controls(session: HandoverSession, secure: Boolean) {
+    // 비밀번호일 수 있다. rememberSaveable 로 바꾸면 글이 기기에 저장된다.
+    var text by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        if (secure) {
+            if (!typing) {
+                Text(
+                    "위아래로 밀면 스크롤, 옆으로 밀면 끌기, 두 손가락으로 확대",
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalOpenPickleColors.current.inkTertiary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.SpaceBetween) {
+                PageButton("뒤로 가기", session, HandoverInput.Back)
+                PageButton("위로", session, HandoverInput.Scroll(-0.6f))
+                PageButton("아래로", session, HandoverInput.Scroll(0.6f))
+                PageButton("다음 칸", session, HandoverInput.Key(PageKey.Tab))
+                PageButton("엔터", session, HandoverInput.Key(PageKey.Enter))
+                PageButton("지우기", session, HandoverInput.Key(PageKey.Backspace))
+            }
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrivateTextInput {
+                    SheetField(
+                        value = text,
+                        onValueChange = { text = it.take(MAX_TEXT) },
+                        label = "입력할 글 · 저장하지 않습니다",
+                        modifier = Modifier.weight(1f).onPreviewKeyEvent {
+                            (it.isCtrlPressed || it.isMetaPressed) && (it.key == Key.C || it.key == Key.X)
+                        },
+                        placeholder = "화면에서 칸을 누른 뒤 쓰세요",
+                        enabled = !session.finishing,
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        // 비밀번호 자판에서는 한글을 쓸 수 없는 기기가 많다. 글을 보이게 하면 보통 자판으로 바꾼다.
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (visible) KeyboardType.Text else KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
+                        trailing = {
+                            IconAction(R.drawable.ic_eye, if (visible) "글 숨기기" else "글 표시", { visible = !visible })
+                        },
+                    )
+                }
+                PrimaryButton(
+                    "입력",
+                    onClick = {
+                        session.send(HandoverInput.Text(text))
+                        text = ""
+                    },
+                    enabled = session.ready && text.isNotEmpty(),
+                )
+            }
+        }
+        if (!typing) {
+            Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("그만두기", { session.finish(done = false) }, Modifier.weight(1f), !session.finishing)
+                PrimaryButton(
+                    if (session.finishing) "알리는 중…" else "끝났어요",
+                    { session.finish(done = true) },
+                    Modifier.weight(1.45f),
+                    enabled = secure && !session.finishing,
+                )
+            }
+        }
+        Box(Modifier.size(8.dp))
+    }
+}
+
+@Composable
+private fun PageButton(text: String, session: HandoverSession, input: HandoverInput) =
+    PlainTextButton(text, { session.send(input) }, enabled = session.ready)
+
+/** 쓴 글을 자판이 배우거나 클립보드로 복사하지 않게 한다. 인증 코드를 옮길 수 있게 붙여넣기는 둔다. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun PrivateTextInput(content: @Composable () -> Unit) {
+    val system = LocalTextToolbar.current
+    val pasteOnly = remember(system) {
+        object : TextToolbar by system {
+            override fun showMenu(
+                rect: Rect,
+                onCopyRequested: (() -> Unit)?,
+                onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?,
+                onSelectAllRequested: (() -> Unit)?,
+            ) = system.showMenu(rect, null, onPasteRequested, null, onSelectAllRequested)
+        }
+    }
+    InterceptPlatformTextInput({ request, next ->
+        next.startInputMethod(
+            PlatformTextInputMethodRequest { info ->
+                request.createInputConnection(info).also {
+                    info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                }
+            },
+        )
+    }) {
+        CompositionLocalProvider(LocalTextToolbar provides pasteOnly, content = content)
+    }
+}
+
+private const val MAX_TEXT = 2_000

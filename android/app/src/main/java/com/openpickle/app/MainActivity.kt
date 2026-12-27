@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.MemoryClient
@@ -176,6 +177,7 @@ class MainActivity : ComponentActivity() {
                         ChatScreen(
                             apiClient = apiClient,
                             sessionStore = sessionStore,
+                            handoverClient = remember { HandoverClient(active) },
                             onOpenSettings = { editing = true },
                             modifier = Modifier.safeDrawingPadding(),
                         )

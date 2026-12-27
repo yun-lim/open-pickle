@@ -36,6 +36,7 @@ import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.AttachmentProblem
 import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.ChatSessionStore
+import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.MAX_ATTACHMENTS
 import com.openpickle.app.data.RecentConversation
 import com.openpickle.app.data.RuntimeApiClient
@@ -75,9 +76,10 @@ private const val HISTORY_LIMIT = 200
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  */
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
     apiClient: RuntimeApiClient,
     sessionStore: ChatSessionStore,
+    handoverClient: HandoverClient,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -107,6 +109,7 @@ fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
+    val handovers = rememberBrowserHandovers(handoverClient) { taskStatus = it }
     var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
@@ -412,6 +415,7 @@ fun ChatScreen(
                         connection = ConnectionStatus("실시간 연결됨 · 승인 목록 확인 실패", ConnectionTone.Failed)
                         canRetryNow = true
                     }
+                    handovers.sync()
                     // 첫 연결과 재연결 모두, 저장된 대화의 서버 기록을 다시 맞춘다.
                     syncHistory(conversationId)
                 }
@@ -500,6 +504,7 @@ fun ChatScreen(
                         }
                         }
                 }
+                "browser.handover.requested", "browser.handover.updated" -> handovers.onEvent(event.data)
                 "error" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ErrorEventData>(data) }
                         .getOrNull()
@@ -565,6 +570,7 @@ fun ChatScreen(
             }
         }
 
+        HandoverCards(handovers)
         toolProgress?.let { progress ->
             Text(
                 text = "지금 ${progress.label}",
@@ -605,6 +611,8 @@ fun ChatScreen(
             }),
         )
     }
+
+    HandoverScreen(handovers)
 
     if (showAttach) {
         AttachSheet(
