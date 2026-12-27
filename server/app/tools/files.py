@@ -46,7 +46,8 @@ def build_file_tools(
 
     async def read(arguments: dict[str, Any]) -> str | ToolResult:
         file = await store.get_file(str(arguments.get("file_id")))
-        if file is None or file.message_id is None:
+        made = {info.id for info in made_files.get([])}
+        if file is None or (file.message_id is None and file.id not in made):
             raise ToolError("그런 파일이 없습니다. file_search 로 file_id 를 찾으세요")
         page = arguments.get("page", 1)
         if not isinstance(page, int) or not 1 <= page <= max(len(file.pages), 1):

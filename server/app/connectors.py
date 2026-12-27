@@ -60,6 +60,9 @@ class OAuthService:
 
 CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
 CALENDAR_LIST = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+TASKS = "https://www.googleapis.com/auth/tasks"
 
 GOOGLE = OAuthService(
     name="google",
@@ -67,7 +70,7 @@ GOOGLE = OAuthService(
     authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
     token_url="https://oauth2.googleapis.com/token",
     revoke_url="https://oauth2.googleapis.com/revoke",
-    scopes=(CALENDAR_EVENTS, CALENDAR_LIST),
+    scopes=(CALENDAR_EVENTS, CALENDAR_LIST, GMAIL_READ, GMAIL_COMPOSE, TASKS),
     identity_scopes=("openid", "email"),
     # 갱신 토큰은 offline 으로 요청하고 매번 동의를 받아야 빠짐없이 온다.
     authorize_params={

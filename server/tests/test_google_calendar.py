@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from app import connectors
 from app.config import Settings
-from app.connectors import CALENDAR_EVENTS, CALENDAR_LIST
+from app.connectors import CALENDAR_EVENTS, GOOGLE
 
 from .conftest import build_client
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -49,7 +49,8 @@ class FakeGoogle:
     def __init__(self):
         self.requests = []
         self.challenge = ""
-        self.scope = f"openid email {CALENDAR_EVENTS} {CALENDAR_LIST}"
+        self.scope = " ".join(("openid", "email", *GOOGLE.scopes))
+        self.services = {"www.googleapis.com": self.calendar}
         self.refresh_token = "refresh-1"
         self.issued = 0
         self.refresh_error = None
@@ -78,13 +79,12 @@ class FakeGoogle:
         if url.netloc == "oauth2.googleapis.com":
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
             return self.token(form) if url.path == "/token" else httpx.Response(200)
-        assert url.netloc == "www.googleapis.com"
         if request.headers["authorization"] != f"Bearer access-{self.issued}":
             return httpx.Response(401)
         failure = self.fail_next.pop(0) if self.fail_next else None
         if isinstance(failure, httpx.Response):
             return failure
-        response = self.calendar(request, url)
+        response = self.services[url.netloc](request, url)
         if failure is not None:
             raise failure
         return response
@@ -169,7 +169,7 @@ class FakeGoogle:
         return httpx.Response(200, json=event)
 
     def sent(self, method):
-        return [r for r in self.requests if r.method == method and r.url.host == "www.googleapis.com"]
+        return [r for r in self.requests if r.method == method and r.url.host in self.services]
 
 
 def attach(client, google):
@@ -326,7 +326,7 @@ def test_a_revoked_connection_asks_to_connect_again(connected, google):
 
 
 def test_an_unchecked_permission_is_explained(client, google):
-    google.scope = f"openid email {CALENDAR_LIST}"
+    google.scope = google.scope.replace(CALENDAR_EVENTS, "")
     page = open_link(client, google)[1]
     assert page.status_code == 400 and "권한이 일부 빠졌습니다" in page.text
     assert client.get("/api/v1/connectors").json()["items"][0]["missing_scopes"] == [CALENDAR_EVENTS]

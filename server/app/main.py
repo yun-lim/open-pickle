@@ -123,6 +123,8 @@ from .tools.browser_session import BrowserSessions, browser_conversation_id, bro
 from .tools.browser_worker import WebPageReader
 from .tools.files import build_file_tools, made_files
 from .tools.google_calendar import WEEKDAYS, build_calendar_tools
+from .tools.google_mail import build_mail_tools
+from .tools.google_tasks import build_task_tools
 from .tools.memory import (
     DISPLAY_ZONE,
     VAULT_VALUE_MESSAGE,
@@ -256,7 +258,10 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
-        runtime.tools.extend(build_calendar_tools(runtime.connectors["google"]))
+        google = runtime.connectors["google"]
+        runtime.tools.extend(build_calendar_tools(google))
+        runtime.tools.extend(build_mail_tools(google, store))
+        runtime.tools.extend(build_task_tools(google))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),

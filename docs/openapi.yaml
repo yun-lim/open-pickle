@@ -36,7 +36,7 @@ tags:
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
   - name: connectors
-    description: 외부 서비스 연결 (Google 캘린더)
+    description: 외부 서비스 연결 (Google 캘린더, Gmail, 할 일)
   - name: approvals
     description: 고위험 작업 승인 게이트
   - name: devices

@@ -21,9 +21,11 @@ import httpx
 from .. import schemas as s
 from ..connectors import CALENDAR_EVENTS, CALENDAR_LIST, Connector
 from ..router import ToolSpec
+from .google_api import error_text
 from .registry import Tool, ToolError
 
 API = "https://www.googleapis.com/calendar/v3"
+LIBRARY = "calendar-json.googleapis.com"
 DEFAULT_ZONE = "Asia/Seoul"
 WEEKDAYS = "월화수목금토일"
 DEFAULT_DURATION = timedelta(hours=1)
@@ -46,7 +48,7 @@ def _zone(arguments: dict[str, Any]) -> ZoneInfo:
         raise ToolError("알 수 없는 시간대입니다. Asia/Seoul 같은 IANA 이름을 쓰세요") from None
 
 
-def _text(arguments: dict[str, Any], name: str) -> str | None:
+def text_argument(arguments: dict[str, Any], name: str) -> str | None:
     value = arguments.get(name)
     if value is None:
         return None
@@ -57,7 +59,7 @@ def _text(arguments: dict[str, Any], name: str) -> str | None:
 
 def _moment(arguments: dict[str, Any], name: str, zone: ZoneInfo) -> Moment | None:
     """날짜만 있으면 종일 일정이다. 시간대가 없는 시각은 zone 의 시각으로 읽는다."""
-    value = _text(arguments, name)
+    value = text_argument(arguments, name)
     if not value:
         return None
     try:
@@ -88,9 +90,9 @@ def _span(start: Moment, end: Moment | None, length: timedelta | None = None) ->
     return start, end
 
 
-def _check_weekday(arguments: dict[str, Any], start: Moment) -> None:
+def check_weekday(arguments: dict[str, Any], start: Moment) -> None:
     """모델은 '3주 뒤 월요일' 같은 날짜를 자주 틀리게 계산하므로 요일을 따로 받아 맞춰 본다."""
-    weekday = _text(arguments, "weekday")
+    weekday = text_argument(arguments, "weekday")
     if weekday and weekday[0] != WEEKDAYS[start.weekday()]:
         raise ToolError(
             f"{start:%Y-%m-%d} 은 {WEEKDAYS[start.weekday()]}요일입니다. "
@@ -133,7 +135,7 @@ def _card_time(moment: Moment) -> str:
 def _optional_fields(arguments: dict[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for name in ("location", "description"):
-        value = _text(arguments, name)
+        value = text_argument(arguments, name)
         if value is not None:
             fields[name] = value
     minutes = arguments.get("reminder_minutes")
@@ -148,7 +150,7 @@ def _optional_fields(arguments: dict[str, Any]) -> dict[str, Any]:
             "useDefault": False,
             "overrides": [{"method": "popup", "minutes": m} for m in minutes],
         }
-    recurrence = _text(arguments, "recurrence")
+    recurrence = text_argument(arguments, "recurrence")
     if recurrence:
         rule = recurrence.removeprefix("RRULE:")
         if not RECURRENCE.fullmatch(rule):
@@ -159,14 +161,14 @@ def _optional_fields(arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _new_event(arguments: dict[str, Any]) -> tuple[dict[str, Any], Moment, Moment]:
     zone = _zone(arguments)
-    title = _text(arguments, "title")
+    title = text_argument(arguments, "title")
     if not title:
         raise ToolError("title 이 필요합니다")
     start = _moment(arguments, "start", zone)
     if start is None:
         raise ToolError("start 가 필요합니다. 시각을 모르면 사용자에게 물어보세요")
     start, end = _span(start, _moment(arguments, "end", zone))
-    _check_weekday(arguments, start)
+    check_weekday(arguments, start)
     body = {
         "summary": title,
         "start": _api_time(start, zone),
@@ -179,7 +181,7 @@ def _new_event(arguments: dict[str, Any]) -> tuple[dict[str, Any], Moment, Momen
 def _changes(arguments: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     zone = _zone(arguments)
     changes = _optional_fields(arguments)
-    title = _text(arguments, "new_title")
+    title = text_argument(arguments, "new_title")
     if title:
         changes["summary"] = title
     start, end = _moment(arguments, "start", zone), _moment(arguments, "end", zone)
@@ -192,30 +194,18 @@ def _changes(arguments: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]
         start, end = _span(start, end, old_end - old_start if same_kind else None)
         changes["start"] = _api_time(start, zone)
         changes["end"] = _api_time(end, zone, last_day=True)
-        _check_weekday(arguments, start)
+        check_weekday(arguments, start)
     if not changes:
         raise ToolError("바꿀 내용이 없습니다")
     return changes
 
 
 def _error(response: httpx.Response) -> str:
-    try:
-        error = response.json()["error"]
-        reason = str((error.get("errors") or [{}])[0].get("reason") or error.get("status") or "")
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
-        reason = ""
-    if reason in ("accessNotConfigured", "SERVICE_DISABLED"):
-        return (
-            "Google Cloud 프로젝트에서 Google Calendar API 가 꺼져 있습니다. 사용자가 "
-            "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com 에서 켜야 합니다"
-        )
-    if response.status_code == 429 or "imitExceeded" in reason:
-        return "Google 이 요청을 잠시 막았습니다. 조금 뒤 다시 시도하세요"
     if response.status_code in (404, 410):
         return "없는 일정입니다. calendar_list_events 로 다시 확인하세요"
     if response.status_code == 412:
         return "그 사이 일정이 바뀌었습니다. 다시 확인하고 요청하세요"
-    return f"Google 캘린더가 요청을 받지 않았습니다 ({response.status_code} {reason})".strip()
+    return error_text(response, "Google Calendar", LIBRARY)
 
 
 class GoogleCalendar:
@@ -320,7 +310,7 @@ class GoogleCalendar:
         )
         if ends <= begins or ends - begins > timedelta(days=LIST_MAX_DAYS + 1):
             raise ToolError("end 는 start 보다 뒤이고 1년 안이어야 합니다")
-        events, incomplete = await self._between(begins, ends, zone, _text(arguments, "query"))
+        events, incomplete = await self._between(begins, ends, zone, text_argument(arguments, "query"))
         result: dict[str, Any] = {
             "from": _show(begins),
             "to": _show(ends),
@@ -392,10 +382,10 @@ class GoogleCalendar:
 
     async def _target(self, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """바꿀 일정을 읽고, 승인 카드에 보일 제목이 그 일정의 것인지 확인한다."""
-        event_id, title = _text(arguments, "event_id"), _text(arguments, "title")
+        event_id, title = text_argument(arguments, "event_id"), text_argument(arguments, "title")
         if not event_id or not title:
             raise ToolError("event_id 와 title 이 필요합니다. calendar_list_events 로 확인하세요")
-        url = self._events(_text(arguments, "calendar_id") or "primary", event_id)
+        url = self._events(text_argument(arguments, "calendar_id") or "primary", event_id)
         event = await self._read(url)
         if event.get("status") == "cancelled":
             raise ToolError("이미 지운 일정입니다")
@@ -442,18 +432,18 @@ class GoogleCalendar:
 
 def _describe_new(arguments: dict[str, Any]) -> str:
     _, start, _ = _new_event(arguments)
-    return f"캘린더에 추가 · {_card_time(start)} · {_text(arguments, 'title')}"
+    return f"캘린더에 추가 · {_card_time(start)} · {text_argument(arguments, 'title')}"
 
 
 def _describe_update(arguments: dict[str, Any]) -> str:
     start = _moment(arguments, "start", _zone(arguments))
     moved = f" → {_card_time(start)}" if start else ""
-    return f"일정 수정 · {_text(arguments, 'title')}{moved}"
+    return f"일정 수정 · {text_argument(arguments, 'title')}{moved}"
 
 
 def _describe_delete(arguments: dict[str, Any]) -> str:
     start = _moment(arguments, "start", _zone(arguments))
-    return f"일정 삭제 · {_card_time(start)} · {_text(arguments, 'title')}"
+    return f"일정 삭제 · {_card_time(start)} · {text_argument(arguments, 'title')}"
 
 
 _WHEN = "2027-01-18T10:00 형식. 하루 종일이면 날짜만"
@@ -508,7 +498,7 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
         tool(
             "connect_google",
             "Google 연결 링크 만들기",
-            "사용자의 Google 계정(캘린더)을 연결할 링크를 만든다. 사용자가 연결해 달라고 하거나 캘린더 툴이 "
+            "사용자의 Google 계정(캘린더, Gmail, 할 일)을 연결할 링크를 만든다. 사용자가 연결해 달라고 하거나 툴이 "
             "연결되지 않았거나 권한이 빠졌다고 하면 이 툴을 부르고 link 를 사용자에게 보여 준다.",
             {},
             [],
