@@ -277,8 +277,6 @@ class BrowserSessions:
         self._sessions: dict[str, Session] = {}
         # 대화마다 지금 브라우저를 쓰는 태스크
         self._users: dict[str, str] = {}
-        # 열려 있는 브라우저 컨텍스트의 창
-        self._windows: dict[str, Window] = {}
         self._opening = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
 
@@ -398,38 +396,36 @@ class BrowserSessions:
 
     async def _start(self, session: Session, window: Window) -> None:
         """새 컨텍스트를 열어 그 창으로 바꾼다. 떠났던 창이면 로그인을 되살린다."""
-        await self._reader.hold_documents(self._allows)
+        from playwright.async_api import Error as PlaywrightError
+
         context = await self._reader.new_context(window.state)
-        page = await context.new_page()
-        cdp = await context.new_cdp_session(page)
-        context_id = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["browserContextId"]
-        await cdp.detach()
-        window.context, window.state, window.leaving = context, None, False
-        self._windows[context_id] = window
-        context.on("close", lambda _: self._windows.pop(context_id, None))
+        await window.enter(context)
+        first = await context.new_page()
         session.context, session.window = context, window
 
-        async def close(page: Any) -> None:
-            with suppress(Exception):
+        async def adopt(page: Any) -> None:
+            if not await window.admits(page):
                 await page.close()
-
-        def adopt(page: Any) -> None:
-            if not window.approved:
-                # 누르지 않았는데 열린 광고 창이다.
-                task = asyncio.ensure_future(close(page))
-                self._closing.add(task)
-                task.add_done_callback(self._closing.discard)
                 return
-            page.on("framenavigated", window.on_frame)
             # 로그인 창처럼 새로 열린 창이 있으면 그 창에서 이어 간다. 닫히면 남은 창으로 돌아간다.
             session.page = page
 
             def closed(_: Any) -> None:
-                window.closed.add(_host(page.url))
                 if session.page is page and context.pages:
                     session.page = context.pages[-1]
 
             page.on("close", closed)
+
+        async def adopt_new(page: Any) -> None:
+            # 열리자마자 스스로 닫히는 창도 있다.
+            with suppress(PlaywrightError):
+                await adopt(page)
+
+        def on_page(page: Any) -> None:
+            window.follow(page)
+            task = asyncio.ensure_future(adopt_new(page))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
 
         async def dismiss(dialog: Any) -> None:
             if session.on_dialog is not None:
@@ -439,8 +435,9 @@ class BrowserSessions:
             await dialog.dismiss()
 
         window.approved = True
-        adopt(page)
-        context.on("page", adopt)
+        window.follow(first)
+        await adopt(first)
+        context.on("page", on_page)
         context.on("dialog", dismiss)
 
     async def _pick_window(self, session: Session, url: str, *sources: str) -> None:
@@ -490,15 +487,6 @@ class BrowserSessions:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
         except BrowserToolError as exc:
             raise ToolError(str(exc)) from None
-
-    async def _allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
-        window = self._windows.get(target.get("browserContextId", ""))
-        if window is None:
-            return True
-        if window.sites and not window.leaving:
-            # 방금 로그인해 받은 쿠키를 함께 쓰는 호스트까지 안 다음에 정한다.
-            await window.learn_domains()
-        return window.allows(event, target)
 
     def _login_for(self, url: Any) -> Window | None:
         """지금 대화에서 browser_visit 으로 그 주소를 열 때 쓸 로그인한 창."""
@@ -550,6 +538,7 @@ class BrowserSessions:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
         from playwright.async_api import Error as PlaywrightError
 
+        await session.window.watch(session.page)
         session.window.open(url, approved=approved)
         try:
             await session.page.goto(
@@ -764,7 +753,7 @@ class BrowserSessions:
             is_link = step.action == "click" and element.kind == "link"
             from_vault = [e for s, e in plan if s.action == "fill_vault"]
             if from_vault:
-                session.window.sign_in(session.site, *(_host(e.frame.url) for e in from_vault))
+                await session.window.sign_in(session.site, *(_host(e.frame.url) for e in from_vault))
             approved = self.assess(arguments) is RiskLevel.HIGH
             if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
@@ -796,7 +785,7 @@ class BrowserSessions:
             result = await self._read(session)
             if session.window.sites and session.window.approved:
                 # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
-                session.window.sign_in(session.site)
+                await session.window.sign_in(session.site)
             return result
 
     async def _verify(self, session: Session, plan: list[tuple[Step, Element]]) -> None:

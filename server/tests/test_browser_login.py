@@ -4,7 +4,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
+import socket
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +16,7 @@ from app.approvals import assess_risk
 from app.schemas import RiskLevel
 from app.tools import browser_session
 from app.tools.browser_session import browser_user_text
+from app.tools.browser_worker import WebPageReader
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -181,6 +186,12 @@ async def test_moving_within_the_site_needs_no_approval(user, sites, how):
     ]
 
 
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 async def press(user, *steps):
     """승인을 받는 버튼을 누른다."""
     arguments = {**user.arguments(*steps), "site": user.page["site"]}
@@ -247,6 +258,50 @@ async def test_a_redirect_out_of_the_site_leaves_the_login_behind(user, sites):
     await user.call("browser_visit", url=f"{where['shop']}/post")
     assert "주문 3건" in (await click(user, "지난 주소"))["text"]
     assert seen.logged_in[-2:] == ["shop.example /old", "shop.example /orders"]
+
+
+@chromium
+async def test_a_browser_in_another_container(user, sites, tmp_path):
+    """배포본처럼 따로 뜬 브라우저에 붙어도 막고, 서버가 갑자기 죽었다 다시 붙어도 페이지가 열린다."""
+    where, seen = sites
+    config = json.loads((Path(__file__).parents[1] / "browser-server.json").read_text())
+    config |= {"host": "127.0.0.1", "port": free_port(), "args": [*config["args"], "--ignore-certificate-errors"]}
+    (tmp_path / "browser.json").write_text(json.dumps(config))
+    command = ("launch-server", "--browser", "chromium", "--config", str(tmp_path / "browser.json"))
+    browser = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-m", "playwright", *command),
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    address = (await browser.stdout.readline()).decode().strip()
+    readers = [
+        WebPageReader(
+            resolver=public_resolver,
+            connect=connect_public_to_local,
+            server_url=address,
+            proxy_url=f"http://127.0.0.1:{free_port()}",
+        )
+        for _ in range(2)
+    ]
+    browser_user_text.set(f"{where['shop']}/post 와 {where['shop']}/event?popup-quiet 열어 줘")
+    try:
+        user.sessions._reader = readers[0]
+        await log_in(user, sites, "vault")
+        await user.call("browser_visit", url=f"{where['shop']}/event?popup-quiet")
+        await press(user, ("click", "참여하기", {}))
+        assert not any("gift" in path for path in seen)
+        await user.call("browser_visit", url=f"{where['shop']}/post")
+        assert (await click(user, "둘째"))["logged_in_elsewhere"] == ["shop.example"]
+        assert not any("gift" in path for path in seen.logged_in)
+        await readers[0]._playwright.stop()
+        user.sessions._sessions.clear()
+        user.sessions._reader = readers[1]
+        assert "후기" in (await user.call("browser_visit", url=f"{where['shop']}/post"))["text"]
+    finally:
+        for reader in readers:
+            await reader.close()
+        os.killpg(browser.pid, signal.SIGTERM)
+        await browser.wait()
 
 
 @chromium

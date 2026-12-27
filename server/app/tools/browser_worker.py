@@ -47,7 +47,6 @@ import ipaddress
 import logging
 import socket
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -568,9 +567,6 @@ class WebPageReader:
         self._fetcher: Fetcher = fetcher or self._playwright_fetch
         self._playwright: Any = None
         self._browser: Any = None
-        # hold_documents 를 건 브라우저
-        self._held: Any = None
-        self._holding = asyncio.Lock()
         self._lock = asyncio.Lock()
         # server_url 이 있으면 그 브라우저에 접속한다. 그 브라우저는 proxy_url 로 이 프로세스의
         # 프록시에 닿는다. 둘 다 없으면 이 서버에서 브라우저를 띄우고 루프백 프록시를 쓴다.
@@ -737,58 +733,6 @@ class WebPageReader:
             accept_downloads=False,
             storage_state=storage_state,
         )
-
-    async def hold_documents(
-        self, allows: Callable[[dict[str, Any], dict[str, Any]], Awaitable[bool]]
-    ) -> None:
-        """맨 위 페이지의 문서 요청을 보내기 전에 allows(Fetch.requestPaused, targetInfo) 로 묻고, 아니면 끊는다.
-
-        302 로 이어진 요청과 새 창의 첫 요청에도 묻는다. Playwright 의 route 는 302 를, 창마다 거는 CDP 는 새 창의
-        첫 요청을 놓치므로 브라우저 전체에 한 번 건다.
-        """
-        browser = await self._ensure_browser()
-        async with self._holding:
-            if self._held is not browser:
-                await self._hold(browser, allows)
-                self._held = browser
-
-    @staticmethod
-    async def _hold(
-        browser: Any, allows: Callable[[dict[str, Any], dict[str, Any]], Awaitable[bool]]
-    ) -> None:
-        from playwright.async_api import Error as PlaywrightError
-
-        cdp = await browser.new_browser_cdp_session()
-        tasks: set[asyncio.Task[None]] = set()
-
-        async def answer(event: dict[str, Any]) -> None:
-            try:
-                found = await cdp.send("Target.getTargetInfo", {"targetId": event["frameId"]})
-                target = found["targetInfo"]
-            except PlaywrightError:
-                # 프레임은 대부분 target 이 아니다.
-                target = {"type": "iframe"}
-            allowed = target["type"] != "page"
-            try:
-                allowed = allowed or await allows(event, target)
-            except Exception:
-                logger.exception("could not decide a navigation")
-            request = {"requestId": event["requestId"]}
-            with suppress(PlaywrightError):
-                if allowed:
-                    await cdp.send("Fetch.continueRequest", request)
-                    return
-                await cdp.send("Fetch.failRequest", {**request, "errorReason": "Aborted"})
-                if target.get("openerId") and target.get("url") in ("", "about:blank"):
-                    await cdp.send("Target.closeTarget", {"targetId": target["targetId"]})
-
-        def on_paused(event: dict[str, Any]) -> None:
-            task = asyncio.ensure_future(answer(event))
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-
-        cdp.on("Fetch.requestPaused", on_paused)
-        await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document"}]})
 
     async def _stop_playwright(self) -> None:
         playwright, self._playwright = self._playwright, None

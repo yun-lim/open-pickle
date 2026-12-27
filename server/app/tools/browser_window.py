@@ -12,9 +12,14 @@
 CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때문이다. 새 창은 연 프레임을 알 수 있고, 이동은 Referer 로
 안다. Referer 는 페이지가 적지 않게 할 수 있으므로, 없으면 누르지 않은 다른 사이트의 프레임이 있을 때 로그인이 실리는
 이동만 끊는다. 누르지 않은 프레임이 맨 위 페이지를 다른 사이트로 옮기는 것은 Chromium 이 막는다.
+
+요청은 두 곳에서 멈춘다. Playwright 의 route 는 302 로 이어진 요청을 놓치고, 페이지마다 거는 CDP 는 새 창의 첫 요청을
+놓친다. 브라우저 전체에 CDP 를 하나 걸면 다 보이지만, 서버가 죽어도 컨테이너의 브라우저에 남아 모든 페이지를 멈춘다.
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -35,6 +40,15 @@ def _address(url: str) -> object:
         return address.scheme, address.host, address.port, unquote(address.raw_path)
     except (httpx.InvalidURL, ValueError):
         return url
+
+
+def _blank(page: Any) -> bool:
+    return page.url in ("", "about:blank")
+
+
+def _by_page(targets: list[dict[str, Any]]) -> bool:
+    """프레임이 아니라 페이지가 연 새 창인지."""
+    return bool(targets) and all(t.get("openerFrameId") == t.get("openerId") for t in targets)
 
 
 @dataclass
@@ -68,11 +82,24 @@ class Window:
     closed: set[str] = field(default_factory=set)
     # 끊은 주소. 로그인하지 않은 창에서 이어서 연다.
     left: str | None = None
-    # 이동한 적이 있는 창(CDP target)
-    targets: set[str] = field(default_factory=set)
+    # 페이지마다 건 CDP 연결과 그 창의 정보
+    watching: dict[Any, asyncio.Future[tuple[Any, dict[str, Any]]]] = field(default_factory=dict)
+    # 첫 요청을 끊은 새 창(CDP target)
+    refused: set[str] = field(default_factory=set)
+    routed: bool = False
 
-    def sign_in(self, *hosts: str) -> None:
+    async def enter(self, context: Any) -> None:
+        """새 컨텍스트에서 시작한다. 떠났던 창이면 로그인이 되살아나 있다."""
+        self.context, self.state, self.leaving, self.routed = context, None, False, False
+        for left in (self.watching, self.refused, self.frames, self.closed):
+            left.clear()
+        await self.sign_in()
+
+    async def sign_in(self, *hosts: str) -> None:
         self.sites.update(filter(None, hosts))
+        if self.sites and not self.routed:
+            self.routed = True
+            await self.context.route("**/*", self._on_route)
 
     def same_site(self, a: str, b: str) -> bool:
         a, b = a.removeprefix("www."), b.removeprefix("www.")
@@ -100,7 +127,15 @@ class Window:
         self.approved, self.left = True, None
         self.pressed.update(filter(None, frames))
 
-    def on_frame(self, frame: Any) -> None:
+    def follow(self, page: Any) -> None:
+        def closed(_: Any) -> None:
+            self.closed.add(_host(page.url))
+
+        page.on("framenavigated", self._on_frame)
+        page.on("close", closed)
+        self._on_frame(page.main_frame)
+
+    def _on_frame(self, frame: Any) -> None:
         """프레임이 다른 페이지로 갔다. 이동을 일으키고 곧바로 떠난 프레임도 남긴다."""
         top = _host(frame.page.url)
         moved = [frame] if frame.parent_frame else frame.page.frames[1:]
@@ -111,31 +146,122 @@ class Window:
                 self.frames.clear()
         self.frames |= hosts
 
-    def allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
-        """맨 위 페이지의 문서 요청을 보내도 되는지. event 는 CDP 의 Fetch.requestPaused 다."""
-        if self.sites and not self._allows(event, target):
+    async def admits(self, page: Any) -> bool:
+        """새로 열린 창을 둘지. 누르지 않았는데 열린 광고 창은 닫는다."""
+        if not self.approved:
             return False
-        self.targets.add(target["targetId"])
-        return True
+        if not self.sites:
+            return True
+        _, target = await self.watch(page)
+        if target["targetId"] in self.refused:
+            return False
+        return _by_page([target]) or not _blank(page) or self.frames <= self.pressed
 
-    def _allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
+    def watch(self, page: Any) -> asyncio.Future[tuple[Any, dict[str, Any]]]:
+        """그 페이지에서 302 로 이어진 요청을 보내기 전에 본다."""
+        if page not in self.watching:
+            self.watching[page] = asyncio.ensure_future(self._watch(page))
+        return self.watching[page]
+
+    async def _watch(self, page: Any) -> tuple[Any, dict[str, Any]]:
+        from playwright.async_api import Error as PlaywrightError
+
+        cdp = await self.context.new_cdp_session(page)
+        target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
+
+        async def on_paused(event: dict[str, Any]) -> None:
+            request = event["request"]
+            answer = {"requestId": event["requestId"]}
+            with suppress(PlaywrightError):
+                if event.get("redirectedRequestId") and event["frameId"] == target["targetId"]:
+                    if self.sites and not self.leaving:
+                        await self.learn_domains()
+                    if not self.allows(request["url"], request["method"], redirected=True):
+                        await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
+                        return
+                await cdp.send("Fetch.continueRequest", answer)
+
+        cdp.on("Fetch.requestPaused", on_paused)
+        await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document"}]})
+        return cdp, target
+
+    async def _on_route(self, route: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        allowed = not route.request.is_navigation_request()
+        with suppress(PlaywrightError):
+            allowed = allowed or await self._allows_navigation(route.request)
+        with suppress(PlaywrightError):
+            await (route.continue_() if allowed else route.abort("aborted"))
+
+    async def _allows_navigation(self, request: Any) -> bool:
+        from playwright.async_api import Error as PlaywrightError
+
+        try:
+            frame = request.frame
+        except PlaywrightError:
+            # 새 창의 첫 요청은 Playwright 가 그 창을 알기 전에 온다.
+            page = None
+        else:
+            if frame.parent_frame is not None:
+                return True
+            page = frame.page
+        opened = await self._opened(page)
+        await self.learn_domains()
+        allowed = self.allows(
+            request.url,
+            request.method,
+            referer=request.headers.get("referer", ""),
+            popup=page is None or bool(opened),
+            by_page=_by_page(opened),
+        )
+        if not allowed:
+            self.refused.update(target["targetId"] for target in opened)
+        return allowed
+
+    async def _opened(self, page: Any) -> list[dict[str, Any]]:
+        """page 가 아직 아무 데도 가지 않은 새 창이면 그 창의 정보. Playwright 가 모르는 창이면 그런 창 모두."""
+        if page is not None:
+            target = (await self.watch(page))[1] if _blank(page) else {}
+            return [target] if target.get("openerId") else []
+        known = [await watched for page, watched in self.watching.items() if not page.is_closed()]
+        if not known:
+            return []
+        cdp, here = known[0]
+        ids = {target["targetId"] for _, target in known}
+        return [
+            target
+            for target in (await cdp.send("Target.getTargets"))["targetInfos"]
+            if target.get("browserContextId") == here["browserContextId"]
+            and target.get("openerId")
+            and target["targetId"] not in ids
+        ]
+
+    def allows(
+        self,
+        url: str,
+        method: str,
+        *,
+        redirected: bool = False,
+        referer: str = "",
+        popup: bool = False,
+        by_page: bool = False,
+    ) -> bool:
+        """맨 위 페이지의 문서 요청을 보내도 되는지. by_page 는 프레임이 아니라 페이지가 연 새 창인지다."""
+        if not self.sites:
+            return True
         if self.leaving:
             return False
-        request = event["request"]
-        url = request["url"]
         pages = [page.url.partition("#")[0] for page in self.context.pages]
         going_on = self.approved or self.same_site(_host(url), _host(self.opened))
-        if not event.get("redirectedRequestId"):
-            popup = target.get("openerId") if target["targetId"] not in self.targets else None
-            if popup is None and _address(url) in {_address(page) for page in (self.opened, *pages)}:
+        if popup:
+            return self.approved and (by_page or self._led_by_page(referer, pages))
+        if not redirected:
+            if _address(url) in {_address(page) for page in (self.opened, *pages)}:
                 return True
-            referer = next((v for k, v in request["headers"].items() if k.lower() == "referer"), "")
-            if popup is not None:
-                by_page = target.get("openerFrameId") == popup
-                return self.approved and (by_page or self._led_by_page(referer, pages))
             if not self._led_by_page(referer, pages) and (referer or self.carries(_host(url))):
                 return False
-        if not going_on and request["method"] == "GET":
+        if not going_on and method == "GET":
             self.left = url
         return going_on
 
