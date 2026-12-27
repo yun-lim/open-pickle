@@ -153,7 +153,10 @@ class RuntimeApiClient(
     )
 
     @Serializable
-    data class ConversationDto(val id: String)
+    data class ConversationDto(
+        val id: String,
+        @SerialName("updated_at") val updatedAt: String = "",
+    )
 
     @Serializable
     data class ChatMessageDto(
