@@ -178,8 +178,12 @@ def build_default_registry(
                 default_max_results=DEFAULT_MAX_RESULTS,
             )
         )
+    # 날씨 툴은 레지스트리를 만들 때 들여와, 다른 툴 모듈과 import 블록이 부딪히지 않게 한다.
+    from .weather import build_weather_tool
+
     return ToolRegistry(
         [
+            build_weather_tool(),
             Tool(
                 spec=ToolSpec(
                     name="get_current_time",
