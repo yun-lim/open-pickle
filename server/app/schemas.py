@@ -87,6 +87,20 @@ class ModelListResponse(APIModel):
     models: list[ModelInfo]
 
 
+# --- 파일 ---
+
+MAX_MESSAGE_FILES = 5
+
+
+class FileInfo(APIModel):
+    id: str
+    name: str
+    mime: str
+    size: int
+    kind: Literal["image", "pdf", "text"]
+    created_at: datetime
+
+
 # --- 채팅 ---
 
 
@@ -100,15 +114,19 @@ class ChatMessageRequest(APIModel):
             "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다. 메시지마다 겹치지 않는 값(UUID)을 쓴다"
         ),
     )
-    text: str = Field(min_length=1, max_length=8000)
+    text: str = Field(default="", max_length=8000, description="file_ids 가 있으면 비워도 된다")
+    file_ids: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_MESSAGE_FILES,
+        description="POST /api/v1/files 로 올린 파일. 한 파일은 한 메시지에만 붙인다",
+    )
     stream: bool = True
 
-    @field_validator("text")
-    @classmethod
-    def _text_not_blank(cls, value: str) -> str:
-        if not value.strip():
+    @model_validator(mode="after")
+    def _text_or_files(self) -> ChatMessageRequest:
+        if not self.text.strip() and not self.file_ids:
             raise ValueError("text 는 공백만 있을 수 없습니다")
-        return value
+        return self
 
 
 class ChatMessageResponse(APIModel):
@@ -127,6 +145,7 @@ class ChatMessage(APIModel):
     text: str
     task_id: str | None = None
     created_at: datetime
+    attachments: list[FileInfo] = Field(default_factory=list)
 
 
 class ChatMessageList(APIModel):
@@ -572,6 +591,7 @@ class WsClientMessage(APIModel):
     client_message_id: str | None = Field(default=None, max_length=128)
     # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
     text: str | None = Field(default=None, max_length=8000)
+    file_ids: list[str] = Field(default_factory=list, max_length=MAX_MESSAGE_FILES)
     approval_id: str | None = None
     decision: Literal["approve", "reject"] | None = None
     note: str | None = None

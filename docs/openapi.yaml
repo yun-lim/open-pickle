@@ -27,6 +27,8 @@ tags:
     description: 헬스체크, 모델 목록
   - name: chat
     description: 채팅 메시지 전송/조회
+  - name: files
+    description: 메시지에 붙이는 사진, PDF, 글 파일
   - name: tasks
     description: 태스크 상태 조회
   - name: vault
@@ -151,6 +153,63 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files:
+    post:
+      tags: [files]
+      operationId: uploadFile
+      summary: 파일 올리기
+      description: |
+        올린 파일은 `POST /api/v1/chat/messages` 의 `file_ids` 로 메시지에 붙입니다.
+        JPEG, PNG, WebP 사진과 PDF, UTF-8 또는 CP949 글(txt, md, csv, json 등)을 20MB 까지 받습니다.
+        형식은 확장자가 아니라 내용으로 정합니다. HEIC 는 앱에서 JPEG 로 바꿔 올립니다.
+        하루 안에 보내지 않은 파일은 지웁니다.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: 올린 파일
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files/{file_id}:
+    get:
+      tags: [files]
+      operationId: downloadFile
+      summary: 올린 그대로의 파일 받기
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 파일 내용. 이름은 Content-Disposition 의 filename* 에 있습니다
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/conversations:
     get:
@@ -977,9 +1036,29 @@ components:
           items:
             $ref: '#/components/schemas/ModelInfo'
 
+    FileInfo:
+      type: object
+      required: [id, name, mime, size, kind, created_at]
+      properties:
+        id:
+          type: string
+          examples: [file_1a2b3c4d5e6f7788]
+        name:
+          type: string
+        mime:
+          type: string
+        size:
+          type: integer
+          description: 바이트
+        kind:
+          type: string
+          enum: [image, pdf, text]
+        created_at:
+          type: string
+          format: date-time
+
     ChatMessageRequest:
       type: object
-      required: [text]
       properties:
         conversation_id:
           type: [string, 'null']
@@ -993,9 +1072,17 @@ components:
             이 id 로 새 대화를 정하므로, 메시지마다 겹치지 않는 값(UUID)을 써야 합니다.
         text:
           type: string
-          minLength: 1
+          default: ''
           maxLength: 8000
-          description: 공백만 있는 문자열은 422 로 거부합니다
+          description: file_ids 가 없으면 필수입니다. 공백만 있는 문자열은 422 로 거부합니다
+        file_ids:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+          description: |
+            `POST /api/v1/files` 로 올린 파일. 한 파일은 한 메시지에만 붙습니다.
+            없거나 이미 보낸 파일이면 422 `file_not_attachable` 이고 메시지를 저장하지 않습니다.
         stream:
           type: boolean
           default: true
@@ -1040,6 +1127,11 @@ components:
         created_at:
           type: string
           format: date-time
+        attachments:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/FileInfo'
 
     ChatMessageList:
       type: object
@@ -1488,8 +1580,14 @@ components:
           type: [string, 'null']
           maxLength: 8000
           description: |
-            chat.message 일 때 필수. 공백만 있으면 error `empty_text`,
+            chat.message 일 때 file_ids 가 없으면 필수. 공백만 있으면 error `empty_text`,
             8000자 초과·그 밖의 스키마 위반은 error `invalid_message` (연결 유지)
+        file_ids:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+          description: ChatMessageRequest.file_ids 와 같음. 붙일 수 없으면 error `file_not_attachable`
         approval_id:
           type: [string, 'null']
           description: approval.decision 일 때 필수

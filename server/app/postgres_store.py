@@ -10,6 +10,7 @@ import asyncpg
 
 from . import schemas as s
 from .connectors import ConnectionRecord
+from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
@@ -28,6 +29,8 @@ from .store import (
 from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
+
+_FILE_INFO = "id, name, mime, kind, size, created_at"
 
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
@@ -83,6 +86,19 @@ CREATE TABLE IF NOT EXISTS connections (
     ciphertext    BYTEA NOT NULL,
     connected_at  TIMESTAMPTZ NOT NULL
 );
+CREATE TABLE IF NOT EXISTS files (
+    id          TEXT PRIMARY KEY,
+    message_id  TEXT REFERENCES messages(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    mime        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    data        BYTEA NOT NULL,
+    pages       TEXT[] NOT NULL,
+    images      BYTEA[] NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     client_message_id TEXT NOT NULL,
@@ -350,6 +366,7 @@ class PostgresStore:
         run_id: str,
         text: str,
         title: str | None,
+        file_ids: list[str] | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
@@ -390,6 +407,18 @@ class PostgresStore:
                 task_id,
                 now,
             )
+            file_ids = list(dict.fromkeys(file_ids or []))
+            if file_ids:
+                attached = await conn.fetch(
+                    """
+                    UPDATE files SET message_id = $1
+                    WHERE id = ANY($2) AND message_id IS NULL RETURNING id
+                    """,
+                    message_id,
+                    file_ids,
+                )
+                if len(attached) != len(file_ids):
+                    raise FileNotAttachable
             await conn.execute(
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
             )
@@ -457,8 +486,80 @@ class PostgresStore:
             cursor,
             limit + 1,
         )
-        items = [s.ChatMessage(**r) for r in reversed(rows[:limit])]
+        files = await self.pool.fetch(
+            f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
+            " ORDER BY created_at, id",
+            [r["id"] for r in rows[:limit]],
+        )
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in map(dict, files):
+            attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
+        items = [
+            s.ChatMessage(**r, attachments=attached.get(r["id"], []))
+            for r in reversed(rows[:limit])
+        ]
         return items, items[0].id if len(rows) > limit else None
+
+    # --- 파일 ---
+
+    async def add_file(self, file: FileRecord) -> None:
+        await self.pool.execute(
+            "DELETE FROM files WHERE message_id IS NULL AND created_at < $1",
+            utcnow() - UNSENT_FILE_TTL,
+        )
+        await self.pool.execute(
+            """
+            INSERT INTO files (id, name, mime, kind, size, data, pages, images, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            """,
+            file.id,
+            file.name,
+            file.mime,
+            file.kind,
+            file.size,
+            file.data,
+            file.pages,
+            file.images,
+            file.created_at,
+        )
+
+    async def get_file(self, file_id: str) -> FileRecord | None:
+        row = await self.pool.fetchrow("SELECT * FROM files WHERE id = $1", file_id)
+        return FileRecord(**row) if row is not None else None
+
+    async def list_message_files(self, message_id: str) -> list[FileRecord]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM files WHERE message_id = $1 ORDER BY created_at, id", message_id
+        )
+        return [FileRecord(**row) for row in rows]
+
+    async def search_files(
+        self, words: list[str], limit: int = 20
+    ) -> list[tuple[s.FileInfo, str]]:
+        rows = await self.pool.fetch(
+            f"""
+            SELECT {_FILE_INFO}, talk FROM files
+            JOIN LATERAL (
+                SELECT string_agg(m.text, E'\\n' ORDER BY m.created_at) AS talk
+                FROM messages asked JOIN messages m
+                  ON m.id = asked.id OR (m.role = 'assistant' AND m.task_id = asked.task_id)
+                WHERE asked.id = files.message_id
+            ) t ON talk IS NOT NULL
+            WHERE NOT EXISTS (
+                SELECT 1 FROM unnest($1::text[]) AS word
+                WHERE strpos(
+                    lower(concat_ws(' ', name, array_to_string(pages, ' '), talk)), lower(word)
+                ) = 0
+            )
+            ORDER BY created_at DESC, id DESC LIMIT $2
+            """,
+            words,
+            limit,
+        )
+        return [
+            (s.FileInfo(**{k: v for k, v in row.items() if k != "talk"}), row["talk"].strip())
+            for row in rows
+        ]
 
     # --- 태스크 ---
 

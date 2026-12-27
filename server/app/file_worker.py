@@ -1,0 +1,96 @@
+"""받은 사진과 PDF 를 모델이 읽을 글과 그림으로 바꾸는 별도 프로세스.
+
+망가졌거나 악의적인 파일이 서버를 멈추지 못하게 files.py 가 메모리·시간 상한을 두고 따로 띄운다.
+서버 코드를 불러오지 않는다. 표준 입력으로 파일을 받아 표준 출력에 JSON 을 쓴다.
+사용자에게 보여 줄 실패는 {"error": "..."} 로 돌려준다.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import resource
+import sys
+from typing import Any
+
+MEMORY_LIMIT_BYTES = 1_500_000_000
+CPU_LIMIT_SECONDS = 25
+
+MAX_IMAGE_PIXELS = 60_000_000
+IMAGE_MAX_SIDE = 2048
+JPEG_QUALITY = 85
+
+MAX_PDF_PAGES = 200
+# 글이 이보다 적은 쪽은 스캔한 그림으로 본다.
+SCANNED_PAGE_MAX_CHARS = 20
+MAX_SCANNED_PAGES = 5
+SCANNED_PAGE_SIDE = 1600
+
+
+class Unreadable(Exception):
+    """사용자에게 그대로 보여 줄 이유."""
+
+
+def _jpeg(image: Any) -> str:
+    from PIL import Image
+
+    if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
+        image = image.convert("RGBA")
+        paper = Image.new("RGBA", image.size, "white")
+        image = Image.alpha_composite(paper, image)
+    out = io.BytesIO()
+    # 새로 저장하므로 촬영 위치 같은 EXIF 가 남지 않는다.
+    image.convert("RGB").save(out, "JPEG", quality=JPEG_QUALITY)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def read_image(data: bytes) -> dict[str, Any]:
+    from PIL import Image, ImageOps
+
+    Image.MAX_IMAGE_PIXELS = None
+    image = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP"))
+    if image.width * image.height > MAX_IMAGE_PIXELS:
+        raise Unreadable("사진이 너무 큽니다. 크기를 줄여 다시 올려 주세요")
+    image.draft("RGB", (IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+    image = ImageOps.exif_transpose(image)
+    image.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+    return {"pages": [], "images": [_jpeg(image)]}
+
+
+def read_pdf(data: bytes) -> dict[str, Any]:
+    import pypdfium2
+
+    try:
+        document = pypdfium2.PdfDocument(data)
+    except pypdfium2.PdfiumError as exc:
+        if "password" in str(exc).lower():
+            raise Unreadable("암호가 걸린 PDF 입니다. 암호를 푼 뒤 다시 올려 주세요") from None
+        raise
+    if len(document) > MAX_PDF_PAGES:
+        raise Unreadable(f"PDF 는 {MAX_PDF_PAGES}쪽까지 읽습니다. 나눠서 올려 주세요")
+    pages: list[str] = []
+    images: list[str] = []
+    for number in range(len(document)):
+        page = document[number]
+        text = page.get_textpage().get_text_bounded().replace("\r\n", "\n").strip()
+        if len("".join(text.split())) < SCANNED_PAGE_MAX_CHARS and len(images) < MAX_SCANNED_PAGES:
+            scale = SCANNED_PAGE_SIDE / max(*page.get_size(), 1)
+            images.append(_jpeg(page.render(scale=min(scale, 4)).to_pil()))
+            text = f"{text}\n(그림으로 된 쪽: 사진 {len(images)})".strip()
+        pages.append(text)
+    return {"pages": pages, "images": images}
+
+
+def main() -> None:
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
+    data = sys.stdin.buffer.read()
+    try:
+        result = {"image": read_image, "pdf": read_pdf}[sys.argv[1]](data)
+    except Unreadable as exc:
+        result = {"error": str(exc)}
+    json.dump(result, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()
