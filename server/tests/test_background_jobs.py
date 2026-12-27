@@ -579,8 +579,8 @@ def test_a_job_tells_how_it_ended_once_the_database_is_back(assistant, monkeypat
             raise OSError("DB 연결이 끊김")
         return await delete(*args, **options)
 
-    async def get(task_id):
-        task = await get_task(task_id)
+    async def get(task_id, **options):
+        task = await get_task(task_id, **options)
         if down and task.kind == "background":
             tries.append(task_id)
             if len(tries) < 3:
