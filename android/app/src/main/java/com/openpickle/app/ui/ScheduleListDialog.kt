@@ -245,7 +245,10 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
                 isNew = schedule == null,
                 timezone = schedule?.timezone?.takeIf { it != deviceTimeZone() },
                 enabled = !busy,
-                onChange = { edit = current.copy(draft = it) },
+                onChange = {
+                    edit = current.copy(draft = it)
+                    notice = null
+                },
             )
             notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(top = 10.dp)) }
             if (schedule != null) {
