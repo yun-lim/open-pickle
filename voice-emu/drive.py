@@ -90,6 +90,7 @@ def total(lines): return max([int(re.search(r"read (\d+)", l)[1]) for l in lines
 def ears(on): sh("settings", "put", "secure", "voice_recognition_service", on); time.sleep(1)
 def temp_on_device(name):  # 1분 동안만 기기 안 인식기를 바꾼다
     r = sh("service", "call", "speech_recognition", "2", "i32", "1", "s16", "fake.voice", "s16", name); print("on-device:", r.strip()[:200], flush=True)
+SHORT = os.environ.get("SHORT") == "1"
 REAL = "com.google.android.tts/com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService"
 
 def real():
@@ -105,14 +106,26 @@ def real():
     log("the real recognizer still listens after 35 quiet seconds", any_in(s, LISTENING), s); log("only our app opened the microphone, so nothing beeps", ours(b) and not [l for l in new if "google" in l], (a, b, new[-6:]))
     sh("input", "keyevent", "3"); time.sleep(2); c = now_recording(); log("leaving the app frees the microphone (real)", not c, c); print("   log:", *[l[:240] for l in sh("logcat", "-d").splitlines() if re.search(r"SpeechRecogn|RecognitionServiceImpl|GoogleTTSRecog|SODA|Soda", l)][-60:], sep="\n      ", flush=True)
 
+def review():
+    """검토에서 나온 것: 덜 옮긴 글은 보내지 않는다, 말을 잃거나 두 번 넣지 않는다, 창 뒤에서 듣지 않는다."""
+    LATE = "확인하고 보내 주세요"
+    fake(mode="silent=1"); before = users(); listen(); fake(partial="내일 회의 취소"); tap(SEND); time.sleep(8); t = field(); s = seen(); shot("20-late"); log("send with an unfinished answer is left for the person", t == "내일 회의 취소" and users() == before and any_in(s, LATE) and not now_recording(), (t, users(), s)); fake(mode="silent=0"); hide(); tap(SEND); time.sleep(2); log("and sending it by hand works", users() == before + ["내일 회의 취소"], users())
+    before = users(); fake(mode="silent=1"); listen(); fake(segment="떠나기 직전"); tap(SEND); sh("input", "keyevent", "3"); time.sleep(2); sh("am", "start", "-n", PKG + "/.MainActivity"); time.sleep(3); t = field(); s = seen(); shot("21-left-after-send"); log("leaving right after send says it was not sent", t == "떠나기 직전" and users() == before and any_in(s, LATE), (t, s)); fake(mode="silent=0"); clear(); hide()
+    fake(mode="silent=1"); listen(); time.sleep(2); fake(partial="장보기 목록에 두부하고 우유"); temp_on_device("fake.voice.PhoneEars"); tap(SEND); n = len(heard()); fake(error="2"); line = wait_line("^phone-ears listen", n, 8); fake(partial="장보기"); time.sleep(8); t = field(); s = seen(); shot("22-late-on-device"); log("a late second recognizer does not shorten or send the words", line and t == "장보기 목록에 두부하고 우유" and users() == before and any_in(s, LATE), (line, t, users()[len(before):], s)); fake(mode="silent=0"); clear(); hide()
+    listen(); time.sleep(2); fake(partial="장보기 목록"); temp_on_device("fake.voice.PhoneEars"); tap(SEND); n = len(heard()); fake(error="2"); wait_line("^phone-ears listen", n, 8); fake(partial="장보기 목록에 두부"); wait_line("^phone-ears eof", n, 8); time.sleep(2.5); log("a second recognizer that finishes is sent", users() == before + ["장보기 목록에 두부"], (users()[len(before):], field())); before = users(); clear(); hide()
+    listen(); time.sleep(2); fake(partial="끊겼다 이어"); n = len(heard()); fake(error="11"); line = wait_line("^ears listen", n, 6); time.sleep(1.5); again = total(heard()[n:]); fake(final="끊겼다 이어진 말"); time.sleep(1); tap(STOP); time.sleep(2.5); t = field(); log("a crashed recognizer hears it again, once", line and again >= 64_000 and t == "끊겼다 이어진 말", (line, again, t)); clear(); hide()
+    fake(mode="pipe=0"); temp_on_device("fake.voice.PhoneEars"); listen(); fake(final="직접 들은 말"); n = len(heard()); wait_line("^ears listen", n - 2, 5); fake(mode="pipe=1"); line = wait_line("^phone-ears listen", n, 12); time.sleep(1.5); got = heard()[n:]; tap(STOP); time.sleep(2.5); t = field(); log("words the recognizer heard by itself are not played again", line and t == "직접 들은 말", (line, t, got)); clear(); hide()
+    start(); listen(); fake(segment="설정 열기 전"); tap("^서버 연결 설정$"); time.sleep(1.5); r = now_recording(); shot("23-settings"); log("opening the settings frees the microphone", not r, (r, seen())); tap("^취소$"); time.sleep(1.5); t = field(); shot("24-settings-closed"); log("and the words are in the field", t == "설정 열기 전" and users() == before, (t, seen())); clear(); hide()
+
 def main():
     sh("pm", "clear", PKG); adb("reverse", "tcp:8000", "tcp:8000"); sh("run-as", PKG, "mkdir", "-p", "shared_prefs"); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); sh("dumpsys", "deviceidle", "whitelist", "+" + PKG)
     sh("am", "start", "-W", "-n", "fake.voice/.Open"); sh("appops", "set", "--uid", "fake.voice", "RECORD_AUDIO", "allow"); time.sleep(1)
     ears(REAL); sh("pm", "grant", PKG, "android.permission.RECORD_AUDIO")
-    try: real()
+    try: SHORT or real()
     except Exception as e: log("real part stopped", False, repr(e))
     sh("pm", "revoke", PKG, "android.permission.RECORD_AUDIO"); sh("pm", "clear-permission-flags", PKG, "android.permission.RECORD_AUDIO", "user-set", "user-fixed")
     ears("fake.voice/.Ears"); start(); shot("01-ready")
+    if SHORT: sh("pm", "grant", PKG, "android.permission.RECORD_AUDIO"); review(); return
     # 거절과 허용
     tap(MIC); time.sleep(1); shot("02-permission"); tap("^Don.t allow$"); time.sleep(1.5); s = seen(); shot("03-denied"); log("a refused microphone is explained and typing still works", any_in(s, "마이크 사용을 허용해 주세요") and any_in(s, "받아쓰기"), s)
     n = len(heard()); tap(MIC); time.sleep(1); tap("^While using the app$"); line = wait_line("^ears listen", n, 10); log("audio is handed over in Korean, 16kHz mono PCM16, one session", line and "ko-KR" in line and "audio=true format=1,2,16000 segmented=android.speech.extra.AUDIO_SOURCE" in line, line)
@@ -145,6 +158,7 @@ def main():
     fake(mode="pipe=0"); n = len(heard()); listen(); line = wait_line("^ears listen.*audio=false", n, 12); time.sleep(1); r = now_recording(); log("a recognizer that ignores the pipe listens by itself", line and not ours(r) and any_in(seen(), LISTENING), (line, r))
     fake(rms="6"); fake(final="스스로"); time.sleep(1); fake(error="6"); time.sleep(1); fake(final="듣는 말"); time.sleep(1); fake(partial="끝"); tap(STOP); time.sleep(2); t = field(); log("and goes on joining until stopped", t == "스스로 듣는 말 끝", (t, heard()[n:])); clear(); hide()
     n = len(heard()); line = listen(); log("the next time it is asked to listen by itself at once", line and "audio=false" in line, line); tap(CANCEL); fake(mode="pipe=1")
+    review()
     # 1분 조용히
     start(); listen(); fake(segment="일 분 전에 한 말"); time.sleep(66); t = field(); s = seen(); shot("13-one-minute"); log("one quiet minute ends it, says so, keeps the words", t == "일 분 전에 한 말" and any_in(s, "1분 동안 말소리가 없어") and not now_recording(), (t, s)); clear(); hide()
     # 어두운 화면, 큰 글씨
