@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
-from .browser_window import Departure, Window, _host
+from .browser_window import Window, _host
 from .browser_worker import (
     BrowserPolicyError,
     BrowserToolError,
@@ -629,19 +629,22 @@ class BrowserSessions:
     async def _leave(self, session: Session) -> None:
         left, session.window.left = session.window.left, None
         await self._change_window(session, Window())
-        if left.body is not None:
-            await self._send_form(session.page, left)
-        await self._load(session, left.url)
-
-    @staticmethod
-    async def _send_form(page: Any, left: Departure) -> None:
-        """다음에 여는 주소로, 끊은 폼이 보내려던 내용을 보내게 한다."""
+        page = session.page
 
         async def post(route: Any) -> None:
             headers = {**route.request.headers, "content-type": left.content_type}
             await route.continue_(method="POST", headers=headers, post_data=left.body)
 
+        if left.body is None:
+            await self._load(session, left.url)
+            return
+        # 끊은 폼이 보내려던 내용을 첫 요청에 실어 보낸다. 그 요청이 나가지 못했어도 다음 주소로는 보내지 않는다.
         await page.route("**/*", post, times=1)
+        try:
+            await self._load(session, left.url)
+        finally:
+            if not page.is_closed():
+                await page.unroute("**/*")
 
     async def look(self, arguments: dict[str, Any]) -> str:
         key, session = self._current()
