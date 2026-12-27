@@ -383,7 +383,7 @@ def test_a_miscopied_link_becomes_the_one_that_was_read(answer, right):
     known.add_text(
         f'{{"links": [{{"url": "{NEWS}"}}, {{"url": "{WIRE}"}}]}} https://a.kr/list?page=2 '
         "https://a.kr/20261227 https://shop.kr/p/12345678901 https://shop.kr/p/12345678902 "
-        "https://www.paypa1.com/login"
+        "https://www.paypall.com/login"
     )
     assert with_right_links(answer, known) == (right or answer)
 
