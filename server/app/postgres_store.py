@@ -344,18 +344,25 @@ class PostgresStore:
         return [_memory(r) for r in rows]
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user", said_at: datetime | None = None
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
     ) -> s.Memory | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
                 UPDATE memories
                 SET content = $2, embedding = NULL, updated_at = COALESCE($3, now())
-                WHERE id = $1 RETURNING *
+                WHERE id = $1 AND updated_at = COALESCE($4, updated_at) RETURNING *
                 """,
                 memory_id,
                 content,
                 said_at,
+                unchanged_since,
             )
             if row is None:
                 return None
