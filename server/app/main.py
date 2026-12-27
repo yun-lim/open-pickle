@@ -130,6 +130,7 @@ from .tools.memory import (
 )
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import ConditionCheck, build_schedule_tools
+from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
@@ -231,6 +232,7 @@ def build_runtime(settings: Settings) -> Runtime:
             settings,
             browser_reader=browser_reader,
             extra=[vault_list_tool(vault)] if vault.enabled else [],
+            search=WebSearch.from_settings(settings, redact=vault.redact),
         ),
         vault=vault,
         limits=Limits(
@@ -538,7 +540,9 @@ async def _run_chat(
             arguments=arguments,
         )
         if not await _wait_for_approval(rt, approval, waiter):
-            raise ApprovalDenied(approval.id)
+            decided = await rt.store.get_approval(approval.id)
+            expired = decided is not None and decided.status == s.ApprovalStatus.EXPIRED
+            raise ApprovalDenied("시간 안에 승인하지 않아" if expired else "사용자가 승인을 거절해")
         return approval.id
 
     gate = ApprovalGate(
@@ -897,21 +901,29 @@ async def _notify(
         )
 
 
+async def _close_denied(rt: Runtime, approval: s.Approval, reason: str) -> s.Task:
+    """승인하지 않은 태스크를 취소한다. 그 일이 없어도 답할 수 있으면 계속 답하게 둔다."""
+    tool = rt.tools.get(approval.tool_name)
+    if tool is not None and tool.optional:
+        return await rt.store.update_task(
+            approval.task_id, status=s.TaskStatus.RUNNING, progress=0.5
+        )
+    return await rt.store.update_task(
+        approval.task_id, status=s.TaskStatus.CANCELED, error=reason
+    )
+
+
 async def _wait_for_approval(
     rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
 ) -> bool:
-    """결정이나 만료를 기다려 승인 여부를 돌려준다. 거절과 만료는 태스크가 canceled 로 끝나 있다."""
+    """결정이나 만료를 기다려 승인 여부를 돌려준다. 승인하지 않은 태스크는 _close_denied 가 정리했다."""
     try:
         remaining = (approval.expires_at - utcnow()).total_seconds()
         done, _ = await asyncio.wait({waiter}, timeout=max(remaining, 0))
         if not done:
             expired = await rt.store.expire_approval(approval.id)
             if expired is not None:
-                task = await rt.store.update_task(
-                    approval.task_id,
-                    status=s.TaskStatus.CANCELED,
-                    error=APPROVAL_EXPIRED_MESSAGE,
-                )
+                task = await _close_denied(rt, approval, APPROVAL_EXPIRED_MESSAGE)
                 await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
                 await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
                 return False
@@ -929,6 +941,13 @@ async def _finish_approval(
     task_id, conversation_id = approval.task_id, approval.conversation_id
     try:
         if not await _wait_for_approval(rt, approval, waiter):
+            task = await rt.store.get_task(task_id)
+            if task is not None and task.status == s.TaskStatus.RUNNING:
+                # 이어서 답할 모델 실행이 재시작 전에 사라졌다.
+                task = await rt.store.update_task(
+                    task_id, status=s.TaskStatus.CANCELED, error="승인하지 않아 끝냈습니다"
+                )
+                await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
             return
         demo = approval.tool_name == DEMO_TOOL.spec.name
         tool = DEMO_TOOL if demo else rt.tools.get(approval.tool_name)
@@ -973,9 +992,7 @@ async def _apply_approval_decision(
             s.TaskStatus.FAILED,
             s.TaskStatus.CANCELED,
         ):
-            task = await rt.store.update_task(
-                task.id, status=s.TaskStatus.CANCELED, error=APPROVAL_EXPIRED_MESSAGE
-            )
+            task = await _close_denied(rt, approval, APPROVAL_EXPIRED_MESSAGE)
             await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
             await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
         waiter = rt.approval_waiters.get(approval_id)
@@ -998,9 +1015,7 @@ async def _apply_approval_decision(
         if approval.status == s.ApprovalStatus.APPROVED:
             task = await rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
         else:
-            task = await rt.store.update_task(
-                task.id, status=s.TaskStatus.CANCELED, error="사용자가 승인을 거절했습니다"
-            )
+            task = await _close_denied(rt, approval, "사용자가 승인을 거절했습니다")
         await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     finally:
