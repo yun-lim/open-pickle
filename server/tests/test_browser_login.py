@@ -542,6 +542,109 @@ async def test_an_approval_does_not_cover_the_next_search(user, sites):
 
 
 @chromium
+@pytest.mark.parametrize("before", ["login", "handover"])
+async def test_connecting_another_account_by_a_link(user, sites, before):
+    """승인받은 링크로 다른 계정에 갔다가 돌아오면, 가게의 로그인과 가게가 심어 둔 쿠키가 남아 있다."""
+    where, seen = sites
+    seen.pages["/settings"] = (
+        "<h1>설정</h1><script>document.cookie = 'state=abc; Path=/; Secure'</script>"
+        "<a href='/oauth/idp'>간편하게 시작하기</a><a href='/go?to=1'>계정 연결하기</a>"
+    )
+    seen.pages["/oauth/idp"] = seen.pages["/go?to=1"] = f"=> {where['idp']}/signin"
+    seen.pages["/consent"] = f"<script>location.href = '{where['shop']}/callback'</script>"
+    seen.pages["/callback"] = (
+        "<h1 id=r></h1><script>r.textContent = document.cookie.includes('state=abc') ? '연결했습니다' : '잘못된 접근'</script>"
+    )
+    browser_user_text.set(f"{where['shop']}/settings 열어 줘")
+    if before == "login":
+        await log_in(user, sites, "vault")
+    await user.call("browser_visit", url=f"{where['shop']}/settings")
+    if before == "handover":
+        running, handover = await user.ask("로봇 확인")
+        await user.tap(handover, 700)
+        await user.handovers.finish(handover.id, "done")
+        user.page = json.loads(await running)
+    item = await add_login(user.vault, ("idp.example",))
+    for name in ("간편하게 시작하기", "계정 연결하기"):
+        browser_user_text.set(f"{where['shop']}/settings 열어 줘")
+        await user.call("browser_visit", url=f"{where['shop']}/settings")
+        assert (await press(user, ("click", name, {})))["site"] == "idp.example"
+        await press(user, *login_steps(item))
+        assert "연결했습니다" in (await user.call("browser_look"))["text"]
+    if before == "login":
+        assert seen.logged_in.count("shop.example /callback") == 2
+
+
+@chromium
+@pytest.mark.parametrize("kind", ["application/x-www-form-urlencoded", "multipart/form-data"])
+async def test_a_link_that_sends_a_form_to_another_site(user, sites, monkeypatch, kind):
+    """배송 조회처럼 폼으로 다른 사이트에 넘기는 링크도 로그인하지 않은 창에서 이어진다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    seen.pages["/member"] = "<h1>환영합니다</h1><a href='/track'>배송 조회</a>"
+    seen.pages["/track"] = (
+        f"<form method='post' enctype='{kind}' action='{where['evil']}/trace'><input name='no' value='송장 7&8'></form>"
+        "<script>document.forms[0].submit()</script>"
+    )
+    got, page_for = [], test_browser_session.page_for
+
+    def answer(method, path, form):
+        if path != "/trace":
+            return page_for(method, path, form)
+        got.append((method, form))
+        return f"<script>location.href = '{where['shop']}/gift?to=trace'</script>"
+
+    monkeypatch.setattr(test_browser_session, "page_for", answer)
+    await user.call("browser_visit", url=f"{where['shop']}/member")
+    await click(user, "배송 조회")
+    page = await user.call("browser_look")
+    assert page["url"] == f"{where['shop']}/gift?to=trace" and page["logged_in_elsewhere"] == ["shop.example"]
+    assert [method for method, _ in got] == ["POST"]
+    # 가짜 사이트는 multipart 를 풀지 않으므로 그 안에 값이 있는지만 본다.
+    assert "송장 7" in str(got[0][1])
+    if kind.endswith("urlencoded"):
+        assert got[0][1] == {"no": ["송장 7&8"]}
+    assert not any("gift" in path or "trace" in path for path in seen.logged_in)
+
+
+@chromium
+@pytest.mark.parametrize("value", ["'kept'", "crypto.subtle.generateKey({name: 'AES-GCM', length: 256}, false, ['encrypt'])"])
+async def test_coming_back_keeps_indexeddb(user, sites, value):
+    """로그인을 IndexedDB 에 두는 사이트도 다녀온 뒤에 이어진다. 옮길 수 없는 값이 있어도 쿠키는 남는다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    await user.window.evaluate(
+        """async () => {
+          const value = await %s
+          await new Promise((done, fail) => {
+            const opening = indexedDB.open('auth', 1)
+            opening.onupgradeneeded = () => opening.result.createObjectStore('tokens')
+            opening.onsuccess = () => {
+              const writing = opening.result.transaction('tokens', 'readwrite')
+              writing.objectStore('tokens').put(value, 'key')
+              writing.oncomplete = () => { opening.result.close(); done() }
+              writing.onerror = fail
+            }
+          })
+        }"""
+        % value
+    )
+    await click(user, "가격 비교")
+    page = await user.call("browser_visit", url=f"{where['shop']}/orders")
+    assert "주문 3건" in page["text"] and seen.logged_in == ["shop.example /orders"]
+    if value == "'kept'":
+        assert await user.window.evaluate(
+            """() => new Promise(done => {
+              const opening = indexedDB.open('auth', 1)
+              opening.onsuccess = () => {
+                const reading = opening.result.transaction('tokens').objectStore('tokens').get('key')
+                reading.onsuccess = () => done(reading.result)
+              }
+            })"""
+        ) == "kept"
+
+
+@chromium
 async def test_the_kept_login_is_not_written_anywhere(user, sites, caplog):
     caplog.set_level(logging.DEBUG)
     where, _ = sites
@@ -712,3 +815,19 @@ def test_small_changes_count_only_when_logged_in():
     url = "https://shop.example/cart/add?id=3"
     assert browser_session._risky_address(url, logged_in=True)
     assert not browser_session._risky_address(url, logged_in=False)
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["/oauth/naver", "/oauth2/authorization/google", "/auth/kakao", "/login/google", "/member/snsLogin", "/my/connect"],
+)
+def test_links_to_another_account_count_only_when_logged_in(address):
+    assert browser_session._risky_address(f"https://shop.example{address}", logged_in=True)
+    assert not browser_session._risky_address(f"https://shop.example{address}", logged_in=False)
+
+
+@pytest.mark.parametrize(
+    "address", ["/login", "/authors/3", "/social/3", "/p/usb-connector", "/news/connected-cars", "/signin?next=/orders"]
+)
+def test_addresses_that_only_look_like_another_account(address):
+    assert not browser_session._risky_address(f"https://shop.example{address}", logged_in=True)

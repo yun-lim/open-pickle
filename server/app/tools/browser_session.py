@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
-from .browser_window import Window, _host
+from .browser_window import Departure, Window, _host
 from .browser_worker import (
     BrowserPolicyError,
     BrowserToolError,
@@ -47,6 +47,8 @@ MAX_SESSIONS = 2
 MAX_JOB_SESSIONS = 1
 # 떠난 로그인한 창을 이만큼만 둔다. 넘으면 만지기만 한 창, 오래전에 떠난 창 차례로 버린다.
 MAX_KEPT_LOGINS = 5
+# 떠나는 창의 IndexedDB 를 이 안에 읽지 못하면 쿠키와 localStorage 만 둔다.
+STATE_SECONDS = 5
 MAX_STEPS = 12
 MAX_ELEMENTS = 80
 MAX_FRAMES = 6
@@ -102,6 +104,17 @@ READ_ONLY_ADDRESS = re.compile(
 CHANGING_ADDRESS = re.compile(
     r"(?<![a-z])(?:add|change|update|modify|create|insert|save|submit|send|apply|approve|accept|agree)"
     r"(?![a-z])"
+)
+# 로그인한 사이트에서 다른 계정을 연결하거나 다른 계정으로 로그인한다. 승인 없이 열면 그 계정의 사이트를 새 창에서
+# 열게 되어, 마치고 돌아온 사이트에 로그인이 없다.
+CONNECTING_ADDRESS = re.compile(
+    r"oauth|openid|(?<![a-z])(?:sso|connect|auth)(?![a-z])|(?:sns|social)[ /_-]?(?:log|sign)"
+    r"|(?:log|sign)[ _-]?in/(?:naver|kakao|google|apple|facebook)"
+)
+CONNECTING_LINK = re.compile(
+    r"계정 ?(?:연결|연동)|(?:네이버|카카오|구글|애플|페이스북|google|naver|kakao|apple|facebook)\S* ?(?:로그인|시작|연결|연동)"
+    r"|(?:sign in|log in|continue) with",
+    re.IGNORECASE,
 )
 SEARCH_KEY = re.compile(r"q|kwd?|s|text|word|.*(?:query|search|keyword).*", re.IGNORECASE)
 COMMAND_KEY = re.compile(r"act|action|mode|cmd|command|do|op|method|proc|task", re.IGNORECASE)
@@ -292,16 +305,20 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
     ]
     command = words("/".join([path, *(v for k, v in query if COMMAND_KEY.fullmatch(k))]))
     everything = words("/".join([path, *(f"{k}/{v}" for k, v in query)]))
-    if RISKY_ADDRESS.search(everything) or (logged_in and CHANGING_ADDRESS.search(command)):
+    if RISKY_ADDRESS.search(everything):
+        return True
+    if logged_in and (CHANGING_ADDRESS.search(command) or CONNECTING_ADDRESS.search(words(path))):
         return True
     return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(words(path))
 
 
 def _is_risky_link(element: Element, window: Window) -> bool:
     """열기만 해도 삭제나 결제처럼 무언가가 바뀔 수 있는 링크인지. 이름은 페이지가 마음대로 적으므로 주소도 본다."""
-    if RISKY_LINK.search(element.name) and not READ_ONLY_LINK.search(element.name):
+    logged_in = window.carries(_host(element.href))
+    risky = RISKY_LINK.search(element.name) or (logged_in and CONNECTING_LINK.search(element.name))
+    if risky and not READ_ONLY_LINK.search(element.name):
         return True
-    return _risky_address(element.href, logged_in=window.carries(_host(element.href)))
+    return _risky_address(element.href, logged_in=logged_in)
 
 
 def _element_name(
@@ -501,7 +518,7 @@ class BrowserSessions:
 
     async def _change_window(self, session: Session, window: Window) -> None:
         now = session.window
-        state = await now.context.storage_state() if now.sites else None
+        state = await self._state_of(now.context) if now.sites else None
         await self._start(session, window)
         session.kept = [kept for kept in session.kept if kept is not window]
         if now.sites:
@@ -515,6 +532,16 @@ class BrowserSessions:
                         session.ended.add(site)
         now.leaving = True
         await now.context.close()
+
+    @staticmethod
+    async def _state_of(context: Any) -> Any:
+        """떠나는 창의 쿠키와 저장소. 로그인을 IndexedDB 에 두는 사이트도 있다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        with suppress(PlaywrightError, TimeoutError):
+            async with asyncio.timeout(STATE_SECONDS):
+                return await context.storage_state(indexed_db=True)
+        return await context.storage_state()
 
     # --- 페이지 읽기 ---
 
@@ -600,9 +627,21 @@ class BrowserSessions:
             await self._leave(session)
 
     async def _leave(self, session: Session) -> None:
-        url, session.window.left = session.window.left, None
+        left, session.window.left = session.window.left, None
         await self._change_window(session, Window())
-        await self._load(session, url)
+        if left.body is not None:
+            await self._send_form(session.page, left)
+        await self._load(session, left.url)
+
+    @staticmethod
+    async def _send_form(page: Any, left: Departure) -> None:
+        """다음에 여는 주소로, 끊은 폼이 보내려던 내용을 보내게 한다."""
+
+        async def post(route: Any) -> None:
+            headers = {**route.request.headers, "content-type": left.content_type}
+            await route.continue_(method="POST", headers=headers, post_data=left.body)
+
+        await page.route("**/*", post, times=1)
 
     async def look(self, arguments: dict[str, Any]) -> str:
         key, session = self._current()

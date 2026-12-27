@@ -54,6 +54,15 @@ def _by_page(targets: list[dict[str, Any]]) -> bool:
     return bool(targets) and all(t.get("openerFrameId") == t.get("openerId") for t in targets)
 
 
+@dataclass(frozen=True)
+class Departure:
+    """로그인한 창에서 끊은 이동. 폼으로 보낸 것이면 보내려던 내용이 있다."""
+
+    url: str
+    body: bytes | None = field(default=None, repr=False)
+    content_type: str = ""
+
+
 @dataclass
 class Window:
     """브라우저 컨텍스트 하나에서 로그인한 사이트와, 지금 페이지가 어떻게 열렸는지.
@@ -86,8 +95,8 @@ class Window:
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 호스트. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
     closed: set[str] = field(default_factory=set)
-    # 끊은 주소. 로그인하지 않은 창에서 이어서 연다.
-    left: str | None = None
+    # 끊은 이동. 로그인하지 않은 창에서 이어서 연다.
+    left: Departure | None = None
     # 페이지마다 건 CDP 연결과 그 창의 정보
     watching: dict[Any, asyncio.Future[tuple[Any, dict[str, Any]]]] = field(default_factory=dict)
     # 첫 요청을 끊은 새 창(CDP target)
@@ -217,12 +226,14 @@ class Window:
             page = frame.page
         opened = await self._opened(page)
         await self.learn_domains()
+        body = None if request.method == "GET" else request.post_data_buffer or b""
         allowed = self.allows(
             request.url,
             request.method,
             referer=request.headers.get("referer", ""),
             popup=page is None or bool(opened),
             by_page=_by_page(opened),
+            leaving=Departure(request.url, body, request.headers.get("content-type", "")),
         )
         if not allowed:
             self.refused.update(target["targetId"] for target in opened)
@@ -256,8 +267,12 @@ class Window:
         referer: str = "",
         popup: bool = False,
         by_page: bool = False,
+        leaving: Departure | None = None,
     ) -> bool:
-        """맨 위 페이지의 문서 요청을 보내도 되는지. by_page 는 프레임이 아니라 페이지가 연 새 창인지다."""
+        """맨 위 페이지의 문서 요청을 보내도 되는지. by_page 는 프레임이 아니라 페이지가 연 새 창인지다.
+
+        leaving 은 끊었을 때 로그인하지 않은 창에서 이어 갈 이동이다. 없으면 GET 만 이어 간다.
+        """
         if not self.sites:
             return True
         if self.leaving:
@@ -271,8 +286,8 @@ class Window:
                 return True
             if not self._led_by_page(referer, pages) and (referer or self.carries(_host(url))):
                 return False
-        if not going_on and method == "GET":
-            self.left = url
+        if not going_on:
+            self.left = leaving or (Departure(url) if method == "GET" else None)
         return going_on
 
     def _led_by_page(self, referer: str, pages: list[str]) -> bool:
