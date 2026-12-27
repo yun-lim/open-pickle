@@ -97,7 +97,7 @@ class ChatMessageRequest(APIModel):
         max_length=128,
         description=(
             "같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 "
-            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다"
+            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다. 메시지마다 겹치지 않는 값(UUID)을 쓴다"
         ),
     )
     text: str = Field(min_length=1, max_length=8000)

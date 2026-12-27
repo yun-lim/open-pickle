@@ -306,9 +306,8 @@ fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<ChatAcceptedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            if (conversationId == null || conversationId == d.conversationId) {
-                                conversationId = d.conversationId
-                                sessionStore.save(d.conversationId, recentConversations)
+                            // 새 대화의 id 는 전송 응답에서만 받는다. 다른 기기가 시작한 대화일 수도 있다.
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
                                 taskStatus = "태스크 ${d.taskId} 실행 중…"
                             }
                         }
