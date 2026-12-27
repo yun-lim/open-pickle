@@ -29,11 +29,20 @@ class ToolError(Exception):
 
 
 @dataclass(frozen=True)
+class ToolResult:
+    """글과 함께 모델에 보일 사진(JPEG)이 있는 결과."""
+
+    text: str
+    images: tuple[bytes, ...] = ()
+
+
+@dataclass(frozen=True)
 class Tool:
     spec: ToolSpec
     risk: RiskLevel
     # 승인이 필요한 툴은 결과를 확인한 뒤에만 값을 돌려준다.
-    handler: Callable[[dict[str, Any]], Awaitable[str]]
+    # 사진을 돌려주는 ToolResult 는 승인 없이 실행하는 툴만 쓴다.
+    handler: Callable[[dict[str, Any]], Awaitable[str | ToolResult]]
     # 인자를 보고 위험도를 올린다. risk 보다 낮은 값은 무시한다.
     assess: Callable[[dict[str, Any]], RiskLevel] | None = None
     # 승인 카드와 알림에 보일 짧은 제목. 모델용 설명(spec.description)은 사람에게 보이기엔 길다.
@@ -59,6 +68,8 @@ class ToolOutcome:
     content: str
     # 사용자 승인을 받아 실행한 경우에만 채운다.
     approval_id: str | None = None
+    # 모델에 함께 보일 사진 (JPEG)
+    images: tuple[bytes, ...] = ()
 
 
 class ToolRegistry:

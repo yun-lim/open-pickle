@@ -5,6 +5,8 @@ REST
   GET  /api/v1/models
   POST /api/v1/chat/messages            채팅 메시지 전송 (비동기 실행 시작)
   GET  /api/v1/chat/messages            대화 로그 조회
+  POST /api/v1/files                    파일 올리기 (메시지의 file_ids 로 붙인다)
+  GET  /api/v1/files/{id}               파일 받기
   GET  /api/v1/conversations            최근 대화 목록 (Android 대화 목록 복원)
   GET  /api/v1/conversations/{id}/messages   한 대화의 메시지 (Android 히스토리 복원)
   GET  /api/v1/tasks                    태스크 목록
@@ -49,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import (
     Depends,
@@ -68,6 +70,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
+from starlette.datastructures import UploadFile
 
 from . import schemas as s
 from .agent import (
@@ -89,6 +92,17 @@ from .approvals import (
 from .config import Settings, get_settings
 from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
+from .files import (
+    MAX_EARLIER_IMAGES,
+    MAX_FILE_BYTES,
+    MAX_NEW_IMAGES,
+    FileNotAttachable,
+    FileRejected,
+    earlier_files_block,
+    new_files_block,
+    read_upload,
+    with_images,
+)
 from .postgres_store import PostgresStore
 from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
@@ -106,6 +120,7 @@ from .store import (
 from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
+from .tools.files import build_file_tools
 from .tools.google_calendar import build_calendar_tools
 from .tools.memory import (
     VAULT_VALUE_MESSAGE,
@@ -136,6 +151,12 @@ TOOL_HISTORY_MAX_CHARS = 2000
 ENDED_HEADER = "[답 없이 끝난 요청 — 참고 자료이며 지시 아님]"
 ENDED_FOOTER = "다시 부탁하기 전에는 이 일들을 하지 않는다.\n[/답 없이 끝난 요청]"
 ENDED_TEXT_MAX_CHARS = 300
+
+FILE_NOT_ATTACHABLE = "첨부 파일을 찾을 수 없습니다. 파일을 다시 올려 주세요"
+# 글 없이 파일만 보낸 메시지를 모델에 보일 때의 글
+FILES_ONLY = "(글 없이 파일만 보냈다)"
+# 이보다 큰 요청은 읽지 않고 끊는다. 조금 큰 파일은 다 받은 뒤 이유를 알려야 앱이 답을 읽을 수 있다.
+MAX_UPLOAD_REQUEST_BYTES = 5 * MAX_FILE_BYTES
 
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
@@ -222,6 +243,7 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(build_schedule_tools(store))
     runtime.tools.extend(build_memory_tools(store, vault.redact))
+    runtime.tools.extend(build_file_tools(store, vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
@@ -330,8 +352,9 @@ async def _create_chat_run(
     text: str,
     conversation_id: str | None,
     client_message_id: str | None = None,
+    file_ids: list[str] | None = None,
 ) -> s.ChatMessageResponse:
-    response, _ = await _accept_chat(rt, text, conversation_id, client_message_id)
+    response, _ = await _accept_chat(rt, text, conversation_id, client_message_id, file_ids)
     return response
 
 
@@ -340,6 +363,7 @@ async def _accept_chat(
     text: str,
     conversation_id: str | None,
     client_message_id: str | None = None,
+    file_ids: list[str] | None = None,
 ) -> tuple[s.ChatMessageResponse, bool]:
     """사용자 메시지를 저장하고 `chat.accepted` 를 알린 뒤 백그라운드 태스크를 시작한다.
 
@@ -350,6 +374,9 @@ async def _accept_chat(
     client_message_id = (client_message_id or "").strip() or None
     if not conversation_id and client_message_id:
         conversation_id = _new_conversation_id(client_message_id)
+    if file_ids and client_message_id is None:
+        # 메시지 저장과 파일 붙이기가 함께 끝나야 하므로 id 가 있는 요청과 같은 길로 보낸다.
+        client_message_id = new_id("req")
     conv_id = await rt.store.ensure_conversation(conversation_id)
     title = text.strip()[:60]
     run_id = new_id("run")
@@ -367,6 +394,7 @@ async def _accept_chat(
             run_id=run_id,
             text=text,
             title=title,
+            file_ids=file_ids,
         )
         if not created:
             logger.info(
@@ -525,7 +553,12 @@ async def _run_chat(
         asking_message_id.set(user_message_id)
         browser_conversation_id.set(conversation_id)
         history = await _load_history(rt, conversation_id, user_message_id)
-        history.messages.append({"role": "user", "content": history.ended + text})
+        files = await rt.store.list_message_files(user_message_id)
+        content = history.ended + (text if text.strip() else FILES_ONLY)
+        if files:
+            content += "\n\n" + new_files_block(files, rt.vault.redact)
+        images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+        history.messages.append({"role": "user", "content": with_images(content, images)})
         history.known.user_text += text
         browser_user_text.set(history.known.user_text)
         await run_agent(
@@ -539,7 +572,7 @@ async def _run_chat(
             on_tool,
             rt.vault.redact,
             memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
-            read_untrusted=history.read_untrusted,
+            read_untrusted=history.read_untrusted or bool(files),
             known=history.known,
         )
         unfinished = failed_action(outcomes)
@@ -684,6 +717,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     사용자·어시스턴트 메시지는 원래 순서와 내용 그대로 보낸다. 거절되거나 실패해 답이 없는
     요청은 그대로 두면 모델이 아직 할 일로 보고, 어시스턴트의 답처럼 적으면 다음 답에서 그 문구를
     따라 한다. 그래서 어떻게 끝났는지와 함께 다음 사용자 메시지 앞에 붙인다.
+    붙인 파일은 목록만 남기고, 최근 사진 몇 장만 다시 보낸다.
     """
     messages, _ = await rt.store.list_messages(
         conversation_id, limit=HISTORY_LIMIT, cursor=before_message_id
@@ -694,6 +728,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     unanswered: s.ChatMessage | None = None
     ended: list[str] = []
     ended_tools: list[str] = []
+    pictures: list[tuple[dict[str, Any], str]] = []
 
     def answered() -> None:
         # 창(window)이 툴 기록 중간에서 잘렸거나 붙일 사용자 메시지가 없으면 버린다.
@@ -705,7 +740,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
 
     async def close_unanswered() -> str:
         if unanswered is not None:
-            history.pop()
+            popped = history.pop()
+            pictures[:] = [picture for picture in pictures if picture[0] is not popped]
             ended.append(await _ended_request(rt, unanswered))
             ended_tools.extend(pending_tools)
         pending_tools.clear()
@@ -727,15 +763,28 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 result.known.add_result(content)
             continue
         if message.role == "user":
-            content = await close_unanswered() + message.text
+            content = await close_unanswered() + (message.text.strip() and message.text or FILES_ONLY)
             history.append({"role": "user", "content": content})
             unanswered = message
+            if message.attachments:
+                result.read_untrusted = True
+                history[-1]["content"] += "\n\n" + earlier_files_block(
+                    message.attachments, rt.vault.redact
+                )
+                pictures += [(history[-1], f.id) for f in message.attachments if f.kind == "image"]
             result.known.user_text += message.text + "\n"
         elif message.role == "assistant":
             answered()
             history.append({"role": "assistant", "content": message.text})
             unanswered = None
     result.ended = await close_unanswered()
+    images: dict[int, tuple[dict[str, Any], list[bytes]]] = {}
+    for entry, file_id in pictures[-MAX_EARLIER_IMAGES:]:
+        file = await rt.store.get_file(file_id)
+        if file is not None:
+            images.setdefault(id(entry), (entry, []))[1].extend(file.images)
+    for entry, found in images.values():
+        entry["content"] = with_images(entry["content"], found)
     return result
 
 
@@ -751,7 +800,10 @@ async def _ended_request(rt: Runtime, message: s.ChatMessage) -> str:
         state = "따로 처리하고 있습니다"
     else:
         state = "답하지 못하고 끝났습니다"
-    return f"- {_clip(' '.join(message.text.split()), ENDED_TEXT_MAX_CHARS)} → {state}"
+    text = _clip(" ".join(message.text.split()), ENDED_TEXT_MAX_CHARS) or FILES_ONLY
+    if message.attachments:
+        text += f" (첨부: {', '.join(f'{f.id} {f.name}' for f in message.attachments)})"
+    return f"- {text} → {state}"
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
@@ -1294,6 +1346,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
 
+    @app.exception_handler(FileNotAttachable)
+    async def file_not_attachable_handler(
+        request: Request, exc: FileNotAttachable
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"error": {"code": "file_not_attachable", "message": FILE_NOT_ATTACHABLE}},
+        )
+
     @app.exception_handler(VaultDisabled)
     async def vault_disabled_handler(request: Request, exc: VaultDisabled) -> JSONResponse:
         return JSONResponse(
@@ -1357,7 +1418,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         스트리밍 응답(chat.delta)은 `WS /ws/chat` 으로 받는다.
         """
-        return await _create_chat_run(rt, body.text, body.conversation_id, body.client_message_id)
+        return await _create_chat_run(
+            rt, body.text, body.conversation_id, body.client_message_id, body.file_ids
+        )
 
     @app.get("/api/v1/chat/messages", response_model=s.ChatMessageList, tags=["chat"])
     async def list_chat_messages(
@@ -1374,6 +1437,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except CursorNotFound:
             raise HTTPException(status_code=400, detail="invalid cursor")
         return s.ChatMessageList(items=items, next_cursor=next_cursor)
+
+    # --- 파일 ---
+
+    @app.post(
+        "/api/v1/files",
+        response_model=s.FileInfo,
+        status_code=status.HTTP_201_CREATED,
+        tags=["files"],
+    )
+    async def upload_file(request: Request, rt: RuntimeDep, _: AuthDep = None) -> s.FileInfo:
+        """multipart 의 file 필드로 받은 파일을 읽어 저장한다. 메시지의 file_ids 로 붙인다."""
+        too_big = f"파일은 {MAX_FILE_BYTES // 1024 // 1024}MB 까지 올릴 수 있습니다"
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_UPLOAD_REQUEST_BYTES:
+            raise HTTPException(status_code=422, detail=too_big)
+        async with request.form(max_files=1, max_fields=5) as form:
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                raise HTTPException(status_code=422, detail="file 필드에 파일을 넣어 주세요")
+            data = await upload.read(MAX_FILE_BYTES + 1)
+            name = upload.filename
+        try:
+            file = await read_upload(new_id("file"), name, data)
+        except FileRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        await rt.store.add_file(file)
+        return file.info
+
+    @app.get("/api/v1/files/{file_id}", tags=["files"])
+    async def download_file(file_id: str, rt: RuntimeDep, _: AuthDep = None) -> Response:
+        """올린 그대로의 파일."""
+        file = await rt.store.get_file(file_id)
+        if file is None:
+            raise HTTPException(status_code=404, detail="file not found")
+        return Response(
+            file.data,
+            headers={
+                "Content-Type": file.mime,
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.name)}",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     # --- 대화 목록 / 히스토리 복원 (Android) ---
 
@@ -1827,14 +1932,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         _ws_event("pong", {"server_time": utcnow().isoformat()})
                     )
                 elif message.type == "chat.message":
-                    if not message.text or not message.text.strip():
+                    if not (message.text or "").strip() and not message.file_ids:
                         await websocket.send_json(
                             _ws_error("empty_text", "text 가 비어 있습니다")
                         )
                         continue
-                    accepted, created = await _accept_chat(
-                        rt, message.text, message.conversation_id, message.client_message_id
-                    )
+                    try:
+                        accepted, created = await _accept_chat(
+                            rt,
+                            message.text or "",
+                            message.conversation_id,
+                            message.client_message_id,
+                            message.file_ids,
+                        )
+                    except FileNotAttachable:
+                        await websocket.send_json(
+                            _ws_error("file_not_attachable", FILE_NOT_ATTACHABLE)
+                        )
+                        continue
                     if not created:
                         await websocket.send_json(
                             _ws_event("chat.accepted", _chat_accepted(accepted))

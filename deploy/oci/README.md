@@ -73,6 +73,6 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 | 멈추기 (데이터 유지) | `sudo docker compose down` |
 | 백업 | `sudo docker compose exec -T postgres pg_dump -U openpickle openpickle > backup.sql` |
 
-백업에는 볼트의 암호문만 들어갑니다. `.env` 의 `OPEN_PICKLE_VAULT_KEY` 를 잃으면 볼트에 저장한 값은 복구할 수 없으니, 백업 파일과 다른 안전한 곳에 따로 보관하세요. 키를 바꿔도 기존 항목은 열리지 않습니다.
+백업에는 대화에 붙인 사진과 문서가 **암호화되지 않은 채** 들어갑니다. 백업 파일도 대화 내용만큼 조심해서 보관하세요. 볼트는 암호문만 들어갑니다. `.env` 의 `OPEN_PICKLE_VAULT_KEY` 를 잃으면 볼트에 저장한 값은 복구할 수 없으니, 백업 파일과 다른 안전한 곳에 따로 보관하세요. 키를 바꿔도 기존 항목은 열리지 않습니다.
 
 `docker compose down -v` 는 대화, 승인 기록, 볼트를 모두 지웁니다. 런타임은 한 개만 실행하세요.

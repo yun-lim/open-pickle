@@ -135,6 +135,8 @@ class StubProvider(ModelProvider):
         prompt = next(
             (m["content"] for m in reversed(request.messages) if m["role"] == "user"), ""
         )
+        if isinstance(prompt, list):
+            prompt = " ".join(part.get("text", "") for part in prompt)
         preview = prompt.strip().replace("\n", " ")[:120]
         reply = (
             "[스텁 응답] 아직 실제 모델이 연결되지 않았어요. "

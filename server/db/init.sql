@@ -23,6 +23,22 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_conversation_idx
     ON messages (conversation_id, created_at);
 
+-- 메시지에 붙은 파일. message_id 가 NULL 이면 올리기만 하고 아직 보내지 않은 것이다.
+-- pages 와 images 는 모델이 읽도록 뽑아 둔 글과 JPEG 이다.
+CREATE TABLE IF NOT EXISTS files (
+    id          TEXT PRIMARY KEY,
+    message_id  TEXT REFERENCES messages(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    mime        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    data        BYTEA NOT NULL,
+    pages       TEXT[] NOT NULL,
+    images      BYTEA[] NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
+
 -- 중복 전송 멱등성: 같은 대화 안에서 client_message_id 당 채팅 요청 1건만 접수한다.
 -- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
 CREATE TABLE IF NOT EXISTS chat_requests (

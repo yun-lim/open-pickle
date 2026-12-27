@@ -5,12 +5,13 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from . import schemas as s
+from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 
 if TYPE_CHECKING:
@@ -138,12 +139,33 @@ class Store(Protocol):
         run_id: str,
         text: str,
         title: str | None,
+        file_ids: list[str] | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         """같은 (conversation_id, client_message_id) 를 한 번만 접수한다.
 
         처음 보는 id 면 사용자 메시지와 queued 태스크를 함께 만들고 (record, True) 를
         돌려준다. 이미 접수된 id 면 아무것도 만들지 않고 기존 record 와 False 를 돌려준다.
         대화는 먼저 ensure_conversation 으로 만들어 두어야 한다.
+        file_ids 중 없거나 이미 붙은 것이 있으면 아무것도 남기지 않고 FileNotAttachable 을 던진다.
+        """
+        ...
+
+    async def add_file(self, file: FileRecord) -> None:
+        """아직 메시지에 붙지 않은 파일을 저장한다. 하루 넘게 보내지 않은 파일은 이때 지운다."""
+        ...
+
+    async def get_file(self, file_id: str) -> FileRecord | None: ...
+
+    async def list_message_files(self, message_id: str) -> list[FileRecord]:
+        """메시지에 붙은 파일을 올린 순서로, 내용까지 돌려준다."""
+        ...
+
+    async def search_files(
+        self, words: list[str], limit: int = 20
+    ) -> list[tuple[s.FileInfo, str]]:
+        """메시지에 붙은 파일을 최근 것부터, 그때 주고받은 말과 함께 돌려준다.
+
+        words 가 있으면 이름, 파일의 글, 그때의 말 어딘가에 모두 들어 있는 것만 찾는다.
         """
         ...
 
@@ -359,6 +381,7 @@ class InMemoryStore:
         self.vault: dict[str, VaultRecord] = {}
         self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
+        self.files: dict[str, FileRecord] = {}
 
     async def open(self) -> None:
         pass
@@ -486,6 +509,8 @@ class InMemoryStore:
         self.conversations.pop(conversation_id, None)
         for message_id in self.messages_by_conversation.pop(conversation_id, []):
             del self.messages[message_id]
+            for file in await self.list_message_files(message_id):
+                del self.files[file.id]
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
         for task in self.tasks.values():
@@ -534,12 +559,18 @@ class InMemoryStore:
         run_id: str,
         text: str,
         title: str | None,
+        file_ids: list[str] | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         # await 가 없으므로 확인과 기록이 한 번에 끝난다 (동시 중복 요청에도 하나만 접수).
         key = (conversation_id, client_message_id)
         existing = self.chat_requests.get(key)
         if existing is not None:
             return existing, False
+        file_ids = list(dict.fromkeys(file_ids or []))
+        if any(i not in self.files or self.files[i].message_id for i in file_ids):
+            raise FileNotAttachable
+        for file_id in file_ids:
+            self.files[file_id] = replace(self.files[file_id], message_id=message_id)
         now = utcnow()
         entry = self.conversations.get(conversation_id)
         if entry is None:
@@ -612,7 +643,46 @@ class InMemoryStore:
             ids = ids[: ids.index(cursor)]
         page = ids[-limit:]
         next_cursor = page[0] if len(ids) > limit else None
-        return [self.messages[i] for i in page], next_cursor
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in self.files.values():
+            if file.message_id:
+                attached.setdefault(file.message_id, []).append(file.info)
+        return [
+            self.messages[i].model_copy(update={"attachments": attached.get(i, [])}) for i in page
+        ], next_cursor
+
+    # --- 파일 ---
+
+    async def add_file(self, file: FileRecord) -> None:
+        stale = utcnow() - UNSENT_FILE_TTL
+        for old in [f for f in self.files.values() if not f.message_id and f.created_at < stale]:
+            del self.files[old.id]
+        self.files[file.id] = file
+
+    async def get_file(self, file_id: str) -> FileRecord | None:
+        return self.files.get(file_id)
+
+    async def list_message_files(self, message_id: str) -> list[FileRecord]:
+        return [file for file in self.files.values() if file.message_id == message_id]
+
+    async def search_files(
+        self, words: list[str], limit: int = 20
+    ) -> list[tuple[s.FileInfo, str]]:
+        found = []
+        for file in self.files.values():
+            if not file.message_id:
+                continue
+            asked = self.messages[file.message_id]
+            replies = [
+                m.text
+                for m in self.messages.values()
+                if m.role == "assistant" and m.task_id == asked.task_id
+            ]
+            talk = "\n".join([asked.text, *replies]).strip()
+            text = "\n".join([file.name, *file.pages, talk]).lower()
+            if all(word.lower() in text for word in words):
+                found.append((file.info, talk))
+        return sorted(found, key=lambda item: item[0].created_at, reverse=True)[:limit]
 
     # --- 태스크 ---
 
