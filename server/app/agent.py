@@ -10,7 +10,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .answer_check import Doubts, find_doubts, is_ok, without_unseen
+from .answer_check import Doubts, find_doubts, is_ok, only_announces, without_unseen
 from .approvals import (
     ApprovalDenied,
     ReceiptGuard,
@@ -67,6 +67,8 @@ SYSTEM_PROMPT = (
     "사실은 아는 대로 답하지 말고 찾아본 뒤 근거 링크와 함께 답한다. 읽지 않은 곳을 출처로 적지 않는다. "
     "한국 날씨는 네이버 날씨(weather.naver.com)나 기상청에서 찾는다. "
     "weather.com 은 단위 없이 화씨로 보여 준다. 찾지 못했으면 이름이나 숫자를 지어내지 않는다. "
+    "네가 한 일, 할 수 있는 일, 부족한 점을 말할 때는 my_record 로 확인한 것만 말한다. "
+    "다른 서비스나 제품과 견줄 때는 그쪽 공식 안내를 찾아본 뒤 말한다. "
     "승인이 필요한 툴은 호출하면 시스템이 사용자에게 승인을 묻는다. "
     "사용자가 기억해 달라고 하거나 앞으로도 쓸 사실이나 선호를 말하면 memory_save 로 저장하고, "
     "무엇을 기억했는지 짧게 알린다. 저장하지 않았으면 기억했다고 말하지 않는다. "
@@ -196,7 +198,7 @@ async def run_agent(
     gate: ApprovalGate,
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
-    on_replace: Callable[[str], Awaitable[None]],
+    on_replace: Callable[[str, str], Awaitable[None]],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
@@ -212,7 +214,8 @@ async def run_agent(
     known 에 없는 주소를 승인 없이 열지 않는다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
-    다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를 바꾼다.
+    다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를
+    바꾼다. on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -221,6 +224,8 @@ async def run_agent(
     system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
+    # text 끝에 "찾아보겠습니다" 같은 중간 말이 있으면 그 앞까지의 답. 다음 글이 나오면 중간 말을 지운다.
+    before_aside: str | None = None
     tokens = 0
     failures: Counter[tuple[str, str]] = Counter()
     denied: dict[str, ToolOutcome] = {}
@@ -239,14 +244,20 @@ async def run_agent(
         left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
         return max(tokens / limits.max_tokens, 1 - left / limits.max_seconds)
 
-    async def emit(part: str) -> None:
-        if part:
-            text.append(part)
-            await on_text(part)
+    async def replace_answer(answer: str, earlier: str = "") -> None:
+        nonlocal before_aside
+        before_aside = None
+        text[:] = [part for part in (earlier, answer) if part]
+        await on_replace(answer, earlier)
 
-    async def replace_answer(answer: str) -> None:
-        text[:] = [answer] if answer else []
-        await on_replace(answer)
+    async def emit(part: str) -> None:
+        if not part:
+            return
+        if before_aside is not None:
+            await replace_answer(part, before_aside)
+            return
+        text.append(part)
+        await on_text(part)
 
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
@@ -277,17 +288,19 @@ async def run_agent(
                     max_tokens=max(limits.max_tokens - tokens, ANSWER_TOKENS),
                 )
                 step: list[str] = []
+                earlier = "".join(text) if before_aside is None else before_aside
                 held: list[str] = []
                 guard = ReceiptGuard()
                 calls: list[ToolCall] = []
                 truncated = False
                 async with aclosing(router.stream(request)) as stream:
                     async for chunk in stream:
-                        if chunk.text:
-                            if not step and text and review is None:
+                        said = chunk.text if step else chunk.text.lstrip()
+                        if said:
+                            if not step and text and before_aside is None and review is None:
                                 await emit("\n\n")
-                            step.append(chunk.text)
-                            part = guard.feed(chunk.text)
+                            step.append(said)
+                            part = guard.feed(said)
                             if review is None:
                                 await emit(part)
                             else:
@@ -310,6 +323,7 @@ async def run_agent(
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)
+                        earlier = ""
                     review = None
                 if not calls:
                     answer = "".join(text)
@@ -341,6 +355,8 @@ async def run_agent(
                         f"{limit} 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
                     )
 
+                if step and only_announces("".join(step)):
+                    before_aside = earlier and earlier.rstrip() + "\n\n"
                 messages.append(
                     {
                         "role": "assistant",
