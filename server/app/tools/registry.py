@@ -15,6 +15,7 @@ from ..schemas import RiskLevel
 from .browser_worker import (
     MAX_NAVIGATION_TIMEOUT_MS,
     MAX_PAGE_TEXT_CHARS,
+    BrowserLoadError,
     BrowserPolicyError,
     BrowserToolError,
     WebPageReader,
@@ -168,6 +169,9 @@ def _browser_open_url_handler(
             page = await reader.read(url)
         except BrowserPolicyError as exc:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
+        except BrowserLoadError as exc:
+            # 글이 같으면 같은 실패로 센다. 다른 페이지 세 곳이 느렸다고 답을 멈추지 않게 주소를 적는다.
+            raise ToolError(f"{exc}: {url}") from None
         except BrowserToolError as exc:
             raise ToolError(str(exc)) from None
         return json.dumps(page.to_dict(), ensure_ascii=False)

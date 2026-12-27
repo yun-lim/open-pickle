@@ -583,6 +583,19 @@ def test_agent_calls_browser_open_url_and_answers_with_page_content(deepseek):
     assert {"tool_name": "browser_open_url", "ok": True} in [e["detail"] for e in audit]
 
 
+@pytest.mark.parametrize(("paths", "status"), [("abcd", "completed"), ("aaaa", "failed")])
+def test_slow_pages_stop_the_answer_only_when_it_is_the_same_page(deepseek, paths, status):
+    urls = [f"https://example.com/{path}" for path in paths]
+    opened = [tool_reply("browser_open_url", json.dumps({"url": url})) for url in urls]
+    client, _ = deepseek([*opened, text_reply("열지 못했습니다.")])
+    fetcher, _ = make_fetcher(error=BrowserLoadError("페이지를 여는 데 15초가 넘어 중단했습니다"))
+    runtime = client.app.state.runtime
+    runtime.tools = build_default_registry(
+        runtime.settings, browser_reader=make_reader(fetcher=fetcher)
+    )
+    wait_for_task(client, chat(client, f"{' '.join(urls)} 읽어 줘")["task_id"], status)
+
+
 def test_agent_receives_tool_error_for_blocked_url(deepseek):
     client, sent = deepseek(
         [
