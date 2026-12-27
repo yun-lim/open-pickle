@@ -152,9 +152,14 @@ fun ChatScreen(
             }
             listState.requestScrollToItem(0)
         } else if (settled) {
-            if (followBeforeApproval) {
+            // 카드가 아직 보일 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
+            // 승인이 만료되거나 다른 기기에서 처리돼도 읽던 자리를 끌어내리지 않는다.
+            val cardVisible = listState.firstVisibleItemIndex == 0 || !listState.canScrollForward
+            if (resumeFollowing(followBeforeApproval, cardVisible)) {
                 followLatest = true
-            } else if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0) {
+            } else if (!followBeforeApproval && !listState.isScrollInProgress &&
+                listState.firstVisibleItemIndex == 0
+            ) {
                 readingBeforeApproval?.let { (key, offset) ->
                     val index = bubbles.indexOfFirst { "chat:${it.id}" == key }
                     if (index >= 0) listState.requestScrollToItem(index, -offset)
