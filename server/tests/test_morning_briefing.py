@@ -56,5 +56,20 @@ def test_an_account_connected_before_the_update_gets_the_briefing(client, google
         assert [x["title"] for x in schedules(restarted)] == [BRIEFING.title]
 
 
+def test_a_restart_does_not_add_a_briefing_while_a_permission_is_missing(
+    client, google, monkeypatch  # noqa: F811
+):
+    google.scope = "openid email"
+    open_link(client, google)
+    record = client.portal.call(client.app.state.runtime.store.get_connection, "google")
+
+    async def connection(_self, _name):
+        return record
+
+    monkeypatch.setattr("app.store.InMemoryStore.get_connection", connection)
+    with build_client(**SETTINGS) as restarted:
+        assert schedules(restarted) == []
+
+
 def test_without_google_there_is_no_briefing(make_client):
     assert schedules(make_client()) == []

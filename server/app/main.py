@@ -530,11 +530,11 @@ async def _run_chat(
         streamed.append(delta)
         await send(delta)
 
-    async def on_replace(text: str) -> None:
+    async def on_replace(text: str, earlier: str) -> None:
         nonlocal answer_from
-        streamed[:] = [text] if text else []
-        answer_from = 0
-        await send(text, replace=True)
+        streamed[:] = [part for part in (earlier, text) if part]
+        answer_from = 1 if earlier else 0
+        await send(earlier + text, replace=True)
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         await rt.publish(
@@ -667,6 +667,8 @@ async def _record_tool(
     detail: dict[str, Any] = {"tool_name": outcome.name, "ok": outcome.ok}
     if outcome.approval_id:
         detail["approval_id"] = outcome.approval_id
+    if outcome.denied:
+        detail["denied"] = True
     # 승인받은 실행은 바꾼 것으로 보고, 페이지 읽기처럼 승인받고도 바꾼 것이 없을 때만 따로 적는다.
     if outcome.ok and outcome.changed != bool(outcome.approval_id):
         detail["changed"] = outcome.changed
@@ -1353,8 +1355,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await runtime.bus.start()
             await runtime.vault.restore_redactions()
             await _recover_tasks(runtime)
-            google = runtime.connectors["google"]
-            if (await google.status()).connected:
+            google = await runtime.connectors["google"].status()
+            if google.connected and not google.missing_scopes:
                 await add_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()

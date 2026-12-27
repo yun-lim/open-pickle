@@ -458,7 +458,7 @@ class InMemoryStore:
     async def tool_usage(self) -> list[ToolUsage]:
         runs: dict[str, list[dict[str, Any]]] = {}
         for entry in self.audit_log:
-            if entry["action"] == "tool.executed":
+            if entry["action"] == "tool.executed" and "denied" not in entry["detail"]:
                 runs.setdefault(entry["detail"]["tool_name"], []).append(entry)
         usage = [
             ToolUsage(

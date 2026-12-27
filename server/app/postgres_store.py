@@ -222,7 +222,7 @@ class PostgresStore:
                    count(*) FILTER (WHERE detail @> '{"ok": true}') AS ok,
                    count(*) FILTER (WHERE NOT detail @> '{"ok": true}') AS failed,
                    max(created_at) AS last_at
-            FROM audit_log WHERE action = 'tool.executed'
+            FROM audit_log WHERE action = 'tool.executed' AND NOT detail ? 'denied'
             GROUP BY 1 ORDER BY count(*) DESC, 1
             """
         )
