@@ -19,6 +19,7 @@ from .tools.registry import Tool, ToolError, ToolOutcome
 logger = logging.getLogger("open_pickle.approvals")
 
 RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
+RECEIPT_HEADER = "[실행 기록]"
 
 
 class ApprovalDenied(Exception):
@@ -106,4 +107,41 @@ def receipt(outcomes: list[ToolOutcome]) -> str:
     ]
     unapproved = _last_by_tool(o for o in outcomes if not o.approval_id)
     lines += [f"⚠️ {o.name}: 실패 - {o.content}" for o in unapproved if not o.ok]
-    return "[실행 기록]\n" + "\n".join(lines) if lines else ""
+    return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
+
+
+def without_receipt(text: str) -> str:
+    """서버가 답 끝에 붙인 실행 기록을 뺀다."""
+    return f"\n{text}".partition(f"\n{RECEIPT_HEADER}\n")[0].strip()
+
+
+class ReceiptGuard:
+    """모델이 쓴 실행 기록을 내보내지 않는다. 그 줄부터 남은 글을 버린다."""
+
+    def __init__(self) -> None:
+        self._line = ""
+        self._sent = 0
+        self._cut = False
+
+    def feed(self, part: str) -> str:
+        """지금 내보낼 글을 돌려준다. 실행 기록의 첫 줄일 수 있는 동안은 붙들어 둔다."""
+        out = ""
+        for piece in part.splitlines(keepends=True):
+            self._line += piece
+            bare = self._line.lstrip(" \t*#>_-`")
+            if self._cut or bare.startswith(RECEIPT_HEADER):
+                self._cut = True
+                break
+            if not RECEIPT_HEADER.startswith(bare):
+                out += self.flush()
+            if piece.endswith("\n"):
+                self._line, self._sent = "", 0
+        return out
+
+    def flush(self) -> str:
+        """붙들어 둔 글을 돌려준다."""
+        if self._cut:
+            return ""
+        held = self._line[self._sent :]
+        self._sent = len(self._line)
+        return held
