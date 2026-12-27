@@ -449,7 +449,7 @@ async def run_agent(
         text.append(part)
         await on_text(part)
 
-    async def answer_with_findings(seconds: float) -> str:
+    async def answer_with_findings(seconds: float, patient: bool) -> str:
         """파일을 만들다 멈췄을 때 조사한 것으로 툴 없이 쓴 답. 또 찾으려고만 하면 답하지 못한 것으로 보고 비운다."""
         # 결과가 빠진 툴 호출이 있으면 모델 서버가 요청을 거절한다.
         at = max((n for n, message in enumerate(messages) if "tool_calls" in message), default=0)
@@ -463,7 +463,7 @@ async def run_agent(
             capability=Capability.TOOL_CALLING,
             messages=messages,
             max_tokens=ANSWER_TOKENS,
-            patient=limits.patient,
+            patient=patient,
         )
         chunks: list[ModelChunk] = []
         cut = False
@@ -722,7 +722,10 @@ async def run_agent(
         if stopped_file and (draft is None or CREATE_FILE in changed - finished):
             left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
             share = limits.max_seconds * (1 - ANSWER_NOW_AT)
-            if answer := await answer_with_findings(max(left, share, ANSWER_SECONDS)):
+            seconds = max(left, share, ANSWER_SECONDS)
+            # 바쁜 모델 서버를 이미 끝까지 기다렸으면 같은 기다림을 되풀이하지 않는다.
+            patient = limits.patient and not isinstance(exc, ProviderError)
+            if answer := await answer_with_findings(seconds, patient):
                 draft = "\n\n".join(filter(None, [earlier.rstrip(), answer]))
             elif made:
                 said = "".join(text) if before_aside is None else before_aside

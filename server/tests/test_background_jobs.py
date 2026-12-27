@@ -349,6 +349,22 @@ def test_a_job_whose_file_is_cut_off_still_tells_what_it_found(assistant):
     assert len(job_sent) == 3
 
 
+def test_a_job_does_not_wait_twice_for_a_busy_model(assistant, monkeypatch):
+    monkeypatch.setattr("app.router.model_router.PATIENT_DELAYS", (0.0, 0.0, 0.0))
+    client, _, job_sent = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [tool_reply("get_current_time"), httpx.Response(503)],
+    )
+    ask(client)
+    (job,) = wait_for_job(client, "failed")
+    assert "모델 서버에 문제가" in job["error"]
+    # 끝까지 기다린 요청 7번, 조사한 것으로 답하려는 요청 4번
+    assert len(job_sent) == 1 + 7 + 4
+
+
 class Slow:
     """앞부분을 보내고 seconds 뒤에 나머지를 보내는 모델의 답."""
 
