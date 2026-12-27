@@ -129,8 +129,12 @@ internal fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
-    val handovers = rememberBrowserHandovers(handoverClient) { taskStatus = it }
     var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
+    val handovers = rememberBrowserHandovers(handoverClient) {
+        // 넘겨받기를 기다리는 동안에도 진행 줄이 떠 있어 안내를 가린다.
+        toolProgress = null
+        taskStatus = it
+    }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
