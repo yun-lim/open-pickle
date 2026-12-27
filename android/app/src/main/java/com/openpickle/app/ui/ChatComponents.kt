@@ -68,7 +68,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openpickle.app.R
+import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.ui.theme.ChatUserStyle
 import com.openpickle.app.ui.theme.ComposerMultilineShape
 import com.openpickle.app.ui.theme.ComposerShape
@@ -84,6 +86,7 @@ internal data class ChatBubble(
     val text: String,
     val deliveryIssue: ChatDeliveryIssue? = null,
     val isError: Boolean = false,
+    val attachments: List<FileDto> = emptyList(),
 )
 
 internal enum class ChatDeliveryIssue { Rejected, Unconfirmed }
@@ -93,6 +96,7 @@ internal data class FailedChatDraft(
     val issue: ChatDeliveryIssue,
     val bubbleId: String,
     val clientMessageId: String,
+    val attachments: List<FileDto> = emptyList(),
 )
 
 internal enum class ConnectionTone { Connected, Pending, Failed }
@@ -174,9 +178,9 @@ internal fun ConnectionStatusLine(status: ConnectionStatus, canRetryNow: Boolean
 }
 
 @Composable
-internal fun BubbleRow(bubble: ChatBubble) {
+internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onProblem: (String) -> Unit = {}) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble)
+        bubble.fromUser -> UserBubbleRow(bubble, files, onProblem)
         bubble.isError -> Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -189,21 +193,26 @@ internal fun BubbleRow(bubble: ChatBubble) {
                 Text(bubble.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
         }
-        else -> SelectionContainer(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
-            AssistantReplyText(bubble.text)
+        else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
+            SelectionContainer { AssistantReplyText(bubble.text) }
+            if (bubble.attachments.isNotEmpty()) {
+                MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
+            }
         }
     }
 }
 
 @Composable
-private fun UserBubbleRow(bubble: ChatBubble) {
+private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem: (String) -> Unit) {
     val extras = LocalOpenPickleColors.current
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
         Column(
             modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.84f),
             horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            SelectionContainer {
+            if (bubble.attachments.isNotEmpty()) MessageFiles(bubble.attachments, files, Alignment.End, onProblem)
+            if (bubble.text.isNotBlank()) SelectionContainer {
                 Text(
                     bubble.text,
                     modifier = Modifier
@@ -216,7 +225,7 @@ private fun UserBubbleRow(bubble: ChatBubble) {
                 val rejected = issue == ChatDeliveryIssue.Rejected
                 Text(
                     if (rejected) "전송되지 않음" else "전송 미확인",
-                    modifier = Modifier.padding(top = 4.dp, end = 2.dp),
+                    modifier = Modifier.padding(end = 2.dp),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (rejected) MaterialTheme.colorScheme.error else extras.warning,
@@ -479,38 +488,44 @@ internal fun Composer(
     sending: Boolean,
     canSend: Boolean,
     onSend: () -> Unit,
+    onAttach: () -> Unit = {},
+    drafts: @Composable (() -> Unit)? = null,
 ) {
     val extras = LocalOpenPickleColors.current
     val ink = MaterialTheme.colorScheme.onSurface
     var lines by remember { mutableIntStateOf(1) }
-    val shape = if (lines > 1) ComposerMultilineShape else ComposerShape
-    Row(
+    val shape = if (lines > 1 || drafts != null) ComposerMultilineShape else ComposerShape
+    Column(
         modifier = Modifier
             .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
             .fillMaxWidth()
             .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
             .background(extras.card, shape)
-            .border(1.dp, extras.hairline, shape)
-            .heightIn(min = 52.dp)
-            .padding(start = 20.dp, end = 2.dp),
-        verticalAlignment = Alignment.Bottom,
+            .border(1.dp, extras.hairline, shape),
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
-            textStyle = ChatUserStyle.copy(color = ink),
-            cursorBrush = SolidColor(ink),
-            maxLines = 4,
-            onTextLayout = { lines = it.lineCount },
-            decorationBox = { innerTextField ->
-                Box(Modifier.padding(vertical = 15.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text("오픈 피클에게 메시지", style = ChatUserStyle, color = extras.inkTertiary)
-                    innerTextField()
-                }
-            },
-        )
-        SendButton(sending, canSend, onSend)
+        drafts?.invoke()
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            IconAction(R.drawable.ic_plus, "파일 첨부", onAttach, Modifier.padding(vertical = 2.dp))
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                textStyle = ChatUserStyle.copy(color = ink),
+                cursorBrush = SolidColor(ink),
+                maxLines = 4,
+                onTextLayout = { lines = it.lineCount },
+                decorationBox = { innerTextField ->
+                    Box(Modifier.padding(vertical = 15.dp), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) Text("오픈 피클에게 메시지", style = ChatUserStyle, color = extras.inkTertiary)
+                        innerTextField()
+                    }
+                },
+            )
+            SendButton(sending, canSend, onSend)
+        }
     }
 }
 

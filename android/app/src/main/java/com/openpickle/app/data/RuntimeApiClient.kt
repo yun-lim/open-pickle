@@ -15,19 +15,22 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -36,7 +39,7 @@ internal class RuntimeHttpException(val status: Int, body: String) : IOException
     private val root = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
     private val error = root?.get("error") as? JsonObject
     private val errorCode = (error?.get("code") as? JsonPrimitive)?.content
-    private val errorMessage = (error?.get("message") as? JsonPrimitive)?.content
+    val errorMessage = (error?.get("message") as? JsonPrimitive)?.content
 
     val approvalExpired: Boolean = status == 409 && if (error != null) {
         errorCode == "approval_expired" || (errorCode == "conflict" && errorMessage == APPROVAL_EXPIRED)
@@ -49,7 +52,7 @@ internal class RuntimeHttpException(val status: Int, body: String) : IOException
 
     val chatExplicitlyRejected: Boolean = when (status) {
         401 -> errorCode == "unauthorized"
-        422 -> errorCode == "validation_error"
+        422 -> errorCode in setOf("validation_error", "file_not_attachable")
         else -> false
     }
 
@@ -92,6 +95,12 @@ class RuntimeApiClient(
         .followRedirects(false)
         .build()
 
+    /** 큰 파일을 올리고 서버가 읽는 동안 기다린다. */
+    private val fileClient = client.newBuilder()
+        .readTimeout(2, TimeUnit.MINUTES)
+        .writeTimeout(1, TimeUnit.MINUTES)
+        .build()
+
     private fun httpUrl(path: String): String = baseUrl.trimEnd('/') + path
 
     private fun wsUrl(path: String): String =
@@ -116,7 +125,18 @@ class RuntimeApiClient(
         @SerialName("conversation_id") val conversationId: String? = null,
         @SerialName("client_message_id") val clientMessageId: String? = null,
         val text: String,
+        @SerialName("file_ids") val fileIds: List<String> = emptyList(),
         val stream: Boolean = true,
+    )
+
+    /** 메시지에 붙은 파일. 내용은 [downloadFile] 로 받는다. */
+    @Serializable
+    data class FileDto(
+        val id: String,
+        val name: String,
+        val mime: String,
+        val size: Long = 0,
+        val kind: String = "",
     )
 
     @Serializable
@@ -136,6 +156,7 @@ class RuntimeApiClient(
         val text: String,
         @SerialName("task_id") val taskId: String? = null,
         @SerialName("created_at") val createdAt: String = "",
+        val attachments: List<FileDto> = emptyList(),
     )
 
     /** GET /api/v1/chat/messages 응답. items 는 오래된 순이다. */
@@ -264,6 +285,7 @@ class RuntimeApiClient(
         @SerialName("task_id") val taskId: String,
         @SerialName("message_id") val messageId: String,
         val text: String,
+        val attachments: List<FileDto> = emptyList(),
     )
 
     @Serializable
@@ -288,18 +310,37 @@ class RuntimeApiClient(
         text: String,
         conversationId: String? = null,
         clientMessageId: String = newClientMessageId(),
+        fileIds: List<String> = emptyList(),
     ): ChatMessageResponse {
         val payload = json.encodeToString(
             ChatMessageRequest(
                 conversationId = conversationId,
                 clientMessageId = clientMessageId,
                 text = text,
+                fileIds = fileIds,
             ),
         )
         val request = authed("/api/v1/chat/messages")
             .post(oneShotRuntimePost(payload))
             .build()
         return json.decodeFromString(execute(request))
+    }
+
+    /** 파일을 올린다. 돌려받은 id 를 [sendMessage] 에 붙여야 대화에 들어간다. */
+    suspend fun uploadFile(name: String, mime: String, bytes: ByteArray): FileDto {
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", name, bytes.toRequestBody(mime.toMediaTypeOrNull()))
+            .build()
+        return json.decodeFromString(execute(authed("/api/v1/files").post(form).build(), fileClient))
+    }
+
+    /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
+    suspend fun downloadFile(id: String, target: File) {
+        val partial = File(target.path + ".part")
+        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $apiToken").get().build()
+        execute(request, fileClient) { body -> partial.outputStream().use { body.byteStream().copyTo(it) } }
+        if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")
     }
 
     /**
@@ -433,7 +474,14 @@ class RuntimeApiClient(
 
     // ------------------------------------------------------------------ 내부
 
-    private suspend fun execute(request: Request): String = suspendCancellableCoroutine { cont ->
+    private suspend fun execute(request: Request, client: OkHttpClient = this.client): String =
+        execute(request, client) { it.string() }
+
+    private suspend fun <T> execute(
+        request: Request,
+        client: OkHttpClient,
+        read: (ResponseBody) -> T,
+    ): T = suspendCancellableCoroutine { cont ->
         val call = client.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -443,19 +491,12 @@ class RuntimeApiClient(
 
             override fun onResponse(call: Call, response: Response) {
                 response.use { res ->
-                    val body = try {
-                        res.body?.string().orEmpty()
-                    } catch (error: IOException) {
-                        if (cont.isActive) cont.resumeWithException(error)
-                        return
+                    val result = runCatching {
+                        val body = res.body ?: throw IOException("빈 응답")
+                        if (!res.isSuccessful) throw RuntimeHttpException(res.code, body.string())
+                        read(body)
                     }
-                    if (res.isSuccessful) {
-                        if (cont.isActive) cont.resume(body)
-                    } else if (cont.isActive) {
-                        cont.resumeWithException(
-                            RuntimeHttpException(res.code, body),
-                        )
-                    }
+                    if (cont.isActive) cont.resumeWith(result)
                 }
             }
         })
