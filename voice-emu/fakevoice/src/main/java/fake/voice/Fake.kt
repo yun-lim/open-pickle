@@ -25,6 +25,8 @@ class Open : Activity() {
 class Ears : RecognitionService() {
     override fun onStartListening(intent: Intent, callback: Callback) {
         Log.i(TAG, "listen lang=${intent.getStringExtra("android.speech.extra.LANGUAGE")} partial=${intent.getBooleanExtra("android.speech.extra.PARTIAL_RESULTS", false)}")
+        // 마이크를 실제로 열지 않으므로, 소리를 직접 다루는 인식기처럼 권한 확인을 넘겨받는다.
+        createContext(android.content.ContextParams.Builder().setNextAttributionSource(callback.callingAttributionSource).build())
         now = callback; last = ""
         callback.readyForSpeech(Bundle())
     }
