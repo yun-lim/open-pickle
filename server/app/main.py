@@ -115,6 +115,7 @@ from .tools.memory import (
 )
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import ConditionCheck, build_schedule_tools
+from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
@@ -210,6 +211,7 @@ def build_runtime(settings: Settings) -> Runtime:
             settings,
             browser_reader=browser_reader,
             extra=[vault_list_tool(vault)] if vault.enabled else [],
+            search=WebSearch.from_settings(settings, redact=vault.redact),
         ),
         vault=vault,
         limits=Limits(
