@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.main import _recover_tasks
+from app.main import _recover_tasks, _run_chat
 from app.postgres_store import PostgresStore, _Transaction
 from app.router import ModelChunk, ProviderError, ToolCall
 from app.scheduler import SchedulerService, compute_next_run_at
@@ -647,6 +647,59 @@ def test_a_run_is_told_once_even_if_the_database_drops_while_ending_it(client, m
     assert [item["body"] for item in outbox_items(client)] == [done["last_result"]]
     assert live == [("notification.created", None), ("schedule.updated", True)]
     assert len(endings(client)) == 1
+
+
+@pytest.mark.parametrize(
+    ("step", "status"),
+    [
+        ("get_task", "completed"),
+        ("get_schedule", "completed"),
+        ("move_task_messages", "completed"),
+        ("list_messages", "completed"),
+        ("delete_conversation", "completed"),
+        ("add_message", "failed"),
+        ("delete_conversation", "failed"),
+    ],
+)
+def test_a_run_is_shown_and_told_once_even_if_the_database_drops_after_it(
+    client, monkeypatch, step, status
+):
+    """running 으로 남으면 다시 켤 때까지 다음 실행도 하지 않는다."""
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    created = create_schedule(client, title="브리핑", prompt="안녕")
+    runtime = client.app.state.runtime
+    run, call_step, publish = _run_chat, getattr(runtime.store, step), runtime.publish
+    drop = disconnect(runtime.store, times=1)
+    live = []
+
+    async def saved_then_dropped(*args, **fields):
+        saved = await call_step(*args, **fields)
+        await drop()
+        return saved
+
+    async def answered(*args, **fields):
+        answer = await run(*args, **fields) if status == "completed" else None
+        monkeypatch.setattr(runtime.store, step, saved_then_dropped)
+        if answer is None:
+            raise RuntimeError("답하지 못함")
+        return answer
+
+    async def watched(kind, data):
+        if kind == "chat.completed" and data["conversation_id"] == MAIN_CONVERSATION_ID:
+            live.append(data["text"])
+        await publish(kind, data)
+
+    monkeypatch.setattr("app.main._run_chat", answered)
+    monkeypatch.setattr(runtime, "publish", watched)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    wait_until_idle(client)
+    wait_for_schedule(client, created["id"], status)
+    page = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID}
+    ).json()
+    shown = [item["text"] for item in page["items"] if item["role"] == "assistant"]
+    assert len(shown) == len(outbox_items(client)) == 1
+    assert live == shown
 
 
 def test_a_lost_answer_does_not_end_the_next_run(client, monkeypatch):

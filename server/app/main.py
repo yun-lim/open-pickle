@@ -1652,7 +1652,8 @@ async def _finish_schedule_run(
         # 실행마다 새 대화라 이어 쓸 일이 없다. 남겨 두면 사용자가 로그인해 둔 다른 대화의 화면을 밀어낸다.
         if rt.browser_sessions is not None:
             await rt.browser_sessions.close_conversation(conversation_id)
-    task = await rt.store.get_task(task_id)
+    # 여기부터 끊겨서 그만두면 결과를 알리지 못하고, running 으로 남아 다시 켤 때까지 실행하지 않는다.
+    task = await _when_store_answers(partial(rt.store.get_task, task_id))
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
     result = (answer or task.result or "")[:SCHEDULE_RESULT_MAX_CHARS] if completed else ""
     error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
@@ -1668,7 +1669,7 @@ async def _finish_schedule_run(
         error = f"조건을 확인하지 못했습니다. {result}".strip()
     status: Literal["completed", "failed"] = "completed" if completed else "failed"
     try:
-        previous = await rt.store.get_schedule(schedule.id)
+        previous = await _when_store_answers(partial(rt.store.get_schedule, schedule.id))
     except ScheduleNotFound:
         # 실행 중에 스케줄이 삭제됐다. 이미 바꾼 것이 있으면 무엇을 했는지는 남긴다.
         if await rt.store.changed_anything(task_id):
@@ -1692,13 +1693,12 @@ async def _finish_schedule_run(
         notified = not previous.check_failing
     try:
         if notified or manual:
-            await _show_in_main(
-                rt,
-                task_id,
-                "" if completed else f"'{previous.title}' 스케줄을 끝내지 못했습니다. {error}",
-            )
+            failure = "" if completed else f"'{previous.title}' 스케줄을 끝내지 못했습니다. {error}"
+            await _when_store_answers(partial(_show_in_main, rt, task_id, failure))
         # 실행하던 대화는 남기지 않는다. 알릴 것이 없던 자동 실행의 결과는 태스크에 남아 있다.
-        await rt.store.delete_conversation(conversation_id, actor="system")
+        await _when_store_answers(
+            partial(rt.store.delete_conversation, conversation_id, actor="system")
+        )
     except Exception:
         # running 으로 남으면 다시 실행할 수 없으므로 끝난 것은 적는다.
         logger.exception("could not show the result of a schedule: %s", schedule.id)
@@ -1754,21 +1754,22 @@ async def _show_in_main(rt: Runtime, task_id: str, failure: str = "") -> None:
     """따로 실행한 태스크의 답을 사용자와의 대화로 옮기고 앱에 알린다. 답이 없으면 failure 를 남긴다."""
     main = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
     await rt.store.move_task_messages(task_id, main)
-    if failure:
-        await rt.store.add_message(main, "assistant", failure, task_id=task_id)
     messages, _ = await rt.store.list_messages(main, limit=HISTORY_LIMIT)
-    for message in messages:
-        if message.task_id == task_id and message.role == "assistant":
-            await rt.publish(
-                "chat.completed",
-                {
-                    "conversation_id": main,
-                    "task_id": task_id,
-                    "message_id": message.id,
-                    "text": message.text,
-                    "attachments": [f.model_dump(mode="json") for f in message.attachments],
-                },
-            )
+    shown = [m for m in messages if m.task_id == task_id and m.role == "assistant"]
+    # 저장하다 끊겨 다시 불렸으면 이미 남아 있을 수 있다.
+    if failure and all(message.text != failure for message in shown):
+        shown.append(await rt.store.add_message(main, "assistant", failure, task_id=task_id))
+    for message in shown:
+        await rt.publish(
+            "chat.completed",
+            {
+                "conversation_id": main,
+                "task_id": task_id,
+                "message_id": message.id,
+                "text": message.text,
+                "attachments": [f.model_dump(mode="json") for f in message.attachments],
+            },
+        )
 
 
 async def _save_schedule_notices(
