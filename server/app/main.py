@@ -1396,6 +1396,7 @@ async def _run_job(rt: Runtime, job: Job) -> None:
 
     쓰는 중인 글과 진행 줄이 대화에 섞이지 않게 작업용 대화에서 하고, 결과만 맡긴 대화로 옮긴다.
     """
+    working_on.set(Work.JOB)
     work_id = new_id("conv")
     answer = ""
     try:

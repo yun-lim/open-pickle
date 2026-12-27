@@ -8,7 +8,6 @@ from contextlib import aclosing
 import httpx
 import pytest
 
-from app import main as main_module
 from app import notes as notes_module
 from app.config import Settings
 from app.router import (
@@ -34,8 +33,9 @@ def event(**choice):
 
 
 def text_of(body):
+    """마지막 메시지에서 시각과 시스템이 붙인 설명을 뺀 글."""
     content = body["messages"][-1]["content"]
-    return content.rpartition("보냄)\n")[2]
+    return content.rpartition("보냄)\n")[2].rpartition("\n\n")[2]
 
 
 class Reply(httpx.AsyncByteStream):
@@ -327,45 +327,39 @@ def one_at_a_time(make_client):
 
 def test_a_job_cut_by_a_chat_does_not_run_its_tools_again(one_at_a_time):
     client, server = one_at_a_time()
-    runtime = client.app.state.runtime
     ran = []
 
     async def handler(arguments):
         ran.append(arguments)
         return "툴 결과"
 
-    runtime.tools.register(Tool(ToolSpec("look", "보기"), RiskLevel.LOW, handler, title="보기"))
-    server.replies["오래 걸리는 일"] = tool_reply("look")
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("look", "보기"), RiskLevel.LOW, handler, title="보기")
+    )
+    order = {"title": "비교", "instructions": "세 곳을 비교해"}
+    server.replies["비교해 줘"] = tool_reply("start_background_job", json.dumps(order))
+    server.replies["세 곳을 비교해"] = tool_reply("look")
 
-    async def run():
-        server.hold("툴 결과")
-        store = runtime.store
-        work = await store.ensure_conversation("work")
-        message = await store.add_message(work, "user", "오래 걸리는 일")
-        task = await store.create_task(kind="chat", conversation_id=work, title="일")
+    async def on_the_server(act, *texts):
+        act(*texts)
 
-        async def job():
-            working_on.set(Work.JOB)
-            await main_module._run_chat(runtime, task.id, work, message.id, "오래 걸리는 일")
-
-        runtime.spawn(job())
-        await until(lambda: "툴 결과" in server.asked)
-        return task.id
-
-    job_id = client.portal.call(run)
+    client.portal.call(on_the_server, server.hold, "툴 결과")
+    wait_for_task(client, chat(client, "비교해 줘")["task_id"], "completed")
+    client.portal.call(until, lambda: "툴 결과" in server.asked)
     answer = wait_for_task(client, chat(client, "지금 몇 시야?")["task_id"], "completed")
     assert answer["result"] == "지금 몇 시야?에 답함"
-
-    async def let_go():
-        server.let_go("툴 결과")
-
-    client.portal.call(let_go)
-    assert wait_for_task(client, job_id, "completed")["result"].startswith("툴 결과에 답함")
+    client.portal.call(on_the_server, server.let_go, "툴 결과")
+    wait_until_idle(client)
+    (job,) = [
+        t for t in client.get("/api/v1/tasks").json()["items"] if t["kind"] == "background"
+    ]
+    assert job["status"] == "completed" and "툴 결과에 답함" in job["result"]
     assert len(ran) == 1 and server.refused == 0
-    assert server.asked == ["오래 걸리는 일", "툴 결과", "지금 몇 시야?", "툴 결과"]
+    first = server.asked.index("툴 결과")
+    assert server.asked[first:] == ["툴 결과", "지금 몇 시야?", "툴 결과"]
 
 
-def test_tidying_and_schedules_say_what_they_are(one_at_a_time, monkeypatch):
+def test_schedules_jobs_and_tidying_say_what_they_are(one_at_a_time, monkeypatch):
     client, server = one_at_a_time()
     runtime = client.app.state.runtime
     works = []
@@ -396,6 +390,12 @@ def test_tidying_and_schedules_say_what_they_are(one_at_a_time, monkeypatch):
     assert client.post(f"/api/v1/schedules/{schedule['id']}/run").is_success
     wait_until_idle(client)
     assert set(works) == {Work.SCHEDULE}
+    works.clear()
+    order = {"title": "비교", "instructions": "세 곳을 비교해"}
+    server.replies["비교해 줘"] = tool_reply("start_background_job", json.dumps(order))
+    wait_for_task(client, chat(client, "비교해 줘")["task_id"], "completed")
+    wait_until_idle(client)
+    assert sorted(works) == [Work.CHAT, Work.CHAT, Work.JOB]
     # 표시는 그 일에만 남는다.
     wait_for_task(client, chat(client, "마지막 말")["task_id"], "completed")
     assert works[-1] is Work.CHAT
