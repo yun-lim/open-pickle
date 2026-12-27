@@ -39,7 +39,7 @@ from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
 
-_FILE_INFO = "id, name, mime, kind, size, created_at"
+_FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
 
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS files (
     created_at  TIMESTAMPTZ NOT NULL
 );
 ALTER TABLE files ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS width INTEGER;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS height INTEGER;
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -808,8 +810,9 @@ class PostgresStore:
         )
         await self.pool.execute(
             """
-            INSERT INTO files (id, name, mime, kind, size, data, pages, images, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO files
+                (id, name, mime, kind, size, data, pages, images, created_at, width, height)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             """,
             file.id,
             file.name,
@@ -820,6 +823,8 @@ class PostgresStore:
             file.pages,
             file.images,
             file.created_at,
+            file.width,
+            file.height,
         )
 
     async def get_file(self, file_id: str) -> FileRecord | None:

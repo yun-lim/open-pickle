@@ -69,6 +69,9 @@ class FileRecord:
     images: list[bytes] = field(default_factory=list)
     # 메시지에 붙인 순서. 동시에 올리면 올라온 순서와 다르다.
     position: int = 0
+    # 사진을 바로 세웠을 때의 픽셀 크기. 사진이 아니거나 이 값을 적기 전에 받은 파일이면 None.
+    width: int | None = None
+    height: int | None = None
 
     @property
     def info(self) -> s.FileInfo:
@@ -79,6 +82,8 @@ class FileRecord:
             size=self.size,
             kind=self.kind,
             created_at=self.created_at,
+            width=self.width,
+            height=self.height,
         )
 
 
@@ -131,7 +136,7 @@ def split_text(text: str) -> list[str]:
     return [*pages, text]
 
 
-async def _run_worker(kind: str, data: bytes) -> tuple[list[str], list[bytes]]:
+async def _run_worker(kind: str, data: bytes) -> dict[str, Any]:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
@@ -159,7 +164,7 @@ async def _run_worker(kind: str, data: bytes) -> tuple[list[str], list[bytes]]:
     result = json.loads(out)
     if "error" in result:
         raise FileRejected(result["error"])
-    return result["pages"], [base64.b64decode(image) for image in result["images"]]
+    return result | {"images": [base64.b64decode(image) for image in result["images"]]}
 
 
 async def read_upload(file_id: str, name: str | None, data: bytes) -> FileRecord:
@@ -173,13 +178,13 @@ async def read_upload(file_id: str, name: str | None, data: bytes) -> FileRecord
     if found is None:
         kind = "text"
         mime = TEXT_MIMES.get(Path(name).suffix.lower(), "text/plain")
-        pages, images = split_text(_decode(data)), []
+        content = {"pages": split_text(_decode(data))}
     else:
         kind, mime = found
-        pages, images = await _run_worker(kind, data)
+        content = await _run_worker(kind, data)
+    content["pages"] = [page.replace("\x00", "") for page in content["pages"]]
     return FileRecord(
-        id=file_id, name=name, mime=mime, kind=kind, size=len(data), data=data,  # type: ignore[arg-type]
-        pages=[page.replace("\x00", "") for page in pages], images=images,
+        id=file_id, name=name, mime=mime, kind=kind, size=len(data), data=data, **content,  # type: ignore[arg-type]
     )
 
 

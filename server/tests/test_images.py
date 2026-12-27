@@ -22,13 +22,14 @@ from app.main import _recover_tasks
 from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.about import NO_IMAGES
 
+from .conftest import TOKEN
 from .test_about_me import about
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
 from .test_background_jobs import add_gate, jobs, messages, offered, wait_for_job
 from .test_files import ask, attach, jpeg, replay, send
 from .test_memory import add_page_tool
-from .test_runtime import decide, wait_for_task, wait_until_idle
+from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
 from .test_vault import KEY as VAULT_KEY
 from .test_vault import PASSWORD, add, inject
@@ -221,6 +222,7 @@ def test_a_picture_is_drawn_behind_the_chat_and_joins_it(painter, caplog):
     assert message["text"] == "'오픈 배너' 그림을 만들었습니다."
     (file,) = message["attachments"]
     assert file["kind"] == "image" and file["name"] == "오픈 배너.png"
+    assert (file["width"], file["height"]) == (64, 32)
     assert client.get(f"/api/v1/files/{file['id']}").content == png()
     notice = wait_for_outbox(client, 2)[-1]
     assert notice["body"] == "'오픈 배너' 그림: 다 그렸습니다"
@@ -241,6 +243,17 @@ def test_a_picture_is_drawn_behind_the_chat_and_joins_it(painter, caplog):
     everywhere = "".join([caplog.text, page.text, json.dumps(audit, default=str), json.dumps(sent)])
     assert SECRET not in everywhere and KEY_ID not in everywhere
     assert SECRET not in repr(client.app.state.runtime.settings)
+
+
+def test_the_app_hears_of_the_picture_with_its_size(painter):
+    client, _, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        fake.finish()
+        (file,) = receive_until(ws, "chat.completed")[-1]["data"]["attachments"]
+    assert (file["width"], file["height"]) == (64, 32)
+    assert file == last_message(client)["attachments"][0]
 
 
 def test_a_photo_is_edited_and_the_result_can_be_edited_again(painter):
