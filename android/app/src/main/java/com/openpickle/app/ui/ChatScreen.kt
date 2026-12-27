@@ -20,7 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.ChatSessionStore
@@ -40,12 +42,13 @@ import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /** 히스토리 복원으로 한 번에 불러오는 메시지 수(서버 상한 500). */
-private const val HISTORY_LIMIT = 100
+private const val HISTORY_LIMIT = 200
 
 /**
  * 채팅 + 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
@@ -73,6 +76,7 @@ fun ChatScreen(
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
     var input by remember { mutableStateOf("") }
     var conversationId by remember { mutableStateOf(initialSession.conversationId) }
+    var conversationViewVersion by remember { mutableStateOf(0L) }
     var recentConversations by remember { mutableStateOf(initialSession.recent) }
     var showConversationList by remember { mutableStateOf(false) }
     var connection by remember { mutableStateOf(ConnectionStatus("실시간 연결 중…", ConnectionTone.Pending)) }
@@ -87,33 +91,57 @@ fun ChatScreen(
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
 
-    // 사용자가 위로 올려 읽는 중이면 새 글이 와도 화면을 끌어내리지 않는다.
     var followLatest by remember { mutableStateOf(true) }
-    suspend fun showLatest() {
-        if (bubbles.isNotEmpty()) listState.scrollToItem(pendingApprovals.size + bubbles.lastIndex, SCROLL_TO_END)
-    }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) followLatest = !listState.canScrollForward
+            // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
+            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 && pendingApprovals.isEmpty()) {
+                followLatest = !listState.canScrollForward
+            }
         }
     }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { if (followLatest) showLatest() }
+    val lastBubble = bubbles.lastOrNull()
+    val approvalCount = pendingApprovals.size
+    val tailIndex = approvalCount + bubbles.lastIndex
+    LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
+            if (height > 0 && lastBubble != null && followLatest && !listState.isScrollInProgress) {
+                listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
+            }
+        }
     }
-    LaunchedEffect(bubbles) { if (followLatest) showLatest() }
 
-    // 승인 카드는 피드 첫 항목이다. 새 요청이 오면 카드로, 모두 처리되면 최신 대화로 이동한다.
+    // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat below.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
+    var followBeforeApproval by remember { mutableStateOf(true) }
+    var readingBeforeApproval by remember { mutableStateOf<Pair<Any, Int>?>(null) }
     LaunchedEffect(pendingApprovals.keys) {
         val arrived = (pendingApprovals.keys - shownApprovals).isNotEmpty()
         val settled = shownApprovals.isNotEmpty() && pendingApprovals.isEmpty()
+        if (arrived && shownApprovals.isEmpty()) {
+            followBeforeApproval = followLatest
+            readingBeforeApproval = null
+        }
         shownApprovals = pendingApprovals.keys
         if (arrived) {
             followLatest = false
-            listState.scrollToItem(0)
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            if (readingBeforeApproval == null) {
+                readingBeforeApproval = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.key.toString().startsWith("chat:") }
+                    ?.let { it.key to it.offset }
+            }
+            listState.requestScrollToItem(0)
         } else if (settled) {
-            followLatest = true
-            showLatest()
+            if (followBeforeApproval) {
+                followLatest = true
+            } else if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0) {
+                readingBeforeApproval?.let { (key, offset) ->
+                    val index = bubbles.indexOfFirst { "chat:${it.id}" == key }
+                    if (index >= 0) listState.requestScrollToItem(index, -offset)
+                }
+            }
+            readingBeforeApproval = null
         }
     }
 
@@ -150,6 +178,7 @@ fun ChatScreen(
 
     fun startNewConversation() {
         if (conversationId == null && bubbles.isEmpty() && failedDraft == null) return
+        conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
         failedDraft = null
@@ -160,6 +189,7 @@ fun ChatScreen(
     fun openConversation(conversation: RecentConversation) {
         showConversationList = false
         if (conversation.id == conversationId) return
+        conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
         failedDraft = null
@@ -173,10 +203,11 @@ fun ChatScreen(
 
     fun dispatchSend(bubbleId: String, text: String, clientMessageId: String, targetConversation: String?) {
         sending = true
+        val targetView = conversationViewVersion
         scope.launch {
             try {
                 val res = apiClient.sendMessage(text, targetConversation, clientMessageId)
-                val stillHere = conversationId == targetConversation
+                val stillHere = conversationViewVersion == targetView && conversationId == targetConversation
                 if (stillHere) {
                     // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
                     bubbles = bubbles.map {
@@ -194,7 +225,7 @@ fun ChatScreen(
                 }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
-                if (conversationId != targetConversation) return@launch
+                if (conversationViewVersion != targetView || conversationId != targetConversation) return@launch
                 // A lost response is not proof the server missed the message. Never replay it here.
                 val issue = if (error is RuntimeHttpException && error.chatExplicitlyRejected) {
                     ChatDeliveryIssue.Rejected
@@ -390,14 +421,26 @@ fun ChatScreen(
         }
 
         // 승인 카드와 메시지를 함께 스크롤하고 승인 ID 별로 갱신한다.
-        LazyColumn(
+        if (conversationId == null && bubbles.isEmpty() && pendingApprovals.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "메시지를 입력해 대화를 시작하세요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
-            itemsIndexed(pendingApprovals.values.toList(), key = { _, it -> "approval:${it.id}" }) { index, approval ->
+            itemsIndexed(pendingApprovals.values.toList(), key = { _, it -> "approval:${it.id}" }, contentType = { _, _ -> "approval" }) { index, approval ->
                 Box(Modifier.padding(top = if (index == 0) 0.dp else 10.dp)) {
                     ApprovalCard(
                         approval = approval,
@@ -408,7 +451,7 @@ fun ChatScreen(
                     )
                 }
             }
-            items(bubbles, key = { "chat:${it.id}" }) { bubble ->
+            items(bubbles, key = { "chat:${it.id}" }, contentType = { it.fromUser }) { bubble ->
                 BubbleRow(bubble)
             }
         }
