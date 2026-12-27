@@ -28,6 +28,11 @@ MIMES = {
 _NUMBER = re.compile(r"-?(0|[1-9]\d{0,14}|[1-9]\d{0,2}(,\d{3}){1,4})(\.\d{1,6})?")
 COLUMN_MAX_WIDTH = 50
 
+# CSV 에는 글자라는 표시가 없어, 이렇게 시작하는 칸을 엑셀이 수식으로 실행한다.
+_FORMULA = re.compile(r"[\s\ufeff]*[=+\-@\uff1d\uff0b\uff0d\uff20]|[\t\r]")
+# 빈칸 표시 "-" 와 "-5,000원", "+3.5%" 에는 실행할 것이 없다.
+_SIGNED_AMOUNT = re.compile(r"-|[+-][0-9][0-9,]*(\.[0-9]+)?(%|℃|[가-힣]{1,3})?")
+
 # 글에 섞인 HTML 은 글자로 보여 주고, 그림은 밖에서 받아 와야 하므로 뺀다.
 _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("table").disable("image")
 
@@ -72,11 +77,13 @@ async def make_file(
         data = await print_pdf(page)
     elif suffix in (".xlsx", ".csv"):
         rows = _rows(content)
-        out = io.StringIO()
-        csv.writer(out).writerows(rows)
-        content = out.getvalue()
+        content = _csv(rows)
         # 엑셀은 이 표시가 있어야 CSV 의 한글을 바르게 연다.
-        data = _workbook(rows) if suffix == ".xlsx" else content.encode("utf-8-sig")
+        data = (
+            _workbook(rows)
+            if suffix == ".xlsx"
+            else _csv([[_as_text(value) for value in row] for row in rows]).encode("utf-8-sig")
+        )
     else:
         data = content.encode()
     return FileRecord(
@@ -114,6 +121,20 @@ def _rows(content: str) -> list[list[str]]:
                 "1,000 처럼 쉼표가 든 칸은 큰따옴표로 감싸거나 쉼표를 빼 주세요"
             )
     return rows
+
+
+def _csv(rows: list[list[str]]) -> str:
+    out = io.StringIO()
+    csv.writer(out).writerows(rows)
+    return out.getvalue()
+
+
+def _as_text(value: str) -> str:
+    """엑셀이 수식으로 읽을 칸은 앞에 ' 를 붙여 글자로 둔다."""
+    value = ILLEGAL_CHARACTERS_RE.sub("", value)
+    if _FORMULA.match(value) and not _SIGNED_AMOUNT.fullmatch(value.strip()):
+        return f"'{value}"
+    return value
 
 
 def _workbook(rows: list[list[str]]) -> bytes:

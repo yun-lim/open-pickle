@@ -1,6 +1,7 @@
 """모델이 PDF, 엑셀 같은 파일을 만들어 답에 붙인다 (#59)."""
 from __future__ import annotations
 
+import csv
 import io
 import json
 import os
@@ -127,6 +128,41 @@ async def test_excel_opens_korean_csv(monkeypatch):
     file = await make_file("file_1", "a.csv", '이름,메모\n민디,"가, 나"\n\n', no_pdf)
     assert file.data == '\ufeff이름,메모\r\n민디,"가, 나"\r\n'.encode()
     assert (file.mime, file.kind) == ("text/csv", "text")
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        "=1+1",
+        "+1+1",
+        "@SUM(1)",
+        "-1+1",
+        "-cmd|' /C calc'!A0",
+        '=HYPERLINK("http://evil.test","click")',
+        " =1+1",
+        "\t=1+1",
+        "\u3000=1+1",
+        "\x07=1+1",
+        "\ufeff=1+1",
+        "\uff1d1+1",
+        "\t글",
+        "+82-10-1234-5678",
+        "-5,000+A1",
+        "-1원+A1",
+    ],
+)
+async def test_csv_cells_never_run_as_formulas(cell):
+    out = io.StringIO()
+    csv.writer(out).writerows([["항목", "메모"], ["월세", cell]])
+    file = await make_file("file_1", "a.csv", out.getvalue(), no_pdf)
+    rows = list(csv.reader(io.StringIO(file.data.decode("utf-8-sig"), newline="")))
+    assert rows == [["항목", "메모"], ["월세", "'" + cell.replace("\x07", "")]]
+
+
+@pytest.mark.parametrize("cell", ["-5,000", "-5,000원", "+3.5%", "-", "-2℃", "a@b.com", "1-2", "'=1"])
+async def test_harmless_csv_cells_stay_the_same(cell):
+    file = await make_file("file_1", "a.csv", f'항목\n"{cell}"\n', no_pdf)
+    assert list(csv.reader(io.StringIO(file.data.decode("utf-8-sig")))) == [["항목"], [cell]]
 
 
 async def test_odd_tables():
