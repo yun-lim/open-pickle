@@ -12,11 +12,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # 임시: 몇 개로 나눌지 잰다. 재고 나면 지운다.
-    strategy:
-      fail-fast: false
-      matrix:
-        n: ["0", "4", "6", "8"]
     defaults:
       run:
         working-directory: server
@@ -52,7 +47,7 @@ jobs:
       - run: playwright install --with-deps --only-shell chromium
       - run: ruff check .
       # 프로세스를 나눠 돌린다. DB 는 프로세스마다 따로 쓴다(tests/conftest.py).
-      - run: pytest -q -n ${{ matrix.n }} --dist worksteal --durations=60
+      - run: pytest -q -n 4 --dist worksteal --durations=25
 
   image:
     runs-on: ubuntu-latest
