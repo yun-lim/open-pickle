@@ -19,15 +19,18 @@ from app.answer_check import (
     find_claim,
     find_doubts,
     only_announces,
+    with_right_links,
 )
 from app.router import ToolSpec
 from app.schemas import RiskLevel
+from app.store import MAIN_CONVERSATION_ID
 from app.tools.addresses import KnownAddresses, find_addresses
 from app.tools.registry import Tool
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
+from .test_background_jobs import START, assistant, messages, wait_for_job  # noqa: F401
 from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
@@ -349,6 +352,69 @@ def test_links_are_compared_with_what_was_read():
         "https://a.kr/x",
         "https://b.kr/y_(2)",
     ]
+
+
+NEWS = "https://n.news.naver.com/article/001/0016521976?sid=100"
+WIRE = "https://www.yna.co.kr/view/AKR20261227001200001"
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [
+        (f"[제목]({NEWS.replace('1976', '1967')}) 입니다", f"[제목]({NEWS}) 입니다"),
+        (f"출처: {WIRE.replace('1200001', '120001')}.", f"출처: {WIRE}."),
+        (f"출처: {WIRE.replace('view', 'veiw')}", f"출처: {WIRE}"),
+        # 이름이 비슷한 가짜 사이트로 바꾸지 않는다.
+        ("https://www.paypal.com/login", None),
+        # 쪽 번호와 날짜가 다르면 다른 페이지일 수 있다.
+        ("https://a.kr/list?page=3", None),
+        ("https://a.kr/20261228", None),
+        # 비슷한 주소가 둘이면 어느 쪽인지 모른다.
+        ("https://shop.kr/p/12345678903", None),
+        # 맞게 적은 것이 따로 있으면 다른 글을 가리킨 것이다.
+        (f"{NEWS} , {NEWS.replace('1976', '1975')}", None),
+        (f"{NEWS.replace('1976', '1234')}", None),
+        (f"`{NEWS.replace('1976', '1967')}`", None),
+        (NEWS, None),
+    ],
+)
+def test_a_miscopied_link_becomes_the_one_that_was_read(answer, right):
+    known = KnownAddresses()
+    known.add_text(
+        f'{{"links": [{{"url": "{NEWS}"}}, {{"url": "{WIRE}"}}]}} https://a.kr/list?page=2 '
+        "https://a.kr/20261227 https://shop.kr/p/12345678901 https://shop.kr/p/12345678902 "
+        "https://www.paypa1.com/login"
+    )
+    assert with_right_links(answer, known) == (right or answer)
+
+
+@pytest.mark.parametrize("in_job", [False, True])
+def test_a_miscopied_link_is_fixed_without_asking_the_model_again(assistant, in_job):  # noqa: F811
+    async def search(arguments):
+        return f'{{"results": [{{"title": "예산안", "url": "{NEWS}"}}]}}'
+
+    wrong = NEWS.replace("1976", "1967")
+    call = {"index": 0, "id": "call_1", "function": {"name": "web_search", "arguments": "{}"}}
+    look = sse(
+        {"choices": [{"delta": {"content": "오늘은 27일입니다."}}]},
+        {"choices": [{"delta": {"tool_calls": [call]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+    steps = [look, text_reply(f"예산안이 통과됐습니다. [기사]({wrong})")]
+    client, *sent = assistant([START, text_reply("시작했어요")] if in_job else steps, steps)
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("web_search", "검색"), RiskLevel.LOW, search, returns_untrusted=True)
+    )
+    answer = f"예산안이 통과됐습니다. [기사]({NEWS})"
+    text, _ = ask(client, "예산안 소식 알려 줘")
+    if in_job:
+        wait_for_job(client, "completed")
+        text = messages(client, MAIN_CONVERSATION_ID)[-1]
+        # 툴을 부르기 전에 한 말은 맡긴 일의 답이 아니다.
+        assert text.endswith(answer) and "27일" not in text
+    else:
+        assert text == f"오늘은 27일입니다.\n\n{answer}"
+    assert len(sent[in_job]) == 2
 
 
 def test_a_front_page_is_not_a_source_unless_that_site_was_read():

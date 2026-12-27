@@ -95,7 +95,7 @@ _IN_GIVEN_TEXT = re.compile(
 )
 # 지난 기록이 아니라 바깥을 보는 툴. 이것만 부르고 기록에 없다고 할 수는 없다.
 _OUTSIDE = frozenset(
-    ("web_search", "places_search", "directions", "get_weather", "get_current_time")
+    ("web_search", "places_search", "directions", "get_weather", "get_current_time", "about_me")
     + ("browser_open_url", "browser_visit", "browser_look", "browser_act")
 )
 # 오류로 끝났으면 찾아본 것이 아니다. 페이지나 파일은 열지 못한 것도 못 찾았다는 말의 근거가 된다.
@@ -179,7 +179,7 @@ class Doubts:
     def settle(self, answer: str) -> str:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
         for link in self.links:
-            answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
+            answer = re.sub(rf"{_only(link)}\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
             # 알림에는 앞부분만 보이므로 맨 앞에 적고, 했다고 한 문장마다 표시한다.
             if self.unsure:
@@ -191,6 +191,21 @@ class Doubts:
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         return answer
+
+
+def with_right_links(answer: str, known: KnownAddresses) -> str:
+    """한두 글자 잘못 옮긴 링크를 실제로 본 주소로 바꾼다. 그 주소가 답에 따로 있으면 다른 페이지를 말한 것이다."""
+    written = dict.fromkeys(find_addresses(_CODE.sub(" ", answer)))
+    for link in written:
+        right = None if known.seen(link) else known.meant(link)
+        if right and right not in written:
+            answer = re.sub(_only(link), lambda _, right=right: right, answer)
+    return answer
+
+
+def _only(link: str) -> str:
+    """더 긴 주소의 앞부분이 아니라 이 주소만 찾는 식."""
+    return rf"{re.escape(link)}(?![\w/?&=%#-])"
 
 
 def without_unseen(answer: str) -> str:
