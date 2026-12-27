@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from .. import schemas as s
+from ..agent import CREATE_FILE
 from ..documents import FORMATS, make_file
 from ..files import KIND_LABELS, READ_MAX_CHARS, FileRejected, read_pages
 from ..router import ToolSpec
@@ -78,7 +79,7 @@ def build_file_tools(
     return [
         Tool(
             ToolSpec(
-                "create_file",
+                CREATE_FILE,
                 "내려받을 문서나 표를 만들어 이번 답에 붙인다. 사용자가 파일, PDF, 엑셀, 문서로 달라고 "
                 "하거나 인쇄하고 제출할 글일 때 쓴다. 그냥 물어본 것은 파일 없이 답한다. "
                 "PDF 는 content 에 쓴 마크다운(제목, 목록, 표)을 조판하고, 엑셀(xlsx)은 쉼표로 나눈 표로 "
