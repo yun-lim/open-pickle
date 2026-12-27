@@ -30,6 +30,7 @@ fun ConnectionSettingsDialog(
     onDismiss: () -> Unit,
     onOpenVault: (() -> Unit)? = null,
     onOpenSchedules: (() -> Unit)? = null,
+    notificationRow: (@Composable () -> Unit)? = null,
 ) {
     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
     var token by remember { mutableStateOf(current?.apiToken.orEmpty()) }
@@ -85,6 +86,10 @@ fun ConnectionSettingsDialog(
         if (onOpenSchedules != null || onOpenVault != null) {
             val hairline = LocalOpenPickleColors.current.hairline
             HorizontalDivider(Modifier.padding(top = 14.dp), color = hairline)
+            notificationRow?.let {
+                it()
+                HorizontalDivider(color = hairline)
+            }
             onOpenSchedules?.let {
                 SheetLinkRow(R.drawable.ic_clock, "저장된 서버의 스케줄", it)
                 HorizontalDivider(color = hairline)
