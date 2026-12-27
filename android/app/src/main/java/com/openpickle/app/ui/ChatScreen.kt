@@ -338,6 +338,8 @@ internal fun ChatScreen(
                     .filter { it.status == "pending" }
                     .associateBy { it.id }
                 approvalsSynced = true
+                // 연결이 끊긴 사이 승인이 모두 끝났다.
+                if (pendingApprovals.isEmpty() && taskStatus == WAITING_APPROVAL) taskStatus = null
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
             }
