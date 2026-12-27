@@ -92,7 +92,14 @@ class ModelListResponse(APIModel):
 
 class ChatMessageRequest(APIModel):
     conversation_id: str | None = Field(default=None, description="없으면 새 대화를 만든다")
-    client_message_id: str | None = Field(default=None, max_length=128)
+    client_message_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 "
+            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다"
+        ),
+    )
     text: str = Field(min_length=1, max_length=8000)
     stream: bool = True
 
@@ -125,6 +132,19 @@ class ChatMessage(APIModel):
 class ChatMessageList(APIModel):
     items: list[ChatMessage]
     next_cursor: str | None = None
+
+
+class Conversation(APIModel):
+    """대화 목록의 한 항목. title 은 첫 사용자 메시지를 한 줄로 줄인 값이다."""
+
+    id: str
+    title: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationList(APIModel):
+    items: list[Conversation]
 
 
 # --- 태스크 ---
