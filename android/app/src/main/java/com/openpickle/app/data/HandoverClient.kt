@@ -99,7 +99,8 @@ internal class HandoverClient(
     private val settings: ConnectionSettings,
     client: OkHttpClient = OkHttpClient(),
 ) {
-    private val http = client.newBuilder().callTimeout(15, TimeUnit.SECONDS)
+    // 서버는 화면 그리기와 입력을 10초까지 하나씩 처리한다. 앞의 것을 기다린 입력도 답을 받게 한다.
+    private val http = client.newBuilder().callTimeout(25, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
     private val json = Json { ignoreUnknownKeys = true }
     private val base: HttpUrl? = normalizeRuntimeUrl(settings.runtimeUrl)?.toHttpUrl()
