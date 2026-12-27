@@ -81,6 +81,10 @@ class ToolRegistry:
         for tool in tools:
             self.register(tool)
 
+    def with_tool(self, tool: Tool) -> ToolRegistry:
+        """한 번의 실행에서만 쓸 툴을 더한 새 레지스트리."""
+        return ToolRegistry([*self._tools.values(), tool])
+
     @property
     def specs(self) -> list[ToolSpec]:
         return [tool.spec for tool in self._tools.values()]
