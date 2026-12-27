@@ -94,6 +94,18 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun `long history does not confirm a new draft with already known text`() {
+        val server = (1..160).map { msg("m$it", "user", "같은 말") }
+        val local = server.map { ChatBubble(it.id, true, it.text) }
+        val draft = ChatBubble("u-1", true, "같은 말", deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        val rejected = ChatBubble("u-2", true, "같은 말", deliveryIssue = ChatDeliveryIssue.Rejected)
+        val merge = mergeServerHistory(local + draft + rejected, server)
+        assertEquals(local + draft + rejected, merge.bubbles)
+        assertFalse(draft.id in merge.confirmedLocalIds)
+        assertFalse(rejected.id in merge.confirmedLocalIds)
+    }
+
+    @Test
     fun `only events from the visible conversation are applied`() {
         assertTrue(isCurrentConversation("conv_a", "conv_a"))
         assertFalse(isCurrentConversation("conv_a", "conv_b"))
