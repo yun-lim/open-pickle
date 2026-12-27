@@ -42,6 +42,12 @@ class Tool:
     returns_untrusted: bool = False
     # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
     confirm_after_untrusted: bool = False
+    # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
+    returns_screen: bool = False
+    # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.
+    check: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
+    describe: Callable[[dict[str, Any]], str] | None = None
 
 
 @dataclass(frozen=True)
