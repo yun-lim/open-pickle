@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
+from .agent import START_JOB
 from .router import ToolSpec
 from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
 from .tools.addresses import KnownAddresses, find_addresses
@@ -21,7 +22,6 @@ from .tools.memory import DISPLAY_ZONE
 from .tools.registry import Tool, ToolError, ToolRegistry
 from .tools.schedules import SCHEDULING_TOOLS
 
-START_JOB = "start_background_job"
 JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
 ASK_USER = "ask_user"
 # 외부 글을 읽은 일의 결과 앞에 남기는 기록의 이름. 등록된 툴이 아니므로 대화는 외부 글을 읽은 것이 된다.

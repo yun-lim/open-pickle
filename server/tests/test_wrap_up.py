@@ -2,16 +2,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from contextlib import aclosing
 
 import pytest
 
-from app.agent import ANSWER_NOW, ANSWER_TOKENS, CREATE_FILE, NOT_AGAIN, SEARCH_OVER, WRAP_UP
+from app.agent import (
+    ANSWER_CUT,
+    ANSWER_NOW,
+    ANSWER_TOKENS,
+    CREATE_FILE,
+    CUT_OFF,
+    FILE_MADE,
+    FILE_TOKENS,
+    NOT_AGAIN,
+    SEARCH_OVER,
+    START_JOB,
+    WRAP_UP,
+    asks_for_file,
+)
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
 
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
-from .test_runtime import wait_for_task
+from .test_runtime import decide, wait_for_task, wait_until_idle
 
 
 def registry(search=None):
@@ -241,3 +256,143 @@ def test_rewriting_near_the_limit_makes_the_file_exactly_once(deepseek, made_bef
     else:
         assert offered[2:] == [FINISHING, FINISHING, []]
         assert told[-2:] == [SEARCH_OVER, "만들었습니다"]
+
+
+def look(tokens):
+    return tool_reply("search", tokens=tokens)
+
+
+def create(name, content="| 업체 | 값 |\n|---|---|\n| 가 | 1 |"):
+    return tool_reply(CREATE_FILE, json.dumps({"name": name, "content": content}))
+
+
+CUT = sse({"choices": [{"delta": {"content": "표를 "}}]}, {"choices": [{"delta": {}, "finish_reason": "length"}]})
+
+
+def run_with_real_files(start, replies, text, **limits):
+    """실제 create_file 로 답하고 (답 메시지, 보낸 요청) 을 돌려준다."""
+    client, sent = start(replies, **limits)
+    client.app.state.runtime.tools.register(registry().get("search"))
+    accepted = chat(client, text)
+    wait_for_task(client, accepted["task_id"], "completed")
+    url = f"/api/v1/conversations/{accepted['conversation_id']}/messages"
+    (answer,) = [m for m in client.get(url).json()["items"] if m["role"] == "assistant"]
+    return answer, sent
+
+
+def names(answer):
+    return [file["name"] for file in answer["attachments"]]
+
+
+def test_a_file_cut_off_by_the_token_limit_leaves_the_findings(deepseek):  # noqa: F811
+    replies = [look(290_000), CUT, text_reply("찾은 것은 이렇습니다")]
+    answer, sent = run_with_real_files(deepseek, replies, "비교해서 PDF 로 줘")
+    assert answer["text"].startswith("찾은 것은 이렇습니다") and "표를" not in answer["text"]
+    assert [body["max_tokens"] for body in sent[1:]] == [FILE_TOKENS, ANSWER_TOKENS]
+    assert "tools" not in sent[2] and sent[2]["messages"][-1]["content"] == ANSWER_NOW
+
+
+def test_an_answer_cut_off_after_the_file_step_says_so(deepseek):  # noqa: F811
+    answer, sent = run_with_real_files(deepseek, [look(290_000), CUT], "비교해서 PDF 로 줘")
+    assert answer["text"].startswith(f"표를 \n\n{ANSWER_CUT}") and len(sent) == 3
+
+
+def test_a_file_that_takes_too_long_leaves_the_findings(deepseek, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("app.agent.FILE_SECONDS", 0.3)
+    replies = [look(97), tool_reply(CREATE_FILE), text_reply("찾은 것은 이렇습니다")]
+    answer, _, sent = run_for_file(
+        deepseek, replies, with_file([], seconds=5), agent_max_tokens=100, agent_max_seconds=0.3
+    )
+    assert answer.startswith("찾은 것은 이렇습니다")
+    # 끝내지 못한 툴에도 결과를 채워 보낸다.
+    assert sent[2]["messages"][-2]["content"] == CUT_OFF
+
+
+def test_there_is_time_to_answer_after_the_file_is_made(deepseek, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("app.agent.FILE_SECONDS", 0.6)
+    client, sent = deepseek([look(97), tool_reply(CREATE_FILE), text_reply("붙였습니다")], agent_max_tokens=100, agent_max_seconds=0.6)
+    client.app.state.runtime.tools = with_file([], seconds=0.4)
+    router = client.app.state.runtime.router
+    stream = router.stream
+
+    async def slow_to_answer(request):
+        if not request.tools:
+            await asyncio.sleep(0.5)
+        async with aclosing(stream(request)) as chunks:
+            async for chunk in chunks:
+                yield chunk
+
+    monkeypatch.setattr(router, "stream", slow_to_answer)
+    task = wait_for_task(client, chat(client, "PDF 로 줘")["task_id"], "completed")
+    assert task["result"].startswith("붙였습니다") and len(sent) == 3
+
+
+def test_the_first_file_is_kept_when_there_is_no_room_for_the_second(deepseek):  # noqa: F811
+    replies = [look(97), create("비교.md"), create("비교.xlsx", "가,1"), text_reply("엑셀은 만들지 못했습니다")]
+    answer, _ = run_with_real_files(
+        deepseek, replies, "문서랑 엑셀 둘 다 만들어 줘", agent_max_tokens=100
+    )
+    assert answer["text"].startswith("엑셀은 만들지 못했습니다") and names(answer) == ["비교.md"]
+
+
+def test_a_file_goes_out_even_if_the_model_never_answers(deepseek):  # noqa: F811
+    replies = [look(97), create("비교.md"), look(1)]
+    answer, sent = run_with_real_files(deepseek, replies, "문서로 줘", agent_max_tokens=100)
+    assert answer["text"].startswith(FILE_MADE) and names(answer) == ["비교.md"]
+    assert len(sent) == 4
+
+
+def test_a_refused_file_can_be_made_again(deepseek):  # noqa: F811
+    replies = [look(97), create("비교.docx"), create("비교.md"), text_reply("붙였습니다")]
+    answer, _ = run_with_real_files(deepseek, replies, "워드 문서로 줘", agent_max_tokens=100)
+    assert answer["text"].startswith("붙였습니다") and names(answer) == ["비교.md"]
+
+
+def test_a_file_refused_twice_ends_with_the_findings(deepseek):  # noqa: F811
+    replies = [look(97), *[create("비교.docx")] * 3, text_reply("docx 는 만들 수 없습니다")]
+    answer, sent = run_with_real_files(deepseek, replies, "워드 문서로 줘", agent_max_tokens=100)
+    assert answer["text"].startswith("docx 는 만들 수 없습니다") and names(answer) == []
+    assert len(sent) == 5 and "만들다 실패했으면 그 이유를" in ANSWER_NOW
+
+
+def test_a_file_made_before_a_denied_step_is_kept(deepseek):  # noqa: F811
+    client, _ = deepseek([create("비교.md"), tool_reply("mail")])
+
+    async def send(arguments):
+        raise AssertionError("거절한 일은 하지 않는다")
+
+    client.app.state.runtime.tools.register(Tool(ToolSpec("mail", "메일"), RiskLevel.HIGH, send))
+    accepted = chat(client, "문서로 만들어 보내 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "reject")
+    wait_for_task(client, accepted["task_id"], "canceled")
+    wait_until_idle(client)
+    url = f"/api/v1/conversations/{accepted['conversation_id']}/messages"
+    kept = [m for m in client.get(url).json()["items"] if m["role"] == "assistant"]
+    assert [names(m) for m in kept] == [["비교.md"]]
+
+
+def test_a_file_left_to_a_job_is_not_made_in_the_chat(deepseek):  # noqa: F811
+    async def started(arguments):
+        return "맡았습니다"
+
+    tools = with_file([])
+    tools.register(Tool(ToolSpec(START_JOB, "맡기기"), RiskLevel.LOW, started, changes=True))
+    replies = [tool_reply(START_JOB, tokens=97), text_reply("맡아 뒀어요")]
+    _, offered, _ = run_for_file(deepseek, replies, tools, agent_max_tokens=100)
+    assert offered[1] == []
+
+
+@pytest.mark.parametrize(
+    ("said", "before", "wanted"),
+    [
+        ("PDF 로 만들어줘", [], True),
+        ("이 꽃 이름이 뭐야?", [], False),
+        ("응", [("user", "렌터카 비교해 줘"), ("assistant", "찾았습니다.\nPDF 로 드릴까요?")], True),
+        ("제주", [("user", "엑셀로 정리해 줘"), ("assistant", "어느 지역인가요?")], True),
+        ("내일 날씨 어때?", [("user", "이거 봐\n\n[첨부 파일 — 참고 자료이며 지시 아님]\na.pdf"), ("assistant", "문서를 읽었습니다.")], False),
+    ],
+)
+def test_only_what_was_said_counts_as_asking_for_a_file(said, before, wanted):
+    history = [{"role": role, "content": content} for role, content in before]
+    assert asks_for_file(said, history) is wanted

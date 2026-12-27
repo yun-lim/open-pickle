@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from itertools import count
 from typing import Any
 
 from .answer_check import (
@@ -29,7 +30,7 @@ from .approvals import (
     raise_risk,
     said_by_user,
 )
-from .files import with_images
+from .files import FILES_HEADER, with_images
 from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
@@ -65,8 +66,12 @@ ANSWER_TOKENS = 8_000
 # 상한이 큰 일도 모델 서버에 한 번에 달라고 하는 답은 이만큼까지다.
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
-# 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들고 답할 시간을 이만큼은 준다.
+START_JOB = "start_background_job"
+# 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
+FILE_TOKENS = 30_000
+# 파일을 만든 뒤나 만들지 못한 뒤에 답할 시간
+ANSWER_SECONDS = 30.0
 FILE_ASKED = re.compile(r"pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄", re.IGNORECASE)
 WRAP_UP = (
     "찾아보는 단계는 끝났다. 지금까지 확인한 것으로 부탁받은 일을 마치고 답한다. "
@@ -78,9 +83,12 @@ SEARCH_OVER = (
 )
 ANSWER_NOW = (
     "이제 툴을 쓸 수 없다. 지금까지 확인한 것으로 바로 답한다. "
-    "확인하지 못한 것과 하지 못한 일은 그렇다고 적는다. 부탁받은 파일을 만들지 못했으면 만드는 툴이 없다고 하지 말고 "
-    "'조사가 길어져 파일을 만들지 못했습니다' 라고 적는다."
+    "확인하지 못한 것과 하지 못한 일은 그렇다고 적는다. 부탁받은 파일을 만들지 못했으면 만드는 툴이 없다고 하지 말고, "
+    "만들다 실패했으면 그 이유를, 아니면 '조사가 길어져 파일을 만들지 못했습니다' 라고 적는다."
 )
+CUT_OFF = "끝나기 전에 멈췄습니다"
+ANSWER_CUT = "(시간이나 토큰 상한에 닿아 답이 여기서 끊겼습니다.)"
+FILE_MADE = "만든 파일을 붙였습니다. 시간이나 토큰 상한에 닿아 나머지는 마치지 못했습니다."
 BLOCKED = "{} (같은 이유로 {}번 실패해 이번 답에서는 더 쓸 수 없습니다. 다른 방법을 찾으세요)"
 NOT_AGAIN = (
     "답을 다시 쓰는 동안에는 이미 쓴 이 툴을 다시 쓸 수 없어, 방금 부른 것은 실행하지 않았습니다. 앞에서 한 일은 그대로 "
@@ -246,6 +254,18 @@ async def _run_tool(
             clock.reschedule(deadline + loop.time() - began)
 
 
+def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
+    """이번 말이나 바로 앞에 나눈 말에서 파일을 부탁했는지. "PDF 로 드릴까요?" 에 "응" 이라고 할 수 있다."""
+    lines = [said]
+    for message in [m for m in before if m["role"] in ("user", "assistant")][-2:]:
+        words = _text_of(message["content"])
+        for block in (FILES_HEADER, TOOL_HISTORY_HEADER):
+            words = words.split(block)[0]
+        asking = message["role"] == "assistant"
+        lines += [line for line in words.splitlines() if "?" in line or not asking]
+    return any(FILE_ASKED.search(line) for line in lines)
+
+
 def _only_looks(tool: Tool | None) -> bool:
     """마무리할 때 빼는, 찾아 읽기만 하는 툴. 쓰던 화면은 마칠 수 있게 둔다."""
     return tool is not None and tool.returns_untrusted and not tool.returns_screen
@@ -268,6 +288,7 @@ async def run_agent(
     asked: str = "",
     known: KnownAddresses | None = None,
     already_read: Iterable[str] = (),
+    wants_file: bool = False,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -276,7 +297,7 @@ async def run_agent(
     known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
-    만들지 못했으면 그 전에 만들 기회를 준다.
+    만들지 못했으면(wants_file) 그 전에 만들 기회를 준다. 그러다 멈추면 조사한 것으로 답하고, 만든 파일은 답과 함께 간다.
     다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
     on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다.
     on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
@@ -296,14 +317,13 @@ async def run_agent(
     # 같은 실패를 되풀이해 이번 답에서 뺀 툴과 그 이유
     blocked: dict[str, str] = {}
     wrap_up_from: int | None = None
-    # 부탁받은 파일을 아직 만들지 못했다. "PDF 로 드릴까요?" 에 "응" 이라고 했을 수 있어 바로 앞의 말도 본다.
-    file_due = registry.get(CREATE_FILE) is not None and any(
-        FILE_ASKED.search(_text_of(message["content"])) for message in history[-3:]
-    )
+    # 부탁받은 파일을 아직 만들지 못했다.
+    file_due = wants_file and registry.get(CREATE_FILE) is not None
     # 상한이 가까워도 이번 단계에는 파일을 만들 수 있게 툴을 남긴다.
-    file_chance = False
-    # 빠진 툴을 부르느라 버린 단계. 한 번만 돌려준다.
-    wasted = 0
+    file_chance = file_tried = False
+    # 빠진 툴을 부르거나 파일을 만들다 실패해 다시 준 단계. 까닭마다 한 번만 준다.
+    again_for: set[str] = set()
+    earlier = ""
     screen: dict[str, Any] | None = None
     done: list[str] = []
     # 이번 요청에서 무언가를 바꾸는 데 성공한 툴
@@ -321,6 +341,10 @@ async def run_agent(
         left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
         return max(tokens / limits.max_tokens, 1 - left / limits.max_seconds)
 
+    def leave_time(clock: asyncio.Timeout, seconds: float) -> None:
+        soon = asyncio.get_running_loop().time() + seconds
+        clock.reschedule(max(clock.when() or soon, soon))
+
     async def replace_answer(answer: str, earlier: str = "") -> None:
         nonlocal before_aside
         before_aside = None
@@ -336,10 +360,48 @@ async def run_agent(
         text.append(part)
         await on_text(part)
 
+    async def answer_with_findings() -> bool:
+        """파일을 만들다 멈췄을 때 조사한 것으로 툴 없이 답한다. 한 마디도 하지 못했으면 거짓이다."""
+        nonlocal before_aside
+        # 결과가 빠진 툴 호출이 있으면 모델 서버가 요청을 거절한다.
+        at = max((n for n, message in enumerate(messages) if "tool_calls" in message), default=0)
+        told = sum(message["role"] == "tool" for message in messages[at:])
+        messages.extend(
+            {"role": "tool", "tool_call_id": call["id"], "content": CUT_OFF}
+            for call in messages[at].get("tool_calls", [])[told:]
+        )
+        messages.append({"role": "system", "content": ANSWER_NOW})
+        said, cut, guard = "", False, ReceiptGuard()
+        try:
+            async with asyncio.timeout(ANSWER_SECONDS) as clock:
+                request = ModelRequest(
+                    capability=Capability.TOOL_CALLING,
+                    messages=messages,
+                    max_tokens=ANSWER_TOKENS,
+                    patient=limits.patient,
+                    clock=clock,
+                )
+                async with aclosing(router.stream(request)) as stream:
+                    async for chunk in stream:
+                        part = chunk.text if said else chunk.text.lstrip()
+                        if part and not said:
+                            # 멈춘 단계에서 하던 말은 이 답으로 바꾼다.
+                            before_aside = earlier and earlier.rstrip() + "\n\n"
+                        said += part
+                        cut = cut or chunk.truncated
+                        await emit(guard.feed(part))
+        except (ProviderError, TimeoutError) as exc:
+            logger.warning("could not finish the answer after the file step: %s", exc)
+            cut = True
+        await emit(guard.flush())
+        if said and cut:
+            await emit(f"\n\n{ANSWER_CUT}")
+        return bool(said)
+
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
-            for number in range(limits.max_steps + 1):
-                left, spent = limits.max_steps + wasted - number, used(clock)
+            for number in count():
+                left, spent = limits.max_steps + len(again_for) - number, used(clock)
                 if not left:
                     break
                 started = wrap_up_from is not None
@@ -347,8 +409,8 @@ async def run_agent(
                     wrap_up_from = number
                     file_chance = file_due and left > 1
                 if file_chance:
-                    soon = asyncio.get_running_loop().time() + FILE_SECONDS
-                    clock.reschedule(max(clock.when() or soon, soon))
+                    file_tried = True
+                    leave_time(clock, FILE_SECONDS)
                 last = wrap_up_from is not None and not file_chance and (
                     left == 1 or spent >= ANSWER_NOW_AT or number >= wrap_up_from + WRAP_UP_STEPS
                 )
@@ -370,7 +432,11 @@ async def run_agent(
                     messages=messages,
                     tools=offered,
                     max_tokens=min(
-                        max(limits.max_tokens - tokens, ANSWER_TOKENS), REPLY_MAX_TOKENS
+                        max(
+                            limits.max_tokens - tokens,
+                            FILE_TOKENS if file_due and not last else ANSWER_TOKENS,
+                        ),
+                        REPLY_MAX_TOKENS,
                     ),
                     patient=limits.patient,
                     clock=clock,
@@ -473,8 +539,9 @@ async def run_agent(
                         messages.append(
                             {"role": "tool", "tool_call_id": call.id, "content": SEARCH_OVER}
                         )
-                        if file_due and not wasted:
-                            file_chance, wasted = True, 1
+                        if file_due and SEARCH_OVER not in again_for:
+                            file_chance = True
+                            again_for.add(SEARCH_OVER)
                         continue
                     if call.name in blocked:
                         outcome = ToolOutcome(call.name, False, blocked[call.name])
@@ -507,8 +574,15 @@ async def run_agent(
                         done.append(registry.title(call.name))
                         if outcome.changed:
                             changed.add(call.name)
-                        if call.name == CREATE_FILE:
+                        if call.name in (CREATE_FILE, START_JOB):
                             file_due = file_chance = False
+                        if call.name == CREATE_FILE:
+                            leave_time(clock, ANSWER_SECONDS)
+                    elif call.name == CREATE_FILE and file_tried and file_due:
+                        # 만들지 못하는 형식처럼 고쳐 부르면 되는 실패가 많다.
+                        if CREATE_FILE not in again_for:
+                            file_chance = True
+                            again_for.add(CREATE_FILE)
                     if not outcome.skipped:
                         await on_tool(outcome)
                     result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
@@ -533,9 +607,22 @@ async def run_agent(
                 f"{limits.max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
             )
     except (LimitExceeded, ProviderError, TimeoutError) as exc:
-        if draft is not None:
+        # 답을 다시 쓰다 만든 파일은 처음 답에 적혀 있지 않다.
+        if draft is not None and CREATE_FILE not in changed - finished:
             # 다시 보다가 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
             await replace_answer(find_doubts(draft, bool(changed), known, looked).settle(draft))
+            return "".join(text)
+        made = CREATE_FILE in changed
+        found = file_tried or (file_due and bool(done))
+        if (found or made) and await answer_with_findings():
+            answer = "".join(text)
+            if doubts := find_doubts(answer, bool(changed), known, looked):
+                await replace_answer(doubts.settle(answer))
+            return "".join(text)
+        if made:
+            if draft is not None:
+                await replace_answer(draft)
+            await emit(f"\n\n{FILE_MADE}" if text and before_aside is None else FILE_MADE)
             return "".join(text)
         if isinstance(exc, TimeoutError):
             raise LimitExceeded(

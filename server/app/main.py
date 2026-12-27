@@ -88,6 +88,7 @@ from .agent import (
     ApprovalGate,
     LimitExceeded,
     Limits,
+    asks_for_file,
     run_agent,
 )
 from .answer_check import find_claim
@@ -727,6 +728,7 @@ async def _run_chat(
                 already_read.append(RECORD_NAME)
             except Exception:
                 logger.exception("could not read own record")
+        wants_file = asks_for_file(text if job is None else job.instructions, history.messages)
         history.messages.append({"role": "user", "content": with_images(content, images)})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -757,6 +759,7 @@ async def _run_chat(
             asked=asked,
             known=history.known,
             already_read=already_read,
+            wants_file=wants_file,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
@@ -782,8 +785,9 @@ async def _run_chat(
     async with busy:
         try:
             interrupted = denied or failure is not None
-            # 중간에 멈췄어도 승인받아 실행한 작업이 있으면 대화에 남긴다. 맡긴 일은 언제나 남긴다.
-            if job is not None or not interrupted or any(o.approval_id for o in outcomes):
+            # 중간에 멈췄어도 승인받아 실행한 작업이나 만든 파일이 있으면 대화에 남긴다. 맡긴 일은 언제나 남긴다.
+            saves = any(o.approval_id for o in outcomes) or bool(made)
+            if job is not None or not interrupted or saves:
                 answer = "".join(streamed[answer_from:]).strip()
                 footer = receipt(outcomes, rt.tools)
                 if footer:
