@@ -853,7 +853,7 @@ async def _run_chat(
             wants_file=wants_file,
             resumed=earlier,
         )
-        unfinished = failed_action(outcomes)
+        unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
             failure = (
                 "action_failed",
