@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -586,6 +587,14 @@ def test_an_empty_answer_after_forcing_falls_back_to_the_first_one(deepseek):  #
         ("오늘 서울에 눈이 온다고 알림을 보냈습니다.", False),
         ("비 예보가 있어 말씀하신 시각에 맞춰 알림을 보냈습니다.", False),
         ("요청에 따라 알림을 보냈습니다.", False),
+        ("강남역에 도착할 시간이라 알림을 보냈습니다.", False),
+        ("조건에 맞아 알림을 보냈습니다.", False),
+        ("주식 시장에 변동이 생겨 알림을 보냈습니다.", False),
+        ("메일로 온 청구서 납부일이라 알림을 보냈습니다.", False),
+        ("단체방에 올라온 모임 시간이라 알림을 보냈습니다.", False),
+        ("고객사에 알림을 보냈습니다.", True),
+        ("메일로 온 청구서 납부일이라 고객사에도 알림을 보냈습니다.", True),
+        ("메일로 온라인 회의 알림을 보냈습니다.", True),
         ("엄마에게 알림을 보냈습니다.", True),
         ("엄마에게도 알림을 보냈습니다.", True),
         ("팀 슬랙에 알림을 보냈습니다.", True),
@@ -606,6 +615,14 @@ def test_a_notice_may_say_it_was_sent(text, doubted):
     doubts = find_doubts(text, False, known, is_notice=True)
     assert bool(doubts) is doubted
     assert f"알림을 보냈습니다. {NOT_RUN} 일정" not in doubts.settle(text)
+
+
+@pytest.mark.parametrize("letters", ["가", "에", "폰에", "메일로", "알림을"])
+def test_a_long_notice_without_spaces_is_checked_quickly(letters):
+    text = (letters * 8000)[:8000] + "알림을 보냈습니다."
+    start = time.perf_counter()
+    find_doubts(text, False, KnownAddresses(), is_notice=True).settle(text)
+    assert time.perf_counter() - start < 0.5
 
 
 def test_what_was_not_done_comes_first_and_what_was_not_looked_up_comes_last():

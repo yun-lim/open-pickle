@@ -52,15 +52,18 @@ _NOT_AN_OWNER = re.compile(
 )
 _TO_CHANNEL = re.compile(
     r"(?:슬랙|단체방|단톡방|채팅방|대화방|톡방|가족방|카톡|카카오톡|채팅|채널|그룹|밴드|디스코드|텔레그램|게시판|메신저|"
-    r"메일|문자)(?:에|으로|로)(?:도|만|는)?\s"
+    r"메일|문자)(?:에|으로|로)(?:도|만|는)?\s+"
+    # "메일로 온 청구서" 는 보낸 곳이 아니라 받은 곳이다.
+    r"(?!\s|(?:온|오는|들어온|도착한|받은|받으신|올라온|남긴|적힌|나온|있는|있던)\s)"
 )
-_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?\s+(?!따라|맞[춰추]|대해|대한|관해|관한|의해|앞서|비해)")
+# "강남역에 도착할 시간이라 알림을" 처럼 알린 내용에 든 곳이 많아, 알림 바로 앞에 있을 때만 보낸 곳으로 본다.
+_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?\s+$")
 _NOT_A_PLACE = re.compile(
     r"(?:\d(?:시|분|초|일|월|년|주)|시간|시각|정각|정오|자정|아침|점심|저녁|밤|낮|새벽|오전|오후|요일|주말|[평휴생당]일|"
     r"기념일|날|때|전|후|뒤|이번|제때|동안|사이|중|때문|덕분|폰|^반)$"
 )
-# "서울에 눈이 온다고", "비 예보가 있어" 처럼 알린 내용이나 까닭이 끝나는 곳
-_CLAUSE_END = re.compile(r"(?:[다라자냐]고|있어|[어아해]서|니|므로|며|면|는데|지만|,)\s")
+# 띄어쓰기 없는 긴 글에서 느려지지 않게, 알림 앞의 말은 이만큼만 본다.
+_BEFORE_NOTICE_CHARS = 200
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
 _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
@@ -272,13 +275,14 @@ def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
 
 def _to_someone_else(before: str) -> bool:
     """'알림을 보냈습니다' 앞의 말에 사용자가 아닌 사람이나 다른 곳이 있는지."""
+    before = before[-_BEFORE_NOTICE_CHARS:]
     if _TO_PERSON.search(before) or _TO_CHANNEL.search(before):
         return True
     for owner, joined in _TO_PHONE.findall(before):
         if (joined and joined != "사용자") or (owner and not _NOT_AN_OWNER.search(owner)):
             return True
-    last_clause = _CLAUSE_END.split(before)[-1]
-    return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
+    place = _TO_PLACE.search(before)
+    return place is not None and not _NOT_A_PLACE.search(place[1])
 
 
 def _claims(sentence: str, is_notice: bool = False) -> bool:
