@@ -274,6 +274,7 @@ def test_search_says_which_past_answers_did_nothing(client):
             ("안과 일정을 등록했습니다.", {"ok": True, "changed": True}),
             ("내과 일정을 등록했습니다.", {"ok": True, "approval_id": "apr_1"}),
             ("외과 일정을 등록했습니다.", {"ok": False, "approval_id": "apr_2"}),
+            ("신경과 일정을 등록했습니다.", {"ok": True, "approval_id": "a", "changed": False}),
             ("한의과 진료는 9시부터입니다.", {"ok": True}),
         ):
             task = await store.create_task(kind="chat", conversation_id=conversation, title="")
@@ -281,7 +282,7 @@ def test_search_says_which_past_answers_did_nothing(client):
             await store.add_audit("system", "tool.executed", task.id, detail)
         return {
             name: NEVER_DONE in await search({"query": name})
-            for name in ("치과", "안과", "내과", "외과", "한의과")
+            for name in ("치과", "안과", "내과", "외과", "신경과", "한의과")
         }
 
     assert client.portal.call(run) == {
@@ -289,6 +290,7 @@ def test_search_says_which_past_answers_did_nothing(client):
         "안과": False,
         "내과": False,
         "외과": True,
+        "신경과": True,
         "한의과": False,
     }
 

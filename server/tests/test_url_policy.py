@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import pytest
 
+from app.main import _recover_tasks
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.addresses import KnownAddresses
@@ -98,6 +99,46 @@ def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url)
     decide(client, task["approval_id"], "reject")
     wait_for_task(client, accepted["task_id"], "canceled")
     assert opened == [LINK]
+
+
+def test_an_approved_read_is_not_recorded_as_a_change(deepseek):  # noqa: F811
+    client, opened = start(deepseek, LINK, "https://evil.example/")
+    accepted = chat(client, "이 페이지 봐 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert opened == [LINK, "https://evil.example/"]
+    store = client.app.state.runtime.store
+    assert call(client, store.changed_anything, accepted["task_id"]) is False
+
+
+def test_a_read_approved_after_a_restart_is_not_a_change_either(deepseek):  # noqa: F811
+    client, opened = start(deepseek)
+    runtime = client.app.state.runtime
+
+    async def interrupted():
+        conversation = await runtime.store.ensure_conversation(None)
+        task = await runtime.store.create_task(
+            kind="chat", title="읽기", conversation_id=conversation
+        )
+        await runtime.store.create_approval(
+            approval_id="apr_read",
+            task_id=task.id,
+            conversation_id=conversation,
+            tool_name="open_page",
+            summary="열기",
+            risk=RiskLevel.MEDIUM,
+            arguments={"url": LINK},
+            ttl_seconds=300,
+        )
+        return task.id
+
+    task_id = call(client, interrupted)
+    call(client, _recover_tasks, runtime)
+    decide(client, "apr_read", "approve")
+    wait_for_task(client, task_id, "completed")
+    assert opened == [LINK]
+    assert call(client, runtime.store.changed_anything, task_id) is False
 
 
 def test_a_scheduled_run_skips_made_up_addresses_instead_of_waiting(deepseek):  # noqa: F811
