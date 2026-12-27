@@ -12,6 +12,14 @@ val runtimeUrl: String = (project.findProperty("openpickle.runtimeUrl") as Strin
 val apiToken: String = (project.findProperty("openpickle.apiToken") as String?)
     ?: "dev-token-change-me"
 
+// Robolectric 은 Android 파일을 시험 도중에 직접 내려받아 서버의 응답에 흔들린다. Gradle 이 받아 캐시하고, 시험은 그것만 읽는다.
+val robolectricAndroid by tasks.registering(Sync::class) {
+    listOf(libs.robolectric.android34, libs.robolectric.android35).forEach { android ->
+        from(configurations.detachedConfiguration(dependencies.create(android.get())).apply { isTransitive = false })
+    }
+    into(layout.buildDirectory.dir("robolectric-android"))
+}
+
 android {
     namespace = "com.openpickle.app"
     compileSdk = 35
@@ -54,6 +62,16 @@ android {
         buildConfig = true
     }
 
+    // 화면 시험(Robolectric)이 앱의 글꼴과 색을 읽는다.
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            test.dependsOn(robolectricAndroid)
+            test.systemProperty("robolectric.offline", "true")
+            test.systemProperty("robolectric.dependency.dir", robolectricAndroid.get().destinationDir.path)
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -78,4 +96,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
 }

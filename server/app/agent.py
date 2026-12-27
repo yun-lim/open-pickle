@@ -29,6 +29,7 @@ from .approvals import (
     needs_approval,
     raise_risk,
     said_by_user,
+    target_of,
     without_receipt,
 )
 from .files import FILES_HEADER, with_images
@@ -667,7 +668,11 @@ async def run_agent(
                         )
                         running = False
                     read_untrusted = read_untrusted or registry.returns_untrusted(call.name)
-                    outcome = replace(outcome, content=redact(outcome.content))
+                    outcome = replace(
+                        outcome,
+                        content=redact(outcome.content),
+                        target=target_of(registry.get(call.name), call.arguments),
+                    )
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
