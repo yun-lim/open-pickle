@@ -87,9 +87,13 @@ internal data class ChatBubble(
     val deliveryIssue: ChatDeliveryIssue? = null,
     val isError: Boolean = false,
     val attachments: List<FileDto> = emptyList(),
+    /** 서버에 저장된 시각. 아직 저장되지 않았으면(보내는 중, 쓰는 중) null. */
+    val createdAt: Instant? = null,
+    val taskId: String? = null,
 )
 
-internal enum class ChatDeliveryIssue { Rejected, Unconfirmed }
+/** Rejected 는 서버가 거절한 것, NotSent 는 서버에 닿지 못해 보내지 않은 것, Unconfirmed 는 결과를 모르는 것. */
+internal enum class ChatDeliveryIssue { Rejected, NotSent, Unconfirmed }
 
 internal data class FailedChatDraft(
     val text: String,
@@ -107,8 +111,6 @@ internal data class ConnectionStatus(val label: String, val tone: ConnectionTone
 internal fun ChatTopBar(
     connected: Boolean,
     onOpenSettings: () -> Unit,
-    onNewConversation: () -> Unit = {},
-    onOpenConversations: () -> Unit = {},
 ) {
     val success = LocalOpenPickleColors.current.success
     Row(
@@ -136,8 +138,6 @@ internal fun ChatTopBar(
                 )
             }
         }
-        IconAction(R.drawable.ic_new_chat, "새 대화", onNewConversation)
-        IconAction(R.drawable.ic_conversations, "대화 목록", onOpenConversations)
         IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
     }
 }
@@ -222,7 +222,7 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
                 )
             }
             bubble.deliveryIssue?.let { issue ->
-                val rejected = issue == ChatDeliveryIssue.Rejected
+                val rejected = issue != ChatDeliveryIssue.Unconfirmed
                 Text(
                     if (rejected) "전송되지 않음" else "전송 미확인",
                     modifier = Modifier.padding(end = 2.dp),
@@ -475,7 +475,7 @@ private fun ApprovalExpiryRow(expiresAt: String, now: Instant) {
 @Composable
 internal fun FailedDraftCard(issue: ChatDeliveryIssue, canRetry: Boolean, onRetry: () -> Unit, onDismiss: () -> Unit) {
     val extras = LocalOpenPickleColors.current
-    val rejected = issue == ChatDeliveryIssue.Rejected
+    val rejected = issue != ChatDeliveryIssue.Unconfirmed
     Column(
         Modifier
             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
@@ -490,10 +490,10 @@ internal fun FailedDraftCard(issue: ChatDeliveryIssue, canRetry: Boolean, onRetr
                 tint = if (rejected) MaterialTheme.colorScheme.error else extras.warning,
             )
             Text(
-                if (rejected) {
-                    "서버가 요청을 거절했습니다. 연결 또는 내용을 확인한 뒤 다시 보낼 수 있습니다."
-                } else {
-                    "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있습니다. 다시 보내면 중복 접수될 수 있습니다."
+                when (issue) {
+                    ChatDeliveryIssue.Rejected -> "서버가 요청을 거절했습니다. 연결 또는 내용을 확인한 뒤 다시 보낼 수 있습니다."
+                    ChatDeliveryIssue.NotSent -> "채팅을 열지 못해 보내지 않았습니다. 연결을 확인한 뒤 다시 보낼 수 있습니다."
+                    ChatDeliveryIssue.Unconfirmed -> "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있습니다. 다시 보내면 중복 접수될 수 있습니다."
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )

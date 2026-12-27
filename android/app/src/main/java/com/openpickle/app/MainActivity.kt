@@ -22,7 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.ConnectorClient
@@ -31,7 +30,6 @@ import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.VaultInputClient
-import com.openpickle.app.data.rememberConversation
 import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
@@ -54,8 +52,8 @@ class MainActivity : ComponentActivity() {
     private var notificationsOn by mutableStateOf(false)
     private var batteryLimited by mutableStateOf(false)
 
-    /** 알림을 눌러 다른 대화를 열 때마다 늘어나 채팅 화면을 새로 만든다. */
-    private var openedConversations by mutableStateOf(0)
+    /** 알림을 눌러 보려는 답의 태스크. 채팅 화면이 찾아 보여 주면 비운다. */
+    private var openedTask by mutableStateOf<String?>(null)
     private var openSettingsIfDenied = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -70,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openConversation(intent)
+        openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
     }
 
     override fun onStart() {
@@ -88,18 +86,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         NotificationService.appVisible = false
         super.onStop()
-    }
-
-    /** 알림이 가리키는 대화를 마지막으로 보던 대화로 저장하고 채팅 화면을 다시 연다. */
-    private fun openConversation(intent: Intent) {
-        val id = intent.getStringExtra(PhoneNotifications.EXTRA_CONVERSATION_ID) ?: return
-        val server = ConnectionSettingsStore(this).load() ?: return
-        val sessions = ChatSessionStore(this, server.runtimeUrl)
-        val current = sessions.load()
-        if (current.conversationId == id) return
-        val title = intent.getStringExtra(PhoneNotifications.EXTRA_TITLE).orEmpty()
-        sessions.save(id, rememberConversation(current.recent, id, title, System.currentTimeMillis()))
-        openedConversations++
     }
 
     /** 처음 연결했을 때 한 번 묻는다. 그 뒤에는 설정에서 바꾼다. */
@@ -152,8 +138,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val store = ConnectionSettingsStore(this)
+        // 대화가 여럿이던 때 이 기기에 적어 둔 대화 제목과 id 를 지운다.
+        deleteSharedPreferences("chat_session")
         if (savedInstanceState == null) {
-            openConversation(intent)
+            openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
             if (store.load() != null) offerNotificationsOnce()
         }
 
@@ -170,17 +158,16 @@ class MainActivity : ComponentActivity() {
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
 
                     // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
-                    key(active, openedConversations) {
+                    key(active) {
                         val apiClient = remember {
                             RuntimeApiClient(baseUrl = active.runtimeUrl, apiToken = active.apiToken)
                         }
-                        // 마지막 conversationId 와 최근 대화는 서버 주소별로 이 기기에 저장한다.
-                        val sessionStore = remember { ChatSessionStore(applicationContext, active.runtimeUrl) }
                         ChatScreen(
                             apiClient = apiClient,
-                            sessionStore = sessionStore,
                             onOpenSettings = { editing = true },
                             modifier = Modifier.safeDrawingPadding(),
+                            openTask = openedTask,
+                            onTaskOpened = { openedTask = null },
                         )
                     }
 
