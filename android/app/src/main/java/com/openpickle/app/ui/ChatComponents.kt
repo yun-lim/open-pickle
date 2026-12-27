@@ -373,7 +373,16 @@ internal fun ApprovalCard(
         Text(approval.summary, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
         Column(Modifier.padding(top = 7.dp)) {
             ApprovalDetail("도구", approval.toolName, monospace = true)
-            approval.arguments.forEach { (key, value) -> ApprovalDetail(key, approvalValueText(value)) }
+            approval.arguments.forEach { (key, value) ->
+                // steps 는 JSON 이 아니라 한 줄씩 보여 준다.
+                val steps = stepLines(key, value)
+                if (steps == null) {
+                    ApprovalDetail(key, approvalValueText(value))
+                } else {
+                    ApprovalDetail(key, "${steps.size}단계")
+                    steps.forEachIndexed { index, line -> ApprovalStepLine(index + 1, line) }
+                }
+            }
         }
         HorizontalDivider(Modifier.padding(top = 7.dp, bottom = 8.dp), color = extras.hairlineSoft)
         when (availability) {
@@ -392,6 +401,22 @@ internal fun ApprovalCard(
             SecondaryButton("거절", onReject, Modifier.weight(1f), enabled)
             PrimaryButton("승인", onApprove, Modifier.weight(1f), enabled)
         }
+    }
+}
+
+@Composable
+private fun ApprovalStepLine(number: Int, text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 1.dp)
+            .semantics(mergeDescendants = true) {},
+    ) {
+        Text(
+            "$number.",
+            modifier = Modifier.width(20.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalOpenPickleColors.current.inkTertiary,
+        )
+        Text(text, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
