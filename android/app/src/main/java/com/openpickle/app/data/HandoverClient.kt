@@ -97,7 +97,7 @@ internal sealed interface HandoverReply<out T> {
  * 입력은 다시 보내지 않고, 받은 그림은 저장하지 않는다.
  */
 internal class HandoverClient(
-    private val settings: ConnectionSettings,
+    val settings: ConnectionSettings,
     client: OkHttpClient = OkHttpClient(),
 ) {
     // 서버는 화면 그리기와 입력을 10초까지 하나씩 처리한다. 앞의 것을 기다린 입력도 답을 받게 한다.
