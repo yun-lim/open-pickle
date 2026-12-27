@@ -118,9 +118,20 @@ class Settings(BaseSettings):
     browser_max_text_chars: int = Field(default=8_000, ge=500, le=50_000)
 
     # --- 웹 검색 툴 (web_search) ---
-    # auto: API 키가 있으면 brave, 없으면 duckduckgo(키 없이 HTML 파싱).
+    # auto: API 키가 있으면 brave 부터, 없으면 키 없이 읽는 폴백 체인
+    #   (duckduckgo HTML → duckduckgo_lite → naver → yahoo → bing)을 차례대로 시도한다.
     # brave | tavily | serper 는 OPEN_PICKLE_SEARCH_API_KEY 가 필요하다.
-    search_provider: Literal["auto", "brave", "tavily", "serper", "duckduckgo"] = "auto"
+    search_provider: Literal[
+        "auto",
+        "brave",
+        "tavily",
+        "serper",
+        "duckduckgo",
+        "duckduckgo_lite",
+        "naver",
+        "yahoo",
+        "bing",
+    ] = "auto"
     search_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("OPEN_PICKLE_SEARCH_API_KEY", "SEARCH_API_KEY"),
