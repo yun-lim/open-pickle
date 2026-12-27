@@ -594,6 +594,44 @@ def test_a_memory_changed_while_the_model_thinks_is_left_alone(deepseek, correct
     assert len(sent) == 2 and memories(client) == ([corrected] if corrected else [])
 
 
+def test_the_later_of_two_changes_to_one_memory_wins(deepseek):  # noqa: F811
+    client, _ = deepseek(
+        [
+            facts(
+                {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다", "number": 1},
+                {"quote": "대전으로 이사했어", "fact": "사용자는 대전에 산다", "number": 1},
+            ),
+            text_reply("바뀜"),
+        ]
+    )
+    client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"})
+    say(client, ("나 부산으로 이사했어", "네"), ("아니다 잘못 말했네 대전으로 이사했어", "네"))
+    tidy(client)
+    assert memories(client) == ["사용자는 대전에 산다"]
+
+
+def test_a_memory_saved_while_the_model_thinks_is_seen_before_choosing_again(
+    deepseek,  # noqa: F811
+):
+    fact = {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다"}
+    client, sent = deepseek([facts(fact), text_reply("[]")])
+    runtime = client.app.state.runtime
+    say(client, ("나 이번에 부산으로 이사했어", "축하합니다"))
+    answer = runtime.router.stream
+
+    async def save_while_answering(request):
+        async for chunk in answer(request):
+            if len(sent) == 1 and not await runtime.store.list_memories():
+                await runtime.store.add_memory("사용자는 대전에 산다")
+            yield chunk
+
+    runtime.router.stream = save_while_answering
+    tidy(client)
+    assert memories(client) == ["사용자는 대전에 산다"] and notes_of(client).learned_until is None
+    tidy(client)
+    assert "1. 사용자는 대전에 산다" in sent[1]["messages"][1]["content"]
+
+
 def test_a_backlog_still_lets_later_words_change_earlier_ones(deepseek, monkeypatch):  # noqa: F811
     """한꺼번에 정리해도 저장한 때가 아니라 말한 때를 견준다."""
     monkeypatch.setattr(notes_module, "LEARN_INPUT_CHARS", 300)

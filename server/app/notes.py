@@ -274,29 +274,28 @@ class Notes:
             for m, x in zip(said, words, strict=True)
             if m.task_id not in handled
         ]
-        chosen: list[tuple[s.Memory | None, str, datetime]] = []
+        added: list[tuple[str, datetime]] = []
+        changed: dict[str, tuple[s.Memory, str, datetime]] = {}
         for number, fact, (said_at, source) in self._grounded(reply, sources):
             if any(memory.content == fact for memory in memories):
                 continue
             old = memories[number - 1] if 0 < number <= len(memories) else None
             if old is not None and old.updated_at > said_at:
                 continue  # 그 말을 한 뒤에 사용자가 바로잡은 기억이다
-            if old is not None and not await self._replaces(old.content, fact, source):
-                old = None
-            chosen.append((old, fact, said_at))
-        # 모델에 묻는 일을 모두 마친 뒤에 저장한다. 중간에 실패하면 다음에 처음부터 다시 고르기 때문이다.
-        for old, fact, said_at in chosen:
-            if old is not None:
-                # 모델이 답하는 동안 사용자가 고치거나 지웠으면 그대로 둔다.
-                await self._store.update_memory(
-                    old.id,
-                    fact,
-                    actor="system",
-                    said_at=said_at,
-                    unchanged_since=old.updated_at,
-                )
+            if old is not None and await self._replaces(old.content, fact, source):
+                # 한 기억을 두 번 바꾸는 말이 있으면 나중 말만 남긴다.
+                changed[old.id] = (old, fact, said_at)
             else:
-                await self._store.add_memory(fact, actor="system", said_at=said_at)
+                added.append((fact, said_at))
+        # 모델에 묻는 일을 모두 마친 뒤에 저장한다. 중간에 실패하면 다음에 처음부터 다시 고르기 때문이다.
+        if (added or changed) and await self._store.list_memories() != memories:
+            raise ProviderError("정리하는 동안 사용자가 기억을 바꿨습니다")
+        for old, fact, said_at in changed.values():
+            await self._store.update_memory(
+                old.id, fact, actor="system", said_at=said_at, unchanged_since=old.updated_at
+            )
+        for fact, said_at in added:
+            await self._store.add_memory(fact, actor="system", said_at=said_at)
 
     async def _replaces(self, old: str, new: str, said: str) -> bool:
         """old 를 지우고 new 로 바꿔도 되는지. 모델은 같은 사람의 다른 사실도 덮어쓰려 하므로 따로 묻는다."""
