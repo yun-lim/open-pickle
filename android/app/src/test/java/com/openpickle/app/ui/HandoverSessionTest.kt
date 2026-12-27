@@ -32,9 +32,14 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HandoverSessionTest {
+    /** 답을 붙잡아 둘 때 여기에 모은다. null 이면 바로 답한다. */
+    private var held: MutableList<Runnable>? = null
+
     /** 가짜 시계와 맞도록 요청을 그 자리에서 처리한다. */
-    private object Inline : AbstractExecutorService() {
-        override fun execute(command: Runnable) = command.run()
+    private val inline = object : AbstractExecutorService() {
+        override fun execute(command: Runnable) {
+            held?.add(command) ?: command.run()
+        }
         override fun shutdown() = Unit
         override fun shutdownNow(): List<Runnable> = emptyList()
         override fun isShutdown() = false
@@ -46,10 +51,11 @@ class HandoverSessionTest {
     private val seen = mutableListOf<String>()
     private var status: (String) -> Int = { 200 }
     private var listed = "[]"
+    private var site: String? = null
 
     private val client = HandoverClient(
         ConnectionSettings("https://example.test", "fixture-only"),
-        OkHttpClient.Builder().dispatcher(Dispatcher(Inline)).addInterceptor { chain ->
+        OkHttpClient.Builder().dispatcher(Dispatcher(inline)).addInterceptor { chain ->
             val request = chain.request()
             val what = when (request.url.pathSegments.last()) {
                 "screen" -> "screen"
@@ -65,6 +71,7 @@ class HandoverSessionTest {
                 else -> "picture"
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+                .apply { site?.let { header("X-Handover-Site", it) } }
                 .body(body.toResponseBody()).build()
         }.build(),
     )
@@ -108,6 +115,90 @@ class HandoverSessionTest {
         advanceTimeBy(1_000)
         assertNull(session.problem)
         assertTrue(session.ready)
+    }
+
+    @Test fun `a second tap waits for a screen requested after the first one was done`() = runTest {
+        open()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        advanceTimeBy(1_001)
+        assertEquals(2, requests.size)
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        assertNotNull(session.notice)
+
+        // 누르기가 끝나기 전에 청한 그림은 옛 화면일 수 있다.
+        requests[1].run()
+        runCurrent()
+        assertFalse(session.send(HandoverInput.Drag(0.1f, 0.5f, 0.9f, 0.5f)))
+        requests[0].run()
+        runCurrent()
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        assertEquals(1, inputs().size)
+
+        requests.last().run()
+        runCurrent()
+        assertNull(session.notice)
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `a tap counts for the screen seen when the finger went down`() = runTest {
+        open()
+        val before = session.frame
+        session.send(HandoverInput.Key(PageKey.Enter))
+        runCurrent()
+        assertTrue(session.isCurrent(session.frame))
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f), before))
+        val now = session.frame
+        advanceTimeBy(1_001)
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f), now))
+    }
+
+    @Test fun `taps work again after inputs were dropped`() = runTest {
+        open()
+        status = { if (it.contains("text")) 0 else 200 }
+        session.send(HandoverInput.Text("fixture"))
+        session.send(HandoverInput.Key(PageKey.Enter))
+        runCurrent()
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `a late screen blocks input until it comes`() = runTest {
+        open()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        advanceTimeBy(4_900)
+        assertTrue(session.ready)
+        advanceTimeBy(200)
+        assertNotNull(session.problem)
+        assertFalse(session.send(HandoverInput.Back))
+        requests.single().run()
+        runCurrent()
+        assertNull(session.problem)
+        assertTrue(session.ready)
+    }
+
+    @Test fun `coming back to the app blocks input until a new screen comes`() = runTest {
+        val away = backgroundScope.launch { session.watch() }
+        runCurrent()
+        assertTrue(session.ready)
+        away.cancel()
+        runCurrent()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        backgroundScope.launch { session.watch() }
+        runCurrent()
+        assertNotNull(session.problem)
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        requests.single().run()
+        runCurrent()
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `the site changes together with the picture`() = runTest {
+        open()
+        assertNull(session.frame?.site)
+        site = "login.example.com"
+        assertNull(session.frame?.site)
+        advanceTimeBy(1_001)
+        assertEquals("login.example.com", session.frame?.site)
     }
 
     @Test fun `nothing is sent before the first screen`() = runTest {
@@ -205,11 +296,12 @@ class HandoverSessionTest {
         status = { 0 }
         handovers.sync()
         assertNull(handovers.opened)
+        assertEquals(listOf("직접 확인할 화면을 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."), told)
         status = { 200 }
         listed = "[${handoverJson("hov_1")},${handoverJson("hov_2")}]"
         handovers.sync()
         assertEquals("hov_2", handovers.opened?.id)
-        assertTrue(told.isEmpty())
+        assertEquals(1, told.size)
     }
 
     @Test fun `a notification for a handover that already ended says so once`() = runTest {

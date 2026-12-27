@@ -3,6 +3,9 @@ package com.openpickle.app.ui
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerInputChange
 import com.openpickle.app.data.HandoverInput
 import kotlin.math.abs
 import kotlin.math.min
@@ -79,3 +82,38 @@ internal enum class Swipe { Scroll, Drag }
 /** 옆으로 밀면 끌기, 위아래로 밀면 스크롤이다. 길게 누른 뒤에는 어느 쪽으로 밀어도 끌기다. */
 internal fun swipeOf(moved: Offset, held: Boolean): Swipe =
     if (held || abs(moved.x) > abs(moved.y)) Swipe.Drag else Swipe.Scroll
+
+/** 손가락 하나가 [from] 에 닿아 [to] 에서 떨어졌다. [swipe] 가 없으면 누른 것이다. */
+internal class Touch(val from: Offset, val to: Offset, val swipe: Swipe?)
+
+/** [down] 부터 손가락이 모두 떨어질 때까지 따라간다. 두 손가락을 썼거나 시스템이 가져간 동작이면 null 이다. */
+internal suspend fun AwaitPointerEventScope.awaitTouch(
+    down: PointerInputChange,
+    onPinch: (PointerEvent) -> Unit,
+    onDrag: (from: Offset, to: Offset) -> Unit,
+): Touch? {
+    var to = down.position
+    var swipe: Swipe? = null
+    var pinched = false
+    do {
+        val event = awaitPointerEvent()
+        // 뒤로 밀기나 화면 꺼짐으로 취소된 것도 손을 뗀 것처럼 오지만, 이미 쓴 것으로 표시되어 있다.
+        if (event.changes.any { it.isConsumed }) return null
+        if (event.changes.count { it.pressed } > 1) {
+            pinched = true
+            onPinch(event)
+        }
+        val finger = event.changes.firstOrNull { it.id == down.id }
+        if (!pinched && finger != null) {
+            to = finger.position
+            val moved = to - down.position
+            if (swipe == null && moved.getDistance() > viewConfiguration.touchSlop) {
+                val held = finger.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                swipe = swipeOf(moved, held)
+            }
+            if (swipe == Swipe.Drag) onDrag(down.position, to)
+        }
+        event.changes.forEach { it.consume() }
+    } while (event.changes.any { it.pressed })
+    return if (pinched) null else Touch(down.position, to, swipe)
+}

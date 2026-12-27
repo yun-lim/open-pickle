@@ -202,19 +202,20 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
         LaunchedEffect(session, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { session.watch() } }
         SecureWindow()
         BackHandler { handovers.close() }
+        val site = session.frame?.site?.ifEmpty { "주소가 없는 화면" } ?: handover.site
         val focus = LocalFocusManager.current
         LaunchedEffect(focus) { focus.clearFocus() }
 
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
-                ScreenHeader(handover, session, onClose = { handovers.close() })
+                ScreenHeader(handover, site, session, onClose = { handovers.close() })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Box(
                     Modifier.weight(1f).fillMaxWidth().background(LocalOpenPickleColors.current.surfaceSubtle),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (handovers.client.secure) {
-                        Page(handover, session)
+                        Page(handover, site, session)
                     } else {
                         Notice(
                             "서버를 HTTPS로 설정해야 직접 할 수 있습니다. 비밀번호가 새지 않도록 화면과 입력을 막았습니다.",
@@ -224,7 +225,7 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Controls(session, handovers.client.secure)
+                Controls(site, session, handovers.client.secure)
             }
         }
     }
@@ -243,13 +244,13 @@ private fun SecureWindow() {
 }
 
 @Composable
-private fun ScreenHeader(handover: Handover, session: HandoverSession, onClose: () -> Unit) {
+private fun ScreenHeader(handover: Handover, site: String, session: HandoverSession, onClose: () -> Unit) {
     val trouble = session.problem ?: session.notice
     Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
         Column(Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)) {
             // 비밀번호를 넣을 곳이므로 주소는 줄이지 않고 다 보인다.
-            Text(handover.site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+            Text(site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     trouble ?: handover.reason,
@@ -264,22 +265,24 @@ private fun ScreenHeader(handover: Handover, session: HandoverSession, onClose: 
     }
 }
 
+private class Shown(val frame: Frame, val image: ImageBitmap)
+
 @Composable
-private fun Page(handover: Handover, session: HandoverSession) {
-    var image by remember { mutableStateOf<ImageBitmap?>(null) }
+private fun Page(handover: Handover, site: String, session: HandoverSession) {
+    var shown by remember { mutableStateOf<Shown?>(null) }
     var view by remember { mutableStateOf(PageView(handover.width, handover.height)) }
     var touched by remember { mutableStateOf<Offset?>(null) }
     var touching by remember { mutableStateOf(false) }
     // 손가락이 지나간 자리. 화면은 조금 늦게 바뀌므로 다음 그림이 올 때까지 보인다.
     var trail by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
     LaunchedEffect(session.frame) {
-        val jpeg = session.frame ?: return@LaunchedEffect
-        val next = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }
-        if (next != null) image = next.asImageBitmap()
-        if (!touching) trail = null
+        val frame = session.frame ?: return@LaunchedEffect
+        val image = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size) }
+        if (image != null) shown = Shown(frame, image.asImageBitmap())
+        if (!touching && session.isCurrent(frame)) trail = null
     }
-    val shown = image
-    if (shown == null) {
+    val image = shown?.image
+    if (image == null) {
         Text(
             "화면을 받고 있습니다…",
             style = MaterialTheme.typography.bodyMedium,
@@ -294,52 +297,38 @@ private fun Page(handover: Handover, session: HandoverSession) {
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { view = view.resized(it.toSize(), touched) }
-            .semantics { contentDescription = "${handover.site} 화면. 누른 자리가 그대로 눌립니다." }
+            .semantics { contentDescription = "$site 화면. 누른 자리가 그대로 눌립니다." }
             .pointerInput(session) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    var at = down.position
-                    var swipe: Swipe? = null
-                    var pinched = false
+                    val seen = shown?.frame
                     touching = true
-                    try {
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } > 1) {
-                                pinched = true
+                    val touch = try {
+                        awaitTouch(
+                            down,
+                            onPinch = {
                                 trail = null
-                                view = view.zoomed(
-                                    event.calculateCentroid(useCurrent = false), event.calculatePan(), event.calculateZoom(),
-                                )
-                            }
-                            val finger = event.changes.firstOrNull { it.id == down.id }
-                            if (!pinched && finger != null) {
-                                at = finger.position
-                                val moved = at - down.position
-                                if (swipe == null && moved.getDistance() > viewConfiguration.touchSlop) {
-                                    val held = finger.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
-                                    swipe = swipeOf(moved, held)
-                                }
-                                if (swipe == Swipe.Drag && session.ready) trail = down.position to at
-                            }
-                            event.changes.forEach { it.consume() }
-                        } while (event.changes.any { it.pressed })
+                                view = view.zoomed(it.calculateCentroid(useCurrent = false), it.calculatePan(), it.calculateZoom())
+                            },
+                            onDrag = { from, to -> if (session.ready && session.isCurrent(seen)) trail = from to to },
+                        )
                     } finally {
                         touching = false
                     }
-                    val input = if (pinched || !session.ready) null else view.input(down.position, at, swipe)
-                    if (input != null) {
-                        if (input is HandoverInput.Tap) {
-                            touched = Offset(input.x, input.y)
-                            trail = at to at
-                        }
-                        session.send(input)
+                    if (touch == null) {
+                        trail = null
+                        return@awaitEachGesture
+                    }
+                    val input = view.input(touch.from, touch.to, touch.swipe) ?: return@awaitEachGesture
+                    if (session.send(input, seen) && input is HandoverInput.Tap) {
+                        touched = Offset(input.x, input.y)
+                        trail = touch.to to touch.to
                     }
                 }
             },
     ) {
         drawImage(
-            shown,
+            image,
             dstOffset = IntOffset(view.origin.x.toInt(), view.origin.y.toInt()),
             dstSize = IntSize(view.size.width.toInt(), view.size.height.toInt()),
             alpha = if (session.problem == null) 1f else 0.4f,
@@ -352,10 +341,16 @@ private fun Page(handover: Handover, session: HandoverSession) {
 }
 
 @Composable
-private fun Controls(session: HandoverSession, secure: Boolean) {
+private fun Controls(site: String, session: HandoverSession, secure: Boolean) {
     // 비밀번호일 수 있다. rememberSaveable 로 바꾸면 글이 기기에 저장된다.
     var text by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
+    // 앞 사이트에 쓰던 글이 새 사이트로 가지 않게 한다.
+    LaunchedEffect(site) {
+        if (text.isEmpty()) return@LaunchedEffect
+        text = ""
+        session.notice = "사이트가 바뀌어 쓰던 글을 지웠습니다. 주소를 확인하고 다시 써 주세요."
+    }
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
