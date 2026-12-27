@@ -185,6 +185,9 @@ FILES_ONLY = "(글 없이 파일만 보냈다)"
 # 이보다 큰 요청은 읽지 않고 끊는다. 조금 큰 파일은 다 받은 뒤 이유를 알려야 앱이 답을 읽을 수 있다.
 MAX_UPLOAD_REQUEST_BYTES = 5 * MAX_FILE_BYTES
 
+# 기억이 넘칠 때 관련된 것을 고르려고 보는, 사용자가 이 대화에서 마지막에 한 말의 길이
+SAID_FOR_MEMORY_CHARS = 1_000
+
 # 넘겨받은 브라우저 화면은 어디에도 저장되지 않게 한다.
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -294,7 +297,9 @@ def build_runtime(settings: Settings) -> Runtime:
         browser_reader=browser_reader,
     )
     runtime.tools.extend(build_schedule_tools(store))
-    runtime.tools.extend(build_memory_tools(store, vault.redact))
+    runtime.tools.extend(
+        build_memory_tools(store, vault.redact, lambda request: runtime.router.stream(request))
+    )
     runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
     # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
     from .tools.weather import build_weather_tool
@@ -649,7 +654,9 @@ async def _run_chat(
         history.messages.append({"role": "user", "content": with_images(content, images)})
         history.known.user_text += text
         browser_user_text.set(history.known.user_text)
-        memories = rt.vault.redact(memory_block(await rt.store.list_memories()))
+        # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
+        said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
+        memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
         await run_agent(
             rt.router,
             tools or rt.tools,

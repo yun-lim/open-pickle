@@ -415,7 +415,10 @@ class Store(Protocol):
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
     ) -> list[s.ChatMessage]:
-        """모든 대화의 사용자·비서 메시지에서 소문자 terms 를 많이 담은 것부터, 최신순으로 찾는다."""
+        """모든 대화의 사용자·비서 메시지에서 소문자 terms 를 많이 담은 것부터, 최신순으로 찾는다.
+
+        빈 글자는 어디에나 들어 있으므로 terms 가 [""] 이면 모든 메시지를 최신순으로 돌려준다.
+        """
         ...
 
     # --- 스케줄러 ---
