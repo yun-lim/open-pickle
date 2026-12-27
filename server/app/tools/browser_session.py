@@ -457,10 +457,16 @@ class BrowserSessions:
             if step.action == "click" and element.kind == "link":
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 return await self._goto(key, session, urldefrag(element.href).url)
-            if step.action == "click":
-                await element.handle.click(timeout=STEP_TIMEOUT_MS, no_wait_after=True)
-            elif step.action == "enter":
-                await element.handle.press("Enter", timeout=STEP_TIMEOUT_MS, no_wait_after=True)
+            page = session.page
+            try:
+                if step.action == "click":
+                    await element.handle.click(timeout=STEP_TIMEOUT_MS, no_wait_after=True)
+                elif step.action == "enter":
+                    await element.handle.press("Enter", timeout=STEP_TIMEOUT_MS, no_wait_after=True)
+            except Exception:
+                # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
+                if not page.is_closed():
+                    raise
             return await self._read(session)
 
     async def _verify(self, session: Session, plan: list[tuple[Step, Element]]) -> None:
