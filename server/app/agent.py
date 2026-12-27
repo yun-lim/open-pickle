@@ -10,7 +10,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .approvals import ApprovalDenied, assess_risk, needs_approval, raise_risk
+from .approvals import ApprovalDenied, ReceiptGuard, assess_risk, needs_approval, raise_risk
 from .router import Capability, ModelRequest, ModelRouter, ToolCall
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
@@ -168,8 +168,9 @@ async def run_agent(
     screen: dict[str, Any] | None = None
 
     async def emit(part: str) -> None:
-        text.append(part)
-        await on_text(part)
+        if part:
+            text.append(part)
+            await on_text(part)
 
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
@@ -181,6 +182,7 @@ async def run_agent(
                     max_tokens=limits.max_tokens - tokens,
                 )
                 step: list[str] = []
+                guard = ReceiptGuard()
                 calls: list[ToolCall] = []
                 truncated = False
                 async with aclosing(router.stream(request)) as stream:
@@ -189,10 +191,11 @@ async def run_agent(
                             if not step and text:
                                 await emit("\n\n")
                             step.append(chunk.text)
-                            await emit(chunk.text)
+                            await emit(guard.feed(chunk.text))
                         calls.extend(chunk.tool_calls)
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
+                await emit(guard.flush())
                 if truncated or (calls and tokens >= limits.max_tokens):
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누거나 새 대화에서 다시 시도해 주세요"
