@@ -113,6 +113,9 @@ CREATE TABLE IF NOT EXISTS chat_requests (
 );
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
+ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
+    CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
 """
 
 
@@ -501,6 +504,18 @@ class PostgresStore:
             )
         return s.ChatMessage(**row)
 
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            for update in (
+                "UPDATE messages SET conversation_id = $2 WHERE task_id = $1 AND role <> 'user'",
+                "UPDATE tasks SET conversation_id = $2 WHERE id = $1",
+                "UPDATE approvals SET conversation_id = $2 WHERE task_id = $1",
+            ):
+                await conn.execute(update, task_id, conversation_id)
+            await conn.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
+            )
+
     async def list_messages(
         self, conversation_id: str, limit: int = 100, cursor: str | None = None
     ) -> tuple[list[s.ChatMessage], str | None]:
@@ -648,15 +663,17 @@ class PostgresStore:
         return task
 
     async def list_tasks(
-        self, status: s.TaskStatus | None = None, limit: int = 50
+        self, status: s.TaskStatus | None = None, limit: int = 50, *, kind: str | None = None
     ) -> list[s.Task]:
         rows = await self.pool.fetch(
             """
-            SELECT * FROM tasks WHERE $1::text IS NULL OR status = $1
+            SELECT * FROM tasks
+            WHERE ($1::text IS NULL OR status = $1) AND ($3::text IS NULL OR kind = $3)
             ORDER BY created_at DESC LIMIT $2
             """,
             status.value if status else None,
             limit,
+            kind,
         )
         return [s.Task(**r) for r in rows]
 
@@ -700,7 +717,8 @@ class PostgresStore:
             )
             await conn.execute(
                 """
-                UPDATE tasks SET status = 'waiting_approval', approval_id = $2, title = $3,
+                UPDATE tasks SET status = 'waiting_approval', approval_id = $2,
+                                 title = CASE WHEN kind = 'background' THEN title ELSE $3 END,
                                  updated_at = now()
                 WHERE id = $1
                 """,

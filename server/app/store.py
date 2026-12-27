@@ -188,6 +188,13 @@ class Store(Protocol):
         file_ids: list[str] | None = None,
     ) -> s.ChatMessage: ...
 
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        """작업용 대화에서 한 태스크의 답과 툴 기록, 태스크, 승인을 대화로 한 번에 옮긴다.
+
+        사용자 메시지로 적은 지시는 옮기지 않는다.
+        """
+        ...
+
     async def list_messages(
         self, conversation_id: str, limit: int = 100, cursor: str | None = None
     ) -> tuple[list[s.ChatMessage], str | None]:
@@ -203,7 +210,7 @@ class Store(Protocol):
     async def update_task(self, task_id: str, **fields: Any) -> s.Task: ...
 
     async def list_tasks(
-        self, status: s.TaskStatus | None = None, limit: int = 50
+        self, status: s.TaskStatus | None = None, limit: int = 50, *, kind: str | None = None
     ) -> list[s.Task]: ...
 
     async def list_unfinished_tasks(self) -> list[s.Task]: ...
@@ -220,7 +227,10 @@ class Store(Protocol):
         arguments: dict[str, Any],
         ttl_seconds: int,
     ) -> s.Approval:
-        """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다."""
+        """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다.
+
+        태스크의 제목은 승인 요약이 된다. 맡긴 일(background)은 목록에 보일 제목을 그대로 둔다.
+        """
         ...
 
     async def get_approval(self, approval_id: str) -> s.Approval: ...
@@ -679,6 +689,23 @@ class InMemoryStore:
             entry.updated_at = message.created_at
         return message
 
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        there = {"conversation_id": conversation_id}
+        target = self.messages_by_conversation.setdefault(conversation_id, [])
+        for message in list(self.messages.values()):
+            if message.task_id == task_id and message.role != "user":
+                self.messages_by_conversation[message.conversation_id].remove(message.id)
+                target.append(message.id)
+                self.messages[message.id] = message.model_copy(update=there)
+        target.sort(key=lambda i: self.messages[i].created_at)
+        self.tasks[task_id] = self.tasks[task_id].model_copy(update=there)
+        for approval in list(self.approvals.values()):
+            if approval.task_id == task_id:
+                self.approvals[approval.id] = approval.model_copy(update=there)
+        entry = self.conversations.get(conversation_id)
+        if entry is not None:
+            entry.updated_at = utcnow()
+
     async def list_messages(
         self, conversation_id: str, limit: int = 100, cursor: str | None = None
     ) -> tuple[list[s.ChatMessage], str | None]:
@@ -775,10 +802,14 @@ class InMemoryStore:
         done = {s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED}
         return [t for t in self.tasks.values() if t.status not in done]
 
-    async def list_tasks(self, status: s.TaskStatus | None = None, limit: int = 50) -> list[s.Task]:
+    async def list_tasks(
+        self, status: s.TaskStatus | None = None, limit: int = 50, *, kind: str | None = None
+    ) -> list[s.Task]:
         items = list(self.tasks.values())
         if status is not None:
             items = [t for t in items if t.status == status]
+        if kind is not None:
+            items = [t for t in items if t.kind == kind]
         items.sort(key=lambda t: t.created_at, reverse=True)
         return items[:limit]
 
@@ -810,11 +841,12 @@ class InMemoryStore:
             expires_at=now + timedelta(seconds=ttl_seconds),
         )
         self.approvals[approval.id] = approval
+        task = self.tasks[task_id]
         await self.update_task(
             task_id,
             status=s.TaskStatus.WAITING_APPROVAL,
             approval_id=approval.id,
-            title=summary[:60],
+            title=task.title if task.kind == "background" else summary[:60],
         )
         self._audit(
             "system",

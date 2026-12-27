@@ -171,7 +171,7 @@ class ConversationList(APIModel):
 
 class Task(APIModel):
     id: str
-    kind: Literal["chat", "tool", "approval"]
+    kind: Literal["chat", "tool", "approval", "background"]
     status: TaskStatus
     conversation_id: str | None = None
     title: str | None = None
