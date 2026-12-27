@@ -53,6 +53,8 @@ def build_client(**overrides: object) -> TestClient:
         "force_stub_models": True,
         "scheduler_enabled": False,
         "tidy_enabled": False,
+        # 답을 붙잡아 두는 시험이 끌 때마다 기다리지 않게 한다.
+        "shutdown_wait_seconds": 0,
         **overrides,
     }
     settings = Settings(_env_file=None, api_token=TOKEN, **options)
