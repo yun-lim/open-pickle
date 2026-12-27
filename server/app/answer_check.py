@@ -15,7 +15,7 @@ from .tools.addresses import KnownAddresses, find_addresses
 
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
-NOT_SEARCHED = "⚠️ 이번에는 찾아보지 않고 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
+NOT_SEARCHED = "⚠️ 이번에는 찾아보지 못한 채 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
 UNSEEN = "(열어 보지 못한 주소)"
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
@@ -46,6 +46,11 @@ _NOT_FOUND = re.compile(
     rf"못 ?찾|찾지(?:는|도)? ?못|찾을 수(?:는|가)? ?없|(?:검색|(?:찾아|뒤져|살펴) ?(?:봤|보았|보니)).*{_NONE}"
 )
 _NOT_ON_RECORD = re.compile(rf"(?:기록|기억(?:에|엔)|대화(?:에|엔| ?내용| ?내역)).*{_NONE}")
+# 바깥을 찾아봤으면 "눈이 온 기록은 없습니다" 는 그 결과일 수 있다. 사용자와의 기록이 분명한 말만 본다.
+_NOT_ON_OUR_RECORD = re.compile(
+    r"(?:(?:지난|이전|저번|앞선|예전|우리|나눈) ?대화|대화 ?(?:기록|요약)|기억(?:에|엔)(?! ?남)|"
+    rf"(?<![가-힣])제 ?기록|^\W*기록에(?:서|는|도)? ?(?=못|안|없|찾|남아)).*{_NONE}"
+)
 # 사용자가 준 글에 없다는 말은 읽기만 하면 알 수 있다.
 _IN_GIVEN_TEXT = re.compile(
     r"주신|(?:글|본문|문서|파일|첨부|사진|이미지|코드|표|(?:이|위|아래) ?(?:기록|대화|목록|내용))(?:에|엔)"
@@ -55,6 +60,8 @@ _OUTSIDE = frozenset(
     ("web_search", "places_search", "directions", "get_weather", "get_current_time")
     + ("browser_open_url", "browser_visit", "browser_look", "browser_act")
 )
+# 오류로 끝났으면 찾아본 것이 아니다. 페이지나 파일은 열지 못한 것도 못 찾았다는 말의 근거가 된다.
+RECORD_SEARCHES = frozenset(("memory_search", "file_search"))
 # 여기 적은 주소는 읽고 확인했다는 뜻이다.
 _CITES = re.compile(r"(?:출처|근거)")
 # '출처:' 아래에 주소를 늘어놓은 줄.
@@ -79,15 +86,22 @@ class Doubts:
     links: tuple[str, ...] = ()
     # 찾아보지 않고 없다고 한 문장
     unsearched: str = ""
+    # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지
+    looked: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.links or self.unsearched)
 
-    def note(self, done: Iterable[str]) -> str:
-        """모델에 보낼 확인 요청."""
+    def note(self, done: Iterable[str], changed: bool = False) -> str:
+        """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 다시 바꾸지 못하게 한다."""
         lines = ["[답 확인] 방금 쓴 답을 실제 기록과 맞춰 봤다. 사용자는 이 확인을 모른다."]
+        titles = ", ".join(dict.fromkeys(done)) or "없음"
+        if changed:
+            lines.append(
+                f"- 이번 요청에서 이미 실행된 툴: {titles}. 등록·전송·저장처럼 바꾼 일은 끝났으므로 다시 하지 않고, "
+                "다시 쓰는 답에도 한 일로 적는다."
+            )
         if self.claim:
-            titles = ", ".join(dict.fromkeys(done)) or "없음"
             lines.append(
                 f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
@@ -116,7 +130,7 @@ class Doubts:
         for link in self.links:
             answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
         facts = [NOTHING_DONE] if self.claim else []
-        facts += [NOT_SEARCHED] if self.unsearched else []
+        facts += [NOT_SEARCHED] if self.unsearched and not self.looked else []
         return "\n\n".join([answer.rstrip(), *facts]) if facts else answer
 
 
@@ -156,19 +170,23 @@ def find_doubts(
         "" if changed else find_claim(answer),
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
+        bool(_searched(looked or ())),
     )
+
+
+def _searched(looked: Collection[str]) -> set[str]:
+    """시각을 본 것은 무엇을 찾아본 것이 아니다."""
+    return set(looked) - {"get_current_time"}
 
 
 def _find_unsearched(answer: str, looked: Collection[str]) -> str:
     """찾아보지 않고 없다거나 못 찾았다고 한 첫 문장."""
-    anywhere = set(looked) - {"get_current_time"}
-    records = anywhere - _OUTSIDE
+    anywhere = _searched(looked)
+    if anywhere - _OUTSIDE:
+        return ""
+    suspects = [_NOT_ON_OUR_RECORD] if anywhere else [_NOT_ON_RECORD, _NOT_FOUND]
     for sentence in _SENTENCE.findall(_CODE.sub(" ", answer)):
-        if _IN_GIVEN_TEXT.search(sentence):
-            continue
-        if (not records and _NOT_ON_RECORD.search(sentence)) or (
-            not anywhere and _NOT_FOUND.search(sentence)
-        ):
+        if not _IN_GIVEN_TEXT.search(sentence) and any(x.search(sentence) for x in suspects):
             return sentence.strip(" *#>-_\n")
     return ""
 
