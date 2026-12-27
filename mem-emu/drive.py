@@ -69,7 +69,7 @@ def field(value):
     x, y = center(n); sh("input", "tap", str(x), str(y)); time.sleep(.8); sh("input", "keyevent", "KEYCODE_MOVE_END"); sh("input", "text", value); time.sleep(1); hide()
 def opened(): tap("^서버 연결 설정$"); time.sleep(1.5); shot("01-settings"); tap("^기억 관리$"); time.sleep(3)
 def main():
-    sh("pm", "clear", PKG); adb("reverse", "tcp:8000", "tcp:8000"); sh("run-as", PKG, "mkdir", "-p", "shared_prefs"); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+    sh("pm", "clear", PKG); adb("reverse", "tcp:8000", "tcp:8000"); sh("run-as", PKG, "mkdir", "-p", "shared_prefs"); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); sh("dumpsys", "deviceidle", "whitelist", "+" + PKG)
     start(); opened(); shot("02-empty"); s = seen(); log("an empty list says so", any("저장된 기억이 없습니다" in x for x in s), s); tap("^닫기$")
     for t in ("땅콩(Peanut) 알레르기가 있다", "매운 음식을 잘 못 먹는다", "사는 곳은 파주 운정이고 주로 자동차로 이동한다. 자동차 보험은 눈길 사고를 보장하지 않아서 눈이 오는 날에는 버스나 택시를 먼저 알려 주면 좋겠다. 병원은 점심시간과 주차 되는지를 꼭 같이 확인해 준다."): api("POST", "/memories", {"content": t}); time.sleep(1)
     opened(); shot("03-list"); s = seen(); log("saved memories are listed with their time", sum(bool(re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d$", x)) for x in s) >= 1 and any("땅콩" in x for x in s) and any("매운" in x for x in s), s)
