@@ -198,6 +198,29 @@ class HandoverSessionTest {
         assertEquals(listOf("hov_1"), handovers.waiting.map { it.id })
     }
 
+    @Test fun `a notification opens its handover once the list confirms it`() = runTest {
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf(null), told::add)
+        handovers.open("hov_2")
+        status = { 0 }
+        handovers.sync()
+        assertNull(handovers.opened)
+        status = { 200 }
+        listed = "[${handoverJson("hov_1")},${handoverJson("hov_2")}]"
+        handovers.sync()
+        assertEquals("hov_2", handovers.opened?.id)
+        assertTrue(told.isEmpty())
+    }
+
+    @Test fun `a notification for a handover that already ended says so once`() = runTest {
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf(null), told::add)
+        handovers.open("hov_1")
+        repeat(2) { handovers.sync() }
+        assertNull(handovers.opened)
+        assertEquals(listOf("시간이 지났거나 이미 끝난 확인입니다."), told)
+    }
+
     @Test fun `giving up from the card removes it only when the server knows`() = runTest {
         listed = "[${handoverJson("hov_1")}]"
         val told = mutableListOf<String>()

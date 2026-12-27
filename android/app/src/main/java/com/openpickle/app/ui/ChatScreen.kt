@@ -83,6 +83,7 @@ private const val SEEK_PAGES = 4
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
+ * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  */
 @Composable
 internal fun ChatScreen(
@@ -92,6 +93,8 @@ internal fun ChatScreen(
     modifier: Modifier = Modifier,
     openTask: String? = null,
     onTaskOpened: () -> Unit = {},
+    openHandover: String? = null,
+    onHandoverOpened: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -715,6 +718,11 @@ internal fun ChatScreen(
     HandoverScreen(handovers)
     // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
     LaunchedEffect(openTask) { if (openTask != null) handovers.close() }
+    LaunchedEffect(openHandover) {
+        if (openHandover == null) return@LaunchedEffect
+        handovers.open(openHandover)
+        onHandoverOpened()
+    }
 
     if (showAttach) {
         AttachSheet(

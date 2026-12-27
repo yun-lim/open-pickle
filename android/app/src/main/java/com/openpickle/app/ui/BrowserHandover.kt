@@ -110,7 +110,7 @@ internal fun HandoverCards(handovers: BrowserHandovers) {
         remaining = remainingTime(handover),
         others = handovers.waiting.size - 1,
         canceling = canceling == handover.id,
-        onOpen = { handovers.open(handover) },
+        onOpen = { handovers.open(handover.id) },
         onCancel = {
             canceling = handover.id
             scope.launch {

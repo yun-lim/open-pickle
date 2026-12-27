@@ -36,8 +36,9 @@ internal class BrowserHandovers(
 
     val opened: Handover? get() = waiting.firstOrNull { it.id == openedId.value }
 
-    fun open(handover: Handover) {
-        openedId.value = handover.id
+    /** 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다. */
+    fun open(id: String) {
+        openedId.value = id
     }
 
     fun close() {
@@ -56,9 +57,11 @@ internal class BrowserHandovers(
             // 읽는 사이 이벤트로 바뀌었으면 늦은 목록으로 덮지 않고 다시 읽는다.
             val current = waiting === known
             if (current) {
-                val before = opened
                 waiting = listed
-                if (before != null && opened == null) onStatus(ENDED)
+                if (openedId.value != null && opened == null) {
+                    close()
+                    onStatus(ENDED)
+                }
             }
         } while (!current)
     }
@@ -101,6 +104,7 @@ internal class BrowserHandovers(
     private fun remove(id: String, text: String) {
         if (waiting.none { it.id == id }) return
         waiting = waiting.filter { it.id != id }
+        if (openedId.value == id) close()
         onStatus(text)
     }
 }
