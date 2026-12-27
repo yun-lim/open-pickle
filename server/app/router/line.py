@@ -35,8 +35,9 @@ working_on: ContextVar[Work] = ContextVar("working_on", default=Work.CHAT)
 CUTTABLE = frozenset({Work.JOB, Work.TIDY})
 # 한 요청을 이만큼 끊었으면 바로 끊지 않고 끝나기를 기다린다.
 MAX_CUTS = 3
-# 채팅이 이만큼(초) 기다렸으면 채팅이 아닌 요청은 몇 번을 끊었든, 무슨 일이든 끊는다.
-CHAT_WAIT_SECONDS = 15.0
+# 채팅이 기다리는데 이만큼(초) 조각이 하나도 오지 않은 요청은 채팅이 아니면 몇 번을 끊었든, 무슨 일이든 끊는다.
+# 오고 있는 답은 끊지 않는다. 길어서 오래 걸리는 답을 끊으면 다시 보내도 같은 까닭으로 또 끊겨 끝내지 못한다.
+SILENT_SECONDS = 15.0
 
 
 class _Answer:
@@ -88,11 +89,20 @@ class _Place:
         self.reader: asyncio.Task[None]
         self.cut = False
         self.cuts = 0
-        # 채팅이 오래 기다려서 끊겼는지
-        self.overdue = False
+        # 보낸 때나 마지막 조각이 온 때
+        self.heard_at = 0.0
+        # 조각이 오지 않아서 끊겼는지
+        self.silent = False
 
 
 _place: ContextVar[_Place | None] = ContextVar("place", default=None)
+
+
+def heard() -> None:
+    """모델 서버가 조각을 보낼 때마다 부른다. 툴 인자처럼 다 모은 뒤에 넘기는 조각도 센다."""
+    place = _place.get()
+    if place is not None:
+        place.heard_at = asyncio.get_running_loop().time()
 
 
 @asynccontextmanager
@@ -146,8 +156,8 @@ class ModelLine:
                 await asyncio.gather(place.reader, return_exceptions=True)
             place.cuts += 1
             logger.info("%s request was cut for a chat, sending it again", place.work.name.lower())
-            if clock is not None and when is not None and not place.overdue:
-                # 끊겨서 버린 시간은 넣지 않는다. 채팅이 오래 기다려 끊었을 때는 넣는다. 그래야 답이 멈춘 요청이
+            if clock is not None and when is not None and not place.silent:
+                # 끊겨서 버린 시간은 넣지 않는다. 조각이 오지 않아 끊었을 때는 넣는다. 그래야 답이 멈춘 요청이
                 # 끝없이 되풀이되지 않고 자기 상한에서 끝난다.
                 clock.reschedule(when + loop.time() - began)
 
@@ -177,20 +187,16 @@ class ModelLine:
         self._call_next()
         if place.turn.done():
             return
-        overdue = None
-        if place.work is Work.CHAT:
-            self._cut_one()
-            overdue = loop.call_later(CHAT_WAIT_SECONDS, self._cut_one, True)
         clock = place.clock
         when = clock.when() if clock is not None else None
         began = loop.time()
         if clock is not None:
             clock.reschedule(None)
         try:
+            while place.work is Work.CHAT and not place.turn.done():
+                await asyncio.wait({place.turn}, timeout=self._make_room())
             await place.turn
         finally:
-            if overdue is not None:
-                overdue.cancel()
             if clock is not None and when is not None:
                 clock.reschedule(when + loop.time() - began)
 
@@ -215,22 +221,20 @@ class ModelLine:
                     return
             self._waiting.remove(place)
             self._sending.append(place)
+            place.heard_at = asyncio.get_running_loop().time()
             if not place.turn.done():
                 place.turn.set_result(None)
 
-    def _cut_one(self, overdue: bool = False) -> None:
-        places = [
-            place
-            for place in self._sending
-            if not place.cut
-            and (
-                place.work is not Work.CHAT
-                if overdue
-                else place.work in CUTTABLE and place.cuts < MAX_CUTS
-            )
-        ]
-        if places:
+    def _make_room(self) -> float:
+        """기다리는 채팅을 위해 요청 하나를 끊는다. 끊어도 되는 것이 새로 생겼는지 다시 볼 때까지의 시간(초)을 돌려준다."""
+        now = asyncio.get_running_loop().time()
+        others = [p for p in self._sending if p.work is not Work.CHAT and not p.cut]
+        at_once = [p for p in others if p.work in CUTTABLE and p.cuts < MAX_CUTS]
+        silent = [p for p in others if p.heard_at + SILENT_SECONDS <= now]
+        if places := at_once or silent:
             place = max(places, key=lambda place: place.order)
             place.cut = True
-            place.overdue = overdue
+            place.silent = not at_once
             place.reader.cancel()
+        waits = [p.heard_at + SILENT_SECONDS - now for p in others if p not in silent]
+        return min(waits, default=SILENT_SECONDS)

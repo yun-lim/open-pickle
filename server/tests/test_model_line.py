@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import selectors
 from contextlib import aclosing
 
 import httpx
@@ -46,6 +47,9 @@ class Reply(httpx.AsyncByteStream):
 
     async def __aiter__(self):
         yield self.parts[0]
+        for _ in range(self.server.flows.get(self.asked, 0)):
+            await asyncio.sleep(1)
+            yield self.server.piece
         await asyncio.sleep(self.server.takes.get(self.asked, 0.001))
         if self.asked in self.server.held:
             await self.server.held[self.asked].wait()
@@ -62,12 +66,15 @@ class OneAtATime(httpx.AsyncBaseTransport):
     """앞의 답을 다 보내기 전에 또 물으면 429 를 주는 모델 서버.
 
     hold 에 넣은 말에는 앞부분만 답하고 let_go 할 때까지 붙잡아 둔다. replies 에 없는 말은 되풀이해 답한다.
+    flows 에 넣은 말에는 그 초만큼 1초에 한 조각씩 보내며 답한다.
     """
+
+    piece = event(delta={"content": "…"})
 
     def __init__(self, limit=1):
         self.limit, self.open, self.refused = limit, 0, 0
         self.asked, self.bodies, self.held, self.replies = [], [], {}, {}
-        self.takes = {}
+        self.takes, self.flows = {}, {}
 
     def hold(self, *texts):
         self.held.update({text: asyncio.Event() for text in texts})
@@ -257,13 +264,13 @@ async def test_an_answer_keeps_only_one_place_for_its_next_step():
 @pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
 async def test_a_chat_that_waited_long_cuts_anything_but_a_chat(work, monkeypatch):
     monkeypatch.setattr(line, "MAX_CUTS", 0)
-    monkeypatch.setattr(line, "CHAT_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(line, "SILENT_SECONDS", 0.1)
     server, router = model()
     loop = asyncio.get_running_loop()
     server.hold("멈춘 일")
+    began = loop.time()
     stuck = start(router, "멈춘 일", work)
     await until(lambda: server.asked)
-    began = loop.time()
     assert await ask(router, "채팅") == "채팅에 답함"
     assert 0.1 <= loop.time() - began < 0.5
     server.let_go("멈춘 일")
@@ -286,7 +293,7 @@ async def keep_chatting(router, work):
 
 @pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
 async def test_work_is_finished_even_if_chats_never_stop(work, monkeypatch):
-    monkeypatch.setattr(line, "CHAT_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(line, "SILENT_SECONDS", 0.5)
     server, router = model()
     server.takes["뒤에서 하는 일"] = 0.1
     behind = start(router, "뒤에서 하는 일", work)
@@ -301,7 +308,7 @@ async def test_work_is_finished_even_if_chats_never_stop(work, monkeypatch):
 async def test_work_that_hangs_ends_at_its_own_limit_even_if_chats_keep_cutting_it(
     work, monkeypatch
 ):
-    monkeypatch.setattr(line, "CHAT_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(line, "SILENT_SECONDS", 0.1)
     server, router = model()
     server.hold("멈춘 일")
 
@@ -318,6 +325,91 @@ async def test_work_that_hangs_ends_at_its_own_limit_even_if_chats_keep_cutting_
     assert server.asked.count("멈춘 일") <= line.MAX_CUTS + 4
     assert longest < 0.3 and server.refused == 0
     assert await ask(router, "다음") == "다음에 답함"
+
+
+class SkipWaiting(selectors.DefaultSelector):
+    """기다릴 일만 남으면 기다리지 않고 시계를 그만큼 앞으로 돌린다. 그래서 180초짜리 일도 바로 끝난다."""
+
+    now = 0.0
+
+    def select(self, timeout=None):
+        ready = super().select(0)
+        if not ready and timeout:
+            self.now += timeout
+        return ready
+
+
+def run_fast(scene):
+    def make_loop():
+        clock = SkipWaiting()
+        loop = asyncio.SelectorEventLoop(clock)
+        loop.time = lambda: clock.now
+        return loop
+
+    with asyncio.Runner(loop_factory=make_loop) as runner:
+        return runner.run(scene)
+
+
+async def overlap(work, looks, answer, limit, chat_steps, gap, piece=OneAtATime.piece):
+    """뒤에서 하는 일(6초짜리 요청 looks 번 뒤에 answer 초짜리 답)과 이어지는 채팅(3초짜리 요청 chat_steps 번)을 겹친다.
+
+    툴은 2초 걸리고 채팅은 gap 초 쉬고 이어진다. 일이 끝난 시각, 답을 보낸 횟수, 가장 오래 걸린 채팅을 돌려준다.
+    """
+    server, router = model()
+    server.piece = piece
+    server.flows = {"찾기": 6, "긴 답": answer, "채팅": 3}
+    loop = asyncio.get_running_loop()
+
+    async def run():
+        working_on.set(work)
+        async with asyncio.timeout(limit) as clock:
+            for _ in range(looks):
+                await ask(router, "찾기", clock=clock)
+                await asyncio.sleep(2)
+            await ask(router, "긴 답", clock=clock)
+        return loop.time()
+
+    behind = asyncio.create_task(run())
+    await asyncio.sleep(1)
+    longest = 0.0
+    while not behind.done():
+        began = loop.time()
+        async with answering():
+            for step in range(chat_steps):
+                await asyncio.sleep(2 if step else 0)
+                await ask(router, "채팅")
+        longest = max(longest, loop.time() - began)
+        await asyncio.wait({behind}, timeout=gap)
+    assert server.refused == 0
+    return await behind, server.asked.count("긴 답"), longest
+
+
+# ended_before, chat_before 는 15초 규칙이 없던 #123 의 줄에서 같은 겹침을 돌린 값(초)이다.
+@pytest.mark.parametrize(
+    ("answer", "chat_steps", "gap", "ended_before", "chat_before"),
+    [(20, 5, 10, 38, 50), (25, 6, 5, 43, 60), (30, 4, 10, 48, 55), (30, 2, 5, 48, 33), (40, 3, 20, 58, 60)],
+)
+def test_a_long_answer_that_keeps_coming_is_not_cut(
+    answer, chat_steps, gap, ended_before, chat_before
+):
+    ended, sent, longest = run_fast(overlap(Work.SCHEDULE, 2, answer, 180, chat_steps, gap))
+    assert sent == 1
+    assert ended <= ended_before + 0.1 and longest <= chat_before + 0.1
+
+
+@pytest.mark.parametrize(("work", "limit"), [(Work.JOB, 900), (Work.TIDY, 60)])
+def test_a_long_request_behind_chats_is_finished_within_its_limit(work, limit):
+    ended, sent, longest = run_fast(overlap(work, 0, 30, limit, 3, 10))
+    assert sent <= line.MAX_CUTS + 1
+    # #123 의 줄에서는 93초에 끝났고 가장 오래 걸린 채팅은 36초였다.
+    assert ended <= 93.1 and longest <= 36.1
+
+
+def test_pieces_that_are_not_shown_count_too():
+    """툴 인자는 다 모은 뒤에 넘기므로 받는 쪽에는 오래 아무것도 오지 않는다."""
+    piece = event(delta={"tool_calls": [{"index": 0, "function": {"arguments": " "}}]})
+    _, sent, _ = run_fast(overlap(Work.SCHEDULE, 0, 40, 180, 3, 10, piece))
+    assert sent == 1
 
 
 @pytest.mark.parametrize("work", list(Work))
