@@ -1,0 +1,102 @@
+"""about_me 툴: 비서가 자기 모델과 자기 앱에 대해 답할 때 보는 짧은 자료.
+
+모델은 자기 이름도, 사용자가 보는 화면도 모른다. 그래서 물으면 확신할 수 없다고 하거나 없는 설정 화면을 지어낸다.
+설정과 등록된 툴에서 알 수 있는 것은 그때그때 읽고, 앱 화면은 앱 코드(android)를 보고 적는다. 따옴표 안의 글자는
+화면에 나오는 그대로이고, 앱에 아직 있는지 tests/test_about_me.py 가 맞춰 본다. 키, 토큰, 주소는 넣지 않는다.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from ..connectors import Connector
+from ..router import Capability, ModelRouter, ToolSpec
+from ..schemas import RiskLevel
+from .registry import Tool, ToolRegistry
+
+NAME = "about_me"
+ABOUT_NOW = (
+    "[서버가 방금 읽은 네 정보다. 지난 답과 다르면 이쪽이 맞다. 물은 것만 골라 짧게 답하고, 여기 없는 것은 모른다고 "
+    "한다. 사용자가 너나 이 앱에 대해 물은 것이 아니면 무시한다]"
+)
+NOT_ABLE = "전화 걸기, 문자나 카카오톡 보내기, 폰의 다른 앱 조작, 그림 그리기, 소리로 답하기"
+APP_GUIDE = """[앱 화면] 안드로이드 앱이고 채팅 화면은 하나다.
+- 맨 위 '오픈 피클' 옆의 초록 점: 앱이 이 서버와 실시간으로 연결되어 있고 대화와 승인 목록까지 읽었다는 실제 연결 상태다. \
+연결이 끊기면 사라지고, 그 아래에 주황 점이나 빨간 점과 함께 '실시간 연결 중…', '연결 끊김', '연결할 수 없음' 같은 글이 \
+보인다. 모델이나 검색이 잘 되는지까지 보여 주는 것은 아니다.
+- 오른쪽 위 단추 '서버 연결 설정': 서버 주소와 토큰, '앱을 닫아도 알림 받기', '저장된 서버의 스케줄', '기억 관리', \
+'Google 연결', '볼트' 가 있다. 다른 설정 화면은 없고, 모델 이름, 버전, 지식 기준일을 보거나 바꾸는 곳도 없다.
+- 승인 카드: 승인이 필요한 일을 하기 전에 뜬다. 할 일과 '위험도', 남은 시간을 보고 '승인' 이나 '거절' 을 누른다.
+- 입력 칸: '파일 첨부' 는 사진, PDF, 글 파일을 한 번에 5개까지 보낸다. '받아쓰기' 는 말을 글로 옮긴다.
+- 답을 만드는 동안에는 '답을 준비하고 있습니다' 나 지금 쓰는 툴 이름(웹 검색 등)이 보인다.
+- 폰에 늘 떠 있는 '알림을 기다리고 있습니다': 앱을 닫아도 알림을 받으려고 서버에 연결해 두었다는 뜻이다."""
+
+_ITSELF = re.compile(
+    r"(?<![가-힣])(?:너(?:는|도|의|랑)?|넌|네(?=\s)|네가|니|니가|당신(?:은|이|의)?)(?![가-힣])|오픈 ?피클"
+)
+_IDENTITY = re.compile(
+    r"모델|버전|엔진|LLM|GPT|딥시크|deepseek|누구|정체|(?:뭐|뭘|무엇|무슨|어떤|어디까지)[^.?!\n]*(?:할|못)",
+    re.IGNORECASE,
+)
+_KNOWS_UNTIL = re.compile(
+    r"컷 ?오프|cut-?off|날리지|지식 ?기준|(?:학습|훈련)(?:한|된)? ?(?:데이터|시점|기준|날짜|때|게 ?언제)|언제까지 ?(?:학습|배[운웠])",
+    re.IGNORECASE,
+)
+_SCREEN = re.compile(r"(?<![가-힣])앱|화면|상단|맨 ?위|오른쪽 ?위|오픈 ?피클")
+_SHOWN = re.compile(
+    r"초록|녹색|주황|빨간|동그라미|(?<![가-힣])점(?:은|이|의|도)?(?![가-힣])|표시|아이콘|버튼|단추|메뉴|설정"
+)
+
+
+def asks_about_app(text: str) -> bool:
+    """비서의 모델이나 할 수 있는 일, 앱 화면을 묻는 말인지. 아닌 말에 자료가 붙어도 답은 달라지지 않는다."""
+    return bool(
+        _KNOWS_UNTIL.search(text)
+        or (_ITSELF.search(text) and _IDENTITY.search(text))
+        or (_SCREEN.search(text) and _SHOWN.search(text))
+    )
+
+
+def build_about_tool(
+    version: str, router: ModelRouter, tools: ToolRegistry, connectors: Mapping[str, Connector]
+) -> Tool:
+    async def about_me(_arguments: dict[str, Any]) -> str:
+        first, *others = [p.model for p in router.resolve(Capability.TOOL_CALLING)]
+        spare = f" (안 되면 {', '.join(others)})" if others else ""
+        accounts = [await connector.status() for connector in connectors.values()]
+        return "\n".join(
+            [
+                "[나]",
+                f"- 지금 쓰는 모델의 정확한 이름: {first}{spare}. 서버 설정에 적힌 그대로이고, 서버 설정에서만 바꾼다",
+                f"- 서버 버전: {version}",
+                "- 지식 기준일(컷오프): 서버에도 적혀 있지 않아 모른다. 날짜를 짐작하지 말고 모른다고 한 뒤, 바뀌는 "
+                "사실은 찾아보고 답한다고 알린다",
+                f"[할 수 있는 일] {', '.join(t.title or t.spec.name for t in tools.tools)}",
+                *(
+                    f"- {a.title} 일정, 메일, 할 일은 "
+                    + (
+                        f"앱의 '{a.title} 연결' 에서 계정을 연결해야 할 수 있다"
+                        if a.configured
+                        else "이 서버에 설정되어 있지 않아 할 수 없다"
+                    )
+                    for a in accounts
+                    if not a.connected
+                ),
+                f"[할 수 없는 일] 위에 없는 일은 할 수 없다. 예: {NOT_ABLE}",
+                APP_GUIDE,
+                "키, 토큰, 서버 주소는 여기 없고 말하지도 않는다. 서버 주소와 토큰은 사용자가 '서버 연결 설정' 에서 본다.",
+            ]
+        )
+
+    return Tool(
+        ToolSpec(
+            NAME,
+            "내(오픈 피클) 모델 이름, 서버 버전, 지식 기준일, 할 수 있는 일과 없는 일, 앱 화면의 표시와 단추가 무엇인지 "
+            "읽는다. 나나 이 앱에 대해 물으면 짐작하지 말고 먼저 부른다.",
+            {"type": "object", "properties": {}},
+        ),
+        RiskLevel.LOW,
+        about_me,
+        title="내 정보 확인",
+    )

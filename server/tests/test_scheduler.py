@@ -17,6 +17,7 @@ from app.scheduler import SchedulerService, compute_next_run_at
 from app.schemas import Schedule, ScheduleType
 from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.registry import ToolError
+from app.tools.schedules import asked_at
 
 from .conftest import build_client, needs_postgres
 from .test_runtime import decide, wait_for_task, wait_until_idle
@@ -1037,6 +1038,73 @@ def test_agent_tool_loop_creates_schedule_after_approval(client):
         "ok": True,
         "approval_id": approval_id,
     } in [e["detail"] for e in audit]
+
+
+REMINDER = {"title": "빨래", "prompt": "빨래 꺼내기", "schedule_type": "once"}
+
+
+@pytest.mark.parametrize(
+    ("asked_ago", "minutes", "expected"),
+    # 부탁한 때부터 센다. 늦게 승인해 이미 지났으면 바로 알린다.
+    [(90, 2, 30), (0, 90, 5400), (300, 2, 0), (0, 0.5, 30)],
+)
+def test_minutes_from_now_are_counted_from_when_it_was_asked(client, asked_ago, minutes, expected):
+    async def create():
+        asked_at.set(datetime.now(UTC) - timedelta(seconds=asked_ago))
+        tool = client.app.state.runtime.tools.get("create_schedule")
+        # 모델이 함께 적은 시각은 쓰지 않는다.
+        arguments = {**REMINDER, "after_minutes": minutes, "run_at": "2020-01-01T00:00:00Z"}
+        await tool.check(arguments)
+        return json.loads(await tool.handler(arguments))
+
+    created = call(client, create)
+    left = (datetime.fromisoformat(created["run_at"]) - datetime.now(UTC)).total_seconds()
+    assert expected - 5 < left < expected + 5
+
+
+@pytest.mark.parametrize("minutes", [0, -3, "2", True, float("nan"), 10**9])
+def test_a_wrong_number_of_minutes_is_refused_before_approval(client, minutes):
+    tool = client.app.state.runtime.tools.get("create_schedule")
+    with pytest.raises(ToolError, match="after_minutes"):
+        call(client, tool.check, {**REMINDER, "after_minutes": minutes})
+
+
+def test_the_approval_shows_the_time_the_server_counted(client):
+    runtime = client.app.state.runtime
+    arguments = json.dumps({**REMINDER, "after_minutes": 2})
+    runtime.router = ScriptedRouter(
+        ToolCall(id="call_1", name="create_schedule", arguments=arguments), "2분 뒤에 알릴게요."
+    )
+    before = datetime.now(UTC)
+    accepted = client.post(
+        "/api/v1/chat/messages", json={"text": "2분 뒤에 빨래 꺼내라고 알려 줘"}
+    ).json()
+    waiting = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    after = datetime.now(UTC)
+    summary = client.get(f"/api/v1/approvals/{waiting['approval_id']}").json()["summary"]
+    time.sleep(1)
+    decide(client, waiting["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    (schedule,) = client.get(SCHEDULES_URL).json()["items"]
+    run_at = datetime.fromisoformat(schedule["run_at"])
+    assert before <= run_at - timedelta(minutes=2) <= after
+    assert f"{run_at.astimezone(KST):%H:%M} · 빨래" in summary
+
+
+def test_a_schedule_can_be_moved_to_minutes_from_now(client):
+    created = create_schedule(client)
+    tool = client.app.state.runtime.tools.get("update_schedule")
+    change = {
+        "schedule_id": created["id"],
+        "current_title": created["title"],
+        "schedule_type": "once",
+        "after_minutes": 10,
+    }
+    assert "분" not in tool.describe(change) and created["title"] in tool.describe(change)
+    call(client, tool.check, change)
+    moved = json.loads(call(client, tool.handler, change))
+    left = datetime.fromisoformat(moved["next_run_at"]) - datetime.now(UTC)
+    assert timedelta(minutes=9) < left <= timedelta(minutes=10)
 
 
 def test_agent_create_schedule_rejected_creates_nothing(client):
