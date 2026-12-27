@@ -40,7 +40,14 @@ DESCRIPTION_CLIP = 500
 MAX_REMINDERS = 5
 MAX_REMINDER_MINUTES = 40_320  # 4주. Google 의 상한
 RECURRENCE = re.compile(r"FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[0-9A-Z,+-]+)*")
-ONLINE = re.compile(r"온라인|화상|zoom|https?://", re.IGNORECASE)
+ONLINE = re.compile(
+    r"온라인|비대면|화상 ?(?:회의|통화|미팅|면접|상담|수업|강의)(?!실)|"
+    r"^(?:화상|유선|전화)(?:\s|$|회의|통화|미팅|면접|상담)|(?<![가-힣])(?:줌|구글 ?미트|팀즈|웨벡스)(?![가-힣])|"
+    r"\b(?:zoom|google meet|teams|webex|skype)\b|https?://",
+    re.IGNORECASE,
+)
+# "강남파이낸스센터 12층" 과 "강남파이낸스센터 7층 회의실" 은 같은 건물이다.
+_ROOM = re.compile(r"\s+(?:지하\s?|B)?\d+\s?(?:층|호)(?:\s.*)?$|\s+", re.IGNORECASE)
 
 Moment = date | datetime
 
@@ -128,7 +135,9 @@ def _show(moment: Moment) -> str:
 
 
 def _must_travel(here: str, there: str) -> bool:
-    return bool(here and there) and here != there and not ONLINE.search(f"{here}\n{there}")
+    if not here.strip() or not there.strip() or ONLINE.search(here.strip()) or ONLINE.search(there.strip()):
+        return False
+    return _ROOM.sub("", here) != _ROOM.sub("", there)
 
 
 def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
@@ -153,7 +162,7 @@ def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
             )
             if minutes >= 0 and _must_travel(before[2], place):
                 shown["after_previous"] += (
-                    ". 장소가 다르고 이동 시간은 모름 (directions 에 "
+                    ". 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
                     f"leave_at {before[0]:%Y-%m-%dT%H:%M}, arrive_by {begins:%Y-%m-%dT%H:%M} 을 "
                     "넣으면 늦는지 알 수 있음)"
                 )
