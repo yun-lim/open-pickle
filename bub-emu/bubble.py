@@ -77,7 +77,7 @@ class Bubble(smoke.Device):
 
     def pill(self):
         """말풍선의 점이 있는 곳만 견준다."""
-        n = self.find("답을 준비하고 있습니다"); x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds"))); raw = self.adb("exec-out", "screencap")
+        n = next(x for x in self.nodes() if (x.get("content-desc") or "").startswith("답을 준비하고 있습니다")); x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds"))); raw = self.adb("exec-out", "screencap")
         w = int.from_bytes(raw[:4], "little"); head = len(raw) - w * int.from_bytes(raw[4:8], "little") * 4
         return b"".join(raw[head + (y * w + x1) * 4: head + (y * w + x1 + 70) * 4] for y in range(y1, y2))
 
