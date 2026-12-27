@@ -57,9 +57,11 @@ _NOT_ON_OUR_RECORD = re.compile(
 _IN_GIVEN_TEXT = re.compile(
     r"주신|(?:글|본문|문서|파일|첨부|사진|이미지|코드|표|(?:이|위|아래) ?(?:기록|대화|목록|내용))(?:에|엔)"
 )
+# 시각을 보거나 계산한 것은 무엇을 찾아본 것이 아니다.
+_NOT_A_SEARCH = frozenset(("get_current_time", "calculate"))
 # 지난 기록이 아니라 바깥을 보는 툴. 이것만 부르고 기록에 없다고 할 수는 없다.
 _OUTSIDE = frozenset(
-    ("web_search", "places_search", "directions", "get_weather", "get_current_time")
+    ("web_search", "places_search", "directions", "get_weather")
     + ("browser_open_url", "browser_visit", "browser_look", "browser_act")
 )
 # 오류로 끝났으면 찾아본 것이 아니다. 페이지나 파일은 열지 못한 것도 못 찾았다는 말의 근거가 된다.
@@ -180,8 +182,7 @@ def find_doubts(
 
 
 def _searched(looked: Collection[str]) -> set[str]:
-    """시각을 본 것은 무엇을 찾아본 것이 아니다."""
-    return set(looked) - {"get_current_time"}
+    return set(looked) - _NOT_A_SEARCH
 
 
 def _find_unsearched(answer: str, looked: Collection[str]) -> str:

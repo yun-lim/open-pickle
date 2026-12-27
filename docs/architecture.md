@@ -88,6 +88,7 @@
 | `app/router/model_router.py` | BYOK 프로바이더 인터페이스와 라우팅 | Stub/DeepSeek/GeminiLive 구현·스텁 |
 | `app/router/line.py` | 한 모델 서버로 가는 요청의 순서 (§3.3) | 동작 |
 | `app/tools/browser_worker.py` | Playwright 브라우저 자동화 | 인터페이스 + 기본 구현 (Day 6 승인 연동) |
+| `app/tools/calculator.py` | 돈, 비율, 날짜 계산 (§3.7) | 동작 |
 
 - **배포**: `docker compose up --build` → `api` + `postgres(pgvector/pgvector:pg16)` + `redis:7-alpine`.
 - **확장 지점**: 오케스트레이터(태스크 실행기), 툴 레지스트리, 스케줄러는 Week 2 에 별도 모듈로 분리한다.
@@ -263,6 +264,12 @@ embedding              (Week 3) 로컬 임베딩      → stub
 
 **툴 레지스트리** (Week 2): `name`, `description`, `parameters(JSON Schema)`, `risk(low|medium|high)`, `handler`.
 모델의 `tool_calling` 결과는 레지스트리에서 위험도를 확인한 뒤 승인 게이트를 통과해야 실행된다.
+
+**계산** (`calculate`, LOW): 모델이 암산한 금액은 같은 답 안에서도 달라질 수 있어, 식을 받아 서버가 `Decimal` 로 계산한다.
+- 사칙연산, 괄호, 거듭제곱, 퍼센트, `sum`, `avg`, `round`(5는 올림), `floor`, `ceil`, 날짜 차이와 날수 더하기. 날짜는 요일을 함께 돌려주고 `today` 는 한국의 오늘이다. 한 번에 식 10개까지 받는다.
+- 정해 둔 문법만 읽고 파이썬 코드로 실행하지 않는다. 식 500자, 숫자 30자리, 지수 10,000, 괄호와 부호 30겹, 값 10^30 을 넘으면 거절한다.
+- 뜻이 갈리는 식은 짐작하지 않고 다시 적게 한다. `10000 + 10%` 는 11,000 일 수도 10,000.1 일 수도 있다.
+- 나누어떨어지지 않으면 '약' 을 붙인다. 계산한 것은 기록이나 웹을 찾아본 것으로 치지 않는다(답 확인).
 
 **웹 읽기의 격리**: `browser_open_url` 은 별도 컨테이너의 Chromium 으로 페이지를 연다. 브라우저의 모든 통신(하위 프레임, 워커, WebSocket 포함)은 `app/tools/egress_proxy.py` 를 지난다. 프록시는 연결마다 허용 도메인과 공용 IP 인지 검사하고, 검사한 IP 로 바로 연결해 DNS 리바인딩을 막는다. 브라우저 컨테이너에는 비밀이 없고 내부 네트워크만 있어서 프록시를 거치지 않으면 밖으로 나갈 수 없다.
 
