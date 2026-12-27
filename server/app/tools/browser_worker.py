@@ -511,6 +511,27 @@ class _UrlGuard:
 Fetcher = Callable[[str, _UrlGuard], Awaitable[FetchedPage]]
 
 
+# A4 에서 좌우 여백(17mm 씩)을 뺀 너비 (CSS px)
+PDF_WIDTH = 665
+PDF_LANDSCAPE_WIDTH = 994
+# 낱말을 끊지 않을 때의 표 너비를 재서 쪽의 90% 안에 드는 모양을 고른다. 꽉 차면 칸마다 낱말 하나씩만 들어간다.
+# 보통 글자, 작은 글자, 가로 쪽 순서로 고르고, 가로 쪽에도 안 들어가는 표만 낱말을 끊는다.
+FIT_TABLES = """([tall, wide]) => {
+  const need = (table, look) => {
+    table.className = look;
+    table.style.width = 'min-content';
+    const width = table.offsetWidth;
+    table.style.width = '';
+    return width;
+  };
+  const fits = (table, page) => ['', 'small'].some(look => need(table, look) <= page * 0.9);
+  const tables = [...document.querySelectorAll('table')];
+  if (tables.every(table => fits(table, tall))) return false;
+  for (const table of tables) {
+    if (!fits(table, wide) && need(table, 'small') > wide) table.className = 'small tight';
+  }
+  return true;
+}"""
 PDF_FOOTER = (
     '<div style="width:100%;font-size:8px;color:#777;text-align:center">'
     '<span class="pageNumber"></span> / <span class="totalPages"></span></div>'
@@ -661,7 +682,7 @@ class WebPageReader:
         return _UrlGuard(self.allowed_domains, resolver=self._resolver)
 
     async def print_pdf(self, html: str) -> bytes:
-        """HTML 을 A4 PDF 로 만든다. 스크립트와 통신은 모두 막는다."""
+        """HTML 을 A4 PDF 로 만든다. 스크립트와 통신은 모두 막는다. 넓은 표가 있으면 가로로 놓는다."""
         browser = await self._ensure_browser()
         try:
             async with asyncio.timeout(self.timeout_ms / 1000):
@@ -669,8 +690,10 @@ class WebPageReader:
                 try:
                     page = await context.new_page()
                     await page.set_content(html)
+                    landscape = await page.evaluate(FIT_TABLES, [PDF_WIDTH, PDF_LANDSCAPE_WIDTH])
                     return await page.pdf(
                         format="A4",
+                        landscape=landscape,
                         print_background=True,
                         margin={"top": "18mm", "bottom": "18mm", "left": "17mm", "right": "17mm"},
                         display_header_footer=True,
