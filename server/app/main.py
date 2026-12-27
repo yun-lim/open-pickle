@@ -7,7 +7,8 @@ REST
   GET  /api/v1/chat/messages            대화 로그 조회
   POST /api/v1/files                    파일 올리기 (메시지의 file_ids 로 붙인다)
   GET  /api/v1/files/{id}               파일 받기
-  GET  /api/v1/conversations            최근 대화 목록 (Android 대화 목록 복원)
+  GET  /api/v1/conversations            최근 대화 목록
+  GET  /api/v1/conversations/main       사용자와 하나로 이어지는 대화 (앱이 늘 여는 대화)
   DELETE /api/v1/conversations/{id}     대화와 메시지·첨부 파일 삭제
   GET  /api/v1/conversations/{id}/messages   한 대화의 메시지 (Android 히스토리 복원)
   GET  /api/v1/conversations/{id}/export     한 대화의 전체 기록 내보내기 (JSON 첨부)

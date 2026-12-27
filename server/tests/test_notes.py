@@ -246,9 +246,35 @@ def test_facts_said_in_passing_are_remembered(deepseek):  # noqa: F811
     assert len(sent) == 1, "이미 본 말은 다시 보지 않는다"
 
 
+@pytest.mark.parametrize(("verdict", "replaced"), [("바뀜", True), ("그대로", False), ("글쎄요", False)])
+def test_another_fact_about_the_same_person_does_not_erase_the_first(
+    deepseek, verdict, replaced  # noqa: F811
+):
+    old, new = "딸 서연이는 3월에 초등학교에 간다", "딸 서연이는 1월부터 태권도를 한다"
+    client, sent = deepseek(
+        [facts({"quote": "태권도로 하자", "fact": new, "number": 1}), text_reply(verdict)]
+    )
+    client.post("/api/v1/memories", json={"content": old})
+    say(client, ("태권도로 하자. 1월부터 보내려고", "네"))
+    tidy(client)
+    assert sorted(memories(client)) == ([new] if replaced else sorted([old, new]))
+    assert "1월부터 보내려고" in sent[1]["messages"][1]["content"]
+
+
+def test_a_fuller_fact_replaces_the_shorter_one_without_asking(deepseek):  # noqa: F811
+    new = "사용자의 딸 서연이는 2월 14일에 태어났다"
+    client, sent = deepseek([facts({"quote": "서연이 생일이 2월 14일", "fact": new, "number": 1})])
+    client.post("/api/v1/memories", json={"content": "사용자의 딸 서연이"})
+    say(client, ("서연이 생일이 2월 14일인데 선물 뭐가 좋아?", "스탠드요"))
+    tidy(client)
+    assert memories(client) == [new] and len(sent) == 1
+
+
 def test_a_changed_fact_replaces_the_old_one(deepseek):  # noqa: F811
     new = "사용자는 일산에 산다"
-    client, sent = deepseek([facts({"quote": "일산으로 이사했어", "fact": new, "number": 1})])
+    client, sent = deepseek(
+        [facts({"quote": "일산으로 이사했어", "fact": new, "number": 1}), text_reply("바뀜")]
+    )
     client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"})
     say(client, ("나 지난주에 일산으로 이사했어", "축하합니다"))
     tidy(client)
