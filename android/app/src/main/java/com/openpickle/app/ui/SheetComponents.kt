@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,10 +43,12 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -50,10 +56,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.openpickle.app.R
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
+import com.openpickle.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 
 /**
@@ -340,6 +351,73 @@ internal fun IconAction(
         Icon(
             painterResource(icon), contentDescription, Modifier.size(20.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 저장 결과나 실패한 이유. 화면 밖이면 보이는 곳까지 스크롤하고, 화면 읽기 프로그램도 바로 읽는다. */
+@Composable
+internal fun SheetNotice(text: String, isError: Boolean, modifier: Modifier = Modifier) = Notice(
+    text,
+    if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+    modifier.bringIntoViewOnce(text).semantics { liveRegion = LiveRegionMode.Polite },
+)
+
+/** 나타날 때와 [key] 가 바뀔 때 한 번 보이는 곳으로 스크롤한다. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun Modifier.bringIntoViewOnce(key: Any? = Unit): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(key) {
+        withFrameNanos {} // 자리를 잡은 뒤에 스크롤한다.
+        requester.bringIntoView()
+    }
+    return bringIntoViewRequester(requester)
+}
+
+/** 목록이나 내용 대신 보이는 한 줄 안내. */
+@Composable
+internal fun SheetMessage(text: String, @DrawableRes icon: Int = R.drawable.ic_alert_circle) {
+    Row(
+        modifier = Modifier.padding(vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** 서버의 답을 기다리는 동안 보이는 움직이지 않는 자리. */
+@Composable
+internal fun SheetSkeleton(description: String, rows: Int = 3) {
+    val block = LocalOpenPickleColors.current.userBubble
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = description }) {
+        repeat(rows) {
+            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(Modifier.fillMaxWidth(0.6f).height(12.dp).background(block, MaterialTheme.shapes.small))
+                Spacer(Modifier.fillMaxWidth(0.4f).height(12.dp).background(block, MaterialTheme.shapes.small))
+            }
+        }
+    }
+}
+
+/** 이름과 값 한 줄. */
+@Composable
+internal fun SheetValueRow(label: String, value: String, color: Color, emphasized: Boolean = false) {
+    Row {
+        Text(
+            label,
+            modifier = Modifier.widthIn(min = 64.dp).padding(end = 8.dp).alignByBaseline(),
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalOpenPickleColors.current.inkTertiary,
+        )
+        Text(
+            value,
+            modifier = Modifier.weight(1f).alignByBaseline(),
+            style = MaterialTheme.typography.bodyMedium.tabular(),
+            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
+            color = color,
         )
     }
 }

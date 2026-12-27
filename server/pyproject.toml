@@ -45,6 +45,7 @@ include = ["app*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["asks: 고른 기억을 하나씩 다시 묻는 것까지 시험한다"]
 
 [tool.ruff]
 line-length = 100
