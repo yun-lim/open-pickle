@@ -455,6 +455,26 @@ def test_search_falls_back_to_words_when_picking_fails(deepseek, monkeypatch, re
     assert HOSPITAL in found[0] and found[-1] == PICK_FAILED
 
 
+def test_picking_leaves_time_to_answer(deepseek, monkeypatch):  # noqa: F811
+    client, sent = deepseek(
+        [text_reply("네"), find_call(), text_reply("소아과예요")], agent_max_seconds=1.5
+    )
+    finish(client, chat(client, HOSPITAL))
+    router = client.app.state.runtime.router
+    stream = router.stream
+
+    async def slow_to_pick(request):
+        if not request.tools:
+            await asyncio.sleep(60)
+        async for chunk in stream(request):
+            yield chunk
+
+    monkeypatch.setattr(router, "stream", slow_to_pick)
+    monkeypatch.setattr("app.tools.memory.ANSWER_SECONDS", 1.2)
+    finish(client, chat(client, "아이 열날 때 갔던 곳 어디였지?"))
+    assert sent[-1]["messages"][-1]["content"].endswith(PICK_FAILED)
+
+
 def test_the_list_to_pick_from_is_bounded_and_hides_vault_values(
     deepseek,  # noqa: F811
     monkeypatch,

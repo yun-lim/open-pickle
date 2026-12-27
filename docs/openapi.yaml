@@ -1422,7 +1422,8 @@ components:
           examples: [task_1a2b3c4d5e6f7788]
         kind:
           type: string
-          enum: [chat, tool, approval]
+          enum: [chat, tool, approval, background]
+          description: background 는 대화에서 맡겨 뒤에서 하는 일이다. 결과는 conversation_id 의 대화에 메시지로 온다
         status:
           $ref: '#/components/schemas/TaskStatus'
         conversation_id:
