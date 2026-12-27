@@ -473,6 +473,9 @@ internal class DictatedWords {
     /** 소리를 다시 들려주기 전에 들은 말. */
     private var kept = ""
 
+    /** 빠지거나 달라졌을 수 있는 말을 확정한 적이 있는지. 받아쓰기가 끝날 때까지 남는다. */
+    private var cut = false
+
     private val heard: String get() = joinWords(settled, saying)
 
     val unsettled: Boolean get() = saying.isNotEmpty()
@@ -496,6 +499,9 @@ internal class DictatedWords {
     /** 다시 들려줬지만 앞서 들은 말이 모두 다시 나오지는 않았는지. */
     val missed: Boolean get() = !repeats(kept, heard)
 
+    /** 빠지거나 달라진 말이 있을 수 있는지. 앞서 들은 낱말이 끝까지 그대로 다시 나와야 확인 없이 보낸다. */
+    val doubtful: Boolean get() = cut || !repeats(kept, heard, endings = true)
+
     /** 다시 들려줬지만 하나도 알아듣지 못했는지. */
     val unheard: Boolean get() = heard.isEmpty() && kept.isNotEmpty()
 
@@ -518,6 +524,7 @@ internal class DictatedWords {
             if (missed) {
                 kept = both
             } else {
+                cut = doubtful
                 before = joinWords(before, settled)
                 kept = saying
             }
@@ -528,6 +535,7 @@ internal class DictatedWords {
 
     /** 더 다시 듣지 않는다. 지금까지의 글을 확정한다. */
     fun freeze() {
+        cut = doubtful || unsettled
         before = text
         settled = ""
         saying = ""
@@ -537,13 +545,13 @@ internal class DictatedWords {
 
 /**
  * [words] 의 낱말이 [heard] 에 순서대로 모두 나오는지. 인식기마다 띄어쓰기와 문장 부호, 낱말 끝이 달라
- * 붙여 놓고 낱말의 앞 절반만 견준다.
+ * 붙여 놓고 낱말의 앞 절반만 견준다. [endings] 면 낱말 끝까지 견준다.
  */
-private fun repeats(words: String, heard: String): Boolean {
+private fun repeats(words: String, heard: String, endings: Boolean = false): Boolean {
     val all = heard.filter(Char::isLetterOrDigit)
     var from = 0
     return words.split(' ').map { it.filter(Char::isLetterOrDigit) }.filter(String::isNotEmpty).all { word ->
-        val stem = word.take(maxOf(2, (word.length + 1) / 2))
+        val stem = if (endings) word else word.take(maxOf(2, (word.length + 1) / 2))
         val at = all.indexOf(stem, from, ignoreCase = true)
         from = at + stem.length
         at >= 0
@@ -554,8 +562,8 @@ internal data class Dictated(val text: String, val send: Boolean, val problem: S
 
 /** 받아쓰기를 마칠 때 남길 글과 안내. 끝까지 옮긴 글만 보내고, 덜 옮겼으면 사용자가 확인하고 보내게 한다. */
 internal fun dictated(words: DictatedWords, complete: Boolean, finishing: Boolean, send: Boolean, problem: String?): Dictated {
-    val whole = complete && !words.missed
-    val text = if (whole) words.complete else words.text
+    val whole = complete && !words.doubtful
+    val text = if (complete) words.complete else words.text
     return Dictated(
         text = text,
         send = whole && send && text.isNotEmpty(),

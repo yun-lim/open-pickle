@@ -160,6 +160,65 @@ class VoiceTest {
         )
     }
 
+    private fun sending(words: DictatedWords) = dictated(words, complete = true, finishing = true, send = true, problem = null)
+
+    @Test
+    fun `낱말 끝이 달라졌으면 새 글로 바꾸되 보내지 않는다`() {
+        val words = replaying("내일 회의 취소하지마")
+        words.hear("내일 회의 취소하고")
+        words.settle()
+        val result = sending(words)
+        assertEquals("내일 회의 취소하고", result.text)
+        assertFalse(result.send)
+        assertTrue("확인하고 보내" in result.problem.orEmpty())
+    }
+
+    @Test
+    fun `낱말 끝이 달라진 뒤 인식기가 또 바뀌어도 보내지 않는다`() {
+        val words = replaying("내일 회의 취소하지마")
+        words.hear("내일 회의 취소하고 모레로")
+        words.settle()
+        words.forgetUnsettled()
+        words.hear("옮겨 줘")
+        words.settle()
+        assertEquals("내일 회의 취소하고 모레로 옮겨 줘", sending(words).text)
+        assertFalse(sending(words).send)
+    }
+
+    @Test
+    fun `다시 듣기를 포기한 뒤에는 이어 말해도 보내지 않는다`() {
+        val words = replaying("내일 회의")
+        words.settle()
+        words.freeze()
+        words.hear("알겠지")
+        words.settle()
+        val result = sending(words)
+        assertEquals("내일 회의 알겠지", result.text)
+        assertFalse(result.send)
+        assertTrue("확인하고 보내" in result.problem.orEmpty())
+    }
+
+    @Test
+    fun `말하는 중에 끊기고 다른 인식기로 넘어갔으면 보내지 않는다`() {
+        val words = DictatedWords()
+        words.hear("내일 회의")
+        words.freeze()
+        words.hear("알겠지")
+        assertEquals("내일 회의 알겠지", sending(words).text)
+        assertFalse(sending(words).send)
+    }
+
+    @Test
+    fun `빠진 말 없이 다른 인식기로 넘어갔으면 보낸다`() {
+        val words = DictatedWords()
+        words.freeze()
+        words.hear("내일 회의")
+        words.settle()
+        words.freeze()
+        words.hear("취소해 줘")
+        assertEquals(Dictated("내일 회의 취소해 줘", send = true, problem = null), sending(words))
+    }
+
     @Test
     fun `끝까지 옮긴 글만 보내고 덜 옮긴 글은 확인하게 한다`() {
         val words = DictatedWords()
