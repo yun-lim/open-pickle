@@ -154,7 +154,8 @@ def build_default_registry(
                     description=(
                         "공개 웹페이지(URL)를 실제 헤드리스 브라우저로 열어 제목, 최종 URL, "
                         "HTTP 상태 코드, 본문 텍스트, 링크 목록을 읽는다. 뉴스·기사·웹페이지 요약과 "
-                        "검색에 쓴다. 이어서 볼 페이지는 주소를 추측하지 말고 links 에 있는 주소로 연다. "
+                        "검색에 쓴다. 검색은 https://search.naver.com/search.naver?query=검색어 로 한다. "
+                        "구글 검색은 자동 접속을 막아 읽을 수 없다. 이어서 볼 페이지는 주소를 추측하지 말고 links 에 있는 주소로 연다. "
                         "http/https 공개 주소만 열 수 있고 본문은 "
                         f"최대 {browser_reader.max_text_chars:,}자까지 잘려 돌려준다. "
                         "클릭·입력·로그인·폼 제출은 하지 않는 읽기 전용 도구다. "

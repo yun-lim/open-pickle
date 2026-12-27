@@ -278,7 +278,7 @@ class BrowserWorker:
 
 MAX_NAVIGATION_TIMEOUT_MS = 15_000
 MAX_PAGE_TEXT_CHARS = 8000
-# domcontentloaded 뒤 load 이벤트를 기다려 주는 최대 시간(JS 로 그리는 페이지의 본문을 더 얻기 위해)
+# domcontentloaded 뒤 load 와 통신이 멎기를 각각 기다려 주는 최대 시간. JS 로 불러오는 본문을 더 얻기 위해서다.
 _LOAD_SETTLE_TIMEOUT_MS = 3000
 
 # 본문과 함께 돌려주는 링크. 기사 제목처럼 글이 긴 링크를 메뉴보다 먼저 넣는다.
@@ -614,6 +614,7 @@ class WebPageReader:
         return await browser.new_context(
             viewport={"width": 1280, "height": 900},
             locale="ko-KR",
+            timezone_id="Asia/Seoul",
             # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
             proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
             service_workers="block",
@@ -729,14 +730,15 @@ class WebPageReader:
                 raise BrowserLoadError("페이지 응답을 받지 못했습니다")
             final_url = response.url or page.url
             await guard.check(final_url, fresh=True)
-            # domcontentloaded 직후에는 JS 로 그리는 본문이 비어 있을 수 있어 load 까지 잠깐 기다린다.
-            # 끝까지 load 가 오지 않아도 지금까지 렌더링된 텍스트를 읽는다.
-            try:
-                await page.wait_for_load_state(
-                    "load", timeout=min(_LOAD_SETTLE_TIMEOUT_MS, self.timeout_ms)
-                )
-            except PlaywrightTimeoutError:
-                pass
+            # 날씨나 검색처럼 load 뒤에 데이터를 불러오는 페이지는 통신이 멎을 때까지 기다려야 본문이 찬다.
+            # 끝까지 오지 않아도 지금까지 렌더링된 텍스트를 읽는다.
+            for state in ("load", "networkidle"):
+                try:
+                    await page.wait_for_load_state(
+                        state, timeout=min(_LOAD_SETTLE_TIMEOUT_MS, self.timeout_ms)
+                    )
+                except PlaywrightTimeoutError:
+                    pass
             title = (await page.title()) or ""
             try:
                 body_text = await page.inner_text("body")
