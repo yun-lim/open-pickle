@@ -51,7 +51,8 @@ SEARCH_LIMIT = 8
 SEARCH_MAX_TERMS = 8
 SEARCH_SNIPPET_CHARS = 300
 # 뜻으로 찾기: 기억과 최근 대화를 이 길이까지 목록으로 만들어 모델에게 번호를 고르게 한다.
-PICK_LIST_MAX_CHARS = 60_000
+# 실제 모델로 재면 3만 자에 3초쯤(중앙값), 5만 5천 자에 6초쯤 걸려 PICK_SECONDS 를 자주 넘는다.
+PICK_LIST_MAX_CHARS = 30_000
 PICK_MESSAGES = 2_000
 PICK_SAID_CHARS = 150
 PICK_SECONDS = 8.0
