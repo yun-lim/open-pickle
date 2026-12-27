@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,8 @@ import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
 import com.openpickle.app.data.rememberConversation
+import com.openpickle.app.machub.CardState
+import com.openpickle.app.machub.MacLinkController
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
@@ -73,9 +76,10 @@ private const val HISTORY_LIMIT = 200
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  */
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
     apiClient: RuntimeApiClient,
     sessionStore: ChatSessionStore,
+    mac: MacLinkController,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -109,18 +113,21 @@ fun ChatScreen(
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
+    val macState by mac.state.collectAsState()
 
     var followLatest by remember { mutableStateOf(true) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
-            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 && pendingApprovals.isEmpty()) {
+            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 &&
+                pendingApprovals.isEmpty() && macState.approvals.none { it.state == CardState.Pending }
+            ) {
                 followLatest = !listState.canScrollForward
             }
         }
     }
     val lastBubble = bubbles.lastOrNull()
-    val approvalCount = pendingApprovals.size
+    val approvalCount = pendingApprovals.size + macState.feedItemCount
     val tailIndex = approvalCount + bubbles.lastIndex
     LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
@@ -157,7 +164,7 @@ fun ChatScreen(
             } else if (!listState.isScrollInProgress && listState.firstVisibleItemIndex == 0) {
                 readingBeforeApproval?.let { (key, offset) ->
                     val index = bubbles.indexOfFirst { "chat:${it.id}" == key }
-                    if (index >= 0) listState.requestScrollToItem(index, -offset)
+                    if (index >= 0) listState.requestScrollToItem(macState.feedItemCount + index, -offset)
                 }
             }
             readingBeforeApproval = null
@@ -170,6 +177,29 @@ fun ChatScreen(
                 now = Instant.now()
                 delay(1_000)
             }
+        }
+    }
+
+    // 새 맥 승인 요청이 오면 손을 뗀 뒤 그 카드로 이동한다. 카드를 모두 닫으면 따라가던 대화로 돌아간다.
+    var showingMacCards by remember { mutableStateOf(false) }
+    var followBeforeMac by remember { mutableStateOf(true) }
+    LaunchedEffect(macState.approvals.map { it.id }) {
+        if (macState.approvals.any { it.state == CardState.Pending }) {
+            if (!showingMacCards) followBeforeMac = followLatest
+            showingMacCards = true
+            followLatest = false
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            listState.requestScrollToItem(pendingApprovals.size)
+        } else if (showingMacCards && macState.approvals.isEmpty()) {
+            showingMacCards = false
+            if (followBeforeMac && pendingApprovals.isEmpty()) followLatest = true
+        }
+    }
+    // 카드가 있는 동안 만료 시각을 갱신한다.
+    LaunchedEffect(mac, macState.approvals.isNotEmpty()) {
+        while (macState.approvals.isNotEmpty()) {
+            mac.tick()
+            delay(1_000)
         }
     }
 
@@ -364,6 +394,7 @@ fun ChatScreen(
 
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { update ->
+            mac.onConnection(update)
             val event = when (update) {
                 ChatConnectionEvent.Connecting -> {
                     approvalsSynced = false
@@ -521,6 +552,7 @@ fun ChatScreen(
                     )
                 }
             }
+            macApprovalItems(macState, mac)
             items(bubbles, key = { "chat:${it.id}" }, contentType = { it.fromUser }) { bubble ->
                 BubbleRow(bubble, files) { taskStatus = it }
             }
