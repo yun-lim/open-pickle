@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -20,6 +21,20 @@ internal fun isCurrentConversation(currentConversationId: String?, eventConversa
 
 /** 서버가 준 시각. 해석할 수 없으면 null. */
 internal fun serverTime(value: String): Instant? = runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
+
+/** 서버의 지금 시각을 어림한다. 폰의 시계는 쓰지 않고, 마지막으로 들은 서버 시각에 그 뒤로 흐른 시간([elapsed], 밀리초)을 더한다. */
+internal class ServerClock(private val elapsed: () -> Long) {
+    private var start: Instant? = null
+
+    fun hear(time: String) {
+        serverTime(time)?.let { start = it.minusMillis(elapsed()) }
+    }
+
+    fun now(): Instant? = start?.plusMillis(elapsed())
+}
+
+/** 오래 끊긴 사이 어림한 서버 시각이 어긋날 수 있는 만큼. */
+private val CLOCK_SLACK = Duration.ofMinutes(1)
 
 /** 아직 쓰는 중이라 서버에 저장되지 않은 답인지. */
 private val ChatBubble.writing get() = !fromUser && !isError && createdAt == null
@@ -100,9 +115,20 @@ internal fun confirmSent(
     return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
 }
 
-/** 지금 보내는 글. 폰의 시계는 서버와 어긋날 수 있어, [shown] 에 있는 마지막 서버 시각 뒤에 보낸 것으로 적는다. */
-internal fun newBubble(id: String, text: String, attachments: List<FileDto>, shown: List<ChatBubble>) =
-    ChatBubble(id, true, text, attachments = attachments, sentAfter = shown.mapNotNull { it.createdAt }.maxOrNull())
+/**
+ * 지금 보내는 글. 폰의 시계는 서버와 어긋날 수 있어, [shown] 에 있는 마지막 서버 시각 뒤에 보낸 것으로 적는다.
+ * 어림한 서버 시각([serverNow])을 알면 그 1분 전부터로 좁혀, 끊긴 사이 다른 기기에서 보낸 같은 글과 섞지 않는다.
+ */
+internal fun newBubble(
+    id: String,
+    text: String,
+    attachments: List<FileDto>,
+    shown: List<ChatBubble>,
+    serverNow: Instant? = null,
+): ChatBubble {
+    val last = shown.mapNotNull { it.createdAt }.maxOrNull()
+    return ChatBubble(id, true, text, attachments = attachments, sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) })
+}
 
 /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
 private fun ChatBubble.landedAs(saved: ChatBubble): Boolean =

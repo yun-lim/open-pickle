@@ -272,6 +272,34 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun `오래 끊긴 사이 다른 기기에서 보낸 같은 글을 내가 보낸 글로 보지 않는다`() {
+        var elapsed = 5_000L
+        val clock = ServerClock { elapsed }
+        assertNull(clock.now())
+        clock.hear(at(1).toString())
+        clock.hear("")
+        assertEquals(at(1), clock.now())
+        // 다섯 시간 끊겨 있다가 "응"을 보냈지만 답을 받지 못했다.
+        val sentAt = at(1).plusSeconds(5 * 3_600)
+        elapsed += 5 * 3_600_000
+        assertEquals(sentAt, clock.now())
+        val shown = listOf(ChatBubble("m1", false, "어때요?", createdAt = at(1)))
+        val lost = newBubble("u-1", "응", emptyList(), shown, clock.now()).copy(deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        val other = saved("m2", "user", 1, "응").copy(createdAt = at(1).plusSeconds(2 * 3_600).toString())
+        val merge = mergeServerHistory(shown + lost, listOf(saved("m1", "assistant", 1), other))
+        assertEquals(listOf("m1", "m2", "u-1"), merge.bubbles.ids())
+        assertTrue("u-1" !in merge.confirmedLocalIds)
+
+        // 서버에 닿았으면 어림한 시각이 조금 앞서도 내 글로 본다.
+        val mine = saved("m3", "user", 1, "응").copy(createdAt = sentAt.minusSeconds(20).toString())
+        val landed = mergeServerHistory(shown + lost, listOf(saved("m1", "assistant", 1), other, mine))
+        assertEquals(listOf("m1", "m2", "m3"), landed.bubbles.ids())
+        // 시각을 어림하지 못하면 화면에 있는 마지막 글 뒤로 본다.
+        assertEquals(at(1), newBubble("u-2", "응", emptyList(), shown, null).sentAfter)
+        assertNull(newBubble("u-3", "응", emptyList(), emptyList(), sentAt).sentAfter)
+    }
+
+    @Test
     fun `방금 전의 같은 글과 새로 보낸 글을 섞지 않는다`() {
         // 1분에 있던 글을 아직 읽지 않은 채로, 채팅이 마지막으로 바뀐 시각만 알고 보냈다.
         val lost = ChatBubble("u-1", true, "응", deliveryIssue = ChatDeliveryIssue.Unconfirmed, sentAfter = at(1))
@@ -279,6 +307,24 @@ class ChatTimelineTest {
         assertEquals(listOf("m1", "u-1"), before.bubbles.ids())
         val landed = mergeServerHistory(listOf(lost), listOf(saved("m1", "user", 1, "응"), saved("m2", "user", 2, "응")), gap = true)
         assertEquals(listOf("m1", "m2"), landed.bubbles.ids())
+    }
+
+    @Test
+    fun `보낸 시각의 경계는 서버가 주는 백만분의 일 초까지 가린다`() {
+        // 채팅이 마지막으로 바뀐 시각에 저장된 글은 보내기 전부터 있던 글이다.
+        val edge = java.time.Instant.parse("2026-12-27T01:00:00.123456Z")
+        val lost = ChatBubble("u-1", true, "응", deliveryIssue = ChatDeliveryIssue.Unconfirmed, sentAfter = edge)
+        val same = saved("m1", "user", 1, "응").copy(createdAt = "2026-12-27T01:00:00.123456Z")
+        assertTrue(mergeServerHistory(listOf(lost), listOf(same)).confirmedLocalIds.isEmpty())
+        val next = same.copy(createdAt = "2026-12-27T01:00:00.123457+00:00")
+        assertEquals(setOf("u-1"), mergeServerHistory(listOf(lost), listOf(next)).confirmedLocalIds)
+    }
+
+    @Test
+    fun `앞의 글을 더 불러온 뒤에 보내도 마지막 글 뒤에 보낸 것으로 본다`() {
+        val latest = mergeServerHistory(emptyList(), listOf(saved("m50", "user", 50, "응"), saved("m51", "assistant", 51)), gap = true).bubbles
+        val shown = prependHistory(latest, listOf(saved("m1", "user", 1, "응"), saved("m2", "assistant", 2)))
+        assertEquals(at(51), newBubble("u-1", "응", emptyList(), shown).sentAfter)
     }
 
     @Test

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -122,6 +123,7 @@ internal fun ChatScreen(
     var showAttach by remember { mutableStateOf(false) }
     var conversationId by remember { mutableStateOf<String?>(null) }
     var chatChangedAt by remember { mutableStateOf<Instant?>(null) }
+    val serverClock = remember { ServerClock(SystemClock::elapsedRealtime) }
     val readingHistory = remember { Mutex() }
     var historyLoaded by remember { mutableStateOf(false) }
     var historyProblem by remember { mutableStateOf<HistoryProblem?>(null) }
@@ -159,6 +161,8 @@ internal fun ChatScreen(
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
     var answerWhenSent by remember { mutableStateOf<String?>(null) }
     val approvalInView = remember { ApprovalInView() }
+    // 목록에 이미 보인 카드.
+    var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
@@ -208,14 +212,13 @@ internal fun ChatScreen(
                     approvalInView.leave()
                     listState.requestScrollToItem(sent)
                     // 승인 카드가 있으면 한 번만 옮긴다. 그 뒤에는 누르려던 버튼이 움직이지 않게 카드를 붙든다.
-                    if (pendingApprovals.isNotEmpty()) followLatest = false
+                    if (holdAfterSending(pendingApprovals.keys, shownApprovals)) followLatest = false
                 }
             }
         }
     }
 
     // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat above.
-    var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     var followBeforeApproval by remember { mutableStateOf(true) }
     var readingBeforeApproval by remember { mutableStateOf<Pair<String, Int>?>(null) }
     // 카드가 사라진 뒤에도 사라지기 직전에 보고 있었는지 알 수 있게, 카드가 있는 동안만 고친다.
@@ -467,7 +470,7 @@ internal fun ChatScreen(
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
         answerWhenSent = answerInProgress(bubbles)
-        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles))
+        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now()))
         followLatest = true
         followBeforeApproval = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
@@ -578,7 +581,7 @@ internal fun ChatScreen(
                     connection = ConnectionStatus("연결할 수 없음 · 런타임 연결 설정을 확인하세요", ConnectionTone.Failed)
                     return@collect
                 }
-                is ChatConnectionEvent.Message -> update.event
+                is ChatConnectionEvent.Message -> update.event.also { serverClock.hear(it.ts) }
             }
             when (event.type) {
                 "session.ready" -> {

@@ -106,7 +106,7 @@ internal data class ChatBubble(
     /** 서버에 저장된 시각. 아직 저장되지 않았으면(보내는 중, 쓰는 중) null. */
     val createdAt: Instant? = null,
     val taskId: String? = null,
-    /** 보낼 때 알고 있던 마지막 서버 시각. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
+    /** 서버 시각으로 이 뒤에 보냈다. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
     val sentAfter: Instant? = null,
 )
 

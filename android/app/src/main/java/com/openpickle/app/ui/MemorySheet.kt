@@ -38,6 +38,7 @@ import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
 import com.openpickle.app.data.MemoryWriteResult
 import com.openpickle.app.data.filterMemories
+import com.openpickle.app.data.ids
 import com.openpickle.app.data.memoryLengthNotice
 import com.openpickle.app.data.memoryStamp
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
@@ -47,8 +48,8 @@ import kotlinx.coroutines.launch
 private data class MemoryDraft(
     val id: String?,
     val text: String,
-    /** 추가하기 전부터 있던 기억의 id. */
-    val known: Set<String> = emptySet(),
+    /** 추가하려고 처음 보내기 전부터 있던 기억의 id. 그때 목록을 읽지 못했으면 null 이다. */
+    val known: Set<String>? = null,
     /** 추가하려고 보냈지만 저장됐는지 모르는 글. */
     val tried: List<String> = emptyList(),
 )
@@ -85,8 +86,10 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
         memoryLengthNotice(text)?.let { notice = it; return }
         saving = true
         notice = null
+        // 한 번 보낸 뒤에 읽은 목록에는 그 글이 들어 있을 수 있어, 처음 보낼 때의 목록만 쓴다.
+        val known = if (current.tried.isEmpty()) state.ids() else current.known
         scope.launch {
-            val result = if (current.id == null) client.add(text, current.known, current.tried) else client.update(current.id, text)
+            val result = if (current.id == null) client.add(text, known, current.tried) else client.update(current.id, text)
             saving = false
             when (result) {
                 is MemoryWriteResult.Saved -> {
@@ -104,7 +107,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                 MemoryWriteResult.SignInRequired -> notice = "서버 주소와 토큰을 확인하세요."
                 MemoryWriteResult.InsecureConnection -> notice = "HTTPS 서버 연결이 필요합니다."
                 MemoryWriteResult.Unconfirmed -> {
-                    if (current.id == null) draft = current.copy(tried = current.tried + text)
+                    if (current.id == null) draft = current.copy(known = known, tried = current.tried + text)
                     notice = "저장됐는지 확인하지 못했습니다. 연결을 확인하고 다시 저장해 주세요."
                 }
                 else -> notice = "저장하지 못했습니다. 다시 시도해 주세요."
@@ -149,8 +152,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                 )
             } else {
                 SecondaryButton("추가", {
-                    val known = (state as? MemoryListState.Available)?.items.orEmpty().map { it.id }.toSet()
-                    draft = MemoryDraft(null, "", known)
+                    draft = MemoryDraft(null, "")
                     notice = null
                 }, Modifier.weight(1f))
                 PrimaryButton("닫기", close, Modifier.weight(1.4f))

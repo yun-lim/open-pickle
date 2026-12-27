@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.FileInputStream
+import java.time.LocalDate
 import kotlin.concurrent.thread
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -39,6 +40,7 @@ private const val MAX_RETRIES = 3
 private const val START_LIMIT_MS = 8_000L
 private const val READ_LIMIT_MS = 3_000L
 private const val SUPPORT_LIMIT_MS = 2_000L
+private const val ROUTE_DAYS = 7L
 private const val SAMPLE_RATE = 16_000
 
 /** 50ms. 파이프에 한 번에 들어가거나 전혀 들어가지 않는 크기(PIPE_BUF)보다 작다. */
@@ -156,16 +158,18 @@ internal class VoiceInput(private val context: Context) {
 
     private fun firstRoute(): Route {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return Route.OwnMicrophone
-        val route = knownRoute(learned, recognizerVersion())
+        val route = knownRoute(learned, recognizerVersion(), today())
         return if (route == Route.OnDevice && !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) Route.Default else route
     }
 
     /** 늦게 떠서 소리를 읽지 못한 것일 수 있으면 앱이 떠 있는 동안만 기억한다. */
     private fun learn(route: Route) {
         val recognizer = recognizerVersion()
-        learned = savedRoute(route, recognizer)
+        learned = savedRoute(route, recognizer, today())
         if (recognizer.isNotEmpty() && (started || route == Route.Default)) prefs.edit().putString("route", learned).apply()
     }
+
+    private fun today(): Long = LocalDate.now().toEpochDay()
 
     /** 휴대폰에서 고른 기본 인식기와 그 앱의 버전. 알 수 없으면 빈 글이다. */
     private fun recognizerVersion(): String = runCatching {
@@ -379,11 +383,16 @@ internal class VoiceInput(private val context: Context) {
     }
 }
 
-internal fun savedRoute(route: VoiceInput.Route, recognizer: String): String = "$route $recognizer"
+internal fun savedRoute(route: VoiceInput.Route, recognizer: String, day: Long): String = "$route $day $recognizer"
 
-/** [saved] 에 적어 둔 방법. 인식기 앱이 바뀌거나 업데이트됐으면 처음부터 다시 알아본다. */
-internal fun knownRoute(saved: String?, recognizer: String): VoiceInput.Route =
-    VoiceInput.Route.entries.find { saved == savedRoute(it, recognizer) } ?: VoiceInput.Route.Default
+/**
+ * [saved] 에 적어 둔 방법. 인식기 앱이 바뀌거나 업데이트됐으면 처음부터 다시 알아본다. 한 번 늦게 읽은 것을 잘못
+ * 적었거나 기기 안 한국어를 나중에 설치했을 수 있어, 적은 지 일주일이 지나도 다시 알아본다.
+ */
+internal fun knownRoute(saved: String?, recognizer: String, today: Long): VoiceInput.Route =
+    VoiceInput.Route.entries.find { route ->
+        (0L until ROUTE_DAYS).any { saved == savedRoute(route, recognizer, today - it) }
+    } ?: VoiceInput.Route.Default
 
 /**
  * 마이크 소리를 인식기가 읽는 파이프로 흘려보낸다. 소리는 파일로 남기지 않는다.

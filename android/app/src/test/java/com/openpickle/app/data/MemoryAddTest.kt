@@ -90,4 +90,29 @@ class MemoryAddTest {
         client(list(made), 201 to item("mem_3", "매운 것을 못 먹는다")).add("매운 것을 못 먹는다", setOf("mem_2"), tried)
         assertEquals(listOf(get, """POST /api/v1/memories {"content":"매운 것을 못 먹는다"}"""), requests)
     }
+
+    @Test
+    fun `목록을 읽지 못한 채 추가했으면 전부터 있던 기억을 고치지 않는다`() = runBlocking {
+        assertEquals(null, (null as MemoryListState?).ids())
+        assertEquals(null, MemoryListState.Unavailable.ids())
+        assertEquals(setOf("mem_1"), MemoryListState.Available(listOf(MemoryItem("mem_1", "가"))).ids())
+
+        // mem_1 이 전부터 있던 것인지 방금 저장된 것인지 알 수 없다.
+        val tried = listOf("비 오는 날을 좋아한다")
+        val changed = client(list(old), 201 to made).add("매운 음식을 못 먹는다", known = null, tried)
+        assertEquals("mem_2", savedId(changed))
+        assertEquals(listOf(get, post), requests)
+        assertEquals("mem_1", savedId(client(list(old)).add(tried[0], known = null, tried)))
+        assertEquals(listOf(get), requests)
+    }
+
+    @Test
+    fun `다시 저장할 때 토큰이나 주소가 틀렸으면 연결 문제라고 하지 않는다`() = runBlocking {
+        val tried = listOf("매운 음식을 못 먹는다")
+        assertEquals(MemoryWriteResult.SignInRequired, client(401 to "").add(tried[0], setOf("mem_1"), tried))
+        assertEquals(listOf(get), requests)
+        assertEquals(MemoryWriteResult.InsecureConnection, client(url = "http://example.test").add(tried[0], setOf("mem_1"), tried))
+        // 보낸 글의 답을 잃은 뒤에는 저장됐는지 모른다는 것이 먼저다.
+        assertEquals(MemoryWriteResult.Unconfirmed, client(null, 401 to "").add(tried[0], setOf("mem_1")))
+    }
 }

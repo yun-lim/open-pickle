@@ -18,6 +18,12 @@ import androidx.compose.runtime.snapshotFlow
 internal fun resumeFollowing(followBeforeApproval: Boolean, cardVisible: Boolean): Boolean =
     followBeforeApproval && cardVisible
 
+/**
+ * 보낸 글로 옮긴 뒤 따라가기를 멈추고 카드를 붙들지. 보낼 때 이미 있던 카드([shown])가 남아 있을 때만이다.
+ * 방금 온 카드 때문에 멈추면 원래 따라가고 있지 않던 것으로 보여, 승인이 끝난 뒤의 답을 따라가지 않는다.
+ */
+internal fun holdAfterSending(pending: Set<String>, shown: Set<String>): Boolean = pending.any { it in shown }
+
 /** 승인 카드가 버튼까지 보이는지. 화면보다 긴 카드는 위 끝부터 보이면 된다. [end] 는 글이 보이는 아래 끝이다. */
 internal fun cardInView(offset: Int, size: Int, end: Int): Boolean = offset == 0 || offset + size <= end
 
