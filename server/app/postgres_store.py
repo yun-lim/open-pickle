@@ -20,6 +20,7 @@ from .store import (
     ApprovalNotFound,
     ChatRequestRecord,
     CursorNotFound,
+    DeletedConversation,
     ScheduleNotFound,
     conversation_title_from,
     new_id,
@@ -345,8 +346,51 @@ class PostgresStore:
         )
         return conversation_id
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        await self.pool.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            exists = await conn.fetchval(
+                "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE", conversation_id
+            )
+            if exists is None:
+                return None
+            # messages·chat_requests 는 conversations 를 따라 CASCADE 로, files 는 messages 를
+            # 따라 CASCADE 로 지워진다. tasks.conversation_id 는 SET NULL 로 남는다.
+            counts = await conn.fetchrow(
+                """
+                SELECT
+                    (SELECT count(*) FROM messages WHERE conversation_id = $1) AS messages,
+                    (SELECT count(*) FROM files f JOIN messages m ON m.id = f.message_id
+                      WHERE m.conversation_id = $1) AS files
+                """,
+                conversation_id,
+            )
+            await conn.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+            deleted = DeletedConversation(messages=counts["messages"], files=counts["files"])
+            await _audit(
+                conn,
+                actor,
+                "conversation.deleted",
+                conversation_id,
+                {"messages": deleted.messages, "files": deleted.files},
+            )
+        return deleted
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY created_at, id",
+            conversation_id,
+        )
+        files = await self.pool.fetch(
+            f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
+            " ORDER BY position, created_at, id",
+            [r["id"] for r in rows],
+        )
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in map(dict, files):
+            attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
+        return [s.ChatMessage(**r, attachments=attached.get(r["id"], [])) for r in rows]
 
     # 대화 목록은 첫 사용자 메시지를 제목으로 쓰고, 마지막으로 메시지가 오간 순서로 돌려준다.
     _CONVERSATION_SELECT = """
