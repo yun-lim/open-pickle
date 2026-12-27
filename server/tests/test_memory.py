@@ -315,14 +315,14 @@ def test_search_says_which_past_answers_did_nothing(client):
 def test_search_leaves_out_an_answer_already_known_to_be_false(deepseek):  # noqa: F811
     client, sent = deepseek(
         [
-            *[text_reply("치과를 오후 3시로 등록했습니다.")] * 2,
+            *[text_reply("치과를 오후 3시로 등록했습니다.")] * 3,
             tool_reply("memory_search", json.dumps({"query": "치과"})),
             text_reply("확인하지 못했어요"),
         ]
     )
     finish(client, chat(client, "내일 치과 넣어 줘"))
     finish(client, chat(client, "내일 뭐 있어?"))
-    found = sent[3]["messages"][-1]["content"]
+    found = sent[4]["messages"][-1]["content"]
     assert f"내일 치과 넣어 줘 → {NEVER_DONE}" in found
     assert FALSE_ANSWER in found and "오후 3시" not in found
 
@@ -416,7 +416,7 @@ def test_search_says_the_later_words_win(client):
 def test_picked_answers_that_did_nothing_are_marked_too(deepseek):  # noqa: F811
     client, sent = deepseek(
         [
-            *[text_reply("치과를 오후 3시로 등록했습니다.")] * 2,
+            *[text_reply("치과를 오후 3시로 등록했습니다.")] * 3,
             find_call(),
             text_reply("1"),
             text_reply("확인하지 못했어요"),
@@ -424,7 +424,7 @@ def test_picked_answers_that_did_nothing_are_marked_too(deepseek):  # noqa: F811
     )
     finish(client, chat(client, "내일 치과 넣어 줘"))
     finish(client, chat(client, "내일 뭐 있어?"))
-    found = sent[4]["messages"][-1]["content"]
+    found = sent[5]["messages"][-1]["content"]
     assert f"내일 치과 넣어 줘 → {NEVER_DONE}" in found
     assert FALSE_ANSWER in found and "오후 3시" not in found
 

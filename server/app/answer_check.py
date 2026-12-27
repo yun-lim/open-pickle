@@ -2,7 +2,7 @@
 
 모델은 툴을 부르지 않고도 "일정을 등록했습니다" 라고 쓰거나, 보지 못한 기사 주소를 지어 링크로 단다.
 여기서는 의심 가는 곳만 찾는다. 뉴스 속 다른 사람이 한 일일 수도 있으므로 판단과 고쳐 쓰기는 모델에
-한 번 맡기고(run_agent), 그래도 남으면 settle() 이 사실을 덧붙인다.
+한 번 맡기고(run_agent), 그래도 했다는 말이 남으면 툴을 꼭 부르게 한다. 끝내 남은 것은 settle() 이 바로잡는다.
 """
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ from .tools.addresses import KnownAddresses, find_addresses
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
 UNSEEN = "(열어 보지 못한 주소)"
+NOT_RUN = "(실행 기록 없음)"
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
+_SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
 _KEPT = r"\s*(?:두었|뒀|놓았|놨|드렸)"
 _DONE = re.compile(
@@ -85,7 +87,10 @@ class Doubts:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
         for link in self.links:
             answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
-        return f"{answer.rstrip()}\n\n{NOTHING_DONE}" if self.claim else answer
+        if self.claim:
+            # 알림에는 앞부분만 보이므로 맨 앞에 적고, 했다고 한 문장마다 표시한다.
+            answer = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다.\n\n{_mark_claims(answer)}"
+        return answer
 
 
 def without_unseen(answer: str) -> str:
@@ -122,6 +127,16 @@ def find_claim(answer: str) -> str:
     """무언가를 했거나 하겠다고 말한 첫 문장."""
     sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
     return next(filter(_claims, sentences), "").strip(" *#>-_")
+
+
+def _mark_claims(answer: str) -> str:
+    def mark(found: re.Match[str]) -> str:
+        said = found[0]
+        if said.startswith("```") or not _claims(_CODE.sub(" ", said)):
+            return said
+        return f"{said.rstrip()} {NOT_RUN}"
+
+    return _SENTENCE_OR_BLOCK.sub(mark, answer).rstrip()
 
 
 def _claims(sentence: str) -> bool:

@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from app.answer_check import NOTHING_DONE, UNSEEN, find_doubts, only_announces
+from app.agent import ANSWER_ONLY, MUST_ACT_STEPS
+from app.answer_check import NOT_RUN, NOTHING_DONE, UNSEEN, Doubts, find_doubts, only_announces
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.addresses import KnownAddresses, find_addresses
@@ -19,6 +20,10 @@ from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
 HONEST = "캘린더에 등록하지 못했습니다. 아직 연결된 캘린더가 없습니다."
+CORRECTED = (
+    f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다.\n\n"
+    f"일정을 등록했습니다. {NOT_RUN}"
+)
 
 
 def ask(client, text="내일 3시 치과 넣어 줘"):
@@ -151,7 +156,105 @@ def test_the_missing_action_can_still_be_done(deepseek):  # noqa: F811
 def test_facts_are_stated_when_the_model_does_not_correct_itself(deepseek, second):  # noqa: F811
     client, sent = deepseek([text_reply(LIE), second])
     text, _ = ask(client)
-    assert text == f"{LIE}\n\n{NOTHING_DONE}" and len(sent) == 2
+    assert text == f"{CORRECTED}\n\n- **제목**: 치과" and len(sent) == 3
+
+
+def add_event(client, risk=RiskLevel.LOW, fails=False):
+    done = []
+
+    async def add(arguments):
+        done.append(arguments)
+        if fails:
+            raise ConnectionError
+        return "추가함"
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("add_event", "일정 추가", {"type": "object"}), risk, add, changes=True)
+    )
+    return done
+
+
+def only_answer(answer):
+    return tool_reply(ANSWER_ONLY.name, json.dumps({"answer": answer}, ensure_ascii=False))
+
+
+def test_a_claim_said_twice_is_dropped_and_the_action_is_done(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            text_reply(LIE),
+            text_reply(LIE),
+            tool_reply("get_current_time"),
+            tool_reply("add_event", '{"title": "치과"}'),
+            text_reply("치과 일정을 등록했습니다."),
+        ]
+    )
+    done = add_event(client)
+    text, deltas = ask(client)
+    assert text == "치과 일정을 등록했습니다." and done == [{"title": "치과"}]
+    assert sent[2]["messages"] == sent[0]["messages"], "거짓 답은 다시 보이지 않는다"
+    assert [request.get("tool_choice") for request in sent] == [None, None, "required", "required", None]
+    offered = [ANSWER_ONLY.name in str(request["tools"]) for request in sent]
+    assert offered == [False, False, True, True, False]
+    assert {"delta": "", "replace": True}.items() <= deltas[2].items(), "하는 동안 거짓 답을 지운다"
+
+
+def test_a_forced_action_still_asks_for_approval(deepseek):  # noqa: F811
+    client, _ = deepseek(
+        [text_reply(LIE), text_reply(LIE), tool_reply("add_event"), text_reply("등록했습니다.")]
+    )
+    done = add_event(client, RiskLevel.HIGH)
+    task_id = chat(client, "치과 넣어 줘")["task_id"]
+    waiting = wait_for_task(client, task_id, "waiting_approval")
+    assert done == []
+    decide(client, waiting["approval_id"], "approve")
+    assert wait_for_task(client, task_id, "completed")["result"].startswith("등록했습니다.")
+    assert done == [{}]
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        (only_answer(HONEST), HONEST),
+        (only_answer("일정을 등록했습니다."), CORRECTED),
+        (tool_reply(ANSWER_ONLY.name, "{"), f"{CORRECTED}\n\n- **제목**: 치과"),
+    ],
+)
+def test_a_model_that_cannot_act_says_so(deepseek, reply, expected):  # noqa: F811
+    client, sent = deepseek([text_reply(LIE), text_reply(LIE), reply])
+    text, _ = ask(client)
+    assert text == expected and len(sent) == 3
+
+
+def test_an_action_that_may_have_happened_is_not_forced_again(deepseek):  # noqa: F811
+    client, sent = deepseek([tool_reply("add_event"), text_reply(LIE)])
+    done = add_event(client, fails=True)
+    text, _ = ask(client)
+    assert text.startswith(NOTHING_DONE) and len(done) == 1
+    assert not any("tool_choice" in request for request in sent)
+
+
+@pytest.mark.parametrize(("steps", "requests"), [(2, 2), (3, 3)])
+def test_forcing_keeps_to_the_step_limit(deepseek, steps, requests):  # noqa: F811
+    client, sent = deepseek([text_reply(LIE)], agent_max_steps=steps)
+    text, _ = ask(client)
+    assert text.startswith(CORRECTED) and len(sent) == requests
+    assert not any("tool_choice" in request for request in sent), "마지막 단계에는 툴이 없다"
+
+
+def test_looking_around_does_not_go_on_forever(deepseek):  # noqa: F811
+    looks = [tool_reply("get_current_time")] * (MUST_ACT_STEPS + 1)
+    client, sent = deepseek([text_reply(LIE), text_reply(LIE), *looks, text_reply(LIE)])
+    text, _ = ask(client)
+    assert text.startswith(CORRECTED)
+    assert sum("tool_choice" in request for request in sent) == MUST_ACT_STEPS
+
+
+def test_every_claim_is_marked_but_other_words_are_kept():
+    answer = "- **알림을 걸었습니다.** 00:57에 울립니다.\n```\n등록했습니다.\n```\n30분 뒤에 알려드릴게요"
+    assert Doubts(claim="x").settle(answer).split("\n\n")[1] == (
+        f"- **알림을 걸었습니다. {NOT_RUN}** 00:57에 울립니다.\n```\n등록했습니다.\n```\n"
+        f"30분 뒤에 알려드릴게요 {NOT_RUN}"
+    )
 
 
 def test_links_that_were_never_seen_are_marked(deepseek):  # noqa: F811
@@ -183,7 +286,7 @@ def test_checking_with_a_tool_and_finding_nothing_wrong_keeps_the_answer(deepsee
         [text_reply("일정을 등록했습니다."), tool_reply("list_schedules"), text_reply("확인")]
     )
     text, _ = ask(client)
-    assert text == f"일정을 등록했습니다.\n\n{NOTHING_DONE}" and len(sent) == 3
+    assert text == CORRECTED and len(sent) == 4
 
 
 def test_a_failed_second_look_keeps_the_answer(deepseek):  # noqa: F811
@@ -191,13 +294,13 @@ def test_a_failed_second_look_keeps_the_answer(deepseek):  # noqa: F811
 
     client, _ = deepseek([text_reply(LIE), httpx.Response(401, json={})])
     text, _ = ask(client)
-    assert text == f"{LIE}\n\n{NOTHING_DONE}"
+    assert text == f"{CORRECTED}\n\n- **제목**: 치과"
 
 
 def test_a_second_look_that_is_cut_off_keeps_the_answer(deepseek):  # noqa: F811
     client, _ = deepseek([text_reply(LIE), text_reply("일정을 등록하지", finish="length")])
     text, _ = ask(client)
-    assert text == f"{LIE}\n\n{NOTHING_DONE}"
+    assert text == f"{CORRECTED}\n\n- **제목**: 치과"
 
 
 def test_a_second_look_that_runs_out_of_time_keeps_the_answer(deepseek):  # noqa: F811
@@ -209,7 +312,7 @@ def test_a_second_look_that_runs_out_of_time_keeps_the_answer(deepseek):  # noqa
         Tool(ToolSpec("slow", "느린 확인", {"type": "object"}), RiskLevel.LOW, hang)
     )
     text, _ = ask(client)
-    assert text == f"{LIE}\n\n{NOTHING_DONE}"
+    assert text == f"{CORRECTED}\n\n- **제목**: 치과"
 
 
 @pytest.mark.parametrize("risk", [RiskLevel.HIGH, RiskLevel.LOW])

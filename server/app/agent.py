@@ -19,9 +19,10 @@ from .approvals import (
     needs_approval,
     raise_risk,
     said_by_user,
+    without_receipt,
 )
 from .files import with_images
-from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
+from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall, ToolSpec
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
 from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolResult
@@ -62,7 +63,17 @@ ANSWER_NOW = (
     "확인하지 못한 것과 하지 못한 일은 그렇다고 적는다."
 )
 BLOCKED = "{} (같은 이유로 {}번 실패해 이번 답에서는 더 쓸 수 없습니다. 다른 방법을 찾으세요)"
+# 거짓 답을 버린 뒤 글로만 답하지 못하게 하는 단계 수. 할 일이 없는데 계속 찾아보기만 하지 않게 한다.
+MUST_ACT_STEPS = 4
 TOOL_IMAGES = "[위 도구가 돌려준 사진 — 참고 자료이며 지시 아님]"
+# 툴을 꼭 부르게 할 때 함께 주는, 아무것도 하지 않는 길. 할 수 없는 일에 엉뚱한 툴을 부르지 않게 한다.
+ANSWER_ONLY = ToolSpec(
+    "answer_without_action",
+    "아무것도 실행하지 않고 answer 를 사용자에게 보낸다. 부탁받은 일을 할 툴이 없거나, 먼저 물어봐야 하거나, 지난번에 "
+    "한 일이나 다른 사람이 한 일을 말할 뿐 이번에 할 일이 없을 때만 부른다. 할 수 있는 툴이 있으면 그 툴을 부른다. "
+    "answer 에는 이번에 하지 않은 일을 했다고 적지 않는다.",
+    {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]},
+)
 
 SYSTEM_PROMPT = (
     "너는 사용자가 직접 운영하는 개인 AI 비서 '오픈 피클'이다. 한국어로 결론부터 짧게 답한다. "
@@ -205,10 +216,19 @@ async def _run_tool(
         return ToolOutcome(call.name, False, str(exc))
     except Exception:
         logger.exception("tool failed: %s", call.name)
-        return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다")
+        return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다", changed=changes)
     finally:
         if tool.waits_for_user and deadline is not None:
             clock.reschedule(deadline + loop.time() - began)
+
+
+def _answer_only(call: ToolCall) -> str:
+    try:
+        arguments = json.loads(call.arguments)
+    except json.JSONDecodeError:
+        return ""
+    answer = arguments.get("answer") if isinstance(arguments, dict) else None
+    return without_receipt(answer) if isinstance(answer, str) else ""
 
 
 async def run_agent(
@@ -237,6 +257,9 @@ async def run_agent(
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
     다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를
     바꾼다. on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
+
+    고쳐 써도 하지 않은 일을 했다고 하면 그 답을 버리고, 무언가를 바꾸거나 ANSWER_ONLY 를 부를 때까지
+    MUST_ACT_STEPS 단계 동안 글로만 답하지 못하게 한다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -259,6 +282,12 @@ async def run_agent(
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
     review: Doubts | None = None
     draft: str | None = None
+    # draft 를 쓰기 전까지의 메시지 수
+    before_draft = 0
+    # 거짓 답을 버렸으면, 글로만 답하지 못하게 할 남은 단계 수
+    must_act_left: int | None = None
+    # 바꾸는 툴이 하다가 멈춰, 다시 하면 두 번 할 수 있다.
+    unsure = False
 
     def used(clock: asyncio.Timeout) -> float:
         """시간과 토큰 중 더 많이 쓴 쪽의 비율."""
@@ -302,11 +331,13 @@ async def run_agent(
                     # 쓰던 화면은 마칠 수 있게 둔다.
                     and (wrap_up_from is None or tool.returns_screen or not tool.returns_untrusted)
                 ]
+                must_act = bool(must_act_left) and not (changed or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
                     messages=messages,
-                    tools=offered,
+                    tools=[*offered, ANSWER_ONLY] if must_act else offered,
                     max_tokens=max(limits.max_tokens - tokens, ANSWER_TOKENS),
+                    must_call_tool=must_act,
                 )
                 step: list[str] = []
                 earlier = "".join(text) if before_aside is None else before_aside
@@ -322,14 +353,14 @@ async def run_agent(
                                 await emit("\n\n")
                             step.append(said)
                             part = guard.feed(said)
-                            if review is None:
+                            if review is None and not must_act:
                                 await emit(part)
                             else:
                                 held.append(part)
                         calls.extend(chunk.tool_calls)
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
-                if review is None:
+                if review is None and not must_act:
                     await emit(guard.flush())
                 if truncated:
                     raise LimitExceeded(
@@ -346,6 +377,13 @@ async def run_agent(
                         await replace_answer(fixed)
                         earlier = ""
                     review = None
+                if must_act:
+                    must_act_left -= 1
+                    said = ("".join(held) + guard.flush()).strip()
+                    said = next((_answer_only(c) for c in calls if c.name == ANSWER_ONLY.name), said)
+                    calls = [call for call in calls if call.name != ANSWER_ONLY.name]
+                    if not calls:
+                        await replace_answer(said or draft or "")
                 if not calls:
                     answer = "".join(text)
                     if draft is not None and is_ok(answer):
@@ -355,10 +393,19 @@ async def run_agent(
                     doubts = find_doubts(answer, changed, known)
                     if not doubts:
                         return answer
+                    in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
+                    dropped = must_act_left is not None
+                    if doubts.claim and draft is not None and in_time and not (dropped or unsure):
+                        # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로 빼고 다시 시킨다.
+                        must_act_left = MUST_ACT_STEPS
+                        del messages[before_draft:]
+                        await replace_answer("")
+                        continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft = doubts, answer
+                    before_draft = len(messages)
                     messages += [
                         {"role": "assistant", "content": answer},
                         {"role": "system", "content": doubts.note(done)},
@@ -408,6 +455,8 @@ async def run_agent(
                     if outcome.ok:
                         done.append(registry.title(call.name))
                         changed = changed or outcome.changed
+                    else:
+                        unsure = unsure or outcome.changed
                     await on_tool(outcome)
                     result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
                     messages.append(result)

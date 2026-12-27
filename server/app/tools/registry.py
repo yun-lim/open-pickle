@@ -88,7 +88,7 @@ class ToolOutcome:
     approval_id: str | None = None
     # 사용자가 승인하지 않아 실행하지 않았다.
     denied: bool = False
-    # 읽기만 한 것이 아니라 무언가를 바꾸거나 만들었다.
+    # 읽기만 한 것이 아니라 무언가를 바꾸거나 만들었다. ok 가 아니면 하다가 멈춰 바꿨는지 알 수 없다.
     changed: bool = False
     # 모델에 함께 보일 사진 (JPEG)
     images: tuple[bytes, ...] = ()

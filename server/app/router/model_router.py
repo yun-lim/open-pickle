@@ -95,6 +95,8 @@ class ModelRequest:
     messages: list[dict[str, Any]]
     tools: list[ToolSpec] = field(default_factory=list)
     max_tokens: int | None = None
+    # 글로만 답하지 않고 tools 가운데 하나를 꼭 부르게 한다.
+    must_call_tool: bool = False
 
 
 @dataclass
@@ -204,6 +206,8 @@ class DeepSeekProvider(ModelProvider):
                 }
                 for tool in request.tools
             ]
+            if request.must_call_tool:
+                payload["tool_choice"] = "required"
         return payload
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
