@@ -21,7 +21,7 @@ from typing import Any
 from . import schemas as s
 from .agent import MEMORY_NAME, SUMMARY_NAME, TOOL_HISTORY_NAME
 from .answer_check import find_claim
-from .router import Capability, ModelChunk, ModelRequest, ProviderError
+from .router import Capability, ModelChunk, ModelRequest, ProviderError, Work, working_on
 from .store import Store
 from .tools.addresses import find_addresses
 from .tools.memory import DISPLAY_ZONE, NEVER_DONE
@@ -193,6 +193,7 @@ class Notes:
                 raise result
 
     async def _tidy(self, conversation_id: str) -> None:
+        working_on.set(Work.TIDY)
         for step in (self._learn, self._summarize):
             try:
                 await step(conversation_id)
@@ -218,11 +219,12 @@ class Notes:
             max_tokens=MODEL_TOKENS,
         )
         parts: list[str] = []
-        async with asyncio.timeout(MODEL_SECONDS), aclosing(self._ask(request)) as chunks:
-            async for chunk in chunks:
-                parts.append(chunk.text)
-                if chunk.truncated:
-                    raise ProviderError("답이 중간에 잘렸습니다")
+        async with asyncio.timeout(MODEL_SECONDS) as request.clock:
+            async with aclosing(self._ask(request)) as chunks:
+                async for chunk in chunks:
+                    parts.append(chunk.text)
+                    if chunk.truncated:
+                        raise ProviderError("답이 중간에 잘렸습니다")
         return "".join(parts).strip()
 
     # --- 기억 ---

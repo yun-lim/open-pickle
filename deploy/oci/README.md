@@ -42,6 +42,8 @@ OPEN_PICKLE_DEEPSEEK_BASE_URL=https://inference.coralbricks.ai/v1
 OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 ```
 
+모델에는 한 번에 요청 하나만 보내고 나머지는 줄을 세웁니다. 여러 요청을 함께 받는 키면 `OPEN_PICKLE_MODEL_MAX_CONCURRENT=3` 처럼 늘립니다. `0` 은 제한하지 않습니다.
+
 ## Google 연결 (캘린더, Gmail, 할 일)
 
 일정, 메일, 할 일을 다루려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.

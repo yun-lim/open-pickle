@@ -128,7 +128,14 @@ from .jobs import (
 )
 from .notes import Notes, recent
 from .postgres_store import PostgresStore
-from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
+from .router import (
+    ModelRouter,
+    ProviderError,
+    ToolSpec,
+    Work,
+    build_default_router,
+    working_on,
+)
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
 from .store import (
     MAIN_CONVERSATION_ID,
@@ -711,11 +718,13 @@ async def _run_chat(
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
         record = rt.tools.get(RECORD_NAME) if asks_about_itself(text) else None
+        already_read: list[str] = []
         if record is not None:
             # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 기록을 지난 답 뒤에 둔다.
             try:
                 now = rt.vault.redact(await record.handler({}))
                 history.messages.append({"role": "system", "content": f"{RECORD_NOW}\n{now}"})
+                already_read.append(RECORD_NAME)
             except Exception:
                 logger.exception("could not read own record")
         history.messages.append({"role": "user", "content": with_images(content, images)})
@@ -747,6 +756,7 @@ async def _run_chat(
             read_untrusted=origin.read_untrusted,
             asked=asked,
             known=history.known,
+            already_read=already_read,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
@@ -1391,6 +1401,7 @@ async def _run_job(rt: Runtime, job: Job) -> None:
 
     쓰는 중인 글과 진행 줄이 대화에 섞이지 않게 작업용 대화에서 하고, 결과만 맡긴 대화로 옮긴다.
     """
+    working_on.set(Work.JOB)
     work_id = new_id("conv")
     answer = ""
     try:
@@ -1544,6 +1555,7 @@ async def _finish_schedule_run(
     manual: bool = False,
 ) -> None:
     """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
+    working_on.set(Work.SCHEDULE)
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
