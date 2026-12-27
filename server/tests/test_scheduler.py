@@ -4,13 +4,14 @@ import asyncio
 import functools
 import json
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.main import _recover_tasks
-from app.postgres_store import PostgresStore
+from app.postgres_store import PostgresStore, _Transaction
 from app.router import ModelChunk, ProviderError, ToolCall
 from app.scheduler import SchedulerService, compute_next_run_at
 from app.schemas import Schedule, ScheduleType
@@ -92,6 +93,69 @@ def wait_for_outbox(client, count: int, timeout=8) -> list[dict]:
             return items
         time.sleep(0.02)
     raise AssertionError(f"outbox has {len(outbox_items(client))} items, expected {count}")
+
+
+def disconnect(store, times):
+    """처음 times 번은 DB 연결이 끊긴다. Postgres 는 정말로 끊는다."""
+    left = [None] * times
+
+    async def drop():
+        if left:
+            left.pop()
+            if isinstance(store, PostgresStore):
+                await store.pool.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+            raise OSError("DB 연결이 끊김")
+
+    return drop
+
+
+def lose_answer(monkeypatch, store, then=None):
+    """처음 묶어 저장한 것은 남지만, 저장했다는 답을 받기 전에 연결이 끊긴다."""
+    atomic, drop = store.atomic, disconnect(store, times=1)
+    lost = []
+
+    @asynccontextmanager
+    async def saved_then_dropped():
+        async with atomic():
+            yield
+        if then is not None and not lost:
+            await then()
+        lost.append(True)
+        await drop()
+
+    monkeypatch.setattr(store, "atomic", saved_then_dropped)
+
+
+def commit_late(monkeypatch, store):
+    """처음 묶어 저장한 것은 연결이 끊긴 뒤, 다시 저장하는 동안에야 DB 에 남는다."""
+    if not isinstance(store, PostgresStore):
+        pytest.skip("메모리 저장소에는 늦게 남는 저장이 없다")
+    atomic, late = store.atomic, []
+
+    @asynccontextmanager
+    async def saved_later():
+        if late:
+            async with atomic():
+                yield
+            return
+        conn = await store._pool.acquire()
+        transaction = conn.transaction()
+        await transaction.start()
+        token = store._transaction.set(_Transaction(conn))
+        try:
+            yield
+        finally:
+            store._transaction.reset(token)
+
+        async def commit():
+            await asyncio.sleep(0.2)
+            await transaction.commit()
+            await store._pool.release(conn)
+
+        late.append(asyncio.create_task(commit()))
+        raise OSError("DB 연결이 끊김")
+
+    monkeypatch.setattr(store, "atomic", saved_later)
 
 
 # ---------------------------------------------------------------------------

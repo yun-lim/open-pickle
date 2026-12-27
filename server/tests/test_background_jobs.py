@@ -5,7 +5,6 @@ import asyncio
 import json
 import os
 import time
-from contextlib import asynccontextmanager
 
 import asyncpg
 import httpx
@@ -29,7 +28,7 @@ from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import shop  # noqa: F401
 from .test_notes import tidy
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
-from .test_scheduler import SCHEDULES_URL
+from .test_scheduler import SCHEDULES_URL, commit_late, disconnect, lose_answer
 
 START = tool_reply(
     "start_background_job", json.dumps({"title": "청소기 비교", "instructions": "세 곳을 비교해"})
@@ -645,20 +644,6 @@ def at_saving(monkeypatch, store, step, then):
     monkeypatch.setattr(store, step, watched)
 
 
-def disconnect(store, times):
-    """처음 times 번은 DB 연결이 끊긴다. Postgres 는 정말로 끊는다."""
-    left = [None] * times
-
-    async def drop():
-        if left:
-            left.pop()
-            if isinstance(store, PostgresStore):
-                await store.pool.execute("SELECT pg_terminate_backend(pg_backend_pid())")
-            raise OSError("DB 연결이 끊김")
-
-    return drop
-
-
 def told(client):
     """맡긴 대화에 남은 결과와 기기 알림의 제목."""
     said = [m for m in messages(client, MAIN_CONVERSATION_ID) if m.startswith("맡기신 일")]
@@ -682,24 +667,39 @@ def test_a_result_is_told_once_even_if_the_database_drops_while_saving_it(
     )
 
 
-def test_a_saved_result_is_not_saved_again_when_only_the_answer_was_lost(assistant, monkeypatch):
+@pytest.mark.parametrize("lose", [lose_answer, commit_late])
+@pytest.mark.parametrize(
+    ("starts", "status", "notice"),
+    [(True, "completed", "맡긴 일을 마쳤어요"), (False, "failed", "맡긴 일을 끝내지 못했어요")],
+)
+def test_a_saved_result_is_not_saved_again_when_only_the_answer_was_lost(
+    assistant, monkeypatch, lose, starts, status, notice
+):
     monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
     client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
-    store = client.app.state.runtime.store
-    atomic, drop = store.atomic, disconnect(store, times=1)
+    runtime = client.app.state.runtime
+    ensure, publish = runtime.store.ensure_conversation, runtime.publish
+    live = []
 
-    @asynccontextmanager
-    async def saved_then_dropped():
-        async with atomic():
-            yield
-        await drop()
+    async def ensure_or_fail(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID and not starts:
+            raise RuntimeError("일을 시작하지 못함")
+        return await ensure(conversation_id)
 
-    monkeypatch.setattr(store, "atomic", saved_then_dropped)
+    async def watched(kind, data):
+        if "맡기신 일" in data.get("text", "") or "맡긴 일" in str(data.get("notification")):
+            live.append(kind)
+        await publish(kind, data)
+
+    monkeypatch.setattr(runtime.store, "ensure_conversation", ensure_or_fail)
+    monkeypatch.setattr(runtime, "publish", watched)
+    lose(monkeypatch, runtime.store)
     ask(client)
     wait_until_idle(client)
-    assert [job["status"] for job in jobs(client)] == ["completed"]
+    assert [job["status"] for job in jobs(client)] == [status]
     said, notices = told(client)
-    assert len(said) == 1 and notices == ["맡긴 일을 마쳤어요"]
+    assert len(said) == 1 and notices == [notice]
+    assert live == ["chat.completed", "notification.created"]
 
 
 @pytest.mark.parametrize("step", ["add_message", "update_task", "add_outbox"])
@@ -745,6 +745,37 @@ def test_a_restart_while_saving_leaves_one_ending(assistant, monkeypatch, step):
     said, notices = told(client)
     assert len(said) == len(notices) == 1
     assert said[0].startswith("맡기신 일을 끝내지 못했습니다") is (job["status"] == "failed")
+
+
+def test_a_job_can_end_while_its_chat_is_being_deleted(assistant):
+    """대화를 지우는 쪽과 다른 순서로 잠그면 서로 기다리다 한쪽이 실패한다."""
+    client, *_ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("slow"), text_reply("A 가 가장 쌉니다")]
+    )
+    store = client.app.state.runtime.store
+    if not isinstance(store, PostgresStore):
+        pytest.skip("메모리 저장소에는 잠금이 없다")
+    ran, release = add_gate(client)
+    locked = asyncio.Event()
+
+    async def delete_slowly():
+        async with store.atomic():
+            await store.pool.execute(
+                "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE", MAIN_CONVERSATION_ID
+            )
+            locked.set()
+            await asyncio.sleep(0.5)
+            return await store.delete_conversation(MAIN_CONVERSATION_ID)
+
+    ask(client)
+    while not ran:
+        time.sleep(0.02)
+    deleting = client.portal.start_task_soon(delete_slowly)
+    client.portal.call(asyncio.wait_for, locked.wait(), 5)
+    release()
+    assert deleting.result(5) is not None
+    wait_until_idle(client)
+    assert [job["status"] for job in jobs(client)] == ["completed"]
 
 
 def test_a_second_restart_still_warns_that_an_approved_action_may_be_done(assistant, monkeypatch):
@@ -799,8 +830,8 @@ def test_a_broken_record_does_not_keep_the_place_of_a_job(assistant, monkeypatch
     store = client.app.state.runtime.store
     get_task = store.get_task
 
-    async def broken(task_id):
-        task = await get_task(task_id)
+    async def broken(task_id, **options):
+        task = await get_task(task_id, **options)
         if task.kind == "background":
             if isinstance(store, PostgresStore):
                 await store.pool.fetchval("SELECT $1::int", "숫자가 아님")

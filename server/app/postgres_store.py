@@ -865,8 +865,19 @@ class PostgresStore:
         )
         return s.Task(**row)
 
-    async def get_task(self, task_id: str) -> s.Task | None:
-        row = await self.pool.fetchrow("SELECT * FROM tasks WHERE id = $1", task_id)
+    async def get_task(self, task_id: str, *, lock: bool = False) -> s.Task | None:
+        if lock:
+            # delete_conversation 처럼 대화부터 잠근다. 순서가 엇갈리면 서로 기다리다 한쪽이 실패한다.
+            await self.pool.execute(
+                """
+                SELECT 1 FROM conversations
+                WHERE id = (SELECT conversation_id FROM tasks WHERE id = $1) FOR UPDATE
+                """,
+                task_id,
+            )
+        row = await self.pool.fetchrow(
+            f"SELECT * FROM tasks WHERE id = $1{' FOR UPDATE' if lock else ''}", task_id
+        )
         return s.Task(**row) if row else None
 
     async def update_task(self, task_id: str, **fields: Any) -> s.Task:

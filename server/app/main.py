@@ -56,7 +56,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
 from fastapi import (
@@ -218,6 +218,7 @@ SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
 # 맡긴 일이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
 STORE_RETRY_SECONDS = 5.0
+Saved = TypeVar("Saved")
 
 
 @dataclass
@@ -803,19 +804,16 @@ async def _run_chat(
                     body = body or ("" if failure is not None else reply)
                     reason = failure[1] if failure is not None else ""
                     reply = job_report(job.title, body, failure=reason, question=job.question)
-                    await _when_store_answers(
-                        partial(
-                            _finish_job,
-                            rt,
-                            task_id,
-                            reply,
-                            failure=reason,
-                            notice=job.question or answer,
-                            asks=bool(job.question),
-                            record=job.record(reply) if origin.read_untrusted else "",
-                            message_id=message_id,
-                            files=made,
-                        )
+                    await _finish_job(
+                        rt,
+                        task_id,
+                        reply,
+                        failure=reason,
+                        notice=job.question or answer,
+                        asks=bool(job.question),
+                        record=job.record(reply) if origin.read_untrusted else "",
+                        message_id=message_id,
+                        files=made,
                     )
                     return answer
                 await _complete_chat(
@@ -1442,8 +1440,7 @@ async def _run_job(rt: Runtime, job: Job) -> None:
         )
     except Exception:
         logger.exception("background job crashed: %s", job.id)
-        error = "서버 내부 오류로 처리하지 못했습니다"
-        await _when_store_answers(partial(_fail_job, rt, job.id, job.title, error))
+        await _fail_job(rt, job.id, job.title, "서버 내부 오류로 처리하지 못했습니다")
     finally:
         # 남겨 두면 다음 맡긴 일이 페이지를 열지 못한다.
         if rt.browser_sessions is not None:
@@ -1455,7 +1452,7 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             logger.exception("could not delete the conversation of a job: %s", job.id)
 
 
-async def _when_store_answers(save: Callable[[], Awaitable[None]]) -> None:
+async def _when_store_answers(save: Callable[[], Awaitable[Saved]]) -> Saved:
     """저장한다. DB 가 끊겼으면 돌아올 때까지 다시 해, 끝난 일의 결과를 잃지 않게 한다."""
     while True:
         try:
@@ -1481,39 +1478,53 @@ async def _finish_job(
 ) -> None:
     """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
 
-    이미 끝난 일이면 아무것도 하지 않는다. 저장한 뒤 답을 받기 전에 연결이 끊기면 다시 불린다.
+    이미 끝난 일이면 아무것도 하지 않는다.
     """
-    message = None
-    async with rt.store.atomic():
-        task = await rt.store.get_task(task_id)
-        if task is None or task.status in FINISHED:
-            return
-        if task.conversation_id is not None:
-            if record:
-                await rt.store.add_message(task.conversation_id, "tool", record, task_id=task_id)
-            message = await rt.store.add_message(
-                task.conversation_id,
-                "assistant",
-                report,
-                task_id=task_id,
-                message_id=message_id,
-                file_ids=[file.id for file in files],
+    saved: tuple[s.Task, s.ChatMessage | None, list[s.OutboxNotification]] | None = None
+
+    async def save() -> None:
+        nonlocal saved
+        async with rt.store.atomic():
+            # 저장은 됐는데 그 답을 받기 전에 끊겼으면 이미 끝나 있다. 그때는 앞서 저장한 것(saved)을 알린다.
+            task = await rt.store.get_task(task_id, lock=True)
+            if task is None or task.status in FINISHED:
+                return
+            message = None
+            if task.conversation_id is not None:
+                if record:
+                    await rt.store.add_message(
+                        task.conversation_id, "tool", record, task_id=task_id
+                    )
+                message = await rt.store.add_message(
+                    task.conversation_id,
+                    "assistant",
+                    report,
+                    task_id=task_id,
+                    message_id=message_id,
+                    file_ids=[file.id for file in files],
+                )
+                # 작업용 대화에서 받은 승인도 맡긴 대화로 옮긴다.
+                await rt.store.move_task_messages(task_id, task.conversation_id)
+            if failure:
+                title = "맡긴 일을 끝내지 못했어요"
+                fields = {"status": s.TaskStatus.FAILED, "error": failure}
+            else:
+                title = "물어볼 것이 있어요" if asks else "맡긴 일을 마쳤어요"
+                fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
+            task = await rt.store.update_task(task_id, **fields)
+            notices = await _save_notices(
+                rt,
+                kind="task_updated" if failure else "chat_completed",
+                title=title,
+                body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
+                payload={"task_id": task_id, "conversation_id": task.conversation_id},
             )
-            # 작업용 대화에서 받은 승인도 맡긴 대화로 옮긴다.
-            await rt.store.move_task_messages(task_id, task.conversation_id)
-        if failure:
-            title, fields = "맡긴 일을 끝내지 못했어요", {"status": s.TaskStatus.FAILED, "error": failure}
-        else:
-            title = "물어볼 것이 있어요" if asks else "맡긴 일을 마쳤어요"
-            fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
-        task = await rt.store.update_task(task_id, **fields)
-        notices = await _save_notices(
-            rt,
-            kind="task_updated" if failure else "chat_completed",
-            title=title,
-            body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
-            payload={"task_id": task_id, "conversation_id": task.conversation_id},
-        )
+            saved = task, message, notices
+
+    await _when_store_answers(save)
+    if saved is None:
+        return
+    task, message, notices = saved
     if message is not None:
         await rt.publish(
             "chat.completed",
@@ -1544,7 +1555,8 @@ async def _stop_job(
 
 async def _fail_job(rt: Runtime, task_id: str, title: str, error: str) -> None:
     """결과를 남기지 못한 일을 끝내고, 맡긴 대화와 기기 알림에 이유를 남긴다."""
-    report = job_report(title, await executed_before(rt.store, task_id), failure=error)
+    done = await _when_store_answers(partial(executed_before, rt.store, task_id))
+    report = job_report(title, done, failure=error)
     await _finish_job(rt, task_id, report, failure=error)
 
 
