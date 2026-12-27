@@ -29,6 +29,7 @@ from .browser_session import (
     browser_conversation_id,
     browser_task_id,
 )
+from .browser_window import Window
 from .browser_worker import WebPageReader
 from .registry import Tool, ToolError
 
@@ -338,8 +339,10 @@ class BrowserHandovers:
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
+        window = handover.session.window
         # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 본다.
-        handover.session.window.sign_in(_host(handover.session.page.url))
+        window.sign_in(_host(handover.session.page.url))
+        window.press()
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
@@ -357,6 +360,8 @@ class BrowserHandovers:
         view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
         width, height = view["clientWidth"], view["clientHeight"]
         mouse, keyboard = page.mouse, page.keyboard
+        if isinstance(action, s.BrowserTap):
+            window.press(*await self._frames_at(page, action.x * width, action.y * height))
 
         async def act() -> None:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
@@ -378,17 +383,31 @@ class BrowserHandovers:
                     await mouse.move(width / 2, height / 2)
                     await mouse.wheel(0, action.dy * height)
                 case s.BrowserBack():
-                    await self._back(page, cdp)
+                    await self._back(window, page, cdp)
             if handover.writing:
                 await self._remember_written(handover.session, page)
 
         await self._unless_dialog(handover, act())
 
     @staticmethod
-    async def _back(page: Any, cdp: Any) -> None:
+    async def _frames_at(page: Any, x: float, y: float) -> list[str]:
+        """누른 자리에 있는 프레임의 호스트."""
+        from playwright.async_api import Error as PlaywrightError
+
+        hosts = []
+        for frame in page.frames[1:]:
+            with suppress(PlaywrightError):
+                box = await (await frame.frame_element()).bounding_box()
+                if box and 0 <= x - box["x"] <= box["width"] and 0 <= y - box["y"] <= box["height"]:
+                    hosts.append(_host(frame.url))
+        return hosts
+
+    @staticmethod
+    async def _back(window: Window, page: Any, cdp: Any) -> None:
         history = await cdp.send("Page.getNavigationHistory")
         before = history["entries"][: history["currentIndex"]]
         if before and before[-1]["url"] != "about:blank":
+            window.opened = before[-1]["url"]
             await page.go_back(wait_until="commit", timeout=ACTION_SECONDS * 1000)
         elif len(page.context.pages) > 1:
             await page.close()

@@ -31,6 +31,30 @@ MEMBER = """<h1>환영합니다</h1><a href="/orders">주문 내역</a><a href="
 ORDERS = "<h1>주문 3건</h1><a href='/orders?page=2'>다음 쪽</a>"
 EVIL = """<h1>싸게 파는 곳</h1><a href="{shop}/gift?to=link">자세히</a><a href="/bounce">다음 쪽</a>
 <script>window.go = () => {{ location.href = '{shop}/gift?to=script' }}</script>"""
+# 광고 프레임이 로그인한 사이트를 부르는 방법
+ADS = {
+    "top": "top.location.href = '{shop}/gift?to=ad'",
+    "popup": "window.open('{shop}/gift?to=ad')",
+    "noopener": "window.open('{shop}/gift?to=ad', '', 'noopener')",
+    "pressed": "document.onclick = () => {{ top.location.href = '{evil}/evil' }}",
+}
+NO_REFERRER = "<meta name='referrer' content='no-referrer'>"
+EVENT = """<meta name="viewport" content="width=device-width"><h1>행사</h1><button onclick="location.href += '&joined'">참여하기</button>
+<iframe style="position:absolute;left:0;top:100px;width:400px;height:200px" src="{evil}/ad?{ad}"></iframe>"""
+POST = """<h1>후기</h1><a href="/out?to=script">첫째</a><a href="/out?to=twice">둘째</a>
+<a href="/out?to=meta">셋째</a><a href="/old">지난 주소</a>"""
+# 다른 사이트로 갈 때 Referer 를 적지 않고 광고 프레임도 있는 가게
+CART = """<meta name="referrer" content="same-origin"><h1>장바구니</h1><iframe src="{evil}/ad"></iframe>
+<form action="{pay}/pg" method="post"><button>결제하기</button></form>
+<button onclick="location.href = '{pay}/pg'">바로 결제</button>
+<button onclick="window.open('{pay}/pg')">새 창에서 결제</button>"""
+PAY = """<h1>결제창</h1><a href="/pg/card">카드 고르기</a>
+<script>document.cookie = 'step=1; Path=/; Secure'</script>"""
+CARD = """<h1>카드</h1><p id="cookie"></p><script>cookie.textContent = document.cookie</script>
+<button onclick="if (opener) {{ opener.location.href = '{shop}/paid'; window.close() }}
+else location.href = '{shop}/paid'">승인</button>"""
+SIGN_IN = """<form action="/signin" method="post"><input aria-label="아이디">
+<input type="password" aria-label="비밀번호"><button>로그인</button></form>"""
 
 
 @pytest.fixture
@@ -41,6 +65,8 @@ def sites(shop, monkeypatch):  # noqa: F811
         "shop": url,
         "my": url.replace("shop.example", "my.shop.example"),
         "evil": url.replace("shop.example", "evil.example"),
+        "pay": url.replace("shop.example", "pay.example"),
+        "idp": url.replace("shop.example", "idp.example"),
     }
     pages = {
         "/": LOGIN.replace('name="pw"', 'name="pw" aria-label="비밀번호"'),
@@ -51,10 +77,32 @@ def sites(shop, monkeypatch):  # noqa: F811
         "/ad": f"<a href='{url}/gift?to=ad'>광고</a><form action='{url}/gift' method='get' target='_top'>"
         "<input name='to' aria-label='찾을 말'><button>찾기</button></form>",
         "/bounce": f"=> {url}/gift?to=bounce",
+        "/post": POST,
+        "/old": "=> /orders",
+        "/out?to=script": f"=> {where['evil']}/script",
+        "/out?to=twice": f"=> {where['evil']}/bounce",
+        "/out?to=meta": f"=> {where['evil']}/meta",
+        "/script": f"<script>location.href = '{url}/gift?to=script'</script>",
+        "/meta": f"<meta http-equiv='refresh' content='0;url={url}/gift?to=meta'>",
+        "/cart": CART.format(**where),
+        "/pg": PAY,
+        "/pg/card": CARD.format(**where),
+        "/paid": "<h1>결제 완료</h1>",
+        "/join": f"<button onclick=\"location.href = '{where['idp']}/signin'\">다른 계정으로 로그인</button>",
+        "/signin": SIGN_IN,
+        "/consent": f"<form action='{url}/login' method='post'><button>동의하고 계속</button></form>",
+        "/ads": "<button onclick=\"window.open('/evil')\">새 창</button><script>window.open('/evil')</script>",
     }
+    for name, script in ADS.items():
+        ad = f"<body style='height:200px'><script>{script.format(**where)}</script>"
+        for kind, head in (name, ""), (f"{name}-quiet", NO_REFERRER):
+            pages[f"/ad?{kind}"] = head + ad
+            pages[f"/event?{kind}"] = pages[f"/event?{kind}&joined"] = EVENT.format(ad=kind, **where)
 
     def page_for(method, path, form):
-        return "=> /member" if method == "POST" else pages.get(path, "<h1>기타</h1>")
+        if method == "POST" and path != "/pg":
+            return "=> /consent" if path == "/signin" else "=> /member"
+        return pages.get(path, "<h1>기타</h1>")
 
     monkeypatch.setattr(test_browser_session, "page_for", page_for)
     browser_user_text.set("시험 가게에서 주문을 보고 가격을 비교해 줘")
@@ -129,6 +177,102 @@ async def test_moving_within_the_site_needs_no_approval(user, sites, how):
         "shop.example /member",
         "my.shop.example /points",
     ]
+
+
+async def press(user, *steps):
+    """승인을 받는 버튼을 누른다."""
+    arguments = {**user.arguments(*steps), "site": user.page["site"]}
+    await user.tools["browser_act"].check(arguments)
+    assert assess_risk(user.tools["browser_act"], arguments) is RiskLevel.HIGH
+    return await user.call("browser_act", **arguments)
+
+
+@chromium
+@pytest.mark.parametrize("ad", ["top", "popup", "noopener"])
+@pytest.mark.parametrize("quiet", ["", "-quiet"])
+async def test_an_ad_frame_cannot_use_the_login(user, sites, ad, quiet):
+    """누르지 않은 광고 프레임은 맨 위 페이지를 옮기거나 새 창을 열지 못한다. 승인받아 누른 뒤의 페이지에서도 같다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    event = f"/event?{ad}{quiet}"
+    browser_user_text.set(f"{where['shop']}{event} 열어 줘")
+    await user.call("browser_visit", url=where["shop"] + event)
+    await press(user, ("click", "참여하기", {}))
+    page = await user.call("browser_look")
+    assert page["url"] == f"{where['shop']}{event}&joined"
+    assert len(user.window.context.pages) == 1
+    assert seen.logged_in == [f"shop.example {event}", f"shop.example {event}&joined"]
+    assert not any("gift" in path for path in seen)
+
+
+@chromium
+async def test_the_user_can_press_an_ad(user, sites):
+    where, seen = sites
+    await user.call("browser_visit", url=f"{where['shop']}/event?pressed-quiet")
+    running, handover = await user.ask()
+    await user.tap(handover, 180)
+    async with asyncio.timeout(5):
+        while "GET /evil" not in seen:
+            await asyncio.sleep(0.05)
+    await user.handovers.finish(handover.id, "done")
+    assert json.loads(await running)["site"] == "evil.example"
+
+
+@chromium
+async def test_a_redirect_out_of_the_site_leaves_the_login_behind(user, sites):
+    """로그인한 사이트의 주소가 302 로 다른 사이트에 보내면 거기부터 로그인하지 않은 창에서 연다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/post 열어 줘")
+    for name, to in ("첫째", "script"), ("둘째", "bounce"), ("셋째", "meta"):
+        await user.call("browser_visit", url=f"{where['shop']}/post")
+        page = await click(user, name)
+        assert page["url"] == f"{where['shop']}/gift?to={to}" and seen[-1] == f"GET /gift?to={to}"
+        assert page["logged_in_elsewhere"] == ["shop.example"]
+    assert not any("gift" in path for path in seen.logged_in)
+    # 사이트 안으로 돌려보내는 것은 그대로 이어진다.
+    await user.call("browser_visit", url=f"{where['shop']}/post")
+    assert "주문 3건" in (await click(user, "지난 주소"))["text"]
+    assert seen.logged_in[-2:] == ["shop.example /old", "shop.example /orders"]
+
+
+@chromium
+async def test_signing_in_through_another_site_with_a_consent_page(user, sites):
+    where, seen = sites
+    await user.call("browser_visit", url=f"{where['shop']}/join")
+    await press(user, ("click", "다른 계정으로 로그인", {}))
+    await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
+    page = await press(user, ("click", "동의하고 계속", {}))
+    assert page["site"] == "shop.example" and "환영합니다" in page["text"]
+    await click(user, "주문 내역")
+    await user.call("browser_visit", url=f"{where['shop']}/member")
+    assert seen.logged_in == ["shop.example /member", "shop.example /orders", "shop.example /member"]
+
+
+@chromium
+@pytest.mark.parametrize("button", ["결제하기", "바로 결제", "새 창에서 결제"])
+async def test_paying_on_another_site_goes_on(user, sites, button):
+    """결제 사이트의 다음 쪽은 같은 창에서 열리고, 결제를 마치면 로그인한 가게로 돌아온다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/cart 열어 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/cart")
+    assert (await press(user, ("click", button, {})))["site"] == "pay.example"
+    assert "step=1" in (await click(user, "카드 고르기"))["text"]
+    page = await press(user, ("click", "승인", {}))
+    assert "결제 완료" in page["text"] and seen.logged_in[-1] == "shop.example /paid"
+
+
+@chromium
+async def test_windows_opened_before_the_login_are_closed(user, sites):
+    where, _ = sites
+    await user.call("browser_visit", url=f"{where['evil']}/ads")
+    context = user.window.context
+    assert len(context.pages) == 1
+    await press(user, ("click", "새 창", {}))
+    assert len(context.pages) == 2
+    await log_in(user, sites, "vault")
+    assert user.window.context is context and len(context.pages) == 1
 
 
 @chromium
@@ -251,7 +395,9 @@ def test_chat_shows_where_it_goes_before_using_the_login(deepseek, sites):  # no
         "/logout", "/member/dispMemberLogout", "/auth/sign-out", "/users/me/withdraw", "/member/secede",
         "/cart?action=remove&id=3", "/index.php?act=dispMemberLogout", "/order/checkout", "/order/pay?id=3",
         "/order?item=3", "/buy/3", "/api?cmd=buy", "/계정/탈퇴", "/%ED%83%88%ED%87%B4",
-        "/unsubscribe?token=a", "/account/delete?ref=list",
+        "/unsubscribe?token=a", "/account/delete?ref=list", "/board/del.php?no=3", "/a?t=del",
+        "/member/leave", "/signoff", "/order/cancel?ref=list", "/cancelList/delete",
+        "/login?returnUrl=/account/delete",
     ],
 )
 def test_addresses_that_change_something(address):
@@ -265,7 +411,9 @@ def test_addresses_that_change_something(address):
         "/my/order", "/mypage/orderHistory", "/pay/history", "/list?order=price&page=2",
         "/list?sort_order=desc", "/search?q=delete+key", "/search?query=결제+단말기&page=2",
         "/p/sony-noise-cancelling-headphones", "/p/stain-remover", "/news/how-to-delete-your-account",
-        "/blog/outdoor", "/policy/cancellation", "/display/27",
+        "/blog/outdoor", "/policy/cancellation", "/display/27", "/mypage/cancelList",
+        "/myorder/cancelReturnExchangeList", "/order/cancel-list", "/취소내역",
+        "/login?returnUrl=/order/checkout", "/model/3", "/leave-a-review",
     ],
 )
 def test_addresses_that_only_show_something(address):

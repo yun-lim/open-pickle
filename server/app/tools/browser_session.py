@@ -18,7 +18,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
-from .addresses import KnownAddresses
+from .browser_window import Window, _host
 from .browser_worker import (
     BrowserPolicyError,
     BrowserToolError,
@@ -83,13 +83,15 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 # 링크의 주소에 있으면 되돌리기 어려운 일로 보는 말. 이름은 페이지가 마음대로 적으므로 주소도 본다.
 # cancelling, remover 처럼 상품 이름에 흔한 꼴은 뺀다.
 RISKY_ADDRESS = re.compile(
-    r"삭제|탈퇴|해지|취소|로그아웃|송금|이체|delete(?!d)|remove(?![drs])|cancel(?!l|ed)|withdraw|secede"
-    r"|unsubscribe|unregister|deactivate|checkout|confirm(?!ation|ed)|transfer"
-    r"|logout|signout|logoff|(?<![a-z])(?:log|sign)[\W_](?:out|off)(?![a-z])"
+    r"삭제|탈퇴|해지|취소(?!\s*(?:목록|내역))|로그아웃|송금|이체|delete(?!d)|remove(?![drs])"
+    r"|cancel(?!l|ed|(?:[ _-]?(?:order|return|refund|exchange))*[ _-]?(?:list|history))"
+    r"|withdraw|secede|unsubscribe|unregister|deactivate|confirm(?!ation|ed)|transfer"
+    r"|(?<![a-z])(?:del(?![a-z-])|leave(?=$|[/.]))"
+    r"|(?:log|sign)(?:out|off)|(?<![a-z])(?:log|sign)[\W_](?:out|off)(?![a-z])"
 )
 # 주문 조회나 결제 내역의 주소에도 나오는 말. 조회하는 주소가 아닐 때만 본다.
 ORDER_ADDRESS = re.compile(
-    r"주문|결제|구매|(?<![a-z])(?:pay|payment|buy|purchase|order(?!/[a-z]*\d))(?![a-z])"
+    r"주문|결제|구매|checkout|(?<![a-z])(?:pay|payment|buy|purchase|order(?!/[a-z]*\d))(?![a-z])"
 )
 READ_ONLY_ADDRESS = re.compile(
     rf"{READ_ONLY_LINK.pattern}|detail|view|track|(?<![a-z])my(?:page)?(?![a-z])"
@@ -195,35 +197,6 @@ class Element:
 
 
 @dataclass
-class Window:
-    """브라우저 컨텍스트 하나에서 로그인한 사이트.
-
-    로그인한 창에서 다른 사이트로 가면 새 컨텍스트를 연다. 그 사이트의 링크, 되돌려 보내기, 스크립트가
-    어디로 가든 로그인은 실리지 않는다. 떠난 창은 닫고 state 만 메모리에 두었다가 돌아올 때 되살린다.
-    """
-
-    # 볼트 값을 넣었거나 사용자가 넘겨받아 만진 사이트(호스트). 비어 있으면 로그인하지 않은 창이다.
-    sites: set[str] = field(default_factory=set)
-    # 이 창에서 연 페이지와, 그 페이지에 있던 같은 사이트의 링크
-    known: KnownAddresses = field(default_factory=KnownAddresses)
-    # 여러 호스트가 함께 쓰는 쿠키의 도메인. co.kr 이나 github.io 같은 공용 도메인은 Chromium 이 받지 않는다.
-    domains: set[str] = field(default_factory=set)
-    # 떠날 때의 쿠키와 저장소
-    state: Any = field(default=None, repr=False)
-
-    def sign_in(self, *hosts: str) -> None:
-        self.sites.update(filter(None, hosts))
-
-    def same_site(self, a: str, b: str) -> bool:
-        a, b = a.removeprefix("www."), b.removeprefix("www.")
-        return a == b or any(f".{a}".endswith(d) and f".{b}".endswith(d) for d in self.domains)
-
-    def carries(self, host: str) -> bool:
-        """이 창에서 그 호스트를 열면 로그인이 실리는지."""
-        return any(self.same_site(site, host) for site in self.sites)
-
-
-@dataclass
 class Session:
     context: Any = None
     page: Any = None
@@ -265,10 +238,6 @@ class Session:
         return url if hidden == plain else hidden
 
 
-def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower()
-
-
 def _risky_address(url: str, *, logged_in: bool) -> bool:
     """여는 것만으로 무언가 바뀔 수 있는 주소인지. 사이트가 정한 경로와 ? 뒤의 명령만 보고 검색어는 보지 않는다."""
 
@@ -308,6 +277,8 @@ class BrowserSessions:
         self._sessions: dict[str, Session] = {}
         # 대화마다 지금 브라우저를 쓰는 태스크
         self._users: dict[str, str] = {}
+        # 열려 있는 브라우저 컨텍스트의 창
+        self._windows: dict[str, Window] = {}
         self._opening = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
 
@@ -427,11 +398,29 @@ class BrowserSessions:
 
     async def _start(self, session: Session, window: Window) -> None:
         """새 컨텍스트를 열어 그 창으로 바꾼다. 떠났던 창이면 로그인을 되살린다."""
+        await self._reader.hold_documents(self._allows)
         context = await self._reader.new_context(window.state)
         page = await context.new_page()
-        session.context, session.window, window.state = context, window, None
+        cdp = await context.new_cdp_session(page)
+        context_id = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["browserContextId"]
+        await cdp.detach()
+        window.context, window.state, window.leaving = context, None, False
+        self._windows[context_id] = window
+        context.on("close", lambda _: self._windows.pop(context_id, None))
+        session.context, session.window = context, window
+
+        async def close(page: Any) -> None:
+            with suppress(Exception):
+                await page.close()
 
         def adopt(page: Any) -> None:
+            if not window.approved:
+                # 누르지 않았는데 열린 광고 창이다.
+                task = asyncio.ensure_future(close(page))
+                self._closing.add(task)
+                task.add_done_callback(self._closing.discard)
+                return
+            page.on("framenavigated", window.on_frame)
             # 로그인 창처럼 새로 열린 창이 있으면 그 창에서 이어 간다. 닫히면 남은 창으로 돌아간다.
             session.page = page
 
@@ -448,6 +437,7 @@ class BrowserSessions:
             session.dialogs.append(session.hide(" ".join(dialog.message.split()))[:200])
             await dialog.dismiss()
 
+        window.approved = True
         adopt(page)
         context.on("page", adopt)
         context.on("dialog", dismiss)
@@ -464,13 +454,18 @@ class BrowserSessions:
         back = None if sources else next((w for w in session.kept if w.carries(host)), None)
         if back is None and not now.sites:
             return
-        state, left = await session.context.storage_state() if now.sites else None, session.context
-        await self._start(session, back or Window())
-        session.kept = [window for window in session.kept if window is not back]
+        await self._change_window(session, back or Window())
+
+    async def _change_window(self, session: Session, window: Window) -> None:
+        now = session.window
+        state = await now.context.storage_state() if now.sites else None
+        await self._start(session, window)
+        session.kept = [kept for kept in session.kept if kept is not window]
         if now.sites:
             now.state = state
             session.kept.insert(0, now)
-        await left.close()
+        now.leaving = True
+        await now.context.close()
 
     # --- 페이지 읽기 ---
 
@@ -494,6 +489,10 @@ class BrowserSessions:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
         except BrowserToolError as exc:
             raise ToolError(str(exc)) from None
+
+    def _allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
+        window = self._windows.get(target.get("browserContextId", ""))
+        return window is None or window.allows(event, target)
 
     def _login_for(self, url: Any) -> Window | None:
         """지금 대화에서 browser_visit 으로 그 주소를 열 때 쓸 로그인한 창."""
@@ -522,19 +521,43 @@ class BrowserSessions:
         url = str(arguments.get("url")).strip()
         return "웹페이지 열기" if self._login_for(url) is None else f"로그인된 {_host(url)} 열기"
 
-    async def _goto(self, key: str, session: Session, url: str, *sources: str) -> str:
+    async def _goto(
+        self, key: str, session: Session, url: str, *sources: str, approved: bool = False
+    ) -> str:
         from playwright.async_api import Error as PlaywrightError
 
         self._touch(key, session)
         try:
             await self._pick_window(session, url, *sources)
-            await session.page.goto(
-                url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
-            )
+            if not sources:
+                # 앞에 열린 다른 사이트의 창이 남아 있으면 이 창에서 한 로그인을 쓸 수 있다.
+                for page in session.context.pages:
+                    if page is not session.page:
+                        await page.close()
+            await self._load(session, url, approved=approved)
         except PlaywrightError:
             session.elements = {}
             raise ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요") from None
         return await self._read(session)
+
+    async def _load(self, session: Session, url: str, *, approved: bool = False) -> None:
+        """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        session.window.open(url, approved=approved)
+        try:
+            await session.page.goto(
+                url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
+            )
+        except PlaywrightError:
+            if session.window.left is None:
+                raise
+            await self._leave(session)
+
+    async def _leave(self, session: Session) -> None:
+        url, session.window.left = session.window.left, None
+        await self._change_window(session, Window())
+        await self._load(session, url)
 
     async def look(self, arguments: dict[str, Any]) -> str:
         key, session = self._current()
@@ -555,6 +578,9 @@ class BrowserSessions:
 
     async def _read(self, session: Session) -> str:
         await self._settle(session)
+        if session.window.left is not None:
+            await self._leave(session)
+            await self._settle(session)
         page = session.page
         title = session.hide(await page.title())
         body = session.hide(await page.inner_text("body"))
@@ -732,9 +758,15 @@ class BrowserSessions:
             act = self._parse(arguments)
             plan = self._plan(session, act)
             await self._verify(session, plan)
+            step, element = plan[-1]
+            is_link = step.action == "click" and element.kind == "link"
             from_vault = [e for s, e in plan if s.action == "fill_vault"]
             if from_vault:
                 session.window.sign_in(session.site, *(_host(e.frame.url) for e in from_vault))
+            approved = self.assess(arguments) is RiskLevel.HIGH
+            if approved:
+                frames = {e.frame for _, e in plan} - {session.page.main_frame}
+                session.window.press(*(_host(frame.url) for frame in frames))
             for number, (step, element) in enumerate(plan, 1):
                 try:
                     await self._prepare(step, element)
@@ -744,11 +776,11 @@ class BrowserSessions:
                     raise ToolError(
                         f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다. 버튼은 누르지 않았습니다"
                     ) from None
-            step, element = plan[-1]
-            if step.action == "click" and element.kind == "link":
+            if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url
-                return await self._goto(key, session, url, session.site, _host(element.frame.url))
+                sources = session.site, _host(element.frame.url)
+                return await self._goto(key, session, url, *sources, approved=approved)
             page = session.page
             try:
                 if step.action == "click":
@@ -760,8 +792,8 @@ class BrowserSessions:
                 if not page.is_closed():
                     raise
             result = await self._read(session)
-            if from_vault:
-                # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다.
+            if session.window.sites and session.window.approved:
+                # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
                 session.window.sign_in(session.site)
             return result
 

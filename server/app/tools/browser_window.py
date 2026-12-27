@@ -1,0 +1,141 @@
+"""로그인한 창에서 맨 위 페이지가 어디로 가도 되는지 정한다.
+
+로그인한 창 안에도 다른 사이트의 글이 들어온다. 광고 프레임이 맨 위 페이지를 옮기거나 새 창을 열고, 바깥 링크용
+주소는 302 로 다른 사이트에 보낸다. 그대로 두면 그 사이트가 로그인된 채로 로그인한 사이트를 부른다. 규칙은 둘이다.
+
+- 비서가 승인 없이 연 주소는 그 사이트 안에서만 이어진다. 밖으로 보내면 보내기 전에 끊고, 로그인하지 않은 창에서
+  연다(left). 새 창은 열지 않는다.
+- 승인받아 누르거나 사용자가 만진 뒤에는 어디로든 이어진다. 결제와 다른 계정으로 로그인하기가 다른 사이트와 새 창을
+  거치기 때문이다. 다만 다른 사이트의 프레임이 일으킨 것은 그 프레임을 눌렀을 때만이다.
+
+규칙이 "승인받은 것에서 이어진 이동만 둔다" 하나로 끝나지 않는 까닭은 승인받은 뒤의 페이지에도 광고 프레임이 있고,
+CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때문이다. 새 창은 연 프레임을 알 수 있고, 이동은 Referer 로
+안다. Referer 는 페이지가 적지 않게 할 수 있으므로, 없으면 누르지 않은 다른 사이트의 프레임이 있을 때 로그인이 실리는
+이동만 끊는다. 누르지 않은 프레임이 맨 위 페이지를 다른 사이트로 옮기는 것은 Chromium 이 막는다.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+import httpx
+
+from .addresses import KnownAddresses
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def _address(url: str) -> object:
+    """비서가 적은 주소와 브라우저가 고쳐 쓴 주소를 견준다."""
+    try:
+        address = httpx.URL(url)
+        return address.scheme, address.host, address.port, unquote(address.raw_path)
+    except (httpx.InvalidURL, ValueError):
+        return url
+
+
+@dataclass
+class Window:
+    """브라우저 컨텍스트 하나에서 로그인한 사이트와, 지금 페이지가 어떻게 열렸는지.
+
+    로그인한 창에서 다른 사이트로 가면 새 컨텍스트를 연다. 그 사이트의 링크, 되돌려 보내기, 스크립트가
+    어디로 가든 로그인은 실리지 않는다. 떠난 창은 닫고 state 만 메모리에 두었다가 돌아올 때 되살린다.
+    """
+
+    # 볼트 값을 넣었거나 사용자가 넘겨받아 만진 사이트, 로그인한 창에서 승인받아 눌러 도착한 사이트(호스트).
+    # 비어 있으면 로그인하지 않은 창이다.
+    sites: set[str] = field(default_factory=set)
+    # 이 창에서 연 페이지와, 그 페이지에 있던 같은 사이트의 링크
+    known: KnownAddresses = field(default_factory=KnownAddresses)
+    # 여러 호스트가 함께 쓰는 쿠키의 도메인. co.kr 이나 github.io 같은 공용 도메인은 Chromium 이 받지 않는다.
+    domains: set[str] = field(default_factory=set)
+    # 떠날 때의 쿠키와 저장소
+    state: Any = field(default=None, repr=False)
+    context: Any = field(default=None, repr=False)
+    # 떠나서 곧 닫을 창. 아무 데도 가지 못한다.
+    leaving: bool = False
+    # 비서가 마지막으로 연 주소
+    opened: str = ""
+    # 그 뒤에 승인받아 누르거나 사용자가 만졌는지와, 그때 누른 프레임의 호스트
+    approved: bool = False
+    pressed: set[str] = field(default_factory=set)
+    # 지금 페이지에 있는 다른 사이트의 프레임
+    frames: set[str] = field(default_factory=set)
+    # 끊은 주소. 로그인하지 않은 창에서 이어서 연다.
+    left: str | None = None
+    # 이동한 적이 있는 창(CDP target)
+    targets: set[str] = field(default_factory=set)
+
+    def sign_in(self, *hosts: str) -> None:
+        self.sites.update(filter(None, hosts))
+
+    def same_site(self, a: str, b: str) -> bool:
+        a, b = a.removeprefix("www."), b.removeprefix("www.")
+        return a == b or any(f".{a}".endswith(d) and f".{b}".endswith(d) for d in self.domains)
+
+    def carries(self, host: str) -> bool:
+        """이 창에서 그 호스트를 열면 로그인이 실리는지."""
+        return any(self.same_site(site, host) for site in self.sites)
+
+    def open(self, url: str, *, approved: bool = False) -> None:
+        """비서가 주소를 연다. approved 는 승인받은 링크인지다."""
+        self.opened, self.approved, self.left = url, approved, None
+        self.pressed.clear()
+
+    def press(self, *frames: str) -> None:
+        """승인받아 누르거나 사용자가 만졌다. frames 는 누른 자리에 있는 프레임의 호스트다."""
+        self.approved, self.left = True, None
+        self.pressed.update(filter(None, frames))
+
+    def on_frame(self, frame: Any) -> None:
+        """프레임이 다른 페이지로 갔다. 이동을 일으키고 곧바로 떠난 프레임도 남긴다."""
+        top = _host(frame.page.url)
+        moved = [frame] if frame.parent_frame else frame.page.frames[1:]
+        hosts = {host for f in moved if (host := _host(f.url)) and not self.same_site(host, top)}
+        if frame.parent_frame is None and len(self.context.pages) == 1:
+            self.frames.clear()
+        self.frames |= hosts
+
+    def allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
+        """맨 위 페이지의 문서 요청을 보내도 되는지. event 는 CDP 의 Fetch.requestPaused 다."""
+        if self.sites and not self._allows(event, target):
+            return False
+        self.targets.add(target["targetId"])
+        return True
+
+    def _allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
+        if self.leaving:
+            return False
+        request = event["request"]
+        url = request["url"]
+        pages = [page.url.partition("#")[0] for page in self.context.pages]
+        going_on = self.approved or self.same_site(_host(url), _host(self.opened))
+        if not event.get("redirectedRequestId"):
+            popup = target.get("openerId") if target["targetId"] not in self.targets else None
+            if popup is None and _address(url) in {_address(page) for page in (self.opened, *pages)}:
+                return True
+            referer = next((v for k, v in request["headers"].items() if k.lower() == "referer"), "")
+            if popup is not None:
+                by_page = target.get("openerFrameId") == popup
+                return self.approved and (by_page or self._led_by_page(referer, pages))
+            if not self._led_by_page(referer, pages) and (referer or self.carries(_host(url))):
+                return False
+        if not going_on and request["method"] == "GET":
+            self.left = url
+        return going_on
+
+    def _led_by_page(self, referer: str, pages: list[str]) -> bool:
+        """맨 위 페이지나 누른 프레임이 일으킨 이동인지. 승인 전에는 비서가 연 사이트의 페이지만 친다."""
+        every = {host for page in pages if (host := _host(page))}
+        tops = {h for h in every if self.approved or self.same_site(h, _host(self.opened))}
+        source = _host(referer)
+        if not source:
+            return (self.frames | (every - tops)) <= self.pressed
+        if any(self.same_site(source, top) for top in tops):
+            # 다른 사이트가 이 사이트의 페이지를 프레임에 넣어 대신 옮기게 할 수 있다. 승인받은 뒤에는 숨은 프레임으로
+            # 주문 결과를 받아 맨 위 페이지를 옮기는 가게가 많아 막지 않는다.
+            return self.approved or referer in pages or urlsplit(referer).path in ("", "/")
+        return source in self.pressed
