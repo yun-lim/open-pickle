@@ -318,8 +318,7 @@ fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<ChatAcceptedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            // The REST receipt owns navigation. A WS acceptance may arrive before it
-                            // or describe a separate client, so never adopt its conversation here.
+                            // 새 대화의 id 는 전송 응답에서만 받는다. 다른 기기가 시작한 대화일 수도 있다.
                             if (isCurrentConversation(conversationId, d.conversationId)) {
                                 taskStatus = "태스크 ${d.taskId} 실행 중…"
                             }
