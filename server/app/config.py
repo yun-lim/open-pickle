@@ -97,7 +97,8 @@ class Settings(BaseSettings):
     browser_trusted_pages: str = (
         "www.naver.com,search.naver.com/search.naver,news.naver.com,news.naver.com/section/,"
         "finance.naver.com,finance.naver.com/marketindex/,finance.naver.com/item/,"
-        "weather.naver.com,weather.naver.com/today/,map.naver.com/p/search/,www.yna.co.kr,wttr.in/,"
+        "weather.naver.com,weather.naver.com/today/,map.naver.com/p/search/,"
+        "map.naver.com/p/entry/place/,pcmap.place.naver.com/,www.yna.co.kr,wttr.in/,"
         "ko.wikipedia.org/wiki/,en.wikipedia.org/wiki/"
     )
     # 별도 컨테이너의 브라우저 주소. 비어 있으면 이 서버에서 Chromium 을 직접 띄운다.
