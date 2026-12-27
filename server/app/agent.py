@@ -337,6 +337,7 @@ def _answer_only(call: ToolCall) -> str:
     return without_receipt(answer) if isinstance(answer, str) else ""
 
 
+@answering()
 async def run_agent(
     router: ModelRouter,
     registry: ToolRegistry,
@@ -482,7 +483,7 @@ async def run_agent(
         return f"{said}\n\n{ANSWER_CUT}" if cut else said
 
     try:
-        async with answering(), asyncio.timeout(limits.max_seconds) as clock:
+        async with asyncio.timeout(limits.max_seconds) as clock:
             for number in count():
                 left, spent = limits.max_steps + file.more_steps - number, used(clock)
                 if not left:

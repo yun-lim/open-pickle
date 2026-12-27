@@ -23,7 +23,7 @@ from app.agent import (
     asks_for_file,
 )
 from app.answer_check import UNSEEN
-from app.router import ToolSpec
+from app.router import ToolSpec, line
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
 
@@ -336,6 +336,21 @@ def test_a_file_said_to_be_made_twice_is_then_really_made(deepseek):  # noqa: F8
     # 꼭 부르게 한 단계에서 만들고, 그 뒤에 멈춰도 파일은 간다.
     assert sent[3]["tool_choice"] == "required" and "tool_choice" not in sent[4]
     assert FILE_MADE in answer["text"] and names(answer) == ["비교.md"]
+
+
+def test_the_answer_after_a_stopped_file_keeps_the_place_of_the_chat(deepseek, monkeypatch):  # noqa: F811
+    client, _ = deepseek([look(290_000), CUT, text_reply("찾은 것은 이렇습니다")])
+    client.app.state.runtime.tools = with_file([])
+    router = client.app.state.runtime.router
+    stream, held = router.stream, []
+
+    def watched(request):
+        held.append(line._answer.get() is not None)
+        return stream(request)
+
+    monkeypatch.setattr(router, "stream", watched)
+    wait_for_task(client, chat(client, "PDF 로 줘")["task_id"], "completed")
+    assert held == [True] * 3
 
 
 def test_making_many_files_adds_time_only_once(deepseek, monkeypatch):  # noqa: F811
