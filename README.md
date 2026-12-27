@@ -209,7 +209,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_MODEL_MAX_CONCURRENT` | 한 모델 서버에 한 번에 보내는 요청 수. 기본 1, `0` 이면 제한하지 않는다. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다 |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 만료 시 기본 거절 |
-| `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 900초, 1500000토큰)과 함께 실행할 개수(기본 2) |
+| `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 1800초, 4000000토큰)과 함께 실행할 개수(기본 2) |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
 | `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
 | `OPEN_PICKLE_BROWSER_TRUSTED_PAGES` | 웹페이지를 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표 구분, 끝이 `/` 이면 그 아래 전체). 기본값은 네이버 검색·뉴스·금융·날씨, 위키백과 등. 그 밖의 주소는 사용자가 적었거나 읽은 페이지에 링크로 있을 때만 그냥 연다 |
