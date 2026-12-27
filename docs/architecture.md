@@ -107,6 +107,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **라우팅** (`ModelRouter`): `Capability` → 우선순위 목록. 첫 청크가 나오기 전 실패하면 다음 프로바이더로 폴백하고, `StubProvider` 가 항상 마지막 안전망이다.
 - **스텁 모드**: 키가 없거나 `OPEN_PICKLE_FORCE_STUB_MODELS=true` 면 `StubProvider` 가 스트리밍 응답을 만들어 준다 → 키 없이도 앱·API·승인 흐름을 끝까지 데모할 수 있다.
 - **DeepSeek 프로바이더**: OpenAI 호환 `/chat/completions` SSE 스트리밍(`httpx`). 모델 ID 는 `OPEN_PICKLE_DEEPSEEK_MODEL` 로 교체.
+- **모델 서버가 바쁠 때**: 429 와 5xx 는 답이 시작되기 전에 2, 5, 10초(상대가 `Retry-After` 를 주면 그만큼, 최대 20초) 기다려 세 번까지 다시 보낸다. 이 시간도 `agent_max_seconds` 에 들어간다.
 - **Gemini Live 프로바이더**: 실시간 음성 세션용. `POST /api/v1/voice/sessions` 가 단기 토큰·릴레이 주소를 발급하고 `/ws/voice` 가 오디오를 중계한다 (Day 5 연결).
 - **키 보관**: `.env` (또는 배포 시 시크릿 저장소). `/api/v1/models` 는 `configured` 불리언만 노출하고 키 값은 절대 반환하지 않는다.
 - **비용·한도**: 프로바이더별 토큰 사용량(`ModelChunk.usage`)을 메시지/감사 로그에 남겨 사용자가 직접 통제한다 (Week 2).
@@ -144,7 +145,6 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **미확인**: 실행 중 시간이 초과되거나, 연결이 끊기거나, 런타임이 재시작되면 `execution=unknown` 으로 남기고 다시 실행하지 않는다. 태스크는 `failed` 가 된다.
 - **완료 검증**: 답변 끝의 `[실행 기록]` 은 모델이 아니라 서버가 실제 실행 결과로 붙인다. 모델이 답에 쓴 `[실행 기록]` 은 보내지도 저장하지도 않고, 앞선 답의 기록도 모델에 다시 보내지 않는다. 승인된 작업이 끝내 실패하면 모델이 성공했다고 답해도 태스크를 `completed` 로 두지 않는다.
 - **시간 상한**: 사용자의 승인을 기다리는 시간은 `agent_max_seconds` 에서 뺀다.
-- **모델 서버가 바쁠 때**: 429 와 5xx 는 답이 시작되기 전에 2, 5, 10초(상대가 `Retry-After` 를 주면 그만큼, 최대 20초) 기다려 세 번까지 다시 보낸다. 이 시간도 `agent_max_seconds` 에 들어간다.
 - **스캐폴딩 데모**: 채팅 텍스트가 `!demo-approval <요약>` 로 시작하면 위 전체 흐름을 스텁으로 시뮬레이션한다 (`demo.high_risk_action`, risk=high).
 - **알림**: 승인 요청은 `notification_outbox` 에도 적재되어 앱이 폴링(`GET .../notifications/outbox`)이나 WS 로 받을 수 있다.
 
