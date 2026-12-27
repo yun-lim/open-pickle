@@ -8,6 +8,7 @@ jobs:
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy: {fail-fast: false, matrix: {api: [35, 36]}}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -25,7 +26,7 @@ jobs:
           for _ in $(seq 60); do curl -sf http://127.0.0.1:8000/health && break; sleep 3; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -34,4 +35,4 @@ jobs:
           script: bash voice-emu/run.sh
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: voice-evidence, path: voice-emu/out, retention-days: 7}
+        with: {name: 'voice-evidence-${{ matrix.api }}', path: voice-emu/out, retention-days: 7}
