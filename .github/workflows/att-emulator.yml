@@ -1,0 +1,36 @@
+name: Attachments emulator (scratch)
+on:
+  push:
+    branches: [capy/att-emulator]
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Build the app and start the real server with a scripted model
+        run: |
+          pip install --quiet pillow || pip install --quiet --break-system-packages pillow
+          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk att-emu/app.apk
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q ./server
+          nohup python3 att-emu/model.py > att-emu/model.log 2>&1 &
+          cd server && OPEN_PICKLE_API_TOKEN=att-smoke-token-0123456789 DEEPSEEK_API_KEY=fake OPEN_PICKLE_DEEPSEEK_BASE_URL=http://127.0.0.1:9000 OPEN_PICKLE_STORE=memory OPEN_PICKLE_EVENT_BUS=memory nohup /tmp/v/bin/uvicorn app.main:app --port 8000 --timeout-keep-alive 330 > ../att-emu/server.log 2>&1 &
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:8000/health && break; sleep 3; done
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
+          script: bash att-emu/run.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: att-evidence, path: att-emu/out, retention-days: 7}
