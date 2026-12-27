@@ -83,6 +83,8 @@ class Job:
     question: str = ""
     # 모델 없이 결과를 기다리기만 하는 일이면 할 것. 그런 일에는 지시가 없다.
     work: Callable[[Job], Awaitable[None]] | None = None
+    # 취소하면 함께 알릴 것
+    if_canceled: str = ""
 
     @property
     def prompt(self) -> str:
@@ -202,13 +204,18 @@ class BackgroundJobs:
         return job
 
     async def begin(
-        self, title: str, work: Callable[[Job], Awaitable[None]], *, doing: str
+        self,
+        title: str,
+        work: Callable[[Job], Awaitable[None]],
+        *,
+        doing: str,
+        if_canceled: str = "",
     ) -> Job:
         """지금 대화에서 부탁받은, 모델이 필요 없는 일을 시작한다. 차례를 기다리지 않고 보기와 취소는 같다."""
         origin = job_origin.get()
         if origin is None:
             raise ToolError("여기서는 일을 따로 맡길 수 없습니다")
-        return await self._add(title, origin, work=work, doing=doing)
+        return await self._add(title, origin, work=work, doing=doing, if_canceled=if_canceled)
 
     async def start(self, arguments: dict[str, Any]) -> str:
         origin = job_origin.get()
@@ -256,7 +263,7 @@ class BackgroundJobs:
             )
         await self._publish("task.updated", {"task": task.model_dump(mode="json")})
         done = await executed_before(self._store, job.id)
-        return "\n".join(filter(None, [f"취소했습니다: {job.title}", done]))
+        return "\n".join(filter(None, [f"취소했습니다: {job.title}", job.if_canceled, done]))
 
     async def _withdraw(self, approval_id: str) -> None:
         """기다리던 승인 카드를 닫는다. 나중에 눌러도 실행되지 않는다."""

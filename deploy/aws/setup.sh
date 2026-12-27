@@ -130,7 +130,7 @@ show_plan() {
   [ -z "$seal" ] || key_goes="$seal 로 잠가 화면에 찍는다"
   cat <<TEXT
 만들 것 ($AWS_REGION)
-  S3 버킷      open-pickle-media-<계정 번호>: 맡긴 사진과 그림을 잠시 둔다. 서버가 바로 지우고, 남은 것도 3일 뒤 지워진다
+  S3 버킷      open-pickle-media-<계정 번호>: 맡긴 사진과 그림을 잠시 둔다. 서버가 바로 지우고, 남은 것도 3~4일 뒤 지워진다
   그림 서버    $endpoint: $instance 에 $model
   켜고 끄기    그림을 맡기면 1대를 켜고, 마지막 그림 $keep_warm분 뒤 0대로 줄인다
   IAM 역할     $role: 그림 서버가 그 버킷과 자기 로그만 쓴다

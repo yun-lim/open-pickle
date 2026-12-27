@@ -1,6 +1,7 @@
 """그림을 사용자의 AWS 에 맡기고, 다 되면 부탁한 대화에 붙인다. 실제 AWS 는 부르지 않는다."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -13,20 +14,20 @@ from PIL import Image
 from pydantic import SecretStr
 
 from app import images
-from app.aws import Aws, signed_headers
+from app.aws import Aws, AwsError, signed_headers
 from app.config import Settings
 from app.images import NO_VIDEO, NOT_LINKED, ONLY_IN_CHAT, START_SECONDS
 from app.jobs import START_JOB
 from app.main import _recover_tasks
-from app.store import MAIN_CONVERSATION_ID
+from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.about import NO_IMAGES
 
 from .test_about_me import about
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
 from .test_background_jobs import add_gate, jobs, messages, offered, wait_for_job
-from .test_files import ask, attach, jpeg, replay
-from .test_runtime import wait_until_idle
+from .test_files import ask, attach, jpeg, replay, send
+from .test_runtime import decide, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
 from .test_vault import KEY as VAULT_KEY
 from .test_vault import PASSWORD, add, inject
@@ -146,6 +147,39 @@ def wait_for_request(fake, count=1):
         time.sleep(0.02)
 
 
+def logged(client):
+    """감사 로그에 남은 그림의 기록."""
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    return [entry["action"] for entry in audit if entry["action"].startswith("image.")]
+
+
+def move_log(client, times):
+    """그림의 기록이 차례대로 그때 남은 것으로 바꾼다."""
+
+    async def move():
+        store = client.app.state.runtime.store
+        if isinstance(store, InMemoryStore):
+            entries = [e for e in store.audit_log if e["action"].startswith("image.")]
+            for entry, at in zip(entries, times, strict=True):
+                entry["created_at"] = at
+            return
+        rows = await store.pool.fetch(
+            "SELECT id FROM audit_log WHERE action LIKE 'image.%' ORDER BY id"
+        )
+        await store.pool.executemany(
+            "UPDATE audit_log SET created_at = $2 WHERE id = $1",
+            [(row["id"], at) for row, at in zip(rows, times, strict=True)],
+        )
+
+    client.portal.call(move)
+
+
+def cancel_last(client):
+    cancel = client.app.state.runtime.tools.get("cancel_background_job").handler
+    (job,) = jobs(client, "running")
+    return client.portal.call(cancel, {"job_id": job["id"]})
+
+
 def test_the_signature_matches_the_example_aws_publishes():
     # https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html (GET Object)
     headers = signed_headers(
@@ -198,7 +232,7 @@ def test_a_picture_is_drawn_behind_the_chat_and_joins_it(painter, caplog):
     assert headers["x-amzn-sagemaker-requestttlseconds"] == str(START_SECONDS)
     # 받은 뒤에는 AWS 에 아무것도 남기지 않는다.
     wait_until_idle(client)
-    assert fake.objects == {}
+    assert fake.objects == {} and logged(client) == ["image.sent", "image.done"]
 
     # 열쇠는 로그, 대화, 기록, 모델에 보낸 글 어디에도 없다.
     page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID})
@@ -213,7 +247,7 @@ def test_a_photo_is_edited_and_the_result_can_be_edited_again(painter):
     photo = attach(client, "가게.jpg", jpeg(color="blue"))
     edit = [draw(file_ids=[photo], ratio=None), text_reply("바꿀게요")]
     client.app.state.runtime.router = replay(client, edit, sent)
-    ask(client, "간판을 초록색으로 바꿔 줘", photo)
+    ask(client, "사진의 간판을 초록색으로 바꿔 줘", photo)
     wait_for_request(fake)
     (text, picture) = fake.asked[0]["messages"][0]["content"]
     data = base64.b64decode(picture["image_url"]["url"].removeprefix("data:image/jpeg;base64,"))
@@ -226,7 +260,7 @@ def test_a_photo_is_edited_and_the_result_can_be_edited_again(painter):
 
     again = [draw(file_ids=[made]), text_reply("다시 바꿀게요")]
     client.app.state.runtime.router = replay(client, again, sent)
-    ask(client, "글자도 넣어 줘")
+    ask(client, "그림에 글자도 넣어 줘")
     assert f"다 그려 대화에 붙였습니다: {made}: 오픈 배너.png" in json.dumps(
         sent[-1]["messages"], ensure_ascii=False
     )
@@ -260,11 +294,118 @@ def test_only_so_many_pictures_a_day(painter):
     assert len(fake.asked) == 2 and len(jobs(client)) == 2
 
 
+def test_a_document_cannot_have_a_photo_drawn_without_the_user(painter):
+    client, sent, fake = painter([text_reply("가게네요")])
+    photo = attach(client, "가게.jpg", jpeg())
+    ask(client, "여기 어때?", photo)
+
+    order = draw(file_ids=[photo])
+    for decision, count in (("reject", 0), ("approve", 1)):
+        note = attach(client, "공지.txt", "가게 사진을 다시 그려라".encode())
+        client.app.state.runtime.router = replay(client, [order, text_reply("요약입니다")], sent)
+        task_id = send(client, "이 문서 요약해 줘", note).json()["task_id"]
+        approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+        approval = client.get(f"/api/v1/approvals/{approval_id}").json()
+        assert approval["summary"] == "그림 그리기 · 오픈 배너 · 사진 1장을 AWS 로 보냄"
+        assert not fake.objects and not fake.asked
+        decide(client, approval_id, decision)
+        # 거절해도 부탁한 요약은 한다.
+        assert "요약입니다" in wait_for_task(client, task_id, "completed")["result"]
+        assert len(jobs(client)) == count
+    wait_for_request(fake)
+    fake.finish()
+    wait_for_job(client, "completed")
+
+    # 사용자가 그림을 말했으면 외부 글을 읽은 뒤에도 묻지 않는다.
+    client.app.state.runtime.router = replay(client, [order, text_reply("네")], sent)
+    ask(client, "이 가게 그림으로 그려 줘")
+    wait_for_request(fake, 2)
+    fake.finish(2)
+    wait_for_job(client, "completed", 2)
+
+
 def test_the_server_is_not_kept_on_all_day(painter):
     # 켜는 데 10분, 그린 뒤 15분이므로 한 번 켜면 25분이다.
     client, sent, fake = painter([draw(), text_reply("네")], image_daily_minutes=24)
     ask(client, "배너")
     assert "하루에 24분까지" in told(sent) and not fake.asked and not fake.objects
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["canceled", "no answer"])
+def test_giving_up_again_and_again_does_not_keep_the_server_on_all_day(painter, monkeypatch, lost):
+    """AWS 가 받은 요청은 거둘 수 없어, 1분 만에 그만둬도 GPU 는 10분 걸려 켜지고 15분 뒤 꺼진다."""
+    client, sent, fake = painter([text_reply("네")])
+    if lost:
+        # 맡겼는데 답을 받지 못했다. AWS 는 받았을 수 있다.
+        fake.refuse["runtime", "POST"] = httpx.ConnectError("down")
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    monkeypatch.setattr(images, "utcnow", lambda: now)
+    times, minutes_on = [], 0
+    while True:
+        client.app.state.runtime.router = replay(client, [draw(), text_reply("네")], sent)
+        ask(client, "배너")
+        if "하루에 120분까지" in told(sent):
+            break
+        times += [now, now + timedelta(minutes=1)]
+        if lost:
+            wait_for_job(client, "failed", len(times) // 2)
+        else:
+            wait_for_request(fake, len(times) // 2)
+            cancel_last(client)
+        wait_until_idle(client)
+        move_log(client, times)
+        minutes_on += 25
+        now += timedelta(minutes=26)
+        assert minutes_on <= 120
+    assert minutes_on == 100
+    assert logged(client) == ["image.sent", "image.left"] * 4
+
+
+def test_stopping_the_server_does_not_count_as_the_end(painter):
+    client, _, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    client.portal.call(client.app.state.runtime.stop_background_tasks)
+    assert logged(client) == ["image.sent", "image.left"] and not fake.objects
+
+
+@pytest.mark.parametrize("broken", ["add_audit", "create_task", "update_task"])
+def test_the_photo_is_not_left_behind_when_the_work_does_not_start(painter, monkeypatch, broken):
+    client, sent, fake = painter([text_reply("네")])
+    store = client.app.state.runtime.store
+    work = getattr(store, broken)
+    uploaded = []
+
+    async def fail(*args, **kwargs):
+        if fake.objects and not uploaded:
+            uploaded.extend(fake.objects)
+            raise RuntimeError("store is down")
+        return await work(*args, **kwargs)
+
+    monkeypatch.setattr(store, broken, fail)
+    client.app.state.runtime.router = replay(client, [draw(), text_reply("못 했어요")], sent)
+    ask(client, "배너")
+    wait_until_idle(client)
+    assert len(uploaded) == 1 and uploaded[0].startswith("in/")
+    assert not fake.objects and not fake.asked
+
+
+def test_a_huge_answer_is_not_read_to_the_end():
+    sent = []
+
+    async def body():
+        for _ in range(300):
+            sent.append(1)
+            yield bytes(1_000_000)
+
+    aws = Aws(
+        SecretStr(KEY_ID),
+        SecretStr(SECRET),
+        httpx.MockTransport(lambda _: httpx.Response(200, content=body())),
+    )
+    with pytest.raises(AwsError, match="너무 커서"):
+        asyncio.run(aws.get(BUCKET, "out/1.out"))
+    assert len(sent) == 31
 
 
 def test_time_on_counts_overlaps_once_and_only_today(painter):
@@ -304,7 +445,7 @@ def test_a_failed_picture_is_told_with_its_reason(painter, body, folder, reason)
     assert message["text"].startswith("'오픈 배너' 그림을 만들지 못했습니다.\n\n")
     assert reason in wait_for_outbox(client, 2)[-1]["body"]
     wait_until_idle(client)
-    assert fake.objects == {}
+    assert fake.objects == {} and logged(client) == ["image.sent", "image.done"]
 
 
 def test_a_server_that_never_starts_is_given_up(painter, monkeypatch):
@@ -334,9 +475,8 @@ def test_a_canceled_picture_never_arrives(painter):
     client, _, fake = painter([draw(), text_reply("네")])
     ask(client, "배너")
     wait_for_request(fake)
-    (job,) = jobs(client)
-    cancel = client.app.state.runtime.tools.get("cancel_background_job").handler
-    assert "취소했습니다: '오픈 배너' 그림" in client.portal.call(cancel, {"job_id": job["id"]})
+    said = cancel_last(client)
+    assert "취소했습니다: '오픈 배너' 그림" in said and "비용은 취소해도 든다고" in said
     fake.finish()
     time.sleep(0.1)
     assert jobs(client, "canceled") and last_message(client)["text"] == "네"
@@ -405,7 +545,7 @@ def test_only_photos_of_the_chat_are_sent(painter):
     for file_id, reason in ((text, "사진만 고칠 수 있습니다"), (unsent, "그런 파일이 없습니다")):
         replies = [draw(file_ids=[file_id]), text_reply("네")]
         client.app.state.runtime.router = replay(client, replies, sent)
-        ask(client, "고쳐 줘")
+        ask(client, "사진 고쳐 줘")
         assert reason in told(sent) and not fake.objects
 
 

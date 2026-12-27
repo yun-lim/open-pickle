@@ -22,6 +22,8 @@ from .events import utcnow
 # deploy/aws/setup.sh 가 모든 것을 만드는 곳
 REGION = "us-west-2"
 TIMEOUT_SECONDS = 30.0
+# 그림 하나는 몇 MB 다. 잘못 놓인 큰 파일로 서버의 메모리를 채우지 않는다.
+MAX_RESPONSE_BYTES = 30_000_000
 NO_SERVER = "AWS 에 그림 서버나 저장소가 없습니다. deploy/aws 의 준비 스크립트를 확인해야 합니다"
 BAD_VIDEO = "영상 모델이 부탁을 받지 않았습니다. 설명이 너무 길거나 사진의 가로나 세로가 512px 보다 작을 수 있습니다"
 _ERROR_CODE = re.compile(r"<Code>(\w+)</Code>")
@@ -133,8 +135,17 @@ class Aws:
             async with (
                 asyncio.timeout(seconds),
                 httpx.AsyncClient(transport=self._transport, timeout=TIMEOUT_SECONDS) as client,
+                client.stream(method, url, headers=signed, content=body) as response,
             ):
-                return await client.request(method, url, headers=signed, content=body)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data += chunk
+                    if len(data) > MAX_RESPONSE_BYTES:
+                        raise AwsError("AWS 가 보낸 결과가 너무 커서 받지 않았습니다")
+                # 이미 풀어서 읽었으므로 압축했다는 표시는 뺀다.
+                kept = httpx.Headers(response.headers)
+                kept.pop("content-encoding", None)
+                return httpx.Response(response.status_code, headers=kept, content=bytes(data))
         except (httpx.HTTPError, TimeoutError):
             raise AwsUnreachable("AWS 에 연결하지 못했습니다") from None
 
