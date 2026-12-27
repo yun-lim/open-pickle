@@ -70,6 +70,8 @@ SYSTEM_PROMPT = (
     "네가 한 일, 할 수 있는 일, 부족한 점을 말할 때는 my_record 로 확인한 것만 말한다. "
     "다른 서비스나 제품과 견줄 때는 그쪽 공식 안내를 찾아본 뒤 말한다. "
     "승인이 필요한 툴은 호출하면 시스템이 사용자에게 승인을 묻는다. "
+    "로그인, 캡차, 2단계 인증이 볼트로 안 되면 browser_ask_user 로 사용자에게 넘기고, "
+    "결제의 마지막 버튼은 늘 사용자가 직접 누르게 넘긴다. "
     "사용자가 기억해 달라고 하거나 앞으로도 쓸 사실이나 선호를 말하면 memory_save 로 저장하고, "
     "무엇을 기억했는지 짧게 알린다. 저장하지 않았으면 기억했다고 말하지 않는다. "
     "비밀번호와 카드번호는 기억에 저장하지 말고 앱의 볼트에 넣으라고 안내한다. "
@@ -179,6 +181,10 @@ async def _run_tool(
         return outcome
 
     await on_start(tool, arguments)
+    loop = asyncio.get_running_loop()
+    deadline, began = clock.when(), loop.time()
+    if tool.waits_for_user:
+        clock.reschedule(None)
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -189,6 +195,9 @@ async def _run_tool(
     except Exception:
         logger.exception("tool failed: %s", call.name)
         return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다")
+    finally:
+        if tool.waits_for_user and deadline is not None:
+            clock.reschedule(deadline + loop.time() - began)
 
 
 async def run_agent(

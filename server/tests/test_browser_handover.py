@@ -1,0 +1,468 @@
+"""브라우저 넘겨받기(browser_ask_user): 실제 Chromium 과 로컬 시험 사이트로 확인한다. 외부 인터넷은 쓰지 않는다."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import logging
+import os
+import time
+
+import pytest
+from PIL import Image
+
+from app import schemas as s
+from app.approvals import assess_risk
+from app.schemas import RiskLevel
+from app.store import InMemoryStore
+from app.tools import browser_handover, browser_session
+from app.tools.browser_handover import (
+    BrowserHandovers,
+    HandoverConflict,
+    HandoverEnded,
+    HandoverNotFound,
+)
+from app.tools.browser_session import (
+    TYPED,
+    BrowserSessions,
+    browser_conversation_id,
+    browser_task_id,
+)
+from app.tools.registry import ToolError
+from app.vault import Vault
+
+from . import test_browser_session
+from .conftest import TOKEN
+from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  # noqa: F401
+from .test_browser_egress import connect_public_to_local, public_resolver
+from .test_browser_session import KEY, Browser, make_reader, shop  # noqa: F401
+from .test_runtime import wait_for_task
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1",
+    reason="Playwright Chromium 이 필요하다 (OPEN_PICKLE_TEST_CHROMIUM=1)",
+)
+
+USER_ID, PASSWORD = "kim-user", "S3cret-pw-값"
+PHONE = '<meta name="viewport" content="width=device-width"><style>* { box-sizing: border-box } ' \
+    "body { margin: 0; height: 2000px } input, button, a, [contenteditable] " \
+    "{ position: absolute; left: 20px; width: 380px; height: 40px }</style>"
+# 누를 곳은 아래 at() 으로 세로 위치만 고른다.
+LOGIN = PHONE + """<form action="/login" method="post">
+<input name="id" aria-label="아이디" style="top:100px"><input name="pw" type="password" style="top:200px">
+<button style="top:300px">로그인</button></form>"""
+PAY = PHONE + """<button style="top:100px" onclick="if (confirm('5,000원을 결제할까요?')) location = '/paid'">
+결제하기</button><button style="top:200px" onclick="alert('카드를 확인하세요')">카드</button>"""
+TOOLS = PHONE + """<div contenteditable style="top:100px"></div><textarea></textarea>
+<form action="/find"><input name="q" style="top:200px"></form>
+<a href="http://10.0.0.5/secret" style="top:300px">내부</a><a href="/wide" style="top:400px">넓은 화면</a>
+<button style="top:500px" onclick="window.open('/popup')">새 창</button>
+<input id="slide" type="range" min="0" max="100" value="0" style="top:600px">"""
+WIDE = """<body style="margin:0;width:1200px;height:3000px">
+<button style="position:absolute;left:1000px;top:100px;width:150px;height:60px"
+ onclick="document.title='오른쪽'">오른쪽 끝</button>"""
+
+
+def page_for(method, path, form):
+    if method == "POST" and path == "/login":
+        return f"<h1>환영합니다 {form['id'][0]}</h1><p>입력: {form['pw'][0]}</p><a href='/{form['id'][0]}'>내 정보</a>"
+    if path.startswith("/find"):
+        return "<h1>찾기 결과</h1>"
+    pages = {
+        "/": LOGIN,
+        "/pay": PAY,
+        "/paid": "<h1>결제 완료</h1>",
+        "/tools": TOOLS,
+        "/wide": WIDE,
+        "/popup": "<h1>새 창입니다</h1>",
+    }
+    return pages.get(path, "<h1>기타</h1>")
+
+
+@pytest.fixture(autouse=True)
+def pages(monkeypatch):
+    monkeypatch.setattr(test_browser_session, "page_for", page_for)
+
+
+class Phone(Browser):
+    """모델이 넘긴 화면을 사용자처럼 만진다."""
+
+    def __init__(self, sessions, vault, handovers, announced):
+        super().__init__(sessions, vault)
+        self.tools |= {tool.spec.name: tool for tool in handovers.tools()}
+        self.handovers, self.announced = handovers, announced
+
+    async def ask(self, reason="로그인해 주세요"):
+        """넘기고 기다리는 툴 실행과 넘긴 화면을 돌려준다."""
+        seen = len(self.announced)
+        running = asyncio.ensure_future(self.tools["browser_ask_user"].handler({"reason": reason}))
+        while len(self.announced) == seen:
+            await asyncio.sleep(0.02)
+            if running.done():
+                await running
+        return running, self.announced[-1]
+
+    async def send(self, handover, **action):
+        kind = {"tap": s.BrowserTap, "drag": s.BrowserDrag, "text": s.BrowserText, "key": s.BrowserKey,
+                "scroll": s.BrowserScroll, "back": s.BrowserBack}[action["type"]]
+        await self.handovers.send(handover.id, kind(**action))
+
+    async def tap(self, handover, top, x=0.5):
+        """세로 위치가 top 픽셀인 요소의 가운데."""
+        await self.send(handover, type="tap", x=x, y=(top + 20) / 800)
+
+    async def log_in(self, handover):
+        await self.tap(handover, 100)
+        await self.send(handover, type="text", text=USER_ID)
+        await self.send(handover, type="key", key="Tab")
+        # 한 글자씩 보내다 고쳐 써도 하나의 값으로 가린다.
+        for part in ("S3cret", "-pw-값", "x"):
+            await self.send(handover, type="text", text=part)
+        await self.send(handover, type="key", key="Backspace")
+        await self.send(handover, type="key", key="Enter")
+
+    @property
+    def window(self):
+        return self.sessions._sessions["conv_test"].page
+
+
+@pytest.fixture
+async def phone(shop):  # noqa: F811
+    vault = Vault(InMemoryStore(), bytes.fromhex(KEY))
+    reader = make_reader()
+    sessions = BrowserSessions(reader, vault)
+    announced = []
+
+    async def announce(handover):
+        announced.append(handover)
+
+    browser_conversation_id.set("conv_test")
+    browser_task_id.set("task_1")
+    yield Phone(sessions, vault, BrowserHandovers(sessions, reader, announce), announced)
+    await sessions.close()
+    await reader.close()
+
+
+async def settled(check):
+    """이동 중에는 페이지를 읽지 못할 수 있으므로 될 때까지 다시 본다."""
+    from playwright.async_api import Error as PlaywrightError
+
+    async with asyncio.timeout(5):
+        while True:
+            with contextlib.suppress(PlaywrightError):
+                if await check():
+                    return
+            await asyncio.sleep(0.05)
+
+
+async def test_the_user_logs_in_and_the_model_goes_on(phone, shop, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    url, seen = shop
+    await phone.call("browser_visit", url=url)
+    running, handover = await phone.ask()
+    assert (handover.site, handover.title, handover.status) == ("shop.example", "가게", "waiting")
+    assert (handover.width, handover.height) == (420, 800)
+    assert 590 < (handover.expires_at - handover.created_at).total_seconds() <= 600
+    assert phone.handovers.waiting() == [handover]
+    # 화면은 약속한 비율로, 글자가 또렷하게 두 배로 그린다.
+    assert Image.open(io.BytesIO(await phone.handovers.screen(handover.id))).size == (840, 1600)
+    # 넘긴 동안에는 모델이 이 화면을 읽거나 만질 수 없다.
+    for name, arguments in (
+        ("browser_look", {}),
+        ("browser_visit", {"url": url}),
+        ("browser_act", phone.arguments(("click", "로그인", {}))),
+        ("browser_ask_user", {"reason": "또"}),
+    ):
+        with pytest.raises(ToolError, match="사용자가 지금"):
+            await phone.tools[name].handler(arguments)
+    with pytest.raises(ToolError, match="사용자가 지금"):
+        await phone.risk(("click", "로그인", {}))
+
+    await phone.log_in(handover)
+    await settled(lambda: asyncio.sleep(0, "POST /login" in seen))
+    assert not running.done()
+    finished = await phone.handovers.finish(handover.id, "done")
+    assert finished.status == "done" and phone.announced[-1] == finished
+    result = await running
+    phone.page = page = json.loads(result)
+    assert "환영합니다" in page["text"] and "끝냈다고" in page["handover"]
+    assert await phone.window.evaluate("[innerWidth, innerHeight, devicePixelRatio]") == [1280, 900, 1]
+    # 사이트가 입력한 글을 다시 보여 줘도 모델이 받는 글, 링크, 로그에는 없다.
+    assert TYPED in page["text"] and phone.handovers.waiting() == []
+    for text in (result, caplog.text, str(phone.announced)):
+        assert USER_ID not in text and PASSWORD not in text
+    # 가린 채로도 같은 자리에서 이어서 할 수 있다.
+    page = await phone.act(("click", "내 정보", {}))
+    assert "기타" in page["text"] and USER_ID not in json.dumps(page)
+    assert seen[-1] == f"GET /{USER_ID}"
+
+
+async def test_finished_screens_stay_finished(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.handovers.finish(handover.id, "canceled")
+    with pytest.raises(ToolError, match="하지 않겠다고"):
+        await running
+    assert (await phone.handovers.finish(handover.id, "canceled")).status == "canceled"
+    with pytest.raises(HandoverConflict):
+        await phone.handovers.finish(handover.id, "done")
+    with pytest.raises(HandoverEnded):
+        await phone.handovers.screen(handover.id)
+    with pytest.raises(HandoverEnded):
+        await phone.tap(handover, 100)
+    with pytest.raises(HandoverNotFound):
+        await phone.handovers.screen("hov_none")
+    assert [h.status for h in phone.announced] == ["waiting", "canceled"]
+    # 같은 답에서 또 묻지 않는다. 다음 요청에서는 다시 넘길 수 있다.
+    with pytest.raises(ToolError, match="하지 않겠다고"):
+        await phone.ask()
+    assert len(phone.announced) == 2
+    browser_task_id.set("task_2")
+    running, handover = await phone.ask()
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_a_screen_nobody_takes_expires(phone, shop, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(browser_handover, "WAIT_SECONDS", 0.5)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    with pytest.raises(ToolError, match="안에 사용자가 끝내지 않아"):
+        await running
+    assert phone.announced[-1].status == "expired" and phone.handovers.waiting() == []
+    with pytest.raises(HandoverConflict):
+        await phone.handovers.finish(handover.id, "done")
+    assert "로그인" in str((await phone.call("browser_look"))["elements"])
+
+
+async def test_a_stopped_run_closes_the_screen(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert phone.announced[-1].status == "canceled"
+    assert "로그인" in str((await phone.call("browser_look"))["elements"])
+
+
+async def test_a_lent_session_is_not_closed(phone, shop, monkeypatch):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0])
+    monkeypatch.setattr(browser_session, "SESSION_IDLE_SECONDS", 0.5)
+    phone.sessions._touch("conv_test", phone.sessions._sessions["conv_test"])
+    running, handover = await phone.ask()
+    await asyncio.sleep(1)
+    monkeypatch.setattr(browser_session, "SESSION_IDLE_SECONDS", 60)
+    for key in ("b", "c"):
+        browser_conversation_id.set(key)
+        await phone.call("browser_visit", url=shop[0])
+    assert list(phone.sessions._sessions) == ["conv_test", "c"]
+    other, _ = await phone.ask()
+    browser_conversation_id.set("d")
+    with pytest.raises(ToolError, match="다른 대화"):
+        await phone.call("browser_visit", url=shop[0])
+    other.cancel()
+    await phone.handovers.screen(handover.id)
+    await phone.handovers.finish(handover.id, "done")
+    assert "로그인" in await running
+
+
+async def test_the_user_answers_the_payment_dialog(phone, shop):  # noqa: F811
+    url, seen = shop
+    await phone.call("browser_visit", url=f"{url}/pay")
+    running, handover = await phone.ask("결제하기를 눌러 주세요")
+    page_screen = await phone.handovers.screen(handover.id)
+    # alert 와 confirm 창은 페이지를 멈추므로 같은 자리에 그려 보여 준다.
+    await phone.tap(handover, 200)
+    alert = await phone.handovers.screen(handover.id)
+    assert alert != page_screen and Image.open(io.BytesIO(alert)).size == (840, 1600)
+    await phone.tap(handover, 100)  # 버튼 밖을 누르면 그대로다.
+    assert await phone.handovers.screen(handover.id) == alert
+    await phone.tap(handover, 500, x=0.2)
+    await phone.tap(handover, 100)
+    await phone.tap(handover, 500, x=0.2)
+    assert "GET /paid" not in seen
+    await phone.tap(handover, 100)
+    await phone.tap(handover, 500, x=0.8)
+    await settled(lambda: asyncio.sleep(0, "GET /paid" in seen))
+    await phone.handovers.finish(handover.id, "done")
+    assert "결제 완료" in await running
+
+
+async def test_a_dialog_left_open_does_not_block_the_model(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/pay")
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await phone.handovers.finish(handover.id, "done")
+    assert "결제하기" in await running
+    assert "GET /paid" not in shop[1]
+
+
+async def test_scroll_drag_back_and_windows(phone, shop):  # noqa: F811
+    url, seen = shop
+    await phone.call("browser_visit", url=f"{url}/tools")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.send(handover, type="drag", x=0.07, y=620 / 800, to_x=0.9, to_y=620 / 800)
+    assert int(await first.evaluate("document.querySelector('#slide').value")) > 80
+    await phone.send(handover, type="scroll", dy=0.5)
+    await settled(lambda: first.evaluate("scrollY === 400"))
+    await phone.send(handover, type="scroll", dy=-1)
+    await settled(lambda: first.evaluate("scrollY === 0"))
+    # 폭이 고정된 페이지도 폰처럼 줄여 다 보이고, 보이는 자리를 누를 수 있다.
+    await phone.tap(handover, 400)
+    await settled(lambda: first.evaluate("location.pathname === '/wide'"))
+    await phone.send(handover, type="tap", x=1075 / 1200, y=130 / (1200 * 800 / 420))
+    await settled(lambda: first.evaluate("document.title === '오른쪽'"))
+    await phone.send(handover, type="back")
+    await settled(lambda: first.evaluate("location.pathname === '/tools'"))
+    # 새 창이 뜨면 그 창을 보여 주고, 뒤로 가면 닫는다.
+    await phone.tap(handover, 500)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
+    assert Image.open(io.BytesIO(await phone.handovers.screen(handover.id))).size == (840, 1600)
+    await phone.send(handover, type="back")
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    # 사용자가 눌러도 검사 프록시를 지나므로 내부 주소로는 나가지 못한다.
+    await phone.tap(handover, 300)
+    await settled(lambda: first.evaluate("!location.href.includes('/tools')"))
+    await phone.handovers.finish(handover.id, "done")
+    assert "기타" not in await running and "GET /secret" not in seen
+
+
+async def test_what_the_user_wrote_stays_out_of_ordinary_fields_too(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/tools")
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await phone.send(handover, type="text", text="비밀 메모 내용")
+    await phone.handovers.finish(handover.id, "done")
+    result = await running
+    assert "비밀 메모" in await phone.window.inner_text("body")
+    assert "비밀 메모" not in result and TYPED in result
+    running, handover = await phone.ask()
+    await phone.tap(handover, 200)
+    await phone.send(handover, type="text", text="비밀 검색어")
+    await phone.send(handover, type="key", key="Enter")
+    await settled(lambda: phone.window.evaluate("location.pathname === '/find'"))
+    await phone.handovers.finish(handover.id, "done")
+    page = json.loads(await running)
+    assert page["url"].endswith(f"/find?q={TYPED}")
+
+
+def test_chat_hands_the_screen_over_and_goes_on(deepseek, shop, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    url, seen = shop
+    client, sent = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            tool_reply("browser_ask_user", json.dumps({"reason": "로그인해 주세요"})),
+            text_reply("로그인된 것을 확인했습니다"),
+        ],
+        # 사용자를 기다리는 시간은 실행 시간 상한에 들어가지 않는다.
+        agent_max_seconds=8,
+    )
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    base = "/api/v1/browser/handovers"
+    assert client.get(base).json() == {"items": []}
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        accepted = chat(client, "시험 가게 주문 내역 보여 줘")
+        handover = receive_until(ws, "browser.handover.requested")[-1]["data"]["handover"]
+        assert handover["conversation_id"] == accepted["conversation_id"]
+        assert (handover["task_id"], handover["status"]) == (accepted["task_id"], "waiting")
+        listed = client.get(base)
+        assert listed.json() == {"items": [handover]} and listed.headers["cache-control"] == "no-store"
+        time.sleep(8)
+        one = f"{base}/{handover['id']}"
+        screen = client.get(f"{one}/screen")
+        assert (screen.headers["content-type"], screen.headers["cache-control"]) == ("image/jpeg", "no-store")
+        for action in (
+            {"type": "tap", "x": 0.5, "y": 0.15},
+            {"type": "text", "text": USER_ID},
+            {"type": "tap", "x": 0.5, "y": 0.275},
+            {"type": "text", "text": PASSWORD},
+            {"type": "tap", "x": 0.5, "y": 0.4},
+        ):
+            sent_input = client.post(f"{one}/input", json=action)
+            assert (sent_input.status_code, sent_input.content) == (204, b"")
+        for wrong in ({"type": "tap", "x": 2, "y": 0}, {"type": "key", "key": "F5"}, {"type": "text"},
+                      {"type": "text", "text": PASSWORD * 1000}):
+            refused = client.post(f"{one}/input", json=wrong)
+            assert refused.status_code == 422 and PASSWORD not in refused.text
+        assert client.get(f"{one}/screen", headers={"Authorization": ""}).status_code == 401
+        while "POST /login" not in seen:
+            time.sleep(0.05)
+        finished = client.post(f"{one}/finish", json={"result": "done"})
+        assert finished.json() == {**handover, "status": "done"}
+        assert receive_until(ws, "browser.handover.updated")[-1]["data"]["handover"]["status"] == "done"
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert client.post(f"{one}/finish", json={"result": "done"}).status_code == 200
+    conflict = client.post(f"{one}/finish", json={"result": "canceled"})
+    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "conflict"
+    gone = client.get(f"{one}/screen")
+    assert gone.status_code == 410 and gone.headers["cache-control"] == "no-store"
+    assert client.post(f"{one}/input", json={"type": "back"}).status_code == 410
+    assert client.get(f"{base}/hov_none/screen").status_code == 404
+
+    outbox = client.get("/api/v1/devices/phone/notifications/outbox").json()["items"]
+    notice = next(n for n in outbox if n["kind"] == "browser_handover")
+    assert (notice["title"], notice["body"]) == ("직접 확인해 주세요", "shop.example: 로그인해 주세요")
+    assert notice["payload"] == {
+        "handover_id": handover["id"],
+        "conversation_id": accepted["conversation_id"],
+        "task_id": accepted["task_id"],
+    }
+    # 입력한 글은 모델 요청, 대화, 감사 로그, 알림, 로그 어디에도 없다.
+    assert "환영합니다" in sent[-1]["messages"][-1]["content"]
+    stored = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
+    ).text
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    ours = [(e["action"], e["detail"]) for e in audit if e["target"] == handover["id"]]
+    assert ours == [
+        ("browser.handed_over", {"task_id": accepted["task_id"]}),
+        ("browser.handover_ended", {"status": "done"}),
+    ]
+    for text in (json.dumps(sent, ensure_ascii=False), stored, str(audit), str(outbox), caplog.text):
+        assert USER_ID not in text and PASSWORD not in text
+
+
+async def test_only_a_visible_check_stops_the_page(phone, shop, monkeypatch):  # noqa: F811
+    widget = "https://www.google.com/recaptcha/api2/anchor?k=1"
+    article = "<p>" + "오늘 구글은 캡차를 바꾼다고 밝혔다. " * 30 + "</p>"
+    header = '<header><input aria-label="검색"><button>검색</button></header>'
+    field = '<input aria-label="칸">'
+    login = f"{field}<input type='password'><button>로그인</button>"
+    # (화면, 멈춰야 하는지)
+    cases = {
+        "news": (f"{header}<article><h2>captcha 가 사라진다</h2>{article}<h2>2단계 인증</h2>{article}</article>", None),
+        "menu": (f"{header}<nav>2단계 인증</nav><a href='/x'>보안 문자 안내</a><p>2단계 인증 <button>켜기</button></p>", None),
+        "hidden": (f"<div style='display:none'>인증번호를 입력하세요{field}</div><p>본문</p>", None),
+        "badge": (f"<iframe src='{widget}&size=invisible' width=256 height=60></iframe>", None),
+        "waiting": (f"<iframe src='{widget}' width=300 height=74 style='visibility:hidden'></iframe>", None),
+        "solved": (f"<iframe src='{widget}' width=300 height=74></iframe>"
+                   "<textarea name='g-recaptcha-response' style='display:none'>token</textarea>", None),
+        "typed": ("<p>자동입력 방지 문자</p><input value='ab12'><button>로그인</button>", None),
+        "notice": (f"{login}<p>This site is protected by reCAPTCHA.</p><p>2단계 인증을 켜면 안전합니다</p>", None),
+        "login": (f"{login}<p>자동입력 방지 문자</p>{field}", "자동입력 방지 문자"),
+        "widget": (f"<iframe src='{widget}' width=300 height=74></iframe>"
+                   "<textarea name='g-recaptcha-response' style='display:none'></textarea>", "캡차"),
+        "image": (f"<div><p>자동입력 방지 문자를 입력하세요</p>{field}</div>", "자동입력 방지 문자"),
+        "code": (f"<p>문자로 받은 인증번호 6자리를 입력해 주세요</p><div>{field}</div>", "인증번호"),
+        "otp": ("<input autocomplete='one-time-code' aria-label='숫자'>", "인증번호"),
+        "robot": ("<h1>로봇이 아닙니다</h1><button>확인</button>", "로봇이 아닌지 확인"),
+    }
+    monkeypatch.setattr(test_browser_session, "page_for", lambda method, path, form: cases.get(path[1:], [""])[0])
+    await phone.call("browser_visit", url=shop[0])
+    await phone.window.context.route(
+        "https://www.google.com/**", lambda route: route.fulfill(body="<p>확인</p>", content_type="text/html")
+    )
+    for name, (_, expected) in cases.items():
+        await phone.call("browser_visit", url=f"{shop[0]}/{name}")
+        assert phone.sessions._sessions["conv_test"].stopped_by == expected, name
+        assert ("browser_ask_user" in phone.page.get("note", "")) == bool(expected), name
+
+
+def test_asking_the_user_needs_no_approval():
+    tool = BrowserHandovers(None, None, None).tools()[0]
+    assert assess_risk(tool, {"reason": "로그인"}) is RiskLevel.LOW

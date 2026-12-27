@@ -65,6 +65,8 @@ class Tool:
     url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
     returns_screen: bool = False
+    # 사용자가 직접 할 때까지 기다리는 툴. 그 시간은 실행 시간 상한에서 뺀다. 얼마나 기다릴지는 툴이 정한다.
+    waits_for_user: bool = False
     # 사용자가 승인하지 않아도 이 일 없이 나머지에 답할 수 있다. 아니면 승인하지 않을 때 태스크를 취소한다.
     optional: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.

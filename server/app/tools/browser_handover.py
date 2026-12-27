@@ -1,0 +1,383 @@
+"""브라우저 화면을 잠시 사용자의 폰으로 넘긴다 (browser_ask_user).
+
+- 로그인, 캡차, 2단계 인증, 결제의 마지막 버튼은 사용자가 직접 한다. 지금 화면을 폰에 보여 주고, 사용자가
+  누르고 쓴 것을 그 페이지에 그대로 전한다. 끝냈다고 하면 비서가 같은 자리에서 이어 간다.
+- 넘긴 동안 모델 쪽 툴은 그 세션을 만질 수 없다(BrowserSessions.lend). 통신은 똑같이 검사 프록시를 지난다.
+- 입력한 글, 화면 그림, 누른 자리는 로그, 감사 로그, DB, 모델 어디에도 남기지 않는다. 입력한 글은 페이지에
+  다시 보일 때 가리려고 그 세션의 메모리에만 둔다.
+- 상태는 메모리에만 있다. 서버가 다시 시작하면 넘긴 것은 없던 것이 된다.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import html
+import json
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any, Literal
+
+from .. import schemas as s
+from ..router import ToolSpec
+from ..store import new_id, utcnow
+from .browser_session import (
+    BrowserSessions,
+    Session,
+    _host,
+    browser_conversation_id,
+    browser_task_id,
+)
+from .browser_worker import WebPageReader
+from .registry import Tool, ToolError
+
+WAIT_SECONDS = 10 * 60
+# 폰에서 보기 좋은 화면 크기 (CSS 픽셀). 글자가 또렷하도록 그림은 두 배로 그린다.
+WIDTH, HEIGHT = 420, 800
+PIXEL_RATIO = 2
+JPEG_QUALITY = 70
+ACTION_SECONDS = 10
+REASON_MAX_CHARS = 200
+MAX_REMEMBERED = 100
+
+DONE = "사용자가 끝냈다고 했습니다. 아래 화면에서 실제로 됐는지 확인하고 이어 가세요"
+NOT_AGAIN = "이번 답에서는 다시 넘기지 말고, 이 일 없이 할 수 있는 만큼 답하세요"
+CANCELED = f"사용자가 직접 하지 않겠다고 했습니다. {NOT_AGAIN}"
+EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 끝내지 않아 넘긴 화면을 닫았습니다. {NOT_AGAIN}"
+
+# alert 와 confirm 창은 화면 그림에 나오지 않아 같은 자리에 그려서 보여 준다. 버튼이 놓인 세로 범위(비율)
+DIALOG_BUTTONS = (0.6, 0.7)
+DIALOG_HTML = """<!doctype html><meta charset="utf-8"><style>
+body {{ margin: 0; height: 100vh; background: #5b5b60; font: 17px/1.5 sans-serif; color: #111 }}
+main {{ position: absolute; left: 24px; right: 24px; bottom: 30%; background: #fff; border-radius: 14px }}
+small {{ display: block; padding: 20px 20px 0; color: #666 }}
+p {{ margin: 8px 20px 20px; max-height: 340px; overflow: hidden; white-space: pre-wrap; word-break: break-word }}
+nav {{ display: flex; height: 80px; border-top: 1px solid #ddd }}
+b {{ flex: 1; text-align: center; line-height: 80px }} b + b {{ border-left: 1px solid #ddd }}
+</style><main><small>{site}</small><p>{message}</p><nav>{buttons}</nav></main>"""
+
+
+class HandoverError(Exception):
+    """사용자의 요청을 처리할 수 없다. 메시지는 앱에 그대로 보여 준다."""
+
+    status = 503
+
+
+class HandoverNotFound(HandoverError):
+    status = 404
+
+
+class HandoverEnded(HandoverError):
+    status = 410
+
+
+class HandoverConflict(HandoverError):
+    status = 409
+
+
+@dataclass
+class _Handover:
+    info: s.BrowserHandover
+    session: Session
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    # 화면 그리기, 입력, 끝내기를 한 번에 하나씩 한다.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 폰 크기로 바꾼 창과 그 창의 CDP 연결
+    windows: dict[Any, Any] = field(default_factory=dict)
+    dialogs: list[Any] = field(default_factory=list)
+    dialog_opened: asyncio.Event = field(default_factory=asyncio.Event)
+    # 앞의 입력도 글이어서 이어 쓰는 중이다.
+    typing: bool = False
+
+    def on_dialog(self, dialog: Any) -> None:
+        self.dialogs.append(dialog)
+        self.dialog_opened.set()
+
+
+class BrowserHandovers:
+    def __init__(
+        self,
+        sessions: BrowserSessions,
+        reader: WebPageReader,
+        announce: Callable[[s.BrowserHandover], Awaitable[None]],
+    ) -> None:
+        self._sessions = sessions
+        self._reader = reader
+        # 넘길 때와 끝날 때 부른다. 앱에 알리고 감사 로그를 남긴다.
+        self._announce = announce
+        self._handovers: dict[str, _Handover] = {}
+
+    # --- 모델 쪽: 넘기고 기다린다 ---
+
+    async def ask_user(self, arguments: dict[str, Any]) -> str:
+        reason = " ".join(str(arguments.get("reason") or "").split())[:REASON_MAX_CHARS]
+        if not reason:
+            raise ToolError("reason 에는 사용자가 직접 할 일을 짧게 적어야 합니다")
+        task_id = browser_task_id.get()
+        async with self._sessions.lend() as session:
+            if session.declined is not None and session.declined[0] == task_id:
+                raise ToolError(session.declined[1])
+            status = await self._hand_over(session, reason, task_id)
+            if status != "done":
+                session.declined = (task_id, EXPIRED if status == "expired" else CANCELED)
+                raise ToolError(session.declined[1])
+        page = json.loads(await self._sessions.look({}))
+        return json.dumps({"handover": DONE, **page}, ensure_ascii=False)
+
+    async def _hand_over(self, session: Session, reason: str, task_id: str | None) -> str:
+        now = utcnow()
+        size = session.page.viewport_size
+        handover = _Handover(
+            s.BrowserHandover(
+                id=new_id("hov"),
+                conversation_id=browser_conversation_id.get() or "",
+                task_id=task_id or "",
+                site=_host(session.page.url),
+                title=session.hide(await session.page.title()),
+                reason=reason,
+                status="waiting",
+                width=WIDTH,
+                height=HEIGHT,
+                created_at=now,
+                expires_at=now + timedelta(seconds=WAIT_SECONDS),
+            ),
+            session,
+        )
+        session.on_dialog = handover.on_dialog
+        try:
+            async with asyncio.timeout(ACTION_SECONDS):
+                await self._window(handover)
+            while len(self._handovers) >= MAX_REMEMBERED:
+                self._handovers.pop(next(iter(self._handovers)))
+            self._handovers[handover.info.id] = handover
+            await self._announce(handover.info)
+            with suppress(TimeoutError):
+                async with asyncio.timeout(WAIT_SECONDS):
+                    await handover.ended.wait()
+            await self._end(handover, "expired")
+        finally:
+            # 태스크가 중단돼도 앱에 끝난 것으로 보이게 한다.
+            await self._end(handover, "canceled")
+            await self._give_back(handover, size)
+        return handover.info.status
+
+    async def _end(
+        self, handover: _Handover, status: Literal["done", "canceled", "expired"]
+    ) -> None:
+        async with handover.lock:
+            if handover.info.status != "waiting":
+                return
+            handover.info = handover.info.model_copy(update={"status": status})
+            handover.ended.set()
+        if handover.info.id in self._handovers:
+            await self._announce(handover.info)
+
+    async def _give_back(self, handover: _Handover, size: Any) -> None:
+        """모델이 보던 크기로 되돌리고, 답하지 않은 창은 닫는다."""
+        handover.session.on_dialog = None
+        with suppress(Exception):
+            async with asyncio.timeout(ACTION_SECONDS):
+                for dialog in handover.dialogs:
+                    await dialog.dismiss()
+                for page, cdp in handover.windows.items():
+                    if not page.is_closed():
+                        await cdp.detach()
+                        await page.set_viewport_size(size)
+        handover.windows.clear()
+        handover.dialogs.clear()
+
+    # --- 사용자 쪽: 화면을 보고 만진다 ---
+
+    def waiting(self) -> list[s.BrowserHandover]:
+        return [h.info for h in self._handovers.values() if h.info.status == "waiting"]
+
+    def _find(self, handover_id: str) -> _Handover:
+        handover = self._handovers.get(handover_id)
+        if handover is None:
+            raise HandoverNotFound("넘긴 화면을 찾을 수 없습니다")
+        return handover
+
+    async def finish(
+        self, handover_id: str, result: Literal["done", "canceled"]
+    ) -> s.BrowserHandover:
+        handover = self._find(handover_id)
+        await self._end(handover, result)
+        if handover.info.status != result:
+            raise HandoverConflict("이미 끝난 화면입니다")
+        return handover.info
+
+    async def screen(self, handover_id: str) -> bytes:
+        """지금 화면 (JPEG)."""
+        return await self._with_page(handover_id, self._draw)
+
+    async def send(self, handover_id: str, action: s.BrowserInput) -> None:
+        """사용자가 누르거나 쓴 것을 페이지에 전한다."""
+        await self._with_page(handover_id, lambda handover: self._apply(handover, action))
+
+    async def _with_page(
+        self, handover_id: str, work: Callable[[_Handover], Awaitable[Any]]
+    ) -> Any:
+        handover = self._find(handover_id)
+        async with handover.lock:
+            if handover.info.status != "waiting":
+                raise HandoverEnded("이미 끝난 화면입니다")
+            try:
+                async with asyncio.timeout(ACTION_SECONDS):
+                    return await work(handover)
+            except Exception:
+                # 오류에 입력한 글이 들어 있을 수 있어 내용을 남기지 않는다.
+                failed = True
+        if failed:
+            raise HandoverError("지금은 화면을 다룰 수 없습니다. 잠시 뒤 다시 해 주세요")
+
+    async def _window(self, handover: _Handover) -> Any:
+        """지금 창을 폰 크기로 바꾸고 CDP 연결을 돌려준다. 폭이 고정된 페이지는 폰처럼 줄여서 다 보인다."""
+        page = handover.session.page
+        cdp = handover.windows.get(page)
+        if cdp is None:
+            await page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
+            cdp = handover.windows[page] = await page.context.new_cdp_session(page)
+            await cdp.send(
+                "Emulation.setDeviceMetricsOverride",
+                {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True},
+            )
+        return cdp
+
+    async def _unless_dialog(self, handover: _Handover, work: Awaitable[Any]) -> Any:
+        """alert, confirm 창이 뜨면 페이지가 멈춰 work 가 끝나지 않는다. 그때는 기다리지 않는다."""
+        task = asyncio.ensure_future(work)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        opened = asyncio.ensure_future(handover.dialog_opened.wait())
+        try:
+            await asyncio.wait({task, opened}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            opened.cancel()
+            if not handover.dialogs:
+                task.cancel()
+        return task.result() if task.done() else None
+
+    async def _draw(self, handover: _Handover) -> bytes:
+        if not handover.dialogs:
+            cdp = await self._window(handover)
+            shot = await self._unless_dialog(
+                handover,
+                cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY}),
+            )
+            if shot is not None:
+                return base64.b64decode(shot["data"])
+        dialog = handover.dialogs[0]
+        labels = ["확인"] if dialog.type == "alert" else ["취소", "확인"]
+        return await self._reader.draw(
+            DIALOG_HTML.format(
+                site=html.escape(_host(handover.session.page.url)),
+                message=html.escape(dialog.message[:600] or "이 페이지에서 나갈까요?"),
+                buttons="".join(f"<b>{label}</b>" for label in labels),
+            ),
+            width=WIDTH,
+            height=HEIGHT,
+            scale=PIXEL_RATIO,
+            quality=JPEG_QUALITY,
+        )
+
+    async def _apply(self, handover: _Handover, action: s.BrowserInput) -> None:
+        if handover.dialogs:
+            await self._answer_dialog(handover, action)
+            return
+        self._remember_typed(handover, action)
+        cdp = await self._window(handover)
+        page = handover.session.page
+        view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
+        width, height = view["clientWidth"], view["clientHeight"]
+        mouse, keyboard = page.mouse, page.keyboard
+
+        async def act() -> None:
+            match action:
+                case s.BrowserTap():
+                    await mouse.click(action.x * width, action.y * height)
+                case s.BrowserDrag():
+                    await mouse.move(action.x * width, action.y * height)
+                    await mouse.down()
+                    await mouse.move(action.to_x * width, action.to_y * height, steps=20)
+                    await mouse.up()
+                case s.BrowserText():
+                    await keyboard.type(action.text.get_secret_value())
+                case s.BrowserKey():
+                    await keyboard.press(action.key)
+                case s.BrowserScroll():
+                    await mouse.move(width / 2, height / 2)
+                    await mouse.wheel(0, action.dy * height)
+                case s.BrowserBack():
+                    await self._back(page, cdp)
+
+        await self._unless_dialog(handover, act())
+
+    @staticmethod
+    async def _back(page: Any, cdp: Any) -> None:
+        history = await cdp.send("Page.getNavigationHistory")
+        before = history["entries"][: history["currentIndex"]]
+        if before and before[-1]["url"] != "about:blank":
+            await page.go_back(wait_until="commit", timeout=ACTION_SECONDS * 1000)
+        elif len(page.context.pages) > 1:
+            await page.close()
+
+    @staticmethod
+    def _remember_typed(handover: _Handover, action: s.BrowserInput) -> None:
+        """한 칸에 나눠 써도 하나의 글로 모은다."""
+        typed = handover.session.typed
+        if isinstance(action, s.BrowserText):
+            if handover.typing:
+                typed[-1] += action.text.get_secret_value()
+            else:
+                typed.append(action.text.get_secret_value())
+            handover.typing = True
+        elif isinstance(action, s.BrowserKey) and action.key == "Backspace" and handover.typing:
+            typed[-1] = typed[-1][:-1]
+        else:
+            handover.typing = False
+
+    @staticmethod
+    async def _answer_dialog(handover: _Handover, action: s.BrowserInput) -> None:
+        top, bottom = DIALOG_BUTTONS
+        if not isinstance(action, s.BrowserTap) or not top <= action.y <= bottom:
+            return
+        dialog = handover.dialogs.pop(0)
+        if not handover.dialogs:
+            handover.dialog_opened.clear()
+        if dialog.type == "alert" or action.x >= 0.5:
+            await dialog.accept()
+        else:
+            await dialog.dismiss()
+
+    # --- 툴 ---
+
+    def tools(self) -> list[Tool]:
+        return [
+            Tool(
+                ToolSpec(
+                    "browser_ask_user",
+                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트에 없는 로그인, "
+                    "캡차, 2단계 인증, 결제의 마지막 버튼에 쓴다. 사용자가 끝냈다고 하면 바뀐 화면을 돌려준다. "
+                    "끝날 때까지 기다리므로 넘기기 전에 할 수 있는 입력은 먼저 해 둔다.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "reason": {
+                                "type": "string",
+                                "description": "사용자가 할 일을 끝까지 적은 짧은 한 문장. "
+                                "예: '로그인 버튼까지 눌러 로그인해 주세요'",
+                            }
+                        },
+                        "required": ["reason"],
+                    },
+                ),
+                s.RiskLevel.LOW,
+                self.ask_user,
+                title="사용자에게 화면 넘기기",
+                # 로그인이나 결제처럼 사용자가 그 사이트에서 무언가를 했다.
+                changes=True,
+                returns_untrusted=True,
+                returns_screen=True,
+                waits_for_user=True,
+            )
+        ]
