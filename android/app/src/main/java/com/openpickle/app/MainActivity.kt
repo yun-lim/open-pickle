@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.ConnectorClient
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.MemoryClient
@@ -35,6 +36,7 @@ import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
+import com.openpickle.app.ui.GoogleSheet
 import com.openpickle.app.ui.NotificationRow
 import com.openpickle.app.ui.VaultInputDialog
 import com.openpickle.app.ui.MemorySheet
@@ -163,6 +165,7 @@ class MainActivity : ComponentActivity() {
                     var enteringVault by remember { mutableStateOf(false) }
                     var viewingSchedules by remember { mutableStateOf(false) }
                     var viewingMemories by remember { mutableStateOf(false) }
+                    var viewingGoogle by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
 
@@ -190,6 +193,9 @@ class MainActivity : ComponentActivity() {
                     } else if (viewingMemories) {
                         val memories = remember(active) { MemoryClient(active) }
                         MemorySheet(memories) { viewingMemories = false }
+                    } else if (viewingGoogle) {
+                        val connectors = remember(active) { ConnectorClient(active) }
+                        GoogleSheet(connectors) { viewingGoogle = false }
                     } else if (editing) {
                         ConnectionSettingsDialog(
                             current = saved,
@@ -208,6 +214,10 @@ class MainActivity : ComponentActivity() {
                             onOpenSchedules = if (saved == null) null else ({
                                 editing = false
                                 viewingSchedules = true
+                            }),
+                            onOpenGoogle = if (saved == null) null else ({
+                                editing = false
+                                viewingGoogle = true
                             }),
                             onOpenVault = {
                                 editing = false

@@ -1,23 +1,18 @@
 package com.openpickle.app.ui
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,13 +25,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.R
@@ -58,7 +50,6 @@ import com.openpickle.app.data.schedulePatch
 import com.openpickle.app.data.scheduleWhenText
 import com.openpickle.app.data.scheduleWrite
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
-import com.openpickle.app.ui.theme.tabular
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
@@ -256,7 +247,7 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
                 enabled = !busy,
                 onChange = { edit = current.copy(draft = it) },
             )
-            notice?.let { NoticeLine(it, Modifier.padding(top = 10.dp)) }
+            notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(top = 10.dp)) }
             if (schedule != null) {
                 ScheduleActions(
                     canRun = !busy && !current.changed && schedule.enabled,
@@ -270,13 +261,6 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
         }
     }
 }
-
-@Composable
-private fun NoticeLine(notice: ScheduleNotice, modifier: Modifier = Modifier) = Notice(
-    notice.text,
-    if (notice.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-    modifier,
-)
 
 @Composable
 private fun ScheduleActions(
@@ -334,48 +318,23 @@ private fun ScheduleListContent(
         style = MaterialTheme.typography.bodySmall,
         color = LocalOpenPickleColors.current.inkTertiary,
     )
-    notice?.let { NoticeLine(it, Modifier.padding(bottom = 10.dp)) }
+    notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(bottom = 10.dp)) }
     HorizontalDivider(color = hairline)
     when (state) {
-        null -> ScheduleSkeleton()
-        ScheduleListState.Unsupported -> ScheduleMessage("이 서버에서 스케줄 목록을 제공하지 않습니다.")
-        ScheduleListState.SignInRequired -> ScheduleMessage("목록을 읽을 수 없습니다. 서버 주소와 토큰을 확인하세요.")
-        ScheduleListState.InsecureConnection -> ScheduleMessage("스케줄 목록을 보려면 HTTPS 서버 연결이 필요합니다.")
+        null -> SheetSkeleton("스케줄을 확인하는 중…")
+        ScheduleListState.Unsupported -> SheetMessage("이 서버에서 스케줄 목록을 제공하지 않습니다.")
+        ScheduleListState.SignInRequired -> SheetMessage("목록을 읽을 수 없습니다. 서버 주소와 토큰을 확인하세요.")
+        ScheduleListState.InsecureConnection -> SheetMessage("스케줄 목록을 보려면 HTTPS 서버 연결이 필요합니다.")
         ScheduleListState.Unavailable -> {
-            ScheduleMessage("스케줄 목록을 확인하지 못했습니다. 다시 확인할 수 있습니다.")
+            SheetMessage("스케줄 목록을 확인하지 못했습니다. 다시 확인할 수 있습니다.")
             PlainTextButton("새로고침", onRefresh, Modifier.offset(x = (-10).dp))
         }
         is ScheduleListState.Available -> if (state.items.isEmpty()) {
-            ScheduleMessage("등록된 스케줄이 없습니다.", R.drawable.ic_clock)
+            SheetMessage("등록된 스케줄이 없습니다.", R.drawable.ic_clock)
         } else {
             state.items.forEachIndexed { index, schedule ->
                 if (index > 0) HorizontalDivider(color = hairline)
                 ScheduleListRow(schedule, now, busy, onOpen = { onOpen(schedule) }, onToggle = { onToggle(schedule) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun ScheduleMessage(text: String, @DrawableRes icon: Int = R.drawable.ic_alert_circle) {
-    Row(
-        modifier = Modifier.padding(vertical = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(text, style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun ScheduleSkeleton() {
-    val block = LocalOpenPickleColors.current.userBubble
-    Column(Modifier.fillMaxWidth().semantics { contentDescription = "스케줄을 확인하는 중…" }) {
-        repeat(3) {
-            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Spacer(Modifier.fillMaxWidth(0.6f).height(12.dp).background(block, MaterialTheme.shapes.small))
-                Spacer(Modifier.fillMaxWidth(0.4f).height(12.dp).background(block, MaterialTheme.shapes.small))
             }
         }
     }
@@ -435,9 +394,9 @@ private fun ScheduleListRow(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
             if (schedule.enabled) {
-                ScheduleValue("다음 실행", nextRunText(schedule, now) ?: "확인할 수 없음", scheme.onSurface)
+                SheetValueRow("다음 실행", nextRunText(schedule, now) ?: "확인할 수 없음", scheme.onSurface)
             }
-            ScheduleValue(
+            SheetValueRow(
                 "최근 실행", listOfNotNull(lastStatus, lastRunAt).joinToString(" · "), lastColor,
                 emphasized = schedule.lastStatus == "running" || schedule.lastStatus == "failed",
             )
@@ -457,25 +416,6 @@ private fun ScheduleListRow(
             modifier = Modifier.padding(top = 2.dp).offset(x = 10.dp)
                 .semantics { contentDescription = "${schedule.title} $toggleLabel" },
             enabled = !busy,
-        )
-    }
-}
-
-@Composable
-private fun ScheduleValue(label: String, value: String, color: Color, emphasized: Boolean = false) {
-    Row {
-        Text(
-            label,
-            modifier = Modifier.widthIn(min = 64.dp).padding(end = 8.dp).alignByBaseline(),
-            style = MaterialTheme.typography.bodySmall,
-            color = LocalOpenPickleColors.current.inkTertiary,
-        )
-        Text(
-            value,
-            modifier = Modifier.weight(1f).alignByBaseline(),
-            style = MaterialTheme.typography.bodyMedium.tabular(),
-            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
-            color = color,
         )
     }
 }

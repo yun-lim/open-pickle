@@ -84,7 +84,7 @@ internal fun ScheduleEditor(
     enabled: Boolean,
     onChange: (ScheduleDraft) -> Unit,
 ) {
-    SheetTitle(if (isNew) "스케줄 추가" else "스케줄 고치기")
+    SheetTitle(if (isNew) "스케줄 추가" else "스케줄 고치기", Modifier.bringIntoViewOnce())
     Text(
         "정한 시각에 비서가 시킨 일을 합니다.",
         modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
@@ -139,7 +139,11 @@ internal fun ScheduleEditor(
 private fun TypeField(draft: ScheduleDraft, enabled: Boolean, onChange: (ScheduleDraft) -> Unit) {
     Column {
         FieldLabel("언제")
-        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        FlowRow(
+            Modifier.selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             TYPES.forEach { (type, label) ->
                 val selected = draft.type == type
                 Choice(
@@ -221,7 +225,7 @@ private fun WeekdayField(draft: ScheduleDraft, enabled: Boolean, onChange: (Sche
             FieldLabel("요일", Modifier.weight(1f))
             PlainTextButton("평일만", { onChange(draft.copy(weekdays = WORKDAYS)) }, Modifier.offset(x = 10.dp), enabled)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             WEEKDAY_NAMES.forEachIndexed { day, name ->
                 val selected = day in draft.weekdays
                 Choice(
@@ -295,14 +299,14 @@ private fun FieldLabel(text: String, modifier: Modifier = Modifier) = Text(
 
 /** 여러 개 중에서 고르는 칸. 고른 것은 색이 아니라 진한 테두리와 굵은 글씨로 보인다. */
 @Composable
-private fun Choice(text: String, selected: Boolean, enabled: Boolean, onPick: Modifier) {
+private fun Choice(text: String, selected: Boolean, enabled: Boolean, modifier: Modifier) {
     val extras = LocalOpenPickleColors.current
     val ink = MaterialTheme.colorScheme.onSurface
     val shape = MaterialTheme.shapes.medium
     Box(
         modifier = Modifier
             .clip(shape)
-            .then(onPick)
+            .then(modifier)
             .background(if (selected) extras.surfaceSubtle else extras.card)
             .border(1.dp, if (selected) ink else extras.hairline, shape)
             .defaultMinSize(minWidth = 40.dp, minHeight = 48.dp)
