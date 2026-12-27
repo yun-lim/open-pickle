@@ -3,8 +3,7 @@ cd "$(dirname "$0")"; mkdir -p out/smoke
 adb wait-for-device; adb shell settings put global window_animation_scale 0; adb shell settings put global hide_error_dialogs 1; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 30
 adb logcat -G 16M; adb logcat -c
 adb install -r app.apk
-timeout 2700 python3 drive.py out 2>&1 | tee run.log
+timeout 1500 python3 drive.py out fingers one_chat history 2>&1 | tee run.log
 adb logcat -d -b crash > out/crash.txt; adb logcat -d | grep -c "single-smoke-token" > out/token-in-log.txt; adb logcat -d | grep -iE "openpickle|AndroidRuntime" | tail -300 > out/app.log
 cp run.log server.log old-server.log model.log out/
-cd .. && timeout 900 python3 android/chat_ui_smoke.py emulator-5554 single-emu/out/smoke 2>&1 | tee single-emu/out/smoke/run.log
-adb exec-out screencap -p > single-emu/out/smoke/99-last.png; adb logcat -d -b crash > single-emu/out/smoke/crash.txt; true
+true

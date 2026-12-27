@@ -163,7 +163,7 @@ def history():
                 if a[2] not in got: shot(f"13-day-{len(got)}")
                 got[a[2]] = b[2]
             if a[1] == b[1] == "row" and day(a[2]) != day(b[2]): wrong.append((a[2], b[2]))
-        if nums and nums[0] == 1 and any(k == "day" for _, k, _ in line): break
+        if nums and nums[0] == 1 and line[0][1] == "day": break
         swipe(.3, .7)
     shot("14-first-row"); log("처음 글까지 빠진 글 없이 이어진다", nums and nums[0] == 1 and not gaps, (nums, gaps))
     log("날짜가 바뀌는 곳마다 날짜 줄이 하나씩 있다", got == want and not wrong, dict(got=got, want=want, wrong=wrong))
@@ -312,6 +312,25 @@ def taps():
         text = adb("logcat", "-d", "-b", "events,system,main").decode("utf8", "ignore"); open(f"{OUT}/tap-{k}.log", "w").write(text)
         sh("cmd", "statusbar", "collapse"); time.sleep(1); ok, found = opened(name, f"92-opened-{k}")
         log(f"7. {kind} 알림 {k} 을 누르면 70개 앞의 그 답이 보인다", ok and tries == 1, dict(tries=tries, ok=ok, where=where, app=bool(found), clicked=[l[l.index("notification_clicked"):][:110] for l in text.splitlines() if "notification_clicked" in l], groups=sorted(set(groups))))
+
+
+def fingers():
+    """알림이 막 떴을 때 사람이 하듯 배너를 누르거나, 위에서 쓸어내려 알림 창을 열고 누른다."""
+    fresh(); launch(); time.sleep(12)
+    for k in range(1, 9):
+        name, banner = f"손 {k}", k % 2 == 1; i = schedule(name); launch(); home(); run_schedule(i); wait_note(name); newer(name, 10)
+        adb("logcat", "-b", "events,system,main", "-c"); shot(f"95-banner-{k}")
+        if banner: sh("input", "tap", str(W // 2), "270"); time.sleep(2)
+        else:
+            sh("input", "swipe", str(W // 2), "5", str(W // 2), str(int(H * .7)), "350"); time.sleep(1.5); shot(f"96-pulled-{k}"); n = find(f"^{name}$", 10, True)
+            if n is not None: click(n)
+            time.sleep(1)
+        text = adb("logcat", "-d", "-b", "events,system,main").decode("utf8", "ignore"); open(f"{OUT}/finger-{k}.log", "w").write(text)
+        ok = bool(nodes()) and top(nodes(), f"{name} 결과가 나왔습니다.") is not None; shot(f"97-opened-{k}")
+        log(f"{'배너를' if banner else '쓸어내린 알림 창에서'} 누르면 그 답이 열린다 ({k})", ok, dict(app=bool(nodes()), clicked=[l[l.index("notification_clicked"):][:110] for l in text.splitlines() if "notification_clicked" in l]))
+        sh("cmd", "statusbar", "collapse"); time.sleep(1)
+        if not ok: launch()
+    api("POST", "/_reset")
 
 
 def looks():
