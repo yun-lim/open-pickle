@@ -44,6 +44,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import (
     Depends,
@@ -421,6 +422,17 @@ async def _run_chat(
             },
         )
 
+    async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
+        await rt.publish(
+            "tool.started",
+            {
+                "conversation_id": conversation_id,
+                "task_id": task_id,
+                "tool_name": tool.spec.name,
+                "text": _tool_label(tool, arguments),
+            },
+        )
+
     async def on_tool(outcome: ToolOutcome) -> None:
         outcomes.append(outcome)
         await _record_tool(rt, task_id, conversation_id, outcome)
@@ -462,6 +474,7 @@ async def _run_chat(
             gate,
             history.messages,
             on_text,
+            on_start,
             on_tool,
             rt.vault.redact,
             memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
@@ -502,6 +515,16 @@ async def _run_chat(
         failure = failure or ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
     if failure is not None:
         await _fail_chat(rt, task_id, *failure)
+
+
+def _tool_label(tool: Tool, arguments: dict[str, Any]) -> str:
+    """앱의 상태 줄에 보일 글. 주소에는 검색어 같은 내용이 있으므로 사이트 이름만 적는다."""
+    title = tool.title or tool.spec.name
+    try:
+        host = urlsplit(str(arguments.get(tool.url_argument or ""))).hostname
+    except ValueError:
+        host = None
+    return f"{title} · {host}" if host else title
 
 
 async def _record_tool(
@@ -1038,6 +1061,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await runtime.browser_sessions.close()
             if runtime.browser_reader is not None:
                 await runtime.browser_reader.close()
+            await runtime.router.close()
             await runtime.bus.close()
             await runtime.store.close()
             logger.info("Open Pickle Runtime stopped")

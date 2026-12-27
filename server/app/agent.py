@@ -70,6 +70,7 @@ async def _run_tool(
     call: ToolCall,
     read_untrusted: bool,
     known: KnownAddresses,
+    on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
 ) -> ToolOutcome:
     tool = registry.get(call.name)
     if tool is None:
@@ -100,10 +101,12 @@ async def _run_tool(
         clock.reschedule(None)
         approval_id = await gate.approve(tool, arguments, risk)
         deadline = loop.time() + remaining
+        await on_start(tool, arguments)
         outcome = await gate.execute(approval_id, tool, remaining)
         clock.reschedule(deadline)
         return outcome
 
+    await on_start(tool, arguments)
     try:
         return ToolOutcome(call.name, True, await tool.handler(arguments))
     except ToolError as exc:
@@ -120,6 +123,7 @@ async def run_agent(
     gate: ApprovalGate,
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
+    on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
     *,
@@ -189,7 +193,9 @@ async def run_agent(
                     }
                 )
                 for call in calls:
-                    outcome = await _run_tool(registry, gate, clock, call, read_untrusted, known)
+                    outcome = await _run_tool(
+                        registry, gate, clock, call, read_untrusted, known, on_start
+                    )
                     read_untrusted = read_untrusted or registry.returns_untrusted(call.name)
                     outcome = replace(outcome, content=redact(outcome.content))
                     if registry.returns_untrusted(call.name):

@@ -169,6 +169,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta` |
 | `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text` |
 | `task.updated` | WS 브로드캐스트 | `task` |
+| `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글) |
 | `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |
 | `notification.created` | WS 브로드캐스트 | `notification` (outbox 항목) |
 | `pong`, `error` | 해당 WS 연결 | `server_time` / `code`, `message` |
