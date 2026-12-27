@@ -87,6 +87,20 @@ class ModelListResponse(APIModel):
     models: list[ModelInfo]
 
 
+# --- 파일 ---
+
+MAX_MESSAGE_FILES = 5
+
+
+class FileInfo(APIModel):
+    id: str
+    name: str
+    mime: str
+    size: int
+    kind: Literal["image", "pdf", "text"]
+    created_at: datetime
+
+
 # --- 채팅 ---
 
 
@@ -97,18 +111,22 @@ class ChatMessageRequest(APIModel):
         max_length=128,
         description=(
             "같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 "
-            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다"
+            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다. 메시지마다 겹치지 않는 값(UUID)을 쓴다"
         ),
     )
-    text: str = Field(min_length=1, max_length=8000)
+    text: str = Field(default="", max_length=8000, description="file_ids 가 있으면 비워도 된다")
+    file_ids: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_MESSAGE_FILES,
+        description="POST /api/v1/files 로 올린 파일. 한 파일은 한 메시지에만 붙인다",
+    )
     stream: bool = True
 
-    @field_validator("text")
-    @classmethod
-    def _text_not_blank(cls, value: str) -> str:
-        if not value.strip():
+    @model_validator(mode="after")
+    def _text_or_files(self) -> ChatMessageRequest:
+        if not self.text.strip() and not self.file_ids:
             raise ValueError("text 는 공백만 있을 수 없습니다")
-        return value
+        return self
 
 
 class ChatMessageResponse(APIModel):
@@ -127,6 +145,7 @@ class ChatMessage(APIModel):
     text: str
     task_id: str | None = None
     created_at: datetime
+    attachments: list[FileInfo] = Field(default_factory=list)
 
 
 class ChatMessageList(APIModel):
@@ -243,13 +262,20 @@ class ScheduleCreate(APIModel):
     timezone: str = "Asia/Seoul"
     enabled: bool = True
     silent_if_unchanged: bool = Field(
-        default=False, description="지난 실행 결과와 같으면 알리지 않는다 (조용한 조건부 체크)"
+        default=False,
+        description="지난 실행과 같으면 알리지 않는다. condition 이 있으면 조건이 계속 맞는 동안 다시 알리지 않는다",
+    )
+    condition: str | None = Field(
+        default=None, max_length=500, description="실행할 때마다 확인해 맞을 때만 알릴 조건"
+    )
+    stop_when_met: bool = Field(
+        default=False, description="condition 이 맞아 한 번 알리면 스케줄을 끈다"
     )
 
-    @field_validator("title", "prompt")
+    @field_validator("title", "prompt", "condition")
     @classmethod
-    def _not_blank(cls, value: str) -> str:
-        if not value.strip():
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("공백만 있을 수 없습니다")
         return value
 
@@ -307,6 +333,8 @@ class ScheduleUpdate(APIModel):
     timezone: str | None = None
     enabled: bool | None = None
     silent_if_unchanged: bool | None = None
+    condition: str | None = Field(default=None, max_length=500)
+    stop_when_met: bool | None = None
 
 
 class Schedule(APIModel):
@@ -324,6 +352,12 @@ class Schedule(APIModel):
     last_status: Literal["running", "completed", "failed"] | None = None
     last_result: str | None = None
     silent_if_unchanged: bool = False
+    condition: str | None = None
+    stop_when_met: bool = False
+    condition_met: bool | None = Field(
+        default=None, description="마지막으로 확인했을 때 조건이 맞았는지. 확인한 적이 없으면 null"
+    )
+    check_failing: bool = Field(default=False, description="마지막 조건 확인이 실패했는지")
     created_at: datetime
     updated_at: datetime
 
@@ -404,6 +438,69 @@ class VaultItem(APIModel):
 
 class VaultItemList(APIModel):
     items: list[VaultItem]
+
+
+# --- 외부 서비스 연결 ---
+
+
+class Connector(APIModel):
+    """연결 상태. 토큰은 어떤 응답에도 넣지 않는다."""
+
+    name: str
+    title: str
+    # 서버에 OAuth 클라이언트가 설정돼 있는지
+    configured: bool
+    connected: bool
+    account: str | None = None
+    # 사용자가 동의 화면에서 빼 놓은 권한
+    missing_scopes: list[str] = Field(default_factory=list)
+    connected_at: datetime | None = None
+
+
+class ConnectorList(APIModel):
+    items: list[Connector]
+
+
+class ConnectorLink(APIModel):
+    """브라우저에서 열 연결 링크. 한 번만 쓸 수 있다."""
+
+    url: str
+    expires_at: datetime
+
+
+class ConnectorDisconnected(APIModel):
+    # 서비스 쪽에서도 권한을 취소했는지. False 면 서버의 토큰만 지웠다.
+    revoked: bool
+
+
+# --- 장기 기억 ---
+
+MEMORY_MAX_CHARS = 500
+
+
+class MemoryWrite(APIModel):
+    """사용자에 대해 기억할 사실 하나. 줄바꿈과 연속 공백은 한 칸으로 줄인다."""
+
+    content: str = Field(min_length=1, max_length=MEMORY_MAX_CHARS)
+
+    @field_validator("content")
+    @classmethod
+    def _single_line(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("content 는 공백만 보낼 수 없습니다")
+        return value
+
+
+class Memory(APIModel):
+    id: str
+    content: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class MemoryList(APIModel):
+    items: list[Memory]
 
 
 # --- 기기 / 알림 동기화 ---
@@ -491,9 +588,10 @@ class WsClientMessage(APIModel):
 
     type: Literal["chat.message", "approval.decision", "ping"]
     conversation_id: str | None = None
-    client_message_id: str | None = None
+    client_message_id: str | None = Field(default=None, max_length=128)
     # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
     text: str | None = Field(default=None, max_length=8000)
+    file_ids: list[str] = Field(default_factory=list, max_length=MAX_MESSAGE_FILES)
     approval_id: str | None = None
     decision: Literal["approve", "reject"] | None = None
     note: str | None = None
@@ -508,6 +606,7 @@ class WsServerEvent(APIModel):
         "chat.delta",
         "chat.completed",
         "task.updated",
+        "tool.started",
         "approval.requested",
         "approval.resolved",
         "notification.created",

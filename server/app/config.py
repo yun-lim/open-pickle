@@ -13,6 +13,8 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_API_TOKEN = "dev-token-change-me"
+# 브라우저의 Origin 헤더와 글자 그대로 비교하므로 소문자 스킴://호스트[:포트] 만 뜻이 있다.
+CORS_ORIGIN = re.compile(r"https?://[a-z0-9.-]+(:\d+)?")
 
 
 class Settings(BaseSettings):
@@ -64,9 +66,10 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = 60.0
 
     # --- 실행 상한 (메시지 하나를 처리하는 동안) ---
-    agent_max_steps: int = Field(default=8, ge=1)
-    agent_max_seconds: float = Field(default=120.0, gt=0)
-    agent_max_tokens: int = Field(default=50_000, ge=1)
+    # 70% 를 쓰면 더 찾지 않고 답을 마치게 한다. 토큰은 단계마다 다시 보내는 대화까지 더한 값이다.
+    agent_max_steps: int = Field(default=12, ge=1)
+    agent_max_seconds: float = Field(default=180.0, gt=0)
+    agent_max_tokens: int = Field(default=300_000, ge=1)
     agent_max_same_failures: int = Field(default=3, ge=1)
 
     # --- 승인 게이트 ---
@@ -81,6 +84,12 @@ class Settings(BaseSettings):
     # 키를 잃으면 저장한 값은 복구할 수 없다.
     vault_key: SecretStr | None = None
 
+    # --- 외부 서비스 연결 (Google 캘린더) ---
+    # Google Cloud 의 웹 애플리케이션 OAuth 클라이언트. 비워 두면 캘린더 툴을 넣지 않는다.
+    # 승인된 리디렉션 URI 는 <PUBLIC_BASE_URL>/api/v1/connectors/google/callback 이다.
+    google_client_id: str = ""
+    google_client_secret: SecretStr | None = None
+
     # --- 브라우저 워커 ---
     # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
     # 아래 mode·cdp_url 은 사용자 맥북 Chrome 세션에 CDP 로 붙는 BrowserWorker 용(향후)이다.
@@ -89,6 +98,16 @@ class Settings(BaseSettings):
     # 쉼표로 구분한 허용 도메인. 비어 있으면 허용목록 없이 SSRF 가드(로컬·사설 IP 차단)만 거치고
     # 공개 http/https 읽기를 허용한다. 값이 있으면 그 도메인과 서브도메인만 연다.
     browser_allowed_domains: str = ""
+    # 외부 글을 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표로 구분). 끝이 / 이면
+    # 그 아래 전체, 아니면 그 페이지만 연다. 주소에 실린 내용을 다른 사람이 볼 수 있거나 다른 사이트로
+    # 넘겨 주는 페이지(폼, 짧은 주소, 개인 사이트, 이동 링크)는 넣지 않는다.
+    browser_trusted_pages: str = (
+        "www.naver.com,search.naver.com/search.naver,news.naver.com,news.naver.com/section/,"
+        "finance.naver.com,finance.naver.com/marketindex/,finance.naver.com/item/,"
+        "weather.naver.com,weather.naver.com/today/,map.naver.com/p/search/,"
+        "map.naver.com/p/entry/place/,pcmap.place.naver.com/,www.yna.co.kr,wttr.in/,"
+        "ko.wikipedia.org/wiki/,en.wikipedia.org/wiki/"
+    )
     # 별도 컨테이너의 브라우저 주소. 비어 있으면 이 서버에서 Chromium 을 직접 띄운다.
     browser_server_url: str | None = None
     # 그 브라우저가 이 런타임의 검사 프록시에 접속할 주소. browser_server_url 과 함께 정한다.
@@ -97,6 +116,21 @@ class Settings(BaseSettings):
     browser_navigation_timeout_ms: int = Field(default=15_000, ge=1_000, le=15_000)
     # 툴 결과로 돌려주는 본문 최대 글자 수.
     browser_max_text_chars: int = Field(default=8_000, ge=500, le=50_000)
+
+    # --- 웹 검색 툴 (web_search) ---
+    # auto: API 키가 있으면 brave, 없으면 duckduckgo(키 없이 HTML 파싱).
+    # brave | tavily | serper 는 OPEN_PICKLE_SEARCH_API_KEY 가 필요하다.
+    search_provider: Literal["auto", "brave", "tavily", "serper", "duckduckgo"] = "auto"
+    search_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OPEN_PICKLE_SEARCH_API_KEY", "SEARCH_API_KEY"),
+    )
+    # 검색 요청 하나의 전체 제한 시간(초). 기본 8, 최대 20.
+    search_timeout_seconds: float = Field(default=8.0, ge=1.0, le=20.0)
+    # 모델이 max_results 를 생략했을 때 돌려줄 결과 수. 최대 10.
+    search_max_results: int = Field(default=5, ge=1, le=10)
+    # 검색 프로바이더 응답 본문의 최대 바이트. 넘으면 중단한다.
+    search_max_response_bytes: int = Field(default=512_000, ge=10_000, le=2_000_000)
 
     # --- 음성 세션 ---
     voice_session_ttl_seconds: int = 300
@@ -113,7 +147,9 @@ class Settings(BaseSettings):
     scheduler_poll_seconds: float = Field(default=5.0, ge=0.01, le=3600)
 
     # --- CORS ---
-    cors_origins: str = "*"
+    # 브라우저에서 이 API 를 부를 수 있는 웹 주소를 쉼표로 구분해 적는다. Android 앱에는 필요 없다.
+    # 비어 있으면 dev 는 모두 허용하고, prod 는 모두 막는다. prod 에서는 * 를 쓸 수 없다.
+    cors_origins: str = ""
 
     @field_validator("vault_key")
     @classmethod
@@ -128,6 +164,25 @@ class Settings(BaseSettings):
     def _require_private_token(self) -> Settings:
         if self.is_prod and (self.api_token == DEFAULT_API_TOKEN or len(self.api_token) < 32):
             raise ValueError("env=prod 에서는 OPEN_PICKLE_API_TOKEN 을 32자 이상의 임의 값으로 바꿔야 합니다")
+        return self
+
+    @model_validator(mode="after")
+    def _require_explicit_cors_origins(self) -> Settings:
+        if self.is_prod and not all(CORS_ORIGIN.fullmatch(o) for o in self.cors_origin_list):
+            raise ValueError(
+                "env=prod 에서는 OPEN_PICKLE_CORS_ORIGINS 에 * 를 쓸 수 없습니다. "
+                "https://app.example.com 처럼 경로와 끝의 / 없이 적거나 비워 두세요"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _google_needs_secret_and_vault(self) -> Settings:
+        if not self.google_client_id:
+            return self
+        if not self.google_client_secret or not self.google_client_secret.get_secret_value():
+            raise ValueError("GOOGLE_CLIENT_ID 를 쓰려면 GOOGLE_CLIENT_SECRET 도 정해야 합니다")
+        if self.vault_key is None:
+            raise ValueError("Google 연결은 토큰을 암호화하므로 OPEN_PICKLE_VAULT_KEY 가 필요합니다")
         return self
 
     @model_validator(mode="after")
@@ -152,8 +207,13 @@ class Settings(BaseSettings):
         return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
 
     @property
+    def trusted_pages(self) -> tuple[str, ...]:
+        return tuple(p.strip() for p in self.browser_trusted_pages.split(",") if p.strip())
+
+    @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()] or ["*"]
+        origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return origins or ([] if self.is_prod else ["*"])
 
     @property
     def ws_base_url(self) -> str:

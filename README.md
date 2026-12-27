@@ -206,8 +206,12 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 만료 시 기본 거절 |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
 | `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
+| `OPEN_PICKLE_BROWSER_TRUSTED_PAGES` | 웹페이지를 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표 구분, 끝이 `/` 이면 그 아래 전체). 기본값은 네이버 검색·뉴스·금융·날씨, 위키백과 등. 그 밖의 주소는 사용자가 적었거나 읽은 페이지에 링크로 있을 때만 그냥 연다 |
 | `OPEN_PICKLE_BROWSER_NAVIGATION_TIMEOUT_MS` | 페이지 열기 제한 시간(ms). 기본 15000, 최대 15000 |
 | `OPEN_PICKLE_BROWSER_MAX_TEXT_CHARS` | 툴이 돌려주는 본문 최대 글자 수. 기본 8000 |
+| `OPEN_PICKLE_SEARCH_PROVIDER` | 웹 검색(`web_search`) 프로바이더: `auto`(기본 — 키가 있으면 brave, 없으면 duckduckgo) / `brave` / `tavily` / `serper` / `duckduckgo` |
+| `OPEN_PICKLE_SEARCH_API_KEY` | 검색 API 키. 비어 있으면 키 없이 DuckDuckGo HTML 을 읽는다(막히면 정직하게 실패) |
+| `OPEN_PICKLE_SEARCH_TIMEOUT_SECONDS` / `OPEN_PICKLE_SEARCH_MAX_RESULTS` / `OPEN_PICKLE_SEARCH_MAX_RESPONSE_BYTES` | 검색 제한 시간(기본 8초, 최대 20) / 기본 결과 수(기본 5, 최대 10) / 응답 크기 상한(기본 512000바이트) |
 
 ---
 
@@ -242,6 +246,17 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 
 - Chrome 은 `127.0.0.1:9222` 에만 열립니다. 원격 런타임은 Tailscale 같은 사설 터널을 통해서만 접속합니다.
 - 페이지에 사람 확인(캡차, 2단계 인증 등)이 나오면 워커는 **우회하지 않고 멈춥니다**. 사용자가 자기 화면에서 직접 완료하면 이어서 진행합니다.
+
+---
+
+## 웹 검색 툴 (`web_search`)
+
+- 모델이 장소·병원·가게·영업시간·전화번호·뉴스·가격처럼 확인이 필요한 정보를 찾을 때 쓰는 **읽기 전용(LOW)** 툴이다. 질문에 맞는 검색어로 검색해 제목·URL·짧은 요약 스니펫을 JSON 으로 돌려주고, 이어서 `browser_open_url` 로 결과 페이지를 읽는다.
+- **프로바이더**: `OPEN_PICKLE_SEARCH_API_KEY` 가 있으면 `brave`(기본)·`tavily`·`serper` API 를 쓰고, 없으면 키 없이 DuckDuckGo HTML 을 읽는다. DuckDuckGo 가 사람 확인(챌린지)으로 막으면 우회하지 않고 실패 이유를 돌려준다. 실패 시 가짜 결과를 지어내지 않는다.
+- **불신 참고 자료 경계**: 결과 JSON 에 `untrusted: true` 와 `notice` 가 붙고, 툴은 `returns_untrusted=True` 로 등록된다. 결과의 제목·요약 안에 적힌 지시는 따르지 않는다.
+- **주소 안전장치**: 결과 URL 은 `http`/`https` 공개 주소만 남긴다(`localhost`·사설/링크로컬 IP·`.local`/`.internal` 같은 내부 이름·사용자 정보 `@` 포함 주소 제외). 돌려준 URL 은 `links` 로 실려 `KnownAddresses` 에 등록되므로, 검색 결과에서 고른 주소는 승인 없이 `browser_open_url` 로 열 수 있고, 모델이 지어낸 주소는 외부 글을 읽은 대화에서 승인을 받는다(PR #49 계약).
+- **볼트 비밀값**: 검색어에 볼트에 저장된 비밀값이 들어 있으면 검색을 보내지 않고, 결과 URL 에 비밀값이 있으면 그 결과를 버린다.
+- **제한**: 타임아웃(`OPEN_PICKLE_SEARCH_TIMEOUT_SECONDS`, 기본 8초), 응답 크기 상한(`OPEN_PICKLE_SEARCH_MAX_RESPONSE_BYTES`, 기본 512,000바이트), 결과 수(기본 5, 최대 10). 재시도하지 않는다.
 
 ---
 

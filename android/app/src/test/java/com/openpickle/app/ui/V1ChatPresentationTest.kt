@@ -41,6 +41,66 @@ class V1ChatPresentationTest {
         assertEquals(2, spans.count { it.style == ReplyStyle.Code })
     }
 
+    private fun ReplyBlock.Table.texts() = rows.map { row -> row.map { cell -> cell.joinToString("") { it.text } } }
+
+    @Test fun `a table becomes rows and cells and keeps its links and bold text`() {
+        val blocks = parseReplyBlocks("""
+            비교했습니다.
+
+            | 헬스장 | 월 요금 |
+            |:---|---:|
+            | **튼튼짐** | 55,000원 |
+            | [바디랩](https://example.com/lab) | 60,000원<br>3개월부터 |
+
+            ---
+            튼튼짐이 쌉니다.
+        """.trimIndent())
+        assertEquals(4, blocks.size)
+        assertEquals("비교했습니다.", (blocks[0] as ReplyBlock.Prose).spans.joinToString("") { it.text })
+        val table = blocks[1] as ReplyBlock.Table
+        assertEquals(
+            listOf(listOf("헬스장", "월 요금"), listOf("튼튼짐", "55,000원"), listOf("바디랩 (example.com)", "60,000원\n3개월부터")),
+            table.texts(),
+        )
+        assertEquals(ReplyStyle.Bold, table.rows[1][0].single().style)
+        assertEquals("https://example.com/lab", table.rows[2][0].single().url)
+        assertEquals(ReplyBlock.Rule, blocks[2])
+        assertEquals("튼튼짐이 쌉니다.", (blocks[3] as ReplyBlock.Prose).spans.joinToString("") { it.text })
+    }
+
+    @Test fun `uneven table rows lose nothing`() {
+        val table = parseReplyBlocks("날짜 | 할 일\n--- | ---\n월\\|화 | 수영 | 저녁\n수 |").single() as ReplyBlock.Table
+        assertEquals(listOf(listOf("날짜", "할 일"), listOf("월|화", "수영 | 저녁"), listOf("수", "")), table.texts())
+    }
+
+    @Test fun `pipes and dashes outside a table stay as text`() {
+        val code = "```\n| a | b |\n|---|---|\n---\n```"
+        listOf("월 | 화 중에 고르세요", "| 항목 | 금액 |", "- 하나\n- 둘", code, "").forEach { text ->
+            val blocks = parseReplyBlocks(text)
+            assertTrue(text, blocks.all { it is ReplyBlock.Prose })
+            assertEquals(
+                parseAssistantReply(text).joinToString("") { it.text },
+                blocks.joinToString("") { block -> (block as ReplyBlock.Prose).spans.joinToString("") { it.text } },
+            )
+        }
+    }
+
+    @Test fun `table columns keep words whole and scroll only when they must`() {
+        assertEquals(listOf(120f, 240f), columnWidths(listOf(30f, 60f), listOf(50f, 100f), 360f))
+        // 짧은 칸은 한 줄로 보이고, 긴 설명은 남은 너비에서 줄을 바꾼다.
+        assertEquals(listOf(75f, 285f), columnWidths(listOf(50f, 70f), listOf(75f, 1500f), 360f))
+        assertEquals(listOf(95f, 90f, 175f), columnWidths(listOf(80f, 90f, 60f), listOf(95f, 90f, 900f), 360f))
+        // 낱말을 끊어야만 들어가는 표는 화면보다 넓다. 긴 주소 하나가 표를 끝없이 넓히지는 않는다.
+        assertEquals(listOf(90f, 160f, 160f), columnWidths(listOf(70f, 130f, 700f), listOf(90f, 300f, 700f), 320f))
+    }
+
+    @Test fun `a notification shows a table without its drawing characters`() {
+        assertEquals(
+            "오늘 할 일\n\n시간 · 할 일 · 비고\n09:00 · 수영\n\n끝",
+            replyPlainText("## 오늘 할 일\n| 시간 | 할 일 | 비고 |\n|---|---|---|\n| 09:00 | **수영** | |\n\n---\n끝"),
+        )
+    }
+
     @Test fun `expired or unreadable requests cannot be acted on`() {
         val now = Instant.parse("2026-12-26T09:00:00Z")
         val pending = ApprovalDto("a", "t", "demo", "Review", "medium", status = "pending", expiresAt = "2026-12-26T18:00:01+09:00")

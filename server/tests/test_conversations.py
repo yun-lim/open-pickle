@@ -10,7 +10,7 @@ from app.store import CONVERSATION_TITLE_MAX_CHARS
 
 from .test_runtime import wait_for_task
 
-MESSAGE_KEYS = {"id", "conversation_id", "role", "text", "task_id", "created_at"}
+MESSAGE_KEYS = {"id", "conversation_id", "role", "text", "task_id", "created_at", "attachments"}
 
 
 def test_conversation_list_is_newest_first_and_restorable(make_client):

@@ -21,6 +21,14 @@ def wait_for_task(client, task_id, status):
     raise AssertionError(f"task {task_id} is {task['status']}, expected {status}")
 
 
+def wait_until_idle(client):
+    """태스크는 끝난 것으로 보여도 기기 알림은 그 뒤에 쌓인다. 그것까지 끝나기를 기다린다."""
+    deadline = time.monotonic() + 5
+    while client.app.state.runtime.background_tasks:
+        assert time.monotonic() < deadline, "background work did not finish"
+        time.sleep(0.02)
+
+
 def request_approval(client):
     response = client.post("/api/v1/chat/messages", json={"text": "!demo-approval 메일 발송"})
     assert response.status_code == 202

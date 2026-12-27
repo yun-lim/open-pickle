@@ -53,6 +53,8 @@ SCHEDULE_EDITABLE_FIELDS = (
     "timezone",
     "enabled",
     "silent_if_unchanged",
+    "condition",
+    "stop_when_met",
 )
 _TYPE_TIMING_FIELDS = ("run_at", "interval_seconds", "daily_time")
 _TYPE_REQUIRED_FIELDS: dict[s.ScheduleType, tuple[str, ...]] = {
@@ -61,7 +63,7 @@ _TYPE_REQUIRED_FIELDS: dict[s.ScheduleType, tuple[str, ...]] = {
     s.ScheduleType.DAILY: ("daily_time",),
 }
 # PATCH 에서 null 로 지울 수 있는 필드. 나머지는 null 이 와도 무시한다.
-_NULLABLE_PATCH_FIELDS = frozenset(_TYPE_TIMING_FIELDS)
+_NULLABLE_PATCH_FIELDS = frozenset((*_TYPE_TIMING_FIELDS, "condition"))
 
 
 def utcnow() -> datetime:
@@ -147,6 +149,8 @@ def merge_schedule_update(
             fields[name] = value
     timing_changed = any(name in fields for name in SCHEDULE_TIMING_FIELDS)
     reenabled = body.enabled and not current.enabled
+    if "condition" in fields or reenabled:
+        fields.update(condition_met=None, check_failing=False)
     if not body.enabled:
         fields["enabled"] = False
         if current.next_run_at is not None:

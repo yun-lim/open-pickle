@@ -1,0 +1,172 @@
+"""모델이 쓴 글을 내려받을 파일로 만든다: PDF, 엑셀, CSV, 마크다운, 텍스트 (#59)."""
+from __future__ import annotations
+
+import csv
+import io
+import re
+import unicodedata
+from collections.abc import Awaitable, Callable
+from html import escape
+from pathlib import Path
+
+from markdown_it import MarkdownIt
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .files import TEXT_MIMES, FileRecord, FileRejected, clean_name, split_text
+
+FORMATS = (".pdf", ".xlsx", ".csv", ".md", ".txt")
+MIMES = {
+    ".pdf": "application/pdf",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+# 엑셀에서 숫자로 넣을 칸. 0 으로 시작하는 전화번호와 15자리가 넘는 계좌번호는 글자로 둔다.
+_NUMBER = re.compile(r"-?(0|[1-9]\d{0,14}|[1-9]\d{0,2}(,\d{3}){1,4})(\.\d{1,6})?")
+COLUMN_MAX_WIDTH = 50
+
+# CSV 에는 글자라는 표시가 없어, 이렇게 시작하는 칸을 엑셀이 수식으로 실행한다.
+_FORMULA = re.compile(r"[\s\ufeff]*[=+\-@\uff1d\uff0b\uff0d\uff20]|[\t\r]")
+# 빈칸 표시 "-" 와 "-5,000원", "+3.5%" 에는 실행할 것이 없다.
+_SIGNED_AMOUNT = re.compile(r"-|[+-][0-9][0-9,]*(\.[0-9]+)?(%|℃|[가-힣]{1,3})?")
+
+# 글에 섞인 HTML 은 글자로 보여 주고, 그림은 밖에서 받아 와야 하므로 뺀다.
+_MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("table").disable("image")
+
+# 마크다운 규칙은 "**금액(3개월)**을" 처럼 괄호 바로 뒤에 한글이 오면 굵은 글씨로 보지 않는다.
+_LEFT_BOLD = re.compile(r"(<(pre|code)\b.*?</\2>)|\*\*(?=\S)([^*<]+?)(?<=\S)\*\*", re.DOTALL)
+_CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
+
+_PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8"><title>{title}</title><style>
+body {{ font: 11pt/1.65 "NanumGothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif; color: #111;
+  margin: 0; word-break: keep-all; overflow-wrap: anywhere }}
+h1 {{ font-size: 19pt; line-height: 1.3; margin: 20pt 0 12pt }}
+h2 {{ font-size: 14pt; margin: 18pt 0 6pt }}
+h3 {{ font-size: 12pt; margin: 14pt 0 4pt }}
+h1, h2, h3 {{ break-after: avoid }}
+body > :first-child {{ margin-top: 0 }}
+hr {{ border: 0; border-top: .6pt solid #bbb; margin: 14pt 0 }}
+p, ul, ol, table, blockquote, pre {{ margin: 0 0 9pt }}
+ul, ol {{ padding-left: 18pt }}
+table {{ border-collapse: collapse; width: 100% }}
+tr {{ break-inside: avoid }}
+th, td {{ border: .6pt solid #bbb; padding: 5pt 7pt; text-align: left; vertical-align: top }}
+th {{ background: #f3f3f3 }}
+blockquote {{ border-left: 2pt solid #bbb; padding-left: 9pt; color: #444 }}
+pre {{ background: #f6f6f6; padding: 8pt; white-space: pre-wrap }}
+a {{ color: inherit }}
+li.check {{ list-style: none; margin-left: -14pt }}
+.box {{ display: inline-block; width: 8pt; height: 8pt; border: .9pt solid #333; margin-right: 6pt }}
+.box.done {{ background: #333 }}
+</style>{body}</html>"""
+
+
+async def make_file(
+    file_id: str, name: str, content: str, print_pdf: Callable[[str], Awaitable[bytes]]
+) -> FileRecord:
+    """이름의 확장자에 맞는 파일을 만든다. PDF 는 마크다운을 조판한다."""
+    name = clean_name(name)
+    suffix = Path(name).suffix.lower()
+    if suffix not in FORMATS:
+        raise FileRejected(f"name 은 {', '.join(FORMATS)} 중 하나로 끝나야 합니다")
+    if suffix == ".pdf":
+        page = _PAGE.format(title=escape(Path(name).stem), body=_html(content))
+        data = await print_pdf(page)
+    elif suffix in (".xlsx", ".csv"):
+        rows = _rows(content)
+        content = _csv(rows)
+        # 엑셀은 이 표시가 있어야 CSV 의 한글을 바르게 연다.
+        data = (
+            _workbook(rows)
+            if suffix == ".xlsx"
+            else _csv([[_as_text(value) for value in row] for row in rows]).encode("utf-8-sig")
+        )
+    else:
+        data = content.encode()
+    return FileRecord(
+        id=file_id,
+        name=name,
+        mime=MIMES.get(suffix) or TEXT_MIMES.get(suffix, "text/plain"),
+        kind="pdf" if suffix == ".pdf" else "text",
+        size=len(data),
+        data=data,
+        # 조판하기 전 글로 남겨, 고쳐 달라고 할 때 제목과 표를 그대로 다시 쓴다.
+        pages=split_text(content),
+    )
+
+
+def _html(content: str) -> str:
+    body = _MARKDOWN.render(content)
+    body = _LEFT_BOLD.sub(lambda m: m[1] or f"<strong>{m[3]}</strong>", body)
+    return _CHECKBOX.sub(
+        lambda m: f'<li class="check">{m[1] or ""}'
+        f'<span class="box{"" if m[2] == " " else " done"}"></span>',
+        body,
+    )
+
+
+def _rows(content: str) -> list[list[str]]:
+    """칸이 밀린 표를 만들지 않도록, 줄마다 칸 수가 같은지 확인한다."""
+    try:
+        rows = [row for row in csv.reader(io.StringIO(content.strip()), strict=True) if row]
+    except csv.Error as exc:
+        raise FileRejected(f"csv 를 읽을 수 없습니다: {exc}") from None
+    for number, row in enumerate(rows, start=1):
+        if len(row) != len(rows[0]):
+            raise FileRejected(
+                f"첫 줄은 {len(rows[0])}칸인데 {number}번째 줄은 {len(row)}칸입니다. "
+                "1,000 처럼 쉼표가 든 칸은 큰따옴표로 감싸거나 쉼표를 빼 주세요"
+            )
+    return rows
+
+
+def _csv(rows: list[list[str]]) -> str:
+    out = io.StringIO()
+    csv.writer(out).writerows(rows)
+    return out.getvalue()
+
+
+def _as_text(value: str) -> str:
+    """엑셀이 수식으로 읽을 칸은 앞에 ' 를 붙여 글자로 둔다."""
+    value = ILLEGAL_CHARACTERS_RE.sub("", value)
+    if _FORMULA.match(value) and not _SIGNED_AMOUNT.fullmatch(value.strip()):
+        return f"'{value}"
+    return value
+
+
+def _workbook(rows: list[list[str]]) -> bytes:
+    """첫 줄이 제목인 시트 하나. 수식은 받지 않고 글자로 넣는다."""
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("Sheet1")
+    sheet.freeze_panes = "A2"
+    for index, column in enumerate(zip(*rows, strict=True), start=1):
+        width = max(_width(line) for value in column for line in value.split("\n"))
+        sheet.column_dimensions[get_column_letter(index)].width = min(width + 3, COLUMN_MAX_WIDTH)
+    for number, row in enumerate(rows):
+        cells = []
+        for value in row:
+            cell = WriteOnlyCell(sheet)
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+            if number == 0:
+                cell.font = Font(bold=True)
+                cell.fill = PatternFill("solid", fgColor="F3F3F3")
+            if number and _NUMBER.fullmatch(value.strip()):
+                plain = value.strip().replace(",", "")
+                cell.value = float(plain) if "." in plain else int(plain)
+                if "," in value:
+                    cell.number_format = "#,##0.######" if "." in plain else "#,##0"
+            else:
+                cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)
+                cell.data_type = "s"
+            cells.append(cell)
+        sheet.append(cells)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)

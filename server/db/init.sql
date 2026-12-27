@@ -23,6 +23,23 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_conversation_idx
     ON messages (conversation_id, created_at);
 
+-- 메시지에 붙은 파일. message_id 가 NULL 이면 올리기만 하고 아직 보내지 않은 것이다.
+-- pages 와 images 는 모델이 읽도록 뽑아 둔 글과 JPEG 이다.
+CREATE TABLE IF NOT EXISTS files (
+    id          TEXT PRIMARY KEY,
+    message_id  TEXT REFERENCES messages(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    mime        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    data        BYTEA NOT NULL,
+    pages       TEXT[] NOT NULL,
+    images      BYTEA[] NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL,
+    position    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
+
 -- 중복 전송 멱등성: 같은 대화 안에서 client_message_id 당 채팅 요청 1건만 접수한다.
 -- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
 CREATE TABLE IF NOT EXISTS chat_requests (
@@ -82,14 +99,24 @@ CREATE TABLE IF NOT EXISTS vault_items (
     created_at  TIMESTAMPTZ NOT NULL
 );
 
+-- 외부 서비스 연결 (ciphertext 는 볼트 키에서 만든 키로 암호화한 갱신 토큰)
+CREATE TABLE IF NOT EXISTS connections (
+    name          TEXT PRIMARY KEY,
+    account       TEXT NOT NULL,
+    scopes        TEXT[] NOT NULL,
+    ciphertext    BYTEA NOT NULL,
+    connected_at  TIMESTAMPTZ NOT NULL
+);
+
 -- 장기 기억 (일반 Vector DB 방식: 임베딩 + 메타데이터, 사용자별 소유)
 CREATE TABLE IF NOT EXISTS memories (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
     namespace   TEXT NOT NULL DEFAULT 'default',
     content     TEXT NOT NULL,
     embedding   VECTOR(1536),
     metadata    JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS memories_embedding_idx
     ON memories USING hnsw (embedding vector_cosine_ops);
@@ -160,6 +187,10 @@ CREATE TABLE IF NOT EXISTS schedules (
                              'running', 'completed', 'failed')),
     last_result          TEXT,
     silent_if_unchanged  BOOLEAN NOT NULL DEFAULT false,
+    condition            TEXT,
+    stop_when_met        BOOLEAN NOT NULL DEFAULT false,
+    condition_met        BOOLEAN,
+    check_failing        BOOLEAN NOT NULL DEFAULT false,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );

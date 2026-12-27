@@ -729,7 +729,7 @@ def test_agent_tool_loop_creates_schedule_after_approval(client):
     assert decide(client, approval_id, "approve").status_code == 200
     task = wait_for_task(client, accepted["task_id"], "completed")
     assert "매일 아침 9시 브리핑을 예약했습니다." in task["result"]
-    assert "create_schedule: 승인 후 실행됨" in task["result"]
+    assert "스케줄 만들기: 승인 후 실행됨" in task["result"]
     schedules = client.get(SCHEDULES_URL).json()["items"]
     assert [(item["title"], item["daily_time"]) for item in schedules] == [
         ("아침 브리핑", "09:00")

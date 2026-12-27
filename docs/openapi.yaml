@@ -27,10 +27,16 @@ tags:
     description: 헬스체크, 모델 목록
   - name: chat
     description: 채팅 메시지 전송/조회
+  - name: files
+    description: 메시지에 붙이는 사진, PDF, 글 파일
   - name: tasks
     description: 태스크 상태 조회
   - name: vault
     description: 암호화 볼트
+  - name: memory
+    description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: connectors
+    description: 외부 서비스 연결 (Google 캘린더)
   - name: approvals
     description: 고위험 작업 승인 게이트
   - name: devices
@@ -82,9 +88,13 @@ paths:
         스캐폴딩 데모: 텍스트가 `!demo-approval ` 로 시작하면 고위험 작업 승인 흐름
         (`approval.requested` -> 승인/거절 -> 태스크 완료)을 시뮬레이션합니다.
 
+        새로 접수하면 모든 WebSocket 연결에 `chat.accepted` 를 한 번 보냅니다.
+
         중복 전송(멱등성): 같은 `conversation_id` 안에서 이미 접수한 `client_message_id` 로
-        다시 보내면 새 메시지·태스크를 만들지 않고 처음 응답과 같은 `message_id`·`task_id`·
-        `run_id` 를 돌려줍니다. `status` 는 그 태스크의 현재 상태입니다.
+        다시 보내면 새 메시지·태스크·`chat.accepted` 를 만들지 않고 처음 응답과 같은
+        `message_id`·`task_id`·`run_id` 를 돌려줍니다. `status` 는 그 태스크의 현재 상태입니다.
+        `conversation_id` 없이 보낸 첫 메시지도 같은 `client_message_id` 로 다시 보내면 처음에
+        만든 대화로 이어집니다.
       requestBody:
         required: true
         content:
@@ -143,6 +153,63 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files:
+    post:
+      tags: [files]
+      operationId: uploadFile
+      summary: 파일 올리기
+      description: |
+        올린 파일은 `POST /api/v1/chat/messages` 의 `file_ids` 로 메시지에 붙입니다.
+        JPEG, PNG, WebP 사진과 PDF, UTF-8 또는 CP949 글(txt, md, csv, json 등)을 20MB 까지 받습니다.
+        형식은 확장자가 아니라 내용으로 정합니다. HEIC 는 앱에서 JPEG 로 바꿔 올립니다.
+        하루 안에 보내지 않은 파일은 지웁니다.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: 올린 파일
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files/{file_id}:
+    get:
+      tags: [files]
+      operationId: downloadFile
+      summary: 올린 그대로의 파일 받기
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 파일 내용. 이름은 Content-Disposition 의 filename* 에 있습니다
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/conversations:
     get:
@@ -332,6 +399,7 @@ paths:
       description: |
         대기 중인 승인 요청에 대해 사용자의 결정을 기록합니다.
         승인이면 연결된 태스크가 이어서 실행되고, 거절이면 태스크가 canceled 됩니다.
+        웹페이지 읽기와 기억 저장은 거절해도 태스크가 running 으로 돌아가 그 일 없이 나머지에 답합니다.
         같은 결정을 다시 보내면 아무것도 바꾸지 않고 200 을 반환합니다.
         반대 결정이나 만료된 승인에 대한 결정은 409 를 반환합니다.
       parameters:
@@ -428,6 +496,200 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/VaultDisabled'
+
+  /api/v1/memories:
+    get:
+      tags: [memory]
+      operationId: listMemories
+      summary: 기억 목록 (최근에 저장하거나 고친 것부터)
+      responses:
+        '200':
+          description: 기억 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Memory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [memory]
+      operationId: addMemory
+      summary: 기억 추가
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryWrite'
+      responses:
+        '201':
+          description: 저장됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/memories/{memory_id}:
+    parameters:
+      - name: memory_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [memory]
+      operationId: updateMemory
+      summary: 기억 수정
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryWrite'
+      responses:
+        '200':
+          description: 수정됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [memory]
+      operationId: deleteMemory
+      summary: 기억 삭제 (되돌릴 수 없음)
+      responses:
+        '204':
+          description: 삭제됨
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/connectors:
+    get:
+      tags: [connectors]
+      operationId: listConnectors
+      summary: 외부 서비스 연결 상태 (토큰은 포함하지 않음)
+      responses:
+        '200':
+          description: 연결 상태
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Connector'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/connectors/{name}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    delete:
+      tags: [connectors]
+      operationId: disconnectConnector
+      summary: 연결 해제 (저장한 토큰을 지우고 서비스에서도 권한을 취소)
+      responses:
+        '200':
+          description: 해제됨. revoked 가 false 면 서버의 토큰만 지웠으므로 서비스의 계정 설정에서 취소해야 한다
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/connectors/{name}/authorize:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    post:
+      tags: [connectors]
+      operationId: authorizeConnector
+      summary: 브라우저에서 열 연결 링크 만들기 (10분, 한 번)
+      responses:
+        '200':
+          description: 연결 링크
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 서버에 이 서비스의 클라이언트 ID 가 설정되지 않음
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/connectors/{name}/start:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    get:
+      tags: [connectors]
+      operationId: startConnector
+      summary: 연결 링크. 서비스의 동의 화면으로 넘긴다 (브라우저용)
+      security: []
+      parameters:
+        - {name: state, in: query, required: true, schema: {type: string}}
+      responses:
+        '307':
+          description: 동의 화면으로 이동
+        '400':
+          description: 만료됐거나 이미 쓴 링크 (HTML)
+
+  /api/v1/connectors/{name}/callback:
+    parameters:
+      - $ref: '#/components/parameters/ConnectorName'
+    get:
+      tags: [connectors]
+      operationId: finishConnector
+      summary: 동의 화면에서 돌아오는 주소. OAuth 클라이언트에 등록한다 (브라우저용)
+      security: []
+      parameters:
+        - {name: state, in: query, schema: {type: string}}
+        - {name: code, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 연결됨 (HTML)
+        '400':
+          description: 연결하지 못했거나 권한이 일부 빠짐 (HTML)
 
   /api/v1/devices/register:
     post:
@@ -569,6 +831,7 @@ paths:
           - `chat.delta`            data: ChatDeltaData            (토큰 스트리밍)
           - `chat.completed`        data: ChatCompletedData        (최종 텍스트)
           - `task.updated`          data: TaskUpdatedData
+          - `tool.started`          data: ToolStartedData          (툴을 실행하기 직전)
           - `approval.requested`    data: ApprovalEventData
           - `approval.resolved`     data: ApprovalEventData
           - `notification.created`  data: NotificationCreatedData
@@ -624,6 +887,15 @@ paths:
           4401: invalid_or_expired_voice_session
 
 components:
+  parameters:
+    ConnectorName:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [google]
+
   securitySchemes:
     bearerAuth:
       type: http
@@ -764,9 +1036,29 @@ components:
           items:
             $ref: '#/components/schemas/ModelInfo'
 
+    FileInfo:
+      type: object
+      required: [id, name, mime, size, kind, created_at]
+      properties:
+        id:
+          type: string
+          examples: [file_1a2b3c4d5e6f7788]
+        name:
+          type: string
+        mime:
+          type: string
+        size:
+          type: integer
+          description: 바이트
+        kind:
+          type: string
+          enum: [image, pdf, text]
+        created_at:
+          type: string
+          format: date-time
+
     ChatMessageRequest:
       type: object
-      required: [text]
       properties:
         conversation_id:
           type: [string, 'null']
@@ -776,12 +1068,21 @@ components:
           maxLength: 128
           description: |
             같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 새로
-            저장·실행하지 않고 처음 응답을 그대로 돌려줍니다 (UJ-019).
+            저장·실행하지 않고 처음 응답을 그대로 돌려줍니다 (UJ-019). conversation_id 가 없으면
+            이 id 로 새 대화를 정하므로, 메시지마다 겹치지 않는 값(UUID)을 써야 합니다.
         text:
           type: string
-          minLength: 1
+          default: ''
           maxLength: 8000
-          description: 공백만 있는 문자열은 422 로 거부합니다
+          description: file_ids 가 없으면 필수입니다. 공백만 있는 문자열은 422 로 거부합니다
+        file_ids:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+          description: |
+            `POST /api/v1/files` 로 올린 파일. 한 파일은 한 메시지에만 붙습니다.
+            없거나 이미 보낸 파일이면 422 `file_not_attachable` 이고 메시지를 저장하지 않습니다.
         stream:
           type: boolean
           default: true
@@ -826,6 +1127,11 @@ components:
         created_at:
           type: string
           format: date-time
+        attachments:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/FileInfo'
 
     ChatMessageList:
       type: object
@@ -968,6 +1274,59 @@ components:
         created_at:
           type: string
           format: date-time
+
+    MemoryWrite:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 기억할 사실 하나. 줄바꿈과 연속 공백은 한 칸으로 줄이고, 공백만 있으면 422
+
+    Memory:
+      type: object
+      required: [id, content, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Connector:
+      type: object
+      required: [name, title, configured, connected]
+      properties:
+        name:
+          type: string
+          example: google
+        title:
+          type: string
+        configured:
+          type: boolean
+          description: 서버에 OAuth 클라이언트가 설정돼 있는지
+        connected:
+          type: boolean
+        account:
+          type: string
+          nullable: true
+          description: 연결한 계정의 이메일
+        missing_scopes:
+          type: array
+          items:
+            type: string
+          description: 동의 화면에서 체크하지 않아 빠진 권한
+        connected_at:
+          type: string
+          format: date-time
+          nullable: true
 
     ApprovalStatus:
       type: string
@@ -1216,12 +1575,19 @@ components:
           type: [string, 'null']
         client_message_id:
           type: [string, 'null']
+          maxLength: 128
         text:
           type: [string, 'null']
           maxLength: 8000
           description: |
-            chat.message 일 때 필수. 공백만 있으면 error `empty_text`,
+            chat.message 일 때 file_ids 가 없으면 필수. 공백만 있으면 error `empty_text`,
             8000자 초과·그 밖의 스키마 위반은 error `invalid_message` (연결 유지)
+        file_ids:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+          description: ChatMessageRequest.file_ids 와 같음. 붙일 수 없으면 error `file_not_attachable`
         approval_id:
           type: [string, 'null']
           description: approval.decision 일 때 필수
@@ -1244,6 +1610,7 @@ components:
             - chat.delta
             - chat.completed
             - task.updated
+            - tool.started
             - approval.requested
             - approval.resolved
             - notification.created
@@ -1262,11 +1629,27 @@ components:
         chat.delta: '#/components/schemas/ChatDeltaData'
         chat.completed: '#/components/schemas/ChatCompletedData'
         task.updated: '#/components/schemas/TaskUpdatedData'
+        tool.started: '#/components/schemas/ToolStartedData'
         approval.requested: '#/components/schemas/ApprovalEventData'
         approval.resolved: '#/components/schemas/ApprovalEventData'
         notification.created: '#/components/schemas/NotificationCreatedData'
         pong: '#/components/schemas/PongData'
         error: '#/components/schemas/ErrorData'
+
+    ToolStartedData:
+      type: object
+      required: [conversation_id, task_id, tool_name, text]
+      properties:
+        conversation_id:
+          type: string
+        task_id:
+          type: string
+        tool_name:
+          type: string
+        text:
+          type: string
+          description: 상태 줄에 보일 글. 웹페이지는 사이트 이름만 적고 전체 주소는 넣지 않는다
+          examples: ["웹페이지 읽기 · search.naver.com"]
 
     SessionReadyData:
       type: object
@@ -1317,6 +1700,11 @@ components:
         text:
           type: string
           description: 최종 전체 응답 텍스트
+        attachments:
+          type: array
+          description: 비서가 이번 답에 만들어 붙인 파일. 내용은 `GET /api/v1/files/{file_id}` 로 받는다.
+          items:
+            $ref: '#/components/schemas/FileInfo'
 
     TaskUpdatedData:
       type: object

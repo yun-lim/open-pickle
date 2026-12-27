@@ -37,7 +37,7 @@
 | 1 | `.gitignore` | `.env`·키·빌드 산출물·로컬 DB 제외 | ✅ | 없음 | 유지 |
 | 2 | `README.md` | 소개·아키텍처 다이어그램·1주차 범위·빠른 시작·curl 예시·Non-goals | ✅ | 이 커밋에서 `AGENTS.md`·`docs/status-and-gaps.md` 진입점만 추가 | Day 마다 빠른 시작·로드맵 최신화, 라이선스 확정 반영 |
 | 3 | `docs/architecture.md` | 원칙·컴포넌트·데이터 흐름·배포·보안·API 요약·로드맵 | ✅ | Day 2/5/6 "예정" 서술은 아직 코드보다 앞섬 | 구현 후 실제 동작과 대조 갱신 |
-| 4 | `docs/openapi.yaml` | OpenAPI 3.1.0, 14 paths / 40 schemas (REST + `/ws/chat`·`/ws/voice`) | ✅ | ① REST `POST /api/v1/chat/messages` 는 `chat.accepted` 를 발행하지 않음(WS `chat.message` 만 발행) ② `ChatMessageList.next_cursor` 항상 null ③ `/health` dependency ok 하드코딩 ④ WS 스텁 이벤트(`voice.session.ready`, `voice.bridge.not_implemented`)가 스키마에 없음 | Day 2~5 구현 시 스키마·설명 동기화 |
+| 4 | `docs/openapi.yaml` | OpenAPI 3.1.0, 14 paths / 40 schemas (REST + `/ws/chat`·`/ws/voice`) | ✅ | ① `ChatMessageList.next_cursor` 항상 null ② `/health` dependency ok 하드코딩 ③ WS 스텁 이벤트(`voice.session.ready`, `voice.bridge.not_implemented`)가 스키마에 없음 | Day 2~5 구현 시 스키마·설명 동기화 |
 | 5 | `docs/week1-mvp.md` | Day 1~7 체크리스트·검증 명령·DoD·데모 시나리오 | ✅ | Day 1 DoD 중 Android 빌드·docker 실기동은 미검증, Day 2~7 은 미착수 | Day 완료마다 체크 |
 | 6 | `AGENTS.md` (신규) | 에이전트 진입점: 정체성·원칙(코드 강제 vs 프롬프트)·상태 요약·디렉터리·검증 명령·오픈소스 생태계·Day 2~7 우선순위 | ✅ | — | 상태 변경 시 함께 갱신 |
 | 7 | `docs/status-and-gaps.md` (신규) | 이 문서: 파일별 매트릭스·갭·합격 테스트 5종 | ✅ | — | 상태 변경 시 함께 갱신 |
@@ -52,7 +52,7 @@
 | 11 | `server/docker-compose.yml` | `api` + `postgres(pgvector/pgvector:pg16, init.sql 마운트)` + `redis:7-alpine` + (선택 profile `browser`) `browser-worker` | 🟡 | 런타임이 아직 DB/Redis 에 연결하지 않음(환경 변수만 주입), `browser-worker` 는 placeholder 명령(`print(...)`)만 실행 | Day 2 런타임 연결, Day 6 워커 실구현 |
 | 12 | `server/db/init.sql` | 9개 테이블: `conversations`, `messages`, `tasks`, `approvals`, `memories`(`VECTOR(1536)` + HNSW cosine), `audit_log`, `device_notifications`, `notification_outbox`, `devices` | ✅ (미연결) | `PostgresStore` 가 아직 사용 안 함; `messages.role` CHECK 는 `'tool'` 허용하나 `schemas.ChatMessage.role` 은 `user/assistant/system` 만; `devices` 에 푸시 토큰 없음 | Day 2 `PostgresStore` 가 그대로 사용 |
 | 13 | `server/app/__init__.py` | `__version__` | ✅ | — | — |
-| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_allowed_domains`·`browser_navigation_timeout_ms`·`browser_max_text_chars` 는 읽기 전용 `WebPageReader`·`browser_open_url` 이 소비; `browser_mode`·`browser_cdp_url`(CDP 워커)과 `approval_expired_decision` 은 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 6 CDP 연동 시 나머지 `browser_*` 소비, 운영 배포 시 강한 토큰 필수 |
+| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_allowed_domains`·`browser_navigation_timeout_ms`·`browser_max_text_chars` 는 읽기 전용 `WebPageReader`·`browser_open_url` 이 소비; `browser_mode`·`browser_cdp_url`(CDP 워커)과 `approval_expired_decision` 은 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; dev 기본값은 `api_token="dev-token-change-me"`, CORS 전체 허용이고 prod 는 둘 다 거부 | Day 6 CDP 연동 시 나머지 `browser_*` 소비, 운영 배포 시 강한 토큰 필수 |
 | 15 | `server/app/schemas.py` | Pydantic API 스키마 (`openapi.yaml` 과 1:1) | ✅ | `WsServerEvent.type` Literal 에 `/ws/voice` 스텁 이벤트 2종 미포함; `ChatMessage.role` 에 `tool` 없음 | Day 3·5 에 맞춤 |
 | 16 | `server/app/store.py`, `server/app/postgres_store.py` | `Store` 인터페이스와 `InMemoryStore`·`PostgresStore`: 대화·메시지(커서)·태스크·승인·기기·기기알림(dedupe)·outbox·감사 로그 | ✅ | 음성 세션 토큰은 프로세스 메모리에만 있음; 재시작 복구는 단일 프로세스 전제; 툴 실행 감사는 툴이 생긴 뒤 | Day 3 툴 실행 감사 |
 | 17 | `server/app/events.py` | 인프로세스 `EventBus`(기본) + Redis Streams `RedisStreamsEventBus`(XADD/XREAD, MAXLEN 제한, 재연결·놓친 이벤트 따라잡기, `start/close/health`) | ✅ | Redis 는 인스턴스당 리더 1개가 읽어 구독자 큐로 fan-out(구독자별 id 아님, consumer group 아님); 느린 구독자는 이벤트를 건너뜀; MAXLEN 을 넘긴 오래된 이벤트는 따라잡기 불가 | 필요 시 consumer group·구독자별 읽기 위치로 업그레이드 |
@@ -118,15 +118,15 @@
 10. **안전 상한·멱등성 누락** — 동일 실패 N회/시간/토큰 상한 없음, `client_message_id` 중복 차단 없음, 같은 알림 1회 처리 없음, 재개 시 중복 발송 방지 없음.
 11. **`'미확인'` 상태·출구 없음** — 작업 결과를 확인할 수 없을 때 남길 상태와 사용자 확인 1회 요청 경로가 없다.
 12. **`/health` 가 거짓 ok** — DB·Redis 연결 여부를 실제로 확인하지 않는다(`main.py:398-403`).
-13. **기본 인증값·CORS** — `OPEN_PICKLE_API_TOKEN` 기본값이 `dev-token-change-me`, CORS `*`. 공용 인터넷에 열지 않는다는 전제가 문서로만 있다.
+13. **기본 인증값·CORS** — `env=prod` 는 짧거나 기본값인 `OPEN_PICKLE_API_TOKEN` 과 CORS `*` 를 거부하고, `OPEN_PICKLE_CORS_ORIGINS` 에 적은 웹 주소만 허용한다(비어 있으면 모두 막음). dev 기본값은 그대로라 공용 인터넷에 열지 않는다는 전제가 필요하다.
 
 ### P2 — Week 2 이후
 
 14. 스케줄러(cron), Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`(스마트글래스: 빠른 음성 입력 + 병렬 텍스트 HUD 출력).
-15. 메모리(임베딩·pgvector 검색), 데이터 export/전체 삭제 API·UI.
+15. 임베딩을 쓰는 기억 의미 검색(저장·수정·삭제와 낱말 검색은 있음), 앱의 기억 관리 화면, 데이터 export/전체 삭제 API·UI.
 16. usage/비용 집계, 프로바이더 오류 코드(`provider_error`), 능력별 라우팅 env 오버라이드.
 17. 라이선스 미확정(Apache-2.0 또는 MIT 제안).
-18. 문서-코드 미세 불일치: REST POST 의 `chat.accepted` 미발행, `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.
+18. 문서-코드 미세 불일치: `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.
 
 ---
 
@@ -217,7 +217,6 @@
 
 | 항목 | 문서 | 코드 |
 | --- | --- | --- |
-| `chat.accepted` | `architecture.md`·`README.md` 는 202 POST 뒤 수신 이벤트처럼 서술 | REST POST 는 발행하지 않음. WS `chat.message` 경로만 발행 (`main.py:632-643`) |
 | `/health` dependencies | `week1-mvp.md` Day 2 DoD "실제 반영" | ✅ 2026-12-26 해소 — DB 는 `store.check()`, Redis 는 버스 ping 결과(`bus.health()`)를 반영하고 실패 시 `degraded` |
 | `WsServerEvent.type` | — | `/ws/voice` 스텁 이벤트 2종이 Literal 밖에서 발행됨 (`main.py:690-712`) |
 | `adb reverse` | `android/README.md` "http 허용 필요" | `network_security_config.xml` 에 `127.0.0.1` 없음 |

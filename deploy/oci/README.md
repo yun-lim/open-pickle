@@ -42,6 +42,21 @@ OPEN_PICKLE_DEEPSEEK_BASE_URL=https://inference.coralbricks.ai/v1
 OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 ```
 
+## Google 캘린더 연결
+
+캘린더 일정을 보고 등록하려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.
+
+1. 캘린더를 쓰는 Google 계정으로 [개인용 모드 설정 페이지](https://console.cloud.google.com/auth/overview/personal)를 엽니다. 개인용 모드는 앱 심사가 필요 없고, 테스트 모드처럼 7일마다 연결이 끊기지 않습니다.
+2. 유형은 **웹 애플리케이션**, 승인된 리디렉션 URI 는 `https://<서버이름>.<tailnet>.ts.net:8443/api/v1/connectors/google/callback` 으로 합니다. `.env` 의 `OPEN_PICKLE_PUBLIC_BASE_URL` 도 같은 주소여야 합니다.
+3. 같은 프로젝트에서 [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com)를 켭니다.
+4. `sudo nano deploy/oci/.env` 로 두 값을 넣고 `install.sh` 를 다시 실행합니다.
+
+   ```bash
+   OPEN_PICKLE_GOOGLE_CLIENT_ID=<클라이언트 ID>
+   OPEN_PICKLE_GOOGLE_CLIENT_SECRET=<보안 비밀번호>
+   ```
+5. 앱에서 "구글 캘린더 연결해 줘"라고 하고, 나온 링크를 Tailscale 이 켜진 기기에서 엽니다.
+
 ## 웹페이지 읽기
 
 웹페이지는 별도 컨테이너(`browser`)의 Chromium 으로 엽니다. 이 컨테이너에는 토큰과 키가 없고 인터넷, DB, Redis 에 직접 연결되지 않습니다. 모든 통신은 `api` 의 검사 프록시를 지나며 내부·사설 주소는 막힙니다. 메모리를 최대 1.5GB 까지 씁니다.
@@ -53,10 +68,11 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 | 할 일 | 명령 |
 | --- | --- |
 | 업데이트 | `git pull && sudo ./install.sh` |
+| 실행 중인 커밋 확인 | `curl -s http://127.0.0.1:8010/health` 의 `version` (예: `0.1.0+d068a5e`) |
 | 로그 | `sudo docker compose logs -f api` |
 | 멈추기 (데이터 유지) | `sudo docker compose down` |
 | 백업 | `sudo docker compose exec -T postgres pg_dump -U openpickle openpickle > backup.sql` |
 
-백업에는 볼트의 암호문만 들어갑니다. `.env` 의 `OPEN_PICKLE_VAULT_KEY` 를 잃으면 볼트에 저장한 값은 복구할 수 없으니, 백업 파일과 다른 안전한 곳에 따로 보관하세요. 키를 바꿔도 기존 항목은 열리지 않습니다.
+백업에는 대화에 붙인 사진과 문서가 **암호화되지 않은 채** 들어갑니다. 백업 파일도 대화 내용만큼 조심해서 보관하세요. 볼트는 암호문만 들어갑니다. `.env` 의 `OPEN_PICKLE_VAULT_KEY` 를 잃으면 볼트에 저장한 값은 복구할 수 없으니, 백업 파일과 다른 안전한 곳에 따로 보관하세요. 키를 바꿔도 기존 항목은 열리지 않습니다.
 
 `docker compose down -v` 는 대화, 승인 기록, 볼트를 모두 지웁니다. 런타임은 한 개만 실행하세요.

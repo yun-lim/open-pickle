@@ -425,6 +425,7 @@ async def test_tool_handler_returns_page_json():
         "title": "제목",
         "text": "본문",
         "truncated": False,
+        "links": [],
         "needs_human_verification": False,
     }
 
@@ -603,7 +604,7 @@ def test_agent_receives_tool_error_for_blocked_url(deepseek):
     # 실패한 툴 호출은 승인 게이트의 '[실행 기록]' 으로도 붙는다.
     final_text = events[-1]["data"]["text"]
     assert final_text.startswith("그 주소는 열 수 없다고 합니다.")
-    assert "[실행 기록]" in final_text and "browser_open_url" in final_text
+    assert final_text.endswith("[실행 기록]\n⚠️ 웹페이지 읽기: 하지 못함")
     wait_for_task(client, accepted["task_id"], "completed")
     assert fetched == []
     tool_message = sent[1]["messages"][-1]

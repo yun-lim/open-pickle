@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterable
 from contextlib import suppress
@@ -13,23 +14,24 @@ from typing import Any
 
 from .schemas import RiskLevel
 from .store import Store
-from .tools.registry import Tool, ToolError, ToolOutcome
+from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry
 
 logger = logging.getLogger("open_pickle.approvals")
 
 RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
+RECEIPT_HEADER = "[실행 기록]"
 
 
 class ApprovalDenied(Exception):
-    """사용자가 거절했거나 시간이 지났다. 태스크는 이미 canceled 로 기록돼 있다."""
+    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
 
 
 class OutcomeUnknown(Exception):
     """실행을 시작했지만 결과를 모른다. 중복 실행을 막기 위해 다시 실행하지 않는다."""
 
-    def __init__(self, tool_name: str) -> None:
+    def __init__(self, title: str) -> None:
         super().__init__(
-            f"승인된 작업({tool_name})의 결과를 확인하지 못했습니다(미확인). "
+            f"승인된 작업({title})의 결과를 확인하지 못했습니다(미확인). "
             "이미 실행됐을 수 있어 다시 실행하지 않습니다. 직접 확인해 주세요"
         )
 
@@ -39,10 +41,14 @@ def assess_risk(tool: Tool, arguments: dict[str, Any]) -> RiskLevel:
     if tool.assess is None:
         return tool.risk
     try:
-        return max(tool.risk, tool.assess(arguments), key=RISK_ORDER.index)
+        return raise_risk(tool.risk, tool.assess(arguments))
     except Exception:
         logger.exception("risk assessment failed: %s", tool.spec.name)
         return RiskLevel.HIGH
+
+
+def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
+    return max(risk, floor, key=RISK_ORDER.index)
 
 
 def needs_approval(risk: RiskLevel, auto_approve_max_risk: RiskLevel) -> bool:
@@ -70,7 +76,7 @@ async def execute_approved(
         logger.exception("approved tool outcome unknown: %s", name)
         with suppress(Exception):
             await store.finish_execution(approval_id, "unknown")
-        raise OutcomeUnknown(name) from exc
+        raise OutcomeUnknown(tool.title or name) from exc
 
 
 def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
@@ -83,13 +89,69 @@ def failed_action(outcomes: list[ToolOutcome]) -> ToolOutcome | None:
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 
-def receipt(outcomes: list[ToolOutcome]) -> str:
-    """모델의 말이 아니라 실제 실행 기록으로 만든 확인 문구. 보여 줄 것이 없으면 빈 문자열."""
+def _link(outcome: ToolOutcome) -> str:
+    """툴이 확인할 주소(link)를 돌려줬으면 붙인다."""
+    try:
+        link = json.loads(outcome.content)["link"]
+    except (ValueError, TypeError, KeyError):
+        return ""
+    return f" · {link}" if isinstance(link, str) and link.startswith("https://") else ""
+
+
+def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
+    """모델의 말이 아니라 실제 실행 기록으로 만든 확인 문구. 보여 줄 것이 없으면 빈 문자열.
+
+    승인 없이 실행한 툴의 실패 이유는 모델에게 쓴 글이라 옮기지 않는다. 답하지 못한 것은 모델이 설명한다.
+    """
     lines = [
-        f"✅ {o.name}: 승인 후 실행됨" if o.ok else f"⚠️ {o.name}: 실패 - {o.content}"
+        f"✅ {tools.title(o.name)}: 승인 후 실행됨{_link(o)}"
+        if o.ok
+        else f"⚠️ {tools.title(o.name)}: 실패 - {o.content}"
         for o in outcomes
         if o.approval_id
     ]
     unapproved = _last_by_tool(o for o in outcomes if not o.approval_id)
-    lines += [f"⚠️ {o.name}: 실패 - {o.content}" for o in unapproved if not o.ok]
-    return "[실행 기록]\n" + "\n".join(lines) if lines else ""
+    lines += [
+        f"⚠️ {tools.title(o.name)}: {'승인하지 않아 하지 않음' if o.denied else '하지 못함'}"
+        for o in unapproved
+        if not o.ok
+    ]
+    return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
+
+
+class ReceiptGuard:
+    """모델이 쓴 실행 기록을 내보내지 않는다. 그 줄부터 남은 글을 버린다."""
+
+    def __init__(self) -> None:
+        self._line = ""
+        self._sent = 0
+        self._cut = False
+
+    def feed(self, part: str) -> str:
+        """지금 내보낼 글을 돌려준다. 실행 기록의 첫 줄일 수 있는 동안은 붙들어 둔다."""
+        out = ""
+        for piece in part.splitlines(keepends=True):
+            self._line += piece
+            bare = self._line.lstrip(" \t*#>_-`")
+            if self._cut or bare.startswith(RECEIPT_HEADER):
+                self._cut = True
+                break
+            if not RECEIPT_HEADER.startswith(bare):
+                out += self.flush()
+            if piece.endswith("\n"):
+                self._line, self._sent = "", 0
+        return out
+
+    def flush(self) -> str:
+        """붙들어 둔 글을 돌려준다."""
+        if self._cut:
+            return ""
+        held = self._line[self._sent :]
+        self._sent = len(self._line)
+        return held
+
+
+def without_receipt(text: str) -> str:
+    """저장한 답에서 실행 기록을 뺀다. 서버가 붙인 것과 전에 모델이 지어 쓴 것을 모두 뺀다."""
+    guard = ReceiptGuard()
+    return (guard.feed(text) + guard.flush()).strip()

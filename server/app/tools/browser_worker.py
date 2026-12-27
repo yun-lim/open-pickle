@@ -278,8 +278,34 @@ class BrowserWorker:
 
 MAX_NAVIGATION_TIMEOUT_MS = 15_000
 MAX_PAGE_TEXT_CHARS = 8000
-# domcontentloaded 뒤 load 이벤트를 기다려 주는 최대 시간(JS 로 그리는 페이지의 본문을 더 얻기 위해)
+# domcontentloaded 뒤 load 와 통신이 멎기를 각각 기다려 주는 최대 시간. JS 로 불러오는 본문을 더 얻기 위해서다.
 _LOAD_SETTLE_TIMEOUT_MS = 3000
+
+# 본문과 함께 돌려주는 링크. 기사 제목처럼 글이 긴 링크를 메뉴보다 먼저 넣는다.
+MAX_LINKS = 40
+MIN_TITLE_CHARS = 12
+LINKS_JS = """
+limit => {
+  const here = location.href.split('#')[0], found = new Map();
+  for (const a of document.querySelectorAll('a[href]')) {
+    const text = (a.innerText || a.title || '').replace(/\\s+/g, ' ')
+      .replace(/ ?새 ?창 ?(에서 )?열림/g, '').trim().slice(0, 80);
+    const url = a.href.split('#')[0];
+    if (!text || url === here || !/^https?:/.test(url) || url.length > 300) continue;
+    // 같은 기사로 가는 링크는 제목, 요약, 댓글 순으로 여럿일 때가 많다. 먼저 나온 긴 글을 쓴다.
+    const known = found.get(url) || '';
+    if (known.length < 12 && known.length < text.length) found.set(url, text);
+  }
+  const links = [...found].map(([url, text]) => ({text, url}));
+  const isTitle = link => link.text.length >= 12;
+  return [...links.filter(isTitle), ...links.filter(link => !isTitle(link))].slice(0, limit);
+}
+"""
+
+# 네이버 지도의 검색 결과나 카페 글처럼 본문이 iframe 안에 있는 페이지가 있다. 이보다 작은 것은 광고나
+# 버튼으로 보고 읽지 않는다.
+MIN_FRAME_WIDTH, MIN_FRAME_HEIGHT = 300, 300
+_FRAME_TIMEOUT_MS = 2000
 
 # 텍스트 읽기에는 필요 없고 메모리·트래픽만 쓰는 리소스
 _SKIPPED_RESOURCE_TYPES = frozenset({"Image", "Media", "Font"})
@@ -295,6 +321,42 @@ BROWSER_LAUNCH_FAILED_MESSAGE = (
     "헤드리스 브라우저(Chromium)를 실행하지 못했습니다. Playwright Chromium 설치를 확인해 주세요 "
     "(`playwright install chromium`, 리눅스는 `playwright install --with-deps chromium`)."
 )
+
+
+# 요일별 영업시간과 휴게시간(점심시간)을 접어 두는 페이지. 내용을 펼치기만 하는 버튼이다.
+_FOLDED_HOURS = {"pcmap.place.naver.com": '[aria-expanded="false"]:has-text("펼쳐보기")'}
+
+
+async def _unfold_hours(frame: Any) -> None:
+    from playwright.async_api import Error as PlaywrightError
+
+    selector = _FOLDED_HOURS.get(urlsplit(frame.url).hostname or "")
+    if selector is None:
+        return
+    try:
+        button = frame.locator(selector).first
+        if await button.count():
+            await button.click(timeout=_FRAME_TIMEOUT_MS)
+    except PlaywrightError:
+        return
+
+
+async def _content_frames(page: Any) -> list[Any]:
+    """페이지와, 그 안에 본문을 담고 있을 만큼 크게 보이는 iframe."""
+    from playwright.async_api import Error as PlaywrightError
+
+    frames = [page.main_frame]
+    for frame in page.frames:
+        if frame.parent_frame not in frames:
+            continue
+        try:
+            element = await frame.frame_element()
+            box = await element.bounding_box() if await element.is_visible() else None
+        except PlaywrightError:
+            continue
+        if box and box["width"] >= MIN_FRAME_WIDTH and box["height"] >= MIN_FRAME_HEIGHT:
+            frames.append(frame)
+    return frames
 
 
 class BrowserToolError(RuntimeError):
@@ -320,6 +382,7 @@ class FetchedPage:
     status_code: int | None
     title: str
     body: str
+    links: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -334,6 +397,7 @@ class WebPage:
     truncated: bool = False
     needs_human_verification: bool = False
     verification_reason: str | None = None
+    links: tuple[dict[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -343,6 +407,7 @@ class WebPage:
             "title": self.title,
             "text": self.text,
             "truncated": self.truncated,
+            "links": list(self.links),
             "needs_human_verification": self.needs_human_verification,
         }
         if self.needs_human_verification:
@@ -445,13 +510,19 @@ class _UrlGuard:
 Fetcher = Callable[[str, _UrlGuard], Awaitable[FetchedPage]]
 
 
+PDF_FOOTER = (
+    '<div style="width:100%;font-size:8px;color:#777;text-align:center">'
+    '<span class="pageNumber"></span> / <span class="totalPages"></span></div>'
+)
+
+
 class WebPageReader:
     """읽기 전용 웹페이지 리더 (Playwright 헤드리스 Chromium).
 
     - http/https 공개 URL만 연다. localhost·사설/링크로컬 IP 로 해석되는 호스트는 차단한다.
     - `allowed_domains` 가 비어 있지 않으면 그 도메인(서브도메인 포함)만 허용한다.
     - 리다이렉트와 모든 하위 요청도 CDP Fetch 가로채기에서 같은 검사를 거친다.
-    - 클릭·입력·폼 제출·로그인 세션은 없다.
+    - 입력·폼 제출·로그인 세션은 없다. 클릭은 접힌 영업시간을 펼칠 때만 한다(_FOLDED_HOURS).
     """
 
     def __init__(
@@ -488,7 +559,7 @@ class WebPageReader:
         """URL 을 열어 WebPage 를 돌려준다. 정책 위반은 BrowserPolicyError,
         로딩 실패는 BrowserLoadError, 브라우저 엔진이 없으면 BrowserUnavailable."""
         requested = url.strip() if isinstance(url, str) else ""
-        guard = _UrlGuard(self.allowed_domains, resolver=self._resolver)
+        guard = self.guard()
         timeout_seconds = self.timeout_ms / 1000
         try:
             async with asyncio.timeout(timeout_seconds):
@@ -514,6 +585,7 @@ class WebPageReader:
             truncated=truncated,
             needs_human_verification=reason is not None,
             verification_reason=reason,
+            links=fetched.links,
         )
 
     async def close(self) -> None:
@@ -535,8 +607,7 @@ class WebPageReader:
             return
 
         async def authorize(url: str) -> Sequence[str]:
-            guard = _UrlGuard(self.allowed_domains, resolver=self._resolver)
-            return await guard.check(url, fresh=True)
+            return await self.guard().check(url, fresh=True)
 
         proxy = EgressProxy(authorize, self._connect)
         if self._proxy_url:
@@ -582,6 +653,44 @@ class WebPageReader:
                 raise BrowserUnavailable(BROWSER_LAUNCH_FAILED_MESSAGE) from None
             return self._browser
 
+    def guard(self) -> _UrlGuard:
+        return _UrlGuard(self.allowed_domains, resolver=self._resolver)
+
+    async def print_pdf(self, html: str) -> bytes:
+        """HTML 을 A4 PDF 로 만든다. 스크립트와 통신은 모두 막는다."""
+        browser = await self._ensure_browser()
+        try:
+            async with asyncio.timeout(self.timeout_ms / 1000):
+                context = await browser.new_context(offline=True, java_script_enabled=False)
+                try:
+                    page = await context.new_page()
+                    await page.set_content(html)
+                    return await page.pdf(
+                        format="A4",
+                        print_background=True,
+                        margin={"top": "18mm", "bottom": "18mm", "left": "17mm", "right": "17mm"},
+                        display_header_footer=True,
+                        header_template="<span></span>",
+                        footer_template=PDF_FOOTER,
+                    )
+                finally:
+                    await context.close()
+        except TimeoutError:
+            raise BrowserLoadError("PDF 를 만드는 데 너무 오래 걸려 멈췄습니다") from None
+
+    async def new_context(self) -> Any:
+        """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다."""
+        browser = await self._ensure_browser()
+        return await browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            locale="ko-KR",
+            timezone_id="Asia/Seoul",
+            # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
+            proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
+            service_workers="block",
+            accept_downloads=False,
+        )
+
     async def _stop_playwright(self) -> None:
         playwright, self._playwright = self._playwright, None
         self._browser = None
@@ -598,19 +707,12 @@ class WebPageReader:
         except ImportError:
             raise BrowserUnavailable(PLAYWRIGHT_MISSING_MESSAGE) from None
 
-        browser = await self._ensure_browser()
         timeout_seconds = self.timeout_ms / 1000
         context: Any = None
         blocked: list[str] = []
         pending: set[asyncio.Task[None]] = set()
         try:
-            context = await browser.new_context(
-                viewport={"width": 1280, "height": 900},
-                locale="ko-KR",
-                # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
-                proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
-                service_workers="block",
-            )
+            context = await self.new_context()
             # 읽기 전용: 스크립트가 팝업/새 창을 열지 못하게 한다.
             await context.add_init_script("window.open = () => null;")
             page = await context.new_page()
@@ -698,24 +800,32 @@ class WebPageReader:
                 raise BrowserLoadError("페이지 응답을 받지 못했습니다")
             final_url = response.url or page.url
             await guard.check(final_url, fresh=True)
-            # domcontentloaded 직후에는 JS 로 그리는 본문이 비어 있을 수 있어 load 까지 잠깐 기다린다.
-            # 끝까지 load 가 오지 않아도 지금까지 렌더링된 텍스트를 읽는다.
-            try:
-                await page.wait_for_load_state(
-                    "load", timeout=min(_LOAD_SETTLE_TIMEOUT_MS, self.timeout_ms)
-                )
-            except PlaywrightTimeoutError:
-                pass
+            # 날씨나 검색처럼 load 뒤에 데이터를 불러오는 페이지는 통신이 멎을 때까지 기다려야 본문이 찬다.
+            # 끝까지 오지 않아도 지금까지 렌더링된 텍스트를 읽는다.
+            for state in ("load", "networkidle"):
+                try:
+                    await page.wait_for_load_state(
+                        state, timeout=min(_LOAD_SETTLE_TIMEOUT_MS, self.timeout_ms)
+                    )
+                except PlaywrightTimeoutError:
+                    pass
             title = (await page.title()) or ""
-            try:
-                body_text = await page.inner_text("body")
-            except PlaywrightError:
-                body_text = ""
+            texts: list[str] = []
+            links: list[dict[str, str]] = []
+            for frame in await _content_frames(page):
+                await _unfold_hours(frame)
+                try:
+                    texts.append(await frame.inner_text("body", timeout=_FRAME_TIMEOUT_MS))
+                    links += await frame.evaluate(LINKS_JS, MAX_LINKS)
+                except PlaywrightError:
+                    continue
+            links.sort(key=lambda link: len(link["text"]) < MIN_TITLE_CHARS)
             return FetchedPage(
                 final_url=final_url,
                 status_code=response.status,
                 title=title,
-                body=body_text,
+                body="\n\n".join(texts),
+                links=tuple(links[:MAX_LINKS]),
             )
         except (BrowserPolicyError, BrowserLoadError, BrowserUnavailable):
             raise

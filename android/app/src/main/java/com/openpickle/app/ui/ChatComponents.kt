@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -51,12 +53,14 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -64,7 +68,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openpickle.app.R
+import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.ui.theme.ChatUserStyle
 import com.openpickle.app.ui.theme.ComposerMultilineShape
 import com.openpickle.app.ui.theme.ComposerShape
@@ -80,6 +86,7 @@ internal data class ChatBubble(
     val text: String,
     val deliveryIssue: ChatDeliveryIssue? = null,
     val isError: Boolean = false,
+    val attachments: List<FileDto> = emptyList(),
 )
 
 internal enum class ChatDeliveryIssue { Rejected, Unconfirmed }
@@ -89,6 +96,7 @@ internal data class FailedChatDraft(
     val issue: ChatDeliveryIssue,
     val bubbleId: String,
     val clientMessageId: String,
+    val attachments: List<FileDto> = emptyList(),
 )
 
 internal enum class ConnectionTone { Connected, Pending, Failed }
@@ -170,9 +178,9 @@ internal fun ConnectionStatusLine(status: ConnectionStatus, canRetryNow: Boolean
 }
 
 @Composable
-internal fun BubbleRow(bubble: ChatBubble) {
+internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onProblem: (String) -> Unit = {}) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble)
+        bubble.fromUser -> UserBubbleRow(bubble, files, onProblem)
         bubble.isError -> Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -185,21 +193,26 @@ internal fun BubbleRow(bubble: ChatBubble) {
                 Text(bubble.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
         }
-        else -> SelectionContainer(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
-            AssistantReplyText(bubble.text)
+        else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
+            SelectionContainer { AssistantReplyText(bubble.text) }
+            if (bubble.attachments.isNotEmpty()) {
+                MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
+            }
         }
     }
 }
 
 @Composable
-private fun UserBubbleRow(bubble: ChatBubble) {
+private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem: (String) -> Unit) {
     val extras = LocalOpenPickleColors.current
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
         Column(
             modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.84f),
             horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            SelectionContainer {
+            if (bubble.attachments.isNotEmpty()) MessageFiles(bubble.attachments, files, Alignment.End, onProblem)
+            if (bubble.text.isNotBlank()) SelectionContainer {
                 Text(
                     bubble.text,
                     modifier = Modifier
@@ -212,7 +225,7 @@ private fun UserBubbleRow(bubble: ChatBubble) {
                 val rejected = issue == ChatDeliveryIssue.Rejected
                 Text(
                     if (rejected) "전송되지 않음" else "전송 미확인",
-                    modifier = Modifier.padding(top = 4.dp, end = 2.dp),
+                    modifier = Modifier.padding(end = 2.dp),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (rejected) MaterialTheme.colorScheme.error else extras.warning,
@@ -224,10 +237,64 @@ private fun UserBubbleRow(bubble: ChatBubble) {
 
 @Composable
 private fun AssistantReplyText(reply: String) {
+    val blocks = remember(reply) { parseReplyBlocks(reply) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is ReplyBlock.Prose -> Text(replyText(block.spans), style = MaterialTheme.typography.bodyLarge)
+                is ReplyBlock.Table -> ReplyTable(block.rows)
+                ReplyBlock.Rule -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+    }
+}
+
+/** 낱말이 칸 안에서 끊기지 않게 하고, 그러면 화면에 다 들어가지 않는 표는 가로로 민다. */
+@Composable
+private fun ReplyTable(rows: List<List<List<ReplySpan>>>) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+    val line = MaterialTheme.colorScheme.outlineVariant
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widths = remember(rows, maxWidth, density, style) {
+            fun widest(texts: List<String>) = with(density) {
+                texts.distinct().sortedByDescending(::displayWidth).take(3)
+                    .maxOf { measurer.measure(it, style, softWrap = false).size.width }.toDp().value + 12
+            }
+            val columns = rows.first().indices.map { column -> rows.map { row -> row[column].joinToString("") { it.text } } }
+            columnWidths(
+                words = columns.map { cells -> widest(cells.flatMap { it.split(' ', '\n') }) },
+                lines = columns.map { cells -> widest(cells.flatMap(String::lines)) },
+                available = maxWidth.value,
+            )
+        }
+        Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
+            rows.forEachIndexed { index, row ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
+                    row.forEachIndexed { column, cell ->
+                        Text(
+                            replyText(cell),
+                            modifier = Modifier.width(widths[column].dp).padding(end = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (index == 0) FontWeight.SemiBold else null,
+                            color = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                if (index < rows.lastIndex) HorizontalDivider(color = line)
+            }
+        }
+    }
+}
+
+@Composable
+private fun replyText(spans: List<ReplySpan>): AnnotatedString {
     val ink = MaterialTheme.colorScheme.onSurface
-    val annotated = remember(reply, ink) {
+    return remember(spans, ink) {
         buildAnnotatedString {
-            parseAssistantReply(reply).forEach { span ->
+            spans.forEach { span ->
                 when (span.style) {
                     ReplyStyle.Link -> withLink(
                         LinkAnnotation.Url(
@@ -244,7 +311,6 @@ private fun AssistantReplyText(reply: String) {
             }
         }
     }
-    Text(annotated, style = MaterialTheme.typography.bodyLarge)
 }
 
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
@@ -422,38 +488,44 @@ internal fun Composer(
     sending: Boolean,
     canSend: Boolean,
     onSend: () -> Unit,
+    onAttach: () -> Unit = {},
+    drafts: @Composable (() -> Unit)? = null,
 ) {
     val extras = LocalOpenPickleColors.current
     val ink = MaterialTheme.colorScheme.onSurface
     var lines by remember { mutableIntStateOf(1) }
-    val shape = if (lines > 1) ComposerMultilineShape else ComposerShape
-    Row(
+    val shape = if (lines > 1 || drafts != null) ComposerMultilineShape else ComposerShape
+    Column(
         modifier = Modifier
             .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
             .fillMaxWidth()
             .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
             .background(extras.card, shape)
-            .border(1.dp, extras.hairline, shape)
-            .heightIn(min = 52.dp)
-            .padding(start = 20.dp, end = 2.dp),
-        verticalAlignment = Alignment.Bottom,
+            .border(1.dp, extras.hairline, shape),
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
-            textStyle = ChatUserStyle.copy(color = ink),
-            cursorBrush = SolidColor(ink),
-            maxLines = 4,
-            onTextLayout = { lines = it.lineCount },
-            decorationBox = { innerTextField ->
-                Box(Modifier.padding(vertical = 15.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text("오픈 피클에게 메시지", style = ChatUserStyle, color = extras.inkTertiary)
-                    innerTextField()
-                }
-            },
-        )
-        SendButton(sending, canSend, onSend)
+        drafts?.invoke()
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            IconAction(R.drawable.ic_plus, "파일 첨부", onAttach, Modifier.padding(vertical = 2.dp))
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                textStyle = ChatUserStyle.copy(color = ink),
+                cursorBrush = SolidColor(ink),
+                maxLines = 4,
+                onTextLayout = { lines = it.lineCount },
+                decorationBox = { innerTextField ->
+                    Box(Modifier.padding(vertical = 15.dp), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) Text("오픈 피클에게 메시지", style = ChatUserStyle, color = extras.inkTertiary)
+                        innerTextField()
+                    }
+                },
+            )
+            SendButton(sending, canSend, onSend)
+        }
     }
 }
 

@@ -155,3 +155,68 @@ def test_blank_client_message_id_is_treated_as_absent(deepseek):  # noqa: F811
     assert first["task_id"] != second["task_id"]
     wait_for_task(client, second["task_id"], "completed")
     assert len(sent) == 2
+
+
+def test_retrying_the_first_message_of_a_new_conversation_runs_once(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("답")])
+    body = {"text": "안녕", "client_message_id": "cm-first"}
+    first = client.post("/api/v1/chat/messages", json=body).json()
+    again = client.post("/api/v1/chat/messages", json=body).json()
+    for key in IDENTITY_KEYS:
+        assert again[key] == first[key]
+    wait_for_task(client, first["task_id"], "completed")
+
+    other = client.post(
+        "/api/v1/chat/messages", json={**body, "client_message_id": "cm-second"}
+    ).json()
+    assert other["conversation_id"] != first["conversation_id"]
+    wait_for_task(client, other["task_id"], "completed")
+    assert len(sent) == 2
+    assert len(client.get("/api/v1/conversations").json()["items"]) == 2
+
+
+def test_rest_message_announces_chat_accepted_once(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("답")])
+    body = {"text": "안녕", "client_message_id": "cm-announce"}
+    with client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        created = client.post("/api/v1/chat/messages", json=body).json()
+        events = receive_until(ws, "chat.completed")
+        assert [e["type"] for e in events].count("chat.accepted") == 1
+        assert events[0]["type"] == "chat.accepted"
+        assert events[0]["data"] == {
+            key: created[key] for key in ("conversation_id", "task_id", "message_id")
+        }
+        wait_for_task(client, created["task_id"], "completed")
+
+        client.post("/api/v1/chat/messages", json=body)
+        ws.send_json({"type": "ping"})
+        assert "chat.accepted" not in [e["type"] for e in receive_until(ws, "pong")]
+
+
+def test_ws_message_announces_once_and_answers_duplicates_on_that_connection(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("답")])
+    frame = {"type": "chat.message", "text": "안녕", "client_message_id": "cm-ws-once"}
+    with client.websocket_connect(WS_URL) as sender, client.websocket_connect(WS_URL) as other:
+        for ws in (sender, other):
+            assert ws.receive_json()["type"] == "session.ready"
+        sender.send_json(frame)
+        for ws in (sender, other):
+            events = receive_until(ws, "chat.completed")
+            assert [e["type"] for e in events].count("chat.accepted") == 1
+        wait_for_task(client, events[0]["data"]["task_id"], "completed")
+
+        sender.send_json(frame)
+        assert receive_until(sender, "chat.accepted")[-1]["data"] == events[0]["data"]
+        other.send_json({"type": "ping"})
+        assert "chat.accepted" not in [e["type"] for e in receive_until(other, "pong")]
+
+
+def test_ws_rejects_unusable_client_message_ids_and_stays_open(client):
+    with client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        for bad in ("a" * 129, "\ud800"):
+            ws.send_json({"type": "chat.message", "text": "안녕", "client_message_id": bad})
+            assert ws.receive_json()["data"]["code"] == "invalid_message"
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"

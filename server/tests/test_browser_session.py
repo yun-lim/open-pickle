@@ -1,0 +1,400 @@
+"""대화형 브라우저: 실제 Chromium 과 로컬 HTTPS 시험 사이트로 확인한다. 외부 인터넷은 쓰지 않는다."""
+from __future__ import annotations
+
+import asyncio
+import datetime
+import json
+import os
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from app.agent import SUPERSEDED
+from app.approvals import assess_risk
+from app.schemas import RiskLevel, VaultItemCreate
+from app.store import InMemoryStore
+from app.tools import browser_session, browser_worker
+from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
+from app.tools.browser_worker import WebPageReader
+from app.tools.registry import ToolError
+from app.vault import REDACTED, Vault
+
+from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_browser_egress import connect_public_to_local, public_resolver
+from .test_runtime import decide, wait_for_task
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1",
+    reason="Playwright Chromium 이 필요하다 (OPEN_PICKLE_TEST_CHROMIUM=1)",
+)
+
+KEY = "ab" * 32
+PASSWORD = "S3cret-pw-값"
+HOME = """
+<h1>시험 가게</h1>
+<form action="/login" method="post">
+  <label>아이디 <input name="id"></label>
+  <input type="password" name="pw" placeholder="비밀번호">
+  <label><input type="checkbox" name="keep"> 로그인 유지</label>
+  <select name="lang" aria-label="언어"><option>한국어</option><option>English</option></select>
+  <button>로그인</button>
+</form>
+<form action="/search" method="get"><input name="q" aria-label="검색어"><button>검색</button></form>
+<form method="get" onsubmit="fetch('/js-post', {method: 'POST'}); return false">
+  <input name="memo" aria-label="메모"><button>저장</button></form>
+<a href="/orders" onclick="fetch('/tracked', {method: 'POST'})">주문 내역</a>
+<a href="/leave">회원 탈퇴</a>
+<a href="#" onclick="document.title = '눌림'; return false">더 보기</a>
+<button onclick="if (confirm('정말 지울까요?')) fetch('/deleted', {method: 'POST'})">모두 지우기</button>
+<button onclick="window.open('/popup')">새 창</button>
+<input type="hidden" name="token" value="hidden-token">
+<button style="display:none">숨은 버튼</button>
+"""
+
+
+def page_for(method, path, form):
+    if method == "POST" and path == "/login":
+        return f"<h1>환영합니다 {form['id'][0]}</h1><p>입력한 비밀번호: {form['pw'][0]}</p>"
+    if path.startswith("/search"):
+        return "<h1>검색 결과</h1>"
+    pages = {
+        "/": HOME,
+        "/orders": "<h1>주문 3건</h1>",
+        "/popup": "<h1>새 창입니다</h1><button onclick='window.close()'>닫기</button>",
+        "/robot": "<h1>로봇이 아닙니다</h1><button>확인</button>",
+    }
+    return pages.get(path, "<h1>기타</h1>")
+
+
+@pytest.fixture
+def shop(tmp_path, monkeypatch):
+    """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "shop.example")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = tmp_path / "shop.pem"
+    pem.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        + cert.public_bytes(serialization.Encoding.PEM)
+    )
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            if self.path != "/favicon.ico":
+                seen.append(f"{self.command} {self.path}")
+            html = page_for(self.command, self.path, parse_qs(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(f"<!doctype html><title>가게</title>{html}".encode())
+
+        do_GET = do_POST = answer
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(pem)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(
+        browser_worker,
+        "CHROMIUM_ARGS",
+        [*browser_worker.CHROMIUM_ARGS, "--ignore-certificate-errors"],
+    )
+    yield f"https://shop.example:{server.server_port}", seen
+    server.shutdown()
+    server.server_close()
+
+
+def make_reader():
+    return WebPageReader(resolver=public_resolver, connect=connect_public_to_local)
+
+
+class Browser:
+    """툴을 모델처럼 부른다: 확인 → 위험도 → 실행."""
+
+    def __init__(self, sessions, vault):
+        self.sessions, self.vault = sessions, vault
+        self.tools = {tool.spec.name: tool for tool in sessions.tools()}
+        self.page = {}
+
+    async def call(self, name, **arguments):
+        self.page = json.loads(await self.tools[name].handler(arguments))
+        return self.page
+
+    def ref(self, name):
+        for line in self.page["elements"]:
+            if f"'{name}'" in line:
+                return int(line[1 : line.index("]")])
+        raise AssertionError(f"{name} not in {self.page['elements']}")
+
+    def arguments(self, *steps):
+        return {
+            "site": "shop.example",
+            "steps": [{"action": a, "ref": self.ref(n), "name": n, **more} for a, n, more in steps],
+        }
+
+    async def risk(self, *steps):
+        arguments = self.arguments(*steps)
+        await self.tools["browser_act"].check(arguments)
+        return assess_risk(self.tools["browser_act"], arguments)
+
+    async def act(self, *steps):
+        return await self.call("browser_act", **self.arguments(*steps))
+
+
+@pytest.fixture
+async def browser(shop):
+    vault = Vault(InMemoryStore(), bytes.fromhex(KEY))
+    reader = make_reader()
+    sessions = BrowserSessions(reader, vault)
+    browser_conversation_id.set("conv_test")
+    yield Browser(sessions, vault)
+    await sessions.close()
+    await reader.close()
+
+
+async def add_login(vault, domains=("shop.example",)):
+    return await vault.add(
+        VaultItemCreate(
+            kind="login",
+            label="시험 가게",
+            domains=list(domains),
+            fields={"username": "kim-user", "password": PASSWORD},
+        )
+    )
+
+
+def login_steps(item, *, click=True):
+    steps = [
+        ("fill_vault", "아이디", {"item_id": item.id, "item_label": item.label, "field": "username"}),
+        ("fill_vault", "비밀번호", {"item_id": item.id, "item_label": item.label, "field": "password"}),
+    ]
+    return [*steps, ("click", "로그인", {})] if click else steps
+
+
+async def test_visit_lists_only_what_can_be_used(browser, shop):
+    url, _ = shop
+    page = await browser.call("browser_visit", url=url)
+    assert page["site"] == "shop.example" and "시험 가게" in page["text"]
+    listed = "\n".join(page["elements"])
+    for expected in ("field '아이디'", "password '비밀번호'", "toggle '로그인 유지' (꺼짐)",
+                     "select '언어' 선택지: 한국어, English", "button '로그인'",
+                     f"link '주문 내역' -> {url}/orders", "button '더 보기'"):
+        assert expected in listed
+    assert "숨은 버튼" not in listed and "hidden-token" not in json.dumps(page)
+
+
+async def test_risk_follows_the_element_not_the_model(browser, shop):
+    await browser.call("browser_visit", url=shop[0])
+    item = await add_login(browser.vault)
+    browser_user_text.set("시험 가게에서 파란 신발 찾아 줘")
+    text = {"text": "파란 신발"}
+    assert await browser.risk(("click", "주문 내역", {})) is RiskLevel.LOW
+    assert await browser.risk(("fill", "검색어", text), ("click", "검색", {})) is RiskLevel.LOW
+    assert await browser.risk(("fill", "검색어", text), ("enter", "검색어", {})) is RiskLevel.LOW
+    # 사용자가 쓰지 않은 말은 어디서 온 것인지 모르므로 승인을 받는다.
+    leaked = {"text": "파란 신발 땅콩알레르기"}
+    assert await browser.risk(("fill", "검색어", leaked), ("click", "검색", {})) is RiskLevel.MEDIUM
+    assert await browser.risk(("fill", "아이디", text)) is RiskLevel.MEDIUM
+    assert await browser.risk(("click", "회원 탈퇴", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
+    # method=get 이어도 action 이 없으면 스크립트가 처리하는 폼일 수 있다.
+    assert await browser.risk(("fill", "메모", text), ("click", "저장", {})) is RiskLevel.HIGH
+    # 검색 폼에 다른 폼의 칸을 섞으면 검색으로 보지 않는다.
+    mixed = (("fill", "아이디", text), ("click", "검색", {}))
+    assert await browser.risk(*mixed) is RiskLevel.HIGH
+    assert await browser.risk(*login_steps(item, click=False)) is RiskLevel.HIGH
+
+
+async def test_login_with_vault_values(browser, shop):
+    url, seen = shop
+    await browser.call("browser_visit", url=url)
+    item = await add_login(browser.vault)
+    page = await browser.act(
+        *login_steps(item)[:2],
+        ("check", "로그인 유지", {}),
+        ("select", "언어", {"text": "English"}),
+        ("click", "로그인", {}),
+    )
+    assert seen == ["GET /", "POST /login"]
+    assert "환영합니다 kim-user" in page["text"]
+    # 사이트가 비밀번호를 다시 보여 줘도 모델과 기록에 가기 전에 가려진다.
+    assert PASSWORD in page["text"]
+    assert browser.vault.redact(page["text"]).endswith(f"입력한 비밀번호: {REDACTED}")
+
+
+async def test_links_move_without_running_page_scripts(browser, shop):
+    url, seen = shop
+    await browser.call("browser_visit", url=url)
+    page = await browser.act(("click", "주문 내역", {}))
+    assert page["url"] == f"{url}/orders" and "주문 3건" in page["text"]
+    assert seen == ["GET /", "GET /orders"]
+
+
+async def test_confirm_dialogs_are_dismissed_and_reported(browser, shop):
+    url, seen = shop
+    await browser.call("browser_visit", url=url)
+    page = await browser.act(("click", "모두 지우기", {}))
+    assert page["dismissed_dialogs"] == ["정말 지울까요?"]
+    assert seen == ["GET /"]
+
+
+async def test_a_new_window_is_followed_and_left_when_closed(browser, shop):
+    await browser.call("browser_visit", url=shop[0])
+    assert "새 창입니다" in (await browser.act(("click", "새 창", {})))["text"]
+    assert "시험 가게" in (await browser.act(("click", "닫기", {})))["text"]
+
+
+async def test_requests_that_do_not_match_the_page_are_refused(browser, shop):
+    url, seen = shop
+    act = browser.tools["browser_act"]
+    with pytest.raises(ToolError, match="browser_visit"):
+        await act.check({"site": "shop.example", "steps": []})
+    await browser.call("browser_visit", url=url)
+    login = {"action": "click", "ref": browser.ref("로그인"), "name": "로그인"}
+    item = await add_login(browser.vault)
+    elsewhere = await add_login(browser.vault, domains=["other.example"])
+    good = browser.arguments(*login_steps(item, click=False))["steps"]
+    for site, steps in (
+        ("evil.example", [login]),
+        ("shop.example", []),
+        ("shop.example", [{**login, "name": "다음"}]),
+        ("shop.example", [{**login, "ref": 999}]),
+        ("shop.example", [{**login, "action": "fill", "text": "x"}]),
+        ("shop.example", [login, login]),
+        ("shop.example", [{**login, "extra": 1}]),
+        ("shop.example", [{"action": "fill", "ref": browser.ref("비밀번호"), "name": "비밀번호", "text": "x"}]),
+        ("shop.example", [{**good[0], "item_label": "다른 이름"}]),
+        ("shop.example", [{**good[0], "field": "cvc"}]),
+        ("shop.example", [{**good[0], "item_id": elsewhere.id}]),
+    ):
+        with pytest.raises(ToolError):
+            await act.check({"site": site, "steps": steps})
+    assert seen == ["GET /"]
+
+
+async def test_a_page_that_changed_after_approval_is_not_touched(browser, shop):
+    url, seen = shop
+    await browser.call("browser_visit", url=url)
+    arguments = browser.arguments(("fill", "아이디", {"text": "kim"}), ("click", "로그인", {}))
+    session = browser.sessions._sessions["conv_test"]
+    await session.page.evaluate("document.querySelector('button').innerText = '결제하기'")
+    with pytest.raises(ToolError, match="바뀌어"):
+        await browser.tools["browser_act"].handler(arguments)
+    assert await session.page.evaluate("document.querySelector('[name=id]').value") == ""
+    assert seen == ["GET /"]
+
+
+async def test_human_verification_stops_actions(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/robot")
+    assert "사람 확인" in page["note"]
+    with pytest.raises(ToolError, match="사람 확인"):
+        await browser.risk(("click", "확인", {}))
+
+
+async def test_internal_addresses_stay_blocked(browser, shop):
+    for url in ("http://127.0.0.1/", "http://169.254.169.254/", "file:///etc/passwd"):
+        with pytest.raises(ToolError):
+            await browser.tools["browser_visit"].handler({"url": url})
+
+
+async def test_sessions_are_separate_limited_and_expire(browser, shop, monkeypatch):
+    url, _ = shop
+    for key in ("a", "b", "c"):
+        browser_conversation_id.set(key)
+        await browser.call("browser_visit", url=url)
+    assert list(browser.sessions._sessions) == ["b", "c"]
+    browser_conversation_id.set("a")
+    with pytest.raises(ToolError, match="열려 있는 페이지가 없습니다"):
+        await browser.tools["browser_look"].handler({})
+    monkeypatch.setattr(browser_session, "SESSION_IDLE_SECONDS", 0)
+    browser.sessions._touch("c", browser.sessions._sessions["c"])
+    await asyncio.sleep(0.2)
+    assert "c" not in browser.sessions._sessions
+
+
+def test_chat_logs_in_after_one_approval(deepseek, shop):  # noqa: F811
+    url, seen = shop
+    plan = {}
+
+    class ActReply:
+        status_code = 200
+
+        @property
+        def content(self):
+            return tool_reply("browser_act", json.dumps(plan, ensure_ascii=False)).content
+
+    client, sent = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            ActReply(),
+            text_reply("로그인했습니다"),
+        ],
+        vault_key=KEY,
+    )
+    runtime = client.app.state.runtime
+    reader = runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    item = client.post(
+        "/api/v1/vault/items",
+        json={
+            "kind": "login",
+            "label": "시험 가게",
+            "domains": ["shop.example"],
+            "fields": {"username": "kim-user", "password": PASSWORD},
+        },
+    ).json()
+    vault_step = {"action": "fill_vault", "item_id": item["id"], "item_label": "시험 가게"}
+    plan.update(
+        site="shop.example",
+        steps=[
+            {**vault_step, "ref": 1, "name": "아이디", "field": "username"},
+            {**vault_step, "ref": 2, "name": "비밀번호", "field": "password"},
+            {"action": "click", "ref": 5, "name": "로그인"},
+        ],
+    )
+    accepted = chat(client, "시험 가게에 로그인해 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["risk"] == "high" and approval["arguments"] == plan
+    assert approval["summary"] == "shop.example: 2칸 입력, '로그인' 누르기"
+    assert seen == ["GET /"]
+
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert seen == ["GET /", "POST /login"]
+    # 지난 화면은 다시 보내지 않아 단계가 늘어도 토큰이 쌓이지 않는다.
+    first, second = [m["content"] for m in sent[2]["messages"] if m["role"] == "tool"]
+    assert first == SUPERSEDED and "환영합니다" in second
+    stored = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
+    ).text
+    assert "환영합니다" in stored
+    for text in (stored, json.dumps(sent, ensure_ascii=False)):
+        assert PASSWORD not in text and "kim-user" not in text
