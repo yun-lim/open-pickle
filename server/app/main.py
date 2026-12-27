@@ -127,7 +127,7 @@ TOOL_HISTORY_MAX_CHARS = 2000
 
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
-SCHEDULE_NOTIFY_BODY_MAX_CHARS = 500
+NOTIFY_BODY_MAX_CHARS = 500
 
 
 @dataclass
@@ -368,7 +368,7 @@ async def _accept_chat(
         created_at=created_at,
     )
     await rt.publish("chat.accepted", _chat_accepted(response))
-    rt.spawn(_run_chat(rt, task_id, conv_id, user_message_id, text))
+    rt.spawn(_answer_chat(rt, task_id, conv_id, user_message_id, text))
     return response, True
 
 
@@ -392,6 +392,24 @@ async def _existing_chat_response(
         task_id=request.task_id,
         status=task.status if task is not None else s.TaskStatus.QUEUED,
         created_at=request.created_at,
+    )
+
+
+async def _answer_chat(
+    rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
+) -> None:
+    """사용자가 보낸 메시지에 답하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다."""
+    await _run_chat(rt, task_id, conversation_id, user_message_id, text)
+    task = await rt.store.get_task(task_id)
+    if task is None or task.status not in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
+        return  # 사용자가 거절했거나 승인 시간이 지났다
+    completed = task.status == s.TaskStatus.COMPLETED
+    await _notify(
+        rt,
+        kind="chat_completed" if completed else "task_updated",
+        title="답변이 왔어요" if completed else "답하지 못했어요",
+        body=((task.result if completed else task.error) or "")[:NOTIFY_BODY_MAX_CHARS],
+        payload={"task_id": task_id, "conversation_id": conversation_id},
     )
 
 
@@ -738,18 +756,34 @@ async def _request_approval(
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     await rt.publish("approval.requested", {"approval": approval.model_dump(mode="json")})
 
-    # 기기 알림(outbox): 등록된 기기마다, 없으면 broadcast 로 1건 적재
+    await _notify(
+        rt,
+        kind="approval_requested",
+        title="승인이 필요해요",
+        body=summary,
+        approval_id=approval.id,
+        payload={"approval_id": approval.id, "task_id": task_id},
+    )
+    return approval, waiter
+
+
+async def _notify(
+    rt: Runtime,
+    *,
+    kind: str,
+    title: str,
+    body: str,
+    payload: dict[str, Any],
+    approval_id: str | None = None,
+) -> None:
+    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다."""
     for device_id in await rt.store.list_device_ids() or ["broadcast"]:
         notification = await rt.store.add_outbox(
-            device_id,
-            kind="approval_requested",
-            title="승인이 필요해요",
-            body=summary,
-            approval_id=approval.id,
-            payload={"approval_id": approval.id, "task_id": task_id},
+            device_id, kind=kind, title=title, body=body, approval_id=approval_id, payload=payload
         )
-        await rt.publish("notification.created", {"notification": notification.model_dump(mode="json")})
-    return approval, waiter
+        await rt.publish(
+            "notification.created", {"notification": notification.model_dump(mode="json")}
+        )
 
 
 async def _wait_for_approval(
@@ -1008,22 +1042,17 @@ async def _notify_schedule_result(
     task_id: str,
     conversation_id: str,
 ) -> None:
-    text = body[:SCHEDULE_NOTIFY_BODY_MAX_CHARS]
-    for device_id in await rt.store.list_device_ids() or ["broadcast"]:
-        notification = await rt.store.add_outbox(
-            device_id,
-            kind="chat_completed",
-            title=f"스케줄 · {schedule.title}"[:100],
-            body=text,
-            payload={
-                "schedule_id": schedule.id,
-                "task_id": task_id,
-                "conversation_id": conversation_id,
-            },
-        )
-        await rt.publish(
-            "notification.created", {"notification": notification.model_dump(mode="json")}
-        )
+    await _notify(
+        rt,
+        kind="chat_completed",
+        title=f"스케줄 · {schedule.title}"[:100],
+        body=body[:NOTIFY_BODY_MAX_CHARS],
+        payload={
+            "schedule_id": schedule.id,
+            "task_id": task_id,
+            "conversation_id": conversation_id,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
