@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -154,6 +156,13 @@ class Store(Protocol):
         """연결을 확인하고 상태 설명을 돌려준다. 사용할 수 없으면 예외를 던진다."""
         ...
 
+    def atomic(self) -> AbstractAsyncContextManager[None]:
+        """이 안에서 저장한 것은 모두 남거나 하나도 남지 않는다.
+
+        안에서 다른 태스크를 띄우거나 저장소가 아닌 것을 기다리지 않는다.
+        """
+        ...
+
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
     async def merge_conversations(self, conversation_id: str) -> int:
@@ -284,7 +293,9 @@ class Store(Protocol):
         self, *, kind: str, conversation_id: str | None = None, title: str | None = None
     ) -> s.Task: ...
 
-    async def get_task(self, task_id: str) -> s.Task | None: ...
+    async def get_task(self, task_id: str, *, lock: bool = False) -> s.Task | None:
+        """lock 이면 atomic() 이 끝날 때까지 다른 곳에서 이 태스크를 바꾸지 못한다."""
+        ...
 
     async def update_task(self, task_id: str, **fields: Any) -> s.Task: ...
 
@@ -456,7 +467,9 @@ class Store(Protocol):
         """스케줄을 만든다. 활성이면 지금 기준 다음 실행 시각(next_run_at)을 계산해 둔다."""
         ...
 
-    async def get_schedule(self, schedule_id: str) -> s.Schedule: ...
+    async def get_schedule(self, schedule_id: str, *, lock: bool = False) -> s.Schedule:
+        """lock 이면 atomic() 이 끝날 때까지 다른 곳에서 이 스케줄을 바꾸지 못한다."""
+        ...
 
     async def list_schedules(self) -> list[s.Schedule]: ...
 
@@ -519,6 +532,15 @@ class InMemoryStore:
 
     async def check(self) -> str:
         return "in-memory store"
+
+    @asynccontextmanager
+    async def atomic(self) -> AsyncIterator[None]:
+        before = {name: deepcopy(kept) for name, kept in vars(self).items() if not callable(kept)}
+        try:
+            yield
+        except BaseException:
+            vars(self).update(before)
+            raise
 
     def _audit(self, actor: str, action: str, target: str, detail: dict[str, Any]) -> None:
         self.audit_log.append(
@@ -1009,7 +1031,7 @@ class InMemoryStore:
         self.tasks[task.id] = task
         return task
 
-    async def get_task(self, task_id: str) -> s.Task | None:
+    async def get_task(self, task_id: str, *, lock: bool = False) -> s.Task | None:
         return self.tasks.get(task_id)
 
     async def update_task(self, task_id: str, **fields: Any) -> s.Task:
@@ -1271,7 +1293,7 @@ class InMemoryStore:
         )
         return schedule
 
-    async def get_schedule(self, schedule_id: str) -> s.Schedule:
+    async def get_schedule(self, schedule_id: str, *, lock: bool = False) -> s.Schedule:
         schedule = self.schedules.get(schedule_id)
         if schedule is None:
             raise ScheduleNotFound(schedule_id)

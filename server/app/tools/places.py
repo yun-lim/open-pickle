@@ -155,6 +155,8 @@ SPECIALTY_TAG_NOTE = (
 USER_AGENT = "open-pickle-runtime/0.1 (places tool; https://github.com/yun-lim/open-pickle)"
 
 _HANGUL = re.compile(r"[가-힣]")
+# "경기 파주시 회동길 145 파주출판도시" 를 (지역, 길, 번지, 이름) 으로 나눈다.
+_ADDRESS_AND_NAME = re.compile(r"((?:\S+\s)*?)(\S+(?:로|길))(\s?(?:지하\s?)?\d[\d-]*)?\s(.+)")
 _PATH_PUNCTUATION = re.compile(r"[(),./\\;'\"]+")
 # Overpass 이름 검색에 넣어도 되는 글자(따옴표·괄호·연산자를 없앤다).
 _SAFE_NAME_KEYWORD = re.compile(r"[^0-9A-Za-z가-힣 ]+")
@@ -373,6 +375,15 @@ class Place:
         if self.osm_type and self.osm_id:
             return f"https://www.openstreetmap.org/{self.osm_type}/{self.osm_id}"
         return ""
+
+    @property
+    def is_road(self) -> bool:
+        """건물이나 가게가 아니라 길이다. 좌표는 그 길 위의 아무 곳이다."""
+        return (
+            self.category == "highway"
+            and self.osm_type == "way"
+            and self.kind not in ("services", "rest_area")
+        )
 
 
 def _clip(text: str, limit: int) -> str:
@@ -708,10 +719,12 @@ def _time_argument(arguments: dict[str, Any], name: str) -> datetime | None:
     return moment if moment.tzinfo is None else moment.astimezone(DISPLAY_ZONE).replace(tzinfo=None)
 
 
-def _arrival(leave: datetime | None, by: datetime | None, seconds: float | None) -> str:
+def _arrival(
+    leave: datetime | None, by: datetime | None, seconds: float | None, mode: str
+) -> str:
     """언제 도착하고 얼마나 늦거나 남는지. 모델은 이 시간을 자주 틀리게 센다."""
     if seconds is None:
-        return "이동 시간을 몰라 제때 도착하는지 계산하지 못함"
+        return "이동 시간을 몰라 제때 도착하는지 계산하지 못함. 어림한 시간도 적지 않는다"
     travel = timedelta(minutes=int(round(seconds / 60.0)))
     day = (leave or by).date()
 
@@ -721,16 +734,20 @@ def _arrival(leave: datetime | None, by: datetime | None, seconds: float | None)
     def length(span: timedelta) -> str:
         return _minutes_text(int(span.total_seconds() // 60))
 
+    # 길찾기 서버는 지금 길이 막히는지 모른다.
+    drives = mode == "drive"
+    basis = "실시간 교통을 뺀 추정" if drives else "추정"
+    in_time = "제때 가려면 막히지 않아도" if drives else "제때 가려면"
     if leave is None:
-        return f"{show(by)} 까지 가려면 늦어도 {show(by - travel)} 출발"
+        return f"{basis}: {show(by)} 에 {in_time} {show(by - travel)} 에는 출발"
     arrives = leave + travel
-    text = f"{show(leave)} 출발 + 이동 {length(travel)} = {show(arrives)} 도착"
+    text = f"{basis}: {show(leave)} 출발 + 이동 {length(travel)} = {show(arrives)} 예상 도착"
     if by is None:
         return text
     if arrives <= by:
-        return f"{text}, {show(by)} 까지 {length(by - arrives)} 여유"
+        return f"{text}, {show(by)} 까지 {length(by - arrives)} 여유{'(막히면 줄어듦)' if drives else ''}"
     late = length(arrives - by)
-    return f"{text}, {show(by)} 보다 {late} 늦음. 제때 가려면 {late} 이른 {show(by - travel)} 에는 출발"
+    return f"{text}, {show(by)} 보다 {late} 늦음. {in_time} {late} 이른 {show(by - travel)} 에는 출발"
 
 
 def normalize_mode(mode: Any) -> str:
@@ -882,7 +899,16 @@ class PlacesClient:
                     return payload
             text_for_search = text
         places = await self._search_nominatim(client, text_for_search)
-        return self._text_search_payload(text, places, limit=limit)
+        if places:
+            return self._text_search_payload(text, places, limit=limit)
+        in_parts = await self._find_in_parts(client, text_for_search)
+        payload = self._text_search_payload(text, in_parts, limit=limit)
+        if in_parts:
+            payload["message"] = (
+                f"'{self._clean(text)}' 그대로는 찾지 못해 주소와 이름을 나눠 찾은 결과입니다. "
+                "찾던 곳이 아닐 수 있으니 이름과 주소가 맞는지 보고, 맞지 않으면 찾지 못했다고 답하세요."
+            )
+        return payload
 
     async def _nearby(
         self,
@@ -1180,10 +1206,24 @@ class PlacesClient:
             places.append(place)
         return _dedupe_places(places)
 
+    async def _find_in_parts(self, client: httpx.AsyncClient, text: str) -> list[Place]:
+        """도로명 주소 뒤에 이름을 붙인 글은 OSM 이 못 찾을 때가 많아 나눠서 찾는다."""
+        joined = _ADDRESS_AND_NAME.match(text)
+        if joined is None:
+            return []
+        area, road, number, name = joined.groups(default="")
+        by_road = await self._search_nominatim(client, f"{area}{road}{number}")
+        # 번지까지 맞으면 그 자리의 건물이나 가게가 나오고, 아니면 길만 나온다.
+        if number and (built := [place for place in by_road if not place.is_road]):
+            return built
+        by_name = await self._search_nominatim(client, f"{area}{name}")
+        same = [place for place in by_name if _name_key(place.name) == _name_key(name)]
+        return same or by_road or by_name
+
     async def _geocode(self, client: httpx.AsyncClient, text: str) -> list[Place]:
         """지명을 찾는다. '강남역'처럼 '역'이 붙어 OSM 에 없는 이름은 '강남' 으로 한 번 더 찾는다."""
         self._reject_personal_place(text)
-        places = await self._search_nominatim(client, text)
+        places = await self._search_nominatim(client, text) or await self._find_in_parts(client, text)
         if self._needs_station_fallback(text, places):
             stem = text[:-1].strip()
             if stem:
@@ -1238,6 +1278,15 @@ class PlacesClient:
                     destination_place, destination_others = await self._geocode_one(
                         client, destination_text, "도착지"
                     )
+                    if (
+                        origin_place.is_road
+                        and destination_place.is_road
+                        and _name_key(origin_place.name) == _name_key(destination_place.name)
+                    ):
+                        raise PlaceError(
+                            f"출발지와 도착지가 모두 '{self._clean(origin_place.name)}' 라는 길로만 "
+                            "찾아져 이동 시간을 계산하지 못했습니다. 건물 이름이나 번지로 다시 시도해 주세요"
+                        )
                     ambiguous = _countries_differ(origin_place, destination_place)
                     route = None
                     no_route_code = ""
@@ -1378,10 +1427,10 @@ class PlacesClient:
         if mode == "transit":
             payload["supported"] = False
             payload["message"] = (
-                "무료 공개 라우팅(OSRM)은 대중교통 경로를 제공하지 않습니다. 대중교통 소요 시간·환승은 "
-                "추정치로 지어내지 않고 계산하지 않았습니다. 아래 네이버 지도·카카오맵 대중교통 길찾기 "
-                "링크에서 확인하세요(시외버스·기차는 공식 홈페이지 확인). 자가용 시간이 필요하면 "
-                "mode='drive' 로 다시 조회하세요."
+                "무료 공개 라우팅(OSRM)은 대중교통 경로를 제공하지 않습니다. 대중교통 소요 시간·노선·환승·"
+                "배차 간격은 지어내지 않고 계산하지 않았습니다. 아는 노선이나 어림한 시간을 덧붙이지 말고, "
+                "확인하지 못했다고 한 뒤 아래 네이버 지도·카카오맵 대중교통 길찾기 링크를 주세요"
+                "(시외버스·기차는 공식 홈페이지 확인). 자가용 시간이 필요하면 mode='drive' 로 다시 조회하세요."
             )
             return payload
         if no_route_code:
@@ -1435,6 +1484,8 @@ class PlacesClient:
             "naver_map_url": naver_search_url(naver_query),
             "kakao_map_url": kakao_map_url(name, place.latitude, place.longitude),
         }
+        if place.is_road:
+            entry["approximate"] = "건물을 찾지 못해 이 길 위의 한 곳으로 계산함. 실제 위치와 다를 수 있음"
         return entry
 
     # --- HTTP ---
@@ -1629,7 +1680,8 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
         except PlaceError as exc:
             raise ToolError(str(exc)) from None
         if leave is not None or by is not None:
-            payload = {"arrival": _arrival(leave, by, payload.get("duration_seconds")), **payload}
+            arrival = _arrival(leave, by, payload.get("duration_seconds"), payload["mode"])
+            payload = {"arrival": arrival, **payload}
         return json.dumps(payload, ensure_ascii=False)
 
     return Tool(
@@ -1644,9 +1696,9 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
                 "drive·walk·bike 는 경로 거리와 예상 소요 시간을 돌려준다(실시간 교통·통행료 미반영, "
                 "OSRM 추정치). transit(대중교통)은 무료 공개 API가 계산하지 못하므로 시간·거리를 "
                 "지어내지 않고 supported=false 와 네이버 지도·카카오맵 대중교통 길찾기 링크만 "
-                "돌려준다 — 링크로 확인하게 하고, 자가용 시간을 참고로 주려면 mode='drive'로 따로 "
-                "조회하라. 출발지·도착지가 서로 다른 나라의 장소로 찾아지면(예: 서울역 → 벨기에 '중앙역') "
-                "이동 시간·거리를 계산하지 않고 "
+                "돌려준다 — 대중교통을 물을 때마다 불러 그 링크를 준다. 시간·노선·환승은 이 툴이나 웹에서 확인한 "
+                "것만 적고, 아는 대로 어림해 덧붙이지 않는다. 자가용 시간을 참고로 주려면 mode='drive'로 따로 조회하라. "
+                "출발지·도착지가 서로 다른 나라의 장소로 찾아지면(예: 서울역 → 벨기에 '중앙역') 이동 시간·거리를 계산하지 않고 "
                 "ambiguous=true 와 두 곳의 이름·주소를 돌려준다 — 그때는 어느 곳인지 사용자에게 "
                 "확인하라. 길이 없으면(OSRM NoRoute) route_found=false 와 안내·지도 링크를 돌려준다. "
                 "출발지를 사용자가 말하지 않으면 기억에 저장된 주소(거주지 등)나 대화에서 확인한 "

@@ -103,6 +103,8 @@ class ToolOutcome:
     images: tuple[bytes, ...] = ()
     # 이미 한 일을 되풀이하지 않으려고 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
     skipped: bool = False
+    # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
+    target: str | None = None
 
 
 class ToolRegistry:
