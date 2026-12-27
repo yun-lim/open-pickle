@@ -203,6 +203,7 @@ def build_task_tools(google: Connector) -> list[Tool]:
             handler=tasks.add,
             changes=True,
             confirm_after_untrusted=True,
+            from_user=("title", "notes", "list"),
             optional=True,
         ),
         tool(

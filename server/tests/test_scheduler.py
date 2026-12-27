@@ -146,6 +146,48 @@ def test_daily_next_run_respects_non_korean_timezone():
     assert compute_next_run_at(schedule, now) == datetime(2026, 12, 26, 14, 0, tzinfo=UTC)
 
 
+@pytest.mark.parametrize(
+    ("weekdays", "now", "expected"),
+    [
+        ([0], "2026-12-27T12:00", "2026-12-28T09:00"),  # 일요일 → 월요일
+        ([0], "2026-12-28T09:00", "2027-01-04T09:00"),  # 막 실행한 시각이면 다음 주
+        ([0, 1, 2, 3, 4], "2026-12-25T10:00", "2026-12-28T09:00"),  # 금요일 뒤에는 주말을 건너뛴다
+        ([5, 6], "2026-12-26T10:00", "2026-12-27T09:00"),
+    ],
+)
+def test_weekly_next_run(weekdays, now, expected):
+    schedule = make_schedule(
+        schedule_type=ScheduleType.WEEKLY,
+        interval_seconds=None,
+        daily_time="09:00",
+        weekdays=weekdays,
+    )
+    moment = datetime.fromisoformat(now).replace(tzinfo=KST)
+    due = compute_next_run_at(schedule, moment.astimezone(UTC))
+    assert due.astimezone(KST).strftime("%Y-%m-%dT%H:%M") == expected
+
+
+@pytest.mark.parametrize(
+    ("month_day", "now", "expected"),
+    [
+        (25, "2026-12-27T12:00", "2027-01-25T09:00"),
+        (31, "2027-01-31T09:00", "2027-02-28T09:00"),  # 31일이 없는 달은 말일
+        (31, "2028-02-01T00:00", "2028-02-29T09:00"),
+        (1, "2026-12-01T08:00", "2026-12-01T09:00"),
+    ],
+)
+def test_monthly_next_run(month_day, now, expected):
+    schedule = make_schedule(
+        schedule_type=ScheduleType.MONTHLY,
+        interval_seconds=None,
+        daily_time="09:00",
+        month_day=month_day,
+    )
+    moment = datetime.fromisoformat(now).replace(tzinfo=KST)
+    due = compute_next_run_at(schedule, moment.astimezone(UTC))
+    assert due.astimezone(KST).strftime("%Y-%m-%dT%H:%M") == expected
+
+
 def test_disabled_schedule_has_no_next_run():
     now = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
     assert compute_next_run_at(make_schedule(enabled=False), now) is None
@@ -313,6 +355,24 @@ def test_create_list_patch_delete_daily_schedule(client):
     assert client.get(SCHEDULES_URL).json()["items"] == []
 
 
+def test_weekly_and_monthly_schedules_are_stored_and_changed(client):
+    weekly = create_schedule(
+        client, schedule_type="weekly", interval_seconds=None, daily_time="08:30", weekdays=[4, 0, 0]
+    )
+    assert weekly["weekdays"] == [0, 4] and weekly["month_day"] is None
+    due = datetime.fromisoformat(weekly["next_run_at"]).astimezone(KST)
+    assert due.weekday() in (0, 4) and due.strftime("%H:%M") == "08:30"
+
+    url = f"{SCHEDULES_URL}/{weekly['id']}"
+    monthly = client.patch(url, json={"schedule_type": "monthly", "month_day": 25}).json()
+    assert (monthly["month_day"], monthly["weekdays"], monthly["daily_time"]) == (25, None, "08:30")
+    assert datetime.fromisoformat(monthly["next_run_at"]).astimezone(KST).day == 25
+    assert client.get(url).json() == monthly
+
+    missing = client.patch(url, json={"schedule_type": "weekly"})
+    assert missing.status_code == 422 and "weekdays" in missing.json()["error"]["message"]
+
+
 def test_once_schedule_next_run_is_run_at_and_naive_uses_timezone(client):
     run_at = datetime.now(UTC) + timedelta(hours=1)
     created = create_schedule(
@@ -442,8 +502,7 @@ def test_manual_run_executes_and_notifies(client):
     messages = client.get(
         "/api/v1/chat/messages", params={"conversation_id": run["conversation_id"]}
     ).json()["items"]
-    assert [m["role"] for m in messages] == ["user", "assistant"]
-    assert messages[0]["text"] == "안녕"
+    assert [(m["role"], m["text"]) for m in messages] == [("assistant", task["result"])]
 
     items = wait_for_outbox(client, 1)
     assert items[0]["kind"] == "chat_completed"
@@ -893,6 +952,77 @@ def test_postgres_restart_marks_running_failed_and_allows_reclaim(database_url):
         again = call(client, runtime.store.claim_due_schedule, t0 + timedelta(seconds=60))
         assert again is not None and again.id == created["id"]
         assert again.last_status == "running"
+
+
+def test_update_schedule_tool_changes_only_what_was_sent(client):
+    runtime = client.app.state.runtime
+    body = {"title": "브리핑", "prompt": "정리", "schedule_type": "daily", "daily_time": "07:00"}
+    url = f"/api/v1/schedules/{client.post('/api/v1/schedules', json=body).json()['id']}"
+    tool = runtime.tools.get("update_schedule")
+    names = {"schedule_id": url.rpartition("/")[2], "current_title": "브리핑"}
+    arguments = {**names, "daily_time": "08:30"}
+    client.portal.call(tool.handler, arguments)
+    moved = client.get(url).json()
+    assert (moved["daily_time"], moved["title"], moved["prompt"]) == ("08:30", "브리핑", "정리")
+    assert moved["next_run_at"].endswith("T23:30:00Z")
+    assert arguments["schedule_id"] == moved["id"], "승인한 인자는 그대로 남는다"
+    with pytest.raises(ToolError, match="바꿀 내용이 없습니다"):
+        client.portal.call(tool.handler, arguments)
+
+    client.patch(url, json={"enabled": False})
+    client.portal.call(tool.handler, {**names, "enabled": True})
+    again = client.get(url).json()
+    assert again["enabled"] is True and again["next_run_at"].endswith("T23:30:00Z")
+    with pytest.raises(ToolError, match="HH:MM"):
+        client.portal.call(tool.handler, {**names, "daily_time": "8시"})
+    with pytest.raises(ToolError, match="current_title"):
+        client.portal.call(tool.handler, {**names, "current_title": "다른 것", "enabled": False})
+    with pytest.raises(ToolError, match="없는 스케줄"):
+        client.portal.call(tool.handler, {"schedule_id": "sch_none", "enabled": True})
+
+
+@pytest.mark.parametrize(
+    ("arguments", "card"),
+    [
+        ({"schedule_type": "weekly", "daily_time": "20:00", "weekdays": [1, 3]}, "매주 화·목요일 20:00"),
+        ({"schedule_type": "monthly", "daily_time": "10:00", "month_day": 25}, "매월 25일 10:00"),
+        ({"schedule_type": "daily", "daily_time": "07:00"}, "매일 07:00"),
+        ({"schedule_type": "interval", "interval_seconds": 5400}, "1시간 30분마다"),
+        ({"schedule_type": "once", "run_at": "2026-12-28T09:00:00+09:00"}, "12월 28일(월) 09:00"),
+    ],
+)
+def test_the_approval_card_says_when_it_runs(client, arguments, card):
+    tool = client.app.state.runtime.tools.get("create_schedule")
+    assert tool.describe({"title": "알림", **arguments}) == f"스케줄 만들기 · {card} · 알림"
+
+
+@pytest.mark.parametrize("name", ["update_schedule", "disable_schedule"])
+def test_a_change_names_the_schedule_and_is_checked_before_asking(client, name):
+    body = {"title": "약", "prompt": "약 먹기", "schedule_type": "daily", "daily_time": "07:00"}
+    schedule_id = client.post("/api/v1/schedules", json=body).json()["id"]
+    tool = client.app.state.runtime.tools.get(name)
+    good = {"schedule_id": schedule_id, "current_title": "약"}
+    good |= {"daily_time": "08:00"} if name == "update_schedule" else {}
+    client.portal.call(tool.check, good)
+    assert "약" in tool.describe(good)
+    for wrong in ({**good, "current_title": "물"}, {**good, "schedule_id": "sch_none"}):
+        with pytest.raises(ToolError):
+            client.portal.call(tool.check, wrong)
+    if name == "update_schedule":
+        with pytest.raises(ToolError, match="바꿀 내용이 없습니다"):
+            client.portal.call(tool.check, {**good, "daily_time": "07:00"})
+
+
+def test_update_schedule_tool_refuses_a_time_that_has_passed(client):
+    runtime = client.app.state.runtime
+    body = {"title": "약", "prompt": "약 먹기", "schedule_type": "once"}
+    body["run_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    created = client.post("/api/v1/schedules", json={**body, "enabled": False}).json()
+    tool = runtime.tools.get("update_schedule")
+    with pytest.raises(ToolError, match="미래"):
+        arguments = {"schedule_id": created["id"], "current_title": "약", "enabled": True}
+        client.portal.call(tool.handler, arguments)
+    assert client.get(f"/api/v1/schedules/{created['id']}").json()["enabled"] is False
 
 
 def test_disable_schedule_tool_stops_future_runs(client):

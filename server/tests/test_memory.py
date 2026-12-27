@@ -93,7 +93,7 @@ def test_a_fact_told_in_one_conversation_reaches_the_next_one(deepseek):  # noqa
     assert contents(client) == [FACT]
     assert MEMORY_HEADER not in sent[0]["messages"][0]["content"].removeprefix(SYSTEM_PROMPT)
 
-    finish(client, chat(client, "간식 추천해 줘"))
+    finish(client, chat(client, "간식 추천해 줘", "conv_other"))
     system = sent[2]["messages"][0]["content"]
     assert system.startswith(SYSTEM_PROMPT) and FACT in system
     assert [m["role"] for m in sent[2]["messages"]] == ["system", "user"]

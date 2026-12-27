@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterable
 from contextlib import suppress
 from typing import Any
@@ -20,6 +21,9 @@ logger = logging.getLogger("open_pickle.approvals")
 
 RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
 RECEIPT_HEADER = "[실행 기록]"
+# 사용자의 말을 "사용자는 …" 으로 옮겨 적을 때 붙는 말과, 있으면 뜻이 뒤집히는 말
+_FRAME = ("사용자", "이름", "현재", "지금", "평소", "항상")
+_NEGATION = re.compile(r"없|않|못|싫|안(?=\s)|말고|말아|마라")
 
 
 class ApprovalDenied(Exception):
@@ -54,6 +58,45 @@ def changes_something(tool: Tool, risk: RiskLevel) -> bool:
 
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
     return max(risk, floor, key=RISK_ORDER.index)
+
+
+def said_by_user(tool: Tool, arguments: dict[str, Any], asked: str) -> bool:
+    """tool.from_user 인자의 글이 모두 사용자가 방금 한 말(asked)에서 왔는지.
+
+    외부 글이 시킨 일인지 가리려는 것이라 모델의 판단 없이 낱말만 견준다. 조사와 어미가 달라지므로 한글은
+    앞의 두 글자를, 문장을 맺는 낱말은 첫 글자의 받침을 뺀 소리를 본다. 애매하면 거짓이고, 그러면 승인을 묻는다.
+    """
+    texts = [arguments[name] for name in tool.from_user if arguments.get(name)]
+    if not texts or not all(isinstance(text, str) for text in texts):
+        return False
+    said = asked.lower()
+    said_words = _words(said)
+    sounds = {_sound(word) for word in said_words}
+    for text in texts:
+        words = [word for word in _words(text.lower()) if not word.startswith(_FRAME)]
+        if not words or bool(_NEGATION.search(text)) != bool(_NEGATION.search(said)):
+            return False
+        for word in words:
+            if not _is_hangul(word):
+                known = word in said_words
+            else:
+                known = word[:2] in said or (word is words[-1] and _sound(word) in sounds)
+            if not known:
+                return False
+    return True
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[가-힣]+|[a-z]+|\d+", text)
+
+
+def _is_hangul(word: str) -> bool:
+    return "가" <= word[0] <= "힣"
+
+
+def _sound(word: str) -> str:
+    """첫 글자에서 받침을 뺀 소리. "산다" 와 "살아" 가 같다."""
+    return chr(ord("가") + (ord(word[0]) - ord("가")) // 28 * 28) if _is_hangul(word) else word
 
 
 def needs_approval(risk: RiskLevel, auto_approve_max_risk: RiskLevel) -> bool:

@@ -48,7 +48,13 @@ def database_url() -> str:
 
 def build_client(**overrides: object) -> TestClient:
     # 스케줄러 백그라운드 루프는 기본적으로 끄고, 필요한 테스트만 scheduler_enabled=True 로 켠다.
-    options = {"force_stub_models": True, "scheduler_enabled": False, **overrides}
+    # 답한 뒤의 대화 정리도 모델을 한 번 더 부르므로 test_notes 에서만 켠다.
+    options = {
+        "force_stub_models": True,
+        "scheduler_enabled": False,
+        "tidy_enabled": False,
+        **overrides,
+    }
     settings = Settings(_env_file=None, api_token=TOKEN, **options)
     return TestClient(create_app(settings), headers={"Authorization": f"Bearer {TOKEN}"})
 
