@@ -9,7 +9,14 @@ import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_API_TOKEN = "dev-token-change-me"
@@ -172,6 +179,16 @@ class Settings(BaseSettings):
     # 브라우저에서 이 API 를 부를 수 있는 웹 주소를 쉼표로 구분해 적는다. Android 앱에는 필요 없다.
     # 비어 있으면 dev 는 모두 허용하고, prod 는 모두 막는다. prod 에서는 * 를 쓸 수 없다.
     cors_origins: str = ""
+
+    # .env 에 이름만 있고 값이 비어 있으면 빈 글자가 온다. 숫자와 켜고 끄는 설정은 기본값으로 읽는다.
+    # 글자 설정은 비운 것에 뜻이 있어(예: BROWSER_TRUSTED_PAGES) 그대로 둔다.
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_means_default(cls, value: object, info: ValidationInfo) -> object:
+        field = cls.model_fields[info.field_name]
+        if isinstance(value, str) and not value.strip() and field.annotation in (int, float, bool):
+            return field.default
+        return value
 
     @field_validator("vault_key")
     @classmethod

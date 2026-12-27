@@ -28,7 +28,6 @@ needs_postgres = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def _no_waiting_for_a_busy_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.router.model_router.RETRY_DELAYS", (0.0, 0.0, 0.0))
-    monkeypatch.setattr("app.router.line.QUIET_SECONDS", 0.0)
 
 
 async def _reset_database() -> None:
