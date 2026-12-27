@@ -3,7 +3,10 @@ package com.openpickle.app.ui
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
+import com.openpickle.app.data.RuntimeHttpException
+import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -166,12 +169,123 @@ class ChatTimelineTest {
         assertTrue(replaced.replace)
     }
 
+    private fun at(minute: Int): Instant = Instant.parse("2026-12-27T01:00:00Z").plusSeconds(minute * 60L)
+
+    private fun saved(id: String, role: String, minute: Int, text: String = id) =
+        msg(id, role, text).copy(createdAt = at(minute).toString())
+
+    private fun List<ChatBubble>.ids() = map { it.id }
+
     @Test
-    fun `conversation time label is empty without a timestamp`() {
-        assertEquals("", conversationTimeLabel(0L))
+    fun `앞에서 이어 읽은 글은 최근 글을 다시 읽어도 제자리에 남는다`() {
+        val recent = listOf(saved("m3", "user", 3), saved("m4", "assistant", 4))
+        var bubbles = mergeServerHistory(emptyList(), recent, gap = true).bubbles
+        bubbles = prependHistory(bubbles, listOf(saved("m1", "user", 1), saved("t", "tool", 2), saved("m3", "user", 3)))
+        assertEquals(listOf("m1", "m3", "m4"), bubbles.ids())
+
+        val latest = listOf(saved("m4", "assistant", 4), saved("m5", "assistant", 5))
+        assertFalse(hasGap(at(4), latest))
+        assertEquals(listOf("m1", "m3", "m4", "m5"), mergeServerHistory(bubbles, latest).bubbles.ids())
+    }
+
+    @Test
+    fun `못 본 사이 글이 한 쪽보다 많이 쌓이면 사이를 비워 두지 않고 최근 글부터 다시 잇는다`() {
+        val local = mergeServerHistory(emptyList(), listOf(saved("m1", "user", 1), saved("m2", "assistant", 2))).bubbles
+        val draft = ChatBubble("u-1", true, "보내지 못한 글", deliveryIssue = ChatDeliveryIssue.NotSent)
+        val latest = listOf(saved("m60", "user", 60), saved("m61", "assistant", 61))
+        assertTrue(hasGap(at(2), latest))
+        assertTrue(hasGap(null, latest))
+        assertEquals(listOf("m60", "m61", "u-1"), mergeServerHistory(local + draft, latest, gap = true).bubbles.ids())
+    }
+
+    @Test
+    fun `앞의 글에 같은 말이 있어도 보내지 못한 글을 접수된 것으로 보지 않는다`() {
+        val draft = ChatBubble("u-1", true, "네", deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        assertEquals(listOf("m1", "u-1"), prependHistory(listOf(draft), listOf(saved("m1", "user", 1, "네"))).ids())
+        val notSent = draft.copy(deliveryIssue = ChatDeliveryIssue.NotSent)
+        val merge = mergeServerHistory(listOf(notSent), listOf(saved("m1", "user", 1, "네")))
+        assertEquals(listOf("m1", "u-1"), merge.bubbles.ids())
+        assertTrue(merge.confirmedLocalIds.isEmpty())
+    }
+
+    @Test
+    fun `답이 나오는 중에 예약 결과가 와도 섞이지 않고 서버 순서와 같다`() {
+        var bubbles = listOf(ChatBubble("q", true, "질문", createdAt = at(1)))
+        bubbles = applyDelta(bubbles, "a", "답의 ", "task_a")
+        bubbles = finalizeBubble(bubbles, "s", "아침 브리핑", createdAt = at(2), taskId = "task_s")
+        bubbles = applyDelta(bubbles, "a", "뒷부분", "task_a")
+        assertEquals(listOf("질문", "아침 브리핑", "답의 뒷부분"), bubbles.map { it.text })
+
+        bubbles = finalizeBubble(bubbles, "a", "답 전체", createdAt = at(3), taskId = "task_a")
+        assertEquals(listOf("q", "s", "a"), bubbles.ids())
+        val server = listOf(saved("q", "user", 1), saved("s", "assistant", 2), saved("a", "assistant", 3))
+        assertEquals(bubbles.ids(), mergeServerHistory(bubbles, server).bubbles.ids())
+    }
+
+    @Test
+    fun `중간에 멈춘 답은 새 글 뒤로 밀리지 않는다`() {
+        var bubbles = listOf(ChatBubble("q", true, "질문", createdAt = at(1)))
+        bubbles = applyDelta(bubbles, "a", "메일을 보낼", "task_a")
+        assertEquals(null, stopWriting(bubbles, at(2), "다른 일").last().createdAt)
+        bubbles = stopWriting(bubbles, at(2), "task_a")
+        bubbles = finalizeBubble(bubbles, "s", "예약 결과", createdAt = at(3))
+        val server = listOf(saved("q", "user", 1), saved("s", "assistant", 3))
+        assertEquals(listOf("q", "a", "s"), mergeServerHistory(bubbles, server).bubbles.ids())
+    }
+
+    @Test
+    fun `보낸 글이 서버 기록으로 먼저 들어왔으면 하나만 남는다`() {
+        val local = ChatBubble("u-1", true, "안녕")
         assertEquals(
-            "12월 27일 10:42",
-            conversationTimeLabel(Instant.parse("2026-12-27T01:42:00Z").toEpochMilli(), ZoneId.of("Asia/Seoul")),
+            listOf(ChatBubble("m1", true, "안녕", createdAt = at(1))),
+            confirmSent(listOf(local), "u-1", "m1", at(1)),
         )
+        val known = ChatBubble("m1", true, "안녕", createdAt = at(1))
+        assertEquals(listOf(known), confirmSent(listOf(known, local), "u-1", "m1", at(1)))
+    }
+
+    @Test
+    fun `날짜가 바뀌는 곳에만 이 기기 시간대로 날짜 줄을 넣는다`() {
+        val bubbles = listOf(
+            ChatBubble("m1", true, "밤", createdAt = Instant.parse("2026-12-26T14:59:00Z")),
+            ChatBubble("m2", false, "자정", createdAt = Instant.parse("2026-12-26T15:00:00Z")),
+            ChatBubble("m3", true, "아침", createdAt = Instant.parse("2026-12-26T23:00:00Z")),
+            ChatBubble("u-1", true, "보내는 중"),
+        )
+        val rows = chatRows(bubbles, ZoneId.of("Asia/Seoul"), LocalDate.of(2026, 12, 27))
+        assertEquals(
+            listOf("12월 26일 토요일", "m1", "12월 27일 일요일", "m2", "m3", "u-1"),
+            rows.map { if (it is ChatRow.Day) it.label else (it as ChatRow.Message).bubble.id },
+        )
+        assertEquals(rows.size, rows.map { it.key }.toSet().size)
+        assertEquals("2025년 12월 31일 수요일", dayLabel(LocalDate.of(2025, 12, 31), LocalDate.of(2026, 1, 1)))
+    }
+
+    @Test
+    fun `목록이 스스로 지키지 못하는 줄만 붙든다`() {
+        val chat = VisibleRow("chat:m1", 40)
+        val card = VisibleRow("approval:a", 500)
+        assertEquals(null, rowToHold(emptyList(), scrolling = false))
+        assertEquals(null, rowToHold(listOf(chat, VisibleRow("chat:m2", 90)), scrolling = false))
+        assertEquals(chat, rowToHold(listOf(VisibleRow("older", -8), VisibleRow("day:m1", 20), chat), scrolling = true))
+        assertEquals(card, rowToHold(listOf(chat, card), scrolling = false))
+        assertEquals(null, rowToHold(listOf(chat, card), scrolling = true))
+        assertEquals(null, rowToHold(listOf(card), scrolling = false))
+    }
+
+    @Test
+    fun `대화 id 가 없는 이벤트는 이 채팅의 것이 아니다`() {
+        assertFalse(isCurrentConversation("conv_main", null))
+        assertFalse(isCurrentConversation(null, null))
+    }
+
+    @Test
+    fun `옛 서버와 잠깐의 실패를 구분한다`() {
+        for (status in listOf(404, 405)) {
+            assertEquals(HistoryProblem.OldServer, historyProblem(RuntimeHttpException(status, ""), chatOpened = false))
+        }
+        assertEquals(HistoryProblem.Failed, historyProblem(RuntimeHttpException(404, ""), chatOpened = true))
+        assertEquals(HistoryProblem.Failed, historyProblem(RuntimeHttpException(503, ""), chatOpened = false))
+        assertEquals(HistoryProblem.Failed, historyProblem(IOException(), chatOpened = false))
     }
 }

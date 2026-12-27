@@ -13,16 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -32,13 +33,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.AttachmentProblem
 import com.openpickle.app.data.ChatConnectionEvent
-import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.MAX_ATTACHMENTS
-import com.openpickle.app.data.RecentConversation
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.data.RuntimeApiClient.ApprovalEventData
@@ -51,37 +51,47 @@ import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeApiClient.ToolStartedData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
-import com.openpickle.app.data.rememberConversation
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
-/** 히스토리 복원으로 한 번에 불러오는 메시지 수(서버 상한 500). */
-private const val HISTORY_LIMIT = 200
+/** 최근 글과 앞의 글을 한 번에 불러오는 수. */
+private const val HISTORY_PAGE = 50
+
+/** 맨 위까지 이만큼 남으면 앞의 글을 미리 불러온다. */
+private const val PRELOAD_ROWS = 5
+
+/** 알림이 가리키는 답을 찾으려고 앞의 글을 더 불러오는 횟수. */
+private const val SEEK_PAGES = 4
 
 /**
- * 채팅 + 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
+ * 하나뿐인 채팅과 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
  *
  * - 메시지 전송: REST POST /api/v1/chat/messages (202) 후 WS 로 chat.delta 수신.
  *   매 전송에 UUID `client_message_id` 를 붙이고(재시도는 같은 값), 실패한 초안은 따로 안내하며 입력은 잠그지 않는다.
- * - 대화 영속: 마지막 conversationId 와 최근 대화 목록을 [ChatSessionStore] 에 저장하고,
- *   첫 연결·재연결(`session.ready`) 때 `GET /api/v1/chat/messages` 로 서버 기록을 복원·병합한다.
- * - 다른 대화의 `chat.delta` / `chat.completed` 는 현재 conversationId 와 다르면 버린다.
+ * - 채팅은 서버에 하나뿐이다. id 는 `GET /api/v1/conversations/main` 에서 받고 이 기기에 저장하지 않는다.
+ * - 첫 연결·재연결(`session.ready`)과 앱으로 돌아올 때 최근 글을 다시 읽고, 위로 올리면 앞의 글을 이어 읽는다.
+ * - 뒤에서 도는 일의 `chat.delta` 등은 다른 conversation_id 로 오므로 버린다. 승인 요청은 어디서 와도 보인다.
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
+ * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
  */
 @Composable
 internal fun ChatScreen(
     apiClient: RuntimeApiClient,
-    sessionStore: ChatSessionStore,
     handoverClient: HandoverClient,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    openTask: String? = null,
+    onTaskOpened: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -91,17 +101,24 @@ internal fun ChatScreen(
     val files = remember(apiClient) { AttachmentFiles(context, apiClient) }
     LaunchedEffect(files) { files.clearOld() }
 
-    val initialSession = remember(sessionStore) { sessionStore.load() }
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
     // 카메라를 쓰는 동안 앱이 꺼져도 쓰던 글과 고른 파일을 남긴다.
     var input by rememberSaveable { mutableStateOf("") }
     var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
-    var conversationId by remember { mutableStateOf(initialSession.conversationId) }
-    var conversationViewVersion by remember { mutableStateOf(0L) }
-    var recentConversations by remember { mutableStateOf(initialSession.recent) }
-    var showConversationList by remember { mutableStateOf(false) }
+    var conversationId by remember { mutableStateOf<String?>(null) }
+    val readingHistory = remember { Mutex() }
+    var historyLoaded by remember { mutableStateOf(false) }
+    var historyProblem by remember { mutableStateOf<HistoryProblem?>(null) }
+    // readUntil 까지는 빠짐없이 읽었다. 그 뒤로 연결이 끊겨 다시 읽어야 하면 caughtUp 이 false 다.
+    var readUntil by remember { mutableStateOf<Instant?>(null) }
+    var caughtUp by remember { mutableStateOf(false) }
+    var olderCursor by remember { mutableStateOf<String?>(null) }
+    var olderFailed by remember { mutableStateOf(false) }
+    // 이 채팅에서 물어 도는 일. 뒤에서 도는 일과 구분한다.
+    val chatTasks = remember { mutableSetOf<String>() }
+    var online by remember { mutableStateOf(false) }
     var connection by remember { mutableStateOf(ConnectionStatus("실시간 연결 중…", ConnectionTone.Pending)) }
     var refreshConnection by remember { mutableStateOf(0) }
     var canRetryNow by remember { mutableStateOf(false) }
@@ -126,8 +143,32 @@ internal fun ChatScreen(
         }
     }
     val lastBubble = bubbles.lastOrNull()
-    val approvalCount = pendingApprovals.size
-    val tailIndex = approvalCount + bubbles.lastIndex
+    val rows = remember(bubbles) { chatRows(bubbles) }
+    val currentRows by rememberUpdatedState(rows)
+    val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
+
+    /** 목록에서 몇 번째 줄인지. 앞의 글을 불러오는 줄, 글과 날짜, 승인 카드 순서다. */
+    fun rowIndex(key: String): Int {
+        val head = if (olderCursor == null) 0 else 1
+        val row = currentRows.indexOfFirst { it.key == key }
+        if (row >= 0) return head + row
+        val card = pendingApprovals.keys.indexOfFirst { "$APPROVAL_KEY$it" == key }
+        return if (card >= 0) head + currentRows.size + card else -1
+    }
+
+    // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
+    val listed = remember(rows, olderCursor == null) { Any() }
+    val drawn = remember { arrayOf(listed) }
+    SideEffect {
+        if (drawn[0] !== listed && !followLatest) {
+            val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
+            rowToHold(visible, listState.isScrollInProgress)?.let { row ->
+                val index = rowIndex(row.key)
+                if (index >= 0) listState.requestScrollToItem(index, -row.offset)
+            }
+        }
+        drawn[0] = listed
+    }
     LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
             if (height > 0 && lastBubble != null && followLatest && !listState.isScrollInProgress) {
@@ -136,14 +177,23 @@ internal fun ChatScreen(
         }
     }
 
-    // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat below.
+    // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat above.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     var followBeforeApproval by remember { mutableStateOf(true) }
-    var readingBeforeApproval by remember { mutableStateOf<Pair<Any, Int>?>(null) }
+    var readingBeforeApproval by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    // 카드가 사라진 뒤에도 사라지기 직전에 보고 있었는지 알 수 있게, 카드가 있는 동안만 고친다.
+    var cardVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            pendingApprovals.isNotEmpty() to
+                listState.layoutInfo.visibleItemsInfo.any { it.key.toString().startsWith(APPROVAL_KEY) }
+        }.collect { (pending, visible) -> if (pending) cardVisible = visible }
+    }
     LaunchedEffect(pendingApprovals.keys) {
-        val arrived = (pendingApprovals.keys - shownApprovals).isNotEmpty()
-        val settled = shownApprovals.isNotEmpty() && pendingApprovals.isEmpty()
-        if (arrived && shownApprovals.isEmpty()) {
+        val before = shownApprovals
+        val arrived = (pendingApprovals.keys - before).isNotEmpty()
+        val settled = before.isNotEmpty() && pendingApprovals.isEmpty()
+        if (arrived && before.isEmpty()) {
             followBeforeApproval = followLatest
             readingBeforeApproval = null
         }
@@ -151,23 +201,24 @@ internal fun ChatScreen(
         if (arrived) {
             followLatest = false
             snapshotFlow { listState.isScrollInProgress }.first { !it }
+            val visible = listState.layoutInfo.visibleItemsInfo
             if (readingBeforeApproval == null) {
-                readingBeforeApproval = listState.layoutInfo.visibleItemsInfo
-                    .firstOrNull { it.key.toString().startsWith("chat:") }
-                    ?.let { it.key to it.offset }
+                readingBeforeApproval = visible.firstOrNull { it.key.toString().startsWith(CHAT_KEY) }
+                    ?.let { it.key.toString() to it.offset }
             }
-            listState.requestScrollToItem(0)
+            // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
+            if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
+                val index = rowIndex("$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}")
+                if (index >= 0) listState.requestScrollToItem(index)
+            }
         } else if (settled) {
-            // 카드가 아직 보일 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
+            // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
             // 승인이 만료되거나 다른 기기에서 처리돼도 읽던 자리를 끌어내리지 않는다.
-            val cardVisible = listState.firstVisibleItemIndex == 0 || !listState.canScrollForward
             if (resumeFollowing(followBeforeApproval, cardVisible)) {
                 followLatest = true
-            } else if (!followBeforeApproval && !listState.isScrollInProgress &&
-                listState.firstVisibleItemIndex == 0
-            ) {
+            } else if (!followBeforeApproval && cardVisible && !listState.isScrollInProgress) {
                 readingBeforeApproval?.let { (key, offset) ->
-                    val index = bubbles.indexOfFirst { "chat:${it.id}" == key }
+                    val index = rowIndex(key)
                     if (index >= 0) listState.requestScrollToItem(index, -offset)
                 }
             }
@@ -184,53 +235,106 @@ internal fun ChatScreen(
         }
     }
 
-    fun persist(conversation: String?, recent: List<RecentConversation> = recentConversations) {
-        conversationId = conversation
-        recentConversations = recent
-        sessionStore.save(conversation, recent)
-    }
+    suspend fun openChat(): String =
+        conversationId ?: apiClient.mainConversation().id.also { conversationId = it }
 
-    /** 서버의 대화 기록을 불러와 현재 말풍선에 병합한다. 보던 대화가 바뀌었으면 결과를 버린다. */
-    suspend fun syncHistory(target: String?) {
-        if (target == null) return
-        val page = try {
-            apiClient.listMessages(target, limit = HISTORY_LIMIT)
+    /** 최근 글을 다시 읽어 합친다. 못 본 사이 글이 많이 쌓였으면 여기서부터 앞으로 다시 이어 읽는다. */
+    suspend fun syncHistory() = readingHistory.withLock {
+        if (caughtUp) {
+            readUntil = bubbles.mapNotNull { it.createdAt }.maxOrNull()
+            caughtUp = false
+        }
+        try {
+            val page = apiClient.listMessages(openChat(), HISTORY_PAGE)
+            val gap = hasGap(readUntil, page.items)
+            val merge = mergeServerHistory(bubbles, page.items, gap)
+            bubbles = merge.bubbles
+            if (gap) {
+                olderCursor = page.nextCursor
+                olderFailed = false
+            }
+            // 미확인으로 남은 초안이 서버 기록에서 확인되면 안내 행을 지운다.
+            failedDraft?.let { draft -> if (draft.bubbleId in merge.confirmedLocalIds) failedDraft = null }
+            caughtUp = true
+            historyLoaded = true
+            historyProblem = null
         } catch (error: Exception) {
             if (error !is IOException && error !is IllegalArgumentException) throw error
-            return
+            historyProblem = historyProblem(error, chatOpened = conversationId != null)
         }
-        if (conversationId != target) return
-        val merge = mergeServerHistory(bubbles, page.items)
-        bubbles = merge.bubbles
-        // 미확인으로 남은 초안이 서버 기록에서 확인되면 안내 행을 지운다.
-        failedDraft?.let { draft -> if (draft.bubbleId in merge.confirmedLocalIds) failedDraft = null }
     }
 
-    fun startNewConversation() {
-        if (conversationId == null && bubbles.isEmpty() && failedDraft == null) return
-        conversationViewVersion++
-        bubbles = emptyList()
-        taskStatus = null
-        toolProgress = null
-        failedDraft = null
-        followLatest = true
-        persist(null)
+    /** 앞의 글을 한 번 더 불러온다. */
+    suspend fun loadOlder() = readingHistory.withLock {
+        val cursor = olderCursor ?: return@withLock
+        olderFailed = false
+        try {
+            val page = apiClient.listMessages(openChat(), HISTORY_PAGE, cursor)
+            bubbles = prependHistory(bubbles, page.items)
+            olderCursor = page.nextCursor
+        } catch (error: Exception) {
+            if (error !is IOException && error !is IllegalArgumentException) throw error
+            olderFailed = true
+        }
     }
 
-    fun openConversation(conversation: RecentConversation) {
-        showConversationList = false
-        if (conversation.id == conversationId) return
-        conversationViewVersion++
-        bubbles = emptyList()
-        taskStatus = null
-        toolProgress = null
-        failedDraft = null
-        followLatest = true
-        persist(
-            conversation.id,
-            rememberConversation(recentConversations, conversation.id, conversation.title, System.currentTimeMillis()),
-        )
-        scope.launch { syncHistory(conversation.id) }
+    // 툴 기록만 있어 보일 글이 없는 쪽이면 이어서 더 불러온다.
+    LaunchedEffect(olderCursor, olderFailed) {
+        if (olderCursor == null || olderFailed) return@LaunchedEffect
+        snapshotFlow {
+            listState.layoutInfo.totalItemsCount > 0 && listState.firstVisibleItemIndex < PRELOAD_ROWS &&
+                (!followLatest || listState.isScrollInProgress || !listState.canScrollForward)
+        }.first { it }
+        loadOlder()
+    }
+
+    LaunchedEffect(openTask, historyLoaded) {
+        if (openTask == null || !historyLoaded) return@LaunchedEffect
+        fun answer() = bubbles.lastOrNull { !it.fromUser && it.taskId == openTask }
+        if (answer() == null) syncHistory()
+        repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
+        answer()?.let { found ->
+            val index = snapshotFlow { rowIndex("$CHAT_KEY${found.id}") }.first { it >= 0 }
+            followLatest = found.id == bubbles.last().id
+            listState.requestScrollToItem(index)
+        }
+        onTaskOpened()
+    }
+
+    /** 대기 중인 승인과 최근 글을 서버에서 다시 읽는다. */
+    suspend fun syncChat() {
+        approvalsSynced = false
+        coroutineScope {
+            launch { syncHistory() }
+            launch { handovers.sync() }
+            try {
+                pendingApprovals = apiClient.listPendingApprovals().items
+                    .filter { it.status == "pending" }
+                    .associateBy { it.id }
+                approvalsSynced = true
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+            }
+        }
+        // 읽는 사이 연결이 끊겼으면 연결 상태를 덮어쓰지 않는다.
+        if (!online) return
+        val problem = historyProblem?.status ?: if (approvalsSynced) null else "승인 목록 확인 실패"
+        canRetryNow = problem != null
+        connection = if (problem == null) {
+            ConnectionStatus("실시간 연결됨", ConnectionTone.Connected)
+        } else {
+            ConnectionStatus("실시간 연결됨 · $problem", ConnectionTone.Failed)
+        }
+    }
+
+    // 앱을 떠난 사이 연결이 조용히 끊겼을 수 있다. 돌아오면 기다리지 않고 바로 다시 읽는다.
+    var away by remember { mutableStateOf(false) }
+    LifecycleStartEffect(Unit) {
+        if (away) {
+            away = false
+            if (online) scope.launch { syncChat() } else refreshConnection++
+        }
+        onStopOrDispose { away = true }
     }
 
     fun upload(draft: DraftFile) {
@@ -280,38 +384,23 @@ internal fun ChatScreen(
         text: String,
         attachments: List<FileDto>,
         clientMessageId: String,
-        targetConversation: String?,
     ) {
         sending = true
-        val targetView = conversationViewVersion
         scope.launch {
+            var chat: String? = null
             try {
-                val res = apiClient.sendMessage(text, targetConversation, clientMessageId, attachments.map { it.id })
-                val stillHere = conversationViewVersion == targetView && conversationId == targetConversation
-                if (stillHere) {
-                    // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
-                    bubbles = bubbles.map {
-                        if (it.id == bubbleId) it.copy(id = res.messageId, deliveryIssue = null) else it
-                    }
-                    taskStatus = "태스크 ${res.taskId} 접수됨"
-                    conversationId = res.conversationId
-                }
-                val title = text.ifBlank { attachments.first().name }
-                val recent = rememberConversation(recentConversations, res.conversationId, title, System.currentTimeMillis())
-                recentConversations = recent
-                sessionStore.save(conversationId, recent)
-                if (stillHere && targetConversation == null) {
-                    // 새 대화의 첫 스트리밍 이벤트가 이 응답보다 먼저 도착해 버렸을 수 있다.
-                    syncHistory(res.conversationId)
-                }
+                chat = openChat()
+                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
+                // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
+                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt))
+                taskStatus = "태스크 ${res.taskId} 접수됨"
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
-                if (conversationViewVersion != targetView || conversationId != targetConversation) return@launch
                 // A lost response is not proof the server missed the message. Never replay it here.
-                val issue = if (error is RuntimeHttpException && error.chatExplicitlyRejected) {
-                    ChatDeliveryIssue.Rejected
-                } else {
-                    ChatDeliveryIssue.Unconfirmed
+                val issue = when {
+                    chat == null -> ChatDeliveryIssue.NotSent
+                    error is RuntimeHttpException && error.chatExplicitlyRejected -> ChatDeliveryIssue.Rejected
+                    else -> ChatDeliveryIssue.Unconfirmed
                 }
                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
                 failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
@@ -330,7 +419,7 @@ internal fun ChatScreen(
         val bubbleId = "u-${nextLocalId++}"
         bubbles = bubbles + ChatBubble(bubbleId, true, text, attachments = attachments)
         followLatest = true
-        dispatchSend(bubbleId, text, attachments, newClientMessageId(), conversationId)
+        dispatchSend(bubbleId, text, attachments, newClientMessageId())
     }
 
     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
@@ -340,7 +429,7 @@ internal fun ChatScreen(
         failedDraft = null
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
-        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, conversationId)
+        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)
     }
 
     fun decide(approval: ApprovalDto, decision: String) {
@@ -377,6 +466,7 @@ internal fun ChatScreen(
 
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { update ->
+            if (update !is ChatConnectionEvent.Message) online = false
             val event = when (update) {
                 ChatConnectionEvent.Connecting -> {
                     approvalsSynced = false
@@ -402,30 +492,21 @@ internal fun ChatScreen(
             }
             when (event.type) {
                 "session.ready" -> {
-                    approvalsSynced = false
+                    online = true
                     connection = ConnectionStatus("실시간 연결됨 · 승인 확인 중…", ConnectionTone.Pending)
-                    try {
-                        pendingApprovals = apiClient.listPendingApprovals().items
-                            .filter { it.status == "pending" }
-                            .associateBy { it.id }
-                        approvalsSynced = true
-                        connection = ConnectionStatus("실시간 연결됨", ConnectionTone.Connected)
-                    } catch (error: Exception) {
-                        if (error !is IOException && error !is IllegalArgumentException) throw error
-                        connection = ConnectionStatus("실시간 연결됨 · 승인 목록 확인 실패", ConnectionTone.Failed)
-                        canRetryNow = true
-                    }
-                    handovers.sync()
-                    // 첫 연결과 재연결 모두, 저장된 대화의 서버 기록을 다시 맞춘다.
-                    syncHistory(conversationId)
+                    // 끊긴 사이 멈춘 답이 있으면 그 자리에 둔다. 아직 쓰는 중이면 이어서 온다.
+                    bubbles = stopWriting(bubbles, bubbles.mapNotNull { it.createdAt }.maxOrNull())
+                    syncChat()
                 }
                 "chat.accepted" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ChatAcceptedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            // 새 대화의 id 는 전송 응답에서만 받는다. 다른 기기가 시작한 대화일 수도 있다.
                             if (isCurrentConversation(conversationId, d.conversationId)) {
+                                chatTasks += d.taskId
                                 taskStatus = "태스크 ${d.taskId} 실행 중…"
+                                // 다른 기기에서 보낸 글이다. 이 이벤트에는 글이 없어 서버에서 읽는다.
+                                if (!sending && bubbles.none { it.id == d.messageId }) scope.launch { syncHistory() }
                             }
                         }
                 }
@@ -446,9 +527,9 @@ internal fun ChatScreen(
                                 // 답이 나오기 시작하면 진행 줄은 할 일이 끝났다.
                                 toolProgress = null
                                 bubbles = if (d.replace) {
-                                    finalizeBubble(bubbles, d.messageId, d.delta)
+                                    finalizeBubble(bubbles, d.messageId, d.delta, taskId = d.taskId)
                                 } else {
-                                    applyDelta(bubbles, d.messageId, d.delta)
+                                    applyDelta(bubbles, d.messageId, d.delta, d.taskId)
                                 }
                             }
                         }
@@ -458,9 +539,14 @@ internal fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
-                                bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
-                                taskStatus = "답변 수신됨"
-                                toolProgress = null
+                                bubbles = finalizeBubble(
+                                    bubbles, d.messageId, d.text, d.attachments, serverTime(event.ts) ?: Instant.now(), d.taskId,
+                                )
+                                // 뒤에서 끝난 일의 결과가 끼어든 것이면 지금 나오는 답의 상태 줄은 그대로 둔다.
+                                if (d.taskId in chatTasks) {
+                                    taskStatus = "답변 수신됨"
+                                    toolProgress = null
+                                }
                             }
                         }
                 }
@@ -468,7 +554,11 @@ internal fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<TaskEventData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            if (d.task.conversationId == null || d.task.conversationId == conversationId) {
+                            if (isCurrentConversation(conversationId, d.task.conversationId)) {
+                                chatTasks += d.task.id
+                                if (d.task.status == "failed" || d.task.status == "canceled") {
+                                    bubbles = stopWriting(bubbles, serverTime(event.ts) ?: Instant.now(), d.task.id)
+                                }
                                 // 실패·취소로 끝나면 chat.completed 가 오지 않는다. 진행 줄을 남기지 않는다.
                                 if (d.task.status == "completed" || d.task.status == "failed" || d.task.status == "canceled") {
                                     toolProgress = null
@@ -508,12 +598,15 @@ internal fun ChatScreen(
                 "error" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ErrorEventData>(data) }
                         .getOrNull()
+                        // 뒤에서 도는 일의 오류는 이 채팅의 답이 아니다. 알릴 것은 서버가 메시지로 보낸다.
+                        ?.takeIf { it.taskId == null || it.taskId in chatTasks }
                         ?.let { d ->
                             bubbles = bubbles + ChatBubble(
                                 id = "err-${nextLocalId++}",
                                 fromUser = false,
                                 text = "[오류] ${d.message}",
                                 isError = true,
+                                createdAt = serverTime(event.ts) ?: Instant.now(),
                             )
                         }
                 }
@@ -526,8 +619,6 @@ internal fun ChatScreen(
         ChatTopBar(
             connected = connection.tone == ConnectionTone.Connected,
             onOpenSettings = onOpenSettings,
-            onNewConversation = { startNewConversation() },
-            onOpenConversations = { showConversationList = true },
         )
         ConnectionStatusLine(connection, canRetryNow) {
             canRetryNow = false
@@ -535,13 +626,14 @@ internal fun ChatScreen(
         }
 
         // 승인 카드와 메시지를 함께 스크롤하고 승인 ID 별로 갱신한다.
-        if (conversationId == null && bubbles.isEmpty() && pendingApprovals.isEmpty()) {
+        val emptyText = if (historyLoaded) "메시지를 입력해 대화를 시작하세요." else historyProblem?.explanation.orEmpty()
+        if (bubbles.isEmpty() && pendingApprovals.isEmpty()) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "메시지를 입력해 대화를 시작하세요.",
+                    text = emptyText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -554,8 +646,19 @@ internal fun ChatScreen(
                 .fillMaxWidth(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
-            itemsIndexed(pendingApprovals.values.toList(), key = { _, it -> "approval:${it.id}" }, contentType = { _, _ -> "approval" }) { index, approval ->
-                Box(Modifier.padding(top = if (index == 0) 0.dp else 10.dp)) {
+            if (olderCursor != null) {
+                item(key = "older", contentType = "older") {
+                    OlderMessagesRow(failed = olderFailed, onRetry = { olderFailed = false })
+                }
+            }
+            items(rows, key = { it.key }, contentType = { (it as? ChatRow.Message)?.bubble?.fromUser }) { row ->
+                when (row) {
+                    is ChatRow.Day -> DayRow(row.label)
+                    is ChatRow.Message -> BubbleRow(row.bubble, files) { taskStatus = it }
+                }
+            }
+            items(pendingApprovals.values.toList(), key = { "$APPROVAL_KEY${it.id}" }, contentType = { "approval" }) { approval ->
+                Box(Modifier.padding(top = 10.dp)) {
                     ApprovalCard(
                         approval = approval,
                         availability = approvalAvailability(approval, approvalsSynced, approval.id in decidingIds, now),
@@ -564,9 +667,6 @@ internal fun ChatScreen(
                         onReject = { decide(approval, "reject") },
                     )
                 }
-            }
-            items(bubbles, key = { "chat:${it.id}" }, contentType = { it.fromUser }) { bubble ->
-                BubbleRow(bubble, files) { taskStatus = it }
             }
         }
 
@@ -613,6 +713,8 @@ internal fun ChatScreen(
     }
 
     HandoverScreen(handovers)
+    // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
+    LaunchedEffect(openTask) { if (openTask != null) handovers.close() }
 
     if (showAttach) {
         AttachSheet(
@@ -626,15 +728,6 @@ internal fun ChatScreen(
             },
             onFiles = { choose { pickFiles.launch(arrayOf("*/*")) } },
             onDismiss = { showAttach = false },
-        )
-    }
-
-    if (showConversationList) {
-        ConversationListDialog(
-            recent = recentConversations,
-            currentConversationId = conversationId,
-            onSelect = { openConversation(it) },
-            onDismiss = { showConversationList = false },
         )
     }
 }

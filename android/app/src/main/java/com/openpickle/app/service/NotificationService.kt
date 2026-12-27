@@ -16,7 +16,6 @@ import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.openpickle.app.data.ChatConnectionEvent
-import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.HandoverClient
@@ -142,7 +141,7 @@ class NotificationService : Service() {
                                 api.registerDevice(store.deviceId, Build.MODEL)
                                 state.registered = true
                             }
-                            inbox.sync { if (!onScreen(it, target)) notifications.show(it) }
+                            inbox.sync { if (!onScreen(it)) notifications.show(it) }
                             break
                         } catch (_: IOException) {
                             delay(attempt * 3_000L)
@@ -193,10 +192,9 @@ class NotificationService : Service() {
     }
 
     /** 앱에서 이미 보고 있는 내용이면 알림을 띄우지 않는다. 예약 알림은 늘 띄운다. */
-    private fun onScreen(notice: Notice, target: ConnectionSettings): Boolean = appVisible && when (notice.kind) {
-        NoticeKind.Approval, NoticeKind.Handover -> true
+    private fun onScreen(notice: Notice): Boolean = appVisible && when (notice.kind) {
+        NoticeKind.Approval, NoticeKind.Handover, NoticeKind.Answer -> true
         NoticeKind.Reminder -> false
-        NoticeKind.Answer -> ChatSessionStore(this, target.runtimeUrl).load().conversationId == notice.conversationId
     }
 
     private fun alarm() = getSystemService(AlarmManager::class.java)

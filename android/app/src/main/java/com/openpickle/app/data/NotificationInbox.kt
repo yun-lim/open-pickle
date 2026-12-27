@@ -19,6 +19,8 @@ internal data class Notice(
     val approvalId: String? = null,
     val expiresAt: Instant? = null,
     val handoverId: String? = null,
+    /** 이 알림을 만든 일. 알림을 누르면 채팅에서 같은 일의 답을 찾아 보여 준다. */
+    val taskId: String? = null,
 )
 
 /** 어디까지 받았는지. 서버가 바뀌면 처음부터 다시 센다. */
@@ -80,7 +82,8 @@ internal class NotificationInbox(
             )
         }
         val kind = if ("schedule_id" in item.payload) NoticeKind.Reminder else NoticeKind.Answer
-        return Notice(item.id, kind, item.title.removePrefix("스케줄 · "), item.body, conversationId)
+        val taskId = (item.payload["task_id"] as? JsonPrimitive)?.content
+        return Notice(item.id, kind, item.title.removePrefix("스케줄 · "), item.body, conversationId, taskId = taskId)
     }
 
     private fun instant(text: String): Instant? = try {

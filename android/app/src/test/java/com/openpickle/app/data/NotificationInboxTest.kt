@@ -119,6 +119,14 @@ class NotificationInboxTest {
     }
 
     @Test
+    fun `알림은 채팅에서 답을 찾을 일의 id 를 갖는다`() = runTest {
+        val payload = JsonObject(mapOf("schedule_id" to JsonPrimitive("sch"), "task_id" to JsonPrimitive("task_1")))
+        outbox += OutboxNotificationDto("1", title = "스케줄 · 빨래", payload = payload)
+        inbox(State()).sync(shown::add)
+        assertEquals(listOf("task_1"), shown.map { it.taskId })
+    }
+
+    @Test
     fun `a failed check is repeated from the same place`() = runTest {
         outbox += OutboxNotificationDto("1", approvalId = "open")
         val state = State()
