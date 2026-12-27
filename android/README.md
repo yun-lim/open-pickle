@@ -14,7 +14,7 @@ app/src/main/java/com/openpickle/app/
 ├── ui/ConnectionSettingsDialog.kt 서버 연결 설정 창
 ├── ui/ScheduleListDialog.kt       스케줄 목록, 켜고 끄기, 지우기, 지금 실행 (입력은 ScheduleEditor.kt)
 ├── ui/GoogleSheet.kt              Google 계정 연결 상태, 브라우저로 연결, 해제
-└── service/VoiceSessionService.kt 포그라운드 음성 세션 (Week 1 스텁)
+└── ui/Voice.kt                    받아쓰기
 ```
 
 ## 폰에 설치하기
@@ -33,6 +33,18 @@ CI 는 실행마다 다른 디버그 키로 서명합니다. "앱이 설치되�
 
 실기기를 USB 로 연결해 테스트할 때는 `adb reverse tcp:8000 tcp:8000` 을 실행하고 주소에 `http://127.0.0.1:8000` 을 넣습니다.
 
+## 말로 묻기
+
+입력 칸의 마이크를 누르고 말합니다. 말이 끊겨도 저절로 끝나거나 보내지 않습니다.
+
+- 중지를 누르면 받아쓴 글이 입력 칸에 들어가 고칠 수 있고, 전송을 누르면 바로 보냅니다. 답은 글로 옵니다.
+- 휴대폰에 설치된 음성 인식을 씁니다. 오픈 피클 서버에는 글만 갑니다. 음성 인식 앱(예: Google)은 소리를 자기 서버로 보낼 수 있습니다.
+- Android 13부터는 앱이 녹음한 소리를 음성 인식에 넘겨 한 번에 끝까지 듣습니다. 녹음한 소리는 저장하지 않습니다.
+- 넘긴 소리를 읽지 않는 음성 인식이나 Android 12 이하에서는 음성 인식이 직접 듣습니다. 말이 끊길 때마다 다시 시작해 소리가 날 수 있습니다.
+- 인터넷이 없으면, 휴대폰에 한국어가 설치된 기기 안 음성 인식으로 이어 듣습니다. 없으면 받아쓴 글을 남기고 알립니다.
+- 앱을 떠나거나 연결 설정을 열거나 1분 동안 말소리가 없으면 듣기를 멈추고, 그때까지 받아쓴 글은 입력 칸에 남깁니다.
+- 전송을 눌렀어도 마지막 말을 제때 다 옮기지 못하면 보내지 않습니다. 글을 입력 칸에 남기고 확인해 달라고 알립니다.
+
 ## 빌드
 
 ```bash
@@ -49,13 +61,12 @@ bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | 권한 | 이유 |
 | --- | --- |
 | `INTERNET`, `ACCESS_NETWORK_STATE` | 개인 런타임 통신 |
-| `RECORD_AUDIO` | 음성 세션 |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE` | 백그라운드 음성 세션 |
+| `RECORD_AUDIO` | 받아쓰기. 마이크를 처음 누를 때 묻는다 |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | 앱을 닫아도 알림 받기 |
 | `POST_NOTIFICATIONS` | 승인 요청/완료 알림 |
 | `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` | AR 글래스 BLE 허브 확장 포인트 (미사용이어도 동작) |
 
 ## Week 1 에서 아직 스텁인 것
 
-- `VoiceSessionService`: 포그라운드 알림·상태까지. 오디오 브리지(#12)가 생기면 화면에 버튼과 마이크 권한 요청을 다시 연결합니다.
 - `ChatScreen`: 채팅은 서버에 하나뿐입니다(`GET /api/v1/conversations/main` 이 있는 서버가 필요합니다). 실시간 연결 상태를 표시하고, 재연결하거나 앱으로 돌아오면 대기 승인과 최근 글을 다시 가져옵니다. 승인 결정과 채팅 전송은 자동으로 재시도하지 않습니다. 알림 리스너/outbox 폴링은 Day 7.
 - BLE 글래스 허브 없음 (Week 2).
