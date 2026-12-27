@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from app.agent import ANSWER_NOW, ANSWER_TOKENS, CREATE_FILE, SEARCH_OVER, WRAP_UP
+from app.agent import ANSWER_NOW, ANSWER_TOKENS, CREATE_FILE, NOT_AGAIN, SEARCH_OVER, WRAP_UP
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
@@ -211,3 +211,33 @@ def test_an_answer_without_a_file_does_not_get_more_steps(deepseek):  # noqa: F8
         deepseek, replies, with_file([]), "가까운 약국 찾아줘", agent_max_steps=3
     )
     assert answer == "답" and offered == [[*ALL, CREATE_FILE], FINISHING, []]
+
+
+@pytest.mark.parametrize("made_before", [True, False])
+def test_rewriting_near_the_limit_makes_the_file_exactly_once(deepseek, made_before):  # noqa: F811
+    names = ["search", CREATE_FILE] if made_before else ["search"]
+    calls = [
+        {"index": n, "id": f"call_{n}", "function": {"name": name, "arguments": "{}"}}
+        for n, name in enumerate(names)
+    ]
+    rewriting = sse(
+        {"choices": [{"delta": {"tool_calls": calls}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+    create = tool_reply(CREATE_FILE, tokens=1)
+    # 보지 못한 주소를 적어 한 번 다시 쓴다. 다시 쓰기 시작할 때 찾는 툴이 빠진다.
+    draft = text_reply("https://made.example/up 를 보고 정리했습니다")
+    replies = [tool_reply("search", tokens=1), *([create] if made_before else []), draft, rewriting,
+               *([] if made_before else [create]), text_reply("붙였습니다")]
+    made = []
+    answer, offered, sent = run_for_file(
+        deepseek, replies, with_file(made), agent_max_steps=5 if made_before else 4
+    )
+    assert answer.startswith("붙였습니다") and len(made) == 1 and len(sent) == 5
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"]
+    if made_before:
+        assert offered[3:] == [["screen", "save"], []]
+        assert told[-2:] == [SEARCH_OVER, NOT_AGAIN]
+    else:
+        assert offered[2:] == [FINISHING, FINISHING, []]
+        assert told[-2:] == [SEARCH_OVER, "만들었습니다"]
