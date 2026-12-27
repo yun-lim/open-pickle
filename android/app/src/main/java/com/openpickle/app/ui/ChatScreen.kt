@@ -418,7 +418,11 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
-                                bubbles = applyDelta(bubbles, d.messageId, d.delta)
+                                bubbles = if (d.replace) {
+                                    finalizeBubble(bubbles, d.messageId, d.delta)
+                                } else {
+                                    applyDelta(bubbles, d.messageId, d.delta)
+                                }
                             }
                         }
                 }

@@ -11,9 +11,29 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import SplitResult, unquote, urlsplit
+from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit
 
 _ELEMENT_LINK = re.compile(r"\[\d+\] link '.* -> (\S+)$")
+_ADDRESS = re.compile(r"https?://[^\s<>\"'`|\\]+", re.IGNORECASE)
+_KOREAN_TAIL = re.compile(r"[가-힣]+$")
+
+
+def find_addresses(text: str) -> list[str]:
+    """글에 적힌 주소. 문장부호와 마크다운 괄호는 뺀다."""
+    found = []
+    for url in _ADDRESS.findall(text):
+        while url and (url[-1] in ".,;:!?*_]}" or (url[-1] == ")" and url.count(")") > url.count("("))):
+            url = url[:-1]
+        found.append(url)
+    return found
+
+
+def _plain(url: str) -> SplitResult:
+    """%EC%84%9C 와 '서' 처럼 표기만 다른 주소를 같게 본다."""
+    parts = _split(url)
+    return parts._replace(
+        path=unquote(parts.path), query=unquote_plus(parts.query), fragment=""
+    )
 
 
 def _split(url: str) -> SplitResult:
@@ -30,6 +50,35 @@ class KnownAddresses:
     trusted_pages: tuple[str, ...] = ()
     user_text: str = ""
     links: set[SplitResult] = field(default_factory=set)
+    # 글에 적힌 것까지 본 주소 전부. 답의 링크가 진짜인지 볼 때만 쓰고 승인 판단에는 쓰지 않는다.
+    mentioned: set[SplitResult] = field(default_factory=set)
+
+    def add_text(self, text: str) -> None:
+        """모델이 본 글에 적힌 주소를 기억한다."""
+        for url in find_addresses(text):
+            for form in (url, _KOREAN_TAIL.sub("", url)):
+                try:
+                    self.mentioned.add(_plain(form))
+                except ValueError:
+                    continue
+
+    def seen(self, url: str) -> bool:
+        """답에 적은 주소를 실제로 봤는지. 사이트의 첫 화면은 보지 않았어도 된다."""
+        if not self.made_up(url):
+            return True
+        for form in (url, _KOREAN_TAIL.sub("", url)):
+            try:
+                address = _plain(form)
+            except ValueError:
+                return False
+            if not (address.path or address.query):
+                return True
+            asked = set(filter(None, address.query.split("&")))
+            for page in self.mentioned:
+                if (page.netloc, page.path) == (address.netloc, address.path):
+                    if asked <= set(page.query.split("&")):
+                        return True
+        return False
 
     def add_result(self, content: str) -> None:
         """브라우저 툴 결과에서 연 주소와 페이지에 걸린 링크를 기억한다."""

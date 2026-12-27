@@ -506,8 +506,7 @@ async def _run_chat(
     answer_from = 0
     answer = ""
 
-    async def on_text(delta: str) -> None:
-        streamed.append(delta)
+    async def send(delta: str, **extra: Any) -> None:
         await rt.publish(
             "chat.delta",
             {
@@ -515,8 +514,19 @@ async def _run_chat(
                 "task_id": task_id,
                 "message_id": message_id,
                 "delta": delta,
+                **extra,
             },
         )
+
+    async def on_text(delta: str) -> None:
+        streamed.append(delta)
+        await send(delta)
+
+    async def on_replace(text: str) -> None:
+        nonlocal answer_from
+        streamed[:] = [text] if text else []
+        answer_from = 0
+        await send(text, replace=True)
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         await rt.publish(
@@ -581,6 +591,7 @@ async def _run_chat(
             gate,
             history.messages,
             on_text,
+            on_replace,
             on_start,
             on_tool,
             rt.vault.redact,

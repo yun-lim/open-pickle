@@ -277,6 +277,8 @@ class RuntimeApiClient(
         @SerialName("task_id") val taskId: String,
         @SerialName("message_id") val messageId: String,
         val delta: String,
+        /** 서버가 답을 고쳐 썼다. 이어 붙이지 않고 지금까지의 글을 바꾼다. */
+        val replace: Boolean = false,
     )
 
     @Serializable

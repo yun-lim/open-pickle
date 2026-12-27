@@ -55,6 +55,8 @@ class Tool:
     assess: Callable[[dict[str, Any]], RiskLevel] | None = None
     # 승인 카드와 알림에 보일 짧은 제목. 모델용 설명(spec.description)은 사람에게 보이기엔 길다.
     title: str = ""
+    # 승인 없이도 무언가를 바꾸거나 만드는 툴. 위험도가 low 보다 높은 요청은 적지 않아도 그렇게 본다.
+    changes: bool = False
     # 결과에 웹페이지처럼 다른 사람이 쓴 글이 섞일 수 있다.
     returns_untrusted: bool = False
     # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
@@ -80,6 +82,8 @@ class ToolOutcome:
     approval_id: str | None = None
     # 사용자가 승인하지 않아 실행하지 않았다.
     denied: bool = False
+    # 읽기만 한 것이 아니라 무언가를 바꾸거나 만들었다.
+    changed: bool = False
     # 모델에 함께 보일 사진 (JPEG)
     images: tuple[bytes, ...] = ()
 

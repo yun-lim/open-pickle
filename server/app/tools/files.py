@@ -104,6 +104,7 @@ def build_file_tools(
             s.RiskLevel.LOW,
             create,
             title="파일 만들기",
+            changes=True,
         ),
         Tool(
             ToolSpec(
