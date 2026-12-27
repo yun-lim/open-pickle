@@ -7,7 +7,17 @@ import json
 import pytest
 
 from app.agent import ANSWER_ONLY, MUST_ACT_STEPS
-from app.answer_check import NOT_RUN, NOTHING_DONE, UNSEEN, Doubts, find_doubts, only_announces
+from app.answer_check import (
+    MAYBE_DONE,
+    NOT_RUN,
+    NOTHING_DONE,
+    UNCONFIRMED,
+    UNSEEN,
+    Doubts,
+    find_claim,
+    find_doubts,
+    only_announces,
+)
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.addresses import KnownAddresses, find_addresses
@@ -229,8 +239,120 @@ def test_an_action_that_may_have_happened_is_not_forced_again(deepseek):  # noqa
     client, sent = deepseek([tool_reply("add_event"), text_reply(LIE)])
     done = add_event(client, fails=True)
     text, _ = ask(client)
-    assert text.startswith(NOTHING_DONE) and len(done) == 1
+    assert text.startswith(f"{MAYBE_DONE} ") and f"일정을 등록했습니다. {UNCONFIRMED}" in text
+    assert NOTHING_DONE not in text and len(done) == 1
+    assert text.endswith("⚠️ add_event: 됐는지 확인하지 못함")
     assert not any("tool_choice" in request for request in sent)
+    note = sent[2]["messages"][-1]["content"]
+    assert "바로 다시 하지 않는다" in note and "실행되지 않았다" not in note
+
+
+def test_forcing_stops_when_the_forced_action_may_have_happened(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply(LIE), text_reply(LIE), tool_reply("add_event"), text_reply(LIE)])
+    done = add_event(client, fails=True)
+    text, _ = ask(client)
+    assert [request.get("tool_choice") for request in sent] == [None, None, "required", None]
+    assert text.startswith(MAYBE_DONE) and f"일정을 등록했습니다. {UNCONFIRMED}" in text
+    assert len(done) == 1
+
+
+@pytest.mark.parametrize(
+    ("replies", "warning", "mark"),
+    [([], NOTHING_DONE, NOT_RUN), ([tool_reply("add_event")], MAYBE_DONE, UNCONFIRMED)],
+    ids=["not done", "may be done"],
+)
+def test_the_notification_has_room_for_the_answer_after_the_warning(
+    deepseek, replies, warning, mark  # noqa: F811
+):
+    client, _ = deepseek([*replies, text_reply(f"일정을 등록했습니다. {'가' * 600}")])
+    add_event(client, fails=True)
+    text, _ = ask(client)
+    (item,) = wait_for_outbox(client, 1)
+    assert item["body"] == text[:500]
+    first, _, rest = item["body"].partition("\n\n")
+    assert first.startswith(warning) and len(first) < 100
+    assert rest.startswith(f"일정을 등록했습니다. {mark} 가")
+
+
+def test_an_action_cut_off_by_the_time_limit_may_have_happened(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply(LIE), tool_reply("slow_add")], agent_max_seconds=1.5)
+
+    async def hang(arguments):
+        await asyncio.sleep(30)
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("slow_add", "추가", {"type": "object"}), RiskLevel.LOW, hang, changes=True)
+    )
+    text, _ = ask(client)
+    assert text.startswith(MAYBE_DONE) and NOTHING_DONE not in text
+
+
+def test_what_the_second_look_found_is_kept_when_the_claim_is_dropped(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            text_reply(LIE),
+            looking("등록했습니다. 시각을 다시 볼게요."),
+            text_reply(LIE),
+            tool_reply("add_event"),
+            text_reply("등록했습니다."),
+        ]
+    )
+    done = add_event(client)
+    assert ask(client)[0] == "등록했습니다." and len(done) == 1
+    asked = len(sent[0]["messages"])
+    call, result = sent[3]["messages"][asked:]
+    assert sent[3]["messages"][:asked] == sent[0]["messages"]
+    assert call["tool_calls"][0]["function"]["name"] == "get_current_time" and not call["content"]
+    assert result["role"] == "tool" and result["content"]
+
+
+def test_the_made_up_tool_is_never_shown(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            text_reply(LIE),
+            text_reply(LIE),
+            tool_reply("add_event"),
+            only_answer("치과 일정을 등록했습니다."),
+        ]
+    )
+    add_event(client)
+    text, _ = ask(client)
+    assert text == "치과 일정을 등록했습니다." and len(sent) == 4
+    assert ANSWER_ONLY.name not in str(client.get("/api/v1/chat/messages").json())
+
+
+def test_an_empty_answer_after_forcing_falls_back_to_the_first_one(deepseek):  # noqa: F811
+    client, _ = deepseek(
+        [text_reply(LIE), text_reply(LIE), tool_reply("get_current_time"), text_reply("")],
+        agent_max_steps=4,
+    )
+    text, _ = ask(client)
+    assert text == f"{CORRECTED}\n\n- **제목**: 치과"
+
+
+@pytest.mark.parametrize(
+    ("text", "doubted"),
+    [
+        ("약 드실 시간이라고 알림을 보냈습니다.", False),
+        ("사용자에게 폰으로 알림을 보내 드렸습니다.", False),
+        ("알림 전송 완료!", False),
+        ("알림을 보냈습니다. 일정도 등록했습니다.", True),
+        ("엄마에게 알림을 보냈습니다.", True),
+        ("알림을 예약했습니다.", True),
+        ("메일을 보냈습니다.", True),
+    ],
+)
+def test_a_notice_may_say_it_was_sent(text, doubted):
+    known = KnownAddresses()
+    assert find_doubts(text, False, known).claim
+    doubts = find_doubts(text, False, known, is_notice=True)
+    assert bool(doubts) is doubted
+    assert f"알림을 보냈습니다. {NOT_RUN} 일정" not in doubts.settle(text)
+
+
+def test_an_answer_that_admits_it_does_not_know_is_not_called_false_later():
+    assert find_claim(LIE)
+    assert not find_claim(Doubts(claim="x", unsure=True).settle(LIE))
 
 
 @pytest.mark.parametrize(("steps", "requests"), [(2, 2), (3, 3)])

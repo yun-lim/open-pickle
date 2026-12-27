@@ -40,6 +40,10 @@ class ToolError(Exception):
     """
 
 
+class ToolUnsure(ToolError):
+    """요청을 보냈지만 답을 받지 못해 됐는지 알 수 없는 실패. 다시 하면 두 번 할 수 있다."""
+
+
 @dataclass(frozen=True)
 class ToolResult:
     """글과 함께 모델에 보일 사진(JPEG)이 있는 결과."""

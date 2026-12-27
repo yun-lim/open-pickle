@@ -10,6 +10,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from app.answer_check import MAYBE_DONE
 from app.connectors import CALENDAR_EVENTS, CALENDAR_LIST
 from app.tools.files import made_files
 from app.tools.registry import ToolError
@@ -325,3 +326,45 @@ def test_a_lost_task_reply_does_not_invite_a_duplicate(connected, google):  # no
     with pytest.raises(ToolError, match="tasks_list 로 확인"):
         run(connected, "tasks_add", title="우유")
     assert len(google.lists["list1"]["tasks"]) == 1
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("lost"), "503"])
+@pytest.mark.parametrize("looking_again", [False, True])
+def test_a_task_that_may_be_saved_is_not_added_again(deepseek, google, looking_again, failure):  # noqa: F811
+    add, said = tool_reply("tasks_add", '{"title": "우유"}'), text_reply("우유를 할 일에 추가했습니다.")
+    replies = [said, add, said, add, said] if looking_again else [add, said, said, add, said]
+    app, sent = deepseek(replies, **SETTINGS)
+    attach(app, google)
+    open_link(app, google)
+    if failure == "503":
+        handle = google.services["tasks.googleapis.com"]
+
+        def saved_but_503(request, url):
+            response = handle(request, url)
+            return httpx.Response(503) if request.method == "POST" else response
+
+        google.services["tasks.googleapis.com"] = saved_but_503
+    else:
+        google.fail_next = [None, failure]
+    result = wait_for_task(app, chat(app, "우유 사기 할 일에 추가해 줘")["task_id"], "completed")["result"]
+    assert len(google.lists["list1"]["tasks"]) == 1 and len(sent) == 3
+    assert result.startswith(MAYBE_DONE)
+    assert not any("tool_choice" in request for request in sent)
+    assert "tasks_list 로 확인한 뒤" in str(sent[2]["messages"])
+
+
+def test_an_approved_task_change_that_got_no_reply_is_recorded_as_unknown(deepseek, google):  # noqa: F811
+    arguments = {"task_id": "task1", "list_id": "list1", "title": "우유"}
+    google.lists["list1"]["tasks"]["task1"] = {"id": "task1", "title": "우유", "status": "needsAction"}
+    app, _ = deepseek(
+        [tool_reply("tasks_delete", json.dumps(arguments)), text_reply("지웠습니다.")], **SETTINGS
+    )
+    attach(app, google)
+    open_link(app, google)
+    task = wait_for_task(app, chat(app, "우유 지워 줘")["task_id"], "waiting_approval")
+    google.fail_next = [None, httpx.ReadTimeout("lost")]
+    decide(app, task["approval_id"], "approve")
+    failed = wait_for_task(app, task["id"], "failed")
+    assert "됐는지 알 수 없습니다" in failed["error"]
+    approval = app.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["execution"] == "unknown"

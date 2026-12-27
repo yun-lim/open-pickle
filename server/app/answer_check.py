@@ -16,6 +16,9 @@ REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
 UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
+# 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
+MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
+UNCONFIRMED = "(됐는지 확인하지 못함)"
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
@@ -31,6 +34,13 @@ _DONE = re.compile(
     rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|켰){_ENDING}"
     rf"|(?:보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려){_KEPT}{_ENDING}"
 )
+# 예약 실행의 답은 그대로 폰 알림이 되므로, 사용자에게 알림을 보냈다는 말은 맞는 말이다.
+_NOTICE_SENT = re.compile(
+    r"(?:알림|리마인더|푸시)(?:\s*메시지)?(?:을|를|도|이|가)?\s*(?:(?:폰으로|휴대폰으로|지금|바로)\s*)?"
+    rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
+    rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
+)
+_TO_SOMEONE_ELSE = re.compile(r"(?<!사용자)(?:에게|한테|께)\s")
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
 _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
@@ -58,6 +68,10 @@ class Doubts:
 
     claim: str = ""
     links: tuple[str, ...] = ()
+    # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
+    unsure: bool = False
+    # 이 답이 그대로 폰 알림이 된다.
+    is_notice: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.links)
@@ -65,7 +79,13 @@ class Doubts:
     def note(self, done: Iterable[str]) -> str:
         """모델에 보낼 확인 요청."""
         lines = ["[답 확인] 방금 쓴 답을 실제 기록과 맞춰 봤다. 사용자는 이 확인을 모른다."]
-        if self.claim:
+        if self.claim and self.unsure:
+            lines.append(
+                f'- 답에 "{self.claim}" 라고 적었지만, 무언가를 바꾸는 툴이 결과를 알려 주지 않고 끝나 됐는지 알 수 '
+                "없다. 이미 됐을 수 있으므로 바로 다시 하지 않는다. 확인할 툴이 있으면 먼저 확인해 되어 있지 않을 "
+                "때만 다시 하고, 확인할 수 없으면 됐는지 확인하지 못했다고 첫 문장에 밝힌다."
+            )
+        elif self.claim:
             titles = ", ".join(dict.fromkeys(done)) or "없음"
             lines.append(
                 f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
@@ -89,7 +109,12 @@ class Doubts:
             answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
             # 알림에는 앞부분만 보이므로 맨 앞에 적고, 했다고 한 문장마다 표시한다.
-            answer = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다.\n\n{_mark_claims(answer)}"
+            if self.unsure:
+                mark, warning = UNCONFIRMED, f"{MAYBE_DONE} 이미 됐을 수 있으니 다시 부탁하기 전에 확인해 주세요."
+            else:
+                mark = NOT_RUN
+                warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
+            answer = f"{warning}\n\n{_mark_claims(answer, mark, self.is_notice)}"
         return answer
 
 
@@ -111,8 +136,15 @@ def is_ok(answer: str) -> bool:
     return answer.strip(" \n.!'\"") == REVIEW_OK
 
 
-def find_doubts(answer: str, changed: bool, known: KnownAddresses) -> Doubts:
-    """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지이다."""
+def find_doubts(
+    answer: str,
+    changed: bool,
+    known: KnownAddresses,
+    *,
+    unsure: bool = False,
+    is_notice: bool = False,
+) -> Doubts:
+    """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, unsure 는 하다가 멈춘 것이 있는지이다."""
     links: dict[str, None] = {}
     cites = False
     for line in _CODE.sub(" ", answer).splitlines():
@@ -120,26 +152,33 @@ def find_doubts(answer: str, changed: bool, known: KnownAddresses) -> Doubts:
         links.update(
             (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
         )
-    return Doubts("" if changed else find_claim(answer), tuple(links))
+    claim = "" if changed else _first_claim(answer, is_notice)
+    return Doubts(claim, tuple(links), unsure, is_notice)
 
 
 def find_claim(answer: str) -> str:
-    """무언가를 했거나 하겠다고 말한 첫 문장."""
+    """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
+    return "" if MAYBE_DONE in answer else _first_claim(answer)
+
+
+def _first_claim(answer: str, is_notice: bool = False) -> str:
     sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
-    return next(filter(_claims, sentences), "").strip(" *#>-_")
+    return next((x for x in sentences if _claims(x, is_notice)), "").strip(" *#>-_")
 
 
-def _mark_claims(answer: str) -> str:
-    def mark(found: re.Match[str]) -> str:
+def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
+    def add_mark(found: re.Match[str]) -> str:
         said = found[0]
-        if said.startswith("```") or not _claims(_CODE.sub(" ", said)):
+        if said.startswith("```") or not _claims(_CODE.sub(" ", said), is_notice):
             return said
-        return f"{said.rstrip()} {NOT_RUN}"
+        return f"{said.rstrip()} {mark}"
 
-    return _SENTENCE_OR_BLOCK.sub(mark, answer).rstrip()
+    return _SENTENCE_OR_BLOCK.sub(add_mark, answer).rstrip()
 
 
-def _claims(sentence: str) -> bool:
+def _claims(sentence: str, is_notice: bool = False) -> bool:
+    if is_notice and not _TO_SOMEONE_ELSE.search(sentence):
+        sentence = _NOTICE_SENT.sub("", sentence)
     if _DONE.search(sentence):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)
