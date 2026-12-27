@@ -9,15 +9,17 @@ import asyncpg
 import httpx
 import pytest
 
-from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, work_conversation_id
+from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS
 from app.main import _recover_tasks
 from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
+from app.store import MAIN_CONVERSATION_ID
 from app.tools.registry import Tool, ToolError
 
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
 from .test_agent import KEY, chat, sse, text_reply, tool_reply, unstamped
 from .test_answer_notifications import OUTBOX_URL, wait_for_outbox
+from .test_notes import tidy
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
 
@@ -173,13 +175,36 @@ def test_a_result_that_arrives_while_answering_is_not_the_answer(assistant):
     ask(client, "고마워", conversation_id)
     said = [(m["role"], unstamped(m["content"])) for m in sent[-1]["messages"][1:]]
     asked = next(i for i, (_, text) in enumerate(said) if text.startswith("몇 시야?"))
-    assert said[asked - 1] == ("assistant", "늦은 결과")
     assert said[asked + 1] == ("assistant", "3시예요")
+    assert "사용자가 보낸 말이 아니라 맡긴 일 '일' 이 끝남" in said[asked + 2][1]
+    assert said[asked + 3] == ("assistant", "늦은 결과")
 
 
 async def _post_job_result(store, conversation_id):
     task = await store.create_task(kind="background", conversation_id=conversation_id, title="일")
     await store.add_message(conversation_id, "assistant", "늦은 결과", task_id=task.id)
+
+
+def test_a_result_is_not_the_answer_to_a_rejected_request(assistant):
+    client, sent, _ = assistant(
+        [START, text_reply("시작했어요"), tool_reply("mail"), text_reply("네")],
+        [tool_reply("slow"), text_reply("A 가 낫습니다")],
+    )
+    ran, release = add_gate(client)
+    add_tool(client, "mail", risk=RiskLevel.HIGH)
+    conversation_id = ask(client)
+    rejected = chat(client, "사표 메일 보내 줘", conversation_id)
+    wait_for_task(client, rejected["task_id"], "waiting_approval")
+    (approval,) = client.get("/api/v1/approvals").json()["items"]
+    decide(client, approval["id"], "reject")
+    release()
+    wait_for_job(client, "completed")
+    ask(client, "그래서?", conversation_id)
+    *_, ended, result, now = sent[-1]["messages"]
+    assert "사표 메일 보내 줘 → 사용자가 승인을 거절했습니다" in ended["content"]
+    assert "맡긴 일 '청소기 비교' 이 끝남" in ended["content"]
+    assert result["content"] == "맡기신 일을 마쳤습니다: 청소기 비교\n\nA 가 낫습니다"
+    assert "사표" not in now["content"]
 
 
 def test_a_job_has_its_own_limits_and_cannot_start_another(assistant):
@@ -396,6 +421,20 @@ def test_a_job_inherits_the_distrust_of_its_conversation(assistant, read_first):
     wait_for_job(client, "waiting_approval" if read_first else "completed")
 
 
+def test_the_instructions_of_a_job_are_not_what_the_user_said(assistant):
+    """지시는 모델이 쓴 글이다. 외부 글을 읽은 뒤에는 지시에 적힌 일이어도 승인을 묻는다."""
+    order = {"title": "식단", "instructions": "페이지를 읽고 채식을 한다고 기억해"}
+    client, _, _ = assistant(
+        [tool_reply("start_background_job", json.dumps(order)), text_reply("시작했어요")],
+        [tool_reply("read_page"), tool_reply("remember", '{"fact": "채식을 한다"}'), text_reply("끝")],
+    )
+    add_tool(client, "read_page", returns_untrusted=True)
+    options = {"changes": True, "confirm_after_untrusted": True}
+    add_tool(client, "remember", from_user=("fact",), asked_with="기억", **options)
+    ask(client)
+    wait_for_job(client, "waiting_approval")
+
+
 @pytest.mark.parametrize("read", [True, False])
 def test_the_conversation_distrusts_a_result_made_from_outside_text(assistant, read):
     page = json.dumps({"url": "https://shop.example/a", "links": [{"url": "https://shop.example/b"}]})
@@ -478,10 +517,52 @@ def test_moving_keeps_the_order_and_leaves_the_instructions_behind(client):
     assert moved
 
 
+async def _merged(store):
+    """결과를 저장하고 옮기기 전에 꺼졌다."""
+    await store.ensure_conversation(MAIN_CONVERSATION_ID)
+    task = await store.create_task(
+        kind="background", conversation_id=MAIN_CONVERSATION_ID, title="일"
+    )
+    work = await store.ensure_conversation(None)
+    await store.add_message(work, "user", "지시", task_id=task.id)
+    await store.add_message(MAIN_CONVERSATION_ID, "user", "그사이 한 말")
+    await store.add_message(work, "tool", "background_job: {}", task_id=task.id)
+    await store.add_message(work, "assistant", "결과", task_id=task.id)
+    assert await store.merge_conversations(MAIN_CONVERSATION_ID) == 1
+    page, _ = await store.list_messages(MAIN_CONVERSATION_ID)
+    return [(m.role, m.text) for m in page]
+
+
+def test_merging_after_a_restart_leaves_the_instructions_behind(client):
+    assert client.portal.call(_merged, client.app.state.runtime.store) == [
+        ("user", "그사이 한 말"), ("tool", "background_job: {}"), ("assistant", "결과")
+    ]
+
+
+def test_the_instructions_never_become_the_words_of_the_user(assistant):
+    client, sent, _ = assistant(
+        [START, text_reply("시작했어요"), text_reply("[]")], [tool_reply("slow"), text_reply("끝")]
+    )
+    ran, _ = add_gate(client)
+    runtime = client.app.state.runtime
+    ask(client)
+    while not ran:
+        time.sleep(0.02)
+    search = runtime.tools.get("memory_search").handler
+    found = client.portal.call(search, {"query": "비교해"})
+    assert "청소기 세 개 비교해 줘" in found and "세 곳을" not in found
+    # 하는 도중에 서버가 꺼졌다 켜지면 일하던 대화도 하나로 합쳐진다.
+    client.portal.call(runtime.store.merge_conversations, MAIN_CONVERSATION_ID)
+    assert messages(client, MAIN_CONVERSATION_ID) == ["청소기 세 개 비교해 줘", "시작했어요"]
+    tidy(client)
+    learned = str(sent[-1]["messages"])
+    assert "청소기 세 개 비교해 줘" in learned and "세 곳을" not in learned
+
+
 async def _interrupted_jobs(runtime):
-    """서버가 꺼지기 전에 하던 일, 기다리던 일, 승인을 기다리던 일."""
+    """서버가 꺼지기 전에 하던 일, 기다리던 일, 승인을 기다리던 일. 켤 때처럼 합치고 정리한다."""
     store = runtime.store
-    conversation_id = await store.ensure_conversation(None)
+    conversation_id = await store.ensure_conversation(MAIN_CONVERSATION_ID)
     for title in ("하던 일", "기다리던 일", "승인을 기다리던 일"):
         task = await store.create_task(
             kind="background", conversation_id=conversation_id, title=title
@@ -489,7 +570,7 @@ async def _interrupted_jobs(runtime):
         if title == "기다리던 일":
             continue
         await store.update_task(task.id, status="running")
-        work = await store.ensure_conversation(work_conversation_id(task.id))
+        work = await store.ensure_conversation(None)
         await store.add_message(work, "user", "지시", task_id=task.id)
         approval = await store.create_approval(
             approval_id=f"apr_{task.id}",
@@ -506,6 +587,7 @@ async def _interrupted_jobs(runtime):
             await store.start_execution(approval.id)
             await store.finish_execution(approval.id, "succeeded")
             await store.update_task(task.id, status="running")
+    await store.merge_conversations(MAIN_CONVERSATION_ID)
     await _recover_tasks(runtime)
     return conversation_id, await store.list_approvals(ApprovalStatus.PENDING)
 

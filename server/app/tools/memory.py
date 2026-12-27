@@ -146,6 +146,8 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
             who = "사용자" if asked else "비서"
             snippet = _snippet(message.text, terms)
             task = await store.get_task(message.task_id) if message.task_id else None
+            if asked and task is not None and task.kind == "background":
+                continue  # 지금 뒤에서 하는 일에 모델이 적은 지시다
             answer = (task and task.result or "") if asked else message.text
             said = said or not asked
             if asked and task is not None and task.error:
@@ -189,6 +191,8 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
             title="기억 저장",
             changes=True,
             confirm_after_untrusted=True,
+            from_user=("content", "memory_id"),
+            asked_with=r"기억|잊지|외워|외우|저장|메모|적어",
             optional=True,
         ),
         Tool(

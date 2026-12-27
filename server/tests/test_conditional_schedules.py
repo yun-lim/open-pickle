@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from app.store import MAIN_CONVERSATION_ID
+
 from .conftest import TOKEN
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
 from .test_runtime import receive_until
@@ -99,26 +101,34 @@ def test_the_verdict_counts_even_if_the_answer_fails(deepseek, status, notified,
     assert client.get(f"{SCHEDULES_URL}/{schedule['id']}").json()["enabled"] is not notified
 
 
+def shown(client):
+    """사용자와의 대화에 보이는 글."""
+    url = f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages"
+    items = client.get(url).json()["items"]
+    assert {m["role"] for m in items} <= {"assistant", "tool"}
+    return [m["text"] for m in items if m["role"] == "assistant"]
+
+
 def test_silent_checks_do_not_fill_the_conversation_list(deepseek):  # noqa: F811
     client, _ = deepseek(checks("not_met", "met", "not_met"))
     schedule = create_schedule(client, prompt="비 예보 확인", condition=CONDITION)
     run_due(client, schedule["id"], 3)
     (listed,) = client.get("/api/v1/conversations").json()["items"]
     (notice,) = outbox_items(client)
-    assert listed["id"] == notice["payload"]["conversation_id"]
-    assert listed["title"] == "비 예보 확인"
+    assert listed["id"] == notice["payload"]["conversation_id"] == MAIN_CONVERSATION_ID
+    assert shown(client) == ["확인 결과 met"]
     tasks = client.get("/api/v1/tasks").json()["items"]
     assert sorted(t["result"] for t in tasks) == ["확인 결과 met", *["확인 결과 not_met"] * 2]
 
 
-def test_a_manual_check_keeps_its_conversation(deepseek):  # noqa: F811
+def test_a_manual_check_always_shows_its_result(deepseek):  # noqa: F811
     client, _ = deepseek(checks("not_met"))
     schedule = create_schedule(client, condition=CONDITION)
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         run = client.post(f"{SCHEDULES_URL}/{schedule['id']}/run").json()
         assert receive_until(ws, "schedule.updated")[-1]["data"]["notified"] is False
-    listed = client.get("/api/v1/conversations").json()["items"]
-    assert [c["id"] for c in listed] == [run["conversation_id"]]
+    assert run["conversation_id"] == MAIN_CONVERSATION_ID
+    assert shown(client) == ["확인 결과 not_met"]
 
 
 async def _set(event):

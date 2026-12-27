@@ -1,7 +1,7 @@
 """맡긴 일: 몇 분 걸릴 부탁을 작업용 대화에서 따로 하고, 끝나면 맡긴 대화로 결과를 옮긴다.
 
 실행은 채팅과 같은 길(main._run_chat)을 지나 승인, 외부 글 규칙, 실행 기록이 그대로 적용된다. 여기서는
-차례와 취소, 모델이 쓰는 툴만 다룬다. 지시는 메모리에만 두며, 서버가 다시 시작하면 이어서 하지 않는다.
+차례와 취소, 모델이 쓰는 툴만 다룬다. 서버가 다시 시작하면 이어서 하지 않는다.
 """
 from __future__ import annotations
 
@@ -110,11 +110,6 @@ class Job:
         links = [url for url in find_addresses(reply) if not self.origin.known.made_up(url)]
         page = {"title": self.title, "links": [{"url": url} for url in dict.fromkeys(links)]}
         return f"{JOB_RECORD}: {json.dumps(page, ensure_ascii=False)}"
-
-
-def work_conversation_id(task_id: str) -> str:
-    """일을 하는 동안만 쓰는 대화. 재시작한 뒤에도 태스크에서 찾아 지울 수 있게 정한다."""
-    return f"work_{task_id}"
 
 
 def job_report(title: str, body: str, *, failure: str = "", question: str = "") -> str:
