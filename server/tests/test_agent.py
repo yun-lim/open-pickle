@@ -149,11 +149,12 @@ def test_stub_is_used_only_without_a_key(make_client):
     ("reply", "limits", "expected", "requests"),
     [
         (tool_reply("get_current_time"), {"agent_max_steps": 2}, "2단계", 2),
-        (tool_reply("get_current_time", tokens=60), {"agent_max_tokens": 100}, "토큰", 2),
+        (tool_reply("get_current_time", tokens=60), {"agent_max_tokens": 100}, "토큰", 3),
         (text_reply("긴 답", finish="length"), {}, "토큰", 1),
-        (tool_reply("no_such_tool"), {}, "3번 반복", 3),
-        (tool_reply("get_current_time", "not json"), {}, "3번 반복", 3),
-        (tool_reply("get_current_time", '{"timezone": "../etc"}'), {}, "3번 반복", 3),
+        # 세 번 실패하면 그 툴을 빼고 한 번 더 묻는다. 그래도 부르면 멈춘다.
+        (tool_reply("no_such_tool"), {}, "3번 반복", 4),
+        (tool_reply("get_current_time", "not json"), {}, "3번 반복", 4),
+        (tool_reply("get_current_time", '{"timezone": "../etc"}'), {}, "3번 반복", 4),
     ],
 )
 def test_limits_stop_the_task(deepseek, reply, limits, expected, requests):
