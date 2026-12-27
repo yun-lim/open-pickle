@@ -1,4 +1,4 @@
-"""계산 툴. 모델이 암산한 금액과 날짜는 틀리기 쉬워, 식을 받아 서버가 계산한다.
+"""계산 툴. 모델이 암산한 금액과 날짜, 시각은 틀리기 쉬워, 식을 받아 서버가 계산한다.
 
 식은 여기 적은 문법만 읽는다. 파이썬 코드로 실행하지 않는다.
 """
@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import (
     ROUND_CEILING,
@@ -38,6 +39,7 @@ MAX_VALUE = Decimal(10) ** 30
 # 답에 적는 소수점 아래 자릿수. 넘으면 반올림하고 '약' 을 붙인다. 아주 작은 값은 0 으로 보이지 않게 더 적는다.
 SHOWN_PLACES = 10
 MAX_PLACES = 40
+DAY = 24 * 60
 
 _CONTEXT = Context(prec=80, traps=[DivisionByZero, InvalidOperation, Overflow, Underflow])
 # 1 / 3 * 3 처럼 나누다 생긴 끝자리 차이는 없는 것으로 본다.
@@ -46,11 +48,21 @@ _WEEKDAYS = "월화수목금토일"
 _SAME_SIGNS = str.maketrans({"×": "*", "÷": "/", "−": "-", "–": "-"})
 _TOKEN = re.compile(
     r"\s*(?:(?P<date>(?:19|20|21)\d\d-\d{1,2}-\d{1,2}(?![\d.]))"
+    r"|(?P<clock>\d{1,2}:\d\d(?![\d:.]))|(?P<unit>시간|분)"
     r"|(?P<number>\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
     r"|(?P<name>[A-Za-z]+)|(?P<sign>\*\*|[-+*/^%(),]))"
 )
 
-Value = Decimal | date
+
+@dataclass(frozen=True)
+class Minutes:
+    """분으로 센 시간. clock 이면 그날 0시부터 센 시각이라, 하루를 넘으면 다음 날이다."""
+
+    count: Decimal
+    clock: bool = False
+
+
+Value = Decimal | date | Minutes
 
 
 def _round(how: str) -> Callable[..., Decimal]:
@@ -83,6 +95,8 @@ class _Reader:
         self.at = self.depth = self.calls = 0
         # 방금 읽은 항이 10% 처럼 퍼센트로만 적은 값인지
         self.percent = False
+        # 07:00 - 23:30 처럼 끝난 시각이 더 일러 다음 날로 보았는지
+        self.overnight = False
         end = 0
         text = text.rstrip()
         while end < len(text):
@@ -119,14 +133,16 @@ class _Reader:
                 # 계산기마다 뜻이 달라 짐작하지 않는다.
                 raise ToolError("'값 + 10%' 는 뜻이 갈립니다. '값 * (1 + 10%)' 처럼 적으세요")
             self.percent = self.percent and left_percent
+            clocks = [isinstance(v, Minutes) and v.clock for v in (value, right)]
             value = _add(value, right, sign)
+            if all(clocks) and isinstance(value, Minutes) and -DAY < value.count < 0:
+                value, self.overnight = Minutes(value.count + DAY), True
         return value
 
     def products(self) -> Value:
         value = self.signed()
         while sign := self.take("*", "/"):
-            left, right = _number(value), _number(self.signed())
-            value = _checked(left * right if sign == "*" else left / right)
+            value = _multiply(value, self.signed(), sign)
             self.percent = False
         return value
 
@@ -166,10 +182,28 @@ class _Reader:
                 raise ToolError("함수 안의 숫자에는 쉼표를 넣지 말고, 값 사이는 ', ' 로 띄우세요")
             if len(text.replace(",", "").replace(".", "")) > MAX_DIGITS:
                 raise ToolError(f"숫자는 {MAX_DIGITS}자리까지 적을 수 있습니다")
-            return Decimal(text.replace(",", ""))
+            return self.length(Decimal(text.replace(",", "")))
+        if kind == "clock":
+            hour, minute = map(int, text.split(":"))
+            if minute > 59 or hour * 60 + minute > DAY:
+                raise ToolError(f"없는 시각입니다: {text}")
+            return Minutes(Decimal(hour * 60 + minute), clock=True)
         if kind == "name":
             return self.today if text.lower() == "today" else self.function(text.lower())
         raise ToolError(f"'{text}' 앞에 값이 없습니다" if text else "식이 끝나지 않았습니다")
+
+    def length(self, number: Decimal) -> Value:
+        """수 뒤에 시간이나 분이 붙었으면 걸리는 시간으로 읽는다. '1시간 20분' 은 한 값이다."""
+        kinds = [kind for kind, _ in self.tokens[self.at : self.at + 3]]
+        if kinds[:1] != ["unit"]:
+            return number
+        unit = self.tokens[self.at][1]
+        self.at += 1
+        if unit == "분":
+            return Minutes(number)
+        hours = Minutes(number * 60)
+        more = kinds[1:] == ["number", "unit"] and self.tokens[self.at + 1][1] == "분"
+        return _add(hours, self.single(), "+") if more else hours
 
     def function(self, name: str) -> Decimal:
         if name not in _FUNCTIONS or not self.take("("):
@@ -190,6 +224,8 @@ class _Reader:
 def _number(value: Value) -> Decimal:
     if isinstance(value, date):
         raise ToolError("날짜는 날짜끼리 빼거나 날수를 더하고 뺄 수만 있습니다")
+    if isinstance(value, Minutes):
+        raise ToolError("시각이나 시간은 여기에 쓸 수 없습니다. 시간은 + 로 더하고, 수로 바꾸려면 1분이나 1시간으로 나누세요")
     return value
 
 
@@ -205,7 +241,33 @@ def _power(base: Decimal, exponent: Decimal) -> Decimal:
     return _checked(base**exponent)
 
 
+def _multiply(left: Value, right: Value, sign: str) -> Value:
+    if any(isinstance(value, Minutes) and value.clock for value in (left, right)):
+        raise ToolError("시각은 곱하거나 나눌 수 없습니다. 걸리는 시간은 '1시간 30분' 처럼 적으세요")
+    if sign == "/" and isinstance(left, Minutes) and isinstance(right, Minutes):
+        return _checked(left.count / right.count)
+    if sign == "*" and isinstance(right, Minutes):
+        left, right = right, left
+    if isinstance(left, Minutes):
+        return Minutes(_number(_multiply(left.count, right, sign)))
+    left, right = _number(left), _number(right)
+    return _checked(left * right if sign == "*" else left / right)
+
+
+def _add_minutes(left: Value, right: Value, sign: str) -> Minutes:
+    if not isinstance(left, Minutes) or not isinstance(right, Minutes):
+        raise ToolError("시각과 시간에는 '35분', '1시간 20분' 처럼 단위를 적은 시간만 더하거나 뺄 수 있습니다")
+    if sign == "+" and left.clock and right.clock:
+        raise ToolError("시각끼리는 더할 수 없습니다. 걸리는 시간은 '1시간 30분' 처럼 적으세요")
+    if sign == "-" and right.clock and not left.clock:
+        raise ToolError("걸리는 시간에서 시각을 뺄 수 없습니다")
+    count = left.count + right.count if sign == "+" else left.count - right.count
+    return Minutes(_checked(count), clock=left.clock != right.clock)
+
+
 def _add(left: Value, right: Value, sign: str) -> Value:
+    if isinstance(left, Minutes) or isinstance(right, Minutes):
+        return _add_minutes(left, right, sign)
     if isinstance(left, date) and isinstance(right, date):
         if sign == "+":
             raise ToolError("날짜끼리는 더할 수 없습니다")
@@ -225,16 +287,41 @@ def _add(left: Value, right: Value, sign: str) -> Value:
         raise ToolError("날짜가 계산할 수 있는 범위를 벗어났습니다") from None
 
 
+def _near(value: Decimal, places: int) -> tuple[Decimal, str]:
+    """소수점 아래 places 자리로 맞춘 값과, 그러느라 값이 달라졌으면 붙일 '약'."""
+    near = value.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+    return near, "" if abs(near - value) <= abs(value) * _TINY else "약 "
+
+
+def _plain(value: Decimal) -> str:
+    text = f"{value:,f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
+def _shown_minutes(value: Minutes) -> str:
+    near, about = _near(value.count, 0 if value.clock else 2)
+    if not value.clock:
+        hours, minutes = divmod(abs(near), 60)
+        parts = [f"{hours:,f}시간"] * (hours > 0) + [f"{_plain(minutes)}분"] * (minutes > 0)
+        return f"{about}{'-' if near < 0 else ''}{' '.join(parts) or '0분'}"
+    minutes = near % DAY
+    minutes += DAY if minutes < 0 else 0
+    days = (near - minutes) / DAY
+    names = {0: "", 1: " (다음 날)", -1: " (전날)"}
+    day = names.get(int(days), f" ({abs(days):,f}일 {'뒤' if days > 0 else '전'})")
+    return f"{about}{int(minutes) // 60:02}:{int(minutes) % 60:02}{day}"
+
+
 def _shown(value: Value) -> str:
     if isinstance(value, date):
         return f"{value.isoformat()} ({_WEEKDAYS[value.weekday()]}요일)"
+    if isinstance(value, Minutes):
+        return _shown_minutes(value)
     places = min(max(SHOWN_PLACES, SHOWN_PLACES - 1 - value.adjusted()), MAX_PLACES)
-    near = value.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
-    text = f"{near:,f}"
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    exact = abs(near - value) <= abs(value) * _TINY
-    return f"{'' if exact else '약 '}{'0' if text == '-0' else text}"
+    near, about = _near(value, places)
+    return about + _plain(near)
 
 
 def calculate(expression: str, today: date) -> str:
@@ -243,7 +330,9 @@ def calculate(expression: str, today: date) -> str:
         raise ToolError(f"식은 {MAX_CHARS}자까지 적을 수 있습니다. 나누어 적으세요")
     with localcontext(_CONTEXT):
         try:
-            return _shown(_Reader(expression.translate(_SAME_SIGNS), today).result())
+            reader = _Reader(expression.translate(_SAME_SIGNS), today)
+            text = _shown(reader.result())
+            return text + " (자정을 넘긴 것으로 계산)" * reader.overnight
         except DivisionByZero:
             raise ToolError("0 으로 나눌 수 없습니다") from None
         except DecimalException:
@@ -273,13 +362,17 @@ def build_calculator_tool() -> Tool:
         spec=ToolSpec(
             name="calculate",
             description=(
-                "식을 정확히 계산한다. 돈·비율·날짜 계산은 암산하지 말고 이 툴로 먼저 계산한 뒤 답한다. "
+                "식을 정확히 계산한다. 돈·비율·날짜·시각 계산은 암산하지 말고 이 툴로 먼저 계산한 뒤 답한다. "
                 "필요한 식을 한 번에 모두 적는다. "
                 "사칙연산(+ - * /), 거듭제곱(^), 괄호, 퍼센트(20% 는 0.2), sum(값, …), avg(값, …), "
                 "round(값, 자리), floor(값, 자리), ceil(값, 자리)를 쓴다. 자리는 소수점 아래 자릿수이고, "
                 "10원 단위는 -1, 100원 단위는 -2 이다. "
                 "날짜는 YYYY-MM-DD 로 적고 today 는 한국의 오늘이다. '날짜 - 날짜' 는 며칠 차이인지, "
-                "'날짜 + 100' 은 100일 뒤의 날짜와 요일을 돌려준다. 날짜만 적으면 요일을 알려 준다."
+                "'날짜 + 100' 은 100일 뒤의 날짜와 요일을 돌려준다. 날짜만 적으면 요일을 알려 준다. "
+                "시각은 24시간으로 HH:MM, 걸리는 시간은 35분이나 1시간 20분처럼 적는다. "
+                "'11:00 + 35분' 은 시각을, '19:10 - 11:20' 은 걸린 시간을 돌려준다. "
+                "'06:30 - 23:50' 처럼 앞 시각이 이르면 다음 날로 본다. "
+                "걸린 시간에 시급을 곱할 때는 '(18:00 - 09:00) / 1시간 * 12000' 처럼 적는다."
             ),
             parameters={
                 "type": "object",
@@ -289,8 +382,9 @@ def build_calculator_tool() -> Tool:
                         "items": {"type": "string", "maxLength": MAX_CHARS},
                         "minItems": 1,
                         "maxItems": MAX_EXPRESSIONS,
-                        "description": "계산할 식. 단위와 숫자의 쉼표는 뺀다. 예: "
-                        '["59000 * (1 - 15%)", "ceil(83000 / 3, -1)", "2027-05-05 - today"]',
+                        "description": "계산할 식. 돈의 단위와 숫자의 쉼표는 뺀다. 예: "
+                        '["59000 * (1 - 15%)", "ceil(83000 / 3, -1)", "2027-05-05 - today", '
+                        '"14:20 - 50분"]',
                     }
                 },
                 "required": ["expressions"],
