@@ -68,7 +68,7 @@ def test_denying_a_page_still_answers(deepseek):  # noqa: F811
     task = wait_for_task(client, accepted["task_id"], "waiting_approval")
     decide(client, task["approval_id"], "reject")
     result = wait_for_task(client, accepted["task_id"], "completed")["result"]
-    assert result.startswith("끝") and "browser_open_url: 승인하지 않아 하지 않음" in result
+    assert result.startswith("끝") and "웹페이지 읽기: 승인하지 않아 하지 않음" in result
 
 
 def test_denying_the_requested_action_itself_ends_the_task(deepseek):  # noqa: F811

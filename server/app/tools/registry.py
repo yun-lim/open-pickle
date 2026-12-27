@@ -91,6 +91,11 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def title(self, name: str) -> str:
+        """사용자에게 보일 이름."""
+        tool = self._tools.get(name)
+        return (tool and tool.title) or name
+
     def returns_untrusted(self, name: str) -> bool:
         """등록되지 않은 툴이 남긴 기록은 출처를 알 수 없으므로 외부 글로 본다."""
         tool = self._tools.get(name)
