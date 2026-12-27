@@ -50,11 +50,13 @@ class Deep(smoke.Device):
         emit("approval.requested", dict(approval=approval("a-idle"))); time.sleep(2)
         self.check(self.card(), "approval that arrives while reading is shown"); self.shot("12-approval-idle")
         emit("approval.resolved", dict(approval=approval("a-idle", "rejected"))); time.sleep(2); now = self.rows()
-        self.check(bool(set(now) & set(after)), "reader returns to the same rows after the approval", rows=sorted(now)[:4], before=sorted(after)[:4])
+        same = {r: now[r] - after[r] for r in set(now) & set(after)}
+        self.check(len(same) > 5 and max(map(abs, same.values())) < 60, "reader returns to the same rows after the approval", rows=sorted(now)[:4], before=sorted(after)[:4], moved=sorted(set(same.values())))
+        self.bottom(); self.swipe(.45, .6, 60); time.sleep(4); self.check(True, "where the same fling ends without an approval", rows=sorted(self.rows())[:3])
         # 3. 손을 뗀 뒤 목록이 아직 미끄러지는 중에 승인이 온다
         for n in range(3):
             self.bottom(); start = self.rows()
-            self.swipe(.3, .75, 60); emit("approval.requested", dict(approval=approval(f"a-fling-{n}"))); time.sleep(4)
+            self.swipe(.45, .6, 60); emit("approval.requested", dict(approval=approval(f"a-fling-{n}"))); time.sleep(4)
             self.check(self.card(), f"approval that arrives during a fling is shown ({n + 1})", start=sorted(start)[-1:], rows=sorted(self.rows())[:2])
             if n == 0: self.shot("13-approval-fling")
             emit("approval.resolved", dict(approval=approval(f"a-fling-{n}", "rejected"))); time.sleep(1)

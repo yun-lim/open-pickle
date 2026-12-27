@@ -2,7 +2,7 @@
 cd "$(dirname "$0")/.."
 adb wait-for-device
 adb shell settings put secure show_ime_with_hard_keyboard 1
-for v in head fix base; do
+for v in head fix; do
   d=emu44/out/$v; mkdir -p "$d"
   adb uninstall com.openpickle.app >/dev/null 2>&1
   adb install -r emu44/apk/$v.apk
