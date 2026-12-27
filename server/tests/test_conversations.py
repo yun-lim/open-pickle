@@ -15,10 +15,12 @@ MESSAGE_KEYS = {"id", "conversation_id", "role", "text", "task_id", "created_at"
 
 def test_conversation_list_is_newest_first_and_restorable(make_client):
     client = make_client()
-    first = client.post("/api/v1/chat/messages", json={"text": "첫 대화야"}).json()
+    body = {"text": "첫 대화야", "conversation_id": "conv_a"}
+    first = client.post("/api/v1/chat/messages", json=body).json()
     wait_for_task(client, first["task_id"], "completed")
     conv_a = first["conversation_id"]
-    second = client.post("/api/v1/chat/messages", json={"text": "두 번째 대화야"}).json()
+    body = {"text": "두 번째 대화야", "conversation_id": "conv_b"}
+    second = client.post("/api/v1/chat/messages", json=body).json()
     wait_for_task(client, second["task_id"], "completed")
     conv_b = second["conversation_id"]
     assert conv_a != conv_b

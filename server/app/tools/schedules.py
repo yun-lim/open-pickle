@@ -361,5 +361,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             title="스케줄 끄기",
             changes=True,
             confirm_after_untrusted=True,
+            # schedule_id 는 check 가 이름과 맞춰 본다.
+            from_user=("current_title",),
         ),
     ]

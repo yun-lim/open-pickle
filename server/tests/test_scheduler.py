@@ -502,8 +502,7 @@ def test_manual_run_executes_and_notifies(client):
     messages = client.get(
         "/api/v1/chat/messages", params={"conversation_id": run["conversation_id"]}
     ).json()["items"]
-    assert [m["role"] for m in messages] == ["user", "assistant"]
-    assert messages[0]["text"] == "안녕"
+    assert [(m["role"], m["text"]) for m in messages] == [("assistant", task["result"])]
 
     items = wait_for_outbox(client, 1)
     assert items[0]["kind"] == "chat_completed"

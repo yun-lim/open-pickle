@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -19,6 +20,7 @@ from .store import (
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
+    ConversationNotes,
     CursorNotFound,
     ScheduleNotFound,
     ToolUsage,
@@ -118,6 +120,12 @@ CREATE TABLE IF NOT EXISTS chat_requests (
     run_id            TEXT NOT NULL,
     created_at        TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (conversation_id, client_message_id)
+);
+CREATE TABLE IF NOT EXISTS conversation_notes (
+    conversation_id   TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    summary           TEXT NOT NULL DEFAULT '',
+    summarized_until  TIMESTAMPTZ,
+    learned_until     TIMESTAMPTZ
 );
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
@@ -387,7 +395,15 @@ class PostgresStore:
 
     async def merge_conversations(self, conversation_id: str) -> int:
         async with self.pool.acquire() as conn, conn.transaction():
-            for table in ("messages", "chat_requests", "tasks", "approvals"):
+            # 태스크가 없는 사용자 글은 스케줄이 스스로 보낸 지시라서 대화와 함께 지운다.
+            await conn.execute(
+                """
+                UPDATE messages SET conversation_id = $1
+                WHERE conversation_id <> $1 AND (role <> 'user' OR task_id IS NOT NULL)
+                """,
+                conversation_id,
+            )
+            for table in ("tasks", "approvals"):
                 await conn.execute(
                     f"UPDATE {table} SET conversation_id = $1 WHERE conversation_id <> $1",
                     conversation_id,
@@ -543,8 +559,37 @@ class PostgresStore:
             )
         return s.ChatMessage(**row)
 
+    async def get_notes(self, conversation_id: str) -> ConversationNotes:
+        row = await self.pool.fetchrow(
+            """
+            SELECT summary, summarized_until, learned_until FROM conversation_notes
+            WHERE conversation_id = $1
+            """,
+            conversation_id,
+        )
+        return ConversationNotes(**row) if row else ConversationNotes()
+
+    async def save_notes(self, conversation_id: str, **fields: Any) -> None:
+        names = [f.name for f in dataclass_fields(ConversationNotes) if f.name in fields]
+        places = ", ".join(f"${i}" for i in range(2, len(names) + 2))
+        updates = ", ".join(f"{name} = EXCLUDED.{name}" for name in names)
+        await self.pool.execute(
+            f"""
+            INSERT INTO conversation_notes (conversation_id, {", ".join(names)})
+            VALUES ($1, {places})
+            ON CONFLICT (conversation_id) DO UPDATE SET {updates}
+            """,
+            conversation_id,
+            *(fields[name] for name in names),
+        )
+
     async def list_messages(
-        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+        self,
+        conversation_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+        *,
+        after: datetime | None = None,
     ) -> tuple[list[s.ChatMessage], str | None]:
         before = None
         if cursor is not None:
@@ -560,6 +605,7 @@ class PostgresStore:
             SELECT * FROM messages
             WHERE conversation_id = $1
               AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3))
+              AND ($5::timestamptz IS NULL OR created_at > $5)
             ORDER BY created_at DESC, id DESC
             LIMIT $4
             """,
@@ -567,6 +613,7 @@ class PostgresStore:
             before,
             cursor,
             limit + 1,
+            after,
         )
         files = await self.pool.fetch(
             f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"

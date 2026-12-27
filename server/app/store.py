@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -65,6 +66,19 @@ class ToolUsage:
     ok: int
     failed: int
     last_at: datetime
+
+
+# 사용자와의 대화는 하나로 이어진다. 앱은 늘 이 대화를 연다.
+MAIN_CONVERSATION_ID = "conv_main"
+
+
+@dataclass(frozen=True)
+class ConversationNotes:
+    """긴 대화를 줄여 둔 것. 각 시각까지의 메시지는 이미 요약했거나 기억을 골랐다."""
+
+    summary: str = ""
+    summarized_until: datetime | None = None
+    learned_until: datetime | None = None
 
 
 class ApprovalNotFound(KeyError):
@@ -130,7 +144,10 @@ class Store(Protocol):
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
     async def merge_conversations(self, conversation_id: str) -> int:
-        """다른 대화를 모두 이 대화로 합치고 합친 개수를 돌려준다. 메시지 순서는 보낸 시각을 따른다."""
+        """다른 대화를 모두 이 대화로 합치고 합친 개수를 돌려준다. 메시지 순서는 보낸 시각을 따른다.
+
+        스케줄이 스스로 보낸 지시는 옮기지 않는다.
+        """
         ...
 
     async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
@@ -199,9 +216,23 @@ class Store(Protocol):
     ) -> s.ChatMessage: ...
 
     async def list_messages(
-        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+        self,
+        conversation_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+        *,
+        after: datetime | None = None,
     ) -> tuple[list[s.ChatMessage], str | None]:
-        """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다."""
+        """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다.
+
+        after 를 주면 그 시각보다 뒤에 온 것만 본다.
+        """
+        ...
+
+    async def get_notes(self, conversation_id: str) -> ConversationNotes: ...
+
+    async def save_notes(self, conversation_id: str, **fields: Any) -> None:
+        """ConversationNotes 에서 적은 항목만 바꾼다."""
         ...
 
     async def create_task(
@@ -402,6 +433,7 @@ class InMemoryStore:
         self.chat_requests: dict[tuple[str, str], ChatRequestRecord] = {}
         self.messages: dict[str, s.ChatMessage] = {}
         self.messages_by_conversation: dict[str, list[str]] = {}
+        self.notes: dict[str, ConversationNotes] = {}
         self.tasks: dict[str, s.Task] = {}
         self.approvals: dict[str, s.Approval] = {}
         self.devices: dict[str, s.DeviceRegisterResponse] = {}
@@ -569,17 +601,19 @@ class InMemoryStore:
         others = [i for i in self.conversations if i != conversation_id]
         ids = self.messages_by_conversation[conversation_id]
         for other in others:
-            ids += self.messages_by_conversation.pop(other, [])
-            del self.conversations[other]
+            # 태스크가 없는 사용자 글은 스케줄이 스스로 보낸 지시라서 대화와 함께 지운다.
+            moved = [self.messages[i] for i in self.messages_by_conversation[other]]
+            kept = [m.id for m in moved if m.role != "user" or m.task_id]
+            ids += kept
+            self.messages_by_conversation[other] = [m.id for m in moved if m.id not in kept]
         for message_id in ids:
             self.messages[message_id] = self.messages[message_id].model_copy(
                 update={"conversation_id": conversation_id}
             )
         ids.sort(key=lambda i: (self.messages[i].created_at, i))
-        self.chat_requests = {
-            (conversation_id, key): request for (_, key), request in self.chat_requests.items()
-        }
         self._point_to(conversation_id, lambda item: item.conversation_id in others)
+        for other in others:
+            await self.delete_conversation(other)
         return len(others)
 
     async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
@@ -615,6 +649,7 @@ class InMemoryStore:
                 del self.files[file.id]
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
+        self.notes.pop(conversation_id, None)
         for task in self.tasks.values():
             if task.conversation_id == conversation_id:
                 self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
@@ -734,13 +769,20 @@ class InMemoryStore:
         return message
 
     async def list_messages(
-        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+        self,
+        conversation_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+        *,
+        after: datetime | None = None,
     ) -> tuple[list[s.ChatMessage], str | None]:
         ids = self.messages_by_conversation.get(conversation_id, [])
         if cursor is not None:
             if cursor not in ids:
                 raise CursorNotFound(cursor)
             ids = ids[: ids.index(cursor)]
+        if after is not None:
+            ids = [i for i in ids if self.messages[i].created_at > after]
         page = ids[-limit:]
         next_cursor = page[0] if len(ids) > limit else None
         attached: dict[str, list[s.FileInfo]] = {}
@@ -750,6 +792,12 @@ class InMemoryStore:
         return [
             self.messages[i].model_copy(update={"attachments": attached.get(i, [])}) for i in page
         ], next_cursor
+
+    async def get_notes(self, conversation_id: str) -> ConversationNotes:
+        return self.notes.get(conversation_id, ConversationNotes())
+
+    async def save_notes(self, conversation_id: str, **fields: Any) -> None:
+        self.notes[conversation_id] = replace(await self.get_notes(conversation_id), **fields)
 
     # --- 파일 ---
 

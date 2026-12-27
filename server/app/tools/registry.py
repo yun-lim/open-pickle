@@ -61,6 +61,8 @@ class Tool:
     returns_untrusted: bool = False
     # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
     confirm_after_untrusted: bool = False
+    # 이 인자에 적은 글이 모두 사용자가 방금 한 말에서 왔으면 위 확인을 묻지 않는다 (approvals.said_by_user).
+    from_user: tuple[str, ...] = ()
     # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 모델이 만든 주소면 medium 이상으로 올린다.
     url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
