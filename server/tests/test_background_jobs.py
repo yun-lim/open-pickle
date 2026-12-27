@@ -365,6 +365,28 @@ def test_a_job_does_not_wait_twice_for_a_busy_model(assistant, monkeypatch):
     assert len(job_sent) == 1 + 7 + 4
 
 
+def test_what_a_job_says_after_its_file_stopped_leaves_out_what_it_said_before(assistant):
+    cut = sse({"choices": [{"delta": {"content": "표를 "}, "finish_reason": "length"}]})
+    client, _, _ = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [
+            say_then_use("공식 정보를 확인합니다. \n", "get_current_time"),
+            tool_reply("get_current_time", tokens=97),
+            cut,
+            text_reply("A 가 낫습니다"),
+        ],
+        job_max_tokens=100,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
+    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == "비교: A 가 낫습니다"
+
+
 class Slow:
     """앞부분을 보내고 seconds 뒤에 나머지를 보내는 모델의 답."""
 

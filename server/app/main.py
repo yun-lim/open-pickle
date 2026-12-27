@@ -663,7 +663,7 @@ async def _run_chat(
     def on_calls() -> None:
         nonlocal answer_from
         answer_from = len(streamed)
-        said_before.append("".join(streamed))
+        said_before.append("".join(streamed).rstrip())
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         label = _tool_label(tool, arguments)
