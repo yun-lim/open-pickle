@@ -13,6 +13,8 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_API_TOKEN = "dev-token-change-me"
+# 브라우저의 Origin 헤더와 글자 그대로 비교하므로 소문자 스킴://호스트[:포트] 만 뜻이 있다.
+CORS_ORIGIN = re.compile(r"https?://[a-z0-9.-]+(:\d+)?")
 
 
 class Settings(BaseSettings):
@@ -113,7 +115,9 @@ class Settings(BaseSettings):
     scheduler_poll_seconds: float = Field(default=5.0, ge=0.01, le=3600)
 
     # --- CORS ---
-    cors_origins: str = "*"
+    # 브라우저에서 이 API 를 부를 수 있는 웹 주소를 쉼표로 구분해 적는다. Android 앱에는 필요 없다.
+    # 비어 있으면 dev 는 모두 허용하고, prod 는 모두 막는다. prod 에서는 * 를 쓸 수 없다.
+    cors_origins: str = ""
 
     @field_validator("vault_key")
     @classmethod
@@ -128,6 +132,15 @@ class Settings(BaseSettings):
     def _require_private_token(self) -> Settings:
         if self.is_prod and (self.api_token == DEFAULT_API_TOKEN or len(self.api_token) < 32):
             raise ValueError("env=prod 에서는 OPEN_PICKLE_API_TOKEN 을 32자 이상의 임의 값으로 바꿔야 합니다")
+        return self
+
+    @model_validator(mode="after")
+    def _require_explicit_cors_origins(self) -> Settings:
+        if self.is_prod and not all(CORS_ORIGIN.fullmatch(o) for o in self.cors_origin_list):
+            raise ValueError(
+                "env=prod 에서는 OPEN_PICKLE_CORS_ORIGINS 에 * 를 쓸 수 없습니다. "
+                "https://app.example.com 처럼 경로와 끝의 / 없이 적거나 비워 두세요"
+            )
         return self
 
     @model_validator(mode="after")
@@ -153,7 +166,8 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()] or ["*"]
+        origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return origins or ([] if self.is_prod else ["*"])
 
     @property
     def ws_base_url(self) -> str:

@@ -52,7 +52,7 @@
 | 11 | `server/docker-compose.yml` | `api` + `postgres(pgvector/pgvector:pg16, init.sql 마운트)` + `redis:7-alpine` + (선택 profile `browser`) `browser-worker` | 🟡 | 런타임이 아직 DB/Redis 에 연결하지 않음(환경 변수만 주입), `browser-worker` 는 placeholder 명령(`print(...)`)만 실행 | Day 2 런타임 연결, Day 6 워커 실구현 |
 | 12 | `server/db/init.sql` | 9개 테이블: `conversations`, `messages`, `tasks`, `approvals`, `memories`(`VECTOR(1536)` + HNSW cosine), `audit_log`, `device_notifications`, `notification_outbox`, `devices` | ✅ (미연결) | `PostgresStore` 가 아직 사용 안 함; `messages.role` CHECK 는 `'tool'` 허용하나 `schemas.ChatMessage.role` 은 `user/assistant/system` 만; `devices` 에 푸시 토큰 없음 | Day 2 `PostgresStore` 가 그대로 사용 |
 | 13 | `server/app/__init__.py` | `__version__` | ✅ | — | — |
-| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_allowed_domains`·`browser_navigation_timeout_ms`·`browser_max_text_chars` 는 읽기 전용 `WebPageReader`·`browser_open_url` 이 소비; `browser_mode`·`browser_cdp_url`(CDP 워커)과 `approval_expired_decision` 은 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; 기본 `api_token="dev-token-change-me"`, CORS `*` | Day 6 CDP 연동 시 나머지 `browser_*` 소비, 운영 배포 시 강한 토큰 필수 |
+| 14 | `server/app/config.py` | pydantic-settings 설정(`OPEN_PICKLE_` 접두사, `.env`·`server/.env`) | ✅ | `store`·`event_bus`·`database_url`·`redis_url` 은 `PostgresStore`·`RedisStreamsEventBus` 가 소비; `auto_approve_max_risk` 는 승인 게이트가 소비; `browser_allowed_domains`·`browser_navigation_timeout_ms`·`browser_max_text_chars` 는 읽기 전용 `WebPageReader`·`browser_open_url` 이 소비; `browser_mode`·`browser_cdp_url`(CDP 워커)과 `approval_expired_decision` 은 정의만, 코드에서 미참조; 능력별 라우팅 env 오버라이드 없음; dev 기본값은 `api_token="dev-token-change-me"`, CORS 전체 허용이고 prod 는 둘 다 거부 | Day 6 CDP 연동 시 나머지 `browser_*` 소비, 운영 배포 시 강한 토큰 필수 |
 | 15 | `server/app/schemas.py` | Pydantic API 스키마 (`openapi.yaml` 과 1:1) | ✅ | `WsServerEvent.type` Literal 에 `/ws/voice` 스텁 이벤트 2종 미포함; `ChatMessage.role` 에 `tool` 없음 | Day 3·5 에 맞춤 |
 | 16 | `server/app/store.py`, `server/app/postgres_store.py` | `Store` 인터페이스와 `InMemoryStore`·`PostgresStore`: 대화·메시지(커서)·태스크·승인·기기·기기알림(dedupe)·outbox·감사 로그 | ✅ | 음성 세션 토큰은 프로세스 메모리에만 있음; 재시작 복구는 단일 프로세스 전제; 툴 실행 감사는 툴이 생긴 뒤 | Day 3 툴 실행 감사 |
 | 17 | `server/app/events.py` | 인프로세스 `EventBus`(기본) + Redis Streams `RedisStreamsEventBus`(XADD/XREAD, MAXLEN 제한, 재연결·놓친 이벤트 따라잡기, `start/close/health`) | ✅ | Redis 는 인스턴스당 리더 1개가 읽어 구독자 큐로 fan-out(구독자별 id 아님, consumer group 아님); 느린 구독자는 이벤트를 건너뜀; MAXLEN 을 넘긴 오래된 이벤트는 따라잡기 불가 | 필요 시 consumer group·구독자별 읽기 위치로 업그레이드 |
@@ -118,7 +118,7 @@
 10. **안전 상한·멱등성 누락** — 동일 실패 N회/시간/토큰 상한 없음, `client_message_id` 중복 차단 없음, 같은 알림 1회 처리 없음, 재개 시 중복 발송 방지 없음.
 11. **`'미확인'` 상태·출구 없음** — 작업 결과를 확인할 수 없을 때 남길 상태와 사용자 확인 1회 요청 경로가 없다.
 12. **`/health` 가 거짓 ok** — DB·Redis 연결 여부를 실제로 확인하지 않는다(`main.py:398-403`).
-13. **기본 인증값·CORS** — `OPEN_PICKLE_API_TOKEN` 기본값이 `dev-token-change-me`, CORS `*`. 공용 인터넷에 열지 않는다는 전제가 문서로만 있다.
+13. **기본 인증값·CORS** — `env=prod` 는 짧거나 기본값인 `OPEN_PICKLE_API_TOKEN` 과 CORS `*` 를 거부하고, `OPEN_PICKLE_CORS_ORIGINS` 에 적은 웹 주소만 허용한다(비어 있으면 모두 막음). dev 기본값은 그대로라 공용 인터넷에 열지 않는다는 전제가 필요하다.
 
 ### P2 — Week 2 이후
 
