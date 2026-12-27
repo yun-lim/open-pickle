@@ -19,6 +19,10 @@ if ! grep -q '^OPEN_PICKLE_VAULT_KEY=' .env; then
   echo "OPEN_PICKLE_VAULT_KEY=$(openssl rand -hex 32)" >> .env
 fi
 
+# /health 의 version 에 나온다. 관리자 계정이 다른 계정의 저장소를 읽으므로 safe.directory 가 필요하다.
+commit="$(git -c safe.directory='*' rev-parse --short HEAD 2>/dev/null || echo unknown)"
+export OPEN_PICKLE_VERSION="0.1.0+${commit}"
+
 docker compose up --build --detach --wait --wait-timeout 180
 
 port=$(sed -n 's/^OPEN_PICKLE_HOST_PORT=//p' .env)

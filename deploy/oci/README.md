@@ -53,6 +53,7 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 | 할 일 | 명령 |
 | --- | --- |
 | 업데이트 | `git pull && sudo ./install.sh` |
+| 실행 중인 커밋 확인 | `curl -s http://127.0.0.1:8010/health` 의 `version` (예: `0.1.0+d068a5e`) |
 | 로그 | `sudo docker compose logs -f api` |
 | 멈추기 (데이터 유지) | `sudo docker compose down` |
 | 백업 | `sudo docker compose exec -T postgres pg_dump -U openpickle openpickle > backup.sql` |
