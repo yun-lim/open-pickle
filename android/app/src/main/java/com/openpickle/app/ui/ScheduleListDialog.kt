@@ -212,6 +212,15 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
         onDismiss = onDismiss,
         // 고치던 내용이 있으면 바깥을 눌러도 닫지 않는다. 버리려면 취소를 누른다.
         dismissible = !busy && edit?.changed != true,
+        confirm = edit?.schedule?.takeIf { confirmingDelete }?.let { schedule ->
+            SheetConfirm(
+                question = "이 스케줄을 지울까요? 되돌릴 수 없습니다.",
+                action = if (busy) "처리 중…" else "지우기",
+                enabled = !busy,
+                onConfirm = { delete(schedule) },
+                onCancel = { confirmingDelete = false },
+            )
+        },
         actions = { close ->
             if (edit == null) {
                 SecondaryButton(
@@ -275,10 +284,8 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
                 ScheduleActions(
                     canRun = !busy && !current.changed && schedule.enabled,
                     busy = busy,
-                    confirmingDelete = confirmingDelete,
                     onRun = { runNow(schedule) },
-                    onAskDelete = { confirmingDelete = it },
-                    onDelete = { delete(schedule) },
+                    onDelete = { confirmingDelete = true },
                 )
             }
         }
@@ -289,9 +296,7 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
 private fun ScheduleActions(
     canRun: Boolean,
     busy: Boolean,
-    confirmingDelete: Boolean,
     onRun: () -> Unit,
-    onAskDelete: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
     HorizontalDivider(Modifier.padding(top = 10.dp), color = LocalOpenPickleColors.current.hairline)
@@ -303,19 +308,7 @@ private fun ScheduleActions(
             color = LocalOpenPickleColors.current.inkTertiary,
         )
     }
-    if (confirmingDelete) {
-        Text(
-            "이 스케줄을 지울까요? 되돌릴 수 없습니다.",
-            modifier = Modifier.padding(top = 14.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Row(Modifier.padding(top = 6.dp).offset(x = (-10).dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PlainTextButton("지우기", onDelete, enabled = !busy)
-            PlainTextButton("그만두기", { onAskDelete(false) }, enabled = !busy)
-        }
-    } else {
-        PlainTextButton("이 스케줄 지우기", { onAskDelete(true) }, Modifier.offset(x = (-10).dp), enabled = !busy)
-    }
+    PlainTextButton("이 스케줄 지우기", onDelete, Modifier.offset(x = (-10).dp), enabled = !busy)
 }
 
 @Composable
