@@ -594,7 +594,7 @@ def test_answer_and_notification_are_there_when_the_run_is_marked_done(client, m
 
 
 def test_a_restart_does_not_fail_a_run_that_was_already_told(client, monkeypatch):
-    """알림과 끝났다는 표시는 함께 남는다. 알림만 남으면 다시 켤 때 같은 실행이 실패로도 적힌다."""
+    """알림과 끝났다는 표시는 함께 남는다. 둘 다 남기기 전에 꺼졌으면 다시 켤 때 한 번 알린다."""
     created = create_schedule(client, title="수동", prompt="안녕")
     runtime = client.app.state.runtime
     stopped = asyncio.Event()
@@ -608,9 +608,10 @@ def test_a_restart_does_not_fail_a_run_that_was_already_told(client, monkeypatch
         client.post(f"{SCHEDULES_URL}/{created['id']}/run")
         client.portal.call(asyncio.wait_for, stopped.wait(), 5)
         client.portal.call(runtime.stop_background_tasks)
-    client.portal.call(_recover_tasks, runtime)
-    assert client.get(SCHEDULES_URL).json()["items"][0]["last_status"] == "failed"
     assert outbox_items(client) == []
+    client.portal.call(_recover_tasks, runtime)
+    wait_for_schedule(client, created["id"], "completed")
+    assert [n["title"] for n in outbox_items(client)] == ["스케줄 · 수동"]
 
 
 def endings(client):
