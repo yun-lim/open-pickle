@@ -188,6 +188,18 @@ class PostgresStore:
         )
         return [dict(r) for r in rows]
 
+    async def changed_anything(self, task_id: str) -> bool:
+        return await self.pool.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM audit_log
+                WHERE action = 'tool.executed' AND target = $1 AND detail @> '{"ok": true}'
+                    AND (detail @> '{"changed": true}' OR detail ? 'approval_id')
+            )
+            """,
+            task_id,
+        )
+
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         rows = await self.pool.fetch(
             """
