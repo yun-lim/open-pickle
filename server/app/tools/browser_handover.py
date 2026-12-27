@@ -207,6 +207,9 @@ class BrowserHandovers:
     async def _give_back(self, handover: _Handover, size: Any) -> None:
         """모델이 보던 크기로 되돌리고, 답하지 않은 창은 닫는다."""
         handover.session.on_dialog = None
+        if handover.session.window.sites:
+            # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다.
+            handover.session.window.sign_in(_host(handover.session.page.url))
         with suppress(Exception):
             async with asyncio.timeout(ACTION_SECONDS):
                 for dialog in handover.dialogs:
@@ -335,6 +338,8 @@ class BrowserHandovers:
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
+        # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 본다.
+        handover.session.window.sign_in(_host(handover.session.page.url))
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
