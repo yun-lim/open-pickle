@@ -120,7 +120,7 @@ from .store import (
 from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
-from .tools.files import build_file_tools
+from .tools.files import build_file_tools, made_files
 from .tools.google_calendar import build_calendar_tools
 from .tools.memory import (
     VAULT_VALUE_MESSAGE,
@@ -245,7 +245,7 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(build_schedule_tools(store))
     runtime.tools.extend(build_memory_tools(store, vault.redact))
-    runtime.tools.extend(build_file_tools(store, vault.redact))
+    runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
@@ -495,6 +495,8 @@ async def _run_chat(
 
     streamed: list[str] = []
     outcomes: list[ToolOutcome] = []
+    made: list[s.FileInfo] = []
+    made_files.set(made)
     answer_from = 0
     answer = ""
 
@@ -607,7 +609,13 @@ async def _run_chat(
                 await on_text("\n\n" + footer if streamed else footer)
             reply = "".join(streamed).strip() or "(빈 응답)"
             await _complete_chat(
-                rt, task_id, conversation_id, message_id, reply, finish_task=not interrupted
+                rt,
+                task_id,
+                conversation_id,
+                message_id,
+                reply,
+                files=made,
+                finish_task=not interrupted,
             )
     except Exception:
         logger.exception("chat reply was not saved: %s", task_id)
@@ -646,10 +654,16 @@ async def _complete_chat(
     message_id: str,
     reply: str,
     *,
+    files: list[s.FileInfo] | None = None,
     finish_task: bool = True,
 ) -> None:
     await rt.store.add_message(
-        conversation_id, "assistant", reply, task_id=task_id, message_id=message_id
+        conversation_id,
+        "assistant",
+        reply,
+        task_id=task_id,
+        message_id=message_id,
+        file_ids=[file.id for file in files or []],
     )
     task = None
     if finish_task:

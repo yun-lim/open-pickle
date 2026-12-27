@@ -177,6 +177,7 @@ class Store(Protocol):
         *,
         task_id: str | None = None,
         message_id: str | None = None,
+        file_ids: list[str] | None = None,
     ) -> s.ChatMessage: ...
 
     async def list_messages(
@@ -566,11 +567,7 @@ class InMemoryStore:
         existing = self.chat_requests.get(key)
         if existing is not None:
             return existing, False
-        file_ids = list(dict.fromkeys(file_ids or []))
-        if any(i not in self.files or self.files[i].message_id for i in file_ids):
-            raise FileNotAttachable
-        for file_id in file_ids:
-            self.files[file_id] = replace(self.files[file_id], message_id=message_id)
+        self._attach_files(message_id, file_ids)
         now = utcnow()
         entry = self.conversations.get(conversation_id)
         if entry is None:
@@ -617,6 +614,7 @@ class InMemoryStore:
         *,
         task_id: str | None = None,
         message_id: str | None = None,
+        file_ids: list[str] | None = None,
     ) -> s.ChatMessage:
         message = s.ChatMessage(
             id=message_id or new_id("msg"),
@@ -626,6 +624,7 @@ class InMemoryStore:
             task_id=task_id,
             created_at=utcnow(),
         )
+        self._attach_files(message.id, file_ids)
         self.messages[message.id] = message
         self.messages_by_conversation.setdefault(conversation_id, []).append(message.id)
         entry = self.conversations.get(conversation_id)
@@ -653,6 +652,13 @@ class InMemoryStore:
 
     # --- 파일 ---
 
+    def _attach_files(self, message_id: str, file_ids: list[str] | None) -> None:
+        file_ids = list(dict.fromkeys(file_ids or []))
+        if any(i not in self.files or self.files[i].message_id for i in file_ids):
+            raise FileNotAttachable
+        for file_id in file_ids:
+            self.files[file_id] = replace(self.files[file_id], message_id=message_id)
+
     async def add_file(self, file: FileRecord) -> None:
         stale = utcnow() - UNSENT_FILE_TTL
         for old in [f for f in self.files.values() if not f.message_id and f.created_at < stale]:
@@ -672,13 +678,12 @@ class InMemoryStore:
         for file in self.files.values():
             if not file.message_id:
                 continue
-            asked = self.messages[file.message_id]
-            replies = [
+            task_id = self.messages[file.message_id].task_id
+            talk = "\n".join(
                 m.text
                 for m in self.messages.values()
-                if m.role == "assistant" and m.task_id == asked.task_id
-            ]
-            talk = "\n".join([asked.text, *replies]).strip()
+                if m.task_id == task_id and m.role in ("user", "assistant")
+            ).strip()
             text = "\n".join([file.name, *file.pages, talk]).lower()
             if all(word.lower() in text for word in words):
                 found.append((file.info, talk))
