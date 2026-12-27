@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -172,16 +175,52 @@ async def _attach_files(
         raise FileNotAttachable
 
 
+def connection_lost(exc: Exception) -> bool:
+    """DB 가 돌아오면 다시 해 볼 오류인지. 값이나 질의가 잘못됐으면 다시 해도 같다."""
+    lost = (
+        OSError,
+        asyncpg.PostgresConnectionError,
+        asyncpg.OperatorInterventionError,
+        asyncpg.TooManyConnectionsError,
+        asyncpg.InterfaceError,
+    )
+    return isinstance(exc, lost)
+
+
+class _Transaction:
+    """열려 있는 트랜잭션의 연결 하나를 풀처럼 쓴다."""
+
+    def __init__(self, conn: asyncpg.Connection) -> None:
+        self._conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[asyncpg.Connection]:
+        yield self._conn
+
+
 class PostgresStore:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
         self._pool: asyncpg.Pool | None = None
+        self._transaction: ContextVar[_Transaction | None] = ContextVar("transaction", default=None)
 
     @property
-    def pool(self) -> asyncpg.Pool:
+    def pool(self) -> asyncpg.Pool | _Transaction:
         if self._pool is None:
             raise RuntimeError("PostgresStore is not open")
-        return self._pool
+        return self._transaction.get() or self._pool
+
+    @asynccontextmanager
+    async def atomic(self) -> AsyncIterator[None]:
+        async with self.pool.acquire() as conn, conn.transaction():
+            token = self._transaction.set(_Transaction(conn))
+            try:
+                yield
+            finally:
+                self._transaction.reset(token)
 
     async def open(self) -> None:
         self._pool = await asyncpg.create_pool(
@@ -838,8 +877,19 @@ class PostgresStore:
         )
         return s.Task(**row)
 
-    async def get_task(self, task_id: str) -> s.Task | None:
-        row = await self.pool.fetchrow("SELECT * FROM tasks WHERE id = $1", task_id)
+    async def get_task(self, task_id: str, *, lock: bool = False) -> s.Task | None:
+        if lock:
+            # delete_conversation 처럼 대화부터 잠근다. 순서가 엇갈리면 서로 기다리다 한쪽이 실패한다.
+            await self.pool.execute(
+                """
+                SELECT 1 FROM conversations
+                WHERE id = (SELECT conversation_id FROM tasks WHERE id = $1) FOR UPDATE
+                """,
+                task_id,
+            )
+        row = await self.pool.fetchrow(
+            f"SELECT * FROM tasks WHERE id = $1{' FOR UPDATE' if lock else ''}", task_id
+        )
         return s.Task(**row) if row else None
 
     async def update_task(self, task_id: str, **fields: Any) -> s.Task:
@@ -1204,8 +1254,10 @@ class PostgresStore:
             )
         return s.Schedule(**row)
 
-    async def get_schedule(self, schedule_id: str) -> s.Schedule:
-        row = await self.pool.fetchrow("SELECT * FROM schedules WHERE id = $1", schedule_id)
+    async def get_schedule(self, schedule_id: str, *, lock: bool = False) -> s.Schedule:
+        row = await self.pool.fetchrow(
+            f"SELECT * FROM schedules WHERE id = $1{' FOR UPDATE' if lock else ''}", schedule_id
+        )
         if row is None:
             raise ScheduleNotFound(schedule_id)
         return s.Schedule(**row)
