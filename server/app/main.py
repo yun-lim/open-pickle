@@ -627,6 +627,7 @@ async def _run_chat(
     made: list[s.FileInfo] = []
     made_files.set(made)
     answer_from = 0
+    said_before: list[str] = []
     answer = ""
 
     async def send(delta: str, **extra: Any) -> None:
@@ -647,9 +648,18 @@ async def _run_chat(
 
     async def on_replace(text: str, earlier: str) -> None:
         nonlocal answer_from
+        if not earlier:
+            # 답 전체를 바로잡았을 뿐이면 마지막 답은 여전히 툴을 부르기 전에 한 말 뒤에서 시작한다.
+            earlier = max((x for x in said_before if text.startswith(x)), key=len, default="")
+            text = text[len(earlier) :]
         streamed[:] = [part for part in (earlier, text) if part]
         answer_from = 1 if earlier else 0
         await send(earlier + text, replace=True)
+
+    def on_calls() -> None:
+        nonlocal answer_from
+        answer_from = len(streamed)
+        said_before.append("".join(streamed))
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         label = _tool_label(tool, arguments)
@@ -666,9 +676,7 @@ async def _run_chat(
         )
 
     async def on_tool(outcome: ToolOutcome) -> None:
-        nonlocal answer_from
         outcomes.append(outcome)
-        answer_from = len(streamed)
         origin.read_untrusted |= registry.returns_untrusted(outcome.name)
         await _record_tool(rt, task_id, conversation_id, outcome, in_chat=job is None)
 
@@ -749,6 +757,7 @@ async def _run_chat(
             history.messages,
             on_text,
             on_replace,
+            on_calls,
             on_start,
             on_tool,
             rt.vault.redact,

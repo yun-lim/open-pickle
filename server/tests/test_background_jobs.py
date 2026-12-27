@@ -10,6 +10,7 @@ import asyncpg
 import httpx
 import pytest
 
+from app.answer_check import UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
 from app.router import ToolSpec, build_default_router
@@ -98,6 +99,12 @@ def wait_for_job(client, status, count=1):
     raise AssertionError(f"jobs are {[t['status'] for t in jobs(client)]}, expected {status}")
 
 
+def wait_for_call(ran):
+    deadline = time.monotonic() + 5
+    while not ran and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
 def messages(client, conversation_id, *roles):
     page = client.get("/api/v1/chat/messages", params={"conversation_id": conversation_id}).json()
     return [m["text"] for m in page["items"] if m["role"] in (roles or ("user", "assistant"))]
@@ -131,6 +138,7 @@ def test_chat_goes_on_and_the_result_comes_back_to_the_same_conversation(assista
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         conversation_id = ask(client)
         (job,) = wait_for_job(client, "running")
+        wait_for_call(ran)
         assert ask(client, "몇 시야?", conversation_id) == conversation_id
         assert jobs(client, "running") and ran == ["slow"]
         release()
@@ -286,6 +294,23 @@ def test_only_the_last_words_of_a_job_are_delivered(assistant):
     wait_for_job(client, "completed")
     last = messages(client, conversation_id)[-1]
     assert last == "맡기신 일을 마쳤습니다: 청소기 비교\n\nA 가 낫습니다"
+
+
+def test_correcting_the_answer_of_a_job_does_not_bring_back_what_it_said_before(assistant):
+    said = "1~2월 기준으로 실제 페이지를 열어 확인하겠습니다. 먼저 이동 시간부터 조회합니다."
+    fake = "https://n.news.naver.com/mnews/article/029/0000000000"
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [say_then_use(said, "get_current_time"), text_reply(f"A 가 낫습니다: {fake}")],
+        job_max_steps=2,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    answer = f"A 가 낫습니다: {fake} {UNSEEN}"
+    last = messages(client, conversation_id)[-1]
+    assert last == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{answer}"
+    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == f"청소기 비교: {answer}"
 
 
 def test_a_job_that_hits_its_limit_says_so_in_its_conversation(assistant):

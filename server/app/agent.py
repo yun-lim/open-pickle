@@ -244,6 +244,7 @@ async def run_agent(
     history: list[dict[str, Any]],
     on_text: Callable[[str], Awaitable[None]],
     on_replace: Callable[[str, str], Awaitable[None]],
+    on_calls: Callable[[], None],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
@@ -264,6 +265,7 @@ async def run_agent(
     다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
     on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다.
     on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
+    on_calls 는 모델이 툴을 부를 때마다, 그 툴을 실행하지 않더라도 부른다. 여기까지 한 말은 마지막 답이 아니다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -415,6 +417,7 @@ async def run_agent(
 
                 if step and only_announces("".join(step)):
                     before_aside = earlier and earlier.rstrip() + "\n\n"
+                on_calls()
                 messages.append(
                     {
                         "role": "assistant",
