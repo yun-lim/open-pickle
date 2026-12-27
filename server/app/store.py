@@ -298,7 +298,7 @@ class Store(Protocol):
     ) -> s.Approval:
         """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다.
 
-        태스크의 제목은 승인 요약이 된다. 맡긴 일(background)은 목록에 보일 제목을 그대로 둔다.
+        태스크의 제목은 승인 요약이 된다. 맡긴 일(background)과 스케줄은 무엇의 실행인지 알 수 있게 그대로 둔다.
         """
         ...
 
@@ -418,7 +418,10 @@ class Store(Protocol):
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
     ) -> list[s.ChatMessage]:
-        """모든 대화의 사용자·비서 메시지에서 소문자 terms 를 많이 담은 것부터, 최신순으로 찾는다."""
+        """모든 대화의 사용자·비서 메시지에서 소문자 terms 를 많이 담은 것부터, 최신순으로 찾는다.
+
+        빈 글자는 어디에나 들어 있으므로 terms 가 [""] 이면 모든 메시지를 최신순으로 돌려준다.
+        """
         ...
 
     # --- 스케줄러 ---
@@ -1040,11 +1043,12 @@ class InMemoryStore:
         )
         self.approvals[approval.id] = approval
         task = self.tasks[task_id]
+        named = task.kind == "background" or (task.title or "").startswith(SCHEDULE_TITLE)
         await self.update_task(
             task_id,
             status=s.TaskStatus.WAITING_APPROVAL,
             approval_id=approval.id,
-            title=task.title if task.kind == "background" else summary[:60],
+            title=task.title if named else summary[:60],
         )
         self._audit(
             "system",

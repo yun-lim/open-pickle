@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.openpickle.app.data.Handover
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
@@ -43,6 +44,17 @@ private fun ApprovalPreview() = PreviewFrame {
         BubbleRow(ChatBubble("u", true, "오늘 일정 알려줘"))
         BubbleRow(ChatBubble("a", false, "**오전 10시** 회의가 있어요. [자료](https://example.com/guide)"))
     }
+}
+
+@PhonePreviews
+@Composable
+private fun HandoverPreview() = PreviewFrame {
+    HandoverCard(
+        handover = Handover("h", "www.korail.com", "로그인이 필요합니다", "waiting", 420, 800, "2026-12-26T19:45:00+09:00"),
+        remaining = "08:41",
+        onOpen = {},
+        onCancel = {},
+    )
 }
 
 @PhonePreviews

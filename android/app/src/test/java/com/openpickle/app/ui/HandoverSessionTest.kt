@@ -1,0 +1,331 @@
+package com.openpickle.app.ui
+
+import androidx.compose.runtime.mutableStateOf
+import com.openpickle.app.data.ConnectionSettings
+import com.openpickle.app.data.Handover
+import com.openpickle.app.data.HandoverClient
+import com.openpickle.app.data.HandoverInput
+import com.openpickle.app.data.PageKey
+import java.io.IOException
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HandoverSessionTest {
+    /** 답을 붙잡아 둘 때 여기에 모은다. null 이면 바로 답한다. */
+    private var held: MutableList<Runnable>? = null
+
+    /** 가짜 시계와 맞도록 요청을 그 자리에서 처리한다. */
+    private val inline = object : AbstractExecutorService() {
+        override fun execute(command: Runnable) {
+            held?.add(command) ?: command.run()
+        }
+        override fun shutdown() = Unit
+        override fun shutdownNow(): List<Runnable> = emptyList()
+        override fun isShutdown() = false
+        override fun isTerminated() = false
+        override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
+    }
+
+    /** 서버가 받은 것. "screen" 이나 요청 본문이 순서대로 쌓인다. */
+    private val seen = mutableListOf<String>()
+    private var status: (String) -> Int = { 200 }
+    private var listed = "[]"
+    private var site: String? = null
+
+    private val client = HandoverClient(
+        ConnectionSettings("https://example.test", "fixture-only"),
+        OkHttpClient.Builder().dispatcher(Dispatcher(inline)).addInterceptor { chain ->
+            val request = chain.request()
+            val what = when (request.url.pathSegments.last()) {
+                "screen" -> "screen"
+                "handovers" -> "list"
+                else -> Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            }
+            seen += what
+            val code = status(what)
+            if (code == 0) throw IOException("offline")
+            val body = when {
+                what == "list" -> """{"items":$listed}"""
+                what.contains("result") -> handoverJson("hov_1", if (what.contains("done")) "done" else "canceled")
+                else -> "picture"
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+                .apply { site?.let { header("X-Handover-Site", it) } }
+                .body(body.toResponseBody()).build()
+        }.build(),
+    )
+
+    private val ends = mutableListOf<Handover?>()
+    private val session = HandoverSession(client, "hov_1") { ends += it }
+
+    private fun handoverJson(id: String, status: String = "waiting", site: String = "example.com") =
+        """{"id":"$id","site":"$site","reason":"로그인","status":"$status",
+            "width":420,"height":800,"expires_at":"2026-12-27T12:10:00Z"}"""
+
+    private fun TestScope.open() {
+        backgroundScope.launch { session.watch() }
+        backgroundScope.launch { session.work() }
+        runCurrent()
+    }
+
+    private fun inputs() = seen.filter { it != "screen" }
+
+    @Test fun `the screen refreshes every second and right after an input`() = runTest {
+        open()
+        assertEquals(listOf("screen"), seen)
+        assertTrue(session.ready)
+        advanceTimeBy(3_001)
+        assertEquals(4, seen.size)
+        session.send(HandoverInput.Back)
+        runCurrent()
+        assertEquals(listOf("""{"type":"back"}""", "screen"), seen.drop(4))
+    }
+
+    @Test fun `a lost connection is told, blocks input, and recovers by itself`() = runTest {
+        open()
+        status = { 0 }
+        advanceTimeBy(1_001)
+        assertNotNull(session.problem)
+        assertNotNull(session.frame)
+        assertFalse(session.send(HandoverInput.Back))
+        runCurrent()
+        assertTrue(inputs().isEmpty())
+        status = { 200 }
+        advanceTimeBy(1_000)
+        assertNull(session.problem)
+        assertTrue(session.ready)
+    }
+
+    @Test fun `a second tap waits for a screen requested after the first one was done`() = runTest {
+        open()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        advanceTimeBy(1_001)
+        assertEquals(2, requests.size)
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        assertNotNull(session.notice)
+
+        // 누르기가 끝나기 전에 청한 그림은 옛 화면일 수 있다.
+        requests[1].run()
+        runCurrent()
+        assertFalse(session.send(HandoverInput.Drag(0.1f, 0.5f, 0.9f, 0.5f)))
+        requests[0].run()
+        runCurrent()
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        assertEquals(1, inputs().size)
+
+        requests.last().run()
+        runCurrent()
+        assertNull(session.notice)
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `a tap counts for the screen seen when the finger went down`() = runTest {
+        open()
+        val before = session.frame
+        session.send(HandoverInput.Key(PageKey.Enter))
+        runCurrent()
+        assertTrue(session.isCurrent(session.frame))
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f), before))
+        val now = session.frame
+        advanceTimeBy(1_001)
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f), now))
+    }
+
+    @Test fun `taps work again after inputs were dropped`() = runTest {
+        open()
+        status = { if (it.contains("text")) 0 else 200 }
+        session.send(HandoverInput.Text("fixture"))
+        session.send(HandoverInput.Key(PageKey.Enter))
+        runCurrent()
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `a late screen blocks input until it comes`() = runTest {
+        open()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        advanceTimeBy(4_900)
+        assertTrue(session.ready)
+        advanceTimeBy(200)
+        assertNotNull(session.problem)
+        assertFalse(session.send(HandoverInput.Back))
+        requests.single().run()
+        runCurrent()
+        assertNull(session.problem)
+        assertTrue(session.ready)
+    }
+
+    @Test fun `coming back to the app blocks input until a new screen comes`() = runTest {
+        val away = backgroundScope.launch { session.watch() }
+        runCurrent()
+        assertTrue(session.ready)
+        away.cancel()
+        runCurrent()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        backgroundScope.launch { session.watch() }
+        runCurrent()
+        assertNotNull(session.problem)
+        assertFalse(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+        requests.single().run()
+        runCurrent()
+        assertTrue(session.send(HandoverInput.Tap(0.5f, 0.5f)))
+    }
+
+    @Test fun `the site changes together with the picture`() = runTest {
+        open()
+        assertNull(session.frame?.site)
+        site = "login.example.com"
+        assertNull(session.frame?.site)
+        advanceTimeBy(1_001)
+        assertEquals("login.example.com", session.frame?.site)
+    }
+
+    @Test fun `nothing is sent before the first screen`() = runTest {
+        session.send(HandoverInput.Tap(0.5f, 0.5f))
+        open()
+        assertTrue(inputs().isEmpty())
+    }
+
+    @Test fun `finishing waits for the inputs before it`() = runTest {
+        open()
+        session.send(HandoverInput.Text("fixture"))
+        session.send(HandoverInput.Key(PageKey.Enter))
+        session.finish(done = true)
+        session.finish(done = false)
+        session.send(HandoverInput.Back)
+        assertTrue(session.finishing)
+        runCurrent()
+        assertEquals(
+            listOf("""{"type":"text","text":"fixture"}""", """{"type":"key","key":"Enter"}""", """{"result":"done"}"""),
+            inputs(),
+        )
+        assertEquals("done", ends.single()?.status)
+    }
+
+    @Test fun `an unconfirmed input is not repeated and stops what follows`() = runTest {
+        open()
+        status = { if (it.contains("text")) 0 else 200 }
+        session.send(HandoverInput.Text("fixture"))
+        session.send(HandoverInput.Key(PageKey.Enter))
+        session.finish(done = true)
+        runCurrent()
+        assertEquals(1, inputs().size)
+        assertNotNull(session.notice)
+        assertFalse(session.finishing)
+        assertTrue(ends.isEmpty())
+        session.send(HandoverInput.Back)
+        assertNull(session.notice)
+        runCurrent()
+        assertEquals("""{"type":"back"}""", inputs().last())
+    }
+
+    @Test fun `a handover that ended elsewhere closes once`() = runTest {
+        open()
+        status = { 410 }
+        advanceTimeBy(5_000)
+        assertEquals(listOf<Handover?>(null), ends)
+        assertEquals(2, seen.size)
+    }
+
+    @Test fun `events and the list decide which handovers are waiting`() = runTest {
+        fun event(json: String) = Json.parseToJsonElement("""{"handover":$json}""").jsonObject
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf("hov_1"), told::add)
+        assertNull(handovers.opened)
+        listed = "[${handoverJson("hov_1")}]"
+        handovers.sync()
+        assertEquals("hov_1", handovers.opened?.id)
+
+        handovers.onEvent(event(handoverJson("hov_2")))
+        handovers.onEvent(event(handoverJson("hov_1", site = "login.example.com")))
+        assertEquals(listOf("hov_1", "hov_2"), handovers.waiting.map { it.id })
+        assertEquals("login.example.com", handovers.opened?.site)
+        assertTrue(told.isEmpty())
+
+        repeat(2) { handovers.onEvent(event(handoverJson("hov_1", "expired"))) }
+        assertEquals(listOf("직접 확인할 시간이 지났습니다."), told)
+        assertNull(handovers.opened)
+
+        handovers.onEvent(null)
+        status = { 503 }
+        handovers.sync()
+        assertEquals(listOf("hov_2"), handovers.waiting.map { it.id })
+        assertEquals(1, told.size)
+    }
+
+    @Test fun `a request that arrives while the list is read is not lost`() = runTest {
+        val handovers = BrowserHandovers(client, mutableStateOf(null)) {}
+        var reads = 0
+        status = {
+            when (++reads) {
+                1 -> handovers.onEvent(Json.parseToJsonElement("""{"handover":${handoverJson("hov_1")}}""").jsonObject)
+                else -> listed = "[${handoverJson("hov_1")}]"
+            }
+            200
+        }
+        handovers.sync()
+        assertEquals(2, reads)
+        assertEquals(listOf("hov_1"), handovers.waiting.map { it.id })
+    }
+
+    @Test fun `a notification opens its handover once the list confirms it`() = runTest {
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf(null), told::add)
+        handovers.open("hov_2")
+        status = { 0 }
+        handovers.sync()
+        assertNull(handovers.opened)
+        assertEquals(listOf("직접 확인할 화면을 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."), told)
+        status = { 200 }
+        listed = "[${handoverJson("hov_1")},${handoverJson("hov_2")}]"
+        handovers.sync()
+        assertEquals("hov_2", handovers.opened?.id)
+        assertEquals(1, told.size)
+    }
+
+    @Test fun `a notification for a handover that already ended says so once`() = runTest {
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf(null), told::add)
+        handovers.open("hov_1")
+        repeat(2) { handovers.sync() }
+        assertNull(handovers.opened)
+        assertEquals(listOf("시간이 지났거나 이미 끝난 확인입니다."), told)
+    }
+
+    @Test fun `giving up from the card removes it only when the server knows`() = runTest {
+        listed = "[${handoverJson("hov_1")}]"
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf(null), told::add)
+        handovers.sync()
+        val waiting = handovers.waiting.single()
+        status = { 0 }
+        handovers.cancel(waiting)
+        assertEquals("그만둔다고 알리지 못했습니다. 다시 눌러 주세요.", told.last())
+        assertEquals(listOf(waiting), handovers.waiting)
+        status = { 200 }
+        handovers.cancel(waiting)
+        assertEquals("직접 확인을 그만두었습니다.", told.last())
+        assertTrue(handovers.waiting.isEmpty())
+    }
+}

@@ -93,7 +93,7 @@
 | 저장소·이벤트 | `RedisStreamsEventBus` | 합격 테스트 E, Day 2 |
 | 오케스트레이션 | 툴 레지스트리, 툴콜 루프, `app/approvals.py` 위험도 분류기, 승인 범위 대조 | 합격 테스트 C, Day 3·4 |
 | 안전 | 동일 실패 N회/시간/토큰 상한, `client_message_id` 중복 차단, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구, 발송 후 스레드 검증 | 합격 테스트 A·B, Day 6 |
-| 기억 | 임베딩 파이프라인·pgvector 검색, 전체 데이터 export/전체 삭제 API·UI | Day 2(검색), Week 3(전체 export) |
+| 기억 | 전체 데이터 export/전체 삭제 API·UI | Week 3 |
 | 기기·확장 | 스케줄러, Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`, 앱 쪽 `registerDevice` | Day 7, Week 2+ |
 | 모델 운영 | 요청 단위 usage/비용 집계, `provider_error` 구분, 라우팅 env 오버라이드 | Day 3 |
 
@@ -114,7 +114,7 @@
 
 7. **Android 저장소만으로 빌드 불가** — `android/gradlew`·wrapper jar 부재. APK 빌드·설치가 한 번도 검증되지 않았다.
 8. **음성 경로 없음** — `/ws/voice` 는 연결만 받고 `voice.bridge.not_implemented` 를 돌려준다. `VoiceSessionService` 는 포그라운드 알림 껍데기이고 `RECORD_AUDIO` 권한 확인도 없다. Gemini Live 프로바이더는 `NotImplementedError`.
-9. **브라우저 워커 일부만 연결** — 읽기 전용 `browser_open_url`(헤드리스 Chromium·SSRF 가드, LOW)은 런타임 툴 레지스트리에 연결됐다. 사용자 맥북 Chrome CDP 실연결, 사람 확인 인계(합격 테스트 D), 클릭·입력·스크린샷(승인 게이트)은 아직 코드 경로에 없다.
+9. **브라우저 워커 일부만 연결** — 읽기 전용 `browser_open_url`(헤드리스 Chromium·SSRF 가드, LOW)은 런타임 툴 레지스트리에 연결됐다. 클릭·입력(승인 게이트)과 사람 확인 인계(합격 테스트 D)는 서버의 격리 브라우저에서 된다. 사용자 맥북 Chrome CDP 실연결은 아직 코드 경로에 없다.
 10. **안전 상한·멱등성 누락** — 동일 실패 N회/시간/토큰 상한 없음, `client_message_id` 중복 차단 없음, 같은 알림 1회 처리 없음, 재개 시 중복 발송 방지 없음.
 11. **`'미확인'` 상태·출구 없음** — 작업 결과를 확인할 수 없을 때 남길 상태와 사용자 확인 1회 요청 경로가 없다.
 12. **`/health` 가 거짓 ok** — DB·Redis 연결 여부를 실제로 확인하지 않는다(`main.py:398-403`).
@@ -123,7 +123,7 @@
 ### P2 — Week 2 이후
 
 14. 스케줄러(cron), Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`(스마트글래스: 빠른 음성 입력 + 병렬 텍스트 HUD 출력).
-15. 임베딩을 쓰는 기억 의미 검색(저장·수정·삭제와 낱말 검색은 있음), 앱의 기억 관리 화면. 대화 하나의 삭제·내보내기 서버 API 는 있다(2026-12-27: `DELETE /api/v1/conversations/{id}`, `GET /api/v1/conversations/{id}/export`). 남은 것은 기억·파일까지 포함한 전체 데이터 export/전체 삭제 API 와 UI 다.
+15. 대화 하나의 삭제·내보내기 서버 API 는 있다(2026-12-27: `DELETE /api/v1/conversations/{id}`, `GET /api/v1/conversations/{id}/export`). 남은 것은 기억·파일까지 포함한 전체 데이터 export/전체 삭제 API 와 UI 다.
 16. usage/비용 집계, 프로바이더 오류 코드(`provider_error`), 능력별 라우팅 env 오버라이드.
 17. 라이선스 미확정(Apache-2.0 또는 MIT 제안).
 18. 문서-코드 미세 불일치: `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.
@@ -195,7 +195,7 @@
 - 재개 시 처음부터 다시 하지 않고 같은 페이지·같은 스텝에서 이어 간다.
 - 테스트에서 사람 확인 페이지로 판정되는 픽스처로 정지·안내·재개를 검증.
 
-**현재 상태**: 🟡 부분 — 읽기 전용 `browser_open_url` 은 사람 확인 문구가 보이면 우회하지 않고 `needs_human_verification` 으로 표시만 한다. CDP 실연결·`waiting_approval` 정지·안내·스크린샷·재개는 아직 없다. (허용목록이 빈 경우 공개 http/https 읽기를 허용하는 것은 읽기 전용 툴 한정이며, CDP `BrowserWorker` 의 `allowed_domains` 규칙은 그대로다.)
+**현재 상태**: 🟡 부분 — 서버의 격리 브라우저에서는 확인 화면이 보이면 멈추고, `browser_ask_user` 로 사용자의 폰에 화면을 넘긴 뒤 같은 자리에서 이어 간다(`server/tests/test_browser_handover.py`). 태스크 상태는 `running` 그대로다. 읽기 전용 `browser_open_url` 은 사람 확인 문구가 보이면 우회하지 않고 `needs_human_verification` 으로 표시만 한다. 맥북 CDP 실연결은 아직 없다. (허용목록이 빈 경우 공개 http/https 읽기를 허용하는 것은 읽기 전용 툴 한정이며, CDP `BrowserWorker` 의 `allowed_domains` 규칙은 그대로다.)
 
 ### E. 재시작 영속성 (Restart Persistence)
 

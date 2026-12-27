@@ -16,9 +16,9 @@ import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.openpickle.app.data.ChatConnectionEvent
-import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationInbox
@@ -37,7 +37,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * 앱을 닫아도 서버 연결을 유지하며 예약 알림, 승인 요청, 답변을 폰 알림으로 띄운다.
+ * 앱을 닫아도 서버 연결을 유지하며 예약 알림, 승인 요청, 직접 확인, 답변을 폰 알림으로 띄운다.
  *
  * 구글 푸시 같은 외부 서비스를 거치지 않는다. 폰이 잠든 동안에는 서버가 보낸 데이터가 폰을 깨우고,
  * 연결이 조용히 끊겼을 때를 위해 [CHECK_MILLIS] 마다 한 번씩 직접 확인한다.
@@ -125,10 +125,12 @@ class NotificationService : Service() {
             val api = RuntimeApiClient(target.runtimeUrl, target.apiToken)
             val store = NotificationSettingsStore(this@NotificationService)
             val state = store.inbox(target.runtimeUrl)
+            val handovers = HandoverClient(target)
             val inbox = NotificationInbox(
                 state,
                 fetch = { sinceId, limit -> api.fetchOutbox(store.deviceId, sinceId, limit) },
                 pendingApprovals = { api.listPendingApprovals().items },
+                waitingHandovers = { handovers.waiting() },
             )
             launch {
                 for (unused in newNotice) {
@@ -139,7 +141,7 @@ class NotificationService : Service() {
                                 api.registerDevice(store.deviceId, Build.MODEL)
                                 state.registered = true
                             }
-                            inbox.sync { if (!onScreen(it, target)) notifications.show(it) }
+                            inbox.sync { if (!onScreen(it)) notifications.show(it) }
                             break
                         } catch (_: IOException) {
                             delay(attempt * 3_000L)
@@ -174,7 +176,12 @@ class NotificationService : Service() {
             }
             "approval.resolved" -> {
                 val approval = event.data?.get("approval") as? JsonObject
-                (approval?.get("id") as? JsonPrimitive)?.let { notifications.cancelApproval(it.content) }
+                (approval?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
+            }
+            "browser.handover.updated" -> {
+                val handover = event.data?.get("handover") as? JsonObject
+                if ((handover?.get("status") as? JsonPrimitive)?.content == "waiting") return
+                (handover?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
             }
         }
     }
@@ -185,10 +192,9 @@ class NotificationService : Service() {
     }
 
     /** 앱에서 이미 보고 있는 내용이면 알림을 띄우지 않는다. 예약 알림은 늘 띄운다. */
-    private fun onScreen(notice: Notice, target: ConnectionSettings): Boolean = appVisible && when (notice.kind) {
-        NoticeKind.Approval -> true
+    private fun onScreen(notice: Notice): Boolean = appVisible && when (notice.kind) {
+        NoticeKind.Approval, NoticeKind.Handover, NoticeKind.Answer -> true
         NoticeKind.Reminder -> false
-        NoticeKind.Answer -> ChatSessionStore(this, target.runtimeUrl).load().conversationId == notice.conversationId
     }
 
     private fun alarm() = getSystemService(AlarmManager::class.java)

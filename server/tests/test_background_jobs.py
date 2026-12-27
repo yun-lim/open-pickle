@@ -14,6 +14,7 @@ from app.main import _recover_tasks
 from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.browser_session import browser_conversation_id
 from app.tools.registry import Tool, ToolError
 
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
@@ -231,6 +232,27 @@ def test_a_job_waits_longer_for_a_busy_model_than_a_chat_does(assistant, monkeyp
     assert len(job_sent) == 5
     ask(client, "고마워", conversation_id, "failed")
     assert len(sent) == 6
+
+
+def test_a_finished_job_closes_the_pages_it_opened(assistant, monkeypatch):
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("visit"), text_reply("끝")]
+    )
+    opened, closed = [], []
+
+    async def visit(arguments):
+        opened.append(browser_conversation_id.get())
+        return "봄"
+
+    async def close(key):
+        closed.append(key)
+
+    add_tool(client, "visit", visit)
+    monkeypatch.setattr(client.app.state.runtime.browser_sessions, "close_conversation", close)
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert closed == opened and opened != [conversation_id]
 
 
 def test_only_the_last_words_of_a_job_are_delivered(assistant):

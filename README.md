@@ -99,7 +99,7 @@ open-pickle/
 | 런타임 API | 헬스체크, 채팅 접수, 스트리밍 WS, 태스크 조회, 승인/거절, 기기 알림 동기화 | 스캐폴딩 완료 |
 | 모델 라우터 | BYOK 인터페이스 + StubProvider + DeepSeek(OpenAI 호환) 스트리밍 + Gemini Live 스텁 | 스캐폴딩 완료 |
 | 승인 게이트 | 고위험 작업 → 승인 요청 → 터치 승인/거절/TTL 만료(기본 거절) | 스캐폴딩 완료 |
-| Android 앱 | 채팅 UI, 승인 카드, WebSocket 스트리밍, 포그라운드 음성 세션 껍데기 | 스캐폴딩 완료 |
+| Android 앱 | 하나로 이어지는 채팅(대화를 나누지 않으며 예약 결과도 여기로 온다), 승인 카드, WebSocket 스트리밍, 포그라운드 음성 세션 껍데기 | 스캐폴딩 완료 |
 | 브라우저 워커 | 읽기 전용 웹 읽기 툴 `browser_open_url`(헤드리스 Chromium, SSRF 가드, 도메인 허용목록). 본인 맥북 Chrome CDP 세션·사람 확인 인계는 스텁 | 읽기 v1 동작 |
 | 저장소/이벤트 버스 | docker-compose(Postgres+pgvector, Redis) + 초기 스키마, Week 1 은 인메모리 구현 | 준비 완료 |
 
@@ -151,6 +151,7 @@ gradle wrapper          # wrapper 파일이 없는 경우 한 번 생성 (Androi
   (개인 토큰은 커밋하지 말고 `~/.gradle/gradle.properties` 에 덮어쓰세요).
 - 에뮬레이터에서 호스트 런타임: `http://10.0.2.2:8000`
 - 실기기 + Tailscale: `https://<런타임-호스트>.ts.net` (HTTPS 강제, 평문은 localhost/10.0.2.2/*.ts.net 만 허용)
+- 사이트가 로그인이나 사람 확인을 요구하면 채팅에 카드가 뜹니다. **직접 하기**를 누르면 폰에서 그 브라우저 화면을 직접 만지고, **끝났어요**를 누르면 비서가 이어서 합니다. HTTPS 연결에서만 되며, 화면과 입력한 글은 폰에 저장하지 않습니다.
 
 ### 4) 동작 확인 (curl)
 

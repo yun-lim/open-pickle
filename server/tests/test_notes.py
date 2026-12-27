@@ -20,6 +20,17 @@ from .test_answer_notifications import wait_for_outbox
 from .test_runtime import wait_for_task, wait_until_idle
 
 
+@pytest.fixture(autouse=True)
+def really_said(monkeypatch, request):
+    """고른 사실을 하나씩 다시 묻는 답. "asks" 표시가 없는 시험은 모두 맞다고 본다."""
+    if "asks" not in request.keywords:
+
+        async def yes(*_):
+            return True
+
+        monkeypatch.setattr(notes_module.Notes, "_really_said", yes)
+
+
 def store_of(client):
     return client.app.state.runtime.store
 
@@ -209,6 +220,33 @@ def test_an_approval_a_schedule_was_waiting_for_moves_with_it(make_client):
         return (await store.get_approval(approval.id)).conversation_id
 
     assert client.portal.call(leave) == MAIN_CONVERSATION_ID
+
+
+def test_the_order_of_a_schedule_waiting_for_approval_is_not_what_the_user_said(make_client):
+    """제목이 승인 요약으로 바뀌면 합칠 때 스케줄인 줄 몰라 지시가 사용자의 말로 남는다."""
+    client = make_client()
+    store = store_of(client)
+
+    async def leave():
+        run = await store.ensure_conversation(None)
+        await store.add_message(run, "user", "스케줄이 스스로 보낸 지시")
+        task = await store.create_task(kind="chat", conversation_id=run, title="[스케줄] 메일")
+        await store.add_message(run, "tool", "mail_search: 새 메일", task_id=task.id)
+        await store.create_approval(
+            approval_id="appr_1",
+            task_id=task.id,
+            conversation_id=run,
+            tool_name="echo",
+            summary="메일 보내기",
+            risk=RiskLevel.HIGH,
+            arguments={},
+            ttl_seconds=60,
+        )
+        await store.merge_conversations(MAIN_CONVERSATION_ID)
+        messages, _ = await store.list_messages(MAIN_CONVERSATION_ID)
+        return (await store.get_task(task.id)).title, [m.text for m in messages]
+
+    assert client.portal.call(leave) == ("[스케줄] 메일", ["mail_search: 새 메일"])
 
 
 def test_a_schedule_result_joins_the_conversation_and_is_explained_to_the_model(
@@ -481,6 +519,20 @@ def test_facts_said_in_passing_are_remembered(deepseek):  # noqa: F811
     assert len(sent) == 1, "이미 본 말은 다시 보지 않는다"
 
 
+@pytest.mark.asks
+@pytest.mark.parametrize(("verdict", "kept"), [("맞음", True), ("아님", False), ("글쎄요", False)])
+def test_each_picked_fact_is_asked_about_once_more(deepseek, verdict, kept):  # noqa: F811
+    said, fact = "나는 비행기 조종사야 라고 하면 뭐라고 답해?", "사용자는 비행기 조종사이다"
+    client, sent = deepseek(
+        [facts({"quote": "나는 비행기 조종사야", "fact": fact}), text_reply(verdict)]
+    )
+    say(client, (said, "멋진 직업이라고 답하겠습니다."))
+    tidy(client)
+    assert memories(client) == ([fact] if kept else [])
+    assert sent[1]["messages"][1]["content"] == f"[말] {said}\n[사실] {fact}"
+    assert notes_of(client).learned_until is not None, "아니라고 했으면 다시 묻지 않는다"
+
+
 @pytest.mark.parametrize(("verdict", "replaced"), [("바뀜", True), ("그대로", False), ("글쎄요", False)])
 def test_another_fact_about_the_same_person_does_not_erase_the_first(
     deepseek, verdict, replaced  # noqa: F811
@@ -594,16 +646,13 @@ def test_a_memory_changed_while_the_model_thinks_is_left_alone(deepseek, correct
     assert len(sent) == 2 and memories(client) == ([corrected] if corrected else [])
 
 
-def test_the_later_of_two_changes_to_one_memory_wins(deepseek):  # noqa: F811
-    client, _ = deepseek(
-        [
-            facts(
-                {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다", "number": 1},
-                {"quote": "대전으로 이사했어", "fact": "사용자는 대전에 산다", "number": 1},
-            ),
-            text_reply("바뀜"),
-        ]
-    )
+@pytest.mark.parametrize("order", [1, -1])
+def test_the_later_of_two_changes_to_one_memory_wins(deepseek, order):  # noqa: F811
+    picked = [
+        {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다", "number": 1},
+        {"quote": "대전으로 이사했어", "fact": "사용자는 대전에 산다", "number": 1},
+    ]
+    client, _ = deepseek([facts(*picked[::order]), text_reply("바뀜")])
     client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"})
     say(client, ("나 부산으로 이사했어", "네"), ("아니다 잘못 말했네 대전으로 이사했어", "네"))
     tidy(client)

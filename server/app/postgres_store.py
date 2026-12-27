@@ -910,13 +910,15 @@ class PostgresStore:
             await conn.execute(
                 """
                 UPDATE tasks SET status = 'waiting_approval', approval_id = $2,
-                                 title = CASE WHEN kind = 'background' THEN title ELSE $3 END,
+                                 title = CASE WHEN kind = 'background' OR starts_with(title, $4)
+                                              THEN title ELSE $3 END,
                                  updated_at = now()
                 WHERE id = $1
                 """,
                 task_id,
                 approval_id,
                 summary[:60],
+                SCHEDULE_TITLE,
             )
             await _audit(
                 conn,

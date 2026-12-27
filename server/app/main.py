@@ -33,6 +33,9 @@ REST
   POST /api/v1/connectors/{name}/authorize   연결 링크 만들기
   GET  /api/v1/connectors/{name}/start, /callback   브라우저가 여는 연결 페이지
   DELETE /api/v1/connectors/{name}      연결 해제
+  GET  /api/v1/browser/handovers        사용자를 기다리는 브라우저 화면 목록
+  GET  /api/v1/browser/handovers/{id}/screen   지금 화면 (JPEG)
+  POST /api/v1/browser/handovers/{id}/input, /finish   누르기·쓰기 / 끝내기
 
 WebSocket
   /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
@@ -140,7 +143,13 @@ from .store import (
     new_id,
 )
 from .tools.addresses import KnownAddresses
-from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
+from .tools.browser_handover import BrowserHandovers, HandoverError
+from .tools.browser_session import (
+    BrowserSessions,
+    browser_conversation_id,
+    browser_task_id,
+    browser_user_text,
+)
 from .tools.browser_worker import WebPageReader
 from .tools.files import build_file_tools, made_files
 from .tools.google_calendar import WEEKDAYS, build_calendar_tools
@@ -187,7 +196,12 @@ FILES_ONLY = "(글 없이 파일만 보냈다)"
 # 이보다 큰 요청은 읽지 않고 끊는다. 조금 큰 파일은 다 받은 뒤 이유를 알려야 앱이 답을 읽을 수 있다.
 MAX_UPLOAD_REQUEST_BYTES = 5 * MAX_FILE_BYTES
 
-# 스케줄 실행의 태스크 제목 앞에 붙는 말
+# 기억이 넘칠 때 관련된 것을 고르려고 보는, 사용자가 이 대화에서 마지막에 한 말의 길이
+SAID_FOR_MEMORY_CHARS = 1_000
+
+# 넘겨받은 브라우저 화면은 어디에도 저장되지 않게 한다.
+NO_STORE = {"Cache-Control": "no-store"}
+
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
@@ -208,6 +222,8 @@ class Runtime:
     browser_reader: WebPageReader | None = None
     # 입력과 누르기를 위해 열어 둔 페이지 (대화마다 하나)
     browser_sessions: BrowserSessions | None = None
+    # 그 페이지를 잠시 사용자의 폰으로 넘긴 것
+    handovers: BrowserHandovers | None = None
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -304,7 +320,9 @@ def build_runtime(settings: Settings) -> Runtime:
         browser_reader=browser_reader,
     )
     runtime.tools.extend(build_schedule_tools(store))
-    runtime.tools.extend(build_memory_tools(store, vault.redact))
+    runtime.tools.extend(
+        build_memory_tools(store, vault.redact, lambda request: runtime.router.stream(request))
+    )
     runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
     # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
     from .tools.weather import build_weather_tool
@@ -316,6 +334,10 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
+    runtime.handovers = BrowserHandovers(
+        runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
+    )
+    runtime.tools.extend(runtime.handovers.tools())
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
@@ -672,6 +694,7 @@ async def _run_chat(
     try:
         asking_message_id.set(user_message_id)
         browser_conversation_id.set(conversation_id)
+        browser_task_id.set(task_id)
         history = await _load_history(rt, conversation_id, user_message_id)
         if job is not None:
             history.known, history.read_untrusted = origin.known, origin.read_untrusted
@@ -689,7 +712,9 @@ async def _run_chat(
         origin.known = history.known
         origin.read_untrusted = history.read_untrusted or bool(files)
         job_origin.set(None if job is not None else origin)
-        memories = rt.vault.redact(memory_block(await rt.store.list_memories()))
+        # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
+        said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
+        memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
@@ -726,6 +751,9 @@ async def _run_chat(
     except Exception:
         logger.exception("chat task failed: %s", task_id)
         failure = ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+    finally:
+        if rt.browser_sessions is not None:
+            rt.browser_sessions.release(task_id)
 
     async with busy:
         try:
@@ -1148,6 +1176,34 @@ async def _notify(
         )
 
 
+async def _announce_handover(
+    rt: Runtime, handover: s.BrowserHandover, moved: bool = False
+) -> None:
+    """화면을 넘겼거나, 다른 사이트로 옮겨 갔거나, 끝났다고 알린다. 감사 로그에는 넘긴 것과 끝난 것만 남긴다."""
+    data = {"handover": handover.model_dump(mode="json")}
+    if moved:
+        await rt.publish("browser.handover.updated", data)
+        return
+    if handover.status != "waiting":
+        await rt.store.add_audit(
+            "system", "browser.handover_ended", handover.id, {"status": handover.status}
+        )
+        await rt.publish("browser.handover.updated", data)
+        return
+    ids = {"conversation_id": handover.conversation_id, "task_id": handover.task_id}
+    await rt.store.add_audit(
+        "system", "browser.handed_over", handover.id, {"task_id": handover.task_id}
+    )
+    await rt.publish("browser.handover.requested", data)
+    await _notify(
+        rt,
+        kind="browser_handover",
+        title="직접 확인해 주세요",
+        body=f"{handover.site}: {handover.reason}"[:NOTIFY_BODY_MAX_CHARS],
+        payload={"handover_id": handover.id, **ids},
+    )
+
+
 async def _close_denied(rt: Runtime, approval: s.Approval, reason: str) -> s.Task:
     """승인하지 않은 태스크를 취소한다. 그 일이 없어도 답할 수 있으면 계속 답하게 둔다.
 
@@ -1335,6 +1391,9 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             job=job,
         )
     finally:
+        # 남겨 두면 사용자가 로그인해 둔 다른 대화의 화면을 밀어낸다.
+        if rt.browser_sessions is not None:
+            await rt.browser_sessions.close_conversation(work_id)
         await rt.store.delete_conversation(work_id)
     task = await rt.store.get_task(job.id)
     await _notify_job(rt, task, answer, question=job.question)
@@ -1460,6 +1519,10 @@ async def _finish_schedule_run(
         )
     except Exception:
         logger.exception("schedule run crashed: %s", schedule.id)
+    finally:
+        # 실행마다 새 대화라 이어 쓸 일이 없다. 남겨 두면 사용자가 로그인해 둔 다른 대화의 화면을 밀어낸다.
+        if rt.browser_sessions is not None:
+            await rt.browser_sessions.close_conversation(conversation_id)
     task = await rt.store.get_task(task_id)
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
     result = (answer or task.result or "")[:SCHEDULE_RESULT_MAX_CHARS] if completed else ""
@@ -1689,6 +1752,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             403: "forbidden",
             404: "not_found",
             409: "conflict",
+            410: "gone",
             422: "validation_error",
         }
         return JSONResponse(
@@ -1729,6 +1793,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={"error": {"code": "file_not_attachable", "message": FILE_NOT_ATTACHABLE}},
+        )
+
+    @app.exception_handler(HandoverError)
+    async def handover_error_handler(request: Request, exc: HandoverError) -> JSONResponse:
+        return await http_exception_handler(
+            request, HTTPException(exc.status, detail=str(exc), headers=NO_STORE)
         )
 
     @app.exception_handler(VaultDisabled)
@@ -2127,6 +2197,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if revoked is None:
             raise HTTPException(status_code=404, detail="연결된 계정이 없습니다")
         return s.ConnectorDisconnected(revoked=revoked)
+
+    # --- 브라우저 넘겨받기 ---
+
+    @app.get(
+        "/api/v1/browser/handovers", response_model=s.BrowserHandoverList, tags=["browser"]
+    )
+    async def list_browser_handovers(
+        response: Response, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.BrowserHandoverList:
+        """사용자를 기다리는 화면만 돌려준다. 앱을 다시 열었을 때 쓴다."""
+        response.headers.update(NO_STORE)
+        return s.BrowserHandoverList(items=rt.handovers.waiting())
+
+    @app.get("/api/v1/browser/handovers/{handover_id}/screen", tags=["browser"])
+    async def browser_handover_screen(
+        handover_id: str, rt: RuntimeDep, _: AuthDep = None
+    ) -> Response:
+        """지금 보이는 화면 (JPEG). 그 그림의 사이트를 X-Handover-Site 에 싣는다."""
+        image, host = await rt.handovers.screen(handover_id)
+        return Response(
+            image, media_type="image/jpeg", headers={**NO_STORE, "X-Handover-Site": host}
+        )
+
+    @app.post(
+        "/api/v1/browser/handovers/{handover_id}/input",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["browser"],
+    )
+    async def browser_handover_input(
+        handover_id: str, body: s.BrowserInput, rt: RuntimeDep, _: AuthDep = None
+    ) -> Response:
+        """누르기, 밀기, 글, 키, 스크롤, 뒤로를 페이지에 전한다."""
+        await rt.handovers.send(handover_id, body)
+        return Response(status_code=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
+
+    @app.post(
+        "/api/v1/browser/handovers/{handover_id}/finish",
+        response_model=s.BrowserHandover,
+        tags=["browser"],
+    )
+    async def finish_browser_handover(
+        handover_id: str,
+        body: s.BrowserHandoverFinish,
+        response: Response,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.BrowserHandover:
+        """끝냈거나 하지 않겠다고 알린다. 비서가 그 자리에서 이어 간다."""
+        response.headers.update(NO_STORE)
+        return await rt.handovers.finish(handover_id, body.result)
 
     # --- 장기 기억 ---
 
