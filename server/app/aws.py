@@ -1,4 +1,4 @@
-"""그림을 만들 때 쓰는 AWS 요청. S3 에 올리고 받기, SageMaker 의 상태 보기와 맡기기뿐이라 SDK 대신 서명만 한다.
+"""그림과 영상을 만들 때 쓰는 AWS 요청. S3, SageMaker, Bedrock 의 몇 가지뿐이라 SDK 대신 서명만 한다.
 
 열쇠와 AWS 의 응답 본문은 오류와 로그에 넣지 않는다. 서명 오류의 본문에는 열쇠 id 가 들어 있다.
 """
@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from pydantic import SecretStr
@@ -21,6 +22,8 @@ from .events import utcnow
 # deploy/aws/setup.sh 가 모든 것을 만드는 곳
 REGION = "us-west-2"
 TIMEOUT_SECONDS = 30.0
+NO_SERVER = "AWS 에 그림 서버나 저장소가 없습니다. deploy/aws 의 준비 스크립트를 확인해야 합니다"
+BAD_VIDEO = "영상 모델이 부탁을 받지 않았습니다. 설명이 너무 길거나 사진의 가로나 세로가 512px 보다 작을 수 있습니다"
 _ERROR_CODE = re.compile(r"<Code>(\w+)</Code>")
 
 
@@ -43,14 +46,18 @@ def signed_headers(
     body: bytes,
     now: datetime,
 ) -> dict[str, str]:
-    """AWS Signature Version 4. 주소에 물음표 뒤가 없고 글자를 바꿔 적을 것도 없는 요청만 서명한다."""
+    """AWS Signature Version 4. 주소에 물음표 뒤가 없는 요청만 서명한다."""
+    path = url.raw_path.decode()
+    if service != "s3":
+        # S3 가 아니면 이미 바꿔 적은 주소(%3A)를 한 번 더 바꿔(%253A) 서명한다.
+        path = quote(path, safe="/-_.~")
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     digest = hashlib.sha256(body).hexdigest()
     signed = {name.lower(): value.strip() for name, value in headers.items()}
     signed |= {"host": url.host, "x-amz-content-sha256": digest, "x-amz-date": stamp}
     names = ";".join(sorted(signed))
     lines = [f"{name}:{signed[name]}" for name in sorted(signed)]
-    request = "\n".join([method, url.path, "", *lines, "", names, digest])
+    request = "\n".join([method, path, "", *lines, "", names, digest])
     scope = f"{stamp[:8]}/{region}/{service}/aws4_request"
     to_sign = "\n".join(
         ["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(request.encode()).hexdigest()]
@@ -75,14 +82,15 @@ def _error_code(response: httpx.Response) -> str:
     return code if code.isalnum() else ""
 
 
-def _refused(response: httpx.Response) -> AwsError:
+def _refused(response: httpx.Response, invalid: str = NO_SERVER) -> AwsError:
+    """invalid 는 요청의 내용이 틀렸다고 할 때 보일 이유다."""
     status, code = response.status_code, _error_code(response)
     if status == 429 or status >= 500 or "Throttl" in code:
         return AwsUnreachable(f"AWS 가 잠시 답하지 못했습니다 ({status} {code})".replace(" )", ")"))
     if status in (401, 403):
         why = "AWS 열쇠가 맞지 않거나 권한이 없습니다. 서버의 AWS 설정을 확인해야 합니다"
     elif "ValidationException" in code or "ValidationError" in code or status == 404:
-        why = "AWS 에 그림 서버나 저장소가 없습니다. deploy/aws 의 준비 스크립트를 확인해야 합니다"
+        why = invalid
     else:
         why = "AWS 가 요청을 받지 않았습니다"
     return AwsError(f"{why} ({status} {code})".replace(" )", ")"))
@@ -107,6 +115,7 @@ class Aws:
         path: str,
         headers: Mapping[str, str] | None = None,
         body: bytes = b"",
+        seconds: float = TIMEOUT_SECONDS,
     ) -> httpx.Response:
         url = httpx.URL(f"https://{host}{path}")
         signed = signed_headers(
@@ -122,7 +131,7 @@ class Aws:
         )
         try:
             async with (
-                asyncio.timeout(TIMEOUT_SECONDS),
+                asyncio.timeout(seconds),
                 httpx.AsyncClient(transport=self._transport, timeout=TIMEOUT_SECONDS) as client,
             ):
                 return await client.request(method, url, headers=signed, content=body)
@@ -132,19 +141,21 @@ class Aws:
     # --- S3 ---
 
     async def _object(
-        self, method: str, bucket: str, key: str, body: bytes = b""
+        self, method: str, bucket: str, key: str, body: bytes = b"", seconds: float = TIMEOUT_SECONDS
     ) -> httpx.Response:
         host = f"{bucket}.s3.{REGION}.amazonaws.com"
-        return await self._send(method, "s3", host, f"/{key}", body=body)
+        return await self._send(method, "s3", host, f"/{key}", body=body, seconds=seconds)
 
     async def put(self, bucket: str, key: str, body: bytes) -> None:
         response = await self._object("PUT", bucket, key, body)
         if response.status_code != 200:
             raise _refused(response)
 
-    async def get(self, bucket: str, key: str) -> bytes | None:
+    async def get(
+        self, bucket: str, key: str, seconds: float = TIMEOUT_SECONDS
+    ) -> bytes | None:
         """아직 없으면 None."""
-        response = await self._object("GET", bucket, key)
+        response = await self._object("GET", bucket, key, seconds=seconds)
         if response.status_code == 404:
             return None
         if response.status_code != 200:
@@ -201,3 +212,33 @@ class Aws:
             response.headers["x-amzn-sagemaker-outputlocation"],
             response.headers["x-amzn-sagemaker-failurelocation"],
         )
+
+    # --- Bedrock ---
+
+    async def _bedrock(self, method: str, path: str, body: bytes = b"") -> dict[str, Any]:
+        response = await self._send(
+            method,
+            "bedrock",
+            f"bedrock-runtime.{REGION}.amazonaws.com",
+            path,
+            {"content-type": "application/json"},
+            body,
+        )
+        if response.status_code != 200:
+            raise _refused(response, BAD_VIDEO)
+        return response.json()
+
+    async def start_video(self, token: str, model: str, order: dict[str, Any], uri: str) -> str:
+        """영상을 맡기고 그 이름(ARN)을 돌려준다. token 이 같으면 여러 번 보내도 한 번만 만든다."""
+        body = {
+            "clientRequestToken": token,
+            "modelId": model,
+            "modelInput": order,
+            "outputDataConfig": {"s3OutputDataConfig": {"s3Uri": uri}},
+        }
+        answer = await self._bedrock("POST", "/async-invoke", json.dumps(body).encode())
+        return answer["invocationArn"]
+
+    async def video_status(self, arn: str) -> str:
+        """InProgress, Completed, Failed 가운데 하나."""
+        return (await self._bedrock("GET", f"/async-invoke/{quote(arn, safe='')}"))["status"]

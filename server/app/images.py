@@ -9,7 +9,6 @@ import asyncio
 import base64
 import json
 import logging
-import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -23,6 +22,7 @@ from .config import Settings
 from .events import utcnow
 from .files import FileRecord, FileRejected, image_part, read_upload
 from .jobs import BackgroundJobs, Job, job_origin
+from .media import ONLY_IN_CHAT, MediaFailed, photo_of, text_in, title_in
 from .router import ToolSpec
 from .store import Store, new_id
 from .tools.memory import DISPLAY_ZONE
@@ -45,7 +45,6 @@ SIZES = {
     "9:16": (768, 1344),
 }
 PROMPT_MAX_CHARS = 6_000
-TITLE_MAX_CHARS = 60
 # FLUX.2 [klein] 이 한 번에 참고하는 사진 수
 MAX_PHOTOS = 4
 # 서버가 이 안에 켜지지 않으면 AWS 가 요청을 버린다. 그래야 늦게 켜져 아무도 기다리지 않는 그림을 그리지 않는다.
@@ -57,52 +56,6 @@ POLL_SECONDS = 5.0
 SENT = "image.sent"
 DONE = "image.done"
 
-MEDIA_ASKED = re.compile(
-    "그림|그려|그리기|이미지|사진|일러스트|로고|포스터|배너|썸네일|영상|비디오|애니메이션"
-    "|image|picture|photo|logo|video",
-    re.IGNORECASE,
-)
-NOT_LINKED = (
-    "그림과 영상 만들기는 아직 연결되지 않았다. 부탁받으면 아직 연결되지 않아 만들 수 없다고 말하고, "
-    "글자로 그리거나 다른 파일로 대신하지 않는다."
-)
-NO_VIDEO = "영상 만들기는 아직 연결되지 않았다. 부탁받으면 그렇게 말하고 그림으로 대신하지 않는다."
-ONLY_IN_CHAT = "그림은 사용자가 대화에서 부탁할 때만 만들 수 있고 지금은 만들 수 없다."
-
-
-class ImageFailed(Exception):
-    """그림을 받지 못했다. 메시지는 사용자에게 그대로 보여 준다."""
-
-
-def media_rule(said: str, linked: bool, here: bool) -> str:
-    """그림과 영상을 부탁받았을 때 할 말. linked 는 서버에 연결했는지, here 는 지금 쓸 수 있는지이다.
-
-    모든 요청이 길어지지 않게 그런 말(said)을 했을 때만 돌려준다.
-    """
-    if not MEDIA_ASKED.search(said):
-        return ""
-    if not linked:
-        return NOT_LINKED
-    return NO_VIDEO if here else f"{ONLY_IN_CHAT} {NO_VIDEO}"
-
-
-def image_report(title: str, failure: str = "") -> str:
-    return f"{title}을 만들지 못했습니다.\n\n{failure}" if failure else f"{title}을 만들었습니다."
-
-
-def image_record(file: s.FileInfo) -> str:
-    """대화에 남길 툴 기록. 다음 답에서 이 그림을 다시 보거나 고칠 수 있게 file_id 를 적는다."""
-    return f"{CREATE_IMAGE}: 다 그려 대화에 붙였습니다: {file.id}: {file.name}"
-
-
-def _text(arguments: dict[str, Any], name: str, limit: int) -> str:
-    value = arguments.get(name)
-    if not isinstance(value, str) or not value.strip():
-        raise ToolError(f"{name} 을 적어 주세요")
-    if len(value) > limit:
-        raise ToolError(f"{name} 은 {limit:,}자 이하여야 합니다")
-    return value.strip()
-
 
 def _picture_in(body: bytes) -> bytes:
     try:
@@ -110,7 +63,7 @@ def _picture_in(body: bytes) -> bytes:
         url = next(part["image_url"]["url"] for part in parts if part.get("type") == "image_url")
         return base64.b64decode(url.partition(",")[2], validate=True)
     except (ValueError, LookupError, TypeError, AttributeError, StopIteration):
-        raise ImageFailed("그림 서버의 답에 그림이 없습니다") from None
+        raise MediaFailed("그림 서버의 답에 그림이 없습니다") from None
 
 
 class ImageMaker:
@@ -119,7 +72,7 @@ class ImageMaker:
         settings: Settings,
         store: Store,
         jobs: BackgroundJobs,
-        run: Callable[[Job, Callable[[], Awaitable[FileRecord]]], Awaitable[None]],
+        run: Callable[[Job, str, Callable[[], Awaitable[FileRecord]]], Awaitable[None]],
         redact: Callable[[str], str],
     ) -> None:
         self._settings = settings
@@ -136,8 +89,8 @@ class ImageMaker:
     async def start(self, arguments: dict[str, Any]) -> str:
         if job_origin.get() is None:
             raise ToolError(ONLY_IN_CHAT)
-        title = " ".join(_text(arguments, "title", TITLE_MAX_CHARS).split())
-        prompt = _text(arguments, "prompt", PROMPT_MAX_CHARS)
+        title = title_in(arguments)
+        prompt = text_in(arguments, "prompt", PROMPT_MAX_CHARS)
         if self._redact(title + prompt) != title + prompt:
             raise ToolError("볼트에 있는 값은 그림에 넣을 수 없습니다")
         body = self._request(prompt, arguments.get("ratio"), await self._photos(arguments))
@@ -154,7 +107,7 @@ class ImageMaker:
             raise ToolError(str(exc)) from None
         job = await self._jobs.begin(
             f"'{title}' 그림",
-            lambda job: self._run(job, partial(self._draw, drawing_id, key, title)),
+            lambda job: self._run(job, CREATE_IMAGE, partial(self._draw, drawing_id, key, title)),
             doing="그리는 중" if is_on else "그림 서버를 켜는 중",
         )
         wait = (
@@ -171,15 +124,8 @@ class ImageMaker:
         file_ids = arguments.get("file_ids") or []
         if not isinstance(file_ids, list) or len(file_ids) > MAX_PHOTOS:
             raise ToolError(f"file_ids 에는 사진을 {MAX_PHOTOS}장까지 넣을 수 있습니다")
-        photos = []
-        for file_id in file_ids:
-            file = await self._store.get_file(str(file_id))
-            if file is None or file.message_id is None:
-                raise ToolError(f"그런 파일이 없습니다: {file_id}. file_search 로 file_id 를 찾으세요")
-            if file.kind != "image":
-                raise ToolError(f"사진만 고칠 수 있습니다: {file.name}")
-            photos += file.images
-        return photos
+        files = [await photo_of(self._store, file_id) for file_id in file_ids]
+        return [photo for file in files for photo in file.images]
 
     def _request(self, prompt: str, ratio: object, photos: Iterable[bytes]) -> bytes:
         """비율을 적지 않으면 새 그림은 정사각형, 고친 그림은 첫 사진의 비율이 된다."""
@@ -213,7 +159,7 @@ class ImageMaker:
         began: dict[str, datetime] = {}
         ended: dict[str, datetime] = {}
         since = day - LONGEST - self._keep_warm
-        for action, drawing_id, at in await self._store.list_audit_since(since, SENT, DONE):
+        for action, drawing_id, _, at in await self._store.list_audit_since(since, SENT, DONE):
             (began if action == SENT else ended)[drawing_id] = at
         count = sum(at >= day for at in began.values())
         if count >= self._settings.image_daily_count:
@@ -258,12 +204,12 @@ class ImageMaker:
             file_id = drawing_id.replace("image", "file")
             file = await read_upload(file_id, f"{title}.png", data)
             if file.kind != "image":
-                raise ImageFailed("그림 서버의 답에 그림이 없습니다")
+                raise MediaFailed("그림 서버의 답에 그림이 없습니다")
             return file
         except AwsError as exc:
-            raise ImageFailed(str(exc)) from None
+            raise MediaFailed(str(exc)) from None
         except FileRejected:
-            raise ImageFailed("그림 서버가 보낸 그림이 손상되어 열지 못했습니다") from None
+            raise MediaFailed("그림 서버가 보낸 그림이 손상되어 열지 못했습니다") from None
         finally:
             try:
                 await self._store.add_audit("system", DONE, drawing_id, {})
@@ -285,11 +231,11 @@ class ImageMaker:
                     break
             await asyncio.sleep(POLL_SECONDS)
         if clock() - began >= START_SECONDS:
-            raise ImageFailed(
+            raise MediaFailed(
                 f"그림 서버가 {START_SECONDS // 60}분 안에 켜지지 않았습니다. AWS 에 남은 GPU 가 없을 때 그럴 수 "
                 "있으니 나중에 다시 부탁해 주세요"
             )
-        raise ImageFailed("그림 서버가 이 그림을 그리지 못했습니다. 설명이나 사진을 바꿔 다시 부탁해 주세요")
+        raise MediaFailed("그림 서버가 이 그림을 그리지 못했습니다. 설명이나 사진을 바꿔 다시 부탁해 주세요")
 
     def tool(self) -> Tool:
         return Tool(

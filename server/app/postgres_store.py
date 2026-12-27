@@ -270,16 +270,16 @@ class PostgresStore:
 
     async def list_audit_since(
         self, since: datetime, *actions: str
-    ) -> list[tuple[str, str, datetime]]:
+    ) -> list[tuple[str, str, dict[str, Any], datetime]]:
         rows = await self.pool.fetch(
             """
-            SELECT action, target, created_at FROM audit_log
+            SELECT action, target, detail, created_at FROM audit_log
             WHERE action = ANY($2) AND created_at >= $1 ORDER BY id
             """,
             since,
             list(actions),
         )
-        return [(r["action"], r["target"], r["created_at"]) for r in rows]
+        return [(r["action"], r["target"], r["detail"], r["created_at"]) for r in rows]
 
     async def tool_usage(self) -> list[ToolUsage]:
         rows = await self.pool.fetch(
