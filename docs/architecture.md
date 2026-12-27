@@ -341,8 +341,10 @@ App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id
 | --- | --- | --- |
 | GET | `/health` | 헬스체크 (인증 없음) |
 | GET | `/api/v1/models` | BYOK 프로바이더 목록/설정 여부 |
-| POST | `/api/v1/chat/messages` | 메시지 전송 (202, 태스크 시작) |
+| POST | `/api/v1/chat/messages` | 메시지 전송 (202, 태스크 시작). 같은 대화의 같은 `client_message_id` 재전송은 처음 응답 그대로 |
 | GET | `/api/v1/chat/messages` | 대화 로그 |
+| GET | `/api/v1/conversations` | 대화 목록 (최근에 메시지가 오간 순서, Android 목록 복원) |
+| GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서) |
 | GET | `/api/v1/tasks`, `/api/v1/tasks/{task_id}` | 태스크 목록/상태 |
 | GET | `/api/v1/approvals`, `/api/v1/approvals/{approval_id}` | 승인 요청 목록/단건 |
 | POST | `/api/v1/approvals/{approval_id}/decision` | 승인/거절 |

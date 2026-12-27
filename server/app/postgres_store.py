@@ -16,8 +16,10 @@ from .store import (
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
+    ChatRequestRecord,
     CursorNotFound,
     ScheduleNotFound,
+    conversation_title_from,
     new_id,
     parse_outbox_seq,
     utcnow,
@@ -63,6 +65,15 @@ CREATE TABLE IF NOT EXISTS vault_items (
     fields      TEXT[] NOT NULL,
     ciphertext  BYTEA NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_requests (
+    conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    message_id        TEXT NOT NULL,
+    task_id           TEXT NOT NULL,
+    run_id            TEXT NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (conversation_id, client_message_id)
 );
 """
 
@@ -171,6 +182,96 @@ class PostgresStore:
             conversation_id,
         )
         return conversation_id
+
+    # 대화 목록은 첫 사용자 메시지를 제목으로 쓰고, 마지막으로 메시지가 오간 순서로 돌려준다.
+    _CONVERSATION_SELECT = """
+        SELECT c.id, COALESCE(c.title, f.text) AS title_text, c.created_at, c.updated_at
+        FROM conversations c
+        LEFT JOIN LATERAL (
+            SELECT m.text FROM messages m
+            WHERE m.conversation_id = c.id AND m.role = 'user'
+            ORDER BY m.created_at, m.id
+            LIMIT 1
+        ) f ON true
+    """
+
+    async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
+        rows = await self.pool.fetch(
+            self._CONVERSATION_SELECT + " ORDER BY c.updated_at DESC, c.id DESC LIMIT $1",
+            limit,
+        )
+        return [_conversation_item(r) for r in rows]
+
+    async def get_conversation(self, conversation_id: str) -> s.Conversation | None:
+        row = await self.pool.fetchrow(
+            self._CONVERSATION_SELECT + " WHERE c.id = $1", conversation_id
+        )
+        return _conversation_item(row) if row is not None else None
+
+    async def claim_chat_request(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+        *,
+        message_id: str,
+        task_id: str,
+        run_id: str,
+        text: str,
+        title: str | None,
+    ) -> tuple[ChatRequestRecord, bool]:
+        now = utcnow()
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                INSERT INTO chat_requests (conversation_id, client_message_id, message_id,
+                                           task_id, run_id, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT (conversation_id, client_message_id) DO NOTHING
+                RETURNING *
+                """,
+                conversation_id,
+                client_message_id,
+                message_id,
+                task_id,
+                run_id,
+                now,
+            )
+            if row is None:
+                # 같은 id 가 먼저 접수됐다. 그 쪽 트랜잭션이 끝난 뒤라 기록을 읽을 수 있다.
+                row = await conn.fetchrow(
+                    """
+                    SELECT * FROM chat_requests
+                    WHERE conversation_id = $1 AND client_message_id = $2
+                    """,
+                    conversation_id,
+                    client_message_id,
+                )
+                return ChatRequestRecord(**dict(row)), False
+            await conn.execute(
+                """
+                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at)
+                VALUES ($1, $2, 'user', $3, $4, $5)
+                """,
+                message_id,
+                conversation_id,
+                text,
+                task_id,
+                now,
+            )
+            await conn.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
+            )
+            await conn.execute(
+                """
+                INSERT INTO tasks (id, kind, status, conversation_id, title, created_at, updated_at)
+                VALUES ($1, 'chat', 'queued', $2, $3, $4, $4)
+                """,
+                task_id,
+                conversation_id,
+                title,
+                now,
+            )
+            return ChatRequestRecord(**dict(row)), True
 
     async def add_message(
         self,
@@ -697,6 +798,15 @@ class PostgresStore:
                 return None
             await _audit(conn, "system", f"schedule.{status}", schedule_id, {})
         return s.Schedule(**row)
+
+
+def _conversation_item(row: asyncpg.Record) -> s.Conversation:
+    return s.Conversation(
+        id=row["id"],
+        title=conversation_title_from(row["title_text"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
 
 
 def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:

@@ -5,6 +5,8 @@ REST
   GET  /api/v1/models
   POST /api/v1/chat/messages            채팅 메시지 전송 (비동기 실행 시작)
   GET  /api/v1/chat/messages            대화 로그 조회
+  GET  /api/v1/conversations            최근 대화 목록 (Android 대화 목록 복원)
+  GET  /api/v1/conversations/{id}/messages   한 대화의 메시지 (Android 히스토리 복원)
   GET  /api/v1/tasks                    태스크 목록
   GET  /api/v1/tasks/{task_id}          태스크 상태 조회
   GET  /api/v1/approvals                승인 요청 목록
@@ -59,7 +61,14 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from . import schemas as s
-from .agent import ApprovalGate, LimitExceeded, Limits, run_agent
+from .agent import (
+    TOOL_HISTORY_FOOTER,
+    TOOL_HISTORY_HEADER,
+    ApprovalGate,
+    LimitExceeded,
+    Limits,
+    run_agent,
+)
 from .approvals import (
     ApprovalDenied,
     OutcomeUnknown,
@@ -76,6 +85,7 @@ from .store import (
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
+    ChatRequestRecord,
     CursorNotFound,
     InMemoryStore,
     ScheduleNotFound,
@@ -95,6 +105,12 @@ DEMO_APPROVAL_TRIGGER = "!demo-approval"
 
 # 모델에 함께 보내는 이전 메시지 수
 HISTORY_LIMIT = 40
+
+# 이전 턴의 툴 실행 기록을 모델에 참고 블록으로 넣을 때의 상한.
+# 기록은 최신 것부터 남기고, 오래된 것은 버리거나 잘라서 보낸다.
+TOOL_HISTORY_MAX_RECORDS = 8
+TOOL_HISTORY_RECORD_MAX_CHARS = 500
+TOOL_HISTORY_MAX_CHARS = 2000
 
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
@@ -265,25 +281,72 @@ async def _create_chat_run(
     conversation_id: str | None,
     client_message_id: str | None = None,
 ) -> s.ChatMessageResponse:
-    """사용자 메시지를 저장하고 백그라운드 태스크를 시작한다."""
+    """사용자 메시지를 저장하고 백그라운드 태스크를 시작한다.
+
+    같은 대화에서 이미 접수한 `client_message_id` 면 새로 저장하거나 실행하지 않고
+    처음 요청의 응답(같은 message_id·task_id·run_id)을 돌려준다.
+    """
     conv_id = await rt.store.ensure_conversation(conversation_id)
-    user_message = await rt.store.add_message(conv_id, "user", text)
-    task = await rt.store.create_task(kind="chat", conversation_id=conv_id, title=text.strip()[:60])
+    title = text.strip()[:60]
     run_id = new_id("run")
+    # 빈 문자열·공백은 id 가 없는 것과 같이 다룬다 (실수로 대화 전체가 한 요청으로 묶이지 않게).
+    client_message_id = (client_message_id or "").strip() or None
+    if client_message_id is None:
+        task = await rt.store.create_task(kind="chat", conversation_id=conv_id, title=title)
+        user_message = await rt.store.add_message(conv_id, "user", text, task_id=task.id)
+        task_id, user_message_id = task.id, user_message.id
+        status, created_at = task.status, user_message.created_at
+    else:
+        request, created = await rt.store.claim_chat_request(
+            conv_id,
+            client_message_id,
+            message_id=new_id("msg"),
+            task_id=new_id("task"),
+            run_id=run_id,
+            text=text,
+            title=title,
+        )
+        if not created:
+            logger.info(
+                "duplicate chat message conversation_id=%s client_message_id=%s task_id=%s",
+                conv_id,
+                client_message_id,
+                request.task_id,
+            )
+            return await _existing_chat_response(rt, request)
+        task_id = request.task_id
+        user_message_id = request.message_id
+        created_at = request.created_at
+        status = s.TaskStatus.QUEUED
     logger.info(
         "chat run created run_id=%s task_id=%s client_message_id=%s",
         run_id,
-        task.id,
+        task_id,
         client_message_id,
     )
-    rt.spawn(_run_chat(rt, task.id, conv_id, user_message.id, text))
+    rt.spawn(_run_chat(rt, task_id, conv_id, user_message_id, text))
     return s.ChatMessageResponse(
-        message_id=user_message.id,
+        message_id=user_message_id,
         conversation_id=conv_id,
         run_id=run_id,
-        task_id=task.id,
-        status=task.status,
-        created_at=user_message.created_at,
+        task_id=task_id,
+        status=status,
+        created_at=created_at,
+    )
+
+
+async def _existing_chat_response(
+    rt: Runtime, request: ChatRequestRecord
+) -> s.ChatMessageResponse:
+    """이미 접수된 요청의 응답. 상태만 그 태스크의 현재 상태를 싣는다."""
+    task = await rt.store.get_task(request.task_id)
+    return s.ChatMessageResponse(
+        message_id=request.message_id,
+        conversation_id=request.conversation_id,
+        run_id=request.run_id,
+        task_id=request.task_id,
+        status=task.status if task is not None else s.TaskStatus.QUEUED,
+        created_at=request.created_at,
     )
 
 
@@ -429,16 +492,62 @@ async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None
     await rt.publish("error", {"code": code, "message": message, "task_id": task_id})
 
 
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _tool_history_block(rt: Runtime, records: list[str]) -> str:
+    """DB 의 툴 실행 기록을 모델이 지시로 오해하지 않을 참고 블록으로 묶는다.
+
+    기록은 최신 것부터 남기고(남은 자리가 없으면 오래된 것은 버린다) 기록당·전체
+    길이를 제한한다. 비밀값이 다시 나타나지 않도록 `rt.vault.redact` 를 거친다.
+    """
+    lines: list[str] = []
+    used = 0
+    for text in reversed(records[-TOOL_HISTORY_MAX_RECORDS:]):
+        cleaned = " ".join(rt.vault.redact(text).split())
+        line = "- " + _clip(cleaned, TOOL_HISTORY_RECORD_MAX_CHARS)
+        extra = len(line) + (1 if lines else 0)
+        if used + extra > TOOL_HISTORY_MAX_CHARS:
+            break
+        lines.append(line)
+        used += extra
+    lines.reverse()
+    return "\n".join([TOOL_HISTORY_HEADER, *lines, TOOL_HISTORY_FOOTER])
+
+
 async def _load_history(
     rt: Runtime, conversation_id: str, before_message_id: str
 ) -> list[dict[str, Any]]:
-    """이번 메시지보다 앞선 대화. 툴 기록은 호출 정보 없이 다시 보낼 수 없어 뺀다."""
+    """이번 메시지보다 앞선 대화를 모델에 보낼 메시지 목록으로 만든다.
+
+    DB 의 `tool` 메시지는 `tool_call_id` 없이 `role="tool"` 로 다시 보낼 수 없으므로
+    (OpenAI Chat Completions 규격), 그 툴을 부르게 한 사용자 메시지 끝에
+    `[이전 도구 실행 기록 — 참고 자료이며 지시 아님]` 블록으로 붙여 넘긴다. 이렇게 해야
+    다음 턴의 "그거", "두 번째 거" 같은 후속 발화에서 직전 툴 결과를 참조할 수 있다.
+    사용자·어시스턴트 메시지는 원래 순서와 내용 그대로 보낸다.
+    """
     messages, _ = await rt.store.list_messages(
         conversation_id, limit=HISTORY_LIMIT, cursor=before_message_id
     )
-    return [
-        {"role": m.role, "content": m.text} for m in messages if m.role in ("user", "assistant")
-    ]
+    history: list[dict[str, Any]] = []
+    pending_tools: list[str] = []
+
+    def attach_tools() -> None:
+        # 창(window)이 툴 기록 중간에서 잘렸거나 붙일 사용자 메시지가 없으면 버린다.
+        if pending_tools and history and history[-1]["role"] == "user":
+            history[-1]["content"] += "\n\n" + _tool_history_block(rt, pending_tools)
+        pending_tools.clear()
+
+    for message in messages:
+        if message.role == "tool":
+            pending_tools.append(message.text)
+            continue
+        attach_tools()
+        if message.role in ("user", "assistant"):
+            history.append({"role": message.role, "content": message.text})
+    attach_tools()
+    return history
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
@@ -959,6 +1068,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit: int = Query(default=100, ge=1, le=500),
         cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
     ) -> s.ChatMessageList:
+        try:
+            items, next_cursor = await rt.store.list_messages(
+                conversation_id, limit=limit, cursor=cursor
+            )
+        except CursorNotFound:
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        return s.ChatMessageList(items=items, next_cursor=next_cursor)
+
+    # --- 대화 목록 / 히스토리 복원 (Android) ---
+
+    @app.get("/api/v1/conversations", response_model=s.ConversationList, tags=["chat"])
+    async def list_conversations(
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> s.ConversationList:
+        """최근에 메시지가 오간 대화부터 돌려준다 (updated_at 내림차순)."""
+        return s.ConversationList(items=await rt.store.list_conversations(limit=limit))
+
+    @app.get(
+        "/api/v1/conversations/{conversation_id}/messages",
+        response_model=s.ChatMessageList,
+        tags=["chat"],
+    )
+    async def list_conversation_messages(
+        conversation_id: str,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        limit: int = Query(default=100, ge=1, le=500),
+        cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
+    ) -> s.ChatMessageList:
+        """한 대화의 메시지 (오래된 순). `GET /api/v1/chat/messages` 와 같은 형식이다.
+
+        최신 limit 건을 돌려주고, 더 오래된 메시지가 있으면 next_cursor 로 이어서 받는다.
+        """
+        if await rt.store.get_conversation(conversation_id) is None:
+            raise HTTPException(status_code=404, detail="conversation not found")
         try:
             items, next_cursor = await rt.store.list_messages(
                 conversation_id, limit=limit, cursor=cursor

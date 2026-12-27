@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_conversation_idx
     ON messages (conversation_id, created_at);
 
+-- 중복 전송 멱등성: 같은 대화 안에서 client_message_id 당 채팅 요청 1건만 접수한다.
+-- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
+CREATE TABLE IF NOT EXISTS chat_requests (
+    conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    message_id        TEXT NOT NULL,
+    task_id           TEXT NOT NULL,
+    run_id            TEXT NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (conversation_id, client_message_id)
+);
+
 -- 태스크 (채팅 실행, 툴 실행, 승인 대기)
 CREATE TABLE IF NOT EXISTS tasks (
     id               TEXT PRIMARY KEY,

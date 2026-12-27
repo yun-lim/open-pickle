@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
@@ -22,6 +23,38 @@ def utcnow() -> datetime:
 
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:16]}"
+
+
+# 대화 목록 제목은 첫 사용자 메시지를 한 줄로 줄여 이 길이까지만 쓴다.
+CONVERSATION_TITLE_MAX_CHARS = 60
+
+
+def conversation_title_from(text: str | None) -> str | None:
+    """대화 목록에 보여 줄 제목: 첫 사용자 메시지의 공백을 한 칸으로 줄여 쓴다."""
+    if not text:
+        return None
+    title = " ".join(text.split())
+    if not title:
+        return None
+    return title[:CONVERSATION_TITLE_MAX_CHARS]
+
+
+@dataclass(frozen=True)
+class ChatRequestRecord:
+    """(conversation_id, client_message_id) 로 한 번만 접수한 채팅 요청의 기록."""
+
+    conversation_id: str
+    client_message_id: str
+    message_id: str
+    task_id: str
+    run_id: str
+    created_at: datetime
+
+
+@dataclass
+class _MemoryConversation:
+    created_at: datetime
+    updated_at: datetime
 
 
 class ApprovalNotFound(KeyError):
@@ -79,6 +112,31 @@ class Store(Protocol):
         ...
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
+
+    async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
+        """최근에 메시지가 오간 대화부터 (updated_at 내림차순) 돌려준다."""
+        ...
+
+    async def get_conversation(self, conversation_id: str) -> s.Conversation | None: ...
+
+    async def claim_chat_request(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+        *,
+        message_id: str,
+        task_id: str,
+        run_id: str,
+        text: str,
+        title: str | None,
+    ) -> tuple[ChatRequestRecord, bool]:
+        """같은 (conversation_id, client_message_id) 를 한 번만 접수한다.
+
+        처음 보는 id 면 사용자 메시지와 queued 태스크를 함께 만들고 (record, True) 를
+        돌려준다. 이미 접수된 id 면 아무것도 만들지 않고 기존 record 와 False 를 돌려준다.
+        대화는 먼저 ensure_conversation 으로 만들어 두어야 한다.
+        """
+        ...
 
     async def add_message(
         self,
@@ -234,7 +292,8 @@ class Store(Protocol):
 
 class InMemoryStore:
     def __init__(self) -> None:
-        self.conversations: dict[str, datetime] = {}
+        self.conversations: dict[str, _MemoryConversation] = {}
+        self.chat_requests: dict[tuple[str, str], ChatRequestRecord] = {}
         self.messages: dict[str, s.ChatMessage] = {}
         self.messages_by_conversation: dict[str, list[str]] = {}
         self.tasks: dict[str, s.Task] = {}
@@ -294,9 +353,98 @@ class InMemoryStore:
         if conversation_id and conversation_id in self.conversations:
             return conversation_id
         new_conversation_id = conversation_id or new_id("conv")
-        self.conversations[new_conversation_id] = utcnow()
+        now = utcnow()
+        self.conversations[new_conversation_id] = _MemoryConversation(
+            created_at=now, updated_at=now
+        )
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
+
+    def _conversation_view(
+        self, conversation_id: str, entry: _MemoryConversation
+    ) -> s.Conversation:
+        first_user_text = next(
+            (
+                self.messages[message_id].text
+                for message_id in self.messages_by_conversation.get(conversation_id, [])
+                if self.messages[message_id].role == "user"
+            ),
+            None,
+        )
+        return s.Conversation(
+            id=conversation_id,
+            title=conversation_title_from(first_user_text),
+            created_at=entry.created_at,
+            updated_at=entry.updated_at,
+        )
+
+    async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
+        items = [
+            self._conversation_view(conversation_id, entry)
+            for conversation_id, entry in self.conversations.items()
+        ]
+        items.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+        return items[:limit]
+
+    async def get_conversation(self, conversation_id: str) -> s.Conversation | None:
+        entry = self.conversations.get(conversation_id)
+        if entry is None:
+            return None
+        return self._conversation_view(conversation_id, entry)
+
+    async def claim_chat_request(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+        *,
+        message_id: str,
+        task_id: str,
+        run_id: str,
+        text: str,
+        title: str | None,
+    ) -> tuple[ChatRequestRecord, bool]:
+        # await 가 없으므로 확인과 기록이 한 번에 끝난다 (동시 중복 요청에도 하나만 접수).
+        key = (conversation_id, client_message_id)
+        existing = self.chat_requests.get(key)
+        if existing is not None:
+            return existing, False
+        now = utcnow()
+        entry = self.conversations.get(conversation_id)
+        if entry is None:
+            entry = _MemoryConversation(created_at=now, updated_at=now)
+            self.conversations[conversation_id] = entry
+            self.messages_by_conversation.setdefault(conversation_id, [])
+        message = s.ChatMessage(
+            id=message_id,
+            conversation_id=conversation_id,
+            role="user",
+            text=text,
+            task_id=task_id,
+            created_at=now,
+        )
+        self.messages[message.id] = message
+        self.messages_by_conversation.setdefault(conversation_id, []).append(message.id)
+        entry.updated_at = now
+        task = s.Task(
+            id=task_id,
+            kind="chat",
+            status=s.TaskStatus.QUEUED,
+            conversation_id=conversation_id,
+            title=title,
+            created_at=now,
+            updated_at=now,
+        )
+        self.tasks[task.id] = task
+        record = ChatRequestRecord(
+            conversation_id=conversation_id,
+            client_message_id=client_message_id,
+            message_id=message_id,
+            task_id=task_id,
+            run_id=run_id,
+            created_at=now,
+        )
+        self.chat_requests[key] = record
+        return record, True
 
     async def add_message(
         self,
@@ -317,6 +465,9 @@ class InMemoryStore:
         )
         self.messages[message.id] = message
         self.messages_by_conversation.setdefault(conversation_id, []).append(message.id)
+        entry = self.conversations.get(conversation_id)
+        if entry is not None:
+            entry.updated_at = message.created_at
         return message
 
     async def list_messages(

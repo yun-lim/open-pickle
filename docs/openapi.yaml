@@ -81,6 +81,10 @@ paths:
 
         스캐폴딩 데모: 텍스트가 `!demo-approval ` 로 시작하면 고위험 작업 승인 흐름
         (`approval.requested` -> 승인/거절 -> 태스크 완료)을 시뮬레이션합니다.
+
+        중복 전송(멱등성): 같은 `conversation_id` 안에서 이미 접수한 `client_message_id` 로
+        다시 보내면 새 메시지·태스크를 만들지 않고 처음 응답과 같은 `message_id`·`task_id`·
+        `run_id` 를 돌려줍니다. `status` 는 그 태스크의 현재 상태입니다.
       requestBody:
         required: true
         content:
@@ -89,7 +93,7 @@ paths:
               $ref: '#/components/schemas/ChatMessageRequest'
       responses:
         '202':
-          description: 접수됨 (태스크 queued)
+          description: 접수됨 (태스크 queued). 이미 접수된 client_message_id 면 처음 응답 그대로
           content:
             application/json:
               schema:
@@ -137,6 +141,89 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/conversations:
+    get:
+      tags: [chat]
+      operationId: listConversations
+      summary: 대화 목록 (최근에 메시지가 오간 순서)
+      description: |
+        Android 대화 목록 복원용. 마지막으로 메시지가 오간 시각(updated_at) 내림차순입니다.
+        `title` 은 첫 사용자 메시지를 한 줄로 줄인 값(최대 60자)이고, 사용자 메시지가 없으면 null 입니다.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 대화 목록 (최신순)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/conversations/{conversation_id}/messages:
+    get:
+      tags: [chat]
+      operationId: listConversationMessages
+      summary: 한 대화의 메시지 (히스토리 복원)
+      description: |
+        `GET /api/v1/chat/messages?conversation_id=...` 와 같은 `ChatMessageList` 를 돌려줍니다.
+        최신 `limit` 건을 오래된 순으로 돌려주고, 더 오래된 메시지가 있으면 `next_cursor` 를
+        다음 요청의 `cursor` 로 넘겨 이어 받습니다. `role` 이 `tool` 인 메시지(툴 실행 기록)도
+        포함되므로 앱은 말풍선을 그릴 때 걸러도 됩니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: cursor
+          in: query
+          required: false
+          description: 이전 응답의 `next_cursor`. 그 메시지보다 오래된 메시지를 돌려줍니다.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 메시지 목록 (오래된 순). 더 오래된 메시지가 있으면 `next_cursor` 가 채워집니다.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageList'
+        '400':
+          description: 잘못된 `cursor`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 없는 대화
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           $ref: '#/components/responses/ValidationError'
 
@@ -687,6 +774,9 @@ components:
         client_message_id:
           type: [string, 'null']
           maxLength: 128
+          description: |
+            같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 새로
+            저장·실행하지 않고 처음 응답을 그대로 돌려줍니다 (UJ-019).
         text:
           type: string
           minLength: 1
@@ -747,6 +837,32 @@ components:
             $ref: '#/components/schemas/ChatMessage'
         next_cursor:
           type: [string, 'null']
+
+    Conversation:
+      type: object
+      required: [id, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          examples: [conv_1a2b3c4d5e6f7788]
+        title:
+          type: [string, 'null']
+          description: 첫 사용자 메시지를 한 줄로 줄인 제목 (최대 60자). 사용자 메시지가 없으면 null
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ConversationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Conversation'
 
     TaskStatus:
       type: string

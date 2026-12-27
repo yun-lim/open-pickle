@@ -71,7 +71,7 @@
 - **동일 실패 N회 / 시간 / 토큰 상한**: 막힌 사이트에서 무한 재시도하지 않는다. 상한을 넘으면 원인과 대안 1~2개만 정리해 넘어간다. (`BrowserWorkerConfig.max_steps_per_task = 20` 은 `server/app/tools/browser_worker.py:72` 에 정의만 있고 아직 강제되지 않는다.)
 - **OAuth 동의 화면 기준**: Google 로그인 등 OAuth 동의 화면에서 **새 계정 생성 또는 추가 권한 부여**가 보이면 확정 클릭 전에 멈춘다. 이미 승인 범위로 허용된 계정·권한이면 진행하고, 구분이 안 되면 확정 전에 정지해 사용자에게 확인한다.
 - **이벤트 중복 방지·멱등성**: 같은 알림은 한 번만 처리하고 답장은 원래 작업(스레드)에 붙인다. 승인 결정을 같은 값으로 재전송하면 200(멱등), 반대 결정은 409. 채팅은 `client_message_id` 로 중복 접수를 막는다. 재시작 뒤에도 pending 승인을 `expires_at` 기준으로 복원한다.
-- 현재 구현: 승인 중복 결정 409(`server/app/store.py:167`), 기기 알림 `notification_id` 중복 버림(`server/app/store.py:223`), outbox `since_id` 커서(`server/app/store.py:272`). `client_message_id` 는 로그만 남기고 버리지 않는다(`server/app/main.py:164`). 실패/시간/토큰 상한과 이벤트 1회 처리는 없다.
+- 현재 구현: 승인 중복 결정 409(`server/app/store.py:167`), 기기 알림 `notification_id` 중복 버림(`server/app/store.py:223`), outbox `since_id` 커서(`server/app/store.py:272`). 채팅 `client_message_id` 는 같은 대화 안에서 한 번만 접수한다(`InMemoryStore`/`PostgresStore.claim_chat_request`, `chat_requests` 테이블, `server/app/main.py` `_create_chat_run`) — 재전송은 처음 응답을 그대로 돌려준다. 실패/시간/토큰 상한과 이벤트 1회 처리는 없다.
 
 ### 2.6 하드웨어 입출력 원칙 — 스마트글래스 연동 (P6, Week 2+)
 
@@ -131,7 +131,7 @@
 - Android CI (서버는 `server/tests/` + `.github/workflows/server.yml`)
 - `LICENSE`(미확정), `scripts/demo.sh`
 - 툴 레지스트리·오케스트레이터·툴콜 루프, `app/approvals.py` 위험도 분류기
-- 승인 범위 코드 대조, 동일 실패 N회/시간/토큰 상한, `client_message_id` 중복 차단, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구
+- 승인 범위 코드 대조, 동일 실패 N회/시간/토큰 상한, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구
 - 메모리(임베딩·pgvector 검색)·데이터 export/삭제 API
 - 스케줄러, Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`, 앱 쪽 `registerDevice`
 - 요청 단위 사용량/비용 집계, 프로바이더 라우팅 env 오버라이드
