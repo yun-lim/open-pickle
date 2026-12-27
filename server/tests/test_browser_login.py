@@ -49,6 +49,14 @@ ADS = {
     "link": "const a = document.createElement('a'); a.href = '{shop}/gift?to=ad'; a.target = '_blank';"
     " a.rel = 'noopener'; document.documentElement.append(a); a.click()",
     "out": "top.location.href = '{evil}/evil'",
+    # 빈 창처럼 보이지 않는 창을 열어 자기 페이지를 거친다.
+    "hash": "const w = window.open('about:blank#x'); w.location.href = '{evil}/script'",
+    "query": "const w = window.open('about:blank?x'); w.location.href = '{evil}/script'",
+    "hash-shop": "const w = window.open('about:blank#x'); w.location.href = '{shop}/gift?to=ad'",
+    "hash-later": "const w = window.open('about:blank#x');"
+    " setTimeout(() => {{ w.location.href = '{evil}/script' }}, 200)",
+    "blob": "window.open(URL.createObjectURL(new Blob("
+    "[`<script>location.href = '{evil}/script'<\\/script>`], {{type: 'text/html'}})))",
     "pressed": "document.onclick = () => {{ top.location.href = '{evil}/evil' }}",
 }
 NO_REFERRER = "<meta name='referrer' content='no-referrer'>"
@@ -210,7 +218,10 @@ async def press(user, *steps):
 
 
 @chromium
-@pytest.mark.parametrize("ad", ["top", "popup", "noopener", "blank", "later", "link", "out"])
+@pytest.mark.parametrize(
+    "ad",
+    ["top", "popup", "noopener", "blank", "later", "link", "out", "hash", "query", "hash-shop", "hash-later", "blob"],
+)
 @pytest.mark.parametrize("quiet", ["", "-quiet"])
 async def test_an_ad_frame_cannot_use_the_login(user, sites, ad, quiet):
     """누르지 않은 광고 프레임은 맨 위 페이지를 옮기거나 새 창을 열지 못한다. 승인받아 누른 뒤의 페이지에서도 같다."""
@@ -236,6 +247,18 @@ async def test_an_ad_on_the_first_page_after_the_login(user, sites):
     seen.pages["/member"] = f"<h1>환영합니다</h1><iframe src='{where['evil']}/ad?first'></iframe>"
     await log_in(user, sites, "vault")
     assert (await user.call("browser_look"))["url"] == f"{where['shop']}/member"
+
+
+@chromium
+@pytest.mark.parametrize("ad", ["hash-quiet", "blob"])
+async def test_an_ad_window_on_the_first_page_after_the_login(user, sites, ad):
+    where, seen = sites
+    seen.pages["/member"] = f"<h1>환영합니다</h1><iframe src='{where['evil']}/ad?{ad}'></iframe>"
+    await user.call("browser_visit", url=where["shop"])
+    await press(user, *login_steps(await add_login(user.vault)))
+    page = await user.call("browser_look")
+    assert page["url"] == f"{where['shop']}/member" and len(user.window.context.pages) == 1
+    assert seen.logged_in == ["shop.example /member"]
 
 
 @chromium

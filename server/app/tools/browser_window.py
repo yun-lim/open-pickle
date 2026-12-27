@@ -43,7 +43,8 @@ def _address(url: str) -> object:
 
 
 def _blank(page: Any) -> bool:
-    return page.url in ("", "about:blank")
+    """아직 사이트를 열지 않은 창인지. about:blank#x 나 blob: 은 그 창을 연 프레임이 마음대로 채운다."""
+    return not page.url.startswith(("http://", "https://"))
 
 
 def _by_page(targets: list[dict[str, Any]]) -> bool:
