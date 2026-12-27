@@ -1194,7 +1194,9 @@ async def _request_approval(
 
 
 async def _notify(rt: Runtime, **notice: Any) -> None:
-    await _publish_notices(rt, await _save_notices(rt, **notice))
+    async with rt.store.atomic():
+        notices = await _save_notices(rt, **notice)
+    await _publish_notices(rt, notices)
 
 
 async def _save_notices(
@@ -1206,7 +1208,10 @@ async def _save_notices(
     payload: dict[str, Any],
     approval_id: str | None = None,
 ) -> list[s.OutboxNotification]:
-    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다."""
+    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다.
+
+    어떤 기기에는 있고 어떤 기기에는 없는 때가 없도록 atomic() 안에서 부른다.
+    """
     return [
         await rt.store.add_outbox(
             device_id, kind=kind, title=title, body=body, approval_id=approval_id, payload=payload
