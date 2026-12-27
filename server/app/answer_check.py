@@ -36,6 +36,8 @@ _PROMISE = re.compile(
 )
 # 여기 적은 주소는 읽고 확인했다는 뜻이다.
 _CITES = re.compile(r"(?:출처|근거)")
+# '출처:' 아래에 주소를 늘어놓은 줄.
+_LISTED = re.compile(r"\s*(?:$|[-*•\[|]|\d+[.)]|https?:)")
 _OFFER = re.compile(r"원하시면|필요하시면|말씀해|주시면|하시면|되면|할까요|괜찮으시면")
 
 
@@ -89,12 +91,13 @@ def is_ok(answer: str) -> bool:
 
 def find_doubts(answer: str, changed: bool, known: KnownAddresses) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지이다."""
-    links = dict.fromkeys(
-        url
-        for line in _CODE.sub(" ", answer).splitlines()
-        for url in find_addresses(line)
-        if not known.seen(url, front_page=not _CITES.search(line))
-    )
+    links: dict[str, None] = {}
+    cites = False
+    for line in _CODE.sub(" ", answer).splitlines():
+        cites = bool(_CITES.search(line) or cites and _LISTED.match(line))
+        links.update(
+            (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
+        )
     return Doubts("" if changed else find_claim(answer), tuple(links))
 
 

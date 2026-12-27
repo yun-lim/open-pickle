@@ -70,6 +70,7 @@ ALTER TABLE schedules
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
 MIGRATIONS = """
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
+CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 CREATE TABLE IF NOT EXISTS vault_items (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
@@ -194,7 +195,7 @@ class PostgresStore:
             SELECT EXISTS (
                 SELECT 1 FROM audit_log
                 WHERE action = 'tool.executed' AND target = $1 AND detail @> '{"ok": true}'
-                    AND (detail @> '{"changed": true}' OR detail ? 'approval_id')
+                    AND COALESCE(detail->'changed', to_jsonb(detail ? 'approval_id')) = 'true'
             )
             """,
             task_id,

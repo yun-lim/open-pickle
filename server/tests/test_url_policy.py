@@ -100,6 +100,17 @@ def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url)
     assert opened == [LINK]
 
 
+def test_an_approved_read_is_not_recorded_as_a_change(deepseek):  # noqa: F811
+    client, opened = start(deepseek, LINK, "https://evil.example/")
+    accepted = chat(client, "이 페이지 봐 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert opened == [LINK, "https://evil.example/"]
+    store = client.app.state.runtime.store
+    assert call(client, store.changed_anything, accepted["task_id"]) is False
+
+
 def test_a_scheduled_run_skips_made_up_addresses_instead_of_waiting(deepseek):  # noqa: F811
     client, opened = start(deepseek, LINK, "https://evil.example/?name=홍길동")
     schedule = create_schedule(client, prompt="뉴스 요약해 줘")
