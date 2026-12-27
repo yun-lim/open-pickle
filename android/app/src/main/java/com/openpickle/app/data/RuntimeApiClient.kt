@@ -95,6 +95,9 @@ class RuntimeApiClient(
         .followRedirects(false)
         .build()
 
+    /** 스스로 다시 보내지 않는 요청(채팅 보내기, 승인)에 쓴다. */
+    private val oneShotClient = client.newBuilder().freshConnections().build()
+
     /** 큰 파일을 올리고 서버가 읽는 동안 기다린다. */
     private val fileClient = client.newBuilder()
         .readTimeout(2, TimeUnit.MINUTES)
@@ -341,7 +344,7 @@ class RuntimeApiClient(
         val request = authed("/api/v1/chat/messages")
             .post(oneShotRuntimePost(payload))
             .build()
-        return json.decodeFromString(execute(request))
+        return json.decodeFromString(execute(request, oneShotClient))
     }
 
     /** 파일을 올린다. 돌려받은 id 를 [sendMessage] 에 붙여야 대화에 들어간다. */
@@ -412,7 +415,7 @@ class RuntimeApiClient(
         val request = authed("/api/v1/approvals/$approvalId/decision")
             .post(oneShotRuntimePost(payload))
             .build()
-        return json.decodeFromString(execute(request))
+        return json.decodeFromString(execute(request, oneShotClient))
     }
 
     suspend fun syncDeviceNotifications(
