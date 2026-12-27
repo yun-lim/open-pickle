@@ -71,6 +71,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 
 private const val PREPARING = "답을 준비하고 있습니다…"
+private const val WAITING_APPROVAL = "승인을 기다리고 있습니다."
 
 /** 최근 글과 앞의 글을 한 번에 불러오는 수. */
 private const val HISTORY_PAGE = 50
@@ -490,6 +491,9 @@ internal fun ChatScreen(
         if (granted) dictate() else taskStatus = "말로 입력하려면 휴대폰 설정에서 마이크 사용을 허용해 주세요."
     }
 
+    /** 답이 끝난 뒤의 상태 줄. 승인 카드가 남아 있으면 줄을 지우지 않아, 누르려던 버튼이 내려가지 않는다. */
+    fun restingStatus(): String? = if (pendingApprovals.isEmpty()) null else WAITING_APPROVAL
+
     fun decide(approval: ApprovalDto, decision: String) {
         val latest = pendingApprovals[approval.id] ?: return
         if (latest != approval || approvalAvailability(latest, approvalsSynced, approval.id in decidingIds, Instant.now())
@@ -606,7 +610,7 @@ internal fun ChatScreen(
                                 )
                                 // 뒤에서 끝난 일의 결과가 끼어든 것이면 지금 나오는 답의 상태 줄은 그대로 둔다.
                                 if (d.taskId in chatTasks) {
-                                    taskStatus = null
+                                    taskStatus = restingStatus()
                                     toolProgress = null
                                 }
                             }
@@ -624,10 +628,10 @@ internal fun ChatScreen(
                                 // 실패·취소로 끝나면 chat.completed 가 오지 않고, 승인을 기다리는 동안에는 도는 툴이 없다.
                                 if (d.task.status != "queued" && d.task.status != "running") toolProgress = null
                                 taskStatus = when (d.task.status) {
-                                    "completed" -> null
+                                    "completed" -> restingStatus()
                                     "failed" -> "답을 끝내지 못했습니다."
                                     "canceled" -> "하지 않고 멈췄습니다."
-                                    "waiting_approval" -> "승인을 기다리고 있습니다."
+                                    "waiting_approval" -> WAITING_APPROVAL
                                     else -> PREPARING
                                 }
                             }
