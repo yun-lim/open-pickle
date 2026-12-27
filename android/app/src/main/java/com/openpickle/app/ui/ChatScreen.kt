@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
 import com.openpickle.app.data.rememberConversation
+import com.openpickle.app.machub.CardState
+import com.openpickle.app.machub.MacLinkController
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
@@ -59,9 +62,10 @@ private const val HISTORY_LIMIT = 100
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  */
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
     apiClient: RuntimeApiClient,
     sessionStore: ChatSessionStore,
+    mac: MacLinkController,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -86,11 +90,14 @@ fun ChatScreen(
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
+    val macState by mac.state.collectAsState()
 
     // 사용자가 위로 올려 읽는 중이면 새 글이 와도 화면을 끌어내리지 않는다.
     var followLatest by remember { mutableStateOf(true) }
     suspend fun showLatest() {
-        if (bubbles.isNotEmpty()) listState.scrollToItem(pendingApprovals.size + bubbles.lastIndex, SCROLL_TO_END)
+        if (bubbles.isNotEmpty()) listState.scrollToItem(
+            pendingApprovals.size + macState.feedItemCount + bubbles.lastIndex, SCROLL_TO_END,
+        )
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
@@ -123,6 +130,23 @@ fun ChatScreen(
                 now = Instant.now()
                 delay(1_000)
             }
+        }
+    }
+
+    // 새 맥 승인 요청이 오면 그 카드로 이동하고, 카드가 있는 동안 만료 시각을 갱신한다.
+    LaunchedEffect(macState.approvals.map { it.id }) {
+        if (macState.approvals.any { it.state == CardState.Pending }) {
+            followLatest = false
+            listState.scrollToItem(pendingApprovals.size)
+        } else if (macState.approvals.isEmpty() && pendingApprovals.isEmpty()) {
+            followLatest = true
+            showLatest()
+        }
+    }
+    LaunchedEffect(mac, macState.approvals.isNotEmpty()) {
+        while (macState.approvals.isNotEmpty()) {
+            mac.tick()
+            delay(1_000)
         }
     }
 
@@ -263,6 +287,7 @@ fun ChatScreen(
 
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { update ->
+            mac.onConnection(update)
             val event = when (update) {
                 ChatConnectionEvent.Connecting -> {
                     approvalsSynced = false
@@ -408,6 +433,7 @@ fun ChatScreen(
                     )
                 }
             }
+            macApprovalItems(macState, mac)
             items(bubbles, key = { "chat:${it.id}" }) { bubble ->
                 BubbleRow(bubble)
             }

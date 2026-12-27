@@ -30,6 +30,7 @@ fun ConnectionSettingsDialog(
     onDismiss: () -> Unit,
     onOpenVault: (() -> Unit)? = null,
     onOpenSchedules: (() -> Unit)? = null,
+    onOpenMac: (() -> Unit)? = null,
 ) {
     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
     var token by remember { mutableStateOf(current?.apiToken.orEmpty()) }
@@ -82,7 +83,7 @@ fun ConnectionSettingsDialog(
                 },
             )
         }
-        if (onOpenSchedules != null || onOpenVault != null) {
+        if (onOpenSchedules != null || onOpenVault != null || onOpenMac != null) {
             val hairline = LocalOpenPickleColors.current.hairline
             HorizontalDivider(Modifier.padding(top = 14.dp), color = hairline)
             onOpenSchedules?.let {
@@ -91,6 +92,10 @@ fun ConnectionSettingsDialog(
             }
             onOpenVault?.let {
                 SheetLinkRow(R.drawable.ic_lock, "볼트", it)
+                HorizontalDivider(color = hairline)
+            }
+            onOpenMac?.let {
+                SheetLinkRow(R.drawable.ic_monitor, "Mac 연결", it)
                 HorizontalDivider(color = hairline)
             }
         }

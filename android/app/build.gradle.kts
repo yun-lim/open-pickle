@@ -75,6 +75,8 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
+    // 카메라 권한 없이 맥 등록 QR 을 읽는다. 없는 기기에서는 주소 붙여넣기를 쓴다.
+    implementation(libs.play.services.code.scanner)
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

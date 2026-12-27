@@ -1,0 +1,2383 @@
+{
+  "spec": "machub.approval.v1",
+  "note": "결정서 §1.14 + §9([8] key_id). 개인키는 TEST ONLY. 실행기 상수와 negative 의 apply/attempts 해석은 각 테스트 하네스 참고",
+  "constants": {
+    "exec_ttl_ms": 30000,
+    "skew_ms": 10000,
+    "max_failures": 3,
+    "request_ttl_ms": 300000
+  },
+  "commander_enrolled_executors": [
+    "nd_macmini"
+  ],
+  "registered_keys": {
+    "k1": {
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+        "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k"
+      },
+      "private_jwk_test_only": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+        "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k",
+        "d": "HUBQwAGz9Jl19Uh0ftqfWQoqUW2EmJex_DNc1jobb-8"
+      },
+      "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+      "x963_hex": "042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359"
+    },
+    "k2": {
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "8IfjueXwEgji15fKNxKMoVwOOPmZqNUOc5A53GZQG6Q",
+        "y": "JdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k"
+      },
+      "private_jwk_test_only": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "8IfjueXwEgji15fKNxKMoVwOOPmZqNUOc5A53GZQG6Q",
+        "y": "JdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k",
+        "d": "qi7OMFKzf4Zir3XqcAh7Z9X_LWqk21ugRH1HKoxngmM"
+      },
+      "key_id": "ck_609356ea8f0b22bf36a333dc251e6d17",
+      "x963_hex": "04f087e3b9e5f01208e2d797ca37128ca15c0e38f999a8d50e739039dc66501ba425d28966fa4d1fdb2c99e462033faec608220ed84961304d8b3a8e75b17a4f69"
+    },
+    "k3": {
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "IU9akmeubk0AIcnF08E09kulN9QCVcHTlfJk4wfmDrI",
+        "y": "8hZUoTmF9gyv1jPLTv2hvMSUidZE0-al8lt0FzxKw_A"
+      },
+      "private_jwk_test_only": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "IU9akmeubk0AIcnF08E09kulN9QCVcHTlfJk4wfmDrI",
+        "y": "8hZUoTmF9gyv1jPLTv2hvMSUidZE0-al8lt0FzxKw_A",
+        "d": "ttrX4NNIlIgB6ZDOObe7_uoeoA9SleQfAScW25V5UGs"
+      },
+      "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+      "x963_hex": "04214f5a9267ae6e4d0021c9c5d3c134f64ba537d40255c1d395f264e307e60eb2f21654a13985f60cafd633cb4efda1bcc49489d644d3e6a5f25b74173c4ac3f0",
+      "webauthn": {
+        "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+        "rp_id": "macmini.example-tailnet.ts.net",
+        "origins": [
+          "https://macmini.example-tailnet.ts.net:8443"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "host_ax_press_slack_send",
+      "kind": "webcrypto-es256-p1363",
+      "inputs": {
+        "approval_id": "apr_0193d9a27c0070008000000000000001",
+        "lease_id": "ls_0089",
+        "epoch_id": 19,
+        "signed_at_ms": 1797577800123,
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "target_descriptor": {
+          "surface": "host",
+          "window_ref": {
+            "app_bundle_id": "com.tinyspeck.slackmacgap",
+            "window_title": "#general - Slack"
+          },
+          "ax_role": "AXButton",
+          "ax_label": "보내기",
+          "bounds": {
+            "x": 1180,
+            "y": 742,
+            "w": 64,
+            "h": 28
+          }
+        },
+        "action": {
+          "kind": "ax_press",
+          "tier": "ax"
+        },
+        "facts": {
+          "surface": "host",
+          "app_bundle_id": "com.tinyspeck.slackmacgap",
+          "window_title": "#general - Slack",
+          "ax_role": "AXButton",
+          "ax_label": "보내기",
+          "target_bounds": {
+            "x": 1180,
+            "y": 742,
+            "w": 64,
+            "h": 28
+          },
+          "tier": "ax",
+          "sink_level": "L2",
+          "sink_reasons": [
+            "messenger_send"
+          ],
+          "tainted": false,
+          "taint_sources": [],
+          "crop_phash": "dhash64-v1:8f3c0e1e3c7cf8f0",
+          "secure_field": false,
+          "executor_node_id": "nd_macmini"
+        },
+        "crop_jpeg_hex": "ffd8ffe000104a464946000101000001000100000000ffd9"
+      },
+      "expected": {
+        "target_descriptor_canonical": "{\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"surface\":\"host\",\"window_ref\":{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"window_title\":\"#general - Slack\"}}",
+        "target_rect_hash": "f7ad66e3620f9c069ea05ce91c03cfb7c4959ecfb3cf3869840779f827a9e093",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#general - Slack\"}",
+        "display_digest": "7af41e591cbc0a63c05295cfca0994581aaaaf72cd0647007b1197c945adf1ac",
+        "preimage_fields_hex": [
+          "000000126d61636875622e617070726f76616c2e7631",
+          "000000246170725f3031393364396132376330303730303038303030303030303030303030303031",
+          "000000076c735f30303839",
+          "000000080000000000000013",
+          "00000020f7ad66e3620f9c069ea05ce91c03cfb7c4959ecfb3cf3869840779f827a9e093",
+          "0000001f7b226b696e64223a2261785f7072657373222c2274696572223a226178227d",
+          "000000207af41e591cbc0a63c05295cfca0994581aaaaf72cd0647007b1197c945adf1ac",
+          "00000008000001a287fc79bb",
+          "00000023636b5f3134323262396437356331366362623963353864636437633763373737303738"
+        ],
+        "preimage_hex": "000000126d61636875622e617070726f76616c2e7631000000246170725f3031393364396132376330303730303038303030303030303030303030303031000000076c735f3030383900000008000000000000001300000020f7ad66e3620f9c069ea05ce91c03cfb7c4959ecfb3cf3869840779f827a9e0930000001f7b226b696e64223a2261785f7072657373222c2274696572223a226178227d000000207af41e591cbc0a63c05295cfca0994581aaaaf72cd0647007b1197c945adf1ac00000008000001a287fc79bb00000023636b5f3134323262396437356331366362623963353864636437633763373737303738",
+        "approval_digest": "a548b8e123b3682597d421f6b24b8e7b26568a2297f4f6fccae145dabe4ad762"
+      },
+      "key": {
+        "public_jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+          "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k"
+        },
+        "private_jwk_test_only": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+          "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k",
+          "d": "HUBQwAGz9Jl19Uh0ftqfWQoqUW2EmJex_DNc1jobb-8"
+        },
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "x963_hex": "042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359"
+      },
+      "key_ref": "k1",
+      "record": {
+        "executor_node_id": "nd_macmini",
+        "accepted_sig_algs": [
+          "webcrypto-es256-p1363",
+          "webauthn-es256"
+        ],
+        "issued_at_ms": 1797577796123,
+        "request_ttl_ms": 300000
+      },
+      "context": {
+        "now_ms": 1797577801623,
+        "request_elapsed_ms": 5500,
+        "current_epoch_id": 19,
+        "lease_status": "valid",
+        "stored_sign_count": 0
+      },
+      "request_params": {
+        "protocol_version": "2.0",
+        "idempotency_key": "idem_apr_0193d9a27c0070008000000000000001",
+        "lease": {
+          "task_id": "tsk_1042",
+          "lease_id": "ls_0089",
+          "epoch_id": 19,
+          "expires_at": "2026-12-18T07:19:56.123Z",
+          "ttl_ms": 600000
+        },
+        "payload": {
+          "approval_id": "apr_0193d9a27c0070008000000000000001",
+          "executor_node_id": "nd_macmini",
+          "sig_version": 1,
+          "accepted_sig_algs": [
+            "webcrypto-es256-p1363",
+            "webauthn-es256"
+          ],
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#general - Slack\"}",
+          "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+          "target_rect_hash": "f7ad66e3620f9c069ea05ce91c03cfb7c4959ecfb3cf3869840779f827a9e093",
+          "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+          "request_issued_at": "2026-12-18T07:09:56.123Z",
+          "request_expires_at": "2026-12-18T07:14:56.123Z",
+          "request_ttl_ms": 300000
+        }
+      },
+      "signature": {
+        "sig_label": "wc.base",
+        "p1363_hex": "d7dad93966e768e6cbc373bbc78969fb0e7507ee89096604bd1998a5285a387f9094ef56b9c442e206a562b5ee4aa02441231e9162e1dd1e96447bc65066612f"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "host_ax_set_value_mail_webauthn",
+      "kind": "webauthn-es256",
+      "inputs": {
+        "approval_id": "apr_0193d9a27c0070008000000000000002",
+        "lease_id": "ls_0090",
+        "epoch_id": 21,
+        "signed_at_ms": 1797577860456,
+        "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+        "target_descriptor": {
+          "surface": "host",
+          "window_ref": {
+            "app_bundle_id": "com.apple.mail",
+            "window_title": "새 메시지 — 회의록/요약"
+          },
+          "ax_role": "AXTextArea",
+          "ax_label": "본문",
+          "bounds": {
+            "x": -12,
+            "y": 300,
+            "w": 800,
+            "h": 420
+          }
+        },
+        "action": {
+          "kind": "ax_set_value",
+          "tier": "ax",
+          "secure_field": false,
+          "value": "회의록 링크: https://example.com/a/b\n\t\"확인\" \\ 끝"
+        },
+        "facts": {
+          "surface": "host",
+          "app_bundle_id": "com.apple.mail",
+          "window_title": "새 메시지 — 회의록/요약",
+          "ax_role": "AXTextArea",
+          "ax_label": "본문",
+          "target_bounds": {
+            "x": -12,
+            "y": 300,
+            "w": 800,
+            "h": 420
+          },
+          "tier": "ax",
+          "sink_level": "L2",
+          "sink_reasons": [
+            "mail_send",
+            "tainted_external_send"
+          ],
+          "tainted": true,
+          "taint_sources": [
+            "web_text"
+          ],
+          "crop_phash": "dhash64-v1:00ff00ff10203040",
+          "secure_field": false,
+          "executor_node_id": "nd_macmini"
+        },
+        "crop_jpeg_hex": "ffd8ffe00011223300104a464946000101000001000100000000ffd9"
+      },
+      "expected": {
+        "target_descriptor_canonical": "{\"ax_label\":\"본문\",\"ax_role\":\"AXTextArea\",\"bounds\":{\"h\":420,\"w\":800,\"x\":-12,\"y\":300},\"surface\":\"host\",\"window_ref\":{\"app_bundle_id\":\"com.apple.mail\",\"window_title\":\"새 메시지 — 회의록/요약\"}}",
+        "target_rect_hash": "996e60a7dc13a798d7330d9a6a38379b752e3e7b3b3caef352968b689018e215",
+        "action_canonical": "{\"kind\":\"ax_set_value\",\"secure_field\":false,\"tier\":\"ax\",\"value\":\"회의록 링크: https://example.com/a/b\\n\\t\\\"확인\\\" \\\\ 끝\"}",
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"본문\",\"ax_role\":\"AXTextArea\",\"crop_phash\":\"dhash64-v1:00ff00ff10203040\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\",\"tainted_external_send\"],\"surface\":\"host\",\"taint_sources\":[\"web_text\"],\"tainted\":true,\"target_bounds\":{\"h\":420,\"w\":800,\"x\":-12,\"y\":300},\"tier\":\"ax\",\"window_title\":\"새 메시지 — 회의록/요약\"}",
+        "display_digest": "5aa08342f56e383c4c63d09d49a427c13d98fd3a9a80bfd50e5cfe4f5cdd8774",
+        "preimage_fields_hex": [
+          "000000126d61636875622e617070726f76616c2e7631",
+          "000000246170725f3031393364396132376330303730303038303030303030303030303030303032",
+          "000000076c735f30303930",
+          "000000080000000000000015",
+          "00000020996e60a7dc13a798d7330d9a6a38379b752e3e7b3b3caef352968b689018e215",
+          "000000817b226b696e64223a2261785f7365745f76616c7565222c227365637572655f6669656c64223a66616c73652c2274696572223a226178222c2276616c7565223a22ed9a8cec9d98eba19d20eba781ed81ac3a2068747470733a2f2f6578616d706c652e636f6d2f612f625c6e5c745c22ed9995ec9db85c22205c5c20eb819d227d",
+          "000000205aa08342f56e383c4c63d09d49a427c13d98fd3a9a80bfd50e5cfe4f5cdd8774",
+          "00000008000001a287fd6568",
+          "00000023636b5f3636363038623762336331633236656335313233643834636137373933366264"
+        ],
+        "preimage_hex": "000000126d61636875622e617070726f76616c2e7631000000246170725f3031393364396132376330303730303038303030303030303030303030303032000000076c735f3030393000000008000000000000001500000020996e60a7dc13a798d7330d9a6a38379b752e3e7b3b3caef352968b689018e215000000817b226b696e64223a2261785f7365745f76616c7565222c227365637572655f6669656c64223a66616c73652c2274696572223a226178222c2276616c7565223a22ed9a8cec9d98eba19d20eba781ed81ac3a2068747470733a2f2f6578616d706c652e636f6d2f612f625c6e5c745c22ed9995ec9db85c22205c5c20eb819d227d000000205aa08342f56e383c4c63d09d49a427c13d98fd3a9a80bfd50e5cfe4f5cdd877400000008000001a287fd656800000023636b5f3636363038623762336331633236656335313233643834636137373933366264",
+        "approval_digest": "ccde41aeecebaa5c1448344ac208e224c73ab4b445e9296f85e631710582b99d",
+        "challenge_b64u": "zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0",
+        "client_data_hash": "a87c9b21149b1581b98dcc83c932d14d5ae13c97b52ba998a2e7ec5fecef2637",
+        "signed_message_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000a87c9b21149b1581b98dcc83c932d14d5ae13c97b52ba998a2e7ec5fecef2637"
+      },
+      "key": {
+        "public_jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "IU9akmeubk0AIcnF08E09kulN9QCVcHTlfJk4wfmDrI",
+          "y": "8hZUoTmF9gyv1jPLTv2hvMSUidZE0-al8lt0FzxKw_A"
+        },
+        "private_jwk_test_only": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "IU9akmeubk0AIcnF08E09kulN9QCVcHTlfJk4wfmDrI",
+          "y": "8hZUoTmF9gyv1jPLTv2hvMSUidZE0-al8lt0FzxKw_A",
+          "d": "ttrX4NNIlIgB6ZDOObe7_uoeoA9SleQfAScW25V5UGs"
+        },
+        "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+        "x963_hex": "04214f5a9267ae6e4d0021c9c5d3c134f64ba537d40255c1d395f264e307e60eb2f21654a13985f60cafd633cb4efda1bcc49489d644d3e6a5f25b74173c4ac3f0",
+        "webauthn": {
+          "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+          "rp_id": "macmini.example-tailnet.ts.net",
+          "origins": [
+            "https://macmini.example-tailnet.ts.net:8443"
+          ]
+        }
+      },
+      "key_ref": "k3",
+      "record": {
+        "executor_node_id": "nd_macmini",
+        "accepted_sig_algs": [
+          "webcrypto-es256-p1363",
+          "webauthn-es256"
+        ],
+        "issued_at_ms": 1797577856456,
+        "request_ttl_ms": 300000
+      },
+      "context": {
+        "now_ms": 1797577861956,
+        "request_elapsed_ms": 5500,
+        "current_epoch_id": 21,
+        "lease_status": "valid",
+        "stored_sign_count": 0
+      },
+      "request_params": {
+        "protocol_version": "2.0",
+        "idempotency_key": "idem_apr_0193d9a27c0070008000000000000002",
+        "lease": {
+          "task_id": "tsk_1042",
+          "lease_id": "ls_0090",
+          "epoch_id": 21,
+          "expires_at": "2026-12-18T07:20:56.456Z",
+          "ttl_ms": 600000
+        },
+        "payload": {
+          "approval_id": "apr_0193d9a27c0070008000000000000002",
+          "executor_node_id": "nd_macmini",
+          "sig_version": 1,
+          "accepted_sig_algs": [
+            "webcrypto-es256-p1363",
+            "webauthn-es256"
+          ],
+          "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"본문\",\"ax_role\":\"AXTextArea\",\"crop_phash\":\"dhash64-v1:00ff00ff10203040\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\",\"tainted_external_send\"],\"surface\":\"host\",\"taint_sources\":[\"web_text\"],\"tainted\":true,\"target_bounds\":{\"h\":420,\"w\":800,\"x\":-12,\"y\":300},\"tier\":\"ax\",\"window_title\":\"새 메시지 — 회의록/요약\"}",
+          "crop_jpeg_b64u": "_9j_4AARIjMAEEpGSUYAAQEAAAEAAQAAAAD_2Q",
+          "target_rect_hash": "996e60a7dc13a798d7330d9a6a38379b752e3e7b3b3caef352968b689018e215",
+          "action_canonical": "{\"kind\":\"ax_set_value\",\"secure_field\":false,\"tier\":\"ax\",\"value\":\"회의록 링크: https://example.com/a/b\\n\\t\\\"확인\\\" \\\\ 끝\"}",
+          "request_issued_at": "2026-12-18T07:10:56.456Z",
+          "request_expires_at": "2026-12-18T07:15:56.456Z",
+          "request_ttl_ms": 300000
+        }
+      },
+      "signature": {
+        "sig_label": "wa.base",
+        "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+        "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+        "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+        "signature_der_hex": "3045022016f6cbb2e46ec295e62e32fd5407891dfea5ecf847b546f820e1b013b4e64751022100b9a5dba562efa51165f7ad780e25328c06b9ffdcff85a5cfc652de50d06da742",
+        "rp_id": "macmini.example-tailnet.ts.net",
+        "origin": "https://macmini.example-tailnet.ts.net:8443"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "enroll_k1_webcrypto",
+      "kind": "enroll-v1",
+      "inputs": {
+        "enroll_nonce_b64u": "ghx-dEX1aLyQlfZzXiISLg",
+        "executor_node_id": "nd_macmini",
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "x963_hex": "042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359",
+        "signed_at_ms": 1797577700000
+      },
+      "expected": {
+        "preimage_fields_hex": [
+          "000000106d61636875622e656e726f6c6c2e7631",
+          "00000010821c7e7445f568bc9095f6735e22122e",
+          "0000000a6e645f6d61636d696e69",
+          "00000023636b5f3134323262396437356331366362623963353864636437633763373737303738",
+          "00000041042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359",
+          "00000008000001a287faf2a0"
+        ],
+        "preimage_hex": "000000106d61636875622e656e726f6c6c2e763100000010821c7e7445f568bc9095f6735e22122e0000000a6e645f6d61636d696e6900000023636b5f313432326239643735633136636262396335386463643763376337373730373800000041042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb535900000008000001a287faf2a0"
+      },
+      "key": {
+        "public_jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+          "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k"
+        },
+        "private_jwk_test_only": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+          "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k",
+          "d": "HUBQwAGz9Jl19Uh0ftqfWQoqUW2EmJex_DNc1jobb-8"
+        },
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "x963_hex": "042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359"
+      },
+      "key_ref": "k1",
+      "signature": {
+        "sig_label": "enroll.base",
+        "p1363_hex": "8f6ebc1ea26056725129dc3a64789109478394b91aa7907afd110e5d1a400720ed3eddd2a69cb12eec139c71fb5cea65f60514bc83cb5a1b4ca602a311498a92"
+      },
+      "verdict": "valid"
+    }
+  ],
+  "navigation_cases": [
+    {
+      "name": "host_open_url_navigation",
+      "kind": "webcrypto-es256-p1363",
+      "inputs": {
+        "approval_id": "apr_0193d9a27c0070008000000000000003",
+        "lease_id": "ls_0091",
+        "epoch_id": 23,
+        "signed_at_ms": 1797577920789,
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "target_descriptor": {
+          "surface": "host",
+          "target_kind": "navigation",
+          "url": "https://example.com:8443/docs/a?q=1#top"
+        },
+        "action": {
+          "kind": "open_url",
+          "url": "https://example.com:8443/docs/a?q=1#top"
+        },
+        "facts": {
+          "surface": "host",
+          "target_kind": "navigation",
+          "scheme": "https",
+          "host": "example.com",
+          "port": 8443,
+          "url": "https://example.com:8443/docs/a?q=1#top",
+          "sink_level": "L2",
+          "sink_reasons": [
+            "tainted_external_send"
+          ],
+          "tainted": true,
+          "taint_sources": [
+            "web_text"
+          ],
+          "executor_node_id": "nd_macmini"
+        },
+        "crop_jpeg_hex": ""
+      },
+      "expected": {
+        "target_descriptor_canonical": "{\"surface\":\"host\",\"target_kind\":\"navigation\",\"url\":\"https://example.com:8443/docs/a?q=1#top\"}",
+        "target_rect_hash": "2ae4feabb2fda02145bcea8a57b9c413e467a8fd9736479e6d5eff4df8253dab",
+        "action_canonical": "{\"kind\":\"open_url\",\"url\":\"https://example.com:8443/docs/a?q=1#top\"}",
+        "facts_canonical": "{\"executor_node_id\":\"nd_macmini\",\"host\":\"example.com\",\"port\":8443,\"scheme\":\"https\",\"sink_level\":\"L2\",\"sink_reasons\":[\"tainted_external_send\"],\"surface\":\"host\",\"taint_sources\":[\"web_text\"],\"tainted\":true,\"target_kind\":\"navigation\",\"url\":\"https://example.com:8443/docs/a?q=1#top\"}",
+        "display_digest": "2bf20645ffb6cdc3ad3e99a574410da841d9a2ac665ad49dda731f9d511583d3",
+        "preimage_fields_hex": [
+          "000000126d61636875622e617070726f76616c2e7631",
+          "000000246170725f3031393364396132376330303730303038303030303030303030303030303033",
+          "000000076c735f30303931",
+          "000000080000000000000017",
+          "000000202ae4feabb2fda02145bcea8a57b9c413e467a8fd9736479e6d5eff4df8253dab",
+          "000000437b226b696e64223a226f70656e5f75726c222c2275726c223a2268747470733a2f2f6578616d706c652e636f6d3a383434332f646f63732f613f713d3123746f70227d",
+          "000000202bf20645ffb6cdc3ad3e99a574410da841d9a2ac665ad49dda731f9d511583d3",
+          "00000008000001a287fe5115",
+          "00000023636b5f3134323262396437356331366362623963353864636437633763373737303738"
+        ],
+        "preimage_hex": "000000126d61636875622e617070726f76616c2e7631000000246170725f3031393364396132376330303730303038303030303030303030303030303033000000076c735f30303931000000080000000000000017000000202ae4feabb2fda02145bcea8a57b9c413e467a8fd9736479e6d5eff4df8253dab000000437b226b696e64223a226f70656e5f75726c222c2275726c223a2268747470733a2f2f6578616d706c652e636f6d3a383434332f646f63732f613f713d3123746f70227d000000202bf20645ffb6cdc3ad3e99a574410da841d9a2ac665ad49dda731f9d511583d300000008000001a287fe511500000023636b5f3134323262396437356331366362623963353864636437633763373737303738",
+        "approval_digest": "3d2ea2796335a0b24194651f75179c72a96859f76b520388fda91af8c4970526"
+      },
+      "key": {
+        "public_jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+          "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k"
+        },
+        "private_jwk_test_only": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+          "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k",
+          "d": "HUBQwAGz9Jl19Uh0ftqfWQoqUW2EmJex_DNc1jobb-8"
+        },
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "x963_hex": "042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359"
+      },
+      "key_ref": "k1",
+      "record": {
+        "executor_node_id": "nd_macmini",
+        "accepted_sig_algs": [
+          "webcrypto-es256-p1363",
+          "webauthn-es256"
+        ],
+        "issued_at_ms": 1797577916789,
+        "request_ttl_ms": 300000
+      },
+      "context": {
+        "now_ms": 1797577922289,
+        "request_elapsed_ms": 5500,
+        "current_epoch_id": 23,
+        "lease_status": "valid",
+        "stored_sign_count": 0
+      },
+      "request_params": {
+        "protocol_version": "2.0",
+        "idempotency_key": "idem_apr_0193d9a27c0070008000000000000003",
+        "lease": {
+          "task_id": "tsk_1042",
+          "lease_id": "ls_0091",
+          "epoch_id": 23,
+          "expires_at": "2026-12-18T07:21:56.789Z",
+          "ttl_ms": 600000
+        },
+        "payload": {
+          "approval_id": "apr_0193d9a27c0070008000000000000003",
+          "executor_node_id": "nd_macmini",
+          "sig_version": 1,
+          "accepted_sig_algs": [
+            "webcrypto-es256-p1363",
+            "webauthn-es256"
+          ],
+          "facts_canonical": "{\"executor_node_id\":\"nd_macmini\",\"host\":\"example.com\",\"port\":8443,\"scheme\":\"https\",\"sink_level\":\"L2\",\"sink_reasons\":[\"tainted_external_send\"],\"surface\":\"host\",\"taint_sources\":[\"web_text\"],\"tainted\":true,\"target_kind\":\"navigation\",\"url\":\"https://example.com:8443/docs/a?q=1#top\"}",
+          "crop_jpeg_b64u": "",
+          "target_rect_hash": "2ae4feabb2fda02145bcea8a57b9c413e467a8fd9736479e6d5eff4df8253dab",
+          "action_canonical": "{\"kind\":\"open_url\",\"url\":\"https://example.com:8443/docs/a?q=1#top\"}",
+          "request_issued_at": "2026-12-18T07:11:56.789Z",
+          "request_expires_at": "2026-12-18T07:16:56.789Z",
+          "request_ttl_ms": 300000
+        }
+      },
+      "signature": {
+        "sig_label": "wc.navigation",
+        "p1363_hex": "088e137df41b443cf7d57d0f4b35f9b0ac26f7f2f414fb393b91c4dd82402832bdb3f4f88e6f09e0fb4fd41a3203b988f72e5734a68ce416c1503a1772b2997b"
+      },
+      "verdict": "valid"
+    }
+  ],
+  "negative_cases": [
+    {
+      "name": "wc_record_epoch_changed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "record.epoch_id=20 (현재 epoch 도 20)",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "epoch_id": 20
+        },
+        "context": {
+          "current_epoch_id": 20
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_record_lease_changed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "record.lease_id=ls_0090",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "lease_id": "ls_0090"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_record_target_changed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "target_descriptor.bounds.x+1 → target_rect_hash 변경",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "target_rect_hash": "b237b3e82c5724a486053bf7c048a409bb85bbad6b95b4e7afe350ffb7635c9c"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_record_action_changed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "action ax_press → ax_focus_keys(return)",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "action_canonical": "{\"keys\":[{\"key\":\"return\",\"modifiers\":[]}],\"kind\":\"ax_focus_keys\",\"tier\":\"pid_keys\"}"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_record_facts_window_title_changed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "facts.window_title changed",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#random - Slack\"}"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_record_crop_last_byte_flipped",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "crop last byte flipped",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "crop_jpeg_hex": "ffd8ffe000104a464946000101000001000100000000ffd8"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_message_signed_at_changed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "message.signed_at_ms+1",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signed_at_ms": 1797577800124
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_signature_double_hash",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "signature=double_hash (H(preimage) 32B 에 다시 서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "2b9529e71a524084c19f3142197a9f843c8e510a5b79e3690d94d8026f336894b46f6945668972c91e21810a2bcec5e3861b05095f908b4dfe2cd05c3aebfa2b",
+              "sig_label": "wc.double_hash"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_signature_der_for_webcrypto",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "signature_encoding=der_for_webcrypto (P1363 자리에 DER)",
+      "verdict": "bad_encoding",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "3046022100d7dad93966e768e6cbc373bbc78969fb0e7507ee89096604bd1998a5285a387f0221009094ef56b9c442e206a562b5ee4aa02441231e9162e1dd1e96447bc65066612f"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "bad_encoding"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_key_id_unknown",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "key_id=미등록 ck_000…",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "key_id": "ck_00000000000000000000000000000000"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_key_id_swapped_registered",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "k2 서명(preimage[8]=k1) 을 key_id=k2 로 제출",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "key_id": "ck_609356ea8f0b22bf36a333dc251e6d17",
+            "signature": {
+              "p1363_hex": "c20cd59b0ae981a0bd665a937f2dcc7816d5a5b7b0be032799be79d51fe7df99f9572bf68b6c222a59672be4a561b2667d368362892d1ea1c478655725d803b3",
+              "sig_label": "wc.k2_over_k1_preimage"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_key_id_points_to_webauthn_key",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "webcrypto 메시지가 webauthn 등록 키(k3)를 가리킴",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_key_revoked",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "등록 키 k1 이 폐기됨",
+      "verdict": "invalid_signature",
+      "apply": {
+        "context": {
+          "revoked_key_ids": [
+            "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "revoked_key"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_sig_alg_not_accepted",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "레코드 accepted_sig_algs=[webauthn-es256]",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "accepted_sig_algs": [
+            "webauthn-es256"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "bad_encoding"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_three_failures_discard",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "같은 approval_id 로 서명 실패 3회 → 레코드 폐기",
+      "verdict": "too_many_failures",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "2b9529e71a524084c19f3142197a9f843c8e510a5b79e3690d94d8026f336894b46f6945668972c91e21810a2bcec5e3861b05095f908b4dfe2cd05c3aebfa2b",
+              "sig_label": "wc.double_hash"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "2b9529e71a524084c19f3142197a9f843c8e510a5b79e3690d94d8026f336894b46f6945668972c91e21810a2bcec5e3861b05095f908b4dfe2cd05c3aebfa2b",
+              "sig_label": "wc.double_hash"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "2b9529e71a524084c19f3142197a9f843c8e510a5b79e3690d94d8026f336894b46f6945668972c91e21810a2bcec5e3861b05095f908b4dfe2cd05c3aebfa2b",
+              "sig_label": "wc.double_hash"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "too_many_failures"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "request_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_exec_ttl_exceeded",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "now_ms = signed_at_ms + 30001",
+      "verdict": "exec_ttl",
+      "apply": {
+        "context": {
+          "now_ms": 1797577830124
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "exec_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_signed_in_future",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "now_ms = signed_at_ms − 10001 (SKEW 초과 미래 서명)",
+      "verdict": "exec_ttl",
+      "apply": {
+        "context": {
+          "now_ms": 1797577790122
+        },
+        "record": {
+          "issued_at_ms": 1797577780123
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "exec_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_signed_before_issue",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "issued_at_ms = signed_at_ms + 10001",
+      "verdict": "exec_ttl",
+      "apply": {
+        "record": {
+          "issued_at_ms": 1797577810124
+        },
+        "context": {
+          "now_ms": 1797577812123
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "exec_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_request_ttl_elapsed",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "monotonic 경과 = request_ttl_ms",
+      "verdict": "request_ttl",
+      "apply": {
+        "context": {
+          "request_elapsed_ms": 300000
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "request_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_replay_same_message",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "같은 메시지 재사용",
+      "verdict": "consumed_once",
+      "apply": {},
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        },
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "request_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_high_s_consumed_once",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "signature high-S flip",
+      "verdict": "valid_but_consumed_once",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "d7dad93966e768e6cbc373bbc78969fb0e7507ee89096604bd1998a5285a387f6f6b10a8463bbd1ef95a9d4a11b55fdb7bc3dc1c4435c1665d754efcabfcc422"
+            }
+          },
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        },
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "request_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_epoch_stale",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "현재 epoch = 20, 레코드 epoch = 19",
+      "verdict": "epoch_stale",
+      "apply": {
+        "context": {
+          "current_epoch_id": 20
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_EPOCH_STALE",
+            "detail": "stale_epoch"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_lease_revoked",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "레코드 리스가 회수됨",
+      "verdict": "lease_expired",
+      "apply": {
+        "context": {
+          "lease_status": "revoked"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_LEASE_EXPIRED",
+            "detail": "revoked"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_lease_expired",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "레코드 리스가 만료됨",
+      "verdict": "lease_expired",
+      "apply": {
+        "context": {
+          "lease_status": "expired"
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_LEASE_EXPIRED",
+            "detail": "expired"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_unknown_approval_id",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "message.approval_id 가 대기 레코드에 없음",
+      "verdict": "request_ttl",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "approval_id": "apr_ffffffffffffffffffffffffffffffff"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "request_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_deny_then_approve",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "decision=deny 후 같은 approval_id 로 승인",
+      "verdict": "denied",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "decision": "deny"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_DENIED",
+            "detail": "user_denied"
+          },
+          "signature_verifies_over_record": true
+        },
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_APPROVAL_EXPIRED",
+            "detail": "request_ttl"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "cmd_action_noncanonical_key_order",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "action non-canonical (key order)",
+      "verdict": "commander_reject_noncanonical",
+      "apply": {
+        "request_payload": {
+          "action_canonical": "{\"tier\":\"ax\",\"kind\":\"ax_press\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "noncanonical"
+      }
+    },
+    {
+      "name": "cmd_action_whitespace",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "action 에 공백",
+      "verdict": "commander_reject_noncanonical",
+      "apply": {
+        "request_payload": {
+          "action_canonical": "{\"kind\": \"ax_press\",\"tier\":\"ax\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "noncanonical"
+      }
+    },
+    {
+      "name": "cmd_action_float",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "action contains float",
+      "verdict": "commander_reject_profile",
+      "apply": {
+        "request_payload": {
+          "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\",\"x\":1.5}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "profile"
+      }
+    },
+    {
+      "name": "cmd_facts_duplicate_key",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "facts 에 중복 키 tier",
+      "verdict": "commander_reject_profile",
+      "apply": {
+        "request_payload": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"tier\":\"vm\",\"window_title\":\"#general - Slack\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "profile"
+      }
+    },
+    {
+      "name": "cmd_facts_lone_surrogate",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "facts.window_title 에 짝 없는 서로게이트 escape",
+      "verdict": "commander_reject_profile",
+      "apply": {
+        "request_payload": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#general \\ud800\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "profile"
+      }
+    },
+    {
+      "name": "cmd_facts_llm_text_field",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "facts 에 정규형이지만 스키마 밖 키 llm_summary",
+      "verdict": "commander_reject_schema",
+      "apply": {
+        "request_payload": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"llm_summary\":\"안전합니다\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#general - Slack\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "schema"
+      }
+    },
+    {
+      "name": "cmd_action_unknown_kind",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "action kind=pid_click(존재하지 않는 Tier 2 클릭)",
+      "verdict": "commander_reject_schema",
+      "apply": {
+        "request_payload": {
+          "action_canonical": "{\"kind\":\"pid_click\",\"tier\":\"pid_keys\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "schema"
+      }
+    },
+    {
+      "name": "cmd_crop_padded_b64u",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "crop_jpeg_b64u 에 '=' 패딩",
+      "verdict": "commander_reject_schema",
+      "apply": {
+        "request_payload": {
+          "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z="
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "schema"
+      }
+    },
+    {
+      "name": "cmd_crop_bad_length_b64u",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "crop_jpeg_b64u 길이 % 4 == 1",
+      "verdict": "commander_reject_encoding",
+      "apply": {
+        "request_payload": {
+          "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_ZA"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "encoding"
+      }
+    },
+    {
+      "name": "cmd_facts_executor_not_enrolled",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "facts.executor_node_id=nd_macbook(미등록 실행기)",
+      "verdict": "commander_reject_unknown_executor",
+      "apply": {
+        "request_payload": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macbook\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#general - Slack\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "unknown_executor"
+      }
+    },
+    {
+      "name": "cmd_facts_executor_missing",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "facts 에 executor_node_id 없음",
+      "verdict": "commander_reject_schema",
+      "apply": {
+        "request_payload": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"#general - Slack\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "schema"
+      }
+    },
+    {
+      "name": "cmd_facts_window_title_utf8_over",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "facts.window_title = '가' × 400 (1200B)",
+      "verdict": "commander_reject_schema",
+      "apply": {
+        "request_payload": {
+          "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:8f3c0e1e3c7cf8f0\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":64,\"x\":1180,\"y\":742},\"tier\":\"ax\",\"window_title\":\"가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가\"}"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "schema"
+      }
+    },
+    {
+      "name": "cmd_idempotency_key_mismatch",
+      "base": "host_ax_press_slack_send",
+      "stage": "commander",
+      "mutation": "idempotency_key 가 idem_ + approval_id 가 아님",
+      "verdict": "commander_reject_schema",
+      "apply": {
+        "request_params": {
+          "idempotency_key": "idem_other"
+        }
+      },
+      "expected": {
+        "outcome": "commander_reject",
+        "code": "schema"
+      }
+    },
+    {
+      "name": "wa_uv_cleared",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "UV flag cleared (flags=0x01, 재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.uv_cleared",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0100000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3046022100b550747a5b5cd73e277ebfa442529ce61297c4ca7a4aee0733a4a4aaf5940ef4022100db42034e2ca1c53639f157600a90c7cb851ce0ee3c85e46fa5503514e29a533e"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_flags"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_up_cleared",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "UP flag cleared (flags=0x04, 재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.up_cleared",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0400000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3044022052b12186fc46ab273a1c4ea7eac5f237e3e263ffe98659de93c712717aac75c50220399f01c477b0bdba2fddbab060e2a5efa6e50bb9f76cfbd3a6be291861f9378b"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_flags"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_at_flag_set",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "AT flag set (flags=0x45, 재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.at_set",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b4500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "304402201f5d698b9d7d24a956faedd6ba1b4eff03ece5e147b8c79ec521bdb0ff545e0202204765e36e5488ed0a9545c29d21619105c39478ece37c947e63a218d0c0953033"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_flags"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_auth_data_trailing_bytes",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "ED=0 인데 authenticatorData 뒤에 1바이트 (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.trailing",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b050000000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022100c1f2967a75d7b110f65f880edfb28e3b2bcec259212d93083dbb533f7e27375002203dc6991b71c77be4a21e046221da281d83b07faa708acff19f8c2fb9d694728a"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_flags"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_rp_id_hash_mismatch",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "rpIdHash = H(evil.ts.net) (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.rp",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "9b130616d472ee04236d91d45879c30fef21bd842c3e19eaba6a8a20c1571ba60500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "304502203b5623fc085f46237651129ac8f93cb278cd6b76aa8d56bd43da614192bb5092022100e911f457f9a654e4befffa6e6f6a0379296ad5a104d7d163625db0780d4a8486"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_rp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_client_type_create",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "clientData.type=webauthn.create (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.type",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.create\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "304502202461449832c0f1046bc813fce66dbb5256ab2bfdaeec43d0e83621da74d810e8022100a6bba839e1d1e06f08dc048c3b4d804c5965f3e1ca48e34c04898067a4b98eec"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_origin_evil",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "origin=https://evil.ts.net (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.origin",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://evil.ts.net\",\"crossOrigin\":false}",
+              "signature_der_hex": "304502206ad0e3224dae48e658eb45246aaaaf21d257986f39a334ad6331bb6aa0023a0e022100a70d174f8fc7aa9b4ddf71fdbfef670c82c795bce53fc4253a14f1532a30127d"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_challenge_other_digest",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "challenge = 다른 digest (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.challenge",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"2SmKENGwc1g33EvYXaxkGw887yekfl1TpU8vP1svz_o\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3046022100e39e0b3eba68f147510c7231511787384c0ae6579e279141c81f2728808106e602210082f7d42dc2d5d37fcbd4a3976c62296b353b99f76a2dbbfb6d86ef6f71b48206"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_cross_origin_true",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "crossOrigin=true (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.cross",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":true}",
+              "signature_der_hex": "3045022100c5959ca1167e39380409cdb201c278301d9f43ed4ad21e1928e1eb04e7e70fd002205b1207581aeaa585c52f6ef68a45c17ba027a33ff9ca940a5a992cf0125cd7c2"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_top_origin_present",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "topOrigin 존재 (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.top",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false,\"topOrigin\":\"https://evil.ts.net\"}",
+              "signature_der_hex": "3045022100a829fa310f8021be205d9f9d29659f3960871a0a57d07dc0a2ff9223481a2e55022059497813a8dd72af2552aac3194d055c4f676a3ee0ef97f58143c7f187a4b208"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_client_data_duplicate_key",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "clientDataJSON 에 type 중복 (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.dup",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.create\",\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "304402200d58e55f50486a4febad77464a1d6133685424b714b5e589f2dc2f9031a0c9aa022079f09aaef8151738929ca15df910ca1228e6b3be7c7923619582fc02343e98d3"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_client_data_tampered",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "clientDataJSON 에 필드 추가(재서명 없음)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false,\"extra\":1}",
+              "signature_der_hex": "3045022016f6cbb2e46ec295e62e32fd5407891dfea5ecf847b546f820e1b013b4e64751022100b9a5dba562efa51165f7ad780e25328c06b9ffdcff85a5cfc652de50d06da742",
+              "rp_id": "macmini.example-tailnet.ts.net",
+              "origin": "https://macmini.example-tailnet.ts.net:8443"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_sign_count_regression",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "저장 signCount 5, 받은 값 5 (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {
+        "context": {
+          "stored_sign_count": 5
+        }
+      },
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.count5",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000005",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022011d74bbd6a803a89bd44f325f66795a0712fd1b570d7dea990da1686ca82d23e022100834c92c5960227024b6457e0bb98b33ffd86fc0233bffd747266d6e564029ffc"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "sign_count_regression"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_sign_count_increase_ok",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "저장 signCount 5, 받은 값 6 → 수용 후 저장값 6",
+      "verdict": "valid",
+      "apply": {
+        "context": {
+          "stored_sign_count": 5
+        }
+      },
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.count6",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000006",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3044022035668596b9cd21fe38d7c1e7e55c8b621531cd08cd48c1e9302bd03514fc481f022023132f5ee41186557d2598b85bc8ce4fd222e791b11dbbbbb5b3e5a6507537e6"
+            }
+          },
+          "expected": {
+            "outcome": "accepted"
+          },
+          "expected_stored_sign_count": 6
+        }
+      ]
+    },
+    {
+      "name": "wa_p1363_as_der",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "signature_der 자리에 P1363 64B",
+      "verdict": "bad_encoding",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+              "rp_id": "macmini.example-tailnet.ts.net",
+              "origin": "https://macmini.example-tailnet.ts.net:8443"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "bad_encoding"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_credential_id_mismatch",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "credential_id 가 등록값과 다름",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "credential_id_hex": "51396f93c708825fec8f246de98b7f30",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022016f6cbb2e46ec295e62e32fd5407891dfea5ecf847b546f820e1b013b4e64751022100b9a5dba562efa51165f7ad780e25328c06b9ffdcff85a5cfc652de50d06da742",
+              "rp_id": "macmini.example-tailnet.ts.net",
+              "origin": "https://macmini.example-tailnet.ts.net:8443"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_record_epoch_changed",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "record.epoch_id=22 → 재구성 challenge 불일치",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "epoch_id": 22
+        },
+        "context": {
+          "current_epoch_id": 22
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          },
+          "reconstructed_challenge_b64u": "Qu5kDc0FN7mZtrgErQcuxg0MmiTMwOFNfE8KpdPNflM"
+        }
+      ]
+    },
+    {
+      "name": "wa_der_signature_tampered",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "DER 서명 마지막 바이트 변조",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022016f6cbb2e46ec295e62e32fd5407891dfea5ecf847b546f820e1b013b4e64751022100b9a5dba562efa51165f7ad780e25328c06b9ffdcff85a5cfc652de50d06da743",
+              "rp_id": "macmini.example-tailnet.ts.net",
+              "origin": "https://macmini.example-tailnet.ts.net:8443"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wc_cross_record_replay",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "A 의 서명을 다른 레코드 B(approval_id 만 다름)의 id 로 제출",
+      "verdict": "invalid_signature",
+      "apply": {
+        "record": {
+          "approval_id": "apr_0193d9a27c0070008000000000000009"
+        }
+      },
+      "attempts": [
+        {
+          "message": {
+            "approval_id": "apr_0193d9a27c0070008000000000000009"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_enroll_pop_as_approval",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "같은 키(k1)의 enroll PoP 서명을 승인 서명으로 제출(도메인 태그 분리)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "p1363_hex": "8f6ebc1ea26056725129dc3a64789109478394b91aa7907afd110e5d1a400720ed3eddd2a69cb12eec139c71fb5cea65f60514bc83cb5a1b4ca602a311498a92"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "verify_failed"
+          },
+          "signature_verifies_over_record": false
+        }
+      ]
+    },
+    {
+      "name": "wc_key_stage_failures_not_counted",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "미등록 key_id 3회 + 키 종류 불일치 1회는 3회 한도에 세지 않는다 → 이후 정상 승인 수용",
+      "verdict": "valid",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "key_id": "ck_00000000000000000000000000000000"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "message": {
+            "key_id": "ck_00000000000000000000000000000000"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "message": {
+            "key_id": "ck_00000000000000000000000000000000"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "message": {
+            "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd"
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "unknown_key"
+          },
+          "signature_verifies_over_record": false
+        },
+        {
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_exec_ttl_boundary_accept",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "now_ms = signed_at_ms + 30000 (경계, 수용)",
+      "verdict": "valid",
+      "apply": {
+        "context": {
+          "now_ms": 1797577830123
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_future_skew_boundary_accept",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "signed_at_ms = now_ms + 10000 (경계, 수용)",
+      "verdict": "valid",
+      "apply": {
+        "context": {
+          "now_ms": 1797577790123
+        },
+        "record": {
+          "issued_at_ms": 1797577780123
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_issue_skew_boundary_accept",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "signed_at_ms = issued_at_ms − 10000 (경계, 수용)",
+      "verdict": "valid",
+      "apply": {
+        "record": {
+          "issued_at_ms": 1797577810123
+        },
+        "context": {
+          "now_ms": 1797577812123
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wc_request_ttl_boundary_accept",
+      "base": "host_ax_press_slack_send",
+      "stage": "executor",
+      "mutation": "monotonic 경과 = request_ttl − 1ns (경계, 수용)",
+      "verdict": "valid",
+      "apply": {
+        "context": {
+          "request_elapsed_ns": 299999999999
+        }
+      },
+      "attempts": [
+        {
+          "expected": {
+            "outcome": "accepted"
+          },
+          "signature_verifies_over_record": true
+        }
+      ]
+    },
+    {
+      "name": "wa_be_bs_flags_accept",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "flags=0x1D (UP|UV|BE|BS) → BE/BS 무시, 수용",
+      "verdict": "valid",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.be_bs",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b1d00000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022100a0b1c54fd90eab1a75d618475c8797665adada2daaa6b56313ee67adb340c3ba0220774e7368e4c3ed0ccda5e35395e05d96e0b9c644e99ad653f228e050f14f2c98"
+            }
+          },
+          "expected": {
+            "outcome": "accepted"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_ed_flag_with_extension",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "flags=0x85(ED) + 확장 CBOR {} (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.ed",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b8500000000a0",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3044022028a8390d5cfd8cf44e12f3ebe67ed2fb15da2986fdd13b91bdb2c21501f8536002204e0cdbf8694f16c21c9a33dc0bb7023050a5b565d1dd5258821c98dfaced0088"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_flags"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_auth_data_short",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "authenticatorData 36B (37B 미만)",
+      "verdict": "bad_encoding",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.short",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b05000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022100bc51deca7eeb309452c93fa86bfd4bb5856f0d16f0a6a35f092151378860101302202d9b9acea8819d89cf93694f520a582dfbbd1fb3752c65d1b83c8cc601b83419"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "bad_encoding"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_cross_origin_null",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "crossOrigin=null (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.cross_null",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":null}",
+              "signature_der_hex": "30450221008276f7fccaf6c137d2e564d5dfaa7ce0d96631d2aee142e15bcbb98cd1201697022026fb77972e563994897e3ae47d087f3b12a0a42ddde0ef1b80a6ee333e1660d4"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_cross_origin_string_false",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "crossOrigin=\"false\" 문자열 (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.cross_str",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":\"false\"}",
+              "signature_der_hex": "304402207b26014cbfb3b100736ad9a5cd1e54bb4f46267b812223aead3865f73ddf3b94022079d44d89d4002cdf0fb781ebb15c256ac5168c7aa4267dc037b45d5ea5148f90"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_type_not_string",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "type=1 (문자열 아님, 재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.type_int",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":1,\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3045022100ec24d3c0097031a231e470180388910c57f65e322e70a12c2bfea23e1bbb91170220451836e2f31825c6e82d29e58cbe9b4a0535069fcb8c9d02c87b4d00dd9b2858"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_client_data_top_level_array",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "clientDataJSON 최상위가 배열 (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.array",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "[{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}]",
+              "signature_der_hex": "3045022100ed5f31dba136ed668311f7295b17c6e912eae57e0469f7b96831c4b1fe635d300220017004d78b4c1ec6779d63cbd95f373ec4da8402864db61bbe7f3c9b864f3d3d"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_client_data_invalid_utf8",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "clientDataJSON 에 잘못된 UTF-8 바이트 0xFF (재서명)",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.bad_utf8",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json_hex": "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a227a4e354272757a72716c77555344524b77676a694a4d6336744c524636536c766865597863515743755a30222c226f726967696e223a2268747470733a2f2f6d61636d696e692e6578616d706c652d7461696c6e65742e74732e6e65743a38343433222c2263726f73734f726967696e223a66616c73652c226e6f7465223a22ff227d",
+              "signature_der_hex": "304402202c29475b8f8a60330e187df84baa200403ebb7f0ee89f001ba4aed4e10d48137022074df34a3fd4bd3b955d241870bd56be7b86d65b636cea6fa3839cd10d42d3c8f"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_chrome_extra_key_accept",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "Chrome 의 other_keys_can_be_added_here 추가 키 → 수용",
+      "verdict": "valid",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.chrome",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"zN5BruzrqlwUSDRKwgjiJMc6tLRF6SlvheYxcQWCuZ0\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false,\"other_keys_can_be_added_here\":\"do not compare clientDataJSON against a template. See https://goo.gl/yabPex\"}",
+              "signature_der_hex": "3045022100df1674584e564266074499d7816743fc18618a50e693b69268b041a41984fa3e02203a52a0dd2e580c9e629b5e14abdef01a02dd303dea319d364fe97ea0a31ed59d"
+            }
+          },
+          "expected": {
+            "outcome": "accepted"
+          }
+        }
+      ]
+    },
+    {
+      "name": "wa_enroll_ceremony_as_approval",
+      "base": "host_ax_set_value_mail_webauthn",
+      "stage": "executor",
+      "mutation": "등록 ceremony(webauthn.create, enroll challenge) assertion 을 승인으로 제출",
+      "verdict": "invalid_signature",
+      "apply": {},
+      "attempts": [
+        {
+          "message": {
+            "signature": {
+              "sig_label": "wa.create_ceremony",
+              "credential_id_hex": "635482885050cac8ba17a941eb75442e",
+              "authenticator_data_hex": "b8c98688a2147ca4720544d7a2b02c6fcf3be383c78cba8388d48cd30751667b0500000000",
+              "client_data_json": "{\"type\":\"webauthn.create\",\"challenge\":\"P3PruzF5p2ZiOtW7rbkXKvvWPMClRpXb9fxnXlIhG4c\",\"origin\":\"https://macmini.example-tailnet.ts.net:8443\",\"crossOrigin\":false}",
+              "signature_der_hex": "3046022100be05e7efce5db760f96d55d4a55630ef625b9ff73eb2b31f80a3b36811e783d1022100bf27d4a043a9b450568c0463eeb5c481223f363a7860acf49c7e08628a088210"
+            }
+          },
+          "expected": {
+            "outcome": "error",
+            "symbol": "ERR_INVALID_SIGNATURE",
+            "detail": "webauthn_client_data"
+          }
+        }
+      ]
+    },
+    {
+      "name": "enroll_nonce_changed",
+      "base": "enroll_k1_webcrypto",
+      "stage": "enroll",
+      "mutation": "enroll_nonce 가 실행기가 발급한 값과 다름",
+      "verdict": "invalid_signature",
+      "apply": {
+        "inputs": {
+          "enroll_nonce_b64u": "WbyyRw16Irip8ifZaq-AZA"
+        }
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "enroll_node_changed",
+      "base": "enroll_k1_webcrypto",
+      "stage": "enroll",
+      "mutation": "executor_node_id 변경",
+      "verdict": "invalid_signature",
+      "apply": {
+        "inputs": {
+          "executor_node_id": "nd_other"
+        }
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "enroll_signed_at_changed",
+      "base": "enroll_k1_webcrypto",
+      "stage": "enroll",
+      "mutation": "signed_at_ms+1",
+      "verdict": "invalid_signature",
+      "apply": {
+        "inputs": {
+          "signed_at_ms": 1797577700001
+        }
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "enroll_with_approval_signature",
+      "base": "enroll_k1_webcrypto",
+      "stage": "enroll",
+      "mutation": "같은 키(k1)의 승인 서명을 PoP 로 제출",
+      "verdict": "invalid_signature",
+      "apply": {
+        "signature_p1363_hex": "d7dad93966e768e6cbc373bbc78969fb0e7507ee89096604bd1998a5285a387f9094ef56b9c442e206a562b5ee4aa02441231e9162e1dd1e96447bc65066612f"
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1207 @@
+{
+  "spec": "machub.executor-seal.v1",
+  "note": "preimage = LP(\"machub.executor-seal.v1\") ‖ LP(utf8(context)) ‖ LP(utf8(key_id)) ‖ LP(U64(executor_time_ms)) ‖ LP(SHA-256(utf8(JCS(body)))). body 는 봉인이 든 객체에서 executor_seal 을 뺀 것, context 는 그 봉인이 실린 메서드 이름. ECDSA-SHA256(preimage) P1363. sealed_at 이 payload 면 wire.payload 가, self 면 wire 자신이 봉인된 객체다. 개인키는 TEST ONLY",
+  "executor_node_id": "nd_macmini",
+  "pinned_executor_key": {
+    "public_jwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "vlLR205TDSdjYGiv35OatxOIpTjJ6OxA49JArsT9eJ4",
+      "y": "G0jNQ6qLmJTbXobPUEgLvDXFb4g7wuaDAzYVGywiodY"
+    },
+    "private_jwk_test_only": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "vlLR205TDSdjYGiv35OatxOIpTjJ6OxA49JArsT9eJ4",
+      "y": "G0jNQ6qLmJTbXobPUEgLvDXFb4g7wuaDAzYVGywiodY",
+      "d": "C8fVe2MD1tR0K5CA_yhfQfWYgy7BjDaQZTj4DS4B_KQ"
+    },
+    "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+    "x963_hex": "04be52d1db4e530d27636068afdf939ab71388a538c9e8ec40e3d240aec4fd789e1b48cd43aa8b9894db5e86cf50480bbc35c56f883bc2e6830336151b2c22a1d6",
+    "x963_b64u": "BL5S0dtOUw0nY2Bor9-TmrcTiKU4yejsQOPSQK7E_XieG0jNQ6qLmJTbXobPUEgLvDXFb4g7wuaDAzYVGywiodY"
+  },
+  "other_executor_key": {
+    "public_jwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "k-eD-M8g8Z7UYiKbr-TpgX6K4OqmrudkRR7DD2UORIc",
+      "y": "_xDE3MzFu2nJxO5z2RuKyMYrt2g8n01JGgZi4MpG3us"
+    },
+    "private_jwk_test_only": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "k-eD-M8g8Z7UYiKbr-TpgX6K4OqmrudkRR7DD2UORIc",
+      "y": "_xDE3MzFu2nJxO5z2RuKyMYrt2g8n01JGgZi4MpG3us",
+      "d": "sVLTKHsahDgZOjSXoKnMBjtXjqILierzGIKWBTm9RGQ"
+    },
+    "key_id": "xk_e9541f97ebe86945eb527dcaee518a69",
+    "x963_hex": "0493e783f8cf20f19ed462229bafe4e9817e8ae0eaa6aee764451ec30f650e4487ff10c4dcccc5bb69c9c4ee73d91b8ac8c62bb7683c9f4d491a0662e0ca46deeb",
+    "x963_b64u": "BJPng_jPIPGe1GIim6_k6YF-iuDqpq7nZEUeww9lDkSH_xDE3MzFu2nJxO5z2RuKyMYrt2g8n01JGgZi4MpG3us"
+  },
+  "cases": [
+    {
+      "name": "request_approval_live",
+      "context": "safety.request_approval",
+      "wire_type": "SafetyRequestApprovalParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "idempotency_key": "idem_apr_0193d9a27c0070008000000000000021",
+        "lease": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31,
+          "expires_at": "2026-12-18T08:18:20.000Z",
+          "ttl_ms": 900000
+        },
+        "payload": {
+          "approval_id": "apr_0193d9a27c0070008000000000000021",
+          "executor_node_id": "nd_macmini",
+          "sig_version": 1,
+          "accepted_sig_algs": [
+            "webauthn-es256-device-cosign"
+          ],
+          "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+          "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+          "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+          "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+          "request_issued_at": "2026-12-18T08:03:20.000Z",
+          "request_expires_at": "2026-12-18T08:13:20.000Z",
+          "request_ttl_ms": 600000,
+          "signing_context": {
+            "task_id": "tsk_2001",
+            "lease_id": "ls_0101",
+            "epoch_id": 31
+          },
+          "approvers": [
+            {
+              "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+              "sig_alg": "webauthn-es256-device-cosign",
+              "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+            }
+          ],
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581000000,
+            "p1363_b64u": "hd4agheHNV-oPxOO-sj8i3sVR0Q4yKcpync3VY5vrIoHdaUBZe-Uq6K7TvHltsq9phhG78bUvZ4pWa6pD-JHSQ"
+          }
+        }
+      },
+      "sealed": {
+        "approval_id": "apr_0193d9a27c0070008000000000000021",
+        "executor_node_id": "nd_macmini",
+        "sig_version": 1,
+        "accepted_sig_algs": [
+          "webauthn-es256-device-cosign"
+        ],
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+        "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+        "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "request_issued_at": "2026-12-18T08:03:20.000Z",
+        "request_expires_at": "2026-12-18T08:13:20.000Z",
+        "request_ttl_ms": 600000,
+        "signing_context": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31
+        },
+        "approvers": [
+          {
+            "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+            "sig_alg": "webauthn-es256-device-cosign",
+            "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+          }
+        ],
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581000000,
+          "p1363_b64u": "hd4agheHNV-oPxOO-sj8i3sVR0Q4yKcpync3VY5vrIoHdaUBZe-Uq6K7TvHltsq9phhG78bUvZ4pWa6pD-JHSQ"
+        }
+      },
+      "seal": {
+        "context": "safety.request_approval",
+        "body_canonical": "{\"accepted_sig_algs\":[\"webauthn-es256-device-cosign\"],\"action_canonical\":\"{\\\"kind\\\":\\\"ax_press\\\",\\\"tier\\\":\\\"ax\\\"}\",\"approval_id\":\"apr_0193d9a27c0070008000000000000021\",\"approvers\":[{\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\",\"sig_alg\":\"webauthn-es256-device-cosign\"}],\"crop_jpeg_b64u\":\"_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z\",\"executor_node_id\":\"nd_macmini\",\"facts_canonical\":\"{\\\"app_bundle_id\\\":\\\"com.apple.mail\\\",\\\"ax_label\\\":\\\"보내기\\\",\\\"ax_role\\\":\\\"AXButton\\\",\\\"crop_phash\\\":\\\"dhash64-v1:1122334455667788\\\",\\\"executor_node_id\\\":\\\"nd_macmini\\\",\\\"secure_field\\\":false,\\\"sink_level\\\":\\\"L2\\\",\\\"sink_reasons\\\":[\\\"mail_send\\\"],\\\"surface\\\":\\\"host\\\",\\\"taint_sources\\\":[],\\\"tainted\\\":false,\\\"target_bounds\\\":{\\\"h\\\":28,\\\"w\\\":72,\\\"x\\\":40,\\\"y\\\":80},\\\"tier\\\":\\\"ax\\\",\\\"window_title\\\":\\\"새 메시지\\\"}\",\"request_expires_at\":\"2026-12-18T08:13:20.000Z\",\"request_issued_at\":\"2026-12-18T08:03:20.000Z\",\"request_ttl_ms\":600000,\"sig_version\":1,\"signing_context\":{\"epoch_id\":31,\"lease_id\":\"ls_0101\",\"task_id\":\"tsk_2001\"},\"target_rect_hash\":\"abababababababababababababababababababababababababababababababab\"}",
+        "body_sha256_hex": "df59e68a51fc418a21d134917fbbdcf1e824c4fca3801ddcec53f226da7996a7",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000177361666574792e726571756573745f617070726f76616c",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d4d40",
+          "00000020df59e68a51fc418a21d134917fbbdcf1e824c4fca3801ddcec53f226da7996a7"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000177361666574792e726571756573745f617070726f76616c00000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d4d4000000020df59e68a51fc418a21d134917fbbdcf1e824c4fca3801ddcec53f226da7996a7",
+        "sig_label": "seal.request_1",
+        "p1363_hex": "85de1a821787355fa83f138efac8fc8b7b15474438c8a729ca7737558e6fac8a0775a50165ef94aba2bb4ef1e5b6cabda61846efc6d4bd9e2959aea90fe24749"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "request_approval_superseding",
+      "context": "safety.request_approval",
+      "wire_type": "SafetyRequestApprovalPayload",
+      "sealed_at": "self",
+      "wire": {
+        "approval_id": "apr_0193d9a27c0070008000000000000022",
+        "executor_node_id": "nd_macmini",
+        "sig_version": 1,
+        "accepted_sig_algs": [
+          "webauthn-es256-device-cosign"
+        ],
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+        "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+        "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "request_issued_at": "2026-12-18T08:03:20.000Z",
+        "request_expires_at": "2026-12-18T08:13:20.000Z",
+        "request_ttl_ms": 600000,
+        "signing_context": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31
+        },
+        "approvers": [
+          {
+            "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+            "sig_alg": "webauthn-es256-device-cosign",
+            "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+          }
+        ],
+        "supersedes_approval_id": "apr_0193d9a27c0070008000000000000021",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581007000,
+          "p1363_b64u": "3dqjvl0m0cRxXOrbjrw48PZCDH28kDbOLzXOWVJYf-cieGiAkzb7TOdDUsSHsSoDQ1wR6FK5pdCbq1r-V9oBvw"
+        }
+      },
+      "sealed": {
+        "approval_id": "apr_0193d9a27c0070008000000000000022",
+        "executor_node_id": "nd_macmini",
+        "sig_version": 1,
+        "accepted_sig_algs": [
+          "webauthn-es256-device-cosign"
+        ],
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+        "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+        "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "request_issued_at": "2026-12-18T08:03:20.000Z",
+        "request_expires_at": "2026-12-18T08:13:20.000Z",
+        "request_ttl_ms": 600000,
+        "signing_context": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31
+        },
+        "approvers": [
+          {
+            "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+            "sig_alg": "webauthn-es256-device-cosign",
+            "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+          }
+        ],
+        "supersedes_approval_id": "apr_0193d9a27c0070008000000000000021",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581007000,
+          "p1363_b64u": "3dqjvl0m0cRxXOrbjrw48PZCDH28kDbOLzXOWVJYf-cieGiAkzb7TOdDUsSHsSoDQ1wR6FK5pdCbq1r-V9oBvw"
+        }
+      },
+      "seal": {
+        "context": "safety.request_approval",
+        "body_canonical": "{\"accepted_sig_algs\":[\"webauthn-es256-device-cosign\"],\"action_canonical\":\"{\\\"kind\\\":\\\"ax_press\\\",\\\"tier\\\":\\\"ax\\\"}\",\"approval_id\":\"apr_0193d9a27c0070008000000000000022\",\"approvers\":[{\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\",\"sig_alg\":\"webauthn-es256-device-cosign\"}],\"crop_jpeg_b64u\":\"_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z\",\"executor_node_id\":\"nd_macmini\",\"facts_canonical\":\"{\\\"app_bundle_id\\\":\\\"com.apple.mail\\\",\\\"ax_label\\\":\\\"보내기\\\",\\\"ax_role\\\":\\\"AXButton\\\",\\\"crop_phash\\\":\\\"dhash64-v1:1122334455667788\\\",\\\"executor_node_id\\\":\\\"nd_macmini\\\",\\\"secure_field\\\":false,\\\"sink_level\\\":\\\"L2\\\",\\\"sink_reasons\\\":[\\\"mail_send\\\"],\\\"surface\\\":\\\"host\\\",\\\"taint_sources\\\":[],\\\"tainted\\\":false,\\\"target_bounds\\\":{\\\"h\\\":28,\\\"w\\\":72,\\\"x\\\":40,\\\"y\\\":80},\\\"tier\\\":\\\"ax\\\",\\\"window_title\\\":\\\"새 메시지\\\"}\",\"request_expires_at\":\"2026-12-18T08:13:20.000Z\",\"request_issued_at\":\"2026-12-18T08:03:20.000Z\",\"request_ttl_ms\":600000,\"sig_version\":1,\"signing_context\":{\"epoch_id\":31,\"lease_id\":\"ls_0101\",\"task_id\":\"tsk_2001\"},\"supersedes_approval_id\":\"apr_0193d9a27c0070008000000000000021\",\"target_rect_hash\":\"abababababababababababababababababababababababababababababababab\"}",
+        "body_sha256_hex": "75b848f2ab5d6618e4cdbb1996ecf33f15b9bb9003a93d101d8869b2eed022a9",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000177361666574792e726571756573745f617070726f76616c",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d6898",
+          "0000002075b848f2ab5d6618e4cdbb1996ecf33f15b9bb9003a93d101d8869b2eed022a9"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000177361666574792e726571756573745f617070726f76616c00000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d68980000002075b848f2ab5d6618e4cdbb1996ecf33f15b9bb9003a93d101d8869b2eed022a9",
+        "sig_label": "seal.request_2",
+        "p1363_hex": "dddaa3be5d26d1c4715ceadb8ebc38f0f6420c7dbc9036ce2f35ce5952587fe7227868809336fb4ce74352c487b12a03435c11e852b9a5d09bab5afe57da01bf"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "fetch_pending_result_two_requests",
+      "context": "safety.fetch_pending",
+      "wire_type": "SafetyFetchPendingResult",
+      "sealed_at": "self",
+      "wire": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "bVaLhEHokLUhbtJ03XL70Q",
+        "requests": [
+          {
+            "approval_id": "apr_0193d9a27c0070008000000000000021",
+            "executor_node_id": "nd_macmini",
+            "sig_version": 1,
+            "accepted_sig_algs": [
+              "webauthn-es256-device-cosign"
+            ],
+            "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+            "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+            "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+            "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+            "request_issued_at": "2026-12-18T08:03:20.000Z",
+            "request_expires_at": "2026-12-18T08:13:20.000Z",
+            "request_ttl_ms": 600000,
+            "signing_context": {
+              "task_id": "tsk_2001",
+              "lease_id": "ls_0101",
+              "epoch_id": 31
+            },
+            "approvers": [
+              {
+                "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+                "sig_alg": "webauthn-es256-device-cosign",
+                "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+              }
+            ],
+            "executor_seal": {
+              "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+              "executor_time_ms": 1797581000000,
+              "p1363_b64u": "hd4agheHNV-oPxOO-sj8i3sVR0Q4yKcpync3VY5vrIoHdaUBZe-Uq6K7TvHltsq9phhG78bUvZ4pWa6pD-JHSQ"
+            }
+          },
+          {
+            "approval_id": "apr_0193d9a27c0070008000000000000022",
+            "executor_node_id": "nd_macmini",
+            "sig_version": 1,
+            "accepted_sig_algs": [
+              "webauthn-es256-device-cosign"
+            ],
+            "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+            "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+            "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+            "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+            "request_issued_at": "2026-12-18T08:03:20.000Z",
+            "request_expires_at": "2026-12-18T08:13:20.000Z",
+            "request_ttl_ms": 600000,
+            "signing_context": {
+              "task_id": "tsk_2001",
+              "lease_id": "ls_0101",
+              "epoch_id": 31
+            },
+            "approvers": [
+              {
+                "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+                "sig_alg": "webauthn-es256-device-cosign",
+                "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+              }
+            ],
+            "supersedes_approval_id": "apr_0193d9a27c0070008000000000000021",
+            "executor_seal": {
+              "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+              "executor_time_ms": 1797581007000,
+              "p1363_b64u": "3dqjvl0m0cRxXOrbjrw48PZCDH28kDbOLzXOWVJYf-cieGiAkzb7TOdDUsSHsSoDQ1wR6FK5pdCbq1r-V9oBvw"
+            }
+          }
+        ],
+        "omitted_count": 0,
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581009000,
+          "p1363_b64u": "ApMZdO9moJjRasCmezvnXRENZ4-xGLij1kdHZeQUX4uo9ZTjlF-lsc_YJXpTTOQ58jYBuouMqgBeOg56_zTyMw"
+        }
+      },
+      "sealed": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "bVaLhEHokLUhbtJ03XL70Q",
+        "requests": [
+          {
+            "approval_id": "apr_0193d9a27c0070008000000000000021",
+            "executor_node_id": "nd_macmini",
+            "sig_version": 1,
+            "accepted_sig_algs": [
+              "webauthn-es256-device-cosign"
+            ],
+            "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+            "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+            "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+            "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+            "request_issued_at": "2026-12-18T08:03:20.000Z",
+            "request_expires_at": "2026-12-18T08:13:20.000Z",
+            "request_ttl_ms": 600000,
+            "signing_context": {
+              "task_id": "tsk_2001",
+              "lease_id": "ls_0101",
+              "epoch_id": 31
+            },
+            "approvers": [
+              {
+                "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+                "sig_alg": "webauthn-es256-device-cosign",
+                "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+              }
+            ],
+            "executor_seal": {
+              "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+              "executor_time_ms": 1797581000000,
+              "p1363_b64u": "hd4agheHNV-oPxOO-sj8i3sVR0Q4yKcpync3VY5vrIoHdaUBZe-Uq6K7TvHltsq9phhG78bUvZ4pWa6pD-JHSQ"
+            }
+          },
+          {
+            "approval_id": "apr_0193d9a27c0070008000000000000022",
+            "executor_node_id": "nd_macmini",
+            "sig_version": 1,
+            "accepted_sig_algs": [
+              "webauthn-es256-device-cosign"
+            ],
+            "facts_canonical": "{\"app_bundle_id\":\"com.apple.mail\",\"ax_label\":\"보내기\",\"ax_role\":\"AXButton\",\"crop_phash\":\"dhash64-v1:1122334455667788\",\"executor_node_id\":\"nd_macmini\",\"secure_field\":false,\"sink_level\":\"L2\",\"sink_reasons\":[\"mail_send\"],\"surface\":\"host\",\"taint_sources\":[],\"tainted\":false,\"target_bounds\":{\"h\":28,\"w\":72,\"x\":40,\"y\":80},\"tier\":\"ax\",\"window_title\":\"새 메시지\"}",
+            "crop_jpeg_b64u": "_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z",
+            "target_rect_hash": "abababababababababababababababababababababababababababababababab",
+            "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+            "request_issued_at": "2026-12-18T08:03:20.000Z",
+            "request_expires_at": "2026-12-18T08:13:20.000Z",
+            "request_ttl_ms": 600000,
+            "signing_context": {
+              "task_id": "tsk_2001",
+              "lease_id": "ls_0101",
+              "epoch_id": 31
+            },
+            "approvers": [
+              {
+                "key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+                "sig_alg": "webauthn-es256-device-cosign",
+                "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078"
+              }
+            ],
+            "supersedes_approval_id": "apr_0193d9a27c0070008000000000000021",
+            "executor_seal": {
+              "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+              "executor_time_ms": 1797581007000,
+              "p1363_b64u": "3dqjvl0m0cRxXOrbjrw48PZCDH28kDbOLzXOWVJYf-cieGiAkzb7TOdDUsSHsSoDQ1wR6FK5pdCbq1r-V9oBvw"
+            }
+          }
+        ],
+        "omitted_count": 0,
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581009000,
+          "p1363_b64u": "ApMZdO9moJjRasCmezvnXRENZ4-xGLij1kdHZeQUX4uo9ZTjlF-lsc_YJXpTTOQ58jYBuouMqgBeOg56_zTyMw"
+        }
+      },
+      "seal": {
+        "context": "safety.fetch_pending",
+        "body_canonical": "{\"executor_node_id\":\"nd_macmini\",\"nonce\":\"bVaLhEHokLUhbtJ03XL70Q\",\"omitted_count\":0,\"requests\":[{\"accepted_sig_algs\":[\"webauthn-es256-device-cosign\"],\"action_canonical\":\"{\\\"kind\\\":\\\"ax_press\\\",\\\"tier\\\":\\\"ax\\\"}\",\"approval_id\":\"apr_0193d9a27c0070008000000000000021\",\"approvers\":[{\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\",\"sig_alg\":\"webauthn-es256-device-cosign\"}],\"crop_jpeg_b64u\":\"_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z\",\"executor_node_id\":\"nd_macmini\",\"executor_seal\":{\"executor_time_ms\":1797581000000,\"key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"p1363_b64u\":\"hd4agheHNV-oPxOO-sj8i3sVR0Q4yKcpync3VY5vrIoHdaUBZe-Uq6K7TvHltsq9phhG78bUvZ4pWa6pD-JHSQ\"},\"facts_canonical\":\"{\\\"app_bundle_id\\\":\\\"com.apple.mail\\\",\\\"ax_label\\\":\\\"보내기\\\",\\\"ax_role\\\":\\\"AXButton\\\",\\\"crop_phash\\\":\\\"dhash64-v1:1122334455667788\\\",\\\"executor_node_id\\\":\\\"nd_macmini\\\",\\\"secure_field\\\":false,\\\"sink_level\\\":\\\"L2\\\",\\\"sink_reasons\\\":[\\\"mail_send\\\"],\\\"surface\\\":\\\"host\\\",\\\"taint_sources\\\":[],\\\"tainted\\\":false,\\\"target_bounds\\\":{\\\"h\\\":28,\\\"w\\\":72,\\\"x\\\":40,\\\"y\\\":80},\\\"tier\\\":\\\"ax\\\",\\\"window_title\\\":\\\"새 메시지\\\"}\",\"request_expires_at\":\"2026-12-18T08:13:20.000Z\",\"request_issued_at\":\"2026-12-18T08:03:20.000Z\",\"request_ttl_ms\":600000,\"sig_version\":1,\"signing_context\":{\"epoch_id\":31,\"lease_id\":\"ls_0101\",\"task_id\":\"tsk_2001\"},\"target_rect_hash\":\"abababababababababababababababababababababababababababababababab\"},{\"accepted_sig_algs\":[\"webauthn-es256-device-cosign\"],\"action_canonical\":\"{\\\"kind\\\":\\\"ax_press\\\",\\\"tier\\\":\\\"ax\\\"}\",\"approval_id\":\"apr_0193d9a27c0070008000000000000022\",\"approvers\":[{\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\",\"sig_alg\":\"webauthn-es256-device-cosign\"}],\"crop_jpeg_b64u\":\"_9j_4AAQSkZJRgABAQAAAQABAAAAAP_Z\",\"executor_node_id\":\"nd_macmini\",\"executor_seal\":{\"executor_time_ms\":1797581007000,\"key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"p1363_b64u\":\"3dqjvl0m0cRxXOrbjrw48PZCDH28kDbOLzXOWVJYf-cieGiAkzb7TOdDUsSHsSoDQ1wR6FK5pdCbq1r-V9oBvw\"},\"facts_canonical\":\"{\\\"app_bundle_id\\\":\\\"com.apple.mail\\\",\\\"ax_label\\\":\\\"보내기\\\",\\\"ax_role\\\":\\\"AXButton\\\",\\\"crop_phash\\\":\\\"dhash64-v1:1122334455667788\\\",\\\"executor_node_id\\\":\\\"nd_macmini\\\",\\\"secure_field\\\":false,\\\"sink_level\\\":\\\"L2\\\",\\\"sink_reasons\\\":[\\\"mail_send\\\"],\\\"surface\\\":\\\"host\\\",\\\"taint_sources\\\":[],\\\"tainted\\\":false,\\\"target_bounds\\\":{\\\"h\\\":28,\\\"w\\\":72,\\\"x\\\":40,\\\"y\\\":80},\\\"tier\\\":\\\"ax\\\",\\\"window_title\\\":\\\"새 메시지\\\"}\",\"request_expires_at\":\"2026-12-18T08:13:20.000Z\",\"request_issued_at\":\"2026-12-18T08:03:20.000Z\",\"request_ttl_ms\":600000,\"sig_version\":1,\"signing_context\":{\"epoch_id\":31,\"lease_id\":\"ls_0101\",\"task_id\":\"tsk_2001\"},\"supersedes_approval_id\":\"apr_0193d9a27c0070008000000000000021\",\"target_rect_hash\":\"abababababababababababababababababababababababababababababababab\"}]}",
+        "body_sha256_hex": "a90eb37099787bcad38c6b41600ff4709b8a63934dac948f102dc17ab7c847ec",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000147361666574792e66657463685f70656e64696e67",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d7068",
+          "00000020a90eb37099787bcad38c6b41600ff4709b8a63934dac948f102dc17ab7c847ec"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000147361666574792e66657463685f70656e64696e6700000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d706800000020a90eb37099787bcad38c6b41600ff4709b8a63934dac948f102dc17ab7c847ec",
+        "sig_label": "seal.fetch_pending",
+        "p1363_hex": "02931974ef66a098d16ac0a67b3be75d110d678fb118b8a3d6474765e4145f8ba8f594e3945fa5b1cfd8257a534ce439f23601ba8b8caa005e3a0e7aff34f233"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "fetch_pending_result_empty",
+      "context": "safety.fetch_pending",
+      "wire_type": "SafetyFetchPendingResult",
+      "sealed_at": "self",
+      "wire": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "u2UkK08rNb2kXSOy6M5nIg",
+        "requests": [],
+        "omitted_count": 0,
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581009500,
+          "p1363_b64u": "7kmJmv-kR49F2-X4-Iy4LYQHHlpD6mD414Gs1g6aoIYv2hcNESBcODtjWQBFu0cWsI0HX7kxgN3JcD1b4cVrWQ"
+        }
+      },
+      "sealed": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "u2UkK08rNb2kXSOy6M5nIg",
+        "requests": [],
+        "omitted_count": 0,
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581009500,
+          "p1363_b64u": "7kmJmv-kR49F2-X4-Iy4LYQHHlpD6mD414Gs1g6aoIYv2hcNESBcODtjWQBFu0cWsI0HX7kxgN3JcD1b4cVrWQ"
+        }
+      },
+      "seal": {
+        "context": "safety.fetch_pending",
+        "body_canonical": "{\"executor_node_id\":\"nd_macmini\",\"nonce\":\"u2UkK08rNb2kXSOy6M5nIg\",\"omitted_count\":0,\"requests\":[]}",
+        "body_sha256_hex": "51d08700bf798ea00fbf56301f9fb6a93a1e648b73794e4e5303994fb9d85c86",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000147361666574792e66657463685f70656e64696e67",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d725c",
+          "0000002051d08700bf798ea00fbf56301f9fb6a93a1e648b73794e4e5303994fb9d85c86"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000147361666574792e66657463685f70656e64696e6700000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d725c0000002051d08700bf798ea00fbf56301f9fb6a93a1e648b73794e4e5303994fb9d85c86",
+        "sig_label": "seal.fetch_pending_empty",
+        "p1363_hex": "ee49899affa4478f45dbe5f8f88cb82d84071e5a43ea60f8d781acd60e9aa0862fda170d11205c383b63590045bb4716b08d075fb93180ddc9703d5be1c56b59"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "task_event_approval_superseded",
+      "context": "task.event",
+      "wire_type": "TaskEventParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "lease": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31,
+          "expires_at": "2026-12-18T08:18:20.000Z",
+          "ttl_ms": 900000
+        },
+        "payload": {
+          "task_id": "tsk_2001",
+          "seq": 4,
+          "at": "2026-12-18T08:03:30.004Z",
+          "kind": "approval_state",
+          "body": {
+            "approval_id": "apr_0193d9a27c0070008000000000000021",
+            "state": "superseded",
+            "superseded_by": "apr_0193d9a27c0070008000000000000022"
+          },
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581010004,
+            "p1363_b64u": "5LGDB9ewopxhobWJX5q-0OcDiL4Ke9oNX8iw2gzDFsn_bNHk1eaJKyQuHP0X6okL8rxE8m_pOvEmH5xB3lltAw"
+          }
+        }
+      },
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 4,
+        "at": "2026-12-18T08:03:30.004Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000021",
+          "state": "superseded",
+          "superseded_by": "apr_0193d9a27c0070008000000000000022"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010004,
+          "p1363_b64u": "5LGDB9ewopxhobWJX5q-0OcDiL4Ke9oNX8iw2gzDFsn_bNHk1eaJKyQuHP0X6okL8rxE8m_pOvEmH5xB3lltAw"
+        }
+      },
+      "seal": {
+        "context": "task.event",
+        "body_canonical": "{\"at\":\"2026-12-18T08:03:30.004Z\",\"body\":{\"approval_id\":\"apr_0193d9a27c0070008000000000000021\",\"state\":\"superseded\",\"superseded_by\":\"apr_0193d9a27c0070008000000000000022\"},\"kind\":\"approval_state\",\"seq\":4,\"task_id\":\"tsk_2001\"}",
+        "body_sha256_hex": "4f6bb5f797cec81932acc931f52684f4f91533be96fe1680fc56dc413a6a7a25",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000a7461736b2e6576656e74",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d7454",
+          "000000204f6bb5f797cec81932acc931f52684f4f91533be96fe1680fc56dc413a6a7a25"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000a7461736b2e6576656e7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d7454000000204f6bb5f797cec81932acc931f52684f4f91533be96fe1680fc56dc413a6a7a25",
+        "sig_label": "seal.event_approval_state",
+        "p1363_hex": "e4b18307d7b0a29c61a1b5895f9abed0e70388be0a7bda0d5fc8b0da0cc316c9ff6cd1e4d5e6892b242e1cfd17ea890bf2bc44f26fe93af1261f9c41de596d03"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "task_event_approval_executed",
+      "context": "task.event",
+      "wire_type": "TaskEventParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "lease": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31,
+          "expires_at": "2026-12-18T08:18:20.000Z",
+          "ttl_ms": 900000
+        },
+        "payload": {
+          "task_id": "tsk_2001",
+          "seq": 5,
+          "at": "2026-12-18T08:03:30.005Z",
+          "kind": "approval_state",
+          "body": {
+            "approval_id": "apr_0193d9a27c0070008000000000000022",
+            "state": "executed"
+          },
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581010005,
+            "p1363_b64u": "5WKiQd9TMsZ3ZAA9qCXJflqztk9CDyIzczYfwduDVG2LrPavuggT55TIqUK8y-dk01R9XmRIohUvN6Fz74PEzg"
+          }
+        }
+      },
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "5WKiQd9TMsZ3ZAA9qCXJflqztk9CDyIzczYfwduDVG2LrPavuggT55TIqUK8y-dk01R9XmRIohUvN6Fz74PEzg"
+        }
+      },
+      "seal": {
+        "context": "task.event",
+        "body_canonical": "{\"at\":\"2026-12-18T08:03:30.005Z\",\"body\":{\"approval_id\":\"apr_0193d9a27c0070008000000000000022\",\"state\":\"executed\"},\"kind\":\"approval_state\",\"seq\":5,\"task_id\":\"tsk_2001\"}",
+        "body_sha256_hex": "5aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000a7461736b2e6576656e74",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d7455",
+          "000000205aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000a7461736b2e6576656e7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d7455000000205aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee",
+        "sig_label": "seal.event_executed",
+        "p1363_hex": "e562a241df5332c67764003da825c97e5ab3b64f420f223373361fc1db83546d8bacf6afba0813e794c8a942bccbe764d3547d5e6448a2152f37a173ef83c4ce"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "task_event_hud_l1",
+      "context": "task.event",
+      "wire_type": "TaskEventParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "lease": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31,
+          "expires_at": "2026-12-18T08:18:20.000Z",
+          "ttl_ms": 900000
+        },
+        "payload": {
+          "task_id": "tsk_2001",
+          "seq": 6,
+          "at": "2026-12-18T08:03:30.006Z",
+          "kind": "hud_l1",
+          "body": {
+            "action_kind": "ax_press",
+            "facts_ref": "aud_0011223344556677"
+          },
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581010006,
+            "p1363_b64u": "s7hQy5uqJbkRsBrz3yyvhacvU_fVh6OFS9GNZ2TJx0abtsezQCRwRAmO7UK3e1e-i00ne4dI1y90G4IGPI2j-g"
+          }
+        }
+      },
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 6,
+        "at": "2026-12-18T08:03:30.006Z",
+        "kind": "hud_l1",
+        "body": {
+          "action_kind": "ax_press",
+          "facts_ref": "aud_0011223344556677"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010006,
+          "p1363_b64u": "s7hQy5uqJbkRsBrz3yyvhacvU_fVh6OFS9GNZ2TJx0abtsezQCRwRAmO7UK3e1e-i00ne4dI1y90G4IGPI2j-g"
+        }
+      },
+      "seal": {
+        "context": "task.event",
+        "body_canonical": "{\"at\":\"2026-12-18T08:03:30.006Z\",\"body\":{\"action_kind\":\"ax_press\",\"facts_ref\":\"aud_0011223344556677\"},\"kind\":\"hud_l1\",\"seq\":6,\"task_id\":\"tsk_2001\"}",
+        "body_sha256_hex": "4742a6c4322c68c709027e000aa80ccb0f5729693207fd311b722680ab7c8a83",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000a7461736b2e6576656e74",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d7456",
+          "000000204742a6c4322c68c709027e000aa80ccb0f5729693207fd311b722680ab7c8a83"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000a7461736b2e6576656e7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d7456000000204742a6c4322c68c709027e000aa80ccb0f5729693207fd311b722680ab7c8a83",
+        "sig_label": "seal.event_hud_l1",
+        "p1363_hex": "b3b850cb9baa25b911b01af3df2caf85a72f53f7d587a3854bd18d6764c9c7469bb6c7b340247044098eed42b77b57be8b4d277b8748d72f741b82063c8da3fa"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "task_event_result",
+      "context": "task.event",
+      "wire_type": "TaskEventParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "lease": {
+          "task_id": "tsk_2001",
+          "lease_id": "ls_0101",
+          "epoch_id": 31,
+          "expires_at": "2026-12-18T08:18:20.000Z",
+          "ttl_ms": 900000
+        },
+        "payload": {
+          "task_id": "tsk_2001",
+          "seq": 7,
+          "at": "2026-12-18T08:03:30.007Z",
+          "kind": "result",
+          "body": {
+            "status": "succeeded"
+          },
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581010007,
+            "p1363_b64u": "l6X44e3wxi_jVtaYfPlETCGsmi3WKCKsMZvEFQi1vhHrL2qPbuU--YP6pEKOdwiwSnP9OAi50Rhbao38lwUrcw"
+          }
+        }
+      },
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 7,
+        "at": "2026-12-18T08:03:30.007Z",
+        "kind": "result",
+        "body": {
+          "status": "succeeded"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010007,
+          "p1363_b64u": "l6X44e3wxi_jVtaYfPlETCGsmi3WKCKsMZvEFQi1vhHrL2qPbuU--YP6pEKOdwiwSnP9OAi50Rhbao38lwUrcw"
+        }
+      },
+      "seal": {
+        "context": "task.event",
+        "body_canonical": "{\"at\":\"2026-12-18T08:03:30.007Z\",\"body\":{\"status\":\"succeeded\"},\"kind\":\"result\",\"seq\":7,\"task_id\":\"tsk_2001\"}",
+        "body_sha256_hex": "e74db5026d6d15c38fd7e1470e0130904927334c1687cbb0d76182b2911ff646",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000a7461736b2e6576656e74",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d7457",
+          "00000020e74db5026d6d15c38fd7e1470e0130904927334c1687cbb0d76182b2911ff646"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000a7461736b2e6576656e7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d745700000020e74db5026d6d15c38fd7e1470e0130904927334c1687cbb0d76182b2911ff646",
+        "sig_label": "seal.event_result",
+        "p1363_hex": "97a5f8e1edf0c62fe356d6987cf9444c21ac9a2dd62822ac319bc41508b5be11eb2f6a8f6ee53ef983faa4428e7708b04a73fd3808b9d1185b6a8dfc97052b73"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "enroll_result_enrolled",
+      "context": "node.enroll_result",
+      "wire_type": "NodeEnrollResultParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "payload": {
+          "enroll_id": "enr_8ba14449eeffc90139ebdbc480a33de7",
+          "executor_node_id": "nd_macmini",
+          "commander_node_id": "nd_pixel",
+          "status": "enrolled",
+          "passkey_key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+          "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581020000,
+            "p1363_b64u": "fTF0fwOFXJP7rhL5FTk_IYxCygiQkp06ndhg1cg8qi-rre9h9JmXuRP-4zQCk9JAQAQkOWlwgKl8c8IIqaQUlg"
+          }
+        }
+      },
+      "sealed": {
+        "enroll_id": "enr_8ba14449eeffc90139ebdbc480a33de7",
+        "executor_node_id": "nd_macmini",
+        "commander_node_id": "nd_pixel",
+        "status": "enrolled",
+        "passkey_key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+        "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581020000,
+          "p1363_b64u": "fTF0fwOFXJP7rhL5FTk_IYxCygiQkp06ndhg1cg8qi-rre9h9JmXuRP-4zQCk9JAQAQkOWlwgKl8c8IIqaQUlg"
+        }
+      },
+      "seal": {
+        "context": "node.enroll_result",
+        "body_canonical": "{\"commander_node_id\":\"nd_pixel\",\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"enroll_id\":\"enr_8ba14449eeffc90139ebdbc480a33de7\",\"executor_node_id\":\"nd_macmini\",\"passkey_key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\",\"status\":\"enrolled\"}",
+        "body_sha256_hex": "7b074863e76cbb79c98806875ee75b3ac339a5d208648690b430ebc4471b0a46",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000126e6f64652e656e726f6c6c5f726573756c74",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d9b60",
+          "000000207b074863e76cbb79c98806875ee75b3ac339a5d208648690b430ebc4471b0a46"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000126e6f64652e656e726f6c6c5f726573756c7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d9b60000000207b074863e76cbb79c98806875ee75b3ac339a5d208648690b430ebc4471b0a46",
+        "sig_label": "seal.enroll_result",
+        "p1363_hex": "7d31747f03855c93fbae12f915393f218c42ca0890929d3a9dd860d5c83caa2fabadef61f49997b913fee3340293d24040042439697080a97c73c208a9a41496"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "enroll_result_rejected",
+      "context": "node.enroll_result",
+      "wire_type": "NodeEnrollResultParams",
+      "sealed_at": "payload",
+      "wire": {
+        "protocol_version": "2.0",
+        "payload": {
+          "enroll_id": "enr_8ba14449eeffc90139ebdbc480a33de7",
+          "executor_node_id": "nd_macmini",
+          "commander_node_id": "nd_pixel",
+          "status": "rejected",
+          "reject_reason": "user_declined",
+          "executor_seal": {
+            "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+            "executor_time_ms": 1797581021000,
+            "p1363_b64u": "Eml3nlLPrhZ0Cnd4bgwXEoLqigMOHtNxJ0K5SuXCILYaRRe7rmToTc1A_Kk3nDjew2qQXJoxFhB1F3Gcfuv8IA"
+          }
+        }
+      },
+      "sealed": {
+        "enroll_id": "enr_8ba14449eeffc90139ebdbc480a33de7",
+        "executor_node_id": "nd_macmini",
+        "commander_node_id": "nd_pixel",
+        "status": "rejected",
+        "reject_reason": "user_declined",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581021000,
+          "p1363_b64u": "Eml3nlLPrhZ0Cnd4bgwXEoLqigMOHtNxJ0K5SuXCILYaRRe7rmToTc1A_Kk3nDjew2qQXJoxFhB1F3Gcfuv8IA"
+        }
+      },
+      "seal": {
+        "context": "node.enroll_result",
+        "body_canonical": "{\"commander_node_id\":\"nd_pixel\",\"enroll_id\":\"enr_8ba14449eeffc90139ebdbc480a33de7\",\"executor_node_id\":\"nd_macmini\",\"reject_reason\":\"user_declined\",\"status\":\"rejected\"}",
+        "body_sha256_hex": "0d1a6cdb36592b2dd6a030d7fe5e1073aa0a0f1546b52bafc67c0fe4273b2c20",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000126e6f64652e656e726f6c6c5f726573756c74",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d9f48",
+          "000000200d1a6cdb36592b2dd6a030d7fe5e1073aa0a0f1546b52bafc67c0fe4273b2c20"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000126e6f64652e656e726f6c6c5f726573756c7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d9f48000000200d1a6cdb36592b2dd6a030d7fe5e1073aa0a0f1546b52bafc67c0fe4273b2c20",
+        "sig_label": "seal.enroll_result_rejected",
+        "p1363_hex": "1269779e52cfae16740a77786e0c171282ea8a030e1ed3712742b94ae5c220b61a4517bbae64e84dcd40fca9379c38dec36a905c9a3116107517719c7eebfc20"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "revoke_key_result",
+      "context": "node.revoke_key",
+      "wire_type": "NodeRevokeKeyResult",
+      "sealed_at": "self",
+      "wire": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "DDYOesnxzSd-BrbjGnGS_A",
+        "target_key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+        "status": "revoked",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581030000,
+          "p1363_b64u": "hq0OegWSHTvi0ubtVqUpV3QjdbHw2Pyxw5mvKw_5S-KyJ4Yxh5njrcTjETMmPeOU69drH6E9BrSs6kTX9Jl6uQ"
+        }
+      },
+      "sealed": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "DDYOesnxzSd-BrbjGnGS_A",
+        "target_key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+        "status": "revoked",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581030000,
+          "p1363_b64u": "hq0OegWSHTvi0ubtVqUpV3QjdbHw2Pyxw5mvKw_5S-KyJ4Yxh5njrcTjETMmPeOU69drH6E9BrSs6kTX9Jl6uQ"
+        }
+      },
+      "seal": {
+        "context": "node.revoke_key",
+        "body_canonical": "{\"executor_node_id\":\"nd_macmini\",\"nonce\":\"DDYOesnxzSd-BrbjGnGS_A\",\"status\":\"revoked\",\"target_key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\"}",
+        "body_sha256_hex": "ac0cc9cf335081a50addca0b04e91a1d186e84ba878baa15e8769d9031061895",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000f6e6f64652e7265766f6b655f6b6579",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882dc270",
+          "00000020ac0cc9cf335081a50addca0b04e91a1d186e84ba878baa15e8769d9031061895"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000f6e6f64652e7265766f6b655f6b657900000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882dc27000000020ac0cc9cf335081a50addca0b04e91a1d186e84ba878baa15e8769d9031061895",
+        "sig_label": "seal.revoke_result",
+        "p1363_hex": "86ad0e7a05921d3be2d2e6ed56a52957742375b1f0d8fcb1c399af2b0ff94be2b22786318799e3adc4e31133263de394ebd76b1fa13d06b4acea44d7f4997ab9"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "list_keys_result",
+      "context": "node.list_keys",
+      "wire_type": "NodeListKeysResult",
+      "sealed_at": "self",
+      "wire": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "ouifMsywrnZEm-41VifZHg",
+        "devices": [
+          {
+            "passkey_key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+            "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+            "device_label": "Pixel 9",
+            "capabilities": [
+              "approve",
+              "instruct"
+            ],
+            "enrolled_at_ms": 1797494600000,
+            "last_used_at_ms": 1797581000000,
+            "passkey_synced": true,
+            "approve_without_uv": false,
+            "revoked": false,
+            "is_requester": true
+          }
+        ],
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581031000,
+          "p1363_b64u": "bAtDG19_FbxG_cINktdBoCDHhoGO9NQE5jSoyZgKlDhgprQcqSmHP3LubMpIVJpzYnUboFT12fmIpEYq31MfoA"
+        }
+      },
+      "sealed": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "ouifMsywrnZEm-41VifZHg",
+        "devices": [
+          {
+            "passkey_key_id": "ck_66608b7b3c1c26ec5123d84ca77936bd",
+            "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+            "device_label": "Pixel 9",
+            "capabilities": [
+              "approve",
+              "instruct"
+            ],
+            "enrolled_at_ms": 1797494600000,
+            "last_used_at_ms": 1797581000000,
+            "passkey_synced": true,
+            "approve_without_uv": false,
+            "revoked": false,
+            "is_requester": true
+          }
+        ],
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581031000,
+          "p1363_b64u": "bAtDG19_FbxG_cINktdBoCDHhoGO9NQE5jSoyZgKlDhgprQcqSmHP3LubMpIVJpzYnUboFT12fmIpEYq31MfoA"
+        }
+      },
+      "seal": {
+        "context": "node.list_keys",
+        "body_canonical": "{\"devices\":[{\"approve_without_uv\":false,\"capabilities\":[\"approve\",\"instruct\"],\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"device_label\":\"Pixel 9\",\"enrolled_at_ms\":1797494600000,\"is_requester\":true,\"last_used_at_ms\":1797581000000,\"passkey_key_id\":\"ck_66608b7b3c1c26ec5123d84ca77936bd\",\"passkey_synced\":true,\"revoked\":false}],\"executor_node_id\":\"nd_macmini\",\"nonce\":\"ouifMsywrnZEm-41VifZHg\"}",
+        "body_sha256_hex": "db450b763a6d7249cd9e2b151aa44202154d0498d044eb42ff570e6ee2c2b4e9",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000e6e6f64652e6c6973745f6b657973",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882dc658",
+          "00000020db450b763a6d7249cd9e2b151aa44202154d0498d044eb42ff570e6ee2c2b4e9"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000e6e6f64652e6c6973745f6b65797300000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882dc65800000020db450b763a6d7249cd9e2b151aa44202154d0498d044eb42ff570e6ee2c2b4e9",
+        "sig_label": "seal.list_keys_result",
+        "p1363_hex": "6c0b431b5f7f15bc46fdc20d92d741a020c786818ef4d404e634a8c9980a943860a6b41ca929873f72ee6cca48549a7362751ba054f5d9f988a4462adf531fa0"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "push_subscribe_result",
+      "context": "node.push_subscribe",
+      "wire_type": "NodePushSubscribeResult",
+      "sealed_at": "self",
+      "wire": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "XQDQv1K1mwgxDuExx-BMvg",
+        "status": "subscribed",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581032000,
+          "p1363_b64u": "zeQBnYyVAtnjlVkEr8AQr9AMu7G9UvxEq-lqfbkYhT2IsU67uE8Dw0W8xnMdj8Ci9LrAXsl1HjnVuU2dBZ8IRg"
+        }
+      },
+      "sealed": {
+        "executor_node_id": "nd_macmini",
+        "nonce": "XQDQv1K1mwgxDuExx-BMvg",
+        "status": "subscribed",
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581032000,
+          "p1363_b64u": "zeQBnYyVAtnjlVkEr8AQr9AMu7G9UvxEq-lqfbkYhT2IsU67uE8Dw0W8xnMdj8Ci9LrAXsl1HjnVuU2dBZ8IRg"
+        }
+      },
+      "seal": {
+        "context": "node.push_subscribe",
+        "body_canonical": "{\"executor_node_id\":\"nd_macmini\",\"nonce\":\"XQDQv1K1mwgxDuExx-BMvg\",\"status\":\"subscribed\"}",
+        "body_sha256_hex": "1ae0e7d7adc93af661d0465c8636f6be4b5b069859c6106a57480268d2af119f",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000136e6f64652e707573685f737562736372696265",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882dca40",
+          "000000201ae0e7d7adc93af661d0465c8636f6be4b5b069859c6106a57480268d2af119f"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000136e6f64652e707573685f73756273637269626500000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882dca40000000201ae0e7d7adc93af661d0465c8636f6be4b5b069859c6106a57480268d2af119f",
+        "sig_label": "seal.push_result",
+        "p1363_hex": "cde4019d8c9502d9e3955904afc010afd00cbbb1bd52fc44abe96a7db918853d88b14ebbb84f03c345bcc6731d8fc0a2f4bac05ec9751e39d5b94d9d059f0846"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "monitor_started_result",
+      "context": "session.monitor",
+      "wire_type": "SessionMonitorResult",
+      "sealed_at": "self",
+      "wire": {
+        "status": "started",
+        "executor_node_id": "nd_macmini",
+        "nonce": "r-mspwDwTiqEqbX8KJHJlA",
+        "monitor_id": "mon_fe1cd620cc57309d0ec8bbbffba59de7",
+        "executor_ecdh_public_x963_b64u": "BFS0T2I98NbFFVQXl8UtxJGBb0xpS3wHGL9lLcGAFaQOlRDu1_Dh0ymTyjzc5AX3anq0fX5vVAeqK8b0mXb-sYg",
+        "expires_in_ms": 60000,
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581033000,
+          "p1363_b64u": "8Qvclpx1lSq29uYMOQKZ2IaawY-B_AQSn2MxcBFnx8bi2OSaiHTD0wKsXf-fvr5Hrh-OieGxOa-wzvfs-yLpYw"
+        }
+      },
+      "sealed": {
+        "status": "started",
+        "executor_node_id": "nd_macmini",
+        "nonce": "r-mspwDwTiqEqbX8KJHJlA",
+        "monitor_id": "mon_fe1cd620cc57309d0ec8bbbffba59de7",
+        "executor_ecdh_public_x963_b64u": "BFS0T2I98NbFFVQXl8UtxJGBb0xpS3wHGL9lLcGAFaQOlRDu1_Dh0ymTyjzc5AX3anq0fX5vVAeqK8b0mXb-sYg",
+        "expires_in_ms": 60000,
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581033000,
+          "p1363_b64u": "8Qvclpx1lSq29uYMOQKZ2IaawY-B_AQSn2MxcBFnx8bi2OSaiHTD0wKsXf-fvr5Hrh-OieGxOa-wzvfs-yLpYw"
+        }
+      },
+      "seal": {
+        "context": "session.monitor",
+        "body_canonical": "{\"executor_ecdh_public_x963_b64u\":\"BFS0T2I98NbFFVQXl8UtxJGBb0xpS3wHGL9lLcGAFaQOlRDu1_Dh0ymTyjzc5AX3anq0fX5vVAeqK8b0mXb-sYg\",\"executor_node_id\":\"nd_macmini\",\"expires_in_ms\":60000,\"monitor_id\":\"mon_fe1cd620cc57309d0ec8bbbffba59de7\",\"nonce\":\"r-mspwDwTiqEqbX8KJHJlA\",\"status\":\"started\"}",
+        "body_sha256_hex": "a14ab7edf256afe43a9df1819e8c1685380245e83ea4cce62b1ed1814c9233cf",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000f73657373696f6e2e6d6f6e69746f72",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882dce28",
+          "00000020a14ab7edf256afe43a9df1819e8c1685380245e83ea4cce62b1ed1814c9233cf"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000f73657373696f6e2e6d6f6e69746f7200000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882dce2800000020a14ab7edf256afe43a9df1819e8c1685380245e83ea4cce62b1ed1814c9233cf",
+        "sig_label": "seal.monitor_started",
+        "p1363_hex": "f10bdc969c75952ab6f6e60c390299d8869ac18f81fc04129f6331701167c7c6e2d8e49a8874c3d302ac5dff9fbebe47ae1f8e89e1b139afb0cef7ecfb22e963"
+      },
+      "verdict": "valid"
+    }
+  ],
+  "negative_cases": [
+    {
+      "name": "body_field_changed",
+      "base": "task_event_approval_executed",
+      "mutation": "Hub 가 state 를 executed → execution_failed 로 바꿈(봉인 그대로)",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "execution_failed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "5WKiQd9TMsZ3ZAA9qCXJflqztk9CDyIzczYfwduDVG2LrPavuggT55TIqUK8y-dk01R9XmRIohUvN6Fz74PEzg"
+        }
+      },
+      "expected": "reject_seal_invalid"
+    },
+    {
+      "name": "body_seq_changed",
+      "base": "task_event_approval_executed",
+      "mutation": "seq 를 바꿈(재배열·누락 숨기기)",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 6,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "5WKiQd9TMsZ3ZAA9qCXJflqztk9CDyIzczYfwduDVG2LrPavuggT55TIqUK8y-dk01R9XmRIohUvN6Fz74PEzg"
+        }
+      },
+      "expected": "reject_seal_invalid"
+    },
+    {
+      "name": "executor_time_changed",
+      "base": "task_event_approval_executed",
+      "mutation": "executor_time_ms 를 미래로 밀기",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581070005,
+          "p1363_b64u": "5WKiQd9TMsZ3ZAA9qCXJflqztk9CDyIzczYfwduDVG2LrPavuggT55TIqUK8y-dk01R9XmRIohUvN6Fz74PEzg"
+        }
+      },
+      "expected": "reject_seal_invalid"
+    },
+    {
+      "name": "sealed_for_other_context",
+      "base": "task_event_approval_executed",
+      "mutation": "같은 body 를 다른 context(safety.fetch_pending)로 봉인한 것을 task.event 로 제시",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "C8-dakYtS3pFhg1Oc1VgVhyP8REJc3_13mX82FOi-pMj1jWCSfKqq6p9perlc5YnUFbceZFJR-Oxul3clV8GOA"
+        }
+      },
+      "seal": {
+        "context": "safety.fetch_pending",
+        "body_canonical": "{\"at\":\"2026-12-18T08:03:30.005Z\",\"body\":{\"approval_id\":\"apr_0193d9a27c0070008000000000000022\",\"state\":\"executed\"},\"kind\":\"approval_state\",\"seq\":5,\"task_id\":\"tsk_2001\"}",
+        "body_sha256_hex": "5aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "000000147361666574792e66657463685f70656e64696e67",
+          "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+          "00000008000001a2882d7455",
+          "000000205aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000147361666574792e66657463685f70656e64696e6700000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2882d7455000000205aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee",
+        "sig_label": "seal.neg.wrong_context",
+        "p1363_hex": "0bcf9d6a462d4b7a45860d4e735560561c8ff11109737ff5de65fcd853a2fa9323d6358249f2aaabaa7da5eae57396275056dc79914947e3b1ba5ddc955f0638"
+      },
+      "expected": "reject_seal_invalid"
+    },
+    {
+      "name": "sealed_by_unpinned_key",
+      "base": "task_event_approval_executed",
+      "mutation": "다른 실행기 키(x2)의 유효한 봉인. 폰이 고정한 키가 아니다",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_e9541f97ebe86945eb527dcaee518a69",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "Lirvz4UOZw_-GPHvHexRj_ny6WxOUljUPxh8cFCrteq8Dmhn0rYBLaoMt0hOzNHjnsjqxRTebjrBkPzYAp27dA"
+        }
+      },
+      "seal": {
+        "context": "task.event",
+        "body_canonical": "{\"at\":\"2026-12-18T08:03:30.005Z\",\"body\":{\"approval_id\":\"apr_0193d9a27c0070008000000000000022\",\"state\":\"executed\"},\"kind\":\"approval_state\",\"seq\":5,\"task_id\":\"tsk_2001\"}",
+        "body_sha256_hex": "5aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee",
+        "preimage_fields_hex": [
+          "000000176d61636875622e6578656375746f722d7365616c2e7631",
+          "0000000a7461736b2e6576656e74",
+          "00000023786b5f6539353431663937656265383639343565623532376463616565353138613639",
+          "00000008000001a2882d7455",
+          "000000205aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee"
+        ],
+        "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e76310000000a7461736b2e6576656e7400000023786b5f653935343166393765626538363934356562353237646361656535313861363900000008000001a2882d7455000000205aed872ab8f4e145519b7ff3f1dc0f8dc3cb66b981cea35caf12643a8dba09ee",
+        "sig_label": "seal.neg.by_x2",
+        "p1363_hex": "2e2aefcf850e670ffe18f1ef1dec518ff9f2e96c4e5258d43f187c7050abb5eabc0e6867d2b6012daa0cb7484eccd1e39ec8eac514de6e3ac190fcd8029dbb74"
+      },
+      "expected": "reject_unpinned_key"
+    },
+    {
+      "name": "key_id_claims_pinned_but_signed_by_other",
+      "base": "task_event_approval_executed",
+      "mutation": "x2 가 서명하고 key_id 는 x1 로 적음",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "Lirvz4UOZw_-GPHvHexRj_ny6WxOUljUPxh8cFCrteq8Dmhn0rYBLaoMt0hOzNHjnsjqxRTebjrBkPzYAp27dA"
+        }
+      },
+      "expected": "reject_seal_invalid"
+    },
+    {
+      "name": "seal_removed",
+      "base": "task_event_approval_executed",
+      "mutation": "봉인을 떼어 냄(스키마는 통과하지만 폰은 그리지 않는다)",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        }
+      },
+      "expected": "reject_missing_seal"
+    },
+    {
+      "name": "high_s_signature",
+      "base": "task_event_approval_executed",
+      "mutation": "봉인 서명의 high-S 변형(유효하다. 봉인은 소비되는 것이 아니므로 받는다)",
+      "verify_context": "task.event",
+      "sealed": {
+        "task_id": "tsk_2001",
+        "seq": 5,
+        "at": "2026-12-18T08:03:30.005Z",
+        "kind": "approval_state",
+        "body": {
+          "approval_id": "apr_0193d9a27c0070008000000000000022",
+          "state": "executed"
+        },
+        "executor_seal": {
+          "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+          "executor_time_ms": 1797581010005,
+          "p1363_b64u": "5WKiQd9TMsZ3ZAA9qCXJflqztk9CDyIzczYfwduDVG10UwlPRffsGWs3Vr1DNBia6ZJ9T0LO_G_EgilPDN9ggw"
+        }
+      },
+      "expected": "accept"
+    }
+  ]
+}

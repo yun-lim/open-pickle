@@ -1,0 +1,335 @@
+{
+  "spec": "machub.enroll.v3 + machub.enroll-bind.v1",
+  "note": "enroll_preimage_v3 = LP(\"machub.enroll.v3\") ‖ LP(utf8(statement_canonical)). 폰 앱 키와 서버 키가 각각 이 바이트에 ES256(P1363) 서명한다. bind_tag 계산은 v2 와 같다. 개인키·비밀은 TEST ONLY",
+  "executor_key": {
+    "public_jwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "vlLR205TDSdjYGiv35OatxOIpTjJ6OxA49JArsT9eJ4",
+      "y": "G0jNQ6qLmJTbXobPUEgLvDXFb4g7wuaDAzYVGywiodY"
+    },
+    "private_jwk_test_only": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "vlLR205TDSdjYGiv35OatxOIpTjJ6OxA49JArsT9eJ4",
+      "y": "G0jNQ6qLmJTbXobPUEgLvDXFb4g7wuaDAzYVGywiodY",
+      "d": "C8fVe2MD1tR0K5CA_yhfQfWYgy7BjDaQZTj4DS4B_KQ"
+    },
+    "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+    "x963_hex": "04be52d1db4e530d27636068afdf939ab71388a538c9e8ec40e3d240aec4fd789e1b48cd43aa8b9894db5e86cf50480bbc35c56f883bc2e6830336151b2c22a1d6",
+    "x963_b64u": "BL5S0dtOUw0nY2Bor9-TmrcTiKU4yejsQOPSQK7E_XieG0jNQ6qLmJTbXobPUEgLvDXFb4g7wuaDAzYVGywiodY"
+  },
+  "keys": {
+    "device_key": {
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+        "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k"
+      },
+      "private_jwk_test_only": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "LDPxVABoXvawIBmjjlsLPeTwWAD5_oL3QRcV5YYermw",
+        "y": "UzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k",
+        "d": "HUBQwAGz9Jl19Uh0ftqfWQoqUW2EmJex_DNc1jobb-8"
+      },
+      "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+      "x963_hex": "042c33f15400685ef6b02019a38e5b0b3de4f05800f9fe82f7411715e5861eae6c533b02067b85fb095d357f2fe46edacbb59a5ca2b1a1c94bce006d907fcb5359"
+    },
+    "agent_key": {
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "8IfjueXwEgji15fKNxKMoVwOOPmZqNUOc5A53GZQG6Q",
+        "y": "JdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k"
+      },
+      "private_jwk_test_only": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "8IfjueXwEgji15fKNxKMoVwOOPmZqNUOc5A53GZQG6Q",
+        "y": "JdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k",
+        "d": "qi7OMFKzf4Zir3XqcAh7Z9X_LWqk21ugRH1HKoxngmM"
+      },
+      "key_id": "ck_609356ea8f0b22bf36a333dc251e6d17",
+      "x963_hex": "04f087e3b9e5f01208e2d797ca37128ca15c0e38f999a8d50e739039dc66501ba425d28966fa4d1fdb2c99e462033faec608220ed84961304d8b3a8e75b17a4f69"
+    }
+  },
+  "enroll_secret_hex": "3c28b9877ab476d877c059e02439d68b",
+  "commander_node_id": "nd_pixel",
+  "statement": {
+    "v": 3,
+    "enroll_id": "enr_69f2a352e931469c76721a11e7ecf058",
+    "executor_node_id": "nd_macmini",
+    "executor_key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+    "device_label": "오픈 피클",
+    "device_key": {
+      "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+      "public_key_x963_b64u": "BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k"
+    },
+    "agent_key": {
+      "key_id": "ck_609356ea8f0b22bf36a333dc251e6d17",
+      "public_key_x963_b64u": "BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k"
+    },
+    "signed_at_ms": 1798300000000
+  },
+  "expected": {
+    "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+    "enroll_preimage_hex": "000000106d61636875622e656e726f6c6c2e76330000022b7b226167656e745f6b6579223a7b226b65795f6964223a22636b5f3630393335366561386630623232626633366133333364633235316536643137222c227075626c69635f6b65795f783936335f62363475223a224250434834376e6c3842494934746558796a63536a4b4663446a6a356d616a56446e4f514f64786d5542756b4a644b4a5a76704e483973736d655269417a2d75786767694474684a5954424e697a714f6462463654326b227d2c226465766963655f6b6579223a7b226b65795f6964223a22636b5f3134323262396437356331366362623963353864636437633763373737303738222c227075626c69635f6b65795f783936335f62363475223a224243777a38565141614637327343415a6f343562437a336b384667412d663643393045584665574748713573557a7343426e75462d776c644e5838763547376179375761584b4b786f636c4c7a6742746b485f4c55316b227d2c226465766963655f6c6162656c223a22ec98a4ed948820ed94bced81b4222c22656e726f6c6c5f6964223a22656e725f3639663261333532653933313436396337363732316131316537656366303538222c226578656375746f725f6b65795f6964223a22786b5f6334386331376237623963653439623963346231343032336438326537346561222c226578656375746f725f6e6f64655f6964223a226e645f6d61636d696e69222c227369676e65645f61745f6d73223a313739383330303030303030302c2276223a337d",
+    "bind_tag_hex": "9be9727866014207e43a064331890f4eef0171273618bcdbdd9fb32ce544761b"
+  },
+  "proofs": {
+    "device_sig": {
+      "sig_label": "enroll_app.ok.device",
+      "p1363_hex": "3ffd4449425b6a42443dcbe35c6c3f1f5eff6b68ec819a4ab74b0e055511852334063300c5670ecee8697cce716524da00c88a4c74bcfba11819101ad77516bd"
+    },
+    "agent_sig": {
+      "sig_label": "enroll_app.ok.agent",
+      "p1363_hex": "f89156f6af6dc88b9a15fbb6ef90a0aaa025f0523c19cf9f8da1bd69c923c9fba0c2a5867dd6ae712c01fc3b90cb6b318af66bfcb07a08314d7f6e5ec9bb1b4b"
+    }
+  },
+  "app_enrollment": {
+    "enroll_version": 3,
+    "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+    "bind_tag": "m-lyeGYBQgfkOgZDMYkPTu8BcSc2GLzb3Z-zLOVEdhs",
+    "device_sig": {
+      "p1363_b64u": "P_1ESUJbakJEPcvjXGw_H17_a2jsgZpKt0sOBVURhSM0BjMAxWcOzuhpfM5xZSTaAMiKTHS8-6EYGRAa13UWvQ"
+    },
+    "agent_sig": {
+      "p1363_b64u": "-JFW9q9tyIuaFfu275CgqqAl8FI8Gc-fjaG9ackjyfugwqWGfdaucSwB_DuQy2sxivZr_LB6CDFNf25eybsbSw"
+    }
+  },
+  "enroll_result_payload": {
+    "enroll_id": "enr_69f2a352e931469c76721a11e7ecf058",
+    "executor_node_id": "nd_macmini",
+    "commander_node_id": "nd_pixel",
+    "status": "enrolled",
+    "device_key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+    "agent_key_id": "ck_609356ea8f0b22bf36a333dc251e6d17",
+    "executor_seal": {
+      "key_id": "xk_c48c17b7b9ce49b9c4b14023d82e74ea",
+      "executor_time_ms": 1798300020000,
+      "p1363_b64u": "SAIvCEYkAWxw9OTrY1hLk1MGeLcFiw9WVNDC_dTuwMZD9KynUR8s-CjAfvnWxDjtYoRn7TGe1appco8iovLAfw"
+    }
+  },
+  "enroll_result_seal": {
+    "context": "node.enroll_result",
+    "body_canonical": "{\"agent_key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"commander_node_id\":\"nd_pixel\",\"device_key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_node_id\":\"nd_macmini\",\"status\":\"enrolled\"}",
+    "body_sha256_hex": "ac550aaf091835523b9c504a0636edbc4b1f97e4c635db2a702910f1518b0534",
+    "preimage_fields_hex": [
+      "000000176d61636875622e6578656375746f722d7365616c2e7631",
+      "000000126e6f64652e656e726f6c6c5f726573756c74",
+      "00000023786b5f6334386331376237623963653439623963346231343032336438326537346561",
+      "00000008000001a2b308ad20",
+      "00000020ac550aaf091835523b9c504a0636edbc4b1f97e4c635db2a702910f1518b0534"
+    ],
+    "preimage_hex": "000000176d61636875622e6578656375746f722d7365616c2e7631000000126e6f64652e656e726f6c6c5f726573756c7400000023786b5f633438633137623762396365343962396334623134303233643832653734656100000008000001a2b308ad2000000020ac550aaf091835523b9c504a0636edbc4b1f97e4c635db2a702910f1518b0534",
+    "sig_label": "enroll_app.result_seal",
+    "p1363_hex": "48022f084624016c70f4e4eb63584b93530678b7058b0f5654d0c2fdd4eec0c643f4aca7511f2cf828c07ef9d6c438ed628467ed319ed5aa69728f22a2f2c07f"
+  },
+  "negative_cases": [
+    {
+      "name": "server_swaps_device_key",
+      "mutation": "앱의 서버나 Hub 가 폰 키를 자기 키로 바꾸고 원래 태그를 붙임",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_588d56c1a64f18c95f20c9127fececed\",\"public_key_x963_b64u\":\"BKok-BpcHlPrKteR0SEmnYa_HJYBhDQos1jBVhSbMYqInZD9MNDZh8C1euM84nMLsHlHat35b6SaVVI3J-etCVc\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "m-lyeGYBQgfkOgZDMYkPTu8BcSc2GLzb3Z-zLOVEdhs",
+        "device_sig": {
+          "p1363_b64u": "n5gvsykzn0cGQ0xW_30kvmjfv6mweyId2L8G6N7gcK56iI0MBtdNdupi4DUp81m8OcXoIFzJdWKJx55Gk_ZadQ"
+        },
+        "agent_sig": {
+          "p1363_b64u": "i4oR5_9QBTnz1DOafpN7HCiqU3kQGgza_XHSWmgSc30qRSzXxnGQBd9VAvQ5ZRZbJs_arXvW6fMgmnsL5gu1CA"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.server_swaps_device_key.device",
+          "p1363_hex": "9f982fb329339f4706434c56ff7d24be68dfbfa9b07b221dd8bf06e8dee070ae7a888d0c06d74d76ea62e03529f359bc39c5e8205cc9756289c79e4693f65a75"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.server_swaps_device_key.agent",
+          "p1363_hex": "8b8a11e7ff500539f3d4339a7e937b1c28aa5379101a0cdafd71d25a6812737d2a452cd7c6719005df5502f43965165b26cfdaad7bd6e9f3209a7b0be60bb508"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "bind_mismatch"
+      }
+    },
+    {
+      "name": "device_sig_by_other_key",
+      "mutation": "폰 키 소유 증명을 다른 키가 서명",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "m-lyeGYBQgfkOgZDMYkPTu8BcSc2GLzb3Z-zLOVEdhs",
+        "device_sig": {
+          "p1363_b64u": "KZfzrrQ1vhDCJo8irGiA5dipKf4Pe0DfVLmFTEFiUWq7PtQRXBAVyl2ip54PNAb_6kY7Qpn2IM34JvcNC2jvug"
+        },
+        "agent_sig": {
+          "p1363_b64u": "Hsm34qpti0_i1aXdG70yRXj3I9rTYKipKylWelrdjrdb-1bxCLo-BPsyzg34ZWHSkbZnxF_JpDFiX41YxqUAfQ"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.device_sig_by_other_key.device",
+          "p1363_hex": "2997f3aeb435be10c2268f22ac6880e5d8a929fe0f7b40df54b9854c4162516abb3ed4115c1015ca5da2a79e0f3406ffea463b4299f620cdf826f70d0b68efba"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.device_sig_by_other_key.agent",
+          "p1363_hex": "1ec9b7e2aa6d8b4fe2d5a5dd1bbd324578f723dad360a8a92b29567a5add8eb75bfb56f108ba3e04fb32ce0df86561d291b667c45fc9a431625f8d58c6a5007d"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "bad_proof"
+      }
+    },
+    {
+      "name": "agent_sig_by_other_key",
+      "mutation": "서버 키 소유 증명을 다른 키가 서명",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "m-lyeGYBQgfkOgZDMYkPTu8BcSc2GLzb3Z-zLOVEdhs",
+        "device_sig": {
+          "p1363_b64u": "zP7RkVwQGDmo6_4uOdXiOFyW0wGuxaXpgdG3ilOv6zsY9KWD3OVyWoa8OBCRSAmsEvD5G7ggGKDTXf7t7qp9Mw"
+        },
+        "agent_sig": {
+          "p1363_b64u": "YsSqYF2gW2ruWCiTq180cTzN3t6YF4RfxaMKL0TLAFfsuiYSflloT4XXLPmlm0NdLEmaaSeT2CXDRZg6Bj9SMg"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.agent_sig_by_other_key.device",
+          "p1363_hex": "ccfed1915c101839a8ebfe2e39d5e2385c96d301aec5a5e981d1b78a53afeb3b18f4a583dce5725a86bc3810914809ac12f0f91bb82018a0d35dfeedeeaa7d33"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.agent_sig_by_other_key.agent",
+          "p1363_hex": "62c4aa605da05b6aee582893ab5f34713ccddede9817845fc5a30a2f44cb0057ecba26127e59684f85d72cf9a59b435d2c499a692793d825c345983a063f5232"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "bad_proof"
+      }
+    },
+    {
+      "name": "same_key_twice",
+      "mutation": "폰 키와 서버 키가 같음(서버가 승인할 수 있게 된다)",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "BZHnfJzGZwDfT54qRhPXvcN7iaD3idW8gIHlPh6W1ng",
+        "device_sig": {
+          "p1363_b64u": "07n_jQD6L2kvS6xkwBPSxnWyUMUtRBFyXlhnE0-ZootTu4Us53l8nDUlAxNkPZ4DxEypy5LGCMQ62uiD7A1f2w"
+        },
+        "agent_sig": {
+          "p1363_b64u": "pZl4ZfcLHDlonYvpLTGQSW7LLJHHoD8DhXi9_JjxfOZeaNs9qge4g_KY4ESJ1UMhD7S2BEVM-WUU_NiFR1t1iQ"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.same_key_twice.device",
+          "p1363_hex": "d3b9ff8d00fa2f692f4bac64c013d2c675b250c52d4411725e5867134f99a28b53bb852ce7797c9c35250313643d9e03c44ca9cb92c608c43adae883ec0d5fdb"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.same_key_twice.agent",
+          "p1363_hex": "a5997865f70b1c39689d8be92d3190496ecb2c91c7a03f038578bdfc98f17ce65e68db3daa07b883f298e04489d543210fb4b604454cf96514fcd885475b7589"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "bad_statement"
+      }
+    },
+    {
+      "name": "other_executor_key",
+      "mutation": "다른 실행기 키를 고정한 문장",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_e9541f97ebe86945eb527dcaee518a69\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "_6KGYzlndnExPZ3xVga38ULLFYuRnSWjDwY4F8VWvAQ",
+        "device_sig": {
+          "p1363_b64u": "ShhmdcV-2IpdJYmf6LgzzzAA_RY3sN-yWgnfPa2XcblwKXHJbsGqH1gijyqLuCgyGh1tN9htKR6NGZxm7qSCWA"
+        },
+        "agent_sig": {
+          "p1363_b64u": "eUIRMtCVbbaqvrkPXi31vxmWSMmUYUc9cgxl6fB5BWROV-_Le01SVvTgVho9ld1K5nHvU4HzTCPtqSIKZB4I4g"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.other_executor_key.device",
+          "p1363_hex": "4a186675c57ed88a5d25899fe8b833cf3000fd1637b0dfb25a09df3dad9771b9702971c96ec1aa1f58228f2a8bb828321a1d6d37d86d291e8d199c66eea48258"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.other_executor_key.agent",
+          "p1363_hex": "79421132d0956db6aabeb90f5e2df5bf199648c99461473d720c65e9f07905644e57efcb7b4d5256f4e0561a3d95dd4ae671ef5381f34c23eda9220a641e08e2"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "executor_mismatch"
+      }
+    },
+    {
+      "name": "key_id_not_derived",
+      "mutation": "key_id 가 공개키에서 유도한 값이 아님",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_588d56c1a64f18c95f20c9127fececed\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "vu4swCyqm5u7uKVkmiH6vSimY3NCcM1-TpyedpZrbBM",
+        "device_sig": {
+          "p1363_b64u": "BjljPzbDvCV26lZvxH8mY7eikgyH3unsxMzsSUjoBgO5Axz_LtVS13A-IsAT-46uRdjBCZwAkTxLq3AY6SnQCA"
+        },
+        "agent_sig": {
+          "p1363_b64u": "7ofPLkY9SwuYfiAjSKQX9b9O56ZaW0oq0Gy8vFCTTgu73mJF_8GwN3sFdNxhpbdbDUW1xktgpR4_2Pf5T-oJSw"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.key_id_not_derived.device",
+          "p1363_hex": "0639633f36c3bc2576ea566fc47f2663b7a2920c87dee9ecc4ccec4948e80603b9031cff2ed552d7703e22c013fb8eae45d8c1099c00913c4bab7018e929d008"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.key_id_not_derived.agent",
+          "p1363_hex": "ee87cf2e463d4b0b987e202348a417f5bf4ee7a65a5b4a2ad06cbcbc50934e0bbbde6245ffc1b0377b0574dc61a5b75b0d45b5c64b60a51e3fd8f7f94fea094b"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "bad_statement"
+      }
+    },
+    {
+      "name": "v2_domain_tag",
+      "mutation": "v2 도메인 태그로 서명",
+      "app_enrollment": {
+        "enroll_version": 3,
+        "statement_canonical": "{\"agent_key\":{\"key_id\":\"ck_609356ea8f0b22bf36a333dc251e6d17\",\"public_key_x963_b64u\":\"BPCH47nl8BII4teXyjcSjKFcDjj5majVDnOQOdxmUBukJdKJZvpNH9ssmeRiAz-uxggiDthJYTBNizqOdbF6T2k\"},\"device_key\":{\"key_id\":\"ck_1422b9d75c16cbb9c58dcd7c7c777078\",\"public_key_x963_b64u\":\"BCwz8VQAaF72sCAZo45bCz3k8FgA-f6C90EXFeWGHq5sUzsCBnuF-wldNX8v5G7ay7WaXKKxoclLzgBtkH_LU1k\"},\"device_label\":\"오픈 피클\",\"enroll_id\":\"enr_69f2a352e931469c76721a11e7ecf058\",\"executor_key_id\":\"xk_c48c17b7b9ce49b9c4b14023d82e74ea\",\"executor_node_id\":\"nd_macmini\",\"signed_at_ms\":1798300000000,\"v\":3}",
+        "bind_tag": "m-lyeGYBQgfkOgZDMYkPTu8BcSc2GLzb3Z-zLOVEdhs",
+        "device_sig": {
+          "p1363_b64u": "JX35JbMyNdyESQ66MnCWvb-7z_mCtWoajM_zGxVHWr5QEjYY-N4z-hEUTGp3saa5PiFfiFMh7tw50XygJZB0pQ"
+        },
+        "agent_sig": {
+          "p1363_b64u": "y3EXDsuAMVFYJvccsIX_eLGCIkpcInpk1sZY3JKpS7TCIolqJnrAQaf3B5V65ovOfqLBrXrbAU4t8Fj2ZFVUjQ"
+        }
+      },
+      "proofs": {
+        "device_sig": {
+          "sig_label": "enroll_app.neg.v2_domain_tag.device",
+          "p1363_hex": "257df925b33235dc84490eba327096bdbfbbcff982b56a1a8ccff31b15475abe50123618f8de33fa11144c6a77b1a6b93e215f885321eedc39d17ca0259074a5"
+        },
+        "agent_sig": {
+          "sig_label": "enroll_app.neg.v2_domain_tag.agent",
+          "p1363_hex": "cb71170ecb8031515826f71cb085ff78b182224a5c227a64d6c658dc92a94bb4c222896a267ac041a7f707957ae68bce7ea2c1ad7adb014e2df058f66455548d"
+        }
+      },
+      "expected": {
+        "status": "rejected",
+        "reject_reason": "bad_proof"
+      }
+    }
+  ]
+}

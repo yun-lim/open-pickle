@@ -16,10 +16,10 @@ import kotlinx.serialization.json.JsonPrimitive
 @Preview(name = "라이트", widthDp = 390)
 @Preview(name = "다크", widthDp = 390, uiMode = UI_MODE_NIGHT_YES)
 @Preview(name = "큰 글자", widthDp = 390, fontScale = 2f)
-private annotation class PhonePreviews
+internal annotation class PhonePreviews
 
 @Composable
-private fun PreviewFrame(content: @Composable () -> Unit) {
+internal fun PreviewFrame(content: @Composable () -> Unit) {
     OpenPickleTheme { Surface { Column { content() } } }
 }
 

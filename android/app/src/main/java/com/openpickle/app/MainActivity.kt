@@ -1,6 +1,8 @@
 package com.openpickle.app
 
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ChatSessionStore
@@ -19,8 +22,14 @@ import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.VaultInputClient
+import com.openpickle.app.machub.KeystoreDeviceKeys
+import com.openpickle.app.machub.MacHubClient
+import com.openpickle.app.machub.MacLinkController
+import com.openpickle.app.machub.MacLinkEnvironment
+import com.openpickle.app.machub.PreferencesMacLinkStore
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
+import com.openpickle.app.ui.MacLinkDialog
 import com.openpickle.app.ui.VaultInputDialog
 import com.openpickle.app.ui.ScheduleListDialog
 import com.openpickle.app.ui.theme.OpenPickleTheme
@@ -45,6 +54,7 @@ class MainActivity : ComponentActivity() {
                     var editing by remember { mutableStateOf(saved == null) }
                     var enteringVault by remember { mutableStateOf(false) }
                     var viewingSchedules by remember { mutableStateOf(false) }
+                    var linkingMac by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
 
@@ -55,12 +65,24 @@ class MainActivity : ComponentActivity() {
                         }
                         // 마지막 conversationId 와 최근 대화는 서버 주소별로 이 기기에 저장한다.
                         val sessionStore = remember { ChatSessionStore(applicationContext, active.runtimeUrl) }
+                        val macScope = rememberCoroutineScope()
+                        val mac = remember {
+                            MacLinkController(
+                                scope = macScope,
+                                api = MacHubClient(active),
+                                store = PreferencesMacLinkStore(applicationContext, active.runtimeUrl),
+                                keys = KeystoreDeviceKeys(applicationContext),
+                                environment = MacLinkEnvironment(Build.MODEL, SystemClock::elapsedRealtime),
+                            )
+                        }
                         ChatScreen(
                             apiClient = apiClient,
                             sessionStore = sessionStore,
+                            mac = mac,
                             onOpenSettings = { editing = true },
                             modifier = Modifier.safeDrawingPadding(),
                         )
+                        if (linkingMac) MacLinkDialog(mac) { linkingMac = false }
                     }
 
                     if (enteringVault) {
@@ -81,6 +103,10 @@ class MainActivity : ComponentActivity() {
                             onOpenSchedules = if (saved == null) null else ({
                                 editing = false
                                 viewingSchedules = true
+                            }),
+                            onOpenMac = if (saved == null) null else ({
+                                editing = false
+                                linkingMac = true
                             }),
                             onOpenVault = {
                                 editing = false

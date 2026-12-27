@@ -1,0 +1,406 @@
+{
+  "spec": "machub.approval.v1 (target_kind=menu_item)",
+  "note": "앱 메뉴 막대 명령(AXMenuItem) L2 승인. 서명 규격은 approval-sig-v1.json 과 같은 machub.approval.v1 이다. target_rect_hash = SHA-256(LP(\"machub.target.v1\") ‖ LP(utf8(JCS(MenuTargetDescriptor)))), crop 은 비고 action 은 {\"kind\":\"ax_press\",\"tier\":\"ax\"}. Commander 는 facts 의 surface·target_kind·app_bundle_id·menu_path·ax_label·bar_index 로 descriptor 를 다시 만들어 해시가 target_rect_hash 와 같을 때만 서명한다. facts 의 값은 전부 실행기가 AX 에서 읽은 것이며 모델 출력이 들어갈 자리가 없다. 개인키는 TEST ONLY(TEST-ONLY-keys.json k1)",
+  "commander_enrolled_executors": [
+    "nd_macmini"
+  ],
+  "menu_cases": [
+    {
+      "name": "host_menu_export_textedit",
+      "kind": "webcrypto-es256-p1363",
+      "inputs": {
+        "approval_id": "apr_0193d9a27c0070008000000000000010",
+        "lease_id": "ls_0101",
+        "epoch_id": 31,
+        "signed_at_ms": 1797590000000,
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "target_descriptor": {
+          "surface": "host",
+          "target_kind": "menu_item",
+          "app_bundle_id": "com.apple.TextEdit",
+          "menu_path": [
+            "File"
+          ],
+          "ax_label": "Export as PDF…",
+          "bar_index": 2
+        },
+        "action": {
+          "kind": "ax_press",
+          "tier": "ax"
+        },
+        "facts": {
+          "surface": "host",
+          "target_kind": "menu_item",
+          "app_bundle_id": "com.apple.TextEdit",
+          "menu_path": [
+            "File"
+          ],
+          "ax_label": "Export as PDF…",
+          "bar_index": 2,
+          "tier": "ax",
+          "sink_level": "L2",
+          "sink_reasons": [
+            "dangerous_label"
+          ],
+          "tainted": true,
+          "taint_sources": [
+            "unverified_document"
+          ],
+          "executor_node_id": "nd_macmini"
+        },
+        "crop_jpeg_hex": ""
+      },
+      "expected": {
+        "target_descriptor_canonical": "{\"app_bundle_id\":\"com.apple.TextEdit\",\"ax_label\":\"Export as PDF…\",\"bar_index\":2,\"menu_path\":[\"File\"],\"surface\":\"host\",\"target_kind\":\"menu_item\"}",
+        "target_rect_hash": "d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.TextEdit\",\"ax_label\":\"Export as PDF…\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"File\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\"],\"surface\":\"host\",\"taint_sources\":[\"unverified_document\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "display_digest": "b10f06970b171bd6873f40b45150ebf58a041573043fe1469bad64e4e2ab6ff8",
+        "preimage_fields_hex": [
+          "000000126d61636875622e617070726f76616c2e7631",
+          "000000246170725f3031393364396132376330303730303038303030303030303030303030303130",
+          "000000076c735f30313031",
+          "00000008000000000000001f",
+          "00000020d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+          "0000001f7b226b696e64223a2261785f7072657373222c2274696572223a226178227d",
+          "00000020b10f06970b171bd6873f40b45150ebf58a041573043fe1469bad64e4e2ab6ff8",
+          "00000008000001a288b6a180",
+          "00000023636b5f3134323262396437356331366362623963353864636437633763373737303738"
+        ],
+        "preimage_hex": "000000126d61636875622e617070726f76616c2e7631000000246170725f3031393364396132376330303730303038303030303030303030303030303130000000076c735f3031303100000008000000000000001f00000020d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c0000001f7b226b696e64223a2261785f7072657373222c2274696572223a226178227d00000020b10f06970b171bd6873f40b45150ebf58a041573043fe1469bad64e4e2ab6ff800000008000001a288b6a18000000023636b5f3134323262396437356331366362623963353864636437633763373737303738",
+        "approval_digest": "21ce00d974c5552e3bcdc490e26bb41db9e636235e159e18795642e0cb447172"
+      },
+      "key_ref": "k1",
+      "record": {
+        "executor_node_id": "nd_macmini",
+        "accepted_sig_algs": [
+          "webcrypto-es256-p1363",
+          "webauthn-es256"
+        ],
+        "request_ttl_ms": 300000
+      },
+      "signature": {
+        "sig_label": "wc.menu.export",
+        "p1363_hex": "1a14ae33211d3a7fe50bfff172f118ec94a4aec06fcbc263c33cbf254c49640ced7d3ba0d6dca446c7d8686353e89413dadb3ce5bf5d6885a19fd07f03552966"
+      },
+      "verdict": "valid"
+    },
+    {
+      "name": "host_menu_nested_tainted",
+      "kind": "webcrypto-es256-p1363",
+      "inputs": {
+        "approval_id": "apr_0193d9a27c0070008000000000000011",
+        "lease_id": "ls_0102",
+        "epoch_id": 32,
+        "signed_at_ms": 1797590060000,
+        "key_id": "ck_1422b9d75c16cbb9c58dcd7c7c777078",
+        "target_descriptor": {
+          "surface": "host",
+          "target_kind": "menu_item",
+          "app_bundle_id": "com.tinyspeck.slackmacgap",
+          "menu_path": [
+            "File",
+            "Workspace"
+          ],
+          "ax_label": "Sign Out of 회사",
+          "bar_index": 2
+        },
+        "action": {
+          "kind": "ax_press",
+          "tier": "ax"
+        },
+        "facts": {
+          "surface": "host",
+          "target_kind": "menu_item",
+          "app_bundle_id": "com.tinyspeck.slackmacgap",
+          "menu_path": [
+            "File",
+            "Workspace"
+          ],
+          "ax_label": "Sign Out of 회사",
+          "bar_index": 2,
+          "tier": "ax",
+          "sink_level": "L2",
+          "sink_reasons": [
+            "dangerous_label",
+            "messenger_send"
+          ],
+          "tainted": true,
+          "taint_sources": [
+            "web_text"
+          ],
+          "executor_node_id": "nd_macmini"
+        },
+        "crop_jpeg_hex": ""
+      },
+      "expected": {
+        "target_descriptor_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"Sign Out of 회사\",\"bar_index\":2,\"menu_path\":[\"File\",\"Workspace\"],\"surface\":\"host\",\"target_kind\":\"menu_item\"}",
+        "target_rect_hash": "c4a61e73b091a1209632ef40e19708e245082d50684b28d093006cbe0fc05807",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "facts_canonical": "{\"app_bundle_id\":\"com.tinyspeck.slackmacgap\",\"ax_label\":\"Sign Out of 회사\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"File\",\"Workspace\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\",\"messenger_send\"],\"surface\":\"host\",\"taint_sources\":[\"web_text\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "display_digest": "4b6334f6cecae0221bf4bc14e681e5b7faefb8895e88ba83621c874ae906b65b",
+        "preimage_fields_hex": [
+          "000000126d61636875622e617070726f76616c2e7631",
+          "000000246170725f3031393364396132376330303730303038303030303030303030303030303131",
+          "000000076c735f30313032",
+          "000000080000000000000020",
+          "00000020c4a61e73b091a1209632ef40e19708e245082d50684b28d093006cbe0fc05807",
+          "0000001f7b226b696e64223a2261785f7072657373222c2274696572223a226178227d",
+          "000000204b6334f6cecae0221bf4bc14e681e5b7faefb8895e88ba83621c874ae906b65b",
+          "00000008000001a288b78be0",
+          "00000023636b5f3134323262396437356331366362623963353864636437633763373737303738"
+        ],
+        "preimage_hex": "000000126d61636875622e617070726f76616c2e7631000000246170725f3031393364396132376330303730303038303030303030303030303030303131000000076c735f3031303200000008000000000000002000000020c4a61e73b091a1209632ef40e19708e245082d50684b28d093006cbe0fc058070000001f7b226b696e64223a2261785f7072657373222c2274696572223a226178227d000000204b6334f6cecae0221bf4bc14e681e5b7faefb8895e88ba83621c874ae906b65b00000008000001a288b78be000000023636b5f3134323262396437356331366362623963353864636437633763373737303738",
+        "approval_digest": "f687c7ad69c47ce7e6dbaa08edf653effa734381c3bca87fdd9b11d24c0a1cd1"
+      },
+      "key_ref": "k1",
+      "record": {
+        "executor_node_id": "nd_macmini",
+        "accepted_sig_algs": [
+          "webcrypto-es256-p1363",
+          "webauthn-es256"
+        ],
+        "request_ttl_ms": 300000
+      },
+      "signature": {
+        "sig_label": "wc.menu.nested",
+        "p1363_hex": "3998ca8de5bff7f0272261eb134f0d95f659eb6e798d01d7a7835ce6a4aa32cafdb064469129e13f94f7ea013ddce13e90c062156873df910ebe916e3fc2e372"
+      },
+      "verdict": "valid"
+    }
+  ],
+  "negative_cases": [
+    {
+      "name": "facts_label_differs_from_signed_target",
+      "base": "host_menu_export_textedit",
+      "mutation": "facts.ax_label 만 바꿈(대상 해시는 원래 메뉴) → 카드와 실행 대상이 다르다",
+      "verdict": "commander_rejects",
+      "apply": {
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.TextEdit\",\"ax_label\":\"Bold\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"File\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\"],\"surface\":\"host\",\"taint_sources\":[\"unverified_document\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "target_rect_hash": "d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+        "crop_jpeg_hex": ""
+      }
+    },
+    {
+      "name": "facts_path_differs_from_signed_target",
+      "base": "host_menu_export_textedit",
+      "mutation": "facts.menu_path 만 바꿈",
+      "verdict": "commander_rejects",
+      "apply": {
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.TextEdit\",\"ax_label\":\"Export as PDF…\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"Edit\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\"],\"surface\":\"host\",\"taint_sources\":[\"unverified_document\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "target_rect_hash": "d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+        "crop_jpeg_hex": ""
+      }
+    },
+    {
+      "name": "facts_bundle_differs_from_signed_target",
+      "base": "host_menu_export_textedit",
+      "mutation": "facts.app_bundle_id 만 바꿈",
+      "verdict": "commander_rejects",
+      "apply": {
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.Notes\",\"ax_label\":\"Export as PDF…\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"File\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\"],\"surface\":\"host\",\"taint_sources\":[\"unverified_document\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "target_rect_hash": "d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+        "crop_jpeg_hex": ""
+      }
+    },
+    {
+      "name": "action_not_ax_press",
+      "base": "host_menu_export_textedit",
+      "mutation": "메뉴 승인인데 action 이 ax_set_value",
+      "verdict": "commander_rejects",
+      "apply": {
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.TextEdit\",\"ax_label\":\"Export as PDF…\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"File\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\"],\"surface\":\"host\",\"taint_sources\":[\"unverified_document\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "action_canonical": "{\"kind\":\"ax_set_value\",\"secure_field\":false,\"tier\":\"ax\",\"value\":\"x\"}",
+        "target_rect_hash": "d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+        "crop_jpeg_hex": ""
+      }
+    },
+    {
+      "name": "crop_present",
+      "base": "host_menu_export_textedit",
+      "mutation": "메뉴 승인인데 crop 이 있다(메뉴 승인은 crop 이 비어야 한다)",
+      "verdict": "commander_rejects",
+      "apply": {
+        "facts_canonical": "{\"app_bundle_id\":\"com.apple.TextEdit\",\"ax_label\":\"Export as PDF…\",\"bar_index\":2,\"executor_node_id\":\"nd_macmini\",\"menu_path\":[\"File\"],\"sink_level\":\"L2\",\"sink_reasons\":[\"dangerous_label\"],\"surface\":\"host\",\"taint_sources\":[\"unverified_document\"],\"tainted\":true,\"target_kind\":\"menu_item\",\"tier\":\"ax\"}",
+        "action_canonical": "{\"kind\":\"ax_press\",\"tier\":\"ax\"}",
+        "target_rect_hash": "d244644cadd1a89f22152abdc716abbf8c5f201b082e592d1c6c90c6d3d4434c",
+        "crop_jpeg_hex": "ffd8ffd9"
+      }
+    }
+  ],
+  "schema_rejects": [
+    {
+      "name": "apple_menu_bar_index",
+      "type": "MenuTargetDescriptor",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "File"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 0
+      },
+      "reason": "bar_index < 1(Apple 메뉴)"
+    },
+    {
+      "name": "negative_menu_bar_index",
+      "type": "MenuTargetDescriptor",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "File"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": -1
+      },
+      "reason": "bar_index 음수"
+    },
+    {
+      "name": "empty_menu_path",
+      "type": "MenuTargetDescriptor",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2
+      },
+      "reason": "menu_path 비어 있음"
+    },
+    {
+      "name": "too_deep_menu_path",
+      "type": "MenuTargetDescriptor",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2
+      },
+      "reason": "menu_path 7단"
+    },
+    {
+      "name": "title_over_255_bytes",
+      "type": "MenuTargetDescriptor",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2
+      },
+      "reason": "제목 258B"
+    },
+    {
+      "name": "empty_title",
+      "type": "MenuTargetDescriptor",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          ""
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2
+      },
+      "reason": "빈 제목"
+    },
+    {
+      "name": "free_text_field",
+      "type": "MenuApprovalFacts",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "File"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2,
+        "tier": "ax",
+        "sink_level": "L2",
+        "sink_reasons": [
+          "dangerous_label"
+        ],
+        "tainted": true,
+        "taint_sources": [
+          "unverified_document"
+        ],
+        "executor_node_id": "nd_macmini",
+        "summary": "모델 요약"
+      },
+      "reason": "자유 문자열 자리 없음"
+    },
+    {
+      "name": "wrong_target_kind",
+      "type": "MenuApprovalFacts",
+      "value": {
+        "surface": "host",
+        "target_kind": "navigation",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "File"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2,
+        "tier": "ax",
+        "sink_level": "L2",
+        "sink_reasons": [
+          "dangerous_label"
+        ],
+        "tainted": true,
+        "taint_sources": [
+          "unverified_document"
+        ],
+        "executor_node_id": "nd_macmini"
+      },
+      "reason": "target_kind const"
+    },
+    {
+      "name": "l1_level",
+      "type": "MenuApprovalFacts",
+      "value": {
+        "surface": "host",
+        "target_kind": "menu_item",
+        "app_bundle_id": "com.apple.TextEdit",
+        "menu_path": [
+          "File"
+        ],
+        "ax_label": "Export as PDF…",
+        "bar_index": 2,
+        "tier": "ax",
+        "sink_level": "L1",
+        "sink_reasons": [
+          "dangerous_label"
+        ],
+        "tainted": true,
+        "taint_sources": [
+          "unverified_document"
+        ],
+        "executor_node_id": "nd_macmini"
+      },
+      "reason": "sink_level const L2"
+    }
+  ]
+}
