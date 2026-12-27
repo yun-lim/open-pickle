@@ -109,7 +109,7 @@ internal fun HandoverCards(handovers: BrowserHandovers) {
         handover = handover,
         remaining = remainingTime(handover),
         others = handovers.waiting.size - 1,
-        canceling = canceling == handover.id,
+        canceling = canceling == handover.id || handovers.sessions.finishing(handover.id),
         onOpen = { handovers.open(handover.id) },
         onCancel = {
             canceling = handover.id
@@ -192,12 +192,11 @@ private fun remainingTime(handover: Handover): String? {
 internal fun HandoverScreen(handovers: BrowserHandovers) {
     val handover = handovers.opened ?: return
     key(handover.id) {
-        val session = remember {
-            HandoverSession(handovers.client, handover.id) { ended ->
-                if (ended == null) handovers.ended(handover.id) else handovers.update(ended)
-            }
+        val session = remember { handovers.sessions.find(handovers.client, handover.id) }
+        DisposableEffect(session) {
+            handovers.sessions.show(session)
+            onDispose { handovers.sessions.hide(session) }
         }
-        LaunchedEffect(session) { session.work() }
         val lifecycle = LocalLifecycleOwner.current
         LaunchedEffect(session, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { session.watch() } }
         SecureWindow()

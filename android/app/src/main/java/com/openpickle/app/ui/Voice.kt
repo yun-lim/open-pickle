@@ -196,7 +196,7 @@ internal class VoiceInput(private val context: Context) {
         if (replay && microphone != null) words.forgetUnsettled() else settle()
         microphone?.disconnect()
         if (finishing && microphone?.empty != false) return end(complete = !replay || microphone != null)
-        if (!replay && words.missed) words.freeze()
+        if (!replay && words.unheard) words.freeze()
         restart(recognize, delayMs)
     }
 
@@ -473,18 +473,37 @@ internal class DictatedWords {
     /** 소리를 다시 들려주기 전에 들은 말. */
     private var kept = ""
 
+    /** 빠지거나 달라졌을 수 있는 말을 확정한 적이 있는지. 받아쓰기가 끝날 때까지 남는다. */
+    private var cut = false
+
     private val heard: String get() = joinWords(settled, saying)
 
     val unsettled: Boolean get() = saying.isNotEmpty()
 
-    /** 지금까지의 글. 다시 듣는 중에는 앞서 들은 말을 따라잡을 때까지 앞서 들은 말을 쓴다. */
-    val text: String get() = joinWords(before, if (heard.length < kept.length) kept else heard)
+    /** 다시 들은 말이 아직 앞서 들은 말을 따라가는 중이고 새 말은 없다. */
+    private val behind: Boolean get() = heard.length < kept.length && repeats(heard, kept)
+
+    /** 다시 들은 말과 앞서 들은 말. 서로 다르면 어느 쪽도 버리지 않는다. */
+    private val both: String get() = when {
+        behind -> kept
+        missed -> joinWords(kept, heard)
+        else -> heard
+    }
+
+    /** 지금까지의 글. */
+    val text: String get() = joinWords(before, both)
 
     /** 다시 들려준 소리까지 끝까지 들은 뒤의 글. */
-    val complete: String get() = joinWords(before, heard)
+    val complete: String get() = joinWords(before, if (missed) both else heard)
+
+    /** 다시 들려줬지만 앞서 들은 말이 모두 다시 나오지는 않았는지. */
+    val missed: Boolean get() = !repeats(kept, heard)
+
+    /** 빠지거나 달라진 말이 있을 수 있는지. 앞서 들은 낱말이 끝까지 그대로 다시 나와야 확인 없이 보낸다. */
+    val doubtful: Boolean get() = cut || !repeats(kept, heard, endings = true)
 
     /** 다시 들려줬지만 하나도 알아듣지 못했는지. */
-    val missed: Boolean get() = heard.isEmpty() && kept.isNotEmpty()
+    val unheard: Boolean get() = heard.isEmpty() && kept.isNotEmpty()
 
     /** 앞서 들은 것과 다르면 true. */
     fun hear(words: String): Boolean {
@@ -501,16 +520,22 @@ internal class DictatedWords {
 
     /** 확정되지 않은 말을 처음부터 다시 듣는다. */
     fun forgetUnsettled() {
-        if (heard.length >= kept.length) {
-            before = joinWords(before, settled)
+        if (!behind) {
+            if (missed) {
+                kept = both
+            } else {
+                cut = doubtful
+                before = joinWords(before, settled)
+                kept = saying
+            }
             settled = ""
-            kept = saying
         }
         saying = ""
     }
 
     /** 더 다시 듣지 않는다. 지금까지의 글을 확정한다. */
     fun freeze() {
+        cut = doubtful || unsettled
         before = text
         settled = ""
         saying = ""
@@ -518,12 +543,27 @@ internal class DictatedWords {
     }
 }
 
+/**
+ * [words] 의 낱말이 [heard] 에 순서대로 모두 나오는지. 인식기마다 띄어쓰기와 문장 부호, 낱말 끝이 달라
+ * 붙여 놓고 낱말의 앞 절반만 견준다. [endings] 면 낱말 끝까지 견준다.
+ */
+private fun repeats(words: String, heard: String, endings: Boolean = false): Boolean {
+    val all = heard.filter(Char::isLetterOrDigit)
+    var from = 0
+    return words.split(' ').map { it.filter(Char::isLetterOrDigit) }.filter(String::isNotEmpty).all { word ->
+        val stem = if (endings) word else word.take(maxOf(2, (word.length + 1) / 2))
+        val at = all.indexOf(stem, from, ignoreCase = true)
+        from = at + stem.length
+        at >= 0
+    }
+}
+
 internal data class Dictated(val text: String, val send: Boolean, val problem: String?)
 
 /** 받아쓰기를 마칠 때 남길 글과 안내. 끝까지 옮긴 글만 보내고, 덜 옮겼으면 사용자가 확인하고 보내게 한다. */
 internal fun dictated(words: DictatedWords, complete: Boolean, finishing: Boolean, send: Boolean, problem: String?): Dictated {
-    val whole = complete && !words.missed
-    val text = if (whole) words.complete else words.text
+    val whole = complete && !words.doubtful
+    val text = if (complete) words.complete else words.text
     return Dictated(
         text = text,
         send = whole && send && text.isNotEmpty(),
