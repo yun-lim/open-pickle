@@ -36,7 +36,7 @@ tags:
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
   - name: connectors
-    description: 외부 서비스 연결 (Google 캘린더)
+    description: 외부 서비스 연결 (Google 캘린더, Gmail, 할 일)
   - name: approvals
     description: 고위험 작업 승인 게이트
   - name: devices
@@ -1686,6 +1686,10 @@ components:
           description: 어시스턴트 응답 메시지 id
         delta:
           type: string
+        replace:
+          type: boolean
+          default: false
+          description: 참이면 지금까지 받은 글을 버리고 `delta` 로 바꾼다. 다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있어 고쳐 쓴 때다
 
     ChatCompletedData:
       type: object

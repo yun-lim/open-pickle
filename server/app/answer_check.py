@@ -1,0 +1,99 @@
+"""끝낸 답을 실제로 한 일, 실제로 본 주소와 맞춰 본다.
+
+모델은 툴을 부르지 않고도 "일정을 등록했습니다" 라고 쓰거나, 보지 못한 기사 주소를 지어 링크로 단다.
+여기서는 의심 가는 곳만 찾는다. 뉴스 속 다른 사람이 한 일일 수도 있으므로 판단과 고쳐 쓰기는 모델에
+한 번 맡기고(run_agent), 그래도 남으면 settle() 이 사실을 덧붙인다.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from .tools.addresses import KnownAddresses, find_addresses
+
+REVIEW_OK = "확인"
+NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
+UNSEEN = "(열어 보지 못한 주소)"
+
+_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+_SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
+_ENDING = r"(?:습니다|어요|지요|죠|네요)"
+_KEPT = r"\s*(?:두었|뒀|놓았|놨|드렸)"
+_DONE = re.compile(
+    r"(?:등록|추가|저장|예약|설정|생성|삭제|취소|변경|수정|전송|발송|주문|결제|구매|신청|접수|제출|"
+    r"업로드|기억|연결|해지|송금|이체|메모)(?:을|를|이|가)?\s*"
+    rf"(?:(?:완료)?(?:했|하였|됐|되었)|마쳤|해{_KEPT}){_ENDING}"
+    r"|(?:등록|추가|저장|예약|설정|삭제|취소|변경|수정|전송|발송|주문|결제|신청|접수|제출)\s*완료"
+    r"(?=\s*(?:입니다|[.!✅\n]|$))"
+    rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|켰){_ENDING}"
+    rf"|(?:보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려){_KEPT}{_ENDING}"
+)
+# "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
+_PROMISE = re.compile(
+    r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
+    r"(?:알려|깨워|연락|보내|챙겨|확인해|말씀)\s*(?:드리겠습니다|드릴게요|줄게요|둘게요)"
+)
+_OFFER = re.compile(r"원하시면|필요하시면|말씀해|주시면|하시면|되면|할까요|괜찮으시면")
+
+
+@dataclass(frozen=True)
+class Doubts:
+    """답에서 실행 기록이나 읽은 자료로 뒷받침되지 않는 곳."""
+
+    claim: str = ""
+    links: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.claim or self.links)
+
+    def note(self, done: Iterable[str]) -> str:
+        """모델에 보낼 확인 요청."""
+        lines = ["[답 확인] 방금 쓴 답을 실제 기록과 맞춰 봤다. 사용자는 이 확인을 모른다."]
+        if self.claim:
+            titles = ", ".join(dict.fromkeys(done)) or "없음"
+            lines.append(
+                f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
+                f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
+                "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
+            )
+        if self.links:
+            lines.append(
+                f"- 읽은 자료에 없는 주소를 적었다: {' , '.join(self.links)} . 툴로 열어 확인하거나 자료에 "
+                "있는 주소로 바꾸고, 안 되면 링크를 뺀다."
+            )
+        lines.append(
+            "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
+            f"일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면 '{REVIEW_OK}' 한 단어만 답한다."
+        )
+        return "\n".join(lines)
+
+    def settle(self, answer: str) -> str:
+        """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
+        for link in self.links:
+            answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
+        return f"{answer.rstrip()}\n\n{NOTHING_DONE}" if self.claim else answer
+
+
+def without_unseen(answer: str) -> str:
+    """지난 답에서 settle() 이 표시한 주소를 뺀다. 한 번 지어낸 주소가 다음 답에서 본 주소가 되지 않게 한다."""
+    return re.sub(rf"\S+ {re.escape(UNSEEN)}", "", answer)
+
+
+def is_ok(answer: str) -> bool:
+    """note() 에 고칠 것이 없다고 답했는지."""
+    return answer.strip(" \n.!'\"") == REVIEW_OK
+
+
+def find_doubts(answer: str, changed: bool, known: KnownAddresses) -> Doubts:
+    """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지이다."""
+    prose = _CODE.sub(" ", answer)
+    links = dict.fromkeys(url for url in find_addresses(prose) if not known.seen(url))
+    claim = "" if changed else next(filter(_claims, _SENTENCE.findall(prose)), "")
+    return Doubts(claim.strip(" *#>-_"), tuple(links))
+
+
+def _claims(sentence: str) -> bool:
+    if _DONE.search(sentence):
+        return True
+    return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)

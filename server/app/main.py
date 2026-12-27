@@ -123,6 +123,8 @@ from .tools.browser_session import BrowserSessions, browser_conversation_id, bro
 from .tools.browser_worker import WebPageReader
 from .tools.files import build_file_tools, made_files
 from .tools.google_calendar import WEEKDAYS, build_calendar_tools
+from .tools.google_mail import build_mail_tools
+from .tools.google_tasks import build_task_tools
 from .tools.memory import (
     DISPLAY_ZONE,
     VAULT_VALUE_MESSAGE,
@@ -256,7 +258,10 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
-        runtime.tools.extend(build_calendar_tools(runtime.connectors["google"]))
+        google = runtime.connectors["google"]
+        runtime.tools.extend(build_calendar_tools(google))
+        runtime.tools.extend(build_mail_tools(google, store))
+        runtime.tools.extend(build_task_tools(google))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -506,8 +511,7 @@ async def _run_chat(
     answer_from = 0
     answer = ""
 
-    async def on_text(delta: str) -> None:
-        streamed.append(delta)
+    async def send(delta: str, **extra: Any) -> None:
         await rt.publish(
             "chat.delta",
             {
@@ -515,8 +519,19 @@ async def _run_chat(
                 "task_id": task_id,
                 "message_id": message_id,
                 "delta": delta,
+                **extra,
             },
         )
+
+    async def on_text(delta: str) -> None:
+        streamed.append(delta)
+        await send(delta)
+
+    async def on_replace(text: str) -> None:
+        nonlocal answer_from
+        streamed[:] = [text] if text else []
+        answer_from = 0
+        await send(text, replace=True)
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         await rt.publish(
@@ -581,6 +596,7 @@ async def _run_chat(
             gate,
             history.messages,
             on_text,
+            on_replace,
             on_start,
             on_tool,
             rt.vault.redact,

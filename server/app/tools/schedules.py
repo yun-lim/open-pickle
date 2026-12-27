@@ -236,5 +236,6 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             risk=s.RiskLevel.LOW,
             handler=disable_schedule,
             title="스케줄 끄기",
+            changes=True,
         ),
     ]
