@@ -662,3 +662,23 @@ def test_chat_creates_the_event_only_after_approval(deepseek, google):  # noqa: 
     (event,) = google.events[ACCOUNT].values()
     assert f"승인 후 실행됨 · {event['htmlLink']}" in result
     assert not any(secret in json.dumps(sent, ensure_ascii=False) for secret in SECRETS)
+
+
+def test_an_event_refused_before_approval_is_not_hidden_by_another_day(deepseek, google):  # noqa: F811
+    monday = {"title": "헬스", "start": "2027-01-18T07:00", "weekday": "화"}
+    wednesday = {"title": "헬스", "start": "2027-01-20T07:00", "weekday": "수"}
+    calls = [
+        tool_reply("calendar_create_event", json.dumps(event, ensure_ascii=False))
+        for event in (monday, wednesday)
+    ]
+    client, _ = deepseek([*calls, text_reply("월요일과 수요일에 헬스를 넣었습니다")], **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    accepted = chat(client, "월, 수 아침 7시에 헬스 넣어 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    result = wait_for_task(client, accepted["task_id"], "completed")["result"]
+    (event,) = google.events[ACCOUNT].values()
+    assert event["start"]["dateTime"].startswith("2027-01-20T07:00")
+    assert "✅ 캘린더에 일정 추가: 승인 후 실행됨" in result
+    assert result.endswith("⚠️ 캘린더에 일정 추가: 일부는 하지 못함")
