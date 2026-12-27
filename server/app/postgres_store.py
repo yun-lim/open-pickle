@@ -385,6 +385,40 @@ class PostgresStore:
         )
         return conversation_id
 
+    async def merge_conversations(self, conversation_id: str) -> int:
+        async with self.pool.acquire() as conn, conn.transaction():
+            for table in ("messages", "chat_requests", "tasks", "approvals"):
+                await conn.execute(
+                    f"UPDATE {table} SET conversation_id = $1 WHERE conversation_id <> $1",
+                    conversation_id,
+                )
+            return await conn.fetchval(
+                """
+                WITH gone AS (DELETE FROM conversations WHERE id <> $1 RETURNING 1)
+                SELECT count(*) FROM gone
+                """,
+                conversation_id,
+            )
+
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE messages SET conversation_id = $2 WHERE task_id = $1 AND role <> 'user'",
+                task_id,
+                conversation_id,
+            )
+            await conn.execute(
+                "UPDATE tasks SET conversation_id = $2 WHERE id = $1", task_id, conversation_id
+            )
+            await conn.execute(
+                "UPDATE approvals SET conversation_id = $2 WHERE task_id = $1",
+                task_id,
+                conversation_id,
+            )
+            await conn.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
+            )
+
     async def delete_conversation(self, conversation_id: str) -> None:
         await self.pool.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
 

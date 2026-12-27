@@ -129,6 +129,14 @@ class Store(Protocol):
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
+    async def merge_conversations(self, conversation_id: str) -> int:
+        """다른 대화를 모두 이 대화로 합치고 합친 개수를 돌려준다. 메시지 순서는 보낸 시각을 따른다."""
+        ...
+
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        """따로 돌린 작업의 답과 툴 기록을 이 대화로 옮긴다. 작업을 시킨 글은 옮기지 않는다."""
+        ...
+
     async def delete_conversation(self, conversation_id: str) -> None:
         """대화와 메시지를 지운다. 태스크와 승인 기록은 남긴다."""
         ...
@@ -556,6 +564,48 @@ class InMemoryStore:
         )
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
+
+    async def merge_conversations(self, conversation_id: str) -> int:
+        others = [i for i in self.conversations if i != conversation_id]
+        ids = self.messages_by_conversation[conversation_id]
+        for other in others:
+            ids += self.messages_by_conversation.pop(other, [])
+            del self.conversations[other]
+        for message_id in ids:
+            self.messages[message_id] = self.messages[message_id].model_copy(
+                update={"conversation_id": conversation_id}
+            )
+        ids.sort(key=lambda i: (self.messages[i].created_at, i))
+        self.chat_requests = {
+            (conversation_id, key): request for (_, key), request in self.chat_requests.items()
+        }
+        self._point_to(conversation_id, lambda item: item.conversation_id in others)
+        return len(others)
+
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        for source, ids in self.messages_by_conversation.items():
+            moved = [
+                i
+                for i in ids
+                if self.messages[i].task_id == task_id and self.messages[i].role != "user"
+            ]
+            if source == conversation_id or not moved:
+                continue
+            ids[:] = [i for i in ids if i not in moved]
+            for message_id in moved:
+                self.messages[message_id] = self.messages[message_id].model_copy(
+                    update={"conversation_id": conversation_id}
+                )
+            self.messages_by_conversation[conversation_id] += moved
+        self._point_to(
+            conversation_id, lambda item: task_id in (item.id, getattr(item, "task_id", None))
+        )
+
+    def _point_to(self, conversation_id: str, chosen: Callable[[Any], bool]) -> None:
+        for records in (self.tasks, self.approvals):
+            for key, item in records.items():
+                if chosen(item):
+                    records[key] = item.model_copy(update={"conversation_id": conversation_id})
 
     async def delete_conversation(self, conversation_id: str) -> None:
         self.conversations.pop(conversation_id, None)
