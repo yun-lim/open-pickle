@@ -183,20 +183,20 @@ async def run_agent(
     on_tool: Callable[[ToolOutcome], Awaitable[None]],
     redact: Callable[[str], str],
     *,
-    memory: str = "",
+    context: str = "",
     read_untrusted: bool = False,
     known: KnownAddresses | None = None,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
-    memory 는 시스템 프롬프트 뒤에 붙일 기억이다. read_untrusted 는 history 에 외부 글을 읽은
+    context 는 시스템 프롬프트 뒤에 붙일 지금 시각과 기억이다. read_untrusted 는 history 에 외부 글을 읽은
     툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. 외부 글을 읽은 뒤에는
     known 에 없는 주소를 승인 없이 열지 않는다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
     """
     known = known or KnownAddresses()
-    system = f"{SYSTEM_PROMPT}\n\n{memory}" if memory else SYSTEM_PROMPT
+    system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
     tokens = 0

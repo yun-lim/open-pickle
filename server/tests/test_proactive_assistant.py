@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from app.agent import (
     MEMORY_FOOTER,
     MEMORY_HEADER,
@@ -17,11 +19,12 @@ from app.agent import (
     TOOL_HISTORY_NAME,
 )
 from app.tools.memory import (
+    DISPLAY_ZONE,
     MEMORY_BLOCK_MAX_CHARS,
     MEMORY_MORE_NOTE,
 )
 
-from .test_agent import chat, deepseek, text_reply  # noqa: F401
+from .test_agent import chat, deepseek, text_reply, unstamped  # noqa: F401
 from .test_runtime import wait_for_task
 
 URL = "/api/v1/memories"
@@ -38,9 +41,11 @@ def finish(client, accepted):
 
 
 def memory_part(system: str) -> str:
-    """시스템 메시지에서 SYSTEM_PROMPT 뒤에 붙은 기억 블록만 떼어낸다."""
+    """시스템 메시지에서 SYSTEM_PROMPT 와 지금 시각 뒤에 붙은 기억 블록만 떼어낸다."""
     assert system.startswith(SYSTEM_PROMPT)
-    return system.removeprefix(SYSTEM_PROMPT).removeprefix("\n\n")
+    now, _, memories = system.removeprefix(SYSTEM_PROMPT).removeprefix("\n\n").partition("\n\n")
+    assert now.startswith("지금은 ")
+    return memories
 
 
 # --- SYSTEM_PROMPT: 보안 규칙 보존 + 선제 보강 규칙 ---
@@ -91,13 +96,37 @@ def test_system_prompt_infers_ambiguous_names_from_the_users_area_and_warns_earl
         assert condition in SYSTEM_PROMPT
 
 
+def test_the_model_always_knows_todays_date(deepseek, monkeypatch):  # noqa: F811
+    # 한국은 이미 새해 첫날이다.
+    monkeypatch.setattr("app.main.utcnow", lambda: datetime(2026, 12, 31, 15, 5, tzinfo=UTC))
+    client, sent = deepseek([text_reply("네")])
+    finish(client, chat(client, "12월 20일에 해지했어"))
+    system, user = (m["content"] for m in sent[0]["messages"])
+    assert "지금은 2027년 1월 1일 금요일 00:05(한국 시각)이다. 올해는 2027년이다." in system
+    assert user == "(2027년 1월 1일 금요일 00:05에 보냄)\n12월 20일에 해지했어"
+
+
+def test_earlier_messages_keep_the_day_they_were_sent(deepseek, monkeypatch):  # noqa: F811
+    client, sent = deepseek([text_reply("네")])
+    first = chat(client, "내일 치과 가")
+    finish(client, first)
+    stored = client.get(f"/api/v1/conversations/{first['conversation_id']}/messages").json()
+    day = datetime.fromisoformat(stored["items"][0]["created_at"]).astimezone(DISPLAY_ZONE)
+    later = datetime.now(UTC) + timedelta(days=3)
+    monkeypatch.setattr("app.main.utcnow", lambda: later)
+    finish(client, chat(client, "치과 언제였지?", first["conversation_id"]))
+    _, asked, _, now = (m["content"] for m in sent[1]["messages"])
+    assert asked.startswith(f"({day.year}년 {day.month}월 {day.day}일 ")
+    assert f" {later.astimezone(DISPLAY_ZONE).day}일 " in now.splitlines()[0]
+
+
 # --- 기억 자동 주입 ---
 
 
 def test_no_memory_block_when_nothing_is_remembered(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
     finish(client, chat(client, "안녕"))
-    assert sent[0]["messages"][0]["content"] == SYSTEM_PROMPT
+    assert memory_part(sent[0]["messages"][0]["content"]) == ""
 
 
 def test_remembered_facts_are_injected_as_a_reference_block(deepseek):  # noqa: F811
@@ -126,7 +155,8 @@ def test_a_new_request_gets_the_latest_memory_without_calling_memory_search(deep
     system = sent[1]["messages"][0]["content"]
     assert "사용자는 땅콩 알레르기가 있다" in system
     assert "사용자는 채식을 한다" in system
-    assert sent[1]["messages"][1] == {"role": "user", "content": "점심 추천해 줘"}
+    (_, user) = sent[1]["messages"]
+    assert (user["role"], unstamped(user["content"])) == ("user", "점심 추천해 줘")
 
 
 def test_old_important_fact_survives_many_newer_facts(deepseek):  # noqa: F811

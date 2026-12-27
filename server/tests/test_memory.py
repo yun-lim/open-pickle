@@ -7,7 +7,7 @@ import json
 import asyncpg
 import pytest
 
-from app.agent import SYSTEM_PROMPT
+from app.agent import MEMORY_HEADER, SYSTEM_PROMPT
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.memory import MEMORY_BLOCK_MAX_CHARS
@@ -91,7 +91,7 @@ def test_a_fact_told_in_one_conversation_reaches_the_next_one(deepseek):  # noqa
     client, sent = deepseek([save_call(content=FACT), text_reply("기억했어요"), text_reply("네")])
     finish(client, chat(client, "나 땅콩 알레르기 있어. 기억해 줘"))
     assert contents(client) == [FACT]
-    assert sent[0]["messages"][0]["content"] == SYSTEM_PROMPT
+    assert MEMORY_HEADER not in sent[0]["messages"][0]["content"].removeprefix(SYSTEM_PROMPT)
 
     finish(client, chat(client, "간식 추천해 줘"))
     system = sent[2]["messages"][0]["content"]
