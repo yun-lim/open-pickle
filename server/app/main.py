@@ -216,7 +216,7 @@ NO_STORE = {"Cache-Control": "no-store"}
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
-# 맡긴 일이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
+# 맡긴 일이나 스케줄이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
 STORE_RETRY_SECONDS = 5.0
 Saved = TypeVar("Saved")
 
@@ -1714,10 +1714,15 @@ async def _finish_schedule_run(
         stop=bool(met and previous.stop_when_met and not outdated),
     )
     notices: list[s.OutboxNotification] = []
-    # 끝났다는 표시를 보고 답을 읽으러 오므로 답을 남긴 뒤에 적는다. 알림만 남고 멈추면 다시 켤 때 실패로 적으므로
-    # 알림과 함께 적는다.
-    try:
+    updated: s.Schedule | None = None
+
+    async def save() -> None:
+        nonlocal notices, updated
         async with rt.store.atomic():
+            # 저장은 됐는데 그 답을 받기 전에 끊겼으면 이미 끝났거나 다음 실행을 시작했다.
+            now = await rt.store.get_schedule(schedule.id, lock=True)
+            if (now.last_status, now.last_run_at) != (previous.last_status, previous.last_run_at):
+                return
             if notified:
                 notices = await _save_schedule_notices(
                     rt,
@@ -1727,10 +1732,15 @@ async def _finish_schedule_run(
                     conversation_id=MAIN_CONVERSATION_ID,
                 )
             updated = await finish()
+
+    # 끝났다는 표시를 보고 답을 읽으러 오므로 답을 남긴 뒤에 적는다. 알림만 남고 멈추면 다시 켤 때 실패로 적으므로
+    # 알림과 함께 적는다.
+    try:
+        await _when_store_answers(save)
     except Exception:
         logger.exception("could not notify the result of a schedule: %s", schedule.id)
         notices, notified = [], False
-        updated = await finish()
+        updated = await _when_store_answers(finish)
     await _publish_notices(rt, notices)
     if updated is None:
         return

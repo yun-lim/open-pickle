@@ -1242,8 +1242,10 @@ class PostgresStore:
             )
         return s.Schedule(**row)
 
-    async def get_schedule(self, schedule_id: str) -> s.Schedule:
-        row = await self.pool.fetchrow("SELECT * FROM schedules WHERE id = $1", schedule_id)
+    async def get_schedule(self, schedule_id: str, *, lock: bool = False) -> s.Schedule:
+        row = await self.pool.fetchrow(
+            f"SELECT * FROM schedules WHERE id = $1{' FOR UPDATE' if lock else ''}", schedule_id
+        )
         if row is None:
             raise ScheduleNotFound(schedule_id)
         return s.Schedule(**row)

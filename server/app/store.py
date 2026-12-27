@@ -457,7 +457,9 @@ class Store(Protocol):
         """스케줄을 만든다. 활성이면 지금 기준 다음 실행 시각(next_run_at)을 계산해 둔다."""
         ...
 
-    async def get_schedule(self, schedule_id: str) -> s.Schedule: ...
+    async def get_schedule(self, schedule_id: str, *, lock: bool = False) -> s.Schedule:
+        """lock 이면 atomic() 이 끝날 때까지 다른 곳에서 이 스케줄을 바꾸지 못한다."""
+        ...
 
     async def list_schedules(self) -> list[s.Schedule]: ...
 
@@ -1269,7 +1271,7 @@ class InMemoryStore:
         )
         return schedule
 
-    async def get_schedule(self, schedule_id: str) -> s.Schedule:
+    async def get_schedule(self, schedule_id: str, *, lock: bool = False) -> s.Schedule:
         schedule = self.schedules.get(schedule_id)
         if schedule is None:
             raise ScheduleNotFound(schedule_id)

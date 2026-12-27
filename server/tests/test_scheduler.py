@@ -19,7 +19,7 @@ from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.registry import ToolError
 
 from .conftest import build_client, needs_postgres
-from .test_runtime import decide, wait_for_task
+from .test_runtime import decide, wait_for_task, wait_until_idle
 
 KST = ZoneInfo("Asia/Seoul")
 SCHEDULES_URL = "/api/v1/schedules"
@@ -610,6 +610,61 @@ def test_a_restart_does_not_fail_a_run_that_was_already_told(client, monkeypatch
     client.portal.call(_recover_tasks, runtime)
     assert client.get(SCHEDULES_URL).json()["items"][0]["last_status"] == "failed"
     assert outbox_items(client) == []
+
+
+def endings(client):
+    log = client.portal.call(client.app.state.runtime.store.list_audit)
+    return [entry["action"] for entry in log if entry["action"] == "schedule.completed"]
+
+
+@pytest.mark.parametrize("cut", ["add_outbox", "finish_schedule_run", lose_answer, commit_late])
+def test_a_run_is_told_once_even_if_the_database_drops_while_ending_it(client, monkeypatch, cut):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    created = create_schedule(client, title="브리핑", prompt="안녕")
+    runtime = client.app.state.runtime
+    store, publish = runtime.store, runtime.publish
+    live = []
+
+    async def watched(kind, data):
+        if kind in ("notification.created", "schedule.updated"):
+            live.append((kind, data.get("notified")))
+        await publish(kind, data)
+
+    if callable(cut):
+        cut(monkeypatch, store)
+    else:
+        step, drop = getattr(store, cut), disconnect(store, times=2)
+
+        async def dropping(*args, **fields):
+            await drop()
+            return await step(*args, **fields)
+
+        monkeypatch.setattr(store, cut, dropping)
+    monkeypatch.setattr(runtime, "publish", watched)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    done = wait_for_schedule(client, created["id"], "completed")
+    wait_until_idle(client)
+    assert [item["body"] for item in outbox_items(client)] == [done["last_result"]]
+    assert live == [("notification.created", None), ("schedule.updated", True)]
+    assert len(endings(client)) == 1
+
+
+def test_a_lost_answer_does_not_end_the_next_run(client, monkeypatch):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    created = create_schedule(client, title="브리핑", prompt="안녕", interval_seconds=60)
+    store = client.app.state.runtime.store
+
+    async def next_run_starts():
+        now = datetime.now(UTC)
+        await store.update_schedule(created["id"], next_run_at=now)
+        assert await store.claim_due_schedule(now)
+
+    lose_answer(monkeypatch, store, next_run_starts)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    wait_for_outbox(client, 1)
+    wait_until_idle(client)
+    assert client.get(f"{SCHEDULES_URL}/{created['id']}").json()["last_status"] == "running"
+    assert len(outbox_items(client)) == len(endings(client)) == 1
 
 
 @pytest.mark.parametrize("step", ["move_task_messages", "add_outbox"])
