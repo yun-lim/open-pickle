@@ -488,7 +488,7 @@ class WebPageReader:
         """URL 을 열어 WebPage 를 돌려준다. 정책 위반은 BrowserPolicyError,
         로딩 실패는 BrowserLoadError, 브라우저 엔진이 없으면 BrowserUnavailable."""
         requested = url.strip() if isinstance(url, str) else ""
-        guard = _UrlGuard(self.allowed_domains, resolver=self._resolver)
+        guard = self.guard()
         timeout_seconds = self.timeout_ms / 1000
         try:
             async with asyncio.timeout(timeout_seconds):
@@ -535,8 +535,7 @@ class WebPageReader:
             return
 
         async def authorize(url: str) -> Sequence[str]:
-            guard = _UrlGuard(self.allowed_domains, resolver=self._resolver)
-            return await guard.check(url, fresh=True)
+            return await self.guard().check(url, fresh=True)
 
         proxy = EgressProxy(authorize, self._connect)
         if self._proxy_url:
@@ -582,6 +581,21 @@ class WebPageReader:
                 raise BrowserUnavailable(BROWSER_LAUNCH_FAILED_MESSAGE) from None
             return self._browser
 
+    def guard(self) -> _UrlGuard:
+        return _UrlGuard(self.allowed_domains, resolver=self._resolver)
+
+    async def new_context(self) -> Any:
+        """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다."""
+        browser = await self._ensure_browser()
+        return await browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            locale="ko-KR",
+            # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
+            proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
+            service_workers="block",
+            accept_downloads=False,
+        )
+
     async def _stop_playwright(self) -> None:
         playwright, self._playwright = self._playwright, None
         self._browser = None
@@ -598,19 +612,12 @@ class WebPageReader:
         except ImportError:
             raise BrowserUnavailable(PLAYWRIGHT_MISSING_MESSAGE) from None
 
-        browser = await self._ensure_browser()
         timeout_seconds = self.timeout_ms / 1000
         context: Any = None
         blocked: list[str] = []
         pending: set[asyncio.Task[None]] = set()
         try:
-            context = await browser.new_context(
-                viewport={"width": 1280, "height": 900},
-                locale="ko-KR",
-                # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
-                proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
-                service_workers="block",
-            )
+            context = await self.new_context()
             # 읽기 전용: 스크립트가 팝업/새 창을 열지 못하게 한다.
             await context.add_init_script("window.open = () => null;")
             page = await context.new_page()

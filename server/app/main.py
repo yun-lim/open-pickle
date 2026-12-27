@@ -96,6 +96,7 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
 from .tools.memory import (
     VAULT_VALUE_MESSAGE,
@@ -138,6 +139,8 @@ class Runtime:
     vault: Vault
     # 읽기 전용 웹 읽기 툴(browser_open_url)이 쓰는 헤드리스 브라우저. 종료 시 닫는다.
     browser_reader: WebPageReader | None = None
+    # 입력과 누르기를 위해 열어 둔 페이지 (대화마다 하나)
+    browser_sessions: BrowserSessions | None = None
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -203,6 +206,8 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(build_schedule_tools(store))
     runtime.tools.extend(build_memory_tools(store, vault.redact))
+    runtime.browser_sessions = BrowserSessions(browser_reader, vault)
+    runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -425,7 +430,9 @@ async def _run_chat(
             task_id=task_id,
             conversation_id=conversation_id,
             tool_name=tool.spec.name,
-            summary=tool.title or tool.spec.description,
+            summary=tool.describe(arguments)
+            if tool.describe
+            else tool.title or tool.spec.description,
             risk=risk,
             arguments=arguments,
         )
@@ -442,19 +449,21 @@ async def _run_chat(
     denied = False
     try:
         asking_message_id.set(user_message_id)
-        history, read_untrusted = await _load_history(rt, conversation_id, user_message_id)
-        history.append({"role": "user", "content": text})
+        browser_conversation_id.set(conversation_id)
+        history = await _load_history(rt, conversation_id, user_message_id)
+        history.messages.append({"role": "user", "content": text})
+        browser_user_text.set(history.user_text + text)
         await run_agent(
             rt.router,
             rt.tools,
             rt.limits,
             gate,
-            history,
+            history.messages,
             on_text,
             on_tool,
             rt.vault.redact,
             memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
-            read_untrusted=read_untrusted,
+            read_untrusted=history.read_untrusted,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
@@ -565,12 +574,17 @@ def _tool_history_block(rt: Runtime, records: list[str]) -> str:
     return "\n".join([TOOL_HISTORY_HEADER, *lines, TOOL_HISTORY_FOOTER])
 
 
-async def _load_history(
-    rt: Runtime, conversation_id: str, before_message_id: str
-) -> tuple[list[dict[str, Any]], bool]:
-    """이번 메시지보다 앞선 대화를 모델에 보낼 메시지 목록으로 만든다.
+@dataclass
+class History:
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    # 웹페이지 같은 외부 글을 읽은 툴 기록이 있는지
+    read_untrusted: bool = False
+    # 사용자가 직접 쓴 글만 모은 것
+    user_text: str = ""
 
-    그 안에 웹페이지 같은 외부 글을 읽은 툴 기록이 있는지도 함께 돌려준다.
+
+async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
+    """이번 메시지보다 앞선 대화를 모델에 보낼 메시지 목록으로 만든다.
 
     DB 의 `tool` 메시지는 `tool_call_id` 없이 `role="tool"` 로 다시 보낼 수 없으므로
     (OpenAI Chat Completions 규격), 그 툴을 부르게 한 사용자 메시지 끝에
@@ -582,9 +596,9 @@ async def _load_history(
     messages, _ = await rt.store.list_messages(
         conversation_id, limit=HISTORY_LIMIT, cursor=before_message_id
     )
-    history: list[dict[str, Any]] = []
+    result = History()
+    history = result.messages
     pending_tools: list[str] = []
-    read_untrusted = False
 
     def attach_tools() -> None:
         # 창(window)이 툴 기록 중간에서 잘렸거나 붙일 사용자 메시지가 없으면 버린다.
@@ -604,7 +618,7 @@ async def _load_history(
         if message.role == "tool":
             if unredactable_until is None or message.created_at > unredactable_until:
                 pending_tools.append(message.text)
-            read_untrusted |= rt.tools.returns_untrusted(message.text.partition(":")[0])
+            result.read_untrusted |= rt.tools.returns_untrusted(message.text.partition(":")[0])
             continue
         attach_tools()
         if message.role in ("user", "assistant"):
@@ -612,9 +626,11 @@ async def _load_history(
                 await close_unanswered()
             unanswered = message if message.role == "user" else None
             history.append({"role": message.role, "content": message.text})
+        if message.role == "user":
+            result.user_text += message.text + "\n"
     attach_tools()
     await close_unanswered()
-    return history, read_untrusted
+    return result
 
 
 async def _unanswered_note(rt: Runtime, task_id: str | None) -> str:
@@ -1012,6 +1028,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if runtime.scheduler is not None:
                 await runtime.scheduler.stop()
             await runtime.stop_background_tasks()
+            if runtime.browser_sessions is not None:
+                await runtime.browser_sessions.close()
             if runtime.browser_reader is not None:
                 await runtime.browser_reader.close()
             await runtime.bus.close()
