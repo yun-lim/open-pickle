@@ -56,21 +56,17 @@ _TO_CHANNEL = re.compile(
     # "메일로 온 청구서" 는 보낸 곳이 아니라 받은 곳이다.
     r"(?!\s|(?:온|오는|들어온|도착한|받은|받으신|올라온|남긴|적힌|나온|있는|있던)\s)"
 )
-_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?")
+_TO_PLACE = re.compile(
+    r"(\S+)에(?:도|만|는)?\s+(?!따라|맞[아추춰게]|늦지|적힌|도달|해당|대해|대한|관해|관한|의해|앞서|비해)"
+)
 _NOT_A_PLACE = re.compile(
     r"(?:\d(?:시|분|초|일|월|년|주)|시간|시각|정각|정오|자정|아침|점심|저녁|밤|낮|새벽|오전|오후|요일|주말|[평휴생당]일|"
     r"기념일|날|때|전|후|뒤|이번|제때|동안|사이|중|때문|덕분|폰|^반)$"
 )
-# "강남역에 도착할 시간이라 알림을" 처럼 까닭이나 동작을 적은 낱말. 그 앞의 곳은 알린 내용이다.
-# "경고", "청구서", "회의실", "정기" 처럼 무슨 알림인지 적는 이름은 걸리지 않게 앞 글자까지 본다.
-_CLAUSE = re.compile(
-    r"(?:[다라자냐]고|(?<!나)라|[어아여해겨져춰와워려돼라커나봐줘새]서|[맞않되하]게|"
-    r"(?<![육유영소])아|(?<![영언단국본용색니])어|(?<![참대기])여|"
-    r"(?<![피재올새이오방])해|[겨져춰와돼쳐]|(?<![머언구])니|며|(?<![화라냉정장서측])면|지만|[는은인한]데|므로|"
-    r"(?<![역관분])할|[갈올될칠]|[하가오드보으]실|[내열걸올버]릴|[하되오가나]기|대한|관한|,)$"
+# "서울에 눈이 온다고", "강남역에 도착할 시간이라", "시장에 변동이 생겨" 처럼 알린 내용이나 까닭이 끝나는 곳
+_CLAUSE_END = re.compile(
+    r"(?:[다라자냐]고|[이때]라|있어|[아어해와나셔]서|[이가] \S*[아어여해돼와겨져려]|도록|니|므로|며|면|는데|지만|,)\s"
 )
-# 알림 바로 앞의 낱말을 이만큼 보고 보낸 곳을 찾는다. "고객사에 3시 회의 알림을"
-_WORDS_BEFORE_NOTICE = 4
 # 띄어쓰기 없는 긴 글에서 느려지지 않게, 알림 앞의 말은 이만큼만 본다.
 _BEFORE_NOTICE_CHARS = 200
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
@@ -290,13 +286,8 @@ def _to_someone_else(before: str) -> bool:
     for owner, joined in _TO_PHONE.findall(before):
         if (joined and joined != "사용자") or (owner and not _NOT_AN_OWNER.search(owner)):
             return True
-    for word in reversed(before.split()[-_WORDS_BEFORE_NOTICE:]):
-        place = _TO_PLACE.fullmatch(word)
-        if place is not None and not _NOT_A_PLACE.search(place[1]):
-            return True
-        if _CLAUSE.search(word):
-            return False
-    return False
+    last_clause = _CLAUSE_END.split(before)[-1]
+    return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
 def _claims(sentence: str, is_notice: bool = False) -> bool:
