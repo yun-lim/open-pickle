@@ -8,7 +8,7 @@ import pytest
 
 from app.schemas import RiskLevel
 
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_response_speed import register
 from .test_runtime import decide, wait_for_task
 from .test_scheduler import SCHEDULES_URL
@@ -47,6 +47,23 @@ def test_the_end_of_an_answer_is_left_for_every_device(deepseek, reply, kind, ti
     }
     tablet = client.get(OUTBOX_URL.replace("phone", "tablet")).json()["items"]
     assert [i["title"] for i in tablet] == [title]
+
+
+def test_the_notification_leaves_out_what_was_said_before_using_a_tool(deepseek):  # noqa: F811
+    first = {"index": 0, "id": "call_1", "function": {"name": "get_current_time", "arguments": "{}"}}
+    looking = sse(
+        {"choices": [{"delta": {"content": "찾아볼게요."}}]},
+        {"choices": [{"delta": {"tool_calls": [first]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+    client, _ = deepseek([looking, text_reply("3시입니다")])
+    accepted = chat(client)
+    (item,) = wait_for_outbox(client, 1)
+    assert item["body"] == "3시입니다"
+    messages = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
+    ).json()["items"]
+    assert messages[-1]["text"] == "찾아볼게요.\n\n3시입니다"
 
 
 def test_a_rejected_request_leaves_only_the_approval_notification(deepseek):  # noqa: F811

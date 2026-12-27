@@ -161,6 +161,10 @@ CREATE TABLE IF NOT EXISTS schedules (
                              'running', 'completed', 'failed')),
     last_result          TEXT,
     silent_if_unchanged  BOOLEAN NOT NULL DEFAULT false,
+    condition            TEXT,
+    stop_when_met        BOOLEAN NOT NULL DEFAULT false,
+    condition_met        BOOLEAN,
+    check_failing        BOOLEAN NOT NULL DEFAULT false,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );

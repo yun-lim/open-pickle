@@ -107,7 +107,7 @@ from .tools.memory import (
     memory_block,
 )
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
-from .tools.schedules import build_schedule_tools
+from .tools.schedules import ConditionCheck, build_schedule_tools
 from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
@@ -404,7 +404,7 @@ async def _answer_chat(
     rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
 ) -> None:
     """사용자가 보낸 메시지에 답하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다."""
-    await _run_chat(rt, task_id, conversation_id, user_message_id, text)
+    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text)
     task = await rt.store.get_task(task_id)
     if task is None or task.status not in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
         return  # 사용자가 거절했거나 승인 시간이 지났다
@@ -413,25 +413,38 @@ async def _answer_chat(
         rt,
         kind="chat_completed" if completed else "task_updated",
         title="답변이 왔어요" if completed else "답하지 못했어요",
-        body=((task.result if completed else task.error) or "")[:NOTIFY_BODY_MAX_CHARS],
+        body=(((answer or task.result) if completed else task.error) or "")[:NOTIFY_BODY_MAX_CHARS],
         payload={"task_id": task_id, "conversation_id": conversation_id},
     )
 
 
 async def _run_chat(
-    rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
-) -> None:
+    rt: Runtime,
+    task_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    text: str,
+    *,
+    tools: ToolRegistry | None = None,
+    unattended: bool = False,
+) -> str:
+    """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
+
+    "찾아볼게요" 같은 중간 말과 실행 기록은 뺀다. 그런 답이 없으면 빈 문자열이다.
+    """
     task = await rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
 
     if text.strip().startswith(DEMO_APPROVAL_TRIGGER):
         await _run_approval_demo(rt, task_id, conversation_id, text)
-        return
+        return ""
 
     message_id = new_id("msg")
 
     streamed: list[str] = []
     outcomes: list[ToolOutcome] = []
+    answer_from = 0
+    answer = ""
 
     async def on_text(delta: str) -> None:
         streamed.append(delta)
@@ -457,7 +470,9 @@ async def _run_chat(
         )
 
     async def on_tool(outcome: ToolOutcome) -> None:
+        nonlocal answer_from
         outcomes.append(outcome)
+        answer_from = len(streamed)
         await _record_tool(rt, task_id, conversation_id, outcome)
 
     async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
@@ -480,6 +495,7 @@ async def _run_chat(
         auto_approve_max_risk=s.RiskLevel(rt.settings.auto_approve_max_risk),
         approve=approve,
         execute=partial(execute_approved, rt.store),
+        unattended=unattended,
     )
     failure: tuple[str, str] | None = None
     denied = False
@@ -492,7 +508,7 @@ async def _run_chat(
         browser_user_text.set(history.known.user_text)
         await run_agent(
             rt.router,
-            rt.tools,
+            tools or rt.tools,
             rt.limits,
             gate,
             history.messages,
@@ -526,6 +542,7 @@ async def _run_chat(
         interrupted = denied or failure is not None
         # 중간에 멈췄어도 승인받아 실행한 작업이 있으면 대화에 남긴다.
         if not interrupted or any(o.approval_id for o in outcomes):
+            answer = "".join(streamed[answer_from:]).strip()
             footer = receipt(outcomes)
             if footer:
                 await on_text("\n\n" + footer if streamed else footer)
@@ -538,6 +555,7 @@ async def _run_chat(
         failure = failure or ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
     if failure is not None:
         await _fail_chat(rt, task_id, *failure)
+    return answer
 
 
 def _tool_label(tool: Tool, arguments: dict[str, Any]) -> str:
@@ -1013,40 +1031,77 @@ async def _finish_schedule_run(
     *,
     manual: bool = False,
 ) -> None:
-    """스케줄 실행이 끝나면 상태를 기록하고, 조건(silent_if_unchanged)에 따라 알린다."""
+    """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
+    check = ConditionCheck(schedule.condition) if schedule.condition else None
+    answer = ""
     try:
-        await _run_chat(rt, task_id, conversation_id, user_message_id, schedule.prompt)
+        answer = await _run_chat(
+            rt,
+            task_id,
+            conversation_id,
+            user_message_id,
+            check.instructions(schedule.prompt) if check else schedule.prompt,
+            tools=rt.tools.with_tool(check.tool()) if check else None,
+            unattended=not manual,
+        )
     except Exception:
         logger.exception("schedule run crashed: %s", schedule.id)
     task = await rt.store.get_task(task_id)
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
+    result = (answer or task.result or "")[:SCHEDULE_RESULT_MAX_CHARS] if completed else ""
+    error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
+    met = check.met if check else None
+    if met is False:
+        # 결론은 났다. 그 뒤에 실행 상한에 닿았어도 실패로 알릴 일이 아니다.
+        completed = True
+        result = result or "조건이 맞지 않았습니다"
+    elif met and not completed:
+        error = f"조건은 맞았지만 답을 끝내지 못했습니다. {error}"
+    elif check and completed and met is None:
+        completed = False
+        error = f"조건을 확인하지 못했습니다. {result}".strip()
     status: Literal["completed", "failed"] = "completed" if completed else "failed"
-    result = task.result[:SCHEDULE_RESULT_MAX_CHARS] if task is not None and task.result else None
     try:
         previous = await rt.store.get_schedule(schedule.id)
     except ScheduleNotFound:
         return  # 실행 중에 스케줄이 삭제됐다
+    # 확인하는 동안 사용자가 스케줄을 끄거나 바꿨으면 옛 조건의 결과다. 태스크에만 남긴다.
+    outdated = check is not None and any(
+        getattr(previous, name) != getattr(schedule, name)
+        for name in ("prompt", "condition", "enabled")
+    )
     updated = await rt.store.finish_schedule_run(
         schedule.id,
         status=status,
-        result=result,
+        result=None if outdated else result or None,
         last_run_at=utcnow() if manual else None,
+        condition_met=None if outdated else met,
+        check_failing=check is not None and met is None and not outdated,
+        stop=bool(met and previous.stop_when_met and not outdated),
     )
     if updated is None:
         return
-    unchanged = status == "completed" and result is not None and result == previous.last_result
-    if updated.silent_if_unchanged and unchanged:
+    if check is None:
+        unchanged = completed and result != "" and result == previous.last_result
+        notified = not (updated.silent_if_unchanged and unchanged)
+    elif outdated:
         notified = False
+    elif met is not None:
+        notified = met and not (updated.silent_if_unchanged and previous.condition_met)
     else:
-        notified = True
-        if status == "completed":
-            body = result or "(결과 없음)"
-        else:
-            error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
-            body = f"실패: {error}"
+        # 자주 확인하는 스케줄이 실패할 때마다 알리지 않도록 이어진 실패는 처음 한 번만 알린다.
+        notified = not previous.check_failing
+    if notified:
         await _notify_schedule_result(
-            rt, updated, body=body, task_id=task_id, conversation_id=conversation_id
+            rt,
+            updated,
+            body=(result or "(결과 없음)") if completed else f"실패: {error}",
+            task_id=task_id,
+            conversation_id=conversation_id,
         )
+    elif not manual:
+        # 알릴 것이 없던 자동 실행이 대화 목록을 채우지 않게 한다. 결과는 태스크에 남아 있다.
+        await rt.store.delete_conversation(conversation_id)
     await rt.publish(
         "schedule.updated",
         {"schedule": updated.model_dump(mode="json"), "task_id": task_id, "notified": notified},
@@ -1525,6 +1580,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             timezone=body.timezone,
             enabled=body.enabled,
             silent_if_unchanged=body.silent_if_unchanged,
+            condition=body.condition,
+            stop_when_met=body.stop_when_met,
         )
         await rt.publish("schedule.updated", {"schedule": schedule.model_dump(mode="json")})
         return schedule

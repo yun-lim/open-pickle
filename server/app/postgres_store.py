@@ -47,10 +47,19 @@ CREATE TABLE IF NOT EXISTS schedules (
                              'running', 'completed', 'failed')),
     last_result          TEXT,
     silent_if_unchanged  BOOLEAN NOT NULL DEFAULT false,
+    condition            TEXT,
+    stop_when_met        BOOLEAN NOT NULL DEFAULT false,
+    condition_met        BOOLEAN,
+    check_failing        BOOLEAN NOT NULL DEFAULT false,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules (enabled, next_run_at);
+ALTER TABLE schedules
+    ADD COLUMN IF NOT EXISTS condition TEXT,
+    ADD COLUMN IF NOT EXISTS stop_when_met BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS condition_met BOOLEAN,
+    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false;
 """
 
 
@@ -262,6 +271,9 @@ class PostgresStore:
             conversation_id,
         )
         return conversation_id
+
+    async def delete_conversation(self, conversation_id: str) -> None:
+        await self.pool.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
 
     # 대화 목록은 첫 사용자 메시지를 제목으로 쓰고, 마지막으로 메시지가 오간 순서로 돌려준다.
     _CONVERSATION_SELECT = """
@@ -722,6 +734,8 @@ class PostgresStore:
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
+        condition: str | None = None,
+        stop_when_met: bool = False,
     ) -> s.Schedule:
         now = utcnow()
         schedule = s.Schedule(
@@ -735,6 +749,8 @@ class PostgresStore:
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
+            condition=condition,
+            stop_when_met=stop_when_met,
             created_at=now,
             updated_at=now,
         )
@@ -746,8 +762,9 @@ class PostgresStore:
                 """
                 INSERT INTO schedules (id, title, prompt, schedule_type, run_at,
                                        interval_seconds, daily_time, timezone, enabled,
-                                       next_run_at, silent_if_unchanged, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                                       next_run_at, silent_if_unchanged, condition,
+                                       stop_when_met, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                 RETURNING *
                 """,
                 schedule.id,
@@ -761,6 +778,8 @@ class PostgresStore:
                 schedule.enabled,
                 schedule.next_run_at,
                 schedule.silent_if_unchanged,
+                schedule.condition,
+                schedule.stop_when_met,
                 schedule.created_at,
                 schedule.updated_at,
             )
@@ -858,6 +877,9 @@ class PostgresStore:
         status: Literal["completed", "failed"],
         result: str | None = None,
         last_run_at: datetime | None = None,
+        condition_met: bool | None = None,
+        check_failing: bool = False,
+        stop: bool = False,
     ) -> s.Schedule | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -866,6 +888,10 @@ class PostgresStore:
                    SET last_status = $2,
                        last_result = COALESCE($3, last_result),
                        last_run_at = COALESCE($4, last_run_at),
+                       condition_met = COALESCE($5, condition_met),
+                       check_failing = $6,
+                       enabled = enabled AND NOT $7,
+                       next_run_at = CASE WHEN $7 THEN NULL ELSE next_run_at END,
                        updated_at = now()
                  WHERE id = $1 RETURNING *
                 """,
@@ -873,6 +899,9 @@ class PostgresStore:
                 status,
                 result,
                 ensure_utc(last_run_at) if last_run_at is not None else None,
+                condition_met,
+                check_failing,
+                stop,
             )
             if row is None:
                 return None

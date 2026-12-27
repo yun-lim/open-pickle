@@ -92,6 +92,10 @@ SCHEDULE_FIELDS = {
     "last_status",
     "last_result",
     "silent_if_unchanged",
+    "condition",
+    "stop_when_met",
+    "condition_met",
+    "check_failing",
 }
 
 AUDITED_TASK_STATUSES = {
@@ -112,6 +116,10 @@ class Store(Protocol):
         ...
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
+
+    async def delete_conversation(self, conversation_id: str) -> None:
+        """대화와 메시지를 지운다. 태스크와 승인 기록은 남긴다."""
+        ...
 
     async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
         """최근에 메시지가 오간 대화부터 (updated_at 내림차순) 돌려준다."""
@@ -286,6 +294,8 @@ class Store(Protocol):
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
+        condition: str | None = None,
+        stop_when_met: bool = False,
     ) -> s.Schedule:
         """스케줄을 만든다. 활성이면 지금 기준 다음 실행 시각(next_run_at)을 계산해 둔다."""
         ...
@@ -313,8 +323,14 @@ class Store(Protocol):
         status: Literal["completed", "failed"],
         result: str | None = None,
         last_run_at: datetime | None = None,
+        condition_met: bool | None = None,
+        check_failing: bool = False,
+        stop: bool = False,
     ) -> s.Schedule | None:
-        """실행 결과를 기록한다. result 가 None 이면 지난 결과를 유지하고, 없어진 스케줄은 None."""
+        """실행 결과를 기록한다. 없어진 스케줄은 None.
+
+        result, condition_met 이 None 이면 지난 값을 유지한다. stop 이면 스케줄을 끈다.
+        """
         ...
 
 
@@ -446,6 +462,16 @@ class InMemoryStore:
         )
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
+
+    async def delete_conversation(self, conversation_id: str) -> None:
+        self.conversations.pop(conversation_id, None)
+        for message_id in self.messages_by_conversation.pop(conversation_id, []):
+            del self.messages[message_id]
+        for key in [key for key in self.chat_requests if key[0] == conversation_id]:
+            del self.chat_requests[key]
+        for task in self.tasks.values():
+            if task.conversation_id == conversation_id:
+                self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
 
     def _conversation_view(
         self, conversation_id: str, entry: _MemoryConversation
@@ -814,6 +840,8 @@ class InMemoryStore:
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
+        condition: str | None = None,
+        stop_when_met: bool = False,
     ) -> s.Schedule:
         now = utcnow()
         schedule = s.Schedule(
@@ -827,6 +855,8 @@ class InMemoryStore:
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
+            condition=condition,
+            stop_when_met=stop_when_met,
             created_at=now,
             updated_at=now,
         )
@@ -913,11 +943,22 @@ class InMemoryStore:
         status: Literal["completed", "failed"],
         result: str | None = None,
         last_run_at: datetime | None = None,
+        condition_met: bool | None = None,
+        check_failing: bool = False,
+        stop: bool = False,
     ) -> s.Schedule | None:
         schedule = self.schedules.get(schedule_id)
         if schedule is None:
             return None
-        fields: dict[str, Any] = {"last_status": status, "updated_at": utcnow()}
+        fields: dict[str, Any] = {
+            "last_status": status,
+            "check_failing": check_failing,
+            "updated_at": utcnow(),
+        }
+        if condition_met is not None:
+            fields["condition_met"] = condition_met
+        if stop:
+            fields.update(enabled=False, next_run_at=None)
         if result is not None:
             fields["last_result"] = result
         if last_run_at is not None:
