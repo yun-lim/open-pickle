@@ -10,6 +10,7 @@ from app.agent import ANSWER_ONLY, MUST_ACT_STEPS
 from app.answer_check import (
     MAYBE_DONE,
     NOT_RUN,
+    NOT_SEARCHED,
     NOTHING_DONE,
     UNCONFIRMED,
     UNSEEN,
@@ -79,6 +80,248 @@ def test_words_that_claim_an_action(text):
 )
 def test_words_that_do_not(text):
     assert not find_doubts(text, False, KnownAddresses())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "기록에서 못 찾았어요.",
+        "집주인이 고쳐 주기로 한 이야기가 검색에 안 나오네요.",
+        "검색 결과가 없었네요.",
+        "검색에 나온 게 없네요.",
+        "지난 대화에서 그 여행지는 찾지 못했습니다.",
+        "기억에도 없습니다.",
+        "관련 대화 기록도 나오지 않습니다.",
+        "9월 대화 요약에도, 기억에도 수면 관련 내용이 없습니다.",
+        "찾아봤는데 그런 카메라는 없어요.",
+        "**처제 결혼식 날짜**는 기록에 남아 있지 않아요.",
+        "기록에 없으니 알려 주세요.",
+    ],
+)
+def test_words_that_say_nothing_was_found(text):
+    assert find_doubts(text, False, KnownAddresses(), ()).unsearched
+    assert find_doubts(text, True, KnownAddresses(), {"get_current_time"}).unsearched
+    # 실제로 찾아본 뒤라면 의심하지 않는다.
+    assert not find_doubts(text, False, KnownAddresses(), {"memory_search"})
+
+
+def test_a_web_search_does_not_tell_what_is_on_record():
+    known = KnownAddresses()
+    assert find_doubts("지난 대화 기록에 없습니다.", False, known, {"web_search"}).unsearched
+    assert not find_doubts("그 가게는 검색에 안 나옵니다.", False, known, {"web_search"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1973년 이후 서울에 9월에 눈이 온 기록은 없습니다.",
+        "그 회사가 리콜한 기록은 찾지 못했습니다.",
+        "공식 기록이 아직 나오지 않았습니다.",
+        "세계 신기록은 이번 대회에서 나오지 않았습니다.",
+        "두 정상의 대화 내용은 공개된 것이 없습니다.",
+        "기억에 남는 장면은 없었다고 합니다.",
+    ],
+)
+def test_a_web_search_tells_what_happened_outside(text):
+    assert not find_doubts(text, False, KnownAddresses(), {"web_search", "browser_open_url"})
+    assert find_doubts(text, False, KnownAddresses(), ()).unsearched
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "지난번 대화 기록에는 없습니다.",
+        "이전 대화에서 그 이야기는 찾지 못했습니다.",
+        "기억에 없습니다.",
+        "제 기록에는 그런 말씀이 없습니다.",
+        "기록에서 못 찾았어요.",
+    ],
+)
+def test_a_web_search_is_no_ground_for_our_own_record(text):
+    doubts = find_doubts(text, False, KnownAddresses(), {"web_search"})
+    assert doubts.unsearched
+    # 그래도 무언가를 찾아보기는 했으므로 찾아보지 않았다고 덧붙이지 않는다.
+    assert doubts.settle(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "보내 주신 글에는 환불 규정이 없습니다.",
+        "이 계약서 본문에서는 위약금 조항을 찾지 못했습니다.",
+        "붙여 주신 접속 기록에 오류는 없습니다.",
+        "위 대화에는 약속 시간이 없습니다.",
+        "기록에 없으면 알려 주세요.",
+        "검색이 안 되면 공유기를 껐다 켜세요.",
+        "신용 기록이 없는 사람도 만들 수 있습니다.",
+        "내일은 비 소식이 없습니다.",
+        "기억해 두었던 대로 땅콩은 뺐어요.",
+        "달빛병원이에요. 9월 1일 기록에 있어요.",
+        "말씀하신 목록에는 없습니다.",
+        "내일 예약은 없습니다.",
+        "그 집은 이제 없습니다.",
+        "```\n검색 결과가 없습니다.\n```",
+    ],
+)
+def test_words_that_do_not_say_a_search_failed(text):
+    assert not find_doubts(text, False, KnownAddresses(), ()).unsearched
+
+
+def test_nothing_found_is_looked_up_before_it_is_said(deepseek):  # noqa: F811
+    found = "블루핸즈 화정점이에요."
+    search = tool_reply("memory_search", json.dumps({"query": "정비소"}))
+    client, sent = deepseek([text_reply("기록에서 못 찾았어요."), search, text_reply(found)])
+    text, deltas = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text == found and "못 찾았어요" not in text
+    assert "memory_search" in sent[1]["messages"][-1]["content"]
+
+
+def test_a_failed_change_is_not_a_search(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [tool_reply("create_schedule", "[]"), text_reply("기록에서 못 찾았어요."), text_reply("확인")]
+    )
+    ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert len(sent) == 3
+
+
+def test_nothing_found_after_a_search_is_kept(deepseek):  # noqa: F811
+    search = tool_reply("memory_search", json.dumps({"query": "정비소"}))
+    client, sent = deepseek([search, text_reply("기록에서 못 찾았어요.")])
+    text, deltas = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text == "기록에서 못 찾았어요." and len(sent) == 2
+
+
+def test_saying_so_again_without_a_search_is_marked(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("기록에서 못 찾았어요."), text_reply("기록에 없습니다.")])
+    text, _ = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text == f"기록에 없습니다.\n\n{NOT_SEARCHED}" and len(sent) == 2
+
+
+def add_tool(client, name, handler=None, **options):
+    """실행한 인자를 모으는 툴."""
+    ran = []
+
+    async def run(arguments):
+        ran.append(arguments)
+        return await handler() if handler else "했음"
+
+    spec = ToolSpec(name, name, {"type": "object"})
+    client.app.state.runtime.tools.register(Tool(spec, RiskLevel.LOW, run, title=name, **options))
+    return ran
+
+
+@pytest.mark.parametrize("steps", [2, 8])
+def test_an_answer_from_the_web_is_not_called_unsearched(deepseek, steps):  # noqa: F811
+    """상한에 걸려 모델에 다시 묻지 못할 때도 찾아본 답에 찾아보지 않았다고 붙이지 않는다."""
+    answer = "지난 대화에는 없고, 눈이 온 기록도 없습니다."
+    client, sent = deepseek([tool_reply("web_search"), text_reply(answer)], agent_max_steps=steps)
+    ran = add_tool(client, "web_search", returns_untrusted=True)
+    text, _ = ask(client, "서울에 9월에 눈 온 적 있어?")
+    assert text == answer and len(ran) == 1
+    assert len(sent) == (2 if steps == 2 else 3)
+
+
+def test_the_record_shown_before_the_question_was_read(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("제 기록에는 메일을 보낸 일이 없습니다.")])
+    text, _ = ask(client, "너 지금까지 한 일이 뭐야? 메일도 보냈어?")
+    assert text == "제 기록에는 메일을 보낸 일이 없습니다." and len(sent) == 1
+
+
+def test_a_search_that_broke_is_not_a_search(deepseek):  # noqa: F811
+    async def broken():
+        raise RuntimeError("broken")
+
+    client, sent = deepseek([tool_reply("memory_search"), text_reply("기록에서 못 찾았어요.")])
+    add_tool(client, "memory_search", broken)
+    text, _ = ask(client, "차 수리 맡긴 곳 어디였지?")
+    assert text.startswith(f"기록에서 못 찾았어요.\n\n{NOT_SEARCHED}") and len(sent) == 3
+
+
+def test_what_was_done_is_not_done_again_while_rewriting(deepseek):  # noqa: F811
+    first = "치과 일정을 등록했습니다. 지난번 치과 이름은 기록에서 못 찾았어요."
+    final = "치과 일정을 등록했습니다. 지난번에는 하늘치과에 가셨어요."
+    again = [tool_reply("add_event"), tool_reply("memory_search")]
+    client, sent = deepseek([tool_reply("add_event"), text_reply(first), *again, text_reply(final)])
+    ran = add_tool(client, "add_event", changes=True)
+    add_tool(client, "memory_search")
+    text, _ = ask(client)
+    # 되풀이하려던 것은 실패로도 적지 않는다.
+    assert text == final and len(ran) == 1
+    offered = [{t["function"]["name"] for t in body["tools"]} for body in sent]
+    assert ["add_event" in names for names in offered] == [True, True, False, False, False]
+    assert all("memory_search" in names for names in offered)
+    note = sent[2]["messages"][-1]["content"]
+    assert "이미 실행된 툴: add_event 1번" in note and "다시 하지 않고" in note
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][1]
+    assert all("했다고 쓰지 말고 못 했다고 적는다" in said for said in (note, told))
+
+
+def test_a_risk_seen_only_in_the_arguments_is_not_repeated_either(deepseek):  # noqa: F811
+    """인자를 봐야 바꾸는 일인지 아는 툴은 읽기로는 계속 쓰고, 이미 한 일만 되풀이하지 않는다."""
+    order, look = (tool_reply("act", json.dumps({"text": x})) for x in ("주문하기", "주문 내역"))
+    client, sent = deepseek(
+        [order, text_reply("주문했습니다. https://made.example/up"), order, look, text_reply("주문했습니다.")],
+        auto_approve_max_risk="medium",
+    )
+    ran = add_tool(
+        client,
+        "act",
+        assess=lambda arguments: RiskLevel.MEDIUM if "하기" in arguments["text"] else RiskLevel.LOW,
+    )
+    text, _ = ask(client, "주문해 줘")
+    assert text == "주문했습니다." and [x["text"] for x in ran] == ["주문하기", "주문 내역"]
+    assert len(sent) == 5
+
+
+@pytest.mark.parametrize(
+    ("done", "first", "missing", "final"),
+    [
+        (
+            "add_event",
+            "일정을 등록했습니다. 자세한 곳은 https://made.example/up 입니다.",
+            ["send_mail"],
+            "일정을 등록하고 메일을 보냈습니다.",
+        ),
+        (
+            "add_event",
+            "일정은 등록했지만 치과를 기록에서 못 찾아 메일은 못 보냈어요.",
+            ["memory_search", "send_mail"],
+            "일정을 등록하고 하늘치과에 메일을 보냈습니다.",
+        ),
+        (
+            "memory_save",
+            "기억해 두었습니다. 전화번호는 기록에서 못 찾았어요.",
+            ["memory_search", "add_event"],
+            "기억해 두었고, 전화번호를 적어 일정을 등록했습니다.",
+        ),
+    ],
+)
+def test_what_was_not_done_yet_can_be_done_while_rewriting(deepseek, done, first, missing, final):  # noqa: F811
+    calls = [tool_reply(name) for name in (*missing, done)]
+    client, sent = deepseek([tool_reply(done), text_reply(first), *calls, text_reply(final)])
+    ran = {
+        name: add_tool(client, name, changes=name != "memory_search") for name in (done, *missing)
+    }
+    text, _ = ask(client)
+    assert text == final and {name: len(times) for name, times in ran.items()} == dict.fromkeys(ran, 1)
+    offered = {t["function"]["name"] for t in sent[2]["tools"]}
+    assert done not in offered and offered >= set(missing)
+
+
+def test_two_things_that_were_only_claimed_are_both_done(deepseek):  # noqa: F811
+    """한 일이 없던 답을 고칠 때는 같은 툴로 여러 가지를 할 수 있다."""
+    adds = [tool_reply("add_event", json.dumps({"title": x})) for x in ("치과", "안과")]
+    client, _ = deepseek([text_reply(LIE), *adds, text_reply("둘 다 등록했습니다.")])
+    ran = add_tool(client, "add_event", changes=True)
+    text, _ = ask(client)
+    assert text == "둘 다 등록했습니다." and [x["title"] for x in ran] == ["치과", "안과"]
+
+
+def test_what_is_missing_from_the_users_own_text_is_left_to_the_model(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("기록에 오류는 없습니다."), text_reply("확인")])
+    text, deltas = ask(client, "서버 기록이야. 오류 있어? 10:01 시작 10:02 끝")
+    assert text == "기록에 오류는 없습니다."
+    assert not any(d.get("replace") for d in deltas)
 
 
 def test_links_are_compared_with_what_was_read():
@@ -348,6 +591,13 @@ def test_a_notice_may_say_it_was_sent(text, doubted):
     doubts = find_doubts(text, False, known, is_notice=True)
     assert bool(doubts) is doubted
     assert f"알림을 보냈습니다. {NOT_RUN} 일정" not in doubts.settle(text)
+
+
+def test_what_was_not_done_comes_first_and_what_was_not_looked_up_comes_last():
+    answer = "일정을 등록했습니다. 지난 대화에는 치과 이야기가 없습니다."
+    settled = find_doubts(answer, False, KnownAddresses(), set()).settle(answer)
+    assert settled.startswith(NOTHING_DONE) and settled.endswith(NOT_SEARCHED)
+    assert f"일정을 등록했습니다. {NOT_RUN} 지난 대화에는 치과 이야기가 없습니다.\n\n" in settled
 
 
 def test_an_answer_that_admits_it_does_not_know_is_not_called_false_later():

@@ -719,11 +719,13 @@ async def _run_chat(
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
         record = rt.tools.get(RECORD_NAME) if asks_about_itself(text) else None
+        already_read: list[str] = []
         if record is not None:
             # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 기록을 지난 답 뒤에 둔다.
             try:
                 now = rt.vault.redact(await record.handler({}))
                 history.messages.append({"role": "system", "content": f"{RECORD_NOW}\n{now}"})
+                already_read.append(RECORD_NAME)
             except Exception:
                 logger.exception("could not read own record")
         history.messages.append({"role": "user", "content": with_images(content, images)})
@@ -756,6 +758,7 @@ async def _run_chat(
             asked=asked,
             known=history.known,
             answer_is_notice=answer_is_notice,
+            already_read=already_read,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
