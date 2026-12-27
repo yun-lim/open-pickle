@@ -594,6 +594,7 @@ async def _run_chat(
     text: str,
     *,
     asked: str = "",
+    written: str | None = None,
     tools: ToolRegistry | None = None,
     unattended: bool = False,
     answer_is_notice: bool = False,
@@ -602,6 +603,7 @@ async def _run_chat(
     """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
 
     asked 는 사용자가 방금 쓴 글이다. 스케줄이나 맡긴 일의 지시문처럼 사용자가 지금 한 말이 아니면 비운다.
+    written 은 text 에 서버의 안내가 섞여 있을 때 그중 사용자가 쓴 부분이다.
 
     "찾아볼게요" 같은 중간 말과 실행 기록은 뺀다. 그런 답이 없으면 빈 문자열이다.
 
@@ -731,7 +733,7 @@ async def _run_chat(
         history.messages.append({"role": "user", "content": with_images(content, images)})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
-            history.known.user_text += text
+            history.known.user_text += text if written is None else written
         browser_user_text.set(history.known.user_text)
         origin.known = history.known
         origin.read_untrusted = history.read_untrusted or bool(files)
@@ -1562,7 +1564,7 @@ async def _finish_schedule_run(
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     tools = rt.tools.without(*JOB_TOOLS, *SCHEDULING_TOOLS)
-    prompt = due_now(schedule.prompt)
+    prompt = due_now(schedule.prompt, manual=manual)
     try:
         answer = await _run_chat(
             rt,
@@ -1570,6 +1572,8 @@ async def _finish_schedule_run(
             conversation_id,
             user_message_id,
             check.instructions(prompt) if check else prompt,
+            # 안내까지 넣으면 "알림", "예약" 같은 낱말이 든 기억을 찾는다. 조건에 적은 주소는 승인 없이 열어야 한다.
+            written="\n".join(filter(None, [schedule.prompt, schedule.condition])),
             tools=tools.with_tool(check.tool()) if check else tools,
             unattended=not manual,
             answer_is_notice=True,
