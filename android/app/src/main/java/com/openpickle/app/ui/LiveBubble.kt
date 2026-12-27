@@ -26,10 +26,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
@@ -136,10 +138,11 @@ private fun LiveLine(
 ) {
     val text = liveText(live, link)
     val working = live.phase == LivePhase.Working && link == LiveLink.Online
-    val seconds by produceState((clock() - live.since) / 1_000, live.since, clock) {
+    var seconds by remember(live.since) { mutableLongStateOf((clock() - live.since) / 1_000) }
+    LaunchedEffect(live.since, clock) {
         while (true) {
             val elapsed = clock() - live.since
-            value = elapsed / 1_000
+            seconds = elapsed / 1_000
             delay(1_000 - elapsed.mod(1_000L))
         }
     }

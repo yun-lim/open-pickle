@@ -37,7 +37,7 @@ private val ChatBubble.waiting: Boolean get() = live != null && text.isBlank() &
 
 private fun ChatBubble.answers(task: String?) = !fromUser && task != null && taskId == task
 
-/** 보낸 글([sent])의 답을 기다리는 말풍선. 태스크 id 는 서버가 접수한 뒤에 안다. */
+/** 답을 기다리는 말풍선. 태스크 id 는 서버가 접수한 뒤에 알게 되므로 그때까지는 보낸 차례([sent])로 찾는다. */
 internal fun startLive(bubbles: List<ChatBubble>, sent: String, since: Long, taskId: String? = null): List<ChatBubble> =
     bubbles + ChatBubble(id = "live-$sent", fromUser = false, text = "", taskId = taskId, live = LiveAnswer(since))
 

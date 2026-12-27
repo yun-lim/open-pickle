@@ -490,6 +490,9 @@ internal fun ChatScreen(
         sending = true
         endedWhileSending = null
         clearNotice()
+        // 다시 보낼 때는 처음 보낸 글의 답이 이미 와 있을 수 있어, 줄이 겹치지 않게 매번 새 이름을 쓴다.
+        val attempt = "${nextLocalId++}"
+        bubbles = startLive(bubbles, attempt, uptime())
         scope.launch {
             var chat: String? = null
             try {
@@ -501,7 +504,7 @@ internal fun ChatScreen(
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
                 bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt))
                 chatTasks += res.taskId
-                bubbles = bindLive(bubbles, bubbleId, res.taskId, uptime(), ended = endedWhileSending == res.taskId)
+                bubbles = bindLive(bubbles, attempt, res.taskId, uptime(), ended = endedWhileSending == res.taskId)
                 // 전에 접수된 글을 다시 보낸 것이면 그 답은 이미 끝났을 수 있다.
                 if (res.status != "queued") scope.launch { syncTasks() }
             } catch (error: Exception) {
@@ -512,7 +515,7 @@ internal fun ChatScreen(
                     error is RuntimeHttpException && error.chatExplicitlyRejected -> ChatDeliveryIssue.Rejected
                     else -> ChatDeliveryIssue.Unconfirmed
                 }
-                bubbles = cancelLive(bubbles, bubbleId).map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
+                bubbles = cancelLive(bubbles, attempt).map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
                 failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
             } finally {
                 sending = false
@@ -528,7 +531,7 @@ internal fun ChatScreen(
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
         answerWhenSent = answerInProgress(bubbles)
-        bubbles = startLive(addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now())), bubbleId, uptime())
+        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now()))
         followLatest = true
         followBeforeApproval = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
@@ -540,9 +543,7 @@ internal fun ChatScreen(
         if (sending) return
         failedDraft = null
         answerWhenSent = answerInProgress(bubbles)
-        bubbles = startLive(
-            bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }, draft.bubbleId, uptime(),
-        )
+        bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
         followBeforeApproval = true
         dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)

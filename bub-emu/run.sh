@@ -1,19 +1,12 @@
 #!/usr/bin/env bash
 cd "$(dirname "$0")/.."
-adb wait-for-device; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 20
-d=bub-emu/out; mkdir -p $d
-adb install -r bub-emu/app.apk; adb logcat -c
-timeout 1200 python3 bub-emu/bubble.py emulator-5554 $d 2>&1 | tee $d/run.log
-adb exec-out screencap -p > $d/99-last.png
-adb logcat -d -b crash > $d/crash.txt
-python3 - <<'E'
-import json, subprocess, pathlib
-d = pathlib.Path("bub-emu/out/slow"); t = json.loads((d / "times.json").read_text())
-for i, _ in enumerate(t["times"]):
-    raw = (d / f"{i:04d}.raw").read_bytes(); w, h = (int.from_bytes(raw[k:k + 4], "little") for k in (0, 4))
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{w}x{h}", "-i", "-", "-vf", "scale=540:-1:flags=lanczos", str(d / f"{i:04d}.png")], input=raw[len(raw) - w * h * 4:], check=True)
-    (d / f"{i:04d}.raw").unlink()
-E
+adb wait-for-device; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 15
+d=bub-emu/out; mkdir -p $d/slow
+adb install -r bub-emu/slow.apk; adb logcat -c
+timeout 300 python3 bub-emu/bubble.py emulator-5554 $d/slow 2>&1 | tee $d/slow/run.log
+ffmpeg -loglevel error -y -i $d/slow/slow.mp4 -vf "setpts=PTS/15,fps=30,scale=420:-1:flags=lanczos" -crf 18 -pix_fmt yuv420p $d/live-bubble.mp4
+ffmpeg -loglevel error -y -i $d/slow/slow.mp4 -vf "setpts=PTS/15,fps=25,scale=420:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" $d/live-bubble.gif
 adb uninstall com.openpickle.app; adb install -r bub-emu/app.apk
-mkdir -p $d/smoke; timeout 600 python3 android/chat_ui_smoke.py emulator-5554 $d/smoke 2>&1 | tee $d/smoke/run.log
+timeout 900 python3 bub-emu/bubble.py emulator-5554 $d 2>&1 | tee $d/run.log
+adb logcat -d -b crash > $d/crash.txt
 true

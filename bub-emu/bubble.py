@@ -56,7 +56,7 @@ class Fixture(smoke.Fixture):
             return web.json_response(task) if task else web.json_response({}, status=404)
         if req.path == "/api/v1/chat/messages" and req.method == "POST":
             payload = await req.json(); self.posts.append(payload)
-            await asyncio.sleep(2)
+            await asyncio.sleep(7 if len(self.posts) == 1 else 0.5)
             tid = await self.ask(payload["text"]); row = self.rows[-1]
             return web.json_response(dict(message_id=row["id"], conversation_id=smoke.CHAT, run_id="r", task_id=tid, status="queued", created_at=row["created_at"]), status=202)
         return await super().handle(req)
@@ -98,17 +98,14 @@ class Bubble(smoke.Device):
         self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
         do(self.past(fx)); self.launch(); self.find("오픈 피클에게 메시지"); time.sleep(2)
 
-        # 0. 애니메이션만 8배 늦춰 한 장씩 찍는다. 되돌려 붙이면 실제 속도의 움직임이 된다
-        slow = 8; self.shell("settings", "put", "global", "animator_duration_scale", str(slow)); time.sleep(1.5)
-        async def story():
-            tid = await fx.ask("이번 주말 제주도 날씨 어때?"); await asyncio.sleep(11)
-            await fx.step(tid, "날씨 조회"); await asyncio.sleep(8); await fx.step(tid, "웹페이지 읽기 · visitjeju.net"); await asyncio.sleep(9)
-            await fx.write(tid, ANSWER, pause=0.7, size=9); await fx.finish(tid, ANSWER); await asyncio.sleep(2)
-        (self.evidence / "slow").mkdir(exist_ok=True); told = go(story()); began = time.monotonic(); times = []
-        while not told.done():
-            at = time.monotonic() - began; raw = self.adb("exec-out", "screencap"); (self.evidence / "slow" / f"{len(times):04d}.raw").write_bytes(raw); times.append(at)
-        told.result(5); (self.evidence / "slow" / "times.json").write_text(json.dumps(dict(slow=slow, times=times))); print("slow frames", len(times), flush=True)
-        self.shell("settings", "put", "global", "animator_duration_scale", "1"); time.sleep(1.5)
+        # 0. 애니메이션만 15배 늦춰 녹화한다. 15배로 되감으면 실제 속도의 움직임이 된다
+        if SLOW:
+            self.shell("settings", "put", "global", "animator_duration_scale", "15"); time.sleep(1.5); rec = self.record("slow", 95); time.sleep(3)
+            async def story():
+                tid = await fx.ask("이번 주말 제주도 날씨 어때?"); await asyncio.sleep(24)
+                await fx.step(tid, "날씨 조회"); await asyncio.sleep(13); await fx.step(tid, "웹페이지 읽기 · visitjeju.net"); await asyncio.sleep(13)
+                await fx.write(tid, ANSWER, pause=1.8, size=9); await fx.finish(tid, ANSWER)
+            do2 = go(story()); do2.result(120); self.save(rec); self.shell("settings", "put", "global", "animator_duration_scale", "1"); return
 
         # 1. 보내기부터 답까지 녹화
         self.tap("오픈 피클에게 메시지"); time.sleep(1); self.shell("input", "text", "jeju%sthis%sweekend?"); self.find("jeju this weekend?")
@@ -116,7 +113,7 @@ class Bubble(smoke.Device):
         before = fx.n
         self.shell("input", "tap", str((send[0] + send[2]) // 2), str((send[1] + send[3]) // 2)); time.sleep(0.5); self.shot("01-just-sent"); self.check(fx.n == before, "the picture is from before the server accepted it")
         if "mInputShown=true" in self.shell("dumpsys", "input_method"): self.shell("input", "keyevent", "KEYCODE_BACK")
-        time.sleep(3); tid = f"task-{fx.n}"
+        time.sleep(7); tid = f"task-{fx.n}"
         do(fx.step(tid, "날씨 조회")); time.sleep(2); self.shot("02-step"); do(fx.step(tid, "웹 검색")); time.sleep(2.5)
         do(fx.step(tid, "웹페이지 읽기 · visitjeju.net")); time.sleep(3.5); self.shot("03-elapsed")
         w, h = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
@@ -176,5 +173,6 @@ class Bubble(smoke.Device):
         tid = await fx.ask("내일 아침 7시에 깨워 줘"); await fx.finish(tid, "내일(월) 오전 7시에 알려 드리겠습니다.", tell=False)
 
 
+SLOW = "slow" in sys.argv[2]
 smoke.Device, smoke.Fixture = Bubble, Fixture
 asyncio.run(smoke.main())

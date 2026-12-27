@@ -19,6 +19,8 @@ jobs:
           (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg) >/dev/null
           pip install --quiet aiohttp || pip install --quiet --break-system-packages aiohttp
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk bub-emu/app.apk
+          sed -i "s/SHOW_ELAPSED_AFTER = 10$/SHOW_ELAPSED_AFTER = 100_000/" android/app/src/main/java/com/openpickle/app/ui/LiveBubble.kt && ! git diff --quiet
+          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk bub-emu/slow.apk && git checkout -q android
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -31,3 +33,15 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: bubble-evidence, path: bub-emu/out, retention-days: 7}
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
+          script: bash bub-emu/smoke.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: smoke-evidence, path: bub-emu/smoke, retention-days: 7}
