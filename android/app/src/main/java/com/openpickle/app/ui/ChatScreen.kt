@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.AttachmentProblem
@@ -46,6 +47,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
+import com.openpickle.app.data.RuntimeApiClient.ToolStartedData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
 import com.openpickle.app.data.rememberConversation
@@ -105,6 +107,7 @@ fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
+    var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -200,6 +203,7 @@ fun ChatScreen(
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
+        toolProgress = null
         failedDraft = null
         followLatest = true
         persist(null)
@@ -211,6 +215,7 @@ fun ChatScreen(
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
+        toolProgress = null
         failedDraft = null
         followLatest = true
         persist(
@@ -413,6 +418,15 @@ fun ChatScreen(
                             }
                         }
                 }
+                "tool.started" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ToolStartedData>(data) }
+                        .getOrNull()
+                        ?.let { d ->
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                toolProgress = ToolProgress(d.toolName, d.text)
+                            }
+                        }
+                }
                 "chat.delta" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ChatDeltaData>(data) }
                         .getOrNull()
@@ -429,6 +443,7 @@ fun ChatScreen(
                             if (isCurrentConversation(conversationId, d.conversationId)) {
                                 bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
                                 taskStatus = "답변 수신됨"
+                                toolProgress = null
                             }
                         }
                 }
@@ -526,6 +541,16 @@ fun ChatScreen(
             }
         }
 
+        toolProgress?.let { progress ->
+            Text(
+                text = "지금 ${progress.label}",
+                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalOpenPickleColors.current.inkTertiary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         taskStatus?.let { status ->
             Text(
                 text = status,
