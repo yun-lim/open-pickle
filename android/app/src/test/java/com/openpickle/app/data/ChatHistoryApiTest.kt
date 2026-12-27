@@ -93,7 +93,7 @@ class ChatHistoryApiTest {
             val page = runBlocking { api.listMessages("conv_a", limit = 50) }
             val sent = requests()
             assertEquals(
-                "GET /api/v1/chat/messages?conversation_id=conv_a&limit=50 HTTP/1.1",
+                "GET /api/v1/conversations/conv_a/messages?limit=50 HTTP/1.1",
                 sent.single().line,
             )
             assertTrue(sent.single().headers.contains("Authorization: Bearer fixture-token"))
@@ -102,6 +102,21 @@ class ChatHistoryApiTest {
             assertEquals("안녕", page.items.first().text)
             assertEquals("task_1", page.items.first().taskId)
             assertEquals(null, page.nextCursor)
+        }
+    }
+
+    @Test
+    fun `하나뿐인 채팅의 id 를 묻고 앞의 글을 이어 읽는다`() {
+        val conversation = """{"id":"conv_main","title":null,"created_at":"2026-12-27T01:00:00Z","updated_at":"2026-12-27T01:00:00Z"}"""
+        withJsonServer(conversation) { api, requests ->
+            assertEquals("conv_main", runBlocking { api.mainConversation() }.id)
+            assertEquals("GET /api/v1/conversations/main HTTP/1.1", requests().single().line)
+            assertTrue(requests().single().headers.contains("Authorization: Bearer fixture-token"))
+        }
+        withJsonServer("""{"items":[],"next_cursor":"msg_0"}""") { api, requests ->
+            val page = runBlocking { api.listMessages("conv_main", 50, cursor = "msg_9") }
+            assertEquals("GET /api/v1/conversations/conv_main/messages?limit=50&cursor=msg_9 HTTP/1.1", requests().single().line)
+            assertEquals("msg_0", page.nextCursor)
         }
     }
 
