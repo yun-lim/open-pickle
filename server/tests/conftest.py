@@ -17,13 +17,18 @@ DATABASE_URL = os.environ.get("OPEN_PICKLE_TEST_DATABASE_URL")
 SCHEMA = Path(__file__).parents[1] / "db" / "init.sql"
 TABLES = (
     "conversations, messages, chat_requests, tasks, approvals, memories, audit_log, "
-    "device_notifications, notification_outbox, devices, vault_items, schedules, "
+    "device_notifications, notification_outbox, devices, vault_items, connections, schedules, "
     "machub_link, machub_tasks"
 )
 
 needs_postgres = pytest.mark.skipif(
     not DATABASE_URL, reason="OPEN_PICKLE_TEST_DATABASE_URL is not set"
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting_for_a_busy_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.router.model_router.RETRY_DELAYS", (0.0, 0.0, 0.0))
 
 
 async def _reset_database() -> None:

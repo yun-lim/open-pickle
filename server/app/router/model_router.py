@@ -37,6 +37,12 @@ from ..config import Settings
 
 logger = logging.getLogger("open_pickle.router")
 
+# 모델 서버가 잠깐 바쁠 때 다시 보내기까지 기다리는 시간(초)
+BUSY_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
+RETRY_DELAYS = (2.0, 5.0, 10.0)
+RETRY_MAX_SECONDS = 20.0
+_sleep = asyncio.sleep
+
 
 class Capability(str, Enum):
     VOICE_REALTIME = "voice_realtime"
@@ -135,6 +141,8 @@ class StubProvider(ModelProvider):
         prompt = next(
             (m["content"] for m in reversed(request.messages) if m["role"] == "user"), ""
         )
+        if isinstance(prompt, list):
+            prompt = " ".join(part.get("text", "") for part in prompt)
         preview = prompt.strip().replace("\n", " ")[:120]
         reply = (
             "[스텁 응답] 아직 실제 모델이 연결되지 않았어요. "
@@ -207,11 +215,17 @@ class DeepSeekProvider(ModelProvider):
             "POST", url, headers=headers, json=self._payload(request)
         )
         try:
-            try:
-                response = await self._client.send(http_request, stream=True)
-            except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
-                # 쉬는 동안 상대가 끊은 연결을 골랐을 수 있다. 응답이 시작되기 전이라 한 번만 다시 보낸다.
-                response = await self._client.send(http_request, stream=True)
+            for delay in (*RETRY_DELAYS, None):
+                try:
+                    response = await self._client.send(http_request, stream=True)
+                except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
+                    # 쉬는 동안 상대가 끊은 연결을 골랐을 수 있다. 응답이 시작되기 전이라 한 번만 다시 보낸다.
+                    response = await self._client.send(http_request, stream=True)
+                if delay is None or response.status_code not in BUSY_STATUSES:
+                    break
+                await response.aclose()
+                logger.warning("model is busy: HTTP %s", response.status_code)
+                await _sleep(_retry_after(response, delay))
             async with aclosing(response):
                 if response.status_code != 200:
                     raise ProviderError(_describe_status(response.status_code))
@@ -227,6 +241,12 @@ class DeepSeekProvider(ModelProvider):
             raise ProviderError("모델 응답이 너무 늦어 중단했습니다") from exc
         except httpx.HTTPError as exc:
             raise ProviderError("모델 서버에 연결하지 못했습니다") from exc
+
+
+def _retry_after(response: httpx.Response, delay: float) -> float:
+    """상대가 기다릴 시간을 알려 주면 그만큼, 아니면 delay 초."""
+    asked = response.headers.get("retry-after", "")
+    return min(float(asked), RETRY_MAX_SECONDS) if asked.isdecimal() else delay
 
 
 def _describe_status(status: int) -> str:

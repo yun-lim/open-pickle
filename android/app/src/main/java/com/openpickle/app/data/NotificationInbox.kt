@@ -1,0 +1,117 @@
+package com.openpickle.app.data
+
+import android.content.Context
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
+import java.util.UUID
+import kotlinx.serialization.json.JsonPrimitive
+
+internal enum class NoticeKind { Approval, Reminder, Answer }
+
+/** 폰 알림으로 띄울 내용. */
+internal data class Notice(
+    val id: String,
+    val kind: NoticeKind,
+    val title: String,
+    val text: String,
+    val conversationId: String? = null,
+    val approvalId: String? = null,
+    val expiresAt: Instant? = null,
+)
+
+/** 어디까지 받았는지. 서버가 바뀌면 처음부터 다시 센다. */
+internal interface InboxState {
+    var cursor: String?
+    var started: Boolean
+}
+
+/**
+ * 서버에 쌓인 알림 목록(outbox)에서 아직 받지 않은 것을 꺼낸다.
+ * WebSocket 이벤트는 새 알림이 있다는 신호로만 쓰므로, 연결이 끊긴 동안 생긴 알림도 빠지지 않는다.
+ */
+internal class NotificationInbox(
+    private val state: InboxState,
+    private val fetch: suspend (sinceId: String?, limit: Int) -> RuntimeApiClient.OutboxNotificationList,
+    private val pendingApprovals: suspend () -> List<RuntimeApiClient.ApprovalDto>,
+) {
+    suspend fun sync(show: (Notice) -> Unit) {
+        // 알림을 처음 켰을 때 지난 알림을 한꺼번에 띄우지 않는다.
+        val catchingUp = !state.started
+        do {
+            val items = fetch(state.cursor, PAGE_SIZE).items
+            if (!catchingUp && items.isNotEmpty()) {
+                val pending = if (items.any { it.approvalId != null }) {
+                    pendingApprovals().filter { it.status == "pending" }.associateBy { it.id }
+                } else {
+                    emptyMap()
+                }
+                items.mapNotNull { notice(it, pending) }.forEach(show)
+            }
+            items.lastOrNull()?.let { state.cursor = it.id }
+        } while (items.size == PAGE_SIZE)
+        state.started = true
+    }
+
+    private fun notice(
+        item: RuntimeApiClient.OutboxNotificationDto,
+        pending: Map<String, RuntimeApiClient.ApprovalDto>,
+    ): Notice? {
+        val conversationId = (item.payload["conversation_id"] as? JsonPrimitive)?.content
+        if (item.approvalId != null) {
+            // 이미 처리했거나 만료된 승인은 띄우지 않는다.
+            val approval = pending[item.approvalId] ?: return null
+            val expiresAt = try {
+                OffsetDateTime.parse(approval.expiresAt).toInstant()
+            } catch (_: DateTimeParseException) {
+                null
+            }
+            return Notice(item.id, NoticeKind.Approval, item.title, item.body, approvalId = approval.id, expiresAt = expiresAt)
+        }
+        val kind = if ("schedule_id" in item.payload) NoticeKind.Reminder else NoticeKind.Answer
+        return Notice(item.id, kind, item.title.removePrefix("스케줄 · "), item.body, conversationId)
+    }
+
+    companion object {
+        const val PAGE_SIZE = 50
+    }
+}
+
+/** 알림 설정과 받은 위치를 이 기기에 저장한다. */
+internal class NotificationSettingsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("notifications", Context.MODE_PRIVATE)
+
+    /** 다시 켜면 꺼 둔 동안 쌓인 알림은 건너뛰고 그 뒤에 온 것부터 받는다. */
+    var enabled: Boolean
+        get() = prefs.getBoolean("enabled", false)
+        set(value) = prefs.edit().putBoolean("enabled", value).remove("server_url").apply()
+
+    /** 알림을 받을지 한 번 물었는지. */
+    var asked: Boolean
+        get() = prefs.getBoolean("asked", false)
+        set(value) = prefs.edit().putBoolean("asked", value).apply()
+
+    val deviceId: String
+        get() = prefs.getString("device_id", null)
+            ?: "android-${UUID.randomUUID()}".also { prefs.edit().putString("device_id", it).apply() }
+
+    fun inbox(serverUrl: String): ServerInbox {
+        if (prefs.getString("server_url", null) != serverUrl) {
+            prefs.edit().putString("server_url", serverUrl)
+                .remove("cursor").remove("started").remove("registered").apply()
+        }
+        return ServerInbox()
+    }
+
+    inner class ServerInbox : InboxState {
+        override var cursor: String?
+            get() = prefs.getString("cursor", null)
+            set(value) = prefs.edit().putString("cursor", value).apply()
+        override var started: Boolean
+            get() = prefs.getBoolean("started", false)
+            set(value) = prefs.edit().putBoolean("started", value).apply()
+        var registered: Boolean
+            get() = prefs.getBoolean("registered", false)
+            set(value) = prefs.edit().putBoolean("registered", value).apply()
+    }
+}

@@ -1,6 +1,7 @@
 package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -24,15 +25,23 @@ internal fun applyDelta(bubbles: List<ChatBubble>, messageId: String, delta: Str
     }
 }
 
-internal fun finalizeBubble(bubbles: List<ChatBubble>, messageId: String, fullText: String): List<ChatBubble> {
+internal fun finalizeBubble(
+    bubbles: List<ChatBubble>,
+    messageId: String,
+    fullText: String,
+    attachments: List<FileDto> = emptyList(),
+): List<ChatBubble> {
     val index = bubbles.indexOfFirst { it.id == messageId }
     if (index < 0) {
-        return bubbles + ChatBubble(id = messageId, fromUser = false, text = fullText)
+        return bubbles + ChatBubble(id = messageId, fromUser = false, text = fullText, attachments = attachments)
     }
     return bubbles.toMutableList().also {
-        it[index] = it[index].copy(text = fullText)
+        it[index] = it[index].copy(text = fullText, attachments = attachments)
     }
 }
+
+/** 서버의 id 를 모르는 말풍선이 같은 메시지인지 가르는 값. */
+private fun ChatBubble.content() = text to attachments.map { it.id }.toSet()
 
 internal data class HistoryMerge(
     val bubbles: List<ChatBubble>,
@@ -45,16 +54,22 @@ internal data class HistoryMerge(
  * 거절된 전송 등)은 뒤에 남긴다.
  * - 같은 id 는 서버 문장을 정본으로 삼는다(`chat.completed` 이후의 전체 문장 등).
  * - 서버가 발급한 id 를 아직 모르는 낙관적 사용자 말풍선(`u-N`)은 같은 역할·같은 문장의 서버 메시지 한 건과 한 번만 짝지어
- *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등).
- * - 툴·시스템 메시지와 빈 문장은 채팅 피드에 그리지 않는다.
+ *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등). 붙인 파일도 같아야 한다.
+ * - 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅 피드에 그리지 않는다.
  */
 internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessageDto>): HistoryMerge {
     val fromServer = server
         .filter { it.role == "user" || it.role == "assistant" }
-        .filter { it.text.isNotBlank() }
-        .map { ChatBubble(id = it.id, fromUser = it.role == "user", text = it.text) }
+        .filter { it.text.isNotBlank() || it.attachments.isNotEmpty() }
+        .map { ChatBubble(id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments) }
     val serverIds = fromServer.mapTo(HashSet()) { it.id }
-    val unmatchedServer = fromServer.toMutableList()
+    val localIds = local.mapTo(HashSet()) { it.id }
+    // Exclude rows we already know by ID. One old identical message is not proof a new draft landed.
+    val unmatched = fromServer.asSequence()
+        .filter { it.fromUser && it.id !in localIds }
+        .groupingBy { it.content() }
+        .eachCount()
+        .toMutableMap()
     val confirmed = mutableSetOf<String>()
     val remainingLocal = mutableListOf<ChatBubble>()
     for (bubble in local) {
@@ -62,9 +77,11 @@ internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessag
             confirmed += bubble.id
             continue
         }
-        val index = unmatchedServer.indexOfFirst { it.fromUser == bubble.fromUser && it.text == bubble.text }
-        if (index >= 0) {
-            unmatchedServer.removeAt(index)
+        val matches = unmatched[bubble.content()] ?: 0
+        if (bubble.fromUser && bubble.id.startsWith("u-") &&
+            bubble.deliveryIssue != ChatDeliveryIssue.Rejected && matches > 0
+        ) {
+            unmatched[bubble.content()] = matches - 1
             confirmed += bubble.id
         } else {
             remainingLocal += bubble

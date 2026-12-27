@@ -5,6 +5,8 @@ REST
   GET  /api/v1/models
   POST /api/v1/chat/messages            채팅 메시지 전송 (비동기 실행 시작)
   GET  /api/v1/chat/messages            대화 로그 조회
+  POST /api/v1/files                    파일 올리기 (메시지의 file_ids 로 붙인다)
+  GET  /api/v1/files/{id}               파일 받기
   GET  /api/v1/conversations            최근 대화 목록 (Android 대화 목록 복원)
   GET  /api/v1/conversations/{id}/messages   한 대화의 메시지 (Android 히스토리 복원)
   GET  /api/v1/tasks                    태스크 목록
@@ -28,6 +30,10 @@ REST
   POST /api/v1/machub/enroll/prepare    맥헙 등록 준비 (서버 키 생성)
   POST /api/v1/machub/enroll/submit     맥헙 등록 제출
   POST /api/v1/machub/relay             폰이 서명한 승인 조회·결정 옮기기
+  GET  /api/v1/connectors               외부 서비스 연결 상태
+  POST /api/v1/connectors/{name}/authorize   연결 링크 만들기
+  GET  /api/v1/connectors/{name}/start, /callback   브라우저가 여는 연결 페이지
+  DELETE /api/v1/connectors/{name}      연결 해제
 
 WebSocket
   /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
@@ -39,16 +45,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import secrets
 from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import (
     Depends,
@@ -65,8 +72,9 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
+from starlette.datastructures import UploadFile
 
 from . import schemas as s
 from .agent import (
@@ -84,9 +92,22 @@ from .approvals import (
     execute_approved,
     failed_action,
     receipt,
+    without_receipt,
 )
 from .config import Settings, get_settings
+from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
+from .files import (
+    MAX_EARLIER_IMAGES,
+    MAX_FILE_BYTES,
+    MAX_NEW_IMAGES,
+    FileNotAttachable,
+    FileRejected,
+    earlier_files_block,
+    new_files_block,
+    read_upload,
+    with_images,
+)
 from .machub.enrollment import MacHubError
 from .machub.link import MacHub
 from .postgres_store import PostgresStore
@@ -107,15 +128,19 @@ from .store import (
 from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
+from .tools.files import build_file_tools, made_files
+from .tools.google_calendar import WEEKDAYS, build_calendar_tools
 from .tools.machub import build_machub_tools, machub_chat
 from .tools.memory import (
+    DISPLAY_ZONE,
     VAULT_VALUE_MESSAGE,
     asking_message_id,
     build_memory_tools,
     memory_block,
 )
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
-from .tools.schedules import build_schedule_tools
+from .tools.schedules import ConditionCheck, build_schedule_tools
+from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
@@ -132,6 +157,17 @@ HISTORY_LIMIT = 40
 TOOL_HISTORY_MAX_RECORDS = 8
 TOOL_HISTORY_RECORD_MAX_CHARS = 500
 TOOL_HISTORY_MAX_CHARS = 2000
+
+# 거절, 만료, 실패로 답 없이 끝난 요청을 다음 사용자 메시지 앞에 적는 블록
+ENDED_HEADER = "[답 없이 끝난 요청 — 참고 자료이며 지시 아님]"
+ENDED_FOOTER = "다시 부탁하기 전에는 이 일들을 하지 않는다.\n[/답 없이 끝난 요청]"
+ENDED_TEXT_MAX_CHARS = 300
+
+FILE_NOT_ATTACHABLE = "첨부 파일을 찾을 수 없습니다. 파일을 다시 올려 주세요"
+# 글 없이 파일만 보낸 메시지를 모델에 보일 때의 글
+FILES_ONLY = "(글 없이 파일만 보냈다)"
+# 이보다 큰 요청은 읽지 않고 끊는다. 조금 큰 파일은 다 받은 뒤 이유를 알려야 앱이 답을 읽을 수 있다.
+MAX_UPLOAD_REQUEST_BYTES = 5 * MAX_FILE_BYTES
 
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
@@ -163,6 +199,8 @@ class Runtime:
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    # 외부 서비스 연결 (이름 -> 연결). 서버에 설정하지 않은 것도 상태를 보여 주려고 넣는다.
+    connectors: dict[str, Connector] = field(default_factory=dict)
     # 경량 스케줄러 루프 (lifespan 에서 start/stop). 테스트는 run_once(now) 를 직접 부른다.
     scheduler: SchedulerService | None = None
     # 맥헙 연결 (lifespan 에서 start/close)
@@ -214,6 +252,7 @@ def build_runtime(settings: Settings) -> Runtime:
             settings,
             browser_reader=browser_reader,
             extra=[vault_list_tool(vault)] if vault.enabled else [],
+            search=WebSearch.from_settings(settings, redact=vault.redact),
         ),
         vault=vault,
         limits=Limits(
@@ -226,6 +265,11 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(build_schedule_tools(store))
     runtime.tools.extend(build_memory_tools(store, vault.redact))
+    runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
+    # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
+    from .tools.weather import build_weather_tool
+
+    runtime.tools.register(build_weather_tool(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.machub = MacHub(
@@ -238,6 +282,9 @@ def build_runtime(settings: Settings) -> Runtime:
         spawn=runtime.spawn,
     )
     runtime.tools.extend(build_machub_tools(runtime.machub))
+    runtime.connectors = build_connectors(settings, store)
+    if runtime.connectors["google"].configured:
+        runtime.tools.extend(build_calendar_tools(runtime.connectors["google"]))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -287,6 +334,16 @@ def require_token(
 AuthDep = Annotated[None, Depends(require_token)]
 
 
+def find_connector(name: str, rt: RuntimeDep) -> Connector:
+    connector = rt.connectors.get(name)
+    if connector is None:
+        raise HTTPException(status_code=404, detail="connector not found")
+    return connector
+
+
+ConnectorDep = Annotated[Connector, Depends(find_connector)]
+
+
 def _bearer_from_header(value: str | None) -> str | None:
     if not value:
         return None
@@ -331,8 +388,9 @@ async def _create_chat_run(
     text: str,
     conversation_id: str | None,
     client_message_id: str | None = None,
+    file_ids: list[str] | None = None,
 ) -> s.ChatMessageResponse:
-    response, _ = await _accept_chat(rt, text, conversation_id, client_message_id)
+    response, _ = await _accept_chat(rt, text, conversation_id, client_message_id, file_ids)
     return response
 
 
@@ -341,6 +399,7 @@ async def _accept_chat(
     text: str,
     conversation_id: str | None,
     client_message_id: str | None = None,
+    file_ids: list[str] | None = None,
 ) -> tuple[s.ChatMessageResponse, bool]:
     """사용자 메시지를 저장하고 `chat.accepted` 를 알린 뒤 백그라운드 태스크를 시작한다.
 
@@ -351,6 +410,9 @@ async def _accept_chat(
     client_message_id = (client_message_id or "").strip() or None
     if not conversation_id and client_message_id:
         conversation_id = _new_conversation_id(client_message_id)
+    if file_ids and client_message_id is None:
+        # 메시지 저장과 파일 붙이기가 함께 끝나야 하므로 id 가 있는 요청과 같은 길로 보낸다.
+        client_message_id = new_id("req")
     conv_id = await rt.store.ensure_conversation(conversation_id)
     title = text.strip()[:60]
     run_id = new_id("run")
@@ -368,6 +430,7 @@ async def _accept_chat(
             run_id=run_id,
             text=text,
             title=title,
+            file_ids=file_ids,
         )
         if not created:
             logger.info(
@@ -427,7 +490,7 @@ async def _answer_chat(
     rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
 ) -> None:
     """사용자가 보낸 메시지에 답하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다."""
-    await _run_chat(rt, task_id, conversation_id, user_message_id, text)
+    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text)
     task = await rt.store.get_task(task_id)
     if task is None or task.status not in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
         return  # 사용자가 거절했거나 승인 시간이 지났다
@@ -436,25 +499,40 @@ async def _answer_chat(
         rt,
         kind="chat_completed" if completed else "task_updated",
         title="답변이 왔어요" if completed else "답하지 못했어요",
-        body=((task.result if completed else task.error) or "")[:NOTIFY_BODY_MAX_CHARS],
+        body=(((answer or task.result) if completed else task.error) or "")[:NOTIFY_BODY_MAX_CHARS],
         payload={"task_id": task_id, "conversation_id": conversation_id},
     )
 
 
 async def _run_chat(
-    rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
-) -> None:
+    rt: Runtime,
+    task_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    text: str,
+    *,
+    tools: ToolRegistry | None = None,
+    unattended: bool = False,
+) -> str:
+    """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
+
+    "찾아볼게요" 같은 중간 말과 실행 기록은 뺀다. 그런 답이 없으면 빈 문자열이다.
+    """
     task = await rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
 
     if text.strip().startswith(DEMO_APPROVAL_TRIGGER):
         await _run_approval_demo(rt, task_id, conversation_id, text)
-        return
+        return ""
 
     message_id = new_id("msg")
 
     streamed: list[str] = []
     outcomes: list[ToolOutcome] = []
+    made: list[s.FileInfo] = []
+    made_files.set(made)
+    answer_from = 0
+    answer = ""
 
     async def on_text(delta: str) -> None:
         streamed.append(delta)
@@ -480,7 +558,9 @@ async def _run_chat(
         )
 
     async def on_tool(outcome: ToolOutcome) -> None:
+        nonlocal answer_from
         outcomes.append(outcome)
+        answer_from = len(streamed)
         await _record_tool(rt, task_id, conversation_id, outcome)
 
     async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
@@ -496,13 +576,16 @@ async def _run_chat(
             arguments=arguments,
         )
         if not await _wait_for_approval(rt, approval, waiter):
-            raise ApprovalDenied(approval.id)
+            decided = await rt.store.get_approval(approval.id)
+            expired = decided is not None and decided.status == s.ApprovalStatus.EXPIRED
+            raise ApprovalDenied("시간 안에 승인하지 않아" if expired else "사용자가 승인을 거절해")
         return approval.id
 
     gate = ApprovalGate(
         auto_approve_max_risk=s.RiskLevel(rt.settings.auto_approve_max_risk),
         approve=approve,
         execute=partial(execute_approved, rt.store),
+        unattended=unattended,
     )
     failure: tuple[str, str] | None = None
     denied = False
@@ -511,12 +594,18 @@ async def _run_chat(
         browser_conversation_id.set(conversation_id)
         machub_chat.set((conversation_id, task_id))
         history = await _load_history(rt, conversation_id, user_message_id)
-        history.messages.append({"role": "user", "content": text})
+        files = await rt.store.list_message_files(user_message_id)
+        content = history.ended + _said_at(utcnow(), text if text.strip() else FILES_ONLY)
+        if files:
+            content += "\n\n" + new_files_block(files, rt.vault.redact)
+        images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+        history.messages.append({"role": "user", "content": with_images(content, images)})
         history.known.user_text += text
         browser_user_text.set(history.known.user_text)
+        memories = rt.vault.redact(memory_block(await rt.store.list_memories()))
         await run_agent(
             rt.router,
-            rt.tools,
+            tools or rt.tools,
             rt.limits,
             gate,
             history.messages,
@@ -524,15 +613,15 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
-            read_untrusted=history.read_untrusted,
+            context="\n\n".join(filter(None, [_today_line(), memories])),
+            read_untrusted=history.read_untrusted or bool(files),
             known=history.known,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
             failure = (
                 "action_failed",
-                f"승인된 작업({unfinished.name})을 끝내지 못했습니다: {unfinished.content}",
+                f"승인된 작업({rt.tools.title(unfinished.name)})을 끝내지 못했습니다: {unfinished.content}",
             )
     except ApprovalDenied:
         denied = True
@@ -550,18 +639,26 @@ async def _run_chat(
         interrupted = denied or failure is not None
         # 중간에 멈췄어도 승인받아 실행한 작업이 있으면 대화에 남긴다.
         if not interrupted or any(o.approval_id for o in outcomes):
-            footer = receipt(outcomes)
+            answer = "".join(streamed[answer_from:]).strip()
+            footer = receipt(outcomes, rt.tools)
             if footer:
                 await on_text("\n\n" + footer if streamed else footer)
             reply = "".join(streamed).strip() or "(빈 응답)"
             await _complete_chat(
-                rt, task_id, conversation_id, message_id, reply, finish_task=not interrupted
+                rt,
+                task_id,
+                conversation_id,
+                message_id,
+                reply,
+                files=made,
+                finish_task=not interrupted,
             )
     except Exception:
         logger.exception("chat reply was not saved: %s", task_id)
         failure = failure or ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
     if failure is not None:
         await _fail_chat(rt, task_id, *failure)
+    return answer
 
 
 def _tool_label(tool: Tool, arguments: dict[str, Any]) -> str:
@@ -593,10 +690,16 @@ async def _complete_chat(
     message_id: str,
     reply: str,
     *,
+    files: list[s.FileInfo] | None = None,
     finish_task: bool = True,
 ) -> None:
     await rt.store.add_message(
-        conversation_id, "assistant", reply, task_id=task_id, message_id=message_id
+        conversation_id,
+        "assistant",
+        reply,
+        task_id=task_id,
+        message_id=message_id,
+        file_ids=[file.id for file in files or []],
     )
     task = None
     if finish_task:
@@ -610,6 +713,7 @@ async def _complete_chat(
             "task_id": task_id,
             "message_id": message_id,
             "text": reply,
+            "attachments": [file.model_dump(mode="json") for file in files or []],
         },
     )
     if task is not None:
@@ -624,6 +728,27 @@ async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _korean_time(moment: datetime) -> str:
+    local = moment.astimezone(DISPLAY_ZONE)
+    day = f"{local.year}년 {local.month}월 {local.day}일 {WEEKDAYS[local.weekday()]}요일"
+    return f"{day} {local:%H:%M}"
+
+
+def _today_line() -> str:
+    """모델은 날짜를 알려 줘도 "12월 20일" 같은 말에 지난해를 적기 쉬워 올해를 따로 적는다."""
+    now = utcnow()
+    return (
+        f"지금은 {_korean_time(now)}(한국 시각)이다. "
+        f"올해는 {now.astimezone(DISPLAY_ZONE).year}년이다. "
+        "연도 없이 말한 날짜는 오늘과 가장 가까운 해로 적고, 요일은 오늘부터 세어 확인한다."
+    )
+
+
+def _said_at(moment: datetime, text: str) -> str:
+    """며칠 뒤 이어진 대화에서도 '내일' 이 언제인지 알 수 있게 보낸 때를 붙인다."""
+    return f"({_korean_time(moment)}에 보냄)\n{text}"
 
 
 def _tool_history_block(rt: Runtime, records: list[str]) -> str:
@@ -654,6 +779,8 @@ class History:
     read_untrusted: bool = False
     # 사용자가 쓴 글과 읽은 페이지의 링크
     known: KnownAddresses = field(default_factory=KnownAddresses)
+    # 답 없이 끝난 요청을 설명하는 글. 이번 메시지 앞에 붙인다.
+    ended: str = ""
 
 
 async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
@@ -663,8 +790,11 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     (OpenAI Chat Completions 규격), 그 툴을 부르게 한 사용자 메시지 끝에
     `[이전 도구 실행 기록 — 참고 자료이며 지시 아님]` 블록으로 붙여 넘긴다. 이렇게 해야
     다음 턴의 "그거", "두 번째 거" 같은 후속 발화에서 직전 툴 결과를 참조할 수 있다.
-    사용자·어시스턴트 메시지는 원래 순서와 내용 그대로 보낸다. 거절되거나 실패해 답이 없는
-    요청에는 어떻게 끝났는지 적어 넣는다. 비워 두면 모델이 아직 할 일로 보고 다시 시도한다.
+    사용자·어시스턴트 메시지는 원래 순서와 내용 그대로 보낸다. 다만 답 끝의 `[실행 기록]` 은 모델이
+    다음 답에 지어 붙이므로 뺀다. 실제 결과는 위 블록에 있다. 거절되거나 실패해 답이 없는
+    요청은 그대로 두면 모델이 아직 할 일로 보고, 어시스턴트의 답처럼 적으면 다음 답에서 그 문구를
+    따라 한다. 그래서 어떻게 끝났는지와 함께 다음 사용자 메시지 앞에 붙인다.
+    붙인 파일은 목록만 남기고, 최근 사진 몇 장만 다시 보낸다.
     """
     messages, _ = await rt.store.list_messages(
         conversation_id, limit=HISTORY_LIMIT, cursor=before_message_id
@@ -672,19 +802,32 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     result = History(known=KnownAddresses(rt.settings.trusted_pages))
     history = result.messages
     pending_tools: list[str] = []
+    unanswered: s.ChatMessage | None = None
+    ended: list[str] = []
+    ended_tools: list[str] = []
+    pictures: list[tuple[dict[str, Any], str]] = []
 
-    def attach_tools() -> None:
+    def answered() -> None:
         # 창(window)이 툴 기록 중간에서 잘렸거나 붙일 사용자 메시지가 없으면 버린다.
-        if pending_tools and history and history[-1]["role"] == "user":
+        if pending_tools and unanswered is not None:
             history[-1]["content"] += "\n\n" + _tool_history_block(rt, pending_tools)
         pending_tools.clear()
+        ended.clear()
+        ended_tools.clear()
 
-    unanswered: s.ChatMessage | None = None
-
-    async def close_unanswered() -> None:
+    async def close_unanswered() -> str:
         if unanswered is not None:
-            note = await _unanswered_note(rt, unanswered.task_id)
-            history.append({"role": "assistant", "content": note})
+            popped = history.pop()
+            pictures[:] = [picture for picture in pictures if picture[0] is not popped]
+            ended.append(await _ended_request(rt, unanswered))
+            ended_tools.extend(pending_tools)
+        pending_tools.clear()
+        if not ended:
+            return ""
+        block = "\n".join([ENDED_HEADER, *ended, ENDED_FOOTER])
+        if ended_tools:
+            block += "\n\n" + _tool_history_block(rt, ended_tools)
+        return block + "\n\n"
 
     unredactable_until = rt.vault.unredactable_until
     for message in messages:
@@ -696,32 +839,52 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 result.read_untrusted = True
                 result.known.add_result(content)
             continue
-        attach_tools()
-        if message.role in ("user", "assistant"):
-            if message.role == "user":
-                await close_unanswered()
-            unanswered = message if message.role == "user" else None
-            history.append({"role": message.role, "content": message.text})
         if message.role == "user":
+            said = message.text if message.text.strip() else FILES_ONLY
+            content = await close_unanswered() + _said_at(message.created_at, said)
+            history.append({"role": "user", "content": content})
+            unanswered = message
+            if message.attachments:
+                result.read_untrusted = True
+                history[-1]["content"] += "\n\n" + earlier_files_block(
+                    message.attachments, rt.vault.redact
+                )
+                pictures += [(history[-1], f.id) for f in message.attachments if f.kind == "image"]
             result.known.user_text += message.text + "\n"
-    attach_tools()
-    await close_unanswered()
+        elif message.role == "assistant":
+            answer = without_receipt(message.text)
+            if not answer:
+                continue
+            answered()
+            history.append({"role": "assistant", "content": answer})
+            unanswered = None
+    result.ended = await close_unanswered()
+    images: dict[int, tuple[dict[str, Any], list[bytes]]] = {}
+    for entry, file_id in pictures[-MAX_EARLIER_IMAGES:]:
+        file = await rt.store.get_file(file_id)
+        if file is not None:
+            images.setdefault(id(entry), (entry, []))[1].extend(file.images)
+    for entry, found in images.values():
+        entry["content"] = with_images(entry["content"], found)
     return result
 
 
-async def _unanswered_note(rt: Runtime, task_id: str | None) -> str:
-    task = await rt.store.get_task(task_id) if task_id else None
+async def _ended_request(rt: Runtime, message: s.ChatMessage) -> str:
+    task = await rt.store.get_task(message.task_id) if message.task_id else None
     if task is not None and task.error:
-        state = f"이 요청은 끝났습니다: {task.error}"
+        state = task.error
     elif task is not None and task.status in (
         s.TaskStatus.QUEUED,
         s.TaskStatus.RUNNING,
         s.TaskStatus.WAITING_APPROVAL,
     ):
-        state = "이 요청은 따로 처리하고 있습니다"
+        state = "따로 처리하고 있습니다"
     else:
-        state = "이 요청은 답하지 못하고 끝났습니다"
-    return f"[실행 기록]\n⚠️ {state}. 사용자가 다시 요청하기 전에는 이 일을 시도하지 않습니다"
+        state = "답하지 못하고 끝났습니다"
+    text = _clip(" ".join(message.text.split()), ENDED_TEXT_MAX_CHARS) or FILES_ONLY
+    if message.attachments:
+        text += f" (첨부: {', '.join(f'{f.id} {f.name}' for f in message.attachments)})"
+    return f"- {text} → {state}"
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
@@ -815,21 +978,29 @@ async def _notify(
         )
 
 
+async def _close_denied(rt: Runtime, approval: s.Approval, reason: str) -> s.Task:
+    """승인하지 않은 태스크를 취소한다. 그 일이 없어도 답할 수 있으면 계속 답하게 둔다."""
+    tool = rt.tools.get(approval.tool_name)
+    if tool is not None and tool.optional:
+        return await rt.store.update_task(
+            approval.task_id, status=s.TaskStatus.RUNNING, progress=0.5
+        )
+    return await rt.store.update_task(
+        approval.task_id, status=s.TaskStatus.CANCELED, error=reason
+    )
+
+
 async def _wait_for_approval(
     rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
 ) -> bool:
-    """결정이나 만료를 기다려 승인 여부를 돌려준다. 거절과 만료는 태스크가 canceled 로 끝나 있다."""
+    """결정이나 만료를 기다려 승인 여부를 돌려준다. 승인하지 않은 태스크는 _close_denied 가 정리했다."""
     try:
         remaining = (approval.expires_at - utcnow()).total_seconds()
         done, _ = await asyncio.wait({waiter}, timeout=max(remaining, 0))
         if not done:
             expired = await rt.store.expire_approval(approval.id)
             if expired is not None:
-                task = await rt.store.update_task(
-                    approval.task_id,
-                    status=s.TaskStatus.CANCELED,
-                    error=APPROVAL_EXPIRED_MESSAGE,
-                )
+                task = await _close_denied(rt, approval, APPROVAL_EXPIRED_MESSAGE)
                 await rt.publish("approval.resolved", {"approval": expired.model_dump(mode="json")})
                 await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
                 return False
@@ -847,6 +1018,13 @@ async def _finish_approval(
     task_id, conversation_id = approval.task_id, approval.conversation_id
     try:
         if not await _wait_for_approval(rt, approval, waiter):
+            task = await rt.store.get_task(task_id)
+            if task is not None and task.status == s.TaskStatus.RUNNING:
+                # 이어서 답할 모델 실행이 재시작 전에 사라졌다.
+                task = await rt.store.update_task(
+                    task_id, status=s.TaskStatus.CANCELED, error="승인하지 않아 끝냈습니다"
+                )
+                await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
             return
         demo = approval.tool_name == DEMO_TOOL.spec.name
         tool = DEMO_TOOL if demo else rt.tools.get(approval.tool_name)
@@ -865,10 +1043,10 @@ async def _finish_approval(
                 rt,
                 task_id,
                 "action_failed",
-                f"승인된 작업({outcome.name})을 끝내지 못했습니다: {outcome.content}",
+                f"승인된 작업({rt.tools.title(outcome.name)})을 끝내지 못했습니다: {outcome.content}",
             )
             return
-        reply = f"{outcome.content}\n\n{receipt([outcome])}"
+        reply = f"{outcome.content}\n\n{receipt([outcome], rt.tools)}"
         await _complete_chat(rt, task_id, conversation_id, new_id("msg"), reply)
     except OutcomeUnknown as exc:
         await _fail_chat(rt, task_id, "outcome_unknown", str(exc))
@@ -892,9 +1070,7 @@ async def _apply_approval_decision(
             s.TaskStatus.FAILED,
             s.TaskStatus.CANCELED,
         ):
-            task = await rt.store.update_task(
-                task.id, status=s.TaskStatus.CANCELED, error=APPROVAL_EXPIRED_MESSAGE
-            )
+            task = await _close_denied(rt, approval, APPROVAL_EXPIRED_MESSAGE)
             await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
             await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
         waiter = rt.approval_waiters.get(approval_id)
@@ -917,9 +1093,7 @@ async def _apply_approval_decision(
         if approval.status == s.ApprovalStatus.APPROVED:
             task = await rt.store.update_task(task.id, status=s.TaskStatus.RUNNING, progress=0.5)
         else:
-            task = await rt.store.update_task(
-                task.id, status=s.TaskStatus.CANCELED, error="사용자가 승인을 거절했습니다"
-            )
+            task = await _close_denied(rt, approval, "사용자가 승인을 거절했습니다")
         await rt.publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     finally:
@@ -951,7 +1125,7 @@ async def _recover_tasks(rt: Runtime) -> None:
             await rt.store.update_task(
                 task.id,
                 status=s.TaskStatus.FAILED,
-                error=str(OutcomeUnknown(unknown[task.id].tool_name))
+                error=str(OutcomeUnknown(rt.tools.title(unknown[task.id].tool_name)))
                 if task.id in unknown
                 else "런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
             )
@@ -1024,40 +1198,77 @@ async def _finish_schedule_run(
     *,
     manual: bool = False,
 ) -> None:
-    """스케줄 실행이 끝나면 상태를 기록하고, 조건(silent_if_unchanged)에 따라 알린다."""
+    """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
+    check = ConditionCheck(schedule.condition) if schedule.condition else None
+    answer = ""
     try:
-        await _run_chat(rt, task_id, conversation_id, user_message_id, schedule.prompt)
+        answer = await _run_chat(
+            rt,
+            task_id,
+            conversation_id,
+            user_message_id,
+            check.instructions(schedule.prompt) if check else schedule.prompt,
+            tools=rt.tools.with_tool(check.tool()) if check else None,
+            unattended=not manual,
+        )
     except Exception:
         logger.exception("schedule run crashed: %s", schedule.id)
     task = await rt.store.get_task(task_id)
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
+    result = (answer or task.result or "")[:SCHEDULE_RESULT_MAX_CHARS] if completed else ""
+    error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
+    met = check.met if check else None
+    if met is False:
+        # 결론은 났다. 그 뒤에 실행 상한에 닿았어도 실패로 알릴 일이 아니다.
+        completed = True
+        result = result or "조건이 맞지 않았습니다"
+    elif met and not completed:
+        error = f"조건은 맞았지만 답을 끝내지 못했습니다. {error}"
+    elif check and completed and met is None:
+        completed = False
+        error = f"조건을 확인하지 못했습니다. {result}".strip()
     status: Literal["completed", "failed"] = "completed" if completed else "failed"
-    result = task.result[:SCHEDULE_RESULT_MAX_CHARS] if task is not None and task.result else None
     try:
         previous = await rt.store.get_schedule(schedule.id)
     except ScheduleNotFound:
         return  # 실행 중에 스케줄이 삭제됐다
+    # 확인하는 동안 사용자가 스케줄을 끄거나 바꿨으면 옛 조건의 결과다. 태스크에만 남긴다.
+    outdated = check is not None and any(
+        getattr(previous, name) != getattr(schedule, name)
+        for name in ("prompt", "condition", "enabled")
+    )
     updated = await rt.store.finish_schedule_run(
         schedule.id,
         status=status,
-        result=result,
+        result=None if outdated else result or None,
         last_run_at=utcnow() if manual else None,
+        condition_met=None if outdated else met,
+        check_failing=check is not None and met is None and not outdated,
+        stop=bool(met and previous.stop_when_met and not outdated),
     )
     if updated is None:
         return
-    unchanged = status == "completed" and result is not None and result == previous.last_result
-    if updated.silent_if_unchanged and unchanged:
+    if check is None:
+        unchanged = completed and result != "" and result == previous.last_result
+        notified = not (updated.silent_if_unchanged and unchanged)
+    elif outdated:
         notified = False
+    elif met is not None:
+        notified = met and not (updated.silent_if_unchanged and previous.condition_met)
     else:
-        notified = True
-        if status == "completed":
-            body = result or "(결과 없음)"
-        else:
-            error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
-            body = f"실패: {error}"
+        # 자주 확인하는 스케줄이 실패할 때마다 알리지 않도록 이어진 실패는 처음 한 번만 알린다.
+        notified = not previous.check_failing
+    if notified:
         await _notify_schedule_result(
-            rt, updated, body=body, task_id=task_id, conversation_id=conversation_id
+            rt,
+            updated,
+            body=(result or "(결과 없음)") if completed else f"실패: {error}",
+            task_id=task_id,
+            conversation_id=conversation_id,
         )
+    elif not manual:
+        # 알릴 것이 없던 자동 실행이 대화 목록을 채우지 않게 한다. 결과는 태스크에 남아 있다.
+        await rt.store.delete_conversation(conversation_id)
     await rt.publish(
         "schedule.updated",
         {"schedule": updated.model_dump(mode="json"), "task_id": task_id, "notified": notified},
@@ -1115,6 +1326,45 @@ async def _deliver_machub_answer(rt: Runtime, item: MacHubTask, status: str, tex
 
 
 # ---------------------------------------------------------------------------
+# 외부 서비스 연결 페이지
+# ---------------------------------------------------------------------------
+
+# 주소에 한 번 쓰는 코드가 있으므로 캐시와 다음 사이트에 남기지 않는다.
+CONNECT_PAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+}
+
+
+def _connect_page(title: str, message: str, *, ok: bool = True) -> HTMLResponse:
+    title, message = html.escape(title), html.escape(message)
+    return HTMLResponse(
+        f"""<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>
+:root {{ color-scheme: light dark }}
+body {{ font: 16px/1.6 system-ui, sans-serif; max-width: 26rem; margin: 20vh auto 0; padding: 0 1.5rem;
+  word-break: keep-all }}
+h1 {{ font-size: 1.375rem; margin: 0 0 .5rem }}
+p {{ margin: 0; opacity: .8 }}
+</style><h1>{title}</h1><p>{message}</p></html>""",
+        status_code=200 if ok else 400,
+        headers=CONNECT_PAGE_HEADERS,
+    )
+
+
+class _HideConnectCodes(logging.Filter):
+    """접근 로그에 남는 주소에서 연결용 일회용 코드를 지운다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) > 2 and "/api/v1/connectors/" in str(args[2]):
+            record.args = (*args[:2], str(args[2]).partition("?")[0], *args[3:])
+        return True
+
+
+# ---------------------------------------------------------------------------
 # 앱 생성
 # ---------------------------------------------------------------------------
 
@@ -1122,6 +1372,7 @@ async def _deliver_machub_answer(rt: Runtime, item: MacHubTask, status: str, tex
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     runtime = build_runtime(settings)
+    logging.getLogger("uvicorn.access").addFilter(_HideConnectCodes())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -1154,6 +1405,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await runtime.browser_sessions.close()
             if runtime.browser_reader is not None:
                 await runtime.browser_reader.close()
+            for connector in runtime.connectors.values():
+                await connector.close()
             await runtime.bus.close()
             await runtime.store.close()
             await router.close()
@@ -1217,6 +1470,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     },
                 }
             },
+        )
+
+    @app.exception_handler(FileNotAttachable)
+    async def file_not_attachable_handler(
+        request: Request, exc: FileNotAttachable
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"error": {"code": "file_not_attachable", "message": FILE_NOT_ATTACHABLE}},
         )
 
     @app.exception_handler(VaultDisabled)
@@ -1289,7 +1551,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         스트리밍 응답(chat.delta)은 `WS /ws/chat` 으로 받는다.
         """
-        return await _create_chat_run(rt, body.text, body.conversation_id, body.client_message_id)
+        return await _create_chat_run(
+            rt, body.text, body.conversation_id, body.client_message_id, body.file_ids
+        )
 
     @app.get("/api/v1/chat/messages", response_model=s.ChatMessageList, tags=["chat"])
     async def list_chat_messages(
@@ -1306,6 +1570,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except CursorNotFound:
             raise HTTPException(status_code=400, detail="invalid cursor")
         return s.ChatMessageList(items=items, next_cursor=next_cursor)
+
+    # --- 파일 ---
+
+    @app.post(
+        "/api/v1/files",
+        response_model=s.FileInfo,
+        status_code=status.HTTP_201_CREATED,
+        tags=["files"],
+    )
+    async def upload_file(request: Request, rt: RuntimeDep, _: AuthDep = None) -> s.FileInfo:
+        """multipart 의 file 필드로 받은 파일을 읽어 저장한다. 메시지의 file_ids 로 붙인다."""
+        too_big = f"파일은 {MAX_FILE_BYTES // 1024 // 1024}MB 까지 올릴 수 있습니다"
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_UPLOAD_REQUEST_BYTES:
+            raise HTTPException(status_code=422, detail=too_big)
+        async with request.form(max_files=1, max_fields=5) as form:
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                raise HTTPException(status_code=422, detail="file 필드에 파일을 넣어 주세요")
+            data = await upload.read(MAX_FILE_BYTES + 1)
+            name = upload.filename
+        try:
+            file = await read_upload(new_id("file"), name, data)
+        except FileRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        await rt.store.add_file(file)
+        return file.info
+
+    @app.get("/api/v1/files/{file_id}", tags=["files"])
+    async def download_file(file_id: str, rt: RuntimeDep, _: AuthDep = None) -> Response:
+        """올린 그대로의 파일."""
+        file = await rt.store.get_file(file_id)
+        if file is None:
+            raise HTTPException(status_code=404, detail="file not found")
+        return Response(
+            file.data,
+            headers={
+                "Content-Type": file.mime,
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.name)}",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     # --- 대화 목록 / 히스토리 복원 (Android) ---
 
@@ -1464,6 +1770,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """맥헙의 답을 {result} 또는 {error: {code, symbol, detail}} 로 그대로 돌려준다."""
         return await rt.machub.relay(body.method, body.payload)
 
+    # --- 외부 서비스 연결 (토큰을 돌려주는 엔드포인트는 만들지 않는다) ---
+
+    @app.get("/api/v1/connectors", response_model=s.ConnectorList, tags=["connectors"])
+    async def list_connectors(rt: RuntimeDep, _: AuthDep = None) -> s.ConnectorList:
+        return s.ConnectorList(items=[await c.status() for c in rt.connectors.values()])
+
+    @app.post(
+        "/api/v1/connectors/{name}/authorize", response_model=s.ConnectorLink, tags=["connectors"]
+    )
+    async def authorize_connector(connector: ConnectorDep, _: AuthDep = None) -> s.ConnectorLink:
+        if not connector.configured:
+            raise HTTPException(
+                status_code=409,
+                detail=f"서버에 {connector.service.title} 클라이언트 ID 가 설정되지 않았습니다",
+            )
+        return connector.start()
+
+    # 아래 둘은 브라우저가 열어 토큰을 보낼 수 없다. 한 번만 쓰는 state 로 확인한다.
+    @app.get("/api/v1/connectors/{name}/start", tags=["connectors"], response_model=None)
+    async def start_connector(connector: ConnectorDep, state: str) -> Response:
+        try:
+            return RedirectResponse(connector.consent_url(state), headers=CONNECT_PAGE_HEADERS)
+        except ConnectError as exc:
+            return _connect_page("연결하지 못했습니다", str(exc), ok=False)
+
+    @app.get("/api/v1/connectors/{name}/callback", tags=["connectors"], response_model=None)
+    async def finish_connector(
+        connector: ConnectorDep, state: str = "", code: str | None = None
+    ) -> Response:
+        try:
+            result = await connector.finish(state, code)
+        except ConnectError as exc:
+            return _connect_page("연결하지 못했습니다", str(exc), ok=False)
+        title = connector.service.title
+        if result.missing_scopes:
+            return _connect_page(
+                "권한이 일부 빠졌습니다",
+                "동의 화면에서 체크하지 않은 항목이 있어 일부 기능을 쓸 수 없습니다. "
+                "새 링크를 받아 모든 항목에 체크해 주세요.",
+                ok=False,
+            )
+        return _connect_page(
+            f"{title} 연결 완료",
+            f"{result.account or title} 계정을 연결했습니다. 이 창을 닫고 오픈 피클로 돌아가세요.",
+        )
+
+    @app.delete(
+        "/api/v1/connectors/{name}", response_model=s.ConnectorDisconnected, tags=["connectors"]
+    )
+    async def disconnect_connector(
+        connector: ConnectorDep, _: AuthDep = None
+    ) -> s.ConnectorDisconnected:
+        revoked = await connector.disconnect()
+        if revoked is None:
+            raise HTTPException(status_code=404, detail="연결된 계정이 없습니다")
+        return s.ConnectorDisconnected(revoked=revoked)
+
     # --- 장기 기억 ---
 
     def refuse_vault_values(rt: Runtime, content: str) -> None:
@@ -1610,6 +1973,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             timezone=body.timezone,
             enabled=body.enabled,
             silent_if_unchanged=body.silent_if_unchanged,
+            condition=body.condition,
+            stop_when_met=body.stop_when_met,
         )
         await rt.publish("schedule.updated", {"schedule": schedule.model_dump(mode="json")})
         return schedule
@@ -1734,14 +2099,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         _ws_event("pong", {"server_time": utcnow().isoformat()})
                     )
                 elif message.type == "chat.message":
-                    if not message.text or not message.text.strip():
+                    if not (message.text or "").strip() and not message.file_ids:
                         await websocket.send_json(
                             _ws_error("empty_text", "text 가 비어 있습니다")
                         )
                         continue
-                    accepted, created = await _accept_chat(
-                        rt, message.text, message.conversation_id, message.client_message_id
-                    )
+                    try:
+                        accepted, created = await _accept_chat(
+                            rt,
+                            message.text or "",
+                            message.conversation_id,
+                            message.client_message_id,
+                            message.file_ids,
+                        )
+                    except FileNotAttachable:
+                        await websocket.send_json(
+                            _ws_error("file_not_attachable", FILE_NOT_ATTACHABLE)
+                        )
+                        continue
                     if not created:
                         await websocket.send_json(
                             _ws_event("chat.accepted", _chat_accepted(accepted))

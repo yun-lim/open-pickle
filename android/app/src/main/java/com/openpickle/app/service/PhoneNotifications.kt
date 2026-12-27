@@ -1,0 +1,110 @@
+package com.openpickle.app.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.openpickle.app.MainActivity
+import com.openpickle.app.R
+import com.openpickle.app.data.Notice
+import com.openpickle.app.data.NoticeKind
+import com.openpickle.app.ui.replyPlainText
+import java.time.Duration
+import java.time.Instant
+
+/** 서버가 보낸 알림을 폰 알림으로 띄우고 지운다. */
+internal class PhoneNotifications(private val context: Context) {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+
+    init {
+        manager.createNotificationChannels(
+            listOf(
+                NotificationChannel(APPROVAL, "승인 요청", NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(REMINDER, "예약 알림", NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(ANSWER, "답변", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CONNECTION, "서버 연결", NotificationManager.IMPORTANCE_MIN),
+            ),
+        )
+    }
+
+    fun show(notice: Notice) {
+        val left = notice.expiresAt?.let { Duration.between(Instant.now(), it).toMillis() }
+        if (left != null && left <= 0) return
+        val channel = when (notice.kind) {
+            NoticeKind.Approval -> APPROVAL
+            NoticeKind.Reminder -> REMINDER
+            NoticeKind.Answer -> ANSWER
+        }
+        val text = replyPlainText(notice.text)
+        val notification = base(channel, notice.title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(notice.id, notice.conversationId, notice.title))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(
+                if (notice.kind == NoticeKind.Reminder) NotificationCompat.CATEGORY_REMINDER
+                else NotificationCompat.CATEGORY_MESSAGE,
+            )
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(base(channel, "새 알림이 있습니다").build())
+            .apply { left?.let(::setTimeoutAfter) }
+            .build()
+        manager.notify(notice.approvalId ?: notice.id, NOTICE_ID, notification)
+    }
+
+    fun cancelApproval(approvalId: String) = manager.cancel(approvalId, NOTICE_ID)
+
+    /** 앱을 열면 화면에서 볼 수 있는 승인 요청과 답변 알림을 치운다. */
+    fun cancelSeen() {
+        manager.activeNotifications
+            .filter { it.notification.channelId == APPROVAL || it.notification.channelId == ANSWER }
+            .forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    fun connection(text: String): Notification =
+        base(CONNECTION, text).setContentIntent(openApp("connection")).setOngoing(true).build()
+
+    fun updateConnection(text: String) = manager.notify(CONNECTION_ID, connection(text))
+
+    private fun base(channel: String, title: String) = NotificationCompat.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_bell)
+        .setContentTitle(title)
+
+    private fun openApp(id: String, conversationId: String? = null, title: String? = null): PendingIntent = PendingIntent.getActivity(
+        context,
+        0,
+        // action 이 달라야 알림마다 따로 열린다.
+        Intent(context, MainActivity::class.java)
+            .setAction("com.openpickle.app.OPEN.$id")
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_CONVERSATION_ID, conversationId)
+            .putExtra(EXTRA_TITLE, title),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    companion object {
+        const val EXTRA_CONVERSATION_ID = "conversation_id"
+        const val EXTRA_TITLE = "title"
+        const val CONNECTION_ID = 2001
+        private const val NOTICE_ID = 2002
+        private const val APPROVAL = "approval"
+        private const val REMINDER = "reminder"
+        private const val ANSWER = "answer"
+        private const val CONNECTION = "connection"
+
+        fun allowed(context: Context): Boolean =
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED)
+    }
+}

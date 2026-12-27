@@ -9,6 +9,7 @@ interval 은 REST API 와 같은 최소 간격(schemas.MIN_INTERVAL_SECONDS) 이
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,6 +22,56 @@ from .registry import Tool, ToolError
 
 TOOL_MIN_INTERVAL_SECONDS = s.MIN_INTERVAL_SECONDS
 LIST_LIMIT = 50
+
+CONDITION_REPLIES = {
+    "met": "사용자에게 알립니다. 알릴 내용만 짧게 답하세요.",
+    "not_met": "사용자에게 알리지 않습니다. 확인한 값을 한 문장으로 적고 끝내세요.",
+    "unknown": "확인하지 못했다고 기록합니다. 이유를 한 문장으로 적고 끝내세요.",
+}
+
+
+@dataclass
+class ConditionCheck:
+    """스케줄 실행 한 번에서 조건이 맞는지 모델이 알려 온 결과. met 이 None 이면 확인하지 못한 것이다."""
+
+    condition: str
+    met: bool | None = None
+
+    def instructions(self, prompt: str) -> str:
+        return (
+            f"{prompt}\n\n[조건부 알림] 아래 조건이 지금 맞을 때만 사용자에게 알린다.\n"
+            f"조건: {self.condition}\n"
+            "먼저 필요한 사실을 찾아 확인하고 report_condition 을 호출한 다음 답한다. "
+            "짐작으로 정하지 말고, 확인할 수 없으면 unknown 으로 알린다."
+        )
+
+    async def report(self, arguments: dict[str, Any]) -> str:
+        status = arguments.get("status")
+        if status not in CONDITION_REPLIES:
+            raise ToolError("status 는 met, not_met, unknown 중 하나여야 합니다")
+        self.met = {"met": True, "not_met": False}.get(status)
+        return CONDITION_REPLIES[status]
+
+    def tool(self) -> Tool:
+        return Tool(
+            spec=ToolSpec(
+                name="report_condition",
+                description=(
+                    "조건부 알림의 조건이 지금 맞는지 확인한 결과를 알린다. "
+                    "met 이면 사용자에게 알리고 not_met 이면 알리지 않는다."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "string", "enum": list(CONDITION_REPLIES)},
+                    },
+                    "required": ["status"],
+                },
+            ),
+            risk=s.RiskLevel.LOW,
+            handler=self.report,
+            title="조건 확인",
+        )
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -63,6 +114,8 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             timezone=body.timezone,
             enabled=body.enabled,
             silent_if_unchanged=body.silent_if_unchanged,
+            condition=body.condition,
+            stop_when_met=body.stop_when_met,
         )
         return json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
 
@@ -92,8 +145,9 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                     "에이전트를 실행하게 한다. schedule_type 은 once(특정 시각 1회, run_at), "
                     "interval(N초마다, interval_seconds), daily(매일 HH:MM, daily_time) 중 "
                     f"하나. interval 은 최소 {TOOL_MIN_INTERVAL_SECONDS}초 이상. timezone 기본값은 "
-                    "Asia/Seoul. silent_if_unchanged 가 true 면 지난 실행과 결과가 같을 때 알리지 "
-                    "않는다. 실행이 생성된 스케줄의 id·종류·next_run_at 을 돌려준다."
+                    "Asia/Seoul. '비 오면 알려줘', '1400원 아래로 내려가면 알려줘'처럼 조건이 있는 부탁은 "
+                    "condition 에 조건을 적는다. 그러면 실행할 때마다 조건을 확인해 맞을 때만 알린다. "
+                    "실행이 생성된 스케줄의 id·종류·next_run_at 을 돌려준다."
                 ),
                 parameters={
                     "type": "object",
@@ -125,7 +179,24 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                         },
                         "silent_if_unchanged": {
                             "type": "boolean",
-                            "description": "true 면 지난 결과와 같을 때 알리지 않는다",
+                            "description": (
+                                "true 면 지난 결과와 같을 때 알리지 않는다. condition 과 함께 쓰면 "
+                                "조건이 계속 맞는 동안 처음 한 번만 알린다"
+                            ),
+                        },
+                        "condition": {
+                            "type": "string",
+                            "description": (
+                                "알릴 조건. 실행할 때 참인지 거짓인지 확인할 수 있게 구체적으로 적는다 "
+                                "(예: 서울에 오늘 비 예보가 있다)"
+                            ),
+                        },
+                        "stop_when_met": {
+                            "type": "boolean",
+                            "description": (
+                                "조건이 맞아 한 번 알리면 스케줄을 끈다. '내려가면 알려줘'처럼 한 번만 "
+                                "알리면 되는 부탁은 true, '비 오는 날마다'처럼 계속 필요한 부탁은 false"
+                            ),
                         },
                     },
                     "required": ["title", "prompt", "schedule_type"],

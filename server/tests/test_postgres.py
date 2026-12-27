@@ -4,6 +4,7 @@ import asyncpg
 import pytest
 
 from .conftest import build_client, needs_postgres
+from .test_answer_notifications import wait_for_outbox
 from .test_runtime import decide, request_approval, wait_for_task
 
 pytestmark = needs_postgres
@@ -33,7 +34,9 @@ def test_state_survives_restart(runtime):
         task_id, approval_id = request_approval(client)
         params = {"conversation_id": chat["conversation_id"]}
         messages = client.get("/api/v1/chat/messages", params=params).json()
+        wait_for_outbox(client, 2)
         outbox = client.get("/api/v1/devices/phone/notifications/outbox").json()
+        assert [i["kind"] for i in outbox["items"]] == ["chat_completed", "approval_requested"]
         assert outbox["items"][0]["device_id"] == "phone"
 
     with runtime() as client:

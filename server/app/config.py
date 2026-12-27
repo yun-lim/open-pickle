@@ -66,9 +66,10 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = 60.0
 
     # --- 실행 상한 (메시지 하나를 처리하는 동안) ---
-    agent_max_steps: int = Field(default=8, ge=1)
-    agent_max_seconds: float = Field(default=120.0, gt=0)
-    agent_max_tokens: int = Field(default=50_000, ge=1)
+    # 70% 를 쓰면 더 찾지 않고 답을 마치게 한다. 토큰은 단계마다 다시 보내는 대화까지 더한 값이다.
+    agent_max_steps: int = Field(default=12, ge=1)
+    agent_max_seconds: float = Field(default=180.0, gt=0)
+    agent_max_tokens: int = Field(default=300_000, ge=1)
     agent_max_same_failures: int = Field(default=3, ge=1)
 
     # --- 승인 게이트 ---
@@ -88,6 +89,12 @@ class Settings(BaseSettings):
     # 그 이름 하나만 받는다. 서버가 요청받은 아무 주소에나 접속하지 않게 막는다.
     machub_allowed_hosts: str = ".ts.net"
 
+    # --- 외부 서비스 연결 (Google 캘린더) ---
+    # Google Cloud 의 웹 애플리케이션 OAuth 클라이언트. 비워 두면 캘린더 툴을 넣지 않는다.
+    # 승인된 리디렉션 URI 는 <PUBLIC_BASE_URL>/api/v1/connectors/google/callback 이다.
+    google_client_id: str = ""
+    google_client_secret: SecretStr | None = None
+
     # --- 브라우저 워커 ---
     # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
     # 아래 mode·cdp_url 은 사용자 맥북 Chrome 세션에 CDP 로 붙는 BrowserWorker 용(향후)이다.
@@ -102,7 +109,8 @@ class Settings(BaseSettings):
     browser_trusted_pages: str = (
         "www.naver.com,search.naver.com/search.naver,news.naver.com,news.naver.com/section/,"
         "finance.naver.com,finance.naver.com/marketindex/,finance.naver.com/item/,"
-        "weather.naver.com,weather.naver.com/today/,www.yna.co.kr,wttr.in/,"
+        "weather.naver.com,weather.naver.com/today/,map.naver.com/p/search/,"
+        "map.naver.com/p/entry/place/,pcmap.place.naver.com/,www.yna.co.kr,wttr.in/,"
         "ko.wikipedia.org/wiki/,en.wikipedia.org/wiki/"
     )
     # 별도 컨테이너의 브라우저 주소. 비어 있으면 이 서버에서 Chromium 을 직접 띄운다.
@@ -113,6 +121,21 @@ class Settings(BaseSettings):
     browser_navigation_timeout_ms: int = Field(default=15_000, ge=1_000, le=15_000)
     # 툴 결과로 돌려주는 본문 최대 글자 수.
     browser_max_text_chars: int = Field(default=8_000, ge=500, le=50_000)
+
+    # --- 웹 검색 툴 (web_search) ---
+    # auto: API 키가 있으면 brave, 없으면 duckduckgo(키 없이 HTML 파싱).
+    # brave | tavily | serper 는 OPEN_PICKLE_SEARCH_API_KEY 가 필요하다.
+    search_provider: Literal["auto", "brave", "tavily", "serper", "duckduckgo"] = "auto"
+    search_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("OPEN_PICKLE_SEARCH_API_KEY", "SEARCH_API_KEY"),
+    )
+    # 검색 요청 하나의 전체 제한 시간(초). 기본 8, 최대 20.
+    search_timeout_seconds: float = Field(default=8.0, ge=1.0, le=20.0)
+    # 모델이 max_results 를 생략했을 때 돌려줄 결과 수. 최대 10.
+    search_max_results: int = Field(default=5, ge=1, le=10)
+    # 검색 프로바이더 응답 본문의 최대 바이트. 넘으면 중단한다.
+    search_max_response_bytes: int = Field(default=512_000, ge=10_000, le=2_000_000)
 
     # --- 음성 세션 ---
     voice_session_ttl_seconds: int = 300
@@ -155,6 +178,16 @@ class Settings(BaseSettings):
                 "env=prod 에서는 OPEN_PICKLE_CORS_ORIGINS 에 * 를 쓸 수 없습니다. "
                 "https://app.example.com 처럼 경로와 끝의 / 없이 적거나 비워 두세요"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _google_needs_secret_and_vault(self) -> Settings:
+        if not self.google_client_id:
+            return self
+        if not self.google_client_secret or not self.google_client_secret.get_secret_value():
+            raise ValueError("GOOGLE_CLIENT_ID 를 쓰려면 GOOGLE_CLIENT_SECRET 도 정해야 합니다")
+        if self.vault_key is None:
+            raise ValueError("Google 연결은 토큰을 암호화하므로 OPEN_PICKLE_VAULT_KEY 가 필요합니다")
         return self
 
     @model_validator(mode="after")
