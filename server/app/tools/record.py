@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
@@ -17,6 +18,20 @@ from .memory import _day
 from .registry import Tool, ToolRegistry
 
 NAME = "my_record"
+RECORD_NOW = "[서버가 방금 읽은 내 기록이다. 지난 답에 적힌 것과 다르면 이쪽이 맞다]"
+# "너 피클보다 뭘 잘해?" 처럼 비서 자신을 묻는 말
+_ITSELF = re.compile(
+    r"(?<![가-힣])(?:너(?:는|도|의|랑|보다)?|넌|네가|니가|당신(?:은|이)?)(?![가-힣])|오픈 ?피클"
+    r"|피클(?:보다|이랑|하고|과)(?![가-힣])"
+)
+_RECORD = re.compile(
+    r"잘하|잘해|잘 ?하는|부족|약점|단점|강점|장점|못하|못해|(?:뭐|뭘|무엇을?|무슨 일을?) ?(?:를 ?)?할|한 ?일|비교"
+    r"|차이|달라|다른 ?점|나아|낫|뛰어"
+)
+
+
+def asks_about_itself(text: str) -> bool:
+    return bool(_ITSELF.search(text) and _RECORD.search(text))
 
 
 def build_record_tool(

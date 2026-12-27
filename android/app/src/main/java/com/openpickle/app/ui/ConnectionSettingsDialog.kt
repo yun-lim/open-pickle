@@ -31,6 +31,7 @@ fun ConnectionSettingsDialog(
     onOpenVault: (() -> Unit)? = null,
     onOpenSchedules: (() -> Unit)? = null,
     onOpenMemories: (() -> Unit)? = null,
+    onOpenGoogle: (() -> Unit)? = null,
     notificationRow: (@Composable () -> Unit)? = null,
 ) {
     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
@@ -97,6 +98,10 @@ fun ConnectionSettingsDialog(
             }
             onOpenMemories?.let {
                 SheetLinkRow(R.drawable.ic_memory, "기억 관리", it)
+                HorizontalDivider(color = hairline)
+            }
+            onOpenGoogle?.let {
+                SheetLinkRow(R.drawable.ic_link, "Google 연결", it)
                 HorizontalDivider(color = hairline)
             }
             onOpenVault?.let {
