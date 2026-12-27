@@ -70,6 +70,20 @@ class Deep(smoke.Device):
         self.bottom(); emit("approval.requested", dict(approval=approval("a-tail"))); time.sleep(2); shown = self.card()
         emit("approval.resolved", dict(approval=approval("a-tail", "rejected"))); time.sleep(2)
         self.check(shown and "fixture-tail-arrival" in self.rows(), "latest message returns after an approval seen from the bottom")
+        # 5-1. 카드를 두고 지난 글을 읽는데 승인이 끝난다 (만료, 다른 기기에서 처리)
+        for n, ups in enumerate((1, 3)):
+            self.bottom(); emit("approval.requested", dict(approval=approval(f"a-away-{n}"))); time.sleep(2)
+            for _ in range(ups): self.swipe(.75, .25, 300)
+            time.sleep(2); before = self.rows(); shown = self.card()
+            emit("approval.resolved", dict(approval=approval(f"a-away-{n}", "expired"))); time.sleep(2); now = self.rows()
+            same = {r: now[r] - before[r] for r in set(now) & set(before)}
+            self.check(not shown and len(same) > 5 and max(map(abs, same.values())) < 60, f"reader who scrolled away from the card stays put when it ends ({n + 1})", card=shown, before=sorted(before)[:3], rows=sorted(now)[:3], moved=sorted(set(same.values())))
+        self.shot("13-away-ended")
+        # 5-2. 카드가 있는 동안 맨 아래로 내려간 뒤 승인이 끝나면 새 답을 따라간다
+        self.bottom(); self.swipe(.3, .7, 400); time.sleep(2); emit("approval.requested", dict(approval=approval("a-down"))); time.sleep(2); self.bottom()
+        emit("approval.resolved", dict(approval=approval("a-down", "rejected"))); time.sleep(1)
+        asyncio.run_coroutine_threadsafe(fx.reply("chat-1", "reply-follow"), loop).result(5); time.sleep(2)
+        self.check("reply-follow" in self.rows(), "a new answer is followed after scrolling down to the end past a card", rows=sorted(self.rows())[-3:])
         # 6. 원래 스크립트의 나머지
         self.tap("새 대화")
         if HAS_GUIDE: self.find(smoke.EMPTY)

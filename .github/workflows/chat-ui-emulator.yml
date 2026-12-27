@@ -19,9 +19,8 @@ jobs:
           pip install --quiet aiohttp || pip install --quiet --break-system-packages aiohttp
           mkdir -p emu44/apk
           build() { (cd "$1/android" && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp "$1/android/app/build/outputs/apk/debug/app-debug.apk" "emu44/apk/$2.apk"; }
-          git worktree add ../head 7b4d964d3205b577f1f53cfcac3240b9f4e96f5d && git worktree add ../base d068a5e45ac71322e8441c6827ab929a6eb8894e
-          build ../head head && build ../base base
-          python3 emu44/fix.patch.py ../head && build ../head fix
+          git worktree add ../head 055d23eeb612af2da6e2dc2c87c35780fa999165
+          build ../head head
           sha256sum emu44/apk/*
       - uses: reactivecircus/android-emulator-runner@v2
         with:
