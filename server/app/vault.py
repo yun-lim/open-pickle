@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
@@ -24,6 +25,8 @@ from .router import ToolSpec
 from .store import Store, new_id, utcnow
 from .tools.browser_worker import is_domain_allowed
 from .tools.registry import Tool, ToolError
+
+logger = logging.getLogger("open_pickle.vault")
 
 FORMAT_VERSION = b"\x01"
 NONCE_BYTES = 12
@@ -147,8 +150,7 @@ class Vault:
         if target.scheme != "https" or not is_domain_allowed(host, record.domains):
             raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
         value = self._decrypt(record)[field]
-        if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
-            self._injected[value] = re.compile(_redaction_pattern(value))
+        self._remember(field, value)
         await self._store.add_audit(
             "system", "vault.injected", item_id, {"field": field, "host": host}
         )
@@ -159,6 +161,32 @@ class Vault:
             failed = True
         if failed:
             raise RuntimeError("vault value could not be written")
+
+    def _remember(self, field: str, value: str) -> None:
+        if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
+            self._injected[value] = re.compile(_redaction_pattern(value))
+
+    async def restore_redactions(self) -> None:
+        """재시작 전에 입력했던 값을 다시 가릴 목록에 올린다. 툴을 실행하기 전에 부른다.
+
+        입력 사실은 write 전에 감사 로그에 남으므로 입력 도중 멈췄어도 빠지지 않는다.
+        열 수 없는 항목은 가릴 값을 알 수 없어 건너뛰고 경고만 남긴다.
+        """
+        unreadable: set[str] = set()
+        for item_id, field in await self._store.list_vault_injections():
+            record = await self._store.get_vault_record(item_id)
+            if record is None:
+                continue
+            try:
+                self._remember(field, self._decrypt(record)[field])
+            except (VaultDisabled, ToolError):
+                unreadable.add(item_id)
+        if unreadable:
+            logger.warning(
+                "볼트 키로 열 수 없어 입력했던 값을 가릴 수 없는 항목 %d개: %s",
+                len(unreadable),
+                ", ".join(sorted(unreadable)),
+            )
 
     def redact(self, text: str) -> str:
         """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다."""

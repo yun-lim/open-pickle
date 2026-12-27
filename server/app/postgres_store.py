@@ -136,6 +136,17 @@ class PostgresStore:
         )
         return [dict(r) for r in rows]
 
+    async def list_vault_injections(self) -> list[tuple[str, str]]:
+        rows = await self.pool.fetch(
+            """
+            SELECT DISTINCT a.target, a.detail->>'field' AS field
+            FROM audit_log a JOIN vault_items v ON v.id = a.target
+            WHERE a.action = 'vault.injected'
+            ORDER BY 1, 2
+            """
+        )
+        return [(r["target"], r["field"]) for r in rows]
+
     # --- 볼트 ---
 
     async def add_vault_record(self, record: VaultRecord) -> None:

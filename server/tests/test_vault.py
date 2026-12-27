@@ -11,8 +11,9 @@ from app.config import Settings
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
-from app.vault import REDACTED
+from app.vault import REDACTED, Vault
 
+from .conftest import build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_runtime import decide, wait_for_task
 
@@ -175,6 +176,49 @@ def test_injected_values_are_redacted(client):
     inject(client, card["id"], field="number")
     inject(client, card["id"], field="exp_year")
     assert redact(page) == f"{REDACTED} | {REDACTED} | {REDACTED} | 2030"
+
+
+@needs_postgres
+def test_injected_values_stay_redacted_after_a_restart(database_url):
+    options = {"store": "postgres", "database_url": database_url, "vault_key": KEY}
+    with build_client(**options) as client:
+        used = add(client)
+        inject(client, used["id"])
+        add(client, fields={"username": "other-user", "password": "never-injected"})
+
+    with build_client(**options) as client:
+        redact = client.app.state.runtime.vault.redact
+        assert redact(f"{PASSWORD} kim-user never-injected") == f"{REDACTED} kim-user never-injected"
+
+
+def test_restoring_redactions_skips_items_it_cannot_open(client, caplog):
+    store = client.app.state.runtime.store
+    kept, broken, deleted = (add(client, label=name) for name in ("유지", "변조", "삭제"))
+    for item in (kept, broken, deleted):
+        inject(client, item["id"], field="username")
+    inject(client, kept["id"])
+
+    async def restart():
+        await store.delete_vault_record(deleted["id"])
+        record = await store.get_vault_record(broken["id"])
+        await store.delete_vault_record(record.id)
+        await store.add_vault_record(replace(record, domains=["evil.com"]))
+        vault = Vault(store, bytes.fromhex(KEY))
+        await vault.restore_redactions()
+        return vault
+
+    vault = client.portal.call(restart)
+    assert vault.redact(f"{PASSWORD} kim-user") == f"{REDACTED} {REDACTED}"
+    assert broken["id"] in caplog.text and kept["id"] not in caplog.text
+    assert PASSWORD not in caplog.text and "kim-user" not in caplog.text
+
+
+def test_runtime_warns_when_the_vault_key_is_gone(client, caplog):
+    item = add(client)
+    inject(client, item["id"])
+    keyless = Vault(client.app.state.runtime.store, None)
+    client.portal.call(keyless.restore_redactions)
+    assert item["id"] in caplog.text
 
 
 def test_model_never_sees_the_value(deepseek):  # noqa: F811

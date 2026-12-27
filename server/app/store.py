@@ -244,6 +244,10 @@ class Store(Protocol):
 
     async def list_audit(self) -> list[dict[str, Any]]: ...
 
+    async def list_vault_injections(self) -> list[tuple[str, str]]:
+        """감사 로그에 남은, 한 번이라도 입력한 (볼트 항목 id, 필드). 지운 항목은 뺀다."""
+        ...
+
     # --- 스케줄러 ---
 
     async def create_schedule(
@@ -328,6 +332,15 @@ class InMemoryStore:
 
     async def list_audit(self) -> list[dict[str, Any]]:
         return list(self.audit_log)
+
+    async def list_vault_injections(self) -> list[tuple[str, str]]:
+        return sorted(
+            {
+                (entry["target"], entry["detail"]["field"])
+                for entry in self.audit_log
+                if entry["action"] == "vault.injected" and entry["target"] in self.vault
+            }
+        )
 
     # --- 볼트 ---
 

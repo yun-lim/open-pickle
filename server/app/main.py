@@ -921,6 +921,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             # bus.start() 가 예상 못 한 예외를 올려도 아래 finally 가 DB 풀·버스를 정리한다.
             await runtime.bus.start()
+            await runtime.vault.restore_redactions()
             await _recover_tasks(runtime)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
