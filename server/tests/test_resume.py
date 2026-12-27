@@ -702,6 +702,7 @@ def test_a_broken_store_does_not_silence_a_reconnected_app(assistant, monkeypatc
     client, _ = assistant(tool_reply("slow"), text_reply("끝"))
     ran, _ = add_gate(client)
     wait_for_task(client, cut_off(client, ran), "completed")
+    wait_until_idle(client)
     runtime = client.app.state.runtime
     get_task = runtime.store.get_task
 
