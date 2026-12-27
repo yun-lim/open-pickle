@@ -28,6 +28,7 @@ internal class PhoneNotifications(private val context: Context) {
         manager.createNotificationChannels(
             listOf(
                 NotificationChannel(APPROVAL, "승인 요청", NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(HANDOVER, "직접 확인", NotificationManager.IMPORTANCE_HIGH),
                 NotificationChannel(REMINDER, "예약 알림", NotificationManager.IMPORTANCE_HIGH),
                 NotificationChannel(ANSWER, "답변", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CONNECTION, "서버 연결", NotificationManager.IMPORTANCE_MIN),
@@ -40,6 +41,7 @@ internal class PhoneNotifications(private val context: Context) {
         if (left != null && left <= 0) return
         val channel = when (notice.kind) {
             NoticeKind.Approval -> APPROVAL
+            NoticeKind.Handover -> HANDOVER
             NoticeKind.Reminder -> REMINDER
             NoticeKind.Answer -> ANSWER
         }
@@ -47,7 +49,7 @@ internal class PhoneNotifications(private val context: Context) {
         val notification = base(channel, notice.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(notice.id, notice.taskId))
+            .setContentIntent(openApp(notice.id, notice.taskId, notice.handoverId))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setCategory(
@@ -58,15 +60,16 @@ internal class PhoneNotifications(private val context: Context) {
             .setPublicVersion(base(channel, "새 알림이 있습니다").build())
             .apply { left?.let(::setTimeoutAfter) }
             .build()
-        manager.notify(notice.approvalId ?: notice.id, NOTICE_ID, notification)
+        manager.notify(notice.approvalId ?: notice.handoverId ?: notice.id, NOTICE_ID, notification)
     }
 
-    fun cancelApproval(approvalId: String) = manager.cancel(approvalId, NOTICE_ID)
+    /** [id] 는 처리가 끝난 승인이나 넘겨받기의 id 다. */
+    fun cancel(id: String) = manager.cancel(id, NOTICE_ID)
 
-    /** 앱을 열면 화면에서 볼 수 있는 승인 요청과 답변 알림을 치운다. */
+    /** 앱을 열면 화면에서 볼 수 있는 승인 요청, 직접 확인, 답변 알림을 치운다. */
     fun cancelSeen() {
         manager.activeNotifications
-            .filter { it.notification.channelId == APPROVAL || it.notification.channelId == ANSWER }
+            .filter { it.notification.channelId in setOf(APPROVAL, HANDOVER, ANSWER) }
             .forEach { manager.cancel(it.tag, it.id) }
     }
 
@@ -79,22 +82,29 @@ internal class PhoneNotifications(private val context: Context) {
         .setSmallIcon(R.drawable.ic_bell)
         .setContentTitle(title)
 
-    private fun openApp(id: String, taskId: String? = null): PendingIntent = PendingIntent.getActivity(
+    private fun openApp(
+        id: String,
+        taskId: String? = null,
+        handoverId: String? = null,
+    ): PendingIntent = PendingIntent.getActivity(
         context,
         0,
         // action 이 달라야 알림마다 따로 열린다.
         Intent(context, MainActivity::class.java)
             .setAction("com.openpickle.app.OPEN.$id")
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_TASK_ID, taskId),
+            .putExtra(EXTRA_TASK_ID, taskId)
+            .putExtra(EXTRA_HANDOVER_ID, handoverId),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     companion object {
         const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_HANDOVER_ID = "handover_id"
         const val CONNECTION_ID = 2001
         private const val NOTICE_ID = 2002
         private const val APPROVAL = "approval"
+        private const val HANDOVER = "handover"
         private const val REMINDER = "reminder"
         private const val ANSWER = "answer"
         private const val CONNECTION = "connection"

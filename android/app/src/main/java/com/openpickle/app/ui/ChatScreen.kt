@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.AttachmentProblem
 import com.openpickle.app.data.ChatConnectionEvent
+import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.MAX_ATTACHMENTS
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
@@ -82,14 +83,18 @@ private const val SEEK_PAGES = 4
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
+ * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  */
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
     apiClient: RuntimeApiClient,
+    handoverClient: HandoverClient,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     openTask: String? = null,
     onTaskOpened: () -> Unit = {},
+    openHandover: String? = null,
+    onHandoverOpened: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -124,6 +129,11 @@ fun ChatScreen(
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
     var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
+    val handovers = rememberBrowserHandovers(handoverClient) {
+        // 넘겨받기를 기다리는 동안에도 진행 줄이 떠 있어 안내를 가린다.
+        toolProgress = null
+        taskStatus = it
+    }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -301,6 +311,7 @@ fun ChatScreen(
         approvalsSynced = false
         coroutineScope {
             launch { syncHistory() }
+            launch { handovers.sync() }
             try {
                 pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
                     .filter { it.status == "pending" }
@@ -594,6 +605,7 @@ fun ChatScreen(
                         }
                         }
                 }
+                "browser.handover.requested", "browser.handover.updated" -> handovers.onEvent(event.data)
                 "error" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ErrorEventData>(data) }
                         .getOrNull()
@@ -670,6 +682,7 @@ fun ChatScreen(
             }
         }
 
+        HandoverCards(handovers)
         toolProgress?.let { progress ->
             Text(
                 text = "지금 ${progress.label}",
@@ -709,6 +722,15 @@ fun ChatScreen(
                 DraftStrip(drafts, files, onRemove = { drafts = drafts - it }, onRetry = { upload(it) })
             }),
         )
+    }
+
+    HandoverScreen(handovers)
+    // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
+    LaunchedEffect(openTask) { if (openTask != null) handovers.close() }
+    LaunchedEffect(openHandover) {
+        if (openHandover == null) return@LaunchedEffect
+        handovers.open(openHandover)
+        onHandoverOpened()
     }
 
     if (showAttach) {
