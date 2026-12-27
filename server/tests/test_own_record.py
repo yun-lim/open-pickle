@@ -1,6 +1,8 @@
 """비서가 자기가 한 일을 짐작하지 않고 기록에서 답하는지."""
 from __future__ import annotations
 
+import pytest
+
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool
@@ -54,6 +56,40 @@ def test_the_saved_state_is_counted(make_client):
     text = record(client)
     assert "켜진 스케줄 1개, 꺼진 스케줄 1개" in text and "저장한 기억 1개" in text
     assert "땅콩" not in text
+
+
+def test_the_model_sees_the_state_as_it_is_now(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("스케줄이 0개입니다."), text_reply("하나 있습니다.")])
+    wait_for_task(client, chat(client, "스케줄 몇 개야?")["task_id"], "completed")
+    schedule = {"title": "아침\n브리핑", "prompt": "브리핑", "schedule_type": "daily", "daily_time": "07:00"}
+    client.post("/api/v1/schedules", json=schedule)
+    client.post("/api/v1/schedules", json={**schedule, "title": "꺼진 것", "enabled": False})
+    wait_for_task(client, chat(client, "지금은?")["task_id"], "completed")
+    first, second = (request["messages"][0]["content"] for request in sent)
+    assert "- 켜진 스케줄 0개\n" in first
+    assert "- 켜진 스케줄 1개: 아침 브리핑\n" in second and "꺼진 것" not in second
+    assert "지난 답에 적힌 상태와 다르면 이쪽이 맞다" in second
+    assert "[지금까지 성공하거나 실패한 실행]" not in second
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("너 피클보다 뭘 잘해?", True),
+        ("네가 부족한 게 뭐야", True),
+        ("넌 뭐 할 수 있어?", True),
+        ("오픈 피클 단점이 뭐야", True),
+        ("너 지금까지 한 일 알려 줘", True),
+        ("내일 파주 날씨 알려 줘", False),
+        ("피클 만드는 법", False),
+        ("우리 애가 수학을 못해", False),
+        ("너무 비싼 데 말고 잘하는 집 찾아 줘", False),
+    ],
+)
+def test_the_whole_record_is_shown_when_asked_about_itself(deepseek, text, expected):  # noqa: F811
+    client, sent = deepseek([text_reply("네")])
+    wait_for_task(client, chat(client, text)["task_id"], "completed")
+    assert ("[지금까지 성공하거나 실패한 실행]" in sent[0]["messages"][0]["content"]) is expected
 
 
 def add_tool(client, handler, **options):
