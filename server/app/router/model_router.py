@@ -101,6 +101,8 @@ class ModelRequest:
     max_tokens: int | None = None
     # 모델 서버가 바쁘면 더 오래 기다린다.
     patient: bool = False
+    # 글로만 답하지 않고 tools 가운데 하나를 꼭 부르게 한다.
+    must_call_tool: bool = False
     # 보내기 전에 줄에서 기다리는 동안 멈출 시간 상한
     clock: asyncio.Timeout | None = None
     # 채팅이 아니면 답을 다 받은 뒤에 넘긴다. 그 전에 멈췄으면 그때까지 받은 조각이 여기 있다.
@@ -214,6 +216,8 @@ class DeepSeekProvider(ModelProvider):
                 }
                 for tool in request.tools
             ]
+            if request.must_call_tool:
+                payload["tool_choice"] = "required"
         return payload
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:

@@ -18,7 +18,7 @@ from ..connectors import TASKS, Connector
 from ..router import ToolSpec
 from .google_api import error_text
 from .google_calendar import WEEKDAYS, check_weekday, text_argument
-from .registry import Tool, ToolError
+from .registry import Tool, ToolError, ToolUnsure
 
 API = "https://tasks.googleapis.com/tasks/v1"
 LIBRARY = "tasks.googleapis.com"
@@ -63,13 +63,13 @@ class GoogleTasks:
         try:
             response = await self._google.request(TASKS, method, f"{API}/{path}", **kwargs)
         except httpx.HTTPError:
-            raise ToolError(
-                "Google 할 일에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요" if method == "GET" else UNSURE
-            ) from None
+            if method != "GET":
+                raise ToolUnsure(UNSURE) from None
+            raise ToolError("Google 할 일에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요") from None
         if response.status_code == 404:
             raise ToolError("없는 할 일입니다. tasks_list 로 다시 확인하세요")
         if response.status_code >= 500 and method != "GET":
-            raise ToolError(UNSURE)
+            raise ToolUnsure(UNSURE)
         if response.status_code not in (200, 204):
             raise ToolError(error_text(response, "Google Tasks", LIBRARY))
         return response.json() if response.content else {}

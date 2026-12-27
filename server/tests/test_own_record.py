@@ -93,6 +93,12 @@ def test_the_record_is_shown_only_when_asked_about_itself(deepseek, text, expect
     assert (sent[0]["messages"][-2]["content"].startswith(RECORD_NOW)) is expected
 
 
+def test_the_record_read_beforehand_counts_as_a_tool_that_ran(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("일정을 등록했습니다."), text_reply("한 일이 없습니다.")])
+    wait_for_task(client, chat(client, "너 지금까지 한 일 알려 줘")["task_id"], "completed")
+    assert "실행된 툴: 내 기록 확인" in sent[1]["messages"][-1]["content"]
+
+
 def test_an_unreadable_record_does_not_stop_the_answer(deepseek, monkeypatch):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
 

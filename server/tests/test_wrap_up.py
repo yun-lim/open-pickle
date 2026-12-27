@@ -329,6 +329,15 @@ def test_an_answer_kept_with_a_late_file_is_still_corrected(deepseek):  # noqa: 
     assert names(answer) == ["비교.md"]
 
 
+def test_a_file_said_to_be_made_twice_is_then_really_made(deepseek):  # noqa: F811
+    lie = text_reply("비교 문서를 저장했습니다.", tokens=1)
+    replies = [look(1), lie, lie, create("비교.md"), httpx.Response(400, json={"error": {"message": "x"}})]
+    answer, sent = run_with_real_files(deepseek, replies, "문서로 줘")
+    # 꼭 부르게 한 단계에서 만들고, 그 뒤에 멈춰도 파일은 간다.
+    assert sent[3]["tool_choice"] == "required" and "tool_choice" not in sent[4]
+    assert FILE_MADE in answer["text"] and names(answer) == ["비교.md"]
+
+
 def test_making_many_files_adds_time_only_once(deepseek, monkeypatch):  # noqa: F811
     monkeypatch.setattr("app.agent.ANSWER_SECONDS", 0.6)
     calls = [

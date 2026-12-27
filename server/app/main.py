@@ -597,6 +597,7 @@ async def _run_chat(
     asked: str = "",
     tools: ToolRegistry | None = None,
     unattended: bool = False,
+    answer_is_notice: bool = False,
     job: Job | None = None,
 ) -> str:
     """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
@@ -758,6 +759,7 @@ async def _run_chat(
             read_untrusted=origin.read_untrusted,
             asked=asked,
             known=history.known,
+            answer_is_notice=answer_is_notice,
             already_read=already_read,
             wants_file=wants_file,
         )
@@ -1574,6 +1576,7 @@ async def _finish_schedule_run(
             check.instructions(prompt) if check else prompt,
             tools=tools.with_tool(check.tool()) if check else tools,
             unattended=not manual,
+            answer_is_notice=True,
         )
     except Exception:
         logger.exception("schedule run crashed: %s", schedule.id)
