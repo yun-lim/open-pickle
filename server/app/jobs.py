@@ -1,0 +1,296 @@
+"""맡긴 일: 몇 분 걸릴 부탁을 작업용 대화에서 따로 하고, 끝나면 맡긴 대화로 결과를 옮긴다.
+
+실행은 채팅과 같은 길(main._run_chat)을 지나 승인, 외부 글 규칙, 실행 기록이 그대로 적용된다. 여기서는
+차례와 취소, 모델이 쓰는 툴만 다룬다. 지시는 메모리에만 두며, 서버가 다시 시작하면 이어서 하지 않는다.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable, Coroutine
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import schemas as s
+from .router import ToolSpec
+from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
+from .tools.addresses import KnownAddresses, find_addresses
+from .tools.memory import DISPLAY_ZONE
+from .tools.registry import Tool, ToolError
+
+START_JOB = "start_background_job"
+JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
+# 외부 글을 읽은 일의 결과 앞에 남기는 기록의 이름. 등록된 툴이 아니므로 대화는 외부 글을 읽은 것이 된다.
+JOB_RECORD = "background_job"
+MAX_UNFINISHED = 10
+LIST_LIMIT = 20
+TITLE_MAX_CHARS = 60
+
+JOB_RULE = (
+    "여러 곳을 하나씩 찾아 견주거나 많은 페이지를 읽는 조사, 조사해서 문서로 만드는 일처럼 몇 분 걸릴 일은 "
+    f"직접 찾기 시작하지 말고 {START_JOB} 으로 맡긴 뒤 시작했다고 바로 답한다. "
+    "검색 몇 번으로 답할 수 있는 질문은 맡기지 않고 바로 답한다. "
+    "맡긴 일이 어떻게 됐는지 물으면 다시 찾지 말고 list_background_jobs 로 본다."
+)
+JOB_NOTE = (
+    "[맡긴 일] 사용자가 맡기고 자리를 비운 일이다. 앞선 대화는 보이지 않으므로 아래 지시만 보고 한다. "
+    "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답만 사용자에게 가므로 "
+    "거기에 결과를 모두 적는다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 "
+    "더 할 수 없을 때만 ask_user 로 묻는다."
+)
+
+STATUS_LABELS = {
+    s.TaskStatus.QUEUED: "순서를 기다리는 중",
+    s.TaskStatus.RUNNING: "하는 중",
+    s.TaskStatus.WAITING_APPROVAL: "사용자의 승인을 기다리는 중",
+    s.TaskStatus.COMPLETED: "마침",
+    s.TaskStatus.FAILED: "끝내지 못함",
+    s.TaskStatus.CANCELED: "취소함",
+}
+FINISHED = (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED)
+
+
+@dataclass
+class JobOrigin:
+    """지금 답하고 있는 대화. 맡긴 일은 시작할 때의 이 상태를 이어받는다."""
+
+    conversation_id: str
+    message_id: str
+    known: KnownAddresses
+    read_untrusted: bool = False
+
+
+# 사용자와 대화하며 답하는 동안에만 있다. 예약 실행과 맡긴 일에서는 새 일을 맡길 수 없다.
+job_origin: ContextVar[JobOrigin | None] = ContextVar("job_origin", default=None)
+
+
+@dataclass
+class Job:
+    # 태스크 id 와 같다.
+    id: str
+    title: str
+    instructions: str
+    origin: JobOrigin
+    run: asyncio.Task[None] | None = None
+    # 승인받은 일을 실행하거나 결과를 저장하는 동안 잡는다. 그 사이에는 취소하지 않는다.
+    busy: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 지금 쓰는 툴 (목록에 보인다)
+    doing: str = ""
+    # 사용자에게 물을 것이 있어 멈췄으면 그 질문
+    question: str = ""
+
+    @property
+    def prompt(self) -> str:
+        return f"{JOB_NOTE}\n\n{self.instructions}"
+
+    async def _ask(self, arguments: dict[str, Any]) -> str:
+        self.question = _text(arguments, "question")
+        return "이 질문과 지금까지 확인한 것을 답으로 적고 끝내세요. 사용자가 답하면 새로 이어서 합니다."
+
+    def ask_tool(self) -> Tool:
+        return Tool(
+            ToolSpec(
+                "ask_user",
+                "사용자만 아는 것이 없어 더 할 수 없을 때 물을 것을 남기고 일을 멈춘다. 찾아보면 알 수 있거나 "
+                "무난하게 정할 수 있는 것은 묻지 않는다.",
+                {
+                    "type": "object",
+                    "properties": {"question": {"type": "string", "description": "한 번에 물을 것 전부"}},
+                    "required": ["question"],
+                },
+            ),
+            s.RiskLevel.LOW,
+            self._ask,
+            title="물어보기",
+        )
+
+    def record(self, reply: str) -> str:
+        """대화에 남길 툴 기록. 결과에 적은, 실제로 본 링크는 다음 답에서 바로 열 수 있다."""
+        links = [url for url in find_addresses(reply) if not self.origin.known.made_up(url)]
+        page = {"title": self.title, "links": [{"url": url} for url in dict.fromkeys(links)]}
+        return f"{JOB_RECORD}: {json.dumps(page, ensure_ascii=False)}"
+
+
+def work_conversation_id(task_id: str) -> str:
+    """일을 하는 동안만 쓰는 대화. 재시작한 뒤에도 태스크에서 찾아 지울 수 있게 정한다."""
+    return f"work_{task_id}"
+
+
+def job_report(title: str, body: str, *, failure: str = "", question: str = "") -> str:
+    """대화에 남길 결과. 다른 이야기를 하는 중에도 무엇의 결과인지 알 수 있게 제목을 붙인다."""
+    if failure:
+        head, first = "맡기신 일을 끝내지 못했습니다", failure
+    elif question:
+        head, first = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다", question
+    else:
+        head, first = "맡기신 일을 마쳤습니다", ""
+    return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
+
+
+async def executed_before(store: Store, task_id: str) -> str:
+    """멈춘 일이 그전에 승인받아 실행한 것. 되돌리지 않으므로 알린다."""
+    done = [
+        approval.summary
+        for approval in await store.list_approvals(s.ApprovalStatus.APPROVED)
+        if approval.task_id == task_id and approval.execution == "succeeded"
+    ]
+    return f"멈추기 전에 승인받아 실행한 일: {', '.join(done)}" if done else ""
+
+
+def _text(arguments: dict[str, Any], name: str) -> str:
+    value = arguments.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{name} 을 적어 주세요")
+    return value.strip()
+
+
+class BackgroundJobs:
+    """맡긴 일을 받은 순서대로, 정한 개수까지만 함께 실행한다."""
+
+    def __init__(
+        self,
+        store: Store,
+        publish: Callable[[str, dict[str, Any]], Awaitable[None]],
+        spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]],
+        execute: Callable[[Job], Awaitable[None]],
+        max_running: int,
+    ) -> None:
+        self._store = store
+        self._publish = publish
+        self._spawn = spawn
+        self._execute = execute
+        self._max_running = max_running
+        self._slots = asyncio.Semaphore(max_running)
+        self._jobs: dict[str, Job] = {}
+
+    async def _run(self, job: Job) -> None:
+        try:
+            async with self._slots:
+                await self._execute(job)
+        finally:
+            self._jobs.pop(job.id, None)
+
+    async def start(self, arguments: dict[str, Any]) -> str:
+        origin = job_origin.get()
+        if origin is None:
+            raise ToolError("여기서는 일을 따로 맡길 수 없습니다. 직접 하세요")
+        title = " ".join(_text(arguments, "title").split())[:TITLE_MAX_CHARS]
+        instructions = _text(arguments, "instructions")
+        if len(self._jobs) >= MAX_UNFINISHED:
+            raise ToolError(f"끝나지 않은 일이 {MAX_UNFINISHED}개입니다. 끝나거나 취소한 뒤에 맡기세요")
+        task = await self._store.create_task(
+            kind="background", conversation_id=origin.conversation_id, title=title
+        )
+        job = Job(task.id, title, instructions, deepcopy(origin))
+        self._jobs[job.id] = job
+        waits = len(self._jobs) > self._max_running
+        await self._publish("task.updated", {"task": task.model_dump(mode="json")})
+        job.run = self._spawn(self._run(job))
+        return (
+            f"{'앞선 일이 끝나면 시작합니다' if waits else '시작했습니다'} (job_id: {job.id}). "
+            "끝나면 결과가 이 대화에 올라오고 알림이 갑니다. 여기서는 더 찾지 말고, 무엇을 맡았는지만 짧게 답하세요."
+        )
+
+    async def list(self, _arguments: dict[str, Any]) -> str:
+        lines = []
+        for task in await self._store.list_tasks(kind="background", limit=LIST_LIMIT):
+            state = STATUS_LABELS[task.status]
+            job = self._jobs.get(task.id)
+            if job is not None and job.doing and task.status == s.TaskStatus.RUNNING:
+                state += f", {job.doing}"
+            if task.status == s.TaskStatus.FAILED:
+                state += f", {task.error}"
+            at = f"{task.created_at.astimezone(DISPLAY_ZONE):%m-%d %H:%M}"
+            lines.append(f"- {task.id} ({at} 시작): {task.title} → {state}")
+        return "\n".join(lines) or "맡은 일이 없습니다"
+
+    async def cancel(self, arguments: dict[str, Any]) -> str:
+        job = self._jobs.get(_text(arguments, "job_id"))
+        if job is None or job.run is None:
+            raise ToolError("하고 있는 일 중에 그런 id 가 없습니다. list_background_jobs 로 확인하세요")
+        if job.busy.locked():
+            raise ToolError("승인받은 일을 실행하거나 결과를 정리하는 중이라 지금은 멈출 수 없습니다")
+        async with job.busy:
+            task = await self._store.get_task(job.id)
+            if task is None or task.status in FINISHED:
+                raise ToolError("이미 끝났습니다. 결과는 맡긴 대화에 있습니다")
+            if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
+                await self._withdraw(task.approval_id)
+            job.run.cancel()
+            await asyncio.wait({job.run})
+            task = await self._store.update_task(
+                job.id, status=s.TaskStatus.CANCELED, error="사용자가 취소했습니다"
+            )
+        await self._publish("task.updated", {"task": task.model_dump(mode="json")})
+        done = await executed_before(self._store, job.id)
+        return "\n".join(filter(None, [f"취소했습니다: {job.title}", done]))
+
+    async def _withdraw(self, approval_id: str) -> None:
+        """기다리던 승인 카드를 닫는다. 나중에 눌러도 실행되지 않는다."""
+        try:
+            approval = await self._store.decide_approval(
+                approval_id, "reject", "맡긴 일을 취소했습니다"
+            )
+        except ApprovalExpired:
+            return
+        except ApprovalAlreadyDecided:
+            raise ToolError("방금 사용자가 승인 요청에 답했습니다. 잠시 뒤 다시 확인하세요") from None
+        await self._publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
+
+    def tools(self) -> list[Tool]:
+        return [
+            Tool(
+                ToolSpec(
+                    START_JOB,
+                    "몇 분 걸릴 일을 뒤에서 시작하고 바로 대화로 돌아온다. 여러 제품, 업체, 장소를 하나씩 찾아 "
+                    "견주는 조사, 많은 페이지를 읽고 정리하는 일, 조사해서 문서로 만드는 일에 쓴다. 날씨, 뉴스, "
+                    "가게 하나의 영업시간처럼 검색 몇 번이면 되는 질문과 일정, 메일, 기억처럼 한 번에 끝나는 일에는 "
+                    "쓰지 않는다. 뒤에서는 이 대화를 볼 수 없으므로 필요한 것을 instructions 에 모두 적는다. 맡긴 "
+                    "일이 물어본 것에 사용자가 답했으면, 그때까지의 결과와 답을 함께 적어 다시 시작한다.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "description": "무슨 일인지 짧게. 예: 무선 청소기 비교"},
+                            "instructions": {
+                                "type": "string",
+                                "description": "부탁받은 일, 사용자가 말한 조건, 이미 확인한 것과 그 주소, "
+                                "file_id, 원하는 결과의 모양",
+                            },
+                        },
+                        "required": ["title", "instructions"],
+                    },
+                ),
+                s.RiskLevel.LOW,
+                self.start,
+                title="뒤에서 시작하기",
+                changes=True,
+            ),
+            Tool(
+                ToolSpec(
+                    "list_background_jobs",
+                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태를 본다. 맡긴 일이 어떻게 "
+                    "됐는지 물으면 짐작하지 말고 여기서 확인한다.",
+                    {"type": "object", "properties": {}},
+                ),
+                s.RiskLevel.LOW,
+                self.list,
+                title="맡은 일 보기",
+            ),
+            Tool(
+                ToolSpec(
+                    "cancel_background_job",
+                    "뒤에서 하고 있거나 순서를 기다리는 일을 멈춘다. 이미 실행한 것은 되돌리지 않는다.",
+                    {
+                        "type": "object",
+                        "properties": {"job_id": {"type": "string", "description": "task_ 로 시작하는 id"}},
+                        "required": ["job_id"],
+                    },
+                ),
+                s.RiskLevel.LOW,
+                self.cancel,
+                title="맡은 일 취소하기",
+                changes=True,
+            ),
+        ]
