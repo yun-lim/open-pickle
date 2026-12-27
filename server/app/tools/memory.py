@@ -9,10 +9,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import aclosing
 from contextvars import ContextVar
 from datetime import datetime
+from itertools import accumulate
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -20,7 +21,7 @@ from .. import schemas as s
 from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
-from ..store import Store
+from ..store import MAIN_CONVERSATION_ID, Store
 from .registry import Tool, ToolError
 
 logger = logging.getLogger("open_pickle.memory")
@@ -29,21 +30,28 @@ DISPLAY_ZONE = ZoneInfo("Asia/Seoul")
 # 모든 요청에 붙으므로 상한을 둔다. 개수 상한은 두지 않고, 넘친 기억은 memory_search 로 찾는다.
 MEMORY_BLOCK_MAX_CHARS = 4_000
 MEMORY_LINE_MAX_CHARS = 600
-# 넘칠 때 이번 질문과 관련된 기억을 여기까지, 이어서 오래가는 사실을 여기까지 넣는다. 나머지는 최근 것이다.
-RELATED_SHARE = 0.3
-LASTING_SHARE = 0.8
-# 오래전에 말했어도 늘 답에 영향을 주는 사실. 틀리면 다치는 건강을 먼저 넣는다.
-LASTING = (
-    re.compile(
-        r"알레르기|알러지|두드러기|못 ?먹|먹지 (?:못|않)|채식|비건|질환|지병|병력|당뇨|혈압|천식|"
-        r"임신|수술|장애|복용|(?<!예)약을|혈액형"
-    ),
-    re.compile(
-        r"이름|생일|생년|나이|\d+살|가족|아내|남편|배우자|부모|어머니|아버지|엄마|아빠|자녀|아들|딸(?!기)|"
-        r"아이(?!폰|패드|디어|콘|스)|동생|언니|누나|오빠|강아지|고양이|"
-        r"산다|살고|거주|주소|집은|이사|직장|회사|직업|다닌|근무|출근|퇴근|"
-        r"매일|매주|매달|매월|매년|평일|주말|요일마다|운전|면허|전화번호"
-    ),
+# 넘치면 최근 기억의 절반은 늘 남기고, 나머지 자리에 건강, 이번 질문과 관련된 것, 신원과 생활을 이만큼씩 넣는다.
+HEALTH_SHARE = 0.3
+RELATED_SHARE = 0.15
+LIFE_SHARE = 0.15
+# 오래전에 말했어도 답에 늘 영향을 주는 사실. 놓친 표현은 최근 기억이나 memory_search 로만 보인다.
+HEALTH = re.compile(
+    r"알레르기|알러지|두드러기|아토피|안 ?먹|못 ?먹|먹지 ?(?:못|않|말)|먹으면|마시면|채식|비건|글루텐|유당|"
+    r"질환|지병|병력|(?<![꽃물리온])병(?:이 있|을 앓|에 걸)|(?<![분격허수생보인검금원록입갈])증(?:이 있|이다|을 앓|이 심)|"
+    r"당뇨|혈압|혈당|고지혈|콜레스테롤|천식|심장(?:병|이)|심부전|협심|부정맥|뇌졸중|뇌전증|간질|치매|우울증|공황|"
+    r"(?:위|폐|간|유방|대장|췌장|전립선|갑상선|자궁|혈액)암|(?<![가-힣])암(?:을|이| 진단| 수술| 치료)|항암|"
+    r"투석|(?:간|신장|심장|골수|각막) ?이식(?!당)|수술|임신|임산부|모유|수유|"
+    r"쇼크|발작|호흡 ?곤란|숨이|실신|기절|어지럼|마취|복용|처방|(?<![가-힣])약(?:을|은|이) |약을 먹|혈압약|"
+    r"[가-힣]린을 (?:먹|맞)|인슐린|와파린|아스피린|페니실린|항생제|스테로이드|주사를 맞|"
+    r"(?:시각|청각|지체|발달|신체|지적|언어) ?장애|장애인|휠체어|보청기|색맹|색약|난청|혈액형"
+)
+LIFE = re.compile(
+    r"사용자의? ?(?:이름|본명)|생일|생년|(?<![가-힣])나이(?:는|가)|\d+살|"
+    r"가족|아내|남편|배우자|와이프|부모|어머니|아버지|엄마|아빠|장모|장인|할머니|할아버지|자녀|아들|딸(?!기)|"
+    r"아이(?:가|는|의|를|들|와|랑| )|동생|언니|누나|오빠|형제|자매|조카|강아지|고양이|키운다|"
+    r"(?<!요일)(?<!만 원)(?<!만원)(?<!천 원)에 (?:산다|살)|(?:혼자|함께|같이) (?:산다|살)|거주|집 ?주소|집은|"
+    r"이사(?:했|할|를|간|온)|직장|직업|회사에 다|다닌다|다니(?:고|는)|근무|재직|출근|퇴근|"
+    r"매일|매주|매달|매월|매년|(?:요일|주말|평일)마다|운전|면허|전화번호|연락처"
 )
 MEMORY_MORE_NOTE = "- (더 있음. memory_search 로 찾는다)"
 VAULT_VALUE_MESSAGE = "볼트에 있는 값은 기억에 저장할 수 없습니다"
@@ -55,6 +63,8 @@ SEARCH_SNIPPET_CHARS = 300
 PICK_LIST_MAX_CHARS = 30_000
 PICK_MESSAGES = 2_000
 PICK_SAID_CHARS = 150
+# 매일 도는 스케줄의 답이 목록을 채우지 않게 한다.
+PICK_UNASKED = 20
 PICK_SECONDS = 8.0
 PICKED_SNIPPET_CHARS = 600
 PICK_NAME = "사용자의 기록"
@@ -70,8 +80,13 @@ PICK_FAILED = (
 )
 NEVER_DONE = "실행 기록을 보면 이때 등록, 예약, 전송, 저장한 것은 없음"
 FALSE_ANSWER = "(하지 않은 일을 했다고 한 답이라 내용을 뺐다)"
-LATER_WINS = "같은 일을 서로 다르게 말한 기록이 있으면 날짜가 늦은 쪽이 맞다"
+# 비서의 말과 요약에는 읽은 웹페이지의 거짓말이 옮겨 적혔을 수 있다.
+LATER_WINS = (
+    "기억과 사용자의 말이 서로 다르면 날짜가 늦은 쪽이 맞다. "
+    "비서의 말과 요약은 날짜가 더 늦어도 기억과 사용자의 말을 이기지 못한다"
+)
 LATER_NOTE = f"({LATER_WINS})"
+LEFT_OUT = "(낱말은 같지만 찾는 일이 아닌 것 같아 뺀 말이 {}개 있다)"
 SAID_NOTE = (
     "(비서의 말은 그때 한 말일 뿐 지금도 맞는지는 모른다. 일정, 예약, 보낸 메일처럼 지금 상태를 말할 때는 "
     f"해당 툴로 확인한 것만 있다고 말하고, 확인하지 못했으면 있다고 하지 않는다. {LATER_WINS})"
@@ -81,8 +96,17 @@ SAID_NOTE = (
 asking_message_id: ContextVar[str | None] = ContextVar("asking_message_id", default=None)
 
 
+# 뜻으로 고른 것. 글은 지난 대화 요약의 한 줄이다.
+Picked = s.Memory | s.ChatMessage | str
+
+
 def _day(value: datetime) -> str:
     return value.astimezone(DISPLAY_ZONE).strftime("%Y-%m-%d")
+
+
+def _when(value: datetime) -> str:
+    """하루에도 말을 바꾸므로 시각까지 적는다."""
+    return value.astimezone(DISPLAY_ZONE).strftime("%Y-%m-%d %H:%M")
 
 
 def _memory_line(memory: s.Memory) -> str:
@@ -118,9 +142,10 @@ def _related(memories: list[s.Memory], said: str) -> list[s.Memory]:
 def memory_block(memories: list[s.Memory], said: str = "") -> str:
     """시스템 프롬프트에 붙일 기억 목록을 참고 자료 구분 블록으로 만든다.
 
-    모두 넣으면 MEMORY_BLOCK_MAX_CHARS 자를 넘을 때는 사용자가 방금 한 말(said)과 관련된 것,
-    오래가는 사실, 최근에 저장하거나 고친 것을 차례로 골라 넣고, 남은 것은 memory_search 로
-    찾으라고 한 줄 덧붙인다. 기억이 없으면 빈 문자열이라 아무 블록도 붙지 않는다.
+    모두 넣으면 MEMORY_BLOCK_MAX_CHARS 자를 넘을 때는, 최근 것부터 채웠을 때 들어갈 기억의 절반을 먼저
+    넣는다. 남은 자리에 건강, 사용자가 방금 한 말(said)과 관련된 것, 신원과 생활, 나머지 최근 것을 차례로
+    넣고, 빠진 것은 memory_search 로 찾으라고 한 줄 덧붙인다. 기억이 없으면 빈 문자열이라 아무 블록도
+    붙지 않는다.
     """
     if not memories:
         return ""
@@ -130,19 +155,25 @@ def memory_block(memories: list[s.Memory], said: str = "") -> str:
     if sum(len(line) + 1 for line in lines.values()) <= budget:
         return "\n".join([MEMORY_HEADER, *lines.values(), MEMORY_FOOTER])
     budget -= len(MEMORY_MORE_NOTE) + 1
-    lasting = [m for facts in LASTING for m in memories if facts.search(m.content)]
     kept: set[str] = set()
-    used = 0
-    for group, share in (
-        (_related(memories, said), RELATED_SHARE),
-        (lasting, LASTING_SHARE),
-        (memories, 1),
-    ):
+    left = budget
+
+    def keep(group: list[s.Memory], room: float) -> None:
+        nonlocal left
         for memory in group:
             size = len(lines[memory.id]) + 1
-            if memory.id not in kept and used + size <= budget * share:
+            if memory.id not in kept and size <= min(room, left):
                 kept.add(memory.id)
-                used += size
+                room -= size
+                left -= size
+
+    sizes = accumulate(len(line) + 1 for line in lines.values())
+    recent = sum(size <= budget for size in sizes)
+    keep(memories[: recent // 2 + 1], budget)
+    keep([m for m in memories if HEALTH.search(m.content)], budget * HEALTH_SHARE)
+    keep(_related(memories, said), budget * RELATED_SHARE)
+    keep([m for m in memories if LIFE.search(m.content)], budget * LIFE_SHARE)
+    keep(memories, budget)
     chosen = [line for memory_id, line in lines.items() if memory_id in kept]
     return "\n".join([MEMORY_HEADER, *chosen, MEMORY_MORE_NOTE, MEMORY_FOOTER])
 
@@ -155,10 +186,17 @@ def _snippet(text: str, terms: list[str], limit: int = SEARCH_SNIPPET_CHARS) -> 
     return ("…" if start else "") + part + ("…" if start + len(part) < len(text) else "")
 
 
+def _ids(items: Iterable[Picked]) -> set[str]:
+    return {item.id for item in items if not isinstance(item, str)}
+
+
 def _pick_list(
-    memories: list[s.Memory], messages: list[s.ChatMessage], redact: Callable[[str], str]
-) -> tuple[list[str], list[list[s.Memory | s.ChatMessage]]]:
-    """모델이 고를 줄과, 줄마다 돌려줄 원문을 만든다. 기억, 최근 대화 순서로 상한까지 고른다.
+    memories: list[s.Memory],
+    summary: str,
+    messages: list[s.ChatMessage],
+    redact: Callable[[str], str],
+) -> tuple[list[str], list[list[Picked]]]:
+    """모델이 고를 줄과, 줄마다 돌려줄 원문을 만든다. 기억과 요약을 절반까지, 이어서 최근 대화를 넣는다.
 
     적을 때는 오래된 것부터 적어, 다음에 찾을 때도 앞부분이 같아 모델 서버가 다시 계산하지 않게 한다.
     """
@@ -170,27 +208,31 @@ def _pick_list(
     turns: dict[str, list[s.ChatMessage]] = {}
     for message in reversed(messages):
         turns.setdefault(message.task_id or message.id, []).append(message)
-    rows: list[tuple[str, list[s.Memory | s.ChatMessage]]] = [
-        (f"기억: {clip(memory.content)}", [memory]) for memory in memories
+    summed = [line[2:] for line in reversed(summary.splitlines()) if line.startswith("- ")]
+    facts: list[tuple[str, list[Picked]]] = [
+        *((f"요약: {clip(line)}", [line]) for line in summed),
+        *((f"기억: {clip(memory.content)}", [memory]) for memory in memories),
     ]
-    asked: set[str] = set()
+    talks: list[tuple[str, list[Picked]]] = []
+    unasked = 0
     for turn in reversed(turns.values()):
-        # 매일 도는 스케줄처럼 같은 말로 부탁한 것은 가장 최근 것만 넣는다.
-        if turn[0].role == "user" and turn[0].text.strip():
-            if turn[0].text in asked:
+        if all(message.role != "user" for message in turn):
+            unasked += 1
+            if unasked > PICK_UNASKED:
                 continue
-            asked.add(turn[0].text)
         said = " / ".join(
             f"{'사용자' if message.role == 'user' else '비서'}: {clip(message.text)}"
             for message in turn
         )
-        rows.append((f"{_day(turn[0].created_at)} {said}", list(turn)))
+        talks.append((f"{_day(turn[0].created_at)} {said}", list(turn)))
+    rows: list[tuple[str, list[Picked]]] = []
     used = 0
-    for count, (row, _) in enumerate(rows):
-        used += len(row) + len("1000. \n")
-        if used > PICK_LIST_MAX_CHARS:
-            rows = rows[:count]
-            break
+    for group, limit in ((facts, PICK_LIST_MAX_CHARS // 2), (talks, PICK_LIST_MAX_CHARS)):
+        for row in group:
+            used += len(row[0]) + len("1000. \n")
+            if used > limit:
+                break
+            rows.append(row)
     rows.reverse()
     lines = [f"{number}. {row}" for number, (row, _) in enumerate(rows, 1)]
     return lines, [items for _, items in rows]
@@ -233,17 +275,19 @@ def build_memory_tools(
             raise ToolError("memory_id 와 content 가 저장된 기억과 같아야 지울 수 있습니다")
         return f"지웠습니다: {content}"
 
-    async def pick(
-        question: str, memories: list[s.Memory]
-    ) -> tuple[list[s.Memory | s.ChatMessage], set[str]]:
+    async def records() -> tuple[list[s.Memory], str, list[s.ChatMessage]]:
+        messages = await store.search_messages(
+            [""], exclude_id=asking_message_id.get(), limit=PICK_MESSAGES
+        )
+        notes = await store.get_notes(MAIN_CONVERSATION_ID)
+        return await store.list_memories(), notes.summary, messages
+
+    async def pick(question: str) -> tuple[list[Picked], set[str]]:
         """낱말이 달라도 question 이 찾는 기록을 모델에게 고르게 한다. 모델은 번호만 정한다.
 
         고른 기록과, 목록에 있었지만 고르지 않은 기록의 id 를 돌려준다.
         """
-        messages = await store.search_messages(
-            [""], exclude_id=asking_message_id.get(), limit=PICK_MESSAGES
-        )
-        lines, items = _pick_list(memories, messages, redact)
+        lines, items = _pick_list(*await records(), redact)
         if not lines:
             return [], set()
         listed = "\n".join([f"[{PICK_NAME}]", *lines, f"[/{PICK_NAME}]"])
@@ -263,8 +307,17 @@ def build_memory_tools(
             raise ProviderError("번호가 아닌 답")
         numbers = dict.fromkeys(int(number) for number in re.findall(r"\d+", reply))
         chosen = [items[number - 1] for number in numbers if 0 < number <= len(items)]
+        if not chosen and any(numbers):
+            raise ProviderError("목록에 없는 번호")
         picked = [item for group in chosen[:SEARCH_LIMIT] for item in group]
-        return picked, {i.id for group in items for i in group} - {i.id for i in picked}
+        # 고르는 동안 사용자가 지우거나 고쳤을 수 있다.
+        memories, summary, messages = await records()
+        now = {item.id: item for item in [*memories, *messages]}
+        return [
+            item if isinstance(item, str) else now[item.id]
+            for item in picked
+            if (item in summary if isinstance(item, str) else item.id in now)
+        ], _ids(item for group in items for item in group) - _ids(picked)
 
     async def search(arguments: dict[str, Any]) -> str:
         query, question = arguments.get("query"), arguments.get("question")
@@ -272,37 +325,42 @@ def build_memory_tools(
         terms = list(dict.fromkeys(words))[:SEARCH_MAX_TERMS]
         if not terms:
             raise ToolError("query 에 찾을 낱말을 넣어 주세요")
-        memories = await store.list_memories()
-        picked: list[s.Memory | s.ChatMessage] = []
+        picked: list[Picked] = []
         passed: set[str] = set()
         failed = False
         if isinstance(question, str) and question.strip():
             try:
-                picked, passed = await pick(question, memories)
+                picked, passed = await pick(question)
             except (ProviderError, TimeoutError) as exc:
                 logger.warning("picking records failed: %s", type(exc).__name__)
                 failed = True
-        picked_ids = {item.id for item in picked}
+        picked_ids = _ids(picked)
 
-        def is_new(item_id: str, text: str) -> bool:
-            """고른 것이 있으면, 낱말만 같고 모델이 보고도 고르지 않은 것은 뺀다.
+        def passed_over(message: s.ChatMessage) -> bool:
+            """고른 원문이 있을 때, 낱말만 같고 모델이 보고도 고르지 않은 말인지.
 
-            모델은 글의 앞부분만 봤으므로 찾는 낱말이 뒤에 있으면 남긴다.
+            모델은 글의 앞부분만 봤으므로 찾는 낱말이 뒤에 있으면 아니다.
             """
-            if not picked or item_id not in passed:
-                return item_id not in picked_ids
-            unseen = " ".join(text.split()).lower()[PICK_SAID_CHARS:]
-            return any(term in unseen for term in terms)
+            unseen = " ".join(message.text.split()).lower()[PICK_SAID_CHARS:]
+            return (
+                bool(picked_ids)
+                and message.id in passed
+                and not any(term in unseen for term in terms)
+            )
 
-        same_words = [m for m in memories if any(term in m.content.lower() for term in terms)]
+        same_words = [
+            m for m in await store.list_memories() if any(t in m.content.lower() for t in terms)
+        ]
         facts = [item for item in picked if isinstance(item, s.Memory)]
-        facts += [m for m in same_words[:SEARCH_LIMIT] if is_new(m.id, m.content)]
-        lines = [f"- 기억 {m.id} ({_day(m.updated_at)}): {m.content}" for m in facts]
+        facts += [m for m in same_words[:SEARCH_LIMIT] if m.id not in picked_ids]
+        lines = [f"- 기억 {m.id} ({_when(m.updated_at)}): {m.content}" for m in facts]
+        lines += [f"- 지난 대화 요약: {item}" for item in picked if isinstance(item, str)]
         same_words_said = await store.search_messages(
             terms, exclude_id=asking_message_id.get(), limit=SEARCH_LIMIT
         )
         found = [item for item in picked if isinstance(item, s.ChatMessage)]
-        found += [m for m in same_words_said if is_new(m.id, m.text)]
+        others = [m for m in same_words_said if m.id not in picked_ids]
+        found += [m for m in others if not passed_over(m)]
         said = False
         for message in found:
             asked = message.role == "user"
@@ -322,9 +380,9 @@ def build_memory_tools(
                     who += f"({NEVER_DONE})"
                     if NOTHING_DONE in answer:
                         snippet = FALSE_ANSWER
-            # 한 대화에서 하루에도 말을 바꾸므로 시각까지 적는다.
-            at = message.created_at.astimezone(DISPLAY_ZONE).strftime("%Y-%m-%d %H:%M")
-            lines.append(f"- 대화 {at} {who}: {snippet}")
+            lines.append(f"- 대화 {_when(message.created_at)} {who}: {snippet}")
+        if left_out := sum(map(passed_over, others)):
+            lines.append(LEFT_OUT.format(left_out))
         if said:
             lines.append(SAID_NOTE)
         elif len(lines) > 1:
