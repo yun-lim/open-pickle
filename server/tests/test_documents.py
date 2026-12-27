@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import time
 
 import pypdfium2
 import pytest
@@ -235,6 +236,27 @@ async def test_only_long_addresses_may_break_inside():
     assert await typeset("`09:00~10:30`") == "<p><code>09:00~10:30</code></p>"
 
 
+JAPANESE_ADDRESS = "大阪府大阪市浪速区難波中二丁目10番70号なんばパークスタワー地下一階南入口"
+
+
+async def test_long_text_without_spaces_may_break_but_not_inside_a_time():
+    assert len(JAPANESE_ADDRESS) == 38
+    assert await typeset(f"곳 {JAPANESE_ADDRESS} 앞") == f"<p>곳 {{{JAPANESE_ADDRESS}}} 앞</p>"
+    assert await typeset("가" * 20) == f"<p>{'가' * 20}</p>"
+    assert await typeset("가" * 21) == f"<p>{{{'가' * 21}}}</p>"
+    joined = "주말과공휴일에는09:00~10:30에만들어갈수있습니다"
+    assert await typeset(joined) == f"<p>{{{joined.replace('09:00~10:30', '[09:00~10:30]')}}}</p>"
+
+
+@pytest.mark.parametrize("text", ["１", "1", "가", "가1", "１~", "٣"])
+@pytest.mark.parametrize("before", ["", "가"])
+async def test_a_long_run_of_one_kind_of_letter_is_typeset_quickly(before, text):
+    content = before + text * (100_000 // len(text) - 1)
+    started = time.perf_counter()
+    await typeset(content)
+    assert time.perf_counter() - started < 3
+
+
 async def test_a_short_row_name_stays_on_one_line():
     body = await typeset("| 항목 | 값 |\n| --- | --- |\n| 셔틀 승차장 | 앞 |\n| 공항에서 시내까지 가는 길 | 뒤 |\n")
     assert '<td class="whole">셔틀 승차장</td>' in body and "<td>공항에서 시내까지 가는 길</td>" in body
@@ -288,6 +310,15 @@ RENTALS = table(
             False,
             ["09:00~10:30"],
         ),
+        # 띄어쓰기 없는 긴 글은 나누고, 옆 칸의 시각은 그대로 둔다.
+        *[
+            (
+                table(["장소", "주소", "시간"], ["난바 파크스", text, "09:00~10:30"]),
+                False,
+                ["난바 파크스", "09:00~10:30"],
+            )
+            for text in (JAPANESE_ADDRESS, "띄어쓰기없이붙여쓴안내문" * 7)
+        ],
         # 글자를 줄이면 세로 쪽에 들어간다.
         (FACILITIES, False, ["가이유칸", "오사카성 천수각", "12월 26~31일", "8:30~20:30", "2,800~3,500엔", "1월 13·14일"]),
         (

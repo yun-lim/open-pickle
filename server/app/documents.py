@@ -42,8 +42,9 @@ _CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
 
 # 태그와 코드는 그대로 두고 그 사이의 글만 고친다.
 _MARKUP = re.compile(r"(<(pre|code)\b.*?</\2>|<[^>]+>)", re.DOTALL)
-# 칸보다 긴 주소만 가운데서 끊을 수 있다.
-_LONG = r"(?P<long>[!-;=?-~]{21,})"
+# 칸보다 긴 웹 주소와, 한글·가나·한자까지 붙여 쓴 긴 글만 가운데서 끊을 수 있다.
+_ADDRESS = r"[!-;=?-~]{21,}"
+_LONG = r"(?P<long>[!-;=?-~가-힣\u3001-\u30ff\u3400-\u9fff\uff01-\uffef]{21,})"
 # 줄 끝에서 나뉘면 잘못 읽는 날짜, 시각, 전화번호, 범위, 금액. 가운뎃점과 물결표는 줄 앞에 오지 않게 앞말에 붙인다.
 _WHOLE = "|".join(
     [
@@ -58,7 +59,9 @@ _WHOLE = "|".join(
         r"\)[가-힣]",
     ]
 )
-_UNBROKEN = re.compile(rf"{_LONG}|(?:{_WHOLE})[·~]?")
+# \d 가 전각 숫자까지 받으면 그것만 길게 이어진 글에서 길이의 제곱으로 느려진다.
+_UNBROKEN = re.compile(rf"{_LONG}|(?:{_WHOLE})[·~]?", re.ASCII)
+_INSIDE_LONG = re.compile(rf"(?P<address>{_ADDRESS})|(?:{_WHOLE})[·~]?", re.ASCII)
 # 표의 첫 칸은 줄의 이름이다. 짧으면 한 줄에 둔다.
 _ROW_NAME = re.compile(r"(<tr>\s*<t[hd])((?: style=\"[^\"]*\")?>)([^<\n]+)(?=</t[hd]>)")
 ROW_NAME_MAX_WIDTH = 16
@@ -149,7 +152,13 @@ def _html(content: str) -> str:
 
 
 def _keep(found: re.Match[str]) -> str:
-    return f'<span class="{"long" if found["long"] else "whole"}">{found[0]}</span>'
+    if not found["long"]:
+        return f'<span class="whole">{found[0]}</span>'
+    # 긴 글에 붙여 쓴 날짜와 시각은 그 안에서도 끊지 않는다.
+    text = _INSIDE_LONG.sub(
+        lambda m: m[0] if m["address"] else f'<span class="whole">{m[0]}</span>', found[0]
+    )
+    return f'<span class="long">{text}</span>'
 
 
 def _rows(content: str) -> list[list[str]]:
