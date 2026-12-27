@@ -47,8 +47,17 @@ ONLINE = re.compile(
     r"(?<![a-z])(?:zoom|google meet|teams|webex|skype)(?![a-z])|https?://",
     re.IGNORECASE,
 )
+# 장소에 붙인 지도 링크. 온라인 회의의 링크와 달리 가야 하는 곳이다.
+MAP_LINK = re.compile(
+    r"https?://(?:naver\.me|kko\.to|kko\.kakao\.com|tmap\.life|maps\.app\.goo\.gl|goo\.gl/maps|maps\.google\.|"
+    r"(?:www\.)?google\.[a-z.]+/maps|(?:[\w-]+\.)*(?:map|place)\.(?:naver|kakao)\.com)\S*",
+    re.IGNORECASE,
+)
 # "강남파이낸스센터 12층" 과 "강남파이낸스센터 7층 회의실" 은 같은 건물이고, "2호점" 과 "3호점" 은 다른 곳이다.
 _ROOM = re.compile(r"\s+(?:지하\s?|B)?\d+\s?층(?:\s.*)?$|\s+\d{3,4}\s?호$|\s+", re.IGNORECASE)
+
+# 자정을 사이에 두어도 이만큼 안에 시작하면 이어지는 일정으로 본다.
+OVERNIGHT = timedelta(hours=3)
 
 Moment = date | datetime
 
@@ -136,13 +145,14 @@ def _show(moment: Moment) -> str:
 
 
 def _must_travel(here: str, there: str) -> bool:
-    if not here.strip() or not there.strip() or ONLINE.search(here.strip()) or ONLINE.search(there.strip()):
+    here, there = (MAP_LINK.sub("", place).strip() for place in (here, there))
+    if not here or not there or ONLINE.search(here) or ONLINE.search(there):
         return False
     return _ROOM.sub("", here) != _ROOM.sub("", there)
 
 
 def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
-    """같은 날 앞 일정과 얼마나 떨어졌거나 겹치는지 적는다. 모델은 이 시간을 자주 틀리게 센다.
+    """앞 일정과 얼마나 떨어졌거나 겹치는지 적는다. 모델은 이 시간을 자주 틀리게 센다.
 
     장소가 다르면 이동 시간은 여기서 모르므로, 늦는지 세어 주는 directions 에 넣을 시각을 함께 적는다.
     """
@@ -154,16 +164,19 @@ def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
         # 두 캘린더에 함께 있는 같은 일정은 한 번만 센다.
         seen.add((begins, ends, shown["title"]))
         place = shown.get("location", "")
-        if before is not None and (before[0] > begins or before[0].date() == begins.date()):
+        if before is not None and (
+            begins - before[0] <= OVERNIGHT or before[0].date() == begins.date()
+        ):
             minutes = round((begins - before[0]).total_seconds() / 60)
             shown["after_previous"] = (
-                f"'{before[1]}' 이 끝나고 {minutes}분 뒤에 시작"
+                f"'{before[1]}' 이 끝난 뒤 빈 시간은 {minutes}분"
                 if minutes >= 0
                 else f"'{before[1]}' 과 시간이 겹침"
             )
             if minutes >= 0 and _must_travel(before[2], place):
-                shown["after_previous"] += (
-                    ". 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
+                shown["after_previous"] = (
+                    f"'{before[1]}' 이 끝난 뒤 이동에 쓸 수 있는 시간은 {minutes}분. "
+                    "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
                     f"leave_at {before[0]:%Y-%m-%dT%H:%M}, arrive_by {begins:%Y-%m-%dT%H:%M} 을 "
                     "넣으면 늦는지 알 수 있음)"
                 )

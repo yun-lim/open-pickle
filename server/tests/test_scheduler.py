@@ -4,13 +4,14 @@ import asyncio
 import functools
 import json
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.main import _recover_tasks
-from app.postgres_store import PostgresStore
+from app.main import _recover_tasks, _run_chat
+from app.postgres_store import PostgresStore, _Transaction
 from app.router import ModelChunk, ProviderError, ToolCall
 from app.scheduler import SchedulerService, compute_next_run_at
 from app.schemas import Schedule, ScheduleType
@@ -18,7 +19,7 @@ from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.registry import ToolError
 
 from .conftest import build_client, needs_postgres
-from .test_runtime import decide, wait_for_task
+from .test_runtime import decide, wait_for_task, wait_until_idle
 
 KST = ZoneInfo("Asia/Seoul")
 SCHEDULES_URL = "/api/v1/schedules"
@@ -92,6 +93,69 @@ def wait_for_outbox(client, count: int, timeout=8) -> list[dict]:
             return items
         time.sleep(0.02)
     raise AssertionError(f"outbox has {len(outbox_items(client))} items, expected {count}")
+
+
+def disconnect(store, times):
+    """처음 times 번은 DB 연결이 끊긴다. Postgres 는 정말로 끊는다."""
+    left = [None] * times
+
+    async def drop():
+        if left:
+            left.pop()
+            if isinstance(store, PostgresStore):
+                await store.pool.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+            raise OSError("DB 연결이 끊김")
+
+    return drop
+
+
+def lose_answer(monkeypatch, store, then=None):
+    """처음 묶어 저장한 것은 남지만, 저장했다는 답을 받기 전에 연결이 끊긴다."""
+    atomic, drop = store.atomic, disconnect(store, times=1)
+    lost = []
+
+    @asynccontextmanager
+    async def saved_then_dropped():
+        async with atomic():
+            yield
+        if then is not None and not lost:
+            await then()
+        lost.append(True)
+        await drop()
+
+    monkeypatch.setattr(store, "atomic", saved_then_dropped)
+
+
+def commit_late(monkeypatch, store):
+    """처음 묶어 저장한 것은 연결이 끊긴 뒤, 다시 저장하는 동안에야 DB 에 남는다."""
+    if not isinstance(store, PostgresStore):
+        pytest.skip("메모리 저장소에는 늦게 남는 저장이 없다")
+    atomic, late = store.atomic, []
+
+    @asynccontextmanager
+    async def saved_later():
+        if late:
+            async with atomic():
+                yield
+            return
+        conn = await store._pool.acquire()
+        transaction = conn.transaction()
+        await transaction.start()
+        token = store._transaction.set(_Transaction(conn))
+        try:
+            yield
+        finally:
+            store._transaction.reset(token)
+
+        async def commit():
+            await asyncio.sleep(0.2)
+            await transaction.commit()
+            await store._pool.release(conn)
+
+        late.append(asyncio.create_task(commit()))
+        raise OSError("DB 연결이 끊김")
+
+    monkeypatch.setattr(store, "atomic", saved_later)
 
 
 # ---------------------------------------------------------------------------
@@ -528,7 +592,136 @@ def test_answer_and_notification_are_there_when_the_run_is_marked_done(client, m
     assert seen == [([done["last_result"]], [done["last_result"]])]
 
 
-def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monkeypatch):
+def test_a_restart_does_not_fail_a_run_that_was_already_told(client, monkeypatch):
+    """알림과 끝났다는 표시는 함께 남는다. 알림만 남으면 다시 켤 때 같은 실행이 실패로도 적힌다."""
+    created = create_schedule(client, title="수동", prompt="안녕")
+    runtime = client.app.state.runtime
+    stopped = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        stopped.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.store, "finish_schedule_run", hang)
+        client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+        client.portal.call(asyncio.wait_for, stopped.wait(), 5)
+        client.portal.call(runtime.stop_background_tasks)
+    client.portal.call(_recover_tasks, runtime)
+    assert client.get(SCHEDULES_URL).json()["items"][0]["last_status"] == "failed"
+    assert outbox_items(client) == []
+
+
+def endings(client):
+    log = client.portal.call(client.app.state.runtime.store.list_audit)
+    return [entry["action"] for entry in log if entry["action"] == "schedule.completed"]
+
+
+@pytest.mark.parametrize("cut", ["add_outbox", "finish_schedule_run", lose_answer, commit_late])
+def test_a_run_is_told_once_even_if_the_database_drops_while_ending_it(client, monkeypatch, cut):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    created = create_schedule(client, title="브리핑", prompt="안녕")
+    runtime = client.app.state.runtime
+    store, publish = runtime.store, runtime.publish
+    live = []
+
+    async def watched(kind, data):
+        if kind in ("notification.created", "schedule.updated"):
+            live.append((kind, data.get("notified")))
+        await publish(kind, data)
+
+    if callable(cut):
+        cut(monkeypatch, store)
+    else:
+        step, drop = getattr(store, cut), disconnect(store, times=2)
+
+        async def dropping(*args, **fields):
+            await drop()
+            return await step(*args, **fields)
+
+        monkeypatch.setattr(store, cut, dropping)
+    monkeypatch.setattr(runtime, "publish", watched)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    done = wait_for_schedule(client, created["id"], "completed")
+    wait_until_idle(client)
+    assert [item["body"] for item in outbox_items(client)] == [done["last_result"]]
+    assert live == [("notification.created", None), ("schedule.updated", True)]
+    assert len(endings(client)) == 1
+
+
+@pytest.mark.parametrize(
+    ("step", "status"),
+    [
+        ("get_task", "completed"),
+        ("get_schedule", "completed"),
+        ("move_task_messages", "completed"),
+        ("list_messages", "completed"),
+        ("delete_conversation", "completed"),
+        ("add_message", "failed"),
+        ("delete_conversation", "failed"),
+    ],
+)
+def test_a_run_is_shown_and_told_once_even_if_the_database_drops_after_it(
+    client, monkeypatch, step, status
+):
+    """running 으로 남으면 다시 켤 때까지 다음 실행도 하지 않는다."""
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    created = create_schedule(client, title="브리핑", prompt="안녕")
+    runtime = client.app.state.runtime
+    run, call_step, publish = _run_chat, getattr(runtime.store, step), runtime.publish
+    drop = disconnect(runtime.store, times=1)
+    live = []
+
+    async def saved_then_dropped(*args, **fields):
+        saved = await call_step(*args, **fields)
+        await drop()
+        return saved
+
+    async def answered(*args, **fields):
+        answer = await run(*args, **fields) if status == "completed" else None
+        monkeypatch.setattr(runtime.store, step, saved_then_dropped)
+        if answer is None:
+            raise RuntimeError("답하지 못함")
+        return answer
+
+    async def watched(kind, data):
+        if kind == "chat.completed" and data["conversation_id"] == MAIN_CONVERSATION_ID:
+            live.append(data["text"])
+        await publish(kind, data)
+
+    monkeypatch.setattr("app.main._run_chat", answered)
+    monkeypatch.setattr(runtime, "publish", watched)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    wait_until_idle(client)
+    wait_for_schedule(client, created["id"], status)
+    page = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID}
+    ).json()
+    shown = [item["text"] for item in page["items"] if item["role"] == "assistant"]
+    assert len(shown) == len(outbox_items(client)) == 1
+    assert live == shown
+
+
+def test_a_lost_answer_does_not_end_the_next_run(client, monkeypatch):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    created = create_schedule(client, title="브리핑", prompt="안녕", interval_seconds=60)
+    store = client.app.state.runtime.store
+
+    async def next_run_starts():
+        now = datetime.now(UTC)
+        await store.update_schedule(created["id"], next_run_at=now)
+        assert await store.claim_due_schedule(now)
+
+    lose_answer(monkeypatch, store, next_run_starts)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    wait_for_outbox(client, 1)
+    wait_until_idle(client)
+    assert client.get(f"{SCHEDULES_URL}/{created['id']}").json()["last_status"] == "running"
+    assert len(outbox_items(client)) == len(endings(client)) == 1
+
+
+@pytest.mark.parametrize("step", ["move_task_messages", "add_outbox"])
+def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monkeypatch, step):
     created = create_schedule(client, title="수동", prompt="안녕")
     store = client.app.state.runtime.store
 
@@ -536,7 +729,7 @@ def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monke
         raise RuntimeError("옮기지 못했다")
 
     with monkeypatch.context() as patch:
-        patch.setattr(store, "move_task_messages", broken)
+        patch.setattr(store, step, broken)
         client.post(f"{SCHEDULES_URL}/{created['id']}/run")
         first = wait_for_schedule(client, created["id"], "completed")
     assert outbox_items(client) == []
