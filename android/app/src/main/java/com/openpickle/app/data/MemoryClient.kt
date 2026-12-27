@@ -69,7 +69,8 @@ internal class MemoryClient(
     client: OkHttpClient = OkHttpClient(),
 ) {
     private val http = client.newBuilder().callTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .freshConnections().build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun list(): MemoryListState {

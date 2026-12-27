@@ -24,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.ConnectorClient
+import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.MemoryClient
@@ -33,6 +35,7 @@ import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
+import com.openpickle.app.ui.GoogleSheet
 import com.openpickle.app.ui.NotificationRow
 import com.openpickle.app.ui.VaultInputDialog
 import com.openpickle.app.ui.MemorySheet
@@ -52,6 +55,9 @@ class MainActivity : ComponentActivity() {
 
     /** 알림을 눌러 보려는 답의 태스크. 채팅 화면이 찾아 보여 주면 비운다. */
     private var openedTask by mutableStateOf<String?>(null)
+
+    /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
+    private var openedHandover by mutableStateOf<String?>(null)
     private var openSettingsIfDenied = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -66,7 +72,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        readNotice(intent)
+    }
+
+    private fun readNotice(intent: Intent) {
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
+        openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
     }
 
     override fun onStart() {
@@ -139,7 +150,7 @@ class MainActivity : ComponentActivity() {
         // 대화가 여럿이던 때 이 기기에 적어 둔 대화 제목과 id 를 지운다.
         deleteSharedPreferences("chat_session")
         if (savedInstanceState == null) {
-            openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
+            readNotice(intent)
             if (store.load() != null) offerNotificationsOnce()
         }
 
@@ -151,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     var enteringVault by remember { mutableStateOf(false) }
                     var viewingSchedules by remember { mutableStateOf(false) }
                     var viewingMemories by remember { mutableStateOf(false) }
+                    var viewingGoogle by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
 
@@ -161,10 +173,13 @@ class MainActivity : ComponentActivity() {
                         }
                         ChatScreen(
                             apiClient = apiClient,
+                            handoverClient = remember { HandoverClient(active) },
                             onOpenSettings = { editing = true },
                             modifier = Modifier.safeDrawingPadding(),
                             openTask = openedTask,
                             onTaskOpened = { openedTask = null },
+                            openHandover = openedHandover,
+                            onHandoverOpened = { openedHandover = null },
                         )
                     }
 
@@ -177,6 +192,9 @@ class MainActivity : ComponentActivity() {
                     } else if (viewingMemories) {
                         val memories = remember(active) { MemoryClient(active) }
                         MemorySheet(memories) { viewingMemories = false }
+                    } else if (viewingGoogle) {
+                        val connectors = remember(active) { ConnectorClient(active) }
+                        GoogleSheet(connectors) { viewingGoogle = false }
                     } else if (editing) {
                         ConnectionSettingsDialog(
                             current = saved,
@@ -195,6 +213,10 @@ class MainActivity : ComponentActivity() {
                             onOpenSchedules = if (saved == null) null else ({
                                 editing = false
                                 viewingSchedules = true
+                            }),
+                            onOpenGoogle = if (saved == null) null else ({
+                                editing = false
+                                viewingGoogle = true
                             }),
                             onOpenVault = {
                                 editing = false

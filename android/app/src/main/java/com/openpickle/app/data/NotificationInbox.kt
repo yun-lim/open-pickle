@@ -7,7 +7,7 @@ import java.time.format.DateTimeParseException
 import java.util.UUID
 import kotlinx.serialization.json.JsonPrimitive
 
-internal enum class NoticeKind { Approval, Reminder, Answer }
+internal enum class NoticeKind { Approval, Handover, Reminder, Answer }
 
 /** 폰 알림으로 띄울 내용. */
 internal data class Notice(
@@ -18,6 +18,7 @@ internal data class Notice(
     val conversationId: String? = null,
     val approvalId: String? = null,
     val expiresAt: Instant? = null,
+    val handoverId: String? = null,
     /** 이 알림을 만든 일. 알림을 누르면 채팅에서 같은 일의 답을 찾아 보여 준다. */
     val taskId: String? = null,
 )
@@ -36,6 +37,7 @@ internal class NotificationInbox(
     private val state: InboxState,
     private val fetch: suspend (sinceId: String?, limit: Int) -> RuntimeApiClient.OutboxNotificationList,
     private val pendingApprovals: suspend () -> List<RuntimeApiClient.ApprovalDto>,
+    private val waitingHandovers: suspend () -> List<Handover> = { emptyList() },
 ) {
     suspend fun sync(show: (Notice) -> Unit) {
         // 알림을 처음 켰을 때 지난 알림을 한꺼번에 띄우지 않는다.
@@ -48,7 +50,8 @@ internal class NotificationInbox(
                 } else {
                     emptyMap()
                 }
-                items.mapNotNull { notice(it, pending) }.forEach(show)
+                val waiting = if (items.any { it.kind == HANDOVER }) waitingHandovers() else emptyList()
+                items.mapNotNull { notice(it, pending, waiting) }.forEach(show)
             }
             items.lastOrNull()?.let { state.cursor = it.id }
         } while (items.size == PAGE_SIZE)
@@ -58,25 +61,40 @@ internal class NotificationInbox(
     private fun notice(
         item: RuntimeApiClient.OutboxNotificationDto,
         pending: Map<String, RuntimeApiClient.ApprovalDto>,
+        waiting: List<Handover>,
     ): Notice? {
+        if (item.kind == HANDOVER) {
+            // 이미 끝났거나 시간이 지난 것은 띄우지 않는다.
+            val id = (item.payload["handover_id"] as? JsonPrimitive)?.content
+            val handover = waiting.firstOrNull { it.id == id } ?: return null
+            return Notice(
+                item.id, NoticeKind.Handover, item.title, item.body,
+                expiresAt = instant(handover.expiresAt), handoverId = handover.id,
+            )
+        }
         val conversationId = (item.payload["conversation_id"] as? JsonPrimitive)?.content
         if (item.approvalId != null) {
             // 이미 처리했거나 만료된 승인은 띄우지 않는다.
             val approval = pending[item.approvalId] ?: return null
-            val expiresAt = try {
-                OffsetDateTime.parse(approval.expiresAt).toInstant()
-            } catch (_: DateTimeParseException) {
-                null
-            }
-            return Notice(item.id, NoticeKind.Approval, item.title, item.body, approvalId = approval.id, expiresAt = expiresAt)
+            return Notice(
+                item.id, NoticeKind.Approval, item.title, item.body,
+                approvalId = approval.id, expiresAt = instant(approval.expiresAt),
+            )
         }
         val kind = if ("schedule_id" in item.payload) NoticeKind.Reminder else NoticeKind.Answer
         val taskId = (item.payload["task_id"] as? JsonPrimitive)?.content
         return Notice(item.id, kind, item.title.removePrefix("스케줄 · "), item.body, conversationId, taskId = taskId)
     }
 
+    private fun instant(text: String): Instant? = try {
+        OffsetDateTime.parse(text).toInstant()
+    } catch (_: DateTimeParseException) {
+        null
+    }
+
     companion object {
         const val PAGE_SIZE = 50
+        private const val HANDOVER = "browser_handover"
     }
 }
 

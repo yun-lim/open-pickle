@@ -12,6 +12,8 @@ app/src/main/java/com/openpickle/app/
 ├── ui/ChatScreen.kt               하나뿐인 채팅 + 승인 카드(승인/거절)
 ├── data/ConnectionSettings.kt     서버 주소·토큰 검증과 저장
 ├── ui/ConnectionSettingsDialog.kt 서버 연결 설정 창
+├── ui/ScheduleListDialog.kt       스케줄 목록, 켜고 끄기, 지우기, 지금 실행 (입력은 ScheduleEditor.kt)
+├── ui/GoogleSheet.kt              Google 계정 연결 상태, 브라우저로 연결, 해제
 └── ui/Voice.kt                    받아쓰기
 ```
 
