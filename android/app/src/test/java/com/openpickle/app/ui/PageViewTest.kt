@@ -46,6 +46,7 @@ class PageViewTest {
         val opposite = most.zoomed(Offset(500f, 800f), Offset(-99_999f, -99_999f), 1f)
         assertAt(1f, 1f, opposite.ratioAt(Offset(1000f, 1600f)))
         assertEquals(page.origin, corner.zoomed(Offset(10f, 10f), Offset.Zero, 0.01f).origin)
+        assertEquals(most, most.zoomed(Offset.Unspecified, Offset.Zero, 2f))
     }
 
     @Test fun `the keyboard keeps the size and reveals the touched field`() {
@@ -56,6 +57,9 @@ class PageViewTest {
         // 이미 보이는 칸이면 그림을 옮기지 않는다.
         assertEquals(page.origin, page.resized(Size(1000f, 600f), Offset(0.5f, 0.1f)).origin)
         assertEquals(page, typing.resized(Size(1000f, 1600f), low))
+        // 크기가 그대로면 사용자가 옮겨 둔 자리를 지킨다.
+        val moved = page.zoomed(Offset(500f, 0f), Offset.Zero, 3f)
+        assertEquals(moved, moved.resized(moved.area, low))
     }
 
     @Test fun `one finger taps scrolls or drags`() {

@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import com.openpickle.app.data.HandoverInput
 import kotlin.math.abs
 import kotlin.math.min
@@ -29,6 +30,7 @@ internal data class PageView(
 
     /** [touched] 는 마지막으로 누른 자리(비율)다. 칸이 줄어 가려졌으면 보이게 옮긴다. */
     fun resized(area: Size, touched: Offset?): PageView {
+        if (area == this.area) return this
         val next = copy(area = area, tallest = if (area.width == this.area.width) maxOf(tallest, area.height) else area.height)
         val y = touched?.let { next.origin.y + it.y * next.size.height }
         if (y == null || y in 0f..area.height) return next.placed()
@@ -37,6 +39,8 @@ internal data class PageView(
 
     /** 두 손가락의 가운데 [center] 를 붙잡은 채 [pan] 만큼 옮기고 [by] 배로 키운다. */
     fun zoomed(center: Offset, pan: Offset, by: Float): PageView {
+        // 손가락이 한꺼번에 바뀐 순간에는 가운데를 알 수 없다.
+        if (!center.isSpecified) return this
         val next = (scale * by).coerceIn(1f, MAX_SCALE)
         return copy(scale = next, origin = center + pan - (center - origin) * (next / scale)).placed()
     }

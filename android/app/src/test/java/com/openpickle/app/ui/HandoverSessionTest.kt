@@ -101,7 +101,7 @@ class HandoverSessionTest {
         advanceTimeBy(1_001)
         assertNotNull(session.problem)
         assertNotNull(session.frame)
-        session.send(HandoverInput.Back)
+        assertFalse(session.send(HandoverInput.Back))
         runCurrent()
         assertTrue(inputs().isEmpty())
         status = { 200 }

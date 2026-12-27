@@ -133,10 +133,13 @@ internal class HandoverSession(
 
     private class Step(val failed: String, val run: suspend () -> HandoverReply<Any>)
 
-    fun send(input: HandoverInput) {
-        if (!ready) return
+    /** 지금 보낼 수 없으면 false 다. */
+    fun send(input: HandoverInput): Boolean {
+        if (!ready) return false
         notice = null
-        steps.trySend(Step("전달됐는지 확인하지 못했습니다. 화면을 보고 이어서 해 주세요.") { client.send(id, input) })
+        return steps.trySend(
+            Step("전달됐는지 확인하지 못했습니다. 화면을 보고 이어서 해 주세요.") { client.send(id, input) },
+        ).isSuccess
     }
 
     /** 앞서 보낸 입력이 모두 전달된 뒤에 알린다. */

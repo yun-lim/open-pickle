@@ -245,19 +245,22 @@ private fun SecureWindow() {
 @Composable
 private fun ScreenHeader(handover: Handover, session: HandoverSession, onClose: () -> Unit) {
     val trouble = session.problem ?: session.notice
-    Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
         Column(Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)) {
+            // 비밀번호를 넣을 곳이므로 주소는 줄이지 않고 다 보인다.
             Text(handover.site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-            Text(
-                trouble ?: handover.reason,
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (trouble == null) MaterialTheme.colorScheme.onSurfaceVariant
-                else LocalOpenPickleColors.current.warning,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    trouble ?: handover.reason,
+                    Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (trouble == null) MaterialTheme.colorScheme.onSurfaceVariant
+                    else LocalOpenPickleColors.current.warning,
+                )
+                RemainingTime(remainingTime(handover))
+            }
         }
-        RemainingTime(remainingTime(handover))
     }
 }
 
@@ -356,9 +359,11 @@ private fun Controls(session: HandoverSession, secure: Boolean) {
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    // 글자를 크게 쓰면 자리가 모자란다. 화면을 볼 자리를 먼저 남긴다.
+    val roomy = density.fontScale < 1.5f
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (secure) {
-            if (!typing) {
+            if (roomy && !typing) {
                 Text(
                     "위아래로 밀면 스크롤, 옆으로 밀면 끌기, 두 손가락으로 확대",
                     Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -367,7 +372,7 @@ private fun Controls(session: HandoverSession, secure: Boolean) {
                     textAlign = TextAlign.Center,
                 )
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.SpaceBetween) {
+            if (roomy || !typing) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.SpaceBetween) {
                 PageButton("뒤로 가기", session, HandoverInput.Back)
                 PageButton("위로", session, HandoverInput.Scroll(-0.6f))
                 PageButton("아래로", session, HandoverInput.Scroll(0.6f))
@@ -399,10 +404,7 @@ private fun Controls(session: HandoverSession, secure: Boolean) {
                 }
                 PrimaryButton(
                     "입력",
-                    onClick = {
-                        session.send(HandoverInput.Text(text))
-                        text = ""
-                    },
+                    onClick = { if (session.send(HandoverInput.Text(text))) text = "" },
                     enabled = session.ready && text.isNotEmpty(),
                 )
             }
@@ -413,7 +415,7 @@ private fun Controls(session: HandoverSession, secure: Boolean) {
                 PrimaryButton(
                     if (session.finishing) "알리는 중…" else "끝났어요",
                     { session.finish(done = true) },
-                    Modifier.weight(1.45f),
+                    Modifier.weight(1f),
                     enabled = secure && !session.finishing,
                 )
             }
