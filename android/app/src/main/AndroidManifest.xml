@@ -5,15 +5,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- 음성 세션 (포그라운드 서비스) -->
+    <!-- 말로 묻기. 휴대폰에 설치된 음성 인식이 소리를 글로 바꾼다 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- 승인 요청/태스크 완료 알림 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- 앱을 닫아도 서버 연결을 유지해 알림을 받는다 (외부 푸시 서비스 없음) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -29,6 +28,16 @@
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- 휴대폰에 설치된 음성 인식과 읽어 주기를 찾는다 -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -58,12 +67,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-
-        <!-- 포그라운드 음성 세션 (마이크) -->
-        <service
-            android:name=".service.VoiceSessionService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
 
         <service
             android:name=".service.NotificationService"

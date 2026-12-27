@@ -3,6 +3,7 @@ package com.openpickle.app.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -97,6 +99,7 @@ internal data class FailedChatDraft(
     val bubbleId: String,
     val clientMessageId: String,
     val attachments: List<FileDto> = emptyList(),
+    val spoken: Boolean = false,
 )
 
 internal enum class ConnectionTone { Connected, Pending, Failed }
@@ -489,6 +492,7 @@ internal fun Composer(
     canSend: Boolean,
     onSend: () -> Unit,
     onAttach: () -> Unit = {},
+    onSpeak: (() -> Unit)? = null,
     drafts: @Composable (() -> Unit)? = null,
 ) {
     val extras = LocalOpenPickleColors.current
@@ -524,13 +528,64 @@ internal fun Composer(
                     }
                 },
             )
-            SendButton(sending, canSend, onSend)
+            if (value.isEmpty() && onSpeak != null) {
+                IconAction(R.drawable.ic_mic, "말로 입력", onSpeak, Modifier.padding(vertical = 2.dp).offset(x = 6.dp))
+            }
+            SendButton(if (sending) "전송 중" else "전송", canSend, onSend)
+        }
+    }
+}
+
+/** 듣는 동안 입력 칸을 대신한다. 말을 멈추면 저절로 보내고, 단추로 먼저 보낼 수도 있다. */
+@Composable
+internal fun ListeningBar(listening: Listening, onCancel: () -> Unit, onFinish: () -> Unit) {
+    val extras = LocalOpenPickleColors.current
+    val level by animateFloatAsState(listening.level, tween(120), label = "level")
+    val shape = if (listening.heard.length > 16) ComposerMultilineShape else ComposerShape
+    Row(
+        modifier = Modifier
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .fillMaxWidth()
+            .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
+            .background(extras.card, shape)
+            .border(1.dp, extras.hairline, shape)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        IconAction(R.drawable.ic_close, "듣기 취소", onCancel, Modifier.padding(vertical = 2.dp))
+        Text(
+            listening.heard.ifEmpty { "듣고 있습니다. 말씀하세요." },
+            modifier = Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 15.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            style = ChatUserStyle,
+            color = if (listening.heard.isEmpty()) extras.inkTertiary else MaterialTheme.colorScheme.onSurface,
+        )
+        Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.size(36.dp).graphicsLayer { scaleX = 1f + level * 0.33f; scaleY = scaleX }.background(extras.userBubble, CircleShape))
+            SendButton("말을 마치고 보내기", true, onFinish)
         }
     }
 }
 
 @Composable
-private fun SendButton(sending: Boolean, enabled: Boolean, onSend: () -> Unit) {
+internal fun ReadingRow(onStop: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "답을 읽고 있습니다",
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalOpenPickleColors.current.inkTertiary,
+        )
+        PlainTextButton("멈추기", onStop)
+    }
+}
+
+@Composable
+private fun SendButton(label: String, enabled: Boolean, onSend: () -> Unit) {
     val extras = LocalOpenPickleColors.current
     Box(
         modifier = Modifier
@@ -546,7 +601,7 @@ private fun SendButton(sending: Boolean, enabled: Boolean, onSend: () -> Unit) {
         ) {
             Icon(
                 painterResource(R.drawable.ic_arrow_up),
-                contentDescription = if (sending) "전송 중" else "전송",
+                contentDescription = label,
                 modifier = Modifier.size(18.dp),
                 tint = if (enabled) extras.onCta else extras.inkTertiary,
             )

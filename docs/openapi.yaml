@@ -1083,6 +1083,10 @@ components:
           description: |
             `POST /api/v1/files` 로 올린 파일. 한 파일은 한 메시지에만 붙습니다.
             없거나 이미 보낸 파일이면 422 `file_not_attachable` 이고 메시지를 저장하지 않습니다.
+        spoken:
+          type: boolean
+          default: false
+          description: 말로 물었고 답을 소리로 듣습니다. 답이 짧고 듣기 쉬운 글이 됩니다
         stream:
           type: boolean
           default: true
@@ -1588,6 +1592,10 @@ components:
           items:
             type: string
           description: ChatMessageRequest.file_ids 와 같음. 붙일 수 없으면 error `file_not_attachable`
+        spoken:
+          type: boolean
+          default: false
+          description: ChatMessageRequest.spoken 과 같음
         approval_id:
           type: [string, 'null']
           description: approval.decision 일 때 필수
