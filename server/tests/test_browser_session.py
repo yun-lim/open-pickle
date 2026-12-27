@@ -7,6 +7,7 @@ import json
 import os
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -23,7 +24,7 @@ from app.store import InMemoryStore
 from app.tools import browser_session, browser_worker
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import ToolError
+from app.tools.registry import ToolError, ToolUnsure
 from app.vault import REDACTED, Vault
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -255,6 +256,28 @@ async def test_links_move_without_running_page_scripts(browser, shop):
     page = await browser.act(("click", "주문 내역", {}))
     assert page["url"] == f"{url}/orders" and "주문 3건" in page["text"]
     assert seen == ["GET /", "GET /orders"]
+
+
+async def test_a_risky_link_that_did_not_open_may_have_worked(browser, shop, monkeypatch):
+    url, seen = shop
+
+    def slow(method, path, form, answer=page_for):
+        if path in ("/leave", "/orders"):
+            time.sleep(2)
+        return answer(method, path, form)
+
+    monkeypatch.setitem(globals(), "page_for", slow)
+    reader = browser.sessions._reader
+    patient = reader.timeout_ms
+    for name, path, unsure in (("주문 내역", "/orders", False), ("회원 탈퇴", "/leave", True)):
+        monkeypatch.setattr(reader, "timeout_ms", patient)
+        await browser.call("browser_visit", url=url)
+        monkeypatch.setattr(reader, "timeout_ms", 500)
+        with pytest.raises(ToolError) as failure:
+            await browser.act(("click", name, {}))
+        assert isinstance(failure.value, ToolUnsure) is unsure
+        assert seen[-1] == f"GET {path}"
+    assert "'회원 탈퇴'" in str(failure.value) and "알 수 없습니다" in str(failure.value)
 
 
 async def test_confirm_dialogs_are_dismissed_and_reported(browser, shop):

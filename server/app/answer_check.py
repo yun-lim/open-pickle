@@ -3,7 +3,7 @@
 모델은 툴을 부르지 않고도 "일정을 등록했습니다", "기록에서 못 찾았어요" 라고 쓰거나, 보지 못한 기사 주소를
 지어 링크로 단다.
 여기서는 의심 가는 곳만 찾는다. 뉴스 속 다른 사람이 한 일일 수도 있으므로 판단과 고쳐 쓰기는 모델에
-한 번 맡기고(run_agent), 그래도 남으면 settle() 이 사실을 덧붙인다.
+한 번 맡기고(run_agent), 그래도 했다는 말이 남으면 툴을 꼭 부르게 한다. 끝내 남은 것은 settle() 이 바로잡는다.
 """
 from __future__ import annotations
 
@@ -18,10 +18,15 @@ REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
 NOT_SEARCHED = "⚠️ 이번에는 찾아보지 못한 채 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
 UNSEEN = "(열어 보지 못한 주소)"
+NOT_RUN = "(실행 기록 없음)"
+# 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
+MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
+UNCONFIRMED = "(됐는지 확인하지 못함)"
 NOT_ON_THE_LIST = "실행된 툴 목록에 없는 일은 하지 않은 것이니, 했다고 쓰지 말고 못 했다고 적는다."
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
+_SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
 _KEPT = r"\s*(?:두었|뒀|놓았|놨|드렸)"
 _DONE = re.compile(
@@ -33,6 +38,29 @@ _DONE = re.compile(
     rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|켰){_ENDING}"
     rf"|(?:보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려){_KEPT}{_ENDING}"
 )
+# 예약 실행의 답은 그대로 폰 알림이 되므로, 사용자에게 알림을 보냈다는 말은 맞는 말이다.
+_NOTICE_SENT = re.compile(
+    r"(?:알림|리마인더|푸시)(?:\s*메시지)?(?:을|를|도|이|가)?\s*(?:(?:폰으로|휴대폰으로|지금|바로)\s*)?"
+    rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
+    rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
+)
+_TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|께)(?:도|만|는)?\s")
+# "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
+_TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
+_NOT_AN_OWNER = re.compile(
+    r"(?:고|서|게|에|춰|추어|도록|므로|니|며|면|는데|지만|[을를은는로,:.]|지금|바로|방금|제가|사용자(?:님|분)?의?)$"
+)
+_TO_CHANNEL = re.compile(
+    r"(?:슬랙|단체방|단톡방|채팅방|대화방|톡방|가족방|카톡|카카오톡|채팅|채널|그룹|밴드|디스코드|텔레그램|게시판|메신저|"
+    r"메일|문자)(?:에|으로|로)(?:도|만|는)?\s"
+)
+_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?\s+(?!따라|맞[춰추]|대해|대한|관해|관한|의해|앞서|비해)")
+_NOT_A_PLACE = re.compile(
+    r"(?:\d(?:시|분|초|일|월|년|주)|시간|시각|정각|정오|자정|아침|점심|저녁|밤|낮|새벽|오전|오후|요일|주말|[평휴생당]일|"
+    r"기념일|날|때|전|후|뒤|이번|제때|동안|사이|중|때문|덕분|폰|^반)$"
+)
+# "서울에 눈이 온다고", "비 예보가 있어" 처럼 알린 내용이나 까닭이 끝나는 곳
+_CLAUSE_END = re.compile(r"(?:[다라자냐]고|있어|[어아해]서|니|므로|며|면|는데|지만|,)\s")
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
 _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
@@ -92,6 +120,10 @@ class Doubts:
     unsearched: str = ""
     # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지
     looked: bool = False
+    # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
+    unsure: bool = False
+    # 이 답이 그대로 폰 알림이 된다.
+    is_notice: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.links or self.unsearched)
@@ -108,7 +140,13 @@ class Doubts:
                 f"- 이번 요청에서 이미 실행된 툴: {ran}. 이 일은 다시 하지 않고, 다시 쓰는 답에도 한 일로 적는다. "
                 f"{NOT_ON_THE_LIST}"
             )
-        if self.claim:
+        if self.claim and self.unsure:
+            lines.append(
+                f'- 답에 "{self.claim}" 라고 적었지만, 무언가를 바꾸는 툴이 결과를 알려 주지 않고 끝나 됐는지 알 수 '
+                "없다. 이미 됐을 수 있으므로 바로 다시 하지 않는다. 확인할 툴이 있으면 먼저 확인해 되어 있지 않을 "
+                "때만 다시 하고, 확인할 수 없으면 됐는지 확인하지 못했다고 첫 문장에 밝힌다."
+            )
+        elif self.claim:
             lines.append(
                 f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
@@ -136,9 +174,17 @@ class Doubts:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
         for link in self.links:
             answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
-        facts = [NOTHING_DONE] if self.claim else []
-        facts += [NOT_SEARCHED] if self.unsearched and not self.looked else []
-        return "\n\n".join([answer.rstrip(), *facts]) if facts else answer
+        if self.claim:
+            # 알림에는 앞부분만 보이므로 맨 앞에 적고, 했다고 한 문장마다 표시한다.
+            if self.unsure:
+                mark, warning = UNCONFIRMED, f"{MAYBE_DONE} 이미 됐을 수 있으니 다시 부탁하기 전에 확인해 주세요."
+            else:
+                mark = NOT_RUN
+                warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
+            answer = f"{warning}\n\n{_mark_claims(answer, mark, self.is_notice)}"
+        if self.unsearched and not self.looked:
+            answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
+        return answer
 
 
 def without_unseen(answer: str) -> str:
@@ -160,11 +206,17 @@ def is_ok(answer: str) -> bool:
 
 
 def find_doubts(
-    answer: str, changed: bool, known: KnownAddresses, looked: Collection[str] | None = None
+    answer: str,
+    changed: bool,
+    known: KnownAddresses,
+    looked: Collection[str] | None = None,
+    *,
+    unsure: bool = False,
+    is_notice: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
-    looked 가 None 이면 찾아봤는지는 보지 않는다.
+    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
     """
     links: dict[str, None] = {}
     cites = False
@@ -174,10 +226,12 @@ def find_doubts(
             (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
         )
     return Doubts(
-        "" if changed else find_claim(answer),
+        "" if changed else _first_claim(answer, is_notice),
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
+        unsure,
+        is_notice,
     )
 
 
@@ -198,12 +252,40 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
 
 
 def find_claim(answer: str) -> str:
-    """무언가를 했거나 하겠다고 말한 첫 문장."""
+    """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
+    return "" if MAYBE_DONE in answer else _first_claim(answer)
+
+
+def _first_claim(answer: str, is_notice: bool = False) -> str:
     sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
-    return next(filter(_claims, sentences), "").strip(" *#>-_")
+    return next((x for x in sentences if _claims(x, is_notice)), "").strip(" *#>-_")
 
 
-def _claims(sentence: str) -> bool:
+def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
+    def add_mark(found: re.Match[str]) -> str:
+        said = found[0]
+        if said.startswith("```") or not _claims(_CODE.sub(" ", said), is_notice):
+            return said
+        return f"{said.rstrip()} {mark}"
+
+    return _SENTENCE_OR_BLOCK.sub(add_mark, answer).rstrip()
+
+
+def _to_someone_else(before: str) -> bool:
+    """'알림을 보냈습니다' 앞의 말에 사용자가 아닌 사람이나 다른 곳이 있는지."""
+    if _TO_PERSON.search(before) or _TO_CHANNEL.search(before):
+        return True
+    for owner, joined in _TO_PHONE.findall(before):
+        if (joined and joined != "사용자") or (owner and not _NOT_AN_OWNER.search(owner)):
+            return True
+    last_clause = _CLAUSE_END.split(before)[-1]
+    return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
+
+
+def _claims(sentence: str, is_notice: bool = False) -> bool:
+    sent = _NOTICE_SENT.search(sentence) if is_notice else None
+    if sent is not None and not _to_someone_else(sentence[: sent.start()]):
+        sentence = sentence[: sent.start()] + sentence[sent.end() :]
     if _DONE.search(sentence):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)

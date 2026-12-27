@@ -22,10 +22,13 @@ from .. import schemas as s
 from ..connectors import CALENDAR_EVENTS, CALENDAR_LIST, Connector
 from ..router import ToolSpec
 from .google_api import error_text
-from .registry import Tool, ToolError
+from .registry import Tool, ToolError, ToolUnsure
 
 API = "https://www.googleapis.com/calendar/v3"
 LIBRARY = "calendar-json.googleapis.com"
+UNSURE = (
+    "Google 이 답하지 않아 일정이 등록됐는지 알 수 없습니다. calendar_list_events 로 확인한 뒤 없을 때만 다시 하세요"
+)
 DEFAULT_ZONE = "Asia/Seoul"
 WEEKDAYS = "월화수목금토일"
 DEFAULT_DURATION = timedelta(hours=1)
@@ -356,18 +359,26 @@ class GoogleCalendar:
         event_id = uuid4().hex
         url = self._events("primary")
         response = None
+        # 앞의 요청이 등록하고도 답을 주지 못했을 수 있다.
+        maybe_saved = False
         for _ in range(2):
             try:
                 response = await self._google.request(
                     CALENDAR_EVENTS, "POST", url, json={"id": event_id, **body}
                 )
             except httpx.HTTPError:
+                maybe_saved = True
                 continue
+            except ToolError:
+                if maybe_saved:
+                    raise ToolUnsure(UNSURE) from None
+                raise
             if response.status_code < 500:
                 break
+            maybe_saved = True
         # 409 는 답을 받지 못한 앞의 요청이 이미 등록했다는 뜻이다.
         if response is not None and response.status_code < 500 and response.status_code not in (200, 409):
-            raise ToolError(_error(response))
+            raise ToolUnsure(UNSURE) if maybe_saved else ToolError(_error(response))
         confirmed = True
         try:
             event = await self._read(self._events("primary", event_id))
