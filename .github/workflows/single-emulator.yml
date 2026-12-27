@@ -2,6 +2,7 @@ name: Full app emulator (scratch)
 on:
   push:
     branches: [capy/single-chat-emulator]
+    paths: ['single-emu/REF', 'quote-emu/**']
 permissions:
   contents: read
 jobs:
