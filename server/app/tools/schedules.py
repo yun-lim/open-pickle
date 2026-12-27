@@ -363,6 +363,6 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             confirm_after_untrusted=True,
             # schedule_id 는 check 가 이름과 맞춰 본다.
             from_user=("current_title",),
-            asked_with=r"꺼|끄|그만|중지|중단|취소|멈춰|멈추|해제",
+            asked_with=r"꺼(?!내)|끄|그만|중지|중단|취소|멈춰|멈추|해제",
         ),
     ]

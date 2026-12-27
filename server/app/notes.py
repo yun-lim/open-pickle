@@ -165,10 +165,13 @@ class Notes:
         self._ask = ask
         self._lock = asyncio.Lock()
         self._work: asyncio.Task[None] | None = None
+        self._paused = 0
 
     async def tidy(self, conversation_id: str) -> None:
         """새로 오간 말에서 기억을 고르고, 길어진 대화를 접는다. 실패하면 다음에 이어서 한다."""
         async with self._lock:
+            if self._paused:
+                return
             self._work = asyncio.create_task(self._tidy(conversation_id))
             (result,) = await asyncio.gather(self._work, return_exceptions=True)
             if isinstance(result, Exception):
@@ -184,10 +187,14 @@ class Notes:
     @asynccontextmanager
     async def paused(self) -> AsyncIterator[None]:
         """대화를 지우는 동안 정리하지 않는다. 하던 정리는 버려 지운 말이 요약과 기억으로 남지 않게 한다."""
-        if self._work is not None:
-            self._work.cancel()
-        async with self._lock:
-            yield
+        self._paused += 1
+        try:
+            if self._work is not None:
+                self._work.cancel()
+            async with self._lock:
+                yield
+        finally:
+            self._paused -= 1
 
     async def _reply(self, system: str, user: str) -> str:
         request = ModelRequest(
@@ -280,7 +287,14 @@ class Notes:
         # 모델에 묻는 일을 모두 마친 뒤에 저장한다. 중간에 실패하면 다음에 처음부터 다시 고르기 때문이다.
         for old, fact, said_at in chosen:
             if old is not None:
-                await self._store.update_memory(old.id, fact, actor="system", said_at=said_at)
+                # 모델이 답하는 동안 사용자가 고치거나 지웠으면 그대로 둔다.
+                await self._store.update_memory(
+                    old.id,
+                    fact,
+                    actor="system",
+                    said_at=said_at,
+                    unchanged_since=old.updated_at,
+                )
             else:
                 await self._store.add_memory(fact, actor="system", said_at=said_at)
 
@@ -362,7 +376,10 @@ class Notes:
 
     async def _cut(self, messages: list[s.ChatMessage]) -> int:
         """여기 앞까지 요약한다. 질문과 답을 가르지 않고, 끝나지 않은 일은 원문으로 남긴다."""
-        starts = [i for i, message in enumerate(messages) if message.role == "user"]
+        starts = [i for i, message in enumerate(messages) if i and message.role == "user"]
+        if not starts:
+            # 사용자가 며칠 말하지 않아 스케줄 결과만 이어졌으면 답이 끝난 곳에서 자른다.
+            starts = [i for i in range(1, len(messages)) if messages[i - 1].role == "assistant"]
         if not starts:
             return 0
         used = 0
@@ -371,10 +388,10 @@ class Notes:
             used += weight(messages[index])
             if used > KEEP_CHARS or len(messages) - index > KEEP_MESSAGES:
                 break
-            if messages[index].role == "user":
+            if index in starts:
                 cut = index
-        for index in starts:
-            if index < cut and await self._unfinished(messages[index]):
+        for index, message in enumerate(messages[:cut]):
+            if message.role == "user" and await self._unfinished(message):
                 return index
         return cut
 

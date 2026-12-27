@@ -395,8 +395,16 @@ class Store(Protocol):
         ...
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user", said_at: datetime | None = None
-    ) -> s.Memory | None: ...
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
+    ) -> s.Memory | None:
+        """없는 기억이면 None. unchanged_since 를 주면 updated_at 이 그대로일 때만 고친다."""
+        ...
 
     async def delete_memory(
         self, memory_id: str, *, content: str | None = None, actor: str = "user"
@@ -594,10 +602,16 @@ class InMemoryStore:
         return sorted(self.memories.values(), key=lambda m: (m.updated_at, m.id), reverse=True)
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user", said_at: datetime | None = None
+        self,
+        memory_id: str,
+        content: str,
+        *,
+        actor: str = "user",
+        said_at: datetime | None = None,
+        unchanged_since: datetime | None = None,
     ) -> s.Memory | None:
         memory = self.memories.get(memory_id)
-        if memory is None:
+        if memory is None or unchanged_since not in (None, memory.updated_at):
             return None
         memory = memory.model_copy(update={"content": content, "updated_at": said_at or utcnow()})
         self.memories[memory_id] = memory

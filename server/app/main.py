@@ -1785,22 +1785,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")
-        unfinished = [
-            task
-            for task in await rt.store.list_unfinished_tasks()
-            if task.conversation_id == conversation_id
-        ]
-        pending = [
-            approval
-            for approval in await rt.store.list_approvals(s.ApprovalStatus.PENDING)
-            if approval.conversation_id == conversation_id
-        ]
-        if unfinished or pending:
-            raise HTTPException(
-                status_code=409,
-                detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
-            )
         async with rt.notes.paused():
+            unfinished = [
+                task
+                for task in await rt.store.list_unfinished_tasks()
+                if task.conversation_id == conversation_id
+            ]
+            pending = [
+                approval
+                for approval in await rt.store.list_approvals(s.ApprovalStatus.PENDING)
+                if approval.conversation_id == conversation_id
+            ]
+            if unfinished or pending:
+                raise HTTPException(
+                    status_code=409,
+                    detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
+                )
             deleted = await rt.store.delete_conversation(conversation_id)
         if deleted is None:
             raise HTTPException(status_code=404, detail="conversation not found")
