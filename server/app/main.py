@@ -1391,7 +1391,9 @@ async def _recover_tasks(rt: Runtime) -> None:
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
             await rt.store.finish_execution(approval.id, "unknown")
-            unknown[approval.task_id] = approval
+        # 지난번에 켤 때 여기까지만 적고 멈췄으면 이미 unknown 이다. 최근 것부터 오므로 멈출 때 하던 것이 남는다.
+        if approval.execution in ("started", "unknown"):
+            unknown.setdefault(approval.task_id, approval)
     pending = {a.task_id: a for a in await rt.store.list_approvals(s.ApprovalStatus.PENDING)}
     for task in await rt.store.list_unfinished_tasks():
         approval = pending.get(task.id)

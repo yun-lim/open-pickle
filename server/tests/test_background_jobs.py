@@ -19,7 +19,7 @@ from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.browser_session import browser_conversation_id
-from app.tools.registry import Tool, ToolError
+from app.tools.registry import Tool, ToolError, ToolUnsure
 from app.tools.schedules import SCHEDULING_TOOLS
 
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
@@ -745,6 +745,49 @@ def test_a_restart_while_saving_leaves_one_ending(assistant, monkeypatch, step):
     said, notices = told(client)
     assert len(said) == len(notices) == 1
     assert said[0].startswith("맡기신 일을 끝내지 못했습니다") is (job["status"] == "failed")
+
+
+def test_a_second_restart_still_warns_that_an_approved_action_may_be_done(assistant, monkeypatch):
+    """미확인이라고만 적고 다시 멈췄어도, 멈출 때 하던 일이 이미 됐을 수 있다고 알린다."""
+    client, *_ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("press_button"), tool_reply("send_mail")]
+    )
+    runtime = client.app.state.runtime
+    sending, stopped = asyncio.Event(), asyncio.Event()
+
+    async def press(arguments):
+        raise ToolUnsure("눌렀는지 알 수 없습니다")
+
+    async def send(arguments):
+        sending.set()
+        await asyncio.Event().wait()
+
+    async def hang():
+        if not stopped.is_set():
+            stopped.set()
+            await asyncio.Event().wait()
+
+    async def stop_while_recovering():
+        recovering = asyncio.create_task(_recover_tasks(runtime))
+        await asyncio.wait_for(stopped.wait(), 5)
+        recovering.cancel()
+        await asyncio.wait({recovering})
+
+    add_tool(client, "press_button", press, RiskLevel.HIGH)
+    add_tool(client, "send_mail", send, RiskLevel.HIGH)
+    ask(client)
+    for _ in range(2):
+        (job,) = wait_for_job(client, "waiting_approval")
+        decide(client, job["approval_id"], "approve")
+    client.portal.call(asyncio.wait_for, sending.wait(), 5)
+    client.portal.call(runtime.stop_background_tasks)
+    at_saving(monkeypatch, runtime.store, "add_outbox", hang)
+    client.portal.call(stop_while_recovering)
+    assert told(client) == ([], [])
+    client.portal.call(_recover_tasks, runtime)
+    (said,), notices = told(client)
+    assert "승인된 작업(send_mail)" in said and "이미 실행됐을 수 있어" in said
+    assert notices == ["맡긴 일을 끝내지 못했어요"]
 
 
 def test_a_broken_record_does_not_keep_the_place_of_a_job(assistant, monkeypatch):
