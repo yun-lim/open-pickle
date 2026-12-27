@@ -302,10 +302,13 @@ def build_memory_tools(
             ],
             max_tokens=100,
         )
-        seconds = PICK_SECONDS
-        if by := answer_by.get():
-            seconds = min(seconds, by - asyncio.get_running_loop().time() - ANSWER_SECONDS)
-        async with asyncio.timeout(seconds), aclosing(ask(request)) as chunks:
+        # 줄에서 기다린 시간은 PICK_SECONDS 에 넣지 않지만, 답을 쓸 시간은 그동안에도 줄어든다.
+        by = answer_by.get()
+        async with (
+            asyncio.timeout_at(by and by - ANSWER_SECONDS),
+            asyncio.timeout(PICK_SECONDS) as request.clock,
+            aclosing(ask(request)) as chunks,
+        ):
             reply = "".join([chunk.text async for chunk in chunks])
         # 첫 줄은 모델이 뜻을 풀어 쓴 것이고 번호는 마지막 줄에 있다.
         reply = reply.strip().rpartition("\n")[2]
