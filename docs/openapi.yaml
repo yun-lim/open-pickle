@@ -700,7 +700,8 @@ paths:
       summary: 사용자를 기다리는 브라우저 화면 (앱을 다시 열었을 때)
       description: |
         로그인, 캡차, 2단계 인증, 결제의 마지막 버튼처럼 사용자가 직접 할 일이 있으면 비서가 화면을 넘기고
-        10분까지 기다립니다. 상태는 서버 메모리에만 있습니다. 이 경로들의 응답은 모두 `Cache-Control: no-store` 입니다.
+        10분까지 기다립니다. 그동안 다른 사이트로 옮겨 가면 `site` 를 고치고 `browser.handover.updated` 를
+        `waiting` 그대로 보냅니다. 상태는 서버 메모리에만 있습니다. 이 경로들의 응답은 모두 `Cache-Control: no-store` 입니다.
       responses:
         '200':
           description: status 가 waiting 인 것만
@@ -721,6 +722,10 @@ paths:
       responses:
         '200':
           description: width x height 비율의 그림. 픽셀 수는 더 많을 수 있습니다.
+          headers:
+            X-Handover-Site:
+              description: 이 그림에 나온 페이지의 호스트. 국제화 도메인은 퓨니코드이고, 주소가 없는 페이지면 비어 있습니다.
+              schema: { type: string }
           content:
             image/jpeg: {}
         '401':
