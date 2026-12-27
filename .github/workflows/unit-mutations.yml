@@ -22,6 +22,7 @@ jobs:
           if [ -s unit/fix.patch ]; then git apply unit/fix.patch; fi
           python3 unit/mutate.py "$WHAT"
           cd android
+          set +e
           if [ "$WHAT" = as-is ]; then set -- :app:testDebugUnitTest :app:lintDebug; else set -- :app:testDebugUnitTest --tests '*ChatScreenTest*'; fi
           bash ./gradlew --no-daemon "$@" > /tmp/log 2>&1; code=$?
           grep -nE '^e: |FAILED|BUILD|error:|errors?,' /tmp/log | head -60
