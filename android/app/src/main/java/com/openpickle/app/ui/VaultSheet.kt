@@ -37,6 +37,10 @@ import kotlinx.coroutines.launch
 
 private data class VaultNotice(val text: String, val isError: Boolean = true)
 
+private val VaultItem.hostsText: String get() = domains.joinToString(", ")
+
+private fun VaultItem.createdText(now: ZonedDateTime): String = momentText(createdAt, now) ?: "확인할 수 없음"
+
 /** 볼트 시트. 저장한 항목을 보고 지운다. 값은 서버가 돌려주지 않는다. 추가는 [VaultInputDialog] 에서 한다. */
 @Composable
 internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDismiss: () -> Unit) {
@@ -94,6 +98,8 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDism
                 enabled = !busy,
                 onConfirm = { delete(item) },
                 onCancel = { deleting = null },
+                // 이름이 같은 항목이 둘일 수 있다.
+                details = listOf("허용 호스트" to item.hostsText, "만든 날" to item.createdText(ZonedDateTime.now())),
             )
         },
         actions = { close ->
@@ -163,8 +169,8 @@ private fun VaultRow(item: VaultItem, now: ZonedDateTime, enabled: Boolean, onDe
         ) {
             Text(item.label, style = MaterialTheme.typography.titleSmall)
             SheetValueRow("유형", item.kindText, ink)
-            SheetValueRow("허용 호스트", item.domains.joinToString(", "), ink)
-            SheetValueRow("만든 날", momentText(item.createdAt, now) ?: "확인할 수 없음", ink)
+            SheetValueRow("허용 호스트", item.hostsText, ink)
+            SheetValueRow("만든 날", item.createdText(now), ink)
         }
         PlainTextButton(
             text = "지우기",
