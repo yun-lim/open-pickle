@@ -24,7 +24,7 @@ from .files import with_images
 from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
-from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolResult
+from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolResult, answer_by
 
 logger = logging.getLogger("open_pickle.agent")
 
@@ -194,6 +194,7 @@ async def _run_tool(
     await on_start(tool, arguments)
     loop = asyncio.get_running_loop()
     deadline, began = clock.when(), loop.time()
+    answer_by.set(deadline)
     if tool.waits_for_user:
         clock.reschedule(None)
     try:

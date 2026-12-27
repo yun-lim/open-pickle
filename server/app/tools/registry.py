@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,9 @@ from .search import (
     SearchError,
     WebSearch,
 )
+
+# 지금 요청이 끝나야 하는 시각(이벤트 루프 시계). 이때까지 답도 써야 하므로 오래 걸리는 툴이 맞춰 멈춘다.
+answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 
 
 class ToolError(Exception):

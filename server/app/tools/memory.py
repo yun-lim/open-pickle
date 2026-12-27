@@ -22,7 +22,7 @@ from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store
-from .registry import Tool, ToolError
+from .registry import Tool, ToolError, answer_by
 
 logger = logging.getLogger("open_pickle.memory")
 
@@ -59,13 +59,16 @@ SEARCH_LIMIT = 8
 SEARCH_MAX_TERMS = 8
 SEARCH_SNIPPET_CHARS = 300
 # 뜻으로 찾기: 기억과 최근 대화를 이 길이까지 목록으로 만들어 모델에게 번호를 고르게 한다.
-# 실제 모델로 재면 3만 자에 3초쯤(중앙값), 5만 5천 자에 6초쯤 걸려 PICK_SECONDS 를 자주 넘는다.
 PICK_LIST_MAX_CHARS = 30_000
 PICK_MESSAGES = 2_000
 PICK_SAID_CHARS = 150
 # 매일 도는 스케줄의 답이 목록을 채우지 않게 한다.
 PICK_UNASKED = 20
-PICK_SECONDS = 8.0
+# 모델 서버가 바쁘면 자리를 5초쯤 기다리게 한 뒤 429 로 거절하고, 다시 보내면 또 기다린다. 글의 길이는 거의
+# 상관없다. 실제 모델에 한가할 때 30번 물으면 8초 안에는 21번, 20초 안에는 모두 끝났다.
+PICK_SECONDS = 20.0
+# 요청의 시간 상한이 가까우면 답을 쓸 시간을 이만큼 남기고 그만 고른다.
+ANSWER_SECONDS = 20.0
 PICKED_SNIPPET_CHARS = 600
 PICK_NAME = "사용자의 기록"
 PICK_PROMPT = (
@@ -299,7 +302,10 @@ def build_memory_tools(
             ],
             max_tokens=100,
         )
-        async with asyncio.timeout(PICK_SECONDS), aclosing(ask(request)) as chunks:
+        seconds = PICK_SECONDS
+        if by := answer_by.get():
+            seconds = min(seconds, by - asyncio.get_running_loop().time() - ANSWER_SECONDS)
+        async with asyncio.timeout(seconds), aclosing(ask(request)) as chunks:
             reply = "".join([chunk.text async for chunk in chunks])
         # 첫 줄은 모델이 뜻을 풀어 쓴 것이고 번호는 마지막 줄에 있다.
         reply = reply.strip().rpartition("\n")[2]
