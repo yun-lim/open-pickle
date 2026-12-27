@@ -1,0 +1,190 @@
+package com.openpickle.app.ui
+
+import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
+import java.time.Instant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 보내자마자 생기는 비서의 말풍선이 답이 되거나 없어지기까지. */
+class LiveAnswerTest {
+    private fun at(minute: Int): Instant = Instant.parse("2026-12-27T01:00:00Z").plusSeconds(minute * 60L)
+
+    private fun saved(id: String, role: String, minute: Int, task: String? = null) = ChatMessageDto(
+        id = id, conversationId = "c", role = role, text = id, taskId = task, createdAt = at(minute).toString(),
+    )
+
+    private fun question(id: String, minute: Int) = ChatBubble(id, true, id, createdAt = at(minute))
+
+    private fun error(task: String?, text: String, minute: Int = 9) =
+        ChatBubble("err", false, text, isError = true, createdAt = at(minute), taskId = task)
+
+    private fun List<ChatBubble>.ids() = map { it.id }
+
+    private fun List<ChatBubble>.live() = mapNotNull { it.live }
+
+    /** 질문 하나를 보내고 접수된 채팅. */
+    private fun asked(sent: String = "u-1", task: String = "t1", before: List<ChatBubble> = emptyList(), minute: Int = 1) =
+        bindLive(
+            confirmSent(startLive(addBubble(before, ChatBubble(sent, true, sent)), sent, 0), sent, "q-$task", at(minute)),
+            sent, task, 0, ended = false,
+        )
+
+    @Test
+    fun `보내자마자 말풍선이 생기고 답이 그 자리를 이어받는다`() {
+        val sent = startLive(listOf(ChatBubble("u-1", true, "질문")), "u-1", 0)
+        val row = sent.last().rowKey
+        assertTrue(sent.last().preparing)
+        var bubbles = updateLive(bindLive(sent, "u-1", "t1", 0, ended = false), "t1", 5) { it.start("웹 검색") }
+        assertEquals("웹 검색", bubbles.last().live?.doing)
+        bubbles = applyDelta(bubbles, "a1", "찾아", "t1")
+        assertEquals(listOf("u-1", "a1"), bubbles.ids())
+        assertEquals(row, bubbles.last().rowKey)
+        assertEquals(listOf("웹 검색"), bubbles.last().live?.done)
+        bubbles = finalizeBubble(applyDelta(bubbles, "a1", "봤어요", "t1"), "a1", "찾아봤어요", createdAt = at(2), taskId = "t1")
+        assertEquals("찾아봤어요", bubbles.last().text)
+        assertEquals(row, bubbles.last().rowKey)
+        assertNull(bubbles.last().live)
+        // 서버에서 다시 읽어도 같은 줄이라 읽던 자리가 움직이지 않는다.
+        val read = mergeServerHistory(bubbles, listOf(saved("a1", "assistant", 2, "t1"))).bubbles
+        assertEquals(row, read.last().rowKey)
+    }
+
+    @Test
+    fun `답을 쓰다가 도구를 쓰면 쓴 글을 두고 그 아래에서 알린다`() {
+        var bubbles = applyDelta(asked(), "a1", "찾아볼게요.", "t1")
+        assertTrue(bubbles.last().live!!.typing)
+        bubbles = updateLive(bubbles, "t1", 0) { it.start("웹 검색") }
+        assertEquals("찾아볼게요.", bubbles.last().text)
+        assertEquals(LiveAnswer(0, doing = "웹 검색"), bubbles.last().live)
+        bubbles = updateLive(bubbles, "t1", 0) { it.start("웹페이지 읽기 · example.com") }
+        assertEquals(listOf("웹 검색"), bubbles.last().live?.done)
+        bubbles = finalizeBubble(bubbles, "a1", "고쳐 쓴 답", taskId = "t1")
+        assertEquals(listOf("웹 검색", "웹페이지 읽기 · example.com"), bubbles.last().live?.done)
+        assertTrue(bubbles.last().live!!.typing)
+    }
+
+    @Test
+    fun `잇달아 보낸 질문은 태스크마다 말풍선이 하나씩이고 서로의 답을 가져가지 않는다`() {
+        var bubbles = asked("u-2", "t2", asked(), 2)
+        assertEquals(listOf("q-t1", "q-t2", "live-u-1", "live-u-2"), bubbles.ids())
+        repeat(2) { bubbles = updateLive(bubbles, "t2", 0) { it.start("날씨 조회") } }
+        assertEquals(listOf(null, "날씨 조회"), bubbles.live().map { it.doing })
+        bubbles = applyDelta(bubbles, "a1", "답 1", "t1")
+        assertEquals(listOf("q-t1", "q-t2", "a1", "live-u-2"), bubbles.ids())
+        bubbles = finalizeBubble(bubbles, "a1", "답 1", createdAt = at(3), taskId = "t1")
+        assertEquals(listOf("q-t1", "q-t2", "a1", "live-u-2"), bubbles.ids())
+        // 하던 답에 합쳐진 말은 답 없이 끝난다.
+        assertEquals(listOf("q-t1", "q-t2", "a1"), dropLive(bubbles, "t2").ids())
+        // 뒤에서 끝난 일의 결과는 기다리던 말풍선을 가져가지 않는다.
+        val job = finalizeBubble(bubbles, "s", "예약 결과", createdAt = at(4), taskId = "job")
+        assertEquals(listOf("q-t1", "q-t2", "a1", "s", "live-u-2"), job.ids())
+    }
+
+    @Test
+    fun `응답보다 이벤트가 먼저 와도 말풍선은 하나다`() {
+        val sent = startLive(listOf(ChatBubble("u-1", true, "질문")), "u-1", 0)
+        val early = updateLive(sent, "t1", 9, sending = true) { it.start("웹 검색") }
+        assertEquals(early, bindLive(early, "u-1", "t1", 9, ended = false))
+        // 답까지 먼저 왔다.
+        val answered = finalizeBubble(early, "a1", "답", createdAt = at(2), taskId = "t1")
+        assertEquals(answered, bindLive(answered, "u-1", "t1", 9, ended = true))
+        // 답 없이 먼저 끝났다.
+        assertEquals(listOf("u-1"), bindLive(dropLive(early, "t1"), "u-1", "t1", 9, ended = true).ids())
+        // 같은 때 다른 기기에서 보낸 글의 태스크를 내 것으로 봤어도 내 말풍선이 따로 생긴다.
+        val both = bindLive(updateLive(sent, "other", 9, sending = true) { it }, "u-1", "t1", 9, ended = false)
+        assertEquals(listOf(null, "other", "t1"), both.map { it.taskId })
+        assertEquals(both.size, both.map { it.rowKey }.toSet().size)
+    }
+
+    @Test
+    fun `접수되지 않은 글의 말풍선은 없어지고 접수된 것은 남는다`() {
+        val sent = startLive(listOf(ChatBubble("u-1", true, "질문")), "u-1", 0)
+        assertEquals(listOf("u-1"), cancelLive(sent, "u-1").ids())
+        val landed = updateLive(sent, "t1", 0, sending = true) { it }
+        assertEquals(landed, cancelLive(landed, "u-1"))
+    }
+
+    @Test
+    fun `승인을 기다렸다가 이어서 하고 한 일은 남는다`() {
+        var bubbles = updateLive(asked(), "t1", 0) { it.start("웹 검색") }
+        bubbles = updateLive(bubbles, "t1", 0) { it.enter(LivePhase.Approval) }
+        assertEquals(LiveAnswer(0, LivePhase.Approval, done = listOf("웹 검색")), bubbles.last().live)
+        bubbles = updateLive(bubbles, "t1", 0) { it.enter(LivePhase.Working) }
+        assertEquals(LiveAnswer(0, done = listOf("웹 검색")), bubbles.last().live)
+        // 도는 중이라는 알림이 다시 와도 하던 일은 그대로다.
+        bubbles = updateLive(bubbles, "t1", 0) { it.start("메일 보내기") }
+        assertEquals(bubbles, updateLive(bubbles, "t1", 0) { it.enter(LivePhase.Working) })
+    }
+
+    @Test
+    fun `실패는 기다리던 자리에서 한 번만 알리고 쓰던 글은 남긴다`() {
+        val waiting = asked("u-2", "t2", asked(), 2)
+        val row = waiting[2].rowKey
+        val failed = failLive(waiting, error("t1", "[오류] 까닭"))
+        assertEquals(listOf("[오류] 까닭"), failed.filter { it.rowKey == row }.map { it.text })
+        assertEquals(1, failed.live().size)
+        assertEquals(failed, failLive(failed, error("t1", "[오류] 까닭")))
+
+        val writing = failLive(applyDelta(asked(), "a1", "쓰던 글", "t1"), error("t1", "[오류] 까닭"))
+        assertEquals(listOf("q-t1", "a1", "err"), writing.ids())
+        assertTrue(writing.live().isEmpty())
+        // 태스크를 모르는 오류는 맨 뒤의 저장된 글 다음에 둔다.
+        assertEquals(listOf("q-t1", "err", "live-u-1"), failLive(asked(), error(null, "[오류] x")).ids())
+    }
+
+    @Test
+    fun `멈춘 말풍선은 그 자리에 남고 다음 질문이 그 뒤에 온다`() {
+        val stopped = stopLive(updateLive(asked(), "t1", 0) { it.enter(LivePhase.Approval) }, "t1", at(2))
+        assertEquals(LivePhase.Stopped, stopped.last().live?.phase)
+        assertEquals(listOf("q-t1", "live-u-1", "q-t2", "live-u-2"), asked("u-2", "t2", stopped, 3).ids())
+        assertTrue(unansweredTasks(stopped).isEmpty())
+    }
+
+    @Test
+    fun `끊긴 사이 저장된 답은 기다리던 말풍선의 자리에 온다`() {
+        val waiting = updateLive(asked(), "t1", 0) { it.start("웹 검색") }
+        // 연결이 끊겨도 첫 글자를 기다리는 말풍선은 끝난 것으로 보지 않는다.
+        assertEquals(waiting, stopWriting(waiting, at(1)))
+        val read = mergeServerHistory(waiting, listOf(saved("q-t1", "user", 1, "t1"), saved("a1", "assistant", 2, "t1"))).bubbles
+        assertEquals(listOf("q-t1", "a1"), read.ids())
+        assertEquals(waiting.last().rowKey, read.last().rowKey)
+        assertTrue(read.live().isEmpty())
+        // 아직 답이 없으면 그대로 기다린다.
+        assertEquals(listOf("q-t1", "live-u-1"), mergeServerHistory(waiting, listOf(saved("q-t1", "user", 1, "t1"))).bubbles.ids())
+    }
+
+    @Test
+    fun `다시 연결되면 기다리던 태스크와 답이 없는 마지막 질문을 서버에 묻는다`() {
+        assertEquals(setOf("t1", "t2"), unansweredTasks(asked("u-2", "t2", asked(), 2)))
+        val history = listOf(saved("q1", "user", 1, "t1"), saved("a1", "assistant", 2, "t1"), saved("q2", "user", 3, "t2"))
+        assertEquals(setOf("t2"), unansweredTasks(mergeServerHistory(emptyList(), history).bubbles))
+        assertTrue(unansweredTasks(mergeServerHistory(emptyList(), history.take(2)).bubbles).isEmpty())
+    }
+
+    @Test
+    fun `첫 글자를 기다리는 말풍선은 보낸 글을 가리는 답으로 세지 않는다`() {
+        val writing = applyDelta(asked(), "a1", "긴 답", "t1")
+        val answer = answerInProgress(writing)
+        val next = asked("u-2", "t2", writing, 2)
+        assertEquals("a1", answer)
+        assertEquals("q-t2", sentAbove(next, answer, cards = false)?.id)
+        assertNull(sentAbove(applyDelta(next, "a2", "답 2", "t2"), answer, cards = false))
+        assertNull(answerInProgress(asked()))
+        assertNull(sentAbove(asked(), null, cards = false))
+        assertEquals("q-t1", sentAbove(asked(), null, cards = true)?.id)
+    }
+
+    @Test
+    fun `말풍선에 보이는 글`() {
+        val live = LiveAnswer(0)
+        assertEquals("답을 준비하고 있습니다", liveText(live, LiveLink.Online))
+        assertEquals("웹 검색", liveText(live.start("웹 검색"), LiveLink.Online))
+        assertEquals("승인을 기다리고 있습니다.", liveText(live.enter(LivePhase.Approval), LiveLink.Online))
+        assertEquals("서버에 연결하고 있습니다.", liveText(live.start("웹 검색"), LiveLink.Connecting))
+        assertEquals("연결이 끊겨 진행 상황을 볼 수 없습니다.", liveText(live, LiveLink.Lost))
+        assertEquals("하지 않고 멈췄습니다.", liveText(live.enter(LivePhase.Stopped), LiveLink.Lost))
+        assertEquals(listOf("12초", "1분 5초", "1시간 2분"), listOf(12L, 65L, 3_725L).map(::elapsedText))
+    }
+}
