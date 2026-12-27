@@ -4,14 +4,17 @@
 - 프로바이더 추상화: API 키(`OPEN_PICKLE_SEARCH_API_KEY`)가 있으면 Brave/Tavily/Serper 를
   먼저 쓰고, 키가 없거나 API 가 실패하면 키 없이 읽는 공개 검색 소스 체인
   (DuckDuckGo HTML → DuckDuckGo Lite → Naver → Yahoo → Bing)으로 넘어간다.
+  한글 검색어를 키 없이 찾을 때는 네이버가 첫 응답이 빠르므로 네이버를 맨 앞에 둔다.
 - 각 소스가 사람 확인(챌린지)으로 막으면 우회하지 않고 그 소스를 멈춘 뒤 다음 소스로 넘어간다.
-  막힌 소스는 잠시(10분) 건너뛰고, 모두 막히면 브라우저로 네이버 검색을 여는 다음 행동을 알려 준다.
+  막힌 소스는 잠시(10분, 제한 시간 초과로 느렸던 소스는 1분) 건너뛰고, 모두 막히면
+  브라우저로 네이버 검색을 여는 다음 행동을 알려 준다.
 - 검색어에 볼트에 저장된 비밀값이 들어 있으면 보내지 않는다. 결과 URL 에 비밀값이 있으면 버린다.
 - 결과 URL 은 http/https 공개 주소만 남긴다(localhost·사설 IP·내부 이름 제외).
 - 타임아웃·응답 크기 상한이 있고 재시도하지 않는다. 실패는 가짜 결과 대신 이유를 돌려준다.
 - 결과의 `links` 는 `KnownAddresses.add_result` 가 읽어, 검색으로 찾은 주소는 승인 없이 열 수
   있게 한다(PR #49 계약). `returns_untrusted=True` 라서 검색 뒤 모델이 지어낸 주소는 승인 대상이다.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -78,9 +81,13 @@ _PROVIDER_LABELS = {
 _API_PROVIDERS = ("brave", "tavily", "serper")
 # 키 없이 읽는 공개 검색 소스. auto 모드에서 이 순서로 폴백한다.
 KEYLESS_PROVIDERS = ("duckduckgo", "duckduckgo_lite", "naver", "yahoo", "bing")
+# 한글 검색어를 키 없이 찾을 때의 순서. 네이버가 첫 결과를 가장 빨리 준다.
+KEYLESS_PROVIDERS_KOREAN = ("naver", "duckduckgo", "duckduckgo_lite", "yahoo", "bing")
 
 # 사람 확인·요청 제한을 받은 키 없는 소스를 잠시 건너뛰는 시간(초). 계속 부르면 차단이 길어질 수 있다.
 BLOCK_COOLDOWN_SECONDS = 600.0
+# 제한 시간 안에 끝나지 않아 건너뛴 소스의 쿨다운(초). 한 번 느렸다고 오래 끄지 않는다.
+TIMEOUT_COOLDOWN_SECONDS = 60.0
 
 _DUCKDUCKGO_HTML_URL = "https://html.duckduckgo.com/html/"
 _DUCKDUCKGO_LITE_URL = "https://lite.duckduckgo.com/lite/"
@@ -133,6 +140,8 @@ _INTERNAL_SUFFIXES = (
 )
 _TAG = re.compile(r"<[^>]{0,300}>")
 _WHITESPACE = re.compile(r"\s+")
+_HANGUL = re.compile(r"[\u3131-\u318e\uac00-\ud7a3]")
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
 class SearchError(RuntimeError):
@@ -576,17 +585,36 @@ def parse_yahoo_html(markup: str) -> list[SearchResult]:
 
 
 class _NaverHTMLParser(HTMLParser):
-    """네이버 검색 결과(div.spw_fsolid 안의 웹 문서·블로그 카드)에서 제목·링킬·요약을 읽는다."""
+    """네이버 검색 결과(div.spw_fsolid 안의 웹 문서·블로그·카페 카드)에서 제목·링크·요약을 읽는다.
+
+    - 웹 문서 카드: 제목이 `sds-comps-text-type-headline1`, 요약이 `sds-comps-text-type-body1` 스팬.
+    - 블로그·카페 묶음(후기) 카드: 제목이 `sds-comps-text-type-*` 타입 클래스 없이
+      `data-heatmap-target=".link"` 앵커 안의 `sds-comps-text` 스팬에 담기고, 요약은 body1 스팬에 담긴다.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.results: list[dict[str, str]] = []
         self._block_depth = 0
         self._current: dict[str, str] | None = None
-        self._anchors: list[str] = []
+        self._anchors: list[dict[str, Any]] = []
         self._title_depth = 0
         self._snippet_depth = 0
         self._has_snippet = False
+        self._review_current: dict[str, str] | None = None
+        self._review_title_depth = 0
+        self._review_snippet_depth = 0
+        self._review_has_snippet = False
+
+    def _reset_card(self) -> None:
+        self._current = None
+        self._title_depth = 0
+        self._snippet_depth = 0
+        self._has_snippet = False
+        self._review_current = None
+        self._review_title_depth = 0
+        self._review_snippet_depth = 0
+        self._review_has_snippet = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         classes = set(_attr(attrs, "class").split())
@@ -600,21 +628,62 @@ class _NaverHTMLParser(HTMLParser):
             return
         if tag == "a":
             href = _attr(attrs, "href").strip()
-            self._anchors.append(href if href.startswith(("http://", "https://")) else "")
+            self._anchors.append(
+                {
+                    "href": href if href.startswith(("http://", "https://")) else "",
+                    "link": _attr(attrs, "data-heatmap-target") == ".link",
+                    "role": "",
+                }
+            )
             return
         if tag != "span":
             return
         if self._title_depth:
             self._title_depth += 1
-        elif "sds-comps-text-type-headline1" in classes:
-            url = next((href for href in reversed(self._anchors) if href), "")
+            return
+        if "sds-comps-text-type-headline1" in classes:
+            url = next((a["href"] for a in reversed(self._anchors) if a["href"]), "")
             self._current = {"title": "", "url": url, "snippet": ""}
             self.results.append(self._current)
             self._title_depth = 1
             self._snippet_depth = 0
             self._has_snippet = False
-        elif self._snippet_depth:
+            self._review_current = None
+            self._review_title_depth = 0
+            self._review_snippet_depth = 0
+            return
+        if self._snippet_depth:
             self._snippet_depth += 1
+            return
+        if self._review_title_depth:
+            self._review_title_depth += 1
+            return
+        if self._review_snippet_depth:
+            self._review_snippet_depth += 1
+            return
+        anchor = self._anchors[-1] if self._anchors else None
+        if anchor is not None and anchor["link"] and anchor["href"]:
+            if "sds-comps-text-type-body1" in classes:
+                if self._current is not None and not self._has_snippet:
+                    self._snippet_depth = 1
+                elif self._review_current is not None and not self._review_has_snippet:
+                    self._review_snippet_depth = 1
+                return
+            if (
+                not anchor["role"]
+                and "sds-comps-text" in classes
+                and not any(name.startswith("sds-comps-text-type-") for name in classes)
+            ):
+                # 블로그·카페(후기) 카드의 제목 스팬.
+                anchor["role"] = "title"
+                self._current = None
+                self._snippet_depth = 0
+                self._review_current = {"title": "", "url": anchor["href"], "snippet": ""}
+                self.results.append(self._review_current)
+                self._review_title_depth = 1
+                self._review_snippet_depth = 0
+                self._review_has_snippet = False
+                return
         elif (
             self._current is not None
             and not self._has_snippet
@@ -631,10 +700,8 @@ class _NaverHTMLParser(HTMLParser):
             if self._block_depth:
                 self._block_depth -= 1
                 if not self._block_depth:
-                    self._current = None
                     self._anchors = []
-                    self._title_depth = 0
-                    self._snippet_depth = 0
+                    self._reset_card()
             return
         if not self._block_depth:
             return
@@ -648,14 +715,22 @@ class _NaverHTMLParser(HTMLParser):
                 self._snippet_depth -= 1
                 if not self._snippet_depth:
                     self._has_snippet = True
+            elif self._review_title_depth:
+                self._review_title_depth -= 1
+            elif self._review_snippet_depth:
+                self._review_snippet_depth -= 1
+                if not self._review_snippet_depth:
+                    self._review_has_snippet = True
 
     def handle_data(self, data: str) -> None:
-        if self._current is None:
-            return
-        if self._title_depth:
+        if self._title_depth and self._current is not None:
             self._current["title"] += data
-        elif self._snippet_depth:
+        elif self._snippet_depth and self._current is not None:
             self._current["snippet"] += data
+        elif self._review_title_depth and self._review_current is not None:
+            self._review_current["title"] += data
+        elif self._review_snippet_depth and self._review_current is not None:
+            self._review_current["snippet"] += data
 
 
 _NAVER_INTERNAL_HOSTS = ("search.naver.com", "keep.naver.com", "help.naver.com", "nid.naver.com")
@@ -691,7 +766,10 @@ _TOKEN = re.compile(r"[0-9A-Za-z가-힣]{2,}")
 
 
 def _looks_relevant(query: str, results: list[SearchResult]) -> bool:
-    """검색어의 낱말이 결과에 전혀 없다면 봇에게 다른 결과를 돌려준 것(오염)으로 본다."""
+    """검색어의 낱말이 결과에 거의 없다면 봇에게 다른 결과를 돌려준 것(오염)으로 본다.
+
+    검색어 낱말이 3개 이상이면 결과 하나가 그 절반 이상을 담고 있어야 통과한다.
+    """
     lowered = query.lower()
     tokens = _TOKEN.findall(lowered)
     tokens.extend(t for t in lowered.split() if len(t) >= 2 and t not in tokens)
@@ -703,9 +781,30 @@ def _looks_relevant(query: str, results: list[SearchResult]) -> bool:
         squeezed = _WHITESPACE.sub("", haystack)
         if squeezed_query and squeezed_query in squeezed:
             return True
-        if any(token in haystack or token in squeezed for token in tokens):
+        matched = sum(1 for token in tokens if token in haystack or token in squeezed)
+        if len(tokens) >= 3:
+            if matched * 2 >= len(tokens):
+                return True
+        elif matched:
             return True
     return False
+
+
+def _has_hangul(query: str) -> bool:
+    return bool(_HANGUL.search(query))
+
+
+def _naver_result_page(markup: str) -> bool:
+    """네이버 응답이 검색 결과 페이지인지. 제목이 '... 네이버 검색'으로 끝난다.
+
+    로그인·확인 페이지로 보내졌거나 차단 페이지면 제목이 다르다. 정상 결과 페이지에는
+    스크립트 설정의 `captchaApi` 같은 단어가 늘 들어 있어 본문 낱말로는 판단하지 않는다.
+    """
+    match = _TITLE.search(markup)
+    if match is None:
+        return False
+    title = html.unescape(_WHITESPACE.sub(" ", match.group(1))).strip()
+    return title.endswith("네이버 검색")
 
 
 def _looks_blocked(markup: str) -> bool:
@@ -786,19 +885,23 @@ class WebSearch:
     def _cooling(self, provider: str) -> bool:
         return self._clock() < self._blocked_until.get(provider, 0.0)
 
-    def _mark_blocked(self, provider: str) -> None:
-        self._blocked_until[provider] = self._clock() + BLOCK_COOLDOWN_SECONDS
+    def _mark_blocked(self, provider: str, seconds: float = BLOCK_COOLDOWN_SECONDS) -> None:
+        self._blocked_until[provider] = self._clock() + seconds
 
-    def _resolve_providers(self) -> tuple[str, ...]:
+    def _resolve_providers(self, query: str = "") -> tuple[str, ...]:
         """이번 검색에서 차례대로 시도할 프로바이더 목록."""
         choice = self.provider
         if choice == "auto":
             chain: list[str] = []
             if self._api_key:
                 chain.append("brave")
-            keyless = [name for name in KEYLESS_PROVIDERS if not self._cooling(name)]
+            order = KEYLESS_PROVIDERS
+            if not self._api_key and _has_hangul(query):
+                # 한글 검색어는 네이버가 첫 결과를 가장 빨리 준다.
+                order = KEYLESS_PROVIDERS_KOREAN
+            keyless = [name for name in order if not self._cooling(name)]
             # 전부 쿨다운 중이면 그래도 한 번씩 시도해 본다.
-            chain.extend(keyless or list(KEYLESS_PROVIDERS))
+            chain.extend(keyless or list(order))
             return tuple(chain)
         if choice not in PROVIDERS:
             raise SearchError(
@@ -825,7 +928,7 @@ class WebSearch:
             )
         limit = self.default_max_results if max_results is None else int(max_results)
         limit = max(1, min(limit, MAX_RESULTS_LIMIT))
-        providers = self._resolve_providers()
+        providers = self._resolve_providers(text)
         single = len(providers) == 1
         attempt_cap = max(1.5, self.timeout_seconds / 2)
         deadline = self._clock() + self.timeout_seconds
@@ -860,7 +963,7 @@ class WebSearch:
                                 )
                             )
                             if provider in KEYLESS_PROVIDERS:
-                                self._mark_blocked(provider)
+                                self._mark_blocked(provider, TIMEOUT_COOLDOWN_SECONDS)
                             continue
                         except SearchError as exc:
                             if exc.blocked:
@@ -990,7 +1093,9 @@ class WebSearch:
         )
         markup = body.decode("utf-8", "replace")
         results = parse_naver_html(markup)
-        if not results and _looks_blocked(markup):
+        # 정상 결과 페이지에 0개면 쿨다운 없이 빈 결과로 다음 소스에 넘긴다.
+        # 검색 결과 페이지가 아닐 때(로그인·확인 페이지, 다른 화면)만 막힌 것으로 본다.
+        if not results and not _naver_result_page(markup):
             raise SearchError(
                 "Naver 가 자동 검색을 사람 확인으로 막았습니다. 우회하지 않고 멈췄습니다",
                 blocked=True,

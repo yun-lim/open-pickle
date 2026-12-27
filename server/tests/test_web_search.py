@@ -131,8 +131,24 @@ def yahoo_page(results: list[tuple[str, str, str]]) -> str:
     return "<html><body>" + "".join(items) + "</body></html>"
 
 
-def naver_page(results: list[tuple[str, str, str]]) -> str:
-    """spw_fsolid 블록 안의 headline1 / body1 스팬을 가진 네이버 검색 결과 페이지."""
+# 네이버 정상 결과 페이지에도 늘 들어 있는 스크립트 설정. 이 글자만으로 막힘을 판단하면 안 된다.
+NAVER_CAPTCHA_CONFIG = (
+    '<script>window.__NAVER_CONFIG__ = {"captchaApi": {"image": '
+    '"https://captcha.nid.naver.com/nhncaptchav4.gif?key={=key}"}};</script>'
+)
+NAVER_RESULT_TITLE = "테스트 검색 : 네이버 검색"
+
+
+def naver_document(body: str, *, title: str | None = NAVER_RESULT_TITLE) -> str:
+    """네이버 검색 HTML 뼈대. title 이 None 이면 제목 없는 다른 화면(로그인·확인 페이지)을 만든다."""
+    head = ""
+    if title is not None:
+        head = f"<head><title>{html.escape(title)}</title>{NAVER_CAPTCHA_CONFIG}</head>"
+    return f"<html>{head}<body>{body}</body></html>"
+
+
+def naver_web_cards(results: list[tuple[str, str, str]]) -> str:
+    """spw_fsolid 블록 안의 headline1 / body1 스팬을 가진 네이버 웹 문서 카드."""
     blocks = []
     for title, href, snippet in results:
         safe_href = html.escape(href, quote=True)
@@ -147,7 +163,55 @@ def naver_page(results: list[tuple[str, str, str]]) -> str:
             '<span class="lD84MMnCTJ0hxK2N">새 창 열림</span></span></a>'
             "</div></div></div>"
         )
-    return "<html><body>" + "".join(blocks) + "</body></html>"
+    return "".join(blocks)
+
+
+def naver_page(results: list[tuple[str, str, str]]) -> str:
+    """네이버 웹 문서 결과만 있는 검색 결과 페이지."""
+    return naver_document(naver_web_cards(results))
+
+
+def naver_blog_cards(results: list[tuple[str, str, str]]) -> str:
+    """블로그·카페 묶음(후기) 카드.
+
+    실제 페이지처럼 제목 글은 `sds-comps-text-type-*` 타입 클래스 없이 `.link` 앵커 안의
+    `sds-comps-text` 스팬에, 요약은 body1 스팬에 담는다. 날짜 앵커도 함께 둔다.
+    """
+    cards = []
+    for title, href, snippet in results:
+        safe_href = html.escape(href, quote=True)
+        cards.append(
+            '<div class="spw_fsolid type_head _fsolid_body _slog_visible">'
+            '<div data-fender-root data-block-id="review/prs_jsxon_review_ur_desk.ts">'
+            '<div class="sds-comps-vertical-layout sds-comps-full-layout">'
+            '<div class="sds-comps-horizontal-layout sds-comps-profile">'
+            f'<a href="{safe_href}" data-heatmap-target="articleSourceJSX_thumbnail">thumb</a>'
+            f'<a href="{safe_href}" data-nlog-area="urB_boR.b.link" '
+            'data-heatmap-target="articleSourceJSX_createdDate">'
+            '<span class="sds-comps-text sds-comps-text-ellipsis sds-comps-text-ellipsis-1">'
+            "3일 전</span></a>"
+            "</div>"
+            f'<a href="{safe_href}" data-nlog-area="urB_boR.b.link" data-heatmap-target=".link">'
+            f'<span class="sds-comps-text sds-comps-text-ellipsis sds-comps-text-ellipsis-1 '
+            f'EwZx2zQvmeMkfP7H">{title}</span>'
+            '<span class="lD84MMnCTJ0hxK2N">새 창 열림</span></a>'
+            f'<a href="{safe_href}" data-nlog-area="urB_boR.b.link" data-heatmap-target=".link">'
+            '<span class="sds-comps-text sds-comps-text-ellipsis sds-comps-text-ellipsis-2 '
+            f'sds-comps-text-type-body1 PSBPxgejj2M1b50e">{snippet}</span>'
+            '<span class="lD84MMnCTJ0hxK2N">새 창 열림</span></a>'
+            "</div></div></div>"
+        )
+    return "".join(cards)
+
+
+def naver_blog_page(results: list[tuple[str, str, str]]) -> str:
+    """블로그·카페 묶음(후기) 카드만 있는 네이버 검색 결과 페이지."""
+    return naver_document(naver_blog_cards(results))
+
+
+def naver_empty_result_page() -> str:
+    """검색 결과 페이지이지만 읽을 카드가 하나도 없는 네이버 응답."""
+    return naver_document('<div class="spw_fsolid"><p>결과 없음</p></div>')
 
 
 # --- 파싱과 URL 필터 ---
@@ -458,7 +522,7 @@ async def test_auto_provider_without_key_tries_keyless_chain_in_order():
         return httpx.Response(200, text="<html></html>")
 
     search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
-    outcome = await search.search("검색")
+    outcome = await search.search("weather")
     assert hosts == [
         "html.duckduckgo.com",
         "lite.duckduckgo.com",
@@ -468,6 +532,24 @@ async def test_auto_provider_without_key_tries_keyless_chain_in_order():
     ]
     assert outcome.provider == "duckduckgo"
     assert outcome.results == ()
+
+
+async def test_auto_with_korean_query_tries_naver_first():
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "search.naver.com":
+            return httpx.Response(
+                200, text=naver_page([("연세탄탄정형외과 진료시간", PUBLIC_URL, "점심 13:00")])
+            )
+        raise AssertionError("한글 검색어는 네이버를 먼저 시도해야 한다: " + request.url.host)
+
+    search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
+    outcome = await search.search("연세탄탄정형외과")
+    assert hosts == ["search.naver.com"]
+    assert outcome.provider == "naver"
+    assert outcome.results[0].url == PUBLIC_URL
 
 
 async def test_api_provider_without_key_and_unknown_provider_fail_clearly():
@@ -887,14 +969,18 @@ async def test_auto_falls_back_to_naver_when_duckduckgo_is_challenged():
         if request.url.host in ("html.duckduckgo.com", "lite.duckduckgo.com"):
             return httpx.Response(202, text="<html>Unfortunately, bots use DuckDuckGo too.</html>")
         if request.url.host == "search.naver.com":
-            assert request.url.params["query"] == "연세탄탄정형외과"
+            assert request.url.params["query"] == "nowdoc"
             return httpx.Response(
-                200, text=naver_page([("연세탄탄정형외과 진료시간", PUBLIC_URL, "점심 13:00~14:00")])
+                200,
+                text=naver_page(
+                    [("nowdoc 연세탄탄정형외과 진료시간", PUBLIC_URL, "점심 13:00~14:00")]
+                ),
             )
         raise AssertionError("이 소스까지 가면 안 된다: " + request.url.host)
 
+    # 한글이 아닌 검색어는 기존 순서(DuckDuckGo HTML → Lite → Naver)로 시도한다.
     search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
-    outcome = await search.search("연세탄탄정형외과")
+    outcome = await search.search("nowdoc")
     assert hosts == ["html.duckduckgo.com", "lite.duckduckgo.com", "search.naver.com"]
     assert outcome.provider == "naver"
     assert outcome.results[0].url == PUBLIC_URL
@@ -917,9 +1003,9 @@ async def test_auto_falls_back_to_yahoo_when_naver_is_blocked():
     search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
     outcome = await search.search("연세탄탄정형외과")
     assert hosts == [
+        "search.naver.com",
         "html.duckduckgo.com",
         "lite.duckduckgo.com",
-        "search.naver.com",
         "search.yahoo.com",
     ]
     assert outcome.provider == "yahoo"
@@ -944,9 +1030,9 @@ async def test_auto_uses_bing_only_after_all_other_keyless_sources_fail():
     search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
     outcome = await search.search("연세탄탄정형외과")
     assert hosts == [
+        "search.naver.com",
         "html.duckduckgo.com",
         "lite.duckduckgo.com",
-        "search.naver.com",
         "search.yahoo.com",
         "www.bing.com",
     ]
@@ -958,6 +1044,8 @@ async def test_empty_keyless_result_tries_next_source():
 
     def handler(request: httpx.Request) -> httpx.Response:
         hosts.append(request.url.host)
+        if request.url.host == "search.naver.com":
+            return httpx.Response(403, text="forbidden")
         if request.url.host == "html.duckduckgo.com":
             return httpx.Response(200, text="<html><body>no results here</body></html>")
         if request.url.host == "lite.duckduckgo.com":
@@ -969,7 +1057,7 @@ async def test_empty_keyless_result_tries_next_source():
 
     search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
     outcome = await search.search("연세탄탄정형외과")
-    assert hosts == ["html.duckduckgo.com", "lite.duckduckgo.com"]
+    assert hosts == ["search.naver.com", "html.duckduckgo.com", "lite.duckduckgo.com"]
     assert outcome.provider == "duckduckgo_lite"
     assert outcome.results[0].url == PUBLIC_URL
 
@@ -992,9 +1080,9 @@ async def test_all_keyless_sources_blocked_points_to_naver_browser_fallback():
         await search.search("파주 정형외과")
     message = str(raised.value)
     assert calls == [
+        "search.naver.com",
         "html.duckduckgo.com",
         "lite.duckduckgo.com",
-        "search.naver.com",
         "search.yahoo.com",
         "www.bing.com",
     ]
@@ -1009,6 +1097,8 @@ async def test_challenged_source_is_skipped_during_cooldown():
 
     def handler(request: httpx.Request) -> httpx.Response:
         hosts.append(request.url.host)
+        if request.url.host == "search.naver.com":
+            return httpx.Response(403, text="forbidden")
         if request.url.host == "html.duckduckgo.com":
             return httpx.Response(202, text="anomaly-modal")
         if request.url.host == "www.bing.com":
@@ -1023,9 +1113,9 @@ async def test_challenged_source_is_skipped_during_cooldown():
     first = await search.search("진료시간 검색")
     assert first.provider == "bing"
     assert hosts == [
+        "search.naver.com",
         "html.duckduckgo.com",
         "lite.duckduckgo.com",
-        "search.naver.com",
         "search.yahoo.com",
         "www.bing.com",
     ]
@@ -1034,14 +1124,15 @@ async def test_challenged_source_is_skipped_during_cooldown():
     clock["now"] += 60.0
     second = await search.search("진료시간 검색")
     assert second.provider == "bing"
-    # 쿨다운 중인 DuckDuckGo HTML 을 건너뛰고 DuckDuckGo Lite 부터 시도한다.
+    # 쿨다운 중인 네이버와 DuckDuckGo HTML 을 건너뛰고 DuckDuckGo Lite 부터 시도한다.
+    assert "search.naver.com" not in hosts
     assert "html.duckduckgo.com" not in hosts
     assert hosts[0] == "lite.duckduckgo.com"
 
     hosts.clear()
     clock["now"] += 601.0
     await search.search("진료시간 검색")
-    assert hosts[0] == "html.duckduckgo.com"
+    assert hosts[0] == "search.naver.com"
 
 
 async def test_auto_with_api_key_falls_back_to_keyless_when_api_fails():
@@ -1209,4 +1300,216 @@ async def test_irrelevant_results_from_poisoned_source_are_discarded():
     auto = WebSearch(provider="auto", transport=httpx.MockTransport(auto_handler))
     outcome = await auto.search("서울대병원 전화번호")
     assert outcome.provider == "naver"
-    assert auto_hosts == ["html.duckduckgo.com", "lite.duckduckgo.com", "search.naver.com"]
+    assert auto_hosts == ["search.naver.com"]
+
+
+# --- 네이버 막힘 판별과 블로그·카페 파싱 ---
+
+
+def test_parse_naver_html_reads_blog_and_cafe_cards():
+    page = naver_blog_page(
+        [
+            (
+                "카페리프 | 강남역 조용한 카페",
+                "https://blog.naver.com/ryustore9799/224505090209",
+                "크림라떼가 맛있는 카공 카페",
+            ),
+            ("강남역 카페 추천", "https://cafe.naver.com/keynx/4616", "카페 추천 모음"),
+        ]
+    )
+    results = parse_naver_html(page)
+    # 날짜 앵커("3일 전")는 결과로 잡지 않는다.
+    assert [r.url for r in results] == [
+        "https://blog.naver.com/ryustore9799/224505090209",
+        "https://cafe.naver.com/keynx/4616",
+    ]
+    assert results[0].title == "카페리프 | 강남역 조용한 카페"
+    assert results[0].snippet == "크림라떼가 맛있는 카공 카페"
+    assert results[1].title == "강남역 카페 추천"
+    assert results[1].snippet == "카페 추천 모음"
+
+
+def test_parse_naver_html_keeps_document_order_for_web_and_blog_cards():
+    page = naver_document(
+        naver_web_cards([("연세탄탄정형외과 진료시간", PUBLIC_URL, "점심 13:00")])
+        + naver_blog_cards([("강남역 조용한 카페 추천", "https://blog.naver.com/x/1", "카페 요약")])
+        + naver_web_cards([("둘째 웹 문서", "https://example.org/two", "둘째 요약")])
+    )
+    results = parse_naver_html(page)
+    assert [r.title for r in results] == [
+        "연세탄탄정형외과 진료시간",
+        "강남역 조용한 카페 추천",
+        "둘째 웹 문서",
+    ]
+    assert results[0].snippet == "점심 13:00"
+    assert results[1].snippet == "카페 요약"
+    assert results[2].snippet == "둘째 요약"
+
+
+async def test_naver_result_page_with_captcha_api_is_not_blocked():
+    page = naver_page([("연세탄탄정형외과 진료시간", PUBLIC_URL, "점심 13:00")])
+    assert "captchaApi" in page
+    search = WebSearch(
+        provider="naver",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text=page)),
+    )
+    outcome = await search.search("연세탄탄정형외과")
+    assert outcome.provider == "naver"
+    assert outcome.results[0].url == PUBLIC_URL
+    assert search._cooling("naver") is False
+
+
+async def test_naver_blog_bundle_only_page_is_parsed_without_cooldown():
+    hosts: list[str] = []
+    page = naver_blog_page(
+        [
+            (
+                "카페리프 | 강남역 조용한 카페 추천",
+                "https://blog.naver.com/ryustore9799/224505090209",
+                "강남역 근처 조용한 카공 카페 후기",
+            ),
+            (
+                "강남역 조용한 카페 추천 모음",
+                "https://cafe.naver.com/keynx/4616?art=abc",
+                "강남역 카페 추천 글",
+            ),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "search.naver.com":
+            return httpx.Response(200, text=page)
+        return httpx.Response(202, text="anomaly-modal")
+
+    search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
+    outcome = await search.search("강남역 조용한 카페 추천")
+    assert hosts == ["search.naver.com"]
+    assert outcome.provider == "naver"
+    assert [r.url for r in outcome.results] == [
+        "https://blog.naver.com/ryustore9799/224505090209",
+        "https://cafe.naver.com/keynx/4616?art=abc",
+    ]
+    assert outcome.results[0].title == "카페리프 | 강남역 조용한 카페 추천"
+    assert outcome.results[0].snippet == "강남역 근처 조용한 카공 카페 후기"
+    assert search._cooling("naver") is False
+
+
+async def test_naver_empty_result_page_moves_on_without_cooldown():
+    hosts: list[str] = []
+    attempts = {"naver": 0}
+    empty = naver_empty_result_page()
+    assert "captchaApi" in empty
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "search.naver.com":
+            attempts["naver"] += 1
+            if attempts["naver"] == 1:
+                return httpx.Response(200, text=empty)
+            return httpx.Response(
+                200, text=naver_page([("연세탄탄정형외과 진료시간", PUBLIC_URL, "점심 13:00")])
+            )
+        if request.url.host in ("html.duckduckgo.com", "lite.duckduckgo.com"):
+            return httpx.Response(202, text="anomaly-modal")
+        if request.url.host == "search.yahoo.com":
+            return httpx.Response(
+                200, text=yahoo_page([("연세탄탄정형외과 진료시간", yahoo_ru(PUBLIC_URL), "점심")])
+            )
+        raise AssertionError("이 소스까지 가면 안 된다: " + request.url.host)
+
+    search = WebSearch(provider="auto", transport=httpx.MockTransport(handler))
+    first = await search.search("연세탄탄정형외과")
+    assert first.provider == "yahoo"
+    assert hosts == [
+        "search.naver.com",
+        "html.duckduckgo.com",
+        "lite.duckduckgo.com",
+        "search.yahoo.com",
+    ]
+    assert search._cooling("naver") is False
+
+    # 쿨다운이 없으므로 다음 검색도 네이버부터 시도한다.
+    hosts.clear()
+    second = await search.search("연세탄탄정형외과")
+    assert second.provider == "naver"
+    assert hosts == ["search.naver.com"]
+
+
+@pytest.mark.parametrize("title", ["NAVER", "네이버 : 본인확인", None])
+async def test_naver_non_result_page_is_treated_as_blocked(title):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=naver_document(
+                '<div class="spw_fsolid"><p>잠시만 기다려 주세요</p></div>', title=title
+            ),
+        )
+
+    search = WebSearch(provider="naver", transport=httpx.MockTransport(handler))
+    with pytest.raises(SearchError) as raised:
+        await search.search("연세탄탄정형외과")
+    assert raised.value.blocked is True
+    assert search._cooling("naver") is True
+
+
+async def test_timeout_cools_down_for_a_minute_only():
+    hosts: list[str] = []
+    clock = {"now": 1000.0}
+    attempts = {"ddg": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "html.duckduckgo.com":
+            attempts["ddg"] += 1
+            if attempts["ddg"] == 1:
+                await asyncio.sleep(5)
+            return httpx.Response(
+                200, text=ddg_page([("weather today", ddg_redirect(PUBLIC_URL), "sunny")])
+            )
+        if request.url.host == "lite.duckduckgo.com":
+            return httpx.Response(
+                200, text=ddg_lite_page([("weather today", ddg_redirect(PUBLIC_URL), "sunny")])
+            )
+        return httpx.Response(202, text="anomaly-modal")
+
+    search = WebSearch(provider="auto", transport=httpx.MockTransport(handler), timeout_seconds=2.0)
+    search._clock = lambda: clock["now"]
+
+    first = await search.search("weather")
+    assert first.provider == "duckduckgo_lite"
+    assert hosts == ["html.duckduckgo.com", "lite.duckduckgo.com"]
+    assert search._cooling("duckduckgo") is True
+
+    hosts.clear()
+    clock["now"] += 30.0
+    second = await search.search("weather")
+    assert second.provider == "duckduckgo_lite"
+    assert "html.duckduckgo.com" not in hosts
+
+    hosts.clear()
+    clock["now"] += 31.0
+    third = await search.search("weather")
+    assert third.provider == "duckduckgo"
+    assert hosts[0] == "html.duckduckgo.com"
+
+
+async def test_relevance_needs_at_least_half_of_three_or_more_query_words():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=bing_page(
+                [
+                    (
+                        "iPhone 배터리 서비스 및 수리",
+                        "https://support.apple.com/ko-kr/iphone/repair",
+                        "배터리 교체 안내",
+                    )
+                ]
+            ),
+        )
+
+    search = WebSearch(provider="bing", transport=httpx.MockTransport(handler))
+    # "아이폰 17 배터리 교체 비용" 낱말 5개 중 '배터리' 하나만 겹친다.
+    with pytest.raises(SearchError, match="상관없는"):
+        await search.search("아이폰 17 배터리 교체 비용")
