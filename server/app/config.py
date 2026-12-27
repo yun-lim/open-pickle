@@ -66,9 +66,10 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = 60.0
 
     # --- 실행 상한 (메시지 하나를 처리하는 동안) ---
-    agent_max_steps: int = Field(default=8, ge=1)
-    agent_max_seconds: float = Field(default=120.0, gt=0)
-    agent_max_tokens: int = Field(default=50_000, ge=1)
+    # 70% 를 쓰면 더 찾지 않고 답을 마치게 한다. 토큰은 단계마다 다시 보내는 대화까지 더한 값이다.
+    agent_max_steps: int = Field(default=12, ge=1)
+    agent_max_seconds: float = Field(default=180.0, gt=0)
+    agent_max_tokens: int = Field(default=300_000, ge=1)
     agent_max_same_failures: int = Field(default=3, ge=1)
 
     # --- 승인 게이트 ---
