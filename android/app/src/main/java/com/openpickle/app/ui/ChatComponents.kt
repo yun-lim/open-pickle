@@ -106,8 +106,8 @@ internal data class ChatBubble(
     /** 서버에 저장된 시각. 아직 저장되지 않았으면(보내는 중, 쓰는 중) null. */
     val createdAt: Instant? = null,
     val taskId: String? = null,
-    /** 이 기기에서 보낸 시각. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
-    val sentAt: Instant? = null,
+    /** 보낼 때 알고 있던 마지막 서버 시각. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
+    val sentAfter: Instant? = null,
 )
 
 /** Rejected 는 서버가 거절한 것, NotSent 는 서버에 닿지 못해 보내지 않은 것, Unconfirmed 는 결과를 모르는 것. */

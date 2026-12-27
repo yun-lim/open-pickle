@@ -248,17 +248,36 @@ class ChatTimelineTest {
     @Test
     fun `지난 대화에 있던 같은 글을 방금 보낸 글로 보지 않는다`() {
         val old = saved("m1", "user", 1, "오늘 일정 알려줘")
-        val sent = ChatBubble("u-1", true, "오늘 일정 알려줘", sentAt = at(60))
+        val sent = ChatBubble("u-1", true, "오늘 일정 알려줘", sentAfter = at(59))
         for (issue in listOf(null, ChatDeliveryIssue.Unconfirmed)) {
             val merge = mergeServerHistory(listOf(sent.copy(deliveryIssue = issue)), listOf(old), gap = true)
             assertEquals(listOf("m1", "u-1"), merge.bubbles.ids())
             assertTrue(merge.confirmedLocalIds.isEmpty())
         }
-        // 폰의 시계가 조금 빨라도 정말 접수된 글은 찾는다.
-        val landed = at(60).minusSeconds(30)
+        val landed = at(59).plusSeconds(30)
         val merge = mergeServerHistory(listOf(sent), listOf(old, old.copy(id = "m2", createdAt = landed.toString())), gap = true)
         assertEquals(listOf("m1", "m2"), merge.bubbles.ids())
         assertEquals(setOf("u-1"), merge.confirmedLocalIds)
+    }
+
+    @Test
+    fun `폰의 시계가 서버보다 많이 빨라도 접수된 글은 한 번만 보인다`() {
+        // 이 시험이 도는 기계의 시계는 여기 적힌 서버 시각보다 훨씬 빠르다.
+        val shown = mergeServerHistory(emptyList(), listOf(saved("m1", "assistant", 1)), gap = true).bubbles
+        val lost = newBubble("u-1", "응", emptyList(), shown).copy(deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        val merge = mergeServerHistory(addBubble(shown, lost), listOf(saved("m1", "assistant", 1), saved("m2", "user", 2, "응")))
+        assertEquals(listOf("m1", "m2"), merge.bubbles.ids())
+        assertEquals(setOf("u-1"), merge.confirmedLocalIds)
+    }
+
+    @Test
+    fun `방금 전의 같은 글과 새로 보낸 글을 섞지 않는다`() {
+        // 1분에 있던 글을 아직 읽지 않은 채로, 채팅이 마지막으로 바뀐 시각만 알고 보냈다.
+        val lost = ChatBubble("u-1", true, "응", deliveryIssue = ChatDeliveryIssue.Unconfirmed, sentAfter = at(1))
+        val before = mergeServerHistory(listOf(lost), listOf(saved("m1", "user", 1, "응")), gap = true)
+        assertEquals(listOf("m1", "u-1"), before.bubbles.ids())
+        val landed = mergeServerHistory(listOf(lost), listOf(saved("m1", "user", 1, "응"), saved("m2", "user", 2, "응")), gap = true)
+        assertEquals(listOf("m1", "m2"), landed.bubbles.ids())
     }
 
     @Test

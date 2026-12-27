@@ -120,6 +120,7 @@ internal fun ChatScreen(
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
     var conversationId by remember { mutableStateOf<String?>(null) }
+    var chatChangedAt by remember { mutableStateOf<Instant?>(null) }
     val readingHistory = remember { Mutex() }
     var historyLoaded by remember { mutableStateOf(false) }
     var historyProblem by remember { mutableStateOf<HistoryProblem?>(null) }
@@ -255,8 +256,11 @@ internal fun ChatScreen(
         }
     }
 
-    suspend fun openChat(): String =
-        conversationId ?: apiClient.mainConversation().id.also { conversationId = it }
+    suspend fun openChat(): String = conversationId ?: apiClient.mainConversation().let {
+        chatChangedAt = serverTime(it.updatedAt)
+        conversationId = it.id
+        it.id
+    }
 
     /** 최근 글을 다시 읽어 합친다. 못 본 사이 글이 많이 쌓였으면 여기서부터 앞으로 다시 이어 읽는다. */
     suspend fun syncHistory() = readingHistory.withLock {
@@ -410,6 +414,8 @@ internal fun ChatScreen(
             var chat: String? = null
             try {
                 chat = openChat()
+                // 지난 글을 읽기 전에 보냈으면 이 채팅이 마지막으로 바뀐 때까지는 옛 글로 본다.
+                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(sentAfter = it.sentAfter ?: chatChangedAt) else it }
                 val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
                 bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments), res.messageId)
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
@@ -438,7 +444,7 @@ internal fun ChatScreen(
         input = ""
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
-        bubbles = addBubble(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments, sentAt = Instant.now()))
+        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles))
         followLatest = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
     }

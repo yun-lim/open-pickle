@@ -2,7 +2,6 @@ package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -89,13 +88,14 @@ internal fun confirmSent(
     return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
 }
 
-/** 폰과 서버의 시계가 이만큼까지 어긋나도 보낸 글을 찾는다. */
-private val CLOCK_SLACK = Duration.ofMinutes(2)
+/** 지금 보내는 글. 폰의 시계는 서버와 어긋날 수 있어, [shown] 에 있는 마지막 서버 시각 뒤에 보낸 것으로 적는다. */
+internal fun newBubble(id: String, text: String, attachments: List<FileDto>, shown: List<ChatBubble>) =
+    ChatBubble(id, true, text, attachments = attachments, sentAfter = shown.mapNotNull { it.createdAt }.maxOrNull())
 
 /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
 private fun ChatBubble.landedAs(saved: ChatBubble): Boolean =
     text == saved.text && attachments.map { it.id }.toSet() == saved.attachments.map { it.id }.toSet() &&
-        (sentAt == null || saved.createdAt == null || saved.createdAt >= sentAt - CLOCK_SLACK)
+        (sentAfter == null || saved.createdAt == null || saved.createdAt > sentAfter)
 
 /** 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅에 그리지 않는다. */
 private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
