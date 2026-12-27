@@ -480,6 +480,14 @@ def test_a_denial_after_the_restart_ends_only_what_needs_it(assistant, optional)
     assert opened == []
 
 
+def test_the_approval_demo_does_not_ask_again_after_the_restart(assistant):
+    client, sent = assistant(text_reply("끝"))
+    task_id, approval_id = waiting_card(client, f"{main.DEMO_APPROVAL_TRIGGER} 송금")
+    decide(client, approval_id, "approve")
+    assert "송금" in wait_for_task(client, task_id, "completed")["result"]
+    assert client.get("/api/v1/approvals").json()["items"] == [] and sent == []
+
+
 def test_an_answer_cut_off_again_at_an_approval_tells_what_was_done(assistant):
     client, sent = assistant(tool_reply("slow"), tool_reply("mail"), text_reply("끝"))
     mailed = counting_tool(client, "mail", risk=RiskLevel.HIGH)

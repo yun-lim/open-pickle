@@ -1545,10 +1545,16 @@ async def _recover_tasks(rt: Runtime) -> None:
             schedule_id = await schedule_of(rt.store, task.id)
             if approval is None:
                 answering = await _resume(rt, task, unknown.get(task.id))
+            elif approval.tool_name != DEMO_TOOL.spec.name and (
+                schedule_id
+                or any(m.role == "user" for m in await rt.store.list_task_messages(task.id))
+            ):
+                waiter = _register_waiter(rt, approval.id)
+                answering = _resume_after_approval(rt, approval, waiter)
             else:
-                asked = any(m.role == "user" for m in await rt.store.list_task_messages(task.id))
-                finish = _resume_after_approval if asked or schedule_id else _finish_approval
-                answering = finish(rt, approval, _register_waiter(rt, approval.id))
+                waiter = _register_waiter(rt, approval.id)
+                rt.spawn_answer(task.id, _finish_approval(rt, approval, waiter))
+                continue
         except Exception:
             # 답 하나 때문에 서버가 켜지지 못하면 안 된다.
             logger.exception("could not resume the answer: %s", task.id)
