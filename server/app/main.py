@@ -1037,6 +1037,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        router = runtime.router
         logger.info(
             "Open Pickle Runtime %s starting (env=%s, stub_only=%s, event_bus=%s)",
             settings.version,
@@ -1061,9 +1062,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await runtime.browser_sessions.close()
             if runtime.browser_reader is not None:
                 await runtime.browser_reader.close()
-            await runtime.router.close()
             await runtime.bus.close()
             await runtime.store.close()
+            await router.close()
             logger.info("Open Pickle Runtime stopped")
 
     app = FastAPI(

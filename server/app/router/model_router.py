@@ -164,7 +164,7 @@ class DeepSeekProvider(ModelProvider):
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(settings.request_timeout_seconds, connect=10.0),
             transport=transport,
-            limits=httpx.Limits(keepalive_expiry=60),
+            limits=httpx.Limits(keepalive_expiry=120),
         )
 
     async def close(self) -> None:
