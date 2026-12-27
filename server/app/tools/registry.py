@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,9 @@ from .search import (
     SearchError,
     WebSearch,
 )
+
+# 지금 요청이 끝나야 하는 시각(이벤트 루프 시계). 이때까지 답도 써야 하므로 오래 걸리는 툴이 맞춰 멈춘다.
+answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 
 
 class ToolError(Exception):
@@ -92,6 +96,8 @@ class ToolOutcome:
     changed: bool = False
     # 모델에 함께 보일 사진 (JPEG)
     images: tuple[bytes, ...] = ()
+    # 이미 한 일을 되풀이하지 않으려고 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
+    skipped: bool = False
 
 
 class ToolRegistry:
@@ -126,6 +132,10 @@ class ToolRegistry:
     def without(self, *names: str) -> ToolRegistry:
         """한 번의 실행에서 쓰지 않을 툴을 뺀 새 레지스트리."""
         return ToolRegistry([tool for tool in self._tools.values() if tool.spec.name not in names])
+
+    def keep_only(self, name: str) -> None:
+        """실행하는 도중에 나머지 툴을 모두 뺀다. 한 번의 실행에서만 쓰는 레지스트리에 쓴다."""
+        self._tools = {name: self._tools[name]}
 
     @property
     def tools(self) -> list[Tool]:
