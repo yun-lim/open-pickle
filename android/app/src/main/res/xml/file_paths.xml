@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 다른 앱에 한 번씩 보여 줄 수 있는 곳. 앱의 설정과 토큰은 여기에 없다. -->
+<paths>
+    <cache-path name="attachments" path="attachments/" />
+    <cache-path name="camera" path="camera/" />
+</paths>

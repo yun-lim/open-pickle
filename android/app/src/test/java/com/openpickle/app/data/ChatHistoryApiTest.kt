@@ -1,8 +1,11 @@
 package com.openpickle.app.data
 
+import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.file.Files
 import java.util.UUID
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
@@ -10,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,6 +102,59 @@ class ChatHistoryApiTest {
             assertEquals("안녕", page.items.first().text)
             assertEquals("task_1", page.items.first().taskId)
             assertEquals(null, page.nextCursor)
+        }
+    }
+
+    @Test
+    fun `a file is uploaded as a form and its id travels with the message`() {
+        val stored = """{"id":"file_1","name":"영수증.jpg","mime":"image/jpeg","size":3,"kind":"image","created_at":"2026-12-27T01:00:00Z"}"""
+        withJsonServer(stored) { api, requests ->
+            val file = runBlocking { api.uploadFile("영수증.jpg", "image/jpeg", "abc".toByteArray()) }
+            assertEquals(RuntimeApiClient.FileDto("file_1", "영수증.jpg", "image/jpeg", 3, "image"), file)
+            val sent = requests().single()
+            assertEquals("POST /api/v1/files HTTP/1.1", sent.line)
+            assertTrue(sent.headers.contains("Authorization: Bearer fixture-token"))
+            assertTrue(sent.headers.contains("Content-Type: multipart/form-data"))
+            assertTrue(sent.body.contains("form-data; name=\"file\"; filename=\"영수증.jpg\""))
+            assertTrue(sent.body.contains("Content-Type: image/jpeg") && sent.body.contains("abc"))
+        }
+        val accepted = """{"message_id":"m","conversation_id":"c","run_id":"r","task_id":"t","status":"queued"}"""
+        withJsonServer(accepted) { api, requests ->
+            runBlocking { api.sendMessage("", null, "id-1", listOf("file_1")) }
+            runBlocking { api.sendMessage("안녕") }
+            val (withFile, plain) = requests().map { Json.parseToJsonElement(it.body).jsonObject }
+            assertEquals("""["file_1"]""", withFile.getValue("file_ids").toString())
+            assertEquals("", withFile.getValue("text").jsonPrimitive.content)
+            assertTrue("file_ids" !in plain)
+        }
+    }
+
+    @Test
+    fun `a download keeps only a complete file`() {
+        val folder = Files.createTempDirectory("attachments").toFile()
+        try {
+            val target = File(folder, "a.txt")
+            withJsonServer("내용") { api, requests ->
+                runBlocking { api.downloadFile("file_1", target) }
+                assertEquals("GET /api/v1/files/file_1 HTTP/1.1", requests().single().line)
+            }
+            assertEquals("내용", target.readText())
+            assertEquals(listOf("a.txt"), folder.list()?.toList())
+
+            val broken = File(folder, "b.txt")
+            ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
+                thread(isDaemon = true) {
+                    server.accept().use { call ->
+                        while (readLine(call.getInputStream()).isNotEmpty()) Unit
+                        call.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf".toByteArray())
+                    }
+                }
+                val api = RuntimeApiClient("http://127.0.0.1:${server.localPort}", "fixture-token")
+                assertThrows(IOException::class.java) { runBlocking { api.downloadFile("file_2", broken) } }
+            }
+            assertTrue(!broken.exists())
+        } finally {
+            folder.deleteRecursively()
         }
     }
 

@@ -252,6 +252,18 @@ def test_a_file_belongs_to_one_message(deepseek):  # noqa: F811
         receive_until(ws, "chat.completed")
 
 
+def test_files_keep_the_order_they_were_attached_in(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("답")])
+    late, early = (attach(client, name, jpeg()) for name in ("late.jpg", "early.jpg"))
+    conversation = ask(client, "첫 번째 사진은?", early, late)["conversation_id"]
+    message = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": conversation}
+    ).json()["items"][0]
+    assert [f["name"] for f in message["attachments"]] == ["early.jpg", "late.jpg"]
+    asked = json.dumps(sent[0]["messages"][-1], ensure_ascii=False)
+    assert asked.index("early.jpg") < asked.index("late.jpg")
+
+
 def test_files_leave_with_the_conversation_and_unsent_ones_after_a_day(deepseek, monkeypatch):  # noqa: F811
     client, _ = deepseek([text_reply("네")])
     store = client.app.state.runtime.store

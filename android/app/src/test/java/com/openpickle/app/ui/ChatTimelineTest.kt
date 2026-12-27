@@ -1,6 +1,7 @@
 package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import java.time.Instant
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -50,6 +51,38 @@ class ChatTimelineTest {
             ),
             merge.bubbles,
         )
+    }
+
+    private val photo = FileDto("file_1", "영수증.jpg", "image/jpeg", 1_200, "image")
+    private val report = FileDto("file_2", "보고서.pdf", "application/pdf", 2_621_440, "pdf")
+
+    @Test
+    fun `files stay with their message and a message may be only a file`() {
+        val server = listOf(
+            msg("m1", "user", "").copy(attachments = listOf(photo)),
+            msg("m2", "assistant", "만들었습니다.").copy(attachments = listOf(report)),
+        )
+        val sentTwice = listOf(
+            ChatBubble("u-0", true, "", deliveryIssue = ChatDeliveryIssue.Unconfirmed, attachments = listOf(photo)),
+            ChatBubble("u-1", true, "", deliveryIssue = ChatDeliveryIssue.Unconfirmed, attachments = listOf(report)),
+        )
+        val merge = mergeServerHistory(sentTwice, server)
+        assertEquals(setOf("u-0"), merge.confirmedLocalIds)
+        assertEquals(listOf("m1", "m2", "u-1"), merge.bubbles.map { it.id })
+        assertEquals(listOf(listOf(photo), listOf(report), listOf(report)), merge.bubbles.map { it.attachments })
+
+        val streamed = applyDelta(emptyList(), "m2", "만들")
+        assertEquals(listOf(report), finalizeBubble(streamed, "m2", "만들었습니다.", listOf(report)).single().attachments)
+    }
+
+    @Test
+    fun `a file card says what it is`() {
+        assertEquals("사진 · 2KB", fileLabel(photo))
+        assertEquals("PDF · 2.5MB", fileLabel(report))
+        val sheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        assertEquals("엑셀 · 1KB", fileLabel(FileDto("f", "a.xlsx", sheet, 10, "text")))
+        assertEquals("CSV · 0KB", fileLabel(FileDto("f", "a.csv", "text/csv", 0, "text")))
+        assertEquals("글 · 1KB", fileLabel(FileDto("f", "a.txt", "text/plain", 1_024, "text")))
     }
 
     @Test

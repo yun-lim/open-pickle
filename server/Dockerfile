@@ -34,4 +34,5 @@ FROM base AS api
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# 앱은 연결을 5분까지 다시 쓴다. 서버가 먼저 끊으면(기본 5초) 그 순간 보낸 메시지가 사라진다.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "330"]

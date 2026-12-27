@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS files (
     images      BYTEA[] NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
 );
+ALTER TABLE files ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -138,7 +139,8 @@ async def _attach_files(
     if not file_ids:
         return
     attached = await conn.fetch(
-        "UPDATE files SET message_id = $1 WHERE id = ANY($2) AND message_id IS NULL RETURNING id",
+        "UPDATE files SET message_id = $1, position = array_position($2::text[], id)"
+        " WHERE id = ANY($2) AND message_id IS NULL RETURNING id",
         message_id,
         file_ids,
     )
@@ -494,7 +496,7 @@ class PostgresStore:
         )
         files = await self.pool.fetch(
             f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
-            " ORDER BY created_at, id",
+            " ORDER BY position, created_at, id",
             [r["id"] for r in rows[:limit]],
         )
         attached: dict[str, list[s.FileInfo]] = {}
@@ -535,7 +537,7 @@ class PostgresStore:
 
     async def list_message_files(self, message_id: str) -> list[FileRecord]:
         rows = await self.pool.fetch(
-            "SELECT * FROM files WHERE message_id = $1 ORDER BY created_at, id", message_id
+            "SELECT * FROM files WHERE message_id = $1 ORDER BY position, created_at, id", message_id
         )
         return [FileRecord(**row) for row in rows]
 
