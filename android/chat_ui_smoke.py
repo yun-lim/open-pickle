@@ -260,6 +260,7 @@ class Device:
         self.check(top["scheduled-result"] < top["half-answer"], "a scheduled result does not split the answer being written")
         self.check(all(n.get("text") != "hidden-draft" for n in self.nodes()), "background drafts stay out of the chat")
         self.shell("input", "keyevent", "KEYCODE_HOME")
+        time.sleep(2)  # Coming back before the activity stops is not a return to the app.
         fixture.add("assistant", "arrived-while-away")
         self.launch()
         self.find("arrived-while-away")
