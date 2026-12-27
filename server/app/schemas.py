@@ -421,6 +421,39 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
+# --- 외부 서비스 연결 ---
+
+
+class Connector(APIModel):
+    """연결 상태. 토큰은 어떤 응답에도 넣지 않는다."""
+
+    name: str
+    title: str
+    # 서버에 OAuth 클라이언트가 설정돼 있는지
+    configured: bool
+    connected: bool
+    account: str | None = None
+    # 사용자가 동의 화면에서 빼 놓은 권한
+    missing_scopes: list[str] = Field(default_factory=list)
+    connected_at: datetime | None = None
+
+
+class ConnectorList(APIModel):
+    items: list[Connector]
+
+
+class ConnectorLink(APIModel):
+    """브라우저에서 열 연결 링크. 한 번만 쓸 수 있다."""
+
+    url: str
+    expires_at: datetime
+
+
+class ConnectorDisconnected(APIModel):
+    # 서비스 쪽에서도 권한을 취소했는지. False 면 서버의 토큰만 지웠다.
+    revoked: bool
+
+
 # --- 장기 기억 ---
 
 MEMORY_MAX_CHARS = 500

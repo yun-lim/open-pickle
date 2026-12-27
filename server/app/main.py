@@ -24,6 +24,10 @@ REST
   POST /api/v1/schedules/{id}/run       스케줄 수동 즉시 실행
   GET/POST /api/v1/memories             장기 기억 목록 / 추가
   PATCH/DELETE /api/v1/memories/{id}    장기 기억 수정 / 삭제
+  GET  /api/v1/connectors               외부 서비스 연결 상태
+  POST /api/v1/connectors/{name}/authorize   연결 링크 만들기
+  GET  /api/v1/connectors/{name}/start, /callback   브라우저가 여는 연결 페이지
+  DELETE /api/v1/connectors/{name}      연결 해제
 
 WebSocket
   /ws/chat?token=<api_token>   스트리밍 채팅 + 승인 + 태스크 이벤트
@@ -35,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import logging
 import secrets
@@ -61,7 +66,7 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from . import schemas as s
@@ -82,6 +87,7 @@ from .approvals import (
     receipt,
 )
 from .config import Settings, get_settings
+from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
 from .postgres_store import PostgresStore
 from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
@@ -100,6 +106,7 @@ from .store import (
 from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
+from .tools.google_calendar import build_calendar_tools
 from .tools.memory import (
     VAULT_VALUE_MESSAGE,
     asking_message_id,
@@ -152,6 +159,8 @@ class Runtime:
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    # 외부 서비스 연결 (이름 -> 연결). 서버에 설정하지 않은 것도 상태를 보여 주려고 넣는다.
+    connectors: dict[str, Connector] = field(default_factory=dict)
     # 경량 스케줄러 루프 (lifespan 에서 start/stop). 테스트는 run_once(now) 를 직접 부른다.
     scheduler: SchedulerService | None = None
 
@@ -215,6 +224,9 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(build_memory_tools(store, vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
+    runtime.connectors = build_connectors(settings, store)
+    if runtime.connectors["google"].configured:
+        runtime.tools.extend(build_calendar_tools(runtime.connectors["google"]))
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -262,6 +274,16 @@ def require_token(
 
 
 AuthDep = Annotated[None, Depends(require_token)]
+
+
+def find_connector(name: str, rt: RuntimeDep) -> Connector:
+    connector = rt.connectors.get(name)
+    if connector is None:
+        raise HTTPException(status_code=404, detail="connector not found")
+    return connector
+
+
+ConnectorDep = Annotated[Connector, Depends(find_connector)]
 
 
 def _bearer_from_header(value: str | None) -> str | None:
@@ -1130,6 +1152,45 @@ async def _notify_schedule_result(
 
 
 # ---------------------------------------------------------------------------
+# 외부 서비스 연결 페이지
+# ---------------------------------------------------------------------------
+
+# 주소에 한 번 쓰는 코드가 있으므로 캐시와 다음 사이트에 남기지 않는다.
+CONNECT_PAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+}
+
+
+def _connect_page(title: str, message: str, *, ok: bool = True) -> HTMLResponse:
+    title, message = html.escape(title), html.escape(message)
+    return HTMLResponse(
+        f"""<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>
+:root {{ color-scheme: light dark }}
+body {{ font: 16px/1.6 system-ui, sans-serif; max-width: 26rem; margin: 20vh auto 0; padding: 0 1.5rem;
+  word-break: keep-all }}
+h1 {{ font-size: 1.375rem; margin: 0 0 .5rem }}
+p {{ margin: 0; opacity: .8 }}
+</style><h1>{title}</h1><p>{message}</p></html>""",
+        status_code=200 if ok else 400,
+        headers=CONNECT_PAGE_HEADERS,
+    )
+
+
+class _HideConnectCodes(logging.Filter):
+    """접근 로그에 남는 주소에서 연결용 일회용 코드를 지운다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) > 2 and "/api/v1/connectors/" in str(args[2]):
+            record.args = (*args[:2], str(args[2]).partition("?")[0], *args[3:])
+        return True
+
+
+# ---------------------------------------------------------------------------
 # 앱 생성
 # ---------------------------------------------------------------------------
 
@@ -1137,6 +1198,7 @@ async def _notify_schedule_result(
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     runtime = build_runtime(settings)
+    logging.getLogger("uvicorn.access").addFilter(_HideConnectCodes())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -1165,6 +1227,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await runtime.browser_sessions.close()
             if runtime.browser_reader is not None:
                 await runtime.browser_reader.close()
+            for connector in runtime.connectors.values():
+                await connector.close()
             await runtime.bus.close()
             await runtime.store.close()
             await router.close()
@@ -1433,6 +1497,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_vault_item(item_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
         if not await rt.vault.delete(item_id):
             raise HTTPException(status_code=404, detail="vault item not found")
+
+    # --- 외부 서비스 연결 (토큰을 돌려주는 엔드포인트는 만들지 않는다) ---
+
+    @app.get("/api/v1/connectors", response_model=s.ConnectorList, tags=["connectors"])
+    async def list_connectors(rt: RuntimeDep, _: AuthDep = None) -> s.ConnectorList:
+        return s.ConnectorList(items=[await c.status() for c in rt.connectors.values()])
+
+    @app.post(
+        "/api/v1/connectors/{name}/authorize", response_model=s.ConnectorLink, tags=["connectors"]
+    )
+    async def authorize_connector(connector: ConnectorDep, _: AuthDep = None) -> s.ConnectorLink:
+        if not connector.configured:
+            raise HTTPException(
+                status_code=409,
+                detail=f"서버에 {connector.service.title} 클라이언트 ID 가 설정되지 않았습니다",
+            )
+        return connector.start()
+
+    # 아래 둘은 브라우저가 열어 토큰을 보낼 수 없다. 한 번만 쓰는 state 로 확인한다.
+    @app.get("/api/v1/connectors/{name}/start", tags=["connectors"], response_model=None)
+    async def start_connector(connector: ConnectorDep, state: str) -> Response:
+        try:
+            return RedirectResponse(connector.consent_url(state), headers=CONNECT_PAGE_HEADERS)
+        except ConnectError as exc:
+            return _connect_page("연결하지 못했습니다", str(exc), ok=False)
+
+    @app.get("/api/v1/connectors/{name}/callback", tags=["connectors"], response_model=None)
+    async def finish_connector(
+        connector: ConnectorDep, state: str = "", code: str | None = None
+    ) -> Response:
+        try:
+            result = await connector.finish(state, code)
+        except ConnectError as exc:
+            return _connect_page("연결하지 못했습니다", str(exc), ok=False)
+        title = connector.service.title
+        if result.missing_scopes:
+            return _connect_page(
+                "권한이 일부 빠졌습니다",
+                "동의 화면에서 체크하지 않은 항목이 있어 일부 기능을 쓸 수 없습니다. "
+                "새 링크를 받아 모든 항목에 체크해 주세요.",
+                ok=False,
+            )
+        return _connect_page(
+            f"{title} 연결 완료",
+            f"{result.account or title} 계정을 연결했습니다. 이 창을 닫고 오픈 피클로 돌아가세요.",
+        )
+
+    @app.delete(
+        "/api/v1/connectors/{name}", response_model=s.ConnectorDisconnected, tags=["connectors"]
+    )
+    async def disconnect_connector(
+        connector: ConnectorDep, _: AuthDep = None
+    ) -> s.ConnectorDisconnected:
+        revoked = await connector.disconnect()
+        if revoked is None:
+            raise HTTPException(status_code=404, detail="연결된 계정이 없습니다")
+        return s.ConnectorDisconnected(revoked=revoked)
 
     # --- 장기 기억 ---
 

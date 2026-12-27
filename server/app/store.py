@@ -14,6 +14,7 @@ from . import schemas as s
 from .scheduler import compute_next_run_at, ensure_utc
 
 if TYPE_CHECKING:
+    from .connectors import ConnectionRecord
     from .vault import VaultRecord
 
 
@@ -246,6 +247,12 @@ class Store(Protocol):
 
     async def delete_vault_record(self, item_id: str) -> bool: ...
 
+    async def save_connection(self, record: ConnectionRecord) -> None: ...
+
+    async def get_connection(self, name: str) -> ConnectionRecord | None: ...
+
+    async def delete_connection(self, name: str) -> None: ...
+
     async def add_audit(
         self, actor: str, action: str, target: str, detail: dict[str, Any]
     ) -> None: ...
@@ -350,6 +357,7 @@ class InMemoryStore:
         self.audit_log: list[dict[str, Any]] = []
         self.schedules: dict[str, s.Schedule] = {}
         self.vault: dict[str, VaultRecord] = {}
+        self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
 
     async def open(self) -> None:
@@ -405,6 +413,17 @@ class InMemoryStore:
             return False
         self._audit("user", "vault.deleted", item_id, {})
         return True
+
+    async def save_connection(self, record: ConnectionRecord) -> None:
+        self.connections[record.name] = record
+        self._audit("user", "connector.saved", record.name, {"scopes": record.scopes})
+
+    async def get_connection(self, name: str) -> ConnectionRecord | None:
+        return self.connections.get(name)
+
+    async def delete_connection(self, name: str) -> None:
+        if self.connections.pop(name, None) is not None:
+            self._audit("user", "connector.deleted", name, {})
 
     # --- 장기 기억 ---
 

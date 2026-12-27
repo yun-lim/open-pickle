@@ -9,6 +9,7 @@ from typing import Any, Literal
 import asyncpg
 
 from . import schemas as s
+from .connectors import ConnectionRecord
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
@@ -74,6 +75,13 @@ CREATE TABLE IF NOT EXISTS vault_items (
     fields      TEXT[] NOT NULL,
     ciphertext  BYTEA NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS connections (
+    name          TEXT PRIMARY KEY,
+    account       TEXT NOT NULL,
+    scopes        TEXT[] NOT NULL,
+    ciphertext    BYTEA NOT NULL,
+    connected_at  TIMESTAMPTZ NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -193,6 +201,38 @@ class PostgresStore:
                 return False
             await _audit(conn, "user", "vault.deleted", item_id, {})
         return True
+
+    # --- 외부 서비스 연결 ---
+
+    async def save_connection(self, record: ConnectionRecord) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO connections (name, account, scopes, ciphertext, connected_at)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (name) DO UPDATE SET
+                    account = EXCLUDED.account, scopes = EXCLUDED.scopes,
+                    ciphertext = EXCLUDED.ciphertext, connected_at = EXCLUDED.connected_at
+                """,
+                record.name,
+                record.account,
+                record.scopes,
+                record.ciphertext,
+                record.connected_at,
+            )
+            await _audit(conn, "user", "connector.saved", record.name, {"scopes": record.scopes})
+
+    async def get_connection(self, name: str) -> ConnectionRecord | None:
+        row = await self.pool.fetchrow("SELECT * FROM connections WHERE name = $1", name)
+        return ConnectionRecord(**row) if row else None
+
+    async def delete_connection(self, name: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval(
+                "DELETE FROM connections WHERE name = $1 RETURNING name", name
+            )
+            if deleted is not None:
+                await _audit(conn, "user", "connector.deleted", name, {})
 
     # --- 장기 기억 ---
 

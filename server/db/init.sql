@@ -82,6 +82,15 @@ CREATE TABLE IF NOT EXISTS vault_items (
     created_at  TIMESTAMPTZ NOT NULL
 );
 
+-- 외부 서비스 연결 (ciphertext 는 볼트 키에서 만든 키로 암호화한 갱신 토큰)
+CREATE TABLE IF NOT EXISTS connections (
+    name          TEXT PRIMARY KEY,
+    account       TEXT NOT NULL,
+    scopes        TEXT[] NOT NULL,
+    ciphertext    BYTEA NOT NULL,
+    connected_at  TIMESTAMPTZ NOT NULL
+);
+
 -- 장기 기억 (일반 Vector DB 방식: 임베딩 + 메타데이터, 사용자별 소유)
 CREATE TABLE IF NOT EXISTS memories (
     id          TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
