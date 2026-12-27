@@ -118,11 +118,12 @@ internal fun confirmSent(
     localId: String,
     messageId: String,
     createdAt: Instant?,
+    taskId: String? = null,
 ): List<ChatBubble> {
     val others = bubbles.filter { it.id != localId }
     if (others.any { it.id == messageId }) return others
     val sent = bubbles.firstOrNull { it.id == localId } ?: return bubbles
-    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
+    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt, taskId = taskId))
 }
 
 /**
@@ -135,9 +136,11 @@ internal fun newBubble(
     attachments: List<FileDto>,
     shown: List<ChatBubble>,
     serverNow: Instant? = null,
+    replyTo: String? = null,
 ): ChatBubble {
     val last = shown.mapNotNull { it.createdAt }.maxOrNull()
-    return ChatBubble(id, true, text, attachments = attachments, sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) })
+    val sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) }
+    return ChatBubble(id, true, text, attachments = attachments, sentAfter = sentAfter, replyTo = replyTo)
 }
 
 /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
@@ -152,7 +155,7 @@ private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
     .map {
         ChatBubble(
             id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments,
-            createdAt = serverTime(it.createdAt), taskId = it.taskId,
+            createdAt = serverTime(it.createdAt), taskId = it.taskId, replyTo = it.replyTo, answeredBy = it.answeredBy,
         )
     }
 

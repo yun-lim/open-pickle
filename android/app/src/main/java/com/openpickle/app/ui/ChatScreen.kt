@@ -119,6 +119,7 @@ internal fun ChatScreen(
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
     // 카메라를 쓰는 동안 앱이 꺼져도 쓰던 글과 고른 파일을 남긴다.
     var input by rememberSaveable { mutableStateOf("") }
+    var replyingTo by rememberSaveable(stateSaver = QuoteSaver) { mutableStateOf(null) }
     var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
@@ -174,6 +175,7 @@ internal fun ChatScreen(
         }
     }
     val rows = remember(bubbles) { chatRows(bubbles) }
+    val quotes = remember(bubbles) { quotes(bubbles) }
     val currentRows by rememberUpdatedState(rows)
     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
 
@@ -184,6 +186,19 @@ internal fun ChatScreen(
         if (row >= 0) return head + row
         val card = pendingApprovals.keys.indexOfFirst { "$APPROVAL_KEY$it" == key }
         return if (card >= 0) head + currentRows.size + card else -1
+    }
+
+    fun goTo(messageId: String) {
+        val index = bubbles.firstOrNull { it.id == messageId }?.let { rowIndex(it.rowKey) } ?: -1
+        if (index < 0) return
+        approvalInView.leave()
+        scope.launch { listState.animateScrollToItem(index) }
+    }
+
+    fun replyTo(bubble: ChatBubble) {
+        replyingTo = quoteOf(bubble)
+        // 입력 칸으로 옮기면 골라 둔 글도 풀린다.
+        runCatching { inputFocus.requestFocus() }
     }
 
     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
@@ -487,6 +502,7 @@ internal fun ChatScreen(
         text: String,
         attachments: List<FileDto>,
         clientMessageId: String,
+        replyTo: String?,
     ) {
         sending = true
         endedWhileSending = null
@@ -501,10 +517,10 @@ internal fun ChatScreen(
                 chat = openChat()
                 // 지난 글을 읽기 전에 보냈으면 이 채팅이 마지막으로 바뀐 때까지는 옛 글로 본다.
                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(sentAfter = it.sentAfter ?: chatChangedAt) else it }
-                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
-                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments), res.messageId)
+                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id }, replyTo)
+                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments, replyTo = replyTo), res.messageId)
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
-                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt))
+                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt), res.taskId)
                 chatTasks += res.taskId
                 bubbles = bindLive(bubbles, attempt, res.taskId, uptime(), ended = endedWhileSending == res.taskId)
                 // 전에 접수된 글을 다시 보낸 것이면 그 답은 이미 끝났을 수 있다.
@@ -518,7 +534,7 @@ internal fun ChatScreen(
                     else -> ChatDeliveryIssue.Unconfirmed
                 }
                 bubbles = cancelLive(bubbles, attempt).map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
-                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
+                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments, replyTo)
             } finally {
                 sending = false
             }
@@ -529,14 +545,16 @@ internal fun ChatScreen(
         val text = input.trim()
         val attachments = drafts.mapNotNull { it.uploaded }
         if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
+        val quoted = replyingTo?.id
         input = ""
         drafts = emptyList()
+        replyingTo = null
         val bubbleId = "u-${nextLocalId++}"
         answerWhenSent = answerInProgress(bubbles)
-        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now()))
+        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now(), quoted))
         followLatest = true
         followBeforeApproval = true
-        dispatchSend(bubbleId, text, attachments, newClientMessageId())
+        dispatchSend(bubbleId, text, attachments, newClientMessageId(), quoted)
     }
 
     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
@@ -548,7 +566,7 @@ internal fun ChatScreen(
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
         followBeforeApproval = true
-        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)
+        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, draft.replyTo)
     }
 
     SideEffect {
@@ -707,6 +725,8 @@ internal fun ChatScreen(
                             if (isCurrentConversation(conversationId, d.task.conversationId)) {
                                 taskEvents++
                                 showTask(d.task, serverTime(event.ts) ?: Instant.now())
+                                // 하던 답에 합쳐진 말인지는 저장된 글에 있다.
+                                if (endedWithoutAnswer(bubbles, d.task)) scope.launch { syncHistory() }
                             }
                         }
                 }
@@ -803,6 +823,9 @@ internal fun ChatScreen(
                                 if (it.rowKey == row.key) it.copy(live = it.live?.run { copy(open = !open) }) else it
                             }
                         },
+                        quote = quotes[row.bubble.id],
+                        onOpenQuote = { goTo(it) },
+                        onReply = if (canReply(row.bubble)) ({ replyTo(row.bubble) }) else null,
                     ) { notice = it }
                 }
             }
@@ -838,6 +861,7 @@ internal fun ChatScreen(
             )
         }
 
+        replyingTo?.let { ReplyingLine(it, onCancel = { replyingTo = null }) }
         if (voiceInput.listening) {
             DictationBar(
                 level = voiceInput.level,

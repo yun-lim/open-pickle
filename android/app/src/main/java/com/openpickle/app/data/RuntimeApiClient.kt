@@ -129,6 +129,7 @@ class RuntimeApiClient(
         @SerialName("client_message_id") val clientMessageId: String? = null,
         val text: String,
         @SerialName("file_ids") val fileIds: List<String> = emptyList(),
+        @SerialName("reply_to_message_id") val replyTo: String? = null,
         val stream: Boolean = true,
     )
 
@@ -167,6 +168,9 @@ class RuntimeApiClient(
         @SerialName("task_id") val taskId: String? = null,
         @SerialName("created_at") val createdAt: String = "",
         val attachments: List<FileDto> = emptyList(),
+        @SerialName("reply_to_message_id") val replyTo: String? = null,
+        /** 하던 답에 합쳐진 말이면 그 답의 태스크 id. */
+        @SerialName("answered_by_task_id") val answeredBy: String? = null,
     )
 
     /** items 는 오래된 순이다. [nextCursor] 로 그보다 앞의 메시지를 이어 받고, null 이면 더 없다. */
@@ -329,12 +333,14 @@ class RuntimeApiClient(
     /**
      * 채팅 메시지 전송. 스트리밍 응답은 [chatEvents] 로 수신한다.
      * [clientMessageId] 는 같은 초안을 다시 보낼 때도 같은 값을 써서 서버가 중복 접수를 가릴 수 있게 한다.
+     * [replyTo] 는 답장한 글의 id 다. 이 필드를 모르는 옛 서버는 무시한다.
      */
     suspend fun sendMessage(
         text: String,
         conversationId: String? = null,
         clientMessageId: String = newClientMessageId(),
         fileIds: List<String> = emptyList(),
+        replyTo: String? = null,
     ): ChatMessageResponse {
         val payload = json.encodeToString(
             ChatMessageRequest(
@@ -342,6 +348,7 @@ class RuntimeApiClient(
                 clientMessageId = clientMessageId,
                 text = text,
                 fileIds = fileIds,
+                replyTo = replyTo,
             ),
         )
         val request = authed("/api/v1/chat/messages")
