@@ -3,6 +3,7 @@ from lib import *
 from sheets import connection, memory, vault, schedules
 from hands import handover
 from race import race
+from closing import closing
 
 
 def old_server():

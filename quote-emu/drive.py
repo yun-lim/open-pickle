@@ -2,7 +2,8 @@
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../single-emu"))
 from lib import *
-PREPARING = "답을 준비하고 있습니다…"
+PREPARING, ADDING = "답을 준비하고 있습니다", "하던 답에 더하기"
+waiting = lambda s: [x for x in s if PREPARING in x or ADDING in x]
 
 
 def ask(path, body=None):
@@ -87,15 +88,16 @@ def files():
 
 
 def merging():
-    restart_with(U("안녕", "t0", ago=9), A("안녕하세요.", "t0", ago=8)); say("2001"); time.sleep(1); one = "task_1"; ctl(task=dict(id=one, status="running")); say("2002"); time.sleep(1); two = "task_2"; ctl(task=dict(id=two, status="running")); time.sleep(1)
+    restart_with(U("안녕", "t0", ago=9), A("안녕하세요.", "t0", ago=8)); say("2001"); time.sleep(1); one = "task_1"; ctl(task=dict(id=one, status="running")); say("2002"); time.sleep(1); two = "task_2"; ctl(task=dict(id=two, status="running"), tool=dict(task=two, name="add_to_answer", text=ADDING)); time.sleep(1); shot("29-two-waiting")
     before = seen(); second = next(m["id"] for m in ask("/_log")["msgs"] if m["text"] == "2002")
     ctl(set={second: dict(answered_by_task_id=one)}, merged=dict(task=two, message=second, by=one), task=dict(id=two, status="completed")); time.sleep(2.5); s = seen(); shot("30-merged")
-    log("합쳐진 말: 조용히 끝나고, 하던 답은 계속 준비 중이다", PREPARING in before and PREPARING in s and not any("오류" in x or "못했" in x for x in s), (before[-6:], s[-6:]))
+    log("합쳐진 말: 조용히 끝나고, 하던 답은 계속 준비 중이다", len(waiting(before)) == 2 and len(waiting(s)) == 1 and PREPARING in waiting(s)[0] and not any("오류" in x or "못했" in x for x in s), (waiting(before), s[-8:]))
     ctl(write=dict(task=one, text="두 사람 표를 ")); time.sleep(1.5); w = seen(); ctl(answer=dict(task=one, text="두 사람 표를 찾았습니다."), task=dict(id=one, status="completed")); time.sleep(2); s = seen(); shot("31-merged-answer")
-    log("합쳐진 말: 합쳐진 답에는 인용이 없다", "두 사람 표를 찾았습니다." in s and not any("인용: " in x for x in w + s) and PREPARING not in s, (w[-6:], s))
+    log("합쳐진 말: 합쳐진 답에는 인용이 없다", "두 사람 표를 찾았습니다." in s and not any("인용: " in x for x in w + s) and not waiting(s), (w[-6:], s))
     # 합쳐지지 않은 두 질문
     say("2003"); time.sleep(1); say("2004"); time.sleep(1); ctl(write=dict(task="task_3", text="비가 ")); time.sleep(1.5); w = seen(); shot("32-live-quote"); ctl(answer=dict(task="task_3", text="비가 옵니다.")); time.sleep(1); ctl(answer=dict(task="task_4", text="다음 달입니다."), task=dict(id="task_4", status="completed")); time.sleep(2); s = seen(); shot("33-two-answers")
     log("두 질문: 쓰는 중에도 어느 질문의 답인지 보인다", "인용: 2003" in w, w); log("두 질문: 답마다 제 질문이 있다", "인용: 2003" in s and "인용: 2004" in s, s)
+    say("2005"); time.sleep(1); say("2006"); time.sleep(1); ctl(task=dict(id="task_5", status="failed", error="시험 오류")); time.sleep(2); s = seen(); shot("34-failed"); log("두 질문: 끝내지 못한 답에도 어느 질문인지 보인다", "인용: 2005" in s and any("시험 오류" in x for x in s) and len(waiting(s)) == 1, s[-8:])
 
 
 def looks():

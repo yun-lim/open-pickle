@@ -7,7 +7,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
-MSGS, GOT, SOCKETS, S = [], [], set(), dict(n=0, fail=0)
+MSGS, GOT, TASKS, SOCKETS, S = [], [], {}, set(), dict(n=0, fail=0)
 now = lambda: D.datetime.now(D.timezone.utc)
 
 
@@ -21,7 +21,7 @@ async def emit(kind, **data):
         except Exception: SOCKETS.discard(ws)
 async def ctl(req: Request):
     b = await req.json(); out = []
-    if b.get("clear"): MSGS.clear(); GOT.clear()
+    if b.get("clear"): MSGS.clear(); GOT.clear(); TASKS.clear()
     if "fail" in b: S["fail"] = b["fail"]
     for m in b.get("add", []): out.append(add(**m)["id"])
     for m in MSGS:
@@ -32,7 +32,7 @@ async def ctl(req: Request):
         await emit("chat.completed", conversation_id="conv_main", task_id=t["task"], message_id=m["id"], text=t["text"], attachments=[])
     if t := b.get("tool"): await emit("tool.started", conversation_id="conv_main", task_id=t["task"], tool_name=t["name"], text=t["text"])
     if t := b.get("merged"): await emit("chat.merged", conversation_id="conv_main", task_id=t["task"], message_id=t["message"], answered_by_task_id=t["by"])
-    if t := b.get("task"): await emit("task.updated", task=dict(id=t["id"], status=t["status"], conversation_id="conv_main"))
+    if t := b.get("task"): TASKS[t["id"]] = dict(kind="chat", conversation_id="conv_main", **t); await emit("task.updated", task=TASKS[t["id"]])
     return JSONResponse(out)
 async def log(_): return JSONResponse(dict(got=GOT, msgs=MSGS))
 async def http(req: Request):
@@ -47,8 +47,10 @@ async def http(req: Request):
         if S["fail"]: S["fail"] -= 1; return JSONResponse(dict(error=dict(code="validation_error", message="시험")), 422)
         task = f"task_{len(GOT)}"; known = b.get("reply_to_message_id") if any(m["id"] == b.get("reply_to_message_id") for m in MSGS) else None
         m = add("user", b["text"], task, reply_to=known)
+        TASKS[task] = dict(id=task, kind="chat", status="queued", conversation_id="conv_main")
         await emit("chat.accepted", conversation_id="conv_main", task_id=task, message_id=m["id"], run_id="r", status="queued", created_at=m["created_at"])
         return JSONResponse(dict(message_id=m["id"], conversation_id="conv_main", run_id="r", task_id=task, status="queued", created_at=m["created_at"]), 202)
+    if path.startswith("/tasks/"): t = TASKS.get(path[7:]); return JSONResponse(t or dict(error=dict(code="not_found", message="없음")), 200 if t else 404)
     if path.startswith("/files/"): return Response(status_code=404)
     return JSONResponse(dict(items=[], next_cursor=None))
 async def ws(ws):

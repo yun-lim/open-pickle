@@ -43,6 +43,7 @@ class Hold:
         if path == "/api/v1/approvals": return "approvals"
         if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
+        if path == "/api/v1/memories" and scope["method"] == "POST": return "memory"
         if path.endswith("/messages") and scope["method"] == "GET": return "older" if b"cursor=" in scope["query_string"] else "latest"
 
     async def __call__(self, scope, receive, send):
