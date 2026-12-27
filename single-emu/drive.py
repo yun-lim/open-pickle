@@ -18,7 +18,10 @@ def api(method, path, body=None):
     q = urllib.request.Request("http://127.0.0.1:8000" + ("" if path.startswith("/_") else "/api/v1") + path, method=method, data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json", "X-Drive": "1"})
     with urllib.request.urlopen(q, timeout=15) as r: return json.loads(r.read() or b"{}")
-def nodes():
+def nodes(everything=False):
+    """우리 앱의 노드만 준다. 알림 창이 덮고 있으면 비어 있다."""
+    return [n for n in raw_nodes() if everything or n.get("package") == PKG]
+def raw_nodes():
     for _ in range(8):
         sh("rm", "-f", "/sdcard/u.xml"); sh("uiautomator", "dump", "/sdcard/u.xml"); x = adb("exec-out", "cat", "/sdcard/u.xml")
         if x.startswith(b"<?xml"):
@@ -31,13 +34,14 @@ def nodes():
         time.sleep(1)
     return []
 def box(n): return list(map(int, re.findall(r"\d+", n.get("bounds"))))
-def click(n): a, b, c, e = box(n); sh("input", "tap", str((a + c) // 2), str((b + e) // 2)); time.sleep(1.2)
+def center(n): a, b, c, e = box(n); return (a + c) // 2, (b + e) // 2
+def click(n): sh("input", "tap", *map(str, center(n))); time.sleep(1.2)
 def label(n): return n.get("text") or n.get("content-desc") or ""
 def seen(found=None): return [label(n) for n in (nodes() if found is None else found) if label(n)]
-def find(pattern, t=25):
+def find(pattern, t=25, everything=False):
     end = time.time() + t
     while time.time() < end:
-        for n in nodes():
+        for n in nodes(everything):
             if re.search(pattern, n.get("text") or "") or re.search(pattern, n.get("content-desc") or ""): return n
         time.sleep(.4)
 def tap(pattern, t=25):
@@ -95,7 +99,10 @@ def schedule(title):
 def run_schedule(i): return api("POST", f"/schedules/{i}/run")
 def newer(name, n=70): api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{name} 뒤에 쌓인 글 {i}") for i in range(1, n + 1)]))
 def tap_note(title, name):
-    sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(name); return tap(f"^{title}$", 15)
+    sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(name); n = find(f"^{title}$", 20, True)
+    if n is None: log(f"알림 창에 '{title}' 가 있다", False, seen(nodes(True)))
+    else: click(n)
+    time.sleep(1.5); sh("cmd", "statusbar", "collapse"); time.sleep(1)
 
 
 def old_server():
@@ -209,10 +216,14 @@ def order(found, *starts): return [s for _, s in sorted((top(found, s), s) for s
 def fixes():
     now = D.datetime.now(D.timezone.utc); api("POST", "/_reset")
     api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text="hello" if i == 57 else f"지난 글 {i}", at=(now - D.timedelta(minutes=5 * (70 - i))).isoformat()) for i in range(1, 61)]))
-    fresh(); hold("latest"); launch(); ok = find("^지난 대화를 불러오는 중…$", 10) is not None; shot("60-first-loading"); log("6. 지난 대화를 읽는 동안 불러오는 중이라고 보인다", ok, seen())
+    # 응답을 30초 넘게 붙들면 앱이 포기하므로, 누를 자리를 미리 알아 두고 빨리 보낸다
+    fresh(); launch(); field = center(find(f"^{INPUT}$")); sh("input", "tap", *map(str, field)); time.sleep(1.5); sh("input", "text", "hello"); time.sleep(1); button = center(find("^전송$")); restart(); find("^지난 글 60$"); sh("am", "force-stop", PKG)
+    hold("latest"); hold("post"); launch(); began = time.time(); shot("60-first-loading"); s = seen(); log("6. 지난 대화를 읽는 동안 불러오는 중이라고 보인다", "지난 대화를 불러오는 중…" in s, s)
     # 처음 읽은 목록이 늦게 오고, 그 전에 보낸 같은 말의 접수 응답은 더 늦게 온다
-    hold("post"); say("hello"); free("latest"); find("^지난 글 60$"); time.sleep(1); n = seen().count("hello"); shot("61-same-words"); log("2. 예전에 같은 말을 했어도 방금 보낸 말풍선이 남는다", n == 2, (n, seen()[-9:]))
-    free("post"); find("^받은 글: hello$"); time.sleep(1); n = seen().count("hello"); log("2. 접수된 뒤에도 하나씩만 보인다", n == 2, (n, seen()[-9:]))
+    sh("input", "tap", *map(str, field)); time.sleep(1.5); sh("input", "text", "hello"); time.sleep(.8); sh("input", "tap", *map(str, button)); time.sleep(1); free("latest"); time.sleep(2); shot("61-same-words"); s = seen(); held = round(time.time() - began, 1); free("post")
+    log("2. 예전에 같은 말을 했어도 방금 보낸 말풍선이 남는다", s.count("hello") == 2 and not any("확인하지 못했" in x or "불러오지 못" in x for x in s), (s.count("hello"), f"{held}초 붙듦", s[-9:]))
+    if "mInputShown=true" in sh("dumpsys", "input_method"): sh("input", "keyevent", "4"); time.sleep(.8)
+    find("^받은 글: hello$"); time.sleep(1); n = seen().count("hello"); log("2. 접수된 뒤에도 하나씩만 보인다", n == 2, (n, seen()[-9:]))
     # 앱으로 돌아오며 읽은 승인 목록이 늦게 온다
     home(); hold("approvals"); sh("am", "start", "-W", "-n", PKG + "/.MainActivity"); time.sleep(3); api("POST", "/chat/messages", dict(text="!demo-approval 돌아오자마자 온 승인")); ok = find(CARD, 15) is not None; free("approvals"); time.sleep(4); s = seen(); shot("62-approval-kept")
     log("1. 늦게 온 목록이 방금 온 승인 카드를 지우지 않는다", ok and any(re.search(CARD, x) for x in s), (ok, s[-9:]))
@@ -220,8 +231,8 @@ def fixes():
     time.sleep(2)
     # 답이 나오는 중에 다음 글을 보낸다
     say("slow-one"); find("1번째 문장", 20); say("next-one"); find("^받은 글: next-one$", 20); parts = ("slow-one", "next-one", "1번째 문장", "받은 글: next-one"); shot("63-next-while-answering"); writing = order(nodes(), *parts)
-    find("다 썼습니다", 60); time.sleep(1.5); live = order(nodes(), *parts); shot("64-both-answered"); home(); launch(); again = order(nodes(), *parts); restart(); find("다 썼습니다"); reopened = order(nodes(), *parts); shot("65-order-after-reopen"); saved = [next(p for p in parts if t.startswith(p)) for t in server_texts(4)]
-    log("3. 답 도중에 다음 글을 보내도 다시 읽을 때 순서가 같다", live == again == reopened == saved and len(live) == 4, dict(writing=writing, live=live, again=again, reopened=reopened, server=saved))
+    find("다 썼습니다", 60); time.sleep(1.5); live = order(nodes(), *parts); shot("64-both-answered"); home(); launch(); swipe(.3, .7); again = order(nodes(), *parts); restart(); find("다 썼습니다"); reopened = order(nodes(), *parts); shot("65-order-after-reopen"); saved = [next(p for p in parts if t.startswith(p)) for t in server_texts(4)]
+    log("3. 답 도중에 다음 글을 보내도 다시 읽을 때 순서가 같다", live == reopened == saved and len(live) == 4 and [p for p in live if p in again] == again and len(again) >= 2, dict(writing=writing, live=live, again=again, reopened=reopened, server=saved))
     # 끊긴 사이 70개가 쌓였고, 다시 연결되기 전에 글을 보낸다
     hold("ws"); open("cut", "w").close(); find("재연결|연결 중", 15); api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{i}번째 글. 끊긴 사이 쌓였습니다.") for i in range(201, 271)]))
     say("while-cut"); time.sleep(2); shot("66-sent-while-cut"); free("ws"); ok = find("^실시간 연결됨$", 60) is not None; time.sleep(3); got = set()

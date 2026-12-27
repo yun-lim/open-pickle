@@ -10,6 +10,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         asked = next((m["content"] for m in reversed(body["messages"]) if m["role"] == "user" and isinstance(m["content"], str)), "")
         print(json.dumps({"asked": asked[-200:]}, ensure_ascii=False), flush=True)
+        asked = asked.strip().splitlines()[-1] if asked.strip() else ""
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()
 
         def out(delta, end=None):
