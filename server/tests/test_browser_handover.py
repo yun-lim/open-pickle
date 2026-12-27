@@ -276,14 +276,25 @@ async def test_the_user_answers_the_payment_dialog(phone, shop):  # noqa: F811
     await phone.tap(handover, 200)
     alert = await phone.handovers.screen(handover.id)
     assert alert != page_screen and Image.open(io.BytesIO(alert)).size == (840, 1600)
+    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
     await phone.tap(handover, 100)  # 버튼 밖을 누르면 그대로다.
     assert await phone.handovers.screen(handover.id) == alert
-    await phone.tap(handover, 500, x=0.2)
-    await phone.tap(handover, 100)
-    await phone.tap(handover, 500, x=0.2)
-    assert "GET /paid" not in seen
+
+    async def answer(x):
+        await phone.handovers.screen(handover.id)
+        await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+        await phone.tap(handover, 500, x=x)
+
+    await answer(0.2)
+    # 연달아 누른 것은 보지 못한 창의 답이 되지 않는다.
     await phone.tap(handover, 100)
     await phone.tap(handover, 500, x=0.8)
+    await phone.handovers.screen(handover.id)
+    await phone.tap(handover, 500, x=0.8)
+    await answer(0.2)
+    assert await phone.window.evaluate("location.pathname") == "/pay" and "GET /paid" not in seen
+    await phone.tap(handover, 100)
+    await answer(0.8)
     await settled(lambda: asyncio.sleep(0, "GET /paid" in seen))
     await phone.handovers.finish(handover.id, "done")
     assert "결제 완료" in await running

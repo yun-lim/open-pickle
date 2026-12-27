@@ -38,6 +38,7 @@ WIDTH, HEIGHT = 420, 800
 PIXEL_RATIO = 2
 JPEG_QUALITY = 70
 ACTION_SECONDS = 10
+READ_SECONDS = 60
 REASON_MAX_CHARS = 200
 MAX_REMEMBERED = 100
 
@@ -48,6 +49,8 @@ EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 끝내지 않아 넘긴 
 
 # alert 와 confirm 창은 화면 그림에 나오지 않아 같은 자리에 그려서 보여 준다. 버튼이 놓인 세로 범위(비율)
 DIALOG_BUTTONS = (0.6, 0.7)
+# 창을 보여 준 지 얼마 되지 않았으면 답으로 받지 않는다. "결제" 를 두 번 누른 것이 확인이 되지 않게 한다.
+DIALOG_SECONDS = 0.7
 DIALOG_HTML = """<!doctype html><meta charset="utf-8"><style>
 body {{ margin: 0; height: 100vh; background: #5b5b60; font: 17px/1.5 sans-serif; color: #111 }}
 main {{ position: absolute; left: 24px; right: 24px; bottom: 30%; background: #fff; border-radius: 14px }}
@@ -79,13 +82,16 @@ class HandoverConflict(HandoverError):
 @dataclass
 class _Handover:
     info: s.BrowserHandover
-    session: Session
+    # 끝나면 비운다. 입력한 글이 끝난 기록에 남지 않게 한다.
+    session: Session | None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     # 화면 그리기, 입력, 끝내기를 한 번에 하나씩 한다.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # 폰 크기로 바꾼 창과 그 창의 CDP 연결
     windows: dict[Any, Any] = field(default_factory=dict)
     dialogs: list[Any] = field(default_factory=list)
+    # 맨 앞 창을 처음 보여 준 때
+    dialog_shown_at: float | None = None
     dialog_opened: asyncio.Event = field(default_factory=asyncio.Event)
     # 앞의 입력도 글이어서 이어 쓰는 중이다.
     typing: bool = False
@@ -122,19 +128,22 @@ class BrowserHandovers:
             if status != "done":
                 session.declined = (task_id, EXPIRED if status == "expired" else CANCELED)
                 raise ToolError(session.declined[1])
-        page = json.loads(await self._sessions.look({}))
+        async with asyncio.timeout(READ_SECONDS):
+            page = json.loads(await self._sessions.look({}))
         return json.dumps({"handover": DONE, **page}, ensure_ascii=False)
 
     async def _hand_over(self, session: Session, reason: str, task_id: str | None) -> str:
         now = utcnow()
         size = session.page.viewport_size
+        async with asyncio.timeout(ACTION_SECONDS):
+            title = session.hide(await session.page.title())
         handover = _Handover(
             s.BrowserHandover(
                 id=new_id("hov"),
                 conversation_id=browser_conversation_id.get() or "",
                 task_id=task_id or "",
                 site=_host(session.page.url),
-                title=session.hide(await session.page.title()),
+                title=title,
                 reason=reason,
                 status="waiting",
                 width=WIDTH,
@@ -158,8 +167,10 @@ class BrowserHandovers:
             await self._end(handover, "expired")
         finally:
             # 태스크가 중단돼도 앱에 끝난 것으로 보이게 한다.
-            await self._end(handover, "canceled")
-            await self._give_back(handover, size)
+            try:
+                await self._end(handover, "canceled")
+            finally:
+                await self._give_back(handover, size)
         return handover.info.status
 
     async def _end(
@@ -186,6 +197,7 @@ class BrowserHandovers:
                         await page.set_viewport_size(size)
         handover.windows.clear()
         handover.dialogs.clear()
+        handover.session = None
 
     # --- 사용자 쪽: 화면을 보고 만진다 ---
 
@@ -267,6 +279,8 @@ class BrowserHandovers:
             if shot is not None:
                 return base64.b64decode(shot["data"])
         dialog = handover.dialogs[0]
+        if handover.dialog_shown_at is None:
+            handover.dialog_shown_at = asyncio.get_running_loop().time()
         labels = ["확인"] if dialog.type == "alert" else ["취소", "확인"]
         return await self._reader.draw(
             DIALOG_HTML.format(
@@ -341,6 +355,10 @@ class BrowserHandovers:
         top, bottom = DIALOG_BUTTONS
         if not isinstance(action, s.BrowserTap) or not top <= action.y <= bottom:
             return
+        shown_at, now = handover.dialog_shown_at, asyncio.get_running_loop().time()
+        if shown_at is None or now - shown_at < DIALOG_SECONDS:
+            return
+        handover.dialog_shown_at = None
         dialog = handover.dialogs.pop(0)
         if not handover.dialogs:
             handover.dialog_opened.clear()
