@@ -165,7 +165,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | 이벤트 | 대상 | data |
 | --- | --- | --- |
 | `session.ready` | WS 클라이언트 | `connection_id`, `server_time` |
-| `chat.accepted` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id` |
+| `chat.accepted` | WS 브로드캐스트 (REST·WS 접수마다 1회, WS 중복 전송은 그 연결에만) | `conversation_id`, `task_id`, `message_id` |
 | `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta` |
 | `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text` |
 | `task.updated` | WS 브로드캐스트 | `task` |

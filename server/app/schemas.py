@@ -97,7 +97,7 @@ class ChatMessageRequest(APIModel):
         max_length=128,
         description=(
             "같은 conversation_id 안에서 중복 전송을 가리는 id. 이미 접수된 id 면 "
-            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다"
+            "새로 저장·실행하지 않고 처음 응답을 그대로 돌려준다. 메시지마다 겹치지 않는 값(UUID)을 쓴다"
         ),
     )
     text: str = Field(min_length=1, max_length=8000)
@@ -491,7 +491,7 @@ class WsClientMessage(APIModel):
 
     type: Literal["chat.message", "approval.decision", "ping"]
     conversation_id: str | None = None
-    client_message_id: str | None = None
+    client_message_id: str | None = Field(default=None, max_length=128)
     # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
     text: str | None = Field(default=None, max_length=8000)
     approval_id: str | None = None

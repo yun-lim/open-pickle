@@ -32,6 +32,7 @@ WebSocket
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
@@ -64,6 +65,7 @@ from . import schemas as s
 from .agent import (
     TOOL_HISTORY_FOOTER,
     TOOL_HISTORY_HEADER,
+    TOOL_HISTORY_NAME,
     ApprovalGate,
     LimitExceeded,
     Limits,
@@ -275,22 +277,39 @@ def _ws_validation_message(exc: ValidationError) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _new_conversation_id(client_message_id: str) -> str:
+    """새 대화의 첫 메시지를 다시 보내도 같은 대화로 이어지도록 요청 id 로 대화 id 를 정한다."""
+    return f"conv_{hashlib.sha256(client_message_id.encode()).hexdigest()[:16]}"
+
+
 async def _create_chat_run(
     rt: Runtime,
     text: str,
     conversation_id: str | None,
     client_message_id: str | None = None,
 ) -> s.ChatMessageResponse:
-    """사용자 메시지를 저장하고 백그라운드 태스크를 시작한다.
+    response, _ = await _accept_chat(rt, text, conversation_id, client_message_id)
+    return response
 
-    같은 대화에서 이미 접수한 `client_message_id` 면 새로 저장하거나 실행하지 않고
-    처음 요청의 응답(같은 message_id·task_id·run_id)을 돌려준다.
+
+async def _accept_chat(
+    rt: Runtime,
+    text: str,
+    conversation_id: str | None,
+    client_message_id: str | None = None,
+) -> tuple[s.ChatMessageResponse, bool]:
+    """사용자 메시지를 저장하고 `chat.accepted` 를 알린 뒤 백그라운드 태스크를 시작한다.
+
+    같은 대화에서 이미 접수한 `client_message_id` 면 저장·알림·실행을 하지 않고
+    처음 요청의 응답(같은 message_id·task_id·run_id)과 False 를 돌려준다.
     """
+    # 빈 문자열·공백은 id 가 없는 것과 같이 다룬다 (실수로 대화 전체가 한 요청으로 묶이지 않게).
+    client_message_id = (client_message_id or "").strip() or None
+    if not conversation_id and client_message_id:
+        conversation_id = _new_conversation_id(client_message_id)
     conv_id = await rt.store.ensure_conversation(conversation_id)
     title = text.strip()[:60]
     run_id = new_id("run")
-    # 빈 문자열·공백은 id 가 없는 것과 같이 다룬다 (실수로 대화 전체가 한 요청으로 묶이지 않게).
-    client_message_id = (client_message_id or "").strip() or None
     if client_message_id is None:
         task = await rt.store.create_task(kind="chat", conversation_id=conv_id, title=title)
         user_message = await rt.store.add_message(conv_id, "user", text, task_id=task.id)
@@ -313,7 +332,7 @@ async def _create_chat_run(
                 client_message_id,
                 request.task_id,
             )
-            return await _existing_chat_response(rt, request)
+            return await _existing_chat_response(rt, request), False
         task_id = request.task_id
         user_message_id = request.message_id
         created_at = request.created_at
@@ -324,8 +343,7 @@ async def _create_chat_run(
         task_id,
         client_message_id,
     )
-    rt.spawn(_run_chat(rt, task_id, conv_id, user_message_id, text))
-    return s.ChatMessageResponse(
+    response = s.ChatMessageResponse(
         message_id=user_message_id,
         conversation_id=conv_id,
         run_id=run_id,
@@ -333,6 +351,17 @@ async def _create_chat_run(
         status=status,
         created_at=created_at,
     )
+    await rt.publish("chat.accepted", _chat_accepted(response))
+    rt.spawn(_run_chat(rt, task_id, conv_id, user_message_id, text))
+    return response, True
+
+
+def _chat_accepted(response: s.ChatMessageResponse) -> dict[str, str]:
+    return {
+        "conversation_id": response.conversation_id,
+        "task_id": response.task_id,
+        "message_id": response.message_id,
+    }
 
 
 async def _existing_chat_response(
@@ -505,7 +534,8 @@ def _tool_history_block(rt: Runtime, records: list[str]) -> str:
     lines: list[str] = []
     used = 0
     for text in reversed(records[-TOOL_HISTORY_MAX_RECORDS:]):
-        cleaned = " ".join(rt.vault.redact(text).split())
+        # 툴 결과가 블록이 끝난 것처럼 꾸미지 못하게 블록 이름을 지운다.
+        cleaned = " ".join(rt.vault.redact(text).split()).replace(TOOL_HISTORY_NAME, "…")
         line = "- " + _clip(cleaned, TOOL_HISTORY_RECORD_MAX_CHARS)
         extra = len(line) + (1 if lines else 0)
         if used + extra > TOOL_HISTORY_MAX_CHARS:
@@ -1440,17 +1470,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             _ws_error("empty_text", "text 가 비어 있습니다")
                         )
                         continue
-                    result = await _create_chat_run(
+                    accepted, created = await _accept_chat(
                         rt, message.text, message.conversation_id, message.client_message_id
                     )
-                    await rt.publish(
-                        "chat.accepted",
-                        {
-                            "conversation_id": result.conversation_id,
-                            "task_id": result.task_id,
-                            "message_id": result.message_id,
-                        },
-                    )
+                    if not created:
+                        await websocket.send_json(
+                            _ws_event("chat.accepted", _chat_accepted(accepted))
+                        )
                 elif message.type == "approval.decision":
                     if not message.approval_id or not message.decision:
                         await websocket.send_json(

@@ -37,7 +37,7 @@
 | 1 | `.gitignore` | `.env`·키·빌드 산출물·로컬 DB 제외 | ✅ | 없음 | 유지 |
 | 2 | `README.md` | 소개·아키텍처 다이어그램·1주차 범위·빠른 시작·curl 예시·Non-goals | ✅ | 이 커밋에서 `AGENTS.md`·`docs/status-and-gaps.md` 진입점만 추가 | Day 마다 빠른 시작·로드맵 최신화, 라이선스 확정 반영 |
 | 3 | `docs/architecture.md` | 원칙·컴포넌트·데이터 흐름·배포·보안·API 요약·로드맵 | ✅ | Day 2/5/6 "예정" 서술은 아직 코드보다 앞섬 | 구현 후 실제 동작과 대조 갱신 |
-| 4 | `docs/openapi.yaml` | OpenAPI 3.1.0, 14 paths / 40 schemas (REST + `/ws/chat`·`/ws/voice`) | ✅ | ① REST `POST /api/v1/chat/messages` 는 `chat.accepted` 를 발행하지 않음(WS `chat.message` 만 발행) ② `ChatMessageList.next_cursor` 항상 null ③ `/health` dependency ok 하드코딩 ④ WS 스텁 이벤트(`voice.session.ready`, `voice.bridge.not_implemented`)가 스키마에 없음 | Day 2~5 구현 시 스키마·설명 동기화 |
+| 4 | `docs/openapi.yaml` | OpenAPI 3.1.0, 14 paths / 40 schemas (REST + `/ws/chat`·`/ws/voice`) | ✅ | ① `ChatMessageList.next_cursor` 항상 null ② `/health` dependency ok 하드코딩 ③ WS 스텁 이벤트(`voice.session.ready`, `voice.bridge.not_implemented`)가 스키마에 없음 | Day 2~5 구현 시 스키마·설명 동기화 |
 | 5 | `docs/week1-mvp.md` | Day 1~7 체크리스트·검증 명령·DoD·데모 시나리오 | ✅ | Day 1 DoD 중 Android 빌드·docker 실기동은 미검증, Day 2~7 은 미착수 | Day 완료마다 체크 |
 | 6 | `AGENTS.md` (신규) | 에이전트 진입점: 정체성·원칙(코드 강제 vs 프롬프트)·상태 요약·디렉터리·검증 명령·오픈소스 생태계·Day 2~7 우선순위 | ✅ | — | 상태 변경 시 함께 갱신 |
 | 7 | `docs/status-and-gaps.md` (신규) | 이 문서: 파일별 매트릭스·갭·합격 테스트 5종 | ✅ | — | 상태 변경 시 함께 갱신 |
@@ -126,7 +126,7 @@
 15. 메모리(임베딩·pgvector 검색), 데이터 export/전체 삭제 API·UI.
 16. usage/비용 집계, 프로바이더 오류 코드(`provider_error`), 능력별 라우팅 env 오버라이드.
 17. 라이선스 미확정(Apache-2.0 또는 MIT 제안).
-18. 문서-코드 미세 불일치: REST POST 의 `chat.accepted` 미발행, `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.
+18. 문서-코드 미세 불일치: `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.
 
 ---
 
@@ -217,7 +217,6 @@
 
 | 항목 | 문서 | 코드 |
 | --- | --- | --- |
-| `chat.accepted` | `architecture.md`·`README.md` 는 202 POST 뒤 수신 이벤트처럼 서술 | REST POST 는 발행하지 않음. WS `chat.message` 경로만 발행 (`main.py:632-643`) |
 | `/health` dependencies | `week1-mvp.md` Day 2 DoD "실제 반영" | ✅ 2026-12-26 해소 — DB 는 `store.check()`, Redis 는 버스 ping 결과(`bus.health()`)를 반영하고 실패 시 `degraded` |
 | `WsServerEvent.type` | — | `/ws/voice` 스텁 이벤트 2종이 Literal 밖에서 발행됨 (`main.py:690-712`) |
 | `adb reverse` | `android/README.md` "http 허용 필요" | `network_security_config.xml` 에 `127.0.0.1` 없음 |

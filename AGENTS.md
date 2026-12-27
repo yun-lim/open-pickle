@@ -215,7 +215,7 @@ EOF
 
 결과: `health: ok` / `chat: 202 queued` / `approval: pending -> approved` / `task: completed`.
 같은 방식으로 거절 → `canceled`, TTL 1초 만료 → `expired` + `canceled`, 중복 결정 → `409`, `WS /ws/chat` 의 `session.ready`·`chat.delta`·`chat.completed`·`approval.requested`·`approval.resolved`·`pong`·`error`, 잘못된 토큰의 WS 차단도 확인했다.
-주의: REST `POST /api/v1/chat/messages` 는 `chat.accepted` 를 발행하지 않는다(`chat.accepted` 는 WS `chat.message` 경로에서만 발행).
+REST `POST /api/v1/chat/messages` 와 WS `chat.message` 는 새로 접수할 때마다 `chat.accepted` 를 한 번 발행한다.
 
 ### 5.2 런타임 실행 (README 경로 — uvicorn·docker 가 있는 환경에서)
 
