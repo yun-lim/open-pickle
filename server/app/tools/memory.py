@@ -140,6 +140,7 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
             save,
             title="기억 저장",
             confirm_after_untrusted=True,
+            optional=True,
         ),
         Tool(
             ToolSpec(

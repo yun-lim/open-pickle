@@ -22,7 +22,7 @@ RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
 
 
 class ApprovalDenied(Exception):
-    """사용자가 거절했거나 시간이 지났다. 태스크는 이미 canceled 로 기록돼 있다."""
+    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
 
 
 class OutcomeUnknown(Exception):
@@ -105,5 +105,9 @@ def receipt(outcomes: list[ToolOutcome]) -> str:
         if o.approval_id
     ]
     unapproved = _last_by_tool(o for o in outcomes if not o.approval_id)
-    lines += [f"⚠️ {o.name}: 실패 - {o.content}" for o in unapproved if not o.ok]
+    lines += [
+        f"⚠️ {o.name}: 승인하지 않아 하지 않음" if o.denied else f"⚠️ {o.name}: 실패 - {o.content}"
+        for o in unapproved
+        if not o.ok
+    ]
     return "[실행 기록]\n" + "\n".join(lines) if lines else ""

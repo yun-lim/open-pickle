@@ -54,6 +54,8 @@ class Tool:
     url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
     returns_screen: bool = False
+    # 사용자가 승인하지 않아도 이 일 없이 나머지에 답할 수 있다. 아니면 승인하지 않을 때 태스크를 취소한다.
+    optional: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.
     check: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
@@ -67,6 +69,8 @@ class ToolOutcome:
     content: str
     # 사용자 승인을 받아 실행한 경우에만 채운다.
     approval_id: str | None = None
+    # 사용자가 승인하지 않아 실행하지 않았다.
+    denied: bool = False
 
 
 class ToolRegistry:
@@ -228,6 +232,7 @@ def build_default_registry(
                 title="웹페이지 읽기",
                 returns_untrusted=True,
                 url_argument="url",
+                optional=True,
             ),
             Tool(
                 spec=ToolSpec(

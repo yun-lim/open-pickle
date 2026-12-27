@@ -124,7 +124,7 @@ def test_saving_after_reading_a_page_needs_approval(deepseek):  # noqa: F811
     assert approval["arguments"] == {"content": planted}
     assert contents(client) == []
     decide(client, task["approval_id"], "reject")
-    wait_for_task(client, accepted["task_id"], "canceled")
+    assert "요약입니다" in wait_for_task(client, accepted["task_id"], "completed")["result"]
     assert contents(client) == []
 
 
