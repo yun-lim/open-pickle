@@ -47,6 +47,8 @@ ANSWER_NOW_AT = 0.85
 WRAP_UP_STEPS = 2
 # 한 단계에서 토큰 상한을 넘었어도 마지막 답에는 이만큼을 준다.
 ANSWER_TOKENS = 8_000
+# 상한이 큰 일도 모델 서버에 한 번에 달라고 하는 답은 이만큼까지다.
+REPLY_MAX_TOKENS = 300_000
 WRAP_UP = (
     "찾아보는 단계는 끝났다. 지금까지 확인한 것으로 부탁받은 일을 마치고 답한다. "
     "확인하지 못한 것은 확인하지 못했다고 적는다."
@@ -97,6 +99,8 @@ class Limits:
     max_seconds: float
     max_tokens: int
     max_same_failures: int
+    # 모델 서버가 바쁘면 더 오래 기다린다.
+    patient: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,8 @@ class ApprovalGate:
     execute: Callable[[str, Tool, float], Awaitable[ToolOutcome]]
     # 예약 실행처럼 승인을 눌러 줄 사용자가 앞에 없다.
     unattended: bool = False
+    # 승인하지 않은 일만 빼고 끝까지 한다. 아니면 꼭 필요한 일을 승인하지 않았을 때 멈춘다.
+    goes_on: bool = False
 
 
 def _text_of(content: str | list[dict[str, Any]]) -> str:
@@ -152,7 +158,7 @@ async def _run_tool(
             return ToolOutcome(
                 call.name,
                 False,
-                f"읽은 페이지에 없던 주소라 예약 실행 중에는 열 수 없습니다: {url} "
+                f"읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다: {url} "
                 "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
             )
         if made_up or tool.confirm_after_untrusted:
@@ -167,7 +173,7 @@ async def _run_tool(
         try:
             approval_id = await gate.approve(tool, arguments, risk)
         except ApprovalDenied as exc:
-            if not tool.optional:
+            if not (tool.optional or gate.goes_on):
                 raise
             clock.reschedule(loop.time() + remaining)
             denied[call.name] = ToolOutcome(call.name, False, DENIED.format(exc), denied=True)
@@ -284,7 +290,10 @@ async def run_agent(
                     capability=Capability.TOOL_CALLING,
                     messages=messages,
                     tools=offered,
-                    max_tokens=max(limits.max_tokens - tokens, ANSWER_TOKENS),
+                    max_tokens=min(
+                        max(limits.max_tokens - tokens, ANSWER_TOKENS), REPLY_MAX_TOKENS
+                    ),
+                    patient=limits.patient,
                 )
                 step: list[str] = []
                 earlier = "".join(text) if before_aside is None else before_aside

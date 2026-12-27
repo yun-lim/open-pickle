@@ -117,6 +117,9 @@ class ToolRegistry:
         """한 번의 실행에서만 쓸 툴을 더한 새 레지스트리."""
         return ToolRegistry([*self._tools.values(), tool])
 
+    def without(self, names: Iterable[str]) -> ToolRegistry:
+        return ToolRegistry([tool for name, tool in self._tools.items() if name not in names])
+
     @property
     def tools(self) -> list[Tool]:
         return list(self._tools.values())
