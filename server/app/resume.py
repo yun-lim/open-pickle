@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from . import schemas as s
-from .agent import CREATE_FILE, CREATE_IMAGE, START_JOB, TOOL_HISTORY_NAME
+from .agent import CREATE_FILE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
@@ -43,7 +43,7 @@ class EarlierWork:
     summaries: dict[str, str] = field(default_factory=dict)
     # 만들었지만 아직 답에 붙이지 못한 파일
     files: tuple[s.FileInfo, ...] = ()
-    # 맡긴 일이나 그림이 서버와 함께 멈췄는지
+    # 맡긴 일이나 그림, 영상이 서버와 함께 멈췄는지
     lost_job: bool = False
     # 웹페이지 같은 외부 글을 읽었는지
     read_untrusted: bool = False
@@ -204,7 +204,7 @@ async def earlier_work(
             else:
                 # 답에 붙일 수 없으므로 다시 만들게 한다.
                 outcomes.remove(outcome)
-        if outcome.name in (START_JOB, CREATE_IMAGE) and outcome.ok:
+        if outcome.name in (START_JOB, *MEDIA_TOOLS) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None
             lost_job = lost_job or job is None or job.status is s.TaskStatus.FAILED

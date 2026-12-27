@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from . import schemas as s
+from .agent import CREATE_IMAGE
 from .files import FileRecord
 from .store import Store
 from .tools.registry import ToolError
@@ -42,7 +43,8 @@ def media_report(title: str, failure: str = "") -> str:
 
 def media_record(tool_name: str, file: s.FileInfo) -> str:
     """대화에 남길 툴 기록. 다음 답에서 다시 보거나 고칠 수 있게 file_id 를 적는다."""
-    return f"{tool_name}: 다 만들어 대화에 붙였습니다: {file.id}: {file.name}"
+    done = "그려" if tool_name == CREATE_IMAGE else "만들어"
+    return f"{tool_name}: 다 {done} 대화에 붙였습니다: {file.id}: {file.name}"
 
 
 def text_in(arguments: dict[str, Any], name: str, limit: int) -> str:

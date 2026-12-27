@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -14,12 +15,14 @@ from datetime import timedelta
 from functools import partial
 from typing import Any
 
+from PIL import Image
+
 from . import schemas as s
 from .agent import CREATE_VIDEO
-from .aws import Aws, AwsError, AwsUnreachable
+from .aws import MAX_VIDEO_BYTES, Aws, AwsError, AwsUnreachable
 from .config import Settings
 from .events import utcnow
-from .files import FileRecord, video_file
+from .files import FileRecord, FileRejected, video_file
 from .jobs import BackgroundJobs, Job, job_origin
 from .media import ONLY_IN_CHAT, MediaFailed, photo_of, text_in, title_in
 from .router import ToolSpec
@@ -34,6 +37,8 @@ SECONDS = (5, 9)
 RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "9:21")
 # 모델은 300토큰까지 받는다. 영어 한 토큰은 네 글자쯤이다.
 PROMPT_MAX_CHARS = 1_200
+# 첫 장면으로 쓸 사진의 가로와 세로 가운데 짧은 쪽
+MIN_PHOTO_SIDE = 512
 # 보통 5초는 2~5분, 9초는 4~8분 걸린다.
 LONGEST = timedelta(minutes=30)
 POLL_SECONDS = 10.0
@@ -45,6 +50,7 @@ KEPT = timedelta(days=3)
 SENT = "video.sent"
 STARTED = "video.started"
 REFUSED = "video.refused"
+IF_CANCELED = "이미 맡긴 영상의 값은 취소해도 든다고 짧게 함께 알리세요."
 
 
 @dataclass(frozen=True)
@@ -71,7 +77,9 @@ def _choice(arguments: dict[str, Any], name: str, choices: tuple[Any, ...], defa
 def _describe(arguments: dict[str, Any]) -> str:
     """승인 카드의 제목. 얼마를 쓰는지 알고 승인하게 한다."""
     order = _order(arguments)
-    return f"영상 만들기 · {order.title} · {order.seconds}초 {order.quality} · 약 ${order.usd:.2f}"
+    price = f"{order.seconds}초 {order.quality} · 약 ${order.usd:.2f}"
+    sent = " · 사진 1장을 AWS 로 보냄" if order.photo else ""
+    return f"영상 만들기 · {order.title} · {price}{sent}"
 
 
 def _order(arguments: dict[str, Any]) -> Order:
@@ -109,7 +117,7 @@ class VideoMaker:
         if self._redact(order.title + order.prompt) != order.title + order.prompt:
             raise ToolError("볼트에 있는 값은 영상에 넣을 수 없습니다")
         if order.photo is not None:
-            await photo_of(self._store, order.photo)
+            await self._first_frame(order.photo)
         self._jobs.check_room()
         await self._check_limits(order)
 
@@ -129,6 +137,7 @@ class VideoMaker:
                 job, CREATE_VIDEO, partial(self._make, job.id, video_id, order.title, request)
             ),
             doing="영상을 만드는 중",
+            if_canceled=IF_CANCELED,
         )
         return (
             f"영상을 맡겼습니다 (job_id: {job.id}). 보통 2~8분 걸리고 약 ${order.usd:.2f} 가 듭니다. 오늘 "
@@ -136,6 +145,12 @@ class VideoMaker:
             f"${self._settings.video_monthly_usd}. 다 되면 영상이 이 대화에 올라오고 알림이 갑니다. 얼마나 걸리는지만 "
             "짧게 답하고, 벌써 만들었다고 하지 마세요."
         )
+
+    async def _first_frame(self, file_id: str) -> bytes:
+        jpeg = (await photo_of(self._store, file_id)).images[0]
+        if min(Image.open(io.BytesIO(jpeg)).size) < MIN_PHOTO_SIDE:
+            raise ToolError(f"사진이 작습니다. 가로와 세로가 모두 {MIN_PHOTO_SIDE}px 이상이어야 합니다")
+        return jpeg
 
     async def _request(self, order: Order) -> dict[str, Any]:
         request: dict[str, Any] = {
@@ -146,8 +161,7 @@ class VideoMaker:
         if order.ratio is not None:
             request["aspect_ratio"] = order.ratio
         if order.photo is not None:
-            photo = await photo_of(self._store, order.photo)
-            data = base64.b64encode(photo.images[0]).decode()
+            data = base64.b64encode(await self._first_frame(order.photo)).decode()
             source = {"type": "base64", "media_type": "image/jpeg", "data": data}
             request["keyframes"] = {"frame0": {"type": "image", "source": source}}
         return request
@@ -210,26 +224,25 @@ class VideoMaker:
         """영상이 나올 때까지 기다려 받는다. S3 의 사본은 저장하다 멈춰도 다시 받을 수 있게 두고, 3일 뒤 지워진다."""
         clock = asyncio.get_running_loop().time
         until = clock() + LONGEST.total_seconds()
-        folder = f"video/{video_id}"
-        # Bedrock 은 정한 곳 아래에 맡긴 일의 이름으로 폴더를 만든다.
-        places = (f"{folder}/{arn.rpartition('/')[2]}/output.mp4", f"{folder}/output.mp4")
+        bucket = self._settings.image_bucket
         try:
             while clock() < until:
                 with suppress(AwsUnreachable):
-                    status = await self.aws.video_status(arn)
+                    status, folder = await self.aws.video_status(arn)
                     if status == "Failed":
                         raise MediaFailed(
                             "영상 모델이 이 영상을 만들지 못했습니다. 설명이나 사진이 모델의 규칙에 걸렸을 수 있으니 바꿔서 "
                             "다시 부탁해 주세요"
                         )
-                    for place in places if status == "Completed" else ():
+                    if status == "Completed":
+                        key = folder.removeprefix(f"s3://{bucket}/").strip("/") + "/output.mp4"
                         data = await self.aws.get(
-                            self._settings.image_bucket, place, DOWNLOAD_SECONDS
+                            bucket, key, seconds=DOWNLOAD_SECONDS, max_bytes=MAX_VIDEO_BYTES
                         )
                         if data is not None:
                             return video_file(video_id.replace("video", "file"), f"{title}.mp4", data)
                 await asyncio.sleep(POLL_SECONDS)
-        except AwsError as exc:
+        except (AwsError, FileRejected) as exc:
             raise MediaFailed(str(exc)) from None
         raise MediaFailed(
             f"{LONGEST.seconds // 60}분이 지나도 영상을 받지 못했습니다. AWS 의 S3 버킷에 3일 동안 남아 있을 수 있습니다"
@@ -241,7 +254,10 @@ class VideoMaker:
             if detail["task_id"] == task.id:
                 receive = partial(self._receive, video_id, detail["arn"], detail["title"])
                 self._jobs.resume(
-                    task, lambda job: self._run(job, CREATE_VIDEO, receive), doing="영상을 만드는 중"
+                    task,
+                    lambda job: self._run(job, CREATE_VIDEO, receive),
+                    doing="영상을 만드는 중",
+                    if_canceled=IF_CANCELED,
                 )
                 return True
         return False
@@ -290,6 +306,7 @@ class VideoMaker:
             s.RiskLevel.HIGH,
             self.start,
             title="영상 만들기 시작",
+            optional=True,
             check=self.check,
             describe=_describe,
         )

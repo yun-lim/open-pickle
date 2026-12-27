@@ -97,7 +97,7 @@ class FileInfo(APIModel):
     name: str
     mime: str
     size: int
-    kind: Literal["image", "pdf", "text"]
+    kind: Literal["image", "pdf", "text", "video"]
     created_at: datetime
     width: int | None = Field(default=None, description="사진을 바로 세웠을 때의 픽셀 크기")
     height: int | None = None

@@ -24,6 +24,8 @@ REGION = "us-west-2"
 TIMEOUT_SECONDS = 30.0
 # 그림 하나는 몇 MB 다. 잘못 놓인 큰 파일로 서버의 메모리를 채우지 않는다.
 MAX_RESPONSE_BYTES = 30_000_000
+# 영상은 받지 못하면 이미 낸 몇 달러를 버리므로, 9초에 나올 만한 크기보다 넉넉하게 받는다.
+MAX_VIDEO_BYTES = 60_000_000
 NO_SERVER = "AWS 에 그림 서버나 저장소가 없습니다. deploy/aws 의 준비 스크립트를 확인해야 합니다"
 BAD_VIDEO = "영상 모델이 부탁을 받지 않았습니다. 설명이 너무 길거나 사진의 가로나 세로가 512px 보다 작을 수 있습니다"
 _ERROR_CODE = re.compile(r"<Code>(\w+)</Code>")
@@ -118,6 +120,7 @@ class Aws:
         headers: Mapping[str, str] | None = None,
         body: bytes = b"",
         seconds: float = TIMEOUT_SECONDS,
+        max_bytes: int = MAX_RESPONSE_BYTES,
     ) -> httpx.Response:
         url = httpx.URL(f"https://{host}{path}")
         signed = signed_headers(
@@ -140,7 +143,7 @@ class Aws:
                 data = bytearray()
                 async for chunk in response.aiter_bytes():
                     data += chunk
-                    if len(data) > MAX_RESPONSE_BYTES:
+                    if len(data) > max_bytes:
                         raise AwsError("AWS 가 보낸 결과가 너무 커서 받지 않았습니다")
                 # 이미 풀어서 읽었으므로 압축했다는 표시는 뺀다.
                 kept = httpx.Headers(response.headers)
@@ -152,21 +155,19 @@ class Aws:
     # --- S3 ---
 
     async def _object(
-        self, method: str, bucket: str, key: str, body: bytes = b"", seconds: float = TIMEOUT_SECONDS
+        self, method: str, bucket: str, key: str, body: bytes = b"", **limits: Any
     ) -> httpx.Response:
         host = f"{bucket}.s3.{REGION}.amazonaws.com"
-        return await self._send(method, "s3", host, f"/{key}", body=body, seconds=seconds)
+        return await self._send(method, "s3", host, f"/{key}", body=body, **limits)
 
     async def put(self, bucket: str, key: str, body: bytes) -> None:
         response = await self._object("PUT", bucket, key, body)
         if response.status_code != 200:
             raise _refused(response)
 
-    async def get(
-        self, bucket: str, key: str, seconds: float = TIMEOUT_SECONDS
-    ) -> bytes | None:
-        """아직 없으면 None."""
-        response = await self._object("GET", bucket, key, seconds=seconds)
+    async def get(self, bucket: str, key: str, **limits: Any) -> bytes | None:
+        """아직 없으면 None. limits 는 _send 의 seconds 와 max_bytes 이다."""
+        response = await self._object("GET", bucket, key, **limits)
         if response.status_code == 404:
             return None
         if response.status_code != 200:
@@ -250,6 +251,7 @@ class Aws:
         answer = await self._bedrock("POST", "/async-invoke", json.dumps(body).encode())
         return answer["invocationArn"]
 
-    async def video_status(self, arn: str) -> str:
-        """InProgress, Completed, Failed 가운데 하나."""
-        return (await self._bedrock("GET", f"/async-invoke/{quote(arn, safe='')}"))["status"]
+    async def video_status(self, arn: str) -> tuple[str, str]:
+        """InProgress, Completed, Failed 가운데 하나와, 영상이 놓이는 S3 의 폴더."""
+        answer = await self._bedrock("GET", f"/async-invoke/{quote(arn, safe='')}")
+        return answer["status"], answer["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"]

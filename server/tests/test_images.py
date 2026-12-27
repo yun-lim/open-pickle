@@ -16,9 +16,10 @@ from pydantic import SecretStr
 from app import images
 from app.aws import Aws, AwsError, signed_headers
 from app.config import Settings
-from app.images import NO_VIDEO, NOT_LINKED, ONLY_IN_CHAT, START_SECONDS
+from app.images import START_SECONDS
 from app.jobs import START_JOB
 from app.main import _recover_tasks
+from app.media import NOT_LINKED, ONLY_IN_CHAT
 from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.about import NO_IMAGES
 
@@ -617,7 +618,7 @@ def test_without_aws_there_is_no_tool_and_the_model_says_so(deepseek):  # noqa: 
     client, sent = deepseek([text_reply("아직 연결되지 않았습니다") for _ in range(3)])
     for said in ("안녕", "그림 그려 줘", "그래도 해 봐"):
         ask(client, said)
-    assert "create_image" not in offered(sent[1])
+    assert not {"create_image", "create_video"} & set(offered(sent[1]))
     # 말하지 않은 요청까지 길어지지 않고, 이어지는 말에는 남는다.
     assert [NOT_LINKED in body["messages"][0]["content"] for body in sent] == [False, True, True]
     assert NO_IMAGES in about(client)
@@ -625,13 +626,14 @@ def test_without_aws_there_is_no_tool_and_the_model_says_so(deepseek):  # noqa: 
 
 def test_it_knows_that_it_can_draw(painter):
     text = about(painter([])[0])
-    assert "그림 그리기 시작" in text and NO_IMAGES not in text
+    assert "그림 그리기 시작" in text and "영상 만들기 시작" in text and NO_IMAGES not in text
 
 
 def test_only_a_chat_can_ask_for_a_picture(painter):
     client, sent, _ = painter([text_reply("네")])
     ask(client, "영상도 만들어?")
-    assert "create_image" in offered(sent[0]) and NO_VIDEO in sent[0]["messages"][0]["content"]
+    assert {"create_image", "create_video"} <= set(offered(sent[0]))
+    assert ONLY_IN_CHAT not in sent[0]["messages"][0]["content"]
 
     start = tool_reply(START_JOB, json.dumps({"title": "조사", "instructions": "그림도 넣어 줘"}))
     client.app.state.runtime.router = replay(client, [start, text_reply("네")], sent)
@@ -646,7 +648,7 @@ def test_only_a_chat_can_ask_for_a_picture(painter):
         for mark in ("[맡긴 일]", "아침 그림")
     )
     for body in (in_job, in_schedule):
-        assert "create_image" not in offered(body)
+        assert not {"create_image", "create_video"} & set(offered(body))
         assert ONLY_IN_CHAT in body["messages"][0]["content"]
 
 

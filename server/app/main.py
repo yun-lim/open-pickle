@@ -83,6 +83,7 @@ from .agent import (
     CREATE_FILE,
     CREATE_IMAGE,
     DENIED,
+    MEDIA_TOOLS,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
     TOOL_HISTORY_FOOTER,
@@ -119,7 +120,7 @@ from .files import (
     read_upload,
     with_images,
 )
-from .images import ImageFailed, ImageMaker, image_record, image_report, media_rule
+from .images import ImageMaker
 from .jobs import (
     FINISHED,
     JOB_RULE,
@@ -132,6 +133,7 @@ from .jobs import (
     job_origin,
     job_report,
 )
+from .media import MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
 from .resume import (
@@ -201,6 +203,7 @@ from .tools.schedules import (
 )
 from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
+from .videos import VideoMaker
 
 logger = logging.getLogger("open_pickle")
 
@@ -286,6 +289,7 @@ class Runtime:
     jobs: BackgroundJobs | None = None
     # 그림 만들기. AWS 를 설정하지 않았으면 없다.
     images: ImageMaker | None = None
+    videos: VideoMaker | None = None
     notes: Notes = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
     tidying: bool = False
@@ -424,9 +428,12 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(runtime.jobs.tools())
     if settings.can_make_images:
         runtime.images = ImageMaker(
-            settings, store, runtime.jobs, partial(_run_image, runtime), vault.redact
+            settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
         )
-        runtime.tools.register(runtime.images.tool())
+        runtime.videos = VideoMaker(
+            settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
+        )
+        runtime.tools.extend([runtime.images.tool(), runtime.videos.tool()])
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
         build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
@@ -1550,7 +1557,7 @@ async def _recover_tasks(rt: Runtime) -> None:
 
     승인을 기다리던 태스크는 남은 시간만큼 계속 기다렸다가, 답하던 태스크는 바로, 한 번만 이어서 답한다(_resume).
     승인된 작업을 실행하다가 멈췄으면 결과를 '미확인' 으로 남긴다. 맡긴 일은 승인을 기다리고
-    있었어도 끝내고, 맡긴 대화와 알림에 남긴다.
+    있었어도 끝내고, 맡긴 대화와 알림에 남긴다. AWS 가 이미 맡은 영상만 이어서 기다린다.
     """
     unknown: dict[str, s.Approval] = {}
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
@@ -1566,7 +1573,8 @@ async def _recover_tasks(rt: Runtime) -> None:
     for task in sorted(unfinished, key=lambda task: task.kind != "background"):
         approval = pending.get(task.id)
         if task.kind == "background":
-            await _stop_job(rt, task, approval, unknown.get(task.id))
+            if rt.videos is None or not await rt.videos.resume(task):
+                await _stop_job(rt, task, approval, unknown.get(task.id))
             continue
         try:
             schedule_id = await schedule_of(rt.store, task.id)
@@ -1751,30 +1759,30 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             logger.exception("could not delete the conversation of a job: %s", job.id)
 
 
-async def _run_image(
-    rt: Runtime, job: Job, draw: Callable[[], Awaitable[FileRecord]]
+async def _run_media(
+    rt: Runtime, job: Job, tool_name: str, make: Callable[[], Awaitable[FileRecord]]
 ) -> None:
-    """맡긴 그림을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
-    picture, failure = None, ""
+    """맡긴 그림이나 영상을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
+    file, failure = None, ""
     try:
         task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-        picture = await draw()
-    except ImageFailed as exc:
+        file = await make()
+    except MediaFailed as exc:
         failure = str(exc)
     except Exception:
-        logger.exception("could not make an image: %s", job.id)
+        logger.exception("could not make a picture or a video: %s", job.id)
         failure = "서버 내부 오류로 처리하지 못했습니다"
     async with job.busy:
         await _finish_job(
             rt,
             job.id,
-            image_report(job.title, failure),
+            media_report(job.title, failure),
             failure=failure,
-            notice="다 그렸습니다",
-            record=image_record(picture.info) if picture else "",
-            files=[picture.info] if picture else [],
-            unsaved=picture,
+            notice="다 그렸습니다" if tool_name == CREATE_IMAGE else "다 만들었습니다",
+            record=media_record(tool_name, file.info) if file else "",
+            files=[file.info] if file else [],
+            unsaved=file,
         )
 
 
@@ -1973,7 +1981,7 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(*JOB_TOOLS, CREATE_IMAGE, *SCHEDULING_TOOLS)
+    tools = rt.tools.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:
