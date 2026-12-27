@@ -14,7 +14,7 @@ from app.postgres_store import PostgresStore
 from app.router import ModelChunk, ProviderError, ToolCall
 from app.scheduler import SchedulerService, compute_next_run_at
 from app.schemas import Schedule, ScheduleType
-from app.store import InMemoryStore
+from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.registry import ToolError
 
 from .conftest import build_client, needs_postgres
@@ -510,6 +510,41 @@ def test_manual_run_executes_and_notifies(client):
     assert items[0]["payload"]["task_id"] == run["task_id"]
 
 
+def test_answer_and_notification_are_there_when_the_run_is_marked_done(client, monkeypatch):
+    created = create_schedule(client, title="수동", prompt="안녕")
+    store = client.app.state.runtime.store
+    finish = store.finish_schedule_run
+    seen = []
+
+    async def record_then_finish(*args, **kwargs):
+        messages, _ = await store.list_messages(MAIN_CONVERSATION_ID)
+        notices, _ = await store.list_outbox("broadcast")
+        seen.append(([m.text for m in messages], [n.body for n in notices]))
+        return await finish(*args, **kwargs)
+
+    monkeypatch.setattr(store, "finish_schedule_run", record_then_finish)
+    client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+    done = wait_for_schedule(client, created["id"], "completed")
+    assert seen == [([done["last_result"]], [done["last_result"]])]
+
+
+def test_schedule_can_run_again_when_the_answer_could_not_be_shown(client, monkeypatch):
+    created = create_schedule(client, title="수동", prompt="안녕")
+    store = client.app.state.runtime.store
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("옮기지 못했다")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "move_task_messages", broken)
+        client.post(f"{SCHEDULES_URL}/{created['id']}/run")
+        first = wait_for_schedule(client, created["id"], "completed")
+    assert outbox_items(client) == []
+    assert client.post(f"{SCHEDULES_URL}/{created['id']}/run").status_code == 202
+    wait_for_schedule(client, created["id"], "completed", after=first["last_run_at"])
+    assert len(outbox_items(client)) == 1
+
+
 def test_manual_run_rejects_disabled_schedule(client):
     created = create_schedule(client, title="꺼짐", enabled=False, interval_seconds=60)
     assert created["next_run_at"] is None
@@ -637,11 +672,21 @@ def test_run_once_skips_disabled_schedule_even_when_due(client):
     assert client.get("/api/v1/tasks").json()["items"] == []
 
 
+class SameAnswerRouter:
+    """늘 같은 답을 하는 가짜 모델 라우터. 스텁은 보낸 시각까지 되돌려 줘서 분이 바뀌면 답도 바뀐다."""
+
+    is_stub_only = True
+
+    async def stream(self, request):
+        yield ModelChunk(text="이상 없습니다.")
+
+
 def test_silent_if_unchanged_notifies_only_when_result_changes(client):
     created = create_schedule(
         client, title="체크", prompt="상태 확인", silent_if_unchanged=True
     )
     runtime = client.app.state.runtime
+    runtime.router = SameAnswerRouter()
 
     # 1회차: 결과가 새로움 → 알림 1건
     run1 = client.post(f"{SCHEDULES_URL}/{created['id']}/run").json()
