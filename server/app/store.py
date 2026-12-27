@@ -244,6 +244,10 @@ class Store(Protocol):
 
     async def list_audit(self) -> list[dict[str, Any]]: ...
 
+    async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
+        """감사 로그에 남은 (볼트 항목 id, 필드, 마지막으로 입력한 시각). 지운 항목도 들어 있다."""
+        ...
+
     # --- 스케줄러 ---
 
     async def create_schedule(
@@ -318,7 +322,13 @@ class InMemoryStore:
 
     def _audit(self, actor: str, action: str, target: str, detail: dict[str, Any]) -> None:
         self.audit_log.append(
-            {"actor": actor, "action": action, "target": target, "detail": detail}
+            {
+                "actor": actor,
+                "action": action,
+                "target": target,
+                "detail": detail,
+                "created_at": utcnow(),
+            }
         )
 
     async def add_audit(
@@ -328,6 +338,14 @@ class InMemoryStore:
 
     async def list_audit(self) -> list[dict[str, Any]]:
         return list(self.audit_log)
+
+    async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
+        latest = {
+            (entry["target"], entry["detail"]["field"]): entry["created_at"]
+            for entry in self.audit_log
+            if entry["action"] == "vault.injected"
+        }
+        return [(item_id, field, at) for (item_id, field), at in sorted(latest.items())]
 
     # --- 볼트 ---
 
