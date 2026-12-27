@@ -76,7 +76,7 @@ internal class PhoneNotifications(private val context: Context) {
     fun updateConnection(text: String) = manager.notify(CONNECTION_ID, connection(text))
 
     private fun base(channel: String, title: String) = NotificationCompat.Builder(context, channel)
-        .setSmallIcon(R.drawable.ic_conversations)
+        .setSmallIcon(R.drawable.ic_bell)
         .setContentTitle(title)
 
     private fun openApp(id: String, conversationId: String? = null, title: String? = null): PendingIntent = PendingIntent.getActivity(

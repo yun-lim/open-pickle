@@ -39,7 +39,7 @@ internal fun NotificationRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                painterResource(R.drawable.ic_conversations), null, Modifier.size(17.dp),
+                painterResource(R.drawable.ic_bell), null, Modifier.size(17.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
