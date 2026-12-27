@@ -238,6 +238,18 @@ class VoiceTest {
     }
 
     @Test
+    fun `직접 듣는 인식기라는 것은 그 인식기가 그대로일 때만 기억한다`() {
+        val google = "com.google.tts/.Recognition 10"
+        for (route in VoiceInput.Route.entries) assertEquals(route, knownRoute(savedRoute(route, google), google))
+        val saved = savedRoute(VoiceInput.Route.OwnMicrophone, google)
+        assertEquals(VoiceInput.Route.Default, knownRoute(saved, "com.google.tts/.Recognition 11"))
+        assertEquals(VoiceInput.Route.Default, knownRoute(saved, "com.samsung.stt/.Recognition 10"))
+        assertEquals(VoiceInput.Route.Default, knownRoute(saved, ""))
+        assertEquals(VoiceInput.Route.Default, knownRoute(null, google))
+        assertEquals(VoiceInput.Route.Default, knownRoute("Unknown $google", google))
+    }
+
+    @Test
     fun `옮긴 글이 없으면 까닭을 알린다`() {
         val nothing = DictatedWords()
         assertEquals("말소리를 듣지 못했습니다.", dictated(nothing, complete = true, finishing = true, send = true, problem = null).problem)
