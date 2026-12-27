@@ -21,10 +21,11 @@ from app.router import (
     working_on,
 )
 from app.schemas import RiskLevel
-from app.store import MAIN_CONVERSATION_ID
-from app.tools.registry import Tool
+from app.store import MAIN_CONVERSATION_ID, InMemoryStore
+from app.tools.memory import PICK_FAILED, build_memory_tools
+from app.tools.registry import Tool, answer_by
 
-from .test_agent import KEY, chat, tool_reply
+from .test_agent import KEY, chat, text_reply, tool_reply
 from .test_runtime import wait_for_task, wait_until_idle
 
 
@@ -297,6 +298,46 @@ async def test_waiting_in_line_does_not_use_up_the_time_limit(work):
             await ask(router, "늦은 답", clock=clock)
 
 
+async def search_behind_a_schedule(seconds):
+    """예약 실행이 자리를 seconds 초 쓰는 동안 뜻으로 찾는다."""
+    server, router = model()
+    store = InMemoryStore()
+    await store.add_memory("아이는 행복소아과에 다닌다", actor="user")
+    (search,) = [
+        tool
+        for tool in build_memory_tools(store, str, router.stream)
+        if tool.spec.name == "memory_search"
+    ]
+    server.replies["질문: 병원 이름"] = text_reply("1")
+    server.hold("예약")
+    schedule = start(router, "예약", Work.SCHEDULE)
+    await until(lambda: server.asked)
+    loop = asyncio.get_running_loop()
+    loop.call_later(seconds, server.let_go, "예약")
+    began = loop.time()
+    found = await search.handler({"query": "어디", "question": "병원 이름"})
+    took = loop.time() - began
+    await schedule
+    assert await ask(router, "다음") == "다음에 답함"
+    return found, took, server
+
+
+async def test_waiting_in_line_does_not_use_up_the_time_to_pick(monkeypatch):
+    monkeypatch.setattr("app.tools.memory.PICK_SECONDS", 0.2)
+    found, took, _ = await search_behind_a_schedule(0.5)
+    assert "행복소아과" in found and PICK_FAILED not in found
+    assert took >= 0.5
+
+
+async def test_picking_stops_waiting_in_line_while_there_is_time_to_answer(monkeypatch):
+    monkeypatch.setattr("app.tools.memory.ANSWER_SECONDS", 0.5)
+    answer_by.set(asyncio.get_running_loop().time() + 0.7)
+    found, took, server = await search_behind_a_schedule(1)
+    assert found.endswith(PICK_FAILED)
+    assert took < 0.4
+    assert server.asked == ["예약", "다음"]
+
+
 @pytest.mark.parametrize(("setting", "together"), [(0, 3), (2, 2)])
 async def test_the_number_sent_at_once_is_a_setting(setting, together):
     server, router = model(limit=3, model_max_concurrent=setting)
@@ -323,6 +364,38 @@ def one_at_a_time(make_client):
         return client, server
 
     return start_app
+
+
+def test_tools_see_the_deadline_moved_by_waiting_in_line(one_at_a_time):
+    client, server = one_at_a_time(agent_max_seconds=1)
+    router = client.app.state.runtime.router
+    left = []
+
+    async def handler(arguments):
+        left.append(answer_by.get() - asyncio.get_running_loop().time())
+        return "툴 결과"
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("look", "보기"), RiskLevel.LOW, handler, title="보기")
+    )
+    server.replies["찾아 줘"] = tool_reply("look")
+
+    async def schedule():
+        server.hold("예약")
+        running = start(router, "예약", Work.SCHEDULE)
+        await until(lambda: server.asked)
+        return running
+
+    async def finish(running):
+        await asyncio.sleep(0.7)
+        server.let_go("예약")
+        await running
+
+    running = client.portal.call(schedule)
+    accepted = chat(client, "찾아 줘")
+    client.portal.call(finish, running)
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert 0.6 < left[0] <= 1
 
 
 def test_a_job_cut_by_a_chat_does_not_run_its_tools_again(one_at_a_time):
