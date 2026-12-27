@@ -44,6 +44,15 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 
 모델에는 한 번에 요청 하나만 보내고 나머지는 줄을 세웁니다. 여러 요청을 함께 받는 키면 `OPEN_PICKLE_MODEL_MAX_CONCURRENT=3` 처럼 늘립니다. `0` 은 제한하지 않습니다.
 
+## 상한 바꾸기
+
+답 하나와 뒤에서 하는 작업의 단계, 시간, 토큰 같은 상한은 `deploy/oci/.env` 에 적고 `install.sh` 를 다시 실행하면 바뀝니다. 적지 않거나 비워 두면 기본값을 씁니다. 이름과 기본값은 [환경 변수 표](../../README.md#주요-환경-변수-serverenvexample)에 있습니다.
+
+```bash
+OPEN_PICKLE_AGENT_MAX_STEPS=20
+OPEN_PICKLE_JOB_MAX_SECONDS=3600
+```
+
 ## Google 연결 (캘린더, Gmail, 할 일)
 
 일정, 메일, 할 일을 다루려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.

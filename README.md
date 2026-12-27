@@ -207,8 +207,10 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
 | `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
 | `OPEN_PICKLE_MODEL_MAX_CONCURRENT` | 한 모델 서버에 한 번에 보내는 요청 수. 기본 1, `0` 이면 제한하지 않는다. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다 |
+| `OPEN_PICKLE_REQUEST_TIMEOUT_SECONDS` | 모델 요청 하나의 제한 시간(초). 기본 60 |
+| `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 180초, 300000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3) |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
-| `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 만료 시 기본 거절 |
+| `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 기본 300. 만료 시 기본 거절 |
 | `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 1800초, 4000000토큰)과 함께 실행할 개수(기본 2) |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
 | `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
@@ -218,6 +220,11 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_SEARCH_PROVIDER` | 웹 검색(`web_search`) 프로바이더: `auto`(기본 — 키가 있으면 brave 부터, 없으면 키 없는 폴백 체인 `duckduckgo` HTML → `duckduckgo_lite` → `naver` → `yahoo` → `bing`) / `brave` / `tavily` / `serper` / `duckduckgo` / `duckduckgo_lite` / `naver` / `yahoo` / `bing` |
 | `OPEN_PICKLE_SEARCH_API_KEY` | 검색 API 키. 비어 있으면 키 없는 폴백 체인을 쓴다. 사람 확인(챌린지)으로 막힌 소스는 우회하지 않고 건너뛰며 10분 동안 다시 부르지 않는다 |
 | `OPEN_PICKLE_SEARCH_TIMEOUT_SECONDS` / `OPEN_PICKLE_SEARCH_MAX_RESULTS` / `OPEN_PICKLE_SEARCH_MAX_RESPONSE_BYTES` | 검색 제한 시간(기본 8초, 최대 20) / 기본 결과 수(기본 5, 최대 10) / 응답 크기 상한(기본 512000바이트) |
+| `OPEN_PICKLE_SCHEDULER_POLL_SECONDS` | 실행할 예약이 있는지 확인하는 주기(초). 기본 5 |
+| `OPEN_PICKLE_TIDY_ENABLED` / `OPEN_PICKLE_TIDY_DELAY_SECONDS` | 답을 마친 뒤 기억을 고르고 긴 대화를 요약할지(기본 `true`)와 답을 마치고 기다리는 시간(기본 20초) |
+| `OPEN_PICKLE_VOICE_SESSION_TTL_SECONDS` | 음성 세션 만료(초). 기본 300 |
+
+숫자 설정과 켜고 끄는 설정은 비워 두면 기본값을 쓴다. 기본값은 `server/app/config.py` 에만 있고, OCI 배포(`deploy/oci`)는 `.env` 에 적은 상한만 넘긴다.
 
 ---
 
