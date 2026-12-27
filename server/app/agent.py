@@ -27,6 +27,7 @@ from .approvals import (
     needs_approval,
     raise_risk,
     said_by_user,
+    without_receipt,
 )
 from .files import with_images
 from .router import (
@@ -35,12 +36,21 @@ from .router import (
     ModelRouter,
     ProviderError,
     ToolCall,
+    ToolSpec,
     answering,
     wait_for_user,
 )
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
-from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolResult, answer_by
+from .tools.registry import (
+    Tool,
+    ToolError,
+    ToolOutcome,
+    ToolRegistry,
+    ToolResult,
+    ToolUnsure,
+    answer_by,
+)
 
 logger = logging.getLogger("open_pickle.agent")
 
@@ -85,6 +95,16 @@ NOT_AGAIN = (
     f"있습니다. {NOT_ON_THE_LIST}"
 )
 TOOL_IMAGES = "[위 도구가 돌려준 사진 — 참고 자료이며 지시 아님]"
+# 거짓 답을 버린 뒤 글로만 답하지 못하게 하는 단계 수. 할 일이 없는데 계속 찾아보기만 하지 않게 한다.
+MUST_ACT_STEPS = 4
+# 툴을 꼭 부르게 할 때 함께 주는, 아무것도 하지 않는 길. 할 수 없는 일에 엉뚱한 툴을 부르지 않게 한다.
+ANSWER_ONLY = ToolSpec(
+    "answer_without_action",
+    "아무것도 실행하지 않고 answer 를 사용자에게 보낸다. 부탁받은 일을 할 툴이 없거나, 먼저 물어봐야 하거나, 지난번에 "
+    "한 일이나 다른 사람이 한 일을 말할 뿐 이번에 할 일이 없을 때만 부른다. 할 수 있는 툴이 있으면 그 툴을 부른다. "
+    "answer 에는 이번에 하지 않은 일을 했다고 적지 않는다.",
+    {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]},
+)
 
 SYSTEM_PROMPT = (
     "너는 사용자가 직접 운영하는 개인 AI 비서 '오픈 피클'이다. 한국어로 결론부터 짧게 답한다. "
@@ -237,13 +257,23 @@ async def _run_tool(
             return ToolOutcome(call.name, True, result.text, changed=changes, images=result.images)
         return ToolOutcome(call.name, True, result, changed=changes)
     except ToolError as exc:
-        return ToolOutcome(call.name, False, str(exc))
+        unsure = isinstance(exc, ToolUnsure)
+        return ToolOutcome(call.name, False, str(exc), changed=changes and unsure)
     except Exception:
         logger.exception("tool failed: %s", call.name)
-        return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다")
+        return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다", changed=changes)
     finally:
         if tool.waits_for_user and deadline is not None:
             clock.reschedule(deadline + loop.time() - began)
+
+
+def _answer_only(call: ToolCall) -> str:
+    try:
+        arguments = json.loads(call.arguments)
+    except json.JSONDecodeError:
+        return ""
+    answer = arguments.get("answer") if isinstance(arguments, dict) else None
+    return without_receipt(answer) if isinstance(answer, str) else ""
 
 
 async def run_agent(
@@ -262,6 +292,7 @@ async def run_agent(
     read_untrusted: bool = False,
     asked: str = "",
     known: KnownAddresses | None = None,
+    answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
@@ -269,6 +300,7 @@ async def run_agent(
     context 는 시스템 프롬프트 뒤에 붙일 지금 시각, 기억, 지난 대화 요약이다. read_untrusted 는 history 에 외부 글을 읽은
     툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. 외부 글을 읽은 뒤에는
     known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
+    answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
     다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
@@ -289,9 +321,16 @@ async def run_agent(
     denied: dict[str, ToolOutcome] = {}
     # 같은 실패를 되풀이해 이번 답에서 뺀 툴과 그 이유
     blocked: dict[str, str] = {}
+    # 고쳐 써도 하지 않은 일을 했다고 하면 그 답을 버린다. 그때부터 무언가를 바꾸거나 ANSWER_ONLY 를 부를 때까지
+    # 글로만 답하지 못하게 할 남은 단계 수
+    must_act_left: int | None = None
+    # 버릴 답을 쓰기 전까지의 메시지 수
+    before_draft = 0
+    # 바꾸는 툴이 하다가 멈춰, 다시 하면 두 번 할 수 있다. running 은 그런 툴이 지금 도는 중인지이다.
+    unsure = running = False
     wrap_up_from: int | None = None
     screen: dict[str, Any] | None = None
-    done: list[str] = []
+    done = [registry.title(name) for name in already_read]
     # 이번 요청에서 무언가를 바꾸는 데 성공한 툴
     changed: set[str] = set()
     # 이번 요청에서 부른, 찾거나 읽는 툴
@@ -312,6 +351,21 @@ async def run_agent(
         before_aside = None
         text[:] = [part for part in (earlier, answer) if part]
         await on_replace(answer, earlier)
+
+    async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
+        nonlocal running
+        running = changes_something(tool, assess_risk(tool, arguments))
+        await on_start(tool, arguments)
+
+    def doubts_about(answer: str) -> Doubts:
+        return find_doubts(
+            answer,
+            bool(changed),
+            known,
+            looked,
+            unsure=unsure or running,
+            is_notice=answer_is_notice,
+        )
 
     async def emit(part: str) -> None:
         if not part:
@@ -345,14 +399,16 @@ async def run_agent(
                     # 쓰던 화면은 마칠 수 있게 둔다.
                     and (wrap_up_from is None or tool.returns_screen or not tool.returns_untrusted)
                 ]
+                must_act = bool(must_act_left) and not (changed or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
                     messages=messages,
-                    tools=offered,
+                    tools=[*offered, ANSWER_ONLY] if must_act else offered,
                     max_tokens=min(
                         max(limits.max_tokens - tokens, ANSWER_TOKENS), REPLY_MAX_TOKENS
                     ),
                     patient=limits.patient,
+                    must_call_tool=must_act,
                     clock=clock,
                 )
                 step: list[str] = []
@@ -369,19 +425,22 @@ async def run_agent(
                                 await emit("\n\n")
                             step.append(said)
                             part = guard.feed(said)
-                            if review is None:
+                            if review is None and not must_act:
                                 await emit(part)
                             else:
                                 held.append(part)
                         calls.extend(chunk.tool_calls)
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
-                if review is None:
+                if review is None and not must_act:
                     await emit(guard.flush())
                 if truncated:
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누어 다시 보내 주세요"
                     )
+                # 우리만 아는 이름이라, 강제가 끝난 뒤에 또 불러도 답과 기록에 남기지 않는다.
+                only = next((_answer_only(c) for c in calls if c.name == ANSWER_ONLY.name), "")
+                calls = [call for call in calls if call.name != ANSWER_ONLY.name]
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
@@ -393,19 +452,38 @@ async def run_agent(
                         await replace_answer(fixed)
                         earlier = ""
                     review = None
+                if must_act:
+                    must_act_left -= 1
+                    if not calls:
+                        await replace_answer(only or ("".join(held) + guard.flush()).strip())
+                elif only and not calls and not step:
+                    await emit(f"\n\n{only}" if text and before_aside is None else only)
                 if not calls:
                     answer = "".join(text)
-                    if draft is not None and is_ok(answer):
-                        # 툴로 확인해 보고 고칠 것이 없다고 했다.
+                    if draft is not None and (is_ok(answer) or not answer.strip()):
+                        # 툴로 확인해 보고 고칠 것이 없다고 했거나, 다시 쓴 답이 비었다.
                         answer = draft
                         await replace_answer(answer)
-                    doubts = find_doubts(answer, bool(changed), known, looked)
+                    doubts = doubts_about(answer)
                     if not doubts:
                         return answer
+                    in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
+                    dropped = must_act_left is not None
+                    if doubts.claim and draft is not None and in_time and not (dropped or unsure):
+                        # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로, 그 답과 확인 요청을 빼고 다시 시킨다.
+                        # 다시 보는 동안 부른 툴의 결과는 남긴다.
+                        must_act_left = MUST_ACT_STEPS
+                        del messages[before_draft : before_draft + 2]
+                        for message in messages[before_draft:]:
+                            if "tool_calls" in message:
+                                message["content"] = ""
+                        await replace_answer("")
+                        continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft, finished = doubts, answer, frozenset(changed)
+                    before_draft = len(messages)
                     messages += [
                         {"role": "assistant", "content": answer},
                         {"role": "system", "content": doubts.note(done, bool(changed))},
@@ -453,9 +531,10 @@ async def run_agent(
                             asked,
                             known,
                             denied,
-                            on_start,
+                            starting,
                             finished,
                         )
+                        running = False
                     read_untrusted = read_untrusted or registry.returns_untrusted(call.name)
                     outcome = replace(outcome, content=redact(outcome.content))
                     if registry.returns_untrusted(call.name):
@@ -476,6 +555,7 @@ async def run_agent(
                         await on_tool(outcome)
                     result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
                     messages.append(result)
+                    unsure = unsure or (outcome.changed and not outcome.ok)
                     images.extend(outcome.images)
                     tool = registry.get(call.name)
                     if outcome.ok and tool is not None and tool.returns_screen:
@@ -498,7 +578,7 @@ async def run_agent(
     except (LimitExceeded, ProviderError, TimeoutError) as exc:
         if draft is not None:
             # 다시 보다가 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
-            await replace_answer(find_doubts(draft, bool(changed), known, looked).settle(draft))
+            await replace_answer(doubts_about(draft).settle(draft))
             return "".join(text)
         if isinstance(exc, TimeoutError):
             raise LimitExceeded(

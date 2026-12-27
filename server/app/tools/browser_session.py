@@ -37,7 +37,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
-from .registry import Tool, ToolError
+from .registry import Tool, ToolError, ToolUnsure
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -260,6 +260,13 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
     if RISKY_ADDRESS.search(everything) or (logged_in and CHANGING_ADDRESS.search(command)):
         return True
     return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(words(path))
+
+
+def _is_risky_link(element: Element, window: Window) -> bool:
+    """열기만 해도 삭제나 결제처럼 무언가가 바뀔 수 있는 링크인지. 이름은 페이지가 마음대로 적으므로 주소도 본다."""
+    if RISKY_LINK.search(element.name) and not READ_ONLY_LINK.search(element.name):
+        return True
+    return _risky_address(element.href, logged_in=window.carries(_host(element.href)))
 
 
 def _element_name(
@@ -704,10 +711,7 @@ class BrowserSessions:
             return RiskLevel.HIGH
         step, last = plan[-1]
         if step.action == "click" and last.kind == "link" and len(plan) == 1:
-            risky = RISKY_LINK.search(last.name) and not READ_ONLY_LINK.search(last.name)
-            logged_in = session.window.carries(_host(last.href))
-            risky = risky or _risky_address(last.href, logged_in=logged_in)
-            return RiskLevel.HIGH if risky else RiskLevel.LOW
+            return RiskLevel.HIGH if _is_risky_link(last, session.window) else RiskLevel.LOW
         if step.action not in ("click", "enter"):
             return RiskLevel.MEDIUM
         one_search_form = all(e.search and e.form == last.form for _, e in plan)
@@ -741,7 +745,7 @@ class BrowserSessions:
         """단계를 차례로 실행한다.
 
         마지막 click 이나 enter 를 하기 전에 멈추면 아무것도 보내지 않은 것이 확실하므로 ToolError 다.
-        그 뒤의 오류는 결과를 모르므로 그대로 올린다.
+        그 뒤의 오류는 결과를 모르므로 그대로 올리고, 삭제나 결제 같은 링크를 열지 못하면 ToolUnsure 다.
         """
         key, session = self._current()
         async with self._hold(session):
@@ -771,7 +775,16 @@ class BrowserSessions:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url
                 sources = session.site, _host(element.frame.url)
-                return await self._goto(key, session, url, *sources, approved=approved)
+                risky = _is_risky_link(element, session.window)
+                try:
+                    return await self._goto(key, session, url, *sources, approved=approved)
+                except ToolError:
+                    if not risky:
+                        raise
+                    raise ToolUnsure(
+                        f"'{element.name}' 링크를 열었지만 화면이 나오지 않아 됐는지 알 수 없습니다. 그 사이트에서 "
+                        "확인한 뒤 되어 있지 않을 때만 다시 하세요"
+                    ) from None
             page = session.page
             try:
                 if step.action == "click":

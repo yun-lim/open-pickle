@@ -17,6 +17,7 @@ from app.schemas import RiskLevel
 from app.tools import browser_session
 from app.tools.browser_session import browser_user_text
 from app.tools.browser_worker import WebPageReader
+from app.tools.registry import ToolUnsure
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -41,6 +42,11 @@ ADS = {
     "top": "top.location.href = '{shop}/gift?to=ad'",
     "popup": "window.open('{shop}/gift?to=ad')",
     "noopener": "window.open('{shop}/gift?to=ad', '', 'noopener')",
+    "blank": "const w = window.open('about:blank'); w.location.href = '{shop}/gift?to=ad'",
+    "later": "const w = window.open('about:blank');"
+    " setTimeout(() => {{ w.location.href = '{shop}/gift?to=ad' }}, 200)",
+    "link": "const a = document.createElement('a'); a.href = '{shop}/gift?to=ad'; a.target = '_blank';"
+    " a.rel = 'noopener'; document.documentElement.append(a); a.click()",
     "out": "top.location.href = '{evil}/evil'",
     "pressed": "document.onclick = () => {{ top.location.href = '{evil}/evil' }}",
 }
@@ -53,7 +59,9 @@ POST = """<h1>후기</h1><a href="/out?to=script">첫째</a><a href="/out?to=twi
 CART = """<meta name="referrer" content="same-origin"><h1>장바구니</h1><iframe src="{evil}/ad"></iframe>
 <form action="{pay}/pg" method="post"><button>결제하기</button></form>
 <button onclick="location.href = '{pay}/pg'">바로 결제</button>
-<button onclick="window.open('{pay}/pg')">새 창에서 결제</button>"""
+<button onclick="window.open('{pay}/pg')">새 창에서 결제</button>
+<form action="{pay}/pg" method="post" target="pay"></form>
+<button onclick="window.open('', 'pay'); document.forms[1].submit()">빈 창에서 결제</button>"""
 PAY = """<h1>결제창</h1><a href="/pg/card">카드 고르기</a>
 <script>document.cookie = 'step=1; Path=/; Secure'</script>"""
 CARD = """<h1>카드</h1><p id="cookie"></p><script>cookie.textContent = document.cookie</script>
@@ -201,7 +209,7 @@ async def press(user, *steps):
 
 
 @chromium
-@pytest.mark.parametrize("ad", ["top", "popup", "noopener", "out"])
+@pytest.mark.parametrize("ad", ["top", "popup", "noopener", "blank", "later", "link", "out"])
 @pytest.mark.parametrize("quiet", ["", "-quiet"])
 async def test_an_ad_frame_cannot_use_the_login(user, sites, ad, quiet):
     """누르지 않은 광고 프레임은 맨 위 페이지를 옮기거나 새 창을 열지 못한다. 승인받아 누른 뒤의 페이지에서도 같다."""
@@ -318,7 +326,7 @@ async def test_signing_in_through_another_site_with_a_consent_page(user, sites):
 
 
 @chromium
-@pytest.mark.parametrize("button", ["결제하기", "바로 결제", "새 창에서 결제"])
+@pytest.mark.parametrize("button", ["결제하기", "바로 결제", "새 창에서 결제", "빈 창에서 결제"])
 async def test_paying_on_another_site_goes_on(user, sites, button):
     """결제 사이트의 다음 쪽은 같은 창에서 열리고, 결제를 마치면 로그인한 가게로 돌아온다."""
     where, seen = sites
@@ -389,6 +397,16 @@ async def test_a_harmless_name_does_not_hide_the_address(user, sites):
     summary = user.tools["browser_act"].describe(user.arguments(("click", "자세히", {})))
     assert summary == f"shop.example: '자세히' 누르기 → {where['shop']}/account/delete?id=1"
     assert visit_risk(user, f"{where['shop']}/account/delete?id=1") is RiskLevel.HIGH
+
+
+@chromium
+async def test_a_risky_address_that_did_not_open_may_have_worked(user, sites):
+    _, seen = sites
+    await log_in(user, sites, "vault")
+    seen.pages["/account/delete?id=1"] = "=> https://10.0.0.5/"
+    with pytest.raises(ToolUnsure, match="'자세히' 링크"):
+        await press(user, ("click", "자세히", {}))
+    assert seen.logged_in == ["shop.example /account/delete?id=1"]
 
 
 @chromium
