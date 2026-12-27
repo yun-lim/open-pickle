@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.ConnectorClient
+import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.MemoryClient
@@ -54,6 +55,9 @@ class MainActivity : ComponentActivity() {
 
     /** 알림을 눌러 보려는 답의 태스크. 채팅 화면이 찾아 보여 주면 비운다. */
     private var openedTask by mutableStateOf<String?>(null)
+
+    /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
+    private var openedHandover by mutableStateOf<String?>(null)
     private var openSettingsIfDenied = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -68,7 +72,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        readNotice(intent)
+    }
+
+    private fun readNotice(intent: Intent) {
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
+        openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
     }
 
     override fun onStart() {
@@ -141,7 +150,7 @@ class MainActivity : ComponentActivity() {
         // 대화가 여럿이던 때 이 기기에 적어 둔 대화 제목과 id 를 지운다.
         deleteSharedPreferences("chat_session")
         if (savedInstanceState == null) {
-            openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
+            readNotice(intent)
             if (store.load() != null) offerNotificationsOnce()
         }
 
@@ -164,10 +173,13 @@ class MainActivity : ComponentActivity() {
                         }
                         ChatScreen(
                             apiClient = apiClient,
+                            handoverClient = remember { HandoverClient(active) },
                             onOpenSettings = { editing = true },
                             modifier = Modifier.safeDrawingPadding(),
                             openTask = openedTask,
                             onTaskOpened = { openedTask = null },
+                            openHandover = openedHandover,
+                            onHandoverOpened = { openedHandover = null },
                         )
                     }
 

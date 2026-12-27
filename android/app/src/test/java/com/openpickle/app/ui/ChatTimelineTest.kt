@@ -8,6 +8,7 @@ import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -242,6 +243,106 @@ class ChatTimelineTest {
         )
         val known = ChatBubble("m1", true, "안녕", createdAt = at(1))
         assertEquals(listOf(known), confirmSent(listOf(known, local), "u-1", "m1", at(1)))
+    }
+
+    @Test
+    fun `지난 대화에 있던 같은 글을 방금 보낸 글로 보지 않는다`() {
+        val old = saved("m1", "user", 1, "오늘 일정 알려줘")
+        val sent = ChatBubble("u-1", true, "오늘 일정 알려줘", sentAt = at(60))
+        for (issue in listOf(null, ChatDeliveryIssue.Unconfirmed)) {
+            val merge = mergeServerHistory(listOf(sent.copy(deliveryIssue = issue)), listOf(old), gap = true)
+            assertEquals(listOf("m1", "u-1"), merge.bubbles.ids())
+            assertTrue(merge.confirmedLocalIds.isEmpty())
+        }
+        // 폰의 시계가 조금 빨라도 정말 접수된 글은 찾는다.
+        val landed = at(60).minusSeconds(30)
+        val merge = mergeServerHistory(listOf(sent), listOf(old, old.copy(id = "m2", createdAt = landed.toString())), gap = true)
+        assertEquals(listOf("m1", "m2"), merge.bubbles.ids())
+        assertEquals(setOf("u-1"), merge.confirmedLocalIds)
+    }
+
+    @Test
+    fun `보낸 말풍선이 없어졌어도 접수되면 다시 보인다`() {
+        val sent = ChatBubble("u-1", true, "안녕")
+        val bubbles = applyDelta(listOf(ChatBubble("m1", true, "안녕", createdAt = at(1))), "a", "네", "task_a")
+        val confirmed = confirmSent(keepSent(bubbles, sent, "m2"), "u-1", "m2", at(2))
+        assertEquals(listOf("m1", "m2", "a"), confirmed.ids())
+        assertEquals(at(2), confirmed[1].createdAt)
+        assertEquals(confirmed, keepSent(confirmed, sent, "m2"))
+        assertEquals(bubbles + sent, keepSent(bubbles + sent, sent, "m2"))
+    }
+
+    @Test
+    fun `답이 나오는 중에 다음 글을 보내도 다시 읽을 때 순서가 같다`() {
+        var bubbles = listOf(ChatBubble("q1", true, "질문 1", createdAt = at(1)))
+        bubbles = applyDelta(bubbles, "a1", "답 1", "t1")
+        bubbles = addBubble(bubbles, ChatBubble("u-2", true, "질문 2"))
+        assertEquals(listOf("q1", "u-2", "a1"), bubbles.ids())
+        bubbles = applyDelta(bubbles, "a2", "답 2", "t2")
+        bubbles = confirmSent(bubbles, "u-2", "q2", at(2))
+        assertEquals(listOf("q1", "q2", "a1", "a2"), bubbles.ids())
+
+        val question = listOf(saved("q1", "user", 1), saved("q2", "user", 2))
+        assertEquals(bubbles.ids(), mergeServerHistory(bubbles, question).bubbles.ids())
+        val inOrder = finalizeBubble(finalizeBubble(bubbles, "a1", "답 1", createdAt = at(3)), "a2", "답 2", createdAt = at(4))
+        val server = question + saved("a1", "assistant", 3) + saved("a2", "assistant", 4)
+        assertEquals(inOrder.ids(), mergeServerHistory(inOrder, server).bubbles.ids())
+        // 나중 질문의 답이 먼저 끝날 수도 있다.
+        val swapped = finalizeBubble(finalizeBubble(bubbles, "a2", "답 2", createdAt = at(3)), "a1", "답 1", createdAt = at(4))
+        assertEquals(listOf("q1", "q2", "a2", "a1"), swapped.ids())
+    }
+
+    @Test
+    fun `다시 연결된 뒤 이어지는 답은 그 사이 온 예약 결과 뒤에 남는다`() {
+        var bubbles = listOf(ChatBubble("q", true, "질문", createdAt = at(1)))
+        bubbles = stopWriting(applyDelta(bubbles, "a", "답의 ", "task_a"), at(1))
+        bubbles = finalizeBubble(applyDelta(bubbles, "a", "뒷부분"), "s", "예약 결과", createdAt = at(2))
+        assertEquals(listOf("질문", "예약 결과", "답의 뒷부분"), bubbles.map { it.text })
+        // 이어지는 글 없이 다 쓴 답만 와도 같다.
+        bubbles = finalizeBubble(stopWriting(bubbles, at(1)).sortedBy { it.createdAt }, "a", "답 전체", createdAt = at(3))
+        assertEquals(listOf("q", "s", "a"), bubbles.ids())
+    }
+
+    @Test
+    fun `끊긴 사이 쌓인 글은 그동안 글을 보냈어도 건너뛰지 않는다`() {
+        val mark = ReadMark()
+        val read = listOf(ChatBubble("m1", true, "질문", createdAt = at(1)))
+        mark.lose(read)
+        assertEquals(null, mark.until)
+        mark.catchUp(read, online = true)
+        mark.lose(read)
+        mark.lose(read + ChatBubble("m99", true, "끊긴 동안 보낸 글", createdAt = at(99)))
+        assertEquals(at(1), mark.until)
+        assertTrue(hasGap(mark.until, listOf(saved("m50", "assistant", 50), saved("m99", "user", 99))))
+
+        // 읽는 사이 끊겼으면 그때까지만 읽은 것이다.
+        mark.catchUp(read, online = false)
+        assertFalse(mark.caughtUp)
+        assertEquals(at(1), mark.until)
+    }
+
+    @Test
+    fun `목록을 읽는 사이 온 승인을 늦은 목록이 지우지 않는다`() = runTest {
+        var events = 0
+        var reads = 0
+        val listed = readSettled({ events }) {
+            // 서버가 목록을 읽은 뒤, 그 목록이 닿기 전에 새 승인이 왔다.
+            if (++reads == 1) emptyList<String>().also { events++ } else listOf("apr_1")
+        }
+        assertEquals(listOf("apr_1"), listed)
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun `빈 채팅과 아직 읽지 못한 채팅을 구분한다`() {
+        fun text(loaded: Boolean = false, reading: Boolean = true, problem: HistoryProblem? = null, hasOlder: Boolean = false) =
+            emptyChatText(loaded, reading, problem, hasOlder)
+        assertEquals("지난 대화를 불러오는 중…", text())
+        assertEquals("", text(reading = false))
+        assertEquals("메시지를 입력해 대화를 시작하세요.", text(loaded = true))
+        assertEquals(HistoryProblem.OldServer.explanation, text(problem = HistoryProblem.OldServer))
+        // 최근 50개가 모두 툴 기록이면 빈 채팅이 아니다. 목록을 그려 앞의 글을 이어 읽는다.
+        assertEquals(null, text(loaded = true, hasOlder = true))
     }
 
     @Test

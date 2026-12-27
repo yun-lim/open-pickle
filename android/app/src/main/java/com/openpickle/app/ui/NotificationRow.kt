@@ -46,7 +46,7 @@ internal fun NotificationRow(
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text("앱을 닫아도 알림 받기", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "예약 알림, 승인 요청, 답변을 폰 알림으로 받습니다.",
+                    "예약 알림, 승인 요청, 직접 확인, 답변을 폰 알림으로 받습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -61,10 +61,16 @@ class Tool:
     returns_untrusted: bool = False
     # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
     confirm_after_untrusted: bool = False
+    # 이 인자에 적은 글이 모두 사용자가 방금 한 말에서 왔으면 위 확인을 묻지 않는다 (approvals.said_by_user).
+    from_user: tuple[str, ...] = ()
+    # 그 말에 이 일을 시키는 낱말도 있어야 한다. "약 먹기 전 주의할 점" 은 "약 먹기" 스케줄을 끄라는 말이 아니다.
+    asked_with: str = ""
     # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 모델이 만든 주소면 medium 이상으로 올린다.
     url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
     returns_screen: bool = False
+    # 사용자가 직접 할 때까지 기다리는 툴. 그 시간은 실행 시간 상한에서 뺀다. 얼마나 기다릴지는 툴이 정한다.
+    waits_for_user: bool = False
     # 사용자가 승인하지 않아도 이 일 없이 나머지에 답할 수 있다. 아니면 승인하지 않을 때 태스크를 취소한다.
     optional: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.

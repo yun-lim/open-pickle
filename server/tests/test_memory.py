@@ -3,14 +3,31 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
+import httpx
 import pytest
 
-from app.agent import MEMORY_HEADER, SYSTEM_PROMPT
+from app.agent import MEMORY_FOOTER, MEMORY_HEADER, SYSTEM_PROMPT
 from app.router import ToolSpec
-from app.schemas import RiskLevel
-from app.tools.memory import FALSE_ANSWER, MEMORY_BLOCK_MAX_CHARS, NEVER_DONE, SAID_NOTE
+from app.schemas import Memory, RiskLevel
+from app.store import MAIN_CONVERSATION_ID
+from app.tools.memory import (
+    FALSE_ANSWER,
+    HEALTH,
+    LATER_NOTE,
+    LATER_WINS,
+    LEFT_OUT,
+    LIFE,
+    MEMORY_BLOCK_MAX_CHARS,
+    NEVER_DONE,
+    PICK_FAILED,
+    SAID_NOTE,
+    _memory_line,
+    memory_block,
+)
 from app.tools.registry import Tool
 
 from .conftest import build_client, needs_postgres
@@ -93,7 +110,7 @@ def test_a_fact_told_in_one_conversation_reaches_the_next_one(deepseek):  # noqa
     assert contents(client) == [FACT]
     assert MEMORY_HEADER not in sent[0]["messages"][0]["content"].removeprefix(SYSTEM_PROMPT)
 
-    finish(client, chat(client, "간식 추천해 줘"))
+    finish(client, chat(client, "간식 추천해 줘", "conv_other"))
     system = sent[2]["messages"][0]["content"]
     assert system.startswith(SYSTEM_PROMPT) and FACT in system
     assert [m["role"] for m in sent[2]["messages"]] == ["system", "user"]
@@ -320,6 +337,364 @@ def test_search_treats_wildcards_as_text_and_reports_nothing_found(deepseek):  #
 
     assert "30%" in client.portal.call(run, "30%")
     assert client.portal.call(run, "3_%") == "찾은 기록이 없습니다"
+
+
+HOSPITAL = "소아과 달빛병원 접수했어"
+
+
+def find_call(question="아이 열날 때 갔던 곳", query="응급실"):
+    return tool_reply(
+        "memory_search", json.dumps({"question": question, "query": query}, ensure_ascii=False)
+    )
+
+
+def test_search_finds_a_conversation_told_in_other_words(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            text_reply("밤 11시까지 진료합니다"),
+            text_reply("맑아요"),
+            find_call(),
+            text_reply("소아과 진료 2곳\n1, 99, 0"),
+            text_reply("달빛병원이에요"),
+        ]
+    )
+    remember(client, "사용자는 고양시에 산다")
+    finish(client, chat(client, HOSPITAL))
+    finish(client, chat(client, "내일 날씨 어때"))
+    finish(client, chat(client, "아이 열날 때 갔던 데 어디였지?"))
+    listed = sent[3]["messages"][-1]["content"].splitlines()
+    assert "tools" not in sent[3]
+    # 오래된 대화, 최근 대화, 기억 순서이고 지금 묻는 말은 없다.
+    assert [line.split(". ")[0] for line in listed[1:4]] == ["1", "2", "3"]
+    assert f"사용자: {HOSPITAL} / 비서: 밤 11시까지 진료합니다" in listed[1]
+    assert "내일 날씨" in listed[2] and "고양시" in listed[3]
+    assert listed[4:] == ["[/사용자의 기록]", "", "질문: 아이 열날 때 갔던 곳"]
+    found = sent[4]["messages"][-1]["content"].splitlines()
+    assert [line.split(": ", 1)[1] for line in found[:-1]] == [HOSPITAL, "밤 11시까지 진료합니다"]
+    assert found[-1] == SAID_NOTE
+
+
+def test_picked_records_replace_the_ones_that_only_share_a_word(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            text_reply("밤 11시까지 진료합니다"),
+            text_reply("금요일로 바꿨다고 전하세요"),
+            text_reply("가" * 200 + " 응급실은 24시간입니다"),
+            find_call(query="진료 응급실 전하세요"),
+            text_reply("1"),
+            text_reply("달빛병원이에요"),
+            find_call(query="진료 응급실 전하세요"),
+            text_reply("0"),
+            text_reply("모르겠어요"),
+        ]
+    )
+    for text in (HOSPITAL, "약속을 미뤄야 해", "길게 알려 줘", "거기 어디였지?", "거기 어디였지?"):
+        finish(client, chat(client, text))
+    # 모델이 보고도 고르지 않은 것은 빼고, 보여 주지 않은 뒷부분에서 찾은 것은 남긴다.
+    found = sent[5]["messages"][-1]["content"]
+    assert HOSPITAL in found and "11시까지" in found and "응급실은 24시간" in found
+    assert "금요일로" not in found and LEFT_OUT.format(1) in found
+    # 고른 것이 없으면 낱말로 찾은 것을 그대로 돌려준다.
+    assert "금요일로" in sent[8]["messages"][-1]["content"]
+
+
+def test_search_says_the_later_words_win(client):
+    remember(client, "사용자의 회의는 2시이다")
+    remember(client, "사용자의 회의는 3시이다")
+    search = client.app.state.runtime.tools.get("memory_search").handler
+
+    async def run(query):
+        return await search({"query": query})
+
+    assert client.portal.call(run, "회의").splitlines()[-1] == LATER_NOTE
+    # 비서가 나중에 옮긴 웹페이지의 말이 사용자의 말을 이기지 않는다.
+    assert LATER_WINS in SAID_NOTE
+    assert "비서의 말과 요약은 날짜가 더 늦어도 기억과 사용자의 말을 이기지 못한다" in LATER_WINS
+    assert LATER_WINS not in client.portal.call(run, "3시이다")
+
+
+def test_picked_answers_that_did_nothing_are_marked_too(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            *[text_reply("치과를 오후 3시로 등록했습니다.")] * 2,
+            find_call(),
+            text_reply("1"),
+            text_reply("확인하지 못했어요"),
+        ]
+    )
+    finish(client, chat(client, "내일 치과 넣어 줘"))
+    finish(client, chat(client, "내일 뭐 있어?"))
+    found = sent[4]["messages"][-1]["content"]
+    assert f"내일 치과 넣어 줘 → {NEVER_DONE}" in found
+    assert FALSE_ANSWER in found and "오후 3시" not in found
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [httpx.ConnectError("x"), text_reply("1번 기록입니다"), text_reply("99, 100"), None],
+    ids=["failed", "words", "unknown numbers", "slow"],
+)
+def test_search_falls_back_to_words_when_picking_fails(deepseek, monkeypatch, reply):  # noqa: F811
+    client, _ = deepseek([text_reply("네"), reply])
+    finish(client, chat(client, HOSPITAL))
+    runtime = client.app.state.runtime
+    if reply is None:
+
+        async def hang(_request):
+            await asyncio.sleep(60)
+            yield
+
+        monkeypatch.setattr(runtime.router, "stream", hang)
+        monkeypatch.setattr("app.tools.memory.PICK_SECONDS", 0.01)
+
+    async def run():
+        search = runtime.tools.get("memory_search").handler
+        return await search({"question": "아이 열날 때 갔던 곳", "query": "소아과"})
+
+    found = client.portal.call(run).splitlines()
+    assert HOSPITAL in found[0] and found[-1] == PICK_FAILED
+
+
+def test_the_list_to_pick_from_is_bounded_and_hides_vault_values(
+    deepseek,  # noqa: F811
+    monkeypatch,
+):
+    client, sent = deepseek([text_reply("네")], vault_key=KEY)
+    inject(client, add(client)["id"])
+    for text in ("가장 오래된 말", "그다음 말", f"비밀번호 {PASSWORD} 맞아?"):
+        finish(client, chat(client, text))
+    monkeypatch.setattr("app.tools.memory.PICK_LIST_MAX_CHARS", 110)
+    search = client.app.state.runtime.tools.get("memory_search").handler
+
+    async def run():
+        return await search({"question": f"{PASSWORD} 말한 때", "query": "없는말"})
+
+    client.portal.call(run)
+    listed = sent[-1]["messages"][-1]["content"]
+    assert PASSWORD not in listed and "비밀번호" in listed
+    assert "그다음 말" in listed and "가장 오래된" not in listed
+
+
+def test_the_folded_summary_can_be_picked_and_old_briefings_are_left_out(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("2, 1")])
+    runtime = client.app.state.runtime
+
+    async def run():
+        store = runtime.store
+        main = await store.ensure_conversation(MAIN_CONVERSATION_ID)
+        summary = "지난 이야기\n- 9월 1일: 달빛병원에 접수함\n- 9월 2일: 숙소를 물음"
+        await store.save_notes(main, summary=summary)
+        for n in range(25):
+            await store.add_message(main, "assistant", f"{n:02d}번째 브리핑", task_id=f"task_{n}")
+        search = runtime.tools.get("memory_search").handler
+        return await search({"question": "아이 열날 때 갔던 곳", "query": "브리핑"})
+
+    found = client.portal.call(run).splitlines()
+    listed = sent[0]["messages"][-1]["content"].splitlines()[1:-3]
+    assert [line.partition(". ")[2] for line in listed[-2:]] == [
+        "요약: 9월 1일: 달빛병원에 접수함",
+        "요약: 9월 2일: 숙소를 물음",
+    ]
+    assert len(listed) == 22 and "05번째" in listed[0] and "24번째" in listed[19]
+    # 고른 것 중 요약이 아닌 원문이 있어 고르지 않은 브리핑은 빠진다.
+    assert [line.split(": ", 1)[1] for line in found[:2]] == ["06번째 브리핑", "05번째 브리핑"]
+    assert found[2:] == [LEFT_OUT.format(8), SAID_NOTE]
+
+
+def test_picking_only_a_summary_line_keeps_the_words_found(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("네"), text_reply("2")])
+    finish(client, chat(client, HOSPITAL))
+    runtime = client.app.state.runtime
+
+    async def run():
+        await runtime.store.save_notes(MAIN_CONVERSATION_ID, summary="- 9월 1일: 병원에 감")
+        search = runtime.tools.get("memory_search").handler
+        return await search({"question": "아이 열날 때 갔던 곳", "query": "소아과"})
+
+    found = client.portal.call(run).splitlines()
+    assert found[0] == "- 지난 대화 요약: 9월 1일: 병원에 감" and HOSPITAL in found[1]
+
+
+def test_a_wrong_pick_never_hides_a_memory(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("이 줄의 번호만 고른다"), text_reply("1")])
+    remember(client, "사용자의 입금 계좌는 국민 111-11이다")
+    finish(client, chat(client, "입금 계좌 정리해 줘"))
+    search = client.app.state.runtime.tools.get("memory_search").handler
+
+    async def run():
+        return await search({"question": "계좌가 무엇인지", "query": "계좌"})
+
+    assert "국민 111-11" in client.portal.call(run).splitlines()[0]
+
+
+def test_records_deleted_while_picking_are_not_returned(deepseek, monkeypatch):  # noqa: F811
+    client, _ = deepseek([text_reply("네"), text_reply("1, 2, 3")])
+    memory = remember(client, "사용자는 고양시에 산다")
+    finish(client, chat(client, HOSPITAL))
+    runtime = client.app.state.runtime
+    stream = runtime.router.stream
+
+    async def delete_then_answer(request):
+        await runtime.store.delete_memory(memory["id"])
+        await runtime.store.delete_conversation(MAIN_CONVERSATION_ID)
+        async for chunk in stream(request):
+            yield chunk
+
+    async def run():
+        await runtime.store.save_notes(MAIN_CONVERSATION_ID, summary="- 9월 1일: 병원에 감")
+        monkeypatch.setattr(runtime.router, "stream", delete_then_answer)
+        search = runtime.tools.get("memory_search").handler
+        return await search({"question": "아이 열날 때 갔던 곳", "query": "소아과 고양시"})
+
+    assert client.portal.call(run) == "찾은 기록이 없습니다"
+
+
+def test_many_memories_leave_room_for_conversations_in_the_list(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("네"), text_reply("0")])
+    finish(client, chat(client, HOSPITAL))
+    runtime = client.app.state.runtime
+
+    async def run():
+        for n in range(300):
+            await runtime.store.add_memory(f"{n}번째 " + "가" * 300)
+        search = runtime.tools.get("memory_search").handler
+        return await search({"question": "아이 열날 때 갔던 곳", "query": "없는말"})
+
+    client.portal.call(run)
+    listed = sent[-1]["messages"][-1]["content"]
+    assert HOSPITAL in listed and "299번째" in listed and "- 0번째" not in listed
+
+
+def test_found_facts_show_when_the_user_said_them(client):
+    said = datetime(2026, 12, 1, 5, 30, tzinfo=UTC)
+
+    async def run():
+        runtime = client.app.state.runtime
+        # 나중에 정리하며 저장해도 말한 때를 적는다.
+        await runtime.store.add_memory("회의는 2시이다", said_at=said)
+        await runtime.store.add_memory("회의는 3시이다", said_at=said + timedelta(hours=1))
+        return await runtime.tools.get("memory_search").handler({"query": "회의"})
+
+    later, earlier, note = client.portal.call(run).splitlines()
+    assert "2026-12-01 15:30" in later and "3시이다" in later
+    assert "2026-12-01 14:30" in earlier and "2시이다" in earlier
+    assert note == LATER_NOTE
+
+
+def test_an_old_lasting_fact_outlives_many_newer_ones(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("네")])
+    lasting = ["사용자는 갑각류 알레르기가 있다", "사용자는 고양시 화정동에 산다"]
+    related = "사용자는 캠핑 의자를 창고에 두었다"
+    for content in (*lasting, related, "사용자는 옛날 잡담을 했다"):
+        remember(client, content)
+    for n in range(100):
+        remember(client, f"사용자는 {n:03d}번째로 본 드라마의 줄거리와 결말을 재미있어했다")
+    finish(client, chat(client, "주말에 캠핑을 가려고 해"))
+    block = sent[0]["messages"][0]["content"].removeprefix(SYSTEM_PROMPT)
+    assert all(content in block for content in (*lasting, related, "099번째", "memory_search"))
+    assert "옛날 잡담" not in block and "000번째" not in block
+    assert block.index("099번째") < block.index("098번째") < block.index(related)
+    assert len(block) < MEMORY_BLOCK_MAX_CHARS + 200
+
+
+def fact(n, content):
+    now = datetime.now(UTC)
+    return Memory(id=f"mem_{n}", content=content, created_at=now, updated_at=now)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "사용자는 땅콩을 안 먹는다",
+        "사용자는 땅콩을 먹으면 숨이 막힌다",
+        "사용자는 임산부이다",
+        "사용자는 심장병이 있다",
+        "사용자의 딸은 뇌전증이 있다",
+        "사용자는 페니실린을 맞으면 쇼크가 온다",
+        "사용자는 인슐린을 맞는다",
+        "사용자는 와파린을 먹는다",
+        "사용자는 유당불내증이다",
+        "사용자는 일주일에 세 번 투석을 받는다",
+        "사용자는 고지혈증이 있다",
+        "사용자는 혈압약을 복용한다",
+        "사용자의 아버지는 위암 수술을 받았다",
+    ],
+)
+def test_health_facts_are_recognized(content):
+    assert HEALTH.search(content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "사용자는 원두를 온라인에서 산다",
+        "사용자는 원두를 2만 원에 산다",
+        "사용자는 나이키 운동화를 좋아한다",
+        "사용자가 좋아하는 영화 이름은 기생충이다",
+        "사용자는 주말에 넷플릭스를 봤다",
+        "사용자의 취미는 하나이다",
+        "사용자는 아이폰을 쓴다",
+        "사용자는 딸기를 좋아한다",
+        "사용자는 식당 예약을 미리 한다",
+        "사용자는 전세 계약을 했다",
+        "사용자는 요리 자격증이 있다",
+        "사용자는 식탁에 꽃병이 있다",
+        "사용자는 간이식당을 자주 간다",
+    ],
+)
+def test_passing_facts_are_not_taken_for_lasting_ones(content):
+    assert not HEALTH.search(content) and not LIFE.search(content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["사용자는 수원에 산다", "사용자의 딸은 7살이다", "사용자의 이름은 임하나이다", "사용자는 매주 수영을 한다"],
+)
+def test_facts_about_the_users_life_are_recognized(content):
+    assert LIFE.search(content)
+
+
+@pytest.mark.parametrize("position", [16, 31, 41])
+def test_health_facts_that_used_to_fit_still_fit(position):
+    memories = [fact(n, f"사용자는 {n}번째 잡담으로 새로 나온 드라마 이야기를 했다") for n in range(50)]
+    memories += [fact(n, f"사용자의 동생이 {n}번째로 다닌 회사 이야기") for n in range(50, 120)]
+    health = ["땅콩을 먹으면 숨이 막힌다", "인슐린을 맞는다", "심장병이 있다"]
+    memories[position:position] = [fact(f"h{n}", f"사용자는 {x}") for n, x in enumerate(health)]
+    block = memory_block(memories, "저녁 뭐 먹지")
+    assert all(x in block for x in health)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_at_least_half_of_the_most_recent_memories_always_stay(seed):
+    rng = random.Random(seed)
+    words = ["땅콩 알레르기가 있다", "딸은 7살이다", "캠핑 의자를 샀다", "영화를 봤다", "매주 등산을 한다"]
+    memories = [
+        fact(n, f"{rng.choice(words)} " + "가" * rng.choice([0, 5, 40, 480])) for n in range(150)
+    ]
+    # 최근 것부터 차례로만 채웠을 때 들어가는 기억
+    room = MEMORY_BLOCK_MAX_CHARS - len(MEMORY_HEADER) - len(MEMORY_FOOTER) - 2
+    recent = []
+    for memory in memories:
+        room -= len(_memory_line(memory)) + 1
+        if room < 0:
+            break
+        recent.append(memory.id)
+    block = memory_block(memories, "캠핑 가서 영화 볼까")
+    stayed = [memory_id for memory_id in recent if f"{memory_id} " in block]
+    assert len(stayed) * 2 >= len(recent)
+    assert len(block) <= MEMORY_BLOCK_MAX_CHARS
+
+
+def test_many_lasting_facts_leave_room_for_the_question_and_recent_ones():
+    memories = [
+        fact("new", "사용자는 어제 화분을 샀다"),
+        *(fact(n, f"사용자의 동생이 {n}번째로 다닌 회사 이야기") for n in range(200)),
+        fact("tent", "텐트는 창고에 있다"),
+        fact("pill", "사용자는 혈압약을 복용한다"),
+    ]
+    block = memory_block(memories, "텐트 어디 뒀더라")
+    assert all(f"mem_{name} " in block for name in ("new", "tent", "pill"))
+    assert len(block) <= MEMORY_BLOCK_MAX_CHARS
 
 
 @needs_postgres

@@ -105,7 +105,7 @@ class FileInfo(APIModel):
 
 
 class ChatMessageRequest(APIModel):
-    conversation_id: str | None = Field(default=None, description="없으면 새 대화를 만든다")
+    conversation_id: str | None = Field(default=None, description="없으면 하나로 이어지는 대화로 보낸다")
     client_message_id: str | None = Field(
         default=None,
         max_length=128,
@@ -504,6 +504,80 @@ class ConnectorDisconnected(APIModel):
     revoked: bool
 
 
+# --- 브라우저 넘겨받기 ---
+
+
+class BrowserHandover(APIModel):
+    """비서가 멈추고 사용자에게 넘긴 브라우저 화면."""
+
+    id: str
+    conversation_id: str
+    task_id: str
+    site: str
+    title: str
+    reason: str
+    status: Literal["waiting", "done", "canceled", "expired"]
+    # 화면 그림의 크기 (CSS 픽셀)
+    width: int
+    height: int
+    created_at: datetime
+    expires_at: datetime
+
+
+class BrowserHandoverList(APIModel):
+    items: list[BrowserHandover]
+
+
+class BrowserHandoverFinish(APIModel):
+    result: Literal["done", "canceled"]
+
+
+# 화면 너비·높이에 대한 비율
+Ratio = Annotated[float, Field(ge=0, le=1)]
+
+
+class BrowserTap(APIModel):
+    type: Literal["tap"]
+    x: Ratio
+    y: Ratio
+
+
+class BrowserDrag(APIModel):
+    type: Literal["drag"]
+    x: Ratio
+    y: Ratio
+    to_x: Ratio
+    to_y: Ratio
+
+
+class BrowserText(APIModel):
+    """지금 커서가 있는 칸에 쓴다. 비밀번호일 수 있어 어디에도 남기지 않는다."""
+
+    type: Literal["text"]
+    text: SecretStr = Field(min_length=1, max_length=2000)
+
+
+class BrowserKey(APIModel):
+    type: Literal["key"]
+    key: Literal["Enter", "Backspace", "Tab"]
+
+
+class BrowserScroll(APIModel):
+    type: Literal["scroll"]
+    # 화면 높이에 대한 비율. 음수는 위로
+    dy: float = Field(ge=-5, le=5)
+
+
+class BrowserBack(APIModel):
+    type: Literal["back"]
+
+
+BrowserInput = Annotated[
+    BrowserTap | BrowserDrag | BrowserText | BrowserKey | BrowserScroll | BrowserBack,
+    Field(discriminator="type"),
+]
+
+
 # --- 장기 기억 ---
 
 MEMORY_MAX_CHARS = 500
@@ -573,7 +647,9 @@ class DeviceNotificationSyncResponse(APIModel):
 class OutboxNotification(APIModel):
     id: str
     device_id: str
-    kind: Literal["approval_requested", "task_updated", "chat_completed", "system"]
+    kind: Literal[
+        "approval_requested", "task_updated", "chat_completed", "browser_handover", "system"
+    ]
     title: str
     body: str
     approval_id: str | None = None
@@ -643,6 +719,8 @@ class WsServerEvent(APIModel):
         "notification.created",
         "schedule.run_requested",
         "schedule.updated",
+        "browser.handover.requested",
+        "browser.handover.updated",
         "pong",
         "error",
     ]
