@@ -1,6 +1,7 @@
 package com.openpickle.app.ui
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
@@ -24,7 +26,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.pm.PackageInfoCompat
 import java.io.FileInputStream
+import java.time.LocalDate
 import kotlin.concurrent.thread
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -36,6 +40,7 @@ private const val MAX_RETRIES = 3
 private const val START_LIMIT_MS = 8_000L
 private const val READ_LIMIT_MS = 3_000L
 private const val SUPPORT_LIMIT_MS = 2_000L
+private const val ROUTE_DAYS = 7L
 private const val SAMPLE_RATE = 16_000
 
 /** 50ms. 파이프에 한 번에 들어가거나 전혀 들어가지 않는 크기(PIPE_BUF)보다 작다. */
@@ -49,7 +54,7 @@ private const val SOUND_BYTES = 1_600
  */
 internal class VoiceInput(private val context: Context) {
     /** 앱의 소리를 읽는 기본 인식기, 기기 안 인식기, 직접 마이크를 여는 기본 인식기. */
-    private enum class Route { Default, OnDevice, OwnMicrophone }
+    internal enum class Route { Default, OnDevice, OwnMicrophone }
 
     var listening by mutableStateOf(false)
         private set
@@ -71,9 +76,14 @@ internal class VoiceInput(private val context: Context) {
     private var microphone: Microphone? = null
     private var route = Route.Default
 
-    /** 다음에 먼저 쓸 방법. 소리를 읽지 않는 인식기에 매번 다시 넘겨 보지 않는다. */
-    private var firstRoute = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Route.Default else Route.OwnMicrophone
+    private val prefs = context.getSharedPreferences("dictation", Context.MODE_PRIVATE)
+
+    /** 다음에 먼저 쓸 방법. 소리를 읽지 않는 인식기에 매번 다시 넘겨 보지 않게, 그 인식기와 함께 기기에 적어 둔다. */
+    private var learned = prefs.getString("route", null)
     private var recognizing = false
+
+    /** 인식기가 듣기 시작했는지. 시작하고도 넘긴 소리를 읽지 않아야 직접 마이크를 여는 인식기다. */
+    private var started = false
     private var retries = 0
     private var words = DictatedWords()
     private var sendAfter = false
@@ -85,10 +95,11 @@ internal class VoiceInput(private val context: Context) {
         if (!available) return onProblem("이 휴대폰에 음성 인식 앱이 없어 받아쓸 수 없습니다.")
         listening = true
         words = DictatedWords()
-        if (firstRoute != Route.OwnMicrophone) {
+        val first = firstRoute()
+        if (first != Route.OwnMicrophone) {
             microphone = openMicrophone() ?: return leave("마이크를 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.")
         }
-        listenBy(firstRoute)
+        listenBy(first)
         restartQuietLimit()
     }
 
@@ -145,6 +156,28 @@ internal class VoiceInput(private val context: Context) {
         main.postDelayed(limit, delayMs)
     }
 
+    private fun firstRoute(): Route {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return Route.OwnMicrophone
+        val route = knownRoute(learned, recognizerVersion(), today())
+        return if (route == Route.OnDevice && !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) Route.Default else route
+    }
+
+    /** 늦게 떠서 소리를 읽지 못한 것일 수 있으면 앱이 떠 있는 동안만 기억한다. */
+    private fun learn(route: Route) {
+        val recognizer = recognizerVersion()
+        learned = savedRoute(route, recognizer, today())
+        if (recognizer.isNotEmpty() && (started || route == Route.Default)) prefs.edit().putString("route", learned).apply()
+    }
+
+    private fun today(): Long = LocalDate.now().toEpochDay()
+
+    /** 휴대폰에서 고른 기본 인식기와 그 앱의 버전. 알 수 없으면 빈 글이다. */
+    private fun recognizerVersion(): String = runCatching {
+        val service = Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
+        val app = context.packageManager.getPackageInfo(ComponentName.unflattenFromString(service)!!.packageName, 0)
+        "$service ${PackageInfoCompat.getLongVersionCode(app)}"
+    }.getOrDefault("")
+
     private fun listenBy(next: Route, using: SpeechRecognizer? = null) {
         if (using == null) dropRecognizer()
         route = next
@@ -170,6 +203,7 @@ internal class VoiceInput(private val context: Context) {
 
     private val recognize = Runnable {
         recognizing = true
+        started = false
         val request = request()
         val microphone = microphone
         if (microphone != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -215,7 +249,7 @@ internal class VoiceInput(private val context: Context) {
     }
 
     private fun letRecognizerListen() {
-        firstRoute = Route.OwnMicrophone
+        learn(Route.OwnMicrophone)
         words.freeze()
         microphone?.close()
         microphone = null
@@ -237,7 +271,7 @@ internal class VoiceInput(private val context: Context) {
         recognizer = candidate
         askKorean(candidate) { korean ->
             if (korean) {
-                if (remember) firstRoute = Route.OnDevice
+                if (remember) learn(Route.OnDevice)
                 if (finishing) restartLastWordsLimit()
                 words.forgetUnsettled()
                 listenBy(Route.OnDevice, candidate)
@@ -285,7 +319,9 @@ internal class VoiceInput(private val context: Context) {
         private val current: Boolean get() = recognizer === source && recognizing
 
         override fun onReadyForSpeech(params: Bundle?) {
-            if (current && microphone?.wasRead == false) restart(checkReading, READ_LIMIT_MS)
+            if (!current) return
+            started = true
+            if (microphone?.wasRead == false) restart(checkReading, READ_LIMIT_MS)
         }
 
         override fun onPartialResults(partial: Bundle?) = hear(partial)
@@ -312,6 +348,7 @@ internal class VoiceInput(private val context: Context) {
         private fun hear(results: Bundle?) {
             val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (!current || heard.isNullOrBlank()) return
+            started = true
             if (words.hear(heard) && !finishing) restartQuietLimit()
         }
 
@@ -333,7 +370,7 @@ internal class VoiceInput(private val context: Context) {
                 (quiet || refused) && microphone?.wasRead == false -> stopOffering()
                 quiet -> recognizeAgain(RETRY_MS)
                 else -> {
-                    if (route == Route.OnDevice) firstRoute = Route.Default
+                    if (route == Route.OnDevice) learn(Route.Default)
                     leave(voiceProblem(error))
                 }
             }
@@ -345,6 +382,17 @@ internal class VoiceInput(private val context: Context) {
         override fun onEvent(type: Int, params: Bundle?) = Unit
     }
 }
+
+internal fun savedRoute(route: VoiceInput.Route, recognizer: String, day: Long): String = "$route $day $recognizer"
+
+/**
+ * [saved] 에 적어 둔 방법. 인식기 앱이 바뀌거나 업데이트됐으면 처음부터 다시 알아본다. 한 번 늦게 읽은 것을 잘못
+ * 적었거나 기기 안 한국어를 나중에 설치했을 수 있어, 적은 지 일주일이 지나도 다시 알아본다.
+ */
+internal fun knownRoute(saved: String?, recognizer: String, today: Long): VoiceInput.Route =
+    VoiceInput.Route.entries.find { route ->
+        (0L until ROUTE_DAYS).any { saved == savedRoute(route, recognizer, today - it) }
+    } ?: VoiceInput.Route.Default
 
 /**
  * 마이크 소리를 인식기가 읽는 파이프로 흘려보낸다. 소리는 파일로 남기지 않는다.

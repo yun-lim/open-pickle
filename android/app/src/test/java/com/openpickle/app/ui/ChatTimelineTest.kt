@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -248,17 +249,103 @@ class ChatTimelineTest {
     @Test
     fun `지난 대화에 있던 같은 글을 방금 보낸 글로 보지 않는다`() {
         val old = saved("m1", "user", 1, "오늘 일정 알려줘")
-        val sent = ChatBubble("u-1", true, "오늘 일정 알려줘", sentAt = at(60))
+        val sent = ChatBubble("u-1", true, "오늘 일정 알려줘", sentAfter = at(59))
         for (issue in listOf(null, ChatDeliveryIssue.Unconfirmed)) {
             val merge = mergeServerHistory(listOf(sent.copy(deliveryIssue = issue)), listOf(old), gap = true)
             assertEquals(listOf("m1", "u-1"), merge.bubbles.ids())
             assertTrue(merge.confirmedLocalIds.isEmpty())
         }
-        // 폰의 시계가 조금 빨라도 정말 접수된 글은 찾는다.
-        val landed = at(60).minusSeconds(30)
+        val landed = at(59).plusSeconds(30)
         val merge = mergeServerHistory(listOf(sent), listOf(old, old.copy(id = "m2", createdAt = landed.toString())), gap = true)
         assertEquals(listOf("m1", "m2"), merge.bubbles.ids())
         assertEquals(setOf("u-1"), merge.confirmedLocalIds)
+    }
+
+    @Test
+    fun `폰의 시계가 서버보다 많이 빨라도 접수된 글은 한 번만 보인다`() {
+        // 이 시험이 도는 기계의 시계는 여기 적힌 서버 시각보다 훨씬 빠르다.
+        val shown = mergeServerHistory(emptyList(), listOf(saved("m1", "assistant", 1)), gap = true).bubbles
+        val lost = newBubble("u-1", "응", emptyList(), shown).copy(deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        val merge = mergeServerHistory(addBubble(shown, lost), listOf(saved("m1", "assistant", 1), saved("m2", "user", 2, "응")))
+        assertEquals(listOf("m1", "m2"), merge.bubbles.ids())
+        assertTrue("u-1" in merge.confirmedLocalIds)
+    }
+
+    @Test
+    fun `오래 끊긴 사이 다른 기기에서 보낸 같은 글을 내가 보낸 글로 보지 않는다`() {
+        var elapsed = 5_000L
+        val clock = ServerClock { elapsed }
+        assertNull(clock.now())
+        clock.hear(at(1).toString())
+        clock.hear("")
+        assertEquals(at(1), clock.now())
+        // 다섯 시간 끊겨 있다가 "응"을 보냈지만 답을 받지 못했다.
+        val sentAt = at(1).plusSeconds(5 * 3_600)
+        elapsed += 5 * 3_600_000
+        assertEquals(sentAt, clock.now())
+        val shown = listOf(ChatBubble("m1", false, "어때요?", createdAt = at(1)))
+        val lost = newBubble("u-1", "응", emptyList(), shown, clock.now()).copy(deliveryIssue = ChatDeliveryIssue.Unconfirmed)
+        val other = saved("m2", "user", 1, "응").copy(createdAt = at(1).plusSeconds(2 * 3_600).toString())
+        val merge = mergeServerHistory(shown + lost, listOf(saved("m1", "assistant", 1), other))
+        assertEquals(listOf("m1", "m2", "u-1"), merge.bubbles.ids())
+        assertTrue("u-1" !in merge.confirmedLocalIds)
+
+        // 서버에 닿았으면 어림한 시각이 조금 앞서도 내 글로 본다.
+        val mine = saved("m3", "user", 1, "응").copy(createdAt = sentAt.minusSeconds(20).toString())
+        val landed = mergeServerHistory(shown + lost, listOf(saved("m1", "assistant", 1), other, mine))
+        assertEquals(listOf("m1", "m2", "m3"), landed.bubbles.ids())
+        // 시각을 어림하지 못하면 화면에 있는 마지막 글 뒤로 본다.
+        assertEquals(at(1), newBubble("u-2", "응", emptyList(), shown, null).sentAfter)
+        assertNull(newBubble("u-3", "응", emptyList(), emptyList(), sentAt).sentAfter)
+    }
+
+    @Test
+    fun `방금 전의 같은 글과 새로 보낸 글을 섞지 않는다`() {
+        // 1분에 있던 글을 아직 읽지 않은 채로, 채팅이 마지막으로 바뀐 시각만 알고 보냈다.
+        val lost = ChatBubble("u-1", true, "응", deliveryIssue = ChatDeliveryIssue.Unconfirmed, sentAfter = at(1))
+        val before = mergeServerHistory(listOf(lost), listOf(saved("m1", "user", 1, "응")), gap = true)
+        assertEquals(listOf("m1", "u-1"), before.bubbles.ids())
+        val landed = mergeServerHistory(listOf(lost), listOf(saved("m1", "user", 1, "응"), saved("m2", "user", 2, "응")), gap = true)
+        assertEquals(listOf("m1", "m2"), landed.bubbles.ids())
+    }
+
+    @Test
+    fun `보낸 시각의 경계는 서버가 주는 백만분의 일 초까지 가린다`() {
+        // 채팅이 마지막으로 바뀐 시각에 저장된 글은 보내기 전부터 있던 글이다.
+        val edge = java.time.Instant.parse("2026-12-27T01:00:00.123456Z")
+        val lost = ChatBubble("u-1", true, "응", deliveryIssue = ChatDeliveryIssue.Unconfirmed, sentAfter = edge)
+        val same = saved("m1", "user", 1, "응").copy(createdAt = "2026-12-27T01:00:00.123456Z")
+        assertTrue(mergeServerHistory(listOf(lost), listOf(same)).confirmedLocalIds.isEmpty())
+        val next = same.copy(createdAt = "2026-12-27T01:00:00.123457+00:00")
+        assertEquals(setOf("u-1"), mergeServerHistory(listOf(lost), listOf(next)).confirmedLocalIds)
+    }
+
+    @Test
+    fun `앞의 글을 더 불러온 뒤에 보내도 마지막 글 뒤에 보낸 것으로 본다`() {
+        val latest = mergeServerHistory(emptyList(), listOf(saved("m50", "user", 50, "응"), saved("m51", "assistant", 51)), gap = true).bubbles
+        val shown = prependHistory(latest, listOf(saved("m1", "user", 1, "응"), saved("m2", "assistant", 2)))
+        assertEquals(at(51), newBubble("u-1", "응", emptyList(), shown).sentAfter)
+    }
+
+    @Test
+    fun `답이 나오는 중에 보내면 그 답이 끝날 때까지 내 글을 보인다`() {
+        var bubbles = listOf(ChatBubble("q1", true, "질문 1", createdAt = at(1)))
+        assertNull(answerInProgress(bubbles))
+        bubbles = applyDelta(bubbles, "a1", "긴 답", "t1")
+        val writing = answerInProgress(bubbles)
+        assertEquals("a1", writing)
+        bubbles = addBubble(bubbles, newBubble("u-2", "질문 2", emptyList(), bubbles))
+        assertEquals("u-2", sentAbove(bubbles, writing, cards = false)?.id)
+        // 접수되어 id 가 바뀌고 답이 끝나도 그대로다.
+        bubbles = finalizeBubble(confirmSent(bubbles, "u-2", "q2", at(2)), "a1", "긴 답 끝", createdAt = at(3))
+        assertEquals("q2", sentAbove(bubbles, writing, cards = false)?.id)
+        // 내 글의 답이 나오기 시작하면 다시 맨 아래를 따라간다.
+        assertNull(sentAbove(applyDelta(bubbles, "a2", "답 2", "t2"), writing, cards = false))
+        // 나오는 답이 없을 때 보낸 글은 맨 아래에 있다.
+        val alone = listOf(ChatBubble("q1", true, "질문 1"))
+        assertNull(sentAbove(alone, null, cards = false))
+        // 승인 카드가 있으면 카드가 그 아래에 있다.
+        assertEquals("q1", sentAbove(alone, null, cards = true)?.id)
     }
 
     @Test

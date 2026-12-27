@@ -39,6 +39,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -46,6 +47,7 @@ import httpx
 
 from ..router import ToolSpec
 from ..schemas import RiskLevel
+from .memory import DISPLAY_ZONE
 from .registry import Tool, ToolError
 from .search import safe_public_url
 
@@ -679,14 +681,56 @@ def _kakao_directions_url(origin: Place, destination: Place, mode: str) -> str:
     return f"https://map.kakao.com/link/by/{KAKAO_MODES[mode]}/{start}/{end}"
 
 
+def _minutes_text(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{rest}분"
+    return f"{hours}시간 {rest}분" if rest else f"{hours}시간"
+
+
 def _format_duration(seconds: float) -> str:
     minutes = int(round(seconds / 60.0))
-    if minutes < 1:
-        return "1분 미만"
-    if minutes < 60:
-        return f"약 {minutes}분"
-    hours, rest = divmod(minutes, 60)
-    return f"약 {hours}시간 {rest}분" if rest else f"약 {hours}시간"
+    return f"약 {_minutes_text(minutes)}" if minutes else "1분 미만"
+
+
+def _time_argument(arguments: dict[str, Any], name: str) -> datetime | None:
+    value = arguments.get(name)
+    if not value:
+        return None
+    # 캘린더 툴이 보여 주는 "2027-01-18(월) 11:00" 을 그대로 적기도 한다.
+    text = re.sub(r"\([월화수목금토일]\)", "", str(value)).strip()
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        moment = None
+    if moment is None or len(text) <= len("2027-01-18"):
+        raise ToolError(f"{name} 은 2027-01-18T11:00 형식으로 적으세요")
+    return moment if moment.tzinfo is None else moment.astimezone(DISPLAY_ZONE).replace(tzinfo=None)
+
+
+def _arrival(leave: datetime | None, by: datetime | None, seconds: float | None) -> str:
+    """언제 도착하고 얼마나 늦거나 남는지. 모델은 이 시간을 자주 틀리게 센다."""
+    if seconds is None:
+        return "이동 시간을 몰라 제때 도착하는지 계산하지 못함"
+    travel = timedelta(minutes=int(round(seconds / 60.0)))
+    day = (leave or by).date()
+
+    def show(moment: datetime) -> str:
+        return f"{moment:%H:%M}" if moment.date() == day else f"{moment:%m-%d %H:%M}"
+
+    def length(span: timedelta) -> str:
+        return _minutes_text(int(span.total_seconds() // 60))
+
+    if leave is None:
+        return f"{show(by)} 까지 가려면 늦어도 {show(by - travel)} 출발"
+    arrives = leave + travel
+    text = f"{show(leave)} 출발 + 이동 {length(travel)} = {show(arrives)} 도착"
+    if by is None:
+        return text
+    if arrives <= by:
+        return f"{text}, {show(by)} 까지 {length(by - arrives)} 여유"
+    late = length(arrives - by)
+    return f"{text}, {show(by)} 보다 {late} 늦음. 제때 가려면 {late} 이른 {show(by - travel)} 에는 출발"
 
 
 def normalize_mode(mode: Any) -> str:
@@ -1579,17 +1623,22 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
         mode = arguments.get("mode", "drive")
         if mode is not None and not isinstance(mode, str):
             raise ToolError("mode 는 drive·walk·bike·transit 중 하나여야 합니다")
+        leave, by = (_time_argument(arguments, name) for name in ("leave_at", "arrive_by"))
         try:
             payload = await places.directions(origin, destination, mode)
         except PlaceError as exc:
             raise ToolError(str(exc)) from None
+        if leave is not None or by is not None:
+            payload = {"arrival": _arrival(leave, by, payload.get("duration_seconds")), **payload}
         return json.dumps(payload, ensure_ascii=False)
 
     return Tool(
         spec=ToolSpec(
             name="directions",
             description=(
-                "출발지와 도착지 사이의 이동 시간·거리를 계산한다. mode 는 drive(자가용, 기본)·"
+                "출발지와 도착지 사이의 이동 시간·거리를 계산한다. 나서는 시각이나 가야 하는 시각이 있으면 "
+                "leave_at, arrive_by 에 넣고, 두 일정 사이의 이동이면 둘 다 넣는다 — 도착 시각과 늦는 분, 여유를 "
+                "서버가 세어 arrival 로 주므로 직접 더하거나 빼지 않는다. mode 는 drive(자가용, 기본)·"
                 "walk(도보)·bike(자전거)·transit(대중교통). OpenStreetMap Nominatim 지명 검색과 "
                 "FOSSGIS OSRM 무료 라우팅을 쓰며 API 키는 필요 없다. "
                 "drive·walk·bike 는 경로 거리와 예상 소요 시간을 돌려준다(실시간 교통·통행료 미반영, "
@@ -1622,6 +1671,14 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
                         "type": "string",
                         "enum": ["drive", "walk", "bike", "transit"],
                         "description": "이동 수단. drive(자가용, 기본) · walk(도보) · bike(자전거) · transit(대중교통)",
+                    },
+                    "leave_at": {
+                        "type": "string",
+                        "description": "나서는 시각. 앞 일정이 끝나는 시각 (예: 2027-01-18T11:00)",
+                    },
+                    "arrive_by": {
+                        "type": "string",
+                        "description": "늦어도 도착할 시각. 다음 일정이 시작하는 시각 (예: 2027-01-18T11:20)",
                     },
                 },
                 "required": ["origin", "destination"],

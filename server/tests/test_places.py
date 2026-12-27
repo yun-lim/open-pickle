@@ -946,6 +946,46 @@ async def test_directions_walk_and_bike_use_matching_profiles(mode, profile, kak
     assert payload["supported"] is True
 
 
+@pytest.mark.parametrize(
+    ("times", "expected"),
+    [
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20"},
+            "11:00 출발 + 이동 32분 = 11:32 도착, 11:20 보다 12분 늦음. "
+            "제때 가려면 12분 이른 10:48 에는 출발",
+        ),
+        (
+            {"leave_at": "2027-01-18(월) 11:00", "arrive_by": "2027-01-18T04:00:00+00:00"},
+            "11:00 출발 + 이동 32분 = 11:32 도착, 13:00 까지 1시간 28분 여유",
+        ),
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:32"},
+            "11:00 출발 + 이동 32분 = 11:32 도착, 11:32 까지 0분 여유",
+        ),
+        ({"arrive_by": "2027-01-18T06:30"}, "06:30 까지 가려면 늦어도 05:58 출발"),
+        ({"leave_at": "2027-01-18T23:40"}, "23:40 출발 + 이동 32분 = 01-19 00:12 도착"),
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20", "mode": "transit"},
+            "이동 시간을 몰라 제때 도착하는지 계산하지 못함",
+        ),
+        ({}, None),
+    ],
+)
+async def test_directions_counts_the_arrival_for_the_model(times, expected):
+    _, tool = build_places_tools(client=make_places())
+    result = await tool.handler({"origin": "파주 운정", "destination": "신촌 세브란스병원", **times})
+    assert json.loads(result).get("arrival") == expected
+
+
+@pytest.mark.parametrize("value", ["2027-01-18", "11:00", "오전 11시", 11])
+async def test_directions_asks_again_for_a_time_it_cannot_read(value):
+    fake = FakeMaps()
+    _, tool = build_places_tools(client=make_places(fake))
+    with pytest.raises(ToolError, match="leave_at 은 2027-01-18T11:00 형식"):
+        await tool.handler({"origin": "서울역", "destination": "세브란스병원", "leave_at": value})
+    assert fake.requests == []
+
+
 async def test_directions_transit_reports_unsupported_without_fake_estimates():
     fake = FakeMaps()
     payload = await make_places(fake).directions("서울역", "부산역", "transit")
@@ -1291,7 +1331,9 @@ def test_registry_registers_places_and_directions_as_low_risk_untrusted_tools():
     assert directions.returns_untrusted is True
     assert registry.returns_untrusted("directions") is True
     assert directions.spec.parameters["required"] == ["origin", "destination"]
-    assert set(directions.spec.parameters["properties"]) == {"origin", "destination", "mode"}
+    assert set(directions.spec.parameters["properties"]) == {
+        "origin", "destination", "mode", "leave_at", "arrive_by"
+    }
     assert directions.spec.parameters["properties"]["mode"]["enum"] == [
         "drive",
         "walk",

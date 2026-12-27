@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -121,6 +122,8 @@ internal fun ChatScreen(
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
     var conversationId by remember { mutableStateOf<String?>(null) }
+    var chatChangedAt by remember { mutableStateOf<Instant?>(null) }
+    val serverClock = remember { ServerClock(SystemClock::elapsedRealtime) }
     val readingHistory = remember { Mutex() }
     var historyLoaded by remember { mutableStateOf(false) }
     var historyProblem by remember { mutableStateOf<HistoryProblem?>(null) }
@@ -155,11 +158,18 @@ internal fun ChatScreen(
     var completedWhileSending by remember { mutableStateOf<String?>(null) }
 
     var followLatest by remember { mutableStateOf(true) }
+    // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
+    var answerWhenSent by remember { mutableStateOf<String?>(null) }
+    val approvalInView = remember { ApprovalInView() }
+    // 목록에 이미 보인 카드.
+    var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
-            if (!scrolling && listState.layoutInfo.totalItemsCount > 0 && pendingApprovals.isEmpty()) {
-                followLatest = !listState.canScrollForward
+            if (scrolling) {
+                answerWhenSent = null
+            } else if (listState.layoutInfo.totalItemsCount > 0) {
+                followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
             }
         }
     }
@@ -190,16 +200,25 @@ internal fun ChatScreen(
         }
         drawn[0] = listed
     }
-    LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
+    LaunchedEffect(listState, lastBubble, tailIndex, followLatest, answerWhenSent) {
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
             if (height > 0 && lastBubble != null && followLatest && !listState.isScrollInProgress) {
-                listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
+                val sent = sentAbove(bubbles, answerWhenSent, pendingApprovals.isNotEmpty())
+                    ?.let { rowIndex("$CHAT_KEY${it.id}") } ?: -1
+                if (sent < 0) {
+                    listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
+                } else {
+                    // 아래에 남은 글이 화면보다 짧으면 목록이 맨 아래까지만 옮겨 둘 다 보인다.
+                    approvalInView.leave()
+                    listState.requestScrollToItem(sent)
+                    // 승인 카드가 있으면 한 번만 옮긴다. 그 뒤에는 누르려던 버튼이 움직이지 않게 카드를 붙든다.
+                    if (holdAfterSending(pendingApprovals.keys, shownApprovals)) followLatest = false
+                }
             }
         }
     }
 
     // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat above.
-    var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     var followBeforeApproval by remember { mutableStateOf(true) }
     var readingBeforeApproval by remember { mutableStateOf<Pair<String, Int>?>(null) }
     // 카드가 사라진 뒤에도 사라지기 직전에 보고 있었는지 알 수 있게, 카드가 있는 동안만 고친다.
@@ -210,9 +229,7 @@ internal fun ChatScreen(
                 listState.layoutInfo.visibleItemsInfo.any { it.key.toString().startsWith(APPROVAL_KEY) }
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
-    // 버튼까지 보이게 옮기는 중인 카드.
-    val cardToShow = remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(listState) { listState.keepApprovalInView(cardToShow) { rowIndex(it) } }
+    LaunchedEffect(listState) { listState.keepApprovalInView(approvalInView) { rowIndex(it) } }
     LaunchedEffect(pendingApprovals.keys) {
         val before = shownApprovals
         val arrived = (pendingApprovals.keys - before).isNotEmpty()
@@ -234,7 +251,7 @@ internal fun ChatScreen(
             if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
                 val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
                 val index = rowIndex(key)
-                cardToShow.value = key
+                approvalInView.wanted = key
                 if (index >= 0) listState.requestScrollToItem(index)
             }
         } else if (settled) {
@@ -261,8 +278,11 @@ internal fun ChatScreen(
         }
     }
 
-    suspend fun openChat(): String =
-        conversationId ?: apiClient.mainConversation().id.also { conversationId = it }
+    suspend fun openChat(): String = conversationId ?: apiClient.mainConversation().let {
+        chatChangedAt = serverTime(it.updatedAt)
+        conversationId = it.id
+        it.id
+    }
 
     /** 최근 글을 다시 읽어 합친다. 못 본 사이 글이 많이 쌓였으면 여기서부터 앞으로 다시 이어 읽는다. */
     suspend fun syncHistory() = readingHistory.withLock {
@@ -321,7 +341,7 @@ internal fun ChatScreen(
         answer()?.let { found ->
             val index = snapshotFlow { rowIndex("$CHAT_KEY${found.id}") }.first { it >= 0 }
             followLatest = found.id == bubbles.last().id
-            cardToShow.value = null
+            approvalInView.leave()
             listState.requestScrollToItem(index)
         }
         onTaskOpened()
@@ -419,6 +439,8 @@ internal fun ChatScreen(
             var chat: String? = null
             try {
                 chat = openChat()
+                // 지난 글을 읽기 전에 보냈으면 이 채팅이 마지막으로 바뀐 때까지는 옛 글로 본다.
+                bubbles = bubbles.map { if (it.id == bubbleId) it.copy(sentAfter = it.sentAfter ?: chatChangedAt) else it }
                 val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
                 bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments), res.messageId)
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
@@ -447,8 +469,10 @@ internal fun ChatScreen(
         input = ""
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
-        bubbles = addBubble(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments, sentAt = Instant.now()))
+        answerWhenSent = answerInProgress(bubbles)
+        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now()))
         followLatest = true
+        followBeforeApproval = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
     }
 
@@ -457,8 +481,10 @@ internal fun ChatScreen(
         val draft = failedDraft ?: return
         if (sending) return
         failedDraft = null
+        answerWhenSent = answerInProgress(bubbles)
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
+        followBeforeApproval = true
         dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)
     }
 
@@ -555,7 +581,7 @@ internal fun ChatScreen(
                     connection = ConnectionStatus("연결할 수 없음 · 런타임 연결 설정을 확인하세요", ConnectionTone.Failed)
                     return@collect
                 }
-                is ChatConnectionEvent.Message -> update.event
+                is ChatConnectionEvent.Message -> update.event.also { serverClock.hear(it.ts) }
             }
             when (event.type) {
                 "session.ready" -> {

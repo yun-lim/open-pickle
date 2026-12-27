@@ -126,7 +126,7 @@ class RuntimeHttpTest {
                 assertEquals(VaultSave.Unconfirmed, VaultInputClient(settings.runtimeUrl, settings.apiToken, server.client).save(item))
                 assertEquals(HandoverReply.Unconfirmed, HandoverClient(settings, server.client).finish("a", done = true))
                 assertThrows(IOException::class.java) { runBlocking { api.sendMessage("안녕") } }
-                assertEquals(MemoryWriteResult.Unavailable, MemoryClient(settings, server.client).add("가"))
+                assertEquals(MemoryWriteResult.Unconfirmed, MemoryClient(settings, server.client).add("가"))
             }
         }
     }
