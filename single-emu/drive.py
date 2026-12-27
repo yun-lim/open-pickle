@@ -130,20 +130,26 @@ def one_chat():
     c = api("GET", "/conversations")["items"]; log("서버에 대화는 하나뿐이고 글이 모두 그 안에 있다", [x["id"] for x in c] == ["conv_main"] and server_texts() == ["hello", "받은 글: hello", "again", "받은 글: again"], ([x["id"] for x in c], server_texts()))
 
 
+def days(found, got):
+    """날짜 줄 바로 아래에 있는 글의 번호를 적는다."""
+    line = sorted((box(n)[1], n.get("text")) for n in found if re.fullmatch(r"\d+월 \d+일 .요일|\d{3}번째 글.*", n.get("text") or "", re.S))
+    for (_, a), (_, b) in zip(line, line[1:]):
+        if a.endswith("요일") and not b.endswith("요일"): got[a] = int(b[:3])
 def history():
     now, at = D.datetime.now(D.timezone.utc), {}
     for i in range(1, 121): at[i] = now - D.timedelta(minutes=30 + 27 * (120 - i))
     words = ["짧은 글입니다.", "조금 더 긴 글이라서 화면에서 두 줄로 넘어가는지도 함께 봅니다.", "답입니다. 여러 줄이 되도록 길게 씁니다. 읽던 자리가 그대로인지 보려고 줄 수를 다르게 했습니다. 끝입니다."]
     api("POST", "/_seed", dict(before=True, items=[dict(role="user" if i % 2 else "assistant", text=f"{i:03d}번째 글. {words[i % 3]}", at=at[i].isoformat()) for i in range(1, 121)]))
     hold("older"); restart(); ok = find("^받은 글: again$") is not None; r = rows(); shot("10-latest"); log("최근 글부터 보인다", ok and max(r, default=0) == 120, r)
+    got = {}; days(nodes(), got)
     for _ in range(40):
-        swipe(.3, .7); found = nodes()
+        swipe(.3, .7); found = nodes(); days(found, got)
         if LOADING in seen(found): break
     before = rows(found); shot("11-loading-older"); log("위로 끝까지 올리면 앞의 글을 불러온다고 보인다", LOADING in seen(found), (sorted(before), seen(found)[:4]))
     free("older"); time.sleep(4); found = nodes(); after = rows(found); shot("12-loaded-older"); ok, note = still(before, after)
     log("앞의 50개가 이어져도 읽던 자리가 그대로다", ok and LOADING not in seen(found) and top(found, f"{min(before):03d}번째") >= before[min(before)], note)
     day = lambda i: (lambda t: f"{t.month}월 {t.day}일 {'월화수목금토일'[t.weekday()]}요일")(at[i].astimezone(KST))
-    want = {day(i): i for i in range(120, 0, -1)}; got, gaps, wrong = {}, [], []
+    want = {day(i): i for i in range(120, 0, -1)}; gaps, wrong = [], []
     for _ in range(90):
         found = nodes(); line = []
         for n in found:
@@ -290,15 +296,22 @@ def keyboard():
     for x in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{x['id']}/decision", dict(decision="reject"))
     time.sleep(2); hide_ime(); bottom()
 def taps():
-    """알림을 여러 번 눌러 앱이 열리지 않는 일이 다시 나는지 본다."""
-    for k in range(1, 5):
-        name = f"알림 {k}"; restart(); i = schedule(name); home(); run_schedule(i); wait_note(name)
-        newer(name); wait_note("알림을 기다리고 있습니다", 20); time.sleep(2)
-        stamp = sh("date", "+%m-%d_%H:%M:%S.000").strip().replace("_", " "); sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(f"90-shade-{k}"); n = find(f"^{name}$", 20, True); where = box(n) if n is not None else None
-        if n is not None: click(n)
-        shot(f"91-after-tap-{k}"); time.sleep(1.5); sh("cmd", "statusbar", "collapse"); time.sleep(1); ok, found = opened(name, f"92-opened-{k}")
-        lines = [l for l in adb("logcat", "-d", "-b", "events,system,main", "-T", stamp).decode("utf8", "ignore").splitlines() if re.search(r"notification_clicked|notification_action|notification_cancel|START u0|sysui_multi|BAL|Background activity|heads.?up|HeadsUp", l, re.I) and (PKG in l or "BAL" in l or "Heads" in l)]
-        open(f"{OUT}/tap-{k}.log", "w").write("\n".join(lines)); log(f"7. 알림 {k} 을 누르면 그 답이 열린다", ok, dict(where=where, app=bool(found), log=[l[:220] for l in lines][:6]))
+    """알림을 여러 번 눌러 앱이 열리지 않는 일이 언제 나는지 본다."""
+    launch(); time.sleep(12)
+    for k, (kind, again, rest) in enumerate([("앱을 다시 켠 직후", True, 2), ("앱을 다시 켠 직후", True, 2), ("앱을 다시 켜고 오래 뒤", True, 25), ("앱을 다시 켜고 오래 뒤", True, 25), ("켜 두던 앱", False, 2), ("켜 두던 앱", False, 2), ("켜 두던 앱에서 오래 뒤", False, 25), ("켜 두던 앱에서 오래 뒤", False, 25)], 1):
+        name = f"알림 {k}"; i = schedule(name)
+        if again: restart()
+        else: launch()
+        home(); run_schedule(i); wait_note(name); newer(name); wait_note("알림을 기다리고 있습니다", 20); time.sleep(rest)
+        groups = re.findall(r"groupKey=(\S*openpickle\S*)", sh("dumpsys", "notification", "--noredact")); tries, ok, found, where = 0, False, [], []
+        adb("logcat", "-b", "events,system,main", "-c"); sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(f"90-shade-{k}")
+        while tries < 3 and not nodes():
+            n = find(f"^{name}$", 10, True)
+            if n is None: break
+            where.append(box(n)); tries += 1; click(n); time.sleep(2); shot(f"91-after-tap-{k}-{tries}")
+        text = adb("logcat", "-d", "-b", "events,system,main").decode("utf8", "ignore"); open(f"{OUT}/tap-{k}.log", "w").write(text)
+        sh("cmd", "statusbar", "collapse"); time.sleep(1); ok, found = opened(name, f"92-opened-{k}")
+        log(f"7. {kind} 알림 {k} 을 누르면 70개 앞의 그 답이 보인다", ok and tries == 1, dict(tries=tries, ok=ok, where=where, app=bool(found), clicked=[l[l.index("notification_clicked"):][:110] for l in text.splitlines() if "notification_clicked" in l], groups=sorted(set(groups))))
 
 
 def looks():
