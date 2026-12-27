@@ -94,6 +94,9 @@ class LiveAnswerTest {
         assertEquals(answered, bindLive(answered, "u-1", "t1", 9, ended = true))
         // 답 없이 먼저 끝났다.
         assertEquals(listOf("u-1"), bindLive(dropLive(early, "t1"), "u-1", "t1", 9, ended = true).ids())
+        // 하던 답에 합쳐진 것을 다시 읽은 글에서 먼저 알았다.
+        val merged = sent.map { if (it.fromUser) it.copy(id = "q1", taskId = "t1", answeredBy = "t0") else it }
+        assertEquals(listOf("q1"), bindLive(merged, "u-1", "t1", 9, ended = false).ids())
         // 같은 때 다른 기기에서 보낸 글의 태스크를 내 것으로 봤어도 내 말풍선이 따로 생긴다.
         val both = bindLive(updateLive(sent, "other", 9, sending = true) { it }, "u-1", "t1", 9, ended = false)
         assertEquals(listOf(null, "other", "t1"), both.map { it.taskId })

@@ -45,9 +45,9 @@ internal fun startLive(bubbles: List<ChatBubble>, sent: String, since: Long, tas
 internal fun cancelLive(bubbles: List<ChatBubble>, sent: String): List<ChatBubble> =
     bubbles.filterNot { it.id == "live-$sent" && it.taskId == null }
 
-/** 접수된 글의 말풍선을 [taskId] 와 잇는다. 응답보다 이벤트가 먼저 와서 이미 이어졌거나 끝났으면([ended]) 하나만 남긴다. */
+/** 접수된 글의 말풍선을 [taskId] 와 잇는다. 이미 이어졌거나 끝났거나([ended]) 하던 답에 합쳐졌으면 기다리던 것을 없앤다. */
 internal fun bindLive(bubbles: List<ChatBubble>, sent: String, taskId: String, since: Long, ended: Boolean): List<ChatBubble> {
-    if (ended || bubbles.any { it.answers(taskId) }) return cancelLive(bubbles, sent)
+    if (ended || bubbles.any { it.taskId == taskId && (!it.fromUser || it.answeredBy != null) }) return cancelLive(bubbles, sent)
     val held = bubbles.firstOrNull { it.id == "live-$sent" && it.taskId == null }
         ?: return startLive(bubbles, taskId, since, taskId)
     return bubbles.map { if (it === held) it.copy(taskId = taskId) else it }

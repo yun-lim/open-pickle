@@ -2,15 +2,17 @@ package com.openpickle.app.ui
 
 import android.content.ComponentName
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.AnnotatedString
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.HandoverClient
@@ -21,6 +23,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -28,52 +31,74 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Rule
+import org.junit.Before
 import org.junit.Test
-import org.junit.rules.ExternalResource
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 
 private const val PREPARING = "답을 준비하고 있습니다"
+private const val FRAME = 16L
+private const val PAGE = 50
 
-/** 하던 답에 합쳐진 말의 말풍선이, 이벤트와 응답이 어떤 순서로 오거나 빠져도 남지 않는지 채팅 화면에서 본다. */
+/**
+ * 채팅 화면을 가짜 서버에 붙여, 이벤트와 응답이 어떤 순서로 오거나 빠져도 화면이 맞는지 본다.
+ * Compose 의 시험 도구는 서버의 응답을 받은 스레드에서 화면의 코드를 이어 돌리므로 쓰지 않는다. 앱에서는 늘 메인 스레드다.
+ */
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
-class ChatMergeTest {
-    private val compose = createAndroidComposeRule<ComponentActivity>()
+class ChatScreenTest {
     private val server = ChatServer()
+    private lateinit var activity: ActivityController<ComponentActivity>
 
-    private val setUp = object : ExternalResource() {
-        override fun before() {
-            val app = RuntimeEnvironment.getApplication()
-            shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
-        }
-        override fun after() = server.close()
+    @Before
+    fun start() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME))
+        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     }
 
-    @get:Rule
-    val rules: RuleChain = RuleChain.outerRule(setUp).around(compose)
-
-    private fun shown(): List<String> = compose.onAllNodes(!isRoot()).fetchSemanticsNodes().flatMap { node ->
-        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+    @After
+    fun stop() {
+        activity.close()
+        server.close()
+        shadowOf(Looper.getMainLooper()).idle()
     }
+
+    private fun View.compose(): RootForTest? = this as? ViewRootForTest
+        ?: (this as? ViewGroup)?.run { (0 until childCount).firstNotNullOfOrNull { getChildAt(it).compose() } }
+
+    private fun root() = activity.get().window.decorView.compose()!!
+
+    private fun nodes() = root().semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+
+    private fun SemanticsNode.words() = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+        config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
+    private fun shown(): List<String> = nodes().flatMap { it.words() }
+
+    private fun press(label: String) =
+        nodes().filter { label in it.words() }.firstNotNullOf { it.config.getOrNull(SemanticsActions.OnClick) }.action!!()
 
     private fun preparing() = shown().count { it.startsWith(PREPARING) }
 
     private fun frames(count: Int) = repeat(count) {
-        compose.mainClock.advanceTimeByFrame()
-        shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
+        shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
+        root().measureAndLayoutForTest()
         Thread.sleep(2)
     }
 
@@ -86,19 +111,17 @@ class ChatMergeTest {
     }
 
     private fun open() {
-        compose.mainClock.autoAdvance = false
-        val url = server.url
-        compose.setContent {
-            OpenPickleTheme { ChatScreen(RuntimeApiClient(url, "fixture-token"), HandoverClient(ConnectionSettings(url, "fixture-token")), {}) }
-        }
+        val api = RuntimeApiClient(server.url, "fixture-token")
+        val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
+        activity.get().setContent { OpenPickleTheme { ChatScreen(api, handovers, {}) } }
         waitFor("연결") { "실시간 연결됨" in shown() }
     }
 
     private fun send(text: String) {
         val before = server.sent.size
-        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString(text)) }
+        nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.SetText) }.action!!(AnnotatedString(text))
         frames(3)
-        compose.onNode(hasContentDescription("전송")).performSemanticsAction(SemanticsActions.OnClick)
+        press("전송")
         waitFor("전송") { server.sent.size > before }
     }
 
@@ -123,8 +146,10 @@ class ChatMergeTest {
 
     private fun assertNothingLeft() {
         accepted()
-        frames(120)
-        assertEquals(shown().toString(), 0, preparing())
+        repeat(40) {
+            assertEquals("${shown()} ${server.log}", 0, preparing())
+            frames(3)
+        }
         assertTrue(shown().toString(), shown().containsAll(listOf("표 찾아 줘", "두 사람이야", "두 사람 표를 찾았습니다.")))
         assertEquals("합쳐진 답에는 인용이 없다", emptyList<String>(), shown().filter { it.startsWith("인용: ") })
     }
@@ -148,6 +173,20 @@ class ChatMergeTest {
         waitFor("다시 연결") { server.connections == 2 && "두 사람 표를 찾았습니다." in shown() }
         server.releaseResponse()
         assertNothingLeft()
+    }
+
+    @Test
+    fun `응답이 늦는 사이 연결이 끊겨 실패한 것을 놓쳐도 준비 중으로 남지 않는다`() {
+        open()
+        server.holdResponse()
+        server.loseEvents()
+        send("표 찾아 줘")
+        server.fail("t1")
+        server.disconnect()
+        waitFor("다시 연결") { server.log.count { it == "GET /conversations/c/messages" } >= 2 }
+        server.releaseResponse()
+        waitFor("실패를 보임") { "답을 끝내지 못했습니다." in shown() }
+        assertEquals(0, preparing())
     }
 
     @Test
@@ -181,12 +220,31 @@ class ChatMergeTest {
         finishFirst()
         assertNothingLeft()
     }
+
+    @Test
+    fun `인용으로 옮기는 사이 지난 글이 붙어도 그 질문으로 간다`() {
+        server.fill(100) { if (it == 52) "찾을 질문" to "far" else if (it == 66) "먼 답" to "far" else "글 $it" to "g${it / 2}" }
+        server.holdOlder()
+        open()
+        waitFor("인용") {
+            nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.ScrollBy) }.action!!(0f, -300f)
+            frames(30)
+            "인용: 찾을 질문" in shown()
+        }
+        press("인용: 찾을 질문")
+        waitFor("지난 글을 부름") { server.olderAsked }
+        frames(3)
+        server.releaseOlder()
+        frames(150)
+        assertTrue(shown().toString(), "찾을 질문" in shown())
+    }
 }
 
-/** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. */
+/** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
 private class ChatServer {
-    private class Saved(val id: String, val role: String, val text: String, val task: String, var answeredBy: String? = null) {
-        val at: String = Instant.now().toString()
+    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now()) {
+        @Volatile var answeredBy: String? = null
+        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
     }
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
@@ -194,6 +252,10 @@ private class ChatServer {
     private val status = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
+    @Volatile private var older: CountDownLatch? = null
+    @Volatile private var silent = false
+    @Volatile var olderAsked = false
+        private set
     @Volatile var connections = 0
         private set
     val url = "http://127.0.0.1:${socket.localPort}"
@@ -208,15 +270,29 @@ private class ChatServer {
 
     fun close() {
         releaseResponse()
+        releaseOlder()
         socket.close()
         live?.close()
     }
 
     fun holdResponse() { slow = CountDownLatch(1) }
     fun releaseResponse() { slow?.countDown() }
+    fun holdOlder() { older = CountDownLatch(1) }
+    fun releaseOlder() { older?.countDown() }
     fun disconnect() { live?.close(); live = null }
 
+    /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
+    fun fill(count: Int, message: (Int) -> Pair<String, String>) = repeat(count) {
+        val (text, task) = message(it)
+        saved += Saved("m$it", if (it % 2 == 0) "user" else "assistant", text, task, Instant.now().minusSeconds(10L * (count - it)))
+    }
+
+    /** 다시 연결할 때까지 보내는 이벤트가 앱에 닿지 않는다. */
+    fun loseEvents() { silent = true }
+
     fun run(task: String) = update(task, "running")
+
+    fun fail(task: String) = update(task, "failed")
 
     fun write(task: String, delta: String) =
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
@@ -246,7 +322,7 @@ private class ChatServer {
         val payload = """{"type":"$type","ts":"${Instant.now()}","data":$data}""".toByteArray()
         val size = if (payload.size < 126) byteArrayOf(payload.size.toByte()) else byteArrayOf(126, (payload.size shr 8).toByte(), payload.size.toByte())
         log += type
-        live?.getOutputStream()?.run { write(byteArrayOf(0x81.toByte()) + size + payload); flush() }
+        if (!silent) live?.getOutputStream()?.run { write(byteArrayOf(0x81.toByte()) + size + payload); flush() }
     }
 
     private fun line(input: InputStream): String = buildString {
@@ -268,9 +344,7 @@ private class ChatServer {
         val answer = when {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
-            path.endsWith("/messages") -> saved.joinToString(",", """{"items":[""", "]}") {
-                """{"id":"${it.id}","conversation_id":"c","role":"${it.role}","text":"${it.text}","task_id":"${it.task}","created_at":"${it.at}","answered_by_task_id":${it.answeredBy?.let { by -> "\"$by\"" }}}"""
-            }
+            path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
             path.startsWith("/tasks/") -> taskJson(path.removePrefix("/tasks/"))
             else -> """{"items":[]}"""
         }.toByteArray()
@@ -279,6 +353,17 @@ private class ChatServer {
             flush()
         }
         call.close()
+    }
+
+    private fun messages(cursor: Int?): String {
+        if (cursor != null) {
+            olderAsked = true
+            older?.await(30, TimeUnit.SECONDS)
+        }
+        val all = saved.toList()
+        val end = cursor ?: all.size
+        val from = maxOf(0, end - PAGE)
+        return """{"items":[${all.subList(from, end).joinToString(",") { it.json() }}],"next_cursor":${if (from > 0) "\"$from\"" else null}}"""
     }
 
     private fun accept(body: String): String {
@@ -300,6 +385,7 @@ private class ChatServer {
             flush()
         }
         live = call
+        silent = false
         connections++
         emit("session.ready", "{}")
         while (call.getInputStream().read() >= 0) Unit

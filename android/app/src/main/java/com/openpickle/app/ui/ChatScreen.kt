@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -192,10 +193,17 @@ internal fun ChatScreen(
     }
 
     fun goTo(messageId: String) {
-        val index = bubbles.firstOrNull { it.id == messageId }?.let { rowIndex(it.rowKey) } ?: -1
+        fun index() = bubbles.firstOrNull { it.id == messageId }?.let { rowIndex(it.rowKey) } ?: -1
+        val index = index()
         if (index < 0) return
         approvalInView.leave()
-        scope.launch { listState.animateScrollToItem(index) }
+        scope.launch {
+            listState.animateScrollToItem(index)
+            // 옮기는 사이 앞의 글이 붙었으면 그 번호는 이제 다른 글이다. 목록을 다시 그린 뒤에 확인한다.
+            withFrameNanos { }
+            val now = index()
+            if (now >= 0 && now != index) listState.scrollToItem(now)
+        }
     }
 
     fun replyTo(bubble: ChatBubble) {
