@@ -119,7 +119,7 @@ def _decode(data: bytes) -> str:
     raise FileRejected(SUPPORTED)
 
 
-def _split(text: str) -> list[str]:
+def split_text(text: str) -> list[str]:
     """줄을 되도록 끊지 않고 나눈다."""
     pages: list[str] = []
     while len(text) > TEXT_PAGE_CHARS:
@@ -171,7 +171,7 @@ async def read_upload(file_id: str, name: str | None, data: bytes) -> FileRecord
     if found is None:
         kind = "text"
         mime = TEXT_MIMES.get(Path(name).suffix.lower(), "text/plain")
-        pages, images = _split(_decode(data)), []
+        pages, images = split_text(_decode(data)), []
     else:
         kind, mime = found
         pages, images = await _run_worker(kind, data)
