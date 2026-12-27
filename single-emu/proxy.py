@@ -1,5 +1,5 @@
 """Scratch: 폰과 서버 사이의 TCP 프록시. target 파일의 포트로 잇고, cut 파일이 생기면 이은 것을 모두 끊는다."""
-import asyncio, os
+import asyncio, os, ssl
 LIVE = set()
 
 
@@ -22,6 +22,8 @@ async def handle(r, w):
 
 async def main():
     await asyncio.start_server(handle, "127.0.0.1", 8001)
+    if os.path.exists("tls.pem"):
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain("tls.pem", "tls.key"); await asyncio.start_server(handle, "127.0.0.1", 8443, ssl=tls)
     while True:
         if os.path.exists("cut"):
             os.remove("cut")

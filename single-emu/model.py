@@ -16,6 +16,18 @@ class H(BaseHTTPRequestHandler):
         def out(delta, end=None):
             self.wfile.write(("data: " + json.dumps({"choices": [{"delta": delta, "finish_reason": end}]}) + "\n\n").encode()); self.wfile.flush()
 
+        def call(name, args):
+            out({"tool_calls": [{"index": 0, "id": f"c{len(body['messages'])}", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}); out({}, "tool_calls"); self.wfile.write(b"data: [DONE]\n\n")
+
+        # 시험 가게를 열고 사용자에게 넘긴 뒤, 돌아온 화면에 있는 이름을 읽는다.
+        shop = re.search(r"https://shop\.example\S*", asked)
+        if shop:
+            last = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
+            tools = [str(m["content"]) for m in body["messages"][last:] if m["role"] == "tool"]
+            print(json.dumps({"tools": [t[:300] for t in tools]}, ensure_ascii=False), flush=True)
+            if not tools: return call("browser_visit", {"url": shop[0]})
+            if len(tools) == 1: return call("browser_ask_user", {"reason": "로그인 버튼까지 눌러 주세요"})
+            out({"content": "로그인을 확인했습니다" if "환영합니다" in tools[-1] else "로그인하지 않았습니다"}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n"); return
         job = re.search(r"\[예약:(.+?)\]", asked)
         if job:
             out({"content": f"{job[1]} 결과가 나왔습니다."})

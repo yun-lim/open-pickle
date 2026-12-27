@@ -1,0 +1,10 @@
+tls.key
+tls.pem
+app.apk
+fake.apk
+*.log
+target
+cut
+hold-*
+out/
+__pycache__/

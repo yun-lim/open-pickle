@@ -73,9 +73,8 @@ internal class PhoneNotifications(private val context: Context) {
             .forEach { manager.cancel(it.tag, it.id) }
     }
 
-    /** 묶음을 따로 둔다. 답변 알림과 저절로 묶이면 묶음을 눌러도 그 답이 아니라 앱만 열린다. */
     fun connection(text: String): Notification =
-        base(CONNECTION, text).setContentIntent(openApp("connection")).setOngoing(true).setGroup(CONNECTION).build()
+        base(CONNECTION, text).setContentIntent(openApp("connection")).setOngoing(true).build()
 
     fun updateConnection(text: String) = manager.notify(CONNECTION_ID, connection(text))
 

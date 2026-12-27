@@ -1,27 +1,59 @@
-name: Single chat emulator (scratch)
+name: Full app emulator (scratch)
 on:
   push:
     branches: [capy/single-chat-emulator]
 permissions:
   contents: read
 jobs:
-  emulator:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
-      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Build the app and start the new and old servers with a scripted model
+      - name: Build the app at the tested commit, trusting only this run's test certificate
         run: |
-          pip install --quiet aiohttp || pip install --quiet --break-system-packages aiohttp
-          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk single-emu/app.apk
-          git worktree add --detach /tmp/old 458dcaa
-          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q ./server && /tmp/v/bin/pip uninstall -q -y open-pickle-runtime open-pickle-server open-pickle || true
-          bash single-emu/serve.sh /tmp/v/bin/python /tmp/old
-          for p in 8000 8002; do curl -s -o /dev/null -w "$p main: %{http_code}\n" -H 'Authorization: Bearer single-smoke-token-0123456789' http://127.0.0.1:$p/api/v1/conversations/main; done
+          bash single-emu/use-ref.sh
+          bash single-emu/tls.sh
+          cp -r voice-emu/fakevoice android/fakevoice && echo 'include(":fakevoice")' >> android/settings.gradle.kts
+          git status --short -- android server
+          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :fakevoice:assembleDebug)
+          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/app.apk && cp android/fakevoice/build/outputs/apk/debug/fakevoice-debug.apk built/fake.apk && cp single-emu/tls.pem single-emu/tls.key built/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: built, path: built, retention-days: 1}
+  emulator:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: {fail-fast: false, matrix: {group: [chat, approvals, notices, handover, sheets, voice]}}
+    name: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: built, path: built}
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Start the real server with a scripted model
+        env: {GROUP: '${{ matrix.group }}'}
+        run: |
+          bash single-emu/use-ref.sh
+          pip install --quiet aiohttp pillow || pip install --quiet --break-system-packages aiohttp pillow
+          cp built/app.apk built/fake.apk voice-emu/ && cp built/app.apk built/tls.pem built/tls.key single-emu/
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "./server[browser]" && /tmp/v/bin/pip uninstall -q -y open-pickle-runtime || true
+          case "$GROUP" in
+            voice)
+              nohup python3 voice-emu/model.py > voice-emu/model.log 2>&1 &
+              (cd server && OPEN_PICKLE_API_TOKEN=att-smoke-token-0123456789 DEEPSEEK_API_KEY=fake OPEN_PICKLE_DEEPSEEK_BASE_URL=http://127.0.0.1:9000 OPEN_PICKLE_TIDY_ENABLED=false PYTHONPATH=../voice-emu:. OPEN_PICKLE_STORE=memory OPEN_PICKLE_EVENT_BUS=memory nohup /tmp/v/bin/python -m uvicorn emuapp:app --port 8000 --timeout-keep-alive 330 > ../voice-emu/server.log 2>&1 &)
+              for _ in $(seq 60); do curl -sf http://127.0.0.1:8000/health && break; sleep 2; done ;;
+            chat) git worktree add --detach /tmp/old 458dcaa && bash single-emu/serve.sh /tmp/v/bin/python /tmp/old ;;
+            handover) /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; EMU_SHOP=1 bash single-emu/serve.sh /tmp/v/bin/python ;;
+            *) bash single-emu/serve.sh /tmp/v/bin/python ;;
+          esac
+          curl -sf http://127.0.0.1:8000/health
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -30,7 +62,17 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
-          script: bash single-emu/run.sh
+          script: bash single-emu/run.sh ${{ matrix.group }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: single-evidence, path: single-emu/out, retention-days: 7}
+        with: {name: 'full-${{ matrix.group }}', path: "${{ matrix.group == 'voice' && 'voice-emu/out' || 'single-emu/out' }}", retention-days: 7}
+  summary:
+    needs: emulator
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {pattern: full-*, path: got}
+      - run: find got -maxdepth 4 -name results.json; python3 single-emu/summary.py got | tee -a "$GITHUB_STEP_SUMMARY"

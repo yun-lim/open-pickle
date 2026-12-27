@@ -40,6 +40,7 @@ class Hold:
         if scope["type"] == "websocket": return "ws"
         if path == CHAT and scope["method"] == "POST": return "post"
         if path == "/api/v1/approvals": return "approvals"
+        if path.endswith("/input"): return "input"
         if path.endswith("/messages") and scope["method"] == "GET": return "older" if b"cursor=" in scope["query_string"] else "latest"
 
     async def __call__(self, scope, receive, send):
@@ -57,3 +58,6 @@ class Hold:
 
 
 app.add_middleware(Hold)
+
+
+if os.environ.get("EMU_SHOP"): import shop  # noqa: E402,F401

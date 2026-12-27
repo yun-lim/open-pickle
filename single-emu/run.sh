@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
-cd "$(dirname "$0")"; mkdir -p out/smoke
+# run.sh <묶음>. 묶음 하나를 에뮬레이터 하나에서 돌리고 결과를 out/ 에 남긴다.
+cd "$(dirname "$0")"; GROUP="$1"; [ "$GROUP" = voice ] && cd ../voice-emu; mkdir -p out
 adb wait-for-device; adb shell settings put global window_animation_scale 0; adb shell settings put global hide_error_dialogs 1; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 30
-adb logcat -G 16M; adb logcat -c
-adb install -r app.apk
-timeout 1500 python3 drive.py out fingers one_chat history 2>&1 | tee run.log
-adb logcat -d -b crash > out/crash.txt; adb logcat -d | grep -c "single-smoke-token" > out/token-in-log.txt; adb logcat -d | grep -iE "openpickle|AndroidRuntime" | tail -300 > out/app.log
-cp run.log server.log old-server.log model.log out/
+adb logcat -G 16M; adb logcat -c; adb install -r app.apk
+case "$GROUP" in
+  chat) PARTS="old_server one_chat history during_answer looks fixes" ;;
+  approvals) PARTS="keyboard ready approvals" ;;
+  notices) PARTS="ready notices taps fingers" ;;
+  sheets) PARTS="memory vault schedules"; export APP_URL=https://localhost:8443 ;;
+  handover) PARTS="handover"; export APP_URL=https://localhost:8443 ;;
+  voice) adb install -r -g fake.apk ;;
+esac
+timeout 2100 python3 drive.py out $PARTS 2>&1 | tee run.log
+adb logcat -d -b crash > out/crash.txt; adb logcat -d > /tmp/logcat.txt; grep -cE "smoke-token|synthetic-pw" /tmp/logcat.txt > out/token-in-log.txt; gzip -c /tmp/logcat.txt > out/logcat.txt.gz
+[ "$GROUP" = voice ] && grep FakeVoice /tmp/logcat.txt > out/fakevoice.txt
+cp *.log out/
+if [ "$GROUP" = chat ]; then
+  mkdir -p out/smoke; (cd .. && timeout 900 python3 android/chat_ui_smoke.py emulator-5554 single-emu/out/smoke > single-emu/out/smoke/run.log 2>&1; echo "exit $?" >> single-emu/out/smoke/run.log)
+  tail -5 out/smoke/run.log; adb exec-out screencap -p > out/smoke/99-last.png; adb logcat -d -b crash > out/smoke/crash.txt
+fi
 true

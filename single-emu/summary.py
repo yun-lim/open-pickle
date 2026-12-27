@@ -1,0 +1,13 @@
+"""묶음마다 results.json 을 모아 표 하나로 만든다. 끝까지 돌지 않은 묶음도 드러낸다."""
+import json, os, sys
+GROUPS = dict(chat="채팅", approvals="승인 카드", notices="알림", handover="넘겨받기", sheets="기억·볼트·스케줄", voice="받아쓰기")
+root, lines, fails = sys.argv[1], ["| 묶음 | 확인 | 실패 | 끝까지 | 크래시 | 로그에 비밀값 |", "|---|---|---|---|---|---|"], []
+read = lambda p: open(p, encoding="utf8", errors="ignore").read() if os.path.exists(p) else ""
+for g, name in GROUPS.items():
+    d = f"{root}/full-{g}"; rows = json.loads(read(f"{d}/results.json") or "[]"); bad = [r for r in rows if not r["ok"]]
+    if g == "chat":
+        done = "exit 0" in read(f"{d}/smoke/run.log"); rows.append(0); 
+        if not done: bad.append(dict(check="chat_ui_smoke.py", note=read(f"{d}/smoke/run.log")[-600:]))
+    lines.append(f"| {name} | {len(rows)} | {len(bad)} | {'예' if 'TOTAL ' in read(f'{d}/run.log') else '아니요'} | {'있음' if (read(f'{d}/crash.txt') + read(f'{d}/smoke/crash.txt')).count('com.openpickle.app') else '없음'} | {read(f'{d}/token-in-log.txt').strip() or '?'} |")
+    fails += [f"- **{name}** {r['check']}: `{str(r['note'])[:500]}`" for r in bad]
+print("\n".join([f"시험한 커밋: {read('single-emu/REF').strip()}", "", *lines, "", *(fails or ["실패 없음"])]))

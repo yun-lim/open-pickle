@@ -1,110 +1,7 @@
-"""Scratch: 채팅창 하나로 바꾼 앱을 실제 서버(가짜 모델)에 붙여 에뮬레이터에서 써 본다."""
-import datetime as D, json, os, re, subprocess, sys, time, urllib.request, xml.etree.ElementTree as E
-PKG, TOKEN, OUT = "com.openpickle.app", "single-smoke-token-0123456789", sys.argv[1]
-KST = D.timezone(D.timedelta(hours=9))
-EMPTY, INPUT, LOADING = "메시지를 입력해 대화를 시작하세요.", "오픈 피클에게 메시지", "앞의 대화를 불러오는 중…"
-OLD = "지금 서버에서는 채팅을 열 수 없습니다. 서버를 업데이트한 뒤 다시 연결해 주세요."
-os.makedirs(OUT, exist_ok=True); R = []
-
-
-def adb(*a, data=None): return subprocess.run(["adb", *a], input=data, capture_output=True, timeout=90).stdout
-def sh(*a): return adb("shell", *a).decode("utf8", "ignore")
-def shot(n): open(f"{OUT}/{n}.png", "wb").write(adb("exec-out", "screencap", "-p"))
-def log(name, ok, note=""):
-    R.append(dict(check=name, ok=bool(ok), note=str(note)[:1200])); print("OK  " if ok else "FAIL", name, "|", str(note)[:1200], flush=True)
-    json.dump(R, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1)
-    if not ok: shot("fail-%02d" % len(R))
-def api(method, path, body=None):
-    q = urllib.request.Request("http://127.0.0.1:8000" + ("" if path.startswith("/_") else "/api/v1") + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json", "X-Drive": "1"})
-    with urllib.request.urlopen(q, timeout=15) as r: return json.loads(r.read() or b"{}")
-def nodes(everything=False):
-    """우리 앱의 노드만 준다. 알림 창이 덮고 있으면 비어 있다."""
-    return [n for n in raw_nodes() if everything or n.get("package") == PKG]
-def raw_nodes():
-    for _ in range(8):
-        sh("rm", "-f", "/sdcard/u.xml"); sh("uiautomator", "dump", "/sdcard/u.xml"); x = adb("exec-out", "cat", "/sdcard/u.xml")
-        if x.startswith(b"<?xml"):
-            found = list(E.fromstring(x).iter("node"))
-            stuck = next((n.get("text") for n in found if "isn't responding" in (n.get("text") or "")), None)
-            if stuck is None: return found
-            print("dialog:", stuck, flush=True)
-            if "ickle" in stuck or "피클" in stuck: log("우리 앱이 멈추지 않는다", False, stuck)
-            click(next(n for n in found if n.get("text") == "Wait"))
-        time.sleep(1)
-    return []
-def box(n): return list(map(int, re.findall(r"\d+", n.get("bounds"))))
-def center(n): a, b, c, e = box(n); return (a + c) // 2, (b + e) // 2
-def click(n): sh("input", "tap", *map(str, center(n))); time.sleep(1.2)
-def label(n): return n.get("text") or n.get("content-desc") or ""
-def seen(found=None): return [label(n) for n in (nodes() if found is None else found) if label(n)]
-def find(pattern, t=25, everything=False):
-    end = time.time() + t
-    while time.time() < end:
-        for n in nodes(everything):
-            if re.search(pattern, n.get("text") or "") or re.search(pattern, n.get("content-desc") or ""): return n
-        time.sleep(.4)
-def tap(pattern, t=25):
-    n = find(pattern, t)
-    if n is None: log(f"'{pattern}' 가 있다", False, seen()); return False
-    click(n); return True
-def say(text):
-    tap(f"^{INPUT}$"); time.sleep(.8); sh("input", "text", text); find(f"^{text}$", 10); tap("^전송$")
-    if "mInputShown=true" in sh("dumpsys", "input_method"): sh("input", "keyevent", "4"); time.sleep(.8)
-def rows(found=None):
-    """{번호: 위 끝}. 맨 위 줄은 잘려 보일 수 있어 자리를 견줄 때는 뺀다."""
-    return {int(n.get("text")[:3]): box(n)[1] for n in (nodes() if found is None else found) if re.match(r"\d{3}번째 글", n.get("text") or "")}
-def still(before, after):
-    both = sorted((set(before) & set(after)) - {min(before, default=0), min(after, default=0)})
-    moved = {n: after[n] - before[n] for n in both}
-    return len(both) >= 3 and all(abs(v) <= 4 for v in moved.values()), dict(before=(min(before, default=0), max(before, default=0)), after=(min(after, default=0), max(after, default=0)), moved=sorted(set(moved.values())))
-def swipe(a, b, ms=400, rest=1.6): sh("input", "swipe", str(W // 2), str(int(H * a)), str(W // 2), str(int(H * b)), str(ms)); time.sleep(rest)
-def bottom():
-    for _ in range(25): swipe(.7, .3, 70, .1)
-    time.sleep(2)
-def home(): sh("input", "keyevent", "3"); time.sleep(1.5)
-def launch(): sh("am", "start", "-W", "-n", PKG + "/.MainActivity"); time.sleep(3)
-def restart(): sh("am", "force-stop", PKG); launch()
-def target(port): open("target", "w").write(str(port)); open("cut", "w").close(); time.sleep(1)
-def hold(name): open("hold-" + name, "w").close()
-def free(name): os.path.exists("hold-" + name) and os.remove("hold-" + name)
-def close_app():
-    """작업을 없애 화면을 닫는다. 알림 서비스는 남는다."""
-    home(); acts = sh("dumpsys", "activity", "activities"); ids = set(re.findall(r"Task\{\S+ #(\d+) type=standard A=\d+:" + re.escape(PKG), acts))
-    for i in ids: print("remove task", i, sh("am", "stack", "remove", i).strip(), flush=True)
-    time.sleep(2); return ids, "ActivityRecord" not in "".join(l for l in sh("dumpsys", "activity", "activities").splitlines() if PKG + "/.MainActivity" in l)
-def fresh(extra=None):
-    sh("pm", "clear", PKG); sh("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); sh("dumpsys", "deviceidle", "whitelist", "+" + PKG); adb("reverse", "tcp:8001", "tcp:8001")
-    sh("run-as", PKG, "mkdir", "-p", "shared_prefs")
-    for name, values in {"connection": dict(runtime_url="http://127.0.0.1:8001", api_token=TOKEN), **(extra or {})}.items():
-        xml = "<map>" + "".join(f'<string name="{k}">{v}</string>' for k, v in values.items()) + "</map>"
-        adb("shell", "-T", "run-as", PKG, "tee", f"shared_prefs/{name}.xml", data=xml.encode())
-def server_texts(n=200): return [m["text"] for m in api("GET", f"/conversations/conv_main/messages?limit={n}")["items"] if m["role"] in ("user", "assistant")]
-def top(found, start): return next((box(n)[1] for n in found if (n.get("text") or "").startswith(start)), None)
-def posted():
-    out = {}
-    for rec in sh("dumpsys", "notification", "--noredact").split("NotificationRecord(")[1:]:
-        if f"pkg={PKG}" not in rec[:200]: continue
-        title, text = re.search(r"android.title=String \((.*)\)", rec), re.search(r"android.text=String \((.*)\)", rec)
-        if title: out[title[1]] = text[1] if text else ""
-    return out
-def wait_note(title, t=40):
-    end = time.time() + t
-    while time.time() < end:
-        if title in posted(): return True
-        time.sleep(.5)
-    return False
-def schedule(title):
-    s = api("POST", "/schedules", dict(title=title, prompt=f"[예약:{title}] 알려 줘", schedule_type="daily", daily_time="09:00")); return s["id"]
-def run_schedule(i): return api("POST", f"/schedules/{i}/run")
-def newer(name, n=70): api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{name} 뒤에 쌓인 글 {i}") for i in range(1, n + 1)]))
-def tap_note(title, name):
-    # 앱을 켠 지 10초쯤 뒤 연결 알림이 끼어들어 알림 창이 바뀐다. 바뀐 뒤에 누른다.
-    wait_note("알림을 기다리고 있습니다", 20); time.sleep(2)
-    sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(name); n = find(f"^{title}$", 20, True)
-    if n is None: log(f"알림 창에 '{title}' 가 있다", False, seen(nodes(True)))
-    else: click(n)
-    time.sleep(1.5); sh("cmd", "statusbar", "collapse"); time.sleep(1)
+"""Scratch: 앱을 실제 서버(가짜 모델)에 붙여 에뮬레이터에서 써 본다. 인자는 결과 폴더와 묶음 이름들."""
+from lib import *
+from sheets import memory, vault, schedules
+from hands import handover
 
 
 def old_server():
@@ -119,7 +16,7 @@ def old_server():
 
 
 def one_chat():
-    fresh({"chat_session": dict(server_url="http://127.0.0.1:8001", conversation_id="conv_gone_long_ago", recent_conversations="[{&quot;id&quot;:&quot;conv_gone_long_ago&quot;,&quot;title&quot;:&quot;지난 대화&quot;}]")})
+    fresh({"chat_session": dict(server_url=APP_URL, conversation_id="conv_gone_long_ago", recent_conversations="[{&quot;id&quot;:&quot;conv_gone_long_ago&quot;,&quot;title&quot;:&quot;지난 대화&quot;}]")})
     launch(); n = find(re.escape(EMPTY)); s = seen(); shot("04-first-open")
     log("예전 저장값이 있어도 처음 여는 빈 채팅이 보인다", n is not None, s)
     log("새 대화와 대화 목록 버튼이 없다", not set(s) & {"새 대화", "대화 목록"} and "서버 연결 설정" in s, s)
@@ -174,6 +71,13 @@ def history():
         if nums and nums != list(range(nums[0], nums[-1] + 1)): jumps.append(nums)
     log("빠르게 올려도 글이 빠지거나 섞이지 않는다", nums and not jumps and nums[0] < 60, (nums, jumps))
     bottom(); s = seen(); log("맨 아래로 돌아오면 최근 글이다", "받은 글: again" in s, s[-4:])
+
+
+def ready():
+    """지난 글이 있는 채팅을 새로 연다. 앞 묶음 없이 승인과 알림을 따로 돌릴 때 쓴다."""
+    api("POST", "/_reset"); now = D.datetime.now(D.timezone.utc)
+    api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{i:03d}번째 글. 짧은 글입니다.", at=(now - D.timedelta(minutes=5 * (70 - i))).isoformat()) for i in range(1, 61)]))
+    fresh(); launch(); find("^060번째 글"); hide_ime(); bottom()
 
 
 CARD = "^승인 필요, 위험도"
@@ -315,9 +219,9 @@ def taps():
 
 
 def fingers():
-    """알림이 막 떴을 때 사람이 하듯 배너를 누르거나, 위에서 쓸어내려 알림 창을 열고 누른다."""
+    """알림이 막 떴을 때 배너를 누른다. 배너가 떠 있는 동안 쓸어내린 알림 창에서 누르는 것은 실제 폰에서 본다."""
     fresh(); launch(); time.sleep(12)
-    for k in range(1, 9):
+    for k in (1, 3, 5, 7):
         name, banner = f"손 {k}", k % 2 == 1; i = schedule(name); launch(); home(); run_schedule(i); wait_note(name); newer(name, 10)
         adb("logcat", "-b", "events,system,main", "-c"); shot(f"95-banner-{k}")
         if banner: sh("input", "tap", str(W // 2), "270"); time.sleep(2)
@@ -343,14 +247,12 @@ def looks():
     log("화면 모양을 찍었다", True)
 
 
-W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm", "size"))[-1])
-sh("settings", "put", "system", "accelerometer_rotation", "0"); sh("cmd", "uimode", "night", "no")
-parts = [globals()[n] for n in sys.argv[2:]] or (keyboard, taps, fixes, old_server, one_chat, history, approvals, during_answer, notices, looks)
+parts = [globals()[n] for n in sys.argv[2:]]
 if parts[0] is not old_server: target(8000)
 for part in parts:
     print("==", part.__name__, flush=True)
     try: part()
     except Exception as e: log(f"{part.__name__} 가 멈췄다", False, repr(e))
-    for name in ("ws", "post", "latest", "older", "approvals"): free(name)
+    for name in ("ws", "post", "latest", "older", "approvals", "input"): free(name)
 bad = [r["check"] for r in R if not r["ok"]]
 print(f"TOTAL {len(R)} FAIL {len(bad)} {bad}", flush=True)

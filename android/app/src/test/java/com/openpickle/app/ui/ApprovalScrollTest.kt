@@ -1,6 +1,5 @@
 package com.openpickle.app.ui
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,31 +19,5 @@ class ApprovalScrollTest {
     fun `원래 지난 글을 읽던 사람은 카드가 보여도 아래로 가지 않는다`() {
         assertFalse(resumeFollowing(followBeforeApproval = false, cardVisible = true))
         assertFalse(resumeFollowing(followBeforeApproval = false, cardVisible = false))
-    }
-
-    @Test
-    fun `카드의 버튼이 화면 아래로 내려가 있으면 보이는 것으로 치지 않는다`() {
-        // 에뮬레이터에서 카드가 목록의 아래 여백에만 걸려 있던 자리다.
-        assertFalse(cardInView(offset = 996, size = 637, end = 996))
-        assertTrue(cardInView(offset = 359, size = 637, end = 996))
-    }
-
-    @Test
-    fun `키보드가 올라오면 카드의 아래 끝을 새 화면의 아래 끝에 맞춘다`() {
-        val offset = cardOffset(size = 637, end = 996)
-        assertEquals(359, offset)
-        assertTrue(cardInView(offset, size = 637, end = 996))
-    }
-
-    @Test
-    fun `화면보다 긴 카드는 위 끝부터 보이고 더 옮기지 않는다`() {
-        val offset = cardOffset(size = 1500, end = 996)
-        assertEquals(0, offset)
-        assertTrue(cardInView(offset, size = 1500, end = 996))
-    }
-
-    @Test
-    fun `아직 길이를 모르는 카드는 위 끝으로 간다`() {
-        assertEquals(0, cardOffset(size = null, end = 996))
     }
 }

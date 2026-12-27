@@ -1,10 +1,5 @@
 package com.openpickle.app.ui
 
-import androidx.compose.foundation.lazy.LazyListItemInfo
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.snapshotFlow
-
 /**
  * 승인이 끝난 뒤 맨 아래로 따라갈지 정한다.
  *
@@ -15,36 +10,3 @@ import androidx.compose.runtime.snapshotFlow
  */
 internal fun resumeFollowing(followBeforeApproval: Boolean, cardVisible: Boolean): Boolean =
     followBeforeApproval && cardVisible
-
-/** 승인 카드가 버튼까지 보이는지. 화면보다 긴 카드는 위 끝부터 보이면 된다. [end] 는 글이 보이는 아래 끝이다. */
-internal fun cardInView(offset: Int, size: Int, end: Int): Boolean = offset == 0 || offset + size <= end
-
-/** 카드를 버튼까지 보이게 둘 자리. 화면보다 길거나 아직 길이를 모르면 위 끝에 둔다. */
-internal fun cardOffset(size: Int?, end: Int): Int = if (size == null) 0 else (end - size).coerceAtLeast(0)
-
-/**
- * [wanted] 에 적힌 승인 카드가 버튼까지 보일 때까지 목록을 옮긴다. 옮기는 사이 글이 더 오면 목록이 옛 자리를
- * 붙들어 카드가 화면 아래에 남을 수 있어서, 그려진 자리를 보고 다시 옮긴다.
- * 버튼까지 보이던 카드가 키보드나 안내 줄에 가려져도 다시 보이게 한다. 사용자가 목록을 움직이면 그만둔다.
- */
-internal suspend fun LazyListState.keepApprovalInView(wanted: MutableState<String?>, indexOf: (String) -> Int) {
-    var shown: LazyListItemInfo? = null
-    var shownEnd = 0
-    snapshotFlow { layoutInfo to isScrollInProgress }.collect { (info, scrolling) ->
-        val end = info.viewportEndOffset - info.afterContentPadding
-        val cards = info.visibleItemsInfo.filter { it.key.toString().startsWith(APPROVAL_KEY) }
-        val hidden = shown.takeIf { end < shownEnd }
-        if (scrolling) wanted.value = null else if (wanted.value == null) wanted.value = hidden?.key?.toString()
-        wanted.value?.let { key ->
-            val card = cards.firstOrNull { it.key == key }
-            val index = indexOf(key)
-            if (index < 0 || (card != null && cardInView(card.offset, card.size, end))) {
-                wanted.value = null
-            } else {
-                requestScrollToItem(index, -cardOffset((card ?: hidden?.takeIf { it.key == key })?.size, end))
-            }
-        }
-        shown = cards.lastOrNull { cardInView(it.offset, it.size, end) }
-        shownEnd = end
-    }
-}
