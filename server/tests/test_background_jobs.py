@@ -492,6 +492,69 @@ def test_a_job_that_cannot_start_says_so(assistant, monkeypatch):
     assert "맡긴 일을 끝내지 못했어요" in notices and job_sent == []
 
 
+def test_a_job_tells_how_it_ended_once_the_database_is_back(assistant, monkeypatch):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, _, job_sent = assistant([START, text_reply("시작했어요")], [text_reply("끝")])
+    store = client.app.state.runtime.store
+    ensure, delete, get_task = store.ensure_conversation, store.delete_conversation, store.get_task
+    down, tries = [], []
+
+    async def ensure_conversation(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID:
+            down.append(True)
+        if down:
+            raise OSError("DB 연결이 끊김")
+        return await ensure(conversation_id)
+
+    async def delete_conversation(*args, **options):
+        if down:
+            raise OSError("DB 연결이 끊김")
+        return await delete(*args, **options)
+
+    async def get(task_id):
+        task = await get_task(task_id)
+        if down and task.kind == "background":
+            tries.append(task_id)
+            if len(tries) < 3:
+                raise OSError("DB 연결이 끊김")
+            down.clear()
+        return task
+
+    monkeypatch.setattr(store, "ensure_conversation", ensure_conversation)
+    monkeypatch.setattr(store, "delete_conversation", delete_conversation)
+    monkeypatch.setattr(store, "get_task", get)
+    conversation_id = ask(client)
+    (job,) = wait_for_job(client, "failed")
+    wait_until_idle(client)
+    said = f"맡기신 일을 끝내지 못했습니다: 청소기 비교\n\n{job['error']}"
+    assert messages(client, conversation_id).count(said) == 1 and job_sent == []
+    notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
+    assert notices.count("맡긴 일을 끝내지 못했어요") == 1
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_job_tells_how_it_ended_even_if_its_conversation_stays(assistant, monkeypatch, starts):
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    store = client.app.state.runtime.store
+    ensure = store.ensure_conversation
+
+    async def broken(*args, **options):
+        raise OSError("DB 연결이 끊김")
+
+    async def ensure_conversation(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID and not starts:
+            await broken()
+        return await ensure(conversation_id)
+
+    monkeypatch.setattr(store, "ensure_conversation", ensure_conversation)
+    monkeypatch.setattr(store, "delete_conversation", broken)
+    ask(client)
+    wait_for_job(client, "completed" if starts else "failed")
+    wait_until_idle(client)
+    notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
+    assert ("맡긴 일을 마쳤어요" if starts else "맡긴 일을 끝내지 못했어요") in notices
+
+
 @pytest.mark.skipif(
     os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1",
     reason="Playwright Chromium 이 필요하다 (OPEN_PICKLE_TEST_CHROMIUM=1)",
