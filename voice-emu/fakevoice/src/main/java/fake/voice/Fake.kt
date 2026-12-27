@@ -34,7 +34,7 @@ class Ears : RecognitionService() {
         Log.i(TAG, "stop last=$last")
         if (!silent) callback.results(words(last))
     }
-    override fun onCancel(callback: Callback) { Log.i(TAG, "cancel"); now = null }
+    override fun onCancel(callback: Callback) { Log.i(TAG, "cancel"); if (now === callback) now = null }
     companion object { var now: Callback? = null; var last = ""; var silent = false }
 }
 

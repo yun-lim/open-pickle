@@ -117,9 +117,13 @@ def main():
     n = len(heard()); say("weather"); time.sleep(5); log("a typed question is not read aloud", not [l for l in heard()[n:] if l.startswith("read")] and not model()[-1]["spoken"], heard()[n:])
     # 8. 승인
     listen(); n = len(heard()); fake(final="!demo-approval 회비 보내기"); line = wait_line("^read lang", n); time.sleep(1); shot("12-approval"); log("an approval is announced, not decided", line and "승인이 필요합니다" in line and len(get("/approvals")["items"]) == 1, line)
-    n = len(heard()); sh("input", "swipe", "540", "1500", "540", "700", "300"); tap("^승인$"); time.sleep(1.5); s = seen()
-    if any_in(s, "승인할까요") or "승인" in s: tap("^승인$", 3)
+    n = len(heard()); tap("^승인$"); time.sleep(1.5)
     line = wait_line("^read lang", n, 15); shot("13-approved"); log("the result after approving is read", line and "실행했습니다" in line, (line, seen()))
+    # 8-1. 도는 툴 한 줄과 승인 카드의 단계 (#91)
+    tap("^새 대화$"); time.sleep(1); listen(); fake(final="지금 몇 시인지 찾아봐"); line = find("^지금 .", 12); shot("20-progress"); log("a running tool is shown in one line", line is not None, (label(line) if line is not None else None, seen())); time.sleep(10); s = seen(); shot("21-progress-done"); log("the line goes away with the answer", not any(x.startswith("지금 ") and "찾아봐" not in x for x in s) and any_in(s, "네, 알겠습니다"), s)
+    tap("^새 대화$"); time.sleep(1); listen(); fake(final="실패하게 찾아봐"); find("^지금 .", 12); time.sleep(13); s = seen(); shot("22-progress-failed"); log("the line goes away on failure", not any(re.match("^지금 ", x) for x in s), s)
+    tap("^새 대화$"); time.sleep(1); listen(); n = len(heard()); fake(final="식당 예약해 줘"); wait_line("^read lang", n); time.sleep(1.5); s = seen(); shot("23-steps"); log("steps are lines a person can read", all(any_in(s, w) for w in ("'이름' 칸에 \"홍길동\" 입력", "'비밀번호' 칸에 볼트의 '네이버' 비밀번호 입력", "'인원'에서 \"2명\" 고르기", "'개인정보 동의' 체크", "'예약하기' 누르기")), s); tap("^거절$"); time.sleep(2); s = seen(); shot("24-rejected"); log("a refusal is explained", any_in(s, "거절") or any_in(s, "멈췄습니다"), s)
+    tap("^새 대화$"); time.sleep(1); listen(); n = len(heard()); fake(final="낯선 예약해 줘"); wait_line("^read lang", n); time.sleep(1.5); s = seen(); shot("25-steps-unknown"); log("an unknown step shows everything as before", any_in(s, "drag") and any_in(s, "홍길동") and any_in(s, "예약하기"), s); tap("^거절$"); time.sleep(2)
     # 9. 긴 답, 말 끊고 다시 묻기, 화면을 떠나기
     listen(); n = len(heard()); fake(final="길게 말해 줘"); wait_line("^read lang", n); time.sleep(1); n = len(heard()); line = listen(); log("speaking again interrupts the reading", line and wait_line("hush|stopped=true", n, 5), heard()[n:])
     before = users(); n = len(heard()); sh("input", "keyevent", "3"); time.sleep(2); log("leaving the app stops listening", wait_line("^cancel", n, 5), heard()[n:]); sh("am", "start", "-n", PKG + "/.MainActivity"); time.sleep(3); s = seen(); log("coming back shows the normal input", "말로 입력" in s and users() == before, s)

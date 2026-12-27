@@ -21,7 +21,7 @@ jobs:
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :fakevoice:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk voice-emu/app.apk && cp android/fakevoice/build/outputs/apk/debug/fakevoice-debug.apk voice-emu/fake.apk
           python3 -m venv /tmp/v && /tmp/v/bin/pip install -q ./server
           nohup python3 voice-emu/model.py > voice-emu/model.log 2>&1 &
-          cd server && OPEN_PICKLE_API_TOKEN=att-smoke-token-0123456789 DEEPSEEK_API_KEY=fake OPEN_PICKLE_DEEPSEEK_BASE_URL=http://127.0.0.1:9000 OPEN_PICKLE_STORE=memory OPEN_PICKLE_EVENT_BUS=memory nohup /tmp/v/bin/uvicorn app.main:app --port 8000 --timeout-keep-alive 330 > ../voice-emu/server.log 2>&1 &
+          cd server && OPEN_PICKLE_API_TOKEN=att-smoke-token-0123456789 DEEPSEEK_API_KEY=fake OPEN_PICKLE_DEEPSEEK_BASE_URL=http://127.0.0.1:9000 PYTHONPATH=../voice-emu:. OPEN_PICKLE_STORE=memory OPEN_PICKLE_EVENT_BUS=memory nohup /tmp/v/bin/uvicorn emuapp:app --port 8000 --timeout-keep-alive 330 > ../voice-emu/server.log 2>&1 &
           for _ in $(seq 60); do curl -sf http://127.0.0.1:8000/health && break; sleep 3; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
