@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# OCI Postgres 백업(.dump, pg_dump -Fc)을 검증하거나 실제로 복원한다.
+#   기본(--verify): 임시 DB openpickle_restore_check 에 복원해 핵심 테이블 행 수를 원본과 비교만 하고 임시 DB 를 지운다.
+#   --apply --yes : 본 DB 를 바꾼다. --yes 가 없으면 아무것도 하지 않고 거부한다.
+set -euo pipefail
+umask 077
+
+ORIG_PWD="$PWD"
+SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+cd -- "$SCRIPT_DIR"
+
+BACKUP_DIR="${BACKUP_DIR:-/root/open-pickle-backups}"
+DB_USER="${DB_USER:-openpickle}"
+DB_NAME="${DB_NAME:-openpickle}"
+SYSTEM_DB="postgres"
+CHECK_DB="openpickle_restore_check"
+SWAP_DB="openpickle_restore_swap"
+CORE_TABLES=(conversations messages files memories)
+
+usage() {
+  cat <<'USAGE'
+사용법:
+  restore.sh [--verify] [BACKUP.dump]   임시 DB 에 복원해 검증만 한다 (기본. 파일을 생략하면 BACKUP_DIR 의 최신 .dump)
+  restore.sh --apply --yes BACKUP.dump  본 DB 를 실제로 바꾼다. api 를 멈추고 임시 DB 에 먼저 복원한 뒤 DB 이름을 맞바꾼다.
+
+환경 변수:
+  BACKUP_DIR   파일을 생략했을 때 최신 .dump 를 찾을 폴더 (기본: /root/open-pickle-backups)
+USAGE
+}
+
+mode="verify"
+confirmed=0
+file=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --verify)
+      mode="verify"
+      shift
+      ;;
+    --apply)
+      mode="apply"
+      shift
+      ;;
+    --yes)
+      confirmed=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      if [ "$#" -gt 0 ]; then
+        if [ -n "$file" ] || [ "$#" -gt 1 ]; then
+          echo "[restore] 파일은 하나만 받습니다." >&2
+          exit 2
+        fi
+        file="$1"
+        shift
+      fi
+      if [ "$#" -gt 0 ]; then
+        echo "[restore] 알 수 없는 인자: $1" >&2
+        exit 2
+      fi
+      ;;
+    -*)
+      echo "[restore] 알 수 없는 옵션: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$file" ]; then
+        echo "[restore] 파일은 하나만 받습니다: $file, $1" >&2
+        exit 2
+      fi
+      file="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ "$mode" = "apply" ]; then
+  if [ "$confirmed" -ne 1 ]; then
+    echo "[restore] --apply 는 본 DB($DB_NAME)를 실제로 바꿉니다. --yes 를 함께 줘야 실행합니다." >&2
+    echo "          검증만 하려면: restore.sh [BACKUP.dump]" >&2
+    exit 2
+  fi
+elif [ "$confirmed" -eq 1 ]; then
+  echo "[restore] --yes 는 --apply 와 함께만 씁니다." >&2
+  exit 2
+fi
+
+if [ -z "$file" ]; then
+  file="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -printf '%T@\t%p\n' 2>/dev/null | sort -nr | head -n 1 | cut -f 2- || true)"
+  if [ -z "$file" ]; then
+    echo "[restore] $BACKUP_DIR 에 .dump 파일이 없습니다." >&2
+    exit 1
+  fi
+else
+  case "$file" in
+    /*) ;;
+    *) file="$ORIG_PWD/$file" ;;
+  esac
+fi
+
+if [ ! -f "$file" ]; then
+  echo "[restore] 백업 파일이 없습니다: $file" >&2
+  exit 1
+fi
+if [ ! -s "$file" ]; then
+  echo "[restore] 백업 파일이 비어 있습니다: $file" >&2
+  exit 1
+fi
+if [ "$(head -c 5 -- "$file")" != "PGDMP" ]; then
+  echo "[restore] pg_dump 사용자 지정 형식(-Fc) 파일이 아닙니다: $file" >&2
+  exit 1
+fi
+
+drop_db() {
+  # IF EXISTS 의 NOTICE 를 숨기려고 client_min_messages 를 낮춘다. psql stdin 은 문장마다 따로 실행된다.
+  docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
+SET client_min_messages TO warning;
+DROP DATABASE IF EXISTS "$1" WITH (FORCE);
+SQL
+}
+
+create_db() {
+  docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+    -c "CREATE DATABASE \"$1\";" >/dev/null
+}
+
+restore_into() { # $1=대상 DB, $2=.dump 파일
+  docker compose exec -T postgres pg_restore -U "$DB_USER" -d "$1" \
+    --no-owner --no-privileges --exit-on-error <"$2"
+}
+
+table_count() { # $1=DB, $2=테이블
+  docker compose exec -T postgres psql -U "$DB_USER" -d "$1" -X -q -At -v ON_ERROR_STOP=1 \
+    -c "SELECT count(*) FROM public.\"$2\";"
+}
+
+cleanup_verify() {
+  local rc=$?
+  if drop_db "$CHECK_DB" >/dev/null 2>&1; then
+    echo "[restore] 임시 DB $CHECK_DB 를 지웠습니다."
+  else
+    echo "[restore] 경고: 임시 DB $CHECK_DB 를 지우지 못했습니다." >&2
+  fi
+  exit "$rc"
+}
+
+if [ "$mode" = "verify" ]; then
+  echo "[restore] 검증 대상: $file"
+  echo "[restore] 본 DB 는 건드리지 않고 임시 DB $CHECK_DB 에 복원해 봅니다."
+
+  drop_db "$CHECK_DB"
+  create_db "$CHECK_DB"
+  trap cleanup_verify EXIT
+
+  restore_into "$CHECK_DB" "$file"
+  echo "[restore] pg_restore 완료. 핵심 테이블 행 수를 원본과 비교합니다."
+  echo
+  printf '  %-14s %8s %8s %8s  %s\n' "table" "source" "restored" "diff" "result"
+  failed=0
+  for t in "${CORE_TABLES[@]}"; do
+    src="$(table_count "$DB_NAME" "$t")"
+    dst="$(table_count "$CHECK_DB" "$t")"
+    diff=$((src - dst))
+    if [ "$src" -eq "$dst" ]; then
+      result="일치"
+    elif [ "$dst" -eq 0 ] && [ "$src" -gt 0 ]; then
+      result="실패: 복원된 행이 0"
+      failed=1
+    elif [ "$diff" -gt 0 ]; then
+      # 백업 이후 원본에 새 행이 쌓이면 정상적으로 원본이 더 많다.
+      result="참고: 백업 이후 원본에 ${diff}행 늘어남"
+    else
+      # 백업 이후 원본에서 행이 지워지면 정상적으로 원본이 더 적다.
+      result="참고: 백업 이후 원본에서 $((-diff))행 줄어듦"
+    fi
+    printf '  %-14s %8s %8s %8s  %s\n' "$t" "$src" "$dst" "$diff" "$result"
+  done
+  echo
+  if [ "$failed" -ne 0 ]; then
+    echo "[restore] 검증 실패: 백업에 핵심 테이블 데이터가 빠져 있습니다." >&2
+    exit 1
+  fi
+  echo "[restore] 검증 통과: 백업을 임시 DB 에 온전히 복원했습니다."
+  exit 0
+fi
+
+# ---- 실제 복원(--apply --yes) ----
+echo "[restore] 실제 복원: $file → 본 DB $DB_NAME"
+
+api_stopped=0
+swap_created=0
+old_db=""
+renamed_old=0
+swap_done=0
+
+cleanup_apply() {
+  local rc=$?
+  if [ "$renamed_old" -eq 1 ] && [ "$swap_done" -ne 1 ]; then
+    if docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+      -c "ALTER DATABASE \"$old_db\" RENAME TO \"$DB_NAME\";" >/dev/null 2>&1; then
+      echo "[restore] 이름 바꾸기 실패를 되돌렸습니다: $old_db → $DB_NAME" >&2
+    else
+      echo "[restore] 경고: 본 DB 이름을 되돌리지 못했습니다. $old_db 가 원래 DB 입니다." >&2
+    fi
+  fi
+  if [ "$swap_done" -ne 1 ] && [ "$swap_created" -eq 1 ]; then
+    drop_db "$SWAP_DB" >/dev/null 2>&1 || true
+  fi
+  if [ "$api_stopped" -eq 1 ]; then
+    if docker compose start api >/dev/null; then
+      echo "[restore] api 를 다시 시작했습니다."
+    else
+      echo "[restore] 경고: api 를 다시 시작하지 못했습니다. docker compose start api 를 직접 실행하세요." >&2
+      if [ "$rc" -eq 0 ]; then
+        rc=1
+      fi
+    fi
+  fi
+  exit "$rc"
+}
+trap cleanup_apply EXIT
+
+echo "[restore] 먼저 api 컨테이너를 멈춥니다."
+docker compose stop api
+api_stopped=1
+
+echo "[restore] 임시 DB $SWAP_DB 에 먼저 복원합니다."
+drop_db "$SWAP_DB"
+create_db "$SWAP_DB"
+swap_created=1
+restore_into "$SWAP_DB" "$file"
+
+echo "[restore] 복원된 핵심 테이블 행 수:"
+for t in "${CORE_TABLES[@]}"; do
+  count="$(table_count "$SWAP_DB" "$t")"
+  printf '  %-14s %8s\n' "$t" "$count"
+done
+
+old_db="${DB_NAME}_before_restore_$(date -u +%Y%m%dT%H%M%SZ)"
+echo "[restore] DB 이름 바꾸기: $DB_NAME → $old_db, $SWAP_DB → $DB_NAME"
+docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+  -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$DB_NAME' AND pid <> pg_backend_pid();" >/dev/null
+docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+  -c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"$old_db\";"
+renamed_old=1
+docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+  -c "ALTER DATABASE \"$SWAP_DB\" RENAME TO \"$DB_NAME\";"
+swap_done=1
+
+echo "[restore] 복원 완료. 이전 DB 는 $old_db 로 남겨 두었습니다."
+echo "[restore] 새 DB 를 확인한 뒤 이전 DB 를 지우려면:"
+echo "  docker compose exec -T postgres psql -U $DB_USER -d $SYSTEM_DB -c 'DROP DATABASE \"$old_db\";'"

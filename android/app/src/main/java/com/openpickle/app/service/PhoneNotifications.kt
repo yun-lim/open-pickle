@@ -47,7 +47,7 @@ internal class PhoneNotifications(private val context: Context) {
         val notification = base(channel, notice.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(notice.id, notice.conversationId, notice.title))
+            .setContentIntent(openApp(notice.id, notice.taskId))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setCategory(
@@ -79,21 +79,19 @@ internal class PhoneNotifications(private val context: Context) {
         .setSmallIcon(R.drawable.ic_bell)
         .setContentTitle(title)
 
-    private fun openApp(id: String, conversationId: String? = null, title: String? = null): PendingIntent = PendingIntent.getActivity(
+    private fun openApp(id: String, taskId: String? = null): PendingIntent = PendingIntent.getActivity(
         context,
         0,
         // action 이 달라야 알림마다 따로 열린다.
         Intent(context, MainActivity::class.java)
             .setAction("com.openpickle.app.OPEN.$id")
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_CONVERSATION_ID, conversationId)
-            .putExtra(EXTRA_TITLE, title),
+            .putExtra(EXTRA_TASK_ID, taskId),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     companion object {
-        const val EXTRA_CONVERSATION_ID = "conversation_id"
-        const val EXTRA_TITLE = "title"
+        const val EXTRA_TASK_ID = "task_id"
         const val CONNECTION_ID = 2001
         private const val NOTICE_ID = 2002
         private const val APPROVAL = "approval"

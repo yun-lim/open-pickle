@@ -69,3 +69,8 @@ android/app/build/
 *.swp
 *.swo
 *~
+
+# --- 백업 산출물 ---
+*.dump
+*.dump.part
+deploy/oci/backups/

@@ -38,6 +38,7 @@ import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
 import com.openpickle.app.data.MemoryWriteResult
 import com.openpickle.app.data.filterMemories
+import com.openpickle.app.data.memoryLengthNotice
 import com.openpickle.app.data.memoryStamp
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import kotlinx.coroutines.launch
@@ -72,6 +73,8 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
         val current = draft ?: return
         val text = current.text.trim()
         if (text.isEmpty() || saving) return
+        // 서버가 422 로만 답하는 길이 초과를 여기서 먼저 알려 준다.
+        memoryLengthNotice(text)?.let { notice = it; return }
         saving = true
         notice = null
         scope.launch {
@@ -79,6 +82,8 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
             saving = false
             when (result) {
                 is MemoryWriteResult.Saved -> {
+                    // 추가한 기억이 남아 있는 찾기 글에 가려지지 않게 한다.
+                    if (current.id == null) query = ""
                     leaveEditor()
                     generation++
                 }
@@ -126,7 +131,8 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                     text = if (saving) "저장 중…" else "저장",
                     onClick = ::save,
                     modifier = Modifier.weight(1.4f),
-                    enabled = !saving && draft?.text?.isNotBlank() == true,
+                    enabled = !saving && draft?.text?.isNotBlank() == true &&
+                        memoryLengthNotice(draft?.text?.trim().orEmpty()) == null,
                 )
             } else {
                 SecondaryButton("추가", { draft = MemoryDraft(null, ""); notice = null }, Modifier.weight(1f))
@@ -181,7 +187,10 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                 singleLine = false,
                 minLines = 3,
             )
-            notice?.let { Notice(it, MaterialTheme.colorScheme.error, Modifier.padding(top = 10.dp)) }
+            // 저장을 누르기 전에도, 글자 수가 넘으면 무엇이 문제인지 보여 준다.
+            (notice ?: memoryLengthNotice(current.text.trim()))?.let {
+                Notice(it, MaterialTheme.colorScheme.error, Modifier.padding(top = 10.dp))
+            }
             if (current.id != null) {
                 if (confirmingDelete) {
                     Text(
