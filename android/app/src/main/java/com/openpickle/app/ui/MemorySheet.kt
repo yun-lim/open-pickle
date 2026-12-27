@@ -38,13 +38,21 @@ import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
 import com.openpickle.app.data.MemoryWriteResult
 import com.openpickle.app.data.filterMemories
+import com.openpickle.app.data.ids
 import com.openpickle.app.data.memoryLengthNotice
 import com.openpickle.app.data.memoryStamp
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import kotlinx.coroutines.launch
 
 /** 편집 중인 기억. [id] 가 null 이면 새로 추가하는 것이다. */
-private data class MemoryDraft(val id: String?, val text: String)
+private data class MemoryDraft(
+    val id: String?,
+    val text: String,
+    /** 추가하려고 처음 보내기 전부터 있던 기억의 id. 그때 목록을 읽지 못했으면 null 이다. */
+    val known: Set<String>? = null,
+    /** 추가하려고 보냈지만 저장됐는지 모르는 글. */
+    val tried: List<String> = emptyList(),
+)
 
 /**
  * 장기 기억 관리 시트. 보기·찾기·추가·고치기·지우기를 한 화면에서 한다.
@@ -64,6 +72,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
     LaunchedEffect(client, generation) { state = client.list() }
 
     fun leaveEditor() {
+        if (draft?.tried?.isNotEmpty() == true) generation++
         draft = null
         confirmingDelete = false
         notice = null
@@ -77,8 +86,10 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
         memoryLengthNotice(text)?.let { notice = it; return }
         saving = true
         notice = null
+        // 한 번 보낸 뒤에 읽은 목록에는 그 글이 들어 있을 수 있어, 처음 보낼 때의 목록만 쓴다.
+        val known = if (current.tried.isEmpty()) state.ids() else current.known
         scope.launch {
-            val result = if (current.id == null) client.add(text) else client.update(current.id, text)
+            val result = if (current.id == null) client.add(text, known, current.tried) else client.update(current.id, text)
             saving = false
             when (result) {
                 is MemoryWriteResult.Saved -> {
@@ -95,6 +106,10 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                 is MemoryWriteResult.Rejected -> notice = result.message
                 MemoryWriteResult.SignInRequired -> notice = "서버 주소와 토큰을 확인하세요."
                 MemoryWriteResult.InsecureConnection -> notice = "HTTPS 서버 연결이 필요합니다."
+                MemoryWriteResult.Unconfirmed -> {
+                    if (current.id == null) draft = current.copy(known = known, tried = current.tried + text)
+                    notice = "저장됐는지 확인하지 못했습니다. 연결을 확인하고 다시 저장해 주세요."
+                }
                 else -> notice = "저장하지 못했습니다. 다시 시도해 주세요."
             }
         }
@@ -115,6 +130,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                 }
                 MemoryWriteResult.SignInRequired -> notice = "서버 주소와 토큰을 확인하세요."
                 MemoryWriteResult.InsecureConnection -> notice = "HTTPS 서버 연결이 필요합니다."
+                MemoryWriteResult.Unconfirmed -> notice = "지워졌는지 확인하지 못했습니다. 다시 시도해 주세요."
                 else -> notice = "지우지 못했습니다. 다시 시도해 주세요."
             }
         }
@@ -135,7 +151,10 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
                         memoryLengthNotice(draft?.text?.trim().orEmpty()) == null,
                 )
             } else {
-                SecondaryButton("추가", { draft = MemoryDraft(null, ""); notice = null }, Modifier.weight(1f))
+                SecondaryButton("추가", {
+                    draft = MemoryDraft(null, "")
+                    notice = null
+                }, Modifier.weight(1f))
                 PrimaryButton("닫기", close, Modifier.weight(1.4f))
             }
         },

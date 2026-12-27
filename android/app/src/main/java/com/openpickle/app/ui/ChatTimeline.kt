@@ -22,8 +22,34 @@ internal fun isCurrentConversation(currentConversationId: String?, eventConversa
 /** 서버가 준 시각. 해석할 수 없으면 null. */
 internal fun serverTime(value: String): Instant? = runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
 
+/** 서버의 지금 시각을 어림한다. 폰의 시계는 쓰지 않고, 마지막으로 들은 서버 시각에 그 뒤로 흐른 시간([elapsed], 밀리초)을 더한다. */
+internal class ServerClock(private val elapsed: () -> Long) {
+    private var start: Instant? = null
+
+    fun hear(time: String) {
+        serverTime(time)?.let { start = it.minusMillis(elapsed()) }
+    }
+
+    fun now(): Instant? = start?.plusMillis(elapsed())
+}
+
+/** 오래 끊긴 사이 어림한 서버 시각이 어긋날 수 있는 만큼. */
+private val CLOCK_SLACK = Duration.ofMinutes(1)
+
 /** 아직 쓰는 중이라 서버에 저장되지 않은 답인지. */
 private val ChatBubble.writing get() = !fromUser && !isError && createdAt == null
+
+/** 맨 끝에서 쓰는 중인 답의 id. */
+internal fun answerInProgress(bubbles: List<ChatBubble>): String? = bubbles.lastOrNull()?.takeIf { it.writing }?.id
+
+/**
+ * 맨 아래로 가면 가려질 수 있는, 방금 보낸 글. 보낸 글은 그때 나오던 답([answer])과 승인 카드([cards]) 위에 놓인다.
+ * 그 답 뒤에 다른 글이 오면 null 이고, 다시 맨 아래를 따라가면 된다.
+ */
+internal fun sentAbove(bubbles: List<ChatBubble>, answer: String?, cards: Boolean): ChatBubble? {
+    val last = bubbles.lastOrNull() ?: return null
+    return if (if (last.fromUser) cards else last.id == answer) bubbles.lastOrNull { it.fromUser } else null
+}
 
 /**
  * 글 하나를 서버에 저장되는 순서대로 넣는다. 쓰는 중인 답은 다 쓴 뒤에야 저장되므로 늘 맨 뒤에 남고,
@@ -89,13 +115,25 @@ internal fun confirmSent(
     return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
 }
 
-/** 폰과 서버의 시계가 이만큼까지 어긋나도 보낸 글을 찾는다. */
-private val CLOCK_SLACK = Duration.ofMinutes(2)
+/**
+ * 지금 보내는 글. 폰의 시계는 서버와 어긋날 수 있어, [shown] 에 있는 마지막 서버 시각 뒤에 보낸 것으로 적는다.
+ * 어림한 서버 시각([serverNow])을 알면 그 1분 전부터로 좁혀, 끊긴 사이 다른 기기에서 보낸 같은 글과 섞지 않는다.
+ */
+internal fun newBubble(
+    id: String,
+    text: String,
+    attachments: List<FileDto>,
+    shown: List<ChatBubble>,
+    serverNow: Instant? = null,
+): ChatBubble {
+    val last = shown.mapNotNull { it.createdAt }.maxOrNull()
+    return ChatBubble(id, true, text, attachments = attachments, sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) })
+}
 
 /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
 private fun ChatBubble.landedAs(saved: ChatBubble): Boolean =
     text == saved.text && attachments.map { it.id }.toSet() == saved.attachments.map { it.id }.toSet() &&
-        (sentAt == null || saved.createdAt == null || saved.createdAt >= sentAt - CLOCK_SLACK)
+        (sentAfter == null || saved.createdAt == null || saved.createdAt > sentAfter)
 
 /** 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅에 그리지 않는다. */
 private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
