@@ -204,6 +204,7 @@ def build_task_tools(google: Connector) -> list[Tool]:
             changes=True,
             confirm_after_untrusted=True,
             from_user=("title", "notes", "list"),
+            asked_with=r"할 ?일|목록|추가|등록|넣어|적어|메모",
             optional=True,
         ),
         tool(

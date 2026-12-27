@@ -98,12 +98,13 @@ internal class VoiceInput(private val context: Context) {
         if (finishing) return
         finishing = true
         level = 0f
+        main.removeCallbacks(quietLimit)
         val microphone = microphone
         when {
             // 남은 소리를 마저 넘기고 닫으면 인식기가 마지막 글을 주고 끝난다.
             microphone != null -> microphone.finish()
             recognizing -> recognizer?.stopListening()
-            else -> return conclude.run()
+            else -> return end(complete = true)
         }
         restartLastWordsLimit()
     }
@@ -121,26 +122,23 @@ internal class VoiceInput(private val context: Context) {
     }
 
     /** 바로 듣기를 멈추고, 그때까지 받아쓴 글은 보내지 않고 남긴다. */
-    fun leave(problem: String? = null) {
+    fun leave(problem: String? = null) = end(complete = false, problem)
+
+    private fun end(complete: Boolean, problem: String? = null) {
         if (!listening) return
-        val text = words.text
+        val result = dictated(words, complete, finishing, sendAfter, problem)
         cancel()
-        if (text.isNotEmpty()) onHeard(text, false)
-        problem?.let(onProblem)
+        if (result.text.isNotEmpty()) onHeard(result.text, result.send)
+        result.problem?.let(onProblem)
     }
 
-    private val conclude = Runnable {
-        val text = words.text
-        val send = sendAfter
-        cancel()
-        if (text.isEmpty()) onProblem(voiceProblem(SpeechRecognizer.ERROR_NO_MATCH)) else onHeard(text, send)
-    }
+    private val lastWordsLimit = Runnable { leave() }
 
     private val quietLimit = Runnable { leave("1분 동안 말소리가 없어 받아쓰기를 마쳤습니다.") }
 
     private fun restartQuietLimit() = restart(quietLimit, QUIET_LIMIT_MS)
 
-    private fun restartLastWordsLimit() = restart(conclude, LAST_WORDS_MS)
+    private fun restartLastWordsLimit() = restart(lastWordsLimit, LAST_WORDS_MS)
 
     private fun restart(limit: Runnable, delayMs: Long) {
         main.removeCallbacks(limit)
@@ -191,13 +189,22 @@ internal class VoiceInput(private val context: Context) {
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 
-    private fun recognizeAgain(delayMs: Long) {
+    /** [replay] 면 글이 되지 않은 소리를 다시 들려준다. 직접 듣는 인식기에는 들려줄 소리가 없다. */
+    private fun recognizeAgain(delayMs: Long, replay: Boolean = false) {
         recognizing = false
         main.removeCallbacks(checkReading)
-        words.settle()
-        microphone?.settle()
+        if (replay && microphone != null) words.forgetUnsettled() else settle()
         microphone?.disconnect()
-        if (finishing && microphone?.empty != false) conclude.run() else restart(recognize, delayMs)
+        if (finishing && microphone?.empty != false) return end(complete = !replay || microphone != null)
+        if (!replay && words.missed) words.freeze()
+        restart(recognize, delayMs)
+    }
+
+    private fun settle() {
+        // 파이프를 읽지 않고 알아들었으면 직접 들은 말이다. 그 소리를 다시 들려주면 같은 말이 또 붙는다.
+        val heardItself = words.unsettled && microphone?.wasRead == false
+        words.settle()
+        if (heardItself) microphone?.clear() else microphone?.settle()
     }
 
     private val checkReading = Runnable { if (microphone?.wasRead == false) stopOffering() }
@@ -209,10 +216,10 @@ internal class VoiceInput(private val context: Context) {
 
     private fun letRecognizerListen() {
         firstRoute = Route.OwnMicrophone
-        words.settle()
+        words.freeze()
         microphone?.close()
         microphone = null
-        if (finishing) leave(voiceProblem(SpeechRecognizer.ERROR_CLIENT)) else listenBy(Route.OwnMicrophone)
+        if (finishing) leave() else listenBy(Route.OwnMicrophone)
     }
 
     /**
@@ -231,6 +238,7 @@ internal class VoiceInput(private val context: Context) {
         askKorean(candidate) { korean ->
             if (korean) {
                 if (remember) firstRoute = Route.OnDevice
+                if (finishing) restartLastWordsLimit()
                 words.forgetUnsettled()
                 listenBy(Route.OnDevice, candidate)
             } else otherwise()
@@ -285,8 +293,8 @@ internal class VoiceInput(private val context: Context) {
         override fun onSegmentResults(segment: Bundle) {
             if (!current) return
             hear(segment)
-            words.settle()
-            microphone?.settle()
+            settle()
+            retries = 0
         }
 
         override fun onEndOfSegmentedSession() {
@@ -296,6 +304,7 @@ internal class VoiceInput(private val context: Context) {
         override fun onResults(results: Bundle?) {
             if (!current) return
             hear(results)
+            retries = 0
             // 앱이 녹음하는 동안에는 늦게 이어도 빠지는 말이 없다.
             recognizeAgain(if (microphone == null) 0 else RETRY_MS)
         }
@@ -303,8 +312,7 @@ internal class VoiceInput(private val context: Context) {
         private fun hear(results: Bundle?) {
             val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (!current || heard.isNullOrBlank()) return
-            if (words.hear(heard)) restartQuietLimit()
-            retries = 0
+            if (words.hear(heard) && !finishing) restartQuietLimit()
         }
 
         override fun onRmsChanged(rms: Float) {
@@ -321,7 +329,7 @@ internal class VoiceInput(private val context: Context) {
                 error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
             when {
                 network -> tryOnDevice(remember = false) { leave(voiceProblem(error)) }
-                passing && retries++ < MAX_RETRIES -> recognizeAgain(RETRY_MS)
+                passing && retries++ < MAX_RETRIES -> recognizeAgain(RETRY_MS, replay = true)
                 (quiet || refused) && microphone?.wasRead == false -> stopOffering()
                 quiet -> recognizeAgain(RETRY_MS)
                 else -> {
@@ -437,6 +445,13 @@ private class Microphone(private val record: AudioRecord) {
         poured = waiting
     }
 
+    /** 지금까지의 소리를 다시 들려주지 않는다. */
+    @Synchronized
+    fun clear() {
+        sounds.clear()
+        poured = 0
+    }
+
     /** 마이크를 놓고, 남은 소리를 마저 넘긴 뒤 파이프를 닫는다. */
     fun finish() {
         recording = false
@@ -451,10 +466,25 @@ private class Microphone(private val record: AudioRecord) {
 
 /** 받아쓴 글. 확정된 말 뒤에 아직 바뀔 수 있는 말을 붙인다. */
 internal class DictatedWords {
+    private var before = ""
     private var settled = ""
     private var saying = ""
 
-    val text: String get() = joinWords(settled, saying)
+    /** 소리를 다시 들려주기 전에 들은 말. */
+    private var kept = ""
+
+    private val heard: String get() = joinWords(settled, saying)
+
+    val unsettled: Boolean get() = saying.isNotEmpty()
+
+    /** 지금까지의 글. 다시 듣는 중에는 앞서 들은 말을 따라잡을 때까지 앞서 들은 말을 쓴다. */
+    val text: String get() = joinWords(before, if (heard.length < kept.length) kept else heard)
+
+    /** 다시 들려준 소리까지 끝까지 들은 뒤의 글. */
+    val complete: String get() = joinWords(before, heard)
+
+    /** 다시 들려줬지만 하나도 알아듣지 못했는지. */
+    val missed: Boolean get() = heard.isEmpty() && kept.isNotEmpty()
 
     /** 앞서 들은 것과 다르면 true. */
     fun hear(words: String): Boolean {
@@ -465,13 +495,46 @@ internal class DictatedWords {
 
     /** 최종 결과를 비워 보내는 인식기가 있어, 마지막으로 들은 말을 확정한다. */
     fun settle() {
-        settled = text
+        settled = heard
         saying = ""
     }
 
+    /** 확정되지 않은 말을 처음부터 다시 듣는다. */
     fun forgetUnsettled() {
+        if (heard.length >= kept.length) {
+            before = joinWords(before, settled)
+            settled = ""
+            kept = saying
+        }
         saying = ""
     }
+
+    /** 더 다시 듣지 않는다. 지금까지의 글을 확정한다. */
+    fun freeze() {
+        before = text
+        settled = ""
+        saying = ""
+        kept = ""
+    }
+}
+
+internal data class Dictated(val text: String, val send: Boolean, val problem: String?)
+
+/** 받아쓰기를 마칠 때 남길 글과 안내. 끝까지 옮긴 글만 보내고, 덜 옮겼으면 사용자가 확인하고 보내게 한다. */
+internal fun dictated(words: DictatedWords, complete: Boolean, finishing: Boolean, send: Boolean, problem: String?): Dictated {
+    val whole = complete && !words.missed
+    val text = if (whole) words.complete else words.text
+    return Dictated(
+        text = text,
+        send = whole && send && text.isNotEmpty(),
+        problem = when {
+            problem != null -> problem
+            whole -> if (text.isEmpty()) voiceProblem(SpeechRecognizer.ERROR_NO_MATCH) else null
+            !finishing -> null
+            text.isEmpty() -> "말을 글로 옮기지 못했습니다. 다시 눌러 주세요."
+            else -> "말을 끝까지 옮기지 못했을 수 있습니다. 글을 확인하고 보내 주세요."
+        },
+    )
 }
 
 /** 16비트 소리의 크기를 0~1 로 바꾼다. 조용한 방은 0, 가까이서 하는 말은 1 에 가깝다. */
