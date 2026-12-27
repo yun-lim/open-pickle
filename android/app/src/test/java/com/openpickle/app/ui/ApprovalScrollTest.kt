@@ -23,6 +23,15 @@ class ApprovalScrollTest {
     }
 
     @Test
+    fun `보내자마자 온 카드는 따라가기를 멈추지 않고, 보낼 때 이미 있던 카드만 붙든다`() {
+        assertFalse(holdAfterSending(pending = emptySet(), shown = emptySet()))
+        assertFalse(holdAfterSending(pending = setOf("mail"), shown = emptySet()))
+        assertTrue(holdAfterSending(pending = setOf("mail"), shown = setOf("mail")))
+        // 끝난 카드 대신 새 카드가 왔다.
+        assertFalse(holdAfterSending(pending = setOf("event"), shown = setOf("mail")))
+    }
+
+    @Test
     fun `카드의 버튼이 화면 아래로 내려가 있으면 보이는 것으로 치지 않는다`() {
         // 에뮬레이터에서 카드가 목록의 아래 여백에만 걸려 있던 자리다.
         assertFalse(cardInView(offset = 996, size = 637, end = 996))

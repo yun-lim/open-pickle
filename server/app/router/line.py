@@ -126,9 +126,14 @@ class ModelLine:
         self._answers: set[_Answer] = set()
 
     async def stream(
-        self, send: Callable[[], AsyncIterator[T]], clock: asyncio.Timeout | None = None
+        self,
+        send: Callable[[], AsyncIterator[T]],
+        clock: asyncio.Timeout | None = None,
+        received: list[T] | None = None,
     ) -> AsyncIterator[T]:
         """차례가 오면 send() 로 보내고 받은 조각을 돌려준다. clock 은 기다리는 동안 멈춘다.
+
+        채팅이 아니면 다 받은 뒤에 넘긴다. 그 전에 그만 읽어도 received 에는 그때까지 받은 조각이 남는다.
 
         답은 따로 도는 태스크가 끝까지 읽는다. 그래서 받는 쪽이 늦게 읽거나, 읽다가 모델을 또 부르거나, 그만
         읽어도 자리가 묶이지 않는다.
@@ -143,7 +148,8 @@ class ModelLine:
             began = loop.time()
             chunks: asyncio.Queue[T | None] = asyncio.Queue()
             place.cut = False
-            place.reader = asyncio.create_task(self._read(place, send, chunks))
+            whole: list[T] = [] if received is None else received
+            place.reader = asyncio.create_task(self._read(place, send, chunks, whole))
             place.reader.add_done_callback(lambda _, chunks=chunks: chunks.put_nowait(None))
             try:
                 while (chunk := await chunks.get()) is not None:
@@ -162,11 +168,15 @@ class ModelLine:
                 clock.reschedule(when + loop.time() - began)
 
     async def _read(
-        self, place: _Place, send: Callable[[], AsyncIterator[T]], chunks: asyncio.Queue[T | None]
+        self,
+        place: _Place,
+        send: Callable[[], AsyncIterator[T]],
+        chunks: asyncio.Queue[T | None],
+        whole: list[T],
     ) -> None:
         _place.set(place)
         # 채팅이 아니면 끊고 처음부터 다시 받을 수 있으므로 다 받은 뒤에 넘긴다. 도중에 보여 줄 사람도 없다.
-        whole: list[T] = []
+        whole.clear()
         try:
             await self.take_turn(place)
             async with aclosing(send()) as answer:

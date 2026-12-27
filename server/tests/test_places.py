@@ -440,6 +440,84 @@ def redact(text: str) -> str:
     return text.replace(PASSWORD, "[볼트 값 숨김]")
 
 
+# --- 주소와 이름을 붙인 글 ---
+
+
+def osm(name, kind, latitude, category="highway"):
+    return {
+        **GANGNAM_BUS_STOP, "osm_type": "way", "osm_id": round(latitude * 10_000), "name": name,
+        "category": category, "type": kind, "lat": str(latitude), "lon": "126.6881", "display_name": f"{name}, 파주시, 대한민국",
+    }
+
+
+ROAD = osm("회동길", "unclassified", 37.7119)
+REST_AREA = osm("파주출판도시 자유로휴게소", "services", 37.6994)
+HOTEL = osm("지지향", "hotel", 37.7095, "tourism")
+OFFICE = osm("출판회관", "office", 37.7101, "building")
+
+
+@pytest.mark.parametrize(
+    ("text", "answers", "found"),
+    [
+        (
+            "경기 파주시 회동길 파주출판도시",
+            {"경기 파주시 회동길": [ROAD], "경기 파주시 파주출판도시": [REST_AREA]},
+            "회동길",
+        ),
+        (
+            "경기 파주시 회동길 지지향",
+            {"경기 파주시 회동길": [ROAD], "경기 파주시 지지향": [REST_AREA, HOTEL]},
+            "지지향",
+        ),
+        ("경기 파주시 회동길 145 2층 회의실", {"경기 파주시 회동길 145": [ROAD, OFFICE]}, "출판회관"),
+        (
+            "경기 파주시 회동길 999 지지향",
+            {"경기 파주시 회동길 999": [ROAD], "경기 파주시 지지향": [HOTEL]},
+            "지지향",
+        ),
+        ("회동길 파주출판도시", {"파주출판도시": [REST_AREA]}, "파주출판도시 자유로휴게소"),
+    ],
+)
+async def test_an_address_joined_with_a_name_is_looked_up_in_parts(text, answers, found):
+    fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"], **answers})
+    payload = await make_places(fake).directions("서울역", text)
+    assert payload["destination"]["name"] == found
+    assert ("approximate" in payload["destination"]) is (found == "회동길")
+    assert payload["supported"] is True
+
+
+async def test_a_place_search_says_when_only_a_part_was_found():
+    fake = FakeMaps({"경기 파주시 회동길": [ROAD]})
+    payload = await make_places(fake).search("경기 파주시 회동길 파주출판도시")
+    assert [place["name"] for place in payload["results"]] == ["회동길"]
+    assert "나눠 찾은 결과" in payload["message"]
+    assert "message" not in await make_places(fake).search("경기 파주시 회동길")
+
+
+async def test_two_places_known_only_by_the_same_road_have_no_travel_time():
+    fake = FakeMaps({
+        "경기 파주시 회동길": [ROAD],
+        "경기 파주시 회동길 145": [osm("회동길", "residential", 37.7068)],
+    })
+    with pytest.raises(PlaceError, match="'회동길' 라는 길로만"):
+        await make_places(fake).directions(
+            "경기 파주시 회동길 145 아시아출판문화정보센터", "경기 파주시 회동길 파주출판도시"
+        )
+    assert fake.osrm_paths == []
+
+
+async def test_a_place_that_is_found_or_has_no_address_is_looked_up_once():
+    joined = "경기 파주시 회동길 145 지지향"
+    fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"], joined: [HOTEL]})
+    await make_places(fake).directions("서울역", joined)
+    assert fake.nominatim_queries() == ["서울역", joined]
+
+    fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"]})
+    with pytest.raises(PlaceError, match="찾지 못했습니다"):
+        await make_places(fake).directions("서울역", "경기 파주시 파주출판도시")
+    assert fake.nominatim_queries() == ["서울역", "경기 파주시 파주출판도시"]
+
+
 # --- 쿼리 해석 ---
 
 
@@ -946,6 +1024,59 @@ async def test_directions_walk_and_bike_use_matching_profiles(mode, profile, kak
     assert payload["supported"] is True
 
 
+@pytest.mark.parametrize(
+    ("times", "expected"),
+    [
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20"},
+            "실시간 교통을 뺀 추정: 11:00 출발 + 이동 32분 = 11:32 예상 도착, 11:20 보다 12분 늦음. "
+            "제때 가려면 막히지 않아도 12분 이른 10:48 에는 출발",
+        ),
+        (
+            {"leave_at": "2027-01-18(월) 11:00", "arrive_by": "2027-01-18T04:00:00+00:00"},
+            "실시간 교통을 뺀 추정: 11:00 출발 + 이동 32분 = 11:32 예상 도착, "
+            "13:00 까지 1시간 28분 여유(막히면 줄어듦)",
+        ),
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:32"},
+            "실시간 교통을 뺀 추정: 11:00 출발 + 이동 32분 = 11:32 예상 도착, "
+            "11:32 까지 0분 여유(막히면 줄어듦)",
+        ),
+        (
+            {"arrive_by": "2027-01-18T06:30"},
+            "실시간 교통을 뺀 추정: 06:30 에 제때 가려면 막히지 않아도 05:58 에는 출발",
+        ),
+        (
+            {"leave_at": "2027-01-18T23:40"},
+            "실시간 교통을 뺀 추정: 23:40 출발 + 이동 32분 = 01-19 00:12 예상 도착",
+        ),
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20", "mode": "walk"},
+            "추정: 11:00 출발 + 이동 32분 = 11:32 예상 도착, 11:20 보다 12분 늦음. "
+            "제때 가려면 12분 이른 10:48 에는 출발",
+        ),
+        (
+            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20", "mode": "transit"},
+            "이동 시간을 몰라 제때 도착하는지 계산하지 못함. 어림한 시간도 적지 않는다",
+        ),
+        ({}, None),
+    ],
+)
+async def test_directions_counts_the_arrival_for_the_model(times, expected):
+    _, tool = build_places_tools(client=make_places())
+    result = await tool.handler({"origin": "파주 운정", "destination": "신촌 세브란스병원", **times})
+    assert json.loads(result).get("arrival") == expected
+
+
+@pytest.mark.parametrize("value", ["2027-01-18", "11:00", "오전 11시", 11])
+async def test_directions_asks_again_for_a_time_it_cannot_read(value):
+    fake = FakeMaps()
+    _, tool = build_places_tools(client=make_places(fake))
+    with pytest.raises(ToolError, match="leave_at 은 2027-01-18T11:00 형식"):
+        await tool.handler({"origin": "서울역", "destination": "세브란스병원", "leave_at": value})
+    assert fake.requests == []
+
+
 async def test_directions_transit_reports_unsupported_without_fake_estimates():
     fake = FakeMaps()
     payload = await make_places(fake).directions("서울역", "부산역", "transit")
@@ -956,6 +1087,7 @@ async def test_directions_transit_reports_unsupported_without_fake_estimates():
         assert key not in payload
     assert "OSRM" in payload["message"] and "대중교통" in payload["message"]
     assert "지어내지 않고" in payload["message"]
+    assert "아는 노선이나 어림한 시간을 덧붙이지 말고" in payload["message"]
     assert "/-/transit" in payload["map_links"]["naver_directions"]
     assert "/link/by/traffic/" in payload["map_links"]["kakao_directions"]
     # 대중교통은 OSRM 을 부르지 않는다(추정치를 만들지 않는다).
@@ -1291,7 +1423,9 @@ def test_registry_registers_places_and_directions_as_low_risk_untrusted_tools():
     assert directions.returns_untrusted is True
     assert registry.returns_untrusted("directions") is True
     assert directions.spec.parameters["required"] == ["origin", "destination"]
-    assert set(directions.spec.parameters["properties"]) == {"origin", "destination", "mode"}
+    assert set(directions.spec.parameters["properties"]) == {
+        "origin", "destination", "mode", "leave_at", "arrive_by"
+    }
     assert directions.spec.parameters["properties"]["mode"]["enum"] == [
         "drive",
         "walk",

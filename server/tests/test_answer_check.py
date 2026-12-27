@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -18,15 +19,18 @@ from app.answer_check import (
     find_claim,
     find_doubts,
     only_announces,
+    with_right_links,
 )
 from app.router import ToolSpec
 from app.schemas import RiskLevel
+from app.store import MAIN_CONVERSATION_ID
 from app.tools.addresses import KnownAddresses, find_addresses
 from app.tools.registry import Tool
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
+from .test_background_jobs import START, assistant, messages, wait_for_job  # noqa: F401
 from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
@@ -350,6 +354,69 @@ def test_links_are_compared_with_what_was_read():
     ]
 
 
+NEWS = "https://n.news.naver.com/article/001/0016521976?sid=100"
+WIRE = "https://www.yna.co.kr/view/AKR20261227001200001"
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [
+        (f"[제목]({NEWS.replace('1976', '1967')}) 입니다", f"[제목]({NEWS}) 입니다"),
+        (f"출처: {WIRE.replace('1200001', '120001')}.", f"출처: {WIRE}."),
+        (f"출처: {WIRE.replace('view', 'veiw')}", f"출처: {WIRE}"),
+        # 이름이 비슷한 가짜 사이트로 바꾸지 않는다.
+        ("https://www.paypal.com/login", None),
+        # 쪽 번호와 날짜가 다르면 다른 페이지일 수 있다.
+        ("https://a.kr/list?page=3", None),
+        ("https://a.kr/20261228", None),
+        # 비슷한 주소가 둘이면 어느 쪽인지 모른다.
+        ("https://shop.kr/p/12345678903", None),
+        # 맞게 적은 것이 따로 있으면 다른 글을 가리킨 것이다.
+        (f"{NEWS} , {NEWS.replace('1976', '1975')}", None),
+        (f"{NEWS.replace('1976', '1234')}", None),
+        (f"`{NEWS.replace('1976', '1967')}`", None),
+        (NEWS, None),
+    ],
+)
+def test_a_miscopied_link_becomes_the_one_that_was_read(answer, right):
+    known = KnownAddresses()
+    known.add_text(
+        f'{{"links": [{{"url": "{NEWS}"}}, {{"url": "{WIRE}"}}]}} https://a.kr/list?page=2 '
+        "https://a.kr/20261227 https://shop.kr/p/12345678901 https://shop.kr/p/12345678902 "
+        "https://www.paypall.com/login"
+    )
+    assert with_right_links(answer, known) == (right or answer)
+
+
+@pytest.mark.parametrize("in_job", [False, True])
+def test_a_miscopied_link_is_fixed_without_asking_the_model_again(assistant, in_job):  # noqa: F811
+    async def search(arguments):
+        return f'{{"results": [{{"title": "예산안", "url": "{NEWS}"}}]}}'
+
+    wrong = NEWS.replace("1976", "1967")
+    call = {"index": 0, "id": "call_1", "function": {"name": "web_search", "arguments": "{}"}}
+    look = sse(
+        {"choices": [{"delta": {"content": "오늘은 27일입니다."}}]},
+        {"choices": [{"delta": {"tool_calls": [call]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+    steps = [look, text_reply(f"예산안이 통과됐습니다. [기사]({wrong})")]
+    client, *sent = assistant([START, text_reply("시작했어요")] if in_job else steps, steps)
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("web_search", "검색"), RiskLevel.LOW, search, returns_untrusted=True)
+    )
+    answer = f"예산안이 통과됐습니다. [기사]({NEWS})"
+    text, _ = ask(client, "예산안 소식 알려 줘")
+    if in_job:
+        wait_for_job(client, "completed")
+        text = messages(client, MAIN_CONVERSATION_ID)[-1]
+        # 툴을 부르기 전에 한 말은 맡긴 일의 답이 아니다.
+        assert text.endswith(answer) and "27일" not in text
+    else:
+        assert text == f"오늘은 27일입니다.\n\n{answer}"
+    assert len(sent[in_job]) == 2
+
+
 def test_a_front_page_is_not_a_source_unless_that_site_was_read():
     known = KnownAddresses()
     known.add_text("https://www.law.go.kr/법령/민법")
@@ -586,6 +653,36 @@ def test_an_empty_answer_after_forcing_falls_back_to_the_first_one(deepseek):  #
         ("오늘 서울에 눈이 온다고 알림을 보냈습니다.", False),
         ("비 예보가 있어 말씀하신 시각에 맞춰 알림을 보냈습니다.", False),
         ("요청에 따라 알림을 보냈습니다.", False),
+        ("강남역에 도착할 시간이라 알림을 보냈습니다.", False),
+        ("조건에 맞아 알림을 보냈습니다.", False),
+        ("주식 시장에 변동이 생겨 알림을 보냈습니다.", False),
+        ("메일로 온 청구서 납부일이라 알림을 보냈습니다.", False),
+        ("단체방에 올라온 모임 시간이라 알림을 보냈습니다.", False),
+        ("냉장고에 우유가 떨어져 알림을 보냈습니다.", False),
+        ("오늘 서울에 비가 와 알림을 보냈습니다.", False),
+        ("통장에 돈이 들어와 알림을 보냈습니다.", False),
+        ("주차장에 자리가 나서 알림을 보냈습니다.", False),
+        ("회사에 늦지 않게 알림을 보냈습니다.", False),
+        ("일정에 맞게 알림을 보냈습니다.", False),
+        ("날씨와 함께 알림을 보냈습니다.", False),
+        ("고객사에 알림을 보냈습니다.", True),
+        ("고객사에 회의 알림을 보냈습니다.", True),
+        ("고객사에 푸시 알림을 보냈습니다.", True),
+        ("고객사에 바로 알림을 보냈습니다.", True),
+        ("고객사에 방금 알림을 보냈습니다.", True),
+        ("학교에 결석 알림을 보냈습니다.", True),
+        ("관리사무소에 누수 알림을 보냈습니다.", True),
+        ("고객사에 3시에 알림을 보냈습니다.", True),
+        ("단톡방에 오는 토요일 모임 알림을 보냈습니다.", True),
+        ("고객사에 경고 알림을 보냈습니다.", True),
+        ("고객사에 청구서 알림을 보냈습니다.", True),
+        ("고객사에 정기 점검 알림을 보냈습니다.", True),
+        ("고객사에 내일 3시 회의 알림을 보냈습니다.", True),
+        ("고객사에 내일 오후 3시 정기 회의 알림을 보냈습니다.", True),
+        ("고객사에 할 일 알림을 보냈습니다.", True),
+        ("비가 와서 학교에 결석 알림을 보냈습니다.", True),
+        ("메일로 온 청구서 납부일이라 고객사에도 알림을 보냈습니다.", True),
+        ("메일로 온라인 회의 알림을 보냈습니다.", True),
         ("엄마에게 알림을 보냈습니다.", True),
         ("엄마에게도 알림을 보냈습니다.", True),
         ("팀 슬랙에 알림을 보냈습니다.", True),
@@ -606,6 +703,14 @@ def test_a_notice_may_say_it_was_sent(text, doubted):
     doubts = find_doubts(text, False, known, is_notice=True)
     assert bool(doubts) is doubted
     assert f"알림을 보냈습니다. {NOT_RUN} 일정" not in doubts.settle(text)
+
+
+@pytest.mark.parametrize("letters", ["가", "에", "폰에", "메일로", "알림을"])
+def test_a_long_notice_without_spaces_is_checked_quickly(letters):
+    text = (letters * 8000)[:8000] + "알림을 보냈습니다."
+    start = time.perf_counter()
+    find_doubts(text, False, KnownAddresses(), is_notice=True).settle(text)
+    assert time.perf_counter() - start < 0.5
 
 
 def test_what_was_not_done_comes_first_and_what_was_not_looked_up_comes_last():

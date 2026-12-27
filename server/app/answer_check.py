@@ -44,7 +44,7 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
-_TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|께)(?:도|만|는)?\s")
+_TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
 # "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
 _TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
 _NOT_AN_OWNER = re.compile(
@@ -52,15 +52,23 @@ _NOT_AN_OWNER = re.compile(
 )
 _TO_CHANNEL = re.compile(
     r"(?:슬랙|단체방|단톡방|채팅방|대화방|톡방|가족방|카톡|카카오톡|채팅|채널|그룹|밴드|디스코드|텔레그램|게시판|메신저|"
-    r"메일|문자)(?:에|으로|로)(?:도|만|는)?\s"
+    r"메일|문자)(?:에|으로|로)(?:도|만|는)?\s+"
+    # "메일로 온 청구서" 는 보낸 곳이 아니라 받은 곳이다.
+    r"(?!\s|(?:온|오는|들어온|도착한|받은|받으신|올라온|남긴|적힌|나온|있는|있던)\s)"
 )
-_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?\s+(?!따라|맞[춰추]|대해|대한|관해|관한|의해|앞서|비해)")
+_TO_PLACE = re.compile(
+    r"(\S+)에(?:도|만|는)?\s+(?!따라|맞[아추춰게]|늦지|적힌|도달|해당|대해|대한|관해|관한|의해|앞서|비해)"
+)
 _NOT_A_PLACE = re.compile(
     r"(?:\d(?:시|분|초|일|월|년|주)|시간|시각|정각|정오|자정|아침|점심|저녁|밤|낮|새벽|오전|오후|요일|주말|[평휴생당]일|"
     r"기념일|날|때|전|후|뒤|이번|제때|동안|사이|중|때문|덕분|폰|^반)$"
 )
-# "서울에 눈이 온다고", "비 예보가 있어" 처럼 알린 내용이나 까닭이 끝나는 곳
-_CLAUSE_END = re.compile(r"(?:[다라자냐]고|있어|[어아해]서|니|므로|며|면|는데|지만|,)\s")
+# "서울에 눈이 온다고", "강남역에 도착할 시간이라", "시장에 변동이 생겨" 처럼 알린 내용이나 까닭이 끝나는 곳
+_CLAUSE_END = re.compile(
+    r"(?:[다라자냐]고|[이때]라|있어|[아어해와나셔]서|[이가] \S*[아어여해돼와겨져려]|도록|니|므로|며|면|는데|지만|,)\s"
+)
+# 띄어쓰기 없는 긴 글에서 느려지지 않게, 알림 앞의 말은 이만큼만 본다.
+_BEFORE_NOTICE_CHARS = 200
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
 _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
@@ -89,7 +97,7 @@ _IN_GIVEN_TEXT = re.compile(
 _NOT_A_SEARCH = frozenset(("get_current_time", "calculate"))
 # 지난 기록이 아니라 바깥을 보는 툴. 이것만 부르고 기록에 없다고 할 수는 없다.
 _OUTSIDE = frozenset(
-    ("web_search", "places_search", "directions", "get_weather")
+    ("web_search", "places_search", "directions", "get_weather", "about_me")
     + ("browser_open_url", "browser_visit", "browser_look", "browser_act")
 )
 # 오류로 끝났으면 찾아본 것이 아니다. 페이지나 파일은 열지 못한 것도 못 찾았다는 말의 근거가 된다.
@@ -173,7 +181,7 @@ class Doubts:
     def settle(self, answer: str) -> str:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
         for link in self.links:
-            answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
+            answer = re.sub(rf"{_only(link)}\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
             # 알림에는 앞부분만 보이므로 맨 앞에 적고, 했다고 한 문장마다 표시한다.
             if self.unsure:
@@ -185,6 +193,21 @@ class Doubts:
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         return answer
+
+
+def with_right_links(answer: str, known: KnownAddresses) -> str:
+    """한두 글자 잘못 옮긴 링크를 실제로 본 주소로 바꾼다. 그 주소가 답에 따로 있으면 다른 페이지를 말한 것이다."""
+    written = dict.fromkeys(find_addresses(_CODE.sub(" ", answer)))
+    for link in written:
+        right = None if known.seen(link) else known.meant(link)
+        if right and right not in written:
+            answer = re.sub(_only(link), lambda _, right=right: right, answer)
+    return answer
+
+
+def _only(link: str) -> str:
+    """더 긴 주소의 앞부분이 아니라 이 주소만 찾는 식."""
+    return rf"{re.escape(link)}(?![\w/?&=%#-])"
 
 
 def without_unseen(answer: str) -> str:
@@ -273,6 +296,7 @@ def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
 
 def _to_someone_else(before: str) -> bool:
     """'알림을 보냈습니다' 앞의 말에 사용자가 아닌 사람이나 다른 곳이 있는지."""
+    before = before[-_BEFORE_NOTICE_CHARS:]
     if _TO_PERSON.search(before) or _TO_CHANNEL.search(before):
         return True
     for owner, joined in _TO_PHONE.findall(before):
