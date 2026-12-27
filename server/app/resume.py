@@ -34,8 +34,8 @@ _JOB_ID = re.compile(r"\bjob_id: (task_\w+)")
 class EarlierWork:
     """끊기기 전에 이 부탁으로 한 일."""
 
-    # 바꾼 일, 됐는지 모르는 일, 그 일을 한 툴이 하지 못한 일, 사용자가 승인하지 않은 일. 읽기만 한 것과, 하지 못하기만
-    # 한 것은 다시 하면 되므로 넣지 않는다.
+    # 바꾼 일, 됐는지 모르는 일, 그 일을 한 툴이 하지 못한 일, 승인받았지만 하지 못한 일, 사용자가 승인하지 않은 일.
+    # 읽기만 한 것과, 승인 없이 부른 툴이 하지 못하기만 한 것은 다시 하면 되므로 넣지 않는다.
     outcomes: tuple[ToolOutcome, ...] = ()
     # 이어서 답할 때 부르지 못하게 할 툴
     used: frozenset[str] = frozenset()
@@ -54,6 +54,8 @@ class EarlierWork:
     answer: s.ChatMessage | None = None
     # 예약 실행이면 스케줄의 id 와, 사용자가 "지금 실행"을 눌렀는지
     schedule: tuple[str, bool] | None = None
+    # 조건부 알림의 조건을 확인한 결과로 툴이 돌려준 글
+    condition: str = ""
 
     @property
     def changed(self) -> frozenset[str]:
@@ -93,7 +95,7 @@ class EarlierWork:
         if doubtful := self.doubtful(tools):
             lines.append(
                 f"- 됐는지 모르는 일: {doubtful}. 이미 됐을 수 있어 다시 하지 않는다. 됐는지 확인하지 못했으니 직접 "
-                "확인해 달라고 첫 문장에 적는다."
+                "확인해 보고, 안 됐으면 다시 말해 달라고 첫 문장에 적는다."
             )
         if failed := self.failed(tools):
             lines.append(f"- 해 봤지만 하지 못한 일: {failed}. 그 뒤에 다시 해서 된 것이 아니면 못 했다고 적는다.")
@@ -149,6 +151,7 @@ async def earlier_work(
     outcomes: list[ToolOutcome] = []
     recorded: set[str | None] = set()
     schedule: tuple[str, bool] | None = None
+    condition = ""
     runs = 0
     # 툴은 하나씩 부르므로, 끝난 기록이 없는 것은 서버가 꺼질 때 하던 하나뿐이다.
     running = ""
@@ -167,6 +170,7 @@ async def earlier_work(
             running = ""
         elif action == TOOL_EXECUTED:
             running = ""
+            condition = detail.get("condition", condition)
             ok, approval_id = bool(detail.get("ok")), detail.get("approval_id")
             recorded.add(approval_id)
             outcomes.append(
@@ -209,7 +213,7 @@ async def earlier_work(
         # 하려던 것(target)은 적어 두지 않아 알 수 없다.
         replace(o, target="" if o.name in used else None)
         for o in outcomes
-        if o.name in used or o.denied
+        if o.name in used or o.denied or (o.approval_id and not o.ok)
     ]
     return EarlierWork(
         outcomes=tuple(kept),
@@ -222,7 +226,14 @@ async def earlier_work(
         request=next((m for m in messages if m.role == "user"), None),
         answer=next((m for m in messages if m.role == "assistant"), None),
         schedule=schedule,
+        condition=condition,
     )
+
+
+async def schedule_of(store: Store, task_id: str) -> str | None:
+    """예약 실행의 태스크면 그 스케줄의 id."""
+    log = await store.task_log(task_id)
+    return next((str(d["schedule_id"]) for action, d in log if action == SCHEDULE_STARTED), None)
 
 
 def _acts(tools: ToolRegistry, name: str) -> bool:

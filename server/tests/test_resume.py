@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from datetime import timedelta
+from functools import partial
 
 import pytest
 
@@ -379,6 +380,120 @@ def test_one_broken_answer_does_not_keep_the_server_from_starting(assistant, mon
     assert wait_for_task(client, task_id, "failed")["error"] == main.INTERRUPTED
 
 
+# --- 승인 카드가 떠 있을 때 다시 켠 경우 ---
+
+
+def waiting_card(client, text="우유 추가하고 메일 보내고 저장해 줘"):
+    """승인 카드가 뜰 때까지 답하게 한 뒤 다시 켠다. (태스크 id, 승인 id) 를 돌려준다."""
+    task_id = chat(client, text)["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    restart(client)
+    return task_id, approval_id
+
+
+def answers(client):
+    return [n for n in notices(client) if n[0] != "승인이 필요해요"]
+
+
+@pytest.mark.parametrize("restarts", [1, 3])
+def test_the_rest_is_answered_after_an_approval_from_before_the_restart(
+    assistant, monkeypatch, restarts
+):
+    monkeypatch.setattr(main, "RESUME_WITHIN", timedelta(0))
+    client, sent = assistant(
+        tool_reply("add"),
+        tool_reply("mail"),
+        tool_reply("add"),
+        tool_reply("mail"),
+        tool_reply("save"),
+        text_reply("셋 다 했습니다"),
+    )
+    added = counting_tool(client, "add", changes=True)
+    mailed = counting_tool(client, "mail", "보낸 메일 번호 7", risk=RiskLevel.HIGH)
+    saved = counting_tool(client, "save", changes=True)
+    task_id, approval_id = waiting_card(client)
+    for _ in range(restarts - 1):
+        restart(client)
+    assert mailed == [] and len(sent) == 2
+    decide(client, approval_id, "approve")
+    result = wait_for_task(client, task_id, "completed")["result"]
+    assert result == "셋 다 했습니다\n\n[실행 기록]\n✅ mail: 승인 후 실행됨"
+    assert (len(added), len(mailed), len(saved)) == (1, 1, 1)
+    assert "이미 한 일: add, mail." in note_of(sent[2])
+    assert "보낸 메일 번호 7" in sent[2]["messages"][-1]["content"]
+    assert len(answers(client)) == 1
+    assert messages(client, MAIN_CONVERSATION_ID)[1:] == [result]
+    assert client.get("/api/v1/approvals").json()["items"] == []
+
+
+def test_an_approved_action_that_failed_after_the_restart_is_told(assistant):
+    client, sent = assistant(
+        tool_reply("mail"), tool_reply("save"), text_reply("저장만 했습니다")
+    )
+
+    async def fail(arguments):
+        raise ToolError("받는 사람이 없습니다")
+
+    add_tool(client, "mail", fail, risk=RiskLevel.HIGH)
+    saved = counting_tool(client, "save", changes=True)
+    task_id, approval_id = waiting_card(client)
+    decide(client, approval_id, "approve")
+    error = wait_for_task(client, task_id, "failed")["error"]
+    assert "mail" in error and "받는 사람이 없습니다" in error and len(saved) == 1
+    assert "해 봤지만 하지 못한 일: mail." in note_of(sent[1])
+    answer = messages(client, MAIN_CONVERSATION_ID)[-1]
+    assert answer.startswith("저장만 했습니다") and "⚠️ mail: 실패" in answer
+    assert answers(client) == [("답하지 못했어요", error)]
+
+
+def test_an_unknown_result_after_the_restart_is_told_and_not_resumed(assistant):
+    client, sent = assistant(tool_reply("add"), tool_reply("mail"), text_reply("끝"))
+    counting_tool(client, "add", changes=True)
+    ran = []
+
+    async def lost(arguments):
+        ran.append(arguments)
+        raise ConnectionError("응답 끊김")
+
+    add_tool(client, "mail", lost, risk=RiskLevel.HIGH)
+    task_id, approval_id = waiting_card(client)
+    decide(client, approval_id, "approve")
+    error = wait_for_task(client, task_id, "failed")["error"]
+    assert "미확인" in error and "끊기기 전에 한 일: add." in error
+    assert answers(client) == [("답하지 못했어요", error)]
+    restart(client)
+    assert len(ran) == 1 and len(sent) == 2 and len(answers(client)) == 1
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_a_denial_after_the_restart_ends_only_what_needs_it(assistant, optional):
+    client, sent = assistant(tool_reply("page"), tool_reply("page"), text_reply("없이 답합니다"))
+    opened = counting_tool(client, "page", risk=RiskLevel.MEDIUM, optional=optional)
+    task_id, approval_id = waiting_card(client)
+    decide(client, approval_id, "reject")
+    if optional:
+        result = wait_for_task(client, task_id, "completed")["result"]
+        assert result.startswith("없이 답합니다") and "page: 승인하지 않아 하지 않음" in result
+    else:
+        assert "거절" in wait_for_task(client, task_id, "canceled")["error"]
+        assert answers(client) == [] and len(sent) == 1
+    assert opened == []
+
+
+def test_an_answer_cut_off_again_at_an_approval_tells_what_was_done(assistant):
+    client, sent = assistant(tool_reply("slow"), tool_reply("mail"), text_reply("끝"))
+    mailed = counting_tool(client, "mail", risk=RiskLevel.HIGH)
+    ran, _ = add_gate(client)
+    task_id = cut_off(client, ran)
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    restart(client)
+    decide(client, approval_id, "approve")
+    error = wait_for_task(client, task_id, "failed")["error"]
+    assert error == f"{main.INTERRUPTED_TWICE} 끊기기 전에 한 일: mail."
+    assert answers(client) == [("답하지 못했어요", error)]
+    assert len(mailed) == 1 and len(sent) == 2
+
+
 # --- 예약 실행 ---
 
 
@@ -439,6 +554,88 @@ def test_a_schedule_deleted_before_the_restart_is_not_run(assistant):
     restart(client)
     wait_for_task(client, task_id, "failed")
     assert notices(client) == [] and len(sent) == 1
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_schedule_goes_on_after_an_approval_from_before_the_restart(assistant, decision):
+    client, _ = assistant(tool_reply("mail"), text_reply("메일을 보냈습니다"))
+    mailed = counting_tool(client, "mail", risk=RiskLevel.HIGH)
+    schedule_id = create_schedule(client, title="브리핑", prompt="메일 보내 줘")["id"]
+    task_id = client.post(f"{SCHEDULES_URL}/{schedule_id}/run").json()["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    restart(client)
+    assert client.get(f"{SCHEDULES_URL}/{schedule_id}").json()["last_status"] == "running"
+    decide(client, approval_id, decision)
+    if decision == "approve":
+        assert "메일을 보냈습니다" in wait_for_schedule(client, schedule_id, "completed")["last_result"]
+    else:
+        wait_for_schedule(client, schedule_id, "failed")
+    assert len(mailed) == (decision == "approve")
+    [(title, body)] = answers(client)
+    assert title == "스케줄 · 브리핑" and ("거절" in body) == (decision == "reject")
+
+
+def hold(monkeypatch, owner, name, when=lambda *args, **kwargs: True):
+    """name 을 부르면 끝나지 않게 붙잡는다. (부른 횟수, 되돌리는 함수) 를 돌려준다."""
+    held, original = [], getattr(owner, name)
+
+    async def wait(*args, **kwargs):
+        if when(*args, **kwargs):
+            held.append(True)
+            await asyncio.Event().wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, wait)
+    return held, lambda: monkeypatch.setattr(owner, name, original)
+
+
+@pytest.mark.parametrize("status", ["met", "not_met"])
+@pytest.mark.parametrize("cut", ["before_completed", "before_shown", "before_finished"])
+def test_a_written_result_is_announced_as_its_schedule_would(assistant, monkeypatch, cut, status):
+    """답을 쓴 뒤 알리기 전에 꺼졌으면 다시 실행하지 않고, 조건이 맞을 때만 한 번 알린다."""
+    if cut == "before_finished" and status == "met":
+        pytest.skip("알림과 끝 표시는 함께 저장한다")
+    client, sent = assistant(
+        tool_reply("report_condition", json.dumps({"status": status})), text_reply("비 소식")
+    )
+    store = client.app.state.runtime.store
+    held, release = {
+        "before_completed": lambda: hold(
+            monkeypatch, store, "update_task", lambda _, **kw: kw.get("status") == "completed"
+        ),
+        "before_shown": lambda: hold(monkeypatch, store, "delete_conversation")
+        if status == "not_met"
+        else hold(monkeypatch, main, "_show_in_main"),
+        "before_finished": lambda: hold(monkeypatch, store, "finish_schedule_run"),
+    }[cut]()
+    schedule = create_schedule(client, title="비", prompt="비 오면 알려 줘", condition="비가 오면")
+    due = main.utcnow() - timedelta(seconds=1)
+    client.portal.call(partial(store.update_schedule, schedule["id"], next_run_at=due))
+    client.portal.call(client.app.state.runtime.scheduler.run_once)
+    wait_until_running(held)
+    release()
+    restart(client)
+    wait_for_schedule(client, schedule["id"], "completed")
+    told = status == "met"
+    assert notices(client) == ([("스케줄 · 비", "비 소식")] if told else [])
+    assert messages(client, MAIN_CONVERSATION_ID) == (["비 소식"] if told else [])
+    assert len(sent) == 2 and len(client.get("/api/v1/tasks").json()["items"]) == 1
+
+
+def test_an_earlier_run_is_not_announced_again(assistant):
+    """실행을 시작하기 전에 꺼졌으면 지난번 결과를 이번 것으로 알리지 않는다."""
+    client, _ = assistant(text_reply("지난 결과"))
+    runtime = client.app.state.runtime
+    schedule_id = create_schedule(client, title="브리핑", prompt="정리해 줘")["id"]
+    client.post(f"{SCHEDULES_URL}/{schedule_id}/run")
+    wait_for_schedule(client, schedule_id, "completed")
+    assert len(notices(client)) == 1
+    due = main.utcnow() - timedelta(seconds=1)
+    client.portal.call(partial(runtime.store.update_schedule, schedule_id, next_run_at=due))
+    client.portal.call(runtime.store.claim_due_schedule, main.utcnow())
+    restart(client)
+    wait_for_schedule(client, schedule_id, "failed")
+    assert len(notices(client)) == 1
 
 
 # --- 끄고 켜기 ---

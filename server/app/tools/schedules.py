@@ -109,6 +109,7 @@ def due_now(prompt: str, *, manual: bool = False) -> str:
     )
 
 
+REPORT_CONDITION = "report_condition"
 CONDITION_REPLIES = {
     "met": "사용자에게 알립니다. 알릴 내용만 짧게 답하세요.",
     "not_met": "사용자에게 알리지 않습니다. 확인한 값을 한 문장으로 적고 끝내세요.",
@@ -138,10 +139,14 @@ class ConditionCheck:
         self.met = {"met": True, "not_met": False}.get(status)
         return CONDITION_REPLIES[status]
 
+    def recall(self, reply: str) -> None:
+        """서버가 꺼지기 전에 알려 온 결과를, 그때 report 가 돌려준 글에서 되살린다."""
+        self.met = {CONDITION_REPLIES["met"]: True, CONDITION_REPLIES["not_met"]: False}.get(reply)
+
     def tool(self) -> Tool:
         return Tool(
             spec=ToolSpec(
-                name="report_condition",
+                name=REPORT_CONDITION,
                 description=(
                     "조건부 알림의 조건이 지금 맞는지 확인한 결과를 알린다. "
                     "met 이면 사용자에게 알리고 not_met 이면 알리지 않는다."

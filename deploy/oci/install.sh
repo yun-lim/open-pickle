@@ -27,7 +27,7 @@ docker compose build
 
 # 하던 답과 뒤에서 하던 일이 끝난 뒤에 바꾼다. 끊긴 답은 새 서버가 이어서 하지만 뒤에서 하던 일은 멈춘다.
 unfinished() {
-  docker compose exec -T postgres psql -U openpickle -d openpickle -Atc \
+  timeout -k 2 10 docker compose exec -T postgres psql -U openpickle -d openpickle -Atc \
     "SELECT count(*) FROM tasks WHERE status IN ('queued', 'running')" </dev/null 2>/dev/null || echo 0
 }
 wait_seconds="${OPEN_PICKLE_UPDATE_WAIT_SECONDS:-300}"
