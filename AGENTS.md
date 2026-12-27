@@ -132,7 +132,7 @@
 - `LICENSE`(미확정), `scripts/demo.sh`
 - 툴 레지스트리·오케스트레이터·툴콜 루프, `app/approvals.py` 위험도 분류기
 - 승인 범위 코드 대조, 동일 실패 N회/시간/토큰 상한, 이벤트 1회 처리, `'미확인'` 상태·사용자 확인 출구
-- 메모리(임베딩·pgvector 검색)·데이터 export/삭제 API
+- 임베딩을 쓰는 의미 검색(장기 기억은 저장·수정·삭제와 낱말 검색까지 있음, `app/tools/memory.py`)·데이터 export/전체 삭제 API
 - 스케줄러, Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`, 앱 쪽 `registerDevice`
 - 요청 단위 사용량/비용 집계, 프로바이더 라우팅 env 오버라이드
 

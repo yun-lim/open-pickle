@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS chat_requests (
     created_at        TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (conversation_id, client_message_id)
 );
+ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
+ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 """
 
 
@@ -172,6 +174,67 @@ class PostgresStore:
                 return False
             await _audit(conn, "user", "vault.deleted", item_id, {})
         return True
+
+    # --- 장기 기억 ---
+
+    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "INSERT INTO memories (id, content) VALUES ($1, $2) RETURNING *",
+                new_id("mem"),
+                content,
+            )
+            await _audit(conn, actor, "memory.created", row["id"], {})
+        return _memory(row)
+
+    async def list_memories(self) -> list[s.Memory]:
+        rows = await self.pool.fetch("SELECT * FROM memories ORDER BY updated_at DESC, id DESC")
+        return [_memory(r) for r in rows]
+
+    async def update_memory(
+        self, memory_id: str, content: str, *, actor: str = "user"
+    ) -> s.Memory | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                UPDATE memories SET content = $2, embedding = NULL, updated_at = now()
+                WHERE id = $1 RETURNING *
+                """,
+                memory_id,
+                content,
+            )
+            if row is None:
+                return None
+            await _audit(conn, actor, "memory.updated", memory_id, {})
+        return _memory(row)
+
+    async def delete_memory(self, memory_id: str, *, actor: str = "user") -> bool:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval(
+                "DELETE FROM memories WHERE id = $1 RETURNING id", memory_id
+            )
+            if deleted is not None:
+                await _audit(conn, actor, "memory.deleted", memory_id, {})
+        return deleted is not None
+
+    async def search_messages(
+        self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
+    ) -> list[s.ChatMessage]:
+        rows = await self.pool.fetch(
+            """
+            SELECT m.* FROM messages m, LATERAL (
+                SELECT count(*) AS score FROM unnest($1::text[]) term
+                WHERE strpos(lower(m.text), term) > 0
+            ) matched
+            WHERE m.role IN ('user', 'assistant') AND m.id IS DISTINCT FROM $2 AND score > 0
+            ORDER BY score DESC, m.created_at DESC, m.id DESC
+            LIMIT $3
+            """,
+            terms,
+            exclude_id,
+            limit,
+        )
+        return [s.ChatMessage(**r) for r in rows]
 
     # --- 대화 / 메시지 ---
 
@@ -807,6 +870,10 @@ def _conversation_item(row: asyncpg.Record) -> s.Conversation:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _memory(row: asyncpg.Record) -> s.Memory:
+    return s.Memory(**{name: row[name] for name in s.Memory.model_fields})
 
 
 def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:

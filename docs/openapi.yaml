@@ -31,6 +31,8 @@ tags:
     description: 태스크 상태 조회
   - name: vault
     description: 암호화 볼트
+  - name: memory
+    description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
   - name: approvals
     description: 고위험 작업 승인 게이트
   - name: devices
@@ -432,6 +434,90 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/VaultDisabled'
+
+  /api/v1/memories:
+    get:
+      tags: [memory]
+      operationId: listMemories
+      summary: 기억 목록 (최근에 저장하거나 고친 것부터)
+      responses:
+        '200':
+          description: 기억 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Memory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [memory]
+      operationId: addMemory
+      summary: 기억 추가
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryWrite'
+      responses:
+        '201':
+          description: 저장됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/memories/{memory_id}:
+    parameters:
+      - name: memory_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [memory]
+      operationId: updateMemory
+      summary: 기억 수정
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryWrite'
+      responses:
+        '200':
+          description: 수정됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Memory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [memory]
+      operationId: deleteMemory
+      summary: 기억 삭제 (되돌릴 수 없음)
+      responses:
+        '204':
+          description: 삭제됨
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/devices/register:
     post:
@@ -971,6 +1057,31 @@ components:
           items:
             type: string
         created_at:
+          type: string
+          format: date-time
+
+    MemoryWrite:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: 기억할 사실 하나. 줄바꿈과 연속 공백은 한 칸으로 줄이고, 공백만 있으면 422
+
+    Memory:
+      type: object
+      required: [id, content, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
 

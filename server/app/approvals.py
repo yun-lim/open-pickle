@@ -39,10 +39,14 @@ def assess_risk(tool: Tool, arguments: dict[str, Any]) -> RiskLevel:
     if tool.assess is None:
         return tool.risk
     try:
-        return max(tool.risk, tool.assess(arguments), key=RISK_ORDER.index)
+        return raise_risk(tool.risk, tool.assess(arguments))
     except Exception:
         logger.exception("risk assessment failed: %s", tool.spec.name)
         return RiskLevel.HIGH
+
+
+def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
+    return max(risk, floor, key=RISK_ORDER.index)
 
 
 def needs_approval(risk: RiskLevel, auto_approve_max_risk: RiskLevel) -> bool:

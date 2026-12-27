@@ -244,6 +244,26 @@ class Store(Protocol):
 
     async def list_audit(self) -> list[dict[str, Any]]: ...
 
+    # --- 장기 기억 ---
+
+    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory: ...
+
+    async def list_memories(self) -> list[s.Memory]:
+        """최근에 저장하거나 고친 것부터 돌려준다."""
+        ...
+
+    async def update_memory(
+        self, memory_id: str, content: str, *, actor: str = "user"
+    ) -> s.Memory | None: ...
+
+    async def delete_memory(self, memory_id: str, *, actor: str = "user") -> bool: ...
+
+    async def search_messages(
+        self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
+    ) -> list[s.ChatMessage]:
+        """모든 대화의 사용자·비서 메시지에서 소문자 terms 를 많이 담은 것부터, 최신순으로 찾는다."""
+        ...
+
     # --- 스케줄러 ---
 
     async def create_schedule(
@@ -306,6 +326,7 @@ class InMemoryStore:
         self.audit_log: list[dict[str, Any]] = []
         self.schedules: dict[str, s.Schedule] = {}
         self.vault: dict[str, VaultRecord] = {}
+        self.memories: dict[str, s.Memory] = {}
 
     async def open(self) -> None:
         pass
@@ -346,6 +367,46 @@ class InMemoryStore:
             return False
         self._audit("user", "vault.deleted", item_id, {})
         return True
+
+    # --- 장기 기억 ---
+
+    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
+        now = utcnow()
+        memory = s.Memory(id=new_id("mem"), content=content, created_at=now, updated_at=now)
+        self.memories[memory.id] = memory
+        self._audit(actor, "memory.created", memory.id, {})
+        return memory
+
+    async def list_memories(self) -> list[s.Memory]:
+        return sorted(self.memories.values(), key=lambda m: (m.updated_at, m.id), reverse=True)
+
+    async def update_memory(
+        self, memory_id: str, content: str, *, actor: str = "user"
+    ) -> s.Memory | None:
+        memory = self.memories.get(memory_id)
+        if memory is None:
+            return None
+        memory = memory.model_copy(update={"content": content, "updated_at": utcnow()})
+        self.memories[memory_id] = memory
+        self._audit(actor, "memory.updated", memory_id, {})
+        return memory
+
+    async def delete_memory(self, memory_id: str, *, actor: str = "user") -> bool:
+        if self.memories.pop(memory_id, None) is None:
+            return False
+        self._audit(actor, "memory.deleted", memory_id, {})
+        return True
+
+    async def search_messages(
+        self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
+    ) -> list[s.ChatMessage]:
+        scored = [
+            (sum(term in m.text.lower() for term in terms), m.created_at, m.id, m)
+            for m in self.messages.values()
+            if m.role in ("user", "assistant") and m.id != exclude_id
+        ]
+        scored.sort(key=lambda row: row[:3], reverse=True)
+        return [row[3] for row in scored if row[0]][:limit]
 
     # --- 대화 / 메시지 ---
 
