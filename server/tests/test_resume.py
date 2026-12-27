@@ -12,6 +12,7 @@ import pytest
 from app import main
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.registry import ToolError
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -117,6 +118,46 @@ def test_what_was_already_done_is_not_done_again(assistant):
     assert "이미 한 일: add." in note_of(sent[2])
     assert "우유 사기를 추가함" in sent[2]["messages"][-1]["content"]
     assert "이미 쓴 툴" in sent[3]["messages"][-1]["content"]
+
+
+def test_what_failed_before_the_restart_is_not_hidden_by_what_worked(assistant):
+    client, sent = assistant(
+        tool_reply("add"), tool_reply("add"), tool_reply("slow"), text_reply("둘 중 하나만 추가했습니다")
+    )
+    tried = []
+
+    async def add(arguments):
+        tried.append(arguments)
+        if len(tried) == 2:
+            raise ToolError("목록이 가득 찼습니다")
+        return "우유를 추가함"
+
+    add_tool(client, "add", add, changes=True)
+    ran, _ = add_gate(client)
+    task_id = cut_off(client, ran, "우유와 빵 추가해 줘")
+    result = wait_for_task(client, task_id, "completed")["result"]
+    assert "⚠️ add: 일부는 하지 못함" in result and len(tried) == 2
+    assert "해 봤지만 하지 못한 일: add." in note_of(sent[3])
+    assert "add (하지 못함): 목록이 가득 찼습니다" in sent[3]["messages"][-1]["content"]
+
+
+def test_what_only_failed_before_the_restart_can_be_tried_again(assistant):
+    client, sent = assistant(
+        tool_reply("add"), tool_reply("slow"), tool_reply("add"), text_reply("추가했습니다")
+    )
+    tried = []
+
+    async def add(arguments):
+        tried.append(arguments)
+        if len(tried) == 1:
+            raise ToolError("지금은 안 됩니다")
+        return "우유를 추가함"
+
+    add_tool(client, "add", add, changes=True)
+    ran, _ = add_gate(client)
+    task_id = cut_off(client, ran)
+    assert wait_for_task(client, task_id, "completed")["result"] == "추가했습니다"
+    assert len(tried) == 2
 
 
 def test_a_change_cut_off_in_the_middle_is_not_tried_again(assistant):
@@ -297,6 +338,23 @@ def test_a_file_made_before_the_restart_comes_with_the_answer(assistant):
     page = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()
     assert [f["name"] for f in page["items"][-1]["attachments"]] == ["표.txt"]
     assert "create_file" not in offered(sent[2])
+
+
+def test_a_file_that_is_gone_is_made_again(assistant, monkeypatch):
+    make = tool_reply("create_file", json.dumps({"name": "표.txt", "format": "txt", "content": "표"}))
+    client, _ = assistant(make, tool_reply("slow"), make, text_reply("만들었습니다"))
+    ran, _ = add_gate(client)
+    store = client.app.state.runtime.store
+
+    async def gone(file_id):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get_file", gone)
+        task_id = cut_off(client, ran, "표로 정리해서 파일로 줘")
+        wait_for_task(client, task_id, "completed")
+    page = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()
+    assert [f["name"] for f in page["items"][-1]["attachments"]] == ["표.txt"]
 
 
 def test_the_answer_says_that_the_job_it_started_has_stopped(with_jobs):  # noqa: F811

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict, deque
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from . import schemas as s
@@ -34,7 +34,8 @@ _JOB_ID = re.compile(r"\bjob_id: (task_\w+)")
 class EarlierWork:
     """끊기기 전에 이 부탁으로 한 일."""
 
-    # 바꾼 일, 됐는지 모르는 일, 사용자가 승인하지 않은 일. 읽기만 한 것은 다시 하면 되므로 넣지 않는다.
+    # 바꾼 일, 됐는지 모르는 일, 그 일을 한 툴이 하지 못한 일, 사용자가 승인하지 않은 일. 읽기만 한 것과, 하지 못하기만
+    # 한 것은 다시 하면 되므로 넣지 않는다.
     outcomes: tuple[ToolOutcome, ...] = ()
     # 이어서 답할 때 부르지 못하게 할 툴
     used: frozenset[str] = frozenset()
@@ -74,6 +75,10 @@ class EarlierWork:
         """됐는지 모르는 일의 이름."""
         return _titles(tools, (o for o in self.outcomes if o.changed and not o.ok))
 
+    def failed(self, tools: ToolRegistry) -> str:
+        """하지 못한 일의 이름."""
+        return _titles(tools, (o for o in self.outcomes if not (o.ok or o.changed or o.denied)))
+
     def note(self, tools: ToolRegistry) -> str:
         """이어서 답할 모델에 서버가 알리는 사실. 툴이 돌려준 글은 넣지 않는다."""
         lines = [
@@ -90,6 +95,8 @@ class EarlierWork:
                 f"- 됐는지 모르는 일: {doubtful}. 이미 됐을 수 있어 다시 하지 않는다. 됐는지 확인하지 못했으니 직접 "
                 "확인해 달라고 첫 문장에 적는다."
             )
+        if failed := self.failed(tools):
+            lines.append(f"- 해 봤지만 하지 못한 일: {failed}. 그 뒤에 다시 해서 된 것이 아니면 못 했다고 적는다.")
         if self.used:
             lines.append(
                 "- 위의 일을 한 툴은 이번 답에서 다시 쓸 수 없다. 그 툴로 할 일이 남았으면 그것은 못 했다고 적는다."
@@ -102,13 +109,20 @@ class EarlierWork:
         return "\n".join(lines)
 
     def records(self, tools: ToolRegistry) -> list[str]:
-        """모델에 참고 자료로 보일, 한 일의 결과."""
+        """모델에 참고 자료로 보일, 한 일과 하지 못한 일의 결과."""
         return [
             ": ".join(
-                filter(None, [tools.title(o.name), self.summaries.get(o.approval_id or ""), o.content])
+                filter(
+                    None,
+                    [
+                        tools.title(o.name) + ("" if o.ok or o.changed else " (하지 못함)"),
+                        self.summaries.get(o.approval_id or ""),
+                        o.content,
+                    ],
+                )
             )
             for o in self.outcomes
-            if o.changed or o.ok
+            if not o.denied
         ]
 
 
@@ -175,26 +189,28 @@ async def earlier_work(
         content = "" if ok else CUT_OFF
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
-    kept: list[ToolOutcome] = []
-    used: set[str] = set()
     files: list[s.FileInfo] = []
     lost_job = False
-    for outcome in outcomes:
+    for outcome in list(outcomes):
         if outcome.name == CREATE_FILE and outcome.ok:
             found = _FILE_ID.search(outcome.content)
             file = await store.get_file(found[0]) if found else None
-            if file is None:
-                continue
-            files.append(file.info)
+            if file is not None:
+                files.append(file.info)
+            else:
+                # 답에 붙일 수 없으므로 다시 만들게 한다.
+                outcomes.remove(outcome)
         if outcome.name == START_JOB and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None
             lost_job = job is None or job.status is s.TaskStatus.FAILED
-        acted = outcome.changed or (outcome.ok and _acts(tools, outcome.name))
-        if acted:
-            used.add(outcome.name)
-        if acted or outcome.denied:
-            kept.append(outcome)
+    used = {o.name for o in outcomes if o.changed or (o.ok and _acts(tools, o.name))}
+    kept = [
+        # 하려던 것(target)은 적어 두지 않아 알 수 없다.
+        replace(o, target="" if o.name in used else None)
+        for o in outcomes
+        if o.name in used or o.denied
+    ]
     return EarlierWork(
         outcomes=tuple(kept),
         used=frozenset(used),

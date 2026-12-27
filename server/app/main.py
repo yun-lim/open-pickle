@@ -1511,7 +1511,8 @@ async def _resume(rt: Runtime, task: s.Task, unknown: s.Approval | None) -> str 
         )
         await _notify_answer(rt, task, without_receipt(text))
         return None
-    did, doubtful = earlier.did(rt.tools), earlier.doubtful(rt.tools)
+    did, failed = earlier.did(rt.tools), earlier.failed(rt.tools)
+    doubtful = earlier.doubtful(rt.tools)
     stopped = ""
     if unknown is not None:
         stopped, doubtful = f"{OutcomeUnknown(rt.tools.title(unknown.tool_name))}.", ""
@@ -1523,6 +1524,7 @@ async def _resume(rt: Runtime, task: s.Task, unknown: s.Approval | None) -> str 
         stopped = INTERRUPTED_LONG_AGO
     if stopped:
         stopped += f" 끊기기 전에 한 일: {did}." if did else ""
+        stopped += f" 하지 못한 일: {failed}." if failed else ""
         stopped += f" 됐는지 확인하지 못한 일: {doubtful}." if doubtful else ""
 
     schedule = None
