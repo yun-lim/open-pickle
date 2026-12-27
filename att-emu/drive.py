@@ -13,9 +13,16 @@ def get(path, raw=False):
     q = urllib.request.Request("http://127.0.0.1:8000/api/v1" + path, headers={"Authorization": "Bearer " + TOKEN})
     with urllib.request.urlopen(q, timeout=10) as r: b = r.read(); return b if raw else json.loads(b)
 def nodes():
-    for _ in range(5):
+    for _ in range(8):
         sh("uiautomator", "dump", "/sdcard/u.xml"); x = adb("exec-out", "cat", "/sdcard/u.xml")
-        if x.startswith(b"<?xml"): return list(E.fromstring(x).iter("node"))
+        if x.startswith(b"<?xml"):
+            found = list(E.fromstring(x).iter("node"))
+            stuck = next((n.get("text") for n in found if "isn't responding" in (n.get("text") or "")), None)
+            if stuck is None: return found
+            # 느린 에뮬레이터의 다른 앱이 멈췄다는 창이다. 우리 앱이면 실패로 남긴다.
+            print("dialog:", stuck, flush=True)
+            if "Pickle" in stuck or "피클" in stuck: log("our app keeps responding", False, stuck)
+            x, y = center(next(n for n in found if n.get("text") == "Wait")); sh("input", "tap", str(x), str(y))
         time.sleep(1)
     return []
 def label(n): return n.get("text") or n.get("content-desc") or ""
