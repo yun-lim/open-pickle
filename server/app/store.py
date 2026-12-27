@@ -59,6 +59,17 @@ class _MemoryConversation:
     updated_at: datetime
 
 
+DELETED_TITLE = "지운 대화"
+
+
+@dataclass(frozen=True)
+class DeletedConversation:
+    """delete_conversation 이 지운 메시지·첨부 파일 건수 (감사 로그에는 건수만 남긴다)."""
+
+    messages: int
+    files: int
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -119,8 +130,24 @@ class Store(Protocol):
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        """대화와 메시지를 지운다. 태스크와 승인 기록은 남긴다."""
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        """대화와 메시지·첨부 파일을 지운다. 없는 대화면 None.
+
+        태스크는 남기고 conversation_id 연결만 끊는다. 사용자가 지우면 태스크와 승인에 옮겨 적힌
+        질문, 답, 인자를 비우고 그 대화의 알림을 지운다. 종류, 상태, 시각은 이력으로 남는다.
+        알릴 것이 없던 예약 실행을 정리할 때(actor="system")는 결과를 남긴다.
+        지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다.
+        """
+        ...
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        """한 대화의 모든 메시지를 시간순(오래된 순)으로, 첨부 메타데이터와 함께 돌려준다.
+
+        list_messages 의 페이지 제한과 달리 대화 전체를 돌려준다. 첨부는 FileInfo
+        메타데이터만 담고 본문은 담지 않는다.
+        """
         ...
 
     async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
@@ -518,17 +545,60 @@ class InMemoryStore:
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        self.conversations.pop(conversation_id, None)
-        for message_id in self.messages_by_conversation.pop(conversation_id, []):
-            del self.messages[message_id]
-            for file in await self.list_message_files(message_id):
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        if self.conversations.pop(conversation_id, None) is None:
+            return None
+        message_ids = self.messages_by_conversation.pop(conversation_id, [])
+        files_deleted = 0
+        for message_id in message_ids:
+            self.messages.pop(message_id, None)
+            for file in [f for f in self.files.values() if f.message_id == message_id]:
                 del self.files[file.id]
+                files_deleted += 1
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
+        task_ids = {t.id for t in self.tasks.values() if t.conversation_id == conversation_id}
         for task in self.tasks.values():
-            if task.conversation_id == conversation_id:
-                self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
+            if task.id in task_ids:
+                blank = {"title": DELETED_TITLE, "result": None, "error": None}
+                self.tasks[task.id] = task.model_copy(
+                    update={"conversation_id": None, **(blank if actor == "user" else {})}
+                )
+        if actor == "user":
+            for approval in self.approvals.values():
+                if approval.conversation_id == conversation_id:
+                    self.approvals[approval.id] = approval.model_copy(
+                        update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
+                    )
+            # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
+            self.outbox = [
+                item
+                for item in self.outbox
+                if item.payload.get("conversation_id") != conversation_id
+                and item.payload.get("task_id") not in task_ids
+            ]
+        deleted = DeletedConversation(messages=len(message_ids), files=files_deleted)
+        self._audit(
+            actor,
+            "conversation.deleted",
+            conversation_id,
+            {"messages": deleted.messages, "files": deleted.files},
+        )
+        return deleted
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in self.files.values():
+            if file.message_id:
+                attached.setdefault(file.message_id, []).append(file.info)
+        return [
+            self.messages[message_id].model_copy(
+                update={"attachments": attached.get(message_id, [])}
+            )
+            for message_id in self.messages_by_conversation.get(conversation_id, [])
+        ]
 
     def _conversation_view(
         self, conversation_id: str, entry: _MemoryConversation
