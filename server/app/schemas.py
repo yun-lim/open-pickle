@@ -491,7 +491,7 @@ class WsClientMessage(APIModel):
 
     type: Literal["chat.message", "approval.decision", "ping"]
     conversation_id: str | None = None
-    client_message_id: str | None = None
+    client_message_id: str | None = Field(default=None, max_length=128)
     # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
     text: str | None = Field(default=None, max_length=8000)
     approval_id: str | None = None

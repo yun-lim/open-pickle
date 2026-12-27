@@ -210,3 +210,13 @@ def test_ws_message_announces_once_and_answers_duplicates_on_that_connection(dee
         assert receive_until(sender, "chat.accepted")[-1]["data"] == events[0]["data"]
         other.send_json({"type": "ping"})
         assert "chat.accepted" not in [e["type"] for e in receive_until(other, "pong")]
+
+
+def test_ws_rejects_unusable_client_message_ids_and_stays_open(client):
+    with client.websocket_connect(WS_URL) as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        for bad in ("a" * 129, "\ud800"):
+            ws.send_json({"type": "chat.message", "text": "안녕", "client_message_id": bad})
+            assert ws.receive_json()["data"]["code"] == "invalid_message"
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"

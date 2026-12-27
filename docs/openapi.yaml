@@ -1221,6 +1221,7 @@ components:
           type: [string, 'null']
         client_message_id:
           type: [string, 'null']
+          maxLength: 128
         text:
           type: [string, 'null']
           maxLength: 8000
