@@ -5,20 +5,24 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from datetime import datetime
 
 import httpx
 import pytest
 
+from app import main
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.registry import Tool
+from app.tools.schedules import asked_at
 from app.turns import ADD_TO_ANSWER, MORE_SAID
 
 from .conftest import TOKEN
 from .test_agent import KEY, text_reply, tool_reply, unstamped
 from .test_answer_notifications import OUTBOX_URL
 from .test_background_jobs import _set, add_gate, add_tool
+from .test_resume import note_of, notices, restart
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 
 NEW, OLD = True, False
@@ -467,6 +471,98 @@ def test_words_joined_to_an_answer_stay_with_it_later(talk):
     asked = unstamped(history[0]["content"])
     assert asked.startswith("내일 서울 날씨 알려줘\n\n아니 부산으로")
     assert "답 없이 끝난 요청" not in json.dumps(history, ensure_ascii=False)
+
+
+def test_a_time_counts_from_the_word_that_changed_it(talk):
+    client, _, new = talk(
+        [tool_reply("slow"), tool_reply("when"), text_reply("알려 드릴게요")], [HAND_OVER]
+    )
+    times = []
+
+    async def when(arguments):
+        times.append(asked_at.get())
+        return "등록함"
+
+    add_tool(client, "when", when)
+    first, release = running(client, "10분 뒤에 알려 줘")
+    second = say(client, "아니 5분 뒤에")
+    until(lambda: new)
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+    assert times[0] >= datetime.fromisoformat(second["created_at"])
+
+
+def test_a_restart_does_not_lose_a_word_the_answer_had_taken(talk):
+    client, old, new = talk(
+        [tool_reply("slow"), tool_reply("slower"), text_reply("부산은 맑습니다")], [HAND_OVER]
+    )
+    more_ran, _ = add_gate(client, "slower")
+    first, release = running(client)
+    second = say(client, "아니 부산으로")
+    until(lambda: new)
+    release()
+    wait_for_task(client, second["task_id"], "completed")
+    until(lambda: more_ran)
+    restart(client)
+    # 다시 접속한 앱에는 넘긴 말이 아니라 그 말까지 답하는 태스크를 알린다.
+    missed = client.portal.call(main._missed_while_down, client.app.state.runtime)
+    assert missed.id == first["task_id"]
+    wait_for_task(client, first["task_id"], "completed")
+    # 켜자마자 두 말을 순서대로 듣고 한 번에 답한다.
+    assert len(old) == 3 and note_of(old[2])
+    assert said_to(old[2])[-2:] == ["내일 서울 날씨 알려줘", "아니 부산으로"]
+    assert old[2]["messages"][-1] == {"role": "system", "content": MORE_SAID}
+    asked, added, answer = messages(client)
+    assert (answer["text"], answer["task_id"]) == ("부산은 맑습니다", first["task_id"])
+    assert added["answered_by_task_id"] == first["task_id"]
+    assert notices(client) == [("답변이 왔어요", "부산은 맑습니다")]
+
+
+def test_a_word_taken_just_before_a_restart_is_not_answered_twice(talk, monkeypatch):
+    """하던 답이 말을 이어받았는데, 넘긴 쪽이 끝났다고 적기 전에 꺼진 경우."""
+    client, old, new = talk(
+        [tool_reply("slow"), tool_reply("slower"), text_reply("부산은 맑습니다")], [HAND_OVER]
+    )
+    more_ran, _ = add_gate(client, "slower")
+    merge = main._merge_chat
+
+    async def hold(*args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(main, "_merge_chat", hold)
+    first, release = running(client)
+    second = say(client, "아니 부산으로")
+    until(lambda: new)
+    release()
+    until(lambda: more_ran)
+    monkeypatch.setattr(main, "_merge_chat", merge)
+    restart(client)
+    assert not wait_for_task(client, second["task_id"], "completed")["result"]
+    wait_for_task(client, first["task_id"], "completed")
+    assert [m["text"] for m in messages(client)][2:] == ["부산은 맑습니다"]
+    assert len(new) == 1 and said_to(old[2])[-1] == "아니 부산으로"
+    assert notices(client) == [("답변이 왔어요", "부산은 맑습니다")]
+
+
+def test_a_word_being_handed_over_at_a_restart_is_handed_over_again(talk):
+    client, old, new = talk(
+        [tool_reply("slow"), tool_reply("slow"), text_reply("부산은 맑습니다")], [HAND_OVER]
+    )
+    ran, release = add_gate(client)
+    first = say(client, "내일 서울 날씨 알려줘")
+    until(lambda: ran)
+    second = say(client, "아니 부산으로")
+    until(lambda: client.app.state.runtime.turns.get(first["task_id"]).has_unheard)
+    restart(client)
+    until(lambda: len(new) == 2 and len(ran) == 2)
+    # 넘기다 만 것은 됐는지 모르는 일이 아니다.
+    assert "됐는지 모르는 일" not in note_of(new[1]) and ADD_TO_ANSWER in offered(new[1])
+    release()
+    assert not wait_for_task(client, second["task_id"], "completed")["result"]
+    wait_for_task(client, first["task_id"], "completed")
+    assert said_to(old[2])[-1] == "아니 부산으로"
+    assert [m["text"] for m in messages(client)][2:] == ["부산은 맑습니다"]
+    assert notices(client) == [("답변이 왔어요", "부산은 맑습니다")]
 
 
 def test_several_running_answers_are_chosen_by_number(talk):

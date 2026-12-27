@@ -283,6 +283,13 @@ class Store(Protocol):
         """
         ...
 
+    async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
+        """그 태스크의 사용자 글, 툴 기록, 답을 오래된 순으로 돌려준다. 첨부는 담지 않는다.
+
+        다른 태스크로 온 말이라도 이 태스크가 이어받아 답하는 것이면(answer_with) 함께 돌려준다.
+        """
+        ...
+
     async def get_notes(self, conversation_id: str) -> ConversationNotes: ...
 
     async def save_notes(self, conversation_id: str, **fields: Any) -> None:
@@ -392,6 +399,10 @@ class Store(Protocol):
 
     async def changed_anything(self, task_id: str) -> bool:
         """그 태스크에서 등록, 전송, 저장처럼 무언가를 바꾼 툴이 성공했는지 감사 로그에서 찾는다."""
+        ...
+
+    async def task_log(self, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+        """그 태스크의 감사 로그를 (action, detail) 로, 남긴 순서대로 돌려준다."""
         ...
 
     async def was_recorded(self, action: str) -> bool:
@@ -568,6 +579,9 @@ class InMemoryStore:
             for entry in self.audit_log
             if entry["action"] == "tool.executed" and entry["target"] == task_id
         )
+
+    async def task_log(self, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+        return [(e["action"], e["detail"]) for e in self.audit_log if e["target"] == task_id]
 
     async def was_recorded(self, action: str) -> bool:
         return any(entry["action"] == action for entry in self.audit_log)
@@ -962,6 +976,12 @@ class InMemoryStore:
         return [
             self.messages[i].model_copy(update={"attachments": attached.get(i, [])}) for i in page
         ], next_cursor
+
+    async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
+        found = [
+            m for m in self.messages.values() if task_id in (m.task_id, m.answered_by_task_id)
+        ]
+        return sorted(found, key=lambda m: m.created_at)
 
     async def get_notes(self, conversation_id: str) -> ConversationNotes:
         return self.notes.get(conversation_id, ConversationNotes())

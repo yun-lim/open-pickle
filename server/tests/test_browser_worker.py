@@ -16,6 +16,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from app.answer_check import UNSEEN
 from app.config import Settings
 from app.router import build_default_router
 from app.schemas import RiskLevel
@@ -594,6 +595,31 @@ def test_slow_pages_stop_the_answer_only_when_it_is_the_same_page(deepseek, path
         runtime.settings, browser_reader=make_reader(fetcher=fetcher)
     )
     wait_for_task(client, chat(client, f"{' '.join(urls)} 읽어 줘")["task_id"], status)
+
+
+def test_a_page_that_did_not_open_is_not_a_page_the_answer_saw(deepseek):
+    """모델이 지어낸 주소를 열다가 실패했어도, 답에 적으면 열어 보지 못했다고 표시한다."""
+    url = "https://example.com/hotel/123"
+    client, sent = deepseek(
+        [
+            tool_reply("browser_open_url", json.dumps({"url": url})),
+            text_reply(f"A 호텔은 10만원입니다: {url}"),
+            text_reply("확인"),
+            text_reply(f"네, {url} 입니다"),
+            text_reply("확인"),
+        ]
+    )
+    fetcher, _ = make_fetcher(error=BrowserLoadError("페이지를 여는 데 15초가 넘어 중단했습니다"))
+    runtime = client.app.state.runtime
+    runtime.tools = build_default_registry(
+        runtime.settings, browser_reader=make_reader(fetcher=fetcher)
+    )
+    first = chat(client, "A 호텔 얼마야?")
+    task = wait_for_task(client, first["task_id"], "completed")
+    assert task["result"].startswith(f"A 호텔은 10만원입니다: {url} {UNSEEN}")
+    # 툴 기록으로 남은 실패도 다음 말의 답에서 본 주소가 되지 않는다.
+    again = chat(client, "진짜야?", first["conversation_id"])
+    assert UNSEEN in wait_for_task(client, again["task_id"], "completed")["result"]
 
 
 def test_agent_receives_tool_error_for_blocked_url(deepseek):

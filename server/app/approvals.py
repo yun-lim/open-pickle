@@ -61,13 +61,18 @@ def changes_something(tool: Tool, risk: RiskLevel) -> bool:
     return tool.changes or risk is not RiskLevel.LOW
 
 
+def repeatable(tool: Tool) -> bool:
+    """읽기만 해서 몇 번을 불러도 되는 툴인지. 웹페이지를 누르는 툴은 인자에 따라 위험도가 낮아도 아니다."""
+    return tool.assess is None and not changes_something(tool, tool.risk)
+
+
 def target_of(tool: Tool | None, arguments: str) -> str | None:
     """바꾸는 툴로 하려던 것. 실패한 것을 다시 했는지, 다른 것을 했는지 구분한다. 읽기만 하는 툴이면 None.
 
     꼭 넣어야 하는 첫 인자(제목, 이름, id)로 구분하고, 그것을 읽을 수 없으면 빈 문자열이다.
     사용자에게 맡기는 툴의 첫 인자는 하려던 일이 아니라 안내 문구라 보지 않는다.
     """
-    if tool is None or not (tool.assess or changes_something(tool, tool.risk)):
+    if tool is None or repeatable(tool):
         return None
     if tool.waits_for_user:
         return ""

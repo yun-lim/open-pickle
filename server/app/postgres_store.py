@@ -265,6 +265,12 @@ class PostgresStore:
             task_id,
         )
 
+    async def task_log(self, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+        rows = await self.pool.fetch(
+            "SELECT action, detail FROM audit_log WHERE target = $1 ORDER BY id", task_id
+        )
+        return [(r["action"], r["detail"]) for r in rows]
+
     async def was_recorded(self, action: str) -> bool:
         return await self.pool.fetchval(
             "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
@@ -730,6 +736,16 @@ class PostgresStore:
         await self.pool.execute(
             "UPDATE messages SET answered_by_task_id = $2 WHERE id = $1", message_id, task_id
         )
+
+    async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM messages WHERE task_id = $1 OR answered_by_task_id = $1
+            ORDER BY created_at, id
+            """,
+            task_id,
+        )
+        return [s.ChatMessage(**r) for r in rows]
 
     async def get_notes(self, conversation_id: str) -> ConversationNotes:
         row = await self.pool.fetchrow(

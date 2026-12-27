@@ -125,6 +125,31 @@ def test_slow_searching_leaves_time_to_answer(deepseek):  # noqa: F811
     assert answer == "찾은 만큼 답합니다" and offered == [ALL, ["screen", "save"]]
 
 
+def test_many_slow_pages_in_one_step_leave_time_to_answer(deepseek):  # noqa: F811
+    opened = []
+
+    async def slow(arguments):
+        opened.append(arguments)
+        await takes(15)
+        return "찾은 글"
+
+    calls = [
+        {"index": n, "id": f"call_{n}", "function": {"name": "search", "arguments": "{}"}}
+        for n in range(12)
+    ]
+    replies = [
+        sse(
+            {"choices": [{"delta": {"tool_calls": calls}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ),
+        text_reply("찾은 만큼 답합니다"),
+    ]
+    answer, _, sent = run(deepseek, replies, registry(slow), agent_max_seconds=180)
+    assert answer == "찾은 만큼 답합니다" and len(opened) == 9
+    told = [m["content"] for m in sent[1]["messages"] if m["role"] == "tool"]
+    assert told == ["찾은 글"] * 9 + [SEARCH_OVER] * 3
+
+
 def test_one_broken_tool_does_not_end_the_answer(deepseek):  # noqa: F811
     ran = []
 

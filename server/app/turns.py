@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from . import schemas as s
 
@@ -44,8 +45,11 @@ class Said:
 
     message_id: str
     text: str
+    sent_at: datetime
     # 하던 답이 받았으면 그 태스크 id, 받지 못하고 끝났으면 None
-    taken_by: asyncio.Future[str | None]
+    taken_by: asyncio.Future[str | None] = field(
+        default_factory=lambda: asyncio.get_running_loop().create_future()
+    )
 
     def settle(self, task_id: str | None) -> None:
         if not self.taken_by.done():
