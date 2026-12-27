@@ -208,6 +208,8 @@ NO_STORE = {"Cache-Control": "no-store"}
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
+# 맡긴 일이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
+STORE_RETRY_SECONDS = 5.0
 
 
 @dataclass
@@ -1406,16 +1408,31 @@ async def _run_job(rt: Runtime, job: Job) -> None:
         )
     except Exception:
         logger.exception("background job crashed: %s", job.id)
+        await _wait_for_store(rt, job.id)
     finally:
         # 남겨 두면 다음 맡긴 일이 페이지를 열지 못한다.
         if rt.browser_sessions is not None:
             await rt.browser_sessions.close_conversation(work_id)
-        await rt.store.delete_conversation(work_id, actor="system")
-    task = await rt.store.get_task(job.id)
+        try:
+            await rt.store.delete_conversation(work_id, actor="system")
+        except Exception:
+            # 지우지 못해도 일이 끝난 것은 알린다.
+            logger.exception("could not delete the conversation of a job: %s", job.id)
+    task = await _wait_for_store(rt, job.id)
     if task.status in FINISHED:
         await _notify_job(rt, task, answer, question=job.question)
     else:
         await _fail_job(rt, task, "서버 내부 오류로 처리하지 못했습니다")
+
+
+async def _wait_for_store(rt: Runtime, task_id: str) -> s.Task:
+    """태스크를 읽는다. DB 가 끊겼으면 돌아올 때까지 기다려, 일이 끝나지 않은 채로 남지 않게 한다."""
+    while True:
+        try:
+            return await rt.store.get_task(task_id)
+        except Exception as exc:
+            logger.warning("store is not answering for job %s: %s", task_id, exc)
+        await asyncio.sleep(STORE_RETRY_SECONDS)
 
 
 async def _notify_job(rt: Runtime, task: s.Task, answer: str = "", *, question: str = "") -> None:
