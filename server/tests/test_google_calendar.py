@@ -382,6 +382,74 @@ def test_the_time_between_events_is_counted_for_the_model(connected, google):
     ]
 
 
+def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected, google):
+    def add(title, start, end, **extra):
+        google.add(title, f"2027-01-18T{start}:00+09:00", f"2027-01-18T{end}:00+09:00", **extra)
+
+    add("회의", "10:00", "11:00", location="강남파이낸스센터")
+    add("치과", "11:20", "12:00", location="고양시 정발산로 24")
+    add("같은 건물 약국", "12:10", "12:20", location="고양시 정발산로 24")
+    add("팀 공유", "16:00", "16:30", location="온라인")
+    add("저녁", "18:00", "19:00", location="서울역")
+    add("장소 없는 일", "20:00", "21:00")
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
+    assert [e.get("after_previous") for e in events] == [
+        None,
+        "'회의' 이 끝나고 20분 뒤에 시작. 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
+        "leave_at 2027-01-18T11:00, arrive_by 2027-01-18T11:20 을 넣으면 늦는지 알 수 있음)",
+        "'치과' 이 끝나고 10분 뒤에 시작",
+        "'같은 건물 약국' 이 끝나고 220분 뒤에 시작",
+        "'팀 공유' 이 끝나고 90분 뒤에 시작",
+        "'저녁' 이 끝나고 60분 뒤에 시작",
+    ]
+
+
+@pytest.mark.parametrize(
+    "place, moves",
+    [
+        ("줌", False),
+        ("Zoom 링크는 메일로", False),
+        ("Google Meet", False),
+        ("Microsoft Teams", False),
+        ("비대면", False),
+        ("화상회의", False),
+        ("전화", False),
+        ("전화 상담", False),
+        ("Zoom회의", False),
+        ("줌미팅", False),
+        ("화상으로", False),
+        ("전화(010-0000-0000)", False),
+        ("강남파이낸스센터 ", False),
+        ("강남 파이낸스센터", False),
+        ("강남파이낸스센터 7층 회의실", False),
+        ("강남파이낸스센터 지하 1층", False),
+        ("강남파이낸스센터 1203호", False),
+        ("강남파이낸스센터 2호", True),
+        ("전화상담실", True),
+        ("베스티안병원 화상센터", True),
+        ("본사 화상회의실", True),
+        ("아줌마네 식당", True),
+        ("생명의전화", True),
+        ("고양시 정발산로 24", True),
+    ],
+)
+def test_an_online_meeting_or_the_same_building_needs_no_travel(connected, google, place, moves):
+    google.add(
+        "회의", "2027-01-18T10:00:00+09:00", "2027-01-18T11:00:00+09:00", location="강남파이낸스센터 12층"
+    )
+    google.add("다음", "2027-01-18T11:20:00+09:00", "2027-01-18T12:00:00+09:00", location=place)
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
+    assert ("directions" in events[1]["after_previous"]) is moves
+
+
+def test_numbered_branches_of_one_shop_are_different_places(connected, google):
+    first, second = "컴포즈커피 2796호 방학역점", "컴포즈커피 1429호 고양원당시장점"
+    google.add("회의", "2027-01-18T10:00:00+09:00", "2027-01-18T11:00:00+09:00", location=first)
+    google.add("다음", "2027-01-18T11:20:00+09:00", "2027-01-18T12:00:00+09:00", location=second)
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
+    assert "directions" in events[1]["after_previous"]
+
+
 def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_itself(
     connected, google
 ):
