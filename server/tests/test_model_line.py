@@ -16,6 +16,7 @@ from app.router import (
     ProviderError,
     ToolSpec,
     Work,
+    answering,
     build_default_router,
     line,
     working_on,
@@ -26,7 +27,7 @@ from app.tools.memory import PICK_FAILED, build_memory_tools
 from app.tools.registry import Tool, answer_by
 
 from .test_agent import KEY, chat, text_reply, tool_reply
-from .test_runtime import wait_for_task, wait_until_idle
+from .test_runtime import decide, wait_for_task, wait_until_idle
 
 
 def event(**choice):
@@ -45,7 +46,7 @@ class Reply(httpx.AsyncByteStream):
 
     async def __aiter__(self):
         yield self.parts[0]
-        await asyncio.sleep(0.001)
+        await asyncio.sleep(self.server.takes.get(self.asked, 0.001))
         if self.asked in self.server.held:
             await self.server.held[self.asked].wait()
         for part in self.parts[1:]:
@@ -66,6 +67,7 @@ class OneAtATime(httpx.AsyncBaseTransport):
     def __init__(self, limit=1):
         self.limit, self.open, self.refused = limit, 0, 0
         self.asked, self.bodies, self.held, self.replies = [], [], {}, {}
+        self.takes = {}
 
     def hold(self, *texts):
         self.held.update({text: asyncio.Event() for text in texts})
@@ -197,7 +199,7 @@ async def test_work_that_was_cut_often_is_finished_before_the_next_chat():
     assert server.refused == 0
 
 
-@pytest.mark.parametrize("work", [Work.JOB, Work.TIDY])
+@pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
 async def test_work_waiting_for_a_busy_server_lets_others_go_ahead(work, monkeypatch):
     server, router = model()
     rest = asyncio.Event()
@@ -225,15 +227,97 @@ async def test_work_waiting_for_a_busy_server_lets_others_go_ahead(work, monkeyp
     assert server.refused == 0
 
 
-async def test_work_behind_a_chat_waits_for_the_next_step_of_the_answer(monkeypatch):
-    monkeypatch.setattr(line, "QUIET_SECONDS", 0.1)
+async def test_work_behind_a_chat_waits_for_the_next_step_of_the_answer():
     server, router = model()
-    await ask(router, "첫 단계")
-    tidying = start(router, "정리", Work.TIDY)
-    await asyncio.sleep(0.02)
-    await ask(router, "다음 단계")
+    async with answering():
+        await ask(router, "첫 단계")
+        tidying = start(router, "정리", Work.TIDY)
+        await asyncio.sleep(0.02)
+        await ask(router, "다음 단계")
     assert await tidying == "정리에 답함"
     assert server.asked == ["첫 단계", "다음 단계", "정리"]
+
+
+async def test_an_answer_keeps_only_one_place_for_its_next_step():
+    server, router = model(limit=2, model_max_concurrent=2)
+    async with answering():
+        await ask(router, "첫 단계")
+        server.hold("맡긴 일")
+        jobs = [start(router, "맡긴 일", Work.JOB) for _ in range(2)]
+        await asyncio.sleep(0.02)
+        assert server.asked == ["첫 단계", "맡긴 일"]
+        await ask(router, "다음 단계")
+    # 답이 끝나면 남겨 둔 자리도 쓴다.
+    await until(lambda: server.asked.count("맡긴 일") == 2)
+    server.let_go("맡긴 일")
+    assert await asyncio.gather(*jobs) == ["맡긴 일에 답함"] * 2
+    assert server.refused == 0
+
+
+@pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
+async def test_a_chat_that_waited_long_cuts_anything_but_a_chat(work, monkeypatch):
+    monkeypatch.setattr(line, "MAX_CUTS", 0)
+    monkeypatch.setattr(line, "CHAT_WAIT_SECONDS", 0.1)
+    server, router = model()
+    loop = asyncio.get_running_loop()
+    server.hold("멈춘 일")
+    stuck = start(router, "멈춘 일", work)
+    await until(lambda: server.asked)
+    began = loop.time()
+    assert await ask(router, "채팅") == "채팅에 답함"
+    assert 0.1 <= loop.time() - began < 0.5
+    server.let_go("멈춘 일")
+    assert await stuck == "멈춘 일에 답함"
+    assert server.asked == ["멈춘 일", "채팅", "멈춘 일"] and server.refused == 0
+
+
+async def keep_chatting(router, work):
+    """work 가 끝날 때까지 채팅이 쉬지 않고 이어진다. 가장 오래 기다린 채팅의 시간을 돌려준다."""
+    loop = asyncio.get_running_loop()
+    longest = 0.0
+    async with asyncio.timeout(5):
+        while not work.done():
+            began = loop.time()
+            async with answering():
+                assert await ask(router, "채팅") == "채팅에 답함"
+            longest = max(longest, loop.time() - began)
+    return longest
+
+
+@pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
+async def test_work_is_finished_even_if_chats_never_stop(work, monkeypatch):
+    monkeypatch.setattr(line, "CHAT_WAIT_SECONDS", 0.5)
+    server, router = model()
+    server.takes["뒤에서 하는 일"] = 0.1
+    behind = start(router, "뒤에서 하는 일", work)
+    await until(lambda: server.asked)
+    longest = await keep_chatting(router, behind)
+    assert await behind == "뒤에서 하는 일에 답함"
+    assert server.asked.count("뒤에서 하는 일") <= line.MAX_CUTS + 1
+    assert longest < 0.4 and server.refused == 0
+
+
+@pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
+async def test_work_that_hangs_ends_at_its_own_limit_even_if_chats_keep_cutting_it(
+    work, monkeypatch
+):
+    monkeypatch.setattr(line, "CHAT_WAIT_SECONDS", 0.1)
+    server, router = model()
+    server.hold("멈춘 일")
+
+    async def run():
+        working_on.set(work)
+        async with asyncio.timeout(0.35) as clock:
+            await ask(router, "멈춘 일", clock=clock)
+
+    stuck = asyncio.create_task(run())
+    await until(lambda: server.asked)
+    longest = await keep_chatting(router, stuck)
+    with pytest.raises(TimeoutError):
+        await stuck
+    assert server.asked.count("멈춘 일") <= line.MAX_CUTS + 4
+    assert longest < 0.3 and server.refused == 0
+    assert await ask(router, "다음") == "다음에 답함"
 
 
 @pytest.mark.parametrize("work", list(Work))
@@ -364,6 +448,78 @@ def one_at_a_time(make_client):
         return client, server
 
     return start_app
+
+
+def test_a_question_with_many_slow_steps_cuts_a_job_once(one_at_a_time):
+    client, server = one_at_a_time()
+    looked = []
+
+    async def handler(arguments):
+        looked.append(arguments)
+        await asyncio.sleep(0.05)
+        return f"결과 {len(looked)}"
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("look", "보기"), RiskLevel.LOW, handler, title="보기")
+    )
+    for asked in ["다섯 곳 봐 줘", "결과 1", "결과 2", "결과 3", "결과 4"]:
+        server.replies[asked] = tool_reply("look")
+
+    async def job():
+        server.hold("맡긴 일")
+        running = start(client.app.state.runtime.router, "맡긴 일", Work.JOB)
+        await until(lambda: server.asked)
+        return running
+
+    async def finish(running):
+        await until(lambda: server.asked[-1] == "맡긴 일")
+        server.let_go("맡긴 일")
+        return await running
+
+    running = client.portal.call(job)
+    wait_for_task(client, chat(client, "다섯 곳 봐 줘")["task_id"], "completed")
+    assert client.portal.call(finish, running) == "맡긴 일에 답함"
+    steps = ["다섯 곳 봐 줘", *(f"결과 {number}" for number in range(1, 6))]
+    assert server.asked == ["맡긴 일", *steps, "맡긴 일"]
+    assert server.refused == 0
+
+
+@pytest.mark.parametrize("waiting", ["approval", "handover"])
+def test_a_chat_that_waits_for_the_user_does_not_hold_up_a_job(one_at_a_time, waiting):
+    client, server = one_at_a_time()
+    runtime = client.app.state.runtime
+    done = asyncio.Event()
+
+    async def handler(arguments):
+        if waiting == "handover":
+            await done.wait()
+        return "사용자가 마침"
+
+    risk = RiskLevel.HIGH if waiting == "approval" else RiskLevel.LOW
+    runtime.tools.register(
+        Tool(ToolSpec("ask", "묻기"), risk, handler, title="묻기", waits_for_user=risk != "high")
+    )
+    server.replies["물어봐 줘"] = tool_reply("ask")
+
+    async def job():
+        return await start(runtime.router, "맡긴 일", Work.JOB)
+
+    async def finish():
+        done.set()
+
+    accepted = chat(client, "물어봐 줘")
+    if waiting == "approval":
+        wait_for_task(client, accepted["task_id"], "waiting_approval")
+    else:
+        client.portal.call(until, lambda: "물어봐 줘" in server.asked)
+    assert client.portal.call(job) == "맡긴 일에 답함"
+    assert server.asked == ["물어봐 줘", "맡긴 일"]
+    if waiting == "approval":
+        (approval,) = client.get("/api/v1/approvals?status=pending").json()["items"]
+        decide(client, approval["id"], "approve")
+    client.portal.call(finish)
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert server.asked[2:] == ["사용자가 마침"] and server.refused == 0
 
 
 def test_tools_see_the_deadline_moved_by_waiting_in_line(one_at_a_time):

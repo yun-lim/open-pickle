@@ -21,7 +21,15 @@ from .approvals import (
     said_by_user,
 )
 from .files import with_images
-from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
+from .router import (
+    Capability,
+    ModelRequest,
+    ModelRouter,
+    ProviderError,
+    ToolCall,
+    answering,
+    wait_for_user,
+)
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
 from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolResult, answer_by
@@ -183,6 +191,7 @@ async def _run_tool(
         loop = asyncio.get_running_loop()
         remaining = (clock.when() or loop.time()) - loop.time()
         clock.reschedule(None)
+        wait_for_user()
         try:
             approval_id = await gate.approve(tool, arguments, risk)
         except ApprovalDenied as exc:
@@ -203,6 +212,7 @@ async def _run_tool(
     answer_by.set(deadline)
     if tool.waits_for_user:
         clock.reschedule(None)
+        wait_for_user()
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -288,7 +298,7 @@ async def run_agent(
         await on_text(part)
 
     try:
-        async with asyncio.timeout(limits.max_seconds) as clock:
+        async with answering(), asyncio.timeout(limits.max_seconds) as clock:
             for number in range(limits.max_steps):
                 left, spent = limits.max_steps - number, used(clock)
                 started = wrap_up_from is not None
