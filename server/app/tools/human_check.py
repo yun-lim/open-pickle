@@ -38,8 +38,18 @@ ASKS_JS = r"""
   ];
   const shown = el => {
     const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
-    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && !el.disabled;
+    return rect.width > 0 && rect.height > 0 && rect.right + scrollX > 0 && rect.bottom + scrollY > 0 &&
+      style.visibility !== 'hidden' && !el.disabled;
   };
+  const words = el => [el.placeholder, el.getAttribute('aria-label'), el.title, el.name].join(' ');
+  // 카드 뒷면의 보안코드, 쿠폰 번호, 검색어는 사용자인지 확인하는 칸이 아니다.
+  const COUPON = /쿠폰|할인|추천|초대|상품권|기프트|coupon|promo|voucher|gift|referral|invit/i;
+  const PERSON = /인증|일회용|\botp\b|one-time|authentication|verification|factor/i;
+  const isCard = el => /^cc-/.test(el.autocomplete) || /카드 ?번호|card ?number/i.test(
+    words(el) + [...(el.labels || [])].map(label => label.innerText).join(' '));
+  const ordinary = (text, el) => !PERSON.test(text) && (COUPON.test(text) ||
+    [...(el.form || document).querySelectorAll('input')].some(isCard));
+  const isSearch = el => el.name === 'q' || /검색|search/i.test(words(el)) || !!el.closest('[role=search]');
   const emptyField = el => el.matches('input') && !el.value && !el.readOnly &&
     ['text', 'tel', 'number', 'password'].includes(el.type);
   const robotControl = el => el.type === 'checkbox' ? !el.checked :
@@ -48,10 +58,9 @@ ASKS_JS = r"""
   for (const el of document.querySelectorAll('input')) {
     if (!emptyField(el) || !shown(el)) continue;
     if (el.autocomplete === 'one-time-code') return '인증번호';
-    const name = [el.placeholder, el.getAttribute('aria-label'), el.title, el.name].join(' ');
     if (/captcha/i.test(el.name)) return CODES[0][0];
-    const asked = CODES.find(([, pattern]) => pattern.test(name));
-    if (asked) return asked[0];
+    const asked = CODES.find(([, pattern]) => pattern.test(words(el)));
+    if (asked && (asked === CODES[0] || !ordinary(words(el), el))) return asked[0];
   }
 
   const walker = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
@@ -62,12 +71,15 @@ ASKS_JS = r"""
     let box = walker.currentNode.parentElement;
     if (!(robot || code) || !box || !shown(box)) continue;
     if (box.closest('a, nav, header, footer, script, style, noscript, option')) continue;
+    // "인증번호 받기" 버튼은 아직 넣으라는 말이 아니다.
+    if (!robot && box.closest('button, [role=button]')) continue;
     // 글과 같은 작은 묶음 안에 사용자가 채우거나 누를 것이 있는지 본다. 긴 글의 일부면 멈추지 않는다.
     for (let up = 0; up < 5 && box && box.innerText.length <= 400; up++, box = box.parentElement) {
       const controls = [...box.querySelectorAll('input, button, [role=button], [role=checkbox]')]
         .filter(el => shown(el) && !el.closest('nav, header, footer'));
       if (robot && controls.some(robotControl)) return '로봇이 아닌지 확인';
-      const fields = controls.filter(emptyField);
+      const fields = controls.filter(el => emptyField(el) && !isSearch(el) &&
+        (code === CODES[0] || !ordinary(text, el)));
       if (!code || !fields.length) continue;
       // 로그인 폼 곁의 "2단계 인증을 켜세요" 같은 안내는 지금 입력하라는 말이 아니다.
       if (code !== CODES[0] && fields.length > 1 && fields.some(el => el.type === 'password')) break;

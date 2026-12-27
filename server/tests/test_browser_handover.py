@@ -477,3 +477,13 @@ async def test_only_a_visible_check_stops_the_page(phone, shop, monkeypatch):  #
 def test_asking_the_user_needs_no_approval():
     tool = BrowserHandovers(None, None, None).tools()[0]
     assert assess_risk(tool, {"reason": "로그인"}) is RiskLevel.LOW
+        "card": ("<form><label>Card number <input name='number'></label>"
+                 "<label>Security code <input name='cvc' aria-label='Security code'></label></form>", None),
+        "card_ko": ("<p>카드번호</p><input autocomplete='cc-number'><p>보안코드</p><input autocomplete='cc-csc'>", None),
+        "card_sms": ("<input aria-label='카드번호' value='1234'><p>문자로 받은 인증번호를 입력해 주세요</p>" + field,
+                     "인증번호"),
+        "coupon": ("<p>쿠폰 확인코드</p><input placeholder='쿠폰 확인코드'><button>적용</button>", None),
+        "coupon_sms": (f"<p>쿠폰을 받으려면 인증번호를 입력해 주세요</p>{field}", "인증번호"),
+        "faq": ("<input name='q' placeholder='검색어를 입력하세요'><h2>인증번호가 오지 않아요</h2><p>스팸함을 보세요</p>", None),
+        "signup": ("<p>이름</p><input name='name'><p>전화번호</p><input name='tel'><button>인증번호 받기</button>", None),
+        "offscreen": (f"{field}<input name='captcha' style='position:absolute;left:-9999px'>", None),
