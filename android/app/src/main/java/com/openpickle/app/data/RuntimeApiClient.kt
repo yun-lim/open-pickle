@@ -146,7 +146,11 @@ class RuntimeApiClient(
         @SerialName("run_id") val runId: String,
         @SerialName("task_id") val taskId: String,
         val status: String,
+        @SerialName("created_at") val createdAt: String = "",
     )
+
+    @Serializable
+    data class ConversationDto(val id: String)
 
     @Serializable
     data class ChatMessageDto(
@@ -159,7 +163,7 @@ class RuntimeApiClient(
         val attachments: List<FileDto> = emptyList(),
     )
 
-    /** GET /api/v1/chat/messages 응답. items 는 오래된 순이다. */
+    /** items 는 오래된 순이다. [nextCursor] 로 그보다 앞의 메시지를 이어 받고, null 이면 더 없다. */
     @Serializable
     data class ChatMessageList(
         val items: List<ChatMessageDto> = emptyList(),
@@ -305,7 +309,11 @@ class RuntimeApiClient(
     data class TaskEventData(val task: TaskDto)
 
     @Serializable
-    data class ErrorEventData(val code: String = "error", val message: String = "")
+    data class ErrorEventData(
+        val code: String = "error",
+        val message: String = "",
+        @SerialName("task_id") val taskId: String? = null,
+    )
 
     // ------------------------------------------------------------------ REST
 
@@ -353,14 +361,16 @@ class RuntimeApiClient(
         if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")
     }
 
-    /**
-     * 대화에 저장된 메시지(오래된 순, 최근 [limit] 건)를 불러온다.
-     * 런타임은 대화별 경로가 아니라 `GET /api/v1/chat/messages?conversation_id=` 를 제공한다.
-     */
-    suspend fun listMessages(conversationId: String, limit: Int = 100): ChatMessageList {
-        val url = httpUrl("/api/v1/chat/messages").toHttpUrl().newBuilder()
-            .addQueryParameter("conversation_id", conversationId)
+    /** 이 서버에 하나뿐인 채팅. 없으면 서버가 만든다. */
+    suspend fun mainConversation(): ConversationDto =
+        json.decodeFromString(execute(authed("/api/v1/conversations/main").get().build()))
+
+    /** 최근 메시지 [limit] 건(오래된 순). [cursor] 를 주면 그보다 앞의 [limit] 건이다. */
+    suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList {
+        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
+            .addPathSegment(conversationId).addPathSegment("messages")
             .addQueryParameter("limit", limit.coerceIn(1, 500).toString())
+            .apply { cursor?.let { addQueryParameter("cursor", it) } }
             .build()
         val request = Request.Builder().url(url)
             .header("Authorization", "Bearer $apiToken").get().build()

@@ -9,7 +9,7 @@ Kotlin 2.1 + Jetpack Compose 로 만든 얇은 클라이언트입니다. 모델 
 app/src/main/java/com/openpickle/app/
 ├── MainActivity.kt                진입점, 서버 연결 설정, 클라이언트 생성
 ├── data/RuntimeApiClient.kt       REST + /ws/chat WebSocket (OkHttp, kotlinx.serialization)
-├── ui/ChatScreen.kt               채팅 말풍선 + 승인 카드(승인/거절)
+├── ui/ChatScreen.kt               하나뿐인 채팅 + 승인 카드(승인/거절)
 ├── data/ConnectionSettings.kt     서버 주소·토큰 검증과 저장
 ├── ui/ConnectionSettingsDialog.kt 서버 연결 설정 창
 └── service/VoiceSessionService.kt 포그라운드 음성 세션 (Week 1 스텁)
@@ -55,5 +55,5 @@ bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ## Week 1 에서 아직 스텁인 것
 
 - `VoiceSessionService`: 포그라운드 알림·상태까지. 오디오 브리지(#12)가 생기면 화면에 버튼과 마이크 권한 요청을 다시 연결합니다.
-- `ChatScreen`: 실시간 연결 상태를 표시하고, 재연결 때 대기 승인을 다시 가져옵니다. 승인 결정과 채팅 전송은 자동으로 재시도하지 않습니다. 알림 리스너/outbox 폴링은 Day 7.
+- `ChatScreen`: 채팅은 서버에 하나뿐입니다(`GET /api/v1/conversations/main` 이 있는 서버가 필요합니다). 실시간 연결 상태를 표시하고, 재연결하거나 앱으로 돌아오면 대기 승인과 최근 글을 다시 가져옵니다. 승인 결정과 채팅 전송은 자동으로 재시도하지 않습니다. 알림 리스너/outbox 폴링은 Day 7.
 - BLE 글래스 허브 없음 (Week 2).
