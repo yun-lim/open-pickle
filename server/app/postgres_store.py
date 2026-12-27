@@ -14,13 +14,16 @@ from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
+    DELETED_TITLE,
     SCHEDULE_FIELDS,
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
     CursorNotFound,
+    DeletedConversation,
     ScheduleNotFound,
+    ToolUsage,
     conversation_title_from,
     new_id,
     parse_outbox_seq,
@@ -39,10 +42,13 @@ CREATE TABLE IF NOT EXISTS schedules (
     id                   TEXT PRIMARY KEY,
     title                TEXT NOT NULL,
     prompt               TEXT NOT NULL,
-    schedule_type        TEXT NOT NULL CHECK (schedule_type IN ('once', 'interval', 'daily')),
+    schedule_type        TEXT NOT NULL CHECK (schedule_type IN (
+                             'once', 'interval', 'daily', 'weekly', 'monthly')),
     run_at               TIMESTAMPTZ,
     interval_seconds     INTEGER CHECK (interval_seconds IS NULL OR interval_seconds >= 1),
     daily_time           TEXT,
+    weekdays             SMALLINT[],
+    month_day            SMALLINT,
     timezone             TEXT NOT NULL DEFAULT 'Asia/Seoul',
     enabled              BOOLEAN NOT NULL DEFAULT true,
     next_run_at          TIMESTAMPTZ,
@@ -63,7 +69,12 @@ ALTER TABLE schedules
     ADD COLUMN IF NOT EXISTS condition TEXT,
     ADD COLUMN IF NOT EXISTS stop_when_met BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS condition_met BOOLEAN,
-    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false;
+    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS weekdays SMALLINT[],
+    ADD COLUMN IF NOT EXISTS month_day SMALLINT,
+    DROP CONSTRAINT IF EXISTS schedules_schedule_type_check,
+    ADD CONSTRAINT schedules_schedule_type_check CHECK (schedule_type IN (
+        'once', 'interval', 'daily', 'weekly', 'monthly'));
 """
 
 
@@ -200,6 +211,24 @@ class PostgresStore:
             """,
             task_id,
         )
+
+    async def was_recorded(self, action: str) -> bool:
+        return await self.pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
+        )
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        rows = await self.pool.fetch(
+            """
+            SELECT detail->>'tool_name' AS name,
+                   count(*) FILTER (WHERE detail @> '{"ok": true}') AS ok,
+                   count(*) FILTER (WHERE NOT detail @> '{"ok": true}') AS failed,
+                   max(created_at) AS last_at
+            FROM audit_log WHERE action = 'tool.executed' AND NOT detail ? 'denied'
+            GROUP BY 1 ORDER BY count(*) DESC, 1
+            """
+        )
+        return [ToolUsage(**r) for r in rows]
 
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         rows = await self.pool.fetch(
@@ -358,8 +387,76 @@ class PostgresStore:
         )
         return conversation_id
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        await self.pool.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            exists = await conn.fetchval(
+                "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE", conversation_id
+            )
+            if exists is None:
+                return None
+            # messages·chat_requests 는 conversations 를 따라 CASCADE 로, files 는 messages 를
+            # 따라 CASCADE 로 지워진다. tasks.conversation_id 는 SET NULL 로 남는다.
+            counts = await conn.fetchrow(
+                """
+                SELECT
+                    (SELECT count(*) FROM messages WHERE conversation_id = $1) AS messages,
+                    (SELECT count(*) FROM files f JOIN messages m ON m.id = f.message_id
+                      WHERE m.conversation_id = $1) AS files
+                """,
+                conversation_id,
+            )
+            if actor == "user":
+                # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
+                await conn.execute(
+                    """
+                    DELETE FROM notification_outbox WHERE payload->>'conversation_id' = $1
+                        OR payload->>'task_id' IN (SELECT id FROM tasks WHERE conversation_id = $1)
+                    """,
+                    conversation_id,
+                )
+                await conn.execute(
+                    """
+                    UPDATE tasks SET title = $2, result = NULL, error = NULL
+                    WHERE conversation_id = $1
+                    """,
+                    conversation_id,
+                    DELETED_TITLE,
+                )
+                await conn.execute(
+                    """
+                    UPDATE approvals SET summary = $2, arguments = '{}', decision_note = NULL
+                    WHERE conversation_id = $1
+                    """,
+                    conversation_id,
+                    DELETED_TITLE,
+                )
+            await conn.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+            deleted = DeletedConversation(messages=counts["messages"], files=counts["files"])
+            await _audit(
+                conn,
+                actor,
+                "conversation.deleted",
+                conversation_id,
+                {"messages": deleted.messages, "files": deleted.files},
+            )
+        return deleted
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY created_at, id",
+            conversation_id,
+        )
+        files = await self.pool.fetch(
+            f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
+            " ORDER BY position, created_at, id",
+            [r["id"] for r in rows],
+        )
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in map(dict, files):
+            attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
+        return [s.ChatMessage(**r, attachments=attached.get(r["id"], [])) for r in rows]
 
     # 대화 목록은 첫 사용자 메시지를 제목으로 쓰고, 마지막으로 메시지가 오간 순서로 돌려준다.
     _CONVERSATION_SELECT = """
@@ -893,6 +990,8 @@ class PostgresStore:
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -908,6 +1007,8 @@ class PostgresStore:
             run_at=ensure_utc(run_at) if run_at is not None else None,
             interval_seconds=interval_seconds,
             daily_time=daily_time,
+            weekdays=weekdays,
+            month_day=month_day,
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
@@ -923,10 +1024,11 @@ class PostgresStore:
             row = await conn.fetchrow(
                 """
                 INSERT INTO schedules (id, title, prompt, schedule_type, run_at,
-                                       interval_seconds, daily_time, timezone, enabled,
-                                       next_run_at, silent_if_unchanged, condition,
-                                       stop_when_met, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                                       interval_seconds, daily_time, weekdays, month_day,
+                                       timezone, enabled, next_run_at, silent_if_unchanged,
+                                       condition, stop_when_met, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                        $16, $17)
                 RETURNING *
                 """,
                 schedule.id,
@@ -936,6 +1038,8 @@ class PostgresStore:
                 schedule.run_at,
                 schedule.interval_seconds,
                 schedule.daily_time,
+                schedule.weekdays,
+                schedule.month_day,
                 schedule.timezone,
                 schedule.enabled,
                 schedule.next_run_at,

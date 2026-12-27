@@ -59,6 +59,25 @@ class _MemoryConversation:
     updated_at: datetime
 
 
+@dataclass(frozen=True)
+class ToolUsage:
+    name: str
+    ok: int
+    failed: int
+    last_at: datetime
+
+
+DELETED_TITLE = "지운 대화"
+
+
+@dataclass(frozen=True)
+class DeletedConversation:
+    """delete_conversation 이 지운 메시지·첨부 파일 건수 (감사 로그에는 건수만 남긴다)."""
+
+    messages: int
+    files: int
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -87,6 +106,8 @@ SCHEDULE_FIELDS = {
     "run_at",
     "interval_seconds",
     "daily_time",
+    "weekdays",
+    "month_day",
     "timezone",
     "enabled",
     "next_run_at",
@@ -119,8 +140,24 @@ class Store(Protocol):
 
     async def ensure_conversation(self, conversation_id: str | None) -> str: ...
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        """대화와 메시지를 지운다. 태스크와 승인 기록은 남긴다."""
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        """대화와 메시지·첨부 파일을 지운다. 없는 대화면 None.
+
+        태스크는 남기고 conversation_id 연결만 끊는다. 사용자가 지우면 태스크와 승인에 옮겨 적힌
+        질문, 답, 인자를 비우고 그 대화의 알림을 지운다. 종류, 상태, 시각은 이력으로 남는다.
+        알릴 것이 없던 예약 실행을 정리할 때(actor="system")는 결과를 남긴다.
+        지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다.
+        """
+        ...
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        """한 대화의 모든 메시지를 시간순(오래된 순)으로, 첨부 메타데이터와 함께 돌려준다.
+
+        list_messages 의 페이지 제한과 달리 대화 전체를 돌려준다. 첨부는 FileInfo
+        메타데이터만 담고 본문은 담지 않는다.
+        """
         ...
 
     async def list_conversations(self, limit: int = 50) -> list[s.Conversation]:
@@ -286,6 +323,14 @@ class Store(Protocol):
         """그 태스크에서 등록, 전송, 저장처럼 무언가를 바꾼 툴이 성공했는지 감사 로그에서 찾는다."""
         ...
 
+    async def was_recorded(self, action: str) -> bool:
+        """감사 로그에 그 일이 한 번이라도 있는지."""
+        ...
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        """툴마다 실행한 횟수. 많이 쓴 순서."""
+        ...
+
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         """감사 로그에 남은 (볼트 항목 id, 필드, 마지막으로 입력한 시각). 지운 항목도 들어 있다."""
         ...
@@ -325,6 +370,8 @@ class Store(Protocol):
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -424,6 +471,25 @@ class InMemoryStore:
             if entry["action"] == "tool.executed" and entry["target"] == task_id
         )
 
+    async def was_recorded(self, action: str) -> bool:
+        return any(entry["action"] == action for entry in self.audit_log)
+
+    async def tool_usage(self) -> list[ToolUsage]:
+        runs: dict[str, list[dict[str, Any]]] = {}
+        for entry in self.audit_log:
+            if entry["action"] == "tool.executed" and "denied" not in entry["detail"]:
+                runs.setdefault(entry["detail"]["tool_name"], []).append(entry)
+        usage = [
+            ToolUsage(
+                name,
+                sum(bool(e["detail"].get("ok")) for e in entries),
+                sum(not e["detail"].get("ok") for e in entries),
+                max(e["created_at"] for e in entries),
+            )
+            for name, entries in runs.items()
+        ]
+        return sorted(usage, key=lambda u: (-u.ok - u.failed, u.name))
+
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         latest = {
             (entry["target"], entry["detail"]["field"]): entry["created_at"]
@@ -518,17 +584,60 @@ class InMemoryStore:
         self.messages_by_conversation.setdefault(new_conversation_id, [])
         return new_conversation_id
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        self.conversations.pop(conversation_id, None)
-        for message_id in self.messages_by_conversation.pop(conversation_id, []):
-            del self.messages[message_id]
-            for file in await self.list_message_files(message_id):
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        if self.conversations.pop(conversation_id, None) is None:
+            return None
+        message_ids = self.messages_by_conversation.pop(conversation_id, [])
+        files_deleted = 0
+        for message_id in message_ids:
+            self.messages.pop(message_id, None)
+            for file in [f for f in self.files.values() if f.message_id == message_id]:
                 del self.files[file.id]
+                files_deleted += 1
         for key in [key for key in self.chat_requests if key[0] == conversation_id]:
             del self.chat_requests[key]
+        task_ids = {t.id for t in self.tasks.values() if t.conversation_id == conversation_id}
         for task in self.tasks.values():
-            if task.conversation_id == conversation_id:
-                self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
+            if task.id in task_ids:
+                blank = {"title": DELETED_TITLE, "result": None, "error": None}
+                self.tasks[task.id] = task.model_copy(
+                    update={"conversation_id": None, **(blank if actor == "user" else {})}
+                )
+        if actor == "user":
+            for approval in self.approvals.values():
+                if approval.conversation_id == conversation_id:
+                    self.approvals[approval.id] = approval.model_copy(
+                        update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
+                    )
+            # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
+            self.outbox = [
+                item
+                for item in self.outbox
+                if item.payload.get("conversation_id") != conversation_id
+                and item.payload.get("task_id") not in task_ids
+            ]
+        deleted = DeletedConversation(messages=len(message_ids), files=files_deleted)
+        self._audit(
+            actor,
+            "conversation.deleted",
+            conversation_id,
+            {"messages": deleted.messages, "files": deleted.files},
+        )
+        return deleted
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in self.files.values():
+            if file.message_id:
+                attached.setdefault(file.message_id, []).append(file.info)
+        return [
+            self.messages[message_id].model_copy(
+                update={"attachments": attached.get(message_id, [])}
+            )
+            for message_id in self.messages_by_conversation.get(conversation_id, [])
+        ]
 
     def _conversation_view(
         self, conversation_id: str, entry: _MemoryConversation
@@ -944,6 +1053,8 @@ class InMemoryStore:
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -959,6 +1070,8 @@ class InMemoryStore:
             run_at=ensure_utc(run_at) if run_at is not None else None,
             interval_seconds=interval_seconds,
             daily_time=daily_time,
+            weekdays=weekdays,
+            month_day=month_day,
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,

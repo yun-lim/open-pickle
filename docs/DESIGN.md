@@ -491,7 +491,7 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
   - 빈 목록: 아이콘 + "등록된 스케줄이 없습니다."
   - 각 상태는 아이콘(18dp, `inkSecondary`) + 13sp `ink` + 회복 행동.
 - 행 구성: 제목(`titleSmall` 16/24 600, maxLines 2, ellipsis) → 메타 줄(유형 텍스트 · 점 + 켜짐/꺼짐 텍스트, 12sp) → `다음 실행`(켜짐일 때만, `nextRunLabel ?: "확인할 수 없음"`) → `최근 실행` 상태 텍스트. 라벨 열 64dp, 12sp `inkTertiary`; 값 13sp tabular `ink`.
-  - 유형: `once` "한 번" / `interval` "반복" / `daily` "매일" / 그 외 "유형 미확인".
+  - 유형: `once` "한 번" / `interval` "반복" / `daily` "매일" / `weekly` "매주" / `monthly` "매월" / 그 외 "유형 미확인".
   - 상태: `running` "실행 중"(`ink` 600) / `completed` "완료"(`inkSecondary`) / `failed` "실패"(`danger` 600) / `null` "아직 없음"(`inkTertiary`) / 그 외 "상태 미확인".
   - 켜짐 = `success` 5dp 점 + `inkSecondary` "켜짐"; 꺼짐 = `minor` 5dp 점 + `inkTertiary` "꺼짐" — **색만으로 전달하지 않는다**.
 - 행 구분: 1dp `hairline`(마지막 행 제외), 행 패딩 13/14dp.
