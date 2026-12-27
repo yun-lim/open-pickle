@@ -289,6 +289,14 @@ class RuntimeApiClient(
     )
 
     @Serializable
+    data class ToolStartedData(
+        @SerialName("conversation_id") val conversationId: String,
+        @SerialName("task_id") val taskId: String? = null,
+        @SerialName("tool_name") val toolName: String,
+        val text: String = "",
+    )
+
+    @Serializable
     data class ApprovalEventData(val approval: ApprovalDto)
 
     @Serializable
