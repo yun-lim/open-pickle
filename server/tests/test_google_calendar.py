@@ -415,10 +415,17 @@ def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected,
         ("화상회의", False),
         ("전화", False),
         ("전화 상담", False),
+        ("Zoom회의", False),
+        ("줌미팅", False),
+        ("화상으로", False),
+        ("전화(010-0000-0000)", False),
         ("강남파이낸스센터 ", False),
         ("강남 파이낸스센터", False),
         ("강남파이낸스센터 7층 회의실", False),
         ("강남파이낸스센터 지하 1층", False),
+        ("강남파이낸스센터 1203호", False),
+        ("강남파이낸스센터 2호", True),
+        ("전화상담실", True),
         ("베스티안병원 화상센터", True),
         ("본사 화상회의실", True),
         ("아줌마네 식당", True),
@@ -433,6 +440,14 @@ def test_an_online_meeting_or_the_same_building_needs_no_travel(connected, googl
     google.add("다음", "2027-01-18T11:20:00+09:00", "2027-01-18T12:00:00+09:00", location=place)
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
     assert ("directions" in events[1]["after_previous"]) is moves
+
+
+def test_numbered_branches_of_one_shop_are_different_places(connected, google):
+    first, second = "컴포즈커피 2796호 방학역점", "컴포즈커피 1429호 고양원당시장점"
+    google.add("회의", "2027-01-18T10:00:00+09:00", "2027-01-18T11:00:00+09:00", location=first)
+    google.add("다음", "2027-01-18T11:20:00+09:00", "2027-01-18T12:00:00+09:00", location=second)
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
+    assert "directions" in events[1]["after_previous"]
 
 
 def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_itself(

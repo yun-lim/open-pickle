@@ -42,12 +42,13 @@ MAX_REMINDER_MINUTES = 40_320  # 4주. Google 의 상한
 RECURRENCE = re.compile(r"FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[0-9A-Z,+-]+)*")
 ONLINE = re.compile(
     r"온라인|비대면|화상 ?(?:회의|통화|미팅|면접|상담|수업|강의)(?!실)|"
-    r"^(?:화상|유선|전화)(?:\s|$|회의|통화|미팅|면접|상담)|(?<![가-힣])(?:줌|구글 ?미트|팀즈|웨벡스)(?![가-힣])|"
-    r"\b(?:zoom|google meet|teams|webex|skype)\b|https?://",
+    r"^(?:화상|유선|전화)(?:\s|$|으로|로|[(:]|(?:회의|통화|미팅|면접|상담)(?!실))|"
+    r"(?<![가-힣])(?:줌|구글 ?미트|팀즈|웨벡스|웹엑스)(?:$|[^가-힣]|회의|미팅|으로|로)|"
+    r"(?<![a-z])(?:zoom|google meet|teams|webex|skype)(?![a-z])|https?://",
     re.IGNORECASE,
 )
-# "강남파이낸스센터 12층" 과 "강남파이낸스센터 7층 회의실" 은 같은 건물이다.
-_ROOM = re.compile(r"\s+(?:지하\s?|B)?\d+\s?(?:층|호)(?:\s.*)?$|\s+", re.IGNORECASE)
+# "강남파이낸스센터 12층" 과 "강남파이낸스센터 7층 회의실" 은 같은 건물이고, "2호점" 과 "3호점" 은 다른 곳이다.
+_ROOM = re.compile(r"\s+(?:지하\s?|B)?\d+\s?층(?:\s.*)?$|\s+\d{3,4}\s?호$|\s+", re.IGNORECASE)
 
 Moment = date | datetime
 
