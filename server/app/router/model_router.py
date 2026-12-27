@@ -105,6 +105,8 @@ class ModelRequest:
     must_call_tool: bool = False
     # 보내기 전에 줄에서 기다리는 동안 멈출 시간 상한
     clock: asyncio.Timeout | None = None
+    # 채팅이 아니면 답을 다 받은 뒤에 넘긴다. 그 전에 멈췄으면 그때까지 받은 조각이 여기 있다.
+    received: list[ModelChunk] = field(default_factory=list)
 
 
 @dataclass
@@ -414,7 +416,9 @@ class ModelRouter:
             try:
                 line = self._lines.get(provider.name)
                 stream = (
-                    line.stream(partial(provider.stream, request), request.clock)
+                    line.stream(
+                        partial(provider.stream, request), request.clock, request.received
+                    )
                     if line is not None
                     else provider.stream(request)
                 )
