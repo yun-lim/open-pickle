@@ -440,6 +440,63 @@ def redact(text: str) -> str:
     return text.replace(PASSWORD, "[볼트 값 숨김]")
 
 
+# --- 주소와 이름을 붙인 글 ---
+
+
+def osm(name, kind, latitude, category="highway"):
+    return {
+        **GANGNAM_BUS_STOP, "osm_id": round(latitude * 10_000), "name": name, "category": category,
+        "type": kind, "lat": str(latitude), "lon": "126.6881", "display_name": f"{name}, 파주시, 대한민국",
+    }
+
+
+ROAD = osm("회동길", "unclassified", 37.7119)
+REST_AREA = osm("파주출판도시 자유로휴게소", "services", 37.6994)
+HOTEL = osm("지지향", "hotel", 37.7095, "tourism")
+OFFICE = osm("출판회관", "office", 37.7101, "building")
+
+
+@pytest.mark.parametrize(
+    ("text", "answers", "found"),
+    [
+        (
+            "경기 파주시 회동길 파주출판도시",
+            {"경기 파주시 회동길": [ROAD], "경기 파주시 파주출판도시": [REST_AREA]},
+            "회동길",
+        ),
+        (
+            "경기 파주시 회동길 지지향",
+            {"경기 파주시 회동길": [ROAD], "경기 파주시 지지향": [REST_AREA, HOTEL]},
+            "지지향",
+        ),
+        ("경기 파주시 회동길 145 2층 회의실", {"경기 파주시 회동길 145": [ROAD, OFFICE]}, "출판회관"),
+        (
+            "경기 파주시 회동길 999 지지향",
+            {"경기 파주시 회동길 999": [ROAD], "경기 파주시 지지향": [HOTEL]},
+            "지지향",
+        ),
+        ("회동길 파주출판도시", {"파주출판도시": [REST_AREA]}, "파주출판도시 자유로휴게소"),
+    ],
+)
+async def test_an_address_joined_with_a_name_is_looked_up_in_parts(text, answers, found):
+    fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"], **answers})
+    payload = await make_places(fake).directions("서울역", text)
+    assert payload["destination"]["name"] == found
+    assert payload["supported"] is True
+
+
+async def test_a_place_that_is_found_or_has_no_address_is_looked_up_once():
+    joined = "경기 파주시 회동길 145 지지향"
+    fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"], joined: [HOTEL]})
+    await make_places(fake).directions("서울역", joined)
+    assert fake.nominatim_queries() == ["서울역", joined]
+
+    fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"]})
+    with pytest.raises(PlaceError, match="찾지 못했습니다"):
+        await make_places(fake).directions("서울역", "경기 파주시 파주출판도시")
+    assert fake.nominatim_queries() == ["서울역", "경기 파주시 파주출판도시"]
+
+
 # --- 쿼리 해석 ---
 
 

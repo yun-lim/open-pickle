@@ -155,6 +155,8 @@ SPECIALTY_TAG_NOTE = (
 USER_AGENT = "open-pickle-runtime/0.1 (places tool; https://github.com/yun-lim/open-pickle)"
 
 _HANGUL = re.compile(r"[가-힣]")
+# "경기 파주시 회동길 145 파주출판도시" 를 (지역, 길, 번지, 이름) 으로 나눈다.
+_ADDRESS_AND_NAME = re.compile(r"((?:\S+\s)*?)(\S+(?:로|길))(\s?(?:지하\s?)?\d[\d-]*)?\s(.+)")
 _PATH_PUNCTUATION = re.compile(r"[(),./\\;'\"]+")
 # Overpass 이름 검색에 넣어도 되는 글자(따옴표·괄호·연산자를 없앤다).
 _SAFE_NAME_KEYWORD = re.compile(r"[^0-9A-Za-z가-힣 ]+")
@@ -887,7 +889,7 @@ class PlacesClient:
                 if payload is not None:
                     return payload
             text_for_search = text
-        places = await self._search_nominatim(client, text_for_search)
+        places = await self._find(client, text_for_search)
         return self._text_search_payload(text, places, limit=limit)
 
     async def _nearby(
@@ -1186,10 +1188,25 @@ class PlacesClient:
             places.append(place)
         return _dedupe_places(places)
 
+    async def _find(self, client: httpx.AsyncClient, text: str) -> list[Place]:
+        """장소를 찾는다. 도로명 주소 뒤에 이름을 붙인 글은 OSM 이 못 찾을 때가 많아 나눠서 다시 찾는다."""
+        places = await self._search_nominatim(client, text)
+        joined = _ADDRESS_AND_NAME.match(text)
+        if places or joined is None:
+            return places
+        area, road, number, name = joined.groups(default="")
+        by_road = await self._search_nominatim(client, f"{area}{road}{number}")
+        # 번지까지 맞으면 그 자리의 건물이나 가게가 나오고, 아니면 길만 나온다.
+        if number and (built := [place for place in by_road if place.category != "highway"]):
+            return built
+        by_name = await self._search_nominatim(client, f"{area}{name}")
+        same = [place for place in by_name if _name_key(place.name) == _name_key(name)]
+        return same or by_road or by_name
+
     async def _geocode(self, client: httpx.AsyncClient, text: str) -> list[Place]:
         """지명을 찾는다. '강남역'처럼 '역'이 붙어 OSM 에 없는 이름은 '강남' 으로 한 번 더 찾는다."""
         self._reject_personal_place(text)
-        places = await self._search_nominatim(client, text)
+        places = await self._find(client, text)
         if self._needs_station_fallback(text, places):
             stem = text[:-1].strip()
             if stem:
