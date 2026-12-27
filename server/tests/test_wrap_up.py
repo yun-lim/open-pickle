@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from app.agent import ANSWER_NOW, WRAP_UP
+from app.agent import ANSWER_NOW, ANSWER_TOKENS, WRAP_UP
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
@@ -58,7 +58,6 @@ def test_searching_stops_before_the_limit_and_the_job_is_finished(deepseek, toke
     # 찾는 툴만 빠지고, 저장처럼 일을 마치는 툴과 쓰던 화면은 남는다.
     assert offered[:2] == [ALL, ["screen", "save"]]
     assert sent[1]["messages"][-1] == {"role": "system", "content": WRAP_UP}
-    assert "max_tokens" in sent[-1]
 
 
 def test_the_last_step_answers_without_tools(deepseek):  # noqa: F811
@@ -67,6 +66,14 @@ def test_the_last_step_answers_without_tools(deepseek):  # noqa: F811
     assert answer == "여기까지 했습니다"
     assert offered == [ALL, ALL, ["screen", "save"], []]
     assert sent[-1]["messages"][-1]["content"] == ANSWER_NOW
+
+
+def test_a_step_that_passes_the_token_limit_still_gets_an_answer(deepseek):  # noqa: F811
+    # 긴 페이지를 한꺼번에 읽으면 70% 를 지나지 않고 상한을 넘는다. 읽은 것을 버리지 않는다.
+    replies = [tool_reply("search", tokens=50), tool_reply("read", tokens=80), text_reply("답")]
+    answer, offered, sent = run(deepseek, replies, agent_max_tokens=100)
+    assert answer == "답" and offered == [ALL, ALL, []]
+    assert sent[-1]["max_tokens"] == ANSWER_TOKENS
 
 
 def test_slow_searching_leaves_time_to_answer(deepseek):  # noqa: F811

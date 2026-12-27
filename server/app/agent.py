@@ -35,7 +35,10 @@ SUPERSEDED = "(새 화면을 읽어 이전 화면은 생략함)"
 DENIED = "{} 실행하지 않았습니다. 이 일 없이 할 수 있는 만큼 답하세요"
 # 상한의 이만큼을 쓰면 더 찾지 않고, 확인한 것으로 하던 일을 마치게 한다.
 WRAP_UP_AT = 0.7
+ANSWER_NOW_AT = 0.85
 WRAP_UP_STEPS = 2
+# 한 단계에서 토큰 상한을 넘었어도 마지막 답에는 이만큼을 준다.
+ANSWER_TOKENS = 8_000
 WRAP_UP = (
     "찾아보는 단계는 끝났다. 지금까지 확인한 것으로 부탁받은 일을 마치고 답한다. "
     "확인하지 못한 것은 확인하지 못했다고 적는다."
@@ -204,9 +207,10 @@ async def run_agent(
     wrap_up_from: int | None = None
     screen: dict[str, Any] | None = None
 
-    def time_used(clock: asyncio.Timeout) -> float:
-        deadline = clock.when() or 0.0
-        return limits.max_seconds - (deadline - asyncio.get_running_loop().time())
+    def used(clock: asyncio.Timeout) -> float:
+        """시간과 토큰 중 더 많이 쓴 쪽의 비율."""
+        left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
+        return max(tokens / limits.max_tokens, 1 - left / limits.max_seconds)
 
     async def emit(part: str) -> None:
         if part:
@@ -216,24 +220,17 @@ async def run_agent(
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
             for number in range(limits.max_steps):
-                left = limits.max_steps - number
-                if (
-                    wrap_up_from is None
-                    and number
-                    and (
-                        left <= WRAP_UP_STEPS
-                        or tokens >= limits.max_tokens * WRAP_UP_AT
-                        or time_used(clock) >= limits.max_seconds * WRAP_UP_AT
-                    )
-                ):
+                left, spent = limits.max_steps - number, used(clock)
+                started = wrap_up_from is not None
+                if number and not started and (left <= WRAP_UP_STEPS or spent >= WRAP_UP_AT):
                     wrap_up_from = number
-                    if left > 1:
-                        messages.append({"role": "system", "content": WRAP_UP})
                 last = wrap_up_from is not None and (
-                    left == 1 or number >= wrap_up_from + WRAP_UP_STEPS
+                    left == 1 or spent >= ANSWER_NOW_AT or number >= wrap_up_from + WRAP_UP_STEPS
                 )
                 if last:
                     messages.append({"role": "system", "content": ANSWER_NOW})
+                elif wrap_up_from is not None and not started:
+                    messages.append({"role": "system", "content": WRAP_UP})
                 offered = [
                     tool.spec
                     for tool in registry.tools
@@ -246,7 +243,7 @@ async def run_agent(
                     capability=Capability.TOOL_CALLING,
                     messages=messages,
                     tools=offered,
-                    max_tokens=limits.max_tokens - tokens,
+                    max_tokens=max(limits.max_tokens - tokens, ANSWER_TOKENS),
                 )
                 step: list[str] = []
                 guard = ReceiptGuard()
@@ -263,7 +260,7 @@ async def run_agent(
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
                 await emit(guard.flush())
-                if truncated or (calls and tokens >= limits.max_tokens):
+                if truncated:
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누거나 새 대화에서 다시 시도해 주세요"
                     )
@@ -330,4 +327,6 @@ async def run_agent(
         raise LimitExceeded(
             f"{limits.max_seconds:g}초 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
         ) from None
-    raise AssertionError("마지막 단계는 답하거나 멈춘다")
+    raise LimitExceeded(
+        f"{limits.max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
+    )
