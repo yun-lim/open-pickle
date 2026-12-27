@@ -40,6 +40,29 @@ _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("ta
 _LEFT_BOLD = re.compile(r"(<(pre|code)\b.*?</\2>)|\*\*(?=\S)([^*<]+?)(?<=\S)\*\*", re.DOTALL)
 _CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
 
+# 태그와 코드는 그대로 두고 그 사이의 글만 고친다.
+_MARKUP = re.compile(r"(<(pre|code)\b.*?</\2>|<[^>]+>)", re.DOTALL)
+# 칸보다 긴 주소만 가운데서 끊을 수 있다.
+_LONG = r"(?P<long>[!-;=?-~]{21,})"
+# 줄 끝에서 나뉘면 잘못 읽는 날짜, 시각, 전화번호, 범위, 금액. 가운뎃점과 물결표는 줄 앞에 오지 않게 앞말에 붙인다.
+_WHOLE = "|".join(
+    [
+        r"(?:\d{4}년 ?)?\d{1,2}월(?: ?\d{1,2}(?:[~·-]\d{1,2})?일)?",
+        r"\d{4}\. ?\d{1,2}\. ?\d{1,2}\.?",
+        r"(?:(?:오전|오후) ?)?\d{1,2}시(?: ?\d{1,2}분)?",
+        r"\(?0\d{1,2}\)?[ -]?\d{3,4}[ -]\d{4}",
+        r"\+?\d[\d,.]*(?:(?: ?[~–-] ?|[:/·])\d[\d,.]*){1,6}(?: ?[만천억]?(?:원|엔|달러|유로))?",
+        r"\d[\d,.]* ?[만천억]? (?:원|엔|달러|유로)",
+        r"[가-힣A-Za-z\d)](?=[·~])",
+        # "(난바)까지" 의 괄호 뒤
+        r"\)[가-힣]",
+    ]
+)
+_UNBROKEN = re.compile(rf"{_LONG}|(?:{_WHOLE})[·~]?")
+# 표의 첫 칸은 줄의 이름이다. 짧으면 한 줄에 둔다.
+_ROW_NAME = re.compile(r"(<tr>\s*<t[hd])((?: style=\"[^\"]*\")?>)([^<\n]+)(?=</t[hd]>)")
+ROW_NAME_MAX_WIDTH = 16
+
 _PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8"><title>{title}</title><style>
 body {{ font: 11pt/1.65 "NanumGothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif; color: #111;
   margin: 0; word-break: keep-all; overflow-wrap: anywhere }}
@@ -53,7 +76,15 @@ p, ul, ol, table, blockquote, pre {{ margin: 0 0 9pt }}
 ul, ol {{ padding-left: 18pt }}
 table {{ border-collapse: collapse; width: 100% }}
 tr {{ break-inside: avoid }}
-th, td {{ border: .6pt solid #bbb; padding: 5pt 7pt; text-align: left; vertical-align: top }}
+th, td {{ border: .6pt solid #bbb; padding: 5pt 7pt; text-align: left; vertical-align: top;
+  overflow-wrap: break-word }}
+.whole {{ white-space: nowrap }}
+.long {{ overflow-wrap: anywhere }}
+td:has(> .long) {{ min-width: 9em }}
+.small {{ font-size: 9pt; line-height: 1.5 }}
+.small th, .small td {{ padding: 4pt 5pt }}
+.tight th, .tight td {{ overflow-wrap: anywhere }}
+.tight .whole {{ white-space: normal }}
 th {{ background: #f3f3f3 }}
 blockquote {{ border-left: 2pt solid #bbb; padding-left: 9pt; color: #444 }}
 pre {{ background: #f6f6f6; padding: 8pt; white-space: pre-wrap }}
@@ -101,11 +132,24 @@ async def make_file(
 def _html(content: str) -> str:
     body = _MARKDOWN.render(content)
     body = _LEFT_BOLD.sub(lambda m: m[1] or f"<strong>{m[3]}</strong>", body)
-    return _CHECKBOX.sub(
+    body = _CHECKBOX.sub(
         lambda m: f'<li class="check">{m[1] or ""}'
         f'<span class="box{"" if m[2] == " " else " done"}"></span>',
         body,
     )
+    body = _ROW_NAME.sub(
+        lambda m: f'{m[1]} class="whole"{m[2]}{m[3]}' if _width(m[3]) <= ROW_NAME_MAX_WIDTH else m[0],
+        body,
+    )
+    parts = _MARKUP.split(body)
+    # 묶음이 둘이라 글, 태그, 태그 이름이 차례로 온다.
+    parts[::3] = [_UNBROKEN.sub(_keep, text) for text in parts[::3]]
+    del parts[2::3]
+    return "".join(parts)
+
+
+def _keep(found: re.Match[str]) -> str:
+    return f'<span class="{"long" if found["long"] else "whole"}">{found[0]}</span>'
 
 
 def _rows(content: str) -> list[list[str]]:

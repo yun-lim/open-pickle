@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import re
 
 import pypdfium2
 import pytest
@@ -186,6 +187,129 @@ async def test_korean_bold_and_checkboxes_are_typeset():
     assert "<code>**그대로**</code>" in body and "2 ** 3 ** 4" in body
     assert body.count('class="box"') == 1 and body.count('class="box done"') == 1
     assert "[ ]" not in body
+
+
+async def typeset(content):
+    """PDF 로 만들기 전의 본문. 끊지 않을 곳은 [ ], 끊어도 되는 주소는 { } 로 보인다."""
+    pages = []
+
+    async def keep(html):
+        pages.append(html)
+        return b"%PDF-"
+
+    await make_file("file_1", "a.pdf", content, keep)
+    body = pages[0].partition("</style>")[2].removesuffix("</html>").strip()
+    body = re.sub(r'<span class="whole">(.*?)</span>', r"[\1]", body)
+    return re.sub(r'<span class="long">(.*?)</span>', r"{\1}", body)
+
+
+@pytest.mark.parametrize(
+    "whole",
+    [
+        "09:00~10:30",
+        "09:00 ~ 10:30",
+        "오후 3시 30분",
+        "2027년 2월 1일",
+        "12월 26~31일",
+        "2027. 1. 5.",
+        "2026-12-28",
+        "12/28",
+        "120,000 원",
+        "5만 원",
+        "2,800~3,500엔",
+        "1588-3301",
+        "064-735-3355",
+        "010 1234 5678",
+        "+82-10-1234-5678",
+    ],
+)
+async def test_dates_times_amounts_and_phone_numbers_stay_on_one_line(whole):
+    assert await typeset(f"가 {whole} 나") == f"<p>가 [{whole}] 나</p>"
+
+
+async def test_only_long_addresses_may_break_inside():
+    url = "https://www.kaiyukan.com/info/hours/2027-01-12"
+    assert await typeset(f"공식 {url} 참고") == f"<p>공식 {{{url}}} 참고</p>"
+    # 링크의 주소와 코드는 건드리지 않는다.
+    assert await typeset(f"[1588-3301]({url})") == f'<p><a href="{url}">[1588-3301]</a></p>'
+    assert await typeset("`09:00~10:30`") == "<p><code>09:00~10:30</code></p>"
+
+
+async def test_a_short_row_name_stays_on_one_line():
+    body = await typeset("| 항목 | 값 |\n| --- | --- |\n| 셔틀 승차장 | 앞 |\n| 공항에서 시내까지 가는 길 | 뒤 |\n")
+    assert '<td class="whole">셔틀 승차장</td>' in body and "<td>공항에서 시내까지 가는 길</td>" in body
+
+
+def table(*rows):
+    lines = [f"| {' | '.join(row)} |" for row in rows]
+    return "\n".join([lines[0], "|" + " --- |" * len(rows[0]), *lines[1:]])
+
+
+async def printed(content):
+    """(쪽이 가로인지, 쪽마다 줄로 나눈 글). 글자가 쪽 밖으로 나가지 않았는지도 본다."""
+    reader = WebPageReader()
+    try:
+        file = await make_file("file_1", "표.pdf", content, reader.print_pdf)
+    finally:
+        await reader.close()
+    pdf = pypdfium2.PdfDocument(file.data)
+    width, height = pdf[0].get_size()
+    texts = [page.get_textpage() for page in pdf]
+    assert all(text.get_charbox(i)[2] < width for text in texts for i in range(text.count_chars()))
+    return width > height, [text.get_text_range() for text in texts]
+
+
+FACILITIES = table(
+    ["시설", "개장·운영", "요금", "휴관", "출처"],
+    [
+        "가이유칸",
+        "날짜별 변동 (예: 12월 26~31일 8:30~20:30)",
+        "변동 가격제. 성인 2,800~3,500엔, 7~15세 1,650엔, 3~6세 800엔(표시 요금)",
+        "공식 휴관일 안내는 1월 13·14일. 2월 휴관일 미확인",
+        "가이유칸 공식 https://www.kaiyukan.com/info/ticket/kaiyukan/",
+    ],
+    ["오사카성 천수각", "9:00~18:00", "대학·고교생(학생증) 600엔", "12월 28일~1월 1일", "오사카성천수각 공식"],
+)
+RENTALS = table(
+    ["항목", "롯데렌터카 제주오토하우스", "제주렌트카(주) 본사", "제주현대렌트카"] + ["렌터카하우스 3-2구역"] * 4,
+    ["공항 내 카운터", "2번 게이트 데스크", "공항 데스크 운영", "없음"] + ["안내데스크 개설 보도"] * 4,
+    ["셔틀 승차장", "1구역 4번", "1구역 5라인", "3구역 6번"] + ["1구역 2승차장"] * 4,
+    ["셔틀 운행", "06:00~22:40", "약 07:40~21:55(후기 기준)", "8~10분"] + ["15~20분 간격"] * 4,
+    ["대표 전화", "064-751-8000", "1588-3301 (064-735-3355)", "064-742-0087"] + ["064-901-8008"] * 4,
+)
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("content", "sideways", "words"),
+    [
+        (
+            table(["시간", "일정"], ["09:00~10:30", "오사카성 천수각을 보고 공원을 걷는다. " * 8]),
+            False,
+            ["09:00~10:30"],
+        ),
+        # 글자를 줄이면 세로 쪽에 들어간다.
+        (FACILITIES, False, ["가이유칸", "오사카성 천수각", "12월 26~31일", "8:30~20:30", "2,800~3,500엔", "1월 13·14일"]),
+        (
+            RENTALS,
+            True,
+            ["공항 내 카운터", "셔틀 승차장", "제주오토하우스", "제주렌트카(주)", "제주현대렌트카"]
+            + ["07:40~21:55", "3-2구역", "1588-3301", "064-735-3355"],
+        ),
+    ],
+)
+async def test_words_in_narrow_cells_are_not_split(content, sideways, words):
+    landscape, pages = await printed(content)
+    assert landscape is sideways
+    assert [word for word in words if word not in pages[0]] == []
+
+
+@needs_chromium
+async def test_a_table_too_wide_for_any_page_is_not_cut_off():
+    names = [f"아주길고띄어쓰기없는제목{n}" for n in "가나다라마바사아자차카타파하"]
+    landscape, pages = await printed(table(names, names))
+    # 칸 안에서 낱말이 나뉘어도 마지막 칸까지 남는다.
+    assert landscape and "".join(pages).count("하") == 2
 
 
 @needs_chromium
