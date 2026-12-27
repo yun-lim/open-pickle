@@ -93,6 +93,32 @@ class NotificationInboxTest {
     }
 
     @Test
+    fun `only handovers that still wait are shown`() = runTest {
+        fun handover(id: String) = OutboxNotificationDto(
+            "n_$id", kind = "browser_handover", title = "직접 확인해 주세요", body = "example.com: 로그인",
+            payload = JsonObject(mapOf("handover_id" to JsonPrimitive(id), "conversation_id" to JsonPrimitive("conv"))),
+        )
+        outbox += listOf(handover("over"), handover("open"))
+        NotificationInbox(
+            State(),
+            fetch = { _, _ -> OutboxNotificationList(outbox) },
+            pendingApprovals = { emptyList() },
+            waitingHandovers = {
+                listOf(Handover("open", "example.com", "로그인", "waiting", 420, 800, "2026-12-27T12:10:00+09:00"))
+            },
+        ).sync(shown::add)
+        assertEquals(
+            listOf(
+                Notice(
+                    "n_open", NoticeKind.Handover, "직접 확인해 주세요", "example.com: 로그인",
+                    expiresAt = Instant.parse("2026-12-27T03:10:00Z"), handoverId = "open",
+                ),
+            ),
+            shown,
+        )
+    }
+
+    @Test
     fun `a failed check is repeated from the same place`() = runTest {
         outbox += OutboxNotificationDto("1", approvalId = "open")
         val state = State()
