@@ -209,6 +209,9 @@ internal fun ChatScreen(
                 listState.layoutInfo.visibleItemsInfo.any { it.key.toString().startsWith(APPROVAL_KEY) }
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
+    // 버튼까지 보이게 옮기는 중인 카드.
+    val cardToShow = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState) { listState.keepApprovalInView(cardToShow) { rowIndex(it) } }
     LaunchedEffect(pendingApprovals.keys) {
         val before = shownApprovals
         val arrived = (pendingApprovals.keys - before).isNotEmpty()
@@ -228,7 +231,9 @@ internal fun ChatScreen(
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
             if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
-                val index = rowIndex("$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}")
+                val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
+                val index = rowIndex(key)
+                cardToShow.value = key
                 if (index >= 0) listState.requestScrollToItem(index)
             }
         } else if (settled) {
@@ -315,6 +320,7 @@ internal fun ChatScreen(
         answer()?.let { found ->
             val index = snapshotFlow { rowIndex("$CHAT_KEY${found.id}") }.first { it >= 0 }
             followLatest = found.id == bubbles.last().id
+            cardToShow.value = null
             listState.requestScrollToItem(index)
         }
         onTaskOpened()
