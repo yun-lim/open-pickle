@@ -10,13 +10,14 @@ import asyncpg
 import httpx
 import pytest
 
-from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS
+from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
 from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.browser_session import browser_conversation_id
 from app.tools.registry import Tool, ToolError
+from app.tools.schedules import SCHEDULING_TOOLS
 
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
 from .test_agent import KEY, chat, sse, text_reply, tool_reply, unstamped
@@ -222,6 +223,24 @@ def test_a_job_has_its_own_limits_and_cannot_start_another(assistant):
     assert set(JOB_TOOLS) <= offered(sent[0]) and JOB_RULE in sent[0]["messages"][0]["content"]
     assert not set(JOB_TOOLS) & offered(job_sent[0]) and "ask_user" in offered(job_sent[0])
     assert JOB_RULE not in job_sent[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("name", [*JOB_TOOLS, *SCHEDULING_TOOLS])
+def test_a_job_cannot_hand_off_or_schedule_even_if_it_tries(assistant, name):
+    order = {"title": "비교", "instructions": "세 곳을 비교하고 끝나면 알려줘"}
+    again = {**order, "prompt": "알려줘", "schedule_type": "daily", "daily_time": "09:00"}
+    client, sent, job_sent = assistant(
+        [tool_reply(START_JOB, json.dumps(order)), text_reply("시작했어요")],
+        [tool_reply(name, json.dumps(again)), text_reply("A 가 낫습니다")],
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert name in offered(sent[0]) and name not in offered(job_sent[0])
+    assert "등록되지 않은 툴" in job_sent[1]["messages"][-1]["content"]
+    assert len(jobs(client)) == 1 and client.get(SCHEDULES_URL).json()["items"] == []
+    assert client.get("/api/v1/approvals").json()["items"] == []
+    assert "A 가 낫습니다" in messages(client, conversation_id)[-1]
 
 
 def test_a_job_waits_longer_for_a_busy_model_than_a_chat_does(assistant, monkeypatch):

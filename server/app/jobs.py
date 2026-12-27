@@ -19,6 +19,7 @@ from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
 from .tools.registry import Tool, ToolError, ToolRegistry
+from .tools.schedules import SCHEDULING_TOOLS
 
 START_JOB = "start_background_job"
 JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
@@ -36,9 +37,9 @@ JOB_RULE = (
 )
 JOB_NOTE = (
     "[맡긴 일] 사용자가 맡기고 자리를 비운 일이다. 앞선 대화는 보이지 않으므로 아래 지시만 보고 한다. "
-    "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답만 사용자에게 가므로 "
-    "거기에 결과를 모두 적고, 파일은 지시에 있을 때만 만든다. 정할 수 있는 것은 무난한 쪽으로 정하고 "
-    "답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
+    "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답은 끝나자마자 사용자의 대화와 "
+    "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
+    "파일은 지시에 있을 때만 만든다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
 )
 
 STATUS_LABELS = {
@@ -86,8 +87,11 @@ class Job:
         return f"{JOB_NOTE}\n\n{self.instructions}"
 
     def tools(self, registry: ToolRegistry) -> ToolRegistry:
-        """맡긴 일이 쓰는 툴. 새 일을 맡기는 대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다."""
-        tools = registry.without(JOB_TOOLS)
+        """맡긴 일이 쓰는 툴. 새 일을 맡기거나 "끝나면 알려 줘" 를 예약하지 못한다.
+
+        대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
+        """
+        tools = registry.without(*JOB_TOOLS, *SCHEDULING_TOOLS)
 
         async def ask(arguments: dict[str, Any]) -> str:
             self.question = _text(arguments, "question")
