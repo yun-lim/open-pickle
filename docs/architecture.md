@@ -206,6 +206,15 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - `browser_visit` 로 여는 페이지는 맡긴 일을 모두 합쳐 하나다. 채팅과 스케줄이 쓰는 두 개와 따로 세므로 사용자가 로그인해 둔 화면을 닫거나 새로 여는 것을 막지 않는다. 다른 맡긴 일이 쓰고 있으면 거절하고, 그 일은 `browser_open_url` 로 읽거나 하지 못했다고 적는다.
 - 지시는 하는 동안만 따로 만든 대화에 두고 사용자의 대화로 옮기지 않는다. 서버가 다시 시작하면 하던 일, 기다리던 일, 승인을 기다리던 일을 모두 `failed` 로 끝내고 대화와 알림에 남긴다. 다시 실행하지 않는다.
 
+### 3.4.5 답하는 중에 온 말 (`app/turns.py`)
+
+- 메시지마다 태스크가 따로 있고, 새 말의 답은 앞의 답을 기다리지 않고 시작한다. 그래서 다른 질문이면 먼저 끝난 답이 먼저 나온다.
+- 새 답은 `[지금 답하는 중]` 블록으로 하던 부탁, 그때까지 쓴 툴과 글, 기다리는 승인 카드를 본다. 덧붙이거나, 고치거나, 그만두게 하거나, 비서의 물음에 대답하는 말이면 `add_to_answer` 로 넘긴다. 이 툴은 하던 답이 있을 때만 보인다.
+- 하던 답은 새 말이 어느 쪽인지 정해질 때까지(최대 20초) 다음 단계로 가거나, 무언가를 바꾸거나, 끝내지 않는다. 넘겨받은 말은 다음 단계에서 사용자의 말로 듣고 답 하나로 마친다. 이미 다 쓴 답이 있으면 새 답으로 바꾼다(`replace`). 이 말도 사용자가 준 주소, 기억, 파일 부탁으로 똑같이 친다.
+- 하던 답이 실제로 받은 뒤에야 넘긴 쪽이 답 없이 끝난다(`chat.merged`, 메시지의 `answered_by_task_id`). 그 전에 하던 답이 끝나거나 실패하면 넘긴 쪽이 직접 답한다. 받은 뒤에 실패하면 두 말이 함께 그 답의 실패로 남는다.
+- 승인을 기다리는 중에 넘기면 카드를 거절로 닫고, 그 말을 반영해 새 카드로 묻는다. 이미 뜬 카드의 내용은 바꾸지 않는다. 사용자가 먼저 승인을 눌렀으면 그 일은 그대로 하고 다음 단계에서 듣는다. 사용자가 화면을 넘겨받아 쓰는 동안에는 넘기지 않는다.
+- 하던 답의 목록은 프로세스 안에만 있다. 예약 실행과 맡긴 일은 넘겨받지 않는다.
+
 ### 3.5 이벤트 버스
 
 모든 상태 변화는 이벤트 봉투 하나로 흐른다.
@@ -217,9 +226,10 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | 이벤트 | 대상 | data |
 | --- | --- | --- |
 | `session.ready` | WS 클라이언트 | `connection_id`, `server_time` |
-| `chat.accepted` | WS 브로드캐스트 (REST·WS 접수마다 1회, WS 중복 전송은 그 연결에만) | `conversation_id`, `task_id`, `message_id` |
+| `chat.accepted` | WS 브로드캐스트 (REST·WS 접수마다 1회, WS 중복 전송은 그 연결에만) | `conversation_id`, `task_id`, `message_id`, `reply_to_message_id` |
 | `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta`, `replace` (참이면 이어 붙이지 않고 지금까지의 글을 `delta` 로 바꾼다) |
 | `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text`, `attachments` (비서가 만든 파일) |
+| `chat.merged` | WS 브로드캐스트. 하던 답이 이 말을 받은 뒤 (§3.4.5). 이 말의 답은 따로 오지 않는다 | `conversation_id`, `task_id`, `message_id`, `answered_by_task_id` |
 | `task.updated` | WS 브로드캐스트 | `task` |
 | `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글) |
 | `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |

@@ -6,8 +6,8 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable
-from contextlib import aclosing
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import Any
@@ -23,6 +23,7 @@ from .answer_check import (
 )
 from .approvals import (
     ApprovalDenied,
+    ApprovalWithdrawn,
     ReceiptGuard,
     assess_risk,
     changes_something,
@@ -54,6 +55,7 @@ from .tools.registry import (
     ToolUnsure,
     answer_by,
 )
+from .turns import HandedOver
 
 logger = logging.getLogger("open_pickle.agent")
 
@@ -114,6 +116,10 @@ ANSWER_NOW = (
     "만들다 실패했으면 그 이유를, 아니면 '조사가 길어져 파일을 만들지 못했습니다' 라고 적는다."
 )
 CUT_OFF = "끝나기 전에 멈췄습니다"
+WITHDRAWN = (
+    "사용자가 이어서 다른 말을 해 실행하지 않았습니다. 뒤에 나오는 그 말을 보고, 아직 필요한 일이면 그 말에 맞춰 다시 부르세요"
+)
+NOT_HEARD = "(이어서 보내신 말에는 답하지 못했습니다: {})"
 ANSWER_CUT = "(시간이나 토큰 상한에 닿아 답이 여기서 끊겼습니다.)"
 FILE_MADE = "만든 파일을 붙였습니다. 시간이나 토큰 상한에 닿아 나머지는 마치지 못했습니다."
 BLOCKED = "{} (같은 이유로 {}번 실패해 이번 답에서는 더 쓸 수 없습니다. 다른 방법을 찾으세요)"
@@ -193,6 +199,18 @@ class ApprovalGate:
     unattended: bool = False
     # 승인하지 않은 일만 빼고 끝까지 한다. 아니면 꼭 필요한 일을 승인하지 않았을 때 멈춘다.
     goes_on: bool = False
+    # 이 답을 기다리던 사용자가 이어서 한 말이 있는지. 있으면 무언가를 바꾸기 전에 그 말부터 듣는다.
+    has_news: Callable[[Tool], Awaitable[bool]] | None = None
+
+
+@dataclass(frozen=True)
+class More:
+    """이 답을 기다리던 사용자가 이어서 한 말."""
+
+    messages: list[dict[str, Any]]
+    text: str
+    # 붙여 보낸 파일이 있다.
+    read_untrusted: bool = False
 
 
 @dataclass
@@ -218,6 +236,18 @@ class FileStep:
     def more_steps(self) -> int:
         """마무리를 시작한 뒤 다시 준 기회만큼 단계를 늘린다."""
         return len(self.given - {WRAP_UP})
+
+
+@asynccontextmanager
+async def _off_the_clock(clock: asyncio.Timeout) -> AsyncIterator[None]:
+    """사용자의 말을 기다리는 시간은 실행 시간 상한에서 뺀다."""
+    loop = asyncio.get_running_loop()
+    when, began = clock.when(), loop.time()
+    clock.reschedule(None)
+    try:
+        yield
+    finally:
+        clock.reschedule(None if when is None else when + loop.time() - began)
 
 
 def _text_of(content: str | list[dict[str, Any]]) -> str:
@@ -274,6 +304,11 @@ async def _run_tool(
             )
         if made_up or (tool.confirm_after_untrusted and not said_by_user(tool, arguments, asked)):
             risk = raise_risk(risk, RiskLevel.MEDIUM)
+    waits = tool.waits_for_user or needs_approval(risk, gate.auto_approve_max_risk)
+    if gate.has_news is not None and (changes or waits):
+        async with _off_the_clock(clock):
+            if await gate.has_news(tool):
+                return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
     if needs_approval(risk, gate.auto_approve_max_risk):
         if call.name in denied:
             return denied[call.name]
@@ -284,6 +319,9 @@ async def _run_tool(
         wait_for_user()
         try:
             approval_id = await gate.approve(tool, arguments, risk)
+        except ApprovalWithdrawn:
+            clock.reschedule(loop.time() + remaining)
+            return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
         except ApprovalDenied as exc:
             if not (tool.optional or gate.goes_on):
                 raise
@@ -308,6 +346,8 @@ async def _run_tool(
         if isinstance(result, ToolResult):
             return ToolOutcome(call.name, True, result.text, changed=changes, images=result.images)
         return ToolOutcome(call.name, True, result, changed=changes)
+    except HandedOver:
+        raise
     except ToolError as exc:
         unsure = isinstance(exc, ToolUnsure)
         return ToolOutcome(call.name, False, str(exc), changed=changes and unsure)
@@ -368,6 +408,7 @@ async def run_agent(
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
     wants_file: bool = False,
+    on_more: Callable[[bool], Awaitable[More | None]] | None = None,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -382,6 +423,8 @@ async def run_agent(
     on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다.
     on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     on_calls 는 모델이 툴을 부를 때마다, 그 툴을 실행하지 않더라도 부른다. 여기까지 한 말은 마지막 답이 아니다.
+    on_more 는 다음 단계로 가기 전과 답을 다 쓴 뒤(참)에 불러, 그사이 사용자가 이어서 한 말을 받는다. 답을 다 쓴 뒤에
+    받았으면 그 말까지 반영해 처음부터 다시 쓴다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -419,6 +462,8 @@ async def run_agent(
     draft: str | None = None
     # 다시 보기 전에 이미 바꾼 툴. 답을 다시 쓰며 또 부르면 같은 일을 두 번 한다.
     finished: frozenset[str] = frozenset()
+    # 이어서 온 말을 받기 전에 다 쓴 답. 그 말에 답하지 못하면 이것이라도 보낸다.
+    before_more = ""
 
     def used(clock: asyncio.Timeout) -> float:
         """시간과 토큰 중 더 많이 쓴 쪽의 비율."""
@@ -459,6 +504,25 @@ async def run_agent(
         text.append(part)
         await on_text(part)
 
+    async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
+        nonlocal asked, read_untrusted
+        if on_more is None:
+            return None
+        async with _off_the_clock(clock):
+            more = await on_more(finishing)
+        if more is not None:
+            asked = f"{asked}\n{more.text}"
+            read_untrusted = read_untrusted or more.read_untrusted
+            for message in more.messages:
+                known.add_text(_text_of(message["content"]))
+            if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
+                file.due = registry.get(CREATE_FILE) is not None
+            elif FILE_REFUSED.search(more.text):
+                file.over()
+            # 앞서 승인하지 않은 일도 이번 말로 다시 시킬 수 있다.
+            denied.clear()
+        return more
+
     async def answer_with_findings(seconds: float, patient: bool) -> str:
         """파일을 만들다 멈췄을 때 조사한 것으로 툴 없이 쓴 답. 또 찾으려고만 하면 답하지 못한 것으로 보고 비운다."""
         # 결과가 빠진 툴 호출이 있으면 모델 서버가 요청을 거절한다.
@@ -497,6 +561,8 @@ async def run_agent(
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
             for number in count():
+                if number and draft is None and (more := await more_words(clock, False)):
+                    messages.extend(more.messages)
                 left, spent = limits.max_steps + file.more_steps - number, used(clock)
                 if not left:
                     break
@@ -588,6 +654,12 @@ async def run_agent(
                     await emit(f"\n\n{only}" if text and before_aside is None else only)
                 if not calls:
                     answer = "".join(text)
+                    if draft is None and not last and left > 1:
+                        if more := await more_words(clock, True):
+                            messages += [{"role": "assistant", "content": answer}, *more.messages]
+                            before_more = answer
+                            before_aside = earlier and earlier.rstrip() + "\n\n"
+                            continue
                     if draft is not None and (is_ok(answer) or not answer.strip()):
                         # 툴로 확인해 보고 고칠 것이 없다고 했거나, 다시 쓴 답이 비었다.
                         answer = draft
@@ -741,6 +813,9 @@ async def run_agent(
                 said = "".join(text) if before_aside is None else before_aside
                 kept = said if draft is None else draft
                 draft = "\n\n".join(filter(None, [kept.rstrip(), FILE_MADE]))
+        if draft is None and before_more:
+            reason = str(exc) or "시간이 너무 오래 걸렸습니다"
+            draft = f"{before_more.rstrip()}\n\n{NOT_HEARD.format(reason)}"
         if draft is not None:
             # 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
             await replace_answer(doubts_about(draft).settle(draft))

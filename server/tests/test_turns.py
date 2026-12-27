@@ -1,0 +1,528 @@
+"""답하는 중에 온 말: 덧붙임은 하던 답이 이어받아 한 번에 답하고, 다른 질문은 기다리지 않고 답한다."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from app.router import ToolSpec, build_default_router
+from app.schemas import RiskLevel
+from app.store import MAIN_CONVERSATION_ID
+from app.tools.registry import Tool
+from app.turns import ADD_TO_ANSWER, MORE_SAID
+
+from .conftest import TOKEN
+from .test_agent import KEY, text_reply, tool_reply, unstamped
+from .test_answer_notifications import OUTBOX_URL
+from .test_background_jobs import _set, add_gate, add_tool
+from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
+
+NEW, OLD = True, False
+
+
+@pytest.fixture
+def talk(make_client):
+    """새 말의 답(NEW)과 하던 답(OLD)에 서로 다른 답을 차례로 준다. 마지막 답은 되풀이한다."""
+
+    def start(old_replies, new_replies, **overrides):
+        queues = {OLD: list(old_replies), NEW: list(new_replies)}
+        sent = {OLD: [], NEW: []}
+
+        def handle(request):
+            body = json.loads(request.content)
+            new = "지금 답하는 중" in json.dumps(body["messages"][1:], ensure_ascii=False)
+            sent[new].append(body)
+            queue = queues[new]
+            reply = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(reply, Exception):
+                raise reply
+            return httpx.Response(reply.status_code, content=reply.content)
+
+        client = make_client(force_stub_models=False, DEEPSEEK_API_KEY=KEY, **overrides)
+        runtime = client.app.state.runtime
+        runtime.router = build_default_router(runtime.settings, httpx.MockTransport(handle))
+        return client, sent[OLD], sent[NEW]
+
+    return start
+
+
+def say(client, text, **fields):
+    response = client.post("/api/v1/chat/messages", json={"text": text, **fields})
+    assert response.status_code == 202
+    return response.json()
+
+
+def until(condition):
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def messages(client):
+    params = {"conversation_id": MAIN_CONVERSATION_ID}
+    found = client.get("/api/v1/chat/messages", params=params).json()["items"]
+    return [m for m in found if m["role"] in ("user", "assistant")]
+
+
+def said_to(body):
+    """모델에 보낸 사용자의 말들."""
+    return [unstamped(m["content"]) for m in body["messages"] if m["role"] == "user"]
+
+
+def running(client, text="내일 서울 날씨 알려줘", tool="slow"):
+    ran, release = add_gate(client, tool)
+    first = say(client, text)
+    until(lambda: ran)
+    return first, release
+
+
+def offered(body):
+    return {tool["function"]["name"] for tool in body.get("tools", [])}
+
+
+def hold_starts(client, count):
+    """앞의 count 개 답이 준비를 마치지 못하게 붙든다. 시작한 순서대로 놓아주는 함수를 돌려준다."""
+    store = client.app.state.runtime.store
+    gates = [client.portal.call(asyncio.Event) for _ in range(count)]
+    load, started = store.get_notes, []
+
+    async def held(conversation_id):
+        started.append(conversation_id)
+        if len(started) <= count:
+            await gates[len(started) - 1].wait()
+        return await load(conversation_id)
+
+    store.get_notes = held
+    return started, lambda number: client.portal.call(_set, gates[number])
+
+
+def finished_then_added(client, text, more):
+    """text 의 답이 다 써진 뒤에야, 그 전에 온 more 가 어떤 말인지 정해진다."""
+    started, let_go = hold_starts(client, 2)
+    first = say(client, text)
+    until(lambda: len(started) == 1)
+    second = say(client, more)
+    until(lambda: len(started) == 2)
+    answer = client.app.state.runtime.turns.get(first["task_id"])
+    let_go(0)
+    until(lambda: answer.written())
+    assert client.get(f"/api/v1/tasks/{first['task_id']}").json()["status"] == "running"
+    let_go(1)
+    return first, second
+
+
+HAND_OVER = tool_reply(ADD_TO_ANSWER)
+
+
+def test_an_added_word_is_answered_once_by_the_running_answer(talk):
+    client, old, new = talk([tool_reply("slow"), text_reply("부산은 맑습니다")], [HAND_OVER])
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        first, release = running(client)
+        second = say(client, "아니 부산으로")
+        until(lambda: new)
+        release()
+        wait_for_task(client, first["task_id"], "completed")
+        merged = wait_for_task(client, second["task_id"], "completed")
+        events = receive_until(ws, "chat.completed")
+    assert not merged["result"]
+    # 하던 답은 그 말을 사용자의 말로 받아 다음 단계부터 반영한다.
+    assert said_to(old[1])[-1] == "아니 부산으로"
+    assert old[1]["messages"][-1] == {"role": "system", "content": MORE_SAID}
+    asked, added, answer = messages(client)
+    assert (asked["text"], added["text"]) == ("내일 서울 날씨 알려줘", "아니 부산으로")
+    assert (answer["text"], answer["task_id"]) == ("부산은 맑습니다", first["task_id"])
+    assert added["answered_by_task_id"] == first["task_id"]
+    assert asked["answered_by_task_id"] is None
+    merged_event = next(e["data"] for e in events if e["type"] == "chat.merged")
+    assert merged_event == {
+        "conversation_id": first["conversation_id"],
+        "task_id": second["task_id"],
+        "message_id": second["message_id"],
+        "answered_by_task_id": first["task_id"],
+    }
+    assert ADD_TO_ANSWER not in offered(old[0]) | offered(old[1])
+    # 폰 알림도 한 번만 간다.
+    wait_until_idle(client)
+    outbox = client.get(OUTBOX_URL).json()["items"]
+    assert [(n["kind"], n["body"]) for n in outbox] == [("chat_completed", "부산은 맑습니다")]
+
+
+def test_the_new_answer_knows_what_is_being_answered(talk):
+    client, old, new = talk(
+        [tool_reply("get_current_time"), tool_reply("slow"), text_reply("맑습니다")],
+        [text_reply("서울 날씨를 찾는 중이에요")],
+    )
+    first, release = running(client)
+    second = say(client, "아직이야?")
+    wait_for_task(client, second["task_id"], "completed")
+    # 하던 부탁을 새 답이 할 일로 보지 않게, 참고 자료로 이번 말 앞에 붙인다.
+    (asked,) = said_to(new[0])
+    known, _, said = asked.rpartition("[/지금 답하는 중]\n\n")
+    assert said == "아직이야?"
+    assert "1. 내일 서울 날씨 알려줘 → 따로 처리하고 있습니다" in known
+    assert "- get_current_time: " in known
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+
+
+def test_another_question_is_answered_without_waiting(talk):
+    client, old, new = talk([tool_reply("slow"), text_reply("맑습니다")], [text_reply("300g 입니다")])
+    first, release = running(client)
+    second = say(client, "소고기 한 근이 몇 그램이야?")
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "300g 입니다"
+    assert wait_for_task(client, first["task_id"], "running")
+    release()
+    assert wait_for_task(client, first["task_id"], "completed")["result"] == "맑습니다"
+    asked, other, answer, late = messages(client)
+    assert (answer["task_id"], late["task_id"]) == (second["task_id"], first["task_id"])
+    assert other["answered_by_task_id"] is None
+    assert "소고기" not in json.dumps(old, ensure_ascii=False)
+    # 다음 말에는 요청마다 그 답이 이어져 보인다.
+    third = say(client, "고마워")
+    wait_for_task(client, third["task_id"], "completed")
+    said = [unstamped(m["content"]) for m in old[-1]["messages"] if m["role"] != "system"]
+    assert said[1::2] == ["맑습니다", "300g 입니다"]
+
+
+def test_a_finished_answer_waits_for_the_word_that_came_before_it_ended(talk):
+    """금방 끝나는 답에도 그사이 온 말이 합쳐진다. 앞서 쓴 답은 두 말에 한 답으로 바뀐다."""
+    client, old, new = talk(
+        [text_reply("어떤 표를 찾을까요?"), text_reply("포항 기차표를 찾았어요")],
+        [HAND_OVER],
+    )
+    first, second = finished_then_added(client, "모름 ㅎㅎ", "포항 기차시간표로 추정해")
+    answer = wait_for_task(client, first["task_id"], "completed")
+    wait_for_task(client, second["task_id"], "completed")
+    assert answer["result"] == "포항 기차표를 찾았어요"
+    assert [m["text"] for m in messages(client)][2:] == ["포항 기차표를 찾았어요"]
+    assert "지금까지 쓴 글: 어떤 표를 찾을까요?" in said_to(new[0])[-1]
+
+
+def test_the_notice_has_the_whole_new_answer(talk):
+    """다 쓴 답을 두 말에 한 답으로 바꿀 때, 앞의 답을 그대로 되풀이해도 알림에서 빠지지 않는다."""
+    both = "서울은 맑습니다. 부산은 흐립니다"
+    client, old, new = talk(
+        [text_reply("서울은 맑습니다"), tool_reply("get_current_time"), text_reply(both)], [HAND_OVER]
+    )
+    client.post("/api/v1/devices/register", json={"device_id": "phone"})
+    first, second = finished_then_added(client, "서울 날씨", "부산도")
+    assert wait_for_task(client, first["task_id"], "completed")["result"] == both
+    wait_until_idle(client)
+    assert [n["body"] for n in client.get(OUTBOX_URL).json()["items"]] == [both]
+
+
+def test_an_answer_that_heard_more_is_not_handed_over(talk):
+    """이어서 온 말을 들은 답을 통째로 넘기면 들은 말이 빠진다. 그대로 이어서 답한다."""
+    client, old, new = talk(
+        [tool_reply("slow"), text_reply("첫째 답")],
+        [
+            tool_reply("other"),
+            tool_reply(ADD_TO_ANSWER, '{"number": 2}'),
+            tool_reply(ADD_TO_ANSWER),
+            text_reply("둘째 답"),
+        ],
+    )
+    first, release = running(client)
+    ran, release_other = add_gate(client, "other")
+    second = say(client, "소고기 한 근은?")
+    until(lambda: ran)
+    say(client, "돼지고기도")
+    until(lambda: len(new) == 2)
+    release_other()
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "둘째 답"
+    assert "넘기지 않았습니다" in new[3]["messages"][-1]["content"]
+    assert messages(client)[2]["answered_by_task_id"] == second["task_id"]
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+
+
+def test_a_word_the_running_answer_could_not_take_is_answered_by_itself(talk, monkeypatch):
+    """하던 답이 받기 전에 실패하면 넘긴 말의 답이 이어서 한다."""
+    client, old, new = talk(
+        [tool_reply("slow"), httpx.Response(400, json={"error": {"message": "no"}})],
+        [HAND_OVER, text_reply("부산은 맑습니다")],
+    )
+    monkeypatch.setattr("app.turns.Answer.listen", _hears_nothing)
+    first, release = running(client)
+    second = say(client, "부산도")
+    until(lambda: new)
+    release()
+    wait_for_task(client, first["task_id"], "failed")
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "부산은 맑습니다"
+    told = new[1]["messages"][-1]
+    assert told["role"] == "tool" and "먼저 끝나" in told["content"]
+    assert [m["answered_by_task_id"] for m in messages(client)] == [None, None, None]
+
+
+async def _hears_nothing(self, finishing):
+    return []
+
+
+def test_a_word_that_never_gets_an_answer_does_not_hold_the_running_one(talk, monkeypatch):
+    """새 말이 어떤 말인지 정해지지 않아도 하던 답은 정한 시간만 기다린다."""
+    monkeypatch.setattr("app.turns.DECIDE_SECONDS", 0.05)
+    client, old, new = talk([text_reply("맑습니다")], [text_reply("네")])
+    started, let_go = hold_starts(client, 2)
+    first = say(client, "서울 날씨")
+    until(lambda: len(started) == 1)
+    second = say(client, "소고기 한 근은?")
+    until(lambda: len(started) == 2)
+    let_go(0)
+    wait_for_task(client, first["task_id"], "completed")
+    assert client.get(f"/api/v1/tasks/{second['task_id']}").json()["status"] == "running"
+    let_go(1)
+    wait_for_task(client, second["task_id"], "completed")
+
+
+def test_no_word_waits_forever_when_the_running_answer_breaks(talk, monkeypatch):
+    """넘긴 말을 받다가 하던 답이 깨져도, 넘긴 쪽이 직접 답한다."""
+    client, old, new = talk(
+        [tool_reply("slow"), text_reply("맑습니다")], [HAND_OVER, text_reply("부산은 맑습니다")]
+    )
+
+    async def broken(message_id, task_id):
+        raise RuntimeError("db is gone")
+
+    client.app.state.runtime.store.answer_with = broken
+    first, release = running(client)
+    second = say(client, "부산도")
+    until(lambda: new)
+    release()
+    wait_for_task(client, first["task_id"], "failed")
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "부산은 맑습니다"
+
+
+def test_a_failed_second_try_keeps_the_answer_already_written(talk):
+    client, old, new = talk(
+        [text_reply("서울은 맑습니다"), httpx.Response(400, json={"error": {"message": "no"}})],
+        [HAND_OVER],
+    )
+    first, second = finished_then_added(client, "서울 날씨", "부산도")
+    answer = wait_for_task(client, first["task_id"], "completed")["result"]
+    wait_for_task(client, second["task_id"], "completed")
+    assert answer.startswith("서울은 맑습니다\n\n(이어서 보내신 말에는 답하지 못했습니다")
+
+
+def add_mail(client):
+    sent = []
+
+    async def send(arguments):
+        sent.append(arguments)
+        return "보냄"
+
+    tool = Tool(
+        ToolSpec("mail", "메일을 보낸다", {"type": "object", "properties": {}}),
+        RiskLevel.HIGH,
+        send,
+        title="메일 보내기",
+    )
+    client.app.state.runtime.tools.register(tool)
+    return sent
+
+
+def test_a_waiting_card_is_closed_and_asked_again(talk):
+    client, old, new = talk(
+        [
+            tool_reply("mail", '{"at": "6시"}'),
+            tool_reply("mail", '{"at": "7시"}'),
+            text_reply("7시로 보냈습니다"),
+        ],
+        [HAND_OVER],
+    )
+    sent = add_mail(client)
+    first = say(client, "6시에 보자고 메일 보내줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    second = say(client, "아니 7시로")
+    until(lambda: len(old) == 2)
+    wait_for_task(client, second["task_id"], "completed")
+    task = wait_for_task(client, first["task_id"], "waiting_approval")
+    assert task["approval_id"] != card
+    # 옛 카드는 내용이 바뀌지 않은 채 닫혔고, 눌러도 실행되지 않는다.
+    closed = client.get(f"/api/v1/approvals/{card}").json()
+    assert (closed["status"], closed["arguments"]) == ("rejected", {"at": "6시"})
+    assert decide(client, card, "approve").status_code == 409
+    assert sent == []
+    assert "승인 카드 '메일 보내기'" in said_to(new[0])[-1]
+    assert decide(client, task["approval_id"], "approve").status_code == 200
+    wait_for_task(client, first["task_id"], "completed")
+    assert sent == [{"at": "7시"}]
+
+
+def test_a_card_already_approved_is_not_closed(talk):
+    """누른 뒤에 온 말은 카드의 일을 막지 않고, 하던 답이 다음 단계에서 듣는다."""
+    client, old, new = talk(
+        [tool_reply("mail", '{"at": "6시"}'), text_reply("이미 6시로 보냈습니다")], [HAND_OVER]
+    )
+    sent = add_mail(client)
+    runtime = client.app.state.runtime
+    real = runtime.store.decide_approval
+    first = say(client, "6시에 보자고 메일 보내줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+
+    async def pressed_first(approval_id, decision, note=None):
+        runtime.store.decide_approval = real
+        client.app.state.pressed = asyncio.create_task(
+            _press(runtime, approval_id)
+        )
+        await client.app.state.pressed
+        return await real(approval_id, decision, note)
+
+    runtime.store.decide_approval = pressed_first
+    second = say(client, "아니 7시로")
+    answer = wait_for_task(client, first["task_id"], "completed")["result"]
+    wait_for_task(client, second["task_id"], "completed")
+    assert sent == [{"at": "6시"}]
+    assert client.get(f"/api/v1/approvals/{card}").json()["status"] == "approved"
+    assert answer.startswith("이미 6시로 보냈습니다")
+    assert said_to(old[1])[-1] == "아니 7시로"
+
+
+async def _press(runtime, approval_id):
+    from app.main import _apply_approval_decision
+
+    await _apply_approval_decision(runtime, approval_id, "approve", None)
+
+
+def test_no_card_is_shown_for_what_the_user_already_changed(talk):
+    """카드를 띄우기 전에 고치는 말이 와 있으면 옛 내용으로 묻지 않는다."""
+    client, old, new = talk(
+        [
+            tool_reply("slow"),
+            tool_reply("mail", '{"at": "6시"}'),
+            tool_reply("mail", '{"at": "7시"}'),
+            text_reply("보냈습니다"),
+        ],
+        [HAND_OVER],
+    )
+    add_mail(client)
+    mail, held = client.app.state.runtime.tools.get("mail"), client.portal.call(asyncio.Event)
+
+    async def said_meanwhile(arguments):
+        # 모델이 카드를 띄울 툴을 부른 뒤에 말이 온다.
+        if arguments["at"] == "6시":
+            say_later.append(True)
+            await held.wait()
+
+    say_later = []
+    client.app.state.runtime.tools.register(replace(mail, check=said_meanwhile))
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        first, release = running(client, "6시에 보자고 메일 보내줘")
+        release()
+        until(lambda: say_later)
+        second = say(client, "아니 7시로")
+        until(lambda: new)
+        client.portal.call(_set, held)
+        card = receive_until(ws, "approval.requested")[-1]["data"]["approval"]
+    assert card["arguments"] == {"at": "7시"}
+    assert wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"] == card["id"]
+    wait_for_task(client, second["task_id"], "completed")
+
+
+def test_the_added_word_counts_as_the_users_word(talk):
+    """이어서 보낸 말에 적힌 주소는 사용자가 준 주소라 승인 없이 연다."""
+    client, old, new = talk(
+        [
+            tool_reply("read"),
+            tool_reply("open", '{"url": "https://example.com/a?b=1"}'),
+            text_reply("열었습니다"),
+        ],
+        [HAND_OVER],
+    )
+    opened = []
+
+    async def open_url(arguments):
+        opened.append(arguments["url"])
+        return "본문"
+
+    ran, release = add_gate(client, "read", returns_untrusted=True)
+    add_tool(client, "open", open_url, url_argument="url")
+    first = say(client, "이 페이지 읽어줘")
+    until(lambda: ran)
+    say(client, "https://example.com/a?b=1 도 봐줘")
+    until(lambda: new)
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+    assert opened == ["https://example.com/a?b=1"]
+
+
+def test_words_joined_to_an_answer_stay_with_it_later(talk):
+    client, old, new = talk([tool_reply("slow"), text_reply("부산은 맑습니다")], [HAND_OVER])
+    first, release = running(client)
+    second = say(client, "아니 부산으로")
+    until(lambda: new)
+    release()
+    wait_for_task(client, second["task_id"], "completed")
+    wait_for_task(client, first["task_id"], "completed")
+    third = say(client, "고마워")
+    wait_for_task(client, third["task_id"], "completed")
+    history = [m for m in old[-1]["messages"] if m["role"] != "system"]
+    assert [m["role"] for m in history] == ["user", "assistant", "user"]
+    asked = unstamped(history[0]["content"])
+    assert asked.startswith("내일 서울 날씨 알려줘\n\n아니 부산으로")
+    assert "답 없이 끝난 요청" not in json.dumps(history, ensure_ascii=False)
+
+
+def test_several_running_answers_are_chosen_by_number(talk):
+    client, old, new = talk(
+        [tool_reply("slow"), text_reply("첫째 답")],
+        [tool_reply("other"), tool_reply(ADD_TO_ANSWER, '{"number": 2}'), text_reply("둘째 답")],
+    )
+    first, release = running(client)
+    ran, release_other = add_gate(client, "other")
+    second = say(client, "소고기 한 근은?")
+    until(lambda: ran)
+    third = say(client, "돼지고기도")
+    until(lambda: len(new) == 2)
+    assert "2. 소고기 한 근은? → " in said_to(new[1])[-1]
+    release_other()
+    release()
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "둘째 답"
+    wait_for_task(client, third["task_id"], "completed")
+    assert messages(client)[2]["answered_by_task_id"] == second["task_id"]
+    assert wait_for_task(client, first["task_id"], "completed")["result"] == "첫째 답"
+
+
+def test_a_reply_points_at_its_message(talk):
+    client, old, new = talk([text_reply("맑습니다"), text_reply("부산도 맑습니다")], [HAND_OVER])
+    first = say(client, "서울 날씨")
+    wait_for_task(client, first["task_id"], "completed")
+    answer = messages(client)[1]
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        body = {"client_message_id": "r1", "reply_to_message_id": answer["id"]}
+        second = say(client, "부산은?", **body)
+        accepted = receive_until(ws, "chat.accepted")[-1]["data"]
+    assert second["reply_to_message_id"] == accepted["reply_to_message_id"] == answer["id"]
+    wait_for_task(client, second["task_id"], "completed")
+    assert messages(client)[2]["reply_to_message_id"] == answer["id"]
+    assert "비서의 이 메시지에 답장: 맑습니다" in old[-1]["messages"][-1]["content"]
+    # 같은 요청을 다시 보내도 처음 것을 돌려준다.
+    assert say(client, "부산은?", **body)["reply_to_message_id"] == answer["id"]
+
+
+def test_a_word_is_not_handed_over_while_the_user_holds_the_screen(talk):
+    client, old, new = talk(
+        [tool_reply("screen"), text_reply("마쳤습니다")], [text_reply("화면에서 마쳐 주세요")]
+    )
+    ran, release = add_gate(client, "screen", waits_for_user=True)
+    first = say(client, "로그인해서 봐줘")
+    until(lambda: ran)
+    second = say(client, "그만할래")
+    wait_for_task(client, second["task_id"], "completed")
+    assert ADD_TO_ANSWER not in offered(new[0])
+    assert "화면을 직접 마치기를 기다리는 중" in said_to(new[0])[-1]
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+
+
+@pytest.mark.parametrize("fields", [{}, {"client_message_id": "r1"}])
+def test_a_reply_to_a_missing_message_is_a_plain_message(talk, fields):
+    client, old, new = talk([text_reply("네")], [HAND_OVER])
+    sent = say(client, "안녕", reply_to_message_id="msg_none", **fields)
+    assert sent["reply_to_message_id"] is None
+    wait_for_task(client, sent["task_id"], "completed")
+    assert messages(client)[0]["reply_to_message_id"] is None
