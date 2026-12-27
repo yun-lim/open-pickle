@@ -47,4 +47,12 @@ class ApprovalScrollTest {
     fun `아직 길이를 모르는 카드는 위 끝으로 간다`() {
         assertEquals(0, cardOffset(size = null, end = 996))
     }
+
+    @Test
+    fun `버튼까지 내려 둔 긴 카드는 안내 줄이 생겨도 가려진 만큼만 움직인다`() {
+        val before = 996 - 1500
+        val offset = cardOffset(size = 1500, end = 978, topCut = before < 0)
+        assertEquals(before - 18, offset)
+        assertTrue(cardInView(offset, size = 1500, end = 978))
+    }
 }

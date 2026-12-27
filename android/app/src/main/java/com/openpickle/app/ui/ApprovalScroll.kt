@@ -19,8 +19,15 @@ internal fun resumeFollowing(followBeforeApproval: Boolean, cardVisible: Boolean
 /** 승인 카드가 버튼까지 보이는지. 화면보다 긴 카드는 위 끝부터 보이면 된다. [end] 는 글이 보이는 아래 끝이다. */
 internal fun cardInView(offset: Int, size: Int, end: Int): Boolean = offset == 0 || offset + size <= end
 
-/** 카드를 버튼까지 보이게 둘 자리. 화면보다 길거나 아직 길이를 모르면 위 끝에 둔다. */
-internal fun cardOffset(size: Int?, end: Int): Int = if (size == null) 0 else (end - size).coerceAtLeast(0)
+/**
+ * 카드를 버튼까지 보이게 둘 자리. 처음 보이는 카드([size] 가 null)와 화면보다 긴 카드는 위 끝에 둔다.
+ * 위 끝을 화면 위로 올려 두고 버튼을 보던 카드([topCut])는 길어도 아래 끝을 맞춰, 버튼이 가려진 만큼만 움직이게 한다.
+ */
+internal fun cardOffset(size: Int?, end: Int, topCut: Boolean = false): Int = when {
+    size == null -> 0
+    topCut -> end - size
+    else -> (end - size).coerceAtLeast(0)
+}
 
 /**
  * [wanted] 에 적힌 승인 카드가 버튼까지 보일 때까지 목록을 옮긴다. 옮기는 사이 글이 더 오면 목록이 옛 자리를
@@ -30,20 +37,30 @@ internal fun cardOffset(size: Int?, end: Int): Int = if (size == null) 0 else (e
 internal suspend fun LazyListState.keepApprovalInView(wanted: MutableState<String?>, indexOf: (String) -> Int) {
     var shown: LazyListItemInfo? = null
     var shownEnd = 0
+    // 다시 보이게 옮기는 카드의, 가려지기 전 자리.
+    var covered: LazyListItemInfo? = null
     snapshotFlow { layoutInfo to isScrollInProgress }.collect { (info, scrolling) ->
         val end = info.viewportEndOffset - info.afterContentPadding
         val cards = info.visibleItemsInfo.filter { it.key.toString().startsWith(APPROVAL_KEY) }
-        val hidden = shown.takeIf { end < shownEnd }
-        if (scrolling) wanted.value = null else if (wanted.value == null) wanted.value = hidden?.key?.toString()
+        if (scrolling) {
+            wanted.value = null
+        } else if (wanted.value == null) {
+            covered = shown.takeIf { end < shownEnd }
+            wanted.value = covered?.key?.toString()
+        }
         wanted.value?.let { key ->
             val card = cards.firstOrNull { it.key == key }
             val index = indexOf(key)
             if (index < 0 || (card != null && cardInView(card.offset, card.size, end))) {
                 wanted.value = null
             } else {
-                requestScrollToItem(index, -cardOffset((card ?: hidden?.takeIf { it.key == key })?.size, end))
+                val before = covered?.takeIf { it.key == key }
+                // 가려지는 사이 카드에 안내가 붙어 길이가 바뀔 수 있어 지금 길이로 맞춘다.
+                val size = before?.let { card?.size ?: it.size }
+                requestScrollToItem(index, -cardOffset(size, end, topCut = before != null && before.offset < 0))
             }
         }
+        if (wanted.value == null) covered = null
         shown = cards.lastOrNull { cardInView(it.offset, it.size, end) }
         shownEnd = end
     }
