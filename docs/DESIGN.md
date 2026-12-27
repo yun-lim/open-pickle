@@ -403,6 +403,7 @@ v2의 회색 채움 카드 → v3는 **1dp 헤어라인 카드**(canvas, r18, �
 - 필드: 라벨 12sp/500 `inkSecondary`(위 5dp) → 박스 44dp, r12, `1dp hairline`(`#E8E8EC`, 다크 `#26262A`), 좌우 13dp, 14.5→14sp `ink`. 포커스 시 1dp `ink`로만(굵어지지 않음). 힌트 12sp/16 `inkTertiary`, 위 6dp. `isError`는 보더·힌트를 `danger`로(기존 조건 그대로).
 - 하단 액션 바: `Row(gap 8dp, margin-top 14dp)` — 왼쪽 보조 버튼(`surfaceSubtle` + `ink`), 오른쪽 주 버튼(`cta` + `onCta`). 높이 46dp, r12dp. 보조 : 주 = 1 : 1.45(또는 전체 폭 보조).
 - 바깥 탭·Back 닫힘. 저장/볼트 전송 중에는 `dismissOnBackPress=false, dismissOnClickOutside=false`.
+- 지우기처럼 되돌릴 수 없는 일의 확인(`SheetConfirm`)은 하단 액션 바 자리에서 묻는다: 질문 `bodyMedium` + "그만두기" / "지우기". 본문이 길어도 스크롤하지 않고 보인다. Back 은 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로, 묻기 시작하거나 끝나 버튼이 바뀐 뒤 0.6초 동안은 그 줄의 터치를 무시한다.
 - 명시 표면색: 라이트 시트 = `#FFFFFF`(= canvas), 다크 시트 = `#161618`.
 
 ### 6.8 서버 연결 시트 — `ConnectionSettingsDialog.kt`
@@ -458,6 +459,25 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
 - `blocked = saving || result == Unconfirmed || result == Saved || host == null` 그대로 — 차단 시 필드·버튼 비활성. 버튼 라벨 "저장 중…" / "볼트에 저장", "닫기".
 - 시트 높이는 내용만큼(최대 화면 높이), 본문 `verticalScroll`, 하단 액션 바 고정.
 
+### 6.9.1 볼트 목록 시트 — `VaultSheet.kt`
+
+```
+핸들
+볼트                                     (↻)     20/28 600
+서버에 암호화해 저장한 항목 · 값은 다시 볼 수 없습니다   12 inkTertiary
+──────────────────────────────────────────────
+cgv-main                              지우기    16/24 600 · 오른쪽은 글자 버튼
+유형        웹 로그인
+허용 호스트  cgv.co.kr, m.cgv.co.kr
+만든 날      12월 20일 (일) 09:00
+──────────────────────────────────────────────
+[     추가     ]   [          닫기          ]
+```
+- 서버 연결 시트의 "볼트" 행을 누르면 열린다. "추가"는 §6.9 입력 시트를 열고, 입력 시트를 닫으면 목록을 다시 읽는다.
+- 이 시트도 `SecureFlagPolicy.SecureOn`. 서버는 값을 돌려주지 않고, 앱은 이름·유형·허용 호스트·만든 날만 읽는다.
+- 지우기는 §6.7 확인을 받은 뒤 한 번만 보낸다. 이름이 같은 항목이 둘일 수 있어 질문 아래에 허용 호스트(3줄까지)와 만든 날을 함께 보인다. 답을 받지 못하면 "지워졌는지 확인하지 못했습니다. 목록에 남아 있으면 다시 지워 주세요."라고 하고 목록을 다시 읽는다. 스스로 다시 지우지 않는다.
+- 상태: 볼트가 꺼짐 "이 서버에서 볼트를 사용할 수 없습니다."("추가" 비활성) / 인증 실패 / HTTPS 아님 / 읽기 실패 / 빈 목록 "저장한 항목이 없습니다."를 나눠 보인다.
+
 ### 6.10 스케줄 시트 — `ScheduleListDialog.kt`, `ScheduleEditor.kt`
 
 ```
@@ -478,7 +498,7 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
   - 언제: "12월 31일 (목) 09:00 한 번" / "매일 09:00" / "평일 09:00" / "매주 월·수 09:00" / "매월 말일 09:00" / "1시간 30분마다" / 모르는 종류는 "유형 미확인". 기기와 시간대가 다르면 시간대를 붙인다.
   - 상태: `running` "실행 중"(`ink` 600) / `completed` "완료"(`inkSecondary`) / `failed` "실패"(`danger` 600) / `null` "아직 없음"(`inkTertiary`) / 그 외 "상태 미확인". 실행 중인 것이 있으면 5초마다 다시 읽는다.
   - 켜짐 = `success` 5dp 점 + `inkSecondary` "켜짐"; 꺼짐 = `minor` 5dp 점 + `inkTertiary` "꺼짐" — **색만으로 전달하지 않는다**.
-- 만들기·고치기: 이름, 무엇을 할지, 언제(한 번·매일·매주·매월·간격), 조건, "조건이 맞으면 끄기", "지난 실행과 같으면 알리지 않기". 고칠 때는 "켜 두기", "지금 한 번 실행", "이 스케줄 지우기"(확인을 받음)가 더 있다.
+- 만들기·고치기: 이름, 무엇을 할지, 언제(한 번·매일·매주·매월·간격), 조건, "조건이 맞으면 끄기", "지난 실행과 같으면 알리지 않기". 고칠 때는 "켜 두기", "지금 한 번 실행", "이 스케줄 지우기"(§6.7 확인을 받음)가 더 있다.
   - 고르는 칸은 48dp, r12. 고른 것은 `ink` 테두리와 굵은 글씨로 보인다. 요일은 여러 개를 고르고 "평일만"으로 한 번에 고른다. 날짜와 시각은 시스템 선택기로 고른다.
   - 고칠 때는 바꾼 값만 보낸다. 보내는 동안 버튼과 입력을 막고, 실패하면 입력을 그대로 두고 이유를 보인다. 고친 내용이 있으면 바깥을 눌러도 닫히지 않는다.
   - 만들기의 답을 받지 못하면 다시 보내지 않고 목록에서 만들어졌는지 확인한다. 사용자가 다시 저장해도 목록부터 보고, 이미 만들어졌으면 또 만들지 않고 그 스케줄을 지금 입력대로 고친다.
@@ -549,7 +569,7 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
 
 | # | 계약 | 코드 근거 (main `2fb228e`) | v3 UI에서의 위치·보존 방식 |
 |---|---|---|---|
-| 1 | 볼트 시트는 **FLAG_SECURE**(캡처·최근 앱 차단) | `VaultInputDialog.kt` `DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)` | `ModalBottomSheet(properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn))`. 미지원 BOM이면 볼트만 기존 AlertDialog 유지. 상단 캡션 "FLAG_SECURE · 복사/캡처 차단" |
+| 1 | 볼트 시트는 **FLAG_SECURE**(캡처·최근 앱 차단) | `VaultInputDialog.kt`, `VaultSheet.kt` `DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)` | `ModalBottomSheet(properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn))`. 미지원 BOM이면 볼트만 기존 AlertDialog 유지. 상단 캡션 "FLAG_SECURE · 복사/캡처 차단" |
 | 2 | 볼트 입력에서 **복사/붙여넣기/잘라내기 차단** | `noVaultTextToolbar`, `noClipboardWrites`(Ctrl/Cmd+C·X) | 그대로. `LocalTextToolbar` 제공, 키 이벤트 차단. 새 시트에서도 동일 Modifier |
 | 3 | 볼트 비밀값은 **`rememberSaveable` 금지**·마스킹 | `remember`만, `PasswordVisualTransformation()` 전 필드 | 그대로. 초안/상태 저장 없음 |
 | 4 | 볼트 저장 결과 6갈래 상태 구분 + 차단 | `VaultSave.Saved/SignInRequired/Invalid/Unavailable/Unconfirmed`, `blocked` | §6.9 인라인 안내 스트립, 문구·활성 조건 동일. `Unconfirmed`는 자동 재시도 없이 서버 목록 확인 안내 |
@@ -563,7 +583,7 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
 | 12 | 서버 주소 검증·토큰 검증·안내 문구 | `normalizeRuntimeUrl`, `isValidToken`, supportingText | 그대로. `isError` 보더/힌트만 `danger` |
 | 13 | 서버 변경 시 이전 서버 대화·승인 제거 | `MainActivity` `key(active)` | 그대로 |
 | 14 | 스케줄 화면은 **사용자가 누를 때만** 바꾸고 실행한다. 지우기는 확인을 받고, 결과를 모르면 스스로 다시 보내지 않는다 | `ScheduleListClient`: 자동 재전송 없음, 답을 놓친 만들기는 목록에서 확인 | §6.10. 결과는 첫 줄만 보인다. (v3 시안의 "읽기 전용"은 2026-12-27 만들기·고치기를 더하면서 바뀌었다) |
-| 15 | 텔레메트리·새 권한·새 네트워크 호출 없음 | Manifest/코드 | 추가 없음 |
+| 15 | 텔레메트리·새 권한·새 네트워크 호출 없음 | Manifest/코드 | 추가 없음. (2026-12-27 저장한 볼트 항목을 앱에서 보고 지울 수 있게 하면서 `GET`·`DELETE /api/v1/vault/items` 호출을 더했다. 사용자가 연결한 서버로만 보내고, 지우기는 확인을 받은 뒤에만 보낸다) |
 | 16 | 승인처럼 되돌리기 어려운 결정은 폰 터치로만 | AGENTS.md §2.6 | 그대로 (음성/글래스 승인 없음) |
 
 **v3에서 바뀐 표시 형식(문구 아님)** — ① 만료 카운트다운 "만료까지 04:41 · 19:45 만료" → **"04:41 남음 · 19:45 만료"** (같은 두 값, brief 문구) ② 위험도 "위험도 HIGH" 칩 → 같은 문자열의 **"위험도" 회색 + "HIGH" 레드 텍스트**. 두 값 모두 화면에 그대로 있고 TalkBack 문구도 동일하다.

@@ -62,6 +62,25 @@ class PageViewTest {
         assertEquals(moved, moved.resized(moved.area, low))
     }
 
+    @Test fun `closing the keyboard brings back the first size and place`() {
+        // 키보드가 떠 있는 동안에는 아래 버튼이 숨어, 뜨고 지는 순간의 칸이 처음보다 크다.
+        for (touched in listOf(null, Offset(0.5f, 0.9f))) {
+            var view = page
+            for (height in listOf(1880f, 1200f, 900f, 1200f, 1890f)) {
+                view = view.resized(Size(1000f, height), touched, typing = true)
+                assertEquals(page.size, view.size)
+                if (height > 1600f) assertEquals(page.origin, view.origin)
+            }
+            assertEquals(page, view.resized(Size(1000f, 1600f), touched))
+        }
+    }
+
+    @Test fun `a page first seen with the keyboard open fits once it closes`() {
+        val typing = PageView(420, 800).resized(Size(1000f, 600f), null, typing = true)
+        assertEquals(Size(315f, 600f), typing.size)
+        assertEquals(page, typing.resized(Size(1000f, 1600f), null))
+    }
+
     @Test fun `one finger taps scrolls or drags`() {
         val from = Offset(500f, 400f)
         assertEquals(HandoverInput.Tap(0.5f, 0.25f), page.input(from, from, null))

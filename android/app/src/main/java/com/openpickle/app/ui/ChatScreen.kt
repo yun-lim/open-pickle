@@ -463,7 +463,7 @@ internal fun ChatScreen(
     }
     LaunchedEffect(editDictated) {
         // 넘겨받은 화면은 같은 창을 덮는다. 뒤의 입력 칸에 커서를 두면 그 화면에서 친 비밀번호가 이 칸으로 들어온다.
-        if (editDictated && handovers.opened == null) runCatching { inputFocus.requestFocus() }
+        if (editDictated && handovers.opened == null && openHandover == null) runCatching { inputFocus.requestFocus() }
         editDictated = false
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
