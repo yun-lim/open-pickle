@@ -122,8 +122,9 @@ from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
 from .tools.files import build_file_tools
-from .tools.google_calendar import build_calendar_tools
+from .tools.google_calendar import WEEKDAYS, build_calendar_tools
 from .tools.memory import (
+    DISPLAY_ZONE,
     VAULT_VALUE_MESSAGE,
     asking_message_id,
     build_memory_tools,
@@ -570,6 +571,7 @@ async def _run_chat(
         history.messages.append({"role": "user", "content": with_images(content, images)})
         history.known.user_text += text
         browser_user_text.set(history.known.user_text)
+        memories = rt.vault.redact(memory_block(await rt.store.list_memories()))
         await run_agent(
             rt.router,
             tools or rt.tools,
@@ -580,7 +582,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
+            context="\n\n".join(filter(None, [_now_line(), memories])),
             read_untrusted=history.read_untrusted or bool(files),
             known=history.known,
         )
@@ -682,6 +684,15 @@ async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _now_line() -> str:
+    """날짜를 모르면 "12월 20일" 같은 말에 지난해를 적는다."""
+    now = utcnow().astimezone(DISPLAY_ZONE)
+    return (
+        f"지금은 {now.year}년 {now.month}월 {now.day}일({WEEKDAYS[now.weekday()]}) {now:%H:%M} "
+        "한국 시각이다. '내일'이나 연도 없는 날짜는 이 날짜를 기준으로 푼다."
+    )
 
 
 def _tool_history_block(rt: Runtime, records: list[str]) -> str:

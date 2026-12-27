@@ -136,7 +136,8 @@ def test_system_prompt_and_tool_block_keep_security_boundary(deepseek):  # noqa:
     assert TOOL_HISTORY_HEADER in SYSTEM_PROMPT
 
     messages = sent[0]["messages"]
-    assert messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert messages[0]["role"] == "system"
+    assert messages[0]["content"].startswith(SYSTEM_PROMPT) and injection not in str(messages[0])
     user_turn = messages[1]
     assert user_turn["role"] == "user"
     content = user_turn["content"]
