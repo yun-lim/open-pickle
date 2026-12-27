@@ -379,12 +379,14 @@ fun ChatScreen(
                 is ChatConnectionEvent.Retrying -> {
                     approvalsSynced = false
                     canRetryNow = false
+                    toolProgress = null
                     connection = ConnectionStatus("연결 끊김 · ${update.delayMillis / 1_000}초 후 재연결", ConnectionTone.Pending)
                     return@collect
                 }
                 ChatConnectionEvent.Unavailable -> {
                     approvalsSynced = false
                     canRetryNow = true
+                    toolProgress = null
                     connection = ConnectionStatus("연결할 수 없음 · 런타임 연결 설정을 확인하세요", ConnectionTone.Failed)
                     return@collect
                 }
@@ -432,6 +434,8 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
+                                // 답이 나오기 시작하면 진행 줄은 할 일이 끝났다.
+                                toolProgress = null
                                 bubbles = applyDelta(bubbles, d.messageId, d.delta)
                             }
                         }
@@ -452,7 +456,18 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (d.task.conversationId == null || d.task.conversationId == conversationId) {
-                                taskStatus = "태스크 ${d.task.status}"
+                                // 실패·취소로 끝나면 chat.completed 가 오지 않는다. 진행 줄을 남기지 않는다.
+                                if (d.task.status == "completed" || d.task.status == "failed" || d.task.status == "canceled") {
+                                    toolProgress = null
+                                }
+                                taskStatus = when (d.task.status) {
+                                    "completed" -> "답변 수신됨"
+                                    "failed" -> "태스크를 마치지 못했습니다."
+                                    "canceled" -> "태스크가 취소되었습니다."
+                                    "waiting_approval" -> "승인을 기다리는 중입니다."
+                                    "queued" -> "태스크 대기 중…"
+                                    else -> "태스크 실행 중…"
+                                }
                             }
                         }
                 }
@@ -551,7 +566,7 @@ fun ChatScreen(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        taskStatus?.let { status ->
+        if (toolProgress == null) taskStatus?.let { status ->
             Text(
                 text = status,
                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 6.dp),
