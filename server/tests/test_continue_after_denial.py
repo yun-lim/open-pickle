@@ -32,8 +32,7 @@ def add_tool(client, name, *, optional):
 def test_the_rest_is_answered_without_the_denied_step(deepseek, end):  # noqa: F811
     client, sent = deepseek(
         [
-            tool_reply("side_note", '{"n": 1}'),
-            tool_reply("side_note", '{"n": 2}'),
+            *(tool_reply("side_note", json.dumps({"n": n})) for n in range(3)),
             text_reply("요약입니다"),
         ],
         approval_ttl_seconds=1 if end == "expire" else 300,
@@ -49,10 +48,10 @@ def test_the_rest_is_answered_without_the_denied_step(deepseek, end):  # noqa: F
     assert task["result"].startswith("요약입니다")
     assert "side_note: 승인하지 않아 하지 않음" in task["result"] and DENIED not in task["result"]
     assert ran == []
-    # 모델이 인자를 바꿔 다시 불러도 또 묻지 않는다.
+    # 모델이 인자를 바꿔 다시 불러도 또 묻지 않고, 같은 실패가 반복됐다며 끝내지도 않는다.
     assert not [e for e in events if e["type"] == "approval.requested"]
     results = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"]
-    assert results == [DENIED, DENIED]
+    assert results == [DENIED] * 3
 
 
 def test_denying_a_page_still_answers(deepseek):  # noqa: F811

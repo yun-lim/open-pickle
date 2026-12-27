@@ -233,7 +233,7 @@ async def run_agent(
                         if screen is not None:
                             screen["content"] = SUPERSEDED
                         screen = result
-                    if not outcome.ok:
+                    if not outcome.ok and not outcome.denied:
                         failures[(outcome.name, outcome.content)] += 1
                         if failures[(outcome.name, outcome.content)] >= limits.max_same_failures:
                             raise LimitExceeded(
