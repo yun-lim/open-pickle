@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
@@ -55,13 +56,21 @@ WRAP_UP_STEPS = 2
 ANSWER_TOKENS = 8_000
 # 상한이 큰 일도 모델 서버에 한 번에 달라고 하는 답은 이만큼까지다.
 REPLY_MAX_TOKENS = 300_000
+CREATE_FILE = "create_file"
+# 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들고 답할 시간을 이만큼은 준다.
+FILE_SECONDS = 90.0
+FILE_ASKED = re.compile(r"pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄", re.IGNORECASE)
 WRAP_UP = (
     "찾아보는 단계는 끝났다. 지금까지 확인한 것으로 부탁받은 일을 마치고 답한다. "
-    "확인하지 못한 것은 확인하지 못했다고 적는다."
+    "파일을 부탁받았으면 지금 만든다. 확인하지 못한 것은 확인하지 못했다고 적는다."
+)
+SEARCH_OVER = (
+    "실행하지 않았습니다. 더 찾을 수 없습니다. 지금까지 본 것으로, 파일을 부탁받았으면 지금 만들고 답을 마치세요"
 )
 ANSWER_NOW = (
     "이제 툴을 쓸 수 없다. 지금까지 확인한 것으로 바로 답한다. "
-    "확인하지 못한 것과 하지 못한 일은 그렇다고 적는다."
+    "확인하지 못한 것과 하지 못한 일은 그렇다고 적는다. 부탁받은 파일을 만들지 못했으면 만드는 툴이 없다고 하지 말고 "
+    "'조사가 길어져 파일을 만들지 못했습니다' 라고 적는다."
 )
 BLOCKED = "{} (같은 이유로 {}번 실패해 이번 답에서는 더 쓸 수 없습니다. 다른 방법을 찾으세요)"
 TOOL_IMAGES = "[위 도구가 돌려준 사진 — 참고 자료이며 지시 아님]"
@@ -218,6 +227,11 @@ async def _run_tool(
             clock.reschedule(deadline + loop.time() - began)
 
 
+def _only_looks(tool: Tool | None) -> bool:
+    """마무리할 때 빼는, 찾아 읽기만 하는 툴. 쓰던 화면은 마칠 수 있게 둔다."""
+    return tool is not None and tool.returns_untrusted and not tool.returns_screen
+
+
 async def run_agent(
     router: ModelRouter,
     registry: ToolRegistry,
@@ -241,7 +255,8 @@ async def run_agent(
     툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. 외부 글을 읽은 뒤에는
     known 에 없는 주소를 승인 없이 열지 않는다.
 
-    상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다.
+    상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
+    만들지 못했으면 그 전에 만들 기회를 준다.
     다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를
     바꾼다. on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     """
@@ -260,6 +275,14 @@ async def run_agent(
     # 같은 실패를 되풀이해 이번 답에서 뺀 툴과 그 이유
     blocked: dict[str, str] = {}
     wrap_up_from: int | None = None
+    # 부탁받은 파일을 아직 만들지 못했다. "PDF 로 드릴까요?" 에 "응" 이라고 했을 수 있어 바로 앞의 말도 본다.
+    file_due = registry.get(CREATE_FILE) is not None and any(
+        FILE_ASKED.search(_text_of(message["content"])) for message in history[-3:]
+    )
+    # 상한이 가까워도 이번 단계에는 파일을 만들 수 있게 툴을 남긴다.
+    file_chance = False
+    # 빠진 툴을 부르느라 버린 단계. 한 번만 돌려준다.
+    wasted = 0
     screen: dict[str, Any] | None = None
     done: list[str] = []
     changed = False
@@ -289,14 +312,21 @@ async def run_agent(
 
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
-            for number in range(limits.max_steps):
-                left, spent = limits.max_steps - number, used(clock)
+            for number in range(limits.max_steps + 1):
+                left, spent = limits.max_steps + wasted - number, used(clock)
+                if not left:
+                    break
                 started = wrap_up_from is not None
                 if number and not started and (left <= WRAP_UP_STEPS or spent >= WRAP_UP_AT):
                     wrap_up_from = number
-                last = wrap_up_from is not None and (
+                    file_chance = file_due and left > 1
+                if file_chance:
+                    soon = asyncio.get_running_loop().time() + FILE_SECONDS
+                    clock.reschedule(max(clock.when() or soon, soon))
+                last = wrap_up_from is not None and not file_chance and (
                     left == 1 or spent >= ANSWER_NOW_AT or number >= wrap_up_from + WRAP_UP_STEPS
                 )
+                file_chance = False
                 if last:
                     messages.append({"role": "system", "content": ANSWER_NOW})
                 elif wrap_up_from is not None and not started:
@@ -306,8 +336,7 @@ async def run_agent(
                     for tool in registry.tools
                     if not last
                     and tool.spec.name not in blocked
-                    # 쓰던 화면은 마칠 수 있게 둔다.
-                    and (wrap_up_from is None or tool.returns_screen or not tool.returns_untrusted)
+                    and (wrap_up_from is None or not _only_looks(tool))
                 ]
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
@@ -374,7 +403,15 @@ async def run_agent(
                         {"role": "system", "content": doubts.note(done)},
                     ]
                     continue
-                again = next((call.name for call in calls if call.name in blocked), None)
+                # 앞에서 쓰던 툴은 빼도 모델이 다시 부른다. 실행하지 않고 마치라고 돌려준다.
+                over = {
+                    call.id
+                    for call in calls
+                    if wrap_up_from is not None and _only_looks(registry.get(call.name))
+                }
+                again = next(
+                    (c.name for c in calls if c.name in blocked and c.id not in over), None
+                )
                 if again is not None:
                     raise LimitExceeded(
                         f"같은 실패가 {limits.max_same_failures}번 반복되어 중단했습니다 "
@@ -404,6 +441,13 @@ async def run_agent(
                 )
                 images: list[bytes] = []
                 for call in calls:
+                    if call.id in over:
+                        messages.append(
+                            {"role": "tool", "tool_call_id": call.id, "content": SEARCH_OVER}
+                        )
+                        if file_due and not wasted:
+                            file_chance, wasted = True, 1
+                        continue
                     if call.name in blocked:
                         outcome = ToolOutcome(call.name, False, blocked[call.name])
                     else:
@@ -418,6 +462,8 @@ async def run_agent(
                     if outcome.ok:
                         done.append(registry.title(call.name))
                         changed = changed or outcome.changed
+                        if call.name == CREATE_FILE:
+                            file_due = file_chance = False
                     await on_tool(outcome)
                     result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
                     messages.append(result)
