@@ -682,6 +682,8 @@ async def _record_tool(
     detail: dict[str, Any] = {"tool_name": outcome.name, "ok": outcome.ok}
     if outcome.approval_id:
         detail["approval_id"] = outcome.approval_id
+    elif outcome.changed:
+        detail["changed"] = True
     await rt.store.add_audit("system", "tool.executed", task_id, detail)
     await rt.store.add_message(
         conversation_id, "tool", f"{outcome.name}: {outcome.content}", task_id=task_id

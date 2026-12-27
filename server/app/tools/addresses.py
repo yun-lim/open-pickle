@@ -22,10 +22,21 @@ def find_addresses(text: str) -> list[str]:
     """글에 적힌 주소. 문장부호와 마크다운 괄호는 뺀다."""
     found = []
     for url in _ADDRESS.findall(text):
+        url = url[: _closed_at(url)]
         while url and (url[-1] in ".,;:!?*_]}" or (url[-1] == ")" and url.count(")") > url.count("("))):
             url = url[:-1]
         found.append(url)
     return found
+
+
+def _closed_at(url: str) -> int:
+    """[글](주소)에서 처럼 주소를 감싼 괄호가 닫히는 곳."""
+    depth = 0
+    for index, char in enumerate(url):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return index
+    return len(url)
 
 
 def _plain(url: str) -> SplitResult:
@@ -62,8 +73,8 @@ class KnownAddresses:
                 except ValueError:
                     continue
 
-    def seen(self, url: str) -> bool:
-        """답에 적은 주소를 실제로 봤는지. 사이트의 첫 화면은 보지 않았어도 된다."""
+    def seen(self, url: str, *, front_page: bool = True) -> bool:
+        """답에 적은 주소를 실제로 봤는지. front_page 면 사이트의 첫 화면은 보지 않았어도 된다."""
         if not self.made_up(url):
             return True
         for form in (url, _KOREAN_TAIL.sub("", url)):
@@ -72,7 +83,7 @@ class KnownAddresses:
             except ValueError:
                 return False
             if not (address.path or address.query):
-                return True
+                return front_page or address.netloc in {page.netloc for page in self.mentioned}
             asked = set(filter(None, address.query.split("&")))
             for page in self.mentioned:
                 if (page.netloc, page.path) == (address.netloc, address.path):

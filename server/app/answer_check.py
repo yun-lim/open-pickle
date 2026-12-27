@@ -34,6 +34,8 @@ _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
     r"(?:알려|깨워|연락|보내|챙겨|확인해|말씀)\s*(?:드리겠습니다|드릴게요|줄게요|둘게요)"
 )
+# 여기 적은 주소는 읽고 확인했다는 뜻이다.
+_CITES = re.compile(r"(?:출처|근거)")
 _OFFER = re.compile(r"원하시면|필요하시면|말씀해|주시면|하시면|되면|할까요|괜찮으시면")
 
 
@@ -87,10 +89,19 @@ def is_ok(answer: str) -> bool:
 
 def find_doubts(answer: str, changed: bool, known: KnownAddresses) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지이다."""
-    prose = _CODE.sub(" ", answer)
-    links = dict.fromkeys(url for url in find_addresses(prose) if not known.seen(url))
-    claim = "" if changed else next(filter(_claims, _SENTENCE.findall(prose)), "")
-    return Doubts(claim.strip(" *#>-_"), tuple(links))
+    links = dict.fromkeys(
+        url
+        for line in _CODE.sub(" ", answer).splitlines()
+        for url in find_addresses(line)
+        if not known.seen(url, front_page=not _CITES.search(line))
+    )
+    return Doubts("" if changed else find_claim(answer), tuple(links))
+
+
+def find_claim(answer: str) -> str:
+    """무언가를 했거나 하겠다고 말한 첫 문장."""
+    sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
+    return next(filter(_claims, sentences), "").strip(" *#>-_")
 
 
 def _claims(sentence: str) -> bool:
