@@ -37,6 +37,9 @@ internal sealed interface MemoryWriteResult {
     data class Rejected(val message: String) : MemoryWriteResult
     data object SignInRequired : MemoryWriteResult
     data object InsecureConnection : MemoryWriteResult
+
+    /** 답을 받지 못해 서버가 처리했는지 모른다. */
+    data object Unconfirmed : MemoryWriteResult
     data object Unavailable : MemoryWriteResult
 }
 
@@ -60,13 +63,39 @@ internal class MemoryClient(settings: ConnectionSettings, client: OkHttpClient =
         }
     }
 
-    suspend fun add(content: String): MemoryWriteResult = write("POST", PATH, content) {
-        when (it.code) {
-            201, 200 -> saved(it.body)
-            422 -> MemoryWriteResult.Rejected(serverMessage(it.body) ?: "기억을 저장하지 못했습니다.")
-            else -> MemoryWriteResult.Unavailable
+    /**
+     * 기억을 추가한다. 서버는 같은 기억을 막지 않으므로 저장됐는지 확실하지 않으면 목록을 다시 읽어
+     * [known] 에 없던 기억이 생겼는지 본다. 앞서 보냈지만 결과를 모르는 글([tried])이 있으면 그것부터 찾고,
+     * 이미 저장됐으면 또 추가하지 않고 지금 글로 고친다.
+     */
+    suspend fun add(
+        content: String,
+        known: Set<String> = emptySet(),
+        tried: List<String> = emptyList(),
+    ): MemoryWriteResult {
+        if (tried.isNotEmpty()) {
+            val listed = list() as? MemoryListState.Available ?: return MemoryWriteResult.Unconfirmed
+            listed.added(tried, known)?.let {
+                return if (stored(it.content) == stored(content)) MemoryWriteResult.Saved(it) else update(it.id, content)
+            }
         }
+        val result = write("POST", PATH, content) {
+            when (it.code) {
+                201, 200 -> saved(it.body)
+                422 -> MemoryWriteResult.Rejected(serverMessage(it.body) ?: "기억을 저장하지 못했습니다.")
+                else -> MemoryWriteResult.Unavailable
+            }
+        }
+        if (result != MemoryWriteResult.Unconfirmed && result != MemoryWriteResult.Unavailable) return result
+        val listed = list() as? MemoryListState.Available ?: return MemoryWriteResult.Unconfirmed
+        return listed.added(listOf(content), known)?.let(MemoryWriteResult::Saved) ?: result
     }
+
+    private fun MemoryListState.Available.added(sent: List<String>, known: Set<String>): MemoryItem? =
+        items.find { item -> item.id !in known && sent.any { stored(it) == stored(item.content) } }
+
+    /** 서버가 저장하는 모양. 줄바꿈과 연속 공백은 한 칸으로 줄인다. */
+    private fun stored(content: String) = content.trim().replace(Regex("\\s+"), " ")
 
     suspend fun update(id: String, content: String): MemoryWriteResult = write("PATCH", "$PATH/${pathSegment(id)}", content) {
         when (it.code) {
@@ -94,13 +123,13 @@ internal class MemoryClient(settings: ConnectionSettings, client: OkHttpClient =
         when (val reply = http.send(method, path, content?.let { buildJsonObject { put("content", it) } })) {
             RuntimeReply.SignInRequired -> MemoryWriteResult.SignInRequired
             RuntimeReply.InsecureConnection -> MemoryWriteResult.InsecureConnection
-            RuntimeReply.NoAnswer -> MemoryWriteResult.Unavailable
+            RuntimeReply.NoAnswer -> MemoryWriteResult.Unconfirmed
             is RuntimeReply.Answered -> read(reply)
         }
 
     private fun saved(body: String): MemoryWriteResult = runCatching {
         MemoryWriteResult.Saved(RuntimeJson.decodeFromString<MemoryItem>(body))
-    }.getOrDefault(MemoryWriteResult.Unavailable)
+    }.getOrDefault(MemoryWriteResult.Unconfirmed)
 
     private companion object {
         const val PATH = "/api/v1/memories"
