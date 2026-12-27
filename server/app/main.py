@@ -591,9 +591,11 @@ async def _load_history(
             history[-1]["content"] += "\n\n" + _tool_history_block(rt, pending_tools)
         pending_tools.clear()
 
+    unredactable_until = rt.vault.unredactable_until
     for message in messages:
         if message.role == "tool":
-            pending_tools.append(message.text)
+            if unredactable_until is None or message.created_at > unredactable_until:
+                pending_tools.append(message.text)
             read_untrusted |= rt.tools.returns_untrusted(message.text.partition(":")[0])
             continue
         attach_tools()
@@ -974,6 +976,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             # bus.start() 가 예상 못 한 예외를 올려도 아래 finally 가 DB 풀·버스를 정리한다.
             await runtime.bus.start()
+            await runtime.vault.restore_redactions()
             await _recover_tasks(runtime)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()

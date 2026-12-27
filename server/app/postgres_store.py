@@ -138,6 +138,16 @@ class PostgresStore:
         )
         return [dict(r) for r in rows]
 
+    async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
+        rows = await self.pool.fetch(
+            """
+            SELECT target, detail->>'field' AS field, max(created_at) AS last_at
+            FROM audit_log WHERE action = 'vault.injected'
+            GROUP BY 1, 2 ORDER BY 1, 2
+            """
+        )
+        return [(r["target"], r["field"], r["last_at"]) for r in rows]
+
     # --- 볼트 ---
 
     async def add_vault_record(self, record: VaultRecord) -> None:
