@@ -313,6 +313,164 @@ class HandoverSessionTest {
         assertEquals(listOf("시간이 지났거나 이미 끝난 확인입니다."), told)
     }
 
+    /** 채팅 화면 하나. 폰을 돌리면 새로 만들어진다. */
+    private inner class Chat(scope: TestScope, val sessions: HandoverSessions, opened: String? = "hov_1") {
+        val told = mutableListOf<String>()
+        val handovers = BrowserHandovers(client, mutableStateOf(opened), sessions, told::add)
+        private val listening = scope.backgroundScope.launch { handovers.listen() }
+
+        fun destroy() = listening.cancel()
+    }
+
+    /** 연 화면. 닫으면 그림은 더 받지 않는다. */
+    private inner class Screen(scope: TestScope, private val sessions: HandoverSessions) {
+        val session = sessions.find(client, "hov_1").also(sessions::show)
+        private val watching = scope.backgroundScope.launch { session.watch() }
+
+        fun close() {
+            watching.cancel()
+            sessions.hide(session)
+        }
+    }
+
+    private suspend fun TestScope.chatWaiting(sessions: HandoverSessions): Chat {
+        listed = "[${handoverJson("hov_1")}]"
+        return Chat(this, sessions).also {
+            it.handovers.sync()
+            seen.clear()
+        }
+    }
+
+    @Test fun `closing right after finishing still tells the server`() = runTest {
+        val sessions = HandoverSessions(backgroundScope)
+        val chat = chatWaiting(sessions)
+        val screen = Screen(this, sessions)
+        runCurrent()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        screen.session.send(HandoverInput.Text("fixture"))
+        screen.session.finish(done = true)
+        runCurrent()
+        chat.handovers.close()
+        screen.close()
+        assertTrue(sessions.finishing("hov_1"))
+        held = null
+        requests.forEach(Runnable::run)
+        runCurrent()
+        assertEquals(listOf("""{"type":"text","text":"fixture"}""", """{"result":"done"}"""), inputs())
+        assertEquals(listOf("끝났다고 알렸습니다. 비서가 이어서 합니다."), chat.told)
+        assertTrue(chat.handovers.waiting.isEmpty())
+        assertFalse(sessions.finishing("hov_1"))
+    }
+
+    @Test fun `closing without finishing drops what was not sent yet`() = runTest {
+        val sessions = HandoverSessions(backgroundScope)
+        val screen = Screen(this, sessions)
+        runCurrent()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        screen.session.send(HandoverInput.Text("fixture"))
+        screen.session.send(HandoverInput.Key(PageKey.Enter))
+        runCurrent()
+        screen.close()
+        held = null
+        requests.forEach(Runnable::run)
+        runCurrent()
+        assertFalse(inputs().any { it.contains("Enter") })
+        assertFalse(sessions.find(client, "hov_1") === screen.session)
+    }
+
+    @Test fun `a finish that fails after closing is told and can be tried again`() = runTest {
+        val sessions = HandoverSessions(backgroundScope)
+        val chat = chatWaiting(sessions)
+        val screen = Screen(this, sessions)
+        runCurrent()
+        status = { 0 }
+        screen.session.finish(done = true)
+        chat.handovers.close()
+        screen.close()
+        advanceTimeBy(10_000)
+        assertEquals(3, inputs().size)
+        assertEquals(listOf("끝났다고 알리지 못했습니다. '직접 하기'를 눌러 화면을 보고 다시 알려 주세요."), chat.told)
+        assertEquals(listOf("hov_1"), chat.handovers.waiting.map { it.id })
+        assertFalse(sessions.finishing("hov_1"))
+
+        status = { 200 }
+        val again = Screen(this, sessions)
+        runCurrent()
+        assertTrue(again.session.ready)
+        again.session.finish(done = true)
+        runCurrent()
+        assertEquals("끝났다고 알렸습니다. 비서가 이어서 합니다.", chat.told.last())
+    }
+
+    @Test fun `an input that fails before the finish is told after closing`() = runTest {
+        val sessions = HandoverSessions(backgroundScope)
+        val chat = chatWaiting(sessions)
+        val screen = Screen(this, sessions)
+        runCurrent()
+        status = { if (it.contains("text")) 401 else 200 }
+        screen.session.send(HandoverInput.Text("fixture"))
+        screen.session.finish(done = true)
+        screen.close()
+        runCurrent()
+        assertEquals(1, inputs().size)
+        assertEquals(listOf("끝났다고 알리지 못했습니다. 서버 연결 인증을 확인하세요."), chat.told)
+    }
+
+    @Test fun `a short disconnection does not lose the finish`() = runTest {
+        open()
+        var left = 2
+        status = { if (it.contains("result") && left-- > 0) 0 else 200 }
+        session.finish(done = true)
+        advanceTimeBy(4_001)
+        assertEquals("done", ends.single()?.status)
+        assertNull(session.notice)
+    }
+
+    @Test fun `turning the phone keeps the finish and its result`() = runTest {
+        val sessions = HandoverSessions(backgroundScope)
+        val before = chatWaiting(sessions)
+        val screen = Screen(this, sessions)
+        runCurrent()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        screen.session.finish(done = true)
+        runCurrent()
+        screen.close()
+        before.destroy()
+
+        // 결과를 받을 화면이 없는 사이에 답이 왔다.
+        held = null
+        requests.forEach(Runnable::run)
+        runCurrent()
+        assertTrue(before.told.isEmpty())
+        val after = Chat(this, sessions)
+        runCurrent()
+        assertEquals(listOf("끝났다고 알렸습니다. 비서가 이어서 합니다."), after.told)
+        assertNull(after.handovers.opened)
+        listed = "[]"
+        after.handovers.sync()
+        assertEquals(1, after.told.size)
+    }
+
+    @Test fun `opening again while finishing shows the same screen and does not send twice`() = runTest {
+        val sessions = HandoverSessions(backgroundScope)
+        val chat = chatWaiting(sessions)
+        val screen = Screen(this, sessions)
+        runCurrent()
+        val requests = mutableListOf<Runnable>().also { held = it }
+        screen.session.send(HandoverInput.Text("fixture"))
+        screen.session.finish(done = true)
+        runCurrent()
+        screen.close()
+        val again = Screen(this, sessions)
+        assertTrue(again.session === screen.session)
+        assertFalse(again.session.send(HandoverInput.Back))
+        held = null
+        requests.toList().forEach(Runnable::run)
+        runCurrent()
+        assertEquals(listOf("""{"type":"text","text":"fixture"}""", """{"result":"done"}"""), inputs())
+        assertEquals(1, chat.told.size)
+    }
+
     @Test fun `giving up from the card removes it only when the server knows`() = runTest {
         listed = "[${handoverJson("hov_1")}]"
         val told = mutableListOf<String>()

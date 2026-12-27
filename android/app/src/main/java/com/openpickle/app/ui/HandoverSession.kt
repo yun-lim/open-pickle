@@ -1,9 +1,11 @@
 package com.openpickle.app.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,9 +17,14 @@ import com.openpickle.app.data.HandoverInput
 import com.openpickle.app.data.HandoverReply
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -35,8 +42,12 @@ private val eventJson = Json { ignoreUnknownKeys = true }
 internal class BrowserHandovers(
     val client: HandoverClient,
     private val openedId: MutableState<String?>,
+    val sessions: HandoverSessions,
     private val onStatus: (String) -> Unit,
 ) {
+    constructor(client: HandoverClient, openedId: MutableState<String?>, onStatus: (String) -> Unit) :
+        this(client, openedId, HandoverSessions.app, onStatus)
+
     var waiting by mutableStateOf(emptyList<Handover>())
         private set
 
@@ -108,8 +119,18 @@ internal class BrowserHandovers(
         else -> onStatus("그만둔다고 알리지 못했습니다. 다시 눌러 주세요.")
     }
 
+    /** 연 화면이 끝날 때마다 카드와 안내를 맞춘다. */
+    suspend fun listen() = sessions.collect { end ->
+        when {
+            end.untold != null -> onStatus(end.untold)
+            end.handover != null -> update(end.handover)
+            else -> ended(end.id)
+        }
+    }
+
     private fun remove(id: String, text: String) {
-        if (waiting.none { it.id == id }) return
+        // 폰을 돌린 직후에는 열려 있던 것도 아직 목록에 없다.
+        if (waiting.none { it.id == id } && openedId.value != id) return
         waiting = waiting.filter { it.id != id }
         if (openedId.value == id) close()
         onStatus(text)
@@ -119,7 +140,54 @@ internal class BrowserHandovers(
 @Composable
 internal fun rememberBrowserHandovers(client: HandoverClient, onStatus: (String) -> Unit): BrowserHandovers {
     val opened = rememberSaveable { mutableStateOf<String?>(null) }
-    return remember(client) { BrowserHandovers(client, opened, onStatus) }
+    val handovers = remember(client) { BrowserHandovers(client, opened, onStatus) }
+    LaunchedEffect(handovers) { handovers.listen() }
+    return handovers
+}
+
+/** 연 화면이 끝났다. 어떻게 끝났는지 모르면 [handover] 가 null 이다. [untold] 는 닫은 뒤 서버에 알리지 못한 까닭이다. */
+internal class HandoverEnd(val id: String, val handover: Handover?, val untold: String?)
+
+/**
+ * 연 화면들. 채팅 화면이 아니라 앱에 하나만 둔다. "끝났어요"를 누르고 바로 닫거나 폰을 돌려도
+ * 끝까지 알리고, 그 결과는 채팅 화면이 받아 갈 때까지 남긴다.
+ */
+@Stable
+internal class HandoverSessions(private val scope: CoroutineScope) {
+    private val live = mutableStateMapOf<String, HandoverSession>()
+    private val ends = MutableStateFlow(emptyList<HandoverEnd>())
+
+    /** 닫은 뒤에도 알리는 중이면 그 화면을 다시 준다. */
+    fun find(client: HandoverClient, id: String): HandoverSession = live[id]
+        ?: HandoverSession(client, id, onUntold = { end(HandoverEnd(id, null, it)) }) { end(HandoverEnd(id, it, null)) }
+
+    fun finishing(id: String): Boolean = live[id]?.finishing == true
+
+    fun show(session: HandoverSession) {
+        live[session.id] = session
+        session.show(scope)
+    }
+
+    fun hide(session: HandoverSession) {
+        session.hide()
+        if (!session.finishing) live.remove(session.id)
+    }
+
+    suspend fun collect(take: (HandoverEnd) -> Unit) {
+        ends.collect { all ->
+            all.forEach(take)
+            ends.update { it - all.toSet() }
+        }
+    }
+
+    private fun end(end: HandoverEnd) {
+        live.remove(end.id)?.stop()
+        ends.update { it + end }
+    }
+
+    companion object {
+        val app by lazy { HandoverSessions(MainScope()) }
+    }
 }
 
 /**
@@ -130,12 +198,13 @@ internal class Frame(val jpeg: ByteArray, val site: String?, val after: Int)
 
 /**
  * 연 화면 하나. [watch] 가 화면을 계속 받고 [work] 가 입력을 누른 순서대로 하나씩 보낸다.
- * [onEnd] 는 끝난 것을 알린다. 어떻게 끝났는지 모르면 null 이다.
+ * [onEnd] 는 끝난 것을 알린다. 어떻게 끝났는지 모르면 null 이다. [onUntold] 는 닫은 뒤 끝내기를 알리지 못한 까닭이다.
  */
 @Stable
 internal class HandoverSession(
     private val client: HandoverClient,
-    private val id: String,
+    val id: String,
+    private val onUntold: (String) -> Unit = {},
     private val onEnd: (Handover?) -> Unit,
 ) {
     /** 마지막으로 받은 화면. */
@@ -156,8 +225,27 @@ internal class HandoverSession(
     private val steps = Channel<Step>(Channel.UNLIMITED)
     private var sent = 0
     private var settled = 0
+    private var work: Job? = null
+    private var shown = false
+    private var done = false
 
     private class Step(val failed: String, val run: suspend () -> HandoverReply<Any>)
+
+    /** 다시 보일 때는 하던 [work] 를 이어 간다. */
+    fun show(scope: CoroutineScope) {
+        shown = true
+        if (work == null) work = scope.launch { work() }
+    }
+
+    /** 끝내기를 알리는 중이면 앞의 입력까지 마저 보낸다. 아니면 남은 입력을 버린다. */
+    fun hide() {
+        shown = false
+        if (!finishing) stop()
+    }
+
+    fun stop() {
+        work?.cancel()
+    }
 
     /** 보낸 입력이 모두 끝난 뒤에 청한 그림인가. */
     fun isCurrent(frame: Frame?) = frame != null && frame.after == sent
@@ -183,9 +271,20 @@ internal class HandoverSession(
     fun finish(done: Boolean) {
         if (finishing) return
         finishing = true
+        this.done = done
         notice = null
         sent++
-        steps.trySend(Step("알리지 못했습니다. 다시 눌러 주세요.") { client.finish(id, done) })
+        steps.trySend(Step("알리지 못했습니다. 다시 눌러 주세요.") { tell(done) })
+    }
+
+    /** 끝내기는 여러 번 알려도 된다. 연결이 잠깐 끊긴 것이면 다시 알린다. */
+    private suspend fun tell(done: Boolean): HandoverReply<Handover> {
+        repeat(TELL_RETRIES) {
+            val reply = client.finish(id, done)
+            if (reply != HandoverReply.Unconfirmed) return reply
+            delay(TELL_AGAIN_MILLIS)
+        }
+        return client.finish(id, done)
     }
 
     /** 화면을 계속 받는다. 멈추면 보이는 화면이 낡으므로, 다시 불러 새 화면이 올 때까지 입력을 막는다. */
@@ -235,6 +334,7 @@ internal class HandoverSession(
             }
             // 하나가 빠지면 그 뒤의 입력은 엉뚱한 곳에 들어갈 수 있다.
             while (steps.tryReceive().isSuccess) settled++
+            val untold = finishing && !shown
             finishing = false
             when (reply) {
                 HandoverReply.Ended -> onEnd(null)
@@ -242,10 +342,23 @@ internal class HandoverSession(
                 HandoverReply.Rejected -> notice = "지금 화면에서는 할 수 없습니다."
                 else -> notice = step.failed
             }
+            if (untold && reply != HandoverReply.Ended) onUntold(untoldText(reply))
         }
     }
 
+    private fun untoldText(reply: HandoverReply<Any>): String {
+        val what = if (done) "끝났다고 알리지 못했습니다." else "그만둔다고 알리지 못했습니다."
+        val next = when {
+            reply == HandoverReply.SignInRequired -> SIGN_IN
+            done -> "'직접 하기'를 눌러 화면을 보고 다시 알려 주세요."
+            else -> "다시 눌러 주세요."
+        }
+        return "$what $next"
+    }
+
     private companion object {
+        const val TELL_RETRIES = 2
+        const val TELL_AGAIN_MILLIS = 2_000L
         const val REFRESH_MILLIS = 1_000L
         const val LATE_MILLIS = 4_000L
     }
