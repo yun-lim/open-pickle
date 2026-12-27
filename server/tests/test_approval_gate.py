@@ -14,7 +14,13 @@ from app.tools.registry import Tool, ToolError, ToolRegistry
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_runtime import decide, receive_until, request_approval, wait_for_task
+from .test_runtime import (
+    decide,
+    receive_until,
+    request_approval,
+    wait_for_task,
+    wait_until_idle,
+)
 
 WS_URL = f"/ws/chat?token={TOKEN}"
 ARGS = '{"to": "kim@example.com", "body": "안녕"}'
@@ -140,6 +146,7 @@ def test_same_decision_is_idempotent(client, decision):
     task_id, approval_id = request_approval(client)
     first = decide(client, approval_id, decision).json()
     wait_for_task(client, task_id, "completed" if decision == "approve" else "canceled")
+    wait_until_idle(client)
     list_audit = client.app.state.runtime.store.list_audit
     audit = client.portal.call(list_audit)
     with client.websocket_connect(WS_URL) as ws:
