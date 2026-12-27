@@ -257,6 +257,10 @@ def build_runtime(settings: Settings) -> Runtime:
     from .tools.weather import build_weather_tool
 
     runtime.tools.register(build_weather_tool(redact=vault.redact))
+    # 장소 검색·길찾기 툴에도 같은 볼트 비밀값 가리기를 씌운다.
+    from .tools.places import build_places_tools
+
+    runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
@@ -667,6 +671,9 @@ async def _record_tool(
     detail: dict[str, Any] = {"tool_name": outcome.name, "ok": outcome.ok}
     if outcome.approval_id:
         detail["approval_id"] = outcome.approval_id
+    # 승인받은 실행은 바꾼 것으로 보고, 페이지 읽기처럼 승인받고도 바꾼 것이 없을 때만 따로 적는다.
+    if outcome.ok and outcome.changed != bool(outcome.approval_id):
+        detail["changed"] = outcome.changed
     await rt.store.add_audit("system", "tool.executed", task_id, detail)
     await rt.store.add_message(
         conversation_id, "tool", f"{outcome.name}: {outcome.content}", task_id=task_id

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from .. import schemas as s
 from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
+from ..answer_check import NOTHING_DONE, find_claim
 from ..router import ToolSpec
 from ..store import Store
 from .registry import Tool, ToolError
@@ -29,6 +30,12 @@ VAULT_VALUE_MESSAGE = "볼트에 있는 값은 기억에 저장할 수 없습니
 SEARCH_LIMIT = 8
 SEARCH_MAX_TERMS = 8
 SEARCH_SNIPPET_CHARS = 300
+NEVER_DONE = "실행 기록을 보면 이때 등록, 예약, 전송, 저장한 것은 없음"
+FALSE_ANSWER = "(하지 않은 일을 했다고 한 답이라 내용을 뺐다)"
+SAID_NOTE = (
+    "(비서의 말은 그때 한 말일 뿐 지금도 맞는지는 모른다. 일정, 예약, 보낸 메일처럼 지금 상태를 말할 때는 "
+    "해당 툴로 확인한 것만 있다고 말하고, 확인하지 못했으면 있다고 하지 않는다)"
+)
 
 # 지금 답하고 있는 사용자 메시지. 검색 결과에서 질문 자신을 뺀다.
 asking_message_id: ContextVar[str | None] = ContextVar("asking_message_id", default=None)
@@ -131,15 +138,29 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
             for m in await store.list_memories()
             if any(term in m.content.lower() for term in terms)
         ][:SEARCH_LIMIT]
+        said = False
         for message in await store.search_messages(
             terms, exclude_id=asking_message_id.get(), limit=SEARCH_LIMIT
         ):
-            who = "사용자" if message.role == "user" else "비서"
+            asked = message.role == "user"
+            who = "사용자" if asked else "비서"
             snippet = _snippet(message.text, terms)
             task = await store.get_task(message.task_id) if message.task_id else None
-            if message.role == "user" and task is not None and task.error:
+            answer = (task and task.result or "") if asked else message.text
+            said = said or not asked
+            if asked and task is not None and task.error:
                 snippet += f" → 하지 않고 끝남: {task.error}"
+            elif find_claim(answer) and not (task and await store.changed_anything(task.id)):
+                # 했다는 거짓 답을 나중에 사실로 옮기지 않게 한다.
+                if asked:
+                    snippet += f" → {NEVER_DONE}"
+                else:
+                    who += f"({NEVER_DONE})"
+                    if NOTHING_DONE in answer:
+                        snippet = FALSE_ANSWER
             lines.append(f"- 대화 {_day(message.created_at)} {who}: {snippet}")
+        if said:
+            lines.append(SAID_NOTE)
         return "\n".join(lines) if lines else "찾은 기록이 없습니다"
 
     return [
