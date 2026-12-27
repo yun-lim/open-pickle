@@ -44,6 +44,7 @@ services:
       OPEN_PICKLE_IMAGE_DAILY_MINUTES:
       OPEN_PICKLE_IMAGE_WARM_UP_MINUTES:
       OPEN_PICKLE_IMAGE_KEEP_WARM_MINUTES:
+      OPEN_PICKLE_SHUTDOWN_WAIT_SECONDS:
       OPEN_PICKLE_APPROVAL_TTL_SECONDS:
       OPEN_PICKLE_BROWSER_NAVIGATION_TIMEOUT_MS:
       OPEN_PICKLE_BROWSER_MAX_TEXT_CHARS:
@@ -62,6 +63,8 @@ services:
       redis:
         condition: service_healthy
     networks: [default, browser]
+    # 끌 때 하던 답이 끝나기를 기다린다 (OPEN_PICKLE_SHUTDOWN_WAIT_SECONDS, 기본 20초). 그보다 길어야 한다.
+    stop_grace_period: 40s
     restart: unless-stopped
 
   # 외부 페이지를 여는 브라우저. 비밀을 넘기지 않고, 인터넷·DB·Redis 에 직접 닿지 못하게 한다.

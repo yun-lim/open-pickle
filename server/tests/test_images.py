@@ -29,6 +29,7 @@ from .test_answer_notifications import wait_for_outbox
 from .test_background_jobs import add_gate, jobs, messages, offered, wait_for_job
 from .test_files import ask, attach, jpeg, replay, send
 from .test_memory import add_page_tool
+from .test_resume import note_of, notices, restart, wait_until_running
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
 from .test_vault import KEY as VAULT_KEY
@@ -677,6 +678,66 @@ def test_a_restart_ends_the_wait_and_says_so(painter):
     fake.finish()
     wait_until_idle(client)
     assert jobs(client, "failed") and not last_message(client)["attachments"]
+
+
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [
+        # 켜는 데 10분, 그리는 데 5분, 그 뒤 15분을 쓴 것으로 센다. 처음 부탁은 25분으로 보고 받는다.
+        ({"image_daily_minutes": 26}, "하루에 26분까지"),
+        ({"image_daily_count": 1}, "그림 1장을 모두 맡겼습니다"),
+    ],
+)
+def test_a_picture_lost_in_a_restart_is_counted_and_told_once(painter, limit, reason):
+    client, sent, fake = painter([draw(), text_reply("10분쯤 걸려요")], **limit)
+    ask(client, "배너")
+    wait_for_request(fake)
+    restart(client)
+    restart(client)
+    wait_until_idle(client)
+    lost = "맡기신 일을 끝내지 못했습니다: '오픈 배너' 그림"
+    assert sum(lost in text for text in messages(client, MAIN_CONVERSATION_ID)) == 1
+    assert [title for title, _ in notices(client)].count("맡긴 일을 끝내지 못했어요") == 1
+    assert logged(client) == ["image.sent", "image.left"] and not fake.objects
+
+    client.app.state.runtime.router = replay(client, [draw(), text_reply("내일요")], sent)
+    ask(client, "배너")
+    assert reason in told(sent) and len(fake.asked) == 1
+
+
+def test_a_picture_is_not_ordered_again_when_the_answer_goes_on(painter):
+    replies = [draw(), tool_reply("slow"), draw(), text_reply("멈췄으니 다시 부탁해 주세요")]
+    client, sent, fake = painter(replies)
+    ran, _ = add_gate(client)
+    task_id = send(client, "배너 그리고 찾아 줘").json()["task_id"]
+    wait_until_running(ran)
+    wait_for_request(fake)
+    restart(client)
+    result = wait_for_task(client, task_id, "completed")["result"]
+    assert result.startswith("멈췄으니 다시 부탁해 주세요")
+    assert "create_image" in offered(sent[0]) and "create_image" not in offered(sent[2])
+    assert "이미 쓴 툴" in told(sent)
+    assert "이미 한 일: 그림 그리기 시작" in note_of(sent[2])
+    assert "뒤에서 하던 일은 서버와 함께 멈췄고" in note_of(sent[2])
+    assert len(fake.asked) == 1 and len(jobs(client)) == 1
+
+
+def test_what_was_read_before_a_restart_still_needs_approval(painter):
+    client, sent, fake = painter([draw(), text_reply("네")])
+    ask(client, "배너")
+    wait_for_request(fake)
+    fake.finish()
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    add_page_tool(client)
+    ran, _ = add_gate(client)
+    replies = [tool_reply("read_page"), tool_reply("slow"), draw(), text_reply("네")]
+    client.app.state.runtime.router = replay(client, replies, sent)
+    task_id = send(client, "더 밝게 해 줘").json()["task_id"]
+    wait_until_running(ran)
+    restart(client)
+    wait_for_task(client, task_id, "waiting_approval")
+    assert len(fake.asked) == 1
 
 
 def test_the_settings_go_together_and_common_names_are_ignored(monkeypatch):
