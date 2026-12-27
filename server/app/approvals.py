@@ -15,7 +15,7 @@ from typing import Any
 
 from .schemas import RiskLevel
 from .store import Store
-from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry
+from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolUnsure
 
 logger = logging.getLogger("open_pickle.approvals")
 
@@ -124,8 +124,9 @@ async def execute_approved(
             async with asyncio.timeout(timeout):
                 content = await tool.handler(approval.arguments)
         except ToolError as exc:
-            await store.finish_execution(approval_id, "failed")
-            return ToolOutcome(name, False, str(exc), approval_id)
+            unsure = isinstance(exc, ToolUnsure)
+            await store.finish_execution(approval_id, "unknown" if unsure else "failed")
+            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure)
         await store.finish_execution(approval_id, "succeeded")
         return ToolOutcome(name, True, content, approval_id, changed=changes)
     except Exception as exc:
@@ -162,17 +163,19 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
     lines = [
         f"✅ {tools.title(o.name)}: 승인 후 실행됨{_link(o)}"
         if o.ok
-        else f"⚠️ {tools.title(o.name)}: 실패 - {o.content}"
+        else f"⚠️ {tools.title(o.name)}: {'됐는지 확인하지 못함' if o.changed else '실패'} - {o.content}"
         for o in outcomes
         if o.approval_id
     ]
     unapproved = _last_by_tool(o for o in outcomes if not o.approval_id)
-    lines += [
-        f"⚠️ {tools.title(o.name)}: {'승인하지 않아 하지 않음' if o.denied else '하지 못함'}"
-        for o in unapproved
-        if not o.ok
-    ]
+    lines += [f"⚠️ {tools.title(o.name)}: {_why_not(o)}" for o in unapproved if not o.ok]
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
+
+
+def _why_not(outcome: ToolOutcome) -> str:
+    if outcome.denied:
+        return "승인하지 않아 하지 않음"
+    return "됐는지 확인하지 못함" if outcome.changed else "하지 못함"
 
 
 class ReceiptGuard:

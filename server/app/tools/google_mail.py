@@ -30,10 +30,13 @@ from ..router import ToolSpec
 from ..store import Store, new_id
 from .files import made_files
 from .google_api import error_text
-from .registry import Tool, ToolError, ToolResult
+from .registry import Tool, ToolError, ToolResult, ToolUnsure
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 LIBRARY = "gmail.googleapis.com"
+UNSURE = (
+    "Gmail 이 답하지 않아 보냈는지 알 수 없습니다. gmail_search 로 보낸 메일(in:sent)을 확인한 뒤 없을 때만 다시 보내세요"
+)
 ZONE = ZoneInfo("Asia/Seoul")
 WEEKDAYS = "월화수목금토일"
 SEARCH_DEFAULT = 10
@@ -401,9 +404,12 @@ class GoogleMail:
             pass
         if response is None or response.status_code != 200:
             # 초안이 지워지면 보내지 않은 것이고, 이미 없으면 보낸 것이다. 다른 답이면 알 수 없다.
-            removed = await self._google.request(
-                GMAIL_COMPOSE, "DELETE", f"{API}/drafts/{quote(draft['id'], safe='')}"
-            )
+            try:
+                removed = await self._google.request(
+                    GMAIL_COMPOSE, "DELETE", f"{API}/drafts/{quote(draft['id'], safe='')}"
+                )
+            except ToolError:
+                raise ToolUnsure(UNSURE) from None
             if removed.status_code in (200, 204):
                 reason = self._error(response) if response is not None else "Gmail 이 답하지 않았습니다"
                 raise ToolError(f"보내지 못했습니다. {reason}")
