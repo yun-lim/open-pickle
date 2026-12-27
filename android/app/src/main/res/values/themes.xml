@@ -4,4 +4,9 @@
     <style name="Theme.OpenPickle" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/canvas</item>
     </style>
+
+    <!-- 시스템 날짜·시각 선택기 -->
+    <style name="Theme.OpenPickle.Picker" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/ink</item>
+    </style>
 </resources>

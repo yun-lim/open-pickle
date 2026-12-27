@@ -115,6 +115,7 @@ from .files import (
     with_images,
 )
 from .jobs import (
+    FINISHED,
     JOB_RULE,
     JOB_TOOLS,
     START_JOB,
@@ -147,6 +148,7 @@ from .tools.browser_handover import BrowserHandovers, HandoverError
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
+    browser_in_job,
     browser_task_id,
     browser_user_text,
 )
@@ -163,7 +165,8 @@ from .tools.memory import (
     build_memory_tools,
     memory_block,
 )
-from .tools.record import build_record_tool
+from .tools.record import NAME as RECORD_NAME
+from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import ConditionCheck, build_schedule_tools
 from .tools.search import WebSearch
@@ -695,6 +698,7 @@ async def _run_chat(
         asking_message_id.set(user_message_id)
         browser_conversation_id.set(conversation_id)
         browser_task_id.set(task_id)
+        browser_in_job.set(job is not None)
         history = await _load_history(rt, conversation_id, user_message_id)
         if job is not None:
             history.known, history.read_untrusted = origin.known, origin.read_untrusted
@@ -704,6 +708,14 @@ async def _run_chat(
         if files:
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+        record = rt.tools.get(RECORD_NAME) if asks_about_itself(text) else None
+        if record is not None:
+            # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 기록을 지난 답 뒤에 둔다.
+            try:
+                now = rt.vault.redact(await record.handler({}))
+                history.messages.append({"role": "system", "content": f"{RECORD_NOW}\n{now}"})
+            except Exception:
+                logger.exception("could not read own record")
         history.messages.append({"role": "user", "content": with_images(content, images)})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -1377,8 +1389,10 @@ async def _run_job(rt: Runtime, job: Job) -> None:
 
     쓰는 중인 글과 진행 줄이 대화에 섞이지 않게 작업용 대화에서 하고, 결과만 맡긴 대화로 옮긴다.
     """
-    work_id = await rt.store.ensure_conversation(None)
+    work_id = new_id("conv")
+    answer = ""
     try:
+        await rt.store.ensure_conversation(work_id)
         message = await rt.store.add_message(work_id, "user", job.prompt, task_id=job.id)
         answer = await _run_chat(
             rt,
@@ -1386,17 +1400,22 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             work_id,
             message.id,
             job.prompt,
-            tools=rt.tools.without(JOB_TOOLS).with_tool(job.ask_tool()),
+            tools=job.tools(rt.tools),
             unattended=True,
             job=job,
         )
+    except Exception:
+        logger.exception("background job crashed: %s", job.id)
     finally:
-        # 남겨 두면 사용자가 로그인해 둔 다른 대화의 화면을 밀어낸다.
+        # 남겨 두면 다음 맡긴 일이 페이지를 열지 못한다.
         if rt.browser_sessions is not None:
             await rt.browser_sessions.close_conversation(work_id)
-        await rt.store.delete_conversation(work_id)
+        await rt.store.delete_conversation(work_id, actor="system")
     task = await rt.store.get_task(job.id)
-    await _notify_job(rt, task, answer, question=job.question)
+    if task.status in FINISHED:
+        await _notify_job(rt, task, answer, question=job.question)
+    else:
+        await _fail_job(rt, task, "서버 내부 오류로 처리하지 못했습니다")
 
 
 async def _notify_job(rt: Runtime, task: s.Task, answer: str = "", *, question: str = "") -> None:
@@ -1429,6 +1448,11 @@ async def _stop_job(
         error = str(OutcomeUnknown(rt.tools.title(unknown.tool_name)))
     else:
         error = "서버가 다시 시작돼 멈췄습니다. 저절로 다시 하지 않으니 필요하면 다시 부탁해 주세요"
+    await _fail_job(rt, task, error)
+
+
+async def _fail_job(rt: Runtime, task: s.Task, error: str) -> None:
+    """결과를 남기지 못한 일을 끝내고, 맡긴 대화와 기기 알림에 이유를 남긴다."""
     if task.conversation_id is not None:
         report = job_report(task.title or "", await executed_before(rt.store, task.id), failure=error)
         await rt.store.add_message(task.conversation_id, "assistant", report, task_id=task.id)

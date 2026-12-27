@@ -27,7 +27,7 @@
 │  MainActivity ── ChatScreen ──┬─ ChatBubble 목록 (스트리밍)                     │
 │                               ├─ ApprovalCard (승인/거절 터치)                  │
 │                               └─ RuntimeApiClient (OkHttp + kotlinx.serialization)
-│  VoiceSessionService (포그라운드, 마이크)                                        │
+│  Voice (휴대폰의 음성 인식으로 받아쓰기)                                          │
 │  BLE 허브 확장 포인트 (AR 글래스 — Week 2)                                       │
 │  ※ 보관하는 비밀: Bearer 페어링 토큰 하나. 모델 키·대화 DB 없음.                    │
 └───────────────┬───────────────────────────────────────────┬──────────────────┘
@@ -63,14 +63,14 @@
 
 ### 3.1 Thin Android APK (`android/`)
 
-- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 음성 세션 포그라운드 서비스, AR 글래스 BLE 허브.
+- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 받아쓰기, AR 글래스 BLE 허브.
 - **핵심 파일**
   - `MainActivity.kt` — Compose 진입점, 런타임 권한 요청(마이크·알림), `RuntimeApiClient` 생성
   - `data/RuntimeApiClient.kt` — REST(OkHttp) + `/ws/chat` WebSocket(Flow)
-  - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태, 음성 세션 토글
-  - `service/VoiceSessionService.kt` — `foregroundServiceType="microphone"` 포그라운드 서비스 (Week 1 스텁)
+  - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태
+  - `ui/Voice.kt` — 휴대폰의 음성 인식으로 말을 글로 옮긴다(`VoiceInput`)
 - **권한(최소)**: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`,
-  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
+  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
 - **네트워크 보안**: `network_security_config.xml` — 평문 HTTP 는 `localhost`, `10.0.2.2`, `*.ts.net` 만 허용. 그 외는 HTTPS 강제.
 - **비밀 관리**: 앱은 `OPEN_PICKLE_API_TOKEN` 하나만 `BuildConfig` 로 주입받는다.
   모델 API 키는 절대 앱에 넣지 않는다.
@@ -190,10 +190,11 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - 두 개까지 함께 하고 나머지는 받은 순서대로 기다린다. 끝나지 않은 일은 10개까지 받는다. 맡긴 일과 예약 실행은 새 일을 맡길 수 없다.
 - 앞선 대화는 보내지 않고 모델이 적은 지시와, 부탁한 메시지에 붙은 파일만 본다. 그 대화가 외부 글을 읽은 상태였으면 그 상태와 읽은 링크를 이어받는다. 지시는 모델이 쓴 글이므로 사용자가 한 말로 치지 않는다.
 - 외부 글을 읽은 뒤 모델이 만든 주소는 예약 실행처럼 승인을 묻지 않고 막는다. 메일 보내기 같은 다른 승인은 평소처럼 카드와 알림으로 묻는다.
-- 결과는 "맡기신 일을 마쳤습니다: 제목" 으로 시작하는 비서 메시지로 대화에 남고 기기 알림이 간다. 끝내지 못하면 이유를 남긴다. 사용자만 아는 것이 필요하면 `ask_user` 로 질문을 남기고 멈춘다. 사용자가 답하면 대화의 모델이 결과와 답을 담아 다시 맡긴다.
+- 결과는 "맡기신 일을 마쳤습니다: 제목" 으로 시작하는 비서 메시지로 대화에 남고 기기 알림이 간다. 끝내지 못하면 이유를 남긴다. 사용자만 아는 것이 필요하면 `ask_user` 로 질문을 남기고 멈춘다. 물은 뒤에는 다른 툴을 쓸 수 없다. 사용자가 답하면 대화의 모델이 결과와 답을 담아 다시 맡긴다.
 - 일은 스케줄처럼 따로 만든 대화에서 하므로 쓰는 중인 글과 진행 줄은 맡긴 대화의 다른 답에 섞이지 않는다. 끝나면 결과를 `move_task_messages` 로 맡긴 대화(`conv_main`)에 옮기고 따로 만든 대화는 지운다. 다음 답을 할 때는 결과 앞에 맡긴 일이 끝난 것임을 적어, 그사이 거절된 요청의 답으로 읽히지 않게 한다. `chat.completed` 는 옮긴 뒤 맡긴 대화로 보낸다. `error` 는 앱이 지금 보고 있는 대화에 띄우므로 보내지 않는다.
 - 스케줄과 달리 읽은 글은 옮기지 않는다. 수십 개를 옮기면 모델에 원문으로 보내는 최근 대화에서 사용자의 말이 밀려난다. 외부 글을 읽었으면 결과 앞에 `background_job` 기록 하나를 남겨, 그 대화도 외부 글을 읽은 것으로 다룬다. 무슨 툴을 썼는지는 감사 로그에 남는다.
 - 취소하면 기다리던 승인 카드도 닫는다. 승인받은 일을 실행하는 중에는 멈추지 않는다.
+- `browser_visit` 로 여는 페이지는 맡긴 일을 모두 합쳐 하나다. 채팅과 스케줄이 쓰는 두 개와 따로 세므로 사용자가 로그인해 둔 화면을 닫거나 새로 여는 것을 막지 않는다. 다른 맡긴 일이 쓰고 있으면 거절하고, 그 일은 `browser_open_url` 로 읽거나 하지 못했다고 적는다.
 - 지시는 하는 동안만 따로 만든 대화에 두고 사용자의 대화로 옮기지 않는다. 서버가 다시 시작하면 하던 일, 기다리던 일, 승인을 기다리던 일을 모두 `failed` 로 끝내고 대화와 알림에 남긴다. 다시 실행하지 않는다.
 
 ### 3.5 이벤트 버스
@@ -357,10 +358,20 @@ Runtime: approval.decided_at 기록 → task running → 툴 실행 → chat.com
         └─ [거절] 또는 TTL 만료 → approval rejected/expired → task canceled (기본 거절, 선택적인 툴은 §3.4 참고)
 ```
 
-### 4.3 음성 세션 (Day 5 완성)
+### 4.3 음성
+
+받아쓰기는 휴대폰의 음성 인식이 말을 글로 바꿔 입력 칸에 넣는다. 서버에는 글만 가고, 답도 글로 온다.
+
+Android 13부터는 앱이 녹음한 소리를 파이프로 인식기에 넘기고(`EXTRA_AUDIO_SOURCE`), 세션은 파이프를 닫을 때만 끝난다(`EXTRA_SEGMENTED_SESSION`). 쓰는 순서는 다음과 같다.
+
+1. 기본 인식기. 한국어를 받아쓰는 것이 확인됐다.
+2. 기기 안 인식기. 기본 인식기가 소리를 읽지 않거나 인터넷이 없고, `checkRecognitionSupport` 가 한국어 설치를 확인해 줄 때만 쓴다. 글이 되지 않은 소리는 메모리에서 다시 들려준다.
+3. 직접 마이크를 여는 기본 인식기. 끝날 때마다 다시 시작한다.
+
+아래의 실시간 음성 세션(통화)은 V3 에서 만든다(#101). 지금은 스텁이다.
 
 ```text
-App VoiceSessionService ── POST /api/v1/voice/sessions ──► {session_id, token, relay_websocket_url}
+App ── POST /api/v1/voice/sessions ──► {session_id, token, relay_websocket_url}
         │ AudioRecord 16kHz PCM16
         ▼
    WSS /ws/voice?session_id&token  ◄──►  Runtime 오디오 브리지  ◄──►  Gemini Live (BYOK)

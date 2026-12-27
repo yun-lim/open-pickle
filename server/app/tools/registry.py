@@ -126,6 +126,10 @@ class ToolRegistry:
     def without(self, names: Iterable[str]) -> ToolRegistry:
         return ToolRegistry([tool for name, tool in self._tools.items() if name not in names])
 
+    def keep_only(self, name: str) -> None:
+        """실행하는 도중에 나머지 툴을 모두 뺀다. 한 번의 실행에서만 쓰는 레지스트리에 쓴다."""
+        self._tools = {name: self._tools[name]}
+
     @property
     def tools(self) -> list[Tool]:
         return list(self._tools.values())

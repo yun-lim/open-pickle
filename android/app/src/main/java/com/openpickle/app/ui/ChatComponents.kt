@@ -4,6 +4,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +15,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,12 +37,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,9 +67,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +91,10 @@ import com.openpickle.app.ui.theme.MonoCodeSpan
 import com.openpickle.app.ui.theme.MonoStyle
 import com.openpickle.app.ui.theme.tabular
 import java.time.Instant
+import kotlinx.coroutines.delay
+
+private const val SOUND_WAVE_MAX_BARS = 160
+private const val SOUND_WAVE_STEP_MS = 80L
 
 internal data class ChatBubble(
     val id: String,
@@ -516,11 +532,16 @@ internal fun Composer(
     canSend: Boolean,
     onSend: () -> Unit,
     onAttach: () -> Unit = {},
+    onDictate: (() -> Unit)? = null,
+    focus: FocusRequester = remember { FocusRequester() },
     drafts: @Composable (() -> Unit)? = null,
 ) {
     val extras = LocalOpenPickleColors.current
     val ink = MaterialTheme.colorScheme.onSurface
     var lines by remember { mutableIntStateOf(1) }
+    // 받아쓴 글처럼 밖에서 들어온 글은 끝에 커서를 둔다.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     val shape = if (lines > 1 || drafts != null) ComposerMultilineShape else ComposerShape
     Column(
         modifier = Modifier
@@ -537,9 +558,12 @@ internal fun Composer(
         ) {
             IconAction(R.drawable.ic_plus, "파일 첨부", onAttach, Modifier.padding(vertical = 2.dp))
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                value = field,
+                onValueChange = {
+                    field = it
+                    if (it.text != value) onValueChange(it.text)
+                },
+                modifier = Modifier.weight(1f).align(Alignment.CenterVertically).focusRequester(focus),
                 textStyle = ChatUserStyle.copy(color = ink),
                 cursorBrush = SolidColor(ink),
                 maxLines = 4,
@@ -551,13 +575,77 @@ internal fun Composer(
                     }
                 },
             )
-            SendButton(sending, canSend, onSend)
+            if (onDictate != null) {
+                IconAction(R.drawable.ic_mic, "받아쓰기", onDictate, Modifier.padding(vertical = 2.dp).offset(x = 6.dp))
+            }
+            SendButton(if (sending) "전송 중" else "전송", canSend, onSend)
+        }
+    }
+}
+
+/** 받아쓰는 동안 입력 칸을 대신한다. 말이 끊겨도 저절로 끝나거나 보내지 않는다. */
+@Composable
+internal fun DictationBar(level: Float, finishing: Boolean, onCancel: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
+    val extras = LocalOpenPickleColors.current
+    Row(
+        modifier = Modifier
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .fillMaxWidth()
+            .shadow(6.dp, ComposerShape, ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
+            .background(extras.card, ComposerShape)
+            .border(1.dp, extras.hairline, ComposerShape)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconAction(R.drawable.ic_close, "받아쓰기 취소", onCancel)
+        SoundWave(
+            level = if (finishing) 0f else level,
+            modifier = Modifier.weight(1f).height(28.dp).padding(horizontal = 4.dp).semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = if (finishing) "글로 바꾸는 중" else "듣고 있습니다"
+            },
+        )
+        if (finishing) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = extras.inkTertiary, strokeWidth = 2.dp)
+            }
+        } else {
+            IconAction(R.drawable.ic_stop, "받아쓰기 중지", onStop)
+        }
+        SendButton("전송", true, onSend)
+    }
+}
+
+/** 최근 소리 크기를 오른쪽부터 그린다. */
+@Composable
+private fun SoundWave(level: Float, modifier: Modifier) {
+    val color = LocalOpenPickleColors.current.inkTertiary
+    val latest by rememberUpdatedState(level)
+    var levels by remember { mutableStateOf(emptyList<Float>()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            levels = (levels + latest).takeLast(SOUND_WAVE_MAX_BARS)
+            delay(SOUND_WAVE_STEP_MS)
+        }
+    }
+    Canvas(modifier) {
+        val bar = 3.dp.toPx()
+        val step = 7.dp.toPx()
+        repeat((size.width / step).toInt()) { fromRight ->
+            val height = bar + (size.height - bar) * (levels.getOrNull(levels.lastIndex - fromRight) ?: 0f)
+            drawRoundRect(
+                color,
+                topLeft = Offset(size.width - bar - fromRight * step, (size.height - height) / 2),
+                size = Size(bar, height),
+                cornerRadius = CornerRadius(bar / 2),
+            )
         }
     }
 }
 
 @Composable
-private fun SendButton(sending: Boolean, enabled: Boolean, onSend: () -> Unit) {
+private fun SendButton(label: String, enabled: Boolean, onSend: () -> Unit) {
     val extras = LocalOpenPickleColors.current
     Box(
         modifier = Modifier
@@ -573,7 +661,7 @@ private fun SendButton(sending: Boolean, enabled: Boolean, onSend: () -> Unit) {
         ) {
             Icon(
                 painterResource(R.drawable.ic_arrow_up),
-                contentDescription = if (sending) "전송 중" else "전송",
+                contentDescription = label,
                 modifier = Modifier.size(18.dp),
                 tint = if (enabled) extras.onCta else extras.inkTertiary,
             )

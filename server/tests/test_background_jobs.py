@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 
 import asyncpg
@@ -20,6 +21,8 @@ from app.tools.registry import Tool, ToolError
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
 from .test_agent import KEY, chat, sse, text_reply, tool_reply, unstamped
 from .test_answer_notifications import OUTBOX_URL, wait_for_outbox
+from .test_browser_egress import connect_public_to_local, public_resolver
+from .test_browser_session import shop  # noqa: F401
 from .test_notes import tidy
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
@@ -414,6 +417,106 @@ def test_two_jobs_run_at_once_and_the_rest_wait_their_turn(assistant):
     assert waiting["id"] in [t["id"] for t in done]
 
 
+@pytest.mark.parametrize("how", ["cancel", "stop"])
+def test_what_a_stopped_job_already_did_is_still_told(assistant, how):
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("mail"), tool_reply("slow"), text_reply("끝")]
+    )
+    done = "김대리에게 메일 보내기"
+    add_tool(client, "mail", risk=RiskLevel.HIGH, describe=lambda arguments: done)
+    ran, _ = add_gate(client)
+    runtime = client.app.state.runtime
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    while not ran:
+        time.sleep(0.02)
+    if how == "cancel":
+        said = client.portal.call(_cancel, runtime, job["id"])
+    else:
+        client.portal.call(_restart, runtime)
+        said = messages(client, MAIN_CONVERSATION_ID)[-1]
+    assert said.endswith(f"멈추기 전에 승인받아 실행한 일: {done}")
+    assert client.get(f"/api/v1/approvals/{job['approval_id']}").json()["summary"] == done
+    deleted = [
+        e["actor"] for e in client.portal.call(runtime.store.list_audit)
+        if e["action"] == "conversation.deleted"
+    ]
+    assert deleted == ["system"]
+
+
+async def _restart(runtime):
+    """서버를 정상 종료했다가 다시 켤 때 하는 일."""
+    await runtime.stop_background_tasks()
+    await runtime.store.merge_conversations(MAIN_CONVERSATION_ID)
+    await _recover_tasks(runtime)
+
+
+def test_a_job_that_cannot_start_says_so(assistant, monkeypatch):
+    client, _, job_sent = assistant([START, text_reply("시작했어요")], [text_reply("끝")])
+    store = client.app.state.runtime.store
+    ensure = store.ensure_conversation
+
+    async def broken(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID:
+            raise OSError("DB 연결이 끊김")
+        return await ensure(conversation_id)
+
+    monkeypatch.setattr(store, "ensure_conversation", broken)
+    conversation_id = ask(client)
+    (job,) = wait_for_job(client, "failed")
+    wait_until_idle(client)
+    # 맡겼다는 답보다 먼저 끝날 수 있다.
+    said = f"맡기신 일을 끝내지 못했습니다: 청소기 비교\n\n{job['error']}"
+    assert said in messages(client, conversation_id)
+    notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
+    assert "맡긴 일을 끝내지 못했어요" in notices and job_sent == []
+
+
+@pytest.mark.skipif(
+    os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1",
+    reason="Playwright Chromium 이 필요하다 (OPEN_PICKLE_TEST_CHROMIUM=1)",
+)
+def test_jobs_leave_the_pages_of_the_chat_alone(assistant, shop):  # noqa: F811
+    visit = tool_reply("browser_visit", json.dumps({"url": shop[0]}))
+    starts = [START, text_reply("시작했어요")] * 2
+    client, sent, job_sent = assistant(
+        [visit, text_reply("열었어요"), *starts, tool_reply("browser_look"), text_reply("네"), visit,
+         text_reply("네")],
+        # 두 일이 함께 기다리다가 거의 동시에 연다.
+        [tool_reply("ready"), tool_reply("ready"), visit, visit, tool_reply("slow"), tool_reply("slow"),
+         text_reply("끝")],
+    )
+    runtime = client.app.state.runtime
+    reader = runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    ready, go = add_gate(client, "ready")
+    ran, release = add_gate(client)
+    for _ in range(3):
+        ask(client, "시험 가게")
+    while len(ready) < 2:
+        time.sleep(0.02)
+    pages = runtime.browser_sessions._sessions
+    page = pages[MAIN_CONVERSATION_ID].page
+    go()
+    while len(ran) < 2:
+        time.sleep(0.02)
+    # 하나만 열고 다른 일은 거절된다. 채팅의 페이지는 그대로다.
+    results = [body["messages"][-1]["content"] for body in job_sent[-2:]]
+    assert sorted("다른 맡긴 일이 브라우저를 쓰고 있어" in text for text in results) == [False, True]
+    assert len(pages) == 2 and pages[MAIN_CONVERSATION_ID].page is page
+    ask(client, "다시 봐 줘")
+    assert "시험 가게" in sent[-1]["messages"][-1]["content"]
+    # 두 일이 도는 동안에도 채팅은 새로 열 수 있다.
+    client.portal.call(runtime.browser_sessions.close_conversation, MAIN_CONVERSATION_ID)
+    ask(client, "다시 열어 줘")
+    assert "시험 가게" in sent[-1]["messages"][-1]["content"]
+    release()
+    wait_for_job(client, "completed", 2)
+    wait_until_idle(client)
+    assert list(pages) == [MAIN_CONVERSATION_ID]
+
+
 def test_a_waiting_job_can_be_canceled_without_ever_running(assistant):
     client, _, job_sent = assistant(
         [START, text_reply("시작했어요")] * 2, [tool_reply("slow"), text_reply("끝")], job_max_running=1
@@ -494,6 +597,24 @@ def test_a_job_that_needs_an_answer_stops_with_the_question(assistant):
     assert (note["title"], note["body"]) == ("물어볼 것이 있어요", f"청소기 비교: {question}")
     # 묻는 것만으로는 외부 글을 읽은 것이 되지 않는다.
     assert len(messages(client, conversation_id, "tool")) == 1
+
+
+def test_a_job_does_nothing_more_after_asking(assistant):
+    question = "예산은 얼마까지인가요?"
+    client, _, job_sent = assistant(
+        [START, text_reply("시작했어요")],
+        [tool_reply("ask_user", json.dumps({"question": question})), tool_reply("mail"), text_reply("끝")],
+    )
+    ran = []
+
+    async def send(arguments):
+        ran.append(arguments)
+
+    add_tool(client, "mail", send, RiskLevel.HIGH)
+    ask(client)
+    wait_for_job(client, "completed")
+    assert "mail" in offered(job_sent[0]) and offered(job_sent[1]) == {"ask_user"}
+    assert ran == [] and client.get("/api/v1/approvals").json()["items"] == []
 
 
 def test_a_schedule_does_not_hand_off_its_work(assistant):

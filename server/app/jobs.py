@@ -18,10 +18,11 @@ from .router import ToolSpec
 from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
-from .tools.registry import Tool, ToolError
+from .tools.registry import Tool, ToolError, ToolRegistry
 
 START_JOB = "start_background_job"
 JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
+ASK_USER = "ask_user"
 # 외부 글을 읽은 일의 결과 앞에 남기는 기록의 이름. 등록된 툴이 아니므로 대화는 외부 글을 읽은 것이 된다.
 JOB_RECORD = "background_job"
 MAX_UNFINISHED = 10
@@ -84,14 +85,23 @@ class Job:
     def prompt(self) -> str:
         return f"{JOB_NOTE}\n\n{self.instructions}"
 
-    async def _ask(self, arguments: dict[str, Any]) -> str:
-        self.question = _text(arguments, "question")
-        return "이 질문과 지금까지 확인한 것을 답으로 적고 끝내세요. 사용자가 답하면 새로 이어서 합니다."
+    def tools(self, registry: ToolRegistry) -> ToolRegistry:
+        """맡긴 일이 쓰는 툴. 새 일을 맡기는 대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다."""
+        tools = registry.without(JOB_TOOLS)
 
-    def ask_tool(self) -> Tool:
+        async def ask(arguments: dict[str, Any]) -> str:
+            self.question = _text(arguments, "question")
+            tools.keep_only(ASK_USER)
+            return "이 질문과 지금까지 확인한 것을 답으로 적고 끝내세요. 사용자가 답하면 새로 이어서 합니다."
+
+        tools.register(self._ask_tool(ask))
+        return tools
+
+    @staticmethod
+    def _ask_tool(ask: Callable[[dict[str, Any]], Awaitable[str]]) -> Tool:
         return Tool(
             ToolSpec(
-                "ask_user",
+                ASK_USER,
                 "사용자만 아는 것이 없어 더 할 수 없을 때 물을 것을 남기고 일을 멈춘다. 찾아보면 알 수 있거나 "
                 "무난하게 정할 수 있는 것은 묻지 않는다.",
                 {
@@ -101,7 +111,7 @@ class Job:
                 },
             ),
             s.RiskLevel.LOW,
-            self._ask,
+            ask,
             title="물어보기",
         )
 
