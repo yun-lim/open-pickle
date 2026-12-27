@@ -303,14 +303,17 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
 ### 6.1 TopAppBar — `ChatScreen.kt`
 
 ```
-┌─────────────────────────────────────────┐
-│  오픈 피클 ●                         ⚙(sliders) │  ← 20sp/600 + 6dp 점 · 40dp 아이콘 버튼(20dp, inkSecondary)
-└─────────────────────────────────────────┘
+┌──────────────────────────────────────────────────┐
+│  오픈 피클 ●                     ⊕(새 대화) ☰(대화 목록) ⚙(sliders) │  ← 20sp/600 + 6dp 점 · 48dp 히트 아이콘 버튼(20dp, inkSecondary)
+└──────────────────────────────────────────────────┘
 ```
 - flat, 높이 50dp, 좌 22dp / 우 8dp 패딩. 그림자·색 전환 없음.
-- 제목: `app_name` 그대로 **"오픈 피클"**.
+- 제목: `app_name` 그대로 **"오픈 피클"**(한 줄, 넘치면 말줄임).
 - **연결됨(정상)**: 제목 오른쪽 8dp 뒤 **6dp 그린 점 하나** (`success`, 정적). `role = img`, `contentDescription = "실시간 연결됨"`. 문구 없음.
-- trailing: 40dp 아이콘 버튼(`sliders`, 20dp, `inkSecondary`) → 서버 연결 시트. `contentDescription = "서버 연결 설정"`.
+- trailing: 같은 48dp 히트 아이콘 버튼 3개(아이콘 20dp, `inkSecondary`). 왼쪽부터
+  - `ic_new_chat` — `contentDescription = "새 대화"` → 빈 피드로 새 대화 시작(`conversationId` 해제, 최근 대화 목록은 유지).
+  - `ic_conversations` — `contentDescription = "대화 목록"` → 최근 대화 시트(§6.12).
+  - `ic_sliders` — `contentDescription = "서버 연결 설정"` → 서버 연결 시트.
 
 ### 6.2 연결 상태(비정상일 때만) — 얇은 상태 줄
 
@@ -370,11 +373,11 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
 
 ### 6.5 전송 복구 안내 카드 — `failedDraft != null`
 
-v2의 회색 채움 카드 → v3는 **1dp 헤어라인 카드**(canvas, r18, 패딩 12×14, 좌우 16dp 마진, 컴포저 캡슐 바로 위 8dp). 문구·조건 그대로:
+v2의 회색 채움 카드 → v3는 **1dp 헤어라인 카드**(canvas, r18, 패딩 12×14, 좌우 16dp 마진, 컴포저 캡슐 바로 위 8dp). **#37에서 입력 잠금을 해제했다** — 실패한 초안은 이 안내 행에서만 처리하고 컴포저는 계속 쓸 수 있다.
 - 리딩 아이콘(Rejected `danger` / Unconfirmed `warning`) + `bodyMedium` 14sp `ink`:
   - Rejected(거절): "서버가 요청을 거절했습니다. 연결 또는 내용을 확인한 뒤 다시 보낼 수 있습니다."
-  - Unconfirmed(미확인): "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있어 자동으로 다시 보내지 않습니다."
-- 액션(텍스트 버튼, 48dp 타깃): **"입력칸에 복사"**(`input.isBlank()`일 때만 활성 → `input = draft.text; failedDraft = null`) · **"닫기"**(→ `failedDraft = null`). **자동 재전송 없음.**
+  - Unconfirmed(미확인): "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있습니다. 다시 보내면 중복 접수될 수 있습니다."
+- 액션(텍스트 버튼, 48dp 타깃): **"삭제"**(→ `failedDraft = null`; 말풍선의 "전송되지 않음/전송 미확인" 표시는 기록으로 남는다) · **"재시도"**(사용자가 누를 때만 같은 문장을 같은 `client_message_id` 로 다시 전송. 전송 중에는 비활성). **자동 재전송 없음.**
 
 ### 6.6 떠 있는 컴포저 — 하단 구분선 없음
 
@@ -386,7 +389,7 @@ v2의 회색 채움 카드 → v3는 **1dp 헤어라인 카드**(canvas, r18, �
 - 래퍼: 좌우 16dp, 아래 4dp, 배경 = canvas(구분선·바 없음). 시스템 제스처 인셋은 `navigationBarsPadding()`.
 - 캡슐: 높이 52dp, r28dp, `canvas`, 1dp `hairline`, 그림자 `0 1 2 4% + 0 6 18 7%`(다크 `0 6 18 black 45%`). 좌 20dp, 우 8dp.
 - 입력: 15sp/22 `ink`, 플레이스홀더 **"오픈 피클에게 메시지"** (`inkTertiary`), 최대 4줄(늘어나면 캡슐이 아니라 r24로 완화).
-- 전송 버튼: **36dp 원형**, 활성 = `cta` 채움 + `onCta` arrow_up(18dp); 비활성 = `surfaceSubtle`/`sendOff`(`#2A2A2F` 다크) + `inkTertiary`. `enabled = input.isNotBlank() && !sending && failedDraft == null`(기존 조건 그대로), `contentDescription` = "전송" / "전송 중".
+- 전송 버튼: **36dp 원형**, 활성 = `cta` 채움 + `onCta` arrow_up(18dp); 비활성 = `surfaceSubtle`/`sendOff`(`#2A2A2F` 다크) + `inkTertiary`. `enabled = input.isNotBlank() && !sending`(#37 — `failedDraft != null` 잠금 제거), `contentDescription` = "전송" / "전송 중". 각 전송에는 UUID `client_message_id` 가 붙는다.
 
 ### 6.7 시트 공통 셸 — `ModalBottomSheet`
 
@@ -496,6 +499,32 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
 
 볼트 저장 결과 등 인라인 안내: `surfaceSubtle` 배경, r12dp, 패딩 9×12dp, 12sp/17, `ink`/`danger`/`warning` 텍스트(아이콘 선택: check / alert-circle 14dp). **배지 칩(컬러 배경)은 v3에서 쓰지 않는다.**
 
+### 6.12 대화 목록 시트 — `ConversationListDialog.kt` (#37)
+
+```
+핸들
+대화 목록                                       20/28 600
+최근 대화 · 이 기기에 기록                      12 inkTertiary
+──────────────────────────────────────────────  ← 1dp hairline
+오늘 일정 알려줘                             현재   16/24 600 · "현재" 12 inkSecondary
+12월 27일 10:42                                  12 inkTertiary
+──────────────────────────────────────────────
+어제 매출 요약
+12월 26일 21:10
+[                     닫기                     ]
+```
+- `OpenPickleSheet` 셸(§6.7), 하단 전체 폭 "닫기" 보조 버튼.
+- 목록은 이 기기 SharedPreferences 에 저장한 최근 대화(제목 = 첫 사용자 메시지 60자 요약, 최대 20건, 최신순)다. 서버에 대화 목록 API가 없으므로 이 기기에 기록된 것만 보여 주고, 문구도 그렇게 밝힌다.
+- 행: 제목(`titleSmall`, 2줄 말줄임) + 시각(`bodySmall` `inkTertiary`, `M월 d일 HH:mm`), 현재 대화에는 "현재" 라벨. 행 전체가 48dp 이상 터치 타깃(`Role.Button`, 현재 대화는 `selected`). 빈 목록: 시계 아이콘 + "최근 대화가 없습니다."
+- 대화를 고르면 시트를 닫고 그 대화의 `conversationId` 로 전환한 뒤 `GET /api/v1/chat/messages?conversation_id=&limit=` 로 서버 기록을 불러와 피드를 다시 채운다.
+
+### 6.13 대화 영속 · 히스토리 복원 (#37)
+
+- `ChatSessionStore`(SharedPreferences `chat_session`)가 서버 주소별로 마지막 `conversationId` 와 최근 대화 목록을 저장한다. 서버 주소가 바뀌면 빈 세션으로 시작한다(§8 #13).
+- 앱을 다시 열거나 WS 가 `session.ready` 를 보낼 때(첫 연결·재연결) 저장된 `conversationId` 로 `GET /api/v1/chat/messages` 를 호출해 서버 기록을 말풍선에 병합한다(`mergeServerHistory`). 표시는 `user`/`assistant` 의 빈 문장 아닌 것만 — `tool`/`system` 기록은 피드에 그리지 않는다.
+- 병합 규칙: 같은 id 는 서버 문장이 정본, 서버 id 를 모르는 낙관적 사용자 말풍선(`u-N`)은 같은 역할·문장의 서버 메시지 한 건과 한 번만 짝지어 중복을 막고, 서버에 없는 로컬 말풍선(스트리밍 중 답변·거절된 초안)은 뒤에 남긴다.
+- `chat.delta` / `chat.completed` 는 `conversation_id` 가 현재 대화와 같을 때만 반영한다. `task.updated` 도 `conversation_id` 가 있으면 현재 대화 것만 반영한다.
+
 ---
 
 ## 7. 모션
@@ -521,7 +550,7 @@ openpickle.tailXXXX.ts.net 서버의 볼트에만 저장합니다. 이름은 비
 | 3 | 볼트 비밀값은 **`rememberSaveable` 금지**·마스킹 | `remember`만, `PasswordVisualTransformation()` 전 필드 | 그대로. 초안/상태 저장 없음 |
 | 4 | 볼트 저장 결과 6갈래 상태 구분 + 차단 | `VaultSave.Saved/SignInRequired/Invalid/Unavailable/Unconfirmed`, `blocked` | §6.9 인라인 안내 스트립, 문구·활성 조건 동일. `Unconfirmed`는 자동 재시도 없이 서버 목록 확인 안내 |
 | 5 | **전송 거절(Rejected) vs 전송 미확인(Unconfirmed) 구분** | `ChatDeliveryIssue`, `chatExplicitlyRejected` 분류 | 말풍선 태그 "전송되지 않음"(danger)/"전송 미확인"(warning) + 복구 카드 문구 그대로 |
-| 6 | **자동 재전송 금지**, 사용자가 직접 복사해 재전송 | `FailedChatDraft`, "입력칸에 복사"(`input.isBlank()`일 때만) | 복구 카드의 같은 버튼·같은 조건. `failedDraft != null`이면 전송 비활성 |
+| 6 | **자동 재전송 금지**, 사용자 터치로만 재시도 | `FailedChatDraft`, `clientMessageId` | 복구 카드의 "삭제" / "재시도"(같은 `client_message_id` 재사용, 전송 중 비활성). 전송 실패해도 입력은 잠그지 않는다(#37) |
 | 7 | 승인 카드의 **위험도·요약·도구·인자·만료** 항상 표시 | `ApprovalCard()`: `approval.risk`, `summary`, `toolName`, `arguments`, `expiresAt` | 헤더("승인 필요" + `위험도 HIGH`)·요약·2열 리스트(도구 + 모든 인자)·만료 행(`mm:ss 남음` + `HH:mm 만료`). 항목 누락 없음 |
 | 8 | 승인 상태 4종 문구·조건 | `ApprovalAvailability`: Submitting "처리 중…", Expired "만료된 승인 요청입니다.", RefreshRequired "대기 목록을 확인한 뒤 처리할 수 있습니다.", Actionable | §6.3 상태 줄, 문구 그대로. 버튼은 `Actionable`일 때만 활성 |
 | 9 | 승인 결정 로직 불변 | `decide()` 최신 승인 대조, `decidingIds`, 결과 문구("승인 기록됨 · 도구 실행 결과는 별도 확인" 등) | 그대로. 버튼 표현만 변경(거절 → 승인 순서 유지) |

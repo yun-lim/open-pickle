@@ -58,6 +58,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -83,14 +84,24 @@ internal data class ChatBubble(
 
 internal enum class ChatDeliveryIssue { Rejected, Unconfirmed }
 
-internal data class FailedChatDraft(val text: String, val issue: ChatDeliveryIssue)
+internal data class FailedChatDraft(
+    val text: String,
+    val issue: ChatDeliveryIssue,
+    val bubbleId: String,
+    val clientMessageId: String,
+)
 
 internal enum class ConnectionTone { Connected, Pending, Failed }
 
 internal data class ConnectionStatus(val label: String, val tone: ConnectionTone)
 
 @Composable
-internal fun ChatTopBar(connected: Boolean, onOpenSettings: () -> Unit) {
+internal fun ChatTopBar(
+    connected: Boolean,
+    onOpenSettings: () -> Unit,
+    onNewConversation: () -> Unit = {},
+    onOpenConversations: () -> Unit = {},
+) {
     val success = LocalOpenPickleColors.current.success
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 22.dp, end = 8.dp),
@@ -100,6 +111,8 @@ internal fun ChatTopBar(connected: Boolean, onOpenSettings: () -> Unit) {
             Text(
                 stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() },
             )
             if (connected) {
@@ -115,6 +128,8 @@ internal fun ChatTopBar(connected: Boolean, onOpenSettings: () -> Unit) {
                 )
             }
         }
+        IconAction(R.drawable.ic_new_chat, "새 대화", onNewConversation)
+        IconAction(R.drawable.ic_conversations, "대화 목록", onOpenConversations)
         IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
     }
 }
@@ -367,7 +382,7 @@ private fun ApprovalExpiryRow(expiresAt: String, now: Instant) {
 }
 
 @Composable
-internal fun FailedDraftCard(issue: ChatDeliveryIssue, canCopy: Boolean, onCopy: () -> Unit, onDismiss: () -> Unit) {
+internal fun FailedDraftCard(issue: ChatDeliveryIssue, canRetry: Boolean, onRetry: () -> Unit, onDismiss: () -> Unit) {
     val extras = LocalOpenPickleColors.current
     val rejected = issue == ChatDeliveryIssue.Rejected
     Column(
@@ -387,14 +402,15 @@ internal fun FailedDraftCard(issue: ChatDeliveryIssue, canCopy: Boolean, onCopy:
                 if (rejected) {
                     "서버가 요청을 거절했습니다. 연결 또는 내용을 확인한 뒤 다시 보낼 수 있습니다."
                 } else {
-                    "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있어 자동으로 다시 보내지 않습니다."
+                    "전송 결과를 확인하지 못했습니다. 이미 접수됐을 수 있습니다. 다시 보내면 중복 접수될 수 있습니다."
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        // 입력은 잠그지 않는다. 실패한 초안은 이 안내 행에서만 다시 보내거나 지운다.
         Row(Modifier.align(Alignment.End)) {
-            PlainTextButton("입력칸에 복사", onCopy, enabled = canCopy)
-            PlainTextButton("닫기", onDismiss)
+            PlainTextButton("삭제", onDismiss)
+            PlainTextButton("재시도", onRetry, enabled = canRetry)
         }
     }
 }

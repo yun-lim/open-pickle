@@ -25,6 +25,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -56,6 +57,9 @@ internal class RuntimeHttpException(val status: Int, body: String) : IOException
         const val APPROVAL_EXPIRED = "승인 시간이 만료되어 실행하지 않았습니다"
     }
 }
+
+/** 매 전송마다 새로 만드는 멱등키. 같은 초안의 재시도는 이 값을 그대로 쓴다. */
+internal fun newClientMessageId(): String = UUID.randomUUID().toString()
 
 /** An ambiguous response must not replay user chat or an approval decision. */
 internal fun oneShotRuntimePost(payload: String): RequestBody {
@@ -125,10 +129,28 @@ class RuntimeApiClient(
     )
 
     @Serializable
+    data class ChatMessageDto(
+        val id: String,
+        @SerialName("conversation_id") val conversationId: String,
+        val role: String,
+        val text: String,
+        @SerialName("task_id") val taskId: String? = null,
+        @SerialName("created_at") val createdAt: String = "",
+    )
+
+    /** GET /api/v1/chat/messages 응답. items 는 오래된 순이다. */
+    @Serializable
+    data class ChatMessageList(
+        val items: List<ChatMessageDto> = emptyList(),
+        @SerialName("next_cursor") val nextCursor: String? = null,
+    )
+
+    @Serializable
     data class TaskDto(
         val id: String,
         val kind: String = "",
         val status: String,
+        @SerialName("conversation_id") val conversationId: String? = null,
         val title: String? = null,
         val result: String? = null,
         val error: String? = null,
@@ -251,14 +273,39 @@ class RuntimeApiClient(
     suspend fun health(): HealthResponse =
         json.decodeFromString(execute(Request.Builder().url(httpUrl("/health")).get().build()))
 
-    /** 채팅 메시지 전송. 스트리밍 응답은 [chatEvents] 로 수신한다. */
-    suspend fun sendMessage(text: String, conversationId: String? = null): ChatMessageResponse {
+    /**
+     * 채팅 메시지 전송. 스트리밍 응답은 [chatEvents] 로 수신한다.
+     * [clientMessageId] 는 같은 초안을 다시 보낼 때도 같은 값을 써서 서버가 중복 접수를 가릴 수 있게 한다.
+     */
+    suspend fun sendMessage(
+        text: String,
+        conversationId: String? = null,
+        clientMessageId: String = newClientMessageId(),
+    ): ChatMessageResponse {
         val payload = json.encodeToString(
-            ChatMessageRequest(conversationId = conversationId, text = text),
+            ChatMessageRequest(
+                conversationId = conversationId,
+                clientMessageId = clientMessageId,
+                text = text,
+            ),
         )
         val request = authed("/api/v1/chat/messages")
             .post(oneShotRuntimePost(payload))
             .build()
+        return json.decodeFromString(execute(request))
+    }
+
+    /**
+     * 대화에 저장된 메시지(오래된 순, 최근 [limit] 건)를 불러온다.
+     * 런타임은 대화별 경로가 아니라 `GET /api/v1/chat/messages?conversation_id=` 를 제공한다.
+     */
+    suspend fun listMessages(conversationId: String, limit: Int = 100): ChatMessageList {
+        val url = httpUrl("/api/v1/chat/messages").toHttpUrl().newBuilder()
+            .addQueryParameter("conversation_id", conversationId)
+            .addQueryParameter("limit", limit.coerceIn(1, 500).toString())
+            .build()
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $apiToken").get().build()
         return json.decodeFromString(execute(request))
     }
 
