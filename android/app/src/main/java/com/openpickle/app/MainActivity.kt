@@ -27,6 +27,7 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
+import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.VaultInputClient
 import com.openpickle.app.data.rememberConversation
@@ -36,6 +37,7 @@ import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
 import com.openpickle.app.ui.NotificationRow
 import com.openpickle.app.ui.VaultInputDialog
+import com.openpickle.app.ui.MemorySheet
 import com.openpickle.app.ui.ScheduleListDialog
 import com.openpickle.app.ui.theme.OpenPickleTheme
 
@@ -160,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     var editing by remember { mutableStateOf(saved == null) }
                     var enteringVault by remember { mutableStateOf(false) }
                     var viewingSchedules by remember { mutableStateOf(false) }
+                    var viewingMemories by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
 
@@ -184,6 +187,9 @@ class MainActivity : ComponentActivity() {
                     } else if (viewingSchedules) {
                         val schedules = remember(active) { ScheduleListClient(active) }
                         ScheduleListDialog(schedules) { viewingSchedules = false }
+                    } else if (viewingMemories) {
+                        val memories = remember(active) { MemoryClient(active) }
+                        MemorySheet(memories) { viewingMemories = false }
                     } else if (editing) {
                         ConnectionSettingsDialog(
                             current = saved,
@@ -195,6 +201,10 @@ class MainActivity : ComponentActivity() {
                                 NotificationService.update(this@MainActivity)
                             },
                             onDismiss = { editing = false },
+                            onOpenMemories = if (saved == null) null else ({
+                                editing = false
+                                viewingMemories = true
+                            }),
                             onOpenSchedules = if (saved == null) null else ({
                                 editing = false
                                 viewingSchedules = true
