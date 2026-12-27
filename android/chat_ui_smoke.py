@@ -95,7 +95,7 @@ class Fixture:
                 raise web.HTTPNotFound()
             if text == "history-smoke":
                 for i in range(1, 161):
-                    self.add("assistant" if i % 2 else "user", f"history-row-{i:03d}", days_ago=1 if i <= 130 else 0)
+                    self.add("assistant" if i % 2 else "user", f"history-row-{i:03d}", days_ago=1 if i <= 60 else 0)
             row = self.add("user", text)
             # REST acceptance can be broadcast before the REST receipt (Capy #42).
             await self.emit("chat.accepted", dict(conversation_id=CHAT, task_id="fake", message_id=row["id"]))

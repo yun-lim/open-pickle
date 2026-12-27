@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -24,25 +25,31 @@ internal fun serverTime(value: String): Instant? = runCatching { OffsetDateTime.
 /** 아직 쓰는 중이라 서버에 저장되지 않은 답인지. */
 private val ChatBubble.writing get() = !fromUser && !isError && createdAt == null
 
+/**
+ * 글 하나를 서버에 저장되는 순서대로 넣는다. 쓰는 중인 답은 다 쓴 뒤에야 저장되므로 늘 맨 뒤에 남고,
+ * 그래서 다시 읽어도 순서가 바뀌지 않는다.
+ */
+internal fun addBubble(bubbles: List<ChatBubble>, bubble: ChatBubble): List<ChatBubble> {
+    val time = bubble.createdAt
+    val at = bubbles.indexOfLast { !it.writing && (time == null || it.createdAt == null || it.createdAt <= time) } + 1
+    return bubbles.take(at) + bubble + bubbles.drop(at)
+}
+
 internal fun applyDelta(
     bubbles: List<ChatBubble>,
     messageId: String,
     delta: String,
     taskId: String? = null,
 ): List<ChatBubble> {
-    val index = bubbles.indexOfFirst { it.id == messageId }
-    if (index < 0) {
-        return bubbles + ChatBubble(id = messageId, fromUser = false, text = delta, taskId = taskId)
-    }
-    return bubbles.toMutableList().also {
-        it[index] = it[index].copy(text = it[index].text + delta)
-    }
+    val known = bubbles.firstOrNull { it.id == messageId }
+        ?: return bubbles + ChatBubble(id = messageId, fromUser = false, text = delta, taskId = taskId)
+    val more = known.copy(text = known.text + delta, createdAt = null)
+    if (known.writing) return bubbles.map { if (it.id == messageId) more else it }
+    // 연결이 끊겨 멈춘 것으로 본 답이 이어서 오면 다시 쓰는 중인 답이다.
+    return bubbles.filter { it.id != messageId } + more
 }
 
-/**
- * 답 하나를 전체 글로 바꾼다. [createdAt] 이 있으면 다 쓴 답이다.
- * 처음 보는 답(예약 결과 등)은 쓰는 중인 답 앞에 넣는다. 서버에도 먼저 저장된 것이라 다시 읽어도 순서가 같다.
- */
+/** 답 하나를 전체 글로 바꾼다. [createdAt] 이 있으면 다 쓴 답이라 저장된 순서에 맞춰 넣는다. */
 internal fun finalizeBubble(
     bubbles: List<ChatBubble>,
     messageId: String,
@@ -51,16 +58,13 @@ internal fun finalizeBubble(
     createdAt: Instant? = null,
     taskId: String? = null,
 ): List<ChatBubble> {
-    val index = bubbles.indexOfFirst { it.id == messageId }
-    return bubbles.toMutableList().also {
-        if (index < 0) {
-            val at = if (createdAt == null) it.size else it.indexOfLast { bubble -> !bubble.writing } + 1
-            it.add(at, ChatBubble(messageId, false, fullText, attachments = attachments, createdAt = createdAt, taskId = taskId))
-        } else {
-            it[index] = it[index].copy(
-                text = fullText, attachments = attachments, createdAt = createdAt ?: it[index].createdAt,
-            )
-        }
+    val known = bubbles.firstOrNull { it.id == messageId }
+    val whole = (known ?: ChatBubble(messageId, false, "", taskId = taskId))
+        .copy(text = fullText, attachments = attachments, createdAt = createdAt ?: known?.createdAt)
+    return when {
+        createdAt != null -> addBubble(bubbles.filter { it.id != messageId }, whole)
+        known == null -> bubbles + whole
+        else -> bubbles.map { if (it.id == messageId) whole else it }
     }
 }
 
@@ -68,20 +72,30 @@ internal fun finalizeBubble(
 internal fun stopWriting(bubbles: List<ChatBubble>, at: Instant?, taskId: String? = null): List<ChatBubble> =
     bubbles.map { if (it.writing && (taskId == null || it.taskId == taskId)) it.copy(createdAt = at) else it }
 
-/** 보낸 말풍선에 서버가 정한 id 를 붙인다. 그 사이 서버 기록으로 이미 들어왔으면 하나만 남긴다. */
+/** 접수된 글이 말풍선으로도, 서버 기록([messageId])으로도 보이지 않으면 [sent] 를 다시 넣는다. */
+internal fun keepSent(bubbles: List<ChatBubble>, sent: ChatBubble, messageId: String): List<ChatBubble> =
+    if (bubbles.any { it.id == sent.id || it.id == messageId }) bubbles else addBubble(bubbles, sent)
+
+/** 보낸 말풍선에 서버가 정한 id 를 붙이고 저장된 순서에 둔다. 그 사이 서버 기록으로 이미 들어왔으면 하나만 남긴다. */
 internal fun confirmSent(
     bubbles: List<ChatBubble>,
     localId: String,
     messageId: String,
     createdAt: Instant?,
-): List<ChatBubble> = if (bubbles.any { it.id == messageId }) {
-    bubbles.filter { it.id != localId }
-} else {
-    bubbles.map { if (it.id == localId) it.copy(id = messageId, deliveryIssue = null, createdAt = createdAt) else it }
+): List<ChatBubble> {
+    val others = bubbles.filter { it.id != localId }
+    if (others.any { it.id == messageId }) return others
+    val sent = bubbles.firstOrNull { it.id == localId } ?: return bubbles
+    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
 }
 
-/** 서버의 id 를 모르는 말풍선이 같은 메시지인지 가르는 값. */
-private fun ChatBubble.content() = text to attachments.map { it.id }.toSet()
+/** 폰과 서버의 시계가 이만큼까지 어긋나도 보낸 글을 찾는다. */
+private val CLOCK_SLACK = Duration.ofMinutes(2)
+
+/** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
+private fun ChatBubble.landedAs(saved: ChatBubble): Boolean =
+    text == saved.text && attachments.map { it.id }.toSet() == saved.attachments.map { it.id }.toSet() &&
+        (sentAt == null || saved.createdAt == null || saved.createdAt >= sentAt - CLOCK_SLACK)
 
 /** 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅에 그리지 않는다. */
 private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
@@ -114,7 +128,8 @@ internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean 
  * 보내지 못한 글)은 뒤에 남긴다. [gap] 이면 앞의 글을 버리고 이 기록부터 다시 이어 읽는다.
  * - 같은 id 는 서버 문장을 정본으로 삼는다(`chat.completed` 이후의 전체 문장 등).
  * - 서버가 발급한 id 를 아직 모르는 낙관적 사용자 말풍선(`u-N`)은 같은 역할·같은 문장의 서버 메시지 한 건과 한 번만 짝지어
- *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등). 붙인 파일도 같아야 한다.
+ *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등). 붙인 파일도 같아야 하고, 보내기 전에
+ *   저장된 글과는 짝짓지 않는다.
  */
 internal fun mergeServerHistory(
     local: List<ChatBubble>,
@@ -125,11 +140,7 @@ internal fun mergeServerHistory(
     val serverIds = fromServer.mapTo(HashSet()) { it.id }
     val localIds = local.mapTo(HashSet()) { it.id }
     // Exclude rows we already know by ID. One old identical message is not proof a new draft landed.
-    val unmatched = fromServer.asSequence()
-        .filter { it.fromUser && it.id !in localIds }
-        .groupingBy { it.content() }
-        .eachCount()
-        .toMutableMap()
+    val unmatched = fromServer.filterTo(mutableListOf()) { it.fromUser && it.id !in localIds }
     val confirmed = mutableSetOf<String>()
     val remainingLocal = mutableListOf<ChatBubble>()
     for (bubble in local) {
@@ -137,11 +148,11 @@ internal fun mergeServerHistory(
             confirmed += bubble.id
             continue
         }
-        val matches = unmatched[bubble.content()] ?: 0
-        if (bubble.fromUser && bubble.id.startsWith("u-") &&
-            (bubble.deliveryIssue == null || bubble.deliveryIssue == ChatDeliveryIssue.Unconfirmed) && matches > 0
-        ) {
-            unmatched[bubble.content()] = matches - 1
+        val maybeLanded = bubble.fromUser && bubble.id.startsWith("u-") &&
+            (bubble.deliveryIssue == null || bubble.deliveryIssue == ChatDeliveryIssue.Unconfirmed)
+        val landed = if (maybeLanded) unmatched.firstOrNull { bubble.landedAs(it) } else null
+        if (landed != null) {
+            unmatched.remove(landed)
             confirmed += bubble.id
         } else {
             remainingLocal += bubble
