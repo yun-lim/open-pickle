@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,11 +123,10 @@ fun ChatScreen(
     var now by remember { mutableStateOf(Instant.now()) }
 
     val voiceInput = remember { VoiceInput(context) }
-    val voiceOutput = remember { VoiceOutput(context) }
-    val canListen = remember { voiceInput.available }
-    // 말로 물은 태스크. 그 답만 소리로 읽는다.
-    var spokenTask by remember { mutableStateOf<String?>(null) }
-    var completedWhileSending by remember { mutableStateOf<ChatCompletedData?>(null) }
+    val canDictate = remember { voiceInput.available }
+    val inputFocus = remember { FocusRequester() }
+    var editDictated by remember { mutableStateOf(false) }
+    var completedWhileSending by remember { mutableStateOf<String?>(null) }
 
     var followLatest by remember { mutableStateOf(true) }
     LaunchedEffect(listState) {
@@ -218,15 +218,9 @@ fun ChatScreen(
         failedDraft?.let { draft -> if (draft.bubbleId in merge.confirmedLocalIds) failedDraft = null }
     }
 
-    fun hush() {
-        spokenTask = null
-        voiceInput.cancel()
-        voiceOutput.stop()
-    }
-
     fun startNewConversation() {
         if (conversationId == null && bubbles.isEmpty() && failedDraft == null) return
-        hush()
+        voiceInput.cancel()
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
@@ -239,7 +233,7 @@ fun ChatScreen(
     fun openConversation(conversation: RecentConversation) {
         showConversationList = false
         if (conversation.id == conversationId) return
-        hush()
+        voiceInput.cancel()
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
@@ -301,14 +295,13 @@ fun ChatScreen(
         attachments: List<FileDto>,
         clientMessageId: String,
         targetConversation: String?,
-        spoken: Boolean,
     ) {
         sending = true
         completedWhileSending = null
         val targetView = conversationViewVersion
         scope.launch {
             try {
-                val res = apiClient.sendMessage(text, targetConversation, clientMessageId, attachments.map { it.id }, spoken)
+                val res = apiClient.sendMessage(text, targetConversation, clientMessageId, attachments.map { it.id })
                 val stillHere = conversationViewVersion == targetView && conversationId == targetConversation
                 if (stillHere) {
                     // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
@@ -316,11 +309,7 @@ fun ChatScreen(
                         if (it.id == bubbleId) it.copy(id = res.messageId, deliveryIssue = null) else it
                     }
                     conversationId = res.conversationId
-                    val early = completedWhileSending?.takeIf { it.taskId == res.taskId }
-                    if (early == null) taskStatus = PREPARING
-                    if (spoken) {
-                        if (early == null) spokenTask = res.taskId else voiceOutput.speak(spokenText(early.text))
-                    }
+                    if (completedWhileSending != res.taskId) taskStatus = PREPARING
                 }
                 val title = text.ifBlank { attachments.first().name }
                 val recent = rememberConversation(recentConversations, res.conversationId, title, System.currentTimeMillis())
@@ -340,24 +329,23 @@ fun ChatScreen(
                     ChatDeliveryIssue.Unconfirmed
                 }
                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
-                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments, spoken)
+                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
             } finally {
                 sending = false
             }
         }
     }
 
-    fun send(spoken: Boolean = false) {
+    fun send() {
         val text = input.trim()
         val attachments = drafts.mapNotNull { it.uploaded }
         if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
-        hush()
         input = ""
         drafts = emptyList()
         val bubbleId = "u-${nextLocalId++}"
         bubbles = bubbles + ChatBubble(bubbleId, true, text, attachments = attachments)
         followLatest = true
-        dispatchSend(bubbleId, text, attachments, newClientMessageId(), conversationId, spoken)
+        dispatchSend(bubbleId, text, attachments, newClientMessageId(), conversationId)
     }
 
     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
@@ -367,41 +355,37 @@ fun ChatScreen(
         failedDraft = null
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
-        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, conversationId, draft.spoken)
+        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, conversationId)
     }
 
     SideEffect {
-        voiceInput.onHeard = { heard ->
-            input = heard
+        voiceInput.onHeard = { heard, sendNow ->
+            input = joinWords(input, heard)
             // 파일을 아직 올리는 중이면 글만 남겨 두고 직접 보내게 한다.
-            send(spoken = true)
+            if (sendNow) send() else editDictated = true
         }
-        voiceInput.onProblem = { message, heard ->
-            if (heard.isNotBlank()) input = heard
-            taskStatus = message
-        }
-        voiceOutput.onProblem = { taskStatus = it }
+        voiceInput.onProblem = { taskStatus = it }
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            voiceInput.cancel()
-            voiceOutput.release()
-        }
+    LaunchedEffect(editDictated) {
+        if (editDictated) runCatching { inputFocus.requestFocus() }
+        editDictated = false
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         // 화면을 떠난 동안에는 듣지 않는다.
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voiceInput.cancel() }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voiceInput.leave() }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            voiceInput.cancel()
+        }
     }
-    fun listen() {
+    fun dictate() {
         taskStatus = null
-        voiceOutput.stop()
         voiceInput.start()
     }
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) listen() else taskStatus = "말로 입력하려면 휴대폰 설정에서 마이크 사용을 허용해 주세요."
+        if (granted) dictate() else taskStatus = "말로 입력하려면 휴대폰 설정에서 마이크 사용을 허용해 주세요."
     }
 
     fun decide(approval: ApprovalDto, decision: String) {
@@ -517,15 +501,11 @@ fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<ChatCompletedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            if (sending) completedWhileSending = d
+                            if (sending) completedWhileSending = d.taskId
                             if (isCurrentConversation(conversationId, d.conversationId)) {
                                 bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
                                 taskStatus = null
                                 toolProgress = null
-                            }
-                            if (d.taskId == spokenTask) {
-                                spokenTask = null
-                                voiceOutput.speak(spokenText(d.text))
                             }
                         }
                 }
@@ -544,10 +524,6 @@ fun ChatScreen(
                                     else -> PREPARING
                                 }
                             }
-                            if (d.task.id == spokenTask && d.task.status == "failed") {
-                                spokenTask = null
-                                voiceOutput.speak("답을 끝내지 못했습니다. 화면을 확인해 주세요.")
-                            }
                         }
                 }
                 "approval.requested" -> event.data?.let { data ->
@@ -555,10 +531,6 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             pendingApprovals = pendingApprovals + (d.approval.id to d.approval)
-                            // 승인은 화면을 보고 손으로만 한다.
-                            if (d.approval.taskId == spokenTask) {
-                                voiceOutput.speak("승인이 필요합니다. 화면에서 내용을 확인해 주세요.")
-                            }
                         }
                 }
                 "approval.resolved" -> event.data?.let { data ->
@@ -667,11 +639,14 @@ fun ChatScreen(
             )
         }
 
-        if (voiceOutput.speaking) ReadingRow(onStop = voiceOutput::stop)
-
-        val listening = voiceInput.listening
-        if (listening != null) {
-            ListeningBar(listening, onCancel = voiceInput::cancel, onFinish = voiceInput::finish)
+        if (voiceInput.listening) {
+            DictationBar(
+                level = voiceInput.level,
+                finishing = voiceInput.finishing,
+                onCancel = voiceInput::cancel,
+                onStop = { voiceInput.finish(send = false) },
+                onSend = { voiceInput.finish(send = true) },
+            )
         } else Composer(
             value = input,
             onValueChange = { input = it },
@@ -679,8 +654,9 @@ fun ChatScreen(
             canSend = (input.isNotBlank() || drafts.isNotEmpty()) && drafts.all { it.uploaded != null } && !sending,
             onSend = { send() },
             onAttach = { showAttach = true },
-            onSpeak = if (!canListen) null else ({
-                if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) listen()
+            focus = inputFocus,
+            onDictate = if (!canDictate) null else ({
+                if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) dictate()
                 else askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
             }),
             drafts = if (drafts.isEmpty()) null else ({

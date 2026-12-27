@@ -18,7 +18,6 @@ from app.agent import (
     TOOL_HISTORY_HEADER,
     TOOL_HISTORY_NAME,
 )
-from app.main import SPOKEN_NOTE
 from app.tools.memory import (
     DISPLAY_ZONE,
     MEMORY_BLOCK_MAX_CHARS,
@@ -119,18 +118,6 @@ def test_earlier_messages_keep_the_day_they_were_sent(deepseek, monkeypatch):  #
     _, asked, _, now = (m["content"] for m in sent[1]["messages"])
     assert asked.startswith(f"({day.year}년 {day.month}월 {day.day}일 ")
     assert f" {later.astimezone(DISPLAY_ZONE).day}일 " in now.splitlines()[0]
-
-
-def test_only_the_spoken_message_asks_for_an_answer_to_listen_to(deepseek):  # noqa: F811
-    client, sent = deepseek([text_reply("네"), text_reply("네")])
-    first = client.post(
-        "/api/v1/chat/messages", json={"text": "내일 비 와?", "spoken": True}
-    ).json()
-    finish(client, first)
-    finish(client, chat(client, "모레는?", first["conversation_id"]))
-    spoken, typed = (request["messages"][0]["content"] for request in sent)
-    assert SPOKEN_NOTE in spoken
-    assert SPOKEN_NOTE not in typed
 
 
 # --- 기억 자동 주입 ---
