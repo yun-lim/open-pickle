@@ -1609,6 +1609,38 @@ async def _finish_schedule_run(
         getattr(previous, name) != getattr(schedule, name)
         for name in ("prompt", "condition", "enabled")
     )
+    if check is None:
+        unchanged = completed and result != "" and result == previous.last_result
+        notified = not (previous.silent_if_unchanged and unchanged)
+    elif outdated:
+        notified = False
+    elif met is not None:
+        notified = met and not (previous.silent_if_unchanged and previous.condition_met)
+    else:
+        # 자주 확인하는 스케줄이 실패할 때마다 알리지 않도록 이어진 실패는 처음 한 번만 알린다.
+        notified = not previous.check_failing
+    try:
+        if notified or manual:
+            await _show_in_main(
+                rt,
+                task_id,
+                "" if completed else f"'{previous.title}' 스케줄을 끝내지 못했습니다. {error}",
+            )
+        # 실행하던 대화는 남기지 않는다. 알릴 것이 없던 자동 실행의 결과는 태스크에 남아 있다.
+        await rt.store.delete_conversation(conversation_id, actor="system")
+        if notified:
+            await _notify_schedule_result(
+                rt,
+                previous,
+                body=(result or "(결과 없음)") if completed else f"실패: {error}",
+                task_id=task_id,
+                conversation_id=MAIN_CONVERSATION_ID,
+            )
+    except Exception:
+        # running 으로 남으면 다시 실행할 수 없으므로 끝난 것은 적는다.
+        logger.exception("could not show the result of a schedule: %s", schedule.id)
+        notified = False
+    # 끝났다는 표시를 보고 답을 읽으러 오므로 답과 알림을 남긴 뒤에 적는다.
     updated = await rt.store.finish_schedule_run(
         schedule.id,
         status=status,
@@ -1620,30 +1652,6 @@ async def _finish_schedule_run(
     )
     if updated is None:
         return
-    if check is None:
-        unchanged = completed and result != "" and result == previous.last_result
-        notified = not (updated.silent_if_unchanged and unchanged)
-    elif outdated:
-        notified = False
-    elif met is not None:
-        notified = met and not (updated.silent_if_unchanged and previous.condition_met)
-    else:
-        # 자주 확인하는 스케줄이 실패할 때마다 알리지 않도록 이어진 실패는 처음 한 번만 알린다.
-        notified = not previous.check_failing
-    if notified or manual:
-        await _show_in_main(
-            rt, task_id, "" if completed else f"'{updated.title}' 스케줄을 끝내지 못했습니다. {error}"
-        )
-    # 실행하던 대화는 남기지 않는다. 알릴 것이 없던 자동 실행의 결과는 태스크에 남아 있다.
-    await rt.store.delete_conversation(conversation_id, actor="system")
-    if notified:
-        await _notify_schedule_result(
-            rt,
-            updated,
-            body=(result or "(결과 없음)") if completed else f"실패: {error}",
-            task_id=task_id,
-            conversation_id=MAIN_CONVERSATION_ID,
-        )
     await rt.publish(
         "schedule.updated",
         {"schedule": updated.model_dump(mode="json"), "task_id": task_id, "notified": notified},
