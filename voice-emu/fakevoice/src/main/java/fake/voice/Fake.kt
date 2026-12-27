@@ -103,6 +103,8 @@ class Say : BroadcastReceiver() {
 class Probe : Activity() {
     private lateinit var tts: TextToSpeech
     private var held: ParcelFileDescriptor? = null
+    // 놓치면 정리되면서 듣기가 취소된다.
+    private val kept = mutableListOf<SpeechRecognizer>()
     private fun note(text: String) { Log.i(TAG, "probe $text") }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -128,6 +130,7 @@ class Probe : Activity() {
         note("on-device available=${SpeechRecognizer.isOnDeviceRecognitionAvailable(this)}")
         for (which in listOf("default", "on-device")) runCatching {
             val r = if (which == "default") SpeechRecognizer.createSpeechRecognizer(this) else SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            kept += r
             r.checkRecognitionSupport(request(), mainExecutor, object : RecognitionSupportCallback {
                 override fun onSupportResult(s: RecognitionSupport) = note("support $which installed=${s.installedOnDeviceLanguages} pending=${s.pendingOnDeviceLanguages} online=${s.onlineLanguages.filter { it.startsWith("ko") }} supported=${s.supportedOnDeviceLanguages.filter { it.startsWith("ko") }} of ${s.supportedOnDeviceLanguages.size}")
                 override fun onError(e: Int) = note("support $which error=$e")
@@ -153,6 +156,7 @@ class Probe : Activity() {
         note("speech rate=$rate bytes=${first.size},${second.size} case=${intent.getStringExtra("case")}")
         val (read, write) = ParcelFileDescriptor.createPipe(); held = read
         val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
+        kept += r
         val from = System.currentTimeMillis()
         fun at() = "%.1fs".format((System.currentTimeMillis() - from) / 1000.0)
         fun Bundle?.said() = this?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -177,7 +181,7 @@ class Probe : Activity() {
             runCatching { ParcelFileDescriptor.AutoCloseOutputStream(write).use { out ->
                 val step = rate / 10
                 fun play(sound: ByteArray) { for (i in sound.indices step step * 2) { val n = minOf(step * 2, sound.size - i); out.write(sound, i, n); written += n; if (told++ % 20 == 0) note("${at()} written=$written unread=${java.io.FileInputStream(read.fileDescriptor).available()}"); Thread.sleep(100) } }
-                play(ByteArray(rate * 2)); play(first); note("${at()} first spoken"); play(ByteArray(rate * 2 * 12)); play(second); note("${at()} second spoken"); play(ByteArray(rate * 2 * 2))
+                play(ByteArray(rate * 2)); play(first); note("${at()} first spoken"); play(ByteArray(rate * 2 * 32)); play(second); note("${at()} second spoken"); play(ByteArray(rate * 2 * 2))
             } }.onFailure { note("${at()} write failed $it") }
             note("${at()} closed")
         }

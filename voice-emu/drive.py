@@ -96,9 +96,9 @@ def real():
     """이 이미지의 Google 음성 인식(S25 와 같은 서비스)이 앱이 넘긴 소리를 읽는지."""
     print("tts version:", re.findall(r"versionName=\S+", sh("dumpsys", "package", "com.google.android.tts"))[:2], flush=True)
     for case, extra in (("segmented", []), ("plain", []), ("segmented on-device", ["--ez", "ondevice", "true"])):
-        n = len(heard()); sh("am", "start", "-S", "-n", "fake.voice/.Probe", "--es", "case", case.split()[0], *extra); wait_line("^probe .*(closed|write failed|tts failed|tts status=-1)", n, 70); time.sleep(6); lines = [l for l in heard()[n:] if l.startswith("probe")]
+        n = len(heard()); sh("am", "start", "-S", "-n", "fake.voice/.Probe", "--es", "case", case.split()[0], *extra); wait_line("^probe .*(closed|write failed|tts failed|tts status=-1)", n, 90); time.sleep(6); lines = [l for l in heard()[n:] if l.startswith("probe")]
         print("== probe", case); print("\n".join("   " + l[:400] for l in lines), flush=True)
-        if case == "segmented": log("Google reads the pipe and transcribes Korean across 12 quiet seconds", any("segment " in l and "날씨" in l for l in lines) and any("segment " in l and "우산" in l for l in lines), [l for l in lines if re.search("segment |error|results|end of session", l)])
+        if case == "segmented": log("Google reads the pipe and transcribes Korean across 32 quiet seconds", any("segment " in l and "날씨" in l for l in lines) and any("segment " in l and "우산" in l for l in lines) and any("end of session" in l for l in lines), [l for l in lines if re.search("segment |error|results|end of session", l)])
     sh("am", "force-stop", "fake.voice")
     print("   recordings by Google:", [l for l in rec_log() if "google.android.tts" in l][-4:], flush=True)
     before = len(rec_log()); start(); tap(MIC); time.sleep(3); shot("00-real-listening"); a = now_recording(); time.sleep(32); s = seen(); b = now_recording(); shot("00-real-after-35s"); new = rec_log()[before:]
