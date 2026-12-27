@@ -2,7 +2,9 @@ package com.openpickle.app.ui
 
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 
 /**
@@ -29,13 +31,24 @@ internal fun cardOffset(size: Int?, end: Int, topCut: Boolean = false): Int = wh
     else -> (end - size).coerceAtLeast(0)
 }
 
+/** 버튼까지 보이게 옮기는 중인 카드([wanted])와, 지금 버튼까지 보이는 카드([shown]). */
+internal class ApprovalInView {
+    var wanted by mutableStateOf<String?>(null)
+    var shown: LazyListItemInfo? = null
+
+    /** 다른 글로 옮길 때 부른다. 보던 카드를 잊어, 같은 때 안내 줄이 떠서 카드가 가려져도 목록을 카드로 되돌리지 않는다. */
+    fun leave() {
+        wanted = null
+        shown = null
+    }
+}
+
 /**
- * [wanted] 에 적힌 승인 카드가 버튼까지 보일 때까지 목록을 옮긴다. 옮기는 사이 글이 더 오면 목록이 옛 자리를
+ * [view] 의 wanted 에 적힌 승인 카드가 버튼까지 보일 때까지 목록을 옮긴다. 옮기는 사이 글이 더 오면 목록이 옛 자리를
  * 붙들어 카드가 화면 아래에 남을 수 있어서, 그려진 자리를 보고 다시 옮긴다.
  * 버튼까지 보이던 카드가 키보드나 안내 줄에 가려져도 다시 보이게 한다. 사용자가 목록을 움직이면 그만둔다.
  */
-internal suspend fun LazyListState.keepApprovalInView(wanted: MutableState<String?>, indexOf: (String) -> Int) {
-    var shown: LazyListItemInfo? = null
+internal suspend fun LazyListState.keepApprovalInView(view: ApprovalInView, indexOf: (String) -> Int) {
     var shownEnd = 0
     // 다시 보이게 옮기는 카드의, 가려지기 전 자리.
     var covered: LazyListItemInfo? = null
@@ -43,16 +56,16 @@ internal suspend fun LazyListState.keepApprovalInView(wanted: MutableState<Strin
         val end = info.viewportEndOffset - info.afterContentPadding
         val cards = info.visibleItemsInfo.filter { it.key.toString().startsWith(APPROVAL_KEY) }
         if (scrolling) {
-            wanted.value = null
-        } else if (wanted.value == null) {
-            covered = shown.takeIf { end < shownEnd }
-            wanted.value = covered?.key?.toString()
+            view.wanted = null
+        } else if (view.wanted == null) {
+            covered = view.shown.takeIf { end < shownEnd }
+            view.wanted = covered?.key?.toString()
         }
-        wanted.value?.let { key ->
+        view.wanted?.let { key ->
             val card = cards.firstOrNull { it.key == key }
             val index = indexOf(key)
             if (index < 0 || (card != null && cardInView(card.offset, card.size, end))) {
-                wanted.value = null
+                view.wanted = null
             } else {
                 val before = covered?.takeIf { it.key == key }
                 // 가려지는 사이 카드에 안내가 붙어 길이가 바뀔 수 있어 지금 길이로 맞춘다.
@@ -60,8 +73,8 @@ internal suspend fun LazyListState.keepApprovalInView(wanted: MutableState<Strin
                 requestScrollToItem(index, -cardOffset(size, end, topCut = before != null && before.offset < 0))
             }
         }
-        if (wanted.value == null) covered = null
-        shown = cards.lastOrNull { cardInView(it.offset, it.size, end) }
+        if (view.wanted == null) covered = null
+        view.shown = cards.lastOrNull { cardInView(it.offset, it.size, end) }
         shownEnd = end
     }
 }

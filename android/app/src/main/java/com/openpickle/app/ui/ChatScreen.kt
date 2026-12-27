@@ -158,15 +158,14 @@ internal fun ChatScreen(
     var followLatest by remember { mutableStateOf(true) }
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
     var answerWhenSent by remember { mutableStateOf<String?>(null) }
-    // 버튼까지 보이게 옮기는 중인 카드.
-    val cardToShow = remember { mutableStateOf<String?>(null) }
+    val approvalInView = remember { ApprovalInView() }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
             if (scrolling) {
                 answerWhenSent = null
             } else if (listState.layoutInfo.totalItemsCount > 0) {
-                followLatest = !listState.canScrollForward && (followLatest || pendingApprovals.isEmpty())
+                followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
             }
         }
     }
@@ -206,8 +205,10 @@ internal fun ChatScreen(
                     listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
                 } else {
                     // 아래에 남은 글이 화면보다 짧으면 목록이 맨 아래까지만 옮겨 둘 다 보인다.
-                    cardToShow.value = null
+                    approvalInView.leave()
                     listState.requestScrollToItem(sent)
+                    // 승인 카드가 있으면 한 번만 옮긴다. 그 뒤에는 누르려던 버튼이 움직이지 않게 카드를 붙든다.
+                    if (pendingApprovals.isNotEmpty()) followLatest = false
                 }
             }
         }
@@ -225,7 +226,7 @@ internal fun ChatScreen(
                 listState.layoutInfo.visibleItemsInfo.any { it.key.toString().startsWith(APPROVAL_KEY) }
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
-    LaunchedEffect(listState) { listState.keepApprovalInView(cardToShow) { rowIndex(it) } }
+    LaunchedEffect(listState) { listState.keepApprovalInView(approvalInView) { rowIndex(it) } }
     LaunchedEffect(pendingApprovals.keys) {
         val before = shownApprovals
         val arrived = (pendingApprovals.keys - before).isNotEmpty()
@@ -247,7 +248,7 @@ internal fun ChatScreen(
             if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
                 val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
                 val index = rowIndex(key)
-                cardToShow.value = key
+                approvalInView.wanted = key
                 if (index >= 0) listState.requestScrollToItem(index)
             }
         } else if (settled) {
@@ -337,7 +338,7 @@ internal fun ChatScreen(
         answer()?.let { found ->
             val index = snapshotFlow { rowIndex("$CHAT_KEY${found.id}") }.first { it >= 0 }
             followLatest = found.id == bubbles.last().id
-            cardToShow.value = null
+            approvalInView.leave()
             listState.requestScrollToItem(index)
         }
         onTaskOpened()
@@ -468,6 +469,7 @@ internal fun ChatScreen(
         answerWhenSent = answerInProgress(bubbles)
         bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles))
         followLatest = true
+        followBeforeApproval = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId())
     }
 
@@ -479,6 +481,7 @@ internal fun ChatScreen(
         answerWhenSent = answerInProgress(bubbles)
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
+        followBeforeApproval = true
         dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)
     }
 
