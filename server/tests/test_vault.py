@@ -11,8 +11,9 @@ from app.config import Settings
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
-from app.vault import REDACTED
+from app.vault import REDACTED, Vault
 
+from .conftest import build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_runtime import decide, wait_for_task
 
@@ -175,6 +176,93 @@ def test_injected_values_are_redacted(client):
     inject(client, card["id"], field="number")
     inject(client, card["id"], field="exp_year")
     assert redact(page) == f"{REDACTED} | {REDACTED} | {REDACTED} | 2030"
+
+
+@needs_postgres
+def test_injected_values_stay_redacted_after_a_restart(database_url):
+    options = {"store": "postgres", "database_url": database_url, "vault_key": KEY}
+    with build_client(**options) as client:
+        used = add(client)
+        inject(client, used["id"])
+        add(client, fields={"username": "other-user", "password": "never-injected"})
+
+    with build_client(**options) as client:
+        redact = client.app.state.runtime.vault.redact
+        assert redact(f"{PASSWORD} kim-user never-injected") == f"{REDACTED} kim-user never-injected"
+
+
+def restarted_vault(client, key=KEY):
+    async def restart():
+        vault = Vault(client.app.state.runtime.store, bytes.fromhex(key) if key else None)
+        await vault.restore_redactions()
+        return vault
+
+    return client.portal.call(restart)
+
+
+def test_a_full_restore_keeps_past_tool_results(client, caplog):
+    item = add(client)
+    inject(client, item["id"])
+    add(client, label="입력한 적 없음")
+    vault = restarted_vault(client)
+    assert vault.redact(PASSWORD) == REDACTED
+    assert vault.unredactable_until is None and caplog.text == ""
+
+
+@pytest.mark.parametrize("lost", ["deleted", "tampered", "other_key", "no_key"])
+def test_an_incomplete_restore_is_marked_without_blocking_the_rest(client, caplog, lost):
+    kept, gone = add(client, label="유지"), add(client, label="잃음")
+    inject(client, gone["id"], field="username")
+    store = client.app.state.runtime.store
+
+    async def lose():
+        record = await store.get_vault_record(gone["id"])
+        await store.delete_vault_record(gone["id"])
+        if lost == "tampered":
+            await store.add_vault_record(replace(record, domains=["evil.com"]))
+        elif lost != "deleted":
+            await store.add_vault_record(record)
+
+    client.portal.call(lose)
+    if lost in ("deleted", "tampered"):
+        inject(client, kept["id"])
+        key = KEY
+    else:
+        key = "cd" * 32 if lost == "other_key" else None
+    vault = restarted_vault(client, key)
+    injected_at = {
+        (item_id, field): at
+        for item_id, field, at in client.portal.call(store.list_vault_injections)
+    }
+    assert vault.unredactable_until == injected_at[(gone["id"], "username")]
+    if key == KEY:
+        assert vault.redact(PASSWORD) == REDACTED
+    assert gone["id"] in caplog.text and kept["id"] not in caplog.text
+    assert PASSWORD not in caplog.text and "kim-user" not in caplog.text
+
+
+def test_past_tool_results_are_withheld_when_values_cannot_be_redacted(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("답")], vault_key=KEY)
+    runtime = client.app.state.runtime
+    item = add(client)
+
+    async def talk(text):
+        await runtime.store.add_message("conv_lost", "user", "페이지 읽어 줘")
+        await runtime.store.add_message("conv_lost", "tool", f"browser_open_url: {text}")
+        await runtime.store.add_message("conv_lost", "assistant", "읽었습니다")
+
+    client.portal.call(runtime.store.ensure_conversation, "conv_lost")
+    client.portal.call(talk, f"예전 화면 {PASSWORD}")
+    inject(client, item["id"])
+    client.portal.call(talk, "입력한 뒤에 읽은 화면")
+    assert client.delete(f"{URL}/{item['id']}").status_code == 204
+    runtime.vault = restarted_vault(client)
+
+    accepted = chat(client, "이어서", "conv_lost")
+    wait_for_task(client, accepted["task_id"], "completed")
+    body = json.dumps(sent[0], ensure_ascii=False)
+    assert PASSWORD not in body and "예전 화면" not in body
+    assert "입력한 뒤에 읽은 화면" in body and "페이지 읽어 줘" in body
 
 
 def test_model_never_sees_the_value(deepseek):  # noqa: F811

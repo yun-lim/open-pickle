@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
@@ -24,6 +25,8 @@ from .router import ToolSpec
 from .store import Store, new_id, utcnow
 from .tools.browser_worker import is_domain_allowed
 from .tools.registry import Tool, ToolError
+
+logger = logging.getLogger("open_pickle.vault")
 
 FORMAT_VERSION = b"\x01"
 NONCE_BYTES = 12
@@ -78,6 +81,8 @@ class Vault:
         self._store = store
         self._cipher = AESGCM(key) if key else None
         self._injected: dict[str, re.Pattern[str]] = {}
+        # 이 시각까지 저장된 툴 결과에는 가릴 수 없게 된 볼트 값이 남아 있을 수 있다.
+        self.unredactable_until: datetime | None = None
 
     @property
     def enabled(self) -> bool:
@@ -147,8 +152,7 @@ class Vault:
         if target.scheme != "https" or not is_domain_allowed(host, record.domains):
             raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
         value = self._decrypt(record)[field]
-        if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
-            self._injected[value] = re.compile(_redaction_pattern(value))
+        self._remember(field, value)
         await self._store.add_audit(
             "system", "vault.injected", item_id, {"field": field, "host": host}
         )
@@ -159,6 +163,37 @@ class Vault:
             failed = True
         if failed:
             raise RuntimeError("vault value could not be written")
+
+    def _remember(self, field: str, value: str) -> None:
+        if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
+            self._injected[value] = re.compile(_redaction_pattern(value))
+
+    async def restore_redactions(self) -> None:
+        """재시작 전에 입력했던 값을 다시 가릴 목록에 올린다. 툴을 실행하기 전에 부른다.
+
+        입력 사실은 write 전에 감사 로그에 남으므로 입력 도중 멈췄어도 빠지지 않는다.
+        지웠거나 열 수 없는 항목은 가릴 값을 알 수 없다. 값을 입력하기 전에 저장한 툴 결과에는 원문이
+        남아 있을 수 있으므로, 마지막으로 입력한 시각을 남겨 그때까지의 결과를 모델에 보내지 않게 한다.
+        """
+        lost: set[str] = set()
+        for item_id, field, last_at in await self._store.list_vault_injections():
+            if field not in REDACTED_FIELDS:
+                continue
+            record = await self._store.get_vault_record(item_id)
+            try:
+                if record is None:
+                    raise ToolError("지운 항목")
+                self._remember(field, self._decrypt(record)[field])
+            except (VaultDisabled, ToolError):
+                lost.add(item_id)
+                self.unredactable_until = max(self.unredactable_until or last_at, last_at)
+        if lost:
+            logger.warning(
+                "입력했던 값을 더는 가릴 수 없는 볼트 항목 %d개: %s. %s 까지의 툴 결과는 모델에 보내지 않습니다",
+                len(lost),
+                ", ".join(sorted(lost)),
+                self.unredactable_until,
+            )
 
     def redact(self, text: str) -> str:
         """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다."""
