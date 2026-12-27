@@ -541,6 +541,7 @@ class BrowserSessions:
                 self.visit,
                 title="웹페이지 열기",
                 returns_untrusted=True,
+                url_argument="url",
                 returns_screen=True,
             ),
             Tool(

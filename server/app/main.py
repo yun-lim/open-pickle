@@ -96,6 +96,7 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.addresses import KnownAddresses
 from .tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from .tools.browser_worker import WebPageReader
 from .tools.memory import (
@@ -452,7 +453,8 @@ async def _run_chat(
         browser_conversation_id.set(conversation_id)
         history = await _load_history(rt, conversation_id, user_message_id)
         history.messages.append({"role": "user", "content": text})
-        browser_user_text.set(history.user_text + text)
+        history.known.user_text += text
+        browser_user_text.set(history.known.user_text)
         await run_agent(
             rt.router,
             rt.tools,
@@ -464,6 +466,7 @@ async def _run_chat(
             rt.vault.redact,
             memory=rt.vault.redact(memory_block(await rt.store.list_memories())),
             read_untrusted=history.read_untrusted,
+            known=history.known,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
@@ -579,8 +582,8 @@ class History:
     messages: list[dict[str, Any]] = field(default_factory=list)
     # 웹페이지 같은 외부 글을 읽은 툴 기록이 있는지
     read_untrusted: bool = False
-    # 사용자가 직접 쓴 글만 모은 것
-    user_text: str = ""
+    # 사용자가 쓴 글과 읽은 페이지의 링크
+    known: KnownAddresses = field(default_factory=KnownAddresses)
 
 
 async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
@@ -596,7 +599,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     messages, _ = await rt.store.list_messages(
         conversation_id, limit=HISTORY_LIMIT, cursor=before_message_id
     )
-    result = History()
+    result = History(known=KnownAddresses(rt.settings.trusted_pages))
     history = result.messages
     pending_tools: list[str] = []
 
@@ -618,7 +621,10 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         if message.role == "tool":
             if unredactable_until is None or message.created_at > unredactable_until:
                 pending_tools.append(message.text)
-            result.read_untrusted |= rt.tools.returns_untrusted(message.text.partition(":")[0])
+            name, _, content = message.text.partition(": ")
+            if rt.tools.returns_untrusted(name):
+                result.read_untrusted = True
+                result.known.add_result(content)
             continue
         attach_tools()
         if message.role in ("user", "assistant"):
@@ -627,7 +633,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             unanswered = message if message.role == "user" else None
             history.append({"role": message.role, "content": message.text})
         if message.role == "user":
-            result.user_text += message.text + "\n"
+            result.known.user_text += message.text + "\n"
     attach_tools()
     await close_unanswered()
     return result

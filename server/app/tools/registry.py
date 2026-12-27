@@ -42,6 +42,8 @@ class Tool:
     returns_untrusted: bool = False
     # 그런 글을 읽은 대화에서는 위험도를 medium 이상으로 올린다.
     confirm_after_untrusted: bool = False
+    # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 모델이 만든 주소면 medium 이상으로 올린다.
+    url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
     returns_screen: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.
@@ -151,7 +153,8 @@ def build_default_registry(
                     name="browser_open_url",
                     description=(
                         "공개 웹페이지(URL)를 실제 헤드리스 브라우저로 열어 제목, 최종 URL, "
-                        "HTTP 상태 코드, 본문 텍스트를 읽는다. 뉴스·기사·웹페이지 요약 요청에 쓴다. "
+                        "HTTP 상태 코드, 본문 텍스트, 링크 목록을 읽는다. 뉴스·기사·웹페이지 요약과 "
+                        "검색에 쓴다. 이어서 볼 페이지는 주소를 추측하지 말고 links 에 있는 주소로 연다. "
                         "http/https 공개 주소만 열 수 있고 본문은 "
                         f"최대 {browser_reader.max_text_chars:,}자까지 잘려 돌려준다. "
                         "클릭·입력·로그인·폼 제출은 하지 않는 읽기 전용 도구다. "
@@ -172,6 +175,7 @@ def build_default_registry(
                 handler=_browser_open_url_handler(browser_reader),
                 title="웹페이지 읽기",
                 returns_untrusted=True,
+                url_argument="url",
             ),
             *extra,
         ]

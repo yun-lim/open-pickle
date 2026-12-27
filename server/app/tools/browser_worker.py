@@ -281,6 +281,26 @@ MAX_PAGE_TEXT_CHARS = 8000
 # domcontentloaded 뒤 load 이벤트를 기다려 주는 최대 시간(JS 로 그리는 페이지의 본문을 더 얻기 위해)
 _LOAD_SETTLE_TIMEOUT_MS = 3000
 
+# 본문과 함께 돌려주는 링크. 기사 제목처럼 글이 긴 링크를 메뉴보다 먼저 넣는다.
+MAX_LINKS = 40
+LINKS_JS = """
+limit => {
+  const here = location.href.split('#')[0], found = new Map();
+  for (const a of document.querySelectorAll('a[href]')) {
+    const text = (a.innerText || a.title || '').replace(/\\s+/g, ' ')
+      .replace(/ ?새 ?창 ?(에서 )?열림/g, '').trim().slice(0, 80);
+    const url = a.href.split('#')[0];
+    if (!text || url === here || !/^https?:/.test(url) || url.length > 300) continue;
+    // 같은 기사로 가는 링크는 제목, 요약, 댓글 순으로 여럿일 때가 많다. 먼저 나온 긴 글을 쓴다.
+    const known = found.get(url) || '';
+    if (known.length < 12 && known.length < text.length) found.set(url, text);
+  }
+  const links = [...found].map(([url, text]) => ({text, url}));
+  const isTitle = link => link.text.length >= 12;
+  return [...links.filter(isTitle), ...links.filter(link => !isTitle(link))].slice(0, limit);
+}
+"""
+
 # 텍스트 읽기에는 필요 없고 메모리·트래픽만 쓰는 리소스
 _SKIPPED_RESOURCE_TYPES = frozenset({"Image", "Media", "Font"})
 
@@ -320,6 +340,7 @@ class FetchedPage:
     status_code: int | None
     title: str
     body: str
+    links: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -334,6 +355,7 @@ class WebPage:
     truncated: bool = False
     needs_human_verification: bool = False
     verification_reason: str | None = None
+    links: tuple[dict[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -343,6 +365,7 @@ class WebPage:
             "title": self.title,
             "text": self.text,
             "truncated": self.truncated,
+            "links": list(self.links),
             "needs_human_verification": self.needs_human_verification,
         }
         if self.needs_human_verification:
@@ -514,6 +537,7 @@ class WebPageReader:
             truncated=truncated,
             needs_human_verification=reason is not None,
             verification_reason=reason,
+            links=fetched.links,
         )
 
     async def close(self) -> None:
@@ -718,11 +742,16 @@ class WebPageReader:
                 body_text = await page.inner_text("body")
             except PlaywrightError:
                 body_text = ""
+            try:
+                links = tuple(await page.evaluate(LINKS_JS, MAX_LINKS))
+            except PlaywrightError:
+                links = ()
             return FetchedPage(
                 final_url=final_url,
                 status_code=response.status,
                 title=title,
                 body=body_text,
+                links=links,
             )
         except (BrowserPolicyError, BrowserLoadError, BrowserUnavailable):
             raise
