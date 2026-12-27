@@ -417,28 +417,30 @@ def test_values_in_the_vault_are_not_drawn(painter):
 
 
 def test_without_aws_there_is_no_tool_and_the_model_says_so(deepseek):  # noqa: F811
-    client, sent = deepseek([text_reply("아직 연결되지 않았습니다")])
-    ask(client, "그림 그려 줘")
-    assert "create_image" not in offered(sent[0])
-    assert NOT_LINKED in sent[0]["messages"][0]["content"]
+    client, sent = deepseek([text_reply("아직 연결되지 않았습니다") for _ in range(3)])
+    for said in ("안녕", "그림 그려 줘", "그래도 해 봐"):
+        ask(client, said)
+    assert "create_image" not in offered(sent[1])
+    # 말하지 않은 요청까지 길어지지 않고, 이어지는 말에는 남는다.
+    assert [NOT_LINKED in body["messages"][0]["content"] for body in sent] == [False, True, True]
 
 
 def test_only_a_chat_can_ask_for_a_picture(painter):
     client, sent, _ = painter([text_reply("네")])
-    ask(client, "안녕")
+    ask(client, "영상도 만들어?")
     assert "create_image" in offered(sent[0]) and NO_VIDEO in sent[0]["messages"][0]["content"]
 
-    start = tool_reply(START_JOB, json.dumps({"title": "조사", "instructions": "찾아 줘"}))
+    start = tool_reply(START_JOB, json.dumps({"title": "조사", "instructions": "그림도 넣어 줘"}))
     client.app.state.runtime.router = replay(client, [start, text_reply("네")], sent)
     ask(client, "조사해 줘")
     wait_for_job(client, "completed")
-    order = {"title": "아침", "prompt": "그림", "schedule_type": "daily", "daily_time": "09:00"}
+    order = {"title": "아침", "prompt": "아침 그림", "schedule_type": "daily", "daily_time": "09:00"}
     schedule_id = client.post(SCHEDULES_URL, json=order).json()["id"]
     client.post(f"{SCHEDULES_URL}/{schedule_id}/run")
     wait_until_idle(client)
     in_job, in_schedule = (
         next(body for body in sent if mark in str(body["messages"][-1]["content"]))
-        for mark in ("[맡긴 일]", "그림")
+        for mark in ("[맡긴 일]", "아침 그림")
     )
     for body in (in_job, in_schedule):
         assert "create_image" not in offered(body)

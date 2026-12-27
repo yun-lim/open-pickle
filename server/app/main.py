@@ -757,8 +757,9 @@ async def _run_chat(
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
-        linked = rt.tools.get(CREATE_IMAGE) is not None
-        now += f"\n{media_rule(linked, registry.get(CREATE_IMAGE) is not None)}"
+        linked, here = (tools.get(CREATE_IMAGE) is not None for tools in (rt.tools, registry))
+        if rule := media_rule(f"{said}\n{text}", linked, here):
+            now += f"\n{rule}"
         await run_agent(
             rt.router,
             registry,

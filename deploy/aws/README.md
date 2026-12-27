@@ -43,7 +43,31 @@ GPU 는 켜져 있는 동안만 시간당 $1.1267 입니다(2026년 12월, `us-w
    ```
    `0` 이 아니면 `./setup.sh --delete --apply` 로 지우세요. 켜져 있는 동안은 돈이 나갑니다.
 
-도중에 끊기면 스크립트가 켜던 그림 서버를 지우고 끝냅니다. 컴퓨터가 꺼지거나 로그인이 끝나 지우지 못했으면 `./setup.sh --delete --apply` 를 돌리세요.
+기다리는 동안 30초마다 한 줄씩 나옵니다. 도중에 끊기거나 창이 닫히면 스크립트가 켜던 그림 서버를 지우고 끝냅니다. 같은 명령을 다시 돌리면 됩니다. 컴퓨터가 꺼져 지우지 못했을 때도 다시 돌리면 켜던 그림 서버를 그대로 이어서 씁니다. 다시 돌리지 않을 것이면 GPU 값이 계속 나가지 않게 `./setup.sh --delete --apply` 로 지우세요.
+
+### CloudShell 에서 돌리기
+
+관리자 로그인을 다른 기기로 옮기고 싶지 않으면 AWS 콘솔의 [CloudShell](https://us-west-2.console.aws.amazon.com/cloudshell/home?region=us-west-2) 에서 돌립니다. 로그인되어 있고 AWS CLI 도 있습니다. 열쇠는 서버만 풀 수 있게 잠가서 옮깁니다.
+
+1. 서버에서 한 번 쓸 열쇠와 인증서를 만듭니다. `seal.pem` 은 남이 봐도 되고, `seal.key` 는 서버 밖으로 내보내지 않습니다.
+
+   ```bash
+   (umask 077 && openssl req -x509 -newkey rsa:3072 -nodes -days 2 -subj /CN=open-pickle -keyout seal.key -out seal.pem)
+   cat seal.pem
+   ```
+2. CloudShell 에 그 내용을 `seal.pem` 으로 저장하고 돌립니다. `.env` 를 만들지 않고, 잠근 글을 끝에 찍습니다.
+
+   ```bash
+   ./setup.sh --apply --email <메일> --seal seal.pem
+   ```
+3. 찍힌 글을 `BEGIN CMS` 와 `END CMS` 줄까지 서버의 `sealed.pem` 에 옮겨 풀고, 다 쓴 것을 지웁니다.
+
+   ```bash
+   openssl cms -decrypt -inform PEM -inkey seal.key -in sealed.pem | sudo tee -a deploy/oci/.env >/dev/null
+   rm seal.key seal.pem sealed.pem
+   ```
+
+CloudShell 은 20~30분 동안 키를 누르지 않으면 끊깁니다. 화면에 글이 나오는 것은 누른 것으로 치지 않으니 기다리는 동안 가끔 Enter 를 누르세요. 끊겼으면 같은 명령을 다시 돌리면 됩니다. 잠근 글을 옮기기 전에 끊겼으면 `--new-key` 를 붙여 열쇠를 새로 만드세요.
 
 ### GPU 한도
 

@@ -17,6 +17,7 @@ usage() {
   --model <이름>       Hugging Face 의 모델 (기본 black-forest-labs/FLUX.2-klein-4B)
   --instance <종류>    GPU 종류 (기본 ml.g6.xlarge)
   --new-key            서버가 쓰는 열쇠를 새로 만들고 전의 것을 지운다
+  --seal <인증서>      .env 를 만들지 않고, 그 인증서의 열쇠로만 풀 수 있게 잠가 화면에 찍는다 (README)
 TEXT
 }
 
@@ -25,7 +26,7 @@ die() {
   exit 1
 }
 
-apply='' delete='' new_key='' email=''
+apply='' delete='' new_key='' email='' seal=''
 budget=50
 keep_warm=15
 model=black-forest-labs/FLUX.2-klein-4B
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --delete) delete=1 ;;
     --new-key) new_key=1 ;;
     --help) usage; exit ;;
-    --email | --budget | --keep-warm | --model | --instance)
+    --email | --budget | --keep-warm | --model | --instance | --seal)
       [ $# -ge 2 ] || die "$1 의 값이 없습니다"
       case "$1" in
         --email) email=$2 ;;
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
         --keep-warm) keep_warm=$2 ;;
         --model) model=$2 ;;
         --instance) instance=$2 ;;
+        --seal) seal=$2 ;;
       esac
       shift
       ;;
@@ -56,6 +58,7 @@ done
 [[ $model =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--model 은 '만든 곳/이름' 이어야 합니다"
 [[ $instance =~ ^ml\.[a-z0-9.-]+$ ]] || die "--instance 는 ml.g6.xlarge 같은 이름이어야 합니다"
 [[ -z $email || ($email == ?*@?* && $email != *[[:space:]\"\\]*) ]] || die "--email 이 메일 주소가 아닙니다"
+[ -z "$seal" ] || openssl x509 -in "$seal" -noout || die "--seal 은 openssl 로 만든 인증서 파일이어야 합니다"
 
 endpoint=open-pickle-image
 role=open-pickle-image-server
@@ -74,18 +77,6 @@ names() {
   local found
   found=$(aws "$@" --output text) || return
   [ "$found" = None ] || echo "$found"
-}
-
-# 방금 만든 IAM 역할이 퍼지거나 AWS 가 하던 일을 마칠 때까지 10초마다 다시 한다.
-again() {
-  local left=$1
-  shift
-  until "$@"; do
-    left=$((left - 1))
-    [ "$left" -gt 0 ] || return 1
-    echo "  10초 뒤 다시 합니다"
-    sleep 10
-  done
 }
 
 # ---- 보여 주기 ----
@@ -135,13 +126,15 @@ show_quota() {
 }
 
 show_plan() {
+  local key_goes="$PWD/.env 에 적는다"
+  [ -z "$seal" ] || key_goes="$seal 로 잠가 화면에 찍는다"
   cat <<TEXT
 만들 것 ($AWS_REGION)
   S3 버킷      open-pickle-media-<계정 번호>: 맡긴 사진과 그림을 잠시 둔다. 서버가 바로 지우고, 남은 것도 3일 뒤 지워진다
   그림 서버    $endpoint: $instance 에 $model
   켜고 끄기    그림을 맡기면 1대를 켜고, 마지막 그림 $keep_warm분 뒤 0대로 줄인다
   IAM 역할     $role: 그림 서버가 그 버킷과 자기 로그만 쓴다
-  IAM 사용자   $user: Open Pickle 서버가 그림을 맡기고 받기만 한다. 열쇠는 $PWD/.env 에 적는다
+  IAM 사용자   $user: Open Pickle 서버가 그림을 맡기고 받기만 한다. 열쇠는 $key_goes
   예산 알림    $budget_name: 계정 전체가 한 달 \$$budget 의 50%, 80%, 100% 를 쓰면 메일을 보낸다. 크레딧으로 낸 것도 센다
   로그         $logs: 14일 뒤 지워진다
 
@@ -192,6 +185,19 @@ make_budget() {
   }" --notifications-with-subscribers "[$alerts]"
 }
 
+# 방금 만든 IAM 역할이 AWS 에 퍼질 때까지 2분쯤 다시 한다.
+make_model() {
+  local left=12
+  until aws sagemaker create-model --model-name "$1" \
+    --execution-role-arn "arn:aws:iam::$account:role/$role" \
+    --primary-container "{\"Image\": \"$container\", \"Environment\": {\"SM_VLLM_MODEL\": \"$model\"}}" >/dev/null; do
+    left=$((left - 1))
+    [ "$left" -gt 0 ] || return 1
+    echo "  10초 뒤 다시 합니다"
+    sleep 10
+  done
+}
+
 make_role() {
   echo "IAM 역할"
   local found trust
@@ -233,18 +239,16 @@ make_image_server() {
   aws logs put-retention-policy --log-group-name "$logs" --retention-in-days 14
 
   found=$(find_endpoint)
-  if [ -n "$found" ] && [ "$found" != Failed ]; then
+  if [ -n "$found" ] && [ "$found" != Failed ] && [ "$found" != Deleting ]; then
     config=$(names sagemaker describe-endpoint --endpoint-name "$endpoint" --query EndpointConfigName)
   fi
   trap turn_off EXIT
   if [ "$config" = "$name" ]; then
-    echo "그림 서버는 그대로 둡니다"
+    echo "그림 서버는 전에 만든 것을 그대로 씁니다"
   else
     drop_image_server
-    echo "그림 서버"
-    again 12 aws sagemaker create-model --model-name "$name" \
-      --execution-role-arn "arn:aws:iam::$account:role/$role" \
-      --primary-container "{\"Image\": \"$container\", \"Environment\": {\"SM_VLLM_MODEL\": \"$model\"}}" >/dev/null
+    echo "그림 서버를 켭니다. 약 10분 걸리고 길면 30분입니다"
+    make_model "$name"
     aws sagemaker create-endpoint-config --endpoint-config-name "$name" \
       --production-variants "[{
         \"VariantName\": \"main\", \"ModelName\": \"$name\", \"InstanceType\": \"$instance\", \"InitialInstanceCount\": 1,
@@ -256,12 +260,8 @@ make_image_server() {
         \"ClientConfig\": {\"MaxConcurrentInvocationsPerInstance\": 1}
       }" >/dev/null
     aws sagemaker create-endpoint --endpoint-name "$endpoint" --endpoint-config-name "$name" >/dev/null
-    echo "  켜질 때까지 기다립니다. 약 10분 걸리고 길면 30분입니다"
   fi
-  if ! aws sagemaker wait endpoint-in-service --endpoint-name "$endpoint"; then
-    names sagemaker describe-endpoint --endpoint-name "$endpoint" --query FailureReason >&2
-    exit 1
-  fi
+  wait_until_on
 
   echo "켜고 끄기"
   aws application-autoscaling register-scalable-target "${scaling[@]}" --min-capacity 0 --max-capacity 1 >/dev/null
@@ -275,12 +275,32 @@ make_image_server() {
     --evaluation-periods 1 --treat-missing-data notBreaching
 }
 
+# 켜지거나 켜지 못할 때까지 30초마다 한 줄씩 적는다. 너무 오래 걸리면 AWS 가 Failed 로 끝낸다.
+wait_until_on() {
+  local status began=$SECONDS
+  while :; do
+    status=$(find_endpoint)
+    case "$status" in
+      InService) return ;;
+      Creating | Updating | SystemUpdating) echo "  켜는 중, $(((SECONDS - began) / 60))분 지남" ;;
+      *)
+        names sagemaker describe-endpoint --endpoint-name "$endpoint" --query FailureReason >&2
+        return 1
+        ;;
+    esac
+    sleep 30
+  done
+}
+
 # 켜고 끄기를 정하지 못한 채 끝나면 GPU 가 계속 켜져 있으므로 그림 서버를 지운다.
+# 창이 닫혀 끝나는 중이면 글을 적을 수 없고 신호가 또 온다. 그래도 멈추지 않는다.
 turn_off() {
   local found
   trap - EXIT
+  trap '' HUP INT TERM PIPE
+  set +e
   echo "끝까지 하지 못해 그림 서버를 지웁니다. 끄지 말고 기다려 주세요" >&2
-  drop_image_server || true
+  drop_image_server
   if found=$(find_endpoint) && [ -z "$found" ]; then
     echo "지웠습니다. 까닭을 고친 뒤 다시 돌리면 됩니다" >&2
   else
@@ -340,16 +360,23 @@ make_user() {
   done
   read -r key secret < <(aws iam create-access-key --user-name "$user" \
     --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
+  if [ -n "$seal" ]; then
+    echo "끝났습니다. 아래를 BEGIN 과 END 줄까지 그대로 옮겨 서버에서 푸세요. 받지 못했으면 --new-key 로 다시 만드세요"
+    all_settings "$key" "$secret" | openssl cms -encrypt -aes-256-cbc -outform PEM -recip "$seal"
+    return
+  fi
   (
     umask 077
     rm -f .env
-    {
-      echo "OPEN_PICKLE_AWS_ACCESS_KEY_ID=$key"
-      echo "OPEN_PICKLE_AWS_SECRET_ACCESS_KEY=$secret"
-      settings
-    } >.env
+    all_settings "$key" "$secret" >.env
   )
   echo "끝났습니다. $PWD/.env 의 줄을 서버의 .env 에 옮겨 적고 서버를 다시 켠 뒤 이 파일은 지우세요"
+}
+
+all_settings() {
+  echo "OPEN_PICKLE_AWS_ACCESS_KEY_ID=$1"
+  echo "OPEN_PICKLE_AWS_SECRET_ACCESS_KEY=$2"
+  settings
 }
 
 settings() {
@@ -368,12 +395,7 @@ drop_image_server() {
   if [ -n "$found" ]; then
     aws application-autoscaling deregister-scalable-target "${scaling[@]}"
   fi
-  found=$(find_endpoint)
-  if [ -n "$found" ]; then
-    # 켜지거나 줄어드는 중에는 AWS 가 지우기를 받지 않을 수 있다.
-    again 180 aws sagemaker delete-endpoint --endpoint-name "$endpoint"
-    aws sagemaker wait endpoint-deleted --endpoint-name "$endpoint"
-  fi
+  drop_endpoint
   found=$(names sagemaker list-endpoint-configs --name-contains "$endpoint-" --query 'EndpointConfigs[].EndpointConfigName')
   for name in $found; do
     aws sagemaker delete-endpoint-config --endpoint-config-name "$name"
@@ -382,6 +404,19 @@ drop_image_server() {
   for name in $found; do
     aws sagemaker delete-model --model-name "$name"
   done
+}
+
+# 켜지거나 줄어드는 중에는 AWS 가 지우기를 받지 않을 수 있어, 사라질 때까지 30분쯤 다시 한다.
+drop_endpoint() {
+  local found left=180
+  while [ "$left" -gt 0 ]; do
+    found=$(find_endpoint) || return
+    [ -n "$found" ] || return 0
+    [ "$found" = Deleting ] || aws sagemaker delete-endpoint --endpoint-name "$endpoint" || true
+    left=$((left - 1))
+    sleep 10
+  done
+  return 1
 }
 
 drop_budget() {

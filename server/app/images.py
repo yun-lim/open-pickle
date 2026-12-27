@@ -9,6 +9,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -56,6 +57,11 @@ POLL_SECONDS = 5.0
 SENT = "image.sent"
 DONE = "image.done"
 
+MEDIA_ASKED = re.compile(
+    "그림|그려|그리기|이미지|사진|일러스트|로고|포스터|배너|썸네일|영상|비디오|애니메이션"
+    "|image|picture|photo|logo|video",
+    re.IGNORECASE,
+)
 NOT_LINKED = (
     "그림과 영상 만들기는 아직 연결되지 않았다. 부탁받으면 아직 연결되지 않아 만들 수 없다고 말하고, "
     "글자로 그리거나 다른 파일로 대신하지 않는다."
@@ -68,8 +74,13 @@ class ImageFailed(Exception):
     """그림을 받지 못했다. 메시지는 사용자에게 그대로 보여 준다."""
 
 
-def media_rule(linked: bool, here: bool) -> str:
-    """그림과 영상을 부탁받았을 때 할 말. linked 는 서버에 연결했는지, here 는 지금 쓸 수 있는지이다."""
+def media_rule(said: str, linked: bool, here: bool) -> str:
+    """그림과 영상을 부탁받았을 때 할 말. linked 는 서버에 연결했는지, here 는 지금 쓸 수 있는지이다.
+
+    모든 요청이 길어지지 않게 그런 말(said)을 했을 때만 돌려준다.
+    """
+    if not MEDIA_ASKED.search(said):
+        return ""
     if not linked:
         return NOT_LINKED
     return NO_VIDEO if here else f"{ONLY_IN_CHAT} {NO_VIDEO}"
