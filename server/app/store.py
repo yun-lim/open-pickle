@@ -282,6 +282,10 @@ class Store(Protocol):
 
     async def list_audit(self) -> list[dict[str, Any]]: ...
 
+    async def changed_anything(self, task_id: str) -> bool:
+        """그 태스크에서 등록, 전송, 저장처럼 무언가를 바꾼 툴이 성공했는지 감사 로그에서 찾는다."""
+        ...
+
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         """감사 로그에 남은 (볼트 항목 id, 필드, 마지막으로 입력한 시각). 지운 항목도 들어 있다."""
         ...
@@ -411,6 +415,14 @@ class InMemoryStore:
 
     async def list_audit(self) -> list[dict[str, Any]]:
         return list(self.audit_log)
+
+    async def changed_anything(self, task_id: str) -> bool:
+        return any(
+            entry["detail"].get("ok")
+            and entry["detail"].get("changed", "approval_id" in entry["detail"])
+            for entry in self.audit_log
+            if entry["action"] == "tool.executed" and entry["target"] == task_id
+        )
 
     async def list_vault_injections(self) -> list[tuple[str, str, datetime]]:
         latest = {

@@ -47,6 +47,11 @@ def assess_risk(tool: Tool, arguments: dict[str, Any]) -> RiskLevel:
         return RiskLevel.HIGH
 
 
+def changes_something(tool: Tool, risk: RiskLevel) -> bool:
+    """성공하면 등록, 전송, 저장처럼 무언가를 바꾸는 실행인지. risk 는 읽은 글 때문에 올리기 전의 위험도이다."""
+    return tool.changes or risk is not RiskLevel.LOW
+
+
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
     return max(risk, floor, key=RISK_ORDER.index)
 
@@ -63,6 +68,8 @@ async def execute_approved(
     if approval is None:
         raise RuntimeError(f"approval {approval_id} is not approved or was already executed")
     name = tool.spec.name
+    # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
+    changes = changes_something(tool, assess_risk(tool, approval.arguments))
     try:
         try:
             async with asyncio.timeout(timeout):
@@ -71,7 +78,7 @@ async def execute_approved(
             await store.finish_execution(approval_id, "failed")
             return ToolOutcome(name, False, str(exc), approval_id)
         await store.finish_execution(approval_id, "succeeded")
-        return ToolOutcome(name, True, content, approval_id)
+        return ToolOutcome(name, True, content, approval_id, changed=changes)
     except Exception as exc:
         logger.exception("approved tool outcome unknown: %s", name)
         with suppress(Exception):

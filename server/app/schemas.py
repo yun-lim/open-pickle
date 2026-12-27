@@ -120,9 +120,6 @@ class ChatMessageRequest(APIModel):
         max_length=MAX_MESSAGE_FILES,
         description="POST /api/v1/files 로 올린 파일. 한 파일은 한 메시지에만 붙인다",
     )
-    spoken: bool = Field(
-        default=False, description="말로 물었고 답을 소리로 듣는다. 답이 짧고 듣기 쉬운 글이 된다"
-    )
     stream: bool = True
 
     @model_validator(mode="after")
@@ -595,7 +592,6 @@ class WsClientMessage(APIModel):
     # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
     text: str | None = Field(default=None, max_length=8000)
     file_ids: list[str] = Field(default_factory=list, max_length=MAX_MESSAGE_FILES)
-    spoken: bool = False
     approval_id: str | None = None
     decision: Literal["approve", "reject"] | None = None
     note: str | None = None

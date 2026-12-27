@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail       JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 
 -- 기기에서 올라온 알림 (사용자가 허용한 것만)
 CREATE TABLE IF NOT EXISTS device_notifications (

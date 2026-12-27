@@ -85,6 +85,24 @@ def test_links_are_compared_with_what_was_read():
         "https://a.kr/x_(1)",
         "https://b.kr/y",
     ]
+    assert find_addresses("[글](https://a.kr/x)에서 (https://b.kr/y_(2))의 표를") == [
+        "https://a.kr/x",
+        "https://b.kr/y_(2)",
+    ]
+
+
+def test_a_front_page_is_not_a_source_unless_that_site_was_read():
+    known = KnownAddresses()
+    known.add_text("https://www.law.go.kr/법령/민법")
+    assert not find_doubts("신청은 https://www.gov.kr 에서 합니다.", False, known)
+    assert find_doubts("출처: 식약처 (https://nedrug.mfds.go.kr)", False, known).links == (
+        "https://nedrug.mfds.go.kr",
+    )
+    assert not find_doubts("근거: https://www.law.go.kr", False, known)
+    for listed in ("출처:\n- {}", "**근거**\n\n1. 식약처 {}", "출처\n{}\n", "출처:\n> - {}"):
+        answer = listed.format("https://nedrug.mfds.go.kr")
+        assert find_doubts(answer, False, known).links == ("https://nedrug.mfds.go.kr",)
+    assert not find_doubts("출처: 법령\n신청은 https://www.gov.kr 에서 합니다.", False, known)
 
 
 def test_a_false_claim_is_rewritten_before_it_is_kept(deepseek):  # noqa: F811

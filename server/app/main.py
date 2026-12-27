@@ -340,14 +340,6 @@ def _ws_error(code: str, message: str) -> dict[str, Any]:
 
 # REST ChatMessageRequest.text 와 같은 WS chat.message 상한 (schemas.WsClientMessage.text)
 WS_TEXT_MAX_LENGTH = 8000
-# 말로 물은 메시지에만 붙인다. 앱은 답의 주소와 표 모양을 읽지 않는다.
-SPOKEN_NOTE = (
-    "이번 메시지는 사용자가 말로 물었고 답을 소리로 듣습니다. 음성 인식이 비슷한 소리로 잘못 옮겼을 수 "
-    "있으니 문맥에 맞게 이해하고, 뜻이 갈려 결과가 달라지면 어떻게 이해했는지 먼저 말하세요. 답은 결론부터 "
-    "세 문장, 200자 안으로 표와 목록 없이 말하듯 쓰세요. 묻는 일에 꼭 필요한 시각, 금액, 조건, 주의할 "
-    "점은 넣고 나머지는 더 물으면 답하세요. 여러 개를 견줄 때는 가장 나은 것과 이유를 말하고 나머지는 "
-    "이름만 덧붙이세요. 근거 주소는 맨 끝에 따로 적고 글자 수에 세지 않습니다."
-)
 APPROVAL_EXPIRED_MESSAGE = "승인 시간이 만료되어 거절되었습니다 (기본 거절)"
 
 
@@ -374,11 +366,8 @@ async def _create_chat_run(
     conversation_id: str | None,
     client_message_id: str | None = None,
     file_ids: list[str] | None = None,
-    spoken: bool = False,
 ) -> s.ChatMessageResponse:
-    response, _ = await _accept_chat(
-        rt, text, conversation_id, client_message_id, file_ids, spoken
-    )
+    response, _ = await _accept_chat(rt, text, conversation_id, client_message_id, file_ids)
     return response
 
 
@@ -388,7 +377,6 @@ async def _accept_chat(
     conversation_id: str | None,
     client_message_id: str | None = None,
     file_ids: list[str] | None = None,
-    spoken: bool = False,
 ) -> tuple[s.ChatMessageResponse, bool]:
     """사용자 메시지를 저장하고 `chat.accepted` 를 알린 뒤 백그라운드 태스크를 시작한다.
 
@@ -448,7 +436,7 @@ async def _accept_chat(
         created_at=created_at,
     )
     await rt.publish("chat.accepted", _chat_accepted(response))
-    rt.spawn(_answer_chat(rt, task_id, conv_id, user_message_id, text, spoken))
+    rt.spawn(_answer_chat(rt, task_id, conv_id, user_message_id, text))
     return response, True
 
 
@@ -476,15 +464,10 @@ async def _existing_chat_response(
 
 
 async def _answer_chat(
-    rt: Runtime,
-    task_id: str,
-    conversation_id: str,
-    user_message_id: str,
-    text: str,
-    spoken: bool,
+    rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
 ) -> None:
     """사용자가 보낸 메시지에 답하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다."""
-    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text, spoken=spoken)
+    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text)
     task = await rt.store.get_task(task_id)
     if task is None or task.status not in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
         return  # 사용자가 거절했거나 승인 시간이 지났다
@@ -507,7 +490,6 @@ async def _run_chat(
     *,
     tools: ToolRegistry | None = None,
     unattended: bool = False,
-    spoken: bool = False,
 ) -> str:
     """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
 
@@ -618,7 +600,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            context="\n\n".join(filter(None, [_today_line(), spoken and SPOKEN_NOTE, memories])),
+            context="\n\n".join(filter(None, [_today_line(), memories])),
             read_untrusted=history.read_untrusted or bool(files),
             known=history.known,
         )
@@ -682,6 +664,9 @@ async def _record_tool(
     detail: dict[str, Any] = {"tool_name": outcome.name, "ok": outcome.ok}
     if outcome.approval_id:
         detail["approval_id"] = outcome.approval_id
+    # 승인받은 실행은 바꾼 것으로 보고, 페이지 읽기처럼 승인받고도 바꾼 것이 없을 때만 따로 적는다.
+    if outcome.ok and outcome.changed != bool(outcome.approval_id):
+        detail["changed"] = outcome.changed
     await rt.store.add_audit("system", "tool.executed", task_id, detail)
     await rt.store.add_message(
         conversation_id, "tool", f"{outcome.name}: {outcome.content}", task_id=task_id
@@ -1516,7 +1501,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         스트리밍 응답(chat.delta)은 `WS /ws/chat` 으로 받는다.
         """
         return await _create_chat_run(
-            rt, body.text, body.conversation_id, body.client_message_id, body.file_ids, body.spoken
+            rt, body.text, body.conversation_id, body.client_message_id, body.file_ids
         )
 
     @app.get("/api/v1/chat/messages", response_model=s.ChatMessageList, tags=["chat"])
@@ -2041,7 +2026,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             message.conversation_id,
                             message.client_message_id,
                             message.file_ids,
-                            message.spoken,
                         )
                     except FileNotAttachable:
                         await websocket.send_json(

@@ -27,7 +27,7 @@
 │  MainActivity ── ChatScreen ──┬─ ChatBubble 목록 (스트리밍)                     │
 │                               ├─ ApprovalCard (승인/거절 터치)                  │
 │                               └─ RuntimeApiClient (OkHttp + kotlinx.serialization)
-│  Voice (휴대폰의 음성 인식과 읽어 주기)                                           │
+│  Voice (휴대폰의 음성 인식으로 받아쓰기)                                          │
 │  BLE 허브 확장 포인트 (AR 글래스 — Week 2)                                       │
 │  ※ 보관하는 비밀: Bearer 페어링 토큰 하나. 모델 키·대화 DB 없음.                    │
 └───────────────┬───────────────────────────────────────────┬──────────────────┘
@@ -63,12 +63,12 @@
 
 ### 3.1 Thin Android APK (`android/`)
 
-- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 말로 묻고 듣기, AR 글래스 BLE 허브.
+- **역할**: 채팅 UI, 스트리밍 표시, 승인 카드(터치 승인/거절), 알림, 받아쓰기, AR 글래스 BLE 허브.
 - **핵심 파일**
   - `MainActivity.kt` — Compose 진입점, 런타임 권한 요청(마이크·알림), `RuntimeApiClient` 생성
   - `data/RuntimeApiClient.kt` — REST(OkHttp) + `/ws/chat` WebSocket(Flow)
   - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태
-  - `ui/Voice.kt` — 휴대폰의 음성 인식으로 듣고(`VoiceInput`), 답을 읽을 글로 바꿔 소리 낸다(`VoiceOutput`)
+  - `ui/Voice.kt` — 휴대폰의 음성 인식으로 말을 글로 옮긴다(`VoiceInput`)
 - **권한(최소)**: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`,
   `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
 - **네트워크 보안**: `network_security_config.xml` — 평문 HTTP 는 `localhost`, `10.0.2.2`, `*.ts.net` 만 허용. 그 외는 HTTPS 강제.
@@ -327,9 +327,15 @@ Runtime: approval.decided_at 기록 → task running → 툴 실행 → chat.com
 
 ### 4.3 음성
 
-말로 묻기는 휴대폰의 음성 인식이 글로 바꾼 뒤 `spoken: true` 로 보낸다. 서버는 그 메시지에만 듣기 좋은 짧은 답을 부탁하고, 앱은 답이 끝나면 주소와 실행 기록을 뺀 글을 소리로 읽는다. 승인은 화면에서만 한다.
+받아쓰기는 휴대폰의 음성 인식이 말을 글로 바꿔 입력 칸에 넣는다. 서버에는 글만 가고, 답도 글로 온다.
 
-아래의 실시간 음성 세션은 아직 스텁이다.
+Android 13부터는 앱이 녹음한 소리를 파이프로 인식기에 넘기고(`EXTRA_AUDIO_SOURCE`), 세션은 파이프를 닫을 때만 끝난다(`EXTRA_SEGMENTED_SESSION`). 쓰는 순서는 다음과 같다.
+
+1. 기본 인식기. 한국어를 받아쓰는 것이 확인됐다.
+2. 기기 안 인식기. 기본 인식기가 소리를 읽지 않거나 인터넷이 없고, `checkRecognitionSupport` 가 한국어 설치를 확인해 줄 때만 쓴다. 글이 되지 않은 소리는 메모리에서 다시 들려준다.
+3. 직접 마이크를 여는 기본 인식기. 끝날 때마다 다시 시작한다.
+
+아래의 실시간 음성 세션(통화)은 V3 에서 만든다(#101). 지금은 스텁이다.
 
 ```text
 App ── POST /api/v1/voice/sessions ──► {session_id, token, relay_websocket_url}

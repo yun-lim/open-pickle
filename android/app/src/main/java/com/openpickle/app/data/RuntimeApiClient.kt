@@ -126,7 +126,6 @@ class RuntimeApiClient(
         @SerialName("client_message_id") val clientMessageId: String? = null,
         val text: String,
         @SerialName("file_ids") val fileIds: List<String> = emptyList(),
-        val spoken: Boolean = false,
         val stream: Boolean = true,
     )
 
@@ -322,7 +321,6 @@ class RuntimeApiClient(
         conversationId: String? = null,
         clientMessageId: String = newClientMessageId(),
         fileIds: List<String> = emptyList(),
-        spoken: Boolean = false,
     ): ChatMessageResponse {
         val payload = json.encodeToString(
             ChatMessageRequest(
@@ -330,7 +328,6 @@ class RuntimeApiClient(
                 clientMessageId = clientMessageId,
                 text = text,
                 fileIds = fileIds,
-                spoken = spoken,
             ),
         )
         val request = authed("/api/v1/chat/messages")
