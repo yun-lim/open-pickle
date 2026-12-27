@@ -93,7 +93,12 @@ def add(target, ok, **more):
         ([add("", False), add("빵", True)], ["⚠️ 할 일 추가: 일부는 하지 못함"]),
         ([add("우유", False), add("빵", False)], ["⚠️ 할 일 추가: 하지 못함"]),
         ([add("우유", False), add("빵", True), add("우유", True)], []),
-        ([add("우유", False), add("우유", True, approval_id="a")], ["✅ 할 일 추가: 승인 후 실행됨"]),
+        # 승인받아 된 것은 이름만 같은 다른 일일 수 있다.
+        (
+            [add("우유", False), add("우유", True, approval_id="a")],
+            ["✅ 할 일 추가: 승인 후 실행됨", "⚠️ 할 일 추가: 일부는 하지 못함"],
+        ),
+        ([look(False), look(True, approval_id="a")], ["✅ 웹 검색: 승인 후 실행됨"]),
         # 됐는지 모르는 것을 다시 했으면 두 번 했을 수 있다.
         (
             [add("우유", False, changed=True), add("우유", True)],
@@ -131,6 +136,9 @@ def test_every_tool_that_changes_something_says_what_it_changes(client):
     tool = client.app.state.runtime.tools.get("create_file")
     assert target_of(tool, '{"content": "a", "name": " 표.csv "}') == "표.csv"
     assert target_of(tool, '{"content": "a"}') == target_of(tool, '{"name": ') == ""
+    # 안내 문구를 바꿔 다시 부탁해도 같은 일이다.
+    tool = client.app.state.runtime.tools.get("browser_ask_user")
+    assert target_of(tool, '{"reason": "로그인해 주세요"}') == ""
 
 
 @pytest.mark.parametrize("where", ["chat", "schedule", "job"])

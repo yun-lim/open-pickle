@@ -61,9 +61,12 @@ def target_of(tool: Tool | None, arguments: str) -> str | None:
     """바꾸는 툴로 하려던 것. 실패한 것을 다시 했는지, 다른 것을 했는지 구분한다. 읽기만 하는 툴이면 None.
 
     꼭 넣어야 하는 첫 인자(제목, 이름, id)로 구분하고, 그것을 읽을 수 없으면 빈 문자열이다.
+    사용자에게 맡기는 툴의 첫 인자는 하려던 일이 아니라 안내 문구라 보지 않는다.
     """
     if tool is None or not (tool.assess or changes_something(tool, tool.risk)):
         return None
+    if tool.waits_for_user:
+        return ""
     required = tool.spec.parameters.get("required") or [""]
     try:
         return str(json.loads(arguments)[required[0]]).strip()
@@ -194,8 +197,13 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
 
     찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐으면 뺀다. 바꾸는 툴은 다른 것이 됐다고
     실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
+    승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
     """
-    last_ok = {(o.name, o.target): n for n, o in enumerate(outcomes) if o.ok}
+    last_ok = {
+        (o.name, o.target): n
+        for n, o in enumerate(outcomes)
+        if o.ok and (o.target is None or not o.approval_id)
+    }
 
     def made_up_for(n: int, o: ToolOutcome) -> bool:
         done = last_ok.get((o.name, o.target))
