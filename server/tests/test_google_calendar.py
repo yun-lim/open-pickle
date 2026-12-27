@@ -366,6 +366,16 @@ def test_the_time_between_events_is_counted_for_the_model(connected, google):
     ]
 
 
+def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_itself(
+    connected, google
+):
+    google.add("출장", "2027-01-18T09:00:00+09:00", "2027-01-19T18:00:00+09:00")
+    google.add("치과", "2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    google.add("치과", "2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-19")["events"]
+    assert [e.get("after_previous") for e in events] == [None, "'출장' 과 시간이 겹침", None]
+
+
 # --- 등록 ---
 
 

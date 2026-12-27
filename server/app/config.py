@@ -157,6 +157,10 @@ class Settings(BaseSettings):
     # 루프가 next_run_at <= now 인 스케줄을 확인하는 주기(초)
     scheduler_poll_seconds: float = Field(default=5.0, ge=0.01, le=3600)
 
+    # 답을 마치고 이만큼 지난 뒤(초) 새로 한 말에서 기억을 고르고 길어진 대화를 요약한다.
+    tidy_enabled: bool = True
+    tidy_delay_seconds: float = Field(default=20.0, ge=0)
+
     # --- CORS ---
     # 브라우저에서 이 API 를 부를 수 있는 웹 주소를 쉼표로 구분해 적는다. Android 앱에는 필요 없다.
     # 비어 있으면 dev 는 모두 허용하고, prod 는 모두 막는다. prod 에서는 * 를 쓸 수 없다.

@@ -42,6 +42,14 @@ CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 
 -- 중복 전송 멱등성: 같은 대화 안에서 client_message_id 당 채팅 요청 1건만 접수한다.
 -- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
+-- 긴 대화를 줄여 둔 요약과, 어디까지 요약하고 기억을 골랐는지
+CREATE TABLE IF NOT EXISTS conversation_notes (
+    conversation_id   TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    summary           TEXT NOT NULL DEFAULT '',
+    summarized_until  TIMESTAMPTZ,
+    learned_until     TIMESTAMPTZ
+);
+
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     client_message_id TEXT NOT NULL,
@@ -176,10 +184,13 @@ CREATE TABLE IF NOT EXISTS schedules (
     id                   TEXT PRIMARY KEY,
     title                TEXT NOT NULL,
     prompt               TEXT NOT NULL,
-    schedule_type        TEXT NOT NULL CHECK (schedule_type IN ('once', 'interval', 'daily')),
+    schedule_type        TEXT NOT NULL CHECK (schedule_type IN (
+                             'once', 'interval', 'daily', 'weekly', 'monthly')),
     run_at               TIMESTAMPTZ,
     interval_seconds     INTEGER CHECK (interval_seconds IS NULL OR interval_seconds >= 1),
     daily_time           TEXT,
+    weekdays             SMALLINT[],
+    month_day            SMALLINT,
     timezone             TEXT NOT NULL DEFAULT 'Asia/Seoul',
     enabled              BOOLEAN NOT NULL DEFAULT true,
     next_run_at          TIMESTAMPTZ,

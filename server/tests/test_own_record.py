@@ -1,8 +1,12 @@
 """비서가 자기가 한 일을 짐작하지 않고 기록에서 답하는지."""
 from __future__ import annotations
 
+from app.router import ToolSpec
+from app.schemas import RiskLevel
+from app.tools.registry import Tool
+
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_runtime import wait_for_task
+from .test_runtime import decide, wait_for_task
 
 
 def record(client):
@@ -50,3 +54,35 @@ def test_the_saved_state_is_counted(make_client):
     text = record(client)
     assert "켜진 스케줄 1개, 꺼진 스케줄 1개" in text and "저장한 기억 1개" in text
     assert "땅콩" not in text
+
+
+def add_tool(client, handler, **options):
+    tool = Tool(ToolSpec("send_mail", "메일을 보낸다"), RiskLevel.HIGH, handler, **options)
+    client.app.state.runtime.tools.register(tool)
+
+
+def test_a_run_that_was_cut_off_is_not_called_never_done(deepseek):  # noqa: F811
+    async def cut_off(_arguments):
+        raise ConnectionError
+
+    client, _ = deepseek([tool_reply("send_mail", "{}")])
+    add_tool(client, cut_off, title="메일 보내기")
+    task_id = chat(client, "메일 보내 줘")["task_id"]
+    decide(client, wait_for_task(client, task_id, "waiting_approval")["approval_id"], "approve")
+    wait_for_task(client, task_id, "failed")
+    text = record(client)
+    assert "- 메일 보내기: 결과 미확인 1번" in text
+    unused = next(line for line in text.splitlines() if line.startswith("[기능은 있지만"))
+    assert "메일 보내기" not in unused
+
+
+def test_what_the_user_turned_down_is_not_a_failure(deepseek):  # noqa: F811
+    async def never(_arguments):
+        raise AssertionError
+
+    client, _ = deepseek([tool_reply("send_mail", "{}"), text_reply("보내지 않았습니다.")])
+    add_tool(client, never, title="메일 보내기", optional=True)
+    task_id = chat(client, "메일 보내 줘")["task_id"]
+    decide(client, wait_for_task(client, task_id, "waiting_approval")["approval_id"], "reject")
+    wait_for_task(client, task_id, "completed")
+    assert "메일 보내기: " not in record(client)

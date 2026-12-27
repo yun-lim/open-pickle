@@ -19,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from calendar import monthrange
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,8 @@ SCHEDULE_TIMING_FIELDS = (
     "run_at",
     "interval_seconds",
     "daily_time",
+    "weekdays",
+    "month_day",
     "timezone",
 )
 SCHEDULE_EDITABLE_FIELDS = (
@@ -50,20 +53,16 @@ SCHEDULE_EDITABLE_FIELDS = (
     "run_at",
     "interval_seconds",
     "daily_time",
+    "weekdays",
+    "month_day",
     "timezone",
     "enabled",
     "silent_if_unchanged",
     "condition",
     "stop_when_met",
 )
-_TYPE_TIMING_FIELDS = ("run_at", "interval_seconds", "daily_time")
-_TYPE_REQUIRED_FIELDS: dict[s.ScheduleType, tuple[str, ...]] = {
-    s.ScheduleType.ONCE: ("run_at",),
-    s.ScheduleType.INTERVAL: ("interval_seconds",),
-    s.ScheduleType.DAILY: ("daily_time",),
-}
 # PATCH 에서 null 로 지울 수 있는 필드. 나머지는 null 이 와도 무시한다.
-_NULLABLE_PATCH_FIELDS = frozenset((*_TYPE_TIMING_FIELDS, "condition"))
+_NULLABLE_PATCH_FIELDS = frozenset((*s.SCHEDULE_TIMING_NAMES, "condition"))
 
 
 def utcnow() -> datetime:
@@ -84,6 +83,14 @@ def parse_daily_time(value: str) -> time:
     return time(hour=int(hour), minute=int(minute))
 
 
+def _runs_on(schedule: s.Schedule | s.ScheduleCreate, day: date) -> bool:
+    if schedule.schedule_type is s.ScheduleType.WEEKLY:
+        return day.weekday() in (schedule.weekdays or ())
+    if schedule.schedule_type is s.ScheduleType.MONTHLY:
+        return day.day == min(schedule.month_day or 1, monthrange(day.year, day.month)[1])
+    return True
+
+
 def compute_next_run_at(
     schedule: s.Schedule | s.ScheduleCreate, now: datetime
 ) -> datetime | None:
@@ -91,7 +98,8 @@ def compute_next_run_at(
 
     - once: run_at 그대로 (이미 지났으면 과거 시각 → 다음 틱에 즉시 실행된다)
     - interval: now + interval_seconds
-    - daily: schedule.timezone 기준으로 now 보다 엄격히 뒤의 다음 HH:MM
+    - daily·weekly·monthly: schedule.timezone 기준으로 now 보다 엄격히 뒤의 다음 HH:MM.
+      monthly 는 그 달에 month_day 가 없으면 말일
     """
     if not schedule.enabled:
         return None
@@ -105,10 +113,13 @@ def compute_next_run_at(
     zone = ZoneInfo(schedule.timezone)
     at = parse_daily_time(schedule.daily_time or "")
     local_now = moment.astimezone(zone)
-    candidate = datetime.combine(local_now.date(), at, tzinfo=zone)
-    if candidate <= local_now:
-        candidate = datetime.combine(local_now.date() + timedelta(days=1), at, tzinfo=zone)
-    return candidate.astimezone(UTC)
+    # 매월 실행도 두 달 안에 다음 날짜가 반드시 있다.
+    for offset in range(63):
+        day = local_now.date() + timedelta(days=offset)
+        candidate = datetime.combine(day, at, tzinfo=zone)
+        if candidate > local_now and _runs_on(schedule, day):
+            return candidate.astimezone(UTC)
+    return None
 
 
 def schedule_validation_message(exc: ValidationError) -> str:
@@ -137,8 +148,8 @@ def merge_schedule_update(
     merged.update(changes)
     new_type = s.ScheduleType(merged["schedule_type"])
     if new_type is not current.schedule_type:
-        required = _TYPE_REQUIRED_FIELDS[new_type]
-        for name in _TYPE_TIMING_FIELDS:
+        required = s.SCHEDULE_TIMING[new_type]
+        for name in s.SCHEDULE_TIMING_NAMES:
             if name not in changes and name not in required:
                 merged[name] = None
     body = s.ScheduleCreate.model_validate(merged)  # 검증 + run_at UTC 정규화

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -14,12 +15,16 @@ from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
+    DELETED_TITLE,
     SCHEDULE_FIELDS,
+    SCHEDULE_TITLE,
     ApprovalAlreadyDecided,
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
+    ConversationNotes,
     CursorNotFound,
+    DeletedConversation,
     ScheduleNotFound,
     ToolUsage,
     conversation_title_from,
@@ -40,10 +45,13 @@ CREATE TABLE IF NOT EXISTS schedules (
     id                   TEXT PRIMARY KEY,
     title                TEXT NOT NULL,
     prompt               TEXT NOT NULL,
-    schedule_type        TEXT NOT NULL CHECK (schedule_type IN ('once', 'interval', 'daily')),
+    schedule_type        TEXT NOT NULL CHECK (schedule_type IN (
+                             'once', 'interval', 'daily', 'weekly', 'monthly')),
     run_at               TIMESTAMPTZ,
     interval_seconds     INTEGER CHECK (interval_seconds IS NULL OR interval_seconds >= 1),
     daily_time           TEXT,
+    weekdays             SMALLINT[],
+    month_day            SMALLINT,
     timezone             TEXT NOT NULL DEFAULT 'Asia/Seoul',
     enabled              BOOLEAN NOT NULL DEFAULT true,
     next_run_at          TIMESTAMPTZ,
@@ -64,7 +72,12 @@ ALTER TABLE schedules
     ADD COLUMN IF NOT EXISTS condition TEXT,
     ADD COLUMN IF NOT EXISTS stop_when_met BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS condition_met BOOLEAN,
-    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false;
+    ADD COLUMN IF NOT EXISTS check_failing BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS weekdays SMALLINT[],
+    ADD COLUMN IF NOT EXISTS month_day SMALLINT,
+    DROP CONSTRAINT IF EXISTS schedules_schedule_type_check,
+    ADD CONSTRAINT schedules_schedule_type_check CHECK (schedule_type IN (
+        'once', 'interval', 'daily', 'weekly', 'monthly'));
 """
 
 
@@ -110,6 +123,12 @@ CREATE TABLE IF NOT EXISTS chat_requests (
     run_id            TEXT NOT NULL,
     created_at        TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (conversation_id, client_message_id)
+);
+CREATE TABLE IF NOT EXISTS conversation_notes (
+    conversation_id   TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    summary           TEXT NOT NULL DEFAULT '',
+    summarized_until  TIMESTAMPTZ,
+    learned_until     TIMESTAMPTZ
 );
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
@@ -214,7 +233,7 @@ class PostgresStore:
                    count(*) FILTER (WHERE detail @> '{"ok": true}') AS ok,
                    count(*) FILTER (WHERE NOT detail @> '{"ok": true}') AS failed,
                    max(created_at) AS last_at
-            FROM audit_log WHERE action = 'tool.executed'
+            FROM audit_log WHERE action = 'tool.executed' AND NOT detail ? 'denied'
             GROUP BY 1 ORDER BY count(*) DESC, 1
             """
         )
@@ -301,12 +320,18 @@ class PostgresStore:
 
     # --- 장기 기억 ---
 
-    async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory:
+    async def add_memory(
+        self, content: str, *, actor: str = "user", said_at: datetime | None = None
+    ) -> s.Memory:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                "INSERT INTO memories (id, content) VALUES ($1, $2) RETURNING *",
+                """
+                INSERT INTO memories (id, content, created_at, updated_at)
+                VALUES ($1, $2, COALESCE($3, now()), COALESCE($3, now())) RETURNING *
+                """,
                 new_id("mem"),
                 content,
+                said_at,
             )
             await _audit(conn, actor, "memory.created", row["id"], {})
         return _memory(row)
@@ -316,16 +341,18 @@ class PostgresStore:
         return [_memory(r) for r in rows]
 
     async def update_memory(
-        self, memory_id: str, content: str, *, actor: str = "user"
+        self, memory_id: str, content: str, *, actor: str = "user", said_at: datetime | None = None
     ) -> s.Memory | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
-                UPDATE memories SET content = $2, embedding = NULL, updated_at = now()
+                UPDATE memories
+                SET content = $2, embedding = NULL, updated_at = COALESCE($3, now())
                 WHERE id = $1 RETURNING *
                 """,
                 memory_id,
                 content,
+                said_at,
             )
             if row is None:
                 return None
@@ -377,8 +404,137 @@ class PostgresStore:
         )
         return conversation_id
 
-    async def delete_conversation(self, conversation_id: str) -> None:
-        await self.pool.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+    async def merge_conversations(self, conversation_id: str) -> int:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO conversations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+                conversation_id,
+            )
+            await conn.execute(
+                """
+                WITH first AS (
+                    SELECT DISTINCT ON (m.conversation_id) m.id, m.role, m.task_id
+                    FROM messages m
+                    WHERE m.conversation_id <> $1 AND EXISTS (
+                        SELECT 1 FROM tasks t
+                        WHERE t.conversation_id = m.conversation_id AND starts_with(t.title, $2)
+                    )
+                    ORDER BY m.conversation_id, m.created_at, m.id
+                )
+                DELETE FROM messages USING first
+                WHERE messages.id = first.id AND first.role = 'user' AND first.task_id IS NULL
+                """,
+                conversation_id,
+                SCHEDULE_TITLE,
+            )
+            for table in ("messages", "tasks", "approvals"):
+                await conn.execute(
+                    f"UPDATE {table} SET conversation_id = $1 WHERE conversation_id <> $1",
+                    conversation_id,
+                )
+            merged = await conn.fetch(
+                "DELETE FROM conversations WHERE id <> $1 RETURNING id", conversation_id
+            )
+            for row in merged:
+                await _audit(conn, "system", "conversation.merged", row["id"], {})
+        return len(merged)
+
+    async def was_merged(self, conversation_id: str) -> bool:
+        return await self.pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM audit_log WHERE target = $1 AND action = $2)",
+            conversation_id,
+            "conversation.merged",
+        )
+
+    async def move_task_messages(self, task_id: str, conversation_id: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE messages SET conversation_id = $2 WHERE task_id = $1 AND role <> 'user'",
+                task_id,
+                conversation_id,
+            )
+            await conn.execute(
+                "UPDATE tasks SET conversation_id = $2 WHERE id = $1", task_id, conversation_id
+            )
+            await conn.execute(
+                "UPDATE approvals SET conversation_id = $2 WHERE task_id = $1",
+                task_id,
+                conversation_id,
+            )
+            await conn.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
+            )
+
+    async def delete_conversation(
+        self, conversation_id: str, *, actor: str = "user"
+    ) -> DeletedConversation | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            exists = await conn.fetchval(
+                "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE", conversation_id
+            )
+            if exists is None:
+                return None
+            # messages·chat_requests 는 conversations 를 따라 CASCADE 로, files 는 messages 를
+            # 따라 CASCADE 로 지워진다. tasks.conversation_id 는 SET NULL 로 남는다.
+            counts = await conn.fetchrow(
+                """
+                SELECT
+                    (SELECT count(*) FROM messages WHERE conversation_id = $1) AS messages,
+                    (SELECT count(*) FROM files f JOIN messages m ON m.id = f.message_id
+                      WHERE m.conversation_id = $1) AS files
+                """,
+                conversation_id,
+            )
+            if actor == "user":
+                # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
+                await conn.execute(
+                    """
+                    DELETE FROM notification_outbox WHERE payload->>'conversation_id' = $1
+                        OR payload->>'task_id' IN (SELECT id FROM tasks WHERE conversation_id = $1)
+                    """,
+                    conversation_id,
+                )
+                await conn.execute(
+                    """
+                    UPDATE tasks SET title = $2, result = NULL, error = NULL
+                    WHERE conversation_id = $1
+                    """,
+                    conversation_id,
+                    DELETED_TITLE,
+                )
+                await conn.execute(
+                    """
+                    UPDATE approvals SET summary = $2, arguments = '{}', decision_note = NULL
+                    WHERE conversation_id = $1
+                    """,
+                    conversation_id,
+                    DELETED_TITLE,
+                )
+            await conn.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
+            deleted = DeletedConversation(messages=counts["messages"], files=counts["files"])
+            await _audit(
+                conn,
+                actor,
+                "conversation.deleted",
+                conversation_id,
+                {"messages": deleted.messages, "files": deleted.files},
+            )
+        return deleted
+
+    async def export_conversation(self, conversation_id: str) -> list[s.ChatMessage]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY created_at, id",
+            conversation_id,
+        )
+        files = await self.pool.fetch(
+            f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
+            " ORDER BY position, created_at, id",
+            [r["id"] for r in rows],
+        )
+        attached: dict[str, list[s.FileInfo]] = {}
+        for file in map(dict, files):
+            attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
+        return [s.ChatMessage(**r, attachments=attached.get(r["id"], [])) for r in rows]
 
     # 대화 목록은 첫 사용자 메시지를 제목으로 쓰고, 마지막으로 메시지가 오간 순서로 돌려준다.
     _CONVERSATION_SELECT = """
@@ -501,8 +657,38 @@ class PostgresStore:
             )
         return s.ChatMessage(**row)
 
+    async def get_notes(self, conversation_id: str) -> ConversationNotes:
+        row = await self.pool.fetchrow(
+            """
+            SELECT summary, summarized_until, learned_until FROM conversation_notes
+            WHERE conversation_id = $1
+            """,
+            conversation_id,
+        )
+        return ConversationNotes(**row) if row else ConversationNotes()
+
+    async def save_notes(self, conversation_id: str, **fields: Any) -> None:
+        names = [f.name for f in dataclass_fields(ConversationNotes) if f.name in fields]
+        places = ", ".join(f"${i}" for i in range(2, len(names) + 2))
+        updates = ", ".join(f"{name} = EXCLUDED.{name}" for name in names)
+        await self.pool.execute(
+            f"""
+            INSERT INTO conversation_notes (conversation_id, {", ".join(names)})
+            VALUES ($1, {places})
+            ON CONFLICT (conversation_id) DO UPDATE SET {updates}
+            """,
+            conversation_id,
+            *(fields[name] for name in names),
+        )
+
     async def list_messages(
-        self, conversation_id: str, limit: int = 100, cursor: str | None = None
+        self,
+        conversation_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+        *,
+        after: datetime | None = None,
+        oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
         before = None
         if cursor is not None:
@@ -513,18 +699,21 @@ class PostgresStore:
             )
             if before is None:
                 raise CursorNotFound(cursor)
+        order = "ASC" if oldest else "DESC"
         rows = await self.pool.fetch(
-            """
+            f"""
             SELECT * FROM messages
             WHERE conversation_id = $1
               AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3))
-            ORDER BY created_at DESC, id DESC
+              AND ($5::timestamptz IS NULL OR created_at > $5)
+            ORDER BY created_at {order}, id {order}
             LIMIT $4
             """,
             conversation_id,
             before,
             cursor,
             limit + 1,
+            after,
         )
         files = await self.pool.fetch(
             f"SELECT message_id, {_FILE_INFO} FROM files WHERE message_id = ANY($1)"
@@ -536,9 +725,9 @@ class PostgresStore:
             attached.setdefault(file.pop("message_id"), []).append(s.FileInfo(**file))
         items = [
             s.ChatMessage(**r, attachments=attached.get(r["id"], []))
-            for r in reversed(rows[:limit])
+            for r in (rows[:limit] if oldest else reversed(rows[:limit]))
         ]
-        return items, items[0].id if len(rows) > limit else None
+        return items, items[0].id if len(rows) > limit and not oldest else None
 
     # --- 파일 ---
 
@@ -912,6 +1101,8 @@ class PostgresStore:
         run_at: datetime | None = None,
         interval_seconds: int | None = None,
         daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        month_day: int | None = None,
         timezone: str = "Asia/Seoul",
         enabled: bool = True,
         silent_if_unchanged: bool = False,
@@ -927,6 +1118,8 @@ class PostgresStore:
             run_at=ensure_utc(run_at) if run_at is not None else None,
             interval_seconds=interval_seconds,
             daily_time=daily_time,
+            weekdays=weekdays,
+            month_day=month_day,
             timezone=timezone,
             enabled=enabled,
             silent_if_unchanged=silent_if_unchanged,
@@ -942,10 +1135,11 @@ class PostgresStore:
             row = await conn.fetchrow(
                 """
                 INSERT INTO schedules (id, title, prompt, schedule_type, run_at,
-                                       interval_seconds, daily_time, timezone, enabled,
-                                       next_run_at, silent_if_unchanged, condition,
-                                       stop_when_met, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                                       interval_seconds, daily_time, weekdays, month_day,
+                                       timezone, enabled, next_run_at, silent_if_unchanged,
+                                       condition, stop_when_met, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                        $16, $17)
                 RETURNING *
                 """,
                 schedule.id,
@@ -955,6 +1149,8 @@ class PostgresStore:
                 schedule.run_at,
                 schedule.interval_seconds,
                 schedule.daily_time,
+                schedule.weekdays,
+                schedule.month_day,
                 schedule.timezone,
                 schedule.enabled,
                 schedule.next_run_at,
