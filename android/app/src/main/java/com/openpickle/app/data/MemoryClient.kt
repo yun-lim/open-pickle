@@ -184,6 +184,19 @@ internal class MemoryClient(
     }
 }
 
+/** 서버가 받는 기억 길이. `server/app/schemas.py` 의 MEMORY_MAX_CHARS 와 같다. */
+internal const val MEMORY_MAX_CHARS = 500
+
+/**
+ * 서버에 보내기 전에 글자 수를 세어, 넘으면 무엇을 고쳐야 하는지 알려 준다.
+ * 서버의 422 는 이유를 글로 주지 않아서, 앱이 먼저 세어 사용자에게 말해 준다.
+ * 글자 수는 서버(Pydantic `max_length`)와 같게 코드 포인트로 센다.
+ */
+internal fun memoryLengthNotice(text: String): String? {
+    val length = text.codePointCount(0, text.length)
+    return if (length > MEMORY_MAX_CHARS) "${MEMORY_MAX_CHARS}자까지 적을 수 있습니다 (지금 ${length}자)" else null
+}
+
 /** 찾기는 기기에서 한다. 앞뒤 공백을 지우고 대소문자를 무시한 부분 일치. */
 internal fun filterMemories(items: List<MemoryItem>, query: String): List<MemoryItem> {
     val needle = query.trim()
