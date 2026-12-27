@@ -128,7 +128,14 @@ from .jobs import (
 )
 from .notes import Notes, recent
 from .postgres_store import PostgresStore
-from .router import ModelRouter, ProviderError, ToolSpec, build_default_router
+from .router import (
+    ModelRouter,
+    ProviderError,
+    ToolSpec,
+    Work,
+    build_default_router,
+    working_on,
+)
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
 from .store import (
     MAIN_CONVERSATION_ID,
@@ -208,6 +215,8 @@ NO_STORE = {"Cache-Control": "no-store"}
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
+# 맡긴 일이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
+STORE_RETRY_SECONDS = 5.0
 
 
 @dataclass
@@ -1389,6 +1398,7 @@ async def _run_job(rt: Runtime, job: Job) -> None:
 
     쓰는 중인 글과 진행 줄이 대화에 섞이지 않게 작업용 대화에서 하고, 결과만 맡긴 대화로 옮긴다.
     """
+    working_on.set(Work.JOB)
     work_id = new_id("conv")
     answer = ""
     try:
@@ -1406,16 +1416,31 @@ async def _run_job(rt: Runtime, job: Job) -> None:
         )
     except Exception:
         logger.exception("background job crashed: %s", job.id)
+        await _wait_for_store(rt, job.id)
     finally:
         # 남겨 두면 다음 맡긴 일이 페이지를 열지 못한다.
         if rt.browser_sessions is not None:
             await rt.browser_sessions.close_conversation(work_id)
-        await rt.store.delete_conversation(work_id, actor="system")
-    task = await rt.store.get_task(job.id)
+        try:
+            await rt.store.delete_conversation(work_id, actor="system")
+        except Exception:
+            # 지우지 못해도 일이 끝난 것은 알린다.
+            logger.exception("could not delete the conversation of a job: %s", job.id)
+    task = await _wait_for_store(rt, job.id)
     if task.status in FINISHED:
         await _notify_job(rt, task, answer, question=job.question)
     else:
         await _fail_job(rt, task, "서버 내부 오류로 처리하지 못했습니다")
+
+
+async def _wait_for_store(rt: Runtime, task_id: str) -> s.Task:
+    """태스크를 읽는다. DB 가 끊겼으면 돌아올 때까지 기다려, 일이 끝나지 않은 채로 남지 않게 한다."""
+    while True:
+        try:
+            return await rt.store.get_task(task_id)
+        except Exception as exc:
+            logger.warning("store is not answering for job %s: %s", task_id, exc)
+        await asyncio.sleep(STORE_RETRY_SECONDS)
 
 
 async def _notify_job(rt: Runtime, task: s.Task, answer: str = "", *, question: str = "") -> None:
@@ -1527,6 +1552,7 @@ async def _finish_schedule_run(
     manual: bool = False,
 ) -> None:
     """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
+    working_on.set(Work.SCHEDULE)
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.

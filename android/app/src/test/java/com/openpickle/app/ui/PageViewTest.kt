@@ -81,6 +81,16 @@ class PageViewTest {
         assertEquals(page, typing.resized(Size(1000f, 1600f), null))
     }
 
+    @Test fun `a page first seen while the keyboard is closing fits once it closes`() {
+        // 버튼이 아직 숨어 있어 처음 잰 칸이 닫은 뒤의 칸보다 크다.
+        val closing = PageView(420, 800).resized(Size(1000f, 1890f), null, typing = true)
+        assertEquals(page, closing.resized(Size(1000f, 1600f), null))
+        // 버튼이 다시 나온 만큼 키보드가 내려가 칸의 크기가 그대로인 때도 같다.
+        assertEquals(page, closing.resized(Size(1000f, 1600f), null, typing = true).resized(Size(1000f, 1600f), null))
+        // 닫은 뒤에는 머리말이 길어져도 그림이 줄지 않는다.
+        assertEquals(page.size, closing.resized(Size(1000f, 1600f), null).resized(Size(1000f, 1560f), null).size)
+    }
+
     @Test fun `one finger taps scrolls or drags`() {
         val from = Offset(500f, 400f)
         assertEquals(HandoverInput.Tap(0.5f, 0.25f), page.input(from, from, null))

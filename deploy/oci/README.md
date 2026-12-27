@@ -42,6 +42,8 @@ OPEN_PICKLE_DEEPSEEK_BASE_URL=https://inference.coralbricks.ai/v1
 OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 ```
 
+모델에는 한 번에 요청 하나만 보내고 나머지는 줄을 세웁니다. 여러 요청을 함께 받는 키면 `OPEN_PICKLE_MODEL_MAX_CONCURRENT=3` 처럼 늘립니다. `0` 은 제한하지 않습니다.
+
 ## Google 연결 (캘린더, Gmail, 할 일)
 
 일정, 메일, 할 일을 다루려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.
@@ -79,7 +81,7 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 
 ### 이전 버전으로 되돌리기
 
-뒤에서 하는 긴 작업(`background` 태스크)이 생긴 버전에서 그 전 버전으로 돌아가면, 옛 서버가 그 태스크를 읽지 못해 켜지지 않거나 채팅이 막힙니다. `deploy/oci` 에서 서버를 멈추고 백업한 뒤 그 태스크를 보통 태스크로 바꾸고 옛 커밋을 설치합니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 다시 최신으로 올릴 때는 `git checkout main` 뒤에 평소처럼 업데이트합니다.
+뒤에서 하는 긴 작업(`background` 태스크)이 생긴 버전에서 그 전 버전으로 돌아가면, 옛 서버가 그 태스크를 읽지 못해 켜지지 않거나 채팅이 막힙니다. `deploy/oci` 에서 서버를 멈추고 백업한 뒤 그 태스크를 보통 태스크로 바꾸고 옛 커밋을 설치합니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 승인을 기다리던 작업만은 옛 서버에서도 승인 카드가 남아, 만료되기 전에 승인하면 그 일이 실행됩니다. 원하지 않으면 거절합니다. 다시 최신으로 올릴 때는 `git checkout main` 뒤에 평소처럼 업데이트합니다.
 
 ```bash
 sudo docker compose stop api

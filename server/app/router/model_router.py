@@ -29,11 +29,13 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from typing import Any
 
 import httpx
 
 from ..config import Settings
+from .line import ModelLine, stepped_aside
 
 logger = logging.getLogger("open_pickle.router")
 
@@ -99,6 +101,8 @@ class ModelRequest:
     max_tokens: int | None = None
     # 모델 서버가 바쁘면 더 오래 기다린다.
     patient: bool = False
+    # 보내기 전에 줄에서 기다리는 동안 멈출 시간 상한
+    clock: asyncio.Timeout | None = None
 
 
 @dataclass
@@ -229,7 +233,8 @@ class DeepSeekProvider(ModelProvider):
                     break
                 await response.aclose()
                 logger.warning("model is busy: HTTP %s", response.status_code)
-                await _sleep(_retry_after(response, delay))
+                async with stepped_aside():
+                    await _sleep(_retry_after(response, delay))
             async with aclosing(response):
                 if response.status_code != 200:
                     raise ProviderError(_describe_status(response.status_code))
@@ -357,6 +362,8 @@ class ModelRouter:
         self._providers = {p.name: p for p in providers}
         self._routing = routing or DEFAULT_ROUTING
         self._usage = {p.name: {"requests": 0, "total_tokens": 0} for p in providers}
+        limit = settings.model_max_concurrent
+        self._lines = {p.name: ModelLine(limit) for p in providers if limit and p.name != "stub"}
 
     @property
     def providers(self) -> list[ModelProvider]:
@@ -400,7 +407,13 @@ class ModelRouter:
             usage["requests"] += 1
             started = False
             try:
-                async with aclosing(provider.stream(request)) as chunks:
+                line = self._lines.get(provider.name)
+                stream = (
+                    line.stream(partial(provider.stream, request), request.clock)
+                    if line is not None
+                    else provider.stream(request)
+                )
+                async with aclosing(stream) as chunks:
                     async for chunk in chunks:
                         started = True
                         if chunk.usage:
