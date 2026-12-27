@@ -786,10 +786,10 @@ index 235598c..a50aa40 100644
          val folder = Files.createTempDirectory("attachments").toFile()
 diff --git a/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
 new file mode 100644
-index 0000000..c8f1931
+index 0000000..625a683
 --- /dev/null
 +++ b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,395 @@
 +package com.openpickle.app.ui
 +
 +import android.content.ComponentName
@@ -798,6 +798,7 @@ index 0000000..c8f1931
 +import android.view.ViewGroup
 +import androidx.activity.ComponentActivity
 +import androidx.activity.compose.setContent
++import androidx.compose.ui.ExperimentalComposeUiApi
 +import androidx.compose.ui.node.RootForTest
 +import androidx.compose.ui.platform.ViewRootForTest
 +import androidx.compose.ui.semantics.SemanticsActions
@@ -851,6 +852,7 @@ index 0000000..c8f1931
 +@ConscryptMode(ConscryptMode.Mode.OFF)
 +@GraphicsMode(GraphicsMode.Mode.LEGACY)
 +@Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
++@OptIn(ExperimentalComposeUiApi::class)
 +class ChatScreenTest {
 +    private val server = ChatServer()
 +    private lateinit var activity: ActivityController<ComponentActivity>

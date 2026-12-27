@@ -24,8 +24,10 @@ jobs:
           cd android
           set +e
           if [ "$WHAT" = as-is ]; then set -- :app:testDebugUnitTest :app:lintDebug; else set -- :app:testDebugUnitTest --tests '*ChatScreenTest*'; fi
+          for _ in 1 2 3; do bash ./gradlew --no-daemon :app:robolectricAndroid > /tmp/log 2>&1 && break; sleep 20; done
           bash ./gradlew --no-daemon "$@" > /tmp/log 2>&1; code=$?
           grep -nE '^e: |FAILED|BUILD|error:|errors?,' /tmp/log | head -60
+          grep -A8 'went wrong' /tmp/log | cut -c1-500
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as E
           n = bad = 0
