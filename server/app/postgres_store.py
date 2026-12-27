@@ -14,6 +14,7 @@ from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
+    DELETED_TITLE,
     SCHEDULE_FIELDS,
     ApprovalAlreadyDecided,
     ApprovalExpired,
@@ -379,6 +380,27 @@ class PostgresStore:
                 """,
                 conversation_id,
             )
+            if actor == "user":
+                await conn.execute(
+                    """
+                    UPDATE tasks SET title = $2, result = NULL, error = NULL
+                    WHERE conversation_id = $1
+                    """,
+                    conversation_id,
+                    DELETED_TITLE,
+                )
+                await conn.execute(
+                    """
+                    UPDATE approvals SET summary = $2, arguments = '{}', decision_note = NULL
+                    WHERE conversation_id = $1
+                    """,
+                    conversation_id,
+                    DELETED_TITLE,
+                )
+                await conn.execute(
+                    "DELETE FROM notification_outbox WHERE payload->>'conversation_id' = $1",
+                    conversation_id,
+                )
             await conn.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
             deleted = DeletedConversation(messages=counts["messages"], files=counts["files"])
             await _audit(

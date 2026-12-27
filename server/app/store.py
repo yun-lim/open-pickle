@@ -59,6 +59,9 @@ class _MemoryConversation:
     updated_at: datetime
 
 
+DELETED_TITLE = "지운 대화"
+
+
 @dataclass(frozen=True)
 class DeletedConversation:
     """delete_conversation 이 지운 메시지·첨부 파일 건수 (감사 로그에는 건수만 남긴다)."""
@@ -132,8 +135,9 @@ class Store(Protocol):
     ) -> DeletedConversation | None:
         """대화와 메시지·첨부 파일을 지운다. 없는 대화면 None.
 
-        태스크는 남기고 conversation_id 연결만 끊는다. 승인(approvals.conversation_id),
-        알림 outbox(payload), 감사 로그는 대화를 가리키는 FK 가 없어 기록이 남는다.
+        태스크는 남기고 conversation_id 연결만 끊는다. 사용자가 지우면 태스크와 승인에 옮겨 적힌
+        질문, 답, 인자를 비우고 그 대화의 알림을 지운다. 종류, 상태, 시각은 이력으로 남는다.
+        알릴 것이 없던 예약 실행을 정리할 때(actor="system")는 결과를 남긴다.
         지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다.
         """
         ...
@@ -557,7 +561,21 @@ class InMemoryStore:
             del self.chat_requests[key]
         for task in self.tasks.values():
             if task.conversation_id == conversation_id:
-                self.tasks[task.id] = task.model_copy(update={"conversation_id": None})
+                blank = {"title": DELETED_TITLE, "result": None, "error": None}
+                self.tasks[task.id] = task.model_copy(
+                    update={"conversation_id": None, **(blank if actor == "user" else {})}
+                )
+        if actor == "user":
+            for approval in self.approvals.values():
+                if approval.conversation_id == conversation_id:
+                    self.approvals[approval.id] = approval.model_copy(
+                        update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
+                    )
+            self.outbox = [
+                item
+                for item in self.outbox
+                if item.payload.get("conversation_id") != conversation_id
+            ]
         deleted = DeletedConversation(messages=len(message_ids), files=files_deleted)
         self._audit(
             actor,

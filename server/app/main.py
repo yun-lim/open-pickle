@@ -1631,7 +1631,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", conversation_id)[:80] or "conversation"
         return Response(
-            content=export.model_dump_json(),
+            content=export.model_dump_json(indent=2),
             media_type="application/json",
             headers={
                 "Content-Disposition": f'attachment; filename="conversation-{safe_id}.json"'
@@ -1648,9 +1648,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         """대화와 메시지·첨부 파일을 지운다. 없는 대화는 404.
 
-        진행 중인 태스크나 대기 중인 승인이 걸린 대화는 409 로 거절한다. 태스크는 남기고
-        연결만 끊고, 승인·알림·감사 기록은 남는다. 지운 건수는 감사 로그
-        `conversation.deleted` 에 개인정보 없이 건수만 남긴다.
+        진행 중인 태스크나 대기 중인 승인이 걸린 대화는 409 로 거절한다. 태스크와 승인은 종류, 상태,
+        시각만 남기고 옮겨 적힌 글을 비우며, 그 대화의 알림은 지운다. 감사 로그
+        `conversation.deleted` 에는 건수만 남긴다.
         """
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")

@@ -227,7 +227,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
   - 기억은 이후 모든 대화에 남으므로, 최근 대화 기록이나 이번 실행에서 외부 글(웹페이지, 지난 대화 검색 결과)을 읽었으면 저장과 수정에 승인을 받는다. 모델이 아니라 `run_agent` 가 강제한다. 외부 글을 읽은 툴 기록이 모델에 보내는 최근 40개 메시지 밖으로 밀려나면 이 표시도 사라진다. 삭제는 항상 승인을 받는다.
   - 검색은 낱말이 글자 그대로 들어 있는지만 본다. 뜻이 비슷한 말은 모델이 여러 낱말을 넣어 보완한다. 임베딩을 쓰는 의미 검색은 아직 없다.
   - 볼트에서 입력한 적이 있는 값은 기억에 저장하지 않는다. 그 밖의 비밀값은 저장하지 말라고 모델에 지시할 뿐이다.
-- **소유·통제**: 대화 단위 삭제·내보내기 서버 API 가 있다 (2026-12-27). `DELETE /api/v1/conversations/{id}` 는 메시지·첨부 파일·`chat_requests` 를 함께 지우고(CASCADE), 태스크 기록은 남기며 `conversation_id` 연결만 끊는다(SET NULL). 승인(`approvals.conversation_id`), 알림 outbox(`payload`), 감사 로그는 대화를 가리키는 FK 가 없어 기록이 남고, 지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다. 진행 중인 태스크나 대기 중인 승인이 걸린 대화는 409 로 거절한다. `GET /api/v1/conversations/{id}/export` 는 메시지를 페이지 제한 없이 전부 시간순으로 담고, 첨부는 메타데이터만 담는다(본문은 `GET /api/v1/files/{id}`). 전체 데이터 export/삭제 API 와 UI 는 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
+- **소유·통제**: 대화 단위 삭제·내보내기 서버 API 가 있다 (2026-12-27). `DELETE /api/v1/conversations/{id}` 는 메시지·첨부 파일·`chat_requests` 를 함께 지우고(CASCADE), 태스크와 승인은 종류·상태·시각만 이력으로 남기고 옮겨 적힌 질문·답·인자를 비운다. 그 대화의 알림(outbox)은 지운다. 지운 건수는 감사 로그 `conversation.deleted` 에 개인정보 없이 건수만 남긴다. 진행 중인 태스크나 대기 중인 승인이 걸린 대화는 409 로 거절한다. `GET /api/v1/conversations/{id}/export` 는 메시지를 페이지 제한 없이 전부 시간순으로 담고, 첨부는 메타데이터만 담는다(본문은 `GET /api/v1/files/{id}`). 전체 데이터 export/삭제 API 와 UI 는 Week 3 에 붙인다. 모든 행은 사용자 DB 안에만 있다.
 - `app/store.py` 의 `Store` 인터페이스를 `InMemoryStore` 와 `PostgresStore`(`app/postgres_store.py`)가 함께 구현하고 `OPEN_PICKLE_STORE` 로 고른다.
 - 재시작하면 대기 중이던 승인은 `expires_at` 까지 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던 태스크는 다시 실행하지 않고 `failed` 로 남긴다. 재시작 뒤 승인되면 모델 대화는 잇지 않고, 승인된 작업만 실행해 결과를 알린다. Postgres 에 연결하지 못하면 런타임은 시작하지 않는다. 이 복구는 런타임 프로세스가 하나라고 전제한다.
 

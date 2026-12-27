@@ -10,11 +10,14 @@
 """
 from __future__ import annotations
 
+import json
+
 from app import schemas as s
 from app.store import CONVERSATION_TITLE_MAX_CHARS
 
+from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_files import attach
-from .test_runtime import wait_for_task
+from .test_runtime import decide, wait_for_task, wait_until_idle
 
 MESSAGE_KEYS = {"id", "conversation_id", "role", "text", "task_id", "created_at", "attachments"}
 
@@ -283,3 +286,39 @@ def test_delete_and_export_validate_and_require_auth(make_client):
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "not_found"
 
+
+
+def test_a_deleted_conversation_leaves_no_words_behind(deepseek):  # noqa: F811
+    schedule = {"title": "진료", "prompt": "비밀 약속", "schedule_type": "once"}
+    arguments = json.dumps({**schedule, "run_at": "2099-01-01T15:00:00+09:00"}, ensure_ascii=False)
+    client, _ = deepseek(
+        [
+            text_reply("비밀 답: 세 시입니다."),
+            tool_reply("create_schedule", arguments),
+            text_reply("비밀 약속을 넣었습니다."),
+            text_reply("다른 대화의 답"),
+        ]
+    )
+    client.post("/api/v1/devices/register", json={"device_id": "phone"})
+    first = chat(client, "비밀 질문: 병원 몇 시였지?")
+    wait_for_task(client, first["task_id"], "completed")
+    second = chat(client, "그 시각에 알려 줘", first["conversation_id"])
+    task = wait_for_task(client, second["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, second["task_id"], "completed")
+    kept = chat(client, "남길 질문")
+    wait_for_task(client, kept["task_id"], "completed")
+
+    outbox = "/api/v1/devices/phone/notifications/outbox"
+
+    def left():
+        paths = ("/api/v1/tasks", f"/api/v1/approvals/{task['approval_id']}", outbox)
+        return "".join(client.get(path).text for path in paths)
+
+    wait_until_idle(client)
+    assert "비밀" in left()
+    assert client.delete(f"/api/v1/conversations/{first['conversation_id']}").status_code == 204
+    assert "비밀" not in left() and "진료" not in left()
+    assert "남길 질문" in left() and "다른 대화의 답" in left()
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert (approval["tool_name"], approval["status"]) == ("create_schedule", "approved")
