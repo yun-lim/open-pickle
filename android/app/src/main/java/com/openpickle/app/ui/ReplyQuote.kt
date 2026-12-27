@@ -63,9 +63,9 @@ internal fun canReply(bubble: ChatBubble): Boolean =
     bubble.createdAt != null && !bubble.isError && bubble.deliveryIssue == null &&
         (bubble.text.isNotBlank() || bubble.attachments.isNotEmpty())
 
-/** 따로 답이 없이 끝난 일인지. 하던 답에 합쳐진 말의 일이 그렇다. */
-internal fun endedWithoutAnswer(bubbles: List<ChatBubble>, task: TaskDto): Boolean =
-    task.status == "completed" && bubbles.none { !it.fromUser && it.taskId == task.id }
+/** 답이 오지 않았는데 끝난 일인지. 하던 답에 합쳐진 말일 수 있다. 합쳐졌다고 이미 들었으면 아니다. */
+internal fun endedWithoutAnswer(bubbles: List<ChatBubble>, task: TaskDto): Boolean = task.status == "completed" &&
+    bubbles.none { it.taskId == task.id && (it.answeredBy != null || !it.fromUser && it.createdAt != null) }
 
 /**
  * 글 위에 한 줄로 보일 인용. 열쇠는 인용을 다는 글의 id 다.

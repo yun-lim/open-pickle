@@ -304,6 +304,15 @@ class RuntimeApiClient(
         val attachments: List<FileDto> = emptyList(),
     )
 
+    /** 하던 답([answeredBy])이 이 말까지 함께 답한다. 이 말의 답은 따로 오지 않는다. */
+    @Serializable
+    data class ChatMergedData(
+        @SerialName("conversation_id") val conversationId: String,
+        @SerialName("task_id") val taskId: String,
+        @SerialName("message_id") val messageId: String,
+        @SerialName("answered_by_task_id") val answeredBy: String,
+    )
+
     @Serializable
     data class ToolStartedData(
         @SerialName("conversation_id") val conversationId: String,

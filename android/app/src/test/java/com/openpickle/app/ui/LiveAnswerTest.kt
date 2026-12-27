@@ -163,6 +163,9 @@ class LiveAnswerTest {
         val history = listOf(saved("q1", "user", 1, "t1"), saved("a1", "assistant", 2, "t1"), saved("q2", "user", 3, "t2"))
         assertEquals(setOf("t2"), unansweredTasks(mergeServerHistory(emptyList(), history).bubbles))
         assertTrue(unansweredTasks(mergeServerHistory(emptyList(), history.take(2)).bubbles).isEmpty())
+        // 마지막 말이 하던 답에 합쳐졌으면 그 답의 태스크를 묻는다.
+        val merged = listOf(saved("q1", "user", 1, "t1"), saved("q2", "user", 2, "t2").copy(answeredBy = "t1"))
+        assertEquals(setOf("t1"), unansweredTasks(mergeServerHistory(emptyList(), merged).bubbles))
     }
 
     @Test

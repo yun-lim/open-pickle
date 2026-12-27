@@ -52,6 +52,7 @@ import com.openpickle.app.data.RuntimeApiClient.ApprovalEventData
 import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
+import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
@@ -156,7 +157,9 @@ internal fun ChatScreen(
     val voiceInput = remember { VoiceInput(context) }
     val inputFocus = remember { FocusRequester() }
     var editDictated by remember { mutableStateOf(false) }
-    var endedWhileSending by remember { mutableStateOf<String?>(null) }
+    val endedTasks = remember { mutableSetOf<String>() }
+    // 연결된 횟수. 보내는 사이 바뀌었으면 그 말의 이벤트를 놓쳤을 수 있다.
+    var sessions by remember { mutableStateOf(0) }
 
     var followLatest by remember { mutableStateOf(true) }
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
@@ -379,7 +382,7 @@ internal fun ChatScreen(
     fun showTask(task: TaskDto, at: Instant) {
         if (task.kind == "background") return
         chatTasks += task.id
-        if (sending && task.status in ENDED) endedWhileSending = task.id
+        if (task.status in ENDED) endedTasks += task.id
         // 답이 끝났으면 "승인 기록됨 · 도구 실행 결과는 별도 확인" 같은 안내는 할 일이 끝났다.
         if (task.status == "completed" || task.status == "failed") clearNotice()
         bubbles = when (task.status) {
@@ -505,7 +508,7 @@ internal fun ChatScreen(
         replyTo: String?,
     ) {
         sending = true
-        endedWhileSending = null
+        val session = sessions
         clearNotice()
         // 처음 보낸 글의 답이 이미 와 있을 때 다시 보내도 줄이 겹치지 않게 매번 새 이름을 쓴다. 화면을 다시 만들면
         // nextLocalId 는 처음부터 세므로 쓰지 않는다. 이름이 같으면 전에 가로로 민 표의 자리를 새 답이 이어받는다.
@@ -522,9 +525,9 @@ internal fun ChatScreen(
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
                 bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt), res.taskId)
                 chatTasks += res.taskId
-                bubbles = bindLive(bubbles, attempt, res.taskId, uptime(), ended = endedWhileSending == res.taskId)
-                // 전에 접수된 글을 다시 보낸 것이면 그 답은 이미 끝났을 수 있다.
-                if (res.status != "queued") scope.launch { syncTasks() }
+                bubbles = bindLive(bubbles, attempt, res.taskId, uptime(), ended = res.taskId in endedTasks)
+                // 전에 접수된 글을 다시 보낸 것이거나 그사이 연결이 끊겼으면 그 답은 이미 끝났을 수 있다.
+                if (res.status != "queued" || sessions != session) scope.launch { syncTasks() }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 // A lost response is not proof the server missed the message. Never replay it here.
@@ -662,6 +665,7 @@ internal fun ChatScreen(
             when (event.type) {
                 "session.ready" -> {
                     online = true
+                    sessions++
                     connection = ConnectionStatus("실시간 연결됨 · 승인 확인 중…", ConnectionTone.Pending)
                     // 끊긴 사이 멈춘 답이 있으면 그 자리에 둔다. 아직 쓰는 중이면 이어서 온다.
                     bubbles = stopWriting(bubbles, bubbles.mapNotNull { it.createdAt }.maxOrNull())
@@ -718,6 +722,17 @@ internal fun ChatScreen(
                             }
                         }
                 }
+                "chat.merged" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ChatMergedData>(data) }
+                        .getOrNull()
+                        ?.let { d ->
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                taskEvents++
+                                endedTasks += d.taskId
+                                bubbles = mergeLive(bubbles, d.taskId, d.messageId, d.answeredBy)
+                            }
+                        }
+                }
                 "task.updated" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<TaskEventData>(data) }
                         .getOrNull()
@@ -725,7 +740,7 @@ internal fun ChatScreen(
                             if (isCurrentConversation(conversationId, d.task.conversationId)) {
                                 taskEvents++
                                 showTask(d.task, serverTime(event.ts) ?: Instant.now())
-                                // 하던 답에 합쳐진 말인지는 저장된 글에 있다.
+                                // chat.merged 를 놓쳤어도 하던 답에 합쳐진 말인지는 저장된 글에 있다.
                                 if (endedWithoutAnswer(bubbles, d.task)) scope.launch { syncHistory() }
                             }
                         }

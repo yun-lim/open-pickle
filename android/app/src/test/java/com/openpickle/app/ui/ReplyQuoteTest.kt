@@ -86,6 +86,9 @@ class ReplyQuoteTest {
         assertTrue(endedWithoutAnswer(bubbles, TaskDto("t2", status = "completed")))
         assertFalse("아직 도는 중", endedWithoutAnswer(bubbles, TaskDto("t2", status = "running")))
         assertFalse("답이 있음", endedWithoutAnswer(bubbles, TaskDto("t1", status = "completed")))
+        assertTrue("받다 만 글은 답이 아님", endedWithoutAnswer(bubbles + answer("a2", "t2").copy(createdAt = null), TaskDto("t2", status = "completed")))
+        val told = listOf(asked("q1", "t1"), asked("q2", "t2", answeredBy = "t1"))
+        assertFalse("합쳐졌다고 이미 들음", endedWithoutAnswer(told, TaskDto("t2", status = "completed")))
     }
 
     @Test
@@ -98,7 +101,9 @@ class ReplyQuoteTest {
     @Test
     fun `서버 기록의 답장과 합쳐진 답을 읽는다`() {
         val merged = ChatMessageDto("q2", "c", "user", "그리고 우산도", taskId = "t2", replyTo = "a0", answeredBy = "t1")
-        val bubble = mergeServerHistory(emptyList(), listOf(merged)).bubbles.single()
+        val received = answer("a2", "t2").copy(createdAt = null)
+        val bubble = mergeServerHistory(listOf(received), listOf(merged)).bubbles.single()
+        assertEquals("받던 글은 버린다", "q2", bubble.id)
         assertEquals("a0" to "t1", bubble.replyTo to bubble.answeredBy)
     }
 }
