@@ -1,16 +1,19 @@
 package com.openpickle.app.data
 
 import java.io.Closeable
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okio.buffer
 import okio.source
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,7 +21,12 @@ import org.junit.Test
 class RuntimeHttpTest {
     private val settings = ConnectionSettings("https://example.test", "fixture-only")
 
-    private class HangUpServer(private val answer: (String) -> Pair<Int, String>) : Closeable {
+    /** [missing] 은 보내겠다고 하고 보내지 않는 바이트 수다. 0 보다 크면 답이 중간에 끊긴다. */
+    private class HangUpServer(
+        private val header: String = "",
+        private val missing: Int = 0,
+        private val answer: (String) -> Pair<Int, String>,
+    ) : Closeable {
         private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
         val port = server.localPort
         val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
@@ -44,7 +52,8 @@ class RuntimeHttpTest {
             requests += request
             val (code, body) = answer(request)
             val bytes = body.toByteArray()
-            socket.getOutputStream().write("HTTP/1.1 $code Fixture\r\nContent-Length: ${bytes.size}\r\n\r\n".toByteArray() + bytes)
+            val head = "HTTP/1.1 $code Fixture\r\n${header}Content-Length: ${bytes.size + missing}\r\n\r\n"
+            socket.getOutputStream().write(head.toByteArray() + bytes)
         }
 
         override fun close() = server.close()
@@ -105,5 +114,50 @@ class RuntimeHttpTest {
             assertEquals("approved", api.decideApproval("apr_1", "approve").approval.status)
         }
         assertEquals(listOf("GET", "POST"), server.requests.map { it.substringBefore(' ') })
+    }
+
+    @Test
+    fun `답이 중간에 끊겨도 기다리지 않고 끝난다`() = HangUpServer(missing = 10) { 201 to "{" }.use { server ->
+        val item = VaultItemInput.create(VaultItemKind.Secret, "fixture", "example.test", mapOf("value" to "fixture"))!!
+        val api = RuntimeApiClient("http://127.0.0.1:${server.port}", settings.apiToken)
+        runBlocking {
+            withTimeout(5_000) {
+                assertEquals(RuntimeReply.NoAnswer, RuntimeHttp(settings, server.client).send("POST", "/a"))
+                assertEquals(VaultSave.Unconfirmed, VaultInputClient(settings.runtimeUrl, settings.apiToken, server.client).save(item))
+                assertEquals(HandoverReply.Unconfirmed, HandoverClient(settings, server.client).finish("a", done = true))
+                assertThrows(IOException::class.java) { runBlocking { api.sendMessage("안녕") } }
+                assertEquals(MemoryWriteResult.Unavailable, MemoryClient(settings, server.client).add("가"))
+            }
+        }
+    }
+
+    @Test
+    fun `서버가 바로 다시 보내라고 해도 쓰기는 한 번만 보낸다`() = HangUpServer(
+        // 끊는다고 알려야 OkHttp 가 새로 연결해 다시 보낸다.
+        header = "Retry-After: 0\r\nConnection: close\r\n",
+    ) { 503 to "" }.use { server ->
+        val memories = MemoryClient(settings, server.client)
+        val schedules = ScheduleListClient(settings, server.client)
+        val google = ConnectorClient(settings, server.client)
+        val body = ScheduleWriteBody(title = "날씨", prompt = "알려 줘", scheduleType = SCHEDULE_DAILY, dailyTime = "09:00", timezone = "Asia/Seoul")
+        runBlocking {
+            memories.add("가")
+            memories.update("m", "나")
+            memories.delete("m")
+            schedules.create(body, emptySet(), emptyList())
+            schedules.setEnabled("s", false)
+            schedules.run("s")
+            schedules.delete("s")
+            google.authorize()
+            google.disconnect()
+        }
+        assertEquals(
+            listOf(
+                "POST /api/v1/memories", "PATCH /api/v1/memories/m", "DELETE /api/v1/memories/m",
+                "POST /api/v1/schedules", "PATCH /api/v1/schedules/s", "POST /api/v1/schedules/s/run", "DELETE /api/v1/schedules/s",
+                "POST /api/v1/connectors/google/authorize", "DELETE /api/v1/connectors/google",
+            ),
+            server.requests.filterNot { it.startsWith("GET") },
+        )
     }
 }
