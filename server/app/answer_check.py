@@ -37,7 +37,7 @@ _PROMISE = re.compile(
 # 여기 적은 주소는 읽고 확인했다는 뜻이다.
 _CITES = re.compile(r"(?:출처|근거)")
 # '출처:' 아래에 주소를 늘어놓은 줄.
-_LISTED = re.compile(r"\s*(?:$|[-*•\[|]|\d+[.)]|https?:)")
+_LISTED = re.compile(r"\s*(?:$|[-*•\[|>]|\d+[.)]|https?:)")
 _OFFER = re.compile(r"원하시면|필요하시면|말씀해|주시면|하시면|되면|할까요|괜찮으시면")
 
 

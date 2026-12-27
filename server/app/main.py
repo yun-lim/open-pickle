@@ -665,7 +665,7 @@ async def _record_tool(
     if outcome.approval_id:
         detail["approval_id"] = outcome.approval_id
     # 승인받은 실행은 바꾼 것으로 보고, 페이지 읽기처럼 승인받고도 바꾼 것이 없을 때만 따로 적는다.
-    if outcome.ok and outcome.changed is not bool(outcome.approval_id):
+    if outcome.ok and outcome.changed != bool(outcome.approval_id):
         detail["changed"] = outcome.changed
     await rt.store.add_audit("system", "tool.executed", task_id, detail)
     await rt.store.add_message(
@@ -1024,9 +1024,7 @@ async def _finish_approval(
             )
             return
         outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
-        outcome = replace(
-            outcome, content=rt.vault.redact(outcome.content), changed=outcome.ok
-        )
+        outcome = replace(outcome, content=rt.vault.redact(outcome.content))
         if not demo:
             await _record_tool(rt, task_id, conversation_id, outcome)
         if not outcome.ok:

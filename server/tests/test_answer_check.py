@@ -99,7 +99,7 @@ def test_a_front_page_is_not_a_source_unless_that_site_was_read():
         "https://nedrug.mfds.go.kr",
     )
     assert not find_doubts("근거: https://www.law.go.kr", False, known)
-    for listed in ("출처:\n- {}", "**근거**\n\n1. 식약처 {}", "출처\n{}\n"):
+    for listed in ("출처:\n- {}", "**근거**\n\n1. 식약처 {}", "출처\n{}\n", "출처:\n> - {}"):
         answer = listed.format("https://nedrug.mfds.go.kr")
         assert find_doubts(answer, False, known).links == ("https://nedrug.mfds.go.kr",)
     assert not find_doubts("출처: 법령\n신청은 https://www.gov.kr 에서 합니다.", False, known)

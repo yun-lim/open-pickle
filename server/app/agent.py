@@ -11,7 +11,14 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .answer_check import Doubts, find_doubts, is_ok, without_unseen
-from .approvals import ApprovalDenied, ReceiptGuard, assess_risk, needs_approval, raise_risk
+from .approvals import (
+    ApprovalDenied,
+    ReceiptGuard,
+    assess_risk,
+    changes_something,
+    needs_approval,
+    raise_risk,
+)
 from .files import with_images
 from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
 from .schemas import RiskLevel
@@ -134,7 +141,7 @@ async def _run_tool(
             return ToolOutcome(call.name, False, str(exc))
     risk = assess_risk(tool, arguments)
     # 같은 툴이라도 인자에 따라 다르고, 실행한 뒤에는 화면이 바뀌어 다시 판단할 수 없다.
-    changes = tool.changes or risk is not RiskLevel.LOW
+    changes = changes_something(tool, risk)
     if read_untrusted:
         url = arguments.get(tool.url_argument or "")
         made_up = tool.url_argument is not None and known.made_up(url)
@@ -167,7 +174,7 @@ async def _run_tool(
         await on_start(tool, arguments)
         outcome = await gate.execute(approval_id, tool, remaining)
         clock.reschedule(deadline)
-        return replace(outcome, changed=outcome.ok and changes)
+        return outcome
 
     await on_start(tool, arguments)
     try:
