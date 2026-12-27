@@ -398,7 +398,8 @@ async def run_agent(
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
-                    if not outcome.changed:
+                    tool = registry.get(call.name)
+                    if tool is not None and not changes_something(tool, tool.risk):
                         looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
