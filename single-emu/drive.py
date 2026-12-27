@@ -248,6 +248,45 @@ def fixes():
     api("POST", "/_reset")
 
 
+def ime(): return "mInputShown=true" in sh("dumpsys", "input_method")
+def type_text(text): click(find(f"^{INPUT}$")); time.sleep(1.5); sh("input", "text", text); time.sleep(1)
+def hide_ime():
+    if ime(): sh("input", "keyevent", "4"); time.sleep(1.2)
+def card_in(found): return any(re.search(CARD, x) for x in seen(found))
+def note_card(name, what):
+    """승인 카드가 보일 때까지 보고, 안 보이면 목록 아래에 있는지도 확인한다."""
+    ok = find(CARD, 12) is not None; time.sleep(3); found = nodes(); late = card_in(found); up = ime(); shot(name); buttons = [box(n) for n in found if n.get("text") in ("거절", "승인")]
+    top_of_input = next((box(n)[1] for n in found if INPUT in label(n)), H); below = None
+    if not late: swipe(.35, .15, 400); below = card_in(nodes()); shot(name + "-pulled")
+    log(what, ok and late and len(buttons) == 2 and all(b[3] <= top_of_input for b in buttons), dict(first=ok, later=late, keyboard=up, buttons=buttons, input=top_of_input, found_below=below, seen=seen(found)[-7:]))
+    for a in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
+    time.sleep(2.5)
+def ask(n): api("POST", "/chat/messages", dict(text=f"!demo-approval 승인 {n}"))
+def seed_chat():
+    api("POST", "/_reset"); now = D.datetime.now(D.timezone.utc)
+    api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"지난 글 {i}", at=(now - D.timedelta(minutes=5 * (70 - i))).isoformat()) for i in range(1, 61)]))
+def keyboard():
+    seed_chat(); fresh(); launch(); find("^지난 글 60$"); hide_ime(); bottom()
+    ask("A"); note_card("80-down", "A. 키보드가 내려가 있을 때 온 승인 카드가 보인다")
+    click(find(f"^{INPUT}$")); time.sleep(2); ask("B"); note_card("81-up", "B. 키보드가 올라와 있을 때 온 승인 카드가 보인다")
+    hide_ime(); type_text("!demo-approval"); click(find("^전송$")); note_card("82-typed", "C. 글을 보내고 키보드를 그대로 두어도 승인 카드가 보인다")
+    hide_ime(); bottom(); ask("D"); find(CARD, 12); time.sleep(1); shot("83-before-keyboard"); click(find(f"^{INPUT}$")); time.sleep(1); note_card("84-raised", "D. 승인 카드가 있을 때 키보드를 올려도 카드가 보인다")
+    hide_ime(); click(find(f"^{INPUT}$")); time.sleep(1.5); home(); launch(); ask("E"); note_card("85-returned", "E. 키보드를 올린 채 나갔다 돌아온 뒤 온 승인 카드가 보인다")
+    hide_ime(); click(find(f"^{INPUT}$")); time.sleep(1.5); home(); hold("approvals"); launch(); ask("F"); find(CARD, 12); shot("86-held"); free("approvals"); note_card("87-freed", "F. 돌아온 뒤 목록이 늦게 와도 승인 카드가 보인다")
+    hide_ime(); bottom()
+def taps():
+    """알림을 여러 번 눌러 앱이 열리지 않는 일이 다시 나는지 본다."""
+    for k in range(1, 9):
+        name = f"알림 {k}"; restart(); i = schedule(name); home(); run_schedule(i); wait_note(name)
+        if k % 2: newer(name)
+        else: time.sleep(8)
+        stamp = sh("date", "+%m-%d_%H:%M:%S.000").strip().replace("_", " "); sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(f"90-shade-{k}"); n = find(f"^{name}$", 20, True); where = box(n) if n is not None else None
+        if n is not None: click(n)
+        shot(f"91-after-tap-{k}"); time.sleep(1.5); sh("cmd", "statusbar", "collapse"); time.sleep(1); ok, found = opened(name, f"92-opened-{k}")
+        lines = [l for l in adb("logcat", "-d", "-b", "events,system,main", "-T", stamp).decode("utf8", "ignore").splitlines() if re.search(r"notification_clicked|notification_action|notification_cancel|START u0|sysui_multi|BAL|Background activity|heads.?up|HeadsUp", l, re.I) and (PKG in l or "BAL" in l or "Heads" in l)]
+        open(f"{OUT}/tap-{k}.log", "w").write("\n".join(lines)); log(f"7. 알림 {k} 을 누르면 그 답이 열린다", ok, dict(where=where, app=bool(found), log=[l[:220] for l in lines][:6]))
+
+
 def looks():
     bottom(); sh("cmd", "uimode", "night", "yes"); time.sleep(4); shot("50-dark"); api("POST", "/chat/messages", dict(text="!demo-approval 어두운 화면 확인")); find(CARD); time.sleep(1); shot("51-dark-approval"); tap("^거절$"); time.sleep(1)
     restart(); 
@@ -261,7 +300,7 @@ def looks():
 W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm", "size"))[-1])
 sh("settings", "put", "system", "accelerometer_rotation", "0"); sh("cmd", "uimode", "night", "no")
 parts = [globals()[n] for n in sys.argv[2:]] or (fixes, old_server, one_chat, history, approvals, during_answer, notices, looks)
-if fixes in parts: target(8000)
+if old_server not in parts: target(8000)
 for part in parts:
     print("==", part.__name__, flush=True)
     try: part()

@@ -184,6 +184,7 @@ internal fun ChatScreen(
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
             rowToHold(visible, listState.isScrollInProgress)?.let { row ->
                 val index = rowIndex(row.key)
+                opLog("hold ${row.key.take(20)} index=$index offset=${row.offset} visible=${visible.map { it.key.take(12) + '@' + it.offset }}")
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
         }
@@ -192,11 +193,18 @@ internal fun ChatScreen(
     LaunchedEffect(listState, lastBubble, tailIndex, followLatest) {
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
             if (height > 0 && lastBubble != null && followLatest && !listState.isScrollInProgress) {
+                opLog("tail index=$tailIndex height=$height")
                 listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
             }
         }
     }
 
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            "layout h=${info.viewportSize.height} total=${info.totalItemsCount} follow=$followLatest scrolling=${listState.isScrollInProgress} pending=${pendingApprovals.size} synced=$approvalsSynced canFwd=${listState.canScrollForward} items=${info.visibleItemsInfo.map { it.key.toString().take(14) + '@' + it.offset + '+' + it.size }}"
+        }.collect { opLog(it) }
+    }
     // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat above.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
     var followBeforeApproval by remember { mutableStateOf(true) }
@@ -218,6 +226,7 @@ internal fun ChatScreen(
             readingBeforeApproval = null
         }
         shownApprovals = pendingApprovals.keys
+        opLog("approvals ${pendingApprovals.keys} arrived=$arrived settled=$settled follow=$followLatest scrolling=${listState.isScrollInProgress}")
         if (arrived) {
             followLatest = false
             snapshotFlow { listState.isScrollInProgress }.first { !it }
@@ -229,8 +238,9 @@ internal fun ChatScreen(
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
             if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
                 val index = rowIndex("$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}")
+                opLog("card index=$index rows=${currentRows.size} pending=${pendingApprovals.size}")
                 if (index >= 0) listState.requestScrollToItem(index)
-            }
+            } else opLog("card already visible")
         } else if (settled) {
             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
             // 승인이 만료되거나 다른 기기에서 처리돼도 읽던 자리를 끌어내리지 않는다.
@@ -812,3 +822,5 @@ internal fun ChatScreen(
 
 /** 마지막 항목보다 큰 값을 주면 LazyColumn 이 목록 끝에서 멈춘다. */
 private const val SCROLL_TO_END = 1_000_000
+
+private fun opLog(text: String) { android.util.Log.d("OPCHAT", text) }
