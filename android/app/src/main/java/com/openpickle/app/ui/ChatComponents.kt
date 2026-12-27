@@ -1,5 +1,6 @@
 package com.openpickle.app.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -108,6 +109,10 @@ internal data class ChatBubble(
     val taskId: String? = null,
     /** 서버 시각으로 이 뒤에 보냈다. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
     val sentAfter: Instant? = null,
+    /** 답을 준비하거나 쓰는 동안의 상태. */
+    val live: LiveAnswer? = null,
+    /** 답을 기다리던 말풍선의 id. 답이 그 자리를 이어받았을 때만 있다. */
+    val slot: String? = null,
 )
 
 /** Rejected 는 서버가 거절한 것, NotSent 는 서버에 닿지 못해 보내지 않은 것, Unconfirmed 는 결과를 모르는 것. */
@@ -196,7 +201,15 @@ internal fun ConnectionStatusLine(status: ConnectionStatus, canRetryNow: Boolean
 }
 
 @Composable
-internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onProblem: (String) -> Unit = {}) {
+internal fun BubbleRow(
+    bubble: ChatBubble,
+    files: AttachmentFiles? = null,
+    link: LiveLink = LiveLink.Online,
+    still: Boolean = false,
+    clock: () -> Long = SystemClock::elapsedRealtime,
+    onToggleSteps: () -> Unit = {},
+    onProblem: (String) -> Unit = {},
+) {
     when {
         bubble.fromUser -> UserBubbleRow(bubble, files, onProblem)
         bubble.isError -> Row(
@@ -211,10 +224,15 @@ internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onPro
                 Text(bubble.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
         }
-        else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
-            SelectionContainer { AssistantReplyText(bubble.text) }
-            if (bubble.attachments.isNotEmpty()) {
-                MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
+        else -> AssistantBubble(
+            bubble.live, written = bubble.text.isNotBlank() || bubble.attachments.isNotEmpty(),
+            link, still, clock, onToggleSteps, Modifier.padding(top = 8.dp),
+        ) {
+            Column {
+                SelectionContainer { AssistantReplyText(bubble.text) }
+                if (bubble.attachments.isNotEmpty()) {
+                    MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
+                }
             }
         }
     }

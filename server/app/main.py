@@ -151,6 +151,8 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.about import ABOUT_NOW, asks_about_app, build_about_tool
+from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
 from .tools.browser_session import (
@@ -176,7 +178,13 @@ from .tools.memory import (
 from .tools.record import NAME as RECORD_NAME
 from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
-from .tools.schedules import SCHEDULING_TOOLS, ConditionCheck, build_schedule_tools, due_now
+from .tools.schedules import (
+    SCHEDULING_TOOLS,
+    ConditionCheck,
+    asked_at,
+    build_schedule_tools,
+    due_now,
+)
 from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
@@ -367,6 +375,9 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(runtime.jobs.tools())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
+    runtime.tools.register(
+        build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
+    )
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -718,20 +729,23 @@ async def _run_chat(
             history.known, history.read_untrusted = origin.known, origin.read_untrusted
         # 맡긴 일은 그 일을 부탁한 메시지에 붙은 파일을 본다.
         files = await rt.store.list_message_files(origin.message_id)
-        content = history.ended + _said_at(utcnow(), text if text.strip() else FILES_ONLY)
+        sent_at = utcnow()
+        asked_at.set(sent_at)
+        content = history.ended + _said_at(sent_at, text if text.strip() else FILES_ONLY)
         if files:
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
-        record = rt.tools.get(RECORD_NAME) if asks_about_itself(text) else None
+        about_itself = [(ABOUT_NAME, ABOUT_NOW)] if asks_about_app(text) else []
+        about_itself += [(RECORD_NAME, RECORD_NOW)] if asks_about_itself(text) else []
         already_read: list[str] = []
-        if record is not None:
-            # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 기록을 지난 답 뒤에 둔다.
+        for name, head in about_itself:
+            # 지난 답이 바로 앞에 있으면 모델은 툴을 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 읽은 것을 지난 답 뒤에 둔다.
             try:
-                now = rt.vault.redact(await record.handler({}))
-                history.messages.append({"role": "system", "content": f"{RECORD_NOW}\n{now}"})
-                already_read.append(RECORD_NAME)
+                read = rt.vault.redact(await rt.tools.get(name).handler({}))
+                history.messages.append({"role": "system", "content": f"{head}\n{read}"})
+                already_read.append(name)
             except Exception:
-                logger.exception("could not read own record")
+                logger.exception("could not read %s", name)
         wants_file = asks_for_file(text if job is None else job.instructions, history.messages)
         history.messages.append({"role": "user", "content": with_images(content, images)})
         if job is None:
