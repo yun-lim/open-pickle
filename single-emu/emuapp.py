@@ -6,6 +6,7 @@ from app.store import MAIN_CONVERSATION_ID as MAIN
 from fastapi import Request
 
 HOLD = os.environ["EMU_DIR"] + "/hold-"
+DELAY = os.environ["EMU_DIR"] + "/delay-ms"  # 스케줄 목록의 답을 이만큼 늦춘다
 CHAT = "/api/v1/chat/messages"
 
 
@@ -40,6 +41,7 @@ class Hold:
         if scope["type"] == "websocket": return "ws"
         if path == CHAT and scope["method"] == "POST": return "post"
         if path == "/api/v1/approvals": return "approvals"
+        if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
         if path.endswith("/messages") and scope["method"] == "GET": return "older" if b"cursor=" in scope["query_string"] else "latest"
 
@@ -48,6 +50,7 @@ class Hold:
         if name is None or (b"x-drive", b"1") in scope["headers"]: return await self.inner(scope, receive, send)
 
         async def wait():
+            if name == "schedules" and os.path.exists(DELAY): await asyncio.sleep(int(open(DELAY).read() or 0) / 1000)
             while os.path.exists(HOLD + name): await asyncio.sleep(.1)
         if name == "ws": await wait(); return await self.inner(scope, receive, send)
 

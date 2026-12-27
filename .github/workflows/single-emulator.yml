@@ -20,14 +20,16 @@ jobs:
           cp -r voice-emu/fakevoice android/fakevoice && echo 'include(":fakevoice")' >> android/settings.gradle.kts
           git status --short -- android server
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :fakevoice:assembleDebug)
-          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/app.apk && cp android/fakevoice/build/outputs/apk/debug/fakevoice-debug.apk built/fake.apk && cp single-emu/tls.pem single-emu/tls.key built/
+          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk
+          if [ -s single-emu/fix.patch ]; then git apply --verbose single-emu/fix.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug); fi
+          cp android/app/build/outputs/apk/debug/app-debug.apk built/app.apk && cp android/fakevoice/build/outputs/apk/debug/fakevoice-debug.apk built/fake.apk && cp single-emu/tls.pem single-emu/tls.key built/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: {fail-fast: false, matrix: {group: [chat, approvals, notices, handover, sheets, voice]}}
+    strategy: {fail-fast: false, matrix: {group: [chat, approvals, notices, handover, sheets, voice, finish, race-now, race-fixed]}}
     name: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -42,7 +44,7 @@ jobs:
         run: |
           bash single-emu/use-ref.sh
           pip install --quiet aiohttp pillow || pip install --quiet --break-system-packages aiohttp pillow
-          cp built/app.apk built/fake.apk voice-emu/ && cp built/app.apk built/tls.pem built/tls.key single-emu/
+          cp built/app.apk built/fake.apk voice-emu/ && cp built/app.apk built/plain.apk built/tls.pem built/tls.key single-emu/ && cp built/app.apk built/tls.pem built/tls.key hov-emu/
           python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "./server[browser]" && /tmp/v/bin/pip uninstall -q -y open-pickle-runtime || true
           case "$GROUP" in
             voice)
@@ -50,6 +52,7 @@ jobs:
               (cd server && OPEN_PICKLE_API_TOKEN=att-smoke-token-0123456789 DEEPSEEK_API_KEY=fake OPEN_PICKLE_DEEPSEEK_BASE_URL=http://127.0.0.1:9000 OPEN_PICKLE_TIDY_ENABLED=false PYTHONPATH=../voice-emu:. OPEN_PICKLE_STORE=memory OPEN_PICKLE_EVENT_BUS=memory nohup /tmp/v/bin/python -m uvicorn emuapp:app --port 8000 --timeout-keep-alive 330 > ../voice-emu/server.log 2>&1 &)
               for _ in $(seq 60); do curl -sf http://127.0.0.1:8000/health && break; sleep 2; done ;;
             chat) git worktree add --detach /tmp/old 458dcaa && OPEN_PICKLE_MODEL_MAX_CONCURRENT=2 bash single-emu/serve.sh /tmp/v/bin/python /tmp/old ;;
+            finish) /tmp/v/bin/pip install -q uvicorn starlette websockets; exit 0 ;;
             handover) /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; EMU_SHOP=1 bash single-emu/serve.sh /tmp/v/bin/python ;;
             *) bash single-emu/serve.sh /tmp/v/bin/python ;;
           esac
@@ -65,7 +68,7 @@ jobs:
           script: bash single-emu/run.sh ${{ matrix.group }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'full-${{ matrix.group }}', path: "${{ matrix.group == 'voice' && 'voice-emu/out' || 'single-emu/out' }}", retention-days: 7}
+        with: {name: 'full-${{ matrix.group }}', path: "${{ matrix.group == 'voice' && 'voice-emu/out' || matrix.group == 'finish' && 'hov-emu/out' || 'single-emu/out' }}", retention-days: 7}
   summary:
     needs: emulator
     if: always()

@@ -34,6 +34,12 @@ def black(name):
     marked = [bool(re.search(r"fl=[^\n]*\bSECURE\b", x)) for x in ours]; return any(marked), dict(secure=marked, brightness=part.getextrema())
 
 
+def connection():
+    """서버 연결 창에서 주소를 고치고 저장을 손가락으로 누른다."""
+    stored = lambda: re.search(r'name="runtime_url">([^<]*)', sh("run-as", PKG, "cat", "shared_prefs/connection.xml"))[1]
+    fresh(); launch(); find("^실시간 연결됨$", 30); tap("^서버 연결 설정$"); time.sleep(2); before = stored(); fill(0, "http://127.0.0.1:8001", clear=len(before)); s = seen(); shot("s01-settings"); log("서버 연결: 새 주소를 쓸 수 있다", has(s, "http://127.0.0.1:8001") and before == APP_URL, (before, s))
+    tap("^저장$"); time.sleep(4); ok = find("^실시간 연결됨$", 30) is not None; s = seen(); shot("s02-saved"); log("서버 연결: 저장을 누르면 새 주소로 저장되고 이어진다", stored() == "http://127.0.0.1:8001" and ok and "서버 연결" not in s, (stored(), s))
+
 def memory():
     saved = lambda: [m["content"] for m in api("GET", "/memories")["items"]]
     fresh(); launch(); sheet("기억 관리"); s = seen(); shot("a01-memory-empty"); log("기억: 비어 있으면 없다고 보인다", has(s, "저장된 기억이 없습니다"), s); tap("^닫기$")

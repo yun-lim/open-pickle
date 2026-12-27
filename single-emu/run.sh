@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # run.sh <묶음>. 묶음 하나를 에뮬레이터 하나에서 돌리고 결과를 out/ 에 남긴다.
-cd "$(dirname "$0")"; GROUP="$1"; [ "$GROUP" = voice ] && cd ../voice-emu; mkdir -p out
+cd "$(dirname "$0")"; GROUP="$1"; [ "$GROUP" = voice ] && cd ../voice-emu; [ "$GROUP" = finish ] && cd ../hov-emu; mkdir -p out
+[ "$GROUP" = race-now ] && cp plain.apk app.apk
 adb wait-for-device; adb shell settings put global window_animation_scale 0; adb shell settings put global hide_error_dialogs 1; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 30
 adb logcat -G 16M; adb logcat -c; adb install -r app.apk
+if [ "$GROUP" = finish ]; then PY=/tmp/v/bin/python bash run.sh; cp out/run.log run.log; adb logcat -d | gzip > out/logcat.txt.gz; exit 0; fi
 case "$GROUP" in
   chat) PARTS="old_server one_chat history during_answer looks fixes" ;;
   approvals) PARTS="keyboard ready approvals" ;;
   notices) PARTS="ready notices taps fingers" ;;
-  sheets) PARTS="memory vault schedules"; export APP_URL=https://localhost:8443 ;;
+  sheets) PARTS="connection memory vault schedules"; export APP_URL=https://localhost:8443 ;;
+  race-now|race-fixed) PARTS="race"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

@@ -1,0 +1,33 @@
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
+index 6bb3b34..e3db0a0 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
+@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.rememberUpdatedState
+ import androidx.compose.runtime.setValue
++import androidx.compose.runtime.snapshotFlow
+ import androidx.compose.runtime.withFrameNanos
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -77,6 +78,7 @@ import com.openpickle.app.R
+ import com.openpickle.app.ui.theme.LocalOpenPickleColors
+ import com.openpickle.app.ui.theme.tabular
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.launch
+ 
+ /** 되돌릴 수 없는 일을 하기 전에 한 번 더 묻는 말과 버튼. */
+@@ -120,6 +122,12 @@ internal fun OpenPickleSheet(
+         skipPartiallyExpanded = true,
+         confirmValueChange = confirmValueChange,
+     )
++    // material3 1.3.1은 시트가 막 다 열린 순간 내용의 높이가 바뀌면 시트를 닫힌 것으로 기억한다. 그러면 다음에
++    // 내용이 바뀔 때 시트가 화면 밖으로 사라지고 빈 창만 앱을 덮으므로, 열린 것으로 기억할 때까지 다시 연다.
++    LaunchedEffect(sheetState) {
++        snapshotFlow { sheetState.targetValue }.first { it != SheetValue.Hidden }
++        while (!sheetState.isVisible) sheetState.show()
++    }
+     val close: () -> Unit = {
+         if (canDismiss) {
+             scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnDismiss() }

@@ -8,3 +8,5 @@ cut
 hold-*
 out/
 __pycache__/
+delay-ms
+plain.apk
