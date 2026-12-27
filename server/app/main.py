@@ -97,7 +97,12 @@ from .store import (
     new_id,
 )
 from .tools.browser_worker import WebPageReader
-from .tools.memory import asking_message_id, build_memory_tools, memory_block
+from .tools.memory import (
+    VAULT_VALUE_MESSAGE,
+    asking_message_id,
+    build_memory_tools,
+    memory_block,
+)
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import build_schedule_tools
 from .vault import Vault, VaultDisabled, vault_list_tool
@@ -1249,6 +1254,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # --- 장기 기억 ---
 
+    def refuse_vault_values(rt: Runtime, content: str) -> None:
+        if rt.vault.redact(content) != content:
+            raise HTTPException(status_code=422, detail=VAULT_VALUE_MESSAGE)
+
     @app.get("/api/v1/memories", response_model=s.MemoryList, tags=["memory"])
     async def list_memories(rt: RuntimeDep, _: AuthDep = None) -> s.MemoryList:
         return s.MemoryList(items=await rt.store.list_memories())
@@ -1260,12 +1269,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tags=["memory"],
     )
     async def add_memory(body: s.MemoryWrite, rt: RuntimeDep, _: AuthDep = None) -> s.Memory:
+        refuse_vault_values(rt, body.content)
         return await rt.store.add_memory(body.content)
 
     @app.patch("/api/v1/memories/{memory_id}", response_model=s.Memory, tags=["memory"])
     async def update_memory(
         memory_id: str, body: s.MemoryWrite, rt: RuntimeDep, _: AuthDep = None
     ) -> s.Memory:
+        refuse_vault_values(rt, body.content)
         memory = await rt.store.update_memory(memory_id, body.content)
         if memory is None:
             raise HTTPException(status_code=404, detail="memory not found")

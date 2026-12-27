@@ -187,6 +187,32 @@ def test_vault_values_are_not_saved_and_not_sent(deepseek):  # noqa: F811
     assert "볼트에 있는 값" in sent[1]["messages"][-1]["content"]
 
 
+def test_direct_writes_refuse_vault_values_too(make_client):
+    client = make_client(vault_key=KEY)
+    memory = remember(client)
+    inject(client, add(client)["id"])
+    secret = {"content": f"비밀번호는 {PASSWORD} 이다"}
+    for response in (
+        client.post(URL, json=secret),
+        client.patch(f"{URL}/{memory['id']}", json=secret),
+    ):
+        assert response.status_code == 422
+        assert PASSWORD not in response.text
+    assert contents(client) == [FACT]
+
+
+def test_a_memory_changed_while_waiting_for_approval_is_kept(client):
+    memory = remember(client)
+    store = client.app.state.runtime.store
+    client.patch(f"{URL}/{memory['id']}", json={"content": "사용자는 땅콩을 먹을 수 있다"})
+
+    async def forget():
+        return await store.delete_memory(memory["id"], content=FACT)
+
+    assert client.portal.call(forget) is False
+    assert contents(client) == ["사용자는 땅콩을 먹을 수 있다"]
+
+
 def test_memory_block_is_bounded_and_points_to_search(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
     for n in range(12):

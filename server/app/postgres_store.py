@@ -208,10 +208,17 @@ class PostgresStore:
             await _audit(conn, actor, "memory.updated", memory_id, {})
         return _memory(row)
 
-    async def delete_memory(self, memory_id: str, *, actor: str = "user") -> bool:
+    async def delete_memory(
+        self, memory_id: str, *, content: str | None = None, actor: str = "user"
+    ) -> bool:
         async with self.pool.acquire() as conn, conn.transaction():
             deleted = await conn.fetchval(
-                "DELETE FROM memories WHERE id = $1 RETURNING id", memory_id
+                """
+                DELETE FROM memories
+                WHERE id = $1 AND ($2::text IS NULL OR content = $2) RETURNING id
+                """,
+                memory_id,
+                content,
             )
             if deleted is not None:
                 await _audit(conn, actor, "memory.deleted", memory_id, {})

@@ -20,6 +20,7 @@ from .registry import Tool, ToolError
 DISPLAY_ZONE = ZoneInfo("Asia/Seoul")
 # 모든 요청에 붙으므로 상한을 둔다. 넘친 기억은 memory_search 로 찾는다.
 MEMORY_BLOCK_MAX_CHARS = 4_000
+VAULT_VALUE_MESSAGE = "볼트에 있는 값은 기억에 저장할 수 없습니다"
 SEARCH_LIMIT = 8
 SEARCH_MAX_TERMS = 8
 SEARCH_SNIPPET_CHARS = 300
@@ -69,7 +70,7 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
         if not content or len(content) > s.MEMORY_MAX_CHARS:
             raise ToolError(f"content 는 1자 이상 {s.MEMORY_MAX_CHARS}자 이하여야 합니다")
         if redact(content) != content:
-            raise ToolError("볼트에 있는 값은 기억에 저장할 수 없습니다")
+            raise ToolError(VAULT_VALUE_MESSAGE)
         return content
 
     async def save(arguments: dict[str, Any]) -> str:
@@ -88,11 +89,11 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
 
     async def forget(arguments: dict[str, Any]) -> str:
         memory_id, content = str(arguments.get("memory_id")), arguments.get("content")
-        current = {m.id: m.content for m in await store.list_memories()}
-        if current.get(memory_id) != content:
+        # 승인을 기다리는 동안 내용이 바뀌었으면 지우지 않도록 승인한 내용과 함께 지운다.
+        if not isinstance(content, str) or not await store.delete_memory(
+            memory_id, content=content, actor="system"
+        ):
             raise ToolError("memory_id 와 content 가 저장된 기억과 같아야 지울 수 있습니다")
-        if not await store.delete_memory(memory_id, actor="system"):
-            raise ToolError("지울 기억을 찾지 못했습니다")
         return f"지웠습니다: {content}"
 
     async def search(arguments: dict[str, Any]) -> str:

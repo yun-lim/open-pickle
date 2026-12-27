@@ -256,7 +256,11 @@ class Store(Protocol):
         self, memory_id: str, content: str, *, actor: str = "user"
     ) -> s.Memory | None: ...
 
-    async def delete_memory(self, memory_id: str, *, actor: str = "user") -> bool: ...
+    async def delete_memory(
+        self, memory_id: str, *, content: str | None = None, actor: str = "user"
+    ) -> bool:
+        """content 를 주면 저장된 글이 그것과 같을 때만 지운다. 확인과 삭제는 한 번에 한다."""
+        ...
 
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
@@ -391,9 +395,13 @@ class InMemoryStore:
         self._audit(actor, "memory.updated", memory_id, {})
         return memory
 
-    async def delete_memory(self, memory_id: str, *, actor: str = "user") -> bool:
-        if self.memories.pop(memory_id, None) is None:
+    async def delete_memory(
+        self, memory_id: str, *, content: str | None = None, actor: str = "user"
+    ) -> bool:
+        memory = self.memories.get(memory_id)
+        if memory is None or content not in (None, memory.content):
             return False
+        del self.memories[memory_id]
         self._audit(actor, "memory.deleted", memory_id, {})
         return True
 
