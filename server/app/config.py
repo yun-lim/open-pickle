@@ -82,9 +82,13 @@ class Settings(BaseSettings):
     agent_max_same_failures: int = Field(default=3, ge=1)
     # 뒤에서 하는 일 하나의 상한과, 함께 실행할 개수. 넘는 일은 순서를 기다린다.
     job_max_steps: int = Field(default=40, ge=1)
-    job_max_seconds: float = Field(default=900.0, gt=0)
-    job_max_tokens: int = Field(default=1_500_000, ge=1)
+    job_max_seconds: float = Field(default=1800.0, gt=0)
+    job_max_tokens: int = Field(default=4_000_000, ge=1)
     job_max_running: int = Field(default=2, ge=1)
+
+    # 서버를 끌 때 하던 답이 끝나기를 기다리는 시간(초). 못 끝낸 답은 다시 켜질 때 이어서 한다.
+    # deploy/oci/docker-compose.yml 의 stop_grace_period 보다 짧아야 한다.
+    shutdown_wait_seconds: float = Field(default=20.0, ge=0)
 
     # --- 승인 게이트 ---
     approval_ttl_seconds: int = 300
