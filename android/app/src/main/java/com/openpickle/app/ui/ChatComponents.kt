@@ -60,6 +60,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -239,25 +240,33 @@ private fun AssistantReplyText(reply: String) {
     }
 }
 
-private val MinColumnWidth = 76.dp
-
-/** 칸이 화면에 다 들어가지 않으면 가로로 민다. */
+/** 낱말이 칸 안에서 끊기지 않게 하고, 그러면 화면에 다 들어가지 않는 표는 가로로 민다. */
 @Composable
 private fun ReplyTable(rows: List<List<List<ReplySpan>>>) {
-    val weights = remember(rows) {
-        rows.first().indices.map { column ->
-            rows.maxOf { row -> displayWidth(row[column].joinToString("") { it.text }) }.coerceIn(6, 28).toFloat()
-        }
-    }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
     val line = MaterialTheme.colorScheme.outlineVariant
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        Column(Modifier.horizontalScroll(rememberScrollState()).width(maxOf(maxWidth, MinColumnWidth * weights.size))) {
+        val widths = remember(rows, maxWidth, density, style) {
+            fun widest(texts: List<String>) = with(density) {
+                texts.distinct().sortedByDescending(::displayWidth).take(3)
+                    .maxOf { measurer.measure(it, style, softWrap = false).size.width }.toDp().value + 12
+            }
+            val columns = rows.first().indices.map { column -> rows.map { row -> row[column].joinToString("") { it.text } } }
+            columnWidths(
+                words = columns.map { cells -> widest(cells.flatMap { it.split(' ', '\n') }) },
+                lines = columns.map { cells -> widest(cells.flatMap(String::lines)) },
+                available = maxWidth.value,
+            )
+        }
+        Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
             rows.forEachIndexed { index, row ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
                     row.forEachIndexed { column, cell ->
                         Text(
                             replyText(cell),
-                            modifier = Modifier.weight(weights[column]).padding(end = 10.dp),
+                            modifier = Modifier.width(widths[column].dp).padding(end = 10.dp),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = if (index == 0) FontWeight.SemiBold else null,
                             color = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant

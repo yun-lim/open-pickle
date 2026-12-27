@@ -70,6 +70,26 @@ private fun fit(row: List<String>, width: Int): List<String> =
 internal fun displayWidth(text: String): Int =
     text.lines().maxOf { line -> line.length + line.count { it.code >= 0x1100 } }
 
+private const val LONGEST_WORD = 160f
+
+/**
+ * 표의 칸 너비. words 는 칸마다 가장 긴 낱말, lines 는 가장 긴 줄의 너비다.
+ * 낱말이 끊기지 않는 너비를 먼저 주고, 남는 너비는 조금만 더 있으면 한 줄이 되는 칸부터 채운다.
+ */
+internal fun columnWidths(words: List<Float>, lines: List<Float>, available: Float): List<Float> {
+    val least = words.map { minOf(it, LONGEST_WORD) }
+    if (lines.sum() <= available) return lines.map { it * available / lines.sum() }
+    if (least.sum() > available) return least.zip(lines) { word, line -> maxOf(word, minOf(line, LONGEST_WORD)) }
+    val widths = least.toMutableList()
+    var spare = available - least.sum()
+    least.indices.sortedBy { lines[it] - least[it] }.forEachIndexed { done, column ->
+        val more = minOf(lines[column] - least[column], spare / (least.size - done))
+        widths[column] += more
+        spare -= more
+    }
+    return widths
+}
+
 /** 알림처럼 글만 보일 곳에 쓴다. */
 internal fun replyPlainText(text: String): String = parseReplyBlocks(text).mapNotNull { block ->
     when (block) {

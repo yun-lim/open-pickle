@@ -85,6 +85,15 @@ class V1ChatPresentationTest {
         }
     }
 
+    @Test fun `table columns keep words whole and scroll only when they must`() {
+        assertEquals(listOf(120f, 240f), columnWidths(listOf(30f, 60f), listOf(50f, 100f), 360f))
+        // 짧은 칸은 한 줄로 보이고, 긴 설명은 남은 너비에서 줄을 바꾼다.
+        assertEquals(listOf(75f, 285f), columnWidths(listOf(50f, 70f), listOf(75f, 1500f), 360f))
+        assertEquals(listOf(95f, 90f, 175f), columnWidths(listOf(80f, 90f, 60f), listOf(95f, 90f, 900f), 360f))
+        // 낱말을 끊어야만 들어가는 표는 화면보다 넓다. 긴 주소 하나가 표를 끝없이 넓히지는 않는다.
+        assertEquals(listOf(90f, 160f, 160f), columnWidths(listOf(70f, 130f, 700f), listOf(90f, 300f, 700f), 320f))
+    }
+
     @Test fun `a notification shows a table without its drawing characters`() {
         assertEquals(
             "오늘 할 일\n\n시간 · 할 일 · 비고\n09:00 · 수영\n\n끝",
