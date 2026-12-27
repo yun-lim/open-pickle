@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -53,6 +54,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
+import com.openpickle.app.data.RuntimeApiClient.ToolStartedData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
 import com.openpickle.app.data.rememberConversation
@@ -112,6 +114,7 @@ fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
+    var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -226,6 +229,7 @@ fun ChatScreen(
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
+        toolProgress = null
         failedDraft = null
         followLatest = true
         persist(null)
@@ -238,6 +242,7 @@ fun ChatScreen(
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
+        toolProgress = null
         failedDraft = null
         followLatest = true
         persist(
@@ -441,12 +446,14 @@ fun ChatScreen(
                 is ChatConnectionEvent.Retrying -> {
                     approvalsSynced = false
                     canRetryNow = false
+                    toolProgress = null
                     connection = ConnectionStatus("연결 끊김 · ${update.delayMillis / 1_000}초 후 재연결", ConnectionTone.Pending)
                     return@collect
                 }
                 ChatConnectionEvent.Unavailable -> {
                     approvalsSynced = false
                     canRetryNow = true
+                    toolProgress = null
                     connection = ConnectionStatus("연결할 수 없음 · 런타임 연결 설정을 확인하세요", ConnectionTone.Failed)
                     return@collect
                 }
@@ -480,11 +487,22 @@ fun ChatScreen(
                             }
                         }
                 }
+                "tool.started" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ToolStartedData>(data) }
+                        .getOrNull()
+                        ?.let { d ->
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                toolProgress = ToolProgress(d.toolName, d.text)
+                            }
+                        }
+                }
                 "chat.delta" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ChatDeltaData>(data) }
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
+                                // 답이 나오기 시작하면 진행 줄은 할 일이 끝났다.
+                                toolProgress = null
                                 bubbles = if (d.replace) {
                                     finalizeBubble(bubbles, d.messageId, d.delta)
                                 } else {
@@ -501,6 +519,7 @@ fun ChatScreen(
                             if (isCurrentConversation(conversationId, d.conversationId)) {
                                 bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
                                 taskStatus = "답변 수신됨"
+                                toolProgress = null
                             }
                             if (d.taskId == spokenTask) {
                                 spokenTask = null
@@ -513,7 +532,18 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (d.task.conversationId == null || d.task.conversationId == conversationId) {
-                                taskStatus = "태스크 ${d.task.status}"
+                                // 실패·취소로 끝나면 chat.completed 가 오지 않는다. 진행 줄을 남기지 않는다.
+                                if (d.task.status == "completed" || d.task.status == "failed" || d.task.status == "canceled") {
+                                    toolProgress = null
+                                }
+                                taskStatus = when (d.task.status) {
+                                    "completed" -> "답변 수신됨"
+                                    "failed" -> "태스크를 마치지 못했습니다."
+                                    "canceled" -> "태스크가 취소되었습니다."
+                                    "waiting_approval" -> "승인을 기다리는 중입니다."
+                                    "queued" -> "태스크 대기 중…"
+                                    else -> "태스크 실행 중…"
+                                }
                             }
                             if (d.task.id == spokenTask && d.task.status == "failed") {
                                 spokenTask = null
@@ -610,7 +640,17 @@ fun ChatScreen(
             }
         }
 
-        taskStatus?.let { status ->
+        toolProgress?.let { progress ->
+            Text(
+                text = "지금 ${progress.label}",
+                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalOpenPickleColors.current.inkTertiary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (toolProgress == null) taskStatus?.let { status ->
             Text(
                 text = status,
                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 6.dp),
