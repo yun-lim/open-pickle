@@ -68,6 +68,8 @@ internal class VoiceInput(private val context: Context) {
     fun cancel() {
         main.removeCallbacksAndMessages(null)
         listening = null
+        // destroy 만 부르면 마이크를 늦게 놓는 인식기가 있다.
+        recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
     }

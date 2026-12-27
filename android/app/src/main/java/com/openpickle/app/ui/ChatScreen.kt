@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -53,6 +54,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
+import com.openpickle.app.data.RuntimeApiClient.ToolStartedData
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.newClientMessageId
 import com.openpickle.app.data.rememberConversation
@@ -67,6 +69,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 /** 히스토리 복원으로 한 번에 불러오는 메시지 수(서버 상한 500). */
 private const val HISTORY_LIMIT = 200
+private const val PREPARING = "답을 준비하고 있습니다…"
 
 /**
  * 채팅 + 승인 카드 화면 (docs/DESIGN.md v3). 표시 요소는 ChatComponents.kt 에 있다.
@@ -112,6 +115,7 @@ fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     var taskStatus by remember { mutableStateOf<String?>(null) }
+    var toolProgress by remember { mutableStateOf<ToolProgress?>(null) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -226,6 +230,7 @@ fun ChatScreen(
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
+        toolProgress = null
         failedDraft = null
         followLatest = true
         persist(null)
@@ -238,6 +243,7 @@ fun ChatScreen(
         conversationViewVersion++
         bubbles = emptyList()
         taskStatus = null
+        toolProgress = null
         failedDraft = null
         followLatest = true
         persist(
@@ -309,10 +315,10 @@ fun ChatScreen(
                     bubbles = bubbles.map {
                         if (it.id == bubbleId) it.copy(id = res.messageId, deliveryIssue = null) else it
                     }
-                    taskStatus = "태스크 ${res.taskId} 접수됨"
                     conversationId = res.conversationId
+                    val early = completedWhileSending?.takeIf { it.taskId == res.taskId }
+                    if (early == null) taskStatus = PREPARING
                     if (spoken) {
-                        val early = completedWhileSending?.takeIf { it.taskId == res.taskId }
                         if (early == null) spokenTask = res.taskId else voiceOutput.speak(spokenText(early.text))
                     }
                 }
@@ -390,6 +396,7 @@ fun ChatScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
     fun listen() {
+        taskStatus = null
         voiceOutput.stop()
         voiceInput.start()
     }
@@ -441,12 +448,14 @@ fun ChatScreen(
                 is ChatConnectionEvent.Retrying -> {
                     approvalsSynced = false
                     canRetryNow = false
+                    toolProgress = null
                     connection = ConnectionStatus("연결 끊김 · ${update.delayMillis / 1_000}초 후 재연결", ConnectionTone.Pending)
                     return@collect
                 }
                 ChatConnectionEvent.Unavailable -> {
                     approvalsSynced = false
                     canRetryNow = true
+                    toolProgress = null
                     connection = ConnectionStatus("연결할 수 없음 · 런타임 연결 설정을 확인하세요", ConnectionTone.Failed)
                     return@collect
                 }
@@ -476,7 +485,16 @@ fun ChatScreen(
                         ?.let { d ->
                             // 새 대화의 id 는 전송 응답에서만 받는다. 다른 기기가 시작한 대화일 수도 있다.
                             if (isCurrentConversation(conversationId, d.conversationId)) {
-                                taskStatus = "태스크 ${d.taskId} 실행 중…"
+                                taskStatus = PREPARING
+                            }
+                        }
+                }
+                "tool.started" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ToolStartedData>(data) }
+                        .getOrNull()
+                        ?.let { d ->
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                toolProgress = ToolProgress(d.toolName, d.text)
                             }
                         }
                 }
@@ -485,6 +503,8 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (isCurrentConversation(conversationId, d.conversationId)) {
+                                // 답이 나오기 시작하면 진행 줄은 할 일이 끝났다.
+                                toolProgress = null
                                 bubbles = if (d.replace) {
                                     finalizeBubble(bubbles, d.messageId, d.delta)
                                 } else {
@@ -500,7 +520,8 @@ fun ChatScreen(
                             if (sending) completedWhileSending = d
                             if (isCurrentConversation(conversationId, d.conversationId)) {
                                 bubbles = finalizeBubble(bubbles, d.messageId, d.text, d.attachments)
-                                taskStatus = "답변 수신됨"
+                                taskStatus = null
+                                toolProgress = null
                             }
                             if (d.taskId == spokenTask) {
                                 spokenTask = null
@@ -513,7 +534,15 @@ fun ChatScreen(
                         .getOrNull()
                         ?.let { d ->
                             if (d.task.conversationId == null || d.task.conversationId == conversationId) {
-                                taskStatus = "태스크 ${d.task.status}"
+                                // 실패·취소로 끝나면 chat.completed 가 오지 않고, 승인을 기다리는 동안에는 도는 툴이 없다.
+                                if (d.task.status != "queued" && d.task.status != "running") toolProgress = null
+                                taskStatus = when (d.task.status) {
+                                    "completed" -> null
+                                    "failed" -> "답을 끝내지 못했습니다."
+                                    "canceled" -> "하지 않고 멈췄습니다."
+                                    "waiting_approval" -> "승인을 기다리고 있습니다."
+                                    else -> PREPARING
+                                }
                             }
                             if (d.task.id == spokenTask && d.task.status == "failed") {
                                 spokenTask = null
@@ -610,7 +639,17 @@ fun ChatScreen(
             }
         }
 
-        taskStatus?.let { status ->
+        toolProgress?.let { progress ->
+            Text(
+                text = "지금 ${progress.label}",
+                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalOpenPickleColors.current.inkTertiary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (toolProgress == null) taskStatus?.let { status ->
             Text(
                 text = status,
                 modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 6.dp),

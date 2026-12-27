@@ -793,7 +793,6 @@ fun OpenPickleTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Compos
 
 - **시안 단계에서는 저장소 코드 변경 없음** — 이 문서를 추가하기 전까지 Android 코드는 수정하지 않았다.
 - **하단 `NavigationBar` 없음** — 최상위 목적지가 대화 하나(최상위 목적지가 2~3개가 되면 그때 compact `NavigationBar`/expanded `NavigationRail`).
-- **음성 세션 UI 없음** — 포그라운드 알림만 있고 화면 시안은 별도.
 - **다크 시트 3종은 시각화하지 않음** — 토큰(§3.2)은 정의했고 PNG는 라이트 시트만 보여준다.
 - **볼트 시트의 `ModalBottomSheet` securePolicy 지원 여부**는 구현 시 Compose BOM 버전에서 확인 필요(미지원 시 볼트만 기존 AlertDialog 유지).
 - **미리보기 렌더 서체**는 Pretendard(가용 폰트) — 실제 앱은 시스템 기본 서체(`FontFamily.Default`).
