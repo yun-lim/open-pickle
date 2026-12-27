@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import aclosing
+from contextvars import ContextVar
 
 import httpx
 import pytest
@@ -23,21 +24,33 @@ from app.agent import (
     asks_for_file,
 )
 from app.answer_check import UNSEEN
-from app.router import ToolSpec, line
+from app.router import ModelRouter, ToolSpec, line
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
 
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_runtime import decide, wait_for_task, wait_until_idle
 
+# 지금 만드는 답의 시간 상한
+limit: ContextVar[asyncio.Timeout] = ContextVar("limit")
+
+
+@pytest.fixture(autouse=True)
+def _watch_the_limit(monkeypatch):
+    stream = ModelRouter.stream
+
+    def watched(router, request):
+        limit.set(request.clock)
+        return stream(router, request)
+
+    monkeypatch.setattr(ModelRouter, "stream", watched)
+
 
 async def takes(seconds):
-    """실제로 기다리지 않고 루프의 시계를 앞으로 돌린다. 그사이 끝나는 상한은 차례대로 먼저 닿는다."""
-    loop = asyncio.get_running_loop()
-    now = loop.time
-    # 자기 시작한 뒤에 돌려야 이 잠도 바로 끝난다.
-    loop.call_soon(lambda: setattr(loop, "time", lambda: now() + seconds))
-    await asyncio.sleep(seconds)
+    """실제로 기다리지 않고 답의 상한에서 seconds 를 쓴다. 루프의 시계를 돌리면 하던 DB 요청까지 시간을 넘긴다."""
+    clock = limit.get()
+    clock.reschedule(clock.when() - seconds)
+    await asyncio.sleep(0)
 
 
 def registry(search=None):
@@ -396,6 +409,7 @@ def test_there_is_time_to_answer_after_the_file_is_made(deepseek, monkeypatch): 
 
     async def slow_to_answer(request):
         asked.append(request)
+        limit.set(request.clock)
         if not request.tools:
             await takes(20)
         async with aclosing(stream(request)) as chunks:
