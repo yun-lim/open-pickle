@@ -12,8 +12,10 @@ import pytest
 from pydantic import ValidationError
 
 from app import connectors
+from app.answer_check import MAYBE_DONE
 from app.config import Settings
 from app.connectors import CALENDAR_EVENTS, GOOGLE
+from app.tools.registry import ToolError, ToolUnsure
 
 from .conftest import build_client
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -170,6 +172,20 @@ class FakeGoogle:
 
     def sent(self, method):
         return [r for r in self.requests if r.method == method and r.url.host in self.services]
+
+
+def answer_after_saving(google, answer):
+    """일정을 저장한 첫 요청에만 answer 가 준 답을 돌려준다."""
+    calendar = google.services["www.googleapis.com"]
+
+    def once(request, url):
+        response = calendar(request, url)
+        if request.method != "POST":
+            return response
+        google.services["www.googleapis.com"] = calendar
+        return answer()
+
+    google.services["www.googleapis.com"] = once
 
 
 def attach(client, google):
@@ -442,6 +458,44 @@ def test_an_unconfirmed_event_is_not_called_saved(connected, google):
     google.fail_next = [httpx.ReadTimeout("x"), httpx.ReadTimeout("x"), httpx.ConnectError("x")]
     with pytest.raises(RuntimeError):
         run(connected, "calendar_create_event", **CLINIC)
+
+
+@pytest.mark.parametrize("status", [429, 403])
+@pytest.mark.parametrize("first", [httpx.ReadTimeout("lost"), "503"])
+def test_an_event_that_may_be_saved_is_not_created_again(deepseek, google, first, status):  # noqa: F811
+    """첫 요청이 저장된 뒤 답을 잃고, 다시 보낸 요청은 거절당한다."""
+    add, said = tool_reply("calendar_create_event", json.dumps(CLINIC)), text_reply("일정을 등록했습니다.")
+    client, sent = deepseek([add, said, said, add, said], auto_approve_max_risk="medium", **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    if first == "503":
+        answer_after_saving(google, lambda: httpx.Response(503))
+        google.fail_next = [None, httpx.Response(status)]
+    else:
+        google.fail_next = [first, httpx.Response(status)]
+    result = wait_for_task(client, chat(client, "진료 넣어 줘")["task_id"], "completed")["result"]
+    assert len(google.events[ACCOUNT]) == 1
+    assert result.startswith(MAYBE_DONE)
+    assert not any("tool_choice" in request for request in sent)
+
+
+def test_an_event_is_unsure_when_the_login_ends_before_the_second_try(connected, google):
+    def lose_the_answer_and_the_login():
+        google.issued += 1
+        google.refresh_error = "server_error"
+        raise httpx.ReadTimeout("lost")
+
+    answer_after_saving(google, lose_the_answer_and_the_login)
+    with pytest.raises(ToolUnsure, match="calendar_list_events 로 확인"):
+        run(connected, "calendar_create_event", **CLINIC)
+    assert len(google.events[ACCOUNT]) == 1
+
+
+def test_an_event_refused_at_once_was_not_saved(connected, google):
+    google.fail_next = [httpx.Response(429)]
+    with pytest.raises(ToolError) as refusal:
+        run(connected, "calendar_create_event", **CLINIC)
+    assert not isinstance(refusal.value, ToolUnsure) and google.events[ACCOUNT] == {}
 
 
 def test_a_disabled_api_says_where_to_turn_it_on(connected, google):

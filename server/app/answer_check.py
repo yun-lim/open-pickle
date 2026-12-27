@@ -44,7 +44,23 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
-_TO_SOMEONE_ELSE = re.compile(r"(?<!사용자)(?:에게|한테|께)\s")
+_TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|께)(?:도|만|는)?\s")
+# "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
+_TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
+_NOT_AN_OWNER = re.compile(
+    r"(?:고|서|게|에|춰|추어|도록|므로|니|며|면|는데|지만|[을를은는로,:.]|지금|바로|방금|제가|사용자(?:님|분)?의?)$"
+)
+_TO_CHANNEL = re.compile(
+    r"(?:슬랙|단체방|단톡방|채팅방|대화방|톡방|가족방|카톡|카카오톡|채팅|채널|그룹|밴드|디스코드|텔레그램|게시판|메신저|"
+    r"메일|문자)(?:에|으로|로)(?:도|만|는)?\s"
+)
+_TO_PLACE = re.compile(r"(\S+)에(?:도|만|는)?\s+(?!따라|맞[춰추]|대해|대한|관해|관한|의해|앞서|비해)")
+_NOT_A_PLACE = re.compile(
+    r"(?:\d(?:시|분|초|일|월|년|주)|시간|시각|정각|정오|자정|아침|점심|저녁|밤|낮|새벽|오전|오후|요일|주말|[평휴생당]일|"
+    r"기념일|날|때|전|후|뒤|이번|제때|동안|사이|중|때문|덕분|폰|^반)$"
+)
+# "서울에 눈이 온다고", "비 예보가 있어" 처럼 알린 내용이나 까닭이 끝나는 곳
+_CLAUSE_END = re.compile(r"(?:[다라자냐]고|있어|[어아해]서|니|므로|며|면|는데|지만|,)\s")
 # "30분 뒤에 알려드릴게요" 도 예약하지 않았으면 지키지 못할 약속이다.
 _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
@@ -254,9 +270,21 @@ def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
     return _SENTENCE_OR_BLOCK.sub(add_mark, answer).rstrip()
 
 
+def _to_someone_else(before: str) -> bool:
+    """'알림을 보냈습니다' 앞의 말에 사용자가 아닌 사람이나 다른 곳이 있는지."""
+    if _TO_PERSON.search(before) or _TO_CHANNEL.search(before):
+        return True
+    for owner, joined in _TO_PHONE.findall(before):
+        if (joined and joined != "사용자") or (owner and not _NOT_AN_OWNER.search(owner)):
+            return True
+    last_clause = _CLAUSE_END.split(before)[-1]
+    return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
+
+
 def _claims(sentence: str, is_notice: bool = False) -> bool:
-    if is_notice and not _TO_SOMEONE_ELSE.search(sentence):
-        sentence = _NOTICE_SENT.sub("", sentence)
+    sent = _NOTICE_SENT.search(sentence) if is_notice else None
+    if sent is not None and not _to_someone_else(sentence[: sent.start()]):
+        sentence = sentence[: sent.start()] + sentence[sent.end() :]
     if _DONE.search(sentence):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)

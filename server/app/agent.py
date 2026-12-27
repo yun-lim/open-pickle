@@ -319,7 +319,7 @@ async def run_agent(
     unsure = running = False
     wrap_up_from: int | None = None
     screen: dict[str, Any] | None = None
-    done: list[str] = []
+    done = [registry.title(name) for name in already_read]
     # 이번 요청에서 무언가를 바꾸는 데 성공한 툴
     changed: set[str] = set()
     # 이번 요청에서 부른, 찾거나 읽는 툴

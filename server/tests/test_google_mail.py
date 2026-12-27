@@ -230,6 +230,37 @@ def test_an_unknown_outcome_is_not_called_a_failure(connected, google):  # noqa:
         connected.portal.call(tool.handler, NOTE)
 
 
+def test_a_mail_that_may_be_sent_is_not_sent_again(deepseek, google):  # noqa: F811
+    """보낸 뒤 답을 잃고, 초안이 남았는지 보려다 로그인 갱신에 한 번 실패한다."""
+    send, said = tool_reply("gmail_send", json.dumps(NOTE)), text_reply("메일을 보냈습니다.")
+    app, sent = deepseek([send, said, said, send, said], **SETTINGS)
+    attach(app, google)
+    open_link(app, google)
+    gmail, token = google.services["gmail.googleapis.com"], google.token
+
+    def fail_once(form):
+        google.token = token
+        return httpx.Response(500, json={"error": "server_error"})
+
+    def lose_the_answer_and_the_login(request, url):
+        response = gmail(request, url)
+        if url.path.endswith("/drafts/send"):
+            google.issued += 1
+            google.token = fail_once
+            raise httpx.ReadTimeout("lost")
+        return response
+
+    google.services["gmail.googleapis.com"] = lose_the_answer_and_the_login
+    task = wait_for_task(app, chat(app, "10시라고 답장해 줘")["task_id"], "waiting_approval")
+    decide(app, task["approval_id"], "approve")
+    failed = wait_for_task(app, task["id"], "failed")
+    assert "보냈는지 알 수 없습니다" in failed["error"] and len(google.sent_mail) == 1
+    cards = app.portal.call(app.app.state.runtime.store.list_approvals)
+    assert [card.id for card in cards] == [task["approval_id"]], "두 번째 승인 카드는 뜨지 않는다"
+    assert app.get(f"/api/v1/approvals/{task['approval_id']}").json()["execution"] == "unknown"
+    assert not any("tool_choice" in request for request in sent)
+
+
 def test_a_draft_is_not_sent(connected, google):  # noqa: F811
     result = run(connected, "gmail_save_draft", **NOTE)
     assert result["saved_as_draft"] is True and result["sent"] is False
