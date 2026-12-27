@@ -222,6 +222,33 @@ def test_an_approval_a_schedule_was_waiting_for_moves_with_it(make_client):
     assert client.portal.call(leave) == MAIN_CONVERSATION_ID
 
 
+def test_the_order_of_a_schedule_waiting_for_approval_is_not_what_the_user_said(make_client):
+    """제목이 승인 요약으로 바뀌면 합칠 때 스케줄인 줄 몰라 지시가 사용자의 말로 남는다."""
+    client = make_client()
+    store = store_of(client)
+
+    async def leave():
+        run = await store.ensure_conversation(None)
+        await store.add_message(run, "user", "스케줄이 스스로 보낸 지시")
+        task = await store.create_task(kind="chat", conversation_id=run, title="[스케줄] 메일")
+        await store.add_message(run, "tool", "mail_search: 새 메일", task_id=task.id)
+        await store.create_approval(
+            approval_id="appr_1",
+            task_id=task.id,
+            conversation_id=run,
+            tool_name="echo",
+            summary="메일 보내기",
+            risk=RiskLevel.HIGH,
+            arguments={},
+            ttl_seconds=60,
+        )
+        await store.merge_conversations(MAIN_CONVERSATION_ID)
+        messages, _ = await store.list_messages(MAIN_CONVERSATION_ID)
+        return (await store.get_task(task.id)).title, [m.text for m in messages]
+
+    assert client.portal.call(leave) == ("[스케줄] 메일", ["mail_search: 새 메일"])
+
+
 def test_a_schedule_result_joins_the_conversation_and_is_explained_to_the_model(
     deepseek,  # noqa: F811
 ):

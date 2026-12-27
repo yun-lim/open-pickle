@@ -31,13 +31,14 @@ import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.VaultInputClient
+import com.openpickle.app.data.VaultListClient
 import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
 import com.openpickle.app.ui.GoogleSheet
 import com.openpickle.app.ui.NotificationRow
-import com.openpickle.app.ui.VaultInputDialog
+import com.openpickle.app.ui.VaultSheet
 import com.openpickle.app.ui.MemorySheet
 import com.openpickle.app.ui.ScheduleListDialog
 import com.openpickle.app.ui.theme.OpenPickleTheme
@@ -159,7 +160,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var saved by remember { mutableStateOf(store.load()) }
                     var editing by remember { mutableStateOf(saved == null) }
-                    var enteringVault by remember { mutableStateOf(false) }
+                    var viewingVault by remember { mutableStateOf(false) }
                     var viewingSchedules by remember { mutableStateOf(false) }
                     var viewingMemories by remember { mutableStateOf(false) }
                     var viewingGoogle by remember { mutableStateOf(false) }
@@ -183,9 +184,10 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    if (enteringVault) {
-                        val vaultClient = remember(active) { VaultInputClient(active.runtimeUrl, active.apiToken) }
-                        VaultInputDialog(vaultClient) { enteringVault = false }
+                    if (viewingVault) {
+                        val vault = remember(active) { VaultListClient(active) }
+                        val vaultInput = remember(active) { VaultInputClient(active.runtimeUrl, active.apiToken) }
+                        VaultSheet(vault, vaultInput) { viewingVault = false }
                     } else if (viewingSchedules) {
                         val schedules = remember(active) { ScheduleListClient(active) }
                         ScheduleListDialog(schedules) { viewingSchedules = false }
@@ -220,7 +222,7 @@ class MainActivity : ComponentActivity() {
                             }),
                             onOpenVault = {
                                 editing = false
-                                enteringVault = true
+                                viewingVault = true
                             },
                             notificationRow = if (saved == null) null else ({
                                 NotificationRow(

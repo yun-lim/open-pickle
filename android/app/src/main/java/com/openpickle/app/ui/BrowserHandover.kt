@@ -205,6 +205,10 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
         val site = session.frame?.site?.ifEmpty { "주소가 없는 화면" } ?: handover.site
         val focus = LocalFocusManager.current
         LaunchedEffect(focus) { focus.clearFocus() }
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        // 버튼을 숨기는 것과 그림 크기를 정하는 것이 같은 값을 봐야 한다.
+        val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
 
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
@@ -215,7 +219,7 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                     contentAlignment = Alignment.Center,
                 ) {
                     if (handovers.client.secure) {
-                        Page(handover, site, session)
+                        Page(handover, site, session, typing)
                     } else {
                         Notice(
                             "서버를 HTTPS로 설정해야 직접 할 수 있습니다. 비밀번호가 새지 않도록 화면과 입력을 막았습니다.",
@@ -225,7 +229,7 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Controls(site, session, handovers.client.secure)
+                Controls(site, session, handovers.client.secure, typing)
             }
         }
     }
@@ -268,7 +272,7 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
 private class Shown(val frame: Frame, val image: ImageBitmap)
 
 @Composable
-private fun Page(handover: Handover, site: String, session: HandoverSession) {
+private fun Page(handover: Handover, site: String, session: HandoverSession, typing: Boolean) {
     var shown by remember { mutableStateOf<Shown?>(null) }
     var view by remember { mutableStateOf(PageView(handover.width, handover.height)) }
     var touched by remember { mutableStateOf<Offset?>(null) }
@@ -296,7 +300,7 @@ private fun Page(handover: Handover, site: String, session: HandoverSession) {
         Modifier
             .fillMaxSize()
             .clipToBounds()
-            .onSizeChanged { view = view.resized(it.toSize(), touched) }
+            .onSizeChanged { view = view.resized(it.toSize(), touched, typing) }
             .semantics { contentDescription = "$site 화면. 누른 자리가 그대로 눌립니다." }
             .pointerInput(session) {
                 awaitEachGesture {
@@ -341,7 +345,7 @@ private fun Page(handover: Handover, site: String, session: HandoverSession) {
 }
 
 @Composable
-private fun Controls(site: String, session: HandoverSession, secure: Boolean) {
+private fun Controls(site: String, session: HandoverSession, secure: Boolean, typing: Boolean) {
     // 비밀번호일 수 있다. rememberSaveable 로 바꾸면 글이 기기에 저장된다.
     var text by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
@@ -351,11 +355,8 @@ private fun Controls(site: String, session: HandoverSession, secure: Boolean) {
         text = ""
         session.notice = "사이트가 바뀌어 쓰던 글을 지웠습니다. 주소를 확인하고 다시 써 주세요."
     }
-    val ime = WindowInsets.ime
-    val density = LocalDensity.current
-    val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     // 글자를 크게 쓰면 자리가 모자란다. 화면을 볼 자리를 먼저 남긴다.
-    val roomy = density.fontScale < 1.5f
+    val roomy = LocalDensity.current.fontScale < 1.5f
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (secure) {
             if (roomy && !typing) {

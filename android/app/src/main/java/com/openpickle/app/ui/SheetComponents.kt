@@ -45,9 +45,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +57,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -72,10 +76,27 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.openpickle.app.R
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import com.openpickle.app.ui.theme.tabular
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** 되돌릴 수 없는 일을 하기 전에 한 번 더 묻는 말과 버튼. */
+internal class SheetConfirm(
+    val question: String,
+    val action: String,
+    val enabled: Boolean,
+    val onConfirm: () -> Unit,
+    val onCancel: () -> Unit,
+    /** 무엇을 두고 묻는지 알아볼 수 있게 질문 아래에 보이는 이름과 값. */
+    val details: List<Pair<String, String>> = emptyList(),
+)
+
+/** 하단 버튼이 바뀐 뒤 같은 자리를 이어 누른 손가락을 무시하는 시간. */
+private const val SWAP_GUARD_MS = 600L
+
 /**
- * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다.
+ * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. [confirm] 이 있으면 본문이 길어도 보이도록
+ * 하단 액션 자리에서 묻고, 뒤로 가기는 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로
+ * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다.
  *
  * material3 1.3.1은 뒤로 가기 허용 여부를 시트를 만들 때 읽은 값으로 굳힌다. 저장 중에만 닫기를
  * 막아야 하므로 시트 자체의 뒤로 가기는 끄고, 시트 창 안의 BackHandler가 현재 값을 확인한다.
@@ -86,6 +107,7 @@ internal fun OpenPickleSheet(
     onDismiss: () -> Unit,
     dismissible: Boolean = true,
     securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
+    confirm: SheetConfirm? = null,
     actions: @Composable RowScope.(close: () -> Unit) -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -126,7 +148,15 @@ internal fun OpenPickleSheet(
             shouldDismissOnBackPress = false,
         ),
     ) {
-        BackHandler(onBack = close)
+        BackHandler {
+            if (confirm == null) close() else if (confirm.enabled) confirm.onCancel()
+        }
+        val asking = confirm != null
+        var settled by remember { mutableStateOf(asking) }
+        LaunchedEffect(asking) {
+            delay(SWAP_GUARD_MS)
+            settled = asking
+        }
         Column(Modifier.padding(horizontal = 22.dp)) {
             Column(
                 Modifier
@@ -134,12 +164,35 @@ internal fun OpenPickleSheet(
                     .verticalScroll(rememberScrollState()),
                 content = content,
             )
+            if (confirm != null) {
+                Column(
+                    Modifier.padding(top = 14.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(confirm.question, style = MaterialTheme.typography.bodyMedium)
+                    confirm.details.forEach { (label, value) ->
+                        SheetValueRow(label, value, MaterialTheme.colorScheme.onSurface, maxLines = 3)
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (settled == asking) Modifier else Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    })
                     .padding(top = 14.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) { actions(close) }
+            ) {
+                if (confirm == null) {
+                    actions(close)
+                } else {
+                    SecondaryButton("그만두기", confirm.onCancel, Modifier.weight(1f), confirm.enabled)
+                    PrimaryButton(confirm.action, confirm.onConfirm, Modifier.weight(1.4f), confirm.enabled)
+                }
+            }
         }
     }
 }
@@ -404,7 +457,13 @@ internal fun SheetSkeleton(description: String, rows: Int = 3) {
 
 /** 이름과 값 한 줄. */
 @Composable
-internal fun SheetValueRow(label: String, value: String, color: Color, emphasized: Boolean = false) {
+internal fun SheetValueRow(
+    label: String,
+    value: String,
+    color: Color,
+    emphasized: Boolean = false,
+    maxLines: Int = Int.MAX_VALUE,
+) {
     Row {
         Text(
             label,
@@ -418,6 +477,8 @@ internal fun SheetValueRow(label: String, value: String, color: Color, emphasize
             style = MaterialTheme.typography.bodyMedium.tabular(),
             fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
             color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
