@@ -419,7 +419,7 @@ class InMemoryStore:
     async def changed_anything(self, task_id: str) -> bool:
         return any(
             entry["detail"].get("ok")
-            and (entry["detail"].get("changed") or "approval_id" in entry["detail"])
+            and entry["detail"].get("changed", "approval_id" in entry["detail"])
             for entry in self.audit_log
             if entry["action"] == "tool.executed" and entry["target"] == task_id
         )
