@@ -50,6 +50,7 @@ def start(deepseek, *urls):  # noqa: F811
     [
         LINK,
         LINK.replace("https://", "http://"),
+        LINK.partition("?")[0],
         "https://news.example/",
         "https://www.user-site.example",
         "https://search.naver.com/search.naver?query=원달러 환율",
@@ -71,6 +72,8 @@ def test_known_and_trusted_addresses_open_without_approval(deepseek, url):  # no
         f"{LINK}&name=홍길동",
         f"{LINK}#홍길동",
         LINK.replace("view", "VIEW"),
+        LINK.partition("&")[0],
+        LINK.partition("?")[0] + "/홍길동",
         "https://written.example/?name=홍길동",
         "https://user-site.example.evil.example/",
         "https://search.naver.com/p/crd/rd?u=evil.example",
