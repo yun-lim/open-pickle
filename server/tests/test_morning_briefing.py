@@ -110,5 +110,5 @@ def test_a_restart_renews_the_briefing(client, google, monkeypatch):  # noqa: F8
 def test_a_changed_prompt_leaves_the_one_before_it_in_the_old_list():
     """기본 지시문을 고쳤으면 고치기 전 값을 OLD_PROMPTS 에 더하고 아래 값을 새것으로 바꾼다."""
     now = sha256(BRIEFING.prompt.encode()).hexdigest()
-    assert now == "3bf06a6664da74f541923f1471f62e5c201a9ce38a3d6b6d57ffed922692e499"
+    assert now == "8f6e2a474b73704474b04b0e54375bb3f8e21b5c1e11d8c0820a162dacf3e48c"
     assert now not in OLD_PROMPTS
