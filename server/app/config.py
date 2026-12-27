@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     job_max_tokens: int = Field(default=4_000_000, ge=1)
     job_max_running: int = Field(default=2, ge=1)
 
+    # 서버를 끌 때 하던 답이 끝나기를 기다리는 시간(초). 못 끝낸 답은 다시 켜질 때 이어서 한다.
+    # deploy/oci/docker-compose.yml 의 stop_grace_period 보다 짧아야 한다.
+    shutdown_wait_seconds: float = Field(default=20.0, ge=0)
+
     # --- 승인 게이트 ---
     approval_ttl_seconds: int = 300
     # TTL이 지나도록 응답이 없으면 어떤 결정을 기록할지 (기본: 거절)
