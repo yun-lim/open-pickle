@@ -636,6 +636,7 @@ async def test_coming_back_keeps_indexeddb(user, sites, value):
         assert await user.window.evaluate(
             """() => new Promise(done => {
               const opening = indexedDB.open('auth', 1)
+              opening.onupgradeneeded = () => done('사라짐')
               opening.onsuccess = () => {
                 const reading = opening.result.transaction('tokens').objectStore('tokens').get('key')
                 reading.onsuccess = () => done(reading.result)
