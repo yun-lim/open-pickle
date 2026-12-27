@@ -57,6 +57,11 @@ def changes_something(tool: Tool, risk: RiskLevel) -> bool:
     return tool.changes or risk is not RiskLevel.LOW
 
 
+def repeatable(tool: Tool) -> bool:
+    """읽기만 해서 몇 번을 불러도 되는 툴인지. 웹페이지를 누르는 툴은 인자에 따라 위험도가 낮아도 아니다."""
+    return tool.assess is None and not changes_something(tool, tool.risk)
+
+
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
     return max(risk, floor, key=RISK_ORDER.index)
 
