@@ -3,45 +3,96 @@ package com.openpickle.app.ui
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
- * 대화 말풍선 타임라인의 순수 함수 모음 (JVM 단위 테스트 대상).
- * 서버 히스토리 복원·병합과 대화 ID 필터가 여기 모여 있다.
+ * 채팅 말풍선 타임라인의 순수 함수 모음 (JVM 단위 테스트 대상).
+ * 서버 기록 이어 읽기·병합, 순서, 날짜 줄이 여기 모여 있다.
  */
 
-/** 현재 보고 있는 대화의 스트리밍 이벤트인지. 새 대화를 만드는 중(conversationId == null)이면 받지 않는다. */
-internal fun isCurrentConversation(currentConversationId: String?, eventConversationId: String): Boolean =
+/** 이 채팅의 이벤트인지. 뒤에서 도는 일은 다른 id 로 오므로 화면에 섞지 않는다. */
+internal fun isCurrentConversation(currentConversationId: String?, eventConversationId: String?): Boolean =
     currentConversationId != null && currentConversationId == eventConversationId
 
-internal fun applyDelta(bubbles: List<ChatBubble>, messageId: String, delta: String): List<ChatBubble> {
+/** 서버가 준 시각. 해석할 수 없으면 null. */
+internal fun serverTime(value: String): Instant? = runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
+
+/** 아직 쓰는 중이라 서버에 저장되지 않은 답인지. */
+private val ChatBubble.writing get() = !fromUser && !isError && createdAt == null
+
+internal fun applyDelta(
+    bubbles: List<ChatBubble>,
+    messageId: String,
+    delta: String,
+    taskId: String? = null,
+): List<ChatBubble> {
     val index = bubbles.indexOfFirst { it.id == messageId }
     if (index < 0) {
-        return bubbles + ChatBubble(id = messageId, fromUser = false, text = delta)
+        return bubbles + ChatBubble(id = messageId, fromUser = false, text = delta, taskId = taskId)
     }
     return bubbles.toMutableList().also {
         it[index] = it[index].copy(text = it[index].text + delta)
     }
 }
 
+/**
+ * 답 하나를 전체 글로 바꾼다. [createdAt] 이 있으면 다 쓴 답이다.
+ * 처음 보는 답(예약 결과 등)은 쓰는 중인 답 앞에 넣는다. 서버에도 먼저 저장된 것이라 다시 읽어도 순서가 같다.
+ */
 internal fun finalizeBubble(
     bubbles: List<ChatBubble>,
     messageId: String,
     fullText: String,
     attachments: List<FileDto> = emptyList(),
+    createdAt: Instant? = null,
+    taskId: String? = null,
 ): List<ChatBubble> {
     val index = bubbles.indexOfFirst { it.id == messageId }
-    if (index < 0) {
-        return bubbles + ChatBubble(id = messageId, fromUser = false, text = fullText, attachments = attachments)
-    }
     return bubbles.toMutableList().also {
-        it[index] = it[index].copy(text = fullText, attachments = attachments)
+        if (index < 0) {
+            val at = if (createdAt == null) it.size else it.indexOfLast { bubble -> !bubble.writing } + 1
+            it.add(at, ChatBubble(messageId, false, fullText, attachments = attachments, createdAt = createdAt, taskId = taskId))
+        } else {
+            it[index] = it[index].copy(
+                text = fullText, attachments = attachments, createdAt = createdAt ?: it[index].createdAt,
+            )
+        }
     }
+}
+
+/** 끝까지 오지 않을 답을 [at] 에 쓴 것으로 굳혀, 다시 읽을 때 새 글 뒤로 밀리지 않게 한다. */
+internal fun stopWriting(bubbles: List<ChatBubble>, at: Instant?, taskId: String? = null): List<ChatBubble> =
+    bubbles.map { if (it.writing && (taskId == null || it.taskId == taskId)) it.copy(createdAt = at) else it }
+
+/** 보낸 말풍선에 서버가 정한 id 를 붙인다. 그 사이 서버 기록으로 이미 들어왔으면 하나만 남긴다. */
+internal fun confirmSent(
+    bubbles: List<ChatBubble>,
+    localId: String,
+    messageId: String,
+    createdAt: Instant?,
+): List<ChatBubble> = if (bubbles.any { it.id == messageId }) {
+    bubbles.filter { it.id != localId }
+} else {
+    bubbles.map { if (it.id == localId) it.copy(id = messageId, deliveryIssue = null, createdAt = createdAt) else it }
 }
 
 /** 서버의 id 를 모르는 말풍선이 같은 메시지인지 가르는 값. */
 private fun ChatBubble.content() = text to attachments.map { it.id }.toSet()
+
+/** 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅에 그리지 않는다. */
+private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
+    .filter { it.role == "user" || it.role == "assistant" }
+    .filter { it.text.isNotBlank() || it.attachments.isNotEmpty() }
+    .map {
+        ChatBubble(
+            id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments,
+            createdAt = serverTime(it.createdAt), taskId = it.taskId,
+        )
+    }
 
 internal data class HistoryMerge(
     val bubbles: List<ChatBubble>,
@@ -50,18 +101,27 @@ internal data class HistoryMerge(
 )
 
 /**
- * 서버 히스토리(오래된 순)를 기준으로 말풍선을 다시 세우고, 아직 서버에 없는 로컬 말풍선(스트리밍 중인 답변,
- * 거절된 전송 등)은 뒤에 남긴다.
+ * 최근 서버 기록과 이미 보이는 글 사이에 읽지 못한 글이 있을 수 있는지.
+ * [readUntil] 은 그때까지 빠짐없이 읽은 시각이고, 아직 읽은 적이 없으면 null 이다.
+ */
+internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean {
+    val first = latest.firstOrNull()?.let { serverTime(it.createdAt) } ?: return readUntil == null
+    return readUntil == null || readUntil < first
+}
+
+/**
+ * 최근 서버 기록(오래된 순)을 말풍선에 합친다. 이미 읽은 앞의 글은 남기고, 아직 서버에 없는 말풍선(쓰는 중인 답,
+ * 보내지 못한 글)은 뒤에 남긴다. [gap] 이면 앞의 글을 버리고 이 기록부터 다시 이어 읽는다.
  * - 같은 id 는 서버 문장을 정본으로 삼는다(`chat.completed` 이후의 전체 문장 등).
  * - 서버가 발급한 id 를 아직 모르는 낙관적 사용자 말풍선(`u-N`)은 같은 역할·같은 문장의 서버 메시지 한 건과 한 번만 짝지어
  *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등). 붙인 파일도 같아야 한다.
- * - 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅 피드에 그리지 않는다.
  */
-internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessageDto>): HistoryMerge {
-    val fromServer = server
-        .filter { it.role == "user" || it.role == "assistant" }
-        .filter { it.text.isNotBlank() || it.attachments.isNotEmpty() }
-        .map { ChatBubble(id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments) }
+internal fun mergeServerHistory(
+    local: List<ChatBubble>,
+    server: List<ChatMessageDto>,
+    gap: Boolean = false,
+): HistoryMerge {
+    val fromServer = server.toBubbles()
     val serverIds = fromServer.mapTo(HashSet()) { it.id }
     val localIds = local.mapTo(HashSet()) { it.id }
     // Exclude rows we already know by ID. One old identical message is not proof a new draft landed.
@@ -79,7 +139,7 @@ internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessag
         }
         val matches = unmatched[bubble.content()] ?: 0
         if (bubble.fromUser && bubble.id.startsWith("u-") &&
-            bubble.deliveryIssue != ChatDeliveryIssue.Rejected && matches > 0
+            (bubble.deliveryIssue == null || bubble.deliveryIssue == ChatDeliveryIssue.Unconfirmed) && matches > 0
         ) {
             unmatched[bubble.content()] = matches - 1
             confirmed += bubble.id
@@ -87,17 +147,69 @@ internal fun mergeServerHistory(local: List<ChatBubble>, server: List<ChatMessag
             remainingLocal += bubble
         }
     }
-    return HistoryMerge(bubbles = fromServer + remainingLocal, confirmedLocalIds = confirmed)
+    val from = if (gap) server.firstOrNull()?.let { serverTime(it.createdAt) } else null
+    val (saved, unsaved) = remainingLocal.partition { it.createdAt != null }
+    val kept = saved.filter { from == null || it.createdAt!! >= from }
+    return HistoryMerge(
+        bubbles = (fromServer + kept).sortedBy { it.createdAt } + unsaved,
+        confirmedLocalIds = confirmed,
+    )
 }
 
-private val conversationTimeFormat = DateTimeFormatter.ofPattern("M월 d일 HH:mm")
+/** 앞의 서버 기록을 지금 보이는 글 앞에 붙인다. */
+internal fun prependHistory(bubbles: List<ChatBubble>, older: List<ChatMessageDto>): List<ChatBubble> {
+    val known = bubbles.mapTo(HashSet()) { it.id }
+    return older.toBubbles().filter { it.id !in known } + bubbles
+}
 
-/** 대화 목록의 시각 표시. 저장 값이 없으면 빈 문자열. */
-internal fun conversationTimeLabel(
-    updatedAtMillis: Long,
+/** 채팅 목록의 한 줄. */
+internal sealed interface ChatRow {
+    val key: String
+
+    data class Day(override val key: String, val label: String) : ChatRow
+    data class Message(val bubble: ChatBubble) : ChatRow {
+        override val key get() = "$CHAT_KEY${bubble.id}"
+    }
+}
+
+internal const val CHAT_KEY = "chat:"
+
+/** 날짜가 바뀌는 곳마다 날짜 줄을 넣는다. 아직 저장되지 않은 글에는 날짜가 없다. */
+internal fun chatRows(
+    bubbles: List<ChatBubble>,
     zone: ZoneId = ZoneId.systemDefault(),
-): String = if (updatedAtMillis <= 0L) {
-    ""
-} else {
-    conversationTimeFormat.format(Instant.ofEpochMilli(updatedAtMillis).atZone(zone))
+    today: LocalDate = LocalDate.now(zone),
+): List<ChatRow> = buildList {
+    var day: LocalDate? = null
+    for (bubble in bubbles) {
+        val next = bubble.createdAt?.atZone(zone)?.toLocalDate()
+        if (next != null && next != day) {
+            add(ChatRow.Day("day:${bubble.id}", dayLabel(next, today)))
+            day = next
+        }
+        add(ChatRow.Message(bubble))
+    }
 }
+
+private val dayFormat = DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)
+private val dayWithYearFormat = DateTimeFormatter.ofPattern("yyyy년 M월 d일 EEEE", Locale.KOREAN)
+
+internal fun dayLabel(day: LocalDate, today: LocalDate): String =
+    (if (day.year == today.year) dayFormat else dayWithYearFormat).format(day)
+
+/** 화면에 보이는 줄 하나. [offset] 은 목록 위 끝에서 떨어진 거리다. */
+internal data class VisibleRow(val key: String, val offset: Int)
+
+/**
+ * 목록이 바뀔 때 제자리에 붙들 줄. 목록은 맨 위에 보이는 줄만 스스로 지키므로 그것으로 충분하면 null 이다.
+ * - 승인 카드가 보이면 카드를 붙든다. 위에 새 글이 와도 누르려던 버튼이 움직이지 않는다.
+ * - 맨 위가 날짜 줄이나 불러오기 줄이면 그 아래 첫 글을 붙든다. 앞의 글이 위에 붙어도 읽던 글이 밀리지 않는다.
+ */
+internal fun rowToHold(visible: List<VisibleRow>, scrolling: Boolean): VisibleRow? {
+    val top = visible.firstOrNull() ?: return null
+    val card = visible.firstOrNull { it.key.startsWith(APPROVAL_KEY) }
+    if (card != null && !scrolling) return card.takeIf { it != top }
+    return if (top.key.startsWith(CHAT_KEY)) null else visible.firstOrNull { it.key.startsWith(CHAT_KEY) }
+}
+
+internal const val APPROVAL_KEY = "approval:"
