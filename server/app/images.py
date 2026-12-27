@@ -53,9 +53,10 @@ START_SECONDS = 30 * 60
 DRAW_SECONDS = 5 * 60
 LONGEST = timedelta(seconds=START_SECONDS + DRAW_SECONDS + 60)
 POLL_SECONDS = 5.0
-# 감사 로그에 남기는, 그림 하나를 맡긴 때와 끝난 때
+# 감사 로그에 남기는, 그림 하나를 맡긴 때와 끝난 때, 끝을 보지 않고 그만 기다린 때
 SENT = "image.sent"
 DONE = "image.done"
+LEFT = "image.left"
 
 MEDIA_ASKED = re.compile(
     "그림|그려|그리기|이미지|사진|일러스트|로고|포스터|배너|썸네일|영상|비디오|애니메이션"
@@ -156,6 +157,7 @@ class ImageMaker:
             f"'{title}' 그림",
             lambda job: self._run(job, partial(self._draw, drawing_id, key, title)),
             doing="그리는 중" if is_on else "그림 서버를 켜는 중",
+            if_canceled="그림 서버를 켠 비용은 취소해도 든다고 짧게 함께 알리세요.",
         )
         wait = (
             "그림 서버가 켜져 있어 1~2분쯤 걸립니다"
@@ -210,19 +212,24 @@ class ImageMaker:
         """한 장 더 그려도 되면 오늘 맡긴 장수를 돌려준다."""
         now = utcnow()
         day = now.astimezone(DISPLAY_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
-        began: dict[str, datetime] = {}
-        ended: dict[str, datetime] = {}
+        logged: dict[str, dict[str, datetime]] = {SENT: {}, DONE: {}, LEFT: {}}
         since = day - LONGEST - self._keep_warm
-        for action, drawing_id, at in await self._store.list_audit_since(since, SENT, DONE):
-            (began if action == SENT else ended)[drawing_id] = at
-        count = sum(at >= day for at in began.values())
+        for action, drawing_id, at in await self._store.list_audit_since(since, *logged):
+            logged[action][drawing_id] = at
+        count = sum(at >= day for at in logged[SENT].values())
         if count >= self._settings.image_daily_count:
             raise ToolError(f"오늘 만들 수 있는 그림 {count}장을 모두 맡겼습니다. 자정이 지나면 다시 됩니다")
-        # 끝난 기록이 없으면 아직 그리고 있거나 서버가 멈춰 결과를 받지 못한 것이다.
-        runs = [
-            (at, ended.get(drawing_id) or min(at + LONGEST, max(now, at + self._warm_up)))
-            for drawing_id, at in began.items()
-        ]
+
+        def end(drawing_id: str, sent: datetime) -> datetime:
+            if done := logged[DONE].get(drawing_id):
+                return done
+            # AWS 의 줄에 선 요청은 거둘 수 없어, 취소해도 GPU 는 켜지고 그 차례까지 간다.
+            if left := logged[LEFT].get(drawing_id):
+                return max(left, sent + self._warm_up + timedelta(seconds=DRAW_SECONDS))
+            # 아직 그리고 있거나 서버가 멈춰 결과를 받지 못한 것이다.
+            return min(sent + LONGEST, max(now, sent + self._warm_up))
+
+        runs = [(sent, end(drawing_id, sent)) for drawing_id, sent in logged[SENT].items()]
         runs.append((now, now if is_on else now + self._warm_up))
         limit = self._settings.image_daily_minutes
         if self._time_on(runs, day) > timedelta(minutes=limit):
@@ -245,6 +252,7 @@ class ImageMaker:
         """그림이 나올 때까지 기다린다. 어떻게 끝나든 AWS 에 올린 사진과 받은 그림을 지운다."""
         bucket = self._settings.image_bucket
         keys = [key]
+        end = DONE
         try:
             output, failure = await self.aws.invoke_later(
                 ENDPOINT,
@@ -260,13 +268,17 @@ class ImageMaker:
             if file.kind != "image":
                 raise ImageFailed("그림 서버의 답에 그림이 없습니다")
             return file
+        except asyncio.CancelledError:
+            end = LEFT
+            raise
         except AwsError as exc:
+            end = LEFT
             raise ImageFailed(str(exc)) from None
         except FileRejected:
             raise ImageFailed("그림 서버가 보낸 그림이 손상되어 열지 못했습니다") from None
         finally:
             try:
-                await self._store.add_audit("system", DONE, drawing_id, {})
+                await self._store.add_audit("system", end, drawing_id, {})
             except Exception:
                 logger.exception("could not record the end of an image: %s", drawing_id)
             for used in keys:

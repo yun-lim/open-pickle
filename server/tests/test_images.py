@@ -18,7 +18,7 @@ from app.config import Settings
 from app.images import NO_VIDEO, NOT_LINKED, ONLY_IN_CHAT, START_SECONDS
 from app.jobs import START_JOB
 from app.main import _recover_tasks
-from app.store import MAIN_CONVERSATION_ID
+from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.about import NO_IMAGES
 
 from .test_about_me import about
@@ -146,6 +146,39 @@ def wait_for_request(fake, count=1):
         time.sleep(0.02)
 
 
+def logged(client):
+    """감사 로그에 남은 그림의 기록."""
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    return [entry["action"] for entry in audit if entry["action"].startswith("image.")]
+
+
+def move_log(client, times):
+    """그림의 기록이 차례대로 그때 남은 것으로 바꾼다."""
+
+    async def move():
+        store = client.app.state.runtime.store
+        if isinstance(store, InMemoryStore):
+            entries = [e for e in store.audit_log if e["action"].startswith("image.")]
+            for entry, at in zip(entries, times, strict=True):
+                entry["created_at"] = at
+            return
+        rows = await store.pool.fetch(
+            "SELECT id FROM audit_log WHERE action LIKE 'image.%' ORDER BY id"
+        )
+        await store.pool.executemany(
+            "UPDATE audit_log SET created_at = $2 WHERE id = $1",
+            [(row["id"], at) for row, at in zip(rows, times, strict=True)],
+        )
+
+    client.portal.call(move)
+
+
+def cancel_last(client):
+    cancel = client.app.state.runtime.tools.get("cancel_background_job").handler
+    (job,) = jobs(client, "running")
+    return client.portal.call(cancel, {"job_id": job["id"]})
+
+
 def test_the_signature_matches_the_example_aws_publishes():
     # https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html (GET Object)
     headers = signed_headers(
@@ -198,7 +231,7 @@ def test_a_picture_is_drawn_behind_the_chat_and_joins_it(painter, caplog):
     assert headers["x-amzn-sagemaker-requestttlseconds"] == str(START_SECONDS)
     # 받은 뒤에는 AWS 에 아무것도 남기지 않는다.
     wait_until_idle(client)
-    assert fake.objects == {}
+    assert fake.objects == {} and logged(client) == ["image.sent", "image.done"]
 
     # 열쇠는 로그, 대화, 기록, 모델에 보낸 글 어디에도 없다.
     page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID})
@@ -267,6 +300,36 @@ def test_the_server_is_not_kept_on_all_day(painter):
     assert "하루에 24분까지" in told(sent) and not fake.asked and not fake.objects
 
 
+@pytest.mark.parametrize("lost", [False, True], ids=["canceled", "no answer"])
+def test_giving_up_again_and_again_does_not_keep_the_server_on_all_day(painter, monkeypatch, lost):
+    """AWS 가 받은 요청은 거둘 수 없어, 1분 만에 그만둬도 GPU 는 10분 걸려 켜지고 15분 뒤 꺼진다."""
+    client, sent, fake = painter([text_reply("네")])
+    if lost:
+        # 맡겼는데 답을 받지 못했다. AWS 는 받았을 수 있다.
+        fake.refuse["runtime", "POST"] = httpx.ConnectError("down")
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    monkeypatch.setattr(images, "utcnow", lambda: now)
+    times, minutes_on = [], 0
+    while True:
+        client.app.state.runtime.router = replay(client, [draw(), text_reply("네")], sent)
+        ask(client, "배너")
+        if "하루에 120분까지" in told(sent):
+            break
+        times += [now, now + timedelta(minutes=1)]
+        if lost:
+            wait_for_job(client, "failed", len(times) // 2)
+        else:
+            wait_for_request(fake, len(times) // 2)
+            cancel_last(client)
+        wait_until_idle(client)
+        move_log(client, times)
+        minutes_on += 25
+        now += timedelta(minutes=26)
+        assert minutes_on <= 120
+    assert minutes_on == 100
+    assert logged(client) == ["image.sent", "image.left"] * 4
+
+
 def test_time_on_counts_overlaps_once_and_only_today(painter):
     client, _, _ = painter([text_reply("네")])
     maker = client.app.state.runtime.images
@@ -304,7 +367,7 @@ def test_a_failed_picture_is_told_with_its_reason(painter, body, folder, reason)
     assert message["text"].startswith("'오픈 배너' 그림을 만들지 못했습니다.\n\n")
     assert reason in wait_for_outbox(client, 2)[-1]["body"]
     wait_until_idle(client)
-    assert fake.objects == {}
+    assert fake.objects == {} and logged(client) == ["image.sent", "image.done"]
 
 
 def test_a_server_that_never_starts_is_given_up(painter, monkeypatch):
@@ -334,9 +397,8 @@ def test_a_canceled_picture_never_arrives(painter):
     client, _, fake = painter([draw(), text_reply("네")])
     ask(client, "배너")
     wait_for_request(fake)
-    (job,) = jobs(client)
-    cancel = client.app.state.runtime.tools.get("cancel_background_job").handler
-    assert "취소했습니다: '오픈 배너' 그림" in client.portal.call(cancel, {"job_id": job["id"]})
+    said = cancel_last(client)
+    assert "취소했습니다: '오픈 배너' 그림" in said and "비용은 취소해도 든다고" in said
     fake.finish()
     time.sleep(0.1)
     assert jobs(client, "canceled") and last_message(client)["text"] == "네"
