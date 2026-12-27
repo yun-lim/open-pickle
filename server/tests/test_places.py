@@ -486,6 +486,14 @@ async def test_an_address_joined_with_a_name_is_looked_up_in_parts(text, answers
     assert payload["supported"] is True
 
 
+async def test_a_place_search_says_when_only_a_part_was_found():
+    fake = FakeMaps({"경기 파주시 회동길": [ROAD]})
+    payload = await make_places(fake).search("경기 파주시 회동길 파주출판도시")
+    assert [place["name"] for place in payload["results"]] == ["회동길"]
+    assert "나눠 찾은 결과" in payload["message"]
+    assert "message" not in await make_places(fake).search("경기 파주시 회동길")
+
+
 async def test_two_places_known_only_by_the_same_road_have_no_travel_time():
     fake = FakeMaps({
         "경기 파주시 회동길": [ROAD],

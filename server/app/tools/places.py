@@ -898,8 +898,17 @@ class PlacesClient:
                 if payload is not None:
                     return payload
             text_for_search = text
-        places = await self._find(client, text_for_search)
-        return self._text_search_payload(text, places, limit=limit)
+        places = await self._search_nominatim(client, text_for_search)
+        if places:
+            return self._text_search_payload(text, places, limit=limit)
+        in_parts = await self._find_in_parts(client, text_for_search)
+        payload = self._text_search_payload(text, in_parts, limit=limit)
+        if in_parts:
+            payload["message"] = (
+                f"'{self._clean(text)}' 그대로는 찾지 못해 주소와 이름을 나눠 찾은 결과입니다. "
+                "찾던 곳이 아닐 수 있으니 이름과 주소가 맞는지 보고, 맞지 않으면 찾지 못했다고 답하세요."
+            )
+        return payload
 
     async def _nearby(
         self,
@@ -1197,12 +1206,11 @@ class PlacesClient:
             places.append(place)
         return _dedupe_places(places)
 
-    async def _find(self, client: httpx.AsyncClient, text: str) -> list[Place]:
-        """장소를 찾는다. 도로명 주소 뒤에 이름을 붙인 글은 OSM 이 못 찾을 때가 많아 나눠서 다시 찾는다."""
-        places = await self._search_nominatim(client, text)
+    async def _find_in_parts(self, client: httpx.AsyncClient, text: str) -> list[Place]:
+        """도로명 주소 뒤에 이름을 붙인 글은 OSM 이 못 찾을 때가 많아 나눠서 찾는다."""
         joined = _ADDRESS_AND_NAME.match(text)
-        if places or joined is None:
-            return places
+        if joined is None:
+            return []
         area, road, number, name = joined.groups(default="")
         by_road = await self._search_nominatim(client, f"{area}{road}{number}")
         # 번지까지 맞으면 그 자리의 건물이나 가게가 나오고, 아니면 길만 나온다.
@@ -1215,7 +1223,7 @@ class PlacesClient:
     async def _geocode(self, client: httpx.AsyncClient, text: str) -> list[Place]:
         """지명을 찾는다. '강남역'처럼 '역'이 붙어 OSM 에 없는 이름은 '강남' 으로 한 번 더 찾는다."""
         self._reject_personal_place(text)
-        places = await self._find(client, text)
+        places = await self._search_nominatim(client, text) or await self._find_in_parts(client, text)
         if self._needs_station_fallback(text, places):
             stem = text[:-1].strip()
             if stem:
