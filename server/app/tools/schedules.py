@@ -9,9 +9,11 @@ interval 은 REST API 와 같은 최소 간격(schemas.MIN_INTERVAL_SECONDS) 이
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -21,6 +23,10 @@ from ..scheduler import merge_schedule_update
 from ..store import ScheduleNotFound, Store
 from .registry import Tool, ToolError
 
+# 사용자가 부탁한 때. "2분 뒤" 는 모델이 답하거나 사용자가 승인한 때가 아니라 여기서부터 센다.
+asked_at: ContextVar[datetime | None] = ContextVar("asked_at", default=None)
+SEOUL = ZoneInfo("Asia/Seoul")
+MAX_AFTER_MINUTES = 366 * 24 * 60
 TOOL_MIN_INTERVAL_SECONDS = s.MIN_INTERVAL_SECONDS
 LIST_LIMIT = 50
 FIELDS = {
@@ -36,6 +42,13 @@ FIELDS = {
     "run_at": {
         "type": "string",
         "description": "once: 실행할 ISO 8601 시각 (예: 2026-12-27T09:00:00+09:00)",
+    },
+    "after_minutes": {
+        "type": "number",
+        "description": (
+            "once: '2분 뒤', '1시간 반 뒤'처럼 지금부터 센 시간이면 run_at 대신 몇 분 뒤인지만 적는다"
+            "(1시간 반이면 90). 시각은 서버가 계산한다"
+        ),
     },
     "interval_seconds": {
         "type": "integer",
@@ -190,13 +203,27 @@ def _when(arguments: dict[str, Any]) -> str:
     return f"{run_at.month}월 {run_at.day}일({DAY_NAMES[run_at.weekday()]}) {run_at:%H:%M}"
 
 
+def _counted(arguments: dict[str, Any]) -> dict[str, Any]:
+    """after_minutes 를 run_at 으로 바꾼다. 늦게 승인해 이미 지났으면 바로 알린다."""
+    if arguments.get("after_minutes") is None:
+        return arguments
+    minutes = arguments["after_minutes"]
+    if type(minutes) not in (int, float) or not 0 < minutes <= MAX_AFTER_MINUTES:
+        raise ToolError(f"after_minutes 는 0보다 크고 {MAX_AFTER_MINUTES} 이하인 숫자여야 합니다")
+    now = datetime.now(UTC)
+    run_at = max((asked_at.get() or now) + timedelta(minutes=minutes), now + timedelta(seconds=1))
+    rest = {name: value for name, value in arguments.items() if name != "after_minutes"}
+    return {**rest, "run_at": run_at.astimezone(SEOUL).isoformat()}
+
+
 def _describe_new(arguments: dict[str, Any]) -> str:
-    return " · ".join(filter(None, ["스케줄 만들기", _when(arguments), str(arguments.get("title"))]))
+    when = _when(_counted(arguments))
+    return " · ".join(filter(None, ["스케줄 만들기", when, str(arguments.get("title"))]))
 
 
 def _describe_change(arguments: dict[str, Any]) -> str:
     switched = {True: "켜기", False: "끄기"}.get(arguments.get("enabled"))
-    parts = ["스케줄 바꾸기", str(arguments.get("current_title")), _when(arguments), switched]
+    parts = ["스케줄 바꾸기", str(arguments.get("current_title")), _when(_counted(arguments)), switched]
     return " · ".join(filter(None, parts))
 
 
@@ -208,6 +235,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             raise ToolError(UNKNOWN_ID) from None
         if arguments.get("current_title") != current.title:
             raise ToolError(OTHER_TITLE)
+        arguments = _counted(arguments)
         try:
             patch = s.ScheduleUpdate.model_validate(
                 {name: arguments[name] for name in ("enabled", *FIELDS) if name in arguments}
@@ -232,7 +260,8 @@ def build_schedule_tools(store: Store) -> list[Tool]:
         record = await store.update_schedule(current.id, **changes)
         return json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
 
-    async def create_schedule(arguments: dict[str, Any]) -> str:
+    def new_schedule(arguments: dict[str, Any]) -> s.ScheduleCreate:
+        arguments = _counted(arguments)
         raw_interval = arguments.get("interval_seconds")
         if (
             arguments.get("schedule_type") == s.ScheduleType.INTERVAL.value
@@ -254,6 +283,13 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             and body.run_at <= datetime.now(UTC)
         ):
             raise ToolError("run_at 은 현재보다 미래 시각이어야 합니다")
+        return body
+
+    async def check_new(arguments: dict[str, Any]) -> None:
+        new_schedule(arguments)
+
+    async def create_schedule(arguments: dict[str, Any]) -> str:
+        body = new_schedule(arguments)
         record = await store.create_schedule(
             title=body.title,
             prompt=body.prompt,
@@ -302,7 +338,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
                 name="create_schedule",
                 description=(
                     "스케줄을 만들어 예약 시각이 되면 서버가 prompt 를 사용자 메시지로 보내 "
-                    "에이전트를 실행하게 한다. schedule_type 은 once(특정 시각 1회, run_at), "
+                    "에이전트를 실행하게 한다. schedule_type 은 once(한 번, run_at 이나 after_minutes), "
                     "interval(N초마다, interval_seconds), daily(매일, daily_time), "
                     "weekly(매주·평일·주말, daily_time 과 weekdays), monthly(매월, daily_time 과 month_day) 중 "
                     f"하나. interval 은 최소 {TOOL_MIN_INTERVAL_SECONDS}초 이상. timezone 기본값은 "
@@ -318,6 +354,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             ),
             risk=s.RiskLevel.MEDIUM,
             handler=create_schedule,
+            check=check_new,
             title="스케줄 만들기",
             describe=_describe_new,
         ),
