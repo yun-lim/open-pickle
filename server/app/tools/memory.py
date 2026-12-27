@@ -189,6 +189,8 @@ def build_memory_tools(store: Store, redact: Callable[[str], str]) -> list[Tool]
             title="기억 저장",
             changes=True,
             confirm_after_untrusted=True,
+            from_user=("content", "memory_id"),
+            asked_with=r"기억|잊지|외워|외우|저장|메모|적어",
             optional=True,
         ),
         Tool(

@@ -105,7 +105,7 @@ class FileInfo(APIModel):
 
 
 class ChatMessageRequest(APIModel):
-    conversation_id: str | None = Field(default=None, description="없으면 새 대화를 만든다")
+    conversation_id: str | None = Field(default=None, description="없으면 하나로 이어지는 대화로 보낸다")
     client_message_id: str | None = Field(
         default=None,
         max_length=128,
