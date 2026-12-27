@@ -1,15 +1,32 @@
-"""모델이 쓴 글을 내려받을 파일로 만든다: PDF, 마크다운, CSV, 텍스트 (#59)."""
+"""모델이 쓴 글을 내려받을 파일로 만든다: PDF, 엑셀, CSV, 마크다운, 텍스트 (#59)."""
 from __future__ import annotations
 
+import csv
+import io
+import re
+import unicodedata
 from collections.abc import Awaitable, Callable
 from html import escape
 from pathlib import Path
 
 from markdown_it import MarkdownIt
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
-from .files import FileRecord, FileRejected, clean_name, read_upload
+from .files import TEXT_MIMES, FileRecord, FileRejected, clean_name, split_text
 
-FORMATS = (".pdf", ".md", ".csv", ".txt")
+FORMATS = (".pdf", ".xlsx", ".csv", ".md", ".txt")
+MIMES = {
+    ".pdf": "application/pdf",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+# 엑셀에서 숫자로 넣을 칸. 0 으로 시작하는 전화번호와 15자리가 넘는 계좌번호는 글자로 둔다.
+_NUMBER = re.compile(r"-?(0|[1-9]\d{0,14}|[1-9]\d{0,2}(,\d{3}){1,4})(\.\d{1,6})?")
+COLUMN_MAX_WIDTH = 50
 
 # 글에 섞인 HTML 은 글자로 보여 주고, 그림은 밖에서 받아 와야 하므로 뺀다.
 _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("table").disable("image")
@@ -44,9 +61,72 @@ async def make_file(
     if suffix == ".pdf":
         page = _PAGE.format(title=escape(Path(name).stem), body=_MARKDOWN.render(content))
         data = await print_pdf(page)
-    elif suffix == ".csv":
-        # 엑셀은 이 표시가 있어야 한글을 바르게 연다.
-        data = "\r\n".join(content.strip().splitlines()).encode("utf-8-sig")
+    elif suffix in (".xlsx", ".csv"):
+        rows = _rows(content)
+        out = io.StringIO()
+        csv.writer(out).writerows(rows)
+        content = out.getvalue()
+        # 엑셀은 이 표시가 있어야 CSV 의 한글을 바르게 연다.
+        data = _workbook(rows) if suffix == ".xlsx" else content.encode("utf-8-sig")
     else:
         data = content.encode()
-    return await read_upload(file_id, name, data)
+    return FileRecord(
+        id=file_id,
+        name=name,
+        mime=MIMES.get(suffix) or TEXT_MIMES.get(suffix, "text/plain"),
+        kind="pdf" if suffix == ".pdf" else "text",
+        size=len(data),
+        data=data,
+        # 조판하기 전 글로 남겨, 고쳐 달라고 할 때 제목과 표를 그대로 다시 쓴다.
+        pages=split_text(content),
+    )
+
+
+def _rows(content: str) -> list[list[str]]:
+    """칸이 밀린 표를 만들지 않도록, 줄마다 칸 수가 같은지 확인한다."""
+    try:
+        rows = [row for row in csv.reader(io.StringIO(content.strip()), strict=True) if row]
+    except csv.Error as exc:
+        raise FileRejected(f"csv 를 읽을 수 없습니다: {exc}") from None
+    for number, row in enumerate(rows, start=1):
+        if len(row) != len(rows[0]):
+            raise FileRejected(
+                f"첫 줄은 {len(rows[0])}칸인데 {number}번째 줄은 {len(row)}칸입니다. "
+                "1,000 처럼 쉼표가 든 칸은 큰따옴표로 감싸거나 쉼표를 빼 주세요"
+            )
+    return rows
+
+
+def _workbook(rows: list[list[str]]) -> bytes:
+    """첫 줄이 제목인 시트 하나. 수식은 받지 않고 글자로 넣는다."""
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("Sheet1")
+    sheet.freeze_panes = "A2"
+    for index, column in enumerate(zip(*rows, strict=True), start=1):
+        width = max(_width(line) for value in column for line in value.split("\n"))
+        sheet.column_dimensions[get_column_letter(index)].width = min(width + 3, COLUMN_MAX_WIDTH)
+    for number, row in enumerate(rows):
+        cells = []
+        for value in row:
+            cell = WriteOnlyCell(sheet)
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+            if number == 0:
+                cell.font = Font(bold=True)
+                cell.fill = PatternFill("solid", fgColor="F3F3F3")
+            if number and _NUMBER.fullmatch(value.strip()):
+                plain = value.strip().replace(",", "")
+                cell.value = float(plain) if "." in plain else int(plain)
+                if "," in value:
+                    cell.number_format = "#,##0.######" if "." in plain else "#,##0"
+            else:
+                cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)
+                cell.data_type = "s"
+            cells.append(cell)
+        sheet.append(cells)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)

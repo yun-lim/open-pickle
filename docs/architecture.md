@@ -188,7 +188,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | `session.ready` | WS 클라이언트 | `connection_id`, `server_time` |
 | `chat.accepted` | WS 브로드캐스트 (REST·WS 접수마다 1회, WS 중복 전송은 그 연결에만) | `conversation_id`, `task_id`, `message_id` |
 | `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta` |
-| `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text` |
+| `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text`, `attachments` (비서가 만든 파일) |
 | `task.updated` | WS 브로드캐스트 | `task` |
 | `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글) |
 | `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |

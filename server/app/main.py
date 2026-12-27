@@ -678,6 +678,7 @@ async def _complete_chat(
             "task_id": task_id,
             "message_id": message_id,
             "text": reply,
+            "attachments": [file.model_dump(mode="json") for file in files or []],
         },
     )
     if task is not None:
