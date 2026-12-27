@@ -254,6 +254,10 @@ def build_runtime(settings: Settings) -> Runtime:
     from .tools.weather import build_weather_tool
 
     runtime.tools.register(build_weather_tool(redact=vault.redact))
+    # 장소 검색·길찾기 툴에도 같은 볼트 비밀값 가리기를 씌운다.
+    from .tools.places import build_places_tools
+
+    runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(browser_reader, vault)
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.connectors = build_connectors(settings, store)
