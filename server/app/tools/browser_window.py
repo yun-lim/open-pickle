@@ -64,6 +64,8 @@ class Window:
     pressed: set[str] = field(default_factory=set)
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
+    # 방금 닫힌 창의 호스트. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
+    closed: set[str] = field(default_factory=set)
     # 끊은 주소. 로그인하지 않은 창에서 이어서 연다.
     left: str | None = None
     # 이동한 적이 있는 창(CDP target)
@@ -80,10 +82,18 @@ class Window:
         """이 창에서 그 호스트를 열면 로그인이 실리는지."""
         return any(self.same_site(site, host) for site in self.sites)
 
+    async def learn_domains(self) -> None:
+        self.domains = {
+            cookie["domain"]
+            for cookie in await self.context.cookies()
+            if cookie["domain"].startswith(".")
+        }
+
     def open(self, url: str, *, approved: bool = False) -> None:
         """비서가 주소를 연다. approved 는 승인받은 링크인지다."""
         self.opened, self.approved, self.left = url, approved, None
         self.pressed.clear()
+        self.closed.clear()
 
     def press(self, *frames: str) -> None:
         """승인받아 누르거나 사용자가 만졌다. frames 는 누른 자리에 있는 프레임의 호스트다."""
@@ -95,8 +105,10 @@ class Window:
         top = _host(frame.page.url)
         moved = [frame] if frame.parent_frame else frame.page.frames[1:]
         hosts = {host for f in moved if (host := _host(f.url)) and not self.same_site(host, top)}
-        if frame.parent_frame is None and len(self.context.pages) == 1:
-            self.frames.clear()
+        if frame.parent_frame is None:
+            self.closed.clear()
+            if len(self.context.pages) == 1:
+                self.frames.clear()
         self.frames |= hosts
 
     def allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
@@ -129,7 +141,7 @@ class Window:
 
     def _led_by_page(self, referer: str, pages: list[str]) -> bool:
         """맨 위 페이지나 누른 프레임이 일으킨 이동인지. 승인 전에는 비서가 연 사이트의 페이지만 친다."""
-        every = {host for page in pages if (host := _host(page))}
+        every = {host for page in pages if (host := _host(page))} | self.closed
         tops = {h for h in every if self.approved or self.same_site(h, _host(self.opened))}
         source = _host(referer)
         if not source:

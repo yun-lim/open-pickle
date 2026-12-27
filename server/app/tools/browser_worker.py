@@ -738,7 +738,9 @@ class WebPageReader:
             storage_state=storage_state,
         )
 
-    async def hold_documents(self, allows: Callable[[dict[str, Any], dict[str, Any]], bool]) -> None:
+    async def hold_documents(
+        self, allows: Callable[[dict[str, Any], dict[str, Any]], Awaitable[bool]]
+    ) -> None:
         """맨 위 페이지의 문서 요청을 보내기 전에 allows(Fetch.requestPaused, targetInfo) 로 묻고, 아니면 끊는다.
 
         302 로 이어진 요청과 새 창의 첫 요청에도 묻는다. Playwright 의 route 는 302 를, 창마다 거는 CDP 는 새 창의
@@ -752,7 +754,7 @@ class WebPageReader:
 
     @staticmethod
     async def _hold(
-        browser: Any, allows: Callable[[dict[str, Any], dict[str, Any]], bool]
+        browser: Any, allows: Callable[[dict[str, Any], dict[str, Any]], Awaitable[bool]]
     ) -> None:
         from playwright.async_api import Error as PlaywrightError
 
@@ -768,7 +770,7 @@ class WebPageReader:
                 target = {"type": "iframe"}
             allowed = target["type"] != "page"
             try:
-                allowed = allowed or allows(event, target)
+                allowed = allowed or await allows(event, target)
             except Exception:
                 logger.exception("could not decide a navigation")
             request = {"requestId": event["requestId"]}

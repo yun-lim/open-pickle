@@ -425,6 +425,7 @@ class BrowserSessions:
             session.page = page
 
             def closed(_: Any) -> None:
+                window.closed.add(_host(page.url))
                 if session.page is page and context.pages:
                     session.page = context.pages[-1]
 
@@ -490,9 +491,14 @@ class BrowserSessions:
         except BrowserToolError as exc:
             raise ToolError(str(exc)) from None
 
-    def _allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
+    async def _allows(self, event: dict[str, Any], target: dict[str, Any]) -> bool:
         window = self._windows.get(target.get("browserContextId", ""))
-        return window is None or window.allows(event, target)
+        if window is None:
+            return True
+        if window.sites and not window.leaving:
+            # 방금 로그인해 받은 쿠키를 함께 쓰는 호스트까지 안 다음에 정한다.
+            await window.learn_domains()
+        return window.allows(event, target)
 
     def _login_for(self, url: Any) -> Window | None:
         """지금 대화에서 browser_visit 으로 그 주소를 열 때 쓸 로그인한 창."""
@@ -588,11 +594,7 @@ class BrowserSessions:
         session.site = _host(page.url)
         session.elements = {}
         window = session.window
-        window.domains = {
-            cookie["domain"]
-            for cookie in await session.context.cookies()
-            if cookie["domain"].startswith(".")
-        }
+        await window.learn_domains()
         lines: list[str] = []
         own: list[str] = []
         for index, frame in enumerate(page.frames[:MAX_FRAMES]):

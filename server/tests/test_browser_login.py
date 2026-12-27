@@ -36,6 +36,7 @@ ADS = {
     "top": "top.location.href = '{shop}/gift?to=ad'",
     "popup": "window.open('{shop}/gift?to=ad')",
     "noopener": "window.open('{shop}/gift?to=ad', '', 'noopener')",
+    "out": "top.location.href = '{evil}/evil'",
     "pressed": "document.onclick = () => {{ top.location.href = '{evil}/evil' }}",
 }
 NO_REFERRER = "<meta name='referrer' content='no-referrer'>"
@@ -105,6 +106,7 @@ def sites(shop, monkeypatch):  # noqa: F811
         return pages.get(path, "<h1>기타</h1>")
 
     monkeypatch.setattr(test_browser_session, "page_for", page_for)
+    seen.pages = pages
     browser_user_text.set("시험 가게에서 주문을 보고 가격을 비교해 줘")
     return where, seen
 
@@ -188,7 +190,7 @@ async def press(user, *steps):
 
 
 @chromium
-@pytest.mark.parametrize("ad", ["top", "popup", "noopener"])
+@pytest.mark.parametrize("ad", ["top", "popup", "noopener", "out"])
 @pytest.mark.parametrize("quiet", ["", "-quiet"])
 async def test_an_ad_frame_cannot_use_the_login(user, sites, ad, quiet):
     """누르지 않은 광고 프레임은 맨 위 페이지를 옮기거나 새 창을 열지 못한다. 승인받아 누른 뒤의 페이지에서도 같다."""
@@ -203,6 +205,17 @@ async def test_an_ad_frame_cannot_use_the_login(user, sites, ad, quiet):
     assert len(user.window.context.pages) == 1
     assert seen.logged_in == [f"shop.example {event}", f"shop.example {event}&joined"]
     assert not any("gift" in path for path in seen)
+
+
+@chromium
+async def test_an_ad_on_the_first_page_after_the_login(user, sites):
+    """방금 받은 로그인 쿠키를 함께 쓰는 다른 호스트도 부르지 못한다."""
+    where, seen = sites
+    move = f"<script>top.location.href = '{where['my']}/gift?to=ad'</script>"
+    seen.pages["/ad?first"] = NO_REFERRER + move
+    seen.pages["/member"] = f"<h1>환영합니다</h1><iframe src='{where['evil']}/ad?first'></iframe>"
+    await log_in(user, sites, "vault")
+    assert (await user.call("browser_look"))["url"] == f"{where['shop']}/member"
 
 
 @chromium
