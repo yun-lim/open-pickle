@@ -445,8 +445,8 @@ def redact(text: str) -> str:
 
 def osm(name, kind, latitude, category="highway"):
     return {
-        **GANGNAM_BUS_STOP, "osm_id": round(latitude * 10_000), "name": name, "category": category,
-        "type": kind, "lat": str(latitude), "lon": "126.6881", "display_name": f"{name}, 파주시, 대한민국",
+        **GANGNAM_BUS_STOP, "osm_type": "way", "osm_id": round(latitude * 10_000), "name": name,
+        "category": category, "type": kind, "lat": str(latitude), "lon": "126.6881", "display_name": f"{name}, 파주시, 대한민국",
     }
 
 
@@ -482,7 +482,20 @@ async def test_an_address_joined_with_a_name_is_looked_up_in_parts(text, answers
     fake = FakeMaps({"서울역": DEFAULT_NOMINATIM["서울역"], **answers})
     payload = await make_places(fake).directions("서울역", text)
     assert payload["destination"]["name"] == found
+    assert ("approximate" in payload["destination"]) is (found == "회동길")
     assert payload["supported"] is True
+
+
+async def test_two_places_known_only_by_the_same_road_have_no_travel_time():
+    fake = FakeMaps({
+        "경기 파주시 회동길": [ROAD],
+        "경기 파주시 회동길 145": [osm("회동길", "residential", 37.7068)],
+    })
+    with pytest.raises(PlaceError, match="'회동길' 라는 길로만"):
+        await make_places(fake).directions(
+            "경기 파주시 회동길 145 아시아출판문화정보센터", "경기 파주시 회동길 파주출판도시"
+        )
+    assert fake.osrm_paths == []
 
 
 async def test_a_place_that_is_found_or_has_no_address_is_looked_up_once():

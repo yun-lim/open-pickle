@@ -376,6 +376,15 @@ class Place:
             return f"https://www.openstreetmap.org/{self.osm_type}/{self.osm_id}"
         return ""
 
+    @property
+    def is_road(self) -> bool:
+        """건물이나 가게가 아니라 길이다. 좌표는 그 길 위의 아무 곳이다."""
+        return (
+            self.category == "highway"
+            and self.osm_type == "way"
+            and self.kind not in ("services", "rest_area")
+        )
+
 
 def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
@@ -1197,7 +1206,7 @@ class PlacesClient:
         area, road, number, name = joined.groups(default="")
         by_road = await self._search_nominatim(client, f"{area}{road}{number}")
         # 번지까지 맞으면 그 자리의 건물이나 가게가 나오고, 아니면 길만 나온다.
-        if number and (built := [place for place in by_road if place.category != "highway"]):
+        if number and (built := [place for place in by_road if not place.is_road]):
             return built
         by_name = await self._search_nominatim(client, f"{area}{name}")
         same = [place for place in by_name if _name_key(place.name) == _name_key(name)]
@@ -1261,6 +1270,15 @@ class PlacesClient:
                     destination_place, destination_others = await self._geocode_one(
                         client, destination_text, "도착지"
                     )
+                    if (
+                        origin_place.is_road
+                        and destination_place.is_road
+                        and _name_key(origin_place.name) == _name_key(destination_place.name)
+                    ):
+                        raise PlaceError(
+                            f"출발지와 도착지가 모두 '{self._clean(origin_place.name)}' 라는 길로만 "
+                            "찾아져 이동 시간을 계산하지 못했습니다. 건물 이름이나 번지로 다시 시도해 주세요"
+                        )
                     ambiguous = _countries_differ(origin_place, destination_place)
                     route = None
                     no_route_code = ""
@@ -1458,6 +1476,8 @@ class PlacesClient:
             "naver_map_url": naver_search_url(naver_query),
             "kakao_map_url": kakao_map_url(name, place.latitude, place.longitude),
         }
+        if place.is_road:
+            entry["approximate"] = "건물을 찾지 못해 이 길 위의 한 곳으로 계산함. 실제 위치와 다를 수 있음"
         return entry
 
     # --- HTTP ---
