@@ -44,10 +44,11 @@ DAY = 24 * 60
 _CONTEXT = Context(prec=80, traps=[DivisionByZero, InvalidOperation, Overflow, Underflow])
 # 1 / 3 * 3 처럼 나누다 생긴 끝자리 차이는 없는 것으로 본다.
 _TINY = Decimal(10) ** -40
+_WIDE = Context(prec=200)
 _WEEKDAYS = "월화수목금토일"
 _SAME_SIGNS = str.maketrans({"×": "*", "÷": "/", "−": "-", "–": "-"})
 _TOKEN = re.compile(
-    r"\s*(?:(?P<date>(?:19|20|21)\d\d-\d{1,2}-\d{1,2}(?![\d.]))"
+    r"\s*(?:(?P<date>[12]\d{3}-\d{1,2}-\d{1,2}(?![\d.]))"
     r"|(?P<clock>\d{1,2}:\d\d(?![\d:.]))|(?P<unit>시간|분)"
     r"|(?P<number>\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
     r"|(?P<name>[A-Za-z]+)|(?P<sign>\*\*|[-+*/^%(),]))"
@@ -60,6 +61,8 @@ class Minutes:
 
     count: Decimal
     clock: bool = False
+    # 시간을 더하거나 빼기 전에 식에 적은 시각
+    written: Decimal = Decimal(0)
 
 
 Value = Decimal | date | Minutes
@@ -70,8 +73,8 @@ def _round(how: str) -> Callable[..., Decimal]:
         if places != int(places) or abs(places) > MAX_DIGITS:
             raise ToolError(f"반올림할 자리는 -{MAX_DIGITS}~{MAX_DIGITS} 사이의 정수로 적으세요")
         step = Decimal(1).scaleb(-int(places))
-        near = value.quantize(step, ROUND_HALF_EVEN)
-        return near if abs(near - value) <= abs(value) * _TINY else value.quantize(step, how)
+        # 7.4999…9 를 7.5 로 되돌린 뒤 반올림한다.
+        return value.quantize(step * _TINY, ROUND_HALF_EVEN, _WIDE).quantize(step, how)
 
     return rounded
 
@@ -95,8 +98,8 @@ class _Reader:
         self.at = self.depth = self.calls = 0
         # 방금 읽은 항이 10% 처럼 퍼센트로만 적은 값인지
         self.percent = False
-        # 07:00 - 23:30 처럼 끝난 시각이 더 일러 다음 날로 보았는지
-        self.overnight = False
+        # 날짜 없이 적은 시각을 어느 날로 보았는지
+        self.note = ""
         end = 0
         text = text.rstrip()
         while end < len(text):
@@ -133,11 +136,24 @@ class _Reader:
                 # 계산기마다 뜻이 달라 짐작하지 않는다.
                 raise ToolError("'값 + 10%' 는 뜻이 갈립니다. '값 * (1 + 10%)' 처럼 적으세요")
             self.percent = self.percent and left_percent
-            clocks = [isinstance(v, Minutes) and v.clock for v in (value, right)]
-            value = _add(value, right, sign)
-            if all(clocks) and isinstance(value, Minutes) and -DAY < value.count < 0:
-                value, self.overnight = Minutes(value.count + DAY), True
+            left, value = value, _add(value, right, sign)
+            if isinstance(left, Minutes) and isinstance(right, Minutes) and left.clock and right.clock:
+                value = self.gap(left, right)
         return value
+
+    def gap(self, end: Minutes, start: Minutes) -> Minutes:
+        """시각끼리의 차이. 끝 시각이 더 이르면 시작 시각의 날이나 그다음 날로 본다."""
+        count = end.count - start.count
+        days = 0
+        if count < 0:
+            # 07:00 - (22:00 + 9시간) 은 도착한 날의 07:00 이고, 11:30 - (11:00 + 35분) 은 5분 늦은 것이다.
+            days = int(start.count // DAY) - max(int(end.count // DAY), 0)
+            days = days if days > 0 else int(end.written < start.written)
+        if days:
+            self.note = " (자정을 넘긴 것으로 계산)" if days == 1 else f" (앞 시각을 {days:,}일 뒤로 계산)"
+        elif count >= DAY:
+            self.note = " (하루 이상 벌어진 것으로 계산)"
+        return Minutes(count + days * DAY)
 
     def products(self) -> Value:
         value = self.signed()
@@ -173,6 +189,10 @@ class _Reader:
         kind, text = self.tokens[self.at] if self.at < len(self.tokens) else ("", "")
         self.at += 1
         if kind == "date":
+            if not 1900 <= int(text[:4]) < 2200:
+                raise ToolError(
+                    f"날짜는 1900년부터 2199년까지 계산합니다: {text}. 뺄셈이면 '2500 - 10 - 20' 처럼 띄어 적으세요"
+                )
             try:
                 return date(*map(int, text.split("-")))
             except ValueError:
@@ -187,7 +207,8 @@ class _Reader:
             hour, minute = map(int, text.split(":"))
             if minute > 59 or hour * 60 + minute > DAY:
                 raise ToolError(f"없는 시각입니다: {text}")
-            return Minutes(Decimal(hour * 60 + minute), clock=True)
+            clock = Decimal(hour * 60 + minute)
+            return Minutes(clock, clock=True, written=clock)
         if kind == "name":
             return self.today if text.lower() == "today" else self.function(text.lower())
         raise ToolError(f"'{text}' 앞에 값이 없습니다" if text else "식이 끝나지 않았습니다")
@@ -208,6 +229,8 @@ class _Reader:
     def function(self, name: str) -> Decimal:
         if name not in _FUNCTIONS or not self.take("("):
             raise ToolError(f"쓸 수 없는 이름입니다: {name[:20]}. 쓸 수 있는 함수: {', '.join(_FUNCTIONS)}")
+        if self.take(")"):
+            raise ToolError(f"{name} 에 넣을 값이 없습니다. 괄호 안에 값을 적으세요")
         calculate, most = _FUNCTIONS[name]
         self.calls += 1
         values = [_number(self.sums())]
@@ -262,7 +285,8 @@ def _add_minutes(left: Value, right: Value, sign: str) -> Minutes:
     if sign == "-" and right.clock and not left.clock:
         raise ToolError("걸리는 시간에서 시각을 뺄 수 없습니다")
     count = left.count + right.count if sign == "+" else left.count - right.count
-    return Minutes(_checked(count), clock=left.clock != right.clock)
+    # 걸리는 시간의 written 은 0 이라, 더하면 시각 쪽의 것이 남는다.
+    return Minutes(_checked(count), left.clock != right.clock, left.written + right.written)
 
 
 def _add(left: Value, right: Value, sign: str) -> Value:
@@ -331,8 +355,7 @@ def calculate(expression: str, today: date) -> str:
     with localcontext(_CONTEXT):
         try:
             reader = _Reader(expression.translate(_SAME_SIGNS), today)
-            text = _shown(reader.result())
-            return text + " (자정을 넘긴 것으로 계산)" * reader.overnight
+            return _shown(reader.result()) + reader.note
         except DivisionByZero:
             raise ToolError("0 으로 나눌 수 없습니다") from None
         except DecimalException:
