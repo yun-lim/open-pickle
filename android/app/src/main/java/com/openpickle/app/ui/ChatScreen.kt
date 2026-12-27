@@ -123,7 +123,6 @@ fun ChatScreen(
     var now by remember { mutableStateOf(Instant.now()) }
 
     val voiceInput = remember { VoiceInput(context) }
-    val canDictate = remember { voiceInput.available }
     val inputFocus = remember { FocusRequester() }
     var editDictated by remember { mutableStateOf(false) }
     var completedWhileSending by remember { mutableStateOf<String?>(null) }
@@ -655,10 +654,11 @@ fun ChatScreen(
             onSend = { send() },
             onAttach = { showAttach = true },
             focus = inputFocus,
-            onDictate = if (!canDictate) null else ({
-                if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) dictate()
-                else askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
-            }),
+            onDictate = {
+                val allowed = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                // 인식기가 없으면 마이크를 묻지 않고 바로 까닭을 알린다.
+                if (allowed || !voiceInput.available) dictate() else askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+            },
             drafts = if (drafts.isEmpty()) null else ({
                 DraftStrip(drafts, files, onRemove = { drafts = drafts - it }, onRetry = { upload(it) })
             }),

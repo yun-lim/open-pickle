@@ -1,29 +1,56 @@
 package com.openpickle.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.FileInputStream
+import kotlin.concurrent.thread
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 private const val LAST_WORDS_MS = 5_000L
 private const val QUIET_LIMIT_MS = 60_000L
 private const val RETRY_MS = 300L
 private const val MAX_RETRIES = 3
+private const val START_LIMIT_MS = 8_000L
+private const val READ_LIMIT_MS = 3_000L
+private const val SUPPORT_LIMIT_MS = 2_000L
+private const val SAMPLE_RATE = 16_000
+
+/** 50ms. 파이프에 한 번에 들어가거나 전혀 들어가지 않는 크기(PIPE_BUF)보다 작다. */
+private const val SOUND_BYTES = 1_600
 
 /**
  * 휴대폰에 설치된 음성 인식으로 말을 글로 옮긴다. 소리는 오픈 피클 서버로 가지 않는다.
  *
- * 인식기는 말이 끊기면 스스로 끝난다. 사용자가 끝낼 때까지 다시 듣고 글을 이어 붙인다.
+ * Android 13부터는 앱이 녹음한 소리를 인식기에 넘긴다. 인식기는 넘긴 소리가 닫힐 때까지 한 번에 듣고,
+ * 마이크를 열지 않으므로 시작 소리도 내지 않는다. 그럴 수 없는 인식기는 직접 듣게 하고, 끝날 때마다 다시 듣는다.
  */
 internal class VoiceInput(private val context: Context) {
+    /** 앱의 소리를 읽는 기본 인식기, 기기 안 인식기, 직접 마이크를 여는 기본 인식기. */
+    private enum class Route { Default, OnDevice, OwnMicrophone }
+
     var listening by mutableStateOf(false)
         private set
 
@@ -41,22 +68,27 @@ internal class VoiceInput(private val context: Context) {
 
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var microphone: Microphone? = null
+    private var route = Route.Default
+
+    /** 다음에 먼저 쓸 방법. 소리를 읽지 않는 인식기에 매번 다시 넘겨 보지 않는다. */
+    private var firstRoute = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Route.Default else Route.OwnMicrophone
     private var recognizing = false
     private var retries = 0
-    private var said = ""
-    private var saying = ""
+    private var words = DictatedWords()
     private var sendAfter = false
 
     val available: Boolean get() = SpeechRecognizer.isRecognitionAvailable(context)
 
     fun start() {
         if (listening) return
+        if (!available) return onProblem("이 휴대폰에 음성 인식 앱이 없어 받아쓸 수 없습니다.")
         listening = true
-        retries = 0
-        said = ""
-        saying = ""
-        recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply { setRecognitionListener(listener) }
-        recognize.run()
+        words = DictatedWords()
+        if (firstRoute != Route.OwnMicrophone) {
+            microphone = openMicrophone() ?: return leave("마이크를 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.")
+        }
+        listenBy(firstRoute)
         restartQuietLimit()
     }
 
@@ -65,9 +97,15 @@ internal class VoiceInput(private val context: Context) {
         sendAfter = send
         if (finishing) return
         finishing = true
-        if (!recognizing) return conclude()
-        recognizer?.stopListening()
-        main.postDelayed(::conclude, LAST_WORDS_MS)
+        level = 0f
+        val microphone = microphone
+        when {
+            // 남은 소리를 마저 넘기고 닫으면 인식기가 마지막 글을 주고 끝난다.
+            microphone != null -> microphone.finish()
+            recognizing -> recognizer?.stopListening()
+            else -> return conclude.run()
+        }
+        restartLastWordsLimit()
     }
 
     /** 받아쓴 말을 버린다. */
@@ -75,95 +113,376 @@ internal class VoiceInput(private val context: Context) {
         main.removeCallbacksAndMessages(null)
         listening = false
         finishing = false
-        recognizing = false
         sendAfter = false
         level = 0f
+        microphone?.close()
+        microphone = null
+        dropRecognizer()
+    }
+
+    /** 바로 듣기를 멈추고, 그때까지 받아쓴 글은 보내지 않고 남긴다. */
+    fun leave(problem: String? = null) {
+        if (!listening) return
+        val text = words.text
+        cancel()
+        if (text.isNotEmpty()) onHeard(text, false)
+        problem?.let(onProblem)
+    }
+
+    private val conclude = Runnable {
+        val text = words.text
+        val send = sendAfter
+        cancel()
+        if (text.isEmpty()) onProblem(voiceProblem(SpeechRecognizer.ERROR_NO_MATCH)) else onHeard(text, send)
+    }
+
+    private val quietLimit = Runnable { leave("1분 동안 말소리가 없어 받아쓰기를 마쳤습니다.") }
+
+    private fun restartQuietLimit() = restart(quietLimit, QUIET_LIMIT_MS)
+
+    private fun restartLastWordsLimit() = restart(conclude, LAST_WORDS_MS)
+
+    private fun restart(limit: Runnable, delayMs: Long) {
+        main.removeCallbacks(limit)
+        main.postDelayed(limit, delayMs)
+    }
+
+    private fun listenBy(next: Route, using: SpeechRecognizer? = null) {
+        if (using == null) dropRecognizer()
+        route = next
+        retries = 0
+        val fresh = using ?: when {
+            next == Route.OnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            else -> SpeechRecognizer.createSpeechRecognizer(context)
+        }
+        recognizer = fresh.apply { setRecognitionListener(Listener(this)) }
+        recognize.run()
+    }
+
+    private fun dropRecognizer() {
+        main.removeCallbacks(recognize)
+        main.removeCallbacks(checkReading)
+        recognizing = false
         // destroy 만 부르면 마이크를 늦게 놓는 인식기가 있다.
         recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
     }
 
-    /** 바로 듣기를 멈추고, 그때까지 받아쓴 글은 보내지 않고 남긴다. */
-    fun leave(problem: String? = null) {
-        if (!listening) return
-        val text = joinWords(said, saying)
-        cancel()
-        if (text.isNotEmpty()) onHeard(text, false)
-        problem?.let(onProblem)
-    }
-
-    private fun conclude() {
-        if (!listening) return
-        val text = joinWords(said, saying)
-        val send = sendAfter
-        cancel()
-        if (text.isEmpty()) onProblem(voiceProblem(SpeechRecognizer.ERROR_NO_MATCH)) else onHeard(text, send)
-    }
-
     private val recognize = Runnable {
         recognizing = true
-        recognizer?.startListening(
-            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true),
-        )
+        val request = request()
+        val microphone = microphone
+        if (microphone != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            request
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, microphone.connect())
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SAMPLE_RATE)
+                .putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+            restart(checkReading, START_LIMIT_MS)
+        }
+        recognizer?.startListening(request)
     }
 
-    private val quietLimit = Runnable { leave("1분 동안 말소리가 없어 받아쓰기를 마쳤습니다.") }
-
-    private fun restartQuietLimit() {
-        main.removeCallbacks(quietLimit)
-        main.postDelayed(quietLimit, QUIET_LIMIT_MS)
-    }
+    private fun request() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 
     private fun recognizeAgain(delayMs: Long) {
         recognizing = false
-        said = joinWords(said, saying)
-        saying = ""
-        if (finishing) conclude() else main.postDelayed(recognize, delayMs)
+        main.removeCallbacks(checkReading)
+        words.settle()
+        microphone?.settle()
+        microphone?.disconnect()
+        if (finishing && microphone?.empty != false) conclude.run() else restart(recognize, delayMs)
     }
 
-    private val listener = object : RecognitionListener {
-        override fun onPartialResults(partial: Bundle?) {
-            partial.words()?.let { hear(it) }
+    private val checkReading = Runnable { if (microphone?.wasRead == false) stopOffering() }
+
+    /** 넘긴 소리를 읽지 않는 인식기는 오류를 내지 않고 직접 마이크를 연다. */
+    private fun stopOffering() {
+        if (route == Route.OnDevice) letRecognizerListen() else tryOnDevice(remember = true, otherwise = ::letRecognizerListen)
+    }
+
+    private fun letRecognizerListen() {
+        firstRoute = Route.OwnMicrophone
+        words.settle()
+        microphone?.close()
+        microphone = null
+        if (finishing) leave(voiceProblem(SpeechRecognizer.ERROR_CLIENT)) else listenBy(Route.OwnMicrophone)
+    }
+
+    /**
+     * 기기 안 인식기에 한국어가 설치돼 있으면 아직 글이 되지 않은 소리부터 다시 들려준다.
+     * 기본 인식기를 먼저 쓰는 까닭은 한국어를 받아쓰는 것이 확인됐고, 기기 안 인식기는 언어를 따로 받아야 하기 때문이다.
+     */
+    private fun tryOnDevice(remember: Boolean, otherwise: () -> Unit) {
+        val microphone = microphone
+        if (microphone == null || route == Route.OnDevice || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        ) return otherwise()
+        dropRecognizer()
+        if (finishing) restartLastWordsLimit()
+        val candidate = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+        recognizer = candidate
+        askKorean(candidate) { korean ->
+            if (korean) {
+                if (remember) firstRoute = Route.OnDevice
+                words.forgetUnsettled()
+                listenBy(Route.OnDevice, candidate)
+            } else otherwise()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun askKorean(candidate: SpeechRecognizer, then: (Boolean) -> Unit) {
+        var waiting = true
+        fun answer(korean: Boolean) {
+            if (!waiting) return
+            waiting = false
+            if (recognizer === candidate) then(korean)
+        }
+        candidate.checkRecognitionSupport(request(), context.mainExecutor, object : RecognitionSupportCallback {
+            override fun onSupportResult(support: RecognitionSupport) =
+                answer(support.installedOnDeviceLanguages.any { it.startsWith("ko") })
+
+            override fun onError(error: Int) = answer(false)
+        })
+        main.postDelayed({ answer(false) }, SUPPORT_LIMIT_MS)
+    }
+
+    @SuppressLint("MissingPermission") // 화면이 먼저 허용을 받는다. 없으면 열리지 않는다.
+    private fun openMicrophone(): Microphone? {
+        val format = AudioFormat.ENCODING_PCM_16BIT
+        val channel = AudioFormat.CHANNEL_IN_MONO
+        val size = maxOf(AudioRecord.getMinBufferSize(SAMPLE_RATE, channel, format), SOUND_BYTES * 20)
+        val record = runCatching { AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, channel, format, size) }
+            .getOrNull() ?: return null
+        runCatching { record.startRecording() }
+        if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            record.release()
+            return null
+        }
+        return Microphone(record).apply {
+            onLevel = { main.post { if (microphone === this && !finishing) level = it } }
+            onLost = { main.post { if (microphone === this) leave("마이크가 끊겼습니다. 다시 눌러 주세요.") } }
+            start()
+        }
+    }
+
+    private inner class Listener(private val source: SpeechRecognizer) : RecognitionListener {
+        private val current: Boolean get() = recognizer === source && recognizing
+
+        override fun onReadyForSpeech(params: Bundle?) {
+            if (current && microphone?.wasRead == false) restart(checkReading, READ_LIMIT_MS)
+        }
+
+        override fun onPartialResults(partial: Bundle?) = hear(partial)
+
+        override fun onSegmentResults(segment: Bundle) {
+            if (!current) return
+            hear(segment)
+            words.settle()
+            microphone?.settle()
+        }
+
+        override fun onEndOfSegmentedSession() {
+            if (current) recognizeAgain(RETRY_MS)
         }
 
         override fun onResults(results: Bundle?) {
-            results.words()?.let { hear(it) }
-            recognizeAgain(0)
+            if (!current) return
+            hear(results)
+            // 앱이 녹음하는 동안에는 늦게 이어도 빠지는 말이 없다.
+            recognizeAgain(if (microphone == null) 0 else RETRY_MS)
         }
 
-        private fun hear(words: String) {
-            if (words != saying) restartQuietLimit()
-            saying = words
+        private fun hear(results: Bundle?) {
+            val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            if (!current || heard.isNullOrBlank()) return
+            if (words.hear(heard)) restartQuietLimit()
             retries = 0
         }
 
         override fun onRmsChanged(rms: Float) {
-            level = (rms / 10f).coerceIn(0f, 1f)
+            if (current && microphone == null) level = (rms / 10f).coerceIn(0f, 1f)
         }
 
         override fun onError(error: Int) {
-            if (!listening) return
+            if (!current) return
             val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-            val passing = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT
+            val network = error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                error == SpeechRecognizer.ERROR_SERVER
+            val refused = error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO
+            val passing = refused || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
             when {
-                finishing || quiet || passing && retries++ < MAX_RETRIES -> recognizeAgain(RETRY_MS)
-                else -> leave(voiceProblem(error))
+                network -> tryOnDevice(remember = false) { leave(voiceProblem(error)) }
+                passing && retries++ < MAX_RETRIES -> recognizeAgain(RETRY_MS)
+                (quiet || refused) && microphone?.wasRead == false -> stopOffering()
+                quiet -> recognizeAgain(RETRY_MS)
+                else -> {
+                    if (route == Route.OnDevice) firstRoute = Route.Default
+                    leave(voiceProblem(error))
+                }
             }
         }
 
-        override fun onReadyForSpeech(params: Bundle?) = Unit
         override fun onBeginningOfSpeech() = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEndOfSpeech() = Unit
         override fun onEvent(type: Int, params: Bundle?) = Unit
     }
+}
 
-    private fun Bundle?.words(): String? =
-        this?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+/**
+ * 마이크 소리를 인식기가 읽는 파이프로 흘려보낸다. 소리는 파일로 남기지 않는다.
+ * 인식기를 바꿀 때 다시 들려주려고 아직 글이 되지 않은 소리만 메모리에 둔다.
+ */
+private class Microphone(private val record: AudioRecord) {
+    var onLevel: (Float) -> Unit = {}
+    var onLost: () -> Unit = {}
+
+    private val sounds = ArrayDeque<ByteArray>()
+    private var poured = 0
+    private var written = 0L
+    private var read: ParcelFileDescriptor? = null
+    private var write: ParcelFileDescriptor? = null
+
+    @Volatile private var recording = true
+
+    @Volatile private var closed = false
+
+    private val unread: Int get() = read?.let { FileInputStream(it.fileDescriptor).available() } ?: 0
+
+    /** 지금 파이프에서 인식기가 한 번이라도 읽었는지. */
+    val wasRead: Boolean @Synchronized get() = unread < written
+
+    /** 녹음이 끝났고 글로 바꿀 소리도 남지 않았는지. */
+    val empty: Boolean @Synchronized get() = !recording && sounds.isEmpty()
+
+    fun start() {
+        thread(name = "dictation") {
+            val sound = ByteArray(SOUND_BYTES)
+            while (recording) {
+                val size = record.read(sound, 0, sound.size)
+                if (size <= 0) {
+                    if (recording) onLost()
+                    break
+                }
+                onLevel(soundLevel(sound, size))
+                pour(sound.copyOf(size))
+            }
+            record.release()
+            while (!closed) {
+                pour(null)
+                Thread.sleep(20)
+            }
+            disconnect()
+        }
+    }
+
+    /** 새 파이프를 만들어 인식기가 읽을 쪽을 준다. 글이 되지 않은 소리부터 넣는다. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    @Synchronized
+    fun connect(): ParcelFileDescriptor {
+        disconnect()
+        val (out, into) = ParcelFileDescriptor.createPipe()
+        // 인식기가 읽지 않아도 녹음이 막히지 않게 한다.
+        Os.fcntlInt(into.fileDescriptor, OsConstants.F_SETFL, OsConstants.O_NONBLOCK)
+        read = out
+        write = into
+        written = 0
+        return out
+    }
+
+    @Synchronized
+    fun disconnect() {
+        read?.close()
+        write?.close()
+        read = null
+        write = null
+        poured = 0
+    }
+
+    @Synchronized
+    private fun pour(sound: ByteArray?) {
+        if (sound != null) sounds += sound
+        val into = write ?: return
+        try {
+            while (poured < sounds.size) {
+                val next = sounds[poured]
+                Os.write(into.fileDescriptor, next, 0, next.size)
+                poured++
+                written += next.size
+            }
+        } catch (_: ErrnoException) {
+            // 가득 찼다. 다음 차례에 이어 넣는다.
+            return
+        }
+        if (!recording) {
+            into.close()
+            write = null
+        }
+    }
+
+    /** 인식기가 읽은 소리는 글이 됐다. 읽지 않은 소리는 다음 파이프에 다시 넣게 둔다. */
+    @Synchronized
+    fun settle() {
+        val waiting = minOf(poured, (unread + SOUND_BYTES - 1) / SOUND_BYTES)
+        repeat(poured - waiting) { sounds.removeFirst() }
+        poured = waiting
+    }
+
+    /** 마이크를 놓고, 남은 소리를 마저 넘긴 뒤 파이프를 닫는다. */
+    fun finish() {
+        recording = false
+    }
+
+    fun close() {
+        recording = false
+        closed = true
+        runCatching { record.stop() }
+    }
+}
+
+/** 받아쓴 글. 확정된 말 뒤에 아직 바뀔 수 있는 말을 붙인다. */
+internal class DictatedWords {
+    private var settled = ""
+    private var saying = ""
+
+    val text: String get() = joinWords(settled, saying)
+
+    /** 앞서 들은 것과 다르면 true. */
+    fun hear(words: String): Boolean {
+        val changed = words.trim() != saying
+        saying = words.trim()
+        return changed
+    }
+
+    /** 최종 결과를 비워 보내는 인식기가 있어, 마지막으로 들은 말을 확정한다. */
+    fun settle() {
+        settled = text
+        saying = ""
+    }
+
+    fun forgetUnsettled() {
+        saying = ""
+    }
+}
+
+/** 16비트 소리의 크기를 0~1 로 바꾼다. 조용한 방은 0, 가까이서 하는 말은 1 에 가깝다. */
+internal fun soundLevel(sound: ByteArray, size: Int): Float {
+    var sum = 0.0
+    for (i in 0 until size - 1 step 2) {
+        val sample = (sound[i + 1].toInt() shl 8) or (sound[i].toInt() and 0xff)
+        sum += sample.toDouble() * sample
+    }
+    val rms = sqrt(sum / (size / 2).coerceAtLeast(1))
+    return if (rms < 1) 0f else ((20 * log10(rms / 32_768) + 55) / 40).toFloat().coerceIn(0f, 1f)
 }
 
 /** 이미 있는 글 뒤에 새로 받아쓴 말을 잇는다. */
