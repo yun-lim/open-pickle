@@ -8,6 +8,7 @@ It never contacts an external backend or uses a real token.
 import argparse
 import asyncio
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -127,11 +128,20 @@ class Device:
 
     def tell(self, text):
         self.tap("오픈 피클에게 메시지")
+        time.sleep(0.65)  # Wait for the input connection before injecting fixture text via ADB.
         self.shell("input", "text", text)
+        self.find(text)  # Never submit truncated synthetic input.
         self.tap("전송")
         # Hide IME without backing out on devices that did not open a keyboard.
         if "mInputShown=true" in self.shell("dumpsys", "input_method"):
             self.shell("input", "keyevent", "KEYCODE_BACK")
+
+    def reading_rows(self):
+        return {
+            n.get("text"): int(re.findall(r"\d+", n.get("bounds"))[1])
+            for n in self.nodes()
+            if (n.get("text") or "").startswith("history-row-")
+        }
 
     def shot(self, name):
         (self.evidence / f"{name}.png").write_bytes(self.adb("exec-out", "screencap", "-p"))
@@ -165,12 +175,29 @@ class Device:
         self.find("history-row-160")
         self.shot("02-restored-dark")
         width, height = map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1])
-        self.shell("input", "swipe", str(width // 2), str(height // 4), str(width // 2), str(height * 3 // 4), "400")
-        visible = {n.get("text") for n in self.nodes() if (n.get("text") or "").startswith("history-row-")}
-        self.check(bool(visible) and "history-row-160" not in visible, "moved up from latest in long history")
+        self.shell("input", "swipe", str(width // 2), str(height * 3 // 10), str(width // 2), str(height * 7 // 10), "400")
+        time.sleep(2)  # Compare the settled viewport, not two frames of the same fling.
+        before = self.reading_rows()
+        self.check(bool(before) and "history-row-160" not in before, "moved up from latest in long history")
         asyncio.run_coroutine_threadsafe(fixture.reply("chat-1", "fixture-tail-arrival"), loop).result(5)
-        after = {n.get("text") for n in self.nodes()}
-        self.check(visible <= after and "fixture-tail-arrival" not in after, "incoming message did not take over reader position")
+        after = self.reading_rows()
+        shared = before.keys() & after.keys()
+        self.check(bool(shared) and "history-row-160" not in after and all(before[row] == after[row] for row in shared),
+                   "incoming message did not take over reader position")
+        approval = dict(
+            id="fixture-approval", task_id="fake", tool_name="fixture_tool", summary="합성 승인 확인",
+            risk="high", arguments={}, status="pending", expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        )
+        asyncio.run_coroutine_threadsafe(fixture.emit("approval.requested", dict(approval=approval)), loop).result(5)
+        self.find("거절")
+        self.shot("02b-approval-dark")
+        approval = dict(approval, status="rejected")
+        asyncio.run_coroutine_threadsafe(fixture.emit("approval.resolved", dict(approval=approval)), loop).result(5)
+        self.find(sorted(shared)[len(shared) // 2])
+        restored = self.reading_rows()
+        shared = after.keys() & restored.keys()
+        self.check(bool(shared) and all(abs(after[row] - restored[row]) <= 4 for row in shared),
+                   "reader returns to the same rows after an approval")
         self.tap("새 대화")
         self.find(EMPTY)
         self.shot("03-empty-dark")
