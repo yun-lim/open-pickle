@@ -131,6 +131,19 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         return if (send) Intent.createChooser(intent, null) else intent
     }
 
+    /** 내보낸 대화 기록을 다른 앱으로 보내는 화면. 받은 파일과 섞이지 않게 따로 둔다. */
+    suspend fun shareExport(name: String, json: String): Intent = withContext(Dispatchers.IO) {
+        val folder = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(folder, localFileName(name))
+        file.writeText(json)
+        val uri = shared(file)
+        val intent = Intent(Intent.ACTION_SEND).setType("application/json")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+        intent.clipData = ClipData.newRawUri(null, uri)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        Intent.createChooser(intent, null)
+    }
+
     /** 하루 지난 것을 지운다. 대화의 파일은 볼 때 서버에서 다시 받는다. */
     suspend fun clearOld() = withContext(Dispatchers.IO) {
         val before = System.currentTimeMillis() - KEEP_MILLIS
