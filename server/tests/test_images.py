@@ -722,6 +722,28 @@ def test_a_picture_is_not_ordered_again_when_the_answer_goes_on(painter):
     assert len(fake.asked) == 1 and len(jobs(client)) == 1
 
 
+@pytest.mark.parametrize(("decision", "count"), [("approve", 1), ("reject", 0)])
+def test_a_picture_approved_after_a_restart_is_drawn(painter, decision, count):
+    client, sent, fake = painter([text_reply("네")])
+    photo, note = attach(client, "가게.jpg", jpeg()), attach(client, "공지.txt", b"hi")
+    replies = [draw(file_ids=[photo]), draw(file_ids=[photo]), text_reply("요약입니다")]
+    client.app.state.runtime.router = replay(client, replies, sent)
+    task_id = send(client, "이 둘을 요약해 줘", photo, note).json()["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    restart(client)
+    decide(client, approval_id, decision)
+    assert "요약입니다" in wait_for_task(client, task_id, "completed")["result"]
+    wait_for_request(fake, count)
+    assert len(jobs(client)) == len(fake.asked) == count
+    if count:
+        # 이어서 답하는 모델은 그림을 맡긴 것을 알고, 다시 맡기지 못한다.
+        assert "서버를 켜는 중입니다" in str(sent[1]["messages"][-1]["content"])
+        assert "함께 멈췄고" not in note_of(sent[1]) and "이미 쓴 툴" in told(sent)
+        fake.finish()
+        wait_for_job(client, "completed")
+        assert last_message(client)["attachments"][0]["name"] == "오픈 배너.png"
+
+
 def test_what_was_read_before_a_restart_still_needs_approval(painter):
     client, sent, fake = painter([draw(), text_reply("네")])
     ask(client, "배너")
