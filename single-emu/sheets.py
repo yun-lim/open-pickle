@@ -23,6 +23,10 @@ def button(text, described=None, t=15):
         time.sleep(.4)
     log(f"'{described or text}' 버튼이 있다", False, seen()); return False
 def sheet(name): tap("^서버 연결 설정$"); time.sleep(1.5); tap(f"^{name}$"); time.sleep(3)
+def recover(what):
+    """시트가 사라져 화면이 읽히지 않으면 실패로 남기고, 뒤로 가기로 풀리는지 보고, 앱을 다시 켜 다음 확인을 잇는다."""
+    if nodes(): return
+    sh("input", "keyevent", "4"); time.sleep(2); back = bool(nodes()); log(f"{what} 뒤에 시트가 남아 있다", False, dict(뒤로_누르면_풀림=back)); restart()
 def has(s, words): return any(words in x for x in s)
 def black(name):
     """우리 앱의 보이는 창이 캡처를 막았는지 창 정보로 보고, 실제로 찍힌 사진도 남긴다."""
@@ -53,7 +57,7 @@ def vault():
     tap("^추가$"); find("^볼트 보안 입력$"); s = seen(); ok, note = black("b02-vault-input-black"); log("볼트: 입력 화면이 열리고 캡처에 찍히지 않는다", has(s, "localhost 서버의 볼트에만 저장합니다") and ok, (note, s))
     fill(0, "shop-main"); fill(1, "bad_host"); fill(2, "tester"); fill(3, SECRET); s = seen(); log("볼트: 쓴 비밀번호가 글로 보이지 않는다", not has(s, SECRET) and not has(s, "tester"), s)
     tap("^볼트에 저장$"); time.sleep(2.5); s = seen(); log("볼트: 잘못된 호스트는 저장하지 않고 알려 준다", has(s, "필수 항목과 허용 호스트를 확인") and items() == [], (s, items()))
-    fill(1, "shop.example", clear=12); tap("^볼트에 저장$"); time.sleep(3); s = seen(); got = items(); log("볼트: 저장되고 값은 서버도 돌려주지 않는다", has(s, "볼트에 저장했습니다") and [(x["label"], x["kind"], x["domains"], x["fields"]) for x in got] == [("shop-main", "login", ["shop.example"], ["username", "password"])] and SECRET not in json.dumps(got), (s, got))
+    fill(1, "shop.example", clear=12); tap("^볼트에 저장$"); time.sleep(3); s = seen(); got = items(); log("볼트: 저장되고 값은 서버도 돌려주지 않는다", has(s, "볼트에 저장했습니다") and [(x["label"], x["kind"], x["domains"], sorted(x["fields"])) for x in got] == [("shop-main", "login", ["shop.example"], ["password", "username"])] and SECRET not in json.dumps(got), (s, got))
     tap("^닫기$"); time.sleep(2.5); s = seen(); log("볼트: 저장한 항목이 이름, 유형, 호스트, 날짜와 함께 보인다", all(has(s, x) for x in ("shop-main", "웹 로그인", "shop.example", "만든 날")) and not has(s, "확인할 수 없음") and not has(s, SECRET), s)
     api("POST", "/vault/items", dict(label="shop-main", kind="secret", domains=["pay.example"], fields=dict(value=SECRET + "-2"))); tap("^새로고침$"); time.sleep(3); s = seen(); log("볼트: 이름이 같은 항목 둘이 구별된다", has(s, "pay.example") and has(s, "비밀 키") and sum(x == "shop-main" for x in s) == 2, s)
     first = items()[0]["domains"][0]; button("지우기", "shop-main 지우기"); time.sleep(1.2); s = seen(); log("볼트: 지우기 전에 어떤 항목인지 묻는다", has(s, "'shop-main' 항목을 지울까요?") and has(s, "되돌릴 수 없습니다") and len(items()) == 2, (first, s))
@@ -61,14 +65,16 @@ def vault():
     button("지우기", "shop-main 지우기"); time.sleep(1.2); asked = [x for x in seen() if "example" in x]; button("지우기"); time.sleep(3); s = seen(); left = {x["id"] for x in items()}; gone = [h for i, h in before.items() if i not in left]
     log("볼트: 고른 항목만 지워진다", len(left) == 1 and len(gone) == 1 and has(s, "'shop-main' 항목을 지웠습니다") and not any(x == gone[0] for x in s), (gone, asked, s))
     button("지우기", "shop-main 지우기"); time.sleep(1.2); api("DELETE", "/vault/items/" + left.pop()); button("지우기"); time.sleep(3); s = seen(); log("볼트: 다른 곳에서 지운 항목이면 알려 준다", has(s, "이미 지워진 항목입니다") and has(s, "저장한 항목이 없습니다"), s)
-    tap("^닫기$"); target(1); time.sleep(1); sheet("볼트"); time.sleep(3); s = seen(); log("볼트: 서버에 닿지 않으면 비었다고 하지 않는다", has(s, "볼트 목록을 확인하지 못했습니다") and not has(s, "저장한 항목이 없습니다"), s); target(8000); tap("^새로고침$"); time.sleep(3); s = seen(); log("볼트: 다시 이어지면 새로고침으로 읽는다", has(s, "저장한 항목이 없습니다"), s); tap("^닫기$")
+    recover("볼트: 다른 곳에서 지운"); tap("^닫기$"); target(1); time.sleep(1); sheet("볼트"); time.sleep(3); s = seen(); log("볼트: 서버에 닿지 않으면 비었다고 하지 않는다", has(s, "볼트 목록을 확인하지 못했습니다") and not has(s, "저장한 항목이 없습니다"), s); target(8000); tap("^새로고침$"); [shot(f"b03-refresh-{i}") for i in range(3)]; time.sleep(3); recover("볼트: 다시 이어 새로고침한"); s = seen() or (sheet("볼트") or seen()); log("볼트: 다시 이어지면 새로고침으로 읽는다", has(s, "저장한 항목이 없습니다"), s); tap("^닫기$")
 
 
 def schedules():
     items = lambda: {x["title"]: x for x in api("GET", "/schedules")["items"]}
     for x in items().values(): api("DELETE", "/schedules/" + x["id"])
     api("POST", "/_reset"); fresh(); launch(); sheet("저장된 서버의 스케줄"); s = seen(); shot("c01-schedule-empty"); log("스케줄: 비어 있으면 없다고 보인다", has(s, "등록된 스케줄이 없습니다"), s)
-    tap("^추가$"); find("^스케줄 추가$"); fill(0, "morning"); tap("^저장$"); time.sleep(1.5); s = seen(); log("스케줄: 할 일이 비면 저장하지 않고 알려 준다", items() == {} and has(s, "스케줄 추가"), s)
+    tap("^추가$"); [shot(f"c01-add-{i}") for i in range(4)]
+    if not nodes(): recover("스케줄: 추가를 누른"); sheet("저장된 서버의 스케줄"); tap("^추가$")
+    find("^스케줄 추가$"); fill(0, "morning"); tap("^저장$"); time.sleep(1.5); s = seen(); log("스케줄: 할 일이 비면 저장하지 않고 알려 준다", items() == {} and has(s, "스케줄 추가"), s)
     fill(1, "tell weather"); tap("^매일$"); shot("c02-schedule-add"); tap("^저장$"); time.sleep(3); got = items(); s = seen(); shot("c03-schedule-list"); log("스케줄: 매일 스케줄을 만든다", got.get("morning", {}).get("schedule_type") == "daily" and got["morning"]["daily_time"] == "09:00" and got["morning"]["prompt"] == "tell weather" and got["morning"]["enabled"] and has(s, "morning") and has(s, "켜짐") and has(s, "다음 실행"), (got.get("morning"), s))
     for kind, title in (("매주", "weekly"), ("매월", "monthly"), ("간격", "every")):
         tap("^추가$"); find("^스케줄 추가$"); fill(0, title); fill(1, "tell " + title); tap(f"^{kind}$"); shot("c04-" + title); tap("^저장$"); time.sleep(2.5); x = items().get(title, {})

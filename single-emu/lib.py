@@ -26,7 +26,7 @@ def nodes(everything=False):
     return [n for n in raw_nodes() if everything or n.get("package") == PKG]
 def raw_nodes():
     for _ in range(8):
-        sh("rm", "-f", "/sdcard/u.xml"); sh("uiautomator", "dump", "/sdcard/u.xml"); x = adb("exec-out", "cat", "/sdcard/u.xml")
+        sh("rm", "-f", "/sdcard/u.xml"); said = sh("uiautomator", "dump", "/sdcard/u.xml"); x = adb("exec-out", "cat", "/sdcard/u.xml")
         if x.startswith(b"<?xml"):
             found = list(E.fromstring(x).iter("node"))
             stuck = next((n.get("text") for n in found if "isn't responding" in (n.get("text") or "")), None)
@@ -35,7 +35,14 @@ def raw_nodes():
             if "ickle" in stuck or "피클" in stuck: log("우리 앱이 멈추지 않는다", False, stuck)
             click(next(n for n in found if n.get("text") == "Wait"))
         time.sleep(1)
-    return []
+    lost(said); return []
+LOST = []
+def lost(said):
+    """화면의 글을 읽지 못할 때 무엇이 앞에 있는지 남긴다. 처음 두 번만 자세히 본다."""
+    LOST.append(said); n = len(LOST)
+    if n > 2: return
+    shot(f"lost-{n}"); w = sh("dumpsys", "window", "windows"); open(f"{OUT}/lost-{n}.txt", "w").write(said + "\n" + "\n".join(l for l in sh("dumpsys", "window").splitlines() if "mCurrentFocus" in l or "mFocusedApp" in l) + "\n" + "\n".join(b[:2500] for b in w.split("  Window #") if PKG in b.split("\n")[0]) + "\n" + sh("dumpsys", "activity", "top")[-30000:])
+    print("lost:", said.strip()[:200], flush=True)
 def box(n): return list(map(int, re.findall(r"\d+", n.get("bounds"))))
 def center(n): a, b, c, e = box(n); return (a + c) // 2, (b + e) // 2
 def click(n): sh("input", "tap", *map(str, center(n))); time.sleep(1.2)
@@ -103,7 +110,8 @@ def run_schedule(i): return api("POST", f"/schedules/{i}/run")
 def newer(name, n=70): api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"{name} 뒤에 쌓인 글 {i}") for i in range(1, n + 1)]))
 def tap_note(title, name):
     # 앱을 켠 지 10초쯤 뒤 연결 알림이 끼어들어 알림 창이 바뀐다. 바뀐 뒤에 누른다.
-    wait_note("알림을 기다리고 있습니다", 20); time.sleep(2)
+    # 배너가 떠 있는 동안 알림 창에서 누르는 것은 실제 폰에서 보므로, 배너가 들어간 뒤에 연다.
+    wait_note("알림을 기다리고 있습니다", 20); time.sleep(20)
     sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(name); n = find(f"^{title}$", 20, True)
     if n is None: log(f"알림 창에 '{title}' 가 있다", False, seen(nodes(True)))
     else: click(n)

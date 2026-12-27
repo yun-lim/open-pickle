@@ -45,8 +45,8 @@ def handover():
     tap("^엔터$"); time.sleep(4); picture("d06-logged-in"); log("넘겨받기: 엔터로 로그인된다", f"POST /login tester {len(SECRET)}" in did(), did())
     tap("^끝났어요$"); ok = find("^로그인을 확인했습니다$", 40) is not None; s = seen(); shot("d07-done"); log("넘겨받기: 끝났어요를 누르면 비서가 바뀐 화면을 읽고 이어 간다", ok and waiting() == [] and "직접 확인 필요" not in s, s); log("넘겨받기: 비밀번호가 대화에 없다", SECRET not in json.dumps(server_texts()), server_texts())
     # 폰을 보지 않을 때 넘어온 것은 알림으로 연다
-    home(); ask(); ok = wait_note("직접 확인해 주세요", 40); log("넘겨받기: 앱을 닫아 둔 동안 알림이 온다", ok, posted()); time.sleep(20); tap_note("직접 확인해 주세요", "d08-shade"); ok = find(PAGE, 20) is not None; log("넘겨받기: 알림을 누르면 바로 그 화면이 열린다", ok, seen())
-    tap("^그만두기$"); ok = find("^로그인하지 않았습니다$", 40) is not None; s = seen(); shot("d09-canceled"); log("넘겨받기: 화면에서 그만두면 비서가 하지 않고 답한다", ok and waiting() == [], s)
+    home(); ask(); ok = wait_note("직접 확인해 주세요", 40); log("넘겨받기: 앱을 닫아 둔 동안 알림이 온다", ok, posted()); tap_note("직접 확인해 주세요", "d08-shade"); ok = find(PAGE, 20) is not None; log("넘겨받기: 알림을 누르면 바로 그 화면이 열린다", ok, seen())
+    tap("^그만두기$"); ok = find("^로그인하지 않았습니다", 40) is not None; s = seen(); shot("d09-canceled"); log("넘겨받기: 화면에서 그만두면 비서가 하지 않고 답한다", ok and waiting() == [], s)
     ask(); find("^직접 확인 필요$", 40); time.sleep(1); tap("^그만두기$"); time.sleep(4); s = seen(); shot("d10-card-canceled"); log("넘겨받기: 카드에서도 그만둘 수 있다", waiting() == [] and "직접 확인 필요" not in s, s)
     # 앱이 꺼진 사이 끝난 것은 다시 열어도 남아 있지 않다
     ask(); find("^직접 확인 필요$", 40); home(); api("POST", f"/browser/handovers/{waiting()[0]['id']}/finish", dict(result="canceled")); time.sleep(3); launch(); time.sleep(2); s = seen(); log("넘겨받기: 다른 곳에서 끝난 것은 돌아왔을 때 카드가 없다", "직접 확인 필요" not in s, s)

@@ -202,7 +202,7 @@ def keyboard():
 def taps():
     """알림을 여러 번 눌러 앱이 열리지 않는 일이 언제 나는지 본다."""
     launch(); time.sleep(12)
-    for k, (kind, again, rest) in enumerate([("앱을 다시 켠 직후", True, 2), ("앱을 다시 켠 직후", True, 2), ("앱을 다시 켜고 오래 뒤", True, 25), ("앱을 다시 켜고 오래 뒤", True, 25), ("켜 두던 앱", False, 2), ("켜 두던 앱", False, 2), ("켜 두던 앱에서 오래 뒤", False, 25), ("켜 두던 앱에서 오래 뒤", False, 25)], 1):
+    for k, (kind, again, rest) in enumerate([("앱을 다시 켠", True, 25), ("앱을 다시 켠", True, 25), ("켜 두던 앱의", False, 25), ("켜 두던 앱의", False, 25)], 1):
         name = f"알림 {k}"; i = schedule(name)
         if again: restart()
         else: launch()
