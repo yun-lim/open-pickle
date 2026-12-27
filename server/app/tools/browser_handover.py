@@ -121,6 +121,8 @@ class _Handover:
     writing: bool = False
     # 이어서 보낸 글. 인증번호처럼 칸이 나뉘어도 하나로 가린다.
     run: str = ""
+    # 사용자가 글을 입력한 적이 있는지. 만지기만 했으면 로그인하지 않았을 수 있다.
+    wrote: bool = False
 
     def on_dialog(self, dialog: Any) -> None:
         self.dialogs.append(dialog)
@@ -215,10 +217,12 @@ class BrowserHandovers:
 
     async def _give_back(self, handover: _Handover, size: Any) -> None:
         """모델이 보던 크기로 되돌리고, 답하지 않은 창은 닫는다."""
-        handover.session.on_dialog = None
-        if handover.session.window.sites:
+        session = handover.session
+        session.on_dialog = None
+        if session.window.sites:
+            host = _host(session.page.url)
             # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다.
-            await handover.session.window.sign_in(_host(handover.session.page.url))
+            await (session.signed_in(host) if handover.wrote else session.window.sign_in(host))
         with suppress(Exception):
             async with asyncio.timeout(ACTION_SECONDS):
                 for dialog in handover.dialogs:
@@ -347,9 +351,12 @@ class BrowserHandovers:
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
-        window = handover.session.window
-        # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 본다.
-        await window.sign_in(_host(handover.session.page.url))
+        window, host = handover.session.window, _host(handover.session.page.url)
+        # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 보고 지킨다. 돌아올 창으로는 글을 쓴 곳만 본다.
+        await window.sign_in(host)
+        if isinstance(action, s.BrowserText):
+            handover.wrote = True
+            await handover.session.signed_in(host, typed=True)
         window.press()
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)

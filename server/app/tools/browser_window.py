@@ -6,7 +6,8 @@
 - 비서가 승인 없이 연 주소는 그 사이트 안에서만 이어진다. 밖으로 보내면 보내기 전에 끊고, 로그인하지 않은 창에서
   연다(left). 새 창은 열지 않는다.
 - 승인받아 누르거나 사용자가 만진 뒤에는 어디로든 이어진다. 결제와 다른 계정으로 로그인하기가 다른 사이트와 새 창을
-  거치기 때문이다. 다만 다른 사이트의 프레임이 일으킨 것은 그 프레임을 눌렀을 때만이다.
+  거치기 때문이다. 비서가 승인 없이 다음 일을 하면 거기서 끝난다. 다만 다른 사이트의 프레임이 일으킨 것은 그 프레임을
+  눌렀을 때만이다.
 
 규칙이 "승인받은 것에서 이어진 이동만 둔다" 하나로 끝나지 않는 까닭은 승인받은 뒤의 페이지에도 광고 프레임이 있고,
 CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때문이다. 새 창은 연 프레임을 알 수 있고, 이동은 Referer 로
@@ -15,6 +16,7 @@ CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때�
 
 요청은 두 곳에서 멈춘다. Playwright 의 route 는 302 로 이어진 요청을 놓치고, 페이지마다 거는 CDP 는 새 창의 첫 요청을
 놓친다. 브라우저 전체에 CDP 를 하나 걸면 다 보이지만, 서버가 죽어도 컨테이너의 브라우저에 남아 모든 페이지를 멈춘다.
+route 를 걸면 Playwright 가 그 창의 캐시를 끄고, 다른 CDP 연결로는 다시 켜지지 않는다.
 """
 from __future__ import annotations
 
@@ -63,6 +65,8 @@ class Window:
     # 볼트 값을 넣었거나 사용자가 넘겨받아 만진 사이트, 로그인한 창에서 승인받아 눌러 도착한 사이트(호스트).
     # 비어 있으면 로그인하지 않은 창이다.
     sites: set[str] = field(default_factory=set)
+    # sites 가운데 비서가 돌아올 때 이 창을 쓸 사이트(Session.signed_in)
+    homes: set[str] = field(default_factory=set)
     # 이 창에서 연 페이지와, 그 페이지에 있던 같은 사이트의 링크
     known: KnownAddresses = field(default_factory=KnownAddresses)
     # 여러 호스트가 함께 쓰는 쿠키의 도메인. co.kr 이나 github.io 같은 공용 도메인은 Chromium 이 받지 않는다.
@@ -72,8 +76,9 @@ class Window:
     context: Any = field(default=None, repr=False)
     # 떠나서 곧 닫을 창. 아무 데도 가지 못한다.
     leaving: bool = False
-    # 비서가 마지막으로 연 주소
+    # 비서가 마지막으로 연 주소와 그 페이지
     opened: str = ""
+    opened_in: Any = field(default=None, repr=False)
     # 그 뒤에 승인받아 누르거나 사용자가 만졌는지와, 그때 누른 프레임의 호스트
     approved: bool = False
     pressed: set[str] = field(default_factory=set)
@@ -110,6 +115,9 @@ class Window:
         """이 창에서 그 호스트를 열면 로그인이 실리는지."""
         return any(self.same_site(site, host) for site in self.sites)
 
+    def is_home(self, host: str) -> bool:
+        return any(self.same_site(home, host) for home in self.homes)
+
     async def learn_domains(self) -> None:
         self.domains = {
             cookie["domain"]
@@ -117,9 +125,9 @@ class Window:
             if cookie["domain"].startswith(".")
         }
 
-    def open(self, url: str, *, approved: bool = False) -> None:
-        """비서가 주소를 연다. approved 는 승인받은 링크인지다."""
-        self.opened, self.approved, self.left = url, approved, None
+    def open(self, url: str, page: Any, *, approved: bool = False) -> None:
+        """비서가 주소를 열거나, 승인을 받지 않고 지금 페이지를 만진다. approved 는 승인받은 링크인지다."""
+        self.opened, self.opened_in, self.approved, self.left = url, page, approved, None
         self.pressed.clear()
         self.closed.clear()
 
@@ -223,7 +231,8 @@ class Window:
     async def _opened(self, page: Any) -> list[dict[str, Any]]:
         """page 가 아직 아무 데도 가지 않은 새 창이면 그 창의 정보. Playwright 가 모르는 창이면 그런 창 모두."""
         if page is not None:
-            target = (await self.watch(page))[1] if _blank(page) else {}
+            by_script = _blank(page) and page is not self.opened_in
+            target = (await self.watch(page))[1] if by_script else {}
             return [target] if target.get("openerId") else []
         known = [await watched for page, watched in self.watching.items() if not page.is_closed()]
         if not known:

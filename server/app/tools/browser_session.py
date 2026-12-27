@@ -45,7 +45,7 @@ SESSION_IDLE_SECONDS = 15 * 60
 MAX_SESSIONS = 2
 # 맡긴 일이 여는 페이지는 위와 따로 센다. 채팅과 스케줄의 페이지를 닫거나 막지 않게 한다.
 MAX_JOB_SESSIONS = 1
-# 떠난 로그인한 창을 이만큼만 둔다. 넘으면 오래전에 떠난 것부터 버린다.
+# 떠난 로그인한 창을 이만큼만 둔다. 넘으면 만지기만 한 창, 오래전에 떠난 창 차례로 버린다.
 MAX_KEPT_LOGINS = 5
 MAX_STEPS = 12
 MAX_ELEMENTS = 80
@@ -156,6 +156,18 @@ elements => elements.map(el => {
 """
 
 
+# 새 창으로 여는 검색 폼의 결과를 지금 창에서 본다.
+SAME_WINDOW_JS = """
+el => {
+  const blank = target => (target || '').toLowerCase() === '_blank';
+  const base = document.querySelector('base[target]')?.getAttribute('target');
+  if (blank(el.form.getAttribute('target') ?? base)) el.form.setAttribute('target', '_self');
+  for (const button of [el, ...el.form.querySelectorAll('[formtarget]')])
+    if (blank(button.getAttribute('formtarget'))) button.setAttribute('formtarget', '_self');
+}
+"""
+
+
 class Step(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -223,6 +235,25 @@ class Session:
     typed: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
     # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
     declined: tuple[str | None, str] | None = None
+
+    def login_for(self, host: str) -> Window | None:
+        """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
+        windows = (self.window, *self.kept)
+        return next(
+            (w for w in windows if w.is_home(host)),
+            next((w for w in windows if w.carries(host)), None),
+        )
+
+    async def signed_in(self, *hosts: str, typed: bool = False) -> None:
+        """지금 창에 로그인한 사이트를 더한다.
+
+        볼트 값을 넣었거나 사용자가 글을 입력했으면(typed) 그 사이트로는 이 창으로 돌아온다. 승인받아 눌러 도착한
+        사이트에는 로그인되지 않았을 수도 있으므로, 먼저 로그인한 창이 있으면 그 창으로 돌아간다.
+        """
+        await self.window.sign_in(*hosts)
+        for host in filter(None, hosts):
+            if typed or not any(window.is_home(host) for window in (self.window, *self.kept)):
+                self.window.homes.add(host)
 
     def remember(self, written: str) -> None:
         """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다."""
@@ -458,12 +489,15 @@ class BrowserSessions:
         다른 사이트에 있던 링크는 로그인한 사이트로 가더라도 로그인하지 않은 창에서 연다.
         """
         host, now = _host(url), session.window
-        if now.carries(host) and all(now.same_site(source, host) for source in sources):
+        if not sources:
+            window = session.login_for(host)
+        elif now.carries(host) and all(now.same_site(source, host) for source in sources):
+            window = now
+        else:
+            window = None
+        if window is now or (window is None and not now.sites):
             return
-        back = None if sources else next((w for w in session.kept if w.carries(host)), None)
-        if back is None and not now.sites:
-            return
-        await self._change_window(session, back or Window())
+        await self._change_window(session, window or Window())
 
     async def _change_window(self, session: Session, window: Window) -> None:
         now = session.window
@@ -473,9 +507,12 @@ class BrowserSessions:
         if now.sites:
             now.state = state
             session.kept.insert(0, now)
-            for old in session.kept[MAX_KEPT_LOGINS:]:
-                session.ended |= old.sites
-            del session.kept[MAX_KEPT_LOGINS:]
+            for old in sorted(session.kept, key=lambda w: not w.homes)[MAX_KEPT_LOGINS:]:
+                session.kept = [kept for kept in session.kept if kept is not old]
+                for site in old.sites:
+                    rest = session.login_for(site)
+                    if rest is None or (old.is_home(site) and not rest.is_home(site)):
+                        session.ended.add(site)
         now.leaving = True
         await now.context.close()
 
@@ -509,8 +546,7 @@ class BrowserSessions:
             host = _host(str(url).strip())
         except ValueError:
             return None
-        windows = (session.window, *session.kept) if session is not None else ()
-        return next((window for window in windows if window.carries(host)), None)
+        return session.login_for(host) if session is not None else None
 
     def assess_visit(self, arguments: dict[str, Any]) -> RiskLevel:
         """로그인한 사이트는 사용자가 적은 주소와 그 사이트에서 읽은 주소만 그냥 연다.
@@ -546,14 +582,14 @@ class BrowserSessions:
         except PlaywrightError:
             session.elements = {}
             raise ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요") from None
-        return await self._read(session)
+        return await self._read_after(session)
 
     async def _load(self, session: Session, url: str, *, approved: bool = False) -> None:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
         from playwright.async_api import Error as PlaywrightError
 
         await session.window.watch(session.page)
-        session.window.open(url, approved=approved)
+        session.window.open(url, session.page, approved=approved)
         try:
             await session.page.goto(
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
@@ -584,6 +620,14 @@ class BrowserSessions:
                 await session.page.wait_for_load_state(state, timeout=timeout)
             except PlaywrightTimeoutError:
                 pass
+
+    async def _read_after(self, session: Session) -> str:
+        """비서가 열거나 누른 뒤의 페이지를 읽는다."""
+        result = await self._read(session)
+        if session.window.sites and session.window.approved:
+            # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
+            await session.signed_in(session.site)
+        return result
 
     async def _read(self, session: Session) -> str:
         await self._settle(session)
@@ -638,11 +682,13 @@ class BrowserSessions:
             "elements": lines,
         }
         window.known.add_result(json.dumps({"url": result["url"], "elements": own}))
-        if session.kept:
-            result["logged_in_elsewhere"] = sorted({site for w in session.kept for site in w.sites})
-        if ended := session.ended.difference(*(w.sites for w in (window, *session.kept))):
-            result["login_ended"] = sorted(ended)
-        session.ended.clear()
+        if elsewhere := {
+            site for w in session.kept for site in w.sites if session.login_for(site) is w
+        }:
+            result["logged_in_elsewhere"] = sorted(elsewhere)
+        if session.ended:
+            result["login_ended"] = sorted(session.ended)
+            session.ended = set()
         if session.dialogs:
             result["dismissed_dialogs"] = session.dialogs
             session.dialogs = []
@@ -767,14 +813,22 @@ class BrowserSessions:
             is_link = step.action == "click" and element.kind == "link"
             from_vault = [e for s, e in plan if s.action == "fill_vault"]
             if from_vault:
-                await session.window.sign_in(session.site, *(_host(e.frame.url) for e in from_vault))
+                hosts = session.site, *(_host(e.frame.url) for e in from_vault)
+                await session.signed_in(*hosts, typed=True)
             approved = self.assess(arguments) is RiskLevel.HIGH
             if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
                 session.window.press(*(_host(frame.url) for frame in frames))
+            else:
+                # 앞서 받은 승인은 이 동작으로 이어지지 않는다. 로그인하지 않은 창에는 지킬 것이 없어, 고르면
+                # 새 창을 여는 목록 같은 것을 막지 않는다.
+                window = session.window
+                window.open(session.page.url, session.page, approved=not window.sites)
             for number, (step, element) in enumerate(plan, 1):
                 try:
                     await self._prepare(step, element)
+                    if step.action in ("click", "enter") and not (approved or is_link):
+                        await element.handle.evaluate(SAME_WINDOW_JS)
                 except ToolError:
                     raise
                 except Exception:
@@ -805,11 +859,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            result = await self._read(session)
-            if session.window.sites and session.window.approved:
-                # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
-                await session.window.sign_in(session.site)
-            return result
+            return await self._read_after(session)
 
     async def _verify(self, session: Session, plan: list[tuple[Step, Element]]) -> None:
         """승인을 기다리는 동안 페이지가 바뀌었으면 아무것도 하지 않는다."""

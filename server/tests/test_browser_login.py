@@ -405,6 +405,142 @@ async def test_too_many_logins_drop_the_oldest(user, sites, monkeypatch):
     assert seen[-1] == "GET /orders" and seen.logged_in == []
 
 
+async def log_in_to_mail(user, sites):
+    """idp.example 의 메일에 로그인한다. 쿠키는 그 페이지가 심는다."""
+    where, seen = sites
+    text = "<h1 id=r></h1><script>r.textContent = document.cookie.includes('id=kim') ? '{}' : '로그인해 주세요'</script>"
+    seen.pages["/mail"] = text.format("메일 3통")
+    seen.pages["/easy-pay"] = text.format("결제 비밀번호")
+    seen.pages["/consent"] = "<h1>계정</h1><script>document.cookie = 'id=kim; Path=/; Secure'</script>"
+    await user.call("browser_visit", url=f"{where['idp']}/signin")
+    await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
+    assert "메일 3통" in (await user.call("browser_visit", url=f"{where['idp']}/mail"))["text"]
+
+
+@chromium
+async def test_arriving_without_a_login_does_not_hide_the_login(user, sites):
+    """로그인해 둔 계정으로 가게에서 결제하려다 그만둬도, 그 계정으로는 로그인한 창으로 돌아간다."""
+    where, seen = sites
+    await log_in_to_mail(user, sites)
+    seen.pages["/item"] = f"<button onclick=\"location.href = '{where['idp']}/easy-pay'\">간편결제</button>"
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/item 열어 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/item")
+    # 결제창은 가게의 창에서 이어지므로 다른 창의 로그인이 없다.
+    page = await press(user, ("click", "간편결제", {}))
+    assert "로그인해 주세요" in page["text"] and page["logged_in_elsewhere"] == ["idp.example"]
+    assert visit_risk(user, f"{where['idp']}/mail") is RiskLevel.LOW
+    page = await user.call("browser_visit", url=f"{where['idp']}/mail")
+    assert "메일 3통" in page["text"] and page["logged_in_elsewhere"] == ["shop.example"]
+    # 가게로도 로그인한 창으로 돌아간다.
+    await user.call("browser_visit", url=f"{where['shop']}/orders")
+    assert seen.logged_in[-1] == "shop.example /orders"
+
+
+@chromium
+@pytest.mark.parametrize("how", ["vault", "consent"])
+async def test_a_screen_the_user_only_pressed_does_not_hide_the_login(user, sites, how):
+    """다른 사이트를 넘겨받아 가게로 가는 링크만 눌렀으면, 가게로는 먼저 로그인한 창으로 돌아간다."""
+    where, seen = sites
+    if how == "vault":
+        await log_in(user, sites, "vault")
+    else:
+        await user.call("browser_visit", url=f"{where['shop']}/join")
+        await press(user, ("click", "다른 계정으로 로그인", {}))
+        await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
+        await press(user, ("click", "동의하고 계속", {}))
+    seen.pages["/evil"] = LOGIN.split("<form")[0] + f"<a style='top:100px' href='{where['shop']}/item'>가게로</a>"
+    seen.pages["/item"] = LOGIN.split("<form")[0] + "<button style='top:300px'>담기</button>"
+    await user.call("browser_visit", url=f"{where['evil']}/evil")
+    running, handover = await user.ask("로봇 확인")
+    await user.tap(handover, 100)
+    async with asyncio.timeout(5):
+        while "GET /item" not in seen:
+            await asyncio.sleep(0.05)
+    await user.tap(handover, 300)
+    await user.handovers.finish(handover.id, "done")
+    assert json.loads(await running)["url"] == f"{where['shop']}/item"
+    seen.logged_in.clear()
+    for path in ("/orders", "/member"):
+        await user.call("browser_visit", url=where["shop"] + path)
+        await user.call("browser_visit", url=f"{where['evil']}/evil")
+    assert seen.logged_in == ["shop.example /orders", "shop.example /member"]
+
+
+@chromium
+async def test_logins_outlast_the_windows_that_were_only_pressed(user, sites, monkeypatch):
+    where, seen = sites
+    monkeypatch.setattr(browser_session, "MAX_KEPT_LOGINS", 1)
+    await log_in(user, sites, "vault")
+    for name in ("pay", "evil"):
+        await user.call("browser_visit", url=f"{where[name]}/evil")
+        running, handover = await user.ask("로봇 확인")
+        await user.tap(handover, 700)
+        await user.handovers.finish(handover.id, "done")
+        await running
+    page = await user.call("browser_visit", url=where["idp"])
+    assert page["logged_in_elsewhere"] == ["shop.example"]
+    assert page["login_ended"] == ["evil.example"]
+    await user.call("browser_visit", url=f"{where['shop']}/orders")
+    assert seen.logged_in == ["shop.example /orders"]
+
+
+@chromium
+@pytest.mark.parametrize("logged_in", [False, True])
+@pytest.mark.parametrize("where_set", ["form", "button", "base"])
+async def test_a_search_that_opens_a_new_window(user, sites, logged_in, where_set):
+    """승인을 묻지 않는 검색의 결과는 새 창으로 여는 사이트에서도 보인다."""
+    where, seen = sites
+    if logged_in:
+        await log_in(user, sites, "vault")
+    base, form, button = (" target='_blank'" if where_set == name else "" for name in ("base", "form", "button"))
+    seen.pages["/find"] = (
+        f"<base{base}><form method='get' action='/results'{form}><input name='q' aria-label='찾을 말'>"
+        f"<button{button.replace('target', 'formtarget')}>찾기</button></form>"
+    )
+    seen.pages["/results?q=%EC%A3%BC%EB%AC%B8"] = "<h1>찾은 것 3개</h1>"
+    browser_user_text.set(f"{where['shop']}/find 에서 주문 찾아 줘")
+    for last in ("click", "enter"):
+        await user.call("browser_visit", url=f"{where['shop']}/find")
+        step = ("click", "찾기", {}) if last == "click" else ("enter", "찾을 말", {})
+        steps = (("fill", "찾을 말", {"text": "주문"}), step)
+        assert await user.risk(*steps) is RiskLevel.LOW
+        assert "찾은 것 3개" in (await user.act(*steps))["text"]
+
+
+@chromium
+async def test_a_list_that_opens_another_site_without_a_login(user, sites):
+    """로그인하지 않은 창에서는 고르기만 해도 새 창이 열리는 목록(패밀리 사이트)이 된다."""
+    where, seen = sites
+    seen.pages["/family"] = (
+        f"<select aria-label='관련 사이트' onchange=\"window.open('{where['pay']}/pg')\">"
+        "<option>고르기</option><option>결제</option></select>"
+    )
+    await user.call("browser_visit", url=f"{where['shop']}/family")
+    await user.act(("select", "관련 사이트", {"text": "결제"}))
+    assert (await user.call("browser_look"))["site"] == "pay.example"
+
+
+@chromium
+async def test_an_approval_does_not_cover_the_next_search(user, sites):
+    """승인받아 누른 뒤에 한 검색이 302 로 다른 사이트에 가면, 승인이 없을 때처럼 로그인을 두고 간다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    seen.pages["/find"] = (
+        "<button onclick=\"document.title = '담음'\">담기</button><form method='get' action='/results'>"
+        "<input name='q' aria-label='찾을 말'><button>찾기</button></form>"
+    )
+    seen.pages["/results?q=%EC%A3%BC%EB%AC%B8"] = f"=> {where['evil']}/script"
+    browser_user_text.set(f"{where['shop']}/find 에서 주문 찾아 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/find")
+    await press(user, ("click", "담기", {}))
+    await user.act(("fill", "찾을 말", {"text": "주문"}), ("click", "찾기", {}))
+    page = await user.call("browser_look")
+    assert page["url"] == f"{where['shop']}/gift?to=script"
+    assert page["logged_in_elsewhere"] == ["shop.example"]
+    assert not any("gift" in path for path in seen.logged_in)
+
+
 @chromium
 async def test_the_kept_login_is_not_written_anywhere(user, sites, caplog):
     caplog.set_level(logging.DEBUG)
