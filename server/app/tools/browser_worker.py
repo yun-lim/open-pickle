@@ -323,6 +323,24 @@ BROWSER_LAUNCH_FAILED_MESSAGE = (
 )
 
 
+# 요일별 영업시간과 휴게시간(점심시간)을 접어 두는 페이지. 내용을 펼치기만 하는 버튼이다.
+_FOLDED_HOURS = {"pcmap.place.naver.com": '[aria-expanded="false"]:has-text("펼쳐보기")'}
+
+
+async def _unfold_hours(frame: Any) -> None:
+    from playwright.async_api import Error as PlaywrightError
+
+    selector = _FOLDED_HOURS.get(urlsplit(frame.url).hostname or "")
+    if selector is None:
+        return
+    try:
+        button = frame.locator(selector).first
+        if await button.count():
+            await button.click(timeout=_FRAME_TIMEOUT_MS)
+    except PlaywrightError:
+        return
+
+
 async def _content_frames(page: Any) -> list[Any]:
     """페이지와, 그 안에 본문을 담고 있을 만큼 크게 보이는 iframe."""
     from playwright.async_api import Error as PlaywrightError
@@ -498,7 +516,7 @@ class WebPageReader:
     - http/https 공개 URL만 연다. localhost·사설/링크로컬 IP 로 해석되는 호스트는 차단한다.
     - `allowed_domains` 가 비어 있지 않으면 그 도메인(서브도메인 포함)만 허용한다.
     - 리다이렉트와 모든 하위 요청도 CDP Fetch 가로채기에서 같은 검사를 거친다.
-    - 클릭·입력·폼 제출·로그인 세션은 없다.
+    - 입력·폼 제출·로그인 세션은 없다. 클릭은 접힌 영업시간을 펼칠 때만 한다(_FOLDED_HOURS).
     """
 
     def __init__(
@@ -767,6 +785,7 @@ class WebPageReader:
             texts: list[str] = []
             links: list[dict[str, str]] = []
             for frame in await _content_frames(page):
+                await _unfold_hours(frame)
                 try:
                     texts.append(await frame.inner_text("body", timeout=_FRAME_TIMEOUT_MS))
                     links += await frame.evaluate(LINKS_JS, MAX_LINKS)
