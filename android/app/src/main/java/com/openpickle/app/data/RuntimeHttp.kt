@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,7 +33,9 @@ internal sealed interface RuntimeReply {
 /** 설정 화면들이 함께 쓰는 서버 호출. HTTPS 로만 보내고, 다시 보내거나 다른 주소로 따라가지 않는다. */
 internal class RuntimeHttp(private val settings: ConnectionSettings, client: OkHttpClient) {
     private val http = client.newBuilder().callTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        // 서버는 쉬는 연결을 5초 뒤에 끊는다. 다시 보내지 않으므로 끊긴 연결을 쓰지 않게 매번 새로 연결한다.
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
 
     suspend fun send(method: String, path: String, body: JsonObject? = null): RuntimeReply {
         val base = normalizeRuntimeUrl(settings.runtimeUrl)?.takeIf { it.startsWith("https://") }
