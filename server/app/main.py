@@ -155,7 +155,7 @@ from .tools.memory import (
 from .tools.record import NAME as RECORD_NAME
 from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
-from .tools.schedules import ConditionCheck, build_schedule_tools
+from .tools.schedules import SCHEDULING_TOOLS, ConditionCheck, build_schedule_tools, due_now
 from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
@@ -1350,14 +1350,16 @@ async def _finish_schedule_run(
     """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
+    tools = rt.tools.without(*SCHEDULING_TOOLS)
+    prompt = due_now(schedule.prompt)
     try:
         answer = await _run_chat(
             rt,
             task_id,
             conversation_id,
             user_message_id,
-            check.instructions(schedule.prompt) if check else schedule.prompt,
-            tools=rt.tools.with_tool(check.tool()) if check else None,
+            check.instructions(prompt) if check else prompt,
+            tools=tools.with_tool(check.tool()) if check else tools,
             unattended=not manual,
         )
     except Exception:
