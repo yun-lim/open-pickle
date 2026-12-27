@@ -21,7 +21,8 @@ jobs:
         run: |
           cp -r tap-emu/ctl android/ctl && echo 'include(":ctl")' >> android/settings.gradle.kts
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :ctl:assembleDebug)
-          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/app.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
+          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
+          git apply --verbose tap-emu/fix.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
@@ -30,13 +31,17 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         include:
-          - {api: 35, parts: ctl}
-          - {api: 35, parts: app}
-          - {api: 34, parts: ctl}
-          - {api: 36, parts: ctl}
-    name: ${{ matrix.api }}-${{ matrix.parts }}
+          - {api: 35, parts: edge, build: plain}
+          - {api: 34, parts: edge, build: plain}
+          - {api: 36, parts: edge, build: plain}
+          - {api: 35, parts: states, build: fixed}
+          - {api: 35, parts: many, build: plain}
+          - {api: 35, parts: many, build: fixed}
+          - {api: 36, parts: many, build: fixed}
+    name: ${{ matrix.api }}-${{ matrix.parts }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -57,7 +62,7 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
-          script: bash tap-emu/run.sh ${{ matrix.parts }}
+          script: BUILD=${{ matrix.build }} bash tap-emu/run.sh ${{ matrix.parts }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'tap-${{ matrix.api }}-${{ matrix.parts }}', path: tap-emu/out, retention-days: 7}
+        with: {name: 'tap-${{ matrix.api }}-${{ matrix.parts }}-${{ matrix.build }}', path: tap-emu/out, retention-days: 7}

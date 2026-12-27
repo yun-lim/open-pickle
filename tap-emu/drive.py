@@ -129,6 +129,134 @@ def app():
     sh("cmd", "statusbar", "collapse")
 
 
+FIXED = os.environ.get("BUILD", "plain") == "fixed"
+
+
+def edge():
+    """제목 왼쪽 끝에서 얼마나 떨어진 곳까지 눌러도 안 열리는지. 배너 모양의 줄에서 가로와 세로로 옮기며 누른다."""
+    k = 100
+    for title_of in (lambda k: f"n{k}", lambda k: f"note{k} with a much longer title here"):
+        for dx, dy in ((4, 0), (30, 0), (58, 0), (68, 0), (90, 0), (30, -60), (30, 60), (30, 85)):
+            k += 1; title = title_of(k); ctl_clear(); leave(); clear_log(); sh("am broadcast -n tap.ctl/.Post --es title '" + title + "' --es how plain"); up = alerted(title); time.sleep(.5); open_shade("cmd"); r = row(title, 6)
+            if r is None: log(f"[{API}] 자리 {dx},{dy}", False, "알림을 찾지 못했다"); continue
+            t = r[2][title]; shape = "배너 모양" if t[1] - r[1][1] < 70 else "보통 모양"; x, y = t[0] + dx, (t[1] + t[3]) // 2 + dy; clear_log(); press(x, y, 80); time.sleep(1.5)
+            hit = "notification_clicked" in events(); R.append(dict(check=f"[{API}] 자리", ok=True, note=dict(dx=dx, dy=dy, long="longer" in title, shape=shape, opened=hit, title=t, row=r[1]))); print(f"EDGE [{API}] dx={dx} dy={dy} {'긴' if 'longer' in title else '짧은'} 제목 {shape} -> {'열림' if hit else '안 열림'} title={t} row={r[1]}", flush=True)
+    # 배너와 상관없는, 접힌 채 두 번째에 있는 알림. 다른 앱(shell)의 알림을 위에 둔다.
+    for dx in (30, 68, 200):
+        k += 1; title = f"n{k}"; ctl_clear(); leave(); ctl_post(title, "plain"); time.sleep(12); sh("cmd notification post -t above" + str(k) + " tag" + str(k) + " body"); time.sleep(8); open_shade("cmd"); r = row(title, 6)
+        if r is None: print("EDGE second: none", flush=True); continue
+        t = r[2][title]; shape = "접힌 모양" if r[1][3] - r[1][1] < 260 else "펼친 모양"; clear_log(); shot(f"second-{dx}"); press(t[0] + dx, (t[1] + t[3]) // 2, 80); time.sleep(1.5); s = events(); hit = "notification_clicked" in s
+        R.append(dict(check=f"[{API}] 두 번째 줄", ok=True, note=dict(dx=dx, shape=shape, opened=hit))); print(f"EDGE [{API}] 두 번째 줄 dx={dx} {shape} title={t} row={r[1]} -> {'열림' if hit else '안 열림'}", flush=True)
+    ctl_clear(); leave(); json.dump(R, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1, default=str)
+
+
+def at_answer(name, title, extra=None):
+    """앱이 앞에 있고 그 답이 화면에 보이는지. 답 뒤에는 글 40개가 더 있어, 옮겨 가지 않으면 보이지 않는다."""
+    text = f"{title} 결과가 나왔습니다."; ok = find("^" + re.escape(text) + "$", 14) is not None; s = seen(); COUNT[0] += 1; shot("%02d-seen" % COUNT[0]); log(f"[{API}] {name}", ok, dict(front=front(), seen=s[:9], **(extra or {}))); return ok
+def tap_row(title, body, where="body", by="cmd"):
+    open_shade(by); r = row(title, 8)
+    if r is None: open_shade("cmd"); r = row(title, 8)
+    if r is None: return None
+    x, y = spot(r, title, body, where); clear_log(); press(x, y, 80); time.sleep(1.5); s = events(); return [l.split("notification_clicked:")[1].strip()[:60] for l in s.splitlines() if "notification_clicked:" in l]
+def body_of(title): return f"{title} 결과가 나왔습니다."
+def scroll_up(n=5):
+    for _ in range(n): sh("input", "swipe", str(W // 2), str(int(H * .35)), str(W // 2), str(int(H * .75)), "200"); time.sleep(.3)
+
+
+def states():
+    """앱의 상태마다: 닫은 때, 프로세스가 죽은 때, 보고 있는 때, 창이 떠 있는 때, 화면이 잠긴 때."""
+    fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+    for by in ("banner", "shade"):
+        t = f"s-closed-{by}"; close_app(); app_note(t); up = alerted(t, 3)
+        if by == "banner": time.sleep(.3); clear_log(); press(700, 262, 80); c = "banner"
+        else: time.sleep(9); c = tap_row(t, body_of(t))
+        at_answer(f"화면을 닫은 앱, {by}", t, dict(clicked=c, banner=up)); leave()
+    # 배너가 뜬 뒤 프로세스가 죽는다. 최근 앱에는 남아 있다.
+    t = "s-killed"; launch(); home(); app_note(t); time.sleep(8); adb("root"); time.sleep(3); adb("wait-for-device"); [adb("reverse", f"tcp:{p}", f"tcp:{p}") for p in (8000, 8001)]; old = sh("pidof", PKG).strip(); sh("kill", "-9", old); time.sleep(1); now = sh("pidof", PKG).strip()
+    c = tap_row(t, body_of(t)); at_answer("프로세스가 죽은 앱", t, dict(clicked=c, pid=(old, now))); leave()
+    # 앱을 보고 있고 지난 글을 읽는 중
+    for by in ("banner", "shade"):
+        t = f"s-front-{by}"; launch(); time.sleep(1); scroll_up(); app_note(t); up = alerted(t, 3)
+        if by == "banner": time.sleep(.3); clear_log(); press(700, 262, 80); c = "banner"
+        else: time.sleep(9); c = tap_row(t, body_of(t))
+        at_answer(f"보고 있는 앱, {by}", t, dict(clicked=c, banner=up)); leave()
+    # 설정 창이 떠 있는 채로
+    t = "s-dialog"; launch(); tap("^서버 연결 설정$"); time.sleep(1.5); app_note(t); up = alerted(t, 3); time.sleep(9); c = tap_row(t, body_of(t)); at_answer("설정 창이 떠 있는 앱", t, dict(clicked=c)); sh("input", "keyevent", "4"); time.sleep(1); print("뒤로 누른 뒤:", seen()[:8], flush=True); leave()
+    # 화면이 잠긴 때
+    sh("settings", "put", "secure", "lock_screen_allow_private_notifications", "1"); sh("settings", "put", "secure", "lock_screen_show_notifications", "1")
+    for pin in (False, True):
+        t = "s-pin" if pin else "s-lock"; launch(); home()
+        if pin: sh("locksettings", "set-pin", "1111")
+        sh("input", "keyevent", "223"); time.sleep(2); app_note(t); time.sleep(3); sh("input", "keyevent", "224"); time.sleep(3); shot(f"lock-{pin}"); r = row(t, 8); locked = "mShowingLockscreen=true" in sh("dumpsys", "window") or "isKeyguardShowing=true" in sh("dumpsys", "window")
+        if r is None: log(f"[{API}] 잠긴 화면(PIN {pin})", False, dict(locked=locked, texts=[label(n) for n in raw_nodes() if label(n)][:14]))
+        else:
+            clear_log(); press(*spot(r, t, body_of(t), "body"), 80); time.sleep(2.5); shot(f"lock-{pin}-tapped")
+            if pin: sh("input", "text", "1111"); time.sleep(.5); sh("input", "keyevent", "66"); time.sleep(2.5)
+            c = [l.split("notification_clicked:")[1].strip()[:60] for l in events().splitlines() if "notification_clicked:" in l]; at_answer(f"잠긴 화면(PIN {pin})", t, dict(clicked=c, locked=locked))
+        if pin: sh("locksettings", "clear", "--old", "1111")
+        sh("input", "keyevent", "224"); sh("wm", "dismiss-keyguard"); time.sleep(1); leave()
+
+
+def notes():
+    """이 앱의 알림: [(tag, 묶음인지, 그룹, 제목)]"""
+    out = []
+    for rec in sh("dumpsys", "notification", "--noredact").split("NotificationRecord(")[1:]:
+        if f"pkg={PKG}" not in rec[:200]: continue
+        tag, title, flags, group = re.search(r"tag=(\S+)", rec), re.search(r"android.title=String \((.*)\)", rec), re.search(r"flags=(\S+)", rec), re.search(r"groupKey=(\S+)", rec); out.append((tag[1] if tag else "", title[1] if title else "", flags[1][:60] if flags else "", group[1][-40:] if group else ""))
+    return out
+def bundle_row(names, t=8):
+    """이름이 둘 이상 든 줄이 접힌 묶음이다."""
+    end = time.time() + t
+    while time.time() < end:
+        for r in rows_of(tree()):
+            text = " ".join(r[0])
+            if sum(n in text for n in names) >= 2: return r
+        time.sleep(.4)
+    return None
+def many():
+    """알림이 여러 개인 때: 묶음을 누르고, 펼쳐서 오래된 것을 누르고, 끊겼다 한꺼번에 온 것을 누른다."""
+    fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+    def pile(prefix, n, together=False):
+        names = [f"{prefix}-{i}" for i in range(1, n + 1)]; ids = [schedule(x) for x in names]; home()
+        if together: target(1); time.sleep(3)
+        for i, x in zip(ids, names): run_schedule(i); time.sleep(4 if together else 1); None if together else wait_note(x); newer(x, 40)
+        if together: target(8000); wait_note(names[-1], 90)
+        time.sleep(10); return names
+    def wipe(): sh("cmd", "statusbar", "expand-notifications"); time.sleep(1.5); [press(*center(n), 80) for n in raw_nodes() if label(n) in ("Clear all", "모두 지우기")][:1]; time.sleep(1.5); leave()
+    for n, together in ((2, False), (3, False), (5, False), (4, True)):
+        names = pile("t" if together else f"b{n}", n, together); launch(); scroll_up(3); home(); before = notes(); open_shade("cmd"); shot(f"many-{n}{'-together' if together else ''}"); r = bundle_row(names)
+        what = f"예약 알림 {n}개" + (" 한꺼번에" if together else "")
+        if r is None: log(f"[{API}] {what}: 묶음이 있다", False, dict(rows=[x[0][:6] for x in rows_of(tree())], notes=before)); wipe(); continue
+        clear_log(); press((r[1][0] + r[1][2]) // 2, r[1][3] - 25, 80); time.sleep(1.5); c = [l.split("notification_clicked:")[1].strip()[:70] for l in events().splitlines() if "notification_clicked:" in l]
+        at_answer(f"{what}: 묶음을 누르면 가장 최근 답이 보인다", names[-1], dict(clicked=c, before=before, after=notes())); wipe()
+    # 펼쳐서 가장 오래된 것
+    names = pile("e", 3); open_shade("cmd"); r = bundle_row(names)
+    if r is not None:
+        find_expand = [n for n in raw_nodes() if (n.get("resource-id") or "").endswith("expand_button") and r[1][1] <= box(n)[1] <= r[1][3]]; press(*center(find_expand[0]), 80) if find_expand else None; time.sleep(2); shot("many-expanded")
+        c = None; got = [x for x in rows_of(tree()) if names[0] in x[0]]
+        if got: g = min(got, key=lambda x: x[1][3] - x[1][1]); clear_log(); press(g[1][0] + (g[1][2] - g[1][0]) * 65 // 100, (g[1][1] + g[1][3]) // 2, 80); time.sleep(1.5); c = [l.split("notification_clicked:")[1].strip()[:70] for l in events().splitlines() if "notification_clicked:" in l]
+        at_answer("예약 알림 3개: 펼쳐서 오래된 것을 누르면 그 답이 보인다", names[0], dict(clicked=c, after=notes()))
+    leave(); wipe()
+    # 하나씩 눌러 다 없애면 빈 묶음이 남지 않는다
+    names = pile("z", 2)
+    for x in names:
+        open_shade("cmd"); r = bundle_row(names, 3)
+        if r is not None:
+            b = [n for n in raw_nodes() if (n.get("resource-id") or "").endswith("expand_button") and r[1][1] <= box(n)[1] <= r[1][3]]; press(*center(b[0]), 80) if b else None; time.sleep(2)
+        got = [g for g in rows_of(tree()) if x in g[0]]
+        if got: g = min(got, key=lambda y: y[1][3] - y[1][1]); press(g[1][0] + (g[1][2] - g[1][0]) * 65 // 100, (g[1][1] + g[1][3]) // 2, 80); time.sleep(2.5)
+        print("하나 누른 뒤", x, front(), notes(), flush=True); leave()
+    left = [n for n in notes() if n[1] != "알림을 기다리고 있습니다"]; log(f"[{API}] 다 누르면 남는 알림이 없다", left == [], left); open_shade("cmd"); shot("many-empty"); wipe()
+    # 답변 알림 둘
+    for x in ("first-q", "second-q"): api("POST", "/chat/messages", dict(text=x)); time.sleep(5); newer(x, 40)
+    time.sleep(6); launch(); home(); left = [n for n in notes() if n[1] == "답변이 왔어요"]; log(f"[{API}] 앱을 열면 답변 알림이 묶음까지 사라진다", left == [], notes())
+    for x in ("third-q", "fourth-q"): api("POST", "/chat/messages", dict(text=x)); time.sleep(5); newer(x, 40)
+    time.sleep(6); before = notes(); open_shade("cmd"); shot("many-answers"); r = bundle_row(["third-q", "fourth-q"])
+    if r is None: log(f"[{API}] 답변 2개: 묶음이 있다", False, dict(rows=[x[0][:6] for x in rows_of(tree())], notes=before))
+    else:
+        clear_log(); press((r[1][0] + r[1][2]) // 2, r[1][3] - 25, 80); time.sleep(1.5); ok = find("^받은 글: fourth-q$", 14) is not None; shot("many-answers-opened"); log(f"[{API}] 답변 2개: 묶음을 누르면 가장 최근 답이 보인다", ok, dict(front=front(), seen=seen()[:9], before=before))
+
+
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)
