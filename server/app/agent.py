@@ -525,6 +525,7 @@ async def run_agent(
                     ),
                     patient=limits.patient,
                     must_call_tool=must_act,
+                    may_think=not last,
                     clock=clock,
                 )
                 step: list[str] = []
@@ -532,6 +533,7 @@ async def run_agent(
                 held: list[str] = []
                 guard = ReceiptGuard()
                 calls: list[ToolCall] = []
+                reasoning = ""
                 truncated = False
                 async with aclosing(router.stream(request)) as stream:
                     async for chunk in stream:
@@ -546,10 +548,13 @@ async def run_agent(
                             else:
                                 held.append(part)
                         calls.extend(chunk.tool_calls)
+                        reasoning += chunk.reasoning
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
                 if review is None and not must_act:
                     await emit(guard.flush())
+                # 생각한 글을 돌려주지 않으면 이어지는 요청을 거절하는 모델 서버가 있다.
+                thought = {"reasoning_content": reasoning} if reasoning else {}
                 if truncated:
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누어 다시 보내 주세요"
@@ -601,7 +606,7 @@ async def run_agent(
                     review, draft, finished = doubts, answer, frozenset(changed)
                     before_draft = len(messages)
                     messages += [
-                        {"role": "assistant", "content": answer},
+                        {"role": "assistant", "content": answer, **thought},
                         {"role": "system", "content": doubts.note(done, bool(changed))},
                     ]
                     continue
@@ -631,6 +636,7 @@ async def run_agent(
                     {
                         "role": "assistant",
                         "content": "".join(step),
+                        **thought,
                         "tool_calls": [
                             {
                                 "id": call.id,

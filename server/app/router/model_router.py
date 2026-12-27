@@ -103,6 +103,8 @@ class ModelRequest:
     patient: bool = False
     # 글로만 답하지 않고 tools 가운데 하나를 꼭 부르게 한다.
     must_call_tool: bool = False
+    # 설정(model_thinking)이 켜져 있으면 답하기 전에 생각하게 한다.
+    may_think: bool = False
     # 보내기 전에 줄에서 기다리는 동안 멈출 시간 상한
     clock: asyncio.Timeout | None = None
     # 채팅이 아니면 답을 다 받은 뒤에 넘긴다. 그 전에 멈췄으면 그때까지 받은 조각이 여기 있다.
@@ -115,6 +117,8 @@ class ModelChunk:
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: Usage | None = None
     truncated: bool = False
+    # 답하기 전에 생각한 글. 다음 요청에 돌려줄 때만 쓰고 사용자에게 보이거나 남기지 않는다.
+    reasoning: str = field(default="", repr=False)
 
 
 class ModelProvider(ABC):
@@ -198,8 +202,9 @@ class DeepSeekProvider(ModelProvider):
             "model": self.model,
             "stream": True,
             "stream_options": {"include_usage": True},
-            # 첫 토큰을 빨리 받고, 툴 대화에서 reasoning_content 를 되돌려 보내지 않아도 되게 끈다.
-            "thinking": {"type": "disabled"},
+            "thinking": {
+                "type": "enabled" if request.may_think and self._settings.model_thinking else "disabled"
+            },
             "messages": request.messages,
         }
         if request.max_tokens is not None:
@@ -277,8 +282,9 @@ def _describe_status(status: int) -> str:
 
 
 async def _parse_stream(lines: AsyncIterator[str]) -> AsyncIterator[ModelChunk]:
-    """SSE 를 읽는다. 조각으로 오는 툴 호출은 모두 모은 뒤 마지막에 한 번 내보낸다."""
+    """SSE 를 읽는다. 조각으로 오는 툴 호출과 생각한 글은 모두 모은 뒤 마지막에 한 번 내보낸다."""
     calls: dict[int, dict[str, str]] = {}
+    reasoning: list[str] = []
     usage: Usage | None = None
     finish_reason: str | None = None
     async for line in lines:
@@ -302,6 +308,7 @@ async def _parse_stream(lines: AsyncIterator[str]) -> AsyncIterator[ModelChunk]:
         for choice in event.get("choices") or []:
             finish_reason = choice.get("finish_reason") or finish_reason
             delta = choice.get("delta") or {}
+            reasoning.append(delta.get("reasoning_content") or "")
             if delta.get("content"):
                 yield ModelChunk(text=delta["content"])
             for part in delta.get("tool_calls") or []:
@@ -319,6 +326,7 @@ async def _parse_stream(lines: AsyncIterator[str]) -> AsyncIterator[ModelChunk]:
         tool_calls=[] if truncated else [ToolCall(**calls[i]) for i in sorted(calls)],
         usage=usage,
         truncated=truncated,
+        reasoning="".join(reasoning),
     )
 
 

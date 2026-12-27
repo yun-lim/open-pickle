@@ -207,6 +207,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
 | `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
 | `OPEN_PICKLE_MODEL_MAX_CONCURRENT` | 한 모델 서버에 한 번에 보내는 요청 수. 기본 1, `0` 이면 제한하지 않는다. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다 |
+| `OPEN_PICKLE_MODEL_THINKING` | `true` 면 답하기 전에 모델이 따로 생각한다. 기본 `false`. 느려지고 토큰을 더 쓴다 |
 | `OPEN_PICKLE_REQUEST_TIMEOUT_SECONDS` | 모델 요청 하나의 제한 시간(초). 기본 60 |
 | `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 180초, 300000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3) |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
