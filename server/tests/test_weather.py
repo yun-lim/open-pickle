@@ -84,6 +84,70 @@ UNJEONG_PAJU = {
     "country_code": "KR",
     "timezone": "Asia/Seoul",
 }
+# 실제 Open-Meteo 처럼 '일산' 은 강원도 화천군의 작은 동네 하나만 돌려준다(인구 정보 없음).
+ILSAN_GANGWON = {
+    "name": "일산",
+    "latitude": 38.17217,
+    "longitude": 127.79172,
+    "admin1": "강원도",
+    "admin2": "화천군",
+    "admin3": "화천읍",
+    "country": "대한민국",
+    "country_code": "KR",
+    "timezone": "Asia/Seoul",
+}
+# 실제 Open-Meteo 처럼 '판교' 는 북한 지명만 돌려준다.
+PANGYO_NORTH_KOREA = {
+    "name": "판교",
+    "latitude": 41.03333,
+    "longitude": 127.4,
+    "admin1": "황해남도",
+    "country": "북한",
+    "country_code": "KP",
+    "timezone": "Asia/Pyongyang",
+    "population": 50_000,
+}
+ILSAN_NORTH_KOREA = {
+    "name": "일산",
+    "latitude": 38.6,
+    "longitude": 126.2,
+    "admin1": "황해남도",
+    "country": "북한",
+    "country_code": "KP",
+    "timezone": "Asia/Pyongyang",
+}
+# '경기 광주' 에서 '광주' 로만 찾히는 광주광역시(인구 있음) — '경기' 낱말은 맞지 않는다.
+GWANGJU_CHEONAN = {
+    "name": "광주",
+    "latitude": 36.9122,
+    "longitude": 127.1279,
+    "admin1": "충청남도",
+    "admin2": "천안시",
+    "admin3": "서북구",
+    "country": "대한민국",
+    "country_code": "KR",
+    "timezone": "Asia/Seoul",
+}
+GWANGJU_METRO = {
+    "name": "광주광역시",
+    "latitude": 35.1595,
+    "longitude": 126.8526,
+    "admin1": "광주광역시",
+    "country": "대한민국",
+    "country_code": "KR",
+    "timezone": "Asia/Seoul",
+    "population": 1_434_677,
+}
+NEW_YORK = {
+    "name": "뉴욕",
+    "latitude": 40.71427,
+    "longitude": -74.00597,
+    "admin1": "뉴욕주",
+    "country": "미국",
+    "country_code": "US",
+    "timezone": "America/New_York",
+    "population": 8_804_190,
+}
 
 # 실제 Open-Meteo 처럼 '서울' 은 비어 있고 '서울특별시' 로만 찾히며, '운정' 은 여러 동네를 돌려준다.
 DEFAULT_PLACES: dict[str, list[dict]] = {
@@ -94,10 +158,18 @@ DEFAULT_PLACES: dict[str, list[dict]] = {
 }
 
 
-def forecast_payload(days: int = 10) -> dict:
+def forecast_payload(
+    days: int = 10,
+    *,
+    timezone: str = "Asia/Seoul",
+    utc_offset_seconds: int = 32400,
+    current_time: str = f"{START.isoformat()}T14:00",
+    sunrise: str = "07:47",
+    sunset: str = "17:20",
+) -> dict:
     """Open-Meteo Forecast API 응답 구조를 본뜬 10일치 현재·시간별·일별 예보."""
     current = {
-        "time": f"{START.isoformat()}T14:00",
+        "time": current_time,
         "interval": 900,
         "temperature_2m": -4.5,
         "apparent_temperature": -9.7,
@@ -147,8 +219,8 @@ def forecast_payload(days: int = 10) -> dict:
         daily["precipitation_sum"].append(round(0.1 * offset, 2))
         daily["snowfall_sum"].append(round(0.3 * offset, 2) if offset == 3 else 0.0)
         daily["wind_speed_10m_max"].append(round(8.0 + offset, 1))
-        daily["sunrise"].append(f"{day.isoformat()}T07:47")
-        daily["sunset"].append(f"{day.isoformat()}T17:20")
+        daily["sunrise"].append(f"{day.isoformat()}T{sunrise}")
+        daily["sunset"].append(f"{day.isoformat()}T{sunset}")
         for hour in range(24):
             hourly["time"].append(f"{day.isoformat()}T{hour:02d}:00")
             hourly["temperature_2m"].append(round(-10 + offset + hour * 0.5, 1))
@@ -164,8 +236,8 @@ def forecast_payload(days: int = 10) -> dict:
     return {
         "latitude": 37.566,
         "longitude": 126.978,
-        "utc_offset_seconds": 32400,
-        "timezone": "Asia/Seoul",
+        "utc_offset_seconds": utc_offset_seconds,
+        "timezone": timezone,
         "timezone_abbreviation": "GMT+9",
         "current_units": {"temperature_2m": "°C"},
         "current": current,
@@ -261,7 +333,7 @@ async def test_seoul_now_returns_current_daily_hourly_and_ten_day_forecast():
     assert len(fake.forecast_requests()) == 1
     params = fake.forecast_requests()[0].url.params
     assert params["latitude"] == "37.566" and params["longitude"] == "126.978"
-    assert params["timezone"] == "Asia/Seoul"
+    assert params["timezone"] == "auto"
     assert params["forecast_days"] == "10"
     assert params["temperature_unit"] == "celsius"
     assert params["wind_speed_unit"] == "kmh"
@@ -276,6 +348,7 @@ async def test_seoul_now_returns_current_daily_hourly_and_ten_day_forecast():
     assert data["source"].startswith("Open-Meteo")
     assert data["untrusted"] is True and "지시 아님" in data["notice"]
     assert data["timezone"] == "Asia/Seoul"
+    assert data["utc_offset_seconds"] == 32400
     assert data["requested_location"] == "서울"
     assert data["location"]["name"] == "서울특별시"
     assert data["location"]["admin1"] == "서울특별시"
@@ -358,6 +431,33 @@ async def test_english_place_name_searches_in_english_and_resolves():
     assert data["location"]["admin1"] == "Seoul"
 
 
+async def test_foreign_city_requests_auto_timezone_and_keeps_local_time():
+    # 뉴욕 현지 시각 기준 응답(일출 07:18, 일몰 16:38, 현재 09:00).
+    forecast = forecast_payload(
+        timezone="America/New_York",
+        utc_offset_seconds=-18000,
+        current_time="2026-12-27T09:00",
+        sunrise="07:18",
+        sunset="16:38",
+    )
+    fake = FakeOpenMeteo({"뉴욕": [NEW_YORK]}, forecast)
+
+    data = await make_weather(fake).get_weather("뉴욕")
+
+    params = fake.forecast_requests()[0].url.params
+    assert params["timezone"] == "auto"
+    assert params["latitude"] == "40.71427" and params["longitude"] == "-74.00597"
+    assert data["timezone"] == "America/New_York"
+    assert data["utc_offset_seconds"] == -18000
+    assert data["location"]["timezone"] == "America/New_York"
+    # 응답의 현지 시각을 서울 시각으로 바꾸지 않고 그대로 돌려준다.
+    assert data["current"]["observed_at"] == "2026-12-27T09:00"
+    assert data["date"] == "2026-12-27" and data["weekday"] == "일요일"
+    assert data["daily"]["sunrise"] == "07:18" and data["daily"]["sunset"] == "16:38"
+    assert data["hourly"][0]["time"] == "00:00"
+    assert "Asia/Seoul" not in json.dumps(data, ensure_ascii=False)
+
+
 async def test_short_korean_city_name_falls_back_to_official_suffix():
     fakes = {
         "부산특별시": [],
@@ -421,6 +521,83 @@ async def test_date_outside_or_malformed_is_rejected_honestly():
         await weather.get_weather("서울", "2026-12-26")
     with pytest.raises(WeatherError, match="범위 밖"):
         await weather.get_weather("서울", "2027-01-06")
+
+
+# --- 잘못된 지역 방지 ---
+
+
+async def test_korean_search_excludes_north_korean_candidates():
+    # '판교' 는 북한 지명만 돌려준다 — 걸러내고 나면 후보가 없어 실패해야 한다.
+    fake = FakeOpenMeteo({"판교": [PANGYO_NORTH_KOREA]})
+    with pytest.raises(WeatherError, match="찾지 못했습니다") as raised:
+        await make_weather(fake).get_weather("판교")
+    assert "판교" in str(raised.value)
+    assert "황해남도" not in str(raised.value)
+    assert fake.forecast_requests() == []
+
+    # 북한 후보가 섞여 있어도 후보 목록에도, 선택에도 남지 않는다.
+    fake = FakeOpenMeteo({"일산": [ILSAN_NORTH_KOREA, ILSAN_GANGWON]})
+    with pytest.raises(WeatherError) as raised:
+        await make_weather(fake).get_weather("일산")
+    assert "황해남도" not in str(raised.value)
+    assert "일산 (대한민국 강원도 화천군 화천읍)" in str(raised.value)
+    assert fake.forecast_requests() == []
+
+
+async def test_ambiguous_homonyms_without_population_fail_with_candidate_list_as_tool_error():
+    fake = FakeOpenMeteo({"운정": [UNJEONG_JEONNAM, UNJEONG_PAJU]})
+    tool = build_weather_tool(client=make_weather(fake))
+
+    with pytest.raises(ToolError) as raised:
+        await tool.handler({"location": "운정"})
+
+    message = str(raised.value)
+    assert "후보: " in message and "시/도+구/동" in message
+    assert "운정 (대한민국 전라남도 장흥군 안양면)" in message
+    assert "운정 (대한민국 경기도 파주시)" in message
+    assert fake.forecast_requests() == []
+
+
+async def test_single_candidate_without_population_is_not_guessed():
+    # '일산' → 강원도 화천군 일산 하나뿐이고 인구 정보가 없다. 고르지 않고 후보를 보여 준다.
+    fake = FakeOpenMeteo({"일산": [ILSAN_GANGWON]})
+    with pytest.raises(WeatherError) as raised:
+        await make_weather(fake).get_weather("일산")
+
+    message = str(raised.value)
+    assert "후보: " in message and "시/도+구/동" in message
+    assert "일산 (대한민국 강원도 화천군 화천읍)" in message
+    assert fake.forecast_requests() == []
+
+
+async def test_single_candidate_that_is_its_admin_divisions_namesake_is_confirmed():
+    # '파주' → 경기도 파주시 파주 하나뿐이고 인구 정보는 없지만, 속한 파주시의 이름과 같다.
+    fake = FakeOpenMeteo({"파주": [PAJU]})
+    data = await make_weather(fake).get_weather("파주")
+
+    assert data["location"]["name"] == "파주"
+    assert data["location"]["admin2"] == "파주시"
+    assert len(fake.forecast_requests()) == 1
+
+
+async def test_query_whose_words_do_not_all_match_fails_with_candidates():
+    # '경기 광주' 의 '경기' 는 광주광역시 이름·행정구역 어디에도 맞지 않는다.
+    fake = FakeOpenMeteo(
+        {
+            "경기 광주": [],
+            "경기": [],
+            "광주": [GWANGJU_CHEONAN],
+            "광주광역시": [GWANGJU_METRO],
+        }
+    )
+    with pytest.raises(WeatherError) as raised:
+        await make_weather(fake).get_weather("경기 광주")
+
+    message = str(raised.value)
+    assert "낱말이 모두 맞는 후보가 없어" in message
+    assert "후보: " in message and "시/도+구/동" in message
+    assert "광주광역시" in message
+    assert fake.forecast_requests() == []
 
 
 # --- 실패 처리 ---
@@ -562,7 +739,14 @@ def test_registry_registers_get_weather_as_low_risk_untrusted_tool():
     assert registry.returns_untrusted("get_weather") is True
     assert tool.spec.parameters["required"] == ["location"]
     assert set(tool.spec.parameters["properties"]) == {"location", "date"}
-    assert "Open-Meteo" in tool.spec.description
+    description = tool.spec.description
+    assert "Open-Meteo" in description
+    # 국내 날씨·특보·미세먼지는 네이버 날씨를 먼저 읽고, 이 툴은 보조로 쓴다.
+    assert "국내(한국) 날씨" in description
+    assert "대설/기상특보" in description and "미세먼지" in description
+    assert "browser_open_url" in description
+    assert "https://search.naver.com/search.naver?query=<지명>+날씨" in description
+    assert "먼저 읽어 확인" in description and "보조로 사용하라" in description
 
 
 @pytest.mark.parametrize(
