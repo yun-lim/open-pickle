@@ -13,7 +13,7 @@ import kotlin.math.min
 /**
  * 폰에 그린 브라우저 화면의 자리. 손가락이 닿은 곳을 화면 크기에 대한 비율로 바꾼다.
  *
- * [area] 는 지금 보이는 칸, [tallest] 는 지금까지 가장 컸던 칸의 높이다. 키보드가 칸을 줄여도
+ * [area] 는 지금 보이는 칸, [tallest] 는 키보드가 없을 때 가장 컸던 칸의 높이다. 키보드가 칸을 줄여도
  * 그림은 줄이지 않고 가려진 만큼 밀어서 본다.
  */
 internal data class PageView(
@@ -31,10 +31,18 @@ internal data class PageView(
             return Size(width * fit, height * fit)
         }
 
-    /** [touched] 는 마지막으로 누른 자리(비율)다. 칸이 줄어 가려졌으면 보이게 옮긴다. */
-    fun resized(area: Size, touched: Offset?): PageView {
+    /**
+     * [touched] 는 마지막으로 누른 자리(비율)다. 칸이 줄어 가려졌으면 보이게 옮긴다.
+     * [typing] 이면 아래 버튼이 숨어, 키보드가 뜨고 지는 순간의 칸이 처음보다 크다. 그 높이는 기억하지 않는다.
+     */
+    fun resized(area: Size, touched: Offset?, typing: Boolean = false): PageView {
         if (area == this.area) return this
-        val next = copy(area = area, tallest = if (area.width == this.area.width) maxOf(tallest, area.height) else area.height)
+        val tallest = when {
+            area.width != this.area.width -> area.height
+            typing -> tallest
+            else -> maxOf(tallest, area.height)
+        }
+        val next = copy(area = area, tallest = tallest)
         val y = touched?.let { next.origin.y + it.y * next.size.height }
         if (y == null || y in 0f..area.height) return next.placed()
         return next.copy(origin = next.origin + Offset(0f, area.height / 2 - y)).placed()
@@ -52,7 +60,7 @@ internal data class PageView(
     private fun placed(): PageView {
         fun axis(area: Float, length: Float, start: Float) =
             if (length <= area) (area - length) / 2 else start.coerceIn(area - length, 0f)
-        return copy(origin = Offset(axis(area.width, size.width, origin.x), axis(area.height, size.height, origin.y)))
+        return copy(origin = Offset(axis(area.width, size.width, origin.x), axis(min(area.height, tallest), size.height, origin.y)))
     }
 
     private fun ratio(touch: Offset) = Offset((touch.x - origin.x) / size.width, (touch.y - origin.y) / size.height)
