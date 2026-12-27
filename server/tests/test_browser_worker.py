@@ -425,6 +425,7 @@ async def test_tool_handler_returns_page_json():
         "title": "제목",
         "text": "본문",
         "truncated": False,
+        "links": [],
         "needs_human_verification": False,
     }
 

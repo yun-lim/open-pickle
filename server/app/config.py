@@ -91,6 +91,15 @@ class Settings(BaseSettings):
     # 쉼표로 구분한 허용 도메인. 비어 있으면 허용목록 없이 SSRF 가드(로컬·사설 IP 차단)만 거치고
     # 공개 http/https 읽기를 허용한다. 값이 있으면 그 도메인과 서브도메인만 연다.
     browser_allowed_domains: str = ""
+    # 외부 글을 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표로 구분). 끝이 / 이면
+    # 그 아래 전체, 아니면 그 페이지만 연다. 주소에 실린 내용을 다른 사람이 볼 수 있거나 다른 사이트로
+    # 넘겨 주는 페이지(폼, 짧은 주소, 개인 사이트, 이동 링크)는 넣지 않는다.
+    browser_trusted_pages: str = (
+        "www.naver.com,search.naver.com/search.naver,news.naver.com,news.naver.com/section/,"
+        "finance.naver.com,finance.naver.com/marketindex/,finance.naver.com/item/,"
+        "weather.naver.com,weather.naver.com/today/,www.yna.co.kr,wttr.in/,"
+        "ko.wikipedia.org/wiki/,en.wikipedia.org/wiki/"
+    )
     # 별도 컨테이너의 브라우저 주소. 비어 있으면 이 서버에서 Chromium 을 직접 띄운다.
     browser_server_url: str | None = None
     # 그 브라우저가 이 런타임의 검사 프록시에 접속할 주소. browser_server_url 과 함께 정한다.
@@ -163,6 +172,10 @@ class Settings(BaseSettings):
     @property
     def allowed_domains(self) -> list[str]:
         return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
+
+    @property
+    def trusted_pages(self) -> tuple[str, ...]:
+        return tuple(p.strip() for p in self.browser_trusted_pages.split(",") if p.strip())
 
     @property
     def cors_origin_list(self) -> list[str]:
