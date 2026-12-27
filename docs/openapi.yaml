@@ -35,6 +35,8 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: machub
+    description: 맥헙(사용자의 맥에서 일하는 비서) 연결과 승인 옮기기
   - name: connectors
     description: 외부 서비스 연결 (Google 캘린더)
   - name: approvals
@@ -425,6 +427,160 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/machub:
+    get:
+      tags: [machub]
+      operationId: getMacHub
+      summary: 맥헙 연결 상태 (페어링 토큰과 서버 개인키는 포함하지 않음)
+      responses:
+        '200':
+          description: 연결 상태
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MacHubStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [machub]
+      operationId: deleteMacHub
+      summary: 연결 끊기 (서버의 연결 정보만 지운다. 맥에 등록된 키는 맥에서 폐기)
+      responses:
+        '204':
+          description: 끊었거나 연결이 없었음
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/machub/enroll/prepare:
+    post:
+      tags: [machub]
+      operationId: prepareMacHub
+      summary: 등록 준비 — 맥의 config.json 을 QR 과 대조하고 서버 키를 만든다
+      description: |
+        `origin` 은 https 이고 호스트가 `OPEN_PICKLE_MACHUB_ALLOWED_HOSTS` 에 있어야 합니다.
+        QR 의 비밀(`s`)은 보내지 않습니다.
+        오류 코드: `machub_origin_not_allowed`·`machub_mismatch` (422), `machub_unreachable` (502).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MacHubPrepareRequest'
+      responses:
+        '200':
+          description: 문장에 넣을 서버 공개키와, 앱이 QR 의 지문과 대조할 실행기 공개키
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_key, executor_key]
+                properties:
+                  agent_key:
+                    $ref: '#/components/schemas/MacHubKey'
+                  executor_key:
+                    $ref: '#/components/schemas/MacHubKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '502':
+          $ref: '#/components/responses/MacHubUnreachable'
+        '503':
+          $ref: '#/components/responses/VaultDisabled'
+
+  /api/v1/machub/enroll/submit:
+    post:
+      tags: [machub]
+      operationId: submitMacHub
+      summary: 폰이 서명한 등록 문장을 서버 서명과 함께 맥에 한 번 보낸다
+      description: |
+        최종 결과는 WS 이벤트 `machub.enroll_result` 와 `GET /api/v1/machub` 의 `enroll_result` 로 옵니다.
+        오류 코드: `machub_not_prepared` (409), `machub_mismatch` (422),
+        `machub_unreachable` (502, 보내지 않음. 같은 문장으로 다시 제출 가능),
+        `machub_outcome_unknown` (502, 맥이 받았을 수 있음. 결과를 계속 기다림).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MacHubSubmitRequest'
+      responses:
+        '200':
+          description: 맥의 첫 응답
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [pending_local_confirmation, rejected]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '502':
+          $ref: '#/components/responses/MacHubUnreachable'
+
+  /api/v1/machub/relay:
+    post:
+      tags: [machub]
+      operationId: relayMacHub
+      summary: 폰이 서명한 승인 조회와 결정을 바꾸지 않고 옮긴다
+      description: |
+        맥헙이 거절해도 200 이고 본문이 `error` 입니다. 서버가 맥헙에 붙어 있지 않으면
+        `ERR_NODE_OFFLINE`/`not_queueable`, 보냈지만 답을 못 받았으면 `ERR_NODE_OFFLINE`/`uncertain_effect` 입니다.
+        연결 자체가 없으면 409 `machub_not_linked` 입니다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method, payload]
+              properties:
+                method:
+                  type: string
+                  enum: [safety.fetch_pending, safety.resolve_approval]
+                payload:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: 맥헙의 답 원본
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [result]
+                    properties:
+                      result:
+                        type: object
+                        additionalProperties: true
+                  - type: object
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [code, symbol, detail]
+                        properties:
+                          code:
+                            type: integer
+                          symbol:
+                            type: [string, 'null']
+                          detail:
+                            type: [string, 'null']
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -835,6 +991,9 @@ paths:
           - `approval.requested`    data: ApprovalEventData
           - `approval.resolved`     data: ApprovalEventData
           - `notification.created`  data: NotificationCreatedData
+          - `machub.enroll_result`      data: MacHubPayloadData  (봉인된 등록 결과)
+          - `machub.approval_requested` data: MacHubPayloadData  (맥헙의 승인 요청. 앱이 봉인을 확인)
+          - `machub.task_event`         data: MacHubPayloadData  (봉인을 확인한 맥헙 사건)
           - `pong`                  data: {"server_time": "..."}
           - `error`                 data: ErrorData
       parameters:
@@ -911,6 +1070,12 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     NotFound:
       description: 리소스를 찾을 수 없음
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    MacHubUnreachable:
+      description: 맥헙에 접속하지 못했거나 결과를 확인하지 못함
       content:
         application/json:
           schema:
@@ -1219,6 +1384,75 @@ components:
     RiskLevel:
       type: string
       enum: [low, medium, high]
+
+    MacHubKey:
+      type: object
+      required: [key_id, public_key_x963_b64u]
+      properties:
+        key_id:
+          type: string
+          description: 접두사(서버·폰 ck_, 실행기 xk_) + 공개키 SHA-256 의 앞 32자리
+        public_key_x963_b64u:
+          type: string
+          description: P-256 비압축 공개키 65바이트의 base64url (패딩 없음)
+
+    MacHubStatus:
+      type: object
+      required: [status, connected]
+      properties:
+        status:
+          type: string
+          enum: [not_linked, pending, linked]
+          description: pending 은 제출한 뒤 맥의 확인을 기다리는 동안이다
+        connected:
+          type: boolean
+          description: 서버가 지금 맥헙에 붙어 있는지
+        device_key_id:
+          type: [string, 'null']
+        agent_key_id:
+          type: [string, 'null']
+        executor_node_id:
+          type: [string, 'null']
+        executor_key:
+          oneOf:
+            - $ref: '#/components/schemas/MacHubKey'
+            - type: 'null'
+        enroll_result:
+          type: [object, 'null']
+          additionalProperties: true
+          description: 맥이 봉인한 마지막 등록 결과 원본
+
+    MacHubPrepareRequest:
+      type: object
+      required: [origin, pairing_token, commander_node_id, executor_node_id, executor_key_id]
+      properties:
+        origin:
+          type: string
+          examples: ['https://mac.example.ts.net:8443']
+        pairing_token:
+          type: string
+          format: password
+          writeOnly: true
+          maxLength: 256
+        commander_node_id:
+          type: string
+        executor_node_id:
+          type: string
+        executor_key_id:
+          type: string
+
+    MacHubSubmitRequest:
+      type: object
+      required: [statement_canonical, bind_tag, device_sig]
+      properties:
+        statement_canonical:
+          type: string
+          maxLength: 8192
+        bind_tag:
+          type: string
+        device_sig:
+          type: string
+          description: 기기 키의 ES256 서명 r‖s 64바이트의 base64url
 
     VaultItemCreate:
       type: object
@@ -1614,6 +1848,9 @@ components:
             - approval.requested
             - approval.resolved
             - notification.created
+            - machub.enroll_result
+            - machub.approval_requested
+            - machub.task_event
             - pong
             - error
         ts:
@@ -1633,8 +1870,20 @@ components:
         approval.requested: '#/components/schemas/ApprovalEventData'
         approval.resolved: '#/components/schemas/ApprovalEventData'
         notification.created: '#/components/schemas/NotificationCreatedData'
+        machub.enroll_result: '#/components/schemas/MacHubPayloadData'
+        machub.approval_requested: '#/components/schemas/MacHubPayloadData'
+        machub.task_event: '#/components/schemas/MacHubPayloadData'
         pong: '#/components/schemas/PongData'
         error: '#/components/schemas/ErrorData'
+
+    MacHubPayloadData:
+      type: object
+      required: [payload]
+      properties:
+        payload:
+          type: object
+          additionalProperties: true
+          description: 맥헙이 보낸 payload 원본 (서버가 더하거나 빼지 않는다)
 
     ToolStartedData:
       type: object

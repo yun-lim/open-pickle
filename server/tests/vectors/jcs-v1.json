@@ -1,0 +1,289 @@
+{
+  "spec": "machub.jcs-profile.v1",
+  "note": "결정서 §1.3 JCS 프로파일. input 은 JSON 텍스트 원문, canonical 은 기대 출력(UTF-8 바이트 동일 비교)",
+  "max_depth": 64,
+  "valid": [
+    {
+      "name": "key_order",
+      "input": "{\"b\":1,\"a\":2}",
+      "canonical": "{\"a\":2,\"b\":1}"
+    },
+    {
+      "name": "hangul",
+      "input": "{\"label\":\"보내기 버튼 — 한글 ✓\"}",
+      "canonical": "{\"label\":\"보내기 버튼 — 한글 ✓\"}"
+    },
+    {
+      "name": "hangul_escaped",
+      "input": "{\"s\":\"\\uD55C\\uAE00\"}",
+      "canonical": "{\"s\":\"한글\"}"
+    },
+    {
+      "name": "control_chars",
+      "input": "{\"s\":\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f\\u007f\"}",
+      "canonical": "{\"s\":\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f\"}"
+    },
+    {
+      "name": "slash_escaped_and_raw",
+      "input": "{\"url\":\"https:\\/\\/a.b/c\"}",
+      "canonical": "{\"url\":\"https://a.b/c\"}"
+    },
+    {
+      "name": "quote_backslash",
+      "input": "{\"q\":\"\\\"\\\\\"}",
+      "canonical": "{\"q\":\"\\\"\\\\\"}"
+    },
+    {
+      "name": "surrogate_pair_escaped",
+      "input": "{\"e\":\"\\ud83d\\ude00\"}",
+      "canonical": "{\"e\":\"😀\"}"
+    },
+    {
+      "name": "emoji_raw",
+      "input": "{\"e\":\"😀 👍🏽\"}",
+      "canonical": "{\"e\":\"😀 👍🏽\"}"
+    },
+    {
+      "name": "line_separators",
+      "input": "{\"s\":\"\\u2028 \"}",
+      "canonical": "{\"s\":\"  \"}"
+    },
+    {
+      "name": "nested",
+      "input": "{\"z\":{\"y\":[1,[2,{\"x\":true}],null,false]},\"a\":[]}",
+      "canonical": "{\"a\":[],\"z\":{\"y\":[1,[2,{\"x\":true}],null,false]}}"
+    },
+    {
+      "name": "empty_object",
+      "input": "{}",
+      "canonical": "{}"
+    },
+    {
+      "name": "empty_array",
+      "input": "[]",
+      "canonical": "[]"
+    },
+    {
+      "name": "empty_containers",
+      "input": "{\"a\":{},\"b\":[],\"c\":[{}],\"d\":\"\"}",
+      "canonical": "{\"a\":{},\"b\":[],\"c\":[{}],\"d\":\"\"}"
+    },
+    {
+      "name": "integers",
+      "input": "{\"max\":9007199254740991,\"min\":-9007199254740991,\"zero\":0,\"neg\":-1}",
+      "canonical": "{\"max\":9007199254740991,\"min\":-9007199254740991,\"neg\":-1,\"zero\":0}"
+    },
+    {
+      "name": "whitespace",
+      "input": " \n\t{ \"a\" : [ 1 , 2 ] ,\r\n \"b\" : null }\r\n",
+      "canonical": "{\"a\":[1,2],\"b\":null}"
+    },
+    {
+      "name": "key_sort_bytes",
+      "input": "{\"ab\":4,\"a_b\":1,\"a1\":2,\"a\":3}",
+      "canonical": "{\"a\":3,\"a1\":2,\"a_b\":1,\"ab\":4}"
+    },
+    {
+      "name": "top_level_string",
+      "input": "\"a/b\\n\"",
+      "canonical": "\"a/b\\n\""
+    },
+    {
+      "name": "top_level_integer",
+      "input": "-42",
+      "canonical": "-42"
+    },
+    {
+      "name": "depth_64",
+      "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "canonical": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "name": "canonically_equivalent_values_kept",
+      "input": "{\"a\":\"\\u00e9\",\"b\":\"e\\u0301\",\"c\":\"é\",\"d\":\"é\",\"k\":\"K\",\"l\":\"K\"}",
+      "canonical": "{\"a\":\"é\",\"b\":\"é\",\"c\":\"é\",\"d\":\"é\",\"k\":\"K\",\"l\":\"K\"}"
+    },
+    {
+      "name": "action_vm_click",
+      "input": "{\"kind\":\"vm_click\",\"tier\":\"vm\",\"vm_id\":\"vm_d_1a2b3c4d\",\"frame_id\":\"frm_0007\",\"point\":{\"y\":412,\"x\":640},\"button\":\"left\",\"click_count\":1}",
+      "canonical": "{\"button\":\"left\",\"click_count\":1,\"frame_id\":\"frm_0007\",\"kind\":\"vm_click\",\"point\":{\"x\":640,\"y\":412},\"tier\":\"vm\",\"vm_id\":\"vm_d_1a2b3c4d\"}"
+    },
+    {
+      "name": "action_vm_scroll",
+      "input": "{\"kind\":\"vm_scroll\",\"tier\":\"vm\",\"vm_id\":\"vm_d_1a2b3c4d\",\"frame_id\":\"frm_0007\",\"point\":{\"y\":412,\"x\":640},\"dy\":-240}",
+      "canonical": "{\"dy\":-240,\"frame_id\":\"frm_0007\",\"kind\":\"vm_scroll\",\"point\":{\"x\":640,\"y\":412},\"tier\":\"vm\",\"vm_id\":\"vm_d_1a2b3c4d\"}"
+    },
+    {
+      "name": "action_vm_open_url",
+      "input": "{\"vm_id\":\"vm_d_1a2b3c4d\",\"url\":\"https://example.com/docs?q=%ED%95%9C&a=b/c\",\"tier\":\"vm\",\"kind\":\"vm_open_url\"}",
+      "canonical": "{\"kind\":\"vm_open_url\",\"tier\":\"vm\",\"url\":\"https://example.com/docs?q=%ED%95%9C&a=b/c\",\"vm_id\":\"vm_d_1a2b3c4d\"}"
+    },
+    {
+      "name": "action_vm_launch_app",
+      "input": "{\"tier\":\"vm\",\"kind\":\"vm_launch_app\",\"vm_id\":\"vm_d_1a2b3c4d\",\"bundle_id\":\"com.google.Chrome\"}",
+      "canonical": "{\"bundle_id\":\"com.google.Chrome\",\"kind\":\"vm_launch_app\",\"tier\":\"vm\",\"vm_id\":\"vm_d_1a2b3c4d\"}"
+    },
+    {
+      "name": "action_phone_tap",
+      "input": "{\"point\":{\"y\":228,\"x\":940},\"kind\":\"phone_tap\",\"device_id\":\"EMU-5554\"}",
+      "canonical": "{\"device_id\":\"EMU-5554\",\"kind\":\"phone_tap\",\"point\":{\"x\":940,\"y\":228}}"
+    },
+    {
+      "name": "action_phone_type",
+      "input": "{\"text\":\"회의 메모 a/b\",\"submit\":false,\"secure_field\":false,\"kind\":\"phone_type\",\"device_id\":\"EMU-5554\"}",
+      "canonical": "{\"device_id\":\"EMU-5554\",\"kind\":\"phone_type\",\"secure_field\":false,\"submit\":false,\"text\":\"회의 메모 a/b\"}"
+    },
+    {
+      "name": "target_descriptor_android_ext",
+      "input": "{\"surface\":\"android\",\"ext_digest\":\"3f9a1c5d7e2b4a6088c1d2e3f4a5b6c7d8e9f00112233445566778899aabbccd\",\"window_ref\":{\"window_title\":\"com.example.notes/.EditActivity\",\"app_bundle_id\":\"com.example.notes\"},\"device_id\":\"EMU-5554\",\"bounds\":{\"y\":180,\"x\":840,\"h\":96,\"w\":200},\"ax_role\":\"android.widget.Button\",\"ax_label\":\"저장\"}",
+      "canonical": "{\"ax_label\":\"저장\",\"ax_role\":\"android.widget.Button\",\"bounds\":{\"h\":96,\"w\":200,\"x\":840,\"y\":180},\"device_id\":\"EMU-5554\",\"ext_digest\":\"3f9a1c5d7e2b4a6088c1d2e3f4a5b6c7d8e9f00112233445566778899aabbccd\",\"surface\":\"android\",\"window_ref\":{\"app_bundle_id\":\"com.example.notes\",\"window_title\":\"com.example.notes/.EditActivity\"}}"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "duplicate_key",
+      "input": "{\"a\":1,\"a\":2}",
+      "error": "duplicate_key"
+    },
+    {
+      "name": "duplicate_key_nested",
+      "input": "{\"x\":{\"k\":1,\"k\":1}}",
+      "error": "duplicate_key"
+    },
+    {
+      "name": "duplicate_key_same_value",
+      "input": "{\"a\":true,\"a\":true}",
+      "error": "duplicate_key"
+    },
+    {
+      "name": "float",
+      "input": "{\"a\":1.5}",
+      "error": "non_integer"
+    },
+    {
+      "name": "float_integral",
+      "input": "{\"a\":1.0}",
+      "error": "non_integer"
+    },
+    {
+      "name": "exponent",
+      "input": "{\"a\":1e3}",
+      "error": "non_integer"
+    },
+    {
+      "name": "negative_zero",
+      "input": "{\"a\":-0}",
+      "error": "negative_zero"
+    },
+    {
+      "name": "unsafe_positive",
+      "input": "{\"a\":9007199254740992}",
+      "error": "unsafe_integer"
+    },
+    {
+      "name": "unsafe_negative",
+      "input": "{\"a\":-9007199254740992}",
+      "error": "unsafe_integer"
+    },
+    {
+      "name": "lone_high_surrogate",
+      "input": "{\"a\":\"\\ud800\"}",
+      "error": "lone_surrogate"
+    },
+    {
+      "name": "lone_low_surrogate",
+      "input": "{\"a\":\"\\udc00x\"}",
+      "error": "lone_surrogate"
+    },
+    {
+      "name": "high_then_non_low",
+      "input": "{\"a\":\"\\ud800\\u0041\"}",
+      "error": "lone_surrogate"
+    },
+    {
+      "name": "uppercase_key",
+      "input": "{\"A\":1}",
+      "error": "invalid_key"
+    },
+    {
+      "name": "hyphen_key",
+      "input": "{\"a-b\":1}",
+      "error": "invalid_key"
+    },
+    {
+      "name": "empty_key",
+      "input": "{\"\":1}",
+      "error": "invalid_key"
+    },
+    {
+      "name": "hangul_key",
+      "input": "{\"한\":1}",
+      "error": "invalid_key"
+    },
+    {
+      "name": "leading_zero",
+      "input": "{\"a\":01}",
+      "error": "syntax"
+    },
+    {
+      "name": "trailing_garbage",
+      "input": "{\"a\":1} x",
+      "error": "syntax"
+    },
+    {
+      "name": "trailing_comma",
+      "input": "{\"a\":1,}",
+      "error": "syntax"
+    },
+    {
+      "name": "raw_tab_in_string",
+      "input": "{\"a\":\"\t\"}",
+      "error": "syntax"
+    },
+    {
+      "name": "bom",
+      "input": "﻿{}",
+      "error": "syntax"
+    },
+    {
+      "name": "single_quotes",
+      "input": "{'a':1}",
+      "error": "syntax"
+    },
+    {
+      "name": "bad_escape",
+      "input": "{\"a\":\"\\x\"}",
+      "error": "syntax"
+    },
+    {
+      "name": "nan",
+      "input": "NaN",
+      "error": "syntax"
+    },
+    {
+      "name": "empty_input",
+      "input": "",
+      "error": "syntax"
+    },
+    {
+      "name": "depth_65",
+      "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "error": "depth_exceeded"
+    },
+    {
+      "name": "canonically_equivalent_keys_raw",
+      "input": "{\"é\":1,\"é\":2}",
+      "error": "invalid_key"
+    },
+    {
+      "name": "canonically_equivalent_keys_escaped",
+      "input": "{\"\\u00e9\":1,\"e\\u0301\":2}",
+      "error": "invalid_key"
+    },
+    {
+      "name": "kelvin_sign_vs_k_keys",
+      "input": "{\"K\":1,\"K\":2}",
+      "error": "invalid_key"
+    }
+  ]
+}

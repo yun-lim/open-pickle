@@ -133,6 +133,20 @@ class Vault:
             ) from None
         return json.loads(plain)
 
+    def seal(self, purpose: str, plain: bytes) -> bytes:
+        """볼트 항목이 아닌 서버 비밀(맥헙 연결 정보)을 같은 키로 암호화한다."""
+        nonce = os.urandom(NONCE_BYTES)
+        return FORMAT_VERSION + nonce + self._require_cipher().encrypt(
+            nonce, plain, purpose.encode()
+        )
+
+    def unseal(self, purpose: str, ciphertext: bytes) -> bytes:
+        """seal 로 만든 값을 푼다. 키가 바뀌었거나 값이 변경됐으면 InvalidTag 를 던진다."""
+        body = ciphertext[len(FORMAT_VERSION) :]
+        return self._require_cipher().decrypt(
+            body[:NONCE_BYTES], body[NONCE_BYTES:], purpose.encode()
+        )
+
     async def inject(
         self, item_id: str, field: str, *, url: str, write: Callable[[str], Awaitable[Any]]
     ) -> None:

@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     # 키를 잃으면 저장한 값은 복구할 수 없다.
     vault_key: SecretStr | None = None
 
+    # --- 맥헙 연결 ---
+    # 연결할 수 있는 맥헙 주소의 이름 (쉼표로 구분). 점으로 시작하면 그 아래 이름 전부, 아니면
+    # 그 이름 하나만 받는다. 서버가 요청받은 아무 주소에나 접속하지 않게 막는다.
+    machub_allowed_hosts: str = ".ts.net"
+
     # --- 외부 서비스 연결 (Google 캘린더) ---
     # Google Cloud 의 웹 애플리케이션 OAuth 클라이언트. 비워 두면 캘린더 툴을 넣지 않는다.
     # 승인된 리디렉션 URI 는 <PUBLIC_BASE_URL>/api/v1/connectors/google/callback 이다.
@@ -205,6 +210,10 @@ class Settings(BaseSettings):
     @property
     def allowed_domains(self) -> list[str]:
         return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
+
+    @property
+    def machub_host_list(self) -> tuple[str, ...]:
+        return tuple(h.strip().lower() for h in self.machub_allowed_hosts.split(",") if h.strip())
 
     @property
     def trusted_pages(self) -> tuple[str, ...]:

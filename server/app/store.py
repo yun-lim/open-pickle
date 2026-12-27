@@ -53,6 +53,22 @@ class ChatRequestRecord:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class MacHubTask:
+    """맥헙에 맡긴 일 하나. id 는 서명한 지시의 번호이고, 한 번만 보낸다."""
+
+    id: str
+    conversation_id: str
+    # 이 일을 맡긴 채팅 태스크
+    task_id: str | None
+    instruction: str
+    # running, done(답을 받음), ended(답 없이 끝남), unknown(결과를 모름)
+    status: str
+    result: str | None
+    created_at: datetime
+    finished_at: datetime | None = None
+
+
 @dataclass
 class _MemoryConversation:
     created_at: datetime
@@ -286,6 +302,26 @@ class Store(Protocol):
         """감사 로그에 남은 (볼트 항목 id, 필드, 마지막으로 입력한 시각). 지운 항목도 들어 있다."""
         ...
 
+    # --- 맥헙 연결 ---
+
+    async def get_machub_link(self) -> bytes | None:
+        """암호화한 연결 정보. 연결은 하나만 둔다."""
+        ...
+
+    async def save_machub_link(self, ciphertext: bytes) -> None: ...
+
+    async def delete_machub_link(self) -> bool: ...
+
+    async def add_machub_task(self, task: MacHubTask) -> None: ...
+
+    async def finish_machub_task(self, item_id: str, *, status: str, result: str) -> None: ...
+
+    async def list_machub_tasks(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[MacHubTask]:
+        """최근에 맡긴 일부터 돌려준다."""
+        ...
+
     # --- 장기 기억 ---
 
     async def add_memory(self, content: str, *, actor: str = "user") -> s.Memory: ...
@@ -382,6 +418,8 @@ class InMemoryStore:
         self.vault: dict[str, VaultRecord] = {}
         self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
+        self.machub_link: bytes | None = None
+        self.machub_tasks: dict[str, MacHubTask] = {}
         self.files: dict[str, FileRecord] = {}
 
     async def open(self) -> None:
@@ -437,6 +475,36 @@ class InMemoryStore:
             return False
         self._audit("user", "vault.deleted", item_id, {})
         return True
+
+    # --- 맥헙 연결 ---
+
+    async def get_machub_link(self) -> bytes | None:
+        return self.machub_link
+
+    async def save_machub_link(self, ciphertext: bytes) -> None:
+        self.machub_link = ciphertext
+        self._audit("user", "machub.linked", "machub", {})
+
+    async def delete_machub_link(self) -> bool:
+        if self.machub_link is None:
+            return False
+        self.machub_link = None
+        self._audit("user", "machub.unlinked", "machub", {})
+        return True
+
+    async def add_machub_task(self, task: MacHubTask) -> None:
+        self.machub_tasks[task.id] = task
+
+    async def finish_machub_task(self, item_id: str, *, status: str, result: str) -> None:
+        self.machub_tasks[item_id] = replace(
+            self.machub_tasks[item_id], status=status, result=result, finished_at=utcnow()
+        )
+
+    async def list_machub_tasks(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> list[MacHubTask]:
+        items = [t for t in self.machub_tasks.values() if status is None or t.status == status]
+        return sorted(items, key=lambda t: t.created_at, reverse=True)[:limit]
 
     async def save_connection(self, record: ConnectionRecord) -> None:
         self.connections[record.name] = record
