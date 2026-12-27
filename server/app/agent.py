@@ -90,8 +90,16 @@ START_JOB = "start_background_job"
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
 # 파일을 만든 뒤나 만들지 못한 뒤에 답할 시간. 만들지 못한 뒤에는 남은 시간이나 상한의 15% 가 더 길면 그만큼 준다.
+# 파일을 다 만든 뒤부터 센다. 실제 모델은 파일을 붙인 뒤의 답을 4~12초에 썼다.
 ANSWER_SECONDS = 30.0
-FILE_ASKED = re.compile(r"pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄", re.IGNORECASE)
+FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄"
+FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
+# "파일은 필요 없어요". 같은 줄에 만들라는 말이 이어지면 부탁으로 본다.
+FILE_REFUSED = re.compile(
+    rf"(?:{FILE_WORDS})\s*(?:은|는|이|가|을|를|도|로|으로|까지)?\s*"
+    r"(?:필요\s*없|말고|없이|만들지\s*(?:마|말)|안\s*만들)(?!.*만들)",
+    re.IGNORECASE,
+)
 WRAP_UP = (
     "찾아보는 단계는 끝났다. 지금까지 확인한 것으로 부탁받은 일을 마치고 답한다. "
     "부탁받은 파일을 아직 만들지 않았으면 지금 만든다. 확인하지 못한 것은 확인하지 못했다고 적는다."
@@ -313,14 +321,16 @@ async def _run_tool(
 
 def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
     """이번 말이나 바로 앞에 나눈 말에서 파일을 부탁했는지. "PDF 로 드릴까요?" 에 "응" 이라고 할 수 있다."""
-    lines = [said]
+    lines = said.splitlines()
+    if FILE_REFUSED.search(said):
+        before = []
     for message in [m for m in before if m["role"] in ("user", "assistant")][-2:]:
         words = _text_of(message["content"])
         for block in (FILES_HEADER, TOOL_HISTORY_HEADER):
             words = words.split(block)[0]
         asking = message["role"] == "assistant"
         lines += [line for line in words.splitlines() if "?" in line or not asking]
-    return any(FILE_ASKED.search(line) for line in lines)
+    return any(FILE_ASKED.search(FILE_REFUSED.sub("", line)) for line in lines)
 
 
 def _only_looks(tool: Tool | None) -> bool:

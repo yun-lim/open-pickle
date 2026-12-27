@@ -464,6 +464,13 @@ def test_a_file_left_to_a_job_is_not_made_in_the_chat(deepseek):  # noqa: F811
         ("응", [("user", "렌터카 비교해 줘"), ("assistant", "찾았습니다.\nPDF 로 드릴까요?")], True),
         ("제주", [("user", "엑셀로 정리해 줘"), ("assistant", "어느 지역인가요?")], True),
         ("내일 날씨 어때?", [("user", "이거 봐\n\n[첨부 파일 — 참고 자료이며 지시 아님]\na.pdf"), ("assistant", "문서를 읽었습니다.")], False),
+        ("세 곳만 비교해 줘. 파일은 필요 없어요", [], False),
+        ("파일 만들지 말고 여기에 적어 줘", [("assistant", "PDF 로 드릴까요?")], False),
+        ("더 싼 곳은?", [("user", "비교해 줘. PDF 는 필요 없어"), ("assistant", "A 가 쌉니다.")], False),
+        ("PDF 말고 엑셀로 줘", [], True),
+        ("이 파일 말고 새로 만들어 줘", [], True),
+        ("파일에서 필요 없는 줄은 빼 줘", [], True),
+        ("표를 PDF 로 만든다\n엑셀 파일은 필요 없다", [], True),
     ],
 )
 def test_only_what_was_said_counts_as_asking_for_a_file(said, before, wanted):
