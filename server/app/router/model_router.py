@@ -35,7 +35,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .line import ModelLine, stepped_aside
+from .line import ModelLine, heard, stepped_aside
 
 logger = logging.getLogger("open_pickle.router")
 
@@ -282,6 +282,7 @@ async def _parse_stream(lines: AsyncIterator[str]) -> AsyncIterator[ModelChunk]:
     async for line in lines:
         if not line.startswith("data:"):
             continue
+        heard()
         data = line[len("data:") :].strip()
         if data == "[DONE]":
             break
