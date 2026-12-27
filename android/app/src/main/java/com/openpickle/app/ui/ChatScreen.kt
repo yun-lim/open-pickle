@@ -39,6 +39,8 @@ import com.openpickle.app.data.ChatSessionStore
 import com.openpickle.app.data.MAX_ATTACHMENTS
 import com.openpickle.app.data.RecentConversation
 import com.openpickle.app.data.RuntimeApiClient
+import com.openpickle.app.data.ConversationDeleteResult
+import com.openpickle.app.data.ConversationExportResult
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.data.RuntimeApiClient.ApprovalEventData
 import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
@@ -100,6 +102,9 @@ fun ChatScreen(
     var conversationViewVersion by remember { mutableStateOf(0L) }
     var recentConversations by remember { mutableStateOf(initialSession.recent) }
     var showConversationList by remember { mutableStateOf(false) }
+    // 대화 목록에서 지우기·내보내기를 하는 동안 그 줄만 잠근다.
+    var managingConversationId by remember { mutableStateOf<String?>(null) }
+    var conversationNotice by remember { mutableStateOf<String?>(null) }
     var connection by remember { mutableStateOf(ConnectionStatus("실시간 연결 중…", ConnectionTone.Pending)) }
     var refreshConnection by remember { mutableStateOf(0) }
     var canRetryNow by remember { mutableStateOf(false) }
@@ -621,12 +626,87 @@ fun ChatScreen(
         )
     }
 
+    fun exportConversation(conversation: RecentConversation) {
+        if (managingConversationId != null) return
+        managingConversationId = conversation.id
+        conversationNotice = null
+        scope.launch {
+            when (val result = apiClient.exportConversation(conversation.id)) {
+                is ConversationExportResult.Exported -> {
+                    managingConversationId = null
+                    val intent = runCatching { files.shareExport(result.name, result.json) }.getOrNull()
+                    if (intent == null) {
+                        conversationNotice = "내보낼 앱을 열지 못했습니다."
+                    } else {
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { conversationNotice = "내보낼 앱을 열지 못했습니다." }
+                    }
+                }
+                ConversationExportResult.NotFound -> {
+                    managingConversationId = null
+                    conversationNotice = "이미 지워진 대화입니다."
+                }
+                ConversationExportResult.Failed -> {
+                    managingConversationId = null
+                    conversationNotice = "내보내지 못했습니다. 연결을 확인하세요."
+                }
+            }
+        }
+    }
+
+    fun forgetConversation(conversation: RecentConversation) {
+        val remaining = recentConversations.filterNot { it.id == conversation.id }
+        if (conversationId == conversation.id) {
+            // 지운 대화를 보고 있었다면 빈 새 대화로 돌아간다.
+            bubbles = emptyList()
+            taskStatus = null
+            toolProgress = null
+            followLatest = true
+            conversationViewVersion++
+            persist(null, remaining)
+        } else {
+            persist(conversationId, remaining)
+        }
+    }
+
+    fun deleteConversation(conversation: RecentConversation) {
+        if (managingConversationId != null) return
+        managingConversationId = conversation.id
+        conversationNotice = null
+        scope.launch {
+            when (val result = apiClient.deleteConversation(conversation.id)) {
+                ConversationDeleteResult.Deleted -> {
+                    managingConversationId = null
+                    forgetConversation(conversation)
+                    conversationNotice = "대화를 지웠습니다."
+                }
+                ConversationDeleteResult.NotFound -> {
+                    managingConversationId = null
+                    forgetConversation(conversation)
+                    conversationNotice = "이미 지워진 대화입니다."
+                }
+                is ConversationDeleteResult.Busy -> {
+                    managingConversationId = null
+                    conversationNotice = result.message
+                }
+                ConversationDeleteResult.Failed -> {
+                    managingConversationId = null
+                    conversationNotice = "지우지 못했습니다. 연결을 확인하세요."
+                }
+            }
+        }
+    }
+
     if (showConversationList) {
         ConversationListDialog(
             recent = recentConversations,
             currentConversationId = conversationId,
             onSelect = { openConversation(it) },
-            onDismiss = { showConversationList = false },
+            onDismiss = { showConversationList = false; conversationNotice = null },
+            busyId = managingConversationId,
+            notice = conversationNotice,
+            onExport = ::exportConversation,
+            onDelete = ::deleteConversation,
         )
     }
 }
