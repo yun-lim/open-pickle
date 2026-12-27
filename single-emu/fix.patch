@@ -119,7 +119,7 @@ index f84cf87..35497da 100644
          verticalAlignment = Alignment.CenterVertically,
      ) {
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
-index c2fc2e1..017e896 100644
+index c2fc2e1..d4bbb6b 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
 @@ -108,6 +108,10 @@ internal data class ChatBubble(
@@ -160,11 +160,14 @@ index c2fc2e1..017e896 100644
          bubble.isError -> Row(
              modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
              horizontalArrangement = Arrangement.spacedBy(8.dp),
-@@ -212,16 +224,24 @@ internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onPro
+@@ -211,17 +223,26 @@ internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onPro
+                 Text(bubble.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
              }
          }
-         else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
+-        else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
 -            SelectionContainer { AssistantReplyText(bubble.text) }
++        // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
++        else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = if (quote == null) 8.dp else 14.dp)) {
 +            quote?.let { QuoteLine(it, onOpenQuote) }
 +            SelectionContainer(Modifier.replyAction(onReply)) { AssistantReplyText(bubble.text) }
              if (bubble.attachments.isNotEmpty()) {
@@ -188,7 +191,7 @@ index c2fc2e1..017e896 100644
      val extras = LocalOpenPickleColors.current
      BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
          Column(
-@@ -229,11 +249,15 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
+@@ -229,11 +250,15 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
              horizontalAlignment = Alignment.End,
              verticalArrangement = Arrangement.spacedBy(6.dp),
          ) {
