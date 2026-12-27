@@ -224,6 +224,7 @@ def test_a_run_is_told_who_started_it_and_that_its_answer_is_the_notice(
     assert ("예약해 둔 시각이 되어" in asked) is ("이 자리에 없" in asked) is due
     assert ("사용자가 예약해 둔 아래 부탁을 지금 해 보라고 직접 눌렀다" in asked) is not due
     assert "알림을 보냈다거나 보내겠다고 쓰지 말고 알릴 내용만 쓴다" in asked
+    assert "하고 나서 결과를 쓰고, 못 했으면 못 했다고 쓴다" in asked
     assert "다시 예약하지 않는다" in asked and "약 먹으라고 알려 줘" in asked
     assert (CONDITION in asked) is bool(condition)
 
