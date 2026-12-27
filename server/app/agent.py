@@ -10,7 +10,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .answer_check import Doubts, find_doubts, is_ok
+from .answer_check import Doubts, find_doubts, is_ok, without_unseen
 from .approvals import ApprovalDenied, ReceiptGuard, assess_risk, needs_approval, raise_risk
 from .files import with_images
 from .router import Capability, ModelRequest, ModelRouter, ProviderError, ToolCall
@@ -132,6 +132,8 @@ async def _run_tool(
         except ToolError as exc:
             return ToolOutcome(call.name, False, str(exc))
     risk = assess_risk(tool, arguments)
+    # 같은 툴이라도 인자에 따라 다르고, 실행한 뒤에는 화면이 바뀌어 다시 판단할 수 없다.
+    changes = tool.changes or risk is not RiskLevel.LOW
     if read_untrusted:
         url = arguments.get(tool.url_argument or "")
         made_up = tool.url_argument is not None and known.made_up(url)
@@ -164,14 +166,14 @@ async def _run_tool(
         await on_start(tool, arguments)
         outcome = await gate.execute(approval_id, tool, remaining)
         clock.reschedule(deadline)
-        return outcome
+        return replace(outcome, changed=outcome.ok and changes)
 
     await on_start(tool, arguments)
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
-            return ToolOutcome(call.name, True, result.text, images=result.images)
-        return ToolOutcome(call.name, True, result)
+            return ToolOutcome(call.name, True, result.text, changed=changes, images=result.images)
+        return ToolOutcome(call.name, True, result, changed=changes)
     except ToolError as exc:
         return ToolOutcome(call.name, False, str(exc))
     except Exception:
@@ -205,8 +207,9 @@ async def run_agent(
     다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있으면 한 번 고쳐 쓰게 하고, on_replace 로 답 전체를 바꾼다.
     """
     known = known or KnownAddresses()
-    for seen in (context, *(_text_of(message["content"]) for message in history)):
-        known.add_text(seen)
+    known.add_text(context)
+    for message in history:
+        known.add_text(without_unseen(_text_of(message["content"])))
     system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
@@ -270,26 +273,20 @@ async def run_agent(
                 guard = ReceiptGuard()
                 calls: list[ToolCall] = []
                 truncated = False
-                try:
-                    async with aclosing(router.stream(request)) as stream:
-                        async for chunk in stream:
-                            if chunk.text:
-                                if not step and text and review is None:
-                                    await emit("\n\n")
-                                step.append(chunk.text)
-                                part = guard.feed(chunk.text)
-                                if review is None:
-                                    await emit(part)
-                                else:
-                                    held.append(part)
-                            calls.extend(chunk.tool_calls)
-                            truncated = truncated or chunk.truncated
-                            tokens += chunk.usage.total if chunk.usage else 0
-                except ProviderError:
-                    if review is None:
-                        raise
-                    # 다시 보지 못했을 뿐 답은 있다. 아래에서 사실만 바로잡는다.
-                    held, calls, truncated = [], [], False
+                async with aclosing(router.stream(request)) as stream:
+                    async for chunk in stream:
+                        if chunk.text:
+                            if not step and text and review is None:
+                                await emit("\n\n")
+                            step.append(chunk.text)
+                            part = guard.feed(chunk.text)
+                            if review is None:
+                                await emit(part)
+                            else:
+                                held.append(part)
+                        calls.extend(chunk.tool_calls)
+                        truncated = truncated or chunk.truncated
+                        tokens += chunk.usage.total if chunk.usage else 0
                 if review is None:
                     await emit(guard.flush())
                 if truncated:
@@ -299,6 +296,9 @@ async def run_agent(
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
+                        # 누가 한 일인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
+                        if review.links:
+                            await replace_answer(replace(review, claim="").settle("".join(text)))
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)
@@ -362,7 +362,7 @@ async def run_agent(
                     known.add_text(outcome.content)
                     if outcome.ok:
                         done.append(registry.title(call.name))
-                        changed = changed or registry.changes(call.name)
+                        changed = changed or outcome.changed
                     await on_tool(outcome)
                     result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
                     messages.append(result)
@@ -382,10 +382,16 @@ async def run_agent(
                 if images:
                     # tool 메시지에는 사진을 넣을 수 없어 사용자 메시지로 이어 붙인다.
                     messages.append({"role": "user", "content": with_images(TOOL_IMAGES, images)})
-    except TimeoutError:
-        raise LimitExceeded(
-            f"{limits.max_seconds:g}초 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
-        ) from None
-    raise LimitExceeded(
-        f"{limits.max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
-    )
+            raise LimitExceeded(
+                f"{limits.max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
+            )
+    except (LimitExceeded, ProviderError, TimeoutError) as exc:
+        if draft is not None:
+            # 다시 보다가 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
+            await replace_answer(find_doubts(draft, changed, known).settle(draft))
+            return "".join(text)
+        if isinstance(exc, TimeoutError):
+            raise LimitExceeded(
+                f"{limits.max_seconds:g}초 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
+            ) from None
+        raise
