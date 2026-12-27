@@ -10,7 +10,7 @@ import pytest
 from app.agent import MEMORY_HEADER, SYSTEM_PROMPT
 from app.router import ToolSpec
 from app.schemas import RiskLevel
-from app.tools.memory import MEMORY_BLOCK_MAX_CHARS
+from app.tools.memory import FALSE_ANSWER, MEMORY_BLOCK_MAX_CHARS, NEVER_DONE, SAID_NOTE
 from app.tools.registry import Tool
 
 from .conftest import build_client, needs_postgres
@@ -237,11 +237,12 @@ def test_search_finds_facts_and_past_conversations(deepseek):  # noqa: F811
     finish(client, chat(client, "오늘 날씨 어때"))
     finish(client, chat(client, "지난번 제주 숙소 뭐였지?"))
     result = sent[3]["messages"][-1]["content"].splitlines()
-    assert [line.split(": ", 1)[1] for line in result] == [
+    assert [line.split(": ", 1)[1] for line in result[:-1]] == [
         "사용자는 조용한 숙소를 좋아한다",
         "제주 여행 숙소 추천해 줘",
         "협재 근처 돌담 숙소를 추천해요",
     ]
+    assert result[-1] == SAID_NOTE
 
 
 def test_search_says_which_past_requests_never_happened(deepseek):  # noqa: F811
@@ -260,6 +261,51 @@ def test_search_says_which_past_requests_never_happened(deepseek):  # noqa: F811
     finish(client, chat(client, "내일 뭐 있어?"))
     found = sent[2]["messages"][-1]["content"]
     assert found.endswith("사용자: 내일 치과 넣어 줘 → 하지 않고 끝남: 사용자가 승인을 거절했습니다")
+
+
+def test_search_says_which_past_answers_did_nothing(client):
+    runtime = client.app.state.runtime
+
+    async def run():
+        store, search = runtime.store, runtime.tools.get("memory_search").handler
+        conversation = await store.ensure_conversation(None)
+        for text, detail in (
+            ("치과 일정을 등록했습니다.", {"ok": True}),
+            ("안과 일정을 등록했습니다.", {"ok": True, "changed": True}),
+            ("내과 일정을 등록했습니다.", {"ok": True, "approval_id": "apr_1"}),
+            ("외과 일정을 등록했습니다.", {"ok": False, "approval_id": "apr_2"}),
+            ("한의과 진료는 9시부터입니다.", {"ok": True}),
+        ):
+            task = await store.create_task(kind="chat", conversation_id=conversation, title="")
+            await store.add_message(conversation, "assistant", text, task_id=task.id)
+            await store.add_audit("system", "tool.executed", task.id, detail)
+        return {
+            name: NEVER_DONE in await search({"query": name})
+            for name in ("치과", "안과", "내과", "외과", "한의과")
+        }
+
+    assert client.portal.call(run) == {
+        "치과": True,
+        "안과": False,
+        "내과": False,
+        "외과": True,
+        "한의과": False,
+    }
+
+
+def test_search_leaves_out_an_answer_already_known_to_be_false(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [
+            *[text_reply("치과를 오후 3시로 등록했습니다.")] * 2,
+            tool_reply("memory_search", json.dumps({"query": "치과"})),
+            text_reply("확인하지 못했어요"),
+        ]
+    )
+    finish(client, chat(client, "내일 치과 넣어 줘"))
+    finish(client, chat(client, "내일 뭐 있어?"))
+    found = sent[3]["messages"][-1]["content"]
+    assert f"내일 치과 넣어 줘 → {NEVER_DONE}" in found
+    assert FALSE_ANSWER in found and "오후 3시" not in found
 
 
 def test_search_treats_wildcards_as_text_and_reports_nothing_found(deepseek):  # noqa: F811
