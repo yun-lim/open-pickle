@@ -79,6 +79,21 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 
 `docker compose down -v` 는 대화, 승인 기록, 볼트를 모두 지웁니다. 런타임은 한 개만 실행하세요.
 
+### 이전 버전으로 되돌리기
+
+뒤에서 하는 긴 작업(`background` 태스크)이 생긴 버전에서 그 전 버전으로 돌아가면, 옛 서버가 그 태스크를 읽지 못해 켜지지 않거나 채팅이 막힙니다. `deploy/oci` 에서 서버를 멈추고 백업한 뒤 그 태스크를 보통 태스크로 바꾸고 옛 커밋을 설치합니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 다시 최신으로 올릴 때는 `git checkout main` 뒤에 평소처럼 업데이트합니다.
+
+```bash
+sudo docker compose stop api
+sudo ./backup.sh
+sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM messages USING tasks
+ WHERE tasks.id = messages.task_id AND tasks.kind = 'background' AND messages.role = 'user';
+UPDATE tasks SET kind = 'chat' WHERE kind = 'background';
+SQL
+git checkout <돌아갈 커밋> && sudo ./install.sh
+```
+
 ## 백업과 복원
 
 `backup.sh` 는 DB 전체를 `pg_dump -Fc`(사용자 지정 형식)로 `/root/open-pickle-backups/openpickle-<UTC 타임스탬프>.dump` 에 저장합니다. 폴더는 `700`, 파일은 `600` 권한으로 만들고, 기본 7일(`RETENTION_DAYS`)이 지난 `.dump` 는 지웁니다. `pg_dump` 가 실패하거나 빈 파일이 나오면 불완전한 파일을 지우고 비정상 종료합니다.

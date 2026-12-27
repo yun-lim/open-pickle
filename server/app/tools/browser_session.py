@@ -40,6 +40,8 @@ logger = logging.getLogger("open_pickle.browser")
 
 SESSION_IDLE_SECONDS = 15 * 60
 MAX_SESSIONS = 2
+# 맡긴 일이 여는 페이지는 위와 따로 센다. 채팅과 스케줄의 페이지를 닫거나 막지 않게 한다.
+MAX_JOB_SESSIONS = 1
 MAX_STEPS = 12
 MAX_ELEMENTS = 80
 MAX_FRAMES = 6
@@ -51,6 +53,10 @@ IN_USE = (
     "다른 일이 지금 브라우저를 쓰고 있어 이 일에서는 쓸 수 없습니다. 되풀이해서 시도하지 말고, "
     "그 일이 끝난 뒤 다시 요청해 달라고 사용자에게 알리세요"
 )
+JOBS_FULL = (
+    "다른 맡긴 일이 브라우저를 쓰고 있어 페이지를 열 수 없습니다. 되풀이해서 시도하지 말고, 읽기만 하면 "
+    "되는 것은 browser_open_url 로 읽고 나머지는 하지 못했다고 답에 적으세요"
+)
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
 
@@ -58,6 +64,8 @@ browser_conversation_id: ContextVar[str | None] = ContextVar(
     "browser_conversation_id", default=None
 )
 browser_task_id: ContextVar[str | None] = ContextVar("browser_task_id", default=None)
+# 맡겨서 뒤에서 하는 일인지
+browser_in_job: ContextVar[bool] = ContextVar("browser_in_job", default=False)
 # 이 대화에서 사용자가 직접 쓴 글
 browser_user_text: ContextVar[str] = ContextVar("browser_user_text", default="")
 
@@ -163,6 +171,8 @@ class Element:
 class Session:
     context: Any
     page: Any
+    # 맡긴 일이 연 페이지인지
+    in_job: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     site: str = ""
     elements: dict[int, Element] = field(default_factory=dict)
@@ -215,6 +225,7 @@ class BrowserSessions:
         self._sessions: dict[str, Session] = {}
         # 대화마다 지금 브라우저를 쓰는 태스크
         self._users: dict[str, str] = {}
+        self._opening = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
 
     async def close(self) -> None:
@@ -298,26 +309,37 @@ class BrowserSessions:
             if self._sessions.get(key) is session:
                 self._touch(key, session)
 
-    async def _open(self, key: str) -> Session:
+    async def _make_room(self, in_job: bool) -> None:
         task_id = browser_task_id.get()
-        while len(self._sessions) >= MAX_SESSIONS:
+        while True:
+            same = {k: s for k, s in self._sessions.items() if s.in_job == in_job}
+            if len(same) < (MAX_JOB_SESSIONS if in_job else MAX_SESSIONS):
+                return
             unused = next(
                 (
                     k
-                    for k, s in self._sessions.items()
+                    for k, s in same.items()
                     if not s.handed_over and self._users.get(k, task_id) == task_id
                 ),
                 None,
             )
             if unused is None:
                 raise ToolError(
-                    "다른 대화나 예약 작업이 브라우저를 쓰고 있어 새 페이지를 열 수 없습니다. "
+                    JOBS_FULL
+                    if in_job
+                    else "다른 대화나 예약 작업이 브라우저를 쓰고 있어 새 페이지를 열 수 없습니다. "
                     "끝난 뒤 다시 시도하세요"
                 )
             await self._drop(unused)
-        context = await self._reader.new_context()
-        session = Session(context, await context.new_page())
-        self._sessions[key] = session
+
+    async def _open(self, key: str) -> Session:
+        in_job = browser_in_job.get()
+        # 거의 동시에 열어도 개수를 넘지 않게 하나씩 연다.
+        async with self._opening:
+            await self._make_room(in_job)
+            context = await self._reader.new_context()
+            session = Session(context, await context.new_page(), in_job)
+            self._sessions[key] = session
 
         def adopt(page: Any) -> None:
             # 로그인 창처럼 새로 열린 창이 있으면 그 창에서 이어 간다. 닫히면 남은 창으로 돌아간다.

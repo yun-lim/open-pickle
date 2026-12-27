@@ -42,6 +42,8 @@ logger = logging.getLogger("open_pickle.router")
 # 모델 서버가 잠깐 바쁠 때 다시 보내기까지 기다리는 시간(초)
 BUSY_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
 RETRY_DELAYS = (2.0, 5.0, 10.0)
+# 뒤에서 하는 일은 몇 분 알아본 것을 버리지 않도록 5분쯤 더 기다린다.
+PATIENT_DELAYS = (30.0, 60.0, 60.0, 60.0, 60.0, 60.0)
 RETRY_MAX_SECONDS = 20.0
 _sleep = asyncio.sleep
 
@@ -97,6 +99,8 @@ class ModelRequest:
     messages: list[dict[str, Any]]
     tools: list[ToolSpec] = field(default_factory=list)
     max_tokens: int | None = None
+    # 모델 서버가 바쁘면 더 오래 기다린다.
+    patient: bool = False
     # 보내기 전에 줄에서 기다리는 동안 멈출 시간 상한
     clock: asyncio.Timeout | None = None
 
@@ -219,7 +223,7 @@ class DeepSeekProvider(ModelProvider):
             "POST", url, headers=headers, json=self._payload(request)
         )
         try:
-            for delay in (*RETRY_DELAYS, None):
+            for delay in (*RETRY_DELAYS, *(PATIENT_DELAYS if request.patient else ()), None):
                 try:
                     response = await self._client.send(http_request, stream=True)
                 except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):

@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     agent_max_seconds: float = Field(default=180.0, gt=0)
     agent_max_tokens: int = Field(default=300_000, ge=1)
     agent_max_same_failures: int = Field(default=3, ge=1)
+    # 뒤에서 하는 일 하나의 상한과, 함께 실행할 개수. 넘는 일은 순서를 기다린다.
+    job_max_steps: int = Field(default=40, ge=1)
+    job_max_seconds: float = Field(default=900.0, gt=0)
+    job_max_tokens: int = Field(default=1_500_000, ge=1)
+    job_max_running: int = Field(default=2, ge=1)
 
     # --- 승인 게이트 ---
     approval_ttl_seconds: int = 300
