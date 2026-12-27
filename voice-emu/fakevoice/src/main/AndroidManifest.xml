@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <application android:label="Fake voice">
+        <activity android:name=".Open" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+        </activity>
+        <service android:name=".Ears" android:exported="true" android:foregroundServiceType="microphone">
+            <intent-filter><action android:name="android.speech.RecognitionService" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
+        </service>
+        <service android:name=".Mouth" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.TTS_SERVICE" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
+        </service>
+        <receiver android:name=".Say" android:exported="true">
+            <intent-filter><action android:name="fake.voice.SAY" /></intent-filter>
+        </receiver>
+    </application>
+</manifest>

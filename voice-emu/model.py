@@ -1,0 +1,16 @@
+"""Scratch: 앱 시험용 가짜 모델 서버. 말로 물었다는 안내가 왔는지 남기고 정해 둔 답을 준다."""
+import json, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+WEATHER = "**내일 오후 3시~6시**에 비가 옵니다 ☔\n\n- 우산을 챙기세요\n- [기상청 날씨누리](https://www.weather.go.kr/w/index.do)에서 더 볼 수 있습니다\n\n근거: https://www.weather.go.kr/w/index.do"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); msgs = body["messages"]
+        text = msgs[-1]["content"] if isinstance(msgs[-1]["content"], str) else ""
+        print(json.dumps({"spoken": "말로 물었고" in msgs[0]["content"], "text": text.split("\n")[-1]}, ensure_ascii=False), flush=True)
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Connection", "close"); self.end_headers()
+        def out(delta, end=None): self.wfile.write(("data: " + json.dumps({"choices": [{"delta": delta, "finish_reason": end}]}) + "\n\n").encode()); self.wfile.flush()
+        if "slow" in text or "천천히" in text: time.sleep(6)
+        said = "이 문장은 길게 읽히는지 보려고 넣은 글입니다. " * 80 if "길게" in text else WEATHER if "날씨" in text or "weather" in text else "네, 알겠습니다."
+        out({"content": said}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n")
+ThreadingHTTPServer(("127.0.0.1", 9000), H).serve_forever()
