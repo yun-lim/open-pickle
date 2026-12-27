@@ -656,7 +656,11 @@ fun ChatScreen(
     Column(modifier.fillMaxSize()) {
         ChatTopBar(
             connected = connection.tone == ConnectionTone.Connected,
-            onOpenSettings = onOpenSettings,
+            onOpenSettings = {
+                // 창에 가려 중지할 수 없는 채로 듣지 않는다.
+                voiceInput.leave()
+                onOpenSettings()
+            },
         )
         ConnectionStatusLine(connection, canRetryNow) {
             canRetryNow = false
