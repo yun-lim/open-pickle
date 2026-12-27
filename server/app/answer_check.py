@@ -75,6 +75,11 @@ class Doubts:
         return f"{answer.rstrip()}\n\n{NOTHING_DONE}" if self.claim else answer
 
 
+def without_unseen(answer: str) -> str:
+    """지난 답에서 settle() 이 표시한 주소를 뺀다. 한 번 지어낸 주소가 다음 답에서 본 주소가 되지 않게 한다."""
+    return re.sub(rf"\S+ {re.escape(UNSEEN)}", "", answer)
+
+
 def is_ok(answer: str) -> bool:
     """note() 에 고칠 것이 없다고 답했는지."""
     return answer.strip(" \n.!'\"") == REVIEW_OK

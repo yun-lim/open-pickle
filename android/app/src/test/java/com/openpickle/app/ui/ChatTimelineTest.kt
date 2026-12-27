@@ -1,9 +1,11 @@
 package com.openpickle.app.ui
 
+import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -153,6 +155,15 @@ class ChatTimelineTest {
         assertEquals(listOf(ChatBubble("m2", false, "오전 10시")), bubbles)
         bubbles = finalizeBubble(bubbles, "m2", "오전 10시에 회의가 있어요.")
         assertEquals(listOf(ChatBubble("m2", false, "오전 10시에 회의가 있어요.")), bubbles)
+    }
+
+    @Test
+    fun `a delta says whether it replaces the text so far`() {
+        val body = """{"conversation_id":"c","task_id":"t","message_id":"m2","delta":"등록하지 못했습니다.""""
+        val added = Json.decodeFromString<ChatDeltaData>("$body}")
+        val replaced = Json.decodeFromString<ChatDeltaData>("""$body,"replace":true}""")
+        assertFalse(added.replace)
+        assertTrue(replaced.replace)
     }
 
     @Test

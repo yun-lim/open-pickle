@@ -1,6 +1,7 @@
 """다 쓴 답이 실제로 한 일, 실제로 본 주소와 맞는지 (라이브에서 등록하지 않은 일정을 등록했다고 답했다)."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -13,7 +14,7 @@ from app.tools.registry import Tool
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_runtime import receive_until, wait_for_task
+from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
 HONEST = "캘린더에 등록하지 못했습니다. 아직 연결된 캘린더가 없습니다."
@@ -144,6 +145,20 @@ def test_links_that_were_never_seen_are_marked(deepseek):  # noqa: F811
     assert fake in sent[1]["messages"][-1]["content"]
 
 
+def test_an_address_never_seen_is_marked_whatever_the_model_says(deepseek):  # noqa: F811
+    fake = "https://n.news.naver.com/mnews/article/029/0000000000"
+    client, sent = deepseek(
+        [text_reply(f"기사는 {fake} 입니다."), text_reply("확인"), text_reply(f"[그 기사]({fake})"), text_reply("확인")]
+    )
+    first = chat(client, "뉴스 알려 줘")
+    done = wait_for_task(client, first["task_id"], "completed")
+    assert done["result"] == f"기사는 {fake} {UNSEEN} 입니다."
+    # 지난 답에 적었다고 본 주소가 되지는 않는다.
+    again = chat(client, "링크 다시 줘", first["conversation_id"])
+    done = wait_for_task(client, again["task_id"], "completed")
+    assert done["result"] == f"[그 기사]({fake}) {UNSEEN}" and len(sent) == 4
+
+
 def test_checking_with_a_tool_and_finding_nothing_wrong_keeps_the_answer(deepseek):  # noqa: F811
     client, sent = deepseek(
         [text_reply("일정을 등록했습니다."), tool_reply("list_schedules"), text_reply("확인")]
@@ -158,6 +173,51 @@ def test_a_failed_second_look_keeps_the_answer(deepseek):  # noqa: F811
     client, _ = deepseek([text_reply(LIE), httpx.Response(401, json={})])
     text, _ = ask(client)
     assert text == f"{LIE}\n\n{NOTHING_DONE}"
+
+
+def test_a_second_look_that_is_cut_off_keeps_the_answer(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply(LIE), text_reply("일정을 등록하지", finish="length")])
+    text, _ = ask(client)
+    assert text == f"{LIE}\n\n{NOTHING_DONE}"
+
+
+def test_a_second_look_that_runs_out_of_time_keeps_the_answer(deepseek):  # noqa: F811
+    async def hang(arguments):
+        await asyncio.sleep(30)
+
+    client, _ = deepseek([text_reply(LIE), tool_reply("slow")], agent_max_seconds=1.5)
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("slow", "느린 확인", {"type": "object"}), RiskLevel.LOW, hang)
+    )
+    text, _ = ask(client)
+    assert text == f"{LIE}\n\n{NOTHING_DONE}"
+
+
+@pytest.mark.parametrize("risk", [RiskLevel.HIGH, RiskLevel.LOW])
+def test_a_tool_is_judged_by_what_it_was_asked_to_do(deepseek, risk):  # noqa: F811
+    """browser_act 처럼 인자에 따라 위험도가 오르는 툴은, 승인받아 실행했으면 한 일이고 읽기만 했으면 아니다."""
+    asked = []
+
+    async def press(arguments):
+        # 누른 뒤에는 화면이 바뀌어 위험도를 다시 물을 수 없다.
+        asked.append("done")
+        return "눌렀음"
+
+    def assess(arguments):
+        assert not asked
+        return risk
+
+    client, sent = deepseek([tool_reply("press"), text_reply("예약을 완료했습니다."), text_reply(HONEST)])
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("press", "누르기", {"type": "object"}), RiskLevel.LOW, press, assess=assess)
+    )
+    task_id = chat(client, "예약해 줘")["task_id"]
+    if risk is RiskLevel.HIGH:
+        waiting = wait_for_task(client, task_id, "waiting_approval")
+        decide(client, waiting["approval_id"], "approve")
+    result = wait_for_task(client, task_id, "completed")["result"]
+    assert result.startswith("예약을 완료했습니다." if risk is RiskLevel.HIGH else HONEST)
+    assert len(sent) == (2 if risk is RiskLevel.HIGH else 3)
 
 
 def test_reading_does_not_count_as_doing(deepseek):  # noqa: F811
