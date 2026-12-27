@@ -152,7 +152,8 @@ from .tools.memory import (
     build_memory_tools,
     memory_block,
 )
-from .tools.record import asks_about_itself, build_record_tool, current_state, read_record
+from .tools.record import NAME as RECORD_NAME
+from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
 from .tools.schedules import ConditionCheck, build_schedule_tools
 from .tools.search import WebSearch
@@ -651,16 +652,20 @@ async def _run_chat(
         if files:
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+        record = rt.tools.get(RECORD_NAME) if asks_about_itself(text) else None
+        if record is not None:
+            # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 기록을 지난 답 뒤에 둔다.
+            try:
+                now = rt.vault.redact(await record.handler({}))
+                history.messages.append({"role": "system", "content": f"{RECORD_NOW}\n{now}"})
+            except Exception:
+                logger.exception("could not read own record")
         history.messages.append({"role": "user", "content": with_images(content, images)})
         history.known.user_text += text
         browser_user_text.set(history.known.user_text)
         # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
         said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
         memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
-        # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 물을 때마다 읽어 보인다.
-        state = await current_state(rt.store, rt.connectors)
-        if asks_about_itself(text):
-            state += "\n\n" + await read_record(rt.store, rt.tools, rt.connectors)
         await run_agent(
             rt.router,
             tools or rt.tools,
@@ -672,9 +677,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            context="\n\n".join(
-                filter(None, [_today_line(), rt.vault.redact(state), memories, history.summary])
-            ),
+            context="\n\n".join(filter(None, [_today_line(), memories, history.summary])),
             read_untrusted=history.read_untrusted or bool(files),
             asked=asked,
             known=history.known,

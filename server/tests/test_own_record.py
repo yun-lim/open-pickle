@@ -5,6 +5,7 @@ import pytest
 
 from app.router import ToolSpec
 from app.schemas import RiskLevel
+from app.tools.record import RECORD_NOW
 from app.tools.registry import Tool
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -58,18 +59,15 @@ def test_the_saved_state_is_counted(make_client):
     assert "땅콩" not in text
 
 
-def test_the_model_sees_the_state_as_it_is_now(deepseek):  # noqa: F811
-    client, sent = deepseek([text_reply("스케줄이 0개입니다."), text_reply("하나 있습니다.")])
-    wait_for_task(client, chat(client, "스케줄 몇 개야?")["task_id"], "completed")
-    schedule = {"title": "아침\n브리핑", "prompt": "브리핑", "schedule_type": "daily", "daily_time": "07:00"}
+def test_the_record_read_now_comes_after_the_old_answer(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("켜진 스케줄이 0개입니다."), text_reply("하나 있습니다.")])
+    wait_for_task(client, chat(client, "너 뭘 잘해?")["task_id"], "completed")
+    schedule = {"title": "브리핑", "prompt": "브리핑", "schedule_type": "daily", "daily_time": "07:00"}
     client.post("/api/v1/schedules", json=schedule)
-    client.post("/api/v1/schedules", json={**schedule, "title": "꺼진 것", "enabled": False})
-    wait_for_task(client, chat(client, "지금은?")["task_id"], "completed")
-    first, second = (request["messages"][0]["content"] for request in sent)
-    assert "- 켜진 스케줄 0개\n" in first
-    assert "- 켜진 스케줄 1개: 아침 브리핑\n" in second and "꺼진 것" not in second
-    assert "지난 답에 적힌 상태와 다르면 이쪽이 맞다" in second
-    assert "[지금까지 성공하거나 실패한 실행]" not in second
+    wait_for_task(client, chat(client, "너 부족한 건 뭐야?")["task_id"], "completed")
+    old, now, asked = sent[1]["messages"][-3:]
+    assert [m["role"] for m in (old, now, asked)] == ["assistant", "system", "user"]
+    assert "- 켜진 스케줄 1개" in now["content"] and "이쪽이 맞다" in now["content"]
 
 
 @pytest.mark.parametrize(
@@ -78,18 +76,32 @@ def test_the_model_sees_the_state_as_it_is_now(deepseek):  # noqa: F811
         ("너 피클보다 뭘 잘해?", True),
         ("네가 부족한 게 뭐야", True),
         ("넌 뭐 할 수 있어?", True),
+        ("넌 뭐가 달라?", True),
+        ("너랑 피클 비교해 줘", True),
         ("오픈 피클 단점이 뭐야", True),
         ("너 지금까지 한 일 알려 줘", True),
+        ("너 이 메일 영어로 번역할 수 있어?", False),
         ("내일 파주 날씨 알려 줘", False),
         ("피클 만드는 법", False),
         ("우리 애가 수학을 못해", False),
         ("너무 비싼 데 말고 잘하는 집 찾아 줘", False),
     ],
 )
-def test_the_whole_record_is_shown_when_asked_about_itself(deepseek, text, expected):  # noqa: F811
+def test_the_record_is_shown_only_when_asked_about_itself(deepseek, text, expected):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
     wait_for_task(client, chat(client, text)["task_id"], "completed")
-    assert ("[지금까지 성공하거나 실패한 실행]" in sent[0]["messages"][0]["content"]) is expected
+    assert (sent[0]["messages"][-2]["content"].startswith(RECORD_NOW)) is expected
+
+
+def test_an_unreadable_record_does_not_stop_the_answer(deepseek, monkeypatch):  # noqa: F811
+    client, sent = deepseek([text_reply("네")])
+
+    async def broken():
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(client.app.state.runtime.store, "tool_usage", broken)
+    wait_for_task(client, chat(client, "너 뭘 잘해?")["task_id"], "completed")
+    assert RECORD_NOW not in str(sent[0]["messages"])
 
 
 def add_tool(client, handler, **options):
