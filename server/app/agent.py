@@ -225,8 +225,8 @@ class More:
     text: str
     # 붙여 보낸 파일이 있다.
     read_untrusted: bool = False
-    # 그중에 사진이 아닌 것이 있다.
-    documents: bool = False
+    # 붙여 보낸 사진의 id. 문서가 섞여 있으면 None 이다.
+    pictures: tuple[str, ...] | None = ()
 
 
 @dataclass
@@ -272,7 +272,7 @@ def _text_of(content: str | list[dict[str, Any]]) -> str:
     return "\n".join(part.get("text", "") for part in content)
 
 
-def _only_these(tool: Tool, arguments: dict[str, Any], pictures: Collection[str]) -> bool:
+def _only_these(tool: Tool, arguments: dict[str, Any], pictures: Collection[str] | None) -> bool:
     """사용자가 말한 그림(pictures)이 있고, 툴이 내보낼 사진이 그 밖에 없는지."""
     if tool.pictures_argument is None or not pictures:
         return False
@@ -287,7 +287,7 @@ async def _run_tool(
     call: ToolCall,
     read_untrusted: bool,
     asked: str,
-    pictures: Collection[str],
+    pictures: Collection[str] | None,
     known: KnownAddresses,
     denied: dict[str, ToolOutcome],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
@@ -448,7 +448,7 @@ async def run_agent(
     context: str = "",
     read_untrusted: bool = False,
     asked: str = "",
-    pictures: Collection[str] = (),
+    pictures: Collection[str] | None = (),
     known: KnownAddresses | None = None,
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
@@ -460,7 +460,7 @@ async def run_agent(
 
     context 는 시스템 프롬프트 뒤에 붙일 지금 시각, 기억, 지난 대화 요약이다. read_untrusted 는 history 에 외부 글을 읽은
     툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. pictures 는
-    이번에 붙인 사진과 바로 앞의 그림의 id 이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 비운다. 외부 글을
+    이번에 붙인 사진과 바로 앞의 그림의 id 이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 None 이 된다. 외부 글을
     읽은 뒤에는 known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
     answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때,
     끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
@@ -569,7 +569,8 @@ async def run_agent(
         if more is not None:
             asked = f"{asked}\n{more.text}"
             read_untrusted = read_untrusted or more.read_untrusted
-            pictures = () if more.documents else pictures
+            if pictures is not None:
+                pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
@@ -820,7 +821,7 @@ async def run_agent(
                         )
                         running = False
                     if registry.returns_untrusted(call.name):
-                        read_untrusted, pictures = True, ()
+                        read_untrusted, pictures = True, None
                     outcome = replace(
                         outcome,
                         content=redact(outcome.content),

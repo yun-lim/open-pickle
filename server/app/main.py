@@ -885,7 +885,8 @@ async def _run_chat(
     async def hear(said: list[Said]) -> More:
         """이어서 온 말을 이 부탁에 더한다. 여기까지 하면 그 말에는 이 답이 함께 답한다."""
         messages: list[dict[str, Any]] = []
-        read_untrusted = documents = False
+        read_untrusted = False
+        attached: list[FileRecord] = []
         for one in said:
             new_files = await rt.store.list_message_files(one.message_id)
             words, outside = await _spoken(
@@ -894,7 +895,7 @@ async def _run_chat(
             messages.append({"role": "user", "content": with_images(words, new_images(new_files))})
             history.known.user_text += f"\n{one.text}"
             read_untrusted = read_untrusted or outside
-            documents = documents or any(file.kind != "image" for file in new_files)
+            attached += new_files
             if new_files and not files:
                 # 이제 맡기는 일은 이 파일을 본다.
                 origin.message_id = one.message_id
@@ -908,7 +909,9 @@ async def _run_chat(
         text = "\n".join(one.text for one in said)
         rule = media_rule(text, linked, here)
         messages.append({"role": "system", "content": "\n".join(filter(None, [MORE_SAID, rule]))})
-        return More(messages, text, read_untrusted, documents)
+        only_photos = all(file.kind == "image" for file in attached)
+        pictures = tuple(file.id for file in attached) if only_photos else None
+        return More(messages, text, read_untrusted, pictures)
 
     async def record_start(tool: Tool) -> None:
         await rt.store.add_audit("system", TOOL_STARTED, task_id, {"tool_name": tool.spec.name})
@@ -992,7 +995,7 @@ async def _run_chat(
         # 문서를 함께 붙였거나 끊기기 전에 외부 글을 읽었으면 그 글이 시킨 것일 수 있다.
         pictures = [file.id for file in files] + history.last_pictures
         if any(file.kind != "image" for file in files) or (earlier and earlier.read_untrusted):
-            pictures = []
+            pictures = None
         await run_agent(
             rt.router,
             registry,
