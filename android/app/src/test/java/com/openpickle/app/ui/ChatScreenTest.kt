@@ -7,6 +7,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Looper
@@ -41,6 +42,7 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -112,11 +114,8 @@ class ChatScreenTest {
     /** 지금 연 직접 확인과 로그인 카드. */
     private var openCards = emptySet<String>()
 
-    @get:org.junit.Rule val named = org.junit.rules.TestName()
-
     @Before
     fun start() {
-        System.err.println("NOW ${named.methodName}")
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
         // 폰처럼 손가락으로 쓴다. 키보드로 쓰는 것으로 보면 닫힌 화면의 단추에 있던 초점이 목록의 글로 옮겨 가며 목록을 민다.
@@ -261,7 +260,7 @@ class ChatScreenTest {
     }
 
     @Test
-    @Config(shadows = [HeldRetriever::class])
+    @Config(shadows = [HeldRetriever::class, UnreadablePicture::class])
     fun `영상을 올리는 동안 몇 번째 장면인지 보이고, 빼면 남은 장면을 뽑지도 보내지도 않는다`() {
         val uri = Uri.parse("content://picked/video/7")
         Robolectric.setupContentProvider(SentVideoTest.Gallery::class.java, "picked")
@@ -2314,6 +2313,14 @@ class ChatScreenTest {
     }
 }
 
+/** 읽을 수 없는 사진에 폰처럼 IOException 을 낸다. 시험의 그래픽은 NullPointerException 을 내고, 그 오류가 뒤의 다른 시험을 깨뜨린다. */
+@Implements(ImageDecoder::class)
+object UnreadablePicture {
+    @Implementation
+    @JvmStatic
+    fun decodeBitmap(source: ImageDecoder.Source, listener: ImageDecoder.OnHeaderDecodedListener): Bitmap = throw IOException()
+}
+
 /** 장면을 뽑는 데 오래 걸리는 영상. [hold] 로 정한 장면에서 [release] 할 때까지 멈춘다. */
 @Implements(MediaMetadataRetriever::class)
 class HeldRetriever : ShadowMediaMetadataRetriever() {
@@ -2720,7 +2727,7 @@ internal class ChatServer {
                 if (task.endsWith("/cancel")) cancel(task.removeSuffix("/cancel")) else taskJson(task)
             }
             path == "/tasks" -> """{"items":[${unfinished()}]}"""
-            else -> """{"items":[]}""".also { if ("/files/" in path) System.err.println("NOW else $path") }
+            else -> """{"items":[]}"""
         }
         val refused = reply == null
         val answer = reply.orEmpty().toByteArray()

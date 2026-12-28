@@ -5,6 +5,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -25,6 +26,7 @@ import com.openpickle.app.data.VaultItem
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -48,12 +50,14 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
 /** 로그인 카드의 시트와 볼트 항목 고치기. 암호화는 쓰지 않으므로 끈다. 켜 두면 arm64 리눅스에서 시작하지 못한다. */
+@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi")
 class LoginSheetTest {
-    private val compose = createAndroidComposeRule<ComponentActivity>()
+    /** 앱처럼 다른 스레드에서 온 답을 화면 스레드에서 받는다. 기본값이면 답이 온 스레드가 상태를 바꿔, 그리는 중에 온 답이 화면에 나오지 않는다. */
+    private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
 
     /** 시험에서만 쓰는 빈 화면이다. 앱의 manifest 에 넣지 않으려고 여기서 알린다. */
     private val blankActivity = object : ExternalResource() {
