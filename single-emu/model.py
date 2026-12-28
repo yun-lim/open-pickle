@@ -103,7 +103,7 @@ class H(BaseHTTPRequestHandler):
         job_of = re.match(r"\[일\] (.+)", asked)
         if job_of and "forget|" not in asked:
             step = sum(m["role"] == "tool" for m in turn)
-            if step < 8: time.sleep(45 if "아주 길게" in job_of[1] else 16 if "길게" in job_of[1] else 6); return call("memory_search", {"question": f"{job_of[1]} {step + 1}번째 후보", "query": f"후보{step + 1}"})
+            if step < 8: time.sleep(16 if "길게" in job_of[1] else 6); return call("memory_search", {"question": f"{job_of[1]} {step + 1}번째 후보", "query": f"후보{step + 1}"})
             return done(f"조사 결과입니다: {job_of[1]}")
         if asked.startswith("think"): time.sleep(25); return done("생각 끝에 한 답입니다.")
         # 워드나 파워포인트를 만든다: make|이름.docx
