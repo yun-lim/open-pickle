@@ -104,7 +104,7 @@ sudo ./backup.sh
 git ls-tree --name-only <돌아갈 커밋> ../../server/app/images.py ../../server/app/jobs.py
 ```
 
-**`images.py` 가 나오지 않으면** 사진의 크기(`files` 의 `width`, `height`)를 적기 전 버전입니다. 그대로 돌아가면 파일을 받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 두 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기만 비어 있습니다.
+**`images.py` 가 나오지 않으면** 사진의 크기(`files` 의 `width`, `height`)를 적기 전 버전입니다. 그대로 돌아가면 파일을 내려받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 두 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기만 비어 있습니다.
 
 ```bash
 sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
