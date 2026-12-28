@@ -102,6 +102,26 @@ def test_bold_marks_do_not_hide_a_claim(text):
     assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
 
 
+@pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("화면 사진을 보냈습니다.", False),
+        ("예약 화면을 캡처해 보내 드렸습니다.", False),
+        ("**캡처**를 이번 답에 함께 보냈어요.", False),
+        ("예약을 완료했습니다.", True),
+        ("화면 사진을 보냈고 일정도 등록했습니다.", True),
+        ("화면 사진을 보내 드렸습니다. 알림도 걸었습니다.", True),
+        ("김대리님께 화면 사진을 보냈습니다.", True),
+        ("메일로 화면 사진을 보냈습니다.", True),
+    ],
+)
+def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True).claim) is claims
+    # 사진이 없으면 보냈다는 말도 거짓이다.
+    assert find_doubts(text, False, known).claim
+
+
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
 def test_bold_marks_do_not_hide_that_nothing_was_looked_up(text):
     assert find_doubts(text, False, KnownAddresses(), ()).unsearched

@@ -48,6 +48,12 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
+# 찍은 화면이 답에 붙어 있으면 그것을 보냈다는 말은 맞는 말이다.
+_PHOTO_SENT = re.compile(
+    r"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?(?:을|를|도|은|는|으로|로)?\s*"
+    r"(?:(?:찍어서?|캡처해서?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
+    rf"(?:보냈|보내{_KEPT}|전송(?:을\s*)?(?:완료)?했){_ENDING}"
+)
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
 _COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권))"
@@ -170,6 +176,8 @@ class Doubts:
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
     is_notice: bool = False
+    # 열어 둔 화면의 사진이 답에 붙어 있다.
+    pictured: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.file_claim or self.links or self.unsearched)
@@ -234,7 +242,8 @@ class Doubts:
             else:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
-            answer = _mark(answer, mark, partial(_claims, is_notice=self.is_notice))
+            claims = partial(_claims, is_notice=self.is_notice, pictured=self.pictured)
+            answer = _mark(answer, mark, claims)
         if self.file_claim:
             answer = _mark(answer, NO_FILE, _claims_file)
             warning = warning or f"{NOTHING_MADE} 아래에 {NO_FILE} 표시가 붙은 말은 사실이 아닙니다."
@@ -298,11 +307,13 @@ def find_doubts(
     *,
     unsure: bool = False,
     is_notice: bool = False,
+    pictured: bool = False,
     no_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
-    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
+    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을
+    답에 붙였는지이며, 무언가를 바꾼 것은 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     """
     links: dict[str, None] = {}
@@ -312,14 +323,16 @@ def find_doubts(
         links.update(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
+    claims = partial(_claims, is_notice=is_notice, pictured=pictured)
     return Doubts(
-        "" if changed else _first(_CODE.sub(" ", answer), partial(_claims, is_notice=is_notice)),
+        "" if changed else _first(_CODE.sub(" ", answer), claims),
         _first(answer, _claims_file) if no_file else "",
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
         unsure,
         is_notice,
+        pictured,
     )
 
 
@@ -404,11 +417,12 @@ def _claims_file(sentence: str) -> bool:
     return False
 
 
-def _claims(sentence: str, is_notice: bool = False) -> bool:
+def _claims(sentence: str, is_notice: bool = False, pictured: bool = False) -> bool:
     sentence = _words(sentence)
-    sent = _NOTICE_SENT.search(sentence) if is_notice else None
-    if sent is not None and not _to_someone_else(sentence[: sent.start()]):
-        sentence = sentence[: sent.start()] + sentence[sent.end() :]
+    for sends, holds in ((_NOTICE_SENT, is_notice), (_PHOTO_SENT, pictured)):
+        sent = sends.search(sentence) if holds else None
+        if sent is not None and not _to_someone_else(sentence[: sent.start()]):
+            sentence = sentence[: sent.start()] + sentence[sent.end() :]
     if _DONE.search(sentence):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)

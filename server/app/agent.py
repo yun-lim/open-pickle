@@ -113,6 +113,8 @@ FILE_TOKENS = 30_000
 ANSWER_SECONDS = 30.0
 FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄"
 FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
+# 화면의 사진을 부탁했을 때만 그 사진을 부탁받은 파일로 본다.
+SCREEN_ASKED = re.compile(r"사진|캡처|캡쳐|스크린\s*샷|화면|찍")
 # "파일은 필요 없어요". 같은 줄에 만들라는 말이 이어지면 부탁으로 본다.
 FILE_REFUSED = re.compile(
     rf"(?:{FILE_WORDS})\s*(?:은|는|이|가|을|를|도|로|으로|까지)?\s*"
@@ -395,6 +397,8 @@ async def _run_tool(
     if tool.waits_for_user:
         clock.reschedule(None)
         wait_for_user()
+    # 화면의 사진은 다시 부르지 않게 할 뿐, 예약이나 등록처럼 무언가를 바꾼 일이 아니다.
+    changes = changes and call.name != PAGE_PHOTO
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -537,6 +541,8 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
+    # 열어 둔 화면의 사진을 이번 답에 붙였는지
+    pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
@@ -567,11 +573,13 @@ async def run_agent(
 
     async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
         nonlocal running
-        running = changes_something(tool, assess_risk(tool, arguments))
+        running = changes_something(tool, assess_risk(tool, arguments)) and tool.spec.name != PAGE_PHOTO
         await on_start(tool, arguments)
 
     def made_file() -> bool:
         """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림과 영상도 뒤에서 만들어 나중에 붙는다."""
+        if pictured and SCREEN_ASKED.search(asked):
+            return True
         return not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
 
     def doubts_about(answer: str) -> Doubts:
@@ -582,6 +590,7 @@ async def run_agent(
             looked,
             unsure=unsure or running,
             is_notice=answer_is_notice,
+            pictured=pictured,
             no_file=asks_file and not made_file(),
         )
 
@@ -894,6 +903,7 @@ async def run_agent(
                             leave_time(clock, ANSWER_SECONDS)
                         if outcome.changed:
                             changed.add(call.name)
+                        pictured = pictured or call.name == PAGE_PHOTO
                     elif call.name == CREATE_FILE and file.given:
                         # 만들지 못하는 형식처럼 고쳐 부르면 되는 실패가 많다.
                         file.give(CREATE_FILE)

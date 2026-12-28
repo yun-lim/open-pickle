@@ -13,10 +13,12 @@ import pytest
 from app import main
 from app.agent import CREATE_FILE
 from app.answer_check import MAYBE_DONE, NOTHING_DONE
+from app.files import FileRecord
 from app.media import NOT_LINKED, TEXT_ONLY
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.files import made_files
 from app.tools.registry import Tool
 from app.tools.schedules import asked_at
 from app.turns import ADD_TO_ANSWER, AS_IS, MORE_SAID, PRESS_CARD
@@ -234,6 +236,29 @@ def test_the_notice_has_the_whole_new_answer(talk):
     assert wait_for_task(client, first["task_id"], "completed")["result"] == both
     wait_until_idle(client)
     assert [n["body"] for n in client.get(OUTBOX_URL).json()["items"]] == [both]
+
+
+def test_an_answer_with_a_file_is_not_handed_over(talk):
+    """넘긴 답에는 이 답이 붙인 화면 사진이 따라가지 않는다."""
+    client, old, new = talk(
+        [tool_reply("slow"), text_reply("첫째 답")],
+        [tool_reply("photo"), tool_reply(ADD_TO_ANSWER), text_reply("붙였습니다")],
+    )
+
+    async def take(arguments):
+        photo = FileRecord(id="file_photo", name="화면.jpg", mime="image/jpeg", kind="image", size=1, data=b"x")
+        await client.app.state.runtime.store.add_file(photo)
+        made_files.get().append(photo.info)
+        return "붙였습니다"
+
+    add_tool(client, "photo", take)
+    first, release = running(client)
+    second = say(client, "그 화면도 보여 줘")
+    wait_for_task(client, second["task_id"], "completed")
+    assert "넘기지 않았습니다" in new[2]["messages"][-1]["content"]
+    assert [f["name"] for f in messages(client)[-1]["attachments"]] == ["화면.jpg"]
+    release()
+    wait_for_task(client, first["task_id"], "completed")
 
 
 def test_an_answer_that_heard_more_is_not_handed_over(talk):
