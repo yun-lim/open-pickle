@@ -54,10 +54,10 @@ def go(*names):
 
 def sheets():
     api("POST", "/_reset"); [api("POST", "/memories", dict(content=t)) for t in THREE]; boot(); k = 0
-    windows = [  # 이름, 여는 길, 창의 제목, 쓰는 글(칸, 글), 닫는 버튼들
-        ("서버 연결", (), "서버 연결", None, ()), ("스케줄", ("저장된 서버의 스케줄",), "스케줄", None, ()), ("기억", ("기억 관리",), "기억", None, ()), ("Google 연결", ("Google 연결",), "Google 연결", None, ()),
-        ("볼트", ("볼트",), "볼트", None, ()), ("쓰지 않은 기억 추가", ("기억 관리", "추가"), "기억 추가", None, ()), ("쓰지 않은 볼트 입력", ("볼트", "추가"), "볼트 보안 입력", None, ()), ("바꾸지 않은 스케줄 고치기", ("저장된 서버의 스케줄", "o[0-9]+"), "스케줄 고치기", None, ()),
-        ("쓰던 주소", (), "서버 연결", (0, "xyz"), ("취소",)), ("쓰던 기억", ("기억 관리", "추가"), "기억 추가", (0, "likes tea"), ("취소", "닫기")), ("쓰던 스케줄", ("저장된 서버의 스케줄", "추가"), "스케줄 추가", (0, "morning"), ("취소", "닫기")), ("쓰던 볼트 입력", ("볼트", "추가"), "볼트 보안 입력", (0, "shop-main"), ("닫기", "닫기"))]
+    windows = [  # 이름, 여는 길, 창에만 있는 글, 쓰는 글(칸, 글), 닫는 버튼들
+        ("설정", (), "정해 둔 때에 알아서 할 일", None, ()), ("서버 연결", ("서버 연결",), "서버의 OPEN_PICKLE_API_TOKEN 값", None, ()), ("스케줄", ("스케줄",), "스케줄", None, ()), ("기억", ("기억",), "기억", None, ()), ("Google 연결", ("Google 연결",), "Google 연결", None, ()),
+        ("볼트", ("볼트",), "볼트", None, ()), ("대화", ("대화",), "대화 모두 지우기", None, ()), ("지울지 묻는 대화", ("대화", "대화 모두 지우기"), "그만두기", None, ()), ("쓰지 않은 기억 추가", ("기억", "추가"), "기억 추가", None, ()), ("쓰지 않은 볼트 입력", ("볼트", "추가"), "볼트 보안 입력", None, ()),
+        ("쓰던 주소", ("서버 연결",), "서버 연결", (0, "xyz"), ("취소", "닫기")), ("쓰던 기억", ("기억", "추가"), "기억 추가", (0, "likes tea"), ("취소", "닫기", "닫기")), ("쓰던 스케줄", ("스케줄", "추가"), "스케줄 추가", (0, "morning"), ("취소", "닫기", "닫기")), ("쓰던 볼트 입력", ("볼트", "추가"), "볼트 보안 입력", (0, "shop-main"), ("닫기", "닫기", "닫기"))]
     for name, path, title, typed, close in windows:
         for away in ((True, False) if typed is None and not k % 3 else (bool(k % 2),)):
             k += 1; t = f"o{k}"; where = "뒤에 있는 앱" if away else "보고 있는 앱"; launch(); go(*path); fill(*typed) if typed else None; was = title in seen(); shot(f"over-{k:02d}-a-open"); home() if away else None
@@ -73,7 +73,7 @@ def sheets():
                 sh("input", "keyevent", "4"); time.sleep(1)
             leave()
     # 승인 알림도 창을 닫는다
-    launch(); go("기억 관리"); home(); ask(7); time.sleep(8); c = tap_job("job 7", ["-"]); s = seen(); judge_card("기억 창을 연 채 떠난 뒤 승인 알림을 누르면 카드가 보인다", "job 7", "over-approval", dict(clicked=c)); settle_all(); leave()
+    launch(); go("기억"); home(); ask(7); time.sleep(8); c = tap_job("job 7", ["-"]); s = seen(); judge_card("기억 창을 연 채 떠난 뒤 승인 알림을 누르면 카드가 보인다", "job 7", "over-approval", dict(clicked=c)); settle_all(); leave()
 
 
 SHOP, PAGE = "https://shop.example:8444", "화면. 누른 자리가 그대로 눌립니다."

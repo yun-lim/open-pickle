@@ -405,6 +405,7 @@ def renew():
 
 
 exec(open("over.py").read())
+exec(open("settings.py").read())
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)

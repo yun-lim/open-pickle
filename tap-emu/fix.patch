@@ -1,294 +1,1204 @@
 diff --git a/android/app/src/main/java/com/openpickle/app/MainActivity.kt b/android/app/src/main/java/com/openpickle/app/MainActivity.kt
-index 384c14d..4573634 100644
+index 4573634..5eaaadf 100644
 --- a/android/app/src/main/java/com/openpickle/app/MainActivity.kt
 +++ b/android/app/src/main/java/com/openpickle/app/MainActivity.kt
-@@ -16,8 +16,10 @@ import androidx.activity.result.contract.ActivityResultContracts
- import androidx.compose.foundation.layout.fillMaxSize
- import androidx.compose.foundation.layout.safeDrawingPadding
- import androidx.compose.material3.Surface
-+import androidx.compose.runtime.LaunchedEffect
- import androidx.compose.runtime.getValue
- import androidx.compose.runtime.key
-+import androidx.compose.runtime.mutableIntStateOf
+@@ -22,28 +22,21 @@ import androidx.compose.runtime.key
+ import androidx.compose.runtime.mutableIntStateOf
  import androidx.compose.runtime.mutableStateOf
  import androidx.compose.runtime.remember
++import androidx.compose.runtime.saveable.rememberSaveable
  import androidx.compose.runtime.setValue
-@@ -37,6 +39,7 @@ import com.openpickle.app.service.PhoneNotifications
+ import androidx.compose.ui.Modifier
+ import com.openpickle.app.data.ConnectionSettings
+ import com.openpickle.app.data.ConnectionSettingsStore
+-import com.openpickle.app.data.ConnectorClient
+ import com.openpickle.app.data.HandoverClient
+ import com.openpickle.app.data.NotificationSettingsStore
+ import com.openpickle.app.data.RuntimeApiClient
+-import com.openpickle.app.data.MemoryClient
+-import com.openpickle.app.data.ScheduleListClient
+-import com.openpickle.app.data.VaultInputClient
+-import com.openpickle.app.data.VaultListClient
+ import com.openpickle.app.service.NotificationService
+ import com.openpickle.app.service.PhoneNotifications
  import com.openpickle.app.ui.ChatScreen
- import com.openpickle.app.ui.ConnectionSettingsDialog
- import com.openpickle.app.ui.GoogleSheet
-+import com.openpickle.app.ui.LocalOpenSheet
+-import com.openpickle.app.ui.ConnectionSettingsDialog
+-import com.openpickle.app.ui.GoogleSheet
+ import com.openpickle.app.ui.LocalOpenSheet
  import com.openpickle.app.ui.NotificationRow
- import com.openpickle.app.ui.VaultSheet
- import com.openpickle.app.ui.MemorySheet
-@@ -60,6 +63,12 @@ class MainActivity : ComponentActivity() {
-     /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
-     private var openedHandover by mutableStateOf<String?>(null)
+-import com.openpickle.app.ui.VaultSheet
+-import com.openpickle.app.ui.MemorySheet
+-import com.openpickle.app.ui.ScheduleListDialog
++import com.openpickle.app.ui.SettingsPage
++import com.openpickle.app.ui.SettingsSheets
+ import com.openpickle.app.ui.theme.OpenPickleTheme
  
-+    /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
-+    private var openedApproval by mutableStateOf<String?>(null)
-+
-+    /** 볼 것이 있는 알림을 누른 횟수. 바뀌면 열린 설정·목록 창을 닫는다. */
-+    private var noticesOpened by mutableIntStateOf(0)
-+
-     /** 앱을 연 알림. 묶음을 고치면 비운다. */
-     private var openedNotice: String? = null
-     private var openSettingsIfDenied = false
-@@ -84,7 +93,9 @@ class MainActivity : ComponentActivity() {
-         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
-         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
-+        openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
-         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
-+        if (openedTask != null || openedHandover != null || openedApproval != null) noticesOpened++
-     }
- 
-     override fun onStart() {
-@@ -175,6 +186,15 @@ class MainActivity : ComponentActivity() {
-                     var viewingGoogle by remember { mutableStateOf(false) }
+ /**
+@@ -179,21 +172,14 @@ class MainActivity : ComponentActivity() {
+             OpenPickleTheme {
+                 Surface(modifier = Modifier.fillMaxSize()) {
+                     var saved by remember { mutableStateOf(store.load()) }
+-                    var editing by remember { mutableStateOf(saved == null) }
+-                    var viewingVault by remember { mutableStateOf(false) }
+-                    var viewingSchedules by remember { mutableStateOf(false) }
+-                    var viewingMemories by remember { mutableStateOf(false) }
+-                    var viewingGoogle by remember { mutableStateOf(false) }
++                    // 저장할 곳을 고르거나 화면을 돌리는 사이 다시 만들어져도 보던 설정으로 돌아온다.
++                    var page by rememberSaveable { mutableStateOf(if (saved == null) SettingsPage.Server else null) }
                      val active = saved
                          ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
-+                    val openSheet = LocalOpenSheet.current
-+                    LaunchedEffect(noticesOpened) {
-+                        if (noticesOpened == 0 || openSheet.busy) return@LaunchedEffect
-+                        editing = saved == null
-+                        viewingVault = false
-+                        viewingSchedules = false
-+                        viewingMemories = false
-+                        viewingGoogle = false
-+                    }
+                     val openSheet = LocalOpenSheet.current
+                     LaunchedEffect(noticesOpened) {
+                         if (noticesOpened == 0 || openSheet.busy) return@LaunchedEffect
+-                        editing = saved == null
+-                        viewingVault = false
+-                        viewingSchedules = false
+-                        viewingMemories = false
+-                        viewingGoogle = false
++                        page = if (saved == null) SettingsPage.Server else null
+                     }
  
                      // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
-                     key(active) {
-@@ -188,6 +208,8 @@ class MainActivity : ComponentActivity() {
+@@ -204,7 +190,7 @@ class MainActivity : ComponentActivity() {
+                         ChatScreen(
+                             apiClient = apiClient,
+                             handoverClient = remember { HandoverClient(active) },
+-                            onOpenSettings = { editing = true },
++                            onOpenSettings = { page = SettingsPage.Home },
                              modifier = Modifier.safeDrawingPadding(),
                              openTask = openedTask,
                              onTaskOpened = { openedTask = null },
-+                            openApproval = openedApproval,
-+                            onApprovalOpened = { openedApproval = null },
-                             openHandover = openedHandover,
-                             onHandoverOpened = { openedHandover = null },
+@@ -215,55 +201,27 @@ class MainActivity : ComponentActivity() {
                          )
-diff --git a/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt b/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt
-index bd9ce4e..e7ae924 100644
---- a/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt
-+++ b/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt
-@@ -54,7 +54,7 @@ internal class PhoneNotifications(private val context: Context) {
-         val notification = base(channel, notice.title)
-             .setContentText(text)
-             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
--            .setContentIntent(openApp(id, notice.taskId, notice.handoverId))
-+            .setContentIntent(openApp(id, notice.taskId, notice.handoverId, notice.approvalId))
-             .addExtras(Bundle().apply { putString(EXTRA_TASK_ID, notice.taskId) })
-             .setAutoCancel(true)
-             .setOnlyAlertOnce(true)
-@@ -127,6 +127,7 @@ internal class PhoneNotifications(private val context: Context) {
-         id: String,
-         taskId: String? = null,
-         handoverId: String? = null,
-+        approvalId: String? = null,
-     ): PendingIntent = PendingIntent.getActivity(
-         context,
-         0,
-@@ -136,7 +137,8 @@ internal class PhoneNotifications(private val context: Context) {
-             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-             .putExtra(EXTRA_NOTICE_ID, id)
-             .putExtra(EXTRA_TASK_ID, taskId)
--            .putExtra(EXTRA_HANDOVER_ID, handoverId),
-+            .putExtra(EXTRA_HANDOVER_ID, handoverId)
-+            .putExtra(EXTRA_APPROVAL_ID, approvalId),
-         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                     }
+ 
+-                    if (viewingVault) {
+-                        val vault = remember(active) { VaultListClient(active) }
+-                        val vaultInput = remember(active) { VaultInputClient(active.runtimeUrl, active.apiToken) }
+-                        VaultSheet(vault, vaultInput) { viewingVault = false }
+-                    } else if (viewingSchedules) {
+-                        val schedules = remember(active) { ScheduleListClient(active) }
+-                        ScheduleListDialog(schedules) { viewingSchedules = false }
+-                    } else if (viewingMemories) {
+-                        val memories = remember(active) { MemoryClient(active) }
+-                        MemorySheet(memories) { viewingMemories = false }
+-                    } else if (viewingGoogle) {
+-                        val connectors = remember(active) { ConnectorClient(active) }
+-                        GoogleSheet(connectors) { viewingGoogle = false }
+-                    } else if (editing) {
+-                        ConnectionSettingsDialog(
+-                            current = saved,
++                    page?.let { open ->
++                        SettingsSheets(
++                            page = open,
++                            saved = saved,
++                            onOpen = { page = it },
+                             onSave = {
+                                 store.save(it)
+                                 saved = it
+-                                editing = false
++                                page = null
+                                 offerNotificationsOnce()
+                                 NotificationService.update(this@MainActivity)
+                             },
+-                            onDismiss = { editing = false },
+-                            onOpenMemories = if (saved == null) null else ({
+-                                editing = false
+-                                viewingMemories = true
+-                            }),
+-                            onOpenSchedules = if (saved == null) null else ({
+-                                editing = false
+-                                viewingSchedules = true
+-                            }),
+-                            onOpenGoogle = if (saved == null) null else ({
+-                                editing = false
+-                                viewingGoogle = true
+-                            }),
+-                            onOpenVault = {
+-                                editing = false
+-                                viewingVault = true
+-                            },
+-                            notificationRow = if (saved == null) null else ({
+-                                NotificationRow(
+-                                    enabled = notificationsOn,
+-                                    batteryLimited = batteryLimited,
+-                                    onChange = { if (it) turnOnNotifications(fromSwitch = true) else turnOffNotifications() },
+-                                    onAllowBattery = { allowBattery() },
+-                                )
+-                            }),
+-                        )
++                            onConversationDeleted = { PhoneNotifications(this@MainActivity).cancelAnswers() },
++                        ) {
++                            NotificationRow(
++                                enabled = notificationsOn,
++                                batteryLimited = batteryLimited,
++                                onChange = { if (it) turnOnNotifications(fromSwitch = true) else turnOffNotifications() },
++                                onAllowBattery = { allowBattery() },
++                            )
++                        }
+                     }
+                 }
+             }
+diff --git a/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt b/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt
+index 334641a..86bab84 100644
+--- a/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt
++++ b/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt
+@@ -64,9 +64,27 @@ internal fun localFileName(name: String): String {
+     return clean.take(dot).take(60) + clean.substring(dot)
+ }
+ 
++/** 서버에서 받은 파일을 두는 곳. 하루 지난 것은 [AttachmentFiles.clearOld] 가 지운다. */
++internal fun Context.receivedFiles() = File(cacheDir, "attachments")
++
++private fun Context.shared(file: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", file)
++
++/** 받아 둔 파일을 다른 앱에서 열거나([send] 가 아니면) 다른 앱으로 보내는 화면. */
++internal fun Context.fileIntent(file: File, mime: String, send: Boolean): Intent {
++    val uri = shared(file)
++    val intent = if (send) {
++        Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
++    } else {
++        Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
++    }
++    intent.clipData = ClipData.newRawUri(null, uri)
++    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++    return if (send) Intent.createChooser(intent, null) else intent
++}
++
+ /** 고른 파일을 서버가 받는 모양으로 올리고, 대화에 붙은 파일을 이 기기에 받아 둔다. */
+ internal class AttachmentFiles(private val context: Context, private val api: RuntimeApiClient) {
+-    private val received = File(context.cacheDir, "attachments")
++    private val received = context.receivedFiles()
+     private val camera = File(context.cacheDir, "camera")
+     private val pictures = object : LruCache<String, ImageBitmap>(PICTURE_CACHE_BYTES) {
+         override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
+@@ -79,7 +97,7 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
+     fun newCameraPhoto(): Uri {
+         camera.mkdirs()
+         val name = "photo-${DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())}.jpg"
+-        return shared(File(camera, name))
++        return context.shared(File(camera, name))
+     }
+ 
+     suspend fun describe(uri: Uri): PickedFile = withContext(Dispatchers.IO) {
+@@ -193,16 +211,13 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
+     }
+ 
+     /** 이 파일을 다른 앱에서 열거나([send] 가 아니면) 다른 앱으로 보내는 화면. */
+-    suspend fun intent(file: FileDto, send: Boolean): Intent {
+-        val uri = shared(withContext(Dispatchers.IO) { local(file) })
+-        val intent = if (send) {
+-            Intent(Intent.ACTION_SEND).setType(file.mime).putExtra(Intent.EXTRA_STREAM, uri)
+-        } else {
+-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, file.mime)
+-        }
+-        intent.clipData = ClipData.newRawUri(null, uri)
+-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+-        return if (send) Intent.createChooser(intent, null) else intent
++    suspend fun intent(file: FileDto, send: Boolean): Intent =
++        context.fileIntent(withContext(Dispatchers.IO) { local(file) }, file.mime, send)
++
++    /** 대화를 지웠다. 받아 둔 파일과 읽어 둔 그림도 지운다. */
++    suspend fun forget() = withContext(Dispatchers.IO) {
++        pictures.evictAll()
++        received.deleteRecursively()
+     }
+ 
+     /** 하루 지난 것을 지운다. 대화의 파일은 볼 때 서버에서 다시 받는다. */
+@@ -214,8 +229,6 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
+         }
+     }
+ 
+-    private fun shared(file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+-
+     private fun place(file: FileDto): File {
+         val folder = File(received, file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' })
+         folder.mkdirs()
+diff --git a/android/app/src/main/java/com/openpickle/app/data/ChatRecords.kt b/android/app/src/main/java/com/openpickle/app/data/ChatRecords.kt
+new file mode 100644
+index 0000000..82edf3b
+--- /dev/null
++++ b/android/app/src/main/java/com/openpickle/app/data/ChatRecords.kt
+@@ -0,0 +1,78 @@
++package com.openpickle.app.data
++
++import android.content.Context
++import android.net.Uri
++import android.provider.DocumentsContract
++import java.io.File
++import java.io.IOException
++import java.time.LocalDateTime
++import java.time.format.DateTimeFormatter
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++
++internal enum class ChatDelete {
++    Deleted, SignInRequired, Unavailable,
++
++    /** 하고 있는 일이나 승인을 기다리는 일이 있어 서버가 지우지 않았다. */
++    Busy,
++
++    /** 답을 받지 못해 지워졌는지 모른다. */
++    Unconfirmed,
++}
++
++/** 하나뿐인 채팅의 기록을 파일로 내보내고 지운다. */
++internal class ChatRecords(private val context: Context, private val api: RuntimeApiClient) {
++
++    /** 대화를 모두 담은 파일을 이 앱 안에 받는다. 전에 받은 것은 지운다. */
++    suspend fun export(): File = withContext(Dispatchers.IO) {
++        val folder = File(context.receivedFiles(), "export")
++        folder.deleteRecursively()
++        if (!folder.mkdirs()) throw IOException("파일을 둘 곳을 만들지 못했습니다")
++        val time = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").format(LocalDateTime.now())
++        File(folder, "오픈피클-대화-$time.json").also { api.exportConversation(api.mainConversation().id, it) }
++    }
++
++    /** 받은 파일을 사용자가 고른 곳에 쓴다. 다 쓰지 못한 파일은 남기지 않는다. */
++    suspend fun save(file: File, target: Uri): Boolean = withContext(Dispatchers.IO) {
++        val resolver = context.contentResolver
++        try {
++            val out = resolver.openOutputStream(target, "wt") ?: throw IOException()
++            out.use { to -> file.inputStream().use { it.copyTo(to) } }
++            file.delete()
++            true
++        } catch (error: Exception) {
++            if (error !is IOException && error !is RuntimeException) throw error
++            runCatching { DocumentsContract.deleteDocument(resolver, target) }
++            false
++        }
++    }
++
++    suspend fun delete(): ChatDelete {
++        val id = try {
++            api.mainConversation().id
++        } catch (error: Exception) {
++            if (error !is IOException && error !is IllegalArgumentException) throw error
++            return if (error is RuntimeHttpException && error.status == 401) ChatDelete.SignInRequired else ChatDelete.Unavailable
++        }
++        val result = try {
++            api.deleteConversation(id)
++            ChatDelete.Deleted
++        } catch (error: RuntimeHttpException) {
++            when (error.status) {
++                404 -> ChatDelete.Deleted
++                409 -> ChatDelete.Busy
++                401 -> ChatDelete.SignInRequired
++                in 500..599 -> ChatDelete.Unconfirmed
++                else -> ChatDelete.Unavailable
++            }
++        } catch (_: IOException) {
++            ChatDelete.Unconfirmed
++        }
++        if (result == ChatDelete.Deleted) withContext(Dispatchers.IO) { context.receivedFiles().deleteRecursively() }
++        return result
++    }
++
++    companion object {
++        const val MIME = "application/json"
++    }
++}
+diff --git a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
+index abb0ff6..8b91944 100644
+--- a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
++++ b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
+@@ -17,6 +17,7 @@ import okhttp3.Callback
+ import okhttp3.MediaType.Companion.toMediaType
+ import okhttp3.MediaType.Companion.toMediaTypeOrNull
+ import okhttp3.MultipartBody
++import okhttp3.HttpUrl
+ import okhttp3.HttpUrl.Companion.toHttpUrl
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -324,6 +325,9 @@ class RuntimeApiClient(
+         val text: String = "",
      )
  
-@@ -144,6 +146,7 @@ internal class PhoneNotifications(private val context: Context) {
-         const val EXTRA_NOTICE_ID = "notice_id"
-         const val EXTRA_TASK_ID = "task_id"
-         const val EXTRA_HANDOVER_ID = "handover_id"
-+        const val EXTRA_APPROVAL_ID = "approval_id"
-         const val CONNECTION_ID = 2001
-         private const val NOTICE_ID = 2002
-         private const val BUNDLE_ID = 2003
++    @Serializable
++    data class ConversationDeletedData(@SerialName("conversation_id") val conversationId: String)
++
+     @Serializable
+     data class ApprovalEventData(val approval: ApprovalDto)
+ 
+@@ -378,9 +382,11 @@ class RuntimeApiClient(
+     }
+ 
+     /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
+-    suspend fun downloadFile(id: String, target: File) {
++    suspend fun downloadFile(id: String, target: File) =
++        receive(httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build(), target)
++
++    private suspend fun receive(url: HttpUrl, target: File) {
+         val partial = File(target.path + ".part")
+-        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build()
+         val request = Request.Builder().url(url).header("Authorization", "Bearer $apiToken").get().build()
+         execute(request, fileClient) { body -> partial.outputStream().use { body.byteStream().copyTo(it) } }
+         if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")
+@@ -390,10 +396,23 @@ class RuntimeApiClient(
+     suspend fun mainConversation(): ConversationDto =
+         json.decodeFromString(execute(authed("/api/v1/conversations/main").get().build()))
+ 
++    private fun conversationUrl(id: String): HttpUrl.Builder =
++        httpUrl("/api/v1/conversations").toHttpUrl().newBuilder().addPathSegment(id)
++
++    /** 대화의 글을 모두 담은 JSON 을 [target] 에 받는다. 사진과 파일은 이름 같은 정보만 들어 있다. */
++    suspend fun exportConversation(id: String, target: File) =
++        receive(conversationUrl(id).addPathSegment("export").build(), target)
++
++    /** 대화의 글과 파일을 모두 지운다. 하고 있는 일이나 기다리는 승인이 있으면 서버가 409 로 거절한다. */
++    suspend fun deleteConversation(id: String) {
++        val request = Request.Builder().url(conversationUrl(id).build())
++            .header("Authorization", "Bearer $apiToken").delete(oneShotRuntimePost("")).build()
++        execute(request, oneShotClient) { }
++    }
++
+     /** 최근 메시지 [limit] 건(오래된 순). [cursor] 를 주면 그보다 앞의 [limit] 건이다. */
+     suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList {
+-        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
+-            .addPathSegment(conversationId).addPathSegment("messages")
++        val url = conversationUrl(conversationId).addPathSegment("messages")
+             .addQueryParameter("limit", limit.coerceIn(1, 500).toString())
+             .apply { cursor?.let { addQueryParameter("cursor", it) } }
+             .build()
+diff --git a/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt b/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt
+index 90f8a48..47a7de7 100644
+--- a/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt
++++ b/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt
+@@ -178,6 +178,7 @@ class NotificationService : Service() {
+                 val approval = event.data?.get("approval") as? JsonObject
+                 (approval?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
+             }
++            "conversation.deleted" -> notifications.cancelAnswers()
+             "browser.handover.updated" -> {
+                 val handover = event.data?.get("handover") as? JsonObject
+                 if ((handover?.get("status") as? JsonPrimitive)?.content == "waiting") return
+diff --git a/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt b/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt
+index e7ae924..7bb3c23 100644
+--- a/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt
++++ b/android/app/src/main/java/com/openpickle/app/service/PhoneNotifications.kt
+@@ -88,11 +88,14 @@ internal class PhoneNotifications(private val context: Context) {
+     fun cancel(id: String) = manager.cancel(id, NOTICE_ID)
+ 
+     /** 앱을 열면 화면에서 볼 수 있는 승인 요청, 직접 확인, 답변 알림을 치운다. */
+-    fun cancelSeen() {
+-        manager.activeNotifications
+-            .filter { it.notification.channelId in setOf(APPROVAL, HANDOVER, ANSWER) }
+-            .forEach { manager.cancel(it.tag, it.id) }
+-    }
++    fun cancelSeen() = cancelAll(APPROVAL, HANDOVER, ANSWER)
++
++    /** 대화를 지웠다. 지운 답이 적힌 알림을 치운다. */
++    fun cancelAnswers() = cancelAll(REMINDER, ANSWER)
++
++    private fun cancelAll(vararg channels: String) = manager.activeNotifications
++        .filter { it.notification.channelId in channels }
++        .forEach { manager.cancel(it.tag, it.id) }
+ 
+     /**
+      * 앱이 열렸다. 예약 알림의 묶음이 이미 본 답을 다시 열지 않게, 남은 알림 가운데 가장 최근 답으로 바꾼다.
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
+index fcbf5fc..24aaa15 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
+@@ -153,7 +153,7 @@ internal fun ChatTopBar(
+                 )
+             }
+         }
+-        IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
++        IconAction(R.drawable.ic_sliders, "설정", onOpenSettings)
+     }
+ }
+ 
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatHistory.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatHistory.kt
+index 81601b9..30fea45 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ChatHistory.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ChatHistory.kt
+@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.unit.dp
++import com.openpickle.app.data.RuntimeApiClient
+ import com.openpickle.app.data.RuntimeHttpException
+ import com.openpickle.app.ui.theme.LocalOpenPickleColors
+ import java.time.Instant
+@@ -30,6 +31,14 @@ internal fun historyProblem(error: Exception, chatOpened: Boolean): HistoryProbl
+         HistoryProblem.Failed
+     }
+ 
++/** 최근 글. 대화를 모두 지우면 채팅([id])도 없어지므로, 그때는 다시 열어 새 채팅을 읽는다. */
++internal suspend fun RuntimeApiClient.latestMessages(id: String, limit: Int): RuntimeApiClient.ChatMessageList = try {
++    listMessages(id, limit)
++} catch (error: RuntimeHttpException) {
++    if (error.status != 404) throw error
++    listMessages(mainConversation().id, limit)
++}
++
+ /**
+  * 글도 승인 카드도 없을 때 가운데에 보일 글. 앞의 글이 더 있으면(최근 기록이 모두 툴 기록일 때) null 이고,
+  * 그때는 목록을 그려 앞의 글을 이어 읽는다.
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
-index aec1d86..12a7b1f 100644
+index 12a7b1f..a897048 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
-@@ -101,6 +101,7 @@ private const val SEEK_PAGES = 4
-  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
-  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
-  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
-+ * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
-  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
-  */
- @Composable
-@@ -111,6 +112,8 @@ internal fun ChatScreen(
-     modifier: Modifier = Modifier,
-     openTask: String? = null,
-     onTaskOpened: () -> Unit = {},
-+    openApproval: String? = null,
-+    onApprovalOpened: () -> Unit = {},
-     openHandover: String? = null,
-     onHandoverOpened: () -> Unit = {},
- ) {
-@@ -261,9 +264,13 @@ internal fun ChatScreen(
-         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
-     }
-     LaunchedEffect(listState) { listState.keepApprovalInView(approvalInView) { rowIndex(it) } }
--    LaunchedEffect(pendingApprovals.keys) {
-+    val lifecycle = LocalLifecycleOwner.current.lifecycle
-+    LaunchedEffect(pendingApprovals.keys, openApproval) {
-+        // 앱이 뒤에 있으면 목록이 그려지지 않아 카드로 옮겨도 남지 않는다. 그사이 온 카드는 앱을 열 때 한꺼번에 본다.
-+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
-         val before = shownApprovals
--        val arrived = (pendingApprovals.keys - before).isNotEmpty()
-+        val tapped = openApproval?.takeIf { it in pendingApprovals }
-+        val arrived = tapped != null || (pendingApprovals.keys - before).isNotEmpty()
-         val settled = before.isNotEmpty() && pendingApprovals.isEmpty()
-         if (arrived && before.isEmpty()) {
-             followBeforeApproval = followLatest
-@@ -279,12 +286,14 @@ internal fun ChatScreen(
-                     ?.let { it.key.toString() to it.offset }
+@@ -54,6 +54,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
+ import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
+ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
+ import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
++import com.openpickle.app.data.RuntimeApiClient.ConversationDeletedData
+ import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
+ import com.openpickle.app.data.RuntimeApiClient.FileDto
+ import com.openpickle.app.data.RuntimeApiClient.TaskDto
+@@ -224,10 +225,12 @@ internal fun ChatScreen(
+     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
+     val listed = remember(rows, olderCursor == null) { Any() }
+     val drawn = remember { arrayOf(listed) }
++    // 알림을 눌러 옮겨 가는 답의 줄. 그려지기 전에 글이 또 바뀌면, 보던 줄로 되돌아가지 않고 이 줄로 간다.
++    val goingTo = remember { arrayOf<String?>(null) }
+     SideEffect {
+         if (drawn[0] !== listed && !followLatest) {
+             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
+-            rowToHold(visible, listState.isScrollInProgress)?.let { row ->
++            (goingTo[0]?.let { VisibleRow(it, 0) } ?: rowToHold(visible, listState.isScrollInProgress))?.let { row ->
+                 val index = rowIndex(row.key)
+                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
              }
-             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
--            if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
--                val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
-+            val seen = before.filter { it in pendingApprovals }.map { "$APPROVAL_KEY$it" }
-+            if (tapped != null || visible.none { it.key in seen }) {
-+                val key = "$APPROVAL_KEY${tapped ?: pendingApprovals.keys.firstOrNull()}"
-                 val index = rowIndex(key)
-                 approvalInView.wanted = key
-                 if (index >= 0) listState.requestScrollToItem(index)
-             }
-+            if (tapped != null) onApprovalOpened()
-         } else if (settled) {
-             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
-             // 승인이 만료되거나 다른 기기에서 처리돼도 읽던 자리를 끌어내리지 않는다.
-@@ -618,7 +627,6 @@ internal fun ChatScreen(
-         if (editDictated && handovers.opened == null && openHandover == null) runCatching { inputFocus.requestFocus() }
-         editDictated = false
+@@ -328,9 +331,11 @@ internal fun ChatScreen(
+     suspend fun syncHistory() = readingHistory.withLock {
+         readMark.lose(bubbles)
+         try {
+-            val page = apiClient.listMessages(openChat(), HISTORY_PAGE)
+-            val gap = hasGap(readMark.until, page.items)
+-            val merge = mergeServerHistory(bubbles, page.items, gap)
++            val page = apiClient.latestMessages(openChat(), HISTORY_PAGE)
++            // 서버의 글이 이것뿐이면, 그보다 앞의 글은 그사이 지운 것이다.
++            val gap = page.nextCursor == null || hasGap(readMark.until, page.items)
++            val shown = if (page.items.isEmpty()) dropDeleted(bubbles, readMark.until) else bubbles
++            val merge = mergeServerHistory(shown, page.items, gap)
+             bubbles = merge.bubbles
+             if (gap) {
+                 olderCursor = page.nextCursor
+@@ -380,13 +385,24 @@ internal fun ChatScreen(
+         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
+         answer()?.let { found ->
+             // 방금 맞춘 글이 그려진 뒤에 옮긴다. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다.
++            // 승인 목록도 다 읽은 뒤에 옮긴다. 먼저 옮기면 늦게 온 카드가 목록을 카드로 데려간다.
+             val index = snapshotFlow {
+                 val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
+-                if (drawn == bubbles) rowIndex(found.rowKey) else -1
++                val cardsSeen = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
++                if (cardsSeen && drawn == bubbles) rowIndex(found.rowKey) else -1
+             }.first { it >= 0 }
+-            followLatest = found.id == bubbles.last { !it.preparing }.id
++            // 카드가 있으면 맨 아래는 답이 아니라 카드다.
++            followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
+             approvalInView.leave()
++            // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
++            val before = listState.layoutInfo
++            goingTo[0] = found.rowKey
+             listState.requestScrollToItem(index)
++            try {
++                snapshotFlow { listState.layoutInfo }.first { it !== before }
++            } finally {
++                goingTo[0] = null
++            }
+         }
+         onTaskOpened()
      }
--    val lifecycle = LocalLifecycleOwner.current.lifecycle
-     DisposableEffect(lifecycle) {
-         // 화면을 떠난 동안에는 듣지 않는다.
-         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voiceInput.leave() }
-@@ -947,11 +955,11 @@ internal fun ChatScreen(
-     LaunchedEffect(handovers.opened != null, voiceInput.listening) {
+@@ -808,6 +824,18 @@ internal fun ChatScreen(
+                         }
+                         }
+                 }
++                "conversation.deleted" -> event.data?.let { data ->
++                    runCatching { json.decodeFromJsonElement<ConversationDeletedData>(data) }
++                        .getOrNull()
++                        ?.takeIf { isCurrentConversation(conversationId, it.conversationId) }
++                        ?.let {
++                            replyingTo = null
++                            scope.launch {
++                                files.forget()
++                                syncHistory()
++                            }
++                        }
++                }
+                 "browser.handover.requested", "browser.handover.updated" -> handovers.onEvent(event.data)
+                 "error" -> event.data?.let { data ->
+                     runCatching { json.decodeFromJsonElement<ErrorEventData>(data) }
+@@ -956,8 +984,8 @@ internal fun ChatScreen(
          if (handovers.opened != null) voiceInput.leave()
      }
--    // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
--    LaunchedEffect(openTask) {
--        if (openTask == null) return@LaunchedEffect
--        handovers.close()
-+    // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
-+    LaunchedEffect(openTask, openApproval) {
-+        if (openTask == null && openApproval == null) return@LaunchedEffect
+     // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
+-    LaunchedEffect(openTask, openApproval) {
+-        if (openTask == null && openApproval == null) return@LaunchedEffect
++    LaunchedEffect(openTask, openApproval, openHandover) {
++        if (openTask == null && openApproval == null && openHandover == null) return@LaunchedEffect
          viewing = null
-+        showAttach = false
+         showAttach = false
      }
-     LaunchedEffect(openHandover) {
-         if (openHandover == null) return@LaunchedEffect
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
+index ff05c8d..0671187 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
+@@ -174,6 +174,13 @@ internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean
+     return readUntil == null || readUntil < first
+ }
+ 
++/**
++ * 서버에 글이 하나도 없다. 전에 읽은 글이 있으면 그사이 대화를 모두 지운 것이라, 읽기 시작한 때([readUntil])까지의 글을 버린다.
++ * 아직 저장되지 않은 글과 읽는 사이 온 글은 남긴다.
++ */
++internal fun dropDeleted(bubbles: List<ChatBubble>, readUntil: Instant?): List<ChatBubble> =
++    bubbles.filter { readUntil == null || it.createdAt == null || it.createdAt > readUntil }
++
+ /**
+  * 최근 서버 기록(오래된 순)을 말풍선에 합친다. 이미 읽은 앞의 글은 남기고, 아직 서버에 없는 말풍선(쓰는 중인 답,
+  * 보내지 못한 글)은 뒤에 남긴다. [gap] 이면 앞의 글을 버리고 이 기록부터 다시 이어 읽는다.
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ConnectionSettingsDialog.kt b/android/app/src/main/java/com/openpickle/app/ui/ConnectionSettingsDialog.kt
-index 6d3e04a..826b225 100644
+index 826b225..40ccafb 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ConnectionSettingsDialog.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ConnectionSettingsDialog.kt
-@@ -42,6 +42,7 @@ fun ConnectionSettingsDialog(
+@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.text.KeyboardOptions
+-import androidx.compose.material3.HorizontalDivider
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+@@ -21,18 +20,14 @@ import com.openpickle.app.R
+ import com.openpickle.app.data.ConnectionSettings
+ import com.openpickle.app.data.isValidToken
+ import com.openpickle.app.data.normalizeRuntimeUrl
+-import com.openpickle.app.ui.theme.LocalOpenPickleColors
+ 
++/** 서버 주소와 토큰. 아직 연결하지 않았으면 앱을 열 때 바로 뜬다. */
+ @Composable
+-fun ConnectionSettingsDialog(
++internal fun ConnectionSettingsDialog(
+     current: ConnectionSettings?,
+     onSave: (ConnectionSettings) -> Unit,
++    onBack: () -> Unit,
+     onDismiss: () -> Unit,
+-    onOpenVault: (() -> Unit)? = null,
+-    onOpenSchedules: (() -> Unit)? = null,
+-    onOpenMemories: (() -> Unit)? = null,
+-    onOpenGoogle: (() -> Unit)? = null,
+-    notificationRow: (@Composable () -> Unit)? = null,
+ ) {
+     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
+     var token by remember { mutableStateOf(current?.apiToken.orEmpty()) }
+@@ -42,6 +37,7 @@ fun ConnectionSettingsDialog(
  
      OpenPickleSheet(
          onDismiss = onDismiss,
-+        unsaved = url != current?.runtimeUrl.orEmpty() || token != current?.apiToken.orEmpty(),
++        onBack = onBack,
+         unsaved = url != current?.runtimeUrl.orEmpty() || token != current?.apiToken.orEmpty(),
          actions = { close ->
              SecondaryButton("취소", close, Modifier.weight(1f))
-             PrimaryButton(
+@@ -55,7 +51,7 @@ fun ConnectionSettingsDialog(
+     ) {
+         SheetTitle("서버 연결")
+         Text(
+-            "런타임 주소와 토큰은 이 기기에 저장됩니다.",
++            "서버 주소와 토큰은 이 폰에만 저장됩니다.",
+             modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
+             style = MaterialTheme.typography.bodyMedium,
+             color = MaterialTheme.colorScheme.onSurfaceVariant,
+@@ -86,29 +82,5 @@ fun ConnectionSettingsDialog(
+                 },
+             )
+         }
+-        if (onOpenSchedules != null || onOpenMemories != null || onOpenVault != null) {
+-            val hairline = LocalOpenPickleColors.current.hairline
+-            HorizontalDivider(Modifier.padding(top = 14.dp), color = hairline)
+-            notificationRow?.let {
+-                it()
+-                HorizontalDivider(color = hairline)
+-            }
+-            onOpenSchedules?.let {
+-                SheetLinkRow(R.drawable.ic_clock, "저장된 서버의 스케줄", it)
+-                HorizontalDivider(color = hairline)
+-            }
+-            onOpenMemories?.let {
+-                SheetLinkRow(R.drawable.ic_memory, "기억 관리", it)
+-                HorizontalDivider(color = hairline)
+-            }
+-            onOpenGoogle?.let {
+-                SheetLinkRow(R.drawable.ic_link, "Google 연결", it)
+-                HorizontalDivider(color = hairline)
+-            }
+-            onOpenVault?.let {
+-                SheetLinkRow(R.drawable.ic_lock, "볼트", it)
+-                HorizontalDivider(color = hairline)
+-            }
+-        }
+     }
+ }
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt b/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt
+new file mode 100644
+index 0000000..3c47424
+--- /dev/null
++++ b/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt
+@@ -0,0 +1,167 @@
++package com.openpickle.app.ui
++
++import android.content.ActivityNotFoundException
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.HorizontalDivider
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import com.openpickle.app.R
++import com.openpickle.app.data.ChatDelete
++import com.openpickle.app.data.ChatRecords
++import com.openpickle.app.data.RuntimeHttpException
++import com.openpickle.app.data.fileIntent
++import com.openpickle.app.ui.theme.LocalOpenPickleColors
++import java.io.File
++import java.io.IOException
++import kotlinx.coroutines.launch
++
++private enum class ConversationWork { Saving, Sending, Deleting }
++
++private data class ConversationNotice(val text: String, val isError: Boolean)
++
++/** 대화 시트. 채팅의 기록을 파일로 내보내고, 모두 지운다. */
++@Composable
++internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBack: () -> Unit, onDismiss: () -> Unit) {
++    var work by remember { mutableStateOf<ConversationWork?>(null) }
++    var confirming by remember { mutableStateOf(false) }
++    var notice by remember { mutableStateOf<ConversationNotice?>(null) }
++    // 저장할 곳을 고르는 동안 화면을 돌려도 받은 파일을 잃지 않는다.
++    var exported by rememberSaveable { mutableStateOf("") }
++    val scope = rememberCoroutineScope()
++    val context = LocalContext.current
++
++    val chooseTarget = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ChatRecords.MIME)) { target ->
++        if (target == null) {
++            File(exported).delete()
++        } else {
++            work = ConversationWork.Saving
++            scope.launch {
++                val saved = try {
++                    records.save(File(exported), target)
++                } finally {
++                    work = null
++                }
++                notice = if (saved) {
++                    ConversationNotice("파일로 저장했습니다.", isError = false)
++                } else {
++                    ConversationNotice("저장하지 못했습니다. 다른 곳을 골라 다시 저장해 주세요.", isError = true)
++                }
++            }
++        }
++    }
++
++    fun export(kind: ConversationWork, use: (File) -> Unit) {
++        if (work != null) return
++        work = kind
++        notice = null
++        scope.launch {
++            try {
++                use(records.export())
++            } catch (_: ActivityNotFoundException) {
++                notice = ConversationNotice("이 기기에서 열 수 있는 앱이 없습니다.", isError = true)
++            } catch (error: Exception) {
++                if (error !is IOException && error !is IllegalArgumentException) throw error
++                val signIn = error is RuntimeHttpException && error.status == 401
++                notice = ConversationNotice(
++                    if (signIn) SIGN_IN else "대화를 받지 못했습니다. 연결을 확인하고 다시 시도해 주세요.", isError = true,
++                )
++            } finally {
++                work = null
++            }
++        }
++    }
++
++    fun delete() {
++        if (work != null) return
++        work = ConversationWork.Deleting
++        notice = null
++        scope.launch {
++            val result = try {
++                records.delete()
++            } finally {
++                work = null
++            }
++            confirming = false
++            if (result == ChatDelete.Deleted) onDeleted()
++            notice = ConversationNotice(deleteText(result), isError = result != ChatDelete.Deleted)
++        }
++    }
++
++    val deleting = work == ConversationWork.Deleting
++    OpenPickleSheet(
++        onDismiss = onDismiss,
++        onBack = onBack,
++        dismissible = !deleting,
++        confirm = if (!confirming) null else SheetConfirm(
++            question = "대화를 모두 지울까요? 되돌릴 수 없습니다.",
++            action = if (deleting) "지우는 중…" else "모두 지우기",
++            enabled = !deleting,
++            onConfirm = ::delete,
++            onCancel = { confirming = false },
++            details = listOf(
++                "지워지는 것" to "모든 글, 주고받은 사진과 파일",
++                "남는 것" to "기억, 스케줄, 볼트, Google 연결",
++            ),
++        ),
++        actions = { close -> SecondaryButton("닫기", close, Modifier.weight(1f)) },
++    ) {
++        SheetTitle("대화")
++        Note("지금까지의 대화를 파일 하나(JSON)로 내보냅니다. 글과 시각이 모두 들어가고, 사진과 파일은 이름만 들어갑니다.")
++        val receiving = "받는 중…"
++        SheetLinkRow(
++            R.drawable.ic_download, "파일로 저장",
++            onClick = {
++                export(ConversationWork.Saving) {
++                    exported = it.path
++                    chooseTarget.launch(it.name)
++                }
++            },
++            status = receiving.takeIf { work == ConversationWork.Saving },
++            enabled = work == null,
++        )
++        HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
++        SheetLinkRow(
++            R.drawable.ic_share, "다른 앱으로 보내기",
++            onClick = {
++                export(ConversationWork.Sending) { context.startActivity(context.fileIntent(it, ChatRecords.MIME, send = true)) }
++            },
++            status = receiving.takeIf { work == ConversationWork.Sending },
++            enabled = work == null,
++        )
++        HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
++        Note("모두 지우면 글과 주고받은 사진, 파일이 서버와 이 폰에서 없어집니다. 대화에서 배운 기억은 남고, 기억에서 따로 지울 수 있습니다.")
++        PlainTextButton("대화 모두 지우기", { confirming = true }, Modifier.offset(x = (-10).dp), enabled = work == null && !confirming)
++        notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(top = 4.dp)) }
++    }
++}
++
++@Composable
++private fun Note(text: String) = Text(
++    text,
++    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
++    style = MaterialTheme.typography.bodyMedium,
++    color = MaterialTheme.colorScheme.onSurfaceVariant,
++)
++
++private const val SIGN_IN = "설정의 서버 연결에서 토큰을 확인하세요."
++
++private fun deleteText(result: ChatDelete): String = when (result) {
++    ChatDelete.Deleted -> "대화를 모두 지웠습니다."
++    ChatDelete.Busy -> "하고 있는 일이나 승인을 기다리는 일이 있어 지우지 않았습니다. 끝난 뒤에 다시 지워 주세요."
++    ChatDelete.SignInRequired -> SIGN_IN
++    ChatDelete.Unavailable -> "지우지 못했습니다. 연결을 확인하고 다시 시도해 주세요."
++    ChatDelete.Unconfirmed -> "지워졌는지 확인하지 못했습니다. 채팅에 글이 남아 있으면 다시 지워 주세요."
++}
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt b/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt
+index a4eb449..d87f089 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt
+@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
+ 
+ /** Google 계정 연결 시트. 동의는 브라우저에서 하고, 앱으로 돌아오면 상태를 다시 읽는다. */
+ @Composable
+-internal fun GoogleSheet(client: ConnectorClient, onDismiss: () -> Unit) {
++internal fun GoogleSheet(client: ConnectorClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+     var generation by remember(client) { mutableIntStateOf(0) }
+     var state by remember(client) { mutableStateOf<ConnectorState?>(null) }
+     var busy by remember { mutableStateOf(false) }
+@@ -95,6 +95,7 @@ internal fun GoogleSheet(client: ConnectorClient, onDismiss: () -> Unit) {
+     val canConnect = google != null && google.configured && (!google.connected || google.missingScopes.isNotEmpty())
+     OpenPickleSheet(
+         onDismiss = onDismiss,
++        onBack = onBack,
+         dismissible = !busy,
+         actions = { close ->
+             SecondaryButton("닫기", close, Modifier.weight(1f), enabled = !busy)
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/MemorySheet.kt b/android/app/src/main/java/com/openpickle/app/ui/MemorySheet.kt
-index c03c83b..0fd06ba 100644
+index 0fd06ba..5d359f2 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/MemorySheet.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/MemorySheet.kt
-@@ -52,6 +52,7 @@ private data class MemoryDraft(
-     val known: Set<String>? = null,
-     /** 추가하려고 보냈지만 저장됐는지 모르는 글. */
-     val tried: List<String> = emptyList(),
-+    val before: String = text,
+@@ -56,11 +56,11 @@ private data class MemoryDraft(
  )
  
  /**
-@@ -140,6 +141,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
+- * 장기 기억 관리 시트. 보기·찾기·추가·고치기·지우기를 한 화면에서 한다.
++ * 기억 시트. 보기·찾기·추가·고치기·지우기를 한 화면에서 한다.
+  * 찾기는 서버가 아니라 이 기기에서 한다(서버 목록 API 에 검색 인자가 없다).
+  */
+ @Composable
+-internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
++internal fun MemorySheet(client: MemoryClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+     var generation by remember(client) { mutableIntStateOf(0) }
+     var state by remember(client, generation) { mutableStateOf<MemoryListState?>(null) }
+     var query by remember { mutableStateOf("") }
+@@ -140,6 +140,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
+     val editing = draft != null
      OpenPickleSheet(
          onDismiss = onDismiss,
++        onBack = onBack,
          dismissible = !saving,
-+        unsaved = draft?.let { it.text != it.before } == true,
+         unsaved = draft?.let { it.text != it.before } == true,
          actions = { close ->
-             if (editing) {
-                 SecondaryButton("취소", ::leaveEditor, Modifier.weight(1f), enabled = !saving)
-diff --git a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
-index 6897d2e..8db78e0 100644
---- a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
-+++ b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
-@@ -43,7 +43,9 @@ import androidx.compose.material3.SheetValue
- import androidx.compose.material3.Text
- import androidx.compose.material3.rememberModalBottomSheetState
- import androidx.compose.runtime.Composable
-+import androidx.compose.runtime.DisposableEffect
- import androidx.compose.runtime.LaunchedEffect
-+import androidx.compose.runtime.SideEffect
- import androidx.compose.runtime.getValue
- import androidx.compose.runtime.mutableStateOf
- import androidx.compose.runtime.remember
-@@ -51,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
- import androidx.compose.runtime.rememberUpdatedState
- import androidx.compose.runtime.setValue
- import androidx.compose.runtime.snapshotFlow
-+import androidx.compose.runtime.staticCompositionLocalOf
- import androidx.compose.runtime.withFrameNanos
- import androidx.compose.ui.Alignment
- import androidx.compose.ui.Modifier
-@@ -95,13 +98,20 @@ internal class SheetConfirm(
- /** 하단 버튼이 바뀐 뒤 같은 자리를 이어 누른 손가락을 무시하는 시간. */
- private const val SWAP_GUARD_MS = 600L
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/NotificationRow.kt b/android/app/src/main/java/com/openpickle/app/ui/NotificationRow.kt
+index c531623..63ec307 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/NotificationRow.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/NotificationRow.kt
+@@ -44,9 +44,9 @@ internal fun NotificationRow(
+             )
+             Spacer(Modifier.width(10.dp))
+             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+-                Text("앱을 닫아도 알림 받기", style = MaterialTheme.typography.bodyMedium)
++                Text("알림", style = MaterialTheme.typography.bodyMedium)
+                 Text(
+-                    "예약 알림, 승인 요청, 직접 확인, 답변을 폰 알림으로 받습니다.",
++                    "앱을 닫아도 예약 알림, 승인 요청, 직접 확인, 답변을 폰 알림으로 받습니다.",
+                     style = MaterialTheme.typography.bodySmall,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                 )
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/ScheduleListDialog.kt b/android/app/src/main/java/com/openpickle/app/ui/ScheduleListDialog.kt
+index 3d230b8..19883a5 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/ScheduleListDialog.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/ScheduleListDialog.kt
+@@ -76,7 +76,7 @@ private data class ScheduleNotice(val text: String, val isError: Boolean = true)
  
-+/** 지금 열린 시트. 저장하는 중이거나 쓰던 글이 있으면([busy]) 알림을 눌러도 닫지 않는다. */
-+internal class OpenSheet {
-+    var busy = false
+ /** 스케줄 시트. 목록을 보고, 만들고, 고치고, 켜고 끄고, 지우고, 지금 실행한다. */
+ @Composable
+-internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Unit) {
++internal fun ScheduleListDialog(client: ScheduleListClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+     var generation by remember(client) { mutableIntStateOf(0) }
+     var state by remember(client) { mutableStateOf<ScheduleListState?>(null) }
+     var edit by remember { mutableStateOf<ScheduleEdit?>(null) }
+@@ -210,6 +210,7 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Uni
+ 
+     OpenPickleSheet(
+         onDismiss = onDismiss,
++        onBack = onBack,
+         // 고치던 내용이 있으면 바깥을 눌러도 닫지 않는다. 버리려면 취소를 누른다.
+         dismissible = !busy && edit?.changed != true,
+         confirm = edit?.schedule?.takeIf { confirmingDelete }?.let { schedule ->
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/SettingsSheets.kt b/android/app/src/main/java/com/openpickle/app/ui/SettingsSheets.kt
+new file mode 100644
+index 0000000..46b32d4
+--- /dev/null
++++ b/android/app/src/main/java/com/openpickle/app/ui/SettingsSheets.kt
+@@ -0,0 +1,156 @@
++package com.openpickle.app.ui
++
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.HorizontalDivider
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import com.openpickle.app.R
++import com.openpickle.app.data.ChatRecords
++import com.openpickle.app.data.ConnectionSettings
++import com.openpickle.app.data.ConnectorClient
++import com.openpickle.app.data.ConnectorState
++import com.openpickle.app.data.MemoryClient
++import com.openpickle.app.data.MemoryListState
++import com.openpickle.app.data.RuntimeApiClient
++import com.openpickle.app.data.ScheduleListClient
++import com.openpickle.app.data.ScheduleListState
++import com.openpickle.app.data.VaultInputClient
++import com.openpickle.app.data.VaultListClient
++import com.openpickle.app.data.VaultListState
++import com.openpickle.app.ui.theme.LocalOpenPickleColors
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.launch
++import okhttp3.OkHttpClient
++
++/** 설정과 거기서 여는 화면. */
++internal enum class SettingsPage { Home, Schedules, Memories, Google, Vault, Conversation, Server }
++
++/** 설정의 줄마다 보일 지금 상태. 아직 모르거나 읽지 못했으면 null 이고 아무것도 보이지 않는다. */
++internal class SettingsStatus {
++    var schedules by mutableStateOf<String?>(null)
++    var memories by mutableStateOf<String?>(null)
++    var google by mutableStateOf<String?>(null)
++    var vault by mutableStateOf<String?>(null)
++    var server by mutableStateOf<String?>(null)
 +}
 +
-+internal val LocalOpenSheet = staticCompositionLocalOf { OpenSheet() }
++private fun countText(count: Int) = if (count == 0) "없음" else "${count}개"
 +
- /** 시트가 열린 것으로 기억될 때까지 여는 횟수. 창의 높이가 0이면 몇 번을 열어도 그렇게 되지 않아 끝을 둔다. */
- private const val OPEN_TRIES = 5
- 
- /**
++internal fun ScheduleListState.statusText(): String? = (this as? ScheduleListState.Available)?.let { countText(it.items.size) }
++
++internal fun MemoryListState.statusText(): String? = (this as? MemoryListState.Available)?.let { countText(it.items.size) }
++
++internal fun VaultListState.statusText(): String? = when (this) {
++    is VaultListState.Available -> countText(items.size)
++    VaultListState.Disabled -> "쓸 수 없음"
++    else -> null
++}
++
++internal fun ConnectorState.statusText(): String? = (this as? ConnectorState.Available)?.google?.run {
++    when {
++        !configured -> "쓸 수 없음"
++        !connected -> "연결 안 됨"
++        missingScopes.isNotEmpty() -> "권한 부족"
++        else -> "연결됨"
++    }
++}
++
++/** 다른 줄의 상태를 읽어 보고 서버에 닿는지 안다. */
++internal fun ScheduleListState.serverText(): String? = when (this) {
++    is ScheduleListState.Available, ScheduleListState.Unsupported -> "연결됨"
++    ScheduleListState.SignInRequired -> "토큰 확인 필요"
++    ScheduleListState.Unavailable -> "연결 안 됨"
++    ScheduleListState.InsecureConnection -> null
++}
++
++/**
++ * 설정과 거기서 여는 시트. 한 번에 하나([page])만 보인다. 안쪽 시트에서 뒤로 가면 설정으로, 바깥을 누르면 채팅으로 간다.
++ * 아직 연결하지 않았으면([saved] 가 null) 서버 연결만 보인다.
++ */
++@Composable
++internal fun SettingsSheets(
++    page: SettingsPage,
++    saved: ConnectionSettings?,
++    onOpen: (SettingsPage?) -> Unit,
++    onSave: (ConnectionSettings) -> Unit,
++    onConversationDeleted: () -> Unit,
++    notificationRow: @Composable () -> Unit,
++) {
++    val close = { onOpen(null) }
++    if (saved == null) {
++        ConnectionSettingsDialog(null, onSave, onBack = close, onDismiss = close)
++        return
++    }
++    val back = { onOpen(SettingsPage.Home) }
++    val http = remember { OkHttpClient() }
++    val schedules = remember(saved) { ScheduleListClient(saved, http) }
++    val memories = remember(saved) { MemoryClient(saved, http) }
++    val google = remember(saved) { ConnectorClient(saved, http) }
++    val vault = remember(saved) { VaultListClient(saved, http) }
++    val status = remember(saved) { SettingsStatus() }
++    when (page) {
++        SettingsPage.Home -> {
++            LaunchedEffect(status) {
++                coroutineScope {
++                    launch {
++                        val listed = schedules.list()
++                        status.schedules = listed.statusText()
++                        status.server = listed.serverText()
++                    }
++                    launch { status.memories = memories.list().statusText() }
++                    launch { status.google = google.google().statusText() }
++                    launch { status.vault = vault.list().statusText() }
++                }
++            }
++            SettingsSheet(status, notificationRow, onOpen, close)
++        }
++        SettingsPage.Schedules -> ScheduleListDialog(schedules, back, close)
++        SettingsPage.Memories -> MemorySheet(memories, back, close)
++        SettingsPage.Google -> GoogleSheet(google, back, close)
++        SettingsPage.Vault -> {
++            val input = remember(saved) { VaultInputClient(saved.runtimeUrl, saved.apiToken) }
++            VaultSheet(vault, input, back, close)
++        }
++        SettingsPage.Conversation -> {
++            val context = LocalContext.current
++            val records = remember(saved) { ChatRecords(context, RuntimeApiClient(saved.runtimeUrl, saved.apiToken)) }
++            ConversationSheet(records, onConversationDeleted, back, close)
++        }
++        SettingsPage.Server -> ConnectionSettingsDialog(saved, onSave, back, close)
++    }
++}
++
++@Composable
++private fun SettingsSheet(
++    status: SettingsStatus,
++    notificationRow: @Composable () -> Unit,
++    onOpen: (SettingsPage) -> Unit,
++    onDismiss: () -> Unit,
++) {
++    OpenPickleSheet(
++        onDismiss = onDismiss,
++        actions = { close -> SecondaryButton("닫기", close, Modifier.weight(1f)) },
++    ) {
++        SheetTitle("설정", Modifier.padding(bottom = 6.dp))
++        notificationRow()
++        SettingsRow(R.drawable.ic_clock, "스케줄", "정해 둔 때에 알아서 할 일", status.schedules) { onOpen(SettingsPage.Schedules) }
++        SettingsRow(R.drawable.ic_memory, "기억", "비서가 기억하는 나에 대한 것", status.memories) { onOpen(SettingsPage.Memories) }
++        SettingsRow(R.drawable.ic_link, "Google 연결", "일정, 메일, 할 일", status.google) { onOpen(SettingsPage.Google) }
++        SettingsRow(R.drawable.ic_lock, "볼트", "비밀번호, 카드, 주소", status.vault) { onOpen(SettingsPage.Vault) }
++        SettingsRow(R.drawable.ic_chat, "대화", "내보내기, 모두 지우기", null) { onOpen(SettingsPage.Conversation) }
++        SettingsRow(R.drawable.ic_server, "서버 연결", "서버 주소와 토큰", status.server) { onOpen(SettingsPage.Server) }
++    }
++}
++
++@Composable
++private fun SettingsRow(icon: Int, title: String, hint: String, status: String?, onClick: () -> Unit) {
++    HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
++    SheetLinkRow(icon, title, onClick, hint = hint, status = status)
++}
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
+index 8db78e0..1fd8057 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt
+@@ -112,6 +112,7 @@ private const val OPEN_TRIES = 5
   * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. [confirm] 이 있으면 본문이 길어도 보이도록
   * 하단 액션 자리에서 묻고, 뒤로 가기는 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로
-- * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다.
-+ * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다. [unsaved] 는 닫으면 사라질 글이 있는지다.
+  * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다. [unsaved] 는 닫으면 사라질 글이 있는지다.
++ * 뒤로 가기와 하단의 닫기 버튼은 [onBack] 을, 바깥을 누르거나 끌어내리는 것은 [onDismiss] 를 부른다.
   *
   * material3 1.3.1은 뒤로 가기 허용 여부를 시트를 만들 때 읽은 값으로 굳힌다. 저장 중에만 닫기를
   * 막아야 하므로 시트 자체의 뒤로 가기는 끄고, 시트 창 안의 BackHandler가 현재 값을 확인한다.
-@@ -111,6 +121,7 @@ private const val OPEN_TRIES = 5
+@@ -120,6 +121,7 @@ private const val OPEN_TRIES = 5
+ @Composable
  internal fun OpenPickleSheet(
      onDismiss: () -> Unit,
++    onBack: () -> Unit = onDismiss,
      dismissible: Boolean = true,
-+    unsaved: Boolean = false,
+     unsaved: Boolean = false,
      securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
-     confirm: SheetConfirm? = null,
-     actions: @Composable RowScope.(close: () -> Unit) -> Unit,
-@@ -118,6 +129,9 @@ internal fun OpenPickleSheet(
- ) {
-     val extras = LocalOpenPickleColors.current
-     val scope = rememberCoroutineScope()
-+    val openSheet = LocalOpenSheet.current
-+    SideEffect { openSheet.busy = !dismissible || unsaved }
-+    DisposableEffect(openSheet) { onDispose { openSheet.busy = false } }
+@@ -134,6 +136,7 @@ internal fun OpenPickleSheet(
+     DisposableEffect(openSheet) { onDispose { openSheet.busy = false } }
      val canDismiss by rememberUpdatedState(dismissible)
      val currentOnDismiss by rememberUpdatedState(onDismiss)
++    val currentOnBack by rememberUpdatedState(onBack)
      // 닫기 시작했으면 그 뒤에 저장이 시작돼도 끝까지 닫는다. 그때 막으면 시트는 이미 화면 밖이라 빈 창만 앱을 덮는다.
-diff --git a/android/app/src/main/java/com/openpickle/app/ui/VaultInputDialog.kt b/android/app/src/main/java/com/openpickle/app/ui/VaultInputDialog.kt
-index 9ada97b..ccb1833 100644
---- a/android/app/src/main/java/com/openpickle/app/ui/VaultInputDialog.kt
-+++ b/android/app/src/main/java/com/openpickle/app/ui/VaultInputDialog.kt
-@@ -79,6 +79,7 @@ internal fun VaultInputDialog(client: VaultInputClient, onDismiss: () -> Unit) {
+     val confirmValueChange = remember {
+         var closing = false
+@@ -156,7 +159,7 @@ internal fun OpenPickleSheet(
+     }
+     val close: () -> Unit = {
+         if (canDismiss) {
+-            scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnDismiss() }
++            scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnBack() }
+         }
+     }
+ 
+@@ -387,19 +390,39 @@ internal fun SheetField(
+     )
+ }
+ 
+-/** 구분선 사이에 놓는 48dp 이동 행. */
++/** 구분선 사이에 놓는 48dp 이동 행. [hint] 는 무엇이 있는 곳인지, [status] 는 지금 어떤지다. */
+ @Composable
+-internal fun SheetLinkRow(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
++internal fun SheetLinkRow(
++    @DrawableRes icon: Int,
++    text: String,
++    onClick: () -> Unit,
++    hint: String? = null,
++    status: String? = null,
++    enabled: Boolean = true,
++) {
+     Row(
+         modifier = Modifier
+             .fillMaxWidth()
+             .heightIn(min = 48.dp)
+-            .clickable(role = Role.Button, onClick = onClick),
++            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+         verticalAlignment = Alignment.CenterVertically,
+     ) {
+         Icon(painterResource(icon), null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+         Spacer(Modifier.width(10.dp))
+-        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
++        Column(Modifier.weight(1f).padding(vertical = if (hint == null) 0.dp else 8.dp)) {
++            Text(text, style = MaterialTheme.typography.bodyMedium)
++            hint?.let {
++                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
++            }
++        }
++        status?.let {
++            Text(
++                it,
++                Modifier.padding(start = 10.dp, end = 4.dp),
++                style = MaterialTheme.typography.bodySmall.tabular(),
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++        }
+         Icon(
+             painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp),
+             tint = LocalOpenPickleColors.current.minor,
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/VaultSheet.kt b/android/app/src/main/java/com/openpickle/app/ui/VaultSheet.kt
+index c020fd7..de7b95c 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/VaultSheet.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/VaultSheet.kt
+@@ -43,7 +43,7 @@ private fun VaultItem.createdText(now: ZonedDateTime): String = momentText(creat
+ 
+ /** 볼트 시트. 저장한 항목을 보고 지운다. 값은 서버가 돌려주지 않는다. 추가는 [VaultInputDialog] 에서 한다. */
+ @Composable
+-internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDismiss: () -> Unit) {
++internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+     var generation by remember(client) { mutableIntStateOf(0) }
+     var state by remember(client, generation) { mutableStateOf<VaultListState?>(null) }
+     var adding by remember { mutableStateOf(false) }
+@@ -89,6 +89,7 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDism
+ 
      OpenPickleSheet(
          onDismiss = onDismiss,
-         dismissible = !saving,
-+        unsaved = result != VaultSave.Saved && (label.isNotEmpty() || hosts.isNotEmpty() || fields.values.any { it.isNotEmpty() }),
++        onBack = onBack,
+         dismissible = !busy,
          securePolicy = SecureFlagPolicy.SecureOn,
-         actions = { close ->
-             SecondaryButton("닫기", close, Modifier.weight(1f), enabled = !saving)
+         confirm = deleting?.let { item ->
+diff --git a/android/app/src/main/res/drawable/ic_chat.xml b/android/app/src/main/res/drawable/ic_chat.xml
+new file mode 100644
+index 0000000..8a2cbc0
+--- /dev/null
++++ b/android/app/src/main/res/drawable/ic_chat.xml
+@@ -0,0 +1,12 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6,4.5 H18 A2.5,2.5 0 0,1 20.5,7 V14 A2.5,2.5 0 0,1 18,16.5 H11.5 L7,20.2 V16.5 H6 A2.5,2.5 0 0,1 3.5,14 V7 A2.5,2.5 0 0,1 6,4.5 Z"
++        android:strokeColor="#FF000000"
++        android:strokeWidth="1.7"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++</vector>
+diff --git a/android/app/src/main/res/drawable/ic_server.xml b/android/app/src/main/res/drawable/ic_server.xml
+new file mode 100644
+index 0000000..151c441
+--- /dev/null
++++ b/android/app/src/main/res/drawable/ic_server.xml
+@@ -0,0 +1,24 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:pathData="M6,4 H18 A2,2 0 0,1 20,6 V9 A2,2 0 0,1 18,11 H6 A2,2 0 0,1 4,9 V6 A2,2 0 0,1 6,4 Z"
++        android:strokeColor="#FF000000"
++        android:strokeWidth="1.7"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++    <path
++        android:pathData="M6,13 H18 A2,2 0 0,1 20,15 V18 A2,2 0 0,1 18,20 H6 A2,2 0 0,1 4,18 V15 A2,2 0 0,1 6,13 Z"
++        android:strokeColor="#FF000000"
++        android:strokeWidth="1.7"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++    <path
++        android:pathData="M7.5,7.5 H8 M7.5,16.5 H8"
++        android:strokeColor="#FF000000"
++        android:strokeWidth="1.7"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++</vector>
