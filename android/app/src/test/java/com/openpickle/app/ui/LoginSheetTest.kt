@@ -143,6 +143,30 @@ class LoginSheetTest {
     }
 
     @Test
+    fun `사이트가 빈 카드에는 사이트도 적어 저장만 한다`() {
+        val logins = open(login.copy(site = null, host = null, action = null))
+        reply = """{"id":"lgn_1","site":"github.com","host":null,"status":"saved","log_in":false,"expires_at":"$expires"}"""
+        compose.onAllNodesWithText("저장하지 않고 직접 로그인").assertCountEquals(0)
+        compose.onNodeWithText("Google로 계속하기는 막힙니다. 그 사이트의 아이디와 비밀번호를 적어 주세요.").assertExists()
+        field("아이디 또는 이메일").performTextInput("fixture-user")
+        field("비밀번호").performTextInput("fixture-password")
+        button("저장만 하기").assertIsNotEnabled()
+        field("사이트 주소").performTextInput(" github.com ")
+        button("저장만 하기").press()
+        compose.waitUntil(5_000) { logins.opened == null }
+        assertEquals(
+            Json.parseToJsonElement("""{"site":"github.com","username":"fixture-user","password":"fixture-password","log_in":false}"""),
+            Json.parseToJsonElement(sent.single().substringAfter(" ")),
+        )
+    }
+
+    @Test
+    fun `Google 에 로그인할 때는 Google 로 계속하지 말라고 적지 않는다`() {
+        open(login.copy(site = "google.com", host = "accounts.google.com"))
+        compose.onAllNodesWithText("Google로 계속하기", substring = true).assertCountEquals(0)
+    }
+
+    @Test
     fun `값을 적지 않아도 직접 로그인할 수 있다`() {
         open(login)
         button("저장하지 않고 직접 로그인").press()

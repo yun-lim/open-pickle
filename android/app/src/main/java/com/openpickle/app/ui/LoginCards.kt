@@ -124,9 +124,9 @@ internal class LoginCards(
     }
 
     /** 스스로 다시 보내지 않는다. 끝나지 않았으면 그 까닭을 돌려준다. */
-    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean): String? = settle(
+    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean, site: String? = null): String? = settle(
         login,
-        client.save(login.id, username, password, logIn),
+        client.save(login.id, username, password, logIn, site),
         untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
     )
 
@@ -140,7 +140,7 @@ internal class LoginCards(
             LoginReply.Ended -> remove(login.id, ENDED)
             LoginReply.SignInRequired -> return "서버 연결 인증을 확인하세요."
             LoginReply.InsecureConnection -> return "HTTPS 서버 연결이 필요합니다."
-            LoginReply.Rejected -> return "저장하지 못했습니다. 적은 값을 확인하세요."
+            is LoginReply.Rejected -> return reply.message ?: "저장하지 못했습니다. 적은 값을 확인하세요."
             LoginReply.Unconfirmed -> return untold
         }
         return null
@@ -209,7 +209,11 @@ internal fun LoginCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(13.dp), tint = quiet)
             Text(
-                if (login.itemLabel == null) "로그인 필요" else "저장한 로그인 고치기",
+                when {
+                    login.itemLabel != null -> "저장한 로그인 고치기"
+                    login.site == null -> "로그인 저장"
+                    else -> "로그인 필요"
+                },
                 Modifier.weight(1f).padding(horizontal = 5.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
@@ -218,6 +222,7 @@ internal fun LoginCard(
             RemainingTime(remaining)
         }
         SiteLines(login, Modifier.padding(top = 4.dp))
+        NoGoogleLogin(login)
         if (others > 0) {
             Text(
                 "이 밖에 ${others}건이 더 기다리고 있습니다.",
@@ -236,6 +241,10 @@ internal fun LoginCard(
 /** 사이트와 지금 열린 주소. rn 과 m, l 과 1 이 달라 보이도록 글자마다 폭이 같은 글꼴로 적는다. */
 @Composable
 private fun SiteLines(login: LoginRequest, modifier: Modifier = Modifier) = Column(modifier) {
+    if (login.site == null) {
+        Text("어느 사이트의 로그인인지도 적어 주세요", style = MaterialTheme.typography.titleMedium)
+        return@Column
+    }
     val mono = FontFamily.Monospace
     Text(login.site, style = MaterialTheme.typography.titleMedium.copy(fontFamily = mono))
     if (login.host != login.site) {
@@ -249,6 +258,18 @@ private fun SiteLines(login: LoginRequest, modifier: Modifier = Modifier) = Colu
     login.caution?.let { Notice(it, MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp)) }
 }
 
+/** Google 은 서버의 브라우저에서 로그인을 막는다. 다른 사이트에 Google 계정으로 들어가던 사용자가 헛걸음하지 않게 한다. */
+@Composable
+private fun NoGoogleLogin(login: LoginRequest) {
+    if (login.site == "google.com") return
+    Text(
+        "Google로 계속하기는 막힙니다. 그 사이트의 아이디와 비밀번호를 적어 주세요.",
+        Modifier.padding(top = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** 연 로그인 카드. 연 것이 없으면 아무것도 그리지 않는다. */
 @Composable
 internal fun LoginSheet(logins: LoginCards) {
@@ -260,6 +281,7 @@ internal fun LoginSheet(logins: LoginCards) {
 private fun LoginInput(login: LoginRequest, logins: LoginCards) {
     val scope = rememberCoroutineScope()
     // 저장된 화면 상태에 비밀이 남지 않게 rememberSaveable 을 쓰지 않는다.
+    var site by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf<String?>(null) }
@@ -267,7 +289,7 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
     val fixing = login.itemLabel != null
     val remaining = remainingTime(login.expiresAt)
     val open = sending == null && remaining != null && logins.client.secure
-    val filled = password.isNotEmpty() && (fixing || username.isNotBlank())
+    val filled = password.isNotEmpty() && (fixing || username.isNotBlank()) && (login.site != null || site.isNotBlank())
 
     fun send(what: String, request: suspend () -> String?) {
         if (sending != null) return
@@ -283,22 +305,20 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
     }
 
     fun save(logIn: Boolean) = send(if (logIn) LOG_IN else SAVE_ONLY) {
-        logins.save(login, username.trim(), password, logIn)
+        logins.save(login, username.trim(), password, logIn, site.trim().takeIf { login.site == null })
     }
 
     OpenPickleSheet(
         onDismiss = logins::close,
         dismissible = sending == null,
-        unsaved = username.isNotEmpty() || password.isNotEmpty(),
+        unsaved = site.isNotEmpty() || username.isNotEmpty() || password.isNotEmpty(),
         securePolicy = SecureFlagPolicy.SecureOn,
         actions = { close ->
-            if (login.action == null) {
-                SecondaryButton("닫기", close, Modifier.weight(1f), sending == null)
-                PrimaryButton(label(SAVE_ONLY, sending), { save(false) }, Modifier.weight(1.45f), open && filled)
-            } else {
-                SecondaryButton(label(SAVE_ONLY, sending), { save(false) }, Modifier.weight(1f), open && filled)
-                PrimaryButton(label(LOG_IN, sending), { save(true) }, Modifier.weight(1.45f), open && filled)
-            }
+            val logIn = login.action != null
+            SecondaryButton("닫기", close, Modifier.weight(1f), sending == null)
+            PrimaryButton(
+                label(if (logIn) LOG_IN else SAVE_ONLY, sending), { save(logIn) }, Modifier.weight(1.45f), open && filled,
+            )
         },
     ) {
         // 시트는 창이 따로라 입력 칸이 있는 곳에서 복사와 붙여넣기를 막는다.
@@ -313,6 +333,7 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                NoGoogleLogin(login)
                 when {
                     !logins.client.secure -> Notice(
                         "서버를 HTTPS로 설정해야 저장할 수 있습니다.", MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp),
@@ -320,6 +341,17 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                     remaining == null -> Notice(ENDED, MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp))
                 }
                 Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    if (login.site == null) {
+                        SheetField(
+                            value = site,
+                            onValueChange = { site = it.take(2_000) },
+                            label = "사이트 주소",
+                            modifier = noClipboardWrites,
+                            placeholder = "github.com",
+                            enabled = open,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                        )
+                    }
                     SheetField(
                         value = username,
                         onValueChange = { username = it.take(8_000) },
@@ -347,12 +379,19 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                     )
                     problem?.let { SheetNotice(it, isError = true) }
                 }
-                PlainTextButton(
-                    if (sending == DIRECT) "알리는 중…" else DIRECT,
-                    { send(DIRECT) { logins.finish(login, direct = true) } },
-                    Modifier.padding(top = 4.dp).offset(x = (-10).dp),
-                    enabled = sending == null && remaining != null,
-                )
+                Column(Modifier.padding(top = 4.dp).offset(x = (-10).dp)) {
+                    if (login.action != null) {
+                        PlainTextButton(label(SAVE_ONLY, sending), { save(false) }, enabled = open && filled)
+                    }
+                    // 사이트가 비어 있으면 열어 둔 화면도 없다.
+                    if (login.site != null) {
+                        PlainTextButton(
+                            if (sending == DIRECT) "알리는 중…" else DIRECT,
+                            { send(DIRECT) { logins.finish(login, direct = true) } },
+                            enabled = sending == null && remaining != null,
+                        )
+                    }
+                }
             }
         }
     }

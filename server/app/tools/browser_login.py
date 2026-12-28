@@ -1,5 +1,6 @@
 """로그인이 필요한 사이트에서 멈추고, 사용자가 아이디와 비밀번호만 적는 카드를 띄운다 (browser_ask_login).
 
+- 이야기하던 사이트 없이 "볼트 열어" 라고만 하면 사이트가 빈 카드를 띄운다(vault_ask_login). 사이트도 사용자가 적고, 저장만 한다.
 - 카드의 사이트는 서버가 지금 열린 페이지의 주소로 정한다. 이 툴에는 사이트나 카드의 글을 적는 인자가 없다.
 - 사용자가 적은 값은 볼트 API 로 바로 와서 암호화된다. 모델, 대화, 로그, 감사 로그, 알림에는 남지 않는다.
 - 카드에는 어느 칸에 넣고 무엇을 누르는지도 적는다. 사용자가 '저장하고 로그인' 을 고르면 그것이 승인이다. 주소, 칸, 버튼이
@@ -35,11 +36,12 @@ from .browser_session import (
 )
 from .browser_worker import is_domain_allowed
 from .registry import Tool, ToolError, ToolUnsure
-from .sites import caution, registrable
+from .sites import caution, registrable, typed_site
 
 logger = logging.getLogger("open_pickle.browser")
 
 ASK_LOGIN = "browser_ask_login"
+ASK_ANY_LOGIN = "vault_ask_login"
 DIRECT = "로그인 버튼까지 눌러 로그인해 주세요"
 LOGGED_IN = (
     "사용자가 로그인을 볼트에 저장했고, 카드에 적은 대로 넣고 눌렀습니다. 아래 화면에서 로그인됐는지 확인하고 이어 가세요. 아이디나 "
@@ -48,6 +50,10 @@ LOGGED_IN = (
 SAVED = (
     "사용자가 로그인을 볼트에 저장했습니다. 아직 칸에 넣지 않았습니다. 이어서 로그인해야 하면 아래 화면을 보고 이 item_id 와 "
     "item_label 의 username, password 를 browser_act 의 fill_vault 로 넣으세요"
+)
+SAVED_ANY = (
+    "사용자가 사이트를 직접 적어 로그인을 볼트에 저장했습니다. 저장했다고 짧게 알리고, 앞서 그 사이트에서 하려던 일이 있을 때만 "
+    "browser_visit 으로 로그인 화면을 열어 이어 가세요"
 )
 CHANGED = f"그사이 화면이 바뀌어 카드에 적은 대로 하지 않았습니다. {SAVED}"
 NOT_AGAIN = "이번 답에서는 다시 묻지 말고, 로그인 없이 할 수 있는 만큼 답하세요"
@@ -99,6 +105,8 @@ class LoginRequests:
         # 카드를 띄울 때와 끝날 때 부른다.
         self._announce = announce
         self._logins: dict[str, _Login] = {}
+        # 사이트가 빈 카드를 닫은 태스크. 그 답에서는 다시 띄우지 않는다.
+        self._refused: str | None = None
 
     # --- 모델 쪽: 카드를 띄우고 기다린다 ---
 
@@ -138,6 +146,30 @@ class LoginRequests:
             raise ToolError(
                 f"로그인은 볼트에 저장했지만({saved}) 화면을 읽지 못했습니다. browser_visit 으로 로그인 화면을 다시 여세요"
             ) from None
+
+    async def ask_any(self, arguments: dict[str, Any]) -> str:
+        task_id = browser_task_id.get() or ""
+        if self._refused == task_id:
+            raise ToolError(CANCELED)
+        login = _Login(self._info(), None, [], [], "")
+        if await self._wait(login) != "saved":
+            self._refused = task_id
+            raise ToolError(EXPIRED if login.info.status == "expired" else CANCELED)
+        saved = {"item_id": login.item.id, "item_label": login.item.label}
+        return json.dumps({"login": SAVED_ANY, **saved}, ensure_ascii=False)
+
+    @staticmethod
+    def _info(**card: Any) -> s.LoginRequest:
+        now = utcnow()
+        return s.LoginRequest(
+            id=new_id("lgn"),
+            conversation_id=browser_conversation_id.get() or "",
+            task_id=browser_task_id.get() or "",
+            status="waiting",
+            created_at=now,
+            expires_at=now + timedelta(seconds=WAIT_SECONDS),
+            **card,
+        )
 
     @staticmethod
     def _urls(session: Session, plan: list[tuple[Step, Element]]) -> list[str]:
@@ -188,11 +220,7 @@ class LoginRequests:
         moved = item is not None and item.login_host not in (None, host)
         names = ", ".join(_quoted(element.name) for _, element in fills)
         press = "에서 Enter 를" if last.action == "enter" else "을(를)"
-        now = utcnow()
-        info = s.LoginRequest(
-            id=new_id("lgn"),
-            conversation_id=browser_conversation_id.get() or "",
-            task_id=browser_task_id.get() or "",
+        info = self._info(
             site=site,
             host=host,
             caution=f"저장한 곳({item.login_host})과 다른 주소입니다"
@@ -200,9 +228,6 @@ class LoginRequests:
             else caution(host, site, [d for saved in logins for d in saved.domains]),
             action=None if moved else f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다",
             item_label=item.label if item else None,
-            status="waiting",
-            created_at=now,
-            expires_at=now + timedelta(seconds=WAIT_SECONDS),
         )
         steps = [step for step, _ in plan]
         return _Login(info, item, steps, self._urls(session, plan), session.site), plan
@@ -280,21 +305,33 @@ class LoginRequests:
             elif "username" not in fields:
                 raise LoginError(422, "아이디를 적어 주세요")
             else:
-                site = login.info.site
+                site = login.info.site or await self._typed(values.site)
                 item = await self._vault.add(
                     s.VaultItemCreate(kind="login", label=site, domains=[site], fields=fields),
                     login_host=login.info.host,
                 )
+                login.info.site = site
             login.item = item
             login.info.log_in = values.log_in and login.info.action is not None
             self._set(login, "saved")
         await self._announce(login.info)
         return login.info
 
+    async def _typed(self, text: str | None) -> str:
+        """사이트가 빈 카드에 사용자가 적은 주소의 도메인."""
+        site = typed_site(text or "")
+        if site is None:
+            raise LoginError(422, "사이트를 github.com 처럼 주소로 적어 주세요")
+        if any(item.kind == "login" and is_domain_allowed(site, item.domains) for item in await self._vault.list()):
+            raise LoginError(422, f"{site} 의 로그인은 이미 저장돼 있습니다. 볼트에서 고쳐 주세요")
+        return site
+
     async def finish(
         self, login_id: str, result: Literal["direct", "canceled"]
     ) -> s.LoginRequest:
         login = self._find(login_id)
+        if result == "direct" and not login.urls:
+            raise LoginError(422, "열어 둔 로그인 화면이 없습니다")
         await self._end(login, result)
         if login.info.status != result:
             raise LoginError(409, "이미 끝난 카드입니다")
@@ -340,11 +377,25 @@ class LoginRequests:
                 ),
                 s.RiskLevel.LOW,
                 self.ask,
-                title="로그인 저장 카드 띄우기",
+                title="로그인 저장",
                 # 사용자가 로그인을 저장했거나 그 사이트에 로그인했다.
                 changes=True,
                 returns_untrusted=True,
                 returns_screen=True,
                 waits_for_user=True,
-            )
+            ),
+            Tool(
+                ToolSpec(
+                    ASK_ANY_LOGIN,
+                    "사용자가 '볼트', '볼트 열어', '로그인 저장할래' 처럼 말했고 이야기하던 사이트가 없을 때, 사이트까지 사용자가 적는 "
+                    "로그인 저장 카드를 띄운다. 어느 사이트인지 되묻지 않고 바로 부른다. 사이트를 알면 이 툴 대신 browser_visit 으로 그 "
+                    "로그인 화면을 열고 browser_ask_login 을 부른다.",
+                    {"type": "object", "properties": {}},
+                ),
+                s.RiskLevel.LOW,
+                self.ask_any,
+                title="로그인 저장",
+                changes=True,
+                waits_for_user=True,
+            ),
         ]

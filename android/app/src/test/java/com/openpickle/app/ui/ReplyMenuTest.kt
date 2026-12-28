@@ -9,10 +9,18 @@ import android.widget.PopupMenu
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -132,6 +140,41 @@ class ReplyMenuTest {
     fun `답장할 수 없는 글에는 원래 메뉴가 뜬다`() {
         select(null)
         compose.runOnIdle { assertEquals(null, view.titles()) }
+    }
+
+    /** 화면 읽기 프로그램이 읽는 말. 설명이 있으면 글 대신 읽고, 묶인 것은 안에 있는 것까지 읽는다. */
+    private fun SemanticsNode.spoken(): List<String> =
+        ((config.getOrNull(SemanticsProperties.ContentDescription) ?: config.getOrNull(SemanticsProperties.Text)?.map { it.text }).orEmpty() +
+            children.flatMap { it.spoken() }).filter { it.isNotEmpty() }
+
+    @Test
+    fun `답은 보이는 순서로 읽히고 어느 조각에서나 답장한다`() {
+        val answer = "두 건입니다.\n> 홍**님\n\n| 받는 분 | 도착 | 비고 |\n|---|---|---|\n| 김** | 12월 29일 | |\n\n끝입니다."
+        compose.setContent {
+            OpenPickleTheme { BubbleRow(ChatBubble("a", false, answer), onReply = { done += "답장" }) }
+        }
+        val read = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).fetchSemanticsNodes()
+        assertEquals(
+            listOf("두 건입니다.", "홍**님", "받는 분, 도착, 비고", "받는 분 김**, 도착 12월 29일", "끝입니다."),
+            read.map { node ->
+                compose.onNode(SemanticsMatcher("${node.id}") { it.id == node.id }, useUnmergedTree = true).fetchSemanticsNode().spoken().joinToString()
+            },
+        )
+        compose.runOnIdle { read.forEach { it.config[SemanticsActions.CustomActions].single().action() } }
+        assertEquals(read.map { "답장" }, done)
+    }
+
+    @Test
+    fun `답장 동작이 바뀌면 바뀐 것을 부른다`() {
+        var turn by mutableIntStateOf(1)
+        compose.setContent {
+            val now = turn
+            OpenPickleTheme { BubbleRow(ChatBubble("a", false, "답"), onReply = { done += "답장 $now" }) }
+        }
+        compose.runOnIdle { turn = 2 }
+        val actions = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).fetchSemanticsNode().config
+        compose.runOnIdle { actions[SemanticsActions.CustomActions].single().action() }
+        assertEquals(listOf("답장 2"), done)
     }
 
     @Test

@@ -24,6 +24,13 @@ M = [
  ("고친 항목의 옛 값을 잊음", V, "            if item_id in updated:", "            if False:"),
  ("없는 필드를 받음", V, "        if not set(fields) <= required | optional:", "        if False:"),
  ("고치면 나머지 값이 사라짐", V, "        values = {} if required <= set(fields) else self._decrypt(record)\n", "        values = {}\n"),
+ ("저장한 뒤 다시 보내면 덮어씀", L, '            if login.info.status == "saved":\n                return login.info\n', '            if False:\n                pass\n'),
+ ("빈 카드의 사이트를 그대로 믿음", L, "                site = login.info.site or await self._typed(values.site)", "                site = login.info.site or values.site or 'example.com'"),
+ ("앱이 보낸 사이트로 바꿈", L, "                site = login.info.site or await self._typed(values.site)", "                site = values.site or login.info.site"),
+ ("이미 저장한 사이트를 또 받음", L, "        if any(item.kind == \"login\" and is_domain_allowed(site, item.domains) for item in await self._vault.list()):", "        if False:"),
+ ("빈 카드에서 직접 로그인을 받음", L, '        if result == "direct" and not login.urls:', "        if False:"),
+ ("닫은 빈 카드를 또 띄움", L, "        if self._refused == task_id:", "        if False:"),
+ ("이메일을 사이트로 봄", S, 'None if "@" in address.netloc else registrable(host)', "registrable(host)"),
 ]
 SHARD = int(sys.argv[1]); bad = 0
 for name, path, old, new in [("그대로", L, "", "")][:SHARD == 0] + M[SHARD::6]:
