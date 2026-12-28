@@ -18,6 +18,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
 
 from .. import schemas as s
 from ..router import ToolSpec
@@ -26,12 +27,14 @@ from ..vault import Vault
 from .browser_handover import MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers
 from .browser_session import (
     MAX_STEPS,
+    RISKY_ADDRESS,
     RISKY_LINK,
     BrowserSessions,
     Element,
     Session,
     Step,
     _host,
+    _words,
     browser_conversation_id,
     browser_task_id,
 )
@@ -70,6 +73,18 @@ NO_CARD = (
     "알리고, 로그인할 사이트가 있으면 말해 달라고 하세요"
 )
 HAND_OVER = "browser_ask_user 로 화면을 넘기세요"
+# 누를 것의 폼이 보내는 주소와, Enter 를 누르면 눌릴 버튼의 이름. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
+PRESSES_JS = """
+el => {
+  const form = el.form, root = form ?? el.getRootNode();
+  let buttons = [...(form?.elements ?? []), ...(form?.querySelectorAll('input[type=image]') ?? [])];
+  buttons = buttons.filter(b => ['submit', 'image'].includes(b.type));
+  if (!buttons.length) buttons = [...root.querySelectorAll('button, [role=button], input[type=button]')];
+  const name = b => [b.innerText, b.value, b.getAttribute('aria-label'), b.title, b.alt].join(' ');
+  const action = el.getAttribute('formaction') ?? form?.getAttribute('action') ?? '';
+  return {action: URL.canParse(action, document.baseURI) ? new URL(action, document.baseURI).href : '', buttons: buttons.map(name)};
+}
+"""
 FILLS = {"username": "field", "password": "password"}
 NAME_MAX_CHARS = 40
 
@@ -236,8 +251,7 @@ class LoginRequests:
         item, logins = await self._saved(host, arguments.get("item_id"))
         # 다른 가게나 다른 사람의 하위 도메인일 수 있다. 저장만 하고, 넣을 때 다시 승인을 받는다.
         moved = item is not None and item.login_host not in (None, host)
-        # '회원 탈퇴' 같은 버튼을 '저장하고 로그인' 으로 누르게 하지 않는다.
-        only_save = moved or RISKY_LINK.search(pressed.name) is not None
+        only_save = moved or await self._does_more(last, pressed)
         names = ", ".join(_quoted(element.name) for _, element in fills)
         press = "에서 Enter 를" if last.action == "enter" else "을(를)"
         info = self._info(
@@ -251,6 +265,15 @@ class LoginRequests:
         )
         steps = [step for step, _ in plan]
         return _Login(info, item, steps, self._urls(session, plan), session.site), plan
+
+    @staticmethod
+    async def _does_more(last: Step, pressed: Element) -> bool:
+        """'회원 탈퇴' 처럼 로그인이 아닌 일일 수 있는지. 그런 것을 '저장하고 로그인' 으로 누르게 하지 않는다."""
+        found = await pressed.handle.evaluate(PRESSES_JS)
+        names = [pressed.name, *(found["buttons"] if last.action == "enter" else [])]
+        # ? 뒤에는 로그인한 다음에 갈 주소가 있기도 하다.
+        paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, found["action"])]
+        return any(map(RISKY_LINK.search, names)) or any(map(RISKY_ADDRESS.search, paths))
 
     async def _saved(self, host: str, item_id: Any) -> tuple[s.VaultItem | None, list[s.VaultItem]]:
         """고칠 항목과, 저장해 둔 모든 로그인. 이 화면에 넣을 수 있는 것이 있으면 새로 저장하지 않는다."""

@@ -391,6 +391,50 @@ async def test_a_button_that_does_more_than_log_in_needs_its_own_approval(desk, 
     assert "POST /login" not in shop[1]
 
 
+BUTTON = "<button>로그인</button>"
+ENTERS = {
+    "submit": (BUTTON.replace("로그인", "회원 탈퇴"), True),
+    "image": ('<input type="image" alt="회원 탈퇴">', True),
+    # 폼이 스스로 보내지 않고 스크립트가 누른다.
+    "script": ('<button type="button">회원 탈퇴</button>', True),
+    "login": (BUTTON, False),
+    "login beside another": (f'{BUTTON}<button type="button">취소</button>', False),
+    "login in another form": (f"{BUTTON}</form><form><button>주문하기</button>", False),
+}
+
+
+@needs_chromium
+@pytest.mark.parametrize(("buttons", "more"), ENTERS.values(), ids=ENTERS)
+async def test_enter_is_as_careful_as_the_button_it_presses(desk, shop, monkeypatch, buttons, more):  # noqa: F811
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: FORM.replace(BUTTON, buttons))
+    await desk.call("browser_visit", url=shop[0])
+    enter = {"action": "enter", "ref": desk.ref("비밀번호"), "name": "비밀번호"}
+    running, card = await desk.ask(steps=[*desk.steps_of("아이디", "비밀번호"), enter])
+    assert (card.action is None) is more
+    await desk.logins.save(card.id, values(log_in=True))
+    assert json.loads(await running)["login"] == (browser_login.SAVED if more else browser_login.LOGGED_IN)
+    assert ("POST /login" in shop[1]) is not more
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("path", "action", "more"),
+    [
+        ("/member/withdraw", "/check", True),
+        ("/member", "/memberWithdraw.do", True),
+        ("/login?next=/order/cancel", "/check?next=/withdraw", False),
+    ],
+)
+async def test_a_plain_button_on_a_page_for_leaving_needs_its_own_approval(desk, shop, monkeypatch, path, action, more):  # noqa: F811
+    form = FORM.replace("로그인", "확인").replace("/login", action)
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: form)
+    await desk.call("browser_visit", url=shop[0].rstrip("/") + path)
+    press = {"action": "click", "ref": desk.ref("확인"), "name": "확인"}
+    running, card = await desk.ask(steps=[*desk.steps_of("아이디", "비밀번호"), press])
+    assert (card.action is None) is more
+    running.cancel()
+
+
 @needs_chromium
 @pytest.mark.parametrize("wrong", ["search", "link", "visible", "no_press", "no_fill", "not_a_list"])
 async def test_the_card_takes_only_the_fields_and_the_button(desk, shop, wrong):  # noqa: F811
