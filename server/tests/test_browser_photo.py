@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from app import schemas as s
-from app.answer_check import NO_FILE, NOT_RUN
+from app.answer_check import NOT_MADE, NOT_RUN
 from app.approvals import assess_risk
 from app.media import photo_of
 from app.schemas import RiskLevel, VaultItemCreate
@@ -85,6 +85,23 @@ POPUP = STYLE + """<main style="height:2500px">글</main><div style="position:fi
 <p id="told" style="margin:400px auto;width:300px;background:#fff">예약번호 777</p></div>"""
 # 팝업을 띄우며 스크롤을 막은 페이지. html 의 높이가 0 이다.
 LOCKED = STYLE + "<body style='position:fixed;width:100%'><main><p id='told'>예약번호 777</p></main></body>"
+ROWS = "".join(f"<div style='height:40px;background:rgb(255,{255 - n * 4},0)'>{n}</div>" for n in range(60))
+# 내리면 숨고 올리면 다시 나오는 머리띠
+SHY = STYLE + f"""<header id="bar" style="transition:transform .2s">머리띠</header><div style="height:80px"></div>{ROWS}<script>
+let last = 0; addEventListener('scroll', () => {{ bar.style.transform = scrollY > last ? 'translateY(-60px)' : ''; last = scrollY; }});
+</script>"""
+# 내리면 120픽셀에서 50픽셀로 줄어드는 머리띠. 그 아래의 줄이 모두 당겨 올라온다.
+SHRINKING = STYLE + f"""<div id="bar" style="position:sticky;top:0;height:120px;background:rgb(0,40,80)"></div>{ROWS}<script>
+addEventListener('scroll', () => {{ bar.style.height = scrollY > 10 ? '50px' : '120px'; }});</script>"""
+# 스크롤하면 읽었다고 알리고 폼을 보내는 화면
+SENDS = STYLE + """<main style="height:2500px"><form id="agree" action="/agree" method="post"></form></main><script>
+addEventListener('scroll', () => { fetch('/more'); fetch('/read', {method: 'POST'}).catch(() => {}); navigator.sendBeacon('/seen', 'x');
+if (scrollY > 900) agree.submit(); });</script>"""
+LEAVES = STYLE + """<main style="height:2500px"></main><script>addEventListener('scroll', () => { location.href = '/next'; });</script>"""
+# go() 를 부르면 숨길 칸이 1.5초 동안 움직인다.
+SLOW = STYLE + """<main><input id="pw" type="password" value="pw-secret" style="position:absolute"></main><script>function go() {
+const began = Date.now(), timer = setInterval(() => { const at = Math.min(Date.now() - began, 1500);
+pw.style.top = 100 + at / 5 + 'px'; if (at === 1500) clearInterval(timer); }, 5); }</script>"""
 CODE = STYLE + """<main><input id="code" aria-label="칸" oninput="echo.textContent = '입력: ' + value"
 style="position:absolute;top:100px;left:20px;width:380px;height:40px"><p id="echo" style="position:absolute;top:200px"></p></main>"""
 
@@ -102,7 +119,8 @@ def page_for(method, path, form):
         return PAY.replace("BODY", body).replace("FRAME", frame).replace("WHO", "이서연")
     pages = {
         "/": FORM, "/long": LONG, "/hero": HERO, "/moving": MOVING, "/code": CODE, "/notes": NOTES, "/inner": INNER,
-        "/again": AGAIN.replace("WHO", "이서연"), "/popup": POPUP, "/locked": LOCKED,
+        "/again": AGAIN.replace("WHO", "이서연"), "/popup": POPUP, "/locked": LOCKED, "/shy": SHY, "/shrinking": SHRINKING,
+        "/sends": SENDS, "/leaves": LEAVES, "/slow": SLOW,
     }  # fmt: skip
     return pages.get(path, "<h1>기타</h1>")
 
@@ -351,6 +369,48 @@ async def test_a_popup_is_drawn_once(camera, shop, path, cut):  # noqa: F811
     assert part.convert("L").getextrema()[0] < 60 and "일부만" not in camera.told
 
 
+async def test_a_header_that_hides_while_scrolling_down_does_not_stop_the_photo(camera, shop):  # noqa: F811
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/shy")
+    image = await camera.take()
+    assert "일부만" not in camera.told and image.height / image.width == pytest.approx(2480 / 1280, abs=0.01)
+    greens = [image.getpixel((image.width * 9 // 10, round(image.height * (100 + n * 40) / 2480)))[1] for n in range(60)]
+    assert all(abs(green - (255 - n * 4)) <= 2 for n, green in enumerate(greens)), greens
+
+
+async def test_a_page_whose_length_changes_is_told_as_a_part(camera, shop):  # noqa: F811
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/shrinking")
+    await camera.take()
+    assert "길이가 바뀌어 일부만 찍었습니다" in camera.told
+
+
+async def test_a_page_sends_nothing_while_it_is_photographed(camera, shop):  # noqa: F811
+    phone = camera.phone  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/sends")
+    image = await camera.take()
+    await phone.window.wait_for_timeout(500)
+    assert image.height / image.width == pytest.approx(2500 / 1280, abs=0.01)
+    assert "GET /more" in shop[1] and not [line for line in shop[1] if line.startswith("POST")]
+    assert phone.window.url.endswith("/sends") and "요청은 막았습니다" in camera.told
+    # 다 찍은 뒤에는 보낸다.
+    await phone.window.evaluate("scrollTo(0, 300)")
+    await phone.window.wait_for_timeout(500)
+    assert {"POST /read", "POST /seen"} <= set(shop[1])
+
+
+async def test_a_page_that_leaves_while_it_is_photographed_is_told(camera, shop):  # noqa: F811
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/leaves")
+    with pytest.raises(ToolError, match="다른 주소로 옮겨 가"):
+        await camera.take()
+    assert camera.made == []
+
+
+async def test_a_secret_that_stops_moving_is_photographed(camera, shop):  # noqa: F811
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/slow")
+    await camera.phone.window.evaluate("go()")
+    await camera.take()
+    assert await camera.is_hidden("#pw")
+
+
 async def test_a_photo_is_not_taken_while_a_secret_moves(camera, shop):  # noqa: F811
     await camera.phone.call("browser_visit", url=f"{shop[0]}/moving")
     with pytest.raises(ToolError, match="움직여"):
@@ -377,8 +437,14 @@ async def test_an_answer_takes_only_so_many_photos(camera, shop, monkeypatch):  
     [
         ("예약해 줘", "예약을 완료했습니다.", NOT_RUN),
         ("알려 줘", "내일 9시에 알림을 걸었습니다.", NOT_RUN),
-        ("엑셀 파일로 만들어 줘", "엑셀 파일을 만들었어요.", NO_FILE),
+        ("엑셀 파일로 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
+        ("화면을 캡처하고 표를 엑셀로 정리해 줘", "화면을 캡처하고 엑셀 파일을 만들었습니다.", NOT_MADE),
+        ("시간표를 엑셀로 만들고 화면도 찍어 줘", "엑셀 파일을 만들었습니다. 화면도 찍었습니다.", NOT_MADE),
+        ("화면에 있는 접수 번호를 엑셀로 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
+        ("화면을 캡처해서 파일로 보내 줘", "화면을 캡처해 PDF 파일로 만들었습니다.", NOT_MADE),
         ("화면을 캡처해서 파일로 보내 줘", "화면을 캡처해 파일로 붙였습니다.", ""),
+        ("화면을 캡처해서 파일로 보내 줘", "네, 파일로 만들었어요.", ""),
+        ("화면을 캡처하고 표를 엑셀로 정리해 줘", "화면 사진 파일을 붙였습니다. 엑셀은 만들지 못했습니다.", ""),
         ("화면을 보내 줘", "화면 사진을 보내 드렸습니다.", ""),
     ],
 )
@@ -399,7 +465,9 @@ def test_a_photo_is_no_ground_for_other_claims(deepseek, shop, asked, answer, ma
     told = next(m for m in messages if m["role"] == "assistant")
     assert len(told["attachments"]) == 1
     if mark:
-        assert mark in told["text"] and len(sent) > 3
+        assert mark in told["text"] and "붙은 파일" not in told["text"] and len(sent) > 3
+        # 버린 뒤에는 이미 찍은 사진을 두고도 툴을 부르게 한다.
+        assert sent[4]["tool_choice"] == "required"
     else:
         assert told["text"] == answer and len(sent) == 3
 

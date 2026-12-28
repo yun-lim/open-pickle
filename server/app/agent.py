@@ -22,6 +22,7 @@ from .answer_check import (
     asks_as_file,
     find_doubts,
     is_ok,
+    needs_more_than_photo,
     only_announces,
     with_right_links,
     without_unseen,
@@ -541,8 +542,8 @@ async def run_agent(
     # 고쳐 써도 하지 않은 일을 했다고 하면 그 답을 버린다. 그때부터 무언가를 바꾸거나 ANSWER_ONLY 를 부를 때까지
     # 글로만 답하지 못하게 할 남은 단계 수
     must_act_left: int | None = None
-    # 버린 답이 파일을 만들었다는 말이었으면, 다른 것을 바꿨어도 파일을 만들 때까지이다.
-    must_make = False
+    # 버린 답이 파일을 만들었다는 말이었으면, 다른 것을 바꿨어도 파일을 만들 때까지이다. 그 전에 찍은 사진은 그 파일이 아니다.
+    must_make = had_photo = False
     # 버릴 답을 쓰기 전까지의 메시지 수
     before_draft = 0
     # 바꾸는 툴이 하다가 멈춰, 다시 하면 두 번 할 수 있다. running 은 그런 툴이 지금 도는 중인지이다.
@@ -595,9 +596,11 @@ async def run_agent(
 
     def made_file() -> bool:
         """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림과 영상도 뒤에서 만들어 나중에 붙는다."""
-        if pictured and SCREEN_ASKED.search(asked):
-            return True
         return not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
+
+    def photo_is_file() -> bool:
+        """붙인 사진이 부탁받은 파일인지. "화면을 파일로 줘" 는 그렇고 "화면을 캡처하고 표를 엑셀로 정리해 줘" 는 아니다."""
+        return pictured and bool(SCREEN_ASKED.search(asked)) and not needs_more_than_photo(asked)
 
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(
@@ -608,6 +611,7 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             pictured=pictured,
+            photo_is_file=photo_is_file(),
             no_file=asks_file and not made_file(),
         )
 
@@ -713,7 +717,9 @@ async def run_agent(
                     and (wrap_up_from is None or not _only_looks(tool))
                 ]
                 can_make = any(spec.name == CREATE_FILE for spec in offered)
-                acted = made_file() or not can_make if must_make else bool(changed)
+                acted = bool(changed)
+                if must_make:
+                    acted = made_file() or not can_make or photo_is_file() and not had_photo
                 must_act = bool(must_act_left) and not (acted or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
@@ -811,7 +817,7 @@ async def run_agent(
                         # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로, 그 답과 확인 요청을 빼고 다시 시킨다.
                         # 다시 보는 동안 부른 툴의 결과는 남긴다.
                         must_act_left = MUST_ACT_STEPS
-                        must_make = bool(doubts.file_claim) and can_make
+                        must_make, had_photo = bool(doubts.file_claim) and can_make, pictured
                         del messages[before_draft : before_draft + 2]
                         for message in messages[before_draft:]:
                             if "tool_calls" in message:

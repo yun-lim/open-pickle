@@ -20,10 +20,12 @@ from app.agent import (
 from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
+    NOT_MADE,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
     NOTHING_MADE,
+    NOTHING_NEW,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
@@ -31,6 +33,7 @@ from app.answer_check import (
     find_claim,
     find_doubts,
     is_ok,
+    needs_more_than_photo,
     only_announces,
     with_right_links,
 )
@@ -126,6 +129,48 @@ def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
     assert bool(find_doubts(text, False, known, pictured=True).claim) is claims
     # 사진이 없으면 보냈다는 말도 거짓이다.
     assert find_doubts(text, False, known).claim
+
+
+@pytest.mark.parametrize(
+    "text, photo_is_file, claims",
+    [
+        ("화면을 캡처하고 엑셀 파일을 만들었습니다.", False, True),
+        ("화면 사진과 엑셀 파일을 붙였습니다.", False, True),
+        ("파일을 만들었어요.", False, True),
+        ("화면 사진 파일을 붙였습니다. 엑셀은 만들지 못했습니다.", False, False),
+        ("화면을 캡처해 파일로 첨부해 드렸습니다.", False, False),
+        ("캡처 파일을 만들었어요.", False, False),
+        ("네, 파일로 만들었어요. 원하시면 PDF 로 바꿔 드릴게요.", True, False),
+        ("화면을 **PDF** 파일로 만들었습니다.", True, True),
+        ("화면을 캡처해 PDF로 붙였습니다.", True, True),
+        ("화면의 표를 문서로 정리했습니다.", True, True),
+    ],
+)
+def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
+    doubts = find_doubts(
+        text, False, KnownAddresses(), pictured=True, photo_is_file=photo_is_file, no_file=True
+    )
+    assert bool(doubts.file_claim) is claims
+    if claims:
+        settled = doubts.settle(text)
+        assert settled.startswith(NOTHING_NEW) and settled.endswith(NOT_MADE) and "붙은 파일" not in settled
+        assert "화면의 사진뿐" in doubts.note([])
+
+
+@pytest.mark.parametrize(
+    "said, needs",
+    [
+        ("화면을 캡처하고 표를 엑셀로 정리해 줘", True),
+        ("화면을 PDF로 저장해 줘", True),
+        ("화면에 나온 내용을 문서로 정리해 줘", True),
+        ("화면을 찍고 표는 xlsx 파일로 줘", True),
+        ("화면을 파일로 줘", False),
+        ("키워드 검색 화면을 캡처해 파일로 줘", False),
+        ("https://docs.example/a.pdf 화면을 찍어 파일로 줘", False),
+    ],
+)
+def test_words_a_page_photo_cannot_answer(said, needs):
+    assert needs_more_than_photo(said) is needs
 
 
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])

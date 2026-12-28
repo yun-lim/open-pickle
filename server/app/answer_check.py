@@ -22,6 +22,9 @@ UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
 NOTHING_MADE = "⚠️ 이번 답에 붙은 파일은 없습니다."
 NO_FILE = "(붙은 파일 없음)"
+# 화면의 사진은 붙어 있을 때
+NOTHING_NEW = "⚠️ 이번에 새로 만든 파일은 없습니다."
+NOT_MADE = "(새로 만든 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
@@ -55,12 +58,20 @@ _NOTICE_SENT = re.compile(
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
 # 찍은 화면이 답에 붙어 있으면 그것을 보냈다는 말은 맞는 말이다.
-_PHOTO_SENT = re.compile(
+_PHOTO = (
     r"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?(?:을|를|도|은|는|으로|로)?\s*"
-    r"(?:(?:찍어서?|캡처해서?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
-    rf"(?:보냈|보내{_KEPT}|전송(?:을\s*)?(?:완료)?했){_ENDING}"
+    r"(?:(?:찍어서?|캡처해서?|파일로|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
+)
+_PHOTO_SENT = re.compile(rf"{_PHOTO}(?:보냈|보내{_KEPT}|전송(?:을\s*)?(?:완료)?했){_ENDING}")
+_PHOTO_ATTACHED = re.compile(
+    rf"{_PHOTO}(?:붙였|붙여{_KEPT}|첨부(?:를\s*)?(?:완료)?(?:했|해{_KEPT})|보냈|보내{_KEPT})"
+    r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
+# 화면을 찍은 사진으로는 대신할 수 없는 파일
+_NOT_A_PHOTO = re.compile(
+    rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|문서|보고서|파워포인트|피피티|한글\s*파일|hwpx?)(?![A-Za-z])", re.IGNORECASE
+)
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
 _COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권))"
 _NOT_ASKING = r"(?!었|았|했|하는|하?면|\S{0,9}\s*(?:준|줬|주신|달라|드린|뒀|놨|요령|방법|법\s))"
@@ -186,6 +197,8 @@ class Doubts:
     is_notice: bool = False
     # 열어 둔 화면의 사진이 답에 붙어 있다.
     pictured: bool = False
+    # 그 사진이 부탁받은 파일이기도 하다.
+    photo_is_file: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.file_claim or self.links or self.unsearched)
@@ -215,8 +228,9 @@ class Doubts:
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
             )
         if self.file_claim:
+            attached = "답에 붙은 것은 화면의 사진뿐이고 새로 만든" if self.pictured else "만들어 답에 붙은"
             lines.append(
-                f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 만들어 답에 붙은 파일은 없다. 지금 파일 만드는 '
+                f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 {attached} 파일은 없다. 지금 파일 만드는 '
                 "툴을 부르고, 만들 수 없으면 만들지 못했다고 첫 문장에 밝힌다. 답 안에 글이나 표로 적었다는 뜻이면 "
                 "파일이라고 하지 않는다."
             )
@@ -253,8 +267,10 @@ class Doubts:
             claims = partial(_claims, is_notice=self.is_notice, pictured=self.pictured)
             answer = _mark(answer, mark, claims)
         if self.file_claim:
-            answer = _mark(answer, NO_FILE, _claims_file)
-            warning = warning or f"{NOTHING_MADE} 아래에 {NO_FILE} 표시가 붙은 말은 사실이 아닙니다."
+            mark, nothing = (NOT_MADE, NOTHING_NEW) if self.pictured else (NO_FILE, NOTHING_MADE)
+            claims = partial(_claims_file, pictured=self.pictured, photo_is_file=self.photo_is_file)
+            answer = _mark(answer, mark, claims)
+            warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
         if warning:
             answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
@@ -316,12 +332,14 @@ def find_doubts(
     unsure: bool = False,
     is_notice: bool = False,
     pictured: bool = False,
+    photo_is_file: bool = False,
     no_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을
-    답에 붙였는지이며, 무언가를 바꾼 것은 아니다.
+    답에 붙였는지이며, 무언가를 바꾼 것은 아니다. photo_is_file 이면 그 사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이
+    아닌 것을 만들었다는 말만 본다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     """
     links: dict[str, None] = {}
@@ -332,15 +350,17 @@ def find_doubts(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     claims = partial(_claims, is_notice=is_notice, pictured=pictured)
+    claims_file = partial(_claims_file, pictured=pictured, photo_is_file=photo_is_file)
     return Doubts(
         "" if changed else _first(_CODE.sub(" ", answer), claims),
-        _first(answer, _claims_file) if no_file else "",
+        _first(answer, claims_file) if no_file else "",
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
         unsure,
         is_notice,
         pictured,
+        photo_is_file,
     )
 
 
@@ -380,6 +400,11 @@ def asks_as_file(said: str) -> bool:
     return bool(_ASKED_AS_FILE.search(said))
 
 
+def needs_more_than_photo(said: str) -> bool:
+    """엑셀, PDF, 문서처럼 화면의 사진으로는 대신할 수 없는 파일을 말했는지."""
+    return bool(_NOT_A_PHOTO.search(re.sub(r"https?://\S+", " ", said)))
+
+
 def _first(answer: str, claims: Callable[[str], bool]) -> str:
     sentences = [x for x in _SENTENCE_OR_BLOCK.findall(answer) if not x.startswith("```")]
     return next((x for x in sentences if claims(x)), "").strip(" *#>-_")
@@ -407,9 +432,11 @@ def _to_someone_else(before: str) -> bool:
     return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
-def _claims_file(sentence: str) -> bool:
+def _claims_file(sentence: str, pictured: bool = False, photo_is_file: bool = False) -> bool:
     """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다."""
     sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
+    if pictured:
+        sentence = _PHOTO_ATTACHED.sub(" ", sentence)
     for found in _MADE.finditer(sentence):
         before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
         named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
@@ -419,6 +446,8 @@ def _claims_file(sentence: str) -> bool:
         if _NOT_MADE.search(rest) or _SOMEONE.search(before):
             continue
         if named and _KNOWN_FILE.search(before[: named.start()]):
+            continue
+        if photo_is_file and not (named and needs_more_than_photo(named[0])):
             continue
         if named and named["to"] or not _OTHER_THING.search(rest):
             return True
