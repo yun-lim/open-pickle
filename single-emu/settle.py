@@ -55,3 +55,7 @@ def unsure():
     # 웹페이지에서 한 일: 가게가 답하지 않는다. 페이지를 다시 열어 누르기 전에 묻는다
     boot(); did(True); api("POST", "/chat/messages", dict(text=f"주문해 {SHOP}/stall")); wait_pending(1, 60); find(CARD, 20); time.sleep(1.5); n = onto("^승인$"); n is not None and click(n); ok = find("^안 됐음$", 60) is not None; s = seen(); shot("u09-page"); log("웹페이지에서 누른 일: 답이 없으면 단추가 나온다", ok and did() == ["POST /stall"], (did(), s[-6:]))
     tap("^안 됐음$"); a = wait_pending(1, 60); ok = find(CARD, 20) is not None; time.sleep(2); s = seen(); shot("u10-page-again"); log("웹페이지에서 누른 일: 페이지를 다시 열고 누르기 전에 묻는다", ok and MAYBE in s and did() == ["POST /stall"], (a and a[0].get("card"), did(), s[-12:])); settle_all()
+    # 누른 직후 연결이 끊긴다. 고친 서버(#232)에서만 본다
+    if "결과를 받지 못해" not in open("../server/app/tools/browser_session.py").read(): return
+    boot(); did(True); api("POST", "/chat/messages", dict(text=f"주문해 {SHOP}/lost")); wait_pending(1, 60); find(CARD, 20); time.sleep(1.5); n = onto("^승인$"); n is not None and click(n); ok = find("^안 됐음$", 40) is not None; time.sleep(1); s = seen(); shot("u11-cut-off")
+    log("웹페이지에서 누른 직후 끊기면: 실행됐다고 하지 않고 단추가 나온다", ok and "됐음" in s and not has(s, "승인 후 실행됨") and did() == ["POST /lost"], (did(), s[-8:])); tap("^됐음$"); time.sleep(4); s = seen(); log("웹페이지에서 누른 직후 끊기면: 됐다고 하면 다시 누르지 않는다", TOLD in s and did() == ["POST /lost"] and pending() == [], (did(), s[-6:])); settle_all()
