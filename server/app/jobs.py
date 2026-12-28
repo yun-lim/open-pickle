@@ -198,8 +198,9 @@ def job_report(
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
 
 
-def _undone(told: str) -> str | None:
+def undone_line(result: str) -> str | None:
     """하지 못했거나 됐는지 모르는 일이 있다고 서버가 결과에 적은 줄. 모델은 그래도 다 했다고 적을 수 있다."""
+    told = result.partition("\n\n")[2]
     said, header, record = told.rpartition(RECEIPT_HEADER)
     if not header:
         said, record = told, ""
@@ -214,7 +215,7 @@ def job_summary(task: s.Task, message_id: str | None) -> s.JobSummary:
     if task.status == s.TaskStatus.FAILED:
         told = task.error or ""
     asks = (task.result or "").startswith(ASKED_HEAD)
-    undone = _undone(told) if completed and not asks else None
+    undone = undone_line(task.result or "") if completed and not asks else None
     said = [line.strip() for line in told.splitlines() if line.strip(" #*-_|:`")]
     lines = [line for line in said if line != RECEIPT_HEADER]
     line = undone or next((line for line in lines if line[0] not in "#|"), lines[0] if lines else None)

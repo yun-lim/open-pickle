@@ -169,6 +169,7 @@ from .jobs import (
     job_origin,
     job_report,
     job_summary,
+    undone_line,
 )
 from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
@@ -3153,7 +3154,8 @@ async def _finish_job(
                 title = "맡긴 일을 끝내지 못했어요"
                 fields = {"status": s.TaskStatus.FAILED, "error": failure}
             else:
-                title = "물어볼 것이 있어요" if asks else "맡긴 일을 마쳤어요"
+                title = "맡긴 일이 끝났어요. 못 한 일이 있어요" if undone_line(report) else "맡긴 일을 마쳤어요"
+                title = "물어볼 것이 있어요" if asks else title
                 fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
             task = await rt.store.update_task(task_id, **fields)
             notices = await _save_notices(
