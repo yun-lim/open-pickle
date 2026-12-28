@@ -196,6 +196,8 @@ class Suspect:
     values: str = ""
     # 근거를 찾지 못한 단정이면 그 말. "맵지 않고"
     claim: str = ""
+    # 틀리면 다칠 수 있는 말인지
+    hurts: bool = False
 
 
 Values = dict[str, tuple[float, float]]
@@ -665,7 +667,7 @@ def _unbacked(answer: str, read: Sequence[str], looked: bool) -> Iterator[Suspec
                     continue
                 backing = _backing_in_english(said, risk, texts) if english else _backing(said, risk, texts, told(risk))
                 if backing <= _TOO_FEW:
-                    yield Suspect(sentence, claim=_whole_words(said, match))
+                    yield Suspect(sentence, claim=_whole_words(said, match), hurts=risk in _ALWAYS)
                     break
 
 
@@ -861,6 +863,8 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
             if suspect.values
             else f"틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 '{suspect.claim}' 의 근거를 찾지 못했다"
         )
+        if suspect.hurts:
+            why += f". 이 말을 따라도 다칠 일이 없으면 '{KEEP}'"
         # 링크는 고친 문장에도 남도록 그대로 보인다.
         text = re.sub(r"\*+|__+|~~|`", "", answer[one.start : one.end])
         lines.append(f"{number}. {name}{text}\n   → {why}.")
@@ -868,6 +872,9 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
         "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다. 적은 글은 그 문장 자리에 그대로 들어가 사용자가 읽는다.\n"
         f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'. 공식 안내가 아니라 후기나 블로그에 적힌 것이어도 "
         "그렇다.\n"
+        f"- 다칠 수 있는 말은 그대로 따랐을 때를 먼저 본다. 피하라, 덜 하라, 의사와 상의하라, 병원에 가라처럼 따라도 다칠 일이 없는 "
+        f"주의는 근거를 찾지 못했어도 '{KEEP}'. 맞는 주의를 확인하지 못했다고 바꾸면 사용자가 위험한 쪽을 고를 수 있다. 괜찮다거나 해도 "
+        "된다는 말, 약을 거르거나 병원에 가지 말라는 말, 잘못된 처치가 섞인 말은 주의가 아니다.\n"
         "- 틀렸거나 근거가 없으면 그 문장 하나만 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말은 그대로 둔다. 말투와 언어도 그 "
         "문장에 맞춘다(반말이면 반말, 영어면 영어). "
         "근거 없는 곳은 빼거나 '…은 확인하지 못했습니다' 처럼 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않고, 새 이야기를 "

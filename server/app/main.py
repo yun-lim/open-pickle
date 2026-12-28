@@ -15,6 +15,7 @@ REST
   GET  /api/v1/tasks                    태스크 목록
   GET  /api/v1/tasks/{task_id}          태스크 상태 조회
   POST /api/v1/tasks/{task_id}/cancel   하고 있는 답이나 맡긴 일 멈추기
+  GET  /api/v1/jobs                     맡긴 일의 목록과 결과가 있는 글
   GET  /api/v1/approvals                승인 요청 목록
   GET  /api/v1/approvals/{approval_id}  승인 요청 단건
   POST /api/v1/approvals/{approval_id}/decision   승인/거절
@@ -167,6 +168,7 @@ from .jobs import (
     executed_before,
     job_origin,
     job_report,
+    job_summary,
 )
 from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
@@ -534,6 +536,7 @@ def build_runtime(settings: Settings) -> Runtime:
         max_text_chars=settings.browser_max_text_chars,
         server_url=settings.browser_server_url,
         proxy_url=settings.browser_proxy_url,
+        redact=vault.redact,
     )
     runtime = Runtime(
         settings=settings,
@@ -577,7 +580,7 @@ def build_runtime(settings: Settings) -> Runtime:
 
     runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(
-        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
+        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk), store
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
@@ -598,8 +601,8 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
-        runtime.tools.extend(build_calendar_tools(google))
-        runtime.tools.extend(build_mail_tools(google, store))
+        runtime.tools.extend(build_calendar_tools(google, vault.redact))
+        runtime.tools.extend(build_mail_tools(google, store, vault.redact))
         runtime.tools.extend(build_task_tools(google))
     runtime.jobs = BackgroundJobs(
         store,
@@ -1372,8 +1375,9 @@ async def _run_chat(
                 if job is not None:
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
                     body = "\n\n".join(filter(None, [answer, footer]))
+                    silent = not (body or made or denied or job.question)
                     body = body or ("" if failure is not None else reply)
-                    reason = failure[1] if failure is not None else ""
+                    reason = failure[1] if failure is not None else NO_ANSWER if silent else ""
                     reply = job_report(job.title, body, failure=reason, question=job.question)
                     await _finish_job(
                         rt,
@@ -1577,6 +1581,8 @@ async def _record_tool(
     # 실패했는데 changed 면 됐는지 모르는 일이다.
     if outcome.changed != (outcome.ok and bool(outcome.approval_id)):
         detail["changed"] = outcome.changed
+    if outcome.files:
+        detail["files"] = list(outcome.files)
     if outcome.ok and outcome.name == REPORT_CONDITION:
         # 알릴지를 정하는 결과다. 대화를 지운 뒤에 꺼져도 되살릴 수 있게 함께 적는다.
         detail["condition"] = outcome.content
@@ -2961,7 +2967,8 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
                 only_requested=earlier.changed == {IMPROVE},
                 relays=earlier.read_untrusted,
             )
-            written = doubts.settle(written)
+            # 쓰다가 멈춘 합계는 견주지 않는다.
+            written = replace(doubts, sums=()).settle(written)
         did = await _done_before_stop(rt, task_id, earlier)
         ending = " ".join(filter(None, [STOPPED, did]))
         await _complete_chat(
@@ -4276,6 +4283,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             tasks = await rt.store.list_tasks(status=status_filter, limit=limit)
         return s.TaskList(items=[rt.with_steps(task) for task in tasks])
+
+    @app.get("/api/v1/jobs", response_model=s.JobList, tags=["tasks"])
+    async def list_jobs(rt: RuntimeDep, _: AuthDep = None) -> s.JobList:
+        """맡긴 일. 최근 50개까지이고, 맡긴 대화를 지운 일은 없다."""
+        return s.JobList(
+            items=[
+                job_summary(rt.with_steps(task), message_id)
+                for task, message_id in await rt.store.list_jobs(50)
+            ]
+        )
 
     @app.get("/api/v1/tasks/{task_id}", response_model=s.Task, tags=["tasks"])
     async def get_task(task_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Task:

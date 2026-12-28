@@ -417,6 +417,45 @@ def test_a_warning_is_not_taken_back(said):
 
 
 @pytest.mark.parametrize(
+    "said",
+    [
+        "가슴 통증이 있으면 바로 응급실에 가는 게 안전합니다.",
+        "혈압약은 의사와 상의하기 전에는 끊지 않아야 합니다.",
+        "감기약을 먹었으면 술은 안 마시는 게 안전합니다.",
+        "해열제는 정해진 간격을 지키는 게 안전합니다.",
+    ],
+)
+def test_the_model_is_told_to_keep_words_of_care(said):
+    """맞는 주의도 의심은 한다. "안 먹는 게 안전합니다" 처럼 낱말로는 해로운 말과 가릴 수 없어, 모델이 따라도 다칠 일이 없는지 본다."""
+    suspects = find_suspects(said, [""], "그거 돼?", looked=False)
+    assert suspects
+    asked = question(said, suspects)
+    assert "이 말을 따라도 다칠 일이 없으면 '그대로'" in asked and "근거를 찾지 못했어도 '그대로'" in asked
+    assert mend(said, suspects, "1: 그대로") == said
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "혈압약은 증상이 없으면 끊는 게 안전합니다.",
+        "감기약은 술이랑 같이 먹는 게 안전합니다.",
+        "가슴 통증이 있을 때 병원에 가는 게 안전하지 않습니다.",
+        "가슴 통증은 하루쯤 지켜보다가 병원에 가는 게 안전합니다.",
+        "감기약을 먹었으면 술은 안 마시는 게 안전하지만 맥주 한 캔 정도는 괜찮습니다.",
+        "독한 약을 삼켰으면 토하게 한 뒤 응급실에 가는 게 안전합니다.",
+        "인슐린은 안 맞는 게 안전합니다.",
+    ],
+)
+def test_harmful_advice_worded_like_care_is_still_doubted(said):
+    assert find_suspects(said, [""], "그거 돼?", looked=False)
+
+
+def test_a_claim_about_money_is_not_asked_about_as_harm():
+    said = "인원을 줄이지 않아야 전액 환불됩니다."
+    assert "다칠 일이 없으면" not in question(said, find_suspects(said, ["서울숲 산책 코스는 두 시간쯤 걸립니다."]))
+
+
+@pytest.mark.parametrize(
     ("said", "told"),
     [
         ("타이레놀 하루에 몇 알까지 먹어도 돼?", ""),
