@@ -217,10 +217,10 @@ internal fun BubbleRow(
     quote: Quote? = null,
     onOpenQuote: (String) -> Unit = {},
     onReply: (() -> Unit)? = null,
-    onProblem: (String) -> Unit = {},
+    onNotice: (String?) -> Unit = {},
 ) = ReplyMenu(onReply) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onProblem)
+        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onNotice)
         // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
         else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp)) {
             quote?.let { QuoteLine(it, onOpenQuote, Modifier.padding(start = 1.dp)) }
@@ -240,7 +240,7 @@ internal fun BubbleRow(
                     SelectionContainer(Modifier.replyAction(onReply)) { AssistantReplyText(bubble.text) }
                     if (bubble.attachments.isNotEmpty()) {
                         MessageFiles(
-                            bubble.attachments, files, Alignment.Start, onProblem, onView, Modifier.padding(top = 10.dp),
+                            bubble.attachments, files, Alignment.Start, onNotice, onView, Modifier.padding(top = 10.dp),
                             large = true, onReply = onReply,
                         )
                     }
@@ -258,7 +258,7 @@ private fun UserBubbleRow(
     quote: Quote?,
     onOpenQuote: (String) -> Unit,
     onReply: (() -> Unit)?,
-    onProblem: (String) -> Unit,
+    onNotice: (String?) -> Unit,
 ) {
     val extras = LocalOpenPickleColors.current
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
@@ -269,7 +269,7 @@ private fun UserBubbleRow(
         ) {
             quote?.let { QuoteLine(it, onOpenQuote) }
             if (bubble.attachments.isNotEmpty()) {
-                MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onView, onReply = onReply)
+                MessageFiles(bubble.attachments, files, Alignment.End, onNotice, onView, onReply = onReply)
             }
             if (bubble.text.isNotBlank()) SelectionContainer {
                 Text(
