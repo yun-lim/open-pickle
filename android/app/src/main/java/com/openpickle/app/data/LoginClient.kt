@@ -11,9 +11,9 @@ import okhttp3.OkHttpClient
 @Serializable
 internal data class LoginRequest(
     val id: String,
-    /** 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트. */
-    val site: String,
-    val host: String,
+    /** 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트. 이야기하던 사이트가 없었으면 비어 있고 사용자가 적는다. */
+    val site: String?,
+    val host: String?,
     val status: String,
     @SerialName("expires_at") val expiresAt: String,
     @SerialName("task_id") val taskId: String? = null,
@@ -44,7 +44,7 @@ internal sealed interface LoginReply {
     data object InsecureConnection : LoginReply
 
     /** 서버가 받지 않았다. */
-    data object Rejected : LoginReply
+    data class Rejected(val message: String?) : LoginReply
 
     /** 답을 받지 못했다. 서버가 이미 저장했을 수도 있다. 다시 보내도 한 번만 저장한다. */
     data object Unconfirmed : LoginReply
@@ -64,9 +64,10 @@ internal class LoginClient(settings: ConnectionSettings, client: OkHttpClient = 
             ?: throw IOException("로그인 카드를 확인하지 못했습니다")
     }
 
-    /** [username] 이 비어 있으면 저장해 둔 아이디를 그대로 둔다. */
-    suspend fun save(id: String, username: String, password: String, logIn: Boolean): LoginReply {
+    /** [username] 이 비어 있으면 저장해 둔 아이디를 그대로 둔다. [site] 는 사이트가 빈 카드에서만 적는다. */
+    suspend fun save(id: String, username: String, password: String, logIn: Boolean, site: String? = null): LoginReply {
         val values = buildMap {
+            if (site != null) put("site", JsonPrimitive(site))
             if (username.isNotEmpty()) put("username", JsonPrimitive(username))
             put("password", JsonPrimitive(password))
             put("log_in", JsonPrimitive(logIn))
@@ -87,7 +88,7 @@ internal class LoginClient(settings: ConnectionSettings, client: OkHttpClient = 
                 200 -> runCatching { LoginReply.Ok(RuntimeJson.decodeFromString<LoginRequest>(reply.body)) }
                     .getOrDefault(LoginReply.Unconfirmed)
                 404, 409, 410 -> LoginReply.Ended
-                400, 422 -> LoginReply.Rejected
+                400, 422 -> LoginReply.Rejected(RuntimeHttpException(reply.code, reply.body).errorMessage)
                 else -> LoginReply.Unconfirmed
             }
         }
