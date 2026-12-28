@@ -59,7 +59,7 @@ import logging
 import re
 import secrets
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -1082,13 +1082,16 @@ async def _run_chat(
         work = job or turn
         return work is not None and work.stopping
 
-    def leave_if_stopping() -> None:
+    async def leave_if_stopping() -> None:
         """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
+        if turn is not None:
+            async with turn.being_stopped:
+                pass
         if stopping():
             raise asyncio.CancelledError
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
-        leave_if_stopping()
+        await leave_if_stopping()
         if tool.spec.name == ADD_TO_ANSWER:
             return  # 말을 넘기는 것은 사용자에게 보일 일이 아니다
         label = _tool_label(tool, arguments)
@@ -1163,7 +1166,7 @@ async def _run_chat(
 
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
-            leave_if_stopping()
+            await leave_if_stopping()
             stop_wanted.set(stopping)
             return await _execute_approved(rt, approval_id, tool, timeout)
 
@@ -1205,7 +1208,7 @@ async def _run_chat(
         asked_at.set(said[-1].sent_at)
         read_untrusted = overheard or bool(attached)
         origin.read_untrusted |= read_untrusted
-        leave_if_stopping()
+        await leave_if_stopping()
         if rt.jobs.unfinished():
             # 이 답이 방금 맡긴 일의 조건을 바꾸는 말일 수 있다.
             hidden.clear()
@@ -3032,9 +3035,11 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
     무엇을 했는지는 모델의 말이 아니라 실행 기록으로 적는다. 멈추라고 한 것부터 저장해, 하던 일이 끝나기를 기다리는
     사이 서버가 꺼져도 다시 켠 뒤에 이어서 하지 않는다.
     """
-    await rt.store.add_audit("user", STOP_ASKED, task_id, {})
-    if (turn := rt.turns.get(task_id)) is not None:
-        turn.stopping = True
+    turn = rt.turns.get(task_id)
+    async with turn.being_stopped if turn is not None else nullcontext():
+        await rt.store.add_audit("user", STOP_ASKED, task_id, {})
+        if (turn := rt.turns.get(task_id)) is not None:
+            turn.stopping = True
     async with rt.busy(task_id):
         try:
             task = await rt.store.get_task(task_id)
