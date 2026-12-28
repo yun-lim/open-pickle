@@ -39,7 +39,6 @@ from .store import (
     conversation_title_from,
     new_id,
     parse_outbox_seq,
-    rule_action,
     utcnow,
 )
 from .vault import VaultRecord
@@ -164,19 +163,6 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_message_id TEXT;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS answered_by_task_id TEXT;
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
-CREATE TABLE IF NOT EXISTS rules (
-    id           TEXT PRIMARY KEY,
-    instruction  TEXT NOT NULL,
-    said         TEXT NOT NULL,
-    message_id   TEXT,
-    enabled      BOOLEAN NOT NULL,
-    created_at   TIMESTAMPTZ NOT NULL,
-    updated_at   TIMESTAMPTZ NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rule_undo (
-    only_row  BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
-    before    JSONB NOT NULL
-);
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
     CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
@@ -527,51 +513,6 @@ class PostgresStore:
                 await _audit(conn, actor, "memory.deleted", memory_id, {})
         return deleted is not None
 
-    # --- 답하는 방식의 규칙 ---
-
-    async def list_rules(self) -> list[s.Rule]:
-        rows = await self.pool.fetch("SELECT * FROM rules ORDER BY updated_at DESC, id DESC")
-        return [_rule(r) for r in rows]
-
-    async def change_rules(
-        self, changes: dict[str, s.Rule | None], *, actor: str = "user"
-    ) -> None:
-        async with self.pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                "SELECT * FROM rules WHERE id = ANY($1) FOR UPDATE", list(changes)
-            )
-            old = {row["id"]: _rule(row) for row in rows}
-            before = {
-                rule_id: old[rule_id].model_dump(mode="json") if rule_id in old else None
-                for rule_id in changes
-            }
-            await conn.execute(
-                """
-                INSERT INTO rule_undo (before) VALUES ($1)
-                ON CONFLICT (only_row) DO UPDATE SET before = excluded.before
-                """,
-                before,
-            )
-            await conn.execute("DELETE FROM rules WHERE id = ANY($1)", list(changes))
-            for rule_id, rule in changes.items():
-                if rule is not None:
-                    await conn.execute(
-                        """
-                        INSERT INTO rules
-                            (id, instruction, said, message_id, enabled, created_at, updated_at)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7)
-                        """,
-                        *rule.model_dump().values(),
-                    )
-                await _audit(conn, actor, rule_action(old.get(rule_id), rule), rule_id, {})
-
-    async def rules_before(self) -> dict[str, s.Rule | None]:
-        before = await self.pool.fetchval("SELECT before FROM rule_undo")
-        return {
-            rule_id: s.Rule.model_validate(rule) if rule is not None else None
-            for rule_id, rule in (before or {}).items()
-        }
-
     # --- 개선 요청 ---
 
     async def add_improvement(
@@ -828,22 +769,6 @@ class PostgresStore:
                     conversation_id,
                     DELETED_TITLE,
                 )
-            # 규칙은 남기고 옮겨 적은 사용자의 말만 지운다.
-            await conn.execute(
-                """
-                DELETE FROM rule_undo WHERE EXISTS (
-                    SELECT 1 FROM jsonb_each(before) rule JOIN messages m
-                        ON m.id = rule.value->>'message_id' WHERE m.conversation_id = $1)
-                """,
-                conversation_id,
-            )
-            await conn.execute(
-                """
-                UPDATE rules SET said = '', message_id = NULL
-                WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = $1)
-                """,
-                conversation_id,
-            )
             await conn.execute("DELETE FROM conversations WHERE id = $1", conversation_id)
             deleted = DeletedConversation(messages=counts["messages"], files=counts["files"])
             await _audit(
@@ -1754,10 +1679,6 @@ def _memory(row: asyncpg.Record) -> s.Memory:
         updated_at=row["updated_at"],
         previous=row["metadata"].get("previous", []),
     )
-
-
-def _rule(row: asyncpg.Record) -> s.Rule:
-    return s.Rule(**{name: row[name] for name in s.Rule.model_fields})
 
 
 def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:

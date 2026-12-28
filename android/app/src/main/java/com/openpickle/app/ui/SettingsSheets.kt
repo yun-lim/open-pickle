@@ -18,8 +18,6 @@ import com.openpickle.app.data.ConnectorClient
 import com.openpickle.app.data.ConnectorState
 import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.MemoryListState
-import com.openpickle.app.data.RuleClient
-import com.openpickle.app.data.RuleListState
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.ScheduleListClient
 import com.openpickle.app.data.ScheduleListState
@@ -32,16 +30,12 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /** 설정과 거기서 여는 화면. */
-internal enum class SettingsPage { Home, Schedules, Memories, Rules, Google, Vault, Conversation, Server }
+internal enum class SettingsPage { Home, Schedules, Memories, Google, Vault, Conversation, Server }
 
 /** 설정의 줄마다 보일 지금 상태. 아직 모르거나 읽지 못했으면 null 이고 아무것도 보이지 않는다. */
 internal class SettingsStatus {
     var schedules by mutableStateOf<String?>(null)
     var memories by mutableStateOf<String?>(null)
-    var rules by mutableStateOf<String?>(null)
-
-    /** 규칙이 없던 때의 서버면 그 줄을 보이지 않는다. */
-    var hasRules by mutableStateOf(true)
     var google by mutableStateOf<String?>(null)
     var vault by mutableStateOf<String?>(null)
     var server by mutableStateOf<String?>(null)
@@ -52,12 +46,6 @@ private fun countText(count: Int) = if (count == 0) "없음" else "${count}개"
 internal fun ScheduleListState.statusText(): String? = (this as? ScheduleListState.Available)?.let { countText(it.items.size) }
 
 internal fun MemoryListState.statusText(): String? = (this as? MemoryListState.Available)?.let { countText(it.items.size) }
-
-/** 끈 규칙은 지키지 않으므로 켜 둔 것만 센다. */
-internal fun RuleListState.statusText(): String? = (this as? RuleListState.Available)?.run {
-    val on = items.count { it.enabled }
-    if (on == 0 && items.isNotEmpty()) "모두 꺼짐" else countText(on)
-}
 
 internal fun VaultListState.statusText(): String? = when (this) {
     is VaultListState.Available -> countText(items.size)
@@ -104,7 +92,6 @@ internal fun SettingsSheets(
     val http = remember { OkHttpClient() }
     val schedules = remember(saved) { ScheduleListClient(saved, http) }
     val memories = remember(saved) { MemoryClient(saved, http) }
-    val rules = remember(saved) { RuleClient(saved, http) }
     val google = remember(saved) { ConnectorClient(saved, http) }
     val vault = remember(saved) { VaultListClient(saved, http) }
     val status = remember(saved) { SettingsStatus() }
@@ -118,11 +105,6 @@ internal fun SettingsSheets(
                         status.server = listed.serverText()
                     }
                     launch { status.memories = memories.list().statusText() }
-                    launch {
-                        val listed = rules.list()
-                        status.rules = listed.statusText()
-                        status.hasRules = listed != RuleListState.Unsupported
-                    }
                     launch { status.google = google.google().statusText() }
                     launch { status.vault = vault.list().statusText() }
                 }
@@ -131,7 +113,6 @@ internal fun SettingsSheets(
         }
         SettingsPage.Schedules -> ScheduleListDialog(schedules, back, close)
         SettingsPage.Memories -> MemorySheet(memories, back, close)
-        SettingsPage.Rules -> RuleSheet(rules, back, close)
         SettingsPage.Google -> GoogleSheet(google, back, close)
         SettingsPage.Vault -> {
             val input = remember(saved) { VaultInputClient(saved.runtimeUrl, saved.apiToken) }
@@ -161,9 +142,6 @@ private fun SettingsSheet(
         notificationRow()
         SettingsRow(R.drawable.ic_clock, "스케줄", "정해 둔 때에 알아서 할 일", status.schedules) { onOpen(SettingsPage.Schedules) }
         SettingsRow(R.drawable.ic_memory, "기억", "비서가 기억하는 나에 대한 것", status.memories) { onOpen(SettingsPage.Memories) }
-        if (status.hasRules) {
-            SettingsRow(R.drawable.ic_rule, "규칙", "앞으로 이렇게 해 달라고 한 것", status.rules) { onOpen(SettingsPage.Rules) }
-        }
         SettingsRow(R.drawable.ic_link, "Google 연결", "일정, 메일, 할 일", status.google) { onOpen(SettingsPage.Google) }
         SettingsRow(R.drawable.ic_lock, "볼트", "비밀번호, 카드, 주소", status.vault) { onOpen(SettingsPage.Vault) }
         SettingsRow(R.drawable.ic_chat, "대화", "내보내기, 모두 지우기", null) { onOpen(SettingsPage.Conversation) }

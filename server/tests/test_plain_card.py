@@ -15,7 +15,7 @@ from app.cards import plain_card
 from app.schemas import RiskLevel, VaultItemCreate
 from app.tools.browser_session import Element, Session, browser_conversation_id, browser_user_text
 from app.tools.google_calendar import SEEN_BY_GUESTS
-from app.tools.registry import Plain, ToolError, approved_card, approved_lines, one_line, said_now
+from app.tools.registry import Plain, ToolError, approved_card, approved_lines, one_line
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_google_calendar import ACCOUNT, open_link
@@ -59,7 +59,6 @@ WATCH_SHOWN = {
     "silent_if_unchanged": "조건이 계속 맞는 동안은 다시 알리지 않음",
     "stop_when_met": "한 번 알리면 꺼짐",
 }
-RULE = {"instruction": "표 대신 목록으로 정리한다", "quote": "다음부터는 표 대신 목록으로 정리해 줘"}
 PICTURE = {"title": "오픈 배너", "prompt": "A warm bakery at dawn", "ratio": "16:9"}
 
 
@@ -179,13 +178,6 @@ def samples(ids):
         "memory_forget": [
             ({"content": "커피를 좋아한다", "memory_id": ids["memory"]}, {}),
             ({"content": "커피를 좋아한다", "memory_id": ids["memory"], "keep": "커피"}, {}),
-        ],
-        "rule_save": [({**RULE, "replaces": [ids["rule"]]}, {})],
-        "rule_change": [
-            ({"rule_id": ids["rule"], "action": "on"}, {"on": "켤 규칙"}),
-            ({"rule_id": ids["rule"], "action": "off"}, {"off": "끌 규칙"}),
-            ({"rule_id": ids["rule"], "action": "delete"}, {"delete": "지울 규칙"}),
-            ({"rule_id": "last", "action": "undo"}, {"undo": "되돌림", "rule_id": ids["rule"]}),
         ],
         "browser_open_url": [({"url": "https://news.example/a?q=1"}, {})],
         "browser_visit": [({"url": "https://news.example/a?q=1"}, {})],
@@ -311,21 +303,12 @@ def ids(everything, google):  # noqa: F811
                 fields={"username": "kim-user", "password": PASSWORD},
             )
         )
-        await runtime.rules.save({"instruction": "표로 정리한다"})
-        [rule] = await store.list_rules()
-        return photo.id, memory.id, item.id, rule.id
+        return photo.id, memory.id, item.id
 
-    photo, memory, vault, rule = everything.portal.call(prepare)
+    photo, memory, vault = everything.portal.call(prepare)
     # 같은 이름의 회차마다 id 가 따로 있다.
     schedule = create_schedule(everything, title="환율")["id"]
-    return {
-        "weekly": f"{weekly}_20270118T010000Z",
-        "photo": photo,
-        "memory": memory,
-        "vault": vault,
-        "rule": rule,
-        "schedule": schedule,
-    }
+    return {"weekly": f"{weekly}_20270118T010000Z", "photo": photo, "memory": memory, "vault": vault, "schedule": schedule}
 
 
 def show_shop(sessions, *, risky="59,800원 결제하기", href="", enabled=True):
@@ -368,7 +351,6 @@ def card_of(client, name, arguments, *, summary=False):
     async def make():
         browser_conversation_id.set("conv_card")
         browser_user_text.set("")
-        said_now.set(arguments.get("quote", ""))
         show, checked = tool, None
         # 할 일과 영상의 확인은 구글과 AWS 에 묻는다. 카드는 인자만으로 만든다.
         if tool.check is not None and name not in ("tasks_delete", CREATE_VIDEO):
@@ -494,9 +476,6 @@ def test_the_effects_say_what_the_tool_knows(everything, ids, google):  # noqa: 
         ("update_schedule", {**change, "enabled": False}, ["더는 알림이 오지 않음"]),
         ("update_schedule", {**change, "condition": "비가 온다"}, ["조건이 맞을 때만 알림이 옴"]),
         ("memory_forget", {"memory_id": "m", "content": "가"}, ["기억이 지워짐", "되돌릴 수 없음"]),
-        ("rule_save", RULE, ["다음 답부터 지킴", "언제든 끌 수 있음"]),
-        ("rule_save", {**RULE, "replaces": [ids["rule"]]}, ["다음 답부터 지킴", "지금 규칙을 이것으로 바꿈"]),
-        ("rule_change", {"rule_id": ids["rule"], "action": "on"}, ["이미 켜져 있어 바뀌는 것 없음"]),
         (CREATE_VIDEO, PICTURE, ["돈이 듦", "설명이 내 AWS 로 나감"]),
         (CREATE_IMAGE, PICTURE, ["설명이 내 AWS 로 나감", "AWS 비용이 듦"]),
     ]:

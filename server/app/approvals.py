@@ -260,17 +260,12 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
 
     승인 없이 실행한 툴의 실패 이유는 모델에게 쓴 글이라 옮기지 않는다. 답하지 못한 것은 모델이 설명한다.
     """
-
-    def tells(o: ToolOutcome) -> bool:
-        tool = tools.get(o.name)
-        return o.ok and tool is not None and tool.tells
-
     lines = [
-        f"✅ {tools.title(o.name)}: {o.content if tells(o) else f'승인 후 실행됨{_link(o)}'}"
+        f"✅ {tools.title(o.name)}: 승인 후 실행됨{_link(o)}"
         if o.ok
         else f"⚠️ {tools.title(o.name)}: {'됐는지 확인하지 못함' if o.changed else '실패'} - {o.content}"
         for o in outcomes
-        if o.approval_id or tells(o)
+        if o.approval_id
     ]
     worked = {o.name for o in outcomes if o.ok}
 

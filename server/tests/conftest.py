@@ -20,7 +20,7 @@ SCHEMA = Path(__file__).parents[1] / "db" / "init.sql"
 TABLES = (
     "conversations, messages, chat_requests, tasks, approvals, memories, audit_log, "
     "device_notifications, notification_outbox, devices, vault_items, connections, schedules, "
-    "rules, rule_undo, improvements"
+    "improvements"
 )
 
 needs_postgres = pytest.mark.skipif(
