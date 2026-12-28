@@ -80,6 +80,7 @@ class ChatScreenTest {
     private lateinit var activity: ActivityController<ComponentActivity>
     private var tapped by mutableStateOf<String?>(null)
     private var openTask by mutableStateOf<String?>(null)
+    private var openHandover by mutableStateOf<String?>(null)
 
     @Before
     fun start() {
@@ -139,6 +140,7 @@ class ChatScreenTest {
                     api, handovers, {},
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
+                    openHandover = openHandover, onHandoverOpened = { openHandover = null },
                 )
             }
         }
@@ -558,6 +560,92 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `승인 카드를 두고 옛 글로 갔다가 찾기에서 승인 안내를 누르면 카드로 돌아간다`() {
+        fillNumbered()
+        open()
+        server.ask("메일")
+        waitFor("승인 카드") { "메일 하기" in shown() }
+        openFind()
+        find("글 60")
+        waitFor("찾은 글") { "글 60" in shown() }
+        press("글 60")
+        waitForChat()
+        assertEquals(60, numbered().first().first)
+        openFind()
+        press("승인을 기다리는 일이 있습니다")
+        waitFor("찾기를 닫음") { "대화로 돌아가기" !in shown() }
+        frames(30)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `찾는 동안 직접 확인을 기다리면 알리고 누르면 카드가 보인다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.handOver()
+        waitFor("직접 확인 안내") { "직접 확인을 기다리는 일이 있습니다" in shown() }
+        press("직접 확인을 기다리는 일이 있습니다")
+        waitFor("직접 확인 카드") { "대화로 돌아가기" !in shown() && "직접 하기" in shown() }
+    }
+
+    /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
+    private fun pressOldWithSlowResponse() {
+        fillNumbered()
+        open()
+        openFind()
+        find("글 60")
+        waitFor("찾은 글") { "글 60" in shown() }
+        server.holdFound()
+        press("글 60")
+        waitFor("옛 자리를 부름") { server.foundAsked }
+    }
+
+    @Test
+    fun `옛 자리를 불러오는 사이 승인이 오면 옮기지 않고 그 카드를 보인다`() {
+        pressOldWithSlowResponse()
+        server.ask("메일")
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        server.releaseFound()
+        waitFor("찾기를 닫음") { "대화로 돌아가기" !in shown() }
+        frames(60)
+        assertCard("메일")
+        server.reject("메일")
+        server.answer("t9", "글 300")
+        waitFor("승인이 끝나면 다시 최근 글을 따라간다") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `옛 자리를 불러오는 사이 직접 확인할 일이 오면 옮기지 않고 그 카드를 보인다`() {
+        pressOldWithSlowResponse()
+        server.handOver()
+        waitFor("직접 확인 안내") { "직접 확인을 기다리는 일이 있습니다" in shown() }
+        server.releaseFound()
+        waitFor("찾기를 닫음") { "대화로 돌아가기" !in shown() }
+        frames(60)
+        assertTrue(shown().toString(), "직접 하기" in shown())
+        assertEquals("최근 글에 머문다", 299, numbered().last().first)
+        server.answer("t9", "글 300")
+        waitFor("새 답을 따라간다") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `날짜를 고르던 중 직접 확인 알림을 누르면 날짜 창을 닫고 넘겨받은 화면을 연다`() {
+        fillNumbered()
+        server.handOver()
+        open()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        openFind()
+        press("날짜로 가기")
+        val dialog = ShadowDialog.getLatestDialog()
+        assertTrue(dialog.isShowing)
+        openHandover = "h1"
+        waitFor("넘겨받은 화면") { openHandover == null && "찾을 말" !in shown() && "대화로 돌아가기" in shown() }
+        frames(30)
+        assertTrue("날짜 창이 넘겨받은 화면을 가린다", !dialog.isShowing)
+    }
+
+    @Test
     fun `찾기 화면에서 답 알림을 누르면 날짜 고르기까지 닫고 최근의 답으로 간다`() {
         fillNumbered()
         goToOld(60)
@@ -717,10 +805,13 @@ private class ChatServer {
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
+    @Volatile private var found: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var silent = false
     private val refusals = AtomicInteger()
     @Volatile var olderAsked = false
+        private set
+    @Volatile var foundAsked = false
         private set
     @Volatile var connections = 0
         private set
@@ -737,6 +828,7 @@ private class ChatServer {
     fun close() {
         releaseResponse()
         releaseOlder()
+        releaseFound()
         releaseTasks()
         socket.close()
         live?.close()
@@ -746,6 +838,8 @@ private class ChatServer {
     fun releaseResponse() { slow?.countDown() }
     fun holdOlder() { older = CountDownLatch(1) }
     fun releaseOlder() { older?.countDown() }
+    fun holdFound() { found = CountDownLatch(1) }
+    fun releaseFound() { found?.countDown() }
     fun holdTasks() { tasks = CountDownLatch(1) }
     fun releaseTasks() { tasks?.countDown() }
     fun disconnect() { live?.close(); live = null }
@@ -800,6 +894,7 @@ private class ChatServer {
 
     fun handOver() {
         handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}"""
+        emit("browser.handover.requested", """{"handover":$handovers}""")
     }
 
     fun reject(name: String) {
@@ -879,6 +974,10 @@ private class ChatServer {
         if (cursor != null) {
             olderAsked = true
             older?.await(30, TimeUnit.SECONDS)
+        }
+        if ("from_message_id" in query) {
+            foundAsked = true
+            found?.await(30, TimeUnit.SECONDS)
         }
         val all = saved.toList()
         fun place(id: String) = all.indexOfFirst { it.id == id }

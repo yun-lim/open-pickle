@@ -213,6 +213,14 @@ internal fun ChatScreen(
         return if (card >= 0) head + currentRows.size + card else -1
     }
 
+    /** 이 승인의 카드로 간다. 버튼까지 보일 때까지 옮긴다(ApprovalScroll.kt). */
+    fun showCard(id: String) {
+        val key = "$APPROVAL_KEY$id"
+        val index = rowIndex(key)
+        approvalInView.wanted = key
+        if (index >= 0) listState.requestScrollToItem(index)
+    }
+
     fun goTo(messageId: String) {
         fun index() = bubbles.firstOrNull { it.id == messageId }?.let { rowIndex(it.rowKey) } ?: -1
         val index = index()
@@ -299,12 +307,7 @@ internal fun ChatScreen(
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
             val seen = before.filter { it in pendingApprovals }.map { "$APPROVAL_KEY$it" }
-            if (tapped != null || visible.none { it.key in seen }) {
-                val key = "$APPROVAL_KEY${tapped ?: pendingApprovals.keys.firstOrNull()}"
-                val index = rowIndex(key)
-                approvalInView.wanted = key
-                if (index >= 0) listState.requestScrollToItem(index)
-            }
+            if (tapped != null || visible.none { it.key in seen }) (tapped ?: pendingApprovals.keys.firstOrNull())?.let(::showCard)
             if (tapped != null) onApprovalOpened()
         } else if (settled) {
             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
@@ -412,8 +415,13 @@ internal fun ChatScreen(
         if (drawn == bubbles) rowIndex(bubble.rowKey) else -1
     }.first { it >= 0 }
 
-    /** 찾은 글로 가서 잠깐 칠해 둔다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다. 가지 못했으면 까닭을 돌려준다. */
+    /**
+     * 찾은 글로 가서 잠깐 칠해 둔다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다. 가지 못했으면 까닭을 돌려준다.
+     * 그사이 승인이나 직접 확인할 일이 오면 가지 않고 찾기만 닫는다. 옛 글로 옮기면 그 카드가 온 것을 알 수 없다.
+     */
     suspend fun openFound(place: FoundPlace): String? {
+        fun asked() = pendingApprovals.keys + handovers.waiting.map { it.id }
+        val before = asked()
         // 최근 글부터 맞춘다. 나중에 맞추면 못 본 글이 많을 때 찾아간 옛 글이 목록에서 빠진다.
         if (!readMark.caughtUp) {
             syncHistory()
@@ -441,8 +449,14 @@ internal fun ChatScreen(
             return FOUND_FAILED
         }
         val bubble = bubbles.firstOrNull { it.id == target } ?: return "그날부터 지금까지 나눈 글이 없습니다."
+        val following = followLatest
         followLatest = false
         val index = drawnIndex(bubble)
+        if (!before.containsAll(asked())) {
+            followLatest = following && pendingApprovals.isEmpty()
+            finding = false
+            return null
+        }
         // 날짜로 갔으면 그 글 위의 날짜부터 보인다.
         val day = if (place.messageId == null) rowIndex("$DAY_KEY${bubble.id}") else -1
         approvalInView.leave()
@@ -1052,8 +1066,13 @@ internal fun ChatScreen(
         FindScreen(
             apiClient, { openChat() }, files, findText,
             approvalWaiting = pendingApprovals.isNotEmpty(),
+            handoverWaiting = handovers.waiting.isNotEmpty(),
             onQuery = { findText = it },
             onOpen = { openFound(it) },
+            onApproval = {
+                finding = false
+                pendingApprovals.keys.firstOrNull()?.let(::showCard)
+            },
             onClose = { finding = false },
         )
     }
