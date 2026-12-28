@@ -1091,7 +1091,7 @@ class BrowserSessions:
 
     async def _read_after(self, session: Session, pressed: bool) -> str:
         """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다."""
-        dialogs, ended = session.dialogs, session.ended
+        dialogs, ended, downloads = session.dialogs, session.ended, session.downloads
         result = await self._read(session)
         no_screen = session.page.url.startswith("chrome-error:")
         if session.window.sites and session.window.approved and not no_screen:
@@ -1099,7 +1099,7 @@ class BrowserSessions:
             await session.signed_in(session.site)
         if error := self._unanswered(session, pressed, no_screen):
             # 읽은 화면은 버려지므로, 한 번만 알리는 것은 다음에 읽을 때 알린다.
-            session.dialogs, session.ended = dialogs, ended
+            session.dialogs, session.ended, session.downloads = dialogs, ended, downloads
             raise error
         return result
 

@@ -31,7 +31,7 @@ from app.tools.browser_files import LEFT, STILL_COMING, TOO_BIG, TOO_MANY, TOO_S
 from app.tools.browser_session import browser_task_id, browser_user_text
 from app.tools.browser_worker import BrowserLoadError, WebPageReader
 from app.tools.files import build_file_tools, made_files
-from app.tools.registry import ToolError
+from app.tools.registry import ToolError, ToolUnsure
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -39,7 +39,15 @@ from .test_answer_check import add_tool
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_handover import PHONE, phone  # noqa: F401
 from .test_browser_login import free_port
-from .test_browser_session import PASSWORD, add_login, login_steps, shop  # noqa: F401
+from .test_browser_session import (  # noqa: F401
+    PASSWORD,
+    SEND_CUT,
+    add_login,
+    cut_shop,
+    login_steps,
+    pay_script,
+    shop,
+)
 from .test_files import jpeg, pdf
 from .test_office_files import hwp, links, ole, p, word, zipped
 from .test_runtime import wait_for_task
@@ -576,6 +584,24 @@ async def test_a_program_is_not_attached(desk, shop):  # noqa: F811
     page = await desk.press("설치")
     assert page["downloads"] == [f"영수증.pdf: 붙이지 않았습니다. 실행 파일은 받지 않습니다. {RECEIVABLE}"]
     assert desk.made == [] and not desk.store.files
+
+
+@chromium
+@pytest.mark.parametrize(
+    ("path", "told"),
+    [
+        ("/setup", f"영수증.pdf: 붙이지 않았습니다. 실행 파일은 받지 않습니다. {RECEIVABLE}"),
+        ("/receipt", "영수증.pdf: 받아서 이번 답에 붙였습니다"),
+    ],
+)
+async def test_a_file_that_came_with_a_cut_off_press_is_still_told(desk, shop, monkeypatch, path, told):  # noqa: F811
+    """버튼 하나가 주문도 보내고 파일도 받을 때, 주문이 끊겨 그 화면을 버려도 파일 소식은 다음 화면에서 알린다."""
+    cut_shop(monkeypatch, pay_script(f"{SEND_CUT}.catch(() => 0); location = '{path}'"))
+    await desk.open(shop, "/order")
+    with pytest.raises(ToolUnsure):
+        await desk.press("결제하기")
+    (line,) = (await desk.phone.call("browser_look"))["downloads"]
+    assert line.startswith(told) and len(desk.made) == (path == "/receipt")
 
 
 @chromium
