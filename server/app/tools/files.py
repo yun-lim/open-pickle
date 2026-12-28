@@ -8,6 +8,7 @@ from .. import schemas as s
 from ..agent import CREATE_FILE
 from ..documents import FORMATS, make_file
 from ..files import ONLY_FOR_USER, READ_MAX_CHARS, FileRejected, label, read_pages
+from ..office_writer import count_slides
 from ..router import ToolSpec
 from ..store import Store, new_id
 from .browser_worker import BrowserToolError
@@ -17,6 +18,10 @@ from .registry import Tool, ToolError, ToolResult, made_files
 SEARCH_MAX_WORDS = 5
 SEARCH_TALK_CHARS = 200
 CONTENT_MAX_CHARS = 100_000
+NEW_FILE = (
+    "\n(새로 만든 파일이다. 사용자가 준 파일을 고친 것이면, 원래 파일은 그대로이고 글꼴, 색, 그림, 링크, "
+    "머리말, 쪽 배치는 옮겨지지 않았다고 답에 적는다)"
+)
 
 
 def room_for_file() -> list[s.FileInfo]:
@@ -45,7 +50,9 @@ def build_file_tools(
             raise ToolError(str(exc)) from None
         await store.add_file(file)
         made.append(file.info)
-        return f"만들어 이번 답에 붙였습니다: {file.id}: {file.name}"
+        # 긴 글은 저절로 여러 장으로 나뉜다. 모델이 쓴 장 수와 다를 수 있다.
+        count = f" (슬라이드 {count_slides(file.data)}장)" if file.name.lower().endswith(".pptx") else ""
+        return f"만들어 이번 답에 붙였습니다: {file.id}: {file.name}{count}{NEW_FILE}"
 
     async def read(arguments: dict[str, Any]) -> str | ToolResult:
         file = await store.get_file(str(arguments.get("file_id")))
@@ -86,10 +93,13 @@ def build_file_tools(
         Tool(
             ToolSpec(
                 CREATE_FILE,
-                "내려받을 문서나 표를 만들어 이번 답에 붙인다. 사용자가 파일, PDF, 엑셀, 문서로 달라고 "
-                "하거나 인쇄하고 제출할 글일 때 쓴다. 그냥 물어본 것은 파일 없이 답한다. "
-                "PDF 는 content 에 쓴 마크다운(제목, 목록, 표)을 조판하고, 엑셀(xlsx)은 쉼표로 나눈 표로 "
-                "만든다. 만든 파일을 고쳐 달라고 하면 read_file 로 읽고 고친 전체 내용으로 새로 만든다. "
+                "내려받을 문서나 표를 만들어 이번 답에 붙인다. 사용자가 파일, PDF, 워드, PPT, 엑셀, 문서로 "
+                "달라고 하거나 인쇄하고 제출할 글일 때 쓴다. 그냥 물어본 것은 파일 없이 답한다. "
+                "PDF, 워드(docx), 파워포인트(pptx)는 content 에 쓴 마크다운(제목, 목록, 표)을 조판하고, "
+                "엑셀(xlsx)은 쉼표로 나눈 표로 만든다. 그림, 차트, 애니메이션은 넣지 못한다. "
+                "한글(hwp, hwpx) 파일은 만들지 못하니, 한글에서 열 수 있는 워드로 만들지 물어본다. "
+                "파일을 고쳐 달라고 하면 read_file 로 끝까지 읽고 고친 전체 내용으로 새로 만든다. 사용자가 준 "
+                "파일도 글로 새로 만드는 것이라 원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 지키지 못한다. "
                 "답에는 파일에 무엇을 담았는지만 짧게 적고 내용을 되풀이하지 않는다.",
                 {
                     "type": "object",
@@ -101,7 +111,9 @@ def build_file_tools(
                         },
                         "content": {
                             "type": "string",
-                            "description": "pdf 와 md 는 마크다운. xlsx 와 csv 는 첫 줄이 제목인, "
+                            "description": "pdf, docx, md 는 마크다운. pptx 도 마크다운이고 '# 제목' 은 표지, "
+                            "'## 제목' 마다 한 장이다. 한 장에는 짧은 목록 3~6개나 표 하나만 두고, 발표할 말은 "
+                            "그 장 끝에 '메모: …' 한 문단으로 적는다. xlsx 와 csv 는 첫 줄이 제목인, "
                             "쉼표로 나눈 표. 쉼표나 줄바꿈이 든 칸은 큰따옴표로 감싸고, "
                             "합계는 수식 대신 계산한 값을 적는다",
                         },

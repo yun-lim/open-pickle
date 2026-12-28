@@ -96,20 +96,27 @@ class NoticeOverSheetTest {
 
     private fun written() = fields().mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
 
-    private fun openSettings() = press("서버 연결 설정")
+    private fun openSettings() = press("설정")
 
     private fun tapNotice(extra: String = PhoneNotifications.EXTRA_TASK_ID) {
         activity.newIntent(Intent().putExtra(extra, "x1"))
         frames(60)
     }
 
+    /** 누르면 채팅에서 볼 것이 있는 알림. */
+    private val extras = listOf(
+        PhoneNotifications.EXTRA_TASK_ID,
+        PhoneNotifications.EXTRA_APPROVAL_ID,
+        PhoneNotifications.EXTRA_HANDOVER_ID,
+        PhoneNotifications.EXTRA_LOGIN_ID,
+    )
+
     /** 열린 창의 제목. */
     private fun sheets() = nodes().filter { SemanticsProperties.Heading in it.config }.flatMap { it.words() } - "오픈 피클"
 
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 설정과 목록 창이 닫힌다`() {
-        val extras = listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)
-        for (extra in extras) for (row in listOf(null, "저장된 서버의 스케줄", "기억 관리", "Google 연결", "볼트")) {
+        for (extra in extras) for (row in listOf(null, "스케줄", "기억", "Google 연결", "볼트", "대화", "서버 연결")) {
             openSettings()
             row?.let { press(it) }
             assertEquals("$row", 1, sheets().size)
@@ -120,7 +127,7 @@ class NoticeOverSheetTest {
 
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 첨부 창이 닫힌다`() {
-        for (extra in listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)) {
+        for (extra in extras) {
             press("파일 첨부")
             assertEquals(listOf("파일 첨부"), sheets())
             tapNotice(extra)
@@ -132,12 +139,13 @@ class NoticeOverSheetTest {
     fun `볼 것이 없는 서버 연결 알림을 누르면 창을 그대로 둔다`() {
         openSettings()
         tapNotice(PhoneNotifications.EXTRA_NOTICE_ID)
-        assertEquals(listOf("서버 연결"), sheets())
+        assertEquals(listOf("설정"), sheets())
     }
 
     @Test
     fun `쓰던 주소가 있으면 설정 창을 닫지 않는다`() {
         openSettings()
+        press("서버 연결")
         write("서버 주소", "https://other.ts.net")
         tapNotice()
         assertEquals(listOf("서버 연결"), sheets())
@@ -147,7 +155,7 @@ class NoticeOverSheetTest {
     @Test
     fun `기억에 쓰던 글이 있으면 닫지 않고, 쓴 것이 없으면 닫는다`() {
         openSettings()
-        press("기억 관리")
+        press("기억")
         press("추가")
         write("내용", "매운 음식을 못 먹는다")
         tapNotice()

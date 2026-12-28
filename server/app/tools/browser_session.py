@@ -25,6 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -62,6 +63,8 @@ MAX_KEPT = 20
 MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
+# 무언가를 바꾸지 않는 요청
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -84,6 +87,15 @@ REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
 
+NOT_RELOADED = (
+    "창의 크기가 바뀌자 이 화면이 스스로 새로 고치려 했습니다. 그러면 앞에서 보낸 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
+    "이 화면은 새로 고쳐지지 않은 옛것이라 '처리 중' 이라고 적혀 있어도 이미 끝났을 수 있습니다. 결과는 이 화면으로 말하지 말고 "
+    "그 사이트의 주문 내역 같은 곳에서 확인하세요. 같은 것을 다시 보내지 마세요"
+)
+NOT_RESENT = (
+    "앞이나 뒤로 가면 전에 보낸 주문이나 신청이 한 번 더 들어가므로 멈췄습니다. 지금 화면은 가기 전 그대로입니다. 결과는 그 사이트의 "
+    "주문 내역 같은 곳에서 확인하고, 같은 것을 다시 보내지 마세요"
+)
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
@@ -108,7 +120,7 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 RISKY_ADDRESS = re.compile(
     r"삭제|탈퇴|해지|취소(?!\s*(?:목록|내역))|로그아웃|송금|이체|delete(?!d)|remove(?![drs])"
     r"|cancel(?!l|ed|(?:[ _-]?(?:order|return|refund|exchange))*[ _-]?(?:list|history))"
-    r"|withdraw|secede|unsubscribe|unregister|deactivate|confirm(?!ation|ed)|transfer"
+    r"|withdraw|sece(?:de|ssion)|unsubscribe|unregister|deactivate|confirm(?!ation|ed)|transfer"
     r"|(?<![a-z])(?:del(?![a-z-])|leave(?=$|[/.]))"
     r"|(?:log|sign)(?:out|off)|(?<![a-z])(?:log|sign)[\W_](?:out|off)(?![a-z])"
 )
@@ -326,6 +338,8 @@ class Session:
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
     checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
+    # 방금 확인한 요청이 넣을 볼트 로그인을 저장한 곳. 지금 화면의 호스트와 다를 때만 있다.
+    saved_elsewhere: str | None = None
     stopped_by: str | None = None
     dialogs: list[str] = field(default_factory=list)
     # 받고 있는 파일, 이미 받았거나 받지 못했지만 아직 모델에 알리지 않은 파일, 마지막으로 누른 뒤에 보낸 요청
@@ -339,8 +353,33 @@ class Session:
     on_dialog: Callable[[Any], None] | None = None
     # 넘겨받은 사용자가 입력한 글. 여기에만 두고, 페이지에 다시 보이면 가린다.
     typed: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
-    # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
-    declined: tuple[str | None, str] | None = None
+    # 사용자가 넘겨받거나 로그인을 저장하지 않은 태스크와 그때 모델에 알린 말
+    declined: tuple[str | None, ToolError] | None = None
+    # 페이지마다 지금 문서가 스스로 보낸, 무언가를 바꿀 수 있는 요청의 주소. 결제 상태를 계속 묻는 화면의 요청은 사진을 찍는
+    # 동안에도 보낸다(browser_photo). 찍는 동안(photographed) 처음 보낸 것은 넣지 않는다.
+    sent: WeakKeyDictionary[Any, set[str]] = field(default_factory=WeakKeyDictionary, repr=False)
+    photographed: bool = False
+
+    def decline(self, error: ToolError) -> ToolError:
+        """이 태스크에서는 사용자에게 다시 넘기지 않는다."""
+        self.declined = (browser_task_id.get(), error)
+        return error
+
+    def refuse_again(self) -> None:
+        if self.declined is not None and self.declined[0] == browser_task_id.get():
+            raise self.declined[1]
+
+    def hear(self, request: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        # 새 창의 첫 요청은 어느 페이지의 것인지 아직 모른다.
+        with suppress(PlaywrightError):
+            page = request.frame.page
+            if request.is_navigation_request():
+                if request.frame is page.main_frame:
+                    self.sent.pop(page, None)
+            elif not self.photographed and request.method not in SAFE_METHODS:
+                self.sent.setdefault(page, set()).add(request_address(request))
 
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
@@ -485,6 +524,12 @@ def _element_name(
     """이름은 승인 카드에 그대로 보인다. 다른 사이트의 프레임이면 어디로 가는지도 함께 적는다."""
     name = session.hide(info["name"])[:80] or "이름 없음"
     return f"{name} ({frame_host})" if frame_index and frame_host else name
+
+
+def request_address(request: Any) -> str:
+    """뒤에 붙는 값(?)을 뺀 요청의 주소."""
+    url = urlsplit(request.url)
+    return f"{request.method} {url.scheme}://{url.netloc}{url.path}"
 
 
 def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
@@ -644,8 +689,7 @@ class BrowserSessions:
         """
         key, session = self._current()
         async with self._hold(session):
-            session.handed_over = session.lent = True
-            session.checked.clear()
+            session.handed_over = True
         if session.timer is not None:
             session.timer.cancel()
         try:
@@ -738,6 +782,7 @@ class BrowserSessions:
         session.files.follow(first)
         await adopt(first)
         context.on("page", on_page)
+        context.on("request", session.hear)
         context.on("dialog", dismiss)
 
     async def _pick_window(self, session: Session, url: str, *sources: str) -> None:
@@ -1049,6 +1094,11 @@ class BrowserSessions:
         if session.ended:
             result["login_ended"] = sorted(session.ended)
             session.ended = set()
+        if window.stale.get(page):
+            result["not_reloaded"] = NOT_RELOADED
+        if window.backs:
+            result["not_resent"] = NOT_RESENT
+            window.backs = 0
         if session.dialogs:
             result["dismissed_dialogs"] = session.dialogs
             session.dialogs = []
@@ -1141,12 +1191,16 @@ class BrowserSessions:
             plan.append((step, element))
         return plan
 
+    def plan(self, session: Session, arguments: dict[str, Any]) -> list[tuple[Step, Element]]:
+        return self._plan(session, self._parse(arguments))
+
     async def check(self, arguments: dict[str, Any]) -> None:
         """승인을 묻기 전에 실행할 수 있는 요청인지 확인한다."""
         from playwright.async_api import Error as PlaywrightError
 
         _, session = self._current()
         self._shown[browser_task_id.get()] = session
+        session.saved_elsewhere = None
         plan = self._plan(session, self._parse(arguments))
         # 뒤의 단계는 앞 단계에서 칸을 채우면 켜질 수 있어 첫 단계만 본다.
         first, target = plan[0]
@@ -1165,6 +1219,8 @@ class BrowserSessions:
             url = element.frame.url
             if not url.startswith("https://") or not is_domain_allowed(_host(url), item.domains):
                 raise ToolError(f"볼트 항목 '{item.label}' 은(는) 이 사이트에 입력할 수 없습니다")
+            if item.login_host not in (None, _host(url)):
+                session.saved_elsewhere = item.login_host
 
     def assess(self, arguments: dict[str, Any]) -> RiskLevel:
         session = self._current()[1]
@@ -1204,6 +1260,8 @@ class BrowserSessions:
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
         card = f"{act.site}: {', '.join(parts)}"
+        if session.saved_elsewhere and any(step.action == "fill_vault" for step in act.steps):
+            card += f"\n저장한 곳({session.saved_elsewhere})과 다른 주소입니다"
         return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
 
     async def act(self, arguments: dict[str, Any]) -> str:
@@ -1252,6 +1310,8 @@ class BrowserSessions:
                 try:
                     # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
                     session.did(step, element)
+                    if approved:
+                        window.presses()
                     await self._prepare(session, step, element)
                     if step.action in ("click", "enter") and not (approved or is_link):
                         await element.handle.evaluate(SAME_WINDOW_JS)
@@ -1287,6 +1347,8 @@ class BrowserSessions:
                     ) from None
             page = session.page
             self._expect_answers(session)
+            if approved:
+                window.presses()
             try:
                 if step.action == "click":
                     await element.handle.click(timeout=STEP_TIMEOUT_MS, no_wait_after=True)

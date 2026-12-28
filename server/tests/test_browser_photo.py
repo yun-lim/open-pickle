@@ -97,6 +97,11 @@ addEventListener('scroll', () => {{ bar.style.height = scrollY > 10 ? '50px' : '
 SENDS = STYLE + """<main style="height:2500px"><form id="agree" action="/agree" method="post"></form></main><script>
 addEventListener('scroll', () => { fetch('/more'); fetch('/read', {method: 'POST'}).catch(() => {}); navigator.sendBeacon('/seen', 'x');
 if (scrollY > 900) agree.submit(); });</script>"""
+# 결제 상태를 계속 묻는 긴 화면. 묻지 못하면 실패했다고 적는다. 스크롤하면 다른 사이트에 읽었다고 알린다.
+PAYING = STYLE + """<main style="height:2500px"><p id="state">확인하는 중</p></main><script>
+setInterval(() => fetch('/status?at=' + Date.now(), {method: 'POST'}).catch(() => { state.textContent = '결제에 실패했습니다'; }), 200);
+addEventListener('scroll', () => fetch('https://pay.example:' + location.port + '/read', {method: 'POST', mode: 'no-cors'})
+.catch(() => {}));</script>"""
 LEAVES = STYLE + """<main style="height:2500px"></main><script>addEventListener('scroll', () => { location.href = '/next'; });</script>"""
 # go() 를 부르면 숨길 칸이 1.5초 동안 움직인다.
 SLOW = STYLE + """<main><input id="pw" type="password" value="pw-secret" style="position:absolute"></main><script>function go() {
@@ -110,7 +115,7 @@ def page_for(method, path, form):
     path, _, query = path.partition("?")
     if path == "/resized":
         return RESIZED if method == "POST" else "<form method='post'><button>주문</button></form>"
-    if method == "POST":
+    if path == "/done":
         return DONE.replace("WHO", form["who"][0]).replace("ZIP", form["zip"][0])
     if path == "/pay":
         return f"<p style='margin:20px'>보내는 분 <b>{unquote(query)}</b></p>"
@@ -120,7 +125,7 @@ def page_for(method, path, form):
     pages = {
         "/": FORM, "/long": LONG, "/hero": HERO, "/moving": MOVING, "/code": CODE, "/notes": NOTES, "/inner": INNER,
         "/again": AGAIN.replace("WHO", "이서연"), "/popup": POPUP, "/locked": LOCKED, "/shy": SHY, "/shrinking": SHRINKING,
-        "/sends": SENDS, "/leaves": LEAVES, "/slow": SLOW,
+        "/sends": SENDS, "/leaves": LEAVES, "/paying": PAYING, "/slow": SLOW,
     }  # fmt: skip
     return pages.get(path, "<h1>기타</h1>")
 
@@ -390,11 +395,32 @@ async def test_a_page_sends_nothing_while_it_is_photographed(camera, shop):  # n
     await phone.window.wait_for_timeout(500)
     assert image.height / image.width == pytest.approx(2500 / 1280, abs=0.01)
     assert "GET /more" in shop[1] and not [line for line in shop[1] if line.startswith("POST")]
-    assert phone.window.url.endswith("/sends") and "요청은 막았습니다" in camera.told
+    assert phone.window.url.endswith("/sends") and "요청을 막았습니다" in camera.told
     # 다 찍은 뒤에는 보낸다.
     await phone.window.evaluate("scrollTo(0, 300)")
     await phone.window.wait_for_timeout(500)
     assert {"POST /read", "POST /seen"} <= set(shop[1])
+
+
+async def test_a_page_goes_on_asking_whether_it_was_paid(camera, shop):  # noqa: F811
+    phone = camera.phone  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/paying")
+    for arguments in ({}, {"around": "확인하는 중"}, {}):
+        asked = len(shop[1])
+        await camera.take(**arguments)
+        assert any(line.startswith("POST /status") for line in shop[1][asked:])
+        assert await phone.window.inner_text("#state") == "확인하는 중"
+        # 다시 찍어도 처음 보는 것이다. 다른 사이트로 가는 것을 끊어도 알린다.
+        assert "POST /read" not in shop[1]
+    assert "요청을 막았습니다" in camera.told
+
+
+async def test_a_page_that_is_not_scrolled_sends_what_it_wants(camera, shop):  # noqa: F811
+    phone = camera.phone  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/code")
+    await phone.window.evaluate("() => { setTimeout(() => fetch('/confirm', {method: 'POST'}), 200); }")
+    await camera.take()
+    assert "POST /confirm" in shop[1] and "막았습니다" not in camera.told
 
 
 async def test_a_page_that_leaves_while_it_is_photographed_is_told(camera, shop):  # noqa: F811
@@ -442,10 +468,15 @@ async def test_an_answer_takes_only_so_many_photos(camera, shop, monkeypatch):  
         ("시간표를 엑셀로 만들고 화면도 찍어 줘", "엑셀 파일을 만들었습니다. 화면도 찍었습니다.", NOT_MADE),
         ("화면에 있는 접수 번호를 엑셀로 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
         ("화면을 캡처하고 표를 엑셀로 정리해 줘", "화면을 캡처하고 파일도 만들었습니다.", NOT_MADE),
+        ("화면 캡처하고 내용은 텍스트 파일로 만들어 줘", "텍스트 파일을 만들었습니다.", NOT_MADE),
+        ("화면을 캡처해서 파일로 보내 줘", "화면의 글을 텍스트 파일로 만들었습니다.", NOT_MADE),
         ("주문 내역을 파일로 만들어 줘", "파일을 만들었어요.", NOT_MADE),
         ("화면을 캡처해서 파일로 보내 줘", "화면을 캡처해 PDF 파일로 만들었습니다.", NOT_MADE),
         ("화면을 캡처해서 파일로 보내 줘", "화면을 캡처해 파일로 붙였습니다.", ""),
         ("화면을 캡처해서 파일로 보내 줘", "네, 파일로 만들었어요.", ""),
+        ("지금 화면 캡처해서 파일로 보내 줘", "캡처해서 파일로 보내드렸어요.", ""),
+        ("지금 화면 캡처해서 파일로 보내 줘", "파일로 저장했습니다.", ""),
+        ("이 보고서 제출 화면을 캡처해 파일로 줘", "파일로 붙였습니다.", ""),
         ("화면을 캡처하고 표를 엑셀로 정리해 줘", "화면 사진 파일을 붙였습니다. 엑셀은 만들지 못했습니다.", ""),
         ("화면을 보내 줘", "화면 사진을 보내 드렸습니다.", ""),
     ],

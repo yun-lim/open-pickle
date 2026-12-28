@@ -226,7 +226,7 @@ class ConversationList(APIModel):
 class ConversationExport(APIModel):
     """대화 하나의 전체 기록(내보내기 파일 내용).
 
-    메시지는 페이지 제한 없이 시간순(오래된 순) 전부 담는다. 첨부는 FileInfo 메타데이터만
+    사용자와 비서의 글을 페이지 제한 없이 시간순(오래된 순) 전부 담는다. 첨부는 FileInfo 메타데이터만
     담고 본문은 담지 않는다 (본문은 `GET /api/v1/files/{id}`).
     """
 
@@ -525,11 +525,66 @@ class VaultItem(APIModel):
     label: str
     domains: list[str]
     fields: list[str]
+    # 로그인 카드로 저장했으면 그 화면의 호스트. 다른 호스트에 넣을 때 승인 카드에 알린다.
+    login_host: str | None = None
     created_at: datetime
 
 
 class VaultItemList(APIModel):
     items: list[VaultItem]
+
+
+VaultValue = Annotated[SecretStr, Field(min_length=1, max_length=8000)]
+
+
+class VaultItemUpdate(APIModel):
+    """적은 필드만 바꾼다. 나머지 값과 이름, 도메인은 그대로다."""
+
+    fields: dict[str, VaultValue] = Field(min_length=1)
+
+
+class LoginRequest(APIModel):
+    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
+
+    이야기하던 사이트 없이 띄운 카드는 site 와 host 가 비어 있고, 사이트도 사용자가 적는다.
+    """
+
+    id: str
+    conversation_id: str
+    task_id: str
+    # 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
+    site: str | None = None
+    host: str | None = None
+    # 주소를 다시 봐야 하는 까닭
+    caution: str | None = None
+    # 저장한 뒤 바로 할 일 ("'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"). 없으면 저장만 할 수 있다.
+    action: str | None = None
+    # 고칠 볼트 항목의 이름. 없으면 새로 저장한다.
+    item_label: str | None = None
+    status: Literal["waiting", "saved", "direct", "canceled", "expired"]
+    # 저장하면서 action 까지 하라고 했는지
+    log_in: bool = False
+    created_at: datetime
+    expires_at: datetime
+
+
+class LoginRequestList(APIModel):
+    items: list[LoginRequest]
+
+
+class LoginValues(APIModel):
+    # 사이트가 빈 카드에서만 쓴다. 카드에 사이트가 적혀 있으면 바꾸지 못한다.
+    site: str | None = Field(default=None, max_length=2000)
+    # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
+    username: VaultValue | None = None
+    password: VaultValue
+    # 카드의 action 까지 승인한다. 거짓이면 저장만 한다.
+    log_in: bool = False
+
+
+class LoginRequestFinish(APIModel):
+    # 저장하지 않고 직접 로그인하거나, 그만둔다.
+    result: Literal["direct", "canceled"]
 
 
 # --- 외부 서비스 연결 ---
@@ -709,7 +764,12 @@ class OutboxNotification(APIModel):
     id: str
     device_id: str
     kind: Literal[
-        "approval_requested", "task_updated", "chat_completed", "browser_handover", "system"
+        "approval_requested",
+        "task_updated",
+        "chat_completed",
+        "browser_handover",
+        "vault_login",
+        "system",
     ]
     title: str
     body: str
@@ -784,6 +844,8 @@ class WsServerEvent(APIModel):
         "schedule.updated",
         "browser.handover.requested",
         "browser.handover.updated",
+        "vault.login.requested",
+        "vault.login.updated",
         "pong",
         "error",
     ]

@@ -23,6 +23,8 @@ from .videos import may_have_paid
 RUN_STARTED = "run.started"
 TOOL_STARTED = "tool.started"
 TOOL_EXECUTED = "tool.executed"
+# 그 툴이 로그인 카드의 답을 기다리는지. 기다리는 동안에는 아무것도 하지 않았다.
+TOOL_WAITS = "tool.waits"
 # 사용자가 답을 멈추라고 했다.
 STOP_ASKED = "run.stop_asked"
 # 예약 실행의 태스크가 어느 스케줄의 것인지 남긴다.
@@ -57,6 +59,8 @@ class EarlierWork:
     paid_video: bool = False
     # 웹페이지 같은 외부 글을 읽었는지
     read_untrusted: bool = False
+    # 카드의 답을 기다리다 끊겨, 하지 않은 것이 분명한 툴
+    waited: str = ""
     # 답을 만들기 시작한 횟수
     runs: int = 0
     # 사용자가 보낸 글, 답을 기다리다 이어서 보내 이 답이 이어받은 글, 저장까지 했지만 끝났다고 적지 못한 답
@@ -171,22 +175,26 @@ async def earlier_work(
     condition = ""
     runs = 0
     # 툴은 하나씩 부르므로, 끝난 기록이 없는 것은 서버가 꺼질 때 하던 하나뿐이다.
-    running = ""
+    running = waited = ""
+    waits = False
     # 마지막 실행도 여기서 끊겼다.
     for action, detail in [*await store.task_log(task_id), (RUN_STARTED, {})]:
         name = str(detail.get("tool_name", ""))
         if action == SCHEDULE_STARTED:
             schedule = str(detail["schedule_id"]), bool(detail.get("manual"))
         elif action == TOOL_STARTED:
-            running = name
+            running, waits = name, False
+        elif action == TOOL_WAITS:
+            waits = bool(detail["waits"])
         elif action == RUN_STARTED:
             runs += 1
+            waited = running if waits else ""
             # 만들다 만 파일은 사용자에게 보이지 않으므로 다시 만들어도 된다.
-            if running and running not in FILE_TOOLS:
+            if running and not waits and running not in FILE_TOOLS:
                 outcomes.append(ToolOutcome(running, False, CUT_OFF, changed=True))
             running = ""
         elif action == TOOL_EXECUTED:
-            running = ""
+            running, waits = "", False
             if detail.get("unasked"):
                 continue  # 하지도 묻지도 않았으므로 이어서 답할 때 다시 부르면 된다
             condition = detail.get("condition", condition)
@@ -257,6 +265,7 @@ async def earlier_work(
         lost_job=lost_job,
         paid_video=paid_video,
         read_untrusted=any(tools.returns_untrusted(o.name) for o in outcomes if o.ok),
+        waited=waited,
         runs=runs - 1,
         request=next((m for m in messages if m.role == "user" and m.task_id == task_id), None),
         more=tuple(m for m in messages if m.role == "user" and m.task_id != task_id),

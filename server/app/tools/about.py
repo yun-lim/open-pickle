@@ -10,8 +10,9 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from ..agent import CREATE_IMAGE, CREATE_VIDEO
+from ..agent import CREATE_FILE, CREATE_IMAGE, CREATE_VIDEO
 from ..connectors import Connector
+from ..documents import FORMATS
 from ..router import Capability, ModelRouter, ToolSpec
 from ..schemas import RiskLevel
 from .registry import Tool, ToolRegistry
@@ -24,14 +25,19 @@ ABOUT_NOW = (
 NOT_ABLE = "전화 걸기, 문자나 카카오톡 보내기, 폰의 다른 앱 조작, 소리로 답하기"
 NO_IMAGES = "- 그림과 영상 만들기, 글자 넣기 말고 사진을 고치는 일은 이 서버에 설정되어 있지 않아 할 수 없다"
 NO_VIDEOS = "- 영상 만들기는 이 서버에서 꺼 두어 할 수 없다"
+FILES = (
+    f"- 파일 만들기: {', '.join(FORMATS)} 만 만든다. 한글(hwp, hwpx) 파일은 만들지 못한다. 받은 파일을 고칠 때도 글을 읽어 "
+    "새 파일로 만들므로 원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 옮겨지지 않는다"
+)
 APP_GUIDE = """[앱 화면] 안드로이드 앱이고 채팅 화면은 하나다.
 - 맨 위 '오픈 피클' 옆의 초록 점: 앱이 이 서버와 실시간으로 연결되어 있고 대화와 승인 목록까지 읽었다는 실제 연결 상태다. \
 연결이 끊기면 사라지고, 그 아래에 주황 점이나 빨간 점과 함께 '실시간 연결 중…', '연결 끊김', '연결할 수 없음' 같은 글이 \
 보인다. 모델이나 검색이 잘 되는지까지 보여 주는 것은 아니다.
 - 오른쪽 위 돋보기 '지난 글 찾기': 말을 적으면 전에 나눈 글이 새것부터 나온다. '날짜로 가기' 와 주고받은 '사진·영상', '파일' \
 모아 보기도 있고, 누르면 채팅의 그 자리로 간다.
-- 그 옆의 단추 '서버 연결 설정': 서버 주소와 토큰, '앱을 닫아도 알림 받기', '저장된 서버의 스케줄', '기억 관리', \
-'Google 연결', '볼트' 가 있다. 다른 설정 화면은 없고, 모델 이름, 버전, 지식 기준일을 보거나 바꾸는 곳도 없다.
+- 그 옆의 단추 '설정': '알림', '스케줄', '기억', 'Google 연결', '볼트', '대화', '서버 연결' 이 있다. '대화' 에서 지금까지의 \
+대화를 '파일로 저장' 하거나 '다른 앱으로 보내기' 를 하고, '대화 모두 지우기' 로 지운다. 서버 주소와 토큰은 '서버 연결' 에 있다. \
+다른 설정 화면은 없고, 모델 이름, 버전, 지식 기준일을 보거나 바꾸는 곳도 없다.
 - 승인 카드: 승인이 필요한 일을 하기 전에 뜬다. 할 일과 '위험도', 남은 시간을 보고 '승인' 이나 '거절' 을 누른다.
 - 입력 칸: '파일 첨부' 는 사진, PDF, 워드, 엑셀, 파워포인트, 한글, 글 파일을 한 번에 5개까지 보낸다. '받아쓰기' 는 말을 글로 옮긴다.
 - 답을 만드는 동안에는 '답을 준비하고 있습니다' 나 지금 쓰는 툴 이름(웹 검색 등)이 보인다. 그 옆의 네모 단추(답 멈추기)를 \
@@ -91,6 +97,7 @@ def build_about_tool(
                     for a in accounts
                     if not a.connected
                 ),
+                *([FILES] if tools.get(CREATE_FILE) else []),
                 *(
                     [NO_IMAGES]
                     if tools.get(CREATE_IMAGE) is None
@@ -98,7 +105,7 @@ def build_about_tool(
                 ),
                 f"[할 수 없는 일] 위에 없는 일은 할 수 없다. 예: {NOT_ABLE}",
                 APP_GUIDE,
-                "키, 토큰, 서버 주소는 여기 없고 말하지도 않는다. 서버 주소와 토큰은 사용자가 '서버 연결 설정' 에서 본다.",
+                "키, 토큰, 서버 주소는 여기 없고 말하지도 않는다. 서버 주소와 토큰은 사용자가 '설정' 의 '서버 연결' 에서 본다.",
             ]
         )
 

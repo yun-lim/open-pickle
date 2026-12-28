@@ -1298,6 +1298,7 @@ def test_chat_shows_where_it_goes_before_using_the_login(deepseek, sites):  # no
     [
         "/account/delete?id=1", "/deleteAccount", "/member/memberOrderCancel.do", "/order/cancel?id=3",
         "/logout", "/member/dispMemberLogout", "/auth/sign-out", "/users/me/withdraw", "/member/secede",
+        "/member/secession",
         "/cart?action=remove&id=3", "/index.php?act=dispMemberLogout", "/order/checkout", "/order/pay?id=3",
         "/order?item=3", "/buy/3", "/api?cmd=buy", "/계정/탈퇴", "/%ED%83%88%ED%87%B4",
         "/unsubscribe?token=a", "/account/delete?ref=list", "/board/del.php?no=3", "/a?t=del",

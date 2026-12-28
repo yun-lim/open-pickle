@@ -42,11 +42,11 @@ internal class PhoneNotifications(private val context: Context) {
         if (left != null && left <= 0) return
         val channel = when (notice.kind) {
             NoticeKind.Approval -> APPROVAL
-            NoticeKind.Handover -> HANDOVER
+            NoticeKind.Handover, NoticeKind.Login -> HANDOVER
             NoticeKind.Reminder -> REMINDER
             NoticeKind.Answer -> ANSWER
         }
-        val id = notice.approvalId ?: notice.handoverId ?: notice.id
+        val id = notice.approvalId ?: notice.handoverId ?: notice.loginId ?: notice.id
         // 승인과 직접 확인은 앱만 열려도 카드로 보이므로 묶지 않고 저마다 다른 그룹에 둔다.
         // 그룹이 없는 알림이 둘이 되면 Android 16 이 스스로 묶으면서 둘째부터 소리와 배너를 없앤다.
         val bundled = notice.kind == NoticeKind.Reminder || notice.kind == NoticeKind.Answer
@@ -54,7 +54,7 @@ internal class PhoneNotifications(private val context: Context) {
         val notification = base(channel, notice.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(id, notice.taskId, notice.handoverId, notice.approvalId))
+            .setContentIntent(openApp(id, notice.taskId, notice.handoverId, notice.approvalId, notice.loginId))
             .addExtras(Bundle().apply { putString(EXTRA_TASK_ID, notice.taskId) })
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
@@ -84,15 +84,18 @@ internal class PhoneNotifications(private val context: Context) {
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .build()
 
-    /** [id] 는 처리가 끝난 승인이나 넘겨받기의 id 다. */
+    /** [id] 는 처리가 끝난 승인이나 넘겨받기, 로그인 카드의 id 다. */
     fun cancel(id: String) = manager.cancel(id, NOTICE_ID)
 
     /** 앱을 열면 화면에서 볼 수 있는 승인 요청, 직접 확인, 답변 알림을 치운다. */
-    fun cancelSeen() {
-        manager.activeNotifications
-            .filter { it.notification.channelId in setOf(APPROVAL, HANDOVER, ANSWER) }
-            .forEach { manager.cancel(it.tag, it.id) }
-    }
+    fun cancelSeen() = cancelAll(APPROVAL, HANDOVER, ANSWER)
+
+    /** 대화를 지웠다. 지운 답이 적힌 알림을 치운다. */
+    fun cancelAnswers() = cancelAll(REMINDER, ANSWER)
+
+    private fun cancelAll(vararg channels: String) = manager.activeNotifications
+        .filter { it.notification.channelId in channels }
+        .forEach { manager.cancel(it.tag, it.id) }
 
     /**
      * 앱이 열렸다. 예약 알림의 묶음이 이미 본 답을 다시 열지 않게, 남은 알림 가운데 가장 최근 답으로 바꾼다.
@@ -128,6 +131,7 @@ internal class PhoneNotifications(private val context: Context) {
         taskId: String? = null,
         handoverId: String? = null,
         approvalId: String? = null,
+        loginId: String? = null,
     ): PendingIntent = PendingIntent.getActivity(
         context,
         0,
@@ -138,7 +142,8 @@ internal class PhoneNotifications(private val context: Context) {
             .putExtra(EXTRA_NOTICE_ID, id)
             .putExtra(EXTRA_TASK_ID, taskId)
             .putExtra(EXTRA_HANDOVER_ID, handoverId)
-            .putExtra(EXTRA_APPROVAL_ID, approvalId),
+            .putExtra(EXTRA_APPROVAL_ID, approvalId)
+            .putExtra(EXTRA_LOGIN_ID, loginId),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
@@ -147,6 +152,7 @@ internal class PhoneNotifications(private val context: Context) {
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_HANDOVER_ID = "handover_id"
         const val EXTRA_APPROVAL_ID = "approval_id"
+        const val EXTRA_LOGIN_ID = "login_id"
         const val CONNECTION_ID = 2001
         private const val NOTICE_ID = 2002
         private const val BUNDLE_ID = 2003

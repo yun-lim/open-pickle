@@ -31,8 +31,15 @@ from ..media import title_in
 from ..router import ToolSpec
 from ..store import Store, new_id
 from ..vault import Vault
-from .browser_session import DESCRIBE_JS, BrowserSessions, Session, element_key, is_private
-from .browser_window import _host
+from .browser_session import (
+    DESCRIBE_JS,
+    SAFE_METHODS,
+    BrowserSessions,
+    Session,
+    element_key,
+    is_private,
+    request_address,
+)
 from .files import room_for_file
 from .registry import Tool, ToolError
 
@@ -64,7 +71,10 @@ SHIFTED = (
     "찍는 사이에 페이지의 길이가 바뀌어 일부만 찍었습니다. 가운데에 빠진 줄이 있을 수 있으니, 중요한 곳은 around 로 따로 "
     "찍으세요."
 )
-STOPPED = "찍는 동안 페이지가 스스로 보내려던 요청은 막았습니다. 그 때문에 화면에 오류가 나올 수 있습니다."
+STOPPED = (
+    "스크롤하는 동안 페이지가 보내려던 요청을 막았습니다. 그 때문에 화면에 오류나 실패가 나올 수 있으니, 그것만 보고 "
+    "실패했다고 답하지 마세요."
+)
 
 # 칸의 지금 값과 자리, 글의 낱말과 창에 들어온 낱말마다의 자리. 어느 것을 가릴지는 서버가 정한다. 긴 글의 낱말을 모두
 # 재면 몇 초가 걸려 창 밖의 것은 재지 않는다. labels 는 글 요소가 아닌데 글이 보이는 것(펼쳐진 목록의 항목, 받지 못한
@@ -409,7 +419,11 @@ class PagePhotos:
         page = session.page
         address = _address(page.url)
         try:
-            async with asyncio.timeout(PHOTO_SECONDS), self._sends_nothing(page) as stopped, self._as_it_was(page):
+            async with (
+                asyncio.timeout(PHOTO_SECONDS),
+                self._sends_nothing(session, page, bool(around)) as stopped,
+                self._as_it_was(page),
+            ):
                 if around:
                     strips, notes = await self._part(session, page, around)
                 else:
@@ -426,29 +440,36 @@ class PagePhotos:
         return await asyncio.to_thread(_join, strips), notes
 
     @asynccontextmanager
-    async def _sends_nothing(self, page: Any) -> AsyncIterator[list[str]]:
-        """찍는 동안 GET 이 아닌 요청을 끊는다. 스크롤하면 읽음으로 치거나 폼을 보내는 페이지가 있다.
+    async def _sends_nothing(self, session: Session, page: Any, scrolls: bool) -> AsyncIterator[list[str]]:
+        """스크롤하며 찍는 동안 GET 이 아닌 요청을 끊는다. 스크롤하면 읽음으로 치거나 폼을 보내는 페이지가 있다.
 
-        끊은 것 가운데 화면에 오류로 나올 수 있는 것의 주소를 돌려준다. 방문 기록을 남기는 다른 사이트로 가는 것은 뺀다.
+        찍기 전부터 보내던 것은 보낸다. 결제 상태를 계속 묻는 화면에서 끊으면 결제에 실패했다고 나온다. 스크롤하지 않고
+        찍을 수 있으면 우리 때문에 보내는 것이 없으므로 아무것도 끊지 않는다. 끊은 것 가운데 답을 받지 않아 화면이 바뀌지
+        않는 것(sendBeacon)을 뺀 것의 주소를 돌려준다.
         """
-        quiet, stopped = True, []
+        scroller = await page.evaluate_handle(SCROLLER_JS)
+        if not scrolls and not await scroller.evaluate("el => el.scrollHeight > el.clientHeight + 1"):
+            yield []
+            return
+        quiet, stopped, sent = True, [], frozenset(session.sent.get(page, ()))
 
         async def stop(route: Any) -> None:
             request = route.request
             with suppress(Exception):
-                if not quiet or request.method in ("GET", "HEAD", "OPTIONS"):
+                known = request_address(request) in sent and not request.is_navigation_request()
+                if not quiet or known or request.method in SAFE_METHODS:
                     await route.fallback()
                     return
-                mine = request.resource_type != "ping" and _host(request.url) == _host(page.url)
-                if mine or request.is_navigation_request():
+                if request.resource_type != "ping":
                     stopped.append(request.url)
                 await route.abort("aborted")
 
+        session.photographed = True
         try:
             await page.route("**/*", stop)
             yield stopped
         finally:
-            quiet = False
+            quiet = session.photographed = False
             with suppress(Exception):
                 async with asyncio.timeout(FRAME_SECONDS):
                     await page.unroute("**/*", stop)
