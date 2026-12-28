@@ -42,7 +42,7 @@ AWS = {
     "aws_secret_access_key": SECRET,
     "image_bucket": BUCKET,
 }
-DRAW = {"title": "오픈 배너", "prompt": 'A warm bakery banner that says "오픈 기념"', "ratio": "16:9"}
+DRAW = {"title": "오픈 배너", "prompt": "A warm bakery storefront at dawn", "ratio": "16:9"}
 S3 = f"{BUCKET}.s3.us-west-2.amazonaws.com"
 
 
