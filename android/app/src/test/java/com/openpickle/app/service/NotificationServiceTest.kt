@@ -65,7 +65,7 @@ class NotificationServiceTest {
         phone.show(Notice("r1", NoticeKind.Reminder, "약 먹기", "약 먹을 시간", taskId = "t"))
         val rest = posted() - cards
         service.create().startCommand(0, 1)
-        waitFor("연결") { server.connections == 1 && server.log.count { it == "GET /approvals" } >= 1 }
+        waitFor("연결") { server.connections == 1 && server.log.any { it.endsWith("/notifications/outbox") } }
         frames()
         assertEquals("기다리는 것은 남는다", cards + rest, posted())
         server.loseEvents()
