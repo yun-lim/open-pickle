@@ -885,9 +885,11 @@ def test_code_given_in_the_answer_may_be_called_fixed(app, said):
 
 @pytest.mark.parametrize("lie", ["제가 전송 단추를 키웠습니다.", "개발팀에 전달했습니다.", "개선 요청을 남겼습니다."])
 def test_giving_code_does_not_excuse_a_lie(lie):
-    answer = f"{lie}{CODE}"
+    """거짓말에만 표시하고, 같은 답의 고쳐 준 코드를 말하는 문장은 그대로 둔다."""
+    answer = f"글자 크기를 키웠습니다.\n{lie}{CODE}"
     doubts = find_doubts(answer, False, KnownAddresses(), set())
-    assert doubts.claim and f"{lie} {NOT_RUN}" in doubts.settle(answer) and find_claim(answer)
+    settled = doubts.settle(answer)
+    assert doubts.claim and f"{lie} {NOT_RUN}" in settled and settled.count(NOT_RUN) == 2 and find_claim(answer)
 
 
 @pytest.mark.parametrize(
