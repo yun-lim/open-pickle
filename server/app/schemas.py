@@ -250,6 +250,10 @@ class Task(APIModel):
     result: str | None = None
     error: str | None = None
     approval_id: str | None = None
+    steps: list[str] = Field(
+        default_factory=list,
+        description="지금까지 한 일과 지금 하는 일(마지막). 하고 있는 태스크를 조회할 때만 있다",
+    )
     created_at: datetime
     updated_at: datetime
 
