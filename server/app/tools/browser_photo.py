@@ -324,18 +324,11 @@ def _pattern(value: str) -> re.Pattern[str]:
 def _patterns(session: Session) -> list[re.Pattern[str]]:
     """사용자가 넘겨받아 적은 글과 이 세션에서 넣은 볼트 값."""
     patterns = [*session.typed.values(), *map(_pattern, session.typed)]
-    month = year = ""
     for name, value in session.vault_values:
-        # 달과 해는 날짜에도 나와 따로는 가리지 않고, 카드에 적힌 꼴(08/27)로 이어진 것만 가린다.
-        if name == "exp_month":
-            month = value.strip().lstrip("0")
-        elif name == "exp_year":
-            year = value.strip()[-2:]
-        elif value.strip():
+        if name not in ("exp_month", "exp_year") and value.strip():
             patterns.append(_pattern(value))
-    if month and year:
-        expiry = rf"(?<![\d/])0?{re.escape(month)}\s*/\s*(?:20)?{re.escape(year)}(?![\d/])"
-        patterns.append(re.compile(expiry))
+    if expiry := session.expiry():
+        patterns.append(expiry)
     return patterns
 
 

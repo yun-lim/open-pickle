@@ -284,6 +284,7 @@ from .tools.registry import (
     ToolRegistry,
     build_default_registry,
     card_shown_at,
+    stop_wanted,
 )
 from .tools.rules import Rules, RulesFull, build_rule_tools, rule_block
 from .tools.schedules import (
@@ -619,7 +620,8 @@ def build_runtime(settings: Settings) -> Runtime:
         vault,
         partial(_announce_login, runtime),
         waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
-        app_draws=partial(_app_draws_login, runtime),
+        app_draws=partial(_app_draws, runtime, "login"),
+        app_draws_card=partial(_app_draws, runtime, "card"),
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
@@ -1077,10 +1079,13 @@ async def _run_chat(
         answer_from = len(streamed)
         said_before.append("".join(streamed).rstrip())
 
+    def stopping() -> bool:
+        work = job or turn
+        return work is not None and work.stopping
+
     def leave_if_stopping() -> None:
         """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
-        work = job or turn
-        if work is not None and work.stopping:
+        if stopping():
             raise asyncio.CancelledError
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
@@ -1160,6 +1165,7 @@ async def _run_chat(
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
             leave_if_stopping()
+            stop_wanted.set(stopping)
             return await _execute_approved(rt, approval_id, tool, timeout)
 
     async def has_news(tool: Tool) -> bool:
@@ -2238,16 +2244,16 @@ async def _announce_handover(
     )
 
 
-async def _app_draws_login(rt: Runtime) -> bool | None:
-    """마지막으로 연결한 앱이 로그인 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
+async def _app_draws(rt: Runtime, card: str) -> bool | None:
+    """마지막으로 연결한 앱이 로그인이나 결제 카드의 카드(card)를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
     with suppress(TimeoutError):
         async with asyncio.timeout(APP_SECONDS):
             await rt.app_connected.wait()
-    return "login" in rt.app_cards if rt.app_connected.is_set() else None
+    return card in rt.app_cards if rt.app_connected.is_set() else None
 
 
 async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
-    """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
+    """로그인이나 결제 카드를 저장하는 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
     data = {"login": login.model_dump(mode="json")}
     if login.status != "waiting":
         # log_in 이면 카드에 적은 대로 넣고 누르는 것까지 사용자가 승인한 것이다.
@@ -2260,11 +2266,16 @@ async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
         "system", "vault.login_asked", login.id, {"task_id": login.task_id, "site": login.site}
     )
     await rt.publish("vault.login.requested", data)
+    if login.kind == "card":
+        title, body = "카드 정보가 필요해요", f"{login.site} 에서 쓸 카드의 번호와 유효기간을 적어 주세요"
+    else:
+        title = "로그인이 필요해요" if login.site else "로그인 저장"
+        body = f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요"
     await _notify(
         rt,
         kind="vault_login",
-        title="로그인이 필요해요" if login.site else "로그인 저장",
-        body=f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요",
+        title=title,
+        body=body,
         payload={"login_id": login.id, **ids},
     )
 
@@ -3246,11 +3257,13 @@ async def _finish_job(
                 title = "물어볼 것이 있어요" if asks else title
                 fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
             task = await rt.store.update_task(task_id, **fields)
+            # 모델이 답을 비웠으면 다 했다는 결과의 머리 대신 목록에 보이는 줄을 알린다.
+            told = failure or notice or job_summary(task, None).line or report
             notices = await _save_notices(
                 rt,
                 kind="task_updated" if failure else "chat_completed",
                 title=heading or title,
-                body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
+                body=f"{task.title}: {told}"[:NOTIFY_BODY_MAX_CHARS],
                 payload={"task_id": task_id, "conversation_id": task.conversation_id},
             )
             saved = task, message, notices

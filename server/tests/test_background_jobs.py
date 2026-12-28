@@ -379,7 +379,9 @@ def test_an_answer_written_while_saving_is_delivered(assistant, replies, deliver
     conversation_id = ask(client)
     wait_for_job(client, "completed")
     wait_until_idle(client)
-    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{delivered}"
+    undone = "⚠️" in delivered or FILE_MADE in delivered
+    head = "맡기신 일이 끝났습니다. 못 한 일이 있습니다" if undone else "맡기신 일을 마쳤습니다"
+    assert messages(client, conversation_id)[-1] == f"{head}: 청소기 비교\n\n{delivered}"
     body = last_notice(client)["body"]
     assert body == f"청소기 비교: {delivered.split('[실행 기록]')[0].strip()}"
 
@@ -492,7 +494,10 @@ class Slow:
 
 @pytest.mark.parametrize(
     ("seconds", "limit", "expected"),
-    [(1, 900, "A 가 낫습니다"), (30, 1, f"A 가 \n\n{ANSWER_CUT}")],
+    [
+        (1, 900, "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"),
+        (30, 1, f"맡기신 일이 끝났습니다. 못 한 일이 있습니다: 비교\n\nA 가 \n\n{ANSWER_CUT}"),
+    ],
     ids=["enough time", "cut"],
 )
 def test_what_a_job_found_survives_a_slow_answer(assistant, monkeypatch, seconds, limit, expected):
@@ -510,8 +515,7 @@ def test_what_a_job_found_survives_a_slow_answer(assistant, monkeypatch, seconds
     )
     conversation_id = ask(client)
     wait_for_job(client, "completed")
-    last = messages(client, conversation_id)[-1]
-    assert last == f"맡기신 일을 마쳤습니다: 비교\n\n{expected}"
+    assert messages(client, conversation_id)[-1] == expected
 
 
 def test_the_note_of_a_job_is_not_a_request_for_a_file(assistant):
@@ -1226,6 +1230,33 @@ def test_the_notice_does_not_call_a_job_done_when_something_is_left(assistant, a
     wait_until_idle(client)
     note = last_notice(client)
     assert (note["kind"], note["title"]) == ("chat_completed", title)
+
+
+@pytest.mark.parametrize(("failing", "title", "line"), [
+    (True, "맡긴 일이 끝났어요. 못 한 일이 있어요", "⚠️ cart: 하지 못함"),
+    (False, "맡긴 일을 마쳤어요", "✅ mail: 승인 후 실행됨"),
+])
+def test_the_notice_says_what_is_left_when_the_answer_is_empty(assistant, failing, title, line):
+    """답이 비었으면 결과의 머리("맡기신 일을 마쳤습니다")가 아니라 목록에 보이는 줄을 알린다."""
+    cart = [tool_reply("cart")] if failing else []
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("mail"), *cart, text_reply(""), text_reply("")]
+    )
+
+    async def fail(arguments):
+        raise ToolError("응답이 없습니다")
+
+    add_tool(client, "mail", risk=RiskLevel.HIGH, changes=True)
+    add_tool(client, "cart", fail, changes=True)
+    conversation_id = ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    wait_until_idle(client)
+    note = last_notice(client)
+    assert (note["title"], note["body"]) == (title, f"청소기 비교: {line}")
+    assert [job["line"] for job in listed(client)] == [line]
+    head = "맡기신 일이 끝났습니다. 못 한 일이 있습니다" if failing else "맡기신 일을 마쳤습니다"
+    assert messages(client, conversation_id)[-1].startswith(f"{head}: 청소기 비교\n\n[실행 기록]\n")
 
 
 @pytest.mark.parametrize("before", ["", "A 가 가장 가볍습니다."])

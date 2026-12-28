@@ -5,7 +5,6 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
@@ -26,7 +25,6 @@ import com.openpickle.app.data.VaultItem
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -50,14 +48,12 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
 /** 로그인 카드의 시트와 볼트 항목 고치기. 암호화는 쓰지 않으므로 끈다. 켜 두면 arm64 리눅스에서 시작하지 못한다. */
-@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi")
 class LoginSheetTest {
-    /** 앱처럼 다른 스레드에서 온 답을 화면 스레드에서 받는다. 기본값이면 답이 온 스레드가 상태를 바꿔, 그리는 중에 온 답이 화면에 나오지 않는다. */
-    private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
+    private val compose = createAndroidComposeRule<ComponentActivity>()
 
     /** 시험에서만 쓰는 빈 화면이다. 앱의 manifest 에 넣지 않으려고 여기서 알린다. */
     private val blankActivity = object : ExternalResource() {
@@ -184,6 +180,64 @@ class LoginSheetTest {
         open(login.copy(expiresAt = Instant.now().minusSeconds(1).toString()))
         compose.onNodeWithText("시간이 지났거나 이미 끝난 로그인 카드입니다.").assertExists()
         button("저장하지 않고 직접 로그인").assertIsNotEnabled()
+    }
+
+    private val card = LoginRequest(
+        "lgn_1", "shop.example", "pay.shop.example", "waiting", expires,
+        action = "'카드번호', '월', '년' 칸에 넣습니다. 버튼은 누르지 않습니다", kind = "card",
+    )
+
+    @Test
+    fun `결제 카드는 번호와 유효기간만 적고 칸에 넣기까지만 맡긴다`() {
+        val logins = open(card)
+        reply = """{"id":"lgn_1","kind":"card","site":"shop.example","host":"shop.example","status":"saved","log_in":true,"expires_at":"$expires"}"""
+        assertTrue(isSecure())
+        compose.onNodeWithText("카드 저장").assertExists()
+        compose.onNodeWithText("지금 열린 주소 pay.shop.example").assertExists()
+        compose.onNodeWithText("'저장하고 넣기'를 누르면 저장한 뒤 바로 ${card.action}").assertExists()
+        compose.onNode(hasText("CVC는 저장하지 않으니 결제할 때 직접 적어 주세요.", substring = true)).assertExists()
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(4)
+        val go = button("저장하고 넣기")
+        for ((label, value) in listOf("카드 번호" to "4111 1111 1111 1111", "만료 월" to "8", "만료 연도" to "39")) {
+            go.assertIsNotEnabled()
+            field(label).performTextInput(value)
+            compose.onAllNodesWithText(value).assertCountEquals(0)
+        }
+        go.press()
+        compose.waitUntil(5_000) { logins.opened == null }
+        val (what, body) = sent.single().split(" ", limit = 2)
+        assertEquals("save", what)
+        assertEquals(
+            Json.parseToJsonElement("""{"number":"4111 1111 1111 1111","exp_month":"8","exp_year":"39","log_in":true}"""),
+            Json.parseToJsonElement(body),
+        )
+    }
+
+    @Test
+    fun `가려져 보이지 않는 카드 번호를 잘못 적은 것 같으면 알리고 막지는 않는다`() {
+        open(card)
+        val doubt = "잘못 적은 숫자가 있는 것 같습니다. 한 번 더 확인해 주세요"
+        field("만료 월").performTextInput("8")
+        field("만료 연도").performTextInput("39")
+        field("카드 번호").performTextInput("411111111111111")
+        compose.onAllNodesWithText(doubt).assertCountEquals(0)
+        field("카드 번호").performTextInput("2")
+        compose.onNodeWithText(doubt).assertExists()
+        button("저장하고 넣기").assertIsEnabled()
+        for ((number, wrong) in listOf("378282246310005" to false, "378282246310006" to true, "5555 5555 5555 4444" to false)) {
+            assertEquals(number, wrong, cardNumberLooksWrong(number))
+        }
+    }
+
+    @Test
+    fun `저장한 카드는 적은 값만 바꾼다`() {
+        open(card.copy(itemLabel = "내 카드", action = null))
+        compose.onNodeWithText("저장한 카드 고치기").assertExists()
+        button("저장만 하기").assertIsNotEnabled()
+        field("만료 연도").performTextInput("2041")
+        button("저장만 하기").press()
+        waitForSent()
+        assertEquals("""save {"exp_year":"2041","log_in":false}""", sent.single())
     }
 
     @Test

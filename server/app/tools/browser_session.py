@@ -19,7 +19,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -33,7 +33,7 @@ from ..approvals import needs_approval
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..store import Store
-from ..vault import MIN_REDACTED_LENGTH, REDACTED, _redaction_pattern
+from ..vault import EXPIRY, MIN_REDACTED_LENGTH, REDACTED, _redaction_pattern, can_fill
 from .browser_files import STILL_LOADING, Answers, PageFiles
 from .browser_window import Window, _host
 from .browser_worker import (
@@ -43,6 +43,7 @@ from .browser_worker import (
     WebPageReader,
     is_domain_allowed,
 )
+from .card_fields import CARD_FIELDS, write_card
 from .human_check import find_human_check
 from .registry import (
     FIRST_MAY_BE_DONE,
@@ -53,6 +54,7 @@ from .registry import (
     ToolUnsure,
     approved_card,
     made_files,
+    stop_wanted,
 )
 
 logger = logging.getLogger("open_pickle.browser")
@@ -83,6 +85,10 @@ NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE)")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
+# 주문처럼 보낸 것이 있는데 다음 페이지가 오지 않으면 누른 뒤 이만큼만 기다린다.
+SENT_SECONDS = 30
+# 사용자가 멈추라고 한 뒤 답을 기다리는 시간과, 답이 이미 와서 화면을 마저 읽는 시간
+STOP_SECONDS, STOP_READING_SECONDS = 3, 10
 # 읽는 동안 페이지가 다른 곳으로 가면 이만큼까지 처음부터 다시 읽는다.
 READ_TRIES = 4
 
@@ -113,6 +119,9 @@ NOT_RESENT = (
 )
 NOT_OPENED = "페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요"
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
+LOOK_LATER = "보낸 것은 끊지 않았으니, 잠시 뒤 browser_look 으로 다시 보면 늦게 온 결과나 파일이 있을 수 있습니다"
+STOPPED_BEFORE = "사용자가 멈추라고 해서 누르지 않았습니다"
+STOPPED_AFTER = f"눌렀지만 결과가 나오기 전에 사용자가 멈추라고 해서 됐는지 알 수 없습니다. {CHECK_FIRST}"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
     "browser_conversation_id", default=None
@@ -207,6 +216,7 @@ VAULT_FIELD_NAMES = {
     "number": "카드 번호",
     "exp_month": "만료 월",
     "exp_year": "만료 연도",
+    "expiry": "만료 월/연도",
     "holder": "카드 명의",
     "name": "받는 사람",
     "line1": "주소",
@@ -389,7 +399,7 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
-    # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름과 유효기간도 사진에서는 가린다(browser_photo).
+    # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름도 사진에서는 가린다(browser_photo).
     vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
     # 칸마다 비서가 마지막에 적거나 고른 글(_bare). 여럿을 기억하면 한 칸에 차례로 적어 다른 칸의 값을 짐작해 맞힌다.
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
@@ -427,6 +437,15 @@ class Session:
     def refuse_again(self) -> None:
         if self.declined is not None and self.declined[0] == browser_task_id.get():
             raise self.declined[1]
+
+    def requests(self, pressed: bool) -> list[Any]:
+        """비서가 보낸 요청. 누르지 않고 연 것이면 페이지가 뒤에서 스스로 보내는 요청(접속 기록)은 뺀다."""
+        return [r for r in self.asked or () if pressed or r.is_navigation_request()]
+
+    def awaits_order(self, pressed: bool) -> bool:
+        """무언가를 바꿀 수 있는 것을 보냈고, 그 뒤에 올 페이지가 아직 오지 않았는지."""
+        sent = any(r.method not in SAFE_METHODS for r in self.requests(pressed))
+        return sent and self.answers is not None and self.answers.page_due
 
     def hear(self, request: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
@@ -524,7 +543,16 @@ class Session:
     def hide(self, text: str) -> str:
         for value in sorted(self.typed, key=len, reverse=True):
             text = self.typed[value].sub(TYPED, text)
-        return text
+        expiry = self.expiry()
+        return text if expiry is None else expiry.sub(REDACTED, text)
+
+    def expiry(self) -> re.Pattern[str] | None:
+        """이 세션에서 넣은 카드의 유효기간. 달과 해는 날짜에도 나와 카드에 적힌 꼴(08/27)로 이어진 것만 찾는다."""
+        filled = dict(self.vault_values)
+        month, year = filled.get("exp_month", "").strip().lstrip("0"), filled.get("exp_year", "").strip()[-2:]
+        if not month or not year:
+            return None
+        return re.compile(rf"(?<![\d/])0?{re.escape(month)}\s*/\s*(?:20)?{re.escape(year)}(?![\d/])")
 
     def hide_url(self, url: str) -> str:
         """검색 폼처럼 입력한 글이 주소에 들어가면 풀어서 가린다."""
@@ -1124,14 +1152,39 @@ class BrowserSessions:
             raise error
         return result
 
+    async def _in_time(self, session: Session, reading: Coroutine[Any, Any, str], pressed: bool) -> str:
+        """누르거나 링크를 연 뒤의 화면. 사이트가 끝내 답하지 않거나 사용자가 멈추라고 하면 더 기다리지 않는다.
+
+        새 페이지의 답이 올 때까지 Chromium 은 지금 화면도 읽어 주지 않아, 그냥 두면 프록시가 연결을 끊는 60초까지 막힌다.
+        보낸 것은 끊지 않으므로 늦게 온 결과는 browser_look 으로 볼 수 있다. pressed 는 버튼을 누른 것인지다.
+        """
+        loop, stopped = asyncio.get_running_loop(), None
+        work, began = asyncio.ensure_future(reading), loop.time()
+        try:
+            while not (await asyncio.wait({work}, timeout=0.2))[0]:
+                now = loop.time()
+                if stopped is None and stop_wanted.get()():
+                    stopped = now
+                patience = STOP_READING_SECONDS if session.answers is None else STOP_SECONDS
+                if stopped is not None and now - stopped > patience:
+                    break
+                if session.awaits_order(pressed) and now - began > SENT_SECONDS:
+                    break
+            else:
+                return work.result()
+        finally:
+            if not work.done():
+                work.cancel()
+                await asyncio.wait({work})
+        error = self._unanswered(session, pressed, no_screen=True)
+        if stopped is not None:
+            raise ToolUnsure(STOPPED_AFTER) if pressed and not isinstance(error, ToolUnsure) else error
+        raise ToolUnsure(f"{error}. {LOOK_LATER}")
+
     @staticmethod
     def _unanswered(session: Session, pressed: bool, no_screen: bool) -> ToolError | None:
-        """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다.
-
-        누르지 않고 연 페이지가 뒤에서 스스로 보내는 요청은 보지 않는다.
-        """
-        asked = [r for r in session.asked or () if pressed or r.is_navigation_request()]
-        asked = [r for r in asked if not NOT_SENT.search(r.failure or "")]
+        """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다."""
+        asked = [r for r in session.requests(pressed) if not NOT_SENT.search(r.failure or "")]
         sent = [r for r in asked if r.method not in SAFE_METHODS]
         maybe = [r for r in sent if _cut_off(r)]
         if no_screen:
@@ -1398,7 +1451,7 @@ class BrowserSessions:
                 continue
             items = {item.id: item for item in await self._vault.list()} if self._vault.enabled else {}
             item = items.get(step.item_id or "")
-            if item is None or item.label != step.item_label or step.field not in item.fields:
+            if item is None or item.label != step.item_label or not can_fill(item, step.field or ""):
                 raise ToolError("item_id, item_label, field 가 vault_list 의 항목과 같아야 합니다")
             url = element.frame.url
             if not url.startswith("https://") or not is_domain_allowed(_host(url), item.domains):
@@ -1561,6 +1614,8 @@ class BrowserSessions:
                         f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
                         "버튼은 누르지 않았습니다"
                     ) from None
+            if stop_wanted.get()():
+                raise ToolError(STOPPED_BEFORE)
             if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url
@@ -1568,7 +1623,7 @@ class BrowserSessions:
                 risky = connecting or _is_risky_link(element, window)
                 goes_on = goes_on or back or (approved and not connecting)
                 try:
-                    return await self._goto(
+                    opening = self._goto(
                         key,
                         session,
                         url,
@@ -1578,6 +1633,7 @@ class BrowserSessions:
                         connecting=connecting and not back,
                         within=within,
                     )
+                    return await self._in_time(session, opening, pressed=False)
                 except ToolError:
                     if not risky:
                         raise
@@ -1598,7 +1654,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            return await self._read_after(session, pressed=True)
+            return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
 
     def _expect_answers(self, session: Session) -> None:
         self._expect_nothing(session)
@@ -1648,8 +1704,13 @@ class BrowserSessions:
         elif step.action == "fill_vault":
 
             async def write(value: str) -> None:
-                session.vault_values.append((step.field, value))
-                if element.kind == "select":
+                if step.field == EXPIRY:
+                    session.vault_values += zip(("exp_month", "exp_year"), value.split("/"), strict=True)
+                else:
+                    session.vault_values.append((step.field, value))
+                if step.field in CARD_FIELDS:
+                    await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
+                elif element.kind == "select":
                     await handle.select_option(value, timeout=STEP_TIMEOUT_MS)
                 else:
                     await handle.fill(value, timeout=STEP_TIMEOUT_MS)
@@ -1673,7 +1734,10 @@ class BrowserSessions:
                 "text": {"type": "string", "description": "fill 은 넣을 글, select 는 고를 선택지"},
                 "item_id": {"type": "string", "description": "fill_vault: 볼트 항목 id"},
                 "item_label": {"type": "string", "description": "fill_vault: 볼트 항목 이름"},
-                "field": {"type": "string", "description": "fill_vault: 볼트 필드 이름"},
+                "field": {
+                    "type": "string",
+                    "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry",
+                },
             },
             "required": ["action", "ref", "name"],
         }
