@@ -114,7 +114,7 @@ def build_file_tools(
         for file, talk in files:
             day = f"{file.created_at.astimezone(DISPLAY_ZONE):%Y-%m-%d %H:%M}"
             lines.append(f"- {file.id} ({day}): {file.name} ({label(file)})")
-            if talk := " ".join(talk.split())[:SEARCH_TALK_CHARS]:
+            if talk := " ".join(redact(talk).split())[:SEARCH_TALK_CHARS]:
                 lines.append(f"  그때 나눈 말: {talk}")
         return redact("\n".join(lines))
 

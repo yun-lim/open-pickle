@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..approvals import needs_approval
 from ..router import ToolSpec
 from ..schemas import RiskLevel
-from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
+from ..vault import MIN_REDACTED_LENGTH, REDACTED, _redaction_pattern
 from .browser_window import Window, _host
 from .browser_worker import (
     BrowserPolicyError,
@@ -339,6 +339,8 @@ class Element:
     alone: bool = True
     # 비서가 이 페이지에서 몇 번째로 누르거나 적은 뒤에 생겼는지. 0 이면 원래 있던 것이다.
     since: int = 0
+    # 가리지 않은 이름. 누르기 전에 견주는 데만 쓴다.
+    raw_name: str = field(default="", repr=False)
 
 
 @dataclass
@@ -1076,6 +1078,7 @@ class BrowserSessions:
                     frame=frame,
                     kind=info["kind"],
                     name=_element_name(self.hide(session, info["name"]), index, _host(frame.url)),
+                    raw_name=info["name"],
                     href=info["href"],
                     submit=info["submit"],
                     form=(index, info["form"]),
@@ -1211,6 +1214,13 @@ class BrowserSessions:
             if element is None or element.name != step.name:
                 raise ToolError(
                     f"{number}번째 단계의 ref 와 name 이 페이지와 다릅니다. browser_look 으로 다시 확인하세요"
+                )
+            if REDACTED in element.name and any(
+                other.name == element.name and other.raw_name != element.raw_name
+                for other in session.elements.values()
+            ):
+                raise ToolError(
+                    f"'{element.name}' 이(가) 여럿이고 가린 값만 달라 어느 것인지 알 수 없습니다. {ASK_USER}"
                 )
             if element.locked and step.action in ("fill", "fill_vault"):
                 raise ToolError(f"'{step.name}' 에는 글을 적을 수 없습니다. click 으로 눌러서 고르세요")
@@ -1463,7 +1473,7 @@ class BrowserSessions:
                 break
             name = _element_name(self.hide(session, info["name"]), index, _host(element.frame.url))
             same = same and info["visible"] and (info["kind"], name) == (element.kind, element.name)
-            same = same and info["href"] == element.href
+            same = same and info["href"] == element.href and info["name"] == element.raw_name
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
 

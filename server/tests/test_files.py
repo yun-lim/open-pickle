@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import struct
 from dataclasses import replace
 from datetime import timedelta
@@ -237,6 +238,19 @@ def test_a_value_where_the_pages_part_is_hidden():
     assert [together.count(c) for c in "xyz"] == [3990, 3985, 100]
 
 
+def test_nothing_is_lost_or_left_where_values_meet_page_after_page():
+    """줄바꿈 없는 글의 줄마다 값이 있어 쪽마다 걸쳐도, 조각이 남거나 다른 글이 빠지지 않는다."""
+    for value in ("minjun.kim@example.com", "sk-" + "a1B2" * 45):
+        rows = "".join(f"<{n:03}>{value}" for n in range(600))
+        file = asyncio.run(read_upload("file_1", "기록.json", rows.encode()))
+        shown, page = "", 1
+        while page:
+            text, page = read_pages(file, page, READ_MAX_CHARS, lambda text: text.replace(value, "[숨김]"))
+            shown += re.sub(r"\n?\(\d+/\d+쪽\)\n", "", text)
+        assert value[:8] not in shown and value[-8:] not in shown
+        assert [n for n in range(600) if shown.count(f"<{n:03}>") != 1] == []
+
+
 def test_a_value_where_a_long_page_is_cut_is_hidden():
     file = asyncio.run(read_upload("file_1", "표.csv", b"x"))
     for spare in range(1, 25):
@@ -285,6 +299,15 @@ def test_files_of_other_conversations_can_be_found_and_seen_again(deepseek):  # 
     assert photo in client.portal.call(search, {"query": "파란"})
     recent = client.portal.call(search, {})
     assert recent.index("여행.md") < recent.index("IMG_1.jpg") and unsent not in recent
+
+
+def test_a_value_where_the_talk_about_a_file_is_cut_is_hidden(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply("네")])
+    runtime = client.app.state.runtime
+    runtime.vault._remember("password", "S3cret-pw-value")
+    ask(client, "가" * 190 + " S3cret-pw-value 로 적어 둔 것", attach(client, "여행.md", b"jeju"))
+    found = client.portal.call(runtime.tools.get("file_search").handler, {})
+    assert "그때 나눈 말: 가" in found and "S3" not in found
 
 
 def test_read_file_shows_the_photo_to_the_model(deepseek):  # noqa: F811

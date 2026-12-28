@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from os.path import commonprefix
 from pathlib import Path
 from typing import Any, Literal
 
@@ -189,7 +190,9 @@ def hide_pieces(pieces: Iterable[str], hide: Callable[[str], str]) -> list[str]:
         before, after = pieces[n - 1 : n + 1]
         whole = hide(before + after)
         if whole != hide(before) + hide(after):
-            pieces[n - 1 : n + 1] = whole[: len(before)], whole[len(before) :]
+            # 가리면 글의 길이가 달라지므로, 걸친 값의 앞까지 같은 만큼에서 나눈다.
+            cut = len(commonprefix([whole, hide(before)]))
+            pieces[n - 1 : n + 1] = whole[:cut], whole[cut:]
     return [hide(piece) for piece in pieces]
 
 
