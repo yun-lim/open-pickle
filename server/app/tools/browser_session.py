@@ -53,6 +53,8 @@ MAX_KEPT_LOGINS = 5
 STATE_SECONDS = 5
 MAX_STEPS = 12
 MAX_ELEMENTS = 80
+# 새로 생긴 것이 많아도 맨 위 페이지에 원래 있던 칸과 버튼에 남겨 두는 자리. 코레일의 역 목록은 버튼이 53개다.
+MAX_KEPT = 20
 MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
@@ -123,19 +125,23 @@ CONNECTING_LINK = re.compile(
 )
 SEARCH_KEY = re.compile(r"q|kwd?|s|text|word|.*(?:query|search|keyword).*", re.IGNORECASE)
 COMMAND_KEY = re.compile(r"act|action|mode|cmd|command|do|op|method|proc|task", re.IGNORECASE)
+# 번호가 아니라 말인지 (_bare 한 글에서)
+WORD = re.compile(r"[^\W\d_]{2}")
 # 이보다 낱말이 많은 마디는 글이나 상품의 제목이다 (how-to-delete-your-account).
 MAX_COMMAND_WORDS = 4
 
 # 지금 값을 모델에 알리지 않을 칸. 이름, 이름표, 가까이 적힌 글에서 찾는다. 넓게 잡아도 값만 덜 보인다.
 SECRET_FIELD = re.compile(
-    r"비밀 ?번호|패스워드|비번|암호|핀 ?번호|인증 ?(?:번호|코드)|보안 ?(?:번호|코드|문자)|카드|유효 ?(?:기간|년|월)"
-    r"|주민|등록 ?번호|여권|계좌"
-    r"|pass ?(?:word|wd|code|phrase|port)|pwd|pw(?![a-z])|(?<![a-z])pin(?![a-z])|(?<![a-z])otp|one-time|verif"
-    r"|credit|card[ _-]?(?:no|num|code|holder|exp|valid|cv|\d)|(?<![a-z])cc-|cvc|cvv|csc|expir|secret|ssn|account[ _-]?n(?:o|um)",
-    re.IGNORECASE,
+    r"비밀 ?번호|패스워드|비번|암호|핀 ?번호|(?:인증|보안|확인|승인) ?(?:번호|코드|문자)|카드|유효 ?(?:기간|년|월)"
+    r"|주민|등록 ?번호|여권|면허|통관|계좌|토큰|(?:인증|비밀|보안|접근|액세스|api) ?키"
+    r"|pass ?(?:word|wd|code|phrase|port)|(?<![a-z])(?:pass|pwd?|pin|otp)(?![a-z])|one-time|verif|digit code"
+    r"|(?:security|access|auth|confirm|confirmation)[ _-]?code|token|secret|(?:api|access|private|license)[ _-]?key"
+    r"|credit|card[ _-]?(?:no|num|code|holder|exp|valid|cv|\d)|(?<![a-z])cc-|cvc|cvv|csc|expir|ssn"
+    r"|account[ _-]?n(?:o|um)"
 )
-# 카드 번호나 주민등록번호만큼 긴 번호는 칸의 이름을 몰라도 알리지 않는다.
-LONG_NUMBER = re.compile(r"(?:\d[ -]?){13}")
+# 카드 번호나 주민등록번호만큼 긴 번호는 칸의 이름을 몰라도 알리지 않는다. 날짜는 세지 않는다.
+LONG_NUMBER_DIGITS = 13
+DATE = re.compile(r"(?<!\d)(?:19|20)\d\d\W{1,2}\d{1,2}\W{1,2}\d{1,2}(?!\d)")
 
 ELEMENT_SELECTOR = (
     "a[href], button, input, textarea, select, summary, [contenteditable=true], "
@@ -144,7 +150,7 @@ ELEMENT_SELECTOR = (
 )
 
 DESCRIBE_JS = """
-(elements, texts = new Map()) => elements.map(el => {
+(elements, texts = new Map(), size = text => text.replace(/\\s+/g, '').length) => elements.map(el => {
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' || tag === 'button' ? (el.type || '').toLowerCase() : '';
   const rect = el.getBoundingClientRect();
@@ -180,9 +186,12 @@ DESCRIBE_JS = """
     value = kind === 'select' ? [...el.selectedOptions].map(o => o.label.trim()).join(', ')
       : el.isContentEditable ? el.innerText : el.value;
     let near = '';
-    for (let up = el.parentElement, i = 0; up && i < 4; up = up.parentElement, i++) {
-      if (!texts.has(up)) texts.set(up, up.innerText || '');
-      if (texts.get(up).length > 100) break;
+    for (let up = el.parentElement; up && !up.matches('form, table, tbody, body'); up = up.parentElement) {
+      if (!texts.has(up)) {
+        const text = up.innerText || '', options = [...up.querySelectorAll('option')].map(o => o.innerText).join('');
+        texts.set(up, size(text) - size(options) > 100 ? null : text);
+      }
+      if (texts.get(up) === null) break;
       near = texts.get(up);
     }
     about = [...names, el.name, el.id, el.autocomplete, near].filter(Boolean).join(' ');
@@ -246,7 +255,7 @@ ALLOWED_KINDS = {
 }
 
 
-@dataclass
+@dataclass(eq=False)
 class Element:
     handle: Any
     frame: Any
@@ -258,8 +267,10 @@ class Element:
     search: bool
     # 눌러서 고르기만 하고 글은 적을 수 없는 칸(readonly)인지
     locked: bool = False
-    keys: frozenset[tuple[str, str]] = frozenset()
-    # 몇 번째로 읽을 때 처음 보였는지
+    # 다시 그려도 같은 칸인지 알아보는 표시(호스트, 종류, name 이나 id, 이름)와, 화면에 하나뿐인지
+    key: tuple[str, ...] = ()
+    alone: bool = True
+    # 비서가 이 페이지에서 몇 번째로 누르거나 적은 뒤에 생겼는지. 0 이면 원래 있던 것이다.
     since: int = 0
 
 
@@ -277,11 +288,20 @@ class Session:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     site: str = ""
     elements: dict[int, Element] = field(default_factory=dict)
-    reads: int = 0
-    # 마지막으로 읽은 화면에 있던 요소마다 그 개수와 처음 보인 때
-    seen: dict[tuple[str, str, str], tuple[int, int]] = field(default_factory=dict, repr=False)
-    # 볼트 값을 넣었거나 사용자가 넘겨받아 적은 칸(field_keys). 지금 값을 모델에 알리지 않는다.
-    private: set[tuple[str, str]] = field(default_factory=set)
+    # 마지막으로 읽은 문서와, 거기 있던 (프레임, 종류, 숫자를 뺀 이름)마다 그 개수와 Element.since
+    document: tuple[Any, Any] | None = None
+    seen: dict[tuple[Any, str, str], tuple[int, int]] = field(default_factory=dict, repr=False)
+    # 비서가 그 문서에서 누르거나 적은 횟수와 마지막으로 누르거나 적은 프레임
+    turn: int = 0
+    acted: set[Any] = field(default_factory=set)
+    # 사용자가 넘겨받은 적이 있는지와 볼트 값을 넣은 칸. 그 뒤로는 어느 칸에 그 값이 있는지 다 알 수 없어(저절로
+    # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
+    lent: bool = False
+    from_vault: set[tuple[str, ...]] = field(default_factory=set)
+    # 비서가 적거나 고른 글(_bare)과 그 칸
+    wrote: dict[str, set[tuple[str, ...]]] = field(default_factory=dict, repr=False)
+    # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
+    checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
     stopped_by: str | None = None
     dialogs: list[str] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
@@ -315,22 +335,52 @@ class Session:
             if typed or not any(window.is_home(host) for window in (self.window, *self.kept)):
                 self.window.homes.add(host)
 
-    def arrive(self, elements: list[Element]) -> int:
-        """요소마다 언제 처음 보였는지 적고, 이번에 새로 보인 개수를 돌려준다.
+    def did(self, step: Step, element: Element) -> None:
+        """비서가 한 단계에서 스스로 적거나 고른 글을 기억한다."""
+        if step.action == "fill_vault":
+            self.from_vault.add(element.key)
+        elif step.action in ("check", "uncheck"):
+            self.checked[element.key] = step.action == "check"
+        elif step.action in ("fill", "select", "click"):
+            text = element.key[-1] if step.action == "click" else step.text
+            self.wrote.setdefault(_bare(text), set()).add(element.key)
 
-        같은 것을 다시 그리는 페이지가 많아 종류, 이름, 주소로 견준다. 앞에서 읽을 때보다 많아졌으면 어느 것이
-        새것인지 알 수 없으므로 모두 새것으로 본다.
+    def knows(self, element: Element, value: str) -> bool:
+        """지금 값이 비서가 이미 아는 글인지.
+
+        번호는 바로 그 칸에 적은 것만 친다. 다른 칸에 적은 1 이나 08 과 견주어 인증번호나 유효기간을 알아낼 수 있다.
         """
-        self.reads += 1
-        now = Counter((e.kind, e.name, e.href) for e in elements)
+        text = _bare(value)
+        fields = self.wrote.get(text)
+        if fields is None or element.key in self.from_vault:
+            return False
+        return bool(WORD.search(text)) or (element.alone and element.key in fields)
+
+    def arrive(self, document: tuple[Any, Any], elements: list[Element]) -> None:
+        """비서가 누르거나 적은 뒤에 생긴 요소에 몇 번째 뒤인지(since) 적는다.
+
+        맨 위 페이지, 비서가 누르거나 적은 프레임, 누른 뒤에 처음 보인 프레임(결제, 주소 찾기)에 생긴 것만 친다.
+        다른 프레임은 스스로 바뀌는 광고일 때가 많다. 같은 것을 다시 그리거나 링크의 주소, 시계, 시세를 바꾸는
+        페이지가 많아 종류와 숫자를 뺀 이름으로 견준다. 앞에서보다 많아졌으면 어느 것이 새것인지 알 수 없으므로
+        모두 새것으로 본다.
+        """
+        if document != self.document:
+            self.document, self.seen, self.turn = document, {}, 0
+        top = document[0].main_frame
+        known = {frame for frame, _, _ in self.seen}
+
+        def key_of(element: Element) -> tuple[Any, str, str]:
+            return element.frame, element.kind, re.sub(r"\d+", "", element.name)
+
         seen = {}
-        for key, count in now.items():
+        for key, count in Counter(map(key_of, elements)).items():
             before, since = self.seen.get(key, (0, 0))
-            seen[key] = (count, since if count <= before else self.reads)
+            if count > before and (key[0] is top or key[0] in self.acted or key[0] not in known):
+                since = self.turn
+            seen[key] = (count, since)
         self.seen = seen
         for element in elements:
-            element.since = seen[element.kind, element.name, element.href][1]
-        return sum(element.since == self.reads for element in elements)
+            element.since = seen[key_of(element)][1]
 
     def remember(self, written: str) -> None:
         """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다."""
@@ -406,9 +456,21 @@ def _element_name(
     return f"{name} ({frame_host})" if frame_index and frame_host else name
 
 
-def field_keys(host: str, info: dict[str, Any]) -> frozenset[tuple[str, str]]:
-    """페이지를 다시 읽어도 같은 칸인지 알아보는 표시. 이름표가 바뀌어도 알아보게 name 이나 id 도 쓴다."""
-    return frozenset((host, key) for key in (info["id"], info["name"]) if key) or frozenset({(host, "")})
+def _in_order(elements: list[Element]) -> list[Element]:
+    """늦게 생긴 것을 앞에 두고 나머지는 페이지에 적힌 차례로 둔다. 원래 있던 칸과 버튼이 밀려나지 않게 자리를 남긴다."""
+    top = elements[0].frame if elements else None
+    kept = [e for e in elements if not e.since and e.frame is top and e.kind != "link"][:MAX_KEPT]
+    late = sorted((e for e in elements if e.since), key=lambda e: (-e.since, e.kind == "link"))
+    late = late[: MAX_ELEMENTS - len(kept)]
+    placed = {*late, *kept}
+    rest = [e for e in elements if e not in placed]
+    shown = {*kept, *rest[: MAX_ELEMENTS - len(placed)]}
+    return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
+
+
+def _bare(text: str) -> str:
+    """전화번호에 줄표를 넣는 칸처럼 사이트가 모양만 바꾼 글을 같게 본다."""
+    return re.sub(r"[\W_]+", "", text).lower() or text.strip()
 
 
 class BrowserSessions:
@@ -495,7 +557,8 @@ class BrowserSessions:
         """
         key, session = self._current()
         async with self._hold(session):
-            session.handed_over = True
+            session.handed_over = session.lent = True
+            session.checked.clear()
         if session.timer is not None:
             session.timer.cancel()
         try:
@@ -787,13 +850,15 @@ class BrowserSessions:
         session.elements = {}
         window = session.window
         await window.learn_domains()
-        visible: list[tuple[Element, dict[str, Any]]] = []
+        visible: dict[Element, dict[str, Any]] = {}
         for index, frame in enumerate(page.frames[:MAX_FRAMES]):
             if index and not frame.url.startswith(("http://", "https://")):
                 continue
             try:
                 handles = await frame.query_selector_all(ELEMENT_SELECTOR)
                 infos = await frame.evaluate(DESCRIBE_JS, handles)
+                if index == 0:
+                    document = page, await frame.evaluate("globalThis.performance?.timeOrigin")
             except Exception:
                 if index == 0:
                     raise
@@ -811,28 +876,31 @@ class BrowserSessions:
                     form=(index, info["form"]),
                     search=info["search"],
                     locked=info["locked"],
-                    keys=field_keys(_host(frame.url), info),
+                    key=(_host(frame.url), info["kind"], info["id"], info["name"]),
                 )
-                visible.append((element, info))
-        new = session.arrive([element for element, _ in visible])
+                visible[element] = info
+        session.stopped_by = await find_human_check(page)
+        session.arrive(document, list(visible))
+        same = Counter(element.key for element in visible)
         words = find.lower().split()
 
         def fits(text: str) -> bool:
             return all(word in text.lower() for word in words)
 
-        def found(element: Element, info: dict[str, Any]) -> bool:
-            return fits(f"{element.kind} {element.name}") or any(map(fits, info["options"]))
+        def found(element: Element) -> bool:
+            return fits(f"{element.kind} {element.name}") or any(map(fits, visible[element]["options"]))
 
-        visible.sort(key=lambda pair: (not found(*pair), -pair[0].since))
+        order = sorted(_in_order(list(visible)), key=lambda element: not found(element))
         lines: list[str] = []
         own: list[str] = []
-        for ref, (element, info) in enumerate(visible[:MAX_ELEMENTS], 1):
+        for ref, element in enumerate(order[:MAX_ELEMENTS], 1):
             session.elements[ref] = element
+            info = visible[element]
             info["options"].sort(key=lambda option: not fits(option))
+            element.alone = same[element.key] == 1
             lines.append(session.hide(self._line(session, ref, element, info)))
             if window.same_site(_host(element.frame.url), _host(info["href"])):
                 own.append(lines[-1])
-        session.stopped_by = await find_human_check(page)
         result: dict[str, Any] = {
             "site": session.site,
             "url": session.hide_url(page.url),
@@ -842,10 +910,10 @@ class BrowserSessions:
             "elements": lines,
         }
         if words:
-            result["found"] = sum(found(*pair) for pair in visible)
-        elif 0 < new < len(visible):
-            result["new_elements"] = min(new, MAX_ELEMENTS)
-        if left := Counter(element.kind for element, _ in visible[MAX_ELEMENTS:]):
+            result["found"] = sum(map(found, order))
+        elif session.turn:
+            result["new_elements"] = sum(e.since == session.turn for e in order[:MAX_ELEMENTS])
+        if left := Counter(element.kind for element in order[MAX_ELEMENTS:]):
             kinds = ", ".join(f"{kind} {count}" for kind, count in left.most_common())
             result["more_elements"] = (
                 f"elements 에 없는 것이 {left.total()}개 더 있습니다 ({kinds}). 찾는 것이 없으면 browser_look 의 "
@@ -874,7 +942,11 @@ class BrowserSessions:
         if element.kind == "link":
             line += f" -> {session.hide_url(info['href'])[:120]}"
         if element.kind == "toggle":
-            line += " (켜짐)" if info["checked"] else " (꺼짐)"
+            known = element.alone and session.checked.get(element.key) is info["checked"]
+            if session.lent and not known:
+                line += " (켜졌는지는 숨김)"
+            else:
+                line += " (켜짐)" if info["checked"] else " (꺼짐)"
         if element.kind == "select":
             line += f" 선택지: {', '.join(info['options'][:MAX_OPTIONS])}"
             if (more := len(info["options"]) - MAX_OPTIONS) > 0:
@@ -886,18 +958,19 @@ class BrowserSessions:
         return line
 
     def _value(self, session: Session, element: Element, info: dict[str, Any]) -> str:
-        """칸에 지금 들어 있는 값. 비밀번호나 카드 칸, 볼트 값을 넣은 칸은 찼는지만 알린다."""
+        """칸에 지금 들어 있는 값. 비밀번호나 카드 칸, 사용자나 볼트가 넣었을 수 있는 값은 찼는지만 알린다."""
         if not info["filled"]:
             return " (비어 있음)"
+        value = info["value"]
         if (
             info["masked"]
-            or element.keys & session.private
-            or SECRET_FIELD.search(info["about"])
-            or LONG_NUMBER.search(info["value"])
+            or ((session.lent or session.from_vault) and not session.knows(element, value))
+            or SECRET_FIELD.search(_words(info["about"]))
+            or len(re.sub(r"\D", "", DATE.sub("", value))) >= LONG_NUMBER_DIGITS
         ):
             return " (채워져 있음, 값은 숨김)"
         # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
-        value = " ".join(self._vault.redact(session.hide(info["value"])).split())
+        value = " ".join(self._vault.redact(session.hide(value)).split())
         return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---
@@ -1010,7 +1083,8 @@ class BrowserSessions:
             if from_vault:
                 hosts = session.site, *(_host(e.frame.url) for e in from_vault)
                 await session.signed_in(*hosts, typed=True)
-                session.private.update(*(e.keys for e in from_vault))
+            session.turn += 1
+            session.acted = {e.frame for _, e in plan}
             window, sources = session.window, (session.site, _host(element.frame.url))
             approved = needs_approval(self.assess(arguments), self._auto_approve)
             to = _host(element.href)
@@ -1032,6 +1106,8 @@ class BrowserSessions:
                 window.open(session.page.url, session.page, approved=not window.sites)
             for number, (step, element) in enumerate(plan, 1):
                 try:
+                    # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
+                    session.did(step, element)
                     await self._prepare(step, element)
                     if step.action in ("click", "enter") and not (approved or is_link):
                         await element.handle.evaluate(SAME_WINDOW_JS)
