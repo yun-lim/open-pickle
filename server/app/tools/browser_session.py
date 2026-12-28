@@ -144,6 +144,18 @@ RISKY_LINK = re.compile(
 )
 READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", re.IGNORECASE)
 
+# 검색 폼의 버튼이 찾기만 한다는 말
+SEEKS = re.compile(rf"검색|찾기|{READ_ONLY_LINK.pattern}|search|find", re.IGNORECASE)
+# 뒤에 '안내' 같은 말이 더 있어도 하려는 일이 분명한 말
+DOING = re.compile(r"(?:삭제|탈퇴|해지|취소|로그아웃|결제|구매|주문|송금|이체|신청|동의|확정)\s?하기")
+# 글이 없는 버튼과 칸이 검색용이라는 표시. 이름이 아니라 name, id, class 에서도 찾는다.
+SEEKS_HINT = re.compile(rf"{SEEKS.pattern}|srch|sch|query|keyword|[🔍🔎]", re.IGNORECASE)
+# 폼에 있으면 검색이 아닌 칸. '카드 검색' 은 검색이다.
+PAYING_FIELD = re.compile(
+    r"카드 ?번호|비밀 ?번호|패스워드|유효 ?기간|pass ?(?:word|wd|code)|pwd|card[ _-]?(?:no|num|code|holder|exp|cv)"
+    r"|(?<![a-z])cc-|cvc|cvv"
+)
+
 # 이름에 있으면 누를 때 돈이 들 수 있는 말
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
@@ -242,7 +254,7 @@ ELEMENT_SELECTOR = (
 )
 
 DESCRIBE_JS = """
-(elements, texts = new Map(), size = text => text.replace(/\\s+/g, '').length) => elements.map(el => {
+(elements, texts = new Map(), size = text => text.replace(/\\s+/g, '').length, sending = new Map()) => elements.map(el => {
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' || tag === 'button' ? (el.type || '').toLowerCase() : '';
   const rect = el.getBoundingClientRect();
@@ -271,6 +283,33 @@ DESCRIBE_JS = """
     el.title, el.querySelector?.('img[alt]')?.alt, el.alt, el.name, el.id,
   ];
   const name = (names.find(value => value && value.trim()) || '').replace(/\\s+/g, ' ').trim();
+  // 주소로 보내는 폼(method=get)이면 무엇이 보내는지 본다. 칸에서 엔터를 치면 그 폼의 첫 제출 버튼을 누른 것과 같다.
+  let sends = null;
+  if ((el.form?.getAttribute('method') || '').toLowerCase() === 'get') {
+    const submits = b => b.form === el.form && ['submit', 'image'].includes(b.type);
+    const key = submits(el) ? el : el.form;
+    if (!sending.has(key)) {
+      const said = [...document.querySelectorAll('button, input, select, textarea')].filter(b => b.form === el.form);
+      const button = submits(el) ? el : said.find(submits), url = el.form.getAttribute('action') || '';
+      const inside = button ? [button, ...button.querySelectorAll('[alt], [aria-label], [title]')] : [];
+      const byIds = (button?.getAttribute('aria-labelledby') || '').split(/\\s+/).map(id => id && document.getElementById(id));
+      sending.set(key, button && {
+        says: [
+          ...[...byIds, ...(button.labels || [])].map(label => label?.textContent),
+          button.tagName === 'INPUT' ? button.type === 'submit' && button.value : button.textContent,
+          ...inside.flatMap(part => ['aria-label', 'alt', 'title'].map(key => part.getAttribute(key))),
+        ].filter(text => text && text.trim()).map(text => text.replace(/\\s+/g, ' ').trim().slice(0, 500)),
+        hint: ['name', 'id', 'class'].map(key => button.getAttribute(key) || '').join(' '),
+        elsewhere: button.hasAttribute('formaction') || !/^(get)?$/i.test(button.getAttribute('formmethod') || ''),
+        to: URL.canParse(url, document.baseURI) ? new URL(url, document.baseURI).href : '',
+        fields: said.map(field => [
+          field.getAttribute('aria-label'), field.placeholder, field.getAttribute('name'), field.id,
+          field.getAttribute('autocomplete'), ...[...(field.labels || [])].map(label => label.textContent),
+        ].filter(Boolean).join(' ')),
+      });
+    }
+    sends = sending.get(key) || null;
+  }
   const writes = kind === 'field' || kind === 'password';
   const masked = kind === 'password' || (style.webkitTextSecurity || 'none') !== 'none';
   let value = null, about = '';
@@ -302,6 +341,7 @@ DESCRIBE_JS = """
     locked: writes && (el.readOnly === true || el.getAttribute('aria-readonly') === 'true'),
     off: kind !== 'link' && !!el.closest('[aria-disabled="true"]'), aside: !!el.closest('[aria-hidden="true"]'),
     id: el.name || el.id || '', about, masked, filled: !!value?.trim(), value: masked ? '' : value,
+    sends,
   };
 })
 """
@@ -380,6 +420,8 @@ class Element:
     since: int = 0
     # 가리지 않은 이름. 누르기 전에 견주는 데만 쓴다.
     raw_name: str = field(default="", repr=False)
+    # 검색 폼에 있으면 누르거나 엔터를 칠 때 그 폼을 보내는 버튼 (_may_not_search)
+    sends: dict[str, Any] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -613,6 +655,41 @@ def _is_risky_link(element: Element, window: Window) -> bool:
     if RISKY_LINK.search(element.name) and not READ_ONLY_LINK.search(element.name):
         return True
     return _risky_address(element.href, logged_in=window.carries(_host(element.href)))
+
+
+def _does_more(name: str) -> bool:
+    """검색 폼에 든 버튼의 이름이 결제나 삭제처럼 찾기가 아닌 일인지.
+
+    우리말은 하는 일이 끝에 온다. '결제 내역 조회' 는 찾기이고 '구매 안내 확인 후 결제' 는 아니다.
+    """
+    if DOING.search(name):
+        return True
+    does, seeks = (max((m.start() for m in kind.finditer(name)), default=-1) for kind in (RISKY_LINK, SEEKS))
+    return does > seeks and not re.match(r"(?:search|find)\b", name, re.IGNORECASE)
+
+
+def _may_not_search(element: Element, window: Window) -> bool:
+    """검색 폼(method=get)을 보내는 버튼이 찾기 말고 다른 일을 할 수 있는지.
+
+    상품 화면을 통째로 그런 폼에 넣고, 버튼이 누르는 순간 post 로 바꾸거나 스크립트로 주문을 보내는 가게가 있다. 스크립트가
+    할 일은 알 수 없으므로 버튼이 스스로 밝힌 것을 모두 본다. 글이 없는 버튼은 검색 버튼이라는 표시가 있을 때만 검색으로 본다.
+    """
+    button = element.sends
+    if button is None:
+        return False
+    if button["elsewhere"] or any(map(_does_more, button["says"])):
+        return True
+    if any(PAYING_FIELD.search(_words(field)) for field in button["fields"]):
+        return True
+    if _risky_address(button["to"], logged_in=window.carries(_host(button["to"]))):
+        return True
+    if any(re.search(r"[^\W_]", name) for name in button["says"]):
+        return False
+    hints = [*button["says"], button["hint"]]
+    if not element.submit:
+        # 엔터를 친 칸이 검색 칸이면 옆의 그림 버튼도 검색 버튼이다.
+        hints += [element.name, "search" if SEARCH_KEY.fullmatch(element.key[2]) else ""]
+    return not any(map(SEEKS_HINT.search, hints))
 
 
 def _connects(name: str, url: str) -> bool:
@@ -1300,6 +1377,7 @@ class BrowserSessions:
                     search=info["search"],
                     locked=info["locked"],
                     key=element_key(frame, info),
+                    sends=info["sends"],
                 )
                 visible[element] = info
         session.stopped_by = await find_human_check(page)
@@ -1504,6 +1582,8 @@ class BrowserSessions:
             return RiskLevel.MEDIUM
         one_search_form = all(e.search and e.form == last.form for _, e in plan)
         if not one_search_form or not (step.action == "enter" or last.submit):
+            return RiskLevel.HIGH
+        if _may_not_search(last, session.window):
             return RiskLevel.HIGH
         # 로그인한 창에 열린 다른 사이트나 광고 프레임의 검색 폼은 로그인한 사이트로 보낼 수 있다.
         window, hosts = session.window, {_host(e.frame.url) for _, e in plan}

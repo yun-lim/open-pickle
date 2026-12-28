@@ -750,6 +750,81 @@ async def test_risk_follows_the_element_not_the_model(browser, shop):
     assert await browser.risk(*login_steps(item, click=False)) is RiskLevel.HIGH
 
 
+FIND = "<input name='q' aria-label='검색어'>"
+NO_WORDS = "<button class='go'></button>", "<input type='image' src='/go.png'>", "<input type='submit'>", "<button>→</button>"
+
+
+@pytest.mark.parametrize(
+    ("fields", "button", "action"),
+    [
+        (FIND, "<button>바로 구매하기</button>", "/goods"),
+        (FIND, "<input type='submit' value='주문하기'>", "/goods"),
+        (FIND, "<button aria-label='확인'><b>59,800원</b> 결제</button>", "/goods"),
+        (FIND, "<button aria-label='결제하기'>다음</button>", "/goods"),
+        (FIND, "<button aria-labelledby='to-buy'>다음</button><b id='to-buy'>구매</b>", "/goods"),
+        (FIND, "<button title='회원 탈퇴'>다음</button>", "/goods"),
+        (FIND, "<input type='image' src='/go.png' alt='주문하기'>", "/goods"),
+        (FIND, "<button>다음 <img src='/go.png' alt='구매'></button>", "/goods"),
+        (FIND, "<button><svg><title>삭제</title></svg></button>", "/goods"),
+        (FIND, "<button>주문내역 삭제</button>", "/goods"),
+        (FIND, "<button>구매 안내 확인 후 결제</button>", "/goods"),
+        (FIND, "<button>결제하기 (환불 안내)</button>", "/goods"),
+        *((FIND, button, "/goods") for button in NO_WORDS),
+        (FIND, "<button formmethod='post'>검색</button>", "/goods"),
+        (FIND, "<button formaction='/buy'>검색</button>", "/goods"),
+        (FIND, "<button>다음</button>", "/order/pay"),
+        (FIND + "<input name='cardNo'>", "<button>다음</button>", "/goods"),
+        (FIND + "<label>카드 번호 <input></label>", "<button>다음</button>", "/goods"),
+        (FIND + "<input autocomplete='cc-number'>", "<button>다음</button>", "/goods"),
+        (FIND + "<input type='password'>", "<button>다음</button>", "/goods"),
+    ],
+)
+async def test_a_button_of_a_search_form_that_may_do_more_is_asked_about(
+    browser, shop, monkeypatch, fields, button, action  # noqa: F811
+):
+    """상품 화면을 통째로 검색 폼에 넣은 가게도 있다. 누르는 것도, 그 버튼을 누르는 것과 같은 엔터도 승인을 받는다."""
+    form = f"<form method='get' action='{action}'>{fields}<input aria-label='수량'>{button}</form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    browser_user_text.set("운동화 구매해 줘")
+    page = await browser.call("browser_visit", url=shop[0])
+    [line] = [line for line in page["elements"] if "] button " in line]
+    name = line.partition("] button '")[2][:-1]
+    assert await browser.risk(("click", name, {})) is RiskLevel.HIGH
+    assert await browser.risk(("enter", "수량", {})) is RiskLevel.HIGH
+    # 글이 없는 버튼은 무엇인지 모르지만, 검색어 칸에서 엔터를 치는 것은 검색이다.
+    asked = RiskLevel.LOW if button in NO_WORDS else RiskLevel.HIGH
+    assert await browser.risk(("fill", "검색어", {"text": "운동화"}), ("enter", "검색어", {})) is asked
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        "<button>검색</button>",
+        "<input type='submit' value='조회'>",
+        "<button>찾기</button>",
+        "<button formmethod='get'>결제 내역 조회</button>",
+        "<button>주문 찾기</button>",
+        "<button>Search orders</button>",
+        "<button>엑셀로</button>",
+        "<button class='btn_search'></button>",
+        "<button id='srchBtn'><svg></svg></button>",
+        "<button>🔍</button>",
+        "<input type='image' src='/go.png' alt='검색'>",
+        "",
+    ],
+)
+async def test_a_search_is_still_not_asked_about(browser, shop, monkeypatch, button):
+    form = f"<form method='get' action='/goods'>{FIND}<input name='card' aria-label='카드 검색'>{button}</form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    browser_user_text.set("운동화 찾아 줘")
+    page = await browser.call("browser_visit", url=shop[0])
+    fill = "fill", "검색어", {"text": "운동화"}
+    for line in page["elements"]:
+        if "] button " in line:
+            assert await browser.risk(fill, ("click", line.partition("] button '")[2][:-1], {})) is RiskLevel.LOW
+    assert await browser.risk(fill, ("enter", "검색어", {})) is RiskLevel.LOW
+
+
 async def test_login_with_vault_values(browser, shop):
     url, seen = shop
     await browser.call("browser_visit", url=url)
@@ -1400,6 +1475,31 @@ async def test_sessions_are_separate_limited_and_expire(browser, shop, monkeypat
     browser.sessions._touch("c", browser.sessions._sessions["c"])
     await asyncio.sleep(0.2)
     assert "c" not in browser.sessions._sessions
+
+
+def test_a_chat_asks_before_it_buys_from_a_search_form(deepseek, shop, monkeypatch):  # noqa: F811
+    url, seen = shop
+    order = "this.form.method = 'post'; this.form.action = '/paid'"
+    form = f"<form method='get' action='/goods'><button onclick=\"{order}\">바로 구매하기</button></form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    step = {"action": "click", "ref": 1, "name": "바로 구매하기"}
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            tool_reply("browser_act", json.dumps({"site": "shop.example", "steps": [step]})),
+            text_reply("구매했습니다"),
+        ]
+    )
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    accepted = chat(client, f"{url} 에서 운동화 구매해 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["risk"] == "high" and approval["card"]["effects"] == ["돈이 들 수 있음", "되돌리지 못할 수 있음"]
+    assert seen == ["GET /"]
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert seen == ["GET /", "POST /paid"]
 
 
 def test_chat_logs_in_after_one_approval(deepseek, shop):  # noqa: F811
