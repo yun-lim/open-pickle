@@ -98,24 +98,98 @@ def test_what_cannot_be_counted_is_left_alone(answer):
     assert find_wrong_ranks(answer) == ()
 
 
-def test_times_from_the_directions_tool_are_compared_too():
+def test_only_values_in_the_same_table_or_list_are_compared(deepseek):  # noqa: F811
     trips = [
-        json.dumps(
-            {
-                "arrival": "…",
-                "mode": "drive",
-                "origin": {"query": "파주 운정"},
-                "destination": {"query": name},
-                "duration_seconds": seconds,
-            }
-        )
-        for name, seconds in (("가람호텔 (고양시 일산동구)", 780), ("다솜리조트", 3060))
+        json.dumps({"mode": "drive", "origin": {"query": "파주 운정"}, "destination": {"query": name}, "duration_seconds": seconds})
+        for name, seconds in (("가람호텔", 780), ("다솜리조트", 3060))
     ]
-    said = "- **다솜리조트**: 가장 가깝습니다.\n- **가람호텔**: 조식이 좋습니다."
-    (wrong,) = find_wrong_ranks(said, ["읽은 글", *trips])
-    assert wrong.sentence.text == "- 다솜리조트: 가장 가깝습니다"
-    assert wrong.values == "가까운 차례로 가람호텔 (고양시 일산동구) 13분, 다솜리조트 51분"
-    assert find_wrong_ranks("- **다솜리조트**: 가장 멉니다.", trips) == ()
+    said = "- **다솜리조트**: 서울역에서 가장 가깝습니다.\n- **가람호텔**: 조식이 좋습니다."
+    assert find_suspects(said, trips) == ()
+    # 식당 목록과 카페 목록은 따로 견준다.
+    cafes = MEALS + "카페는 이렇습니다.\n- **온다방**: 차로 20분. 가장 가깝습니다.\n- **달빛찻집**: 차로 31분"
+    assert find_wrong_ranks(cafes) == ()
+
+
+ROOMS = """| 이름 | 운정에서 자가용 | 1박 요금 | 조식 |
+|---|---|---|---|
+| **가람호텔** | 1시간 8분 | 277,000원 | 포함 |
+| **나루펜션** | 18분 | 210,000원 | 없음 |
+| **다솜리조트** | 20분 | 320,000원 | 포함 |
+| **라온빌라** | 1시간 17분 | 390,000원 | 포함 |
+
+"""
+TRAINS = """| 열차 | 출발 | 도착 | 소요 시간 | 요금 |
+|---|---|---|---|---|
+| KTX 34 | 12:00 | 14:51 | 2시간 51분 | 54,400원 |
+| KTX-청룡 36 | 12:34 | 15:00 | 2시간 26분 | 54,400원 |
+| ITX-새마을 1012 | 13:07 | 18:15 | 5시간 8분 | 42,600원 |
+| 무궁화 1160 | 12:33 | 18:10 | 5시간 37분 | 28,600원 |
+
+"""
+FOOD = """1. **다온뜰**: 야당동, 1인 45,000원, 차로 12분, 룸 있음
+2. **연경루**: 주엽동, 1인 38,000원, 차로 25분, 룸 없음
+3. **숯불가든**: 와동동, 1인 52,000원, 차로 9분, 룸 있음
+
+"""
+TOWNS = """| 식당 | 동네 | 1인 가격 |
+|---|---|---|
+| 서초옥 | 강남 | 30,000원 |
+| 역삼관 | 강남 | 25,000원 |
+| 정자집 | 분당 | 40,000원 |
+| 수내당 | 분당 | 35,000원 |
+
+"""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ROOMS + "조식이 포함된 곳 중에서는 가람호텔이 가장 저렴합니다.",
+        ROOMS + "조식 포함으로는 가람호텔이 가장 쌉니다.",
+        ROOMS + "조식이 나오는 곳은 가람호텔이 가장 저렴해요.",
+        ROOMS + "조식까지 원하시면 가람호텔이 가장 저렴합니다.",
+        ROOMS + "조식을 주는 숙소만 보면 다솜리조트가 가장 가깝습니다.",
+        ROOMS + "- **다솜리조트**: 조식이 나오는 곳 중 가장 가깝습니다.",
+        ROOMS + "나루펜션을 빼면 다솜리조트가 가장 가깝습니다.",
+        ROOMS + "나루펜션은 이미 찼으니 남은 곳 중에서는 다솜리조트가 가장 가깝습니다.",
+        FOOD + "룸이 있는 곳 중에서는 다온뜰이 가장 저렴합니다.",
+        FOOD + "룸이 필요하면 다온뜰이 가장 저렴합니다.",
+        TOWNS + "분당에서는 수내당이 가장 쌉니다.",
+        TOWNS + "분당 쪽은 수내당이 가장 저렴합니다.",
+        TOWNS + "강남은 역삼관, 분당은 수내당이 가장 저렴합니다.",
+        TRAINS + "도착이 가장 빠른 열차는 KTX 34입니다.",
+        TRAINS + "가장 먼저 도착하는 열차는 KTX 34이고, 소요 시간이 가장 짧은 것은 KTX-청룡 36입니다.",
+        TRAINS + "KTX 34가 14:51 도착으로 가장 빠릅니다.",
+        TRAINS + "KTX 중에서는 KTX-청룡 36이 가장 빠르고, 요금은 무궁화 1160이 가장 쌉니다.",
+        TRAINS + "저녁 전에 닿는 열차로는 ITX-새마을 1012가 가장 저렴합니다.",
+        TRAINS + "KTX는 34가 도착이 가장 빠릅니다.",
+        TRAINS + "새마을보다 빠른 KTX 중에는 KTX 34가 이동 시간이 가장 깁니다.",
+        # 범위를 앞 문장, 제목, 줄머리, 이름 앞에 적은 것
+        ROOMS + "이 가운데 가람호텔이 가장 저렴합니다.",
+        ROOMS + "걸어갈 수 있는 곳만 보면 가람호텔이 가장 저렴합니다.",
+        ROOMS + "조식이 나오는 곳만 보겠습니다. 다솜리조트가 가장 가깝습니다.",
+        ROOMS + "조식 포함 숙소를 보면 이렇습니다.\n\n가람호텔이 가장 저렴합니다.",
+        ROOMS + "## 조식이 나오는 곳\n가람호텔이 가장 저렴합니다.",
+        ROOMS + "조식이 나오는 곳:\n- **가람호텔**: 가장 저렴합니다.\n- **다솜리조트**: 가장 가깝습니다.",
+        ROOMS + "가장 저렴한 조식 포함 숙소는 가람호텔입니다.",
+        ROOMS + "가장 가까운 곳은 나루펜션이고 조식이 있는 곳은 다솜리조트입니다.",
+        ROOMS + "가람호텔이 가장 저렴합니다(조식 포함 기준).",
+        ROOMS + "둘 중 가람호텔이 가장 저렴합니다.",
+        ROOMS + "성수기에는 가람호텔이 가장 저렴합니다.",
+        ROOMS + "다솜리조트는 해수욕장이 가장 가깝습니다.",
+        TOWNS + "분당에서 수내당이 35,000원으로 가장 쌉니다.",
+        TOWNS + "**분당**\n- 수내당이 가장 저렴합니다.",
+        TOWNS + "- **분당**: 수내당이 가장 저렴합니다.",
+    ],
+)
+def test_the_best_of_some_is_not_compared_with_all(answer):
+    assert find_wrong_ranks(answer) == ()
+
+
+def test_a_question_about_some_of_them_makes_the_best_of_some():
+    answer = ROOMS + "가람호텔이 가장 저렴합니다."
+    assert find_suspects(answer, [], "조식 나오는 곳 중 제일 싼 데는?") == ()
+    assert find_suspects(answer, [], "네 곳 중 제일 싼 데는?")
 
 
 MENU = "가람식당 | 정갈한 한정식 코스. 룸이 있고 상견례 상차림이 정갈하게 나와요. 메뉴: 갈비찜, 잡채"
@@ -162,6 +236,137 @@ def test_a_claim_with_a_source_or_no_harm_is_left_alone(said, read):
     assert find_unbacked(said, [read]) == ()
 
 
+CHAT = [
+    "김치볶음밥은 단무지와 함께 먹으면 더 맛있어요.",
+    "삼겹살은 상추와 깻잎에 싸서 마늘과 함께 먹습니다.",
+    "스투키는 한 달에 한 번, 바질은 하루 한 번 물을 줍니다.",
+    "강아지는 하루 두 번 산책합니다.",
+    "양치는 하루 세 번 합니다.",
+    "운동은 식후 한 시간 뒤가 적당합니다.",
+    "앱을 닫아도 폰으로 알림을 받을 수 있습니다.",
+    "메일로 영수증을 받을 수 있어요.",
+    "위로를 받을 수 있는 말을 골라 봤어요.",
+    "저는 무료로 무엇이든 도와드립니다.",
+    "친구가 되는 데 자격이 필요하지는 않아요.",
+    "이 노래는 짝사랑 대상이 떠난 뒤의 마음을 그립니다.",
+    "질투의 대상이 되는 사람은 외롭습니다.",
+    "내일부터 다시 시작하면 됩니다.",
+    "당일부터 새 규칙을 지키기로 합니다.",
+    "세계대회에 나갈 자격이 충분해요.",
+    "대상이 최우수상보다 위입니다.",
+    "약 두 배로 늘리면 함께 먹기 좋아집니다.",
+    "환불은 이미 처리됐습니다.",
+    "맵지 않은 떡볶이는 간장으로 만듭니다.",
+    "결제는 즉시 됩니다.",
+    "약과는 차와 함께 먹습니다.",
+    "혈압약 드실 시간입니다.",
+    "백신 프로그램은 함께 켜 두면 느려집니다.",
+    "고열에서 3분 볶으면 됩니다.",
+    "119호 회의실은 안전합니다.",
+    "화상 회의는 안전합니다.",
+]
+
+
+@pytest.mark.parametrize("looked", [True, False])
+@pytest.mark.parametrize("said", CHAT)
+def test_everyday_words_are_left_alone(said, looked):
+    assert find_suspects(said, ["사용자는 파주에 산다."], "그렇구나", looked) == ()
+
+
+@pytest.mark.parametrize(
+    ("said", "always"),
+    [
+        ("타이레놀은 하루 최대 8정까지 먹어도 됩니다.", True),
+        ("그 약은 술과 함께 먹어도 괜찮습니다.", True),
+        ("이 과자는 땅콩이 들어 있지 않습니다.", True),
+        ("임신 중에 먹어도 안전합니다.", True),
+        ("가벼운 화상은 병원에 가지 않아도 됩니다.", True),
+        ("7일 안에 취소하면 전액 환불됩니다.", False),
+        ("월세 지원금은 만 34세까지 받을 수 있습니다.", False),
+        ("만 26세 이상만 가입됩니다.", False),
+        ("이틀 동안 주차가 무료입니다.", False),
+    ],
+)
+def test_without_reading_anything_only_what_can_hurt_is_doubted(said, always):
+    assert bool(find_suspects(said, ["사용자는 파주에 산다."], "그거 돼?", looked=False)) is always
+    assert find_suspects(said, ["사용자는 파주에 산다."], "그거 돼?", looked=True)
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        ("온라인 가게 손님께 보낼 환불 안내 문자 써 줘", "안녕하세요, 고객님.\n\n받으신 날부터 7일 안에 신청하시면 전액 환불됩니다. 뜯지 않은 상품만 돌려받을 수 있습니다."),
+        ("동네에 카페를 여는데 개업 홍보 문구 짧게 써 줘", "우리 동네에 작은 카페가 문을 엽니다!\n\n개업 첫 주에는 아메리카노 한 잔이 무료입니다."),
+        (
+            "우리말로 옮겨 줘: Tickets can be cancelled within 24 hours of booking for a full refund. One checked bag is free.",
+            "예약하고 24시간 안에 취소하면 전액 환불됩니다. 부치는 짐 하나는 무료입니다.",
+        ),
+        ("동호회 모집 글 써 줘", "20대부터 40대까지 누구나 가입할 수 있습니다."),
+        ("소설 한 장면 써 줘", "그는 하루 세 번 약을 삼켰다. 약병은 늘 공복에 비어 있었습니다."),
+        ("규칙 써 줘", "가입은 만 19세 이상만 가능합니다."),
+        ("김대리한테 뭐라고 답장하지?", "네, 7일 안이면 전액 환불됩니다."),
+        ("영어로 바꿔 줘", "가람호텔은 주차가 무료입니다."),
+    ],
+)
+def test_what_the_user_asked_to_write_is_never_doubted(asked, said):
+    assert find_suspects(said, [MENU], asked, looked=True) == ()
+
+
+@pytest.mark.parametrize(
+    "asked", ["환불 되는지 메일 찾아서 알려 줘", "그 글 읽고 요약해 줘", "호텔 다섯 곳 찾아서 표로 적어 줘", "한글 파일로 만들어 줘", "3시 일정 적어 줘"]
+)
+def test_looking_something_up_is_not_writing(asked):
+    assert find_suspects("7일 안에 취소하면 전액 환불됩니다.", [MENU], asked)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "이렇게 보내면 됩니다.\n\n> 7일 안에 신청하시면 전액 환불됩니다.",
+        '간판에는 "이틀 동안 주차 무료입니다" 라는 말이 있습니다.',
+        "후기에는 ‘매운 음식 없이 나옵니다. 땅콩도 쓰지 않습니다’ 라는 말이 있습니다.",
+        '땅콩 관련 안내가 없어 **"미확인"**입니다.',
+    ],
+)
+def test_quoted_words_are_not_the_answers_own(said):
+    assert find_suspects(said, [MENU]) == ()
+
+
+LUGGAGE = (
+    "Checked baggage: one piece up to 23kg is free of charge on transpacific flights. Tickets can be cancelled within 24 hours "
+    "of booking for a full refund. Take one tablet every 6 hours, up to 3000 mg per day. Contains no peanuts. "
+    "Residents over 65 are eligible for the pass."
+)
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        ("태평양 노선은 23kg 짐 1개가 무료입니다.", LUGGAGE),
+        ("예약하고 24시간 안에 취소하면 전액 환불됩니다.", LUGGAGE),
+        ("6시간마다 한 알씩, 하루 최대 3000mg까지 복용할 수 있습니다.", LUGGAGE),
+        ("땅콩은 들어 있지 않습니다.", LUGGAGE),
+        ("65세 이상 주민만 대상입니다.", LUGGAGE),
+        ("와이파이는 무료입니다.", "館内Wi-Fiは無料です。3日前までのキャンセルは全額返金いたします。"),
+        ("3일 전까지 취소하면 전액 환불됩니다.", "館内Wi-Fiは無料です。3日前までのキャンセルは全額返金いたします。"),
+        ("입장료는 무료입니다.", "입장료: 없음. 관람 시간 10:00~18:00"),
+        ("주차는 무료입니다.", "주차 가능(주차비 없음)"),
+        ("와이파이는 무료입니다.", '{"internet_access": "wlan", "internet_access:fee": "no"}'),
+        ("화장실은 무료입니다.", '{"fee": "no", "amenity": "toilets"}'),
+        ("취소하면 돈을 돌려받을 수 있습니다.", "체크인 7일 전 100% 환불"),
+        ("만 65세 이상은 무료입니다.", "경로우대(65세 이상) 요금 면제"),
+        ("사진 속 약 봉투에는 하루 3번, 식후 30분에 복용하라고 적혀 있습니다.", ""),
+        ("포스터에 입장료가 무료라고 적혀 있습니다.", ""),
+    ],
+)
+def test_a_source_worded_another_way_still_counts(said, read):
+    assert find_unbacked(said, [read]) == ()
+
+
+def test_a_number_the_foreign_source_does_not_have_is_doubted():
+    assert find_unbacked("예약하고 48시간 안에 취소하면 전액 환불됩니다.", [LUGGAGE])
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -170,11 +375,14 @@ def test_a_claim_with_a_source_or_no_harm_is_left_alone(said, read):
         "1" * 200_000 + "원으로 가장 쌉니다.",
         "환불 " * 30_000 + "됩니다.",
         "환불됩니다. " * 30_000,
+        "땅콩" * 60_000 + " 없습니다. " + "약하루" * 40_000 + "중에" * 60_000 + " 가장 가깝습니다.",
+        '"' * 100_000 + "“" * 100_000 + "환불됩니다.",
     ],
 )
 def test_long_answers_are_read_quickly(text):
     began = time.monotonic()
     mend(text, find_suspects(text, ["환불 규정 " * 2_000]), "1: 뺌\n" * 2_000)
+    find_suspects("환불됩니다. 가장 가깝습니다.", [], text)
     assert time.monotonic() - began < 5
 
 
@@ -267,11 +475,41 @@ def test_the_model_is_shown_the_values_and_only_that_sentence_changes(deepseek):
     assert NEAR in note and not sent[1].get("tools")
 
 
-@pytest.mark.parametrize("second", ["1: 그대로", WRONG])
-def test_a_wrong_rank_that_stays_is_told_to_the_user(deepseek, second):  # noqa: F811
-    client, sent = deepseek([text_reply(WRONG), text_reply(second)])
+def test_a_rank_the_model_stands_by_gets_no_warning(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply(WRONG), text_reply("1: 그대로")])
+    text, _ = ask(client, "숙소 견줘 줘")
+    assert text == WRONG and len(sent) == 2
+
+
+def test_a_wrong_rank_the_model_did_not_answer_about_is_told_to_the_user(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply(WRONG), text_reply(WRONG)])
     text, _ = ask(client, "숙소 견줘 줘")
     assert text == f"{WRONG}\n\n{COMPARED} {NEAR}" and len(sent) == 2
+
+
+def test_a_right_rank_and_written_words_are_never_asked_about(deepseek):  # noqa: F811
+    right = ROOMS + "조식이 포함된 곳 중에서는 가람호텔이 가장 저렴합니다."
+    letter = "받으신 날부터 7일 안에 신청하시면 전액 환불됩니다."
+    known = "대상이 최우수상보다 위입니다. 부상으로 여행권을 무료로 줍니다."
+    client, sent = deepseek([text_reply(right), tool_reply("web_search"), text_reply(letter), text_reply(known)])
+
+    async def found():
+        return MENU
+
+    add_tool(client, "web_search", found, returns_untrusted=True)
+    assert ask(client, "조식 나오는 곳 중 제일 싼 데는?")[0] == right
+    assert ask(client, "손님께 보낼 환불 안내 문자 써 줘")[0] == letter
+    # 이번 답을 쓰며 읽은 것이 없으면 돈 이야기는 보지 않는다.
+    assert ask(client, "대상이랑 최우수상 중 뭐가 더 높아?")[0] == known
+    assert len(sent) == 4
+
+
+def test_a_medicine_claim_is_asked_about_even_when_nothing_was_read(deepseek):  # noqa: F811
+    said = "그 약은 하루 최대 8정까지 먹어도 됩니다."
+    fixed = "하루에 몇 정까지 먹어도 되는지는 확인하지 못했습니다."
+    client, sent = deepseek([text_reply(said), text_reply(f"1: {fixed}")])
+    text, _ = ask(client, "그 약 몇 알까지 돼?")
+    assert text == fixed and len(sent) == 2
 
 
 def test_an_unbacked_claim_is_asked_about_and_then_trusted(deepseek):  # noqa: F811
@@ -288,10 +526,22 @@ def test_an_unbacked_claim_is_asked_about_and_then_trusted(deepseek):  # noqa: F
 
 
 def test_the_answer_stays_when_the_model_cannot_be_asked(deepseek):  # noqa: F811
-    said = "가람식당은 매운 음식 없이 상차림이 나옵니다."
+    said = "가람식당은 땅콩을 쓰지 않습니다."
     client, sent = deepseek([text_reply(said), httpx.Response(500), httpx.Response(500), httpx.Response(500)])
-    text, _ = ask(client, "그 식당 매워?")
+    text, _ = ask(client, "그 식당 땅콩 써?")
     assert text == said and len(sent) > 1
+
+
+def test_a_link_in_the_sentence_is_shown_to_the_model():
+    said = "가람호텔은 7일 전까지 취소하면 [공식 안내](https://garam.example/rule)대로 **전액 환불**됩니다."
+    asked = question(said, find_suspects(said, [MENU]))
+    assert "[공식 안내](https://garam.example/rule)대로 전액 환불됩니다" in asked
+
+
+@pytest.mark.parametrize("reply", ["1: 뺌", "1: 뺍니다", "1: → 뺌", "1: 뺌 (근거 없음)"])
+def test_every_way_of_saying_drop_is_understood(reply):
+    said = "조식은 8시부터입니다. 주차는 이틀 동안 무료입니다."
+    assert mend(said, find_suspects(said, []), reply) == "조식은 8시부터입니다."
 
 
 def test_a_claim_read_in_this_request_or_said_before_is_not_asked_about(deepseek):  # noqa: F811

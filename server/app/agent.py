@@ -580,6 +580,8 @@ async def run_agent(
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
+    # 이번 답을 쓰며 바깥의 글을 찾거나 읽었는지
+    found_out = bool(already_read)
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
     review: Doubts | None = None
     draft: str | None = None
@@ -637,10 +639,12 @@ async def run_agent(
     async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
         """제 값과 어긋나는 "가장" 과 근거를 찾지 못한 해로운 단정을, 그 문장만 모델에 다시 보여 고친 답."""
         nonlocal draft, finished
-        suspects = find_suspects(answer, read)
+        # 맡긴 일과 예약 실행은 asked 가 비어 있고, 할 일은 대화의 마지막 말에 있다.
+        order = asked or (_text_of(history[-1]["content"]) if history else "")
+        suspects = find_suspects(answer, read, order, found_out)
         if not suspects:
             return answer
-        fixed = answer
+        fixed, reply = answer, ""
         if used(clock) < ANSWER_NOW_AT:
             # 묻는 사이에 상한에 닿아도 다 쓴 답은 보낸다.
             draft, finished = answer, frozenset(changed)
@@ -648,10 +652,11 @@ async def run_agent(
                 {"role": "assistant", "content": answer, **thought},
                 {"role": "system", "content": question(answer, suspects)},
             ]
-            fixed = mend(answer, suspects, await ask_about([*messages, *asked_again]))
+            reply = await ask_about([*messages, *asked_again])
+            fixed = mend(answer, suspects, reply)
             if doubts_about(fixed) and not doubts_about(answer):
                 fixed = answer
-        fixed = with_values(fixed, read)
+        fixed = with_values(fixed, suspects, reply)
         if fixed != answer:
             await replace_answer(fixed)
         return fixed
@@ -979,6 +984,7 @@ async def run_agent(
                         arguments=call.arguments,
                     )
                     if registry.returns_untrusted(call.name):
+                        found_out = found_out or outcome.ok
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
                     read.append(outcome.content)

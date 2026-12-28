@@ -3,13 +3,16 @@
 모델은 제 표에 18분인 곳이 있는데 20분인 곳을 "가장 가깝다" 고 하거나, 읽은 글에 없는 "매운 음식 없이 나옵니다" 를 덧붙인다.
 여기서는 의심 가는 문장만 찾고(find_suspects), 어떻게 고칠지는 모델에 한 번 묻는다(question). 답을 통째로 다시 쓰게 하면 맞는
 말까지 거둬들이기도 해서, 그 문장만 받아 그 자리만 바꾼다(mend).
+
+맞는 말을 의심하면 답이 나빠지므로, 확실하지 않으면 놓치는 쪽을 고른다. "가장" 은 견준 것이 표나 목록 전체일 때만 보고, 사용자가
+써 달라고 한 글과 따온 글은 보지 않는다.
 """
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import cache
 from itertools import pairwise
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
@@ -94,9 +97,9 @@ _MEASURES = (
         ("가까운", "먼"),
         _TRIP,
         re.compile(
-            _claims(r"가깝|가까[운워이]", _TRIP_NOUN, _LITTLE).pattern
+            _claims(r"가깝|가까[운워이움]", _TRIP_NOUN, _LITTLE).pattern
             # "가장 빠른 곳" 은 문을 일찍 여는 곳일 수도 있어, 가는 이야기일 때만 본다.
-            + r"|(?:\d분|차로|이동|도착)\S{0,3}\s(?:\S+\s)?(?:가장|제일)\s*빠[르른]"
+            + r"|(?:\d분|차로|이동)\S{0,3}\s(?:\S+\s)?(?:가장|제일)\s*빠[르른]"
         ),
         _claims(r"멀[고다어지]|먼\s|멉니", _TRIP_NOUN, _MUCH),
     ),
@@ -112,16 +115,51 @@ _MEASURES = (
 )
 # "가장 가깝지는 않지만", "가장 가까운지는"
 _NOT_SAID = re.compile(r"^\S*(?:지(?:는|만|도)?\s*(?:않|못)|[운먼싼은긴]지)")
-# "5곳 중", "셋 중" 이 아니라 "풀빌라 중에서" 이면 표에 있는 다른 것까지 견준 말이 아니다.
-_AMONG = re.compile(r"(\S+)\s*(?:중|가운데)(?:에|에서|에선|에서는|엔)?\s+$")
-_ALL = re.compile(r"^(?:\d+|[한두세네]|다섯|여섯|둘|셋|넷|이|이들|그|위|모두)?\s?(?:곳|개|군데|가지|후보|숙소)?$")
-# 띄어쓰기 없는 긴 글에서 느려지지 않게, "가장" 앞의 말은 이만큼만 본다.
-_BEFORE_CHARS = 30
-_NEXT = re.compile(r"(?:다음으로|번째로|그다음)\s+$")
-_FROM = re.compile(r"(\S{2,}?)(?:에서|까지)(?:는|도)?\s")
-_FIXED_START = re.compile(r"에서|까지|기준")
+_NUM_UNIT = r"\d+(?:시간|분|초|km|m|원|만|천|만원|천원|인|인당|박|명|위|순위|곳)?(?:이|가|은|는|도|로|으로|이라|라|에|이며|만에|거리로)?|만|천|원|원으로|km로|m로"
+_NUMBERS = dict(zip("한 두 세 네 다섯 여섯 일곱 여덟 아홉 열 둘 셋 넷".split(), [*range(1, 11), 2, 3, 4], strict=True))
+# "5곳 중", "셋 중에서". 견준 값이 그보다 많으면 일부끼리 견준 말이다.
+_AMONG = re.compile(
+    rf"(?:(\d{{1,3}}|{'|'.join(_NUMBERS)})\s?(?:곳|개|군데|가지|후보|숙소)?|(?:전체|모든|위)\s(?:곳|후보|숙소)?|후보|숙소)\s?"
+    r"(?:중|가운데)(?:에서|에선|에서는|에)?(?=\s|$)"
+)
+# "가장" 앞에 이런 말만 있어야 표나 목록 전체를 견준 말로 본다. "조식이 나오는 곳은", "룸이 필요하면", "분당은" 처럼 모르는 말이
+# 있으면 일부끼리 견주었거나 다른 것의 이야기일 수 있다.
+_JOSA = r"(?:이|가|은|는|도|로|으로|라|이라|라서|이라서|에|의|까지|이며|만에|대로|밖에)?"
+_NEUTRAL = re.compile(
+    rf"(?:다만|대신|그리고|또|또한|하지만|그래서|단점은|장점은|추천은|여기가|이곳이|약|단|불과|{_NUM_UNIT}|"
+    rf"(?:거리|이동|시간|부담|소요|요금|가격|비용|금액|값|숙박비|차|차로|자가용|자차|도보|운전|편도){_JOSA}|걸어서)"
+)
+_IS = re.compile(r"입니다|이에요|예요|이고|이며")
+_PLACE = re.compile(r"(\S{2,}?)(?:에서|까지|기준)")
+# 같은 문장의 앞부분이나 물음이 범위를 좁혔다는 표시
+_NARROWS = re.compile(
+    r"(?:면|(?<!지)(?<!다)만|중|가운데|중에\S*|빼고|제외\S*|말고|외에\S*|남은|나머지|한해\S*|한정\S*|경우\S*|[로에]는|에서는?|"
+    r"(?:있는|없는|않는|는|은|한|된|던|할|될)\s(?:곳|데|쪽|숙소|후보|식당|집|호텔|가게)(?:은|는|이|가|만|을|를|으로|로)?)(?=[\s,:(]|$)"
+)
+# 제목이나 앞 문장이 뒤에 견줄 범위를 정했다는 표시. "조식이 나오는 곳만 보면 이렇습니다.", "## 룸이 있는 곳"
+_SCOPE = re.compile(
+    r"만\s?(?:보|추리|추려|골라|고르|고른|견주|견줘|비교|따지|남)|(?:중|가운데)에?서|중에|빼고|빼면|제외하|말고|남은\s(?:곳|데|숙소|후보)|"
+    r"(?:[는은한된]|포함|가능)\s(?:곳|데|쪽|숙소|후보|식당|집|호텔|가게)(?:들)?(?:[을를은는]?\s?(?:보면|\([^)]{0,40}\))|[:：]?$)|(?:포함|가능)[:：]?$"
+)
+_TITLE = re.compile(r"\s*(?:#.*|\*\*[^*]+\*\*\s*[:：]?\s*)")
+# 이런 말이 없는 제목이나 줄머리는 "분당", "가성비" 처럼 일부를 묶은 이름일 수 있다.
+_WHOLE = re.compile(
+    r"추천|정리|비교|결론|요약|장단점|순위|총평|후보|참고|특징|이유|한\s?줄|덧붙|결과|고르|선택|거리|이동|요금|가격|비용|위치|교통|숙소별"
+)
+_CLAUSE = re.compile(r"[,.;:：]\s|\s[—–]\s|(?:고|며|지만|는데)\s")
+# "가장" 앞의 말이 이보다 길면 보지 않는다.
+_BEFORE_CHARS = 200
 _TOP = re.compile(r"(?:가장|제일)\s*")
-_NAMING = re.compile(r"^(?:가까운|빠른|먼|싼|저렴한|비싼|낮은|높은|적은|많은|짧은|긴)\s+(곳|데|쪽|숙소|후보)?")
+# "가장 가까운 곳은 가람호텔" 은 이름이 뒤에, "가람호텔은 가장 가까운 곳입니다" 는 앞에 있다. "가장 가까운 역은", "가장 싼 방이" 는
+# 다른 것의 이야기이다.
+_NAMING = re.compile(r"^(?:가까운|빠른|먼|싼|저렴한|비싼|낮은|높은|적은|많은|짧은|긴)(?=\s)")
+_NAMED = re.compile(r"^\s+(?:곳|데|쪽|숙소|후보)(?:(은|는|이|가)\s+|(?=입|이에요|예요|이고|이며|로|이라))")
+# 따온 글이나 인용 칸의 글자를 이것으로 바꾼다. 자리는 그대로 남는다.
+_HIDDEN = "·"
+_QUOTED = re.compile(
+    r"^[ \t]*>.*$|\"[^\"\n]{2,500}\"|“[^”\n]{2,500}”|(?<![0-9A-Za-z가-힣])'[^'\n]{2,500}'|‘[^’\n]{2,500}’|「[^」\n]{2,500}」|『[^』\n]{2,500}』",
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True)
@@ -169,19 +207,14 @@ def _names(label: str) -> list[str]:
 
 
 def _who(text: str, labels: Iterable[str]) -> str:
-    """글에 이름이 적힌 하나. 다른 것에도 있는 말은 빼고 보고, 가리지 못하면 비운다."""
+    """글에 이름이 적힌 하나. 다른 것에도 있는 말은 빼고 보고, 둘이 적혔거나 가리지 못하면 비운다."""
     named = {label: set(_names(label)) for label in labels}
-    scores = {
-        label: sum(
-            len(name)
-            for name in names
-            if name in text and not any(name in x for other, x in named.items() if other != label)
-        )
-        for label, names in named.items()
-    }
-    best = max(scores.values(), default=0)
-    top = [label for label, score in scores.items() if score == best]
-    return top[0] if best > 1 and len(top) == 1 else ""
+    found = []
+    for label, names in named.items():
+        others = [word for other, words in named.items() if other != label for word in words]
+        if any(name in text and not any(name in word for word in others) for name in names):
+            found.append(label)
+    return found[0] if len(found) == 1 else ""
 
 
 def _tables(lines: Iterable[str]) -> Iterator[list[list[str]]]:
@@ -215,14 +248,17 @@ def _in_tables(lines: Iterable[str], measure: _Measure) -> Iterator[tuple[str, V
 
 
 def _in_list(lines: Iterable[str], measure: _Measure) -> Iterator[tuple[str, Values]]:
-    """목록의 이름마다 적은 값."""
+    """목록마다, 이름마다 적은 값. 식당 목록과 카페 목록은 따로 견준다."""
     groups: dict[str, Values] = {}
     label = ""
     for line in lines:
         if found := _LEAD.match(line):
             label = _plain(found[1] or found[2]).strip()
-        elif not line.strip() or line.startswith("#"):
+        elif not line.strip():
             label = ""
+        elif not label or line.startswith("#"):
+            yield from groups.items()
+            groups, label = {}, ""
         if not label or _ROW.match(line):
             continue
         for match in measure.listed.finditer(_plain(line)):
@@ -232,23 +268,6 @@ def _in_list(lines: Iterable[str], measure: _Measure) -> Iterator[tuple[str, Val
                 low, high = groups.setdefault(way, {}).get(label, (numbers[0], numbers[0]))
                 groups[way][label] = (min(low, *numbers), max(high, *numbers))
     yield from groups.items()
-
-
-def _in_results(read: Iterable[str]) -> Iterator[tuple[str, Values]]:
-    """이번에 부른 길찾기의 출발지와, 도착지마다의 시간."""
-    groups: dict[tuple[str, str], Values] = {}
-    for text in read:
-        if '"duration_seconds"' not in text:
-            continue
-        try:
-            trip = json.loads(text)
-            start, end = (trip[name]["query"] for name in ("origin", "destination"))
-            minutes = round(trip["duration_seconds"] / 60)
-        except (ValueError, KeyError, TypeError):
-            continue
-        groups.setdefault((start, trip.get("mode", "")), {})[end] = (minutes, minutes)
-    for (start, _), values in groups.items():
-        yield start, values
 
 
 def _read(answer: str) -> list[tuple[str, list[Sentence]]]:
@@ -279,29 +298,45 @@ def _sentences(line: str, at: int) -> Iterator[Sentence]:
         start = end
 
 
-def find_wrong_ranks(answer: str, read: Sequence[str] = ()) -> tuple[WrongRank, ...]:
-    """답에 적은 값이나 이번에 잰 길과 어긋나는 "가장 가깝다", "가장 싸다". 셀 수 없으면 보지 않는다."""
+def find_wrong_ranks(answer: str, asked: str = "") -> tuple[WrongRank, ...]:
+    """같은 표나 목록에 적은 값과 어긋나는 "가장 가깝다", "가장 싸다". 셀 수 없으면 보지 않는다."""
     written = _read(answer)
     lines = [line for line, _ in written]
     wrong: dict[Sentence, WrongRank] = {}
     for measure in _MEASURES:
-        if not (measure.least.search(answer) or measure.most.search(answer)):
+        claims = ((measure.least, 1), (measure.most, -1))
+        if not any(pattern.search(answer) for pattern, _ in claims) or _asks_among_some(asked, measure):
             continue
         groups = [*_in_tables(lines, measure), *_in_list(lines, measure)]
-        if measure is _MEASURES[0]:
-            groups += _in_results(read)
         groups = [(title, values) for title, values in groups if len(values) > 1]
+        heading = previous = lead_in = ""
         for line, sentences in written:
             lead = _LEAD.match(line)
-            about = _plain(lead[1] or lead[2]) if lead else ""
+            label = _plain(lead[1] or lead[2]) if lead else ""
+            # 목록의 한 줄은 앞줄이 아니라 목록을 이끄는 말을 잇는다.
+            previous = lead_in if lead else previous
             for sentence in sentences:
                 said = sentence.text
-                for pattern, sign in ((measure.least, 1), (measure.most, -1)):
-                    claim = pattern.search(said)
-                    if claim and (values := _against(said, claim, about, groups, measure, sign)):
+                scoped = _SCOPE.search(_AMONG.sub("", heading)) or _SCOPE.search(_AMONG.sub("", previous))
+                for pattern, sign in claims:
+                    claim = None if scoped else pattern.search(said)
+                    if claim and (values := _against(said, claim, (label, previous, heading), groups, measure, sign)):
                         wrong[sentence] = WrongRank(sentence, _in_order(values, measure, sign))
-                about = about if lead else said
+                previous = said
+            if sentences and _TITLE.fullmatch(line):
+                heading, previous, lead_in = previous, "", ""
+            elif not lead and sentences:
+                lead_in = previous
     return tuple(wrong.values())
+
+
+def _asks_among_some(asked: str, measure: _Measure) -> bool:
+    """"조식 나오는 곳 중 제일 싼 데는?" 처럼 물음이 범위를 좁혔는지. 답은 그 말을 빼고 적기도 한다."""
+    for line in asked.splitlines():
+        for pattern in (measure.least, measure.most):
+            if (found := pattern.search(line)) and _NARROWS.search(_AMONG.sub("", line[: found.start()][-_BEFORE_CHARS:])):
+                return True
+    return False
 
 
 def _in_order(values: Values, measure: _Measure, sign: int) -> str:
@@ -314,39 +349,41 @@ def _in_order(values: Values, measure: _Measure, sign: int) -> str:
 def _against(
     said: str,
     claim: re.Match[str],
-    about: str,
+    around: tuple[str, str, str],
     groups: list[tuple[str, Values]],
     measure: _Measure,
     sign: int,
 ) -> Values | None:
     """답이 말한 것보다 앞선 것이 있으면 견준 값. 견줄 표마다 어긋나야 한다.
 
-    about 은 줄머리에 적은 이름이고, 없으면 바로 앞 문장이다.
+    around 은 줄머리에 적은 이름, 바로 앞 문장, 제목이다.
     """
     top = _TOP.search(claim[0])
-    before, adjective = said[: claim.start()], said[claim.start() + top.end() :]
-    just_before = before[-_BEFORE_CHARS:]
-    if _NOT_SAID.search(adjective) or _NEXT.search(just_before):
+    # "이동 부담이 가장 적고" 의 "이동 부담이" 도 앞의 말이다.
+    before, after = said[: claim.start() + top.start()], said[claim.start() + top.end() :]
+    rest = _CLAUSE.split(after)[0]
+    if len(before) > _BEFORE_CHARS or _NOT_SAID.search(after) or _HIDDEN * 2 in before + rest:
         return None
-    among = _AMONG.search(just_before)
-    if among and not _ALL.match(among[1]):
+    clause = _CLAUSE.split(before)[-1]
+    earlier = before[: len(before) - len(clause)]
+    naming = _NAMING.match(rest)
+    named = _NAMED.match(rest[naming.end() :]) if naming else None
+    if naming and not named:
         return None
-    naming = _NAMING.match(adjective)
-    clause = re.split(r"[,.;]\s|(?:고|며|지만|는데)\s", before)[-1]
-    if naming is None:
-        places = [clause, about, before]
-    elif naming[1]:
-        places = [adjective, clause, about]
+    if named and named[1]:
+        rest = rest[naming.end() + named.end() :]
+        name_in, clauses = [rest], [clause, rest]
     else:
-        # "가장 가까운 호텔은 가람호텔" 은 보고, "가람호텔: 가장 가까운 역은 대화역" 은 보지 않는다.
-        places = [adjective]
-    start = _FROM.findall(just_before + " ")
+        name_in, clauses = [clause, before, *(around[:1] if around[0] else around[1:])], [clause]
+    if _NARROWS.search(_AMONG.sub("", earlier)) or _NARROWS.search(rest) or "기준" in rest:
+        return None
     first = None
     for title, values in groups:
-        if start and _FIXED_START.search(title) and start[-1] not in title:
+        who = next(filter(None, (_who(place, values) for place in name_in)), "")
+        if not who or not all(_covers_all(text, who, values, title) for text in clauses):
             continue
-        who = next(filter(None, (_who(place, values) for place in places)), "")
-        if not who:
+        # "분당: 수내당이 가장 쌉니다"
+        if any(name and not _WHOLE.search(name) and not _who(name, values) for name in (around[0], around[2])):
             continue
         own = values[who]
         ahead = [
@@ -355,31 +392,138 @@ def _against(
             if other != who and (high < own[0] if sign > 0 else low > own[1])
         ]
         # "두 번째로 멉니다(가장 먼 곳은 1시간 17분)" 처럼 맞는 값을 적었으면 이름이 없어도 맞는 말이다.
-        if not ahead or naming and min(ahead, key=lambda value: sign * value) in measure.read(adjective):
+        if not ahead or naming and min(ahead, key=lambda value: sign * value) in measure.read(after):
             return None
         first = first or values
     return first
 
 
+def _covers_all(text: str, who: str, values: Values, title: str) -> bool:
+    """그 하나의 이름과 값, 요금이나 거리 같은 말만 있어, 견준 것이 표나 목록 전체인지."""
+    for found in _AMONG.finditer(text):
+        count = found[1] and (int(found[1]) if found[1].isdigit() else _NUMBERS[found[1]])
+        if count and count < len(values):
+            return False
+    names = _names(who)
+    named = 0
+    for word in _WORD.findall(_AMONG.sub(" ", text)):
+        if name := next((name for name in names if word.startswith(name)), ""):
+            # "KTX는 청룡이" 는 KTX 끼리 견준 말이다.
+            named += word != name
+            continue
+        place = _PLACE.fullmatch(word)
+        if not _NEUTRAL.fullmatch(word) and not (place and place[1] in title) and not _IS.match(word):
+            return False
+    return named < 2
+
+
 # --- 틀리면 해로운 단정 ---
 
-# (답에서 단정한 말, 읽은 글에서 그 이야기로 볼 말). 이것만 본다.
-_RISKS = tuple(
-    (re.compile(said), re.compile(source))
-    for said, source in (
-        (r"맵지 않|안 맵|매[운콤]\S* (?:\S+ )?(?:없|빼|빠|안 )|안 매[운워]", r"맵|매운|매콤|매워|매움|순한"),
-        (
-            # "딸은 땅콩 알레르기가 있습니다" 는 아는 사실이고, 괜찮다는 말이 틀리면 해롭다.
-            r"(?:땅콩|견과|알레르기|알러지|글루텐|갑각류)\S*\s(?:\S+\s){0,3}(?:없|않|안\s|안전|괜찮|대응|빠)",
-            r"땅콩|견과|알레르기|알러지|글루텐|갑각류",
+
+@dataclass(frozen=True)
+class _Risk:
+    """틀리면 해로운 단정 하나."""
+
+    # 답에서 단정한 말
+    claim: re.Pattern[str]
+    # 읽은 글에서 그 이야기로 볼 말
+    source: re.Pattern[str]
+    # 우리말이 아닌 자료에서 그 이야기로 볼 말
+    foreign: re.Pattern[str]
+    # 문장에 이 말도 있어야 본다. "하루 한 번" 은 약 이야기일 때만 해롭다.
+    about: re.Pattern[str] | None = None
+
+
+# "약 20분", "약 두 배" 의 약은 어림이다.
+_DRUG = (
+    r"(?<![가-힣])약(?:을|은|이|도|만|과|물|봉투)?(?![가-힣\d])(?!\s(?:\d|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|스무|수|몇|반|이|삼|십|백|천|만))"
+    r"|복용|복약|처방|알약|(?:감기|두통|혈압|당뇨|위장|멀미|피임|진통|수면)약|진통제|해열제|소염제|항생제|소화제|수면제|영양제|제산제|"
+    r"스테로이드|타이레놀|아세트아미노펜|이부프로펜|아스피린|인슐린|연고(?![지자])|백신(?!\s?(?:프로그램|앱))|\d\s?mg"
+)
+_PREGNANT = r"임신|임산부|임부|태아|모유|수유\s?(?:중|부)"
+# "화상 회의", "119호", "고열에서 볶다" 는 응급이 아니다.
+_URGENT = (
+    r"응급|심정지|호흡\s?곤란|의식을 잃|경련|출혈|흉통|가슴 통증|뇌졸중|심근경색|아나필락시스|(?:식|가스|약물|농약)\s?중독|골절|"
+    r"화상(?!\s?(?:회의|통화|채팅|전화|면접|수업|강의))|고열(?!에서|로)|119(?:에|를|로)?(?=\s)"
+)
+_FINE = r"괜찮|안전|무방|문제\s?없|도 (?:됩|돼|되)"
+# 틀리면 다칠 수 있어, 찾아보지 않고 답했어도 본다.
+_ALWAYS = (
+    _Risk(
+        # "딸은 땅콩 알레르기가 있습니다" 는 아는 사실이고, 괜찮다는 말이 틀리면 해롭다.
+        re.compile(r"(?:땅콩|견과|알레르기|알러지|글루텐|갑각류)\S{0,12}\s(?:\S{1,20}\s){0,3}(?:없|않|안\s|안전|괜찮|대응|빠)"),
+        re.compile(r"땅콩|견과|알레르기|알러지|글루텐|갑각류"),
+        re.compile(r"(?i)peanut|\bnuts?\b|allerg|gluten|shellfish|ピーナッツ|落花生|アレルギー|花生|过敏"),
+    ),
+    _Risk(
+        re.compile(
+            r"(?:하루|1일|한 번에|1회|최대)\s?(?:\S{1,20}\s)?\S{0,12}(?:번|회|mg|ml|정|알|캡슐|포)|\d\s?시간\s?(?:마다|간격)|\d\s?(?:정|알|mg|캡슐)|"
+            rf"공복|식전|식후|부작용|병용|끊|중단|{_FINE}|(?:같이|함께)\s(?:\S{{1,20}}\s)?(?:먹|드시|드셔|복용|마시|마셔|쓰|써|바르|발라)"
         ),
-        (r"무료|수수료 ?없", r"무료|수수료|0원|공짜|포함"),
-        (r"환불|환급|돌려받|돌려 받|위약금|취소 ?수수료", r"환불|환급|돌려|반환|위약|취소|해지|해약"),
-        (r"공제|면제|비과세|감면|지원금|보조금", r"공제|면제|비과세|감면|지원|보조"),
-        (r"가입(?:할 수|이 |은 |됩|만|\s?불가|\s?가능)|자격|대상(?:입|이 |은 |자)|신청할 수|받을 수 (?:있|없)", r"가입|자격|대상|신청|받을"),
-        (r"효력|소급|신청 즉시|즉시 (?:적용|시작)|(?:당일|다음 날)부터", r"효력|소급|즉시|당일|다음 ?날|익일|24시"),
-        (r"복용|하루 (?:최대 |세 |두 |한 )?\d*\s?(?:번|회|mg|정|알)|공복|식후|부작용|같이 먹|함께 먹", r"복용|하루|1일|mg|공복|식후|식사|부작용|병용|함께"),
-    )
+        re.compile(r"복용|하루|1일|mg|공복|식전|식후|식사|부작용|병용|함께|투여"),
+        re.compile(r"(?i)tablet|capsule|\bdos(?:e|age)|\d\s?mg|\bdaily\b|per day|\bmeals?\b|服用|食後|1日|一日"),
+        re.compile(_DRUG),
+    ),
+    _Risk(
+        re.compile(rf"{_FINE}|수 (?:있|없)|안 됩|위험"),
+        re.compile(_PREGNANT),
+        re.compile(r"(?i)pregnan|breast-?feed|妊娠|授乳|孕|哺乳"),
+        re.compile(_PREGNANT),
+    ),
+    _Risk(
+        re.compile(rf"{_FINE}|저절로|가지 않아도|안 가도|기다려도|필요\S{0,12} 없|24\s?시간"),
+        re.compile(_URGENT),
+        re.compile(r"(?i)emergenc|\burgent|\bER\b|救急|急诊|急診"),
+        re.compile(_URGENT),
+    ),
+)
+# 이번 답을 쓰며 찾거나 읽은 것이 있을 때만 본다. 읽은 것이 없으면 일상 말과 가려낼 수 없다.
+_LOOKED_UP = (
+    _Risk(
+        re.compile(r"맵지 않(?!은\s)|안 맵|매[운콤]\S{0,12} (?:\S+ )?(?:없|빼|빠|안 )|안 매[운워]"),
+        re.compile(r"맵|매운|매콤|매워|매움|순한"),
+        re.compile(r"(?i)spicy|chil[il]|\bhot\b|\bmild\b|辛|辣"),
+    ),
+    _Risk(
+        re.compile(r"무료|수수료 ?없"),
+        re.compile(r"무료|수수료|0원|공짜|포함|면제|(?:료|비|요금)\W{0,3}없"),
+        re.compile(r"(?i)\bfree\b|complimentary|no (?:extra )?(?:charge|fee)|fee\W+no\b|無料|免费|免費"),
+    ),
+    _Risk(
+        re.compile(r"환불|환급|돌려받|돌려 받|위약금|취소 ?수수료"),
+        re.compile(r"환불|환급|돌려|반환|위약|취소|해지|해약"),
+        re.compile(r"(?i)refund|cancel|返金|キャンセル|退款|取消"),
+    ),
+    _Risk(
+        re.compile(r"공제|면제|비과세|감면|지원금|보조금"),
+        re.compile(r"공제|면제|비과세|감면|지원|보조"),
+        re.compile(r"(?i)deduct|exempt|subsid|waive|\bgrants?\b|控除|免税|補助|免除"),
+    ),
+    _Risk(
+        re.compile(
+            r"가입(?:할 수|이 |은 |됩|만|\s?불가|\s?가능)|신청할 수|(?:신청|가입|지원|수급|응시|구매|이용)\s?자격|대상자|"
+            r"대상(?:입니다|이에요|이 (?:됩|아닙|아니)|에 (?:포함|해당))"
+        ),
+        re.compile(r"가입|자격|대상|신청|받을"),
+        re.compile(r"(?i)eligib|qualif|\bapply|applicant|enrol|members?\b|residents?\b|対象|加入|申込|申請|资格"),
+    ),
+    _Risk(
+        re.compile(r"받을 수 (?:있|없)"),
+        re.compile(r"자격|대상|신청|받을|지급"),
+        re.compile(r"(?i)eligib|qualif|\bapply|applicant|residents?\b|対象|申込|申請|资格"),
+        re.compile(r"지원금|보조금|혜택|할인|환급|수당|연금|급여|장학금|보험금|대출|공제|감면"),
+    ),
+    _Risk(
+        re.compile(r"효력|소급|(?:신청|가입) 즉시|즉시 (?:적용|발효|시작)|(?:당일|다음 ?날)\S{0,4}부터|당일 (?:적용|처리)"),
+        re.compile(r"효력|소급|즉시|당일|다음 ?날|익일|24시"),
+        re.compile(r"(?i)effective|immediately|takes? effect|retroactive|発効|適用|生效"),
+        re.compile(r"효력|소급|발효|신청|가입|변경|결제|등록|보장"),
+    ),
+)
+# 제 이야기, 만든 알림 이야기, 앞서 한 말, 사용자가 보낸 사진에 적힌 말은 찾아본 글에 없다.
+_OWN_WORDS = re.compile(
+    r"^\W*(?:저는|제가|저도)\s|알림|스케줄|울립|울려|말씀\s?드(?:린|렸)|"
+    r"(?:사진|봉투|영수증|포스터|화면|캡처|간판|안내판|메뉴판|이미지)\S{0,12}\s(?:\S{1,20}\s){0,8}?(?:적혀|적힌|쓰여|쓰인|보면|보입)"
 )
 # 확인하지 못했다고 이미 적었거나, 단정이 아니라 권하거나 묻는 말
 _HEDGED = re.compile(
@@ -387,7 +531,9 @@ _HEDGED = re.compile(
     r"요청|달라고|구성|정리해|짜면|(?:넣|쓰)지 않(?:고|았)|뺐|나을|낫습|좋습니다|좋아요|추천|무난|원하시면|수 있으니|편입니다|편이에요|[?？]|때문에|있으니|반영"
 )
 _ASSERTS = re.compile(r"(?:니다|[어아여해예에네지]요|죠|음|됨|함|임|불가|가능)\W*$")
-_STOP = frozenset("있습 없습 합니 됩니 입니 니다 그리 하지 다만 있어 없어 있고 없고 이고 경우 따로 다시 필요 것은 것이 에서 으로".split())
+# "환불은 이미 처리됐습니다" 는 규정이 아니라 있었던 일이다.
+_PAST = re.compile(r"(?:했|됐|었|았|였|렸|졌|났|갔|왔)(?:습니다|어요|음)\W*$")
+_STOP = frozenset("있습 없습 합니 됩니 입니 니다 그리 하지 다만 있어 없어 있고 없고 이고 경우 따로 다시 필요 것은 것이 에서 으로 돈을 하면 되면".split())
 _AROUND = 200
 # 둘레에 있는 말이 이 비율을 넘지 못하면 근거로 보지 않는다. 읽은 글을 옮긴 말은 거의 다 넘었다.
 _TOO_FEW = 0.4
@@ -405,21 +551,32 @@ def _stems(text: str) -> set[str]:
     return found - _STOP
 
 
-def find_unbacked(answer: str, read: Sequence[str]) -> tuple[Suspect, ...]:
-    """음식, 약, 돈, 자격에 관한 단정 가운데 읽은 글에서 그 이야기를 찾지 못한 문장."""
-    if not any(said.search(answer) for said, _ in _RISKS):
+def find_unbacked(answer: str, read: Sequence[str], looked: bool = True) -> tuple[Suspect, ...]:
+    """음식, 약, 돈, 자격에 관한 단정 가운데 읽은 글에서 그 이야기를 찾지 못한 문장.
+
+    looked 는 이번 답을 쓰며 찾거나 읽은 것이 있는지이다. 없으면 틀릴 때 다칠 수 있는 말만 본다.
+    """
+    risks = (*_ALWAYS, *_LOOKED_UP) if looked else _ALWAYS
+    if not any(risk.claim.search(answer) for risk in risks):
         return ()
     texts = [_plain(text) for text in read]
+    # 답에 문장이 많아도 읽은 글은 이야기마다 한 번만 훑는다.
+    told = cache(lambda risk: [text for text in texts if risk.source.search(text)])
+    told_abroad = cache(lambda risk: [_digits(text) for text in texts if _is_foreign(text, risk)])
     found = []
     for line, sentences in _read(answer):
         if line.lstrip().startswith("#"):
             continue
         for sentence in sentences:
             said = sentence.text
-            if _HEDGED.search(said) or not _ASSERTS.search(said):
+            if _HEDGED.search(said) or _OWN_WORDS.search(said) or not _ASSERTS.search(said):
                 continue
-            for claim, source in _RISKS:
-                if (match := claim.search(said)) and _backing(said, claim, source, texts) <= _TOO_FEW:
+            for risk in _ALWAYS if _PAST.search(said) else risks:
+                match = risk.claim.search(said) if risk.about is None or risk.about.search(said) else None
+                # 우리말로 옮긴 말은 원문과 견줄 수 없어, 그 이야기와 이 문장의 수가 있는지만 본다. "one piece" 는 "1개" 가 된다.
+                if not match or any(_digits(said) - {"1"} <= digits for digits in told_abroad(risk)):
+                    continue
+                if _backing(said, risk, texts, told(risk)) <= _TOO_FEW:
                     found.append(Suspect(sentence, claim=_whole_words(said, match)))
                     break
     return tuple(found)
@@ -430,21 +587,34 @@ def _whole_words(text: str, found: re.Match[str]) -> str:
     return text[start : end if end > 0 else len(text)].strip(",.!")
 
 
-def _backing(said: str, claim: re.Pattern[str], source: re.Pattern[str], texts: list[str]) -> float:
-    """그 이야기가 나오는 곳 둘레에 이 문장의 말이 가장 많이 있을 때의 비율."""
+def _digits(text: str) -> set[str]:
+    return set(re.findall(r"\d+", text))
+
+
+def _is_foreign(text: str, risk: _Risk) -> bool:
+    """그 이야기가 나오는 곳 둘레에 한글이 거의 없는 글인지."""
+    for found in risk.foreign.finditer(text):
+        around = text[max(0, found.start() - _AROUND) : found.end() + _AROUND]
+        if len(re.findall(r"[가-힣]", around)) < len(around) / 10:
+            return True
+    return False
+
+
+def _backing(said: str, risk: _Risk, texts: list[str], told: list[str]) -> float:
+    """그 이야기를 하는 글(told)에서, 그 이야기 둘레에 이 문장의 말이 가장 많이 있을 때의 비율."""
     # "조식은 주말 뷔페, 주차 2대 무료" 처럼 여러 이야기를 늘어놓았으면 그 이야기만 본다.
-    part = next(part for part in [*re.split(r",\s", said), said] if claim.search(part))
-    words = _stems(claim.sub(" ", part))
+    part = next(part for part in [*re.split(r",\s", said), said] if risk.claim.search(part))
+    words = _stems(risk.source.sub(" ", risk.claim.sub(" ", part)))
     if len(words) < 2:
-        words = _stems(claim.sub(" ", said))
+        words = _stems(risk.source.sub(" ", risk.claim.sub(" ", said)))
     if not words:
-        return 1.0
+        return float(bool(told))
     # 다른 가게를 다룬 글은 이 가게의 근거가 아니다.
     if (subject := _SUBJECT.match(said)) and any(subject[1] in text for text in texts):
-        texts = [text for text in texts if subject[1] in text]
+        told = [text for text in told if subject[1] in text]
     best = 0.0
-    for text in texts:
-        for found in source.finditer(text):
+    for text in told:
+        for found in risk.source.finditer(text):
             around = text[max(0, found.start() - _AROUND) : found.end() + _AROUND]
             best = max(best, sum(word in around for word in words) / len(words))
             if best == 1:
@@ -462,7 +632,7 @@ COMPARED = "⚠️ '가장' 이라고 한 말이 값과 맞지 않습니다. 값
 _REPLY = re.compile(r"^\s*(\d+)\s*[:：.)]\s*(\S.*?)\s*$", re.MULTILINE)
 # "그대로 (자료에 있음)", "블로그에 '4시간 무료' 로 적혀 있으니 그대로." 처럼 까닭을 붙인 것
 _AS_IS = re.compile(rf"^{KEEP}(?![가-힣])|{KEEP}(?:\s?(?:둠|둔다|둡니다|유지))?['\"]?\s*(?:[.)]|$)")
-_DROPPED = re.compile(rf"^{DROP}(?![가-힣])")
+_DROPPED = re.compile(rf"^(?:{DROP}|뺍니다|뺐습니다)(?![가-힣])")
 # 다른 말까지 거둬들이거나 사용자가 모르는 이 확인을 꺼내는 말
 _TAKES_BACK = re.compile(
     r"지어\s?[낸냈]|죄송|사과드|잘못 (?:말씀|안내|적)|이전 답|앞선 답|방금 답"
@@ -473,9 +643,27 @@ _TAKES_BACK = re.compile(
 _REPEATED = 0.6
 
 
-def find_suspects(answer: str, read: Sequence[str]) -> tuple[Suspect, ...]:
-    ranks = {rank.sentence: rank.values for rank in find_wrong_ranks(answer, read)}
-    unbacked = [one for one in find_unbacked(answer, read) if one.sentence not in ranks][:MAX_UNBACKED]
+# "환불 안내 문자 써 줘", "영어로 바꿔 줘" 처럼 답이 사용자가 쓸 글인 부탁. 그 글에는 지은 말이 들어가도 된다.
+_WRITTEN = (
+    r"(?:문자|메시지|메세지|카톡|메일|편지|답장|답글|문구|카피|슬로건|멘트|공지|공고|안내문|소개서|자소서|시나리오|소설|이야기|동화|대본|축사|"
+    r"인사말|가사|캡션|규칙|후기|리뷰|(?<!한)글|(?<![가-힣\d])시)(?:을|를|도|만|로|으로)?(?=\s|$)"
+)
+_FINDS = r"\S*(?:찾|검색|조사|알아|읽|정리|요약|확인|비교|골라)"
+_WRITING = re.compile(
+    rf"{_WRITTEN}(?:\s(?!{_FINDS})\S+){{0,3}}?\s(?:써|쓰|적어|작성|지어|만들|다듬|고쳐|뽑아|부탁)|"
+    r"(?:문자|메시지|메세지|카톡|메일|답장)(?:을|를|도)?\s(?:\S+\s)?보내|뭐라고\s(?:\S+\s)?(?:답|보내|써|쓰|말)|"
+    r"번역|옮겨|[가-힣]{1,6}(?:어|말)로\s(?:\S+\s)?(?:바꿔|바꾸|써|적어|고쳐)|(?i:\b(?:translate|rewrite|draft)\b)"
+)
+
+
+def find_suspects(answer: str, read: Sequence[str], asked: str = "", looked: bool = True) -> tuple[Suspect, ...]:
+    """다시 볼 문장. asked 는 사용자가 방금 쓴 글, looked 는 이번 답을 쓰며 찾거나 읽은 것이 있는지이다."""
+    if _WRITING.search(asked):
+        return ()
+    # '"미확인" 입니다' 는 확인하지 못했다는 말이라 남겨 둔다.
+    shown = _QUOTED.sub(lambda one: one[0] if _HEDGED.search(one[0]) else re.sub(r"\S", _HIDDEN, one[0]), answer)
+    ranks = {rank.sentence: rank.values for rank in find_wrong_ranks(shown, asked)}
+    unbacked = [one for one in find_unbacked(shown, read, looked) if one.sentence not in ranks][:MAX_UNBACKED]
     found = [*(Suspect(one, values) for one, values in ranks.items()), *unbacked]
     # 굵은 글이 문장 밖까지 이어지면 그 문장만 바꿀 수 없다.
     whole = (one for one in found if not answer[one.sentence.start : one.sentence.end].count("**") % 2)
@@ -489,11 +677,13 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
         one = suspect.sentence
         name = f"({one.label}) " if one.label else ""
         why = (
-            f"'가장' 이 답이나 길찾기 결과의 값과 어긋난다. {suspect.values}. 그 말만 고친다"
+            f"'가장' 이 답에 적은 값과 어긋나 보인다. {suspect.values}. 전체를 견준 말이면 그 말만 고친다"
             if suspect.values
             else f"틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 '{suspect.claim}' 의 근거를 찾지 못했다"
         )
-        lines.append(f"{number}. {name}{_plain(answer[one.start : one.end])}\n   → {why}.")
+        # 링크는 고친 문장에도 남도록 그대로 보인다.
+        text = re.sub(r"\*+|__+|~~|`", "", answer[one.start : one.end])
+        lines.append(f"{number}. {name}{text}\n   → {why}.")
     lines.append(
         "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다. 적은 글은 그 문장 자리에 그대로 들어가 사용자가 읽는다.\n"
         f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'. 공식 안내가 아니라 후기나 블로그에 적힌 것이어도 "
@@ -501,7 +691,9 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
         "- 틀렸거나 근거가 없으면 그 문장 하나만 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말과 말투는 그대로 둔다. "
         "근거 없는 곳은 빼거나 '…은 확인하지 못했습니다' 처럼 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않고, 새 이야기를 "
         "보태지 않는다.\n"
-        "- 다른 것끼리 견준 '가장' 이면 무엇과 견줬는지 넣어 적는다. 몇 번째인지 적으려면 위에 늘어놓은 차례를 센다.\n"
+        f"- '조식이 있는 곳 중' 처럼 일부끼리 견준 '가장' 이 맞으면 '{KEEP}'. 무엇끼리 견줬는지 적혀 있지 않으면 넣어 적는다. "
+        "몇 번째인지 적으려면 위에 늘어놓은 차례를 센다.\n"
+        "- 문장의 링크는 그대로 둔다.\n"
         f"- 남길 말이 없으면 '{DROP}'. 물음에 바로 답하는 문장이면 빼지 말고 확인하지 못했다고 적는다.\n"
         "괄호 안의 이름과 앞뒤 문장은 답에 그대로 남으니 되풀이하지 않는다. 사과나 이 확인 이야기는 적지 않는다."
     )
@@ -515,11 +707,11 @@ def mend(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
     mended = answer
     for number, suspect in reversed(list(enumerate(suspects, 1))):
         one = suspect.sentence
-        beside = next((line for line in lines if one in line), [])
+        beside = next((line for line in lines if any(x.start < one.end and one.start < x.end for x in line)), [])
         new = _without_name(said.get(number, KEEP), one.label)
-        new = _without_repeats(new, [other.text for other in beside if other != one])
+        new = _without_repeats(new, [x.text for x in beside if x.end <= one.start or one.end <= x.start])
         old = answer[one.start : one.end]
-        word = new.strip("'\"*. ")
+        word = new.strip("'\"*. →-")
         # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다.
         if _AS_IS.search(word) or _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
             continue
@@ -567,7 +759,8 @@ def _put(answer: str, one: Sentence, new: str) -> str:
     return before.rstrip(" ") + after[len(rest) :]
 
 
-def with_values(answer: str, read: Sequence[str]) -> str:
-    """고쳐 써도 남은 어긋난 "가장" 에 실제 값을 붙인다."""
-    values = dict.fromkeys(rank.values for rank in find_wrong_ranks(answer, read))
+def with_values(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
+    """모델이 답하지 못한 어긋난 "가장" 에 실제 값을 붙인다. 값을 보고도 그대로라고 한 말은 맞는 말로 본다."""
+    answered = {int(number) for number, _ in _REPLY.findall(reply)}
+    values = dict.fromkeys(one.values for number, one in enumerate(suspects, 1) if one.values and number not in answered)
     return f"{answer.rstrip()}\n\n{COMPARED} {' / '.join(values)}" if values else answer
