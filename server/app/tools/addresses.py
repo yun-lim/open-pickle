@@ -31,6 +31,16 @@ _KOREAN_TAIL = re.compile(r"[가-힣]+$")
 _WITH_QUOTES = re.compile(r"https?://[^\s<>\"`|\\]+", re.IGNORECASE)
 _QUOTE_INSIDE = re.compile(r"'[A-Za-z0-9_]")
 _PIECE = re.compile(r"[^\W_]+")
+# 외부 글을 읽은 뒤에도 "깃허브 로그인해 줘"에 승인 없이 여는 곳. 여기 적은 주소 그대로만 열고 ? 뒤가 붙으면 열지 않으므로,
+# 페이지에 속아도 실어 보낼 글이 없다.
+LOGIN_PAGES = frozenset(
+    """
+    github.com github.com/login gitlab.com gitlab.com/users/sign_in nid.naver.com/nidlogin.login
+    accounts.kakao.com/login coupang.com login.coupang.com/login/login.pang facebook.com facebook.com/login
+    instagram.com instagram.com/accounts/login linkedin.com linkedin.com/login netflix.com netflix.com/login
+    notion.so notion.so/login
+    """.split()
+)
 MISCOPIED_CHARS = 2
 # 이보다 긴 번호는 지어내서 본 주소와 비슷해지기 어렵다.
 LONG_ID_CHARS = 8
@@ -191,7 +201,7 @@ class KnownAddresses:
         if not (address.query or address.fragment):
             # 읽은 링크에서 ? 뒤를 뺀 주소나 그 사이트의 첫 화면에는 새로 실어 보내는 글이 없다.
             known = {(link.netloc, path) for link in self.links for path in (link.path, "")}
-            if (address.netloc, address.path) in known:
+            if (address.netloc, address.path) in known or address.netloc + address.path in LOGIN_PAGES:
                 return False
         written = re.sub(r"https?://|www\.", " ", self.user_text, flags=re.IGNORECASE)
         bare = re.escape(address.geturl().removeprefix("//"))
