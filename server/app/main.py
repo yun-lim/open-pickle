@@ -2441,7 +2441,8 @@ async def _run_card(
             schedule = await rt.store.get_schedule(left["schedule_id"])
             # 카드의 글에는 페이지에서 읽은 버튼 이름이 있다. 그래서 스케줄에 적힌 주소와 승인한 사이트만 바로 열게 한다.
             job.origin.read_untrusted = True
-            site = f"https://{approval.arguments.get('site')}/"
+            args = approval.arguments
+            site = f"https://{args.get('site') or urlsplit(str(args.get('url'))).hostname}/"
             job.origin.known.user_text = "\n".join(
                 filter(None, [schedule.prompt, schedule.condition, site])
             )
