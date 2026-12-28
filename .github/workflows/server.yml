@@ -105,23 +105,49 @@ jobs:
           sudo ./daily-backup.sh && cmp /tmp/first.cron $cron
 
           # cron 이 root 로 돌리는 파일은 root 만 고칠 수 있고, 다시 설치하면 새것이 된다.
-          scripts=$(grep '^[0-9]' $cron | grep -oE '/[^ ]+\.sh')
-          test "$(stat -c '%U:%G %a' $scripts $(dirname $scripts) | sort -u)" = "root:root 755"
-          echo '# old' | sudo tee -a $scripts >/dev/null
+          lib=$(dirname "$(grep '^[0-9]' $cron | grep -oE '/[^ ]+/backup\.sh')")
+          test "$(stat -c '%U:%G %a' $lib $lib/{backup,restore}.sh | sort -u)" = "root:root 755"
+          echo '# old' | sudo tee -a $lib/{backup,restore}.sh >/dev/null
           sudo ./daily-backup.sh
-          for script in $scripts; do cmp "$script" "$(basename "$script")"; done
+          for script in backup.sh restore.sh; do cmp $lib/$script $script; done
 
-          sudo env -i PATH=/usr/bin:/bin bash -c "$(sed -n 's/^[0-9].* root //p' $cron)" ||
-            { sudo cat /var/log/open-pickle-backup.log; exit 1; }
+          run_cron() { sudo env -i PATH=/usr/bin:/bin bash -c "$(sed -n 's/^[0-9].* root //p' $cron)"; }
+          run_cron || { sudo cat /var/log/open-pickle-backup.log; exit 1; }
           sudo cat /var/log/open-pickle-backup.log | tee /tmp/backup.log
           test "$(grep -c '일치$' /tmp/backup.log)" = 4
           grep -qE '^ +messages +[1-9]' /tmp/backup.log
 
-          # 디스크가 모자라면 만들다 만 파일을 남기지 않고, 지난 백업을 지우지 않는다.
+          psql() { docker compose exec -T postgres psql -U openpickle -X -At -v ON_ERROR_STOP=1 "$@"; }
+          # 디스크가 모자라면 만들다 만 파일을 남기지 않고, 지난 백업을 지우지 않는다. 지난 검증이 남긴 임시 DB 는 그래도 지운다.
           mkdir /tmp/small && sudo mount -t tmpfs -o size=1m tmpfs /tmp/small
           sudo touch -d '30 days ago' /tmp/small/old.dump
+          psql -d postgres -c 'CREATE DATABASE openpickle_restore_check'
           if sudo BACKUP_DIR=/tmp/small ./backup.sh; then exit 1; fi
           test "$(sudo ls /tmp/small)" = old.dump
+          test "$(psql -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'openpickle_restore_check'")" = 0
+
+          # 읽히지만 복원되지 않는 백업이 생긴 날에는 지난 백업을 지우지 않는다.
+          backups=/root/open-pickle-backups
+          talk=$(sudo ls $backups)
+          psql -d openpickle <<'SQL'
+          CREATE TABLE words (word text); INSERT INTO words VALUES ('a');
+          CREATE FUNCTION first_word(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT word FROM words';
+          CREATE TABLE notes (note text); INSERT INTO notes VALUES ('a'); CREATE INDEX ON notes (first_word(note));
+          SQL
+          sudo touch -d '30 days ago' "$backups/$talk"
+          if sudo KEEP_LAST=1 ./backup.sh; then exit 1; fi
+          sudo test -e "$backups/$talk"
+
+          # DB 를 잃고 다시 설치한 날, 빈 DB 의 백업이 대화가 든 하나뿐인 백업을 지우지 않는다.
+          sudo find $backups -name '*.dump' ! -name "$talk" -delete
+          docker compose down -v && sudo ./install.sh
+          test "$(psql -d openpickle -c 'SELECT count(*) FROM messages')" = 0
+          run_cron
+          sudo test -e "$backups/$talk"
+          sudo docker compose exec -T postgres pg_restore -f - -a -t messages < <(sudo cat "$backups/$talk") | grep -q 안녕
+          # 새 백업이 충분히 쌓이면 보관 기간이 지난 것을 지운다.
+          sudo KEEP_LAST=1 ./backup.sh
+          if sudo test -e "$backups/$talk"; then exit 1; fi
       - name: Read a page through the isolated browser
         working-directory: deploy/oci
         run: |

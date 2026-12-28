@@ -6,15 +6,18 @@ umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/root/open-pickle-backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
+KEEP_LAST="${KEEP_LAST:-7}"
 DB_USER="${DB_USER:-openpickle}"
 DB_NAME="${DB_NAME:-openpickle}"
 
 usage() {
   cat <<'USAGE'
 사용법: backup.sh
+  백업을 만들고, 임시 DB 에 복원해 본 뒤(restore.sh), 통과했을 때만 오래된 백업을 지운다.
   환경 변수
     BACKUP_DIR      백업 파일을 둘 폴더 (기본: /root/open-pickle-backups)
     RETENTION_DAYS  보관 일수. 이보다 오래된 .dump 는 지운다 (기본: 7)
+    KEEP_LAST       나이와 관계없이 남길 최근 백업의 개수 (기본: 7)
 USAGE
 }
 
@@ -32,22 +35,23 @@ if [ "$#" -gt 0 ]; then
   esac
 fi
 
-case "$RETENTION_DAYS" in
-  '' | *[!0-9]*)
-    echo "RETENTION_DAYS 는 1 이상의 정수여야 합니다: $RETENTION_DAYS" >&2
+for name in RETENTION_DAYS KEEP_LAST; do
+  if ! [[ "${!name}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$name 은 1 이상의 정수여야 합니다: ${!name}" >&2
     exit 2
-    ;;
-esac
-if [ "$RETENTION_DAYS" -lt 1 ]; then
-  echo "RETENTION_DAYS 는 1 이상의 정수여야 합니다: $RETENTION_DAYS" >&2
-  exit 2
-fi
+  fi
+done
 
 if ! mkdir -p -- "$BACKUP_DIR"; then
   echo "[backup] 백업 폴더를 만들지 못했습니다: $BACKUP_DIR (sudo 로 실행해야 하나요?)" >&2
   exit 1
 fi
 chmod 700 -- "$BACKUP_DIR"
+exec 9<"$BACKUP_DIR"
+if ! flock -n 9; then
+  echo "[backup] 다른 백업이 돌고 있어 시작하지 않습니다: $BACKUP_DIR" >&2
+  exit 1
+fi
 
 # 저장소의 compose 파일과 .env 를 읽지 않으려고 컨테이너를 이름표로 찾는다. cron 이 root 로 돌리기 때문이다.
 container() { # $1=서비스
@@ -76,8 +80,10 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-# 전원이 꺼지거나 강제로 끝나 지우지 못한 파일. 지금 도는 다른 백업의 것은 두려고 하루 지난 것만 지운다.
-find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.part' -mmin +1440 -delete
+# 지난번에 전원이 꺼지거나 강제로 끝나 지우지 못한 파일과 임시 DB. 자리를 차지한 채로 두면 다음 백업도 자리가 없어 실패한다.
+find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.part' -delete
+docker exec -e PGOPTIONS=--client-min-messages=warning "$pg" psql -U "$DB_USER" -d postgres -X -q \
+  -c 'DROP DATABASE IF EXISTS openpickle_restore_check WITH (FORCE)' || true
 
 echo "[backup] $(date -u +%FT%TZ) 시작: $DB_NAME → $final"
 
@@ -110,15 +116,25 @@ chmod 600 -- "$tmp"
 mv -f -- "$tmp" "$final"
 echo "[backup] 저장 완료: $final ($(wc -c <"$final" | tr -d ' ') bytes)"
 
-# RETENTION_DAYS 일 이상 지난 .dump 를 지운다.
+# 읽히기만 하고 복원되지 않는 백업도 있다. 복원해 보기 전에는 지난 백업을 지우지 않는다.
+if ! "$(dirname "$(readlink -f "$0")")/restore.sh" --verify -- "$final"; then
+  echo "[backup] 복원 검증을 마치지 못했습니다. 지난 백업은 지우지 않습니다." >&2
+  exit 1
+fi
+
+# 최근 KEEP_LAST 개는 나이와 관계없이 두고, 나머지 가운데 RETENTION_DAYS 일 이상 지난 .dump 를 지운다. 나이만 보면 백업이
+# 오래 멈췄다 되살아난 날에 지난 백업이 모두 지워진다. DB 를 잃고 다시 설치한 날이면 빈 백업만 남는다.
 # GNU find 의 -mtime +N 은 N 일(24시간 단위, 내림)을 넘긴 파일과 일치하므로,
 # N 일 동안 보관하려면 +(RETENTION_DAYS - 1) 로 찾는다. (RETENTION_DAYS=1 → +0)
 deleted=0
 while IFS= read -r -d '' old; do
-  rm -f -- "$old"
-  echo "[backup] 보관 기간(${RETENTION_DAYS}일) 지나 삭제: $old"
-  deleted=$((deleted + 1))
-done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -mtime "+$((RETENTION_DAYS - 1))" -print0)
+  if [ -n "$(find "$old" -maxdepth 0 -mtime "+$((RETENTION_DAYS - 1))")" ]; then
+    rm -f -- "$old"
+    echo "[backup] 보관 기간(${RETENTION_DAYS}일) 지나 삭제: $old"
+    deleted=$((deleted + 1))
+  fi
+done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -printf '%T@\t%p\0' |
+  sort -znr | tail -zn "+$((KEEP_LAST + 1))" | cut -zf 2-)
 
 kept=0
 while IFS= read -r -d '' _; do

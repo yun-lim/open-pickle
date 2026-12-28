@@ -31,8 +31,8 @@ if [ -e "$file" ]; then
   exit
 fi
 
-found="$(grep -rlE '^[^#]*(open-?pickle-backup|(open-?pickle|deploy/oci).*backup\.sh)' \
-  /etc/crontab /etc/cron.* /var/spool/cron 2>/dev/null || true)"
+found="$(grep -RlE '^[^#]*(open-?pickle-backup|(open-?pickle|deploy/oci).*backup\.sh)' \
+  /etc/crontab /etc/cron.* /var/spool/cron /etc/systemd/system 2>/dev/null || true)"
 if [ -n "$found" ]; then
   echo "매일 백업이 이미 걸려 있어 그대로 둡니다: ${found//$'\n'/, }"
   exit
@@ -46,10 +46,10 @@ fi
 copy_scripts
 install -m 644 /dev/stdin "$file" <<CRON
 # Open Pickle: 매일 한국 시각 새벽 4시(아래는 이 서버의 시각)에 백업하고 임시 DB 에 복원해 본다.
-# 시각과 BACKUP_DIR, RETENTION_DAYS 는 여기서 고친다. install.sh 는 이 파일이 있으면 바꾸지 않는다.
+# 시각과 BACKUP_DIR, RETENTION_DAYS, KEEP_LAST 는 여기서 고친다. install.sh 는 이 파일이 있으면 바꾸지 않는다.
 # 끄려면 backup.sh 줄 앞에 # 을 붙인다. 파일을 지우면 다음 install.sh 가 다시 건다.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
-$(date -d 'TZ="Asia/Seoul" 04:00' '+%-M %-H') * * * root umask 077; ( $lib/backup.sh && $lib/restore.sh ) >> $log 2>&1
+$(date -d 'TZ="Asia/Seoul" 04:00' '+%-M %-H') * * * root umask 077; $lib/backup.sh >> $log 2>&1
 CRON
 echo "매일 백업을 걸었습니다: $file (기록은 $log)"
