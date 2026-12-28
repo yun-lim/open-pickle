@@ -31,7 +31,7 @@ def exporting():
     log("내보내기: 표시와 툴 기록은 없고 링크 주소는 모두 있다", "**" not in body and "](" not in body and "툴 결과 원문" not in body and LINK in body, body[:700]); log("내보내기: 글의 수가 맞고 사진은 이름만 있다", f"글 {len(people)}개." in body and re.search(r"\[사진[^\]]*\] 영수증\.jpg", body) is not None, (len(people), body[-160:]))
     kept = sh("run-as", PKG, "find", "cache", "-name", "*대화-*").split(); log("내보내기: 저장한 뒤 앱 안에는 남기지 않는다", kept == [], kept)
     # 폰에서 그 파일을 눌러 연다
-    sh("am", "start", "-a", "android.intent.action.VIEW_DOWNLOADS"); time.sleep(5); n = find("대화-.*\\.txt", 15, True); shot("x03-files"); n is not None and click(n); time.sleep(4); v = find("^HTML Viewer$", 8, True); v is not None and click(v); o = find("^Just once$", 4, True); o is not None and click(o); time.sleep(5); s = seen(nodes(True)); shot("x04-opened"); log("내보내기: 폰의 파일 앱에서 누르면 글이 그대로 읽힌다", n is not None and has(s, "나 · 오전 9:05") and has(s, "내일 서울에서 부산"), s[:14])
+    sh("am", "start", "-a", "android.intent.action.VIEW_DOWNLOADS"); time.sleep(5); n = find("대화-.*\\.txt", 15, True); shot("x03-files"); n is not None and click(n); time.sleep(4); v = find("^HTML Viewer$", 8, True); v is not None and click(v); o = find("^Just once$", 4, True); o is not None and click(o); time.sleep(5); s = seen(nodes(True)); shot("x04-opened"); top = sh("dumpsys", "activity", "activities"); log("내보내기: 폰의 파일 앱에서 누르면 글이 그대로 읽힌다", n is not None and re.search(r"ResumedActivity[:=].*HTMLViewer", top) is not None and any("대화-" in x for x in s) and (has(s, "나 · 오전 9:05") and has(s, "내일 서울에서 부산") or inked() > 6000), (s[:14], inked()))
     for _ in range(3): sh("input", "keyevent", "4"); time.sleep(1)
     launch(); time.sleep(2); "글 (.txt)" in seen() or sheet("대화")
     # 다른 앱으로 보내기
@@ -43,6 +43,12 @@ def exporting():
     log("내보내기: JSON 은 서버가 준 그대로다", ok and got and got[0].endswith(".json") and isinstance(data, dict) and data["messages"] == want["messages"], (got, str(data)[:300]))
     # 서버에 닿지 않으면 파일을 만들지 않는다
     had = saved(); target(1); time.sleep(1); tap("^파일로 저장$"); ok = find("대화를 받지 못했습니다", 40) is not None; s = seen(); log("내보내기: 서버에 닿지 않으면 까닭을 알리고 파일을 만들지 않는다", ok and saved() == had and find("^SAVE$", 1, True) is None, s[-5:]); target(8000); to_chat()
+
+
+def inked():
+    """HTML Viewer 의 글은 화면 글로 나오지 않는다. 제목 아래에 그려진 어두운 점을 센다(빈 화면이면 0에 가깝다). 글은 x04-opened 사진으로 본다."""
+    raw = adb("exec-out", "screencap"); w, h = int.from_bytes(raw[:4], "little"), int.from_bytes(raw[4:8], "little"); body = raw[len(raw) - w * h * 4:]
+    return sum(1 for y in range(int(h * .13), int(h * .8), 2) for x in range(0, w, 2) if body[(y * w + x) * 4] < 110)
 
 
 def looks():

@@ -76,7 +76,8 @@ class H(BaseHTTPRequestHandler):
             return done("되돌렸습니다.") if heard else call("rule_change", {"rule_id": "last", "action": "undo"})
         if asked == "지금 지킬 규칙":
             block = re.search(r"\[사용자가 정한 답하는 방식\]\n(.*?)\n\[/사용자가", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system"), re.S)
-            return done("지키는 규칙: " + (" / ".join(re.findall(r"(?m)^- rule_\w+ \([^)]*\): (.+)$", block[1])) if block else "없음"))
+            told = [str(m["content"]) for m in body["messages"][1:] if m["role"] == "system"]; ended = [x[2:] for text in told if "[이제 지키지 않는 규칙]" in text or "[고친 규칙]" in text for x in text.splitlines() if x.startswith("- ")]
+            return done("지키는 규칙: " + (" / ".join(re.findall(r"(?m)^- rule_\w+ \([^)]*\): (.+)$", block[1])) if block else "없음") + "\n그만둔 규칙: " + (" / ".join(ended) or "없음"))
         # 개선 요청: 고쳐 줘|종류|제목|내용
         if asked.startswith("고쳐 줘|"):
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); _, kind, title, text = asked.split("|")
@@ -119,7 +120,7 @@ class H(BaseHTTPRequestHandler):
         forget = re.search(r"forget\|(\S+?)\|([^|]+)", asked)
         if forget:
             last = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
-            if not any(m["role"] == "tool" for m in body["messages"][last:]): return call("memory_forget", {"memory_id": forget[1], "content": forget[2].strip()})
+            if not any(m["role"] == "tool" for m in body["messages"][last:]): return call("memory_forget", {"memory_id": forget[1], "content": forget[2].strip(), "keep": ""})
             out({"content": "오늘 정리할 것은 하나입니다."}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n"); return
         job = re.search(r"\[예약:(.+?)\]", asked)
         if job:

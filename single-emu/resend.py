@@ -35,4 +35,10 @@ def resend():
     did(True); ask("/cart"); find("^직접 확인 필요$", 40); time.sleep(1); open_page(); a = area(); did(True); press(*BUTTON, a); wait_orders(1); time.sleep(3); press(*BUTTON, a); ok = wait_asking(); restart(); find("^직접 확인 필요$", 30); time.sleep(1); open_page(); a = area(); time.sleep(2); still = asking(); picture("r06-reopened")
     log("묻는 중에 앱을 껐다 켜면: 다시 열어도 묻고 있고 주문은 그대로다", ok and has(still, ASK) and orders() == 1, (still, orders())); pick(YES, a); n = wait_orders(2); time.sleep(3); log("묻는 중에 앱을 껐다 켜면: 그 창에서 다시 보낼 수 있다", n == 2 and orders() == 2, orders())
     for h in waiting(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
+    # 창의 단추를 이어서 누르면 뒤의 것은 창 뒤의 결제 버튼에 떨어진다(#270). 3초 안에 끝나야 이어서 누른 것이다.
+    time.sleep(5); ask("/again"); find("^직접 확인 필요$", 40); time.sleep(1); open_page(); a = area(); did(True); press(*BUTTON, a); time.sleep(5); picture("r07-behind"); press(*BUTTON, a); ok = wait_asking(); time.sleep(2.5)
+    x, y = at(*NO, a); t = sh("date +%s%N; " + "; sleep .2; ".join([f"input tap {x} {y}"] * 4) + "; date +%s%N").split(); took = round((int(t[-1]) - int(t[0])) / 1e9, 2); time.sleep(6); picture("r08-behind-after")
+    log("취소를 이어서 여러 번 누르면: 창만 닫히고 그 뒤의 결제는 눌리지 않는다", ok and asking() == [] and "POST /paid" not in did() and did().count("POST /again") == 1, (took, asking(), did()))
+    press(*NO, a); time.sleep(4); picture("r09-paid"); log("쉬었다가 결제를 누르면: 한 번 나간다", did().count("POST /paid") == 1, did())
+    for h in waiting(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
     api("POST", "/_reset")
