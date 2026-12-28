@@ -401,8 +401,8 @@ async def _run_tool(
     except HandedOver:
         raise
     except ToolError as exc:
-        unsure = isinstance(exc, ToolUnsure)
-        return ToolOutcome(call.name, False, str(exc), changed=changes and unsure)
+        # 링크를 여는 low 동작도 폼을 보낸 뒤 답을 받지 못할 수 있다.
+        return ToolOutcome(call.name, False, str(exc), changed=isinstance(exc, ToolUnsure))
     except Exception:
         logger.exception("tool failed: %s", call.name)
         return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다", changed=changes)

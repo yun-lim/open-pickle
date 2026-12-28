@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -203,6 +204,9 @@ internal fun FindScreen(
     }
     val pages = if (wanted.isEmpty()) shared else found
     val grid = rememberLazyGridState()
+    // 다른 창이라, 알림을 눌러 이 화면이 닫힐 때 함께 닫지 않으면 채팅을 가린다.
+    var picker by remember { mutableStateOf<DatePickerDialog?>(null) }
+    DisposableEffect(Unit) { onDispose { picker?.dismiss() } }
 
     fun open(place: FoundPlace) {
         if (opening) return
@@ -262,7 +266,7 @@ internal fun FindScreen(
                     if (shared.problem != FIND_OLD_SERVER) line("date") {
                         SheetLinkRow(R.drawable.ic_calendar, "날짜로 가기") {
                             focus.clearFocus()
-                            context.pickPastDate { day ->
+                            picker = context.pickPastDate { day ->
                                 open(FoundPlace(null, day.atStartOfDay(ZoneId.systemDefault()).toInstant()))
                             }
                         }
@@ -304,7 +308,7 @@ private fun SharedFileDto.place() = FoundPlace(messageId, serverTime(sentAt) ?: 
 private fun LazyGridScope.line(key: String?, content: @Composable () -> Unit) =
     item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key?.substringBefore(':')) { content() }
 
-private fun Context.pickPastDate(onPick: (LocalDate) -> Unit) {
+private fun Context.pickPastDate(onPick: (LocalDate) -> Unit): DatePickerDialog {
     val today = LocalDate.now()
     val dialog = DatePickerDialog(
         this, R.style.Theme_OpenPickle_Picker,
@@ -313,6 +317,7 @@ private fun Context.pickPastDate(onPick: (LocalDate) -> Unit) {
     )
     dialog.datePicker.maxDate = System.currentTimeMillis()
     dialog.show()
+    return dialog
 }
 
 @Composable
