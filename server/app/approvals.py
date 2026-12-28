@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from typing import Any
 
-from .schemas import RiskLevel
+from .schemas import Approval, RiskLevel
 from .store import Store
 from .tools.registry import (
     Tool,
@@ -22,12 +22,22 @@ from .tools.registry import (
     ToolRegistry,
     ToolUnsure,
     approved_card,
+    card_shown_at,
 )
 
 logger = logging.getLogger("open_pickle.approvals")
 
 RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
 RECEIPT_HEADER = "[실행 기록]"
+REJECTED = "사용자가 승인을 거절해"
+NOT_IN_TIME = "시간 안에 승인하지 않아"
+# 시간이 지난 승인을 사용자에게 알리는 말. 답, 알림, 앱의 카드가 같은 말을 쓴다.
+EXPIRED = "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요"
+# 예약 실행이 카드도 띄우지 않은 까닭 (main._leave_card). 모두 UNASKED 로 끝난다.
+UNASKED = "이번에는 묻지 않음"
+NOT_ASKED = f"앞서 남긴 카드에 답하지 않아 {UNASKED}"
+ASKED_BEFORE_RESTART = f"서버가 다시 시작되기 전에 같은 대상의 일을 물어서 {UNASKED}"
+CARD_SAID = "승인 카드에 적은 것: "
 # 사용자의 말을 "사용자는 …" 으로 옮겨 적을 때 붙는 말과, 있으면 뜻이 뒤집히는 말
 _FRAME = ("사용자", "이름", "현재", "지금", "평소", "항상")
 _WORD = re.compile(r"[가-힣]+|[a-z]+|[0-9]+")
@@ -35,7 +45,22 @@ _NEGATION = re.compile(r"없|않|못|싫|안(?=\s)|말고|말아|마라|지 ?마
 
 
 class ApprovalDenied(Exception):
-    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
+    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다.
+
+    goes_on 이거나 없어도 답할 수 있는 툴이면 그 일만 빼고 계속하고, 아니면 태스크는 이미 canceled 다.
+    """
+
+    def __init__(self, reason: str = "", goes_on: bool = False) -> None:
+        super().__init__(reason)
+        self.goes_on = goes_on
+
+
+class CardLeft(Exception):
+    """승인을 기다리지 않고 답을 계속한다. 카드만 남겼거나, 앞서 남긴 카드가 있어 묻지 않았다. outcome 을 모델에 알린다."""
+
+    def __init__(self, outcome: ToolOutcome) -> None:
+        super().__init__(outcome.content)
+        self.outcome = outcome
 
 
 class ApprovalWithdrawn(ApprovalDenied):
@@ -45,8 +70,7 @@ class ApprovalWithdrawn(ApprovalDenied):
     """
 
     def __init__(self, goes_on: bool) -> None:
-        super().__init__()
-        self.goes_on = goes_on
+        super().__init__(goes_on=goes_on)
 
 
 class OutcomeUnknown(Exception):
@@ -99,6 +123,22 @@ def target_of(tool: Tool | None, arguments: str) -> str | None:
         return str(json.loads(arguments)[required[0]]).strip()
     except (ValueError, TypeError, KeyError):
         return ""
+
+
+def card_about(tool: Tool, arguments: dict[str, Any]) -> str:
+    """승인 카드가 무엇에 대한 것인지. 툴과 이것이 같으면 같은 일로 본다. 읽을 수 없으면 인자 전부로 가린다."""
+    required = tool.spec.parameters.get("required") or [None]
+    try:
+        about = tool.about(arguments) if tool.about is not None else arguments[required[0]]
+    except (ToolError, LookupError, TypeError, AttributeError):
+        about = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+    return " ".join(str(about).split()).casefold()
+
+
+def card_note(approval: Approval) -> str:
+    """승인 카드에 적은 인자. "제목만 바꿔 줘" 라고 하면 모델이 나머지를 사용자가 본 글 그대로 쓰게 한다."""
+    arguments = json.dumps(approval.arguments, ensure_ascii=False)
+    return f"{CARD_SAID}{approval.tool_name} {arguments}"
 
 
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
@@ -166,7 +206,7 @@ async def execute_approved(
     name = tool.spec.name
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
-    card = approved_card.set(approval.summary)
+    card, shown_at = approved_card.set(approval.summary), card_shown_at.set(approval.created_at)
     try:
         try:
             async with asyncio.timeout(timeout):
@@ -184,6 +224,7 @@ async def execute_approved(
         raise OutcomeUnknown(tool.title or name) from exc
     finally:
         approved_card.reset(card)
+        card_shown_at.reset(shown_at)
 
 
 def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
@@ -221,11 +262,27 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
         if o.approval_id
     ]
     worked = {o.name for o in outcomes if o.ok}
-    lines += dict.fromkeys(
-        f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
-        for o in _not_done(outcomes)
-    )
+
+    def undone(o: ToolOutcome) -> str:
+        if o.waiting:
+            return f"⏳ {tools.title(o.name)}: 승인을 기다리는 중"
+        if o.unasked:
+            return f"⚠️ {o.unasked}"
+        return f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
+
+    lines += dict.fromkeys(map(undone, _not_done(outcomes)))
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
+
+
+def unasked_in(reply: str) -> str:
+    """답 끝의 실행 기록에서, 카드도 띄우지 않은 일만."""
+    record = reply.rpartition(RECEIPT_HEADER)[2]
+    return "\n".join(line for line in record.splitlines() if line.endswith(UNASKED))
+
+
+def without_unasked(result: str) -> str:
+    """제목은 차례마다 조금씩 다르게 쓰므로, 지난번과 같은 결과인지 볼 때는 묻지 않은 일을 뺀다."""
+    return "\n".join(line for line in result.splitlines() if not line.endswith(UNASKED)).strip()
 
 
 def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
@@ -234,6 +291,7 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐으면 뺀다. 바꾸는 툴은 다른 것이 됐다고
     실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
     승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
+    실패한 인자를 그대로 두고 모자란 것만 더해 다시 했으면 같은 일이다.
     """
     last_ok = {
         (o.name, o.target): n
@@ -242,6 +300,8 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     }
 
     def made_up_for(n: int, o: ToolOutcome) -> bool:
+        if any(d.ok and d.name == o.name and _completes(o, d) for d in outcomes[n + 1 :]):
+            return True
         done = last_ok.get((o.name, o.target))
         return done is not None and (o.target is None or done > n)
 
@@ -253,9 +313,22 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     ]
 
 
+def _completes(failed: ToolOutcome, done: ToolOutcome) -> bool:
+    """실패한 부탁의 인자가 모두 같은 값으로 들어 있는지. 보여도 되는지 아직 묻지 않은 것은 적지 않은 것과 같다."""
+    try:
+        before, after = json.loads(failed.arguments), json.loads(done.arguments)
+    except ValueError:
+        return False
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    asked = {name: before[name] for name in before if name != "share_description" or before[name]}
+    return bool(asked) and all(name in after and after[name] == asked[name] for name in asked)
+
+
 def _why_not(outcome: ToolOutcome) -> str:
     if outcome.denied:
-        return "승인하지 않아 하지 않음"
+        late = f" ({EXPIRED})" if outcome.content.startswith(NOT_IN_TIME) else ""
+        return f"승인하지 않아 하지 않음{late}"
     return "됐는지 확인하지 못함" if outcome.changed else "하지 못함"
 
 

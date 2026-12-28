@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import selectors
 from contextlib import aclosing
@@ -140,6 +141,44 @@ def start(router, text, work=None):
     return asyncio.create_task(run())
 
 
+class SkipWaiting(selectors.DefaultSelector):
+    """기다릴 일만 남으면 기다리지 않고 시계를 그만큼 앞으로 돌린다. 그래서 180초짜리 일도 바로 끝난다."""
+
+    now = 0.0
+
+    def select(self, timeout=None):
+        ready = super().select(0)
+        if not ready and timeout:
+            self.now += timeout
+        return ready
+
+
+def run_fast(scene):
+    def make_loop():
+        clock = SkipWaiting()
+        loop = asyncio.SelectorEventLoop(clock)
+        loop.time = lambda: clock.now
+        return loop
+
+    async def ends():
+        # 끝나지 않는 일은 시계가 앞으로만 돌아 시험이 멈추지 않으므로 한 시간에서 끊는다.
+        async with asyncio.timeout(3600):
+            return await scene
+
+    with asyncio.Runner(loop_factory=make_loop) as runner:
+        return runner.run(ends())
+
+
+def fast(test):
+    """시간을 재는 시험을 앞으로 돌리는 시계로 돌린다. 진짜 시계로 재면 기계가 바쁠 때 어긋난다."""
+
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        return run_fast(test(*args, **kwargs))
+
+    return run
+
+
 async def test_requests_that_overlap_are_sent_one_at_a_time():
     server, router = model()
     texts = ["채팅", "정리", "예약"]
@@ -262,6 +301,7 @@ async def test_an_answer_keeps_only_one_place_for_its_next_step():
 
 
 @pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
+@fast
 async def test_a_chat_that_waited_long_cuts_anything_but_a_chat(work, monkeypatch):
     monkeypatch.setattr(line, "MAX_CUTS", 0)
     monkeypatch.setattr(line, "SILENT_SECONDS", 0.1)
@@ -292,6 +332,7 @@ async def keep_chatting(router, work):
 
 
 @pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
+@fast
 async def test_work_is_finished_even_if_chats_never_stop(work, monkeypatch):
     monkeypatch.setattr(line, "SILENT_SECONDS", 0.5)
     server, router = model()
@@ -305,6 +346,7 @@ async def test_work_is_finished_even_if_chats_never_stop(work, monkeypatch):
 
 
 @pytest.mark.parametrize("work", [Work.SCHEDULE, Work.JOB, Work.TIDY])
+@fast
 async def test_work_that_hangs_ends_at_its_own_limit_even_if_chats_keep_cutting_it(
     work, monkeypatch
 ):
@@ -325,29 +367,6 @@ async def test_work_that_hangs_ends_at_its_own_limit_even_if_chats_keep_cutting_
     assert server.asked.count("멈춘 일") <= line.MAX_CUTS + 4
     assert longest < 0.3 and server.refused == 0
     assert await ask(router, "다음") == "다음에 답함"
-
-
-class SkipWaiting(selectors.DefaultSelector):
-    """기다릴 일만 남으면 기다리지 않고 시계를 그만큼 앞으로 돌린다. 그래서 180초짜리 일도 바로 끝난다."""
-
-    now = 0.0
-
-    def select(self, timeout=None):
-        ready = super().select(0)
-        if not ready and timeout:
-            self.now += timeout
-        return ready
-
-
-def run_fast(scene):
-    def make_loop():
-        clock = SkipWaiting()
-        loop = asyncio.SelectorEventLoop(clock)
-        loop.time = lambda: clock.now
-        return loop
-
-    with asyncio.Runner(loop_factory=make_loop) as runner:
-        return runner.run(scene)
 
 
 async def overlap(work, looks, answer, limit, chat_steps, gap, piece=OneAtATime.piece):
