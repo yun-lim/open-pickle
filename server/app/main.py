@@ -133,7 +133,8 @@ from .jobs import (
     job_origin,
     job_report,
 )
-from .media import MediaFailed, media_record, media_report, media_rule
+from .lettering import build_text_tool
+from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
 from .resume import (
@@ -398,6 +399,7 @@ def build_runtime(settings: Settings) -> Runtime:
         build_memory_tools(store, vault.redact, lambda request: runtime.router.stream(request))
     )
     runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
+    runtime.tools.register(build_text_tool(store, vault.redact, browser_reader.draw))
     # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
     from .tools.weather import build_weather_tool
 
@@ -428,7 +430,12 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(runtime.jobs.tools())
     if settings.can_make_images:
         runtime.images = ImageMaker(
-            settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
+            settings,
+            store,
+            runtime.jobs,
+            partial(_run_media, runtime),
+            vault.redact,
+            browser_reader.draw,
         )
         runtime.tools.register(runtime.images.tool())
     if settings.can_make_videos:
@@ -888,7 +895,7 @@ async def _run_chat(
             wants_file=wants_file,
             resumed=earlier,
         )
-        unfinished = failed_action(outcomes)
+        unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
             failure = (
                 "action_failed",
@@ -1132,7 +1139,14 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
     last_answer = next((m for m in reversed(messages) if m.role == "assistant"), None)
     if last_answer is not None:
-        result.last_pictures = [f.id for f in last_answer.attachments if f.kind == "image"]
+        # 글자를 얹기 전 그림은 같은 태스크의 툴 기록에 붙어 있다.
+        result.last_pictures = [
+            file.id
+            for m in messages
+            if m is last_answer or (m.role == "tool" and m.task_id == last_answer.task_id)
+            for file in m.attachments
+            if file.kind == "image"
+        ]
     history = result.messages
     pending_tools: list[str] = []
     unanswered: s.ChatMessage | None = None
@@ -1331,7 +1345,9 @@ async def _request_approval(
 
 
 async def _notify(rt: Runtime, **notice: Any) -> None:
-    await _publish_notices(rt, await _save_notices(rt, **notice))
+    async with rt.store.atomic():
+        notices = await _save_notices(rt, **notice)
+    await _publish_notices(rt, notices)
 
 
 async def _save_notices(
@@ -1343,7 +1359,10 @@ async def _save_notices(
     payload: dict[str, Any],
     approval_id: str | None = None,
 ) -> list[s.OutboxNotification]:
-    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다."""
+    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다.
+
+    어떤 기기에는 있고 어떤 기기에는 없는 때가 없도록 atomic() 안에서 부른다.
+    """
     return [
         await rt.store.add_outbox(
             device_id, kind=kind, title=title, body=body, approval_id=approval_id, payload=payload
@@ -1771,14 +1790,14 @@ async def _run_job(rt: Runtime, job: Job) -> None:
 
 
 async def _run_media(
-    rt: Runtime, job: Job, tool_name: str, make: Callable[[], Awaitable[FileRecord]]
+    rt: Runtime, job: Job, tool_name: str, make: Callable[[], Awaitable[Made]]
 ) -> None:
     """맡긴 그림이나 영상을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
-    file, failure = None, ""
+    made, failure = None, ""
     try:
         task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-        file = await make()
+        made = await make()
     except MediaFailed as exc:
         failure = str(exc)
     except Exception:
@@ -1788,12 +1807,13 @@ async def _run_media(
         await _finish_job(
             rt,
             job.id,
-            media_report(job.title, failure),
+            media_report(job.title, failure or (made.note if made else ""), bool(failure)),
             failure=failure,
             notice="다 그렸습니다" if tool_name == CREATE_IMAGE else "다 만들었습니다",
-            record=media_record(tool_name, file.info) if file else "",
-            files=[file.info] if file else [],
-            unsaved=file,
+            record=media_record(tool_name, made) if made else "",
+            record_files=[made.plain.id] if made and made.plain else [],
+            files=[made.file.info] if made else [],
+            unsaved=[file for file in (made.file, made.plain) if file] if made else [],
         )
 
 
@@ -1818,13 +1838,15 @@ async def _finish_job(
     notice: str = "",
     asks: bool = False,
     record: str = "",
+    record_files: Sequence[str] = (),
     message_id: str | None = None,
     files: Sequence[s.FileInfo] = (),
-    unsaved: FileRecord | None = None,
+    unsaved: Sequence[FileRecord] = (),
 ) -> None:
     """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
 
-    이미 끝난 일이면 아무것도 하지 않는다. unsaved 는 files 가운데 아직 저장하지 않은 것이다.
+    이미 끝난 일이면 아무것도 하지 않는다. unsaved 는 files 와 record_files(툴 기록에 붙일 파일의 id)
+    가운데 아직 저장하지 않은 것이다.
     """
     saved: tuple[s.Task, s.ChatMessage | None, list[s.OutboxNotification]] | None = None
 
@@ -1835,13 +1857,17 @@ async def _finish_job(
             task = await rt.store.get_task(task_id, lock=True)
             if task is None or task.status in FINISHED:
                 return
-            if unsaved is not None:
-                await rt.store.add_file(unsaved)
+            for file in unsaved:
+                await rt.store.add_file(file)
             message = None
             if task.conversation_id is not None:
                 if record:
                     await rt.store.add_message(
-                        task.conversation_id, "tool", record, task_id=task_id
+                        task.conversation_id,
+                        "tool",
+                        record,
+                        task_id=task_id,
+                        file_ids=list(record_files),
                     )
                 message = await rt.store.add_message(
                     task.conversation_id,

@@ -256,7 +256,7 @@ def test_a_picture_can_be_the_first_frame(studio):
 
     # 만든 영상은 첫 장면으로 쓸 수 없고, 모델은 영상을 보지 못한다.
     made = last_message(client)["attachments"][0]["id"]
-    assert "사진만 쓸 수 있습니다" in refused(client, sent, file_id=made)
+    assert "사진만 고칠 수 있습니다" in refused(client, sent, file_id=made)
     read = client.app.state.runtime.tools.get("read_file").handler
     assert "영상의 내용은 볼 수 없다" in client.portal.call(read, {"file_id": made}).text
 

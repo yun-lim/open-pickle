@@ -22,9 +22,9 @@ from .agent import CREATE_VIDEO
 from .aws import MAX_VIDEO_BYTES, Aws, AwsError, AwsUnreachable
 from .config import Settings
 from .events import utcnow
-from .files import FileRecord, FileRejected, video_file
+from .files import FileRejected, video_file
 from .jobs import BackgroundJobs, Job, job_origin
-from .media import ONLY_IN_CHAT, MediaFailed, photo_of, text_in, title_in
+from .media import ONLY_IN_CHAT, Made, MediaFailed, photo_of, text_in, title_in
 from .router import ToolSpec
 from .store import Store, new_id
 from .tools.memory import DISPLAY_ZONE
@@ -99,7 +99,7 @@ class VideoMaker:
         settings: Settings,
         store: Store,
         jobs: BackgroundJobs,
-        run: Callable[[Job, str, Callable[[], Awaitable[FileRecord]]], Awaitable[None]],
+        run: Callable[[Job, str, Callable[[], Awaitable[Made]]], Awaitable[None]],
         redact: Callable[[str], str],
     ) -> None:
         self._settings = settings
@@ -194,7 +194,7 @@ class VideoMaker:
 
     async def _make(
         self, task_id: str, video_id: str, title: str, request: dict[str, Any]
-    ) -> FileRecord:
+    ) -> Made:
         try:
             arn = await self._send(video_id, request)
         except AwsUnreachable:
@@ -220,7 +220,7 @@ class VideoMaker:
                 await asyncio.sleep(POLL_SECONDS)
         raise AssertionError
 
-    async def _receive(self, video_id: str, arn: str, title: str) -> FileRecord:
+    async def _receive(self, video_id: str, arn: str, title: str) -> Made:
         """영상이 나올 때까지 기다려 받는다. S3 의 사본은 저장하다 멈춰도 다시 받을 수 있게 두고, 3일 뒤 지워진다."""
         clock = asyncio.get_running_loop().time
         until = clock() + LONGEST.total_seconds()
@@ -240,7 +240,8 @@ class VideoMaker:
                             bucket, key, seconds=DOWNLOAD_SECONDS, max_bytes=MAX_VIDEO_BYTES
                         )
                         if data is not None:
-                            return video_file(video_id.replace("video", "file"), f"{title}.mp4", data)
+                            file_id = video_id.replace("video", "file")
+                            return Made(video_file(file_id, f"{title}.mp4", data))
                 await asyncio.sleep(POLL_SECONDS)
         except (AwsError, FileRejected) as exc:
             raise MediaFailed(str(exc)) from None

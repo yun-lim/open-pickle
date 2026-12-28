@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
-from . import schemas as s
-from .agent import CREATE_IMAGE, CREATE_VIDEO
+from .agent import CREATE_IMAGE, CREATE_VIDEO, WRITE_ON_IMAGE
 from .files import FileRecord
 from .store import Store
 from .tools.registry import ToolError, ToolRegistry
@@ -18,15 +18,25 @@ MEDIA_ASKED = re.compile(
 )
 VIDEO_ASKED = re.compile("영상|비디오|애니메이션|video", re.IGNORECASE)
 NOT_LINKED = (
-    "그림과 영상 만들기는 아직 연결되지 않았다. 부탁받으면 아직 연결되지 않아 만들 수 없다고 말하고, "
-    "글자로 그리거나 다른 파일로 대신하지 않는다."
+    "그림 그리기, 사진 고치기, 영상 만들기는 아직 연결되지 않았다. 부탁받으면 아직 연결되지 않아 할 수 없다고 "
+    "말하고, 글자로 그리거나 다른 파일로 대신하지 않는다."
 )
 ONLY_IN_CHAT = "그림과 영상은 사용자가 대화에서 부탁할 때만 만들 수 있고 지금은 만들 수 없다."
+TEXT_ONLY = f"사진에 글자를 넣는 것은 {WRITE_ON_IMAGE} 로 지금도 할 수 있다."
 NO_VIDEO = "영상 만들기는 이 서버에서 꺼 두었다. 부탁받으면 만들 수 없다고 말하고 그림으로 대신하지 않는다."
 
 
 class MediaFailed(Exception):
     """그림이나 영상을 받지 못했다. 메시지는 사용자에게 그대로 보여 준다."""
+
+
+@dataclass(frozen=True)
+class Made:
+    file: FileRecord
+    # 글자를 얹었으면 그 전의 그림. 사용자에게는 보이지 않고, 글자나 그림을 고칠 때 쓴다.
+    plain: FileRecord | None = None
+    # 답에 덧붙일 말
+    note: str = ""
 
 
 def media_rule(said: str, server: ToolRegistry, now: ToolRegistry) -> str:
@@ -36,21 +46,27 @@ def media_rule(said: str, server: ToolRegistry, now: ToolRegistry) -> str:
     """
     if not MEDIA_ASKED.search(said):
         return ""
-    if server.get(CREATE_IMAGE) is None:
-        return NOT_LINKED
-    if now.get(CREATE_IMAGE) is None:
-        return ONLY_IN_CHAT
-    return NO_VIDEO if VIDEO_ASKED.search(said) and now.get(CREATE_VIDEO) is None else ""
+    if now.get(CREATE_IMAGE) is not None:
+        return NO_VIDEO if VIDEO_ASKED.search(said) and now.get(CREATE_VIDEO) is None else ""
+    rule = NOT_LINKED if server.get(CREATE_IMAGE) is None else ONLY_IN_CHAT
+    return rule if now.get(WRITE_ON_IMAGE) is None else f"{rule} {TEXT_ONLY}"
 
 
-def media_report(title: str, failure: str = "") -> str:
-    return f"{title}을 만들지 못했습니다.\n\n{failure}" if failure else f"{title}을 만들었습니다."
+def media_report(title: str, why: str, failed: bool) -> str:
+    report = f"{title}을 만들지 못했습니다." if failed else f"{title}을 만들었습니다."
+    return f"{report}\n\n{why}" if why else report
 
 
-def media_record(tool_name: str, file: s.FileInfo) -> str:
+def media_record(tool_name: str, made: Made) -> str:
     """대화에 남길 툴 기록. 다음 답에서 다시 보거나 고칠 수 있게 file_id 를 적는다."""
     done = "그려" if tool_name == CREATE_IMAGE else "만들어"
-    return f"{tool_name}: 다 {done} 대화에 붙였습니다: {file.id}: {file.name}"
+    record = f"{tool_name}: 다 {done} 대화에 붙였습니다: {made.file.id}: {made.file.name}"
+    if made.plain is None:
+        return record
+    return (
+        f"{record}. 글자를 넣기 전 그림은 {made.plain.id} 이다. 글자를 고칠 때는 {WRITE_ON_IMAGE} 에, 그림을 고칠 "
+        f"때는 {CREATE_IMAGE} 에 이것을 넣는다"
+    )
 
 
 def text_in(arguments: dict[str, Any], name: str, limit: int) -> str:
@@ -72,5 +88,5 @@ async def photo_of(store: Store, file_id: object) -> FileRecord:
     if file is None or file.message_id is None:
         raise ToolError(f"그런 파일이 없습니다: {file_id}. file_search 로 file_id 를 찾으세요")
     if file.kind != "image":
-        raise ToolError(f"사진만 쓸 수 있습니다: {file.name}")
+        raise ToolError(f"사진만 고칠 수 있습니다: {file.name}")
     return file
