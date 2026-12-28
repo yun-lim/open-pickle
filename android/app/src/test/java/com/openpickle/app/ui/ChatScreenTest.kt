@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionTracer
 import androidx.compose.runtime.InternalComposeTracingApi
@@ -24,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
@@ -33,6 +35,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.HandoverClient
@@ -100,6 +103,8 @@ class ChatScreenTest {
     private var openTask by mutableStateOf<String?>(null)
     private var openHandover by mutableStateOf<String?>(null)
     private var openLogin by mutableStateOf<String?>(null)
+    /** 키보드가 아래에서 가리는 높이(dp). */
+    private var keyboard by mutableStateOf(0)
     /** 채팅이 가려졌는지 화면이 알린 것을 온 순서대로 둔다. */
     private val covered = mutableListOf<Boolean>()
     /** 지금 연 직접 확인과 로그인 카드. */
@@ -160,7 +165,7 @@ class ChatScreenTest {
         activity.get().setContent {
             OpenPickleTheme {
                 ChatScreen(
-                    api, handovers, {},
+                    api, handovers, {}, Modifier.padding(bottom = keyboard.dp),
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
@@ -1764,6 +1769,136 @@ class ChatScreenTest {
             }
         }
         assertTrue("상태 줄의 높이만큼만 넘친 답이 있었다", grown > 0)
+    }
+
+    private fun hideKeyboard() {
+        while (keyboard > 0) {
+            keyboard -= 20
+            frames(1)
+        }
+        frames(20)
+    }
+
+    /** [word] 가 든 글의 위 끝. 화면 위로 넘어갔으면 음수다. */
+    private fun textTop(word: String) = nodes().first { node -> node.words().any { word in it } }.positionInRoot.y
+
+    @Test
+    fun `나오는 답을 위로 올려 읽다가 키보드를 내려 끝이 보여도 맨 아래로 끌려가지 않는다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        keyboard = 300
+        send("기차 알아봐 줘")
+        accepted()
+        server.write("t1", (1..30).joinToString("\\n") { "- 줄 $it" })
+        waitFor("받던 글") { shown().any { "줄 30" in it } }
+        frames(60)
+        assertTrue(atEnd())
+        scroll(-500f)
+        assertFalse(atEnd())
+        hideKeyboard()
+        assertTrue(atEnd())
+        val reading = textTop("줄 1")
+        for (n in 1..20) {
+            server.write("t1", "\\n- 새 줄 $n")
+            waitFor("새 줄 $n") { shown().any { "새 줄 $n" in it } }
+            frames(8)
+        }
+        assertEquals("읽던 줄", reading, textTop("줄 1"))
+    }
+
+    @Test
+    fun `기다리던 카드가 사라져 끝이 보여도 위로 올려 읽던 글은 새 글에 끌려가지 않는다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "그만두기" in shown() }
+        frames(30)
+        scroll(-100f)
+        assertFalse(atEnd())
+        press("그만두기")
+        waitFor("카드가 사라짐") { "그만두기" !in shown() && "알리는 중…" !in shown() }
+        frames(30)
+        assertReadingStays("글 39")
+    }
+
+    @Test
+    fun `끊겼다 이어져 상태 줄이 사라져도 위로 올려 읽던 글은 새 글에 끌려가지 않는다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        server.disconnect()
+        waitFor("끊김") { "실시간 연결됨" !in shown() }
+        frames(3)
+        scroll(-40f)
+        assertFalse(atEnd())
+        waitFor("다시 연결") { "실시간 연결됨" in shown() }
+        frames(30)
+        assertReadingStays("글 39")
+    }
+
+    @Test
+    fun `멀리 있는 옛 글은 키보드와 카드가 사라지고 새 글이 와도 제자리에 있다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        keyboard = 300
+        server.askLogin()
+        waitFor("로그인 카드") { "그만두기" in shown() }
+        repeat(3) { scroll(-900f) }
+        val reading = numbered()[1]
+        press("그만두기")
+        waitFor("카드가 사라짐") { "그만두기" !in shown() && "알리는 중…" !in shown() }
+        hideKeyboard()
+        assertReadingStays("글 ${reading.first}")
+        assertEquals(reading, numbered().first { it.first == reading.first })
+    }
+
+    @Test
+    fun `답 알림으로 간 뒤 손으로 옮긴 자리도 키보드가 내려가며 끝이 보인다고 따라가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", (1..60).joinToString("\\n") { "- 줄 $it" })
+        open()
+        openTask = "t9"
+        waitFor("답으로 감") { openTask == null }
+        keyboard = 300
+        frames(20)
+        assertFalse(atEnd())
+        scroll(20_000f)
+        assertTrue(atEnd())
+        scroll(-500f)
+        assertFalse(atEnd())
+        hideKeyboard()
+        assertTrue(atEnd())
+        assertReadingStays("줄 1")
+    }
+
+    @Test
+    fun `답 알림으로 간 뒤 찾기로 옮긴 자리도 키보드가 내려가며 끝이 보인다고 따라가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", (1..60).joinToString("\\n") { "- 줄 $it" })
+        open()
+        openTask = "t9"
+        waitFor("답으로 감") { openTask == null }
+        repeat(20) { server.answer("s$it", "뒤의 답 $it") }
+        frames(30)
+        keyboard = 300
+        openFind()
+        find("뒤의 답 0")
+        waitFor("찾은 글") { "뒤의 답 0" in shown() }
+        press("뒤의 답 0")
+        waitFor("찾은 자리") { "대화로 돌아가기" !in shown() }
+        frames(30)
+        assertFalse(atEnd())
+        hideKeyboard()
+        assertTrue(atEnd())
+        assertReadingStays("뒤의 답 0")
+    }
+
+    private fun assertReadingStays(text: String) {
+        val reading = textTop(text)
+        repeat(3) {
+            server.answer("later$it", "나중 글 $it")
+            frames(30)
+        }
+        assertEquals(text, reading, textTop(text))
     }
 
     @Test
