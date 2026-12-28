@@ -33,7 +33,10 @@ REJECTED = "사용자가 승인을 거절해"
 NOT_IN_TIME = "시간 안에 승인하지 않아"
 # 시간이 지난 승인을 사용자에게 알리는 말. 답, 알림, 앱의 카드가 같은 말을 쓴다.
 EXPIRED = "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요"
-NOT_ASKED = "앞서 남긴 카드에 답하지 않아 이번에는 묻지 않음"
+# 예약 실행이 카드도 띄우지 않은 까닭 (main._leave_card). 모두 UNASKED 로 끝난다.
+UNASKED = "이번에는 묻지 않음"
+NOT_ASKED = f"앞서 남긴 카드에 답하지 않아 {UNASKED}"
+ASKED_BEFORE_RESTART = f"서버가 다시 시작되기 전에 같은 대상의 일을 물어서 {UNASKED}"
 CARD_SAID = "승인 카드에 적은 것: "
 # 사용자의 말을 "사용자는 …" 으로 옮겨 적을 때 붙는 말과, 있으면 뜻이 뒤집히는 말
 _FRAME = ("사용자", "이름", "현재", "지금", "평소", "항상")
@@ -264,7 +267,7 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
         if o.waiting:
             return f"⏳ {tools.title(o.name)}: 승인을 기다리는 중"
         if o.unasked:
-            return f"⚠️ {o.unasked.splitlines()[0]}: {NOT_ASKED}"
+            return f"⚠️ {o.unasked}"
         return f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
 
     lines += dict.fromkeys(map(undone, _not_done(outcomes)))
@@ -272,9 +275,14 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
 
 
 def unasked_in(reply: str) -> str:
-    """답 끝의 실행 기록에서, 앞서 남긴 카드 때문에 묻지 않은 일만."""
+    """답 끝의 실행 기록에서, 카드도 띄우지 않은 일만."""
     record = reply.rpartition(RECEIPT_HEADER)[2]
-    return "\n".join(line for line in record.splitlines() if line.endswith(NOT_ASKED))
+    return "\n".join(line for line in record.splitlines() if line.endswith(UNASKED))
+
+
+def without_unasked(result: str) -> str:
+    """제목은 차례마다 조금씩 다르게 쓰므로, 지난번과 같은 결과인지 볼 때는 묻지 않은 일을 뺀다."""
+    return "\n".join(line for line in result.splitlines() if not line.endswith(UNASKED)).strip()
 
 
 def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
