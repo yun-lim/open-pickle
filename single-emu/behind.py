@@ -1,29 +1,22 @@
-"""Scratch: 사진이나 설정이 채팅을 덮고 있을 때 온 일을 폰 알림으로 알리는지 본다."""
+"""Scratch: 보고 있는 넘겨받은 화면의 알림이 뜨지 않는지, 다른 직접 확인의 알림을 눌러도 쓰던 글이 남는지 본다."""
 from hands import *
-ASKED, CARD = "직접 확인해 주세요", "승인이 필요해요"
-def clear():
-    for h in waiting(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
-    for a in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
-    time.sleep(4)
-def approve(): api("POST", "/chat/messages", dict(text="!demo-approval 합성 메일 보내기"))
-def gone(title, t=10):
-    end = time.time() + t
-    while time.time() < end:
-        if title not in posted(): return True
-        time.sleep(.5)
-    return False
+from logins import ask as ask_login, clean, open_sheet, MYSELF, NEED
+ASKED, NEXT = "직접 확인해 주세요", "이 화면을 닫으면 방금 누른 직접 확인이 열립니다."
+
+
+def came(t):
+    """t초 동안 직접 확인 알림이 한 번이라도 떴는지."""
+    end, hit = time.time() + t, 0
+    while time.time() < end: hit += ASKED in posted(); time.sleep(.3)
+    return hit
+def typed(): return next((n.get("text") or "" for n in edits()), None)
 def behind():
-    api("POST", "/_reset"); api("POST", "/_photo"); fresh(); launch(); find("^실시간 연결됨$", 30); wait_note("알림을 기다리고 있습니다", 20); time.sleep(8)
-    # 채팅을 보고 있을 때는 전처럼 알리지 않는다
-    ask(); ok = find("^직접 확인 필요$", 40) is not None; time.sleep(6); log("채팅을 보고 있으면 직접 확인 카드만 보이고 알림은 없다", ok and ASKED not in posted(), posted()); clear()
-    tap("영수증.jpg"); time.sleep(2); ask(); got = wait_note(ASKED, 40); time.sleep(1); s = seen(); shot("b1-photo"); log("사진을 크게 보는 동안: 직접 확인 알림이 뜨고 화면에도 줄이 있다", got and "직접 확인을 기다리는 일이 있습니다" in s and "사진첩에 저장" in s, (posted(), s))
-    home(); time.sleep(3); log("사진을 크게 보는 동안: 홈으로 나가도 알림이 남아 있다", ASKED in posted(), posted())
-    launch(); time.sleep(3); s = seen(); log("사진을 크게 보는 동안: 돌아와도 사진이 그대로이고 알림도 남아 있다", "사진첩에 저장" in s and ASKED in posted(), (posted(), s))
-    tap("^직접 확인을 기다리는 일이 있습니다$"); time.sleep(2); s = seen(); shot("b2-card"); log("사진을 크게 보는 동안: 줄을 누르면 카드가 보이고 알림은 없어진다", "직접 하기" in s and "사진첩에 저장" not in s and gone(ASKED), (posted(), s)); clear()
-    tap("영수증.jpg"); time.sleep(2); approve(); got = wait_note(CARD, 40); s = seen(); shot("b3-approval"); log("사진을 크게 보는 동안: 승인도 알림과 줄로 알린다", got and "승인을 기다리는 일이 있습니다" in s, (posted(), s))
-    tap_note(CARD, "b4-shade"); s = seen(); shot("b5-approval-card"); log("사진을 크게 보는 동안: 승인 알림을 누르면 사진이 닫히고 카드가 버튼까지 보인다", "사진첩에 저장" not in s and {"거절", "승인"} <= set(s) and gone(CARD), (posted(), s)); clear()
-    tap("^설정$"); time.sleep(2); ask(); got = wait_note(ASKED, 40); shot("b6-settings"); log("설정을 보는 동안: 직접 확인 알림이 뜬다", got, posted())
-    tap("^닫기$"); time.sleep(2); s = seen(); log("설정을 닫으면 카드가 보이고 알림은 없어진다", "직접 하기" in s and gone(ASKED), (posted(), s)); clear()
-    # 사진을 연 채 화면 밝기가 바뀌어 화면을 다시 만들어도 보지 않은 알림은 남는다
-    tap("영수증.jpg"); time.sleep(2); ask(); wait_note(ASKED, 40); sh("cmd", "uimode", "night", "yes"); time.sleep(4); s = seen(); shot("b7-dark"); log("사진을 연 채 어두운 화면으로 바꿔도 알림이 남아 있다", "사진첩에 저장" in s and ASKED in posted(), (posted(), s)); sh("cmd", "uimode", "night", "no"); time.sleep(3); clear()
-    api("POST", "/_reset")
+    for x in api("GET", "/schedules")["items"]: api("DELETE", "/schedules/" + x["id"])
+    other = api("POST", "/schedules", dict(title="다른 확인", prompt=f"넘겨줘 {SHOP}/login", schedule_type="daily", daily_time="09:00"))["id"]
+    for k in (1, 2, 3):
+        clean(); fresh(); launch(); find("^실시간 연결됨$", 30); wait_note("알림을 기다리고 있습니다", 20); time.sleep(8)
+        ask_login(); find(NEED, 40); open_sheet(); tap(f"^{MYSELF}$"); hit = came(12); ok = find(PAGE, 20) is not None; shot(f"t{k}-1-opened"); log(f"{k}. 직접 로그인으로 저절로 열려 보고 있는 화면의 알림은 뜨지 않는다", ok and len(waiting()) == 1 and hit == 0, dict(page=ok, waiting=len(waiting()), hit=hit))
+        click(edits()[0]); time.sleep(1); sh("input", "text", "abc123"); time.sleep(1); hide_ime(); was = typed(); run_schedule(other); two = wait_waiting(2, 90); got = wait_note(ASKED, 40); shot(f"t{k}-2-typed"); log(f"{k}. 다른 직접 확인이 오면 알림이 뜬다", two and got and find(PAGE, 5) is not None, dict(waiting=len(waiting()), posted=posted()))
+        tap_note(ASKED, f"t{k}-3-shade"); time.sleep(2); s = seen(); now = typed(); shot(f"t{k}-4-tapped"); log(f"{k}. 그 알림을 눌러도 쓰던 화면과 글이 남는다", len(was or "") == 6 and now == was, dict(was=was, now=now)); log(f"{k}. 닫으면 누른 것이 열린다고 알린다", NEXT in s, s[:6])
+        tap("^대화로 돌아가기$"); time.sleep(3); ok = find(PAGE, 15) is not None; now = typed(); shot(f"t{k}-5-next"); log(f"{k}. 닫으면 누른 직접 확인이 빈 칸으로 열린다", ok and len(now or "") != 6 and len(waiting()) == 2, dict(page=ok, now=now)); tap("^대화로 돌아가기$"); time.sleep(2); s = seen(); log(f"{k}. 한 번 더 닫으면 채팅이다", INPUT in s and "직접 하기" in s, s[-8:])
+    clean(); api("DELETE", "/schedules/" + other)
