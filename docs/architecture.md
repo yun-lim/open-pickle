@@ -68,6 +68,7 @@
   - `MainActivity.kt` — Compose 진입점, 런타임 권한 요청(마이크·알림), `RuntimeApiClient` 생성
   - `data/RuntimeApiClient.kt` — REST(OkHttp) + `/ws/chat` WebSocket(Flow)
   - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태
+  - `ui/FindScreen.kt` — 지난 글 찾기, 날짜로 가기, 주고받은 사진·영상과 파일. 찾은 옛 글과 최근 글 사이는 `ui/SkippedHistory.kt` 가 채운다
   - `ui/Voice.kt` — 휴대폰의 음성 인식으로 말을 글로 옮긴다(`VoiceInput`)
 - **권한(최소)**: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`,
   `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
@@ -188,7 +189,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 
 **로그인 저장 카드** (`app/tools/browser_login.py`, `app/tools/sites.py`)
 
-- 로그인할 사이트가 볼트에 없으면 모델이 `browser_ask_login(steps)` 를 부른다. 앱에 사이트가 적힌 카드가 뜨고, 사용자는 아이디와 비밀번호만 적는다. 10분까지 기다리고, 저장하면 하던 일을 이어 간다.
+- 로그인할 사이트가 볼트에 없으면 모델이 `browser_ask_login(steps)` 를 부른다. 앱에 사이트가 적힌 카드가 뜨고, 사용자는 아이디와 비밀번호만 적는다. 10분까지 기다리고, 저장하면 하던 일을 이어 간다. 앞에서 외부 글을 읽은 대화에서는 모델이 만든 주소를 열 때 승인을 받지만, 자주 쓰는 사이트의 로그인 화면(`addresses.LOGIN_PAGES`)은 `?` 뒤가 없는 그 주소 그대로일 때만 승인 없이 연다.
 - 카드의 사이트는 서버가 지금 열린 페이지의 주소로 정한다. 툴, 페이지의 글에는 사이트를 적는 자리가 없고, 앱의 요청에 적어도 쓰지 않는다. 저장한 로그인은 그 주소의 등록 도메인(`nid.naver.com` 이면 `naver.com`)에서만 쓸 수 있다. 가게나 블로그마다 하위 도메인을 나눠 주는 곳은 그 가게까지만이다. 공개 목록(Public Suffix List)에 있는 곳과, 목록에 빠진 국내 서비스(`SHARED_HOSTS`)가 여기에 든다.
 - "볼트 열어" 라고만 해도 카드를 띄운다. 이야기하던 사이트가 있으면 모델이 그 로그인 화면을 열어 위와 같이 하고, 없으면 `vault_ask_login()` 으로 사이트가 빈 카드를 띄운다. 이 카드에서만 사이트도 사용자가 적는다. 열린 화면이 없으므로 저장만 하고, 넣을 때 승인을 받는다. 이미 저장한 사이트면 받지 않고 볼트에서 고치라고 알린다.
 - 목록에 없는 곳도 있으므로 저장할 때의 호스트를 함께 남긴다(`vault_login_hosts`). 등록 도메인이 같은 다른 호스트에 넣을 때는 승인 카드에 "저장한 곳(…)과 다른 주소입니다"를 적는다.
@@ -540,7 +541,9 @@ App ── POST /api/v1/voice/sessions ──► {session_id, token, relay_webso
 | GET | `/api/v1/files/{file_id}` | 올린 그대로의 파일 |
 | GET | `/api/v1/conversations` | 대화 목록 (최근에 메시지가 오간 순서, Android 목록 복원) |
 | GET | `/api/v1/conversations/main` | 사용자와 하나로 이어지는 대화. 앱은 늘 이 대화를 연다 |
-| GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서) |
+| GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서). `from_message_id` 나 `since` 를 주면 거기서부터 뒤로 읽는다 |
+| POST | `/api/v1/conversations/{conversation_id}/messages/search` | 지난 글 찾기. 새것부터, 조사와 띄어쓰기가 달라도 찾는다. 찾는 말이 접근 기록에 남지 않게 본문으로 받는다 |
+| GET | `/api/v1/conversations/{conversation_id}/files` | 대화에서 주고받은 파일. 종류별로 새것부터 |
 | DELETE | `/api/v1/conversations/{conversation_id}` | 대화 삭제 (메시지·첨부 파일 CASCADE, 진행 중 태스크·대기 승인이 있으면 409) |
 | GET | `/api/v1/conversations/{conversation_id}/export` | 대화 전체 내보내기 (JSON 첨부 파일, 페이지 제한 없이 시간순, 첨부는 메타데이터만) |
 | GET | `/api/v1/tasks`, `/api/v1/tasks/{task_id}` | 태스크 목록/상태 |
