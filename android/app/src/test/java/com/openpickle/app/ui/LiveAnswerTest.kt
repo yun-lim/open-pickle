@@ -201,6 +201,14 @@ class LiveAnswerTest {
     }
 
     @Test
+    fun `앞의 글을 불러와도 맡긴 일은 맡긴 자리에 있다`() {
+        val latest = showJob(listOf(question("q5", 5)), job("j1"), 0, at(2))
+        assertEquals(listOf("live-j1", "q5"), latest.ids())
+        val read = prependHistory(latest, listOf(saved("q1", "user", 1), saved("a3", "assistant", 3)))
+        assertEquals(listOf("q1", "live-j1", "a3", "q5"), read.ids())
+    }
+
+    @Test
     fun `맡긴 일이 끝나면 그 줄은 없어지고 결과는 새 줄로 맨 뒤에 온다`() {
         val running = asked("u-2", "t2", showJob(emptyList(), job("j1"), 0, at(1)), minute = 2)
         val told = finalizeBubble(running, "r1", "마쳤습니다", createdAt = at(3), taskId = "j1")
