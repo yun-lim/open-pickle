@@ -68,9 +68,11 @@ _PHOTO_ATTACHED = re.compile(
     r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|파워포인트|피피티|pptx?|슬라이드|스프레드시트)"
-# 화면을 찍은 사진으로는 대신할 수 없는 파일
+# 뒤에 '파일' 이 붙어야 형식인 말. "텍스트 파일" 은 그렇고 "MD 추천" 과 "한글로 번역" 은 아니다.
+_FILE_KIND = r"(?:(?:텍스트|txt|마크다운|md|json|한글|hwpx?|메모장?|압축|zip)\s?(?:파일|문서)|발표\s?자료)"
+# 화면을 찍은 사진으로는 대신할 수 없는 파일. documents.FORMATS 의 형식이 모두 있어야 한다.
 _NOT_A_PHOTO = re.compile(
-    rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|문서|보고서|파워포인트|피피티|한글\s*파일|hwpx?)(?![A-Za-z])", re.IGNORECASE
+    rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|{_FILE_KIND}|텍스트로|문서|보고서|txt|hwpx?)(?![A-Za-z])", re.IGNORECASE
 )
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
 _COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권)(?:짜리)?)"
@@ -94,7 +96,7 @@ _MADE = re.compile(
 )
 # 파일 이름 뒤에 다른 것이 나오면 그것을 만들었다는 말이다. "PDF 내용을 표로 만들었어요"
 _FILE_NAMED = re.compile(
-    rf"(?:{_FILE}|발표\s?자료)(?:\s*(?:파일|문서|시트|슬라이드))*(?:\s*{_COUNT})?"
+    rf"(?:{_FILE_KIND}|{_FILE})(?:\s*(?:파일|문서|시트|슬라이드))*(?:\s*{_COUNT})?"
     r"(?:\s?(?P<to>으로|로)|에)?(?:\s?[을를이가은는도])?(?=[\s,]|$)",
     re.IGNORECASE,
 )

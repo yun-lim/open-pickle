@@ -37,6 +37,7 @@ from app.answer_check import (
     only_announces,
     with_right_links,
 )
+from app.documents import FORMATS
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -144,6 +145,9 @@ def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
         ("화면을 **PDF** 파일로 만들었습니다.", True, True),
         ("화면을 캡처해 PDF로 붙였습니다.", True, True),
         ("화면의 표를 문서로 정리했습니다.", True, True),
+        ("화면의 글을 텍스트 파일로 만들었습니다.", True, True),
+        ("발표 자료를 만들었습니다.", True, True),
+        ("화면을 파일로 만들었습니다.", True, False),
     ],
 )
 def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
@@ -164,7 +168,14 @@ def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
         ("화면을 PDF로 저장해 줘", True),
         ("화면에 나온 내용을 문서로 정리해 줘", True),
         ("화면을 찍고 표는 xlsx 파일로 줘", True),
+        ("화면 캡처하고 내용은 텍스트 파일로 만들어 줘", True),
+        ("화면 찍고 내용은 텍스트로 정리해서 파일로 줘", True),
+        ("화면을 캡처하고 한글 파일도 만들어 줘", True),
+        ("화면 캡처로 발표 자료 만들어 줘", True),
+        *((f"화면을 찍고 내용은 {suffix[1:]} 파일로 줘", True) for suffix in FORMATS),
         ("화면을 파일로 줘", False),
+        ("MD 추천 화면을 캡처해 파일로 줘", False),
+        ("한글로 된 화면을 찍어 파일로 줘", False),
         ("키워드 검색 화면을 캡처해 파일로 줘", False),
         ("https://docs.example/a.pdf 화면을 찍어 파일로 줘", False),
     ],
