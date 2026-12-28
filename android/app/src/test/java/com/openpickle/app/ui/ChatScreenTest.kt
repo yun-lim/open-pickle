@@ -112,8 +112,11 @@ class ChatScreenTest {
     /** 지금 연 직접 확인과 로그인 카드. */
     private var openCards = emptySet<String>()
 
+    @get:org.junit.Rule val named = org.junit.rules.TestName()
+
     @Before
     fun start() {
+        System.err.println("NOW ${named.methodName}")
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
         // 폰처럼 손가락으로 쓴다. 키보드로 쓰는 것으로 보면 닫힌 화면의 단추에 있던 초점이 목록의 글로 옮겨 가며 목록을 민다.
@@ -2717,7 +2720,7 @@ internal class ChatServer {
                 if (task.endsWith("/cancel")) cancel(task.removeSuffix("/cancel")) else taskJson(task)
             }
             path == "/tasks" -> """{"items":[${unfinished()}]}"""
-            else -> """{"items":[]}"""
+            else -> """{"items":[]}""".also { if ("/files/" in path) System.err.println("NOW else $path") }
         }
         val refused = reply == null
         val answer = reply.orEmpty().toByteArray()

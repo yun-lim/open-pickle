@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: {code: [old, fixed, old2, fixed2]}
+      matrix: {code: [s0, s20, s50, s100, s100b, s200, leak]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -18,12 +18,12 @@ jobs:
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests
         run: |
-          M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *RuleSheetTest"
-          c=${{ matrix.code }}; cp scratch/${c%2}.kt android/app/src/test/java/com/openpickle/app/ui/RuleSheetTest.kt
-          case ${{ matrix.code }} in after*) ONLY="--continue" ;; esac
-          printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "failed" } } }' > /tmp/log.gradle
-          case ${{ matrix.code }} in after*) R=1 ;; *) R=3 ;; esac
-          set -f; for i in $(seq $R); do (cd android && timeout 500 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest --rerun $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} run $i exit $?"
+          M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *RaceNowTest --tests *RaceQueuedTest"
+          [ -f $S/ChatScreen.kt ] && cp $S/ChatScreen.kt $M/ui/; [ -f $S/MainActivity.kt ] && cp $S/MainActivity.kt $M/
+          case ${{ matrix.code }} in leak) ONLY='--tests *ChatScreenTest' ;; esac; c=${{ matrix.code }}; c=${c#s}; export STEP=${c%b}
+          printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "failed" } } }' > /tmp/log.gradle
+          case ${{ matrix.code }} in leak) R=1 ;; *) R=2 ;; esac
+          set -f; for i in $(seq $R); do (cd android && timeout 900 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest --rerun $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} run $i exit $?"
           grep -E "STARTED" /tmp/out.log | tail -3; awk '/STARTED/{print $1}' /tmp/out.log | uniq -c | head -80
           grep -E "^e:|^w:.*(NoticeOver|MainActivity|ChatScreen|Sheet)|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-900
           python3 - <<'PY'
@@ -32,8 +32,13 @@ jobs:
           print("RESULT total", sum(int(x.get("tests")) for x in s), "failed", sum(int(x.get("failures")) + int(x.get("errors")) for x in s), "skipped", sum(int(x.get("skipped")) for x in s))
           for x in s:
               for c in x.iter("testcase"):
-                  for f in c.findall("failure"): print("RESULT fail", c.get("name"), "|", " ".join((f.get("message") or "").split())[:1500])
-              print("RESULT out", " / ".join(l for l in (x.findtext("system-out") or "").split("\\n") if "TRACE" in l)[:2500])
+                  for f in c.findall("failure"): print("RESULT fail", c.get("name"), "|", " ".join((f.get("message") or "").split())[:500])
+              if "Race" in x.get("name"): print("RESULT race", x.get("name").split(".")[-1], x.get("tests"), "failed", x.get("failures"), "time", x.get("time"))
+              for l in (x.findtext("system-out") or "").splitlines():
+                  if l.startswith("RACE"): print("RESULT", l[:700])
+              e = (x.findtext("system-err") or "").splitlines()
+              for i, l in enumerate(e):
+                  if l.startswith("Exception in thread") or l.startswith("NOW else"): print("RESULT leak", l[:160], "| in", next((p for p in reversed(e[:i]) if p.startswith("NOW") and "else" not in p), "?"))
           PY
           done
         shell: bash {0}
