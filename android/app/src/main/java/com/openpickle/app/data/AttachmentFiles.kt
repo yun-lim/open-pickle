@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -38,6 +39,8 @@ import kotlinx.coroutines.withContext
 internal const val MAX_ATTACHMENTS = 5
 private const val MAX_FILE_BYTES = 20 * 1024 * 1024
 internal const val PHOTO_LONG_SIDE = 2_048
+/** 서버가 만든 영상의 kind. */
+internal const val VIDEO = "video"
 private const val PICTURE_CACHE_BYTES = 32 * 1024 * 1024
 private const val KEEP_MILLIS = 24 * 60 * 60 * 1_000L
 
@@ -69,6 +72,8 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
     }
     private val receiving = Mutex()
+    /** 영상은 커서, 받는 동안 사진이 기다리지 않게 따로 받는다. */
+    private val receivingVideo = Mutex()
 
     /** 카메라 앱이 사진을 저장할 주소. */
     fun newCameraPhoto(): Uri {
@@ -122,19 +127,36 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
     /** 이미 읽어 둔 그림. 대화를 오르내릴 때 빈자리가 깜빡이지 않게 바로 그린다. */
     fun ready(file: FileDto, longSide: Int): ImageBitmap? = pictures["${file.id}/$longSide"]
 
-    /** 긴 쪽을 [longSide] 까지 줄여 읽은 그림. 받지 못했거나 읽을 수 없으면 null. */
+    /** 긴 쪽을 [longSide] 까지 줄여 읽은 그림. 영상은 첫 장면이다. 받지 못했거나 읽을 수 없으면 null. */
     suspend fun picture(file: FileDto, longSide: Int): ImageBitmap? = ready(file, longSide) ?: withContext(Dispatchers.IO) {
         val source = try {
             local(file)
         } catch (_: IOException) {
             return@withContext null
         }
-        try {
-            decode(Uri.fromFile(source), longSide).asImageBitmap().also { pictures.put("${file.id}/$longSide", it) }
+        val bitmap = if (file.kind == VIDEO) firstScene(source, longSide) else try {
+            decode(Uri.fromFile(source), longSide)
         } catch (_: IOException) {
             // 깨진 파일이 남아 있으면 다시 받기를 눌러도 그 파일을 또 읽는다.
             source.delete()
             null
+        }
+        bitmap?.asImageBitmap()?.also { pictures.put("${file.id}/$longSide", it) }
+    }
+
+    /** 멀쩡한 영상도 이 기기가 읽지 못할 수 있어, 못 읽어도 받은 파일은 그대로 둔다. */
+    private fun firstScene(video: File, longSide: Int): Bitmap? {
+        val reader = MediaMetadataRetriever()
+        return try {
+            reader.setDataSource(video.path)
+            reader.getFrameAtTime(0)?.let { scene ->
+                val (width, height) = fitWithin(scene.width, scene.height, longSide)
+                Bitmap.createScaledBitmap(scene, width, height, true)
+            }
+        } catch (_: RuntimeException) {
+            null
+        } finally {
+            reader.release()
         }
     }
 
@@ -143,7 +165,12 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
     suspend fun saveToPhotos(file: FileDto) = withContext(Dispatchers.IO) {
         val source = local(file)
         val resolver = context.contentResolver
-        val album = "${Environment.DIRECTORY_PICTURES}/${context.getString(R.string.app_name)}"
+        val video = file.kind == VIDEO
+        val folder = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+        val collection = MediaStore.VOLUME_EXTERNAL_PRIMARY.let {
+            if (video) MediaStore.Video.Media.getContentUri(it) else MediaStore.Images.Media.getContentUri(it)
+        }
+        val album = "$folder/${context.getString(R.string.app_name)}"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, localFileName(file.name))
             put(MediaStore.MediaColumns.MIME_TYPE, file.mime)
@@ -151,14 +178,13 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         try {
-            val photo = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-                ?: throw IOException()
+            val saved = resolver.insert(collection, values) ?: throw IOException()
             try {
-                val out = resolver.openOutputStream(photo) ?: throw IOException()
+                val out = resolver.openOutputStream(saved) ?: throw IOException()
                 out.use { to -> source.inputStream().use { it.copyTo(to) } }
-                resolver.update(photo, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                resolver.update(saved, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             } catch (error: Exception) {
-                resolver.delete(photo, null, null)
+                resolver.delete(saved, null, null)
                 throw error
             }
         } catch (error: RuntimeException) {
@@ -196,7 +222,7 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         return File(folder, localFileName(file.name))
     }
 
-    private suspend fun local(file: FileDto): File = receiving.withLock {
+    private suspend fun local(file: FileDto): File = (if (file.kind == VIDEO) receivingVideo else receiving).withLock {
         place(file).also { if (!it.exists()) api.downloadFile(file.id, it) }
     }
 
