@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [pr, base, fix]
+        side: [new, old, all]
     name: ${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -25,13 +25,10 @@ jobs:
         with:
           cmdline-tools-version: '11076708'
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
-      - if: matrix.side == 'base'
+      - if: matrix.side == 'old'
         working-directory: .
-        run: git fetch -q origin bc5a3d693ca8a5cb4ea7d45078786c94a3139f02 && rm -rf android/app/src/main && git checkout bc5a3d693ca8a5cb4ea7d45078786c94a3139f02 -- android/app/src/main
-      - if: matrix.side == 'fix'
-        working-directory: .
-        run: python3 rv230_fix.py . && git diff --stat && git diff -- android/app/src/main
-      - if: matrix.side != 'fix'
+        run: git fetch -q origin a42fd88197580c76cf1cff5c930e7cc7eeef7620 && rm -rf android/app/src/main && git checkout a42fd88197580c76cf1cff5c930e7cc7eeef7620 -- android/app/src/main
+      - if: matrix.side != 'all'
         run: find app/src/test -name '*.kt' ! -name RvNotice230Test.kt -delete
       - run: sed -i 's/^        unitTests.all { test ->$/&\n            test.maxHeapSize = "3g"\n            test.testLogging { showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }/' app/build.gradle.kts
       - run: for i in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:robolectricAndroid && break; sleep 60; done

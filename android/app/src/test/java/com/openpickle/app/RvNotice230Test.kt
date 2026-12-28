@@ -223,6 +223,125 @@ class RvNotice230Test {
         say("다른 넘겨받기: 적은 글자 $typed, 알림 $seen, 누른 뒤 (다른 사이트 화면, 칸의 글자) $other, 처음 화면으로 돌아온 뒤 ${length("입력할 글")}")
     }
 
+    /** h1 화면에 글을 쓰다가 h2 의 알림을 눌렀다. */
+    private fun queued() {
+        server.handOver("h1", "t1")
+        waitFor("카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { handoverOpen() }
+        write("입력할 글", "hunter2-secret")
+        server.handOver("h2", "t2", site = "other.example")
+        waitFor("다른 알림") { "h2" in posted() }
+        activity.newIntent(shadowOf(notices().first { it.tag == "h2" }.notification.contentIntent).savedIntent)
+        frames(60)
+    }
+
+    private fun opensNext() = shown().any { "닫으면 방금 누른" in it }
+    private fun screen() = if (!handoverOpen()) "채팅" else if ("other.example" in shown()) "h2" else "h1"
+    private fun status() = shown().filter { "확인" in it && ("시간" in it || "끝난" in it || "그만" in it || "알렸" in it) }
+
+    @Test
+    fun queuedThenClosed() {
+        queued()
+        val before = "${screen()} 글자 ${length("입력할 글")} 안내 ${opensNext()} 알림 ${posted()}"
+        press("대화로 돌아가기")
+        frames(60)
+        val next = "${screen()} 글자 ${length("입력할 글")} 안내 ${opensNext()}"
+        press("대화로 돌아가기")
+        frames(60)
+        say("줄 선 h2, 바로 닫음: 누른 뒤 $before / 닫은 뒤 $next / 또 닫은 뒤 ${screen()} 카드 ${"직접 하기" in shown()} 알림 ${posted()}")
+    }
+
+    @Test
+    fun queuedThenExpired() {
+        queued()
+        server.endHandover("h2", "expired")
+        frames(60)
+        val before = "${screen()} 글자 ${length("입력할 글")} 안내가 남음 ${opensNext()}"
+        press("대화로 돌아가기")
+        frames(60)
+        say("줄 선 h2 가 먼저 끝남: $before / 닫은 뒤 ${screen()} 안내 ${status()}")
+    }
+
+    @Test
+    fun queuedThenEndedWhileOffline() {
+        queued()
+        server.loseApp()
+        frames(10)
+        server.endHandover("h2", "expired")
+        press("대화로 돌아가기")
+        frames(20)
+        val first = screen()
+        frames(150)
+        val later = "${screen()} 안내 ${status()}"
+        server.letAppBack()
+        frames(400)
+        say("줄 선 h2 가 앱이 끊긴 사이 끝남: 닫은 직후 $first, 2.4초 뒤 $later, 다시 연결된 뒤 ${screen()} 카드 ${"직접 하기" in shown()} 안내 ${status()}")
+    }
+
+    @Test
+    fun queuedThenRotated() {
+        queued()
+        val saved = Bundle()
+        activity.pause().stop().saveInstanceState(saved).destroy()
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+        waitFor("다시 열림") { handoverOpen() }
+        frames(60)
+        val before = "${screen()} 안내 ${opensNext()} 알림 ${posted()}"
+        press("대화로 돌아가기")
+        frames(60)
+        say("줄 선 뒤 폰을 돌림: $before / 닫은 뒤 ${screen()} 카드 ${"직접 하기" in shown()}")
+    }
+
+    @Test
+    fun finishedThenNext() {
+        queued()
+        server.endHandover("h1", "done")
+        frames(60)
+        say("보던 h1 이 끝남: ${screen()} 글자 ${length("입력할 글")} 알림 ${posted()}")
+    }
+
+    @Test
+    fun clearedNoticeAfterLeaving() {
+        press("설정")
+        frames(60)
+        server.handOver("h1", "t1")
+        waitFor("알림") { "h1" in posted() }
+        activity.newIntent(shadowOf(notices().first().notification.contentIntent).savedIntent)
+        waitFor("넘겨받은 화면") { handoverOpen() }
+        frames(30)
+        val open = posted()
+        press("대화로 돌아가기")
+        frames(30)
+        val chat = "${posted()} 카드 ${"직접 하기" in shown()}"
+        press("설정")
+        frames(60)
+        server.dropService()
+        waitFor("서비스 다시 연결") { server.sockets() == 2 }
+        frames(60)
+        say("알림을 치운 뒤: 화면을 연 때 $open / 끝내지 않고 닫은 때 $chat / 그 뒤 설정을 열고 서비스가 다시 연결됨 ${posted()}")
+    }
+
+    @Test
+    fun loginSheetWhileWriting() {
+        server.askLogin("l1", "t1")
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { "저장하지 않고 직접 로그인" in shown() }
+        frames(30)
+        write("비밀번호", "pw-123456")
+        server.askLogin("l2", "t2")
+        frames(90)
+        val seen = posted()
+        val notice = notices().firstOrNull { it.tag == "l2" } ?: return say("로그인 시트: 알림 $seen (누를 것이 없음)")
+        activity.newIntent(shadowOf(notice.notification.contentIntent).savedIntent)
+        frames(60)
+        val after = length("비밀번호")
+        press("닫기")
+        frames(90)
+        say("로그인 시트에 쓰는 중 다른 로그인: 알림 $seen, 누른 뒤 비밀번호 칸 $after, 닫은 뒤 시트 ${"저장하지 않고 직접 로그인" in shown()} 칸 ${length("비밀번호")}")
+    }
+
     @Test
     fun recreatedWithHandoverOpen() {
         server.lag = 30
@@ -398,6 +517,16 @@ private class RvServer {
         live.forEach { runCatching { it.close() } }
     }
 
+    /** 앱의 연결을 끊고 다시 연결하지 못하게 한다. */
+    @Volatile private var refuseApp = false
+    fun loseApp() {
+        refuseApp = true
+        val chat = live.first()
+        live -= chat
+        runCatching { chat.close() }
+    }
+    fun letAppBack() { refuseApp = false }
+
     /** 앱이 먼저, 알림 서비스가 나중에 연결했다. */
     fun dropService() {
         val service = live.last()
@@ -475,9 +604,11 @@ private class RvServer {
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path"
+        if (path.endsWith("/ws/chat") && refuseApp) return call.close()
         if (path.endsWith("/ws/chat")) return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
         if (lag > 0) Thread.sleep(lag)
+        var gone = false
         val reply: String? = when {
             path == "/conversations/main" -> """{"id":"c","updated_at":"$opened"}"""
             path == "/conversations/c/messages" -> """{"items":[{"id":"m1","conversation_id":"c","role":"assistant","text":"","task_id":"gp","created_at":"$opened","attachments":[{"id":"f1","name":"바다.png","mime":"image/png","kind":"image","size":1,"width":600,"height":400}],"answered_by_task_id":null}],"next_cursor":null,"newer_cursor":null}"""
@@ -490,7 +621,10 @@ private class RvServer {
                 while (!closed) Thread.sleep(50)
                 null
             }
-            path.startsWith("/browser/handovers/") -> null
+            path.startsWith("/browser/handovers/") -> if (path.split('/')[3] in handovers) null else {
+                gone = true
+                """{"detail":"ended"}"""
+            }
             path == "/vault/logins" -> """{"items":[${logins.values.joinToString(",")}]}"""
             path.startsWith("/vault/logins/") -> {
                 check("direct" in body) { body }
@@ -513,7 +647,7 @@ private class RvServer {
         }
         val answer = reply.orEmpty().toByteArray()
         call.getOutputStream().run {
-            write("HTTP/1.1 ${if (reply == null) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
+            write("HTTP/1.1 ${if (gone) "410 Gone" else if (reply == null) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
         }
         call.close()

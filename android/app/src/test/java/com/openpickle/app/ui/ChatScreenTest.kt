@@ -98,8 +98,11 @@ class ChatScreenTest {
     private var tapped by mutableStateOf<String?>(null)
     private var openTask by mutableStateOf<String?>(null)
     private var openHandover by mutableStateOf<String?>(null)
+    private var openLogin by mutableStateOf<String?>(null)
     /** 채팅이 가려졌는지 화면이 알린 것을 온 순서대로 둔다. */
     private val covered = mutableListOf<Boolean>()
+    /** 지금 연 직접 확인과 로그인 카드. */
+    private var openCards = emptySet<String>()
 
     @Before
     fun start() {
@@ -160,7 +163,11 @@ class ChatScreenTest {
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
-                    onCovered = { covered += it },
+                    openLogin = openLogin, onLoginOpened = { openLogin = null },
+                    onCovered = { now, cards ->
+                        covered += now
+                        openCards = cards
+                    },
                 )
             }
         }
@@ -874,6 +881,7 @@ class ChatScreenTest {
         waitFor("직접 확인 카드") { "직접 하기" in shown() }
         press("직접 하기")
         waitFor("넘겨받은 화면") { covered.last() }
+        assertEquals(setOf("h1"), openCards)
     }
 
     @Test
@@ -884,6 +892,51 @@ class ChatScreenTest {
         assertEquals(listOf(false), covered)
         press("로그인 적기")
         waitFor("로그인 시트") { covered.last() }
+        assertEquals(setOf("l1"), openCards)
+    }
+
+    private fun pressInSheet(label: String) {
+        ShadowDialog.getLatestDialog().window!!.decorView.compose()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .first { label in it.words() }.config[SemanticsActions.OnClick].action!!()
+        frames(10)
+    }
+
+    @Test
+    fun `보내는 중인 로그인 시트는 다른 로그인 알림을 눌러도 두고, 끝난 뒤에 그것을 연다`() {
+        open()
+        server.askLogin()
+        server.askLogin("l2")
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { openCards == setOf("l1") }
+        frames(30)
+        server.holdLogin()
+        pressInSheet("저장하지 않고 직접 로그인")
+        openLogin = "l2"
+        waitFor("알림 처리") { openLogin == null }
+        frames(30)
+        assertEquals(setOf("l1"), openCards)
+        server.releaseLogin()
+        waitFor("다음 로그인 시트") { openCards == setOf("l2") }
+    }
+
+    @Test
+    fun `넘겨받은 화면을 보는 중에 다른 직접 확인 알림을 누르면 그 화면을 두고, 닫은 뒤에 연다`() {
+        open()
+        server.handOver()
+        server.handOver(id = "h2")
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { openCards == setOf("h1") }
+        openHandover = "h2"
+        waitFor("알림 처리") { openHandover == null }
+        frames(20)
+        assertEquals(setOf("h1"), openCards)
+        assertTrue(shown().toString(), "이 화면을 닫으면 방금 누른 직접 확인이 열립니다." in shown())
+        press("대화로 돌아가기")
+        waitFor("누른 직접 확인") { openCards == setOf("h2") }
+        press("대화로 돌아가기")
+        waitFor("채팅") { "직접 하기" in shown() && openCards.isEmpty() }
     }
 
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
@@ -1584,6 +1637,28 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `툴이 도는 동안 연결이 여러 번 끊겨도 지금 하는 일이 한 일로 늘지 않는다`() {
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..1))
+        server.step("t9", "웹 검색")
+        server.step("t9", "지도 보기")
+        waitFor("도는 툴") { "지금 지도 보기" in shown() }
+        repeat(3) { cut ->
+            server.disconnect()
+            waitFor("다시 연결 ${cut + 1}") { server.connections == cut + 2 }
+            frames(40)
+            waitFor("이어서 보임 ${cut + 1}") { "실시간 연결됨" in shown() && "지금 지도 보기" in shown() }
+        }
+        press("지금 지도 보기")
+        waitFor("펼침") { "웹 검색" in shown() }
+        assertEquals("펼친 한 일", listOf("웹 검색"), shown().filter { it == "웹 검색" || it == "지도 보기" })
+        server.step("t9", "지도 보기")
+        waitFor("같은 툴을 또 시작함") { shown().count { it == "지도 보기" } == 1 }
+        assertEquals(listOf(sentences(1..1)), answers())
+    }
+
+    @Test
     fun `끊긴 사이 다 쓴 답을 쓰다 만 글로 덮지 않는다`() {
         server.ask("t9", "길게 써 줘", "running")
         open()
@@ -1640,7 +1715,7 @@ class HeldRetriever : ShadowMediaMetadataRetriever() {
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
-private class ChatServer {
+internal class ChatServer {
     private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now(), val files: String = "") {
         @Volatile var answeredBy: String? = null
         fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","attachments":[$files],"answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
@@ -1658,6 +1733,9 @@ private class ChatServer {
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
     private val written = ConcurrentHashMap<String, String>()
+    /** 채팅의 답마다 앱에 보낸 조각과 툴 시작의 수, 지금 도는 툴을 시작할 때 보낸 것. */
+    private val pieces = ConcurrentHashMap<String, Int>()
+    private val doing = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
@@ -1665,6 +1743,7 @@ private class ChatServer {
     @Volatile private var recent: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
+    @Volatile private var login: CountDownLatch? = null
     private val closed = CountDownLatch(1)
     @Volatile private var silent = false
     @Volatile private var gone = false
@@ -1688,6 +1767,7 @@ private class ChatServer {
 
     fun close() {
         closed.countDown()
+        releaseLogin()
         releaseResponse()
         releaseOlder()
         releaseFound()
@@ -1710,6 +1790,8 @@ private class ChatServer {
     fun releaseRecent() { recent?.countDown() }
     fun holdApprovals() { cards = CountDownLatch(1) }
     fun releaseApprovals() { cards?.countDown() }
+    fun holdLogin() { login = CountDownLatch(1) }
+    fun releaseLogin() { login?.countDown() }
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
@@ -1747,11 +1829,14 @@ private class ChatServer {
         run(id)
     }
 
-    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 한다. */
+    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 하고 차례 번호가 없다. */
+    @Synchronized
     fun step(task: String, text: String) {
         jobs.computeIfPresent(task) { _, (title, steps) -> title to steps + text }
-        val conversation = if (task in jobs) "work" else "c"
-        emit("tool.started", """{"conversation_id":"$conversation","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        if (task in jobs) return emit("tool.started", """{"conversation_id":"work","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        val started = """{"conversation_id":"c","task_id":"$task","tool_name":"tool","text":"$text","seq":${pieces.merge(task, 1, Int::plus)}}"""
+        doing[task] = started
+        emit("tool.started", started)
     }
 
     private fun cancel(task: String): String {
@@ -1779,10 +1864,12 @@ private class ChatServer {
     @Synchronized
     fun write(task: String, delta: String) {
         written.merge(task, delta, String::plus)
+        pieces.merge(task, 1, Int::plus)
+        doing -= task
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
     }
 
-    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글을 한 번 보낸다. */
+    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글과 지금 도는 툴을 한 번 보낸다. */
     @Synchronized
     private fun greet(call: Socket) {
         live = call
@@ -1791,6 +1878,7 @@ private class ChatServer {
         emit("session.ready", "{}")
         written.filterKeys { !ended(it) }.forEach { (task, text) ->
             emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$text","replace":true}""")
+            doing[task]?.let { emit("tool.started", it) }
         }
     }
 
@@ -1819,9 +1907,10 @@ private class ChatServer {
         saved += Saved("photo", "assistant", "", "gp", files = photo)
     }
 
-    fun handOver(note: String = "") {
-        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
-        emit("browser.handover.requested", """{"handover":$handovers}""")
+    fun handOver(note: String = "", id: String = "h1") {
+        val handover = """{"id":"$id","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
+        handovers = listOf(handovers, handover).filter { it.isNotEmpty() }.joinToString(",")
+        emit("browser.handover.requested", """{"handover":$handover}""")
     }
 
     fun changeNote(note: String) {
@@ -1829,11 +1918,14 @@ private class ChatServer {
         emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
-    fun askLogin() {
+    fun askLogin(id: String = "l1") {
         check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
-        logins = """{"id":"l1","task_id":"t1","site":"example.com","host":"example.com","status":"waiting","expires_at":"2099-01-01T00:00:00Z"}"""
-        emit("vault.login.requested", """{"login":$logins}""")
+        logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
+        emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
+
+    private fun loginJson(id: String, status: String = "waiting") =
+        """{"id":"$id","task_id":"t1","site":"example.com","host":"example.com","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
 
     fun reject(name: String) {
         approvals -= name
@@ -1916,6 +2008,10 @@ private class ChatServer {
             path == "/files/video" -> VIDEO_FILE
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/vault/logins" -> """{"items":[$logins]}"""
+            path.startsWith("/vault/logins/") -> {
+                login?.await(30, TimeUnit.SECONDS)
+                loginJson(path.split('/')[3], "direct")
+            }
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)
                 """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
