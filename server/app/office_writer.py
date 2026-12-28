@@ -49,6 +49,7 @@ class Run:
     italic: bool = False
     code: bool = False
     link: str = ""
+    font: str = ""
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ def read_blocks(html: str) -> list[Block]:
             box = "☐" if " " in (checked[1] or "") or checked[2] == "☐" else "☑"
             runs = (replace(runs[0], text=runs[0].text[checked.end() :]), *runs[1:])
             if look.order:
-                runs, box = (Run(f"{box} "), *runs), ""
+                runs, box = (Run(f"{box} ", font=BOX_FONT), *runs), ""
         # 파워포인트는 0 부터 세지 못하고, 같은 번호를 거듭 적으면 이어서 세고, 글이 없는 줄에는 번호를 보이지 않는다.
         if look.order and (look.order[1] in (0, last) or not runs):
             box = f"{look.order[1]}{')' if look.paren else '.'}"
@@ -458,6 +459,8 @@ def _write_word(paragraph: Any, runs: Sequence[Run], size: float = 0, bold: bool
             written.font.size = Pt(size)
         if run.code:
             _use_font(written, CODE_FONT, korean=FONT)
+        if run.font:
+            _use_font(written, run.font)
         if run.link:
             written.font.underline = True
             link = _w("hyperlink")
@@ -861,6 +864,8 @@ def _fill(shape: Any, blocks: Sequence[Block], size: float, top: float, height: 
             # 1 부터 세는 첫 목록은 번호를 맡겨 두어 줄을 더하면 따라 바뀐다. 앞 장에서 이어지는 목록 같은 것은 줄마다
             # 번호를 정한다. 첫 번호만 적으면 리브레오피스가 모든 줄에 그 번호를 쓴다.
             own = "" if follows and next(iter(counted)) == which else f' startAt="{now}"'
+            # 정하지 않으면 번호가 첫 글자의 글꼴을 따라, 네모가 앞에 있는 줄만 다르게 보인다.
+            look.append(parse_xml(f'<a:buFont {_NAMES} typeface="{FONT}"/>'))
             mark = f'<a:buAutoNum {{}} type="arabic{"ParenR" if block.paren else "Period"}"{own}/>'
         else:
             look.append(parse_xml(f'<a:buFont {_NAMES} typeface="Arial"/>'))
@@ -884,8 +889,11 @@ def _write_slide(paragraph: Any, runs: Sequence[Run], size: float, color: str = 
             written._r.get_or_add_rPr().set("lang", "ko-KR")
             if color:
                 font.color.rgb = Color.from_string(color)
-            if run.code:
-                font.name = CODE_FONT
+            if run.code or run.font:
+                font.name = run.font or CODE_FONT
+            if run.font:
+                # 이것까지 적어야 한글이 든 글에서도 그 글꼴로 보인다.
+                font._rPr.find(pqn("a:latin")).addnext(parse_xml(f'<a:ea {_NAMES} typeface="{run.font}"/>'))
             if run.link:
                 written.hyperlink.address = run.link
 

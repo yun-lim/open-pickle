@@ -431,6 +431,17 @@ async def test_slide_numbers_stay_in_the_range_the_format_allows():
     assert starts == [1, 999]
 
 
+async def test_boxes_after_a_number_are_drawn_in_a_font_that_has_them():
+    # 글꼴을 정하지 않으면 색이 든 그림 글자로 보이는 곳이 있다.
+    paragraph = (await word("1. [x] 계약")).paragraphs[0]
+    assert [(run.text, run.font.name) for run in paragraph.runs] == [("☑ ", "Segoe UI Symbol"), ("계약", None)]
+    (slide,) = await slides("## 가\n\n1. [ ] 잔금")
+    (box, said) = slide.placeholders[1].text_frame.paragraphs[0].runs
+    assert (box.text, said.text) == ("☐ ", "잔금") and said.font.name is None
+    found = re.findall(r'<a:(latin|ea|buFont) typeface="([^"]+)"', slide.part.blob.decode())
+    assert found == [("buFont", "맑은 고딕"), ("latin", "Segoe UI Symbol"), ("ea", "Segoe UI Symbol")]
+
+
 async def test_only_web_mail_and_phone_addresses_become_links():
     good = ["https://a.com/x", "HTTP://b.com", "mailto:a@b.com", "tel:010-0000-0000"]
     bad = ["//evil.example/x", "smb://evil/x", "file:///c:/x", "search-ms:query=x", "보고서.docx", "https:/\\evil/x"]
@@ -489,8 +500,9 @@ async def test_a_file_that_lost_a_word_or_a_number_is_not_given(monkeypatch, nam
         "> 1. [X] 하나\n>    - [ ] 둘\n\n1. 가\n1. 나\n\n메모: 다",
         "**굵**은 *기울*임 a\\_b C:\\temp 1~3일 ~~지움~~",
         "제목 #1\n===\n\n### 꼬리 ###\n\n가  \n나\\\n다",
+        "가\n\n메모: 나\n\n메모: 다",
         "가" * 9000 + " 끝 7",
-        "```\n" + "가나다 12 " * 1500 + "\n```",
+        "```\n" + "123456789 " * 1200 + "\n```",
         # 읽은 글을 그대로 옮기면 쪽의 표시도 따라온다.
         "[슬라이드 1]\n\n가\n\n[슬라이드 2]\n\n나",
     ],
