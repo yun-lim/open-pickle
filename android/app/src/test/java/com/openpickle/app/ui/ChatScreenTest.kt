@@ -185,7 +185,9 @@ class ChatScreenTest {
         send("표 찾아 줘")
         server.fail("t1")
         server.disconnect()
-        waitFor("다시 연결") { server.log.count { it == "GET /conversations/c/messages" } >= 2 }
+        // 다시 연결하면서 상태를 물을 때는 아직 어느 말풍선의 태스크인지 모른다.
+        waitFor("다시 연결") { "GET /tasks/t1" in server.log }
+        frames(30)
         server.releaseResponse()
         waitFor("실패를 보임") { "답을 끝내지 못했습니다." in shown() }
         assertEquals(0, preparing())
