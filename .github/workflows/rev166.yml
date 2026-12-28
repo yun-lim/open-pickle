@@ -19,7 +19,8 @@ jobs:
       - run: |
           git fetch -q origin "$(cat rev166/HEAD)"
           git rm -rq android && git checkout -q "$(cat rev166/HEAD)" -- android
-          if [ "${{ matrix.code }}" = base ]; then git rm -rq android/app/src/main && git checkout -q "$(cat rev166/BASE)" -- android/app/src/main; fi
+          if [ "${{ matrix.code }}" = base ]; then git rm -rqf android/app/src/main; git checkout -q "$(cat rev166/BASE)" -- android/app/src/main; fi
+          echo "#### 코드 ${{ matrix.code }}: UNANSWERED_LIMIT $(grep -c UNANSWERED_LIMIT android/app/src/main/java/com/openpickle/app/ui/LiveAnswer.kt)"
           rm -f android/app/src/test/java/com/openpickle/app/ui/LiveBubbleTest.kt
           cp rev166/Rev166Test.kt android/app/src/test/java/com/openpickle/app/ui/
           mkdir -p android/app/build/robolectric-android && cd android/app/build/robolectric-android

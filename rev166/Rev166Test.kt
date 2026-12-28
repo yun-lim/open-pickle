@@ -139,6 +139,10 @@ class Rev166Test {
     private fun live() = rows().filter { it.startsWith(PREPARING) || it.startsWith("지금 ") || it.startsWith("승인을 기다리고") }
     private fun wrong() = rows().count { "오류" in it || "끝내지 못했습니다" in it }
     private fun y(word: String) = nodes().firstOrNull { node -> node.words().any { it.startsWith(word) } }?.boundsInRoot?.top?.toInt()
+    /** 목록의 위 끝에서 잰 자리. 연결 상태 줄이 생기면 목록 전체가 내려가므로 뺀다. */
+    private fun inList(word: String) = y(word)?.minus(nodes().first { it.config.getOrNull(SemanticsActions.ScrollToIndex) != null }.boundsInRoot.top.toInt())
+    /** 다시 묻는 3초는 실제 시간이다. */
+    private fun real(millis: Long) { val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis); while (System.nanoTime() < end) frames(1) }
     private fun asks() = server.log.filter { it.startsWith("GET /tasks/") }.map { it.removePrefix("GET /tasks/") }
     private fun old(count: Int) = server.fill(count) { "글 $it" to "g${it / 2}" }
     private fun reconnect() {
@@ -167,15 +171,15 @@ class Rev166Test {
         val first = rows(); say("새로 열기: 틀린 줄 ${wrong()}, 진행 ${live()}, 물은 것 ${asks()}, 끝 ${first.takeLast(9)}")
         repeat(3) { reconnect(); frames(300); say("다시 연결 ${it + 1}: 줄이 같음 ${rows() == first}, 틀린 줄 ${wrong()}, 물은 수 ${asks().size}") }
         repeat(2) { leaveAndReturn(); frames(300); say("나갔다 돌아옴 ${it + 1}: 줄이 같음 ${rows() == first}, 틀린 줄 ${wrong()}, 물은 수 ${asks().size}") }
-        server.refuseTasks(100); reconnect(); frames(700); say("계속 500: 줄이 같음 ${rows() == first}, 틀린 줄 ${wrong()}, 물은 수 ${asks().size}")
+        server.refuseTasks(100); reconnect(); real(11_000); say("계속 500: 줄이 같음 ${rows() == first}, 틀린 줄 ${wrong()}, 물은 수 ${asks().size}")
     }
 
     @Test fun a2_reading() {
         old(40); failures(true); open(); frames(200)
         waitFor("위로") { nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.ScrollBy) }.action!!(0f, -400f); frames(40); "글 20" in shown() && (y("글 20") ?: 0) > 600 }
-        val before = y("글 20"); val spots = linkedSetOf<Int?>()
-        fun watch(count: Int) = repeat(count) { frames(1); spots += y("글 20") }
-        repeat(2) { val n = server.connections; server.disconnect(); waitFor("다시") { spots += y("글 20"); server.connections > n && "실시간 연결됨" in shown() }; watch(300) }
+        val before = inList("글 20"); val spots = linkedSetOf<Int?>()
+        fun watch(count: Int) = repeat(count) { frames(1); spots += inList("글 20") }
+        repeat(2) { val n = server.connections; server.disconnect(); waitFor("다시") { spots += inList("글 20"); server.connections > n && "실시간 연결됨" in shown() }; watch(300) }
         repeat(2) { leaveAndReturn(); watch(200) }
         server.answer("run", "도는 답"); watch(100)
         say("읽던 글의 자리: 처음 $before, 그 뒤 $spots")
@@ -199,23 +203,23 @@ class Rev166Test {
     }
 
     @Test fun b1_answeredMeanwhile() {
-        waitingAgain(true, 1); server.answer("n1", "앞 답"); frames(400)
+        waitingAgain(true, 1); server.answer("n1", "앞 답"); real(8_000)
         say("기다리는 사이 답이 옴: 진행 ${live()}, 답 ${rows().count { it == "앞 답" }}, 물은 수 ${asks().size}")
     }
     @Test fun b2_failedMeanwhile() {
-        waitingAgain(true, 1); server.error("n1", "까닭"); server.fail("n1"); frames(400)
+        waitingAgain(true, 1); server.error("n1", "까닭"); server.fail("n1"); real(8_000)
         say("기다리는 사이 실패: 진행 ${live()}, 틀린 줄 ${wrong()}, 물은 수 ${asks().size}")
     }
     @Test fun b3_reconnectMeanwhile() {
         waitingAgain(true, 1000)
         repeat(3) { reconnect(); frames(30); leaveAndReturn(); frames(30) }
-        val now = asks().size; frames(900); say("기다리는 사이 다시 끊기고 나갔다 옴: 물은 수 $now 에서 ${asks().size}, 진행 ${live()}")
+        val now = asks().size; real(14_000); say("기다리는 사이 다시 끊기고 나갔다 옴: 물은 수 $now 에서 ${asks().size}, 진행 ${live()}")
         server.refuseTasks(0); reconnect(); frames(300); say("  서버가 나은 뒤: 진행 ${live()}"); server.answer("n1", "앞 답"); frames(300); say("  답이 온 뒤: 진행 ${live()}, 답 ${rows().count { it == "앞 답" }}")
     }
     private fun newQuestion(known: Boolean) {
         waitingAgain(known, 1); val task = if (known) "n1" else "run"; val next = if (known) "n2" else "n1"
         server.holdResponse(); server.loseEvents(); send("새 질문"); frames(20); say("새 질문을 보냄(앞 질문을 ${if (known) "앎" else "모름"}): 진행 ${live()}")
-        frames(300); say("  다시 물은 뒤: 진행 ${live()}, 물은 것 ${asks()}")
+        real(4_500); say("  다시 물은 뒤: 진행 ${live()}, 물은 것 ${asks()}")
         server.hear(); server.tool(task, "앞 질문의 일"); frames(30); say("  앞 질문의 일이 옴: 진행 ${live()}")
         server.tool(next, "새 질문의 일"); frames(30); say("  새 질문의 일이 옴: 진행 ${live()}")
         server.releaseResponse(); accepted(); frames(60); say("  응답이 옴: 진행 ${live()}")
@@ -228,7 +232,7 @@ class Rev166Test {
     private fun stale(what: String, known: Boolean = true, act: (String) -> Unit) {
         waitingAgain(known, 1); val task = if (known) "n1" else "run"; val hold = CountDownLatch(1); server.held[task] = hold; val before = asks().size
         waitFor("다시 물음") { asks().size > before }; Thread.sleep(50)
-        act(task); frames(40); server.held.remove(task); hold.countDown(); frames(400)
+        act(task); frames(40); server.held.remove(task); hold.countDown(); real(5_000)
         say("$what(${if (known) "앎" else "모름"}): 진행 ${live()}, 틀린 줄 ${wrong()}, 물은 수 ${asks().size}, 끝 ${rows().takeLast(4)}")
     }
     @Test fun c1_answered() = stale("묻는 사이 답이 끝남") { server.answer(it, "앞 답") }
@@ -254,12 +258,12 @@ class Rev166Test {
         server.ask("bad", "안 된 질문", "failed")
         server.ask("r1", "표 찾아 줘", "running"); server.ask("r2", "두 사람이야", "completed"); server.merge("r2", "r1", told = false, ended = false)
         server.ask("ok", "날씨는?", "completed"); server.save("ok", "맑습니다."); server.card("m1"); server.taskDelay = 150
-        val spots = linkedMapOf<Int, Int>(); val api = RuntimeApiClient(server.url, "fixture-token"); val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
+        val spots = linkedMapOf<Int, Int>(); val moves = mutableListOf<Pair<String, Int>>(); val api = RuntimeApiClient(server.url, "fixture-token"); val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
         activity.get().setContent { OpenPickleTheme { ChatScreen(api, handovers, {}) } }
-        repeat(700) { frames(1); y("승인 필요")?.let { spot -> spots.merge(spot, 1, Int::plus) } }
+        repeat(700) { frames(1); y("승인 필요")?.let { spot -> spots.merge(spot, 1, Int::plus); if (moves.lastOrNull()?.second != spot) moves += server.log.last() to spot } }
         say("지난 글 $count 개, 합쳐진 말과 승인: 진행 ${live()}, 물은 것 ${asks()}, 카드의 자리(프레임 수) $spots, 인용 ${rows().filter { it.startsWith("인용") }}")
         picture("merged-$count")
-        server.approve("m1"); frames(60); say("  승인한 뒤: 진행 ${live()}")
+        say("  카드의 자리 차례 $moves"); server.approve("m1"); frames(60); say("  승인한 뒤: 진행 ${live()}")
         server.answer("m1", "보냈습니다."); server.answer("r1", "표를 찾았습니다."); frames(200); say("  둘 다 답함: 진행 ${live()}, 틀린 줄 ${wrong()}, 끝 ${rows().takeLast(9)}")
         val last = rows(); reconnect(); frames(300); say("  다시 연결: 줄이 같음 ${rows() == last}, 물은 것 ${asks()}")
     }
@@ -274,13 +278,13 @@ class Rev166Test {
         val start = System.nanoTime(); fun passed() = (System.nanoTime() - start) / 1_000_000
         server.write("run", "쓰는 글"); server.card("run", tell = true)
         waitFor("글") { rows().any { "쓰는 글" in it } }; val text = passed(); val asked = asks().size
-        waitFor("카드") { "승인 필요" in shown() }
+        waitFor("카드") { y("승인 필요") != null }
         say("태스크 하나에 1초 걸리는 서버: 글이 보이기까지 ${text}ms(물은 수 $asked), 카드까지 ${passed()}ms")
     }
 
     private fun letters(scale: Float) {
         RuntimeEnvironment.setFontScale(scale)
-        activity.close(); activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        activity.close(); ShadowChoreographer.setPaused(false); activity = Robolectric.buildActivity(ComponentActivity::class.java).setup(); ShadowChoreographer.setPaused(true); ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME))
         old(2); server.ask("m1", "메일 보내 줘", "waiting_approval"); server.ask("r0", "일정 정리해 줘", "running"); server.ask("r1", "표 찾아 줘", "running"); server.card("m1")
         open(); frames(100); server.tool("r1", "웹페이지 읽기 · www.library.example.co.kr/timetable"); frames(100)
         nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.ScrollBy) }.action!!(0f, -500f); frames(60)
