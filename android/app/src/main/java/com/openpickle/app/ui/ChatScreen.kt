@@ -35,6 +35,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -68,6 +72,7 @@ import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -143,6 +148,8 @@ internal fun ChatScreen(
     var input by rememberSaveable { mutableStateOf("") }
     var replyingTo by rememberSaveable(stateSaver = QuoteSaver) { mutableStateOf(null) }
     var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
+    /** 고른 파일을 올리는 일. 그 파일을 빼면 그만둔다. */
+    val uploads = remember { mutableMapOf<Long, Job>() }
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
     // 가로로 돌려 보아도 닫히지 않는다.
@@ -194,6 +201,8 @@ internal fun ChatScreen(
     var sessions by remember { mutableStateOf(0) }
 
     var followLatest by remember { mutableStateOf(true) }
+    // 승인 목록보다 먼저 보인 답. 늦게 온 카드가 목록을 데려가면 이 답으로 되돌린다. 사용자가 다른 데로 가면 비운다.
+    var returnTo by remember { mutableStateOf<ChatBubble?>(null) }
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
     var answerWhenSent by remember { mutableStateOf<String?>(null) }
     val approvalInView = remember { ApprovalInView() }
@@ -206,6 +215,28 @@ internal fun ChatScreen(
                 answerWhenSent = null
             } else if (listState.layoutInfo.totalItemsCount > 0) {
                 followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+            }
+        }
+    }
+    // 말풍선 안의 밀리는 목록(지금까지 한 일)에서 시작한 끌기는, 남은 만큼 채팅을 옮기지만 isScrollInProgress 를 바꾸지 않는다.
+    val dragged = remember(listState) {
+        object : NestedScrollConnection {
+            var before = 0 to 0
+            fun place() = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                before = place()
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
+                if (place() != before && !listState.isScrollInProgress) {
+                    returnTo = null
+                    answerWhenSent = null
+                    followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+                }
+                return Offset.Zero
             }
         }
     }
@@ -227,7 +258,7 @@ internal fun ChatScreen(
     fun showCard(id: String) {
         val key = "$APPROVAL_KEY$id"
         val index = rowIndex(key)
-        approvalInView.wanted = key
+        approvalInView.want(key, listState.layoutInfo)
         if (index >= 0) listState.requestScrollToItem(index)
     }
 
@@ -259,7 +290,12 @@ internal fun ChatScreen(
     SideEffect {
         if (drawn[0] !== listed && !followLatest) {
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
-            (goingTo[0]?.let { VisibleRow(it, 0) } ?: rowToHold(visible, listState.isScrollInProgress))?.let { row ->
+            // 옮겨 가는 카드도 아직 그려지지 않았으면 번호로만 적혀 있다. 글이 붙으면 그 번호는 다른 글이다.
+            val card = approvalInView.wanted.takeUnless { listState.isScrollInProgress }
+            val row = goingTo[0]?.let { VisibleRow(it, 0) }
+                ?: rowToHold(visible, listState.isScrollInProgress)
+                ?: card?.let { VisibleRow(it, 0) }
+            row?.let {
                 val index = rowIndex(row.key)
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
@@ -486,6 +522,39 @@ internal fun ChatScreen(
         foundId = null
     }
 
+    fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
+
+    suspend fun goToAnswer(answer: ChatBubble) {
+        val index = drawnIndex(answer)
+        val hadCards = shownApprovals.isNotEmpty()
+        followLatest = false
+        approvalInView.leave()
+        // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
+        val before = listState.layoutInfo
+        goingTo[0] = answer.rowKey
+        listState.requestScrollToItem(index)
+        try {
+            snapshotFlow { listState.layoutInfo }.first { it !== before }
+        } finally {
+            goingTo[0] = null
+        }
+        // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
+        val whole = listState.layoutInfo.run {
+            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+        }
+        followLatest = whole && shownApprovals.isEmpty()
+        // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
+        if (whole || !hadCards) followBeforeApproval = whole
+    }
+
+    LaunchedEffect(returnTo) {
+        val answer = returnTo ?: return@LaunchedEffect
+        val moved = snapshotFlow { (listState.isScrollInProgress || finding) to cardsSeen() }
+            .first { (moving, seen) -> moving || seen }.first
+        if (!moved && pendingApprovals.isNotEmpty()) goToAnswer(answer)
+        returnTo = null
+    }
+
     LaunchedEffect(openTask, historyLoaded, online) {
         if (openTask == null || !historyLoaded || !online) return@LaunchedEffect
         fun answer() = bubbles.lastOrNull { !it.fromUser && it.taskId == openTask && !it.preparing }
@@ -504,30 +573,9 @@ internal fun ChatScreen(
         }
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
-            suspend fun go() {
-                val index = drawnIndex(found)
-                // 카드가 있으면 맨 아래는 답이 아니라 카드다.
-                followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
-                approvalInView.leave()
-                // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
-                val before = listState.layoutInfo
-                goingTo[0] = found.rowKey
-                listState.requestScrollToItem(index)
-                try {
-                    snapshotFlow { listState.layoutInfo }.first { it !== before }
-                } finally {
-                    goingTo[0] = null
-                }
-            }
             val early = !cardsSeen()
-            go()
-            if (early) {
-                // 승인 목록이 늦게 와 카드가 목록을 데려가면 답으로 되돌린다. 그사이 손으로 옮기거나 찾기를 열었으면 그대로 둔다.
-                val moved = snapshotFlow { (listState.isScrollInProgress || finding) to cardsSeen() }
-                    .first { (moving, seen) -> moving || seen }.first
-                if (!moved && pendingApprovals.isNotEmpty()) go()
-            }
+            goToAnswer(found)
+            if (early) returnTo = found
         }
         onTaskOpened()
     }
@@ -668,17 +716,22 @@ internal fun ChatScreen(
         fun update(change: (DraftFile) -> DraftFile) {
             drafts = drafts.map { if (it.key == draft.key) change(it) else it }
         }
-        update { it.copy(problem = null) }
-        scope.launch {
+        update { it.copy(progress = "", problem = null) }
+        uploads[draft.key] = scope.launch {
             val name = files.describe(uri).name
             update { it.copy(name = name) }
             try {
-                val file = files.upload(uri)
+                val file = files.upload(uri) { said -> scope.launch { update { it.copy(progress = said) } } }
                 update { it.copy(uploaded = file) }
             } catch (problem: AttachmentProblem) {
                 update { it.copy(problem = problem.message) }
             }
         }
+    }
+
+    fun remove(draft: DraftFile) {
+        uploads.remove(draft.key)?.cancel()
+        drafts = drafts.filter { it.key != draft.key }
     }
 
     fun attach(uris: List<Uri>) {
@@ -760,6 +813,7 @@ internal fun ChatScreen(
         val bubbleId = "u-${nextLocalId++}"
         answerWhenSent = answerInProgress(bubbles)
         bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now(), quoted))
+        returnTo = null
         followLatest = true
         followBeforeApproval = true
         dispatchSend(bubbleId, text, attachments, newClientMessageId(), quoted)
@@ -772,6 +826,7 @@ internal fun ChatScreen(
         failedDraft = null
         answerWhenSent = answerInProgress(bubbles)
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
+        returnTo = null
         followLatest = true
         followBeforeApproval = true
         dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, draft.replyTo)
@@ -919,7 +974,7 @@ internal fun ChatScreen(
                             // 맡긴 일은 따로 만든 대화에서 한다.
                             if (d.taskId != null && (isCurrentConversation(conversationId, d.conversationId) || bubbles.hasJob(d.taskId))) {
                                 val step = ToolProgress(d.toolName, d.text).label
-                                bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step) }
+                                bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step, d.seq) }
                             }
                         }
                 }
@@ -1069,7 +1124,8 @@ internal fun ChatScreen(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .nestedScroll(dragged),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
             if (olderCursor != null) {
@@ -1156,7 +1212,7 @@ internal fun ChatScreen(
                 if (allowed || !voiceInput.available) dictate() else askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
             },
             drafts = if (drafts.isEmpty()) null else ({
-                DraftStrip(drafts, files, onRemove = { drafts = drafts - it }, onRetry = { upload(it) })
+                DraftStrip(drafts, files, onRemove = { remove(it) }, onRetry = { upload(it) })
             }),
         )
     }
@@ -1189,6 +1245,7 @@ internal fun ChatScreen(
     val openSheet = LocalOpenSheet.current
     LaunchedEffect(openTask, openApproval, openHandover, openLogin) {
         if (openTask == null && openApproval == null && openHandover == null && openLogin == null) return@LaunchedEffect
+        returnTo = null
         viewing = null
         finding = false
         showAttach = false

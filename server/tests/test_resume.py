@@ -21,7 +21,7 @@ from app.tools.registry import ToolError
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_background_jobs import START, add_gate, add_tool, messages, offered, say_then_use
+from .test_background_jobs import START, add_gate, add_tool, jobs, messages, offered, say_then_use
 from .test_background_jobs import assistant as with_jobs  # noqa: F401
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, create_schedule, wait_for_schedule
@@ -422,6 +422,44 @@ def test_one_broken_answer_does_not_keep_the_server_from_starting(assistant, mon
     assert wait_for_task(client, task_id, "failed")["error"] == main.INTERRUPTED
 
 
+@pytest.mark.parametrize("broken", ["was_kept", "earlier_work"])
+def test_one_broken_approval_does_not_keep_the_server_from_starting(assistant, monkeypatch, broken):
+    """실행하다 꺼진 승인을 읽지 못하면, 그 일만 됐는지 확인하지 못했다고 알린다."""
+    client, _ = assistant(tool_reply("mail"), text_reply("끝"))
+    counting_tool(client, "mail", risk=RiskLevel.HIGH)
+    task_id = chat(client, "메일 보내 줘")["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    store = client.app.state.runtime.store
+
+    async def cut():
+        await store.decide_approval(approval_id, "approve")
+        await store.start_execution(approval_id)
+
+    async def fail(*args, **kwargs):
+        raise ValueError("깨진 기록")
+
+    client.portal.call(cut)
+    monkeypatch.setattr(main, broken, fail)
+    restart(client)
+    assert "직접 확인해 주세요" in wait_for_task(client, task_id, "failed")["error"]
+    assert client.get(f"/api/v1/approvals/{approval_id}").json()["execution"] == "unknown"
+
+
+def test_one_broken_job_does_not_keep_the_server_from_starting(with_jobs, monkeypatch):  # noqa: F811
+    client, sent, _ = with_jobs([START, tool_reply("slow"), text_reply("끝")], [tool_reply("work")])
+    add_gate(client, "work")
+    ran, _ = add_gate(client)
+
+    async def fail(*args, **kwargs):
+        raise ValueError("깨진 기록")
+
+    monkeypatch.setattr(main, "_stop_job", fail)
+    task_id = cut_off(client, ran, "청소기 비교해 줘")
+    assert wait_for_task(client, task_id, "completed")["result"].startswith("끝")
+    [job] = jobs(client)
+    assert job["status"] == "failed" and job["error"] == main.INTERRUPTED
+
+
 # --- 승인 카드가 떠 있을 때 다시 켠 경우 ---
 
 
@@ -767,3 +805,33 @@ async def _hold_model(runtime):
         yield
 
     runtime.router.stream = stream
+
+
+def test_what_the_user_said_is_known_after_a_restart(assistant):
+    """승인을 기다리다 서버가 다시 켜져도, 부탁한 말을 보고 기억을 고친다."""
+    change = {"content": "사용자는 대전에 산다"}
+
+    class Save:
+        """기억의 id 는 클라이언트를 만든 뒤에야 정해지므로 보낼 때 응답을 만든다."""
+
+        status_code = 200
+
+        @property
+        def content(self):
+            return tool_reply("memory_save", json.dumps(change, ensure_ascii=False)).content
+
+    client, sent = assistant(
+        tool_reply("page"),
+        Save(),
+        text_reply("그대로"),
+        text_reply("기억했습니다"),
+    )
+    add_tool(client, "page", returns_untrusted=True)
+    memory = client.post("/api/v1/memories", json={"content": "사용자는 대구에 산다"}).json()
+    change["memory_id"] = memory["id"]
+    accepted = chat(client, "이거 읽어 줘. 그리고 나 이사했어")
+    waiting = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    restart(client)
+    decide(client, waiting["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert "그리고 나 이사했어" in sent[2]["messages"][1]["content"]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import time
 
 import asyncpg
 import pytest
@@ -281,10 +282,19 @@ def test_words_that_claim_the_whole_video(text):
         "네, 다 보지는 못했습니다.",
         "영상 전체를 보려면 장면을 더 봐야 합니다.",
         "영상에는 사람이 두 명 나옵니다. 문서는 모두 확인했습니다.",
+        "전체 영상 가운데 앞부분을 확인했습니다.",
     ],
 )
 def test_words_that_do_not_claim_the_whole_video(text):
     assert not find_doubts(text, True, KnownAddresses(), partly_seen=True)
+
+
+@pytest.mark.parametrize("letters", ["-", "─", "네 ", "다 ", "전체 영상 "])
+def test_a_long_line_is_checked_quickly(letters):
+    text = (letters * 16_000)[:16_000]
+    began = time.perf_counter()
+    find_doubts(text, True, KnownAddresses(), partly_seen=True)
+    assert time.perf_counter() - began < 0.1
 
 
 def test_a_video_said_during_an_answer_is_seen_by_it(talk):  # noqa: F811

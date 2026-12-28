@@ -22,6 +22,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -287,6 +288,16 @@ class LiveBubbleTest {
         val stop = place("비교 조사 멈추기")
         assertTrue("줄 $stop", place("지금 찾기").right <= stop.left && stop.right <= compose.activity.window.decorView.width)
         assertTrue("한 일 $stop", place("상영 시간표 읽기").top >= stop.bottom)
+    }
+
+    @Test
+    fun `멈춘 뒤에는 잡아 둔 높이를 풀어 빈 줄을 남기지 않는다`() {
+        show()
+        live = live?.start("날씨 조회")?.start("웹 검색")?.copy(open = true); frames(30)
+        val held = below()
+        live = live?.enter(LivePhase.Stopped); frames(60)
+        val last = compose.onNode(hasText("웹 검색")).fetchSemanticsNode().boundsInRoot.bottom
+        assertTrue("$held ${below()} $last", below() < held && with(compose.density) { (below() - last).toDp() } < 16.dp)
     }
 
     @Test

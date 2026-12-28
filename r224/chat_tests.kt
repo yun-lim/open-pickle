@@ -145,5 +145,52 @@
         val first = nodes().first { "한 일 0" in it.words() }
         log("첫 일의 정보", provider?.createAccessibilityNodeInfo(first.id)?.let { "${it.text} ${it.isVisibleToUser}" })
     }
+    @Test fun `r224 p 답을 본 뒤 한 일 위에서 끌어 옮기고 늦은 카드`() {
+        for (outside in listOf(false, true)) {
+            if (outside) { server.reject("메일"); waitFor("카드 끝") { "메일 하기" !in shown() }; frames(60) } else expandJob(40, "웹 검색", "찾기", "표 만들기", "지도 보기")
+            val task = if (outside) "t10" else "t9"
+            server.answer(task, "짧은 답 $task")
+            waitFor("답") { "짧은 답 $task" in shown() }
+            server.loseEvents()
+            server.ask(if (outside) "일정" else "메일")
+            server.holdApprovals()
+            val asked = server.log.count { it == "GET /approvals" }
+            server.disconnect()
+            openTask = task
+            waitFor("답으로 감") { server.log.count { it == "GET /approvals" } > asked && openTask == null }
+            frames(40)
+            val stop = stopBox()
+            log("늦은 카드", if (outside) "밖에서" else "한 일 위에서", "답을 본 자리", seen())
+            touch224(if (outside || stop == null) 700f else stop.bottom + 40f, 700f, true)
+            log("늦은 카드", "끌어 내린 뒤", seen(), shown().takeLast(8))
+            server.releaseApprovals()
+            waitFor("연결") { "실시간 연결됨" in shown() }
+            for (n in listOf(5, 30, 60)) { frames(n); log("늦은 카드", "카드가 온 뒤 $n", seen(), "승인 ${tops("승인")}", "답 ${tops("짧은 답 $task")}") }
+            if (!outside) server.reject("메일") else server.reject("일정")
+            frames(80); log("늦은 카드", "카드가 끝난 뒤", seen(), "답 ${tops("짧은 답 $task")}")
+        }
+    }
+
+    @Test fun `r224 q 맨 아래로 되돌아온 끌기`() {
+        expandJob(40, "웹 검색", "찾기", "표 만들기")
+        fun end() = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config[SemanticsProperties.VerticalScrollAxisRange].let { "${it.value()}/${it.maxValue()}" }
+        val stop = stopBox()!!
+        log("되돌아옴", "처음", seen(), end())
+        touch224(stop.bottom + 40f, 300f, true); log("되돌아옴", "내린 뒤", seen(), end())
+        touch224(stopBox()!!.bottom + 40f, -500f, true); log("되돌아옴", "한 일 위에서 올린 뒤", seen(), end())
+        for (n in 1..12) { server.answer("z$n", "새 답 $n"); waitFor("$n") { true }; frames(20) }
+        log("되돌아옴", "답 12개 뒤", "새 답 12 ${tops("새 답 12")}", end())
+    }
+
+    @Test fun `r224 r 승인 카드가 있을 때 한 일 위에서 끌고 승인이 끝남`() {
+        expandJob(40, "웹 검색", "찾기", "표 만들기")
+        server.ask("메일"); waitFor("카드") { tops("메일 하기").isNotEmpty() }; frames(60)
+        log("승인 중 끌기", "처음", seen(), "승인 ${tops("승인")}")
+        touch224(stopBox()!!.bottom + 40f, 900f, true)
+        log("승인 중 끌기", "끌어 내린 뒤", seen(), "승인 ${tops("승인")}")
+        server.reject("메일"); waitFor("끝") { "메일 하기" !in shown() }; frames(80)
+        log("승인 중 끌기", "승인이 끝난 뒤", seen())
+        stepIn("새 일"); log("승인 중 끌기", "일이 는 뒤", seen())
+    }
     // ---- review224 end ----
 
