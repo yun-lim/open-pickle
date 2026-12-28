@@ -15,6 +15,7 @@ from functools import partial
 
 from . import sum_check
 from .speech import claims_in_english, in_polite, leaves_unsaid
+from .timed import promises_later
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -442,6 +443,8 @@ class Doubts:
     unsaid: bool = False
     # 때를 정한 알림이나 되풀이되는 일을 시켰는데 예약하지 않았고, 답에서 그것을 알 수 없다.
     unset: bool = False
+    # 쓰면 끝나는 답에, 예약한 것 없이 나중에 알려 주겠다고 한 문장
+    promised: str = ""
 
     def __bool__(self) -> bool:
         return bool(
@@ -455,6 +458,7 @@ class Doubts:
             or self.sums
             or self.unsaid
             or self.unset
+            or self.promised
         )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -493,6 +497,12 @@ class Doubts:
                 f"- 사용자가 시킨 일이 있는데, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 실행되지 않았다. 실행된 "
                 f"툴: {titles}. 할 수 있는 툴이 있으면 지금 부르고, 없으면 하지 못했다고 첫 문장에 밝힌다. 답의 언어와 "
                 "말투는 그대로 둔다. 하지 않았다고 이미 적었거나 사용자에게 물어본 답이면 고칠 것이 없다."
+            )
+        if self.promised:
+            lines.append(
+                f'- 답에 "{self.promised}" 라고 적었지만, 맡긴 일은 이 답으로 끝나 다시 돌지 않고 예약하는 툴도 없다. 그 말을 빼고 '
+                "지금 확인한 것만 적는다. 사용자가 나중이나 되풀이되는 알림을 바랐으면, 예약하지 못했으니 채팅에서 스케줄로 부탁해 "
+                "달라고 첫 문장에 밝힌다. 답의 언어와 말투는 그대로 둔다."
             )
         if self.file_claim:
             others = ["화면의 사진"] * self.pictured + ["내려받은 파일"] * bool(self.downloaded)
@@ -560,6 +570,8 @@ class Doubts:
                 **attached,
             )
             answer = _mark(answer, mark, claims)
+        elif self.promised:
+            warning = NO_ALERT
         elif self.unset or self.unsaid:
             warning = MAYBE_DONE if self.unsure else NO_ALERT if self.unset else NOTHING_DONE
         if self.file_claim:
@@ -657,6 +669,7 @@ def find_doubts(
     ordered: bool | None = None,
     about_words: bool = False,
     alert_left: bool = False,
+    is_last: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
@@ -670,7 +683,8 @@ def find_doubts(
     파일이 없는지이고, 그때는 부탁(asked)이 무엇이었든 받았거나 붙였다는 말을 본다. other_file 은 화면의 사진이나 만든 파일은
     붙어 있는지, user_file 은 사용자가 이번에 파일을 보냈는지이다. ordered 는 바깥을 바꾸는 일을 시켰는지이며 None 이면
     그것으로는 보지 않는다. about_words 는 번역이나 글을 부탁해 답에 적힌 말이 비서가 한 일이 아닌지이다. alert_left 는 때를
-    정한 알림이나 되풀이되는 일을 시켰는데 아직 예약하지 않았는지이다.
+    정한 알림이나 되풀이되는 일을 시켰는데 아직 예약하지 않았는지이다. is_last 는 맡긴 일처럼 이 답을 쓰면 끝나고 예약한 것도
+    없는지이며, 그때는 부탁(alert_left) 대신 나중에 알려 주겠다고 한 말을 본다.
     """
     relays = relays or bool(_searched(looked or ()))
     links: dict[str, None] = {}
@@ -692,8 +706,10 @@ def find_doubts(
     )
     claims_file = partial(_claims_file, **attached)
     claims_received = partial(_claims_received, asked=asked, other_file=other_file, user_file=user_file)
+    promises = partial(promises_later, asked=alert_left) if is_last else lambda _: False
     return Doubts(
-        claim="" if changed else _first(_CODE.sub(" ", answer), claims),
+        claim="" if changed else _first(_CODE.sub(" ", answer), lambda x: claims(x) and not promises(x)),
+        promised=_first(_CODE.sub(" ", answer), promises),
         file_claim=_first(answer, claims_file) if no_file else "",
         fix_claim=_first(answer, _claims_fix) if only_requested else "",
         links=tuple(links),
@@ -706,6 +722,7 @@ def find_doubts(
         is_notice=is_notice,
         unsaid=not (ordered is None or changed or about_words) and leaves_unsaid(answer, ordered),
         unset=alert_left
+        and not is_last
         and leaves_unsaid(answer, True)
         and not ("list_schedules" in (looked or ()) and _ALREADY.search(answer)),
         goes_elsewhere=goes_elsewhere,

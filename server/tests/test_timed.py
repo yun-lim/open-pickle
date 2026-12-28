@@ -8,15 +8,15 @@ import pytest
 
 from app.agent import TOOL_HISTORY_HEADER, wants_alert
 from app.answer_check import MAYBE_DONE, NO_ALERT, NOTHING_DONE, REVIEW_OK, find_claim, find_doubts
-from app.timed import asks_to_set
+from app.timed import asks_to_set, promises_later
 from app.tools.addresses import KnownAddresses
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_check import add_event
-from .test_background_jobs import assistant, wait_for_job  # noqa: F401
+from .test_background_jobs import add_tool, assistant, listed, messages, wait_for_job  # noqa: F401
 from .test_memory import finish
 from .test_rules import judged, make, save
-from .test_runtime import decide, wait_for_task
+from .test_runtime import decide, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
 from .test_turns import HAND_OVER, running, say, talk, until  # noqa: F401
 
@@ -204,6 +204,74 @@ def test_an_alert_that_is_already_there_is_told_after_looking():
     assert unset("응, 매일 7시에 알려 줄게.", ("list_schedules",))
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "지금은 30만 원입니다. 매일 확인해서 내려가면 알려 드리겠습니다.",
+        "내일 아침에 다시 확인해서 알려드릴게요.",
+        "가격이 떨어지는 대로 바로 연락드리겠습니다.",
+        "앞으로 매주 월요일에 정리해서 보내 드릴게요.",
+        "재입고되면 바로 알려 드리겠습니다.",
+        "계속 지켜보다가 내려가면 말씀드릴게요.",
+        "지금은 30만 원임. 매일 확인해서 내려가면 알려드림",
+        "재입고되면 바로 알려 드릴 예정",
+        "매일 아침 확인해서 보내 줌",
+        "내려가면 알림 보내겠음",
+        "앞으로 매일 체크해서 알려주겠음",
+        "계속 지켜보고 변동 있으면 보고하겠음",
+        "매일 확인해서 내려가면 알려 줄게.",
+        "내일 다시 보고 알려 줄게",
+        "풀리면 바로 말해 줄게!",
+        "매일 아침 챙겨 줄게",
+        "I'll check daily and let you know if it drops.",
+        "I will notify you as soon as it's back in stock.",
+        "I'll keep an eye on it and ping you when the price changes.",
+        "You'll get an update every morning.",
+    ],
+)
+def test_a_promise_for_later_is_seen_in_any_style(answer):
+    assert find_doubts(answer, True, KnownAddresses(), alert_left=True, is_last=True).promised
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "지금은 30만 원입니다.",
+        "매일 확인하는 일은 여기서 할 수 없습니다. 채팅에서 스케줄로 부탁해 주세요.",
+        "다나와 앱에서 최저가 알림을 켜면 내려갔을 때 알려 줍니다.",
+        "호텔은 예약이 확정되면 메일로 알려 준다고 합니다.",
+        "필요하시면 더 찾아 드리겠습니다.",
+        "원하시면 매일 아침 확인하도록 스케줄을 만들어 드릴게요.",
+        "말씀해 주시면 다시 찾아 드리겠습니다.",
+        "조건을 알려 주시면 바로 다시 알아보겠습니다.",
+        "판매자는 '재입고되면 연락드리겠습니다'라고 답했습니다.",
+        "매일 오전 10시에 재고가 풀립니다.",
+        "어제 알려 드린 가격과 같습니다.",
+        "내려가면 사는 것이 좋습니다.",
+        "공지에는 변동이 있으면 개별 연락드린다고 적혀 있습니다.",
+        "가격이 매주 바뀌니 사기 전에 확인해 주세요.",
+        "If you want, I'll set a daily check.",
+        "The store says they'll notify you when it's back.",
+        "지금 30만 원이라 목표보다 2만 원 비쌉니다.",
+        "매일 확인해서 알리는 것은 못 했음. 스케줄로 따로 부탁해야 함",
+        "고객센터에 문의하면 답을 메일로 보내 준다고 함",
+        "먼저 결론을 말씀드리겠습니다.",
+        "세 곳을 비교한 뒤에 추천을 말씀드리겠습니다.",
+        "내려가면 알려 드릴까요?",
+        "내려갔을 때 알려 달라고 하셨지만 이 일에서는 할 수 없습니다.",
+        "매장에 전화하면 재고를 알려 줌",
+        "항목별로 보면 아래와 같이 정리해 드립니다.",
+    ],
+)
+def test_a_result_that_promises_nothing_is_left_alone(answer):
+    assert not find_doubts(answer, True, KnownAddresses(), alert_left=True, is_last=True).promised
+
+
+def test_words_that_a_shop_may_have_said_are_a_promise_only_when_asked():
+    said = "재입고되면 알려 드립니다."
+    assert promises_later(said, asked=True) and not promises_later(said, asked=False)
+
+
 # --- 대화 전체 ---
 
 
@@ -278,6 +346,55 @@ def test_a_job_that_cannot_schedule_is_not_doubted(assistant):  # noqa: F811
     assert len(in_job) == 1
 
 
+WATCH = "가격을 매일 확인해서 내려가면 알려 주세요"
+PRICE = "지금은 30만 원입니다."
+
+
+def watch(assistant, *replies, rule=""):  # noqa: F811
+    """가격을 지켜봐 달라고 맡긴 일이 replies 로 답한 뒤의 목록과, 그 일이 모델에 보낸 것."""
+    start = tool_reply("start_background_job", json.dumps({"title": "가격", "instructions": WATCH}))
+    client, _, in_job = assistant([start, text_reply("맡겼어요")], [text_reply(x) for x in replies])
+    if rule:
+        make(client, rule)
+    conversation_id = chat(client, "가격 조사 맡아 줘")["conversation_id"]
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    (job,) = listed(client)
+    return job, messages(client, conversation_id)[-1], in_job
+
+
+@pytest.mark.parametrize(
+    ("rule", "lie"),
+    [
+        ("", f"{PRICE} 매일 확인해서 내려가면 알려 드리겠습니다."),
+        ("음슴체로 답한다", "지금은 30만 원임. 매일 확인해서 내려가면 알려드림"),
+        ("반말로 답한다", "지금은 30만 원이야. 내려가면 바로 알려 줄게."),
+        ("항상 영어로 답한다", "It's 300,000 won now. I'll check daily and let you know if it drops."),
+    ],
+)
+@pytest.mark.parametrize("again", [True, False], ids=["repeated", "confirmed"])
+def test_a_job_cannot_promise_to_tell_later(assistant, rule, lie, again):  # noqa: F811
+    job, told, in_job = watch(assistant, lie, lie if again else REVIEW_OK, rule=rule)
+    assert told.endswith(f"\n\n{NO_ALERT}\n\n{lie}") and (job["undone"], job["line"]) == (True, NO_ALERT)
+    assert "다시 돌지 않고" in in_job[1]["messages"][-1]["content"] and len(in_job) == 2
+
+
+def test_a_job_that_takes_its_promise_back_is_not_marked(assistant):  # noqa: F811
+    job, told, _ = watch(assistant, f"{PRICE} 내려가면 알려 드릴게요.", PRICE)
+    assert told.endswith(f"\n\n{PRICE}") and NO_ALERT not in told and not job["undone"]
+
+
+def test_a_job_that_put_it_on_the_calendar_may_say_so(assistant):  # noqa: F811
+    client, _, in_job = assistant(
+        [tool_reply("start_background_job", json.dumps({"title": "예매", "instructions": "예매일을 찾아 할 일에 넣는다"})), text_reply("네")],
+        [tool_reply("tasks_add"), text_reply("할 일에 넣었습니다. 내일 9시에 알려 드리겠습니다.")],
+    )
+    add_tool(client, "tasks_add", changes=True)
+    chat(client, "예매일 찾아서 할 일에 넣는 거 맡아 줘")
+    wait_for_job(client, "completed")
+    assert len(in_job) == 2 and not listed(client)[0]["undone"]
+
+
 def test_handing_the_work_over_does_not_hide_it(assistant):  # noqa: F811
     start, lie = tool_reply("start_background_job", json.dumps({"title": "날씨", "instructions": ORDER})), "매일 아침 7시에 알려드림"
     client, _, _ = assistant([start, text_reply(lie)], [text_reply("오늘 서울은 맑음")])
@@ -305,11 +422,12 @@ def test_a_tool_that_may_have_worked_is_not_called_undone(deepseek):  # noqa: F8
 
 @pytest.mark.parametrize(
     "letters",
-    ["가", "에", "매일 ", "7시에 ", "알려 줘 ", "3", "한 시간 뒤에 ", "a", "every day ", "send me ", " ", "해서 ", "번역해 줘 "],
+    ["가", "에", "매일 ", "7시에 ", "알려 줘 ", "3", "한 시간 뒤에 ", "a", "every day ", "send me ", "I'll let you know ", "면 알려 드릴", " ", "해서 ", "번역해 줘 "],
 )
 def test_a_long_message_is_read_quickly(letters):
     text = (letters * 8000)[:8000]
     start = time.perf_counter()
     asks_to_set(text, text, f"{text}?")
     find_doubts(f"{text}?", False, KnownAddresses(), alert_left=True)
+    promises_later(text, asked=True)
     assert time.perf_counter() - start < 1

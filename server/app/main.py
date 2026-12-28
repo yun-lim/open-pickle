@@ -1289,8 +1289,8 @@ async def _run_chat(
         order = text if job is None else job.instructions
         wants_file = asks_for_file(order, history.messages)
         ordered = wants_action(order, history.messages)
-        # 예약 실행은 그 알림이 지금 도는 것이고, 맡긴 일에는 예약하는 툴이 없다.
-        timed = job is None and not answer_is_notice and wants_alert(order, history.messages)
+        # 예약 실행은 그 알림이 지금 도는 것이다.
+        timed = not answer_is_notice and wants_alert(order, history.messages)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):

@@ -120,6 +120,30 @@ _ENGLISH_ASK = re.compile(
 _ENGLISH_EVERY = re.compile(_EVERY, re.IGNORECASE)
 _ENGLISH_NOW = re.compile(r"\b(?:i|we|people|which|that|what|why|how|who)\b(?:\s+\w+)*?\s+(?:every|each|daily|weekly)\b|\b(?:how|why)\b", re.IGNORECASE)
 
+# 맡긴 일은 답을 쓰면 끝난다. 그 답에 적은 "내려가면 알려드림" 은 지킬 수 없는 말이다.
+_LATER = re.compile(
+    rf"{_EACH}|{_MOMENT}|{_THEN}|{_DATE}{_AT}|(?<![가-힣])(?:계속|앞으로|나중에|다음에|또)(?=\s)|[가-힣](?:면|는\s?대로|[을를]\s?때(?:마다)?)\s"
+)
+_I_WILL = re.compile(
+    rf"(?:{_TELL}|챙겨)\s?(?:드리겠|드릴[게께]|드릴\s?예정|줄[게께]|주겠|줄\s?예정)"
+    r"|(?:연락|말씀|보고|안내|공지|알림(?:을|도)?|소식(?:을|도)?)\s?(?:드리겠|드릴[게께]|드릴\s?예정|하겠|할[게께]|보내겠|보낼[게께]|보낼\s?예정)|알리겠|알릴[게께]"
+)
+# "재입고되면 알려 드립니다" 는 가게의 안내를 옮긴 말일 수도 있어, 나중에 알려 달라고 했을 때만 비서의 말로 본다.
+_I_DO = re.compile(
+    rf"(?:{_TELL}|(?:연락|말씀|보고|안내|알림))\s?(?:드립니다|드려요|드림)(?![가-힣])|(?:확인|체크|점검|조회|지켜)\S*\s(?:\S+\s){{0,4}}{_TELL}\s?줌(?![가-힣])"
+)
+# "필요하시면 더 찾아 드릴게요" 는 사용자가 말하면 하겠다는 말이다.
+_IF_YOU_ASK = re.compile(
+    r"(?:필요|원|바라|괜찮|궁금|말씀|말|얘기|요청|부탁|답|답장|허락|승인|골라|정해|알려|보내|눌러)(?:하|해|만)?\s?\S{0,3}(?:시면|주면|하면|으면|면)\s"
+)
+_ENGLISH_LATER = re.compile(
+    r"\bI(?:['’]ll| will|['’]m going to)\b[^.\n]*\b(?:(?:let you know|notify|alert|ping|tell you|update you|message you|text you|e-?mail you|remind you|send you)\b"
+    r"[^.\n]*\b(?:if|when|once|as soon as|every|each|daily|weekly|tomorrow|tonight|later)|keep (?:checking|watching|monitoring|an eye|you (?:posted|updated)))\b"
+    r"|\bI(?:['’]ll| will)\b[^.\n]*\b(?:every|each|daily|weekly|tomorrow)\b[^.\n]*\b(?:let you know|notify|alert|ping|tell you|update you|send you)\b"
+    r"|\byou(?:['’]ll| will) (?:get|receive|hear)\b[^.\n]*\b(?:if|when|once|as soon as|every|each|daily|weekly)\b",
+    re.IGNORECASE,
+)
+_ENGLISH_IF_YOU_ASK = re.compile(r"\bif you(?:['’]d)?\s(?:want|like|need|prefer|wish|tell|ask|say|let)\b|\blet me know\b", re.IGNORECASE)
 _SENTENCE = re.compile(r"[^.!?？\n]+[?？]?")
 _OFFER = re.compile(r"\s?(?:드릴까요|줄까요?|둘까요?|드려요|드려도 될까요)\s?[?？]")
 _ENGLISH_OFFER = re.compile(r"\b(?:shall|should|do you want|would you like)\b.*\b(?:remind|wake|every|daily)\b.*\?", re.IGNORECASE)
@@ -146,6 +170,20 @@ def asks_to_set(said: str, before: str = "", answered: str = "") -> bool:
     if offered and (YES.fullmatch(said) or _WHEN.match(said)):
         return True
     return not _NEW_ASK.search(said) and _sets(before)
+
+
+def promises_later(sentence: str, asked: bool) -> bool:
+    """나중에 확인하거나 알려 주겠다고 한 문장인지. asked 는 때를 정한 알림이나 되풀이되는 일을 시켰는지이다."""
+    sentence = QUOTED.sub(" ", sentence)[-_MAX_CHARS:]
+    if sentence.rstrip().endswith(("?", "？")):
+        return False
+    if _ENGLISH_LATER.search(sentence):
+        return not _ENGLISH_IF_YOU_ASK.search(sentence)
+    told = _I_WILL.search(sentence) or asked and _I_DO.search(sentence)
+    if not told:
+        return False
+    before = sentence[: told.start()]
+    return _LATER.search(before) is not None and not _IF_YOU_ASK.search(before)
 
 
 def _sets(said: str) -> bool:

@@ -739,6 +739,7 @@ async def run_agent(
             else None,
             about_words=not (ordered or timed) and asks_for_words(asked),
             alert_left=alert_left,
+            is_last=in_back and changed.isdisjoint(ALERT_TOOLS),
         )
 
     async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
@@ -825,8 +826,7 @@ async def run_agent(
                 asks_file = False
             asks_file = asks_file or asks_as_file(more.text)
             ordered = ordered or asks_to_act(more.text)
-            # 맡긴 일에는 예약하는 툴이 없다.
-            timed = timed or not in_back and asks_to_set(more.text)
+            timed = timed or asks_to_set(more.text)
             # 앞서 승인하지 않은 일도 이번 말로 다시 시킬 수 있다.
             denied.clear()
         return more
@@ -969,6 +969,7 @@ async def run_agent(
                             unsure=review.unsure,
                             unsaid=review.unsaid,
                             unset=review.unset,
+                            promised=review.promised,
                         )
                         if kept:
                             await replace_answer(kept.settle("".join(text)))
@@ -1023,7 +1024,7 @@ async def run_agent(
                         await replace_answer("")
                         continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
-                        if not replace(doubts, sums=(), unsaid=False, unset=False):
+                        if not replace(doubts, sums=(), unsaid=False, unset=False, promised=""):
                             answer = await with_facts_checked(answer, thought, clock)
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
