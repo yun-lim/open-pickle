@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -108,14 +112,17 @@ class VideoCardTest {
         OpenPickleTheme {
             Column(Modifier.height(600.dp).verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(above.dp))
-                BubbleRow(
-                    ChatBubble("m", false, "만들었습니다", attachments = listOf(video), createdAt = Instant.EPOCH),
-                    files,
-                    onNotice = { notices += it },
-                )
+                Answer(files)
             }
         }
     }
+
+    @Composable
+    private fun Answer(files: AttachmentFiles?) = BubbleRow(
+        ChatBubble("m", false, "만들었습니다", attachments = listOf(video), createdAt = Instant.EPOCH),
+        files,
+        onNotice = { notices += it },
+    )
 
     private fun card() = compose.onNodeWithText(NAME)
 
@@ -161,6 +168,20 @@ class VideoCardTest {
         card().performScrollTo()
         compose.waitUntil(5_000) { files.ready(video, 1_024) != null }
         assertEquals(1, asked.get())
+    }
+
+    @Test
+    fun `대화를 열 때 화면을 잠깐 지나간 영상은 받지 않는다`() {
+        var passing by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { OpenPickleTheme { if (passing) Answer(files) } }
+        compose.mainClock.advanceTimeBy(300)
+        passing = false
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        Thread.sleep(300)
+        assertEquals(0, asked.get())
     }
 
     @Test

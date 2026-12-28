@@ -65,6 +65,7 @@ import com.openpickle.app.data.VIDEO
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -74,6 +75,8 @@ import kotlinx.serialization.json.Json
 private const val SMALL_LONG_SIDE = 512
 private const val LARGE_LONG_SIDE = 1_024
 private const val SAVED = "사진첩에 저장했습니다."
+/** 영상이 화면에 이만큼 머물면 받기 시작한다. */
+private const val STAY_MILLIS = 500L
 
 /** 아직 보내지 않은 파일. [uploaded] 가 있어야 보낼 수 있고, [problem] 은 올리지 못한 이유다. */
 internal data class DraftFile(
@@ -329,8 +332,16 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onNotice: (String?)
     val extras = LocalOpenPickleColors.current
     val opener = rememberOpener(file, files, onNotice)
     val isVideo = file.kind == VIDEO
-    var seen by remember(file.id) { mutableStateOf(false) }
-    val scene = if (isVideo) rememberPicture(file, files, LARGE_LONG_SIDE, wanted = seen) else null
+    var onScreen by remember(file.id) { mutableStateOf(false) }
+    var stayed by remember(file.id) { mutableStateOf(false) }
+    // 목록은 곧 보일 칸도 미리 만들고, 대화를 열 때는 맨 위를 잠깐 그린 뒤 내려간다. 화면에 머문 영상만 받는다.
+    LaunchedEffect(file.id, onScreen) {
+        if (onScreen) {
+            delay(STAY_MILLIS)
+            stayed = true
+        }
+    }
+    val scene = if (isVideo) rememberPicture(file, files, LARGE_LONG_SIDE, wanted = stayed) else null
     val playable = scene != null && !scene.failed
     Column(
         Modifier
@@ -340,10 +351,9 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onNotice: (String?)
             .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
             .openOrReply("열기", onReply) { opener.start(send = false) },
     ) {
-        // 목록은 곧 보일 칸도 미리 만든다. 화면에 나온 영상만 받는다.
         if (playable) FirstScene(
             scene?.image, opener.busy,
-            Modifier.onGloballyPositioned { if (!it.boundsInWindow().isEmpty) seen = true },
+            Modifier.onGloballyPositioned { onScreen = !it.boundsInWindow().isEmpty },
         )
         Row(Modifier.heightIn(min = 56.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!playable) {
