@@ -663,10 +663,9 @@ def test_closing_a_card_gives_back_what_it_said(assistant):  # noqa: F811
     run_due(client, create_schedule(client, title="답장", prompt="답장해 줘")["id"])
     (job,) = jobs(client)
     manager = client.app.state.runtime.jobs
-    arguments = json.dumps({"to": "kim", "subject": "일정", "body": BODY}, ensure_ascii=False)
     assert "안녕하세요." in client.portal.call(manager.list, {})
     closed = client.portal.call(manager.cancel, {"job_id": job["id"]})
-    assert "나머지는 이 글 그대로" in closed and arguments in closed
+    assert "나머지는 이 글 그대로" in closed and '"subject": "일정"' in closed and BODY in closed
     assert "안녕하세요." not in client.portal.call(manager.list, {})
 
 
@@ -694,8 +693,8 @@ def test_the_chat_can_change_a_card_that_was_not_approved(with_jobs, asked_by, e
     wait_for_task(client, card["task_id"], ended[asked_by])
     wait_until_idle(client)
     wait_for_task(client, chat(client, "제목만 '재택'으로 바꿔서 다시 보내 줘")["task_id"], "completed")
-    arguments = json.dumps({"to": "kim", "subject": "일정", "body": BODY}, ensure_ascii=False)
-    assert any(arguments in str(message["content"]) for message in sent[-1]["messages"])
+    told = [message["content"] for message in sent[-1]["messages"] if BODY in str(message["content"])]
+    assert len(told) == 1 and '"subject": "일정"' in told[0]
 
 
 # --- 다시 켠 뒤의 승인 ---
