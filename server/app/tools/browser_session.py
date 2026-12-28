@@ -638,7 +638,7 @@ class BrowserSessions:
             await self._drop(key)
         await asyncio.gather(*self._closing, return_exceptions=True)
 
-    def hide(self, text: str) -> str:
+    def hide_typed(self, text: str) -> str:
         """열어 둔 화면을 넘겨받아 사용자가 적은 글을 가린다."""
         for session in self._sessions.values():
             text = session.hide(text)

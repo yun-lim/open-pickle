@@ -581,7 +581,7 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.improvements = Improvements(
         settings,
         store,
-        lambda text: runtime.browser_sessions.hide(vault.redact(text)),
+        lambda text: runtime.browser_sessions.hide_typed(vault.redact(text)),
         runtime.spawn,
         partial(_update_improvement, runtime),
     )
