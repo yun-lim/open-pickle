@@ -255,6 +255,10 @@ class RuntimeApiClient(
         val arguments: Map<String, JsonElement> = emptyMap(),
         val status: String,
         @SerialName("expires_at") val expiresAt: String,
+        /** 승인받은 일의 결과. 됐는지 서버가 모르면 "unknown" 이다. */
+        val execution: String? = null,
+        /** 그런 일이 됐는지 사용자가 알려 준 것. "done" 이나 "not_done" 이고, 아직이면 null 이다. */
+        val settled: String? = null,
         val card: ApprovalCardDto? = null,
     )
 
@@ -281,6 +285,9 @@ class RuntimeApiClient(
         val decision: String,
         val note: String? = null,
     )
+
+    @Serializable
+    data class ApprovalSettleRequest(val done: Boolean)
 
     @Serializable
     data class ApprovalDecisionResponse(
@@ -386,6 +393,7 @@ class RuntimeApiClient(
         @SerialName("task_id") val taskId: String? = null,
         @SerialName("tool_name") val toolName: String,
         val text: String = "",
+        val seq: Int? = null,
     )
 
     @Serializable
@@ -540,6 +548,16 @@ class RuntimeApiClient(
 
     suspend fun listPendingApprovals(): ApprovalList =
         json.decodeFromString(execute(authed("/api/v1/approvals?status=pending").get().build()))
+
+    /** 됐는지 모르게 끝난 일. 됐는지 이미 알려 준 것도 있다. */
+    suspend fun listUnsureApprovals(): ApprovalList =
+        json.decodeFromString(execute(authed("/api/v1/approvals?execution=unknown").get().build()))
+
+    /** 그 일이 됐는지 알려 준다. 같은 답은 다시 보내도 되고, 이미 다르게 알려 줬으면 409 다. */
+    suspend fun settleApproval(approvalId: String, done: Boolean): ApprovalDto {
+        val body = json.encodeToString(ApprovalSettleRequest(done)).toRequestBody(JSON_MEDIA_TYPE)
+        return json.decodeFromString(execute(authed("/api/v1/approvals/$approvalId/settle").post(body).build()))
+    }
 
     /** A missed or generic-conflict response is never a reason to replay a decision. */
     internal suspend fun resolveApprovalExpiry(approvalId: String, failure: IOException): Boolean {

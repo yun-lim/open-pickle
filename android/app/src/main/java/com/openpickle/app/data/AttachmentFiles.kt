@@ -30,7 +30,10 @@ import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -159,11 +162,11 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
 
     /**
      * 사진은 방향을 바로잡고 줄여 JPEG 으로 올린다. 이때 촬영 위치 같은 사진 정보는 빠진다.
-     * 영상은 장면만 그렇게 올리고, 원본은 이 휴대폰에 둔다.
+     * 영상은 장면만 그렇게 올리고, 원본은 이 휴대폰에 둔다. 오래 걸릴 수 있어 어디까지 했는지 [tell] 로 알린다.
      */
-    suspend fun upload(uri: Uri): FileDto = withContext(Dispatchers.IO) {
+    suspend fun upload(uri: Uri, tell: (String) -> Unit = {}): FileDto = withContext(Dispatchers.IO) {
         val picked = describe(uri)
-        if (picked.video) return@withContext uploadVideo(uri, picked.name)
+        if (picked.video) return@withContext uploadVideo(uri, picked.name, tell)
         val bytes = try {
             if (picked.photo) jpeg(uri) else read(uri)
         } catch (error: AttachmentProblem) {
@@ -180,8 +183,9 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         file
     }
 
-    private suspend fun uploadVideo(uri: Uri, name: String): FileDto {
-        val (duration, scenes) = scenes(uri)
+    private suspend fun uploadVideo(uri: Uri, name: String, tell: (String) -> Unit): FileDto {
+        val (duration, scenes) = scenes(uri, tell)
+        tell("올리는 중")
         val file = sending { api.uploadScenes(name, duration, scenes) }
         scenes.forEachIndexed { number, (_, jpeg) -> keep(place(file, number), jpeg) }
         try {
@@ -193,15 +197,22 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         return file
     }
 
-    /** 영상의 길이와, 고르게 뽑은 장면의 시각과 JPEG. */
-    private fun scenes(uri: Uri): Pair<Int, List<Pair<Int, ByteArray>>> {
+    /** 영상의 길이와, 고르게 뽑은 장면의 시각과 JPEG. 그만두면 뽑던 장면까지만 하고 멈춘다. */
+    private suspend fun scenes(uri: Uri, tell: (String) -> Unit): Pair<Int, List<Pair<Int, ByteArray>>> {
         val reader = MediaMetadataRetriever()
         return try {
             reader.setDataSource(context, uri)
             val duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
-            val scenes = sceneTimes(duration).mapNotNull { at -> reader.scene(at)?.let { at to it.toJpeg(SCENE_QUALITY) } }
+            val times = sceneTimes(duration)
+            val scenes = times.mapIndexedNotNull { number, at ->
+                currentCoroutineContext().ensureActive()
+                tell("장면 ${number + 1}/${times.size}")
+                reader.scene(at)?.let { at to it.toJpeg(SCENE_QUALITY) }
+            }
             if (scenes.isEmpty()) throw IOException()
             duration to scenes
+        } catch (stopped: CancellationException) {
+            throw stopped
         } catch (_: SecurityException) {
             throw AttachmentProblem("영상을 다시 골라 주세요")
         } catch (_: IOException) {

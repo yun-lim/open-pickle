@@ -13,6 +13,8 @@ internal data class LiveAnswer(
     val phase: LivePhase = LivePhase.Working,
     /** 지금 하는 일. 모델이 생각하는 중이면 null 이다. */
     val doing: String? = null,
+    /** 마지막으로 시작했다고 들은 일의 차례 번호. 맡긴 일과 옛 서버의 이벤트에는 없다. */
+    val seq: Int? = null,
     /** 지금까지 한 일. 오래된 순이다. */
     val done: List<String> = emptyList(),
     /** 글이 나오는 중이다. 글이 곧 진행이므로 따로 알리지 않는다. */
@@ -24,7 +26,15 @@ internal data class LiveAnswer(
     /** 사용자가 멈추기를 눌렀다. 승인받은 일을 하는 중이면 그 일이 끝나야 멈춘다. */
     val stopping: Boolean = false,
 ) {
-    fun start(step: String) = settle().copy(phase = LivePhase.Working, doing = step)
+    /**
+     * 일을 시작했다. 다시 연결하면 서버가 아직 하는 일을 같은 번호([seq])로 다시 알리므로, 한 일로 옮겨 둔 것을 되돌린다.
+     * 끊긴 답을 서버가 이어서 하면 번호를 1부터 다시 세어 다른 일의 번호가 같을 수 있다.
+     */
+    fun start(step: String, seq: Int? = null): LiveAnswer {
+        val told = settle()
+        val again = seq != null && seq == this.seq && step == told.done.lastOrNull()
+        return told.copy(phase = LivePhase.Working, doing = step, seq = seq, done = if (again) told.done.dropLast(1) else told.done)
+    }
 
     fun type() = settle().copy(phase = LivePhase.Working, typing = true, open = false)
 
@@ -120,6 +130,8 @@ internal fun stopLive(bubbles: List<ChatBubble>, taskId: String, at: Instant): L
 
 /** 실패한 태스크. 기다리던 말풍선이 [error] 로 바뀌고, 쓰던 글이 있으면 그 뒤에 둔다. 같은 태스크의 오류는 하나만 보인다. */
 internal fun failLive(bubbles: List<ChatBubble>, error: ChatBubble): List<ChatBubble> {
+    // 됐는지 모르게 끝난 일은 답에 이미 그렇게 적혀 있다.
+    if (bubbles.any { it.answers(error.taskId) && UNSURE_SAID in it.text }) return dropLive(bubbles, error.taskId!!)
     val told = bubbles.firstOrNull { it.isError && it.answers(error.taskId) }
     if (told != null) return bubbles.map { if (it === told) it.copy(text = error.text) else it }
     val held = bubbles.firstOrNull { it.answers(error.taskId) && it.waiting }

@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_at       TIMESTAMPTZ,
     decision_note    TEXT,
     execution        TEXT,  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    settled          TEXT,  -- 결과를 모르는 일이 됐는지 사용자가 알려 준 것: done, not_done. 다시 해서 됐으면 redone
     card             JSONB  -- 카드에 보인 쉬운 말. 줄을 만들지 못했거나 대화를 지웠으면 NULL
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
@@ -146,6 +147,23 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE INDEX IF NOT EXISTS memories_embedding_idx
     ON memories USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS memories_namespace_idx ON memories (namespace, created_at DESC);
+
+-- 코드를 바꿔야 하는 개선 요청. kind, title, body 만 밖으로 나가고, 어느 말에서 나왔는지(message_id)는 여기에만 둔다.
+-- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
+CREATE TABLE IF NOT EXISTS improvements (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    message_id  TEXT,
+    status      TEXT NOT NULL DEFAULT 'requested',
+    sent_at     TIMESTAMPTZ,
+    note        TEXT NOT NULL DEFAULT '',
+    issue_url   TEXT,
+    pr_url      TEXT,
+    created_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL
+);
 
 -- 감사 로그 (누가/언제/무엇을 승인하고 실행했는지)
 CREATE TABLE IF NOT EXISTS audit_log (

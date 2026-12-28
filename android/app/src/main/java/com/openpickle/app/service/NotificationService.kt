@@ -197,12 +197,6 @@ class NotificationService : Service() {
         notifications.updateConnection(text)
     }
 
-    /** 앱에서 이미 보고 있는 내용이면 알림을 띄우지 않는다. 예약 알림은 늘 띄운다. */
-    private fun onScreen(notice: Notice): Boolean = appVisible && when (notice.kind) {
-        NoticeKind.Approval, NoticeKind.Handover, NoticeKind.Login, NoticeKind.Answer -> true
-        NoticeKind.Reminder -> false
-    }
-
     private fun alarm() = getSystemService(AlarmManager::class.java)
 
     private fun checkIntent(): PendingIntent = PendingIntent.getForegroundService(
@@ -217,9 +211,20 @@ class NotificationService : Service() {
         private const val CONNECTING = "서버에 다시 연결하는 중입니다"
         private const val UNAVAILABLE = "서버에 연결할 수 없습니다. 앱에서 주소와 토큰을 확인하세요"
 
-        /** 채팅 화면이 지금 보이는지. [com.openpickle.app.MainActivity] 가 바꾼다. */
+        /** 채팅이 지금 보이는지. 앱이 열려 있어도 사진이나 시트가 덮고 있으면 거짓이다. [com.openpickle.app.MainActivity] 가 바꾼다. */
         @Volatile
-        var appVisible = false
+        var chatVisible = false
+
+        /** 지금 열어 보고 있는 직접 확인과 로그인 카드의 id. 채팅을 덮고 있어도 그 카드의 알림은 띄우지 않는다. */
+        @Volatile
+        var openCards = emptySet<String>()
+
+        /** 앱에서 이미 보고 있는 내용이면 알림을 띄우지 않는다. 예약 알림은 늘 띄운다. */
+        internal fun onScreen(notice: Notice): Boolean = when (notice.kind) {
+            NoticeKind.Reminder -> false
+            NoticeKind.Handover, NoticeKind.Login -> chatVisible || (notice.handoverId ?: notice.loginId) in openCards
+            NoticeKind.Approval, NoticeKind.Answer -> chatVisible
+        }
 
         /** 설정이 켜져 있으면 시작하고, 꺼져 있으면 실행 중인 서비스를 멈춘다. */
         fun update(context: Context) {

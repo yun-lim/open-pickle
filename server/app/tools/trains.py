@@ -56,6 +56,8 @@ CITIES = {
 OLD_NAMES = {"신경주": "경주", "지제": "평택지제", "판교경기": "판교"}
 KINDS = ("KTX", "SRT", "ITX", "새마을", "무궁화", "누리로")
 DEFAULT_LIMIT, MAX_LIMIT = 5, 20
+# 언제부터 언제까지 떠나는 기차를 물으면 그 사이의 것을 모두 보인다. 가장 많은 서울과 대전 사이가 오전에 67편이다.
+MAX_BETWEEN = 70
 WEEK = "월화수목금토일"
 
 
@@ -124,9 +126,13 @@ def _fare(train: rail.Train) -> str:
 
 def find_trains(
     origin: str, destination: str, *, kind: str = "",
-    leave: datetime | None = None, by: datetime | None = None, now: datetime, limit: int = DEFAULT_LIMIT,
+    leave: datetime | None = None, before: datetime | None = None, by: datetime | None = None,
+    now: datetime, limit: int = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    """두 곳을 한 번에 가는 기차. 없으면 supported=False 와 이유(reason)."""
+    """두 곳을 한 번에 가는 기차. 없으면 supported=False 와 이유(reason).
+
+    before 는 그 전에 떠나는 기차만, by 는 그때까지 닿는 기차만 남긴다.
+    """
     times = rail._times()
     if "SRT" in f"{origin}{destination}".upper():
         kind = "SRT"
@@ -164,6 +170,19 @@ def find_trains(
             f"{others(ends, destination)}갈아타는 길은 directions 를 mode=transit 으로 불러 찾으세요"
         )
 
+    night: list[rail.Train] = []
+    if before is not None:
+        begin = datetime.combine(rail._service_day(before - timedelta(minutes=1)), time(rail._NEW_DAY_HOUR))
+        if leave is None:
+            leave = now.replace(second=0, microsecond=0) if begin <= now < before else begin
+        elif leave >= before:
+            raise ToolError("leave_before 는 leave_at 보다 늦은 시각이어야 합니다")
+        elif leave < begin:
+            if leave.date() != begin.date():
+                raise ToolError("leave_at 과 leave_before 는 같은 날로 적으세요. 여러 날이면 하루씩 나눠 부르세요")
+            night = [train for train in _that_day(stops, begin.date() - timedelta(days=1)) if train.leaves >= leave]
+            night = [train for train in night if _is_kind(kind)(train) and (by is None or train.arrives <= by)]
+            leave = begin
     if leave is None:
         leave = now.replace(second=0, microsecond=0)
         if by is not None and rail._service_day(by) != rail._service_day(leave):
@@ -203,14 +222,33 @@ def find_trains(
                     after = [train for train in _that_day(stops, day + timedelta(days=1)) if _is_kind(kind)(train)]
                     asked_next.update({"asked_kind_next_day": f"{wanted} 첫차: {line(after[0])}"} if after else {})
                 else:
-                    why = f"{wanted} 기차로는 {by:%H:%M} 까지 닿지 못해"
+                    later = next(train for train in asked if train.leaves >= leave)
+                    if before is not None and later.leaves >= before:
+                        why = f"{wanted} 기차는 {clock(before)} 전에 떠나는 것이 없어(그 뒤 첫 기차: {line(later)})"
+                    else:
+                        why = f"{wanted} 기차로는 {by:%H:%M} 까지 닿지 못해"
                 stations = ", ".join(f"{name}역" for name in dict.fromkeys(train.start for train in fits))
                 notes.append(f"{why} 다른 기차를 보임(떠나는 역: {stations})")
             return chosen, fits
         return every, []
 
     what = f"{leave:%H:%M} 뒤" if by is None else f"{by:%H:%M} 까지 도착하는"
-    trains, fits = on(day, lambda train: train.leaves >= leave and (by is None or train.arrives <= by))
+    most = limit
+    if before is not None:
+        since = "" if leave == begin else f"{leave:%H:%M} 뒤 "
+        what = f"{since}{clock(before)} 전에 " + ("떠나는" if by is None else f"떠나 {what}")
+        most = MAX_BETWEEN
+
+    def in_time(train: rail.Train) -> bool:
+        return train.leaves >= leave and (by is None or train.arrives <= by)
+
+    trains, fits = on(day, lambda train: in_time(train) and (before is None or train.leaves < before))
+    if before is not None and not fits:
+        none = f"{what} 기차는 없음"
+        before, most, what = None, limit, "더 늦게 떠나는" if by is None else f"{by:%H:%M} 까지 도착하는"
+        trains, fits = on(day, in_time)
+        if fits:
+            notes.append(f"{none}. 더 늦게 떠나는 기차를 보임")
     late = by is not None and not fits
     if late:
         trains, fits = on(day, lambda train: train.leaves >= leave)
@@ -244,7 +282,7 @@ def find_trains(
     main = Counter(train.start for train in fits).most_common(1)[0][0]
     if marked[goal].start != main:
         marked[f"{main}역에서 {goal}"] = best([train for train in fits if train.start == main])
-    shown = fits[-limit:] if until else fits[:limit]
+    shown = fits[-most:] if until else fits[:most]
     shown = [train for train in fits if train in shown or train in marked.values()]
     usual = Counter((train.start, train.end) for train in trains).most_common(1)[0][0]
 
@@ -287,6 +325,11 @@ def find_trains(
             for train in shown
         ],
         **({"not_shown": len(fits) - len(shown)} if len(fits) > len(shown) else {}),
+        **(
+            {"see_rest": f"나머지는 leave_at 을 {fits[most].leaves:%Y-%m-%dT%H:%M} 로 적어 다시 부르면 보임"}
+            if before is not None and not until and len(fits) > most else {}
+        ),
+        **({"after_midnight": [line(train) for train in night]} if night else {}),
         "first_train": edge("첫차", 0),
         "last_train": edge("막차", -1),
         **({"arrive_note": MIDWAY} if any(train.end != train.last for train in shown) else {}),
@@ -316,9 +359,10 @@ def build_train_tool(*, now: Callable[[], datetime] | None = None) -> Tool:
         limit = arguments.get("limit") or DEFAULT_LIMIT
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
             raise ToolError(f"limit 은 1~{MAX_LIMIT} 사이의 정수여야 합니다")
-        leave, by = (_time_argument(arguments, name) for name in ("leave_at", "arrive_by"))
+        leave, before, by = (_time_argument(arguments, name) for name in ("leave_at", "leave_before", "arrive_by"))
         return json.dumps(
-            find_trains(*names, kind=kind, leave=leave, by=by, now=clock(), limit=limit), ensure_ascii=False
+            find_trains(*names, kind=kind, leave=leave, before=before, by=by, now=clock(), limit=limit),
+            ensure_ascii=False,
         )
 
     return Tool(
@@ -330,8 +374,10 @@ def build_train_tool(*, now: Callable[[], datetime] | None = None) -> Tool:
                 "옛 시간표가 많다. 서버에 든 코레일 시각표에서 그날 다니는 기차만 골라 종류와 번호, 떠나는 시각과 도착 "
                 "시각, 걸리는 시간, 요금을 주고, 가장 먼저 도착하는 것과 걸리는 시간이 가장 짧은 것을 표시한다. '제일 빠른' "
                 "것을 물으면 그 둘을 함께 말한다. 첫차와 막차는 first_train 과 last_train 에 적힌 것만 말하고, 역에 따라 둘이면 "
-                "둘 다 말한다. trains 는 일부라 거기서 막차를 고르지 않는다. 시각과 요금은 결과에 있는 "
-                "것만 적고, '미확인' 은 모른다고 적는다. 빈자리, 지연, 임시열차를 물으면 모른다고 말하고, 확인과 예매는 "
+                "둘 다 말한다. trains 는 일부라 거기서 막차를 고르지 않는다. '오전 기차', '저녁에 가는 기차' 는 떠나는 시각으로 "
+                "보고 leave_at 과 leave_before 로 찾는다. 그러면 그 사이의 기차가 모두 나오니 빼지 말고 적고, 줄여 적으면 몇 편을 "
+                "뺐는지 말한다. after_midnight 는 그날 0시를 넘겨 떠나는 기차라 함께 적는다. 기차 이름, 시각, 요금은 결과에 있는 "
+                "것만 그대로 적고, '미확인' 은 모른다고 적는다. 빈자리, 지연, 임시열차를 물으면 모른다고 말하고, 확인과 예매는 "
                 "book_url 을 눌러 하라고 한다. 그것을 알아보려고 웹에서 찾거나 그 링크와 코레일 사이트를 열지 않는다. "
                 "holiday_note 가 있으면 답의 첫 문장에 그 말을 꼭 적는다. "
                 "srt_note 가 있으면 그 말을 날짜와 함께 먼저 전한다. note 는 빠뜨리지 않고 전한다. 물은 종류가 끝나 다른 "
@@ -362,13 +408,24 @@ def build_train_tool(*, now: Callable[[], datetime] | None = None) -> Tool:
                             "보려면 그날 04:00 을 적는다"
                         ),
                     },
+                    "leave_before": {
+                        "type": "string",
+                        "description": (
+                            "이 시각 전에 떠나는 기차. leave_at 부터 이때까지 떠나는 기차를 모두 보인다. '오전' 이면 leave_at 은 "
+                            "그날 00:00, 이것은 그날 12:00 (예: 2027-01-18T12:00). 떠나는 시각인지 닿는 시각인지 분명하지 "
+                            "않으면 떠나는 시각으로 보고 이것을 쓴다"
+                        ),
+                    },
                     "arrive_by": {
                         "type": "string",
-                        "description": "늦어도 이때까지 도착하는 기차 (예: 2027-01-18T19:00)",
+                        "description": (
+                            "늦어도 이때까지 도착하는 기차 (예: 2027-01-18T19:00). '7시까지 도착' 처럼 닿는 시각을 "
+                            "말했을 때만 적는다"
+                        ),
                     },
                     "limit": {
                         "type": "integer",
-                        "description": f"보여 줄 기차 수. 기본 {DEFAULT_LIMIT}, 최대 {MAX_LIMIT}",
+                        "description": f"보여 줄 기차 수. 기본 {DEFAULT_LIMIT}, 최대 {MAX_LIMIT}. leave_before 를 적으면 쓰지 않는다",
                         "minimum": 1,
                         "maximum": MAX_LIMIT,
                     },
