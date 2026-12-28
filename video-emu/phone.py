@@ -53,6 +53,8 @@ class Phone(smoke.Device):
         return found[1] if found else ""
 
     def push(self, name):
+        # 안드로이드 10 에뮬레이터의 고르는 화면에는 Downloads 만 나온다.
+        if API < 30: self.adb("push", str(HERE / "clips" / f"{name}.mp4"), f"/sdcard/Download/{name}.mp4"); time.sleep(3); return
         self.shell("rm -f /sdcard/Movies/*.mp4"); self.adb("push", str(HERE / "clips" / f"{name}.mp4"), f"/sdcard/Movies/{name}.mp4"); self.scan(name)
 
     def scan(self, name):
@@ -74,11 +76,7 @@ class Phone(smoke.Device):
             self.press("^Video", False); time.sleep(1); self.press("^(Add|Done)", False)
         else:
             if self.box("No items", True):
-                self.press("Show roots"); time.sleep(1); print("roots", self.labels(), flush=True)
-                rows = [self.bounds(n) for n in self.nodes() if n.get("text") == "Videos"]
-                if rows: self.at(max(rows, key=lambda b: b[1]))
-                time.sleep(3); print("videos root", self.labels(), flush=True); self.shot(f"02-{name}-root")
-                if self.box("Movies", True): self.press("Movies"); time.sleep(2); print("folder", self.labels(), flush=True)
+                self.press("Show roots"); time.sleep(1); print("roots", self.labels(), flush=True); self.press("Downloads"); time.sleep(3); print("downloads", self.labels(), flush=True); self.shot(f"02-{name}-root")
             self.press(f"^{name}.mp4", False)
         began = time.monotonic(); uploading = False
         for _ in range(60):
@@ -135,7 +133,7 @@ class Phone(smoke.Device):
         played = re.search(r"length (\d+) at (\d+)", said); self.ok(played and int(played[1]) > 23000 and int(played[2]) > 500, "another app reads and plays the original after a restart", said=said.strip()[-200:])
         self.shell("am", "force-stop", "test.viewer"); time.sleep(1); self.launch(); time.sleep(3)
         if API >= 30: self.shell("rm -f /sdcard/Movies/walk.mp4"); self.scan("walk")
-        else: self.shell("content delete --uri content://media/external/video/media --where \"_display_name='walk.mp4'\""); self.shell("rm -f /sdcard/Movies/walk.mp4")
+        else: self.shell("rm -f /sdcard/Download/walk.mp4")
         self.open("13-scenes"); self.ok(self.box("원본을 열 수 없어"), "without the original the scenes are shown")
         w, h = tuple(map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1]))
         self.shell("input", "swipe", str(w * 4 // 5), str(h // 2), str(w // 5), str(h // 2), "300"); time.sleep(2)

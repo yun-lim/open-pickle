@@ -4,7 +4,9 @@ import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.DialogInterface
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -49,6 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -750,6 +753,17 @@ class ChatScreenTest {
         waitFor("직접 확인 카드") { "대화로 돌아가기" !in shown() && "직접 하기" in shown() }
     }
 
+    @Test
+    fun `찾는 동안 로그인 카드가 오면 알리고 누르면 카드가 보인다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        press("로그인을 기다리는 일이 있습니다")
+        waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
     private fun pressOldWithSlowResponse() {
         fillNumbered()
@@ -788,6 +802,18 @@ class ChatScreenTest {
         assertEquals("최근 글에 머문다", 299, numbered().last().first)
         server.answer("t9", "글 300")
         waitFor("새 답을 따라간다") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `옛 자리를 불러오는 사이 로그인 카드가 오면 옮기지 않고 그 카드를 보인다`() {
+        pressOldWithSlowResponse()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        server.releaseFound()
+        waitFor("찾기를 닫음") { "대화로 돌아가기" !in shown() }
+        frames(60)
+        assertTrue(shown().toString(), "로그인 적기" in shown())
+        assertEquals("최근 글에 머문다", 299, numbered().last().first)
     }
 
     @Test
@@ -1008,11 +1034,32 @@ class ChatScreenTest {
     private val found = (listOf("표를 찾았습니다.") + (1..60).map { "표 $it" }).joinToString("\\n\\n")
 
     /** 찾은 답이 첫 줄부터 보이는지. 카드로 옮겨 갔으면 답의 앞부분이 화면 위로 밀려나 있다. */
+    private fun answerInView() = nodes()
+        .filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
+        .any { it.positionInRoot.y >= it.boundsInRoot.top - 1 }
+
     private fun assertAnswer() {
         waitFor("알림 처리") { openTask == null }
         frames(60)
-        val answer = nodes().filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
-        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
+        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answerInView())
+    }
+
+    /** 손가락으로 목록을 [distance] 만큼 끌어 내린다. */
+    private fun drag(distance: Float) {
+        val view = activity.get().window.decorView
+        val start = SystemClock.uptimeMillis()
+        fun touch(action: Int, moved: Float) = MotionEvent
+            .obtain(start, SystemClock.uptimeMillis(), action, view.width / 2f, view.height / 3f + moved, 0)
+            .let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
+        touch(MotionEvent.ACTION_DOWN, 0f)
+        repeat(10) {
+            frames(1)
+            touch(MotionEvent.ACTION_MOVE, distance * (it + 1) / 10)
+        }
+        // 떼기 전에 멈춰 있어 놓은 뒤에 더 흐르지 않는다.
+        frames(20)
+        touch(MotionEvent.ACTION_UP, distance)
+        frames(30)
     }
 
     /**
@@ -1087,6 +1134,58 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `승인 목록이 늦으면 답으로 먼저 가고, 그사이 손으로 옮긴 자리는 목록이 와도 그대로 둔다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() }
+        drag(400f)
+        // 연결되면 위의 연결 상태 줄이 사라져 목록 전체가 올라가므로, 목록 안의 자리를 견준다.
+        fun place() = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
+            .let { list -> tops("글 7").map { it - list } }
+        val held = place()
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertEquals(held, place())
+    }
+
+    @Test
+    fun `승인 목록이 늦는 사이 옛 글을 찾아갔으면 목록이 와도 답으로 되돌아가지 않는다`() {
+        fillNumbered()
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() }
+        openFind()
+        find("글 60")
+        waitFor("찾은 글") { "글 60" in shown() }
+        press("글 60")
+        waitForChat()
+        server.releaseApprovals()
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse(shown().toString(), answerInView())
+    }
+
+    @Test
+    fun `승인 목록을 읽지 못해도 답 알림을 누르면 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.refuseTasks(100, "/approvals")
+        openTask = "t9"
+        open(wait = false)
+        assertAnswer()
+        assertTrue(shown().toString(), shown().any { "승인 목록 확인 실패" in it })
+    }
+
+    @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
         open()
@@ -1111,6 +1210,10 @@ private class ChatServer {
     private val saved = CopyOnWriteArrayList<Saved>()
     private val approvals = CopyOnWriteArrayList<String>()
     @Volatile private var handovers = ""
+    @Volatile private var logins = ""
+
+    /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
+    @Volatile private var appCards = ""
     private val status = ConcurrentHashMap<String, String>()
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
@@ -1260,6 +1363,12 @@ private class ChatServer {
         emit("browser.handover.requested", """{"handover":$handovers}""")
     }
 
+    fun askLogin() {
+        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
+        logins = """{"id":"l1","task_id":"t1","site":"example.com","host":"example.com","status":"waiting","expires_at":"2099-01-01T00:00:00Z"}"""
+        emit("vault.login.requested", """{"login":$logins}""")
+    }
+
     fun reject(name: String) {
         approvals -= name
         emit("approval.resolved", """{"approval":${approvalJson(name, "rejected")}}""")
@@ -1314,6 +1423,7 @@ private class ChatServer {
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path"
+        if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
@@ -1329,6 +1439,7 @@ private class ChatServer {
             path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
             "/scenes/" in path -> null
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
+            path == "/vault/logins" -> """{"items":[$logins]}"""
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)
                 """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""

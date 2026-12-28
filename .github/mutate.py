@@ -49,6 +49,7 @@ ANDROID = [
     ("촘촘히 뽑음", AF, "    val count = (durationMs / SCENE_GAP_MILLIS).coerceIn(1, MAX_SCENES)\n", "    val count = MAX_SCENES\n"),
     ("채팅에서 장면 대신 사진 보기를 엶", CH, "        if (file.isScenes) ScenesScreen(file, files) { viewing = null } else PictureScreen(file, files) { viewing = null }\n", "        PictureScreen(file, files) { viewing = null }\n"),
     ("모아 보기에서 붙인 영상의 장면을 받지 않음", FI, "wanted = !video || shared.file.isScenes", "wanted = !video"),
+    ("원본을 가진 앱의 오류에 멈춤", AF, "        } catch (_: RuntimeException) {\n            // 읽을 권한이 없거나", "        } catch (_: SecurityException) {\n            // 읽을 권한이 없거나"),
     ("지워도 원본의 자리를 남김", AF, "    videoOriginals().edit().clear().apply()\n", ""),
     ("지워도 읽을 권한을 남김", AF, "            contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)\n", "            uri.toString()\n"),
     ("설정에서 지우면 원본의 자리를 남김", D + "ChatRecords.kt", "context.forgetFiles()", "context.receivedFiles().deleteRecursively()"),
