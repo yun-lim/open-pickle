@@ -438,6 +438,8 @@ class BrowserHandovers:
             handover.wrote = True
             await handover.session.signed_in(host, typed=True)
         window.press(handover.session.page)
+        if not isinstance(action, s.BrowserScroll):
+            handover.session.files.ask(approved=not isinstance(action, s.BrowserBack))
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return

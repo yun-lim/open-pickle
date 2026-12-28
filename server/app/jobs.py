@@ -38,6 +38,7 @@ MAX_UNFINISHED = 10
 LIST_LIMIT = 20
 LISTED_CARD_MAX_CHARS = 2_000
 TITLE_MAX_CHARS = 60
+LINE_MAX_CHARS = 200
 
 JOB_RULE = (
     "여러 곳을 하나씩 찾거나 찾아서 표나 문서로 만드는 일은 "
@@ -48,7 +49,7 @@ JOB_NOTE = (
     "[맡긴 일] 사용자가 맡기고 자리를 비운 일이다. 앞선 대화는 보이지 않으므로 아래 지시만 보고 한다. "
     "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답은 끝나자마자 사용자의 대화와 "
     "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
-    "파일은 지시에 있을 때만 만든다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
+    "파일은 지시에 있을 때만 만든다. 직접 더한 합계는 calculate 로 더한 값만 적는다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
 )
 
 STATUS_LABELS = {
@@ -71,6 +72,7 @@ IMPROVEMENT_LABELS = {
     "refused": "받는 쪽이 받지 않아 보내지 못함",
     "unreachable": "받는 쪽이 꺼져 있어 보내지 못함",
 }
+ASKED_HEAD = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다"
 NOT_SENT = "적어 두었지만 아직 보내지 못함"
 FINISHED = (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED)
 
@@ -167,12 +169,32 @@ def job_report(
     if failure:
         head, first = "맡기신 일을 끝내지 못했습니다", failure
     elif question:
-        head, first = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다", question
+        head, first = ASKED_HEAD, question
     elif stopped:
         head, first = "맡기신 일을 멈췄습니다", ""
     else:
         head, first = "맡기신 일을 마쳤습니다", ""
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
+
+
+def job_summary(task: s.Task, message_id: str | None) -> s.JobSummary:
+    """목록에 보일 것. 결과의 첫 문단은 무엇의 결과인지 적은 머리라 건너뛰고, 제목과 표보다 문장을 고른다."""
+    told = (task.result or "").partition("\n\n")[2] if task.status == s.TaskStatus.COMPLETED else ""
+    if task.status == s.TaskStatus.FAILED:
+        told = task.error or ""
+    lines = [line.strip() for line in told.splitlines() if line.strip(" #*-_|:")]
+    line = next((line for line in lines if line[0] not in "#|"), lines[0] if lines else None)
+    return s.JobSummary(
+        id=task.id,
+        title=task.title or "",
+        status=task.status,
+        asks=(task.result or "").startswith(ASKED_HEAD),
+        line=line and line[:LINE_MAX_CHARS],
+        steps=task.steps,
+        message_id=message_id,
+        created_at=task.created_at,
+        updated_at=task.updated_at,
+    )
 
 
 def improvement_lines(items: list[Improvement]) -> list[str]:

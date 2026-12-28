@@ -55,9 +55,6 @@ internal class BrowserHandovers(
 
     val opened: Handover? get() = waiting.firstOrNull { it.id == openedId.value }
 
-    /** 연 화면이 아직 목록에 없다. 화면을 새로 만든 뒤 목록을 받기 전에 그렇다. */
-    val opening: Boolean get() = openedId.value != null && opened == null
-
     /** 연 화면을 닫은 뒤에 열 것. */
     private var next: String? = null
 

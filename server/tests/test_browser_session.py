@@ -271,7 +271,8 @@ class Seen(list):
 def shop(tmp_path, monkeypatch):
     """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다.
 
-    /login 에 보내면 로그인 쿠키를 준다. page_for 가 '=> 주소' 를 돌려주면 그 주소로 돌려보낸다.
+    /login 에 보내면 로그인 쿠키를 준다. page_for 가 '=> 주소' 를 돌려주면 그 주소로 돌려보내고, 함수를 돌려주면 그
+    함수가 답을 쓴다.
     """
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "shop.example")])
@@ -305,6 +306,9 @@ def shop(tmp_path, monkeypatch):
                 if "login=" in self.headers.get("Cookie", ""):
                     seen.logged_in.append(f"{self.headers['Host'].split(':')[0]} {self.path}")
             html = page_for(self.command, self.path, parse_qs(body))
+            if callable(html):
+                html(self)
+                return
             moved = html.startswith("=> ")
             self.send_response(302 if moved else 200)
             if moved:

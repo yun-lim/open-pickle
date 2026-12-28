@@ -61,13 +61,6 @@ internal class NotificationInbox(
         state.started = true
     }
 
-    /** 알림이 떠 있는 카드 [cards] 가운데 이미 끝난 것. 연결이 끊긴 사이 다른 기기에서 끝내면 이벤트를 받지 못한다. */
-    suspend fun ended(cards: Set<String>): Set<String> {
-        if (cards.isEmpty()) return cards
-        val approvals = pendingApprovals().filter { it.status == "pending" }.map { it.id }
-        return cards - (approvals + waitingHandovers().map { it.id } + waitingLogins().map { it.id }).toSet()
-    }
-
     private fun notice(
         item: RuntimeApiClient.OutboxNotificationDto,
         pending: Map<String, RuntimeApiClient.ApprovalDto>,

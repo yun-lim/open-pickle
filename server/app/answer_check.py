@@ -13,6 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
+from . import sum_check
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -22,9 +23,12 @@ UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
 NOTHING_MADE = "⚠️ 이번 답에 붙은 파일은 없습니다."
 NO_FILE = "(붙은 파일 없음)"
-# 화면의 사진은 붙어 있을 때
+# 화면의 사진이나 내려받은 파일은 붙어 있을 때
 NOTHING_NEW = "⚠️ 이번에 새로 만든 파일은 없습니다."
 NOT_MADE = "(새로 만든 파일 없음)"
+# 받아 붙였다고 했지만 화면의 사진이나 만든 파일만 붙어 있을 때
+NOTHING_RECEIVED = "⚠️ 이번 답에 받아서 붙인 파일은 없습니다."
+NOT_RECEIVED = "(받은 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
@@ -91,12 +95,13 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
-# 찍은 화면이 답에 붙어 있으면 그것을 보냈다는 말은 맞는 말이다.
-_PHOTO = (
-    r"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?(?:을|를|도|은|는|으로|로)?\s*"
-    r"(?:(?:찍어서?|캡처해서?|파일로|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
+# 찍은 화면이나 내려받은 파일이 답에 붙어 있으면 그것을 보냈다는 말은 맞는 말이다.
+_HOW = (
+    r"(?:을|를|도|은|는|으로|로)?\s*(?:(?:찍어서?|캡처해서?|(?:내려)?받아서?|다운로드해서?|파일로|함께|같이|여기에?|아래에?|"
+    r"(?:이번\s*)?답(?:변)?에)\s*){0,3}"
 )
 _SENT = rf"(?:보냈|보내{_KEPT}|(?:전송|저장)(?:을\s*)?(?:완료)?(?:했|해{_KEPT})){_ENDING}"
+_PHOTO = rf"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?{_HOW}"
 _PHOTO_SENT = re.compile(_PHOTO + _SENT)
 # 사진이 부탁받은 파일이면 "캡처해서 파일로 보내드렸어요", "파일로 저장했습니다", "네, 보냈습니다" 도 그 사진 이야기이다.
 # 앞에 다른 것을 말했으면("주문 내역 파일을 저장했습니다") 아니다.
@@ -105,9 +110,11 @@ _ASKED_PHOTO_SENT = re.compile(
     r"|(?<![^\s,.])(?:[가-힣]*[서고며]|지금|방금|바로|(?:요청|부탁|말씀)하신(?:\s*대로)?)\s+(?=캡처|찍|파일))"
     r"(?:(?:캡처해서?|찍어서?|파일(?:을|로|도)?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,4}" + _SENT
 )
-# 부탁에서 사진이 이 답이 아닌 데로 가는지 볼 때 쓴다(photo_goes_elsewhere).
+# 부탁에서 사진이나 내려받은 파일이 이 답이 아닌 데로 가는지 볼 때 쓴다(goes_elsewhere).
 _MAIL_ADDRESS = re.compile(r"\w@[\w-]{1,64}\.\w")
 _TO_ME = re.compile(r"(?<![가-힣])[나저](?:에게|한테)")
+# "캡처해서 채팅으로" 는 이 대화이다. "가족 채팅으로" 는 '가족' 이 모르는 말이라 다른 곳으로 본다.
+_OUR_CHAT = re.compile(r"(?<![가-힣])채팅창?(?:에|으로)(?=\s)")
 # "지메일에 들어가서", "화면에 나온 표" 의 '에' 는 보낼 곳이 아니다.
 _SEEN_AT = re.compile(r"(?<=에)\s+(?=있|나온|나오|뜬|보이|적힌|들어가|접속|로그인|가서)")
 _ASKED_PLACE = re.compile(r"(\S+)에(?:도|만|는|다가?)?")
@@ -117,19 +124,46 @@ _ASKED_TO_PUT = re.compile(
     r"|(?:전송|전달|공유|저장|기억|기록|등록|추가)(?:을|를|도)?\s?(?:해|하|좀|부탁)"
 )
 _PHOTO_WORD = re.compile(r"화면|페이지|캡처|캡쳐|사진|스크린|샷|이미지|찍")
-_ABOUT_PHOTO = re.compile(
-    r"(?:파일|그림|그거|이거|거|것|그것|이것|전체|전부|하나|장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|한|좀|바로|빨리|지금|"
-    r"다시|다|꼭|길게|크게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)",
+# 내려받은 파일을 부르는 말
+_FILE_NAME = (
+    r"(?:파일|문서|서류|자료|양식|PDF|피디에프|엑셀|한글|워드|영수증|신청서|계약서|명세서|증명서|확인서|고지서|안내문|공고문?|"
+    r"내역서?)"
+)
+_FILE_WORD = re.compile(rf"{_FILE_NAME}|받아|받은|다운", re.IGNORECASE)
+_ABOUT_IT = re.compile(
+    r"(?:파일|그림|그거|이거|거|것|그것|이것|전체|전부|하나|\d{0,3}장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|[한두세네]|여러|좀|바로|빨리|지금|"
+    r"다시|다|꼭|길게|크게|잘|보이게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)"
+    # "영수증 찾아서 보내 줘"
+    r"|[가-힣]+[아어여해와눠가려겨]서",
     re.IGNORECASE,
 )
 _PHOTO_ATTACHED = re.compile(
     rf"{_PHOTO}(?:붙였|붙여{_KEPT}|첨부(?:를\s*)?(?:완료)?(?:했|해{_KEPT})|보냈|보내{_KEPT})"
     r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
+_FILE_SENT = re.compile(
+    rf"{_FILE_NAME}(?:\s*(?:파일|문서|PDF|엑셀))?{_HOW}{_SENT}", re.IGNORECASE
+)
+# 내려받은 파일로는 할 수 없는, 새로 만들었다는 말
+_MAKES = re.compile(r"만들|담|뽑|바꾸|바꿨|바꿔|작성|제작|완성|변환|정리|생성")
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|파워포인트|피피티|pptx?|슬라이드|스프레드시트)"
 # 뒤에 '파일' 이 붙어야 형식인 말. "텍스트 파일" 은 그렇고 "MD 추천" 과 "한글로 번역" 은 아니다.
 _FILE_KIND = r"(?:텍스트|txt|마크다운|md|json|한글|hwpx?|메모장?|ics|시트|압축|zip)\s?(?:파일|문서)"
 _DECK = r"(?:발표(?:용|할)?\s?자료|프[레리]젠테이션(?:\s?자료)?)"
+# 파일의 형식과 그 이름의 끝. '발표 자료' 와 '슬라이드' 는 PDF 로 올려 둔 곳도 많아 형식으로 보지 않는다.
+_SUFFIXES = {
+    "PDF|피디에프": (".pdf",),
+    "엑셀|xlsx?|시트": (".xlsx", ".xls", ".csv"),
+    "csv": (".csv",),
+    "워드|docx?": (".docx", ".doc"),
+    "파워포인트|피피티|pptx?": (".pptx", ".ppt"),
+    "한글|hwpx?": (".hwp", ".hwpx"),
+    "텍스트|txt|메모장": (".txt",),
+    "마크다운|md": (".md",),
+    "json": (".json",),
+    "ics": (".ics",),
+    "압축|zip": (".zip",),
+}
 # 화면을 찍은 사진으로는 대신할 수 없는 파일. documents.FORMATS 의 형식이 모두 있어야 한다.
 _NOT_A_PHOTO = re.compile(
     rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|{_FILE_KIND}|{_DECK}|텍스트로|마크다운|문서|보고서|txt|hwpx?)(?![A-Za-z])"
@@ -201,6 +235,40 @@ _OTHER_THING = re.compile(r"(?:[을를은는만]|(?<!새)(?<!대)로)\s")
 _KNOWN_FILE = re.compile(r"(?:(?:^|\s)[이그]|주신|올린|보낸|첨부(?:한|하신)?|아까|이미|앞\s?답에|위에)\s+$")
 _NOT_MADE = re.compile(r"(?:^|\s)(?:못|안|아까|이미|어제|옮|넣|붙|들어|만들(?![어었]))")
 _SOMEONE = re.compile(r"(?<=[가-힣])(?<![제내같많없])(?<!파일)(?<!문서)[이가]\s")
+# 파일을 받았거나 붙였다는 말. "내려받았습니다" 는 무엇을 받았는지 적지 않아도 파일 이야기이다.
+_PAST = r"(?:습니다|어요|지요|죠|네요|거든요|고요?|으니|으며|는데|어)(?![가-힣])"
+_HELD = r"\s?(?:두었|뒀|놓았|놨|드렸|왔)"
+_FINISHED = r"\s*완료(?=\s*(?:입니다|[.!✅\n]|$))"
+_RECEIVED = re.compile(
+    rf"(?P<pulled>(?:내려|다운)\s?받(?:았|아{_HELD}){_PAST}"
+    rf"|다운로드(?:를|가|도)?\s?(?:(?:완료)?(?:했|하였|됐|되었)|마쳤|해{_HELD}){_PAST}|다운로드(?:를|가)?{_FINISHED})"
+    rf"|(?P<put>(?:붙였|붙여{_HELD}|첨부(?:를|도)?\s?(?:완료)?(?:했|하였|됐|되었|드렸|해{_HELD})){_PAST}"
+    rf"|첨부(?:를)?{_FINISHED}|첨부(?:합니다|드립니다|드려요|해\s?(?:드립니다|드려요))|붙(?:입니다|여\s?(?:드립니다|드려요)))"
+    rf"|(?<![가-힣])받(?:았|아{_HELD}){_PAST}"
+)
+# "영수증을 받아 붙였습니다"
+_FETCHED = re.compile(r"(?:(?<![가-힣])|내려|다운|발급)\s?받(?:아|고)|다운로드")
+# 받거나 붙인 것의 이름. _SURE_NAME 이 아니면 답에 글로 적은 것이거나("아래에 내역을 붙였습니다") 파일이 아닐 수 있다("순서").
+_RECEIVED_NAME = re.compile(
+    rf"(?:[가-힣]{{0,6}}{_FILE_NAME}|[가-힣]{{1,8}}(?:서|증|권|등본|초본|성적표)|티켓)(?:\s?(?:파일|문서|사본|원본|사진|이미지|PDF|엑셀))*"
+    rf"(?:\s?{_COUNT})?(?:\s?(?:[을를이가은는도만]|으로|로))?(?=[\s,]|$)",
+    re.IGNORECASE,
+)
+_SURE_NAME = re.compile(r"파일|PDF|문서|서류|영수증|계산서|신청서|계약서|명세서|증명서|확인서|고지서|청구서", re.IGNORECASE)
+_ANOTHER_THING = re.compile(r"(?:[을를]|(?<!받)[은는]|(?:표|글|목록|링크)(?:으로|로))\s")
+_ASKED_TO_RECEIVE = re.compile(r"(?:내려|다운)\s?받|다운로드|첨부|파일|PDF|받아(?!\s?(?:적|쓰))|발급|뽑아", re.IGNORECASE)
+# 앞선 답에서 받은 것이거나, 사용자가 보낸 것이거나, 메일을 쓰며 붙인 것
+_BEFORE_NOW = re.compile(
+    r"아까|이미|앞서|지난번|저번|그때|(?:앞|위|이전|지난)(?:의|선)?\s?(?:답|대화|메시지)|[앞위]에서|(?:메일|답장)(?:에|으로)(?:도|는)?\s"
+)
+_THEN = re.compile(r"어제|그제|그저께|전에|지난|\d\s?[월일시분]")
+_GIVEN = re.compile(r"(?:주신|보내신|보낸|올리신|올린|첨부하신|첨부한|붙이신|받은)\s+(?:\S+(?<![의서])\s+)?$")
+# "쿠팡에서 영수증을 첨부했습니다" 는 읽은 메일 이야기이고, "홈택스에서 영수증을 받아 첨부했습니다" 는 이번 답 이야기이다.
+_BY_OTHERS = re.compile(r"(?:님|씨)(?:은|는)\s|에서\s(?!.*(?:받|내려|다운|찾|열|저장|발급|조회))")
+# "이 앱은 100만 번 넘게 다운로드됐습니다"
+_COUNTED = re.compile(r"\d\s?[천만억]{0,2}\s?(?:번|회|건|차례)\s(?:\S+\s){0,2}$")
+# "피해자들은 가짜 은행 앱을 다운로드했습니다". 파일을 달라고 했으면 "영수증은 붙였습니다" 처럼 비서가 한 일일 수 있다.
+_ABOUT_OTHERS = re.compile(r"(?<=[가-힣A-Za-z])(?<!저)[은는]\s")
 # "박 팀장님이 회의에 초대했어요"
 _INVITED_BY_SOMEONE = re.compile(rf"{_SOMEONE.pattern}(?:(?!제가\s|내가\s)\S+\s){{0,6}}{_INVITED}")
 _TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
@@ -311,6 +379,10 @@ class Doubts:
     looked: bool = False
     # 보지 않은 장면이 남았는데 영상을 다 봤다고 한 문장
     watched: str = ""
+    # 적힌 값을 더한 것과 다른 합계
+    sums: tuple[sum_check.WrongSum, ...] = ()
+    # 받거나 붙인 파일이 없는데 받았거나 붙였다고 한 문장
+    received: str = ""
     # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
@@ -319,17 +391,27 @@ class Doubts:
     pictured: bool = False
     # 그 사진이 부탁받은 파일이기도 하다.
     photo_is_file: bool = False
-    # 부탁이 그 사진을 다른 사람이나 다른 곳으로 보내 달라는 것이다.
-    photo_goes_elsewhere: bool = False
+    # 부탁이 붙인 것을 다른 사람이나 다른 곳으로 보내 달라는 것이다.
+    goes_elsewhere: bool = False
+    # 웹사이트에서 내려받아 답에 붙인 파일의 이름
+    downloaded: tuple[str, ...] = ()
+    # 사용자가 쓴 말
+    asked: str = ""
+    # 화면의 사진이나 만든 파일이 답에 붙어 있다.
+    other_file: bool = False
+    # 사용자가 이번에 파일을 보냈다.
+    user_file: bool = False
 
     def __bool__(self) -> bool:
         return bool(
             self.claim
             or self.file_claim
+            or self.received
             or self.fix_claim
             or self.links
             or self.unsearched
             or self.watched
+            or self.sums
         )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -357,11 +439,18 @@ class Doubts:
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
             )
         if self.file_claim:
-            attached = "답에 붙은 것은 화면의 사진뿐이고 새로 만든" if self.pictured else "만들어 답에 붙은"
+            others = ["화면의 사진"] * self.pictured + ["내려받은 파일"] * bool(self.downloaded)
+            attached = f"답에 붙은 것은 {'과 '.join(others)}뿐이고 새로 만든" if others else "만들어 답에 붙은"
             lines.append(
                 f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 {attached} 파일은 없다. 지금 파일 만드는 '
                 "툴을 부르고, 만들 수 없으면 만들지 못했다고 첫 문장에 밝힌다. 답 안에 글이나 표로 적었다는 뜻이면 "
                 "파일이라고 하지 않는다."
+            )
+        elif self.received:
+            nothing = "이번 답에 받아서 붙인 파일은" if self.other_file else "이번 답에 붙은 파일은"
+            lines.append(
+                f'- 답에 "{self.received}" 라고 적었지만, {nothing} 없다. 받지 못했거나 거절됐으면 받지 못했다고 까닭과 함께 첫 '
+                "문장에 밝히고, 아직 받을 수 있으면 지금 받는다. 사용자가 보낸 파일이나 앞에서 받은 파일 이야기이면 고치지 않는다."
             )
         if self.fix_claim:
             lines.append(
@@ -385,6 +474,8 @@ class Doubts:
                 f'- 답에 "{self.watched}" 라고 적었지만, 영상에서 뽑은 장면 가운데 일부만 보았다. read_file 로 보지 않은 '
                 "장면을 마저 보거나, 장면 몇 장만 보고 답한 것이라고 고쳐 쓴다."
             )
+        if self.sums:
+            lines.append(sum_check.note(self.sums))
         lines.append(
             "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
             f"일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면 '{REVIEW_OK}' 한 단어만 답한다."
@@ -394,6 +485,7 @@ class Doubts:
     def settle(self, answer: str) -> str:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
         warning = ""
+        attached = {"pictured": self.pictured, "photo_is_file": self.photo_is_file, "downloaded": self.downloaded}
         for link in self.links:
             answer = re.sub(rf"{_only(link)}\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
@@ -408,14 +500,21 @@ class Doubts:
                 is_notice=self.is_notice,
                 relays=self.looked,
                 gives_code="```" in answer,
-                pictured=self.pictured,
-                photo_is_file=self.photo_is_file,
-                photo_goes_elsewhere=self.photo_goes_elsewhere,
+                goes_elsewhere=self.goes_elsewhere,
+                **attached,
             )
             answer = _mark(answer, mark, claims)
         if self.file_claim:
-            mark, nothing = (NOT_MADE, NOTHING_NEW) if self.pictured else (NO_FILE, NOTHING_MADE)
-            claims = partial(_claims_file, pictured=self.pictured, photo_is_file=self.photo_is_file)
+            mark, nothing = NO_FILE, NOTHING_MADE
+            if self.pictured or self.downloaded:
+                mark, nothing = NOT_MADE, NOTHING_NEW
+            answer = _mark(answer, mark, partial(_claims_file, **attached))
+            warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
+        elif self.received:
+            mark, nothing = (NOT_RECEIVED, NOTHING_RECEIVED) if self.other_file else (NO_FILE, NOTHING_MADE)
+            claims = partial(
+                _claims_received, asked=self.asked, other_file=self.other_file, user_file=self.user_file
+            )
             answer = _mark(answer, mark, claims)
             warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
         if self.fix_claim:
@@ -427,6 +526,8 @@ class Doubts:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         if self.watched:
             answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
+        if off := sum_check.warning(self.sums, answer):
+            answer = f"{answer.rstrip()}\n\n{off}"
         return answer
 
 
@@ -485,20 +586,28 @@ def find_doubts(
     is_notice: bool = False,
     pictured: bool = False,
     photo_is_file: bool = False,
-    photo_goes_elsewhere: bool = False,
+    goes_elsewhere: bool = False,
+    downloaded: tuple[str, ...] = (),
     no_file: bool = False,
     only_requested: bool = False,
     relays: bool = False,
     partly_seen: bool = False,
+    nothing_received: bool = False,
+    asked: str = "",
+    other_file: bool = False,
+    user_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을
-    답에 붙였는지이며, 무언가를 바꾼 것은 아니다. photo_is_file 이면 그 사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이
-    아닌 것을 만들었다는 말만 본다. photo_goes_elsewhere 이면 사진이 붙어 있어도 보냈거나 저장했다는 말이 맞는 말이 아니다.
+    답에 붙였는지이고 downloaded 는 내려받아 답에 붙인 파일의 이름이며, 둘 다 무언가를 바꾼 것은 아니다. photo_is_file 이면 그
+    사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이 아닌 것을 만들었다는 말만 본다. goes_elsewhere 이면 붙어 있어도
+    보냈거나 저장했다는 말이 맞는 말이 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     only_requested 는 이번에 바꾼 것이 개선 요청을 남긴 것뿐인지이다. relays 는 looked 를 몰라도 읽은 것이 있는지이다.
-    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다.
+    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. nothing_received 는 웹사이트나 메일에서 받아 답에 붙인
+    파일이 없는지이고, 그때는 부탁(asked)이 무엇이었든 받았거나 붙였다는 말을 본다. other_file 은 화면의 사진이나 만든 파일은
+    붙어 있는지, user_file 은 사용자가 이번에 파일을 보냈는지이다.
     """
     relays = relays or bool(_searched(looked or ()))
     links: dict[str, None] = {}
@@ -508,16 +617,17 @@ def find_doubts(
         links.update(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
+    attached = {"pictured": pictured, "photo_is_file": photo_is_file, "downloaded": downloaded}
     claims = partial(
         _claims,
         is_notice=is_notice,
         relays=relays,
         gives_code="```" in answer,
-        pictured=pictured,
-        photo_is_file=photo_is_file,
-        photo_goes_elsewhere=photo_goes_elsewhere,
+        goes_elsewhere=goes_elsewhere,
+        **attached,
     )
-    claims_file = partial(_claims_file, pictured=pictured, photo_is_file=photo_is_file)
+    claims_file = partial(_claims_file, **attached)
+    claims_received = partial(_claims_received, asked=asked, other_file=other_file, user_file=user_file)
     return Doubts(
         claim="" if changed else _first(_CODE.sub(" ", answer), claims),
         file_claim=_first(answer, claims_file) if no_file else "",
@@ -526,11 +636,15 @@ def find_doubts(
         unsearched="" if looked is None else _find_unsearched(answer, looked),
         looked=relays,
         watched=_first(answer, _claims_all_watched) if partly_seen else "",
+        sums=sum_check.find_wrong_sums(answer),
+        received=_first(answer, claims_received) if nothing_received else "",
         unsure=unsure,
         is_notice=is_notice,
-        pictured=pictured,
-        photo_is_file=photo_is_file,
-        photo_goes_elsewhere=photo_goes_elsewhere,
+        goes_elsewhere=goes_elsewhere,
+        asked=asked,
+        other_file=other_file,
+        user_file=user_file,
+        **attached,
     )
 
 
@@ -587,27 +701,32 @@ def needs_more_than_photo(said: str) -> bool:
     return bool(_NOT_A_PHOTO.search(re.sub(r"https?://\S+", " ", said)))
 
 
-def photo_goes_elsewhere(said: str) -> bool:
-    """찍은 화면을 다른 사람이나 다른 곳으로 보내거나, 다른 것도 보내거나 저장해 달라고 했는지.
+def goes_elsewhere(said: str, pictured: bool = False, downloaded: Collection[str] = ()) -> bool:
+    """답에 붙인 사진이나 내려받은 파일을 다른 사람이나 다른 곳으로 보내거나, 다른 것도 보내거나 저장해 달라고 했는지.
 
-    그때 "네, 보냈습니다" 는 답에 붙인 사진 이야기가 아닐 수 있다. "캡처해서 파일로 보내 줘" 처럼 찍는 말과 보내는 말 사이에
-    아는 말만 있을 때만 이 답으로 달라는 말로 보고, 모르는 말이 있으면 다른 곳이나 다른 것 이야기로 본다.
+    그때 "네, 보냈습니다" 는 답에 붙인 것 이야기가 아닐 수 있다. "캡처해서 파일로 보내 줘", "영수증 찾아서 보내 줘" 처럼 붙인
+    것과 보내는 말 사이에 아는 말만 있을 때만 이 답으로 달라는 말로 보고, 모르는 말이 있으면 다른 곳이나 다른 것 이야기로 본다.
     """
+    attached = [x for x, holds in ((_PHOTO_WORD, pictured), (_FILE_WORD, downloaded)) if holds]
+    if not attached:
+        return False
     said = _SEEN_AT.sub("", _TO_ME.sub("", re.sub(r"https?://\S+", " ", said)))
-    if any(x.search(said) for x in (_MAIL_ADDRESS, _TO_PERSON, _TO_CHANNEL)):
+    # "보내 줘. 김대리한테" 처럼 받는 사람으로 끝나는 말도 본다.
+    receivers = re.sub(r"[.!?,]", " ", _OUR_CHAT.sub("", said)) + " "
+    if _MAIL_ADDRESS.search(said) or _TO_PERSON.search(receivers) or _TO_CHANNEL.search(receivers):
         return True
     for sentence in re.split(r"[.!?,\n]", said):
-        about_photo, place = True, False
+        about_it, place = True, False
         words = sentence.split()
         for word, after in zip(words, [*words[1:], ""], strict=False):
             asked = _ASKED_TO_PUT.search(f"{word} {after[:2]}")
-            if _PHOTO_WORD.search(word):
-                about_photo = True
+            if any(x.search(word) for x in attached):
+                about_it = True
             elif asked and asked.start() < len(word):
-                if place or not about_photo:
+                if place or not about_it:
                     return True
-            elif not _ABOUT_PHOTO.fullmatch(word):
-                about_photo = False
+            elif not _ABOUT_IT.fullmatch(word):
+                about_it = False
                 at = _ASKED_PLACE.fullmatch(word)
                 place = place or bool(at and not _NOT_A_PLACE.search(at[1]))
     return False
@@ -640,8 +759,19 @@ def _to_someone_else(before: str) -> bool:
     return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
-def _claims_file(sentence: str, pictured: bool = False, photo_is_file: bool = False) -> bool:
-    """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다."""
+def _was_downloaded(said: str, names: tuple[str, ...]) -> bool:
+    """내려받은 파일 가운데 그 형식의 것이 있는지. 형식을 말하지 않았으면 그렇다고 본다."""
+    kinds = [suffixes for word, suffixes in _SUFFIXES.items() if re.search(word, said, re.IGNORECASE)]
+    return bool(names) and (not kinds or any(name.lower().endswith(kind) for kind in kinds for name in names))
+
+
+def _claims_file(
+    sentence: str, pictured: bool = False, photo_is_file: bool = False, downloaded: tuple[str, ...] = ()
+) -> bool:
+    """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다.
+
+    내려받은 파일을 붙였다는 말은 맞는 말이다. PDF 를 내려받고 엑셀을 붙였다고 한 것은 아니다.
+    """
     sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
     if pictured:
         sentence = _PHOTO_ATTACHED.sub(" ", sentence)
@@ -655,9 +785,49 @@ def _claims_file(sentence: str, pictured: bool = False, photo_is_file: bool = Fa
             continue
         if named and _KNOWN_FILE.search(before[: named.start()]):
             continue
+        if not _MAKES.search(found[0]) and _was_downloaded(named[0] if named else "", downloaded):
+            continue
         if photo_is_file and not (named and needs_more_than_photo(named[0])):
             continue
         if named and named["to"] or not _OTHER_THING.search(rest):
+            return True
+    return False
+
+
+def _claims_received(
+    sentence: str, asked: str = "", other_file: bool = False, user_file: bool = False
+) -> bool:
+    """받아서 붙인 파일이 없는데 파일을 받았거나 붙였다고 한 문장인지. 남이 한 일과 앞에서 한 일은 아니다.
+
+    other_file 이면 붙였다는 말은 화면의 사진이나 만든 파일 이야기로 보고, 받아서 붙였다는 말만 본다. user_file 이면 받았다는
+    말은 사용자가 보낸 파일 이야기로 본다.
+    """
+    sentence = re.sub(r"[`\"'“”‘’]|\([^()\n]{0,40}\)", "", without_emphasis(sentence))
+    if other_file:
+        sentence = _PHOTO_ATTACHED.sub(" ", sentence)
+    asked_file = bool(_ASKED_TO_RECEIVE.search(asked))
+    for found in _RECEIVED.finditer(sentence):
+        before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
+        named = next(reversed(list(_RECEIVED_NAME.finditer(before))), None)
+        rest = before[named.end() :] if named else before
+        if _BEFORE_NOW.search(before) or _THEN.search(rest) or named and _GIVEN.search(before[: named.start()]):
+            continue
+        if not found["pulled"] and _BY_OTHERS.search(before) or _COUNTED.search(before):
+            continue
+        if not asked_file and _ABOUT_OTHERS.search(_RECEIVED_NAME.sub(" ", before)):
+            continue
+        if found["put"]:
+            # "자료를 받아 엑셀로 정리해 붙였습니다" 는 만든 파일 이야기이다.
+            if other_file and not _FETCHED.search(_MAKES.split(before)[-1]):
+                continue
+        elif user_file and not found["pulled"]:
+            continue
+        if _SOMEONE.search(before) and _SOMEONE.search(_RECEIVED_NAME.sub(" ", before)):
+            continue
+        if found["pulled"]:
+            return True
+        about_file = asked_file or named and _SURE_NAME.search(named[0]) or re.search(r"파일|받", rest)
+        if about_file and not _ANOTHER_THING.search(rest):
             return True
     return False
 
@@ -678,7 +848,8 @@ def _claims(
     gives_code: bool = False,
     pictured: bool = False,
     photo_is_file: bool = False,
-    photo_goes_elsewhere: bool = False,
+    goes_elsewhere: bool = False,
+    downloaded: tuple[str, ...] = (),
 ) -> bool:
     """했거나 하겠다고 한 문장인지.
 
@@ -687,8 +858,9 @@ def _claims(
     sentence = _words(sentence)
     known = (
         (_NOTICE_SENT, is_notice),
-        (_PHOTO_SENT, pictured and not photo_goes_elsewhere),
-        (_ASKED_PHOTO_SENT, photo_is_file and not photo_goes_elsewhere),
+        (_PHOTO_SENT, pictured and not goes_elsewhere),
+        (_ASKED_PHOTO_SENT, photo_is_file and not goes_elsewhere),
+        (_FILE_SENT, downloaded and not goes_elsewhere),
     )
     for sends, holds in known:
         sent = sends.search(sentence) if holds else None
