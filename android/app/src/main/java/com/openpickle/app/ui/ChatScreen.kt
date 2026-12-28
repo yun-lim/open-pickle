@@ -119,6 +119,7 @@ private const val SEEK_PAGES = 4
  * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  * - [openLogin] 은 알림을 눌러 열려는 로그인 카드의 id 다. 연 뒤 [onLoginOpened] 를 부른다.
+ * - [openMessage] 는 맡긴 일 목록에서 고른 결과의 글 id 다. 찾은 글처럼 가서 칠해 둔 뒤 [onMessageOpened] 를 부른다.
  */
 @Composable
 internal fun ChatScreen(
@@ -134,6 +135,8 @@ internal fun ChatScreen(
     onHandoverOpened: () -> Unit = {},
     openLogin: String? = null,
     onLoginOpened: () -> Unit = {},
+    openMessage: String? = null,
+    onMessageOpened: () -> Unit = {},
     onCovered: (covered: Boolean, openCards: Set<String>) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
@@ -195,6 +198,8 @@ internal fun ChatScreen(
     val handovers = rememberBrowserHandovers(handoverClient) { notice = it }
     val loginClient = remember(handoverClient) { LoginClient(handoverClient.settings) }
     val logins = rememberLoginCards(loginClient, onStatus = { notice = it }, onDirect = handovers::openNext)
+    /** 폰을 돌리기 전에 열어 보던 카드를 아직 다시 열지 못했다. */
+    var reopening by remember { mutableStateOf(handovers.opening || logins.opening) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -546,6 +551,12 @@ internal fun ChatScreen(
         delay(FOUND_MILLIS)
         foundId = null
     }
+    LaunchedEffect(openMessage) {
+        if (openMessage == null) return@LaunchedEffect
+        returnTo = null
+        openFound(FoundPlace(openMessage, Instant.EPOCH))?.let { notice = it }
+        onMessageOpened()
+    }
 
     fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
 
@@ -725,6 +736,7 @@ internal fun ChatScreen(
                 if (error !is IOException && error !is IllegalArgumentException) throw error
             }
         }
+        reopening = false
         // 읽는 사이 연결이 끊겼으면 연결 상태를 덮어쓰지 않는다.
         if (!online) return
         val problem = historyProblem?.status ?: if (approvalsSynced) null else "승인 목록 확인 실패"
@@ -1326,7 +1338,7 @@ internal fun ChatScreen(
     LoginSheet(logins)
     // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
     val openCards = setOfNotNull(handovers.opened?.id, logins.opened?.id)
-    val covered = viewing != null || openCards.isNotEmpty()
+    val covered = viewing != null || openCards.isNotEmpty() || reopening
     LaunchedEffect(covered, openCards) { onCovered(covered, openCards) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
