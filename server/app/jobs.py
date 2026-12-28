@@ -206,8 +206,12 @@ class BackgroundJobs:
             job.placed = False
             self._slots.release()
 
+    def waiting(self) -> list[Job]:
+        """사용자의 승인을 기다리는 일."""
+        return [job for job in self._jobs.values() if job.aside]
+
     def check_room(self) -> None:
-        if len(self._jobs) >= MAX_UNFINISHED:
+        if len(self._jobs) - len(self.waiting()) >= MAX_UNFINISHED:
             raise ToolError(f"끝나지 않은 일이 {MAX_UNFINISHED}개입니다. 끝나거나 취소한 뒤에 맡기세요")
 
     async def _add(

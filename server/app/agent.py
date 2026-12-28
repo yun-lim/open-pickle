@@ -5,10 +5,12 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +54,7 @@ from .router import (
 )
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
+from .tools.memory import DISPLAY_ZONE
 from .tools.registry import (
     Tool,
     ToolError,
@@ -137,6 +140,9 @@ ANSWER_NOW = (
     "만들다 실패했으면 그 이유를, 아니면 '조사가 길어져 파일을 만들지 못했습니다' 라고 적는다."
 )
 CUT_OFF = "끝나기 전에 멈췄습니다"
+# 사용자를 이보다 오래 기다렸으면 지금 시각을 다시 알린다. 처음에 알린 "오늘" 이 지났을 수 있다.
+LONG_WAIT_SECONDS = 600
+WAITED = "(사용자를 기다리는 사이 시간이 지났다. 지금은 {:%Y-%m-%d %H:%M} (한국 시각)이다)"
 WITHDRAWN = (
     "사용자가 이어서 다른 말을 해 실행하지 않았습니다. 뒤에 나오는 그 말을 보고, 아직 필요한 일이면 그 말에 맞춰 다시 부르세요"
 )
@@ -850,6 +856,7 @@ async def run_agent(
                         )
                         file.give(SEARCH_OVER)
                         continue
+                    began = time.monotonic()
                     if call.name in blocked:
                         outcome = ToolOutcome(call.name, False, blocked[call.name])
                     else:
@@ -894,7 +901,10 @@ async def run_agent(
                         file.give(CREATE_FILE)
                     if not outcome.skipped:
                         await on_tool(outcome)
-                    result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
+                    told = outcome.content
+                    if time.monotonic() - began > LONG_WAIT_SECONDS:
+                        told += "\n\n" + WAITED.format(datetime.now(DISPLAY_ZONE))
+                    result = {"role": "tool", "tool_call_id": call.id, "content": told}
                     messages.append(result)
                     unsure = unsure or (outcome.changed and not outcome.ok)
                     images.extend(outcome.images)

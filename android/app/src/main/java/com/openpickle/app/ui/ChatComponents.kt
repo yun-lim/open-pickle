@@ -360,7 +360,7 @@ internal fun ApprovalCard(
         HorizontalDivider(Modifier.padding(top = 7.dp, bottom = 8.dp), color = extras.hairlineSoft)
         when (availability) {
             ApprovalAvailability.Submitting -> ApprovalStatusLine("처리 중…", scheme.onSurfaceVariant)
-            ApprovalAvailability.Expired -> ApprovalStatusLine("만료된 승인 요청입니다.", scheme.error)
+            ApprovalAvailability.Expired -> ApprovalStatusLine(APPROVAL_EXPIRED, scheme.error)
             ApprovalAvailability.RefreshRequired ->
                 ApprovalStatusLine("대기 목록을 확인한 뒤 처리할 수 있습니다.", extras.warning)
             ApprovalAvailability.Actionable -> Unit

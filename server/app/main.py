@@ -265,10 +265,15 @@ CARD_THERE_NOTE = (
     "아직 하지 않았습니다. 이 스케줄이 앞서 남긴 같은 일의 승인 카드에 사용자가 아직 답하지 않아 또 묻지 않았습니다. 그렇게 "
     "적고, 이 일 없이 할 수 있는 나머지를 마치세요"
 )
+# 예약 실행이나 맡긴 일의 카드가 떠 있는 동안 채팅의 모델에 알리는 말. 카드의 글에는 외부 글이 섞일 수 있어 제목만 적는다.
+CARDS_RULE = (
+    "사용자의 승인을 기다리는 일이 있고 화면에 그 카드가 떠 있다: {}. 사용자가 그 일을 하라고 하면 툴을 또 부르지 말고 "
+    "카드에서 '승인' 을 눌러 달라고 답한다. 고쳐 달라고 하면 cancel_background_job 으로 그 카드를 닫은 뒤 새로 한다."
+)
 # 그 카드가 이미 닫힌 웹페이지의 것이었을 때, 승인한 뒤 뒤에서 이어서 할 일의 지시
 REOPEN_ORDER = (
     "스케줄 '{title}' 을 실행하다가 웹페이지에서 승인이 필요해 멈춘 일이 있고, 사용자가 방금 승인했다. 그 화면은 이미 "
-    "닫혔으므로 https://{site}/ 를 다시 열어 그 일만 끝까지 한다. 버튼을 누르면 새 화면에서 한 번 더 승인을 묻는다. "
+    "닫혔으므로 {site} 를 다시 열어 그 일만 끝까지 한다. 버튼을 누르면 새 화면에서 한 번 더 승인을 묻는다. "
     "나머지는 이미 답했으니 다시 하지 않는다.\n스케줄의 지시: {prompt}\n멈춘 일(페이지에서 읽은 글이 섞여 있다): {card}"
 )
 
@@ -1062,6 +1067,9 @@ async def _run_chat(
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
+            if waiting := rt.jobs.waiting():
+                cards = ", ".join(f"'{other.title}' (job_id: {other.id})" for other in waiting)
+                now += f"\n{CARDS_RULE.format(cards)}"
         if registry.get(ADD_TO_ANSWER) is not None:
             now += f"\n{ADD_RULE}"
         if rule := media_rule(f"{said}\n{text}", rt.tools, registry):
@@ -2399,7 +2407,8 @@ def _keep_card(
     rt: Runtime, task: s.Task, approval: s.Approval, waiter: asyncio.Future[None]
 ) -> None:
     """답하던 모델 없이 남은 승인 카드를 맡긴 일로 지킨다. 목록에 보이고, 말로 취소할 수 있다."""
-    rt.jobs.resume(task, partial(_run_card, rt, approval, waiter), doing="", if_canceled="")
+    work = partial(_run_card, rt, approval, waiter)
+    rt.jobs.step_aside(rt.jobs.resume(task, work, doing="", if_canceled=""))
 
 
 async def _run_card(
@@ -2428,12 +2437,16 @@ async def _run_card(
                 failure = "승인하지 않아 하지 않았습니다"
         elif left is not None and tool.returns_screen:
             schedule = await rt.store.get_schedule(left["schedule_id"])
-            # 카드의 글에는 페이지에서 읽은 버튼 이름이 있다.
+            # 카드의 글에는 페이지에서 읽은 버튼 이름이 있다. 그래서 스케줄에 적힌 주소와 승인한 사이트만 바로 열게 한다.
             job.origin.read_untrusted = True
+            site = f"https://{approval.arguments.get('site')}/"
+            job.origin.known.user_text = "\n".join(
+                filter(None, [schedule.prompt, schedule.condition, site])
+            )
             job.instructions = REOPEN_ORDER.format(
                 title=schedule.title,
                 prompt=schedule.prompt,
-                site=approval.arguments.get("site"),
+                site=site,
                 card=approval.summary,
             )
             if rt.browser_sessions is not None:

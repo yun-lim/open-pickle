@@ -94,6 +94,19 @@ def test_a_chat_card_waits_an_hour_and_does_not_use_up_the_time_to_answer(assist
     assert len(mailed) == 1
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_the_model_is_told_the_time_after_a_long_wait(assistant, monkeypatch, late):  # noqa: F811
+    if late:
+        monkeypatch.setattr("app.agent.LONG_WAIT_SECONDS", 0)
+    client, sent = assistant(MAIL, text_reply("보냈습니다"))
+    add_mail(client)
+    accepted = chat(client, "메일 보내 줘")
+    card = wait_for_task(client, accepted["task_id"], "waiting_approval")["approval_id"]
+    decide(client, card, "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert ("지금은 20" in sent[1]["messages"][-1]["content"]) == late
+
+
 @pytest.mark.parametrize("restarted", [False, True])
 def test_a_missed_card_says_so_and_asks_again_when_told(assistant, restarted):  # noqa: F811
     client, sent = assistant(
@@ -258,6 +271,28 @@ def test_the_answer_of_a_schedule_does_not_wait_for_its_card(briefing):
     assert said(client)[1:] == [done] and mailed == [{"to": "kim@example.com"}]
     assert notices(client)[-1] == ("승인하신 일을 했어요", "브리핑 · mail: 했습니다")
     assert len(sent) == 2, "승인한 일은 모델 없이 한다"
+
+
+def test_the_chat_knows_of_a_card_that_is_waiting(briefing):
+    """"응, 보내 줘" 라고 해도 같은 메일의 카드를 하나 더 띄우지 않게 한다."""
+    client, sent, *_ = briefing(MAIL, BRIEFING, text_reply("네"))
+    (job,) = jobs(client)
+    for waiting in (True, False):
+        wait_for_task(client, chat(client, "응, 보내 줘")["task_id"], "completed")
+        wait_until_idle(client)
+        assert (f"'브리핑 · mail' (job_id: {job['id']})" in sent[-1]["messages"][0]["content"]) == waiting
+        decide(client, job["approval_id"], "reject")
+        wait_for_job(client, "canceled")
+
+
+def test_waiting_cards_leave_room_for_new_jobs(with_jobs, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("app.jobs.MAX_UNFINISHED", 1)
+    client, *_ = with_jobs([MAIL, BRIEFING, START, text_reply("시작했어요")], [text_reply("끝")])
+    add_mail(client)
+    run_due(client, create_schedule(client, title="브리핑", prompt="메일 보내 줘")["id"])
+    wait_for_cards(client, 1)
+    ask(client)
+    wait_for_job(client, "completed")
 
 
 def test_the_next_turn_of_a_schedule_runs_while_a_card_waits(briefing):
