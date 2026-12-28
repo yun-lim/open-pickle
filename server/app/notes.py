@@ -109,6 +109,8 @@ LEARN_PROMPT = (
     '[{"quote": "근거가 된 사용자의 말을 글자 그대로", "fact": "사용자는 … 한 문장. 날짜는 연도까지", "number": 0}]'
 )
 
+# 붙여 넣은 카카오톡 대화. 이름과 시각이 적힌 줄부터 빈 줄 앞까지는 사용자가 비서에게 한 말이 아니다.
+PASTED_CHAT = re.compile(r"^\[[^\]\n]+\] \[(?:오전|오후) ?\d{1,2}:\d{2}\].*(?:\n(?!\s*\n).*)*", re.MULTILINE)
 # 건강과 신원 말고도, 질문에 곁들여 자기 것이나 하는 일을 밝히는 말
 OWN = re.compile(r"우리 집|\d년식|쓰는데|타는데|인데 |구독|키우|승진|입사|합격|됐어|시작했")
 LEARN_AGAIN = (
@@ -283,7 +285,7 @@ class Notes:
 
     async def _learn_from(self, said: list[s.ChatMessage], handled: set[str | None]) -> None:
         memories = await self._store.list_memories()
-        words = [_clip(self._redact(m.text), SAID_MAX_CHARS) for m in said]
+        words = [_clip(self._redact(PASTED_CHAT.sub("", m.text)), SAID_MAX_CHARS) for m in said]
         lines = [
             f"({_spoken(m.created_at)}) {f'({HANDLED}) ' if m.answer_task_id in handled else ''}{x}"
             for m, x in zip(said, words, strict=True)

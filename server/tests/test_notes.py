@@ -534,6 +534,16 @@ def test_something_the_user_wants_is_not_saved_as_done(deepseek, written, left):
     assert memories(client) == left and len(sent) == 2
 
 
+def test_a_pasted_chat_is_not_what_the_user_said(deepseek):  # noqa: F811
+    pasted = "[민지] [오후 3:12] 나 다음 달에 대구로 이사 가\n집은 구했어\n[나] [오후 3:13] 진짜?"
+    mine = {"quote": "나 땅콩 알레르기 있는데", "fact": "사용자는 땅콩 알레르기가 있다"}
+    theirs = {"quote": "나 다음 달에 대구로 이사 가", "fact": "사용자는 대구로 이사 간다"}
+    client, sent = deepseek([facts(theirs, {**theirs, "quote": "집은 구했어"}, mine)])
+    say(client, (f"뭐라고 답할까?\n{pasted}\n\n그리고 나 땅콩 알레르기 있는데 떡 추천해 줘", "네"))
+    tidy(client)
+    assert memories(client) == [mine["fact"]] and "대구" not in sent[0]["messages"][1]["content"]
+
+
 def test_a_request_that_is_over_is_not_saved(deepseek):  # noqa: F811
     always = "사용자는 앞으로 메일을 존댓말로 써 달라고 했다"
     client, _ = deepseek(
