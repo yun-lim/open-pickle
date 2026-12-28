@@ -7,6 +7,7 @@ import json
 import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -73,10 +74,10 @@ class FakeGoogle:
         # 알림 메일마다 받은 사람
         self.mailed = []
 
-    def add(self, title, start, end, calendar=ACCOUNT, **extra):
+    def add(self, title, start, end, calendar=ACCOUNT, zone="Asia/Seoul", **extra):
         event_id = f"event{len(self.events[calendar]) + 1}"
         key = "date" if len(start) == 10 else "dateTime"
-        zone = {"timeZone": "Asia/Seoul"} if "recurrence" in extra and key == "dateTime" else {}
+        zone = {"timeZone": zone} if "recurrence" in extra and key == "dateTime" else {}
         self.events[calendar][event_id] = {
             "id": event_id,
             "etag": '"1"',
@@ -151,6 +152,10 @@ class FakeGoogle:
         known = {e["id"] for e in found}
         timed = "dateTime" in series["start"]
         first, last = instant(series["start"]), instant(series["end"])
+        if timed:
+            # 반복은 그 일정의 시간대의 시각을 따른다.
+            zone = ZoneInfo(series["start"]["timeZone"])
+            first, last = first.astimezone(zone), last.astimezone(zone)
         rule = "\n".join(series["recurrence"])
         for begins in rrulestr(rule, dtstart=first if timed else first.replace(tzinfo=None)):
             starts = begins if timed else begins.replace(tzinfo=first.tzinfo)
@@ -748,6 +753,19 @@ def test_an_invitation_shows_every_address_and_whether_it_is_known(connected, go
     result = run(connected, "calendar_create_event", **MEETING, attendees=people)
     assert result["invitations_sent"] is True and result["attendees"] == [JISU, "minsu@example.com"]
     assert google.mailed == [["jisu@example.com", "minsu@example.com"]]
+
+
+def test_inviting_to_a_series_says_how_often_and_until_when(connected, google):
+    weekly = {**MEETING, "attendees": [JISU], "recurrence": "FREQ=WEEKLY;BYDAY=TU"}
+    google.friends = {"jisu@example.com"}
+    assert card(connected, "calendar_create_event", **weekly).summary.splitlines() == [
+        "캘린더에 추가 · 2027년 1월 19일(화) 오후 3시 · 지수와 회의",
+        "반복: 2027년 1월 19일(화) 오후 3시, 1월 26일(화), 2월 2일(화) … (끝나는 날 없음)",
+        "참석자 1명에게 메일이 나감: 지수 <jisu@example.com>",
+    ]
+    weekly["recurrence"] += ";UNTIL=20270209"
+    shown = card(connected, "calendar_create_event", **weekly).summary
+    assert "(모두 4회, 마지막은 2027년 2월 9일(화) 오후 3시)" in shown
 
 
 def test_an_event_without_guests_sends_no_mail(connected, google):
