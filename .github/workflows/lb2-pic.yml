@@ -1,0 +1,30 @@
+name: Live bubble pictures (scratch)
+on:
+  push:
+    branches: [capy/live-bubble-2-scratch]
+permissions:
+  contents: read
+jobs:
+  pic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - run: |
+          t=app/src/test/java/com/openpickle/app/ui
+          cp ../PictureReviewTest.kt $t/
+          for c in new old; do
+            [ $c = old ] && git checkout bd096a955c7ac18398f48726725a1277ae997a05 -- app/src/main
+            for m in open_app open_with_card; do
+              bash ./gradlew :app:testDebugUnitTest --tests "*PictureReviewTest.$m" -i > pic-$c-$m.log 2>&1 || true
+            done
+            mkdir -p out/$c && cp app/build/review/* pic-$c-*.log out/$c/ || true
+            rm -rf app/build/review
+          done
+        working-directory: android
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: pic, path: android/out, retention-days: 7}
