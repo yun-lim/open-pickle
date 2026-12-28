@@ -43,6 +43,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
@@ -723,6 +724,267 @@ class ChatScreenTest {
 
     private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
 
+    private fun pressOld(number: Int) {
+        openFind()
+        find("글 $number")
+        waitFor("찾은 글") { "글 $number" in shown() }
+        server.holdFound()
+        press("글 $number")
+        waitFor("옛 자리를 부름") { server.foundAsked }
+    }
+
+    @Test
+    fun `검토 옛 자리를 불러오는 사이 온 승인 카드가 보인다`() {
+        fillNumbered()
+        open()
+        pressOld(60)
+        server.ask("메일")
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        server.releaseFound()
+        waitFor("닫힘") { "대화로 돌아가기" !in shown() }
+        frames(120)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `검토 옛 자리를 읽는 중에 온 승인 카드가 보이고 끝나면 읽던 자리로 돌아온다`() {
+        fillNumbered()
+        goToOld(60)
+        frames(60)
+        val reading = numbered().first()
+        server.ask("메일")
+        waitFor("승인 카드") { "메일 하기" in shown() }
+        frames(60)
+        assertCard("메일")
+        server.reject("메일")
+        waitFor("승인 끝남") { "메일 하기" !in shown() }
+        frames(60)
+        assertEquals(reading, numbered().first())
+        assertPasses(60..299, to = 299, by = 900f)
+    }
+
+    @Test
+    fun `검토 날짜를 고르던 중 직접 확인 알림을 누르면 날짜 창이 닫힌다`() {
+        fillNumbered()
+        server.handOver()
+        open()
+        openFind()
+        waitFor("날짜로 가기") { "날짜로 가기" in shown() }
+        press("날짜로 가기")
+        val dialog = ShadowDialog.getLatestDialog()
+        assertTrue(dialog.isShowing)
+        openHandover = "h1"
+        waitFor("알림 처리") { openHandover == null }
+        frames(30)
+        assertTrue("날짜 창이 넘겨받은 화면을 가린다", !dialog.isShowing)
+    }
+
+    @Test
+    fun `검토 답이 나오는 중에 찾아가도 그 글에 머물고 이어진다`() {
+        fillNumbered()
+        open()
+        send("질문")
+        accepted()
+        server.write("t1", "새 답")
+        waitFor("받던 글") { "새 답" in shown() }
+        openFind()
+        find("글 60")
+        waitFor("찾은 글") { "글 60" in shown() }
+        val writing = AtomicBoolean(true)
+        val writer = thread { var n = 0; while (writing.get()) { server.write("t1", " ${n++ % 10}"); Thread.sleep(3) } }
+        press("글 60")
+        waitForChat()
+        frames(60)
+        writing.set(false)
+        writer.join()
+        assertEquals(60, numbered().first().first)
+        server.answer("t1", "글 300")
+        frames(30)
+        assertPasses(60..300, to = 300, by = 900f)
+    }
+
+    /** 끊긴 사이 글이 [count] 개 온다. 읽던 자리는 옮겨져도 되지만 빠지거나 두 번 보이면 안 된다. */
+    private fun assertJoined(count: Int) {
+        waitFor("다시 연결") { server.connections >= 2 && "실시간 연결됨" in shown() }
+        frames(80)
+        println("REVIEW $count: ${numbered().map { it.first }}")
+        val last = 299 + count
+        val start = numbered().first().first
+        assertPasses(start..last, to = last, by = 900f)
+        assertPasses(50..last, to = 50, by = -900f)
+    }
+
+    private fun missed(count: Int) {
+        server.disconnect()
+        repeat(count) { server.answer("n$it", "글 ${300 + it}") }
+    }
+
+    @Test
+    fun `검토 옛 자리를 부르는 사이 끊기고 글이 몇 개 더 온다`() {
+        fillNumbered(); open(); pressOld(60); missed(3); server.releaseFound()
+        waitFor("닫힘") { "대화로 돌아가기" !in shown() }
+        assertJoined(3)
+    }
+
+    @Test
+    fun `검토 옛 자리를 부르는 사이 끊기고 글이 많이 더 온다`() {
+        fillNumbered(); open(); pressOld(60); missed(70); server.releaseFound()
+        waitFor("닫힘") { "대화로 돌아가기" !in shown() }
+        assertJoined(70)
+    }
+
+    @Test
+    fun `검토 옛 자리를 읽는 사이 끊기고 글이 몇 개 더 온다`() {
+        fillNumbered(); goToOld(60); missed(3); assertJoined(3)
+    }
+
+    @Test
+    fun `검토 옛 자리를 읽는 사이 끊기고 글이 많이 더 온다`() {
+        fillNumbered(); goToOld(60); missed(70); assertJoined(70)
+    }
+
+    @Test
+    fun `검토 끊긴 채로 옛 자리를 찾아간다`() {
+        fillNumbered(); open(); openFind(); find("글 60")
+        waitFor("찾은 글") { "글 60" in shown() }
+        missed(70)
+        press("글 60")
+        waitFor("닫힘") { "대화로 돌아가기" !in shown() || "그 자리를 불러오지 못했습니다. 연결을 확인하세요." in shown() }
+        if ("대화로 돌아가기" in shown()) press("대화로 돌아가기")
+        assertJoined(70)
+    }
+
+    /** 카드가 하나 떠 있는 채로 옛 글을 읽는다. */
+    private fun readOldWithCard() {
+        fillNumbered()
+        open()
+        server.ask("메일")
+        waitFor("승인 카드") { "메일 하기" in shown() }
+        openFind()
+        find("글 60")
+        waitFor("찾은 글") { "글 60" in shown() }
+        press("글 60")
+        waitForChat()
+        frames(30)
+    }
+
+    @Test
+    fun `검토 승인 카드를 두고 옛 글을 읽다가 사이에 있는 답의 알림을 누르면 카드가 아니라 답으로 간다`() {
+        readOldWithCard()
+        openTask = "g75"
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        val start = numbered().first().first
+        assertTrue("${numbered().map { it.first }}", 151 in start..numbered().last().first && tops("메일 하기").isEmpty())
+        assertPasses(start..299, to = 299, by = 900f)
+    }
+
+    @Test
+    fun `검토 옛 자리를 부르는 사이 답 알림을 누르면 그 답에 머문다`() {
+        fillNumbered(); open(); pressOld(60)
+        openTask = "g149"
+        waitFor("알림 처리") { openTask == null && "대화로 돌아가기" !in shown() }
+        server.releaseFound()
+        frames(120)
+        assertEquals(299, numbered().last().first)
+        server.answer("t9", "글 300")
+        waitFor("새 답을 따라간다") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `검토 옛 자리를 부르는 사이 승인 알림이나 안내를 누르면 카드에 머문다`() {
+        fillNumbered(); open()
+        for (tap in listOf(false, true)) {
+            pressOld(60)
+            server.ask("메일")
+            waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+            if (tap) tapped = "apr-메일" else press("승인을 기다리는 일이 있습니다")
+            waitFor("닫힘") { "대화로 돌아가기" !in shown() && tapped == null }
+            frames(30)
+            assertCard("메일")
+            server.releaseFound()
+            frames(120)
+            assertCard("메일")
+            server.reject("메일")
+            waitFor("승인 끝남") { "메일 하기" !in shown() }
+            frames(60)
+            assertEquals(299, numbered().last().first)
+        }
+    }
+
+    @Test
+    fun `검토 첫 카드를 두고 옛 자리를 부르는 사이 둘째 카드가 오면 카드가 보인다`() {
+        readOldWithCard()
+        openFind()
+        server.holdFound()
+        find("글 90")
+        waitFor("찾은 글") { "글 90" in shown() }
+        press("글 90")
+        waitFor("옛 자리를 부름") { server.foundAsked }
+        server.ask("일정")
+        frames(30)
+        server.releaseFound()
+        waitFor("닫힘") { "대화로 돌아가기" !in shown() }
+        frames(120)
+        println("REVIEW cards ${shown().filter { it.endsWith("하기") }} ${numbered().map { it.first }}")
+        assertTrue(shown().toString(), tops("메일 하기").isNotEmpty() || tops("일정 하기").isNotEmpty())
+    }
+
+    /** 옛 자리가 온 바로 그때 [late] 프레임 뒤에 승인이나 직접 확인할 일이 온다. */
+    private fun askedAsItArrives(late: Int, handover: Boolean) {
+        fillNumbered(); open(); pressOld(60)
+        server.releaseFound()
+        repeat(late) { frames(1) }
+        if (handover) server.handOver() else server.ask("메일")
+        waitFor("닫힘") { "대화로 돌아가기" !in shown() }
+        waitFor("카드 $late: ${numbered().map { it.first }}") { if (handover) "직접 하기" in shown() else tops("메일 하기").isNotEmpty() }
+        frames(60)
+        val at = numbered().map { it.first }
+        if (!handover) {
+            assertCard("메일")
+            server.reject("메일")
+            waitFor("승인 끝남") { "메일 하기" !in shown() }
+            frames(60)
+        }
+        val after = numbered().map { it.first }
+        server.answer("t9", "글 300")
+        frames(60)
+        println("REVIEW late=$late handover=$handover at=$at after=$after follows=${numbered().any { it.first == 300 }}")
+    }
+
+    @Test
+    fun `검토 바로 그때 승인 0`() = askedAsItArrives(0, false)
+
+    @Test
+    fun `검토 바로 그때 승인 1`() = askedAsItArrives(1, false)
+
+    @Test
+    fun `검토 바로 그때 승인 2`() = askedAsItArrives(2, false)
+
+    @Test
+    fun `검토 바로 그때 승인 3`() = askedAsItArrives(3, false)
+
+    @Test
+    fun `검토 바로 그때 승인 4`() = askedAsItArrives(4, false)
+
+    @Test
+    fun `검토 바로 그때 승인 6`() = askedAsItArrives(6, false)
+
+    @Test
+    fun `검토 바로 그때 승인 8`() = askedAsItArrives(8, false)
+
+    @Test
+    fun `검토 바로 그때 승인 12`() = askedAsItArrives(12, false)
+
+    @Test
+    fun `검토 바로 그때 직접 확인 0`() = askedAsItArrives(0, true)
+
+    @Test
+    fun `검토 바로 그때 직접 확인 2`() = askedAsItArrives(2, true)
+
+    @Test
+    fun `검토 바로 그때 직접 확인 4`() = askedAsItArrives(4, true)
+
     private fun assertCard(name: String) {
         val summary = tops("$name 하기").singleOrNull()
         assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
@@ -921,7 +1183,7 @@ private class ChatServer {
     fun releaseResponse() { slow?.countDown() }
     fun holdOlder() { older = CountDownLatch(1) }
     fun releaseOlder() { older?.countDown() }
-    fun holdFound() { found = CountDownLatch(1) }
+    fun holdFound() { foundAsked = false; found = CountDownLatch(1) }
     fun releaseFound() { found?.countDown() }
     fun holdTasks() { tasks = CountDownLatch(1) }
     fun releaseTasks() { tasks?.countDown() }
