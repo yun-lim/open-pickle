@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -22,7 +21,6 @@ import java.net.Socket
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
-import kotlinx.coroutines.test.StandardTestDispatcher
 import okio.BufferedSink
 import okio.ByteString.Companion.encodeUtf8
 import okio.buffer
@@ -42,14 +40,12 @@ import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
 
 /** 알림을 눌러 앱이 열린 뒤 그 답이 화면에 보이는지. */
-@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
 class OpenTaskTest {
-    /** 앱처럼 다른 스레드에서 온 답을 화면 스레드에서 받는다. 기본값이면 답이 온 스레드가 상태를 바꿔, 그리는 중에 온 답이 화면에 나오지 않는다. */
-    private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
+    private val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val blankActivity = object : ExternalResource() {
         override fun before() {

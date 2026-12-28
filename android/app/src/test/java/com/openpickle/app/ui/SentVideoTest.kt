@@ -11,7 +11,6 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -43,7 +42,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,14 +66,12 @@ import org.robolectric.shadows.util.DataSource
 private const val NAME = "산책.mp4"
 
 /** 붙여 보낸 영상. 서버에는 장면만 가고 원본은 이 휴대폰에 남는다. 장면은 Robolectric 이 영상을 읽지 못해 정해 준 것을 쓴다. */
-@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi")
 class SentVideoTest {
-    /** 앱처럼 다른 스레드에서 온 답을 화면 스레드에서 받는다. 기본값이면 답이 온 스레드가 상태를 바꿔, 그리는 중에 온 답이 화면에 나오지 않는다. */
-    private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
+    private val compose = createAndroidComposeRule<ComponentActivity>()
     private val blankActivity = object : ExternalResource() {
         override fun before() {
             val app = RuntimeEnvironment.getApplication()
