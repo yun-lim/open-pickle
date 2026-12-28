@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from ..agent import CREATE_IMAGE
 from ..connectors import Connector
 from ..router import Capability, ModelRouter, ToolSpec
 from ..schemas import RiskLevel
@@ -20,7 +21,8 @@ ABOUT_NOW = (
     "[서버가 방금 읽은 네 정보다. 지난 답과 다르면 이쪽이 맞다. 물은 것만 골라 짧게 답하고, 여기 없는 것은 모른다고 "
     "한다. 사용자가 너나 이 앱에 대해 물은 것이 아니면 무시한다]"
 )
-NOT_ABLE = "전화 걸기, 문자나 카카오톡 보내기, 폰의 다른 앱 조작, 그림 그리기, 소리로 답하기"
+NOT_ABLE = "전화 걸기, 문자나 카카오톡 보내기, 폰의 다른 앱 조작, 영상 만들기, 소리로 답하기"
+NO_IMAGES = "- 그림 그리기와 사진 고치기는 이 서버에 설정되어 있지 않아 할 수 없다"
 APP_GUIDE = """[앱 화면] 안드로이드 앱이고 채팅 화면은 하나다.
 - 맨 위 '오픈 피클' 옆의 초록 점: 앱이 이 서버와 실시간으로 연결되어 있고 대화와 승인 목록까지 읽었다는 실제 연결 상태다. \
 연결이 끊기면 사라지고, 그 아래에 주황 점이나 빨간 점과 함께 '실시간 연결 중…', '연결 끊김', '연결할 수 없음' 같은 글이 \
@@ -83,6 +85,7 @@ def build_about_tool(
                     for a in accounts
                     if not a.connected
                 ),
+                *([] if tools.get(CREATE_IMAGE) else [NO_IMAGES]),
                 f"[할 수 없는 일] 위에 없는 일은 할 수 없다. 예: {NOT_ABLE}",
                 APP_GUIDE,
                 "키, 토큰, 서버 주소는 여기 없고 말하지도 않는다. 서버 주소와 토큰은 사용자가 '서버 연결 설정' 에서 본다.",

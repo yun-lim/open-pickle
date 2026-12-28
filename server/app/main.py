@@ -81,6 +81,7 @@ from starlette.datastructures import UploadFile
 from . import schemas as s
 from .agent import (
     CREATE_FILE,
+    CREATE_IMAGE,
     DENIED,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
@@ -111,12 +112,14 @@ from .files import (
     MAX_FILE_BYTES,
     MAX_NEW_IMAGES,
     FileNotAttachable,
+    FileRecord,
     FileRejected,
     earlier_files_block,
     new_files_block,
     read_upload,
     with_images,
 )
+from .images import Drawn, ImageFailed, ImageMaker, image_record, image_report, media_rule
 from .jobs import (
     FINISHED,
     JOB_RULE,
@@ -129,6 +132,7 @@ from .jobs import (
     job_origin,
     job_report,
 )
+from .lettering import build_text_tool
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
 from .resume import (
@@ -281,6 +285,8 @@ class Runtime:
     scheduler: SchedulerService | None = None
     # 대화에서 맡겨 뒤에서 하는 일
     jobs: BackgroundJobs | None = None
+    # 그림 만들기. AWS 를 설정하지 않았으면 없다.
+    images: ImageMaker | None = None
     notes: Notes = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
     tidying: bool = False
@@ -419,6 +425,18 @@ def build_runtime(settings: Settings) -> Runtime:
         settings.job_max_running,
     )
     runtime.tools.extend(runtime.jobs.tools())
+    if settings.can_make_images:
+        runtime.images = ImageMaker(
+            settings,
+            store,
+            runtime.jobs,
+            partial(_run_image, runtime),
+            vault.redact,
+            browser_reader.draw,
+        )
+        runtime.tools.extend(
+            [runtime.images.tool(), build_text_tool(store, vault.redact, browser_reader.draw)]
+        )
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
         build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
@@ -843,6 +861,13 @@ async def _run_chat(
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
+        linked, here = (tools.get(CREATE_IMAGE) is not None for tools in (rt.tools, registry))
+        if rule := media_rule(f"{said}\n{text}", linked, here):
+            now += f"\n{rule}"
+        # 문서를 함께 붙였거나 끊기기 전에 외부 글을 읽었으면 그 글이 시킨 것일 수 있다.
+        pictures = [file.id for file in files] + history.last_pictures
+        if any(file.kind != "image" for file in files) or (earlier and earlier.read_untrusted):
+            pictures = []
         await run_agent(
             rt.router,
             registry,
@@ -858,6 +883,7 @@ async def _run_chat(
             context="\n\n".join(filter(None, [now, memories, history.summary])),
             read_untrusted=origin.read_untrusted,
             asked=asked,
+            pictures=pictures,
             known=history.known,
             answer_is_notice=answer_is_notice,
             already_read=already_read,
@@ -1075,6 +1101,8 @@ class History:
     ended: str = ""
     # messages 보다 앞선 대화의 요약. 시스템 프롬프트 뒤에 붙인다.
     summary: str = ""
+    # 바로 앞의 비서 답에 붙은, 만든 그림의 id
+    last_pictures: list[str] = field(default_factory=list)
 
 
 async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
@@ -1104,6 +1132,16 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         # 요약한 대화에 외부 글을 읽은 답이 있었을 수 있다.
         result.read_untrusted = True
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
+    last_answer = next((m for m in reversed(messages) if m.role == "assistant"), None)
+    if last_answer is not None:
+        # 글자를 얹기 전 그림은 같은 태스크의 툴 기록에 붙어 있다.
+        result.last_pictures = [
+            file.id
+            for m in messages
+            if m is last_answer or (m.role == "tool" and m.task_id == last_answer.task_id)
+            for file in m.attachments
+            if file.kind == "image"
+        ]
     history = result.messages
     pending_tools: list[str] = []
     unanswered: s.ChatMessage | None = None
@@ -1302,7 +1340,9 @@ async def _request_approval(
 
 
 async def _notify(rt: Runtime, **notice: Any) -> None:
-    await _publish_notices(rt, await _save_notices(rt, **notice))
+    async with rt.store.atomic():
+        notices = await _save_notices(rt, **notice)
+    await _publish_notices(rt, notices)
 
 
 async def _save_notices(
@@ -1314,7 +1354,10 @@ async def _save_notices(
     payload: dict[str, Any],
     approval_id: str | None = None,
 ) -> list[s.OutboxNotification]:
-    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다."""
+    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다.
+
+    어떤 기기에는 있고 어떤 기기에는 없는 때가 없도록 atomic() 안에서 부른다.
+    """
     return [
         await rt.store.add_outbox(
             device_id, kind=kind, title=title, body=body, approval_id=approval_id, payload=payload
@@ -1417,6 +1460,11 @@ async def _resume_after_approval(
             gone = "더 이상 없는 툴이라 실행하지 않았습니다"
             outcome = ToolOutcome(approval.tool_name, False, gone, approval.id)
         else:
+            asked = [m for m in await rt.store.list_task_messages(task_id) if m.role == "user"]
+            if asked and await schedule_of(rt.store, task_id) is None:
+                # 그림 그리기처럼 대화에서만 되는 일도 꺼지기 전에 부탁받은 대로 한다. 무엇을 읽었는지는 여기서 모른다.
+                origin = JobOrigin(asked[0].conversation_id, asked[0].id, KnownAddresses(), True)
+                job_origin.set(origin)
             outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
         task = await rt.store.get_task(task_id)
         if task is not None and task.status not in FINISHED:
@@ -1735,6 +1783,34 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             logger.exception("could not delete the conversation of a job: %s", job.id)
 
 
+async def _run_image(
+    rt: Runtime, job: Job, draw: Callable[[], Awaitable[Drawn]]
+) -> None:
+    """맡긴 그림을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
+    drawn, failure = None, ""
+    try:
+        task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+        drawn = await draw()
+    except ImageFailed as exc:
+        failure = str(exc)
+    except Exception:
+        logger.exception("could not make an image: %s", job.id)
+        failure = "서버 내부 오류로 처리하지 못했습니다"
+    async with job.busy:
+        await _finish_job(
+            rt,
+            job.id,
+            image_report(job.title, failure or (drawn.note if drawn else ""), bool(failure)),
+            failure=failure,
+            notice="다 그렸습니다",
+            record=image_record(drawn) if drawn else "",
+            record_files=[drawn.plain.id] if drawn and drawn.plain else [],
+            files=[drawn.file.info] if drawn else [],
+            unsaved=[file for file in (drawn.file, drawn.plain) if file] if drawn else [],
+        )
+
+
 async def _when_store_answers(save: Callable[[], Awaitable[Saved]]) -> Saved:
     """저장한다. DB 가 끊겼으면 돌아올 때까지 다시 해, 끝난 일의 결과를 잃지 않게 한다."""
     while True:
@@ -1756,12 +1832,15 @@ async def _finish_job(
     notice: str = "",
     asks: bool = False,
     record: str = "",
+    record_files: Sequence[str] = (),
     message_id: str | None = None,
     files: Sequence[s.FileInfo] = (),
+    unsaved: Sequence[FileRecord] = (),
 ) -> None:
     """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
 
-    이미 끝난 일이면 아무것도 하지 않는다.
+    이미 끝난 일이면 아무것도 하지 않는다. unsaved 는 files 와 record_files(툴 기록에 붙일 파일의 id)
+    가운데 아직 저장하지 않은 것이다.
     """
     saved: tuple[s.Task, s.ChatMessage | None, list[s.OutboxNotification]] | None = None
 
@@ -1772,11 +1851,17 @@ async def _finish_job(
             task = await rt.store.get_task(task_id, lock=True)
             if task is None or task.status in FINISHED:
                 return
+            for file in unsaved:
+                await rt.store.add_file(file)
             message = None
             if task.conversation_id is not None:
                 if record:
                     await rt.store.add_message(
-                        task.conversation_id, "tool", record, task_id=task_id
+                        task.conversation_id,
+                        "tool",
+                        record,
+                        task_id=task_id,
+                        file_ids=list(record_files),
                     )
                 message = await rt.store.add_message(
                     task.conversation_id,
@@ -1927,7 +2012,7 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(*JOB_TOOLS, *SCHEDULING_TOOLS)
+    tools = rt.tools.without(*JOB_TOOLS, CREATE_IMAGE, *SCHEDULING_TOOLS)
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:
