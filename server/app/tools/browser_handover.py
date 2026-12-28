@@ -173,22 +173,36 @@ class _Handover:
         self.dialogs.append(dialog)
         self.dialog_opened.set()
 
-    async def sends_again(self) -> bool:
-        """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다."""
+    def close_dialog(self, dialog: Any) -> None:
+        """답했거나 묻던 화면이 없어진 창을 닫는다. 그 단추를 누르려던 것은 창 뒤의 화면에 전하지 않는다."""
+        if dialog is self.dialogs[0]:
+            self.dialog_sent, self.dialog_seen_at = False, None
+        self.dialogs.remove(dialog)
+        self.answered_at, self.behind_at = asyncio.get_running_loop().time(), math.inf
+        if not self.dialogs:
+            self.dialog_opened.clear()
+
+    async def sends_again(self, leaves: asyncio.Future[None]) -> bool:
+        """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다. 묻던 화면이 없어지면(leaves) 창을 닫고 보내지 않는다."""
         # 스스로 되풀이해서 새로 고치는 페이지가 창으로 화면을 계속 가리지 않게, 누르기 전에는 또 묻지 않는다.
         if self.declined:
             return False
         answer = asyncio.get_running_loop().create_future()
         asking = next((dialog for dialog in self.dialogs if isinstance(dialog, _Resend)), None)
         if asking is None:
-            self.on_dialog(_Resend(answer))
+            asking = _Resend(answer)
+            self.on_dialog(asking)
             # 묻기 바로 전에 누른 것이 다음 새로 고침을 허락하면, 답하기 전에 폼이 나간다.
             self.session.window.pressed_at = -math.inf
         else:
             # 창은 하나만 두고, 답은 마지막에 끊은 것에 쓴다.
             await asking.dismiss()
             asking.answer = answer
-        return await answer
+        await asyncio.wait({answer, leaves}, return_when=asyncio.FIRST_COMPLETED)
+        if answer.done():
+            return answer.result()
+        self.close_dialog(asking)
+        return False
 
 
 class BrowserHandovers:
@@ -435,7 +449,7 @@ class BrowserHandovers:
         return image, host
 
     async def _capture(self, handover: _Handover) -> bytes:
-        if not handover.dialogs:
+        while not handover.dialogs:
             cdp = await self._window(handover)
             shot = await self._unless_dialog(
                 handover,
@@ -458,7 +472,8 @@ class BrowserHandovers:
             scale=PIXEL_RATIO,
             quality=JPEG_QUALITY,
         )
-        handover.dialog_sent = True
+        # 그리는 사이 없어졌거나 바뀐 창은 폰이 본 것으로 치지 않는다.
+        handover.dialog_sent = handover.dialogs[:1] == [dialog]
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
@@ -475,6 +490,8 @@ class BrowserHandovers:
                 handover.behind_at = math.inf
             return
         window, host = handover.session.window, _host(handover.session.page.url)
+        # 기다리는 사이 창이 없어져도, 창에 하려던 것이 새 화면의 버튼을 누르지 않게 한다.
+        asked = bool(handover.dialogs)
         # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 보고 지킨다. 돌아올 창으로는 글을 쓴 곳만 본다.
         await window.sign_in(host)
         if isinstance(action, s.BrowserText):
@@ -483,7 +500,7 @@ class BrowserHandovers:
         window.press(handover.session.page)
         if not isinstance(action, s.BrowserScroll):
             handover.session.files.ask(approved=not isinstance(action, s.BrowserBack))
-        if handover.dialogs:
+        if asked or handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
         page = handover.session.page
@@ -610,11 +627,8 @@ class BrowserHandovers:
             return
         if handover.dialog_seen_at is None or sent_at - handover.dialog_seen_at < DIALOG_SECONDS:
             return
-        handover.dialog_sent, handover.dialog_seen_at = False, None
-        dialog = handover.dialogs.pop(0)
-        handover.answered_at, handover.behind_at = asyncio.get_running_loop().time(), math.inf
-        if not handover.dialogs:
-            handover.dialog_opened.clear()
+        dialog = handover.dialogs[0]
+        handover.close_dialog(dialog)
         agrees = dialog.type == "alert" or action.x >= 0.5
         handover.declined = isinstance(dialog, _Resend) and not agrees
         if not isinstance(dialog, _Resend):
