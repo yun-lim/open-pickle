@@ -23,6 +23,8 @@ from .videos import may_have_paid
 RUN_STARTED = "run.started"
 TOOL_STARTED = "tool.started"
 TOOL_EXECUTED = "tool.executed"
+# 사용자가 답을 멈추라고 했다.
+STOP_ASKED = "run.stop_asked"
 # 예약 실행의 태스크가 어느 스케줄의 것인지 남긴다.
 SCHEDULE_STARTED = "schedule.started"
 # 예약 실행이 기다리지 않고 남긴 승인 카드의 태스크에, 어느 스케줄의 어느 실행이 남겼는지 적는다.
@@ -201,12 +203,12 @@ async def earlier_work(
             )
     approvals = [a for a in await store.list_approvals() if a.task_id == task_id]
     for approval in approvals:
-        # 실행하고 나서 기록하기 전에 꺼졌다.
-        if approval.id in recorded or approval.execution not in ("started", "succeeded", "unknown"):
+        # 실행하고 나서 기록하기 전에 꺼졌거나 사용자가 멈췄다.
+        if approval.id in recorded or approval.execution is None:
             continue
-        ok = approval.execution == "succeeded"
-        changed = not ok or _acts(tools, approval.tool_name)
-        content = "" if ok else CUT_OFF
+        ok, failed = approval.execution == "succeeded", approval.execution == "failed"
+        changed = not failed and (not ok or _acts(tools, approval.tool_name))
+        content = "" if ok or failed else CUT_OFF
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
     files: list[s.FileInfo] = []
@@ -258,6 +260,10 @@ async def schedule_of(store: Store, task_id: str) -> str | None:
     """예약 실행의 태스크면 그 스케줄의 id."""
     log = await store.task_log(task_id)
     return next((str(d["schedule_id"]) for action, d in log if action == SCHEDULE_STARTED), None)
+
+
+async def stop_asked(store: Store, task_id: str) -> bool:
+    return any(action == STOP_ASKED for action, _ in await store.task_log(task_id))
 
 
 async def left_by(store: Store, task_id: str) -> dict[str, str] | None:
