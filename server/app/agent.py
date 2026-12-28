@@ -116,7 +116,7 @@ FILE_TOKENS = 30_000
 # 파일을 만든 뒤나 만들지 못한 뒤에 답할 시간. 만들지 못한 뒤에는 남은 시간이나 상한의 15% 가 더 길면 그만큼 준다.
 # 파일을 다 만든 뒤부터 센다. 실제 모델은 파일을 붙인 뒤의 답을 4~12초에 썼다.
 ANSWER_SECONDS = 30.0
-FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|docx|파워포인트|피피티|pptx?|슬라이드|발표 ?자료|문서|파일|보고서|인쇄"
+FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|docx|파워포인트|피피티|pptx?|슬라이드|발표(?:용|할)? ?자료|프[레리]젠테이션|문서|파일|보고서|인쇄"
 FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
 # 화면의 사진을 부탁했을 때만 그 사진을 부탁받은 파일로 본다.
 SCREEN_ASKED = re.compile(r"사진|캡처|캡쳐|스크린\s*샷|화면|찍")
