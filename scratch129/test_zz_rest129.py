@@ -24,7 +24,9 @@ async def test_layer(user, sites):  # noqa: F811
     await user.call("browser_visit", url=f"{where['shop']}/cart")
     await press(user, ("click", "결제하기", {}))
     risk, page = await act_there(user, ("click", "가게로 돌아가기 (pay.example)", {}))
-    print("\nLAYER", risk, page["url"], seen.logged_in[-1])
+    print("\nLAYER", risk, page["url"].split("/", 3)[-1], seen.logged_in[-1])
+    page = await user.call("browser_visit", url=where["shop"])
+    print("\nLAYER 다시 연 가게", page.get("logged_in_elsewhere"), seen.logged_in[-1])
 
 
 @chromium
@@ -45,7 +47,9 @@ async def test_account_link(user, sites, monkeypatch):  # noqa: F811
     await user.call("browser_visit", url=f"{where['shop']}/settings")
     await act_there(user, ("click", "네이버로 시작하기", {}))
     risk, page = await act_there(user, ("click", "계속하기", {}))
-    print("\nACCOUNT", risk, page["url"], seen.logged_in[-1])
+    print("\nACCOUNT", risk, page["url"].split("/", 3)[-1], seen.logged_in[-1])
+    page = await user.call("browser_visit", url=where["shop"])
+    print("\nACCOUNT 다시 연 가게", page.get("logged_in_elsewhere"), seen.logged_in[-1])
 
 
 @chromium
