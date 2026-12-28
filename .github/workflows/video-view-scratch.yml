@@ -19,7 +19,8 @@ jobs:
       - run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*VideoCard*' --tests '*MessageFilesTest*' --tests '*ChatTimelineTest*' --tests '*ReplyMenuTest*' -i > screens.log 2>&1
         working-directory: android
       - if: always()
-        run: grep -E -A12 "^e:|^w: .*(Attachments|AttachmentFiles|PictureScreen)|FAILED|^BUILD|####" screens.log | cut -c1-400 | head -200
+        run: |
+          grep -E -A12 "^e:|^w: .*(Attachments|AttachmentFiles|PictureScreen)|FAILED|^BUILD|####" screens.log | cut -c1-400 | head -200
         working-directory: android
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
