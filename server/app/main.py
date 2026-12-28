@@ -955,8 +955,7 @@ async def _run_chat(
     async def send(delta: str, **extra: Any) -> None:
         if turn is not None:
             # 글을 더한 뒤 기다리지 않고 센다. 그 사이에 연결한 앱이 이 조각을 두 번 받거나 놓치지 않는다.
-            turn.pieces += 1
-            extra["seq"] = turn.pieces
+            extra["seq"] = turn.number()
         await rt.publish(
             "chat.delta",
             {
@@ -1007,22 +1006,23 @@ async def _run_chat(
         rt.steps.setdefault(task_id, []).append(label)
         if job is not None:
             job.doing = label
+        started: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "task_id": task_id,
+            "tool_name": tool.spec.name,
+            "text": label,
+        }
         if turn is not None:
             turn.needs_hand = tool.waits_for_user
             turn.decide()
-        await rt.publish(
-            "tool.started",
-            {
-                "conversation_id": conversation_id,
-                "task_id": task_id,
-                "tool_name": tool.spec.name,
-                "text": label,
-            },
-        )
+            started["seq"] = turn.number()
+            turn.doing = started
+        await rt.publish("tool.started", started)
 
     async def on_tool(outcome: ToolOutcome) -> None:
         if turn is not None:
             turn.needs_hand = False
+            turn.doing = None
         origin.read_untrusted |= registry.returns_untrusted(outcome.name) or bool(outcome.unasked)
         if outcome.name == ADD_TO_ANSWER:
             return
@@ -2187,6 +2187,7 @@ async def _resume_after_approval(
                 job_origin.set(origin)
                 # "30분 뒤에" 는 승인한 때가 아니라 그 말을 한 때부터 센다.
                 asked_at.set(asked[-1].created_at)
+                asking_message_id.set(asked[0].id)
             async with rt.busy(task_id):
                 outcome = await execute_approved(
                     rt.store, approval.id, tool, rt.limits.max_seconds
@@ -4326,10 +4327,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if (task := await _missed_while_down(rt)) is not None:
                     data = {"task": task.model_dump(mode="json")}
                     await websocket.send_json(_ws_event("task.updated", data))
-                for so_far in relay.catch_up():
-                    await websocket.send_json(_ws_event("chat.delta", so_far))
+                for kind, data in relay.catch_up():
+                    await websocket.send_json(_ws_event(kind, data))
                 while True:
-                    if (event := relay.fit(await queue.get())) is not None:
+                    for event in relay.fit(await queue.get()):
                         await websocket.send_json(event)
             except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
                 return
