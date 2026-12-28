@@ -8,7 +8,7 @@ import gzip
 import importlib.util
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -340,6 +340,19 @@ def test_known_routes_take_a_likely_time(real, start, line, end, other, shortest
     best = result["routes"][0]
     assert shortest <= best["duration_minutes"] <= longest and best["transfers"] <= 2
     assert best["fare"].startswith(fare)
+
+
+def test_two_stations_with_nearly_the_same_name_stay_apart(real):
+    # KTX 는 김천구미역, 무궁화는 8km 떨어진 김천역에 선다. 한 역으로 합치면 없는 환승이 생긴다.
+    at_stop = defaultdict(set)
+    for line, _, ids, _ in real.patterns:
+        for station in ids:
+            if real.is_train_stop(station):
+                at_stop[real.stations[station][0]].add(line)
+    assert at_stop["김천구미"] and all(kind.startswith("KTX") for kind in at_stop["김천구미"])
+    assert "무궁화" in at_stop["김천"] and not any(kind.startswith("KTX") for kind in at_stop["김천"])
+    assert all(kind.startswith("KTX") for kind in at_stop["판교"]) and "양동" in at_stop
+    assert len({(name, line) for name, line, *_ in real.stations}) == len(real.stations)
 
 
 def test_every_train_in_the_file_moves_forward_in_time(real):

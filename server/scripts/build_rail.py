@@ -105,6 +105,8 @@ NO_PLACES = {
 }
 # 코레일이 낸 줄에서는 가운데 역의 도착과 출발이 같으면 서지 않고 지나간다는 뜻이다.
 KORAIL_LINES = {"경강선", "경의중앙선", "경춘선", "서해선", "수인분당선", "동해선"}
+# 김천구미(KTX)와 김천은 8km 떨어진 다른 역이고, 장항선 판교는 성남 판교와 다른 역이다.
+KORAIL_NAMES = {"김천(구미)": "김천구미", "판교": "판교(서천)"}
 # 한 열차가 이어 달리는데 자료에서는 번호가 바뀌며 끊긴 역. (앞 역, 다음 역)이 맞을 때만 잇는다.
 LOOPS = {
     ("2호선", "성수"): {("뚝섬", "건대입구"), ("건대입구", "뚝섬")},
@@ -637,6 +639,12 @@ def check(data: dict, dropped: Counter, places, folder: Path) -> list[str]:
     return wrong
 
 
+def korail_name(name: str) -> str:
+    """기차역 이름. 괄호를 떼면 다른 역과 같아지는 이름은 따로 적는다."""
+    name = re.sub(r"\s+", "", name)
+    return KORAIL_NAMES.get(name) or re.sub(r"\(.*?\)", "", name)
+
+
 def korail_trains(folder: Path):
     with zipfile.ZipFile(folder / "korail.zip") as archive:
         def table(name):
@@ -663,20 +671,19 @@ def korail_trains(folder: Path):
         for row in table("stop_times.txt"):
             times[row["trip_id"]].append(row)
         made = max(info.date_time for info in archive.infolist())
+    names = {stop: korail_name(row["stop_name"]) for stop, row in stops.items()}
+    if twice := [name for name, count in Counter(names.values()).items() if count > 1]:
+        raise SystemExit(f"서로 다른 기차역의 이름이 같아짐: {twice}")
     trains = []
     for trip, rows in times.items():
         rows.sort(key=lambda row: int(row["stop_sequence"]))
-        # 장항선의 판교(서천)에 성남 판교의 좌표가 적혀 있다.
-        if not kinds[trips[trip]["route_id"]].startswith("KTX"):
-            rows = [row for row in rows if stops[row["stop_id"]]["stop_name"] != "판교"]
         trains.append((
             kinds[trips[trip]["route_id"]], trips[trip]["service_id"],
-            [[tidy(stops[row["stop_id"]]["stop_name"]), half_minutes(row["arrival_time"]),
+            [[names[row["stop_id"]], half_minutes(row["arrival_time"]),
               half_minutes(row["departure_time"])] for row in rows],
         ))
     spots = {
-        tidy(row["stop_name"]): (float(row["stop_lat"]), float(row["stop_lon"]))
-        for row in stops.values()
+        names[stop]: (float(row["stop_lat"]), float(row["stop_lon"])) for stop, row in stops.items()
     }
     return trains, spots, services, "{:04}-{:02}-{:02}".format(*made[:3])
 
