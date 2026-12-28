@@ -277,6 +277,25 @@ class TaskList(APIModel):
     items: list[Task]
 
 
+class JobSummary(APIModel):
+    """맡긴 일 하나. 결과 전체는 message_id 의 글에 있다."""
+
+    id: str = Field(description="태스크 id. 멈출 때 쓴다")
+    title: str
+    status: TaskStatus
+    asks: bool = Field(description="사용자에게 물을 것이 있어 멈춘 채 끝났다. status 는 completed 이다")
+    undone: bool = Field(description="하지 못했거나 됐는지 모르는 일이 남았다. status 는 completed 이다")
+    line: str | None = Field(description="결과의 첫 문장. 끝내지 못했거나 undone 이면 그 까닭")
+    steps: list[str] = Field(description="지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 있다")
+    message_id: str | None = Field(description="대화에 남긴 결과의 글")
+    created_at: datetime
+    updated_at: datetime = Field(description="끝났으면 끝난 때")
+
+
+class JobList(APIModel):
+    items: list[JobSummary] = Field(description="끝나지 않은 일 다음에 끝난 일을 최근에 끝난 것부터")
+
+
 # --- 승인 ---
 
 
@@ -310,6 +329,9 @@ class Approval(APIModel):
     decision_note: str | None = None
     # 승인된 작업의 실행 상태. 아직 시작하지 않았으면 None, 결과를 모르면 unknown.
     execution: Literal["started", "succeeded", "failed", "unknown"] | None = None
+    # 결과를 모르는 일이 됐는지 사용자가 알려 준 것. 서버가 확인한 것이 아니므로 execution 은 unknown 으로 둔다.
+    # redone 은 사용자가 알려 주기 전에 같은 일을 다시 해서 된 것이다.
+    settled: Literal["done", "not_done", "redone"] | None = None
     # 없으면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다.
     card: ApprovalCard | None = None
 
@@ -321,6 +343,10 @@ class ApprovalList(APIModel):
 class ApprovalDecisionRequest(APIModel):
     decision: Literal["approve", "reject"]
     note: str | None = Field(default=None, max_length=500)
+
+
+class ApprovalSettleRequest(APIModel):
+    done: bool = Field(description="됐으면 true. false 면 같은 내용으로 다시 할지 새 승인 카드로 묻는다")
 
 
 class ApprovalDecisionResponse(APIModel):
@@ -919,6 +945,7 @@ class WsServerEvent(APIModel):
         "tool.started",
         "approval.requested",
         "approval.resolved",
+        "approval.updated",
         "notification.created",
         "schedule.run_requested",
         "schedule.updated",

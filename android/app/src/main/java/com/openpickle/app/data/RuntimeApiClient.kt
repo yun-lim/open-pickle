@@ -245,6 +245,31 @@ class RuntimeApiClient(
     @Serializable
     data class TaskList(val items: List<TaskDto> = emptyList())
 
+    /** 뒤에서 하라고 맡긴 일 하나. 결과 전체는 채팅의 [messageId] 글에 있다. */
+    @Serializable
+    data class JobDto(
+        val id: String,
+        val title: String,
+        val status: String,
+        /** 물어볼 것이 있어 멈춘 채 끝났다. 이때도 [status] 는 completed 다. */
+        val asks: Boolean = false,
+        /** 하지 못했거나 됐는지 모르는 일이 남았다. 이때도 [status] 는 completed 다. */
+        val undone: Boolean = false,
+        /** 결과의 첫 문장. 끝내지 못했거나 [undone] 이면 그 까닭이다. */
+        val line: String? = null,
+        /** 지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 온다. */
+        val steps: List<String> = emptyList(),
+        @SerialName("message_id") val messageId: String? = null,
+        @SerialName("created_at") val createdAt: String = "",
+        /** 끝났으면 끝난 때다. */
+        @SerialName("updated_at") val updatedAt: String = "",
+    ) {
+        val ended: Boolean get() = status in setOf("completed", "failed", "canceled")
+    }
+
+    @Serializable
+    data class JobList(val items: List<JobDto> = emptyList())
+
     @Serializable
     data class ApprovalDto(
         val id: String,
@@ -255,6 +280,10 @@ class RuntimeApiClient(
         val arguments: Map<String, JsonElement> = emptyMap(),
         val status: String,
         @SerialName("expires_at") val expiresAt: String,
+        /** 승인받은 일의 결과. 됐는지 서버가 모르면 "unknown" 이다. */
+        val execution: String? = null,
+        /** 그런 일이 됐는지 사용자가 알려 준 것. "done" 이나 "not_done" 이고, 아직이면 null 이다. */
+        val settled: String? = null,
         val card: ApprovalCardDto? = null,
     )
 
@@ -281,6 +310,9 @@ class RuntimeApiClient(
         val decision: String,
         val note: String? = null,
     )
+
+    @Serializable
+    data class ApprovalSettleRequest(val done: Boolean)
 
     @Serializable
     data class ApprovalDecisionResponse(
@@ -535,12 +567,26 @@ class RuntimeApiClient(
     suspend fun listUnfinishedTasks(): TaskList =
         json.decodeFromString(execute(authed("/api/v1/tasks?unfinished=true").get().build()))
 
+    /** 맡긴 일의 목록. 끝나지 않은 일 다음에 끝난 일이 최근에 끝난 것부터 온다. */
+    suspend fun listJobs(): JobList =
+        json.decodeFromString(execute(authed("/api/v1/jobs").get().build()))
+
     /** 답이나 맡긴 일을 멈춘다. 이미 끝났으면 끝난 그대로 오므로 다시 불러도 된다. */
     suspend fun cancelTask(taskId: String): TaskDto =
         json.decodeFromString(execute(authed("/api/v1/tasks/$taskId/cancel").post(ByteArray(0).toRequestBody()).build()))
 
     suspend fun listPendingApprovals(): ApprovalList =
         json.decodeFromString(execute(authed("/api/v1/approvals?status=pending").get().build()))
+
+    /** 됐는지 모르게 끝난 일. 됐는지 이미 알려 준 것도 있다. */
+    suspend fun listUnsureApprovals(): ApprovalList =
+        json.decodeFromString(execute(authed("/api/v1/approvals?execution=unknown").get().build()))
+
+    /** 그 일이 됐는지 알려 준다. 같은 답은 다시 보내도 되고, 이미 다르게 알려 줬으면 409 다. */
+    suspend fun settleApproval(approvalId: String, done: Boolean): ApprovalDto {
+        val body = json.encodeToString(ApprovalSettleRequest(done)).toRequestBody(JSON_MEDIA_TYPE)
+        return json.decodeFromString(execute(authed("/api/v1/approvals/$approvalId/settle").post(body).build()))
+    }
 
     /** A missed or generic-conflict response is never a reason to replay a decision. */
     internal suspend fun resolveApprovalExpiry(approvalId: String, failure: IOException): Boolean {
