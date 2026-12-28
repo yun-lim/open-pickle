@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from .answer_check import (
     NOT_ON_THE_LIST,
@@ -54,7 +55,6 @@ from .router import (
 )
 from .schemas import RiskLevel
 from .tools.addresses import KnownAddresses
-from .tools.memory import DISPLAY_ZONE
 from .tools.registry import (
     Tool,
     ToolError,
@@ -903,7 +903,7 @@ async def run_agent(
                         await on_tool(outcome)
                     told = outcome.content
                     if time.monotonic() - began > LONG_WAIT_SECONDS:
-                        told += "\n\n" + WAITED.format(datetime.now(DISPLAY_ZONE))
+                        told += "\n\n" + WAITED.format(datetime.now(ZoneInfo("Asia/Seoul")))
                     result = {"role": "tool", "tool_call_id": call.id, "content": told}
                     messages.append(result)
                     unsure = unsure or (outcome.changed and not outcome.ok)
