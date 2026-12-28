@@ -287,8 +287,10 @@ _THEN = re.compile(r"어제|그제|그저께|전에|지난|\d\s?[월일시분]")
 _GIVEN = re.compile(r"(?:주신|보내신|보낸|올리신|올린|첨부하신|첨부한|붙이신|받은)\s+(?:\S+(?<![의서])\s+)?$")
 # "쿠팡에서 영수증을 첨부했습니다" 는 읽은 메일 이야기이고, "홈택스에서 영수증을 받아 첨부했습니다" 는 이번 답 이야기이다.
 _BY_OTHERS = re.compile(r"(?:님|씨)(?:은|는)\s|에서\s(?!.*(?:받|내려|다운|찾|열|저장|발급|조회))")
-# "이 앱은 100만 번 넘게 다운로드됐습니다"
-_COUNTED = re.compile(r"\d\s?[천만억]{0,2}\s?(?:번|회|건|차례)\s(?:\S+\s){0,2}$")
+# "이 앱은 100만 번 넘게 다운로드됐습니다". "영수증 3건" 의 건은 횟수가 아니라 서류를 센 것일 수 있다.
+_COUNTED = re.compile(
+    r"\d\s?(?:(?P<papers>건)|[천만억]{1,2}\s?건|[천만억]{0,2}\s?(?:번|회|차례))\s(?:\S+\s){0,2}$"
+)
 # "피해자들은 가짜 은행 앱을 다운로드했습니다". 파일을 달라고 했으면 "영수증은 붙였습니다" 처럼 비서가 한 일일 수 있다.
 _ABOUT_OTHERS = re.compile(r"(?<=[가-힣A-Za-z])(?<!저)[은는]\s")
 # "박 팀장님이 회의에 초대했어요"
@@ -835,7 +837,10 @@ def _claims_received(
         rest = before[named.end() :] if named else before
         if _BEFORE_NOW.search(before) or _THEN.search(rest) or named and _GIVEN.search(before[: named.start()]):
             continue
-        if not found["pulled"] and _BY_OTHERS.search(before) or _COUNTED.search(before):
+        if not found["pulled"] and _BY_OTHERS.search(before):
+            continue
+        counted = _COUNTED.search(before)
+        if counted and not (named and counted["papers"]):
             continue
         if not asked_file and _ABOUT_OTHERS.search(_RECEIVED_NAME.sub(" ", before)):
             continue
