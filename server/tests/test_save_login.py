@@ -431,6 +431,7 @@ async def test_enter_is_as_careful_as_the_button_it_presses(desk, shop, monkeypa
     [
         ("/member/withdraw", "/check", True),
         ("/member", "/memberWithdraw.do", True),
+        ("/member/secession", "/check", True),
         ("/login?next=/order/cancel", "/check?next=/withdraw", False),
     ],
 )
