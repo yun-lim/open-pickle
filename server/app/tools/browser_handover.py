@@ -248,8 +248,9 @@ class BrowserHandovers:
                 async with asyncio.timeout(WAIT_SECONDS):
                     await handover.ended.wait()
             await self._end(handover, "expired")
+            await self._google_note(handover)
             if handover.info.status == "done":
-                seen = handover.google.told()
+                seen = handover.google.told(_site(session.page.url))
             else:
                 seen = await self._stopped_at(handover)
         finally:
@@ -261,12 +262,11 @@ class BrowserHandovers:
         return handover.info.status, seen
 
     async def _stopped_at(self, handover: _Handover) -> str:
-        """사용자가 끝내지 않은 화면. 입력한 글이 제목에 있으면 가린다."""
-        await self._google_note(handover)
+        """사용자가 끝내지 않은 화면. 입력한 글과 볼트 값이 제목에 있으면, 잘리기 전에 가린다."""
         session, title = handover.session, ""
         with suppress(Exception):
             async with asyncio.timeout(READ_FIELD_SECONDS):
-                title = session.hide(await session.page.title())
+                title = self._sessions.hide(session, await session.page.title())
         return handover.google.stopped(_site(session.page.url), title)
 
     async def _google_note(self, handover: _Handover) -> str:

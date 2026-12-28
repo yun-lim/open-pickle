@@ -9,11 +9,12 @@ import pytest
 from app.main import TOOL_HISTORY_RECORD_MAX_CHARS
 from app.tools import browser_handover, browser_login
 from app.tools.browser_session import TYPED
+from app.tools.refused_login import GoogleLogin
 from app.tools.registry import ToolError, ToolUnsure
 
 from . import test_browser_session
 from .test_browser_handover import PHONE, phone, pytestmark, settled  # noqa: F401
-from .test_browser_session import shop  # noqa: F401
+from .test_browser_session import PASSWORD, add_login, login_steps, shop  # noqa: F401
 from .test_save_login import FORM as LOGIN
 from .test_save_login import desk  # noqa: F401
 
@@ -80,7 +81,9 @@ async def test_the_way_that_is_refused_is_told_before_and_after(phone, shop):  #
     await phone.screen(handover)
     assert phone.announced[-1] == moved.model_copy(update={"site": "shop.example"})
     told = await stop(phone, handover, running)
-    assert "멈춘 화면: shop.example, 페이지 제목 '가게'" in told and "shop.example 쪽이 막은 것이 아닙니다" in told
+    assert "멈춘 화면: shop.example, 페이지 제목 '가게'" in told and "앞서 Google 이 Google 로그인을 막았습니다" in told
+    assert "이 화면에서 왜 멈췄는지는 모르니" in told and "쪽이 막은 것이 아닙니다" not in told
+    assert "shop.example의 아이디와 비밀번호로 로그인하기" in told
     # 다음 말에 답할 때도 잘리지 않고 보인다.
     assert len(f"browser_ask_user: {told}") <= TOOL_HISTORY_RECORD_MAX_CHARS
     with pytest.raises(ToolError) as again:
@@ -95,8 +98,60 @@ async def test_where_the_user_stopped_is_told_without_the_address(phone, shop): 
     await settled(lambda: phone.window.evaluate("document.title.startsWith('로그인')"))
     told = await stop(phone, handover, running)
     assert "멈춘 화면: accounts.google.com, 페이지 제목 '로그인 - Google 계정'" in told and "비밀번호 찾기" in told
+    assert "shop.example 쪽이 막은 것이 아닙니다" in told and "짐작해" not in told
     for hidden in ("secret-state", "rejected", "https", "?"):
         assert hidden not in told
+
+
+@pytest.mark.parametrize("end", ["done", "canceled"])
+async def test_what_the_site_did_after_the_refusal_is_not_explained(phone, shop, pages, end):  # noqa: F811
+    pages["/locked"] = "<script>document.title = '계정이 잠겼습니다'</script><h1>계정이 잠겼습니다</h1>"
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await settled(lambda: phone.window.evaluate("document.title.startsWith('로그인')"))
+    await phone.screen(handover)
+    await phone.window.goto(f"{shop[0]}/locked")
+    if end == "canceled":
+        told = await stop(phone, handover, running)
+        assert "페이지 제목 '계정이 잠겼습니다'" in told and "이 화면에서 왜 멈췄는지는 모르니" in told
+    else:
+        await phone.handovers.finish(handover.id, "done")
+        told = json.loads(await running)["handover"]
+    assert "앞서 Google 이 Google 로그인을 막았습니다" in told
+    assert "쪽이 막은 것이 아닙니다" not in told and "아이디와 비밀번호" not in told
+
+
+async def test_saved_values_are_hidden_before_the_title_is_cut(phone, shop, pages):  # noqa: F811
+    """제목이 잘리는 자리에 걸친 값의 앞부분도 모델에 가지 않고, 제목은 따옴표를 닫지 못한다."""
+    item = await add_login(phone.vault)
+    for before in (30, 50, 58):
+        pages["/titled"] = f"""{PHONE}<input type="password" aria-label="비밀번호" style="top:100px"
+          oninput="document.title = '가'.repeat({before}) + this.value + String.fromCharCode(39) + ' 뒤'">"""
+        await phone.call("browser_visit", url=f"{shop[0]}/titled")
+        await phone.act(login_steps(item, click=False)[1])
+        running, handover = await phone.ask()
+        told = await stop(phone, handover, running)
+        phone.sessions._sessions["conv_test"].declined = None
+        assert "가" * before in told and PASSWORD[:2] not in told and "' 뒤" not in told
+
+
+@pytest.mark.parametrize("site", ["www.youtube.com", "www.google.co.kr", "mail.google.com", "www.blogger.com"])
+async def test_sites_without_their_own_password_are_not_told_to_use_one(phone, shop, site):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0].replace("shop.example", site))
+    running, handover = await phone.ask()
+    assert f"{site}에는 여기서 로그인할 수 없습니다" in handover.note
+    await phone.tap(handover, 100)
+    await settled(lambda: phone.window.evaluate("document.title.startsWith('로그인')"))
+    await phone.screen(handover)
+    told = await stop(phone, handover, running)
+    for text in (handover.note, phone.announced[-1].note, told):
+        assert "Google 연결" in text and "비밀번호" not in text and "쪽이 막은 것이" not in text
+
+
+@pytest.mark.parametrize("site", ["notgoogle.com", "google.com.evil.example", "myyoutube.com"])
+def test_a_site_that_only_looks_like_google_has_its_own_password(site):
+    assert f"{site}의 아이디와 비밀번호" in GoogleLogin(site=site, refused=True)._note()
 
 
 async def test_a_refusal_in_a_closed_window_is_remembered(phone, shop):  # noqa: F811

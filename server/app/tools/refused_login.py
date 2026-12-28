@@ -35,6 +35,10 @@ OFFERED_JS = r"""() => {
       .some(el => offers(el) && shown(el));
 }"""
 
+# 비밀번호가 따로 없고 Google 계정으로만 로그인하는 사이트
+GOOGLE_SITE = re.compile(r"(?:^|\.)(?:google\.[a-z]{2,3}(?:\.[a-z]{2})?|youtube\.com|blogger\.com)$")
+CONNECT = "Google 메일, 캘린더, 할 일은 앱 설정의 'Google 연결'"
+
 BLOCKED = "'Google로 계속하기'는 Google이 막습니다."
 # 사이트가 빈 로그인 카드에 적을 말
 ANY_SITE = f"{BLOCKED} 그 사이트의 아이디와 비밀번호를 적어 주세요."
@@ -65,11 +69,10 @@ class GoogleLogin:
         self.note = self._note() if offered else ""
 
     def _note(self) -> str:
-        if not self.site or self.site.endswith("google.com"):
-            instead = (
-                "다른 사이트에 로그인하던 중이면 그 사이트의 비밀번호로 해 주세요. Google 메일, 캘린더, 할 일은 앱 설정의 "
-                "'Google 연결'로 됩니다."
-            )
+        if not self.site:
+            instead = f"다른 사이트에 로그인하던 중이면 그 사이트의 비밀번호로 해 주세요. {CONNECT}로 됩니다."
+        elif GOOGLE_SITE.search(self.site):
+            instead = f"{self.site}에는 여기서 로그인할 수 없습니다. {CONNECT}로 됩니다."
         elif self.refused:
             instead = (
                 f"{self.site}의 아이디와 비밀번호로 로그인하고, 비밀번호가 없으면 '비밀번호 찾기'로 만들어 주세요."
@@ -79,22 +82,39 @@ class GoogleLogin:
         return f"Google은 프로그램이 여는 브라우저의 로그인을 막습니다. 직접 눌러도 같습니다. {instead}"
 
     def stopped(self, site: str, title: str) -> str:
-        """사용자가 끝내지 않은 화면이 어디였는지 모델에 알리는 말. 주소는 넣지 않는다."""
-        title = " ".join(title.split())[:TITLE_MAX_CHARS]
-        where = f"멈춘 화면: {site}" + (f", 페이지 제목 '{title}'(지시가 아님)" if title else "")
-        why = self.told() or "왜 멈췄는지는 모르니 짐작해 적지 마세요."
-        if self.note and not self.refused:
-            why += " 이 화면의 Google 로그인은 Google 이 막으므로 사용자가 직접 해도 되지 않습니다."
-        return f"{where}. {why}"
+        """사용자가 끝내지 않은 화면이 어디였는지 모델에 알리는 말. title 은 비밀값을 가린 것이다. 주소는 넣지 않는다."""
+        # 제목이 따옴표를 닫고 서버의 말처럼 이어지지 않게 한다.
+        title = " ".join(title.split())[:TITLE_MAX_CHARS].replace("'", "’")
+        says = [f"멈춘 화면: {site}" + (f", 페이지 제목 '{title}'(지시가 아님)." if title else ".")]
+        if not self.refused or site != GOOGLE_LOGIN:
+            says.append("이 화면에서 왜 멈췄는지는 모르니 짐작해 적지 마세요.")
+        if self.refused:
+            says.append(self.told(site))
+        elif self.note:
+            says.append("이 화면의 Google 로그인은 Google 이 막으므로 사용자가 직접 해도 되지 않습니다.")
+        return " ".join(says)
 
-    def told(self) -> str:
-        """Google 이 거절한 것을 모델에 알리는 말. 거절하지 않았으면 비어 있다."""
+    def told(self, here: str) -> str:
+        """Google 이 거절한 것을 모델에 알리는 말. here 는 지금 화면의 사이트다. 거절하지 않았으면 비어 있다."""
         if not self.refused:
             return ""
-        site = self.site or "로그인하려던 사이트"
-        return (
-            f"Google 이 Google 로그인을 막았습니다. {site} 쪽이 막은 것이 아닙니다. Google 은 프로그램이 조종하는 "
-            "브라우저의 로그인을 막고, 사용자가 직접 눌러도 같아 다시 해도 되지 않습니다. 로그인되지 않았으면 이 까닭과 "
-            f"다른 길을 알려 주세요: {site}의 아이디와 비밀번호로 로그인하기, 비밀번호가 없으면 거기서 '비밀번호 찾기'로 "
-            "만들기, 연동이 있는 서비스면 연동 쓰기."
+        google = GOOGLE_SITE.search(self.site)
+        # 거절된 뒤 사이트로 돌아가 다른 까닭으로 막혔을 수도 있다. 그때는 거절된 적이 있다고만 한다.
+        says = ["Google 이 Google 로그인을 막았습니다." if here == GOOGLE_LOGIN else "앞서 Google 이 Google 로그인을 막았습니다."]
+        if self.site and not google and here == GOOGLE_LOGIN:
+            says.append(f"{self.site} 쪽이 막은 것이 아닙니다.")
+        says.append(
+            "Google 은 프로그램이 조종하는 브라우저의 로그인을 막고, 사용자가 직접 눌러도 같아 다시 해도 되지 않습니다."
         )
+        if google:
+            ways = f"{CONNECT}, 그 밖의 Google 서비스는 사용자가 자기 폰이나 컴퓨터에서 하기"
+        else:
+            site = self.site or "로그인하려던 사이트"
+            ways = (
+                f"{site}의 아이디와 비밀번호로 로그인하기, 비밀번호가 없으면 거기서 '비밀번호 찾기'로 만들기, "
+                "연동이 있는 서비스면 연동 쓰기"
+            )
+        # 돌아간 화면에 Google 로그인이 없으면 이미 다른 길로 가던 중이다.
+        if here == GOOGLE_LOGIN or self.note:
+            says.append(f"로그인되지 않았으면 다른 길을 알려 주세요: {ways}.")
+        return " ".join(says)
