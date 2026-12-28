@@ -50,6 +50,8 @@ SCHEDULE = {"title": "날씨", "prompt": "오늘 날씨 알려 줘", "schedule_t
         "비 오면 알려 줘",
         "내일 비 오면 아침에 알려 줘",
         "비트코인 1억 넘으면 알려 줘",
+        "내일 비 오면 우산 챙기라고 해 줘",
+        "매일 9시에 김대리한테 메일 보내 줘",
         "내일 아침 깨워 줘",
         "7시에 깨워",
         "7시 알람 맞춰 줘",
@@ -64,6 +66,7 @@ SCHEDULE = {"title": "날씨", "prompt": "오늘 날씨 알려 줘", "schedule_t
         "Remind me at 3 to call mom.",
         "Can you wake me up at 7?",
         "Let me know in 30 minutes.",
+        "Set an alarm for 7am",
         "Notify me when bitcoin goes over 100k",
     ],
 )
@@ -103,6 +106,8 @@ def test_a_request_for_later_is_seen(said):
         "고쳐지면 알려 줘",
         # 남에게 전할 말, 내 이야기, 준 글
         "엄마한테 3시에 간다고 알려 줘",
+        "3시에 간다고 김대리한테 메일 보내 줘",
+        "3시에 간다고 메일 보내 줘",
         "나 매일 엄마한테 문자 보내",
         "엄마가 매일 7시에 깨워",
         '"매일 아침 7시에 알려 줘" 영어로 뭐야?',

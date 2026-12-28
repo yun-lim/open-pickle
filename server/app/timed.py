@@ -64,8 +64,8 @@ _CHANGE = re.compile(
 # "비 오면 알려 줘". "다 되면", "결과 나오면" 은 하던 일이고 "틀린 게 있으면" 은 지금 볼 것이다.
 _WHEN_IT_HAPPENS = re.compile(
     r"(?:(?<![가-힣])(?:오|내리|오르|그치|넘으|뜨|(?<!결과 )(?<!결과가 )(?<!답 )(?<!답이 )나오|바뀌|변하|열리|생기|들어오|올라오|내려가|올라가|풀리)"
-    r"|(?<!고쳐)(?<!만들어)지|(?:도착|시작|재입고|입고|품절|공개|발표|출시|출발|개봉|오픈|할인|세일|마감)\s?[하되])면\s"
-    rf"(?:(?:꼭|바로|좀|다시|폰으로|나한테|{_DATE}에)\s){{0,2}}{_TELL}{_PLEASE}"
+    r"|(?<!고쳐)(?<!만들어)지|\d\S{0,6}\s?되|(?:도착|시작|재입고|입고|품절|공개|발표|출시|출발|개봉|오픈|할인|세일|마감)\s?[하되])면\s"
+    rf"(?:(?:꼭|바로|좀|다시|폰으로|나한테|{_DATE}에)\s){{0,2}}(?:(?:\S{{1,10}}\s){{0,3}}\S{{1,10}}라고\s)?{_TELL}{_PLEASE}"
 )
 _SUBJECT = re.compile(r"(?:^|\s)(?:나|난|전)\s|[가-힣][이가은는]\s")
 _ADVERB = re.compile(
@@ -106,7 +106,7 @@ _ENGLISH_PLEASE = (
     r"|hours?|\d(?:\s?[ap]m)?)\s+)"
 )
 _ENGLISH_REMIND = re.compile(
-    rf"{_ENGLISH_PLEASE}(?:wake\s+me|remind\s+me(?!\s+(?:again\s+)?(?:of\s+)?(?:what|how|who|when|where|why|which)\b)"
+    rf"{_ENGLISH_PLEASE}(?:wake\s+me|set\s+(?:an?|the|my)\s+(?:\S+\s)?(?:alarm|timer|reminder)|remind\s+me(?!\s+(?:again\s+)?(?:of\s+)?(?:what|how|who|when|where|why|which)\b)"
     r"|(?:tell|text|ping|notify|alert|message|call|let)\s+me(?:\s+know)?(?:\s+again)?\s+(?:at\s+\d|in\s+(?:\d+|an?|half)\s|tomorrow\W*$|tonight\W*$)"
     r"|(?:notify|alert|ping|tell|let)\s+me(?:\s+know)?\s+(?:when|once|as soon as)\s+(?!you\b)(?!.*\b(?:done|finish\w*|ready|complete\w*)\b))",
     re.IGNORECASE,
@@ -188,6 +188,9 @@ def _is_timed(sentence: str, ask: re.Match[str]) -> bool:
     each = any(x["each"] for x in whens)
     moment = any(x["moment"] for x in whens)
     thing = _ADVERB.sub(" ", asked).strip()
+    if not each and ask["tell"] in ("보내", "전해") and ("메일" in asked or _TO_OTHERS.search(asked)):
+        # "3시에 간다고 메일 보내 줘"
+        return False
     if re.search(_ALARM, asked) or re.search(_PLEASE, asked) or _TO_OTHERS.search(thing.split()[-1] if thing else ""):
         return False
     # "9시에 오늘 있는 일정 알려 줘" 에서 '있는' 은 오늘의 일정을 말한다.
