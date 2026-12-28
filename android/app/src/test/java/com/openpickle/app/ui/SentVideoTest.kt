@@ -89,7 +89,8 @@ class SentVideoTest {
     private val sent = FileDto("v1", NAME, "video/mp4", 900, "video", 1_024, 576, 42_000, listOf(0, 14_000, 28_000))
     private val picked = Uri.parse("content://picked/video/7")
     private val gallery = Robolectric.setupContentProvider(Gallery::class.java, "picked")
-    private val viewed = mutableListOf<String>()
+    /** Compose 의 시험 도구는 파일을 읽던 스레드에서 더한다. 앱에서는 늘 메인 스레드다. */
+    private val viewed = CopyOnWriteArrayList<String>()
 
     init {
         thread(isDaemon = true) {
