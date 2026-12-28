@@ -152,6 +152,8 @@ class PageFiles:
         self._refused: list[tuple[str, str]] = []
         # 승인받아 눌렀거나 사용자가 누른 뒤인지, 승인 없이 누르고 다음 페이지가 아직 열리지 않았는지
         self._approved = self._pressed = False
+        # 답이 끝났고 다음 일을 아직 하지 않았는지
+        self._over = False
         # 비서가 연 주소와 그 주소가 넘긴 곳. 페이지가 열리면 비운다.
         self._opened: set[object] = set()
         # 비서가 연 페이지가 열렸는지와, 그 페이지가 다 열리기 전에 파일을 보냈을 수 있는지. 그러면 DOMContentLoaded 가 오지 않는다.
@@ -175,6 +177,7 @@ class PageFiles:
     def ask(self, *, pressed: bool = False, approved: bool = False) -> None:
         """비서나 사용자가 다음 일을 하기 바로 앞에 부른다. 앞의 일로 받을 수 있던 것은 여기서 끝난다."""
         self._pressed, self._approved, self._opened = pressed, approved, set()
+        self._over = False
 
     def open(self, url: str) -> None:
         self._opened = {_address(url)}
@@ -182,7 +185,7 @@ class PageFiles:
 
     def forget(self) -> None:
         """답이 끝났다. 다 오지 않은 파일과 그 뒤에 시작하는 파일이 다음 답에 붙지 않게 한다."""
-        self.ask()
+        self._over = True
         self._refused = []
         for coming in self._going:
             self._refuse(coming.download, LEFT)
@@ -208,6 +211,8 @@ class PageFiles:
         self.cut_short = self._landed
         if not (self._approved or self._pressed or _address(download.url) in self._opened):
             self._refuse(download, UNASKED)
+        elif self._over:
+            self._refuse(download, LEFT)
         elif len(self._going) >= s.MAX_MESSAGE_FILES:
             self._refuse(download, TOO_MANY)
         else:

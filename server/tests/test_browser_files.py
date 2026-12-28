@@ -466,6 +466,8 @@ async def test_the_next_answer_does_not_get_what_the_last_one_left(desk, shop, m
     desk.phone.sessions.release("task_1")
     browser_task_id.set("task_2")
     await asyncio.sleep(0.5)
+    page = await desk.phone.call("browser_look")
+    assert page["downloads"] and all(line.endswith(UNASKED) for line in page["downloads"])
     page = await desk.open(shop, "/")
     assert "주문 내역" in page["text"] and desk.made == [] and not desk.store.files
     # 눌러서 받던 것도 답이 끝나면 버린다.
@@ -477,14 +479,14 @@ async def test_the_next_answer_does_not_get_what_the_last_one_left(desk, shop, m
     await asyncio.sleep(1.2)
     page = await desk.phone.call("browser_look")
     assert page["downloads"] == [f"slow.pdf: {LEFT}"] and desk.made == []
-    # 답이 끝난 뒤에야 오기 시작한 파일도 마찬가지다.
+    # 답이 끝난 뒤에야 오기 시작한 파일도 마찬가지다. 까닭은 온 때가 아니라 무엇이 시작했는지로 적는다.
     monkeypatch.setattr(browser_files, "PAGE_SECONDS", 0.2)
     assert "still_loading" in await desk.press("신청서 받기")
     desk.phone.sessions.release("task_3")
     browser_task_id.set("task_4")
     await asyncio.sleep(2)
     page = await desk.phone.call("browser_look")
-    assert page["downloads"] == [f"신청서.do: {UNASKED}"] and desk.made == []
+    assert page["downloads"] == [f"신청서.do: {LEFT}"] and desk.made == []
 
 
 @chromium
