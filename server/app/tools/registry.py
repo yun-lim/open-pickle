@@ -30,6 +30,8 @@ from .search import (
 
 # 지금 요청이 끝나야 하는 시각(이벤트 루프 시계). 이때까지 답도 써야 하므로 오래 걸리는 툴이 맞춰 멈춘다.
 answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
+# 지금 하는 일을 승인받은 카드의 글. 승인을 기다리는 동안 카드에 적은 것이 달라졌는지 툴이 견준다.
+approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
 
 
 class ToolError(Exception):
@@ -50,6 +52,15 @@ class ToolResult:
 
     text: str
     images: tuple[bytes, ...] = ()
+
+
+@dataclass(frozen=True)
+class Card:
+    """툴이 실제 대상을 읽어 보고 쓴 승인 카드."""
+
+    summary: str
+    # 툴에 선언된 것보다 높을 때만 쓴다.
+    risk: RiskLevel = RiskLevel.LOW
 
 
 @dataclass(frozen=True)
@@ -85,8 +96,8 @@ class Tool:
     waits_for_user: bool = False
     # 사용자가 승인하지 않아도 이 일 없이 나머지에 답할 수 있다. 아니면 승인하지 않을 때 태스크를 취소한다.
     optional: bool = False
-    # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.
-    check: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다. 카드를 돌려주면 describe 대신 쓴다.
+    check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
     describe: Callable[[dict[str, Any]], str] | None = None
 
