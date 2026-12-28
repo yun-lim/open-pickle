@@ -59,6 +59,11 @@ WITH_GOOGLE = (
 ONLY_WHEN_NEEDED = (
     "사용자가 폰이나 삼성 캘린더를 말했거나, Google 캘린더를 볼 수 없거나(툴이 없거나 연결되지 않음), 거기서 찾지 못했을 때만 부른다."
 )
+# 거절하거나 끈 뒤에는 Google 캘린더가 비어 있을 때마다 못 봤다고 적거나 켜자고 하지 않게 한다.
+ONLY_WHEN_NAMED = (
+    "사용자가 꺼 두어 지금은 볼 수 없다. 사용자가 폰이나 삼성 캘린더를 말했거나 Google 캘린더를 볼 수 없을 때(툴이 없거나 연결되지 "
+    "않음)만 부르고, 거기에 일정이 없다는 것만으로는 부르지도, 폰도 볼지 묻지도, 켜자고 하지도 않는다."
+)
 
 
 @dataclass
@@ -111,14 +116,15 @@ class PhoneLookups:
         return () if self._app is None else tuple(name for name in PHONE_TOOLS if _KINDS[name] not in self._app)
 
     def fit(self, tools: ToolRegistry) -> ToolRegistry:
-        """지금 앱에 맞춘 레지스트리. 폰의 일정은 이미 볼 수 있을 때만 늘 함께 보게 한다. 아니면 일정을 물을 때마다 권한을 묻게 된다."""
+        """지금 앱에 맞춘 레지스트리. 폰의 일정은 이미 볼 수 있을 때만 늘 함께 보게 하고, 꺼 두었으면 더 아껴 쓰게 한다."""
         # 뺄 것이 없으면 그대로 준다. 답하는 도중에 등록한 툴도 쓸 수 있어야 한다.
         if unseen := self.unseen():
             tools = tools.without(*unseen)
         calendar = tools.get(CALENDAR)
-        if calendar is None or (self._app or {}).get("calendar") != "on":
+        when = {"on": WITH_GOOGLE, "off": ONLY_WHEN_NAMED}.get((self._app or {}).get("calendar", ""))
+        if calendar is None or when is None:
             return tools
-        return tools.with_tool(replace(calendar, spec=replace(calendar.spec, description=_CALENDAR + WITH_GOOGLE)))
+        return tools.with_tool(replace(calendar, spec=replace(calendar.spec, description=_CALENDAR + when)))
 
     async def _ask(self, kind: str, **query: Any) -> s.PhoneAnswer:
         name = _NAMES[kind]

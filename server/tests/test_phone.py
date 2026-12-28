@@ -83,16 +83,15 @@ def test_an_app_that_cannot_look_is_not_offered_the_tools(deepseek):  # noqa: F8
         assert "폰 연락처 찾기" not in about
 
 
-def test_the_calendar_is_only_always_read_once_it_is_allowed(deepseek):  # noqa: F811
+def test_how_often_the_calendar_is_read_depends_on_what_the_user_allowed(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
-    for state, always in (("ask", False), ("off", False), ("on", True)):
+    for state, when in (("ask", phone.ONLY_WHEN_NEEDED), ("off", phone.ONLY_WHEN_NAMED), ("on", phone.WITH_GOOGLE)):
         with client.websocket_connect(URL, headers={"X-App-Phone": f"contacts=off, calendar={state}"}) as ws:
             chat(client, "내일 일정 뭐야")
             receive_until(ws, "chat.completed")
         described = offered(sent[-1])
         assert CONTACTS in described
-        assert (phone.WITH_GOOGLE in described[CALENDAR]) is always
-        assert (phone.ONLY_WHEN_NEEDED in described[CALENDAR]) is not always
+        assert described[CALENDAR].endswith(when)
 
 
 @pytest.mark.parametrize("status", ["denied", "off", "closed", "failed"])
