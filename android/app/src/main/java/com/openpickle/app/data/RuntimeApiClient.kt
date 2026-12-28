@@ -253,7 +253,9 @@ class RuntimeApiClient(
         val status: String,
         /** 물어볼 것이 있어 멈춘 채 끝났다. 이때도 [status] 는 completed 다. */
         val asks: Boolean = false,
-        /** 결과의 첫 문장. 끝내지 못했으면 그 까닭이다. */
+        /** 하지 못했거나 됐는지 모르는 일이 남았다. 이때도 [status] 는 completed 다. */
+        val undone: Boolean = false,
+        /** 결과의 첫 문장. 끝내지 못했거나 [undone] 이면 그 까닭이다. */
         val line: String? = null,
         /** 지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 온다. */
         val steps: List<String> = emptyList(),

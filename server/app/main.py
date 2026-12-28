@@ -1374,8 +1374,9 @@ async def _run_chat(
                 if job is not None:
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
                     body = "\n\n".join(filter(None, [answer, footer]))
+                    silent = not (body or made or denied or job.question)
                     body = body or ("" if failure is not None else reply)
-                    reason = failure[1] if failure is not None else ""
+                    reason = failure[1] if failure is not None else NO_ANSWER if silent else ""
                     reply = job_report(job.title, body, failure=reason, question=job.question)
                     await _finish_job(
                         rt,

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.lifecycle.Lifecycle
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.net.InetAddress
@@ -54,14 +55,15 @@ class JobSheetTest {
 
     private data class Job(
         val id: String, val title: String, val status: String, val line: String? = null, val message: String? = null,
-        val asks: Boolean = false, val steps: List<String> = emptyList(), val at: Instant = Instant.now(),
+        val asks: Boolean = false, val undone: Boolean = false, val steps: List<String> = emptyList(), val at: Instant = Instant.now(),
     ) {
         private fun text(value: String?) = value?.let { "\"$it\"" }
-        fun json() = """{"id":"$id","title":"$title","status":"$status","asks":$asks,"line":${text(line)},"steps":[${steps.joinToString { "\"$it\"" }}],"message_id":${text(message)},"created_at":"$at","updated_at":"$at"}"""
+        fun json() = """{"id":"$id","title":"$title","status":"$status","asks":$asks,"undone":$undone,"line":${text(line)},"steps":[${steps.joinToString { "\"$it\"" }}],"message_id":${text(message)},"created_at":"$at","updated_at":"$at"}"""
     }
 
     private val jobs = CopyOnWriteArrayList<Job>()
     private val stops = CopyOnWriteArrayList<String>()
+    @Volatile private var reads = 0
     private val results = CopyOnWriteArrayList<String>()
     @Volatile private var listing = 200
     @Volatile private var stopping = 200
@@ -73,6 +75,7 @@ class JobSheetTest {
     private fun change(id: String, next: (Job) -> Job) = jobs.replaceAll { if (it.id == id) next(it) else it }
 
     private fun answer(method: String, path: List<String>): Pair<Int, String> {
+        if (method == "GET") reads++
         if (method == "GET") return listing to """{"items":[${jobs.joinToString { it.json() }}]}"""
         val id = path[path.size - 2]
         stops += "$id ${path.last()}"
@@ -146,6 +149,23 @@ class JobSheetTest {
     }
 
     @Test
+    fun `앱을 나가 있는 동안에는 다시 읽지 않고, 돌아오면 이어서 읽는다`() {
+        open(doing)
+        waitFor("맡긴 일 청소기 비교")
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.waitForIdle()
+        val before = reads
+        repeat(3) { reread() }
+        Thread.sleep(300)
+        assertEquals(before, reads)
+        change("j1") { it.copy(status = "completed", line = "A 가 가볍습니다.") }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        reread()
+        waitForEnded()
+    }
+
+    @Test
     fun `멈추지 못하면 알리고 다시 누를 수 있다`() {
         open(doing)
         waitFor("맡긴 일 청소기 비교")
@@ -167,14 +187,16 @@ class JobSheetTest {
             Job("b", "여행 일정", "completed", "예산은 얼마까지인가요?", "r-b", asks = true),
             Job("c", "환율 정리", "failed", "사이트가 열리지 않았습니다", "r-c"),
             Job("d", "표 만들기", "canceled"),
+            Job("e", "메일 보내기", "completed", "⚠️ 메일 보내기: 승인하지 않아 하지 않음", "r-e", undone = true),
         )
         waitFor("숙소 찾기")
         assertFalse(has("지금 하는 일"))
-        for ((title, ending) in listOf("숙소 찾기" to "마침", "여행 일정" to "물어보고 멈춤", "환율 정리" to "끝내지 못함", "표 만들기" to "멈춤")) {
+        for ((title, ending) in listOf("숙소 찾기" to "마침", "여행 일정" to "물어보고 멈춤", "환율 정리" to "끝내지 못함", "표 만들기" to "멈춤", "메일 보내기" to "못 한 일 있음")) {
             val told = compose.onAllNodes(hasText(ending, substring = true)).fetchSemanticsNodes().size
             assertTrue("$title: $ending", told > 0)
         }
         waitFor("강릉 호텔이 가장 쌉니다.")
+        assertEquals("'마침' 은 숙소 찾기뿐이다", 1, compose.onAllNodes(hasText("마침", substring = true)).fetchSemanticsNodes().size)
         press("여행 일정")
         press("환율 정리")
         assertEquals(listOf("r-b", "r-c"), results)

@@ -32,6 +32,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.openpickle.app.R
 import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.RuntimeApiClient
@@ -71,10 +74,14 @@ internal fun JobSheet(api: RuntimeApiClient, onOpenResult: (String) -> Unit, onB
     }
 
     val working = doing.isNotEmpty()
-    LaunchedEffect(api, working) {
-        while (working) {
-            delay(5_000)
-            reread()
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(api, working, lifecycle) {
+        // 앱을 나가 있는 동안에는 읽지 않는다.
+        if (working) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(5_000)
+                reread()
+            }
         }
     }
 
@@ -165,6 +172,7 @@ private fun JobDto.live(open: Boolean, stopping: Boolean) = LiveAnswer(
 
 private fun JobDto.outcome(): String = when {
     asks -> "물어보고 멈춤"
+    undone -> "못 한 일 있음"
     status == "completed" -> "마침"
     status == "failed" -> "끝내지 못함"
     else -> "멈춤"
@@ -200,7 +208,7 @@ private fun EndedJobRow(job: JobDto, now: ZonedDateTime, onOpen: (() -> Unit)?) 
                 )
             }
             val outcome = buildAnnotatedString {
-                val color = if (job.status == "failed") scheme.error else scheme.onSurfaceVariant
+                val color = if (job.status == "failed" || job.undone) scheme.error else scheme.onSurfaceVariant
                 withStyle(SpanStyle(color)) { append(job.outcome()) }
                 momentText(job.updatedAt, now)?.let { append(" · $it") }
             }

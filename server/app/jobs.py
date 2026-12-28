@@ -15,8 +15,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import IMPROVE, MEDIA_TOOLS, START_JOB
-from .approvals import card_note
+from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, START_JOB
+from .answer_check import (
+    MAYBE_DONE,
+    NOT_FIXED,
+    NOT_SEARCHED,
+    NOTHING_DONE,
+    NOTHING_MADE,
+    NOTHING_NEW,
+    NOTHING_RECEIVED,
+)
+from .approvals import RECEIPT_HEADER, card_note
 from .router import ToolSpec
 from .store import (
     IMPROVEMENT_FINISHED,
@@ -73,6 +82,18 @@ IMPROVEMENT_LABELS = {
     "unreachable": "받는 쪽이 꺼져 있어 보내지 못함",
 }
 ASKED_HEAD = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다"
+# 다 했다고 적은 답이라도 그렇지 않으면 서버가 따로 한 줄을 두어 적는 말
+NOT_ALL_DONE = (
+    NOTHING_DONE,
+    MAYBE_DONE,
+    NOTHING_MADE,
+    NOTHING_NEW,
+    NOTHING_RECEIVED,
+    NOT_FIXED,
+    NOT_SEARCHED,
+    ANSWER_CUT,
+    FILE_MADE,
+)
 NOT_SENT = "적어 두었지만 아직 보내지 못함"
 FINISHED = (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED)
 
@@ -177,18 +198,32 @@ def job_report(
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
 
 
+def _undone(told: str) -> str | None:
+    """하지 못했거나 됐는지 모르는 일이 있다고 서버가 결과에 적은 줄. 모델은 그래도 다 했다고 적을 수 있다."""
+    said, header, record = told.rpartition(RECEIPT_HEADER)
+    if not header:
+        said, record = told, ""
+    warned = [line for line in said.splitlines() if line.startswith(NOT_ALL_DONE)]
+    return next(iter(warned + [line for line in record.splitlines() if line.startswith("⚠️")]), None)
+
+
 def job_summary(task: s.Task, message_id: str | None) -> s.JobSummary:
     """목록에 보일 것. 결과의 첫 문단은 무엇의 결과인지 적은 머리라 건너뛰고, 제목과 표보다 문장을 고른다."""
-    told = (task.result or "").partition("\n\n")[2] if task.status == s.TaskStatus.COMPLETED else ""
+    completed = task.status == s.TaskStatus.COMPLETED
+    told = (task.result or "").partition("\n\n")[2] if completed else ""
     if task.status == s.TaskStatus.FAILED:
         told = task.error or ""
-    lines = [line.strip() for line in told.splitlines() if line.strip(" #*-_|:")]
-    line = next((line for line in lines if line[0] not in "#|"), lines[0] if lines else None)
+    asks = (task.result or "").startswith(ASKED_HEAD)
+    undone = _undone(told) if completed and not asks else None
+    said = [line.strip() for line in told.splitlines() if line.strip(" #*-_|:`")]
+    lines = [line for line in said if line != RECEIPT_HEADER]
+    line = undone or next((line for line in lines if line[0] not in "#|"), lines[0] if lines else None)
     return s.JobSummary(
         id=task.id,
         title=task.title or "",
         status=task.status,
-        asks=(task.result or "").startswith(ASKED_HEAD),
+        asks=asks,
+        undone=undone is not None,
         line=line and line[:LINE_MAX_CHARS],
         steps=task.steps,
         message_id=message_id,

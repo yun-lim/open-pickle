@@ -2044,7 +2044,7 @@ components:
 
     JobSummary:
       type: object
-      required: [id, title, status, asks, line, steps, message_id, created_at, updated_at]
+      required: [id, title, status, asks, undone, line, steps, message_id, created_at, updated_at]
       properties:
         id:
           type: string
@@ -2057,9 +2057,12 @@ components:
         asks:
           type: boolean
           description: 사용자에게 물을 것이 있어 멈춘 채 끝났다. status 는 completed 이다
+        undone:
+          type: boolean
+          description: 하지 못했거나 됐는지 모르는 일이 남았다. status 는 completed 이다
         line:
           type: [string, 'null']
-          description: 결과의 첫 문장. 끝내지 못했으면 그 까닭
+          description: 결과의 첫 문장. 끝내지 못했거나 undone 이면 그 까닭
         steps:
           type: array
           items:

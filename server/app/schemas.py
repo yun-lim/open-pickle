@@ -284,7 +284,8 @@ class JobSummary(APIModel):
     title: str
     status: TaskStatus
     asks: bool = Field(description="사용자에게 물을 것이 있어 멈춘 채 끝났다. status 는 completed 이다")
-    line: str | None = Field(description="결과의 첫 문장. 끝내지 못했으면 그 까닭")
+    undone: bool = Field(description="하지 못했거나 됐는지 모르는 일이 남았다. status 는 completed 이다")
+    line: str | None = Field(description="결과의 첫 문장. 끝내지 못했거나 undone 이면 그 까닭")
     steps: list[str] = Field(description="지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 있다")
     message_id: str | None = Field(description="대화에 남긴 결과의 글")
     created_at: datetime
