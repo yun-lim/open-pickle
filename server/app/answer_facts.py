@@ -1,7 +1,8 @@
 """끝낸 답의 사실을 답 안의 표, 이번에 읽은 자료와 맞춰 본다.
 
 모델은 제 표에 18분인 곳이 있는데 20분인 곳을 "가장 가깝다" 고 하거나, 읽은 글에 없는 "매운 음식 없이 나옵니다" 를 덧붙인다.
-여기서는 의심 가는 곳만 찾고, 고칠지는 모델이 한 번 더 보고 정한다(answer_check).
+여기서는 의심 가는 문장만 찾고(find_suspects), 어떻게 고칠지는 모델에 한 번 묻는다(question). 답을 통째로 다시 쓰게 하면 맞는
+말까지 거둬들이기도 해서, 그 문장만 받아 그 자리만 바꾼다(mend).
 """
 from __future__ import annotations
 
@@ -13,12 +14,18 @@ from dataclasses import dataclass
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)|https?://\S+")
 _WORD = re.compile(r"[0-9A-Za-z가-힣]+")
-_SENTENCE_END = re.compile(r"(?<=[가-힣)\]])[.!?]+(?=[\s*]|$)")
+# "무료입니다.", "**무료입니다**.", "**무료입니다.**"
+_SENTENCE_END = re.compile(r"(?<=[가-힣)\]])[*_]*[.!?]+[*_)]*(?=\s|$)")
 _ROW = re.compile(r"^\s*\|.*\|\s*$")
 _RULE = re.compile(r"^[\s|:-]+$")
 # "- **스테이 세모정원**: ...", "**⑤ 파라다이스시티** — ...", "1. 다온뜰: ..."
 _LEAD = re.compile(
     r"^\s*(?:(?:[-*•]|\d+[.)])\s+)?\*\*([^*]{2,60})\*\*|^\s*(?:[-*•]|\d+[.)])\s+([^:：—–*]{2,30}?)\s*[:：—–]\s"
+)
+# 고쳐 쓸 때 그대로 둘 줄머리. 이름 뒤에 : 이나 — 가 없으면 "**주차 2시간 무료**로 …" 처럼 문장의 앞부분일 수 있다.
+_KEPT = re.compile(
+    r"\s*(?:>\s*)*(?:(?:[-*•]|\d+[.)])\s+(?:[^:：—*]{2,30}?\s*[:：—]\s+)?)?"
+    r"(?:\*\*[^*]{2,60}\*\*\s*[:：—–]\s*|\*\*[^*]{2,60}[:：]\*\*\s*)?"
 )
 _UNKNOWN = re.compile(r"미확인|확인\s?(?:못|필요|불가|안)|알 수 없|문의")
 
@@ -113,10 +120,23 @@ _NAMING = re.compile(r"^(?:가까운|빠른|먼|싼|저렴한|비싼|낮은|높�
 
 
 @dataclass(frozen=True)
+class Sentence:
+    """답의 한 문장."""
+
+    # 꾸밈을 뺀 글. 줄머리의 이름도 들어 있다.
+    text: str
+    # 고쳐 쓸 때 바꿀 자리. 줄머리의 이름은 들어 있지 않다.
+    start: int
+    end: int
+    # 줄머리에 적은 이름
+    label: str = ""
+
+
+@dataclass(frozen=True)
 class WrongRank:
     """제 값과 어긋나는 "가장"."""
 
-    said: str
+    sentence: Sentence
     # "하이키즈펜션 18분, 스테이 세모정원 20분"
     values: str
 
@@ -215,14 +235,39 @@ def _in_results(read: Iterable[str]) -> Iterator[tuple[str, Values]]:
         yield start, values
 
 
-def _sentences(line: str) -> list[str]:
-    return [part.strip() for part in _SENTENCE_END.split(line) if part.strip()]
+def _read(answer: str) -> list[tuple[str, list[Sentence]]]:
+    """코드를 뺀 줄과 그 줄의 문장. 표의 줄은 문장으로 보지 않는다."""
+    found = []
+    at = 0
+    for line in _CODE.sub(lambda code: re.sub(r"\S", " ", code[0]), answer).splitlines(keepends=True):
+        found.append((line.rstrip("\r\n"), [] if _ROW.match(line) else list(_sentences(line, at))))
+        at += len(line)
+    return found
+
+
+def _sentences(line: str, at: int) -> Iterator[Sentence]:
+    lead = _LEAD.match(line)
+    name = _plain(lead[1] or lead[2]).strip(" :：") if lead else ""
+    start = 0
+    last = len(line.rstrip())
+    for stop, end in [*(found.span() for found in _SENTENCE_END.finditer(line)), (last, last)]:
+        text = _plain(line[start:stop]).strip()
+        body = start + len(line[start:end]) - len(line[start:end].lstrip())
+        label = name
+        if not start:
+            kept = _KEPT.match(line)[0]
+            body = len(kept) if line[len(kept) : stop].strip() else body
+            label = name if lead and body >= lead.end(1 if lead[1] else 2) else ""
+        if text:
+            yield Sentence(text, at + body, at + end, label)
+        start = end
 
 
 def find_wrong_ranks(answer: str, read: Sequence[str] = ()) -> tuple[WrongRank, ...]:
     """답에 적은 값이나 이번에 잰 길과 어긋나는 "가장 가깝다", "가장 싸다". 셀 수 없으면 보지 않는다."""
-    lines = _CODE.sub(" ", answer).splitlines()
-    wrong: dict[str, WrongRank] = {}
+    written = _read(answer)
+    lines = [line for line, _ in written]
+    wrong: dict[Sentence, WrongRank] = {}
     for measure in _MEASURES:
         if not (measure.least.search(answer) or measure.most.search(answer)):
             continue
@@ -230,19 +275,18 @@ def find_wrong_ranks(answer: str, read: Sequence[str] = ()) -> tuple[WrongRank, 
         if measure is _MEASURES[0]:
             groups += _in_results(read)
         groups = [(title, values) for title, values in groups if len(values) > 1]
-        for line in lines:
-            if _ROW.match(line):
-                continue
+        for line, sentences in written:
             lead = _LEAD.match(line)
             about = _plain(lead[1] or lead[2]) if lead else ""
-            for said in _sentences(_plain(line)):
+            for sentence in sentences:
+                said = sentence.text
                 for pattern, sign in ((measure.least, 1), (measure.most, -1)):
                     claim = pattern.search(said)
                     found = claim and _against(said, claim, about, groups, sign)
                     if found:
                         other, value, who, own = found
                         shown = f"{other} {measure.show(value)}, {who} {measure.show(own)}"
-                        wrong[said] = WrongRank(said.strip(" *#>-_"), shown)
+                        wrong[sentence] = WrongRank(sentence, shown)
                 about = about if lead else said
     return tuple(wrong.values())
 
@@ -336,22 +380,22 @@ def _stems(text: str) -> set[str]:
     return found - _STOP
 
 
-def find_unbacked(answer: str, read: Sequence[str]) -> tuple[str, ...]:
+def find_unbacked(answer: str, read: Sequence[str]) -> tuple[Sentence, ...]:
     """음식, 약, 돈, 자격에 관한 단정 가운데 읽은 글에서 그 이야기를 찾지 못한 문장."""
     if not any(said.search(answer) for said, _ in _RISKS):
         return ()
     texts = [_plain(text) for text in read]
-    unbacked: dict[str, None] = {}
-    for line in _CODE.sub(" ", answer).splitlines():
-        if _ROW.match(line) or line.lstrip().startswith("#"):
-            continue
-        for said in _sentences(_plain(line)):
-            if _HEDGED.search(said) or not _ASSERTS.search(said):
-                continue
-            for claim, source in _RISKS:
-                if claim.search(said) and _backing(said, claim, source, texts) <= _TOO_FEW:
-                    unbacked[said.strip(" *#>-_")] = None
-    return tuple(unbacked)
+    return tuple(
+        sentence
+        for line, sentences in _read(answer)
+        if not line.lstrip().startswith("#")
+        for sentence in sentences
+        if not _HEDGED.search(sentence.text) and _ASSERTS.search(sentence.text)
+        if any(
+            claim.search(sentence.text) and _backing(sentence.text, claim, source, texts) <= _TOO_FEW
+            for claim, source in _RISKS
+        )
+    )
 
 
 def _backing(said: str, claim: re.Pattern[str], source: re.Pattern[str], texts: list[str]) -> float:
@@ -374,3 +418,94 @@ def _backing(said: str, claim: re.Pattern[str], source: re.Pattern[str], texts: 
             if best == 1:
                 return best
     return best
+
+
+# --- 의심 가는 문장만 다시 보기 ---
+
+# 한 번에 다시 보게 할 근거 없는 문장 수
+MAX_UNBACKED = 5
+KEEP, DROP = "그대로", "뺌"
+NOT_FOUND = "확인하지 못했습니다."
+COMPARED = "⚠️ '가장' 이라고 한 말이 값과 맞지 않습니다. 값은 이렇습니다:"
+_REPLY = re.compile(r"^\s*(\d+)\s*[:：.)]\s*(\S.*?)\s*$", re.MULTILINE)
+# 다른 말까지 거둬들이거나 사용자가 모르는 이 확인을 꺼내는 말
+_TAKES_BACK = re.compile(r"지어\s?[낸냈]|죄송|사과드|잘못 (?:말씀|안내|적)|이전 답|앞선 답|방금 답")
+
+
+@dataclass(frozen=True)
+class Suspect:
+    sentence: Sentence
+    # 어긋나는 "가장" 이면 맞는 값, 근거를 찾지 못한 단정이면 비어 있다.
+    values: str = ""
+
+
+def find_suspects(answer: str, read: Sequence[str]) -> tuple[Suspect, ...]:
+    ranks = {rank.sentence: rank.values for rank in find_wrong_ranks(answer, read)}
+    unbacked = [one for one in find_unbacked(answer, read) if one not in ranks][:MAX_UNBACKED]
+    found = [Suspect(one, values) for one, values in [*ranks.items(), *((one, "") for one in unbacked)]]
+    # 굵은 글이 문장 밖까지 이어지면 그 문장만 바꿀 수 없다.
+    whole = (one for one in found if not answer[one.sentence.start : one.sentence.end].count("**") % 2)
+    return tuple(sorted(whole, key=lambda one: one.sentence.start))
+
+
+def question(answer: str, suspects: Sequence[Suspect]) -> str:
+    """모델에 보낼 확인 요청."""
+    lines = ["[문장 확인] 방금 쓴 답에서 아래 문장만 다시 본다. 사용자는 이 확인을 모른다."]
+    for number, (one, values) in enumerate(((s.sentence, s.values) for s in suspects), 1):
+        name = f"({one.label}) " if one.label else ""
+        why = (
+            f"답이나 길찾기 결과의 값은 {values} 이다"
+            if values
+            else "틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 그 이야기를 찾지 못했다"
+        )
+        lines.append(f"{number}. {name}{_plain(answer[one.start : one.end])}\n   → {why}.")
+    lines.append(
+        "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다.\n"
+        f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'.\n"
+        "- 틀렸거나 근거가 없으면 그 문장을 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말과 말투는 그대로 둔다. "
+        "근거 없는 곳은 빼거나 확인하지 못했다고 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않는다.\n"
+        "- 다른 것끼리 견준 '가장' 이면 무엇과 견줬는지 넣어 적는다.\n"
+        f"- 남길 말이 없으면 '{DROP}'. 물음에 바로 답하는 문장이면 빼지 말고 확인하지 못했다고 적는다.\n"
+        "괄호 안의 이름은 답에 그대로 남으니 되풀이하지 않는다. 답의 다른 곳은 바뀌지 않으므로 사과나 이 확인 이야기, "
+        "다른 문장 이야기는 적지 않는다."
+    )
+    return "\n".join(lines)
+
+
+def mend(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
+    """모델이 고친 문장만 그 자리에 넣은 답. 알아볼 수 없는 것은 그대로 둔다."""
+    said = {int(number): text for number, text in _REPLY.findall(reply)}
+    mended = answer
+    for number, suspect in reversed(list(enumerate(suspects, 1))):
+        one, new = suspect.sentence, said.get(number, KEEP)
+        old = answer[one.start : one.end]
+        word = new.strip("'\"*. ")
+        # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다.
+        if word == KEEP or _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
+            continue
+        if word == DROP:
+            new = ""
+        elif old.endswith((".", "!")) and new[-1] not in ".!?)":
+            new += "."
+        mended = _put(mended, one, new)
+    return mended if mended.strip() else NOT_FOUND
+
+
+def _put(answer: str, one: Sentence, new: str) -> str:
+    before, after = answer[: one.start], answer[one.end :]
+    if new:
+        return before + new + after
+    line = before.rpartition("\n")[2]
+    rest = after.partition("\n")[0]
+    if rest.strip():
+        return before + after.lstrip(" ")
+    if _KEPT.fullmatch(line):
+        # 이름만 남은 줄도 뺀다.
+        return before.removesuffix(line) + after[len(rest) :].removeprefix("\n")
+    return before.rstrip(" ") + after[len(rest) :]
+
+
+def with_values(answer: str, read: Sequence[str]) -> str:
+    """고쳐 써도 남은 어긋난 "가장" 에 실제 값을 붙인다."""
+    values = dict.fromkeys(rank.values for rank in find_wrong_ranks(answer, read))
+    return f"{answer.rstrip()}\n\n{COMPARED} {' / '.join(values)}" if values else answer

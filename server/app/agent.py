@@ -26,6 +26,7 @@ from .answer_check import (
     with_right_links,
     without_unseen,
 )
+from .answer_facts import find_suspects, mend, question, with_values
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
@@ -114,6 +115,8 @@ FILE_TOKENS = 30_000
 # 파일을 만든 뒤나 만들지 못한 뒤에 답할 시간. 만들지 못한 뒤에는 남은 시간이나 상한의 15% 가 더 길면 그만큼 준다.
 # 파일을 다 만든 뒤부터 센다. 실제 모델은 파일을 붙인 뒤의 답을 4~12초에 썼다.
 ANSWER_SECONDS = 30.0
+# 다 쓴 답의 의심 가는 문장을 다시 물을 때 기다릴 시간
+CHECK_SECONDS = 40.0
 FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|docx|파워포인트|피피티|pptx?|슬라이드|발표 ?자료|문서|파일|보고서|인쇄"
 FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
 # "파일은 필요 없어요". 같은 줄에 만들라는 말이 이어지면 부탁으로 본다.
@@ -509,7 +512,8 @@ async def run_agent(
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
     만들지 못했으면(wants_file) 그 전에 만들 기회를 준다. 그러다 멈추면 조사한 것으로 답하고, 만든 파일은 답과 함께 간다.
     다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
-    on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다.
+    on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다. 그런 말이 없으면 제 값과
+    어긋나는 "가장" 과 근거 없는 해로운 단정을 찾아 그 문장만 고친다(answer_facts).
     on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     on_calls 는 찾거나 읽는 툴을 실행하는 단계마다 부른다. 여기까지 한 말은 마지막 답이 아니다. 저장이나 파일처럼
     무언가를 바꾸는 툴은 답을 다 쓰면서 부르기도 하므로 그 앞의 말은 답으로 본다.
@@ -603,8 +607,50 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             no_file=asks_file and not made_file(),
-            read=read,
         )
+
+    async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
+        """제 값과 어긋나는 "가장" 과 근거를 찾지 못한 해로운 단정을, 그 문장만 모델에 다시 보여 고친 답."""
+        nonlocal draft, finished
+        suspects = find_suspects(answer, read)
+        if not suspects:
+            return answer
+        fixed = answer
+        if used(clock) < ANSWER_NOW_AT:
+            # 묻는 사이에 상한에 닿아도 다 쓴 답은 보낸다.
+            draft, finished = answer, frozenset(changed)
+            asked_again = [
+                {"role": "assistant", "content": answer, **thought},
+                {"role": "system", "content": question(answer, suspects)},
+            ]
+            fixed = mend(answer, suspects, await ask_about([*messages, *asked_again]))
+            if doubts_about(fixed) and not doubts_about(answer):
+                fixed = answer
+        fixed = with_values(fixed, read)
+        if fixed != answer:
+            await replace_answer(fixed)
+        return fixed
+
+    async def ask_about(asking: list[dict[str, Any]]) -> str:
+        """툴 없이 짧게 묻는다. 답을 다 받지 못하면 비운다."""
+        request = ModelRequest(
+            capability=Capability.TOOL_CALLING,
+            messages=asking,
+            max_tokens=ANSWER_TOKENS,
+            may_think=True,
+        )
+        said = ""
+        try:
+            async with asyncio.timeout(CHECK_SECONDS) as request.clock:
+                async with aclosing(router.stream(request)) as stream:
+                    async for chunk in stream:
+                        said += chunk.text
+                        if chunk.truncated:
+                            return ""
+        except (ProviderError, TimeoutError) as exc:
+            logger.warning("could not check the facts of the answer: %s", exc)
+            return ""
+        return said
 
     async def emit(part: str) -> None:
         if not part:
@@ -766,12 +812,10 @@ async def run_agent(
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
-                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로, 어느 값이 앞서는지는
-                        # 세어서 알 수 있다.
-                        if review.links or review.ranks:
-                            sure = Doubts(links=review.links, ranks=review.ranks)
-                            await replace_answer(sure.settle("".join(text)))
-                        return "".join(text)
+                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
+                        if review.links:
+                            await replace_answer(Doubts(links=review.links).settle("".join(text)))
+                        return await with_facts_checked("".join(text), thought, clock)
                     if fixed or calls:
                         await replace_answer(fixed)
                         earlier = ""
@@ -801,7 +845,7 @@ async def run_agent(
                         await replace_answer(answer)
                     doubts = doubts_about(answer)
                     if not doubts:
-                        return answer
+                        return await with_facts_checked(answer, thought, clock)
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
                     dropped = must_act_left is not None
                     lied = doubts.claim or doubts.file_claim and can_make

@@ -1,7 +1,7 @@
 """끝낸 답을 실제로 한 일, 실제로 본 주소와 맞춰 본다.
 
 모델은 툴을 부르지 않고도 "일정을 등록했습니다", "기록에서 못 찾았어요" 라고 쓰거나, 보지 못한 기사 주소를
-지어 링크로 단다. 제 표의 값과 어긋나는 "가장 가깝다" 와 읽은 글에 없는 단정은 answer_facts 가 찾는다.
+지어 링크로 단다.
 여기서는 의심 가는 곳만 찾는다. 뉴스 속 다른 사람이 한 일일 수도 있으므로 판단과 고쳐 쓰기는 모델에
 한 번 맡기고(run_agent), 그래도 했다는 말이 남으면 툴을 꼭 부르게 한다. 끝내 남은 것은 settle() 이 바로잡는다.
 """
@@ -9,11 +9,10 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
-from .answer_facts import WrongRank, find_unbacked, find_wrong_ranks
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -23,9 +22,6 @@ UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
 NOTHING_MADE = "⚠️ 이번 답에 붙은 파일은 없습니다."
 NO_FILE = "(붙은 파일 없음)"
-COMPARED = "⚠️ '가장' 이라고 한 말이 값과 맞지 않습니다. 값은 이렇습니다:"
-# 한 번에 다시 보게 할 문장 수
-MAX_UNBACKED = 5
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
@@ -182,17 +178,8 @@ class Doubts:
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
     is_notice: bool = False
-    # 답에 적은 값과 어긋나는 "가장 가깝다"
-    ranks: tuple[WrongRank, ...] = ()
-    # 음식, 약, 돈, 자격에 관한 단정인데 읽은 자료에서 찾지 못한 문장
-    unbacked: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
-        return bool(self.is_about_deeds or self.ranks or self.unbacked)
-
-    @property
-    def is_about_deeds(self) -> bool:
-        """사실이 아니라 한 일, 본 주소, 찾아본 것을 의심하는지."""
         return bool(self.claim or self.file_claim or self.links or self.unsearched)
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -237,26 +224,9 @@ class Doubts:
                 "사실이면 web_search 로 지금 찾아본 뒤 그 결과로 답한다. 사용자가 보낸 글 안에 없다는 뜻이었으면 고칠 "
                 "것이 없다."
             )
-        for rank in self.ranks:
-            lines.append(
-                f'- 답에 "{rank.said}" 라고 적었지만, 답이나 길찾기 결과의 값은 {rank.values} 이다. 값을 다시 보고 맞게 '
-                "고친다. 이 말에 기댄 순위나 추천이 있으면 그것도 다시 본다. 다른 것끼리 견준 말이면 무엇과 견줬는지 적는다."
-            )
-        if self.unbacked:
-            quoted = " , ".join(f'"{said}"' for said in self.unbacked[:MAX_UNBACKED])
-            lines.append(
-                f"- 답에 {quoted} 라고 적었다. 틀리면 다치거나 손해 보는 말인데 이번에 읽은 자료에서 그 이야기를 찾지 못했다. "
-                "자료에 그렇게 적힌 곳이 있으면 그대로 둔다. 없으면 지금 찾아보거나, 그 말을 빼고 확인하지 못했다고 적는다. "
-                "아는 대로 짐작한 것을 사실처럼 남기지 않는다."
-            )
-        same = (
-            "기사 속 다른 사람이 한 일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면"
-            if self.is_about_deeds
-            else "고칠 것이 없으면"
-        )
         lines.append(
-            f"고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. {same} "
-            f"'{REVIEW_OK}' 한 단어만 답한다."
+            "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
+            f"일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면 '{REVIEW_OK}' 한 단어만 답한다."
         )
         return "\n".join(lines)
 
@@ -280,9 +250,6 @@ class Doubts:
             answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
-        if self.ranks:
-            values = " / ".join(dict.fromkeys(rank.values for rank in self.ranks))
-            answer = f"{answer.rstrip()}\n\n{COMPARED} {values}"
         return answer
 
 
@@ -340,13 +307,11 @@ def find_doubts(
     unsure: bool = False,
     is_notice: bool = False,
     no_file: bool = False,
-    read: Sequence[str] | None = None,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
-    read 는 이번에 읽은 툴 결과와 앞선 대화, 기억이다. None 이면 단정의 근거는 보지 않는다.
     """
     links: dict[str, None] = {}
     cites = False
@@ -363,8 +328,6 @@ def find_doubts(
         bool(_searched(looked or ())),
         unsure,
         is_notice,
-        find_wrong_ranks(answer, read or ()),
-        () if read is None else find_unbacked(answer, read),
     )
 
 
