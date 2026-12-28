@@ -93,6 +93,9 @@ REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
 CREATE_IMAGE = "create_image"
+WRITE_ON_IMAGE = "write_on_image"
+# 만든 파일을 이번 답에 바로 붙이는 툴
+FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -500,7 +503,7 @@ async def run_agent(
 
     def made_file() -> bool:
         """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림도 뒤에서 만들어 나중에 붙는다."""
-        return not changed.isdisjoint((CREATE_FILE, START_JOB, CREATE_IMAGE))
+        return not changed.isdisjoint((*FILE_TOOLS, START_JOB, CREATE_IMAGE))
 
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(

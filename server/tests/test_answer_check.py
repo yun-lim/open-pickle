@@ -7,7 +7,14 @@ import time
 
 import pytest
 
-from app.agent import ANSWER_ONLY, CREATE_FILE, CREATE_IMAGE, MUST_ACT_STEPS, START_JOB
+from app.agent import (
+    ANSWER_ONLY,
+    CREATE_FILE,
+    CREATE_IMAGE,
+    MUST_ACT_STEPS,
+    START_JOB,
+    WRITE_ON_IMAGE,
+)
 from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
@@ -1046,7 +1053,7 @@ def test_words_that_ask_for_a_file(said, asks):
     assert asks_as_file(said) == asks
 
 
-@pytest.mark.parametrize("words", ["가", "파일", "PDF로", "만들었어요", "PDF 가", "아까 가 "])
+@pytest.mark.parametrize("words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 "])
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."
     start = time.perf_counter()
@@ -1152,14 +1159,17 @@ def test_a_job_told_to_make_a_file_is_checked_too(assistant):  # noqa: F811
     assert len(in_job) == 3
 
 
-def test_a_picture_that_will_come_later_is_not_doubted(deepseek):  # noqa: F811
-    said = "고양이 그림 파일을 만들었어요. 다 되면 여기에 붙습니다."
-    client, sent = deepseek([tool_reply(CREATE_IMAGE), text_reply(said)])
+@pytest.mark.parametrize("name", [CREATE_IMAGE, WRITE_ON_IMAGE])
+def test_a_picture_is_a_file_too(deepseek, name):  # noqa: F811
+    said = "고양이 그림 파일을 만들었어요."
+    client, sent = deepseek([tool_reply(name), text_reply(said)])
 
     async def draw(arguments):
         return "맡겼습니다"
 
-    client.app.state.runtime.tools.register(
-        Tool(ToolSpec(CREATE_IMAGE, "그림", {"type": "object"}), RiskLevel.LOW, draw, changes=True)
+    runtime = client.app.state.runtime
+    runtime.tools = runtime.tools.without(name)
+    runtime.tools.register(
+        Tool(ToolSpec(name, "그림", {"type": "object"}), RiskLevel.LOW, draw, changes=True)
     )
     assert ask(client, "고양이 그림 파일로 만들어 줘")[0] == said and len(sent) == 2
