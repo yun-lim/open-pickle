@@ -152,13 +152,15 @@ ONE_OFF = re.compile(
     r"(?:연결|연동|예약|예매|등록|추가|설정|정리|확인|취소|결제|주문|번역|요약|검색|찾|보내|만들|잡아|꺼|켜)\S*"
     r"(?: \S{1,2})? ?(?:달라고|(?:요청|부탁)(?:했|하였|한))"
 )
+# 때마다 해 달라는 부탁은 스케줄에 남는다.
+ON_SCHEDULE = re.compile(r"(?:\d시|\d분|시간마다|분마다).*(?:알려|보내|깨워) ?(?:달라|주기를|줄 것)")
 LASTING = re.compile(r"앞으로|항상|언제나|늘 |매번|때마다|때는|때엔|때에는|매일|매주|매달|마다|평소|이제부터|다음부터")
 NOT_YET = (
     "사용자가 하고 싶거나 하려는 일, 또는 가정해 본 일을 이미 그런 것으로 적어 저장하지 않았습니다. '…하고 싶어 한다'나 '…하려고 한다'처럼 "
     "말한 그대로 적어 다시 저장하세요. 가정해 본 말이면 저장하지 않습니다"
 )
 ONLY_ONCE = (
-    "한 번 하고 끝나는 부탁이라 저장하지 않았습니다. 앞으로 늘 그렇게 해 달라고 한 것이면 '앞으로 …'라고 적으세요"
+    "한 번 하고 끝나거나 스케줄로 만들 부탁이라 저장하지 않았습니다. 앞으로 늘 그렇게 해 달라고 한 것이면 '앞으로 …'라고 적으세요"
 )
 ASKED_TO_KEEP = r"기억|잊지|외워|외우|저장|메모|적어"
 RECENT_SAID = 40
@@ -467,8 +469,9 @@ def _did(said: str) -> bool:
 
 
 def only_once(fact: str, said: str) -> bool:
-    """'구글 캘린더를 연결해 달라고 했다'처럼 한 번 하고 끝난 부탁인지."""
-    return bool(ONE_OFF.search(fact)) and not LASTING.search(f"{fact} {said}")
+    """'구글 캘린더를 연결해 달라고 했다'처럼 한 번 하고 끝났거나 스케줄로 만들 부탁인지."""
+    done = ONE_OFF.search(fact) and not LASTING.search(f"{fact} {said}")
+    return bool(done or ON_SCHEDULE.search(fact))
 
 
 @dataclass(frozen=True)
