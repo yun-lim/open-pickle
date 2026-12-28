@@ -62,9 +62,6 @@ class MainActivity : ComponentActivity() {
     /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
     private var openedApproval by mutableStateOf<String?>(null)
 
-    /** 맡긴 일 목록에서 고른 결과의 글. 채팅 화면이 찾아 보여 주면 비운다. */
-    private var openedResult by mutableStateOf<String?>(null)
-
     /** 볼 것이 있는 알림을 누른 횟수. 바뀌면 열린 설정·목록 창을 닫는다. */
     private var noticesOpened by mutableIntStateOf(0)
 
@@ -102,10 +99,7 @@ class MainActivity : ComponentActivity() {
         openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
         openedLogin = intent.getStringExtra(PhoneNotifications.EXTRA_LOGIN_ID)
         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
-        if (listOf(openedTask, openedHandover, openedApproval, openedLogin).any { it != null }) {
-            openedResult = null
-            noticesOpened++
-        }
+        if (listOf(openedTask, openedHandover, openedApproval, openedLogin).any { it != null }) noticesOpened++
     }
 
     override fun onStart() {
@@ -237,8 +231,6 @@ class MainActivity : ComponentActivity() {
                             onHandoverOpened = { openedHandover = null },
                             openLogin = openedLogin,
                             onLoginOpened = { openedLogin = null },
-                            openMessage = openedResult,
-                            onMessageOpened = { openedResult = null },
                             onCovered = { covered, cards ->
                                 coveredByChat = covered
                                 openedByChat = cards
@@ -259,10 +251,6 @@ class MainActivity : ComponentActivity() {
                                 NotificationService.update(this@MainActivity)
                             },
                             onConversationDeleted = { PhoneNotifications(this@MainActivity).cancelAnswers() },
-                            onOpenResult = {
-                                page = null
-                                openedResult = it
-                            },
                         ) {
                             NotificationRow(
                                 enabled = notificationsOn,

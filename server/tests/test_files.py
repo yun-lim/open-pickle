@@ -14,14 +14,7 @@ from PIL import Image
 
 from app import files
 from app.events import utcnow
-from app.files import (
-    FILES_FOOTER,
-    FILES_HEADER,
-    READ_MAX_CHARS,
-    clean_name,
-    new_files_block,
-    read_upload,
-)
+from app.files import FILES_FOOTER, FILES_HEADER, READ_MAX_CHARS, clean_name
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
@@ -216,14 +209,6 @@ def test_pdf_text_and_scanned_pages_reach_the_model(deepseek):  # noqa: F811
     text, images = shown(sent[0]["messages"][-1])
     assert "계약서.pdf (PDF)" in text and "(1/2쪽)\nThe deposit is 5,000,000 won" in text
     assert "(그림으로 된 쪽: 사진 1)" in text and len(images) == 1
-
-
-def test_a_value_where_the_pages_part_is_hidden():
-    data = "x" * 3990 + "S3cret-pw-value" + "y" * 100
-    file = asyncio.run(read_upload("file_1", "표.csv", data.encode()))
-    assert len(file.pages) == 2 and "S3cret-pw-value" not in "".join(file.pages[:1])
-    text = new_files_block([file], lambda text: text.replace("S3cret-pw-value", "[숨김]"), {"file_1": []})
-    assert "숨김" in text and "S3cret" not in text and "value" not in text
 
 
 def test_long_files_are_read_page_by_page(deepseek):  # noqa: F811

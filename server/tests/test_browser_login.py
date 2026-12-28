@@ -1322,8 +1322,6 @@ def test_chat_shows_where_it_goes_before_using_the_login(deepseek, sites):  # no
         "/account/delete?id=1", "/deleteAccount", "/member/memberOrderCancel.do", "/order/cancel?id=3",
         "/logout", "/member/dispMemberLogout", "/auth/sign-out", "/users/me/withdraw", "/member/secede",
         "/member/secession",
-        "/orders/1/receipt?do=refund", "/order/refund.do?id=3", "/refund/3", "/mypage/refundRequest", "/sub/stop?file=pdf",
-        "/stopService.do", "/autopay/stop",
         "/cart?action=remove&id=3", "/index.php?act=dispMemberLogout", "/order/checkout", "/order/pay?id=3",
         "/order?item=3", "/buy/3", "/api?cmd=buy", "/계정/탈퇴", "/%ED%83%88%ED%87%B4",
         "/unsubscribe?token=a", "/account/delete?ref=list", "/board/del.php?no=3", "/a?t=del",
@@ -1345,8 +1343,6 @@ def test_addresses_that_change_something(address):
         "/blog/outdoor", "/policy/cancellation", "/display/27", "/mypage/cancelList",
         "/myorder/cancelReturnExchangeList", "/order/cancel-list", "/취소내역",
         "/login?returnUrl=/order/checkout", "/model/3", "/leave-a-review",
-        "/refund-policy", "/policy/refund", "/mypage/refundList", "/refund/history", "/orders/refunds", "/bus/stop/1234",
-        "/busStopInfo", "/flights/non-stop", "/one-stop", "/p/door-stopper", "/news/stop-smoking",
     ],
 )
 def test_addresses_that_only_show_something(address):

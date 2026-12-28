@@ -14,9 +14,8 @@ from contextlib import suppress
 from typing import Any
 
 from .schemas import Approval, RiskLevel
-from .store import DELETED_TITLE, Store
+from .store import Store
 from .tools.registry import (
-    FIRST_MAY_BE_DONE,
     Tool,
     ToolError,
     ToolOutcome,
@@ -41,10 +40,6 @@ UNASKED = "이번에는 묻지 않음"
 NOT_ASKED = f"앞서 남긴 카드에 답하지 않아 {UNASKED}"
 ASKED_BEFORE_RESTART = f"서버가 다시 시작되기 전에 같은 대상의 일을 물어서 {UNASKED}"
 CARD_SAID = "승인 카드에 적은 것: "
-# 됐는지 모르는 채 끝난 일을 대화에 남기는 말. 카드의 글 다음 줄에 붙는다.
-UNSURE_SAID = "됐는지 확인하지 못했습니다. 이미 됐을 수 있어 다시 하지 않았습니다. 확인해 보고 됐는지 알려 주세요."
-# 그런 일이 됐는지 사용자가 알려 준 것을 다음 답의 모델에 남기는 말
-USER_SETTLED = "사용자가 알려 준 것: "
 # 사용자의 말을 "사용자는 …" 으로 옮겨 적을 때 붙는 말과, 있으면 뜻이 뒤집히는 말
 _FRAME = ("사용자", "이름", "현재", "지금", "평소", "항상")
 _WORD = re.compile(r"[가-힣]+|[a-z]+|[0-9]+")
@@ -83,12 +78,11 @@ class ApprovalWithdrawn(ApprovalDenied):
 class OutcomeUnknown(Exception):
     """실행을 시작했지만 결과를 모른다. 중복 실행을 막기 위해 다시 실행하지 않는다."""
 
-    def __init__(self, title: str, approval: Approval | None = None) -> None:
+    def __init__(self, title: str) -> None:
         super().__init__(
             f"승인된 작업({title})의 결과를 확인하지 못했습니다(미확인). "
             "이미 실행됐을 수 있어 다시 실행하지 않습니다. 직접 확인해 주세요"
         )
-        self.approval = approval
 
 
 def assess_risk(tool: Tool, arguments: dict[str, Any]) -> RiskLevel:
@@ -147,21 +141,6 @@ def card_note(approval: Approval) -> str:
     """승인 카드에 적은 인자. "제목만 바꿔 줘" 라고 하면 모델이 나머지를 사용자가 본 글 그대로 쓰게 한다."""
     arguments = json.dumps(approval.arguments, ensure_ascii=False)
     return f"{CARD_SAID}{approval.tool_name} {arguments}"
-
-
-def can_settle(approval: Approval, tools: ToolRegistry) -> bool:
-    """됐는지 모르는 채 끝나, 됐는지 사용자가 알려 줄 수 있는 일인지. 읽기만 하는 일과 지운 대화의 일은 뺀다."""
-    return (
-        approval.execution == "unknown"
-        and approval.conversation_id is not None
-        and approval.summary != DELETED_TITLE
-        and not _only_reads(tools.get(approval.tool_name))
-    )
-
-
-def asked_first(approval: Approval) -> str:
-    """승인 카드의 글에서, 다시 묻는 카드라 붙인 줄(FIRST_MAY_BE_DONE)을 뺀 것."""
-    return approval.summary.removesuffix(f"\n{FIRST_MAY_BE_DONE}")
 
 
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
@@ -229,7 +208,7 @@ async def execute_approved(
     name = tool.spec.name
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
-    card, shown_at = approved_card.set(asked_first(approval)), card_shown_at.set(approval.created_at)
+    card, shown_at = approved_card.set(approval.summary), card_shown_at.set(approval.created_at)
     lines = approved_lines.set(approval.card)
     by = answer_by.set(asyncio.get_running_loop().time() + timeout)
     try:
@@ -246,8 +225,7 @@ async def execute_approved(
         logger.exception("approved tool outcome unknown: %s", name)
         with suppress(Exception):
             await store.finish_execution(approval_id, "unknown")
-        left = approval.model_copy(update={"execution": "unknown"})
-        raise OutcomeUnknown(tool.title or name, left) from exc
+        raise OutcomeUnknown(tool.title or name) from exc
     finally:
         approved_card.reset(card)
         approved_lines.reset(lines)

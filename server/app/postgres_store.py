@@ -104,7 +104,6 @@ ALTER TABLE schedules
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
 MIGRATIONS = """
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
-ALTER TABLE approvals ADD COLUMN IF NOT EXISTS settled TEXT;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS card JSONB;
 CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 CREATE TABLE IF NOT EXISTS vault_items (
@@ -1203,25 +1202,6 @@ class PostgresStore:
         )
         return [s.Task(**r) for r in rows]
 
-    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
-        rows = await self.pool.fetch(
-            """
-            WITH jobs AS (
-                SELECT *, status IN ('completed', 'failed', 'canceled') AS ended FROM tasks
-                WHERE kind = 'background' AND conversation_id IS NOT NULL
-                ORDER BY ended, updated_at DESC LIMIT $1
-            ), told AS (
-                SELECT DISTINCT ON (task_id) task_id, id FROM messages
-                WHERE role = 'assistant' AND task_id IN (SELECT id FROM jobs)
-                ORDER BY task_id, created_at DESC, id DESC
-            )
-            SELECT jobs.*, told.id AS message_id FROM jobs LEFT JOIN told ON told.task_id = jobs.id
-            ORDER BY ended, updated_at DESC
-            """,
-            limit,
-        )
-        return [(s.Task(**r), r["message_id"]) for r in rows]
-
     # --- 승인 ---
 
     async def create_approval(
@@ -1284,17 +1264,13 @@ class PostgresStore:
             raise ApprovalNotFound(approval_id)
         return s.Approval(**row)
 
-    async def list_approvals(
-        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
-    ) -> list[s.Approval]:
+    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
         rows = await self.pool.fetch(
             """
-            SELECT * FROM approvals
-            WHERE ($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR execution = $2)
+            SELECT * FROM approvals WHERE $1::text IS NULL OR status = $1
             ORDER BY created_at DESC
             """,
             status.value if status else None,
-            execution,
         )
         return [s.Approval(**r) for r in rows]
 
@@ -1374,24 +1350,6 @@ class PostgresStore:
             approval_id,
             outcome,
         )
-
-    async def settle_approval(
-        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
-    ) -> s.Approval | None:
-        async with self.pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                """
-                UPDATE approvals SET settled = $2
-                WHERE id = $1 AND execution = 'unknown' AND settled IS NULL RETURNING *
-                """,
-                approval_id,
-                settled,
-            )
-            if row is None:
-                return None
-            by = "system" if settled == "redone" else "user"
-            await _audit(conn, by, "approval.settled", approval_id, {"settled": settled})
-        return s.Approval(**row)
 
     # --- 기기 / 알림 ---
 

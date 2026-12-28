@@ -159,14 +159,6 @@ class LiveAnswerTest {
     }
 
     @Test
-    fun `답에 됐는지 모른다고 적혀 있으면 오류로 또 알리지 않는다`() {
-        val told = finalizeBubble(asked(), "a1", "메일 보내기\n됐는지 확인하지 못했습니다. $UNSURE_SAID", createdAt = at(2), taskId = "t1")
-        assertEquals(told, failLive(told, error("t1", "[오류] 까닭")))
-        val other = finalizeBubble(asked(), "a1", "찾은 것", createdAt = at(2), taskId = "t1")
-        assertEquals(listOf("q-t1", "a1", "err"), failLive(other, error("t1", "[오류] 까닭")).ids())
-    }
-
-    @Test
     fun `멈춘 말풍선은 그 자리에 남고 다음 질문이 그 뒤에 온다`() {
         val stopped = stopLive(updateLive(asked(), "t1", 0) { it.enter(LivePhase.Approval) }, "t1", at(2))
         assertEquals(LivePhase.Stopped, stopped.last().live?.phase)

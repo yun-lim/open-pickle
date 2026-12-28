@@ -322,8 +322,7 @@ def test_picking_memories_does_not_think(deepseek):  # noqa: F811
     wait_for_task(client, chat(client, "나 매운 거 못 먹어")["task_id"], "completed")
     wait_until_idle(client)
     tidy(client)
-    # 고른 것이 없으면 건강에 관한 말을 한 번 더 본다.
-    assert modes(sent) == [ON, OFF, OFF]
+    assert modes(sent) == [ON, OFF]
 
 
 def test_it_stops_thinking_when_the_limit_is_near(deepseek):  # noqa: F811

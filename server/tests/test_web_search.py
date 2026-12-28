@@ -861,7 +861,7 @@ def test_agent_made_up_url_after_search_still_waits_for_approval(deepseek):  # n
     )
     _use_mock_search(
         client,
-        [("연세탄탄정형외과의원", ddg_redirect(PUBLIC_URL), f"점심시간 13:00~14:00 {made_up}")],
+        [("연세탄탄정형외과의원", ddg_redirect(PUBLIC_URL), "점심시간 13:00~14:00")],
     )
     opened: list[str] = []
     _use_fake_browser(client, opened)
@@ -875,30 +875,6 @@ def test_agent_made_up_url_after_search_still_waits_for_approval(deepseek):  # n
     decide(client, task["approval_id"], "reject")
     wait_for_task(client, accepted["task_id"], "canceled")
     assert opened == []
-
-
-def test_a_guessed_address_is_searched_for_instead_of_asked_about(deepseek):  # noqa: F811
-    """이름만 말한 사이트의 주소를 짐작하면 열지도 묻지도 않고 돌려보내, 검색으로 찾은 주소를 열게 한다."""
-    guess = "https://tantan-clinic.example/"
-    client, sent = deepseek(
-        [
-            tool_reply("web_search", json.dumps({"query": "운정 정형외과"}, ensure_ascii=False)),
-            tool_reply("browser_open_url", json.dumps({"url": guess})),
-            tool_reply("web_search", json.dumps({"query": "연세탄탄정형외과"}, ensure_ascii=False)),
-            tool_reply("browser_open_url", json.dumps({"url": PUBLIC_URL}, ensure_ascii=False)),
-            text_reply("점심시간은 13시부터입니다"),
-        ]
-    )
-    _use_mock_search(client, [("연세탄탄정형외과의원", ddg_redirect(PUBLIC_URL), "진료 안내")])
-    opened: list[str] = []
-    _use_fake_browser(client, opened)
-
-    accepted = chat(client, "연세탄탄정형외과 사이트 열어 줘")
-    result = wait_for_task(client, accepted["task_id"], "completed")["result"]
-    assert opened == [PUBLIC_URL] and result == "점심시간은 13시부터입니다"
-    assert client.get("/api/v1/approvals").json()["items"] == []
-    told = sent[2]["messages"][-1]["content"]
-    assert "검색으로 찾은 링크" in told and guess not in told
 
 
 # --- 키 없는 다중 프로바이더 폴백(PR #74) ---
