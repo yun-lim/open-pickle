@@ -1,0 +1,18 @@
+name: daily-backup-scratch
+on:
+  push:
+    branches: [capy/daily-backup-scratch]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [h]
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: bash ci184/${{ matrix.part }}.sh 2>&1

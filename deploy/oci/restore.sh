@@ -238,16 +238,40 @@ swap_created=0
 old_db=""
 swap_done=0
 
+# docker 는 기다리던 쪽이 끊겨도 멈추기를 계속한다. 그동안 켜면 켰다고 하고 곧 꺼지므로, 다 멈춘 뒤에 켜고 답하는지 본다.
+start_api() {
+  local try
+  for try in 1 2 3; do
+    if docker stop "$api" >/dev/null && docker start "$api" >/dev/null; then
+      break
+    fi
+    [ "$try" -lt 3 ] || return 1
+    sleep 2
+  done
+  for try in $(seq 30); do
+    if docker exec "$api" python -c \
+      "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" 2>/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
 cleanup_apply() {
   local rc=$?
+  # 여기서 또 끊기거나 SSH 가 끊겨 화면에 쓰지 못해도 api 를 켜는 데까지 간다.
+  trap '' HUP INT TERM PIPE
+  set +e
   if [ -n "$old_db" ] && [ "$swap_done" -ne 1 ]; then
     echo "[restore] 경고: DB 이름을 바꿨다는 답을 받지 못했습니다. $old_db 가 있으면 복원된 것이고, 없으면 바뀐 것이 없습니다." >&2
   fi
   if [ "$api_stopped" -eq 1 ]; then
-    if docker start "$api" >/dev/null; then
-      echo "[restore] api 를 다시 시작했습니다."
+    echo "[restore] api 를 다시 시작합니다. 멈추는 중이었으면 다 멈출 때까지 1분쯤 걸립니다."
+    if start_api; then
+      echo "[restore] api 를 다시 시작했고, 답하는 것을 확인했습니다."
     else
-      echo "[restore] 경고: api 를 다시 시작하지 못했습니다. docker compose start api 를 직접 실행하세요." >&2
+      echo "[restore] 경고: api 가 다시 켜진 것을 확인하지 못했습니다. docker ps 로 보고, 없으면 docker start $api 를 직접 실행하세요." >&2
       if [ "$rc" -eq 0 ]; then
         rc=1
       fi
@@ -260,6 +284,8 @@ cleanup_apply() {
 }
 trap cleanup_apply EXIT
 
+# 지난번에 지우지 못한 것이 자리를 차지하고 있을 수 있어 자리를 보기 전에 지운다.
+drop_db "$SWAP_DB"
 need_space "$file"
 echo "[restore] 먼저 api 컨테이너를 멈춥니다."
 # 멈추는 데 수십 초가 걸린다. 기다리다 끊겨도 다시 켜지게 먼저 적는다.
@@ -267,7 +293,6 @@ api_stopped=1
 docker stop "$api" >/dev/null
 
 echo "[restore] 임시 DB $SWAP_DB 에 먼저 복원합니다."
-drop_db "$SWAP_DB"
 create_db "$SWAP_DB"
 swap_created=1
 restore_into "$SWAP_DB" "$file"
