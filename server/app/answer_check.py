@@ -141,7 +141,7 @@ _IN_GIVEN_TEXT = re.compile(
 _NOT_A_SEARCH = frozenset(("get_current_time", "calculate"))
 # 지난 기록이 아니라 바깥을 보는 툴. 이것만 부르고 기록에 없다고 할 수는 없다.
 _OUTSIDE = frozenset(
-    ("web_search", "places_search", "directions", "get_weather", "about_me")
+    ("web_search", "places_search", "directions", "train_times", "get_weather", "about_me")
     + ("browser_open_url", "browser_visit", "browser_look", "browser_act")
 )
 # 오류로 끝났으면 찾아본 것이 아니다. 페이지나 파일은 열지 못한 것도 못 찾았다는 말의 근거가 된다.
