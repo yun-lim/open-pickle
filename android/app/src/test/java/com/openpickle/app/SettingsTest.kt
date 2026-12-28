@@ -178,6 +178,7 @@ class SettingsTest {
 
         press("대화 모두 지우기")
         assertTrue(shown().toString(), shown().any { "기억, 스케줄, 볼트, Google 연결" in it })
+        assertTrue(shown().toString(), shown().any { "며칠 더 남을 수 있습니다" in it })
         press("그만두기")
         assertTrue(server.log.none { it.startsWith("DELETE") })
 

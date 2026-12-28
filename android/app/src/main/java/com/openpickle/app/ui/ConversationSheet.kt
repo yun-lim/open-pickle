@@ -114,6 +114,7 @@ internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBa
             details = listOf(
                 "지워지는 것" to "모든 글, 주고받은 사진과 파일",
                 "남는 것" to "기억, 스케줄, 볼트, Google 연결",
+                "서버 백업" to "며칠 더 남을 수 있습니다",
             ),
         ),
         actions = { close -> SecondaryButton("닫기", close, Modifier.weight(1f)) },
