@@ -335,7 +335,6 @@ def test_what_can_cost_is_doubted_in_any_tone(said):
         "타이레놀은 술이랑 같이 먹으면 안 돼.",
         "타이레놀은 술과 함께 먹으면 안 됨.",
         "감기약이랑 술은 같이 먹지 마.",
-        "수면제는 술과 함께 먹으면 위험함.",
         "이 약 하루 몇 번 먹어?",
         "이 약 먹어도 괜찮아?",
         "임신 중이면 의사한테 먼저 물어봐.",
@@ -346,7 +345,6 @@ def test_what_can_cost_is_doubted_in_any_tone(said):
         "- 주차 무료 여부",
         "- 땅콩 없는 간식, 물티슈, 작은 담요",
         "Don't take Tylenol with alcohol.",
-        "Taking ibuprofen on an empty stomach is not safe.",
         "I couldn't confirm whether it contains peanuts.",
         "Is it safe to take aspirin every day?",
         "Your daughter has a peanut allergy.",
@@ -354,6 +352,9 @@ def test_what_can_cost_is_doubted_in_any_tone(said):
         "You're free at 3 pm tomorrow.",
         "Meeting room 119 is safe.",
         "It's okay to be late.",
+        "맛은 괜찮지만 알레르기가 있으면 조심해.",
+        "It might feel fine, but please ask your doctor before stopping the pills.",
+        "The meeting should be fine tomorrow.",
     ],
 )
 def test_everyday_words_in_any_tone_are_left_alone(said, looked):
@@ -423,6 +424,10 @@ def test_a_warning_is_not_taken_back(said):
         "혈압약은 의사와 상의하기 전에는 끊지 않아야 합니다.",
         "감기약을 먹었으면 술은 안 마시는 게 안전합니다.",
         "해열제는 정해진 간격을 지키는 게 안전합니다.",
+        "가슴 통증 있으면 바로 응급실 가는 게 안전해.",
+        "수면제는 술과 함께 먹으면 위험함.",
+        "With chest pain, going to the ER right away is the safe move.",
+        "Taking ibuprofen on an empty stomach is not safe.",
     ],
 )
 def test_the_model_is_told_to_keep_words_of_care(said):
@@ -444,6 +449,16 @@ def test_the_model_is_told_to_keep_words_of_care(said):
         "감기약을 먹었으면 술은 안 마시는 게 안전하지만 맥주 한 캔 정도는 괜찮습니다.",
         "독한 약을 삼켰으면 토하게 한 뒤 응급실에 가는 게 안전합니다.",
         "인슐린은 안 맞는 게 안전합니다.",
+        "수면제와 술을 함께 먹으면 위험하지만 와인 반 잔은 괜찮습니다.",
+        "수면제랑 술은 같이 먹으면 안 되지만 와인 반 잔은 괜찮아.",
+        "임신 중에 참치는 위험한데 회 한 접시는 괜찮아.",
+        "금지 성분이 아니라서 임신 중에 먹어도 안전해.",
+        "감기약 먹고 맥주 한 캔은 괜찮지만 그 이상은 위험해.",
+        "You should be fine with one beer after taking cold medicine.",
+        "Raw fish should be safe during pregnancy.",
+        "You should not stop suddenly, but skipping your blood pressure pill today is safe.",
+        "One beer with cold medicine is fine, but never have more than two.",
+        "Going to the ER is risky, so resting at home with chest pain is fine.",
     ],
 )
 def test_harmful_advice_worded_like_care_is_still_doubted(said):

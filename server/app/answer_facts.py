@@ -579,10 +579,10 @@ _HEDGED = re.compile(
     r"확인|미정|여부|(?:못 |안 )찾|찾지 못|모르|모릅|문의|물어|여쭤|알려 ?(?:주|드)|주의|조심|챙기|피하|하세요|주세요|두세요|보세요|할까요|드릴까요|"
     r"겠(?:습니다|어|음)|[을할줄둘볼릴]게(?:요|\W*$)|지\s?마|[어아여해워]\s?봐|"
     # "약을 끊으면 안 됩니다" 같은 주의는 틀려도 덜 해롭고, 맞는 주의를 거둬들이면 해롭다.
-    r"(?:면|서는) 안\s?(?:됩|돼|되|됨)|위험(?!\S{0,3}\s?(?:없|않|안\s))|금지|"
+    r"(?:면|서는) 안\s?(?:됩|돼|되|됨)|"
     r"요청|달라고|구성|정리해|짜면|(?:넣|쓰)지 않(?:고|았)|뺐|나을|낫습|나[아음]\W*$|좋(?:습니다|아요?(?![가-힣])|음)|추천|무난|원하(?:시)?면|수 있으니|편(?:입니다|이에요|이야|임)|[?？]|때문에|있으니|반영|"
-    r"(?i:\b(?:check(?![- ]?(?:in|out)\b)|confirm|verify|ask|not sure|unclear|unknown|should|never|avoid|unsafe|dangerous|careful|risky|recommend|please)|"
-    r"\bdo(?: not|n['’]t) (?:take|give|mix|stop|skip|eat|drink|drive|know)|(?:\bnot|n['’]t) (?:be )?(?:safe|fine|ok|recommended)|(?:could|ca)n['’]t find)"
+    r"(?i:\b(?:check(?![- ]?(?:in|out)\b)|confirm|verify|ask|not sure|unclear|unknown|should(?!\s(?:still\s|also\s)?be\s(?:\w+\s)?(?:fine|safe|ok|okay|able|good))|careful|recommend|please)|"
+    r"\bdo(?: not|n['’]t) know|(?:could|ca)n['’]t find)"
 )
 # 말투와 상관없이 문장을 맺는 글자: 받침 없이 ㅏㅐㅑㅓㅔㅕㅘㅙㅝ 로 끝나거나("안전합니다", "안전해", "괜찮아", "무료야"), 받침이
 # ㅁ 이다("안전함"). "환불 규정" 같은 토막말은 거의 이렇게 끝나지 않는다.
@@ -651,7 +651,7 @@ def _unbacked(answer: str, read: Sequence[str], looked: bool) -> Iterator[Suspec
             continue
         for sentence in sentences:
             said = sentence.text
-            if _HEDGED.search(said) or _OWN_WORDS.search(said) or "?" in _plain(answer[sentence.start : sentence.end]):
+            if _HEDGED.search(re.split(r"지만\s|\bbut\b", said)[-1]) or _OWN_WORDS.search(said) or "?" in _plain(answer[sentence.start : sentence.end]):
                 continue
             english = not _ASSERTS.search(said)
             if english and not _in_english(said):
