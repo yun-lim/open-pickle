@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import android.content.ComponentName
 import android.graphics.Bitmap
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +16,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.Handover
 import com.openpickle.app.data.HandoverClient
@@ -86,6 +90,21 @@ class BrowserHandoverTest {
         compose.waitUntil("페이지", 20_000) { compose.onAllNodes(PAGE).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    /** 높이가 [dp] 인 키보드를 띄운다. 그 위 끝의 자리를 돌려준다. */
+    private fun showKeyboard(dp: Int): Float {
+        val tall = (dp * compose.density.density).toInt()
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, tall))
+            .setVisible(WindowInsetsCompat.Type.ime(), true)
+            .build()
+        compose.runOnUiThread {
+            val content = compose.activity.findViewById<ViewGroup>(android.R.id.content)
+            ViewCompat.dispatchApplyWindowInsets(content.getChildAt(0), insets)
+        }
+        compose.waitUntil("글을 쓰는 동안", 5_000) { compose.onAllNodes(hasText("끝났어요")).fetchSemanticsNodes().isEmpty() }
+        return window().bottom - tall
+    }
+
     private fun window() = compose.onRoot().fetchSemanticsNode().boundsInRoot
 
     /** 잘리지 않은 자리. 화면 밖으로 나갔는지 볼 수 있다. */
@@ -126,6 +145,29 @@ class BrowserHandoverTest {
     fun `작은 폰을 가로로 들고 글자를 크게 써도 입력과 끝내기가 보인다`() {
         open(fontScale = 2f)
         assertBeside()
+    }
+
+    /** 비밀번호를 쓰는 동안 어느 사이트인지 보여야 한다. 글자를 키우면 옆에는 입력 칸만 들어간다. */
+    @Test
+    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
+    fun `가로에서 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() {
+        open()
+        assertTypable(showKeyboard(285))
+    }
+
+    @Test
+    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
+    fun `글자를 크게 하고 가로에서 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() {
+        open(fontScale = 2f)
+        assertTypable(showKeyboard(285))
+    }
+
+    private fun assertTypable(keyboard: Float) {
+        listOf("주소" to hasText("accounts.shop.example"), "입력 칸" to hasSetTextAction(), "페이지" to PAGE).forEach { (what, matcher) ->
+            val spot = at(matcher)
+            assertInside(what, spot)
+            assertTrue("$what $spot 이 키보드($keyboard) 위에 있다", spot.bottom <= keyboard)
+        }
     }
 
     @Test
