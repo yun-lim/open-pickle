@@ -22,6 +22,7 @@ from app.tools.browser_handover import (
     BrowserHandovers,
     HandoverConflict,
     HandoverEnded,
+    HandoverError,
     HandoverNotFound,
 )
 from app.tools.browser_session import (
@@ -114,9 +115,13 @@ RELOADS = {
 def sells(script, target=""):
     """주문을 받으면 폼의 응답으로 완료 화면을 주는 가게. 화면마다 script 가 돈다."""
     head = f"{PHONE}<script>{script}</script>"
-    form = f"""<form action="/done" method="post" target="{target}"><button style="top:100px">확인</button></form>
+    # 결제창은 빈 창을 먼저 열고 거기에 폼을 보내기도 한다.
+    opens = "window.open('', 'blank')" if target == "blank" else ""
+    form = f"""<form action="/done" method="post" target="{target}"><button style="top:100px" onclick="{opens}">확인</button></form>
 <iframe name="pay" style="position:absolute;top:200px;width:100%"></iframe>"""
-    return lambda method, path, sent: head + ("<h1>주문이 완료되었습니다</h1>" if method == "POST" else form)
+    done = """<h1>주문이 완료되었습니다</h1><button style="top:100px" onclick="location.reload()">새로 고침</button>
+<form action="/done" method="post"><button style="top:200px">다시 주문</button></form>"""
+    return lambda method, path, sent: head + (done if method == "POST" else form)
 
 
 def page_for(method, path, form):
@@ -461,6 +466,71 @@ async def test_scroll_drag_back_and_windows(phone, shop):  # noqa: F811
     assert "기타" not in await running and "GET /secret" not in seen
 
 
+@pytest.mark.parametrize("reload", RELOADS)
+@pytest.mark.parametrize("target", ["", "_blank", "blank", "pay"])
+async def test_an_order_is_sent_once_though_the_screen_changes_size(phone, shop, monkeypatch, reload, target):  # noqa: F811
+    """완료 화면이 폰 크기로 바뀌거나 되돌아올 때 새로 고쳐도 같은 주문을 다시 보내지 않는다."""
+    monkeypatch.setattr(test_browser_session, "page_for", sells("", target))
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    monkeypatch.setattr(test_browser_session, "page_for", sells(RELOADS[reload], target))
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, "POST /done" in shop[1] and (phone.window is not first) == ("blank" in target)))
+    await asyncio.sleep(0.5)
+    await phone.screen(handover)
+    await asyncio.sleep(0.5)
+    await phone.handovers.finish(handover.id, "done")
+    page = json.loads(await running)
+    await asyncio.sleep(0.5)
+    assert shop[1].count("POST /done") == 1
+    assert ("완료" in page["text"]) is (target != "pay")
+
+
+async def test_an_order_the_model_sent_is_not_sent_again_by_handing_over(phone, shop, monkeypatch):  # noqa: F811
+    """크기가 바뀌고 한참 뒤에 새로 고쳐도 같다."""
+    slow = RELOADS["later"].replace("300", "4000")
+    monkeypatch.setattr(test_browser_session, "page_for", sells(slow))
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    assert "완료" in (await phone.act(("click", "확인", {})))["text"]
+    running, handover = await phone.ask()
+    await phone.handovers.finish(handover.id, "done")
+    assert "완료" in await running
+    await asyncio.sleep(4.5)
+    assert shop[1].count("POST /done") == 1
+
+
+async def test_what_the_user_presses_is_sent(phone, shop, monkeypatch):  # noqa: F811
+    """사용자가 새로 고침이나 주문을 다시 누르면 그만큼만 보낸다."""
+    monkeypatch.setattr(test_browser_session, "page_for", sells(RELOADS["now"]))
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    await phone.act(("click", "확인", {}))
+    running, handover = await phone.ask()
+    for top, sent in (100, 2), (200, 3):
+        await phone.tap(handover, top)
+        await settled(lambda sent=sent: asyncio.sleep(0, shop[1].count("POST /done") == sent))
+        await asyncio.sleep(0.5)
+    await phone.handovers.finish(handover.id, "done")
+    await running
+    await asyncio.sleep(0.5)
+    assert shop[1].count("POST /done") == 3
+
+
+async def test_other_reloads_go_on(phone, shop, monkeypatch):  # noqa: F811
+    """크기가 바뀌지 않았는데 스스로 새로 고치는 결제 대기 화면과, 보낸 것이 없는 화면은 그대로 둔다."""
+    wait = "if (!sessionStorage.n) { sessionStorage.n = 1; setTimeout(() => location.reload(), 200) }"
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: sells(wait if request[0] == "POST" else "")(*request))
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    await phone.act(("click", "확인", {}))
+    await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
+    monkeypatch.setattr(test_browser_session, "page_for", sells(RELOADS["width"]))
+    await phone.call("browser_visit", url=f"{shop[0]}/wide")
+    running, handover = await phone.ask()
+    await settled(lambda: asyncio.sleep(0, shop[1].count("GET /wide") == 2))
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
 async def test_what_the_user_wrote_stays_out_of_ordinary_fields_too(phone, shop):  # noqa: F811
     await phone.call("browser_visit", url=f"{shop[0]}/tools")
     running, handover = await phone.ask()
@@ -542,52 +612,60 @@ async def test_a_button_that_closes_its_window_is_not_an_error(phone, shop, monk
     await running
 
 
-@pytest.mark.parametrize("reload", RELOADS)
-@pytest.mark.parametrize("target", ["", "_blank", "pay"])
-async def test_an_order_is_sent_once_though_the_screen_changes_size(phone, shop, monkeypatch, reload, target):  # noqa: F811
-    """완료 화면이 폰 크기로 바뀌거나 되돌아올 때 새로 고쳐도 같은 주문을 다시 보내지 않는다."""
-    monkeypatch.setattr(test_browser_session, "page_for", sells("", target))
+@pytest.mark.parametrize("closes_at", [3, 6])
+async def test_a_key_after_the_code_closes_its_window_goes_nowhere(phone, shop, monkeypatch, closes_at):  # noqa: F811
+    """인증번호 창이 글을 쓰는 중이나 다 쓴 뒤에 닫혀도, 이어서 보낸 엔터가 남은 창의 버튼을 누르지 않는다."""
+    code = f"""{PHONE}<input style="top:100px" oninput="if (value.length === {closes_at}) window.close()">"""
+    monkeypatch.setattr("tests.test_browser_handover.ZIP", code)
     await phone.call("browser_visit", url=f"{shop[0]}/order")
-    monkeypatch.setattr(test_browser_session, "page_for", sells(RELOADS[reload], target))
     running, handover = await phone.ask()
     first = phone.window
+    await phone.tap(handover, 250)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
     await phone.tap(handover, 100)
-    await settled(lambda: asyncio.sleep(0, "POST /done" in shop[1] and (phone.window is not first) == (target == "_blank")))
-    await asyncio.sleep(0.5)
-    await phone.screen(handover)
-    await asyncio.sleep(0.5)
-    await phone.handovers.finish(handover.id, "done")
-    page = json.loads(await running)
-    await asyncio.sleep(0.5)
-    assert shop[1].count("POST /done") == 1
-    assert ("완료" in page["text"]) is (target != "pay")
-
-
-async def test_an_order_the_model_sent_is_not_sent_again_by_handing_over(phone, shop, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(test_browser_session, "page_for", sells(RELOADS["width"]))
-    await phone.call("browser_visit", url=f"{shop[0]}/order")
-    assert "완료" in (await phone.act(("click", "확인", {})))["text"]
-    running, handover = await phone.ask()
-    await asyncio.sleep(0.5)
-    await phone.handovers.finish(handover.id, "done")
-    assert "완료" in await running
-    await asyncio.sleep(0.5)
-    assert shop[1].count("POST /done") == 1
-
-
-async def test_other_reloads_go_on(phone, shop, monkeypatch):  # noqa: F811
-    """크기가 바뀌지 않았는데 스스로 새로 고치는 결제 대기 화면과, 보낸 것이 없는 화면은 그대로 둔다."""
-    wait = "if (!sessionStorage.n) { sessionStorage.n = 1; setTimeout(() => location.reload(), 200) }"
-    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: sells(wait if request[0] == "POST" else "")(*request))
-    await phone.call("browser_visit", url=f"{shop[0]}/order")
-    await phone.act(("click", "확인", {}))
-    await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
-    monkeypatch.setattr(test_browser_session, "page_for", sells(RELOADS["width"]))
-    await phone.call("browser_visit", url=f"{shop[0]}/wide")
-    running, handover = await phone.ask()
-    await settled(lambda: asyncio.sleep(0, shop[1].count("GET /wide") == 2))
+    with contextlib.suppress(HandoverError):
+        await phone.send(handover, type="text", text="482913")
+        await settled(lambda: asyncio.sleep(0, phone.window is first))
+        await phone.send(handover, type="key", key="Enter")
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    await asyncio.sleep(0.3)
+    assert first.context.pages == [first]
+    # 화면을 보고 다시 누르면 된다.
+    await phone.tap(handover, 100)
+    await phone.send(handover, type="text", text="김")
+    assert await first.input_value("[name=orderer]") == "김"
     await phone.handovers.finish(handover.id, "done")
     await running
+
+
+async def test_text_after_the_code_closes_its_window_is_hidden_by_itself(phone, shop, monkeypatch):  # noqa: F811
+    """인증번호 창이 닫혀 거절된 뒤에 쓴 글은 인증번호에 붙지 않고 그 글대로 가려진다."""
+    code = PHONE + """<input style="top:100px" oninput="if (value.length === 6) {
+        opener.document.querySelector('.box').focus(); window.close(); }">"""
+    main = boxes(4, 1) + """<button style="top:300px" onclick="window.open('/zip')">인증</button><p id="said"></p><script>
+document.addEventListener('input', () => { said.textContent =
+    '보안번호 ' + [...document.querySelectorAll('.box')].map(box => box.value).join('') + ' 확인'; });</script>"""
+    monkeypatch.setattr("tests.test_browser_handover.ZIP", code)
+    monkeypatch.setattr("tests.test_browser_handover.ORDER", main)
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 300)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
+    await phone.tap(handover, 100)
+    with contextlib.suppress(HandoverError):
+        await phone.send(handover, type="text", text="482913")
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    with pytest.raises(HandoverError):
+        await phone.send(handover, type="key", key="Enter")
+    for digit in "7391":
+        await phone.send(handover, type="text", text=digit)
+    assert await first.inner_text("#said") == "보안번호 7391 확인"
+    await phone.handovers.finish(handover.id, "done")
+    answer = str(await running)
+    assert "보안번호" in answer and "7391" not in answer
 
 
 async def test_a_value_the_page_copied_is_not_listed(phone, shop):  # noqa: F811
