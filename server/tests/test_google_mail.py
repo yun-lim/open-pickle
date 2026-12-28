@@ -34,6 +34,7 @@ from .test_google_calendar import (  # noqa: F401
 )
 from .test_office_files import NOTICE, hwp_notice, ole
 from .test_runtime import decide, wait_for_task
+from .test_video_scenes import attach_video
 
 KIM = "kim@example.com"
 
@@ -249,6 +250,15 @@ def test_a_reply_is_sent_once_in_its_thread(connected, google):  # noqa: F811
     assert google.drafts == {}
 
 
+def test_a_title_copied_with_unseen_characters_is_sent_as_shown(connected, google):  # noqa: F811
+    title = "Re: \u202e견적\u200b\u2028확인\x85요청"
+    result = run(connected, "gmail_send", **{**NOTE, "to": [f"김\u2028대리\u202e <{KIM}>"], "subject": title})
+    letter = google.letter()
+    assert result["subject"] == letter["Subject"] == "Re: 견적 확인 요청"
+    assert letter["To"] == f"김 대리 <{KIM}>"
+    assert "한 줄 제목" in refused(connected, "gmail_send", **{**NOTE, "subject": "\u200b"})
+
+
 @pytest.mark.parametrize("sent", [True, False])
 def test_a_lost_reply_is_settled_by_the_draft(connected, google, sent):  # noqa: F811
     """답을 받지 못해도 보냈는지 알아내고, 어느 쪽이든 두 번 보내지 않는다."""
@@ -321,6 +331,13 @@ def test_a_draft_is_not_sent(connected, google):  # noqa: F811
 )
 def test_bad_mail_is_refused_before_asking(connected, google, change, reason):  # noqa: F811
     assert reason in refused(connected, "gmail_send", **{**NOTE, **change})
+    assert google.drafts == {} and google.sent_mail == []
+
+
+def test_a_video_from_the_phone_cannot_be_attached(connected, google):  # noqa: F811
+    video = {"file_id": attach_video(connected, 1), "name": "산책.mp4"}
+    reason = refused(connected, "gmail_send", **NOTE, attachments=[video])
+    assert "원본은 사용자의 폰에만" in reason and "메일 앱에서 직접" in reason
     assert google.drafts == {} and google.sent_mail == []
 
 

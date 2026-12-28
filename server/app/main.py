@@ -136,13 +136,17 @@ from .events import EventBus, RedisStreamsEventBus, utcnow
 from .files import (
     MAX_EARLIER_IMAGES,
     MAX_FILE_BYTES,
-    MAX_NEW_IMAGES,
+    MAX_SCENES,
+    SCENES_ONLY,
     FileNotAttachable,
     FileRecord,
     FileRejected,
     earlier_files_block,
+    first_look,
     new_files_block,
+    read_scenes,
     read_upload,
+    unseen_scenes,
     with_images,
 )
 from .finding import matches, patterns
@@ -965,6 +969,7 @@ async def _run_chat(
     outcomes: list[ToolOutcome] = list(earlier.outcomes) if earlier else []
     made: list[s.FileInfo] = list(earlier.files) if earlier else []
     made_files.set(made)
+    unseen_scenes.set({})
     answer_from = 0
     said_before: list[str] = []
     # 다 쓴 답이 이어서 온 말 때문에 새 답으로 바뀌기를 기다린다.
@@ -1121,6 +1126,7 @@ async def _run_chat(
             history.known.user_text += f"\n{one.text}"
             overheard = overheard or quoted
             attached += new_files
+            _note_unseen(new_files)
             if new_files and not files:
                 # 이제 맡기는 일은 이 파일을 본다.
                 origin.message_id = one.message_id
@@ -1135,7 +1141,10 @@ async def _run_chat(
             one.settle(task_id)
         text = "\n".join(one.text for one in said)
         rule = media_rule(text, rt.tools, registry)
-        messages.append({"role": "system", "content": "\n".join(filter(None, [MORE_SAID, rule]))})
+        scenes = SCENES_ONLY if any(file.scenes_ms for file in attached) else ""
+        messages.append(
+            {"role": "system", "content": "\n".join(filter(None, [MORE_SAID, rule, scenes]))}
+        )
         only_photos = all(file.kind == "image" for file in attached) and not overheard
         pictures = tuple(file.id for file in attached) if only_photos else None
         return More(messages, text, read_untrusted, pictures)
@@ -1171,6 +1180,7 @@ async def _run_chat(
             history.known, history.read_untrusted = origin.known, origin.read_untrusted
         # 맡긴 일은 그 일을 부탁한 메시지에 붙은 파일을 본다.
         files = await rt.store.list_message_files(origin.message_id)
+        _note_unseen(files)
         request = earlier.request if earlier else None
         sent_at = request.created_at if request else utcnow()
         asked_at.set(sent_at)
@@ -1239,6 +1249,8 @@ async def _run_chat(
             now += f"\n{SETTLE_RULE}"
         if rule := media_rule(f"{said}\n{text}", rt.tools, registry):
             now += f"\n{rule}"
+        if unseen_scenes.get():
+            now += f"\n{SCENES_ONLY}"
         # 문서를 함께 붙였거나, 끊기기 전에 외부 글을 읽었거나, 다른 답의 글이 섞였으면 그 글이 시킨 것일 수 있다.
         pictures = [file.id for file in files] + history.last_pictures
         overheard = overheard or any(file.kind != "image" for file in files)
@@ -1438,7 +1450,16 @@ async def _merge_chat(
 
 
 def new_images(files: list[FileRecord]) -> list[bytes]:
-    return [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+    look = first_look(files)
+    return [file.images[n] for file in files for n in look[file.id]]
+
+
+def _note_unseen(files: list[FileRecord]) -> None:
+    """이번에 바로 보인 것을 뺀, 아직 보지 않은 장면을 적어 둔다."""
+    look = first_look(files)
+    for file in files:
+        if file.scenes_ms:
+            unseen_scenes.get()[file.id] = set(range(len(file.scenes_ms))) - set(look[file.id])
 
 
 async def _starts_quick(
@@ -1478,7 +1499,7 @@ async def _spoken(
             old = since is None or replied.created_at < since
             outside = old and replied.role != "user"
     if files:
-        content += "\n\n" + new_files_block(files, rt.vault.redact)
+        content += "\n\n" + new_files_block(files, rt.vault.redact, first_look(files))
     return content, outside
 
 
@@ -1761,6 +1782,9 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                     message.attachments, rt.vault.redact
                 )
                 pictures += [(history[-1], f.id) for f in message.attachments if f.kind == "image"]
+                for file in message.attachments:
+                    if file.scenes_ms:
+                        unseen_scenes.get()[file.id] = set(range(len(file.scenes_ms)))
             result.known.user_text += message.text + "\n"
         elif message.role == "assistant":
             answer = without_receipt(message.text)
@@ -3831,12 +3855,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await rt.store.add_file(file)
         return file.info
 
+    @app.post(
+        "/api/v1/files/video",
+        response_model=s.FileInfo,
+        status_code=status.HTTP_201_CREATED,
+        tags=["files"],
+    )
+    async def upload_scenes(request: Request, rt: RuntimeDep, _: AuthDep = None) -> s.FileInfo:
+        """영상 대신, 폰이 뽑은 장면을 받아 파일 하나로 저장한다. 메시지의 file_ids 로 붙인다."""
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_UPLOAD_REQUEST_BYTES:
+            raise HTTPException(status_code=422, detail="장면이 너무 큽니다")
+        async with request.form(max_files=MAX_SCENES, max_fields=MAX_SCENES + 2) as form:
+            scenes = [x for x in form.getlist("scenes") if isinstance(x, UploadFile)]
+            try:
+                duration_ms = int(str(form.get("duration_ms")))
+                scenes_ms = [int(str(at)) for at in form.getlist("scenes_ms")]
+            except ValueError:
+                raise HTTPException(
+                    status_code=422, detail="duration_ms 와 scenes_ms 에 밀리초를 넣어 주세요"
+                ) from None
+            data = [await scene.read(MAX_FILE_BYTES + 1) for scene in scenes]
+            name = str(form.get("name") or "")
+        try:
+            file = await read_scenes(new_id("file"), name, duration_ms, scenes_ms, data)
+        except FileRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        await rt.store.add_file(file)
+        return file.info
+
+    @app.get("/api/v1/files/{file_id}/scenes/{number}", tags=["files"])
+    async def download_scene(
+        file_id: str, number: int, rt: RuntimeDep, _: AuthDep = None
+    ) -> Response:
+        """붙인 영상의 장면 하나(JPEG). number 는 scenes_ms 에서의 순서이고 0부터 센다."""
+        file = await rt.store.get_file(file_id)
+        if file is None or not 0 <= number < len(file.scenes_ms):
+            raise HTTPException(status_code=404, detail="scene not found")
+        return Response(file.images[number], media_type="image/jpeg")
+
     @app.get("/api/v1/files/{file_id}", tags=["files"])
     async def download_file(file_id: str, rt: RuntimeDep, _: AuthDep = None) -> Response:
         """올린 그대로의 파일."""
         file = await rt.store.get_file(file_id)
         if file is None:
             raise HTTPException(status_code=404, detail="file not found")
+        if file.scenes_ms:
+            raise HTTPException(
+                status_code=404, detail="영상의 원본은 보낸 폰에만 있습니다. 서버에는 장면만 있습니다"
+            )
         return Response(
             file.data,
             headers={
