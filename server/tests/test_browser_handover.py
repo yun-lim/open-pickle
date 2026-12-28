@@ -425,6 +425,17 @@ async def test_what_the_user_wrote_stays_out_of_ordinary_fields_too(phone, shop)
 
 
 @pytest.mark.parametrize("path", ["/", "/framed"])
+async def test_a_short_value_the_user_wrote_is_not_listed(phone, shop, path):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0] + path)
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await phone.send(handover, type="text", text="kim")
+    await phone.handovers.finish(handover.id, "done")
+    result = await running
+    assert "아이디" in result and "(채워져 있음, 값은 숨김)" in result and "kim" not in result
+
+
+@pytest.mark.parametrize("path", ["/", "/framed"])
 async def test_a_corrected_value_is_hidden_as_it_was_sent(phone, shop, path):  # noqa: F811
     url, seen = shop
     await phone.call("browser_visit", url=url + path)

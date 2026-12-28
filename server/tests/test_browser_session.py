@@ -59,6 +59,43 @@ HOME = """
 <input type="hidden" name="token" value="hidden-token">
 <button style="display:none">숨은 버튼</button>
 """
+# 역 목록과 추천은 메뉴 링크 90개보다 뒤에 생긴다.
+TRAINS = f"""
+<input aria-label="출발역" value="서울" readonly onclick="openList()">
+<button onclick="openList()">역 고르기</button>
+<input aria-label="역 검색" oninput="suggest()">
+<button onclick="redraw()">다시 그리기</button>
+<nav>{"".join(f'<a href="/menu/{n}">메뉴 {n}</a> ' for n in range(1, 91))}</nav>
+<div id="late"></div>
+<script>
+const late = document.getElementById('late');
+const pick = name => {{ document.querySelector('[readonly]').value = name; late.innerHTML = ''; }};
+const openList = () => {{
+  late.innerHTML = [...Array(59).keys()].map(n => `역 ${{n + 1}}`).concat('부산')
+    .map(name => `<button onclick="pick('${{name}}')">${{name}}</button>`).join('');
+}};
+const suggest = () => {{ late.innerHTML = '<ul><li role="option">부산역</li><li role="option">부전역</li></ul>'; }};
+const redraw = () => {{
+  const nav = document.querySelector('nav');
+  nav.innerHTML = nav.innerHTML;
+  late.innerHTML = '<button>새 버튼</button>';
+}};
+</script>
+"""
+FORM = f"""
+<p><label>이름 <input name="who" value="김민준"></label></p>
+<p><label>남길 말 <textarea name="memo">{"가" * 200}</textarea></label></p>
+<p><label>빈칸 <input name="empty"></label></p>
+<p><select aria-label="태어난 해">{"".join(f"<option>{y}</option>" for y in range(1950, 2010))}</select></p>
+<p><input type="password" aria-label="비번" value="pw-secret-1"></p>
+<p><input aria-label="보이는 비밀번호" value="pw-secret-2"></p>
+<p><input aria-label="점으로 보이는 칸" value="pw-secret-3" style="-webkit-text-security: disc"></p>
+<p>카드번호 <input id="a1" value="4111"> <input id="a2" value="2222"></p>
+<p><input aria-label="번호" autocomplete="cc-number" value="5555"></p>
+<p><input aria-label="뒷자리" name="cardCvc" value="737"></p>
+<p><select aria-label="유효기간"><option>07월</option><option selected>08월</option></select></p>
+<p><input aria-label="알 수 없는 칸" value="3782 8224 6310 005"></p>
+"""
 
 
 def page_for(method, path, form):
@@ -71,6 +108,8 @@ def page_for(method, path, form):
         "/orders": "<h1>주문 3건</h1>",
         "/popup": "<h1>새 창입니다</h1><button onclick='window.close()'>닫기</button>",
         "/robot": "<h1>로봇이 아닙니다</h1><button>확인</button>",
+        "/trains": TRAINS,
+        "/form": FORM,
     }
     return pages.get(path, "<h1>기타</h1>")
 
@@ -228,6 +267,105 @@ async def test_visit_lists_only_what_can_be_used(browser, shop):
                      f"link '주문 내역' -> {url}/orders", "button '더 보기'"):
         assert expected in listed
     assert "숨은 버튼" not in listed and "hidden-token" not in json.dumps(page)
+
+
+async def test_what_a_press_opened_is_listed_first(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    assert len(page["elements"]) == 80 and "new_elements" not in page
+    page = await browser.act(("click", "역 고르기", {}))
+    assert browser.ref("부산") == 60 and page["new_elements"] == 60
+    assert browser.ref("역 고르기") == 62 and len(page["elements"]) == 80
+    # 한 번 더 읽어도 뒤로 밀리지 않는다.
+    page = await browser.call("browser_look")
+    assert "new_elements" not in page and browser.ref("부산") == 60
+    page = await browser.act(("click", "부산", {}))
+    assert page["elements"][0].startswith("[1] field '출발역' 값 '부산'")
+    assert not any("'역 1'" in line for line in page["elements"])
+
+
+async def test_what_typing_brought_is_listed_first(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    page = await browser.act(("fill", "역 검색", {"text": "부"}))
+    assert page["elements"][:2] == ["[1] button '부산역'", "[2] button '부전역'"]
+    assert page["new_elements"] == 2 and "field '역 검색' 값 '부'" in "\n".join(page["elements"])
+
+
+async def test_what_a_page_draws_again_is_not_new(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    page = await browser.act(("click", "다시 그리기", {}))
+    assert page["new_elements"] == 1 and page["elements"][0] == "[1] button '새 버튼'"
+    assert browser.ref("출발역") == 2
+
+
+async def test_what_is_left_out_is_counted_and_can_be_found(browser, shop):
+    url, _ = shop
+    page = await browser.call("browser_visit", url=f"{url}/trains")
+    assert "14개 더 있습니다 (link 14)" in page["more_elements"] and "find" in page["more_elements"]
+    page = await browser.call("browser_look", find="메뉴 90")
+    assert page["found"] == 1 and page["elements"][0] == f"[1] link '메뉴 90' -> {url}/menu/90"
+    # 찾은 것 뒤에는 전처럼 이어져 칸과 버튼을 한 번에 쓸 수 있다.
+    assert browser.ref("출발역") == 2 and len(page["elements"]) == 80
+    assert await browser.risk(("click", "메뉴 90", {})) is RiskLevel.LOW
+    page = await browser.call("browser_look", find="field")
+    assert page["found"] == 2 and browser.ref("역 검색") == 2
+    page = await browser.call("browser_look", find="없는 이름")
+    assert page["found"] == 0 and browser.ref("출발역") == 1
+    for find in ("가" * 101, 3):
+        with pytest.raises(ToolError, match="find"):
+            await browser.tools["browser_look"].handler({"find": find})
+    page = await browser.call("browser_visit", url=f"{url}/form")
+    years = next(line for line in page["elements"] if "태어난 해" in line)
+    assert "more_elements" not in page and years.endswith("1988, 1989 외 20개 값 '1950'")
+    page = await browser.call("browser_look", find="2009")
+    assert page["found"] == 1 and page["elements"][0].startswith("[1] select '태어난 해' 선택지: 2009, 1950,")
+
+
+async def test_values_are_listed_except_passwords_and_cards(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/form")
+    listed = [line.split(" ", 1)[1] for line in page["elements"]]
+    assert "field '이름' 값 '김민준'" in listed and "field '빈칸' (비어 있음)" in listed
+    assert f"field '남길 말' 값 '{'가' * 80}…'" in listed
+    hidden = "(채워져 있음, 값은 숨김)"
+    for name in ("password '비번'", "field '보이는 비밀번호'", "field '점으로 보이는 칸'", "field 'a1'",
+                 "field 'a2'", "field '번호'", "field '뒷자리'", "field '알 수 없는 칸'"):
+        assert f"{name} {hidden}" in listed
+    assert f"select '유효기간' 선택지: 07월, 08월 {hidden}" in listed
+    for secret in ("pw-secret", "4111", "2222", "5555", "737", "3782"):
+        assert secret not in json.dumps(page, ensure_ascii=False)
+
+
+async def test_a_field_filled_from_the_vault_never_shows_its_value(browser, shop, monkeypatch):
+    # 짧은 값은 본문에서 가리지 않으므로 칸을 기억해 둔다. 로그인에 실패해 다시 그린 폼에도 남는다.
+    def failed(method, path, form, answer=page_for):
+        if method == "POST":
+            return HOME.replace('name="id"', f'name="id" value="{form["id"][0]}" title="틀렸습니다"')
+        return answer(method, path, form)
+
+    monkeypatch.setitem(globals(), "page_for", failed)
+    await browser.call("browser_visit", url=shop[0])
+    item = await browser.vault.add(
+        VaultItemCreate(
+            kind="login",
+            label="시험 가게",
+            domains=["shop.example"],
+            fields={"username": "kim", "password": PASSWORD},
+        )
+    )
+    for steps in (login_steps(item, click=False), login_steps(item)):
+        page = await browser.act(*steps)
+        assert "[1] field '아이디' (채워져 있음, 값은 숨김)" in page["elements"]
+        assert "kim" not in json.dumps(page) and PASSWORD not in json.dumps(page, ensure_ascii=False)
+
+
+async def test_a_field_that_only_opens_a_list_is_pressed_not_typed(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    assert page["elements"][0].startswith("[1] field '출발역' 값 '서울' (글을 적을 수 없고 click")
+    with pytest.raises(ToolError, match="click"):
+        await browser.risk(("fill", "출발역", {"text": "부산"}))
+    with pytest.raises(ToolError, match="할 수 없습니다"):
+        await browser.risk(("click", "역 검색", {}))
+    assert await browser.risk(("click", "출발역", {})) is RiskLevel.HIGH
+    assert (await browser.act(("click", "출발역", {})))["new_elements"] == 60
 
 
 async def test_risk_follows_the_element_not_the_model(browser, shop):

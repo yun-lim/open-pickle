@@ -23,11 +23,13 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
 from .browser_session import (
+    DESCRIBE_JS,
     BrowserSessions,
     Session,
     _host,
     browser_conversation_id,
     browser_task_id,
+    field_keys,
 )
 from .browser_window import Window
 from .browser_worker import WebPageReader
@@ -437,11 +439,16 @@ class BrowserHandovers:
             async with asyncio.timeout(READ_FIELD_SECONDS):
                 frame = page.main_frame
                 while frame is not None:
+                    owner = frame
                     focused = (await frame.evaluate_handle(FOCUSED_JS)).as_element()
                     if focused is None:
                         return
                     frame = await focused.content_frame()
                 session.remember(await focused.evaluate(WRITTEN_JS))
+                # 짧은 글은 본문에서 가리지 않으므로, 그 칸의 지금 값을 모델에 알리지 않는다.
+                info = (await owner.evaluate(DESCRIBE_JS, [focused]))[0]
+                if info["value"] is not None:
+                    session.private |= field_keys(_host(owner.url), info)
 
     @staticmethod
     async def _answer_dialog(

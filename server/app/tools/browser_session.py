@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
@@ -52,6 +53,9 @@ MAX_KEPT_LOGINS = 5
 STATE_SECONDS = 5
 MAX_STEPS = 12
 MAX_ELEMENTS = 80
+MAX_OPTIONS = 40
+MAX_VALUE_CHARS = 80
+MAX_FIND_CHARS = 100
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -122,13 +126,25 @@ COMMAND_KEY = re.compile(r"act|action|mode|cmd|command|do|op|method|proc|task", 
 # 이보다 낱말이 많은 마디는 글이나 상품의 제목이다 (how-to-delete-your-account).
 MAX_COMMAND_WORDS = 4
 
+# 지금 값을 모델에 알리지 않을 칸. 이름, 이름표, 가까이 적힌 글에서 찾는다. 넓게 잡아도 값만 덜 보인다.
+SECRET_FIELD = re.compile(
+    r"비밀 ?번호|패스워드|비번|암호|핀 ?번호|인증 ?(?:번호|코드)|보안 ?(?:번호|코드|문자)|카드|유효 ?(?:기간|년|월)"
+    r"|주민|등록 ?번호|여권|계좌"
+    r"|pass ?(?:word|wd|code|phrase|port)|pwd|pw(?![a-z])|(?<![a-z])pin(?![a-z])|(?<![a-z])otp|one-time|verif"
+    r"|credit|card[ _-]?(?:no|num|code|holder|exp|valid|cv|\d)|(?<![a-z])cc-|cvc|cvv|csc|expir|secret|ssn|account[ _-]?n(?:o|um)",
+    re.IGNORECASE,
+)
+# 카드 번호나 주민등록번호만큼 긴 번호는 칸의 이름을 몰라도 알리지 않는다.
+LONG_NUMBER = re.compile(r"(?:\d[ -]?){13}")
+
 ELEMENT_SELECTOR = (
     "a[href], button, input, textarea, select, summary, [contenteditable=true], "
-    "[role=button], [role=link], [role=checkbox], [role=radio], [role=tab], [role=menuitem]"
+    "[role=button], [role=link], [role=checkbox], [role=radio], [role=tab], [role=menuitem], "
+    "[role=option], [role=combobox], [role=switch]"
 )
 
 DESCRIBE_JS = """
-elements => elements.map(el => {
+(elements, texts = new Map()) => elements.map(el => {
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' || tag === 'button' ? (el.type || '').toLowerCase() : '';
   const rect = el.getBoundingClientRect();
@@ -157,6 +173,20 @@ elements => elements.map(el => {
     el.title, el.querySelector?.('img[alt]')?.alt, el.alt, el.name, el.id,
   ];
   const name = (names.find(value => value && value.trim()) || '').replace(/\\s+/g, ' ').trim();
+  const writes = kind === 'field' || kind === 'password';
+  const masked = kind === 'password' || (style.webkitTextSecurity || 'none') !== 'none';
+  let value = null, about = '';
+  if (writes || kind === 'select') {
+    value = kind === 'select' ? [...el.selectedOptions].map(o => o.label.trim()).join(', ')
+      : el.isContentEditable ? el.innerText : el.value;
+    let near = '';
+    for (let up = el.parentElement, i = 0; up && i < 4; up = up.parentElement, i++) {
+      if (!texts.has(up)) texts.set(up, up.innerText || '');
+      if (texts.get(up).length > 100) break;
+      near = texts.get(up);
+    }
+    about = [...names, el.name, el.id, el.autocomplete, near].filter(Boolean).join(' ');
+  }
   const form = el.form;
   const search = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
     form.hasAttribute('action') && !form.querySelector('input[type=password]');
@@ -164,7 +194,9 @@ elements => elements.map(el => {
     visible, kind, href, name: name.slice(0, 500), submit: type === 'submit' || type === 'image',
     form: form ? [...document.forms].indexOf(form) : -1, search,
     checked: kind === 'toggle' ? el.checked : null,
-    options: kind === 'select' ? [...el.options].slice(0, 40).map(o => o.label.trim()) : [],
+    options: kind === 'select' ? [...el.options].map(o => o.label.trim()) : [],
+    locked: writes && (el.readOnly === true || el.getAttribute('aria-readonly') === 'true'),
+    id: el.name || el.id || '', about, masked, filled: !!value?.trim(), value: masked ? '' : value,
   };
 })
 """
@@ -224,6 +256,11 @@ class Element:
     submit: bool
     form: tuple[int, int]
     search: bool
+    # 눌러서 고르기만 하고 글은 적을 수 없는 칸(readonly)인지
+    locked: bool = False
+    keys: frozenset[tuple[str, str]] = frozenset()
+    # 몇 번째로 읽을 때 처음 보였는지
+    since: int = 0
 
 
 @dataclass
@@ -240,6 +277,11 @@ class Session:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     site: str = ""
     elements: dict[int, Element] = field(default_factory=dict)
+    reads: int = 0
+    # 마지막으로 읽은 화면에 있던 요소마다 그 개수와 처음 보인 때
+    seen: dict[tuple[str, str, str], tuple[int, int]] = field(default_factory=dict, repr=False)
+    # 볼트 값을 넣었거나 사용자가 넘겨받아 적은 칸(field_keys). 지금 값을 모델에 알리지 않는다.
+    private: set[tuple[str, str]] = field(default_factory=set)
     stopped_by: str | None = None
     dialogs: list[str] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
@@ -272,6 +314,23 @@ class Session:
         for host in filter(None, hosts):
             if typed or not any(window.is_home(host) for window in (self.window, *self.kept)):
                 self.window.homes.add(host)
+
+    def arrive(self, elements: list[Element]) -> int:
+        """요소마다 언제 처음 보였는지 적고, 이번에 새로 보인 개수를 돌려준다.
+
+        같은 것을 다시 그리는 페이지가 많아 종류, 이름, 주소로 견준다. 앞에서 읽을 때보다 많아졌으면 어느 것이
+        새것인지 알 수 없으므로 모두 새것으로 본다.
+        """
+        self.reads += 1
+        now = Counter((e.kind, e.name, e.href) for e in elements)
+        seen = {}
+        for key, count in now.items():
+            before, since = self.seen.get(key, (0, 0))
+            seen[key] = (count, since if count <= before else self.reads)
+        self.seen = seen
+        for element in elements:
+            element.since = seen[element.kind, element.name, element.href][1]
+        return sum(element.since == self.reads for element in elements)
 
     def remember(self, written: str) -> None:
         """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다."""
@@ -345,6 +404,11 @@ def _element_name(
     """이름은 승인 카드에 그대로 보인다. 다른 사이트의 프레임이면 어디로 가는지도 함께 적는다."""
     name = session.hide(info["name"])[:80] or "이름 없음"
     return f"{name} ({frame_host})" if frame_index and frame_host else name
+
+
+def field_keys(host: str, info: dict[str, Any]) -> frozenset[tuple[str, str]]:
+    """페이지를 다시 읽어도 같은 칸인지 알아보는 표시. 이름표가 바뀌어도 알아보게 name 이나 id 도 쓴다."""
+    return frozenset((host, key) for key in (info["id"], info["name"]) if key) or frozenset({(host, "")})
 
 
 class BrowserSessions:
@@ -672,10 +736,13 @@ class BrowserSessions:
                 await page.unroute("**/*")
 
     async def look(self, arguments: dict[str, Any]) -> str:
+        find = arguments.get("find") or ""
+        if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
+            raise ToolError(f"find 에는 찾을 이름을 {MAX_FIND_CHARS}자까지 적습니다")
         key, session = self._current()
         async with self._hold(session):
             self._touch(key, session)
-            return await self._read(session)
+            return await self._read(session, find)
 
     async def _settle(self, session: Session) -> None:
         """이동이나 화면 갱신이 끝나기를 잠깐 기다린다. 끝나지 않아도 지금 화면을 읽는다."""
@@ -696,7 +763,8 @@ class BrowserSessions:
             await session.signed_in(session.site)
         return result
 
-    async def _read(self, session: Session) -> str:
+    async def _read(self, session: Session, find: str = "") -> str:
+        """지금 화면을 읽는다. 요소가 많으면 find 에 맞는 것, 늦게 생긴 것, 페이지에 적힌 차례로 고른다."""
         await self._settle(session)
         if session.window.left is not None:
             await self._leave(session)
@@ -710,8 +778,7 @@ class BrowserSessions:
         session.elements = {}
         window = session.window
         await window.learn_domains()
-        lines: list[str] = []
-        own: list[str] = []
+        visible: list[tuple[Element, dict[str, Any]]] = []
         for index, frame in enumerate(page.frames[:MAX_FRAMES]):
             if index and not frame.url.startswith(("http://", "https://")):
                 continue
@@ -723,9 +790,8 @@ class BrowserSessions:
                     raise
                 continue
             for handle, info in zip(handles, infos, strict=True):
-                if not info["visible"] or len(session.elements) >= MAX_ELEMENTS:
+                if not info["visible"]:
                     continue
-                ref = len(session.elements) + 1
                 element = Element(
                     handle=handle,
                     frame=frame,
@@ -735,11 +801,28 @@ class BrowserSessions:
                     submit=info["submit"],
                     form=(index, info["form"]),
                     search=info["search"],
+                    locked=info["locked"],
+                    keys=field_keys(_host(frame.url), info),
                 )
-                session.elements[ref] = element
-                lines.append(session.hide(self._line(ref, element, info, session.hide_url(info["href"]))))
-                if window.same_site(_host(frame.url), _host(info["href"])):
-                    own.append(lines[-1])
+                visible.append((element, info))
+        new = session.arrive([element for element, _ in visible])
+        words = find.lower().split()
+
+        def fits(text: str) -> bool:
+            return all(word in text.lower() for word in words)
+
+        def found(element: Element, info: dict[str, Any]) -> bool:
+            return fits(f"{element.kind} {element.name}") or any(map(fits, info["options"]))
+
+        visible.sort(key=lambda pair: (not found(*pair), -pair[0].since))
+        lines: list[str] = []
+        own: list[str] = []
+        for ref, (element, info) in enumerate(visible[:MAX_ELEMENTS], 1):
+            session.elements[ref] = element
+            info["options"].sort(key=lambda option: not fits(option))
+            lines.append(session.hide(self._line(session, ref, element, info)))
+            if window.same_site(_host(element.frame.url), _host(info["href"])):
+                own.append(lines[-1])
         session.stopped_by = await find_human_check(page)
         result: dict[str, Any] = {
             "site": session.site,
@@ -749,6 +832,16 @@ class BrowserSessions:
             "truncated": len(text) > PAGE_TEXT_CHARS,
             "elements": lines,
         }
+        if words:
+            result["found"] = sum(found(*pair) for pair in visible)
+        elif 0 < new < len(visible):
+            result["new_elements"] = min(new, MAX_ELEMENTS)
+        if left := Counter(element.kind for element, _ in visible[MAX_ELEMENTS:]):
+            kinds = ", ".join(f"{kind} {count}" for kind, count in left.most_common())
+            result["more_elements"] = (
+                f"elements 에 없는 것이 {left.total()}개 더 있습니다 ({kinds}). 찾는 것이 없으면 browser_look 의 "
+                "find 에 이름의 일부나 종류를 적으세요"
+            )
         window.known.add_result(json.dumps({"url": result["url"], "elements": own}))
         if elsewhere := {
             site for w in session.kept for site in w.sites if session.login_for(site) is w
@@ -767,16 +860,36 @@ class BrowserSessions:
             )
         return json.dumps(result, ensure_ascii=False)
 
-    @staticmethod
-    def _line(ref: int, element: Element, info: dict[str, Any], href: str) -> str:
+    def _line(self, session: Session, ref: int, element: Element, info: dict[str, Any]) -> str:
         line = f"[{ref}] {element.kind} '{element.name}'"
         if element.kind == "link":
-            line += f" -> {href[:120]}"
+            line += f" -> {session.hide_url(info['href'])[:120]}"
         if element.kind == "toggle":
             line += " (켜짐)" if info["checked"] else " (꺼짐)"
         if element.kind == "select":
-            line += f" 선택지: {', '.join(info['options'])}"
+            line += f" 선택지: {', '.join(info['options'][:MAX_OPTIONS])}"
+            if (more := len(info["options"]) - MAX_OPTIONS) > 0:
+                line += f" 외 {more}개"
+        if info["value"] is not None:
+            line += self._value(session, element, info)
+        if element.locked:
+            line += " (글을 적을 수 없고 click 으로 눌러서 고름)"
         return line
+
+    def _value(self, session: Session, element: Element, info: dict[str, Any]) -> str:
+        """칸에 지금 들어 있는 값. 비밀번호나 카드 칸, 볼트 값을 넣은 칸은 찼는지만 알린다."""
+        if not info["filled"]:
+            return " (비어 있음)"
+        if (
+            info["masked"]
+            or element.keys & session.private
+            or SECRET_FIELD.search(info["about"])
+            or LONG_NUMBER.search(info["value"])
+        ):
+            return " (채워져 있음, 값은 숨김)"
+        # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
+        value = " ".join(self._vault.redact(session.hide(info["value"])).split())
+        return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---
 
@@ -803,7 +916,10 @@ class BrowserSessions:
                 raise ToolError(
                     f"{number}번째 단계의 ref 와 name 이 페이지와 다릅니다. browser_look 으로 다시 확인하세요"
                 )
-            if element.kind not in ALLOWED_KINDS[step.action]:
+            if element.locked and step.action in ("fill", "fill_vault"):
+                raise ToolError(f"'{step.name}' 에는 글을 적을 수 없습니다. click 으로 눌러서 고르세요")
+            pressed = step.action == "click" and element.locked
+            if element.kind not in ALLOWED_KINDS[step.action] and not pressed:
                 if step.action == "fill" and element.kind == "password":
                     raise ToolError("비밀번호 칸은 fill_vault 로 볼트 값만 넣을 수 있습니다")
                 raise ToolError(f"'{step.name}' 에는 {step.action} 을(를) 할 수 없습니다")
@@ -885,6 +1001,7 @@ class BrowserSessions:
             if from_vault:
                 hosts = session.site, *(_host(e.frame.url) for e in from_vault)
                 await session.signed_in(*hosts, typed=True)
+                session.private.update(*(e.keys for e in from_vault))
             window, sources = session.window, (session.site, _host(element.frame.url))
             approved = needs_approval(self.assess(arguments), self._auto_approve)
             # 결제창 안의 광고 프레임에 있는 링크는 결제창의 링크로 치지 않는다.
@@ -1024,8 +1141,18 @@ class BrowserSessions:
             Tool(
                 ToolSpec(
                     "browser_look",
-                    "browser_visit 으로 열어 둔 페이지의 지금 화면을 다시 읽는다.",
-                    {"type": "object", "properties": {}},
+                    "browser_visit 으로 열어 둔 페이지의 지금 화면을 다시 읽는다. 요소가 많으면 elements 에 일부만 "
+                    "나오고 나머지의 개수는 more_elements 에 있다. find 를 적으면 맞는 것이 elements 맨 앞에 나오고 "
+                    "그 개수가 found 다.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "find": {
+                                "type": "string",
+                                "description": "찾을 이름이나 선택지의 일부 (부산), 또는 종류 (field, button, link)",
+                            }
+                        },
+                    },
                 ),
                 RiskLevel.LOW,
                 self.look,
@@ -1038,7 +1165,8 @@ class BrowserSessions:
                     "browser_act",
                     "열어 둔 페이지에서 칸을 채우고 버튼이나 링크를 누른 뒤 바뀐 화면을 돌려준다. "
                     "한 화면에서 할 입력과 마지막 누르기를 steps 하나에 모두 담는다. 사용자는 이 묶음을 "
-                    "한 번에 승인한다. click 과 enter 는 마지막 단계에서만 쓴다. 아이디와 비밀번호는 "
+                    "한 번에 승인한다. click 과 enter 는 마지막 단계에서만 쓴다. 누르거나 적어서 새로 생긴 것(역 "
+                    "목록 등)은 elements 맨 앞에 나오고 그 개수가 new_elements 다. 아이디와 비밀번호는 "
                     "vault_list 의 항목을 fill_vault 로 넣는다. 돌려받은 화면에서 확인한 것만 됐다고 말한다.",
                     {
                         "type": "object",
