@@ -38,10 +38,10 @@ def steady():
     boot(); send("걸음 답"); find("^답 멈추기$", 15); got = watch("답 멈추기", words, 45); shot("x03-waiting"); move = spread(got); both = {g[1] for g in got}
     log("답을 기다릴 때: (전제) 하는 일의 글이 짧았다 길었다 했다", len(got) >= 6 and len(both) >= 2, (len(got), both)); log("답을 기다릴 때: 글 길이가 바뀌어도 멈추기 단추가 움직이지 않는다", bool(move) and max(move) <= 2, dict(움직인_px=move, dp=[round(x / dp, 1) for x in move or []], 자리=[g[0] for g in got][:12]))
     find("여기까지입니다: 답", 60)
-    # 한 일 위에서 끌어 옛 글을 보는 동안
-    boot(); send(f"맡겨|{JOB}|[일] 걸음 {JOB}"); click(line(JOB, 30)); reach(JOB, 4); before = olds(); n = line(JOB, 5); x, y = center(n)[0], box(n)[3] + 60; sh("input", "swipe", str(x), str(y), str(x), str(min(y + 900, H - 20)), "500"); time.sleep(1.2); a, was = olds(), walked(JOB); shot("x05-dragged")
+    # 한 일 위에서 끌어 옛 글을 보는 동안. 보는 사이에 일이 다 끝나지 않게 열네 번 쓴다.
+    boot(); send(f"맡겨|{JOB}|[일] 걸음 오래 {JOB}"); click(line(JOB, 30)); reach(JOB, 4); before = olds(); n = line(JOB, 5); x, y = center(n)[0], box(n)[3] + 60; sh("input", "swipe", str(x), str(y), str(x), str(min(y + 900, H - 20)), "500"); time.sleep(1.2); a, was = olds(), walked(JOB); shot("x05-dragged")
     reach(JOB, was + 1, 15); time.sleep(1.5); b = olds(); shot("x06-one-more"); both = [k for k in a if k in b and k != min(a, key=a.get)]; went = [a[k] - before[k] for k in a if k in before]; log("맡긴 일: (전제) 한 일 위에서 끌면 옛 글이 내려온다", bool(went) and max(went) > 60, (went, len(a), was))
-    log("맡긴 일: 옛 글을 보는 동안 한 일이 늘어도 보던 자리가 그대로다", walked(JOB) > was and len(both) >= 2 and all(abs(a[k] - b[k]) <= 4 for k in both), dict(한_일=(was, walked(JOB)), 움직인_px=sorted({b[k] - a[k] for k in both}))); find("여기까지입니다: 비교", 60)
+    log("맡긴 일: 옛 글을 보는 동안 한 일이 늘어도 보던 자리가 그대로다", walked(JOB) > was and len(both) >= 2 and all(abs(a[k] - b[k]) <= 4 for k in both), dict(한_일=(was, walked(JOB)), 움직인_px=sorted({b[k] - a[k] for k in both}))); find("여기까지입니다: 비교", 120)
     # 재는 자리를 눌러 정말 멈추는지
     boot(); i = send(f"맡겨|{JOB}|[일] 걸음 {JOB}"); click(line(JOB, 30)); time.sleep(1); b = watch(f"{JOB} 멈추기", words, 8); time.sleep(10)
     if b: sh("input", "tap", str((b[0][0][0] + b[0][0][2]) // 2), str((b[0][0][1] + b[0][0][3]) // 2)); time.sleep(4)

@@ -35,7 +35,7 @@ def small():
             words += [x for x in seen(ns) if x not in words]; shot(f"s-{name}-{page}"); pages = page + 1
             if page and now == before: break
             before = now; swipe(.62 if not wide else .55, .45 if not wide else .4, 500, 1.2)
-        last, foot = spots.get("서버 연결"), shut and box(shut)
+        last, foot = spots.get("서버 연결"), box(shut) if shut is not None else None
         log(f"{name}: 화면 {round(lib.W / dp)}x{round(lib.H / dp)}dp, 글씨 {font}: 아홉 줄이 정한 차례대로 모두 나온다", order == ROWS, (order, f"{pages}번"))
         log(f"{name}: 맡긴 일과 규칙의 지금 상태가 보인다", {"모두 끝남", "3개"} <= set(words), words)
         log(f"{name}: 맨 끝까지 밀면 서버 연결이 닫기 위에 다 보인다", last and foot and last[3] <= foot[1] and last[3] - last[1] > 0, (last, foot))

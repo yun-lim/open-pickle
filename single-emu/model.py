@@ -55,9 +55,9 @@ class H(BaseHTTPRequestHandler):
             print(json.dumps({"left": left, "heard": heard}, ensure_ascii=False), flush=True)
             if not heard and left: return call("settle_unsure", {"id": left[-1], "done": asked == "그거 갔어"})
             return done("알려 주신 대로 적었습니다." if heard else "적을 일을 찾지 못했습니다.")
-        # 걸음 <이름>: 짧은 이름과 긴 이름의 툴을 번갈아 여섯 번 쓴다. 맡긴 일에서는 [일] 걸음 <이름>
+        # 걸음 <이름>: 짧은 이름과 긴 이름의 툴을 번갈아 여섯 번('오래'가 있으면 열네 번) 쓴다. 맡긴 일에서는 [일] 걸음 <이름>
         if re.match(r"(\[일\] )?걸음 ", asked):
-            return call("test_long" if len(heard) % 2 else "test_short", {}) if len(heard) < 6 else done(f"여기까지입니다: {asked.split()[-1]}")
+            return call("test_long" if len(heard) % 2 else "test_short", {}) if len(heard) < (14 if "오래" in asked else 6) else done(f"여기까지입니다: {asked.split()[-1]}")
         # 규칙(#219). 저장해도 되는지 서버가 따로 물을 때의 답. '말로 답한다' 끼리는 함께 지킬 수 없고, 대신 로그인하는 것은 막는다.
         if asked.startswith("[새 규칙] "):
             whole = str(body["messages"][-1]["content"]); print(json.dumps({"judge": whole}, ensure_ascii=False), flush=True)
