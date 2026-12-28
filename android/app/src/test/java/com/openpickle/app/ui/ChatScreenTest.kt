@@ -34,7 +34,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
@@ -105,9 +104,9 @@ class ChatScreenTest {
 
     private fun preparing() = shown().count { it.startsWith(PREPARING) }
 
-    private fun frames(count: Int) = repeat(count) {
+    private fun frames(count: Int, draw: Boolean = true) = repeat(count) {
         shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
-        root().measureAndLayoutForTest()
+        if (draw) root().measureAndLayoutForTest()
         Thread.sleep(2)
     }
 
@@ -360,10 +359,7 @@ class ChatScreenTest {
 
     private fun whileAway(event: () -> Unit) {
         event()
-        repeat(10) {
-            shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
-            Thread.sleep(2)
-        }
+        frames(10, draw = false)
     }
 
     private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
@@ -429,23 +425,48 @@ class ChatScreenTest {
         assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
     }
 
-    /** 옮긴 뒤 그리기 전에 글이 바뀌게, 다른 답을 쉬지 않고 쓴다. */
+    /**
+     * 카드가 보이는 채로 답 알림이 처리되는 동안 목록을 쉬지 않고 바꾼다. 못 본 글을 읽은 뒤 스무 번은 화면을 그리지 않아,
+     * 답으로 옮기고 나서 그리기 전에 목록이 여러 번 바뀐다.
+     */
+    private fun changeWhileGoing(change: () -> Unit) {
+        assertCard("메일")
+        assertTrue("아직 옮기지 않았다", openTask != null)
+        server.releaseRecent()
+        repeat(40) {
+            change()
+            frames(1, draw = it >= 20)
+        }
+        assertAnswer()
+    }
+
     @Test
-    fun `답 알림을 누른 사이 다른 글이 계속 와도 그사이 온 승인 카드가 아니라 답으로 간다`() {
+    fun `앱이 뒤에 있는 동안 답과 승인이 오고 답 알림을 눌러 열면, 글이 계속 와도 카드가 아니라 답으로 간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         open()
         frames(20)
-        val writing = AtomicBoolean(true)
         away {
             whileAway { server.answer("t9", found) }
             whileAway { server.ask("메일") }
+            server.holdRecent()
             openTask = "t9"
-            thread(isDaemon = true) { while (writing.get()) { server.write("t8", "글 "); Thread.sleep(1) } }
         }
-        waitFor("알림 처리") { openTask == null }
+        changeWhileGoing { server.write("t8", "글 ") }
+    }
+
+    @Test
+    fun `승인 카드를 보다가 답 알림을 누르면, 하던 일의 진행이 계속 바뀌어도 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.answer("t9", found)
+        server.ask("메일")
+        waitFor("카드") { "메일 하기" in shown() }
+        frames(60)
+        server.holdRecent()
+        openTask = "t9"
         frames(20)
-        writing.set(false)
-        assertAnswer()
+        var step = 0
+        changeWhileGoing { server.step("t8", "찾는 중 ${step++}") }
     }
 
     @Test
@@ -504,6 +525,7 @@ private class ChatServer {
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
+    @Volatile private var recent: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
@@ -527,6 +549,7 @@ private class ChatServer {
         releaseOlder()
         releaseTasks()
         releaseApprovals()
+        releaseRecent()
         socket.close()
         live?.close()
     }
@@ -537,6 +560,8 @@ private class ChatServer {
     fun releaseOlder() { older?.countDown() }
     fun holdTasks() { tasks = CountDownLatch(1) }
     fun releaseTasks() { tasks?.countDown() }
+    fun holdRecent() { recent = CountDownLatch(1) }
+    fun releaseRecent() { recent?.countDown() }
     fun holdApprovals() { cards = CountDownLatch(1) }
     fun releaseApprovals() { cards?.countDown() }
     fun disconnect() { live?.close(); live = null }
@@ -565,6 +590,9 @@ private class ChatServer {
 
     fun write(task: String, delta: String) =
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
+
+    fun step(task: String, text: String) =
+        emit("tool.started", """{"conversation_id":"c","task_id":"$task","tool_name":"demo","text":"$text"}""")
 
     fun answer(task: String, text: String) {
         saved += Saved("a-$task", "assistant", text, task)
@@ -659,6 +687,8 @@ private class ChatServer {
         if (cursor != null) {
             olderAsked = true
             older?.await(30, TimeUnit.SECONDS)
+        } else {
+            recent?.await(30, TimeUnit.SECONDS)
         }
         val all = saved.toList()
         val end = cursor ?: all.size
