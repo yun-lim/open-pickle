@@ -20,12 +20,12 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from . import schemas as s
-from .agent import MEMORY_NAME, RULES_NAME, SUMMARY_NAME, TOOL_HISTORY_NAME
+from .agent import MEMORY_NAME, SUMMARY_NAME, TOOL_HISTORY_NAME, without_rules_name
 from .answer_check import find_claim
 from .router import Capability, ModelChunk, ModelRequest, ProviderError, Work, working_on
 from .store import Store
 from .tools.addresses import find_addresses
-from .tools.memory import DISPLAY_ZONE, NEVER_DONE
+from .tools.memory import DISPLAY_ZONE, HEALTH, NEVER_DONE
 
 logger = logging.getLogger("open_pickle.notes")
 
@@ -308,8 +308,10 @@ class Notes:
         for number, fact, quote, (said_at, source) in self._grounded(reply, sources):
             if any(memory.content == fact for memory in memories):
                 continue
-            if any(_same_words(quote, said) for said in ruled):
-                continue  # 규칙으로 저장한 말이다. 기억에도 남기면 규칙을 꺼도 계속 지킨다
+            if not HEALTH.search(fact) and any(_same_words(quote, said) for said in ruled):
+                # 규칙으로 저장한 말이다. 기억에도 남기면 규칙을 꺼도 계속 지킨다. "땅콩 알레르기가 있으니 앞으로 …" 처럼 함께
+                # 말한 건강은 규칙과 상관없이 알아야 한다.
+                continue
             old = memories[number - 1] if 0 < number <= len(memories) else None
             if old is not None and old.updated_at > said_at:
                 continue  # 그 말을 한 뒤에 사용자가 바로잡은 기억이다
@@ -453,7 +455,8 @@ class Notes:
 
     def _clean(self, summary: str) -> str:
         """다음 답의 시스템 프롬프트에 들어갈 글이므로, 구분 블록을 흉내 내거나 새 주소를 들여오지 못하게 한다."""
-        for name in (SUMMARY_NAME, MEMORY_NAME, TOOL_HISTORY_NAME, RULES_NAME):
+        summary = without_rules_name(summary)
+        for name in (SUMMARY_NAME, MEMORY_NAME, TOOL_HISTORY_NAME):
             summary = summary.replace(name, "…")
         for url in sorted(find_addresses(summary), key=len, reverse=True):
             summary = summary.replace(url, "…")

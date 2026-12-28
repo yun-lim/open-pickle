@@ -91,7 +91,6 @@ from .agent import (
     DENIED,
     MEDIA_TOOLS,
     RULE_TOOLS,
-    RULES_NAME,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
     TOOL_HISTORY_FOOTER,
@@ -103,6 +102,8 @@ from .agent import (
     More,
     asks_for_file,
     run_agent,
+    wants_action,
+    without_rules_name,
 )
 from .answer_check import asks_as_file, find_claim, find_doubts
 from .approvals import (
@@ -1189,6 +1190,7 @@ async def _run_chat(
                 logger.exception("could not read %s", name)
         order = text if job is None else job.instructions
         wants_file = asks_for_file(order, history.messages)
+        ordered = wants_action(order, history.messages, answer_is_notice)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):
@@ -1260,6 +1262,7 @@ async def _run_chat(
             already_read=already_read,
             wants_file=wants_file,
             asks_file=asks_as_file(order),
+            ordered=ordered,
             on_more=on_more if turn is not None else None,
             resumed=earlier,
             quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),
@@ -1609,9 +1612,8 @@ def _tool_history_block(
     used = 0
     for text in reversed(records[-max_records:]):
         # 툴 결과가 블록이 끝났거나 사용자의 규칙인 것처럼 꾸미지 못하게 블록 이름을 지운다.
-        cleaned = " ".join(rt.vault.redact(text).split())
-        for name in (TOOL_HISTORY_NAME, RULES_NAME):
-            cleaned = cleaned.replace(name, "…")
+        cleaned = without_rules_name(" ".join(rt.vault.redact(text).split()))
+        cleaned = cleaned.replace(TOOL_HISTORY_NAME, "…")
         if CARD_SAID in cleaned:
             lines.append("- " + _clip(cleaned, CARD_RECORD_MAX_CHARS))
             continue

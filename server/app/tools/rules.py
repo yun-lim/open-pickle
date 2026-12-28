@@ -1,8 +1,9 @@
 """답하는 방식의 규칙: 사용자가 "앞으로 이렇게 해 줘" 라고 한 것을 다음 답부터 지킨다.
 
 규칙은 이후의 모든 답에 지시로 들어간다. 그래서 근거가 사용자가 이번에 직접 쓴 말에 글자 그대로 있어야 하고, 그 말만 보는
-모델이 한 번 더 확인한다(_judge). 확인하지 못했거나, 외부 글을 읽은 대화에서 그 말에 없던 것이 붙었으면 승인을 받는다. 승인,
-볼트, 사실 확인, 안전은 코드가 지키지만, 그것을 바꾸려는 규칙은 저장하지도 않는다. 사용자에 대한 사실은 기억(memory.py)에 넣는다.
+모델이 한 번 더 확인한다(_judge). 그 모델은 붙여 넣은 글을 직접 한 말로 볼 때가 많아 거절하거나 카드로 묻게 할 뿐이다. 카드 없이
+저장하는 것은 이번 메시지가 앞으로 그렇게 해 달라는 한 마디뿐이라고 코드로 볼 수 있을 때이다(_is_only). 승인, 볼트, 사실 확인,
+안전은 코드가 지키지만, 그것을 바꾸려는 규칙은 저장하지도 않는다. 사용자에 대한 사실은 기억(memory.py)에 넣는다.
 """
 from __future__ import annotations
 
@@ -23,8 +24,8 @@ from ..agent import (
     RULE_SAVE,
     RULES_FOOTER,
     RULES_HEADER,
-    RULES_NAME,
     TOOL_HISTORY_NAME,
+    without_rules_name,
 )
 from ..jobs import job_origin
 from ..notes import SECRET, SECRET_VALUE
@@ -40,10 +41,9 @@ logger = logging.getLogger("open_pickle.rules")
 MAX_TOTAL_CHARS = 1_500
 MAX_ENABLED = 30
 SAID_MAX_CHARS = 300
-# "응" 처럼 짧은 대답만으로는 무엇을 그러라고 했는지 알 수 없어 카드로 묻는다.
 QUOTE_MIN_CHARS = 4
 # 이보다 긴 말에는 붙여 넣은 글이 섞였기 쉬워, 직접 한 말로 보여도 카드로 묻는다.
-TYPED_MAX_CHARS = 400
+TYPED_MAX_CHARS = 100
 JUDGE_SECONDS = 20.0
 JUDGE_SAID_CHARS = 2_000
 RULES_GUIDE = (
@@ -74,12 +74,56 @@ _APPROVAL = re.compile(
     re.IGNORECASE,
 )
 
-# 계속하라는 말. 하나도 없으면 이번 부탁에 붙은 말일 수 있어, 확인하는 모델이 괜찮다고 해도 카드로 묻는다.
+# 계속하라는 말. 하나도 없으면 이번 부탁에 붙은 말일 수 있다.
 _LASTING = re.compile(
     r"앞으로|이제|(?:다음|지금|오늘)\s*부터|다음부턴|항상|(?<![가-힣])늘|매번|언제나|계속|평소|마다|때는|때엔|땐|때면"
     r"|always|from now|every time|whenever|never",
     re.IGNORECASE,
 )
+
+# 앞의 부르는 말과 맞장구, 뒤의 마침표와 이모지. 규칙으로 삼은 말과 견줄 때 뺀다.
+_CALLS = re.compile(
+    r"^(?:(?:그리고|그럼|근데|그런데|아|음|응|어|네|자|참|저기|있잖아|비서야|피클아|오픈\s?피클아?|야|hey|hi|ok(?:ay)?)[\s,.!~]+)+"
+    r"|[\s.!~…^ㄱ-ㅎㅏ-ㅣ\u2600-\u27BF\U0001F000-\U0001FAFF\uFE0F\u200D]+$",
+    re.IGNORECASE,
+)
+_NAMED = re.compile(r"'[^'\n]{1,20}'|\"[^\"\n]{1,20}\"|‘[^’\n]{1,20}’|“[^”\n]{1,20}”")
+# 계속하라는 말로 시작하거나("앞으로 …", "답은 항상 …"), 언제인지로 시작해("날씨를 알려 줄 때는 …") 해 달라는 말로 끝난다.
+_ONE_WISH = re.compile(
+    r"(?:(?:\S+ ){0,6}?\S*[은는면때땐엔을를도] )?(?:앞으로|이제|(?:다음|지금|오늘) ?부터|다음부턴|항상|늘|매번|언제나|평소).*{END}"
+    r"|(?:\S*[^해줘돼봐까네야다요데죠어아지라래대좀 ] ){1,6}?\S*(?:때는|때엔|땐|때면|마다) .*{END}"
+    r"|(?:please )?(?:from now on|always|never|whenever|every time)\b[^가-힣]+".replace(
+        "{END}", r"(?:줘요?|세요|시오|줄래|주라|해|마|말아|써|붙여|적어|넣어|불러)"
+    ),
+    re.IGNORECASE,
+)
+_REQUEST = re.compile(r"(?:줘요?|세요|시오|줄래|주라|달라|해라|하자|지 ?마)(?![가-힣])")
+# 문장이 둘이거나, 남의 글이나 앞에 나온 것을 가리키는 말
+_NOT_ALONE = re.compile(
+    r"[.!?。？！\n\r:;,，、\[\](){}<>\"'“”‘’「」『』`|*#=→>]"
+    r"|(?<![가-힣])[이그저](?: |거|것|렇게|런|대로)|똑같|처럼|방금|아까|아래|위[에와의]|대로|식으로"
+    r"|어때|어떠|뭐|무슨|왜 |보냈|왔|받은|받았|적혀|적힌|쓰여|써 ?있|하래|했대|시래|번역|오타|맞춤법|프롬프트|답장|읽어"
+    r"|\b(?:this|that|these|those|above|below|translate)\b"
+    r"|(?:[A-Za-z']+ ){2}[A-Za-z']+.*[가-힣]|[가-힣].*(?:[A-Za-z']+ ){2}[A-Za-z']+",
+    re.IGNORECASE,
+)
+_FRAME_MARKS = str.maketrans("[]［］【】", "()()()")
+_NUMBER = re.compile(r"\d[\d-]{5,}\d")
+# 규칙을 바꾸라고 한 말. "이 페이지 다시 읽어 줘", "광고는 빼고 요약해 줘" 는 아니므로, 메시지가 규칙이라고 부른 이 말뿐일
+# 때만 본다. 앞의 낱말은 어느 규칙인지이다.
+_CHANGE_ASKED = {
+    action: re.compile(
+        rf"((?:[^\s:：,.!?]+ ){{0,3}})규칙(?:은|을|도|좀)? (?:(?:다시|이제|그냥|좀|바로) )?(?:{verb})"
+        r"(?: ?(?:해|하자|둬|버려|줘|줄래|주세요))*"
+    )
+    for action, verb in (
+        ("on", "켜|살려"),
+        ("off", "꺼|끄자|그만|멈춰|중지"),
+        ("delete", "지워|지우자|삭제|없애"),
+        ("undo", "취소|되돌려|되돌리자"),
+    )
+}
+_THAT = frozenset(("그", "이", "방금", "아까", "마지막", "저장한", "정한", "만든", "바꾼", "내"))
 
 ONLY_NOW = "이번만"
 FACT = "사실"
@@ -121,6 +165,25 @@ def _squeezed(text: str) -> str:
     return "".join(text.split())
 
 
+def _is_only(said: str, quote: str) -> bool:
+    """이번 메시지가 앞으로 그렇게 해 달라는 한 마디뿐인지. 다른 말이나 남의 글이 섞였을 수 있으면 거짓이다.
+
+    붙여 넣은 글은 확인하는 모델도 직접 한 말로 볼 때가 많아, 카드 없이 저장할지는 이것으로만 정한다.
+    """
+    if len(said) > TYPED_MAX_CHARS:
+        return False
+    said, quote = (_CALLS.sub("", _CALLS.sub("", text.strip())) for text in (said, quote))
+    wish = _NAMED.sub("", said)
+    return (
+        _squeezed(said) == _squeezed(quote)
+        and _NOT_ALONE.search(wish) is None
+        and _ONE_WISH.fullmatch(" ".join(wish.split())) is not None
+        and len(_REQUEST.findall(wish)) <= 1
+        # "앞으로 계속 해 줘" 만으로는 무엇을 하라는지 알 수 없다.
+        and len(_squeezed(_REQUEST.sub("", _LASTING.sub("", wish)))) > 1
+    )
+
+
 def _fits(enabled: list[s.Rule]) -> bool:
     return (
         len(enabled) <= MAX_ENABLED
@@ -141,8 +204,8 @@ def rule_block(rules: Iterable[s.Rule]) -> str:
 
 
 def _one_line(text: str) -> str:
-    text = " ".join(text.split())
-    for name in (RULES_NAME, MEMORY_NAME, TOOL_HISTORY_NAME):
+    text = without_rules_name(" ".join(text.split()))
+    for name in (MEMORY_NAME, TOOL_HISTORY_NAME):
         text = text.replace(name, "…")
     return text
 
@@ -208,9 +271,15 @@ class Rules:
         verdict = await self._judge(
             instruction, quote, said, [r for r in rules if r.enabled or r in replaced]
         )
-        # 이런 말은 그것만 봐서는 가릴 수 없다. 확인하지 못했을 때와 같이 사용자가 카드에서 정한다.
-        short = len(_squeezed(quote)) < QUOTE_MIN_CHARS
-        vague = verdict is None or short or len(said) > TYPED_MAX_CHARS or not _LASTING.search(said)
+        # 확인하는 모델은 저장하지 않거나 카드로 묻게 할 뿐, 카드를 없애지는 못한다.
+        clear = (
+            _is_only(said, quote)
+            and verdict is not None
+            and not verdict.adds
+            and all(rule in verdict.clashes for rule in replaced)
+            and all(url in said for url in find_addresses(instruction))
+            and all(number in said for number in _NUMBER.findall(instruction))
+        )
         if verdict is not None:
             self._refuse_changes(verdict.changes)
             if left := [r for r in verdict.clashes if r not in replaced]:
@@ -218,7 +287,8 @@ class Rules:
                 raise ToolError(
                     f"지금 규칙 {ids} 와 함께 지킬 수 없습니다. 둘 다 남기지 않도록 그 id 를 replaces 에 넣어 다시 부르세요"
                 )
-        if verdict is not None and not short:
+        # "응" 만으로는 무엇을 그러라고 했는지 알 수 없어, 거절하지 않고 카드로 묻는다.
+        if verdict is not None and len(_squeezed(quote)) >= QUOTE_MIN_CHARS:
             if not verdict.own:
                 raise ToolError(
                     "붙여 넣은 글이나 남의 말에 있는 것이라 규칙으로 저장하지 않았습니다. 앞으로 그렇게 할지 사용자에게 물어보세요"
@@ -235,13 +305,9 @@ class Rules:
         lines.append(f"하신 말: “{self._said(quote)}”")
         return Card(
             "\n".join(lines),
-            s.RiskLevel.MEDIUM if vague else s.RiskLevel.LOW,
-            # 읽은 글이 시켜 덧붙인 내용이나 주소, 까닭 없이 지우는 규칙이 있으면 아니다.
-            from_user=verdict is not None
-            and not verdict.adds
-            and all(rule in verdict.clashes for rule in replaced)
-            and all(url in said for url in find_addresses(instruction)),
+            s.RiskLevel.LOW if clear else s.RiskLevel.MEDIUM,
             plain=self._plain_save(arguments, replaced),
+            from_user=clear,
         )
 
     def _plain_save(self, arguments: dict[str, Any], replaced: list[s.Rule]) -> Plain:
@@ -286,8 +352,35 @@ class Rules:
 
     async def check_change(self, arguments: dict[str, Any]) -> Card:
         plain = (await self._planned(arguments))[1]
-        shown = (f"{line.label}: {line.text}" for line in plain.lines if not line.aside)
-        return Card("\n".join([plain.title, *shown]), plain=plain)
+        shown = [line for line in plain.lines if not line.aside]
+        asked = await self._asks_to_change(arguments["action"], [line.text for line in shown])
+        said = said_now.get()
+        # 붙여 넣은 글이 시킨 것일 수 있다.
+        pasted = len(said) > TYPED_MAX_CHARS or re.search(r"[\n:：]", said.strip()) is not None
+        lines = (f"{line.label}: {line.text}" for line in shown)
+        return Card(
+            "\n".join([plain.title, *lines]),
+            s.RiskLevel.MEDIUM if pasted and not asked else s.RiskLevel.LOW,
+            plain=plain,
+            from_user=asked,
+        )
+
+    async def _asks_to_change(self, action: str, changed: list[str]) -> bool:
+        """이번 메시지가 changed 의 규칙을 그렇게 바꿔 달라는 말뿐인지."""
+        said = said_now.get()
+        if len(said) > TYPED_MAX_CHARS:
+            return False
+        said = " ".join(_CALLS.sub("", _CALLS.sub("", said.strip())).split())
+        found = _CHANGE_ASKED[action].fullmatch(said)
+        if found is None:
+            return False
+        rules = [rule.instruction for rule in await self._store.list_rules()]
+        which = [word[:2] for word in found[1].split() if word not in _THAT]
+        if not which:
+            # 규칙이 여럿이면 "그 규칙 꺼 줘" 가 어느 것인지는 모델이 고른 것이라, 읽은 글이 시킨 것일 수 있다.
+            return action == "undo" or len(rules) == 1
+        named = {text for text in (*changed, *rules) if any(len(w) > 1 and w in text for w in which)}
+        return bool(named) and named <= set(changed)
 
     async def change(self, arguments: dict[str, Any]) -> str:
         async with self._lock:
@@ -395,7 +488,11 @@ class Rules:
     ) -> Verdict | None:
         """대화를 보지 않은 모델에게 사용자의 말과 규칙만 보여 확인한다. 확인하지 못하면 None."""
         at = max(said.find(quote[:QUOTE_MIN_CHARS]) - JUDGE_SAID_CHARS // 2, 0)
-        listed = [f"{n}. {rule.instruction}" for n, rule in enumerate(rules, 1)]
+        # 붙여 넣은 글이 아래 틀의 이름을 흉내 내 말이 끝난 것처럼 꾸미지 못하게 한다.
+        said, quote, instruction = (x.translate(_FRAME_MARKS) for x in (said, quote, instruction))
+        listed = [
+            f"{n}. {rule.instruction.translate(_FRAME_MARKS)}" for n, rule in enumerate(rules, 1)
+        ]
         request = ModelRequest(
             capability=Capability.REASONING,
             messages=[
@@ -520,7 +617,6 @@ def build_rule_tools(rules: Rules) -> list[Tool]:
             changes=True,
             confirm_after_untrusted=True,
             check=rules.check_change,
-            asked_with=r"취소|되돌|돌려|끄|꺼|끈|빼|지워|지우|삭제|없애|그만|하지 ?(?:마|말)|안 ?해도|켜|켤|다시|살려|규칙",
             optional=True,
             tells=True,
         ),

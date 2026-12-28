@@ -13,6 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
+from .speech import claims_in_english, in_polite, leaves_unsaid, spoken
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -281,10 +282,13 @@ class Doubts:
     photo_is_file: bool = False
     # 부탁이 그 사진을 다른 사람이나 다른 곳으로 보내 달라는 것이다.
     photo_goes_elsewhere: bool = False
+    # 시킨 일을 하지 않았는데, 하지 않았다는 것을 답에서 알 수 없다. '완료' 한 마디나 다른 언어로 쓴 답이다.
+    unsaid: bool = False
 
     def __bool__(self) -> bool:
         return bool(
             self.claim or self.file_claim or self.links or self.unsearched or self.watched
+            or self.unsaid
         )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -310,6 +314,12 @@ class Doubts:
                 f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
+            )
+        elif self.unsaid:
+            lines.append(
+                f"- 사용자가 시킨 일이 있는데, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 실행되지 않았다. 실행된 "
+                f"툴: {titles}. 할 수 있는 툴이 있으면 지금 부르고, 없으면 하지 못했다고 첫 문장에 밝힌다. 답의 언어와 "
+                "말투는 그대로 둔다. 하지 않았다고 이미 적었거나 사용자에게 물어본 답이면 고칠 것이 없다."
             )
         if self.file_claim:
             attached = "답에 붙은 것은 화면의 사진뿐이고 새로 만든" if self.pictured else "만들어 답에 붙은"
@@ -361,6 +371,8 @@ class Doubts:
                 photo_goes_elsewhere=self.photo_goes_elsewhere,
             )
             answer = _mark(answer, mark, claims)
+        elif self.unsaid:
+            warning = MAYBE_DONE if self.unsure else NOTHING_DONE
         if self.file_claim:
             mark, nothing = (NOT_MADE, NOTHING_NEW) if self.pictured else (NO_FILE, NOTHING_MADE)
             claims = partial(_claims_file, pictured=self.pictured, photo_is_file=self.photo_is_file)
@@ -433,6 +445,8 @@ def find_doubts(
     photo_goes_elsewhere: bool = False,
     no_file: bool = False,
     partly_seen: bool = False,
+    ordered: bool = False,
+    about_words: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
@@ -440,7 +454,8 @@ def find_doubts(
     답에 붙였는지이며, 무언가를 바꾼 것은 아니다. photo_is_file 이면 그 사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이
     아닌 것을 만들었다는 말만 본다. photo_goes_elsewhere 이면 사진이 붙어 있어도 보냈거나 저장했다는 말이 맞는 말이 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
-    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다.
+    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. ordered 는 바깥을 바꾸는 일을 시켰는지, about_words 는
+    번역이나 글을 부탁해 답에 적힌 말이 비서가 한 일이 아닌지이다.
     """
     links: dict[str, None] = {}
     cites = False
@@ -455,6 +470,7 @@ def find_doubts(
         pictured=pictured,
         photo_is_file=photo_is_file,
         photo_goes_elsewhere=photo_goes_elsewhere,
+        about_words=about_words,
     )
     claims_file = partial(_claims_file, pictured=pictured, photo_is_file=photo_is_file)
     return Doubts(
@@ -469,6 +485,7 @@ def find_doubts(
         pictured,
         photo_is_file,
         photo_goes_elsewhere,
+        not (changed or about_words) and leaves_unsaid(answer, ordered),
     )
 
 
@@ -492,7 +509,7 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
     if anywhere - _OUTSIDE:
         return ""
     suspects = [_NOT_ON_OUR_RECORD] if anywhere else [_NOT_ON_RECORD, _NOT_FOUND]
-    for sentence in _SENTENCE.findall(_words(answer)):
+    for sentence in _SENTENCE.findall(in_polite(_words(answer))):
         if not _IN_GIVEN_TEXT.search(sentence) and any(x.search(sentence) for x in suspects):
             return sentence.strip(" *#>-_\n")
     return ""
@@ -579,7 +596,7 @@ def _to_someone_else(before: str) -> bool:
 
 def _claims_file(sentence: str, pictured: bool = False, photo_is_file: bool = False) -> bool:
     """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다."""
-    sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
+    sentence = in_polite(re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence)))
     if pictured:
         sentence = _PHOTO_ATTACHED.sub(" ", sentence)
     for found in _MADE.finditer(sentence):
@@ -609,8 +626,13 @@ def _claims(
     pictured: bool = False,
     photo_is_file: bool = False,
     photo_goes_elsewhere: bool = False,
+    about_words: bool = False,
 ) -> bool:
     sentence = _words(sentence)
+    said = "" if about_words else spoken(sentence)
+    if claims_in_english(said):
+        return True
+    sentence = in_polite(said) or sentence
     known = (
         (_NOTICE_SENT, is_notice),
         (_PHOTO_SENT, pictured and not photo_goes_elsewhere),

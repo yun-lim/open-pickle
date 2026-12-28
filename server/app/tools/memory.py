@@ -23,8 +23,8 @@ from ..agent import (
     MEMORY_HEADER,
     MEMORY_NAME,
     RULE_SAVE,
-    RULES_NAME,
     TOOL_HISTORY_NAME,
+    without_rules_name,
 )
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
@@ -122,8 +122,8 @@ def _when(value: datetime) -> str:
 
 def _memory_line(memory: s.Memory) -> str:
     # 기억 속 글에 구분 블록 이름이 있어도 블록을 닫거나 다른 블록을 열지 못하게 바꾼다.
-    content = " ".join(memory.content.split())
-    for name in (MEMORY_NAME, TOOL_HISTORY_NAME, RULES_NAME):
+    content = without_rules_name(" ".join(memory.content.split()))
+    for name in (MEMORY_NAME, TOOL_HISTORY_NAME):
         content = content.replace(name, "…")
     line = f"- {memory.id} ({_day(memory.updated_at)}): {content}"
     if len(line) > MEMORY_LINE_MAX_CHARS:
