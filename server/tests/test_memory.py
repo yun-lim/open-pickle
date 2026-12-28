@@ -26,6 +26,7 @@ from app.tools.memory import (
     PICK_FAILED,
     SAID_NOTE,
     _memory_line,
+    asking_message_id,
     memory_block,
 )
 from app.tools.registry import Tool
@@ -117,7 +118,7 @@ def test_a_fact_told_in_one_conversation_reaches_the_next_one(deepseek):  # noqa
 
 
 def test_the_model_can_correct_a_memory_but_not_duplicate_it(deepseek):  # noqa: F811
-    client, _ = deepseek([])
+    client, _ = deepseek([text_reply("바뀜\n틀림: 사용자는 서울에 산다")])
     memory = remember(client, "사용자는 서울에 산다")
 
     async def save(arguments):
@@ -126,6 +127,81 @@ def test_the_model_can_correct_a_memory_but_not_duplicate_it(deepseek):  # noqa:
     assert "이미" in client.portal.call(save, {"content": "사용자는 서울에  산다"})
     client.portal.call(save, {"content": "사용자는 부산에 산다", "memory_id": memory["id"]})
     assert contents(client) == ["사용자는 부산에 산다"]
+
+
+TWO_FACTS = "사용자의 엄마는 새우 알레르기가 있고 대구에 산다"
+ALLERGY = "사용자의 엄마는 새우 알레르기가 있다"
+HOME = "사용자의 엄마는 대구에 산다"
+LINES = f"바뀜\n틀림: {HOME}\n맞음: {ALLERGY}"
+
+
+def call(client, name, said, arguments):
+    """사용자가 said 라고 한 요청에 답하면서 툴을 부른다."""
+    runtime = client.app.state.runtime
+
+    async def run():
+        conversation_id = await runtime.store.ensure_conversation(None)
+        message = await runtime.store.add_message(conversation_id, "user", said)
+        token = asking_message_id.set(message.id)
+        try:
+            return await runtime.tools.get(name).handler(arguments)
+        finally:
+            asking_message_id.reset(token)
+
+    return client.portal.call(run)
+
+
+def test_correcting_one_fact_keeps_the_other_and_remembers_what_it_was(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply(LINES)])
+    memory = remember(client, TWO_FACTS)
+    new = "사용자의 엄마는 대전에 산다"
+    said = "엄마가 대전으로 이사하셨어"
+    result = call(client, "memory_save", said, {"content": new, "memory_id": memory["id"]})
+    assert ALLERGY in result and said in sent[0]["messages"][1]["content"]
+    items = {m["content"]: m for m in client.get(URL).json()["items"]}
+    assert set(items) == {new, ALLERGY} and items[new]["id"] == memory["id"]
+    assert [x["content"] for x in items[new]["previous"]] == [HOME]
+    assert items[ALLERGY]["updated_at"] == memory["updated_at"], "그 말을 한 때는 그대로이다"
+
+
+@pytest.mark.parametrize("reply", [text_reply("모르겠다"), httpx.ConnectError("끊김")])
+def test_a_memory_that_cannot_be_compared_is_left_alone(deepseek, reply):  # noqa: F811
+    client, _ = deepseek([reply])
+    memory = remember(client, TWO_FACTS)
+    new = {"content": "사용자의 엄마는 대전에 산다", "memory_id": memory["id"]}
+    assert TWO_FACTS in call(client, "memory_save", "엄마가 대전으로 이사하셨어", new)
+    assert sorted(contents(client)) == sorted([TWO_FACTS, new["content"]])
+
+
+@pytest.mark.parametrize("reply", [LINES, "그대로", f"바뀜\n틀림: {HOME}"])
+def test_what_the_user_asks_to_forget_is_not_kept_anywhere(deepseek, reply):  # noqa: F811
+    client, _ = deepseek([text_reply(reply)])
+    memory = remember(client, TWO_FACTS)
+    new = {"content": ALLERGY, "memory_id": memory["id"]}
+    call(client, "memory_save", "엄마 사는 데는 잊어 줘", new)
+    assert contents(client) == [ALLERGY] and "대구" not in client.get(URL).text
+
+
+@pytest.mark.parametrize(
+    ("said", "left"),
+    [("그건 잊어 줘", []), ("응", []), ("엄마 이제 거기 안 사셔", [ALLERGY])],
+)
+def test_deleting_a_memory_keeps_only_what_the_user_did_not_ask_to_forget(
+    deepseek, said, left  # noqa: F811
+):
+    client, sent = deepseek([text_reply("그대로" if said == "응" else LINES)])
+    memory = remember(client, TWO_FACTS)
+    call(client, "memory_forget", said, {"memory_id": memory["id"], "content": TWO_FACTS})
+    assert contents(client) == left and "대구" not in client.get(URL).text
+    assert len(sent) == (0 if "잊어" in said else 1)
+
+
+def test_what_the_user_writes_on_the_memory_screen_is_kept_as_written(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply(LINES)])
+    memory = remember(client, TWO_FACTS)
+    edited = client.patch(f"{URL}/{memory['id']}", json={"content": "사용자의 엄마는 대전에 산다"}).json()
+    assert edited["previous"] == [] and sent == []
+    assert contents(client) == ["사용자의 엄마는 대전에 산다"]
 
 
 def test_saving_after_reading_a_page_needs_approval(deepseek):  # noqa: F811

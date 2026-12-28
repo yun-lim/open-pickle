@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import fields as dataclass_fields
@@ -27,6 +27,7 @@ from .store import (
     ChatRequestRecord,
     ConversationNotes,
     CursorNotFound,
+    Dated,
     DeletedConversation,
     ScheduleNotFound,
     ToolUsage,
@@ -391,17 +392,7 @@ class PostgresStore:
         self, content: str, *, actor: str = "user", said_at: datetime | None = None
     ) -> s.Memory:
         async with self.pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                """
-                INSERT INTO memories (id, content, created_at, updated_at)
-                VALUES ($1, $2, COALESCE($3, now()), COALESCE($3, now())) RETURNING *
-                """,
-                new_id("mem"),
-                content,
-                said_at,
-            )
-            await _audit(conn, actor, "memory.created", row["id"], {})
-        return _memory(row)
+            return await _add_memory(conn, content, actor, said_at)
 
     async def list_memories(self) -> list[s.Memory]:
         rows = await self.pool.fetch("SELECT * FROM memories ORDER BY updated_at DESC, id DESC")
@@ -415,26 +406,39 @@ class PostgresStore:
         actor: str = "user",
         said_at: datetime | None = None,
         unchanged_since: datetime | None = None,
+        gone: Sequence[Dated] = (),
+        still: Sequence[Dated] = (),
     ) -> s.Memory | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
                 UPDATE memories
-                SET content = $2, embedding = NULL, updated_at = COALESCE($3, now())
+                SET content = $2, embedding = NULL, updated_at = COALESCE($3, now()),
+                    metadata = metadata || jsonb_build_object(
+                        'previous', COALESCE(metadata->'previous', '[]'::jsonb) || $5::jsonb
+                    )
                 WHERE id = $1 AND updated_at = COALESCE($4, updated_at) RETURNING *
                 """,
                 memory_id,
                 content,
                 said_at,
                 unchanged_since,
+                [{"content": text, "changed_at": at.isoformat()} for text, at in gone],
             )
             if row is None:
                 return None
             await _audit(conn, actor, "memory.updated", memory_id, {})
+            for text, at in still:
+                await _add_memory(conn, text, actor, at)
         return _memory(row)
 
     async def delete_memory(
-        self, memory_id: str, *, content: str | None = None, actor: str = "user"
+        self,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        actor: str = "user",
+        still: Sequence[Dated] = (),
     ) -> bool:
         async with self.pool.acquire() as conn, conn.transaction():
             deleted = await conn.fetchval(
@@ -447,6 +451,8 @@ class PostgresStore:
             )
             if deleted is not None:
                 await _audit(conn, actor, "memory.deleted", memory_id, {})
+                for text, at in still:
+                    await _add_memory(conn, text, actor, at)
         return deleted is not None
 
     async def search_messages(
@@ -1427,8 +1433,30 @@ def _conversation_item(row: asyncpg.Record) -> s.Conversation:
     )
 
 
+async def _add_memory(
+    conn: asyncpg.Connection, content: str, actor: str, said_at: datetime | None
+) -> s.Memory:
+    row = await conn.fetchrow(
+        """
+        INSERT INTO memories (id, content, created_at, updated_at)
+        VALUES ($1, $2, COALESCE($3, now()), COALESCE($3, now())) RETURNING *
+        """,
+        new_id("mem"),
+        content,
+        said_at,
+    )
+    await _audit(conn, actor, "memory.created", row["id"], {})
+    return _memory(row)
+
+
 def _memory(row: asyncpg.Record) -> s.Memory:
-    return s.Memory(**{name: row[name] for name in s.Memory.model_fields})
+    return s.Memory(
+        id=row["id"],
+        content=row["content"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        previous=row["metadata"].get("previous", []),
+    )
 
 
 def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:
