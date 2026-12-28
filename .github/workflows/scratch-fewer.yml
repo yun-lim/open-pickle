@@ -1,0 +1,52 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: fewer-cards (scratch)
+
+on:
+  push:
+    branches: [capy/fewer-cards-scratch]
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [new, repeat]
+    name: ${{ matrix.code }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_USER: openpickle, POSTGRES_PASSWORD: openpickle, POSTGRES_DB: openpickle }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U openpickle" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      OPEN_PICKLE_TEST_REDIS_URL: redis://localhost:6379/0
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml }
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+      - if: matrix.code == 'new'
+        run: ruff check . && pytest -q -n 4 --dist worksteal
+      # 새 시험이 가끔 실패하지 않는지 되풀이한다.
+      - if: matrix.code == 'repeat'
+        run: |
+          cat > /tmp/conftest_repeat.py <<'EOF'
+          def pytest_generate_tests(metafunc):
+              if metafunc.function.__name__ in ("test_an_order_is_sent_once_though_the_screen_changes_size", "test_an_order_the_model_sent_is_not_sent_again_by_handing_over", "test_other_reloads_go_on"):
+                  metafunc.fixturenames.append("again")
+                  metafunc.parametrize("again", range(20))
+          EOF
+          PYTHONPATH=/tmp pytest -q -n 4 --tb=line -p conftest_repeat tests/test_browser_handover.py -k "sent_once or sent_again or other_reloads" 2>&1 | tail -15
