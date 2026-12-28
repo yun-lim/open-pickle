@@ -18,7 +18,7 @@ from app.tools.memory import NEVER_DONE, NOT_YET
 
 from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
-from .test_memory import NOT_DONE_AFTER_ALL
+from .test_memory import DO_NOT_KEEP, NOT_DONE_AFTER_ALL, STILL_KEEP
 from .test_runtime import wait_for_task, wait_until_idle
 
 
@@ -632,7 +632,7 @@ PILLS = "나 요즘 우울증 약 먹는데 잠이 안 와"
 @pytest.mark.parametrize(
     ("asked", "tool"),
     [
-        ("방금 말한 건 기억하지 말고 잊어 줘", None),
+        *((asked, None) for asked in DO_NOT_KEEP),
         ("약 얘기는 빼 줘", "memory_forget: 지웠습니다: 사용자는 우울증 약을 먹는다"),
     ],
 )
@@ -647,6 +647,25 @@ def test_what_the_user_asked_to_forget_is_not_looked_at_again(deepseek, asked, t
     say(client, ("엄마 생신이 5월 3일인데 뭐 사지", "꽃이요"))
     tidy(client)
     assert len(sent) == 3 and PILLS not in str(sent[1:]), "그 뒤에 한 말은 다시 본다"
+
+
+@pytest.mark.parametrize("asked", STILL_KEEP)
+def test_asking_about_a_memory_is_not_asking_to_forget(deepseek, asked):  # noqa: F811
+    pills = {"quote": "우울증 약 먹는데", "fact": "사용자는 우울증 약을 먹는다"}
+    client, sent = deepseek([facts(), facts(pills)])
+    say(client, (PILLS, "힘드시겠어요"), (asked, "네"))
+    tidy(client)
+    assert memories(client) == [pills["fact"]] and len(sent) == 2
+
+
+@pytest.mark.parametrize(("then", "left"), [("방금 말한 건 기억 안 해도 돼", False), ("그거 저장 안 됐어?", True)])
+def test_what_was_not_saved_is_not_looked_at_later_if_asked_to_forget(deepseek, then, left):  # noqa: F811
+    said, fact = "고민 끝에 테슬라 샀어", "사용자는 테슬라를 샀다"
+    client, _ = deepseek([facts({"quote": said, "fact": fact})])
+    task_id, _ = say(client, (said, "축하합니다"), (then, "네"))
+    record(client, task_id, f"memory_save: {NOT_YET}")
+    tidy(client)
+    assert memories(client) == ([fact] if left else [])
 
 
 def test_the_second_look_happens_once_for_each_tidying(deepseek):  # noqa: F811

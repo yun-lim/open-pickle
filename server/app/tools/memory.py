@@ -135,6 +135,8 @@ TRUE_PROMPT = (
     "- 하고 싶거나 하려고 한다고만 한 일을 이미 했거나 하고 있다고 적었다. 정하기만 한 것을 예약하거나 샀다고 적은 것도 그렇다.\n"
     f"'{RIGHT}'과 '{NOT_SAID}' 가운데 한 낱말만 답한다."
 )
+# 잊어 달라는 말이 섞였을 때 TRUE_PROMPT 뒤에 붙인다.
+UNLESS_FORGOTTEN = "\n[말]에서 사용자가 이 [사실]을 잊어 달라고 했거나, 기억하거나 저장하거나 적어 두지 말라고 했어도 '아님'이다."
 COMPARE_AGAIN = (
     "\n\n지난 답은 두 가지 사실을 한 줄에 적었거나, 빠뜨렸거나, 맞다고도 틀리다고도 했다. [기억]의 사실을 하나씩 나눠 다시 적는다."
 )
@@ -183,6 +185,18 @@ NOT_YET = (
 )
 ONLY_ONCE = (
     "한 번 하고 끝나거나 스케줄로 만들 부탁이라 저장하지 않았습니다. 앞으로 늘 그렇게 해 달라고 한 것이면 '앞으로 …'라고 적으세요"
+)
+ASKED_TO_FORGET = (
+    "사용자가 잊어 달라고 했거나 저장하지 말라고 한 것이라 저장하지 않았습니다. 함께 말한 다른 사실이 있으면 그것만 적어 저장하세요"
+)
+# 잊거나 저장하지 말라는 말. "그거 저장 안 됐어?", "잊어버렸어?"처럼 묻는 말과 "잊으면 안 돼"는 아니다.
+FORGET = re.compile(
+    r"잊어(?! ?(?:버렸|버린|버릴|버리지|먹))|잊으(?:세요|셔|렴|라)|못 들은 [걸거척]|없던 [걸일]|"
+    r"(?:(?:말|얘기|이야기)[^\s.?!,]*(?: [거건것]\S*)?|(?<!\S)[그이요][거건것]\S*) ?(?:지워(?!졌|진)|빼 ?[줘주])|"
+    r"안 (?:적어|남겨|외워|기억해|저장해)[^\s.?!,]*(?: [^\s.?!,]+)??도 ?(?:돼|되|괜찮)(?!\S*\?)|"
+    r"(?:기억|저장|메모|기록|적(?=[지을어으])|남[기길겨긴]|외[우울워])[^\s.?!,]*(?: [^\s.?!,]+){0,2}? ?"
+    r"(?:(?<!지우)지(?:는|도)? ?(?:마|말|않아도)|말아|빼 ?[줘주]|지워(?!졌|진)|안 \S+으면 ?[좋해한]|"
+    r"(?:필요\S* ?없|면 안 ?[돼되]|안 [^\s.?!,]*(?: [^\s.?!,]+)??도 ?(?:돼|되|괜찮))(?!\S*\?))"
 )
 ASKED_TO_KEEP = r"기억|잊지|외워|외우|저장|메모|적어"
 RECENT_SAID = 40
@@ -476,13 +490,17 @@ def not_yet(
     wished = [x for x in CLAUSE.split(said) if x and marks.search(x)]
     known = [x for text in (said, *told) for x in CLAUSE.split(text) if x and not marks.search(x)]
     known += [now for x in wished for now in ALREADY.findall(x)]
-    # "마시지 않는다"처럼 무엇을 하는지만 적은 말은 다른 대목에도 나오므로, 무엇의 일인지를 적은 낱말로 본다.
+    return any(_missing([x], known) and not _missing([x], wished) for x in _subjects(fact))
+
+
+def _subjects(fact: str) -> list[str]:
+    """무엇의 일인지를 적은 낱말. "마시지 않는다"처럼 무엇을 하는지만 적은 말은 다른 대목에도 나오므로 뺀다."""
     words = re.findall(r"(?![가-힣]+지 (?:않|못))[^\W\d]\w+", fact)
-    return any(
-        _missing([x], known) and not _missing([x], wished)
+    return [
+        x
         for x in words
         if not PEOPLE.match(x) and (_did(x) or not re.search(r"[고며]$|(?<!이)다$", x))
-    )
+    ]
 
 
 def _did(said: str) -> bool:
@@ -500,7 +518,17 @@ def only_once(fact: str, said: str) -> bool:
 
 def must_keep(fact: str, said: str) -> bool:
     """낱말로 거르지 않을 것. 건강에 관한 사실과 사용자가 기억해 달라고 한 것은 잘못 버리면 잃는 것이 더 크다."""
-    return bool(HEALTH.search(fact) or re.search(ASKED_TO_KEEP, said))
+    keep = HEALTH.search(fact) or re.search(ASKED_TO_KEEP, said)
+    return bool(keep and not FORGET.search(said))
+
+
+def told_to_forget(fact: str, told: list[str]) -> bool:
+    """fact 가 사용자가 잊거나 저장하지 말라고 한 것일 수 있는지. told 는 사용자가 한 말이고 오래된 것부터이다."""
+    last = max((i for i, x in enumerate(told) if FORGET.search(x)), default=-1)
+    if last == len(told) - 1:
+        return True
+    earlier, later = told[: last + 1], told[last + 1 :]
+    return any(_missing([x], later) and not _missing([x], earlier) for x in _subjects(fact))
 
 
 @dataclass(frozen=True)
@@ -628,27 +656,31 @@ def build_memory_tools(
         """하지 않은 일이나 끝난 부탁을 사실로 저장하지 않게, 사용자가 한 말과 견준다."""
         message_id, fact = asking_message_id.get(), _content(arguments)
         message = await store.get_message(message_id) if message_id else None
-        if message is None or must_keep(fact, message.text):
+        if message is None:
             return
-        if only_once(fact, message.text):
-            raise ToolError(ONLY_ONCE)
-        said = message.text
         messages, _ = await store.list_messages(message.conversation_id, RECENT_SAID)
         before = [m.text for m in messages if m.role == "user" and m.id != message.id]
-        if not not_yet(fact, said, before, UNREAL):
-            earlier = "\n".join(before)
+        said, earlier, prompt = message.text, "\n".join(before), TRUE_PROMPT
+        both = f"{earlier}\n{said}".strip()
+        if forget := told_to_forget(fact, [*before, said]):
+            said, prompt = both, TRUE_PROMPT + UNLESS_FORGOTTEN
+        elif must_keep(fact, said):
+            return
+        elif only_once(fact, said):
+            raise ToolError(ONLY_ONCE)
+        elif not not_yet(fact, said, before, UNREAL):
             if not not_yet(fact, earlier, [said], UNREAL):
                 return
             # "그거 어제 가입했어"일 수도 "그거 결국 못 했어"일 수도 있어, 이어서 보이고 묻는다.
-            said = f"{earlier}\n{said}"
+            said = both
         try:
-            reply = await ask_once(TRUE_PROMPT, f"[말] {redact(said)[-DOUBT_MAX_CHARS:]}\n[사실] {fact}")
+            reply = await ask_once(prompt, f"[말] {redact(said)[-DOUBT_MAX_CHARS:]}\n[사실] {fact}")
         except (ProviderError, TimeoutError) as exc:
-            # 바른 사실을 잃는 것이 드문 거짓보다 나쁘므로, 묻지 못했으면 저장한다.
             logger.warning("checking a memory failed: %s", type(exc).__name__)
-            return
+            # 바른 사실을 잃는 것이 드문 거짓보다 나쁘므로 저장한다. 잊어 달라고 한 것일 수 있으면 저장하지 않는다.
+            reply = NOT_SAID if forget else RIGHT
         if reply.strip(" .'\"").startswith(NOT_SAID):
-            raise ToolError(NOT_YET)
+            raise ToolError(ASKED_TO_FORGET if forget else NOT_YET)
 
     async def save(arguments: dict[str, Any]) -> str:
         content = _content(arguments)

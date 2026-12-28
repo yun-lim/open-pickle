@@ -27,6 +27,7 @@ from .tools.addresses import find_addresses
 from .tools.memory import (
     AS_WISH,
     DISPLAY_ZONE,
+    FORGET,
     HEALTH,
     LIFE,
     NEVER_DONE,
@@ -116,8 +117,6 @@ LEARN_PROMPT = (
 PASTED_CHAT = re.compile(r"^\[[^\]\n]+\] \[(?:오전|오후) ?\d{1,2}:\d{2}\].*(?:\n(?!\s*\n).*)*", re.MULTILINE)
 # 건강과 신원 말고도, 질문에 곁들여 자기 것이나 하는 일을 밝히는 말
 OWN = re.compile(r"우리 집|\d년식|쓰는데|타는데|인데 |구독|키우|승진|입사|합격|됐어|시작했")
-# 이렇게 말하기 전에 한 말은 모델이 지나쳤어도 다시 묻지 않는다.
-FORGET = re.compile(r"잊어|잊으|(?:기억|저장|메모) ?하지 ?(?:마|말|않)|기억에서|못 들은|없던 (?:걸|일)")
 LEARN_AGAIN = (
     "\n\n지난번에는 위의 말에서 아무것도 고르지 않았다. 질문이나 부탁에 곁들여 밝힌 사실(가족의 생일, 먹는 약, 다니는 곳, "
     "가진 물건)이 [다시 볼 말]에 있으면 고른다. 다른 말은 앞뒤를 알려고 읽기만 한다. 뒤에서 농담이라고 했거나, 고쳐 말했거나, 잊어 달라고 한 것은 "
@@ -245,24 +244,27 @@ class Notes:
         while messages := await self._ended_after(
             conversation_id, (await self._store.get_notes(conversation_id)).learned_until
         ):
-            # 답하면서 이미 저장하거나 지운 말에서는 다시 고르지 않는다. 지운 기억이 되살아나지 않게 한다.
-            # 하고 싶은 일로 보고 저장하지 않은 것은 잘못 본 것일 수 있어 다룬 말로 치지 않는다.
             used = [
                 (m.task_id, *m.text.partition(": "))
                 for m in messages
                 if m.role == "tool" and m.text.partition(": ")[0] in MEMORY_TOOLS
             ]
-            handled = {task_id for task_id, _, _, result in used if result != NOT_YET}
             forgot = {task_id for task_id, name, _, _ in used if name == "memory_forget"}
             said = [m for m in messages if m.role == "user" and m.text.strip()]
+            # 사용자가 잊거나 저장하지 말라고 한 말과 그보다 먼저 한 말은 다시 보지 않는다.
             asked_to_forget = [
                 i for i, m in enumerate(said) if m.answer_task_id in forgot or FORGET.search(m.text)
             ]
-            fresh = {
-                m.id
-                for m in said[max(asked_to_forget, default=-1) + 1 :]
-                if m.answer_task_id not in handled
+            recent = said[max(asked_to_forget, default=-1) + 1 :]
+            # 답하면서 이미 저장하거나 지운 말에서는 다시 고르지 않는다. 지운 기억이 되살아나지 않게 한다.
+            # 하고 싶은 일로 보고 저장하지 않은 것은 잘못 본 것일 수 있어 다룬 말로 치지 않는다.
+            again = {m.answer_task_id for m in recent}
+            handled = {
+                task_id
+                for task_id, _, _, result in used
+                if result != NOT_YET or task_id not in again
             }
+            fresh = {m.id for m in recent if m.answer_task_id not in handled}
             for batch in _batches(said, _learn_weight, LEARN_INPUT_CHARS):
                 if any(m.answer_task_id not in handled for m in batch):
                     # 빠뜨린 말은 정리 한 번에 한 번만 다시 본다.
