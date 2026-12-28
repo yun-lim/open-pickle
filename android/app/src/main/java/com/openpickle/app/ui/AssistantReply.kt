@@ -14,13 +14,15 @@ internal data class ReplySpan(
 
 /** 답에서 링크로 여는 곳. 서버가 읽은 주소인지 볼 때 쓰는 식(server/app/tools/addresses.py)과 같아야 한다. */
 private const val LINK = """\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)"""
-private const val BARE_ADDRESS = """https?://[^\s<>"'`|\\*\[\]]+"""
+private const val BARE_ADDRESS = """https?://[^\s<>"`|\\*\[\]]+"""
 private const val CODE_SPAN = """`([^`\n]+)`"""
-private val particle = Regex("""(?<=[A-Za-z0-9])[가-힣]+$""")
-private const val MARKS = ".,;:!?"
-private val inlineMarkup = Regex("$LINK|$BARE_ADDRESS|$CODE_SPAN|" + """(?<!\*)\*{2,3}(?!\*)""", RegexOption.IGNORE_CASE)
-private val boldMark = Regex("""(?<!\*)\*{2,3}(?!\*)""")
+private val particle = Regex("""(?:'|(?<=[A-Za-z0-9]))(?:에서(?:는|도)?|에(?:는|도)?|은|는|을|를|이|가|으?로(?:는|도)?|와|까지|부터|이?라고|입니다|이에요|예요|이고|이며)$""")
+private const val MARKS = ".,;:!?'"
+private val inlineMarkup = Regex("$LINK|$BARE_ADDRESS|$CODE_SPAN|" + """(?<!\*)\*{2,3}(?![*@])""", RegexOption.IGNORE_CASE)
+private val boldName = Regex("""\*{2,3}([^*]+)\*{2,3}""")
+private val loneStar = Regex("""(?<!\*)\*(?!\*)""")
 private val heading = Regex("""^#{1,6}\s+""")
+private val headingMark = Regex("""#{1,6}[\s*]*""")
 private val bullet = Regex("""^(\s*)[-*]\s+""")
 
 /** 답을 위에서부터 그릴 조각. 표의 첫 줄은 제목이다. */
@@ -37,12 +39,13 @@ private val quote = Regex("""^\s{0,3}(>\s?)+""")
 private val cellBreak = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
 private val columnEdge = Regex("""(?<!\\)\|""")
 
-internal fun parseReplyBlocks(text: String): List<ReplyBlock> = buildList {
-    val lines = text.lines()
+/** [arriving] 은 답이 아직 오는 중인지. 그동안은 답의 마지막 줄에서 닫히지 않은 ** 와 글이 아직 없는 제목 표시를 감춘다. */
+internal fun parseReplyBlocks(text: String, arriving: Boolean = false): List<ReplyBlock> = buildList {
+    val lines = text.lines().let { if (arriving && headingMark.matches(it.last())) it.dropLast(1) + "" else it }
     val prose = mutableListOf<String>()
-    fun flush() {
+    fun flush(open: Boolean = false) {
         val body = prose.dropWhile(String::isBlank).dropLastWhile(String::isBlank)
-        if (body.isNotEmpty()) add(ReplyBlock.Prose(parseAssistantReply(body.joinToString("\n"))))
+        if (body.isNotEmpty()) add(ReplyBlock.Prose(parseAssistantReply(body.joinToString("\n"), open)))
         prose.clear()
     }
     var inCode = false
@@ -57,16 +60,19 @@ internal fun parseReplyBlocks(text: String): List<ReplyBlock> = buildList {
                 flush()
                 val body = lines.drop(at).takeWhile(quote::containsMatchIn)
                 val text = body.joinToString("\n") { quote.replaceFirst(it, "") }.trim('\n')
-                if (text.isNotBlank()) add(ReplyBlock.Quote(parseAssistantReply(text)))
                 at += body.size - 1
+                if (text.isNotBlank()) add(ReplyBlock.Quote(parseAssistantReply(text, arriving && at == lines.lastIndex)))
             }
             '|' in line && next != null && '|' in next && tableRule.matches(next) &&
                 cells(line).size == cells(next).size -> {
                 flush()
                 val body = lines.drop(at + 2).takeWhile { '|' in it }
                 val width = cells(line).size
-                add(ReplyBlock.Table((listOf(line) + body).map { row -> fit(cells(row), width).map(::parseAssistantReply) }))
                 at += 1 + body.size
+                val open = arriving && at == lines.lastIndex
+                add(ReplyBlock.Table((listOf(line) + body).mapIndexed { index, row ->
+                    fit(cells(row), width).map { parseAssistantReply(it, open && index == body.size) }
+                }))
             }
             rule.matches(line) -> {
                 flush()
@@ -76,7 +82,7 @@ internal fun parseReplyBlocks(text: String): List<ReplyBlock> = buildList {
         }
         at++
     }
-    flush()
+    flush(arriving && lines.last().isNotBlank())
 }
 
 private fun cells(row: String): List<String> =
@@ -125,7 +131,7 @@ internal fun replyPlainText(text: String): String = parseReplyBlocks(text).mapNo
 }.joinToString("\n\n").trim()
 
 /** Reply text is data: no HTML, images, scripts, or URI schemes other than HTTP(S). */
-internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
+internal fun parseAssistantReply(text: String, arriving: Boolean = false): List<ReplySpan> = buildList {
     var inCode = false
     val lines = text.lines()
     lines.forEachIndexed { index, original ->
@@ -145,8 +151,11 @@ internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
         fun say(words: String) {
             if (words.isNotEmpty()) add(ReplySpan(words, if (bold && !isHeading) ReplyStyle.Bold else style))
         }
+        if (isHeading && inlineMarkup.matchesAt(line, 0)) add(ReplySpan("", ReplyStyle.Heading))
+        val open = arriving && index == lines.lastIndex
+        val matches = inlineMarkup.findAll(line).toList()
         var pos = 0
-        for (match in inlineMarkup.findAll(line)) {
+        matches.forEachIndexed { at, match ->
             say(line.substring(pos, match.range.first))
             pos = match.range.last + 1
             val label = match.groups[1]?.value
@@ -154,14 +163,14 @@ internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
             when {
                 label != null && link != null -> {
                     val url = safeReplyUrl(link)
-                    val name = boldMark.replace(label, "")
+                    val name = boldName.replace(label, "$1")
                     if (url == null) say(match.value)
                     else add(ReplySpan("$name (${url.host})", ReplyStyle.Link, url.toString(), bold || isHeading || name != label))
                 }
                 match.groups[3] != null -> add(ReplySpan(match.groupValues[3], ReplyStyle.Code, strong = bold || isHeading))
                 match.value[0] == '*' ->
                     if (bold) bold = false
-                    else if (boldMark.containsMatchIn(line.substring(pos)) || startsBold(line, match.range, index == lines.lastIndex)) bold = true
+                    else if (closes(line, matches.subList(at, matches.size)) || open && startsBold(line, match.range)) bold = true
                     else say(match.value)
                 else -> {
                     val candidate = bareLinkText(match.value)
@@ -178,15 +187,23 @@ internal fun parseAssistantReply(text: String): List<ReplySpan> = buildList {
     }
 }
 
-/** 짝이 없는 ** 로 굵은 글이 시작되는지. 답이 오는 중이면 닫는 표시가 아직 없다. 곱셈(2**3)과 가린 글자(kim***@)는 그대로 둔다. */
-private fun startsBold(line: String, mark: IntRange, lastLine: Boolean): Boolean {
+/** 첫 표시인 ** 를 닫는 표시가 같은 줄에 있는지. 사이에 별 하나가 따로 있으면 파일 경로처럼 표시가 아닌 글이다. */
+private fun closes(line: String, matches: List<MatchResult>): Boolean {
+    val close = (1..matches.lastIndex).firstOrNull { matches[it].value[0] == '*' } ?: return false
+    return matches.subList(0, close + 1).zipWithNext().none { (a, b) ->
+        loneStar.containsMatchIn(line.substring(a.range.last + 1, b.range.first))
+    }
+}
+
+/** 답이 오는 중이라 아직 닫히지 않은 ** 로 굵은 글이 시작되는지. 곱셈(2**3)은 그대로 둔다. */
+private fun startsBold(line: String, mark: IntRange): Boolean {
     val before = line.getOrNull(mark.first - 1)
     val after = line.getOrNull(mark.last + 1)
     return when {
-        after == null -> lastLine
+        after == null -> true
         after.isWhitespace() -> false
         before == null || !(before.isLetterOrDigit() || before == ')') -> true
-        else -> lastLine && (before.code > 127 || after.code > 127)
+        else -> before.code > 127 || after.code > 127
     }
 }
 

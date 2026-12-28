@@ -217,7 +217,7 @@ internal fun BubbleRow(
             link, still, clock, onToggleSteps, Modifier.padding(top = 8.dp),
         ) {
             Column {
-                SelectionContainer { AssistantReplyText(bubble.text) }
+                SelectionContainer { AssistantReplyText(bubble.text, arriving = bubble.live != null) }
                 if (bubble.attachments.isNotEmpty()) {
                     MessageFiles(
                         bubble.attachments, files, Alignment.Start, onProblem, onView, Modifier.padding(top = 10.dp), large = true,

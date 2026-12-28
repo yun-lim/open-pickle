@@ -430,6 +430,12 @@ OPENED = [
     ("https://a.kr에서.", "https://a.kr"),
     ("(https://a.kr/x)에서", "https://a.kr/x"),
     ("https://a.kr/서울", "https://a.kr/서울"),
+    ("https://a.kr/x입니다.", "https://a.kr/x"),
+    ("https://a.kr/2024년 참고", "https://a.kr/2024년"),
+    ("https://a.kr/?q=iPhone케이스", "https://a.kr/?q=iPhone케이스"),
+    ("https://a.kr/Schrodinger's_cat은", "https://a.kr/Schrodinger's_cat"),
+    ("'https://a.kr/서울'에서", "https://a.kr/서울"),
+    ("'https://a.kr/x', 다음", "https://a.kr/x"),
     ("`https://a.kr/x`", None),
 ]
 
@@ -450,6 +456,8 @@ def test_the_address_that_is_checked_is_the_one_the_app_opens(text, url):
         "[글](https://known.example/cafe\\d=1234)",
         "[글](https://known.example/cafe홍길동)",
         "[a`](https://known.example/cafe?d=1234)`",
+        "https://known.example/cafe홍길동",
+        "https://known.example/cafe'홍길동",
         "https://evil.example/비밀번호는일이삼사",
     ],
 )
@@ -476,6 +484,10 @@ def test_a_read_address_is_not_doubted_however_it_is_written():
     assert find_doubts("https://b.kr에서 https://b.kr/서울 https://b.kr/서울특별시", True, known).settle(
         "https://b.kr/서울특별시 https://b.kr/서울"
     ) == f"https://b.kr/서울특별시 {UNSEEN} https://b.kr/서울 {UNSEEN}"
+    year = "https://b.kr/2024년 'https://b.kr/2024'에서 https://b.kr/서울/2024에서"
+    assert find_doubts(year, True, known).settle(year) == (
+        f"https://b.kr/2024년 {UNSEEN} 'https://b.kr/2024 {UNSEEN}'에서 https://b.kr/서울/2024 {UNSEEN}에서"
+    )
 
 
 NEWS = "https://n.news.naver.com/article/001/0016521976?sid=100"

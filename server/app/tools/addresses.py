@@ -18,10 +18,13 @@ _ELEMENT_LINK = re.compile(r"\[\d+\] link '.* -> (\S+)$")
 _ADDRESS = re.compile(r"https?://[^\s<>\"'`|\\]+", re.IGNORECASE)
 # 앱이 답의 한 줄에서 링크로 여는 곳. AssistantReply.kt 와 같아야 확인한 주소와 눌러서 열리는 주소가 같다.
 LINK = r"\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)"
-BARE_ADDRESS = r"""https?://[^\s<>"'`|\\*\[\]]+"""
+BARE_ADDRESS = r"""https?://[^\s<>"`|\\*\[\]]+"""
 CODE_SPAN = r"`([^`\n]+)`"
-PARTICLE = r"(?<=[A-Za-z0-9])[가-힣]+$"
-MARKS = ".,;:!?"
+PARTICLES = (
+    "에서(?:는|도)?|에(?:는|도)?|은|는|을|를|이|가|으?로(?:는|도)?|와|까지|부터|이?라고|입니다|이에요|예요|이고|이며"
+)
+PARTICLE = rf"(?:'|(?<=[A-Za-z0-9]))(?:{PARTICLES})$"
+MARKS = ".,;:!?'"
 _OPENED = re.compile(f"{LINK}|{BARE_ADDRESS}|{CODE_SPAN}", re.IGNORECASE)
 _KOREAN_TAIL = re.compile(r"[가-힣]+$")
 # 이름에 ' 가 든 주소 (…/Schrödinger's_cat). 주소를 감싼 따옴표와 가르려고 뒤에 글자가 이어질 때만 본다.

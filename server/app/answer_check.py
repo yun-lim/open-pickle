@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
-from .tools.addresses import KnownAddresses, opened_addresses
+from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
@@ -257,9 +257,9 @@ def with_right_links(answer: str, known: KnownAddresses) -> str:
 
 def _only(link: str) -> str:
     """더 긴 주소의 앞부분이 아니라 이 주소만 찾는 식."""
-    # "…/x에서" 의 조사는 주소가 아니지만 "…/서울특별시" 는 "…/서울" 이 아니다.
-    longer = "A-Za-z0-9_" if link.isascii() else r"\w"
-    return rf"{re.escape(link)}(?![{longer}/?&=%#-])"
+    # "…/x에서" 의 조사는 주소가 아니지만 "…/2024년" 은 "…/2024" 가 아니다.
+    particle = rf"(?:{PARTICLES})?" if re.search(r"[A-Za-z0-9]$", link) else ""
+    return rf"{re.escape(link)}(?![A-Za-z0-9_/?&=%#-])(?={particle}(?![가-힣]))"
 
 
 def _shown_lines(answer: str) -> Iterable[str]:

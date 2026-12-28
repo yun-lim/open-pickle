@@ -2,7 +2,6 @@ package com.openpickle.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
@@ -47,10 +48,15 @@ private val WholeLines = LineHeightStyle(LineHeightStyle.Alignment.Center, LineH
 private val LowLines = LineHeightStyle(LineHeightStyle.Alignment.Bottom, LineHeightStyle.Trim.None)
 
 @Composable
-internal fun AssistantReplyText(reply: String) {
-    val blocks = remember(reply) { parseReplyBlocks(reply) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        blocks.forEach { block ->
+internal fun AssistantReplyText(reply: String, arriving: Boolean) {
+    val blocks = remember(reply, arriving) { parseReplyBlocks(reply, arriving) }
+    Column {
+        blocks.forEachIndexed { index, block ->
+            val isHeading = block is ReplyBlock.Prose && block.spans.firstOrNull()?.style == ReplyStyle.Heading
+            // 간격을 글로 두어야 여러 조각을 함께 복사할 때 줄이 나뉜다.
+            if (index > 0) {
+                Text("\n", Modifier.height(with(LocalDensity.current) { (if (isHeading) 18 else 12).sp.toDp() }).clearAndSetSemantics {})
+            }
             when (block) {
                 is ReplyBlock.Prose -> ReplyProse(block.spans, MaterialTheme.colorScheme.onSurface)
                 is ReplyBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
@@ -71,9 +77,10 @@ private fun ReplyProse(spans: List<ReplySpan>, ink: Color, modifier: Modifier = 
     val density = LocalDensity.current
     val body = MaterialTheme.typography.bodyLarge.copy(lineHeightStyle = WholeLines)
     val title = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+    val widths = remember(density, body) { mutableMapOf<String, TextUnit>() }
     val text = remember(spans, ink, density, body, title) {
-        fun widthOf(marker: String) = with(density) {
-            measurer.measure("$marker.", body).getHorizontalPosition(marker.length, usePrimaryDirection = true).toSp()
+        fun widthOf(marker: String) = widths.getOrPut(marker) {
+            with(density) { measurer.measure("$marker.", body).getHorizontalPosition(marker.length, usePrimaryDirection = true).toSp() }
         }
         buildAnnotatedString {
             replyParagraphs(spans).forEach { paragraph ->

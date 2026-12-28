@@ -7,11 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReplyBodyTest {
-    private fun bold(text: String) = parseAssistantReply(text).filter { it.style == ReplyStyle.Bold || it.strong }.map { it.text }
+    private fun bold(text: String, arriving: Boolean = false) =
+        parseAssistantReply(text, arriving).filter { it.style == ReplyStyle.Bold || it.strong }.map { it.text }
 
-    private fun shown(text: String) = parseAssistantReply(text).joinToString("") { it.text }
+    private fun shown(text: String, arriving: Boolean = false) = parseAssistantReply(text, arriving).joinToString("") { it.text }
 
-    @Test fun `no stars are shown at any moment while a reply arrives`() {
+    private fun shown(block: ReplyBlock) = when (block) {
+        is ReplyBlock.Prose -> block.spans
+        is ReplyBlock.Quote -> block.spans
+        is ReplyBlock.Table -> block.rows.flatten().flatten()
+        ReplyBlock.Rule -> emptyList()
+    }.joinToString("") { it.text }
+
+    @Test fun `no marks are shown at any moment while a reply arrives`() {
         val reply = """
             결론은 **튼튼짐**이 쌉니다.
 
@@ -27,9 +35,8 @@ class ReplyBodyTest {
             **12월 28일**까지
         """.trimIndent()
         for (end in 1..reply.length) {
-            val arrived = reply.take(end)
-            val text = replyPlainText(arrived)
-            assertFalse("$end: ${text.takeLast(30)}", "**" in text)
+            val text = parseReplyBlocks(reply.take(end), arriving = true).joinToString("\n", transform = ::shown)
+            assertFalse("$end: ${text.takeLast(30)}", "**" in text || "#" in text)
         }
         assertEquals(
             listOf("튼튼짐", "월 55,000원", "3시간", "꼭", "홈페이지 (example.com)", "주의", "튼튼짐", "55,000원", "12월 28일"),
@@ -38,17 +45,43 @@ class ReplyBodyTest {
     }
 
     @Test fun `words after an unclosed mark are already bold while they arrive`() {
-        assertEquals(listOf("내일 오전"), bold("회의는 **내일 오전"))
-        assertEquals(listOf("내일 오전"), bold("회의는 **내일 오전*"))
-        assertEquals("회의는 ", shown("회의는 **"))
-        assertEquals(listOf("참고: 추정입니다"), bold("**참고: 추정입니다\n다음 줄"))
+        assertEquals(listOf("내일 오전"), bold("회의는 **내일 오전", arriving = true))
+        assertEquals(listOf("내일 오전"), bold("회의는 **내일 오전*", arriving = true))
+        assertEquals("회의는 ", shown("회의는 **", arriving = true))
+        assertEquals("홍**님\n예약", shown("홍**님\n**예약", arriving = true))
+    }
+
+    @Test fun `a finished reply keeps stars that were never closed`() {
+        listOf(
+            "홍**님 예약이 확인됐습니다.",
+            "연락처 010-**-1234",
+            "src/**/*.kt 를 봤습니다.",
+            "src/**/*.kt 와 test/**/*.kt 를 봤습니다.",
+            "파이썬의 **kwargs 는 이름 붙은 인자입니다.",
+            "회의는 **내일 오전",
+            "김**님",
+        ).forEach { text ->
+            assertEquals(text, replyPlainText(text))
+            assertEquals("$text\n\n끝", replyPlainText("> $text\n\n끝"))
+            assertEquals(text, replyPlainText("> $text"))
+            assertEquals("이름 · 상태\n$text · 확인", replyPlainText("| 이름 | 상태 |\n|---|---|\n| $text | 확인 |"))
+            assertEquals(text, emptyList<String>(), bold(text))
+        }
+        assertEquals("**kwargs 는 a**b", shown("**kwargs 는 `a**b`"))
+        assertEquals("홍**님 (example.com)", shown("[홍**님](https://example.com/)"))
     }
 
     @Test fun `stars that are not marks are kept`() {
-        listOf("2**10 = 1024", "카드 1234-****-****-5678", "kim***@example.com 으로", "2 ** 3 은 8", "홍**님\n예약 확인").forEach {
-            assertEquals(it, shown(it))
-            assertEquals(it, emptyList<String>(), bold(it))
+        listOf(
+            "2**10 = 1024", "카드 1234-****-****-5678", "kim***@example.com 으로", "kim***@example.com, lee***@example.com 으로",
+            "2 ** 3 은 8", "홍**님\n예약 확인",
+        ).forEach {
+            for (arriving in listOf(false, true)) {
+                assertEquals(it, shown(it, arriving))
+                assertEquals(it, emptyList<String>(), bold(it, arriving))
+            }
         }
+        assertEquals(listOf("kim***@example.com"), bold("**kim***@example.com**로 보냈습니다"))
         assertEquals("a**b", shown("`a**b`"))
     }
 
@@ -81,6 +114,12 @@ class ReplyBodyTest {
             "https://a.kr에서." to "https://a.kr",
             "(https://a.kr/x)에서" to "https://a.kr/x",
             "https://a.kr/서울" to "https://a.kr/서울",
+            "https://a.kr/x입니다." to "https://a.kr/x",
+            "https://a.kr/2024년 참고" to "https://a.kr/2024년",
+            "https://a.kr/?q=iPhone케이스" to "https://a.kr/?q=iPhone케이스",
+            "https://a.kr/Schrodinger's_cat은" to "https://a.kr/Schrodinger's_cat",
+            "'https://a.kr/서울'에서" to "https://a.kr/서울",
+            "'https://a.kr/x', 다음" to "https://a.kr/x",
             "`https://a.kr/x`" to null,
         ).forEach { (text, url) ->
             assertEquals(text, url?.toHttpUrl()?.toString(), parseAssistantReply(text).mapNotNull { it.url }.singleOrNull())
@@ -111,6 +150,7 @@ class ReplyBodyTest {
         assertEquals(listOf(0, 12, 18, 6, 6, 12), found.map { it.gap })
         assertEquals(listOf("준비물"), found.filter { it.isHeading }.map { p -> p.spans.joinToString("") { it.text } })
         assertEquals("첫 문단\n같은 문단", found.first().spans.joinToString("") { it.text })
+        assertTrue(paragraphs("## [안내](https://example.com/)\n### `adb devices`").all { it.isHeading })
     }
 
     @Test fun `blank lines inside code are kept`() {
