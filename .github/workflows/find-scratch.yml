@@ -14,12 +14,13 @@ jobs:
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests and pictures
-        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*FindPictures*' --tests '*ChatScreenTest*' --tests '*SkippedHistoryTest*' --tests '*FoundTextTest*' --tests '*ChatTimelineTest*' --tests '*ChatHistoryApiTest*' --tests '*OpenTaskTest*' --continue > screens.log 2>&1
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest*' --tests '*SkippedHistoryTest*' --tests '*FoundTextTest*' --tests '*ChatTimelineTest*' --tests '*ChatHistoryApiTest*' --tests '*OpenTaskTest*' --continue > screens.log 2>&1
         working-directory: android
       - if: always()
         run: |
           grep -E "^e:|^w:|^BUILD" screens.log | cut -c1-300 | head -60
           python3 ../.github/tr.py app/build/test-results/testDebugUnitTest
+          for l in light dark large; do bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*FindPictures.$l" > $l.log 2>&1 || python3 ../.github/tr.py app/build/test-results/testDebugUnitTest; done
           mkdir -p out && cp -r app/build/find-pictures out/after || true
         working-directory: android
       - name: Pictures of the old app
@@ -29,7 +30,7 @@ jobs:
           rm -f app/src/main/java/com/openpickle/app/ui/{FindScreen,SkippedHistory}.kt
           find app/src/test -name '*.kt' ! -name FindPictures.kt -delete
           rm -rf app/build/find-pictures; mkdir -p app/build/before
-          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*FindPictures*' > before.log 2>&1 || (grep -E "^e:" before.log | head; true)
+          for l in light dark large; do bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*FindPictures.$l" > before.log 2>&1 || grep -E "^e:" before.log | head || true; done
           cp -r app/build/find-pictures out/before || true
         working-directory: android
       - if: always()

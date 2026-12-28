@@ -234,7 +234,7 @@ internal fun FindScreen(
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp, end = 20.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
                 QueryField(query, { onQuery(it.take(MAX_QUERY)) }, onDone = { focus.clearFocus() }, Modifier.weight(1f))
             }
@@ -283,7 +283,8 @@ internal fun FindScreen(
                         FoundRow(it) { open(FoundPlace(it.id, serverTime(it.createdAt) ?: Instant.now())) }
                     }
                 }
-                if (!pages.ended || pages.items.isEmpty()) line("end") {
+                // 이름을 주면 첫 결과가 위에 붙을 때 목록이 이 줄을 붙들어, 결과가 중간부터 보인다.
+                if (!pages.ended || pages.items.isEmpty()) line(null) {
                     EndRow(
                         pages.problem ?: when {
                             !pages.ended -> if (wanted.isEmpty()) "불러오는 중…" else "찾는 중…"
@@ -300,8 +301,8 @@ internal fun FindScreen(
 
 private fun SharedFileDto.place() = FoundPlace(messageId, serverTime(sentAt) ?: Instant.now())
 
-private fun LazyGridScope.line(key: String, content: @Composable () -> Unit) =
-    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key.substringBefore(':')) { content() }
+private fun LazyGridScope.line(key: String?, content: @Composable () -> Unit) =
+    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key?.substringBefore(':')) { content() }
 
 private fun Context.pickPastDate(onPick: (LocalDate) -> Unit) {
     val today = LocalDate.now()

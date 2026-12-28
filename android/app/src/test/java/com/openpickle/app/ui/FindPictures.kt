@@ -84,6 +84,7 @@ class FindPictures {
     fun stop() {
         activity.close()
         server.close()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun View.compose(): RootForTest? = this as? ViewRootForTest
@@ -95,7 +96,7 @@ class FindPictures {
         config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
     private fun shown() = nodes().flatMap { it.words() }
     private fun press(label: String) =
-        nodes().filter { n -> n.words().any { label in it } }.firstNotNullOf { it.config.getOrNull(SemanticsActions.OnClick) }.action!!()
+        nodes().filter { n -> n.words().any { it == label || (label.length > 3 && label in it) } }.firstNotNullOf { it.config.getOrNull(SemanticsActions.OnClick) }.action!!()
 
     private fun frames(count: Int) = repeat(count) {
         shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)

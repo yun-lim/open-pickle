@@ -5,4 +5,4 @@ for p in sorted(glob.glob(base + "/*.xml")):
     print(r.get("name").split(".")[-1], r.get("tests"), "fail", r.get("failures"), "err", r.get("errors"), "skip", r.get("skipped"), r.get("time"))
     for c in r.iter("testcase"):
         for f in c.findall("failure") + c.findall("error"):
-            print("  FAILED", c.get("name"), "\n     ", (f.text or "")[:1200].replace("\n", "\n      "))
+            print("  FAILED", c.get("name"), "\n     ", (f.text or "")[:2500].replace("\n", "\n      "))
