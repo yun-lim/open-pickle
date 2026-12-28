@@ -101,16 +101,23 @@ internal val FileSaver = Saver<FileDto?, String>(
     restore = { Json.decodeFromString<FileDto>(it) },
 )
 
+/** 서버는 문서도 글(text)로 보내고 mime 으로만 가린다. 매크로가 든 파일은 ms-word 처럼 온다. */
+private val DOCUMENT_TYPES = mapOf(
+    "wordprocessingml" to "워드", "ms-word" to "워드",
+    "spreadsheetml" to "엑셀", "ms-excel" to "엑셀",
+    "presentationml" to "파워포인트", "ms-powerpoint" to "파워포인트",
+    "x-hwp" to "한글", "hwp+zip" to "한글",
+)
+
 /** "PDF · 1.2MB" */
 internal fun fileLabel(file: FileDto): String {
     val type = when {
         file.kind == "image" -> "사진"
         file.kind == "pdf" -> "PDF"
         file.kind == VIDEO -> "영상"
-        file.mime.endsWith("spreadsheetml.sheet") -> "엑셀"
         file.mime == "text/csv" -> "CSV"
         file.mime == "text/markdown" -> "마크다운"
-        else -> "글"
+        else -> DOCUMENT_TYPES.entries.firstOrNull { it.key in file.mime }?.value ?: "글"
     }
     val size = when {
         file.size >= 1024 * 1024 -> String.format(Locale.ROOT, "%.1fMB", file.size / (1024.0 * 1024.0))
@@ -127,7 +134,7 @@ internal fun AttachSheet(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: ()
     ) {
         SheetTitle("파일 첨부")
         Text(
-            "사진, PDF, 글 파일을 한 번에 5개까지 보낼 수 있습니다.",
+            "사진, PDF, 워드·엑셀·한글 같은 문서를 한 번에 5개까지 보낼 수 있습니다.",
             Modifier.padding(top = 4.dp, bottom = 8.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
