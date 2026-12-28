@@ -623,6 +623,29 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `앞의 글이 늦게 와도 맡긴 일의 줄은 다른 글 옆에 보이지 않고, 읽던 자리도 그대로다`() {
+        fillNumbered()
+        server.startJob("j1", "청소기 비교", at = server.at("m60"))
+        goToOld(58)
+        waitFor("맡긴 일") { jobs().size == 1 }
+        openFind()
+        find("글 110")
+        waitFor("찾은 글") { "글 110" in shown() }
+        frames(60)
+        server.holdOlder()
+        press("글 110")
+        waitForChat()
+        scroll(-300f)
+        assertEquals("앞의 글을 읽기 전", emptyList<String>(), jobs())
+        val reading = numbered()
+        assertEquals(110, reading.first().first)
+        server.releaseOlder()
+        waitFor("앞의 글") { numbered().first().first < 110 }
+        frames(60)
+        assertEquals(reading, numbered().filter { it.first >= 110 })
+    }
+
+    @Test
     fun `읽어 둔 글을 찾으면 다시 부르지 않고 간다`() {
         fillNumbered()
         open()
