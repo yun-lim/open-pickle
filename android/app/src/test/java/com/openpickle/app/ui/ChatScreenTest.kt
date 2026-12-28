@@ -6,6 +6,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
@@ -65,6 +68,8 @@ private const val PAGE = 50
 class ChatScreenTest {
     private val server = ChatServer()
     private lateinit var activity: ActivityController<ComponentActivity>
+    private var tapped by mutableStateOf<String?>(null)
+    private var openTask by mutableStateOf<String?>(null)
 
     @Before
     fun start() {
@@ -116,7 +121,15 @@ class ChatScreenTest {
     private fun open() {
         val api = RuntimeApiClient(server.url, "fixture-token")
         val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
-        activity.get().setContent { OpenPickleTheme { ChatScreen(api, handovers, {}) } }
+        activity.get().setContent {
+            OpenPickleTheme {
+                ChatScreen(
+                    api, handovers, {},
+                    openTask = openTask, onTaskOpened = { openTask = null },
+                    openApproval = tapped, onApprovalOpened = { tapped = null },
+                )
+            }
+        }
         waitFor("연결") { "실시간 연결됨" in shown() }
     }
 
@@ -335,6 +348,87 @@ class ChatScreenTest {
         frames(150)
         assertTrue(shown().toString(), "찾을 질문" in shown())
     }
+
+    /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
+    private fun away(events: () -> Unit) {
+        activity.pause().stop()
+        events()
+        activity.restart().resume()
+        frames(60)
+    }
+
+    private fun whileAway(event: () -> Unit) {
+        event()
+        repeat(10) {
+            shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
+            Thread.sleep(2)
+        }
+    }
+
+    private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
+
+    private fun assertCard(name: String) {
+        val summary = tops("$name 하기").singleOrNull()
+        assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
+    }
+
+    /** 앱이 뒤에 있는 동안 승인이 셋 오고, 열기 전에 첫째가 다른 곳에서 끝났다. [notice] 는 눌러서 연 알림의 승인이다. */
+    private fun openAfterFirstEnded(notice: String?) {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        frames(20)
+        away {
+            listOf("메일", "일정", "송금").forEach { whileAway { server.ask(it) } }
+            whileAway { server.reject("메일") }
+            tapped = notice?.let { "apr-$it" }
+        }
+    }
+
+    @Test
+    fun `앱이 뒤에 있는 동안 온 승인 가운데 첫째가 먼저 끝나도 열면 남은 카드가 보인다`() {
+        openAfterFirstEnded(notice = null)
+        assertCard("일정")
+    }
+
+    @Test
+    fun `첫째 승인이 먼저 끝난 뒤 둘째의 알림을 눌러 열면 둘째 카드가 보인다`() {
+        openAfterFirstEnded(notice = "일정")
+        assertCard("일정")
+    }
+
+    @Test
+    fun `첫째 승인이 먼저 끝난 뒤 셋째의 알림을 눌러 열면 셋째 카드가 보인다`() {
+        openAfterFirstEnded(notice = "송금")
+        assertCard("송금")
+    }
+
+    @Test
+    fun `승인 알림을 누르면 여러 카드 가운데 그 카드가 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.ask("메일")
+        waitFor("첫 카드") { "메일 하기" in shown() }
+        frames(20)
+        away {
+            listOf("일정", "송금", "예매", "삭제").forEach { whileAway { server.ask(it) } }
+            tapped = "apr-삭제"
+        }
+        assertCard("삭제")
+        assertEquals("보여 준 뒤에는 비운다", null, tapped)
+    }
+
+    @Test
+    fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
+        server.handOver()
+        open()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { "대화로 돌아가기" in shown() }
+        openTask = "t1"
+        waitFor("알림 처리") { openTask == null }
+        frames(20)
+        assertTrue(shown().toString(), "대화로 돌아가기" in shown())
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
@@ -346,6 +440,8 @@ private class ChatServer {
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
+    private val approvals = CopyOnWriteArrayList<String>()
+    @Volatile private var handovers = ""
     private val status = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
@@ -414,6 +510,28 @@ private class ChatServer {
         update(task, "completed")
     }
 
+    /** 다른 기기에서 보낸 말이 승인을 기다린다. */
+    fun ask(name: String) {
+        saved += Saved("q-$name", "user", "$name 해 줘", name)
+        emit("chat.accepted", """{"conversation_id":"c","task_id":"$name","message_id":"q-$name"}""")
+        update(name, "waiting_approval")
+        approvals += name
+        emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
+    }
+
+    fun handOver() {
+        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}"""
+    }
+
+    fun reject(name: String) {
+        approvals -= name
+        emit("approval.resolved", """{"approval":${approvalJson(name, "rejected")}}""")
+        update(name, "canceled")
+    }
+
+    private fun approvalJson(name: String, status: String) =
+        """{"id":"apr-$name","task_id":"$name","tool_name":"demo","summary":"$name 하기","risk":"HIGH","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
+
     /** [told] 가 아니면 chat.merged 를, [ended] 가 아니면 태스크가 끝났다는 이벤트를 보내지 않는다. */
     fun merge(task: String, into: String, told: Boolean = true, ended: Boolean = true) {
         saved.first { it.task == task }.answeredBy = into
@@ -456,6 +574,8 @@ private class ChatServer {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
+            path == "/browser/handovers" -> """{"items":[$handovers]}"""
+            path == "/approvals" -> """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
             path.startsWith("/tasks/") -> {
                 tasks?.await(30, TimeUnit.SECONDS)
                 taskJson(path.removePrefix("/tasks/"))

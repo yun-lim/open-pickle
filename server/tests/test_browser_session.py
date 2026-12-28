@@ -38,6 +38,7 @@ pytestmark = pytest.mark.skipif(
 
 KEY = "ab" * 32
 PASSWORD = "S3cret-pw-값"
+LOGIN_COOKIE = "login=kim; Domain=shop.example; Path=/; Secure; HttpOnly; SameSite=Lax"
 HOME = """
 <h1>시험 가게</h1>
 <form action="/login" method="post">
@@ -58,6 +59,107 @@ HOME = """
 <input type="hidden" name="token" value="hidden-token">
 <button style="display:none">숨은 버튼</button>
 """
+# 역 목록과 추천은 메뉴 링크 90개보다 뒤에 생긴다.
+TRAINS = f"""
+<input aria-label="출발역" value="서울" readonly onclick="openList()">
+<button onclick="openList()">역 고르기</button>
+<input aria-label="역 검색" oninput="suggest()">
+<button onclick="redraw()">다시 그리기</button>
+<nav>{"".join(f'<a href="/menu/{n}">메뉴 {n}</a> ' for n in range(1, 91))}</nav>
+<div id="late"></div>
+<script>
+const late = document.getElementById('late');
+const pick = name => {{ document.querySelector('[readonly]').value = name; late.innerHTML = ''; }};
+const openList = () => {{
+  late.innerHTML = [...Array(59).keys()].map(n => `역 ${{n + 1}}`).concat('부산')
+    .map(name => `<button onclick="pick('${{name}}')">${{name}}</button>`).join('');
+}};
+const suggest = () => {{ late.innerHTML = '<ul><li role="option">부산역</li><li role="option">부전역</li></ul>'; }};
+const redraw = () => {{
+  const nav = document.querySelector('nav');
+  nav.innerHTML = nav.innerHTML;
+  late.innerHTML = '<button>새 버튼</button>';
+}};
+</script>
+"""
+# 광고 링크 90개는 주소와 값이 계속 바뀌고, 이름까지 바뀌는 것이 있다. 프레임 안이나 맨 위 페이지에 있다.
+ADS_JS = """<div id="ads"></div><script>
+const ads = document.getElementById('ads'), word = () => Math.random().toString(36).replace(/[^a-z]/g, '');
+ads.innerHTML = '<a>광고</a> '.repeat(90);
+const change = () => { for (const ad of ads.children) {
+  ad.href = '/ad/' + Math.random();
+  ad.textContent = `광고 ${RENAMED ? word() : ''} ${Date.now() % 1000}원`;
+} };
+change(); setInterval(change, 100);
+</script>"""
+CART = """
+<nav>{menu}</nav>
+<input aria-label="수량" value="1"><button>결제하기</button>
+<button onclick="document.getElementById('late').innerHTML = '<button>파랑</button><button>빨강</button>'">색 고르기</button>
+<button onclick="document.getElementById('late').innerHTML = '<iframe src=/address></iframe>'">주소 찾기</button>
+{ads}<div id="late"></div>
+"""
+# 누르거나 적을 때마다 광고 프레임을 새로 만든다.
+NEW_ADS = """
+<nav>{menu}<a href="/basket">장바구니</a></nav>
+<input aria-label="수량" value="1"><button onclick="show()">옵션</button>
+<div id="late"></div><div id="ads"></div><script>
+let again = () => {{ document.getElementById('ads').innerHTML = '<iframe src="/links?{links}"></iframe>'; }};
+const show = () => {{
+  document.getElementById('late').innerHTML = '<input aria-label="문구" oninput="again()"><button>결제하기</button>';
+  again();
+}};
+again();
+</script>"""
+ADDRESS = f"""<input aria-label="도로명" oninput="document.getElementById('found').innerHTML = '<button>세종대로 1</button>'">
+<nav>{"".join(f'<a href="/menu/{n}">안내 {n}</a> ' for n in range(1, 91))}</nav><div id="found"></div>"""
+COPY = """
+<input name="orderer" aria-label="주문자"> <input name="receiver" aria-label="받는 사람">
+<input aria-label="메모"> <label><input type="checkbox"> 선물</label>
+<select aria-label="고를 달"><option>01</option><option>02</option></select>
+<button onclick="put(orderer.value)">주문자와 같음</button> <button onclick="put('김민준')">김민준</button>
+<button onclick="location = '/copied?' + encodeURIComponent(orderer.value)">다음</button>
+<script>const [orderer, receiver] = document.querySelectorAll('input'), put = text => { receiver.value = text; };</script>
+"""
+COPIED = """<input aria-label="보내는 분"><script>
+document.querySelector('input').value = decodeURIComponent(location.search.slice(1));</script>"""
+# 수량을 적으면 상품 90개를 더 그린다.
+SHELF = """<nav></nav><input aria-label="수량" oninput="more(90)"><button>장바구니</button><script>
+const nav = document.querySelector('nav');
+const more = n => { while (n--) nav.insertAdjacentHTML('beforeend', '<a href="/p/' + nav.children.length + '">상품</a> '); };
+more(30);
+</script>"""
+# 사이트가 미리 채워 둔 칸. 가까이에 다른 글이 없게 하나씩 긴 글 사이에 둔다.
+SECRETS = {
+    "확인 코드": "482913", "Enter the 6-digit code": "482915", "API key": "sk-live-abcdef", "액세스 토큰": "ghp-abcdef",
+    "개인통관고유부호": "P12345678901", "운전면허": "11-12-345678-90", "번호": "4111\u00a01111\u00a01111\u00a01111",
+    "번호 2": "4111.1111.1111.1111", "user_pass": "hunter22", "userPwConfirm": "hunter23", "userpw": "hunter24", "loginpwd": "hunter25",
+}
+PLAIN = {
+    "휴대폰": "010-1234-5678", "기간": "2026-12-28 ~ 2026-12-31", "출발일": "2026-12-28(월) 10:00", "passenger": "2명",
+}
+LONG = "<p>" + "안내 글입니다. " * 20 + "</p>"
+KNOWN = LONG + LONG.join(
+    f"<div><input value='{value}' " + (f"name='{name}'>" if name.isascii() and " " not in name else f"aria-label='{name}'>") + "</div>"
+    for name, value in (SECRETS | PLAIN).items()
+) + LONG + f"""<table><tr><th>유효기간</th><td>
+<select aria-label="월">{"".join(f"<option {'selected' if n == 8 else ''}>{n:02}월</option>" for n in range(1, 13))}</select>
+<select aria-label="년">{"".join(f"<option {'selected' if n == 2029 else ''}>{n}년</option>" for n in range(2026, 2050))}</select>
+</td></tr></table>"""
+FORM = f"""
+<p><label>이름 <input name="who" value="김민준"></label></p>
+<p><label>남길 말 <textarea name="memo">{"가" * 200}</textarea></label></p>
+<p><label>빈칸 <input name="empty"></label></p>
+<p><select aria-label="태어난 해">{"".join(f"<option>{y}</option>" for y in range(1950, 2010))}</select></p>
+<p><input type="password" aria-label="비번" value="pw-secret-1"></p>
+<p><input aria-label="보이는 비밀번호" value="pw-secret-2"></p>
+<p><input aria-label="점으로 보이는 칸" value="pw-secret-3" style="-webkit-text-security: disc"></p>
+<p>카드번호 <input id="a1" value="4111"> <input id="a2" value="2222"></p>
+<p><input aria-label="번호" autocomplete="cc-number" value="5555"></p>
+<p><input aria-label="뒷자리" name="cardCvc" value="737"></p>
+<p><select aria-label="유효기간"><option>07월</option><option selected>08월</option></select></p>
+<p><input aria-label="알 수 없는 칸" value="3782 8224 6310 005"></p>
+"""
 
 
 def page_for(method, path, form):
@@ -65,18 +167,49 @@ def page_for(method, path, form):
         return f"<h1>환영합니다 {form['id'][0]}</h1><p>입력한 비밀번호: {form['pw'][0]}</p>"
     if path.startswith("/search"):
         return "<h1>검색 결과</h1>"
+    if path.startswith("/copied"):
+        return COPIED
+    if path.startswith("/links?"):
+        return "".join(f'<a href="/ad/{n}">광고 {n}</a> ' for n in range(int(path[7:])))
+    if path.startswith("/new-ads?"):
+        menu = "".join(f'<a href="/menu/{n}">메뉴 {n}</a> ' for n in range(1, 31))
+        return NEW_ADS.format(menu=menu, links=path[9:])
+    if path.startswith("/ads"):
+        return ADS_JS.replace("RENAMED", "true" if "renamed" in path else "false")
+    if path.startswith("/cart?"):
+        # /cart?frame, /cart?frame-renamed, /cart?top, /cart?top-renamed
+        ads = ADS_JS.replace("RENAMED", "true" if "renamed" in path else "false")
+        ads = f'<iframe src="/ads?{path[6:]}"></iframe>' if "frame" in path else ads
+        return CART.format(menu="".join(f'<a href="/menu/{n}">메뉴 {n}</a> ' for n in range(1, 41)), ads=ads)
     pages = {
         "/": HOME,
         "/orders": "<h1>주문 3건</h1>",
         "/popup": "<h1>새 창입니다</h1><button onclick='window.close()'>닫기</button>",
         "/robot": "<h1>로봇이 아닙니다</h1><button>확인</button>",
+        "/trains": TRAINS,
+        "/form": FORM,
+        "/address": ADDRESS,
+        "/copy": COPY,
+        "/known": KNOWN,
+        "/shelf": SHELF,
     }
     return pages.get(path, "<h1>기타</h1>")
 
 
+class Seen(list):
+    """받은 요청. logged_in 에는 로그인 쿠키가 실려 온 것만 '호스트 경로' 로 남긴다."""
+
+    def __init__(self):
+        super().__init__()
+        self.logged_in = []
+
+
 @pytest.fixture
 def shop(tmp_path, monkeypatch):
-    """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다."""
+    """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다.
+
+    /login 에 보내면 로그인 쿠키를 준다. page_for 가 '=> 주소' 를 돌려주면 그 주소로 돌려보낸다.
+    """
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "shop.example")])
     now = datetime.datetime.now(datetime.UTC)
@@ -99,15 +232,22 @@ def shop(tmp_path, monkeypatch):
         )
         + cert.public_bytes(serialization.Encoding.PEM)
     )
-    seen = []
+    seen = Seen()
 
     class Handler(BaseHTTPRequestHandler):
         def answer(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
             if self.path != "/favicon.ico":
                 seen.append(f"{self.command} {self.path}")
+                if "login=" in self.headers.get("Cookie", ""):
+                    seen.logged_in.append(f"{self.headers['Host'].split(':')[0]} {self.path}")
             html = page_for(self.command, self.path, parse_qs(body))
-            self.send_response(200)
+            moved = html.startswith("=> ")
+            self.send_response(302 if moved else 200)
+            if moved:
+                self.send_header("Location", html.removeprefix("=> "))
+            if (self.command, self.path) == ("POST", "/login"):
+                self.send_header("Set-Cookie", LOGIN_COOKIE)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(f"<!doctype html><title>가게</title>{html}".encode())
@@ -209,6 +349,242 @@ async def test_visit_lists_only_what_can_be_used(browser, shop):
                      f"link '주문 내역' -> {url}/orders", "button '더 보기'"):
         assert expected in listed
     assert "숨은 버튼" not in listed and "hidden-token" not in json.dumps(page)
+
+
+async def test_what_a_press_opened_is_listed_first(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    assert len(page["elements"]) == 80 and "new_elements" not in page
+    page = await browser.act(("click", "역 고르기", {}))
+    assert browser.ref("부산") == 60 and page["new_elements"] == 60
+    assert browser.ref("역 고르기") == 62 and len(page["elements"]) == 80
+    # 한 번 더 읽어도 뒤로 밀리지 않는다.
+    page = await browser.call("browser_look")
+    assert page["new_elements"] == 60 and browser.ref("부산") == 60
+    page = await browser.act(("click", "부산", {}))
+    assert page["elements"][0].startswith("[1] field '출발역' 값 '부산'") and page["new_elements"] == 0
+    assert not any("'역 1'" in line for line in page["elements"])
+
+
+async def test_what_typing_brought_is_listed_first(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    page = await browser.act(("fill", "역 검색", {"text": "부"}))
+    assert page["elements"][:2] == ["[1] button '부산역'", "[2] button '부전역'"]
+    assert page["new_elements"] == 2 and "field '역 검색' 값 '부'" in "\n".join(page["elements"])
+
+
+async def test_what_a_page_draws_again_is_not_new(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    page = await browser.act(("click", "다시 그리기", {}))
+    assert page["new_elements"] == 1 and page["elements"][0] == "[1] button '새 버튼'"
+    assert browser.ref("출발역") == 2
+
+
+@pytest.mark.parametrize("ads", ["frame", "frame-renamed", "top", "top-renamed"])
+async def test_changing_ads_do_not_push_out_what_was_there(browser, shop, ads):
+    await browser.call("browser_visit", url=f"{shop[0]}/cart?{ads}")
+    for _ in range(3):
+        assert browser.ref("수량") == 41 and browser.ref("결제하기") == 42
+        await browser.call("browser_look")
+    # 광고의 이름이 바뀌어도 누른 뒤에 생긴 버튼이 먼저고, 원래 있던 칸과 버튼도 남는다.
+    page = await browser.act(("click", "색 고르기", {}))
+    assert page["elements"][:2] == ["[1] button '파랑'", "[2] button '빨강'"]
+    assert (page["new_elements"] == 2) is (ads != "top-renamed")
+    for name in ("수량", "결제하기", "색 고르기", "주소 찾기"):
+        assert browser.ref(name) <= 80
+
+
+@pytest.mark.parametrize("links", [90, 60, 40])
+async def test_ads_in_a_new_frame_do_not_push_out_what_a_press_brought(browser, shop, links):
+    await browser.call("browser_visit", url=f"{shop[0]}/new-ads?{links}")
+    page = await browser.act(("click", "옵션", {}))
+    assert page["elements"][:2] == ["[1] field '문구' (비어 있음)", "[2] button '결제하기'"]
+    page = await browser.act(("fill", "문구", {"text": "축하해"}))
+    assert any("광고" in line for line in page["elements"]) and page["new_elements"] == 0
+    assert page["elements"][:2] == ["[1] field '문구' 값 '축하해'", "[2] button '결제하기'"]
+    for name in ("장바구니", "수량", "옵션"):
+        assert browser.ref(name) <= 35
+
+
+async def test_buttons_a_press_brought_stay_ahead_of_later_links(browser, shop):
+    """맨 위 페이지에 나중에 생긴 링크 90개도 앞에서 생긴 버튼을 밀어내지 않는다."""
+    await browser.call("browser_visit", url=f"{shop[0]}/new-ads?0")
+    await browser.act(("click", "옵션", {}))
+    await browser.sessions._sessions["conv_test"].page.evaluate(
+        "again = () => { document.getElementById('ads').innerHTML = '<a href=/p>상품</a> '.repeat(90); }"
+    )
+    page = await browser.act(("fill", "문구", {"text": "축하해"}))
+    assert browser.ref("결제하기") == 2 and page["elements"][2].startswith("[3] link '상품'")
+
+
+async def test_what_was_there_keeps_its_place_when_much_is_added(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/shelf")
+    assert browser.ref("장바구니") == 32
+    page = await browser.act(("fill", "수량", {"text": "2"}))
+    assert page["new_elements"] == 78 and browser.ref("수량") == 79 and browser.ref("장바구니") == 80
+
+
+async def test_a_frame_that_a_press_opened_is_listed_first(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/cart?frame-renamed")
+    page = await browser.act(("click", "주소 찾기", {}))
+    street = "도로명 (shop.example)"
+    assert browser.ref(street) == 1 and browser.ref("결제하기") <= 80
+    page = await browser.act(("fill", street, {"text": "세종대로"}))
+    assert page["new_elements"] == 1 and browser.ref("세종대로 1 (shop.example)") == 1
+
+
+async def test_a_new_page_is_listed_in_its_own_order(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/copy")
+    await browser.act(("fill", "주문자", {"text": "부산"}))
+    page = await browser.act(("click", "다음", {}))
+    assert "new_elements" not in page and page["elements"] == ["[1] field '보내는 분' 값 '부산'"]
+
+
+async def test_what_is_left_out_is_counted_and_can_be_found(browser, shop):
+    url, _ = shop
+    page = await browser.call("browser_visit", url=f"{url}/trains")
+    assert "14개 더 있습니다 (link 14)" in page["more_elements"] and "find" in page["more_elements"]
+    page = await browser.call("browser_look", find="메뉴 90")
+    assert page["found"] == 1 and page["elements"][0] == f"[1] link '메뉴 90' -> {url}/menu/90"
+    # 찾은 것 뒤에는 전처럼 이어져 칸과 버튼을 한 번에 쓸 수 있다.
+    assert browser.ref("출발역") == 2 and len(page["elements"]) == 80
+    assert await browser.risk(("click", "메뉴 90", {})) is RiskLevel.LOW
+    page = await browser.call("browser_look", find="field")
+    assert page["found"] == 2 and browser.ref("역 검색") == 2
+    page = await browser.call("browser_look", find="없는 이름")
+    assert page["found"] == 0 and browser.ref("출발역") == 1
+    for find in ("가" * 101, 3):
+        with pytest.raises(ToolError, match="find"):
+            await browser.tools["browser_look"].handler({"find": find})
+    page = await browser.call("browser_visit", url=f"{url}/form")
+    years = next(line for line in page["elements"] if "태어난 해" in line)
+    assert "more_elements" not in page and years.endswith("1988, 1989 외 20개 값 '1950'")
+    page = await browser.call("browser_look", find="2009")
+    assert page["found"] == 1 and page["elements"][0].startswith("[1] select '태어난 해' 선택지: 2009, 1950,")
+
+
+async def test_values_are_listed_except_passwords_and_cards(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/form")
+    listed = [line.split(" ", 1)[1] for line in page["elements"]]
+    assert "field '이름' 값 '김민준'" in listed and "field '빈칸' (비어 있음)" in listed
+    assert f"field '남길 말' 값 '{'가' * 80}…'" in listed
+    hidden = "(채워져 있음, 값은 숨김)"
+    for name in ("password '비번'", "field '보이는 비밀번호'", "field '점으로 보이는 칸'", "field 'a1'",
+                 "field 'a2'", "field '번호'", "field '뒷자리'", "field '알 수 없는 칸'"):
+        assert f"{name} {hidden}" in listed
+    assert f"select '유효기간' 선택지: 07월, 08월 {hidden}" in listed
+    for secret in ("pw-secret", "4111", "2222", "5555", "737", "3782"):
+        assert secret not in json.dumps(page, ensure_ascii=False)
+
+
+async def test_a_field_filled_from_the_vault_never_shows_its_value(browser, shop, monkeypatch):
+    # 짧은 값은 본문에서 가리지 않으므로 칸을 기억해 둔다. 로그인에 실패해 다시 그린 폼에도 남는다.
+    def failed(method, path, form, answer=page_for):
+        if method == "POST":
+            return HOME.replace('name="id"', f'name="id" value="{form["id"][0]}" title="틀렸습니다"')
+        return answer(method, path, form)
+
+    monkeypatch.setitem(globals(), "page_for", failed)
+    await browser.call("browser_visit", url=shop[0])
+    item = await browser.vault.add(
+        VaultItemCreate(
+            kind="login",
+            label="시험 가게",
+            domains=["shop.example"],
+            fields={"username": "kim", "password": PASSWORD},
+        )
+    )
+    for steps in (login_steps(item, click=False), login_steps(item)):
+        page = await browser.act(*steps)
+        assert "[1] field '아이디' (채워져 있음, 값은 숨김)" in page["elements"]
+        assert "kim" not in json.dumps(page) and PASSWORD not in json.dumps(page, ensure_ascii=False)
+
+
+async def test_a_vault_value_the_page_copied_is_not_listed(browser, shop):
+    """페이지가 다른 칸이나 다음 페이지에 옮겨 적어도 알리지 않는다. 본문에서 가리지 않는 짧은 이름과 우편번호로 본다."""
+    await browser.call("browser_visit", url=f"{shop[0]}/copy")
+    item = await browser.vault.add(
+        VaultItemCreate(
+            kind="address", label="집", domains=["shop.example"], fields={"name": "이서연", "line1": "서울 1", "postal_code": "06234"},
+        )
+    )
+    vault = {"item_id": item.id, "item_label": item.label}
+    hidden = "(채워져 있음, 값은 숨김)"
+    for field in ("name", "postal_code"):
+        await browser.act(("fill", "받는 사람", {"text": "홍길동"}), ("fill", "메모", {"text": "문 앞"}))
+        await browser.act(("fill_vault", "주문자", {**vault, "field": field}))
+        page = await browser.act(("click", "주문자와 같음", {}))
+        assert page["elements"][:4] == [
+            f"[1] field '주문자' {hidden}",
+            f"[2] field '받는 사람' {hidden}",
+            "[3] field '메모' 값 '문 앞'",
+            "[4] toggle '선물' (꺼짐)",
+        ]
+    page = await browser.act(("click", "다음", {}))
+    assert page["elements"] == [f"[1] field '보내는 분' {hidden}"]
+
+
+async def test_a_number_is_known_only_where_it_was_written(browser, shop):
+    """비서가 적은 번호를 다른 칸의 값과 견주어 볼트 값을 알아낼 수 없다. 고른 버튼의 이름은 이미 아는 글이다."""
+    await browser.call("browser_visit", url=f"{shop[0]}/copy")
+    item = await browser.vault.add(
+        VaultItemCreate(
+            kind="address",
+            label="집",
+            domains=["shop.example"],
+            fields={"name": "이서연", "line1": "서울 1", "postal_code": "06234"},
+        )
+    )
+    page = await browser.act(
+        ("fill_vault", "주문자", {"item_id": item.id, "item_label": item.label, "field": "postal_code"}),
+        ("fill", "메모", {"text": "06234"}),
+        ("select", "고를 달", {"text": "02"}),
+        ("click", "주문자와 같음", {}),
+    )
+    listed = "\n".join(page["elements"])
+    assert listed.count("06234") == 1 and "field '메모' 값 '06234'" in listed
+    assert "select '고를 달' 선택지: 01, 02 값 '02'" in listed
+    page = await browser.act(("click", "김민준", {}))
+    assert page["elements"][1] == "[2] field '받는 사람' 값 '김민준'"
+
+
+async def test_guessing_in_one_field_does_not_reveal_another(browser, shop):
+    """한 칸에 여러 이름을 차례로 적어도 마지막 것만 아는 글로 친다."""
+    await browser.call("browser_visit", url=f"{shop[0]}/copy")
+    item = await browser.vault.add(
+        VaultItemCreate(kind="address", label="집", domains=["shop.example"], fields={"name": "이서연", "line1": "서울 1"})
+    )
+    vault = {"item_id": item.id, "item_label": item.label, "field": "name"}
+    page = await browser.act(
+        ("fill_vault", "주문자", vault),
+        *(("fill", "메모", {"text": name}) for name in ("김민준", "이서연", "박서준")),
+        ("click", "주문자와 같음", {}),
+    )
+    assert page["elements"][:3] == [
+        "[1] field '주문자' (채워져 있음, 값은 숨김)",
+        "[2] field '받는 사람' (채워져 있음, 값은 숨김)",
+        "[3] field '메모' 값 '박서준'",
+    ]
+
+
+async def test_fields_with_a_secret_name_or_a_long_number_are_not_listed(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/known")
+    listed = [line.split(" ", 1)[1] for line in page["elements"]]
+    for name in SECRETS:
+        assert f"field '{name}' (채워져 있음, 값은 숨김)" in listed
+    for name, value in PLAIN.items():
+        assert f"field '{name}' 값 '{value}'" in listed
+    assert [line.endswith("(채워져 있음, 값은 숨김)") for line in listed if line.startswith("select")] == [True, True]
+
+
+async def test_a_field_that_only_opens_a_list_is_pressed_not_typed(browser, shop):
+    page = await browser.call("browser_visit", url=f"{shop[0]}/trains")
+    assert page["elements"][0].startswith("[1] field '출발역' 값 '서울' (글을 적을 수 없고 click")
+    with pytest.raises(ToolError, match="click"):
+        await browser.risk(("fill", "출발역", {"text": "부산"}))
+    with pytest.raises(ToolError, match="할 수 없습니다"):
+        await browser.risk(("click", "역 검색", {}))
+    assert await browser.risk(("click", "출발역", {})) is RiskLevel.HIGH
+    assert (await browser.act(("click", "출발역", {})))["new_elements"] == 60
 
 
 async def test_risk_follows_the_element_not_the_model(browser, shop):

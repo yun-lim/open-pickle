@@ -351,10 +351,10 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
   - `MEDIUM` → `warning`, `LOW` → `inkSecondary`.
 - **요약**: `approval.summary`, 17sp/24 600, `ink`.
 - **2열 리스트**: 배경 박스 없음. 첫 행 `도구` → `approval.toolName`(mono 13sp). 이후 `approval.arguments.forEach { (key, value) }` 한 행씩: 키 62dp 열(12sp 500 `inkSecondary`), 값 `ink` 14sp `overflow-wrap:anywhere` 줄바꿈. **인자는 전부 표시(누락 금지)**.
-- **만료 행**: 구분선 `hairlineSoft` 아래 한 줄. `mm:ss 남음` 13sp 600 tabular("04:41 남음") · `·` `minor` · `HH:mm 만료` 12sp 400 tabular `inkTertiary`. 기존 1초 틱(`now`)과 `expiresAt` 파싱으로 계산, 파싱 불가 → `RefreshRequired` 상태 줄로 대체(기존 `approvalAvailability` 로직 그대로).
+- **만료 행**: 구분선 `hairlineSoft` 아래 한 줄. `mm:ss 남음` 13sp 600 tabular("04:41 남음") · `·` `minor` · `HH:mm 만료` 12sp 400 tabular `inkTertiary`. 두 시간 넘게 남았으면 "11시간 58분 남음", 다음 날이면 "내일 07:38 만료". 기존 1초 틱(`now`)과 `expiresAt` 파싱으로 계산, 파싱 불가 → `RefreshRequired` 상태 줄로 대체(기존 `approvalAvailability` 로직 그대로).
 - **상태 줄** (`when (availability)`, 만료 행 자리에 표시 — 문구·조건 100% 동일):
   - `Submitting` → "처리 중…" (`inkSecondary`)
-  - `Expired` → "만료된 승인 요청입니다." (`danger`)
+  - `Expired` → "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요" (`danger`)
   - `RefreshRequired` → "대기 목록을 확인한 뒤 처리할 수 있습니다." (`warning`)
   - `Actionable` → 상태 줄 없음(만료 행만)
 - **액션**: `Row(gap 8dp, margin-top 10dp)`, 둘 다 높이 46dp(터치 48dp), r12dp, `labelLarge` 14/600, `enabled = availability == Actionable`.
@@ -435,7 +435,7 @@ v2의 회색 채움 카드 → v3는 **1dp 헤어라인 카드**(canvas, r18, �
 - 제목 `titleLarge` 20/28 600 `ink`. 설명 13sp/19 `inkSecondary`, 위 4dp.
 - 필드: 라벨 12sp/500 `inkSecondary`(위 5dp) → 박스 44dp, r12, `1dp hairline`(`#E8E8EC`, 다크 `#26262A`), 좌우 13dp, 14.5→14sp `ink`. 포커스 시 1dp `ink`로만(굵어지지 않음). 힌트 12sp/16 `inkTertiary`, 위 6dp. `isError`는 보더·힌트를 `danger`로(기존 조건 그대로).
 - 하단 액션 바: `Row(gap 8dp, margin-top 14dp)` — 왼쪽 보조 버튼(`surfaceSubtle` + `ink`), 오른쪽 주 버튼(`cta` + `onCta`). 높이 46dp, r12dp. 보조 : 주 = 1 : 1.45(또는 전체 폭 보조).
-- 바깥 탭·Back 닫힘. 저장/볼트 전송 중에는 `dismissOnBackPress=false, dismissOnClickOutside=false`.
+- 바깥 탭·Back 닫힘. 저장/볼트 전송 중에는 `dismissOnBackPress=false, dismissOnClickOutside=false`. 알림을 눌렀을 때 닫지 않을 시트는 `unsaved` 로 알린다(§6.12).
 - 지우기처럼 되돌릴 수 없는 일의 확인(`SheetConfirm`)은 하단 액션 바 자리에서 묻는다: 질문 `bodyMedium` + "그만두기" / "지우기". 본문이 길어도 스크롤하지 않고 보인다. Back 은 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로, 묻기 시작하거나 끝나 버튼이 바뀐 뒤 0.6초 동안은 그 줄의 터치를 무시한다.
 - 명시 표면색: 라이트 시트 = `#FFFFFF`(= canvas), 다크 시트 = `#161618`.
 
@@ -555,6 +555,8 @@ cgv-main                              지우기    16/24 600 · 오른쪽은 글
 - 날짜가 바뀌는 곳에 가운데 정렬 날짜 줄: `labelMedium` 12sp `inkTertiary`, 위 18dp, "12월 27일 일요일". 올해가 아니면 "2025년 12월 31일 수요일". 이 기기의 시간대를 따른다.
 - 알림을 누르면 채팅이 열리고 알림과 `task_id` 가 같은 답으로 간다. 최근 글에 없으면 앞의 글을 4번까지 더 불러와 찾고, 그래도 없으면 보던 자리에 둔다.
 - 예약 알림과 답변은 종류끼리 묶고, 묶음을 누르면 가장 최근 답으로 간다. 승인과 직접 확인은 묶지 않는다. 채팅만 열려도 카드로 보인다.
+- 승인 알림을 누르면 그 승인의 카드로 간다. 앱이 뒤에 있는 동안 온 카드는 앱을 열 때 한꺼번에 보고, 알림을 누르지 않고 열었으면 첫 카드로 간다.
+- 답, 승인, 직접 확인 알림을 누르면 열려 있던 설정·목록 시트, 첨부 시트, 크게 보던 사진을 닫는다. 저장하는 중이거나 쓰던 글이 있는 시트와 넘겨받은 화면은 닫지 않는다. 채팅은 그 아래에서 답으로 가 있어, 닫으면 바로 보인다.
 
 ### 6.13 기록 읽기
 
@@ -612,7 +614,7 @@ cgv-main                              지우기    16/24 600 · 오른쪽은 글
 | 5 | **전송 거절(Rejected) vs 전송 미확인(Unconfirmed) 구분** | `ChatDeliveryIssue`, `chatExplicitlyRejected` 분류 | 말풍선 태그 "전송되지 않음"(danger)/"전송 미확인"(warning) + 복구 카드 문구 그대로 |
 | 6 | **자동 재전송 금지**, 사용자 터치로만 재시도 | `FailedChatDraft`, `clientMessageId` | 복구 카드의 "삭제" / "재시도"(같은 `client_message_id` 재사용, 전송 중 비활성). 전송 실패해도 입력은 잠그지 않는다(#37) |
 | 7 | 승인 카드의 **위험도·요약·도구·인자·만료** 항상 표시 | `ApprovalCard()`: `approval.risk`, `summary`, `toolName`, `arguments`, `expiresAt` | 헤더("승인 필요" + `위험도 HIGH`)·요약·2열 리스트(도구 + 모든 인자)·만료 행(`mm:ss 남음` + `HH:mm 만료`). 항목 누락 없음 |
-| 8 | 승인 상태 4종 문구·조건 | `ApprovalAvailability`: Submitting "처리 중…", Expired "만료된 승인 요청입니다.", RefreshRequired "대기 목록을 확인한 뒤 처리할 수 있습니다.", Actionable | §6.3 상태 줄, 문구 그대로. 버튼은 `Actionable`일 때만 활성 |
+| 8 | 승인 상태 4종 문구·조건 | `ApprovalAvailability`: Submitting "처리 중…", Expired "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요", RefreshRequired "대기 목록을 확인한 뒤 처리할 수 있습니다.", Actionable | §6.3 상태 줄, 문구 그대로. 버튼은 `Actionable`일 때만 활성 |
 | 9 | 승인 결정 로직 불변 | `decide()` 최신 승인 대조, `decidingIds`, 결과 문구("승인 기록됨 · 도구 실행 결과는 별도 확인" 등) | 그대로. 버튼 표현만 변경(거절 → 승인 순서 유지) |
 | 10 | 만료 시각은 서버 `expires_at` 기준, 만료 후 결정 불가 | `approvalAvailability(now)`, `resolveApprovalExpiry` | 1초 틱(`now`) 카운트다운. 만료 시 Expired 상태 + 버튼 비활성. 새 결정 경로 없음 |
 | 11 | 연결 상태 문구 정직성 | "실시간 연결 중…", "연결 끊김 · N초 후 재연결", "연결할 수 없음 · 런타임 연결 설정을 확인하세요", "실시간 연결됨 · 승인 확인 중…", "실시간 연결됨 · 승인 목록 확인 실패", "실시간 연결됨" | 정상 = 6px 점(`contentDescription "실시간 연결됨"`), 비정상 = §6.2 얇은 상태 줄에 문구 그대로. "다시 연결"(`canRetryNow`) 유지 |
