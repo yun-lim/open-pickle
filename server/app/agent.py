@@ -349,6 +349,8 @@ async def _run_tool(
     if card is not None:
         risk = raise_risk(risk, card.risk)
         tool = replace(tool, describe=lambda _: card.summary)
+        if card.plain is not None:
+            tool = replace(tool, plain=lambda _: card.plain)
     # 같은 툴이라도 인자에 따라 다르고, 실행한 뒤에는 화면이 바뀌어 다시 판단할 수 없다.
     changes = changes_something(tool, risk)
     if call.name in finished and changes:

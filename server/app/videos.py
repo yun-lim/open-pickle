@@ -30,7 +30,7 @@ from .media import ONLY_IN_CHAT, Made, MediaFailed, photo_of, text_in, title_in
 from .router import ToolSpec
 from .store import Store
 from .tools.memory import DISPLAY_ZONE
-from .tools.registry import Tool, ToolError
+from .tools.registry import Line, Plain, Tool, ToolError
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,25 @@ class VideoMaker:
         if order.photo is not None:
             parts.append(f"AWS 로 보낼 사진: {(await photo_of(self._store, order.photo)).name}")
         return " · ".join(parts)
+
+    async def plain(self, arguments: dict[str, Any]) -> Plain:
+        order = _order(arguments)
+        lines = [
+            Line("영상", order.title, ("title",)),
+            Line("금액", f"약 ${order.usd:.2f}"),
+            Line("길이", f"{order.seconds}초", ("seconds",)),
+            Line("화질", order.quality, ("quality",)),
+        ]
+        if order.ratio is not None:
+            lines.append(Line("비율", order.ratio, ("ratio",)))
+        sent = "설명이"
+        if order.photo is not None:
+            sent = "설명과 사진이"
+            photo = await photo_of(self._store, order.photo)
+            lines.append(Line("첫 장면", photo.name, ("file_id",)))
+            lines.append(Line("사진 ID", order.photo, aside=True))
+        lines.append(Line("설명", order.prompt, ("prompt",), long=True))
+        return Plain(("돈이 듦", f"{sent} 내 AWS 로 나감"), tuple(lines))
 
     async def check(self, arguments: dict[str, Any]) -> None:
         """승인을 묻기 전에 할 수 있는 부탁인지 본다."""
@@ -416,6 +435,7 @@ class VideoMaker:
             optional=True,
             check=self.check,
             describe=self.describe,
+            plain=self.plain,
         )
         return [create, self.receive_tool()]
 
