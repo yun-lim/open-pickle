@@ -829,6 +829,8 @@ def test_an_old_note_is_not_shown_to_a_new_guest_without_asking(connected, googl
     ]
     cleared = card(connected, "calendar_update_event", **change, description="").summary
     assert "없어지는 설명: 지수에게는 아직 말 안 함\n참석자에게 보이는 설명: 없음" in cleared
+    longer = card(connected, "calendar_update_event", **change, description="지수에게는 아직 말 안 함. 3층").summary
+    assert "없어지는 설명" not in longer and "보이는 설명: 지수에게는 아직 말 안 함. 3층" in longer
     run(connected, "calendar_update_event", **change, description="")
     assert google.events[ACCOUNT][event_id]["description"] == ""
 

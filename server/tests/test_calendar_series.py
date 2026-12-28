@@ -805,6 +805,24 @@ def test_mail_sent_before_going_back_is_told(connected, google):
     assert google.mailed == [[JISU["email"]]] * 2 and days(google, "2037-02-01") == BEFORE
 
 
+def test_a_note_on_one_edited_day_is_asked_about_before_inviting_to_the_series(connected, google):
+    """전체에 초대하면 한 회차에만 적은 메모도 상대에게 보일 수 있다."""
+    series = weekly(google)
+    day = one(series, "01-12")
+    run(connected, "calendar_update_event", **day, scope="this", description="지수 평가 이야기")
+    change = {**one(series, "01-19"), "attendees": ["지수 <jisu@example.com>"]}
+    reason = refused(connected, "calendar_update_event", **change, scope="all")
+    assert "따로 고친 회차에 적힌 설명도 상대에게 보일 수 있습니다: 지수 평가 이야기" in reason
+    shown = card(connected, "calendar_update_event", **change, scope="all", share_description=True)
+    assert "따로 고친 회차의 설명도 보일 수 있음: 지수 평가 이야기" in shown.summary
+    # 이번부터면 앞의 회차에는 초대하지 않고, 초대하지 않으면 새로 보이는 것이 없다.
+    alone = {**one(series, "01-19"), "new_title": "팀 회의", "scope": "all"}
+    for quiet in ({**change, "scope": "following"}, alone):
+        assert "보일 수 있" not in card(connected, "calendar_update_event", **quiet).summary
+    run(connected, "calendar_update_event", **day, scope="this", description="")
+    assert "보일 수 있" not in card(connected, "calendar_update_event", **change, scope="all").summary
+
+
 def test_guests_are_not_mailed_when_the_user_says_so(connected, google):
     series = weekly(google, attendees=[JISU])
     change = {**one(series, "01-19"), **MOVE, "notify_guests": False}

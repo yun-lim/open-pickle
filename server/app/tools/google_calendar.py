@@ -107,6 +107,10 @@ GUESTS_WILL_SEE = (
     "보면 곤란할 수 있으면 툴을 부르지 말고, 그대로 보일지 지울지 사용자에게 먼저 물어보세요. 묻지 않고 지우면 사용자의 메모가 "
     "사라집니다. 보여도 되면 share_description=true, 바꾸거나 지우기로 했으면 description 에 새 글이나 빈 글을 적으세요"
 )
+GUESTS_MAY_SEE = (
+    "따로 고친 회차에 적힌 설명도 상대에게 보일 수 있습니다: {}. 그대로 보여도 되는지 사용자에게 먼저 물어보세요. 보여도 되면 "
+    "share_description=true, 아니면 그 회차의 설명부터 scope=this 로 지우세요"
+)
 NOT_YOURS = (
     "다른 사람이 초대한 일정이라 만든 사람만 바꿀 수 있습니다. 여기서는 내 알림(reminder_minutes)만 바꾸거나, 이 회차나 전체를 내 "
     "캘린더에서 지울 수 있습니다"
@@ -1250,7 +1254,7 @@ def _series_update(
         lines.append(f"지운 회차는 계속 빼 둠: {_days(map(one.seen, skipping))}")
     if forgotten:
         lines.append(f"지웠던 {_days(map(one.seen, forgotten))}는 새 규칙과 날이 달라 반영하지 않음")
-    lines += _about_text(arguments, one.event, fields, guests)
+    lines += _about_text(arguments, one.event, fields, guests, [changed[m] for m in sorted(kept)])
 
     plan = Plan(
         lines,
@@ -1366,9 +1370,16 @@ def _ended(one: Repeating) -> dict[str, Any]:
 
 
 def _about_text(
-    arguments: dict[str, Any], event: dict[str, Any], fields: dict[str, Any], guests: list[Guest]
+    arguments: dict[str, Any],
+    event: dict[str, Any],
+    fields: dict[str, Any],
+    guests: list[Guest],
+    edited: Iterable[dict[str, Any]] = (),
 ) -> list[str]:
-    """없어지는 설명과, 이번에 참석자에게 새로 보이는 설명. 원래 있던 메모를 보여도 되는지는 모델이 먼저 확인하게 한다."""
+    """없어지는 설명과, 이번에 참석자에게 새로 보이는 설명. 원래 있던 메모를 보여도 되는지는 모델이 먼저 확인하게 한다.
+
+    edited 는 함께 초대되는, 따로 고친 회차.
+    """
 
     def shown(text: str) -> str:
         more = f"… (모두 {len(text)}자)" if len(text) > DESCRIPTION_CLIP else ""
@@ -1376,14 +1387,21 @@ def _about_text(
 
     old = (event.get("description") or "").strip()
     text = fields.get("description", old)
-    lines = [f"없어지는 설명: {shown(old)}"] if old and text != old else []
+    lines = [f"없어지는 설명: {shown(old)}"] if old not in text else []
     invites = any(guest.new for guest in guests)
     if all(guest.gone for guest in guests) or not (invites or "description" in fields):
         return lines
-    if text and "description" not in fields and arguments.get("share_description") is not True:
-        raise ToolError(GUESTS_WILL_SEE)
+    apart = {(one.get("description") or "").strip() for one in edited if invites} - {"", old}
+    notes = " / ".join(map(shown, sorted(apart)))
+    if arguments.get("share_description") is not True:
+        if text and "description" not in fields:
+            raise ToolError(GUESTS_WILL_SEE)
+        if notes:
+            raise ToolError(GUESTS_MAY_SEE.format(notes))
     if text or lines:
         lines.append(f"참석자에게 보이는 설명: {shown(text) or '없음'}")
+    if notes:
+        lines.append(f"따로 고친 회차의 설명도 보일 수 있음: {notes}")
     return lines
 
 
