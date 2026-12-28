@@ -12,17 +12,18 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from functools import partial
 from typing import Any
 
 from . import schemas as s
-from .agent import CREATE_IMAGE
+from .agent import CREATE_IMAGE, WRITE_ON_IMAGE
 from .aws import Aws, AwsError, AwsUnreachable
 from .config import Settings
 from .events import utcnow
 from .files import FileRecord, FileRejected, image_part, read_upload
 from .jobs import BackgroundJobs, Job, job_origin
+from .lettering import PARAMETERS, PLAIN, Draw, Lettering, lettering_in, put_text, without_text
 from .router import ToolSpec
 from .store import Store, new_id
 from .tools.memory import DISPLAY_ZONE
@@ -45,6 +46,12 @@ SIZES = {
     "9:16": (768, 1344),
 }
 PROMPT_MAX_CHARS = 6_000
+# 서버가 글자를 얹을 자리를 비워 두게 한다.
+ROOM_FOR_TEXT = {"top": "upper third", "center": "middle", "bottom": "lower third"}
+NO_WRITING = (
+    "\nThe {place} of the picture is plain, uncluttered background. "
+    "There is no writing anywhere in the picture."
+)
 TITLE_MAX_CHARS = 60
 # FLUX.2 [klein] 이 한 번에 참고하는 사진 수
 MAX_PHOTOS = 4
@@ -75,6 +82,15 @@ class ImageFailed(Exception):
     """그림을 받지 못했다. 메시지는 사용자에게 그대로 보여 준다."""
 
 
+@dataclass(frozen=True)
+class Drawn:
+    file: FileRecord
+    # 글자를 얹었으면 그 전의 그림. 사용자에게는 보이지 않고, 글자나 그림을 고칠 때 쓴다.
+    plain: FileRecord | None = None
+    # 답에 덧붙일 말
+    note: str = ""
+
+
 def media_rule(said: str, linked: bool, here: bool) -> str:
     """그림과 영상을 부탁받았을 때 할 말. linked 는 서버에 연결했는지, here 는 지금 쓸 수 있는지이다.
 
@@ -87,13 +103,20 @@ def media_rule(said: str, linked: bool, here: bool) -> str:
     return NO_VIDEO if here else f"{ONLY_IN_CHAT} {NO_VIDEO}"
 
 
-def image_report(title: str, failure: str = "") -> str:
-    return f"{title}을 만들지 못했습니다.\n\n{failure}" if failure else f"{title}을 만들었습니다."
+def image_report(title: str, why: str, failed: bool) -> str:
+    report = f"{title}을 만들지 못했습니다." if failed else f"{title}을 만들었습니다."
+    return f"{report}\n\n{why}" if why else report
 
 
-def image_record(file: s.FileInfo) -> str:
+def image_record(drawn: Drawn) -> str:
     """대화에 남길 툴 기록. 다음 답에서 이 그림을 다시 보거나 고칠 수 있게 file_id 를 적는다."""
-    return f"{CREATE_IMAGE}: 다 그려 대화에 붙였습니다: {file.id}: {file.name}"
+    record = f"{CREATE_IMAGE}: 다 그려 대화에 붙였습니다: {drawn.file.id}: {drawn.file.name}"
+    if drawn.plain is None:
+        return record
+    return (
+        f"{record}. 글자를 넣기 전 그림은 {drawn.plain.id} 이다. 글자를 고칠 때는 {WRITE_ON_IMAGE} 에, 그림을 고칠 "
+        f"때는 {CREATE_IMAGE} 에 이것을 넣는다"
+    )
 
 
 def _text(arguments: dict[str, Any], name: str, limit: int) -> str:
@@ -127,14 +150,16 @@ class ImageMaker:
         settings: Settings,
         store: Store,
         jobs: BackgroundJobs,
-        run: Callable[[Job, Callable[[], Awaitable[FileRecord]]], Awaitable[None]],
+        run: Callable[[Job, Callable[[], Awaitable[Drawn]]], Awaitable[None]],
         redact: Callable[[str], str],
+        draw_text: Draw,
     ) -> None:
         self._settings = settings
         self._store = store
         self._jobs = jobs
         self._run = run
         self._redact = redact
+        self._draw_text = draw_text
         self.aws = Aws(settings.aws_access_key_id, settings.aws_secret_access_key)
         self._warm_up = timedelta(minutes=settings.image_warm_up_minutes)
         self._keep_warm = timedelta(minutes=settings.image_keep_warm_minutes)
@@ -148,6 +173,8 @@ class ImageMaker:
         prompt = _text(arguments, "prompt", PROMPT_MAX_CHARS)
         if self._redact(title + prompt) != title + prompt:
             raise ToolError("볼트에 있는 값은 그림에 넣을 수 없습니다")
+        if lettering := lettering_in(arguments, self._redact):
+            prompt += NO_WRITING.format(place=ROOM_FOR_TEXT[lettering.position])
         body = self._request(prompt, arguments.get("ratio"), await self._photos(arguments))
         self._jobs.check_room()
         drawing_id = new_id("image")
@@ -161,7 +188,7 @@ class ImageMaker:
                     await self._store.add_audit("system", SENT, drawing_id, {})
                     job = await self._jobs.begin(
                         f"'{title}' 그림",
-                        lambda job: self._work(job, drawing_id, key, title),
+                        lambda job: self._work(job, drawing_id, key, title, lettering),
                         doing="그리는 중" if is_on else "그림 서버를 켜는 중",
                         if_canceled="그림 서버를 켠 비용은 취소해도 든다고 짧게 함께 알리세요.",
                     )
@@ -191,7 +218,7 @@ class ImageMaker:
                 raise ToolError(f"그런 파일이 없습니다: {file_id}. file_search 로 file_id 를 찾으세요")
             if file.kind != "image":
                 raise ToolError(f"사진만 고칠 수 있습니다: {file.name}")
-            photos += file.images
+            photos += without_text(file).images
         return photos
 
     def _request(self, prompt: str, ratio: object, photos: Iterable[bytes]) -> bytes:
@@ -259,12 +286,31 @@ class ImageMaker:
             until = max(until, off)
         return total
 
-    async def _work(self, job: Job, drawing_id: str, key: str, title: str) -> None:
+    async def _work(
+        self, job: Job, drawing_id: str, key: str, title: str, lettering: Lettering | None
+    ) -> None:
         """그리기를 시작하지 못하고 끝나도 AWS 에 올린 사진을 지운다."""
+
+        async def make() -> Drawn:
+            picture = await self._draw(drawing_id, key, title)
+            return await self._letter(picture, title, lettering) if lettering else Drawn(picture)
+
         try:
-            await self._run(job, partial(self._draw, drawing_id, key, title))
+            await self._run(job, make)
         finally:
             await self._discard(key)
+
+    async def _letter(self, picture: FileRecord, title: str, lettering: Lettering) -> Drawn:
+        """글자를 얹지 못해도 돈을 들여 그린 그림은 남긴다."""
+        try:
+            file = await put_text(
+                self._draw_text, picture, lettering, file_id=new_id("file"), title=title
+            )
+        except Exception:
+            logger.exception("could not put text on an image: %s", picture.id)
+            note = "글자를 넣지 못해 그림만 올립니다. 글자를 다시 넣어 달라고 하면 이 그림에 넣겠습니다."
+            return Drawn(picture, note=note)
+        return Drawn(file, plain=replace(picture, name=f"{title}{PLAIN}.png"))
 
     async def _discard(self, *keys: str) -> None:
         for key in keys:
@@ -331,8 +377,10 @@ class ImageMaker:
                 "그림을 새로 그리거나 사진을 고친다. 사용자가 그림, 이미지, 포스터, 배너, 로고를 만들어 달라거나 붙인 "
                 "사진을 바꿔 달라고 할 때 쓴다. 한 번에 한 장이고 뒤에서 그려 끝나면 저절로 대화에 올라오므로, 기다리거나 "
                 "다시 부르지 않는다. 설명과 file_ids 의 사진은 사용자의 AWS 로 나간다. 고치거나 이어서 바꿀 때는 그 "
-                "사진이나 앞서 만든 그림의 file_id 를 넣는다. 그림 속 글자는 틀릴 수 있고 한글은 거의 틀리므로, 글자를 "
-                "넣어 달라고 하면 그렇게 될 수 있다고 함께 알린다. 실제 사람을 속이거나 해치는 그림과 성적인 그림은 만들지 "
+                "사진이나 앞서 만든 그림의 file_id 를 넣는다. 배너, 초대장, 포스터에 넣을 글자는 text 에 적으면 서버가 한글 "
+                "글꼴로 얹어 틀리지 않는다. 글자만 고칠 때는 write_on_image 를 쓴다. 간판이나 책 표지처럼 그림 속에 "
+                "녹아든 글자를 부탁받을 때만 prompt 에 적고, 그런 글자는 틀릴 수 있고 한글은 거의 틀린다고 함께 "
+                "알린다. 실제 사람을 속이거나 해치는 그림과 성적인 그림은 만들지 "
                 "않는다.",
                 {
                     "type": "object",
@@ -341,8 +389,8 @@ class ImageMaker:
                         "prompt": {
                             "type": "string",
                             "description": "그릴 것을 묘사하는 자세한 영어 글. 짧으면 밋밋한 그림이 나오므로 매체와 화풍, "
-                            "배경, 조명, 구도, 대상마다의 색과 재질과 위치를 모두 적는다. 그림 안에 넣을 글자는 번역하지 "
-                            "말고 사용자가 쓴 그대로 큰따옴표 안에 적는다. 사진을 고칠 때는 무엇을 어떻게 바꿀지와 그대로 "
+                            "배경, 조명, 구도, 대상마다의 색과 재질과 위치를 모두 적는다. text 에 적은 글자는 "
+                            "여기에 적지 않는다. 사진을 고칠 때는 무엇을 어떻게 바꿀지와 그대로 "
                             "둘 것을 적고, 사진은 순서대로 the first image, the second image 라고 부른다",
                         },
                         "ratio": {
@@ -356,6 +404,7 @@ class ImageMaker:
                             "maxItems": MAX_PHOTOS,
                             "description": "고치거나 참고할 사진. file_ 로 시작하는 id",
                         },
+                        **PARAMETERS,
                     },
                     "required": ["title", "prompt"],
                 },
