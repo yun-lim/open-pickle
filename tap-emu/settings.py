@@ -1,6 +1,7 @@
 """Scratch: 설정 화면과 대화 내보내기, 모두 지우기를 손가락으로 끝까지 본다. drive.py 와 over.py 의 도구를 쓴다."""
 HOME = "정해 둔 때에 알아서 할 일"
-ROWS = ["알림", "스케줄", "기억", "Google 연결", "볼트", "대화", "서버 연결"]
+RULES = ["규칙"] if os.path.exists("../android/app/src/main/java/com/openpickle/app/ui/RuleSheet.kt") else []
+ROWS = ["알림", "스케줄", "기억", *RULES, "Google 연결", "볼트", "대화", "서버 연결"]
 WIPE = "^모두 지우기$"
 
 

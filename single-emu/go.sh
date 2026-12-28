@@ -6,9 +6,17 @@ ALL="chat approvals cards notices handover sheets closing race voice finish quot
 JOINED="$(python3 -c "import json;print(*[x['name'] for x in json.load(open('joined/all.json'))])")"
 # 아직 main 에 없는 기능은 그 코드가 든 커밋에서만 돌린다.
 git cat-file -e "$F:server/app/tools/browser_login.py" 2>/dev/null && ALL="$ALL logins"; git cat-file -e "$F:server/app/cards.py" 2>/dev/null && ALL="$ALL plain"
+git grep -q "직접 확인을 기다리는 일이 있습니다" "$F" -- android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt && ALL="$ALL behind"
+U=android/app/src/main/java/com/openpickle/app/ui
+has() { git grep -q "$1" "$F" -- "$2" && ALL="$ALL $3"; true; }
+has settle_unsure server/app/settling.py unsure; has IMPROVE server/app/improvements.py improve; has PageFiles server/app/tools/browser_files.py webfiles; has SEND_AGAIN server/app/tools/browser_handover.py resend
+has DoneSteps $U/LiveBubble.kt steady; has 'uploads.remove' $U/ChatScreen.kt clip
+# 규칙은 서버와 화면이 다른 PR 이라 둘 다 든 커밋에서만 돌린다.
+git cat-file -e "$F:server/app/tools/rules.py" 2>/dev/null && git cat-file -e "$F:$U/RuleSheet.kt" 2>/dev/null && ALL="$ALL rules"
 ONE=""; TWO=""
 for g in ${*:-$ALL $JOINED}; do case " $ALL " in *" $g "*) ONE="$ONE $g"; continue ;; esac; case " $JOINED " in *" $g "*) TWO="$TWO $g" ;; *) echo "없는 묶음: $g"; exit 1 ;; esac; done
-git merge-base --is-ancestor "$F" origin/main || { echo "main 에 없는 커밋: $F"; exit 1; }
+# BRANCH=1 이면 아직 main 에 없는 PR 브랜치에서 적은 묶음만 돌린다.
+[ -n "${BRANCH:-}" ] && [ $# -gt 0 ] || git merge-base --is-ancestor "$F" origin/main || { echo "main 에 없는 커밋: $F"; exit 1; }
 git merge-base --is-ancestor 14937bce "$F" || { echo "설정 화면(#198)이 없는 커밋은 이 시험으로 볼 수 없다: $F"; exit 1; }
 [ -z "$(git status --short -- android server)" ] || { echo "android 나 server 가 바뀌어 있다"; exit 1; }
 git log -1 --format='시험할 커밋: %H %s' "$F"; git log --oneline --merges -12 "$F" | cat

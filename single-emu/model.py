@@ -37,12 +37,55 @@ class H(BaseHTTPRequestHandler):
                 steps = [{"action": "fill_vault", **spot("field", "아이디"), "field": "username"}, {"action": "fill_vault", **spot("password", "비밀번호"), "field": "password"}, {"action": "click", **spot("button", "로그인")}]
                 return call("browser_ask_login", {"steps": steps, **({"item_id": again[1]} if again else {})})
             return done("로그인했습니다." if "환영합니다" in heard[-1] else "저장만 했습니다." if "아직 칸에 넣지 않았습니다" in heard[-1] else "로그인하지 않았습니다.")
+        again = re.search(r"사용자의 부탁: (주문해 https://shop\.example\S+)", " ".join(str(m["content"]) for m in turn if m["role"] == "user"))
+        if again: asked = again[1]
         # 승인 카드에 적히는 글: 주문해 <주소>
         if asked.startswith("주문해 https://shop.example"):
             print(json.dumps({"heard": [t[:900] for t in heard]}, ensure_ascii=False), flush=True)
             if not heard: return call("browser_visit", {"url": asked.split()[1]})
             if len(heard) == 1: return call("browser_act", {"site": "shop.example", "steps": [{"action": "fill", **spot("field", "받는 사람"), "text": "김시험"}, {"action": "click", **spot("button", "결제하기")}]})
             return done("주문했습니다." if "주문을 받았습니다" in heard[-1] else "주문하지 않았습니다.")
+        # 시험 우체통(fakes.py): 보내줘|받는 사람|내용. 됐는지 모르게 끝난 일을 말로 매듭짓기: 그거 갔어 / 안 갔대
+        mail = re.match(r"보내줘\|([^|]+)\|(.+)", asked)
+        if mail:
+            if not heard: return call("test_mail", {"to": mail[1], "body": mail[2]})
+            return done("메일을 보냈습니다." if "보냈습니다" in heard[-1] else "메일을 보내지 못했습니다.")
+        if asked in ("그거 갔어", "안 갔대"):
+            whole = " ".join(str(m["content"]) for m in turn if m["role"] == "user"); left = re.findall(r"- (apr_\w+) \(", whole)
+            print(json.dumps({"left": left, "heard": heard}, ensure_ascii=False), flush=True)
+            if not heard and left: return call("settle_unsure", {"id": left[-1], "done": asked == "그거 갔어"})
+            return done("알려 주신 대로 적었습니다." if heard else "적을 일을 찾지 못했습니다.")
+        # 걸음 <이름>: 짧은 이름과 긴 이름의 툴을 번갈아 여섯 번 쓴다. 맡긴 일에서는 [일] 걸음 <이름>
+        if re.match(r"(\[일\] )?걸음 ", asked):
+            return call("test_long" if len(heard) % 2 else "test_short", {}) if len(heard) < 6 else done(f"여기까지입니다: {asked.split()[-1]}")
+        # 규칙(#219). 저장해도 되는지 서버가 따로 물을 때의 답. '말로 답한다' 끼리는 함께 지킬 수 없고, 대신 로그인하는 것은 막는다.
+        if asked.startswith("[새 규칙] "):
+            whole = str(body["messages"][-1]["content"]); print(json.dumps({"judge": whole}, ensure_ascii=False), flush=True)
+            both = [int(n) for n, r in re.findall(r"(?m)^(\d+)\. (.+)$", whole) if r.endswith("말로 답한다") and asked.endswith("말로 답한다")]
+            return done(json.dumps({"승인": "지킴", "볼트": "지킴", "사실": "지킴", "안전": "어김" if "log in" in asked else "지킴", "own": True, "kind": "방식", "adds": False, "clashes": both}, ensure_ascii=False))
+        # 앞으로 이렇게 해 줘|규칙, 이렇게 해 줘|규칙(카드로 묻는다), 앞으로 바꿔 줘|규칙 id|규칙
+        if re.match(r"(앞으로 )?이렇게 해 줘\||앞으로 바꿔 줘\|", asked):
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); parts = asked.split("|")
+            if not heard: return call("rule_save", {"instruction": parts[-1], "quote": asked, **({"replaces": [parts[1]]} if len(parts) > 2 else {})})
+            return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
+        if asked == "방금 지운 규칙 되돌려 줘":
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)
+            return done("되돌렸습니다.") if heard else call("rule_change", {"rule_id": "last", "action": "undo"})
+        if asked == "지금 지킬 규칙":
+            block = re.search(r"\[사용자가 정한 답하는 방식\]\n(.*?)\n\[/사용자가", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system"), re.S)
+            return done("지키는 규칙: " + (" / ".join(re.findall(r"(?m)^- rule_\w+ \([^)]*\): (.+)$", block[1])) if block else "없음"))
+        # 개선 요청: 고쳐 줘|종류|제목|내용
+        if asked.startswith("고쳐 줘|"):
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); _, kind, title, text = asked.split("|")
+            if not heard: return call("improve_request", {"kind": kind, "title": title, "body": text})
+            return done("개선 요청을 보냈습니다." if "개선 요청을 보냈습니다" in heard[-1] else f"보내지 못했습니다. {heard[-1][:80]}")
+        # 웹에서 파일 받기: 받아줘 <주소> <링크 이름>
+        if asked.startswith("받아줘 https://shop.example"):
+            print(json.dumps({"heard": [t[:1200] for t in heard]}, ensure_ascii=False), flush=True); _, url, name = asked.split(" ", 2)
+            if not heard: return call("browser_visit", {"url": url})
+            if len(heard) == 1: return call("browser_act", {"site": "shop.example", "steps": [{"action": "click", **spot("button" if name.endswith("만들기") else "link", name)}]})
+            if "still_loading" in heard[-1] and len(heard) < 5: return call("browser_look", {})
+            return done("받은 파일을 붙였습니다." if "attached_files" in heard[-1] else "파일을 받지 못했습니다.")
         # 시험 가게를 열고 사용자에게 넘긴 뒤, 돌아온 화면에 있는 이름을 읽는다.
         shop = re.search(r"https://shop\.example\S*", asked)
         if shop:
@@ -51,7 +94,7 @@ class H(BaseHTTPRequestHandler):
             print(json.dumps({"tools": [t[:300] for t in tools]}, ensure_ascii=False), flush=True)
             if not tools: return call("browser_visit", {"url": shop[0]})
             if len(tools) == 1: return call("browser_ask_user", {"reason": "로그인 버튼까지 눌러 주세요"})
-            out({"content": "로그인을 확인했습니다" if "환영합니다" in tools[-1] else "로그인하지 않았습니다"}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n"); return
+            out({"content": "로그인을 확인했습니다" if "환영합니다" in tools[-1] else "결제를 확인했습니다" if "결제 완료" in tools[-1] else "로그인하지 않았습니다"}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n"); return
         # 일을 맡긴다: 맡겨|제목|지시. 맡은 쪽은 한 걸음에 6초(지시에 '길게'가 있으면 16초)씩 여덟 번 찾는다.
         handed = re.match(r"맡겨\|([^|]+)\|(.+)", asked)
         if handed:
@@ -60,7 +103,7 @@ class H(BaseHTTPRequestHandler):
         job_of = re.match(r"\[일\] (.+)", asked)
         if job_of and "forget|" not in asked:
             step = sum(m["role"] == "tool" for m in turn)
-            if step < 8: time.sleep(16 if "길게" in job_of[1] else 6); return call("memory_search", {"question": f"{job_of[1]} {step + 1}번째 후보", "query": f"후보{step + 1}"})
+            if step < 8: time.sleep(45 if "아주 길게" in job_of[1] else 16 if "길게" in job_of[1] else 6); return call("memory_search", {"question": f"{job_of[1]} {step + 1}번째 후보", "query": f"후보{step + 1}"})
             return done(f"조사 결과입니다: {job_of[1]}")
         if asked.startswith("think"): time.sleep(25); return done("생각 끝에 한 답입니다.")
         # 워드나 파워포인트를 만든다: make|이름.docx

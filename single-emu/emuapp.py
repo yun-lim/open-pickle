@@ -68,6 +68,9 @@ class Hold:
         if path == "/api/v1/approvals": return "approvals"
         if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
+        if path.endswith("/settle"): return "settle"
+        if path.startswith("/api/v1/rules/"): return "rule"
+        if path == "/api/v1/files/video": return "video"
         if path == "/api/v1/memories" and scope["method"] == "POST": return "memory"
         if path.endswith("/messages") and scope["method"] == "GET": return "older" if b"cursor=" in scope["query_string"] else "latest"
 
@@ -75,6 +78,7 @@ class Hold:
         name = self.name(scope) if scope["type"] in ("http", "websocket") else None
         if name is None or (b"x-drive", b"1") in scope["headers"]: return await self.inner(scope, receive, send)
 
+        if name == "video": open(os.environ["EMU_DIR"] + "/got-video", "a").write("x")  # 장면이 오기 시작했다
         async def wait():
             if name == "schedules" and os.path.exists(DELAY): await asyncio.sleep(int(open(DELAY).read() or 0) / 1000)
             while os.path.exists(HOLD + name): await asyncio.sleep(.1)
@@ -90,3 +94,5 @@ app.add_middleware(Hold)
 
 
 if os.environ.get("EMU_SHOP"): import shop  # noqa: E402,F401
+try: import fakes  # noqa: E402,F401
+except ImportError as e: print("가짜를 켜지 않는다:", e, flush=True)
