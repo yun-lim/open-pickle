@@ -4521,6 +4521,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def list_vault_items(rt: RuntimeDep, _: AuthDep = None) -> s.VaultItemList:
         return s.VaultItemList(items=await rt.vault.list())
 
+    @app.get("/api/v1/vault/uses", response_model=s.VaultUseList, tags=["vault"])
+    async def list_vault_uses(rt: RuntimeDep, _: AuthDep = None) -> s.VaultUseList:
+        """볼트 항목을 언제 어느 사이트에 넣었는지. 값은 없다."""
+        return s.VaultUseList(items=await rt.vault.uses())
+
     @app.delete(
         "/api/v1/vault/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["vault"]
     )
