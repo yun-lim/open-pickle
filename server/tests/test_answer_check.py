@@ -133,6 +133,29 @@ def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
 
 
 @pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("캡처해서 파일로 보내드렸어요.", False),
+        ("화면을 파일로 저장했습니다.", False),
+        ("파일로 저장했습니다.", False),
+        ("네, 보냈습니다.", False),
+        ("요청하신 대로 파일로 보내 드렸습니다.", False),
+        ("파일로 저장했고 예약을 완료했습니다.", True),
+        ("주문 내역 파일을 저장했습니다.", True),
+        ("예약을 저장했습니다.", True),
+        ("메일로 파일을 보냈습니다.", True),
+        ("김대리님께 캡처해서 파일로 보냈습니다.", True),
+        ("파일로 보내 드렸습니다. 알림도 걸었습니다.", True),
+    ],
+)
+def test_the_photo_that_was_asked_for_can_be_called_a_file(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True, photo_is_file=True).claim) is claims
+    # 부탁받은 파일이 사진이 아니면 "파일로 저장했습니다" 는 다른 파일 이야기이다.
+    assert find_doubts("파일로 저장했습니다.", False, known, pictured=True).claim
+
+
+@pytest.mark.parametrize(
     "text, photo_is_file, claims",
     [
         ("화면을 캡처하고 엑셀 파일을 만들었습니다.", False, True),
@@ -176,6 +199,11 @@ def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
         ("화면을 파일로 줘", False),
         ("MD 추천 화면을 캡처해 파일로 줘", False),
         ("한글로 된 화면을 찍어 파일로 줘", False),
+        ("이 보고서 제출 화면을 캡처해 파일로 줘", False),
+        ("엑셀 화면 찍어서 파일로 보내 줘", False),
+        ("엑셀 만들고 화면도 찍어서 파일로 줘", True),
+        ("엑셀 파일, 화면 캡처 둘 다 파일로 줘", True),
+        ("화면 찍고 내용은 마크다운으로 정리해서 파일로 줘", True),
         ("키워드 검색 화면을 캡처해 파일로 줘", False),
         ("https://docs.example/a.pdf 화면을 찍어 파일로 줘", False),
     ],

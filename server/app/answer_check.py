@@ -62,18 +62,29 @@ _PHOTO = (
     r"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?(?:을|를|도|은|는|으로|로)?\s*"
     r"(?:(?:찍어서?|캡처해서?|파일로|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
 )
-_PHOTO_SENT = re.compile(rf"{_PHOTO}(?:보냈|보내{_KEPT}|전송(?:을\s*)?(?:완료)?했){_ENDING}")
+_SENT = rf"(?:보냈|보내{_KEPT}|(?:전송|저장)(?:을\s*)?(?:완료)?(?:했|해{_KEPT})){_ENDING}"
+_PHOTO_SENT = re.compile(_PHOTO + _SENT)
+# 사진이 부탁받은 파일이면 "캡처해서 파일로 보내드렸어요", "파일로 저장했습니다", "네, 보냈습니다" 도 그 사진 이야기이다.
+# 앞에 다른 것을 말했으면("주문 내역 파일을 저장했습니다") 아니다.
+_ASKED_PHOTO_SENT = re.compile(
+    r"(?:^\W*(?:(?:네|예)\b\W*)?(?:(?:지금|방금|바로)\s+)?"
+    r"|(?<![^\s,.])(?:[가-힣]*[서고며]|지금|방금|바로|(?:요청|부탁|말씀)하신(?:\s*대로)?)\s+(?=캡처|찍|파일))"
+    r"(?:(?:캡처해서?|찍어서?|파일(?:을|로|도)?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,4}" + _SENT
+)
 _PHOTO_ATTACHED = re.compile(
     rf"{_PHOTO}(?:붙였|붙여{_KEPT}|첨부(?:를\s*)?(?:완료)?(?:했|해{_KEPT})|보냈|보내{_KEPT})"
     r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|파워포인트|피피티|pptx?|슬라이드|스프레드시트)"
 # 뒤에 '파일' 이 붙어야 형식인 말. "텍스트 파일" 은 그렇고 "MD 추천" 과 "한글로 번역" 은 아니다.
-_FILE_KIND = r"(?:텍스트|txt|마크다운|md|json|한글|hwpx?|메모장?|압축|zip)\s?(?:파일|문서)"
+_FILE_KIND = r"(?:텍스트|txt|마크다운|md|json|한글|hwpx?|메모장?|ics|시트|압축|zip)\s?(?:파일|문서)"
 _DECK = r"(?:발표(?:용|할)?\s?자료|프[레리]젠테이션(?:\s?자료)?)"
 # 화면을 찍은 사진으로는 대신할 수 없는 파일. documents.FORMATS 의 형식이 모두 있어야 한다.
 _NOT_A_PHOTO = re.compile(
-    rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|{_FILE_KIND}|{_DECK}|텍스트로|문서|보고서|txt|hwpx?)(?![A-Za-z])", re.IGNORECASE
+    rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|{_FILE_KIND}|{_DECK}|텍스트로|마크다운|문서|보고서|txt|hwpx?)(?![A-Za-z])"
+    # "보고서 제출 화면", "엑셀 화면" 은 화면의 이름이다. "엑셀 만들고 화면도" 는 아니다.
+    r"(?!(?:\s+(?!파일|문서|자료)[가-힣A-Za-z]+(?<![을를로고도서어아해])){0,2}\s+(?:화면|페이지|창))",
+    re.IGNORECASE,
 )
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
 _COUNT = r"(?:(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권)(?:짜리)?)만?)"
@@ -289,7 +300,8 @@ class Doubts:
             else:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
-            claims = partial(_claims, is_notice=self.is_notice, pictured=self.pictured)
+            holds = {"pictured": self.pictured, "photo_is_file": self.photo_is_file}
+            claims = partial(_claims, is_notice=self.is_notice, **holds)
             answer = _mark(answer, mark, claims)
         if self.file_claim:
             mark, nothing = (NOT_MADE, NOTHING_NEW) if self.pictured else (NO_FILE, NOTHING_MADE)
@@ -374,7 +386,7 @@ def find_doubts(
         links.update(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
-    claims = partial(_claims, is_notice=is_notice, pictured=pictured)
+    claims = partial(_claims, is_notice=is_notice, pictured=pictured, photo_is_file=photo_is_file)
     claims_file = partial(_claims_file, pictured=pictured, photo_is_file=photo_is_file)
     return Doubts(
         "" if changed else _first(_CODE.sub(" ", answer), claims),
@@ -479,9 +491,12 @@ def _claims_file(sentence: str, pictured: bool = False, photo_is_file: bool = Fa
     return False
 
 
-def _claims(sentence: str, is_notice: bool = False, pictured: bool = False) -> bool:
+def _claims(
+    sentence: str, is_notice: bool = False, pictured: bool = False, photo_is_file: bool = False
+) -> bool:
     sentence = _words(sentence)
-    for sends, holds in ((_NOTICE_SENT, is_notice), (_PHOTO_SENT, pictured)):
+    known = (_NOTICE_SENT, is_notice), (_PHOTO_SENT, pictured), (_ASKED_PHOTO_SENT, photo_is_file)
+    for sends, holds in known:
         sent = sends.search(sentence) if holds else None
         if sent is not None and not _to_someone_else(sentence[: sent.start()]):
             sentence = sentence[: sent.start()] + sentence[sent.end() :]
