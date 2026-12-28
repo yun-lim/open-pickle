@@ -1264,12 +1264,14 @@ class ChatScreenTest {
         // 다시 연결돼도 글을 읽지 못한 채로 두어, 손으로 옮긴 다음에 맞추게 한다.
         server.holdRecent()
         server.disconnect()
+        // 앱은 승인 목록을 다 읽은 뒤에야 끊긴 것을 안다.
+        frames(10)
+        server.releaseApprovals()
         waitFor("끊김") { shown().any { it.startsWith("연결 끊김") } }
         drag(400f)
         val held = placeOf("글 7")
         assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
         server.releaseRecent()
-        server.releaseApprovals()
         waitFor("연결") { "실시간 연결됨" in shown() }
         waitFor("알림 처리") { openTask == null }
         frames(60)
@@ -1354,6 +1356,21 @@ class ChatScreenTest {
         frames(60)
         server.releaseApprovals()
         waitFor("연결") { "실시간 연결됨" in shown() }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답으로 간 뒤에 승인 목록을 읽지 못한 것을 알아도 긴 답의 첫 줄에 머문다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.refuseTasks(100, "/approvals")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(60)
+        server.releaseApprovals()
+        waitFor("읽지 못함") { shown().any { "승인 목록 확인 실패" in it } }
         assertAnswer()
     }
 
@@ -1634,7 +1651,10 @@ private class ChatServer {
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
         val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {
-            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> null
+            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> {
+                if (path == "/approvals") cards?.await(30, TimeUnit.SECONDS)
+                null
+            }
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(
