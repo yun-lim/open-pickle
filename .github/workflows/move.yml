@@ -4,63 +4,59 @@ permissions: {contents: read}
 jobs:
   move:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
-      - name: sudo rule
+      - name: Whole update
         run: |
-          sudo useradd -m live; sudo --version | head -1; systemctl --version | head -1
-          sudo tee /usr/local/sbin/rv-cmd >/dev/null <<'E'
-          #!/bin/bash
-          set -euo pipefail
-          export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
-          umask 077
-          if [[ "$#" -eq 1 && "$1" =~ ^[0-9a-f]{40}$ ]]; then
-            systemctl is-active --quiet rv-cmd && { echo "FAILED active"; exit 1; }
-            install -m 644 /dev/null /var/log/rv-cmd.log
-            exec systemd-run --quiet --collect --unit=rv-cmd -p RuntimeMaxSec=8 -p StandardOutput=append:/var/log/rv-cmd.log -p StandardError=append:/var/log/rv-cmd.log "$(readlink -f "$0")" run "$1"
-          fi
-          echo "RUN $0 $# uid=$(id -u) umask=$(umask) pwd=$PWD"; env | cut -d= -f1 | sort | paste -sd' '
-          runuser -u live -- id -un; sleep 60; echo END
-          E
-          sudo chmod 755 /usr/local/sbin/rv-cmd
-          echo 'live ALL=(root) NOPASSWD: /usr/local/sbin/rv-cmd ^[0-9a-f]{40}$' | sudo tee /tmp/s >/dev/null; sudo visudo -cf /tmp/s; sudo install -m 440 /tmp/s /etc/sudoers.d/rv-cmd
-          H=$(printf 'a%.0s' $(seq 40))
-          as() { sudo -u live env -C /tmp "$@"; }
-          t() { echo "#### $1: $2"; }
-          t short "$(as sudo -n /usr/local/sbin/rv-cmd ${H:1} 2>&1 | tail -1)"
-          t two "$(as sudo -n /usr/local/sbin/rv-cmd run $H 2>&1 | tail -1)"
-          t extra "$(as sudo -n /usr/local/sbin/rv-cmd $H x 2>&1 | tail -1)"
-          t none "$(as sudo -n /usr/local/sbin/rv-cmd 2>&1 | tail -1)"
-          t newline "$(as sudo -n /usr/local/sbin/rv-cmd "$H"$'\n'id 2>&1 | tail -1)"
-          t setenv "$(as sudo -n BASH_ENV=/tmp/x /usr/local/sbin/rv-cmd $H 2>&1 | tail -1)"
-          echo 'echo "#### PWNED $(id -u)" | tee -a /tmp/pwned' > /tmp/x; chmod 755 /tmp/x
-          mkdir -p /tmp/l && chmod 777 /tmp/l; as ln -s /usr/local/sbin/rv-cmd /tmp/l/rv-cmd
-          t ok "$(as env BASH_ENV=/tmp/x ENV=/tmp/x PATH=/tmp/l:/usr/bin:/bin sudo -n rv-cmd $H 2>&1 | tail -2) exit"
-          sleep 2; sed 's/^/#### log /' /var/log/rv-cmd.log
-          t again "$(as sudo -n /usr/local/sbin/rv-cmd $H 2>&1 | tail -1)"
-          sleep 10; t state "$(systemctl is-active rv-cmd)"; t after-limit "$(as sudo -n /usr/local/sbin/rv-cmd $H 2>&1 | tail -1) $(systemctl is-active rv-cmd)"
-          ls /tmp/pwned 2>&1 | sed 's/^/#### /'
-      - name: Move folder
-        run: |
-          sudo mkdir -p /home/live && sudo git clone -q https://github.com/yun-lim/open-pickle.git /home/live/open-pickle
-          A=/home/live/open-pickle/deploy/oci; B=/opt/open-pickle/src
+          sudo useradd -m live
+          sudo git clone -q https://github.com/yun-lim/open-pickle.git /home/live/open-pickle
+          A=/home/live/open-pickle/deploy/oci
           sudo git -C /home/live/open-pickle checkout -q 31593221
           sudo bash -c "cd $A && ./install.sh" > /tmp/a.log 2>&1 || { tail -40 /tmp/a.log; exit 1; }
-          pg() { docker ps -aq --filter label=com.docker.compose.project=open-pickle-prod --filter label=com.docker.compose.service=$1; }
+          sudo chown -R live:live /home/live
+          sudo install -m 755 scratch/upd.sh /usr/local/sbin/open-pickle-update
+          echo 'live ALL=(root) NOPASSWD: /usr/local/sbin/open-pickle-update ^[0-9a-f]{40}$' > /tmp/s; sudo install -m 440 /tmp/s /etc/sudoers.d/open-pickle-update
+          SHA=$(git ls-remote https://github.com/yun-lim/open-pickle.git refs/heads/main | cut -f1)
+          L=/var/log/open-pickle-update/last.log
+          pg() { docker ps -aq --filter label=com.docker.compose.project=open-pickle-prod --filter label=com.docker.compose.service=$1 | head -1; }
           q() { docker exec -i $(pg postgres) psql -U openpickle -d openpickle -Atc "$1" </dev/null; }
-          q "insert into conversations (id,title) values ('rv-check','x'); insert into messages (id,conversation_id,role,text) values ('rv-m','rv-check','user','남는지')"
-          look() { echo "#### $1 postgres $(docker inspect --format '{{.Id}} {{range .Mounts}}[{{.Type}} {{.Name}} {{.Source}}]{{end}}' $(pg postgres))"; echo "#### $1 대화 $(q 'select count(*) from conversations') 메시지 $(q 'select count(*) from messages') [$(q "select text from messages where id='rv-m'")] 합친 기록 $(q "select count(*) from audit_log where action='conversation.merged'") 표 $(q "select count(*) from information_schema.tables where table_schema='public'")"; docker system df | sed "s/^/#### $1 df /"; }
-          look 앞
-          echo "#### dump tail"; docker exec -i $(pg postgres) pg_dump -U openpickle openpickle </dev/null > /tmp/d.sql; tail -n 7 /tmp/d.sql | cat -A | cut -c1-60 | sed 's/^/#### tail /'; [[ "$(tail -n 5 /tmp/d.sql)" == *"PostgreSQL database dump complete"* ]] && echo "#### tail5 ok" || echo "#### tail5 NO"
-          sudo /usr/local/lib/open-pickle/backup.sh > /tmp/bk.log 2>&1; echo "#### backup.sh 앞 $?"
-          sudo bash -c "umask 077; mkdir -p /opt/open-pickle; git clone -q --no-checkout --no-tags --single-branch --branch main https://github.com/yun-lim/open-pickle.git $B; umask 022; git -C $B checkout -q --force --detach f4c13c90; install -m 600 /dev/null $B/deploy/oci/.env; cat $A/.env > $B/deploy/oci/.env"
-          s=$SECONDS; sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root bash -c "cd $B/deploy/oci && docker compose build </dev/null" > /tmp/b0.log 2>&1; echo "#### 먼저 만들기 $? $((SECONDS-s))초"
-          s=$SECONDS; sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root bash -c "cd $B/deploy/oci && ./install.sh </dev/null" > /tmp/b.log 2>&1; echo "#### 둘째 설치 $? $((SECONDS-s))초"
-          look 뒤
-          docker image prune -f --filter label=com.docker.compose.project=open-pickle-prod | tail -1 | sed 's/^/#### prune /'; docker system df | sed 's/^/#### 치운 뒤 df /'
-          echo "#### 지금 버전 $(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $(pg api) | sed -n 's/^OPEN_PICKLE_VERSION=//p')"
-          docker run -d --name crash --restart unless-stopped alpine sh -c 'exit 1' >/dev/null 2>&1; sleep 4; echo "#### 되풀이해 죽는 것: $(docker ps --filter name=crash --format '{{.Status}}')"
-          docker stop $(pg api) >/dev/null; echo "#### 멈춘 api 를 ps 로: [$(docker ps -q --filter label=com.docker.compose.service=api)] ps -a 로: [$(docker ps -aq --filter label=com.docker.compose.service=api)]"
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root bash -c "cd $B/deploy/oci && ./install.sh </dev/null" > /tmp/c.log 2>&1; echo "#### 멈춘 api 위에 다시 설치 $?"
+          say() { echo "#### $*"; }
+          up() { sudo -u live sudo -n /usr/local/sbin/open-pickle-update $SHA; }
+          done_() { for _ in $(seq 400); do systemctl is-active --quiet open-pickle-update || break; sleep 2; done; }
+          see() { sed 's/^/#### log /' $L | grep -E 'START|VERSION|WAIT|기다|BACKUP|저장 완료|before|after|messages|memories|INSTALL|FAILED|EXIT|DONE'; }
+          state() { docker ps -a --filter label=com.docker.compose.project=open-pickle-prod --format '{{.Names}}={{.State}}' | paste -sd' '; }
+          q "insert into messages (id,conversation_id,role,text) select 'rv-m',id,'user','남는지' from conversations limit 1"
+          keep() { say "$1 메시지 [$(q "select text from messages where id='rv-m'")] 볼륨 $(docker volume ls -q | grep -c pgdata)"; }
+
+          say 처음; up; say "명령 끝 $?"; done_; see; keep 처음; ls -l $L; sudo stat -c '%a %U %n' /opt/open-pickle /opt/open-pickle/src/deploy/oci/.env; sudo ls -la /root/open-pickle-backups | sed 's/^/#### /'
+          docker system df | sed 's/^/#### df /'
+
+          say 하는 중인 일이 있을 때
+          q "insert into tasks (id,kind,status) values ('rv-t','chat','running')"; up
+          for _ in $(seq 60); do grep -q WAIT $L && break; sleep 2; done; sleep 12; grep -c WAIT $L | sed 's/^/#### WAIT /'; q "update tasks set status='completed' where id='rv-t'"; done_; see; keep 하는중
+
+          say 네 시간 된 찌꺼기
+          q "update tasks set status='running', updated_at=now()-interval '4 hours' where id='rv-t'"; up
+          for _ in $(seq 90); do grep -q -- '-- before' $L && break; sleep 2; done; q "update tasks set status='completed' where id='rv-t'"; done_; see
+
+          say 서버가 죽었고 일이 남았을 때
+          q "update tasks set status='running', updated_at=now() where id='rv-t'"; docker stop $(pg api) >/dev/null; up; done_; see; keep 죽은뒤; q "select status from tasks where id='rv-t'" | sed 's/^/#### 남은 일 /'
+
+          say 백업 도중에 끊기
+          for t in 0.5 1 2; do sudo timeout -s KILL $t /usr/local/lib/open-pickle/backup.sh >/dev/null 2>&1; done; sudo /usr/local/lib/open-pickle/backup.sh >/dev/null 2>&1; say "다시 백업 $?"; keep 백업끊은뒤; sudo ls /root/open-pickle-backups | sed 's/^/#### /'
+
+          for t in 0.4 0.8 1.5 3 5 8; do
+            say "up 도중에 ${t}초에 끊기"
+            sudo bash -c "cd /opt/open-pickle/src/deploy/oci && OPEN_PICKLE_VERSION=0.1.0+${SHA:0:8} timeout -s KILL $t docker compose up --force-recreate --detach --wait" >/dev/null 2>&1
+            sleep 3; say "끊은 뒤 $(state)"; up; done_; tail -n 3 $L | sed 's/^/#### log /'
+            if ! grep -q ^DONE $L; then
+              docker start $(pg postgres) >/dev/null; sleep 8; up; done_; say "DB 를 켠 뒤: $(grep -E '^(DONE|FAILED)' $L)"
+            fi
+            grep -q ^DONE $L || { sudo bash -c "cd /opt/open-pickle/src/deploy/oci && ./install.sh" >/tmp/z.log 2>&1; say "install.sh 로 $?"; }
+            keep "$t"; say "$(state)"
+          done
+
+          say 옛 이미지 치우기
+          docker images -a --format '{{.ID}} {{.Repository}}:{{.Tag}} {{.Size}}' | sed 's/^/#### img /'
+          docker image prune -f | tail -1 | sed 's/^/#### 이름표 없이 /'; docker system df | sed 's/^/#### df /'
