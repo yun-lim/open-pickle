@@ -267,11 +267,42 @@ _RECEIVED = re.compile(
     rf"|첨부(?:를)?{_FINISHED}|첨부(?:합니다|드립니다|드려요|해\s?(?:드립니다|드려요))|붙(?:입니다|여\s?(?:드립니다|드려요)))"
     rf"|(?<![가-힣])받(?:았|아{_HELD}){_PAST}"
 )
+# "영수증 받아서 붙였음", "확인서 첨부함" 처럼 짧게 끝내는 말. "붙임" 은 공문의 제목이기도 해서 앞에 말이 있을 때만 본다.
+_SHORT = re.compile(
+    r"(?:(?P<past>[했였됐었았뒀놨렸왔])음|(?P<by>다운로드|첨부)(?:를|도)?\s?(?:완료)?[함됨]|(?<=[가-힣A-Za-z]\s)붙임|(?P<got>받)음"
+    r"|(?P<held>붙여|받아|해)\s?(?:둠|놓음|드림))(?=\s*(?:[.!,✅\n]|$))"
+)
+# 짧게 끝낸 말은 메일이나 기사를 옮길 때도 누가 했는지 빼고 쓴다("계약서 첨부함"). 파일을 달라고 했을 때만 비서가 한 일로 본다.
+_ASKS_FOR_FILE = re.compile(
+    r"(?:받아|받고|다운로드|발급|뽑아|첨부|붙여|파일|PDF|엑셀)(?:를|을|로|으로)?\s?(?:해\s?)?(?:[서다]\s?)?(?:좀\s)?(?:줘|주|달라|보내|부탁)",
+    re.IGNORECASE,
+)
+# "I've attached your receipt", "The invoice has been downloaded"
+_I_DID = (
+    r"(?:^\W*(?=\w+\s+(?:is|are|the|your|an?|it|them|here)\b)|\bI(?:'ve|\s+have)?\s+|\bI\b[^.\n]{1,80}?\band\s+)"
+    r"(?:(?:just|now|also|then|successfully|gone\s+ahead\s+and)\s+)*"
+)
+_RECEIVED_IN_ENGLISH = re.compile(
+    rf"(?:{_I_DID}|(?P<passive>\b(?:is|are|(?:has|have)\s+been)\s+(?:(?:now|also|\w+ly)\s+)?))(?:downloaded|attached)\b"
+    # "downloaded 5 million times", "attached to the contract"
+    r"(?!\s+by\b|\s+to\b(?!\s+(?:this|my)\b)|[^.\n]{0,40}\btimes\b)"
+    r"|\bI'm\s+attaching\b",
+    re.IGNORECASE,
+)
+_NOT_NOW_IN_ENGLISH = re.compile(
+    r"\b(?:if|once|when|unless|until|not|never|unable|earlier|previously|already|yesterday|ago|above|last)\b|n't\b", re.IGNORECASE
+)
+_ASKED_IN_ENGLISH = re.compile(r"download|attach|\b(?:get|send|give|fetch|save|show|need|want)\b", re.IGNORECASE)
+# 써 달라는 메일이나 옮긴 글에 든 "I have attached" 는 비서의 말이 아니다.
+_ASKED_TO_WRITE = re.compile(
+    r"메일|편지|답장|문자|번역|영작|영문|영어로|써\s?[줘주]|작성|e-?mail|letter|\brepl(?:y|ies)\b|translat|draft|\bwrit(?:e|ing)\b|message",
+    re.IGNORECASE,
+)
 # "영수증을 받아 붙였습니다"
 _FETCHED = re.compile(r"(?:(?<![가-힣])|내려|다운|발급)\s?받(?:아|고)|다운로드")
 # 받거나 붙인 것의 이름. _SURE_NAME 이 아니면 답에 글로 적은 것이거나("아래에 내역을 붙였습니다") 파일이 아닐 수 있다("순서").
 _RECEIVED_NAME = re.compile(
-    rf"(?:[가-힣]{{0,6}}{_FILE_NAME}|[가-힣]{{1,8}}(?:서|증|권|등본|초본|성적표)|티켓)(?:\s?(?:파일|문서|사본|원본|사진|이미지|PDF|엑셀))*"
+    rf"(?:[가-힣]{{0,6}}{_FILE_NAME}|[가-힣]{{1,8}}(?:(?<![아어여해])서|증|권|등본|초본|성적표)|티켓)(?:\s?(?:파일|문서|사본|원본|사진|이미지|PDF|엑셀))*"
     rf"(?:\s?{_COUNT})?(?:\s?(?:[을를이가은는도만]|으로|로))?(?=[\s,]|$)",
     re.IGNORECASE,
 )
@@ -839,6 +870,32 @@ def _claims_file(
     return False
 
 
+def _in_full(found: re.Match[str]) -> str:
+    """짧게 끝낸 말을 "…습니다" 로 고친 것."""
+    if found["past"]:
+        return f"{found['past']}습니다"
+    if found["by"]:
+        return f"{found['by']}했습니다"
+    if found["got"]:
+        return "받았습니다"
+    return f"{found['held']} 두었습니다" if found["held"] else "붙였습니다"
+
+
+def _claims_received_in_english(sentence: str, asked: str, asked_file: bool, other_file: bool) -> bool:
+    """영어로 답하면서 파일을 받았거나 붙였다고 한 문장인지. 한국어로 물었으면 파일을 달라고 했을 때만 본다."""
+    korean = re.search("[가-힣]", asked)
+    if not asked or _ASKED_TO_WRITE.search(asked) or korean and not asked_file:
+        return False
+    sentence = without_emphasis(sentence).replace("’", "'")
+    found = _RECEIVED_IN_ENGLISH.search(sentence)
+    if found is None or _NOT_NOW_IN_ENGLISH.search(sentence):
+        return False
+    # "The schedule is attached as an appendix" 는 읽은 글 이야기일 수 있다.
+    if found["passive"] and not (korean or _ASKED_IN_ENGLISH.search(asked)):
+        return False
+    return not other_file or bool(re.search("download", sentence, re.IGNORECASE))
+
+
 def _claims_received(
     sentence: str, asked: str = "", other_file: bool = False, user_file: bool = False
 ) -> bool:
@@ -847,10 +904,14 @@ def _claims_received(
     other_file 이면 붙였다는 말은 화면의 사진이나 만든 파일 이야기로 보고, 받아서 붙였다는 말만 본다. user_file 이면 받았다는
     말은 사용자가 보낸 파일 이야기로 본다.
     """
+    asked_file = bool(_ASKED_TO_RECEIVE.search(asked))
+    if _claims_received_in_english(sentence, asked, asked_file, other_file):
+        return True
     sentence = re.sub(r"[`\"'“”‘’]|\([^()\n]{0,40}\)", "", without_emphasis(sentence))
+    short = bool(_SHORT.search(sentence))
+    sentence = _SHORT.sub(_in_full, sentence)
     if other_file:
         sentence = _PHOTO_ATTACHED.sub(" ", sentence)
-    asked_file = bool(_ASKED_TO_RECEIVE.search(asked))
     for found in _RECEIVED.finditer(sentence):
         before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
         named = next(reversed(list(_RECEIVED_NAME.finditer(before))), None)
@@ -860,6 +921,8 @@ def _claims_received(
         if not found["pulled"] and _BY_OTHERS.search(before) or _COUNTED.search(before):
             continue
         if not asked_file and _ABOUT_OTHERS.search(_RECEIVED_NAME.sub(" ", before)):
+            continue
+        if short and not (_ASKS_FOR_FILE.search(asked) or _FETCHED.search(before)):
             continue
         if found["put"]:
             # "자료를 받아 엑셀로 정리해 붙였습니다" 는 만든 파일 이야기이다.
