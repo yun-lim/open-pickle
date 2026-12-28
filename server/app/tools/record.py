@@ -13,11 +13,17 @@ from typing import Any
 from ..connectors import Connector
 from ..router import ToolSpec
 from ..schemas import RiskLevel
+from ..settling import NAME as SETTLE
 from ..store import Store
 from .memory import _day
 from .registry import Tool, ToolRegistry
 
 NAME = "my_record"
+SETTLED = {
+    None: "이미 실행됐을 수 있다",
+    "done": "사용자가 됐다고 알려 줬다",
+    "not_done": "사용자가 안 됐다고 알려 줬다",
+}
 RECORD_NOW = "[서버가 방금 읽은 내 기록이다. 지난 답에 적힌 것과 다르면 이쪽이 맞다]"
 # "너 피클보다 뭘 잘해?" 처럼 비서 자신을 묻는 말
 _ITSELF = re.compile(
@@ -42,7 +48,7 @@ def build_record_tool(
         usage = [
             u
             for u in await store.tool_usage()
-            if u.name != NAME and (u.ok or tools.get(u.name) is not None)
+            if u.name not in (NAME, SETTLE) and (u.ok or tools.get(u.name) is not None)
         ]
         used = [
             f"- {tools.title(u.name)}: {u.ok}번 성공"
@@ -52,13 +58,13 @@ def build_record_tool(
         ]
         # 실행하다 끊긴 일은 됐을 수도 있다. 안 했다고 하면 같은 메일을 두 번 보내게 된다.
         unknown = Counter(
-            a.tool_name for a in await store.list_approvals() if a.execution == "unknown"
+            (a.tool_name, a.settled) for a in await store.list_approvals(execution="unknown")
         )
         used += [
-            f"- {tools.title(name)}: 결과 미확인 {count}번 (이미 실행됐을 수 있다)"
-            for name, count in unknown.items()
+            f"- {tools.title(name)}: 결과 미확인 {count}번 ({SETTLED[settled]})"
+            for (name, settled), count in unknown.items()
         ]
-        names = {u.name for u in usage if u.ok} | unknown.keys()
+        names = {u.name for u in usage if u.ok} | {name for name, _ in unknown}
         unused = [t.title or t.spec.name for t in tools.tools if t.spec.name not in {*names, NAME}]
         schedules = await store.list_schedules()
         linked = [await connector.status() for connector in connectors.values()]

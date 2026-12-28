@@ -950,6 +950,25 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `직접 로그인을 고른 카드가 답보다 먼저 끝났다고 와도 넘겨받은 화면이 저절로 열린다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { openCards == setOf("l1") }
+        frames(30)
+        server.holdLogin()
+        pressInSheet("저장하지 않고 직접 로그인")
+        waitFor("직접 로그인을 알림") { server.log.any { it.endsWith("/vault/logins/l1/finish") } }
+        server.endLogin("l1")
+        waitFor("시트가 닫힘") { openCards.isEmpty() }
+        frames(10)
+        server.releaseLogin()
+        server.handOver(task = "t1")
+        waitFor("넘겨받은 화면") { openCards == setOf("h1") }
+    }
+
+    @Test
     fun `넘겨받은 화면을 보는 중에 다른 직접 확인 알림을 누르면 그 화면을 두고, 닫은 뒤에 연다`() {
         open()
         server.handOver()
@@ -1948,6 +1967,159 @@ class ChatScreenTest {
         assertTrue(shown().toString(), "대화로 돌아가기" in shown())
     }
 
+    /** 다 보이는 단추. */
+    private fun buttons(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height >= it.size.height - 1 }
+
+    private fun waitForUnsure(count: Int = 1) =
+        waitFor("단추") { buttons("됐음").size == count && buttons("안 됐음").size == count }
+
+    @Test
+    fun `됐는지 모르게 끝난 답 아래에서 알려 주면 그 말이 남고 다시 읽어도 그대로다`() {
+        open()
+        send("김대리에게 메일 보내 줘")
+        accepted()
+        server.leaveUnsure("t1", "김대리에게 메일 보내기")
+        waitForUnsure()
+        frames(20)
+        assertEquals("답에 적힌 것을 오류로 또 알리지 않는다", emptyList<String>(), shown().filter { "답을 끝내지" in it || "[오류]" in it })
+        assertEquals("한 가지면 무슨 일인지는 답에만 있다", 0, shown().count { it == "김대리에게 메일 보내기" })
+        press("됐음")
+        press("안 됐음")
+        waitFor("알려 준 것") { "됐다고 하셨습니다." in shown() }
+        assertTrue("됐음" !in shown() && "안 됐음" !in shown())
+        assertEquals("먼저 누른 것만 보낸다", listOf("apr-t1-0" to true), server.told)
+        server.disconnect()
+        waitFor("다시 연결") { server.connections == 2 && "실시간 연결됨" in shown() }
+        frames(20)
+        assertTrue(shown().toString(), "됐다고 하셨습니다." in shown() && "됐음" !in shown())
+    }
+
+    @Test
+    fun `한 답에 모르는 일이 둘이면 일마다 알려 준다`() {
+        server.ask("t1", "메일 두 통 보내 줘", "running")
+        server.leaveUnsure("t1", "김대리에게 메일 보내기\\n내용", "박과장에게 메일 보내기")
+        open()
+        waitForUnsure(2)
+        val names = shown().filter { it.endsWith("메일 보내기") }
+        assertEquals("한 순서대로 첫 줄만", listOf("김대리에게 메일 보내기", "박과장에게 메일 보내기"), names)
+        press("안 됐음")
+        waitFor("첫 일") { "안 됐다고 하셨습니다." in shown() }
+        assertEquals(listOf("apr-t1-0" to false), server.told)
+        waitForUnsure(1)
+        // 다른 기기에서 알려 준 것도 바로 보인다.
+        server.settle("apr-t1-1", true)
+        waitFor("둘째 일") { "됐다고 하셨습니다." in shown() }
+        assertEquals(0, buttons("됐음").size)
+    }
+
+    @Test
+    fun `같은 일을 다시 해서 됐으면 단추를 치우고 그렇게 적는다`() {
+        server.ask("t1", "메일 보내 줘", "running")
+        server.leaveUnsure("t1", "메일 보내기")
+        open()
+        waitForUnsure()
+        server.redo("apr-t1-0")
+        waitFor("다시 해서 됨") { "다시 해서 됐습니다." in shown() }
+        assertTrue(shown().toString(), "됐음" !in shown() && "안 됐음" !in shown())
+        assertEquals(emptyList<Pair<String, Boolean>>(), server.told)
+    }
+
+    @Test
+    fun `알려 준 것을 적지 못했으면 까닭을 보이고 다시 누를 수 있다`() {
+        server.ask("t1", "메일 보내 줘", "running")
+        server.leaveUnsure("t1", "메일 보내기")
+        open()
+        waitForUnsure()
+        server.refuseTasks(1, "/approvals/", 503)
+        press("안 됐음")
+        waitFor("까닭") { "다시 할 수 있는 일인지 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요." in shown() }
+        waitForUnsure()
+        server.refuseTasks(1, "/approvals/")
+        press("안 됐음")
+        waitFor("실패") { "알려 주신 것을 적지 못했습니다. 다시 눌러 주세요." in shown() }
+        press("안 됐음")
+        waitFor("적음") { "안 됐다고 하셨습니다." in shown() }
+        assertTrue("지난 안내는 지운다: ${shown()}", shown().none { "다시 눌러 주세요" in it })
+    }
+
+    @Test
+    fun `응답을 놓쳤거나 다르게 알려 준 뒤였으면 서버에 적힌 것이 보인다`() {
+        server.ask("t1", "메일 보내 줘", "running")
+        server.leaveUnsure("t1", "메일 보내기", "일정 넣기")
+        open()
+        waitForUnsure(2)
+        server.loseSettled = true
+        press("됐음")
+        waitFor("놓친 응답") { "됐다고 하셨습니다." in shown() }
+        server.loseSettled = false
+        server.loseEvents()
+        server.settle("apr-t1-1", false)
+        press("됐음")
+        waitFor("먼저 알려 준 것") { "안 됐다고 하셨습니다." in shown() }
+        assertTrue(shown().toString(), shown().none { "다시 눌러 주세요" in it })
+    }
+
+    @Test
+    fun `앱을 열고 목록이 늦게 와도 맨 아래 답의 단추까지 보인다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.ask("t1", "메일 보내 줘", "running")
+        server.leaveUnsure("t1", "메일 보내기")
+        server.holdApprovals()
+        open(wait = false)
+        waitFor("답") { shown().any { UNSURE_SAID in it } }
+        frames(20)
+        server.releaseApprovals()
+        waitForUnsure()
+    }
+
+    @Test
+    fun `답을 다 쓴 뒤에 단추가 생기고 맨 아래를 보고 있었으면 단추까지 내린다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        send("메일 보내 줘")
+        accepted()
+        server.markUnsure("t1", "메일 보내기")
+        server.write("t1", "메일이 갔는지")
+        waitFor("쓰는 중") { "메일이 갔는지" in shown() }
+        frames(20)
+        assertTrue(shown().toString(), "됐음" !in shown())
+        server.answer("t1", "메일이 갔는지 확인하지 못했습니다.")
+        waitForUnsure()
+        send("일정도 잡아 줘")
+        accepted()
+        server.answer("t2", "일정이 들어갔는지 확인하지 못했습니다.")
+        waitFor("다음 답") { "일정이 들어갔는지 확인하지 못했습니다." in shown() }
+        frames(60)
+        server.markUnsure("t2", "일정 등록")
+        waitFor("마지막 답의 단추") { buttons("안 됐음").any { it.boundsInRoot.top > tops("일정이 들어갔는지 확인하지 못했습니다.").single() } }
+    }
+
+    @Test
+    fun `승인 카드를 보는 동안 위의 답에 단추가 생겨도 카드는 움직이지 않는다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        server.ask("메일")
+        waitFor("카드") { "메일 하기" in shown() }
+        frames(60)
+        val before = tops("승인")
+        server.markUnsure("g19", "메일 보내기")
+        waitFor("단추") { "안 됐음" in shown() }
+        frames(20)
+        assertEquals(before, tops("승인"))
+    }
+
+    @Test
+    fun `결과로 고르지 못하는 옛 서버의 승인에는 단추를 두지 않는다`() {
+        server.fill(2) { "글 $it" to "메일" }
+        open()
+        server.ask("메일")
+        waitFor("카드") { "메일 하기" in shown() }
+        server.disconnect()
+        waitFor("다시 연결") { server.connections == 2 && "실시간 연결됨" in shown() }
+        frames(20)
+        assertTrue(shown().toString(), "됐음" !in shown())
+    }
+
     private fun sentences(numbers: IntRange) = numbers.joinToString(" ") { "${it}번째 문장입니다." }
 
     private fun answers() = shown().filter { "번째 문장입니다." in it }.map { it.trim() }
@@ -2096,6 +2268,15 @@ internal class ChatServer {
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
     private val approvals = CopyOnWriteArrayList<String>()
+    private class Unsure(val id: String, val task: String, val summary: String, @Volatile var settled: String? = null) {
+        fun json() = """{"id":"$id","task_id":"$task","tool_name":"demo","summary":"$summary","risk":"HIGH","status":"approved",""" +
+            """"execution":"unknown","settled":${settled?.let { "\"$it\"" }},"expires_at":"2099-01-01T00:00:00Z"}"""
+    }
+    private val unsure = CopyOnWriteArrayList<Unsure>()
+    /** 앱이 알려 준 것. */
+    val told = CopyOnWriteArrayList<Pair<String, Boolean>>()
+    /** 알려 준 것을 적고도 응답은 보내지 못한다. */
+    @Volatile var loseSettled = false
     @Volatile private var handovers = ""
     @Volatile private var logins = ""
 
@@ -2121,6 +2302,7 @@ internal class ChatServer {
     @Volatile private var gone = false
     private val refusals = AtomicInteger()
     @Volatile private var refused = "/tasks/"
+    @Volatile private var refusal = 500
     @Volatile var olderAsked = false
         private set
     @Volatile var foundAsked = false
@@ -2221,8 +2403,9 @@ internal class ChatServer {
     }
 
     /** 태스크를 묻거나 멈추는 요청 [count] 번에 오류로 답한다. */
-    fun refuseTasks(count: Int, path: String = "/tasks/") {
+    fun refuseTasks(count: Int, path: String = "/tasks/", status: Int = 500) {
         refused = path
+        refusal = status
         refusals.set(count)
     }
 
@@ -2273,14 +2456,45 @@ internal class ChatServer {
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
     }
 
+    fun markUnsure(task: String, summary: String) {
+        val item = Unsure("apr-$task-${unsure.count { it.task == task }}", task, summary)
+        unsure += item
+        emit("approval.updated", """{"approval":${item.json()}}""")
+    }
+
+    /** 승인받은 일이 됐는지 모르게 끝났다. 서버는 그 일을 먼저 알리고, 그렇게 적은 답을 저장한 뒤 실패로 끝낸다. */
+    fun leaveUnsure(task: String, vararg summaries: String) {
+        summaries.forEach { markUnsure(task, it) }
+        save(task, "${summaries.last()}\\n됐는지 확인하지 못했습니다. $UNSURE_SAID")
+        fail(task)
+        emit("error", """{"code":"outcome_unknown","message":"결과를 확인하지 못했습니다","task_id":"$task"}""")
+    }
+
+    /** 됐는지 적는다. 이미 다르게 적었으면 null 이다. */
+    fun settle(id: String, done: Boolean): String? {
+        val item = unsure.first { it.id == id }
+        val said = if (done) "done" else "not_done"
+        if (item.settled != null && item.settled != said) return null
+        item.settled = said
+        emit("approval.updated", """{"approval":${item.json()}}""")
+        return item.json()
+    }
+
+    /** 같은 일을 다시 해서 됐다. */
+    fun redo(id: String) {
+        val item = unsure.first { it.id == id }
+        item.settled = "redone"
+        emit("approval.updated", """{"approval":${item.json()}}""")
+    }
+
     /** 비서가 보낸 사진 한 장. 이 시험의 그래픽으로는 사진을 읽을 수 없어 끝까지 받는 중으로 둔다. */
     fun savePhoto() {
         val photo = """{"id":"f1","name":"바다.png","mime":"image/png","kind":"image","size":1,"width":600,"height":400}"""
         saved += Saved("photo", "assistant", "", "gp", files = photo)
     }
 
-    fun handOver(note: String = "", id: String = "h1") {
-        val handover = """{"id":"$id","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
+    fun handOver(note: String = "", id: String = "h1", task: String = "gh") {
+        val handover = """{"id":"$id","task_id":"$task","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         handovers = listOf(handovers, handover).filter { it.isNotEmpty() }.joinToString(",")
         emit("browser.handover.requested", """{"handover":$handover}""")
     }
@@ -2295,6 +2509,19 @@ internal class ChatServer {
         logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
         emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
+
+    /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
+    fun endHandover(id: String) {
+        handovers = without(handovers, id)
+        emit("browser.handover.updated", """{"handover":{"id":"$id","site":"example.com","reason":"로그인","status":"done","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}}""")
+    }
+
+    fun endLogin(id: String, status: String = "direct") {
+        logins = without(logins, id)
+        emit("vault.login.updated", """{"login":${loginJson(id, status)}}""")
+    }
+
+    private fun without(items: String, id: String) = items.replace(Regex("""\{"id":"$id"[^}]*\},?"""), "").trimEnd(',')
 
     private fun loginJson(id: String, status: String = "waiting") =
         """{"id":"$id","task_id":"t1","site":"example.com","host":"example.com","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
@@ -2354,7 +2581,7 @@ internal class ChatServer {
         val (method, target) = line(input).split(' ')
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
-        log += "$method $path"
+        log += "$method $path" + if ("execution=" in target) "?execution" else ""
         if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
@@ -2380,6 +2607,16 @@ internal class ChatServer {
             path == "/files/video" -> VIDEO_FILE
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/vault/logins" -> """{"items":[$logins]}"""
+            path.endsWith("/settle") -> {
+                val (id, done) = path.split('/')[2] to ("true" in body)
+                told += id to done
+                refusal = 409
+                settle(id, done).takeIf { !loseSettled }
+            }
+            "execution=unknown" in target && unsure.isNotEmpty() -> {
+                cards?.await(30, TimeUnit.SECONDS)
+                """{"items":[${unsure.reversed().joinToString(",") { it.json() }}]}"""
+            }
             path.startsWith("/vault/logins/") -> {
                 login?.await(30, TimeUnit.SECONDS)
                 loginJson(path.split('/')[3], "direct")
@@ -2399,7 +2636,7 @@ internal class ChatServer {
         val refused = reply == null
         val answer = reply.orEmpty().toByteArray()
         call.getOutputStream().run {
-            write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
+            write("HTTP/1.1 ${if (refused) "$refusal Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
         }
         call.close()
