@@ -1128,6 +1128,182 @@ class ChatScreenTest {
         assertTrue(shown().toString(), shown().any { "승인 목록 확인 실패" in it })
     }
 
+    /** 연결 상태 줄이 사라지면 목록 전체가 올라가므로, 목록 안의 자리로 견준다. */
+    private fun placeOf(label: String): List<Float> {
+        val list = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
+        return tops(label).map { it - list }
+    }
+
+    /**
+     * 글 예순 개와 기다리는 카드가 있는 채팅을 켠다. 글과 승인 목록이 거의 함께 와, 다 올 때까지 화면을 그리지 못한다.
+     * [first] 가 먼저 오고, 비어 있으면 둘을 한꺼번에 보낸다.
+     */
+    private fun openWaiting(first: String?) {
+        server.fill(60) { "지난 글 $it" to "g${it / 2}" }
+        server.ask("메일")
+        if (first != "메일 하기") server.holdApprovals()
+        if (first != "지난 글 11") server.holdRecent()
+        open(wait = false)
+        fun undrawn(what: String, condition: () -> Boolean) {
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (!condition()) {
+                assertTrue("$what: ${shown()} ${server.log}", System.nanoTime() < until)
+                frames(1, draw = false)
+            }
+        }
+        undrawn("둘 다 물음") { "GET /approvals" in server.log && "GET /conversations/c/messages" in server.log }
+        if (first != null) undrawn("먼저 온 것") { first in shown() }
+        server.releaseApprovals()
+        server.releaseRecent()
+        undrawn("연결") { "실시간 연결됨" in shown() }
+        frames(60)
+    }
+
+    @Test
+    fun `껐다 켤 때 승인 카드가 글보다 바로 먼저 와도 카드가 보인다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켤 때 글이 승인 카드보다 바로 먼저 와도 카드가 보인다`() {
+        openWaiting(first = "지난 글 11")
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켤 때 글과 승인 카드가 한꺼번에 와도 카드가 보인다`() {
+        openWaiting(first = null)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켠 뒤 손으로 옮긴 자리는 글이 더 와도 그대로 둔다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+        drag(1200f)
+        val held = placeOf("지난 글 50")
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty() && "승인" !in shown())
+        server.answer("t9", "새로 온 답")
+        frames(60)
+        assertEquals(held, placeOf("지난 글 50"))
+    }
+
+    @Test
+    fun `답을 본 뒤 연결이 끊긴 사이 손으로 옮긴 자리는 다시 연결돼도 그대로 둔다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        server.disconnect()
+        waitFor("끊김") { shown().any { it.startsWith("연결 끊김") || it.startsWith("실시간 연결 중") } }
+        drag(400f)
+        val held = placeOf("글 7")
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertEquals(held, placeOf("글 7"))
+    }
+
+    @Test
+    fun `답을 보고 바로 말을 보냈으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        send("고마워")
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답을 보고 보내지 못한 말을 다시 보냈으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.answer("t9", found)
+        server.refuseTasks(1, "/chat/messages")
+        nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.SetText) }.action!!(AnnotatedString("고마워"))
+        frames(3)
+        press("전송")
+        waitFor("보내지 못함") { "재시도" in shown() }
+        server.ask("메일")
+        server.holdApprovals()
+        server.loseEvents()
+        server.disconnect()
+        waitFor("다시 연결") { server.log.count { it == "GET /approvals" } == 2 }
+        openTask = "t9"
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        press("재시도")
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답을 본 뒤 승인 알림을 누르면 늦게 온 그 카드로 가고 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.ask("일정")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        openTask = null
+        tapped = "apr-일정"
+        frames(20)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { tapped == null }
+        frames(60)
+        assertCard("일정")
+    }
+
+    @Test
+    fun `승인 카드가 없으면 목록이 늦게 와도 긴 답의 첫 줄에 머문다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답 알림으로 간 짧은 답이 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", "짧은 답")
+        openTask = "t9"
+        open()
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        repeat(12) { server.answer("n$it", "새 소식 $it") }
+        waitFor("새 소식") { "새 소식 11" in shown() }
+        frames(60)
+        assertTrue(shown().toString(), tops("새 소식 11").isNotEmpty())
+    }
+
     @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
