@@ -4,12 +4,11 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -42,7 +41,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi")
+@Config(sdk = [34], qualifiers = "ko-w411dp-h1100dp-420dpi")
 class ApprovalShots {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     private val blank = object : ExternalResource() {
@@ -69,12 +68,11 @@ class ApprovalShots {
                 key(it) {
                     CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, it.scale)) {
                         OpenPickleTheme(it.dark) {
-                            Column(
-                                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                ApprovalCard(card("2026-12-28T22:38:30Z"), ApprovalAvailability.Actionable, now, {}, {})
-                                ApprovalCard(card("2026-12-28T10:40:00Z"), ApprovalAvailability.Expired, now, {}, {})
+                            androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    ApprovalCard(card("2026-12-28T22:38:30Z"), ApprovalAvailability.Actionable, now, {}, {})
+                                    ApprovalCard(card("2026-12-28T10:40:00Z"), ApprovalAvailability.Expired, now, {}, {})
+                                }
                             }
                         }
                     }
