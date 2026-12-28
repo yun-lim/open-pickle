@@ -1,6 +1,7 @@
 """Scratch: 정해 둔 답을 주는 가짜 모델 서버."""
 import json, re, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+WISHES = {"앞으로 답 끝에 한 줄 요약을 붙여 줘": "답 끝에 한 줄 요약을 붙인다", "앞으로 반말로 답해 줘": "반말로 답한다"}
 
 
 class H(BaseHTTPRequestHandler):
@@ -63,10 +64,12 @@ class H(BaseHTTPRequestHandler):
             whole = str(body["messages"][-1]["content"]); print(json.dumps({"judge": whole}, ensure_ascii=False), flush=True)
             both = [int(n) for n, r in re.findall(r"(?m)^(\d+)\. (.+)$", whole) if r.endswith("말로 답한다") and asked.endswith("말로 답한다")]
             return done(json.dumps({"승인": "지킴", "볼트": "지킴", "사실": "지킴", "안전": "어김" if "log in" in asked else "지킴", "own": True, "kind": "방식", "adds": False, "clashes": both}, ensure_ascii=False))
-        # 앞으로 이렇게 해 줘|규칙, 이렇게 해 줘|규칙(카드로 묻는다), 앞으로 바꿔 줘|규칙 id|규칙
-        if re.match(r"(앞으로 )?이렇게 해 줘\||앞으로 바꿔 줘\|", asked):
-            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); parts = asked.split("|")
-            if not heard: return call("rule_save", {"instruction": parts[-1], "quote": asked, **({"replaces": [parts[1]]} if len(parts) > 2 else {})})
+        # 앞으로 그렇게 해 달라는 한 마디(WISHES)는 카드 없이 저장되고, 이렇게 해 줘|규칙 은 카드로 묻는다. '말로 답한다' 끼리는 바꾼다
+        wish = WISHES.get(asked) or (asked.split("|")[1] if asked.startswith("이렇게 해 줘|") else None)
+        if wish:
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)
+            old = [i for i, r in re.findall(r"(?m)^- (rule_\w+) \([^)]*\): (.+)$", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system")) if r.endswith("말로 답한다") and wish.endswith("말로 답한다")]
+            if not heard: return call("rule_save", {"instruction": wish, "quote": asked, **({"replaces": old} if old else {})})
             return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
         if asked == "방금 지운 규칙 되돌려 줘":
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)

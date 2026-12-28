@@ -31,6 +31,7 @@ case "$GROUP" in
   turn) PARTS="turned"; export APP_URL=https://localhost:8443 ;;
   logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   behind|unsure|improve|webfiles|resend|steady|clip|rules|wide) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
+  exporting) PARTS="exporting rule_looks"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac
