@@ -372,7 +372,8 @@ class BrowserHandovers:
         writing = types or (isinstance(action, s.BrowserKey) and action.key == "Backspace")
         was_writing, handover.writing = handover.writing, None
         if was_writing not in (None, page) and (types or isinstance(action, s.BrowserKey)):
-            # 쓰던 창이 닫혔다. 이어서 보낸 엔터가 남은 창의 버튼을 누르지 않게 한다.
+            # 쓰던 창이 닫혔다. 이어서 보낸 엔터가 남은 창의 버튼을 누르지 않게 하고, 다음 글은 따로 가린다.
+            handover.run = ""
             raise HandoverError("쓰던 창이 닫혔습니다")
         if writing:
             handover.writing = page

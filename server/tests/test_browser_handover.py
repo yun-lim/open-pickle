@@ -556,6 +556,35 @@ async def test_a_key_after_the_code_closes_its_window_goes_nowhere(phone, shop, 
     await running
 
 
+async def test_text_after_the_code_closes_its_window_is_hidden_by_itself(phone, shop, monkeypatch):  # noqa: F811
+    """인증번호 창이 닫혀 거절된 뒤에 쓴 글은 인증번호에 붙지 않고 그 글대로 가려진다."""
+    code = PHONE + """<input style="top:100px" oninput="if (value.length === 6) {
+        opener.document.querySelector('.box').focus(); window.close(); }">"""
+    main = boxes(4, 1) + """<button style="top:300px" onclick="window.open('/zip')">인증</button><p id="said"></p><script>
+document.addEventListener('input', () => { said.textContent =
+    '보안번호 ' + [...document.querySelectorAll('.box')].map(box => box.value).join('') + ' 확인'; });</script>"""
+    monkeypatch.setattr("tests.test_browser_handover.ZIP", code)
+    monkeypatch.setattr("tests.test_browser_handover.ORDER", main)
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 300)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
+    await phone.tap(handover, 100)
+    with contextlib.suppress(HandoverError):
+        await phone.send(handover, type="text", text="482913")
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    with pytest.raises(HandoverError):
+        await phone.send(handover, type="key", key="Enter")
+    for digit in "7391":
+        await phone.send(handover, type="text", text=digit)
+    assert await first.inner_text("#said") == "보안번호 7391 확인"
+    await phone.handovers.finish(handover.id, "done")
+    answer = str(await running)
+    assert "보안번호" in answer and "7391" not in answer
+
+
 async def test_a_value_the_page_copied_is_not_listed(phone, shop):  # noqa: F811
     """비서가 적은 칸이어도 페이지가 사용자의 값으로 덮어쓰거나, 다시 그리거나, 다음 페이지에 옮겨 적으면 숨긴다."""
     await phone.call("browser_visit", url=f"{shop[0]}/order")
