@@ -63,8 +63,13 @@ def jobs():
 def midway():
     """답을 쓰는 중에 화면이 다시 만들어지거나 앱을 다시 열면 앞부분이 남아 있는지. 서버는 다시 이은 앱에 앞에 쓴 글을 보내지 않으므로 본 대로 적기만 한다."""
     ways = {"어두운 화면으로 바꾼": lambda: sh("cmd", "uimode", "night", "yes"), "홈에 갔다 온": lambda: (home(), time.sleep(5), launch()), "껐다 켠": restart}
+    def part():
+        """지금 쓰고 있는 답. 앞서 다 쓴 답은 세지 않는다."""
+        return next((x for x in seen() if "번째 문장" in x and "다 썼습니다" not in x), "")
     boot()
     for k, (how, act) in enumerate(ways.items()):
-        i = send(f"slow again{k}"); find("3번째 문장", 40); act(); time.sleep(4); s = seen(); shot(f"m{k}-writing"); got = next((x for x in reversed(s) if "번째 문장" in x), ""); print(f"본 것: 쓰는 중에 {how} 뒤", dict(쓰는_중="답 멈추기" in s, 보이는_글=got[:60]), flush=True)
+        i = send(f"slow again{k}"); end = time.time() + 40
+        while "3번째 문장" not in part() and time.time() < end: time.sleep(.3)
+        was = part(); act(); time.sleep(4); got = part(); shot(f"m{k}-writing"); print(f"본 것: 쓰는 중에 {how} 뒤", dict(전=was[:45], 뒤=got[:45], 쓰는_중="답 멈추기" in seen()), flush=True)
         how_ended = ended(i, 90); time.sleep(3); shown = [x.strip() for x in seen() if "번째 문장" in x]; shot(f"m{k}-done"); log(f"쓰는 중에 {how} 답: 다 쓰면 처음부터 끝까지 보인다", how_ended == "completed" and shown and shown[-1].startswith("1번째 문장") and "다 썼습니다" in shown[-1], dict(how=how_ended, shown=[x[:40] + " … " + x[-30:] for x in shown[-2:]]))
     sh("cmd", "uimode", "night", "no"); time.sleep(3)

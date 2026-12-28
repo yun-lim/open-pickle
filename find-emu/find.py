@@ -84,7 +84,7 @@ class Phone(smoke.Device):
                 self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2)
                 year = next(n for n in self.nodes() if (n.get("resource-id") or "").endswith("date_picker_header_year")); self.at(tuple(map(int, re.findall(r"\d+", year.get("bounds"))))); time.sleep(2); self.shot("43-year")
             for _ in range(3):
-                if self.box("지난 글 찾기", True): break
+                if self.box("지난 글 찾기", True) and not self.box("대화로 돌아가기", True): break  # 찾기 화면의 제목도 같은 글이다
                 self.shell("input", "keyevent", "KEYCODE_BACK"); time.sleep(1.5)
             home = "설정" if self.box("설정", True) else "서버 연결 설정"; self.press(home); self.press("스케줄" if home == "설정" else "저장된 서버의 스케줄"); time.sleep(2); self.press("추가"); time.sleep(2)
             for field, shot in (("날짜", "44"), ("시각", "45")):
