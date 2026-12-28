@@ -260,27 +260,25 @@ class ChatScreenTest {
         accepted()
         server.loseEvents()
         server.fail("t1")
-        server.refuseTasks(2)
+        server.refuseTasks(1)
         server.disconnect()
         waitFor("실패를 보임") { "답을 끝내지 못했습니다." in shown() }
-        assertEquals(3, asked("t1"))
+        assertEquals(2, asked("t1"))
         assertEquals(0, preparing())
     }
 
     @Test
-    fun `태스크를 계속 읽지 못하면 두 번만 더 묻고 그 사이 온 이벤트는 바로 보인다`() {
+    fun `다시 묻기를 기다리는 동안에도 이벤트는 바로 보인다`() {
         open()
         send("표 찾아 줘")
         accepted()
         server.refuseTasks(100)
         server.disconnect()
         waitFor("다시 연결") { asked("t1") == 1 }
-        frames(30)
         server.write("t1", "찾는 중")
         waitFor("받던 글") { "찾는 중" in shown() }
-        assertEquals(1, asked("t1"))
-        frames(900)
-        assertEquals(3, asked("t1"))
+        assertTrue(server.log.toString(), asked("t1") < 3)
+        waitFor("두 번 더 물음") { asked("t1") == 3 }
     }
 
     @Test

@@ -126,7 +126,8 @@ class LiveBubbleTest {
     fun `승인 카드가 있으면 하는 일이 길어도 한 줄이고 지난 시간이 붙어도 아래가 밀리지 않는다`() {
         show()
         val one = below()
-        live = live?.start("아주 긴 이름 ".repeat(200)); frames(20)
+        // 이 시험은 글자 폭을 재지 않으므로 줄바꿈으로 두 줄을 만든다.
+        live = live?.start("웹페이지 읽기 ·\nexample.com"); frames(20)
         assertTrue("두 줄까지 보인다", below() > one)
         still = true; frames(20)
         assertEquals(one, below())
