@@ -34,11 +34,8 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - {api: 35, id: watch, parts: watching direct closed, build: plain}
-          - {api: 35, id: watch, parts: watching direct closed, build: fixed}
-          - {api: 36, id: watch, parts: watching direct closed, build: plain}
-          - {api: 36, id: watch, parts: watching direct closed, build: fixed}
-          - {api: 34, id: watch, parts: watching direct closed, build: fixed}
+          - {api: 36, id: alert, parts: alert alert, build: plain}
+          - {api: 36, id: alert, parts: alert alert, build: fixed}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
