@@ -461,7 +461,9 @@ def build_runtime(settings: Settings) -> Runtime:
     from .tools.places import build_places_tools
 
     runtime.tools.extend(build_places_tools(redact=vault.redact))
-    runtime.browser_sessions = BrowserSessions(browser_reader, vault)
+    runtime.browser_sessions = BrowserSessions(
+        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
+    )
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.handovers = BrowserHandovers(
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)

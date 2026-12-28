@@ -38,6 +38,7 @@ pytestmark = pytest.mark.skipif(
 
 KEY = "ab" * 32
 PASSWORD = "S3cret-pw-값"
+LOGIN_COOKIE = "login=kim; Domain=shop.example; Path=/; Secure; HttpOnly; SameSite=Lax"
 HOME = """
 <h1>시험 가게</h1>
 <form action="/login" method="post">
@@ -74,9 +75,20 @@ def page_for(method, path, form):
     return pages.get(path, "<h1>기타</h1>")
 
 
+class Seen(list):
+    """받은 요청. logged_in 에는 로그인 쿠키가 실려 온 것만 '호스트 경로' 로 남긴다."""
+
+    def __init__(self):
+        super().__init__()
+        self.logged_in = []
+
+
 @pytest.fixture
 def shop(tmp_path, monkeypatch):
-    """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다."""
+    """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다.
+
+    /login 에 보내면 로그인 쿠키를 준다. page_for 가 '=> 주소' 를 돌려주면 그 주소로 돌려보낸다.
+    """
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "shop.example")])
     now = datetime.datetime.now(datetime.UTC)
@@ -99,15 +111,22 @@ def shop(tmp_path, monkeypatch):
         )
         + cert.public_bytes(serialization.Encoding.PEM)
     )
-    seen = []
+    seen = Seen()
 
     class Handler(BaseHTTPRequestHandler):
         def answer(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
             if self.path != "/favicon.ico":
                 seen.append(f"{self.command} {self.path}")
+                if "login=" in self.headers.get("Cookie", ""):
+                    seen.logged_in.append(f"{self.headers['Host'].split(':')[0]} {self.path}")
             html = page_for(self.command, self.path, parse_qs(body))
-            self.send_response(200)
+            moved = html.startswith("=> ")
+            self.send_response(302 if moved else 200)
+            if moved:
+                self.send_header("Location", html.removeprefix("=> "))
+            if (self.command, self.path) == ("POST", "/login"):
+                self.send_header("Set-Cookie", LOGIN_COOKIE)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(f"<!doctype html><title>가게</title>{html}".encode())
