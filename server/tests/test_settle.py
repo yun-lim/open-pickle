@@ -15,7 +15,7 @@ from app.main import CANNOT_ASK_AGAIN
 from app.schemas import RiskLevel
 from app.settling import NAME, UNSURE_HEADER
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.registry import FIRST_MAY_BE_DONE, Card, ToolError, ToolUnsure
+from app.tools.registry import FIRST_MAY_BE_DONE, Card, Line, Plain, ToolError, ToolUnsure
 from app.tools.schedules import asked_at
 
 from .conftest import TOKEN, build_client, needs_postgres
@@ -162,6 +162,30 @@ def test_not_done_asks_with_a_new_card_and_does_it_once(lost):
     assert unsure(client)[0]["settled"] == "not_done"
 
 
+@pytest.mark.parametrize("checked", [False, True])
+def test_the_new_card_says_it_first_in_plain_words(lost, checked):
+    """앱은 card 가 있으면 summary 를 보이지 않는다."""
+
+    def plain(arguments, note=""):
+        return Plain(("메일이 나감",), (Line("받는 사람", arguments["to"] + note, ("to",)),))
+
+    async def check(arguments):
+        return Card("김대리에게 메일 보내기", plain=plain(arguments, " (처음 보내는 주소)"))
+
+    client, _, ran, approval_id = lost(plain=plain, check=check if checked else None)
+    first = client.get(f"/api/v1/approvals/{approval_id}").json()["card"]
+    to = "kim@example.com" + " (처음 보내는 주소)" * checked
+    assert [(line["label"], line["text"]) for line in first["lines"]] == [("받는 사람", to)]
+    settle(client, approval_id, False)
+    (card,) = cards(client)
+    warning = {"label": "", "text": FIRST_MAY_BE_DONE, "long": False}
+    assert card["card"] == {**first, "lines": [warning, *first["lines"]]}
+    assert card["summary"] == ASKED_AGAIN
+    decide(client, card["id"], "approve")
+    wait_for_task(client, card["task_id"], "completed")
+    assert len(ran) == 2
+
+
 def test_two_presses_at_once_make_one_card(lost):
     client, _, _, approval_id = lost()
 
@@ -301,7 +325,8 @@ def test_every_one_of_several_is_listed(assistant):  # noqa: F811
     assert f"{USER_SETTLED}{both[0]['summary']} → 됐음" in told(sent[-1])
 
 
-def test_the_second_try_counts_from_when_it_was_asked(lost):
+@pytest.mark.parametrize("restarted", [False, True])
+def test_the_second_try_counts_from_when_it_was_asked(lost, restarted):
     """"30분 뒤에" 는 새 카드를 승인한 때가 아니라 그 말을 한 때부터 센다."""
     client, _, _, approval_id = lost()
     seen = []
@@ -312,6 +337,8 @@ def test_the_second_try_counts_from_when_it_was_asked(lost):
 
     add_tool(client, "mail", mail, risk=RiskLevel.HIGH)
     settle(client, approval_id, False)
+    if restarted:
+        restart(client)
     (card,) = cards(client)
     decide(client, card["id"], "approve")
     wait_for_task(client, card["task_id"], "completed")
@@ -519,6 +546,7 @@ def test_a_mail_is_not_offered_again_if_the_thread_went_on(lost_mail, google, si
         return
     (card,) = cards(app)
     assert card["summary"].endswith(FIRST_MAY_BE_DONE)
+    assert card["card"]["lines"][0]["text"] == FIRST_MAY_BE_DONE
     decide(app, card["id"], "approve")
     wait_for_task(app, card["task_id"], "completed")
     assert len(google.sent_mail) == 1
@@ -552,6 +580,7 @@ def test_a_calendar_change_can_be_made_from_the_new_card(deepseek, google):  # n
     settle(client, task["approval_id"], False)
     (card,) = cards(client)
     assert card["summary"].endswith(f"\n{FIRST_MAY_BE_DONE}")
+    assert card["card"]["lines"][0]["text"] == FIRST_MAY_BE_DONE and len(card["card"]["lines"]) > 1
     decide(client, card["id"], "approve")
     wait_for_task(client, card["task_id"], "completed")
     assert google.events[ACCOUNT][event_id]["location"] == "3층"
@@ -583,6 +612,7 @@ def test_a_press_on_a_page_is_done_again_by_opening_the_page(with_jobs, shop, mo
     settle(client, task["approval_id"], False)
     (card,) = wait_for_cards(client, 1)
     assert card["summary"] == f"shop.example: '저장' 누르기\n{FIRST_MAY_BE_DONE}"
+    assert [line["text"] for line in card["card"]["lines"][:2]] == [FIRST_MAY_BE_DONE, "shop.example"]
     order = job_sent[0]["messages"][-1]["content"]
     assert asked in order and "먼저 확인한다" in order and seen.count("POST /js-post") == 1
     decide(client, card["id"], "approve")

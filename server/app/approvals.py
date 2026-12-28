@@ -23,6 +23,7 @@ from .tools.registry import (
     ToolRegistry,
     ToolUnsure,
     approved_card,
+    approved_lines,
     card_shown_at,
 )
 
@@ -228,10 +229,11 @@ async def execute_approved(
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
     card, shown_at = approved_card.set(asked_first(approval)), card_shown_at.set(approval.created_at)
+    lines = approved_lines.set(approval.card)
     try:
         try:
             async with asyncio.timeout(timeout):
-                content = await tool.handler(approval.arguments)
+                content = await tool.handler(tool.known(approval.arguments))
         except ToolError as exc:
             unsure = isinstance(exc, ToolUnsure)
             await store.finish_execution(approval_id, "unknown" if unsure else "failed")
@@ -246,6 +248,7 @@ async def execute_approved(
         raise OutcomeUnknown(tool.title or name, left) from exc
     finally:
         approved_card.reset(card)
+        approved_lines.reset(lines)
         card_shown_at.reset(shown_at)
 
 

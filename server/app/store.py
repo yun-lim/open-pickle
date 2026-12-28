@@ -332,6 +332,7 @@ class Store(Protocol):
         risk: s.RiskLevel,
         arguments: dict[str, Any],
         ttl_seconds: int,
+        card: s.ApprovalCard | None = None,
     ) -> s.Approval:
         """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다.
 
@@ -916,7 +917,12 @@ class InMemoryStore:
             for approval in self.approvals.values():
                 if approval.conversation_id == conversation_id:
                     self.approvals[approval.id] = approval.model_copy(
-                        update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
+                        update={
+                            "summary": DELETED_TITLE,
+                            "arguments": {},
+                            "card": None,
+                            "decision_note": None,
+                        }
                     )
             # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
             self.outbox = [
@@ -1212,6 +1218,7 @@ class InMemoryStore:
         risk: s.RiskLevel,
         arguments: dict[str, Any],
         ttl_seconds: int,
+        card: s.ApprovalCard | None = None,
     ) -> s.Approval:
         now = utcnow()
         approval = s.Approval(
@@ -1225,6 +1232,7 @@ class InMemoryStore:
             status=s.ApprovalStatus.PENDING,
             created_at=now,
             expires_at=now + timedelta(seconds=ttl_seconds),
+            card=card,
         )
         self.approvals[approval.id] = approval
         task = self.tasks[task_id]

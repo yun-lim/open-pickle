@@ -256,7 +256,21 @@ class RuntimeApiClient(
         val execution: String? = null,
         /** 그런 일이 됐는지 사용자가 알려 준 것. "done" 이나 "not_done" 이고, 아직이면 null 이다. */
         val settled: String? = null,
+        val card: ApprovalCardDto? = null,
     )
+
+    /** 사람이 읽게 적은 카드. 옛 서버의 카드이거나 서버가 만들지 못했으면 없다. */
+    @Serializable
+    data class ApprovalCardDto(
+        val title: String,
+        val effects: List<String> = emptyList(),
+        val lines: List<ApprovalLineDto> = emptyList(),
+        val details: List<ApprovalLineDto> = emptyList(),
+    )
+
+    /** [label]이 비었으면 [text]만으로 읽히는 문장이다. [long]이면 접어도 되는 긴 글이다. */
+    @Serializable
+    data class ApprovalLineDto(val label: String, val text: String, val long: Boolean = false)
 
     @Serializable
     data class ApprovalList(

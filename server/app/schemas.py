@@ -265,6 +265,21 @@ class TaskList(APIModel):
 # --- 승인 ---
 
 
+class ApprovalLine(APIModel):
+    label: str = Field(description="사람이 아는 이름 (받는 사람). 비었으면 text 만으로 읽히는 문장이다")
+    text: str
+    long: bool = Field(default=False, description="본문처럼 길 수 있어 앞부분만 보이고 접어도 되는 글")
+
+
+class ApprovalCard(APIModel):
+    """승인 카드에 사람이 읽게 적은 것. 툴이 실제로 할 일을 계산한 값으로 만든다."""
+
+    title: str
+    effects: list[str] = Field(description="승인하면 일어나는 일 (메일이 나감, 되돌릴 수 없음)")
+    lines: list[ApprovalLine]
+    details: list[ApprovalLine] = Field(description="id 처럼 '자세히' 에 접어 두는 것")
+
+
 class Approval(APIModel):
     id: str
     task_id: str
@@ -282,6 +297,8 @@ class Approval(APIModel):
     execution: Literal["started", "succeeded", "failed", "unknown"] | None = None
     # 결과를 모르는 일이 됐는지 사용자가 알려 준 것. 서버가 확인한 것이 아니므로 execution 은 unknown 으로 둔다.
     settled: Literal["done", "not_done"] | None = None
+    # 없으면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다.
+    card: ApprovalCard | None = None
 
 
 class ApprovalList(APIModel):
