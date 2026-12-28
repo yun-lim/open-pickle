@@ -165,7 +165,7 @@ SCROLLS_JS = """
 }
 """
 # 창의 위아래에 붙어 있는 머리띠와 막대를 뺀, 글이 지나가는 자리의 위와 아래. 창을 덮은 알림창이 떠 있으면 위가 아래보다
-# 아래에 있다. el 은 그 안에서 스크롤되는 상자이다.
+# 아래에 있다. el 은 그 안에서 스크롤되는 상자이다. 키워 찍을 때 머리띠의 끝줄이 따라오지 않게 1픽셀씩 더 뺀다.
 BAND_JS = """
 ([start, end], el) => {
   const stuck = y => {
@@ -174,8 +174,8 @@ BAND_JS = """
       if (/fixed|sticky/.test(getComputedStyle(at).position)) return at.getBoundingClientRect();
   };
   let top = start, bottom = end;
-  for (let r; top < end && (r = stuck(top + 1)) && r.bottom > top + 1;) top = Math.ceil(r.bottom);
-  for (let r; bottom > start && (r = stuck(bottom - 1)) && r.top < bottom - 1;) bottom = Math.floor(r.top);
+  for (let r; top < end && (r = stuck(top + 1)) && r.bottom > top + 1;) top = Math.ceil(r.bottom) + 1;
+  for (let r; bottom > start && (r = stuck(bottom - 1)) && r.top < bottom - 1;) bottom = Math.floor(r.top) - 1;
   return [top, bottom];
 }
 """
