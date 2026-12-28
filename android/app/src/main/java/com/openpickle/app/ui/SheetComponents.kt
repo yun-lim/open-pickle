@@ -43,7 +43,9 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,13 +98,20 @@ internal class SheetConfirm(
 /** 하단 버튼이 바뀐 뒤 같은 자리를 이어 누른 손가락을 무시하는 시간. */
 private const val SWAP_GUARD_MS = 600L
 
+/** 지금 열린 시트. 저장하는 중이거나 쓰던 글이 있으면([busy]) 알림을 눌러도 닫지 않는다. */
+internal class OpenSheet {
+    var busy = false
+}
+
+internal val LocalOpenSheet = staticCompositionLocalOf { OpenSheet() }
+
 /** 시트가 열린 것으로 기억될 때까지 여는 횟수. 창의 높이가 0이면 몇 번을 열어도 그렇게 되지 않아 끝을 둔다. */
 private const val OPEN_TRIES = 5
 
 /**
  * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. [confirm] 이 있으면 본문이 길어도 보이도록
  * 하단 액션 자리에서 묻고, 뒤로 가기는 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로
- * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다.
+ * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다. [unsaved] 는 닫으면 사라질 글이 있는지다.
  *
  * material3 1.3.1은 뒤로 가기 허용 여부를 시트를 만들 때 읽은 값으로 굳힌다. 저장 중에만 닫기를
  * 막아야 하므로 시트 자체의 뒤로 가기는 끄고, 시트 창 안의 BackHandler가 현재 값을 확인한다.
@@ -111,6 +121,7 @@ private const val OPEN_TRIES = 5
 internal fun OpenPickleSheet(
     onDismiss: () -> Unit,
     dismissible: Boolean = true,
+    unsaved: Boolean = false,
     securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
     confirm: SheetConfirm? = null,
     actions: @Composable RowScope.(close: () -> Unit) -> Unit,
@@ -118,6 +129,9 @@ internal fun OpenPickleSheet(
 ) {
     val extras = LocalOpenPickleColors.current
     val scope = rememberCoroutineScope()
+    val openSheet = LocalOpenSheet.current
+    SideEffect { openSheet.busy = !dismissible || unsaved }
+    DisposableEffect(openSheet) { onDispose { openSheet.busy = false } }
     val canDismiss by rememberUpdatedState(dismissible)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     // 닫기 시작했으면 그 뒤에 저장이 시작돼도 끝까지 닫는다. 그때 막으면 시트는 이미 화면 밖이라 빈 창만 앱을 덮는다.
