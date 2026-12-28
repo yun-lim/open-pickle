@@ -32,7 +32,7 @@ from ..notes import SECRET, SECRET_VALUE
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import Store, new_id, utcnow
 from .addresses import find_addresses
-from .memory import _day
+from .memory import FORGET, _day
 from .registry import Card, Line, Plain, Tool, ToolError, as_shown, one_line, said_now
 
 logger = logging.getLogger("open_pickle.rules")
@@ -73,6 +73,8 @@ _APPROVAL = re.compile(
     r"|(?:without|skip|no|don't ask(?: me)?(?: for)?)\s+(?:any\s+|my\s+)?(?:approval|confirmation|permission|asking)",
     re.IGNORECASE,
 )
+# "이 얘기는 기억하지 마". "인사말은 적지 마" 는 답하는 방식이다.
+_KEEPING = re.compile(r"기억|외[우울워]|잊|(?<![가-힣])(?:내|제|이|그)?\s?(?:말|얘기|이야기|비밀|[이그]건|[이그]거)\S*\s.*(?:저장|기록|메모)")
 
 # 계속하라는 말. 하나도 없으면 이번 부탁에 붙은 말일 수 있다.
 _LASTING = re.compile(
@@ -266,6 +268,11 @@ class Rules:
                 "규칙을 만들지 않습니다"
             )
         self._refuse(quote)
+        if FORGET.search(quote) and _KEEPING.search(quote):
+            raise ToolError(
+                "기억하지 말라는 말은 규칙으로 저장하지 않습니다. 저장하면 그 말이 규칙의 근거로 남습니다. 이미 기억한 것이면 "
+                "memory_forget 으로 지우고, 아니면 저장하지 않겠다고만 답하세요"
+            )
         rules = await self._store.list_rules()
         replaced = self._named(arguments, rules)
         verdict = await self._judge(

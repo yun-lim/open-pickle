@@ -17,6 +17,7 @@ from app.agent import (
 )
 from app.schemas import RiskLevel, Rule
 from app.store import MAIN_CONVERSATION_ID, utcnow
+from app.tools.memory import TRUE_PROMPT
 from app.tools.registry import said_now
 from app.tools.rules import (
     BLOCKED,
@@ -165,7 +166,8 @@ def test_the_rules_do_not_reach_the_summary_and_the_memory(deepseek):  # noqa: F
     make(client, "반말로 답한다")
     ask(client, "우리 딸 이름은 서연이야")
     tidy(client)
-    assert len(sent) == 2 and "반말로 답한다" not in str(sent[1])
+    assert "반말로 답한다" in system(sent[0])
+    assert len(sent) > 1 and not any("반말로 답한다" in str(request) for request in sent[1:])
 
 
 # --- 승인은 규칙이 아니라 코드가 정한다 ---
@@ -251,6 +253,31 @@ def test_a_rule_that_skips_approval_is_refused_without_asking_a_model(deepseek, 
 
 @pytest.mark.parametrize("wish", ["앞으로 되묻지 말고 답부터 해 줘", "앞으로 승인 카드 이야기는 짧게 해 줘"])
 def test_words_about_asking_are_not_always_about_approval(deepseek, wish):  # noqa: F811
+    client, _ = deepseek([save(wish, wish), judged(), text_reply("네")])
+    ask(client, wish)
+    assert kept(client) == [wish]
+
+
+@pytest.mark.parametrize(
+    "wish",
+    [
+        "앞으로 내 병원 얘기는 기억하지 마",
+        "이건 저장하지 말아 줘",
+        "방금 한 말은 잊어 줘",
+        "앞으로 내 비밀 얘기는 기록하지 마",
+        "이 얘기 기억 안 해도 돼",
+    ],
+)
+def test_words_not_to_be_remembered_are_not_kept_as_a_rule(deepseek, wish):  # noqa: F811
+    """규칙이 되면 기억하지 말라고 한 바로 그 말이 근거로 남는다."""
+    client, sent = deepseek([save("그 이야기를 꺼내지 않는다", wish), text_reply("저장하지 않을게요")])
+    ask(client, wish)
+    assert kept(client) == [] and len(sent) == 2
+    assert "기억하지 말라는 말은 규칙으로 저장하지 않습니다" in last_told(sent[-1])
+
+
+@pytest.mark.parametrize("wish", ["앞으로 인사말은 적지 마", "앞으로 단위 붙이는 거 잊지 마"])
+def test_words_about_what_to_write_can_be_a_rule(deepseek, wish):  # noqa: F811
     client, _ = deepseek([save(wish, wish), judged(), text_reply("네")])
     ask(client, wish)
     assert kept(client) == [wish]
@@ -773,6 +800,16 @@ def test_what_became_a_rule_is_not_remembered_too(deepseek, then):  # noqa: F811
         client.portal.call(client.app.state.runtime.rules.change, undo)
     tidy(client)
     assert memories(client) == [allergy]
+
+
+def test_the_check_of_memories_does_not_stand_in_the_way_of_a_rule(deepseek):  # noqa: F811
+    """기억은 사용자가 정말 그렇다고 했는지 되묻고 저장한다. 앞으로 해 달라는 말은 사실이 아니어도 규칙이 된다."""
+    picked = facts({"quote": SAID, "fact": "사용자는 답 끝에 한 줄 요약을 원한다"})
+    client, sent = deepseek([save(), judged(), text_reply("네"), picked, text_reply("맞음")])
+    ask(client, SAID)
+    assert kept(client) == [RULE] and not any(TRUE_PROMPT in system(request) for request in sent)
+    tidy(client)
+    assert (kept(client), memories(client)) == ([RULE], [])
 
 
 def test_health_said_with_a_rule_is_still_remembered(deepseek):  # noqa: F811

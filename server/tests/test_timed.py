@@ -13,9 +13,12 @@ from app.tools.addresses import KnownAddresses
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_check import add_event
+from .test_background_jobs import assistant, wait_for_job  # noqa: F401
 from .test_memory import finish
 from .test_rules import judged, make, save
 from .test_runtime import decide, wait_for_task
+from .test_scheduler import SCHEDULES_URL
+from .test_turns import HAND_OVER, running, say, talk, until  # noqa: F401
 
 ORDER = "매일 아침 7시에 날씨 알려 줘"
 SCHEDULE = {"title": "날씨", "prompt": "오늘 날씨 알려 줘", "schedule_type": "daily", "daily_time": "07:00"}
@@ -234,6 +237,40 @@ def test_saving_a_rule_does_not_hide_it(deepseek):  # noqa: F811
     )
     result = finish(client, chat(client, f"앞으로 {ORDER}"))["result"]
     assert result.startswith(NO_ALERT) and MAYBE_DONE not in result and NOTHING_DONE not in result
+
+
+def test_the_alert_itself_is_not_doubted(deepseek):  # noqa: F811
+    """정한 때가 되어 도는 실행의 답은 그대로 알림이 된다."""
+    client, sent = deepseek([text_reply("오늘 서울은 맑음")])
+    schedule = client.post(SCHEDULES_URL, json={**SCHEDULE, "prompt": ORDER}).json()
+    run = client.post(f"{SCHEDULES_URL}/{schedule['id']}/run").json()
+    assert wait_for_task(client, run["task_id"], "completed")["result"] == "오늘 서울은 맑음"
+    assert len(sent) == 1
+
+
+def test_a_job_that_cannot_schedule_is_not_doubted(assistant):  # noqa: F811
+    start = tool_reply("start_background_job", json.dumps({"title": "날씨", "instructions": ORDER}))
+    client, _, in_job = assistant([start, text_reply("맡겼어요")], [text_reply("오늘 서울은 맑음")])
+    finish(client, chat(client, "날씨 조사 맡아 줘"))
+    wait_for_job(client, "completed")
+    assert len(in_job) == 1
+
+
+def test_a_request_added_to_the_running_answer_counts_too(talk):  # noqa: F811
+    lie = "내일은 맑음. 매일 아침 7시에도 알려드림"
+    client, old, new = talk([tool_reply("slow"), text_reply(lie), text_reply(REVIEW_OK)], [HAND_OVER])
+    first, release = running(client)
+    say(client, ORDER)
+    until(lambda: new)
+    release()
+    assert wait_for_task(client, first["task_id"], "completed")["result"] == f"{NO_ALERT}\n\n{lie}"
+
+
+def test_a_tool_that_may_have_worked_is_not_called_undone(deepseek):  # noqa: F811
+    client, _ = deepseek([tool_reply("add_event"), text_reply("매일 7시에 날씨 알려드림"), text_reply(REVIEW_OK)])
+    add_event(client, fails=True)
+    result = finish(client, chat(client, ORDER))["result"]
+    assert result.startswith(MAYBE_DONE) and NO_ALERT not in result
 
 
 @pytest.mark.parametrize(
