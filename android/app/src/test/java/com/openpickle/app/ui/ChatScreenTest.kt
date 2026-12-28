@@ -1204,7 +1204,7 @@ class ChatScreenTest {
             uiMode = uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or Configuration.UI_MODE_NIGHT_YES
         }
         server.disconnect()
-        activity.configurationChange(dark)
+        activity.configurationChange(dark).visible()
         assertTrue("화면을 다시 만든다", activity.get() !== light)
         assertTrue("어두운 화면이다", activity.get().resources.configuration.isNightModeActive)
         frames(10, draw = false)
