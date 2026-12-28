@@ -46,6 +46,8 @@ internal class BrowserHandovers(
     private val openedId: MutableState<String?>,
     val sessions: HandoverSessions,
     private val onStatus: (String) -> Unit,
+    /** 직접 로그인하겠다고 해서 곧 화면을 넘길 태스크. 화면이 오기 전에 폰을 돌려도 남는다. */
+    private val expected: MutableState<String?> = mutableStateOf(null),
 ) {
     constructor(client: HandoverClient, openedId: MutableState<String?>, onStatus: (String) -> Unit) :
         this(client, openedId, HandoverSessions.app, onStatus)
@@ -61,18 +63,15 @@ internal class BrowserHandovers(
     /** 연 화면을 닫은 뒤에 열 것. */
     private var next: String? = null
 
-    /** 직접 로그인하겠다고 해서 곧 화면을 넘길 태스크. */
-    private var expected: String? = null
-
-    /** [taskId] 가 화면을 넘기면 카드를 누르지 않아도 연다. */
-    fun openNext(taskId: String?) {
-        expected = taskId
+    /** [taskId] 가 화면을 넘기면 카드를 누르지 않아도 연다. [direct] 가 아니면 그러기로 한 것을 잊는다. */
+    fun openNext(taskId: String?, direct: Boolean = true) {
+        if (direct) expected.value = taskId else if (expected.value == taskId) expected.value = null
         openExpected()
     }
 
     private fun openExpected() {
-        val handover = waiting.firstOrNull { it.taskId != null && it.taskId == expected } ?: return
-        expected = null
+        val handover = waiting.firstOrNull { it.taskId != null && it.taskId == expected.value } ?: return
+        expected.value = null
         open(handover.id)
     }
 
@@ -177,7 +176,8 @@ internal class BrowserHandovers(
 @Composable
 internal fun rememberBrowserHandovers(client: HandoverClient, onStatus: (String) -> Unit): BrowserHandovers {
     val opened = rememberSaveable { mutableStateOf<String?>(null) }
-    val handovers = remember(client) { BrowserHandovers(client, opened, onStatus) }
+    val expected = rememberSaveable { mutableStateOf<String?>(null) }
+    val handovers = remember(client) { BrowserHandovers(client, opened, HandoverSessions.app, onStatus, expected) }
     LaunchedEffect(handovers) { handovers.listen() }
     return handovers
 }

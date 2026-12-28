@@ -607,7 +607,8 @@ def test_a_request_that_is_over_is_not_a_memory(deepseek, said, fact, saved):  #
     client, sent = deepseek([save_call(content=fact), text_reply("네")])
     finish(client, chat(client, said))
     assert contents(client) == ([fact] if saved else [])
-    assert ("한 번 하고" in str(sent[-1]["messages"][-1])) is not saved
+    told = next(m["content"] for m in reversed(sent[-1]["messages"]) if m["role"] == "tool")
+    assert ("한 번 하고" in told) is not saved
 
 
 def test_saving_after_reading_a_page_needs_approval(deepseek):  # noqa: F811

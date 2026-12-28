@@ -302,11 +302,16 @@ private fun UserBubbleRow(
 
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
+/** 새 승인 카드가 뜬 자리를 이어 누른 손가락을 무시하는 시간. */
+private const val NEW_CARD_GUARD_MS = 700L
+
+/** [isNew] 는 앱을 연 뒤에 온 카드인지이다. */
 @Composable
 internal fun ApprovalCard(
     approval: ApprovalDto,
     availability: ApprovalAvailability,
     now: Instant,
+    isNew: Boolean,
     onApprove: () -> Unit,
     onReject: () -> Unit,
 ) {
@@ -314,9 +319,14 @@ internal fun ApprovalCard(
     val scheme = MaterialTheme.colorScheme
     var appeared by rememberSaveable { mutableStateOf(false) }
     val appear = remember { Animatable(if (appeared) 1f else 0f) }
+    var guarded by remember { mutableStateOf(isNew && !appeared) }
     LaunchedEffect(Unit) {
         appeared = true
         appear.animateTo(1f, tween(250, easing = EmphasizedDecelerate))
+    }
+    LaunchedEffect(Unit) {
+        delay(NEW_CARD_GUARD_MS)
+        guarded = false
     }
     Column(
         modifier = Modifier
@@ -388,7 +398,7 @@ internal fun ApprovalCard(
         }
         ApprovalExpiryRow(approval.expiresAt, now)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            modifier = Modifier.fillMaxWidth().ignoreTouch(guarded).padding(top = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val enabled = availability == ApprovalAvailability.Actionable
