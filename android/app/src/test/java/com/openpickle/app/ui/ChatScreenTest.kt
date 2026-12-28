@@ -1207,6 +1207,7 @@ class ChatScreenTest {
         activity.configurationChange(dark)
         assertTrue("화면을 다시 만든다", activity.get() !== light)
         assertTrue("어두운 화면이다", activity.get().resources.configuration.isNightModeActive)
+        frames(10, draw = false)
         meanwhile()
         open()
     }
