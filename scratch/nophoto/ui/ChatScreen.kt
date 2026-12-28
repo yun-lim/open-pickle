@@ -129,6 +129,7 @@ internal fun ChatScreen(
     onHandoverOpened: () -> Unit = {},
     openLogin: String? = null,
     onLoginOpened: () -> Unit = {},
+    onCovered: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -509,6 +510,7 @@ internal fun ChatScreen(
             goingTo[0] = null
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
+        followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
     }
 
     LaunchedEffect(returnTo) {
@@ -1191,10 +1193,26 @@ internal fun ChatScreen(
         )
     }
     viewing?.let { file ->
-        if (file.isScenes) ScenesScreen(file, files) { viewing = null } else PictureScreen(file, files) { viewing = null }
+        val close = { viewing = null }
+        val waiting = @Composable {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                WaitingRows(
+                    pendingApprovals.isNotEmpty(), handovers.waiting.isNotEmpty(), logins.waiting.isNotEmpty(),
+                    onApproval = {
+                        close()
+                        pendingApprovals.keys.firstOrNull()?.let(::showCard)
+                    },
+                    onClose = close,
+                )
+            }
+        }
+        if (file.isScenes) ScenesScreen(file, files, waiting, close) else PictureScreen(file, files, waiting, close)
     }
     HandoverScreen(handovers)
     LoginSheet(logins)
+    // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
+    val covered = handovers.opened != null || logins.opened != null
+    LaunchedEffect(covered) { onCovered(covered) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
         if (handovers.opened != null || logins.opened != null) voiceInput.leave()

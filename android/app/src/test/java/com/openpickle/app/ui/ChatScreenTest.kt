@@ -89,6 +89,8 @@ class ChatScreenTest {
     private var tapped by mutableStateOf<String?>(null)
     private var openTask by mutableStateOf<String?>(null)
     private var openHandover by mutableStateOf<String?>(null)
+    /** 채팅이 가려졌는지 화면이 알린 것을 온 순서대로 둔다. */
+    private val covered = mutableListOf<Boolean>()
 
     @Before
     fun start() {
@@ -149,6 +151,7 @@ class ChatScreenTest {
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
+                    onCovered = { covered += it },
                 )
             }
         }
@@ -763,6 +766,84 @@ class ChatScreenTest {
         waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
         press("로그인을 기다리는 일이 있습니다")
         waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
+    private fun openPhoto() {
+        press("사진 바다.png")
+        waitFor("크게 보기") { "사진첩에 저장" in shown() }
+    }
+
+    @Test
+    fun `사진을 크게 보는 동안 기다리는 일이 오면 알리고 누르면 그 카드가 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.savePhoto()
+        open()
+        waitFor("사진") { "사진 바다.png" in shown() }
+        openPhoto()
+        server.ask("메일")
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        press("승인을 기다리는 일이 있습니다")
+        waitFor("승인 카드") { "대화로 돌아가기" !in shown() }
+        frames(30)
+        assertCard("메일")
+        openPhoto()
+        server.handOver()
+        waitFor("직접 확인 안내") { "직접 확인을 기다리는 일이 있습니다" in shown() }
+        press("직접 확인을 기다리는 일이 있습니다")
+        waitFor("직접 확인 카드") { "대화로 돌아가기" !in shown() && "직접 하기" in shown() }
+        openPhoto()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        press("로그인을 기다리는 일이 있습니다")
+        waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
+    @Test
+    fun `영상의 장면을 보는 동안 승인이 오면 알리고 누르면 그 카드가 보인다`() {
+        server.ask("t0", "여기 어디야?", "completed", VIDEO_FILE)
+        open()
+        server.answer("t0", "부산입니다")
+        waitFor("영상과 답") { "영상 · 0:42" in shown() && "부산입니다" in shown() }
+        press("영상 · 0:42")
+        waitFor("보낸 장면") { "0:00 · 장면 1/3" in shown() }
+        server.ask("메일")
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        press("승인을 기다리는 일이 있습니다")
+        waitFor("승인 카드") { "0:00 · 장면 1/3" !in shown() }
+        frames(30)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `크게 보는 사진과 넘겨받은 화면은 채팅을 가린 것으로, 기다리는 일을 알리는 지난 글 찾기는 가리지 않은 것으로 본다`() {
+        server.savePhoto()
+        open()
+        waitFor("사진") { "사진 바다.png" in shown() }
+        assertEquals(listOf(false), covered)
+        openPhoto()
+        waitFor("가림") { covered.size == 2 }
+        assertEquals(listOf(false, true), covered)
+        press("대화로 돌아가기")
+        waitFor("사진을 닫음") { covered.size == 3 }
+        assertEquals(listOf(false, true, false), covered)
+        openFind()
+        frames(10)
+        assertEquals(listOf(false, true, false), covered)
+        press("대화로 돌아가기")
+        server.handOver()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { covered.last() }
+    }
+
+    @Test
+    fun `로그인을 적는 시트는 채팅을 가린 것으로 본다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        assertEquals(listOf(false), covered)
+        press("로그인 적기")
+        waitFor("로그인 시트") { covered.last() }
     }
 
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
@@ -1516,6 +1597,7 @@ private class ChatServer {
     @Volatile private var recent: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
+    private val closed = CountDownLatch(1)
     @Volatile private var silent = false
     @Volatile private var gone = false
     private val refusals = AtomicInteger()
@@ -1537,6 +1619,7 @@ private class ChatServer {
     }
 
     fun close() {
+        closed.countDown()
         releaseResponse()
         releaseOlder()
         releaseFound()
@@ -1662,6 +1745,12 @@ private class ChatServer {
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
     }
 
+    /** 비서가 보낸 사진 한 장. 이 시험의 그래픽으로는 사진을 읽을 수 없어 끝까지 받는 중으로 둔다. */
+    fun savePhoto() {
+        val photo = """{"id":"f1","name":"바다.png","mime":"image/png","kind":"image","size":1,"width":600,"height":400}"""
+        saved += Saved("photo", "assistant", "", "gp", files = photo)
+    }
+
     fun handOver(note: String = "") {
         handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         emit("browser.handover.requested", """{"handover":$handovers}""")
@@ -1751,6 +1840,10 @@ private class ChatServer {
             )
             path.endsWith("/messages/search") -> search(body)
             path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
+            path == "/files/f1" -> {
+                closed.await(30, TimeUnit.SECONDS)
+                null
+            }
             "/scenes/" in path -> null
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/vault/logins" -> """{"items":[$logins]}"""
