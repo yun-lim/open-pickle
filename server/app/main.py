@@ -137,7 +137,13 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import add_briefing_once, renew_briefing
+from .briefing import (
+    WITHOUT_GOOGLE,
+    add_briefing_once,
+    asked_now,
+    offer_briefing_once,
+    renew_briefing,
+)
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -178,6 +184,7 @@ from .jobs import (
     JOB_RULE,
     JOB_TOOLS,
     JOBS_RULE,
+    LIST_JOBS,
     START_JOB,
     TITLE_MAX_CHARS,
     BackgroundJobs,
@@ -620,8 +627,7 @@ def build_runtime(settings: Settings) -> Runtime:
         vault,
         partial(_announce_login, runtime),
         waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
-        app_draws=partial(_app_draws, runtime, "login"),
-        app_draws_card=partial(_app_draws, runtime, "card"),
+        app_draws=partial(_app_draws_login, runtime),
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
@@ -2244,16 +2250,16 @@ async def _announce_handover(
     )
 
 
-async def _app_draws(rt: Runtime, card: str) -> bool | None:
-    """마지막으로 연결한 앱이 로그인이나 결제 카드의 카드(card)를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
+async def _app_draws_login(rt: Runtime) -> bool | None:
+    """마지막으로 연결한 앱이 로그인 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
     with suppress(TimeoutError):
         async with asyncio.timeout(APP_SECONDS):
             await rt.app_connected.wait()
-    return card in rt.app_cards if rt.app_connected.is_set() else None
+    return "login" in rt.app_cards if rt.app_connected.is_set() else None
 
 
 async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
-    """로그인이나 결제 카드를 저장하는 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
+    """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
     data = {"login": login.model_dump(mode="json")}
     if login.status != "waiting":
         # log_in 이면 카드에 적은 대로 넣고 누르는 것까지 사용자가 승인한 것이다.
@@ -2266,16 +2272,11 @@ async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
         "system", "vault.login_asked", login.id, {"task_id": login.task_id, "site": login.site}
     )
     await rt.publish("vault.login.requested", data)
-    if login.kind == "card":
-        title, body = "카드 정보가 필요해요", f"{login.site} 에서 쓸 카드의 번호와 유효기간을 적어 주세요"
-    else:
-        title = "로그인이 필요해요" if login.site else "로그인 저장"
-        body = f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요"
     await _notify(
         rt,
         kind="vault_login",
-        title=title,
-        body=body,
+        title="로그인이 필요해요" if login.site else "로그인 저장",
+        body=f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요",
         payload={"login_id": login.id, **ids},
     )
 
@@ -3640,10 +3641,13 @@ async def _finish_schedule_run(
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     # 규칙은 사용자가 한 말로만 바꾼다.
-    tools = rt.tools.without(
+    hidden = {
         IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
-    )
-    prompt = due_now(schedule.prompt, manual=manual)
+    }
+    if schedule.prompt == WITHOUT_GOOGLE:
+        hidden.remove(LIST_JOBS)
+    tools = rt.tools.without(*hidden)
+    prompt = due_now(asked_now(schedule), manual=manual)
     try:
         if ended:
             if check and earlier:
@@ -3907,6 +3911,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await renew_briefing(runtime.store)
             if _can_brief(await runtime.connectors["google"].status()):
                 await add_briefing_once(runtime.store)
+            elif settings.scheduler_enabled:
+                await offer_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
             # 꺼지기 전에 못 한 정리와 합친 대화를 이어서 정리한다.

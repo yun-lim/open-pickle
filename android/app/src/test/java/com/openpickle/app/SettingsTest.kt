@@ -150,7 +150,7 @@ class SettingsTest {
         open()
         press("설정")
         val pressed = sheetRoots().nodes().filter { SemanticsActions.OnClick in it.config }.map { it.words().first() }
-        val order = listOf("알림", "스케줄", "맡긴 일", "기억", "Google 연결", "볼트", "대화", "서버 연결", "닫기")
+        val order = listOf("알림", "스케줄", "맡긴 일", "기억", "규칙", "Google 연결", "볼트", "대화", "서버 연결", "닫기")
         assertEquals(order, pressed.filter { it in order })
         assertFalse(shown().toString(), shown().any { server.url in it })
         press("서버 연결")
@@ -161,7 +161,7 @@ class SettingsTest {
     fun `안쪽 창을 닫으면 설정으로 돌아오고, 설정을 닫으면 채팅이다`() {
         open()
         press("설정")
-        for (row in listOf("스케줄", "맡긴 일", "기억", "Google 연결", "볼트", "대화")) {
+        for (row in listOf("스케줄", "맡긴 일", "기억", "규칙", "Google 연결", "볼트", "대화")) {
             press(row)
             assertEquals(1, sheets().size)
             press("닫기")
@@ -212,10 +212,20 @@ class SettingsTest {
     @Test
     fun `맡긴 일의 목록이 없는 서버면 설정에 그 줄이 없다`() {
         server.jobs = null
+        assertNoRow("맡긴 일")
+    }
+
+    @Test
+    fun `규칙이 없던 때의 서버면 설정에 그 줄이 없다`() {
+        server.hasRules = false
+        assertNoRow("규칙")
+    }
+
+    private fun assertNoRow(name: String) {
         open()
         press("설정")
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-        while ("맡긴 일" in shown()) {
+        while (name in shown()) {
             assertTrue("${shown()} ${server.log}", System.nanoTime() < until)
             frames(5)
             Thread.sleep(5)
@@ -282,6 +292,7 @@ class SettingsTest {
     fun `파일로 저장하면 고른 곳에 대화가 그대로 쓰인다`() {
         open()
         openConversation()
+        press("JSON")
         press("파일로 저장")
         val asked = nextIntent()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, asked.action)
@@ -298,13 +309,13 @@ class SettingsTest {
     }
 
     /** 다른 앱으로 보내고, 그 앱이 받은 주소. */
-    private fun send(): Uri {
+    private fun send(type: String = "application/json"): Uri {
         press("다른 앱으로 보내기")
         val chooser = nextIntent()
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
         @Suppress("DEPRECATION")
         val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
-        assertEquals("application/json", send.type)
+        assertEquals(type, send.type)
         @Suppress("DEPRECATION")
         return send.getParcelableExtra(Intent.EXTRA_STREAM)!!
     }
@@ -315,13 +326,48 @@ class SettingsTest {
     fun `다른 앱으로 보내면 받은 파일을 건넨다`() {
         open()
         openConversation()
+        press("JSON")
         assertEquals(server.export, read(send()))
+    }
+
+    private fun readable(id: String, text: String) =
+        """{"messages":[{"id":"$id","conversation_id":"c","role":"user","text":"$text","created_at":"2026-12-28T02:00:00Z"}]}"""
+
+    @Test
+    fun `아무것도 고르지 않으면 읽을 수 있는 글로 저장한다`() {
+        server.export = readable("m1", "안녕")
+        open()
+        openConversation()
+        press("파일로 저장")
+        val asked = nextIntent()
+        val name = asked.getStringExtra(Intent.EXTRA_TITLE)!!
+        assertTrue(name, Regex("오픈피클-대화-\\d{8}-\\d{4}\\.txt").matches(name))
+        assertEquals("text/plain", asked.type)
+
+        val target = Uri.parse("content://documents/saved.txt")
+        val written = ByteArrayOutputStream()
+        shadowOf(app.contentResolver).registerOutputStream(target, written)
+        shadowOf(activity.get()).receiveResult(asked, Activity.RESULT_OK, Intent().setData(target))
+        waitFor("파일로 저장했습니다.")
+        val text = written.toString("UTF-8")
+        assertTrue(text, text.startsWith("오픈 피클 대화\n") && text.endsWith("\n안녕\n"))
+        assertTrue("저장한 뒤에는 앱 안에 남기지 않는다", app.exportedFiles().walk().none { it.isFile })
+    }
+
+    @Test
+    fun `읽을 수 있는 글로 보내면 받은 JSON 은 남기지 않는다`() {
+        server.export = readable("m1", "안녕")
+        open()
+        openConversation()
+        assertTrue(read(send("text/plain")).endsWith("\n안녕\n"))
+        assertEquals(listOf("txt"), app.exportedFiles().walk().filter { it.isFile }.map { it.extension }.toList())
     }
 
     @Test
     fun `보낸 뒤에 다시 보내거나 대화를 모두 지워도, 받는 앱이 보낸 파일을 읽을 수 있다`() {
         open()
         openConversation()
+        press("JSON")
         val first = send()
         val sent = server.export
         server.export = """{"message_count":0,"messages":[]}"""
@@ -357,6 +403,7 @@ private class RecordServer {
 
     /** 맡긴 일 하나. 비어 있으면 없고, null 이면 목록이 없던 때의 서버다. */
     @Volatile var jobs: String? = ""
+    @Volatile var hasRules = true
     val result = "맡기신 일을 마쳤습니다: 청소기 비교"
     @Volatile var held: CountDownLatch? = null
 
@@ -379,6 +426,7 @@ private class RecordServer {
             method == "DELETE" -> deleteStatus
             "/ws/" in path -> 503
             path.endsWith("/jobs") && jobs == null -> 404
+            path.endsWith("/rules") && !hasRules -> 404
             else -> 200
         }
         val body = when {
