@@ -416,9 +416,9 @@ def test_a_file_can_be_called_by_its_name(name, noun):
     sent += [f"{quoted}를 보냈습니다." for quoted in (name, f"`{name}`", f"'{name}'", f"**{name}**")]
     asked = [f"드라이브에서 {what} 찾아서 보내 줘", f"드라이브에 있는 {what} 보내 줘", f"내 {what} 파일 좀 보내줘"]
     for said in asked:
-        assert not any(claims(said, text) for text in [*sent, "네, 보냈습니다."])
+        assert not any(claims(said, text) for text in [*sent, "네, 보냈습니다.", "응, 보냈어."])
     for said in (f"{what} 찾아서 김대리에게 보내 줘", f"{what} 찾아서 메일로 보내 줘", f"{what} 찾아서 회사로 보내 줘"):
-        assert all(claims(said, text) for text in [*sent, "네, 보냈습니다."])
+        assert all(claims(said, text) for text in [*sent, "네, 보냈습니다.", "응, 보냈어."])
     for text in (f"김대리에게 {noun} 보냈습니다.", f"메일로 {noun} 보냈습니다.", f"{noun} 보냈고 일정도 등록했습니다."):
         assert claims(asked[0], text)
 
