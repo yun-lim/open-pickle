@@ -1981,11 +1981,15 @@ async def _resume_after_approval(
             gone = "더 이상 없는 툴이라 실행하지 않았습니다"
             outcome = ToolOutcome(approval.tool_name, False, gone, approval.id)
         else:
+            # 화면이 닫혔으면 이어서 답하며 새로 띄우는 카드에 그렇게 적는다.
+            browser_task_id.set(task_id)
             asked = [m for m in await rt.store.list_task_messages(task_id) if m.role == "user"]
             if asked and await schedule_of(rt.store, task_id) is None:
                 # 그림 그리기처럼 대화에서만 되는 일도 꺼지기 전에 부탁받은 대로 한다. 무엇을 읽었는지는 여기서 모른다.
                 origin = JobOrigin(asked[0].conversation_id, asked[0].id, KnownAddresses(), True)
                 job_origin.set(origin)
+                # "30분 뒤에" 는 승인한 때가 아니라 그 말을 한 때부터 센다.
+                asked_at.set(asked[-1].created_at)
             outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
         task = await rt.store.get_task(task_id)
         if task is not None and task.status not in FINISHED:

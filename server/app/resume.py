@@ -225,7 +225,11 @@ async def earlier_work(
             if job is None or job.status is s.TaskStatus.FAILED:
                 paid = job is not None and await may_have_paid(store, job.id)
                 lost_job, paid_video = lost_job or not paid, paid_video or paid
-    used = {o.name for o in outcomes if o.changed or (o.ok and _acts(tools, o.name))}
+    used = {
+        o.name
+        for o in outcomes
+        if o.changed or (o.ok and _acts(tools, o.name) and not _only_opened(tools, o))
+    }
     kept = [
         # 하려던 것(target)은 적어 두지 않아 알 수 없다.
         replace(o, target="" if o.name in used else None)
@@ -263,3 +267,9 @@ async def left_by(store: Store, task_id: str) -> dict[str, str] | None:
 def _acts(tools: ToolRegistry, name: str) -> bool:
     tool = tools.get(name)
     return tool is not None and not repeatable(tool)
+
+
+def _only_opened(tools: ToolRegistry, outcome: ToolOutcome) -> bool:
+    """승인 없이 페이지를 연 것인지. 서버가 꺼지면 열어 둔 페이지도 닫히므로 다시 열 수 있어야 한다."""
+    tool = tools.get(outcome.name)
+    return tool is not None and tool.url_argument is not None and outcome.approval_id is None

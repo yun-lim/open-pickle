@@ -908,6 +908,24 @@ def test_a_chat_opens_the_page_again_after_a_late_approval(assistant, shop):  # 
     assert "화면이 닫혀" in str(sent[2]["messages"])
 
 
+@needs_chromium
+def test_a_chat_says_why_it_asks_again_after_a_restart(assistant, shop):  # noqa: F811
+    url, seen = shop
+    visit, press = save_steps(url)
+    client, _ = assistant(visit, press, visit, press, text_reply("저장했습니다"))
+    sessions = shopping(client)
+    task_id = chat(client, f"{url} 에서 저장 눌러 줘")["task_id"]
+    first = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    restart(client)
+    client.portal.call(_leave_alone, sessions)
+    decide(client, first, "approve")
+    (card,) = wait_for_cards(client, 1)
+    assert "화면이 닫혀 다시 열었습니다" in card["summary"] and "POST /js-post" not in seen
+    decide(client, card["id"], "approve")
+    wait_for_task(client, task_id, "completed")
+    assert seen.count("POST /js-post") == 1 and sessions._reopening == set()
+
+
 def test_a_schedule_goes_back_to_the_site_whose_page_it_asked_to_open(with_jobs, monkeypatch):  # noqa: F811
     """로그인한 사이트의 주소를 여는 카드에는 site 가 없고 url 만 있다."""
     visit = tool_reply("browser_visit", '{"url": "https://shop.example/orders?ref=mail"}')
