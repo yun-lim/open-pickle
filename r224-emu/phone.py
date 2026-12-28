@@ -36,7 +36,7 @@ class Phone(smoke.Device):
     def swipe(self, x, y, by, ms="1500"): self.shell("input", "swipe", str(x), str(y), str(x), str(y + by), ms); time.sleep(2)
     def run(self, fixture, loop):
         def step(text): asyncio.run_coroutine_threadsafe(fixture.step(text), loop).result(5); time.sleep(2)
-        self.shell("pm", "clear", smoke.APP); self.shell("pm", "grant", smoke.APP, "android.permission.POST_NOTIFICATIONS"); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
+        self.shell("pm", "clear", smoke.APP); self.shell("pm", "grant", smoke.APP, "android.permission.POST_NOTIFICATIONS"); self.shell("dumpsys", "deviceidle", "whitelist", "+" + smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
         for k, v in (("accelerometer_rotation", "0"), ("user_rotation", "0"), ("font_scale", "1.0")): self.shell("settings", "put", "system", k, v)
         self.shell("run-as", smoke.APP, "mkdir", "-p", "shared_prefs")
         prefs = f'<map><string name="runtime_url">http://127.0.0.1:{smoke.PORT}</string><string name="api_token">{smoke.TOKEN}</string></map>'
