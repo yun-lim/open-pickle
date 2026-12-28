@@ -95,6 +95,10 @@ paths:
         중복 전송(멱등성): 같은 `conversation_id` 안에서 이미 접수한 `client_message_id` 로
         다시 보내면 새 메시지·태스크·`chat.accepted` 를 만들지 않고 처음 응답과 같은
         `message_id`·`task_id`·`run_id` 를 돌려줍니다. `status` 는 그 태스크의 현재 상태입니다.
+
+        답하는 중에 보낸 말: 다른 질문이면 기다리지 않고 바로 답합니다. 하던 답에 덧붙이거나 고치는
+        말이면 하던 답이 함께 답합니다. 이때 `chat.merged` 를 보내고, 그 말의 태스크는 답 메시지 없이
+        `completed` 로 끝나며, 메시지의 `answered_by_task_id` 에 함께 답한 태스크가 남습니다.
         `conversation_id` 없이 보내면 하나로 이어지는 대화(`conv_main`)로 갑니다.
       requestBody:
         required: true
@@ -1027,6 +1031,7 @@ paths:
           - `chat.accepted`         data: ChatAcceptedData
           - `chat.delta`            data: ChatDeltaData            (토큰 스트리밍)
           - `chat.completed`        data: ChatCompletedData        (최종 텍스트)
+          - `chat.merged`           data: ChatMergedData           (하던 답이 이 말까지 함께 답함)
           - `task.updated`          data: TaskUpdatedData
           - `tool.started`          data: ToolStartedData          (툴을 실행하기 직전)
           - `approval.requested`    data: ApprovalEventData
@@ -1306,6 +1311,9 @@ components:
           description: |
             `POST /api/v1/files` 로 올린 파일. 한 파일은 한 메시지에만 붙습니다.
             없거나 이미 보낸 파일이면 422 `file_not_attachable` 이고 메시지를 저장하지 않습니다.
+        reply_to_message_id:
+          type: [string, 'null']
+          description: 답장한 메시지. 그 대화에 없는 메시지면 없는 것으로 봅니다
         stream:
           type: boolean
           default: true
@@ -1331,6 +1339,8 @@ components:
         created_at:
           type: string
           format: date-time
+        reply_to_message_id:
+          type: [string, 'null']
 
     ChatMessage:
       type: object
@@ -1350,6 +1360,12 @@ components:
         created_at:
           type: string
           format: date-time
+        reply_to_message_id:
+          type: [string, 'null']
+          description: 답장한 메시지
+        answered_by_task_id:
+          type: [string, 'null']
+          description: 하던 답이 이 말까지 함께 답했으면 그 답의 태스크. 이 말의 task_id 로는 답 메시지가 없다
         attachments:
           type: array
           default: []
@@ -1942,6 +1958,9 @@ components:
           items:
             type: string
           description: ChatMessageRequest.file_ids 와 같음. 붙일 수 없으면 error `file_not_attachable`
+        reply_to_message_id:
+          type: [string, 'null']
+          description: ChatMessageRequest.reply_to_message_id 와 같음
         approval_id:
           type: [string, 'null']
           description: approval.decision 일 때 필수
@@ -1963,6 +1982,7 @@ components:
             - chat.accepted
             - chat.delta
             - chat.completed
+            - chat.merged
             - task.updated
             - tool.started
             - approval.requested
@@ -1984,6 +2004,7 @@ components:
         chat.accepted: '#/components/schemas/ChatAcceptedData'
         chat.delta: '#/components/schemas/ChatDeltaData'
         chat.completed: '#/components/schemas/ChatCompletedData'
+        chat.merged: '#/components/schemas/ChatMergedData'
         task.updated: '#/components/schemas/TaskUpdatedData'
         tool.started: '#/components/schemas/ToolStartedData'
         approval.requested: '#/components/schemas/ApprovalEventData'
@@ -2030,6 +2051,26 @@ components:
         message_id:
           type: string
           description: 사용자 메시지 id
+        reply_to_message_id:
+          type: string
+          description: 답장한 메시지. 답장일 때만 있다
+
+    ChatMergedData:
+      type: object
+      description: 하던 답이 이 말을 받았다. 이 말의 답은 따로 오지 않으므로 기다리는 표시와 받던 글을 지운다
+      required: [conversation_id, task_id, message_id, answered_by_task_id]
+      properties:
+        conversation_id:
+          type: string
+        task_id:
+          type: string
+          description: 이 말의 태스크. 이어서 completed 로 끝난다
+        message_id:
+          type: string
+          description: 사용자 메시지 id
+        answered_by_task_id:
+          type: string
+          description: 함께 답하는 태스크
 
     ChatDeltaData:
       type: object

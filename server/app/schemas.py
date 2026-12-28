@@ -122,6 +122,9 @@ class ChatMessageRequest(APIModel):
         max_length=MAX_MESSAGE_FILES,
         description="POST /api/v1/files 로 올린 파일. 한 파일은 한 메시지에만 붙인다",
     )
+    reply_to_message_id: str | None = Field(
+        default=None, description="답장한 메시지. 그 대화에 없는 메시지면 없는 것으로 본다"
+    )
     stream: bool = True
 
     @model_validator(mode="after")
@@ -138,6 +141,7 @@ class ChatMessageResponse(APIModel):
     task_id: str
     status: TaskStatus
     created_at: datetime
+    reply_to_message_id: str | None = None
 
 
 class ChatMessage(APIModel):
@@ -147,7 +151,15 @@ class ChatMessage(APIModel):
     text: str
     task_id: str | None = None
     created_at: datetime
+    reply_to_message_id: str | None = None
+    # 하던 답이 이 말까지 함께 답했으면 그 답의 태스크
+    answered_by_task_id: str | None = None
     attachments: list[FileInfo] = Field(default_factory=list)
+
+    @property
+    def answer_task_id(self) -> str | None:
+        """이 말에 답한 태스크."""
+        return self.answered_by_task_id or self.task_id
 
 
 class ChatMessageList(APIModel):
@@ -701,6 +713,7 @@ class WsClientMessage(APIModel):
     # REST ChatMessageRequest.text 와 같은 상한. 초과는 핸들러가 error 이벤트로 돌려준다.
     text: str | None = Field(default=None, max_length=8000)
     file_ids: list[str] = Field(default_factory=list, max_length=MAX_MESSAGE_FILES)
+    reply_to_message_id: str | None = None
     approval_id: str | None = None
     decision: Literal["approve", "reject"] | None = None
     note: str | None = None
@@ -714,6 +727,7 @@ class WsServerEvent(APIModel):
         "chat.accepted",
         "chat.delta",
         "chat.completed",
+        "chat.merged",
         "task.updated",
         "tool.started",
         "approval.requested",
