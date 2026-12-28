@@ -944,6 +944,25 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `직접 로그인을 고른 카드가 답보다 먼저 끝났다고 와도 넘겨받은 화면이 저절로 열린다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { openCards == setOf("l1") }
+        frames(30)
+        server.holdLogin()
+        pressInSheet("저장하지 않고 직접 로그인")
+        waitFor("직접 로그인을 알림") { server.log.any { it.endsWith("/vault/logins/l1/finish") } }
+        server.endLogin("l1")
+        waitFor("시트가 닫힘") { openCards.isEmpty() }
+        frames(10)
+        server.releaseLogin()
+        server.handOver(task = "t1")
+        waitFor("넘겨받은 화면") { openCards == setOf("h1") }
+    }
+
+    @Test
     fun `넘겨받은 화면을 보는 중에 다른 직접 확인 알림을 누르면 그 화면을 두고, 닫은 뒤에 연다`() {
         open()
         server.handOver()
@@ -1930,8 +1949,8 @@ internal class ChatServer {
         saved += Saved("photo", "assistant", "", "gp", files = photo)
     }
 
-    fun handOver(note: String = "", id: String = "h1") {
-        val handover = """{"id":"$id","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
+    fun handOver(note: String = "", id: String = "h1", task: String = "gh") {
+        val handover = """{"id":"$id","task_id":"$task","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         handovers = listOf(handovers, handover).filter { it.isNotEmpty() }.joinToString(",")
         emit("browser.handover.requested", """{"handover":$handover}""")
     }
@@ -1946,6 +1965,19 @@ internal class ChatServer {
         logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
         emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
+
+    /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
+    fun endHandover(id: String) {
+        handovers = without(handovers, id)
+        emit("browser.handover.updated", """{"handover":{"id":"$id","site":"example.com","reason":"로그인","status":"done","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}}""")
+    }
+
+    fun endLogin(id: String, status: String = "direct") {
+        logins = without(logins, id)
+        emit("vault.login.updated", """{"login":${loginJson(id, status)}}""")
+    }
+
+    private fun without(items: String, id: String) = items.replace(Regex("""\{"id":"$id"[^}]*\},?"""), "").trimEnd(',')
 
     private fun loginJson(id: String, status: String = "waiting") =
         """{"id":"$id","task_id":"t1","site":"example.com","host":"example.com","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
