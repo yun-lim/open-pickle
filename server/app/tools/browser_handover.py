@@ -24,6 +24,7 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
 from .browser_session import (
+    ELEMENT_SELECTOR,
     BrowserSessions,
     Session,
     _host,
@@ -52,6 +53,10 @@ NOT_AGAIN = "이번 답에서는 다시 넘기지 말고, 이 일 없이 할 수
 CANCELED = f"사용자가 직접 하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 끝내지 않아 넘긴 화면을 닫았습니다. {NOT_AGAIN}"
 
+BACK_STOPPED = (
+    "돌아가면 앞에서 보낸 주문이나 신청이 한 번 더 들어갈 수 있어 멈췄습니다. 결과는 이 사이트의 주문 내역에서 확인해 주세요."
+)
+
 # alert 와 confirm 창은 화면 그림에 나오지 않아 같은 자리에 그려서 보여 준다. 버튼이 놓인 세로 범위(비율)
 DIALOG_BUTTONS = (0.6, 0.7)
 # 창이 폰에 보인 지 얼마 되지 않았으면 답으로 받지 않는다. "결제" 를 두 번 누른 것이 확인이 되지 않게 한다.
@@ -77,14 +82,19 @@ WRITTEN_JS = """el => {
   return el.matches('textarea') || (el.matches('input') && !other.includes(el.type)) ? el.value : '';
 }"""
 
+# 그 자리에 누를 수 있는 것이 있는지. 스크립트로만 받는 것은 손가락 모양 커서로 알아본다.
+PRESSABLE_JS = """([x, y, buttons]) => {
+  let el = document.elementFromPoint(x, y);
+  for (let inner; (inner = el?.shadowRoot?.elementFromPoint(x, y)) && inner !== el;) el = inner;
+  if (el && ['pointer', 'grab'].includes(getComputedStyle(el).cursor)) return true;
+  for (; el && el !== document.body; el = el.parentElement || el.getRootNode().host)
+    if (el.matches(buttons)) return true;
+  return false;
+}"""
+
 
 def _site(url: str) -> str:
     return _host(url) or "주소가 없는 화면"
-
-
-def _not_done(status: str) -> ToolError:
-    """끝을 누르지 않고 시간이 지났으면 로그인이나 결제까지 해 두었을 수 있다."""
-    return ToolUnsure(EXPIRED) if status == "expired" else ToolError(CANCELED)
 
 
 class HandoverError(Exception):
@@ -103,6 +113,19 @@ class HandoverEnded(HandoverError):
 
 class HandoverConflict(HandoverError):
     status = 409
+
+
+@dataclass
+class _Notice:
+    """페이지의 alert 창처럼 보여 줄 안내"""
+
+    message: str
+    type: str = "alert"
+
+    async def accept(self) -> None:
+        pass
+
+    dismiss = accept
 
 
 @dataclass
@@ -131,6 +154,11 @@ class _Handover:
         self.dialogs.append(dialog)
         self.dialog_opened.set()
 
+    def on_back(self) -> None:
+        # 페이지가 되풀이해서 돌아가려 해도 안내는 하나만 띄운다.
+        if not any(isinstance(dialog, _Notice) for dialog in self.dialogs):
+            self.on_dialog(_Notice(BACK_STOPPED))
+
 
 class BrowserHandovers:
     def __init__(
@@ -151,20 +179,30 @@ class BrowserHandovers:
         reason = " ".join(str(arguments.get("reason") or "").split())[:REASON_MAX_CHARS]
         if not reason:
             raise ToolError("reason 에는 사용자가 직접 할 일을 짧게 적어야 합니다")
-        task_id = browser_task_id.get()
         async with self._sessions.lend() as session:
-            if session.declined is not None and session.declined[0] == task_id:
-                raise _not_done(session.declined[1])
-            status = await self._hand_over(session, reason, task_id)
-            if status != "done":
-                session.declined = (task_id, status)
-                raise _not_done(status)
+            await self.hand_over(session, reason)
+        return await self.read_after()
+
+    async def hand_over(self, session: Session, reason: str) -> None:
+        """lend 로 빌린 세션을 넘기고, 사용자가 끝냈다고 할 때까지 기다린다. 끝내지 않으면 ToolError 다."""
+        session.refuse_again()
+        session.lent = True
+        session.checked.clear()
+        status = await self._hand_over(session, reason, browser_task_id.get())
+        if status == "expired":
+            # 끝을 누르지 않았어도 로그인이나 결제까지 해 두었을 수 있다.
+            raise session.decline(ToolUnsure(EXPIRED))
+        if status != "done":
+            raise session.decline(ToolError(CANCELED))
+
+    async def read_after(self, note: dict[str, str] | None = None) -> str:
+        """사용자가 끝낸 뒤의 화면을 모델에 돌려준다."""
         try:
             async with asyncio.timeout(READ_SECONDS):
                 page = json.loads(await self._sessions.look({}))
         except ToolError as exc:
             raise ToolUnsure(f"사용자는 끝냈다고 했지만 화면을 읽지 못해 됐는지 알 수 없습니다. {exc}") from None
-        return json.dumps({"handover": DONE, **page}, ensure_ascii=False)
+        return json.dumps({**(note or {"handover": DONE}), **page}, ensure_ascii=False)
 
     async def _hand_over(self, session: Session, reason: str, task_id: str | None) -> str:
         now = utcnow()
@@ -188,6 +226,7 @@ class BrowserHandovers:
             session,
         )
         session.on_dialog = handover.on_dialog
+        session.window.on_back = handover.on_back
         try:
             async with asyncio.timeout(ACTION_SECONDS):
                 await self._window(handover)
@@ -222,6 +261,7 @@ class BrowserHandovers:
         """모델이 보던 크기로 되돌리고, 답하지 않은 창은 닫는다."""
         session = handover.session
         session.on_dialog = None
+        session.window.on_back = lambda: None
         if session.window.sites:
             host = _host(session.page.url)
             # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다.
@@ -342,7 +382,7 @@ class BrowserHandovers:
         labels = ["확인"] if dialog.type == "alert" else ["취소", "확인"]
         image = await self._reader.draw(
             DIALOG_HTML.format(
-                site=html.escape(_site(handover.session.page.url)),
+                site="오픈 피클" if isinstance(dialog, _Notice) else html.escape(_site(handover.session.page.url)),
                 message=html.escape(dialog.message[:600] or "이 페이지에서 나갈까요?"),
                 buttons="".join(f"<b>{label}</b>" for label in labels),
             ),
@@ -386,13 +426,18 @@ class BrowserHandovers:
         view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
         width, height = view["clientWidth"], view["clientHeight"]
         mouse, keyboard = page.mouse, page.keyboard
-        if isinstance(action, s.BrowserTap):
-            window.press(page, *await self._frames_at(page, action.x * width, action.y * height))
+        presses = types or (isinstance(action, s.BrowserKey) and action.key == "Enter")
+        if isinstance(action, s.BrowserTap | s.BrowserDrag):
+            hosts, presses = await self._at(page, action.x * width, action.y * height)
+            if isinstance(action, s.BrowserTap):
+                window.press(page, *hosts)
 
         async def act() -> None:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
             if was_writing and not writing:
                 await self._remember_written(handover.session, page)
+            if presses:
+                window.presses()
             match action:
                 case s.BrowserTap():
                     await mouse.click(action.x * width, action.y * height)
@@ -421,25 +466,40 @@ class BrowserHandovers:
                 raise
 
     @staticmethod
-    async def _frames_at(page: Any, x: float, y: float) -> list[str]:
-        """누른 자리에 있는 프레임의 호스트."""
+    async def _at(page: Any, x: float, y: float) -> tuple[list[str], bool]:
+        """누른 자리에 있는 프레임의 호스트와, 거기에 누를 수 있는 것이 있는지."""
         from playwright.async_api import Error as PlaywrightError
 
-        hosts = []
-        for frame in page.frames[1:]:
+        hosts, pressable = [], False
+        for frame in page.frames:
             with suppress(PlaywrightError):
-                box = await (await frame.frame_element()).bounding_box()
-                if box and 0 <= x - box["x"] <= box["width"] and 0 <= y - box["y"] <= box["height"]:
+                left = top = 0
+                if frame is not page.main_frame:
+                    box = await (await frame.frame_element()).bounding_box()
+                    if not box or not (0 <= x - box["x"] <= box["width"] and 0 <= y - box["y"] <= box["height"]):
+                        continue
+                    left, top = box["x"], box["y"]
                     hosts.append(_host(frame.url))
-        return hosts
+                buttons = f"{ELEMENT_SELECTOR}, label, [onclick]"
+                pressable = pressable or await frame.evaluate(PRESSABLE_JS, [x - left, y - top, buttons])
+        return hosts, pressable
 
     @staticmethod
     async def _back(window: Window, page: Any, cdp: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
         history = await cdp.send("Page.getNavigationHistory")
         before = history["entries"][: history["currentIndex"]]
         if before and before[-1]["url"] != "about:blank":
+            opened, backs = window.opened, window.backs
             window.opened = before[-1]["url"]
-            await page.go_back(wait_until="commit", timeout=ACTION_SECONDS * 1000)
+            try:
+                await page.go_back(wait_until="commit", timeout=ACTION_SECONDS * 1000)
+            except PlaywrightError:
+                # 폼을 다시 보내지 않으려고 멈췄으면 그렇다고 화면에 알렸다.
+                if window.backs == backs:
+                    raise
+                window.opened = opened
         elif len(page.context.pages) > 1:
             await page.close()
 
@@ -472,6 +532,8 @@ class BrowserHandovers:
         dialog = handover.dialogs.pop(0)
         if not handover.dialogs:
             handover.dialog_opened.clear()
+        if not isinstance(dialog, _Notice):
+            handover.session.window.presses()
         if dialog.type == "alert" or action.x >= 0.5:
             await dialog.accept()
         else:
@@ -484,7 +546,7 @@ class BrowserHandovers:
             Tool(
                 ToolSpec(
                     "browser_ask_user",
-                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트에 없는 로그인, "
+                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트로 안 되는 로그인, "
                     "캡차, 2단계 인증, 결제의 마지막 버튼에 쓴다. 사용자가 끝냈다고 하면 바뀐 화면을 돌려준다. "
                     "끝날 때까지 기다리므로 넘기기 전에 할 수 있는 입력은 먼저 해 둔다.",
                     {

@@ -98,6 +98,10 @@ class DeletedConversation:
     files: int
 
 
+class ConversationBusy(RuntimeError):
+    """끝나지 않은 태스크나 대기 중인 승인이 있어 대화를 지우지 않았다."""
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -184,9 +188,12 @@ class Store(Protocol):
         ...
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user"
+        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
     ) -> DeletedConversation | None:
         """대화와 메시지·첨부 파일을 지운다. 없는 대화면 None.
+
+        only_idle 이면 끝나지 않은 태스크나 대기 중인 승인이 있을 때 아무것도 지우지 않고
+        ConversationBusy 를 던진다. 확인과 지우기 사이에 받은 말이 함께 지워지지 않는다.
 
         태스크는 남기고 conversation_id 연결만 끊는다. 사용자가 지우면 태스크와 승인에 옮겨 적힌
         질문, 답, 인자를 비우고 그 대화의 알림을 지운다. 종류, 상태, 시각은 이력으로 남는다.
@@ -385,6 +392,10 @@ class Store(Protocol):
     async def get_vault_record(self, item_id: str) -> VaultRecord | None: ...
 
     async def list_vault_records(self) -> list[VaultRecord]: ...
+
+    async def update_vault_record(self, record: VaultRecord) -> bool:
+        """값과 필드 이름만 바꾼다. 그사이 지웠으면 False."""
+        ...
 
     async def delete_vault_record(self, item_id: str) -> bool: ...
 
@@ -648,6 +659,13 @@ class InMemoryStore:
         }
         return [(item_id, field, at) for (item_id, field), at in sorted(latest.items())]
 
+    async def list_vault_updates(self) -> dict[str, datetime]:
+        return {
+            entry["target"]: entry["created_at"]
+            for entry in self.audit_log
+            if entry["action"] == "vault.updated"
+        }
+
     # --- 볼트 ---
 
     async def add_vault_record(self, record: VaultRecord) -> None:
@@ -659,6 +677,13 @@ class InMemoryStore:
 
     async def list_vault_records(self) -> list[VaultRecord]:
         return list(self.vault.values())
+
+    async def update_vault_record(self, record: VaultRecord) -> bool:
+        if record.id not in self.vault:
+            return False
+        self.vault[record.id] = record
+        self._audit("user", "vault.updated", record.id, {})
+        return True
 
     async def delete_vault_record(self, item_id: str) -> bool:
         if self.vault.pop(item_id, None) is None:
@@ -853,8 +878,16 @@ class InMemoryStore:
                     records[key] = item.model_copy(update={"conversation_id": conversation_id})
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user"
+        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
     ) -> DeletedConversation | None:
+        if only_idle and (
+            any(t.conversation_id == conversation_id for t in await self.list_unfinished_tasks())
+            or any(
+                a.conversation_id == conversation_id
+                for a in await self.list_approvals(s.ApprovalStatus.PENDING)
+            )
+        ):
+            raise ConversationBusy(conversation_id)
         if self.conversations.pop(conversation_id, None) is None:
             return None
         message_ids = self.messages_by_conversation.pop(conversation_id, [])

@@ -162,7 +162,7 @@ internal fun ChatTopBar(
             }
         }
         IconAction(R.drawable.ic_search, "지난 글 찾기", onFind)
-        IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
+        IconAction(R.drawable.ic_sliders, "설정", onOpenSettings)
     }
 }
 

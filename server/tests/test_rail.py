@@ -49,6 +49,7 @@ def times(tmp_path, monkeypatch):
             ("수서", 36.0), ("성남", 36.0), ("구성", 36.0), ("동탄", 36.0),
         )],
         "tracks": [[0, 1, 2200], [1, 2, 2200], [3, 4, 4400]],
+        "fares": {"dates": {"KTX": "2026-09-01"}, "tables": [], "of": []},
         "stations": STATIONS,
         "services": {"8": {
             "days": "1111100", "from": "20261101", "to": "20271101", "add": [], "drop": ["20270119"],
@@ -296,6 +297,14 @@ def test_far_places_use_trains_that_run_that_day(times):
     assert ask(0, 6, leave="08:30", day=MONDAY + timedelta(days=1))["routes"][0]["leave"] > "2027-01-20"
 
 
+def test_a_trip_by_train_costs_what_the_fare_table_says(times):
+    assert ask(5, 6, leave="09:30")["routes"][0]["fare"] == "미확인 (기차 요금은 코레일에서 확인)"
+    times._fare_tables.append({(5, 6): 54_400})
+    times._fare_of[2] = 0
+    assert ask(5, 6, leave="09:30")["routes"][0]["fare"] == "기차 54,400원 (어른 일반실)"
+    assert ask(0, 6, leave="09:00")["routes"][0]["fare"] == "기차 54,400원 (어른 일반실) + 전철 별도 요금"
+
+
 def test_without_a_station_in_walking_distance_there_is_no_time(times):
     result = rail.plan(
         (37.60, 127.00), (37.54, 127.00), "산", "다", origin_station="", destination_station="다",
@@ -345,7 +354,7 @@ def find(
         ("강남", "2호선", "서울", "4호선", 24, 40, "1,650원"),
         ("수원", "1호선", "시청", "1호선", 50, 75, "2,"),
         ("해운대", "부산 2호선", "부산", "부산 1호선", 38, 60, "1,800원"),
-        ("서울", "4호선", "부산", "부산 1호선", 130, 200, "미확인"),
+        ("서울", "4호선", "부산", "부산 1호선", 130, 200, "기차 5"),
         # 9호선은 시각표가 오래돼도 하루 내내 다니는 급행으로 셈한다. 각역 열차로는 한 시간쯤이다.
         ("김포공항", "9호선", "종합운동장", "9호선", 36, 46, "1,"),
         # 순환하는 노선의 요금은 순환 구간까지 넣은 가장 짧은 거리로 셈한다.
