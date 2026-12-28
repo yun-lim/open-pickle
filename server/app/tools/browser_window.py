@@ -351,8 +351,9 @@ class Window:
         # 끊은 이동을 다시 하겠다고 사용자가 답한 때와 그 폼, 그 답으로 시작한 이동이 보내도 되는 폼
         agreed: dict[str, tuple[float, bytes | None]] = {}
         meant: dict[str, tuple[float, bytes | None]] = {}
-        # 지금의 이동을 눌러서 시작한 프레임
+        # 지금의 이동을 눌러서 시작한 프레임과, 눌러서 한 새로 고침이 아직 폼을 보내지 않은 프레임의 누른 때
         by_press: set[str] = set()
+        unsent: dict[str, float] = {}
         # 페이지의 지금 이동이 보낸 폼
         going: set[bytes] = set()
 
@@ -378,15 +379,20 @@ class Window:
             frame, kind = event["frameId"], event["navigationType"]
             if kind in ("sameDocument", "historySameDocument"):
                 return
+            unused = unsent.pop(frame, -math.inf)
+            if kind.startswith("reload") and self.sends_again is not None:
+                # 누른 순간 페이지도 스스로 새로 고치면, 누른 것을 쓴 새로 고침이 보내기 전에 다음 것으로 바뀐다. 그러면 아직 쓰지 않은 것이다.
+                self.pressed_at = max(self.pressed_at, unused)
             began, pressed = opened.get(frame, -math.inf), self.pressed_at
             asked = self._asked_since(max(resized, began + SETTLED_SECONDS))
+            if asked and kind.startswith("reload"):
+                unsent[frame] = pressed
             again.pop(frame, None)
             by_press.discard(frame)
             if frame == target["targetId"]:
                 going.clear()
             # 답으로 시작한 이동이 보내기 전에 다른 이동으로 바뀌었으면, 그 답은 아직 쓰지 않은 것이다.
-            unused = meant.pop(frame, (-math.inf, None))
-            answered, form = agreed.pop(frame, unused)
+            answered, form = agreed.pop(frame, meant.pop(frame, (-math.inf, None)))
             if time.monotonic() - answered < RELOAD_SECONDS:
                 meant[frame] = answered, form
                 by_press.add(frame)
@@ -438,6 +444,7 @@ class Window:
             request = event["request"]
             answer = {"requestId": event["requestId"]}
             form, frame = _form(request), event["frameId"]
+            unsent.pop(frame, None)
             how = again.pop(frame, "")
             # 답한 것과 다른 폼이면 묻지 않고 끊는다.
             other = meant.pop(frame, (0, form))[1] != form

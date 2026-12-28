@@ -531,15 +531,20 @@ async def test_what_the_user_presses_is_sent(phone, shop, monkeypatch):  # noqa:
     assert shop[1].count("POST /done") == 3
 
 
+async def answered(phone, handover, x):
+    """앱처럼 창의 그림을 받고 그다음 화면을 청한 뒤에 단추를 누른다."""
+    for _ in range(2):
+        await phone.screen(handover)
+    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+    await phone.tap(handover, 500, x=x)
+
+
 async def choose(phone, handover, sends):
     """폼을 다시 보낼지 묻는 창에서 '취소' 나 '다시 보내기' 를 누른다."""
     dialogs = phone.handovers._find(handover.id).dialogs
     await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
     assert dialogs[0].message == browser_handover.SEND_AGAIN
-    for _ in range(2):
-        await phone.screen(handover)
-    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
-    await phone.tap(handover, 500, x=0.75 if sends else 0.25)
+    await answered(phone, handover, 0.75 if sends else 0.25)
     assert dialogs == []
 
 
@@ -607,15 +612,36 @@ async def test_a_press_reloads_once_even_a_little_later(phone, shop, monkeypatch
     await order(phone, shop[0])
     running, handover = await phone.ask()
     await choose(phone, handover, sends=False)
-    await phone.look(handover)
     for top, sent in (100, 2), (200, 3):
         await asyncio.sleep(browser_window.SETTLED_SECONDS)
         # 새로 고친 화면은 폰 크기로 열려, 처음처럼 크기가 바뀐 옛 화면으로 만든다.
         await phone.window.set_viewport_size({"width": 430, "height": 800})
+        # 크기가 바뀐 화면은 스스로도 새로 고치려 한다. 취소한 뒤 아직 누르지 않았으면 묻지 않고 끊고, 눌렀으면 다시 묻는다.
+        if sent == 3:
+            await choose(phone, handover, sends=False)
+        await phone.look(handover)
         await phone.tap(handover, top)
         await settled(lambda sent=sent: asyncio.sleep(0, shop[1].count("POST /done") == sent))
         await asyncio.sleep(1.5)
         assert shop[1].count("POST /done") == sent
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_a_page_that_reloads_as_the_user_presses_sends_once(phone, shop, monkeypatch):  # noqa: F811
+    """새로 고침 버튼을 누른 순간 페이지도 스스로 새로 고친다. 누른 것이 버려져 다시 묻지 않고, 두 번 보내지도 않는다."""
+    both = "location.reload(); location.reload()"
+    pages = posted(lambda n: f"""<h1>{n}번째 화면</h1><button style="top:100px" onclick="{both}">새로 고침</button>""")
+    monkeypatch.setattr(test_browser_session, "page_for", pages)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "1번째 화면")
+    await asyncio.sleep(browser_window.SETTLED_SECONDS)
+    await phone.tap(handover, 100)
+    await reads(phone, "2번째 화면")
+    await asyncio.sleep(1)
+    assert shop[1].count("POST /done") == 2 and phone.handovers._find(handover.id).dialogs == []
     await phone.handovers.finish(handover.id, "done")
     await running
 
@@ -853,7 +879,13 @@ async def test_a_press_around_the_question_does_not_send_before_the_answer(phone
 @pytest.mark.parametrize("when", ["before ours", "with ours"])
 async def test_a_page_that_reloads_as_the_user_agrees_sends_once(phone, shop, monkeypatch, when):  # noqa: F811
     """다시 보내겠다고 답한 순간 페이지도 스스로 새로 고친다. 또 묻지 않고, 두 번 보내지도 않는다."""
-    monkeypatch.setattr(test_browser_session, "page_for", posted(lambda n: f"<h1>{n}번째 화면</h1>"))
+
+    def slowly(n):
+        # 응답이 오기 전이면 옛 화면이 남아 있어 우리도 새로 고칠 수 있다.
+        time.sleep(0.5 * (n == 2))
+        return f"<h1>{n}번째 화면</h1>"
+
+    monkeypatch.setattr(test_browser_session, "page_for", posted(slowly))
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()
     dialogs = phone.handovers._find(handover.id).dialogs
@@ -1036,6 +1068,40 @@ async def test_pressing_cancel_again_and_again_does_not_pay(phone, shop, monkeyp
         await asyncio.sleep(trip + browser_handover.BEHIND_SECONDS)
         app.tap(500, x=0.25)
         await settled(lambda: asyncio.sleep(0, shop[1].count("POST /paid") == 1))
+
+
+async def test_a_screen_that_comes_late_after_an_answer_is_not_pressed_at_once(phone, shop):  # noqa: F811
+    """답한 뒤 새 화면이 늦게 왔다. 답한 때부터 세면 그 화면을 보자마자 누른 것이 결제 버튼에 떨어진다."""
+    await phone.call("browser_visit", url=f"{shop[0]}/buy")
+    running, handover = await phone.ask()
+    dialogs = phone.handovers._find(handover.id).dialogs
+    await phone.tap(handover, 500)
+    await answered(phone, handover, 0.25)
+    await asyncio.sleep(browser_handover.BEHIND_SECONDS)
+    await phone.screen(handover)
+    await phone.tap(handover, 500)
+    assert dialogs == []
+    await phone.look(handover)
+    await phone.tap(handover, 500)
+    assert len(dialogs) == 1
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_a_dialog_after_another_is_answered_too(phone, shop, monkeypatch):  # noqa: F811
+    """창에 답하자마자 다음 창이 뜬다. 창 뒤의 화면이 아니므로 새 창의 답은 버리지 않는다."""
+    asks = "if (confirm('하나') && confirm('둘')) document.title = '끝'"
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: f"""{PHONE}<button style="top:100px" onclick="{asks}">확인</button>""")
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    dialogs = phone.handovers._find(handover.id).dialogs
+    await phone.tap(handover, 100)
+    for message in "하나", "둘":
+        await settled(lambda message=message: asyncio.sleep(0, [d.message for d in dialogs] == [message]))
+        await answered(phone, handover, 0.75)
+    await settled(lambda: phone.window.evaluate("document.title === '끝'"))
+    await phone.handovers.finish(handover.id, "done")
+    await running
 
 
 async def test_pressing_slowly_after_an_answer_is_not_ignored_for_long(phone, shop, monkeypatch):  # noqa: F811
