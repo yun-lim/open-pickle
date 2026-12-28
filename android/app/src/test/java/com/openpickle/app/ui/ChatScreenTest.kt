@@ -34,7 +34,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
@@ -351,11 +350,11 @@ class ChatScreenTest {
     }
 
     /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
-    private fun away(events: () -> Unit) {
+    private fun away(settle: Int = 60, events: () -> Unit) {
         activity.pause().stop()
         events()
         activity.restart().resume()
-        frames(60)
+        frames(settle)
     }
 
     private fun whileAway(event: () -> Unit) {
@@ -429,22 +428,23 @@ class ChatScreenTest {
         assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
     }
 
-    /** 옮긴 뒤 그리기 전에 글이 바뀌게, 다른 답을 쉬지 않고 쓴다. */
+    /** 답으로 옮긴 바로 다음 그림에서도 목록이 바뀌게, 다른 답을 그림마다 한 조각씩 쓴다. */
     @Test
     fun `답 알림을 누른 사이 다른 글이 계속 와도 그사이 온 승인 카드가 아니라 답으로 간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         open()
         frames(20)
-        val writing = AtomicBoolean(true)
-        away {
+        away(settle = 0) {
             whileAway { server.answer("t9", found) }
             whileAway { server.ask("메일") }
             openTask = "t9"
-            thread(isDaemon = true) { while (writing.get()) { server.write("t8", "글 "); Thread.sleep(1) } }
         }
-        waitFor("알림 처리") { openTask == null }
-        frames(20)
-        writing.set(false)
+        var after = 20
+        while (after > 0 && server.connections == 1) {
+            server.write("t8", "글 ")
+            frames(1)
+            if (openTask == null) after--
+        }
         assertAnswer()
     }
 
