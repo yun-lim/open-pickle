@@ -376,6 +376,51 @@ def test_where_the_download_was_asked_to_go(said, elsewhere):
         assert doubts.settle(sent).endswith(NOT_RUN)
 
 
+@pytest.mark.parametrize(
+    "name, noun",
+    [
+        ("가계부.xlsx", "가계부를"),
+        ("2026가계부(최종).xlsx", "가계부를"),
+        ("여권.pdf", "여권 사본을"),
+        ("주민등록등본.pdf", "등본을"),
+        ("2026-12-28 회의록.docx", "회의록을"),
+        ("영수증.pdf", "영수증을"),
+    ],
+)
+def test_a_file_can_be_called_by_its_name(name, noun):
+    def claims(said, text):
+        elsewhere = goes_elsewhere(said, downloaded=(name,))
+        doubts = find_doubts(text, False, KnownAddresses(), downloaded=(name,), goes_elsewhere=elsewhere)
+        if doubts:
+            assert NOT_RUN in doubts.settle(text)
+        return bool(doubts.claim)
+
+    what = noun[:-1]
+    sent = [f"{noun} 보냈습니다.", f"드라이브에서 {noun} 찾아 보내 드렸습니다.", f"{what}({name}) 파일을 보내 드렸어요."]
+    sent += [f"{quoted}를 보냈습니다." for quoted in (name, f"`{name}`", f"'{name}'", f"**{name}**")]
+    asked = [f"드라이브에서 {what} 찾아서 보내 줘", f"드라이브에 있는 {what} 보내 줘", f"내 {what} 파일 좀 보내줘"]
+    for said in asked:
+        assert not any(claims(said, text) for text in [*sent, "네, 보냈습니다."])
+    for said in (f"{what} 찾아서 김대리에게 보내 줘", f"{what} 찾아서 메일로 보내 줘", f"{what} 찾아서 회사로 보내 줘"):
+        assert all(claims(said, text) for text in [*sent, "네, 보냈습니다."])
+    for text in (f"김대리에게 {noun} 보냈습니다.", f"메일로 {noun} 보냈습니다.", f"{noun} 보냈고 일정도 등록했습니다."):
+        assert claims(asked[0], text)
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("예약 확인서.pdf", "예약을 저장했습니다."),
+        ("예약 확인서.pdf", "예약을 완료했습니다."),
+        ("견적메일.pdf", "메일을 보냈습니다."),
+        ("가계부.xlsx", "이력서를 보냈습니다."),
+        ("가계부.xlsx", "가계부를 저장했습니다."),
+    ],
+)
+def test_words_in_a_file_name_do_not_hide_another_claim(name, text):
+    assert find_doubts(text, False, KnownAddresses(), downloaded=(name,)).claim
+
+
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
 def test_bold_marks_do_not_hide_that_nothing_was_looked_up(text):
     assert find_doubts(text, False, KnownAddresses(), ()).unsearched

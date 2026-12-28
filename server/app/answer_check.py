@@ -125,9 +125,9 @@ _HOW = (
 _SENT = rf"(?:보냈|보내{_KEPT}|(?:전송|저장)(?:을\s*)?(?:완료)?(?:했|해{_KEPT})){_ENDING}"
 _PHOTO = rf"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?{_HOW}"
 _PHOTO_SENT = re.compile(_PHOTO + _SENT)
-# 사진이 부탁받은 파일이면 "캡처해서 파일로 보내드렸어요", "파일로 저장했습니다", "네, 보냈습니다" 도 그 사진 이야기이다.
+# 붙인 것이 부탁받은 파일이면 "캡처해서 파일로 보내드렸어요", "파일로 저장했습니다", "네, 보냈습니다" 도 그것 이야기이다.
 # 앞에 다른 것을 말했으면("주문 내역 파일을 저장했습니다") 아니다.
-_ASKED_PHOTO_SENT = re.compile(
+_ASKED_FILE_SENT = re.compile(
     r"(?:^\W*(?:(?:네|예)\b\W*)?(?:(?:지금|방금|바로)\s+)?"
     r"|(?<![^\s,.])(?:[가-힣]*[서고며]|지금|방금|바로|(?:요청|부탁|말씀)하신(?:\s*대로)?)\s+(?=캡처|찍|파일))"
     r"(?:(?:캡처해서?|찍어서?|파일(?:을|로|도)?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,4}" + _SENT
@@ -153,7 +153,7 @@ _FILE_NAME = (
 )
 _FILE_WORD = re.compile(rf"{_FILE_NAME}|받아|받은|다운", re.IGNORECASE)
 _ABOUT_IT = re.compile(
-    r"(?:파일|그림|그거|이거|거|것|그것|이것|전체|전부|하나|\d{0,3}장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|[한두세네]|여러|좀|바로|빨리|지금|"
+    r"(?:파일|그림|사본|원본|그거|이거|거|것|그것|이것|전체|전부|하나|\d{0,3}장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|[한두세네]|여러|좀|바로|빨리|지금|"
     r"다시|다|꼭|길게|크게|잘|보이게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)"
     # "영수증 찾아서 보내 줘"
     r"|[가-힣]+[아어여해와눠가려겨]서",
@@ -163,9 +163,8 @@ _PHOTO_ATTACHED = re.compile(
     rf"{_PHOTO}(?:붙였|붙여{_KEPT}|첨부(?:를\s*)?(?:완료)?(?:했|해{_KEPT})|보냈|보내{_KEPT})"
     r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
-_FILE_SENT = re.compile(
-    rf"{_FILE_NAME}(?:\s*(?:파일|문서|PDF|엑셀))?{_HOW}{_SENT}", re.IGNORECASE
-)
+# 이름에 들어 있어도 파일이 아니라 비서가 보내는 것. "예약 메일.pdf" 를 붙였어도 "메일을 보냈습니다" 는 다른 말이다.
+_NOT_THE_FILE = re.compile(r"(?:메일|문자|메시지|답장|편지|알림|초대|요청|문의|신청|카톡|톡|쪽지|푸시|리마인더)$")
 # 내려받은 파일로는 할 수 없는, 새로 만들었다는 말
 _MAKES = re.compile(r"만들|담|뽑|바꾸|바꿨|바꿔|작성|제작|완성|변환|정리|생성")
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|파워포인트|피피티|pptx?|슬라이드|스프레드시트)"
@@ -651,8 +650,10 @@ def find_doubts(
     )
     claims_file = partial(_claims_file, **attached)
     claims_received = partial(_claims_received, asked=asked, other_file=other_file, user_file=user_file)
+    # "`가계부.xlsx` 를 보냈습니다" 의 이름은 코드가 아니다.
+    said = _CODE.sub(lambda code: name if (name := code[0].strip("`")) in downloaded else " ", answer)
     return Doubts(
-        claim="" if changed else _first(_CODE.sub(" ", answer), claims),
+        claim="" if changed else _first(said, claims),
         file_claim=_first(answer, claims_file) if no_file else "",
         fix_claim=_first(answer, _claims_fix) if only_requested else "",
         links=tuple(links),
@@ -724,6 +725,26 @@ def needs_more_than_photo(said: str) -> bool:
     return bool(_NOT_A_PHOTO.search(re.sub(r"https?://\S+", " ", said)))
 
 
+def _called(names: Collection[str]) -> str:
+    """내려받은 파일을 이름의 낱말로 부르는 말을 찾는 식. 드라이브의 파일은 "가계부" 처럼 무엇이든 될 수 있다.
+
+    "주민등록등본.pdf" 는 "등본" 이라고도 부른다. 답은 마침표에서 나누어 보므로 "가계부.xlsx를" 은 "xlsx를" 로 온다.
+    """
+    words = {word for name in names for word in re.findall(r"[^\W\d_]{2,}", name)}
+    words |= {word[-n:] for word in words if re.fullmatch("[가-힣]{4,}", word) for n in (2, 3)}
+    known = sorted((x for x in words if not _NOT_THE_FILE.search(x)), key=len, reverse=True)
+    return rf"(?<![^\W\d_])(?:{'|'.join(map(re.escape, known))})" if known else "(?!)"
+
+
+def _file_sent(names: Collection[str]) -> re.Pattern[str]:
+    """답에 붙인 파일을 보냈거나 저장했다는 말. 이름으로 부른 말은 기억이나 일정일 수 있어 보냈다는 말만 본다."""
+    how = (
+        r"[`'\"’”)\]]*(?:\s*(?:파일|문서|사본|원본|PDF|엑셀))?"
+        rf"(?:(?:을|를|도|은|는|으로|로)?\s*(?:찾아|바꿔|변환해)서?\s)?{_HOW}"
+    )
+    return re.compile(rf"{_FILE_NAME}{how}{_SENT}|{_called(names)}{how}(?!저장){_SENT}", re.IGNORECASE)
+
+
 def goes_elsewhere(said: str, pictured: bool = False, downloaded: Collection[str] = ()) -> bool:
     """답에 붙인 사진이나 내려받은 파일을 다른 사람이나 다른 곳으로 보내거나, 다른 것도 보내거나 저장해 달라고 했는지.
 
@@ -733,6 +754,7 @@ def goes_elsewhere(said: str, pictured: bool = False, downloaded: Collection[str
     attached = [x for x, holds in ((_PHOTO_WORD, pictured), (_FILE_WORD, downloaded)) if holds]
     if not attached:
         return False
+    attached.append(re.compile(rf"{_called(downloaded)}(?:파일)?[을를도은는이가만]?$", re.IGNORECASE))
     said = _SEEN_AT.sub("", _TO_ME.sub("", re.sub(r"https?://\S+", " ", said)))
     # "보내 줘. 김대리한테" 처럼 받는 사람으로 끝나는 말도 본다.
     receivers = re.sub(r"[.!?,]", " ", _OUR_CHAT.sub("", said)) + " "
@@ -894,8 +916,8 @@ def _claims(
     known = (
         (_NOTICE_SENT, is_notice),
         (_PHOTO_SENT, pictured and not goes_elsewhere),
-        (_ASKED_PHOTO_SENT, photo_is_file and not goes_elsewhere),
-        (_FILE_SENT, downloaded and not goes_elsewhere),
+        (_ASKED_FILE_SENT, (photo_is_file or downloaded) and not goes_elsewhere),
+        (_file_sent(downloaded), downloaded and not goes_elsewhere),
     )
     for sends, holds in known:
         sent = sends.search(sentence) if holds else None
