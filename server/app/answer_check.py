@@ -33,6 +33,7 @@ _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
 _SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
 _KEPT = r"\s*(?:두었|뒀|놓았|놨|드렸)"
+_INVITED = rf"초대(?:를)?\s*(?:(?:완료)?(?:했|하였)|해{_KEPT}){_ENDING}"
 _DONE = re.compile(
     r"(?:등록|추가|저장|예약|설정|생성|삭제|취소|변경|수정|전송|발송|주문|결제|구매|신청|접수|제출|"
     r"업로드|기억|연결|해지|송금|이체|메모)(?:을|를|이|가)?\s*"
@@ -41,6 +42,11 @@ _DONE = re.compile(
     r"(?=\s*(?:입니다|[.!✅\n]|$))"
     rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|켰){_ENDING}"
     rf"|(?:보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려){_KEPT}{_ENDING}"
+    # "워크숍에 초대되었습니다" 와 "안내 메일이 나갔습니다" 는 읽은 메일을 전하는 말일 때가 많다.
+    rf"|{_INVITED}"
+    rf"|(?:초대|취소)\s?(?:\S+\s)?메일(?:이|도|은)?\s(?:\S+\s){{0,4}}나?갔{_ENDING}"
+    # "표에서 광고는 뺐어요" 는 글을 고친 말이다.
+    rf"|(?:님|(?<![날글])씨)(?:을|를|은|는|도)?\s(?:\S+\s){{0,8}}뺐{_ENDING}"
 )
 # 예약 실행의 답은 그대로 폰 알림이 되므로, 사용자에게 알림을 보냈다는 말은 맞는 말이다.
 _NOTICE_SENT = re.compile(
@@ -86,6 +92,8 @@ _OTHER_THING = re.compile(r"(?:[을를은는만]|(?<!새)(?<!대)로)\s")
 _KNOWN_FILE = re.compile(r"(?:(?:^|\s)[이그]|주신|올린|보낸|첨부(?:한|하신)?|아까|이미|앞\s?답에|위에)\s+$")
 _NOT_MADE = re.compile(r"(?:^|\s)(?:못|안|아까|이미|어제|옮|넣|붙|들어|만들(?![어었]))")
 _SOMEONE = re.compile(r"(?<=[가-힣])(?<![제내같많없])(?<!파일)(?<!문서)[이가]\s")
+# "박 팀장님이 회의에 초대했어요"
+_INVITED_BY_SOMEONE = re.compile(rf"{_SOMEONE.pattern}(?:(?!제가\s|내가\s)\S+\s){{0,6}}{_INVITED}")
 _TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
 # "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
 _TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
@@ -423,6 +431,6 @@ def _claims(sentence: str, is_notice: bool = False, pictured: bool = False) -> b
         sent = sends.search(sentence) if holds else None
         if sent is not None and not _to_someone_else(sentence[: sent.start()]):
             sentence = sentence[: sent.start()] + sentence[sent.end() :]
-    if _DONE.search(sentence):
+    if _DONE.search(_INVITED_BY_SOMEONE.sub(" ", sentence)):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)
