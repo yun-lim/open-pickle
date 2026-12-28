@@ -900,8 +900,15 @@ async def run_agent(
                         file.give(SEARCH_OVER)
                         continue
                     began = time.monotonic()
-                    if call.name in blocked:
-                        outcome = ToolOutcome(call.name, False, blocked[call.name])
+                    # 한 단계에서 같은 까닭으로 거듭 실패하면 나머지는 부르지 않는다. 툴은 막지 않아 다음 단계에서 고쳐 부를 수 있다.
+                    stuck = [
+                        why
+                        for (name, why, _), tried in failed.items()
+                        if name == call.name and len(tried) >= limits.max_same_failures
+                    ]
+                    if call.name in blocked or stuck:
+                        why = blocked.get(call.name) or stuck[0]
+                        outcome = ToolOutcome(call.name, False, why)
                     else:
                         outcome = await _run_tool(
                             registry,
@@ -962,8 +969,9 @@ async def run_agent(
                     if not (outcome.ok or outcome.denied or outcome.skipped):
                         failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
                         # 한꺼번에 부른 길찾기 셋이 같은 출발지를 못 찾은 것은, 까닭을 보고 고칠 기회가 없었으므로 한 번으로 센다.
+                        # 승인받고 실패한 것은 하나씩 센다. 카드를 거듭 누르게 하지 않는다.
                         tried = failed.setdefault(failure, set())
-                        failures[failure] += not tried or call.arguments in tried
+                        failures[failure] += bool(outcome.approval_id) or not tried or call.arguments in tried
                         tried.add(call.arguments)
                         if failures[failure] >= limits.max_same_failures:
                             blocked[call.name] = outcome.content
