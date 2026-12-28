@@ -11,25 +11,36 @@ permissions:
 jobs:
   repeat:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        code: [95e12ef, head]
-    name: ${{ matrix.code }} q129
+        include:
+          - { code: 6fad46b, what: new, times: 3 }
+          - { code: 016e223, what: new, times: 3 }
+          - { code: head, what: new, times: 5 }
+          - { code: head, what: pay, times: 3 }
+          - { code: head, what: itself, times: 25 }
+    name: ${{ matrix.code }}_${{ matrix.what }}
     env:
       OPEN_PICKLE_TEST_CHROMIUM: "1"
+      K_new: finishes_the_order or goes_over_a_redirect or in_a_post_does_not or form_the_shop or reading_waits
+      K_pay: payment or paying or pay or bank or logging_in_through or connecting_another or window_the_shop_opened or account
+      K_itself: goes_back_by_itself
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - run: mkdir -p /tmp/rev && cp scratch129/* /tmp/rev/ && git checkout -q --detach 016e223
-      - if: matrix.code == '95e12ef'
-        run: git checkout 95e12ef -- server/app
+      - run: git checkout -q --detach cb1876f29290e6ce8a0ab8f0765ccfc0c5834ef0
+      - if: matrix.code == '6fad46b'
+        run: git checkout 6fad46b -- server/app
+      - if: matrix.code == '016e223'
+        run: git checkout 016e223 -- server/app/tools/browser_window.py server/app/tools/browser_session.py
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
         working-directory: server
       - working-directory: server
         run: |
-          cp /tmp/rev/test_zz_q129.py tests/
-          for i in 1 2; do pytest -q -s -o faulthandler_timeout=90 --tb=short tests/test_zz_q129.py -k "not bounce307" 2>&1 | grep -E "^(FORM|AWAY|PAY|FAILED|ERROR|E  )|(passed|failed).* in " | cut -c1-420 || true; done
+          for i in $(seq ${{ matrix.times }}); do
+            pytest -q -o faulthandler_timeout=90 --tb=short tests/test_browser_login.py -k "$K_${{ matrix.what }}" 2>&1 | grep -E "^(FAILED|ERROR|E  )|(passed|failed).* in " | cut -c1-200 || true
+          done
