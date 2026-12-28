@@ -7,7 +7,8 @@ info:
     안 기어오르는 오픈 피클(Open Pickle) 개인 런타임의 Week 1 API 명세입니다.
 
     - 인증: 모든 `/api/v1/*` 요청과 WebSocket 에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
-      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외입니다.
+      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외이고,
+      `/api/v1/improvements/{improvement_id}` 는 `OPEN_PICKLE_IMPROVE_TOKEN` 으로만 열립니다.
     - 스트리밍 채팅: `POST /api/v1/chat/messages` 는 접수(202)만 하고, 토큰 델타는
       `WS /ws/chat` 의 `chat.delta` 이벤트로 수신합니다.
     - 승인 게이트: 고위험 작업은 `approval.requested` 이벤트 -> 사용자 터치 ->
@@ -35,6 +36,8 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: improvements
+    description: 앱을 고쳐 달라는 요청의 상태를 받는 쪽이 알리기
   - name: browser
     description: 비서가 넘긴 브라우저 화면을 사용자가 직접 만지기
   - name: connectors
@@ -1283,6 +1286,42 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/improvements/{improvement_id}:
+    post:
+      tags: [improvements]
+      operationId: updateImprovement
+      summary: 개선 요청이 어떻게 됐는지 알리기
+      description: |
+        웹훅으로 받은 요청의 `id` 로 부릅니다. `shipped` 나 `declined` 로 바뀌면 대화와 기기 알림에 한 번 남습니다.
+        부르지 않아도 서버가 공개 저장소의 이슈와 PR 에서 그 `id` 를 찾아 상태를 읽습니다.
+      security:
+        - improveAuth: []
+      parameters:
+        - name: improvement_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImprovementUpdate'
+      responses:
+        '200':
+          description: 적음
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImprovementState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
   /api/v1/devices/register:
     post:
       tags: [devices]
@@ -1514,6 +1553,10 @@ components:
       type: http
       scheme: bearer
       description: OPEN_PICKLE_API_TOKEN (앱 <-> 개인 런타임 공유 페어링 토큰)
+    improveAuth:
+      type: http
+      scheme: bearer
+      description: OPEN_PICKLE_IMPROVE_TOKEN (개선 요청을 받는 쪽만 쓰고 다른 API 는 열지 못하는 열쇠)
 
   responses:
     Unauthorized:
@@ -2115,6 +2158,46 @@ components:
               changed_at:
                 type: string
                 format: date-time
+
+    ImprovementUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [received, fixing, reviewing, merged, shipped, declined, reverted]
+          description: 접수, 고치는 중, 검토 중, 저장소에 들어감, 서버에 올림, 하지 않음, 되돌림
+        note:
+          type: [string, 'null']
+          maxLength: 200
+          description: 지금 상태에 붙이는 한 줄. 주소는 넣지 못한다
+        issue_url:
+          type: [string, 'null']
+          maxLength: 200
+          description: OPEN_PICKLE_IMPROVE_REPOSITORY 의 이슈 주소. 보내지 않으면 그대로 둔다
+        pr_url:
+          type: [string, 'null']
+          maxLength: 200
+          description: OPEN_PICKLE_IMPROVE_REPOSITORY 의 PR 주소. 보내지 않으면 그대로 둔다
+
+    ImprovementState:
+      type: object
+      required: [id, status, note, updated_at]
+      properties:
+        id:
+          type: string
+          examples: [req_0123456789abcdef]
+        status:
+          type: string
+        note:
+          type: string
+        issue_url:
+          type: [string, 'null']
+        pr_url:
+          type: [string, 'null']
+        updated_at:
+          type: string
+          format: date-time
 
     Connector:
       type: object
