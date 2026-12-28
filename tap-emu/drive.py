@@ -371,6 +371,36 @@ def approvals():
     leave()
 
 
+def mine(): return [n for n in notes() if n[1] != "알림을 기다리고 있습니다"]
+def alerts():
+    """누른 뒤 우리 앱의 알림이 새로 낸 배너와 소리. notification_alert 의 셋째 수가 소리다."""
+    lines = [l for l in events().splitlines() if PKG in l]
+    return [l for l in lines if "sysui_heads_up_status:" in l and l.rstrip().endswith(",1]")], [l for l in lines if "notification_alert:" in l and re.search(r"\|\d+,[01],1,", l)]
+def renew():
+    """셋 가운데 가장 최근 것을 누른 뒤 남은 둘의 묶음을 누른다. 뒤에 있는 앱과 보고 있는 앱을 따로 본다."""
+    for k, watching_app in ((0, False), (1, True)):
+        what = "보고 있는 앱" if watching_app else "뒤에 있는 앱"; api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home() if not watching_app else None
+        names = [f"w{k}-{i}" for i in (1, 2, 3)]
+        for x in names: run_schedule(schedule(x)); wait_note(x); newer(x, 40)
+        time.sleep(10); open_shade("cmd"); r = expand([names[2], names[0], names[1]])
+        if r is None: log(f"[{API}] {what}: 가장 최근 알림", False, "알림을 찾지 못했다"); leave(); wipe_all(); continue
+        clear_log(); press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, (r[1][1] + r[1][3]) // 2, 80); time.sleep(2); at_answer(f"{what}: 가장 최근 알림을 누르면 그 답이 보인다", names[2], dict(left=mine())); up, rang = alerts()
+        log(f"[{API}] {what}: 묶음을 고칠 때 배너와 소리가 없다", not up and not rang, dict(up=up, rang=rang)); leave() if not watching_app else None; time.sleep(3); open_shade("cmd"); shot(f"renew-{k}"); r = bundle_row(names[:2])
+        if r is None: log(f"[{API}] {what}: 남은 둘의 묶음이 있다", False, mine()); leave(); wipe_all(); continue
+        clear_log(); press((r[1][0] + r[1][2]) // 2, r[1][3] - 25, 80); time.sleep(2); at_answer(f"{what}: 남은 둘의 묶음을 누르면 남은 것 가운데 최근 답이 보인다", names[1], dict(clicked=tapped())); time.sleep(3); log(f"[{API}] {what}: 묶음을 누른 뒤 남는 알림이 없다", mine() == [], mine()); leave(); wipe_all()
+    # 하나만 남을 때까지 최근 것부터 하나씩 누른다
+    api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home(); names = ["y-1", "y-2", "y-3"]
+    for x in names: run_schedule(schedule(x)); wait_note(x); newer(x, 40)
+    time.sleep(10)
+    for left in (3, 2, 1):
+        x = names[left - 1]; open_shade("cmd")
+        if left > 1: r = expand([x] + names[:left - 1])
+        else: r = row(x, 8); shot("renew-last")
+        if r is None: log(f"[{API}] {left}개 남았을 때 '{x}' 를 찾는다", False, [y[0][:5] for y in rows_of(tree())]); continue
+        clear_log(); press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, (r[1][1] + r[1][3]) // 2, 80); time.sleep(2); at_answer(f"{left}개 남았을 때 최근 것을 누르면 그 답이 보인다", x, dict(left=mine())); leave(); time.sleep(2)
+    log(f"[{API}] 모두 누른 뒤 빈 묶음이 없다", mine() == [], mine()); wipe_all()
+
+
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)
