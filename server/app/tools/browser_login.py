@@ -65,6 +65,14 @@ STOPPED = (
     "있습니다. 아래 화면에서 로그인됐는지 먼저 확인하고, 되지 않았으면 이 item_id 와 item_label 의 username, password 를 "
     "browser_act 의 fill_vault 로 처음부터 다시 넣으세요"
 )
+DIRECT_DONE = (
+    "끝냈다고 했습니다. 볼트에는 아무것도 저장하지 않았습니다. 아래 화면에서 로그인됐는지 확인하고 이어 가세요"
+)
+CHOSE_DIRECT = f"사용자가 저장하지 않고 직접 로그인하기를 골라 화면을 넘겼고, {DIRECT_DONE}"
+NO_CARD_DIRECT = (
+    "사용자의 앱이 옛 앱이라 로그인 저장 카드는 띄우지 않았습니다. 그 대신 로그인 화면을 사용자에게 넘겼고, 사용자가 "
+    f"{DIRECT_DONE}"
+)
 NOT_AGAIN = "이번 답에서는 다시 묻지 말고, 로그인 없이 할 수 있는 만큼 답하세요"
 CANCELED = f"사용자가 로그인을 저장하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 답하지 않아 로그인 카드를 닫았습니다. {NOT_AGAIN}"
@@ -145,14 +153,15 @@ class LoginRequests:
         async with self._sessions.lend() as session:
             session.refuse_again()
             login, plan = await self._card(session, arguments)
-            status = await self._wait(login) if self._app_draws() else "direct"
+            draws = self._app_draws()
+            status = await self._wait(login) if draws else "direct"
             if status == "direct":
                 await self._waits(login.info.task_id, False)
                 await self._handovers.hand_over(session, DIRECT)
             elif status != "saved":
                 raise session.decline(ToolError(EXPIRED if status == "expired" else CANCELED))
         if status == "direct":
-            return await self._handovers.read_after()
+            return await self._handovers.read_after({"handover": CHOSE_DIRECT if draws else NO_CARD_DIRECT})
         saved = {"item_id": login.item.id, "item_label": login.item.label}
         note = SAVED
         if login.info.log_in:

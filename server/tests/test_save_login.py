@@ -538,6 +538,7 @@ async def test_the_user_can_log_in_without_saving(desk, shop):  # noqa: F811
     await desk.handovers.finish(screen.id, "done")
     page = json.loads(await running)
     assert "끝냈다고" in page["handover"] and "item_id" not in page
+    assert "직접 로그인하기를 골라" in page["handover"] and "저장하지 않았습니다" in page["handover"]
     assert await desk.vault.list() == []
 
 
@@ -550,7 +551,9 @@ async def test_an_app_that_cannot_draw_the_card_gets_the_screen(desk, shop):  # 
     assert (screen.site, screen.reason) == ("shop.example", browser_login.DIRECT)
     assert desk.logins.waiting() == [] and desk.handovers.waiting() == [screen]
     await desk.handovers.finish(screen.id, "done")
-    assert "끝냈다고" in json.loads(await running)["handover"]
+    told = json.loads(await running)["handover"]
+    # 카드를 띄웠다거나 저장했다고 답하지 않게 한다.
+    assert "끝냈다고" in told and "카드는 띄우지 않았습니다" in told and "저장하지 않았습니다" in told
     with pytest.raises(ToolError, match="옛 앱"):
         await desk.tools["vault_ask_login"].handler({})
     assert len(desk.announced) == 2 and await desk.vault.list() == []
