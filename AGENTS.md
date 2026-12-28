@@ -147,6 +147,7 @@ open-pickle/
 │   ├── architecture.md            ← 전체 설계 (컴포넌트·데이터 흐름·보안·확장점)
 │   ├── openapi.yaml               ← 앱 ↔ 런타임 REST/WS OpenAPI 3.1 (14 paths / 40 schemas)
 │   ├── status-and-gaps.md         ← 파일별 구현 상태 매트릭스·갭·합격 테스트 5종
+│   ├── self-improvement.md        ← 채팅 안 자기개선 루프 (Track A 규칙 / Track B 코드 개선 요청, Capy PR 규약)
 │   └── week1-mvp.md               ← Day 1~7 체크리스트와 완료 기준(DoD)
 ├── server/                        ← 개인 런타임 (Python 3.12 + FastAPI)
 │   ├── pyproject.toml             ← 의존성, extras(browser/dev), pytest 설정

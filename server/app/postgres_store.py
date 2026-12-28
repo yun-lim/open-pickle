@@ -19,6 +19,8 @@ from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
     DELETED_TITLE,
+    IMPROVEMENT_REQUEST_FIELDS,
+    IMPROVEMENT_RULE_FIELDS,
     SCHEDULE_FIELDS,
     SCHEDULE_TITLE,
     ApprovalAlreadyDecided,
@@ -28,6 +30,8 @@ from .store import (
     ConversationNotes,
     CursorNotFound,
     DeletedConversation,
+    ImprovementRequestNotFound,
+    ImprovementRuleNotFound,
     ScheduleNotFound,
     ToolUsage,
     conversation_title_from,
@@ -146,6 +150,40 @@ ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
     CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
 """
 
+# db/init.sql 의 improvement_rules, improvement_requests 테이블과 같은 정의.
+# init.sql 이 적용되지 않은 DB 에서도 PostgresStore.open() 이 스스로 만들어 준다 (idempotent).
+IMPROVEMENTS_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS improvement_rules (
+    id              TEXT PRIMARY KEY,
+    scope           TEXT NOT NULL DEFAULT 'user',
+    title           TEXT NOT NULL,
+    instruction     TEXT NOT NULL,
+    source_request  TEXT,
+    enabled         BOOLEAN NOT NULL DEFAULT true,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS improvement_rules_enabled_idx
+    ON improvement_rules (enabled, created_at DESC);
+CREATE TABLE IF NOT EXISTS improvement_requests (
+    id                   TEXT PRIMARY KEY,
+    title                TEXT NOT NULL,
+    kind                 TEXT NOT NULL CHECK (kind IN ('bug', 'feature', 'ux', 'prompt')),
+    user_request         TEXT NOT NULL,
+    repro_context        TEXT,
+    expected_behavior    TEXT,
+    status               TEXT NOT NULL CHECK (status IN (
+                             'queued', 'issue_opened', 'pr_opened', 'merged', 'rolled_back', 'failed')),
+    github_issue_number  INTEGER,
+    github_issue_url     TEXT,
+    github_pr_url        TEXT,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS improvement_requests_status_idx
+    ON improvement_requests (status, created_at DESC);
+"""
+
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
     await conn.set_type_codec(
@@ -234,6 +272,7 @@ class PostgresStore:
         )
         await self._pool.execute(MIGRATIONS)
         await self._pool.execute(SCHEDULES_SCHEMA_SQL)
+        await self._pool.execute(IMPROVEMENTS_SCHEMA_SQL)
 
     async def close(self) -> None:
         if self._pool is not None:
@@ -1416,6 +1455,201 @@ class PostgresStore:
                 return None
             await _audit(conn, "system", f"schedule.{status}", schedule_id, {})
         return s.Schedule(**row)
+
+    # --- 자기개선 루프 ---
+
+    async def add_improvement_rule(
+        self,
+        *,
+        title: str,
+        instruction: str,
+        source_request: str | None = None,
+        scope: str = "user",
+        enabled: bool = True,
+    ) -> s.ImprovementRule:
+        now = utcnow()
+        rule = s.ImprovementRule(
+            id=new_id("imp_rule"),
+            scope=scope,
+            title=title,
+            instruction=instruction,
+            source_request=source_request,
+            enabled=enabled,
+            created_at=now,
+            updated_at=now,
+        )
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO improvement_rules (id, scope, title, instruction, source_request,
+                                               enabled, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """,
+                rule.id,
+                rule.scope,
+                rule.title,
+                rule.instruction,
+                rule.source_request,
+                rule.enabled,
+                rule.created_at,
+                rule.updated_at,
+            )
+            await _audit(
+                conn,
+                "system",
+                "improvement_rule.created",
+                rule.id,
+                {"enabled": rule.enabled},
+            )
+        return rule
+
+    async def get_improvement_rule(self, rule_id: str) -> s.ImprovementRule:
+        row = await self.pool.fetchrow(
+            "SELECT * FROM improvement_rules WHERE id = $1", rule_id
+        )
+        if row is None:
+            raise ImprovementRuleNotFound(rule_id)
+        return s.ImprovementRule(**row)
+
+    async def list_improvement_rules(self, *, enabled: bool | None = None) -> list[s.ImprovementRule]:
+        if enabled is None:
+            rows = await self.pool.fetch(
+                "SELECT * FROM improvement_rules ORDER BY created_at DESC, id DESC"
+            )
+        else:
+            rows = await self.pool.fetch(
+                "SELECT * FROM improvement_rules WHERE enabled = $1"
+                " ORDER BY created_at DESC, id DESC",
+                enabled,
+            )
+        return [s.ImprovementRule(**r) for r in rows]
+
+    async def update_improvement_rule(self, rule_id: str, **fields: Any) -> s.ImprovementRule:
+        unknown = fields.keys() - IMPROVEMENT_RULE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement rule fields: {sorted(unknown)}")
+        if not fields:
+            return await self.get_improvement_rule(rule_id)
+        assignments = "".join(f"{name} = ${i}, " for i, name in enumerate(fields, start=2))
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"UPDATE improvement_rules SET {assignments}updated_at = now()"
+                " WHERE id = $1 RETURNING *",
+                rule_id,
+                *fields.values(),
+            )
+            if row is None:
+                raise ImprovementRuleNotFound(rule_id)
+            await _audit(
+                conn,
+                "system",
+                "improvement_rule.updated",
+                rule_id,
+                {"enabled": row["enabled"]},
+            )
+        return s.ImprovementRule(**row)
+
+    async def delete_improvement_rule(self, rule_id: str) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetchval(
+                "DELETE FROM improvement_rules WHERE id = $1 RETURNING id", rule_id
+            )
+            if deleted is None:
+                raise ImprovementRuleNotFound(rule_id)
+            await _audit(conn, "system", "improvement_rule.deleted", rule_id, {})
+
+    async def create_improvement_request(
+        self,
+        *,
+        title: str,
+        kind: s.ImprovementKind,
+        user_request: str,
+        repro_context: str | None = None,
+        expected_behavior: str | None = None,
+    ) -> s.ImprovementRequest:
+        now = utcnow()
+        record = s.ImprovementRequest(
+            id=new_id("imp"),
+            title=title,
+            kind=kind,
+            user_request=user_request,
+            repro_context=repro_context,
+            expected_behavior=expected_behavior,
+            status="queued",
+            created_at=now,
+            updated_at=now,
+        )
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO improvement_requests (id, title, kind, user_request, repro_context,
+                                                  expected_behavior, status, github_issue_number,
+                                                  github_issue_url, github_pr_url,
+                                                  created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                """,
+                record.id,
+                record.title,
+                record.kind,
+                record.user_request,
+                record.repro_context,
+                record.expected_behavior,
+                record.status,
+                record.github_issue_number,
+                record.github_issue_url,
+                record.github_pr_url,
+                record.created_at,
+                record.updated_at,
+            )
+            await _audit(
+                conn,
+                "system",
+                "improvement_request.created",
+                record.id,
+                {"kind": record.kind},
+            )
+        return record
+
+    async def get_improvement_request(self, request_id: str) -> s.ImprovementRequest:
+        row = await self.pool.fetchrow(
+            "SELECT * FROM improvement_requests WHERE id = $1", request_id
+        )
+        if row is None:
+            raise ImprovementRequestNotFound(request_id)
+        return s.ImprovementRequest(**row)
+
+    async def list_improvement_requests(self, *, limit: int = 20) -> list[s.ImprovementRequest]:
+        rows = await self.pool.fetch(
+            "SELECT * FROM improvement_requests ORDER BY created_at DESC, id DESC LIMIT $1", limit
+        )
+        return [s.ImprovementRequest(**r) for r in rows]
+
+    async def update_improvement_request(
+        self, request_id: str, **fields: Any
+    ) -> s.ImprovementRequest:
+        unknown = fields.keys() - IMPROVEMENT_REQUEST_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement request fields: {sorted(unknown)}")
+        if not fields:
+            return await self.get_improvement_request(request_id)
+        assignments = "".join(f"{name} = ${i}, " for i, name in enumerate(fields, start=2))
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"UPDATE improvement_requests SET {assignments}updated_at = now()"
+                " WHERE id = $1 RETURNING *",
+                request_id,
+                *fields.values(),
+            )
+            if row is None:
+                raise ImprovementRequestNotFound(request_id)
+            await _audit(
+                conn,
+                "system",
+                "improvement_request.updated",
+                request_id,
+                {"status": row["status"]},
+            )
+        return s.ImprovementRequest(**row)
 
 
 def _conversation_item(row: asyncpg.Record) -> s.Conversation:

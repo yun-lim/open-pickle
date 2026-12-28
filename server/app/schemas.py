@@ -419,6 +419,48 @@ class ScheduleRunResponse(APIModel):
     conversation_id: str
 
 
+# --- 자기개선 루프 (Track A: 즉시 반영 규칙 / Track B: 코드 개선 요청) ---
+
+
+class ImprovementRule(APIModel):
+    """매 대화 턴의 시스템 컨텍스트에 주입되는 사용자 규칙 하나.
+
+    scope 는 지금은 모든 대화에 적용되는 'user' 하나만 쓴다(레포가 단일 사용자 런타임이다).
+    """
+
+    id: str
+    scope: str = "user"
+    title: str
+    instruction: str
+    source_request: str | None = None
+    enabled: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+
+ImprovementKind = Literal["bug", "feature", "ux", "prompt"]
+ImprovementStatus = Literal[
+    "queued", "issue_opened", "pr_opened", "merged", "rolled_back", "failed"
+]
+
+
+class ImprovementRequest(APIModel):
+    """코드·기능 개선 요청 하나. GitHub 이슈·PR 링크와 진행 상태를 함께 남긴다."""
+
+    id: str
+    title: str
+    kind: ImprovementKind
+    user_request: str
+    repro_context: str | None = None
+    expected_behavior: str | None = None
+    status: ImprovementStatus = "queued"
+    github_issue_number: int | None = None
+    github_issue_url: str | None = None
+    github_pr_url: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 # --- 암호화 볼트 ---
 
 VaultKind = Literal["login", "card", "address", "secret"]
