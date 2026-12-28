@@ -599,11 +599,11 @@ async def test_a_press_reloads_once_even_a_little_later(phone, shop, monkeypatch
     monkeypatch.setattr(test_browser_session, "page_for", slowly)
     await order(phone, shop[0])
     running, handover = await phone.ask()
-    await choose(phone, handover, sends=False)
-    for top, sent in (100, 2), (200, 3):
-        await asyncio.sleep(browser_window.SETTLED_SECONDS)
+    for top, sent, width in (100, 2, 430), (200, 3, 440):
         # 새로 고친 화면은 폰 크기로 열려, 처음처럼 크기가 바뀐 옛 화면으로 만든다.
-        await phone.window.set_viewport_size({"width": 430, "height": 800})
+        await phone.window.set_viewport_size({"width": width, "height": 800})
+        await choose(phone, handover, sends=False)
+        await asyncio.sleep(browser_window.SETTLED_SECONDS)
         await phone.tap(handover, top)
         await settled(lambda sent=sent: asyncio.sleep(0, shop[1].count("POST /done") == sent))
         await asyncio.sleep(1.5)
