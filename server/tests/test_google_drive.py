@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import unicodedata
 from urllib.parse import parse_qs
 
 import httpx
@@ -205,6 +206,13 @@ def test_the_newest_of_many_names_is_shown_and_the_rest_is_not_hidden(connected,
     assert len(latest["files"]) > 10 and "이것이 전부가 아니다" in latest["more"]
 
 
+def test_words_that_were_not_looked_for_are_told(connected, google):  # noqa: F811
+    google.keep("many", "가 나 다 라 마 바 사 아.pdf")
+    found = run(connected, "drive_search", query="가 나 다 라 마 바 사 아 자 차")
+    assert names(found) == ["가 나 다 라 마 바 사 아.pdf"] and found["unused"].endswith(": 자 차")
+    assert "unused" not in run(connected, "drive_search", query="가 나 다 라 마 바 사 아")
+
+
 def test_a_search_word_cannot_change_the_question(connected, google):  # noqa: F811
     google.keep("gone", "버린 것.pdf", trashed=True)
     google.keep("quote", "quinn's paper\\essay.pdf", day=3)
@@ -300,6 +308,14 @@ def test_each_refusal_says_what_to_do(connected, google, answer, reason):  # noq
         call(connected, "drive_read", file_id="lease")
 
 
+@pytest.mark.parametrize("dots", [".", ".."])
+def test_dots_are_not_the_id_of_a_file(connected, google, dots):  # noqa: F811
+    google.requests.clear()
+    with pytest.raises(ToolError, match="file_id 가 필요합니다"):
+        call(connected, "drive_read", file_id=dots)
+    assert google.requests == []
+
+
 def test_a_page_photo_kept_in_the_drive_is_not_shown_to_the_model(connected, google):  # noqa: F811
     google.keep("shot", "화면.jpg", _join([Image.new("RGB", (400, 300), "white")]).data, "image/jpeg")
     read = call(connected, "drive_read", file_id="shot")
@@ -325,6 +341,13 @@ def test_only_an_asked_file_comes_with_the_answer(connected, google):  # noqa: F
     with pytest.raises(ToolError, match="5개까지만"):
         call(connected, "drive_attach", made * 5, file_id="notes")
     assert google.requests == []
+
+
+def test_a_slash_in_a_name_does_not_cut_it(connected, google):  # noqa: F811
+    google.keep("half", "견적서 1/2.pdf", pdf("hello"))
+    made = []
+    call(connected, "drive_attach", made, file_id="half")
+    assert made[0].name == "견적서 1-2.pdf"
 
 
 def test_an_attached_file_is_checked_like_a_download(connected, google):  # noqa: F811
@@ -417,17 +440,31 @@ def test_a_vault_value_cut_in_two_by_the_pages_is_hidden(connected, google):  # 
 def test_a_vault_value_in_the_name_of_a_file_is_hidden(connected, google):  # noqa: F811
     inject(connected, add(connected, fields={**LOGIN["fields"], "password": PASSWORD})["id"])
     owner = [{"displayName": f"집 공유기 {PASSWORD}", "emailAddress": "home@example.com"}]
-    google.keep("named", f"공유기 {PASSWORD}.txt", b"router", "text/plain", owners=owner)
+    # 맥에서 올린 이름은 자모가 풀려 있다.
+    name = unicodedata.normalize("NFD", f"공유기 {PASSWORD}.txt")
+    google.keep("named", name, b"router", "text/plain", owners=owner)
     google.keep("broken", f"옛 공유기 {PASSWORD}.zip", b"PK\x03\x04", "application/zip")
     made = []
-    found = call(connected, "drive_search", query="공유기")
-    told = [found, call(connected, "drive_read", file_id="named"), call(connected, "drive_attach", made, file_id="named")]
-    with pytest.raises(ToolError) as refused:
+    told = [call(connected, "drive_search"), call(connected, "drive_read", file_id="named")]
+    assert told[0].count("공유기 [볼트 값 숨김]") == 3 and "공유기 [볼트 값 숨김]" in told[1]
+    told.append(call(connected, "drive_attach", made, file_id="named"))
+    with pytest.raises(ToolError, match="옛 공유기 ○○○.zip") as refused:
         call(connected, "drive_read", file_id="broken")
+    assert [file.name for file in made] == ["공유기 ○○○.txt"]
     for text in (*told, str(refused.value)):
-        assert "공유기 [볼트 값 숨김]" in text and PASSWORD not in text
-    # 사용자가 받는 파일의 이름은 그대로다.
-    assert [file.name for file in made] == [f"공유기 {PASSWORD}.txt"]
+        text = unicodedata.normalize("NFC", text)
+        assert not any(PASSWORD[at : at + 4] in text for at in range(len(PASSWORD) - 3))
+
+
+@pytest.mark.parametrize("fits", [4, 8])
+def test_a_vault_value_where_a_long_name_is_cut_is_hidden(connected, google, fits):  # noqa: F811
+    """파일 이름은 120자에서 자른다. 확장자까지 116자이므로 그 자리에 값의 앞 fits 자가 걸친다."""
+    inject(connected, add(connected, fields={**LOGIN["fields"], "password": PASSWORD})["id"])
+    google.keep("long", "가" * (116 - fits) + PASSWORD + " 명세서.pdf", pdf("hello"))
+    made = []
+    told = call(connected, "drive_attach", made, file_id="long")
+    for name in (told, made[0].name):
+        assert not any(PASSWORD[at : at + 4] in name for at in range(len(PASSWORD) - 3))
 
 
 # --- 드라이브 권한이 없는 연결 ---

@@ -35,6 +35,7 @@ from ..files import (
 )
 from ..router import ToolSpec
 from ..store import Store, new_id
+from .browser_files import HIDDEN
 from .files import room_for_file
 from .google_api import error_text, reason_of
 from .google_calendar import WEEKDAYS, text_argument
@@ -92,10 +93,15 @@ def _owner(file: dict[str, Any]) -> str:
     return "나" if owner.get("me") else " ".join(filter(None, map(owner.get, ("displayName", "emailAddress"))))
 
 
+def _name(file: dict[str, Any], redact: Callable[[str], str]) -> str:
+    # 맥에서 올린 이름은 자모가 풀려 있어 모아야 볼트 값을 알아본다.
+    return redact(unicodedata.normalize("NFC", str(file.get("name") or "")))
+
+
 def _shown(file: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
     shown = {
         "file_id": file["id"],
-        "name": redact(str(file.get("name") or "")),
+        "name": _name(file, redact),
         "type": _kind(file),
         "modified": _when(file),
         "owner": redact(_owner(file)),
@@ -163,7 +169,8 @@ class GoogleDrive:
     async def search(self, arguments: dict[str, Any]) -> str:
         query = unicodedata.normalize("NFC", text_argument(arguments, "query") or "")
         # 큰따옴표는 검색식에서 '이 순서 그대로' 라는 뜻이라 뺀다.
-        words = query.replace('"', " ").split()[:MAX_WORDS]
+        words = query.replace('"', " ").split()
+        words, unused = words[:MAX_WORDS], words[MAX_WORDS:]
         folder = text_argument(arguments, "folder_id")
         inside = f"{_quoted(folder)} in parents" if folder else ""
         latest = "modifiedTime desc"
@@ -188,6 +195,8 @@ class GoogleDrive:
             result["order"] = "이름에 그 말이 있는 파일이 먼저이고, 내용에만 있는 파일이 뒤이다. 저마다 최근에 고친 것부터"
         if more:
             result["more"] = "이것이 전부가 아니다. 맞는 파일이 더 있으니, 찾는 것이 없으면 낱말을 더해 좁혀 다시 찾는다"
+        if unused:
+            result["unused"] = f"낱말은 {MAX_WORDS}개까지만 찾는다. 이 말은 쓰지 않았으니 맞는지는 읽어 확인한다: {' '.join(unused)}"
         if not shown:
             result["note"] = (
                 "찾은 파일이 없습니다. 낱말을 줄이거나 다른 말로 찾으세요. 이름이 IMG_1234.jpg 같은 사진이나 스캔본은 있어도 "
@@ -219,19 +228,20 @@ class GoogleDrive:
     async def _receive(
         self, file: dict[str, Any], open_: Callable[[str, str, bytes], Awaitable[FileRecord]]
     ) -> FileRecord:
-        path, name = f"/{quote(file['id'], safe='')}", str(file.get("name") or "")
+        path = f"/{quote(file['id'], safe='')}"
+        # 긴 이름은 뒤에서 자르므로 그 전에 가린다. '2026/12/28 회의록' 의 빗금을 그대로 두면 경로로 보고 앞을 뺀다.
+        name = HIDDEN.sub("○○○", _name(file, self._redact)).replace("/", "-")
         if file["mimeType"] in EXPORTS:
             suffix = EXPORTS[file["mimeType"]]
             path, params = f"{path}/export", {"mimeType": MIMES[suffix]}
-            # 구글 문서의 이름에는 '2026/12/28 회의록' 처럼 빗금이 있다. 그대로 두면 경로로 보고 앞을 뺀다.
-            name = name.replace("/", "-") + suffix
+            name += suffix
         else:
             params = {"alt": "media", "supportsAllDrives": "true"}
         response = await self._get(path, params, timeout=DOWNLOAD_SECONDS)
         try:
             received = await open_(new_id("file"), name, response.content)
         except FileRejected as exc:
-            raise ToolError(f"{self._redact(name)}: {exc}. {OPEN_IT}") from None
+            raise ToolError(f"{name}: {exc}. {OPEN_IT}") from None
         if received.kind == "image" and ONLY_FOR_USER_MARK in received.data[:1_000]:
             received.images.clear()
         return received
@@ -248,7 +258,7 @@ class GoogleDrive:
         if type(page) is not int or not 1 <= page <= pages:
             raise ToolError(f"page 는 1부터 {pages}까지입니다")
         text, more = read_pages(received, page, READ_MAX_CHARS, self._redact)
-        lines = [self._redact(f"{file.get('name')} ({_kind(file)}, {_when(file)} 고침)"), text]
+        lines = [f"{_name(file, self._redact)} ({_kind(file)}, {_when(file)} 고침)", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
         images = tuple(received.images) if page == 1 else ()
@@ -264,12 +274,13 @@ class GoogleDrive:
         file = await self._receive(await self._about(_file_id(arguments)), read_download)
         await self._store.add_file(file)
         made.append(file.info)
-        return f"이번 답에 붙였습니다: {file.id}: {self._redact(file.name)}"
+        return f"이번 답에 붙였습니다: {file.id}: {file.name}"
 
 
 def _file_id(arguments: dict[str, Any]) -> str:
     file_id = text_argument(arguments, "file_id")
-    if not file_id:
+    # 점만 있으면 파일이 아니라 목록이나 그 위의 주소가 된다.
+    if not file_id or not file_id.strip("."):
         raise ToolError("file_id 가 필요합니다. drive_search 로 찾으세요")
     return file_id
 
