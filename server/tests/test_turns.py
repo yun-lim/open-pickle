@@ -16,7 +16,7 @@ from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.registry import Tool
 from app.tools.schedules import asked_at
-from app.turns import ADD_TO_ANSWER, CARD_RULE, MORE_SAID
+from app.turns import ADD_TO_ANSWER, AS_IS, MORE_SAID, PRESS_CARD
 
 from .conftest import TOKEN
 from .test_agent import KEY, text_reply, tool_reply, unstamped
@@ -89,9 +89,10 @@ def offered(body):
     return {tool["function"]["name"] for tool in body.get("tools", [])}
 
 
-def hand_over_rule(body):
+def asked_for(body):
+    """말을 넘길 때 적게 하는 것."""
     tools = {tool["function"]["name"]: tool["function"] for tool in body["tools"]}
-    return tools[ADD_TO_ANSWER]["description"]
+    return tools[ADD_TO_ANSWER]["parameters"]["required"]
 
 
 def hold_starts(client, count):
@@ -176,7 +177,8 @@ def test_the_new_answer_knows_what_is_being_answered(talk):
     known, _, said = asked.rpartition("[/지금 답하는 중]\n\n")
     assert said == "아직이야?"
     assert "1. 내일 서울 날씨 알려줘 → 따로 처리하고 있습니다" in known
-    assert "- get_current_time: " in known and CARD_RULE not in hand_over_rule(new[0])
+    assert "- get_current_time: " in known
+    assert asked_for(new[0]) == []
     release()
     wait_for_task(client, first["task_id"], "completed")
 
@@ -358,10 +360,35 @@ def test_a_waiting_card_is_closed_and_asked_again(talk):
     assert (closed["status"], closed["arguments"]) == ("rejected", {"at": "6시"})
     assert decide(client, card, "approve").status_code == 409
     assert sent == []
-    assert "승인 카드 '메일 보내기'" in said_to(new[0])[-1] and CARD_RULE in hand_over_rule(new[0])
+    assert "승인 카드 '메일 보내기'" in said_to(new[0])[-1]
     assert decide(client, task["approval_id"], "approve").status_code == 200
     wait_for_task(client, first["task_id"], "completed")
     assert sent == [{"at": "7시"}]
+
+
+def test_saying_yes_leaves_the_card_to_be_pressed(talk):
+    """글로는 승인되지 않는다. 그대로 하라는 말에 카드를 닫고 같은 카드를 다시 띄우지도 않는다."""
+    client, old, new = talk(
+        [tool_reply("mail", '{"at": "6시"}'), text_reply("보냈습니다")],
+        [
+            tool_reply(ADD_TO_ANSWER, json.dumps({"card": AS_IS})),
+            text_reply("위 카드에서 승인을 눌러 주세요."),
+        ],
+    )
+    sent = add_mail(client)
+    first = say(client, "6시에 보자고 메일 보내줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    second = say(client, "응 그렇게 해줘")
+    task = wait_for_task(client, second["task_id"], "completed")
+    assert task["result"] == "위 카드에서 승인을 눌러 주세요."
+    assert asked_for(new[0]) == ["card"]
+    assert new[1]["messages"][-1]["content"] == PRESS_CARD
+    waiting = client.get(f"/api/v1/tasks/{first['task_id']}").json()
+    assert (waiting["status"], waiting["approval_id"]) == ("waiting_approval", card)
+    assert sent == [] and len(old) == 1
+    assert decide(client, card, "approve").status_code == 200
+    wait_for_task(client, first["task_id"], "completed")
+    assert sent == [{"at": "6시"}]
 
 
 def test_a_card_already_approved_is_not_closed(talk):

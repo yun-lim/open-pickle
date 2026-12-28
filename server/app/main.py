@@ -203,8 +203,10 @@ from .tools.search import WebSearch
 from .turns import (
     ADD_RULE,
     ADD_TO_ANSWER,
-    CARD_RULE,
+    AS_IS,
+    CARD,
     MORE_SAID,
+    PRESS_CARD,
     Answer,
     HandedOver,
     Said,
@@ -1084,6 +1086,8 @@ def _add_tool(
         if turn.heard or any(outcome.changed for outcome in outcomes):
             return "이 말로 이미 한 일이 있어 넘기지 않았습니다. 여기서 이어서 답하세요"
         answer = open_answers[number - 1]
+        if answer.card is not None and arguments.get("card") == AS_IS:
+            return PRESS_CARD
         if answer.needs_hand:
             return (
                 "사용자가 폰에서 화면을 직접 마치기를 기다리는 중이라 넘기지 못했습니다. "
@@ -1105,16 +1109,17 @@ def _add_tool(
             f"끝난 답이나 끝내지 못한 까닭: {_clip(rt.vault.redact(without_receipt(ended)), WRITTEN_MAX_CHARS)}"
         )
 
-    which = {"number": {"type": "integer", "description": "'지금 답하는 중' 에 적힌 번호"}}
+    asks: dict[str, Any] = {}
+    if len(open_answers) > 1:
+        asks["number"] = {"type": "integer", "description": "'지금 답하는 중' 에 적힌 번호"}
+    if any(answer.card for answer in open_answers):
+        asks["card"] = CARD
     return Tool(
         ToolSpec(
             ADD_TO_ANSWER,
             "이번 말이 '지금 답하는 중'인 부탁에 조건을 더하거나, 고치거나, 그만두게 하거나, 비서의 물음에 "
-            "대답하는 말이면 그 말을 하던 답에 넘긴다. 부르면 여기서는 답하지 않고 끝난다."
-            + (CARD_RULE if any(answer.card for answer in open_answers) else ""),
-            {"type": "object", "properties": which, "required": ["number"]}
-            if len(open_answers) > 1
-            else {"type": "object", "properties": {}},
+            "대답하는 말이면 그 말을 하던 답에 넘긴다. 부르면 여기서는 답하지 않고 끝난다.",
+            {"type": "object", "properties": asks, "required": list(asks)},
         ),
         s.RiskLevel.LOW,
         add,
