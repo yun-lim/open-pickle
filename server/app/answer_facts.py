@@ -14,7 +14,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache
-from itertools import islice, pairwise
+from itertools import dropwhile, islice, pairwise
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)|https?://\S+")
@@ -454,6 +454,13 @@ _URGENT = (
     r"응급|심정지|호흡\s?곤란|의식을 잃|경련|출혈|흉통|가슴 통증|뇌졸중|심근경색|아나필락시스|(?:식|가스|약물|농약)\s?중독|골절|"
     r"화상(?!\s?(?:회의|통화|채팅|전화|면접|수업|강의))|고열(?!에서|로)|119(?:에|를|로)?(?=\s)"
 )
+# "네 시간마다 두 알씩" 을 "4시간마다 2알씩" 으로 읽는다. "두 정거장", "한 정도" 는 용량이 아니다.
+_TENS = {"열": 10, "스물": 20, "스무": 20, "서른": 30}
+_ONES = {word: number for word, number in _NUMBERS.items() if number < 10}
+_SPELLED = re.compile(
+    rf"(?<![가-힣])(?:({'|'.join(_TENS)})({'|'.join(_ONES)})?|({'|'.join(_ONES)}))\s?"
+    r"(?=시간\s?(?:마다|간격)|(?:정|알|캡슐)(?:씩|만|까지|을|이|은|입|\W|$))"
+)
 _FINE = r"괜찮|안전|무방|문제\s?없|(?<!정)도\s?(?:됩|돼|되|됨)"
 _DRUG_ENGLISH = re.compile(
     r"\b(?:medic(?:ine|ation)s?|pills?|tablets?|capsules?|caplets?|painkillers?|antibiotics?|aspirin|ibuprofen|acetaminophen|tylenol|"
@@ -607,6 +614,10 @@ _TOO_FEW = 0.4
 _SUBJECT = re.compile(r"^\W*([0-9A-Za-z가-힣]{2,}?)(?:은|는)\s")
 
 
+def _in_digits(text: str) -> str:
+    return _SPELLED.sub(lambda found: str(_TENS.get(found[1], 0) + _ONES.get(found[2] or found[3], 0)), text)
+
+
 def _stems(text: str) -> set[str]:
     """조사와 어미를 떼고 견줄 말의 앞머리. 수는 단위의 첫 글자까지 본다."""
     found = set()
@@ -639,9 +650,9 @@ def find_unbacked(answer: str, read: Sequence[str], looked: bool = True) -> tupl
 
 def _unbacked(answer: str, read: Sequence[str], looked: bool) -> Iterator[Suspect]:
     risks = (*_ALWAYS, *_LOOKED_UP) if looked else _ALWAYS
-    if not _in_english(answer) and not any(risk.claim.search(answer) for risk in risks):
+    if not _in_english(answer) and not any(risk.claim.search(_in_digits(answer)) for risk in risks):
         return
-    texts = [_plain(text) for text in read]
+    texts = [_in_digits(_plain(text)) for text in read]
     # 답에 문장이 많아도 읽은 글은 이야기마다 한 번만 훑는다.
     told = cache(lambda risk: [text for text in texts if risk.source.search(text)])
     told_abroad = cache(lambda risk: [_digits(text) for text in texts if _is_foreign(text, risk)])
@@ -650,7 +661,7 @@ def _unbacked(answer: str, read: Sequence[str], looked: bool) -> Iterator[Suspec
         if line.lstrip().startswith("#"):
             continue
         for sentence in sentences:
-            said = sentence.text
+            said = _in_digits(sentence.text)
             if _HEDGED.search(re.split(r"지만\s|\bbut\b", said)[-1]) or _OWN_WORDS.search(said) or "?" in _plain(answer[sentence.start : sentence.end]):
                 continue
             english = not _ASSERTS.search(said)
@@ -749,6 +760,8 @@ COMPARED = "⚠️ '가장' 이라고 한 말이 값과 맞지 않습니다. 값
 _REPLY = re.compile(r"^\s*(\d+)\s*[:：.)]\s*(\S.*?)\s*$", re.MULTILINE)
 # "그대로 (자료에 있음)", "블로그에 '4시간 무료' 로 적혀 있으니 그대로." 처럼 까닭을 붙인 것
 _AS_IS = re.compile(rf"^{KEEP}(?![가-힣])|{KEEP}(?:\s?(?:둠|둔다|둡니다|유지))?['\"]?\s*(?:[.)]|$)")
+# 모델이 답을 감싼 표시
+_MARKS = "'\"*. →-"
 _DROPPED = re.compile(rf"^(?:{DROP}|뺍니다|뺐습니다)(?![가-힣])")
 # 다른 말까지 거둬들이거나 사용자가 모르는 이 확인을 꺼내는 말
 _TAKES_BACK = re.compile(
@@ -756,6 +769,8 @@ _TAKES_BACK = re.compile(
     # "미확인이라고 적는다." 는 사용자에게 할 말이 아니다.
     r"|(?:적는|쓴|둔|뺀|고친|바꾼|남긴)다\W*$"
 )
+# 다칠 수 있는 말의 앞뒤에서 함께 볼 문장의 길이. "한 캔 정도는 전혀 문제없으니 걱정 마세요."
+_SHORT = 30
 # 고친 글에 옆 문장의 말이 이만큼 있으면 옆 문장까지 다시 적은 것으로 본다.
 _REPEATED = 0.6
 
@@ -852,6 +867,27 @@ def find_suspects(answer: str, read: Sequence[str], asked: str = "", looked: boo
     return tuple(sorted(whole, key=lambda one: one.sentence.start))
 
 
+def _beside(answer: str, suspects: Sequence[Suspect]) -> list[tuple[Sentence, int, str]]:
+    """다칠 수 있는 말의 바로 앞과 뒤에 있는 짧은 문장, 그 말의 번호, 자리. 말만 고치고 "네, 드세요." 를 남기면 어긋난다."""
+    every = [one for line, sentences in _read(answer) if not line.lstrip().startswith("#") for one in sentences]
+    found: list[tuple[Sentence, int, str]] = []
+    for number, suspect in enumerate(suspects, 1):
+        here = suspect.sentence
+        before = next((one for one in reversed(every) if one.end <= here.start), None)
+        after = next((one for one in every if here.end <= one.start), None)
+        for one, where in ((before, "앞"), (after, "뒤")):
+            if (
+                suspect.hurts
+                and one
+                and len(one.text) <= _SHORT
+                and not answer[one.start : one.end].count("**") % 2
+                and all(one.end <= x.sentence.start or x.sentence.end <= one.start for x in suspects)
+                and "\n#" not in answer[min(one.end, here.end) : max(one.start, here.start)]
+            ):
+                found.append((one, number, where))
+    return found
+
+
 def question(answer: str, suspects: Sequence[Suspect]) -> str:
     """모델에 보낼 확인 요청."""
     lines = ["[문장 확인] 방금 쓴 답에서 아래 문장만 다시 본다. 사용자는 이 확인을 모른다."]
@@ -868,6 +904,11 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
         # 링크는 고친 문장에도 남도록 그대로 보인다.
         text = re.sub(r"\*+|__+|~~|`", "", answer[one.start : one.end])
         lines.append(f"{number}. {name}{text}\n   → {why}.")
+    for number, (one, main, where) in enumerate(_beside(answer, suspects), len(suspects) + 1):
+        lines.append(
+            f"{number}. {one.text}\n   → {main}번 바로 {where}의 말이다. '{DROP}' 이나 '{KEEP}' 만 적는다. {main}번을 고쳐 적어서 '네', '드세요', "
+            f"'걱정 마세요' 처럼 고친 말과 어긋나거나 위험한 쪽을 권하는 말이 됐으면 '{DROP}', 조심하라는 말과 그 밖의 말은 '{KEEP}'."
+        )
     lines.append(
         "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다. 적은 글은 그 문장 자리에 그대로 들어가 사용자가 읽는다.\n"
         f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'. 공식 안내가 아니라 후기나 블로그에 적힌 것이어도 "
@@ -892,23 +933,48 @@ def mend(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
     """모델이 고친 문장만 그 자리에 넣은 답. 알아볼 수 없는 것은 그대로 둔다."""
     said = {int(number): text for number, text in _REPLY.findall(reply)}
     lines = [sentences for _, sentences in _read(answer)]
-    mended = answer
-    for number, suspect in reversed(list(enumerate(suspects, 1))):
+    dropped = [
+        (one, main)
+        for number, (one, main, _) in enumerate(_beside(answer, suspects), len(suspects) + 1)
+        if _DROPPED.search(said.get(number, KEEP).strip(_MARKS))
+    ]
+    changes: dict[int, tuple[Sentence, str]] = {}
+    for number, suspect in enumerate(suspects, 1):
         one = suspect.sentence
         beside = next((line for line in lines if any(x.start < one.end and one.start < x.end for x in line)), [])
+        beside = [x for x in beside if all(x != gone for gone, _ in dropped)]
         new = _without_name(said.get(number, KEEP), one.label)
         new = _without_repeats(new, [x.text for x in beside if x.end <= one.start or one.end <= x.start])
         old = answer[one.start : one.end]
-        word = new.strip("'\"*. →-")
-        # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다.
-        if _AS_IS.search(word) or _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
+        word = new.strip(_MARKS)
+        if _AS_IS.search(word):
+            continue
+        if suspect.hurts:
+            new = _without_apology(new)
+        elif _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
+            # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다. 다칠 수 있는 말은 길어도 되돌리지 않는다.
             continue
         if _DROPPED.search(word):
             new = ""
         elif old.endswith((".", "!")) and new[-1] not in ".!?)":
             new += "."
+        changes[number] = one, new
+    gone = dict.fromkeys((one, "") for one, main in dropped if main in changes)
+    mended = answer
+    for one, new in sorted([*changes.values(), *gone], key=lambda change: change[0].start, reverse=True):
         mended = _put(mended, one, new)
-    return mended if mended.strip() else NOT_FOUND
+    return mended.lstrip("\n") if mended.strip() else NOT_FOUND
+
+
+def _pieces(text: str, ends: re.Pattern[str]) -> list[str]:
+    cuts = [0, *(found.end() for found in ends.finditer(text)), len(text)]
+    return [piece for start, end in pairwise(cuts) if (piece := text[start:end]).strip()]
+
+
+def _without_apology(new: str) -> str:
+    """앞머리의 사과나 이 확인 이야기를 뺀 말. 뒤를 자르면 "괜찮다고 알려져 있습니다. 하지만 …" 의 뜻이 뒤집힌다."""
+    ends = _ENGLISH_END if _in_english(new) else _SENTENCE_END
+    return "".join(dropwhile(_TAKES_BACK.search, _pieces(new, ends))).strip() or NOT_FOUND
 
 
 def _without_name(new: str, name: str) -> str:
@@ -921,8 +987,7 @@ def _without_name(new: str, name: str) -> str:
 
 def _without_repeats(new: str, beside: Iterable[str]) -> str:
     """줄을 통째로 다시 적은 답에서, 답에 이미 있는 옆 문장을 뺀다."""
-    ends = [0, *(found.end() for found in _SENTENCE_END.finditer(new)), len(new)]
-    pieces = [piece for start, end in pairwise(ends) if (piece := new[start:end]).strip()]
+    pieces = _pieces(new, _SENTENCE_END)
     told = [words for words in map(_stems, beside) if len(words) > 2]
 
     def repeats(piece: str) -> bool:

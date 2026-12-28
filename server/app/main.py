@@ -284,6 +284,7 @@ from .tools.registry import (
     ToolRegistry,
     build_default_registry,
     card_shown_at,
+    stop_wanted,
 )
 from .tools.rules import Rules, RulesFull, build_rule_tools, rule_block
 from .tools.schedules import (
@@ -1077,10 +1078,13 @@ async def _run_chat(
         answer_from = len(streamed)
         said_before.append("".join(streamed).rstrip())
 
+    def stopping() -> bool:
+        work = job or turn
+        return work is not None and work.stopping
+
     def leave_if_stopping() -> None:
         """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
-        work = job or turn
-        if work is not None and work.stopping:
+        if stopping():
             raise asyncio.CancelledError
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
@@ -1160,6 +1164,7 @@ async def _run_chat(
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
             leave_if_stopping()
+            stop_wanted.set(stopping)
             return await _execute_approved(rt, approval_id, tool, timeout)
 
     async def has_news(tool: Tool) -> bool:
@@ -3246,11 +3251,13 @@ async def _finish_job(
                 title = "물어볼 것이 있어요" if asks else title
                 fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
             task = await rt.store.update_task(task_id, **fields)
+            # 모델이 답을 비웠으면 다 했다는 결과의 머리 대신 목록에 보이는 줄을 알린다.
+            told = failure or notice or job_summary(task, None).line or report
             notices = await _save_notices(
                 rt,
                 kind="task_updated" if failure else "chat_completed",
                 title=heading or title,
-                body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
+                body=f"{task.title}: {told}"[:NOTIFY_BODY_MAX_CHARS],
                 payload={"task_id": task_id, "conversation_id": task.conversation_id},
             )
             saved = task, message, notices
