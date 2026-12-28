@@ -22,7 +22,7 @@ from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store
-from .registry import Line, Plain, Tool, ToolError, answer_by
+from .registry import Line, Plain, Tool, ToolError, answer_by, as_shown
 
 logger = logging.getLogger("open_pickle.memory")
 
@@ -55,6 +55,7 @@ LIFE = re.compile(
 )
 MEMORY_MORE_NOTE = "- (더 있음. memory_search 로 찾는다)"
 VAULT_VALUE_MESSAGE = "볼트에 있는 값은 기억에 저장할 수 없습니다"
+CHANGED_MEANWHILE = "승인을 기다리는 동안 기억이 바뀌어 고치지 않았습니다. 기억을 다시 확인하고 요청하세요"
 SEARCH_LIMIT = 8
 SEARCH_MAX_TERMS = 8
 SEARCH_SNIPPET_CHARS = 300
@@ -259,6 +260,8 @@ def build_memory_tools(
         content = _content(arguments)
         memory_id = arguments.get("memory_id")
         if memory_id:
+            if not as_shown(await plain_save(arguments)):
+                raise ToolError(CHANGED_MEANWHILE)
             memory = await store.update_memory(str(memory_id), content, actor="system")
             if memory is None:
                 raise ToolError("고칠 기억을 찾지 못했습니다")

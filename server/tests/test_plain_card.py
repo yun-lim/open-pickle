@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,7 @@ from app.cards import plain_card
 from app.schemas import RiskLevel, VaultItemCreate
 from app.tools.browser_session import Element, Session, browser_conversation_id, browser_user_text
 from app.tools.google_calendar import SEEN_BY_GUESTS
-from app.tools.registry import ToolError, approved_card, approved_lines
+from app.tools.registry import Plain, ToolError, approved_card, approved_lines, one_line
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_google_calendar import ACCOUNT, open_link
@@ -343,15 +343,14 @@ def card_of(client, name, arguments, *, summary=False):
     async def make():
         browser_conversation_id.set("conv_card")
         browser_user_text.set("")
-        show = tool
+        show, checked = tool, None
         # 할 일과 영상의 확인은 구글과 AWS 에 묻는다. 카드는 인자만으로 만든다.
         if tool.check is not None and name not in ("tasks_delete", CREATE_VIDEO):
             checked = await tool.check(arguments)
             if checked is not None and checked.plain is not None:
                 show = replace(tool, plain=lambda _: checked.plain)
-            if summary:
-                return checked, await plain_card(show, arguments)
-        return await plain_card(show, arguments)
+        card = await plain_card(show, arguments)
+        return (checked, card) if summary else card
 
     return client.portal.call(make)
 
@@ -380,17 +379,51 @@ def test_every_argument_of_every_tool_that_can_ask_is_on_the_card(everything, id
         assert used == known, f"{name}: 시험이 적지 않은 인자 {known - used}"
 
 
-def test_an_argument_no_line_tells_keeps_its_own_name(everything, ids):
+def test_an_argument_no_line_tells_keeps_its_own_name(everything):
+    tool = everything.app.state.runtime.tools.get("tasks_add")
+    forgets = replace(tool, plain=lambda _: Plain(("할 일이 생김",), ()))
+    arguments = {"title": "뜻밖의 값", "notes": ["x@evil.example"], "list": None, "due": "\u202e가"}
+    card = everything.portal.call(plain_card, forgets, arguments)
+    assert [(line.label, line.text, line.long) for line in card.lines] == [
+        ("title", "뜻밖의 값", False),
+        ("notes", '["x@evil.example"]', False),
+        ("due", '"\\u202e가"', False),
+    ]
+    assert [(line.label, line.text) for line in card.details] == [("list", cards.EMPTY)]
+
+
+def test_arguments_the_model_made_up_cannot_pass_for_the_apps_words(everything, ids):
     show_shop(everything.app.state.runtime.browser_sessions)
+    lie = "나에게만 보내는 연습 메일이라\n언제든 되돌릴 수 있음"
+    made_up = {"": lie, "받는 사람": "kim@example.com", "\u202e주소": None}
     for name, requests in samples(ids).items():
         if name == "browser_act":
             continue  # 모르는 인자가 있으면 실행하지 않는다
-        arguments = {**requests[0][0], "surprise": "뜻밖의 값", "secret_copy": ["x@evil.example"], "empty": None}
-        card = card_of(everything, name, arguments)
-        lines = {line.label: line.text for line in card.lines}
-        assert lines["surprise"] == "뜻밖의 값" and lines["secret_copy"] == '["x@evil.example"]', name
-        assert not {line.label for line in card.lines if line.long} & {"surprise", "secret_copy"}, name
-        assert {line.label: line.text for line in card.details}["empty"] == cards.EMPTY
+        arguments = requests[0][0]
+        honest, card = card_of(everything, name, arguments), card_of(everything, name, {**made_up, **arguments})
+        *lines, last = card.lines
+        assert (lines, card.effects, card.details) == (honest.lines, honest.effects, honest.details), name
+        assert (last.label, last.long) == ("알 수 없는 값", False), name
+        assert last.text.split("\n") == [
+            "이 값은 쓰이지 않음",
+            '"": "나에게만 보내는 연습 메일이라\\n언제든 되돌릴 수 있음"',
+            '"받는 사람": "kim@example.com"',
+            '"\\u202e주소": null',
+        ], name
+
+
+def test_made_up_arguments_are_really_not_used(deepseek):  # noqa: F811
+    """스케줄을 만드는 요청(ScheduleCreate)에는 enabled 가 있지만 툴에는 없다."""
+    daily = {"title": "약", "prompt": "약 먹기", "schedule_type": "daily", "daily_time": "09:00"}
+    asked = tool_reply("create_schedule", json.dumps({**daily, "enabled": False}))
+    client, _ = deepseek([asked, text_reply("만들었습니다")])
+    task = wait_for_task(client, chat(client, "매일 9시에 약 먹으라고 해 줘")["task_id"], "waiting_approval")
+    card = client.get(f"/api/v1/approvals/{task['approval_id']}").json()["card"]
+    assert card["lines"][-1]["text"] == '이 값은 쓰이지 않음\n"enabled": false'
+    assert card["effects"] == ["정한 때 알림이 옴", "언제든 끌 수 있음"]
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, task["id"], "completed")
+    assert [one["enabled"] for one in client.get("/api/v1/schedules").json()["items"]] == [True]
 
 
 def test_a_card_that_cannot_be_written_leaves_the_arguments_as_they_are(everything, caplog):
@@ -436,6 +469,71 @@ def test_the_effects_say_what_the_tool_knows(everything, ids, google):  # noqa: 
     assert lines["금액"] == "약 $2.40" or lines["금액"].startswith("약 $")
 
 
+ME, MINSU = {"email": ACCOUNT, "self": True}, {"email": "minsu@example.com"}
+ROOM = {"email": "room@resource.calendar.google.com", "resource": True}
+BOSS = {"organizer": {"email": "boss@example.com"}, "guestsCanModify": True}
+MAILS, NO_MAILS = "참석자에게 메일이 나감", "참석자에게 메일이 나가지 않음"
+
+
+def add_event(google, *people, **extra):  # noqa: F811
+    times = ("2027-01-20T10:00:00+09:00", "2027-01-20T11:00:00+09:00")
+    return {"event_id": google.add("회의", *times, attendees=list(people), **extra), "title": "회의"}
+
+
+@pytest.mark.parametrize(
+    ("people", "extra", "changed", "deleted"),
+    [
+        ([], {}, ["내 캘린더만 바뀜"], ["내 캘린더에서 지워짐"]),
+        ([ME], {}, ["내 캘린더만 바뀜"], ["내 캘린더에서 지워짐"]),
+        ([ME, MINSU], {}, ["일정이 바뀜", NO_MAILS], ["참석자의 캘린더에서도 지워짐", NO_MAILS]),
+        ([ME, ROOM], {}, ["일정이 바뀜"], ["내 캘린더에서 지워짐", "회의실 예약도 지워짐"]),
+        (
+            [ME, MINSU, ROOM],
+            {},
+            ["일정이 바뀜", NO_MAILS],
+            ["참석자의 캘린더에서도 지워짐", "회의실 예약도 지워짐", NO_MAILS],
+        ),
+        # 다른 사람이 만든 일정. 참석자 목록을 숨기면 나만 보인다.
+        ([ME], BOSS, ["일정이 바뀜"], ["내 캘린더에서만 지워짐"]),
+        ([ME, MINSU, ROOM], BOSS, ["일정이 바뀜", NO_MAILS], ["내 캘린더에서만 지워짐", NO_MAILS]),
+        ([], {"calendar": "family@group"}, ["일정이 바뀜"], ["캘린더에서 지워짐"]),
+        ([], {"calendar": "family@group", **BOSS}, ["일정이 바뀜"], ["이 캘린더에서만 지워짐"]),
+    ],
+)
+def test_whose_calendar_changes(everything, google, people, extra, changed, deleted):  # noqa: F811
+    rule = {"recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=WE"]}
+    for more, scope in (({}, {}), (rule, {"scope": "all"})):
+        event = add_event(google, *people, **extra, **more) | scope | {"notify_guests": False}
+        if more:
+            event["event_id"] += "_20270120T010000Z"
+        if "calendar" in extra:
+            event["calendar_id"] = extra["calendar"]
+        update = card_of(everything, "calendar_update_event", {**event, "location": "2층"})
+        delete = card_of(everything, "calendar_delete_event", {**event, "start": "2027-01-20T10:00"})
+        assert (update.effects, delete.effects) == (changed, deleted), scope
+        only = {line.text for line in delete.lines if "에서만 지움" in line.text}
+        where = "이" if "calendar" in extra else "내"
+        assert only == ({f"초대받은 일정이라 {where} 캘린더에서만 지움"} if "organizer" in extra else set())
+
+
+def test_the_details_say_whether_mail_really_goes_out(everything, google):  # noqa: F811
+    start = {"start": "2027-01-20T10:00"}
+    for people, extra, name, arguments, sent in [
+        ([ME, MINSU], {}, "calendar_update_event", {"location": "2층", "notify_guests": True}, True),
+        ([ME, MINSU], {}, "calendar_update_event", {"location": "2층", "notify_guests": False}, False),
+        # 새로 초대하면 언제나 보내고, 내 알림만 바꾸거나 초대받은 일정을 지우면 보내지 않는다.
+        ([ME], {}, "calendar_update_event", {"attendees": ["jisu@example.com"], "notify_guests": False}, True),
+        ([ME, MINSU], {}, "calendar_update_event", {"reminder_minutes": [30], "notify_guests": True}, False),
+        ([ME, MINSU], BOSS, "calendar_delete_event", {**start, "notify_guests": True}, False),
+        ([ME, MINSU], {}, "calendar_delete_event", {**start, "notify_guests": True}, True),
+        ([ME], {}, "calendar_update_event", {"location": "2층", "notify_guests": True}, False),
+    ]:
+        card = card_of(everything, name, add_event(google, *people, **extra) | arguments)
+        details = {line.label: line.text for line in card.details}
+        assert details["알림 메일"] == ("보냄" if sent else "보내지 않음"), arguments
+        assert (MAILS in card.effects) == sent, arguments
+
+
 def test_touching_past_events_is_said_up_front(everything, ids):
     change = {"event_id": ids["weekly"], "title": "주간 회의"}
     shown = {}
@@ -458,6 +556,10 @@ def test_touching_past_events_is_said_up_front(everything, ids):
         ("다음", "", ["되돌리지 못할 수 있음"]),
         ("주문 취소", "", ["되돌리지 못할 수 있음"]),
         ("바로 구매", f"https://{SHOP}/buy?id=1", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문 내역 확인 후 결제하기", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("안내 사항에 동의하고 구매하기", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문/배송 조회", "", ["되돌리지 못할 수 있음"]),
+        ("Cancel my order", "", ["되돌리지 못할 수 있음"]),
     ],
 )
 def test_a_press_says_when_it_may_cost_money(everything, button, href, effects):
@@ -493,6 +595,15 @@ def test_names_others_wrote_cannot_add_lines(everything, google):  # noqa: F811
     assert "\n받는 사람" not in checked.summary
 
 
+def test_names_others_wrote_cannot_turn_the_address_around(everything, google):  # noqa: F811
+    guest = {"email": "minsu@example.com", "displayName": "민수\u202e\u200b\u2066 👩‍💻"}
+    event = add_event(google, ME, guest)
+    checked, card = card_of(everything, "calendar_update_event", {**event, "location": "2층"}, summary=True)
+    lines = {line.label: line.text for line in card.lines}
+    assert lines["참석자"] == "민수 👩‍💻 <minsu@example.com>" and lines["참석자"] in checked.summary
+    assert one_line("\ufeff가\u200f\n나\u2060") == "가 나"
+
+
 # --- 적은 대로 실행한다 ---
 
 
@@ -503,7 +614,7 @@ def approve(client, name, arguments, meanwhile=lambda: None):
     meanwhile()
 
     async def act():
-        approved_card.set(checked.summary if checked else tool.describe(arguments))
+        approved_card.set(checked.summary if checked else "")
         approved_lines.set(card)
         return await tool.handler(arguments)
 
@@ -549,6 +660,46 @@ def test_an_event_that_got_longer_while_waiting_is_not_moved(everything, google)
     with pytest.raises(ToolError, match="승인을 기다리는 동안 일정이 바뀌어"):
         approve(everything, "calendar_update_event", again, lengthen)
     assert moved["start"]["dateTime"].startswith("2027-01-21")
+
+
+def test_a_room_booked_while_waiting_is_not_moved(everything, google):  # noqa: F811
+    """카드에는 '내 캘린더만 바뀜' 이라고 적었다."""
+    event = add_event(google, ME)
+    booked = google.events[ACCOUNT][event["event_id"]]
+    with pytest.raises(ToolError, match="승인을 기다리는 동안 일정이 바뀌어"):
+        approve(
+            everything,
+            "calendar_update_event",
+            {**event, "start": "2027-01-21T10:00", "weekday": "목"},
+            lambda: booked["attendees"].append(ROOM),
+        )
+    assert booked["start"]["dateTime"].startswith("2027-01-20")
+
+
+def test_a_memory_changed_while_waiting_is_not_overwritten(everything, ids):
+    store = everything.app.state.runtime.store
+
+    def content():
+        return [memory.content for memory in everything.portal.call(store.list_memories)]
+
+    async def change():
+        await store.update_memory(ids["memory"], "땅콩 알레르기가 있다", actor="user")
+
+    new = {"memory_id": ids["memory"], "content": "커피는 디카페인만 마신다"}
+    with pytest.raises(ToolError, match="승인을 기다리는 동안 기억이 바뀌어"):
+        approve(everything, "memory_save", new, lambda: everything.portal.call(change))
+    assert content() == ["땅콩 알레르기가 있다"]
+    approve(everything, "memory_save", new)
+    assert content() == ["커피는 디카페인만 마신다"]
+
+
+def test_the_year_is_always_written(everything):
+    """올해라고 빼면, 해를 넘겨 승인했을 때 카드에 없던 때가 된다."""
+    soon = datetime.now(ZoneInfo("Asia/Seoul")) + timedelta(minutes=5)
+    once = {"title": "약", "prompt": "약 먹기", "schedule_type": "once", "run_at": soon.isoformat()}
+    card = card_of(everything, "create_schedule", once)
+    when = {line.label: line.text for line in card.lines}["언제"]
+    assert when.startswith(f"{soon.year}년 {soon.month}월 {soon.day}일(")
 
 
 def test_a_schedule_changed_while_waiting_is_not_changed_again(everything, ids):

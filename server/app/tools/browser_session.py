@@ -103,7 +103,12 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
 )
-NOT_PAYING = re.compile(rf"취소|cancel|{READ_ONLY_LINK.pattern}", re.IGNORECASE)
+# 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다.
+NOT_PAYING = re.compile(
+    rf"(?:{PAYING.pattern})\S{{0,3}}\s*(?:취소|cancel|{READ_ONLY_LINK.pattern})"
+    rf"|cancel\w*\s+(?:(?:my|the|this|your)\s+)?(?:{PAYING.pattern})",
+    re.IGNORECASE,
+)
 
 # 링크의 주소에 있으면 되돌리기 어려운 일로 보는 말. 이름은 페이지가 마음대로 적으므로 주소도 본다.
 # cancelling, remover 처럼 상품 이름에 흔한 꼴은 뺀다.
@@ -462,7 +467,7 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
 
 
 def _may_pay(element: Element) -> bool:
-    return bool(PAYING.search(element.name)) and not NOT_PAYING.search(element.name)
+    return bool(PAYING.search(NOT_PAYING.sub(" ", element.name)))
 
 
 def _is_risky_link(element: Element, window: Window) -> bool:

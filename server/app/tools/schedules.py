@@ -245,7 +245,8 @@ def _runs_at(schedule: s.ScheduleCreate | s.Schedule) -> str:
     if schedule.run_at is not None:
         run_at = schedule.run_at.astimezone(ZoneInfo(schedule.timezone))
         given["run_at"] = run_at.isoformat()
-        year = f"{run_at.year}년 " if run_at.year != datetime.now(run_at.tzinfo).year else ""
+        # 올해라고 빼면, 해가 바뀐 뒤 승인했을 때 카드와 다른 때로 보인다 (as_shown).
+        year = f"{run_at.year}년 "
     elsewhere = schedule.timezone != SEOUL.key and schedule.interval_seconds is None
     return f"{year}{_when(given)}" + (f" ({schedule.timezone} 시각)" if elsewhere else "")
 

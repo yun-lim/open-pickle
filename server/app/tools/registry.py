@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -95,18 +96,24 @@ class Card:
     plain: Plain | None = None
 
 
+# 폭이 없거나 뒤에 오는 글의 방향을 뒤집는 글자. 이모지를 잇는 U+200D 는 뺀다.
+UNSEEN = re.compile("[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 def one_line(text: str) -> str:
-    """남이 적은 이름이나 제목의 줄바꿈이 카드의 다른 줄처럼 보이지 않게 한다."""
-    return " ".join(text.split())
+    """남이 적은 이름이나 제목이 카드의 다른 줄처럼 보이거나 옆에 적은 주소를 거꾸로 보이게 하지 않는다."""
+    return " ".join(UNSEEN.sub("", text).split())
 
 
 def as_shown(plain: Plain) -> bool:
-    """실행하기 직전에 다시 만든 줄이 모두 승인받은 카드에 있었는지. 줄이 없던 카드면 견줄 것이 없어 참이다."""
+    """실행하기 직전에 다시 만든 것이 모두 승인받은 카드에 있었는지. 줄이 없던 카드면 견줄 것이 없어 참이다."""
     card = approved_lines.get()
     if card is None:
         return True
     shown = {(line.label, line.text) for line in (*card.lines, *card.details)}
-    return all((line.label, line.text) in shown for line in plain.lines)
+    return set(plain.effects) <= set(card.effects) and all(
+        (line.label, line.text) in shown for line in plain.lines
+    )
 
 
 @dataclass(frozen=True)
@@ -150,6 +157,11 @@ class Tool:
     plain: Callable[[dict[str, Any]], Plain | Awaitable[Plain]] | None = None
     # 승인 카드가 무엇에 대한 것인지 (approvals.card_about). 없으면 꼭 넣어야 하는 첫 인자로 본다.
     about: Callable[[dict[str, Any]], str] | None = None
+
+    def known(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """툴에 있는 인자만. 카드가 나머지는 쓰이지 않는다고 적으므로, 승인받은 일은 이것으로만 한다."""
+        names = self.spec.parameters.get("properties")
+        return arguments if names is None else {n: v for n, v in arguments.items() if n in names}
 
 
 @dataclass(frozen=True)

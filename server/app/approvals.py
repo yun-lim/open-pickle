@@ -209,7 +209,7 @@ async def execute_approved(
     try:
         try:
             async with asyncio.timeout(timeout):
-                content = await tool.handler(approval.arguments)
+                content = await tool.handler(tool.known(approval.arguments))
         except ToolError as exc:
             unsure = isinstance(exc, ToolUnsure)
             await store.finish_execution(approval_id, "unknown" if unsure else "failed")
