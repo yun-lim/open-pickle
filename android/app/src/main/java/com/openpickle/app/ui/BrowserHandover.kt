@@ -262,7 +262,7 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
                     color = if (trouble == null) MaterialTheme.colorScheme.onSurfaceVariant
                     else LocalOpenPickleColors.current.warning,
                 )
-                RemainingTime(remainingTime(handover))
+                RemainingTime(remainingTime(handover.expiresAt))
             }
         }
     }
