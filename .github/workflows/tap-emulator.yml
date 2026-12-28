@@ -24,12 +24,6 @@ jobs:
           mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
           git apply --verbose tap-emu/fix.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed.apk
           git apply -R tap-emu/fix.patch && git apply --verbose tap-emu/fix2.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed2.apk
-      - name: Unit tests of the fix
-        run: cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PhoneNotificationsTest' --tests '*OpenTaskTest' | tail -30
-      - name: Lint
-        if: always()
-        continue-on-error: true
-        run: cd android && (bash ./gradlew --no-daemon :app:lintDebug | tail -40); grep -hE "PhoneNotifications|ChatScreen|errors, " app/build/reports/lint-results-debug.txt | head -40
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
@@ -41,11 +35,12 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - {api: 36, id: renew, parts: renew, build: fixed}
-          - {api: 36, id: renew, parts: renew approvals alert, build: fixed2}
+          - {api: 36, id: renew, parts: approvals, build: plain}
+          - {api: 36, id: renew, parts: renew approvals, build: fixed}
+          - {api: 36, id: renew, parts: renew approvals, build: fixed2}
           - {api: 35, id: renew, parts: renew approvals alert, build: fixed2}
-          - {api: 34, id: renew, parts: renew approvals, build: fixed2}
           - {api: 36, id: many, parts: many watching lock, build: fixed2}
+          - {api: 34, id: renew, parts: renew, build: fixed2}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

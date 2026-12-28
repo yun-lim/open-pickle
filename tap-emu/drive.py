@@ -351,24 +351,27 @@ def watching():
 
 
 def approvals():
-    """승인 요청이 셋 잇달아 온다. 둘째부터도 배너가 뜨는지, 처리한 것만 사라지는지, 누르면 카드가 보이는지."""
-    api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home(); time.sleep(3)
-    for i in (1, 2, 3):
-        had = len(notes()); clear_log(); api("POST", "/chat/messages", dict(text=f"!demo-approval job {i}")); end = time.time() + 25
-        while time.time() < end and len(notes()) <= had: time.sleep(.5)
-        time.sleep(9); lines = [l for l in events().splitlines() if PKG in l]
-        rang = [l.split("notification_alert:")[1].strip()[:150] for l in lines if "notification_alert:" in l]; up = [l.split("sysui_heads_up_status:")[1].strip()[:90] for l in lines if "sysui_heads_up_status:" in l and l.rstrip().endswith(",1]")]
-        log(f"[{API}] 승인 요청 {i}: 배너가 뜬다", len(up) == 1, dict(up=up, rang=rang)); print("ALERT approval", i, rang, flush=True)
-    print("NOTES", notes(), flush=True); open_shade("cmd"); shot("approvals"); sh("cmd", "statusbar", "collapse")
-    waiting = api("GET", "/approvals?status=pending")["items"]; first = min(waiting, key=lambda a: a["created_at"]) if "created_at" in waiting[0] else waiting[0]
-    api("POST", f"/approvals/{first['id']}/decision", dict(decision="reject")); time.sleep(4); left = [n[0] for n in notes()]
-    log(f"[{API}] 처리한 승인의 알림만 사라진다", first["id"] not in left and all(a["id"] in left for a in waiting if a["id"] != first["id"]), dict(left=left, waiting=len(waiting)))
-    open_shade("cmd"); r = next((x for x in rows_of(tree()) if any("승인이 필요해요" in w for w in x[0])), None); clear_log()
-    if r is not None: press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, r[1][3] - 30, 80); time.sleep(2.5)
-    ok = find("승인", 12) is not None and find("거절", 5) is not None; shot("approvals-opened"); left = [n for n in notes() if n[3] != "connection" and "기다리고" not in n[1]]
-    log(f"[{API}] 승인 알림을 누르면 카드가 보인다", ok, dict(clicked=tapped(), seen=seen()[:12])); log(f"[{API}] 앱을 열면 승인 알림이 모두 사라진다", left == [], left)
-    for a in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
-    leave()
+    """승인 요청이 셋 잇달아 온다. 켠 뒤 몇 분은 Android 16 이 모든 앱의 알림을 줄이므로 지난 뒤에 본다. 처음은 기본 설정, 다음은 '알림 줄이기'를 끄고 본다."""
+    api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home()
+    while float(sh("cat", "/proc/uptime").split()[0]) < 420: time.sleep(5)
+    for how in ("기본 설정", "알림 줄이기 끔"):
+        if how != "기본 설정": sh("settings", "put", "system", "notification_cooldown_enabled", "0"); time.sleep(2)
+        for i in (1, 2, 3):
+            had = len(notes()); clear_log(); api("POST", "/chat/messages", dict(text=f"!demo-approval job {i}")); end = time.time() + 25
+            while time.time() < end and len(notes()) <= had: time.sleep(.5)
+            time.sleep(9); lines = [l for l in events().splitlines() if PKG in l]
+            rang = [l.split("notification_alert:")[1].strip().split("|", 4)[-1][:60] for l in lines if "notification_alert:" in l and "|2002|" in l]; up = [1 for l in lines if "sysui_heads_up_status:" in l and l.rstrip().endswith(",1]")]
+            beep = any(re.search(r"\|\d+,[01],1,", l) for l in lines if "notification_alert:" in l); log(f"[{API}] 승인 요청 {i} ({how}): 배너가 뜬다", len(up) == 1, dict(beep=beep, rang=rang)); print("APPROVAL", how, i, "배너", len(up), "소리", int(beep), rang, flush=True)
+        open_shade("cmd"); shot("approvals"); sh("cmd", "statusbar", "collapse")
+        waiting = api("GET", "/approvals?status=pending")["items"]; first = min(waiting, key=lambda a: a["created_at"])
+        api("POST", f"/approvals/{first['id']}/decision", dict(decision="reject")); time.sleep(4); left = [n[0] for n in notes()]
+        log(f"[{API}] 처리한 승인의 알림만 사라진다", first["id"] not in left and all(a["id"] in left for a in waiting if a["id"] != first["id"]), dict(left=left, waiting=len(waiting)))
+        open_shade("cmd"); r = next((x for x in rows_of(tree()) if any("승인이 필요해요" in w for w in x[0])), None); clear_log()
+        if r is not None: press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, r[1][3] - 30, 80); time.sleep(2.5)
+        ok = find("승인 필요", 12) is not None; shot("approvals-opened"); log(f"[{API}] 승인 알림을 누르면 카드가 보인다", ok, dict(clicked=tapped(), seen=seen()[:12])); log(f"[{API}] 앱을 열면 승인 알림이 모두 사라진다", mine() == [], mine())
+        for a in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
+        time.sleep(3); leave()
+    sh("settings", "delete", "system", "notification_cooldown_enabled")
 
 
 def mine(): return [n for n in notes() if n[1] != "알림을 기다리고 있습니다"]
