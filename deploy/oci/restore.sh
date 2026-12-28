@@ -131,6 +131,18 @@ create_db() {
     -c "CREATE DATABASE \"$1\";" >/dev/null
 }
 
+# DB 를 하나 더 만들 자리가 없으면 시작하지 않는다. Postgres 의 디스크가 가득 차면 서버까지 멈춘다.
+need_space() {
+  local size free
+  size="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -At -v ON_ERROR_STOP=1 \
+    -c "SELECT pg_database_size('$DB_NAME') * 6 / 5" </dev/null)"
+  free="$(docker compose exec -T postgres df --output=avail -B1 /var/lib/postgresql/data </dev/null | tail -n 1)"
+  if [ "$free" -lt "$size" ]; then
+    echo "[restore] 디스크가 모자랍니다: $((free / 1048576))MB 남음, $((size / 1048576))MB 필요" >&2
+    exit 1
+  fi
+}
+
 restore_into() { # $1=대상 DB, $2=.dump 파일
   docker compose exec -T postgres pg_restore -U "$DB_USER" -d "$1" \
     --no-owner --no-privileges --exit-on-error <"$2"
@@ -156,6 +168,7 @@ if [ "$mode" = "verify" ]; then
   echo "[restore] 본 DB 는 건드리지 않고 임시 DB $CHECK_DB 에 복원해 봅니다."
 
   drop_db "$CHECK_DB"
+  need_space
   create_db "$CHECK_DB"
   trap cleanup_verify EXIT
 
@@ -227,6 +240,7 @@ cleanup_apply() {
 }
 trap cleanup_apply EXIT
 
+need_space
 echo "[restore] 먼저 api 컨테이너를 멈춥니다."
 docker compose stop api
 api_stopped=1

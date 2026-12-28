@@ -66,7 +66,7 @@ jobs:
         run: |
           ./deploy/oci/install.sh
           cp deploy/oci/.env /tmp/first.env
-          ./deploy/oci/install.sh
+          sudo ./deploy/oci/install.sh
           cmp /tmp/first.env deploy/oci/.env
           token=$(sed -n 's/^OPEN_PICKLE_API_TOKEN=//p' deploy/oci/.env)
           api=http://127.0.0.1:8010
@@ -88,6 +88,33 @@ jobs:
           docker compose restart api && sleep 5
           curl -fsS --retry 10 --retry-all-errors $api/api/v1/tasks/$task \
             -H "Authorization: Bearer $token" | jq -e '.status == "completed"'
+      - name: Back up as cron does and restore into another database
+        working-directory: deploy/oci
+        run: |
+          cron=/etc/cron.d/open-pickle-backup
+          # install.sh 가 건 것은 다시 돌려도, 꺼 두어도 그대로다.
+          sudo cp $cron /tmp/first.cron
+          sudo ./daily-backup.sh && cmp /tmp/first.cron $cron
+          sudo sed -i 's/^[0-9]/# &/' $cron
+          sudo ./daily-backup.sh && test "$(grep -c '^[0-9]' $cron)" = 0
+          # 손으로 건 것이 있으면 겹치지 않는다.
+          sudo rm $cron
+          echo "0 4 * * * $PWD/backup.sh" | sudo crontab -
+          sudo ./daily-backup.sh && test ! -e $cron
+          sudo crontab -r
+          sudo ./daily-backup.sh && cmp /tmp/first.cron $cron
+
+          sudo env -i PATH=/usr/bin:/bin bash -c "$(sed -n 's/^[0-9].* root //p' $cron)" ||
+            { sudo cat /var/log/open-pickle-backup.log; exit 1; }
+          sudo cat /var/log/open-pickle-backup.log | tee /tmp/backup.log
+          test "$(grep -c '일치$' /tmp/backup.log)" = 4
+          grep -qE '^ +messages +[1-9]' /tmp/backup.log
+
+          # 디스크가 모자라면 만들다 만 파일을 남기지 않고, 지난 백업을 지우지 않는다.
+          mkdir /tmp/small && sudo mount -t tmpfs -o size=1m tmpfs /tmp/small
+          sudo touch -d '30 days ago' /tmp/small/old.dump
+          if sudo BACKUP_DIR=/tmp/small ./backup.sh; then exit 1; fi
+          test "$(sudo ls /tmp/small)" = old.dump
       - name: Read a page through the isolated browser
         working-directory: deploy/oci
         run: |

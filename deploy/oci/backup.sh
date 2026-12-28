@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# OCI Postgres 를 pg_dump 사용자 지정 형식(-Fc)으로 백업한다. 하루 한 번 cron 으로 돌린다.
-# 사용법과 cron 예시는 같은 폴더의 README.md 를 본다.
+# OCI Postgres 를 pg_dump 사용자 지정 형식(-Fc)으로 백업한다. 매일 돌게 거는 것은 daily-backup.sh 가 한다.
+# 사용법은 같은 폴더의 README.md 를 본다.
 set -euo pipefail
 umask 077
 
@@ -68,27 +68,39 @@ tmp="$final.part"
 
 cleanup() {
   local rc=$?
-  if [ "$rc" -ne 0 ] && [ -e "$tmp" ]; then
+  if [ -e "$tmp" ]; then
     rm -f -- "$tmp"
-    echo "[backup] 실패(종료 코드 $rc): 불완전한 파일을 지웠습니다: $tmp" >&2
+    echo "[backup] 실패: 만들다 만 파일을 지웠습니다: $tmp" >&2
   fi
   exit "$rc"
 }
 trap cleanup EXIT
+# 전원이 꺼지거나 강제로 끝나 지우지 못한 파일. 지금 도는 다른 백업의 것은 두려고 하루 지난 것만 지운다.
+find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.part' -mmin +1440 -delete
 
-echo "[backup] $(date -u +%FT%TZ) pg_dump 시작: $DB_NAME → $final"
+echo "[backup] $(date -u +%FT%TZ) 시작: $DB_NAME → $final"
+
+# 보통 DB 와 같은 디스크라 가득 채우면 서버까지 멈춘다. 압축되지 않는 사진은 백업이 원본보다 조금 크다.
+db_size="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -X -At \
+  -c "SELECT pg_database_size(current_database()) * 6 / 5" </dev/null)" || {
+  echo "[backup] DB 에 연결하지 못했습니다. postgres 컨테이너가 실행 중인지 확인하세요." >&2
+  exit 1
+}
+free="$(df --output=avail -B1 -- "$BACKUP_DIR" | tail -n 1)"
+if [ "$free" -lt "$db_size" ]; then
+  echo "[backup] 디스크가 모자랍니다: $BACKUP_DIR 에 $((free / 1048576))MB 남음, $((db_size / 1048576))MB 필요. 지난 백업은 그대로 둡니다." >&2
+  exit 1
+fi
+
 if ! docker compose exec -T postgres pg_dump -U "$DB_USER" -Fc "$DB_NAME" >"$tmp"; then
-  echo "[backup] pg_dump 실패. postgres 컨테이너가 실행 중인지 확인하세요." >&2
+  echo "[backup] pg_dump 실패" >&2
   exit 1
 fi
+sync -- "$tmp"
 
-if [ ! -s "$tmp" ]; then
-  echo "[backup] 빈 백업 파일이 나왔습니다: $tmp" >&2
-  exit 1
-fi
-# pg_dump -Fc 파일은 'PGDMP' 로 시작한다. 잘린 파일을 걸러 낸다.
-if [ "$(head -c 5 -- "$tmp")" != "PGDMP" ]; then
-  echo "[backup] pg_dump 사용자 지정 형식(PGDMP)이 아닙니다: $tmp" >&2
+# 끝까지 읽어 본다. 비었거나 잘렸거나 깨진 파일이면 여기서 끝나고, 지난 백업은 지우지 않는다.
+if ! docker compose exec -T postgres pg_restore -f /dev/null <"$tmp"; then
+  echo "[backup] 백업 파일이 온전하지 않습니다. 디스크가 모자라지 않은지 확인하세요." >&2
   exit 1
 fi
 
