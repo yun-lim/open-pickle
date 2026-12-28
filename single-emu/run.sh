@@ -25,6 +25,7 @@ case "$GROUP" in
   waits|answers) PARTS="$GROUP" ;;
   stopping) PARTS="stopping jobs" ;;
   papers) PARTS="papers" ;;
+  logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

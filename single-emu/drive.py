@@ -5,6 +5,8 @@ from hands import handover, covered
 from waits import waits, answers
 from stopping import stopping, jobs
 from papers import papers
+from logins import logins
+from plain import plain
 from race import race
 from closing import closing
 
@@ -85,7 +87,7 @@ def ready():
     fresh(); launch(); find("^060번째 글"); hide_ime(); bottom()
 
 
-CARD = "^승인 필요, 위험도"
+CARD = "^승인 필요(, 위험도.*)?$"
 def approvals():
     api("POST", "/chat/messages", dict(text="!demo-approval 합성 메일 보내기")); find(CARD); time.sleep(1.5); found = nodes(); shot("20-approval")
     card, last, no, box_top = next((box(n) for n in found if re.search(CARD, n.get("content-desc") or "")), None), top(found, "!demo-approval"), next((box(n) for n in found if n.get("text") == "거절"), None), next((box(n)[1] for n in found if INPUT in label(n)), H)

@@ -19,6 +19,30 @@ class H(BaseHTTPRequestHandler):
         def call(name, args):
             out({"tool_calls": [{"index": 0, "id": f"c{len(body['messages'])}", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}); out({}, "tool_calls"); self.wfile.write(b"data: [DONE]\n\n")
 
+        done = lambda text: (out({"content": text}), out({}, "stop"), self.wfile.write(b"data: [DONE]\n\n"))
+        turn = body["messages"][max((i for i, m in enumerate(body["messages"]) if m["role"] == "user"), default=0):]
+        heard = [str(m["content"]) for m in turn if m["role"] == "tool"]
+        def spot(kind, name):
+            """마지막으로 읽은 화면에 있는 것의 번호."""
+            found = re.findall(r"\[(\d+)\] " + kind + " '" + re.escape(name) + "'", heard[-1]); return {"ref": int(found[-1]) if found else 0, "name": name}
+        # 로그인 저장 카드: 로그인해 <주소>. 사이트 없이는 '볼트 열어'
+        if asked == "볼트 열어":
+            if not heard: return call("vault_ask_login", {})
+            return done("저장했습니다." if "직접 적어" in heard[-1] else "저장하지 않았습니다.")
+        if asked.startswith("로그인해 https://shop.example"):
+            print(json.dumps({"heard": [t[:900] for t in heard]}, ensure_ascii=False), flush=True)
+            if not heard: return call("browser_visit", {"url": asked.split()[1]})
+            again = re.search(r'"item_id": ?"([^"]+)"', heard[-1]) if "틀렸습니다" in heard[-1] else None
+            if len(heard) == 1 or again:
+                steps = [{"action": "fill_vault", **spot("field", "아이디"), "field": "username"}, {"action": "fill_vault", **spot("password", "비밀번호"), "field": "password"}, {"action": "click", **spot("button", "로그인")}]
+                return call("browser_ask_login", {"steps": steps, **({"item_id": again[1]} if again else {})})
+            return done("로그인했습니다." if "환영합니다" in heard[-1] else "저장만 했습니다." if "아직 칸에 넣지 않았습니다" in heard[-1] else "로그인하지 않았습니다.")
+        # 승인 카드에 적히는 글: 주문해 <주소>
+        if asked.startswith("주문해 https://shop.example"):
+            print(json.dumps({"heard": [t[:900] for t in heard]}, ensure_ascii=False), flush=True)
+            if not heard: return call("browser_visit", {"url": asked.split()[1]})
+            if len(heard) == 1: return call("browser_act", {"site": "shop.example", "steps": [{"action": "fill", **spot("field", "받는 사람"), "text": "김시험"}, {"action": "click", **spot("button", "결제하기")}]})
+            return done("주문했습니다." if "주문을 받았습니다" in heard[-1] else "주문하지 않았습니다.")
         # 시험 가게를 열고 사용자에게 넘긴 뒤, 돌아온 화면에 있는 이름을 읽는다.
         shop = re.search(r"https://shop\.example\S*", asked)
         if shop:
@@ -28,8 +52,6 @@ class H(BaseHTTPRequestHandler):
             if not tools: return call("browser_visit", {"url": shop[0]})
             if len(tools) == 1: return call("browser_ask_user", {"reason": "로그인 버튼까지 눌러 주세요"})
             out({"content": "로그인을 확인했습니다" if "환영합니다" in tools[-1] else "로그인하지 않았습니다"}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n"); return
-        done = lambda text: (out({"content": text}), out({}, "stop"), self.wfile.write(b"data: [DONE]\n\n"))
-        turn = body["messages"][max((i for i, m in enumerate(body["messages"]) if m["role"] == "user"), default=0):]
         # 일을 맡긴다: 맡겨|제목|지시. 맡은 쪽은 한 걸음에 6초씩 여덟 번 찾는다.
         handed = re.match(r"맡겨\|([^|]+)\|(.+)", asked)
         if handed:

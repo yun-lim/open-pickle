@@ -19,12 +19,18 @@ bar.onmousedown=e=>{from=e.clientX;e.preventDefault()};onmousemove=e=>{if(from!=
 onmouseup=e=>{if(from!==null&&e.clientX-from>250)say('slid');from=null};addEventListener('scroll',()=>{clearTimeout(late);late=setTimeout(()=>say('scroll='+Math.round(scrollY)),300)})</script>"""
 
 
+ORDER = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>시험 가게</title>
+<h1>주문서</h1><form method=post action=/order><input name=id aria-label="받는 사람"><button>결제하기</button></form>"""
+
+
 class Shop(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def answer(self):
         form, page = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()), LOGIN
         if self.path.startswith("/did?"): SEEN.append(unquote(self.path[5:])); page = ""
+        elif self.path == "/order": page = ORDER if self.command == "GET" else f"<!doctype html><meta charset=utf-8><title>시험 가게</title><h1>주문을 받았습니다 {form.get('id', [''])[0]}</h1>"; SEEN.append(f"{self.command} /order {form.get('id', [''])[0]}")
+        elif self.command == "POST" and form.get("pw") == ["synthetic-pw-wrong"]: SEEN.append("POST /login 틀림"); page = LOGIN.replace("</h1>", "</h1><p>아이디나 비밀번호가 틀렸습니다</p>", 1)
         elif self.command == "POST":
             name, word = form.get("id", [""])[0], form.get("pw", [""])[0]; SEEN.append(f"POST {self.path} {name} {len(word)}")
             page = f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>시험 가게</title><h1>환영합니다 {name}</h1>'
