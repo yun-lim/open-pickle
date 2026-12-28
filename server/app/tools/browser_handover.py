@@ -13,6 +13,7 @@ import asyncio
 import base64
 import html
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -32,6 +33,8 @@ from .browser_session import (
 from .browser_window import Window
 from .browser_worker import WebPageReader
 from .registry import Tool, ToolError, ToolUnsure
+
+logger = logging.getLogger(__name__)
 
 WAIT_SECONDS = 10 * 60
 # 폰에서 보기 좋은 화면 크기 (CSS 픽셀). 글자가 또렷하도록 그림은 두 배로 그린다.
@@ -117,8 +120,8 @@ class _Handover:
     dialog_sent: bool = False
     dialog_seen_at: float | None = None
     dialog_opened: asyncio.Event = field(default_factory=asyncio.Event)
-    # 앞의 입력도 글이나 지우기여서 한 칸에 쓰는 중이다.
-    writing: bool = False
+    # 앞의 입력도 글이나 지우기여서 한 칸에 쓰는 중이면 그 창
+    writing: Any = None
     # 이어서 보낸 글. 인증번호처럼 칸이 나뉘어도 하나로 가린다.
     run: str = ""
     # 사용자가 글을 입력한 적이 있는지. 만지기만 했으면 로그인하지 않았을 수 있다.
@@ -278,8 +281,9 @@ class BrowserHandovers:
             try:
                 async with asyncio.timeout(ACTION_SECONDS):
                     return await work(handover)
-            except Exception:
-                # 오류에 입력한 글이 들어 있을 수 있어 내용을 남기지 않는다.
+            except Exception as exc:
+                # 오류에 입력한 글이 들어 있을 수 있어 종류만 남긴다.
+                logger.warning("넘겨받은 화면을 다루지 못함: %s", type(exc).__name__)
                 failed = True
         if failed:
             raise HandoverError("지금은 화면을 다룰 수 없습니다. 잠시 뒤 다시 해 주세요")
@@ -351,6 +355,8 @@ class BrowserHandovers:
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
         window, host = handover.session.window, _host(handover.session.page.url)
         # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 보고 지킨다. 돌아올 창으로는 글을 쓴 곳만 본다.
         await window.sign_in(host)
@@ -361,17 +367,22 @@ class BrowserHandovers:
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
-        was_writing = handover.writing
-        handover.writing = isinstance(action, s.BrowserText) or (
-            isinstance(action, s.BrowserKey) and action.key == "Backspace"
-        )
-        if isinstance(action, s.BrowserText):
+        page = handover.session.page
+        types = isinstance(action, s.BrowserText)
+        writing = types or (isinstance(action, s.BrowserKey) and action.key == "Backspace")
+        was_writing, handover.writing = handover.writing, None
+        if was_writing not in (None, page) and (types or isinstance(action, s.BrowserKey)):
+            # 쓰던 창이 닫혔다. 이어서 보낸 엔터가 남은 창의 버튼을 누르지 않게 하고, 다음 글은 따로 가린다.
+            handover.run = ""
+            raise HandoverError("쓰던 창이 닫혔습니다")
+        if writing:
+            handover.writing = page
+        if types:
             handover.run += action.text.get_secret_value()
             handover.session.remember(handover.run)
         else:
             handover.run = ""
         cdp = await self._window(handover)
-        page = handover.session.page
         view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
         width, height = view["clientWidth"], view["clientHeight"]
         mouse, keyboard = page.mouse, page.keyboard
@@ -380,7 +391,7 @@ class BrowserHandovers:
 
         async def act() -> None:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
-            if was_writing and not handover.writing:
+            if was_writing and not writing:
                 await self._remember_written(handover.session, page)
             match action:
                 case s.BrowserTap():
@@ -399,10 +410,15 @@ class BrowserHandovers:
                     await mouse.wheel(0, action.dy * height)
                 case s.BrowserBack():
                     await self._back(window, page, cdp)
-            if handover.writing:
+            if writing:
                 await self._remember_written(handover.session, page)
 
-        await self._unless_dialog(handover, act())
+        try:
+            await self._unless_dialog(handover, act())
+        except PlaywrightError:
+            # 누른 버튼이 그 창을 닫으면, 이미 눌렸어도 다 눌렀다는 답을 받지 못한다. 글은 뒷부분이 빠졌을 수 있다.
+            if types or not page.is_closed():
+                raise
 
     @staticmethod
     async def _frames_at(page: Any, x: float, y: float) -> list[str]:
