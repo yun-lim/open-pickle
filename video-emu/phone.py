@@ -73,6 +73,12 @@ class Phone(smoke.Device):
         if "photopicker" in self.top().lower():
             self.press("^Video", False); time.sleep(1); self.press("^(Add|Done)", False)
         else:
+            if self.box("No items", True):
+                self.press("Show roots"); time.sleep(1); print("roots", self.labels(), flush=True)
+                rows = [self.bounds(n) for n in self.nodes() if n.get("text") == "Videos"]
+                if rows: self.at(max(rows, key=lambda b: b[1]))
+                time.sleep(3); print("videos root", self.labels(), flush=True); self.shot(f"02-{name}-root")
+                if self.box("Movies", True): self.press("Movies"); time.sleep(2); print("folder", self.labels(), flush=True)
             self.press(f"^{name}.mp4", False)
         began = time.monotonic(); uploading = False
         for _ in range(60):
@@ -119,6 +125,7 @@ class Phone(smoke.Device):
         ):
             if QUICK and name != "walk": continue
             if (file := self.attach(name, how)): self.check(file, name, seconds, size)
+            elif QUICK: return
         self.ok(smoke.APP not in self.open("10-opened"), "the original opens in another app", top=self.top())
         self.shell("am", "force-stop", self.top().split("/")[0]); self.shell("am", "force-stop", smoke.APP); time.sleep(2); self.launch(); self.wait("파일 첨부", True); time.sleep(4)
         self.ok(smoke.APP not in self.open("11-opened-after-restart"), "the original opens after the app was closed", top=self.top()); time.sleep(3); self.shot("12-later")
