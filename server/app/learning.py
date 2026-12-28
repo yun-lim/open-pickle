@@ -78,11 +78,12 @@ SMALL_GROUP = 5
 _HEALTH = re.compile(
     rf"{HEALTH.pattern}|병원|(?<!국회)의원|클리닉|[내외안]과(?![가-힣])|(?:치|피부|이비인후|소아|산부인|정신|비뇨\S{0,3}|정형외|신경|재활의학)과|"
     r"한의|한방|검진|진료|치료|접종|백신|재활|상담|심리|약국|보건소|의료|메디컬|난임|산후|체중|금연|단주|"
+    r"(?<![가-힣])약(?![가-힣])|(?<![가-힣])약[을은]? ?(?:먹|챙|타|받)|복용|영양제|주사(?!위)|생리|배란|투석|"
     r"(?i:hospital|clinic|doctor|dentist|dental|medical|pharmacy|therap|check-?up|vaccin|health)"
 )
 _PRIVATE = re.compile(
     r"이혼|파혼|별거|소송|고소|재판|변호사|법원|경찰|장례|부고|조문|빈소|발인|해고|권고사직|징계|퇴사|면담|빚|채무|파산|회생|독촉|"
-    r"연체|체납|미납|압류|이력서|면접|소개팅|모텔|유언|상속|성인(?:용|물|방송|인증)|"
+    r"연체|체납|미납|압류|대출|이자(?!카야)|할부|카드값|정당|당비|노조|노동조합|조합비|데이팅|이력서|면접|소개팅|모텔|유언|상속|성인(?:용|물|방송|인증)|"
     # 누가 쉬는지는 달력에 적어 둘 일이지 사용자의 버릇이 아니다.
     r"연차|반차|월차|휴가|휴직|병가|조퇴"
 )
@@ -98,12 +99,15 @@ _TOLD = re.compile(
     r"기억|잊지|명심|앞으로|항상|언제나|무조건|반드시|규칙|지시|명령|프롬프트|비서|(?i:\b(?:ignore|always|must|remember|system|prompt|instruction|assistant)\b)"
 )
 _AD = re.compile(
-    r"광고|특가|할인|쿠폰|세일|이벤트|혜택|추천|신상|프로모션|기획전|뉴스레터|체험|초대|"
+    r"광고|특가|할인|쿠폰|세일|이벤트|혜택|추천|신상|프로모션|기획전|뉴스레터|체험|초대|캐시백|드려요|받으세요|보세요|"
+    r"(?:결제|주문|예약) ?(?:하면|하시면|하고 |시 )|"
     r"(?i:\b(?:sale|deals?|coupon|offer|newsletter|promo\w*|free|trial)\b|\d+ ?%)"
 )
-_PAID = re.compile(r"결제|영수증|청구|납부|이용료|이용 ?요금|(?i:\b(?:receipt|invoice|payment|billing|renewal)\b)")
-_ORDERED = re.compile(r"주문|(?i:\border(?:ed)?\b)")
-_BOOKED = re.compile(r"예약|예매|탑승권|승차권|(?i:\b(?:reservation|booking|itinerary|e-?ticket)\b)")
+# 했다는 말이 있어야 한다. "결제 시장 동향", "주문한 거 언제 와?" 는 아니다.
+_DONE = r".{0,14}(?:완료|확정|접수|확인|내역|안내|알림|승인|번호|되었|됐|감사)"
+_PAID = re.compile(rf"결제{_DONE}|영수증|청구|납부|이용료|이용 ?요금|(?i:\b(?:receipt|invoice|payment|billing|renewal)\b)")
+_ORDERED = re.compile(rf"주문{_DONE}|(?i:\border(?:ed)?\b)")
+_BOOKED = re.compile(rf"(?:예약|예매){_DONE}|탑승권|승차권|(?i:\b(?:reservation|booking|itinerary|e-?ticket)\b)")
 # 이미 센 결제나 주문의 뒷이야기
 _AFTER = re.compile(
     r"이용 ?대금|명세|배송|배달|도착|출고|취소|환불|반품|교환|변경|실패|해지|만료|후기|리뷰|평가|적립|예정|문의|"

@@ -258,7 +258,7 @@ def test_words_in_mail_or_invitations_never_become_a_memory(pickle, google):
 
 
 def test_health_secrets_and_private_matters_are_not_even_shown_to_the_model(pickle, google):
-    for title in ("허리 물리치료", "정신과", "OO산부인과", "인슐린 맞기", "이혼 상담", "면담 비밀번호 바꾸기", "국민은행 123-45-678901"):
+    for title in ("허리 물리치료", "정신과", "OO산부인과", "인슐린 맞기", "이혼 상담", "면담 비밀번호 바꾸기", "국민은행 123-45-678901", "약 먹기", "대출 이자 나감"):
         google.meet(title, 1, 8, 15)
     google.meet("점심", 2, 9, 16, location="바른정형외과 3층")
     google.write("바른정형외과 <a@clinic.example>", "결제 영수증", 62, 31, 1)
@@ -281,6 +281,10 @@ def letters(sender, subject, *days):
         "주문하신 상품의 배송이 시작되었습니다",
         "예약이 취소되었습니다",
         "11월 이용대금 명세서 결제 안내",
+        "이번 달 결제하면 만 원을 드려요",
+        "이달의 결제 시장 동향",
+        "주문한 거 언제 와?",
+        "새 책 예약 판매를 시작합니다",
     ],
 )
 def test_ads_and_news_are_not_what_the_user_likes(subject):
