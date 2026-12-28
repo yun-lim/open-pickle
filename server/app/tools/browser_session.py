@@ -946,9 +946,12 @@ class BrowserSessions:
 
     async def _goto(self, key: str, session: Session, url: str, *sources: str, **how: Any) -> str:
         from playwright.async_api import Error as PlaywrightError
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
         self._touch(key, session)
+        self._expect_nothing(session)
         host = _host(url)
+        failed = ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요")
         try:
             await self._pick_window(session, url, *sources)
             window = session.window
@@ -961,10 +964,18 @@ class BrowserSessions:
                         await page.close()
                 window.entered.add(host)
             await self._load(session, url, **how)
-        except PlaywrightError:
+        except PlaywrightError as exc:
             session.elements = {}
-            raise ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요") from None
-        return await self._read_after(session)
+            # 파일을 만드느라 늦는 링크도 있어 버튼을 누른 때처럼 기다린다.
+            slow = sources and isinstance(exc, PlaywrightTimeoutError) and self._store is not None
+            if not (slow and session.answers and session.answers.page_due):
+                self._expect_nothing(session)
+                raise failed from None
+        result = await self._read_after(session)
+        if session.page.url.startswith("chrome-error:"):
+            session.elements = {}
+            raise failed
+        return result
 
     async def _load(self, session: Session, url: str, **how: Any) -> None:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
@@ -974,6 +985,7 @@ class BrowserSessions:
         session.window.strangers.pop(target["targetId"], None)
         session.window.open(url, session.page, **how)
         session.files.open(url)
+        self._expect_answers(session)
         try:
             await session.page.goto(
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
@@ -983,6 +995,7 @@ class BrowserSessions:
                 await self._leave(session)
             elif self._store is None or not (FILE_STARTED in str(exc) or session.files.cut_short):
                 raise
+        self._expect_nothing(session)
 
     async def _leave(self, session: Session) -> None:
         from playwright.async_api import Error as PlaywrightError
@@ -1035,8 +1048,7 @@ class BrowserSessions:
 
         await asyncio.sleep(0.3)
         if session.answers is not None and await session.answers.wait():
-            session.answers.stop()
-            session.answers = None
+            self._expect_nothing(session)
         for state, timeout in (("domcontentloaded", self._reader.timeout_ms), ("networkidle", 3_000)):
             if state == "domcontentloaded" and session.files.cut_short:
                 continue
@@ -1044,6 +1056,8 @@ class BrowserSessions:
                 await session.page.wait_for_load_state(state, timeout=timeout)
             except PlaywrightTimeoutError:
                 pass
+        if session.answers is not None and session.answers.all_came:
+            self._expect_nothing(session)
 
     async def _read_after(self, session: Session) -> str:
         """비서가 열거나 누른 뒤의 페이지를 읽는다."""
@@ -1081,7 +1095,13 @@ class BrowserSessions:
         page = session.page
         title = session.hide(await page.title())
         # 이동을 끊은 페이지에는 body 가 없을 수 있다.
-        body = session.hide(await page.inner_text("html"))
+        if session.answers is None:
+            body = await page.inner_text("html")
+        else:
+            # 옮겨 갈 페이지의 답을 기다리는 동안 Chromium 은 지금 화면도 읽어 주지 않아, inner_text 는 30초 뒤에 실패한다.
+            # 답이 오거나 프록시가 연결을 끊을 때까지 기다린다.
+            body = await page.evaluate("document.documentElement?.innerText") or ""
+        body = session.hide(body)
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
         session.elements = {}
@@ -1483,11 +1503,15 @@ class BrowserSessions:
                     raise
             return await self._read_after(session)
 
+    def _expect_answers(self, session: Session) -> None:
+        self._expect_nothing(session)
+        session.answers = Answers(session.context)
+
     @staticmethod
-    def _expect_answers(session: Session) -> None:
+    def _expect_nothing(session: Session) -> None:
         if session.answers is not None:
             session.answers.stop()
-        session.answers = Answers(session.context)
+            session.answers = None
 
     def _still_shown(self) -> None:
         """승인 카드를 띄운 화면이 아직 열려 있는지. 같은 이름의 버튼이 있어도 새로 연 화면에서는 누르지 않는다."""

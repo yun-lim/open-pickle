@@ -67,7 +67,7 @@ def _seconds(request: Any) -> float | None:
 
 
 class Answers:
-    """누른 뒤에 보낸 요청 가운데 아직 답이 오지 않은 것.
+    """누르거나 링크를 연 뒤에 보낸 요청 가운데 아직 답이 오지 않은 것.
 
     서버가 파일을 만드느라 몇 초 뒤에 답하기도 한다. 그 전에 화면을 읽으면 파일을 놓치고, 모델은 눌리지 않은 줄 알고 다시
     누른다.
@@ -94,6 +94,15 @@ class Answers:
     def _ended(self, request: Any) -> None:
         self._waiting.pop(request, None)
 
+    @property
+    def all_came(self) -> bool:
+        return not self._waiting
+
+    @property
+    def page_due(self) -> bool:
+        """페이지나 파일이 오는 요청의 답이 아직 오지 않았는지."""
+        return PAGE_SECONDS in self._waiting.values()
+
     async def wait(self) -> bool:
         """답이 모두 왔는지. 정한 시간까지 기다리고, 처음 기다린 뒤에 새로 보낸 요청은 보지 않는다."""
         loop = asyncio.get_running_loop()
@@ -112,7 +121,7 @@ class Answers:
         if waited:
             # 받은 자료로 파일을 만들거나 화면을 고칠 틈
             await asyncio.sleep(0.3)
-        return not self._waiting
+        return self.all_came
 
     def stop(self) -> None:
         for event, handler in (

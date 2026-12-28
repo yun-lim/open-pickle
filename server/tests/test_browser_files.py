@@ -26,7 +26,7 @@ from app.files import RECEIVABLE, UNREAD, FileRejected, hide_pieces, read_downlo
 from app.resume import TOOL_EXECUTED, earlier_work
 from app.schemas import RiskLevel
 from app.store import InMemoryStore
-from app.tools import browser_files
+from app.tools import browser_files, egress_proxy
 from app.tools.browser_files import LEFT, STILL_COMING, TOO_BIG, TOO_MANY, TOO_SLOW, UNASKED
 from app.tools.browser_session import browser_task_id, browser_user_text
 from app.tools.browser_worker import BrowserLoadError, WebPageReader
@@ -101,6 +101,7 @@ MORE = """<h1>발급</h1><form action="/issued" method="post"><button>발급하�
 <form action="/receipt" method="get"><button>엑셀로</button></form>
 <button onclick="stream()">상담</button> <button onclick="location = '/endless'">끝없는 파일</button>
 <button onclick="pay()">결제하기</button>
+<a href="/prepare">준비한 확인서</a> <a href="/prepare?cancel=1">취소 확인서</a> <a href="/later">늦은 안내</a>
 <form id="bill" action="/pay" method="post" target="bill"></form>
 <script>
 const stream = () => { fetch('/stream') };
@@ -185,6 +186,14 @@ def twice(handler, seen=[]):  # noqa: B006
     handler.wfile.write(f"{NEWS}<script>setTimeout(() => location.reload(), 100)</script>".encode())
 
 
+def later(handler):
+    time.sleep(3)
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/html; charset=utf-8")
+    handler.end_headers()
+    handler.wfile.write("<h1>늦게 온 안내</h1>".encode())
+
+
 def moved(host):
     def send(handler):
         handler.send_response(302)
@@ -219,6 +228,8 @@ def big(monkeypatch, endless):
             "/receipt": file(f"영수증{query}.pdf", RECEIPT),
             "/made": file("신청서.do", RECEIPT, wait=1.5),
             "/data": file("data", RECEIPT, wait=1.5),
+            "/prepare": file("신청서.do", RECEIPT, wait=3),
+            "/later": later,
             "/setup": file("영수증.pdf", PROGRAM),
             "/moved": moved("cdn.example"),
             "/inside": moved("10.0.0.5"),
@@ -624,6 +635,46 @@ async def test_a_late_file_is_not_lost(desk, shop, monkeypatch):  # noqa: F811
     monkeypatch.undo()
     page = await desk.phone.call("browser_look")
     assert (await desk.only()).data == RECEIPT and len(page["downloads"]) == 1
+
+
+@chromium
+async def test_a_link_that_answers_late_waits_like_a_button(desk, shop, monkeypatch):  # noqa: F811
+    reader = desk.phone.sessions._reader
+    patient = reader.timeout_ms
+
+    async def press(name, seconds):
+        monkeypatch.setattr(reader, "timeout_ms", patient)
+        await desk.open(shop, "/more")
+        monkeypatch.setattr(reader, "timeout_ms", 500)
+        monkeypatch.setattr(browser_files, "PAGE_SECONDS", seconds)
+        # 답을 기다리는 동안 읽기가 멈춰도 실패하지 않는다. 보통은 30초이다.
+        desk.phone.window.context.set_default_timeout(500)
+        return await desk.press(name)
+
+    # 승인 없이 여는 링크와 승인을 받는 링크
+    for name in ("준비한 확인서", "취소 확인서"):
+        desk.made.clear()
+        page = await press(name, 10)
+        assert "발급" in page["text"] and "still_loading" not in page
+        assert (await desk.only()).name == "신청서.pdf"
+    desk.made.clear()
+    page = await press("준비한 확인서", 0.2)
+    if not desk.made:
+        assert "still_loading" in page
+        await desk.phone.call("browser_look")
+    assert (await desk.only()).name == "신청서.pdf"
+    page = await press("늦은 안내", 10)
+    assert "늦게 온 안내" in page["text"] and "still_loading" not in page
+    with monkeypatch.context() as patch:
+        patch.setattr(egress_proxy, "IDLE_TIMEOUT_SECONDS", 2)
+        with pytest.raises(ToolError, match="열지 못했습니다"):
+            await press("늦은 안내", 10)
+    # 주소를 바로 열 때는 주소가 틀렸을 수 있다.
+    desk.phone.window.context.set_default_timeout(30_000)
+    with pytest.raises(ToolError, match="열지 못했습니다"):
+        await desk.open(shop, "/later")
+    monkeypatch.setattr(browser_files, "LATE_SECONDS", 0.2)
+    assert "still_loading" not in await desk.phone.call("browser_look")
 
 
 @chromium
