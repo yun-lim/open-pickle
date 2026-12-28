@@ -34,6 +34,9 @@ import java.net.ServerSocket
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -166,6 +169,29 @@ class SentVideoTest {
         ShadowMediaMetadataRetriever.reset()
         assertEquals("영상을 읽지 못했습니다", assertThrows(AttachmentProblem::class.java) { upload() }.message)
         assertEquals("다시 보내지 않는다", 1, requests.size)
+    }
+
+    @Test
+    fun `몇 번째 장면인지 알리고, 그만두면 남은 장면을 뽑지도 보내지도 않는다`() {
+        giveScenes(42_000)
+        val told = CopyOnWriteArrayList<String>()
+        runBlocking { files().upload(picked) { told += it } }
+        assertEquals((1..24).map { "장면 $it/24" } + "올리는 중", told)
+
+        told.clear()
+        val failed = runBlocking {
+            runCatching {
+                coroutineScope {
+                    files().upload(picked) {
+                        told += it
+                        if (it == "장면 3/24") cancel()
+                    }
+                }
+            }.exceptionOrNull()
+        }
+        assertTrue("$failed", failed is CancellationException)
+        assertEquals(listOf("장면 1/24", "장면 2/24", "장면 3/24"), told)
+        assertEquals("앞의 것만 보냈다", 1, requests.size)
     }
 
     @Test
