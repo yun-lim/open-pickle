@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
@@ -29,6 +30,7 @@ from .test_background_jobs import messages as texts
 from .test_resume import restart
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, create_schedule
+from .test_thinking import THOUGHT, thinking
 from .test_turns import HAND_OVER, messages, running, said_to, say, talk, until  # noqa: F401
 
 
@@ -223,7 +225,7 @@ class Thinking:
     @property
     async def content(self):
         self.asked = True
-        yield text_reply(self.first).content.replace(b"data: [DONE]\n\n", b"")
+        yield thinking(text_reply(self.first)).content.replace(b"data: [DONE]\n\n", b"")
         try:
             await asyncio.Event().wait()
         finally:
@@ -247,6 +249,28 @@ def test_stopping_cuts_the_request_the_model_is_thinking_on(talk, how):  # noqa:
     assert wait_for_task(client, first["task_id"], "canceled")
     wait_until_idle(client)
     assert last_said(client) == "멈췄습니다." and len(old) == 1 and new == []
+
+
+@pytest.mark.parametrize("how", ["button", "그만", "그만해"])
+def test_a_word_said_right_after_stopping_a_thought_is_answered(talk, caplog, how):  # noqa: F811
+    thought = Thinking()
+    client, old, _ = talk([thought, text_reply("맑습니다")], [text_reply("네")])
+    with caplog.at_level(logging.DEBUG), client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        first = say(client, "세 곳을 비교해 줘")
+        until(lambda: thought.asked)
+        if how == "button":
+            assert stop(client, first["task_id"])["result"] is None
+        else:
+            say(client, how)
+        # 모델에 한 번에 하나만 묻는다. 앞의 요청이 자리를 놓지 않으면 답이 오지 않는다.
+        second = say(client, "내일 날씨 알려 줘")
+        assert wait_for_task(client, second["task_id"], "completed")["result"] == "맑습니다"
+        events = [receive_until(ws, "chat.completed") for _ in range(2)]
+    wait_until_idle(client)
+    assert thought.cut and [body["thinking"]["type"] for body in old] == ["enabled"] * 2
+    assert "멈췄습니다." in texts(client, MAIN_CONVERSATION_ID)
+    kept = [client.get(url).text for url in ("/api/v1/tasks", f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/export")]
+    assert THOUGHT[:4] not in f"{events}{kept}{old[1]}{caplog.text}"
 
 
 def test_stopping_the_word_stop_still_ends_what_it_stopped(talk, monkeypatch):  # noqa: F811
