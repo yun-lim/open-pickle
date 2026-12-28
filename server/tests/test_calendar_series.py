@@ -491,6 +491,66 @@ def test_an_edited_day_that_would_mix_with_the_moved_series_is_not_guessed(conne
     assert "따로 고친 1회(2037년 1월 8일(목)) 때문에" in refused(connected, "calendar_update_event", **change)
 
 
+def test_a_deleted_day_does_not_block_the_series_after_its_time_moved(connected, google):
+    """지운 회차는 시리즈를 옮긴 뒤에도 옛 시각으로 남아 있을 수 있다."""
+    series = weekly(google)
+    run(connected, "calendar_delete_event", **one(series, "01-12"), scope="this", start="2037-01-12T10:00")
+    approve(connected, "calendar_update_event", **one(series, "01-19"), scope="all", start="2037-01-19T11:00")
+    later = {"event_id": f"{series}_20370202T020000Z", "title": "주간 회의", "start": "2037-02-02T11:00"}
+    assert "전체: 끝나는 날 없이" in card(connected, "calendar_delete_event", **later, scope="all").summary
+    approve(connected, "calendar_delete_event", **later, scope="following")
+    assert days(google) == ["01-05T11:00", "01-19T11:00", "01-26T11:00"]
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_deleted_day_that_would_hide_a_moved_day_is_not_guessed(connected, google, back):
+    series = weekly(google)
+    run(connected, "calendar_delete_event", **one(series, "01-26"), scope="this", start="2037-01-26T10:00")
+    chosen = one(series, "01-19")
+    if back:
+        # 11시로 옮겼다가 10시로 되돌리면 옛 시각의 지운 회차가 다시 겹치지만, 그날은 어차피 빼 둔 날이다.
+        approve(connected, "calendar_update_event", **chosen, scope="all", start="2037-01-19T11:00")
+        chosen["event_id"] = f"{series}_20370119T020000Z"
+        approve(connected, "calendar_update_event", **chosen, scope="all", start="2037-01-19T10:00")
+        assert days(google, "2037-02-03") == ["01-05T10:00", "01-12T10:00", "01-19T10:00", "02-02T10:00"]
+        return
+    reason = refused(connected, "calendar_update_event", **chosen, scope="all", start="2037-01-26T10:00")
+    assert "따로 지운 1회(2037년 1월 26일(월)) 때문에" in reason
+    approve(connected, "calendar_update_event", **chosen, scope="following", start="2037-01-26T10:00")
+    assert days(google, "2037-02-10") == ["01-05T10:00", "01-12T10:00", "01-26T10:00", "02-09T10:00"]
+
+
+@pytest.mark.parametrize("name", ["calendar_update_event", "calendar_delete_event"])
+def test_days_deleted_before_the_cut_do_not_come_back(connected, google, name):
+    """규칙을 바꾸면 Google 이 하나씩 지운 회차를 잊을 수 있다."""
+    series = weekly(google, skips=["EXDATE;TZID=Asia/Seoul:20370119T100000"])
+    run(connected, "calendar_delete_event", **one(series, "01-12"), scope="this", start="2037-01-12T10:00")
+    approve(connected, name, **one(series, "02-02"), scope="following", start="2037-02-02T10:00", **(
+        {"new_title": "팀 회의"} if name == "calendar_update_event" else {}
+    ))
+    old = google.events[ACCOUNT][series]
+    assert old["recurrence"][1:] == [
+        "EXDATE;TZID=Asia/Seoul:20370119T100000", "EXDATE;TZID=Asia/Seoul:20370112T100000",
+    ]
+    for event in list(google.events[ACCOUNT].values()):
+        if event["status"] == "cancelled":
+            del google.events[ACCOUNT][event["id"]]
+    assert days(google, "2037-02-01") == ["01-05T10:00", "01-26T10:00"]
+
+
+def test_what_is_left_before_the_cut_is_told(connected, google):
+    """'이제 화요일로' 를 다음 주부터 옮기면, 오늘 저녁 회의는 아직 하지 않았고 그대로 한다."""
+    now = datetime.now(SEOUL).replace(second=0, microsecond=0)
+    first = now - timedelta(days=7) + timedelta(hours=1)
+    series = google.add("주간 회의", first.isoformat(), (first + timedelta(hours=1)).isoformat(), recurrence=["RRULE:FREQ=WEEKLY"])
+    shown = google.occurrences(ACCOUNT, google.events[ACCOUNT][series], now, now + timedelta(days=20))
+    coming, chosen = (instant(e["start"]).astimezone(SEOUL) for e in shown[:2])
+    change = {"event_id": shown[1]["id"], "title": "주간 회의", "scope": "following"}
+    moved = approve(connected, "calendar_update_event", **change, start=f"{chosen + timedelta(days=1):%Y-%m-%dT%H:%M}")
+    assert f"{coming:%H:%M}는 아직 하지 않았으며 그대로 한다" in moved["before"]
+    assert f"{coming:%Y-%m-%d}" in moved["before"] and "지금은" in moved["before"]
+
+
 def test_days_google_counts_differently_are_not_touched(connected, google):
     series = weekly(google)
     handle = google.services["www.googleapis.com"]

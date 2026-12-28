@@ -123,6 +123,36 @@ def test_a_failure_is_left_out_only_when_it_was_made_up_for(outcomes, lines):
     assert receipt(outcomes, tools) == ("\n".join(["[실행 기록]", *lines]) if lines else "")
 
 
+@pytest.mark.parametrize(
+    ("again", "told"),
+    [
+        ({"title": "회의", "day": "월", "share": True}, False),
+        ({"title": "회의", "day": "월"}, False),
+        # 하나라도 다르거나 빠졌으면 다른 일일 수 있다.
+        ({"title": "회의", "day": "화", "share": True}, True),
+        ({"title": "회의", "share": True}, True),
+    ],
+)
+def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, told):
+    """승인받아 된 것이라도, 실패한 인자를 그대로 두고 모자란 것만 더해 다시 한 것이면 하지 못한 일이 아니다."""
+
+    async def run(arguments):
+        return ""
+
+    spec = ToolSpec("tasks_add", "할 일")
+    tools = ToolRegistry([Tool(spec, RiskLevel.LOW, run, title="할 일 추가", changes=True)])
+
+    def lines(**more):
+        failed = add("회의", False, arguments='{"title": "회의", "day": "월"}', **more)
+        done = add("회의", True, approval_id="a", arguments=json.dumps(again, ensure_ascii=False))
+        assert "⚠️ 할 일 추가: 일부는" in receipt([done, failed], tools)
+        return receipt([failed, done], tools)
+
+    assert ("일부는 하지 못함" in lines()) == told
+    assert "일부는 됐는지 확인하지 못함" in lines(changed=True)
+    assert "일부는 승인하지 않아 하지 않음" in lines(denied=True)
+
+
 def test_every_tool_that_changes_something_says_what_it_changes(client):
     google = [*build_calendar_tools(None), *build_mail_tools(None, None), *build_task_tools(None)]
     changing = {

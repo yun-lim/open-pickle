@@ -514,7 +514,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
         tool(
             "gmail_read_attachment",
             "메일 첨부 읽기",
-            "메일에 붙은 사진, PDF, 글 파일을 읽고 이번 답에 붙인다.",
+            "메일에 붙은 사진, PDF, 워드, 엑셀, 파워포인트, 한글, 글 파일을 읽고 이번 답에 붙인다.",
             {
                 "message_id": {"type": "string"},
                 "name": {"type": "string", "description": "gmail_read 의 attachments 에 있는 파일 이름 그대로"},
