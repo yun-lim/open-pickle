@@ -39,7 +39,9 @@ from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
 
-_FILE_INFO = "id, name, mime, kind, size, created_at"
+_FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
+# 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
+_FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
 
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
@@ -117,6 +119,8 @@ CREATE TABLE IF NOT EXISTS files (
     created_at  TIMESTAMPTZ NOT NULL
 );
 ALTER TABLE files ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS width INTEGER;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS height INTEGER;
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -133,6 +137,8 @@ CREATE TABLE IF NOT EXISTS conversation_notes (
     summarized_until  TIMESTAMPTZ,
     learned_until     TIMESTAMPTZ
 );
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_message_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS answered_by_task_id TEXT;
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
@@ -263,10 +269,29 @@ class PostgresStore:
             task_id,
         )
 
+    async def task_log(self, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+        rows = await self.pool.fetch(
+            "SELECT action, detail FROM audit_log WHERE target = $1 ORDER BY id", task_id
+        )
+        return [(r["action"], r["detail"]) for r in rows]
+
     async def was_recorded(self, action: str) -> bool:
         return await self.pool.fetchval(
             "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
         )
+
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        rows = await self.pool.fetch(
+            """
+            SELECT action, target, created_at FROM audit_log
+            WHERE action = ANY($2) AND created_at >= $1 ORDER BY id
+            """,
+            since,
+            list(actions),
+        )
+        return [(r["action"], r["target"], r["created_at"]) for r in rows]
 
     async def tool_usage(self) -> list[ToolUsage]:
         rows = await self.pool.fetch(
@@ -629,6 +654,7 @@ class PostgresStore:
         text: str,
         title: str | None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
@@ -660,14 +686,16 @@ class PostgresStore:
                 return ChatRequestRecord(**dict(row)), False
             await conn.execute(
                 """
-                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at)
-                VALUES ($1, $2, 'user', $3, $4, $5)
+                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at,
+                                      reply_to_message_id)
+                VALUES ($1, $2, 'user', $3, $4, $5, $6)
                 """,
                 message_id,
                 conversation_id,
                 text,
                 task_id,
                 now,
+                reply_to_message_id,
             )
             await _attach_files(conn, message_id, file_ids)
             await conn.execute(
@@ -694,12 +722,14 @@ class PostgresStore:
         task_id: str | None = None,
         message_id: str | None = None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> s.ChatMessage:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
-                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
+                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at,
+                                      reply_to_message_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
                 """,
                 message_id or new_id("msg"),
                 conversation_id,
@@ -707,12 +737,32 @@ class PostgresStore:
                 text,
                 task_id,
                 utcnow(),
+                reply_to_message_id,
             )
             await _attach_files(conn, row["id"], file_ids)
             await conn.execute(
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conversation_id
             )
         return s.ChatMessage(**row)
+
+    async def get_message(self, message_id: str) -> s.ChatMessage | None:
+        row = await self.pool.fetchrow("SELECT * FROM messages WHERE id = $1", message_id)
+        return s.ChatMessage(**row) if row is not None else None
+
+    async def answer_with(self, message_id: str, task_id: str) -> None:
+        await self.pool.execute(
+            "UPDATE messages SET answered_by_task_id = $2 WHERE id = $1", message_id, task_id
+        )
+
+    async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
+        rows = await self.pool.fetch(
+            """
+            SELECT * FROM messages WHERE task_id = $1 OR answered_by_task_id = $1
+            ORDER BY created_at, id
+            """,
+            task_id,
+        )
+        return [s.ChatMessage(**r) for r in rows]
 
     async def get_notes(self, conversation_id: str) -> ConversationNotes:
         row = await self.pool.fetchrow(
@@ -795,8 +845,9 @@ class PostgresStore:
         )
         await self.pool.execute(
             """
-            INSERT INTO files (id, name, mime, kind, size, data, pages, images, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO files
+                (id, name, mime, kind, size, data, pages, images, created_at, width, height)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             """,
             file.id,
             file.name,
@@ -807,15 +858,19 @@ class PostgresStore:
             file.pages,
             file.images,
             file.created_at,
+            file.width,
+            file.height,
         )
 
     async def get_file(self, file_id: str) -> FileRecord | None:
-        row = await self.pool.fetchrow("SELECT * FROM files WHERE id = $1", file_id)
+        row = await self.pool.fetchrow(f"SELECT {_FILE_RECORD} FROM files WHERE id = $1", file_id)
         return FileRecord(**row) if row is not None else None
 
     async def list_message_files(self, message_id: str) -> list[FileRecord]:
         rows = await self.pool.fetch(
-            "SELECT * FROM files WHERE message_id = $1 ORDER BY position, created_at, id", message_id
+            f"SELECT {_FILE_RECORD} FROM files WHERE message_id = $1"
+            " ORDER BY position, created_at, id",
+            message_id,
         )
         return [FileRecord(**row) for row in rows]
 
@@ -828,7 +883,9 @@ class PostgresStore:
             JOIN LATERAL (
                 SELECT string_agg(m.text, E'\\n' ORDER BY m.created_at) AS talk
                 FROM messages asked JOIN messages m
-                  ON m.task_id = asked.task_id AND m.role IN ('user', 'assistant')
+                  ON coalesce(m.answered_by_task_id, m.task_id)
+                     = coalesce(asked.answered_by_task_id, asked.task_id)
+                 AND m.role IN ('user', 'assistant')
                 WHERE asked.id = files.message_id
             ) t ON talk IS NOT NULL
             WHERE NOT EXISTS (

@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -52,6 +53,7 @@ import com.openpickle.app.data.RuntimeApiClient.ApprovalEventData
 import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
+import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
@@ -119,9 +121,12 @@ internal fun ChatScreen(
     var bubbles by remember { mutableStateOf(listOf<ChatBubble>()) }
     // 카메라를 쓰는 동안 앱이 꺼져도 쓰던 글과 고른 파일을 남긴다.
     var input by rememberSaveable { mutableStateOf("") }
+    var replyingTo by rememberSaveable(stateSaver = QuoteSaver) { mutableStateOf(null) }
     var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
+    // 가로로 돌려 보아도 닫히지 않는다.
+    var viewing by rememberSaveable(stateSaver = FileSaver) { mutableStateOf(null) }
     var conversationId by remember { mutableStateOf<String?>(null) }
     var chatChangedAt by remember { mutableStateOf<Instant?>(null) }
     val uptime: () -> Long = SystemClock::elapsedRealtime
@@ -155,7 +160,9 @@ internal fun ChatScreen(
     val voiceInput = remember { VoiceInput(context) }
     val inputFocus = remember { FocusRequester() }
     var editDictated by remember { mutableStateOf(false) }
-    var endedWhileSending by remember { mutableStateOf<String?>(null) }
+    val endedTasks = remember { mutableSetOf<String>() }
+    // 연결된 횟수. 보내는 사이 바뀌었으면 그 말의 이벤트를 놓쳤을 수 있다.
+    var sessions by remember { mutableStateOf(0) }
 
     var followLatest by remember { mutableStateOf(true) }
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
@@ -174,6 +181,7 @@ internal fun ChatScreen(
         }
     }
     val rows = remember(bubbles) { chatRows(bubbles) }
+    val quotes = remember(bubbles) { quotes(bubbles) }
     val currentRows by rememberUpdatedState(rows)
     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
 
@@ -184,6 +192,26 @@ internal fun ChatScreen(
         if (row >= 0) return head + row
         val card = pendingApprovals.keys.indexOfFirst { "$APPROVAL_KEY$it" == key }
         return if (card >= 0) head + currentRows.size + card else -1
+    }
+
+    fun goTo(messageId: String) {
+        fun index() = bubbles.firstOrNull { it.id == messageId }?.let { rowIndex(it.rowKey) } ?: -1
+        val index = index()
+        if (index < 0) return
+        approvalInView.leave()
+        scope.launch {
+            listState.animateScrollToItem(index)
+            // 옮기는 사이 앞의 글이 붙었으면 그 번호는 이제 다른 글이다. 목록을 다시 그린 뒤에 확인한다.
+            withFrameNanos { }
+            val now = index()
+            if (now >= 0 && now != index) listState.scrollToItem(now)
+        }
+    }
+
+    fun replyTo(bubble: ChatBubble) {
+        replyingTo = quoteOf(bubble)
+        // 입력 칸으로 옮기면 골라 둔 글도 풀린다.
+        runCatching { inputFocus.requestFocus() }
     }
 
     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
@@ -368,7 +396,7 @@ internal fun ChatScreen(
     fun showTask(task: TaskDto, at: Instant) {
         if (task.kind == "background") return
         chatTasks += task.id
-        if (sending && task.status in ENDED) endedWhileSending = task.id
+        if (task.status in ENDED) endedTasks += task.id
         // 답이 끝났으면 "승인 기록됨 · 도구 실행 결과는 별도 확인" 같은 안내는 할 일이 끝났다.
         if (task.status == "completed" || task.status == "failed") clearNotice()
         bubbles = when (task.status) {
@@ -491,9 +519,10 @@ internal fun ChatScreen(
         text: String,
         attachments: List<FileDto>,
         clientMessageId: String,
+        replyTo: String?,
     ) {
         sending = true
-        endedWhileSending = null
+        val session = sessions
         clearNotice()
         // 처음 보낸 글의 답이 이미 와 있을 때 다시 보내도 줄이 겹치지 않게 매번 새 이름을 쓴다. 화면을 다시 만들면
         // nextLocalId 는 처음부터 세므로 쓰지 않는다. 이름이 같으면 전에 가로로 민 표의 자리를 새 답이 이어받는다.
@@ -505,14 +534,14 @@ internal fun ChatScreen(
                 chat = openChat()
                 // 지난 글을 읽기 전에 보냈으면 이 채팅이 마지막으로 바뀐 때까지는 옛 글로 본다.
                 bubbles = bubbles.map { if (it.id == bubbleId) it.copy(sentAfter = it.sentAfter ?: chatChangedAt) else it }
-                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id })
-                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments), res.messageId)
+                val res = apiClient.sendMessage(text, chat, clientMessageId, attachments.map { it.id }, replyTo)
+                bubbles = keepSent(bubbles, ChatBubble(bubbleId, true, text, attachments = attachments, replyTo = replyTo), res.messageId)
                 // 서버가 발급한 사용자 메시지 id 로 맞춰야 히스토리 병합이 같은 메시지를 두 번 그리지 않는다.
-                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt))
+                bubbles = confirmSent(bubbles, bubbleId, res.messageId, serverTime(res.createdAt), res.taskId)
                 chatTasks += res.taskId
-                bubbles = bindLive(bubbles, attempt, res.taskId, uptime(), ended = endedWhileSending == res.taskId)
-                // 전에 접수된 글을 다시 보낸 것이면 그 답은 이미 끝났을 수 있다.
-                if (res.status != "queued") scope.launch { syncTasks() }
+                bubbles = bindLive(bubbles, attempt, res.taskId, uptime(), ended = res.taskId in endedTasks)
+                // 전에 접수된 글을 다시 보낸 것이거나 그사이 연결이 끊겼으면 그 답은 이미 끝났을 수 있다.
+                if (res.status != "queued" || sessions != session) scope.launch { syncTasks() }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 // A lost response is not proof the server missed the message. Never replay it here.
@@ -522,7 +551,7 @@ internal fun ChatScreen(
                     else -> ChatDeliveryIssue.Unconfirmed
                 }
                 bubbles = cancelLive(bubbles, attempt).map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
-                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments)
+                failedDraft = FailedChatDraft(text, issue, bubbleId, clientMessageId, attachments, replyTo)
             } finally {
                 sending = false
             }
@@ -533,14 +562,16 @@ internal fun ChatScreen(
         val text = input.trim()
         val attachments = drafts.mapNotNull { it.uploaded }
         if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
+        val quoted = replyingTo?.id
         input = ""
         drafts = emptyList()
+        replyingTo = null
         val bubbleId = "u-${nextLocalId++}"
         answerWhenSent = answerInProgress(bubbles)
-        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now()))
+        bubbles = addBubble(bubbles, newBubble(bubbleId, text, attachments, bubbles, serverClock.now(), quoted))
         followLatest = true
         followBeforeApproval = true
-        dispatchSend(bubbleId, text, attachments, newClientMessageId())
+        dispatchSend(bubbleId, text, attachments, newClientMessageId(), quoted)
     }
 
     /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
@@ -552,7 +583,7 @@ internal fun ChatScreen(
         bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
         followLatest = true
         followBeforeApproval = true
-        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId)
+        dispatchSend(draft.bubbleId, draft.text, draft.attachments, draft.clientMessageId, draft.replyTo)
     }
 
     SideEffect {
@@ -648,6 +679,7 @@ internal fun ChatScreen(
             when (event.type) {
                 "session.ready" -> {
                     online = true
+                    sessions++
                     connection = ConnectionStatus("실시간 연결됨 · 승인 확인 중…", ConnectionTone.Pending)
                     // 끊긴 사이 멈춘 답이 있으면 그 자리에 둔다. 아직 쓰는 중이면 이어서 온다.
                     bubbles = stopWriting(bubbles, bubbles.mapNotNull { it.createdAt }.maxOrNull())
@@ -704,6 +736,17 @@ internal fun ChatScreen(
                             }
                         }
                 }
+                "chat.merged" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ChatMergedData>(data) }
+                        .getOrNull()
+                        ?.let { d ->
+                            if (isCurrentConversation(conversationId, d.conversationId)) {
+                                taskEvents++
+                                endedTasks += d.taskId
+                                bubbles = mergeLive(bubbles, d.taskId, d.messageId, d.answeredBy)
+                            }
+                        }
+                }
                 "task.updated" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<TaskEventData>(data) }
                         .getOrNull()
@@ -711,6 +754,8 @@ internal fun ChatScreen(
                             if (isCurrentConversation(conversationId, d.task.conversationId)) {
                                 taskEvents++
                                 showTask(d.task, serverTime(event.ts) ?: Instant.now())
+                                // chat.merged 를 놓쳤어도 하던 답에 합쳐진 말인지는 저장된 글에 있다.
+                                if (endedWithoutAnswer(bubbles, d.task)) scope.launch { syncHistory() }
                             }
                         }
                 }
@@ -807,6 +852,13 @@ internal fun ChatScreen(
                                 if (it.rowKey == row.key) it.copy(live = it.live?.run { copy(open = !open) }) else it
                             }
                         },
+                        onView = {
+                            voiceInput.leave()
+                            viewing = it
+                        },
+                        quote = quotes[row.bubble.id],
+                        onOpenQuote = { goTo(it) },
+                        onReply = if (canReply(row.bubble)) ({ replyTo(row.bubble) }) else null,
                     ) { notice = it }
                 }
             }
@@ -842,6 +894,7 @@ internal fun ChatScreen(
             )
         }
 
+        replyingTo?.let { ReplyingLine(it, onCancel = { replyingTo = null }) }
         if (voiceInput.listening) {
             DictationBar(
                 level = voiceInput.level,
@@ -869,13 +922,18 @@ internal fun ChatScreen(
         )
     }
 
+    viewing?.let { file -> PictureScreen(file, files) { viewing = null } }
     HandoverScreen(handovers)
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null, voiceInput.listening) {
         if (handovers.opened != null) voiceInput.leave()
     }
     // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
-    LaunchedEffect(openTask) { if (openTask != null) handovers.close() }
+    LaunchedEffect(openTask) {
+        if (openTask == null) return@LaunchedEffect
+        handovers.close()
+        viewing = null
+    }
     LaunchedEffect(openHandover) {
         if (openHandover == null) return@LaunchedEffect
         handovers.open(openHandover)

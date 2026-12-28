@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -45,13 +46,16 @@ internal class PhoneNotifications(private val context: Context) {
             NoticeKind.Reminder -> REMINDER
             NoticeKind.Answer -> ANSWER
         }
-        // 승인과 직접 확인은 앱만 열려도 카드로 보이므로 묶지 않는다.
-        val group = channel.takeIf { notice.kind == NoticeKind.Reminder || notice.kind == NoticeKind.Answer }
+        val id = notice.approvalId ?: notice.handoverId ?: notice.id
+        // 승인과 직접 확인은 앱만 열려도 카드로 보이므로 묶지 않고 저마다 다른 그룹에 둔다.
+        // 그룹이 없는 알림이 둘이 되면 Android 16 이 스스로 묶으면서 둘째부터 소리와 배너를 없앤다.
+        val bundled = notice.kind == NoticeKind.Reminder || notice.kind == NoticeKind.Answer
         val text = replyPlainText(notice.text)
         val notification = base(channel, notice.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(notice.id, notice.taskId, notice.handoverId))
+            .setContentIntent(openApp(id, notice.taskId, notice.handoverId))
+            .addExtras(Bundle().apply { putString(EXTRA_TASK_ID, notice.taskId) })
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setCategory(
@@ -59,11 +63,11 @@ internal class PhoneNotifications(private val context: Context) {
                 else NotificationCompat.CATEGORY_MESSAGE,
             )
             .hideOnLockScreen(channel)
-            .setGroup(group)
+            .setGroup(if (bundled) channel else id)
             .apply { left?.let(::setTimeoutAfter) }
             .build()
-        manager.notify(notice.approvalId ?: notice.handoverId ?: notice.id, NOTICE_ID, notification)
-        if (group != null) manager.notify(group, BUNDLE_ID, bundle(group, notice.taskId))
+        manager.notify(id, NOTICE_ID, notification)
+        if (bundled) manager.notify(channel, BUNDLE_ID, bundle(channel, notice.taskId))
     }
 
     /**
@@ -88,6 +92,21 @@ internal class PhoneNotifications(private val context: Context) {
         manager.activeNotifications
             .filter { it.notification.channelId in setOf(APPROVAL, HANDOVER, ANSWER) }
             .forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    /**
+     * 앱이 열렸다. 예약 알림의 묶음이 이미 본 답을 다시 열지 않게, 남은 알림 가운데 가장 최근 답으로 바꾼다.
+     * [opened] 는 앱을 연 알림이나 묶음의 id 다. 시스템이 아직 치우지 않았을 수 있어 남은 것으로 세지 않는다.
+     */
+    fun renewBundle(opened: String?) {
+        val newest = manager.activeNotifications
+            .filter { it.id == NOTICE_ID && it.notification.channelId == REMINDER && it.tag != opened }
+            .maxByOrNull { it.postTime }
+        if (newest == null || opened == REMINDER) {
+            manager.cancel(REMINDER, BUNDLE_ID)
+        } else {
+            manager.notify(REMINDER, BUNDLE_ID, bundle(REMINDER, newest.notification.extras.getString(EXTRA_TASK_ID)))
+        }
     }
 
     /** 묶음을 따로 둔다. 답변 알림과 저절로 묶이면 묶음을 눌러도 그 답이 아니라 앱만 열린다. */
@@ -115,12 +134,14 @@ internal class PhoneNotifications(private val context: Context) {
         Intent(context, MainActivity::class.java)
             .setAction("com.openpickle.app.OPEN.$id")
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_NOTICE_ID, id)
             .putExtra(EXTRA_TASK_ID, taskId)
             .putExtra(EXTRA_HANDOVER_ID, handoverId),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     companion object {
+        const val EXTRA_NOTICE_ID = "notice_id"
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_HANDOVER_ID = "handover_id"
         const val CONNECTION_ID = 2001

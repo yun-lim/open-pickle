@@ -23,6 +23,14 @@ CONTENT_MAX_CHARS = 100_000
 made_files: ContextVar[list[s.FileInfo]] = ContextVar("made_files")
 
 
+def room_for_file() -> list[s.FileInfo]:
+    """이번 답에 붙일 파일의 목록. 더 붙일 수 없으면 알린다."""
+    made = made_files.get()
+    if len(made) >= s.MAX_MESSAGE_FILES:
+        raise ToolError(f"한 답에는 파일을 {s.MAX_MESSAGE_FILES}개까지만 붙일 수 있습니다")
+    return made
+
+
 def build_file_tools(
     store: Store, redact: Callable[[str], str], print_pdf: Callable[[str], Awaitable[bytes]]
 ) -> list[Tool]:
@@ -34,9 +42,7 @@ def build_file_tools(
             raise ToolError(f"content 는 {CONTENT_MAX_CHARS:,}자 이하여야 합니다")
         if redact(name + content) != name + content:
             raise ToolError("볼트에 있는 값은 파일에 넣을 수 없습니다")
-        made = made_files.get()
-        if len(made) >= s.MAX_MESSAGE_FILES:
-            raise ToolError(f"한 답에는 파일을 {s.MAX_MESSAGE_FILES}개까지만 붙일 수 있습니다")
+        made = room_for_file()
         try:
             file = await make_file(new_id("file"), name, content, print_pdf)
         except (FileRejected, BrowserToolError) as exc:
