@@ -83,8 +83,15 @@ def copying():
 
 
 def files():
-    ids = restart_with(dict(role="user", text="", task="t1", ago=9, files=["영수증.jpg"]), A("영수증을 읽었습니다. 합계는 32,000원입니다.", "t1", ago=8)); n = find("영수증.jpg"); hold(n); time.sleep(1); s = seen(); shot("25-file")
-    log("답장: 사진만 있는 글도 꾹 누르면 답장한다", "답장할 글: 영수증.jpg" in s, s); say("1300"); time.sleep(1); log("답장: 사진 글의 id 를 보낸다", got()[-1].get("reply_to_message_id") == ids[0], got()[-1])
+    photo, pdf, clip = "영수증.jpg", "계약서.pdf", "소개 영상.mp4"
+    ids = restart_with(dict(role="user", text="", task="t1", ago=9, files=[photo]), A("영수증을 읽었습니다. 합계는 32,000원입니다.", "t1", ago=8), dict(role="user", text="", task="t2", ago=7, files=[pdf]), A("계약서를 읽었습니다.", "t2", ago=6), A("영상을 만들었습니다.", "t3", ago=5, files=[clip]))
+    time.sleep(2); shot("25-files"); n = find(photo); log("사진: 받아서 보인다", n is not None and "받지 못했습니다" not in "".join(seen()), seen())
+    click(n); s = seen(); shot("25-large"); log("사진: 누르면 크게 보인다", "대화로 돌아가기" in s and "사진첩에 저장" in s and not any("답장할 글" in x for x in s), s); sh("input", "keyevent", "4"); time.sleep(1.5)
+    for k, (name, at_id, line) in enumerate([(photo, 0, photo), (pdf, 2, pdf), (clip, 4, "영상을 만들었습니다.")]):
+        hold(find(name)); time.sleep(1); s = seen(); shot(f"26-hold-{k}"); log(f"답장: 사진만 있는 글도 꾹 누르면 답장한다 ({name})", f"답장할 글: {line}" in s and "대화로 돌아가기" not in s, s)
+        say(f"130{k}"); time.sleep(1); log(f"답장: 사진 글의 id 를 보낸다 ({name})", got()[-1].get("reply_to_message_id") == ids[at_id], got()[-1])
+    ctl(files=False); ids = restart_with(dict(role="user", text="", task="t1", ago=9, files=[photo]), A("영수증을 읽었습니다.", "t1", ago=8)); n = find("사진을 받지 못했습니다"); hold(n); time.sleep(1); s = seen(); shot("27-hold-failed"); log("답장: 받지 못한 사진도 꾹 누르면 답장한다", f"답장할 글: {photo}" in s, s)
+    ctl(files=True); sh("input", "keyevent", "4"); time.sleep(1); tap("사진을 받지 못했습니다"); time.sleep(2); s = seen(); shot("28-again"); log("사진: 받지 못한 사진을 누르면 다시 받는다", f"사진 {photo}" in s and not any("받지 못했습니다" in x for x in s), s)
 
 
 def merging():

@@ -7,13 +7,15 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
-MSGS, GOT, TASKS, SOCKETS, S = [], [], {}, set(), dict(n=0, fail=0)
+MSGS, GOT, TASKS, SOCKETS, S = [], [], {}, set(), dict(n=0, fail=0, files=True)
+PHOTO = open("photo.jpg", "rb").read()
+KINDS = dict(jpg=("image", "image/jpeg"), pdf=("pdf", "application/pdf"), mp4=("video", "video/mp4"))
 now = lambda: D.datetime.now(D.timezone.utc)
 
 
 def add(role, text, task=None, reply_to=None, answered_by=None, ago=0, files=()):
     S["n"] += 1; m = dict(id=f"msg_{S['n']}", conversation_id="conv_main", role=role, text=text, task_id=task, created_at=(now() - D.timedelta(minutes=ago)).isoformat(),
-                          reply_to_message_id=reply_to, answered_by_task_id=answered_by, attachments=[dict(id=f"file_{i}", name=f, mime="image/jpeg", size=1, kind="image") for i, f in enumerate(files)])
+                          reply_to_message_id=reply_to, answered_by_task_id=answered_by, attachments=[dict(id=f"file_{S['n']}_{i}_{f[-3:]}", name=f, mime=KINDS[f[-3:]][1], size=len(PHOTO), kind=KINDS[f[-3:]][0]) for i, f in enumerate(files)])
     MSGS.append(m); return m
 async def emit(kind, **data):
     for ws in list(SOCKETS):
@@ -23,6 +25,7 @@ async def ctl(req: Request):
     b = await req.json(); out = []
     if b.get("clear"): MSGS.clear(); GOT.clear(); TASKS.clear()
     if "fail" in b: S["fail"] = b["fail"]
+    if "files" in b: S["files"] = b["files"]
     for m in b.get("add", []): out.append(add(**m)["id"])
     for m in MSGS:
         if m["id"] in b.get("set", {}): m.update(b["set"][m["id"]])
@@ -51,7 +54,7 @@ async def http(req: Request):
         await emit("chat.accepted", conversation_id="conv_main", task_id=task, message_id=m["id"], run_id="r", status="queued", created_at=m["created_at"])
         return JSONResponse(dict(message_id=m["id"], conversation_id="conv_main", run_id="r", task_id=task, status="queued", created_at=m["created_at"]), 202)
     if path.startswith("/tasks/"): t = TASKS.get(path[7:]); return JSONResponse(t or dict(error=dict(code="not_found", message="없음")), 200 if t else 404)
-    if path.startswith("/files/"): return Response(status_code=404)
+    if path.startswith("/files/"): return Response(PHOTO, media_type="image/jpeg") if S["files"] and path.endswith("_jpg") else Response(status_code=404)
     return JSONResponse(dict(items=[], next_cursor=None))
 async def ws(ws):
     await ws.accept(); SOCKETS.add(ws); await ws.send_text(json.dumps(dict(type="session.ready", ts=now().isoformat(), data={})))
