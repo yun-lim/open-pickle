@@ -53,7 +53,7 @@ private const val CLOSER = 2.5f
 
 /** 대화에서 누른 사진을 크게 보는 화면. 채팅 위를 모두 덮으므로 [waiting] 에 가려진 카드를 알리는 줄을 둔다. */
 @Composable
-internal fun PictureScreen(file: FileDto, files: AttachmentFiles, waiting: @Composable () -> Unit, onClose: () -> Unit) {
+internal fun PictureScreen(file: FileDto, files: AttachmentFiles, waiting: @Composable () -> Unit = {}, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val focus = LocalFocusManager.current
     LaunchedEffect(focus) { focus.clearFocus() }

@@ -33,7 +33,7 @@ import com.openpickle.app.ui.theme.LocalOpenPickleColors
 
 /** 붙인 영상의 원본을 열 수 없을 때, 비서에게 보낸 장면을 한 장씩 넘겨 보는 화면. 채팅 위를 모두 덮으므로 [waiting] 에 가려진 카드를 알리는 줄을 둔다. */
 @Composable
-internal fun ScenesScreen(file: FileDto, files: AttachmentFiles, waiting: @Composable () -> Unit, onClose: () -> Unit) {
+internal fun ScenesScreen(file: FileDto, files: AttachmentFiles, waiting: @Composable () -> Unit = {}, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val focus = LocalFocusManager.current
     LaunchedEffect(focus) { focus.clearFocus() }
