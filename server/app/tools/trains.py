@@ -33,6 +33,10 @@ NOT_KNOWN = (
 )
 # 코레일 시각표에는 가운데 역의 도착 시각이 없다.
 MIDWAY = "끝 역이 아닌 곳의 도착 시각은 그 역을 떠나는 시각이라 실제로는 몇 분 먼저 닿음"
+# rail.HOLIDAYS 는 일요일과 겹친 공휴일을 뺀다. 전철은 어차피 일요일 시각표지만 기차는 다를 수 있다.
+SUNDAY_HOLIDAYS = frozenset("2027-02-07 2027-06-06 2027-08-15 2027-10-03".split())
+FEASTS = {date(2027, 2, 7): "설", date(2027, 9, 15): "추석"}
+AROUND_FEAST = timedelta(days=3)
 # 도시 이름만 말하면 그 도시의 역을 모두 본다. 한 기차가 여러 역에 서면 앞에 적힌 역을 쓴다.
 CITIES = {
     "서울": "서울 용산 수서 청량리 영등포 상봉 왕십리 옥수",
@@ -116,6 +120,18 @@ def _is_kind(kind: str) -> Callable[[rail.Train], bool]:
     if kind == "SRT":
         return lambda train: train.kind.startswith("KTX") and "수서" in (train.first, train.last)
     return lambda train: kind in train.kind
+
+
+def _holiday_note(*days: date) -> str:
+    """공휴일이나 명절 앞뒤의 날이 있으면 먼저 전할 말. 이런 날 다니는 기차는 시각표마다 다르게 적혀 있다."""
+    parts = []
+    for day in days:
+        feast = next((name for middle, name in FEASTS.items() if abs(day - middle) <= AROUND_FEAST), "")
+        if feast:
+            parts.append(f"{day.month}월 {day.day}일은 {feast} 연휴 무렵")
+        elif day.isoformat() in rail.HOLIDAYS | SUNDAY_HOLIDAYS:
+            parts.append(f"{day.month}월 {day.day}일은 공휴일")
+    return f"{', '.join(parts)}이라 다니는 기차가 다를 수 있으니 예매에서 확인해야 합니다" if parts else ""
 
 
 def _fare(train: rail.Train) -> str:
@@ -222,7 +238,9 @@ def find_trains(
         gone, day = bool(trains), day + timedelta(days=1)
         trains, fits = on(day, lambda train: True)
         if not fits:
-            return refuse(f"{day - timedelta(days=1):%Y-%m-%d} 과 다음 날에 다니는 기차가 시각표에 없습니다")
+            before = day - timedelta(days=1)
+            unsure = _holiday_note(before, day)
+            return refuse(f"{before:%Y-%m-%d} 과 다음 날에 다니는 기차가 시각표에 없습니다" + f". {unsure}" * bool(unsure))
         notes.append(f"{leave:%m-%d %H:%M} 뒤에는 {'기차가 끝나' if gone else '다니는 기차가 없어'} 다음 날 첫차부터 보임")
         what, late = "다음 날", by is not None
 
@@ -260,8 +278,10 @@ def find_trains(
         next((start, made) for start, made in times.fare_dates.items() if train.kind.startswith(start))
         for train in shown if train.fare is not None
     )
+    holiday = _holiday_note(day, *([day + timedelta(days=1)] if asked_next else []))
     return {
         "supported": True,
+        **({"holiday_note": holiday} if holiday else {}),
         "date": f"{day:%Y-%m-%d}({WEEK[day.weekday()]})",
         **({"note": ". ".join(notes)} if notes else {}),
         **merged,
@@ -327,6 +347,7 @@ def build_train_tool(*, now: Callable[[], datetime] | None = None) -> Tool:
                 "둘 다 말한다. trains 는 일부라 거기서 막차를 고르지 않는다. 시각과 요금은 결과에 있는 "
                 "것만 적고, '미확인' 은 모른다고 적는다. 빈자리, 지연, 임시열차를 물으면 모른다고 말하고, 확인과 예매는 "
                 "book_url 을 눌러 하라고 한다. 그것을 알아보려고 웹에서 찾거나 그 링크와 코레일 사이트를 열지 않는다. "
+                "holiday_note 가 있으면 답의 첫 문장에 그 말을 꼭 적는다. "
                 "srt_note 가 있으면 그 말을 날짜와 함께 먼저 전한다. note 는 빠뜨리지 않고 전한다. 물은 종류가 끝나 다른 "
                 "종류를 보이면 그날 남은 그 기차를 떠나는 역과 함께 먼저 말하고, 기차가 끝났다고 하지 않는다. reason 에 "
                 "비슷한 역이 있으면 사용자가 말한 곳인지 되묻는다. 집이나 가게에서 떠나는 길 전체는 directions 로 찾는다."

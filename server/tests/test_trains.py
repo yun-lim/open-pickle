@@ -8,7 +8,7 @@ import gzip
 import importlib.util
 import json
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import openpyxl
@@ -18,7 +18,7 @@ from app.config import Settings
 from app.main import create_app
 from app.tools import rail
 from app.tools.registry import ToolError
-from app.tools.trains import build_train_tool, find_stations, find_trains
+from app.tools.trains import FEASTS, SUNDAY_HOLIDAYS, build_train_tool, find_stations, find_trains
 
 NAMES = ["서울", "수서", "서대구", "동대구", "부산", "강릉", "청량리", "광주송정"]
 MONDAY = datetime(2027, 1, 18)
@@ -195,6 +195,41 @@ def test_when_the_asked_kind_is_over_the_other_trains_left_that_day_come_first(t
     assert numbers(over) == ["KTX 333"] and "asked_kind_next_day" not in over
 
 
+@pytest.mark.parametrize(
+    ("day", "why"),
+    [
+        ("2027-01-01", "1월 1일은 공휴일"),
+        ("2027-02-09", "2월 9일은 설 연휴 무렵"),  # 대체 공휴일
+        ("2027-02-07", "2월 7일은 설 연휴 무렵"),
+        ("2027-02-04", "2월 4일은 설 연휴 무렵"),
+        ("2027-09-17", "9월 17일은 추석 연휴 무렵"),
+        ("2027-08-15", "8월 15일은 공휴일"),  # 일요일과 겹친 공휴일
+        ("2027-07-19", "7월 19일은 공휴일"),
+        ("2026-12-31", ""),
+        ("2027-02-03", ""),
+        ("2027-08-22", ""),
+    ],
+)
+def test_a_holiday_is_told_on_the_first_line(times, day, why):
+    result = ask(day=datetime.fromisoformat(day))
+    if why:
+        assert list(result)[:2] == ["supported", "holiday_note"]
+        assert result["holiday_note"] == f"{why}이라 다니는 기차가 다를 수 있으니 예매에서 확인해야 합니다"
+    else:
+        assert "holiday_note" not in result
+
+
+def test_the_holiday_is_of_the_day_the_shown_trains_run(times):
+    eve = datetime(2026, 12, 31)
+    # 자정을 넘겨 떠나는 기차는 앞날의 것이고, 막차가 끝나 보이는 다음 날 기차는 공휴일의 것이다.
+    assert "holiday_note" not in ask("동대구", "부산", now="00:10", day=eve + timedelta(days=1))
+    assert ask(now="23:30", day=eve)["holiday_note"].startswith("1월 1일은 공휴일")
+    # 바란 종류의 다음 날 첫차도 공휴일의 것이다.
+    left = ask(kind="SRT", now="22:30", day=eve)
+    assert left["date"].startswith("2026-12-31") and "asked_kind_next_day" in left
+    assert left["holiday_note"].startswith("1월 1일은 공휴일")
+
+
 def test_another_kind_is_shown_when_the_asked_one_cannot_make_it(times):
     result = ask(kind="무궁화", by="13:00")
     assert result["note"] == "무궁화 기차로는 13:00 까지 닿지 못해 다른 기차를 보임(떠나는 역: 서울역, 수서역)"
@@ -272,6 +307,16 @@ def test_the_server_offers_the_tool():
 
 
 # --- 서버에 든 시각표 ---
+
+
+def test_every_holiday_of_the_timetable_is_told():
+    until = datetime.strptime(rail._times().trains_until, "%Y%m%d").date()
+    assert until <= rail.HOLIDAYS_UNTIL and all(date.fromisoformat(day).weekday() == 6 for day in SUNDAY_HOLIDAYS)
+    for middle in FEASTS:
+        assert {(middle + timedelta(days=step)).isoformat() for step in (-1, 0, 1)} <= rail.HOLIDAYS | SUNDAY_HOLIDAYS
+    for day in filter(lambda day: date.fromisoformat(day) <= until, rail.HOLIDAYS | SUNDAY_HOLIDAYS):
+        result = find_trains("서울", "부산", now=datetime.fromisoformat(f"{day}T09:00"))
+        assert "예매에서 확인" in result["holiday_note"], day
 
 
 def test_the_file_has_a_number_for_every_train_and_a_fare_for_every_ktx():
