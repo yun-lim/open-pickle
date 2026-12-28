@@ -6,22 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  deps:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false, fetch-depth: 0}
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with: {distribution: temurin, java-version: '17'}
-      - run: |
-          git checkout -q "$(cat unit/REF)" -- android && cd android
-          for _ in $(seq 12); do bash ./gradlew --no-daemon -q :app:robolectricAndroid && break; sleep 45; done
-          ls -la app/build/robolectric-android
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: robolectric-android, path: android/app/build/robolectric-android, retention-days: 1}
   unit:
-    needs: deps
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy: {fail-fast: false, matrix: {what: [as-is, repeat, bind, single, session, merged, missed, jump]}}
@@ -32,8 +17,13 @@ jobs:
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17'}
       - run: git rm -rq android && git checkout -q "$(cat unit/REF)" -- android && if [ -s unit/fix.patch ]; then git apply unit/fix.patch; fi
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: {name: robolectric-android, path: android/app/build/robolectric-android}
+      - name: Get the Android jars from the mirror, since Maven Central limits some runners
+        run: |
+          mkdir -p android/app/build/robolectric-android && cd android/app/build/robolectric-android
+          for v in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
+            curl -sSf --retry 5 -O "https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented/$v/android-all-instrumented-$v.jar"
+          done
+          printf '%s  %s\n' 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701 android-all-instrumented-14-robolectric-10818077-i7.jar 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f android-all-instrumented-15-robolectric-12650502-i7.jar | sha256sum -c
       - env: {WHAT: '${{ matrix.what }}'}
         run: |
           python3 unit/mutate.py "$WHAT"
