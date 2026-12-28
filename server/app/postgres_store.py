@@ -40,6 +40,8 @@ from .vault import VaultRecord
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
 
 _FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
+# 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
+_FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
 
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
@@ -840,12 +842,14 @@ class PostgresStore:
         )
 
     async def get_file(self, file_id: str) -> FileRecord | None:
-        row = await self.pool.fetchrow("SELECT * FROM files WHERE id = $1", file_id)
+        row = await self.pool.fetchrow(f"SELECT {_FILE_RECORD} FROM files WHERE id = $1", file_id)
         return FileRecord(**row) if row is not None else None
 
     async def list_message_files(self, message_id: str) -> list[FileRecord]:
         rows = await self.pool.fetch(
-            "SELECT * FROM files WHERE message_id = $1 ORDER BY position, created_at, id", message_id
+            f"SELECT {_FILE_RECORD} FROM files WHERE message_id = $1"
+            " ORDER BY position, created_at, id",
+            message_id,
         )
         return [FileRecord(**row) for row in rows]
 

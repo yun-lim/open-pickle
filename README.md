@@ -211,7 +211,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 180초, 300000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3) |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 기본 300. 만료 시 기본 거절 |
-| `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 900초, 1500000토큰)과 함께 실행할 개수(기본 2) |
+| `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 1800초, 4000000토큰)과 함께 실행할 개수(기본 2) |
 | `OPEN_PICKLE_AWS_ACCESS_KEY_ID` / `OPEN_PICKLE_AWS_SECRET_ACCESS_KEY` / `OPEN_PICKLE_IMAGE_BUCKET` | 그림 만들기에 쓸 AWS 키와 S3 버킷. 셋을 함께 정하고, 비우면 그림 툴이 없다. 값은 [`deploy/aws/setup.sh`](deploy/aws/README.md) 가 만든다. 흔한 이름 `AWS_ACCESS_KEY_ID` 는 읽지 않는다 |
 | `OPEN_PICKLE_IMAGE_MODEL` / `_STEPS` | AWS 에 올린 그림 모델(기본 `black-forest-labs/FLUX.2-klein-4B`)과 그림 하나를 다듬는 횟수(기본 4, `0` 이면 모델의 기본값) |
 | `OPEN_PICKLE_IMAGE_DAILY_COUNT` / `_DAILY_MINUTES` | 하루(한국 시각)에 그릴 장수(기본 20)와 그림 서버(GPU)를 켜 둘 시간(기본 120분) |
