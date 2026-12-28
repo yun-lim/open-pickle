@@ -9,6 +9,7 @@ from webfiles import webfiles
 from resend import resend
 from steady import steady
 from clip import clip
+from rules import rules
 from waits import waits, answers
 from stopping import stopping, jobs, midway
 from papers import papers

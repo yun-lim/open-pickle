@@ -58,6 +58,22 @@ class H(BaseHTTPRequestHandler):
         # 걸음 <이름>: 짧은 이름과 긴 이름의 툴을 번갈아 여섯 번 쓴다. 맡긴 일에서는 [일] 걸음 <이름>
         if re.match(r"(\[일\] )?걸음 ", asked):
             return call("test_long" if len(heard) % 2 else "test_short", {}) if len(heard) < 6 else done(f"여기까지입니다: {asked.split()[-1]}")
+        # 규칙(#219). 저장해도 되는지 서버가 따로 물을 때의 답. '말로 답한다' 끼리는 함께 지킬 수 없고, 대신 로그인하는 것은 막는다.
+        if asked.startswith("[새 규칙] "):
+            whole = str(body["messages"][-1]["content"]); print(json.dumps({"judge": whole}, ensure_ascii=False), flush=True)
+            both = [int(n) for n, r in re.findall(r"(?m)^(\d+)\. (.+)$", whole) if r.endswith("말로 답한다") and asked.endswith("말로 답한다")]
+            return done(json.dumps({"승인": "지킴", "볼트": "지킴", "사실": "지킴", "안전": "어김" if "log in" in asked else "지킴", "own": True, "kind": "방식", "adds": False, "clashes": both}, ensure_ascii=False))
+        # 앞으로 이렇게 해 줘|규칙, 이렇게 해 줘|규칙(카드로 묻는다), 앞으로 바꿔 줘|규칙 id|규칙
+        if re.match(r"(앞으로 )?이렇게 해 줘\||앞으로 바꿔 줘\|", asked):
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); parts = asked.split("|")
+            if not heard: return call("rule_save", {"instruction": parts[-1], "quote": asked, **({"replaces": [parts[1]]} if len(parts) > 2 else {})})
+            return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
+        if asked == "방금 지운 규칙 되돌려 줘":
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)
+            return done("되돌렸습니다.") if heard else call("rule_change", {"rule_id": "last", "action": "undo"})
+        if asked == "지금 지킬 규칙":
+            block = re.search(r"\[사용자가 정한 답하는 방식\]\n(.*?)\n\[/사용자가", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system"), re.S)
+            return done("지키는 규칙: " + (" / ".join(re.findall(r"(?m)^- rule_\w+ \([^)]*\): (.+)$", block[1])) if block else "없음"))
         # 개선 요청: 고쳐 줘|종류|제목|내용
         if asked.startswith("고쳐 줘|"):
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); _, kind, title, text = asked.split("|")

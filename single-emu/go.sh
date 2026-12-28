@@ -11,6 +11,8 @@ U=android/app/src/main/java/com/openpickle/app/ui
 has() { git grep -q "$1" "$F" -- "$2" && ALL="$ALL $3"; true; }
 has settle_unsure server/app/settling.py unsure; has IMPROVE server/app/improvements.py improve; has PageFiles server/app/tools/browser_files.py webfiles; has SEND_AGAIN server/app/tools/browser_handover.py resend
 has DoneSteps $U/LiveBubble.kt steady; has 'uploads.remove' $U/ChatScreen.kt clip
+# 규칙은 서버와 화면이 다른 PR 이라 둘 다 든 커밋에서만 돌린다.
+git cat-file -e "$F:server/app/tools/rules.py" 2>/dev/null && git cat-file -e "$F:$U/RuleSheet.kt" 2>/dev/null && ALL="$ALL rules"
 ONE=""; TWO=""
 for g in ${*:-$ALL $JOINED}; do case " $ALL " in *" $g "*) ONE="$ONE $g"; continue ;; esac; case " $JOINED " in *" $g "*) TWO="$TWO $g" ;; *) echo "없는 묶음: $g"; exit 1 ;; esac; done
 # BRANCH=1 이면 아직 main 에 없는 PR 브랜치에서 적은 묶음만 돌린다.

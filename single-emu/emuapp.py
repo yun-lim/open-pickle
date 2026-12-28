@@ -69,6 +69,7 @@ class Hold:
         if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
         if path.endswith("/settle"): return "settle"
+        if path.startswith("/api/v1/rules/"): return "rule"
         if path == "/api/v1/files/video": return "video"
         if path == "/api/v1/memories" and scope["method"] == "POST": return "memory"
         if path.endswith("/messages") and scope["method"] == "GET": return "older" if b"cursor=" in scope["query_string"] else "latest"

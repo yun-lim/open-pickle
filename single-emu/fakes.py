@@ -65,6 +65,13 @@ async def improve(req: Request):
     return {"sent": list(SENT)}
 
 
+@app.post("/_rules")
+async def rules(req: Request):
+    """규칙을 확인 없이 넣는다."""
+    for text in (await req.json())["items"]: await rt.rules.save({"instruction": text, "quote": text})
+    return {}
+
+
 @app.post("/_dialog")
 async def dialog():
     """넘긴 화면에 그려진 창의 글. 폰에서는 그림이라 글로 읽히지 않는다."""
