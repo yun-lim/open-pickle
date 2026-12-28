@@ -47,6 +47,8 @@ SUPPORTED = (
     "사진(JPEG, PNG, WebP), PDF, 워드(docx), 엑셀(xlsx), 파워포인트(pptx), 한글(hwp, hwpx), "
     "텍스트(txt, md, csv, json)만 올릴 수 있습니다"
 )
+# 답에 붙인 웹 화면 사진(browser_photo)에는 모델에 보일 그림을 두지 않는다.
+ONLY_FOR_USER = "사용자에게만 보이는 사진이라"
 KIND_LABELS = {"image": "사진", "pdf": "PDF", "text": "글", "video": "영상"}
 TEXT_MIMES = {".md": "text/markdown", ".csv": "text/csv", ".json": "application/json"}
 # 문서는 kind 를 text 로 저장하고 mime 으로만 가른다. 옛 서버와 옛 앱도 글로 읽는다.

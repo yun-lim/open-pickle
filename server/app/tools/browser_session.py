@@ -302,6 +302,8 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
+    # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름과 유효기간도 사진에서는 가린다(browser_photo).
+    vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
     # 칸마다 비서가 마지막에 적거나 고른 글(_bare). 여럿을 기억하면 한 칸에 차례로 적어 다른 칸의 값을 짐작해 맞힌다.
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
@@ -349,17 +351,17 @@ class Session:
             text = element.key[-1] if step.action == "click" else step.text
             self.wrote[element.key] = _bare(text)
 
-    def knows(self, element: Element, value: str) -> bool:
+    def knows(self, key: tuple[str, ...], alone: bool, value: str) -> bool:
         """지금 값이 비서가 이미 아는 글인지.
 
         번호는 바로 그 칸에 적은 것만 친다. 다른 칸에 적은 1 이나 08 과 견주어 인증번호나 유효기간을 알아낼 수 있다.
         """
         text = _bare(value)
-        if element.key in self.from_vault:
+        if key in self.from_vault:
             return False
         if WORD.search(text):
             return text in self.wrote.values()
-        return element.alone and self.wrote.get(element.key) == text
+        return alone and self.wrote.get(key) == text
 
     def arrive(self, document: tuple[Any, Any], elements: list[Element]) -> None:
         """비서가 누르거나 적은 뒤에 생긴 요소에 몇 번째 뒤인지(since) 적는다.
@@ -463,6 +465,10 @@ def _element_name(
     return f"{name} ({frame_host})" if frame_index and frame_host else name
 
 
+def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
+    return _host(frame.url), info["kind"], info["id"], info["name"]
+
+
 def _in_order(elements: list[Element]) -> list[Element]:
     """늦게 생긴 것을 칸과 버튼부터 앞에 두고 나머지는 페이지에 적힌 차례로 둔다.
 
@@ -481,6 +487,19 @@ def _in_order(elements: list[Element]) -> list[Element]:
 def _bare(text: str) -> str:
     """전화번호에 줄표를 넣는 칸처럼 사이트가 모양만 바꾼 글을 같게 본다."""
     return re.sub(r"[\W_]+", "", text).lower() or text.strip()
+
+
+def is_private(
+    session: Session, key: tuple[str, ...], alone: bool, info: dict[str, Any]
+) -> bool:
+    """칸에 지금 들어 있는 값을 모델에 알리거나 사진에 남기면 안 되는지."""
+    value = info["value"]
+    return bool(
+        info["masked"]
+        or ((session.lent or session.from_vault) and not session.knows(key, alone, value))
+        or SECRET_FIELD.search(_words(info["about"]))
+        or len(re.sub(r"\D", "", DATE.sub("", value))) >= LONG_NUMBER_DIGITS
+    )
 
 
 class BrowserSessions:
@@ -558,6 +577,14 @@ class BrowserSessions:
             if session.handed_over:
                 raise ToolError(HANDED_OVER)
             yield
+
+    @asynccontextmanager
+    async def using(self) -> AsyncIterator[Session]:
+        """이 대화의 세션을 비서가 쓴다. 그동안 다른 툴은 기다린다."""
+        key, session = self._current()
+        async with self._hold(session):
+            self._touch(key, session)
+            yield session
 
     @asynccontextmanager
     async def lend(self) -> AsyncIterator[Session]:
@@ -826,9 +853,7 @@ class BrowserSessions:
         find = arguments.get("find") or ""
         if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
             raise ToolError(f"find 에는 찾을 이름을 {MAX_FIND_CHARS}자까지 적습니다")
-        key, session = self._current()
-        async with self._hold(session):
-            self._touch(key, session)
+        async with self.using() as session:
             return await self._read(session, find)
 
     async def _settle(self, session: Session) -> None:
@@ -906,7 +931,7 @@ class BrowserSessions:
                     form=(index, info["form"]),
                     search=info["search"],
                     locked=info["locked"],
-                    key=(_host(frame.url), info["kind"], info["id"], info["name"]),
+                    key=element_key(frame, info),
                 )
                 visible[element] = info
         session.stopped_by = await find_human_check(page)
@@ -991,16 +1016,10 @@ class BrowserSessions:
         """칸에 지금 들어 있는 값. 비밀번호나 카드 칸, 사용자나 볼트가 넣었을 수 있는 값은 찼는지만 알린다."""
         if not info["filled"]:
             return " (비어 있음)"
-        value = info["value"]
-        if (
-            info["masked"]
-            or ((session.lent or session.from_vault) and not session.knows(element, value))
-            or SECRET_FIELD.search(_words(info["about"]))
-            or len(re.sub(r"\D", "", DATE.sub("", value))) >= LONG_NUMBER_DIGITS
-        ):
+        if is_private(session, element.key, element.alone, info):
             return " (채워져 있음, 값은 숨김)"
         # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
-        value = " ".join(self._vault.redact(session.hide(value)).split())
+        value = " ".join(self._vault.redact(session.hide(info["value"])).split())
         return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---
@@ -1139,7 +1158,7 @@ class BrowserSessions:
                 try:
                     # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
                     session.did(step, element)
-                    await self._prepare(step, element)
+                    await self._prepare(session, step, element)
                     if step.action in ("click", "enter") and not (approved or is_link):
                         await element.handle.evaluate(SAME_WINDOW_JS)
                 except ToolError:
@@ -1199,7 +1218,7 @@ class BrowserSessions:
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
 
-    async def _prepare(self, step: Step, element: Element) -> None:
+    async def _prepare(self, session: Session, step: Step, element: Element) -> None:
         handle = element.handle
         if step.action == "fill":
             await handle.fill(step.text, timeout=STEP_TIMEOUT_MS)
@@ -1210,6 +1229,7 @@ class BrowserSessions:
         elif step.action == "fill_vault":
 
             async def write(value: str) -> None:
+                session.vault_values.append((step.field, value))
                 if element.kind == "select":
                     await handle.select_option(value, timeout=STEP_TIMEOUT_MS)
                 else:
