@@ -99,39 +99,33 @@ _ACTS_ENGLISH = re.compile(
     r"|(?:book|reserve|order|buy|cancel|schedule|delete)\s+(?:a|an|the|my|it|that|this|\d)\b)",
     re.IGNORECASE,
 )
-# 정한 때가 되어 도는 실행에서는 지금 알리라는 말이다.
-_ACTS_LATER = re.compile(
-    rf"깨워{_DO}|(?:뒤|후|\d시(?:\s?\d+분|\s?반)?)에\s+(?:(?:{_WORD}){{0,3}}?\S{{1,30}}라고\s+)?(?:다시\s+)?(?:알려|말해){_DO}"
-    r"|\b(?:remind|wake)\s+me\b"
-)
-_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’")
+QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’")
 _OFFERED = re.compile(
     r"(?:보낼|넣을|(?:예약|등록|추가|주문|결제|구매|신청|취소|삭제|변경|전송)할"
     r"|(?:보내|넣어|(?:예약|등록|추가|주문|신청|취소)해)\s?(?:드릴|줄|둘))까요?\s?[?？]"
     r"|\b(?:shall|should) i (?:send|book|add|order|cancel)\b",
     re.IGNORECASE,
 )
-_YES = re.compile(
+YES = re.compile(
     r"\W*(?:응|어|네|넵|예|그래|좋아|ㅇㅇ|ㅇㅋ|오케이|그렇게|부탁|진행|ok|okay|yes|yep|sure|go ahead|please)\b[^\n]{0,15}",
     re.IGNORECASE,
 )
 
 
-def asks_to_act(said: str, before: str = "", answered: str = "", *, on_time: bool = False) -> bool:
+def asks_to_act(said: str, before: str = "", answered: str = "") -> bool:
     """보내거나 예약하거나 등록하는 것처럼 바깥을 바꾸는 일을 시켰는지. 글을 고치거나 알려 달라는 말은 아니다.
 
     before 와 answered 는 바로 앞에 나눈 말이다. "메일 보내 줘" 에 "뭐라고 쓸까요?" 라고 물었으면 이번 말도 그 일을 시키는
-    말이다. on_time 은 정한 때가 되어 저절로 도는 실행인지이다.
+    말이다. 때를 정한 알림은 timed.asks_to_set 으로 본다.
     """
-    if _is_order(said, on_time) or _YES.fullmatch(said.strip()) and _OFFERED.search(answered):
+    if _is_order(said) or YES.fullmatch(said.strip()) and _OFFERED.search(answered):
         return True
-    return re.search(r"[?？]", answered) is not None and _is_order(before, on_time)
+    return re.search(r"[?？]", answered) is not None and _is_order(before)
 
 
-def _is_order(said: str, on_time: bool) -> bool:
-    said = _QUOTED.sub(" ", said)
-    kinds = (_ACTS, _ACTS_ENGLISH) if on_time else (_ACTS, _ACTS_ENGLISH, _ACTS_LATER)
-    return any(kind.search(said) for kind in kinds)
+def _is_order(said: str) -> bool:
+    said = QUOTED.sub(" ", said)
+    return any(kind.search(said) for kind in (_ACTS, _ACTS_ENGLISH))
 
 
 _LANGUAGE = r"(?:영어|한국어|한글|일본어|일어|중국어|스페인어|프랑스어|불어|독일어|반말|존댓말)"
@@ -160,13 +154,28 @@ _ONLY_DONE = re.compile(
 )
 _SENTENCE = re.compile(r"[^.!?？\n]+[.!?？]*")
 # "더 필요한 거 있어?", "Anything else?" 는 다 했다는 말 뒤에도 붙는다.
-_ANYTHING_ELSE = re.compile(r"(?:더|또|다른)\s.{0,30}(?:[?？]|말|알려)|\belse\b", re.IGNORECASE)
+ANYTHING_ELSE = re.compile(r"(?:더|또|다른)\s.{0,30}(?:[?？]|말|알려)|\belse\b", re.IGNORECASE)
+# "잊지 않고 알려드림", "No problem" 은 하지 않았다는 말이 아니다.
+_SURELY = re.compile(
+    r"(?:잊|잊어버리|까먹|놓치|늦|빠뜨리|빼먹|빠지|밀리|거르)지\s?않\S*|(?:빠짐|틀림|어김|변함|문제|걱정|염려|차질|예외|실수|필요)\s?없\S*"
+    r"|\bno (?:problem|worries|need)\b|\bnot a problem\b|\bdon['’]t worry\b|\b(?:won['’]t|don['’]t|never) (?:miss|forget)\b",
+    re.IGNORECASE,
+)
+# "바꾸고 싶으면 말해 줘", "Let me know if you want to change it", "좋지?" 는 다 했다는 말 뒤에 붙는다.
+_AFTERWARDS = re.compile(
+    r"(?:바꾸|끄|멈추|그만|중단|취소|변경|수정|조정|고치|불편|필요|원)\S{0,4}(?:\s\S{1,4})?면\s(?:언제든지?\s|바로\s|그때\s)?(?:말|알려|얘기|불러)"
+    r"|언제든지?\s(?:말|알려|얘기)|^\W*(?:됐|좋|괜찮|알겠|오케이|ok(?:ay)?)\S{0,2}\s?[?？]"
+    r"|\blet me know (?:if|whenever)\b.*\b(?:change|stop|adjust|cancel|different|anything|another|off)\b",
+    re.IGNORECASE,
+)
 # 하지 못했거나, 아직이거나, 사용자에게 묻거나 맡기는 말
+_YOU_DO = r"\s?(?:줘|주(?:[세시면라실십]))"
 _SAYS_NOT = re.compile(
-    r"못|않|없|아직|실패|어렵|불가|필요|기다|승인|카드|연결|직접\s\S{0,10}(?:줘|주|야)|눌러|골라|정해|모르|(?<![가-힣])안\s?(?:보|되|돼|됐|했|넣)"
-    r"|(?:알려|말해|적어|확인해|보여|말씀해)\s?(?:줘|주)|(?<=[가-힣])\s?[?？]|까요"
-    r"|\b(?:can(?:['’]t|not)|\w+n['’]t|not|unable|no|failed|which|what|when|where|who|how|need|please|would you|do you"
-    r"|shall i|should i|approv\w+|let me know)\b",
+    rf"(?<![잘연])못|않|없|아직|실패|어렵|불가|필요(?!한\s)|기다|승인|카드(?:를|가|에서)?\s?(?:눌|확인|떴|떠|띄|올라)|연결(?:해{_YOU_DO}|하[면세시고려]|되면|돼야)"
+    rf"|직접\s\S{{0,10}}(?:줘|주(?!겠|기로)|야)|눌러|(?:골라|정해|로그인해|알려|말해|적어|확인해|보여|말씀해){_YOU_DO}|모르겠|몰라|이미\s찼"
+    r"|(?<![가-힣])안\s?(?:보|되|돼|됐|했|넣)|(?<=[가-힣])\s?[?？]|까요"
+    r"|\b(?:can(?:['’]t|not)|\w+n['’]t|not|unable|no|failed|need|please|tell me|approv\w+|let me know)\b"
+    r"|\b(?:which|what|when|where|who|how|would you|do you|shall i|should i)\b.*\?",
     re.IGNORECASE,
 )
 
@@ -180,5 +189,5 @@ def leaves_unsaid(answer: str, ordered: bool) -> bool:
     text = _NOT_WORDS.sub(" ", answer).strip()
     if not text or not ordered:
         return len(text) <= ONLY_DONE_MAX_CHARS and _ONLY_DONE.fullmatch(text) is not None
-    sentences = (x for x in _SENTENCE.findall(text) if not _ANYTHING_ELSE.search(x))
+    sentences = (_SURELY.sub(" ", x) for x in _SENTENCE.findall(text) if not (ANYTHING_ELSE.search(x) or _AFTERWARDS.search(x)))
     return not any(_SAYS_NOT.search(x) for x in sentences)

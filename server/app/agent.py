@@ -60,6 +60,7 @@ from .router import (
 )
 from .schemas import RiskLevel
 from .speech import asks_for_words, asks_to_act
+from .timed import asks_to_set
 from .tools.addresses import KnownAddresses
 from .tools.registry import (
     Tool,
@@ -127,6 +128,12 @@ WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
+# 때를 정한 알림이나 되풀이되는 일을 맡는 툴. 규칙이나 기억만 저장하면 때가 되어도 아무 일이 없다.
+ALERT_TOOLS = (
+    *("create_schedule", "update_schedule", "disable_schedule", START_JOB),
+    *("calendar_create_event", "calendar_update_event", "calendar_delete_event", "tasks_add", "tasks_update", "tasks_delete"),
+)
+_ALERT_RECORD = re.compile(rf"^- (?:{'|'.join(ALERT_TOOLS)}): \{{", re.MULTILINE)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -485,13 +492,26 @@ async def _run_tool(
             clock.reschedule(deadline + loop.time() - began)
 
 
-def wants_action(said: str, before: list[dict[str, Any]], on_time: bool) -> bool:
+def wants_action(said: str, before: list[dict[str, Any]]) -> bool:
     """이번 말이나, 비서가 되물은 바로 앞의 말에서 바깥을 바꾸는 일을 시켰는지 (asks_to_act)."""
+    return asks_to_act(said, *_own_words(_last_talk(before)))
+
+
+def wants_alert(said: str, before: list[dict[str, Any]]) -> bool:
+    """이번 말이나, 비서가 되물은 바로 앞의 말에서 때를 정한 알림이나 되풀이되는 일을 시켰는지 (asks_to_set)."""
+    talk = _last_talk(before)
+    # 앞 답에서 이미 예약했으면 그 뒤의 "고마워", "응" 은 다시 시키는 말이 아니다.
+    return asks_to_set(said, *([] if any(_ALERT_RECORD.search(words) for words in talk) else _own_words(talk)))
+
+
+def _last_talk(before: list[dict[str, Any]]) -> list[str]:
+    """바로 앞에 나눈 사용자의 말과 비서의 답. 그런 짝이 없으면 비운다."""
     talk = [m for m in before if m["role"] in ("user", "assistant")][-2:]
-    if [m["role"] for m in talk] != ["user", "assistant"]:
-        return asks_to_act(said, on_time=on_time)
-    own = [re.split(rf"{re.escape(FILES_HEADER)}|{re.escape(TOOL_HISTORY_HEADER)}", _text_of(m["content"]))[0] for m in talk]
-    return asks_to_act(said, *own, on_time=on_time)
+    return [_text_of(m["content"]) for m in talk] if [m["role"] for m in talk] == ["user", "assistant"] else []
+
+
+def _own_words(talk: list[str]) -> list[str]:
+    return [re.split(rf"{re.escape(FILES_HEADER)}|{re.escape(TOOL_HISTORY_HEADER)}", words)[0] for words in talk]
 
 
 def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
@@ -558,6 +578,7 @@ async def run_agent(
     wants_file: bool = False,
     asks_file: bool = False,
     ordered: bool = False,
+    timed: bool = False,
     on_more: Callable[[bool], Awaitable[More | None]] | None = None,
     resumed: EarlierWork | None = None,
     quick: bool = False,
@@ -671,7 +692,8 @@ async def run_agent(
 
     def doubts_about(answer: str) -> Doubts:
         # "앞으로 짧게 답해 줘. 그리고 메일 보내 줘" 에 규칙만 저장하고 보냈다고 할 수 있다.
-        only_rules = ordered and bool(changed) and changed.issubset(RULE_TOOLS)
+        alert_left = timed and not denied and changed.isdisjoint(ALERT_TOOLS)
+        only_rules = ordered and not alert_left and bool(changed) and changed.issubset(RULE_TOOLS)
         return find_doubts(
             answer,
             bool(changed) and not only_rules,
@@ -689,7 +711,8 @@ async def run_agent(
             ordered=ordered and not denied and (not pictured or photo_goes_elsewhere(asked))
             if RULES_HEADER in context or RULE_SAVE in changed
             else None,
-            about_words=not ordered and asks_for_words(asked),
+            about_words=not (ordered or timed) and asks_for_words(asked),
+            alert_left=alert_left,
         )
 
     async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
@@ -748,7 +771,7 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, asks_file, ordered, read_untrusted, pictures, quick
+        nonlocal asked, asks_file, ordered, timed, read_untrusted, pictures, quick
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -770,6 +793,7 @@ async def run_agent(
                 asks_file = False
             asks_file = asks_file or asks_as_file(more.text)
             ordered = ordered or asks_to_act(more.text)
+            timed = timed or asks_to_set(more.text)
             # 앞서 승인하지 않은 일도 이번 말로 다시 시킬 수 있다.
             denied.clear()
         return more
@@ -905,7 +929,11 @@ async def run_agent(
                         # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소와 하지 않은 일은 기록으로
                         # 알 수 있다.
                         kept = Doubts(
-                            links=review.links, watched=review.watched, unsaid=review.unsaid
+                            links=review.links,
+                            watched=review.watched,
+                            unsure=review.unsure,
+                            unsaid=review.unsaid,
+                            unset=review.unset,
                         )
                         if kept:
                             await replace_answer(kept.settle("".join(text)))

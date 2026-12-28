@@ -105,6 +105,7 @@ from .agent import (
     asks_for_file,
     run_agent,
     wants_action,
+    wants_alert,
     without_rules_name,
 )
 from .answer_check import asks_as_file, find_claim, find_doubts
@@ -1213,7 +1214,9 @@ async def _run_chat(
                 logger.exception("could not read %s", name)
         order = text if job is None else job.instructions
         wants_file = asks_for_file(order, history.messages)
-        ordered = wants_action(order, history.messages, answer_is_notice)
+        ordered = wants_action(order, history.messages)
+        # 예약 실행은 그 알림이 지금 도는 것이고, 맡긴 일에는 예약하는 툴이 없다.
+        timed = job is None and not answer_is_notice and wants_alert(order, history.messages)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):
@@ -1286,6 +1289,7 @@ async def _run_chat(
             wants_file=wants_file,
             asks_file=asks_as_file(order),
             ordered=ordered,
+            timed=timed,
             on_more=on_more if turn is not None else None,
             resumed=earlier,
             quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),

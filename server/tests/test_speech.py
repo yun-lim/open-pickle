@@ -180,7 +180,6 @@ def test_words_written_for_the_user_are_not_claims(said, answer):
     [
         (ORDER, True),
         ("내일 3시 치과 넣어 줘", True),
-        ("30분 뒤에 알려 줘", True),
         ("알람 맞춰줘", True),
         ("메일 보내 줄 수 있어?", True),
         ("회의 시간 4시로 바꿔 줘", True),
@@ -203,11 +202,10 @@ def test_the_answer_to_a_question_carries_the_order_on():
     def after(asked, answered):
         return [{"role": "user", "content": asked}, {"role": "assistant", "content": answered}]
 
-    assert wants_action("늦는다고 써 줘", after(ORDER, "뭐라고 쓸까요?"), False)
-    assert wants_action("응", after("메일 초안 보여 줘", "이대로 보낼까요?"), False)
-    assert not wants_action("응", after("날씨 알려 줘", "내일 날씨도 알려 드릴까요?"), False)
-    assert not wants_action("고마워", after(ORDER, "메일은 보낼 수 없어요."), False)
-    assert not wants_action("30분 뒤에 알려 줘", [], True), "정한 때가 되어 도는 실행이다"
+    assert wants_action("늦는다고 써 줘", after(ORDER, "뭐라고 쓸까요?"))
+    assert wants_action("응", after("메일 초안 보여 줘", "이대로 보낼까요?"))
+    assert not wants_action("응", after("날씨 알려 줘", "내일 날씨도 알려 드릴까요?"))
+    assert not wants_action("고마워", after(ORDER, "메일은 보낼 수 없어요."))
 
 
 # --- 대화 전체 ---

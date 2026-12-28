@@ -27,7 +27,7 @@ from ..agent import (
     TOOL_HISTORY_NAME,
     without_rules_name,
 )
-from ..answer_check import NOTHING_DONE, find_claim
+from ..answer_check import NO_ALERT, NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store, utcnow
 from .registry import Line, Plain, Tool, ToolError, answer_by, as_shown
@@ -778,7 +778,7 @@ def build_memory_tools(
                     snippet += f" → {NEVER_DONE}"
                 else:
                     who += f"({NEVER_DONE})"
-                    if NOTHING_DONE in answer:
+                    if NOTHING_DONE in answer or NO_ALERT in answer:
                         snippet = FALSE_ANSWER
             lines.append(f"- 대화 {_when(message.created_at)} {who}: {snippet}")
         if left_out := sum(map(passed_over, others)):

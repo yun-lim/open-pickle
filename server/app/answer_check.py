@@ -18,6 +18,8 @@ from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
+# 때를 정한 알림이나 되풀이되는 일을 시켰는데 예약하지 않았을 때. 메일을 보냈거나 규칙을 저장한 답에도 맞는 말이다.
+NO_ALERT = "⚠️ 이번 요청에서 예약하거나 바꾼 알림은 없습니다."
 NOT_SEARCHED = "⚠️ 이번에는 찾아보지 못한 채 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
 UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
@@ -294,6 +296,8 @@ PARTLY_SEEN = "⚠️ 영상 전체가 아니라 뽑은 장면 몇 장만 보고
 # 찾아본다는 말 앞에 이미 알아낸 사실이 함께 있는 문장
 _KNOWN_SO_FAR = re.compile(r"\d|(?:니|니까|므로|는데|은데|지만|라서|어서|아서|여서),?\s")
 ANNOUNCE_MAX_CHARS = 200
+# 목록을 보고 "이미 매일 7시에 알려 드리고 있어요" 라고 하면 맞는 말이다.
+_ALREADY = re.compile(r"이미|벌써|\balready\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -324,6 +328,8 @@ class Doubts:
     photo_goes_elsewhere: bool = False
     # 시킨 일을 하나도 하지 않았는데, 하지 않았다는 것을 답에서 알 수 없다. 말투나 언어와 상관없이 본다.
     unsaid: bool = False
+    # 때를 정한 알림이나 되풀이되는 일을 시켰는데 예약하지 않았고, 답에서 그것을 알 수 없다.
+    unset: bool = False
 
     def __bool__(self) -> bool:
         return bool(
@@ -334,6 +340,7 @@ class Doubts:
             or self.unsearched
             or self.watched
             or self.unsaid
+            or self.unset
         )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -359,6 +366,12 @@ class Doubts:
                 f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
+            )
+        elif self.unset:
+            lines.append(
+                "- 사용자가 때를 정한 알림이나 되풀이되는 일을 부탁했는데, 이번 요청에서 스케줄이나 일정, 할 일을 만들거나 고친 툴은 "
+                f"실행되지 않았다. 실행된 툴: {titles}. 지금 create_schedule 같은 툴로 예약한다. 이미 있는 알림이면 "
+                "list_schedules 로 확인하고, 예약할 수 없으면 하지 못했다고 첫 문장에 밝힌다. 답의 언어와 말투는 그대로 둔다."
             )
         elif self.unsaid:
             lines.append(
@@ -423,8 +436,8 @@ class Doubts:
                 photo_goes_elsewhere=self.photo_goes_elsewhere,
             )
             answer = _mark(answer, mark, claims)
-        elif self.unsaid:
-            warning = MAYBE_DONE if self.unsure else NOTHING_DONE
+        elif self.unset or self.unsaid:
+            warning = MAYBE_DONE if self.unsure else NO_ALERT if self.unset else NOTHING_DONE
         if self.file_claim:
             mark, nothing = (NOT_MADE, NOTHING_NEW) if self.pictured else (NO_FILE, NOTHING_MADE)
             claims = partial(_claims_file, pictured=self.pictured, photo_is_file=self.photo_is_file)
@@ -504,6 +517,7 @@ def find_doubts(
     partly_seen: bool = False,
     ordered: bool | None = None,
     about_words: bool = False,
+    alert_left: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
@@ -513,7 +527,8 @@ def find_doubts(
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     only_requested 는 이번에 바꾼 것이 개선 요청을 남긴 것뿐인지이다. relays 는 looked 를 몰라도 읽은 것이 있는지이다.
     partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. ordered 는 바깥을 바꾸는 일을 시켰는지이며 None 이면
-    그것으로는 보지 않는다. about_words 는 번역이나 글을 부탁해 답에 적힌 말이 비서가 한 일이 아닌지이다.
+    그것으로는 보지 않는다. about_words 는 번역이나 글을 부탁해 답에 적힌 말이 비서가 한 일이 아닌지이다. alert_left 는 때를
+    정한 알림이나 되풀이되는 일을 시켰는데 아직 예약하지 않았는지이다.
     """
     relays = relays or bool(_searched(looked or ()))
     links: dict[str, None] = {}
@@ -548,6 +563,9 @@ def find_doubts(
         photo_is_file=photo_is_file,
         photo_goes_elsewhere=photo_goes_elsewhere,
         unsaid=not (ordered is None or changed or about_words) and leaves_unsaid(answer, ordered),
+        unset=alert_left
+        and leaves_unsaid(answer, True)
+        and not ("list_schedules" in (looked or ()) and _ALREADY.search(answer)),
     )
 
 
@@ -579,6 +597,9 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
 
 def find_claim(answer: str) -> str:
     """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
+    if answer.startswith((NOTHING_DONE, NO_ALERT)):
+        # 말투 때문에 했다는 문장을 알아보지 못한 답에도 서버가 붙인다.
+        return answer.partition("\n")[0]
     claims = partial(_claims, gives_code="```" in answer)
     return "" if MAYBE_DONE in answer else _first(_CODE.sub(" ", answer), claims)
 
