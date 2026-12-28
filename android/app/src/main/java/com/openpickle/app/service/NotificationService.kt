@@ -198,7 +198,7 @@ class NotificationService : Service() {
     }
 
     /** 앱에서 이미 보고 있는 내용이면 알림을 띄우지 않는다. 예약 알림은 늘 띄운다. */
-    private fun onScreen(notice: Notice): Boolean = appVisible && when (notice.kind) {
+    private fun onScreen(notice: Notice): Boolean = chatVisible && when (notice.kind) {
         NoticeKind.Approval, NoticeKind.Handover, NoticeKind.Login, NoticeKind.Answer -> true
         NoticeKind.Reminder -> false
     }
@@ -217,9 +217,9 @@ class NotificationService : Service() {
         private const val CONNECTING = "서버에 다시 연결하는 중입니다"
         private const val UNAVAILABLE = "서버에 연결할 수 없습니다. 앱에서 주소와 토큰을 확인하세요"
 
-        /** 채팅 화면이 지금 보이는지. [com.openpickle.app.MainActivity] 가 바꾼다. */
+        /** 채팅이 지금 보이는지. 앱이 열려 있어도 사진이나 시트가 덮고 있으면 거짓이다. [com.openpickle.app.MainActivity] 가 바꾼다. */
         @Volatile
-        var appVisible = false
+        var chatVisible = false
 
         /** 설정이 켜져 있으면 시작하고, 꺼져 있으면 실행 중인 서비스를 멈춘다. */
         fun update(context: Context) {
