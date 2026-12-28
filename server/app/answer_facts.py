@@ -471,7 +471,7 @@ _ALWAYS = (
         re.compile(_PREGNANT),
     ),
     _Risk(
-        re.compile(rf"{_FINE}|저절로|가지 않아도|안 가도|기다려도|필요\S{0,12} 없|24\s?시간"),
+        re.compile(rf"{_FINE}|저절로|가지 않아도|안 가도|기다려도|필요\S{0,12} 없"),
         re.compile(_URGENT),
         re.compile(r"(?i)emergenc|\burgent|\bER\b|救急|急诊|急診"),
         re.compile(_URGENT),
