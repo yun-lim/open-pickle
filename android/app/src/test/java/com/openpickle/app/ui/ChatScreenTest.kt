@@ -7,6 +7,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Looper
@@ -41,6 +42,7 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -258,7 +260,7 @@ class ChatScreenTest {
     }
 
     @Test
-    @Config(shadows = [HeldRetriever::class])
+    @Config(shadows = [HeldRetriever::class, UnreadablePicture::class])
     fun `영상을 올리는 동안 몇 번째 장면인지 보이고, 빼면 남은 장면을 뽑지도 보내지도 않는다`() {
         val uri = Uri.parse("content://picked/video/7")
         Robolectric.setupContentProvider(SentVideoTest.Gallery::class.java, "picked")
@@ -2309,6 +2311,14 @@ class ChatScreenTest {
         waitFor("다른 길") { shown().count { it == "비밀번호로 로그인하세요" } == 2 }
         assertTrue(shown().toString(), "구글 로그인은 막힙니다" !in shown() && "대화로 돌아가기" in shown())
     }
+}
+
+/** 읽을 수 없는 사진에 폰처럼 IOException 을 낸다. 시험의 그래픽은 NullPointerException 을 내고, 그 오류가 뒤의 다른 시험을 깨뜨린다. */
+@Implements(ImageDecoder::class)
+object UnreadablePicture {
+    @Implementation
+    @JvmStatic
+    fun decodeBitmap(source: ImageDecoder.Source, listener: ImageDecoder.OnHeaderDecodedListener): Bitmap = throw IOException()
 }
 
 /** 장면을 뽑는 데 오래 걸리는 영상. [hold] 로 정한 장면에서 [release] 할 때까지 멈춘다. */
