@@ -417,6 +417,20 @@ class ChatTimelineTest {
         assertEquals(listOf("q", "s", "a"), bubbles.ids())
     }
 
+    /** 서버는 답을 쓰는 중에 연결한 앱에 여기까지의 글을 한 번 보내고 이어 보낸다. */
+    @Test
+    fun `다시 연결해 여기까지의 글을 받으면 앞의 글과 바꾸고 그 뒤를 잇는다`() {
+        val asked = listOf(ChatBubble("q", true, "질문", createdAt = at(1)))
+        val cut = stopWriting(applyDelta(asked, "a", "첫째. ", "task_a"), at(1))
+        for (before in listOf(asked, cut)) {
+            var bubbles = finalizeBubble(before, "a", "첫째. 둘째. ", taskId = "task_a")
+            assertEquals(listOf("질문", "첫째. 둘째. "), bubbles.map { it.text })
+            bubbles = applyDelta(bubbles, "a", "셋째.", "task_a")
+            assertEquals(listOf("질문", "첫째. 둘째. 셋째."), bubbles.map { it.text })
+            assertEquals("a", answerInProgress(bubbles))
+        }
+    }
+
     @Test
     fun `끊긴 사이 쌓인 글은 그동안 글을 보냈어도 건너뛰지 않는다`() {
         val mark = ReadMark()
@@ -474,6 +488,19 @@ class ChatTimelineTest {
         )
         assertEquals(rows.size, rows.map { it.key }.toSet().size)
         assertEquals("2025년 12월 31일 수요일", dayLabel(LocalDate.of(2025, 12, 31), LocalDate.of(2026, 1, 1)))
+    }
+
+    @Test
+    fun `바로 앞의 글을 아직 읽지 않은 맡긴 일의 줄은 읽을 때까지 보이지 않는다`() {
+        fun job(id: String, minute: Int) =
+            ChatBubble(id, false, "", createdAt = at(minute), taskId = id, live = LiveAnswer(0, LivePhase.Working, job = id))
+        fun shown(bubbles: List<ChatBubble>, after: String?, hasOlder: Boolean) =
+            chatRows(bubbles, skippedAfter = after, hasOlder = hasOlder).mapNotNull { (it as? ChatRow.Message)?.bubble?.id }
+        val old = listOf(job("j1", 1), ChatBubble("m2", true, "옛 글", createdAt = at(2)), job("j3", 3))
+        val recent = listOf(job("j5", 5), ChatBubble("m6", true, "최근 글", createdAt = at(6)), job("j7", 7))
+        assertEquals(listOf("j1", "m2", "j3", "j5", "m6", "j7"), shown(old + recent, after = null, hasOlder = false))
+        assertEquals(listOf("m2", "j3", "j5", "m6", "j7"), shown(old + recent, after = null, hasOlder = true))
+        assertEquals("빈 곳 뒤", listOf("j1", "m2", "m6", "j7"), shown(old + recent, after = "m2", hasOlder = false))
     }
 
     @Test

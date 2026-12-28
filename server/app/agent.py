@@ -28,6 +28,7 @@ from .answer_check import (
     with_right_links,
     without_unseen,
 )
+from .answer_facts import find_suspects, mend, question, told_by_user, with_values
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
@@ -103,6 +104,7 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+IMPROVE = "improve_request"
 CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
@@ -117,6 +119,8 @@ FILE_TOKENS = 30_000
 # 파일을 만든 뒤나 만들지 못한 뒤에 답할 시간. 만들지 못한 뒤에는 남은 시간이나 상한의 15% 가 더 길면 그만큼 준다.
 # 파일을 다 만든 뒤부터 센다. 실제 모델은 파일을 붙인 뒤의 답을 4~12초에 썼다.
 ANSWER_SECONDS = 30.0
+# 다 쓴 답의 의심 가는 문장을 다시 물을 때 기다릴 시간
+CHECK_SECONDS = 40.0
 FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|docx|파워포인트|피피티|pptx?|슬라이드|발표(?:용|할)? ?자료|프[레리]젠테이션|문서|파일|보고서|인쇄"
 FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
 # 화면의 사진을 부탁했을 때만 그 사진을 부탁받은 파일로 본다.
@@ -524,7 +528,8 @@ async def run_agent(
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
     만들지 못했으면(wants_file) 그 전에 만들 기회를 준다. 그러다 멈추면 조사한 것으로 답하고, 만든 파일은 답과 함께 간다.
     다 쓴 답에 하지 않은 일이나 보지 못한 주소, 찾아보지 않고 없다고 한 말이 있으면 한 번 고쳐 쓰게 하고,
-    on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다.
+    on_replace 로 답 전체를 바꾼다. 고쳐 쓰는 동안에는 그전에 무언가를 바꾼 툴로 다시 바꾸지 못한다. 그런 말이 없으면 제 값과
+    어긋나는 "가장" 과 근거 없는 해로운 단정을 찾아 그 문장만 고친다(answer_facts).
     on_replace 의 둘째 값은 툴을 부르기 전에 이미 한 말이고 답은 그 뒤에 이어진다.
     on_calls 는 찾거나 읽는 툴을 실행하는 단계마다 부른다. 여기까지 한 말은 마지막 답이 아니다. 저장이나 파일처럼
     무언가를 바꾸는 툴은 답을 다 쓰면서 부르기도 하므로 그 앞의 말은 답으로 본다.
@@ -535,8 +540,12 @@ async def run_agent(
     """
     known = known or KnownAddresses()
     known.add_text(context)
+    # 단정의 근거가 될 수 있는, 이번 답을 쓰며 본 글
+    read = [context]
     for message in history:
-        known.add_text(without_unseen(_text_of(message["content"])))
+        said = without_unseen(_text_of(message["content"]))
+        known.add_text(said)
+        read.append(told_by_user(said) if message["role"] == "user" else said)
     system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
@@ -572,6 +581,8 @@ async def run_agent(
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
+    # 이번 답을 쓰며 바깥의 글을 찾거나 읽었는지. 지난 대화와 기억, 제 기록만 본 것은 아니다.
+    found_out = False
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
     review: Doubts | None = None
     draft: str | None = None
@@ -623,8 +634,55 @@ async def run_agent(
             photo_is_file=photo_is_file(),
             photo_goes_elsewhere=photo_goes_elsewhere(asked),
             no_file=asks_file and not made_file(),
+            only_requested=changed == {IMPROVE},
             partly_seen=any(unseen_scenes.get({}).values()),
         )
+
+    async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
+        """제 값과 어긋나는 "가장" 과 근거를 찾지 못한 해로운 단정을, 그 문장만 모델에 다시 보여 고친 답."""
+        nonlocal draft, finished
+        # 맡긴 일과 예약 실행은 asked 가 비어 있고, 할 일은 대화의 마지막 말에 있다.
+        order = asked or (_text_of(history[-1]["content"]) if history else "")
+        suspects = find_suspects(answer, read, order, found_out)
+        if not suspects:
+            return answer
+        fixed, reply = answer, ""
+        if used(clock) < ANSWER_NOW_AT:
+            # 묻는 사이에 상한에 닿아도 다 쓴 답은 보낸다.
+            draft, finished = answer, frozenset(changed)
+            asked_again = [
+                {"role": "assistant", "content": answer, **thought},
+                {"role": "system", "content": question(answer, suspects)},
+            ]
+            reply = await ask_about([*messages, *asked_again])
+            fixed = mend(answer, suspects, reply)
+            if doubts_about(fixed) and not doubts_about(answer):
+                fixed = answer
+        fixed = with_values(fixed, suspects, reply)
+        if fixed != answer:
+            await replace_answer(fixed)
+        return fixed
+
+    async def ask_about(asking: list[dict[str, Any]]) -> str:
+        """툴 없이 짧게 묻는다. 답을 다 받지 못하면 비운다."""
+        request = ModelRequest(
+            capability=Capability.TOOL_CALLING,
+            messages=asking,
+            max_tokens=ANSWER_TOKENS,
+            may_think=True,
+        )
+        said = ""
+        try:
+            async with asyncio.timeout(CHECK_SECONDS) as request.clock:
+                async with aclosing(router.stream(request)) as stream:
+                    async for chunk in stream:
+                        said += chunk.text
+                        if chunk.truncated:
+                            return ""
+        except (ProviderError, TimeoutError) as exc:
+            logger.warning("could not check the facts of the answer: %s", exc)
+            return ""
+        return said
 
     async def emit(part: str) -> None:
         if not part:
@@ -649,6 +707,7 @@ async def run_agent(
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
+                read.append(told_by_user(_text_of(message["content"])))
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
             elif FILE_REFUSED.search(more.text):
@@ -791,7 +850,7 @@ async def run_agent(
                         kept = Doubts(links=review.links, watched=review.watched)
                         if kept:
                             await replace_answer(kept.settle("".join(text)))
-                        return "".join(text)
+                        return await with_facts_checked("".join(text), thought, clock)
                     if fixed or calls:
                         await replace_answer(fixed)
                         earlier = ""
@@ -821,7 +880,7 @@ async def run_agent(
                         await replace_answer(answer)
                     doubts = doubts_about(answer)
                     if not doubts:
-                        return answer
+                        return await with_facts_checked(answer, thought, clock)
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
                     dropped = must_act_left is not None
                     lied = doubts.claim or doubts.file_claim and can_make
@@ -889,6 +948,7 @@ async def run_agent(
                     }
                 )
                 images: list[bytes] = []
+                failed: dict[tuple[str, str, str], set[str]] = {}
                 for nth, call in enumerate(calls):
                     # 한 단계에서 느린 페이지를 여럿 열다가 답할 시간까지 쓰지 않게 한다.
                     late = nth and time_used(clock) >= WRAP_UP_AT
@@ -899,8 +959,15 @@ async def run_agent(
                         file.give(SEARCH_OVER)
                         continue
                     began = time.monotonic()
-                    if call.name in blocked:
-                        outcome = ToolOutcome(call.name, False, blocked[call.name])
+                    # 한 단계에서 같은 까닭으로 거듭 실패하면 나머지는 부르지 않는다. 툴은 막지 않아 다음 단계에서 고쳐 부를 수 있다.
+                    stuck = [
+                        why
+                        for (name, why, _), tried in failed.items()
+                        if name == call.name and len(tried) >= limits.max_same_failures
+                    ]
+                    if call.name in blocked or stuck:
+                        why = blocked.get(call.name) or stuck[0]
+                        outcome = ToolOutcome(call.name, False, why)
                     else:
                         outcome = await _run_tool(
                             registry,
@@ -927,8 +994,10 @@ async def run_agent(
                         arguments=call.arguments,
                     )
                     if registry.returns_untrusted(call.name):
+                        found_out = found_out or outcome.ok and call.name != "memory_search"
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
+                    read.append(outcome.content)
                     tool = registry.get(call.name)
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
@@ -960,7 +1029,11 @@ async def run_agent(
                         screen = result
                     if not (outcome.ok or outcome.denied or outcome.skipped):
                         failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
-                        failures[failure] += 1
+                        # 한꺼번에 부른 길찾기 셋이 같은 출발지를 못 찾은 것은, 까닭을 보고 고칠 기회가 없었으므로 한 번으로 센다.
+                        # 승인받고 실패한 것은 하나씩 센다. 카드를 거듭 누르게 하지 않는다.
+                        tried = failed.setdefault(failure, set())
+                        failures[failure] += bool(outcome.approval_id) or not tried or call.arguments in tried
+                        tried.add(call.arguments)
                         if failures[failure] >= limits.max_same_failures:
                             blocked[call.name] = outcome.content
                             result["content"] = BLOCKED.format(

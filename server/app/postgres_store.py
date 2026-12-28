@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import fields as dataclass_fields
@@ -20,6 +20,8 @@ from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
     DELETED_TITLE,
+    IMPROVEMENT_FIELDS,
+    IMPROVEMENT_FINISHED,
     SCHEDULE_FIELDS,
     SCHEDULE_TITLE,
     ApprovalAlreadyDecided,
@@ -29,7 +31,9 @@ from .store import (
     ConversationBusy,
     ConversationNotes,
     CursorNotFound,
+    Dated,
     DeletedConversation,
+    Improvement,
     ScheduleNotFound,
     ToolUsage,
     conversation_title_from,
@@ -47,6 +51,7 @@ OUTBOX_LOCK = 20261228
 _FILE_INFO = "id, name, mime, kind, size, created_at, width, height, duration_ms, scenes_ms"
 # 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
 _FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
+_IMPROVEMENT = ", ".join(f.name for f in dataclass_fields(Improvement))
 
 _VAULT_RECORDS = (
     "SELECT id, kind, label, domains, fields, ciphertext, created_at, host AS login_host "
@@ -161,6 +166,20 @@ ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DE
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
     CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
+CREATE TABLE IF NOT EXISTS improvements (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    message_id  TEXT,
+    status      TEXT NOT NULL DEFAULT 'requested',
+    sent_at     TIMESTAMPTZ,
+    note        TEXT NOT NULL DEFAULT '',
+    issue_url   TEXT,
+    pr_url      TEXT,
+    created_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL
+);
 """
 
 
@@ -434,17 +453,7 @@ class PostgresStore:
         self, content: str, *, actor: str = "user", said_at: datetime | None = None
     ) -> s.Memory:
         async with self.pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                """
-                INSERT INTO memories (id, content, created_at, updated_at)
-                VALUES ($1, $2, COALESCE($3, now()), COALESCE($3, now())) RETURNING *
-                """,
-                new_id("mem"),
-                content,
-                said_at,
-            )
-            await _audit(conn, actor, "memory.created", row["id"], {})
-        return _memory(row)
+            return await _add_memory(conn, content, actor, said_at)
 
     async def list_memories(self) -> list[s.Memory]:
         rows = await self.pool.fetch("SELECT * FROM memories ORDER BY updated_at DESC, id DESC")
@@ -458,22 +467,34 @@ class PostgresStore:
         actor: str = "user",
         said_at: datetime | None = None,
         unchanged_since: datetime | None = None,
+        gone: Sequence[Dated] = (),
+        still: Sequence[Dated] = (),
+        forget_previous: bool = False,
     ) -> s.Memory | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
                 UPDATE memories
-                SET content = $2, embedding = NULL, updated_at = COALESCE($3, now())
+                SET content = $2, embedding = NULL, updated_at = COALESCE($3, now()),
+                    metadata = metadata || jsonb_build_object(
+                        'previous',
+                        CASE WHEN $6 THEN '[]'::jsonb ELSE COALESCE(metadata->'previous', '[]'::jsonb) END
+                            || $5::jsonb
+                    )
                 WHERE id = $1 AND updated_at = COALESCE($4, updated_at) RETURNING *
                 """,
                 memory_id,
                 content,
                 said_at,
                 unchanged_since,
+                [{"content": text, "changed_at": at.isoformat()} for text, at in gone],
+                forget_previous,
             )
             if row is None:
                 return None
             await _audit(conn, actor, "memory.updated", memory_id, {})
+            for text, at in still:
+                await _add_memory(conn, text, actor, at)
         return _memory(row)
 
     async def delete_memory(
@@ -491,6 +512,68 @@ class PostgresStore:
             if deleted is not None:
                 await _audit(conn, actor, "memory.deleted", memory_id, {})
         return deleted is not None
+
+    # --- 개선 요청 ---
+
+    async def add_improvement(
+        self, *, kind: str, title: str, body: str, message_id: str | None = None
+    ) -> Improvement:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"""
+                INSERT INTO improvements (id, kind, title, body, message_id, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, now(), now()) RETURNING {_IMPROVEMENT}
+                """,
+                new_id(s.IMPROVEMENT_PREFIX),
+                kind,
+                title,
+                body,
+                message_id,
+            )
+            await _audit(conn, "user", "improvement.created", row["id"], {"kind": kind})
+        return Improvement(**row)
+
+    async def get_improvement(
+        self, improvement_id: str, *, lock: bool = False
+    ) -> Improvement | None:
+        row = await self.pool.fetchrow(
+            f"SELECT {_IMPROVEMENT} FROM improvements WHERE id = $1{' FOR UPDATE' if lock else ''}",
+            improvement_id,
+        )
+        return Improvement(**row) if row else None
+
+    async def list_improvements(
+        self, *, unfinished: bool = False, limit: int = 20
+    ) -> list[Improvement]:
+        rows = await self.pool.fetch(
+            f"""
+            SELECT {_IMPROVEMENT} FROM improvements WHERE NOT $1 OR status <> ALL($2::text[])
+            ORDER BY created_at DESC, id DESC LIMIT $3
+            """,
+            unfinished,
+            list(IMPROVEMENT_FINISHED),
+            limit,
+        )
+        return [Improvement(**r) for r in rows]
+
+    async def update_improvement(self, improvement_id: str, **fields: Any) -> Improvement:
+        unknown = fields.keys() - IMPROVEMENT_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement fields: {sorted(unknown)}")
+        assignments = "".join(f"{name} = ${i}, " for i, name in enumerate(fields, start=2))
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"UPDATE improvements SET {assignments}updated_at = now() WHERE id = $1"
+                f" RETURNING {_IMPROVEMENT}",
+                improvement_id,
+                *fields.values(),
+            )
+            if row is None:
+                raise KeyError(improvement_id)
+            await _audit(
+                conn, "system", "improvement.updated", improvement_id, {"status": row["status"]}
+            )
+        return Improvement(**row)
 
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
@@ -1572,8 +1655,30 @@ def _conversation_item(row: asyncpg.Record) -> s.Conversation:
     )
 
 
+async def _add_memory(
+    conn: asyncpg.Connection, content: str, actor: str, said_at: datetime | None
+) -> s.Memory:
+    row = await conn.fetchrow(
+        """
+        INSERT INTO memories (id, content, created_at, updated_at)
+        VALUES ($1, $2, COALESCE($3, now()), COALESCE($3, now())) RETURNING *
+        """,
+        new_id("mem"),
+        content,
+        said_at,
+    )
+    await _audit(conn, actor, "memory.created", row["id"], {})
+    return _memory(row)
+
+
 def _memory(row: asyncpg.Record) -> s.Memory:
-    return s.Memory(**{name: row[name] for name in s.Memory.model_fields})
+    return s.Memory(
+        id=row["id"],
+        content=row["content"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        previous=row["metadata"].get("previous", []),
+    )
 
 
 def _outbox_item(row: asyncpg.Record) -> s.OutboxNotification:
