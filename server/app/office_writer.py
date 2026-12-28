@@ -60,6 +60,8 @@ class Block:
     level: int = 0
     # 번호 목록이면 (몇 번째 목록인지, 이 줄의 번호)
     order: tuple[int, int] | None = None
+    # 목록의 점이나 번호가 차지하는 폭. 글자 크기의 몇 배인지이고 같은 목록이면 같다.
+    mark: float = 1.25
     box: str = ""
     rows: tuple[tuple[tuple[Run, ...], ...], ...] = ()
     # 오른쪽으로 맞추는 칸
@@ -88,8 +90,9 @@ def read_blocks(html: str) -> list[Block]:
             if tag in ("ul", "ol"):
                 lists += 1
                 mine, first = lists, int(element.get("start", "1"))
+                digits = len(str(first + len(element) - 1)) if tag == "ol" else 1
                 for number, entry in enumerate(element, start=first):
-                    item(entry, depth, (mine, number) if tag == "ol" else None, kind)
+                    item(entry, depth, (mine, number) if tag == "ol" else None, 0.65 + 0.6 * digits, kind)
             elif tag == "table":
                 rows = [tuple(_said(cell) for cell in row) for row in element.iter("tr")]
                 heads = next(element.iter("tr"))
@@ -106,16 +109,16 @@ def read_blocks(html: str) -> list[Block]:
             else:
                 found.append(Block(kind, _said(element), depth))
 
-    def item(entry: ET.Element, depth: int, order: tuple[int, int] | None, kind: str) -> None:
+    def item(entry: ET.Element, depth: int, order: tuple[int, int] | None, mark: float, kind: str) -> None:
         cut = next((n for n, child in enumerate(entry) if child.tag in _OUTSIDE), len(entry))
         runs, rest = _joined(_spoken(entry.text, entry[:cut], Run(""))), entry[cut:]
         if not runs and rest and rest[0].tag == "p":
             runs, rest = _said(rest[0]), rest[1:]
         box = ""
-        if runs and (mark := _BOX.match(runs[0].text)):
-            box = "☐" if mark[1] == " " else "☑"
-            runs = (replace(runs[0], text=runs[0].text[mark.end() :]), *runs[1:])
-        found.append(Block("item", runs, depth, order, box))
+        if runs and (checked := _BOX.match(runs[0].text)):
+            box = "☐" if checked[1] == " " else "☑"
+            runs = (replace(runs[0], text=runs[0].text[checked.end() :]), *runs[1:])
+        found.append(Block("item", runs, depth, order, mark, box))
         walk(rest, depth + 1, "quote" if kind == "quote" else "text")
 
     walk(ET.fromstring(f"<body>{html}</body>"), 0, "text")
@@ -167,7 +170,7 @@ def _trimmed(runs: Sequence[Run], space: str | None = None) -> tuple[Run, ...]:
 # 글자 크기의 몇 배인지. 웹 주소처럼 이보다 긴 낱말은 가운데서 끊긴다.
 WORD_MAX_WIDTH = 12.0
 # 이보다 짧은 칸은 "1월 14일(목)" 처럼 되도록 한 줄에 둔다.
-WHOLE_CELL_WIDTH = 9.0
+WHOLE_CELL_WIDTH = 12.0
 CELL_MAX_WIDTH = 30.0
 
 
@@ -184,8 +187,10 @@ def _ems(text: str) -> float:
             width += 0.95
         elif unicodedata.east_asian_width(c) in "WF":
             width += 1.02
+        elif c in " .,:;()":
+            width += 0.32 if c == " " else 0.4
         else:
-            width += 0.32 if c == " " else 0.72 if c.isupper() or c in "@%&~" else 0.58
+            width += 0.62 if c.isdigit() else 0.78 if c.isupper() or c in "@%&~mw" else 0.58
     return width
 
 
@@ -564,11 +569,12 @@ def _size(block: Block, size: float) -> float:
     return size - 2 if block.level and block.kind != "heading" else size
 
 
-def _left(block: Block) -> float:
+def _left(block: Block, size: float) -> float:
     """글이 시작하는 자리."""
     if block.kind == "heading":
         return 0
-    return block.level * 22 + (22 if block.kind == "item" else 12 if block.kind == "quote" else 0)
+    inside = block.mark * _size(block, size) if block.kind == "item" else 12 if block.kind == "quote" else 0
+    return block.level * 1.25 * size + inside
 
 
 def _table_size(size: float) -> float:
@@ -599,7 +605,7 @@ def _height(block: Block, size: float) -> float:
     if block.kind == "table":
         return sum(_row_heights(block, size)) + 2 * TABLE_GAP
     own = _size(block, size)
-    return _lines(block.text, (BODY_WIDTH - _left(block)) / own) * own * LINE_HEIGHT + GAP
+    return _lines(block.text, (BODY_WIDTH - _left(block, size)) / own) * own * LINE_HEIGHT + GAP
 
 
 def _pages(blocks: list[Block]) -> tuple[float, list[list[Block]]]:
@@ -783,8 +789,8 @@ def _fill(shape: Any, blocks: Sequence[Block], size: float, top: float, height: 
         paragraph.space_before = Points(GAP if number else 0)
         paragraph.line_spacing = Points(_size(block, size) * LINE_HEIGHT)
         look = paragraph._p.get_or_add_pPr()
-        hang = Points(22) if block.kind == "item" else 0
-        look.attrib.update({"marL": str(Points(_left(block))), "indent": str(-hang)})
+        hang = Points(block.mark * _size(block, size)) if block.kind == "item" else 0
+        look.attrib.update({"marL": str(Points(_left(block, size))), "indent": str(-hang)})
         if block.kind != "item":
             mark = "<a:buNone {}/>"
         elif block.box:
