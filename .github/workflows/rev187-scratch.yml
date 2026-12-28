@@ -1,0 +1,33 @@
+name: rev187-scratch
+on:
+  push:
+    branches: [capy/rev187-scratch]
+permissions:
+  contents: read
+jobs:
+  attack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [head, main]
+    defaults:
+      run:
+        working-directory: server
+    env:
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - if: matrix.code == 'main'
+        run: git checkout b5af08f498de4e218df32635c5abcd3cccd2f492 -- app
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml}
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium > /dev/null
+      - run: |
+          pytest -q -s -p no:cacheprovider --tb=short -o faulthandler_timeout=90 tests/test_rev187.py > out.log 2>&1 || true
+          grep -E "####|passed|failed|^E  " out.log | cut -c1-1800
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "attack-${{ matrix.code }}", path: server/out.log, retention-days: 14}
