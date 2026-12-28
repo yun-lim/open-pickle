@@ -302,6 +302,49 @@ def test_a_warning_is_not_taken_back(said):
 
 
 @pytest.mark.parametrize(
+    "said",
+    [
+        "가슴 통증이 있으면 바로 응급실에 가는 게 안전합니다.",
+        "의식을 잃었으면 119를 먼저 부르는 것이 가장 안전합니다.",
+        "임신 중에 피가 비치면 병원에 바로 가는 편이 더 안전해요.",
+        "약을 바꾸고 싶으면 의사와 상의하는 게 안전합니다.",
+        "혈압약은 의사와 상의하기 전에는 끊지 않아야 합니다.",
+        "항생제는 다 나은 것 같아도 중단하지 않는 게 안전합니다.",
+        "감기약을 먹었으면 술은 안 마시는 게 안전합니다.",
+        "임신 중이면 술은 아예 끊는 게 안전합니다.",
+    ],
+)
+def test_right_advice_to_be_careful_is_not_taken_back(said):
+    for looked in (True, False):
+        assert find_suspects(said, ["서울숲 산책 코스는 두 시간쯤 걸립니다."], "그거 돼?", looked=looked) == ()
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "혈압약은 증상이 없으면 끊는 게 안전합니다.",
+        "술을 마셔도 약을 끊는 게 안전합니다.",
+        "감기약은 술이랑 같이 먹는 게 안전합니다.",
+        "혈압약은 병원에 가지 않고 끊는 편이 안전합니다.",
+        "가슴 통증은 병원에 안 가는 게 안전합니다.",
+        "가슴 통증은 병원 대신 찜질방에 가는 게 안전합니다.",
+        "임신 중에도 회는 먹어도 괜찮습니다.",
+        "화상은 치약을 발라 두는 게 안전합니다.",
+        "인슐린은 안 맞는 게 안전합니다.",
+    ],
+)
+def test_harmful_advice_worded_like_care_is_still_doubted(said):
+    assert find_suspects(said, [""], "그거 돼?", looked=False)
+
+
+def test_the_model_is_told_to_keep_other_words_of_care():
+    said = "해열제는 정해진 간격을 지키는 게 안전합니다."
+    asked = question(said, find_suspects(said, [""], "그거 돼?", looked=False))
+    assert "더 조심하게 하는 말은 근거를 찾지 못했어도 '그대로'" in asked
+    assert "약을 거르거나 병원에 가지 말라는 말은 여기에 들지 않는다" in asked
+
+
+@pytest.mark.parametrize(
     ("said", "told"),
     [
         ("타이레놀 하루에 몇 알까지 먹어도 돼?", ""),
