@@ -60,7 +60,7 @@ internal class LoginCards(
     val client: LoginClient,
     private val openedId: MutableState<String?>,
     private val onStatus: (String) -> Unit,
-    /** 직접 로그인하겠다고 했다. 그 태스크가 곧 화면을 넘긴다. 알리지 못했으면 null 로 다시 부른다. */
+    /** 직접 로그인하겠다고 했다. 그 태스크가 곧 화면을 넘긴다. */
     private val onDirect: (taskId: String?) -> Unit = {},
 ) {
     var waiting by mutableStateOf(emptyList<LoginRequest>())
@@ -143,11 +143,10 @@ internal class LoginCards(
         untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
     )
 
-    /** 답이 오기 전에 이벤트로 시트가 닫히거나 폰을 돌려도 끝까지 알린다. 그때도 화면이 열리게 [onDirect] 는 보내기 전에 부른다. */
+    /** 끝났다는 이벤트가 답보다 먼저 오면 시트가 닫히면서 부른 곳이 멈춘다. 그래도 답을 받아 이어서 할 일을 한다. */
     suspend fun finish(login: LoginRequest, direct: Boolean): String? = withContext(NonCancellable) {
-        if (direct) onDirect(login.taskId)
         settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
-            .also { if (it != null && direct) onDirect(null) }
+            .also { if (it == null && direct) onDirect(login.taskId) }
     }
 
     private fun settle(login: LoginRequest, reply: LoginReply, untold: String): String? {

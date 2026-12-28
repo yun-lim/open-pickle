@@ -196,10 +196,8 @@ internal fun ChatScreen(
     val handovers = rememberBrowserHandovers(handoverClient) { notice = it }
     val loginClient = remember(handoverClient) { LoginClient(handoverClient.settings) }
     val logins = rememberLoginCards(loginClient, onStatus = { notice = it }, onDirect = handovers::openNext)
-    /** 폰을 돌리기 전에 열어 보던 카드나 알림으로 열려는 카드를 아직 열지 못했다. */
-    var reopening by remember {
-        mutableStateOf(handovers.opening || logins.opening || openHandover != null || openLogin != null)
-    }
+    /** 폰을 돌리기 전에 열어 보던 카드를 아직 다시 열지 못했다. */
+    var reopening by remember { mutableStateOf(handovers.opening || logins.opening) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -723,21 +721,19 @@ internal fun ChatScreen(
         approvalsSynced = false
         coroutineScope {
             launch { syncHistory() }
+            launch { handovers.sync() }
+            launch { logins.sync() }
             launch { syncUnsure() }
-            coroutineScope {
-                launch { handovers.sync() }
-                launch { logins.sync() }
-                try {
-                    pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
-                        .filter { it.status == "pending" }
-                        .associateBy { it.id }
-                    approvalsSynced = true
-                } catch (error: Exception) {
-                    if (error !is IOException && error !is IllegalArgumentException) throw error
-                }
+            try {
+                pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
+                    .filter { it.status == "pending" }
+                    .associateBy { it.id }
+                approvalsSynced = true
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
             }
-            reopening = false
         }
+        reopening = false
         // 읽는 사이 연결이 끊겼으면 연결 상태를 덮어쓰지 않는다.
         if (!online) return
         val problem = historyProblem?.status ?: if (approvalsSynced) null else "승인 목록 확인 실패"
