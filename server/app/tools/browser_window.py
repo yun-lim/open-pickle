@@ -163,7 +163,7 @@ class Window:
     # 결제 화면이 떴거나 누구인지 적어, 찾아보기를 승인받지 않고 누를 때마다 묻는 사이트
     guarded: set[str] = field(default_factory=set)
     # 폼을 다시 보내도 되는지 화면을 보고 있는 사용자에게 묻는 것. 비서가 혼자 쓰는 창이면 없다.
-    sends_again: Callable[[], Awaitable[bool]] | None = field(default=None, repr=False)
+    sends_again: Callable[[asyncio.Future[None]], Awaitable[bool]] | None = field(default=None, repr=False)
     # 사용자에게 넘긴 적이 있는지. 그 뒤로는 크기가 바뀐 적이 없어도 스스로 폼을 다시 보내지 못한다.
     lent: bool = False
     # 이 창에서 보낸 폼. 돌려받은 뒤 스크립트가 같은 것을 다시 보내는지 본다.
@@ -357,14 +357,18 @@ class Window:
         cdp = await self.context.new_cdp_session(page)
         target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
         resized = -math.inf
-        # 프레임마다 지금 페이지를 연 때와, 폼을 다시 보내는 것이면 끊을 이동("back" 이나 "reload")
-        opened: dict[str, float] = {}
-        again: dict[str, str] = {}
+        # 프레임마다 지금 페이지를 연 때와, 폼을 다시 보내는 것이면 끊을 이동("back" 이나 "reload")과 그 이동을 시작한 페이지를 연 때
+        # 새 창은 첫 페이지가 열린 것을 듣지 못하기도 하므로 지금으로 둔다. 비우면 그 창을 연 누르기가 주문의 새로 고침까지 허락한다.
+        opened = {target["targetId"]: time.monotonic()}
+        again: dict[str, tuple[str, float]] = {}
+        # 다시 보낼지 묻는 프레임마다, 묻던 페이지가 없어지면 끝나는 것
+        asking: dict[str, asyncio.Future[None]] = {}
         # 끊은 이동을 다시 하겠다고 사용자가 답한 때와 그 폼, 그 답으로 시작한 이동이 보내도 되는 폼
         agreed: dict[str, tuple[float, bytes | None]] = {}
-        meant: dict[str, bytes | None] = {}
-        # 지금의 이동을 눌러서 시작한 프레임
+        meant: dict[str, tuple[float, bytes | None]] = {}
+        # 지금의 이동을 눌러서 시작한 프레임과, 눌러서 한 새로 고침이 아직 폼을 보내지 않은 프레임의 누른 때
         by_press: set[str] = set()
+        unsent: dict[str, float] = {}
         # 페이지의 지금 이동이 보낸 폼
         going: set[bytes] = set()
 
@@ -372,9 +376,15 @@ class Window:
             nonlocal resized
             resized = time.monotonic()
 
+        def gone(*frames: str) -> None:
+            for frame in frames:
+                if frame in asking:
+                    asking.pop(frame).set_result(None)
+
         def on_opened(event: dict[str, Any]) -> None:
             frame = event["frame"]
             opened[frame["id"]] = time.monotonic()
+            gone(*([frame["id"]] if "parentId" in frame else list(asking)))
             if "parentId" in frame:
                 self.stale.get(page, set()).discard(frame["id"])
                 return
@@ -390,25 +400,31 @@ class Window:
             frame, kind = event["frameId"], event["navigationType"]
             if kind in ("sameDocument", "historySameDocument"):
                 return
+            unused = unsent.pop(frame, -math.inf)
+            if kind.startswith("reload") and self.sends_again is not None:
+                # 누른 순간 페이지도 스스로 새로 고치면, 누른 것을 쓴 새로 고침이 보내기 전에 다음 것으로 바뀐다. 그러면 아직 쓰지 않은 것이다.
+                self.pressed_at = max(self.pressed_at, unused)
             began, pressed = opened.get(frame, -math.inf), self.pressed_at
             asked = self._asked_since(max(resized, began + SETTLED_SECONDS))
+            if asked and kind.startswith("reload"):
+                unsent[frame] = pressed
             again.pop(frame, None)
-            meant.pop(frame, None)
             by_press.discard(frame)
             if frame == target["targetId"]:
                 going.clear()
-            answered, form = agreed.pop(frame, (-math.inf, None))
+            # 답으로 시작한 이동이 보내기 전에 다른 이동으로 바뀌었으면, 그 답은 아직 쓰지 않은 것이다.
+            answered, form = agreed.pop(frame, meant.pop(frame, (-math.inf, None)))
             if time.monotonic() - answered < RELOAD_SECONDS:
-                meant[frame] = form
+                meant[frame] = answered, form
                 by_press.add(frame)
                 return
             # 비서는 두 번 누르지 않으므로 막 열린 화면을 눌러도 누른 것이다.
             if asked or (self.sends_again is None and began < pressed and time.monotonic() - pressed < RELOAD_SECONDS):
                 by_press.add(frame)
             if kind.startswith(("history", "restore")):
-                again[frame] = "back"
+                again[frame] = "back", began
             elif kind.startswith("reload") and (self.lent or resized > began) and not asked:
-                again[frame] = "reload"
+                again[frame] = "reload", began
 
         async def entry_now() -> int | None:
             """방문 기록의 지금 항목. 뒤로나 앞으로 가는 요청이 멈춰 있으면 가려는 항목이다."""
@@ -417,9 +433,8 @@ class Window:
                 return history["entries"][history["currentIndex"]]["id"]
             return None
 
-        async def resend(frame: str, how: str, to: int | None, url: str, form: bytes | None) -> None:
+        async def resend(frame: str, how: str, began: float, to: int | None, url: str, form: bytes | None) -> None:
             """끊은 이동을 사용자가 그래도 하겠다고 하면 한 번 한다. to 는 뒤로나 앞으로 가려던 항목이다."""
-            began = opened.get(frame)
             if how == "back":
                 # 끊은 뒤에도 잠깐은 가려던 항목을 지금 항목이라고 답한다. 계속 그러면 어디로 가려던 것인지 모르므로 묻지 않는다.
                 for _ in range(20):
@@ -430,7 +445,11 @@ class Window:
                     return
                 if to is None:
                     return
-            if not await self.sends_again() or opened.get(frame) != began:
+            # 끊거나 묻는 사이 새 페이지가 열렸으면 앞의 페이지를 두고 묻지 않는다.
+            if opened.get(frame, -math.inf) != began:
+                return
+            leaves = asking.setdefault(frame, asyncio.get_running_loop().create_future())
+            if not await self.sends_again(leaves) or opened.get(frame, -math.inf) != began:
                 return
             agreed[frame] = time.monotonic(), form
             if how == "reload":
@@ -447,9 +466,10 @@ class Window:
             request = event["request"]
             answer = {"requestId": event["requestId"]}
             form, frame = _form(request), event["frameId"]
-            how = again.pop(frame, "")
+            unsent.pop(frame, None)
+            how, began = again.pop(frame, ("", -math.inf))
             # 답한 것과 다른 폼이면 묻지 않고 끊는다.
-            other = meant.pop(frame, form) != form
+            other = meant.pop(frame, (0, form))[1] != form
             how = "back" if other else how
             redirected = event.get("redirectedRequestId")
             # 돌려받은 뒤에는 새로 고치지 않고 스크립트로 같은 폼을 보내는 것도 끊는다. 결제사가 가게로 넘기는 폼은 처음 보내는 것이라 지나간다.
@@ -466,7 +486,7 @@ class Window:
                         self.stale.setdefault(page, set()).add(frame)
                     await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
                     if self.sends_again is not None and not other:
-                        await resend(frame, how, to, request["url"], form)
+                        await resend(frame, how, began, to, request["url"], form)
                     return
                 if redirected and frame == target["targetId"]:
                     if self.sites and not self.leaving:
@@ -486,6 +506,8 @@ class Window:
 
         cdp.on("Page.frameResized", on_resized)
         cdp.on("Page.frameNavigated", on_opened)
+        cdp.on("Page.frameDetached", lambda event: event["reason"] == "remove" and gone(event["frameId"]))
+        page.once("close", lambda _: gone(*list(asking)))
         cdp.on("Page.frameStartedNavigating", on_leaving)
         cdp.on("Fetch.requestPaused", on_paused)
         await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document"}]})

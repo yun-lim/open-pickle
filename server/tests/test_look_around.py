@@ -205,6 +205,19 @@ async def test_what_the_card_covers_is_not_taken_for_a_search(times, shop, monke
 
 
 @needs_chromium
+@pytest.mark.parametrize("inside", [
+    "<input aria-label='카드 번호'><button>다음 보기</button>", "<button formmethod='post'>다음 보기</button>",
+], ids=["card number", "posts"])
+async def test_a_button_that_may_not_search_asks_every_time(times, shop, sites, inside):  # noqa: F811
+    """이름만으로는 찾아보기 같아도, 검색 폼에서 다른 일을 할 수 있는 버튼은 카드에 들지 않는다."""
+    sites[1].pages["/pick"] = f"<form method='get' action='/times'>{inside}</form>"
+    assert await looks(times)
+    await times.call("browser_visit", url=f"{shop[0]}/pick")
+    card = await press(times, click("다음 보기"))
+    assert card is not None and card.title != look_around.TITLE
+
+
+@needs_chromium
 async def test_the_next_answer_asks_again(times):
     assert await looks(times)
     next_answer(times)
