@@ -6,7 +6,22 @@ on:
 permissions:
   contents: read
 jobs:
+  deps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17'}
+      - run: |
+          git checkout -q "$(cat unit/REF)" -- android && cd android
+          for _ in $(seq 12); do bash ./gradlew --no-daemon -q :app:robolectricAndroid && break; sleep 45; done
+          ls -la app/build/robolectric-android
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: robolectric-android, path: android/app/build/robolectric-android, retention-days: 1}
   unit:
+    needs: deps
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy: {fail-fast: false, matrix: {what: [as-is, repeat, bind, single, session, merged, missed, jump]}}
@@ -15,19 +30,19 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with: {distribution: temurin, java-version: '17', cache: gradle}
+        with: {distribution: temurin, java-version: '17'}
+      - run: git rm -rq android && git checkout -q "$(cat unit/REF)" -- android && if [ -s unit/fix.patch ]; then git apply unit/fix.patch; fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: robolectric-android, path: android/app/build/robolectric-android}
       - env: {WHAT: '${{ matrix.what }}'}
         run: |
-          git rm -rq android && git checkout -q "$(cat unit/REF)" -- android
-          if [ -s unit/fix.patch ]; then git apply unit/fix.patch; fi
           python3 unit/mutate.py "$WHAT"
           cd android
           set +e
-          if [ "$WHAT" = as-is ]; then set -- :app:testDebugUnitTest :app:lintDebug; else set -- :app:testDebugUnitTest --tests '*ChatScreenTest*'; fi
-          for _ in 1 2 3; do bash ./gradlew --no-daemon :app:robolectricAndroid > /tmp/log 2>&1 && break; sleep 20; done
-          bash ./gradlew --no-daemon "$@" > /tmp/log 2>&1; code=$?
-          grep -nE '^e: |FAILED|BUILD|error:|errors?,' /tmp/log | head -60
-          grep -A8 'went wrong' /tmp/log | cut -c1-500
+          if [ "$WHAT" = as-is ]; then set -- :app:testDebugUnitTest :app:lintDebug; else set -- :app:testDebugUnitTest --tests '*ChatScreenTest*' --tests '*LiveAnswerTest*'; fi
+          bash ./gradlew --no-daemon -x :app:robolectricAndroid "$@" > /tmp/log 2>&1; code=$?
+          grep -E '^e: |^BUILD|errors?, ' /tmp/log | head -20
+          grep -A6 'went wrong' /tmp/log | cut -c1-300
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as E
           n = bad = 0
@@ -36,7 +51,7 @@ jobs:
                   n += 1
                   for x in case.findall('failure'):
                       bad += 1
-                      print('RED', case.get('classname').split('.')[-1], case.get('name'), '|', (x.get('message') or '')[:900], '@@', ' < '.join(l.strip()[3:] for l in (x.text or '').splitlines() if l.strip().startswith('at '))[:700])
+                      print('RED', case.get('classname').split('.')[-1], case.get('name'), '|', (x.get('message') or '')[:900])
                   if 'ChatScreenTest' in f: print('TIME', case.get('name'), case.get('time'))
           print('TOTAL', n, 'RED', bad)
           PY

@@ -1,5 +1,5 @@
 diff --git a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
-index f61e286..4aa99e6 100644
+index b763f4e..abb0ff6 100644
 --- a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
 +++ b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
 @@ -129,6 +129,7 @@ class RuntimeApiClient(
@@ -10,7 +10,7 @@ index f61e286..4aa99e6 100644
          val stream: Boolean = true,
      )
  
-@@ -167,6 +168,9 @@ class RuntimeApiClient(
+@@ -170,6 +171,9 @@ class RuntimeApiClient(
          @SerialName("task_id") val taskId: String? = null,
          @SerialName("created_at") val createdAt: String = "",
          val attachments: List<FileDto> = emptyList(),
@@ -20,7 +20,7 @@ index f61e286..4aa99e6 100644
      )
  
      /** items 는 오래된 순이다. [nextCursor] 로 그보다 앞의 메시지를 이어 받고, null 이면 더 없다. */
-@@ -300,6 +304,15 @@ class RuntimeApiClient(
+@@ -303,6 +307,15 @@ class RuntimeApiClient(
          val attachments: List<FileDto> = emptyList(),
      )
  
@@ -36,7 +36,7 @@ index f61e286..4aa99e6 100644
      @Serializable
      data class ToolStartedData(
          @SerialName("conversation_id") val conversationId: String,
-@@ -329,12 +342,14 @@ class RuntimeApiClient(
+@@ -332,12 +345,14 @@ class RuntimeApiClient(
      /**
       * 채팅 메시지 전송. 스트리밍 응답은 [chatEvents] 로 수신한다.
       * [clientMessageId] 는 같은 초안을 다시 보낼 때도 같은 값을 써서 서버가 중복 접수를 가릴 수 있게 한다.
@@ -51,7 +51,7 @@ index f61e286..4aa99e6 100644
      ): ChatMessageResponse {
          val payload = json.encodeToString(
              ChatMessageRequest(
-@@ -342,6 +357,7 @@ class RuntimeApiClient(
+@@ -345,6 +360,7 @@ class RuntimeApiClient(
                  clientMessageId = clientMessageId,
                  text = text,
                  fileIds = fileIds,
@@ -60,7 +60,7 @@ index f61e286..4aa99e6 100644
          )
          val request = authed("/api/v1/chat/messages")
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt b/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt
-index f84cf87..35497da 100644
+index 93a048e..d75c98e 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/Attachments.kt
 @@ -2,10 +2,12 @@ package com.openpickle.app.ui
@@ -76,18 +76,28 @@ index f84cf87..35497da 100644
  import androidx.compose.foundation.horizontalScroll
  import androidx.compose.foundation.layout.Arrangement
  import androidx.compose.foundation.layout.Box
-@@ -216,20 +218,27 @@ internal fun MessageFiles(
-     alignment: Alignment.Horizontal,
-     onProblem: (String) -> Unit,
+@@ -241,6 +243,7 @@ internal fun MessageFiles(
+     onView: (FileDto) -> Unit,
      modifier: Modifier = Modifier,
+     large: Boolean = false,
 +    onReply: (() -> Unit)? = null,
  ) {
      val (photos, others) = attachments.partition { it.kind == "image" }
      Column(modifier, horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-         photos.chunked(2).forEach { pair ->
+@@ -248,18 +251,26 @@ internal fun MessageFiles(
+         if (single != null) {
+             val tallest = (LocalConfiguration.current.screenHeightDp / 2).dp
+             Photo(
+-                single, files, LARGE_LONG_SIDE, ContentScale.Fit, onView,
++                single, files, LARGE_LONG_SIDE, ContentScale.Fit, onView, onReply,
+                 Modifier.heightIn(max = tallest).aspectRatio(pictureRatio(single)),
+             )
+         } else photos.chunked(2).forEach { pair ->
              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
--                pair.forEach { PhotoTile(it, files, onProblem) }
-+                pair.forEach { PhotoTile(it, files, onProblem, onReply) }
+-                pair.forEach { Photo(it, files, SMALL_LONG_SIDE, ContentScale.Crop, onView, Modifier.size(132.dp)) }
++                pair.forEach {
++                    Photo(it, files, SMALL_LONG_SIDE, ContentScale.Crop, onView, onReply, Modifier.size(132.dp))
++                }
              }
          }
 -        others.forEach { FileCard(it, files, onProblem) }
@@ -95,29 +105,34 @@ index f84cf87..35497da 100644
      }
  }
  
-+/** 파일을 누르면 열고, 꾹 누르면 그 글에 답장한다. */
++/** 사진이나 파일을 누르면 [label] 대로 하고, 꾹 누르면 그 글에 답장한다. */
 +@OptIn(ExperimentalFoundationApi::class)
-+private fun Modifier.openOrReply(onReply: (() -> Unit)?, onOpen: () -> Unit): Modifier = combinedClickable(
-+    role = Role.Button, onClickLabel = "열기", onLongClickLabel = "답장", onLongClick = onReply, onClick = onOpen,
++private fun Modifier.openOrReply(label: String, onReply: (() -> Unit)?, onOpen: () -> Unit): Modifier = combinedClickable(
++    role = Role.Button, onClickLabel = label, onLongClickLabel = "답장", onLongClick = onReply, onClick = onOpen,
 +)
 +
  @Composable
--private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
-+private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit, onReply: (() -> Unit)?) {
+ private fun Photo(
+     file: FileDto,
+@@ -267,6 +278,7 @@ private fun Photo(
+     longSide: Int,
+     scale: ContentScale,
+     onView: (FileDto) -> Unit,
++    onReply: (() -> Unit)?,
+     modifier: Modifier,
+ ) {
      val extras = LocalOpenPickleColors.current
-     val opener = rememberOpener(file, files, onProblem)
-     val thumbnail = rememberThumbnail(file, files)
-@@ -239,7 +248,7 @@ private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String
+@@ -277,7 +289,7 @@ private fun Photo(
              .clip(MaterialTheme.shapes.medium)
              .background(extras.surfaceSubtle)
              .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
--            .clickable(role = Role.Button, onClickLabel = "열기") { opener.start(send = false) },
-+            .openOrReply(onReply) { opener.start(send = false) },
+-            .clickable(role = Role.Button, onClickLabel = if (picture.failed) "다시 받기" else "크게 보기") {
++            .openOrReply(if (picture.failed) "다시 받기" else "크게 보기", onReply) {
+                 if (picture.failed) picture.retry() else onView(file)
+             },
          contentAlignment = Alignment.Center,
-     ) {
-         if (thumbnail != null) {
-@@ -254,7 +263,7 @@ private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String
- }
+@@ -303,7 +315,7 @@ internal fun PictureFailed() = Text(
+ )
  
  @Composable
 -private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
@@ -125,17 +140,17 @@ index f84cf87..35497da 100644
      val extras = LocalOpenPickleColors.current
      val opener = rememberOpener(file, files, onProblem)
      Row(
-@@ -264,7 +273,7 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String)
+@@ -313,7 +325,7 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String)
              .clip(MaterialTheme.shapes.medium)
              .background(extras.card)
              .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
 -            .clickable(role = Role.Button, onClickLabel = "열기") { opener.start(send = false) }
-+            .openOrReply(onReply) { opener.start(send = false) }
++            .openOrReply("열기", onReply) { opener.start(send = false) }
              .padding(start = 14.dp),
          verticalAlignment = Alignment.CenterVertically,
      ) {
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
-index c24c44b..0c44403 100644
+index 1fdd09d..10733d7 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
 @@ -113,6 +113,10 @@ internal data class ChatBubble(
@@ -157,10 +172,10 @@ index c24c44b..0c44403 100644
  )
  
  internal enum class ConnectionTone { Connected, Pending, Failed }
-@@ -208,30 +213,33 @@ internal fun BubbleRow(
-     still: Boolean = false,
+@@ -209,32 +214,36 @@ internal fun BubbleRow(
      clock: () -> Long = SystemClock::elapsedRealtime,
      onToggleSteps: () -> Unit = {},
+     onView: (FileDto) -> Unit = {},
 +    quote: Quote? = null,
 +    onOpenQuote: (String) -> Unit = {},
 +    onReply: (() -> Unit)? = null,
@@ -168,7 +183,7 @@ index c24c44b..0c44403 100644
 -) {
 +) = ReplyMenu(onReply) {
      when {
--        bubble.fromUser -> UserBubbleRow(bubble, files, onProblem)
+-        bubble.fromUser -> UserBubbleRow(bubble, files, onView, onProblem)
 -        bubble.isError -> Row(
 -            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
 -            horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -188,8 +203,10 @@ index c24c44b..0c44403 100644
 -            Column {
 -                SelectionContainer { AssistantReplyText(bubble.text) }
 -                if (bubble.attachments.isNotEmpty()) {
--                    MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
-+        bubble.fromUser -> UserBubbleRow(bubble, files, quote, onOpenQuote, onReply, onProblem)
+-                    MessageFiles(
+-                        bubble.attachments, files, Alignment.Start, onProblem, onView, Modifier.padding(top = 10.dp), large = true,
+-                    )
++        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onProblem)
 +        // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
 +        else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp)) {
 +            quote?.let { QuoteLine(it, onOpenQuote, Modifier.padding(start = 1.dp)) }
@@ -208,35 +225,32 @@ index c24c44b..0c44403 100644
 +                Column {
 +                    SelectionContainer(Modifier.replyAction(onReply)) { AssistantReplyText(bubble.text) }
 +                    if (bubble.attachments.isNotEmpty()) {
-+                        MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp), onReply)
++                        MessageFiles(
++                            bubble.attachments, files, Alignment.Start, onProblem, onView, Modifier.padding(top = 10.dp),
++                            large = true, onReply = onReply,
++                        )
 +                    }
                  }
              }
          }
-@@ -239,7 +247,14 @@ internal fun BubbleRow(
- }
- 
- @Composable
--private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem: (String) -> Unit) {
-+private fun UserBubbleRow(
-+    bubble: ChatBubble,
-+    files: AttachmentFiles?,
+@@ -246,6 +255,9 @@ private fun UserBubbleRow(
+     bubble: ChatBubble,
+     files: AttachmentFiles?,
+     onView: (FileDto) -> Unit,
 +    quote: Quote?,
 +    onOpenQuote: (String) -> Unit,
 +    onReply: (() -> Unit)?,
-+    onProblem: (String) -> Unit,
-+) {
+     onProblem: (String) -> Unit,
+ ) {
      val extras = LocalOpenPickleColors.current
-     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
-         Column(
-@@ -247,11 +262,15 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
+@@ -255,11 +267,15 @@ private fun UserBubbleRow(
              horizontalAlignment = Alignment.End,
              verticalArrangement = Arrangement.spacedBy(6.dp),
          ) {
--            if (bubble.attachments.isNotEmpty()) MessageFiles(bubble.attachments, files, Alignment.End, onProblem)
+-            if (bubble.attachments.isNotEmpty()) MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onView)
 +            quote?.let { QuoteLine(it, onOpenQuote) }
 +            if (bubble.attachments.isNotEmpty()) {
-+                MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onReply = onReply)
++                MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onView, onReply = onReply)
 +            }
              if (bubble.text.isNotBlank()) SelectionContainer {
                  Text(
@@ -247,7 +261,7 @@ index c24c44b..0c44403 100644
                          .padding(horizontal = 14.dp, vertical = 8.dp),
                      style = ChatUserStyle,
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
-index cf7c549..f6729bc 100644
+index 2a32d52..939194d 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
 @@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
@@ -274,7 +288,7 @@ index cf7c549..f6729bc 100644
      var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
      var cameraPhoto by rememberSaveable { mutableStateOf("") }
      var showAttach by remember { mutableStateOf(false) }
-@@ -155,7 +158,9 @@ internal fun ChatScreen(
+@@ -157,7 +160,9 @@ internal fun ChatScreen(
      val voiceInput = remember { VoiceInput(context) }
      val inputFocus = remember { FocusRequester() }
      var editDictated by remember { mutableStateOf(false) }
@@ -285,7 +299,7 @@ index cf7c549..f6729bc 100644
  
      var followLatest by remember { mutableStateOf(true) }
      // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
-@@ -174,6 +179,7 @@ internal fun ChatScreen(
+@@ -176,6 +181,7 @@ internal fun ChatScreen(
          }
      }
      val rows = remember(bubbles) { chatRows(bubbles) }
@@ -293,7 +307,7 @@ index cf7c549..f6729bc 100644
      val currentRows by rememberUpdatedState(rows)
      val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
  
-@@ -186,6 +192,26 @@ internal fun ChatScreen(
+@@ -188,6 +194,26 @@ internal fun ChatScreen(
          return if (card >= 0) head + currentRows.size + card else -1
      }
  
@@ -320,7 +334,7 @@ index cf7c549..f6729bc 100644
      // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
      val listed = remember(rows, olderCursor == null) { Any() }
      val drawn = remember { arrayOf(listed) }
-@@ -364,7 +390,7 @@ internal fun ChatScreen(
+@@ -366,7 +392,7 @@ internal fun ChatScreen(
      fun showTask(task: TaskDto, at: Instant) {
          if (task.kind == "background") return
          chatTasks += task.id
@@ -329,7 +343,7 @@ index cf7c549..f6729bc 100644
          // 답이 끝났으면 "승인 기록됨 · 도구 실행 결과는 별도 확인" 같은 안내는 할 일이 끝났다.
          if (task.status == "completed" || task.status == "failed") clearNotice()
          bubbles = when (task.status) {
-@@ -487,9 +513,10 @@ internal fun ChatScreen(
+@@ -489,9 +515,10 @@ internal fun ChatScreen(
          text: String,
          attachments: List<FileDto>,
          clientMessageId: String,
@@ -341,7 +355,7 @@ index cf7c549..f6729bc 100644
          clearNotice()
          // 처음 보낸 글의 답이 이미 와 있을 때 다시 보내도 줄이 겹치지 않게 매번 새 이름을 쓴다. 화면을 다시 만들면
          // nextLocalId 는 처음부터 세므로 쓰지 않는다. 이름이 같으면 전에 가로로 민 표의 자리를 새 답이 이어받는다.
-@@ -501,14 +528,14 @@ internal fun ChatScreen(
+@@ -503,14 +530,14 @@ internal fun ChatScreen(
                  chat = openChat()
                  // 지난 글을 읽기 전에 보냈으면 이 채팅이 마지막으로 바뀐 때까지는 옛 글로 본다.
                  bubbles = bubbles.map { if (it.id == bubbleId) it.copy(sentAfter = it.sentAfter ?: chatChangedAt) else it }
@@ -362,7 +376,7 @@ index cf7c549..f6729bc 100644
              } catch (error: Exception) {
                  if (error !is IOException && error !is IllegalArgumentException) throw error
                  // A lost response is not proof the server missed the message. Never replay it here.
-@@ -518,7 +545,7 @@ internal fun ChatScreen(
+@@ -520,7 +547,7 @@ internal fun ChatScreen(
                      else -> ChatDeliveryIssue.Unconfirmed
                  }
                  bubbles = cancelLive(bubbles, attempt).map { if (it.id == bubbleId) it.copy(deliveryIssue = issue) else it }
@@ -371,7 +385,7 @@ index cf7c549..f6729bc 100644
              } finally {
                  sending = false
              }
-@@ -529,14 +556,16 @@ internal fun ChatScreen(
+@@ -531,14 +558,16 @@ internal fun ChatScreen(
          val text = input.trim()
          val attachments = drafts.mapNotNull { it.uploaded }
          if ((text.isEmpty() && attachments.isEmpty()) || attachments.size < drafts.size || sending) return
@@ -390,7 +404,7 @@ index cf7c549..f6729bc 100644
      }
  
      /** 실패한 초안을 사용자가 직접 다시 보낸다. 자동 재전송은 없다. */
-@@ -548,7 +577,7 @@ internal fun ChatScreen(
+@@ -550,7 +579,7 @@ internal fun ChatScreen(
          bubbles = bubbles.map { if (it.id == draft.bubbleId) it.copy(deliveryIssue = null) else it }
          followLatest = true
          followBeforeApproval = true
@@ -399,7 +413,7 @@ index cf7c549..f6729bc 100644
      }
  
      SideEffect {
-@@ -644,6 +673,7 @@ internal fun ChatScreen(
+@@ -646,6 +675,7 @@ internal fun ChatScreen(
              when (event.type) {
                  "session.ready" -> {
                      online = true
@@ -407,7 +421,7 @@ index cf7c549..f6729bc 100644
                      connection = ConnectionStatus("실시간 연결됨 · 승인 확인 중…", ConnectionTone.Pending)
                      // 끊긴 사이 멈춘 답이 있으면 그 자리에 둔다. 아직 쓰는 중이면 이어서 온다.
                      bubbles = stopWriting(bubbles, bubbles.mapNotNull { it.createdAt }.maxOrNull())
-@@ -700,6 +730,17 @@ internal fun ChatScreen(
+@@ -702,6 +732,17 @@ internal fun ChatScreen(
                              }
                          }
                  }
@@ -425,7 +439,7 @@ index cf7c549..f6729bc 100644
                  "task.updated" -> event.data?.let { data ->
                      runCatching { json.decodeFromJsonElement<TaskEventData>(data) }
                          .getOrNull()
-@@ -707,6 +748,8 @@ internal fun ChatScreen(
+@@ -709,6 +750,8 @@ internal fun ChatScreen(
                              if (isCurrentConversation(conversationId, d.task.conversationId)) {
                                  taskEvents++
                                  showTask(d.task, serverTime(event.ts) ?: Instant.now())
@@ -434,9 +448,9 @@ index cf7c549..f6729bc 100644
                              }
                          }
                  }
-@@ -803,6 +846,9 @@ internal fun ChatScreen(
-                                 if (it.rowKey == row.key) it.copy(live = it.live?.run { copy(open = !open) }) else it
-                             }
+@@ -809,6 +852,9 @@ internal fun ChatScreen(
+                             voiceInput.leave()
+                             viewing = it
                          },
 +                        quote = quotes[row.bubble.id],
 +                        onOpenQuote = { goTo(it) },
@@ -444,7 +458,7 @@ index cf7c549..f6729bc 100644
                      ) { notice = it }
                  }
              }
-@@ -838,6 +884,7 @@ internal fun ChatScreen(
+@@ -844,6 +890,7 @@ internal fun ChatScreen(
              )
          }
  
@@ -786,10 +800,10 @@ index 235598c..a50aa40 100644
          val folder = Files.createTempDirectory("attachments").toFile()
 diff --git a/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
 new file mode 100644
-index 0000000..2ccf587
+index 0000000..ddd269a
 --- /dev/null
 +++ b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,397 @@
 +package com.openpickle.app.ui
 +
 +import android.content.ComponentName
@@ -977,7 +991,9 @@ index 0000000..2ccf587
 +        send("표 찾아 줘")
 +        server.fail("t1")
 +        server.disconnect()
-+        waitFor("다시 연결") { server.log.count { it == "GET /conversations/c/messages" } >= 2 }
++        // 다시 연결하면서 상태를 물을 때는 아직 어느 말풍선의 태스크인지 모른다.
++        waitFor("다시 연결") { "GET /tasks/t1" in server.log }
++        frames(30)
 +        server.releaseResponse()
 +        waitFor("실패를 보임") { "답을 끝내지 못했습니다." in shown() }
 +        assertEquals(0, preparing())
@@ -995,7 +1011,7 @@ index 0000000..2ccf587
 +        server.merge("t2", into = "t1", ended = false)
 +        waitFor("합쳐짐") { "두 사람이면" !in shown() }
 +        assertEquals(1, preparing())
-+        server.answer("t1", "두 사람 표를 찾았습니다.")
++        finishFirst()
 +        assertNothingLeft()
 +    }
 +
@@ -1017,7 +1033,7 @@ index 0000000..2ccf587
 +
 +    @Test
 +    fun `인용으로 옮기는 사이 지난 글이 붙어도 그 질문으로 간다`() {
-+        server.fill(100) { if (it == 52) "찾을 질문" to "far" else if (it == 66) "먼 답" to "far" else "글 $it" to "g${it / 2}" }
++        server.fill(100) { if (it == 52) "찾을 질문" to "far" else if (it == 67) "먼 답" to "far" else "글 $it" to "g${it / 2}" }
 +        server.holdOlder()
 +        open()
 +        waitFor("인용") {
@@ -1211,10 +1227,10 @@ index 143b2c3..2694860 100644
      @Test
 diff --git a/android/app/src/test/java/com/openpickle/app/ui/ReplyMenuTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ReplyMenuTest.kt
 new file mode 100644
-index 0000000..d0056d8
+index 0000000..02fa9cd
 --- /dev/null
 +++ b/android/app/src/test/java/com/openpickle/app/ui/ReplyMenuTest.kt
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,175 @@
 +package com.openpickle.app.ui
 +
 +import android.content.ComponentName
@@ -1224,14 +1240,19 @@ index 0000000..d0056d8
 +import android.view.View
 +import android.widget.PopupMenu
 +import androidx.activity.ComponentActivity
++import androidx.compose.foundation.layout.Column
 +import androidx.compose.runtime.CompositionLocalProvider
 +import androidx.compose.ui.geometry.Rect
 +import androidx.compose.ui.platform.LocalTextToolbar
 +import androidx.compose.ui.platform.LocalView
 +import androidx.compose.ui.platform.TextToolbar
++import androidx.compose.ui.test.click
 +import androidx.compose.ui.test.junit4.createAndroidComposeRule
++import androidx.compose.ui.test.longClick
 +import androidx.compose.ui.test.onNodeWithContentDescription
 +import androidx.compose.ui.test.performClick
++import androidx.compose.ui.test.performTouchInput
++import com.openpickle.app.data.RuntimeApiClient.FileDto
 +import com.openpickle.app.ui.theme.OpenPickleTheme
 +import java.time.Instant
 +import org.junit.Assert.assertEquals
@@ -1359,6 +1380,30 @@ index 0000000..d0056d8
 +        }
 +        compose.onNodeWithContentDescription("인용: 우산 챙길까").performClick()
 +        assertEquals(listOf("q1"), done)
++    }
++
++    @Test
++    fun `사진을 누르면 크게 보고 꾹 누르면 답장한다`() {
++        val photos = listOf("비서.png" to false, "나.png" to true)
++        compose.setContent {
++            OpenPickleTheme {
++                Column {
++                    for ((name, mine) in photos) BubbleRow(
++                        ChatBubble(
++                            name, mine, "", createdAt = Instant.parse("2026-12-27T01:00:00Z"),
++                            attachments = listOf(FileDto(name, name, "image/png", kind = "image", width = 1_536, height = 512)),
++                        ),
++                        onView = { done += "보기 ${it.name}" },
++                        onReply = { done += "답장 $name" },
++                    )
++                }
++            }
++        }
++        for ((name) in photos) {
++            compose.onNodeWithContentDescription("사진 $name").performTouchInput { click() }
++            compose.onNodeWithContentDescription("사진 $name").performTouchInput { longClick() }
++        }
++        assertEquals(listOf("보기 비서.png", "답장 비서.png", "보기 나.png", "답장 나.png"), done)
 +    }
 +}
 diff --git a/android/app/src/test/java/com/openpickle/app/ui/ReplyQuoteTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ReplyQuoteTest.kt
