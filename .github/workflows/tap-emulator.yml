@@ -23,6 +23,13 @@ jobs:
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :ctl:assembleDebug)
           mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
           git apply --verbose tap-emu/fix.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed.apk
+          git apply -R tap-emu/fix.patch && git apply --verbose tap-emu/fix2.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed2.apk
+      - name: Unit tests of the fix
+        run: cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PhoneNotificationsTest' --tests '*OpenTaskTest' | tail -30
+      - name: Lint
+        if: always()
+        continue-on-error: true
+        run: cd android && (bash ./gradlew --no-daemon :app:lintDebug | tail -40); grep -hE "PhoneNotifications|ChatScreen|errors, " app/build/reports/lint-results-debug.txt | head -40
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
@@ -34,8 +41,10 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - {api: 36, id: alert, parts: alert alert, build: plain}
-          - {api: 36, id: alert, parts: alert alert, build: fixed}
+          - {api: 36, id: approve, parts: approvals, build: plain}
+          - {api: 36, id: approve, parts: approvals, build: fixed}
+          - {api: 36, id: approve, parts: approvals alert, build: fixed2}
+          - {api: 35, id: approve, parts: approvals alert, build: fixed2}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
