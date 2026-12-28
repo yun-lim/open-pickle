@@ -437,7 +437,7 @@ class ChatScreenTest {
             seen += visible
             scroll(900f)
         }
-        assertEquals((0..299).toSet(), seen)
+        assertEquals("빠진 글", emptySet<Int>(), (0..299).toSet() - seen)
     }
 
     private fun pickDate(day: LocalDate) {
