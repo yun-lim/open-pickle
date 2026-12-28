@@ -113,6 +113,15 @@ class LiveBubbleTest {
     }
 
     @Test
+    fun `닫히지 않은 굵은 표시는 글이 나오는 동안만 감춘다`() {
+        show()
+        live = live?.type(); text = "예약자는 홍**님"; frames(30)
+        compose.onNode(hasText("예약자는 홍님")).assertExists()
+        live = live?.enter(LivePhase.Stopped); frames(30)
+        compose.onNode(hasText("예약자는 홍**님")).assertExists()
+    }
+
+    @Test
     fun `승인 카드가 있거나 애니메이션을 껐으면 한 번에 바뀐다`() {
         show()
         for (cut in listOf({ still = true }, { still = false; motion.scaleFactor = 0f })) {

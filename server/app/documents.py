@@ -37,7 +37,10 @@ _SIGNED_AMOUNT = re.compile(r"-|[+-][0-9][0-9,]*(\.[0-9]+)?(%|℃|[가-힣]{1,3}
 _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("table").disable("image")
 
 # 마크다운 규칙은 "**금액(3개월)**을" 처럼 괄호 바로 뒤에 한글이 오면 굵은 글씨로 보지 않는다.
-_LEFT_BOLD = re.compile(r"(<(pre|code)\b.*?</\2>)|\*\*(?=\S)([^*<]+?)(?<=\S)\*\*", re.DOTALL)
+_LEFT_BOLD = re.compile(
+    r"(<pre\b.*?</pre>)|\*\*(?=\S)((?:<code>[^<]*</code>|</?a\b[^>*]*>|[^*<])+?)(?<=\S)\*\*|<code>[^<]*</code>",
+    re.DOTALL,
+)
 _CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
 
 # 태그와 코드는 그대로 두고 그 사이의 글만 고친다.
@@ -136,7 +139,7 @@ async def make_file(
 
 def _html(content: str) -> str:
     body = _MARKDOWN.render(content)
-    body = _LEFT_BOLD.sub(lambda m: m[1] or f"<strong>{m[3]}</strong>", body)
+    body = _LEFT_BOLD.sub(lambda m: f"<strong>{m[2]}</strong>" if m[2] else m[0], body)
     body = _CHECKBOX.sub(
         lambda m: f'<li class="check">{m[1] or ""}'
         f'<span class="box{"" if m[2] == " " else " done"}"></span>',

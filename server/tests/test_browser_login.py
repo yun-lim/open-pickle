@@ -9,6 +9,7 @@ import signal
 import socket
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from app.schemas import RiskLevel
 from app.tools import browser_session, browser_window
 from app.tools.browser_session import browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -616,15 +617,34 @@ async def test_a_link_in_a_post_does_not_pass_the_login_on(user, sites, name, to
 
 @chromium
 async def test_a_payment_window_returns_through_the_page_that_opened_it(user, sites):
-    """돌아온 창이 결과를 원래 창에 넘기고 닫혀도 로그인이 남아 있다."""
+    """승인받아 연 결제창이 스스로 원래 창을 가게로 옮기고 닫혀도 로그인이 남아 있다."""
     where, seen = sites
     seen.pages["/done"] = f"<script>opener.location.href = '{where['shop']}/paid'; window.close()</script>"
-    window = f"<h1>결제창</h1><a href='{where['shop']}/done'>가게로 돌아가기</a>"
-    await go_to_pay(user, sites, window, "새 창에서 결제")
-    await click(user, "가게로 돌아가기")
+    await go_to_pay(user, sites, "<h1>결제창</h1><a href='/done'>QR코드</a>", "새 창에서 결제")
+    with suppress(ToolError):
+        await click(user, "QR코드")
     await asyncio.sleep(0.5)
     assert "결제 완료" in (await user.call("browser_look"))["text"]
     assert seen.logged_in[-1] == "shop.example /paid"
+
+
+@chromium
+async def test_a_link_in_a_window_the_shop_opened(user, sites):
+    """가게가 연 쿠폰 창의 링크가 원래 창을 옮기고 곧바로 닫혀도 로그인이 남아 있다."""
+    where, seen = sites
+    seen.pages["/order"] = "<h1>주문서</h1><button onclick=\"window.open('/coupon')\">쿠폰 고르기</button>"
+    seen.pages["/coupon"] = "<h1>쿠폰</h1><a href='/coupon/ten'>10% 할인</a>"
+    seen.pages["/coupon/ten"] = "<script>opener.location.href = '/order?coupon=ten'; window.close()</script>"
+    seen.pages["/order?coupon=ten"] = "<h1>쿠폰을 넣은 주문서</h1>"
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/order 열어 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/order")
+    assert (await press(user, ("click", "쿠폰 고르기", {})))["url"].endswith("/coupon")
+    with suppress(ToolError):
+        await click(user, "10% 할인")
+    await asyncio.sleep(0.5)
+    assert "쿠폰을 넣은 주문서" in (await user.call("browser_look"))["text"]
+    assert seen.logged_in[-1] == "shop.example /order?coupon=ten"
 
 
 @chromium

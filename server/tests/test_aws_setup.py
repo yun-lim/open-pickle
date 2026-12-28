@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pty
 import shutil
@@ -28,6 +29,9 @@ case "$*" in
     [ ! -e endpoint ] || {{ head -n 1 endpoint; [ "$(wc -l < endpoint)" -lt 2 ] || sed -i 1d endpoint; }} ;;
   "sagemaker describe-endpoint"*EndpointConfigName*) cat config ;;
   "sagemaker describe-endpoint"*FailureReason*) echo "no capacity" ;;
+  "bedrock get-foundation-model-availability"*) cat agreement 2>/dev/null || echo NOT_AVAILABLE ;;
+  "bedrock list-foundation-model-agreement-offers"*) echo offer-1 ;;
+  "bedrock create-foundation-model-agreement"*) [ -n "$AGREED" ] || exit 1; echo "$AGREED" > agreement ;;
 esac
 """
 EMAIL = ("--email", "me@example.com")
@@ -44,9 +48,20 @@ def setup(tmp_path):
     calls = tmp_path / "calls"
     calls.touch()
 
-    def run(*options: str, quota="1.0", states="Creating\nInService\n", hang_up_at=""):
+    def run(
+        *options: str,
+        quota="1.0",
+        states="Creating\nInService\n",
+        hang_up_at="",
+        agreed="AVAILABLE",
+    ):
         command = ["bash", str(tmp_path / "setup.sh"), *options]
-        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "QUOTA": quota, "STATES": states}
+        env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "QUOTA": quota,
+            "STATES": states,
+            "AGREED": agreed,
+        }
         if hang_up_at:
             return _run_and_close_the_window(command, env, hang_up_at), calls.read_text().splitlines()
         done = subprocess.run(command, env=env, capture_output=True, text=True)
@@ -100,6 +115,65 @@ def test_the_server_reads_what_the_script_writes(setup, tmp_path):
     assert SECRET not in done.stdout + done.stderr + "\n".join(calls)
     alarm = next(call for call in calls if "--alarm-name open-pickle-image-off" in call)
     assert "--evaluation-periods 12 --treat-missing-data breaching" in alarm
+
+
+def _agreed(calls: list[str]) -> list[str]:
+    return [call for call in calls if call.startswith("bedrock create-foundation-model-agreement")]
+
+
+def test_the_terms_of_the_video_model_are_shown_and_agreed_once(setup, tmp_path):
+    shown = setup("--video")[0].stdout
+    for part in ("사용 약관에 동의한다", "bedrock/third-party-models", "5초 540p 하나가 $3.75"):
+        assert part in shown
+    setup("--apply", *EMAIL, "--video")
+    done, calls = setup("--apply", *EMAIL, "--video")
+    assert done.returncode == 0
+    (call,) = _agreed(calls)
+    assert call.endswith("--model-id luma.ray-v2:0 --offer-token offer-1")
+    # 서버는 이 모델 하나만 부르고 이 버킷에만 적는다.
+    written = "\n".join(calls).partition("--policy-name media --policy-document ")[2]
+    rules = json.JSONDecoder().raw_decode(written)[0]["Statement"]
+    assert [rule for rule in rules if "bedrock:" in str(rule) or "/video/" in str(rule)] == [
+        {
+            "Effect": "Allow",
+            "Action": "bedrock:InvokeModel",
+            "Resource": [
+                "arn:aws:bedrock:us-west-2::foundation-model/luma.ray-v2:0",
+                "arn:aws:bedrock:us-west-2:123456789012:async-invoke/*",
+            ],
+        },
+        {
+            "Effect": "Allow",
+            "Action": "bedrock:GetAsyncInvoke",
+            "Resource": "arn:aws:bedrock:us-west-2:123456789012:async-invoke/*",
+        },
+        {
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:GetObject"],
+            "Resource": "arn:aws:s3:::open-pickle-media-123456789012/video/*",
+        },
+    ]
+    assert Settings(_env_file=tmp_path / ".env").can_make_videos
+
+
+@pytest.mark.parametrize("again", [(), ("--new-key",), ("--budget", "30")])
+def test_videos_are_set_up_only_when_asked(setup, tmp_path, again):
+    setup("--apply", *EMAIL)
+    done, calls = setup("--apply", *EMAIL, *again)
+    assert done.returncode == 0, done.stderr
+    assert "약관에 동의한다" not in done.stdout and "쓰려면 --video" in done.stdout
+    assert not any("bedrock" in call for call in calls)
+    settings = Settings(_env_file=tmp_path / ".env")
+    assert settings.can_make_images and not settings.can_make_videos
+
+
+@pytest.mark.parametrize(
+    ("agreed", "reason"), [("", "약관에 동의하지 못했습니다"), ("PENDING", "아직 열리지 않았습니다")]
+)
+def test_a_video_model_that_does_not_open_stops_before_the_gpu(setup, agreed, reason):
+    done, calls = setup("--apply", *EMAIL, "--video", agreed=agreed)
+    assert done.returncode == 1 and reason in done.stderr and "--video 를 빼세요" in done.stderr
+    assert _made(calls) == 0
 
 
 def test_the_key_can_be_sealed_for_the_server(setup, tmp_path):

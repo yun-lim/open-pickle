@@ -411,8 +411,8 @@ class Store(Protocol):
 
     async def list_audit_since(
         self, since: datetime, *actions: str
-    ) -> list[tuple[str, str, datetime]]:
-        """그때부터 감사 로그에 남은 그 일들의 (action, target, 남긴 시각). 오래된 것부터."""
+    ) -> list[tuple[str, str, dict[str, Any], datetime]]:
+        """그때부터 감사 로그에 남은 그 일들의 (action, target, detail, 남긴 시각). 오래된 것부터."""
         ...
 
     async def tool_usage(self) -> list[ToolUsage]:
@@ -594,9 +594,9 @@ class InMemoryStore:
 
     async def list_audit_since(
         self, since: datetime, *actions: str
-    ) -> list[tuple[str, str, datetime]]:
+    ) -> list[tuple[str, str, dict[str, Any], datetime]]:
         return [
-            (entry["action"], entry["target"], entry["created_at"])
+            (entry["action"], entry["target"], entry["detail"], entry["created_at"])
             for entry in self.audit_log
             if entry["action"] in actions and entry["created_at"] >= since
         ]
