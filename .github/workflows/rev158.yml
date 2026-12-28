@@ -5,19 +5,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: rev158b
+  group: rev158c
   cancel-in-progress: true
 jobs:
-  olddraw:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false}
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with: {distribution: temurin, java-version: '17', cache: gradle}
-      - run: git apply -R --include='*/ChatScreen.kt' tap-emu/pr158.patch && git status --short && cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*OpenTaskTest' || true
-      - run: grep -ohE '<testcase name="[^"]*"|<failure message="[^"]{0,120}' android/app/build/test-results/testDebugUnitTest/*.xml
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -31,6 +21,7 @@ jobs:
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :ctl:assembleDebug)
           mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
           git apply -R tap-emu/pr158.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk
+          git apply tap-emu/pr158.patch && python3 tap-emu/solo.py && git diff --stat && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/solo.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
@@ -41,13 +32,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 33, id: swipes, parts: swipes, build: fixed}
-          - {api: 34, id: swipes, parts: swipes, build: fixed}
-          - {api: 35, id: swipes, parts: swipes, build: fixed}
-          - {api: 36, id: cool, parts: cool, build: fixed}
-          - {api: 36, id: cool, parts: cool, build: plain}
-          - {api: 35, id: cool, parts: cool, build: fixed}
-          - {api: 35, id: cool, parts: cool, build: plain}
+          - {api: 36, id: asks, parts: asks, build: fixed}
+          - {api: 36, id: asks, parts: asks, build: plain}
+          - {api: 36, id: asks, parts: asks, build: solo}
+          - {api: 35, id: asks, parts: asks, build: fixed}
+          - {api: 35, id: asks, parts: asks, build: solo}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

@@ -416,6 +416,20 @@ def cool():
         wipe_all()
 
 
+def asks():
+    """승인 알림이 다른 알림이나 다른 승인 뒤에 와도 소리와 배너가 나는지."""
+    build = os.environ.get("BUILD"); api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home()
+    def see(name, steps):
+        time.sleep(70); clear_log()
+        for step in steps: step(); time.sleep(12)
+        lines = [l for l in events().splitlines() if PKG in l]; rang = [l for l in lines if "notification_alert:" in l and "|2002|" in l]; up = [l for l in lines if "sysui_heads_up_status:" in l and l.rstrip().endswith(",1]")]
+        shown = [(l[6:14], l.split("|")[3][:7], "소리" if l.split("notification_alert:")[1].split(",")[2] == "1" else "조용", l.rsplit("]", 1)[0].split(",")[-1]) for l in rang]
+        print(f"ASK [{API}] {build} {name}: {shown} 배너 {len(up)}번 {[l.split('|')[3][:7] for l in up]}", flush=True); open_shade("cmd"); shot(f"ask-{COUNT[0]}"); COUNT[0] += 1; print("ASK NOTES", [(n[1], n[2], n[3]) for n in mine()], flush=True); wipe_all()
+    def ask(): api("POST", "/_approval", dict(summary="메일을 보냅니다"))
+    def remind(k=[0]): k[0] += 1; run_schedule(schedule(f"r{k[0]}"))
+    see("승인 둘", [ask, ask]); see("승인 셋", [ask, ask, ask]); see("예약 알림 뒤 승인", [remind, ask]); see("예약 알림 둘 뒤 승인", [remind, remind, ask])
+
+
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)
