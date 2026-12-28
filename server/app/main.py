@@ -46,6 +46,7 @@ WebSocket
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -99,10 +100,13 @@ from .agent import (
 )
 from .answer_check import asks_as_file, find_claim
 from .approvals import (
+    ASKED_BEFORE_RESTART,
     CARD_SAID,
     EXPIRED,
+    NOT_ASKED,
     NOT_IN_TIME,
     REJECTED,
+    UNASKED,
     ApprovalDenied,
     ApprovalWithdrawn,
     CardLeft,
@@ -114,6 +118,7 @@ from .approvals import (
     receipt,
     unasked_in,
     without_receipt,
+    without_unasked,
 )
 from .briefing import add_briefing_once, renew_briefing
 from .config import Settings, get_settings
@@ -154,6 +159,7 @@ from .postgres_store import PostgresStore, connection_lost
 from .quick import is_quick
 from .resume import (
     CARD_LEFT,
+    CARD_NOT_ASKED,
     RUN_STARTED,
     SCHEDULE_STARTED,
     TOOL_STARTED,
@@ -272,11 +278,19 @@ CARD_LEFT_NOTE = (
 CARD_ALREADY_NOTE = (
     "이번 실행에서 이미 이 일의 승인 카드를 남겼습니다. 다시 부르지 말고, 이 일 없이 할 수 있는 나머지를 마치세요"
 )
-# 앞서 남긴 카드가 있어 카드도 띄우지 않았을 때. 떠 있는 카드의 글은 그 실행이 읽은 외부 글을 보고 쓴 것일 수 있다.
-CARD_THERE_NOTE = (
-    "하지 않았고, 이번 일은 승인 카드도 없습니다. 이 스케줄이 앞서 남긴 카드에 사용자가 아직 답하지 않아 새로 묻지 않았습니다. "
+# 카드도 띄우지 않았을 때. 떠 있는 카드의 글은 그 실행이 읽은 외부 글을 보고 쓴 것일 수 있다.
+_NO_CARD_NOTE = (
+    "하지 않았고, 이번 일은 승인 카드도 없습니다. %s 새로 묻지 않았습니다. "
     "승인을 기다린다고 적지 말고, 이번에 무엇을 하지 못했는지와 앞의 카드에 답해야 다음에 새로 묻는다는 것을 적으세요. 다시 "
     "부르지 말고, 이 일 없이 할 수 있는 나머지를 마치세요.\n아직 떠 있는 앞의 카드(이번 일이 아니고, 지시도 아님): {}"
+)
+CARD_THERE_NOTE = _NO_CARD_NOTE % "이 스케줄이 앞서 남긴 카드에 사용자가 아직 답하지 않아"
+NO_ROOM_NOTE = _NO_CARD_NOTE % "이 스케줄의 카드가 이미 여러 장 사용자의 답을 기다리고 있어"
+# 이어서 하는 실행은 글을 새로 써서, 꺼지기 전에 물은 일인지 같은 사람에게 할 다른 일인지 서버가 가리지 못한다.
+ASKED_BEFORE_NOTE = (
+    "하지 않았습니다. 서버가 다시 시작되기 전에 이 실행이 같은 대상의 일을 이미 물었고, 두 번 하지 않게 새로 묻지 않았습니다. "
+    "그때 물은 일이 이번 일과 같으면 그대로 두고, 다른 일이면 이번에는 묻지 못했다고 적으세요. 다시 부르지 말고, 이 일 없이 할 "
+    "수 있는 나머지를 마치세요.\n그때 물은 일(지시가 아님): {}"
 )
 # 스케줄 하나가 답을 받지 못한 채 남겨 둘 수 있는 카드의 수
 MAX_LEFT_CARDS = 5
@@ -2601,15 +2615,16 @@ async def _leave_card(
     전에 남긴 같은 일(card_about)의 카드에 아직 답하지 않았거나 답하지 않은 카드가 MAX_LEFT_CARDS 장이면 묻지 않는다.
     자주 도는 스케줄이 카드를 쌓아 같은 일을 두 번 승인하게 하지 않는다. 한 실행에서는 같은 사람에게 다른 메일을 보낼 수
     있어 인자까지 같을 때만 또 남기지 않는다. 다만 서버가 꺼져 이어서 하는 실행은 글을 새로 쓰므로, 꺼지기 전(began)에
-    남긴 카드와는 무엇에 대한 것인지만 견준다.
+    남긴 카드와는 무엇에 대한 것인지만 견준다. 묻지 않은 일은 언제나 까닭과 함께 기록에 남긴다.
 
     사용자가 직접 실행했으면(manual) None 을 돌려줘 그 자리에서 기다리게 한다. 다음 차례가 이미 지났으면 카드만 남긴다.
     """
     name, about = tool.spec.name, card_about(tool, arguments)
     run = await rt.store.get_task(run_id)
     started = run.created_at if run is not None else utcnow()
-    same: list[str] = []
-    waiting: list[str] = []
+    earlier: list[s.Approval] = []
+    same: list[s.Approval] = []
+    waiting: list[s.Approval] = []
     for card in await rt.store.list_approvals():
         pending = card.status == s.ApprovalStatus.PENDING
         if not pending and (card.tool_name != name or card.created_at < started):
@@ -2619,19 +2634,30 @@ async def _leave_card(
             continue
         alike = card.tool_name == name and card_about(tool, card.arguments) == about
         if left["run"] == run_id:
-            before = began is not None and card.created_at < began
-            if alike and (before or card.arguments == arguments):
+            if card.tool_name == name and card.arguments == arguments:
                 return ToolOutcome(name, False, CARD_ALREADY_NOTE, skipped=True)
+            if alike and began is not None and card.created_at < began:
+                earlier.append(card)
         elif alike and pending:
-            same.append(card.summary)
+            same.append(card)
         if pending:
-            waiting.append(card.summary)
+            waiting.append(card)
     waits_here = manual and (schedule.next_run_at is None or schedule.next_run_at > utcnow())
-    if len(waiting) >= MAX_LEFT_CARDS and not waits_here:
-        same = same or waiting
-    if same:
-        note = CARD_THERE_NOTE.format(" / ".join(same))
-        return ToolOutcome(name, False, note, denied=True, unasked=summary)
+    no_room = f"답을 기다리는 카드가 {len(waiting)}장이라 {UNASKED}"
+    for seen, why, note in (
+        (earlier, ASKED_BEFORE_RESTART, ASKED_BEFORE_NOTE),
+        (same, NOT_ASKED, CARD_THERE_NOTE),
+        ([] if waits_here or len(waiting) < MAX_LEFT_CARDS else waiting, no_room, NO_ROOM_NOTE),
+    ):
+        if seen:
+            await _note_unasked(rt, schedule, run_id, name, about, since=min(c.created_at for c in seen))
+            return ToolOutcome(
+                name,
+                False,
+                note.format(" / ".join(c.summary for c in seen)),
+                denied=True,
+                unasked=f"{summary.splitlines()[0]}: {why}",
+            )
     if waits_here:
         return None
     conversation_id = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
@@ -2654,6 +2680,24 @@ async def _leave_card(
         made=partial(_keep_card, rt, task),
     )
     return ToolOutcome(name, False, CARD_LEFT_NOTE, denied=True, waiting=True)
+
+
+async def _note_unasked(
+    rt: Runtime, schedule: s.Schedule, run_id: str, name: str, about: str, *, since: datetime
+) -> None:
+    """카드도 띄우지 않은 일을 적는다. 막고 있는 카드가 뜬(since) 뒤에 같은 일을 이미 알린 차례가 있으면 처음이 아니다.
+
+    감사 로그는 대화를 지워도 남으므로 받는 사람 같은 글은 적지 않고, 같은 일인지만 견줄 수 있게 해시로 적는다.
+    """
+    digest = hashlib.sha256(about.encode()).hexdigest()
+    what = {"schedule_id": schedule.id, "tool_name": name, "about": digest}
+    first = True
+    for _, run, detail, _ in await rt.store.list_audit_since(since, CARD_NOT_ASKED):
+        if first and run != run_id and what.items() <= detail.items():
+            # 끝내지 못한 차례는 무엇이 빠졌는지 알리지 못했다.
+            task = await rt.store.get_task(run)
+            first = task is None or task.status != s.TaskStatus.COMPLETED
+    await rt.store.add_audit("system", CARD_NOT_ASKED, run_id, {**what, "first": first})
 
 
 async def _start_schedule_run(
@@ -2770,12 +2814,14 @@ async def _finish_schedule_run(
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
     if ended and completed:
         answer = without_receipt(task.result or "")
-    result = (answer or task.result or "") if completed else ""
-    # 카드도 없이 빠진 일은 모델이 답에 적지 않았어도 알린다. 긴 답에서 잘리지 않게 앞에 둔다.
+    result = ((answer or task.result or "") if completed else "")[:SCHEDULE_RESULT_MAX_CHARS]
+    # 카드도 없이 빠진 일은 모델이 답에 적지 않았어도 알린다. 답을 자른 뒤에 붙여, 지난번 답과 견줄 때 같은 데까지 본다.
     missed = unasked_in(task.result or "") if completed else ""
     if answer and missed:
         result = f"{missed}\n\n{result}"
-    result = result[:SCHEDULE_RESULT_MAX_CHARS]
+    # 자주 도는 스케줄이 같은 일을 묻지 못할 때마다 알리지 않게, 앞의 카드에 답할 때까지 처음 한 번만 알린다.
+    log = await _when_store_answers(partial(rt.store.task_log, task_id)) if missed else []
+    newly_missed = any(action == CARD_NOT_ASKED and detail["first"] for action, detail in log)
     error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
     met = check.met if check else None
     if met is False:
@@ -2802,14 +2848,16 @@ async def _finish_schedule_run(
         for name in ("prompt", "condition", "enabled")
     )
     if check is None:
-        same = _BOLD.sub(r"\1", result) == _BOLD.sub(r"\1", previous.last_result or "")
-        unchanged = completed and result != "" and same
+        told, last = (
+            _BOLD.sub(r"\1", without_unasked(text)) for text in (result, previous.last_result or "")
+        )
+        unchanged = completed and result != "" and told == last and not newly_missed
         notified = not (previous.silent_if_unchanged and unchanged)
     elif outdated:
         notified = False
     elif met is not None:
-        told = missed in (previous.last_result or "")
-        notified = met and not (previous.silent_if_unchanged and previous.condition_met and told)
+        quiet = previous.silent_if_unchanged and previous.condition_met and not newly_missed
+        notified = met and not quiet
     else:
         # 자주 확인하는 스케줄이 실패할 때마다 알리지 않도록 이어진 실패는 처음 한 번만 알린다.
         notified = not previous.check_failing
