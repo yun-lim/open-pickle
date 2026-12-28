@@ -97,6 +97,9 @@ REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
 CREATE_IMAGE = "create_image"
+CREATE_VIDEO = "create_video"
+RECEIVE_VIDEO = "receive_video"
+MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
 WRITE_ON_IMAGE = "write_on_image"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE)
@@ -554,8 +557,8 @@ async def run_agent(
         await on_start(tool, arguments)
 
     def made_file() -> bool:
-        """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림도 뒤에서 만들어 나중에 붙는다."""
-        return not changed.isdisjoint((*FILE_TOOLS, START_JOB, CREATE_IMAGE))
+        """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림과 영상도 뒤에서 만들어 나중에 붙는다."""
+        return not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
 
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(
@@ -858,7 +861,7 @@ async def run_agent(
                         looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
-                        if call.name in (CREATE_FILE, START_JOB, CREATE_IMAGE):
+                        if call.name in (CREATE_FILE, START_JOB, *MEDIA_TOOLS):
                             file.over()
                         if call.name == CREATE_FILE and CREATE_FILE not in changed:
                             leave_time(clock, ANSWER_SECONDS)

@@ -1274,8 +1274,10 @@ components:
           description: 바이트
         kind:
           type: string
-          enum: [image, pdf, text]
-          description: 워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다
+          enum: [image, pdf, text, video]
+          description: |
+            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 입니다.
+            올릴 수는 없습니다
         created_at:
           type: string
           format: date-time

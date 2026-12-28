@@ -108,8 +108,8 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: SecretStr | None = None
 
-    # --- 그림 만들기 (사용자의 AWS) ---
-    # deploy/aws 의 준비 스크립트가 만든 IAM 사용자의 열쇠와 버킷. 비워 두면 그림 툴을 넣지 않는다.
+    # --- 그림과 영상 만들기 (사용자의 AWS) ---
+    # deploy/aws 의 준비 스크립트가 만든 IAM 사용자의 열쇠와 버킷. 비워 두면 그림과 영상 툴을 넣지 않는다.
     # 다른 일에 쓰는 열쇠를 집어 오지 않게 AWS_ACCESS_KEY_ID 같은 흔한 이름은 읽지 않는다.
     aws_access_key_id: SecretStr | None = None
     aws_secret_access_key: SecretStr | None = None
@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     image_warm_up_minutes: int = Field(default=10, ge=1)
     # 마지막 그림 뒤에 켜 두는 시간(분). 끄는 일은 AWS 가 하므로 준비 스크립트의 --keep-warm 과 같아야 한다.
     image_keep_warm_minutes: int = Field(default=15, ge=1)
+    # 영상은 같은 AWS 의 Bedrock 이 만든다. 하루(한국 시각)에 맡길 개수(0 이면 영상 툴을 넣지 않는다)와 한 달에 쓸 돈(달러)
+    video_daily_count: int = Field(default=3, ge=0)
+    video_monthly_usd: int = Field(default=40, ge=1)
 
     # --- 브라우저 워커 ---
     # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
@@ -267,6 +270,10 @@ class Settings(BaseSettings):
     @property
     def can_make_images(self) -> bool:
         return all(self._image_settings)
+
+    @property
+    def can_make_videos(self) -> bool:
+        return self.can_make_images and self.video_daily_count > 0
 
     @property
     def is_prod(self) -> bool:
