@@ -27,7 +27,15 @@ import httpx
 
 from .. import schemas as s
 from ..connectors import GMAIL_COMPOSE, GMAIL_READ, Connector
-from ..files import MAX_FILE_BYTES, READ_MAX_CHARS, FileRejected, read_pages, read_upload
+from ..files import (
+    MAX_FILE_BYTES,
+    ONLY_FOR_USER,
+    ONLY_FOR_USER_MARK,
+    READ_MAX_CHARS,
+    FileRejected,
+    read_pages,
+    read_upload,
+)
 from ..router import ToolSpec
 from ..store import Store, new_id
 from .files import made_files
@@ -327,10 +335,15 @@ class GoogleMail:
             file = await read_upload(new_id("file"), name, _decode(body.get("data") or ""))
         except FileRejected as exc:
             raise ToolError(f"{name}: {exc}") from None
+        only_for_user = file.kind == "image" and ONLY_FOR_USER_MARK in file.data[:1_000]
+        if only_for_user:
+            file.images.clear()
         await self._store.add_file(file)
         made.append(file.info)
         text, more = read_pages(file, 1, READ_MAX_CHARS)
         lines = [f"{file.name} (이번 답에 {file.id} 로 붙였습니다)", text]
+        if only_for_user:
+            lines.append(f"({ONLY_FOR_USER} 볼 수 없다)")
         if more is not None:
             lines.append(f"(더 있다. read_file 의 page={more} 로 이어 읽는다)")
         return ToolResult("\n".join(line for line in lines if line), tuple(file.images))

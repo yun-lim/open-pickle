@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .agent import CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO, WRITE_ON_IMAGE
-from .files import FileRecord
+from .files import ONLY_FOR_USER, FileRecord
 from .store import Store
 from .tools.registry import ToolError, ToolRegistry
 
@@ -92,4 +92,6 @@ async def photo_of(store: Store, file_id: object) -> FileRecord:
         raise ToolError(f"그런 파일이 없습니다: {file_id}. file_search 로 file_id 를 찾으세요")
     if file.kind != "image":
         raise ToolError(f"사진만 고칠 수 있습니다: {file.name}")
+    if not file.images:
+        raise ToolError(f"{ONLY_FOR_USER} 고칠 수 없습니다: {file.name}")
     return file
