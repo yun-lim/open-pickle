@@ -786,7 +786,7 @@ index 235598c..a50aa40 100644
          val folder = Files.createTempDirectory("attachments").toFile()
 diff --git a/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
 new file mode 100644
-index 0000000..625a683
+index 0000000..2ccf587
 --- /dev/null
 +++ b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
 @@ -0,0 +1,395 @@
@@ -861,9 +861,9 @@ index 0000000..625a683
 +    fun start() {
 +        val app = RuntimeEnvironment.getApplication()
 +        shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
++        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
 +        ShadowChoreographer.setPaused(true)
 +        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME))
-+        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
 +    }
 +
 +    @After

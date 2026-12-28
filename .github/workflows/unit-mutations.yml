@@ -36,7 +36,7 @@ jobs:
                   n += 1
                   for x in case.findall('failure'):
                       bad += 1
-                      print('RED', case.get('classname').split('.')[-1], case.get('name'), '|', (x.get('message') or '')[:900])
+                      print('RED', case.get('classname').split('.')[-1], case.get('name'), '|', (x.get('message') or '')[:900], '@@', ' < '.join(l.strip()[3:] for l in (x.text or '').splitlines() if l.strip().startswith('at '))[:700])
                   if 'ChatScreenTest' in f: print('TIME', case.get('name'), case.get('time'))
           print('TOTAL', n, 'RED', bad)
           PY
