@@ -23,6 +23,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
 
@@ -99,9 +100,13 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 # 로그인하지 않은 창에서도 승인을 받을 버튼과 선택지의 말. 넓게 잡아도 전처럼 한 번 더 물을 뿐이다.
 RISKY_BUTTON = re.compile(
     rf"{RISKY_LINK.pattern}|지우|예약|예매|가입|등록|접수|제출|보내|전송|발송|저장|작성|게시|댓글|추천|좋아요|투표|신고"
-    r"|구독|팔로우|상담|문의|로그인|인증|입금|충전|후원|기부|응모|참여|전화|통화|업로드"
+    r"|구독|팔로우|상담|문의|로그인|인증|입금|충전|후원|기부|응모|참여|전화|통화|업로드|수락|승인|거절|철회|환불|참석"
     r"|(?<![a-z])(?:book(?:ing)?|reserv\w*|register|subscribe|submit|send|post|save|vote|like|follow|report|donate"
     r"|upload|join|apply|agree|accept|call|(?:sign|log)[ _-]?(?:up|in))(?![a-z])"
+)
+# 앞에서 벌어진 일을 확정하는 말. 첫 화면부터 들어간 사이트가 아니면 무엇을 확정하는지 알 수 없다.
+CONSENT_BUTTON = re.compile(
+    r"확인|완료|계속|진행|허용|(?<![가-힣])[예네](?![가-힣])|(?<![a-z])(?:ok(?:ay)?|yes|continue|proceed|done|allow)(?![a-z])"
 )
 # 고르기만 해도 사용자의 정보가 되는 칸. 이름, 이름표, 가까이 적힌 글에서 찾는다.
 PERSONAL_FIELD = re.compile(
@@ -229,7 +234,7 @@ DESCRIBE_JS = """
     posts: submit && !!form &&
       (el.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase() === 'post',
     action: submit && form ? el.getAttribute('formaction') || form.getAttribute('action') || '' : '',
-    dated: ['date', 'month', 'week', 'time', 'datetime-local'].includes(type),
+    dated: ['date', 'month', 'week', 'time'].includes(type),
     form: form ? [...document.forms].indexOf(form) : -1, search,
     checked: kind === 'toggle' ? el.checked : null,
     options: kind === 'select' ? [...el.options].map(o => o.label.trim()) : [],
@@ -474,7 +479,20 @@ def _is_random(piece: str) -> bool:
     runs = re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", piece)
     if any(len(run) >= (12 if run.isdigit() else 24) for run in runs):
         return True
-    return len(piece) >= 6 and len(runs) >= 4 and len(piece) <= 3 * len(runs)
+    if len(piece) < 6:
+        return False
+    mixed = not piece.isalpha() and not piece.isdigit()
+    return len(runs) >= (3 if mixed else 4) and len(piece) <= 4 * len(runs) or bool(
+        re.search(r"[b-df-hj-np-tv-xz]{5}", piece.lower())
+    )
+
+
+def _is_upcoming(text: str) -> bool:
+    """곧 다가올 날짜나 시각인지. 지난 날짜는 생일일 수 있고, 먼 해에는 다른 번호를 실어 보낼 수 있다."""
+    if re.fullmatch(r"\d\d:\d\d", text):
+        return True
+    today = datetime.now(UTC).date().isoformat()
+    return today[: len(text)] <= text and text[:4].isdigit() and int(text[:4]) <= int(today[:4]) + 1
 
 
 def _is_delicate_address(url: str) -> bool:
@@ -504,7 +522,7 @@ def _is_risky_button(element: Element, choice: str = "") -> bool:
 def _tells(step: Step, element: Element) -> bool:
     """사용자의 정보가 될 수 있는 것을 적거나 고르는지. 검색어와, 태어난 날이 아닌 날짜는 뺀다."""
     personal = bool(PERSONAL_FIELD.search(f"{element.label} {element.about}"))
-    if step.action == "fill" and not element.dated:
+    if step.action == "fill" and not (element.dated and _is_upcoming(step.text or "")):
         return not (SEARCH_FIELD.search(element.label) or (element.search and not personal))
     return personal and element.kind in ("field", "select")
 
@@ -833,6 +851,7 @@ class BrowserSessions:
             window = session.window
             if not sources:
                 window.guarding = any(window.same_site(site, host) for site in window.guarded)
+                window.from_home = not re.search(r"[/?#][^/]", url.partition("://")[2])
             if not sources or not window.same_site(host, sources[0]):
                 # 앞에 열린 다른 사이트의 창이 남아 있으면 이 창에서 한 로그인을 쓸 수 있다. 링크로 갈 때는 결제창을 연
                 # 가게처럼 돌아갈 창일 수 있어, 갈 사이트의 창과 승인받아 누른 적이 있는 창은 둔다.
@@ -1043,6 +1062,11 @@ class BrowserSessions:
             site for w in session.kept for site in w.sites if session.login_for(site) is w
         }:
             result["logged_in_elsewhere"] = sorted(elsewhere)
+            if session.login_for(session.site) not in (None, window):
+                result["not_logged_in"] = (
+                    "이 화면은 로그인하지 않은 창입니다. 주문이나 결제가 됐는지는 여기서 알 수 없습니다. browser_visit 으로 "
+                    f"{session.site} 를 열어 로그인된 채로 확인하고, 그 전에는 다시 주문하거나 결제하지 마세요"
+                )
         if session.ended:
             result["login_ended"] = sorted(session.ended)
             session.ended = set()
@@ -1181,6 +1205,8 @@ class BrowserSessions:
         if window.sites or window.guarding or _is_delicate_address(element.frame.url):
             return False
         if not element.label or step.action == "enter" or (step.action == "fill" and not element.dated):
+            return False
+        if not window.from_home and CONSENT_BUTTON.search(element.label):
             return False
         return not (_tells(step, element) or _is_risky_button(element, step.text or ""))
 

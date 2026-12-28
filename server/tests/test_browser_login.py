@@ -528,6 +528,20 @@ async def act_there(user, *steps):
 
 
 @chromium
+async def test_a_payment_that_ends_without_the_login_says_to_check(user, sites):
+    """결제창의 링크 뒤에 은행을 거쳐 온 가게에는 로그인이 없다. 거기 보인 글로 결제가 됐다고 말하지 않게 한다."""
+    where, seen = sites
+    seen.pages["/bank"] = f"=> {where['shop']}/paid"
+    seen.pages["/pg/next"] = f"=> {where['idp']}/bank"
+    await go_to_pay(user, sites, "<h1>결제창</h1><a href='/pg/next'>카드 고르기</a>")
+    risk, page = await act_there(user, ("click", "카드 고르기", {}))
+    assert risk is RiskLevel.LOW and page["url"] == f"{where['shop']}/paid"
+    assert "shop.example 를 열어" in page["not_logged_in"] and "다시 주문하거나 결제하지" in page["not_logged_in"]
+    page = await user.call("browser_visit", url=f"{where['shop']}/")
+    assert "not_logged_in" not in page
+
+
+@chromium
 @pytest.mark.parametrize(
     ("step", "risk"),
     [

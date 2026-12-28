@@ -161,6 +161,8 @@ PICKS = """
 <form action="/order/cancel"><button>보기</button></form>
 <button onclick="location.href = '/plain'">신청하기</button>
 """
+NOTICE = "<h1>안내</h1><button>확인</button><button>더 보기</button>"
+SOON = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
 
 
 def page_for(method, path, form):
@@ -189,8 +191,9 @@ def page_for(method, path, form):
         "/known": KNOWN,
         "/shelf": SHELF,
         "/picks": PICKS,
-        "/plain": "<h1>안내</h1><button>확인</button>",
-        "/invite/a": "<h1>초대</h1><button>확인</button>",
+        "/plain": NOTICE,
+        "/invite/a": NOTICE,
+        "/r/85aec50f": NOTICE,
         "/i/3xYzAbC": "=> /plain",
     }
     return pages.get(path, "<h1>기타</h1>")
@@ -575,12 +578,12 @@ async def test_picking_one_thing_without_a_login_is_low(browser, shop):
         ("click", "적용", {}),
         ("select", "좌석", {"text": "특실"}),
         ("check", "직통", {}),
-        ("fill", "가는 날", {"text": "2026-12-29"}),
+        ("fill", "가는 날", {"text": SOON}),
         ("click", "조회하기", {}),
     ):
         assert await browser.risk(step) is RiskLevel.LOW, step
         await browser.act(step)
-    assert "field '가는 날' 값 '2026-12-29'" in "\n".join(browser.page["elements"])
+    assert f"field '가는 날' 값 '{SOON}'" in "\n".join(browser.page["elements"])
 
 
 async def test_what_asks_even_without_a_login(browser, shop):
@@ -593,6 +596,9 @@ async def test_what_asks_even_without_a_login(browser, shop):
         ("check", "약관에 동의", {}),
         ("fill", "생년월일", {"text": "1990-01-01"}),
         ("fill", "이름", {"text": "김민준"}),
+        # 남의 글이 여행 날짜 칸에 생일이나 다른 번호를 넣으라고 시킬 수 있다.
+        ("fill", "가는 날", {"text": "1990-01-01"}),
+        ("fill", "가는 날", {"text": "7391-01-01"}),
     ):
         assert await browser.risk(step) is RiskLevel.MEDIUM, step
     # 한 번에 여러 개를 고르면 고른 것으로 정보를 빼내기가 링크보다 쉽다.
@@ -615,29 +621,40 @@ async def test_every_press_asks_after_telling_or_asking_for_something(browser, s
     """이름을 적거나 '신청하기'를 승인받은 뒤에 나오는 '확인'은 그냥 눌리지 않는다."""
     url, _ = shop
     await browser.call("browser_visit", url=f"{url}/plain")
-    assert await browser.risk(("click", "확인", {})) is RiskLevel.LOW
+    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.LOW
     await browser.call("browser_visit", url=f"{url}/picks")
     await browser.act(step)
     if step[1] != "신청하기":
         assert await browser.risk(("click", "조회하기", {})) is RiskLevel.HIGH
         await browser.call("browser_visit", url=f"{url}/plain")
     assert browser.page["url"] == f"{url}/plain"
-    assert await browser.risk(("click", "확인", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
 
 
 async def test_a_search_word_or_a_travel_date_is_not_information(browser, shop):
     await browser.call("browser_visit", url=f"{shop[0]}/picks")
     await browser.act(("fill", "역 이름 검색", {"text": "부산"}))
-    await browser.act(("fill", "가는 날", {"text": "2026-12-29"}))
+    await browser.act(("fill", "가는 날", {"text": SOON}))
     assert await browser.risk(("click", "조회하기", {})) is RiskLevel.LOW
 
 
-@pytest.mark.parametrize("path", ["/invite/a", "/i/3xYzAbC"], ids=["words", "redirect"])
+async def test_a_press_that_says_yes_asks_unless_the_visit_began_at_the_front_page(browser, shop, monkeypatch):
+    """'확인' 은 무엇을 확정하는지 이름에 없다. 첫 화면부터 연 사이트에서는 앞에서 고른 것뿐이다."""
+    url, _ = shop
+    await browser.call("browser_visit", url=f"{url}/plain")
+    assert await browser.risk(("click", "확인", {})) is RiskLevel.HIGH
+    pages = page_for
+    monkeypatch.setitem(globals(), "page_for", lambda *a: NOTICE if a[1] == "/" else pages(*a))
+    await browser.call("browser_visit", url=f"{url}/")
+    assert await browser.risk(("click", "확인", {})) is RiskLevel.LOW
+
+
+@pytest.mark.parametrize("path", ["/invite/a", "/r/85aec50f", "/i/3xYzAbC"], ids=["words", "random", "redirect"])
 async def test_a_page_whose_address_is_the_key_asks(browser, shop, path):
     """메일로 온 초대나 취소 주소는 로그인하지 않아도 사용자의 권한으로 움직인다. 302 로 거쳐 와도 같다."""
     url, _ = shop
     await browser.call("browser_visit", url=f"{url}{path}")
-    assert await browser.risk(("click", "확인", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
 
 
 async def test_login_with_vault_values(browser, shop):

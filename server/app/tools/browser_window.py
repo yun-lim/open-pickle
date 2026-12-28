@@ -125,6 +125,8 @@ class Window:
     # 동안에는(guarding) 로그인하지 않았어도 누르는 것마다 승인을 받는다.
     guarded: set[str] = field(default_factory=set)
     guarding: bool = False
+    # 비서가 이 사이트를 첫 화면부터 열었는지. 그 주소에는 열쇠가 있을 수 없다.
+    from_home: bool = False
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
