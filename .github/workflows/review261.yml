@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [fix, mutants]
+        how: [pr, mutants]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -23,11 +23,11 @@ jobs:
             git checkout -q -- android/app/src/main; python3 r261/prep.py $1 || exit 1
             (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun "${@:2}" > run.log 2>&1; echo "#### $1 run exit $?"; grep -E "^e: " run.log | head -8; python3 ../r261/out.py; rm -rf app/build/test-results)
           }
-          if [ ${{ matrix.how }} = fix ]; then
+          if [ ${{ matrix.how }} = pr ]; then
             cp r261/ReviewHandoverTest.kt android/app/src/test/java/com/openpickle/app/ui/
-            one fix --tests "*ReviewHandoverTest" --tests "*BrowserHandoverTest" --tests "*HandoverSessionTest" --tests "*HandoverClientTest" --tests "*PageView*"
+            one pr --tests "*ReviewHandoverTest" --tests "*BrowserHandoverTest" --tests "*HandoverSessionTest" --tests "*HandoverClientTest" --tests "*PageView*"
           else
-            for m in pr m-below m-width m-tight m-scroll; do one $m --tests "*BrowserHandoverTest"; done
+            for m in m-line m-scroll; do one $m --tests "*BrowserHandoverTest"; done
           fi
   emulator:
     runs-on: ubuntu-24.04
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [pr, fix]
+        how: [pr]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}

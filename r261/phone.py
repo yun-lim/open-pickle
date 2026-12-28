@@ -52,7 +52,7 @@ def show(s, name):
 
 
 def start(site, wide=True):
-    sh("am force-stop com.openpickle.app")
+    sh("am force-stop com.openpickle.app"); sh(f"cmd window user-rotation lock {int(wide)}"); time.sleep(1)
     adb("logcat", "-c")
     sh(f"am start -W -n com.openpickle.app/.ui.ReviewActivity --es site {site}")
     return state(40, lambda s: "page" in s and (s["W"] > s["H"]) == wide)
@@ -89,7 +89,6 @@ def fonts(name):
             d = s.get("d", 1)
             print(f"#### {name} {s.get('W', 0) / d:.0f}x{s.get('H', 0) / d:.0f}dp x{f} {what} | 쓰기 전 주소 {a} | 자판 {s.get('ime', 0) / d:.0f}dp 상태줄 {s.get('bar', 0) / d:.0f}dp 주소 {show(s, 'site')} 입력칸 {show(s, 'field')} 페이지 {show(s, 'page')}", flush=True)
             shot(f"{name}-{f}-{what}")
-            sh("input keyevent 4"); time.sleep(1)
 
 
 def taps(name):
@@ -112,7 +111,7 @@ def taps(name):
 
 
 def turn(to):
-    sh(f"settings put system user_rotation {to}")
+    sh(f"cmd window user-rotation lock {to}")
 
 
 def rotating():
@@ -128,7 +127,7 @@ def rotating():
         for to in (0, 1):
             s = state(); time.sleep(2)
             x, y = middle(s["page"]); before = len(sent())
-            subprocess.run(["adb", "shell", f"input tap {x} {y}; sleep {gap}; settings put system user_rotation {to}"], timeout=60)
+            subprocess.run(["adb", "shell", f"input tap {x} {y}; sleep {gap}; cmd window user-rotation lock {to}"], timeout=60)
             time.sleep(5)
             print(f"#### 돌리며 누름 {gap}초 뒤 {'가로' if to else '세로'}로 | 보낸 것 {sent()[before:]}", flush=True)
             state(30, lambda s: (s["W"] > s["H"]) == bool(to))

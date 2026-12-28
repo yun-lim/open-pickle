@@ -20,6 +20,8 @@ for how in sys.argv[1:]:
         swap(" && screenWidthDp >= WIDE_MIN_DP", "")
     if how == "m-tight":
         swap("val tight = wide && typing && density.fontScale >= LARGE_TEXT", "val tight = false")
+    if how == "m-line":
+        swap("if (typing) SiteLine(site, session)", "")
     if how == "m-scroll":
         swap("""                            }
                         }

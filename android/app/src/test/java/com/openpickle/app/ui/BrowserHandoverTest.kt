@@ -67,19 +67,19 @@ class BrowserHandoverTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun open(fontScale: Float = 1f) {
+    private fun open(fontScale: Float = 1f, site: String = SITE) {
         val picture = ByteArrayOutputStream().also {
             Bitmap.createBitmap(420, 800, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 50, it)
         }.toByteArray()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
-                .header("X-Handover-Site", "accounts.shop.example").body(picture.toResponseBody()).build()
+                .header("X-Handover-Site", site).body(picture.toResponseBody()).build()
         }.build()
         val client = HandoverClient(ConnectionSettings("https://example.test", "fixture-only"), http)
         val handovers = BrowserHandovers(client, mutableStateOf("h1"), HandoverSessions(scope), {})
         val until = Instant.now().plusSeconds(600).toString()
         handovers.update(
-            Handover("h1", "accounts.shop.example", "로그인 버튼까지 눌러 로그인해 주세요", "waiting", 420, 800, until),
+            Handover("h1", site, "로그인 버튼까지 눌러 로그인해 주세요", "waiting", 420, 800, until),
         )
         compose.setContent {
             val density = LocalDensity.current
@@ -129,11 +129,11 @@ class BrowserHandoverTest {
                 val spot = assertSeen(what, matcher)
                 assertTrue("$what $spot 이 페이지 $page 옆에 있다", spot.left >= page.right)
             }
-        assertSeen("주소", hasText("accounts.shop.example"))
+        assertSeen("주소", hasText(SITE))
     }
 
     @Test
-    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
+    @Config(qualifiers = WIDE)
     fun `가로로 들면 페이지가 높이를 다 쓰고 입력과 끝내기는 옆에 보인다`() {
         open()
         assertBeside()
@@ -147,25 +147,42 @@ class BrowserHandoverTest {
         assertBeside()
     }
 
-    /** 비밀번호를 쓰는 동안 어느 사이트인지 보여야 한다. 글자를 키우면 옆에는 입력 칸만 들어간다. */
     @Test
-    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
-    fun `가로에서 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() {
-        open()
-        assertTypable(showKeyboard(285))
-    }
+    @Config(qualifiers = WIDE)
+    fun `가로에서 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() = assertTypable(fontScale = 1f, keyboard = 285)
 
     @Test
-    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
-    fun `글자를 크게 하고 가로에서 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() {
-        open(fontScale = 2f)
-        assertTypable(showKeyboard(285))
-    }
+    @Config(qualifiers = WIDE)
+    fun `글자를 크게 하고 가로에서 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() = assertTypable(fontScale = 2f, keyboard = 285)
 
-    private fun assertTypable(keyboard: Float) {
-        listOf("주소" to hasText("accounts.shop.example"), "입력 칸" to hasSetTextAction(), "페이지" to PAGE).forEach { (what, matcher) ->
+    @Test
+    @Config(qualifiers = LOW)
+    fun `높이가 낮은 폰을 가로로 들고 글을 쓰는 동안에도 주소와 입력 칸이 보인다`() = assertTypable(fontScale = 1f, keyboard = 272)
+
+    @Test
+    @Config(qualifiers = LOW)
+    fun `높이가 낮은 폰에서 글자를 조금 키워도 주소와 입력 칸이 보인다`() = assertTypable(fontScale = 1.4f, keyboard = 272)
+
+    @Test
+    @Config(qualifiers = LOW)
+    fun `높이가 낮은 폰에서 글자를 두 배로 키워도 주소와 입력 칸이 보인다`() = assertTypable(fontScale = 2f, keyboard = 272)
+
+    /** 긴 주소는 뒤쪽에 진짜 도메인이 있다. */
+    @Test
+    @Config(qualifiers = LOW)
+    fun `높이가 낮은 폰에서 긴 주소도 끝까지 보인다`() = assertTypable(fontScale = 1f, keyboard = 272, site = LONG_SITE)
+
+    @Test
+    @Config(qualifiers = LOW)
+    fun `높이가 낮은 폰에서 글자를 조금 키워도 긴 주소가 끝까지 보인다`() = assertTypable(fontScale = 1.4f, keyboard = 272, site = LONG_SITE)
+
+    /** 비밀번호를 쓰는 동안 어느 사이트인지 늘 보여야 한다. [keyboard] 에는 위아래 줄의 높이도 들어 있다. */
+    private fun assertTypable(fontScale: Float, keyboard: Int, site: String = SITE) {
+        open(fontScale, site)
+        val top = showKeyboard(keyboard)
+        listOf("주소" to hasText(site), "입력 칸" to hasSetTextAction(), "페이지" to PAGE).forEach { (what, matcher) ->
             val spot = assertSeen(what, matcher)
-            assertTrue("$what $spot 이 키보드($keyboard) 위에 있다", spot.bottom <= keyboard)
+            assertTrue("$what $spot 이 키보드($top) 위에 있다", spot.bottom <= top)
         }
     }
 
@@ -187,6 +204,12 @@ class BrowserHandoverTest {
     }
 
     private companion object {
+        const val SITE = "accounts.shop.example"
+        const val LONG_SITE = "accounts.google.com.secure-login.shop-payment.example"
+        const val WIDE = "w914dp-h411dp-land-420dpi"
+
+        /** 가로로 들면 높이가 360dp 인 폰(갤럭시 S25). */
+        const val LOW = "w780dp-h360dp-land-xxhdpi"
         val PAGE = hasContentDescription("누른 자리가 그대로 눌립니다", substring = true)
     }
 }
