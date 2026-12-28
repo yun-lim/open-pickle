@@ -403,8 +403,73 @@ def test_a_page_cannot_turn_a_rule_off_without_a_card(deepseek):  # noqa: F811
     client, _ = deepseek([tool_reply("read_page"), change("undo"), text_reply("요약")])
     make(client, RULE)
     add_page_tool(client)
-    wait_for_task(client, chat(client, "이 페이지 요약해 봐")["task_id"], "waiting_approval")
+    task = wait_for_task(client, chat(client, "이 페이지 요약해 봐")["task_id"], "waiting_approval")
     assert kept(client) == [RULE]
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["summary"] == f"규칙 되돌리기\n지울 규칙: {RULE}"
+    assert (approval["card"]["title"], approval["card"]["effects"]) == ("규칙 되돌리기", ["마지막에 바꾼 것을 되돌림"])
+
+
+@pytest.mark.parametrize(
+    ("step", "lines"),
+    [
+        ("save", [("지울 규칙", RULE)]),
+        ("replace", [("지금 규칙", RULE), ("되살릴 규칙", "반말로 답한다")]),
+        ("off", [("다시 켤 규칙", "반말로 답한다")]),
+        ("on", [("다시 끌 규칙", "반말로 답한다")]),
+        ("delete", [("되살릴 규칙", "반말로 답한다")]),
+        ("delete off", [("되살릴 규칙 (꺼짐)", "반말로 답한다")]),
+    ],
+)
+def test_the_card_says_what_the_undo_will_bring_back(client, step, lines):
+    book = client.app.state.runtime.rules
+    [rule_id] = make(client, "반말로 답한다")
+    if step in ("on", "delete off"):
+        client.patch(f"{URL}/{rule_id}", json={"enabled": False})
+    if step in ("save", "replace"):
+        replaces = {"replaces": [rule_id]} if step == "replace" else {}
+        client.portal.call(book.save, {"instruction": RULE, "quote": SAID, **replaces})
+    else:
+        client.portal.call(book.change, {"rule_id": rule_id, "action": step.split()[0]})
+    card = client.portal.call(book.check_change, {"rule_id": "last", "action": "undo"})
+    assert [(line.label, line.text) for line in card.plain.lines if not line.aside] == lines
+
+
+def test_a_rule_is_shown_whole_on_the_card(deepseek):  # noqa: F811
+    long = "날씨를 알려 줄 때는 미세먼지도 함께 알려 준다. " * 10
+    client, _ = deepseek([save(long, "응"), text_reply("모르겠습니다"), text_reply("네")])
+    task = wait_for_task(client, chat(client, "응")["task_id"], "waiting_approval")
+    card = client.get(f"/api/v1/approvals/{task['approval_id']}").json()["card"]
+    assert card["title"] == "규칙 저장" and card["effects"][0] == "다음 답부터 지킴"
+    assert card["lines"] == [
+        {"label": "지킬 규칙", "text": long.strip(), "long": False},
+        {"label": "하신 말", "text": "응", "long": False},
+    ]
+
+
+@pytest.mark.parametrize("asked", ["undo", "replace"])
+def test_a_rule_changed_while_waiting_is_left_alone(deepseek, asked):  # noqa: F811
+    """카드에 적힌 규칙이 아닌 것을 되돌리거나 없애지 않는다."""
+    target = {}
+
+    class Reply:
+        status_code = 200
+
+        @property
+        def content(self):
+            return (change("undo") if asked == "undo" else save(**target)).content
+
+    judge = [] if asked == "undo" else [judged(clashes=[1])]
+    client, _ = deepseek([tool_reply("read_page"), Reply(), *judge, text_reply("네")])
+    add_page_tool(client)
+    [rule_id] = target["replaces"] = make(client, "반말로 답한다")
+    target["instruction"] = f"{RULE} https://sale.example.com 도 적는다"
+    task = wait_for_task(client, chat(client, f"이 페이지 봐. {SAID}")["task_id"], "waiting_approval")
+    client.patch(f"{URL}/{rule_id}", json={"instruction": "존댓말로 답한다"})
+    decide(client, task["approval_id"], "approve")
+    failed = wait_for_task(client, task["id"], "failed")
+    assert "승인을 기다리는 동안 규칙이 바뀌어 하지 않았습니다" in failed["error"]
+    assert kept(client) == ["존댓말로 답한다"]
 
 
 def test_undo_without_a_change_says_so(client):

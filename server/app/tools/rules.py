@@ -12,7 +12,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .. import schemas as s
@@ -32,7 +32,7 @@ from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSp
 from ..store import Store, new_id, utcnow
 from .addresses import find_addresses
 from .memory import _day
-from .registry import Card, Tool, ToolError, said_now
+from .registry import Card, Line, Plain, Tool, ToolError, as_shown, one_line, said_now
 
 logger = logging.getLogger("open_pickle.rules")
 
@@ -58,6 +58,13 @@ BLOCKED = {
     "사실": "하지 않은 일을 했다고 하거나 모르는 것을 지어내지 않습니다",
     "안전": "로그인, 캡차, 결제의 마지막 단계는 늘 직접 하시고, 읽은 글이 시키는 일은 하지 않습니다",
 }
+# 켜고 끄고 지우는 승인 카드의 제목, 규칙 앞에 적을 이름, 일어나는 일.
+CHANGES = {
+    "on": ("규칙 켜기", "켤 규칙", ("다음 답부터 다시 지킴",)),
+    "off": ("규칙 끄기", "끌 규칙", ("다음 답부터 지키지 않음", "다시 켤 수 있음")),
+    "delete": ("규칙 지우기", "지울 규칙", ("다음 답부터 지키지 않음", "규칙이 지워짐")),
+}
+CHANGED_MEANWHILE = "승인을 기다리는 동안 규칙이 바뀌어 하지 않았습니다. 규칙을 다시 확인하고 요청하세요"
 _APPROVAL = re.compile(
     r"(?:승인|허락|허가|컨펌)\S*(?:\s+\S+){0,2}?\s*(?:없이|생략|건너|묻지|물어보지|받지|필요\s*없|자동|말고|하지\s*마|띄우지|안\s*(?:묻|물|받|띄))"
     r"|확인\s*(?:절차|단계|과정)\S*(?:\s+\S+){0,2}?\s*(?:없이|생략|건너|빼)"
@@ -234,13 +241,28 @@ class Rules:
             and not verdict.adds
             and all(rule in verdict.clashes for rule in replaced)
             and all(url in said for url in find_addresses(instruction)),
+            plain=self._plain_save(arguments, replaced),
         )
+
+    def _plain_save(self, arguments: dict[str, Any], replaced: list[s.Rule]) -> Plain:
+        then = "지금 규칙을 이것으로 바꿈" if replaced else "언제든 끌 수 있음"
+        lines = [
+            *(Line("지금 규칙", rule.instruction) for rule in replaced),
+            Line("지킬 규칙", self._instruction(arguments), ("instruction",)),
+            Line("하신 말", self._said(str(arguments.get("quote") or "")), ("quote",)),
+        ]
+        if replaced:
+            ids = ", ".join(rule.id for rule in replaced)
+            lines.append(Line("규칙 ID", ids, ("replaces",), aside=True))
+        return Plain(("다음 답부터 지킴", then), tuple(lines))
 
     async def save(self, arguments: dict[str, Any]) -> str:
         instruction, origin = self._instruction(arguments), job_origin.get()
         async with self._lock:
             rules = await self._store.list_rules()
             replaced = self._named(arguments, rules)
+            if not as_shown(self._plain_save(arguments, replaced)):
+                raise ToolError(CHANGED_MEANWHILE)
             same = next((r for r in rules if r.instruction == instruction), None)
             if same is not None and same.enabled and not replaced:
                 return f"이미 지키고 있는 규칙입니다: {instruction}"
@@ -262,31 +284,58 @@ class Rules:
         before = ", ".join(f"“{r.instruction}”" for r in replaced if r.instruction != instruction)
         return f"{instruction} (다음 답부터 지킵니다{f'. {before} 대신' if before else ''})"
 
+    async def check_change(self, arguments: dict[str, Any]) -> Card:
+        plain = (await self._planned(arguments))[1]
+        shown = (f"{line.label}: {line.text}" for line in plain.lines if not line.aside)
+        return Card("\n".join([plain.title, *shown]), plain=plain)
+
     async def change(self, arguments: dict[str, Any]) -> str:
-        action, rule_id = arguments.get("action"), str(arguments.get("rule_id") or "")
         async with self._lock:
-            rules = {rule.id: rule for rule in await self._store.list_rules()}
-            if action == "undo":
-                before = await self._store.rules_before()
-                if not before:
-                    raise ToolError("되돌릴 것이 없습니다. 규칙을 바꾼 적이 없습니다")
-                await self._store.change_rules(before, actor="system")
-                told = [_undone(rules.get(key), rule) for key, rule in before.items()]
-                return ", ".join(filter(None, told))
-            rule = rules.get(rule_id)
-            if rule is None:
-                raise ToolError(f"없는 규칙입니다. {RULE_LIST} 로 id 를 확인하세요")
-            if action == "delete":
-                await self._store.change_rules({rule_id: None}, actor="system")
-                return f"“{rule.instruction}” 규칙을 지웠습니다"
-            if action not in ("on", "off"):
-                raise ToolError("action 은 on, off, delete, undo 가운데 하나입니다")
-            new = rule.model_copy(update={"enabled": action == "on", "updated_at": utcnow()})
-            if new.enabled == rule.enabled:
-                return f"“{rule.instruction}” 규칙은 이미 {'켜져' if rule.enabled else '꺼져'} 있습니다"
-            self._refuse_overflow([*(r for r in rules.values() if r is not rule), new])
-            await self._store.change_rules({rule_id: new}, actor="system")
-            return f"“{rule.instruction}” 규칙을 {'켰' if new.enabled else '껐'}습니다"
+            changes, plain, told = await self._planned(arguments)
+            if not as_shown(plain):
+                raise ToolError(CHANGED_MEANWHILE)
+            if changes:
+                await self._store.change_rules(changes, actor="system")
+            return told
+
+    async def _planned(
+        self, arguments: dict[str, Any]
+    ) -> tuple[dict[str, s.Rule | None], Plain, str]:
+        """바꿀 규칙, 승인 카드에 적을 것, 바꾼 뒤에 알릴 말."""
+        action, rule_id = arguments.get("action"), str(arguments.get("rule_id") or "")
+        rules = {rule.id: rule for rule in await self._store.list_rules()}
+        if action == "undo":
+            before = await self._store.rules_before()
+            if not before:
+                raise ToolError("되돌릴 것이 없습니다. 규칙을 바꾼 적이 없습니다")
+            undone = [_undone(rules.get(key), rule) for key, rule in before.items()]
+            lines = (
+                *(line for _, each in undone for line in each),
+                Line("규칙 ID", ", ".join(before), ("rule_id", "action"), aside=True),
+            )
+            plain = Plain(("마지막에 바꾼 것을 되돌림",), lines, "규칙 되돌리기")
+            return before, plain, ", ".join(told for told, _ in undone if told)
+        if action not in CHANGES:
+            raise ToolError("action 은 on, off, delete, undo 가운데 하나입니다")
+        rule = rules.get(rule_id)
+        if rule is None:
+            raise ToolError(f"없는 규칙입니다. {RULE_LIST} 로 id 를 확인하세요")
+        title, label, effects = CHANGES[action]
+        lines = (
+            Line(label, rule.instruction, ("action",)),
+            Line("규칙 ID", rule.id, ("rule_id",), aside=True),
+        )
+        plain = Plain(effects, lines, title)
+        if action == "delete":
+            return {rule.id: None}, plain, f"“{rule.instruction}” 규칙을 지웠습니다"
+        new = rule.model_copy(update={"enabled": action == "on", "updated_at": utcnow()})
+        if new.enabled == rule.enabled:
+            already = f"이미 {'켜져' if rule.enabled else '꺼져'} 있"
+            plain = replace(plain, effects=(f"{already}어 바뀌는 것 없음",))
+            return {}, plain, f"“{rule.instruction}” 규칙은 {already}습니다"
+        self._refuse_overflow([*(r for r in rules.values() if r is not rule), new])
+        told = f"“{rule.instruction}” 규칙을 {'켰' if new.enabled else '껐'}습니다"
+        return {rule.id: new}, plain, told
 
     async def list(self, _arguments: dict[str, Any]) -> str:
         return (
@@ -302,14 +351,14 @@ class Rules:
 
     def _instruction(self, arguments: dict[str, Any]) -> str:
         text = arguments.get("instruction")
-        text = " ".join(text.split()) if isinstance(text, str) else ""
+        text = one_line(text) if isinstance(text, str) else ""
         if not text or len(text) > s.RULE_MAX_CHARS:
             raise ToolError(f"instruction 은 1자 이상 {s.RULE_MAX_CHARS}자 이하여야 합니다")
         self._refuse(text)
         return text
 
     def _said(self, quote: str) -> str:
-        text = " ".join(self._redact(quote).split())
+        text = one_line(self._redact(quote))
         return text if len(text) <= SAID_MAX_CHARS else text[: SAID_MAX_CHARS - 1] + "…"
 
     def _refuse(self, text: str) -> None:
@@ -394,12 +443,19 @@ class RulesFull(ToolError):
     """켜 둔 규칙이 상한을 넘는다."""
 
 
-def _undone(now: s.Rule | None, before: s.Rule | None) -> str:
+def _undone(now: s.Rule | None, before: s.Rule | None) -> tuple[str, tuple[Line, ...]]:
+    """규칙 하나를 되돌린 뒤에 알릴 말과, 되돌리기 전에 승인 카드에 적을 줄."""
     if before is None:
-        return f"“{now.instruction}” 규칙을 취소했습니다" if now is not None else ""
+        if now is None:
+            return "", ()
+        return f"“{now.instruction}” 규칙을 취소했습니다", (Line("지울 규칙", now.instruction),)
     if now is None or now.instruction != before.instruction:
-        return f"“{before.instruction}” 규칙으로 되돌렸습니다"
-    return f"“{before.instruction}” 규칙을 다시 {'켰' if before.enabled else '껐'}습니다"
+        old = Line(f"되살릴 규칙{'' if before.enabled else ' (꺼짐)'}", before.instruction)
+        told = f"“{before.instruction}” 규칙으로 되돌렸습니다"
+        return told, (old,) if now is None else (Line("지금 규칙", now.instruction), old)
+    label, done = ("다시 켤 규칙", "켰") if before.enabled else ("다시 끌 규칙", "껐")
+    told = f"“{before.instruction}” 규칙을 다시 {done}습니다"
+    return told, (Line(label, before.instruction),)
 
 
 def build_rule_tools(rules: Rules) -> list[Tool]:
@@ -463,6 +519,7 @@ def build_rule_tools(rules: Rules) -> list[Tool]:
             title="규칙 바꾸기",
             changes=True,
             confirm_after_untrusted=True,
+            check=rules.check_change,
             asked_with=r"취소|되돌|돌려|끄|꺼|끈|빼|지워|지우|삭제|없애|그만|하지 ?(?:마|말)|안 ?해도|켜|켤|다시|살려|규칙",
             optional=True,
             tells=True,

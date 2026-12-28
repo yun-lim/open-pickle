@@ -2194,6 +2194,49 @@ components:
           type: [string, 'null']
           enum: [started, succeeded, failed, unknown, null]
           description: 승인된 작업의 실행 상태. 시작 전이면 null, 결과를 모르면 unknown
+        card:
+          description: 사람이 읽게 적은 카드. null 이면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다
+          oneOf:
+            - $ref: '#/components/schemas/ApprovalCard'
+            - type: 'null'
+
+    ApprovalCard:
+      type: object
+      required: [title, effects, lines, details]
+      description: 툴이 실제로 할 일을 계산한 값으로 만든다. 줄이 알려 주지 않은 인자는 원래 이름으로, 툴에 없는 인자는 '알 수 없는 값' 줄에 들어 있다
+      properties:
+        title:
+          type: string
+          examples: [메일 보내기]
+        effects:
+          type: array
+          description: 승인하면 일어나는 일. 툴에서 정해지는 사실만 적는다
+          items:
+            type: string
+          examples: [[메일이 나감, 되돌릴 수 없음]]
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApprovalLine'
+        details:
+          type: array
+          description: id 처럼 '자세히' 에 접어 두는 것
+          items:
+            $ref: '#/components/schemas/ApprovalLine'
+
+    ApprovalLine:
+      type: object
+      required: [label, text, long]
+      properties:
+        label:
+          type: string
+          description: 비었으면 text 만으로 읽히는 문장이다
+          examples: [받는 사람]
+        text:
+          type: string
+        long:
+          type: boolean
+          description: 본문처럼 길 수 있어 앞부분만 보이고 접어도 되는 글
 
     ApprovalList:
       type: object

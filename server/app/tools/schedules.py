@@ -9,6 +9,7 @@ interval 은 REST API 와 같은 최소 간격(schemas.MIN_INTERVAL_SECONDS) 이
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..scheduler import merge_schedule_update
 from ..store import ScheduleNotFound, Store
-from .registry import Tool, ToolError
+from .registry import Line, Plain, Tool, ToolError, as_shown, one_line
 
 # 사용자가 부탁한 때. "2분 뒤" 는 모델이 답하거나 사용자가 승인한 때가 아니라 여기서부터 센다.
 asked_at: ContextVar[datetime | None] = ContextVar("asked_at", default=None)
@@ -93,6 +94,7 @@ FIELDS = {
 
 DAY_NAMES = "월화수목금토일"
 UNKNOWN_ID = "없는 스케줄입니다. list_schedules 로 id 를 확인하세요"
+CHANGED_MEANWHILE = "승인을 기다리는 동안 스케줄이 바뀌어 하지 않았습니다. list_schedules 로 확인하고 다시 요청하세요"
 OTHER_TITLE = "current_title 이 지금 스케줄 이름과 다릅니다. list_schedules 로 확인하세요"
 CURRENT_TITLE = {
     "type": "string",
@@ -232,6 +234,58 @@ def _describe_change(arguments: dict[str, Any]) -> str:
     return " · ".join(filter(None, parts))
 
 
+# 카드의 '언제' 에 들어가는 인자
+TIMING = (*s.SCHEDULE_TIMING_NAMES, "schedule_type", "after_minutes", "timezone")
+
+
+def _runs_at(schedule: s.ScheduleCreate | s.Schedule) -> str:
+    """실행하는 때를 그 스케줄의 시간대로 적는다."""
+    given = schedule.model_dump(mode="json", include={"schedule_type", *s.SCHEDULE_TIMING_NAMES})
+    year = ""
+    if schedule.run_at is not None:
+        run_at = schedule.run_at.astimezone(ZoneInfo(schedule.timezone))
+        given["run_at"] = run_at.isoformat()
+        # 올해라고 빼면, 해가 바뀐 뒤 승인했을 때 카드와 다른 때로 보인다 (as_shown).
+        year = f"{run_at.year}년 "
+    elsewhere = schedule.timezone != SEOUL.key and schedule.interval_seconds is None
+    return f"{year}{_when(given)}" + (f" ({schedule.timezone} 시각)" if elsewhere else "")
+
+
+def _plain_fields(
+    schedule: s.ScheduleCreate | s.Schedule, arguments: Collection[str], minutes: float | None = None
+) -> list[Line]:
+    """저장할 스케줄에서, 이번에 적은 인자(arguments)가 정한 것을 적는다."""
+    lines = []
+    if any(name in arguments for name in TIMING):
+        counted = f" (부탁한 때부터 {minutes:g}분 뒤)" if minutes is not None else ""
+        lines.append(Line("언제", _runs_at(schedule) + counted, TIMING))
+    if "timezone" in arguments:
+        lines.append(Line("시간대", schedule.timezone, aside=True))
+    if "condition" in arguments:
+        lines.append(Line("조건", schedule.condition or "없음", ("condition",)))
+    if "silent_if_unchanged" in arguments:
+        same = "조건이 계속 맞는 동안은" if schedule.condition else "지난번과 결과가 같으면"
+        text = f"{same} 다시 알리지 않음" if schedule.silent_if_unchanged else "같은 결과라도 매번 알림"
+        lines.append(Line("되풀이", text, ("silent_if_unchanged",)))
+    if "stop_when_met" in arguments:
+        text = "한 번 알리면 꺼짐" if schedule.stop_when_met else "한 번 알린 뒤에도 꺼지지 않음"
+        lines.append(Line("끝", text, ("stop_when_met",)))
+    if "prompt" in arguments:
+        lines.append(Line("할 일", schedule.prompt, ("prompt",), long=True))
+    return lines
+
+
+def _plain_target(arguments: dict[str, Any]) -> tuple[Line, ...]:
+    return (
+        Line("이름", one_line(str(arguments.get("current_title"))), ("current_title",)),
+        Line("스케줄 ID", str(arguments.get("schedule_id")), ("schedule_id",), aside=True),
+    )
+
+
+def _told(schedule: s.ScheduleCreate | s.Schedule) -> str:
+    return "조건이 맞을 때만 알림이 옴" if schedule.condition else "정한 때 알림이 옴"
+
+
 def build_schedule_tools(store: Store) -> list[Tool]:
     async def planned(arguments: dict[str, Any]) -> tuple[s.Schedule, dict[str, Any]]:
         try:
@@ -260,8 +314,31 @@ def build_schedule_tools(store: Store) -> list[Tool]:
     async def check_update(arguments: dict[str, Any]) -> None:
         await planned(arguments)
 
+    def plain_change(
+        arguments: dict[str, Any], current: s.Schedule, changes: dict[str, Any]
+    ) -> Plain:
+        updated = current.model_copy(update=changes)
+        lines = [*_plain_target(arguments)]
+        if "title" in arguments:
+            lines.append(Line("새 이름", one_line(updated.title), ("title",)))
+        if "enabled" in arguments:
+            lines.append(Line("상태", "켬" if updated.enabled else "끔", ("enabled",)))
+        lines += _plain_fields(updated, arguments, arguments.get("after_minutes"))
+        if updated.enabled:
+            effect = _told(updated)
+        else:
+            effect = "더는 알림이 오지 않음" if current.enabled else "꺼져 있어 알림이 오지 않음"
+        return Plain((effect,), tuple(lines))
+
+    async def plain_update(arguments: dict[str, Any]) -> Plain:
+        return plain_change(arguments, *await planned(arguments))
+
     async def update_schedule(arguments: dict[str, Any]) -> str:
         current, changes = await planned(arguments)
+        # '2분 뒤' 를 늦게 승인하면 바로 알린다. 카드에 적은 때와 다른 것이 맞다.
+        counted = arguments.get("after_minutes") is not None
+        if not counted and not as_shown(plain_change(arguments, current, changes)):
+            raise ToolError(CHANGED_MEANWHILE)
         record = await store.update_schedule(current.id, **changes)
         return json.dumps(record.model_dump(mode="json"), ensure_ascii=False)
 
@@ -292,6 +369,12 @@ def build_schedule_tools(store: Store) -> list[Tool]:
 
     async def check_new(arguments: dict[str, Any]) -> None:
         new_schedule(arguments)
+
+    def plain_new(arguments: dict[str, Any]) -> Plain:
+        body = new_schedule(arguments)
+        name = Line("이름", one_line(body.title), ("title",))
+        lines = _plain_fields(body, arguments, arguments.get("after_minutes"))
+        return Plain((_told(body), "언제든 끌 수 있음"), (name, *lines))
 
     async def create_schedule(arguments: dict[str, Any]) -> str:
         body = new_schedule(arguments)
@@ -362,6 +445,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             check=check_new,
             title="스케줄 만들기",
             describe=_describe_new,
+            plain=plain_new,
         ),
         Tool(
             spec=ToolSpec(
@@ -402,6 +486,7 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             check=check_update,
             title="스케줄 바꾸기",
             describe=_describe_change,
+            plain=plain_update,
         ),
         Tool(
             spec=ToolSpec(
@@ -423,6 +508,9 @@ def build_schedule_tools(store: Store) -> list[Tool]:
             handler=disable_schedule,
             check=check_disable,
             describe=lambda arguments: f"스케줄 끄기 · {arguments.get('current_title')}",
+            plain=lambda arguments: Plain(
+                ("더는 알림이 오지 않음", "다시 켤 수 있음"), _plain_target(arguments)
+            ),
             title="스케줄 끄기",
             changes=True,
             confirm_after_untrusted=True,
