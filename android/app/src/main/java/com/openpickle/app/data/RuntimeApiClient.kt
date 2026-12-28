@@ -245,6 +245,31 @@ class RuntimeApiClient(
     @Serializable
     data class TaskList(val items: List<TaskDto> = emptyList())
 
+    /** 뒤에서 하라고 맡긴 일 하나. 결과 전체는 채팅의 [messageId] 글에 있다. */
+    @Serializable
+    data class JobDto(
+        val id: String,
+        val title: String,
+        val status: String,
+        /** 물어볼 것이 있어 멈춘 채 끝났다. 이때도 [status] 는 completed 다. */
+        val asks: Boolean = false,
+        /** 하지 못했거나 됐는지 모르는 일이 남았다. 이때도 [status] 는 completed 다. */
+        val undone: Boolean = false,
+        /** 결과의 첫 문장. 끝내지 못했거나 [undone] 이면 그 까닭이다. */
+        val line: String? = null,
+        /** 지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 온다. */
+        val steps: List<String> = emptyList(),
+        @SerialName("message_id") val messageId: String? = null,
+        @SerialName("created_at") val createdAt: String = "",
+        /** 끝났으면 끝난 때다. */
+        @SerialName("updated_at") val updatedAt: String = "",
+    ) {
+        val ended: Boolean get() = status in setOf("completed", "failed", "canceled")
+    }
+
+    @Serializable
+    data class JobList(val items: List<JobDto> = emptyList())
+
     @Serializable
     data class ApprovalDto(
         val id: String,
@@ -541,6 +566,10 @@ class RuntimeApiClient(
     /** 아직 끝나지 않은 태스크 모두. */
     suspend fun listUnfinishedTasks(): TaskList =
         json.decodeFromString(execute(authed("/api/v1/tasks?unfinished=true").get().build()))
+
+    /** 맡긴 일의 목록. 끝나지 않은 일 다음에 끝난 일이 최근에 끝난 것부터 온다. */
+    suspend fun listJobs(): JobList =
+        json.decodeFromString(execute(authed("/api/v1/jobs").get().build()))
 
     /** 답이나 맡긴 일을 멈춘다. 이미 끝났으면 끝난 그대로 오므로 다시 불러도 된다. */
     suspend fun cancelTask(taskId: String): TaskDto =

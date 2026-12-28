@@ -119,6 +119,7 @@ private const val SEEK_PAGES = 4
  * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  * - [openLogin] 은 알림을 눌러 열려는 로그인 카드의 id 다. 연 뒤 [onLoginOpened] 를 부른다.
+ * - [openMessage] 는 맡긴 일 목록에서 고른 결과의 글 id 다. 찾은 글처럼 가서 칠해 둔 뒤 [onMessageOpened] 를 부른다.
  */
 @Composable
 internal fun ChatScreen(
@@ -134,6 +135,8 @@ internal fun ChatScreen(
     onHandoverOpened: () -> Unit = {},
     openLogin: String? = null,
     onLoginOpened: () -> Unit = {},
+    openMessage: String? = null,
+    onMessageOpened: () -> Unit = {},
     onCovered: (covered: Boolean, openCards: Set<String>) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
@@ -543,6 +546,12 @@ internal fun ChatScreen(
         if (foundId == null || finding) return@LaunchedEffect
         delay(FOUND_MILLIS)
         foundId = null
+    }
+    LaunchedEffect(openMessage) {
+        if (openMessage == null) return@LaunchedEffect
+        returnTo = null
+        openFound(FoundPlace(openMessage, Instant.EPOCH))?.let { notice = it }
+        onMessageOpened()
     }
 
     fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
