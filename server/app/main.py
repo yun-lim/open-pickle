@@ -755,16 +755,19 @@ async def _run_chat(
 
     turn 은 채팅의 답이다. 만드는 중에 사용자가 이어서 한 말을 주고받는다(turns).
     """
+    demo = job is None and text.strip().startswith(DEMO_APPROVAL_TRIGGER)
+    if not demo:
+        # running 보다 먼저 적는다. 그 사이에 꺼지면 이 기록을 남기지 않던 옛 서버의 답으로 보여 이어서 하지 못한다.
+        await rt.store.add_audit("system", RUN_STARTED, task_id, {})
     task = await rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
 
-    if job is None and text.strip().startswith(DEMO_APPROVAL_TRIGGER):
+    if demo:
         if turn is not None:
             rt.turns.end(turn)  # 이어서 온 말을 받지 못한다
         await _run_approval_demo(rt, task_id, conversation_id, text)
         return ""
 
-    await rt.store.add_audit("system", RUN_STARTED, task_id, {})
     # 태스크마다 하나로 정해, 이어서 한 답이 앱에 남은 쓰다 만 글을 대신하게 한다.
     message_id = f"msg_{task_id.removeprefix('task_')}"
     registry = tools or rt.tools
