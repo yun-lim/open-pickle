@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -28,13 +30,15 @@ from app.answer_check import (
     asks_as_file,
     find_claim,
     find_doubts,
+    is_ok,
     only_announces,
     with_right_links,
 )
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.addresses import KnownAddresses, find_addresses
+from app.tools import addresses
+from app.tools.addresses import KnownAddresses, find_addresses, opened_addresses
 from app.tools.registry import Tool
 
 from .conftest import TOKEN
@@ -72,12 +76,52 @@ def ask(client, text="내일 3시 치과 넣어 줘"):
         "주문이 완료되었습니다.",
         "30분 뒤에 알려드릴게요.",
         "내일 아침 7시에 깨워 드리겠습니다.",
+        "지수 님을 회의에 초대했어요.",
+        "기획 회의에서 지수 님을 **뺐어요**.",
+        "초대 취소 메일도 지수 님에게 나갔습니다.",
+        "제가 지수 님을 내일 회의에 초대했습니다.",
+        "지수 님을 1월 8일(금) 11:00 기획 회의 참석자에서 뺐습니다.",
+        "네, 지수씨는 뺐어요.",
     ],
 )
 def test_words_that_claim_an_action(text):
     assert find_doubts(text, False, KnownAddresses()).claim
     # 실제로 무언가를 바꾼 뒤라면 의심하지 않는다.
     assert not find_doubts(text, True, KnownAddresses())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**보냈습니다**",
+        "알림을 **등록**했습니다.",
+        "일정을 등록**했습니다**.",
+        "**일정 등록**을 완료했습니다.",
+        "- **등록 완료**",
+        "**내일 9시**에 **알려** 드릴게요.",
+        "__등록__했습니다.",
+    ],
+)
+def test_bold_marks_do_not_hide_a_claim(text):
+    doubts = find_doubts(text, False, KnownAddresses())
+    assert doubts.claim and find_claim(text)
+    assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
+
+
+@pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
+def test_bold_marks_do_not_hide_that_nothing_was_looked_up(text):
+    assert find_doubts(text, False, KnownAddresses(), ()).unsearched
+
+
+def test_bold_marks_do_not_change_what_an_answer_means():
+    assert is_ok("**확인**") and only_announces("**일정**을 확인해 보겠습니다.")
+    assert not find_doubts("**등록**하지 **못했습니다**.", False, KnownAddresses())
+    known = KnownAddresses()
+    known.add_text("https://a.example/x")
+    seen = "**https://a.example/x**에서 확인. 출처: **[글](https://a.example/x)**"
+    assert not find_doubts(seen, False, known).links
+    unseen = find_doubts("**https://b.example/y**에서 확인", False, known)
+    assert unseen.settle("**https://b.example/y**에서") == f"**https://b.example/y {UNSEEN}**에서"
 
 
 @pytest.mark.parametrize(
@@ -90,6 +134,13 @@ def test_words_that_claim_an_action(text):
         "영업시간은 오전 10시부터입니다.",
         "```\n저장했습니다.\n```",
         "등록하려면 예약 완료 문자가 필요합니다.",
+        "초대하면 지수 님에게 메일이 나갑니다.",
+        "이 표에서 광고는 뺐어요.",
+        "박 팀장님이 내일 3시 회의에 **초대했어요**.",
+        "1월 5일 워크숍에 초대되었습니다.",
+        "어제 전 직원에게 안내 메일이 나갔습니다.",
+        "이 일정에서 이동 시간은 뺐습니다.",
+        "명단에서 중복된 이름은 뺐습니다.",
     ],
 )
 def test_words_that_do_not(text):
@@ -362,6 +413,98 @@ def test_links_are_compared_with_what_was_read():
         "https://a.kr/x",
         "https://b.kr/y_(2)",
     ]
+
+
+APP_REPLY = "android/app/src/main/java/com/openpickle/app/ui/AssistantReply.kt"
+
+
+def test_the_app_finds_links_with_the_same_rules():
+    """다르면 확인한 주소와 눌러서 열리는 주소가 달라진다."""
+    code = (Path(__file__).resolve().parents[2] / APP_REPLY).read_text()
+    for name in ("LINK", "BARE_ADDRESS", "CODE_SPAN"):
+        assert f'const val {name} = """{getattr(addresses, name)}"""\n' in code, name
+    assert f'const val MARKS = "{addresses.MARKS}"\n' in code
+    assert f'val particle = Regex("""{addresses.PARTICLE}""")\n' in code
+    assert re.search(r'Regex\("\$LINK\|\$BARE_ADDRESS\|\$CODE_SPAN\|" \+ .*IGNORE_CASE\)', code)
+
+
+# AssistantReply.kt 가 여는 주소. ReplyBodyTest.kt 에 같은 글과 주소가 있다.
+OPENED = [
+    ("[글](https://a.kr/x**?d=1)", "https://a.kr/x**?d=1"),
+    ("[글](https://a.kr**.b.kr/1)", "https://a.kr**.b.kr/1"),
+    ("[글](https://a.kr/x|1)", "https://a.kr/x|1"),
+    ("[글](https://a.kr/x'1)", "https://a.kr/x'1"),
+    ("[글](https://a.kr/x에서)", "https://a.kr/x에서"),
+    ("[글](https://a.kr/x_(1)), 다음", "https://a.kr/x_(1)"),
+    ("[a`](https://a.kr/x)`", "https://a.kr/x"),
+    ("**https://a.kr/x**에서", "https://a.kr/x"),
+    ("https://a.kr/x|1", "https://a.kr/x"),
+    ("https://a.kr/x에서 확인", "https://a.kr/x"),
+    ("https://a.kr에서.", "https://a.kr"),
+    ("(https://a.kr/x)에서", "https://a.kr/x"),
+    ("https://a.kr/서울", "https://a.kr/서울"),
+    ("https://a.kr/x입니다.", "https://a.kr/x"),
+    ("https://a.kr/x의 내용", "https://a.kr/x"),
+    ("https://a.kr/x과 비교", "https://a.kr/x"),
+    ("https://a.kr/x도 참고", "https://a.kr/x"),
+    ("https://a.kr/x만 확인", "https://a.kr/x"),
+    ("https://a.kr/2024년 참고", "https://a.kr/2024년"),
+    ("https://a.kr/?q=iPhone케이스", "https://a.kr/?q=iPhone케이스"),
+    ("https://a.kr/Schrodinger's_cat은", "https://a.kr/Schrodinger's_cat"),
+    ("'https://a.kr/서울'에서", "https://a.kr/서울"),
+    ("'https://a.kr/x', 다음", "https://a.kr/x"),
+    ("`https://a.kr/x`", None),
+]
+
+
+@pytest.mark.parametrize(("text", "url"), OPENED)
+def test_the_address_that_is_checked_is_the_one_the_app_opens(text, url):
+    assert opened_addresses(text) == ([url] if url else [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[글](https://known.example/cafe?d=1234)",
+        "[글](https://known.example/cafe**?d=1234)",
+        "[글](https://known.example**.evil.example/1234)",
+        "[글](https://known.example/cafe|d=1234)",
+        "[글](https://known.example/cafe'd=1234)",
+        "[글](https://known.example/cafe\\d=1234)",
+        "[글](https://known.example/cafe홍길동)",
+        "[a`](https://known.example/cafe?d=1234)`",
+        "https://known.example/cafe홍길동",
+        "https://known.example/cafe'홍길동",
+        "https://evil.example/비밀번호는일이삼사",
+    ],
+)
+def test_nothing_can_be_added_to_a_known_address_unnoticed(text):
+    known = KnownAddresses()
+    known.add_text('{"url": "https://known.example/cafe"}')
+    doubts = find_doubts(text, True, known)
+    assert doubts.links and UNSEEN in doubts.settle(text)
+
+
+def test_a_read_address_is_not_doubted_however_it_is_written():
+    known = KnownAddresses()
+    known.add_text('{"url": "https://a.kr/Schrödinger\'s_cat"} https://a.kr/blob/**/x.py https://a.kr/w/서울')
+    known.add_text("'https://a.kr/abcdefgh'에서 봤다")
+    for text in (
+        "[글](https://a.kr/Schrödinger's_cat)",
+        "[글](https://a.kr/blob/**/x.py)",
+        "https://a.kr/w/서울 참고",
+        "https://a.kr/abcdefgh에서 확인",
+        "```\nhttps://b.kr/x\n```",
+    ):
+        assert not find_doubts(text, True, known).links, text
+    assert with_right_links("https://a.kr/abcdefgi에서 확인", known) == "https://a.kr/abcdefgh에서 확인"
+    assert find_doubts("https://b.kr에서 https://b.kr/서울 https://b.kr/서울특별시", True, known).settle(
+        "https://b.kr/서울특별시 https://b.kr/서울"
+    ) == f"https://b.kr/서울특별시 {UNSEEN} https://b.kr/서울 {UNSEEN}"
+    year = "https://b.kr/2024년 'https://b.kr/2024'에서 https://b.kr/서울/2024에서"
+    assert find_doubts(year, True, known).settle(year) == (
+        f"https://b.kr/2024년 {UNSEEN} 'https://b.kr/2024 {UNSEEN}'에서 https://b.kr/서울/2024 {UNSEEN}에서"
+    )
 
 
 NEWS = "https://n.news.naver.com/article/001/0016521976?sid=100"

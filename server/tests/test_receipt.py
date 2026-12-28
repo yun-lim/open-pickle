@@ -11,7 +11,7 @@ from app.schemas import RiskLevel
 from app.tools.google_calendar import build_calendar_tools
 from app.tools.google_mail import build_mail_tools
 from app.tools.google_tasks import build_task_tools
-from app.tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry
+from app.tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolUnsure
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -123,6 +123,38 @@ def test_a_failure_is_left_out_only_when_it_was_made_up_for(outcomes, lines):
     assert receipt(outcomes, tools) == ("\n".join(["[실행 기록]", *lines]) if lines else "")
 
 
+@pytest.mark.parametrize(
+    ("again", "told"),
+    [
+        ({"title": "회의", "on": False, "share_description": True}, False),
+        ({"title": "회의", "on": False}, False),
+        # 하나라도 다르거나 빠졌으면 다른 일일 수 있다. 끄기와 켜기도 그렇다.
+        ({"title": "모임", "on": False, "share_description": True}, True),
+        ({"title": "회의", "on": True, "share_description": True}, True),
+        ({"title": "회의", "share_description": True}, True),
+    ],
+)
+def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, told):
+    """승인받아 된 것이라도, 실패한 인자를 그대로 두고 모자란 것만 더해 다시 한 것이면 하지 못한 일이 아니다."""
+
+    async def run(arguments):
+        return ""
+
+    spec = ToolSpec("tasks_add", "할 일")
+    tools = ToolRegistry([Tool(spec, RiskLevel.LOW, run, title="할 일 추가", changes=True)])
+
+    def lines(**more):
+        asked = '{"title": "회의", "on": false, "share_description": false}'
+        failed = add("회의", False, arguments=asked, **more)
+        done = add("회의", True, approval_id="a", arguments=json.dumps(again, ensure_ascii=False))
+        assert "⚠️ 할 일 추가: 일부는" in receipt([done, failed], tools)
+        return receipt([failed, done], tools)
+
+    assert ("일부는 하지 못함" in lines()) == told
+    assert "일부는 됐는지 확인하지 못함" in lines(changed=True)
+    assert "일부는 승인하지 않아 하지 않음" in lines(denied=True)
+
+
 def test_every_tool_that_changes_something_says_what_it_changes(client):
     google = [*build_calendar_tools(None), *build_mail_tools(None, None), *build_task_tools(None)]
     changing = {
@@ -170,6 +202,21 @@ def test_the_record_tells_a_lost_file_from_a_page_that_did_not_open(assistant, w
             wait_for_job(client, "completed")
         result = messages(client, conversation_id)[-1]
     assert result.endswith("A 가 낫습니다.\n\n[실행 기록]\n⚠️ 파일 만들기: 일부는 하지 못함")
+
+
+def test_a_low_risk_link_that_may_have_sent_something_says_so(deepseek):  # noqa: F811
+    """승인 없이 연 링크가 폼을 보내고 답을 받지 못하면 '하지 못함' 이 아니다."""
+    client, _ = deepseek([tool_reply("press", "{}"), text_reply("접수됐는지 알 수 없습니다.")])
+
+    async def press(arguments):
+        raise ToolUnsure("폼을 보냈지만 답을 받지 못했습니다")
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("press", "누르기", {"type": "object"}), RiskLevel.LOW, press)
+    )
+    task_id = chat(client, "배송 조회해 줘")["task_id"]
+    result = wait_for_task(client, task_id, "completed")["result"]
+    assert result.endswith("⚠️ press: 됐는지 확인하지 못함")
 
 
 def test_a_forged_receipt_is_neither_shown_nor_saved(deepseek):  # noqa: F811

@@ -16,7 +16,20 @@ from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit
 
 _ELEMENT_LINK = re.compile(r"\[\d+\] link '.* -> (\S+)$")
 _ADDRESS = re.compile(r"https?://[^\s<>\"'`|\\]+", re.IGNORECASE)
+# 앱이 답의 한 줄에서 링크로 여는 곳. AssistantReply.kt 와 같아야 확인한 주소와 눌러서 열리는 주소가 같다.
+LINK = r"\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)"
+BARE_ADDRESS = r"""https?://[^\s<>"`|\\*\[\]]+"""
+CODE_SPAN = r"`([^`\n]+)`"
+PARTICLES = (
+    "에서(?:는|도)?|에(?:는|도)?|은|는|을|를|이|가|으?로(?:는|도)?|와|과|의|도|만|까지|부터|이?라고|입니다|이에요|예요|이고|이며"
+)
+PARTICLE = rf"(?:'|(?<=[A-Za-z0-9]))(?:{PARTICLES})$"
+MARKS = ".,;:!?'"
+_OPENED = re.compile(f"{LINK}|{BARE_ADDRESS}|{CODE_SPAN}", re.IGNORECASE)
 _KOREAN_TAIL = re.compile(r"[가-힣]+$")
+# 이름에 ' 가 든 주소 (…/Schrödinger's_cat). 주소를 감싼 따옴표와 가르려고 뒤에 글자가 이어질 때만 본다.
+_WITH_QUOTES = re.compile(r"https?://[^\s<>\"`|\\]+", re.IGNORECASE)
+_QUOTE_INSIDE = re.compile(r"'[A-Za-z0-9_]")
 _PIECE = re.compile(r"[^\W_]+")
 MISCOPIED_CHARS = 2
 # 이보다 긴 번호는 지어내서 본 주소와 비슷해지기 어렵다.
@@ -32,6 +45,16 @@ def find_addresses(text: str) -> list[str]:
             url = url[:-1]
         found.append(url)
     return found
+
+
+def opened_addresses(line: str) -> list[str]:
+    """답의 한 줄에서 앱이 링크로 여는 주소."""
+    return [found[2] or _bare(found[0]) for found in _OPENED.finditer(line) if not found[3]]
+
+
+def _bare(url: str) -> str:
+    """글에 그냥 적은 주소에서 뒤에 붙은 괄호, 문장부호, 조사를 뺀다."""
+    return re.sub(PARTICLE, "", url[: _closed_at(url)].rstrip(MARKS)).rstrip(MARKS)
 
 
 def _closed_at(url: str) -> int:
@@ -97,7 +120,8 @@ class KnownAddresses:
 
     def add_text(self, text: str) -> None:
         """모델이 본 글에 적힌 주소를 기억한다."""
-        for url in find_addresses(text):
+        quoted = [_bare(url) for url in _WITH_QUOTES.findall(text) if _QUOTE_INSIDE.search(url)]
+        for url in [*find_addresses(text), *quoted]:
             for form in (url, _KOREAN_TAIL.sub("", url)):
                 try:
                     self.mentioned.setdefault(_plain(form), form)
@@ -124,19 +148,18 @@ class KnownAddresses:
         """답에 적은 주소를 실제로 봤는지. front_page 면 사이트의 첫 화면은 보지 않았어도 된다."""
         if not self.made_up(url):
             return True
-        for form in (url, _KOREAN_TAIL.sub("", url)):
-            try:
-                address = _plain(form)
-            except ValueError:
-                return False
-            if not (address.path or address.query):
-                return front_page or address.netloc in {page.netloc for page in self.mentioned}
-            asked = set(filter(None, address.query.split("&")))
-            for page in self.mentioned:
-                if (page.netloc, page.path) == (address.netloc, address.path):
-                    if asked <= set(page.query.split("&")):
-                        return True
-        return False
+        try:
+            address = _plain(url)
+        except ValueError:
+            return False
+        if not (address.path or address.query):
+            return front_page or address.netloc in {page.netloc for page in self.mentioned}
+        asked = set(filter(None, address.query.split("&")))
+        return any(
+            (page.netloc, page.path) == (address.netloc, address.path)
+            and asked <= set(page.query.split("&"))
+            for page in self.mentioned
+        )
 
     def add_result(self, content: str) -> None:
         """브라우저 툴 결과에서 연 주소와 페이지에 걸린 링크를 기억한다."""

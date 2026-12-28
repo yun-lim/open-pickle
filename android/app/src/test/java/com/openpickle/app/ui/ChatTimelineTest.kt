@@ -86,8 +86,18 @@ class ChatTimelineTest {
     fun `a file card says what it is`() {
         assertEquals("사진 · 2KB", fileLabel(photo))
         assertEquals("PDF · 2.5MB", fileLabel(report))
+        assertEquals("영상 · 3.2MB", fileLabel(FileDto("f", "a.mp4", "video/mp4", 3_355_443, "video")))
         val sheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         assertEquals("엑셀 · 1KB", fileLabel(FileDto("f", "a.xlsx", sheet, 10, "text")))
+        for ((mime, name) in listOf(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "워드",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "파워포인트",
+            "application/hwp+zip" to "한글",
+            "application/x-hwp" to "한글",
+            "application/vnd.ms-word.document.macroEnabled.12" to "워드",
+            "application/vnd.ms-excel.sheet.macroEnabled.12" to "엑셀",
+            "application/vnd.ms-powerpoint.presentation.macroEnabled.12" to "파워포인트",
+        )) assertEquals(mime, "$name · 32KB", fileLabel(FileDto("f", "a", mime, 32_768, "text")))
         assertEquals("CSV · 0KB", fileLabel(FileDto("f", "a.csv", "text/csv", 0, "text")))
         assertEquals("글 · 1KB", fileLabel(FileDto("f", "a.txt", "text/plain", 1_024, "text")))
     }

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -99,7 +99,7 @@ class Tool:
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다. 카드를 돌려주면 describe 대신 쓴다.
     check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
-    describe: Callable[[dict[str, Any]], str] | None = None
+    describe: Callable[[dict[str, Any]], str | Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +119,8 @@ class ToolOutcome:
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
+    # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
+    arguments: str = field(default="", repr=False)
 
 
 class ToolRegistry:
