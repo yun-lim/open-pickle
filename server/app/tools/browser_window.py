@@ -205,9 +205,7 @@ class Window:
 
         first = not self.sites
         self.sites.update(filter(None, hosts))
-        if self.sites and not self.routed:
-            self.routed = True
-            await self.context.route("**/*", self._on_route)
+        await self._route()
         for page in self.context.pages if first and self.sites else ():
             if not self.carries(_host(page.url)):
                 with suppress(PlaywrightError):
@@ -239,13 +237,11 @@ class Window:
         누르거나 주소를 열면 unhush 로 푼다.
         """
         self.risky = risky
-        if not self.routed:
-            self.routed = True
-            await self.context.route("**/*", self._on_route)
-        for page in self.context.pages:
-            if page not in self.hushed and not _blank(page):
-                self.hushed.add(page)
-                await self._mute(page)
+        pages = [page for page in self.context.pages if page not in self.hushed and not _blank(page)]
+        self.hushed.update(pages)
+        await self._route()
+        for page in pages:
+            await self._mute(page)
 
     async def unhush(self, *pages: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
@@ -255,6 +251,17 @@ class Window:
         for page in pages:
             with suppress(PlaywrightError):
                 await self._mute(page)
+        with suppress(PlaywrightError):
+            await self._route()
+
+    async def _route(self) -> None:
+        """route 는 필요한 동안만 건다. 캐시가 꺼지고, 페이지가 연 빈 창의 요청은 Playwright 가 답하지 않아 멈춘다."""
+        async with self.muting:
+            needed = bool(self.sites or self.hushed)
+            if needed == self.routed:
+                return
+            self.routed = needed
+            await (self.context.route("**/*", self._on_route) if needed else self.context.unroute("**/*"))
 
     async def _mute(self, page: Any) -> None:
         cdp, _ = await self.watch(page)
@@ -270,10 +277,11 @@ class Window:
         """승인 없이 누른 페이지가 보내려는 것이라 끊을 요청인지. page 가 없으면 아직 모르는 새 창이다."""
         if not self.hushed or not (page is None or _blank(page) or page in self.hushed):
             return False
-        if kind == "document" and page in self.returning:
+        if method in ("GET", "HEAD", "OPTIONS"):
+            if not self.risky(url):
+                return False
+        elif kind == "document" and page in self.returning:
             # 돌아가면서 폼을 다시 보내는 것은 승인을 받아도 끊으므로 _watch 에 맡긴다.
-            return False
-        if method in ("GET", "HEAD", "OPTIONS") and not self.risky(url):
             return False
         address = urlsplit(url)
         said = f"{method} {address.netloc}{address.path}"
