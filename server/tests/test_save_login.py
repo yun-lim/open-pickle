@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import time
+import traceback
 
 import pytest
 
@@ -20,8 +21,8 @@ from app.tools import browser_login
 from app.tools.browser_handover import BrowserHandovers
 from app.tools.browser_login import LoginError, LoginRequests
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_task_id
-from app.tools.registry import ToolError
-from app.tools.sites import caution, registrable
+from app.tools.registry import ToolError, ToolUnsure
+from app.tools.sites import caution, registrable, typed_site
 from app.vault import REDACTED, Vault
 
 from . import test_browser_session
@@ -95,6 +96,29 @@ def test_an_address_made_to_look_like_another_is_pointed_out(host, told):
     assert said is None if told is None else told in said
 
 
+@pytest.mark.parametrize(
+    ("typed", "site"),
+    [
+        ("github.com", "github.com"),
+        (" https://GitHub.com/login?next=/ ", "github.com"),
+        ("nid.naver.com:443", "naver.com"),
+        ("m.kim.cafe24.com", "kim.cafe24.com"),
+        ("한글.kr", "xn--bj0bj06e.kr"),
+        # 이름이나 이메일을 적은 것을 사이트로 저장하지 않는다.
+        ("깃허브", None),
+        ("github", None),
+        ("me@naver.com", None),
+        ("co.kr", None),
+        ("127.0.0.1", None),
+        ("http://[", None),
+        ("a..b", None),
+        ("", None),
+    ],
+)
+def test_the_site_can_be_typed_as_any_address_of_it(typed, site):
+    assert typed_site(typed) == site
+
+
 # --- 카드 ---
 
 
@@ -113,12 +137,12 @@ class Desk(Browser):
     def steps(self):
         return [*self.steps_of("아이디", "비밀번호"), {"action": "click", "ref": self.ref("로그인"), "name": "로그인"}]
 
-    async def ask(self, **arguments):
+    async def ask(self, tool="browser_ask_login", **arguments):
         """카드를 띄우고 기다리는 툴 실행과 그 카드를 돌려준다."""
         seen = len(self.announced)
-        if "steps" not in arguments:
+        if tool == "browser_ask_login" and "steps" not in arguments:
             arguments["steps"] = self.steps()
-        running = asyncio.ensure_future(self.tools["browser_ask_login"].handler(arguments))
+        running = asyncio.ensure_future(self.tools[tool].handler(arguments))
         while len(self.announced) == seen:
             await asyncio.sleep(0.02)
             if running.done():
@@ -159,8 +183,9 @@ async def test_the_user_writes_only_the_login_and_the_model_goes_on(desk, shop):
 
     saved = await desk.logins.save(card.id, values(log_in=True))
     # 답을 잃고 다시 보내도 한 번만 저장하고 한 번만 누른다.
-    assert await desk.logins.save(card.id, values(log_in=True)) == saved and saved.status == "saved"
+    assert await desk.logins.save(card.id, values(password=NEW, log_in=True)) == saved and saved.status == "saved"
     result = await running
+    assert await saved_values(desk.vault) == [USER_ID, PASSWORD]
     page = json.loads(result)
     (item,) = await desk.vault.list()
     assert (page["item_id"], page["item_label"]) == (item.id, item.label) == (item.id, "shop.example")
@@ -170,6 +195,74 @@ async def test_the_user_writes_only_the_login_and_the_model_goes_on(desk, shop):
     # 사이트가 넣은 값을 다시 보여 주면 모델에 보내기 전에 가린다(run_agent).
     for text in (desk.vault.redact(result), str(desk.announced), repr(desk.logins._logins)):
         assert PASSWORD not in text and USER_ID not in text
+
+
+async def saved_values(vault):
+    (item,) = await vault.list()
+    written = []
+
+    async def write(value):
+        written.append(value)
+
+    for name in ("username", "password"):
+        await vault.inject(item.id, name, url=f"https://{item.domains[0]}/", write=write)
+    return written
+
+
+@needs_chromium
+async def test_a_failure_with_the_login_in_it_is_not_repeated(desk, shop, monkeypatch, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+
+    async def fail(arguments):
+        raise RuntimeError(f"fill({USER_ID}, {PASSWORD})")
+
+    await desk.call("browser_visit", url=shop[0])
+    running, card = await desk.ask()
+    monkeypatch.setattr(desk.sessions, "act", fail)
+    await desk.logins.save(card.id, values(log_in=True))
+    with pytest.raises(ToolUnsure, match="됐는지 알 수 없습니다") as raised:
+        await running
+    told = "".join(traceback.format_exception(raised.value)) + caplog.text
+    assert "RuntimeError" in caplog.text and PASSWORD not in told and USER_ID not in told
+
+
+async def test_the_user_also_writes_the_site_when_none_was_talked_about(desk):
+    # 모델이 적은 사이트는 카드에 들어가지 않는다.
+    running, card = await desk.ask("vault_ask_login", site="naver.com")
+    assert (card.site, card.host, card.action, card.caution, card.item_label) == (None,) * 5
+    login = values(log_in=True)
+    for typed, told in ((None, "주소로 적어"), ("깃허브", "주소로 적어")):
+        with pytest.raises(LoginError, match=told) as raised:
+            await desk.logins.save(card.id, login.model_copy(update={"site": typed}))
+        assert raised.value.status == 422
+    with pytest.raises(LoginError, match="화면이 없습니다"):
+        await desk.logins.finish(card.id, "direct")
+    assert desk.logins.waiting() == [card] and await desk.vault.list() == []
+
+    saved = await desk.logins.save(card.id, login.model_copy(update={"site": "https://github.com/login"}))
+    # 열린 화면이 없으니 저장만 한다.
+    assert (saved.site, saved.status, saved.log_in) == ("github.com", "saved", False)
+    result = json.loads(await running)
+    (item,) = await desk.vault.list()
+    assert result == {"login": browser_login.SAVED_ANY, "item_id": item.id, "item_label": "github.com"}
+    assert (item.domains, item.login_host) == (["github.com"], None)
+    assert await saved_values(desk.vault) == [USER_ID, PASSWORD]
+
+    # 같은 사이트를 또 적으면 어느 것이 맞는지 알 수 없게 되므로 고치게 한다.
+    running, card = await desk.ask("vault_ask_login")
+    with pytest.raises(LoginError, match="이미 저장돼 있습니다"):
+        await desk.logins.save(card.id, login.model_copy(update={"site": "www.github.com"}))
+    await desk.logins.finish(card.id, "canceled")
+    with pytest.raises(ToolError, match="저장하지 않겠다고"):
+        await running
+    # 닫은 답에서는 다시 띄우지 않고, 다음 말에는 띄운다.
+    with pytest.raises(ToolError, match="저장하지 않겠다고"):
+        await desk.tools["vault_ask_login"].handler({})
+    browser_task_id.set("task_2")
+    running, card = await desk.ask("vault_ask_login")
+    await desk.logins.save(card.id, login.model_copy(update={"site": "naver.com"}))
+    await running
+    assert [item.label for item in await desk.vault.list()] == ["github.com", "naver.com"]
 
 
 @needs_chromium
@@ -494,9 +587,32 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
 
 
 def test_the_card_is_not_offered_without_a_vault(make_client):
-    assert make_client().app.state.runtime.tools.get("browser_ask_login") is None
-    tool = make_client(vault_key=KEY).app.state.runtime.tools.get("browser_ask_login")
-    assert assess_risk(tool, {}) == RiskLevel.LOW and "site" not in tool.spec.parameters["properties"]
+    without, tools = (make_client(**options).app.state.runtime.tools for options in ({}, {"vault_key": KEY}))
+    for name in ("browser_ask_login", "vault_ask_login"):
+        assert without.get(name) is None
+        tool = tools.get(name)
+        assert assess_risk(tool, {}) == RiskLevel.LOW and "site" not in tool.spec.parameters["properties"]
+
+
+def test_a_short_word_brings_the_card_with_an_empty_site(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [tool_reply("vault_ask_login", "{}"), text_reply("github.com 로그인을 저장했습니다")], vault_key=KEY
+    )
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        task_id = chat(client, "볼트 열어")["task_id"]
+        card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        assert card["site"] is None and card["host"] is None
+        login = {"username": USER_ID, "password": PASSWORD}
+        refused = client.post(f"{CARDS}/{card['id']}/save", json={**login, "site": "깃허브"})
+        assert refused.status_code == 422 and "주소로 적어 주세요" in refused.json()["error"]["message"]
+        assert PASSWORD not in refused.text
+        saved = client.post(f"{CARDS}/{card['id']}/save", json={**login, "site": "github.com"})
+        assert (saved.status_code, saved.json()["site"]) == (200, "github.com")
+    wait_for_task(client, task_id, "completed")
+    outbox = client.get("/api/v1/devices/phone/notifications/outbox").json()["items"]
+    notice = next(n for n in outbox if n["kind"] == "vault_login")
+    assert (notice["title"], notice["body"]) == ("로그인 저장", "저장할 사이트의 아이디와 비밀번호를 적어 주세요")
+    assert PASSWORD not in json.dumps(sent, ensure_ascii=False) and USER_ID not in str(outbox)
 
 
 # --- 저장한 항목 고치기 ---

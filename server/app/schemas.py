@@ -497,14 +497,17 @@ class VaultItemUpdate(APIModel):
 
 
 class LoginRequest(APIModel):
-    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다."""
+    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
+
+    이야기하던 사이트 없이 띄운 카드는 site 와 host 가 비어 있고, 사이트도 사용자가 적는다.
+    """
 
     id: str
     conversation_id: str
     task_id: str
     # 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
-    site: str
-    host: str
+    site: str | None = None
+    host: str | None = None
     # 주소를 다시 봐야 하는 까닭
     caution: str | None = None
     # 저장한 뒤 바로 할 일 ("'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"). 없으면 저장만 할 수 있다.
@@ -523,6 +526,8 @@ class LoginRequestList(APIModel):
 
 
 class LoginValues(APIModel):
+    # 사이트가 빈 카드에서만 쓴다. 카드에 사이트가 적혀 있으면 바꾸지 못한다.
+    site: str | None = Field(default=None, max_length=2000)
     # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
     username: VaultValue | None = None
     password: VaultValue
