@@ -46,7 +46,7 @@ from .calendar_series import (
 )
 from .google_api import error_text
 from .google_mail import MAX_RECIPIENTS, has_mailed, recipients
-from .registry import Card, Tool, ToolError, ToolUnsure, approved_card
+from .registry import Card, Tool, ToolError, ToolUnsure, approved_card, card_shown_at
 
 API = "https://www.googleapis.com/calendar/v3"
 LIBRARY = "calendar-json.googleapis.com"
@@ -116,6 +116,9 @@ NOT_YOURS = (
     "캘린더에서 지울 수 있습니다"
 )
 CHANGED_MEANWHILE = "승인을 기다리는 동안 일정이 바뀌어 하지 않았습니다. 일정을 다시 확인하고 요청하세요"
+TOO_LATE = (
+    "승인을 기다리는 사이 그 시각이 지나 하지 않았습니다. 참석자에게 메일이 가는 일이라 새 시각을 정해 다시 요청해야 합니다"
+)
 MAYBE_ENDED = (
     "Google 이 답하지 않아 반복 일정이 바뀌었는지 알 수 없습니다. calendar_list_events 로 확인한 뒤 안 됐을 때만 다시 하세요"
 )
@@ -726,6 +729,8 @@ class GoogleCalendar:
         zone = _zone(arguments)
         body, start, end = _new_event(arguments, await self._me())
         mails = "attendees" in body
+        if mails:
+            _still_ahead(start, zone)
         event, confirmed = await self._insert(
             "primary", {"id": uuid4().hex, **body}, _send_updates(mails)
         )
@@ -1126,7 +1131,18 @@ def _as_approved(plan: Plan) -> Plan:
         approved = approved.replace(note, "")
     if approved != plan.card():
         raise ToolError(CHANGED_MEANWHILE)
+    if plan.mails:
+        after = {**plan.event, **(plan.body or {})}
+        dates = plan.dates or [plan.since or _event_times(after, plan.zone)[0]]
+        _still_ahead(dates[0], plan.zone)
     return plan
+
+
+def _still_ahead(start: Moment, zone: ZoneInfo) -> None:
+    """참석자에게 메일이 가는 일은, 승인을 기다리는 사이 그 시각이 지났으면 하지 않는다."""
+    shown_at = card_shown_at.get()
+    if shown_at is not None and shown_at < _aware(start, zone) <= datetime.now(zone):
+        raise ToolError(TOO_LATE)
 
 
 def _mails(arguments: dict[str, Any], guests: list[Guest], fields: Iterable[str] | None = None) -> bool:

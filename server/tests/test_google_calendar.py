@@ -18,7 +18,7 @@ from app import connectors
 from app.answer_check import MAYBE_DONE
 from app.config import Settings
 from app.connectors import CALENDAR_EVENTS, GOOGLE
-from app.tools.registry import ToolError, ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure, approved_card, card_shown_at
 
 from .conftest import build_client
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -968,6 +968,60 @@ def test_a_guest_added_while_waiting_is_mailed_only_after_a_new_card(deepseek, g
     decide(client, again["id"], "approve")
     wait_for_task(client, accepted["task_id"], "completed")
     assert google.mailed == [["jisu@example.com", "ceo@example.com"]]
+
+
+# --- 늦은 승인 ---
+
+
+def approve_late(client, name, hours, **arguments):
+    """카드를 hours 시간 전에 띄운 것처럼 승인해 실행한다."""
+    tool = client.app.state.runtime.tools.get(name)
+
+    async def call():
+        asked = await tool.check(arguments)
+        card = approved_card.set(asked.summary if asked else tool.describe(arguments))
+        shown = card_shown_at.set(datetime.now(UTC) - timedelta(hours=hours))
+        try:
+            return await tool.handler(arguments)
+        finally:
+            card_shown_at.reset(shown)
+            approved_card.reset(card)
+
+    return client.portal.call(call)
+
+
+def hours_ago(hours):
+    start = datetime.now(ZoneInfo("Asia/Seoul")).replace(second=0, microsecond=0) - timedelta(hours=hours)
+    return {"start": f"{start:%Y-%m-%dT%H:%M}", "weekday": "월화수목금토일"[start.weekday()]}
+
+
+def test_an_invitation_to_a_meeting_that_began_while_waiting_is_not_sent(connected, google):
+    late = {**MEETING, **hours_ago(1), "attendees": [JISU]}
+    with pytest.raises(ToolError, match="그 시각이 지나 하지 않았습니다"):
+        approve_late(connected, "calendar_create_event", 3, **late)
+    assert google.events[ACCOUNT] == {} and google.mailed == []
+    # 물을 때부터 지난 일정이면 사용자가 알고 승인한 것이다. 나만 보는 일정은 늦게 적어도 해롭지 않다.
+    approve_late(connected, "calendar_create_event", 0.5, **late)
+    approve_late(connected, "calendar_create_event", 3, **{**late, "attendees": []})
+    assert google.mailed == [["jisu@example.com"]] and len(google.events[ACCOUNT]) == 2
+
+
+@pytest.mark.parametrize("name", ["calendar_update_event", "calendar_delete_event"])
+def test_guests_are_not_told_of_a_change_to_a_meeting_that_is_over(connected, google, name):
+    was = hours_ago(1)["start"]
+    guests = [{"email": ACCOUNT, "self": True}, {"email": "jisu@example.com", "displayName": "지수"}]
+    times = (f"{was}:00+09:00", f"{was}:00+09:00")
+    event = {"event_id": google.add("회의", *times, attendees=guests), "title": "회의"}
+    change = {"start": was} if name == "calendar_delete_event" else {"location": "3층"}
+    for quiet in (False, True):
+        call = {**event, **change, "notify_guests": not quiet}
+        if quiet:
+            approve_late(connected, name, 3, **call)
+        else:
+            with pytest.raises(ToolError, match="그 시각이 지나 하지 않았습니다"):
+                approve_late(connected, name, 3, **call)
+            assert google.sent("PATCH") == google.sent("DELETE") == []
+    assert google.mailed == []
 
 
 # --- 대화 ---
