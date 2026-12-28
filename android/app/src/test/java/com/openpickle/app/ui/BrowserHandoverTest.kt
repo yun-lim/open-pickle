@@ -107,29 +107,29 @@ class BrowserHandoverTest {
 
     private fun window() = compose.onRoot().fetchSemanticsNode().boundsInRoot
 
-    /** 잘리지 않은 자리. 화면 밖으로 나갔는지 볼 수 있다. */
+    /** 놓인 자리. 화면이나 미는 칸에 가려진 곳도 센다. */
     private fun at(matcher: SemanticsMatcher): Rect = compose.onNode(matcher).fetchSemanticsNode().let {
         Rect(it.positionInRoot, Size(it.size.width.toFloat(), it.size.height.toFloat()))
     }
 
-    private fun assertInside(what: String, spot: Rect) {
-        val all = window()
-        val inside = spot.left >= 0 && spot.top >= 0 && spot.right <= all.right && spot.bottom <= all.bottom
-        assertTrue("$what $spot 이 화면 $all 안에 있다", inside && spot.height > 0)
+    /** 가려진 곳 없이 다 보여야 한다. */
+    private fun assertSeen(what: String, matcher: SemanticsMatcher): Rect {
+        val spot = at(matcher)
+        val seen = compose.onNode(matcher).fetchSemanticsNode().boundsInRoot
+        assertTrue("$what 의 자리 $spot 가운데 $seen 만 보인다", spot.height > 0 && seen == spot)
+        return spot
     }
 
     private fun assertBeside() {
         val all = window()
         val page = at(PAGE)
         assertTrue("페이지 $page 가 화면 $all 의 높이를 다 쓴다", page.height >= all.height * 0.95f)
-        val typed = at(hasSetTextAction())
-        val done = at(hasText("끝났어요"))
-        listOf("입력 칸" to typed, "입력" to at(hasText("입력")), "그만두기" to at(hasText("그만두기")), "끝났어요" to done)
-            .forEach { (what, spot) ->
-                assertInside(what, spot)
+        listOf("입력 칸" to hasSetTextAction(), "입력" to hasText("입력"), "그만두기" to hasText("그만두기"), "끝났어요" to hasText("끝났어요"))
+            .forEach { (what, matcher) ->
+                val spot = assertSeen(what, matcher)
                 assertTrue("$what $spot 이 페이지 $page 옆에 있다", spot.left >= page.right)
             }
-        assertInside("주소", at(hasText("accounts.shop.example")))
+        assertSeen("주소", hasText("accounts.shop.example"))
     }
 
     @Test
@@ -137,7 +137,7 @@ class BrowserHandoverTest {
     fun `가로로 들면 페이지가 높이를 다 쓰고 입력과 끝내기는 옆에 보인다`() {
         open()
         assertBeside()
-        listOf("뒤로 가기", "위로", "아래로", "다음 칸", "엔터", "지우기").forEach { assertInside(it, at(hasText(it))) }
+        listOf("뒤로 가기", "위로", "아래로", "다음 칸", "엔터", "지우기").forEach { assertSeen(it, hasText(it)) }
     }
 
     @Test
@@ -164,8 +164,7 @@ class BrowserHandoverTest {
 
     private fun assertTypable(keyboard: Float) {
         listOf("주소" to hasText("accounts.shop.example"), "입력 칸" to hasSetTextAction(), "페이지" to PAGE).forEach { (what, matcher) ->
-            val spot = at(matcher)
-            assertInside(what, spot)
+            val spot = assertSeen(what, matcher)
             assertTrue("$what $spot 이 키보드($keyboard) 위에 있다", spot.bottom <= keyboard)
         }
     }
@@ -184,7 +183,7 @@ class BrowserHandoverTest {
     fun `화면을 위아래로 나눠 쓰면 나란히 두지 않는다`() {
         open()
         assertTrue(at(PAGE).width == window().width)
-        assertInside("끝났어요", at(hasText("끝났어요")))
+        assertSeen("끝났어요", hasText("끝났어요"))
     }
 
     private companion object {
