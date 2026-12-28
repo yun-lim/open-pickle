@@ -104,7 +104,7 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 RISKY_ADDRESS = re.compile(
     r"삭제|탈퇴|해지|취소(?!\s*(?:목록|내역))|로그아웃|송금|이체|delete(?!d)|remove(?![drs])"
     r"|cancel(?!l|ed|(?:[ _-]?(?:order|return|refund|exchange))*[ _-]?(?:list|history))"
-    r"|withdraw|secede|unsubscribe|unregister|deactivate|confirm(?!ation|ed)|transfer"
+    r"|withdraw|sece(?:de|ssion)|unsubscribe|unregister|deactivate|confirm(?!ation|ed)|transfer"
     r"|(?<![a-z])(?:del(?![a-z-])|leave(?=$|[/.]))"
     r"|(?:log|sign)(?:out|off)|(?<![a-z])(?:log|sign)[\W_](?:out|off)(?![a-z])"
 )

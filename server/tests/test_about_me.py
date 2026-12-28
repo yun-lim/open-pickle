@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app.documents import FORMATS
 from app.tools.about import ABOUT_NOW, APP_GUIDE, NOT_ABLE, asks_about_app
 
 from .conftest import TOKEN
@@ -36,6 +37,14 @@ def test_abilities_are_the_tools_that_are_registered(make_client):
     # 없는 기능이라고 적은 것을 할 수 있게 되면 여기서 걸린다.
     for word in re.findall(r"전화|문자|카카오톡|다른 앱|그림|소리", NOT_ABLE):
         assert not any(word in tool.title for tool in tools.tools), word
+
+
+def test_the_file_formats_are_the_ones_it_can_make(make_client):
+    text = about(make_client())
+    (line,) = [line for line in text.splitlines() if line.startswith("- 파일 만들기:")]
+    assert all(suffix in line for suffix in FORMATS)
+    assert "한글(hwp, hwpx) 파일은 만들지 못한다" in line
+    assert "원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 옮겨지지 않는다" in line
 
 
 def test_no_key_token_or_address_is_told(deepseek):  # noqa: F811

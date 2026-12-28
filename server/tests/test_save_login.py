@@ -13,6 +13,7 @@ import traceback
 
 import pytest
 
+from app import main
 from app import schemas as s
 from app.approvals import assess_risk
 from app.schemas import RiskLevel
@@ -195,7 +196,10 @@ async def desk(shop):  # noqa: F811
     async def waits(task_id, waits):
         pass
 
-    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=lambda: "login" in app, waits=waits)
+    async def app_draws():
+        return "login" in app
+
+    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=app_draws, waits=waits)
     yield Desk(sessions, vault, handovers, logins, announced, app)
     await sessions.close()
     await reader.close()
@@ -427,6 +431,7 @@ async def test_enter_is_as_careful_as_the_button_it_presses(desk, shop, monkeypa
     [
         ("/member/withdraw", "/check", True),
         ("/member", "/memberWithdraw.do", True),
+        ("/member/secession", "/check", True),
         ("/login?next=/order/cancel", "/check?next=/withdraw", False),
     ],
 )
@@ -538,6 +543,7 @@ async def test_the_user_can_log_in_without_saving(desk, shop):  # noqa: F811
     await desk.handovers.finish(screen.id, "done")
     page = json.loads(await running)
     assert "끝냈다고" in page["handover"] and "item_id" not in page
+    assert "직접 로그인하기를 골라" in page["handover"] and "저장하지 않았습니다" in page["handover"]
     assert await desk.vault.list() == []
 
 
@@ -550,7 +556,9 @@ async def test_an_app_that_cannot_draw_the_card_gets_the_screen(desk, shop):  # 
     assert (screen.site, screen.reason) == ("shop.example", browser_login.DIRECT)
     assert desk.logins.waiting() == [] and desk.handovers.waiting() == [screen]
     await desk.handovers.finish(screen.id, "done")
-    assert "끝냈다고" in json.loads(await running)["handover"]
+    told = json.loads(await running)["handover"]
+    # 카드를 띄웠다거나 저장했다고 답하지 않게 한다.
+    assert "끝냈다고" in told and "카드는 띄우지 않았습니다" in told and "저장하지 않았습니다" in told
     with pytest.raises(ToolError, match="옛 앱"):
         await desk.tools["vault_ask_login"].handler({})
     assert len(desk.announced) == 2 and await desk.vault.list() == []
@@ -649,6 +657,19 @@ async def test_a_page_whose_login_cannot_be_saved_gets_no_card(desk, shop, monke
     press = {"action": "click", "ref": desk.ref(names[2]), "name": names[2]}
     with pytest.raises(ToolError, match="browser_ask_user"):
         await desk.ask(steps=[*desk.steps_of(*names[:2]), press])
+    assert desk.announced == []
+
+
+@needs_chromium
+@pytest.mark.parametrize("script", ["location.reload()", "for (const end = Date.now() + 2000; Date.now() < end;);"])
+async def test_a_page_that_reloads_or_hangs_gets_no_card(desk, shop, monkeypatch, script):  # noqa: F811
+    monkeypatch.setattr(browser_login, "ACTION_SECONDS", 0.5)
+    await desk.call("browser_visit", url=shop[0])
+    (session,) = desk.sessions._sessions.values()
+    await session.page.evaluate(f"setTimeout(() => {{ {script} }}); 0")
+    await asyncio.sleep(0.3)
+    with pytest.raises(ToolError, match="browser_look 으로 다시 확인"):
+        await desk.ask()
     assert desk.announced == []
 
 
@@ -849,6 +870,28 @@ def test_the_app_that_connected_last_decides_whether_the_card_is_shown(deepseek)
         ws.send_json({"type": "ping"})
         assert "vault.login.requested" not in [event["type"] for event in receive_until(ws, "pong")]
     assert "옛 앱" in [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+
+
+@pytest.mark.parametrize("then", ["connects", "never connects", "stopped"])
+def test_after_a_restart_the_card_waits_for_the_app_to_connect(deepseek, monkeypatch, then):  # noqa: F811
+    """새로 켠 서버는 어떤 앱인지 아직 모른다. 옛 앱이라고 하지 않고 첫 연결을 기다린다."""
+    monkeypatch.setattr(main, "APP_SECONDS", 0.2 if then == "never connects" else 30)
+    client, sent = deepseek([tool_reply("vault_ask_login", "{}"), text_reply("알겠습니다")], vault_key=KEY)
+    task_id = chat(client, "볼트 열어")["task_id"]
+    store = client.app.state.runtime.store
+    while "tool.waits" not in [action for action, _ in client.portal.call(store.task_log, task_id)]:
+        time.sleep(0.02)
+    if then == "stopped":
+        stop(client, task_id)
+        assert last_said(client) == "멈췄습니다. 하지 못한 일: 로그인 저장."
+        return
+    if then == "connects":
+        with client.websocket_connect(**APP) as ws:
+            card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+            assert client.post(f"{CARDS}/{card['id']}/finish", json={"result": "canceled"}).status_code == 200
+    wait_for_task(client, task_id, "completed")
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+    assert "옛 앱" not in told and ("아직 연결하지 않아" in told) is (then == "never connects")
 
 
 # --- 저장한 항목 고치기 ---

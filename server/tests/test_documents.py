@@ -84,13 +84,13 @@ def test_wrong_requests_tell_the_model_why(deepseek):  # noqa: F811
     client, sent = deepseek(
         [
             create("a.csv", "항목,금액\n월세,1,200,000\n"),
-            create("a.docx", "글"),
+            create("a.hwp", "글"),
             text_reply("만들지 못했습니다"),
         ]
     )
     accepted = ask(client, "표로 줘")
     assert "2번째 줄은 4칸" in sent[1]["messages"][-1]["content"]
-    assert ".pdf, .xlsx, .csv, .md, .txt" in sent[2]["messages"][-1]["content"]
+    assert ".pdf, .docx, .pptx, .xlsx, .csv, .md, .txt" in sent[2]["messages"][-1]["content"]
     assert answers(client, accepted["conversation_id"])[0]["attachments"] == []
 
 
