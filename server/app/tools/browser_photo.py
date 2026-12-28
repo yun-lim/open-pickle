@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from PIL import Image, ImageDraw
@@ -25,11 +25,11 @@ from PIL import Image, ImageDraw
 from .. import schemas as s
 from ..agent import PAGE_PHOTO
 from ..files import FileRecord, clean_name
+from ..media import title_in
 from ..router import ToolSpec
 from ..store import Store, new_id
 from ..vault import Vault
 from .browser_session import DESCRIBE_JS, BrowserSessions, Session, element_key, is_private
-from .browser_window import _host
 from .files import room_for_file
 from .registry import Tool, ToolError
 
@@ -218,11 +218,13 @@ def _overlap(a: Box, b: Box) -> Box | None:
     return (left, top, width, height) if width > 0 and height > 0 else None
 
 
-def _box(found: dict[str, float]) -> Box:
+def _box(found: dict[str, float] | None) -> Box:
+    if found is None:
+        raise ToolError("그사이 화면이 바뀌어 찍지 못했습니다. browser_look 으로 다시 확인하세요")
     return found["x"], found["y"], found["width"], found["height"]
 
 
-def _paint(png: bytes, clip: Box, covers: list[Box], name: str) -> FileRecord:
+def _paint(png: bytes, clip: Box, covers: list[Box]) -> FileRecord:
     """가릴 자리를 덮은 JPEG. 모델에 보일 그림(images)은 두지 않는다."""
     image = Image.open(io.BytesIO(png)).convert("RGB")
     draw, scale = ImageDraw.Draw(image), image.width / clip[2]
@@ -235,7 +237,7 @@ def _paint(png: bytes, clip: Box, covers: list[Box], name: str) -> FileRecord:
     data = out.getvalue()
     return FileRecord(
         id=new_id("file"),
-        name=name,
+        name="",
         mime="image/jpeg",
         kind="image",
         size=len(data),
@@ -252,12 +254,15 @@ class PagePhotos:
         self._store = store
 
     async def take(self, arguments: dict[str, Any]) -> str:
-        around = arguments.get("around") or ""
+        title, around = title_in(arguments), arguments.get("around") or ""
         if not isinstance(around, str) or len(around) > MAX_AROUND_CHARS:
             raise ToolError(f"around 에는 화면에 나온 글을 {MAX_AROUND_CHARS}자까지 적습니다")
         made = room_for_file()
         async with self._sessions.using() as session:
+            if self._vault.redact(session.hide(title)) != title:
+                raise ToolError("title 에 볼트 값이나 사용자가 직접 적은 값을 넣을 수 없습니다")
             file, hidden, cut = await self._photograph(session, around.strip())
+        file = replace(file, name=clean_name(f"{title}.jpg"))
         await self._store.add_file(file)
         made.append(file.info)
         told = [f"사진을 찍어 이번 답에 붙였습니다: {file.id}: {file.name}."]
@@ -388,9 +393,8 @@ class PagePhotos:
             await cdp.detach()
         hidden = [place for place in places if any(_overlap(box, clip) for box in place)]
         covers = [box for place in hidden for box in place]
-        name = clean_name(f"{_host(page.url)} 화면.jpg")
         png = base64.b64decode(shot["data"])
-        return await asyncio.to_thread(_paint, png, clip, covers, name), len(hidden)
+        return await asyncio.to_thread(_paint, png, clip, covers), len(hidden)
 
     async def _see(self, frame: Any) -> _Seen:
         async with asyncio.timeout(FRAME_SECONDS if frame.parent_frame else PAGE_SECONDS):
@@ -463,12 +467,14 @@ class PagePhotos:
                 {
                     "type": "object",
                     "properties": {
+                        "title": {"type": "string", "description": "무슨 화면인지 짧게. 예: 별빛 식당 예약 확인"},
                         "around": {
                             "type": "string",
                             "description": "한 부분만 찍을 때, 그 부분에 적힌 글의 일부. 예: 예약번호. 비우면 "
                             "페이지를 맨 위부터 찍는다",
-                        }
+                        },
                     },
+                    "required": ["title"],
                 },
             ),
             s.RiskLevel.LOW,

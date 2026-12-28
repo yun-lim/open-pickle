@@ -86,7 +86,7 @@ class Camera:
         made_files.set(self.made)
 
     async def take(self, **arguments):
-        self.told = await self.tool.handler(arguments)
+        self.told = await self.tool.handler({"title": "주문 확인", **arguments})
         self.file = await self.store.get_file(self.made[-1].id)
         self.image = Image.open(io.BytesIO(self.file.data))
         return self.image
@@ -142,7 +142,7 @@ async def test_vault_values_are_covered_and_the_rest_is_shown(camera, shop):  # 
     for selector in ("h1", "#number", "#day", "#memo"):
         assert not await camera.is_hidden(selector), selector
     assert "가렸습니다" in camera.told and "이서연" not in camera.told
-    assert (camera.file.name, camera.file.mime, camera.file.kind) == ("shop.example 화면.jpg", "image/jpeg", "image")
+    assert (camera.file.name, camera.file.mime, camera.file.kind) == ("주문 확인.jpg", "image/jpeg", "image")
     assert (camera.file.width, camera.file.height) == camera.image.size
     assert camera.file.images == [] and camera.made == [camera.file.info]
 
@@ -173,6 +173,8 @@ async def test_what_the_user_wrote_is_covered(camera, shop):  # noqa: F811
     phone.page = json.loads(await running)
     await camera.take()
     assert await camera.is_hidden("#code")
+    with pytest.raises(ToolError, match="직접 적은 값"):
+        await camera.take(title=f"{USER_ID} 화면")
     words = await camera.patch("#echo")
     # '입력:' 은 보이고 그 뒤의 글은 가린다.
     assert words.crop((0, 0, words.width // 5, words.height)).getextrema()[0][0] < 60
@@ -208,9 +210,9 @@ async def test_a_part_is_cut_out_without_the_header(camera, shop):  # noqa: F811
     assert image.convert("L").getextrema()[0] < 60
     with pytest.raises(ToolError, match="찾지 못했습니다"):
         await camera.take(around="없는 글")
-    for around in ("가" * 101, 3):
-        with pytest.raises(ToolError, match="around"):
-            await camera.take(around=around)
+    for wrong in ({"around": "가" * 101}, {"around": 3}, {"title": ""}, {"title": "가" * 61}):
+        with pytest.raises(ToolError, match=next(iter(wrong))):
+            await camera.take(**wrong)
     assert len(camera.made) == 1
 
 
@@ -263,7 +265,7 @@ def test_only_the_user_gets_the_photo(deepseek, shop):  # noqa: F811
     client, sent = deepseek(
         [
             tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/long"})),
-            tool_reply("browser_photo", "{}"),
+            tool_reply("browser_photo", '{"title": "긴 화면"}'),
             text_reply("화면을 붙였습니다"),
             ReadReply(),
             text_reply("사진은 볼 수 없습니다"),
