@@ -1,0 +1,40 @@
+name: move-check
+on: {push: {branches: [capy/move-scratch]}}
+permissions: {contents: read}
+jobs:
+  move:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Install in one folder, then the next version from another
+        run: |
+          set -x
+          docker compose version
+          sudo mkdir -p /home/live && sudo git clone -q https://github.com/yun-lim/open-pickle.git /home/live/open-pickle
+          A=/home/live/open-pickle/deploy/oci; B=/opt/open-pickle/src
+          sudo git -C /home/live/open-pickle checkout -q 31593221
+          sudo bash -c "cd $A && ./install.sh" > /tmp/a.log 2>&1 || { tail -40 /tmp/a.log; exit 1; }
+          pg() { docker ps -aq --filter label=com.docker.compose.project=open-pickle-prod --filter label=com.docker.compose.service=$1; }
+          q() { docker exec -i $(pg postgres) psql -U openpickle -d openpickle -Atc "$1" </dev/null; }
+          q "insert into conversations (id,title) values ('rv-check','남는지')"
+          look() { for s in postgres api redis browser; do docker inspect --format "#### $1 $s {{.Id}} 만든 때 {{.Created}} {{range .Mounts}}[{{.Type}} {{.Name}} {{.Source}}]{{end}}" $(pg $s) | cut -c1-420; done; }
+          look 앞
+          echo "#### 앞 대화 $(q 'select count(*) from conversations') 표 $(q "select count(*) from information_schema.tables where table_schema='public'")"
+          sudo bash -c "umask 077; mkdir -p /opt/open-pickle; chmod 700 /opt/open-pickle; git clone -q --no-checkout --no-tags --single-branch --branch main https://github.com/yun-lim/open-pickle.git $B; umask 022; git -C $B checkout -q --force --detach f4c13c90; install -m 600 /dev/null $B/deploy/oci/.env; cat $A/.env > $B/deploy/oci/.env"
+          (while :; do printf '%s ' $(date +%T.%N | cut -c1-12); curl -s -m 2 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8010/api/v1/tasks || true; sleep 0.5; done) > /tmp/up.log 2>&1 &
+          token=$(sudo sed -n 's/^OPEN_PICKLE_API_TOKEN=//p' $A/.env)
+          set +x
+          (while :; do printf '%s ' $(date +%T.%N | cut -c1-12); curl -s -m 5 -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $token" http://127.0.0.1:8010/api/v1/tasks || true; sleep 0.5; done) > /tmp/db.log 2>&1 &
+          docker events --format '{{.Time}} {{.Type}} {{.Action}} {{.Actor.Attributes.name}}' --filter type=container > /tmp/ev.log 2>&1 &
+          sudo bash -c "cd $B/deploy/oci && ./install.sh </dev/null" > /tmp/b.log 2>&1; echo "#### 둘째 설치 끝 $?"
+          tail -25 /tmp/b.log
+          sleep 3; look 뒤
+          echo "#### 뒤 대화 $(q 'select count(*) from conversations') 남은 줄 $(q "select title from conversations where id='rv-check'")"
+          docker volume ls | sed 's/^/#### 볼륨 /'
+          awk '$2!=401{n++; if(!f)f=$1; l=$1} END{print "#### 서버가 답하지 않은 때", f, l, n}' /tmp/up.log
+          awk '{c[$2]++; if($2!=200){if(!f)f=$1; l=$1}} END{for(k in c)printf "%s:%d ",k,c[k]; print "#### 목록이 200 이 아닌 때", f, l}' /tmp/db.log
+          grep -v exec_ /tmp/ev.log | sed 's/^/#### ev /'
+          sudo cat /etc/cron.d/open-pickle-backup | tail -1
+          sudo /usr/local/lib/open-pickle/backup.sh > /tmp/bk.log 2>&1; echo "#### backup.sh $?"; tail -3 /tmp/bk.log
