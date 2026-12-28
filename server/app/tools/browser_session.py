@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -58,6 +59,8 @@ MAX_KEPT = 20
 MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
+# 무언가를 바꾸지 않는 요청
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -112,9 +115,15 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
 )
+# '결제하기 취소·환불 불가' 의 취소는 하려는 일이 아니라 결제의 조건이다.
+CANCEL = (
+    r"(?:cancel|취소(?!(?:[\s·/,가는은]|및|환불|반품|교환|변경)*"
+    r"(?:불가|가능|못|되지|안\s?[되돼된됨됩]|(?:할|하실)\s?수)))"
+)
 # 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다.
 NOT_PAYING = re.compile(
-    rf"(?:{PAYING.pattern})\S{{0,3}}\s*(?:취소|cancel|{READ_ONLY_LINK.pattern})"
+    rf"(?:{PAYING.pattern})(?:[가-힣]{{0,3}}\s*{CANCEL}"
+    rf"|\S{{0,3}}\s*(?:{READ_ONLY_LINK.pattern}))"
     rf"|cancel\w*\s+(?:(?:my|the|this|your)\s+)?(?:{PAYING.pattern})",
     re.IGNORECASE,
 )
@@ -354,6 +363,8 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
+    # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름과 유효기간도 사진에서는 가린다(browser_photo).
+    vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
     # 칸마다 비서가 마지막에 적거나 고른 글(_bare). 여럿을 기억하면 한 칸에 차례로 적어 다른 칸의 값을 짐작해 맞힌다.
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
@@ -371,6 +382,10 @@ class Session:
     typed: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
     # 사용자가 넘겨받거나 로그인을 저장하지 않은 태스크와 그때 모델에 알린 말
     declined: tuple[str | None, ToolError] | None = None
+    # 페이지마다 지금 문서가 스스로 보낸, 무언가를 바꿀 수 있는 요청의 주소. 결제 상태를 계속 묻는 화면의 요청은 사진을 찍는
+    # 동안에도 보낸다(browser_photo). 찍는 동안(photographed) 처음 보낸 것은 넣지 않는다.
+    sent: WeakKeyDictionary[Any, set[str]] = field(default_factory=WeakKeyDictionary, repr=False)
+    photographed: bool = False
 
     def decline(self, error: ToolError) -> ToolError:
         """이 태스크에서는 사용자에게 다시 넘기지 않는다."""
@@ -380,6 +395,18 @@ class Session:
     def refuse_again(self) -> None:
         if self.declined is not None and self.declined[0] == browser_task_id.get():
             raise self.declined[1]
+
+    def hear(self, request: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        # 새 창의 첫 요청은 어느 페이지의 것인지 아직 모른다.
+        with suppress(PlaywrightError):
+            page = request.frame.page
+            if request.is_navigation_request():
+                if request.frame is page.main_frame:
+                    self.sent.pop(page, None)
+            elif not self.photographed and request.method not in SAFE_METHODS:
+                self.sent.setdefault(page, set()).add(request_address(request))
 
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
@@ -412,17 +439,17 @@ class Session:
             text = element.key[-1] if step.action == "click" else step.text
             self.wrote[element.key] = _bare(text)
 
-    def knows(self, element: Element, value: str) -> bool:
+    def knows(self, key: tuple[str, ...], alone: bool, value: str) -> bool:
         """지금 값이 비서가 이미 아는 글인지.
 
         번호는 바로 그 칸에 적은 것만 친다. 다른 칸에 적은 1 이나 08 과 견주어 인증번호나 유효기간을 알아낼 수 있다.
         """
         text = _bare(value)
-        if element.key in self.from_vault:
+        if key in self.from_vault:
             return False
         if WORD.search(text):
             return text in self.wrote.values()
-        return element.alone and self.wrote.get(element.key) == text
+        return alone and self.wrote.get(key) == text
 
     def arrive(self, document: tuple[Any, Any], elements: list[Element]) -> None:
         """비서가 누르거나 적은 뒤에 생긴 요소에 몇 번째 뒤인지(since) 적는다.
@@ -537,6 +564,16 @@ def _element_name(
     return f"{name} ({frame_host})" if frame_index and frame_host else name
 
 
+def request_address(request: Any) -> str:
+    """뒤에 붙는 값(?)을 뺀 요청의 주소."""
+    url = urlsplit(request.url)
+    return f"{request.method} {url.scheme}://{url.netloc}{url.path}"
+
+
+def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
+    return _host(frame.url), info["kind"], info["id"], info["name"]
+
+
 def _in_order(elements: list[Element], waits: Callable[[Element], bool]) -> list[Element]:
     """늦게 생긴 것을 칸과 버튼부터 앞에 두고 나머지는 페이지에 적힌 차례로 둔다.
 
@@ -564,6 +601,19 @@ def _why_not(exc: Exception) -> str:
 def _bare(text: str) -> str:
     """전화번호에 줄표를 넣는 칸처럼 사이트가 모양만 바꾼 글을 같게 본다."""
     return re.sub(r"[\W_]+", "", text).lower() or text.strip()
+
+
+def is_private(
+    session: Session, key: tuple[str, ...], alone: bool, info: dict[str, Any]
+) -> bool:
+    """칸에 지금 들어 있는 값을 모델에 알리거나 사진에 남기면 안 되는지."""
+    value = info["value"]
+    return bool(
+        info["masked"]
+        or ((session.lent or session.from_vault) and not session.knows(key, alone, value))
+        or SECRET_FIELD.search(_words(info["about"]))
+        or len(re.sub(r"\D", "", DATE.sub("", value))) >= LONG_NUMBER_DIGITS
+    )
 
 
 class BrowserSessions:
@@ -653,6 +703,14 @@ class BrowserSessions:
             if session.handed_over:
                 raise ToolError(HANDED_OVER)
             yield
+
+    @asynccontextmanager
+    async def using(self) -> AsyncIterator[Session]:
+        """이 대화의 세션을 비서가 쓴다. 그동안 다른 툴은 기다린다."""
+        key, session = self._current()
+        async with self._hold(session):
+            self._touch(key, session)
+            yield session
 
     @asynccontextmanager
     async def lend(self) -> AsyncIterator[Session]:
@@ -749,6 +807,7 @@ class BrowserSessions:
         window.follow(first)
         await adopt(first)
         context.on("page", on_page)
+        context.on("request", session.hear)
         context.on("dialog", dismiss)
 
     async def _pick_window(self, session: Session, url: str, *sources: str) -> None:
@@ -934,9 +993,7 @@ class BrowserSessions:
         find = arguments.get("find") or ""
         if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
             raise ToolError(f"find 에는 찾을 이름을 {MAX_FIND_CHARS}자까지 적습니다")
-        key, session = self._current()
-        async with self._hold(session):
-            self._touch(key, session)
+        async with self.using() as session:
             return await self._read(session, find)
 
     async def _settle(self, session: Session) -> None:
@@ -1014,7 +1071,7 @@ class BrowserSessions:
                     form=(index, info["form"]),
                     search=info["search"],
                     locked=info["locked"],
-                    key=(_host(frame.url), info["kind"], info["id"], info["name"]),
+                    key=element_key(frame, info),
                 )
                 visible[element] = info
         session.stopped_by = await find_human_check(page)
@@ -1112,16 +1169,10 @@ class BrowserSessions:
         """칸에 지금 들어 있는 값. 비밀번호나 카드 칸, 사용자나 볼트가 넣었을 수 있는 값은 찼는지만 알린다."""
         if not info["filled"]:
             return " (비어 있음)"
-        value = info["value"]
-        if (
-            info["masked"]
-            or ((session.lent or session.from_vault) and not session.knows(element, value))
-            or SECRET_FIELD.search(_words(info["about"]))
-            or len(re.sub(r"\D", "", DATE.sub("", value))) >= LONG_NUMBER_DIGITS
-        ):
+        if is_private(session, element.key, element.alone, info):
             return " (채워져 있음, 값은 숨김)"
         # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
-        value = " ".join(self.hide(session, value).split())
+        value = " ".join(self.hide(session, info["value"]).split())
         return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---
@@ -1332,7 +1383,7 @@ class BrowserSessions:
                     session.did(step, element)
                     if approved:
                         window.presses()
-                    await self._prepare(step, element)
+                    await self._prepare(session, step, element)
                     if step.action in ("click", "enter") and not (approved or is_link):
                         await element.handle.evaluate(SAME_WINDOW_JS)
                 except ToolError:
@@ -1404,7 +1455,7 @@ class BrowserSessions:
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
 
-    async def _prepare(self, step: Step, element: Element) -> None:
+    async def _prepare(self, session: Session, step: Step, element: Element) -> None:
         handle = element.handle
         if step.action == "fill":
             await handle.fill(step.text, timeout=STEP_TIMEOUT_MS)
@@ -1415,6 +1466,7 @@ class BrowserSessions:
         elif step.action == "fill_vault":
 
             async def write(value: str) -> None:
+                session.vault_values.append((step.field, value))
                 if element.kind == "select":
                     await handle.select_option(value, timeout=STEP_TIMEOUT_MS)
                 else:
