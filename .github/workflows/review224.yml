@@ -5,37 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  look:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        how: [base, pr, alt]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false}
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with: {distribution: temurin, java-version: '17', cache: gradle}
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - run: |
-          if [ ${{ matrix.how }} = base ]; then cp r224/base-LiveBubble.kt android/app/src/main/java/com/openpickle/app/ui/LiveBubble.kt; fi
-          if [ ${{ matrix.how }} = alt ]; then python3 r224/alt.py; fi
-          git diff --stat; mkdir -p out
-      - shell: bash {0}
-        run: |
-          python3 r224/patch.py r224/
-          for mode in LEGACY NATIVE; do
-            sed -i "s/GraphicsMode.Mode.[A-Z]*/GraphicsMode.Mode.$mode/" android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt android/app/src/test/java/com/openpickle/app/ui/LiveBubbleTest.kt
-            (cd android && bash ./gradlew --no-daemon -q :app:testDebugUnitTest --tests '*r224*' > ../out/$mode.log 2>&1); grep -E "^e:" out/$mode.log | head
-            echo "#### $mode"; python3 r224/out.py | tee out/$mode.out; rm -rf android/app/build/test-results
-          done
-          git checkout -q -- android/app/src/test
-          sed -i "s/GraphicsMode.Mode.NATIVE/GraphicsMode.Mode.LEGACY/" android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
-          (cd android && bash ./gradlew --no-daemon -q :app:testDebugUnitTest --tests '*ChatScreenTest' --tests '*LiveBubbleTest' > ../out/own.log 2>&1); echo "#### own tests"; python3 r224/out.py | tee out/own.out
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: "look-${{ matrix.how }}", path: out, retention-days: 7}
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

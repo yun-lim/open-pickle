@@ -9,7 +9,7 @@ STEPS = [f"웹 검색 {n}" for n in range(1, 10)]
 
 class Fixture(smoke.Fixture):
     steps, state = [], "running"
-    def task(self): return dict(id="j1", kind="background", status=self.state, conversation_id=smoke.CHAT, title="청소기 비교", steps=self.steps, created_at=NOW.isoformat())
+    def task(self): return dict(id="j1", kind="background", status=self.state, conversation_id=smoke.CHAT, title="청소기 비교", steps=self.steps, created_at=self.asked)
     async def handle(self, req):
         if req.path == "/api/v1/tasks": return web.json_response(dict(items=[self.task()] if self.state == "running" else []))
         if req.path == "/api/v1/tasks/j1": return web.json_response(self.task())
@@ -43,7 +43,12 @@ class Phone(smoke.Device):
         self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
         def fresh(steps):
             fixture.steps = list(steps); self.shell("am", "force-stop", smoke.APP); time.sleep(1); self.launch(); time.sleep(6)
-            row = next(n for n in self.nodes() if (n.get("content-desc") or "").startswith("맡긴 일 청소기 비교")); x1, y1, x2, y2 = self.b(row); self.shell("input", "tap", str(x1 + 60), str((y1 + y2) // 2)); time.sleep(3)
+            for _ in range(20):
+                found = [n for n in self.nodes() if (n.get("content-desc") or "").startswith("맡긴 일 청소기 비교")]
+                if found: break
+                time.sleep(1)
+            else: self.shot("missing"); raise RuntimeError("no job row")
+            row = found[0]; x1, y1, x2, y2 = self.b(row); self.shell("input", "tap", str(x1 + 60), str((y1 + y2) // 2)); time.sleep(3)
         for name, steps in (("많은 일", STEPS), ("적은 일", STEPS[:3])):
             fresh(steps); s = self.say(f"{name}: 펼침"); self.shot(f"{name}-1-open")
             y = s["steps"][-1][1] - 60 if s["steps"] else s["stop"][3] + 60
@@ -63,6 +68,7 @@ class Phone(smoke.Device):
 async def main():
     out = pathlib.Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True); fixture = Fixture()
     for n in range(40): fixture.add("assistant" if n % 2 else "user", f"옛 글 {n}")
+    fixture.asked = smoke.datetime.now(smoke.timezone.utc).isoformat()
     app = web.Application(); app.router.add_route("*", "/{path:.*}", fixture.handle); runner = web.AppRunner(app); await runner.setup(); await web.TCPSite(runner, "127.0.0.1", smoke.PORT).start()
     await asyncio.to_thread(Phone(sys.argv[1], out).run, fixture, asyncio.get_running_loop()); await runner.cleanup()
 asyncio.run(main())
