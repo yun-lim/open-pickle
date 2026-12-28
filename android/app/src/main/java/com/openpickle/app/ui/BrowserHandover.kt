@@ -2,6 +2,7 @@ package com.openpickle.app.ui
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -20,19 +21,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -62,6 +67,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -222,28 +228,57 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
         // 버튼을 숨기는 것과 그림 크기를 정하는 것이 같은 값을 봐야 한다.
         val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
 
+        val secure = handovers.client.secure
+        val wide = LocalConfiguration.current.run {
+            orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= WIDE_MIN_DP
+        }
+
+        val header = @Composable {
+            ScreenHeader(handover, site, session, onClose = { handovers.close() })
+            // 글을 쓰는 동안에는 화면을 볼 자리를 먼저 남긴다.
+            if (!typing) HandoverNote(handover, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+        }
+        val page = @Composable { modifier: Modifier ->
+            Box(modifier.background(LocalOpenPickleColors.current.surfaceSubtle), contentAlignment = Alignment.Center) {
+                if (secure) {
+                    Page(handover, site, session, typing)
+                } else {
+                    Notice(
+                        "서버를 HTTPS로 설정해야 직접 할 수 있습니다. 비밀번호가 새지 않도록 화면과 입력을 막았습니다.",
+                        MaterialTheme.colorScheme.error,
+                        Modifier.padding(16.dp),
+                    )
+                }
+            }
+        }
+        val line = MaterialTheme.colorScheme.outlineVariant
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding()) {
-                ScreenHeader(handover, site, session, onClose = { handovers.close() })
-                // 글을 쓰는 동안에는 화면을 볼 자리를 먼저 남긴다.
-                if (!typing) HandoverNote(handover, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Box(
-                    Modifier.weight(1f).fillMaxWidth().background(LocalOpenPickleColors.current.surfaceSubtle),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (handovers.client.secure) {
-                        Page(handover, site, session, typing)
-                    } else {
-                        Notice(
-                            "서버를 HTTPS로 설정해야 직접 할 수 있습니다. 비밀번호가 새지 않도록 화면과 입력을 막았습니다.",
-                            MaterialTheme.colorScheme.error,
-                            Modifier.padding(16.dp),
-                        )
+            if (wide) {
+                // 폰을 가로로 들면 높이가 모자란다. 페이지가 높이를 다 쓰게 나머지를 옆에 둔다.
+                Row(Modifier.safeDrawingPadding()) {
+                    page(Modifier.weight(1f).fillMaxHeight())
+                    VerticalDivider(color = line)
+                    Column(Modifier.width(SIDE_WIDTH).fillMaxHeight()) {
+                        // 자리가 모자라면 위쪽만 민다. 글을 쓰는 칸과 끝내는 단추는 늘 보인다.
+                        val scroll = rememberScrollState()
+                        // 주소가 바뀌거나 막히면 밀어 둔 것을 되돌려 보인다.
+                        LaunchedEffect(site, session.problem ?: session.notice) { scroll.animateScrollTo(0) }
+                        Column(Modifier.weight(1f).verticalScroll(scroll)) {
+                            header()
+                            if (secure) PageButtons(session, typing, wide = true)
+                        }
+                        Controls(site, session, secure, typing)
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Controls(site, session, handovers.client.secure, typing)
+            } else {
+                Column(Modifier.safeDrawingPadding()) {
+                    header()
+                    HorizontalDivider(color = line)
+                    page(Modifier.weight(1f).fillMaxWidth())
+                    HorizontalDivider(color = line)
+                    if (secure) PageButtons(session, typing, wide = false)
+                    Controls(site, session, secure, typing)
+                }
             }
         }
     }
@@ -358,6 +393,35 @@ private fun Page(handover: Handover, site: String, session: HandoverSession, typ
     }
 }
 
+/** 페이지를 움직이는 단추들. [wide] 면 여러 줄로 놓는다. */
+@Composable
+private fun PageButtons(session: HandoverSession, typing: Boolean, wide: Boolean) {
+    // 글자를 크게 쓰면 자리가 모자란다. 화면을 볼 자리를 먼저 남긴다.
+    val roomy = LocalDensity.current.fontScale < 1.5f
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        if (roomy && !typing) {
+            Text(
+                "위아래로 밀면 스크롤, 옆으로 밀면 끌기, 두 손가락으로 확대",
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalOpenPickleColors.current.inkTertiary,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (wide) {
+            PAGE_BUTTONS.chunked(if (roomy) 3 else 2).forEach { row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    row.forEach { (text, input) -> PageButton(text, session, input, Modifier.weight(1f)) }
+                }
+            }
+        } else if (roomy || !typing) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.SpaceBetween) {
+                PAGE_BUTTONS.forEach { (text, input) -> PageButton(text, session, input) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Controls(site: String, session: HandoverSession, secure: Boolean, typing: Boolean) {
     // 비밀번호일 수 있다. rememberSaveable 로 바꾸면 글이 기기에 저장된다.
@@ -369,27 +433,8 @@ private fun Controls(site: String, session: HandoverSession, secure: Boolean, ty
         text = ""
         session.notice = "사이트가 바뀌어 쓰던 글을 지웠습니다. 주소를 확인하고 다시 써 주세요."
     }
-    // 글자를 크게 쓰면 자리가 모자란다. 화면을 볼 자리를 먼저 남긴다.
-    val roomy = LocalDensity.current.fontScale < 1.5f
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (secure) {
-            if (roomy && !typing) {
-                Text(
-                    "위아래로 밀면 스크롤, 옆으로 밀면 끌기, 두 손가락으로 확대",
-                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalOpenPickleColors.current.inkTertiary,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            if (roomy || !typing) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.SpaceBetween) {
-                PageButton("뒤로 가기", session, HandoverInput.Back)
-                PageButton("위로", session, HandoverInput.Scroll(-0.6f))
-                PageButton("아래로", session, HandoverInput.Scroll(0.6f))
-                PageButton("다음 칸", session, HandoverInput.Key(PageKey.Tab))
-                PageButton("엔터", session, HandoverInput.Key(PageKey.Enter))
-                PageButton("지우기", session, HandoverInput.Key(PageKey.Backspace))
-            }
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrivateTextInput {
                     SheetField(
@@ -435,8 +480,8 @@ private fun Controls(site: String, session: HandoverSession, secure: Boolean, ty
 }
 
 @Composable
-private fun PageButton(text: String, session: HandoverSession, input: HandoverInput) =
-    PlainTextButton(text, { session.send(input) }, enabled = session.ready)
+private fun PageButton(text: String, session: HandoverSession, input: HandoverInput, modifier: Modifier = Modifier) =
+    PlainTextButton(text, { session.send(input) }, modifier, enabled = session.ready)
 
 /** 쓴 글을 자판이 배우거나 클립보드로 복사하지 않게 한다. 인증 코드를 옮길 수 있게 붙여넣기는 둔다. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -468,3 +513,16 @@ private fun PrivateTextInput(content: @Composable () -> Unit) {
 }
 
 private const val MAX_TEXT = 2_000
+
+/** 이보다 좁으면 가로가 길어도 옆에 나란히 두지 않는다. 화면을 위아래로 나눠 쓸 때가 그렇다. */
+private const val WIDE_MIN_DP = 600
+private val SIDE_WIDTH = 320.dp
+
+private val PAGE_BUTTONS = listOf<Pair<String, HandoverInput>>(
+    "뒤로 가기" to HandoverInput.Back,
+    "위로" to HandoverInput.Scroll(-0.6f),
+    "아래로" to HandoverInput.Scroll(0.6f),
+    "다음 칸" to HandoverInput.Key(PageKey.Tab),
+    "엔터" to HandoverInput.Key(PageKey.Enter),
+    "지우기" to HandoverInput.Key(PageKey.Backspace),
+)
