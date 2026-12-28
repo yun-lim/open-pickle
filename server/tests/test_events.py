@@ -4,12 +4,13 @@ import asyncio
 import json
 import os
 import uuid
+from functools import partial
 
 import pytest
 from redis.asyncio import Redis as AsyncRedis
 
 from app.config import Settings
-from app.events import DEFAULT_REDIS_STREAM_KEY, EventBus, RedisStreamsEventBus
+from app.events import EventBus, RedisStreamsEventBus
 from app.main import build_event_bus, create_app
 
 from .conftest import TOKEN
@@ -375,26 +376,25 @@ async def test_new_instance_starts_from_stream_tail(stream_key):
 
 
 @requires_redis
-async def test_app_streams_chat_over_redis_event_bus(make_client):
+async def test_app_streams_chat_over_redis_event_bus(make_client, stream_key, monkeypatch):
+    # 함께 도는 다른 프로세스의 이벤트와 섞이지 않게 한다.
+    monkeypatch.setattr(
+        "app.main.RedisStreamsEventBus", partial(RedisStreamsEventBus, stream_key=stream_key)
+    )
     client = make_client(event_bus="redis", redis_url=TEST_REDIS_URL)
-    raw = AsyncRedis.from_url(TEST_REDIS_URL, decode_responses=True)
-    try:
-        health = client.get("/health").json()
-        assert health["status"] == "ok"
-        redis = next(d for d in health["dependencies"] if d["name"] == "redis")
-        assert redis["ok"] is True
-        assert "redis streams" in redis["detail"]
+    health = client.get("/health").json()
+    assert health["status"] == "ok"
+    redis = next(d for d in health["dependencies"] if d["name"] == "redis")
+    assert redis["ok"] is True
+    assert "redis streams" in redis["detail"]
 
-        with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
-            assert ws.receive_json()["type"] == "session.ready"
-            accepted = client.post("/api/v1/chat/messages", json={"text": "안녕"}).json()
-            events = []
-            while not events or events[-1]["type"] != "chat.completed":
-                events.append(ws.receive_json())
-        assert "".join(e["data"]["delta"] for e in events if e["type"] == "chat.delta").strip() == (
-            events[-1]["data"]["text"]
-        )
-        assert accepted["task_id"] == events[-1]["data"]["task_id"]
-    finally:
-        await raw.delete(DEFAULT_REDIS_STREAM_KEY)
-        await raw.aclose()
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        accepted = client.post("/api/v1/chat/messages", json={"text": "안녕"}).json()
+        events = []
+        while not events or events[-1]["type"] != "chat.completed":
+            events.append(ws.receive_json())
+    assert "".join(e["data"]["delta"] for e in events if e["type"] == "chat.delta").strip() == (
+        events[-1]["data"]["text"]
+    )
+    assert accepted["task_id"] == events[-1]["data"]["task_id"]
