@@ -14,7 +14,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache
-from itertools import islice, pairwise
+from itertools import dropwhile, islice, pairwise
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)|https?://\S+")
@@ -882,7 +882,7 @@ def _beside(answer: str, suspects: Sequence[Suspect]) -> list[tuple[Sentence, in
                 and len(one.text) <= _SHORT
                 and not answer[one.start : one.end].count("**") % 2
                 and all(one.end <= x.sentence.start or x.sentence.end <= one.start for x in suspects)
-                and all(one != other for other, _, _ in found)
+                and "\n#" not in answer[min(one.end, here.end) : max(one.start, here.start)]
             ):
                 found.append((one, number, where))
     return found
@@ -949,18 +949,17 @@ def mend(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
         word = new.strip(_MARKS)
         if _AS_IS.search(word):
             continue
-        limit = 2 * len(old) + 100
-        if _TAKES_BACK.search(new) or len(new) > limit:
-            # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다. 다칠 수 있는 말은 되돌리지 않고 쓸 수 있는 데까지만 쓴다.
-            if not suspect.hurts:
-                continue
-            new = _cut(new, limit)
+        if suspect.hurts:
+            new = _without_apology(new)
+        elif _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
+            # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다. 다칠 수 있는 말은 길어도 되돌리지 않는다.
+            continue
         if _DROPPED.search(word):
             new = ""
         elif old.endswith((".", "!")) and new[-1] not in ".!?)":
             new += "."
         changes[number] = one, new
-    gone = [(one, "") for one, main in dropped if main in changes]
+    gone = dict.fromkeys((one, "") for one, main in dropped if main in changes)
     mended = answer
     for one, new in sorted([*changes.values(), *gone], key=lambda change: change[0].start, reverse=True):
         mended = _put(mended, one, new)
@@ -972,15 +971,10 @@ def _pieces(text: str, ends: re.Pattern[str]) -> list[str]:
     return [piece for start, end in pairwise(cuts) if (piece := text[start:end]).strip()]
 
 
-def _cut(new: str, limit: int) -> str:
-    """사과나 이 확인 이야기를 뺀 앞 문장들. 첫 문장은 길어도 쓴다."""
+def _without_apology(new: str) -> str:
+    """앞머리의 사과나 이 확인 이야기를 뺀 말. 뒤를 자르면 "괜찮다고 알려져 있습니다. 하지만 …" 의 뜻이 뒤집힌다."""
     ends = _ENGLISH_END if _in_english(new) else _SENTENCE_END
-    first, *rest = [piece for piece in _pieces(new, ends) if not _TAKES_BACK.search(piece)] or [NOT_FOUND]
-    for piece in rest:
-        if len(first) + len(piece) > limit:
-            break
-        first += piece
-    return first.strip()
+    return "".join(dropwhile(_TAKES_BACK.search, _pieces(new, ends))).strip() or NOT_FOUND
 
 
 def _without_name(new: str, name: str) -> str:

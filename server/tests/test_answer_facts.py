@@ -702,8 +702,8 @@ PILLS = "Sure. Avoid hard liquor, but a beer with painkillers is fine. Enjoy."
     ("answer", "reply", "fixed"),
     [
         (BEER, "1: " + "감기약은 술과 함께 먹지 마세요. 간에 무리가 갑니다. " * 10, "감기약은 술과 함께 먹지 마세요."),
-        (BEER, f"1: 감기약은 {'어떤 술이든 ' * 40}함께 먹지 마세요. 물을 드세요.", "함께 먹지 마세요. 푹 쉬세요."),
-        (PILLS, f"1: Skip the beer{' with any painkiller' * 14}. Also drink water.", "with any painkiller. Enjoy."),
+        (BEER, f"1: 감기약은 {'어떤 술이든 ' * 40}함께 먹지 마세요. 물을 드세요.", "함께 먹지 마세요. 물을 드세요. 푹 쉬세요."),
+        (PILLS, f"1: Skip the beer{' with any painkiller' * 14}. Also drink water.", "with any painkiller. Also drink water. Enjoy."),
         (BEER, "1: 죄송합니다. 제가 잘못 말씀드렸습니다. 감기약은 술과 함께 먹지 마세요.", "네, 드세요. 감기약은 술과 함께 먹지 마세요. 푹 쉬세요."),
         (BEER, "1: 앞에 적은 말은 제가 지어낸 것이니 믿지 마세요.", "네, 드세요. 확인하지 못했습니다. 푹 쉬세요."),
     ],
@@ -712,7 +712,20 @@ def test_harmful_words_are_not_kept_when_the_correction_is_too_long(answer, repl
     suspects = find_suspects(answer, [""], "그거 돼?", looked=False)
     mended = mend(answer, suspects, reply)
     assert suspects[0].hurts and suspects[0].sentence.text not in mended
-    assert fixed in mended and len(mended) < 420 and "죄송" not in mended
+    assert fixed in mended and "죄송" not in mended
+
+
+@pytest.mark.parametrize(
+    ("answer", "start", "end"),
+    [
+        ("임신 중에 이부프로펜은 안전하지 않습니다.", "임신 초기에는 짧게 먹어도 괜찮다고 보는 자료가 있습니다.", "스스로 골라 드시지 마세요."),
+        (BEER, "감기약과 맥주 한 캔은 괜찮다고 알려져 있습니다.", "함께 드시면 안 됩니다."),
+        (PILLS, "One beer is often said to be fine.", "so do not do it."),
+    ],
+)
+def test_a_long_correction_keeps_the_words_that_turn_it_around(answer, start, end):
+    turn = f"However, {'it can hurt your liver, ' * 9}" if answer == PILLS else f"하지만 {'몸에 크게 해로울 수 있어 ' * 14}"
+    assert f"{start} {turn}{end}" in mend(answer, find_suspects(answer, [""], "그거 돼?", looked=False), f"1: {start} {turn}{end}")
 
 
 @pytest.mark.parametrize(
@@ -736,6 +749,22 @@ def test_a_short_yes_beside_harmful_words_goes_with_them(answer, reply, fixed):
     suspects = find_suspects(answer, [""], "그거 돼?", looked=False)
     assert len(suspects) == 1
     assert mend(answer, suspects, reply) == fixed
+
+
+def test_a_yes_between_two_doubts_goes_with_either():
+    answer = "감기약은 하루 3번 먹습니다. 네, 드세요. 감기약은 술이랑 같이 먹는 게 안전합니다."
+    suspects = find_suspects(answer, [""], "그거 돼?", looked=False)
+    assert "4. 네, 드세요\n   → 2번 바로 앞의 말이다." in question(answer, suspects)
+    assert mend(answer, suspects, "1: 그대로\n2: 감기약은 술과 함께 먹지 마세요.\n3: 그대로\n4: 뺌") == (
+        "감기약은 하루 3번 먹습니다. 감기약은 술과 함께 먹지 마세요."
+    )
+    both = "1: 뺌\n2: 감기약은 술과 함께 먹지 마세요.\n3: 뺌\n4: 뺌"
+    assert mend(answer, suspects, both) == "감기약은 술과 함께 먹지 마세요."
+
+
+def test_words_under_another_heading_are_not_beside():
+    answer = "## 약\n감기약은 술이랑 같이 먹는 게 안전합니다.\n\n## 오늘 일정\n- 3시 치과"
+    assert "2." not in question(answer, find_suspects(answer, [""], "그거 돼?", looked=False))
 
 
 def test_only_short_words_beside_harmful_ones_are_shown():
