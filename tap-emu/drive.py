@@ -404,6 +404,7 @@ def renew():
     log(f"[{API}] 모두 누른 뒤 빈 묶음이 없다", mine() == [], mine()); wipe_all()
 
 
+exec(open("over.py").read())
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)

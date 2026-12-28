@@ -19,28 +19,29 @@ jobs:
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --list 2>/dev/null | grep -E "system-images;android-3[4-9][^;]*;google_apis[^;]*;x86_64" | sort -u | cut -c1-90 || true
       - name: Build the app and the control app
         run: |
+          bash tap-emu/tls.sh
           cp -r tap-emu/ctl android/ctl && echo 'include(":ctl")' >> android/settings.gradle.kts
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :ctl:assembleDebug)
-          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
+          mkdir built && cp tap-emu/tls.pem tap-emu/tls.key built/ && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
           git apply --verbose tap-emu/fix.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed.apk
-          git apply -R tap-emu/fix.patch && git apply --verbose tap-emu/fix2.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed2.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       max-parallel: 5
       matrix:
         include:
-          - {api: 36, id: renew, parts: approvals, build: plain}
-          - {api: 36, id: renew, parts: renew approvals, build: fixed}
-          - {api: 36, id: renew, parts: renew approvals, build: fixed2}
-          - {api: 35, id: renew, parts: renew approvals alert, build: fixed2}
-          - {api: 36, id: many, parts: many watching lock, build: fixed2}
-          - {api: 34, id: renew, parts: renew, build: fixed2}
+          - {api: 36, id: cards, parts: cards, build: plain}
+          - {api: 36, id: cards, parts: cards, build: fixed}
+          - {api: 35, id: sheets, parts: cards sheets, build: fixed}
+          - {api: 35, id: sheets, parts: sheets, build: plain}
+          - {api: 36, id: sheets, parts: sheets, build: fixed}
+          - {api: 34, id: cards, parts: cards sheets, build: fixed}
+          - {api: 35, id: handed, parts: handed, build: fixed}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -52,7 +53,8 @@ jobs:
       - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Start the real server with a scripted model
         run: |
-          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "./server" && /tmp/v/bin/pip uninstall -q -y open-pickle-runtime || true
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "./server[browser]" && /tmp/v/bin/pip uninstall -q -y open-pickle-runtime || true
+          if [ ${{ matrix.id }} = handed ]; then /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; export EMU_SHOP=1; fi
           bash tap-emu/serve.sh /tmp/v/bin/python; curl -sf http://127.0.0.1:8000/health
       - uses: reactivecircus/android-emulator-runner@v2
         with:
