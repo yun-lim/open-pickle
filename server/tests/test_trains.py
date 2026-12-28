@@ -230,6 +230,21 @@ def test_the_holiday_is_of_the_day_the_shown_trains_run(times):
     assert left["holiday_note"].startswith("1월 1일은 공휴일")
 
 
+@pytest.mark.parametrize(
+    "day, shown, days",
+    [
+        ("2027-01-01", "2027-01-02(토)", "1월 1일은 공휴일"),
+        ("2027-02-09", "2027-02-10(수)", "2월 9일은 설 연휴 무렵, 2월 10일은 설 연휴 무렵"),
+        ("2027-02-10", "2027-02-11(목)", "2월 10일은 설 연휴 무렵"),
+        ("2027-01-18", "2027-01-19(화)", ""),
+    ],
+)
+def test_the_holiday_asked_about_is_told_when_its_trains_are_over(times, day, shown, days):
+    result = ask(now="23:30", day=datetime.fromisoformat(day))
+    assert result["date"] == shown and "기차가 끝나" in result["note"]
+    assert result.get("holiday_note", "").partition("이라 다니는 기차가 다를 수 있으니")[0] == days
+
+
 def test_another_kind_is_shown_when_the_asked_one_cannot_make_it(times):
     result = ask(kind="무궁화", by="13:00")
     assert result["note"] == "무궁화 기차로는 13:00 까지 닿지 못해 다른 기차를 보임(떠나는 역: 서울역, 수서역)"
@@ -317,6 +332,19 @@ def test_every_holiday_of_the_timetable_is_told():
     for day in filter(lambda day: date.fromisoformat(day) <= until, rail.HOLIDAYS | SUNDAY_HOLIDAYS):
         result = find_trains("서울", "부산", now=datetime.fromisoformat(f"{day}T09:00"))
         assert "예매에서 확인" in result["holiday_note"], day
+
+
+@pytest.mark.parametrize(
+    "origin, destination, asked, day",
+    [
+        ("천안아산", "포항", "2027-01-01T21:50", "1월 1일"),
+        ("진주", "수서", "2027-03-01T20:00", "3월 1일"),
+        ("마산", "수서", "2027-02-09T20:30", "2월 9일"),
+    ],
+)
+def test_no_more_trains_on_a_holiday_evening_is_told_with_the_notice(origin, destination, asked, day):
+    result = find_trains(origin, destination, now=datetime.fromisoformat(asked))
+    assert "예매에서 확인" in result["holiday_note"] and day in result["holiday_note"]
 
 
 def test_the_file_has_a_number_for_every_train_and_a_fare_for_every_ktx():

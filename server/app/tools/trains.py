@@ -278,7 +278,9 @@ def find_trains(
         next((start, made) for start, made in times.fare_dates.items() if train.kind.startswith(start))
         for train in shown if train.fare is not None
     )
-    holiday = _holiday_note(day, *([day + timedelta(days=1)] if asked_next else []))
+    # 물은 날의 기차가 끝났다는 말도 그날이 공휴일이면 틀릴 수 있어, 물은 날과 보이는 날을 함께 본다.
+    told = {rail._service_day(leave), day, *([day + timedelta(days=1)] if asked_next else [])}
+    holiday = _holiday_note(*sorted(told))
     return {
         "supported": True,
         **({"holiday_note": holiday} if holiday else {}),
