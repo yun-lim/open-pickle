@@ -51,12 +51,12 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Coroutine
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
 from fastapi import (
@@ -80,6 +80,8 @@ from starlette.datastructures import UploadFile
 
 from . import schemas as s
 from .agent import (
+    CREATE_FILE,
+    DENIED,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
     TOOL_HISTORY_FOOTER,
@@ -128,7 +130,15 @@ from .jobs import (
     job_report,
 )
 from .notes import Notes, recent
-from .postgres_store import PostgresStore
+from .postgres_store import PostgresStore, connection_lost
+from .resume import (
+    RUN_STARTED,
+    SCHEDULE_STARTED,
+    TOOL_STARTED,
+    EarlierWork,
+    earlier_work,
+    schedule_of,
+)
 from .router import (
     ModelRouter,
     ProviderError,
@@ -151,6 +161,8 @@ from .store import (
     Store,
     new_id,
 )
+from .tools.about import ABOUT_NOW, asks_about_app, build_about_tool
+from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
 from .tools.browser_session import (
@@ -176,7 +188,14 @@ from .tools.memory import (
 from .tools.record import NAME as RECORD_NAME
 from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
 from .tools.registry import Tool, ToolOutcome, ToolRegistry, build_default_registry
-from .tools.schedules import SCHEDULING_TOOLS, ConditionCheck, build_schedule_tools, due_now
+from .tools.schedules import (
+    REPORT_CONDITION,
+    SCHEDULING_TOOLS,
+    ConditionCheck,
+    asked_at,
+    build_schedule_tools,
+    due_now,
+)
 from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
@@ -216,8 +235,19 @@ NO_STORE = {"Cache-Control": "no-store"}
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
-# 맡긴 일이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
+# 서버가 꺼지며 끊긴 답은 부탁한 지 이만큼 안이면 이어서 한다. 더 지났으면 때가 지났을 수 있어 알리기만 한다.
+RESUME_WITHIN = timedelta(minutes=30)
+INTERRUPTED = (
+    "서버가 재시작되어 답을 끝내지 못했습니다. 등록이나 전송을 부탁했으면 됐는지 확인한 뒤 다시 말해 주세요."
+)
+INTERRUPTED_TWICE = "서버가 다시 재시작되어 이어서 하던 답도 끝내지 못했습니다. 다시 말해 주세요."
+INTERRUPTED_LONG_AGO = "서버가 멈춘 사이 시간이 많이 지나 이어서 답하지 않았습니다. 아직 필요하면 다시 말해 주세요."
+# 이어서 답할 때 모델에 보일, 이미 한 일의 상한. 다시 하지 않게 하려는 것이라 보통 대화의 기록보다 넉넉하게 둔다.
+EARLIER_MAX_RECORDS = 30
+EARLIER_MAX_CHARS = 8_000
+# 맡긴 일이나 스케줄이 끝난 것을 남기려는데 DB 가 끊겨 있으면 다시 해 보는 간격
 STORE_RETRY_SECONDS = 5.0
+Saved = TypeVar("Saved")
 
 
 @dataclass
@@ -241,6 +271,10 @@ class Runtime:
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    # 그중 채팅의 답과 예약 실행 (태스크 id 로 찾는다). 서버를 끌 때 잠깐 기다린다.
+    answers: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    # 켜지기 전에 마지막으로 온 채팅의 태스크. 꺼진 동안 바뀐 상태를 다시 접속한 앱에 알린다.
+    before_restart: str | None = None
     # 외부 서비스 연결 (이름 -> 연결). 서버에 설정하지 않은 것도 상태를 보여 주려고 넣는다.
     connectors: dict[str, Connector] = field(default_factory=dict)
     # 경량 스케줄러 루프 (lifespan 에서 start/stop). 테스트는 run_once(now) 를 직접 부른다.
@@ -275,6 +309,24 @@ class Runtime:
         self.background_tasks.add(task)
         task.add_done_callback(self.background_tasks.discard)
         return task
+
+    def spawn_answer(self, task_id: str, coro: Coroutine[Any, Any, None]) -> None:
+        self.answers[task_id] = self.spawn(coro)
+        self.answers[task_id].add_done_callback(lambda _: self.answers.pop(task_id, None))
+
+    async def finish_answers(self) -> None:
+        """하던 답이 끝나기를 잠깐 기다린다. 승인을 기다리는 답은 꺼지는 동안 승인할 수 없으므로 뺀다."""
+        if not self.answers:
+            return
+        try:
+            waiting = {t.id for t in await self.store.list_tasks(s.TaskStatus.WAITING_APPROVAL)}
+        except Exception:
+            logger.exception("could not check the answers that are still running")
+            return
+        running = [run for task_id, run in self.answers.items() if task_id not in waiting]
+        if running:
+            logger.info("waiting for %d answers before stopping", len(running))
+            await asyncio.wait(running, timeout=self.settings.shutdown_wait_seconds)
 
     async def stop_background_tasks(self) -> None:
         tasks = list(self.background_tasks)
@@ -366,6 +418,9 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(runtime.jobs.tools())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
+    runtime.tools.register(
+        build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
+    )
     runtime.scheduler = SchedulerService(
         store,
         on_due=lambda schedule: _run_schedule(runtime, schedule),
@@ -539,8 +594,9 @@ async def _accept_chat(
         status=status,
         created_at=created_at,
     )
+    rt.before_restart = None
     await rt.publish("chat.accepted", _chat_accepted(response))
-    rt.spawn(_answer_chat(rt, task_id, conv_id, user_message_id, text))
+    rt.spawn_answer(task_id, _answer_chat(rt, task_id, conv_id, user_message_id, text))
     return response, True
 
 
@@ -568,23 +624,35 @@ async def _existing_chat_response(
 
 
 async def _answer_chat(
-    rt: Runtime, task_id: str, conversation_id: str, user_message_id: str, text: str
+    rt: Runtime,
+    task_id: str,
+    conversation_id: str,
+    user_message_id: str,
+    text: str,
+    *,
+    earlier: EarlierWork | None = None,
 ) -> None:
     """사용자가 보낸 메시지에 답하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다."""
-    answer = await _run_chat(rt, task_id, conversation_id, user_message_id, text, asked=text)
+    answer = await _run_chat(
+        rt, task_id, conversation_id, user_message_id, text, asked=text, earlier=earlier
+    )
     task = await rt.store.get_task(task_id)
     if task is None or task.status not in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
         return  # 사용자가 거절했거나 승인 시간이 지났다
+    await _notify_answer(rt, task, answer)
+    if task.status == s.TaskStatus.COMPLETED:
+        rt.spawn(rt.tidy_later(conversation_id))
+
+
+async def _notify_answer(rt: Runtime, task: s.Task, answer: str = "") -> None:
     completed = task.status == s.TaskStatus.COMPLETED
     await _notify(
         rt,
         kind="chat_completed" if completed else "task_updated",
         title="답변이 왔어요" if completed else "답하지 못했어요",
         body=(((answer or task.result) if completed else task.error) or "")[:NOTIFY_BODY_MAX_CHARS],
-        payload={"task_id": task_id, "conversation_id": conversation_id},
+        payload={"task_id": task.id, "conversation_id": task.conversation_id},
     )
-    if completed:
-        await rt.tidy_later(conversation_id)
 
 
 async def _run_chat(
@@ -600,15 +668,17 @@ async def _run_chat(
     unattended: bool = False,
     answer_is_notice: bool = False,
     job: Job | None = None,
+    earlier: EarlierWork | None = None,
 ) -> str:
     """답을 끝까지 만들어 저장하고, 알림에 쓸 마지막 답만 돌려준다.
 
     asked 는 사용자가 방금 쓴 글이다. 스케줄이나 맡긴 일의 지시문처럼 사용자가 지금 한 말이 아니면 비운다.
     written 은 text 에 서버의 안내가 섞여 있을 때 그중 사용자가 쓴 부분이다.
+    earlier 는 서버가 꺼지며 끊긴 답을 이어서 할 때, 끊기기 전에 한 일이다.
 
     "찾아볼게요" 같은 중간 말과 실행 기록은 뺀다. 그런 답이 없으면 빈 문자열이다.
 
-    job 은 뒤에서 하는 일이다. conversation_id 는 작업용 대화이고, 결과는 끝난 뒤 맡긴 대화로 옮긴다.
+    job 은 뒤에서 하는 일이다. conversation_id 는 작업용 대화이고, 결과는 맡긴 대화에 남긴다(_finish_job).
     """
     task = await rt.store.update_task(task_id, status=s.TaskStatus.RUNNING, progress=0.05)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
@@ -617,7 +687,9 @@ async def _run_chat(
         await _run_approval_demo(rt, task_id, conversation_id, text)
         return ""
 
-    message_id = new_id("msg")
+    await rt.store.add_audit("system", RUN_STARTED, task_id, {})
+    # 태스크마다 하나로 정해, 이어서 한 답이 앱에 남은 쓰다 만 글을 대신하게 한다.
+    message_id = f"msg_{task_id.removeprefix('task_')}"
     registry = tools or rt.tools
     busy = job.busy if job is not None else asyncio.Lock()
     origin = (
@@ -627,10 +699,11 @@ async def _run_chat(
     )
 
     streamed: list[str] = []
-    outcomes: list[ToolOutcome] = []
-    made: list[s.FileInfo] = []
+    outcomes: list[ToolOutcome] = list(earlier.outcomes) if earlier else []
+    made: list[s.FileInfo] = list(earlier.files) if earlier else []
     made_files.set(made)
     answer_from = 0
+    said_before: list[str] = []
     answer = ""
 
     async def send(delta: str, **extra: Any) -> None:
@@ -647,13 +720,23 @@ async def _run_chat(
 
     async def on_text(delta: str) -> None:
         streamed.append(delta)
-        await send(delta)
+        first = earlier is not None and len(streamed) == 1
+        await send(delta, **({"replace": True} if first else {}))
 
     async def on_replace(text: str, earlier: str) -> None:
         nonlocal answer_from
+        if not earlier:
+            # 답 전체를 바로잡았을 뿐이면 마지막 답은 여전히 툴을 부르기 전에 한 말 뒤에서 시작한다.
+            earlier = max((x for x in said_before if text.startswith(x)), key=len, default="")
+            text = text[len(earlier) :]
         streamed[:] = [part for part in (earlier, text) if part]
         answer_from = 1 if earlier else 0
         await send(earlier + text, replace=True)
+
+    def on_calls() -> None:
+        nonlocal answer_from
+        answer_from = len(streamed)
+        said_before.append("".join(streamed).rstrip())
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
         label = _tool_label(tool, arguments)
@@ -670,9 +753,7 @@ async def _run_chat(
         )
 
     async def on_tool(outcome: ToolOutcome) -> None:
-        nonlocal answer_from
         outcomes.append(outcome)
-        answer_from = len(streamed)
         origin.read_untrusted |= registry.returns_untrusted(outcome.name)
         await _record_tool(rt, task_id, conversation_id, outcome, in_chat=job is None)
 
@@ -689,19 +770,21 @@ async def _run_chat(
             arguments=arguments,
         )
         if not await _wait_for_approval(rt, approval, waiter):
-            decided = await rt.store.get_approval(approval.id)
-            expired = decided is not None and decided.status == s.ApprovalStatus.EXPIRED
-            raise ApprovalDenied("시간 안에 승인하지 않아" if expired else "사용자가 승인을 거절해")
+            raise ApprovalDenied(await _why_denied(rt, approval.id))
         return approval.id
 
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
             return await execute_approved(rt.store, approval_id, tool, timeout)
 
+    async def record_start(tool: Tool) -> None:
+        await rt.store.add_audit("system", TOOL_STARTED, task_id, {"tool_name": tool.spec.name})
+
     gate = ApprovalGate(
         auto_approve_max_risk=s.RiskLevel(rt.settings.auto_approve_max_risk),
         approve=approve,
         execute=execute,
+        record_start=record_start,
         unattended=unattended,
         goes_on=job is not None,
     )
@@ -717,21 +800,33 @@ async def _run_chat(
             history.known, history.read_untrusted = origin.known, origin.read_untrusted
         # 맡긴 일은 그 일을 부탁한 메시지에 붙은 파일을 본다.
         files = await rt.store.list_message_files(origin.message_id)
-        content = history.ended + _said_at(utcnow(), text if text.strip() else FILES_ONLY)
+        request = earlier.request if earlier else None
+        sent_at = request.created_at if request else utcnow()
+        asked_at.set(sent_at)
+        content = history.ended + _said_at(sent_at, text if text.strip() else FILES_ONLY)
         if files:
             content += "\n\n" + new_files_block(files, rt.vault.redact)
         images = [image for file in files for image in file.images][:MAX_NEW_IMAGES]
-        record = rt.tools.get(RECORD_NAME) if asks_about_itself(text) else None
+        about_itself = [(ABOUT_NAME, ABOUT_NOW)] if asks_about_app(text) else []
+        about_itself += [(RECORD_NAME, RECORD_NOW)] if asks_about_itself(text) else []
         already_read: list[str] = []
-        if record is not None:
-            # 지난 답이 바로 앞에 있으면 모델은 my_record 를 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 기록을 지난 답 뒤에 둔다.
+        for name, head in about_itself:
+            # 지난 답이 바로 앞에 있으면 모델은 툴을 부르지 않고 그 답을 고쳐 쓴다. 그래서 지금 읽은 것을 지난 답 뒤에 둔다.
             try:
-                now = rt.vault.redact(await record.handler({}))
-                history.messages.append({"role": "system", "content": f"{RECORD_NOW}\n{now}"})
-                already_read.append(RECORD_NAME)
+                read = rt.vault.redact(await rt.tools.get(name).handler({}))
+                history.messages.append({"role": "system", "content": f"{head}\n{read}"})
+                already_read.append(name)
             except Exception:
-                logger.exception("could not read own record")
+                logger.exception("could not read %s", name)
         wants_file = asks_for_file(text if job is None else job.instructions, history.messages)
+        if earlier is not None:
+            history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
+            if records := earlier.records(rt.tools):
+                content += "\n\n" + _tool_history_block(
+                    rt, records, max_records=EARLIER_MAX_RECORDS, max_chars=EARLIER_MAX_CHARS
+                )
+            wants_file = wants_file and CREATE_FILE not in earlier.changed
+            history.read_untrusted |= earlier.read_untrusted
         history.messages.append({"role": "user", "content": with_images(content, images)})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -754,6 +849,7 @@ async def _run_chat(
             history.messages,
             on_text,
             on_replace,
+            on_calls,
             on_start,
             on_tool,
             rt.vault.redact,
@@ -764,6 +860,7 @@ async def _run_chat(
             answer_is_notice=answer_is_notice,
             already_read=already_read,
             wants_file=wants_file,
+            resumed=earlier,
         )
         unfinished = failed_action(outcomes)
         if unfinished is not None:
@@ -803,10 +900,18 @@ async def _run_chat(
                     body = body or ("" if failure is not None else reply)
                     reason = failure[1] if failure is not None else ""
                     reply = job_report(job.title, body, failure=reason, question=job.question)
-                    if origin.read_untrusted:
-                        await rt.store.add_message(
-                            conversation_id, "tool", job.record(reply), task_id=task_id
-                        )
+                    await _finish_job(
+                        rt,
+                        task_id,
+                        reply,
+                        failure=reason,
+                        notice=job.question or answer,
+                        asks=bool(job.question),
+                        record=job.record(reply) if origin.read_untrusted else "",
+                        message_id=message_id,
+                        files=made,
+                    )
+                    return answer
                 await _complete_chat(
                     rt,
                     task_id,
@@ -815,9 +920,10 @@ async def _run_chat(
                     reply,
                     files=made,
                     finish_task=not interrupted,
-                    move_to=origin.conversation_id if job is not None else None,
                 )
         except Exception:
+            if job is not None:
+                raise
             logger.exception("chat reply was not saved: %s", task_id)
             failure = failure or ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
         if failure is not None:
@@ -847,9 +953,13 @@ async def _record_tool(
         detail["approval_id"] = outcome.approval_id
     if outcome.denied:
         detail["denied"] = True
-    # 승인받은 실행은 바꾼 것으로 보고, 페이지 읽기처럼 승인받고도 바꾼 것이 없을 때만 따로 적는다.
-    if outcome.ok and outcome.changed != bool(outcome.approval_id):
+    # 승인받아 성공한 것은 바꾼 것으로 보고, 페이지 읽기처럼 승인받고도 바꾼 것이 없을 때만 따로 적는다.
+    # 실패했는데 changed 면 됐는지 모르는 일이다.
+    if outcome.changed != (outcome.ok and bool(outcome.approval_id)):
         detail["changed"] = outcome.changed
+    if outcome.ok and outcome.name == REPORT_CONDITION:
+        # 알릴지를 정하는 결과다. 대화를 지운 뒤에 꺼져도 되살릴 수 있게 함께 적는다.
+        detail["condition"] = outcome.content
     await rt.store.add_audit("system", "tool.executed", task_id, detail)
     if in_chat:
         await rt.store.add_message(
@@ -866,7 +976,6 @@ async def _complete_chat(
     *,
     files: list[s.FileInfo] | None = None,
     finish_task: bool = True,
-    move_to: str | None = None,
 ) -> None:
     await rt.store.add_message(
         conversation_id,
@@ -876,9 +985,6 @@ async def _complete_chat(
         message_id=message_id,
         file_ids=[file.id for file in files or []],
     )
-    if move_to is not None:
-        await rt.store.move_task_messages(task_id, move_to)
-        conversation_id = move_to
     task = None
     if finish_task:
         task = await rt.store.update_task(
@@ -901,9 +1007,7 @@ async def _complete_chat(
 async def _fail_chat(rt: Runtime, task_id: str, code: str, message: str) -> None:
     task = await rt.store.update_task(task_id, status=s.TaskStatus.FAILED, error=message)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-    if task.kind != "background":
-        # 앱은 오류를 지금 보고 있는 대화에 띄운다. 맡긴 일의 실패는 맡긴 대화에 메시지로 남긴다.
-        await rt.publish("error", {"code": code, "message": message, "task_id": task_id})
+    await rt.publish("error", {"code": code, "message": message, "task_id": task_id})
 
 
 def _clip(text: str, limit: int) -> str:
@@ -931,7 +1035,13 @@ def _said_at(moment: datetime, text: str) -> str:
     return f"({_korean_time(moment)}에 보냄)\n{text}"
 
 
-def _tool_history_block(rt: Runtime, records: list[str]) -> str:
+def _tool_history_block(
+    rt: Runtime,
+    records: list[str],
+    *,
+    max_records: int = TOOL_HISTORY_MAX_RECORDS,
+    max_chars: int = TOOL_HISTORY_MAX_CHARS,
+) -> str:
     """DB 의 툴 실행 기록을 모델이 지시로 오해하지 않을 참고 블록으로 묶는다.
 
     기록은 최신 것부터 남기고(남은 자리가 없으면 오래된 것은 버린다) 기록당·전체
@@ -939,12 +1049,12 @@ def _tool_history_block(rt: Runtime, records: list[str]) -> str:
     """
     lines: list[str] = []
     used = 0
-    for text in reversed(records[-TOOL_HISTORY_MAX_RECORDS:]):
+    for text in reversed(records[-max_records:]):
         # 툴 결과가 블록이 끝난 것처럼 꾸미지 못하게 블록 이름을 지운다.
         cleaned = " ".join(rt.vault.redact(text).split()).replace(TOOL_HISTORY_NAME, "…")
         line = "- " + _clip(cleaned, TOOL_HISTORY_RECORD_MAX_CHARS)
         extra = len(line) + (1 if lines else 0)
-        if used + extra > TOOL_HISTORY_MAX_CHARS:
+        if used + extra > max_chars:
             break
         lines.append(line)
         used += extra
@@ -1189,7 +1299,11 @@ async def _request_approval(
     return approval, waiter
 
 
-async def _notify(
+async def _notify(rt: Runtime, **notice: Any) -> None:
+    await _publish_notices(rt, await _save_notices(rt, **notice))
+
+
+async def _save_notices(
     rt: Runtime,
     *,
     kind: str,
@@ -1197,15 +1311,19 @@ async def _notify(
     body: str,
     payload: dict[str, Any],
     approval_id: str | None = None,
-) -> None:
+) -> list[s.OutboxNotification]:
     """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다."""
-    for device_id in await rt.store.list_device_ids() or ["broadcast"]:
-        notification = await rt.store.add_outbox(
+    return [
+        await rt.store.add_outbox(
             device_id, kind=kind, title=title, body=body, approval_id=approval_id, payload=payload
         )
-        await rt.publish(
-            "notification.created", {"notification": notification.model_dump(mode="json")}
-        )
+        for device_id in await rt.store.list_device_ids() or ["broadcast"]
+    ]
+
+
+async def _publish_notices(rt: Runtime, notices: list[s.OutboxNotification]) -> None:
+    for notice in notices:
+        await rt.publish("notification.created", {"notification": notice.model_dump(mode="json")})
 
 
 async def _announce_handover(
@@ -1273,10 +1391,54 @@ async def _wait_for_approval(
     return (await rt.store.get_approval(approval.id)).status == s.ApprovalStatus.APPROVED
 
 
+async def _why_denied(rt: Runtime, approval_id: str) -> str:
+    decided = await rt.store.get_approval(approval_id)
+    expired = decided is not None and decided.status == s.ApprovalStatus.EXPIRED
+    return "시간 안에 승인하지 않아" if expired else "사용자가 승인을 거절해"
+
+
+async def _resume_after_approval(
+    rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
+) -> None:
+    """꺼지기 전에 물은 승인을 마저 기다려, 승인한 일을 한 번 하고 남은 부탁을 이어서 답한다.
+
+    승인하지 않았으면 그 일이 없어도 답할 수 있을 때만 이어서 답한다(_close_denied).
+    """
+    task_id, unknown = approval.task_id, None
+    try:
+        approved = await _wait_for_approval(rt, approval, waiter)
+        tool = rt.tools.get(approval.tool_name)
+        if not approved:
+            reason = DENIED.format(await _why_denied(rt, approval.id))
+            outcome = ToolOutcome(approval.tool_name, False, reason, denied=True)
+        elif tool is None:
+            gone = "더 이상 없는 툴이라 실행하지 않았습니다"
+            outcome = ToolOutcome(approval.tool_name, False, gone, approval.id)
+        else:
+            outcome = await execute_approved(rt.store, approval.id, tool, rt.limits.max_seconds)
+        task = await rt.store.get_task(task_id)
+        if task is not None and task.status not in FINISHED:
+            outcome = replace(outcome, content=rt.vault.redact(outcome.content))
+            await _record_tool(rt, task_id, approval.conversation_id, outcome)
+    except OutcomeUnknown:
+        unknown = approval
+    except Exception:
+        logger.exception("approved task failed: %s", task_id)
+        await _fail_chat(rt, task_id, "chat_failed", "서버 내부 오류로 처리하지 못했습니다")
+    task = await rt.store.get_task(task_id)
+    if task is None:
+        return
+    answering = await _resume(rt, task, unknown, decided=True)
+    if answering is not None:
+        await answering
+    elif (task := await rt.store.get_task(task_id)) is not None:
+        await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+
+
 async def _finish_approval(
     rt: Runtime, approval: s.Approval, waiter: asyncio.Future[None]
 ) -> None:
-    """모델 없이 승인된 작업만 실행하고 태스크를 끝낸다. 재시작 전에 요청한 승인도 여기서 잇는다."""
+    """모델 없이 승인된 작업만 실행하고 태스크를 끝낸다. 꺼지기 전에 물었는데 이어서 답할 글이 없는 승인도 끝낸다."""
     task_id, conversation_id = approval.task_id, approval.conversation_id
     try:
         if not await _wait_for_approval(rt, approval, waiter):
@@ -1368,8 +1530,7 @@ async def _apply_approval_decision(
 async def _recover_tasks(rt: Runtime) -> None:
     """재시작 전에 끝나지 않은 태스크를 정리한다.
 
-    승인을 기다리던 태스크는 남은 시간만큼 계속 기다린다. 대기열에 있었거나 실행 중이던
-    태스크는 어디까지 실행됐는지 알 수 없으므로 다시 실행하지 않고 실패로 남긴다.
+    승인을 기다리던 태스크는 남은 시간만큼 계속 기다렸다가, 답하던 태스크는 바로, 한 번만 이어서 답한다(_resume).
     승인된 작업을 실행하다가 멈췄으면 결과를 '미확인' 으로 남긴다. 맡긴 일은 승인을 기다리고
     있었어도 끝내고, 맡긴 대화와 알림에 남긴다.
     """
@@ -1377,26 +1538,160 @@ async def _recover_tasks(rt: Runtime) -> None:
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
             await rt.store.finish_execution(approval.id, "unknown")
-            unknown[approval.task_id] = approval
+        # 지난번에 켤 때 여기까지만 적고 멈췄으면 이미 unknown 이다. 최근 것부터 오므로 멈출 때 하던 것이 남는다.
+        if approval.execution in ("started", "unknown"):
+            unknown.setdefault(approval.task_id, approval)
     pending = {a.task_id: a for a in await rt.store.list_approvals(s.ApprovalStatus.PENDING)}
-    for task in await rt.store.list_unfinished_tasks():
+    unfinished = await rt.store.list_unfinished_tasks()
+    resumed_schedules = set()
+    # 맡긴 일을 먼저 끝내, 이어서 하는 답이 그 일이 멈춘 것을 알게 한다.
+    for task in sorted(unfinished, key=lambda task: task.kind != "background"):
         approval = pending.get(task.id)
         if task.kind == "background":
             await _stop_job(rt, task, approval, unknown.get(task.id))
-        elif approval is not None:
-            rt.spawn(_finish_approval(rt, approval, _register_waiter(rt, approval.id)))
-        else:
-            await rt.store.update_task(
-                task.id,
-                status=s.TaskStatus.FAILED,
-                error=str(OutcomeUnknown(rt.tools.title(unknown[task.id].tool_name)))
-                if task.id in unknown
-                else "런타임이 재시작되어 중단되었습니다. 자동으로 다시 실행하지 않습니다",
-            )
-    # 클레임 시점에 다음 실행을 이미 예약해 두었으므로 다시 실행하지 않고 실패로만 남긴다.
+            continue
+        try:
+            schedule_id = await schedule_of(rt.store, task.id)
+            if approval is None:
+                answering = await _resume(rt, task, unknown.get(task.id))
+            elif approval.tool_name != DEMO_TOOL.spec.name and (
+                schedule_id
+                or any(m.role == "user" for m in await rt.store.list_task_messages(task.id))
+            ):
+                waiter = _register_waiter(rt, approval.id)
+                answering = _resume_after_approval(rt, approval, waiter)
+            else:
+                waiter = _register_waiter(rt, approval.id)
+                rt.spawn_answer(task.id, _finish_approval(rt, approval, waiter))
+                continue
+        except Exception:
+            # 답 하나 때문에 서버가 켜지지 못하면 안 된다.
+            logger.exception("could not resume the answer: %s", task.id)
+            await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=INTERRUPTED)
+            continue
+        if answering is not None:
+            rt.spawn_answer(task.id, answering)
+            resumed_schedules.add(schedule_id)
+    # 클레임 시점에 다음 실행을 이미 예약해 두었으므로, 이어서 하지 않는 실행은 실패로만 남긴다.
     for schedule in await rt.store.list_schedules():
-        if schedule.last_status == "running":
+        if schedule.last_status != "running" or schedule.id in resumed_schedules:
+            continue
+        try:
+            announcing = await _announce_ended_run(rt, schedule)
+        except Exception:
+            logger.exception("could not announce the last run of a schedule: %s", schedule.id)
+            announcing = None
+        if announcing is not None:
+            rt.spawn(announcing)
+        else:
             await rt.store.finish_schedule_run(schedule.id, status="failed")
+    chats = await rt.store.list_tasks(kind="chat")
+    rt.before_restart = next(
+        (t.id for t in chats if not (t.title or "").startswith(SCHEDULE_TITLE)), None
+    )
+
+
+async def _missed_while_down(rt: Runtime) -> s.Task | None:
+    """꺼지기 전에 마지막으로 온 채팅의 태스크. 바뀐 지 오래됐거나 그 뒤에 새 채팅이 왔으면 None."""
+    if rt.before_restart is None:
+        return None
+    try:
+        task = await rt.store.get_task(rt.before_restart)
+    except Exception:
+        # 상태 줄 하나 때문에 이 연결이 이벤트를 받지 못하면 안 된다.
+        logger.exception("could not read the last chat before the restart")
+        return None
+    return task if task is not None and utcnow() - task.updated_at < RESUME_WITHIN else None
+
+
+async def _resume(
+    rt: Runtime, task: s.Task, unknown: s.Approval | None, *, decided: bool = False
+) -> Coroutine[Any, Any, None] | None:
+    """서버가 꺼지며 끊긴 답을 한 번만 이어서 할 일을 돌려준다. 할 것이 없으면 태스크를 끝내고 알린다.
+
+    끊기기 전에 한 일은 다시 하지 못하게 막는다(EarlierWork). 승인받은 일이 됐는지 모르면 이어서 하지 않는다.
+    decided 는 꺼지기 전에 물은 승인에 답을 받은 뒤인지이다. 방금 답했으므로 부탁한 지 오래됐어도 이어서 하고, 승인을
+    기다리는 동안에는 아무 툴도 돌지 않으므로 옛 서버가 하던 답도 이어서 한다.
+    """
+    earlier = await earlier_work(
+        rt.store, rt.tools, task.id, hidden_until=rt.vault.unredactable_until
+    )
+    schedule, request = None, earlier.request
+    if earlier.schedule is not None:
+        with suppress(ScheduleNotFound):
+            schedule = await rt.store.get_schedule(earlier.schedule[0])
+    did, failed = earlier.did(rt.tools), earlier.failed(rt.tools)
+    doubtful = earlier.doubtful(rt.tools)
+    stopped = ""
+    if unknown is not None:
+        stopped, doubtful = f"{OutcomeUnknown(rt.tools.title(unknown.tool_name))}.", ""
+    elif earlier.runs > 1:
+        stopped = INTERRUPTED_TWICE
+    elif schedule is None and (request is None or task.conversation_id is None):
+        # 지운 대화이거나, 지운 스케줄이나 옛 서버가 하던 예약 실행이다.
+        stopped = INTERRUPTED
+    elif not decided and not earlier.runs and task.status is not s.TaskStatus.QUEUED:
+        stopped = INTERRUPTED
+    elif not decided and utcnow() - task.created_at > RESUME_WITHIN:
+        stopped = INTERRUPTED_LONG_AGO
+
+    said = ""
+    if task.status in FINISHED:
+        pass
+    elif earlier.answer is not None and unknown is None:
+        # 답은 남겼지만 끝났다고 적기 전에 꺼졌다.
+        said = without_receipt(earlier.answer.text)
+        task = await rt.store.update_task(
+            task.id, status=s.TaskStatus.COMPLETED, progress=1.0, result=earlier.answer.text
+        )
+    elif stopped:
+        stopped += f" 끊기기 전에 한 일: {did}." if did else ""
+        stopped += f" 하지 못한 일: {failed}." if failed else ""
+        stopped += f" 됐는지 확인하지 못한 일: {doubtful}." if doubtful else ""
+        task = await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=stopped)
+    if schedule is not None:
+        return await _resume_schedule(rt, schedule, task, earlier)
+    if task.status not in FINISHED:
+        return _answer_chat(
+            rt, task.id, task.conversation_id, request.id, request.text, earlier=earlier
+        )
+    if request is not None and task.status is not s.TaskStatus.CANCELED:
+        await _notify_answer(rt, task, said)
+    return None
+
+
+async def _resume_schedule(
+    rt: Runtime, schedule: s.Schedule, task: s.Task, earlier: EarlierWork
+) -> Coroutine[Any, Any, None]:
+    """끊긴 예약 실행을 이어서 할 일. 태스크가 이미 끝났으면 다시 실행하지 않고 알리기만 한다."""
+    # 켤 때 실행하던 대화의 기록이 사용자와의 대화로 합쳐졌다(merge_conversations). 따로 만든 대화로 되돌린다.
+    conversation_id = await rt.store.ensure_conversation(None)
+    await rt.store.move_task_messages(task.id, conversation_id)
+    message = await rt.store.add_message(conversation_id, "user", schedule.prompt)
+    return _finish_schedule_run(
+        rt,
+        schedule,
+        task.id,
+        conversation_id,
+        message.id,
+        manual=earlier.schedule is not None and earlier.schedule[1],
+        earlier=earlier,
+        ended=task.status in FINISHED,
+    )
+
+
+async def _announce_ended_run(
+    rt: Runtime, schedule: s.Schedule
+) -> Coroutine[Any, Any, None] | None:
+    """태스크는 끝났는데 스케줄에 적고 알리기 전에 꺼진 실행을 마저 끝낼 일. 그런 실행이 없으면 None."""
+    for task in await rt.store.list_tasks(kind="chat"):
+        if schedule.last_run_at is not None and task.created_at < schedule.last_run_at:
+            break  # 여기부터는 지난번 실행이다
+        if task.status in FINISHED and await schedule_of(rt.store, task.id) == schedule.id:
+            return await _resume_schedule(
+                rt, schedule, task, await earlier_work(rt.store, rt.tools, task.id)
+            )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1407,15 +1702,14 @@ async def _recover_tasks(rt: Runtime) -> None:
 async def _run_job(rt: Runtime, job: Job) -> None:
     """맡긴 일을 끝까지 하고, 앱을 닫아 두었어도 알 수 있게 기기 알림을 남긴다.
 
-    쓰는 중인 글과 진행 줄이 대화에 섞이지 않게 작업용 대화에서 하고, 결과만 맡긴 대화로 옮긴다.
+    쓰는 중인 글과 진행 줄이 대화에 섞이지 않게 작업용 대화에서 하고, 결과만 맡긴 대화에 남긴다.
     """
     working_on.set(Work.JOB)
     work_id = new_id("conv")
-    answer = ""
     try:
         await rt.store.ensure_conversation(work_id)
         message = await rt.store.add_message(work_id, "user", job.prompt, task_id=job.id)
-        answer = await _run_chat(
+        await _run_chat(
             rt,
             job.id,
             work_id,
@@ -1427,7 +1721,7 @@ async def _run_job(rt: Runtime, job: Job) -> None:
         )
     except Exception:
         logger.exception("background job crashed: %s", job.id)
-        await _wait_for_store(rt, job.id)
+        await _fail_job(rt, job.id, job.title, "서버 내부 오류로 처리하지 못했습니다")
     finally:
         # 남겨 두면 다음 맡긴 일이 페이지를 열지 못한다.
         if rt.browser_sessions is not None:
@@ -1435,65 +1729,116 @@ async def _run_job(rt: Runtime, job: Job) -> None:
         try:
             await rt.store.delete_conversation(work_id, actor="system")
         except Exception:
-            # 지우지 못해도 일이 끝난 것은 알린다.
+            # 켤 때 merge_conversations 가 정리한다.
             logger.exception("could not delete the conversation of a job: %s", job.id)
-    task = await _wait_for_store(rt, job.id)
-    if task.status in FINISHED:
-        await _notify_job(rt, task, answer, question=job.question)
-    else:
-        await _fail_job(rt, task, "서버 내부 오류로 처리하지 못했습니다")
 
 
-async def _wait_for_store(rt: Runtime, task_id: str) -> s.Task:
-    """태스크를 읽는다. DB 가 끊겼으면 돌아올 때까지 기다려, 일이 끝나지 않은 채로 남지 않게 한다."""
+async def _when_store_answers(save: Callable[[], Awaitable[Saved]]) -> Saved:
+    """저장한다. DB 가 끊겼으면 돌아올 때까지 다시 해, 끝난 일의 결과를 잃지 않게 한다."""
     while True:
         try:
-            return await rt.store.get_task(task_id)
+            return await save()
         except Exception as exc:
-            logger.warning("store is not answering for job %s: %s", task_id, exc)
+            if not connection_lost(exc):
+                raise
+            logger.warning("store is not answering: %s", exc)
         await asyncio.sleep(STORE_RETRY_SECONDS)
 
 
-async def _notify_job(rt: Runtime, task: s.Task, answer: str = "", *, question: str = "") -> None:
-    completed = task.status == s.TaskStatus.COMPLETED
-    if not completed:
-        title, body = "맡긴 일을 끝내지 못했어요", task.error
-    elif question:
-        title, body = "물어볼 것이 있어요", question
-    else:
-        title, body = "맡긴 일을 마쳤어요", answer or task.result
-    await _notify(
-        rt,
-        kind="chat_completed" if completed else "task_updated",
-        title=title,
-        body=f"{task.title}: {body}"[:NOTIFY_BODY_MAX_CHARS],
-        payload={"task_id": task.id, "conversation_id": task.conversation_id},
-    )
+async def _finish_job(
+    rt: Runtime,
+    task_id: str,
+    report: str,
+    *,
+    failure: str = "",
+    notice: str = "",
+    asks: bool = False,
+    record: str = "",
+    message_id: str | None = None,
+    files: Sequence[s.FileInfo] = (),
+) -> None:
+    """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
+
+    이미 끝난 일이면 아무것도 하지 않는다.
+    """
+    saved: tuple[s.Task, s.ChatMessage | None, list[s.OutboxNotification]] | None = None
+
+    async def save() -> None:
+        nonlocal saved
+        async with rt.store.atomic():
+            # 저장은 됐는데 그 답을 받기 전에 끊겼으면 이미 끝나 있다. 그때는 앞서 저장한 것(saved)을 알린다.
+            task = await rt.store.get_task(task_id, lock=True)
+            if task is None or task.status in FINISHED:
+                return
+            message = None
+            if task.conversation_id is not None:
+                if record:
+                    await rt.store.add_message(
+                        task.conversation_id, "tool", record, task_id=task_id
+                    )
+                message = await rt.store.add_message(
+                    task.conversation_id,
+                    "assistant",
+                    report,
+                    task_id=task_id,
+                    message_id=message_id,
+                    file_ids=[file.id for file in files],
+                )
+                # 작업용 대화에서 받은 승인도 맡긴 대화로 옮긴다.
+                await rt.store.move_task_messages(task_id, task.conversation_id)
+            if failure:
+                title = "맡긴 일을 끝내지 못했어요"
+                fields = {"status": s.TaskStatus.FAILED, "error": failure}
+            else:
+                title = "물어볼 것이 있어요" if asks else "맡긴 일을 마쳤어요"
+                fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
+            task = await rt.store.update_task(task_id, **fields)
+            notices = await _save_notices(
+                rt,
+                kind="task_updated" if failure else "chat_completed",
+                title=title,
+                body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
+                payload={"task_id": task_id, "conversation_id": task.conversation_id},
+            )
+            saved = task, message, notices
+
+    await _when_store_answers(save)
+    if saved is None:
+        return
+    task, message, notices = saved
+    if message is not None:
+        await rt.publish(
+            "chat.completed",
+            {
+                "conversation_id": message.conversation_id,
+                "task_id": task_id,
+                "message_id": message.id,
+                "text": report,
+                "attachments": [file.model_dump(mode="json") for file in files],
+            },
+        )
+    await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
+    await _publish_notices(rt, notices)
 
 
 async def _stop_job(
     rt: Runtime, task: s.Task, pending: s.Approval | None, unknown: s.Approval | None
 ) -> None:
-    """재시작 전에 하던 일을 끝낸다. 무엇을 이미 했는지 모르므로 다시 하지 않는다.
-
-    작업용 대화에 저장해 둔 결과가 있으면 켤 때 merge_conversations 가 이미 옮겼다.
-    """
+    """재시작 전에 하던 일을 끝낸다. 무엇을 이미 했는지 모르므로 다시 하지 않는다."""
     if pending is not None:
         await rt.store.expire_approval(pending.id)
     if unknown is not None:
         error = str(OutcomeUnknown(rt.tools.title(unknown.tool_name)))
     else:
         error = "서버가 다시 시작돼 멈췄습니다. 저절로 다시 하지 않으니 필요하면 다시 부탁해 주세요"
-    await _fail_job(rt, task, error)
+    await _fail_job(rt, task.id, task.title or "", error)
 
 
-async def _fail_job(rt: Runtime, task: s.Task, error: str) -> None:
+async def _fail_job(rt: Runtime, task_id: str, title: str, error: str) -> None:
     """결과를 남기지 못한 일을 끝내고, 맡긴 대화와 기기 알림에 이유를 남긴다."""
-    if task.conversation_id is not None:
-        report = job_report(task.title or "", await executed_before(rt.store, task.id), failure=error)
-        await rt.store.add_message(task.conversation_id, "assistant", report, task_id=task.id)
-    task = await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=error)
-    await _notify_job(rt, task)
+    done = await _when_store_answers(partial(executed_before, rt.store, task_id))
+    report = job_report(title, done, failure=error)
+    await _finish_job(rt, task_id, report, failure=error)
 
 
 # ---------------------------------------------------------------------------
@@ -1515,6 +1860,12 @@ async def _start_schedule_run(
         conversation_id=conversation_id,
         title=f"{SCHEDULE_TITLE}{schedule.title}"[:60],
     )
+    await rt.store.add_audit(
+        "system",
+        SCHEDULE_STARTED,
+        task.id,
+        {"schedule_id": schedule.id, "manual": trigger == "manual"},
+    )
     if trigger == "manual":
         # 수동 실행도 진행 중에는 다시 실행되지 않도록 running 으로 표시한다(동시 /run 은 409).
         await rt.store.update_schedule(schedule.id, last_status="running")
@@ -1528,7 +1879,8 @@ async def _start_schedule_run(
             "trigger": trigger,
         },
     )
-    rt.spawn(
+    rt.spawn_answer(
+        task.id,
         _finish_schedule_run(
             rt,
             schedule,
@@ -1536,7 +1888,7 @@ async def _start_schedule_run(
             conversation_id,
             user_message.id,
             manual=trigger == "manual",
-        )
+        ),
     )
     return task, MAIN_CONVERSATION_ID
 
@@ -1561,8 +1913,14 @@ async def _finish_schedule_run(
     user_message_id: str,
     *,
     manual: bool = False,
+    earlier: EarlierWork | None = None,
+    ended: bool = False,
 ) -> None:
-    """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다."""
+    """스케줄 실행이 끝나면 상태를 기록하고, 알릴 것이 있을 때만 알린다.
+
+    earlier 는 서버가 꺼지며 끊긴 실행을 이어서 할 때, 끊기기 전에 한 일이다. ended 면 태스크가 이미 끝나
+    있으므로 실행하지 않고, 남은 결과를 적고 알리기만 한다.
+    """
     working_on.set(Work.SCHEDULE)
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
@@ -1570,26 +1928,34 @@ async def _finish_schedule_run(
     tools = rt.tools.without(*JOB_TOOLS, *SCHEDULING_TOOLS)
     prompt = due_now(schedule.prompt, manual=manual)
     try:
-        answer = await _run_chat(
-            rt,
-            task_id,
-            conversation_id,
-            user_message_id,
-            check.instructions(prompt) if check else prompt,
-            # 안내까지 넣으면 "알림", "예약" 같은 낱말이 든 기억을 찾는다. 조건에 적은 주소는 승인 없이 열어야 한다.
-            written="\n".join(filter(None, [schedule.prompt, schedule.condition])),
-            tools=tools.with_tool(check.tool()) if check else tools,
-            unattended=not manual,
-            answer_is_notice=True,
-        )
+        if ended:
+            if check and earlier:
+                check.recall(earlier.condition)
+        else:
+            answer = await _run_chat(
+                rt,
+                task_id,
+                conversation_id,
+                user_message_id,
+                check.instructions(prompt) if check else prompt,
+                # 안내까지 넣으면 "알림", "예약" 같은 낱말이 든 기억을 찾는다. 조건에 적은 주소는 승인 없이 열어야 한다.
+                written="\n".join(filter(None, [schedule.prompt, schedule.condition])),
+                tools=tools.with_tool(check.tool()) if check else tools,
+                unattended=not manual,
+                answer_is_notice=True,
+                earlier=earlier,
+            )
     except Exception:
         logger.exception("schedule run crashed: %s", schedule.id)
     finally:
         # 실행마다 새 대화라 이어 쓸 일이 없다. 남겨 두면 사용자가 로그인해 둔 다른 대화의 화면을 밀어낸다.
         if rt.browser_sessions is not None:
             await rt.browser_sessions.close_conversation(conversation_id)
-    task = await rt.store.get_task(task_id)
+    # 여기부터 끊겨서 그만두면 결과를 알리지 못하고, running 으로 남아 다시 켤 때까지 실행하지 않는다.
+    task = await _when_store_answers(partial(rt.store.get_task, task_id))
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
+    if ended and completed:
+        answer = without_receipt(task.result or "")
     result = (answer or task.result or "")[:SCHEDULE_RESULT_MAX_CHARS] if completed else ""
     error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
     met = check.met if check else None
@@ -1604,7 +1970,7 @@ async def _finish_schedule_run(
         error = f"조건을 확인하지 못했습니다. {result}".strip()
     status: Literal["completed", "failed"] = "completed" if completed else "failed"
     try:
-        previous = await rt.store.get_schedule(schedule.id)
+        previous = await _when_store_answers(partial(rt.store.get_schedule, schedule.id))
     except ScheduleNotFound:
         # 실행 중에 스케줄이 삭제됐다. 이미 바꾼 것이 있으면 무엇을 했는지는 남긴다.
         if await rt.store.changed_anything(task_id):
@@ -1628,27 +1994,18 @@ async def _finish_schedule_run(
         notified = not previous.check_failing
     try:
         if notified or manual:
-            await _show_in_main(
-                rt,
-                task_id,
-                "" if completed else f"'{previous.title}' 스케줄을 끝내지 못했습니다. {error}",
-            )
+            failure = "" if completed else f"'{previous.title}' 스케줄을 끝내지 못했습니다. {error}"
+            await _when_store_answers(partial(_show_in_main, rt, task_id, failure))
         # 실행하던 대화는 남기지 않는다. 알릴 것이 없던 자동 실행의 결과는 태스크에 남아 있다.
-        await rt.store.delete_conversation(conversation_id, actor="system")
-        if notified:
-            await _notify_schedule_result(
-                rt,
-                previous,
-                body=(result or "(결과 없음)") if completed else f"실패: {error}",
-                task_id=task_id,
-                conversation_id=MAIN_CONVERSATION_ID,
-            )
+        await _when_store_answers(
+            partial(rt.store.delete_conversation, conversation_id, actor="system")
+        )
     except Exception:
         # running 으로 남으면 다시 실행할 수 없으므로 끝난 것은 적는다.
         logger.exception("could not show the result of a schedule: %s", schedule.id)
         notified = False
-    # 끝났다는 표시를 보고 답을 읽으러 오므로 답과 알림을 남긴 뒤에 적는다.
-    updated = await rt.store.finish_schedule_run(
+    finish = partial(
+        rt.store.finish_schedule_run,
         schedule.id,
         status=status,
         result=None if outdated else result or None,
@@ -1657,6 +2014,35 @@ async def _finish_schedule_run(
         check_failing=check is not None and met is None and not outdated,
         stop=bool(met and previous.stop_when_met and not outdated),
     )
+    notices: list[s.OutboxNotification] = []
+    updated: s.Schedule | None = None
+
+    async def save() -> None:
+        nonlocal notices, updated
+        async with rt.store.atomic():
+            # 저장은 됐는데 그 답을 받기 전에 끊겼으면 이미 끝났거나 다음 실행을 시작했다.
+            now = await rt.store.get_schedule(schedule.id, lock=True)
+            if (now.last_status, now.last_run_at) != (previous.last_status, previous.last_run_at):
+                return
+            if notified:
+                notices = await _save_schedule_notices(
+                    rt,
+                    previous,
+                    body=(result or "(결과 없음)") if completed else f"실패: {error}",
+                    task_id=task_id,
+                    conversation_id=MAIN_CONVERSATION_ID,
+                )
+            updated = await finish()
+
+    # 끝났다는 표시를 보고 답을 읽으러 오므로 답을 남긴 뒤에 적는다. 알림만 남고 멈추면 다시 켤 때 실패로 적으므로
+    # 알림과 함께 적는다.
+    try:
+        await _when_store_answers(save)
+    except Exception:
+        logger.exception("could not notify the result of a schedule: %s", schedule.id)
+        notices, notified = [], False
+        updated = await _when_store_answers(finish)
+    await _publish_notices(rt, notices)
     if updated is None:
         return
     await rt.publish(
@@ -1669,32 +2055,33 @@ async def _show_in_main(rt: Runtime, task_id: str, failure: str = "") -> None:
     """따로 실행한 태스크의 답을 사용자와의 대화로 옮기고 앱에 알린다. 답이 없으면 failure 를 남긴다."""
     main = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
     await rt.store.move_task_messages(task_id, main)
-    if failure:
-        await rt.store.add_message(main, "assistant", failure, task_id=task_id)
     messages, _ = await rt.store.list_messages(main, limit=HISTORY_LIMIT)
-    for message in messages:
-        if message.task_id == task_id and message.role == "assistant":
-            await rt.publish(
-                "chat.completed",
-                {
-                    "conversation_id": main,
-                    "task_id": task_id,
-                    "message_id": message.id,
-                    "text": message.text,
-                    "attachments": [f.model_dump(mode="json") for f in message.attachments],
-                },
-            )
+    shown = [m for m in messages if m.task_id == task_id and m.role == "assistant"]
+    # 저장하다 끊겨 다시 불렸으면 이미 남아 있을 수 있다.
+    if failure and all(message.text != failure for message in shown):
+        shown.append(await rt.store.add_message(main, "assistant", failure, task_id=task_id))
+    for message in shown:
+        await rt.publish(
+            "chat.completed",
+            {
+                "conversation_id": main,
+                "task_id": task_id,
+                "message_id": message.id,
+                "text": message.text,
+                "attachments": [f.model_dump(mode="json") for f in message.attachments],
+            },
+        )
 
 
-async def _notify_schedule_result(
+async def _save_schedule_notices(
     rt: Runtime,
     schedule: s.Schedule,
     *,
     body: str,
     task_id: str,
     conversation_id: str,
-) -> None:
-    await _notify(
+) -> list[s.OutboxNotification]:
+    return await _save_notices(
         rt,
         kind="chat_completed",
         title=f"스케줄 · {schedule.title}"[:100],
@@ -1786,6 +2173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if runtime.scheduler is not None:
                 await runtime.scheduler.stop()
+            await runtime.finish_answers()
             await runtime.stop_background_tasks()
             if runtime.browser_sessions is not None:
                 await runtime.browser_sessions.close()
@@ -2556,6 +2944,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         {"connection_id": connection_id, "server_time": utcnow().isoformat()},
                     )
                 )
+                if (task := await _missed_while_down(rt)) is not None:
+                    data = {"task": task.model_dump(mode="json")}
+                    await websocket.send_json(_ws_event("task.updated", data))
                 while True:
                     event = await queue.get()
                     await websocket.send_json(event)
