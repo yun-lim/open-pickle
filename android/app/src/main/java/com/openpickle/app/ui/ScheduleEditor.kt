@@ -3,7 +3,9 @@ package com.openpickle.app.ui
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
+import android.content.res.Resources
 import android.text.format.DateFormat
+import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -379,10 +381,14 @@ private fun Context.pickDate(current: LocalDate, onPick: (LocalDate) -> Unit) {
     ).show()
 }
 
-private fun Context.pickTime(current: LocalTime, onPick: (LocalTime) -> Unit) {
-    TimePickerDialog(
+internal fun Context.pickTime(current: LocalTime, onPick: (LocalTime) -> Unit) {
+    val dialog = TimePickerDialog(
         this, R.style.Theme_OpenPickle_Picker,
         { _, hour, minute -> onPick(LocalTime.of(hour, minute)) },
         current.hour, current.minute, DateFormat.is24HourFormat(this),
-    ).show()
+    )
+    dialog.show()
+    // 안드로이드는 시각을 직접 적는 창의 제목을 흰색으로 굳혀 두었다. 머리를 칠하지 않은 밝은 화면에서는 보이지 않는다.
+    val title = Resources.getSystem().getIdentifier("input_header", "id", "android")
+    dialog.findViewById<TextView>(title)?.setTextColor(getColor(R.color.ink))
 }

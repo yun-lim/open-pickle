@@ -23,6 +23,7 @@ import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -66,6 +67,7 @@ class LiveBubbleTest {
     private var still by mutableStateOf(false)
     private var live by mutableStateOf<LiveAnswer?>(LiveAnswer(0))
     private var text by mutableStateOf("")
+    private var stops = 0
 
     private fun show() {
         compose.mainClock.autoAdvance = false
@@ -75,6 +77,7 @@ class LiveBubbleTest {
                     BubbleRow(
                         ChatBubble("a", false, text, live = live), link = link, still = still, clock = { now },
                         onToggleSteps = { live = live?.run { copy(open = !open) } },
+                        onStop = { stops++; live = live?.copy(stopping = true) },
                     )
                     Text("다음 줄")
                 }
@@ -110,6 +113,13 @@ class LiveBubbleTest {
         val total = path.first() - path.last()
         assertTrue(path.toString(), total > 0 && moves.all { it <= 0.5f })
         assertTrue(path.toString(), moves.all { abs(it) < total / 3 })
+    }
+
+    @Test
+    fun `첫 글자가 오면 멈추기가 들어갈 만큼만 한 번 늘어난다`() {
+        show()
+        val path = path { live = live?.type(); text = "첫 글자" }
+        assertEquals(path.toString(), 1, path.zipWithNext().count { (a, b) -> a != b })
     }
 
     @Test
@@ -175,6 +185,39 @@ class LiveBubbleTest {
         assertEquals(1, steps())
         compose.onNode(hasContentDescription("지금 웹 검색")).performSemanticsAction(SemanticsActions.OnClick); frames(20)
         assertEquals(0, steps())
+    }
+
+    private fun shows(text: String) = compose.onAllNodes(hasContentDescription(text)).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun `답은 준비하거나 쓰는 동안 언제든 한 번 눌러 멈춘다`() {
+        show()
+        for (state in listOf(LiveAnswer(0), LiveAnswer(0).start("웹 검색"), LiveAnswer(0, LivePhase.Approval), LiveAnswer(0).type())) {
+            live = state; text = if (state.typing) "쓰는 중" else ""; stops = 0; frames(30)
+            compose.onNode(hasContentDescription("답 멈추기")).performSemanticsAction(SemanticsActions.OnClick); frames(30)
+            assertEquals(1, stops)
+            assertEquals(LiveRegionMode.Polite, said("멈추고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
+            assertFalse("두 번 누르지 못한다", shows("답 멈추기"))
+        }
+        live = LiveAnswer(0, LivePhase.Stopped); frames(30)
+        assertFalse(shows("답 멈추기"))
+        live = null; text = "다 쓴 답"; frames(30)
+        assertFalse(shows("답 멈추기"))
+    }
+
+    @Test
+    fun `맡긴 일은 펼친 뒤에만 멈추기가 보이고 이름과 하는 일을 함께 읽는다`() {
+        live = LiveAnswer(0, job = "청소기 비교")
+        show()
+        said("맡긴 일 청소기 비교, 준비하고 있습니다")
+        live = live?.start("날씨 조회")?.start("웹 검색"); frames(20)
+        assertFalse(shows("청소기 비교 멈추기"))
+        compose.onNode(hasContentDescription("맡긴 일 청소기 비교, 지금 웹 검색")).performSemanticsAction(SemanticsActions.OnClick); frames(20)
+        compose.onNode(hasText("날씨 조회")).assertExists()
+        compose.onNode(hasContentDescription("청소기 비교 멈추기")).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, stops)
+        live = LiveAnswer(0, LivePhase.Queued, job = "청소기 비교"); frames(20)
+        assertNull(said("맡긴 일 청소기 비교, 순서를 기다리고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
     }
 
     @Test
