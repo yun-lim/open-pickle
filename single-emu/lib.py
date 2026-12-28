@@ -5,6 +5,7 @@ PKG, TOKEN, OUT = "com.openpickle.app", "single-smoke-token-0123456789", sys.arg
 APP_URL = os.environ.get("APP_URL", "http://127.0.0.1:8001")
 KST = D.timezone(D.timedelta(hours=9))
 EMPTY, INPUT, LOADING = "메시지를 입력해 대화를 시작하세요.", "오픈 피클에게 메시지", "앞의 대화를 불러오는 중…"
+SETTINGS = "정해 둔 때에 알아서 할 일"  # 설정 첫 화면에만 있는 글
 OLD = "지금 서버에서는 채팅을 열 수 없습니다. 서버를 업데이트한 뒤 다시 연결해 주세요."
 os.makedirs(OUT, exist_ok=True); R = []
 

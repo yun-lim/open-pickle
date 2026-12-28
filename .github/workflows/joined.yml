@@ -2,16 +2,19 @@ name: Joined app emulator (scratch)
 on:
   push:
     branches: [capy/single-chat-emulator]
-    paths: ['joined/REF']
+    paths: ['joined/REF', 'joined/GROUPS']
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs: {groups: '${{ steps.pick.outputs.groups }}'}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
+      - id: pick
+        run: python3 -c "import json;w=open('joined/GROUPS').readline().split();print('groups='+json.dumps([x for x in json.load(open('joined/all.json')) if not w or x['name'] in w]))" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Build the app at the tested commit
@@ -29,15 +32,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {name: pictures, api: 35, run: bash bub-emu/pictures.sh, out: bub-emu/pictures}
-          - {name: video, api: 35, run: bash video-emu/video.sh, out: video-emu/out}
-          - {name: taps-renew, api: 35, run: BUILD=plain bash tap-emu/run.sh renew approvals alert, out: tap-emu/out}
-          - {name: taps-many, api: 36, run: BUILD=plain bash tap-emu/run.sh many watching lock, out: tap-emu/out}
-          - {name: over-cards, api: 36, run: BUILD=plain bash tap-emu/run.sh cards, out: tap-emu/out}
-          - {name: over-sheets, api: 35, run: BUILD=plain bash tap-emu/run.sh sheets, out: tap-emu/out}
-          - {name: over-handed, api: 35, run: BUILD=plain bash tap-emu/run.sh handed, out: tap-emu/out}
+      matrix: {include: "${{ fromJSON(needs.build.outputs.groups) }}"}
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -53,7 +48,7 @@ jobs:
           cp joined/REF single-emu/REF && bash single-emu/use-ref.sh
           cp tap-emu/plain.apk bub-emu/app.apk && cp tap-emu/plain.apk video-emu/app.apk
           case "$NAME" in
-            taps-*|over-*)
+            taps-*|over-*|set-*)
               python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "./server[browser]" && /tmp/v/bin/pip uninstall -q -y open-pickle-runtime || true
               if [ "$NAME" = over-handed ]; then /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; export EMU_SHOP=1; fi
               bash tap-emu/serve.sh /tmp/v/bin/python; curl -sf http://127.0.0.1:8000/health ;;

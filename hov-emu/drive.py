@@ -141,7 +141,7 @@ def done_rotate():
 
 def move_to(server, last):
     """설정에서 주소의 마지막 숫자를 바꾼다."""
-    if not tap("서버 연결 설정"): return False
+    if not (tap("설정") and tap("서버 연결")): return False
     end, fields = time.time() + 15, []
     while not fields and time.time() < end: fields = [n for n in nodes() if n.get("class") == "android.widget.EditText"]
     if not fields: check("서버 주소 칸이 있다", False, seen()); return False

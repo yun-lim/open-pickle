@@ -3,7 +3,7 @@ from lib import *
 from sheets import connection, memory, vault, schedules
 from hands import handover, covered
 from waits import waits, answers
-from stopping import stopping, jobs
+from stopping import stopping, jobs, midway
 from papers import papers
 from waits import restarts
 from logins import logins
@@ -27,7 +27,7 @@ def one_chat():
     fresh({"chat_session": dict(server_url=APP_URL, conversation_id="conv_gone_long_ago", recent_conversations="[{&quot;id&quot;:&quot;conv_gone_long_ago&quot;,&quot;title&quot;:&quot;지난 대화&quot;}]")})
     launch(); n = find(re.escape(EMPTY)); s = seen(); shot("04-first-open")
     log("예전 저장값이 있어도 처음 여는 빈 채팅이 보인다", n is not None, s)
-    log("새 대화와 대화 목록 버튼이 없다", not set(s) & {"새 대화", "대화 목록"} and "서버 연결 설정" in s, s)
+    log("새 대화와 대화 목록 버튼이 없다", not set(s) & {"새 대화", "대화 목록"} and "설정" in s, s)
     prefs = sh("run-as", PKG, "ls", "shared_prefs"); log("예전에 저장한 대화 id 를 지웠다", "chat_session" not in prefs and "connection" in prefs, prefs.split())
     say("hello"); ok = find("^받은 글: hello$") is not None; shot("05-hello"); log("글을 보내고 답을 받는다", ok, seen())
     restart(); find("^받은 글: hello$"); s = seen(); shot("06-reopened"); log("앱을 껐다 켜도 같은 글이 보인다", "hello" in s and "받은 글: hello" in s, s)

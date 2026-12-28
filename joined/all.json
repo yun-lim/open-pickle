@@ -1,0 +1,12 @@
+[
+{"name": "pictures", "api": 35, "run": "bash bub-emu/pictures.sh", "out": "bub-emu/pictures"},
+{"name": "video", "api": 35, "run": "bash video-emu/video.sh", "out": "video-emu/out"},
+{"name": "taps-renew", "api": 35, "run": "BUILD=plain bash tap-emu/run.sh renew approvals alert", "out": "tap-emu/out"},
+{"name": "taps-many", "api": 36, "run": "BUILD=plain bash tap-emu/run.sh many watching lock", "out": "tap-emu/out"},
+{"name": "over-cards", "api": 36, "run": "BUILD=plain bash tap-emu/run.sh cards", "out": "tap-emu/out"},
+{"name": "over-sheets", "api": 35, "run": "BUILD=plain bash tap-emu/run.sh sheets", "out": "tap-emu/out"},
+{"name": "over-handed", "api": 35, "run": "BUILD=plain bash tap-emu/run.sh handed", "out": "tap-emu/out"},
+{"name": "set-look", "api": 35, "run": "BUILD=plain bash tap-emu/run.sh pictures", "out": "tap-emu/out"},
+{"name": "set-paths", "api": 35, "run": "BUILD=plain bash tap-emu/run.sh first paths", "out": "tap-emu/out"},
+{"name": "set-chat", "api": 36, "run": "BUILD=plain bash tap-emu/run.sh export wipe", "out": "tap-emu/out"}
+]

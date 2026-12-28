@@ -1,14 +1,14 @@
 """Scratch: 시트가 닫히는 사이에 저장을 손가락으로 누른다. 앱의 애니메이션을 20배 늦춰 0.3초를 6초로 늘려 본다."""
 from lib import *
-from sheets import sheet, fill
+from sheets import sheet, fill, to_chat
 SLOW = 20
 
 
 def saved(): return [m["content"] for m in api("GET", "/memories")["items"]]
 def speed(n): sh("settings", "put", "global", "animator_duration_scale", str(n)); time.sleep(1.5)
-def on_chat(t=3): return find("^서버 연결 설정$", t) is not None
+def on_chat(t=3): return find("^지난 글 찾기$", t) is not None
 def editor(text):
-    fresh(); launch(); find("^실시간 연결됨$", 30); sheet("기억 관리"); tap("^추가$"); time.sleep(1); fill(0, text); return center(find("^저장$")), box(find("^기억 추가$"))[1]
+    fresh(); launch(); find("^실시간 연결됨$", 30); sheet("기억"); tap("^추가$"); time.sleep(1); fill(0, text); return center(find("^저장$")), box(find("^기억 추가$"))[1]
 
 
 def closing():
@@ -25,4 +25,4 @@ def closing():
     text = "keep open"; (x, y), top = editor(text); hold("memory"); sh("input", "tap", str(x), str(y)); time.sleep(1)
     for start in ways.values(): start(top); time.sleep(1.5)
     s = seen(); shot("k8-saving"); log("저장하는 동안에는 바깥을 누르거나 끌어내려도 닫히지 않는다", "저장 중…" in s, s); free("memory"); time.sleep(3)
-    s = seen(); shot("k9-saved"); log("답이 오면 목록에 보인다", text in s and text in saved(), s); tap("^닫기$"); log("닫으면 채팅이 보인다", on_chat(), seen()[:5])
+    s = seen(); shot("k9-saved"); log("답이 오면 목록에 보인다", text in s and text in saved(), s); tap("^닫기$"); time.sleep(1.5); log("닫으면 설정이고 한 번 더 닫으면 채팅이다", SETTINGS in seen() and to_chat() and on_chat(), seen()[:5])

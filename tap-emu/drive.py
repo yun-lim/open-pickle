@@ -181,7 +181,7 @@ def states():
         else: time.sleep(9); c = tap_row(t, body_of(t))
         at_answer(f"보고 있는 앱, {by}", t, dict(clicked=c, banner=up)); leave()
     # 설정 창이 떠 있는 채로
-    t = "s-dialog"; launch(); tap("^서버 연결 설정$"); time.sleep(1.5); app_note(t); up = alerted(t, 3); time.sleep(9); c = tap_row(t, body_of(t)); at_answer("설정 창이 떠 있는 앱", t, dict(clicked=c)); sh("input", "keyevent", "4"); time.sleep(1); print("뒤로 누른 뒤:", seen()[:8], flush=True); leave()
+    t = "s-dialog"; launch(); tap("^설정$"); time.sleep(1.5); app_note(t); up = alerted(t, 3); time.sleep(9); c = tap_row(t, body_of(t)); at_answer("설정 창이 떠 있는 앱", t, dict(clicked=c)); sh("input", "keyevent", "4"); time.sleep(1); print("뒤로 누른 뒤:", seen()[:8], flush=True); leave()
     # 화면이 잠긴 때
     sh("settings", "put", "secure", "lock_screen_allow_private_notifications", "1"); sh("settings", "put", "secure", "lock_screen_show_notifications", "1")
     for pin in (False, True):
@@ -405,6 +405,7 @@ def renew():
 
 
 exec(open("over.py").read())
+exec(open("settings.py").read())
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)

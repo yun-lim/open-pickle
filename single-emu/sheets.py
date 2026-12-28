@@ -22,7 +22,16 @@ def button(text, described=None, t=15):
         if found: click(max(found, key=lambda n: center(n)[1])); return True
         time.sleep(.4)
     log(f"'{described or text}' 버튼이 있다", False, seen()); return False
-def sheet(name): tap("^서버 연결 설정$"); time.sleep(1.5); tap(f"^{name}$"); time.sleep(3)
+def sheet(name):
+    """설정에서 연다. 안쪽 창의 닫기는 설정으로 돌아오므로, 설정이 보이면 톱니는 누르지 않는다."""
+    if SETTINGS not in seen(): tap("^설정$"); time.sleep(1.5)
+    tap(f"^{name}$"); time.sleep(3)
+def to_chat():
+    """안쪽 창이든 설정이든 닫기를 눌러 채팅까지 나온다."""
+    for _ in range(3):
+        if INPUT in seen(): return True
+        tap("^닫기$", 5); time.sleep(1.5)
+    return INPUT in seen()
 def recover(what):
     """시트가 사라져 화면이 읽히지 않으면 실패로 남기고, 뒤로 가기로 풀리는지 보고, 앱을 다시 켜 다음 확인을 잇는다."""
     if nodes(): return
@@ -37,23 +46,23 @@ def black(name):
 def connection():
     """서버 연결 창에서 주소를 고치고 저장을 손가락으로 누른다."""
     stored = lambda: re.search(r'name="runtime_url">([^<]*)', sh("run-as", PKG, "cat", "shared_prefs/connection.xml"))[1]
-    fresh(); launch(); find("^실시간 연결됨$", 30); tap("^서버 연결 설정$"); time.sleep(2); before = stored(); fill(0, "http://127.0.0.1:8001", clear=len(before)); s = seen(); shot("s01-settings"); log("서버 연결: 새 주소를 쓸 수 있다", has(s, "http://127.0.0.1:8001") and before == APP_URL, (before, s))
+    fresh(); launch(); find("^실시간 연결됨$", 30); sheet("서버 연결"); before = stored(); fill(0, "http://127.0.0.1:8001", clear=len(before)); s = seen(); shot("s01-settings"); log("서버 연결: 새 주소를 쓸 수 있다", has(s, "http://127.0.0.1:8001") and before == APP_URL, (before, s))
     tap("^저장$"); time.sleep(4); ok = find("^실시간 연결됨$", 30) is not None; s = seen(); shot("s02-saved"); log("서버 연결: 저장을 누르면 새 주소로 저장되고 이어진다", stored() == "http://127.0.0.1:8001" and ok and "서버 연결" not in s, (stored(), s))
 
 def memory():
     saved = lambda: [m["content"] for m in api("GET", "/memories")["items"]]
-    fresh(); launch(); sheet("기억 관리"); s = seen(); shot("a01-memory-empty"); log("기억: 비어 있으면 없다고 보인다", has(s, "저장된 기억이 없습니다"), s); tap("^닫기$")
+    fresh(); launch(); sheet("기억"); s = seen(); shot("a01-memory-empty"); log("기억: 비어 있으면 없다고 보인다", has(s, "저장된 기억이 없습니다"), s); tap("^닫기$")
     for t in ("땅콩(Peanut) 알레르기가 있다", "매운 음식을 잘 못 먹는다", "사는 곳은 파주 운정이고 주로 자동차로 이동한다. 병원은 점심시간과 주차 되는지를 꼭 같이 확인해 준다."): api("POST", "/memories", dict(content=t))
-    sheet("기억 관리"); s = seen(); shot("a02-memory-list"); log("기억: 저장된 것이 모두 보인다", all(has(s, x) for x in ("땅콩", "매운", "파주")), s)
+    sheet("기억"); s = seen(); shot("a02-memory-list"); log("기억: 저장된 것이 모두 보인다", all(has(s, x) for x in ("땅콩", "매운", "파주")), s)
     fill(0, "peanut"); s = seen(); shot("a03-memory-found"); log("기억: 찾으면 맞는 것만 남는다", has(s, "땅콩") and not has(s, "매운"), s)
-    fill(0, "zzz"); s = seen(); log("기억: 찾은 것이 없으면 없다고 한다", has(s, "찾은 기억이 없습니다"), s); tap("^닫기$"); sheet("기억 관리")
+    fill(0, "zzz"); s = seen(); log("기억: 찾은 것이 없으면 없다고 한다", has(s, "찾은 기억이 없습니다"), s); tap("^닫기$"); sheet("기억")
     tap("^추가$"); before = saved(); tap("^저장$"); time.sleep(1.5); log("기억: 빈 기억은 저장되지 않는다", saved() == before and find("^기억 추가$", 3) is not None, seen())
     fill(0, "likes tea"); shot("a04-memory-typed"); tap("^저장$"); time.sleep(3); s = seen(); log("기억: 추가한 것이 서버와 목록에 있다", "likes tea" in saved() and has(s, "likes tea"), (saved(), s))
     tap("^likes tea$"); time.sleep(1); fill(0, " and coffee"); tap("^저장$"); time.sleep(3); s = seen(); log("기억: 고친 것이 저장된다", "likes tea and coffee" in saved() and "likes tea" not in saved() and has(s, "likes tea and coffee"), (saved(), s))
     tap("^likes tea and coffee$"); time.sleep(1); tap("^이 기억 지우기$"); time.sleep(1); shot("a05-memory-confirm"); log("기억: 지우기 전에 묻는다", "likes tea and coffee" in saved() and find("되돌릴 수 없습니다", 3) is not None, saved())
     button("그만두기"); log("기억: 그만두면 남는다", "likes tea and coffee" in saved(), saved()); tap("^이 기억 지우기$"); time.sleep(1); button("지우기"); time.sleep(3); s = seen(); shot("a06-memory-deleted"); log("기억: 지운 것이 사라진다", "likes tea and coffee" not in saved() and len(saved()) == 3 and not has(s, "likes tea"), (saved(), s))
     tap("매운 음식"); time.sleep(1); api("DELETE", "/memories/" + next(m["id"] for m in api("GET", "/memories")["items"] if "매운" in m["content"])); fill(0, "abc"); tap("^저장$"); time.sleep(3); s = seen(); log("기억: 다른 곳에서 지워진 것을 고치면 알려 준다", has(s, "이미 지워졌습니다"), s); hide_ime()
-    fresh(); launch(); api("POST", "/memories", dict(content="다시 켜도 남는 기억")); sheet("기억 관리"); s = seen(); log("기억: 앱을 새로 깔아도 서버의 기억이 보인다", has(s, "다시 켜도 남는 기억"), s); tap("^닫기$")
+    fresh(); launch(); api("POST", "/memories", dict(content="다시 켜도 남는 기억")); sheet("기억"); s = seen(); log("기억: 앱을 새로 깔아도 서버의 기억이 보인다", has(s, "다시 켜도 남는 기억"), s); tap("^닫기$")
 
 
 def vault():
@@ -77,9 +86,9 @@ def vault():
 def schedules():
     items = lambda: {x["title"]: x for x in api("GET", "/schedules")["items"]}
     for x in items().values(): api("DELETE", "/schedules/" + x["id"])
-    api("POST", "/_reset"); fresh(); launch(); sheet("저장된 서버의 스케줄"); s = seen(); shot("c01-schedule-empty"); log("스케줄: 비어 있으면 없다고 보인다", has(s, "등록된 스케줄이 없습니다"), s)
+    api("POST", "/_reset"); fresh(); launch(); sheet("스케줄"); s = seen(); shot("c01-schedule-empty"); log("스케줄: 비어 있으면 없다고 보인다", has(s, "등록된 스케줄이 없습니다"), s)
     tap("^추가$"); [shot(f"c01-add-{i}") for i in range(4)]
-    if not nodes(): recover("스케줄: 추가를 누른"); sheet("저장된 서버의 스케줄"); tap("^추가$")
+    if not nodes(): recover("스케줄: 추가를 누른"); sheet("스케줄"); tap("^추가$")
     find("^스케줄 추가$"); fill(0, "morning"); tap("^저장$"); time.sleep(1.5); s = seen(); log("스케줄: 할 일이 비면 저장하지 않고 알려 준다", items() == {} and has(s, "스케줄 추가"), s)
     fill(1, "tell weather"); tap("^매일$"); shot("c02-schedule-add"); tap("^저장$"); time.sleep(3); got = items(); s = seen(); shot("c03-schedule-list"); log("스케줄: 매일 스케줄을 만든다", got.get("morning", {}).get("schedule_type") == "daily" and got["morning"]["daily_time"] == "09:00" and got["morning"]["prompt"] == "tell weather" and got["morning"]["enabled"] and has(s, "morning") and has(s, "켜짐") and has(s, "다음 실행"), (got.get("morning"), s))
     for kind, title in (("매주", "weekly"), ("매월", "monthly"), ("간격", "every")):
@@ -95,4 +104,4 @@ def schedules():
     tap("^morning-brief$"); find("^스케줄 고치기$"); swipe(.7, .3); tap("^이 스케줄 지우기$"); time.sleep(1); s = seen(); shot("c08-schedule-confirm"); log("스케줄: 지우기 전에 묻는다", has(s, "이 스케줄을 지울까요?") and "morning-brief" in items(), s)
     button("그만두기"); time.sleep(1); log("스케줄: 그만두면 남는다", "morning-brief" in items(), list(items())); tap("^이 스케줄 지우기$"); time.sleep(1); button("지우기"); time.sleep(3); s = seen(); shot("c09-schedule-deleted"); log("스케줄: 지우면 서버와 목록에서 사라진다", items() == {} and has(s, "등록된 스케줄이 없습니다"), (items(), s))
     api("POST", "/schedules", dict(title="ghost", prompt="x", schedule_type="daily", daily_time="09:00")); tap("^새로고침$"); time.sleep(2.5); api("DELETE", "/schedules/" + items()["ghost"]["id"]); button("끄기", "ghost 끄기"); time.sleep(3); s = seen(); log("스케줄: 다른 곳에서 지운 것을 끄면 알려 준다", has(s, "이미 지워진 스케줄입니다") and has(s, "등록된 스케줄이 없습니다"), s)
-    tap("^닫기$"); time.sleep(1); s = seen(); shot("c10-schedule-result-in-chat"); log("스케줄: 실행한 결과가 채팅에 있다", has(s, "받은 글: tell weather"), s)
+    tap("^닫기$"); time.sleep(1.5); s = seen(); log("스케줄: 닫으면 설정이고 한 번 더 닫으면 채팅이다", SETTINGS in s and to_chat(), s); s = seen(); shot("c10-schedule-result-in-chat"); log("스케줄: 실행한 결과가 채팅에 있다", has(s, "받은 글: tell weather"), s)

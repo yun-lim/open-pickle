@@ -122,7 +122,7 @@ def review():
     fake(mode="pipe=0"); temp_on_device("fake.voice.PhoneEars"); n = len(heard()); listen(); time.sleep(1.2); fake(final="직접 들은 말"); fake(mode="pipe=1"); line = wait_line("^phone-ears listen", n, 12); time.sleep(2.5); got = stamped()[n:]; tap(STOP); time.sleep(2.5); t = field()
     began = next((at for at, l in got if l.startswith("ears listen")), 0); said = next((at for at, l in got if l.startswith("say final")), 0); reads = [(at, int(l.split()[-1]) / 32_000) for at, l in got if l.startswith("phone-ears read ")]
     extra = max([sound - (at - said) for at, sound in reads] + [-99]); log("sound from before the words it heard by itself is not played again", line and t == "직접 들은 말" and said - began > 1 and reads and extra < .5, (line, t, f"said {said - began:.1f}s after listening, replayed {extra:.1f}s from before it", [l for _, l in got])); clear(); hide()
-    start(); listen(); fake(segment="설정 열기 전"); tap("^서버 연결 설정$"); time.sleep(1.5); r = now_recording(); shot("23-settings"); log("opening the settings frees the microphone", not r, (r, seen())); tap("^취소$"); time.sleep(1.5); t = field(); shot("24-settings-closed"); log("and the words are in the field", t == "설정 열기 전" and users() == before, (t, seen())); clear(); hide()
+    start(); listen(); fake(segment="설정 열기 전"); tap("^설정$"); time.sleep(1.5); r = now_recording(); shot("23-settings"); log("opening the settings frees the microphone", not r, (r, seen())); tap("^닫기$"); time.sleep(1.5); t = field(); shot("24-settings-closed"); log("and the words are in the field", t == "설정 열기 전" and users() == before, (t, seen())); clear(); hide()
 
 def switched():
     """#126: 인식기가 바뀌어 다른 말만 들어도 앞서 받아쓴 글이 남는지."""

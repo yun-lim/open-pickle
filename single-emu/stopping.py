@@ -54,7 +54,17 @@ def jobs():
     if row: click(line("기억 청소")); time.sleep(1.5); shot("j09-card-open"); tap("^기억 청소 멈추기$")
     time.sleep(4); s = seen(); shot("j10-card-stopped"); log("맡긴 일: 멈추면 카드가 닫히고 그 일을 하지 않는다", pending() == [] and not has(s, "승인 필요") and memories() == [ITEM], (len(pending()), memories(), s[-5:])); settle_all()
     # 앱이 뒤에 있는 동안 끝난다
-    send("맡겨|셋째 조사|[일] 셋째 조사"); line("셋째 조사", 30); home(); ok = wait_note("셋째 조사", 100); time.sleep(2); log("맡긴 일: 앱을 닫아 둔 사이 끝나면 알림이 온다", ok, posted()); launch(); ok = find("조사 결과입니다: 셋째 조사", 20) is not None; s = seen(); shot("j11-back"); log("맡긴 일: 돌아오면 결과가 있고 도는 줄은 없다", ok and not rowed(s, "셋째 조사"), s[-5:])
+    send("맡겨|셋째 조사|[일] 셋째 조사"); line("셋째 조사", 30); home(); ok = wait_note("맡긴 일을 마쳤어요", 100); time.sleep(2); log("맡긴 일: 앱을 닫아 둔 사이 끝나면 알림이 온다", ok and "셋째 조사" in posted().get("맡긴 일을 마쳤어요", ""), posted()); launch(); ok = find("조사 결과입니다: 셋째 조사", 20) is not None; s = seen(); shot("j11-back"); log("맡긴 일: 돌아오면 결과가 있고 도는 줄은 없다", ok and not rowed(s, "셋째 조사"), s[-5:])
     # 모양
-    send("맡겨|아주 긴 이름을 가진 동네 도서관 휴관일과 주차 비교 조사|[일] 넷째 조사 길게"); line("아주 긴 이름", 30); send("slow three"); find("1번째 문장", 30); sh("cmd", "uimode", "night", "yes"); time.sleep(3); shot("j12-dark"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "2.0"); time.sleep(4); n = line("아주 긴 이름", 10); click(n) if n is not None else None; time.sleep(1.5); found = nodes(); shot("j13-large")
+    name = "아주 긴 이름을 가진 동네 도서관 휴관일과 주차 비교 조사"; send(f"맡겨|{name}|[일] 넷째 조사 길게"); line(name, 30); send("slow three"); find("1번째 문장", 30); sh("cmd", "uimode", "night", "yes"); time.sleep(3); shot("j12-dark"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "2.0"); time.sleep(4); n = line(name, 10); click(n) if n is not None else None; time.sleep(1.5); found = nodes(); shot("j13-large")
     stop = next((box(n) for n in found if "비교 조사 멈추기" in (n.get("content-desc") or "")), None); log("맡긴 일: 글자가 두 배이고 이름이 길어도 멈추기가 화면 안에 있다", stop is not None and stop[2] <= W and stop[2] - stop[0] >= 60, (stop, seen(found)[-6:])); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(3); api("POST", "/_reset")
+
+
+def midway():
+    """답을 쓰는 중에 화면이 다시 만들어지거나 앱을 다시 열면 앞부분이 남아 있는지. 서버는 다시 이은 앱에 앞에 쓴 글을 보내지 않으므로 본 대로 적기만 한다."""
+    ways = {"어두운 화면으로 바꾼": lambda: sh("cmd", "uimode", "night", "yes"), "홈에 갔다 온": lambda: (home(), time.sleep(5), launch()), "껐다 켠": restart}
+    boot()
+    for k, (how, act) in enumerate(ways.items()):
+        i = send(f"slow again{k}"); find("3번째 문장", 40); act(); time.sleep(4); s = seen(); shot(f"m{k}-writing"); got = next((x for x in reversed(s) if "번째 문장" in x), ""); print(f"본 것: 쓰는 중에 {how} 뒤", dict(쓰는_중="답 멈추기" in s, 보이는_글=got[:60]), flush=True)
+        how_ended = ended(i, 90); time.sleep(3); shown = [x.strip() for x in seen() if "번째 문장" in x]; shot(f"m{k}-done"); log(f"쓰는 중에 {how} 답: 다 쓰면 처음부터 끝까지 보인다", how_ended == "completed" and shown and shown[-1].startswith("1번째 문장") and "다 썼습니다" in shown[-1], dict(how=how_ended, shown=[x[:40] + " … " + x[-30:] for x in shown[-2:]]))
+    sh("cmd", "uimode", "night", "no"); time.sleep(3)
