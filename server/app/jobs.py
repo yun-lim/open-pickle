@@ -350,19 +350,19 @@ class BackgroundJobs:
 
     async def stop(self, job: Job) -> bool:
         """승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춘다. 그사이 끝났으면 False."""
-        # 카드를 닫지 못하면 물러나 일을 그대로 둔다. 그때까지 일이 스스로 끝나면 안 되므로, 승인받은 일을 실행하는 중일
-        # 때만 그 뒤의 일을 시작하지 않고 끝내게 한다.
-        job.stopping = job.busy.locked()
+        # 카드를 닫지 못하면 물러나 일을 그대로 둔다. 그때까지 일이 스스로 끝나면 안 되므로, 카드를 띄운 일이면 승인받은
+        # 일을 실행하는 중일 때만 그 뒤의 일을 시작하지 않고 끝내게 한다. 카드가 없으면 물러날 일이 없어 바로 막는다.
+        job.stopping = job.busy.locked() or not job.aside
         async with job.busy:
-            task = await self._store.get_task(job.id)
-            if task is None or task.status in FINISHED:
-                return False
-            if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
-                try:
+            try:
+                task = await self._store.get_task(job.id)
+                if task is None or task.status in FINISHED:
+                    return False
+                if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
                     await self._withdraw(job, task.approval_id)
-                except ToolError:
-                    job.stopping = False
-                    raise
+            except Exception:
+                job.stopping = False  # 멈추지 못했으므로 하던 일을 이어서 한다
+                raise
             job.run.cancel()
             await asyncio.wait({job.run})
             # 멈추는 사이에 띄운 카드도 닫는다. 남으면 몇 시간 뒤까지 누를 수 있다.

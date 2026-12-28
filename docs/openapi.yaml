@@ -736,6 +736,15 @@ paths:
           schema:
             $ref: '#/components/schemas/ApprovalStatus'
           description: 생략하면 pending 만 반환합니다.
+        - name: execution
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [unknown]
+          description: |
+            됐는지 모르는 채 끝난 일만 반환합니다. 사용자가 이미 알려 준 것(settled)도 들어 있습니다.
+            읽기만 하는 일과 지운 대화의 일은 뺍니다. 이때 status 를 생략하면 상태를 가리지 않습니다.
       responses:
         '200':
           description: 승인 요청 목록
@@ -768,6 +777,45 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/approvals/{approval_id}/settle:
+    post:
+      tags: [approvals]
+      operationId: settleApproval
+      summary: 됐는지 모르는 채 끝난 일이 됐는지 알려 주기
+      description: |
+        execution 이 unknown 인 일이 됐는지 사용자가 알려 준 것을 settled 에 적습니다. execution 은 바꾸지 않습니다.
+        done 이 false 면 같은 내용으로 다시 할지 새 승인 카드로 묻습니다(`approval.requested`). 웹페이지에서 한 일은 뒤에서
+        페이지를 다시 열고 누르기 전에 묻습니다. 때가 지났거나, 그 메일에 새 메일이 이어졌거나, 그 일정이 바뀌었거나, 그 뒤에 비슷한 일을 이미 했으면 묻지 않고
+        까닭을 대화에 남깁니다. 같은 답을 다시 보내면 아무것도 바꾸지 않고 200 을 반환합니다. 다른 답이거나, 다시 해서 이미
+        됐거나, 됐는지 모르는 일이 아니면 409 입니다.
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalSettleRequest'
+      responses:
+        '200':
+          description: 기록됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: 아직 할 수 있는 일인지 확인하지 못했습니다. 아무것도 적지 않았으므로 다시 보내도 됩니다.
 
   /api/v1/approvals/{approval_id}/decision:
     post:
@@ -1543,6 +1591,7 @@ paths:
           - `tool.started`          data: ToolStartedData          (툴을 실행하기 직전)
           - `approval.requested`    data: ApprovalEventData
           - `approval.resolved`     data: ApprovalEventData
+          - `approval.updated`      data: ApprovalEventData        (됐는지 모르게 끝났거나, 됐는지 사용자가 알려 줌)
           - `notification.created`  data: NotificationCreatedData
           - `pong`                  data: {"server_time": "..."}
           - `error`                 data: ErrorData
@@ -2385,6 +2434,12 @@ components:
           type: [string, 'null']
           enum: [started, succeeded, failed, unknown, null]
           description: 승인된 작업의 실행 상태. 시작 전이면 null, 결과를 모르면 unknown
+        settled:
+          type: [string, 'null']
+          enum: [done, not_done, redone, null]
+          description: |
+            결과를 모르는 일이 됐는지 사용자가 알려 준 것. 서버가 확인한 것이 아닙니다.
+            redone 은 알려 주기 전에 같은 내용으로 다시 해서 된 것입니다
         card:
           description: 사람이 읽게 적은 카드. null 이면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다
           oneOf:
@@ -2437,6 +2492,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Approval'
+
+    ApprovalSettleRequest:
+      type: object
+      required: [done]
+      properties:
+        done:
+          type: boolean
+          description: 됐으면 true. false 면 같은 내용으로 다시 할지 새 승인 카드로 묻습니다
 
     ApprovalDecisionRequest:
       type: object
@@ -2791,6 +2854,7 @@ components:
             - tool.started
             - approval.requested
             - approval.resolved
+            - approval.updated
             - notification.created
             - browser.handover.requested
             - browser.handover.updated
@@ -2815,6 +2879,7 @@ components:
         tool.started: '#/components/schemas/ToolStartedData'
         approval.requested: '#/components/schemas/ApprovalEventData'
         approval.resolved: '#/components/schemas/ApprovalEventData'
+        approval.updated: '#/components/schemas/ApprovalEventData'
         notification.created: '#/components/schemas/NotificationCreatedData'
         browser.handover.requested: '#/components/schemas/BrowserHandoverEventData'
         browser.handover.updated: '#/components/schemas/BrowserHandoverEventData'

@@ -397,9 +397,7 @@ async def _run_tool(
     risk = assess_risk(tool, arguments)
     if card is not None:
         risk = raise_risk(risk, card.risk)
-        tool = replace(tool, describe=lambda _: card.summary)
-        if card.plain is not None:
-            tool = replace(tool, plain=lambda _: card.plain)
+        tool = tool.with_card(card)
     # 같은 툴이라도 인자에 따라 다르고, 실행한 뒤에는 화면이 바뀌어 다시 판단할 수 없다.
     changes = changes_something(tool, risk)
     if call.name in finished and changes:
@@ -692,7 +690,7 @@ async def run_agent(
 
     def doubts_about(answer: str) -> Doubts:
         # "앞으로 짧게 답해 줘. 그리고 메일 보내 줘" 에 규칙만 저장하고 보냈다고 할 수 있다.
-        alert_left = timed and not denied and changed.isdisjoint(ALERT_TOOLS)
+        alert_left = timed and changed.isdisjoint(ALERT_TOOLS)
         only_rules = ordered and not alert_left and bool(changed) and changed.issubset(RULE_TOOLS)
         return find_doubts(
             answer,

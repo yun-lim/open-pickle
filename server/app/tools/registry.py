@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,6 +40,8 @@ approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None
 approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
 card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
+# 됐는지 모르던 일을 사용자가 안 됐다고 해서 다시 묻는 승인 카드에 더하는 말. summary 의 끝과 card 의 첫 줄에 둔다.
+FIRST_MAY_BE_DONE = "앞의 것이 실제로는 됐을 수 있습니다"
 
 
 class ToolError(Exception):
@@ -164,6 +166,11 @@ class Tool:
     plain: Callable[[dict[str, Any]], Plain | Awaitable[Plain]] | None = None
     # 승인 카드가 무엇에 대한 것인지 (approvals.card_about). 없으면 꼭 넣어야 하는 첫 인자로 본다.
     about: Callable[[dict[str, Any]], str] | None = None
+
+    def with_card(self, card: Card) -> Tool:
+        """check 가 실제 대상을 읽어 보고 쓴 것을 승인 카드에 보이게 한다."""
+        tool = replace(self, describe=lambda _: card.summary)
+        return tool if card.plain is None else replace(tool, plain=lambda _: card.plain)
 
     def known(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """툴에 있는 인자만. 카드가 나머지는 쓰이지 않는다고 적으므로, 승인받은 일은 이것으로만 한다."""
