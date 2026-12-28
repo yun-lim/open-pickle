@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
 from typing import Any
 
 from .. import schemas as s
@@ -13,7 +12,6 @@ from ..files import (
     READ_MAX_CHARS,
     FileRejected,
     clock_text,
-    hide_pieces,
     label,
     read_pages,
     scene_pages,
@@ -77,7 +75,7 @@ def build_file_tools(
             raise ToolError(f"page 는 1부터 {pages}까지입니다")
         if file.scenes_ms:
             return look(file, page, pages)
-        text, more = read_pages(replace(file, pages=hide_pieces(file.pages, redact)), page, READ_MAX_CHARS)
+        text, more = read_pages(file, page, READ_MAX_CHARS, redact)
         lines = [f"{file.name} ({label(file)})", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
@@ -112,7 +110,7 @@ def build_file_tools(
         for file, talk in files:
             day = f"{file.created_at.astimezone(DISPLAY_ZONE):%Y-%m-%d %H:%M}"
             lines.append(f"- {file.id} ({day}): {file.name} ({label(file)})")
-            if talk := " ".join(talk.split())[:SEARCH_TALK_CHARS]:
+            if talk := " ".join(redact(talk).split())[:SEARCH_TALK_CHARS]:
                 lines.append(f"  그때 나눈 말: {talk}")
         return redact("\n".join(lines))
 
