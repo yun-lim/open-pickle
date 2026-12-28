@@ -464,7 +464,12 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.tools.register(runtime.images.tool())
         # 영상을 꺼도 이미 돈을 낸 것은 받는다.
         runtime.videos = VideoMaker(
-            settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
+            settings,
+            store,
+            runtime.jobs,
+            partial(_run_media, runtime),
+            vault.redact,
+            _when_store_answers,
         )
     if settings.can_make_videos:
         runtime.tools.extend(runtime.videos.tools())
@@ -1947,6 +1952,9 @@ async def _recover_tasks(rt: Runtime) -> None:
     승인된 작업을 실행하다가 멈췄으면 결과를 '미확인' 으로 남긴다. 맡긴 일은 승인을 기다리고
     있었어도 끝내고, 맡긴 대화와 알림에 남긴다. AWS 가 이미 맡은 영상만 이어서 기다린다.
     """
+    # 영상을 껐어도 끄기 전에 맡긴 것은 다시 받을 수 있게 한다.
+    if rt.videos is not None and not rt.settings.can_make_videos and await rt.videos.any_taken():
+        rt.tools.register(rt.videos.receive_tool())
     unknown: dict[str, s.Approval] = {}
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
