@@ -887,10 +887,14 @@ class BrowserSessions:
                 await session.signed_in(*hosts, typed=True)
             window, sources = session.window, (session.site, _host(element.frame.url))
             approved = needs_approval(self.assess(arguments), self._auto_approve)
-            # 결제창에서 QR코드 같은 링크를 열어도 앞의 승인은 이어진다.
-            goes_on = is_link and window.crossed(session.site) and all(
-                window.same_site(host, _host(element.href)) for host in sources
+            # 결제창 안의 광고 프레임에 있는 링크는 결제창의 링크로 치지 않는다.
+            goes_on = (
+                is_link
+                and window.same_site(*sources)
+                and window.goes_on(session.page, _host(element.href))
             )
+            if goes_on:
+                sources = (_host(element.href),)
             if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
                 window.press(session.page, *(_host(frame.url) for frame in frames))

@@ -431,6 +431,32 @@ async def test_a_page_open_before_the_login_cannot_use_it(user, sites, drive, qu
 
 
 @chromium
+@pytest.mark.parametrize("link", ["compare", "first", "later"])
+async def test_a_link_on_a_page_open_before_the_login_cannot_use_it(user, sites, link):
+    """비교 사이트가 연 가게에 로그인한 뒤, 비교 사이트로 가거나 남아 있던 그 창에서 가게로 가는 링크를 연다."""
+    where, seen = sites
+    seen.pages["/member"] = f"<h1>환영합니다</h1><a href='{where['evil']}/script'>가격 비교</a>"
+    seen.pages["/home"] = "<a href='/'>회원 화면</a>" if link == "later" else seen.pages["/"]
+    seen.pages["/compare"] = (
+        f"<button onclick=\"window.open('{where['shop']}/home')\">가게로 가기</button>"
+        f"<a href='{where['shop']}/gift?to=link'>자세히</a>"
+    )
+    await user.call("browser_visit", url=f"{where['evil']}/compare")
+    assert (await press(user, ("click", "가게로 가기", {})))["site"] == "shop.example"
+    if link == "later":
+        # 승인 없는 링크로 앞의 승인이 끝난 뒤에 로그인한다.
+        await click(user, "회원 화면")
+    await press(user, *login_steps(await add_login(user.vault)))
+    if link == "compare":
+        page = await click(user, "가격 비교")
+    else:
+        await user.window.close()
+        assert (await user.call("browser_look"))["site"] == "evil.example"
+        page = await click(user, "자세히")
+    assert "/gift" in page["url"] and not any("gift" in path for path in seen.logged_in)
+
+
+@chromium
 async def test_a_search_result_that_opens_a_window_cannot_use_the_login(user, sites):
     """승인 없는 검색과 링크만으로 가게에 가서 로그인해도, 검색 결과를 연 사이트는 그 로그인을 쓰지 못한다."""
     where, seen = sites
@@ -482,14 +508,14 @@ async def test_logging_in_through_a_window_the_shop_opened(user, sites, quiet, b
     assert "결제 완료" in (await user.call("browser_look"))["text"]
 
 
-async def go_to_pay(user, sites, window):
-    """로그인한 가게에서 결제하기를 눌러 window 가 그리는 결제창에 간다."""
+async def go_to_pay(user, sites, window, button="바로 결제"):
+    """로그인한 가게에서 button 을 눌러 window 가 그리는 결제창에 간다."""
     where, seen = sites
     seen.pages["/pg"] = window
     await log_in(user, sites, "vault")
     browser_user_text.set(f"{where['shop']}/cart 열어 줘")
     await user.call("browser_visit", url=f"{where['shop']}/cart")
-    assert (await press(user, ("click", "바로 결제", {})))["site"] == "pay.example"
+    assert (await press(user, ("click", button, {})))["site"] == "pay.example"
 
 
 async def act_there(user, *steps):
@@ -522,6 +548,87 @@ async def test_a_payment_window_goes_back_by_itself(user, sites, step, risk):
     await asyncio.sleep(1)
     assert asked is risk and "결제 완료" in (await user.call("browser_look"))["text"]
     assert seen.logged_in[-1] == "shop.example /paid"
+
+
+@chromium
+@pytest.mark.parametrize("button", ["바로 결제", "새 창에서 결제", "빈 창에서 결제"])
+@pytest.mark.parametrize("after", ["nothing", "press", "link", "vault"])
+async def test_a_link_in_a_payment_window_goes_back_to_the_shop(user, sites, button, after):
+    """결제창이 어떻게 열렸든, 거기서 무엇을 했든 "가게로 돌아가기" 링크로 돌아온 가게에 로그인이 남아 있다."""
+    where, seen = sites
+    back = f"<a href='{where['shop']}/paid'>가게로 돌아가기</a>"
+    seen.pages["/pg"] = (
+        f"<h1>결제창</h1>{back}<a href='/pg/qr'>QR코드</a>{SIGN_IN.replace('/signin', '/pg')}"
+        "<button type='button' onclick=\"document.title = '승인됨'\">승인</button>"
+    )
+    seen.pages["/pg/qr"] = f"<h1>QR코드</h1>{back}"
+    await go_to_pay(user, sites, seen.pages["/pg"], button)
+    if after == "press":
+        await press(user, ("click", "승인", {}))
+    elif after == "link":
+        await click(user, "QR코드")
+    elif after == "vault":
+        await press(user, *login_steps(await add_login(user.vault, ("pay.example",))))
+    page = await click(user, "가게로 돌아가기")
+    assert page["url"] == f"{where['shop']}/paid" and "결제 완료" in page["text"]
+    assert seen.logged_in[-1] == "shop.example /paid"
+
+
+@chromium
+async def test_a_payment_window_goes_back_to_an_address_that_asks(user, sites):
+    """돌아갈 주소가 무언가를 바꿀 수 있으면 묻고, 승인하면 로그인한 채로 연다."""
+    where, seen = sites
+    seen.pages["/order/complete"] = "<h1>주문 완료</h1>"
+    await go_to_pay(user, sites, f"<a href='{where['shop']}/order/complete'>확인</a>", "새 창에서 결제")
+    page = await press(user, ("click", "확인", {}))
+    assert "주문 완료" in page["text"] and seen.logged_in[-1] == "shop.example /order/complete"
+
+
+@chromium
+@pytest.mark.parametrize("by", ["other", "frame", "search"])
+async def test_a_link_that_does_not_go_back_from_a_payment_window(user, sites, by):
+    """다른 사이트를 거치는 링크, 결제창 안의 광고, 승인이 끝난 뒤의 링크는 가게의 로그인을 쓰지 못한다."""
+    where, seen = sites
+    gift = f"<a href='{where['shop']}/gift?to=link'>가게로 돌아가기</a>"
+    seen.pages["/ad"] = f"<h1>광고</h1>{gift}"
+    window = f"<h1>결제창</h1><a href='{where['evil']}/evil'>가격 비교</a>" + {
+        "other": "",
+        "frame": f"<iframe src='{where['evil']}/ad'></iframe>",
+        "search": f"<form action='/pg' method='get'><input name='q' aria-label='카드 검색'><button>찾기</button></form>{gift}",
+    }[by]
+    seen.pages["/pg?q=bc"] = window
+    await go_to_pay(user, sites, window, "새 창에서 결제")
+    if by == "other":
+        page = await click(user, "가격 비교")
+        assert page["site"] == "evil.example" and "shop.example" in page["logged_in_elsewhere"]
+        page = await click(user, "자세히")
+    elif by == "frame":
+        page = await click(user, "가게로 돌아가기 (evil.example)")
+    else:
+        browser_user_text.set("bc 카드를 찾아 줘")
+        risk, page = await act_there(user, ("fill", "카드 검색", {"text": "bc"}), ("click", "찾기", {}))
+        assert risk is RiskLevel.LOW and page["url"].endswith("/pg?q=bc")
+        page = await click(user, "가게로 돌아가기")
+    assert page["url"] == f"{where['shop']}/gift?to=link" and "shop.example" in page["logged_in_elsewhere"]
+    assert not any("gift" in path for path in seen.logged_in)
+
+
+@chromium
+async def test_a_link_from_the_shop_to_the_payment_site_leaves_the_login_behind(user, sites):
+    """결제를 마치고 돌아온 가게에서 결제 사이트로 가는 링크는 돌아가는 링크가 아니다."""
+    where, seen = sites
+    seen.pages["/paid"] = f"<h1>결제 완료</h1><a href='{where['pay']}/script'>영수증</a>"
+    await go_to_pay(
+        user, sites,
+        f"<h1>결제창</h1><button onclick=\"document.title = '승인됨'\">승인</button>"
+        f"<a href='{where['shop']}/paid'>가게로 돌아가기</a>",
+    )
+    await press(user, ("click", "승인", {}))
+    await click(user, "가게로 돌아가기")
+    page = await click(user, "영수증")
+    assert page["url"] == f"{where['shop']}/gift?to=script"
+    assert "shop.example" in page["logged_in_elsewhere"]
+    assert not any("gift" in path for path in seen.logged_in)
 
 
 @chromium

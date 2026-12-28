@@ -111,6 +111,8 @@ class Window:
     pressed: set[str] = field(default_factory=set)
     # 계정 연결 링크를 열었는지. 잘 알려진 계정 사이트로 가면 승인받은 것으로 잇는다.
     connecting: bool = False
+    # 이어진 승인으로 누른 사이트들의 호스트. 결제창에서 앞의 것(결제를 시작한 가게)으로 돌아갈 수 있다.
+    trail: list[str] = field(default_factory=list)
     # 이 창에서 승인받아 누르거나 사용자가 만진 적이 있는지
     touched: bool = False
     # 지금 페이지에 있는 다른 사이트의 프레임
@@ -178,22 +180,40 @@ class Window:
         self.connecting = connecting
         self.pressed.clear()
         self.closed.clear()
+        if not approved:
+            self.trail.clear()
 
     def press(self, page: Any, *frames: str) -> None:
         """승인받아 page 를 누르거나 사용자가 만졌다. frames 는 누른 자리에 있는 프레임의 호스트다."""
         self.approved, self.touched, self.left = True, True, None
         self.pressed.update(filter(None, frames))
+        here = _host(page.url)
+        self.trail[self._step_of(here) :] = [here]
         # 닫힌 페이지와 방금 누른 사이트는 더 가리지 않는다. 다른 계정으로 로그인하고 돌아온 가게에서 결제할 수 있다.
-        here = {self._target(p) for p in self.context.pages}
+        open_now = {self._target(p) for p in self.context.pages}
         self.strangers = {
             target: site
             for target, site in self.strangers.items()
-            if target in here and not self.same_site(site, _host(page.url))
+            if target in open_now and not self.same_site(site, here)
         }
 
-    def crossed(self, host: str) -> bool:
-        """승인받아 건너온 사이트인지. 결제창에서는 승인 없는 링크를 열어도 가게로 돌아갈 수 있어야 한다."""
-        return self.approved and not any(self.same_site(site, host) for site in self.entered)
+    def _step_of(self, host: str) -> int:
+        """이어진 승인으로 누른 사이트 가운데 몇 번째인지. 누른 적이 없으면 맨 뒤다."""
+        sites = enumerate(self.trail)
+        return next((n for n, site in sites if self.same_site(site, host)), len(self.trail))
+
+    def goes_on(self, page: Any, to: str) -> bool:
+        """승인받아 건너온 page 에서 to 로 가는 링크를 열어도 앞의 승인이 이어지는지.
+
+        결제창에서 QR코드 같은 링크를 연 뒤에도 가게로 돌아올 수 있어야 한다. 결제를 시작한 가게로 돌아가는 링크도
+        결제창이 스스로 돌아올 때처럼 로그인을 이어 준다.
+        """
+        here = _host(page.url)
+        if not self.approved or self._target(page) in self.strangers:
+            return False
+        if self.same_site(here, to):
+            return not any(self.same_site(site, here) for site in self.entered)
+        return self.carries(to) and self._step_of(to) < self._step_of(here)
 
     def follow(self, page: Any) -> None:
         def closed(_: Any) -> None:
