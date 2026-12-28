@@ -40,11 +40,13 @@ _ANY_WORK = frozenset(
     "주십 줄래 있어 있는 없어 됐어 됐는 됐다 갔어 갔는 갔다 안녕 감사 고마 확인 추가 수정 변경 com net org www http https gmail "
     "naver".split()
 )
+# 무슨 종류의 일인지만 말하는 낱말
+_KIND = frozenset("메일 답장 일정 캘린 회의 예약 주문 결제".split())
 
 
 def _keys(text: str) -> set[str]:
     """조사와 어미가 달라지므로 한글은 앞의 두 글자로 견준다."""
-    words = _WORD.findall(text.casefold())
+    words = _WORD.findall(text.casefold().replace("이메일", "메일"))
     return {word[:2] if "가" <= word[0] else word for word in words}
 
 
@@ -64,7 +66,11 @@ async def points_at(store: Store, approval: Approval, message_id: str, said: str
         return True
     asked = [m.text for m in await store.list_task_messages(approval.task_id) if m.role == "user"]
     names = _keys(" ".join([*asked, asked_first(approval)])) - _ANY_WORK
-    if names & _keys(said):
+    # "메일" 처럼 종류만 말하는 낱말은, 바로 앞에서 다른 메일 이야기를 했으면 이 일을 가리키지 못한다.
+    talk = [before.text] if before is not None else []
+    if before is not None and before.task_id:
+        talk += [m.text for m in await store.list_task_messages(before.task_id) if m.role == "user"]
+    if names & _keys(said) - (_KIND & _keys(" ".join(talk))):
         return True
     asked_back = before is not None and before.role == "assistant" and "?" in before.text
     return asked_back and bool(names) and len(names & _keys(before.text)) >= min(2, len(names))

@@ -306,6 +306,25 @@ def test_a_word_about_something_else_settles_nothing(lost, said):
     assert settle(client, approval_id, True).status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("asked", "answer", "said"),
+    [
+        ("거래처 견적서 메일 왜 안 오지?", "전화로 물어보세요.", "아 메일 보냈대"),
+        ("거래처 견적서 언제 와?", "이메일로 온다고 했습니다.", "메일 보냈대"),
+    ],
+    ids=["asked", "answered"],
+)
+def test_a_kind_of_work_named_just_before_points_at_that_talk(lost, asked, answer, said):
+    """이틀 전 메일이 됐는지 모를 때, 다른 메일 이야기를 하다 한 "메일 보냈대" 는 그 메일의 것이 아니다."""
+    client, sent, _, approval_id = lost()
+    talk(client, sent, asked, text_reply(answer))
+    talk(client, sent, said, settling(approval_id), text_reply("다행이네요"))
+    assert unsure(client)[0]["settled"] is None
+    # 그 일의 다른 낱말이 있으면 적는다.
+    talk(client, sent, "김대리가 메일 받았대", settling(approval_id), text_reply("그렇게 적었습니다"))
+    assert unsure(client)[0]["settled"] == "done"
+
+
 def test_what_was_asked_with_a_pointing_word_is_not_pointed_at_by_it(assistant):  # noqa: F811
     client, sent = assistant(tool_reply("mail", MAIL), text_reply("네"))
     lose_first(client)
