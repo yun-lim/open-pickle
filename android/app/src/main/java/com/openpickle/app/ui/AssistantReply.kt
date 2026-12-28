@@ -16,7 +16,7 @@ internal data class ReplySpan(
 private const val LINK = """\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)"""
 private const val BARE_ADDRESS = """https?://[^\s<>"`|\\*\[\]]+"""
 private const val CODE_SPAN = """`([^`\n]+)`"""
-private val particle = Regex("""(?:'|(?<=[A-Za-z0-9]))(?:에서(?:는|도)?|에(?:는|도)?|은|는|을|를|이|가|으?로(?:는|도)?|와|까지|부터|이?라고|입니다|이에요|예요|이고|이며)$""")
+private val particle = Regex("""(?:'|(?<=[A-Za-z0-9]))(?:에서(?:는|도)?|에(?:는|도)?|은|는|을|를|이|가|으?로(?:는|도)?|와|과|의|도|만|까지|부터|이?라고|입니다|이에요|예요|이고|이며)$""")
 private const val MARKS = ".,;:!?'"
 private val inlineMarkup = Regex("$LINK|$BARE_ADDRESS|$CODE_SPAN|" + """(?<!\*)\*{2,3}(?![*@])""", RegexOption.IGNORE_CASE)
 private val boldName = Regex("""\*{2,3}([^*]+)\*{2,3}""")
