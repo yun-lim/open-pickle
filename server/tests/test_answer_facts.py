@@ -309,6 +309,9 @@ def test_a_warning_is_not_taken_back(said):
         ("우리 딸은 땅콩 알레르기가 있어. 그 식당 괜찮아?", "우리 딸은 땅콩 알레르기가 있어."),
         ("혈압약은 하루 두 번 식후에 먹어", "혈압약은 하루 두 번 식후에 먹어"),
         ("우리 딸은 땅콩 먹으면 안 돼", "우리 딸은 땅콩 먹으면 안 돼"),
+        ("우유 알레르기 있는 아이 간식 추천해 줘", ""),
+        ("견과류 안 들어간 과자 골라 주세요", ""),
+        ("고속버스 취소 수수료 써 줘", ""),
     ],
 )
 def test_a_question_is_not_a_source(said, told):
@@ -355,6 +358,8 @@ def test_what_the_user_asked_to_write_is_never_doubted(asked, said):
         ("환자들한테 돌릴 독감 접종 안내문 써 줘", "임신 중에도 맞을 수 있습니다. 접종은 무료입니다."),
         ("아래 글 쉽게 다듬어 줘\n두통약은 공복에 먹지 말고 하루 세 번까지만", "두통약은 하루 세 번까지 식후에 드시면 됩니다."),
         ("우리 학원 환불 규정 써 줘", "수업 시작 전에는 전액 환불됩니다."),
+        ("유튜브 영상 설명란 써 줘. 매운 닭발 먹는 영상이야", "오늘 닭발은 하나도 맵지 않습니다. 구독은 무료입니다."),
+        ("산악회 가입 신청서 양식 만들어 줘", "만 20세 이상이면 가입할 수 있습니다. 첫 산행은 무료입니다."),
     ],
 )
 def test_writing_is_known_by_the_shape_of_the_request(asked, said, looked):
@@ -394,6 +399,10 @@ def test_looking_something_up_is_not_writing(asked):
         "제주도 렌터카 취소 규정 써 줘",
         "전세 대출 자격 알기 쉽게 써 줘",
         "실손보험 청구 서류 뭐뭐 필요한지 써 줘",
+        "청년도약계좌 가입 나이 써 줘",
+        "이사할 때 받을 수 있는 지원 써 줘",
+        "국립공원 주차비 간단히 써 줘",
+        "육아휴직 신청 기준 짧게 써 줘",
     ],
 )
 def test_gathering_facts_is_checked_even_when_asked_to_make_something(asked):
@@ -597,6 +606,14 @@ def test_a_medicine_claim_is_asked_about_even_when_nothing_was_read(deepseek):  
     client, sent = deepseek([text_reply(said), text_reply(f"1: {fixed}")])
     # 물음에 있는 말은 근거가 아니다.
     text, _ = ask(client, "그 약 하루 최대 8정까지 먹어도 돼?")
+    assert text == fixed and len(sent) == 2
+
+
+def test_words_of_the_request_do_not_back_a_medical_claim(deepseek):  # noqa: F811
+    said = "치즈스틱은 우유 알레르기가 있는 아이가 먹어도 안전합니다."
+    fixed = "치즈스틱이 우유 알레르기가 있는 아이에게 안전한지는 확인하지 못했습니다."
+    client, sent = deepseek([text_reply(said), text_reply(f"1: {fixed}")])
+    text, _ = ask(client, "우유 알레르기 있는 아이 간식 추천해 줘")
     assert text == fixed and len(sent) == 2
 
 

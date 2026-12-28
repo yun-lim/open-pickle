@@ -553,9 +553,9 @@ def _stems(text: str) -> set[str]:
     return found - _STOP
 
 
-# "주차 무료야?", "하루에 몇 알까지 먹어도 돼", "취소 규정을 확인해 줘"
+# "주차 무료야?", "하루에 몇 알까지 먹어도 돼", "취소 규정을 확인해 줘", "알레르기 있는 아이 간식 추천해 줘"
 _ASKED = re.compile(
-    r"[?？]|여부|[는은인될할]지(?=[\s,]|$)|확인|알려|찾아|(?:까|까요|나요|냐|(?<!안 )돼|되나|될까|가능해|어때|얼마\S{0,4}|뭐\S{0,4})\W*$"
+    r"[?？]|여부|[는은인될할]지(?=[\s,]|$)|확인|알려|찾아|(?:\s?(?:줘|줘요|주세요|줄래)|까|까요|나요|냐|(?<!안 )돼|되나|될까|가능해|어때|얼마\S{0,4}|뭐\S{0,4})\W*$"
 )
 
 
@@ -698,11 +698,11 @@ _TERMS = re.compile(r"규정(?!을?\s(?:하나\s)?만들)|자격|조건|서류|�
 _NAMED_LETTER = re.compile(
     rf"(?:{_LETTER}|카드|포스터|현수막|배너|인사)(?!로\s(?:\S+\s)?보내){_JOSA_TO}{_HOW}\s(?:써|쓰|적어|작성|지어|만들|다듬|고쳐|바꿔|뽑아|잡아|보내|부탁)"
 )
-_NOTICE = r"안내|소개|답변|규정|정책|방침|약관|[수규회]칙|초안|초대장|문장|문|(?<!순)서"
+_NOTICE = r"안내|소개|설명란|양식|답변|규정|정책|방침|약관|[수규회]칙|초안|초대장|문장|문|(?<!순)서"
 _NOTICED = re.compile(rf"\S*(?:{_NOTICE}){_JOSA_TO}{_HOW}\s*$")
+_POSTED = re.compile(r"(?:붙일|붙여|넣을|들어갈|올릴|올리게|보낼|돌릴|드릴|건넬|놓을|실을|낼|게시할)\s")
 _PLACED = re.compile(
-    r"(?:붙일|붙여|넣을|들어갈|올릴|보낼|돌릴|드릴|건넬|놓을|실을|낼|게시할|"
-    r"(?:우리|저희)\s\S*(?:가게|매장|카페|학원|펜션|빵집|쇼핑몰|헬스장|모임|동호회|센터|공방|약국))\s"
+    rf"(?:{_POSTED.pattern}|(?:우리|저희)\s\S*(?:가게|매장|카페|학원|펜션|빵집|쇼핑몰|헬스장|모임|동호회|센터|공방|약국)\s)"
     rf"(?:\S+\s)*?\S*(?:{_NOTICE}|설명|말|메모|사항|내용){_JOSA_TO}{_HOW}\s*$"
 )
 _GIVEN = re.compile(
@@ -724,8 +724,11 @@ def _asks_to_write(asked: str, answer: str = "") -> bool:
         what = re.split(r"[\n.!?:]", asked[max(0, found.end(1) - _BEFORE_CHARS) : found.end(1)])[-1]
         if _PLACED.search(what):
             return True
-        # "코피 날 때 할 일 써 줘" 처럼 부탁에 없던 약이나 응급 이야기가 답에 있으면 글의 이름이 있을 때만 글쓰기로 본다.
-        if not careful and what.strip() and not _FACTS_ASKED.search(what) and (not harmful or _NOTICED.search(what)):
+        if careful or not what.strip() or _FACTS_ASKED.search(what):
+            continue
+        # "도약계좌 가입 나이 써 줘" 처럼 무엇이 글의 이름도 아니고 쓸 곳도 없으면 사실을 묻는 말로 본다. "코피 날 때 할 일 써 줘" 처럼
+        # 부탁에 없던 약이나 응급 이야기가 답에 있으면 글의 이름이 있어야 글쓰기이다.
+        if _NOTICED.search(what) or (not harmful and (found.re is _WRITE[1] or _POSTED.search(what))):
             return True
     return False
 
