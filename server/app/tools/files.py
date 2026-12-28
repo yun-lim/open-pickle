@@ -79,7 +79,7 @@ def build_file_tools(
             raise ToolError(f"page 는 1부터 {pages}까지입니다")
         if file.scenes_ms:
             return look(file, page, pages)
-        text, more = read_pages(file, page, READ_MAX_CHARS)
+        text, more = read_pages(file, page, READ_MAX_CHARS, redact)
         lines = [f"{file.name} ({label(file)})", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")

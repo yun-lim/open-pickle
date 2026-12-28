@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import struct
+from dataclasses import replace
 from datetime import timedelta
 
 import asyncpg
@@ -14,7 +15,15 @@ from PIL import Image
 
 from app import files
 from app.events import utcnow
-from app.files import FILES_FOOTER, FILES_HEADER, READ_MAX_CHARS, clean_name
+from app.files import (
+    FILES_FOOTER,
+    FILES_HEADER,
+    READ_MAX_CHARS,
+    clean_name,
+    new_files_block,
+    read_pages,
+    read_upload,
+)
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
@@ -209,6 +218,31 @@ def test_pdf_text_and_scanned_pages_reach_the_model(deepseek):  # noqa: F811
     text, images = shown(sent[0]["messages"][-1])
     assert "계약서.pdf (PDF)" in text and "(1/2쪽)\nThe deposit is 5,000,000 won" in text
     assert "(그림으로 된 쪽: 사진 1)" in text and len(images) == 1
+
+
+def hide(text):
+    return text.replace("S3cret-pw-value", "[숨김]")
+
+
+def test_a_value_where_the_pages_part_is_hidden():
+    data = "S3cret-pw-value".join(["x" * 3990, "y" * 3985, "z" * 100])
+    file = asyncio.run(read_upload("file_1", "표.csv", data.encode()))
+    assert len(file.pages) == 3 and not any("S3cret-pw-value" in page for page in file.pages)
+    together = new_files_block([file], hide, {"file_1": []})
+    apart = [read_pages(file, page, READ_MAX_CHARS, hide)[0] for page in (1, 2, 3)]
+    assert together.count("[숨김]") == 2
+    for text in (together, *apart):
+        assert "S3cret" not in text and "value" not in text
+    # 가려도 다른 글은 빠지지 않는다.
+    assert [together.count(c) for c in "xyz"] == [3990, 3985, 100]
+
+
+def test_a_value_where_a_long_page_is_cut_is_hidden():
+    file = asyncio.run(read_upload("file_1", "표.csv", b"x"))
+    for spare in range(1, 25):
+        page = "x" * (READ_MAX_CHARS - spare) + "S3cret-pw-value" + "y" * 100
+        text, _ = read_pages(replace(file, pages=[page]), 1, READ_MAX_CHARS, hide)
+        assert "잘렸다" in text and "S3" not in text
 
 
 def test_long_files_are_read_page_by_page(deepseek):  # noqa: F811

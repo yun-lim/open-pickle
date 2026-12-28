@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import ssl
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -796,6 +797,23 @@ async def test_confirm_dialogs_are_dismissed_and_reported(browser, shop):
     page = await browser.act(("click", "모두 지우기", {}))
     assert page["dismissed_dialogs"] == ["정말 지울까요?"]
     assert seen == ["GET /"]
+
+
+async def test_vault_values_are_hidden_before_a_page_is_cut(browser, shop, monkeypatch):
+    """볼트에서 넣은 값이 본문, 링크의 이름과 주소, 알림창의 잘리는 자리에 걸쳐도 앞부분이 남지 않는다."""
+    url, _ = shop
+    browser.vault._remember("password", PASSWORD)
+    link = f"{url}/x?".ljust(115, "a") + PASSWORD
+    html = (
+        f"<p>{'가' * 2_995}{PASSWORD}</p><a href='{link}'>{'나' * 75}{PASSWORD}</a>"
+        f"<button onclick=\"alert('{'다' * 195}{PASSWORD}')\">{PASSWORD} 보내기</button>"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: html)
+    page = await browser.call("browser_visit", url=url)
+    assert page["truncated"] and "나" * 75 in page["elements"][0] and "S3" not in json.dumps(page)
+    # 가린 이름 그대로 누를 수 있다.
+    page = await browser.act(("click", f"{REDACTED} 보내기", {}))
+    assert page["dismissed_dialogs"][0].startswith("다" * 195) and "S3" not in json.dumps(page)
 
 
 async def test_a_new_window_is_followed_and_left_when_closed(browser, shop):

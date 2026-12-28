@@ -12,7 +12,7 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -241,9 +241,10 @@ async def has_mailed(google: Connector, address: str) -> bool:
 
 
 class GoogleMail:
-    def __init__(self, google: Connector, store: Store) -> None:
+    def __init__(self, google: Connector, store: Store, redact: Callable[[str], str]) -> None:
         self._google = google
         self._store = store
+        self._redact = redact
         # 승인 카드에 적을, 주고받은 적이 없는 주소
         self._strangers: set[str] = set()
 
@@ -299,6 +300,8 @@ class GoogleMail:
             body = _body(payload)
             if len(messages) > 1:
                 body = _new_words(body) or body
+            # 자른 뒤에는 그 자리에 걸친 볼트 값의 앞부분을 알아볼 수 없다.
+            body = self._redact(body)
             room = min(left, MESSAGE_MAX_CHARS)
             if room <= 0:
                 break
@@ -341,7 +344,7 @@ class GoogleMail:
             file.images.clear()
         await self._store.add_file(file)
         made.append(file.info)
-        text, more = read_pages(file, 1, READ_MAX_CHARS)
+        text, more = read_pages(file, 1, READ_MAX_CHARS, self._redact)
         lines = [f"{file.name} (이번 답에 {file.id} 로 붙였습니다)", text]
         if only_for_user:
             lines.append(f"({ONLY_FOR_USER} 볼 수 없다)")
@@ -577,8 +580,8 @@ _MAIL = {
 }
 
 
-def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
-    mail = GoogleMail(google, store)
+def build_mail_tools(google: Connector, store: Store, redact: Callable[[str], str]) -> list[Tool]:
+    mail = GoogleMail(google, store, redact)
 
     def tool(
         name: str, title: str, description: str, properties: dict[str, Any], required: list[str], **kw: Any

@@ -855,6 +855,20 @@ def test_a_note_cut_off_in_the_list_is_read_before_it_is_shown(connected, google
     assert google.mailed == [["jisu@example.com"]]
 
 
+def test_a_vault_value_where_a_note_is_cut_is_hidden(connected, google):
+    """볼트에서 넣은 값이 설명의 잘리는 자리에 걸쳐도 목록에 앞부분이, 이어 읽는 글에 뒷부분이 남지 않는다."""
+    connected.app.state.runtime.vault._remember("password", "S3cret-pw-value")
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    event_id = google.add("회의", *times, description="가" * 490 + "S3cret-pw-value" + "나" * 100)
+    listed = run(connected, "calendar_list_events", start="2027-01-18")["events"][0]["description"]
+    assert listed.endswith("…") and "S3" not in listed
+    change = {"event_id": event_id, "title": "회의", "attendees": [JISU]}
+    reason = refused(connected, "calendar_update_event", **change)
+    assert "나" * 90 in reason and "value" not in reason
+    # 일정에는 적힌 그대로 둔다.
+    assert "S3cret-pw-value" in google.events[ACCOUNT][event_id]["description"]
+
+
 def test_a_note_for_guests_is_shown_on_the_card(connected, google, with_guest):
     line = "참석자에게 보이는 설명: 자료를 가져와 주세요"
     note = {"description": "자료를 가져와 주세요"}

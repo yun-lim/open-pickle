@@ -505,6 +505,7 @@ def build_runtime(settings: Settings) -> Runtime:
         max_text_chars=settings.browser_max_text_chars,
         server_url=settings.browser_server_url,
         proxy_url=settings.browser_proxy_url,
+        redact=vault.redact,
     )
     runtime = Runtime(
         settings=settings,
@@ -569,8 +570,8 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
-        runtime.tools.extend(build_calendar_tools(google))
-        runtime.tools.extend(build_mail_tools(google, store))
+        runtime.tools.extend(build_calendar_tools(google, vault.redact))
+        runtime.tools.extend(build_mail_tools(google, store, vault.redact))
         runtime.tools.extend(build_task_tools(google))
     runtime.jobs = BackgroundJobs(
         store,

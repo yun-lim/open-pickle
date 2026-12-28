@@ -156,7 +156,7 @@ def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, to
 
 
 def test_every_tool_that_changes_something_says_what_it_changes(client):
-    google = [*build_calendar_tools(None), *build_mail_tools(None, None), *build_task_tools(None)]
+    google = [*build_calendar_tools(None, str), *build_mail_tools(None, None, str), *build_task_tools(None)]
     changing = {
         tool.spec.name: tool.spec.parameters.get("required")
         for tool in [*client.app.state.runtime.tools.tools, *google]

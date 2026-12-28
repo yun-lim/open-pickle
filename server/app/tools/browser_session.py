@@ -558,11 +558,9 @@ def _is_connecting_link(element: Element, window: Window) -> bool:
     )
 
 
-def _element_name(
-    session: Session, info: dict[str, Any], frame_index: int, frame_host: str
-) -> str:
+def _element_name(hidden: str, frame_index: int, frame_host: str) -> str:
     """이름은 승인 카드에 그대로 보인다. 다른 사이트의 프레임이면 어디로 가는지도 함께 적는다."""
-    name = session.hide(info["name"])[:80] or "이름 없음"
+    name = hidden[:80] or "이름 없음"
     return f"{name} ({frame_host})" if frame_index and frame_host else name
 
 
@@ -812,7 +810,7 @@ class BrowserSessions:
             if session.on_dialog is not None:
                 session.on_dialog(dialog)
                 return
-            session.dialogs.append(session.hide(" ".join(dialog.message.split()))[:200])
+            session.dialogs.append(self.hide(session, " ".join(dialog.message.split()))[:200])
             await dialog.dismiss()
 
         window.approved = True
@@ -1051,7 +1049,7 @@ class BrowserSessions:
         page = session.page
         title = session.hide(await page.title())
         # 이동을 끊은 페이지에는 body 가 없을 수 있다.
-        body = session.hide(await page.inner_text("html"))
+        body = self.hide(session, await page.inner_text("html"))
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
         session.elements = {}
@@ -1077,7 +1075,7 @@ class BrowserSessions:
                     handle=handle,
                     frame=frame,
                     kind=info["kind"],
-                    name=_element_name(session, info, index, _host(frame.url)),
+                    name=_element_name(self.hide(session, info["name"]), index, _host(frame.url)),
                     href=info["href"],
                     submit=info["submit"],
                     form=(index, info["form"]),
@@ -1160,7 +1158,7 @@ class BrowserSessions:
         elif info["aside"]:
             line += " (지금 화면에는 숨겨져 있을 수 있음)"
         if element.kind == "link":
-            line += f" -> {session.hide_url(info['href'])[:120]}"
+            line += f" -> {self._vault.redact(session.hide_url(info['href']))[:120]}"
         if element.kind == "toggle":
             known = element.alone and session.checked.get(element.key) is info["checked"]
             if session.lent and not known:
@@ -1461,7 +1459,7 @@ class BrowserSessions:
             except Exception:
                 same = False
                 break
-            name = _element_name(session, info, index, _host(element.frame.url))
+            name = _element_name(self.hide(session, info["name"]), index, _host(element.frame.url))
             same = same and info["visible"] and (info["kind"], name) == (element.kind, element.name)
             same = same and info["href"] == element.href
         if not same:
