@@ -137,13 +137,7 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import (
-    WITHOUT_GOOGLE,
-    add_briefing_once,
-    asked_now,
-    offer_briefing_once,
-    renew_briefing,
-)
+from .briefing import add_briefing_once, asked_now, offer_briefing_once, renew_briefing
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -3644,8 +3638,8 @@ async def _finish_schedule_run(
     hidden = {
         IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
     }
-    if schedule.prompt == WITHOUT_GOOGLE:
-        hidden.remove(LIST_JOBS)
+    if LIST_JOBS in schedule.prompt:
+        hidden.remove(LIST_JOBS)  # 구글 없는 브리핑. 사용자가 지시문에 더 적었어도 본다.
     tools = rt.tools.without(*hidden)
     prompt = due_now(asked_now(schedule), manual=manual)
     try:
@@ -4615,10 +4609,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         briefing = await add_briefing_once(rt.store) if _can_brief(result) else None
         if briefing is not None:
             await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
-            note = (
-                f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
-                "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
-            )
+            if not briefing.enabled:
+                note = " 아침 브리핑은 꺼져 있습니다. 대화에서 켜 달라고 하면 일정과 메일도 정리해 보냅니다."
+            else:
+                # 구글 없이 쓰던 브리핑은 사용자가 평일만 받거나 한 번만 받게 바꿨을 수 있다.
+                daily = briefing.schedule_type is s.ScheduleType.DAILY
+                note = (
+                    f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
+                    if daily
+                    else " 받으시던 아침 브리핑에 이제 일정과 메일도 넣습니다. "
+                ) + "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
         if result.missing_scopes:
             missing = ", ".join(connector.service.scopes[scope] for scope in result.missing_scopes)
             return _connect_page(
