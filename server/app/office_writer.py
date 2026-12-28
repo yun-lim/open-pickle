@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from itertools import count
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -434,6 +435,9 @@ def _word_lists(document: Any) -> Any:
             level.append(look)
             whole.append(level)
         first.addprevious(whole) if first is not None else root.append(whole)
+    # python-docx 의 add_num 은 부를 때마다 모든 번호를 다시 훑어, 번호가 이어지지 않는 줄이 많으면 길이의 제곱으로 느려진다.
+    ids = count(max((int(e.get(qn("w:numId"))) for e in root.iter(qn("w:num"))), default=0) + 1)
+    after = root.find(qn("w:numIdMacAtCleanup"))
     # 목록마다 (번호 매기기의 id, 마지막 번호)
     made: dict[int, tuple[int, int]] = {}
 
@@ -441,10 +445,14 @@ def _word_lists(document: Any) -> Any:
         which, now = block.order or (0, 0)
         shape, last = made.get(which, (0, 0))
         if not shape or (block.order and now != last + 1):
-            entry = root.add_num(bullet + 1 + block.paren if block.order else bullet)
+            shape = next(ids)
+            entry = _w("num", numId=shape)
+            entry.append(_w("abstractNumId", val=bullet + 1 + block.paren if block.order else bullet))
             if block.order:
-                entry.add_lvlOverride(ilvl=min(block.level, 8)).add_startOverride(now)
-            shape = entry.numId
+                level = _w("lvlOverride", ilvl=min(block.level, 8))
+                level.append(_w("startOverride", val=now))
+                entry.append(level)
+            root.append(entry) if after is None else after.addprevious(entry)
         made[which] = shape, now
         return shape
 
