@@ -3,7 +3,8 @@ import asyncio
 
 import pytest
 
-from app.tools.registry import ToolError, assess_risk
+from app.approvals import assess_risk
+from app.tools.registry import ToolError, ToolUnsure
 
 from .test_browser_login import (  # noqa: F401
     act_there, browser_user_text, chromium, go_to_pay, log_in, phone, press, shop, sites, user,
@@ -20,7 +21,7 @@ async def step(user, name):
     risk = assess_risk(user.tools["browser_act"], arguments)
     try:
         await user.call("browser_act", **arguments)
-    except ToolError as exc:
+    except (ToolError, ToolUnsure) as exc:
         return f"{risk} {type(exc).__name__}"
     return f"{risk} ok"
 
