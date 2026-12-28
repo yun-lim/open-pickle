@@ -220,6 +220,14 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun `서버의 글이 앞에서 끊기거나 하나도 없어도 하고 있는 맡긴 일의 줄은 남긴다`() {
+        val job = ChatBubble("live-j1", false, "", createdAt = at(1), taskId = "j1", live = LiveAnswer(0, LivePhase.Working, job = "청소기 비교"))
+        val latest = listOf(saved("m60", "user", 60))
+        assertEquals(listOf("live-j1", "m60"), mergeServerHistory(listOf(job), latest, gap = true).bubbles.ids())
+        assertEquals(listOf("live-j1"), dropDeleted(listOf(job), readUntil = at(2)).ids())
+    }
+
+    @Test
     fun `앞의 글에 같은 말이 있어도 보내지 못한 글을 접수된 것으로 보지 않는다`() {
         val draft = ChatBubble("u-1", true, "네", deliveryIssue = ChatDeliveryIssue.Unconfirmed)
         assertEquals(listOf("m1", "u-1"), prependHistory(listOf(draft), listOf(saved("m1", "user", 1, "네"))).ids())
