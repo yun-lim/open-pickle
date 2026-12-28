@@ -16,6 +16,7 @@ case "$GROUP" in
   sheets) PARTS="connection memory vault schedules"; export APP_URL=https://localhost:8443 ;;
   race-now|race-fixed) PARTS="race"; export APP_URL=https://localhost:8443 ;;
   close-now|close-fixed) PARTS="closing"; export APP_URL=https://localhost:8443 ;;
+  cards) PARTS="carded" ;;
   handover) PARTS="handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

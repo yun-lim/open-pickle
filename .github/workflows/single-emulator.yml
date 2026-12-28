@@ -30,7 +30,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: {fail-fast: false, matrix: {group: [chat, voice]}}
+    strategy: {fail-fast: false, matrix: {group: [cards]}}
     name: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

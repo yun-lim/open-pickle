@@ -201,6 +201,16 @@ def keyboard():
     log("H. 승인이 둘일 때 키보드를 올려도 보던 카드의 버튼이 보인다", first in seen(found) and ok and ok[0][3] <= lim, dict(watching=first, reject=ok, input=lim, seen=seen(found)[-9:]))
     for x in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{x['id']}/decision", dict(decision="reject"))
     time.sleep(2); hide_ime(); bottom()
+def carded():
+    """앱이 뒤에 있거나 화면이 닫힌 동안 승인이 온 뒤, 그 알림을 누르면 카드가 버튼까지 보이는지. 글 60개가 있는 채팅에서 본다."""
+    for k, (what, leave, jobs, done) in enumerate([("뒤에 있는 앱, 승인 하나", home, 1, 0), ("화면을 닫은 앱, 승인 하나", close_app, 1, 0), ("뒤에 있는 앱, 승인 셋", home, 3, 0), ("뒤에 있는 앱, 승인 셋 가운데 첫째가 먼저 끝남", home, 3, 1), ("화면을 닫은 앱, 승인 셋 가운데 첫째가 먼저 끝남", close_app, 3, 1)], 1):
+        seed_chat(); fresh(); launch(); find("^지난 글 60$"); time.sleep(8); leave()
+        for i in range(jobs): ask(f"K{k}-{i + 1}"); time.sleep(5)
+        waiting = sorted(api("GET", "/approvals?status=pending")["items"], key=lambda a: a["created_at"]); log(f"K{k}. (전제) 승인 {jobs}개가 기다린다", len(waiting) == jobs, len(waiting))
+        for a in waiting[:done]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
+        tap_note("승인이 필요해요", f"a{k}-shade"); note_card(f"a{k}-opened", f"K{k}. {what}: 알림을 누르면 카드가 보인다")
+
+
 def taps():
     """알림을 여러 번 눌러 앱이 열리지 않는 일이 언제 나는지 본다."""
     launch(); time.sleep(12)
