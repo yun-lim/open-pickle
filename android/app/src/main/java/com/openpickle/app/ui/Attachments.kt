@@ -2,10 +2,12 @@ package com.openpickle.app.ui
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -241,6 +243,7 @@ internal fun MessageFiles(
     onView: (FileDto) -> Unit,
     modifier: Modifier = Modifier,
     large: Boolean = false,
+    onReply: (() -> Unit)? = null,
 ) {
     val (photos, others) = attachments.partition { it.kind == "image" }
     Column(modifier, horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -248,17 +251,25 @@ internal fun MessageFiles(
         if (single != null) {
             val tallest = (LocalConfiguration.current.screenHeightDp / 2).dp
             Photo(
-                single, files, LARGE_LONG_SIDE, ContentScale.Fit, onView,
+                single, files, LARGE_LONG_SIDE, ContentScale.Fit, onView, onReply,
                 Modifier.heightIn(max = tallest).aspectRatio(pictureRatio(single)),
             )
         } else photos.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                pair.forEach { Photo(it, files, SMALL_LONG_SIDE, ContentScale.Crop, onView, Modifier.size(132.dp)) }
+                pair.forEach {
+                    Photo(it, files, SMALL_LONG_SIDE, ContentScale.Crop, onView, onReply, Modifier.size(132.dp))
+                }
             }
         }
-        others.forEach { FileCard(it, files, onProblem) }
+        others.forEach { FileCard(it, files, onProblem, onReply) }
     }
 }
+
+/** 사진이나 파일을 누르면 [label] 대로 하고, 꾹 누르면 그 글에 답장한다. */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.openOrReply(label: String, onReply: (() -> Unit)?, onOpen: () -> Unit): Modifier = combinedClickable(
+    role = Role.Button, onClickLabel = label, onLongClickLabel = "답장", onLongClick = onReply, onClick = onOpen,
+)
 
 @Composable
 private fun Photo(
@@ -267,6 +278,7 @@ private fun Photo(
     longSide: Int,
     scale: ContentScale,
     onView: (FileDto) -> Unit,
+    onReply: (() -> Unit)?,
     modifier: Modifier,
 ) {
     val extras = LocalOpenPickleColors.current
@@ -277,7 +289,7 @@ private fun Photo(
             .clip(MaterialTheme.shapes.medium)
             .background(extras.surfaceSubtle)
             .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button, onClickLabel = if (picture.failed) "다시 받기" else "크게 보기") {
+            .openOrReply(if (picture.failed) "다시 받기" else "크게 보기", onReply) {
                 if (picture.failed) picture.retry() else onView(file)
             },
         contentAlignment = Alignment.Center,
@@ -303,7 +315,7 @@ internal fun PictureFailed() = Text(
 )
 
 @Composable
-private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
+private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit, onReply: (() -> Unit)?) {
     val extras = LocalOpenPickleColors.current
     val opener = rememberOpener(file, files, onProblem)
     Row(
@@ -313,7 +325,7 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String)
             .clip(MaterialTheme.shapes.medium)
             .background(extras.card)
             .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button, onClickLabel = "열기") { opener.start(send = false) }
+            .openOrReply("열기", onReply) { opener.start(send = false) }
             .padding(start = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

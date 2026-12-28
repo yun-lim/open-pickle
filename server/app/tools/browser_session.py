@@ -716,6 +716,8 @@ class BrowserSessions:
             await self._leave(session)
 
     async def _leave(self, session: Session) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
         left, session.window.left = session.window.left, None
         await self._change_window(session, Window(entered={_host(left.url)}))
         page = session.page
@@ -731,6 +733,13 @@ class BrowserSessions:
         await page.route("**/*", post, times=1)
         try:
             await self._load(session, left.url)
+        except PlaywrightError:
+            # 보냈는데 답만 받지 못했을 수 있다. 다시 하라고 하면 주문이나 접수가 두 번 될 수 있다.
+            session.elements = {}
+            raise ToolUnsure(
+                f"{_host(left.url)} 에 폼을 보냈지만 답을 받지 못해 접수됐는지 알 수 없습니다. 다시 열거나 누르지 말고, "
+                "그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
+            ) from None
         finally:
             if not page.is_closed():
                 await page.unroute("**/*")
@@ -1004,14 +1013,16 @@ class BrowserSessions:
                 session.private.update(*(e.keys for e in from_vault))
             window, sources = session.window, (session.site, _host(element.frame.url))
             approved = needs_approval(self.assess(arguments), self._auto_approve)
-            # 결제창 안의 광고 프레임에 있는 링크는 결제창의 링크로 치지 않는다.
-            goes_on = (
-                is_link
-                and window.same_site(*sources)
-                and window.goes_on(session.page, _host(element.href))
+            to = _host(element.href)
+            # 결제창에서 QR코드 같은 링크를 열어도 앞의 승인은 이어진다.
+            goes_on = is_link and window.crossed(session.site) and all(
+                window.same_site(host, to) for host in sources
             )
-            if goes_on:
-                sources = (_host(element.href),)
+            # 결제를 시작한 가게로 돌아가는 링크는 가게 안의 링크처럼 연다. 로그인은 이어지지만 승인은 거기서 끝난다.
+            # 남이 쓴 글의 링크일 수도 있어, 승인까지 이으면 가게의 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을 넘긴다.
+            back = is_link and window.same_site(*sources) and window.goes_back(session.page, to)
+            if back:
+                sources = (to,)
             if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
                 window.press(session.page, *(_host(frame.url) for frame in frames))
@@ -1035,10 +1046,10 @@ class BrowserSessions:
                 url = urldefrag(element.href).url
                 connecting = _is_connecting_link(element, window)
                 risky = connecting or _is_risky_link(element, window)
-                goes_on = goes_on or (approved and not connecting)
+                goes_on = goes_on or (approved and not (connecting or back))
                 try:
                     return await self._goto(
-                        key, session, url, *sources, approved=goes_on, connecting=connecting
+                        key, session, url, *sources, approved=goes_on, connecting=connecting and not back
                     )
                 except ToolError:
                     if not risky:
