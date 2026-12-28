@@ -68,6 +68,11 @@ class H(BaseHTTPRequestHandler):
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); parts = asked.split("|")
             if not heard: return call("rule_save", {"instruction": parts[-1], "quote": asked, **({"replaces": [parts[1]]} if len(parts) > 2 else {})})
             return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
+        plain = {"앞으로 답 끝에 한 줄 요약을 붙여 줘": "답 끝에 한 줄 요약을 붙인다", "앞으로 반말로 답해 줘": "반말로 답한다"}.get(asked)
+        if plain:
+            if heard: return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
+            old = re.findall(r"- (rule_\w+) \([^)]*\): 존댓말로 답한다", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system")) if plain == "반말로 답한다" else []
+            return call("rule_save", {"instruction": plain, "quote": asked, **({"replaces": old} if old else {})})
         if asked == "방금 지운 규칙 되돌려 줘":
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)
             return done("되돌렸습니다.") if heard else call("rule_change", {"rule_id": "last", "action": "undo"})
