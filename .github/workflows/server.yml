@@ -2,7 +2,7 @@ name: server
 
 on:
   push:
-    branches: [main]
+    branches: [main, capy/thinking-scratch]
   pull_request:
 
 permissions:
@@ -50,6 +50,7 @@ jobs:
       - run: pytest -q -n 4 --dist worksteal --durations=25
 
   image:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -57,6 +58,7 @@ jobs:
       - run: docker build -t open-pickle-runtime server
 
   deploy:
+    if: github.ref == 'refs/heads/main'
     # 실제 설치 대상(Oracle Cloud ARM64)과 같은 아키텍처에서 확인한다.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
