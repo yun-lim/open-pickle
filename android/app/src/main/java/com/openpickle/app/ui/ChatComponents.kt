@@ -226,8 +226,8 @@ internal fun BubbleRow(
                 Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
             ) {
                 Column {
-                    SelectionContainer(Modifier.replyAction(onReply)) {
-                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true)
+                    SelectionContainer {
+                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true, onReply)
                     }
                     if (bubble.attachments.isNotEmpty()) {
                         MessageFiles(
