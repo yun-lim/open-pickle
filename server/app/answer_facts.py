@@ -657,20 +657,22 @@ _REPEATED = 0.6
 
 
 # "환불 안내 문자 써 줘", "영어로 바꿔 줘" 처럼 답이 사용자가 쓸 글인 부탁. 그 글에는 지은 말이 들어가도 된다.
-_WRITTEN = (
-    r"(?:문자|메시지|메세지|카톡|메일|편지|답장|답글|문구|카피|슬로건|멘트|공지|공고|안내문|소개서|자소서|시나리오|소설|이야기|동화|대본|축사|"
-    r"인사말|가사|캡션|규칙|후기|리뷰|쪽지|문안|전단지?|(?<!한)글(?!로)|(?<![가-힣\d])시)(?:을|를|도|만|로|으로)?(?=\s|$)"
+_LETTER = (
+    r"문자|메시지|메세지|카톡|메일|편지|답장|답글|문구|카피|슬로건|멘트|공지|공고|안내문|소개서|자소서|시나리오|소설|동화|대본|축사|"
+    r"인사말|가사|캡션|쪽지|문안|전단지?|(?<!한)글(?!로)|(?<![가-힣\d])시"
 )
+_JOSA_TO = r"(?:을|를|도|만|로|으로)?"
+_WRITTEN = rf"(?:{_LETTER}|이야기|규칙|후기|리뷰){_JOSA_TO}(?=\s|$)"
 _FINDS = r"\S*(?:찾|검색|조사|알아|읽|정리|요약|확인|비교|골라)"
 _WRITING = re.compile(
     rf"{_WRITTEN}(?:\s(?!{_FINDS}|표로|\S+[는은인될할]지\s)\S+){{0,3}}?\s(?:써|쓰|적어|작성|지어|만들|다듬|고쳐|뽑아|부탁)|"
     r"(?:문자|메시지|메세지|카톡|메일|답장)(?:을|를|도)?\s(?:\S+\s)?보내|뭐라고\s(?:\S+\s)?(?:답|보내|써|쓰(?!여|인)|말)|"
-    r"번역|옮겨|[가-힣]{1,6}(?:어|말)로\s(?:\S+\s)?(?:바꿔|바꾸|써|적어|고쳐)|(?i:\b(?:translate|rewrite|draft)\b)"
+    r"번역|옮겨|[가-힣]{1,6}(?:어|말)로\s(?:\S+\s)?(?:바꿔|바꾸|고쳐)|(?i:\b(?:translate|rewrite|draft)\b)"
 )
 # 글의 이름을 몰라도 "환불 정책 써 줘", "약관 초안 잡아 줘" 처럼 무엇을 써 달라는 모양이면 글쓰기로 본다. "이 연고 써 줘도 돼?" 는 아니다.
 _PLEASE = r"\s?(?:줘(?!도|야|서)|주(?:세|십|실|시|라)|줄\s?(?:래|수))"
 _WRITE = (
-    re.compile(rf"(?<=\s)()(?:써|지어|만들어|작성해|다듬어|(?<=[초문]안\s)잡아|(?<=[초문]안을\s)잡아){_PLEASE}"),
+    re.compile(rf"(?<=\s)()(?:써|지어|만들어|작성해|다듬어|(?<=[어말]로\s)적어|(?<=[초문]안\s)잡아|(?<=[초문]안을\s)잡아){_PLEASE}"),
     re.compile(
         r"(?:(?:(?<!저렴)(?<!편)하|스럽|드럽|끄럽|짧|길|쉽|밌|재미있|격식\s?있)게|(?:문장|말투|표현|제목|맞춤법|오타)(?:을|를|도|만)?|"
         rf"{_WRITTEN})()\s(?:\S+\s){{0,2}}(?:고쳐|바꿔){_PLEASE}"
@@ -678,33 +680,59 @@ _WRITE = (
 )
 # 무엇이 이런 것이면 글이 아니라 사실을 모아 달라는 말이다. "가격 비교표", "먹어도 되는 약", "해열제 먹이는 시간"
 _FACTS = (
-    r"\S*(?:표|목록|리스트|파일|엑셀|시트|보고서|브리핑|뉴스|일정|계획|코스|순위|식단|레시피|알림|곳|군데|맛집|음식|시간|날짜|가격|요금|법|이유|자격|"
-    r"차이|종류|번호|재료|성분|부작용|특징|장단점|조건|[^공서\s]약)|약|데|(?<!보도\s)(?<!홍보\s)자료|(?<=[는은]\s)(?:거|것)"
+    r"\S*(?:표|목록|리스트|파일|엑셀|시트|보고서|브리핑|뉴스|일정|계획|코스|순위|식단|레시피|알림|곳|군데|맛집|음식|시간|날짜|가격|법|이유|"
+    r"차이|종류|번호|재료|성분|부작용|특징|장단점|[^공서\s]약)|약|데|(?<!보도\s)(?<!홍보\s)자료|(?<=[는은]\s)(?:거|것)"
 )
-_FACTS_ASKED = re.compile(
-    rf"(?:^|\s)(?:{_FACTS})(?:을|를|도|만|로|으로)?(?:\s(?:좀|더|조금|하나|한번|다시|새로|간단히|\S+[게로]))*\s*$|(?<=\S)[는은인될할]지\s"
-)
+# "무엇을" 과 "써 줘" 사이에 오는 말
+_HOW = r"(?:\s(?:좀|더|조금|하나|한번|한|두|세|줄|개|장|편|다시|새로|간단히|\S+[게로]|\S+(?:한테|에게|께)))*"
+_FACTS_ASKED = re.compile(rf"(?:^|\s)(?:{_FACTS}){_JOSA_TO}{_HOW}\s*$|(?<=\S)[는은인한운른될할을]지\s")
 # "찾아서 만들어 줘" 처럼 먼저 찾아보라는 말. "저희 가게를 찾아 주신 손님께" 는 아니다.
 _FIND_FIRST = re.compile(
     r"(?:찾아|골라|추려|모아|알아봐|(?:검색|조사|비교|확인|추천|정리|요약|계산)해)(?:서|\s?(?:줘|주세|보고|봐))|(?:찾|고르|읽|(?:검색|조사|비교)하)고\s"
 )
+# 틀리면 다칠 수 있는 이야기
+_HARM = re.compile(rf"{_DRUG}|{_PREGNANT}|{_URGENT}|땅콩|견과|알레르기|알러지|글루텐|갑각류")
+# 정해진 사실을 묻는 말일 수 있는 부탁
+_TERMS = re.compile(r"규정(?!을?\s(?:하나\s)?만들)|자격|조건|서류|요금|수수료|지원금|보조금|대출")
+# 위의 말이 있어도 글쓰기인 것: 남에게 줄 글의 이름을 말했거나, 붙이거나 보낼 데를 말했거나, 준 글을 고쳐 달라는 부탁
+_NAMED_LETTER = re.compile(
+    rf"(?:{_LETTER}|카드|포스터|현수막|배너|인사)(?!로\s(?:\S+\s)?보내){_JOSA_TO}{_HOW}\s(?:써|쓰|적어|작성|지어|만들|다듬|고쳐|바꿔|뽑아|잡아|보내|부탁)"
+)
+_NOTICE = r"안내|소개|답변|규정|정책|방침|약관|[수규회]칙|초안|초대장|문장|문|(?<!순)서"
+_NOTICED = re.compile(rf"\S*(?:{_NOTICE}){_JOSA_TO}{_HOW}\s*$")
+_PLACED = re.compile(
+    r"(?:붙일|붙여|넣을|들어갈|올릴|보낼|돌릴|드릴|건넬|놓을|실을|낼|게시할|"
+    r"(?:우리|저희)\s\S*(?:가게|매장|카페|학원|펜션|빵집|쇼핑몰|헬스장|모임|동호회|센터|공방|약국))\s"
+    rf"(?:\S+\s)*?\S*(?:{_NOTICE}|설명|말|메모|사항|내용){_JOSA_TO}{_HOW}\s*$"
+)
+_GIVEN = re.compile(
+    r"(?:이|그|위|아래|다음|방금\s쓴|내가\s쓴)\s(?:글|말|문장|문단|문구|내용|메일|문자|편지)|[\"'“‘][^\"'”’\n]{10,}[\"'”’]|[:\n]\s*\S.{9}"
+)
+_REWORD = re.compile(r"번역|옮겨|고쳐|바꿔|바꾸|다듬|(?i:\b(?:translate|rewrite)\b)")
 
 
-def _asks_to_write(asked: str) -> bool:
-    """답이 사용자가 쓸 글인지. 찾아서 정리해 달라는 말은 아니다."""
-    if _WRITING.search(asked):
-        return True
+def _asks_to_write(asked: str, answer: str = "") -> bool:
+    """답이 사용자가 쓸 글인지. 찾아서 정리해 달라는 말이나, 약이나 규정을 묻는 말은 아니다."""
+    careful = _HARM.search(asked) or _TERMS.search(asked)
+    harmful = _HARM.search(answer)
     first = _FIND_FIRST.search(asked)
+    if (_NAMED_LETTER.search(asked) and not first) or (not careful and _WRITING.search(asked)):
+        return True
+    if (careful or harmful) and _REWORD.search(asked) and _GIVEN.search(asked):
+        return True
     for found in (found for shape in _WRITE for found in shape.finditer(asked, 0, first.end() if first else len(asked))):
         what = re.split(r"[\n.!?:]", asked[max(0, found.end(1) - _BEFORE_CHARS) : found.end(1)])[-1]
-        if what.strip() and not _FACTS_ASKED.search(what):
+        if _PLACED.search(what):
+            return True
+        # "코피 날 때 할 일 써 줘" 처럼 부탁에 없던 약이나 응급 이야기가 답에 있으면 글의 이름이 있을 때만 글쓰기로 본다.
+        if not careful and what.strip() and not _FACTS_ASKED.search(what) and (not harmful or _NOTICED.search(what)):
             return True
     return False
 
 
 def find_suspects(answer: str, read: Sequence[str], asked: str = "", looked: bool = True) -> tuple[Suspect, ...]:
     """다시 볼 문장. asked 는 사용자가 방금 쓴 글, looked 는 이번 답을 쓰며 찾거나 읽은 것이 있는지이다."""
-    if _asks_to_write(asked):
+    if _asks_to_write(asked, answer):
         return ()
     # '"미확인" 입니다' 는 확인하지 못했다는 말이라 남겨 둔다.
     shown = _QUOTED.sub(lambda one: one[0] if _HEDGED.search(one[0]) else re.sub(r"\S", _HIDDEN, one[0]), answer)

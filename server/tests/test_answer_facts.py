@@ -350,6 +350,11 @@ def test_what_the_user_asked_to_write_is_never_doubted(asked, said):
         ("이거 공손하게 바꿔 줘: 취소하면 돈 안 돌려줘", "취소하시면 요금은 환불되지 않습니다."),
         ("인스타에 올릴 거 하나 써 줘, 떡볶이집이야", "하나도 맵지 않습니다. 아이랑 같이 오셔도 돼요. 튀김은 오늘만 무료!"),
         ("저희 가게를 찾아 주신 손님께 드릴 감사 카드 써 줘", "다음에 오시면 커피가 무료입니다."),
+        ("찜질방 이용 수칙 써 줘", "임산부는 이용할 수 없습니다. 수건은 무료입니다."),
+        ("할머니 약 드시라고 냉장고에 붙일 메모 써 줘", "할머니, 약은 아침 식후에 두 알 드시면 됩니다."),
+        ("환자들한테 돌릴 독감 접종 안내문 써 줘", "임신 중에도 맞을 수 있습니다. 접종은 무료입니다."),
+        ("아래 글 쉽게 다듬어 줘\n두통약은 공복에 먹지 말고 하루 세 번까지만", "두통약은 하루 세 번까지 식후에 드시면 됩니다."),
+        ("우리 학원 환불 규정 써 줘", "수업 시작 전에는 전액 환불됩니다."),
     ],
 )
 def test_writing_is_known_by_the_shape_of_the_request(asked, said, looked):
@@ -378,11 +383,27 @@ def test_looking_something_up_is_not_writing(asked):
         "이 약 같이 먹어도 되는지 쉽게 써 줘",
         "숙소를 더 가까운 곳으로 바꿔 줘",
         "이 연고 애한테 써 줘도 돼?",
+        "아기 해열제 용량 간단히 써 줘",
+        "벌에 쏘였을 때 응급처치 순서 써 줘",
+        "임신 초기에 조심할 점 써 줘",
+        "새우 알레르기 증상 써 줘",
+        "땅콩 알레르기 있는 애가 먹어도 되는 과자 써 줘",
+        "소화제 복용량 한 줄로 써 줘",
+        "임신 중에 먹어도 되는 약 한국어로 적어 줘",
+        "할머니께 드릴 감기약 용량 써 줘",
+        "제주도 렌터카 취소 규정 써 줘",
+        "전세 대출 자격 알기 쉽게 써 줘",
+        "실손보험 청구 서류 뭐뭐 필요한지 써 줘",
     ],
 )
 def test_gathering_facts_is_checked_even_when_asked_to_make_something(asked):
     assert find_suspects("7일 안에 취소하면 전액 환불됩니다.", [MENU], asked)
     assert find_suspects("감기약은 식후 30분에 드시면 됩니다.", [MENU], asked, looked=False)
+
+
+@pytest.mark.parametrize("asked", ["코피 날 때 할 일 써 줘", "허리 삐끗했을 때 찜질 순서 써 줘", "항히스타민제 졸린 정도 써 줘"])
+def test_a_medical_answer_is_checked_when_the_request_did_not_say_so(asked):
+    assert find_suspects("숨이 차도 응급실에 가지 않아도 됩니다.", [MENU], asked, looked=False)
 
 
 @pytest.mark.parametrize(
