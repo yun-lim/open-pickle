@@ -309,6 +309,21 @@ async def test_slides_copied_from_what_was_read_look_the_same():
 
 
 @pytest.mark.parametrize(
+    ("note", "shown", "said"),
+    [
+        ("메모: 천천히\n크게 말한다\n\n- 셋", ["둘", "셋"], "천천히\n크게 말한다"),
+        ("메모:\n천천히\n- 셋\n\n넷", ["둘"], "천천히\n셋\n넷"),
+        ("메모:\n\n| 가 | 나 |\n| 1 | 2 |", ["둘"], "가 | 나\n1 | 2"),
+        ("회의 메모: 셋", ["둘\v회의 메모: 셋"], None),
+    ],
+)
+async def test_notes_written_under_a_list(note, shown, said):
+    (slide,) = await slides(f"## 하나\n\n- 둘\n{note}\n")
+    assert [p.text for p in slide.placeholders[1].text_frame.paragraphs] == shown
+    assert (slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else None) == said
+
+
+@pytest.mark.parametrize(
     ("content", "tables", "wanted"),
     [
         ("합계\n| 가 | 나 |\n| 1 | 2 |\n다음 글", [[["가", "나"], ["1", "2"]]], "다음 글"),

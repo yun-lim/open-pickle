@@ -549,10 +549,10 @@ def _outline(blocks: list[Block], title: str) -> list[_Slide]:
         elif found and block.kind in ("text", "item"):
             if found.start():
                 slide.blocks.append(replace(block, runs=_trimmed(_slice(block.runs, 0, found.start()))))
-            said = block.text[found.end() :].strip()
-            slide.notes += [said] if said else []
+            line, _, more = block.text[found.end() :].partition("\n")
+            slide.notes += [said] if (said := f"{line}\n{more}".strip()) else []
             # "메모:" 만 적은 줄이면 읽은 파일을 옮겨 적은 것이고, 그 장의 끝까지 메모다.
-            noting = not said
+            noting = not line.strip()
         else:
             slide.blocks.append(block)
     for slide in slides:
