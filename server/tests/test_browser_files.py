@@ -15,7 +15,7 @@ import pytest
 
 from app import schemas as s
 from app.answer_check import NOT_MADE, NOT_RUN
-from app.files import UNREAD, FileRejected, read_download
+from app.files import RECEIVABLE, UNREAD, FileRejected, read_download
 from app.resume import TOOL_EXECUTED, earlier_work
 from app.schemas import RiskLevel
 from app.store import InMemoryStore
@@ -312,7 +312,7 @@ async def test_the_address_of_a_file_is_attached(desk, shop):  # noqa: F811
 async def test_a_program_is_not_attached(desk, shop):  # noqa: F811
     await desk.open(shop)
     page = await desk.press("설치")
-    assert page["downloads"] == ["영수증.pdf: 붙이지 않았습니다. 실행 파일은 받지 않습니다"]
+    assert page["downloads"] == [f"영수증.pdf: 붙이지 않았습니다. 실행 파일은 받지 않습니다. {RECEIVABLE}"]
     assert desk.made == [] and not desk.store.files
 
 

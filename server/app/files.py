@@ -62,6 +62,8 @@ READABLE = (
     "텍스트(txt, md, csv, json)"
 )
 SUPPORTED = f"{READABLE}만 올릴 수 있습니다"
+# 받지 않는 것도 적어, 모델이 "압축 파일이라면 받아 드릴게요" 라고 하지 않게 한다.
+RECEIVABLE = f"{READABLE}만 받습니다. 압축 파일(zip)은 받지 않습니다"
 # 답에 붙인 웹 화면 사진(browser_photo)에는 모델에 보일 그림을 두지 않는다.
 ONLY_FOR_USER = "사용자에게만 보이는 사진이라"
 # 그 사진의 JPEG 에 적어 둔다. 메일에 붙였다가 다시 읽어도 모델에 보이지 않게 한다.
@@ -306,25 +308,25 @@ async def read_download(file_id: str, name: str | None, data: bytes) -> FileReco
     name = clean_name(name)
     suffix = Path(name).suffix.lower()
     if _is_program(data):
-        raise FileRejected("실행 파일은 받지 않습니다")
+        raise FileRejected(f"실행 파일은 받지 않습니다. {RECEIVABLE}")
     try:
         file = await read_upload(file_id, name, data)
     except FileUnreadable as exc:
         mime = LOCKED_OFFICE.get(suffix) if exc.mime == LOCKED_OFFICE_MIME else exc.mime
         if mime is None:
-            raise FileRejected(f"{READABLE}만 받습니다") from None
+            raise FileRejected(RECEIVABLE) from None
         kind = "pdf" if mime == "application/pdf" else "text"
         file = FileRecord(
             id=file_id, name=name, mime=mime, kind=kind, size=len(data), data=data, pages=[UNREAD]
         )
     except FileRejected as exc:
-        raise FileRejected(f"{READABLE}만 받습니다" if str(exc) == SUPPORTED else str(exc)) from None
+        raise FileRejected(RECEIVABLE if str(exc) == SUPPORTED else str(exc)) from None
     if file.mime.startswith("text/") or file.mime == "application/json":
         if suffix in OLD_TABLES:
             # 웹페이지의 표나 글에 엑셀 이름만 붙여 주는 사이트가 많고, 엑셀과 워드는 그런 파일을 연다.
             return replace(file, mime=OLD_TABLES[suffix])
         if suffix not in (".txt", *TEXT_MIMES):
-            raise FileRejected(f"내용이 이름과 다르거나 받지 않는 종류입니다. {READABLE}만 받습니다")
+            raise FileRejected(f"내용이 이름과 다르거나 받지 않는 종류입니다. {RECEIVABLE}")
         return file
     right = SUFFIXES[file.mime]
     if suffix in right:
