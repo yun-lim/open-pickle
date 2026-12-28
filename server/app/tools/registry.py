@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..config import Settings
 from ..router import ToolSpec
-from ..schemas import ApprovalCard, RiskLevel
+from ..schemas import ApprovalCard, FileInfo, RiskLevel
 from .browser_worker import (
     MAX_NAVIGATION_TIMEOUT_MS,
     MAX_PAGE_TEXT_CHARS,
@@ -36,8 +36,12 @@ answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
 # 그 카드에 사람이 읽게 적은 줄. 옛 서버가 띄운 카드면 없다 (as_shown).
 approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
+# 이번 답에 붙일, 모델이 만들었거나 받은 파일
+made_files: ContextVar[list[FileInfo]] = ContextVar("made_files")
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
 card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
+# 됐는지 모르던 일을 사용자가 안 됐다고 해서 다시 묻는 승인 카드에 더하는 말. summary 의 끝과 card 의 첫 줄에 둔다.
+FIRST_MAY_BE_DONE = "앞의 것이 실제로는 됐을 수 있습니다"
 
 
 class ToolError(Exception):
@@ -141,7 +145,7 @@ class Tool:
     # 내보낼 사진의 id 목록이 들어 있는 인자의 이름. 사용자가 이번에 붙인 사진이나 바로 앞에 만든 그림을 두고 한 말이고
     # 이 인자에 그것만 있으면, 그런 낱말이 없어도 확인을 묻지 않는다.
     pictures_argument: str | None = None
-    # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 모델이 만든 주소면 medium 이상으로 올린다.
+    # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 짐작한 주소면 부르지 않고, 글에만 적힌 주소면 medium 이상으로 올린다.
     url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
     returns_screen: bool = False
@@ -157,6 +161,11 @@ class Tool:
     plain: Callable[[dict[str, Any]], Plain | Awaitable[Plain]] | None = None
     # 승인 카드가 무엇에 대한 것인지 (approvals.card_about). 없으면 꼭 넣어야 하는 첫 인자로 본다.
     about: Callable[[dict[str, Any]], str] | None = None
+
+    def with_card(self, card: Card) -> Tool:
+        """check 가 실제 대상을 읽어 보고 쓴 것을 승인 카드에 보이게 한다."""
+        tool = replace(self, describe=lambda _: card.summary)
+        return tool if card.plain is None else replace(tool, plain=lambda _: card.plain)
 
     def known(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """툴에 있는 인자만. 카드가 나머지는 쓰이지 않는다고 적으므로, 승인받은 일은 이것으로만 한다."""
@@ -185,6 +194,8 @@ class ToolOutcome:
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
+    # 실행하는 동안 이번 답에 붙은 파일의 id
+    files: tuple[str, ...] = ()
     # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
     arguments: str = field(default="", repr=False)
 
