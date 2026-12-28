@@ -68,7 +68,6 @@ class Hold:
         if path == "/api/v1/approvals": return "approvals"
         if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
-        if path.startswith("/api/v1/vault/logins/") and path.endswith("/finish"): return "finish"
         if path.endswith("/settle"): return "settle"
         if path.startswith("/api/v1/rules/"): return "rule"
         if path == "/api/v1/files/video": return "video"
@@ -92,6 +91,27 @@ class Hold:
 
 
 app.add_middleware(Hold)
+
+
+@app.post("/_rules_said")
+async def rules_said(req: Request):
+    from datetime import timedelta
+    from app import schemas as s
+    from app.store import utcnow
+    body, store, now = await req.json(), app.state.runtime.store, utcnow()
+    await store.change_rules({f"rule_{i}": s.Rule(id=f"rule_{i}", instruction=x["text"], said=x["said"], enabled=x["on"], created_at=now, updated_at=now - timedelta(minutes=i)) for i, x in enumerate(body["items"])})
+    return {}
+
+
+class NoRules:
+    def __init__(self, inner): self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/api/v1/rules") and os.path.exists(os.environ["EMU_DIR"] + "/no-rules"): scope = {**scope, "path": "/api/v1/none", "raw_path": b"/api/v1/none"}
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(NoRules)
 
 
 if os.environ.get("EMU_SHOP"): import shop  # noqa: E402,F401
