@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, START_JOB
+from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, RULE_TOOLS, START_JOB
 from .answer_check import (
     MAYBE_DONE,
+    NO_ALERT,
     NOT_FIXED,
     NOT_SEARCHED,
     NOTHING_DONE,
@@ -105,6 +106,7 @@ CHANGE_MISSED = "도중에 바꾸신 조건은 반영하지 못했습니다"
 # 다 했다고 적은 답이라도 그렇지 않으면 서버가 따로 한 줄을 두어 적는 말
 NOT_ALL_DONE = (
     NOTHING_DONE,
+    NO_ALERT,
     MAYBE_DONE,
     NOTHING_MADE,
     NOTHING_NEW,
@@ -177,7 +179,7 @@ class Job:
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
         tools = registry.without(
-            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS
+            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
         )
 
         async def ask(arguments: dict[str, Any]) -> str:
