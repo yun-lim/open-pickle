@@ -528,6 +528,12 @@ class BrowserSessions:
             await self._drop(key)
         await asyncio.gather(*self._closing, return_exceptions=True)
 
+    def hide(self, text: str) -> str:
+        """열어 둔 화면을 넘겨받아 사용자가 적은 글을 가린다."""
+        for session in self._sessions.values():
+            text = session.hide(text)
+        return text
+
     async def close_conversation(self, key: str) -> None:
         """다시 이어 쓰지 않을 대화의 페이지를 닫는다."""
         await self._drop(key)

@@ -432,8 +432,10 @@ class Notes:
         if message.role == "user":
             ended = f" → 하지 않고 끝남: {task.error}" if task is not None and task.error else ""
             return f"({_spoken(message.created_at)}) 사용자: {text}{ended}"
-        if find_claim(message.text) and not (
-            task is not None and await self._store.changed_anything(task.id)
+        if (
+            not message.is_improvement_news
+            and find_claim(message.text)
+            and not (task is not None and await self._store.changed_anything(task.id))
         ):
             text += f" ({NEVER_DONE})"
         return f"({_spoken(message.created_at)}) 비서: {text}"

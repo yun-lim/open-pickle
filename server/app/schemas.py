@@ -35,6 +35,10 @@ class ApprovalStatus(str, Enum):
     EXPIRED = "expired"
 
 
+# 개선 요청의 id 앞에 붙는다.
+IMPROVEMENT_PREFIX = "req"
+
+
 class APIModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -163,6 +167,12 @@ class ChatMessage(APIModel):
     def answer_task_id(self) -> str | None:
         """이 말에 답한 태스크."""
         return self.answered_by_task_id or self.task_id
+
+
+    @property
+    def is_improvement_news(self) -> bool:
+        """개선 요청이 어떻게 됐는지 서버가 남긴 글인지. 태스크 id 자리에 요청의 id 가 있다."""
+        return (self.task_id or "").startswith(f"{IMPROVEMENT_PREFIX}_")
 
 
 class ChatMessageList(APIModel):
@@ -667,6 +677,41 @@ class Memory(APIModel):
 
 class MemoryList(APIModel):
     items: list[Memory]
+
+
+# --- 개선 요청 ---
+
+
+class ImprovementUpdate(APIModel):
+    """받는 쪽이 알리는 상태. 보내지 않은 이슈와 PR 주소는 그대로 둔다."""
+
+    status: Literal[
+        "received", "fixing", "reviewing", "merged", "shipped", "declined", "reverted"
+    ]
+    # 지금 상태에 붙이는 한 줄. 대화에 그대로 보이므로 주소를 넣지 못한다.
+    note: str | None = Field(default=None, max_length=200)
+    issue_url: str | None = Field(default=None, max_length=200)
+    pr_url: str | None = Field(default=None, max_length=200)
+
+    @field_validator("note")
+    @classmethod
+    def _plain_line(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not all(char.isprintable() or char.isspace() for char in value):
+            raise ValueError("note 에는 보이지 않는 글자를 넣을 수 없습니다")
+        if re.search(r"://|www\.|\]\(", value, re.IGNORECASE):
+            raise ValueError("note 에는 주소를 넣을 수 없습니다. issue_url 과 pr_url 에 넣으세요")
+        return " ".join(value.split())
+
+
+class ImprovementState(APIModel):
+    id: str
+    status: str
+    note: str
+    issue_url: str | None = None
+    pr_url: str | None = None
+    updated_at: datetime
 
 
 # --- 기기 / 알림 동기화 ---

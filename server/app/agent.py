@@ -101,6 +101,7 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+IMPROVE = "improve_request"
 CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
@@ -599,6 +600,7 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             no_file=asks_file and not made_file(),
+            only_requested=changed == {IMPROVE},
         )
 
     async def emit(part: str) -> None:

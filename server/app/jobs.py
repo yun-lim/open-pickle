@@ -15,10 +15,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import MEDIA_TOOLS, START_JOB
+from .agent import IMPROVE, MEDIA_TOOLS, START_JOB
 from .approvals import card_note
 from .router import ToolSpec
-from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
+from .store import (
+    IMPROVEMENT_FINISHED,
+    ApprovalAlreadyDecided,
+    ApprovalExpired,
+    Improvement,
+    Store,
+)
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
 from .tools.registry import Tool, ToolError, ToolRegistry
@@ -53,6 +59,19 @@ STATUS_LABELS = {
     s.TaskStatus.FAILED: "끝내지 못함",
     s.TaskStatus.CANCELED: "취소함",
 }
+IMPROVEMENT_LABELS = {
+    "requested": "보냈고 아직 답이 없음",
+    "received": "접수됨",
+    "fixing": "고치는 중",
+    "reviewing": "검토 중",
+    "merged": "저장소에 들어갔고 서버에는 아직 올라가지 않음",
+    "shipped": "올림",
+    "declined": "하지 않기로 함",
+    "reverted": "올렸다가 되돌림",
+    "refused": "받는 쪽이 받지 않아 보내지 못함",
+    "unreachable": "받는 쪽이 꺼져 있어 보내지 못함",
+}
+NOT_SENT = "적어 두었지만 아직 보내지 못함"
 FINISHED = (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED)
 
 
@@ -106,7 +125,7 @@ class Job:
 
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
-        tools = registry.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+        tools = registry.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
 
         async def ask(arguments: dict[str, Any]) -> str:
             self.question = _text(arguments, "question")
@@ -154,6 +173,21 @@ def job_report(
     else:
         head, first = "맡기신 일을 마쳤습니다", ""
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
+
+
+def improvement_lines(items: list[Improvement]) -> list[str]:
+    """목록에 보일 개선 요청. 설명은 받는 쪽이 쓴 외부 글이라, 이것을 보여 주는 툴은 returns_untrusted 여야 한다."""
+    lines = ["[개선 요청] '올림' 이 아니면 아직 고쳐지지 않았다"] if items else []
+    if any(item.sent_at and item.status not in IMPROVEMENT_FINISHED for item in items):
+        lines[0] += ". 고친 것이 서버에 올라가거나 하지 않기로 하면 대화와 알림으로 저절로 알린다"
+    for item in items:
+        unsent = item.status == "requested" and item.sent_at is None
+        state = NOT_SENT if unsent else IMPROVEMENT_LABELS[item.status]
+        at = f"{item.created_at.astimezone(DISPLAY_ZONE):%m-%d %H:%M}"
+        links = "".join(f", {url}" for url in (item.issue_url, item.pr_url) if url)
+        note = f". 받는 쪽의 설명: {item.note}" if item.note else ""
+        lines.append(f"- {item.id} ({at} 요청): {item.title} → {state}{links}{note}")
+    return lines
 
 
 async def executed_before(store: Store, task_id: str) -> str:
@@ -295,6 +329,7 @@ class BackgroundJobs:
                 state += f". {card[:LISTED_CARD_MAX_CHARS]}"
             at = f"{task.created_at.astimezone(DISPLAY_ZONE):%m-%d %H:%M}"
             lines.append(f"- {task.id} ({at} 시작): {task.title} → {state}")
+        lines += improvement_lines(await self._store.list_improvements(limit=LIST_LIMIT))
         return "\n".join(lines) or "맡은 일이 없습니다"
 
     async def cancel(self, arguments: dict[str, Any]) -> str:
@@ -383,8 +418,8 @@ class BackgroundJobs:
             Tool(
                 ToolSpec(
                     "list_background_jobs",
-                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글을 본다. "
-                    "맡긴 일이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
+                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글, 그리고 남긴 개선 "
+                    "요청을 본다. 맡긴 일이나 고쳐 달라고 한 것이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
                     {"type": "object", "properties": {}},
                 ),
                 s.RiskLevel.LOW,

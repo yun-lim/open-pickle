@@ -19,7 +19,8 @@ DATABASE_URL = os.environ.get("OPEN_PICKLE_TEST_DATABASE_URL")
 SCHEMA = Path(__file__).parents[1] / "db" / "init.sql"
 TABLES = (
     "conversations, messages, chat_requests, tasks, approvals, memories, audit_log, "
-    "device_notifications, notification_outbox, devices, vault_items, connections, schedules"
+    "device_notifications, notification_outbox, devices, vault_items, connections, schedules, "
+    "improvements"
 )
 
 needs_postgres = pytest.mark.skipif(

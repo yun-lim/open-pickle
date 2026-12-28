@@ -30,6 +30,7 @@ REST
   POST /api/v1/schedules/{id}/run       스케줄 수동 즉시 실행
   GET/POST /api/v1/memories             장기 기억 목록 / 추가
   PATCH/DELETE /api/v1/memories/{id}    장기 기억 수정 / 삭제
+  POST /api/v1/improvements/{id}        개선 요청이 어떻게 됐는지 받기 (전용 열쇠로만)
   GET  /api/v1/connectors               외부 서비스 연결 상태
   POST /api/v1/connectors/{name}/authorize   연결 링크 만들기
   GET  /api/v1/connectors/{name}/start, /callback   브라우저가 여는 연결 페이지
@@ -87,6 +88,7 @@ from .agent import (
     CREATE_FILE,
     CREATE_IMAGE,
     DENIED,
+    IMPROVE,
     MEDIA_TOOLS,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
@@ -140,6 +142,7 @@ from .files import (
 )
 from .finding import matches, patterns
 from .images import ImageMaker
+from .improvements import NEWS, UNSENT, Improvements, improvement_news, improvement_record
 from .jobs import (
     FINISHED,
     JOB_RECORD,
@@ -189,6 +192,7 @@ from .store import (
     ApprovalNotFound,
     ChatRequestRecord,
     CursorNotFound,
+    Improvement,
     InMemoryStore,
     ScheduleNotFound,
     Store,
@@ -390,6 +394,8 @@ class Runtime:
     # 그림과 영상 만들기. AWS 를 설정하지 않았으면 없다.
     images: ImageMaker | None = None
     videos: VideoMaker | None = None
+    # 개선 요청을 적고 보내는 것
+    improvements: Improvements | None = None
     notes: Notes = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
     tidying: bool = False
@@ -536,6 +542,14 @@ def build_runtime(settings: Settings) -> Runtime:
         settings.job_max_running,
     )
     runtime.tools.extend(runtime.jobs.tools())
+    runtime.improvements = Improvements(
+        settings,
+        store,
+        lambda text: runtime.browser_sessions.hide(vault.redact(text)),
+        runtime.spawn,
+        partial(_update_improvement, runtime),
+    )
+    runtime.tools.register(runtime.improvements.tool())
     if settings.can_make_images:
         runtime.images = ImageMaker(
             settings,
@@ -576,8 +590,8 @@ def get_runtime(request: Request) -> Runtime:
 RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
 
 
-def _check_bearer(rt: Runtime, authorization: str | None) -> None:
-    expected = rt.settings.api_token
+def _check_bearer(expected: str | None, authorization: str | None) -> None:
+    """expected 가 없으면 어떤 토큰으로도 열리지 않는다."""
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -592,7 +606,7 @@ def _check_bearer(rt: Runtime, authorization: str | None) -> None:
             detail="Authorization: Bearer <api_token> 형식이어야 합니다",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not secrets.compare_digest(token, expected):
+    if expected is None or not secrets.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid api token",
@@ -604,10 +618,18 @@ def require_token(
     rt: RuntimeDep,
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
-    _check_bearer(rt, authorization)
+    _check_bearer(rt.settings.api_token, authorization)
 
 
 AuthDep = Annotated[None, Depends(require_token)]
+
+
+def require_improve_token(
+    rt: RuntimeDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    token = rt.settings.improve_token
+    _check_bearer(token.get_secret_value() if token else None, authorization)
 
 
 def find_connector(name: str, rt: RuntimeDep) -> Connector:
@@ -1693,7 +1715,10 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 # 답이 아니라 하지 않았다는 안내다. 답처럼 보내면 모델이 다음 답에서 그 문구를 따라 한다.
                 pending_tools.append(f"승인 시간이 지나 하지 않은 일: {answer.removesuffix(EXPIRED)}")
                 continue
-            if find_claim(answer) and not (
+            if message.is_improvement_news:
+                # 받는 쪽이 쓴 설명은 비서의 말이 아니라 툴 기록으로만 보인다.
+                answer = answer.partition("\n\n")[0]
+            elif find_claim(answer) and not (
                 message.task_id and await rt.store.changed_anything(message.task_id)
             ):
                 # 하지 않은 일을 했다고 한 옛 답을 다음 답이 사실로 옮기지 않게 한다.
@@ -1734,6 +1759,8 @@ def _by_request(messages: list[s.ChatMessage]) -> list[s.ChatMessage]:
 
 async def _unasked(rt: Runtime, message: s.ChatMessage) -> str:
     """사용자가 묻지 않았는데 온 답이 무엇인지."""
+    if message.is_improvement_news:
+        return f"({_korean_time(message.created_at)}, 사용자가 보낸 말이 아니라 개선 요청의 소식)"
     task = await rt.store.get_task(message.task_id) if message.task_id else None
     title = (task.title or "") if task is not None else ""
     if task is not None and task.kind == "background":
@@ -2443,7 +2470,11 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
         if turn is not None:
             written = turn.written().strip()
             doubts = find_doubts(
-                written, bool(earlier.changed), turn.known, unsure=earlier.unsure
+                written,
+                bool(earlier.changed),
+                turn.known,
+                unsure=earlier.unsure,
+                only_requested=earlier.changed == {IMPROVE},
             )
             written = doubts.settle(written)
         did = await _done_before_stop(rt, task_id, earlier)
@@ -2657,6 +2688,51 @@ async def _finish_job(
         )
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     await _publish_notices(rt, notices)
+
+
+async def _update_improvement(
+    rt: Runtime, improvement_id: str, *, status: str, **fields: Any
+) -> Improvement | None:
+    """개선 요청의 상태를 적고, 알릴 상태(NEWS)로 바뀌었으면 대화와 기기 알림에 한 번 남긴다."""
+    message: s.ChatMessage | None = None
+    notices: list[s.OutboxNotification] = []
+    async with rt.store.atomic():
+        before = await rt.store.get_improvement(improvement_id, lock=True)
+        if before is None:
+            return None
+        if before.sent_at is None and status not in UNSENT:
+            # 보낸 뒤 답을 잃었어도 받은 것이다.
+            fields["sent_at"] = utcnow()
+        changed = status != before.status
+        if changed:
+            fields.setdefault("note", "")
+        item = await rt.store.update_improvement(improvement_id, status=status, **fields)
+        if changed and item.status in NEWS:
+            main = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
+            await rt.store.add_message(main, "tool", improvement_record(item), task_id=item.id)
+            message = await rt.store.add_message(
+                main, "assistant", improvement_news(item), task_id=item.id
+            )
+            notices = await _save_notices(
+                rt,
+                kind="chat_completed",
+                title=NEWS[item.status][0],
+                body="\n".join(filter(None, [item.title, item.note])),
+                payload={"task_id": item.id, "conversation_id": main},
+            )
+    if message is not None:
+        await rt.publish(
+            "chat.completed",
+            {
+                "conversation_id": message.conversation_id,
+                "task_id": item.id,
+                "message_id": message.id,
+                "text": message.text,
+                "attachments": [],
+            },
+        )
+    await _publish_notices(rt, notices)
+    return item
 
 
 async def _stop_job(
@@ -2962,7 +3038,7 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+    tools = rt.tools.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:
@@ -3214,6 +3290,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if merged := await runtime.store.merge_conversations(MAIN_CONVERSATION_ID):
                 logger.info("merged %d conversations into one", merged)
             await _recover_tasks(runtime)
+            runtime.improvements.start()
             await renew_briefing(runtime.store)
             google = await runtime.connectors["google"].status()
             if google.connected and not google.missing_scopes:
@@ -3226,6 +3303,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if runtime.scheduler is not None:
                 await runtime.scheduler.stop()
+            await runtime.improvements.stop()
             await runtime.finish_answers()
             await runtime.stop_background_tasks()
             if runtime.browser_sessions is not None:
@@ -3903,6 +3981,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_memory(memory_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
         if not await rt.store.delete_memory(memory_id):
             raise HTTPException(status_code=404, detail="memory not found")
+
+    # --- 개선 요청 ---
+
+    @app.post(
+        "/api/v1/improvements/{improvement_id}",
+        response_model=s.ImprovementState,
+        tags=["improvements"],
+    )
+    async def update_improvement(
+        improvement_id: str,
+        body: s.ImprovementUpdate,
+        rt: RuntimeDep,
+        _: Annotated[None, Depends(require_improve_token)] = None,
+    ) -> s.ImprovementState:
+        """개선 요청을 받은 쪽이 어떻게 됐는지 알린다. 앱 토큰이 아니라 OPEN_PICKLE_IMPROVE_TOKEN 으로만 된다."""
+        place = f"https://github.com/{rt.settings.improve_repository}"
+        for name, kind in (("issue_url", "issues"), ("pr_url", "pull")):
+            url = getattr(body, name)
+            if url is not None and not re.fullmatch(rf"{re.escape(place)}/{kind}/[0-9]+", url):
+                raise HTTPException(422, detail=f"{name} 은 {place}/{kind}/번호 여야 합니다")
+        item = await _update_improvement(rt, improvement_id, **body.model_dump(exclude_none=True))
+        if item is None:
+            raise HTTPException(status_code=404, detail="improvement not found")
+        return s.ImprovementState(
+            id=item.id,
+            status=item.status,
+            note=item.note,
+            issue_url=item.issue_url,
+            pr_url=item.pr_url,
+            updated_at=item.updated_at,
+        )
 
     # --- 기기 / 알림 동기화 ---
 

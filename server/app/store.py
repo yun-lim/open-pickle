@@ -98,6 +98,35 @@ class DeletedConversation:
     files: int
 
 
+@dataclass(frozen=True)
+class Improvement:
+    """코드를 바꿔야 하는 개선 요청 하나."""
+
+    id: str
+    kind: str
+    # 승인 카드에 보인 글. 이것만 밖으로 나간다.
+    title: str
+    body: str
+    # 어느 말에서 나왔는지. 밖으로 보내지 않는다.
+    message_id: str | None
+    created_at: datetime
+    updated_at: datetime
+    # requested, 받는 쪽이 알리거나 GitHub 에서 본 상태(schemas.ImprovementUpdate), 보내지 못한 상태(improvements.UNSENT)
+    status: str = "requested"
+    # 받는 쪽이 요청을 받은 때. 비어 있으면 다시 보낸다.
+    sent_at: datetime | None = None
+    # 받는 쪽이 지금 상태에 붙인 한 줄. 다른 사람이 쓴 글로 다룬다.
+    note: str = ""
+    issue_url: str | None = None
+    pr_url: str | None = None
+
+
+# 더 보내거나 볼 것이 없는 상태
+IMPROVEMENT_FINISHED = ("refused", "unreachable", "shipped", "declined", "reverted")
+# update_improvement 가 바꿀 수 있는 필드
+IMPROVEMENT_FIELDS = {"status", "sent_at", "note", "issue_url", "pr_url"}
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -484,6 +513,26 @@ class Store(Protocol):
         """대화에서 주고받은 파일을 새것부터, 이어 읽을 자리와 함께 돌려준다. 툴 기록에 붙은 것은 뺀다."""
         ...
 
+    # --- 개선 요청 ---
+
+    async def add_improvement(
+        self, *, kind: str, title: str, body: str, message_id: str | None = None
+    ) -> Improvement: ...
+
+    async def get_improvement(
+        self, improvement_id: str, *, lock: bool = False
+    ) -> Improvement | None:
+        """lock 이면 atomic() 이 끝날 때까지 다른 곳에서 이 요청을 바꾸지 못한다."""
+        ...
+
+    async def list_improvements(
+        self, *, unfinished: bool = False, limit: int = 20
+    ) -> list[Improvement]:
+        """최근에 적은 것부터 돌려준다. unfinished 면 IMPROVEMENT_FINISHED 가 아닌 것만 본다."""
+        ...
+
+    async def update_improvement(self, improvement_id: str, **fields: Any) -> Improvement: ...
+
     # --- 스케줄러 ---
 
     async def create_schedule(
@@ -561,6 +610,7 @@ class InMemoryStore:
         self.vault: dict[str, VaultRecord] = {}
         self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
+        self.improvements: dict[str, Improvement] = {}
         self.files: dict[str, FileRecord] = {}
 
     async def open(self) -> None:
@@ -772,6 +822,42 @@ class InMemoryStore:
             for f in found[:limit]
         ]
         return items, items[-1].file.id if len(found) > limit else None
+
+    # --- 개선 요청 ---
+
+    async def add_improvement(
+        self, *, kind: str, title: str, body: str, message_id: str | None = None
+    ) -> Improvement:
+        now = utcnow()
+        item = Improvement(new_id(s.IMPROVEMENT_PREFIX), kind, title, body, message_id, now, now)
+        self.improvements[item.id] = item
+        self._audit("user", "improvement.created", item.id, {"kind": kind})
+        return item
+
+    async def get_improvement(
+        self, improvement_id: str, *, lock: bool = False
+    ) -> Improvement | None:
+        return self.improvements.get(improvement_id)
+
+    async def list_improvements(
+        self, *, unfinished: bool = False, limit: int = 20
+    ) -> list[Improvement]:
+        items = [
+            x
+            for x in self.improvements.values()
+            if not (unfinished and x.status in IMPROVEMENT_FINISHED)
+        ]
+        items.sort(key=lambda x: (x.created_at, x.id), reverse=True)
+        return items[:limit]
+
+    async def update_improvement(self, improvement_id: str, **fields: Any) -> Improvement:
+        unknown = fields.keys() - IMPROVEMENT_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement fields: {sorted(unknown)}")
+        item = replace(self.improvements[improvement_id], **fields, updated_at=utcnow())
+        self.improvements[improvement_id] = item
+        self._audit("system", "improvement.updated", improvement_id, {"status": item.status})
+        return item
 
     # --- 대화 / 메시지 ---
 
