@@ -889,6 +889,7 @@ async def run_agent(
                     }
                 )
                 images: list[bytes] = []
+                failed: dict[tuple[str, str, str], set[str]] = {}
                 for nth, call in enumerate(calls):
                     # 한 단계에서 느린 페이지를 여럿 열다가 답할 시간까지 쓰지 않게 한다.
                     late = nth and time_used(clock) >= WRAP_UP_AT
@@ -960,7 +961,10 @@ async def run_agent(
                         screen = result
                     if not (outcome.ok or outcome.denied or outcome.skipped):
                         failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
-                        failures[failure] += 1
+                        # 한꺼번에 부른 길찾기 셋이 같은 출발지를 못 찾은 것은, 까닭을 보고 고칠 기회가 없었으므로 한 번으로 센다.
+                        tried = failed.setdefault(failure, set())
+                        failures[failure] += not tried or call.arguments in tried
+                        tried.add(call.arguments)
                         if failures[failure] >= limits.max_same_failures:
                             blocked[call.name] = outcome.content
                             result["content"] = BLOCKED.format(

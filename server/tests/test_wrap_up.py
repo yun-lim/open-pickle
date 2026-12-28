@@ -173,6 +173,31 @@ def test_one_broken_tool_does_not_end_the_answer(deepseek):  # noqa: F811
     assert "더 쓸 수 없습니다" in sent[1]["messages"][-1]["content"]
 
 
+def test_calls_made_together_fail_once_so_the_model_can_correct_them(deepseek):  # noqa: F811
+    async def route(arguments):
+        if arguments["origin"] == "운정동":
+            raise ToolError("출발지 '운정동' 위치를 찾지 못했습니다")
+        return "51분"
+
+    def ask(origin):
+        calls = [
+            {"index": n, "id": f"call_{n}", "function": {"name": "search", "arguments": json.dumps(call)}}
+            for n, call in enumerate({"origin": origin, "to": to} for to in ("홍천", "가평", "화성", "영종"))
+        ]
+        return sse(
+            {"choices": [{"delta": {"tool_calls": calls}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        )
+
+    replies = [ask("운정동"), ask("파주 운정"), text_reply("표입니다")]
+    answer, offered, _ = run(deepseek, replies, registry(route))
+    assert answer.startswith("표입니다") and offered == [ALL] * 3
+    # 까닭을 보고도 되풀이하면 전처럼 막는다.
+    replies = [ask("운정동")] * 3 + [text_reply("길은 못 찾았습니다")]
+    answer, offered, _ = run(deepseek, replies, registry(route))
+    assert answer.startswith("길은 못 찾았습니다") and offered[-1] == ["read", "screen", "save"]
+
+
 def with_file(made, search=None, seconds=0.0):
     async def create(arguments):
         await takes(seconds)
