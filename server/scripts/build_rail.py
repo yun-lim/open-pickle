@@ -12,6 +12,14 @@
 - express.csv     data.go.kr/data/15122969  국토교통부 수도권 도시철도 급행노선 (정차역을 견줄 때만)
 - stations.xlsx   data.go.kr/data/15013205  전국도시철도역사정보표준데이터
 - korail.zip      mkuran.pl/gtfs/korail.zip  코레일 시각표 (CC BY 4.0, Mikołaj Kuranowski)
+- fare-ktx.xls, fare-itx.xlsx, fare-mugunghwa.xls, fare-cheongchun.xlsx
+                  data.go.kr/data/15052168 (KTX 운임표), 15052169 (열차운임 및 시간표). 두 쪽이 가리키는 코레일
+                  누리집의 '열차운임/시간표'(korail.com/ticket/reserve/train-timeTable)에서 받는다. xls 를
+                  읽으려면 xlrd 가 있어야 한다.
+
+SRT 는 2026-09-01 에 KTX 로 합쳐졌다. 옛 SRT 는 수서를 지나는 KTX 로 들어 있다.
+- 국토교통부 2026-08-31  korea.kr/news/policyNewsView.do?newsId=148970889
+- 코레일 2026-08-05      info.korail.com/info/selectBbsNttView.do?bbsNo=199&key=911&nttNo=27135
 
 다 만든 뒤 check 가 어긋난 곳을 찾으면 까닭을 적고 파일을 쓰지 않는다. 새 자료에서 걸리면 자료를
 열어 까닭을 확인한 뒤 고치거나, 그 노선을 LINES 에서 빼고 NO_TIMES 에 적는다.
@@ -28,6 +36,7 @@ import statistics
 import sys
 import zipfile
 from collections import Counter, defaultdict
+from itertools import combinations
 from pathlib import Path
 
 import openpyxl
@@ -107,6 +116,16 @@ NO_PLACES = {
 KORAIL_LINES = {"경강선", "경의중앙선", "경춘선", "서해선", "수인분당선", "동해선"}
 # 김천구미(KTX)와 김천은 8km 떨어진 다른 역이고, 장항선 판교는 성남 판교와 다른 역이다.
 KORAIL_NAMES = {"김천(구미)": "김천구미", "판교": "판교(서천)"}
+# 기차 종류마다 읽을 운임표와 그 기준일. 운임표에 없는 구간의 요금은 모른다고 답한다.
+FARES = {
+    "KTX": ("fare-ktx.xls", "2026-09-01"), "ITX-청춘": ("fare-cheongchun.xlsx", "2025-04-18"),
+    "ITX": ("fare-itx.xlsx", "2026-09-01"), "새마을": ("fare-itx.xlsx", "2026-09-01"),
+    "무궁화": ("fare-mugunghwa.xls", "2025-09-27"), "누리로": ("fare-mugunghwa.xls", "2025-09-27"),
+}
+# 코레일 보도자료(2026-08-05, 2025-12-15)에 적힌 KTX 어른 일반실 요금. 표를 잘못 읽었는지 견준다.
+PUBLISHED_FARES = {
+    ("서울", "부산"): 54_400, ("용산", "광주송정"): 42_000, ("청량리", "부전"): 55_400, ("청량리", "태화강"): 48_800,
+}
 # 한 열차가 이어 달리는데 자료에서는 번호가 바뀌며 끊긴 역. (앞 역, 다음 역)이 맞을 때만 잇는다.
 LOOPS = {
     ("2호선", "성수"): {("뚝섬", "건대입구"), ("건대입구", "뚝섬")},
@@ -291,7 +310,7 @@ def joins_of(patterns, stations) -> list[list[int]]:
     number = 0
     for (line, _, ids), shapes in patterns.items():
         for shape, runs in shapes.items():
-            for service, start in runs:
+            for service, start, *_ in runs:
                 first, second, before, last = (stations[ids[place]][0] for place in (0, 1, -2, -1))
                 if (line, last) in LOOPS:
                     ends[line, last, service].append((start + shape[-1], before, number))
@@ -534,7 +553,7 @@ def check(data: dict, dropped: Counter, places, folder: Path) -> list[str]:
     for line, _, ids, shapes in patterns:
         if stations[ids[0]][1] == "기차":
             continue
-        for service, count in Counter(service for _, runs in shapes for service, _ in runs).items():
+        for service, count in Counter(run[0] for _, runs in shapes for run in runs).items():
             for day in (DAY, SAT, OFF):
                 if service & day:
                     on[line, day].update({one: count for one in set(ids[:-1])})
@@ -679,6 +698,8 @@ def korail_trains(folder: Path):
         rows.sort(key=lambda row: int(row["stop_sequence"]))
         trains.append((
             kinds[trips[trip]["route_id"]], trips[trip]["service_id"],
+            # ITX-청춘은 자료에만 번호 앞에 S 가 붙어 있다.
+            trips[trip]["trip_short_name"].removeprefix("S"),
             [[names[row["stop_id"]], half_minutes(row["arrival_time"]),
               half_minutes(row["departure_time"])] for row in rows],
         ))
@@ -686,6 +707,92 @@ def korail_trains(folder: Path):
         names[stop]: (float(row["stop_lat"]), float(row["stop_lon"])) for stop, row in stops.items()
     }
     return trains, spots, services, "{:04}-{:02}-{:02}".format(*made[:3])
+
+
+def fare_tables(path: Path) -> list[dict[tuple[str, str], int]]:
+    """운임표의 장마다 두 역 사이의 어른 일반실 운임. 장은 노선과 거치는 역이 다르다."""
+    if path.suffix == ".xls":
+        import xlrd  # 이 파일을 읽을 때만 쓴다.
+
+        sheets = [
+            [sheet.row_values(row) for row in range(sheet.nrows)] for sheet in xlrd.open_workbook(path).sheets()
+        ]
+    else:
+        book = openpyxl.load_workbook(path, read_only=True)
+        sheets = [[list(row) for row in sheet.iter_rows(values_only=True)] for sheet in book.worksheets]
+    tables = []
+    for rows in sheets:
+        # 한 바퀴 도는 노선은 한 장의 왼쪽과 오른쪽에 두 방향이 따로 있다.
+        for column in range(5):
+            table = {}
+            for row in rows:
+                cells = row[column : column + 3]
+                if len(cells) == 3 and isinstance(cells[2], int | float) and cells[2] > 0 and all(
+                    isinstance(cell, str) and cell.strip() for cell in cells[:2]
+                ):
+                    table[fare_name(cells[0]), fare_name(cells[1])] = int(cells[2])
+            if table:
+                tables.append(table)
+    return tables
+
+
+def fare_name(name: str) -> str:
+    name = re.sub(r"\s+", "", name).replace("EXPO", "엑스포")
+    return {"판교(충남)": "판교(서천)", "판교(경기)": "판교"}.get(name, name)
+
+
+def train_fares(folder: Path, patterns, stations) -> dict:
+    """기차가 쓰는 운임표([역, 역, 원])와, 기차 노선(patterns 의 순번)마다 맞는 표."""
+    files = {name: fare_tables(folder / name) for name in {name for name, _ in FARES.values()}}
+    index = {name: number for number, (name, line, *_) in enumerate(stations) if line == "기차"}
+    used: dict[tuple[str, int], int] = {}
+    tables, table_of, found = [], [], Counter()
+    for number, (kind, _, ids) in enumerate(patterns):
+        if stations[ids[0]][1] != "기차":
+            continue
+        file = next(name for start, (name, _) in FARES.items() if kind.startswith(start))
+        pairs = list(combinations([stations[one][0] for one in ids], 2))
+        # 서는 역을 가장 많이 담은 장이 그 열차의 길이다. 한 바퀴 도는 열차는 도는 방향까지 맞아야 한다.
+        # 여러 장이 같으면 비싼 쪽이다. 서대구, 구포, 서대전으로 도는 싼 길의 열차는 그 역에 서기 때문이다.
+        fits = [
+            (
+                sum(pair in sheet or pair[::-1] in sheet for pair in pairs),
+                ids[0] == ids[-1] and sum(pair in sheet for pair in pairs),
+                sum(sheet.get(pair) or sheet.get(pair[::-1]) or 0 for pair in pairs),
+            )
+            for sheet in files[file]
+        ]
+        best = fits.index(max(fits))
+        count = fits[best][0]
+        found[kind, "모든 구간" if count == len(pairs) else "일부 구간" if count else "없음"] += 1
+        if not count:
+            continue
+        if (file, best) not in used:
+            used[file, best] = len(tables)
+            tables.append([
+                [index[a], index[b], won] for (a, b), won in files[file][best].items() if {a, b} <= index.keys()
+            ])
+        table_of.append([number, used[file, best]])
+    print("요금을 맞춘 기차 노선", dict(found))
+    return {"dates": {kind: day for kind, (_, day) in FARES.items()}, "tables": tables, "of": table_of}
+
+
+def wrong_fares(data: dict) -> list[str]:
+    """KTX 인데 요금이 빈 구간과, 코레일이 보도자료에 적은 값과 다른 요금."""
+    stations, table_of = data["stations"], dict(data["fares"]["of"])
+    fares, blank = defaultdict(set), Counter()
+    for number, (kind, _, ids, _) in enumerate(data["patterns"]):
+        if not kind.startswith("KTX"):
+            continue
+        table = {(a, b): won for a, b, won in data["fares"]["tables"][table_of[number]]} if number in table_of else {}
+        for a, b in combinations(ids, 2):
+            won = table.get((a, b)) or table.get((b, a))
+            blank[kind] += won is None
+            fares[frozenset((stations[a][0], stations[b][0]))].add(won)
+    return [f"{kind}: 요금이 빈 구간 {count}개" for kind, count in blank.items() if count] + [
+        f"{a}~{b}: 발표한 요금 {won:,}원이 없음. 찾은 것 {sorted(fares[frozenset((a, b))], key=str)}"
+        for (a, b), won in PUBLISHED_FARES.items() if won not in fares[frozenset((a, b))]
+    ]
 
 
 def main(folder: Path) -> None:
@@ -712,7 +819,7 @@ def main(folder: Path) -> None:
     patterns: dict[tuple, dict] = {}
     seen = set()
 
-    def add(line: str, service, fast, ids: list[int], stops: list[list]) -> None:
+    def add(line: str, service, fast, ids: list[int], stops: list[list], *number: str) -> None:
         start = stops[0][2]
         shape = tuple(value - start for stop in stops for value in stop[1:])[2:-1]
         key = (line, fast, tuple(ids))
@@ -720,7 +827,7 @@ def main(folder: Path) -> None:
             dropped[line, "똑같은 열차"] += 1
             return
         seen.add((key, service, start, shape))
-        patterns.setdefault(key, {}).setdefault(shape, []).append([service, start])
+        patterns.setdefault(key, {}).setdefault(shape, []).append([service, start, *number])
         kept[line] += 1
 
     dates = {f"{number}호선": SEOUL_DATE for number in range(1, 10)}
@@ -748,8 +855,10 @@ def main(folder: Path) -> None:
         add(line, mask, fast, ids, stops)
 
     trains, spots, services, korail_date = korail_trains(folder)
+    # 두 대를 이어 달리는 열차는 번호가 둘(21과 9021)이고, 표에 적는 작은 번호를 남긴다.
+    trains.sort(key=lambda train: int(train[2]))
     order = {name: 8 + index for index, name in enumerate(sorted(services, key=int))}
-    for kind, service, stops in trains:
+    for kind, service, number, stops in trains:
         stops = clean(stops, 480)
         if isinstance(stops, str):
             dropped[kind, stops] += 1
@@ -762,7 +871,7 @@ def main(folder: Path) -> None:
                 spot = spots[stop[0]]
                 stations.append([stop[0], "기차", round(spot[0], 5), round(spot[1], 5)])
             ids.append(nodes[key])
-        add(kind, order[service], False, ids, stops)
+        add(kind, order[service], False, ids, stops, number)
 
     walks = {}
     for row in rows_of(folder / "transfer.csv")[1:]:
@@ -799,6 +908,7 @@ def main(folder: Path) -> None:
         "services": {str(order[name]): rule for name, rule in services.items()},
         "walks": [[*pair, seconds] for pair, seconds in sorted(walks.items())],
         "joins": joins_of(patterns, stations),
+        "fares": train_fares(folder, patterns, stations),
         "patterns": [
             [line, int(fast), list(ids), [[list(shape), runs] for shape, runs in shapes.items()]]
             for (line, fast, ids), shapes in patterns.items()
@@ -808,7 +918,7 @@ def main(folder: Path) -> None:
     print("넣은 열차", sum(kept.values()), dict(kept))
     print("버린 열차", dict(dropped))
     print("좌표를 못 찾은 역", dict(unknown))
-    if wrong := check(data, dropped, places, folder):
+    if wrong := check(data, dropped, places, folder) + wrong_fares(data):
         print("\n".join(["", "어긋난 곳이 있어 파일을 쓰지 않음:", *wrong]))
         raise SystemExit(1)
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()

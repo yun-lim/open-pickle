@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 
 /** Google 계정 연결 시트. 동의는 브라우저에서 하고, 앱으로 돌아오면 상태를 다시 읽는다. */
 @Composable
-internal fun GoogleSheet(client: ConnectorClient, onDismiss: () -> Unit) {
+internal fun GoogleSheet(client: ConnectorClient, onBack: () -> Unit, onDismiss: () -> Unit) {
     var generation by remember(client) { mutableIntStateOf(0) }
     var state by remember(client) { mutableStateOf<ConnectorState?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -95,6 +95,7 @@ internal fun GoogleSheet(client: ConnectorClient, onDismiss: () -> Unit) {
     val canConnect = google != null && google.configured && (!google.connected || google.missingScopes.isNotEmpty())
     OpenPickleSheet(
         onDismiss = onDismiss,
+        onBack = onBack,
         dismissible = !busy,
         actions = { close ->
             SecondaryButton("닫기", close, Modifier.weight(1f), enabled = !busy)

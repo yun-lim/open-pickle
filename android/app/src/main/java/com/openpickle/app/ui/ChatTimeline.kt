@@ -73,7 +73,7 @@ internal fun applyDelta(
     val more = known.copy(text = known.text + delta, createdAt = null, live = known.live?.type())
     if (known.writing) return held.map { if (it.id == messageId) more else it }
     // 연결이 끊겨 멈춘 것으로 본 답이 이어서 오면 다시 쓰는 중인 답이다.
-    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing }
+    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing && it.createdAt == null }
     return others + more + waiting
 }
 
@@ -149,7 +149,7 @@ private fun ChatBubble.landedAs(saved: ChatBubble): Boolean =
         (sentAfter == null || saved.createdAt == null || saved.createdAt > sentAfter)
 
 /** 툴·시스템 메시지와, 글도 파일도 없는 메시지는 채팅에 그리지 않는다. */
-private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
+internal fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
     .filter { it.role == "user" || it.role == "assistant" }
     .filter { it.text.isNotBlank() || it.attachments.isNotEmpty() }
     .map {
@@ -175,8 +175,16 @@ internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean 
 }
 
 /**
+ * 서버에 글이 하나도 없다. 전에 읽은 글이 있으면 그사이 대화를 모두 지운 것이라, 읽기 시작한 때([readUntil])까지의 글을 버린다.
+ * 아직 저장되지 않은 글과 읽는 사이 온 글은 남긴다. 맡긴 일의 줄은 글이 아니라 하고 있는 일이라 남긴다.
+ */
+internal fun dropDeleted(bubbles: List<ChatBubble>, readUntil: Instant?): List<ChatBubble> =
+    bubbles.filter { readUntil == null || it.live?.job != null || it.createdAt == null || it.createdAt > readUntil }
+
+/**
  * 최근 서버 기록(오래된 순)을 말풍선에 합친다. 이미 읽은 앞의 글은 남기고, 아직 서버에 없는 말풍선(쓰는 중인 답,
  * 보내지 못한 글)은 뒤에 남긴다. [gap] 이면 앞의 글을 버리고 이 기록부터 다시 이어 읽는다.
+ * 맡긴 일의 줄은 맡긴 때의 자리에 있으므로 앞에 있어도 남긴다.
  * - 같은 id 는 서버 문장을 정본으로 삼는다(`chat.completed` 이후의 전체 문장 등).
  * - 서버가 발급한 id 를 아직 모르는 낙관적 사용자 말풍선(`u-N`)은 같은 역할·같은 문장의 서버 메시지 한 건과 한 번만 짝지어
  *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등). 붙인 파일도 같아야 하고, 보내기 전에
@@ -218,17 +226,18 @@ internal fun mergeServerHistory(
     }
     val from = if (gap) server.firstOrNull()?.let { serverTime(it.createdAt) } else null
     val (saved, unsaved) = remainingLocal.partition { it.createdAt != null }
-    val kept = saved.filter { from == null || it.createdAt!! >= from }
+    val kept = saved.filter { from == null || it.live?.job != null || it.createdAt!! >= from }
     return HistoryMerge(
         bubbles = (fromServer + kept).sortedBy { it.createdAt } + unsaved,
         confirmedLocalIds = confirmed,
     )
 }
 
-/** 앞의 서버 기록을 지금 보이는 글 앞에 붙인다. */
+/** 앞의 서버 기록을 지금 보이는 글 앞에 붙인다. 맨 위에 있던 맡긴 일은 그보다 앞에서 맡긴 것일 수 있어 제자리에 다시 둔다. */
 internal fun prependHistory(bubbles: List<ChatBubble>, older: List<ChatMessageDto>): List<ChatBubble> {
     val known = bubbles.mapTo(HashSet()) { it.id }
-    return older.toBubbles().filter { it.id !in known } + bubbles
+    val jobs = bubbles.takeWhile { it.live?.job != null }
+    return jobs.fold(older.toBubbles().filter { it.id !in known }, ::addBubble) + bubbles.drop(jobs.size)
 }
 
 /** 채팅 목록의 한 줄. */
@@ -239,27 +248,38 @@ internal sealed interface ChatRow {
     data class Message(val bubble: ChatBubble) : ChatRow {
         override val key get() = bubble.rowKey
     }
+
+    /** 찾은 옛 글과 최근 글 사이의 아직 읽지 않은 곳. */
+    data object Skipped : ChatRow {
+        override val key = "skipped"
+    }
 }
 
 internal const val CHAT_KEY = "chat:"
+internal const val DAY_KEY = "day:"
 
 /** 목록에서 이 글의 줄. 기다리던 말풍선이 답이 되어도 같은 줄이다. */
 internal val ChatBubble.rowKey: String get() = "$CHAT_KEY${slot ?: id}"
 
-/** 날짜가 바뀌는 곳마다 날짜 줄을 넣는다. 아직 저장되지 않은 글에는 날짜가 없다. */
+/** 날짜가 바뀌는 곳마다 날짜 줄을 넣는다. 아직 저장되지 않은 글에는 날짜가 없다. [skippedAfter] 는 [SkippedHistory.after] 다. */
 internal fun chatRows(
     bubbles: List<ChatBubble>,
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
+    skippedAfter: String? = null,
 ): List<ChatRow> = buildList {
     var day: LocalDate? = null
     for (bubble in bubbles) {
         val next = bubble.createdAt?.atZone(zone)?.toLocalDate()
         if (next != null && next != day) {
-            add(ChatRow.Day("day:${bubble.id}", dayLabel(next, today)))
+            add(ChatRow.Day("$DAY_KEY${bubble.id}", dayLabel(next, today)))
             day = next
         }
         add(ChatRow.Message(bubble))
+        if (bubble.id == skippedAfter) {
+            add(ChatRow.Skipped)
+            day = null
+        }
     }
 }
 

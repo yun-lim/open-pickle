@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -89,8 +90,12 @@ class Job:
     question: str = ""
     # 모델 없이 결과나 승인을 기다리기만 하는 일이면 할 것. 끝난 뒤 모델이 할 일이 남았으면 instructions 에 적는다.
     work: Callable[[Job], Awaitable[None]] | None = None
-    # 취소하면 함께 알릴 것
-    if_canceled: str = ""
+    # 취소해도 드는 돈
+    still_costs: str = ""
+    # 사용자가 멈추라고 했다. 하던 일의 결과가 나오면 끝난다.
+    stopping: bool = False
+    # 취소하며 닫은 승인 카드의 글
+    closed_card: str = ""
 
     @property
     def prompt(self) -> str:
@@ -136,12 +141,16 @@ class Job:
         return f"{JOB_RECORD}: {json.dumps(page, ensure_ascii=False)}"
 
 
-def job_report(title: str, body: str, *, failure: str = "", question: str = "") -> str:
+def job_report(
+    title: str, body: str, *, failure: str = "", question: str = "", stopped: bool = False
+) -> str:
     """대화에 남길 결과. 다른 이야기를 하는 중에도 무엇의 결과인지 알 수 있게 제목을 붙인다."""
     if failure:
         head, first = "맡기신 일을 끝내지 못했습니다", failure
     elif question:
         head, first = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다", question
+    elif stopped:
+        head, first = "맡기신 일을 멈췄습니다", ""
     else:
         head, first = "맡기신 일을 마쳤습니다", ""
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
@@ -194,6 +203,9 @@ class BackgroundJobs:
             self.step_aside(job)
             self._jobs.pop(job.id, None)
 
+    def get(self, job_id: str) -> Job | None:
+        return self._jobs.get(job_id)
+
     async def take_turn(self, job: Job) -> None:
         """함께 실행할 자리가 날 때까지 기다린다. 이미 있으면 그대로 간다."""
         job.aside = False
@@ -234,21 +246,21 @@ class BackgroundJobs:
         work: Callable[[Job], Awaitable[None]],
         *,
         doing: str,
-        if_canceled: str = "",
+        still_costs: str = "",
     ) -> Job:
         """지금 대화에서 부탁받은, 모델이 필요 없는 일을 시작한다. 차례를 기다리지 않고 보기와 취소는 같다."""
         origin = job_origin.get()
         if origin is None:
             raise ToolError("여기서는 일을 따로 맡길 수 없습니다")
-        return await self._add(title, origin, work=work, doing=doing, if_canceled=if_canceled)
+        return await self._add(title, origin, work=work, doing=doing, still_costs=still_costs)
 
     def resume(
-        self, task: s.Task, work: Callable[[Job], Awaitable[None]], *, doing: str, if_canceled: str
+        self, task: s.Task, work: Callable[[Job], Awaitable[None]], *, doing: str, still_costs: str
     ) -> Job:
         """태스크가 이미 있는, 모델이 필요 없는 일을 한다. 서버가 다시 시작하기 전에 하던 것과 남은 승인 카드이다."""
         origin = JobOrigin(task.conversation_id or "", "", KnownAddresses())
         job = Job(
-            task.id, task.title or "", "", origin, work=work, doing=doing, if_canceled=if_canceled
+            task.id, task.title or "", "", origin, work=work, doing=doing, still_costs=still_costs
         )
         self._jobs[job.id] = job
         job.run = self._spawn(self._run(job))
@@ -291,34 +303,52 @@ class BackgroundJobs:
             raise ToolError("하고 있는 일 중에 그런 id 가 없습니다. list_background_jobs 로 확인하세요")
         if job.busy.locked():
             raise ToolError("승인받은 일을 실행하거나 결과를 정리하는 중이라 지금은 멈출 수 없습니다")
+        if not await self.stop(job):
+            raise ToolError("이미 끝났습니다. 결과는 맡긴 대화에 있습니다")
+        costs = job.still_costs and f"{job.still_costs}은 취소해도 든다고 짧게 함께 알리세요."
+        done = await executed_before(self._store, job.id)
+        card = job.closed_card
+        again = f"고쳐서 다시 할 것이면 고칠 것만 바꾸고 나머지는 이 글 그대로 부르세요. {card}" if card else ""
+        return "\n".join(filter(None, [f"취소했습니다: {job.title}", costs, done, again]))
+
+    async def stop(self, job: Job) -> bool:
+        """승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춘다. 그사이 끝났으면 False."""
+        job.stopping = True
         async with job.busy:
             task = await self._store.get_task(job.id)
             if task is None or task.status in FINISHED:
-                raise ToolError("이미 끝났습니다. 결과는 맡긴 대화에 있습니다")
-            card = ""
+                return False
             if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
-                await self._withdraw(task.approval_id)
-                card = card_note(await self._store.get_approval(task.approval_id))
+                try:
+                    await self._withdraw(job, task.approval_id)
+                except ToolError:
+                    job.stopping = False
+                    raise
             job.run.cancel()
             await asyncio.wait({job.run})
+            # 멈추는 사이에 띄운 카드도 닫는다. 남으면 몇 시간 뒤까지 누를 수 있다.
+            for approval in await self._store.list_approvals(s.ApprovalStatus.PENDING):
+                if approval.task_id == job.id:
+                    with suppress(ToolError):
+                        await self._withdraw(job, approval.id)
             task = await self._store.update_task(
                 job.id, status=s.TaskStatus.CANCELED, error="사용자가 취소했습니다"
             )
         await self._publish("task.updated", {"task": task.model_dump(mode="json")})
-        done = await executed_before(self._store, job.id)
-        again = f"고쳐서 다시 할 것이면 고칠 것만 바꾸고 나머지는 이 글 그대로 부르세요. {card}" if card else ""
-        return "\n".join(filter(None, [f"취소했습니다: {job.title}", job.if_canceled, done, again]))
+        return True
 
-    async def _withdraw(self, approval_id: str) -> None:
+    async def _withdraw(self, job: Job, approval_id: str) -> None:
         """기다리던 승인 카드를 닫는다. 나중에 눌러도 실행되지 않는다."""
         try:
             approval = await self._store.decide_approval(
                 approval_id, "reject", "맡긴 일을 취소했습니다"
             )
         except ApprovalExpired:
+            job.closed_card = card_note(await self._store.get_approval(approval_id))
             return
         except ApprovalAlreadyDecided:
             raise ToolError("방금 사용자가 승인 요청에 답했습니다. 잠시 뒤 다시 확인하세요") from None
+        job.closed_card = card_note(approval)
         await self._publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
 
     def tools(self) -> list[Tool]:

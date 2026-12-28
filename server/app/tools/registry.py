@@ -123,7 +123,7 @@ class ToolOutcome:
     denied: bool = False
     # 그중 카드를 남겨 둔 것. 나중에 승인하면 이 답과 따로 한다.
     waiting: bool = False
-    # 그중 앞서 남긴 카드가 있어 카드도 띄우지 않은 것. 띄웠으면 카드에 적었을 글이다.
+    # 그중 카드도 띄우지 않은 것. 띄웠으면 카드에 적었을 글과 띄우지 않은 까닭이다.
     unasked: str = ""
     # 읽기만 한 것이 아니라 무언가를 바꾸거나 만들었다. ok 가 아니면 하다가 멈춰 바꿨는지 알 수 없다.
     changed: bool = False
@@ -266,12 +266,14 @@ def build_default_registry(
     # 날씨·장소·계산 툴은 레지스트리를 만들 때 들여와, 다른 툴 모듈과 import 블록이 부딪히지 않게 한다.
     from .calculator import build_calculator_tool
     from .places import build_places_tools
+    from .trains import build_train_tool
     from .weather import build_weather_tool
 
     return ToolRegistry(
         [
             build_weather_tool(),
             *build_places_tools(),
+            build_train_tool(),
             Tool(
                 spec=ToolSpec(
                     name="get_current_time",

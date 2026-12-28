@@ -114,6 +114,12 @@ CREATE TABLE IF NOT EXISTS vault_items (
     created_at  TIMESTAMPTZ NOT NULL
 );
 
+-- 로그인 카드로 저장한 화면의 호스트. vault_items 에 칸을 더하면 옛 서버로 되돌렸을 때 볼트를 읽지 못해 따로 둔다.
+CREATE TABLE IF NOT EXISTS vault_login_hosts (
+    item_id  TEXT PRIMARY KEY REFERENCES vault_items(id) ON DELETE CASCADE,
+    host     TEXT NOT NULL
+);
+
 -- 외부 서비스 연결 (ciphertext 는 볼트 키에서 만든 키로 암호화한 갱신 토큰)
 CREATE TABLE IF NOT EXISTS connections (
     name          TEXT PRIMARY KEY,
