@@ -54,10 +54,18 @@ RULES_GUIDE = (
 )
 DROPPED_HEADER = "[이제 지키지 않는 규칙]"
 DROPPED_GUIDE = (
-    "위는 사용자가 정했다가 끄거나 지우거나 고친 규칙이다. 그 말이 앞선 대화에 남아 있고 앞선 답이 그렇게 되어 있어도, 이번 답부터는 "
-    "그렇게 쓰지 않고 그 규칙이 없던 것처럼 답한다. 지금 켜져 있는 규칙이나 바로 다음 메시지가 그렇게 해 달라고 하면 그것을 따른다. "
-    "이 일을 먼저 꺼내지 않는다."
+    "위는 사용자가 정했다가 끄거나 지운 규칙이다. 그 말이 앞선 대화에 남아 있고 앞선 답이 그렇게 되어 있어도, 이번 답부터는 따라 하지 "
+    "말고 그 규칙을 정한 적이 없는 것처럼 원래 하던 대로 답한다. 반대로 하라는 뜻이 아니다. 켜져 있는 규칙이 따로 정하지 않으면 존댓말로 "
+    "답한다. 지금 켜져 있는 규칙이나 바로 다음 메시지가 그렇게 해 달라고 하면 그것을 따른다. 이 일을 먼저 꺼내지 않는다."
 )
+REWORDED_HEADER = "[고친 규칙]"
+REWORDED_GUIDE = (
+    "앞선 답은 고치기 전의 규칙으로 쓴 것이다. 이번 답부터 '지금'에 적힌 대로 꼭 지키고, '전'에만 있던 것은 하지 않는다. 이 일을 먼저 "
+    "꺼내지 않는다."
+)
+# 존댓말은 규칙이 없을 때의 말투이다. 존댓말 규칙을 이제 지키지 않는다고 알리면 모델이 반말을 한다.
+_POLITE = r"(?:존댓말|높임말|존대)"
+_IS_POLITE = re.compile(rf"{_POLITE}(?!\S*\s(?:\S+\s)?(?:말고|\S*않|마(?![가-힣])|마[라세]|금지|안(?=\s)))")
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -75,7 +83,7 @@ STAYS_OFF = (
     "켜지 않았습니다. 되돌린 규칙은 바꾸기 전에도 꺼져 있었고, 사용자는 켜 달라고 하지 않았습니다. 되돌렸고 지금은 꺼져 있다고 "
     "알린 뒤, 켤지 물어보세요"
 )
-_TURN_ON = re.compile(r"켜|켠|켤|켰|적용|지켜|\bon\b|enable", re.IGNORECASE)
+_TURN_ON = re.compile(r"켜|켠|켤|켰|적용|지켜|지키[게도자]|활성|다시\s?(?:써|쓰|사용)|\bon\b|enable", re.IGNORECASE)
 CHANGED_MEANWHILE = "승인을 기다리는 동안 규칙이 바뀌어 하지 않았습니다. 규칙을 다시 확인하고 요청하세요"
 _APPROVAL = re.compile(
     r"(?:승인|허락|허가|컨펌)\S*(?:\s+\S+){0,2}?\s*(?:없이|생략|건너|묻지|물어보지|받지|필요\s*없|자동|말고|하지\s*마|띄우지|안\s*(?:묻|물|받|띄))"
@@ -217,10 +225,23 @@ def rule_block(rules: Iterable[s.Rule]) -> str:
     return "\n".join([RULES_HEADER, *lines, RULES_FOOTER, RULES_GUIDE])
 
 
-def dropped_block(ended: Iterable[s.Rule]) -> str:
-    """더는 지키지 않는 규칙. 시스템 프롬프트에 두면 모델이 그 뒤의 앞선 답을 따라 하므로, 앞선 대화와 이번 메시지 사이에 둔다."""
-    lines = [f"- {_one_line(rule.instruction)}" for rule in ended]
-    return "\n".join([DROPPED_HEADER, *lines, DROPPED_GUIDE]) if lines else ""
+def dropped_block(rules: Iterable[s.Rule], ended: Iterable[s.Rule]) -> str:
+    """더는 지키지 않는 규칙. 시스템 프롬프트에 두면 모델이 그 뒤의 앞선 답을 따라 하므로, 앞선 대화와 이번 메시지 사이에 둔다.
+
+    고친 규칙의 옛 글을 지키지 말라고만 하면 비슷한 새 글까지 지키지 않으므로, 무엇으로 고쳤는지 함께 적는다.
+    """
+    now = {rule.id: rule for rule in rules if rule.enabled}
+    ended = [*ended]
+    block = []
+    if reworded := [
+        f"- 전: {_one_line(rule.instruction)} → 지금: {_one_line(now[rule.id].instruction)}" for rule in ended if rule.id in now
+    ]:
+        block += [REWORDED_HEADER, *reworded, REWORDED_GUIDE]
+    if dropped := [
+        f"- {_one_line(rule.instruction)}" for rule in ended if rule.id not in now and not _IS_POLITE.search(rule.instruction)
+    ]:
+        block += [DROPPED_HEADER, *dropped, DROPPED_GUIDE]
+    return "\n".join(block)
 
 
 def _one_line(text: str) -> str:

@@ -26,6 +26,8 @@ from app.tools.rules import (
     JUDGE_PROMPT,
     MAX_ENABLED,
     MAX_TOTAL_CHARS,
+    REWORDED_GUIDE,
+    REWORDED_HEADER,
     STAYS_OFF,
     TYPED_MAX_CHARS,
     rule_block,
@@ -612,18 +614,17 @@ def test_the_last_change_can_be_undone(client, step):
 
 def told_ended(request):
     """이제 지키지 않는다고 모델에 알린 규칙들."""
-    blocks = [m["content"] for m in request["messages"][-2:-1] if m["role"] == "system"]
-    lines = [line for block in blocks if block.startswith(DROPPED_HEADER) for line in block.splitlines()]
-    assert not lines or lines[-1] == DROPPED_GUIDE
-    return [line.removeprefix("- ") for line in lines[1:-1]]
+    message = request["messages"][-2]
+    block = message["content"].partition(f"{DROPPED_HEADER}\n")[2] if message["role"] == "system" else ""
+    assert not block or block.endswith(DROPPED_GUIDE)
+    return [line.removeprefix("- ") for line in block.splitlines()[:-1]]
 
 
-@pytest.mark.parametrize("step", ["off", "delete", "edit", "off then delete", "chat"])
+@pytest.mark.parametrize("step", ["off", "delete", "off then delete", "chat"])
 def test_a_rule_that_ended_is_not_followed_from_what_was_said_before(deepseek, step):  # noqa: F811
     """대화에 남은 "앞으로 답 끝에 한 줄 요약을 붙여 줘" 를 모델이 직접 따르지 않게 한다."""
-    other = "두 줄로 요약한다"
-    said = {"chat": [change("undo"), text_reply("취소했어요")], "edit": [judged()]}
-    client, sent = deepseek([save(), judged(), text_reply("네"), *said.get(step, []), text_reply("네")])
+    said = [change("undo"), text_reply("취소했어요")] if step == "chat" else []
+    client, sent = deepseek([save(), judged(), text_reply("네"), *said, text_reply("네")])
     ask(client, SAID)
     [rule] = rules(client)
     url = f"{URL}/{rule['id']}"
@@ -631,17 +632,56 @@ def test_a_rule_that_ended_is_not_followed_from_what_was_said_before(deepseek, s
         client.patch(url, json={"enabled": False})
     if step.endswith("delete"):
         client.delete(url)
-    if step == "edit":
-        client.patch(url, json={"instruction": other})
     if step == "chat":
         ask(client, "방금 그 규칙 취소해")
     ask(client, "1미터는 몇 센티미터야?")
     assert told_ended(sent[-1]) == [RULE] and SAID in str(sent[-1]["messages"][1])
-    assert (RULES_HEADER in system(sent[-1])) == (step == "edit")
+    assert RULES_HEADER not in system(sent[-1])
     if step == "off":
         client.patch(url, json={"enabled": True})
         ask(client, "하루는 몇 시간이야?")
         assert not told_ended(sent[-1]) and RULES_HEADER in system(sent[-1]), "다시 켜면 다시 지킨다"
+
+
+def test_a_reworded_rule_is_told_with_what_it_became(deepseek):  # noqa: F811
+    """옛 글을 지키지 말라고만 하면 비슷한 새 글까지 지키지 않는다."""
+    client, sent = deepseek([save(), judged(), text_reply("네"), judged(), text_reply("네"), judged(), text_reply("네")])
+    ask(client, SAID)
+    [rule] = rules(client)
+    url, bold, first = f"{URL}/{rule['id']}", f"{RULE}. 굵은 글씨로 쓴다", "답 첫머리에 결론을 적는다"
+    client.patch(url, json={"instruction": bold})
+    ask(client, "1미터는 몇 센티미터야?")
+    told = sent[-1]["messages"][-2]["content"]
+    assert told == f"{REWORDED_HEADER}\n- 전: {RULE} → 지금: {bold}\n{REWORDED_GUIDE}" and bold in system(sent[-1])
+
+    client.patch(url, json={"instruction": first})
+    ask(client, "하루는 몇 시간이야?")
+    told = sent[-1]["messages"][-2]["content"]
+    assert f"- 전: {bold} → 지금: {first}\n- 전: {RULE} → 지금: {first}\n" in told and not told_ended(sent[-1])
+    client.patch(url, json={"enabled": False})
+    ask(client, "일주일은 며칠이야?")
+    assert told_ended(sent[-1]) == [first, bold, RULE] and REWORDED_HEADER not in str(sent[-1]), "끄면 고친 규칙이 아니다"
+
+
+@pytest.mark.parametrize(
+    ("instruction", "told"),
+    [
+        ("존댓말로 답한다", False),
+        ("늘 존댓말을 쓰고 이모지는 쓰지 않는다", False),
+        ("존댓말로 답하지 않는다", True),
+        ("존댓말 말고 반말로 답한다", True),
+        ("반말로 답한다", True),
+        ("이모지를 쓰지 않는다", True),
+    ],
+)
+def test_turning_off_polite_words_does_not_ask_for_casual_ones(deepseek, instruction, told):  # noqa: F811
+    """존댓말은 규칙이 없을 때의 말투라 끈 뒤에도 그대로 둔다."""
+    client, sent = deepseek([text_reply("네")])
+    ask(client, "안녕")
+    [rule] = make(client, instruction)
+    client.patch(f"{URL}/{rule}", json={"enabled": False})
+    ask(client, "뭐 해?")
+    assert told_ended(sent[-1]) == ([instruction] if told else [])
 
 
 def test_a_rule_that_ended_before_the_talk_is_not_brought_up(deepseek):  # noqa: F811
@@ -684,7 +724,7 @@ def test_undoing_a_delete_tells_whether_the_rule_is_on(deepseek, enabled, state)
     assert [r["enabled"] for r in rules(client)] == [enabled]
 
 
-@pytest.mark.parametrize(("said", "enabled"), [("방금 지운 규칙 되돌려 줘", False), ("방금 지운 규칙 되돌려서 켜 줘", True)])
+@pytest.mark.parametrize(("said", "enabled"), [("방금 지운 규칙 되돌려 줘", False), ("방금 지운 규칙 되돌려서 켜 줘", True), ("방금 지운 규칙 살려서 다시 써 줘", True)])
 def test_a_rule_that_came_back_off_is_not_turned_on_unasked(deepseek, said, enabled):  # noqa: F811
     ids = []
 
