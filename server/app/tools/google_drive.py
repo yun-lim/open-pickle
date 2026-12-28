@@ -187,7 +187,10 @@ class GoogleDrive:
         if more:
             result["more"] = "이것이 전부가 아니다. 맞는 파일이 더 있으니, 찾는 것이 없으면 낱말을 더해 좁혀 다시 찾는다"
         if not shown:
-            result["note"] = "찾은 파일이 없습니다. 낱말을 줄이거나 다른 말로 찾으세요"
+            result["note"] = (
+                "찾은 파일이 없습니다. 낱말을 줄이거나 다른 말로 찾으세요. 이름이 IMG_1234.jpg 같은 사진이나 스캔본은 있어도 "
+                "나오지 않을 수 있으니, 끝내 못 찾으면 없다고 하지 말고 찾지 못했다고 답하세요"
+            )
         return json.dumps(result, ensure_ascii=False)
 
     # --- 받기 ---
