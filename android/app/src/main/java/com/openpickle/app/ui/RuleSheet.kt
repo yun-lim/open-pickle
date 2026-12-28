@@ -162,7 +162,8 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
         } else {
             SheetTitle("규칙 고치기")
             Text(
-                "비서가 다음 답부터 이대로 합니다. 저장할 때 지킬 수 있는 규칙인지 확인하느라 20초쯤 걸릴 수 있습니다.",
+                (if (current.rule.enabled) "비서가 다음 답부터 이대로 합니다." else "꺼 둔 규칙입니다. 켜야 비서가 이대로 합니다.") +
+                    " 저장할 때 지킬 수 있는 규칙인지 확인하느라 20초쯤 걸릴 수 있습니다.",
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

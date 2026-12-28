@@ -154,6 +154,19 @@ class RuleSheetTest {
     }
 
     @Test
+    fun `꺼 둔 규칙을 고칠 때는 켜야 지킨다고 알린다`() {
+        open()
+        waitFor("존댓말로 답하기")
+        press("존댓말로 답하기")
+        waitFor("꺼 둔 규칙입니다. 켜야 비서가 이대로 합니다.")
+        assertEquals(false, has("비서가 다음 답부터 이대로 합니다."))
+        press("취소")
+        waitFor("답은 세 줄 안으로")
+        press("답은 세 줄 안으로")
+        waitFor("비서가 다음 답부터 이대로 합니다.")
+    }
+
+    @Test
     fun `지우기는 한 번 더 물은 뒤에만 지우고, 다 지우면 규칙이 생기는 길을 알린다`() {
         saved.removeAt(1)
         open()
