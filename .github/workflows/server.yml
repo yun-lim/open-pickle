@@ -66,7 +66,7 @@ jobs:
         run: |
           ./deploy/oci/install.sh
           cp deploy/oci/.env /tmp/first.env
-          ./deploy/oci/install.sh
+          sudo ./deploy/oci/install.sh
           cmp /tmp/first.env deploy/oci/.env
           token=$(sed -n 's/^OPEN_PICKLE_API_TOKEN=//p' deploy/oci/.env)
           api=http://127.0.0.1:8010
@@ -88,6 +88,82 @@ jobs:
           docker compose restart api && sleep 5
           curl -fsS --retry 10 --retry-all-errors $api/api/v1/tasks/$task \
             -H "Authorization: Bearer $token" | jq -e '.status == "completed"'
+      - name: Back up as cron does and restore into another database
+        working-directory: deploy/oci
+        run: |
+          cron=/etc/cron.d/open-pickle-backup
+          # install.sh 가 건 것은 다시 돌려도, 꺼 두어도 그대로다.
+          sudo cp $cron /tmp/first.cron
+          sudo ./daily-backup.sh && cmp /tmp/first.cron $cron
+          sudo sed -i 's/^[0-9]/# &/' $cron
+          sudo ./daily-backup.sh && test "$(grep -c '^[0-9]' $cron)" = 0
+          # 손으로 건 것이 있으면 겹치지 않는다.
+          sudo rm $cron
+          echo "0 4 * * * $PWD/backup.sh" | sudo crontab -
+          sudo ./daily-backup.sh && test ! -e $cron
+          sudo crontab -r
+          sudo ./daily-backup.sh && cmp /tmp/first.cron $cron
+
+          # cron 이 root 로 돌리는 파일은 root 만 고칠 수 있고, 다시 설치하면 새것이 된다.
+          lib=$(dirname "$(grep '^[0-9]' $cron | grep -oE '/[^ ]+/backup\.sh')")
+          test "$(stat -c '%U:%G %a' $lib $lib/{backup,restore}.sh | sort -u)" = "root:root 755"
+          echo '# old' | sudo tee -a $lib/{backup,restore}.sh >/dev/null
+          sudo ./daily-backup.sh
+          for script in backup.sh restore.sh; do cmp $lib/$script $script; done
+
+          run_cron() { sudo env -i PATH=/usr/bin:/bin bash -c "$(sed -n 's/^[0-9].* root //p' $cron)"; }
+          run_cron || { sudo cat /var/log/open-pickle-backup.log; exit 1; }
+          sudo cat /var/log/open-pickle-backup.log | tee /tmp/backup.log
+          test "$(grep -c '일치$' /tmp/backup.log)" = 4
+          grep -qE '^ +messages +[1-9]' /tmp/backup.log
+
+          psql() { docker compose exec -T postgres psql -U openpickle -X -At -v ON_ERROR_STOP=1 "$@"; }
+          # 디스크가 모자라면 만들다 만 파일을 남기지 않고, 지난 백업을 지우지 않는다. 지난 검증이 남긴 임시 DB 는 그래도 지운다.
+          mkdir /tmp/small && sudo mount -t tmpfs -o size=1m tmpfs /tmp/small
+          sudo touch -d '30 days ago' /tmp/small/old.dump
+          psql -d postgres -c 'CREATE DATABASE openpickle_restore_check'
+          if sudo BACKUP_DIR=/tmp/small ./backup.sh; then exit 1; fi
+          test "$(sudo ls /tmp/small)" = old.dump
+          test "$(psql -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'openpickle_restore_check'")" = 0
+
+          # 복원되지 않는 날이 이어지면 검증한 백업은 그대로 두고, 검증하지 못한 것은 새것 하나만 남겨 쌓이지 않는다.
+          backups=/root/open-pickle-backups
+          talk=$(sudo ls $backups)
+          psql -d openpickle <<'SQL'
+          CREATE TABLE words (word text); INSERT INTO words VALUES ('a');
+          CREATE FUNCTION first_word(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT word FROM words';
+          CREATE TABLE notes (note text); INSERT INTO notes VALUES ('a'); CREATE INDEX ON notes (first_word(note));
+          SQL
+          sudo touch -d '30 days ago' "$backups/$talk"
+          unverified() { sudo find $backups -name '*.dump.unverified' -printf '%f\n'; }
+          if sudo KEEP_LAST=1 ./backup.sh; then exit 1; fi
+          first=$(unverified) && test -n "$first" && sleep 1
+          if sudo KEEP_LAST=1 ./backup.sh; then exit 1; fi
+          test "$(unverified | wc -l)" = 1 && test "$(unverified)" != "$first"
+          test "$(sudo find $backups -name '*.dump' -printf '%f\n')" = "$talk"
+
+          # DB 를 잃고 다시 설치한 날, 빈 DB 의 백업이 대화가 든 하나뿐인 백업을 지우지 않는다.
+          docker compose down -v && sudo ./install.sh
+          test "$(psql -d openpickle -c 'SELECT count(*) FROM messages')" = 0
+          run_cron
+          sudo test -e "$backups/$talk"
+          sudo docker compose exec -T postgres pg_restore -f - -a -t messages < <(sudo cat "$backups/$talk") | grep -q 안녕
+          # 새 백업이 충분히 쌓이면 보관 기간이 지난 것을 지운다.
+          sudo KEEP_LAST=1 ./backup.sh
+          if sudo test -e "$backups/$talk"; then exit 1; fi
+
+          # 되돌리려고 api 를 멈추기를 기다리다 끊겨도 api 는 다시 켜져 있다.
+          api=$(docker compose ps -q api)
+          docker kill -s STOP $api
+          # sudo 까지 끊으면 그 뒤의 글이 기록에 남지 않으므로 스크립트만 끊는다.
+          sudo bash -c 'echo $$ > /tmp/restore.pid; exec ./restore.sh --apply --yes "$1"' _ \
+            "$(sudo find $backups -name '*.dump' | head -1)" > /tmp/restore.log 2>&1 &
+          timeout 60 sh -c 'until grep -q 멈춥니다 /tmp/restore.log; do sleep 0.2; done'
+          sleep 2 && sudo kill -TERM "$(cat /tmp/restore.pid)" && sleep 5 && docker kill -s CONT $api
+          if wait $!; then exit 1; fi
+          cat /tmp/restore.log
+          grep -q '답하는 것을 확인했습니다' /tmp/restore.log
+          sleep 5 && curl -fsS http://127.0.0.1:8010/health
       - name: Read a page through the isolated browser
         working-directory: deploy/oci
         run: |

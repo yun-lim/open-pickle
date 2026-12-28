@@ -43,4 +43,5 @@ port=$(sed -n 's/^OPEN_PICKLE_HOST_PORT=//p' .env)
 curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors \
   "http://127.0.0.1:${port}/health"
 echo
+./daily-backup.sh || true
 echo "설치가 끝났습니다. 앱에 넣을 토큰은 이 서버의 $(pwd)/.env 에 있습니다."
