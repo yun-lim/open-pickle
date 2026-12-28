@@ -10,7 +10,7 @@ import asyncpg
 import httpx
 import pytest
 
-from app.agent import ANSWER_CUT, FILE_MADE
+from app.agent import ANSWER_CUT, FILE_MADE, SEARCHED
 from app.answer_check import NOT_SEARCHED, NOTHING_DONE, NOTHING_RECEIVED, UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import NO_ANSWER, _recover_tasks
@@ -178,6 +178,16 @@ def test_chat_goes_on_and_the_result_comes_back_to_the_same_conversation(assista
     assert len(job_sent[0]["messages"]) == 2
     ask(client, "뭐가 낫다고?", conversation_id)
     assert {"role": "assistant", "content": result} in sent[-1]["messages"]
+
+
+def test_a_job_may_search_as_much_as_it_needs(assistant):
+    search = tool_reply("web_search", json.dumps({"query": "청소기 값"}))
+    client, _, job_sent = assistant([START, text_reply("시작했어요")], [*[search] * 6, text_reply("A 가 낫습니다")])
+    add_tool(client, "web_search", returns_untrusted=True)
+    ask(client)
+    wait_for_job(client, "completed")
+    assert len(job_sent) == 7
+    assert SEARCHED not in str(job_sent[-1]["messages"])
 
 
 def test_a_result_that_arrives_while_answering_is_not_the_answer(assistant):

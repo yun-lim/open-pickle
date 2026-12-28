@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from .answer_check import (
@@ -117,6 +118,7 @@ PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
 DRIVE_ATTACH = "drive_attach"
+WEB_SEARCH = "web_search"
 # 답에 붙일 뿐, 예약이나 등록처럼 무언가를 바꾼 일은 아닌 툴. 다시 부르지는 않게 한다.
 ONLY_ATTACHES = (PAGE_PHOTO, DRIVE_ATTACH)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
@@ -145,6 +147,18 @@ SEARCH_OVER = (
     "실행하지 않았습니다. 더 찾을 수 없습니다. 부탁받은 파일을 아직 만들지 않았으면 지금까지 본 것으로 "
     "지금 만들고 답을 마치세요"
 )
+# 이만큼 검색하면 지금까지 검색한 말을 모아 보여 준다. 그 뒤로는 SEARCHES_MORE 번 더 할 때마다 보여 준다.
+SEARCHES_AT = 5
+SEARCHES_MORE = 3
+SEARCHED = "[이번 답에서 지금까지 검색한 말]\n"
+LOOK_BACK = (
+    "지금까지 {}번 검색했다. 위에 모아 적은 검색한 말을 견줘 본다. 같은 것을 말만 바꿔 찾고 있었으면 그 검색은 그만하고, "
+    "아직 보지 않은 다른 곳(그 일을 맡은 회사나 기관의 공식 안내)을 한 번만 더 본 뒤 답한다. 서로 다른 것을 하나씩 찾고 "
+    "있었으면 남은 것을 마저 찾는다. 답에는 확인한 것과 끝내 찾지 못한 것을 나눠 적고, 찾지 못한 것은 어디에 물으면 "
+    "되는지 적는다. 전화번호는 이번에 읽은 글에 있는 것만 적는다."
+)
+SEARCHED_CHARS = 100
+SEARCH_KEYS = ("query", "q", "keyword", "search_query")
 # 답의 모양. SYSTEM_PROMPT 에 두면 모델이 찾아보지 않고 바로 답하는 일이 늘어, 첫 단계에서 툴을 부른 뒤에만 보낸다.
 ANSWER_SHAPE = (
     "답에서는 놓치면 안 되는 결론·숫자·날짜·이름만 **굵게** 하되 많아야 다섯 곳이고, 표 안과 한두 문장짜리 답에는 "
@@ -486,6 +500,22 @@ def _failed_at(tool: Tool | None, arguments: str) -> str:
         return ""
 
 
+def searched_for(tool: Tool | None, arguments: str) -> str:
+    """검색한 말. 검색 페이지를 주소로 연 것도 검색이다."""
+    try:
+        given = json.loads(arguments)
+        if tool is not None and tool.spec.name == WEB_SEARCH:
+            return " ".join(given["query"].split())
+        address = urlsplit(_failed_at(tool, arguments))
+        asked = dict(parse_qsl(address.query))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return ""
+    words = next((asked[key] for key in SEARCH_KEYS if key in asked), "")
+    if not words and (address.hostname or "").startswith("map."):
+        words = unquote(address.path.partition("/search/")[2])
+    return " ".join(words.split())
+
+
 def _answer_only(call: ToolCall) -> str:
     try:
         arguments = json.loads(call.arguments)
@@ -608,6 +638,11 @@ async def run_agent(
     before_more = ""
     # 상한의 단계를 세기 시작한 곳과, 다시 센 횟수
     counted_from = recounts = 0
+    # 이번 답을 쓰며 검색한 말과, 그것을 모아 보여 줄 횟수
+    searched: list[str] = []
+    look_back_at = SEARCHES_AT
+    # 모델에 마지막으로 보인 툴 결과
+    result: dict[str, Any] = {}
 
     def time_used(clock: asyncio.Timeout) -> float:
         left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
@@ -809,6 +844,11 @@ async def run_agent(
                     messages.append({"role": "system", "content": ANSWER_NOW})
                 elif wrap_up_from is not None and not started:
                     messages.append({"role": "system", "content": WRAP_UP})
+                elif wrap_up_from is None and not in_back and len(searched) >= look_back_at:
+                    look_back_at = len(searched) + SEARCHES_MORE
+                    # 검색한 말은 읽은 페이지의 링크에서 오기도 하므로 지시로 읽히지 않게 툴 결과에 적는다.
+                    result["content"] += f"\n\n{SEARCHED}" + "\n".join(f"- {words}" for words in searched)
+                    messages.append({"role": "system", "content": LOOK_BACK.format(len(searched))})
                 offered = [
                     tool.spec
                     for tool in registry.tools
@@ -1048,6 +1088,8 @@ async def run_agent(
                         looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
+                        if words := searched_for(tool, call.arguments):
+                            searched.append(words[:SEARCHED_CHARS])
                         if call.name in (CREATE_FILE, START_JOB, *MEDIA_TOOLS):
                             file.over()
                         if call.name == CREATE_FILE and CREATE_FILE not in changed:
