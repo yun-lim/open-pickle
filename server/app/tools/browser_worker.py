@@ -717,8 +717,11 @@ class WebPageReader:
         finally:
             await context.close()
 
-    async def new_context(self) -> Any:
-        """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다."""
+    async def new_context(self, storage_state: Any = None) -> Any:
+        """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다.
+
+        storage_state 는 닫은 컨텍스트에서 받아 둔 쿠키와 저장소다.
+        """
         browser = await self._ensure_browser()
         return await browser.new_context(
             viewport={"width": 1280, "height": 900},
@@ -728,6 +731,7 @@ class WebPageReader:
             proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
             service_workers="block",
             accept_downloads=False,
+            storage_state=storage_state,
         )
 
     async def _stop_playwright(self) -> None:

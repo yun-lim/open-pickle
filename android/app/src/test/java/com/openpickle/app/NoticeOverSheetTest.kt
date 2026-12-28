@@ -119,6 +119,16 @@ class NoticeOverSheetTest {
     }
 
     @Test
+    fun `답이나 승인이나 직접 확인 알림을 누르면 첨부 창이 닫힌다`() {
+        for (extra in listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)) {
+            press("파일 첨부")
+            assertEquals(listOf("파일 첨부"), sheets())
+            tapNotice(extra)
+            assertEquals(extra, emptyList<String>(), sheets())
+        }
+    }
+
+    @Test
     fun `볼 것이 없는 서버 연결 알림을 누르면 창을 그대로 둔다`() {
         openSettings()
         tapNotice(PhoneNotifications.EXTRA_NOTICE_ID)
