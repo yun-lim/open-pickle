@@ -18,9 +18,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.util.concurrent.TimeUnit
@@ -297,7 +297,7 @@ class LiveBubbleTest {
         assertTrue(seen("아직 끝낸 일이 없습니다."))
         for (step in 1..9) { live = live?.start("한 일 $step"); frames(20) }
         assertTrue(seen("한 일 8") && !seen("한 일 1"))
-        compose.onNode(hasText("한 일 1")).performScrollTo(); frames(30)
+        compose.onNode(hasScrollAction()).fetchSemanticsNode().config[SemanticsActions.ScrollBy].action!!(0f, 1_000f); frames(60)
         assertTrue(seen("한 일 1") && !seen("한 일 8"))
         live = live?.start("한 일 10"); frames(20)
         assertFalse("읽는 동안 맨 아래로 끌려가지 않는다", seen("한 일 9"))
