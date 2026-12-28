@@ -49,12 +49,15 @@ _NOTICE_SENT = re.compile(
 )
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
-# "식단표 PDF 로 만들어 줘", "엑셀 파일 하나 만들어 줘". 이미 있는 파일을 말하는 "이 PDF 로 뭘 할 수 있어?" 는 아니다.
+_COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권))"
+_NOT_ASKING = r"(?!었|았|했|하는|하?면|\S{0,9}\s*(?:준|줬|주신|달라|드린|뒀|놨|요령|방법|법\s))"
+# "식단표 PDF 로 정리해 줘", "엑셀 가계부 하나 만들어 줘". 받은 파일을 다루는 "파일 정리해 줘" 와 "엑셀 함수 만들어 줘" 는
+# 아니다. 잘못 보면 참말에 표시가 붙으므로 헷갈리는 말은 놓친다.
 _ASKED_AS_FILE = re.compile(
-    rf"(?<!이 )(?<!그 )(?<!주신 )(?<!준 )(?<!한 ){_FILE}(?!에)"
-    r"(?:(?:\S{0,20}\s+){0,3}?(?:만들|작성|정리|저장|변환|바꿔|뽑|묶|붙여|첨부)"
-    r"(?!었|았|했|하는|하면|\S{0,9}\s*(?:준|줬|주신|달라|드린|뒀|놨))"
-    r"|(?:으로|로|\s*하나)?\s*(?:$|[.!]|요(?![가-힣])|(?:해\s*)?(?:줘|주세요)|부탁|받고))",
+    rf"(?<!이 )(?<!그 )(?<!위 )(?<!주신 )(?<!준 )(?<!한 )(?<!린 )(?<!첨부 ){_FILE}(?:\s*(?:파일|문서|버전|시트|표))?"
+    rf"(?:(?:\s*{_COUNT})?\s?(?:으로|로)(?:요|도|만)?(?:\s*(?:$|[.!]|(?:해\s*)?(?:줘|주세요)|부탁|받고)"
+    rf"|\s*(?:\S{{1,20}}\s+){{0,3}}?(?:만들|작성|제작|정리|저장|변환|바꿔|뽑|묶|붙여|첨부|보내){_NOT_ASKING})"
+    rf"|(?:\s*[가-힣]{{1,3}}[표서부])?[을를도]?(?:\s*(?:{_COUNT}|좀|새로))*\s*(?:부탁|(?:만들|작성|제작|뽑){_NOT_ASKING}))",
     re.IGNORECASE,
 )
 _KEEP = r"\s*(?:두었|뒀|놓았|놨|드렸|냈|봤|보았)"
@@ -67,7 +70,7 @@ _MADE = re.compile(
 )
 # 파일 이름 뒤에 다른 것이 나오면 그것을 만들었다는 말이다. "PDF 내용을 표로 만들었어요"
 _FILE_NAMED = re.compile(
-    rf"{_FILE}(?:\s*(?:파일|문서|시트))*(?:\s*(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권)))?"
+    rf"{_FILE}(?:\s*(?:파일|문서|시트))*(?:\s*{_COUNT})?"
     r"(?:\s?(?P<to>으로|로)|에)?(?:\s?[을를이가은는도])?(?=[\s,]|$)",
     re.IGNORECASE,
 )
@@ -367,6 +370,8 @@ def _claims_file(sentence: str) -> bool:
         before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
         named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
         rest = before[named.end() :] if named else before
+        if named is None and "정리" in found[0]:
+            continue
         if _NOT_MADE.search(rest) or _SOMEONE.search(before):
             continue
         if named and _KNOWN_FILE.search(before[: named.start()]):

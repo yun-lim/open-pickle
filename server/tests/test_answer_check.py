@@ -1040,12 +1040,17 @@ def test_words_about_a_file_that_was_not_made(text):
         ("엑셀 파일로 줘", True),
         ("PDF 하나 만들어 줘", True),
         ("PDF로요", True),
+        ("엑셀 가계부 만들어 줘", True),
+        ("체크리스트 PDF 두 장으로 정리해 줘", True),
         ("세 곳을 비교해 PDF 파일로 저장한다.", True),
         ("이 PDF로 뭘 알 수 있어?", False),
         ("보내 준 엑셀로 월별 합계 정리해 줘", False),
         ("식단표 만들었어?", False),
         ("아까 PDF로 만들어 준 거 어디 있어?", False),
         ("문서 요약해 줘", False),
+        ("PDF 정리해 줘", False),
+        ("PDF 내용 표로 정리해 줘", False),
+        ("문서 작성 요령 알려 줘", False),
         ("표로 만들어 줘", False),
     ],
 )
@@ -1123,9 +1128,12 @@ def test_a_file_that_cannot_be_made_is_not_demanded(deepseek):  # noqa: F811
     ("order", "said"),
     [
         (FILE_ORDER, "죄송해요, 아직 못 만들었어요."),
+        (FILE_ORDER, "다음과 같이 정리했어요."),
         ("분리배출 새 소식 있어?", "환경부가 분리배출 안내 PDF를 만들었습니다."),
+        ("올린 파일 정리해 줘", "다음과 같이 정리했어요."),
+        ("엑셀 함수 만들어 줘", "만들었어요! A열의 합계는 =SUM(A:A) 입니다."),
     ],
-    ids=["honest", "someone else"],
+    ids=["honest", "written here", "someone else", "given", "not a file"],
 )
 @pytest.mark.parametrize("limits", [{}, {"agent_max_steps": 1}], ids=["in time", "at the limit"])
 def test_true_words_about_a_file_go_out_as_they_are(deepseek, order, said, limits):  # noqa: F811
