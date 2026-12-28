@@ -166,6 +166,7 @@ from .resume import (
     SCHEDULE_STARTED,
     STOP_ASKED,
     TOOL_STARTED,
+    TOOL_WAITS,
     EarlierWork,
     earlier_work,
     left_by,
@@ -531,6 +532,7 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.handovers,
         vault,
         partial(_announce_login, runtime),
+        waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
         app_draws=lambda: "login" in runtime.app_cards,
     )
     if vault.enabled:
@@ -2511,6 +2513,8 @@ async def _done_before_stop(rt: Runtime, task_id: str, earlier: EarlierWork) -> 
         for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED)
         if approval.task_id == task_id and approval.execution is None
     ]
+    if earlier.waited:
+        never_began.append(tools.title(earlier.waited))
     failed = ", ".join(filter(None, [earlier.failed(tools), *never_began]))
     return _done_so_far(
         "멈추기 전에", earlier.did(tools), failed, earlier.doubtful(tools)

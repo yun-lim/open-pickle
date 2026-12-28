@@ -124,6 +124,7 @@ class LoginRequests:
         vault: Vault,
         announce: Callable[[s.LoginRequest], Awaitable[None]],
         app_draws: Callable[[], bool],
+        waits: Callable[[str, bool], Awaitable[None]],
     ) -> None:
         self._sessions = sessions
         self._handovers = handovers
@@ -132,6 +133,8 @@ class LoginRequests:
         self._announce = announce
         # 사용자의 앱이 카드를 그릴 수 있는지. 그리지 못하는 앱에 띄우면 아무것도 보이지 않은 채 시간이 지난다.
         self._app_draws = app_draws
+        # 카드의 답을 기다리는지 적는다. 기다리다 멈추거나 서버가 꺼지면 아무것도 하지 않은 것이 분명하다.
+        self._waits = waits
         self._logins: dict[str, _Login] = {}
         # 사이트가 빈 카드를 닫은 태스크. 그 답에서는 다시 띄우지 않는다.
         self._refused: str | None = None
@@ -144,6 +147,7 @@ class LoginRequests:
             login, plan = await self._card(session, arguments)
             status = await self._wait(login) if self._app_draws() else "direct"
             if status == "direct":
+                await self._waits(login.info.task_id, False)
                 await self._handovers.hand_over(session, DIRECT)
             elif status != "saved":
                 raise session.decline(ToolError(EXPIRED if status == "expired" else CANCELED))
@@ -297,6 +301,7 @@ class LoginRequests:
             self._logins.pop(next(iter(self._logins)))
         self._logins[login.info.id] = login
         try:
+            await self._waits(login.info.task_id, True)
             await self._announce(login.info)
             with suppress(TimeoutError):
                 async with asyncio.timeout(WAIT_SECONDS):
@@ -341,14 +346,15 @@ class LoginRequests:
                 return login.info
             if login.info.status != "waiting":
                 raise LoginError(410, "이미 끝난 카드입니다")
+            if login.item is None and "username" not in fields:
+                raise LoginError(422, "아이디를 적어 주세요")
+            site = login.info.site or await self._typed(values.site)
+            await self._waits(login.info.task_id, False)
             if login.item is not None:
                 item = await self._vault.update(login.item.id, fields)
                 if item is None:
                     raise LoginError(409, "그사이 볼트에서 지운 항목입니다")
-            elif "username" not in fields:
-                raise LoginError(422, "아이디를 적어 주세요")
             else:
-                site = login.info.site or await self._typed(values.site)
                 item = await self._vault.add(
                     s.VaultItemCreate(kind="login", label=site, domains=[site], fields=fields),
                     login_host=login.info.host,
