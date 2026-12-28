@@ -485,6 +485,48 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
+VaultValue = Annotated[SecretStr, Field(min_length=1, max_length=8000)]
+
+
+class VaultItemUpdate(APIModel):
+    """적은 필드만 바꾼다. 나머지 값과 이름, 도메인은 그대로다."""
+
+    fields: dict[str, VaultValue] = Field(min_length=1)
+
+
+class LoginRequest(APIModel):
+    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다."""
+
+    id: str
+    conversation_id: str
+    task_id: str
+    # 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
+    site: str
+    host: str
+    # 주소를 다시 봐야 하는 까닭
+    caution: str | None = None
+    # 고칠 볼트 항목의 이름. 없으면 새로 저장한다.
+    item_label: str | None = None
+    status: Literal["waiting", "saved", "direct", "canceled", "expired"]
+    created_at: datetime
+    expires_at: datetime
+
+
+class LoginRequestList(APIModel):
+    items: list[LoginRequest]
+
+
+class LoginValues(APIModel):
+    # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
+    username: VaultValue | None = None
+    password: VaultValue
+
+
+class LoginRequestFinish(APIModel):
+    # 저장하지 않고 직접 로그인하거나, 그만둔다.
+    result: Literal["direct", "canceled"]
+
+
 # --- 외부 서비스 연결 ---
 
 
