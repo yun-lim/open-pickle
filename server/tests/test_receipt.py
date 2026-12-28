@@ -11,7 +11,7 @@ from app.schemas import RiskLevel
 from app.tools.google_calendar import build_calendar_tools
 from app.tools.google_mail import build_mail_tools
 from app.tools.google_tasks import build_task_tools
-from app.tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry
+from app.tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolUnsure
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -200,6 +200,21 @@ def test_the_record_tells_a_lost_file_from_a_page_that_did_not_open(assistant, w
             wait_for_job(client, "completed")
         result = messages(client, conversation_id)[-1]
     assert result.endswith("A 가 낫습니다.\n\n[실행 기록]\n⚠️ 파일 만들기: 일부는 하지 못함")
+
+
+def test_a_low_risk_link_that_may_have_sent_something_says_so(deepseek):  # noqa: F811
+    """승인 없이 연 링크가 폼을 보내고 답을 받지 못하면 '하지 못함' 이 아니다."""
+    client, _ = deepseek([tool_reply("press", "{}"), text_reply("접수됐는지 알 수 없습니다.")])
+
+    async def press(arguments):
+        raise ToolUnsure("폼을 보냈지만 답을 받지 못했습니다")
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("press", "누르기", {"type": "object"}), RiskLevel.LOW, press)
+    )
+    task_id = chat(client, "배송 조회해 줘")["task_id"]
+    result = wait_for_task(client, task_id, "completed")["result"]
+    assert result.endswith("⚠️ press: 됐는지 확인하지 못함")
 
 
 def test_a_forged_receipt_is_neither_shown_nor_saved(deepseek):  # noqa: F811
