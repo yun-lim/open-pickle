@@ -164,6 +164,26 @@ class RevReplyTest {
         }
     }
 
+    /** 아래에서 위로 고를 때. */
+    @Test
+    fun h_upward() {
+        show()
+        fun go(name: String, what: String, from: () -> Offset, to: () -> Offset) {
+            set(name)
+            say("UP $name / $what → [${drag(from(), to())}]")
+        }
+        go("table-only", "끝 칸에서 제목 첫 칸까지", { at("12월 31일", 0f, .5f, 50f) }, { at("받는 분", 0f, .5f, .5f) })
+        go("table-only", "끝줄 첫 칸 가운데에서 김** 까지", { at("이**님", 0f, .5f, 18f) }, { at("김**", 0f, .5f, .5f) })
+        go("table-only", "끝줄 첫 칸 처음에서 김** 까지", { at("이**님", 0f, .5f, .5f) }, { at("김**", 0f, .5f, .5f) })
+        go("table-only", "끝줄 첫 칸 처음에서 12월 29일 가운데까지", { at("이**님", 0f, .5f, .5f) }, { at("12월 29일", 0f, .5f, 20f) })
+        go("table-only", "같은 줄 오른쪽에서 왼쪽", { at("12월 29일", 0f, .5f, 50f) }, { at("김**", 0f, .5f, .5f) })
+        go("table-only", "같은 줄 왼쪽에서 오른쪽", { at("김**", 0f, .5f, .5f) }, { at("12월 29일", 0f, .5f, 50f) })
+        go("table-then-prose", "뒷글에서 이름까지", { at("뒷글", .5f) }, { at("이름", 0f, .5f, .5f) })
+        go("table-then-prose", "뒷글에서 앞글까지", { at("뒷글", .5f) }, { at("앞글", 0f, .5f, .5f) })
+        go("blank-cells", "끝칸에서 이름까지", { at("끝칸", 0f, .5f, 20f) }, { at("이름", 0f, .5f, .5f) })
+        go("wide", "아래에서 위로", { at("넓은 표 끝", .5f) }, { at("넓은 표입니다", 0f, .5f, .5f) })
+    }
+
     @Test
     fun b_spoken() {
         show()
