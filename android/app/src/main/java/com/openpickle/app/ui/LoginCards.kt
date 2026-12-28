@@ -258,12 +258,12 @@ private fun SiteLines(login: LoginRequest, modifier: Modifier = Modifier) = Colu
     login.caution?.let { Notice(it, MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp)) }
 }
 
-/** Google 은 서버의 브라우저에서 로그인을 막는다. 다른 사이트에 Google 계정으로 들어가던 사용자가 헛걸음하지 않게 한다. */
+/** Google 은 서버의 브라우저에서 로그인을 막는다. 다른 사이트에 Google 계정으로 들어가던 사용자가 헛걸음하지 않게 한다. 글은 서버가 적는다. */
 @Composable
 private fun NoGoogleLogin(login: LoginRequest) {
-    if (login.site == "google.com") return
+    if (login.note.isEmpty()) return
     Text(
-        "Google로 계속하기는 막힙니다. 그 사이트의 아이디와 비밀번호를 적어 주세요.",
+        login.note,
         Modifier.padding(top = 4.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

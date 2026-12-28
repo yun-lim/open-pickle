@@ -1197,6 +1197,20 @@ class ChatScreenTest {
         frames(20)
         assertTrue(shown().toString(), "대화로 돌아가기" in shown())
     }
+
+    @Test
+    fun `막히는 로그인은 카드와 넘겨받은 화면에 보이고 막힌 뒤에는 다른 길로 바뀐다`() {
+        server.handOver("구글 로그인은 막힙니다")
+        open()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        assertEquals(1, shown().count { it == "구글 로그인은 막힙니다" })
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { "대화로 돌아가기" in shown() }
+        assertEquals("카드와 화면", 2, shown().count { it == "구글 로그인은 막힙니다" })
+        server.changeNote("비밀번호로 로그인하세요")
+        waitFor("다른 길") { shown().count { it == "비밀번호로 로그인하세요" } == 2 }
+        assertTrue(shown().toString(), "구글 로그인은 막힙니다" !in shown() && "대화로 돌아가기" in shown())
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
@@ -1358,9 +1372,14 @@ private class ChatServer {
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
     }
 
-    fun handOver() {
-        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}"""
+    fun handOver(note: String = "") {
+        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         emit("browser.handover.requested", """{"handover":$handovers}""")
+    }
+
+    fun changeNote(note: String) {
+        handovers = handovers.replace(Regex(""""note":"[^"]*""""), """"note":"$note"""")
+        emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
     fun askLogin() {
