@@ -101,6 +101,7 @@ class ChatScreenTest {
     private lateinit var activity: ActivityController<ComponentActivity>
     private var tapped by mutableStateOf<String?>(null)
     private var openTask by mutableStateOf<String?>(null)
+    private var openMessage by mutableStateOf<String?>(null)
     private var openHandover by mutableStateOf<String?>(null)
     private var openLogin by mutableStateOf<String?>(null)
     /** 키보드가 아래에서 가리는 높이(dp). */
@@ -169,6 +170,7 @@ class ChatScreenTest {
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
+                    openMessage = openMessage, onMessageOpened = { openMessage = null },
                     openLogin = openLogin, onLoginOpened = { openLogin = null },
                     onCovered = { now, cards ->
                         covered += now
@@ -679,6 +681,28 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `맡긴 일 목록에서 고른 옛 결과로 가고 그 위와 아래도 이어진다`() {
+        fillNumbered()
+        open()
+        openMessage = "m61"
+        waitFor("그 결과") { openMessage == null }
+        frames(40)
+        assertEquals(61, numbered().first().first)
+        assertPasses(61..299, to = 299, by = 900f)
+    }
+
+    @Test
+    fun `맡긴 일의 결과를 불러오지 못하면 알리고 채팅은 그대로 둔다`() {
+        fillNumbered()
+        open()
+        server.refuseTasks(1, "/conversations/c/messages")
+        openMessage = "m61"
+        waitFor("알림") { "그 자리를 불러오지 못했습니다. 연결을 확인하세요." in shown() }
+        assertEquals(null, openMessage)
+        assertEquals("최근 글에 머문다", 299, numbered().last().first)
+    }
+
+    @Test
     fun `앞의 글이 늦게 와도 맡긴 일의 줄은 다른 글 옆에 보이지 않고, 읽던 자리도 그대로다`() {
         fillNumbered()
         server.startJob("j1", "청소기 비교", at = server.at("m60"))
@@ -947,6 +971,25 @@ class ChatScreenTest {
         assertEquals(setOf("l1"), openCards)
         server.releaseLogin()
         waitFor("다음 로그인 시트") { openCards == setOf("l2") }
+    }
+
+    @Test
+    fun `직접 로그인을 고른 카드가 답보다 먼저 끝났다고 와도 넘겨받은 화면이 저절로 열린다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { openCards == setOf("l1") }
+        frames(30)
+        server.holdLogin()
+        pressInSheet("저장하지 않고 직접 로그인")
+        waitFor("직접 로그인을 알림") { server.log.any { it.endsWith("/vault/logins/l1/finish") } }
+        server.endLogin("l1")
+        waitFor("시트가 닫힘") { openCards.isEmpty() }
+        frames(10)
+        server.releaseLogin()
+        server.handOver(task = "t1")
+        waitFor("넘겨받은 화면") { openCards == setOf("h1") }
     }
 
     @Test
@@ -1513,6 +1556,24 @@ class ChatScreenTest {
         waitForChat()
         server.releaseApprovals()
         waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse(shown().toString(), answerInView())
+    }
+
+    @Test
+    fun `승인 목록이 늦는 사이 맡긴 일의 결과로 갔으면 목록이 와도 답으로 되돌아가지 않는다`() {
+        fillNumbered()
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() && openTask == null }
+        openMessage = "m60"
+        waitFor("그 결과") { openMessage == null }
+        assertEquals(60, numbered().first().first)
+        server.releaseApprovals()
+        waitFor("승인 카드") { tops("메일 하기").isNotEmpty() }
         frames(60)
         assertFalse(shown().toString(), answerInView())
     }
@@ -2474,8 +2535,8 @@ internal class ChatServer {
         saved += Saved("photo", "assistant", "", "gp", files = photo)
     }
 
-    fun handOver(note: String = "", id: String = "h1") {
-        val handover = """{"id":"$id","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
+    fun handOver(note: String = "", id: String = "h1", task: String = "gh") {
+        val handover = """{"id":"$id","task_id":"$task","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         handovers = listOf(handovers, handover).filter { it.isNotEmpty() }.joinToString(",")
         emit("browser.handover.requested", """{"handover":$handover}""")
     }
@@ -2490,6 +2551,19 @@ internal class ChatServer {
         logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
         emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
+
+    /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
+    fun endHandover(id: String) {
+        handovers = without(handovers, id)
+        emit("browser.handover.updated", """{"handover":{"id":"$id","site":"example.com","reason":"로그인","status":"done","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}}""")
+    }
+
+    fun endLogin(id: String, status: String = "direct") {
+        logins = without(logins, id)
+        emit("vault.login.updated", """{"login":${loginJson(id, status)}}""")
+    }
+
+    private fun without(items: String, id: String) = items.replace(Regex("""\{"id":"$id"[^}]*\},?"""), "").trimEnd(',')
 
     private fun loginJson(id: String, status: String = "waiting") =
         """{"id":"$id","task_id":"t1","site":"example.com","host":"example.com","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
