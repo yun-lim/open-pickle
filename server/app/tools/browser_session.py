@@ -60,6 +60,8 @@ MAX_FIND_CHARS = 100
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
+# 읽는 동안 페이지가 다른 곳으로 가면 이만큼까지 처음부터 다시 읽는다.
+READ_TRIES = 4
 
 HANDED_OVER = "사용자가 지금 이 화면을 직접 쓰고 있어 읽거나 누를 수 없습니다. 끝난 뒤 다시 시도하세요"
 IN_USE = (
@@ -72,6 +74,8 @@ JOBS_FULL = (
 )
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
+
+CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
     "browser_conversation_id", default=None
@@ -756,7 +760,7 @@ class BrowserSessions:
         url = str(arguments.get("url")).strip()
         return "웹페이지 열기" if self._login_for(url) is None else f"로그인된 {_host(url)} 열기"
 
-    async def _goto(self, key: str, session: Session, url: str, *sources: str, **how: bool) -> str:
+    async def _goto(self, key: str, session: Session, url: str, *sources: str, **how: Any) -> str:
         from playwright.async_api import Error as PlaywrightError
 
         self._touch(key, session)
@@ -780,7 +784,7 @@ class BrowserSessions:
             raise ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요") from None
         return await self._read_after(session)
 
-    async def _load(self, session: Session, url: str, **how: bool) -> None:
+    async def _load(self, session: Session, url: str, **how: Any) -> None:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
         from playwright.async_api import Error as PlaywrightError
 
@@ -805,6 +809,12 @@ class BrowserSessions:
         from playwright.async_api import Error as PlaywrightError
 
         left, session.window.left = session.window.left, None
+        if left.taken:
+            session.elements = {}
+            raise ToolUnsure(
+                f"{_host(session.window.opened)} 이 폼을 받아 {_host(left.url)} 로 넘기는 것을 끊어 "
+                f"접수됐는지 알 수 없습니다. {CHECK_FIRST}"
+            )
         await self._change_window(session, Window(entered={_host(left.url)}))
         if left.body is not None:
             session.window.guard(_host(left.url))
@@ -825,8 +835,7 @@ class BrowserSessions:
             # 보냈는데 답만 받지 못했을 수 있다. 다시 하라고 하면 주문이나 접수가 두 번 될 수 있다.
             session.elements = {}
             raise ToolUnsure(
-                f"{_host(left.url)} 에 폼을 보냈지만 답을 받지 못해 접수됐는지 알 수 없습니다. 다시 열거나 누르지 말고, "
-                "그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
+                f"{_host(left.url)} 에 폼을 보냈지만 답을 받지 못해 접수됐는지 알 수 없습니다. {CHECK_FIRST}"
             ) from None
         finally:
             if not page.is_closed():
@@ -861,6 +870,21 @@ class BrowserSessions:
         return result
 
     async def _read(self, session: Session, find: str = "") -> str:
+        """화면을 읽는다. 읽는 동안 페이지가 옮겨 가거나 창이 닫히면, 누른 일은 됐으므로 이동을 기다려 다시 읽기만 한다."""
+        from playwright.async_api import Error as PlaywrightError
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        for _ in range(READ_TRIES - 1):
+            try:
+                return await self._read_once(session, find)
+            except PlaywrightTimeoutError:
+                raise
+            except PlaywrightError:
+                if session.page.is_closed():
+                    raise
+        return await self._read_once(session, find)
+
+    async def _read_once(self, session: Session, find: str) -> str:
         """지금 화면을 읽는다. 요소가 많으면 find 에 맞는 것, 늦게 생긴 것, 페이지에 적힌 차례로 고른다."""
         await self._settle(session)
         if session.window.left is not None:
@@ -1124,13 +1148,14 @@ class BrowserSessions:
             window, sources = session.window, (session.site, _host(element.frame.url))
             approved = needs_approval(self.assess(arguments), self._auto_approve)
             to = _host(element.href)
-            # 결제창에서 QR코드 같은 링크를 열어도 앞의 승인은 이어진다.
+            # 결제창에서 QR코드 같은 링크나 결제를 시작한 가게로 돌아가는 링크를 열어도 앞의 승인은 이어진다. 다만 남이 쓴
+            # 글의 링크일 수도 있으므로 이미 거쳐 온 사이트 사이로 좁아진다. 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을
+            # 넘기지 못한다.
             goes_on = is_link and window.crossed(session.site) and all(
                 window.same_site(host, to) for host in sources
             )
-            # 결제를 시작한 가게로 돌아가는 링크는 가게 안의 링크처럼 연다. 로그인은 이어지지만 승인은 거기서 끝난다.
-            # 남이 쓴 글의 링크일 수도 있어, 승인까지 이으면 가게의 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을 넘긴다.
             back = is_link and window.same_site(*sources) and window.goes_back(session.page, to)
+            within = (*window.trail, session.site) if back or (goes_on and not approved) else ()
             if back:
                 sources = (to,)
             requests = step.action == "click" and not is_link and _is_risky_button(element)
@@ -1158,10 +1183,16 @@ class BrowserSessions:
                 url = urldefrag(element.href).url
                 connecting = _is_connecting_link(element, window)
                 risky = connecting or _is_risky_link(element, window)
-                goes_on = goes_on or (approved and not (connecting or back))
+                goes_on = goes_on or back or (approved and not connecting)
                 try:
                     return await self._goto(
-                        key, session, url, *sources, approved=goes_on, connecting=connecting and not back
+                        key,
+                        session,
+                        url,
+                        *sources,
+                        approved=goes_on,
+                        connecting=connecting and not back,
+                        within=within,
                     )
                 except ToolError:
                     if not risky:

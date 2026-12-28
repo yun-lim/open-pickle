@@ -6,8 +6,9 @@
 - 비서가 승인 없이 연 주소는 그 사이트 안에서만 이어진다. 밖으로 보내면 보내기 전에 끊고, 로그인하지 않은 창에서
   연다(left). 새 창은 열지 않는다.
 - 승인받아 누르거나 사용자가 만진 뒤에는 어디로든 이어진다. 결제와 다른 계정으로 로그인하기가 다른 사이트와 새 창을
-  거치기 때문이다. 비서가 승인 없이 다음 일을 하면 거기서 끝난다. 다만 다른 사이트의 프레임이 일으킨 것은 그 프레임을
-  눌렀을 때만이고, 로그인하기 전에 열려 있던 다른 사이트의 페이지는 자기 사이트로만 간다(strangers).
+  거치기 때문이다. 건너온 사이트에서 승인 없이 링크를 열면 이미 거쳐 온 사이트 사이로 좁아지고(within), 그 밖의 다음
+  일을 승인 없이 하면 거기서 끝난다. 다만 다른 사이트의 프레임이 일으킨 것은 그 프레임을 눌렀을 때만이고, 로그인하기
+  전에 열려 있던 다른 사이트의 페이지는 자기 사이트로만 간다(strangers).
 
 규칙이 "승인받은 것에서 이어진 이동만 둔다" 하나로 끝나지 않는 까닭은 승인받은 뒤의 페이지에도 광고 프레임이 있고,
 CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때문이다. 새 창은 연 프레임을 알 수 있고, 이동은 Referer 로
@@ -77,6 +78,8 @@ class Departure:
     url: str
     body: bytes | None = field(default=None, repr=False)
     content_type: str = ""
+    # 앞의 사이트가 폼을 받고 307 로 넘긴 것인지. 이미 접수됐을 수 있어 이어 가지 않는다.
+    taken: bool = False
 
 
 @dataclass
@@ -108,6 +111,9 @@ class Window:
     opened_in: Any = field(default=None, repr=False)
     # 그 뒤에 승인받아 누르거나 사용자가 만졌는지와, 그때 누른 프레임의 호스트
     approved: bool = False
+    # 승인받아 건너온 사이트에서 승인 없이 링크를 열었으면 그때까지 거쳐 온 사이트. 승인이 이 사이로 좁아진다. 비어 있으면
+    # 어디로든 이어진다.
+    within: tuple[str, ...] = ()
     pressed: set[str] = field(default_factory=set)
     # 계정 연결 링크를 열었는지. 잘 알려진 계정 사이트로 가면 승인받은 것으로 잇는다.
     connecting: bool = False
@@ -181,11 +187,17 @@ class Window:
         }
 
     def open(
-        self, url: str, page: Any, *, approved: bool = False, connecting: bool = False
+        self,
+        url: str,
+        page: Any,
+        *,
+        approved: bool = False,
+        connecting: bool = False,
+        within: tuple[str, ...] = (),
     ) -> None:
-        """비서가 주소를 열거나, 승인을 받지 않고 지금 페이지를 만진다. approved 는 승인받은 링크인지다."""
+        """비서가 주소를 열거나, 승인을 받지 않고 지금 페이지를 만진다. approved 는 승인이 이어지는 링크인지다."""
         self.opened, self.opened_in, self.approved, self.left = url, page, approved, None
-        self.connecting = connecting
+        self.connecting, self.within = connecting, within
         self.pressed.clear()
         self.closed.clear()
         if not approved:
@@ -193,7 +205,7 @@ class Window:
 
     def press(self, page: Any, *frames: str) -> None:
         """승인받아 page 를 누르거나 사용자가 만졌다. frames 는 누른 자리에 있는 프레임의 호스트다."""
-        self.approved, self.touched, self.left = True, True, None
+        self.approved, self.touched, self.left, self.within = True, True, None, ()
         self.pressed.update(filter(None, frames))
         here = _host(page.url)
         self.trail[self._step_of(here) :] = [here]
@@ -213,6 +225,10 @@ class Window:
     def crossed(self, host: str) -> bool:
         """승인받아 건너온 사이트인지. 결제창에서는 승인 없는 링크를 열어도 가게로 돌아갈 수 있어야 한다."""
         return self.approved and not any(self.same_site(site, host) for site in self.entered)
+
+    def reaches(self, host: str) -> bool:
+        """승인이 이어져 그 사이트로도 갈 수 있는지."""
+        return self.approved and (not self.within or any(self.same_site(site, host) for site in self.within))
 
     def goes_back(self, page: Any, to: str) -> bool:
         """승인받아 건너온 page 에서 to 로 가는 링크가 결제를 시작한 가게로 돌아가는 것인지."""
@@ -398,14 +414,14 @@ class Window:
                 self.strangers.update(dict.fromkeys(targets, host))
                 return True
             if popup:
-                return self.approved and (by_page or led)
+                return self.reaches(host) and (by_page or led)
             if not led and (referer or self.carries(host)):
                 return False
         if self.connecting and _is_account_site(url):
             self.approved = True
-        going_on = self.approved or self.same_site(host, _host(self.opened))
+        going_on = self.reaches(host) or self.same_site(host, _host(self.opened))
         if not going_on:
-            self.left = leaving or (Departure(url) if method == "GET" else None)
+            self.left = leaving or Departure(url, taken=method != "GET")
         return going_on
 
     def _own_pages(self) -> list[Any]:

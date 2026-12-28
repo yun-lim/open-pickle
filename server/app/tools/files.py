@@ -8,7 +8,7 @@ from typing import Any
 from .. import schemas as s
 from ..agent import CREATE_FILE
 from ..documents import FORMATS, make_file
-from ..files import KIND_LABELS, READ_MAX_CHARS, FileRejected, read_pages
+from ..files import READ_MAX_CHARS, FileRejected, label, read_pages
 from ..router import ToolSpec
 from ..store import Store, new_id
 from .browser_worker import BrowserToolError
@@ -60,7 +60,7 @@ def build_file_tools(
         if not isinstance(page, int) or not 1 <= page <= max(len(file.pages), 1):
             raise ToolError(f"page 는 1부터 {max(len(file.pages), 1)}까지입니다")
         text, more = read_pages(file, page, READ_MAX_CHARS)
-        lines = [f"{file.name} ({KIND_LABELS[file.kind]})", text]
+        lines = [f"{file.name} ({label(file)})", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
         if file.kind == "video":
@@ -79,7 +79,7 @@ def build_file_tools(
         lines = []
         for file, talk in files:
             day = f"{file.created_at.astimezone(DISPLAY_ZONE):%Y-%m-%d %H:%M}"
-            lines.append(f"- {file.id} ({day}): {file.name} ({KIND_LABELS[file.kind]})")
+            lines.append(f"- {file.id} ({day}): {file.name} ({label(file)})")
             if talk := " ".join(talk.split())[:SEARCH_TALK_CHARS]:
                 lines.append(f"  그때 나눈 말: {talk}")
         return redact("\n".join(lines))

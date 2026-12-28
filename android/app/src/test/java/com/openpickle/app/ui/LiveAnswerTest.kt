@@ -161,7 +161,7 @@ class LiveAnswerTest {
     }
 
     @Test
-    fun `다시 연결되면 기다리던 태스크와 답이 없는 마지막 질문을 서버에 묻는다`() {
+    fun `다시 연결되면 기다리던 태스크와 답이 없는 최근 질문을 서버에 묻는다`() {
         assertEquals(setOf("t1", "t2"), unansweredTasks(asked("u-2", "t2", asked(), 2)))
         val history = listOf(saved("q1", "user", 1, "t1"), saved("a1", "assistant", 2, "t1"), saved("q2", "user", 3, "t2"))
         assertEquals(setOf("t2"), unansweredTasks(mergeServerHistory(emptyList(), history).bubbles))
@@ -169,6 +169,12 @@ class LiveAnswerTest {
         // 마지막 말이 하던 답에 합쳐졌으면 그 답의 태스크를 묻는다.
         val merged = listOf(saved("q1", "user", 1, "t1"), saved("q2", "user", 2, "t2").copy(answeredBy = "t1"))
         assertEquals(setOf("t1"), unansweredTasks(mergeServerHistory(emptyList(), merged).bubbles))
+        // 나중 질문에 먼저 답했어도 앞의 질문을 함께 묻는다.
+        val earlier = listOf(saved("q1", "user", 1, "t1"), saved("q2", "user", 2, "t2"), saved("a2", "assistant", 3, "t2"))
+        assertEquals(setOf("t1"), unansweredTasks(mergeServerHistory(emptyList(), earlier).bubbles))
+        // 전에 실패한 질문이 쌓여 있어도 최근 것부터 정한 만큼만 묻는다.
+        val failed = List(9) { saved("q$it", "user", it, "t$it") }
+        assertEquals((4..8).map { "t$it" }, unansweredTasks(mergeServerHistory(emptyList(), failed).bubbles).toList())
     }
 
     @Test
