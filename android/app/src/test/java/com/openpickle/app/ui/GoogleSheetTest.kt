@@ -10,11 +10,11 @@ import androidx.compose.ui.test.performSemanticsAction
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectorClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
-import kotlin.concurrent.thread
-import org.junit.After
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,30 +49,21 @@ class GoogleSheetTest {
     @get:Rule
     val chain: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
 
-    private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val link = "https://example.test/api/v1/connectors/google/start?state=fixture"
 
-    private fun serve(call: Socket, missing: List<String>) {
-        val lines = call.getInputStream().bufferedReader()
-        val method = lines.readLine().substringBefore(' ')
-        while (lines.readLine().isNotEmpty()) Unit
-        val body = if (method == "POST") {
-            """{"url":"$link","expires_at":"2026-12-28T00:10:00Z"}"""
-        } else {
-            """{"items":[{"name":"google","configured":true,"connected":true,"account":"me@example.com","missing_scopes":[${missing.joinToString { "\"https://www.googleapis.com/auth/$it\"" }}],"connected_at":"2026-12-27T00:00:00Z"}]}"""
-        }.toByteArray()
-        call.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
-    }
-
+    /** 연결 상태는 HTTPS 로만 읽으므로, 서버를 켜지 않고 답을 바로 돌려준다. */
     private fun open(vararg missing: String) {
-        thread(isDaemon = true) { runCatching { while (true) socket.accept().use { serve(it, missing.toList()) } } }
-        val client = ConnectorClient(ConnectionSettings("http://127.0.0.1:${socket.localPort}", "fixture-only"))
+        val scopes = missing.joinToString { "\"https://www.googleapis.com/auth/$it\"" }
+        val status = """{"items":[{"name":"google","configured":true,"connected":true,"account":"me@example.com","missing_scopes":[$scopes],"connected_at":"2026-12-27T00:00:00Z"}]}"""
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = if (chain.request().method == "POST") """{"url":"$link","expires_at":"2026-12-28T00:10:00Z"}""" else status
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val client = ConnectorClient(ConnectionSettings("https://example.test", "fixture-only"), http)
         compose.setContent { OpenPickleTheme { GoogleSheet(client, {}, {}) } }
         waitFor("me@example.com")
     }
-
-    @After
-    fun stop() = socket.close()
 
     private fun has(text: String) = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
 
