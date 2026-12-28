@@ -1112,6 +1112,20 @@ async def test_a_stop_after_the_answer_came_still_reads_it(browser, shop, late, 
     assert "주문을 받았습니다" in (await browser.act(("click", "결제하기", {})))["text"]
 
 
+async def test_an_address_that_was_given_up_is_not_waited_for_again(browser, shop, late, monkeypatch):
+    url, _ = shop
+    await browser.call("browser_visit", url=url)
+    monkeypatch.setattr(browser.sessions._reader, "timeout_ms", 500)
+    with pytest.raises(ToolError, match="열지 못했습니다"):
+        await browser.call("browser_visit", url=f"{url}/late")
+    # 답을 기다리는 동안 Chromium 은 화면을 읽어 주지 않는다. 보통은 30초 뒤에 그만둔다.
+    browser.sessions._sessions["conv_test"].context.set_default_timeout(500)
+    began = time.monotonic()
+    with pytest.raises(Exception, match="Timeout"):
+        await browser.call("browser_look")
+    assert time.monotonic() - began < 5
+
+
 async def test_a_new_window_is_followed_and_left_when_closed(browser, shop):
     await browser.call("browser_visit", url=shop[0])
     assert "새 창입니다" in (await browser.act(("click", "새 창", {})))["text"]
