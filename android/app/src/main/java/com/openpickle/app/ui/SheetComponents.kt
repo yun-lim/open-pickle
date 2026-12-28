@@ -390,6 +390,14 @@ internal fun SheetField(
     )
 }
 
+/** 채팅을 모두 덮는 화면에서, 가려진 채 기다리는 카드를 알린다. 직접 확인과 로그인은 채팅으로만 돌아가면 보인다. */
+@Composable
+internal fun WaitingRows(approval: Boolean, handover: Boolean, login: Boolean, onApproval: () -> Unit, onClose: () -> Unit) {
+    if (approval) SheetLinkRow(R.drawable.ic_shield, "승인을 기다리는 일이 있습니다", onApproval)
+    if (handover) SheetLinkRow(R.drawable.ic_shield, "직접 확인을 기다리는 일이 있습니다", onClose)
+    if (login) SheetLinkRow(R.drawable.ic_lock, "로그인을 기다리는 일이 있습니다", onClose)
+}
+
 /** 구분선 사이에 놓는 48dp 이동 행. [hint] 는 무엇이 있는 곳인지, [status] 는 지금 어떤지다. */
 @Composable
 internal fun SheetLinkRow(

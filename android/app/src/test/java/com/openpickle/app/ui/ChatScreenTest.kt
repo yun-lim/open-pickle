@@ -98,6 +98,11 @@ class ChatScreenTest {
     private var tapped by mutableStateOf<String?>(null)
     private var openTask by mutableStateOf<String?>(null)
     private var openHandover by mutableStateOf<String?>(null)
+    private var openLogin by mutableStateOf<String?>(null)
+    /** 채팅이 가려졌는지 화면이 알린 것을 온 순서대로 둔다. */
+    private val covered = mutableListOf<Boolean>()
+    /** 지금 연 직접 확인과 로그인 카드. */
+    private var openCards = emptySet<String>()
 
     @Before
     fun start() {
@@ -158,6 +163,11 @@ class ChatScreenTest {
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
+                    openLogin = openLogin, onLoginOpened = { openLogin = null },
+                    onCovered = { now, cards ->
+                        covered += now
+                        openCards = cards
+                    },
                 )
             }
         }
@@ -663,29 +673,6 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `앞의 글이 늦게 와도 맡긴 일의 줄은 다른 글 옆에 보이지 않고, 읽던 자리도 그대로다`() {
-        fillNumbered()
-        server.startJob("j1", "청소기 비교", at = server.at("m60"))
-        goToOld(58)
-        waitFor("맡긴 일") { jobs().size == 1 }
-        openFind()
-        find("글 110")
-        waitFor("찾은 글") { "글 110" in shown() }
-        frames(60)
-        server.holdOlder()
-        press("글 110")
-        waitForChat()
-        scroll(-300f)
-        assertEquals("앞의 글을 읽기 전", emptyList<String>(), jobs())
-        val reading = numbered()
-        assertEquals(110, reading.first().first)
-        server.releaseOlder()
-        waitFor("앞의 글") { numbered().first().first < 110 }
-        frames(60)
-        assertEquals(reading, numbered().filter { it.first >= 110 })
-    }
-
-    @Test
     fun `읽어 둔 글을 찾으면 다시 부르지 않고 간다`() {
         fillNumbered()
         open()
@@ -826,6 +813,130 @@ class ChatScreenTest {
         waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
         press("로그인을 기다리는 일이 있습니다")
         waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
+    private fun openPhoto() {
+        press("사진 바다.png")
+        waitFor("크게 보기") { "사진첩에 저장" in shown() }
+    }
+
+    @Test
+    fun `사진을 크게 보는 동안 기다리는 일이 오면 알리고 누르면 그 카드가 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.savePhoto()
+        open()
+        waitFor("사진") { "사진 바다.png" in shown() }
+        openPhoto()
+        server.ask("메일")
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        press("승인을 기다리는 일이 있습니다")
+        waitFor("승인 카드") { "대화로 돌아가기" !in shown() }
+        frames(30)
+        assertCard("메일")
+        openPhoto()
+        server.handOver()
+        waitFor("직접 확인 안내") { "직접 확인을 기다리는 일이 있습니다" in shown() }
+        press("직접 확인을 기다리는 일이 있습니다")
+        waitFor("직접 확인 카드") { "대화로 돌아가기" !in shown() && "직접 하기" in shown() }
+        openPhoto()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        press("로그인을 기다리는 일이 있습니다")
+        waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
+    @Test
+    fun `영상의 장면을 보는 동안 승인이 오면 알리고 누르면 그 카드가 보인다`() {
+        server.ask("t0", "여기 어디야?", "completed", VIDEO_FILE)
+        open()
+        server.answer("t0", "부산입니다")
+        waitFor("영상과 답") { "영상 · 0:42" in shown() && "부산입니다" in shown() }
+        press("영상 · 0:42")
+        waitFor("보낸 장면") { "0:00 · 장면 1/3" in shown() }
+        server.ask("메일")
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        press("승인을 기다리는 일이 있습니다")
+        waitFor("승인 카드") { "0:00 · 장면 1/3" !in shown() }
+        frames(30)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `크게 보는 사진과 넘겨받은 화면은 채팅을 가린 것으로, 기다리는 일을 알리는 지난 글 찾기는 가리지 않은 것으로 본다`() {
+        server.savePhoto()
+        open()
+        waitFor("사진") { "사진 바다.png" in shown() }
+        assertEquals(listOf(false), covered)
+        openPhoto()
+        waitFor("가림") { covered.size == 2 }
+        assertEquals(listOf(false, true), covered)
+        press("대화로 돌아가기")
+        waitFor("사진을 닫음") { covered.size == 3 }
+        assertEquals(listOf(false, true, false), covered)
+        openFind()
+        frames(10)
+        assertEquals(listOf(false, true, false), covered)
+        press("대화로 돌아가기")
+        server.handOver()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { covered.last() }
+        assertEquals(setOf("h1"), openCards)
+    }
+
+    @Test
+    fun `로그인을 적는 시트는 채팅을 가린 것으로 본다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        assertEquals(listOf(false), covered)
+        press("로그인 적기")
+        waitFor("로그인 시트") { covered.last() }
+        assertEquals(setOf("l1"), openCards)
+    }
+
+    private fun pressInSheet(label: String) {
+        ShadowDialog.getLatestDialog().window!!.decorView.compose()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .first { label in it.words() }.config[SemanticsActions.OnClick].action!!()
+        frames(10)
+    }
+
+    @Test
+    fun `보내는 중인 로그인 시트는 다른 로그인 알림을 눌러도 두고, 끝난 뒤에 그것을 연다`() {
+        open()
+        server.askLogin()
+        server.askLogin("l2")
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { openCards == setOf("l1") }
+        frames(30)
+        server.holdLogin()
+        pressInSheet("저장하지 않고 직접 로그인")
+        openLogin = "l2"
+        waitFor("알림 처리") { openLogin == null }
+        frames(30)
+        assertEquals(setOf("l1"), openCards)
+        server.releaseLogin()
+        waitFor("다음 로그인 시트") { openCards == setOf("l2") }
+    }
+
+    @Test
+    fun `넘겨받은 화면을 보는 중에 다른 직접 확인 알림을 누르면 그 화면을 두고, 닫은 뒤에 연다`() {
+        open()
+        server.handOver()
+        server.handOver(id = "h2")
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { openCards == setOf("h1") }
+        openHandover = "h2"
+        waitFor("알림 처리") { openHandover == null }
+        frames(20)
+        assertEquals(setOf("h1"), openCards)
+        assertTrue(shown().toString(), "이 화면을 닫으면 방금 누른 직접 확인이 열립니다." in shown())
+        press("대화로 돌아가기")
+        waitFor("누른 직접 확인") { openCards == setOf("h2") }
+        press("대화로 돌아가기")
+        waitFor("채팅") { "직접 하기" in shown() && openCards.isEmpty() }
     }
 
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
@@ -1249,6 +1360,209 @@ class ChatScreenTest {
         assertTrue(shown().toString(), shown().any { "승인 목록 확인 실패" in it })
     }
 
+    /** 연결 상태 줄이 사라지면 목록 전체가 올라가므로, 목록 안의 자리로 견준다. */
+    private fun placeOf(label: String): List<Float> {
+        val list = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
+        return tops(label).map { it - list }
+    }
+
+    /**
+     * 글 예순 개와 기다리는 카드가 있는 채팅을 켠다. 글과 승인 목록이 거의 함께 와, 다 올 때까지 화면을 그리지 못한다.
+     * [first] 가 먼저 오고, 비어 있으면 둘을 한꺼번에 보낸다.
+     */
+    private fun openWaiting(first: String?) {
+        server.fill(60) { "지난 글 $it" to "g${it / 2}" }
+        server.ask("메일")
+        if (first != "메일 하기") server.holdApprovals()
+        if (first != "지난 글 11") server.holdRecent()
+        open(wait = false)
+        fun undrawn(what: String, condition: () -> Boolean) {
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (!condition()) {
+                assertTrue("$what: ${shown()} ${server.log}", System.nanoTime() < until)
+                frames(1, draw = false)
+            }
+        }
+        undrawn("둘 다 물음") { "GET /approvals" in server.log && "GET /conversations/c/messages" in server.log }
+        if (first != null) undrawn("먼저 온 것") { first in shown() }
+        server.releaseApprovals()
+        server.releaseRecent()
+        undrawn("연결") { "실시간 연결됨" in shown() }
+        frames(60)
+    }
+
+    @Test
+    fun `껐다 켤 때 승인 카드가 글보다 바로 먼저 와도 카드가 보인다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켤 때 옛 글을 스치지 않고 바로 카드를 보인다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+        assertFalse("맨 위가 한 번이라도 보였으면 앞의 글을 더 불러온다", server.olderAsked)
+    }
+
+    @Test
+    fun `껐다 켤 때 글이 승인 카드보다 바로 먼저 와도 카드가 보인다`() {
+        openWaiting(first = "지난 글 11")
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켤 때 글과 승인 카드가 한꺼번에 와도 카드가 보인다`() {
+        openWaiting(first = null)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켠 뒤 손으로 옮긴 자리는 글이 더 와도 그대로 둔다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+        drag(1200f)
+        val held = placeOf("지난 글 50")
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty() && "승인" !in shown())
+        server.answer("t9", "새로 온 답")
+        frames(60)
+        assertEquals(held, placeOf("지난 글 50"))
+    }
+
+    @Test
+    fun `답을 본 뒤 연결이 끊긴 사이 손으로 옮긴 자리는 다시 연결돼도 그대로 둔다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        // 다시 연결돼도 글을 읽지 못한 채로 두어, 손으로 옮긴 다음에 맞추게 한다.
+        server.holdRecent()
+        server.disconnect()
+        // 앱은 승인 목록을 다 읽은 뒤에야 끊긴 것을 안다.
+        frames(10)
+        server.releaseApprovals()
+        waitFor("끊김") { shown().any { it.startsWith("연결 끊김") } }
+        drag(400f)
+        val held = placeOf("글 7")
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
+        server.releaseRecent()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertEquals(held, placeOf("글 7"))
+    }
+
+    @Test
+    fun `답을 보고 바로 말을 보냈으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        send("고마워")
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답을 보고 보내지 못한 말을 다시 보냈으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.answer("t9", found)
+        server.refuseTasks(1, "/chat/messages")
+        nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.SetText) }.action!!(AnnotatedString("고마워"))
+        frames(3)
+        press("전송")
+        waitFor("보내지 못함") { "재시도" in shown() }
+        server.ask("메일")
+        server.holdApprovals()
+        server.loseEvents()
+        server.disconnect()
+        waitFor("다시 연결") { server.log.count { it == "GET /approvals" } == 2 }
+        openTask = "t9"
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        press("재시도")
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답을 본 뒤 승인 알림을 누르면 늦게 온 그 카드로 가고 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.ask("일정")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        openTask = null
+        tapped = "apr-일정"
+        frames(20)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { tapped == null }
+        frames(60)
+        assertCard("일정")
+    }
+
+    @Test
+    fun `승인 카드가 없으면 목록이 늦게 와도 긴 답의 첫 줄에 머문다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답으로 간 뒤에 승인 목록을 읽지 못한 것을 알아도 긴 답의 첫 줄에 머문다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.refuseTasks(100, "/approvals")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(60)
+        server.releaseApprovals()
+        waitFor("읽지 못함") { shown().any { "승인 목록 확인 실패" in it } }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답 알림으로 간 짧은 답이 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", "짧은 답")
+        openTask = "t9"
+        open()
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        repeat(40) {
+            server.answer("n$it", "새 소식 $it")
+            waitFor("새 소식 $it 이 보인다") { tops("새 소식 $it").isNotEmpty() }
+        }
+    }
+
     @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
@@ -1401,7 +1715,7 @@ class HeldRetriever : ShadowMediaMetadataRetriever() {
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
-private class ChatServer {
+internal class ChatServer {
     private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now(), val files: String = "") {
         @Volatile var answeredBy: String? = null
         fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","attachments":[$files],"answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
@@ -1429,6 +1743,8 @@ private class ChatServer {
     @Volatile private var recent: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
+    @Volatile private var login: CountDownLatch? = null
+    private val closed = CountDownLatch(1)
     @Volatile private var silent = false
     @Volatile private var gone = false
     private val refusals = AtomicInteger()
@@ -1450,6 +1766,8 @@ private class ChatServer {
     }
 
     fun close() {
+        closed.countDown()
+        releaseLogin()
         releaseResponse()
         releaseOlder()
         releaseFound()
@@ -1472,6 +1790,8 @@ private class ChatServer {
     fun releaseRecent() { recent?.countDown() }
     fun holdApprovals() { cards = CountDownLatch(1) }
     fun releaseApprovals() { cards?.countDown() }
+    fun holdLogin() { login = CountDownLatch(1) }
+    fun releaseLogin() { login?.countDown() }
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
@@ -1581,9 +1901,16 @@ private class ChatServer {
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
     }
 
-    fun handOver(note: String = "") {
-        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
-        emit("browser.handover.requested", """{"handover":$handovers}""")
+    /** 비서가 보낸 사진 한 장. 이 시험의 그래픽으로는 사진을 읽을 수 없어 끝까지 받는 중으로 둔다. */
+    fun savePhoto() {
+        val photo = """{"id":"f1","name":"바다.png","mime":"image/png","kind":"image","size":1,"width":600,"height":400}"""
+        saved += Saved("photo", "assistant", "", "gp", files = photo)
+    }
+
+    fun handOver(note: String = "", id: String = "h1") {
+        val handover = """{"id":"$id","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
+        handovers = listOf(handovers, handover).filter { it.isNotEmpty() }.joinToString(",")
+        emit("browser.handover.requested", """{"handover":$handover}""")
     }
 
     fun changeNote(note: String) {
@@ -1591,11 +1918,14 @@ private class ChatServer {
         emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
-    fun askLogin() {
+    fun askLogin(id: String = "l1") {
         check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
-        logins = """{"id":"l1","task_id":"t1","site":"example.com","host":"example.com","status":"waiting","expires_at":"2099-01-01T00:00:00Z"}"""
-        emit("vault.login.requested", """{"login":$logins}""")
+        logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
+        emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
+
+    private fun loginJson(id: String, status: String = "waiting") =
+        """{"id":"$id","task_id":"t1","site":"example.com","host":"example.com","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
 
     fun reject(name: String) {
         approvals -= name
@@ -1659,7 +1989,10 @@ private class ChatServer {
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
         val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {
-            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> null
+            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> {
+                if (path == "/approvals") cards?.await(30, TimeUnit.SECONDS)
+                null
+            }
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(
@@ -1667,10 +2000,18 @@ private class ChatServer {
             )
             path.endsWith("/messages/search") -> search(body)
             path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
+            path == "/files/f1" -> {
+                closed.await(30, TimeUnit.SECONDS)
+                null
+            }
             "/scenes/" in path -> null
             path == "/files/video" -> VIDEO_FILE
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/vault/logins" -> """{"items":[$logins]}"""
+            path.startsWith("/vault/logins/") -> {
+                login?.await(30, TimeUnit.SECONDS)
+                loginJson(path.split('/')[3], "direct")
+            }
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)
                 """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""

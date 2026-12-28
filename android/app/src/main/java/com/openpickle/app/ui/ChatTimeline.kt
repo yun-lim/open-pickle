@@ -261,21 +261,15 @@ internal const val DAY_KEY = "day:"
 /** 목록에서 이 글의 줄. 기다리던 말풍선이 답이 되어도 같은 줄이다. */
 internal val ChatBubble.rowKey: String get() = "$CHAT_KEY${slot ?: id}"
 
-/**
- * 날짜가 바뀌는 곳마다 날짜 줄을 넣는다. 아직 저장되지 않은 글에는 날짜가 없다. [skippedAfter] 는 [SkippedHistory.after],
- * [hasOlder] 는 앞의 글이 더 있는지다. 바로 앞의 글을 아직 읽지 않은 맡긴 일은 제자리를 몰라, 읽을 때까지 보이지 않는다.
- */
+/** 날짜가 바뀌는 곳마다 날짜 줄을 넣는다. 아직 저장되지 않은 글에는 날짜가 없다. [skippedAfter] 는 [SkippedHistory.after] 다. */
 internal fun chatRows(
     bubbles: List<ChatBubble>,
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
     skippedAfter: String? = null,
-    hasOlder: Boolean = false,
 ): List<ChatRow> = buildList {
     var day: LocalDate? = null
-    var unread = hasOlder
     for (bubble in bubbles) {
-        if (bubble.live?.job == null) unread = false else if (unread) continue
         val next = bubble.createdAt?.atZone(zone)?.toLocalDate()
         if (next != null && next != day) {
             add(ChatRow.Day("$DAY_KEY${bubble.id}", dayLabel(next, today)))
@@ -285,7 +279,6 @@ internal fun chatRows(
         if (bubble.id == skippedAfter) {
             add(ChatRow.Skipped)
             day = null
-            unread = true
         }
     }
 }
