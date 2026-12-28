@@ -312,7 +312,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | 작업 기록 | PostgreSQL `tasks`, `approvals`, `audit_log` | 태스크 상태, 승인 이력, 실행 감사 |
 | 기기 알림 | PostgreSQL `device_notifications`, `notification_outbox` | 사용자가 허용한 알림의 동기화 |
 
-- **스키마**: `server/db/init.sql` (docker-compose 기동 시 자동 적용).
+- **스키마**: `server/db/init.sql` (docker-compose 기동 시 자동 적용). DB 를 처음 만들 때만 실행되므로 새 표와 칸은 `postgres_store.py` 의 `MIGRATIONS` 에도 넣는다(`tests/test_old_database.py` 가 견준다).
 - **하나로 이어지는 대화** (`app/notes.py`)
   - 사용자와의 대화는 `conv_main` 하나다. 앱은 `GET /api/v1/conversations/main` 으로 늘 이 대화를 연다. 켤 때마다 다른 대화가 남아 있으면 시간순으로 이 대화에 합친다. 스케줄 실행과 맡긴 일(§3.4.4)이 만든 대화의 첫 글(사용자가 쓰지 않은 지시)만 빼고 모두 옮기며, 도중에 실패하면 아무것도 바뀌지 않는다. 옛 앱이 합쳐진 대화의 id 를 보내면 이 대화로 받는다.
   - 모델에는 최근 대화를 원문으로, 그 앞은 요약으로 보낸다. 요약하지 않은 대화가 20,000자나 150개를 넘으면 최근 10,000자(많아도 80개)만 원문으로 남기고 나머지를 `conversation_notes.summary`(3,000자 이하)로 접는다. 끝나지 않은 태스크가 있는 곳부터는 접지 않는다. 요약에 실패하면 아무것도 버리지 않고 다음에 다시 한다. 원문은 지우지 않으므로 화면과 `memory_search` 에 그대로 남는다.
