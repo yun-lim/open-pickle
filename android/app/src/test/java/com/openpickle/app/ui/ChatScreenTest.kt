@@ -209,6 +209,31 @@ class ChatScreenTest {
         assertNothingLeft()
     }
 
+    /** 서버는 하던 답이 끝난 뒤에야 합쳐졌다고 알릴 수도 있다. */
+    @Test
+    fun `앞의 답이 끝난 뒤에 합쳐졌다고 들어도 말풍선만 없어지고 답은 그대로다`() {
+        open()
+        send("표 찾아 줘")
+        accepted()
+        send("두 사람이야")
+        accepted()
+        finishFirst()
+        assertEquals(1, preparing())
+        server.merge("t2", into = "t1", ended = false)
+        waitFor("합쳐짐") { preparing() == 0 }
+        assertNothingLeft()
+    }
+
+    @Test
+    fun `응답이 늦는 사이 앞의 답이 끝나고 나서 합쳐져도 말풍선이 남지 않는다`() {
+        sendSecondWithSlowResponse()
+        finishFirst()
+        server.merge("t2", into = "t1")
+        waitFor("합쳐짐") { preparing() == 0 }
+        server.releaseResponse()
+        assertNothingLeft()
+    }
+
     @Test
     fun `합쳐졌다는 이벤트를 놓쳐도 다시 읽은 글을 보고 받던 글을 없앤다`() {
         open()

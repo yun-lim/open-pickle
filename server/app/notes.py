@@ -241,7 +241,7 @@ class Notes:
             }
             said = [m for m in messages if m.role == "user" and m.text.strip()]
             for batch in _batches(said, _learn_weight, LEARN_INPUT_CHARS):
-                if any(m.task_id not in handled for m in batch):
+                if any(m.answer_task_id not in handled for m in batch):
                     await self._learn_from(batch, handled)
                 await self._store.save_notes(conversation_id, learned_until=batch[-1].created_at)
             await self._store.save_notes(conversation_id, learned_until=messages[-1].created_at)
@@ -263,14 +263,15 @@ class Notes:
         return messages
 
     async def _unfinished(self, message: s.ChatMessage) -> bool:
-        task = await self._store.get_task(message.task_id) if message.task_id else None
+        task_id = message.answer_task_id
+        task = await self._store.get_task(task_id) if task_id else None
         return task is not None and task.status in UNFINISHED
 
     async def _learn_from(self, said: list[s.ChatMessage], handled: set[str | None]) -> None:
         memories = await self._store.list_memories()
         words = [_clip(self._redact(m.text), SAID_MAX_CHARS) for m in said]
         lines = [
-            f"({_spoken(m.created_at)}) {f'({HANDLED}) ' if m.task_id in handled else ''}{x}"
+            f"({_spoken(m.created_at)}) {f'({HANDLED}) ' if m.answer_task_id in handled else ''}{x}"
             for m, x in zip(said, words, strict=True)
         ]
         reply = await self._reply(
@@ -289,7 +290,7 @@ class Notes:
         sources = [
             (m.created_at, x)
             for m, x in zip(said, words, strict=True)
-            if m.task_id not in handled
+            if m.answer_task_id not in handled
         ]
         added: list[tuple[str, datetime]] = []
         changed: dict[str, tuple[s.Memory, str, datetime]] = {}
@@ -401,7 +402,9 @@ class Notes:
 
     async def _cut(self, messages: list[s.ChatMessage]) -> int:
         """여기 앞까지 요약한다. 질문과 답을 가르지 않고, 끝나지 않은 일은 원문으로 남긴다."""
-        starts = [i for i, message in enumerate(messages) if i and message.role == "user"]
+        starts = [
+            i for i, m in enumerate(messages) if i and m.role == "user" and not m.answered_by_task_id
+        ]
         if not starts:
             # 사용자가 며칠 말하지 않아 스케줄 결과만 이어졌으면 답이 끝난 곳에서 자른다.
             starts = [i for i in range(1, len(messages)) if messages[i - 1].role == "assistant"]
@@ -424,7 +427,8 @@ class Notes:
         if message.role == "tool" or not message.text.strip():
             return ""
         text = _clip(" ".join(self._redact(message.text).split()), SAID_MAX_CHARS)
-        task = await self._store.get_task(message.task_id) if message.task_id else None
+        task_id = message.answer_task_id
+        task = await self._store.get_task(task_id) if task_id else None
         if message.role == "user":
             ended = f" → 하지 않고 끝남: {task.error}" if task is not None and task.error else ""
             return f"({_spoken(message.created_at)}) 사용자: {text}{ended}"

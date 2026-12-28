@@ -210,7 +210,7 @@ def _pick_list(
 
     turns: dict[str, list[s.ChatMessage]] = {}
     for message in reversed(messages):
-        turns.setdefault(message.task_id or message.id, []).append(message)
+        turns.setdefault(message.answer_task_id or message.id, []).append(message)
     summed = [line[2:] for line in reversed(summary.splitlines()) if line.startswith("- ")]
     facts: list[tuple[str, list[Picked]]] = [
         *((f"요약: {clip(line)}", [line]) for line in summed),
@@ -376,7 +376,8 @@ def build_memory_tools(
             who = "사용자" if asked else "비서"
             limit = PICKED_SNIPPET_CHARS if message.id in picked_ids else SEARCH_SNIPPET_CHARS
             snippet = _snippet(redact(message.text), terms, limit)
-            task = await store.get_task(message.task_id) if message.task_id else None
+            task_id = message.answer_task_id
+            task = await store.get_task(task_id) if task_id else None
             if asked and task is not None and task.kind == "background":
                 continue  # 지금 뒤에서 하는 일에 모델이 적은 지시다
             answer = (task and task.result or "") if asked else message.text
