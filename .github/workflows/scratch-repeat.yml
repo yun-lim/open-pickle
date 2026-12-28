@@ -1,4 +1,4 @@
-# 임시 브랜치에서만 쓴다. main 에 넣지 않는다. #129 의 016e223 을 되풀이해 본다.
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다. #129 의 cb1876f 를 되풀이해 본다.
 name: link-guard recheck (scratch)
 
 on:
@@ -8,33 +8,44 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: link-guard-recheck-scratch
+  cancel-in-progress: true
+
 jobs:
   repeat:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: nested-head, n: 1, file: test_rev_final.py, k: "nested" }
-          - { name: before-head, n: 1, file: test_rev_final.py, k: "opened_before" }
-          - { name: back-head, times: 2, file: test_rev_back.py, k: "test" }
-          - { name: last-head, times: 2, file: test_rev_last.py, k: "test" }
-          - { name: own-head, own: 2 }
+          - { name: post-head, times: 2, code: cb1876f, file: test_rev_within.py, k: "test_post" }
+          - { name: rest-head, times: 2, code: cb1876f, file: test_rev_within.py, k: "not test_post" }
+          - { name: post-016, code: 016e223, file: test_rev_within.py, k: "test_post" }
+          - { name: rest-016, code: 016e223, file: test_rev_within.py, k: "not test_post" }
+          - { name: post-main, code: 6fad46b, file: test_rev_within.py, k: "test_post" }
+          - { name: rest-main, code: 6fad46b, file: test_rev_within.py, k: "not test_post" }
+          - { name: nested-head, code: cb1876f, file: test_rev_final.py, k: "nested or opened_before" }
+          - { name: back-head, times: 2, code: cb1876f, file: test_rev_back.py, k: "test" }
+          - { name: last-head, code: cb1876f, file: test_rev_last.py, k: "test" }
+          - { name: own-head, code: cb1876f, own: 3 }
+          - { name: own-016, code: 016e223, own: 2 }
     name: ${{ matrix.name }}
     env:
       OPEN_PICKLE_TEST_CHROMIUM: "1"
-      REV_NOFIX: ${{ matrix.nofix }}
-      REV_N: ${{ matrix.n || 1 }}
-      REV_CODE: ${{ matrix.old && '17466b9' || '016e223' }}
+      REV_N: 1
+      REV_CODE: ${{ matrix.code }}
       REV_OUT: /tmp/rev/out.jsonl
       PYTHONPATH: /tmp/rev
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - run: mkdir -p /tmp/rev && cp scratch129/* /tmp/rev/ && git checkout -q --detach 016e223
-      - if: matrix.old
-        run: git checkout 17466b9 -- server/app/tools/browser_session.py server/app/tools/browser_window.py && git diff --cached --stat
+      - run: mkdir -p /tmp/rev && cp scratch129/* /tmp/rev/ && git checkout -q --detach cb1876f
+      - if: matrix.code == '6fad46b'
+        run: git rm -rq --cached server/app && rm -rf server/app && git checkout 6fad46b -- server/app && git diff --cached --stat | tail -8
+      - if: matrix.code == '016e223'
+        run: git checkout 016e223 -- server/app/tools/browser_session.py server/app/tools/browser_window.py server/app/agent.py && git diff --cached --stat
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
@@ -44,7 +55,7 @@ jobs:
         working-directory: server
         run: |
           for i in $(seq ${{ matrix.times || 1 }}); do
-            pytest -q -p rev_nofix -o faulthandler_timeout=90 tests/${{ matrix.file }} -k "${{ matrix.k }}" 2>&1 | tail -15 || true
+            pytest -q -p no:cacheprovider -o faulthandler_timeout=120 tests/${{ matrix.file }} -k "${{ matrix.k }}" 2>&1 | grep -E "^(FAILED|ERROR|E  )|passed|failed" | cut -c1-300 | tail -40 || true
           done
           echo "=== RESULT"; cat $REV_OUT
       - if: matrix.own
@@ -52,5 +63,5 @@ jobs:
         run: |
           for i in $(seq ${{ matrix.own }}); do
             echo "== $i"
-            pytest -q -p rev_nofix -rfE -o faulthandler_timeout=90 tests/test_browser_login.py -k "goes_back or go_back or payment or page_open_before_the_login or window_opened_by_the_window or search_result_that_opens or link_in_a_post or form or window_the_shop" 2>&1 | grep -E "^(FAILED|ERROR)|passed|failed" | cut -c1-200 || true
+            pytest -q -rfE -o faulthandler_timeout=120 tests/test_browser_login.py tests/test_receipt.py -k "finishes_the_order or goes_over_a_redirect or passes_on or moves_meanwhile or says_so or link_in_a_post or goes_back" 2>&1 | grep -E "^(FAILED|ERROR)|passed|failed" | cut -c1-220 || true
           done
