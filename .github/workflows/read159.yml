@@ -1,0 +1,26 @@
+name: Reply screen tests (scratch)
+on:
+  push:
+    branches: [capy/readable-review-scratch]
+permissions:
+  contents: read
+jobs:
+  robo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - run: |
+          for t in a_strings b_heights c_cost d_copy e_reading_and_pictures f_links g_bubble_with_picture h_phone_large_text i_jump j_addresses; do
+            bash ./gradlew :app:testDebugUnitTest --tests "*ReadableReviewTest.$t" -i >> review.log 2>&1 || echo "$t failed"
+          done
+        working-directory: android
+      - if: always()
+        run: grep -E -A2 "^e:|FAILED|^BUILD|429" review.log | cut -c1-400
+        working-directory: android
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: review, path: "android/review.log\nandroid/app/build/review", retention-days: 7}

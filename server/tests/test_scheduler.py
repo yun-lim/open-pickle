@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.main import _recover_tasks, _run_chat
+from app.main import _BOLD, _recover_tasks, _run_chat
 from app.postgres_store import PostgresStore, _Transaction
 from app.router import ModelChunk, ProviderError, ToolCall
 from app.scheduler import SchedulerService, compute_next_run_at
@@ -876,6 +876,20 @@ class SameAnswerRouter:
         yield ModelChunk(text="이상 없습니다.")
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "same"),
+    [
+        ("**이상** 없습니다.", "이상 **없습니다**.", True),
+        ("- 우유 사기", "- ~~우유 사기~~", False),
+        ("별점 ****", "별점 *****", False),
+        ("2**10 과 3**4", "210 과 34", False),
+        ("카드 1234-****-****-5678", "카드 1234---5678", False),
+    ],
+)
+def test_only_bold_marks_are_ignored_when_results_are_compared(before, after, same):
+    assert (_BOLD.sub(r"\1", before) == _BOLD.sub(r"\1", after)) is same
+
+
 def test_silent_if_unchanged_notifies_only_when_result_changes(client):
     created = create_schedule(
         client, title="체크", prompt="상태 확인", silent_if_unchanged=True
@@ -895,8 +909,15 @@ def test_silent_if_unchanged_notifies_only_when_result_changes(client):
     second = wait_for_schedule(client, created["id"], "completed", after=first["last_run_at"])
     assert len(outbox_items(client)) == 1
 
-    # 지난 결과와 달라지면 알림
-    call(client, runtime.store.update_schedule, created["id"], last_result="이전과 다른 결과")
+    # 굵게 쓴 곳만 다르면 같은 결과다
+    call(client, runtime.store.update_schedule, created["id"], last_result="**이상** 없습니다.")
+    again = client.post(f"{SCHEDULES_URL}/{created['id']}/run").json()
+    wait_for_task(client, again["task_id"], "completed")
+    second = wait_for_schedule(client, created["id"], "completed", after=second["last_run_at"])
+    assert len(outbox_items(client)) == 1
+
+    # 지난 결과와 달라지면 알림. 취소선은 뜻이 달라진 것이다
+    call(client, runtime.store.update_schedule, created["id"], last_result="~~이상 없습니다.~~")
     run3 = client.post(f"{SCHEDULES_URL}/{created['id']}/run").json()
     wait_for_task(client, run3["task_id"], "completed")
     wait_for_schedule(client, created["id"], "completed", after=second["last_run_at"])
