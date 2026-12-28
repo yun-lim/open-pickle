@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import ssl
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -952,6 +953,74 @@ async def test_confirm_dialogs_are_dismissed_and_reported(browser, shop):
     page = await browser.act(("click", "모두 지우기", {}))
     assert page["dismissed_dialogs"] == ["정말 지울까요?"]
     assert seen == ["GET /"]
+
+
+async def test_vault_values_are_hidden_before_a_page_is_cut(browser, shop, monkeypatch):
+    """볼트에서 넣은 값이 본문, 링크의 이름과 주소, 알림창의 잘리는 자리에 걸쳐도 앞부분이 남지 않는다."""
+    url, _ = shop
+    browser.vault._remember("password", PASSWORD)
+    link = f"{url}/x?".ljust(115, "a") + PASSWORD
+    html = (
+        f"<p>{'가' * 2_995}{PASSWORD}</p><a href='{link}'>{'나' * 75}{PASSWORD}</a>"
+        f"<button onclick=\"alert('{'다' * 195}{PASSWORD}')\">{PASSWORD} 보내기</button>"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: html)
+    page = await browser.call("browser_visit", url=url)
+    assert page["truncated"] and "나" * 75 in page["elements"][0] and "S3" not in json.dumps(page)
+    # 가린 이름 그대로 누를 수 있다.
+    page = await browser.act(("click", f"{REDACTED} 보내기", {}))
+    assert page["dismissed_dialogs"][0].startswith("다" * 195) and "S3" not in json.dumps(page)
+
+
+async def test_a_button_whose_hidden_name_changed_is_not_pressed(browser, shop, monkeypatch):
+    """가린 이름은 같아 보여도 그사이 다른 계정의 버튼으로 바뀌었으면 누르지 않는다."""
+    url, seen = shop
+    for value in ("minsu.kim@example.com", "jiyoung.lee@example.com"):
+        browser.vault._remember("password", value)
+    button = "<button onclick=\"fetch('/delete', {method: 'POST'})\">minsu.kim@example.com 계정 삭제</button>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: button)
+    await browser.call("browser_visit", url=url)
+    delete = "click", f"{REDACTED} 계정 삭제", {}
+    page = browser.sessions._sessions["conv_test"].page
+    rename = "name => { document.querySelector('button').textContent = name + ' 계정 삭제' }"
+    await page.evaluate(rename, "jiyoung.lee@example.com")
+    with pytest.raises(ToolError, match="페이지가 바뀌어"):
+        await browser.act(delete)
+    assert "POST /delete" not in seen
+    # 바뀌지 않은 버튼은 그대로 눌린다.
+    await page.evaluate(rename, "minsu.kim@example.com")
+    await browser.act(delete)
+    assert "POST /delete" in seen
+
+
+async def test_buttons_that_differ_only_in_a_hidden_value_are_not_pressed(browser, shop, monkeypatch):
+    """승인 카드에서 구별되지 않는 버튼은 승인을 묻기 전에 거절한다."""
+    url, _ = shop
+    accounts = "minsu.kim@example.com", "jiyoung.lee@example.com"
+    for value in accounts:
+        browser.vault._remember("password", value)
+    html = "".join(f"<button>{name} 계정 삭제</button>" for name in accounts) + "<button>닫기</button>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: html)
+    await browser.call("browser_visit", url=url)
+    with pytest.raises(ToolError, match="가린 값만 달라"):
+        await browser.risk(("click", f"{REDACTED} 계정 삭제", {}))
+    await browser.act(("click", "닫기", {}))
+
+
+async def test_a_long_name_with_a_live_tail_is_still_pressed(browser, shop, monkeypatch):
+    """이름의 80자 뒤가 저절로 바뀌어도 누를 수 있다."""
+    url, seen = shop
+    name = "나" * 90
+    html = (
+        "<button id=b onclick=\"fetch('/bought', {method: 'POST'})\"></button><script>let n = 3;"
+        f"const draw = () => b.textContent = '{name} ' + n++ + '명이 보는 중'; draw(); setInterval(draw, 200);</script>"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: html)
+    await browser.call("browser_visit", url=url)
+    await asyncio.sleep(1)
+    await browser.act(("click", name[:80], {}))
+    await asyncio.sleep(0.5)
+    assert "POST /bought" in seen
 
 
 async def test_a_new_window_is_followed_and_left_when_closed(browser, shop):

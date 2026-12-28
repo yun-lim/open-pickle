@@ -1101,7 +1101,11 @@ async def run_agent(
         if draft is not None:
             # 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
             draft = with_right_links(draft, known)
-            await replace_answer(doubts_about(draft).settle(draft))
+            doubts = doubts_about(draft)
+            if draft.endswith((ANSWER_CUT, FILE_MADE)):
+                # "= 총 8" 에서 끊긴 합계는 틀린 것이 아니다.
+                doubts = replace(doubts, sums=())
+            await replace_answer(doubts.settle(draft))
             return "".join(text)
         if isinstance(exc, TimeoutError):
             raise LimitExceeded(
