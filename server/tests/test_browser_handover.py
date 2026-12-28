@@ -611,18 +611,10 @@ async def test_a_press_reloads_once_even_a_little_later(phone, shop, monkeypatch
     monkeypatch.setattr(test_browser_session, "page_for", slowly)
     await order(phone, shop[0])
     running, handover = await phone.ask()
-    # 크기가 바뀌어 스스로 새로 고치려는 것이 누른 뒤에 막히면 또 묻는다. 그래서 창에 답하기 전에 바꾼다.
-    await phone.window.set_viewport_size({"width": 430, "height": 800})
-    await choose(phone, handover, sends=False)
-    dialogs = phone.handovers._find(handover.id).dialogs
-    for top, sent in (100, 2), (200, 3):
-        await asyncio.sleep(browser_window.SETTLED_SECONDS)
+    for top, sent, width in (100, 2, 430), (200, 3, 440):
         # 새로 고친 화면은 폰 크기로 열려, 처음처럼 크기가 바뀐 옛 화면으로 만든다.
-        await phone.window.set_viewport_size({"width": 430, "height": 800})
-        # 크기가 바뀐 것을 안 화면은 스스로도 새로 고치려 하므로, 묻기를 기다려 그것부터 취소한다.
-        await asyncio.sleep(0.5)
-        if dialogs:
-            await choose(phone, handover, sends=False)
+        await phone.window.set_viewport_size({"width": width, "height": 800})
+        await choose(phone, handover, sends=False)
         await phone.look(handover)
         await phone.tap(handover, top)
         await settled(lambda sent=sent: asyncio.sleep(0, shop[1].count("POST /done") == sent))
@@ -810,8 +802,10 @@ async def test_a_page_that_keeps_reloading_asks_again_only_after_a_press(phone, 
     await settled(lambda: asyncio.sleep(0, bool(dialogs)))
     # 묻는 동안 또 새로 고치려 해도 창은 하나이고, 답은 그 뒤의 것에 쓰인다.
     await asyncio.sleep(1)
-    await choose(phone, handover, sends=True)
-    await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
+    while shop[1].count("POST /done") == 1:
+        # 답한 것을 보내기 바로 전에 또 새로 고치면 보내지 않고 다시 묻기도 한다.
+        await choose(phone, handover, sends=True)
+        await settled(lambda: asyncio.sleep(0, bool(dialogs) or shop[1].count("POST /done") == 2))
     await choose(phone, handover, sends=False)
     await asyncio.sleep(1)
     for dy in 0.3, -0.3:
@@ -1077,7 +1071,9 @@ async def test_an_answer_for_a_page_that_moved_on_sends_nothing(phone, shop, mon
     running, handover = await phone.ask()
     await phone.tap(handover, 100)
     await reads(phone, "주문 내역")
-    await choose(phone, handover, sends)
+    # 묻던 화면이 없어지면 창도 닫힌다. 그때 창의 단추를 누른 것은 아무것도 하지 않는다.
+    await settled(lambda: asyncio.sleep(0, phone.handovers._find(handover.id).dialogs == []))
+    await phone.tap(handover, 500, x=0.75 if sends else 0.25)
     await asyncio.sleep(0.5)
     await reads(phone, "주문 내역")
     await phone.handovers.finish(handover.id, "done")
