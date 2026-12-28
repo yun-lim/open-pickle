@@ -137,7 +137,7 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import add_briefing_once, renew_briefing
+from .briefing import add_briefing_once, asked_now, offer_briefing_once, renew_briefing
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -178,6 +178,7 @@ from .jobs import (
     JOB_RULE,
     JOB_TOOLS,
     JOBS_RULE,
+    LIST_JOBS,
     START_JOB,
     TITLE_MAX_CHARS,
     BackgroundJobs,
@@ -3636,10 +3637,13 @@ async def _finish_schedule_run(
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     # 규칙은 사용자가 한 말로만 바꾼다.
-    tools = rt.tools.without(
+    hidden = {
         IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
-    )
-    prompt = due_now(schedule.prompt, manual=manual)
+    }
+    if LIST_JOBS in schedule.prompt:
+        hidden.remove(LIST_JOBS)  # 구글 없는 브리핑. 사용자가 지시문에 더 적었어도 본다.
+    tools = rt.tools.without(*hidden)
+    prompt = due_now(asked_now(schedule), manual=manual)
     try:
         if ended:
             if check and earlier:
@@ -3903,6 +3907,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await renew_briefing(runtime.store)
             if _can_brief(await runtime.connectors["google"].status()):
                 await add_briefing_once(runtime.store)
+            elif settings.scheduler_enabled:
+                await offer_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
             # 꺼지기 전에 못 한 정리와 합친 대화를 이어서 정리한다.
@@ -4605,10 +4611,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         briefing = await add_briefing_once(rt.store) if _can_brief(result) else None
         if briefing is not None:
             await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
-            note = (
-                f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
-                "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
-            )
+            if not briefing.enabled:
+                note = " 아침 브리핑은 꺼져 있습니다. 대화에서 켜 달라고 하면 일정과 메일도 정리해 보냅니다."
+            else:
+                # 구글 없이 쓰던 브리핑은 사용자가 평일만 받거나 한 번만 받게 바꿨을 수 있다.
+                daily = briefing.schedule_type is s.ScheduleType.DAILY
+                note = (
+                    f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
+                    if daily
+                    else " 받으시던 아침 브리핑에 이제 일정과 메일도 넣습니다. "
+                ) + "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
         if result.missing_scopes:
             missing = ", ".join(connector.service.scopes[scope] for scope in result.missing_scopes)
             return _connect_page(

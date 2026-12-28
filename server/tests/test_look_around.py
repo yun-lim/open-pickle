@@ -19,7 +19,7 @@ from app.tools.browser_session import (
     browser_task_id,
     browser_user_text,
 )
-from app.tools.registry import ToolError, approved_card, approved_lines, made_files
+from app.tools.registry import ToolError, ToolUnsure, approved_card, approved_lines, made_files
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -28,7 +28,7 @@ from .test_background_jobs import START, ask, wait_for_job
 from .test_browser_files import RECEIPT, file
 from .test_browser_handover import phone  # noqa: F401
 from .test_browser_login import sites, user  # noqa: F401
-from .test_browser_session import add_login, login_steps, shop  # noqa: F401
+from .test_browser_session import SEND_CUT, add_login, cut_shop, login_steps, shop  # noqa: F401
 from .test_runtime import decide, wait_for_task
 from .test_scheduler import create_schedule, wait_for_schedule
 
@@ -190,6 +190,18 @@ async def test_a_window_that_knows_who_the_user_is_asks_every_time(times, text):
     assert await asks_every_time(times)
     next_answer(times)
     assert await asks_every_time(times)
+
+
+@needs_chromium
+async def test_what_the_card_covers_is_not_taken_for_a_search(times, shop, monkeypatch):  # noqa: F811
+    """검색 결과로 옮겨 갔어도, 카드로 누른 버튼이 보낸 것이 끊겼으면 됐는지 모른다고 한다."""
+    send = f"{SEND_CUT}.catch(() => this.form.submit())"
+    cut_shop(monkeypatch, f"<form method='get' action='/search'><button type='button' onclick=\"{send}\">자리 보기</button></form>")
+    assert await looks(times)
+    await times.call("browser_visit", url=f"{shop[0]}/order")
+    with pytest.raises(ToolUnsure, match="됐는지 알 수 없습니다"):
+        await press(times, click("자리 보기"))
+    assert shop[1][-2:] == ["POST /cut", "GET /search?"]
 
 
 @needs_chromium
