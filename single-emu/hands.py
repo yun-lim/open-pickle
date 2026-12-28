@@ -29,6 +29,19 @@ def picture(name):
 def clicks(): return [tuple(map(float, x[6:].split(","))) for x in did() if x.startswith("click=")]
 
 
+def covered():
+    """크게 보던 사진이나 첨부 창을 연 채로 직접 확인 알림을 누른다(#190). 화면을 닫으면 사진도 창도 없는 대화다."""
+    api("POST", "/_reset"); api("POST", "/_photo"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+    for k, (what, press, inside) in enumerate((("크게 보던 사진", "영수증.jpg", "사진첩에 저장"), ("첨부 창", "^파일 첨부$", "사진 고르기")), 1):
+        tap(press); time.sleep(2); was = seen(); shot(f"e{k}-open"); ask(); ok = wait_note("직접 확인해 주세요", 40); tap_note("직접 확인해 주세요", f"e{k}-shade"); page = find(PAGE, 20) is not None; s = seen()
+        log(f"{what}: 직접 확인 알림을 누르면 닫히고 그 화면이 열린다", inside in was and ok and page and inside not in s, dict(was=was[-8:], notice=ok, page=page, seen=s[:10]))
+        if page: tap("^대화로 돌아가기$"); time.sleep(2)
+        s = seen(); shot(f"e{k}-back"); log(f"{what}: 돌아오면 대화이고 직접 확인 카드가 있다", INPUT in s and inside not in s and "직접 확인 필요" in s, s[-9:])
+        for h in waiting(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
+        find("^로그인하지 않았습니다", 40); time.sleep(3); restart(); find("^실시간 연결됨$", 30); time.sleep(8)
+    api("POST", "/_reset")
+
+
 def handover():
     api("POST", "/_reset"); did(True); fresh(); launch(); find(re.escape(EMPTY)); ask(); ok = find("^직접 확인 필요$", 40) is not None; time.sleep(1); s = seen(); shot("d01-card")
     log("넘겨받기: 채팅에 사이트, 할 일, 남은 시간이 든 카드가 뜬다", ok and "shop.example" in s and has(s, "로그인 버튼까지 눌러 주세요") and has(s, "남음") and {"그만두기", "직접 하기"} <= set(s), s)

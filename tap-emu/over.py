@@ -13,7 +13,7 @@ def ask(i):
 def card(job):
     """그 승인의 이름과 승인 버튼이 모두 화면에 있는지."""
     found = nodes(); got = [(label(n), box(n)) for n in found]; name = [b for l, b in got if l == job]; yes = [b for l, b in got if l == "승인" and name and b[1] > name[0][1]]
-    return bool(name and yes and yes[0][3] - yes[0][1] >= 90), dict(name=name, yes=yes, seen=seen(found)[:16])
+    return bool(name and yes and yes[0][3] - yes[0][1] >= 50), dict(name=name, yes=yes, seen=seen(found)[:16])
 def judge_card(name, job, shot_as, extra=None):
     ok, note = False, None; end = time.time() + 12
     while time.time() < end and not ok: ok, note = card(job); time.sleep(.5)

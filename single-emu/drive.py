@@ -1,7 +1,8 @@
 """Scratch: 앱을 실제 서버(가짜 모델)에 붙여 에뮬레이터에서 써 본다. 인자는 결과 폴더와 묶음 이름들."""
 from lib import *
 from sheets import connection, memory, vault, schedules
-from hands import handover
+from hands import handover, covered
+from waits import waits, answers
 from race import race
 from closing import closing
 

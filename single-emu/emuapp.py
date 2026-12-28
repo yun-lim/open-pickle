@@ -1,6 +1,7 @@
 """Scratch: 실제 서버에 지난 글 넣기와 앞의 글 늦추기만 더한다."""
 import asyncio, os
 from datetime import datetime
+from app.files import FileRecord
 from app.main import app
 from app.store import MAIN_CONVERSATION_ID as MAIN
 from fastapi import Request
@@ -30,6 +31,30 @@ async def reset():
     store = app.state.runtime.store
     store.messages_by_conversation[MAIN] = []
     return {}
+
+
+NORMAL = {}
+
+
+@app.post("/_wait")
+async def wait_for(req: Request):
+    """승인 카드가 기다리는 시간(초)을 바꾼다. 적지 않은 것은 서버의 기본값으로 돌린다."""
+    body, have = await req.json(), app.state.runtime.settings
+    for key, name in (("chat", "approval_ttl_seconds"), ("background", "background_approval_ttl_seconds")):
+        NORMAL.setdefault(name, getattr(have, name))
+        setattr(have, name, body.get(key, NORMAL[name]))
+    return NORMAL
+
+
+@app.post("/_photo")
+async def photo():
+    """사용자가 보낸 사진 하나를 대화에 넣는다."""
+    store, data = app.state.runtime.store, open(os.environ["EMU_DIR"] + "/../quote-emu/photo.jpg", "rb").read()
+    await store.ensure_conversation(MAIN)
+    file = FileRecord("file_photo_" + os.urandom(3).hex(), "영수증.jpg", "image/jpeg", "image", len(data), data=data)
+    await store.add_file(file)
+    await store.add_message(MAIN, "user", "", file_ids=[file.id])
+    return {"id": file.id}
 
 
 class Hold:

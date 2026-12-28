@@ -2,16 +2,18 @@ name: Full app emulator (scratch)
 on:
   push:
     branches: [capy/single-chat-emulator]
-    paths: ['single-emu/REF']
+    paths: ['single-emu/REF', 'single-emu/GROUPS']
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs: {groups: '${{ steps.pick.outputs.groups }}'}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
+      - {id: pick, run: 'echo "groups=$(head -1 single-emu/GROUPS)" | tee -a "$GITHUB_OUTPUT"'}
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Build the app at the tested commit, trusting only this run's test certificate
@@ -30,7 +32,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: {fail-fast: false, matrix: {group: [chat, approvals, cards, notices, handover, sheets, voice, finish, quote]}}
+    strategy: {fail-fast: false, matrix: {group: "${{ fromJSON(needs.build.outputs.groups) }}"}}
     name: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -54,6 +56,7 @@ jobs:
               for _ in $(seq 60); do curl -sf http://127.0.0.1:8000/health && break; sleep 2; done ;;
             chat) git worktree add --detach /tmp/old 458dcaa && OPEN_PICKLE_MODEL_MAX_CONCURRENT=2 bash single-emu/serve.sh /tmp/v/bin/python /tmp/old ;;
             quote) cp built/app.apk quote-emu/; /tmp/v/bin/pip install -q uvicorn starlette websockets; (cd quote-emu && nohup /tmp/v/bin/python server.py > server.log 2>&1 &); sleep 3; curl -sf http://127.0.0.1:8001/_log; exit 0 ;;
+            find) /tmp/v/bin/pip install -q pillow; (nohup /tmp/v/bin/python find-emu/server.py > find-emu/server.log 2>&1 &); for _ in $(seq 30); do curl -sf http://127.0.0.1:18745/health && break; sleep 2; done; exit 0 ;;
             finish) /tmp/v/bin/pip install -q uvicorn starlette websockets; exit 0 ;;
             handover) /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; EMU_SHOP=1 bash single-emu/serve.sh /tmp/v/bin/python ;;
             *) bash single-emu/serve.sh /tmp/v/bin/python ;;
@@ -70,7 +73,7 @@ jobs:
           script: bash single-emu/run.sh ${{ matrix.group }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'full-${{ matrix.group }}', path: "${{ matrix.group == 'voice' && 'voice-emu/out' || matrix.group == 'finish' && 'hov-emu/out' || matrix.group == 'quote' && 'quote-emu/out' || 'single-emu/out' }}", retention-days: 7}
+        with: {name: 'full-${{ matrix.group }}', path: "${{ matrix.group == 'voice' && 'voice-emu/out' || matrix.group == 'finish' && 'hov-emu/out' || matrix.group == 'quote' && 'quote-emu/out' || matrix.group == 'find' && 'find-emu/out' || 'single-emu/out' }}", retention-days: 7}
   summary:
     needs: emulator
     if: always()
