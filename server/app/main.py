@@ -189,6 +189,7 @@ from .store import (
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
+    ConversationBusy,
     CursorNotFound,
     InMemoryStore,
     ScheduleNotFound,
@@ -349,6 +350,8 @@ STORE_RETRY_SECONDS = 5.0
 STOPPED = "멈췄습니다."
 # 승인받은 일이 끝나야 멈출 수 있을 때 멈추기 요청이 기다리는 시간
 STOP_WAIT_SECONDS = 5.0
+# 서버를 켠 뒤 로그인 카드를 띄우려고 앱이 다시 연결하기를 기다리는 시간. 앱은 1, 2, 4, 8초로 늘려 가며 다시 연결한다.
+APP_SECONDS = 30.0
 Saved = TypeVar("Saved")
 Result = TypeVar("Result")
 
@@ -373,6 +376,8 @@ class Runtime:
     logins: LoginRequests | None = None
     # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
     app_cards: frozenset[str] = frozenset()
+    # 서버를 켠 뒤 앱이 한 번이라도 연결했는지
+    app_connected: asyncio.Event = field(default_factory=asyncio.Event)
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -533,7 +538,7 @@ def build_runtime(settings: Settings) -> Runtime:
         vault,
         partial(_announce_login, runtime),
         waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
-        app_draws=lambda: "login" in runtime.app_cards,
+        app_draws=partial(_app_draws_login, runtime),
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
@@ -1947,6 +1952,14 @@ async def _announce_handover(
     )
 
 
+async def _app_draws_login(rt: Runtime) -> bool | None:
+    """마지막으로 연결한 앱이 로그인 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(APP_SECONDS):
+            await rt.app_connected.wait()
+    return "login" in rt.app_cards if rt.app_connected.is_set() else None
+
+
 async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
     """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
     data = {"login": login.model_dump(mode="json")}
@@ -3190,6 +3203,9 @@ async def _save_schedule_notices(
 # 외부 서비스 연결 페이지
 # ---------------------------------------------------------------------------
 
+# 비서가 답에 적어 준 외부 서비스 연결 링크. 서버 주소와 한 번 쓰는 값이 들어 있다.
+CONNECT_LINK = re.compile(r"https?://[^\s<>()\[\]\"']+/api/v1/connectors/\w+/start\?[^\s<>()\[\]\"']*")
+
 # 주소에 한 번 쓰는 코드가 있으므로 캐시와 다음 사이트에 남기지 않는다.
 CONNECT_PAGE_HEADERS = {
     "Cache-Control": "no-store",
@@ -3617,13 +3633,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         """한 대화의 전체 기록을 JSON 파일로 내려준다 (첨부 파일 본문은 제외).
 
-        메시지는 페이지 제한 없이 시간순 전부 담는다. 첨부는 id·name·mime·size·kind·
+        화면에 보이는 사용자와 비서의 글만 담고 메일 본문 같은 툴 기록은 뺀다. 볼트 값과 Google 연결
+        링크는 가린다. 메시지는 페이지 제한 없이 시간순 전부 담는다. 첨부는 id·name·mime·size·kind·
         created_at 메타데이터만 담고, 본문은 `GET /api/v1/files/{id}` 로 받는다.
         """
         conversation = await rt.store.get_conversation(conversation_id)
         if conversation is None:
             raise HTTPException(status_code=404, detail="conversation not found")
-        messages = await rt.store.export_conversation(conversation_id)
+
+        def clean(text: str) -> str:
+            return CONNECT_LINK.sub("[연결 링크 숨김]", rt.vault.redact(text))
+
+        if conversation.title:
+            conversation = conversation.model_copy(update={"title": clean(conversation.title)})
+        messages = [
+            message.model_copy(update={"text": clean(message.text)})
+            for message in await rt.store.export_conversation(conversation_id)
+            if message.role in ("user", "assistant")
+        ]
         export = s.ConversationExport(
             exported_at=utcnow(),
             conversation=conversation,
@@ -3655,23 +3682,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")
-        async with rt.notes.paused():
-            unfinished = [
-                task
-                for task in await rt.store.list_unfinished_tasks()
-                if task.conversation_id == conversation_id
-            ]
-            pending = [
-                approval
-                for approval in await rt.store.list_approvals(s.ApprovalStatus.PENDING)
-                if approval.conversation_id == conversation_id
-            ]
-            if unfinished or pending:
-                raise HTTPException(
-                    status_code=409,
-                    detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
-                )
-            deleted = await rt.store.delete_conversation(conversation_id)
+        try:
+            async with rt.notes.paused():
+                deleted = await rt.store.delete_conversation(conversation_id, only_idle=True)
+        except ConversationBusy:
+            raise HTTPException(
+                status_code=409,
+                detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
+            ) from None
         if deleted is None:
             raise HTTPException(status_code=404, detail="conversation not found")
         await rt.publish(
@@ -4187,6 +4205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         await websocket.accept()
         rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
+        rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
 

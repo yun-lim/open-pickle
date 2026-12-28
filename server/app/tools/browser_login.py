@@ -24,7 +24,13 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
 from ..vault import Vault
-from .browser_handover import MAX_REMEMBERED, READ_FIELD_SECONDS, WAIT_SECONDS, BrowserHandovers
+from .browser_handover import (
+    ACTION_SECONDS,
+    MAX_REMEMBERED,
+    READ_FIELD_SECONDS,
+    WAIT_SECONDS,
+    BrowserHandovers,
+)
 from .browser_session import (
     MAX_STEPS,
     RISKY_ADDRESS,
@@ -66,12 +72,24 @@ STOPPED = (
     "있습니다. 아래 화면에서 로그인됐는지 먼저 확인하고, 되지 않았으면 이 item_id 와 item_label 의 username, password 를 "
     "browser_act 의 fill_vault 로 처음부터 다시 넣으세요"
 )
+DIRECT_DONE = (
+    "끝냈다고 했습니다. 볼트에는 아무것도 저장하지 않았습니다. 아래 화면에서 로그인됐는지 확인하고 이어 가세요"
+)
+CHOSE_DIRECT = f"사용자가 저장하지 않고 직접 로그인하기를 골라 화면을 넘겼고, {DIRECT_DONE}"
+NO_CARD_DIRECT = (
+    "사용자의 앱이 옛 앱이거나 아직 연결하지 않아 로그인 저장 카드는 띄우지 않았습니다. 그 대신 로그인 화면을 사용자에게 넘겼고, "
+    f"사용자가 {DIRECT_DONE}"
+)
 NOT_AGAIN = "이번 답에서는 다시 묻지 말고, 로그인 없이 할 수 있는 만큼 답하세요"
 CANCELED = f"사용자가 로그인을 저장하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 답하지 않아 로그인 카드를 닫았습니다. {NOT_AGAIN}"
 NO_CARD = (
-    "사용자의 앱이 로그인 저장 카드를 그리지 못하는 옛 앱입니다. 앱의 '서버 연결 설정' 에 있는 '볼트' 에서 추가할 수 있다고 "
-    "알리고, 로그인할 사이트가 있으면 말해 달라고 하세요"
+    "사용자의 앱이 로그인 저장 카드를 그리지 못하는 옛 앱입니다. 앱 설정의 '볼트' 에서 추가할 수 있다고 알리고, 로그인할 사이트가 "
+    "있으면 말해 달라고 하세요"
+)
+NO_APP = (
+    "서버가 다시 켜진 뒤 사용자의 앱이 아직 연결하지 않아 로그인 저장 카드를 띄우지 못했습니다. 앱을 열고 다시 말해 달라고 하거나, 앱 "
+    "설정의 '볼트' 에서 추가할 수 있다고 알리세요"
 )
 HAND_OVER = "browser_ask_user 로 화면을 넘기세요"
 # 누를 것의 폼이 보내는 주소와, Enter 를 누르면 눌릴 버튼의 이름. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
@@ -124,7 +142,7 @@ class LoginRequests:
         handovers: BrowserHandovers,
         vault: Vault,
         announce: Callable[[s.LoginRequest], Awaitable[None]],
-        app_draws: Callable[[], bool],
+        app_draws: Callable[[], Awaitable[bool | None]],
         waits: Callable[[str, bool], Awaitable[None]],
     ) -> None:
         self._sessions = sessions
@@ -142,18 +160,25 @@ class LoginRequests:
 
     # --- 모델 쪽: 카드를 띄우고 기다린다 ---
 
+    async def _app(self) -> bool | None:
+        """앱이 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 아직 연결하지 않았으면 None 이다. 여기부터 카드의 답까지는 기다리기만 한다."""
+        await self._waits(browser_task_id.get() or "", True)
+        return await self._app_draws()
+
     async def ask(self, arguments: dict[str, Any]) -> str:
         async with self._sessions.lend() as session:
             session.refuse_again()
+            draws = await self._app()
             login, plan = await self._card(session, arguments)
-            status = await self._wait(login) if self._app_draws() else "direct"
+            status = await self._wait(login) if draws else "direct"
             if status == "direct":
                 await self._waits(login.info.task_id, False)
-                done = await self._handovers.hand_over(session, DIRECT)
+                seen = await self._handovers.hand_over(session, DIRECT)
             elif status != "saved":
                 raise session.decline(ToolError(EXPIRED if status == "expired" else CANCELED))
         if status == "direct":
-            return await self._handovers.read_after(done)
+            told = CHOSE_DIRECT if draws else NO_CARD_DIRECT
+            return await self._handovers.read_after({"handover": f"{told}. {seen}" if seen else told})
         saved = {"item_id": login.item.id, "item_label": login.item.label}
         note = SAVED
         if login.info.log_in:
@@ -186,8 +211,8 @@ class LoginRequests:
         task_id = browser_task_id.get() or ""
         if self._refused == task_id:
             raise ToolError(CANCELED)
-        if not self._app_draws():
-            raise ToolError(NO_CARD)
+        if not (draws := await self._app()):
+            raise ToolError(NO_APP if draws is None else NO_CARD)
         login = _Login(self._info(note=ANY_SITE), None, [], [], "")
         if await self._wait(login) != "saved":
             self._refused = task_id
@@ -286,7 +311,13 @@ class LoginRequests:
     @staticmethod
     async def _does_more(last: Step, pressed: Element) -> bool:
         """'회원 탈퇴' 처럼 로그인이 아닌 일일 수 있는지. 그런 것을 '저장하고 로그인' 으로 누르게 하지 않는다."""
-        found = await pressed.handle.evaluate(PRESSES_JS)
+        from playwright.async_api import Error as PlaywrightError
+
+        try:
+            async with asyncio.timeout(ACTION_SECONDS):
+                found = await pressed.handle.evaluate(PRESSES_JS)
+        except (PlaywrightError, TimeoutError):
+            raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
         names = [pressed.name, *(found["buttons"] if last.action == "enter" else [])]
         # ? 뒤에는 로그인한 다음에 갈 주소가 있기도 하다.
         paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, found["action"])]
@@ -314,7 +345,6 @@ class LoginRequests:
             self._logins.pop(next(iter(self._logins)))
         self._logins[login.info.id] = login
         try:
-            await self._waits(login.info.task_id, True)
             await self._announce(login.info)
             with suppress(TimeoutError):
                 async with asyncio.timeout(WAIT_SECONDS):

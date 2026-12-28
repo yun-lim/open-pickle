@@ -7,7 +7,7 @@ import json
 import pytest
 
 from app.main import TOOL_HISTORY_RECORD_MAX_CHARS
-from app.tools import browser_handover
+from app.tools import browser_handover, browser_login
 from app.tools.browser_session import TYPED
 from app.tools.registry import ToolError, ToolUnsure
 
@@ -125,7 +125,8 @@ async def test_a_refusal_is_remembered_when_the_user_tries_google_again(phone, s
     assert "Google 이 Google 로그인을 막았습니다" in await stop(phone, handover, running)
 
 
-async def test_the_login_card_and_the_screen_after_it_say_the_same(desk, shop):  # noqa: F811
+@pytest.mark.parametrize("end", ["done", "canceled"])
+async def test_the_login_card_and_the_screen_after_it_say_the_same(desk, shop, end):  # noqa: F811
     await desk.call("browser_visit", url=f"{shop[0]}/card")
     running, card = await desk.ask()
     assert card.note == "'Google로 계속하기'는 Google이 막습니다. shop.example의 아이디와 비밀번호로 로그인해 주세요."
@@ -134,9 +135,19 @@ async def test_the_login_card_and_the_screen_after_it_say_the_same(desk, shop): 
         await asyncio.sleep(0.02)
     (screen,) = desk.handovers.waiting()
     assert screen.note == card.note
-    await desk.handovers.finish(screen.id, "canceled")
-    with pytest.raises(ToolError, match="멈춘 화면: shop.example"):
-        await running
+    (session,) = desk.sessions._sessions.values()
+    await session.page.evaluate(f"location = {google(REFUSED)}")
+    await settled(lambda: session.page.evaluate("document.title.startsWith('로그인')"))
+    await desk.handovers.screen(screen.id)
+    await desk.handovers.finish(screen.id, end)
+    if end == "done":
+        told = json.loads(await running)["handover"]
+        assert told.startswith(browser_login.CHOSE_DIRECT)
+    else:
+        with pytest.raises(ToolError, match="멈춘 화면: accounts.google.com") as stopped:
+            await running
+        told = str(stopped.value)
+    assert "Google 이 Google 로그인을 막았습니다" in told and "shop.example의 아이디와 비밀번호" in told
 
 
 async def test_a_login_card_warns_only_about_what_is_there(desk, shop):  # noqa: F811

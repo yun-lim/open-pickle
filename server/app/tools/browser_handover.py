@@ -149,13 +149,13 @@ class BrowserHandovers:
         if not reason:
             raise ToolError("reason 에는 사용자가 직접 할 일을 짧게 적어야 합니다")
         async with self._sessions.lend() as session:
-            done = await self.hand_over(session, reason)
-        return await self.read_after(done)
+            seen = await self.hand_over(session, reason)
+        return await self.read_after({"handover": f"{DONE}. {seen}" if seen else DONE})
 
-    async def hand_over(self, session: Session, reason: str) -> dict[str, str]:
+    async def hand_over(self, session: Session, reason: str) -> str:
         """lend 로 빌린 세션을 넘기고, 사용자가 끝냈다고 할 때까지 기다린다. 끝내지 않으면 ToolError 다.
 
-        read_after 가 바뀐 화면과 함께 모델에 돌려줄 말을 돌려준다.
+        넘긴 화면에서 본 것 가운데 모델에 알릴 말을 돌려준다. 없으면 비어 있다.
         """
         session.refuse_again()
         session.lent = True
@@ -166,7 +166,7 @@ class BrowserHandovers:
             raise session.decline(ToolUnsure(f"{EXPIRED}. {seen}"))
         if status != "done":
             raise session.decline(ToolError(f"{CANCELED}. {seen}"))
-        return {"handover": f"{DONE}. {seen}" if seen else DONE}
+        return seen
 
     async def read_after(self, note: dict[str, str]) -> str:
         """사용자가 끝낸 뒤의 화면을 모델에 돌려준다."""
