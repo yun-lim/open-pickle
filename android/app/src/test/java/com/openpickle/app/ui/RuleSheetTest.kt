@@ -86,19 +86,37 @@ class RuleSheetTest {
 
     private fun open() {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
+            note("asked"); val request = chain.request()
             val sent = Buffer().also { request.body?.writeTo(it) }.readUtf8()
             val (code, text) = answer(request.method, request.url.pathSegments.last(), sent)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
-                .body(text.toResponseBody("application/json".toMediaType())).build()
+                .body(text.toResponseBody("application/json".toMediaType())).build().also { note("answered $code ${text.length}") }
         }.build()
         val client = RuleClient(ConnectionSettings("https://example.test", "fixture-only"), http)
-        compose.setContent { OpenPickleTheme { RuleSheet(client, {}, {}) } }
+        note("open"); compose.setContent { OpenPickleTheme { RuleSheet(client, {}, {}) } }
     }
 
     private fun has(text: String) = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
 
-    private fun waitFor(text: String) = compose.waitUntil("'$text'", 20_000) { has(text) }
+    private val trace = CopyOnWriteArrayList<String>()
+    private val began = System.nanoTime()
+    private fun note(what: String) { trace += "${(System.nanoTime() - began) / 1_000_000}ms $what [${Thread.currentThread().name}]" }
+
+    private fun waitFor(text: String) {
+        var asked = 0
+        try {
+            compose.waitUntil("'$text'", 20_000) { asked++; has(text) }
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            val shown = compose.onAllNodes(androidx.compose.ui.test.isRoot(), useUnmergedTree = true).fetchSemanticsNodes().map { root ->
+                fun texts(n: androidx.compose.ui.semantics.SemanticsNode): List<String> =
+                    n.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }.orEmpty().map { it.text } + n.children.flatMap(::texts)
+                texts(root)
+            }
+            val threads = Thread.getAllStackTraces().filterKeys { it.name.contains("OkHttp") || it.name.contains("example") || it.name.contains("main", true) || it.name.contains("Test") || it.name.contains("Default") }
+                .map { (k, v) -> "${k.name} ${k.state}: " + v.take(12).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" } }
+            throw AssertionError("TRACE asked=$asked shown=$shown trace=$trace threads=${threads.joinToString(" ## ")}", e)
+        }
+    }
 
     private fun press(label: String) =
         compose.onNode((hasText(label) or hasContentDescription(label)) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
