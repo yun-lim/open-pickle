@@ -403,8 +403,8 @@ def test_a_change_that_came_in_the_last_step_is_told_and_listed(assistant, monke
     wait_for_job(client, "completed")
     wait_until_idle(client)
     missed = f"{CHANGE_MISSED}: {CHANGED}"
-    told = messages(client, conversation_id)[-1]
-    assert told.startswith(f"{HEAD}\n\n나래가 낫습니다\n\n{missed}\n\n[실행 기록]\n✅ ") and mailed == [6]
+    told, head = messages(client, conversation_id)[-1], "맡기신 일이 끝났습니다. 못 한 일이 있습니다: 청소기 비교"
+    assert told.startswith(f"{head}\n\n나래가 낫습니다\n\n{missed}\n\n[실행 기록]\n✅ ") and mailed == [6]
     assert listed(client) == (True, missed)
 
 
