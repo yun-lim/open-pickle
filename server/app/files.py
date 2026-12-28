@@ -76,28 +76,24 @@ MIME_LABELS = {
     "presentationml": "파워포인트", "ms-powerpoint": "파워포인트", "x-hwp": "한글", "hwp+zip": "한글",
 }
 _XML_OFFICE = "application/vnd.openxmlformats-officedocument."
-_MACRO = ".macroEnabled.12"
 # 내려받은 파일의 이름 끝. 앞의 것이 기본이다.
 SUFFIXES = {
     "image/jpeg": (".jpg", ".jpeg"), "image/png": (".png",), "image/webp": (".webp",), "application/pdf": (".pdf",),
     f"{_XML_OFFICE}wordprocessingml.document": (".docx",), "application/msword": (".doc",),
     f"{_XML_OFFICE}spreadsheetml.sheet": (".xlsx",), "application/vnd.ms-excel": (".xls",),
     f"{_XML_OFFICE}presentationml.presentation": (".pptx",), "application/vnd.ms-powerpoint": (".ppt",),
-    f"application/vnd.ms-word.document{_MACRO}": (".docm",), f"application/vnd.ms-excel.sheet{_MACRO}": (".xlsm",),
-    f"application/vnd.ms-powerpoint.presentation{_MACRO}": (".pptm",),
-    f"application/vnd.ms-excel.sheet.binary{_MACRO}": (".xlsb",),
     "application/x-hwp": (".hwp",), "application/hwp+zip": (".hwpx",),
 }
 # office_reader 가 암호 때문에 워드, 엑셀, 파워포인트 가운데 무엇인지 모를 때 적는 것. 이름을 보고 정한다.
 LOCKED_OFFICE_MIME = "application/x-ole-storage"
-LOCKED_OFFICE = {
-    suffix: mime for mime, suffixes in SUFFIXES.items() for suffix in suffixes if "office" in mime or _MACRO in mime
-}
+LOCKED_OFFICE = {suffix: mime for mime, suffixes in SUFFIXES.items() for suffix in suffixes if "office" in mime}
 OLD_TABLES = {".xls": "application/vnd.ms-excel", ".doc": "application/msword"}
 # 윈도, 리눅스, 맥, 자바, 안드로이드의 실행 파일과 스크립트
 PROGRAMS = (
     b"MZ", b"\x7fELF", b"\xfe\xed\xfa", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"dex\n", b"#!",
 )
+# 매크로가 든 문서에 있는 글(소문자로). 새 형식의 파일 이름, 옛 형식의 이름, 웹페이지로 저장한 것에 base64 로 담긴 것
+MACROS = b"vbaproject.bin", b"xl/macrosheets/", "_vba_project".encode("utf-16-le"), b"qwn0axzltwltz"
 UNREAD = "(암호가 걸렸거나 서버가 읽지 못하는 형식이라 내용을 알 수 없다. 사용자는 열 수 있다)"
 OFFICE_SUFFIXES = (".docx", ".xlsx", ".pptx", ".hwp", ".hwpx", ".doc", ".xls", ".ppt")
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -311,6 +307,14 @@ def _is_program(data: bytes) -> bool:
     return data.startswith(PROGRAMS) and (data.startswith(b"#!") or b"\x00" in data[:1024])
 
 
+def _has_macros(data: bytes, suffix: str) -> bool:
+    """받는 사람의 컴퓨터에서 실행될 수 있는 것이 든 문서인지."""
+    if not (data.startswith((b"PK\x03\x04", OLE)) or suffix in OLD_TABLES):
+        return False
+    data = data.lower()
+    return any(part in data for part in MACROS)
+
+
 async def read_download(file_id: str, name: str | None, data: bytes) -> FileRecord:
     """웹사이트에서 내려받은 파일. 올린 파일과 받는 종류는 같지만 사용자가 고른 파일이 아니라서 이름을 믿지 않는다.
 
@@ -320,9 +324,14 @@ async def read_download(file_id: str, name: str | None, data: bytes) -> FileReco
     suffix = Path(name).suffix.lower()
     if _is_program(data):
         raise FileRejected(f"실행 파일은 받지 않습니다. {RECEIVABLE}")
+    macros = FileRejected(f"매크로가 든 문서는 받지 않습니다. {RECEIVABLE}")
+    if await asyncio.to_thread(_has_macros, data, suffix):
+        raise macros
     try:
         file = await read_upload(file_id, name, data)
     except FileUnreadable as exc:
+        if "macroEnabled" in exc.mime:
+            raise macros from None
         mime = LOCKED_OFFICE.get(suffix) if exc.mime == LOCKED_OFFICE_MIME else exc.mime
         if mime is None:
             raise FileRejected(RECEIVABLE) from None
@@ -332,6 +341,8 @@ async def read_download(file_id: str, name: str | None, data: bytes) -> FileReco
         )
     except FileRejected as exc:
         raise FileRejected(RECEIVABLE if str(exc) == SUPPORTED else str(exc)) from None
+    if "macroEnabled" in file.mime:
+        raise macros
     if file.mime.startswith("text/") or file.mime == "application/json":
         if suffix in OLD_TABLES:
             # 웹페이지의 표나 글에 엑셀 이름만 붙여 주는 사이트가 많고, 엑셀과 워드는 그런 파일을 연다.

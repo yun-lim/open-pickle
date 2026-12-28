@@ -14,13 +14,14 @@ from urllib.parse import quote, unquote
 import pytest
 
 from app import schemas as s
-from app.answer_check import NOT_MADE, NOT_RUN
-from app.files import RECEIVABLE, UNREAD, FileRejected, read_download
+from app.answer_check import NO_FILE, NOT_MADE, NOT_RECEIVED, NOT_RUN, NOTHING_MADE, ONLY_PHOTO
+from app.files import RECEIVABLE, UNREAD, FileRejected, hide_pieces, read_download
 from app.resume import TOOL_EXECUTED, earlier_work
 from app.schemas import RiskLevel
 from app.store import InMemoryStore
 from app.tools import browser_files
-from app.tools.browser_files import STILL_COMING, TOO_BIG, TOO_MANY
+from app.tools.browser_files import LEFT, STILL_COMING, TOO_BIG, TOO_MANY, TOO_SLOW, UNASKED
+from app.tools.browser_session import browser_task_id, browser_user_text
 from app.tools.browser_worker import BrowserLoadError, WebPageReader
 from app.tools.files import build_file_tools, made_files
 from app.tools.registry import ToolError
@@ -31,9 +32,9 @@ from .test_answer_check import add_tool
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_handover import PHONE, phone  # noqa: F401
 from .test_browser_login import free_port
-from .test_browser_session import add_login, login_steps, shop  # noqa: F401
+from .test_browser_session import PASSWORD, add_login, login_steps, shop  # noqa: F401
 from .test_files import jpeg, pdf
-from .test_office_files import hwp, ole, zipped
+from .test_office_files import hwp, links, ole, p, word, zipped
 from .test_runtime import wait_for_task
 
 chromium = pytest.mark.skipif(
@@ -42,12 +43,16 @@ chromium = pytest.mark.skipif(
 )
 
 RECEIPT = pdf("Receipt 12345 for kim-minjun")
+# 줄바꿈이 없어 4,000자에서 나뉘고, 그 자리에 비밀번호가 걸친다.
+EXPORT = "날짜,금액," * 665 + "x" * 5 + PASSWORD + ",1일,100" * 100
 PROGRAM = b"MZ\x90\x00\x03" + b"\x00" * 60 + b"PE\x00\x00"
 LOCKED_PDF = pdf("secret").replace(
     b"/Root 1 0 R",
     b"/Root 1 0 R /ID [<00> <00>] /Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <" + b"11" * 32 + b"> /U <"
     + b"22" * 32 + b"> >>",
 )
+MACRO_WORD = word(p("본문"), "application/vnd.ms-word.document.macroEnabled.main+xml", **{"word/vbaProject.bin": b"x"})
+BINARY_EXCEL = {"_rels/.rels": links(("officeDocument", "xl/workbook.bin")), "xl/workbook.bin": b"x"}
 HOME = """<h1>주문 내역</h1>
 <form action="/login" method="post"><input name="id" aria-label="아이디"><input type="password" name="pw" placeholder="비밀번호">
 <button>로그인</button></form>
@@ -73,6 +78,30 @@ const many = () => { for (let n = 1; n <= 7; n++) {
   frame.src = '/receipt?' + n;
   document.body.append(frame);
 } };
+</script>"""
+# 열기만 해도 파일을 밀어 넣는 페이지들
+PUSH = {
+    "주소로": "<script>location = '/receipt?'</script>",
+    "계속": "<script>let n = 0; setInterval(() => { location = '/receipt?' + ++n }, 150)</script>",
+    "프레임으로": "<iframe src='/receipt?'></iframe>",
+    "스크립트로": """<script>const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob(['a,b']));
+link.download = '영수증.csv'; link.click()</script>""",
+}
+NEWS = "<h1>오늘의 뉴스</h1><p>날씨가 맑습니다.</p>"
+MORE = """<h1>발급</h1><form action="/issued" method="post"><button>발급하기</button></form>
+<a href="/news?%EC%A3%BC%EC%86%8C%EB%A1%9C">기사</a>
+<form action="/news" method="get"><input name="q" aria-label="검색어"><button>찾기</button></form>
+<form action="/receipt" method="get"><button>엑셀로</button></form>
+<button onclick="stream()">상담</button> <button onclick="location = '/endless'">끝없는 파일</button>
+<button onclick="pay()">결제하기</button>
+<form id="bill" action="/pay" method="post" target="bill"></form>
+<script>
+const stream = () => { fetch('/stream') };
+const pay = () => {
+  window.open('', 'bill');
+  location = '/receipt';
+  setTimeout(() => document.getElementById('bill').submit(), 1200);
+};
 </script>"""
 TAP = PHONE + """<input aria-label="이름" style="top:100px">
 <button style="top:200px" onclick="window.open('/for?' + encodeURIComponent(document.querySelector('input').value))">받기</button>"""
@@ -121,6 +150,34 @@ def trickle(handler):
         time.sleep(1 / (len(RECEIPT) / 100))
 
 
+class Endless:
+    """머리만 보내고 조금씩 끝없이 온다. 끊으면 cut 이 된다."""
+
+    def __init__(self, kind):
+        self.kind, self.cut = kind, threading.Event()
+
+    def __call__(self, handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", self.kind)
+        handler.end_headers()
+        try:
+            while not self.cut.wait(0.05):
+                handler.wfile.write(b"data: 1\n\n")
+        except OSError:
+            self.cut.set()
+
+
+def twice(handler, seen=[]):  # noqa: B006
+    """처음에는 스스로 새로 고치는 페이지를, 같은 주소를 다시 부르면 파일을 준다."""
+    seen.append(handler.path)
+    if len(seen) % 2 == 0:
+        return file("영수증.pdf", RECEIPT)(handler)
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/html; charset=utf-8")
+    handler.end_headers()
+    handler.wfile.write(f"{NEWS}<script>setTimeout(() => location.reload(), 100)</script>".encode())
+
+
 def moved(host):
     def send(handler):
         handler.send_response(302)
@@ -130,12 +187,22 @@ def moved(host):
     return send
 
 
+@pytest.fixture
+def endless():
+    files = {"/stream": Endless("text/event-stream"), "/endless": Endless("application/octet-stream")}
+    yield files
+    for each in files.values():
+        each.cut.set()
+
+
 @pytest.fixture(autouse=True)
-def big(monkeypatch):
+def big(monkeypatch, endless):
     big = Big()
 
     def page_for(method, path, form):
         where, _, query = path.partition("?")
+        if where == "/news":
+            return NEWS + PUSH.get(unquote(query), PUSH["주소로"])
         if where == "/for":
             return file(f"{unquote(query)} 영수증.pdf", pdf(unquote(query)))
         pages = {
@@ -150,6 +217,12 @@ def big(monkeypatch):
             "/inside": moved("10.0.0.5"),
             "/big": big,
             "/slow": trickle,
+            "/more": MORE,
+            "/issued": f"<h1>발급했습니다</h1>{PUSH['주소로']}",
+            "/twice": twice,
+            "/pay": "<h1>결제창</h1>",
+            "/export": file("거래내역.csv", EXPORT.encode()),
+            **endless,
         }
         return pages.get(where, "<h1>기타</h1>")
 
@@ -231,6 +304,14 @@ def test_the_name_follows_what_is_inside(name, data, saved, mime):
         ("앱.apk", zipped({"AndroidManifest.xml": "x", "classes.dex": "x"}), "만 받습니다"),
         ("설치.msi", ole({"Property": b"x"}), "만 받습니다"),
         ("보고서.docx", zipped({"readme.txt": "x"}), "만 받습니다"),
+        # 누르지 않아도 열기만 하면 실행될 수 있다.
+        ("신청서.docm", MACRO_WORD, "매크로"),
+        ("신청서.docx", MACRO_WORD, "매크로"),
+        ("신청서.docm", word(p("본문"), "application/vnd.ms-word.document.macroEnabled.main+xml"), "매크로"),
+        ("신청서.docx", word(p("본문"), **{"word/vbaProject.bin": b"x"}), "매크로"),
+        ("표.xlsb", zipped(BINARY_EXCEL), "매크로"),
+        ("거래내역.xls", ole({"Workbook": b"x", "VBA/_VBA_PROJECT": b"x"}), "매크로"),
+        ("신청서.doc", b"MIME-Version: 1.0\nContent-Type: application/x-mso\n\nQWN0aXZlTWltZQAAAfAEAAAA", "매크로"),
         ("모름.bin", ole({"EncryptedPackage": b"x"}), "만 받습니다"),
         ("영수증.pdf", "로그인이 필요합니다".encode(), "내용이 이름과 다르거나"),
         ("영수증.html", b"<script>alert(1)</script>", "내용이 이름과 다르거나"),
@@ -243,6 +324,17 @@ def test_programs_and_unknown_kinds_are_refused(name, data, why):
     with pytest.raises(FileRejected, match=why) as refused:
         received(name, data)
     assert "올릴 수 있습니다" not in str(refused.value)
+
+
+def test_a_value_cut_in_two_is_hidden_in_both():
+    def hide(text):
+        return text.replace("S3cret-pw-value", "[볼트 값 숨김]")
+
+    for at in range(1, 15):
+        whole = "a" * (20 - at) + "S3cret-pw-value" + "b" * 25
+        pieces = hide_pieces([whole[:20], whole[20:40], whole[40:]], hide)
+        assert "".join(pieces) == hide(whole)
+    assert hide_pieces(["ab", "cd"], hide) == ["ab", "cd"] and hide_pieces([], hide) == []
 
 
 async def test_a_file_received_before_a_restart_is_still_attached(client):
@@ -300,12 +392,162 @@ async def test_a_file_a_button_brings_is_attached_and_the_page_stays(desk, shop,
 
 
 @chromium
-async def test_the_address_of_a_file_is_attached(desk, shop):  # noqa: F811
-    page = await desk.open(shop, "/receipt")
+@pytest.mark.parametrize("path", ["/receipt", "/moved"])
+async def test_the_address_of_a_file_is_attached(desk, shop, path):  # noqa: F811
+    page = await desk.open(shop, path)
     assert (await desk.only()).data == RECEIPT and len(page["downloads"]) == 1
     # 읽기만 하는 브라우저는 파일을 받지 않고, 어떻게 받는지 알린다.
     with pytest.raises(BrowserLoadError, match="browser_visit 으로 열면"):
         await desk.phone.sessions._reader.read(shop[0] + "/receipt")
+
+
+@chromium
+@pytest.mark.parametrize("how", PUSH)
+async def test_a_file_the_page_sends_by_itself_is_thrown_away(desk, shop, how):  # noqa: F811
+    page = await desk.open(shop, f"/news?{quote(how)}")
+    name = "영수증.csv" if how == "스크립트로" else "영수증"
+    assert "날씨가 맑습니다" in page["text"] and "attached_files" not in page
+    await asyncio.sleep(0.5)
+    page = await desk.phone.call("browser_look")
+    # 이름은 모델이 알 수 있다. 여는 동안이나 그 뒤에 온다.
+    assert desk.made == [] and not desk.store.files and "still_loading" not in page
+    page = await desk.open(shop, f"/news?{quote(how)}")
+    await asyncio.sleep(0.5)
+    told = page.get("downloads", []) + (await desk.phone.call("browser_look")).get("downloads", [])
+    assert told and all(line.startswith(name) and line.endswith(UNASKED) for line in told)
+    # 버린 것이 다음에 누른 것이나 연 주소를 막지 않는다.
+    await desk.open(shop, "/receipt")
+    assert (await desk.only()).data == RECEIPT
+
+
+@chromium
+async def test_a_link_or_a_search_brings_only_the_file_at_its_address(desk, shop):  # noqa: F811
+    await desk.open(shop, "/more")
+    page = await desk.press("기사")
+    assert "날씨가 맑습니다" in page["text"] and desk.made == []
+    await desk.open(shop, "/more")
+    browser_user_text.set("날씨 찾아 줘")
+    search = ("fill", "검색어", {"text": "날씨"}), ("click", "찾기", {})
+    assert await desk.phone.risk(*search) is RiskLevel.LOW
+    page = await desk.phone.act(*search)
+    await asyncio.sleep(0.3)
+    await desk.phone.call("browser_look")
+    assert "날씨가 맑습니다" in page["text"] and desk.made == []
+    # 승인 없이 누른 것이 바로 파일이면 붙인다.
+    await desk.open(shop, "/more")
+    assert await desk.phone.risk(("click", "엑셀로", {})) is RiskLevel.LOW
+    await desk.press("엑셀로")
+    assert (await desk.only()).data == RECEIPT
+
+
+@chromium
+async def test_a_page_that_reloads_into_a_file_is_not_the_file(desk, shop):  # noqa: F811
+    page = await desk.open(shop, "/twice")
+    assert "날씨가 맑습니다" in page["text"]
+    await asyncio.sleep(0.5)
+    await desk.phone.call("browser_look")
+    assert shop[1].count("GET /twice") == 2 and desk.made == []
+
+
+@chromium
+async def test_an_approved_press_brings_the_file_of_the_next_page(desk, shop):  # noqa: F811
+    await desk.open(shop, "/more")
+    assert await desk.phone.risk(("click", "발급하기", {})) is RiskLevel.HIGH
+    page = await desk.press("발급하기")
+    if not desk.made:
+        page = await desk.phone.call("browser_look")
+    assert "발급했습니다" in page["text"] and (await desk.only()).data == RECEIPT
+
+
+@chromium
+async def test_the_next_answer_does_not_get_what_the_last_one_left(desk, shop, monkeypatch):  # noqa: F811
+    # 답이 끝난 뒤에도 페이지가 파일을 계속 밀어 넣는다.
+    await desk.open(shop, f"/news?{quote('계속')}")
+    desk.phone.sessions.release("task_1")
+    browser_task_id.set("task_2")
+    await asyncio.sleep(0.5)
+    page = await desk.open(shop, "/")
+    assert "주문 내역" in page["text"] and desk.made == [] and not desk.store.files
+    # 눌러서 받던 것도 답이 끝나면 버린다.
+    monkeypatch.setattr(browser_files, "DOWNLOAD_SECONDS", 0.2)
+    page = await desk.press("느린 파일")
+    assert page["downloads"] == [f"slow.pdf: {STILL_COMING}"]
+    desk.phone.sessions.release("task_2")
+    browser_task_id.set("task_3")
+    await asyncio.sleep(1.2)
+    page = await desk.phone.call("browser_look")
+    assert page["downloads"] == [f"slow.pdf: {LEFT}"] and desk.made == []
+    # 답이 끝난 뒤에야 오기 시작한 파일도 마찬가지다.
+    monkeypatch.setattr(browser_files, "PAGE_SECONDS", 0.2)
+    assert "still_loading" in await desk.press("신청서 받기")
+    desk.phone.sessions.release("task_3")
+    browser_task_id.set("task_4")
+    await asyncio.sleep(2)
+    page = await desk.phone.call("browser_look")
+    assert page["downloads"] == [f"신청서.do: {UNASKED}"] and desk.made == []
+
+
+@chromium
+@pytest.mark.parametrize("action", ["scroll", "back"])
+async def test_only_what_the_user_pressed_is_attached_after_a_handover(desk, shop, action):  # noqa: F811
+    await desk.open(shop, f"/news?{quote('계속')}")
+    if action == "back":
+        await desk.open(shop, "/tap")
+    running, handover = await desk.phone.ask("화면을 봐 주세요")
+    if action == "back":
+        await desk.phone.tap(handover, 100)
+    await desk.phone.send(handover, type=action, **({"dy": 0.3} if action == "scroll" else {}))
+    await asyncio.sleep(0.5)
+    await desk.phone.handovers.finish(handover.id, "done")
+    page = json.loads(await running)
+    assert desk.made == [] and all(line.endswith(UNASKED) for line in page["downloads"])
+
+
+@chromium
+async def test_an_endless_file_does_not_hold_the_next_page(desk, shop, endless, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(browser_files, "DOWNLOAD_SECONDS", 2)
+    monkeypatch.setattr(browser_files, "FILE_SECONDS", 5)
+    await desk.open(shop, "/more")
+    began = time.monotonic()
+    (line,) = (await desk.press("끝없는 파일"))["downloads"]
+    assert line.endswith(STILL_COMING) and time.monotonic() - began >= 2
+    # 다른 페이지를 열 때는 기다리지 않는다.
+    page = await desk.open(shop, "/")
+    assert page["downloads"] == [line] and time.monotonic() - began < 4
+    # 다시 볼 때마다 기다리지도 않는다. 정한 시간이 되면 끊는다.
+    while line.endswith(STILL_COMING):
+        (line,) = (await desk.phone.call("browser_look"))["downloads"]
+    assert line.endswith(TOO_SLOW) and 5 <= time.monotonic() - began < 8 and desk.made == []
+    assert await asyncio.to_thread(endless["/endless"].cut.wait, 5)
+    assert "downloads" not in await desk.phone.call("browser_look")
+
+
+@chromium
+async def test_a_page_that_always_loads_something_is_waited_for_only_twice(desk, shop, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(browser_files, "DATA_SECONDS", 1)
+    monkeypatch.setattr(browser_files, "LATE_SECONDS", 3)
+    await desk.open(shop, "/more")
+
+    async def timed(call):
+        began = time.monotonic()
+        return await call, time.monotonic() - began
+
+    page, _ = await timed(desk.press("상담"))
+    assert "still_loading" in page
+    page, late = await timed(desk.phone.call("browser_look"))
+    assert "still_loading" not in page and late >= 3
+    page, again = await timed(desk.phone.call("browser_look"))
+    assert "still_loading" not in page and again < late - 2
+
+
+@chromium
+async def test_a_window_waiting_for_a_payment_stays_open(desk, shop):  # noqa: F811
+    await desk.open(shop, "/more")
+    await desk.press("결제하기")
+    async with asyncio.timeout(5):
+        while f"{shop[0]}/pay" not in desk.windows:
+            await asyncio.sleep(0.05)
+    assert "POST /pay" in shop[1] and (await desk.only()).data == RECEIPT
 
 
 @chromium
@@ -376,6 +618,27 @@ async def test_a_late_file_is_not_lost(desk, shop, monkeypatch):  # noqa: F811
 
 
 @chromium
+@pytest.mark.parametrize("login_first", [True, False])
+async def test_a_password_cut_in_two_does_not_reach_the_model(desk, shop, login_first):  # noqa: F811
+    assert 3990 < EXPORT.index(PASSWORD) < 4000 < EXPORT.index(PASSWORD) + len(PASSWORD)
+    item = await add_login(desk.phone.vault)
+    for logs_in in (login_first, not login_first):
+        if logs_in:
+            await desk.open(shop)
+            await desk.phone.act(*login_steps(item))
+        else:
+            await desk.open(shop, "/export")
+    file = await desk.only()
+    assert file.data.decode() == EXPORT and len(file.pages) == 2
+    read = next(t for t in build_file_tools(desk.store, desk.phone.vault.redact, None) if t.spec.name == "read_file")
+    said = [(await read.handler({"file_id": file.id, "page": page})).text for page in (1, 2)]
+    # 로그인한 뒤에 받은 파일은 저장한 글에도 남지 않는다.
+    for text in said + (file.pages if login_first else []):
+        assert "숨김" in "".join(said)
+        assert not any(PASSWORD[at : at + 4] in text for at in range(len(PASSWORD) - 3))
+
+
+@chromium
 async def test_a_login_does_not_follow_a_file_to_another_site(desk, shop):  # noqa: F811
     url, seen = shop
     await desk.open(shop)
@@ -441,6 +704,16 @@ async def test_files_come_from_a_browser_in_another_container(desk, shop, big, t
         await browser.wait()
 
 
+def the_answer(client, shop, said):  # noqa: F811
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    accepted = chat(client, said)
+    wait_for_task(client, accepted["task_id"], "completed")
+    where = {"conversation_id": accepted["conversation_id"]}
+    messages = client.get("/api/v1/chat/messages", params=where).json()["items"]
+    return next(m for m in messages if m["role"] == "assistant")
+
+
 @chromium
 @pytest.mark.parametrize(
     "asked, answer, mark",
@@ -459,18 +732,68 @@ def test_a_download_is_no_ground_for_other_claims(deepseek, shop, asked, answer,
             *[text_reply(answer)] * 6,
         ]
     )
-    reader = client.app.state.runtime.browser_reader
-    reader._resolver, reader._connect = public_resolver, connect_public_to_local
-    accepted = chat(client, f"{shop[0]}/receipt {asked}")
-    wait_for_task(client, accepted["task_id"], "completed")
-    where = {"conversation_id": accepted["conversation_id"]}
-    messages = client.get("/api/v1/chat/messages", params=where).json()["items"]
-    told = next(m for m in messages if m["role"] == "assistant")
+    told = the_answer(client, shop, f"{shop[0]}/receipt {asked}")
     assert [file["name"] for file in told["attachments"]] == ["영수증.pdf"]
     if mark:
         assert mark in told["text"] and len(sent) > 2
     else:
         assert told["text"] == answer and len(sent) == 2
+
+
+@chromium
+@pytest.mark.parametrize(
+    "asked, answer, marked",
+    [
+        ("영수증 받아 줘", "영수증을 받아 이 답에 붙였습니다.", True),
+        ("영수증 PDF 파일로 받아 줘", "영수증 PDF를 받아 붙였습니다.", True),
+        ("영수증 내려받아 줘", "영수증을 내려받았습니다.", True),
+        ("영수증 다운로드해 줘", "영수증 다운로드를 완료했습니다.", True),
+        ("영수증 첨부해 줘", "영수증을 첨부했습니다.", True),
+        ("영수증 받아 줘", "영수증이 실행 파일이라 받지 못했습니다.", False),
+    ],
+)
+def test_a_refused_file_is_not_said_to_be_attached(deepseek, shop, asked, answer, marked):  # noqa: F811
+    client, sent = deepseek(
+        [tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/setup"})), *[text_reply(answer)] * 6]
+    )
+    told = the_answer(client, shop, f"{shop[0]}/setup {asked}")
+    assert told["attachments"] == [] and RECEIVABLE in json.dumps(sent[1], ensure_ascii=False)
+    if marked:
+        assert told["text"].startswith(NOTHING_MADE) and told["text"].endswith(f"{answer} {NO_FILE}")
+        # 한 번은 모델이 고쳐 쓸 수 있다.
+        assert len(sent) == 3 and "이번 답에 붙은 파일은 없다" in json.dumps(sent[2], ensure_ascii=False)
+    else:
+        assert told["text"] == answer and len(sent) == 2
+
+
+@chromium
+def test_a_photo_does_not_stand_in_for_a_refused_file(deepseek, shop):  # noqa: F811
+    lie = "영수증을 받아 붙였습니다."
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/"})),
+            tool_reply("browser_photo", '{"title": "주문 내역"}'),
+            tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/setup"})),
+            *[text_reply(lie)] * 6,
+        ]
+    )
+    told = the_answer(client, shop, f"{shop[0]}/ 화면을 찍고 {shop[0]}/setup 영수증도 받아 줘")
+    assert len(told["attachments"]) == 1
+    assert told["text"].startswith(ONLY_PHOTO) and told["text"].endswith(f"{lie} {NOT_RECEIVED}")
+
+
+@chromium
+def test_an_answer_about_a_page_does_not_carry_what_the_page_sent(deepseek, shop):  # noqa: F811
+    client, sent = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/news?{quote('계속')}"})),
+            tool_reply("browser_look", "{}"),
+            text_reply("날씨가 맑다는 뉴스입니다."),
+        ]
+    )
+    told = the_answer(client, shop, f"{shop[0]}/news 이 뉴스 요약해 줘")
+    assert told["attachments"] == [] and told["text"] == "날씨가 맑다는 뉴스입니다."
+    assert UNASKED in json.dumps(sent[2], ensure_ascii=False)
 
 
 @chromium

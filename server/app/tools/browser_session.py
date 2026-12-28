@@ -669,6 +669,10 @@ class BrowserSessions:
             self._users[key] = task_id
 
     def release(self, task_id: str) -> None:
+        for key, user in self._users.items():
+            if user == task_id and (session := self._sessions.get(key)) is not None:
+                session.files.forget()
+                session.downloads = []
         self._users = {key: user for key, user in self._users.items() if user != task_id}
         self._shown.pop(task_id, None)
         self._reopening.discard(task_id)
@@ -833,6 +837,7 @@ class BrowserSessions:
         await adopt(first)
         context.on("page", on_page)
         context.on("request", session.hear)
+        context.on("request", session.files.sent)
         context.on("dialog", dismiss)
 
     async def _pick_window(self, session: Session, url: str, *sources: str) -> None:
@@ -896,6 +901,7 @@ class BrowserSessions:
                 await self._drop(key)
                 session = await self._open(key)
             async with self._hold(session):
+                session.files.ask()
                 return await self._goto(key, session, url.strip())
         except BrowserPolicyError as exc:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
@@ -967,6 +973,7 @@ class BrowserSessions:
         _, target = await session.window.watch(session.page)
         session.window.strangers.pop(target["targetId"], None)
         session.window.open(url, session.page, **how)
+        session.files.open(url)
         try:
             await session.page.goto(
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
@@ -974,7 +981,7 @@ class BrowserSessions:
         except PlaywrightError as exc:
             if session.window.left is not None:
                 await self._leave(session)
-            elif self._store is None or FILE_STARTED not in str(exc):
+            elif self._store is None or not (FILE_STARTED in str(exc) or session.files.cut_short):
                 raise
 
     async def _leave(self, session: Session) -> None:
@@ -1020,7 +1027,7 @@ class BrowserSessions:
         if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
             raise ToolError(f"find 에는 찾을 이름을 {MAX_FIND_CHARS}자까지 적습니다")
         async with self.using() as session:
-            return await self._read(session, find)
+            return await self._read(session, find, look=True)
 
     async def _settle(self, session: Session) -> None:
         """이동이나 화면 갱신이 끝나기를 잠깐 기다린다. 끝나지 않아도 지금 화면을 읽는다."""
@@ -1031,6 +1038,8 @@ class BrowserSessions:
             session.answers.stop()
             session.answers = None
         for state, timeout in (("domcontentloaded", self._reader.timeout_ms), ("networkidle", 3_000)):
+            if state == "domcontentloaded" and session.files.cut_short:
+                continue
             try:
                 await session.page.wait_for_load_state(state, timeout=timeout)
             except PlaywrightTimeoutError:
@@ -1044,22 +1053,22 @@ class BrowserSessions:
             await session.signed_in(session.site)
         return result
 
-    async def _read(self, session: Session, find: str = "") -> str:
+    async def _read(self, session: Session, find: str = "", *, look: bool = False) -> str:
         """화면을 읽는다. 읽는 동안 페이지가 옮겨 가거나 창이 닫히면, 누른 일은 됐으므로 이동을 기다려 다시 읽기만 한다."""
         from playwright.async_api import Error as PlaywrightError
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
         for _ in range(READ_TRIES - 1):
             try:
-                return await self._read_once(session, find)
+                return await self._read_once(session, find, look)
             except PlaywrightTimeoutError:
                 raise
             except PlaywrightError:
                 if session.page.is_closed():
                     raise
-        return await self._read_once(session, find)
+        return await self._read_once(session, find, look)
 
-    async def _read_once(self, session: Session, find: str) -> str:
+    async def _read_once(self, session: Session, find: str, look: bool) -> str:
         """요소가 많으면 find 에 맞는 것, 늦게 생긴 것, 페이지에 적힌 차례로 고른다."""
         await self._settle(session)
         if session.window.left is not None:
@@ -1067,7 +1076,7 @@ class BrowserSessions:
             await self._settle(session)
         if self._store is not None:
             session.downloads += await session.files.receive(
-                self._store, lambda text: self._vault.redact(session.hide(text))
+                self._store, lambda text: self.hide(session, text), look=look
             )
         page = session.page
         title = session.hide(await page.title())
@@ -1418,6 +1427,8 @@ class BrowserSessions:
                 # 앞서 받은 승인은 이 동작으로 이어지지 않는다. 로그인하지 않은 창에는 지킬 것이 없어, 고르면
                 # 새 창을 여는 목록 같은 것을 막지 않는다.
                 window.open(session.page.url, session.page, approved=not window.sites)
+            # 링크는 승인받은 것만 누른 것으로 본다. 나머지는 주소를 여는 것과 같아, 연 기사가 밀어 넣는 파일은 받지 않는다.
+            session.files.ask(pressed=not is_link, approved=approved)
             for number, (step, element) in enumerate(plan, 1):
                 try:
                     # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
