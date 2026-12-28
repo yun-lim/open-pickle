@@ -52,6 +52,11 @@ _FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
 _FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
 _IMPROVEMENT = ", ".join(f.name for f in dataclass_fields(Improvement))
 
+_VAULT_RECORDS = (
+    "SELECT id, kind, label, domains, fields, ciphertext, created_at, host AS login_host "
+    "FROM vault_items LEFT JOIN vault_login_hosts ON item_id = id"
+)
+
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
 SCHEDULES_SCHEMA_SQL = """
@@ -98,6 +103,7 @@ ALTER TABLE schedules
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
 MIGRATIONS = """
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS card JSONB;
 CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 CREATE TABLE IF NOT EXISTS vault_items (
     id          TEXT PRIMARY KEY,
@@ -107,6 +113,10 @@ CREATE TABLE IF NOT EXISTS vault_items (
     fields      TEXT[] NOT NULL,
     ciphertext  BYTEA NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS vault_login_hosts (
+    item_id  TEXT PRIMARY KEY REFERENCES vault_items(id) ON DELETE CASCADE,
+    host     TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS connections (
     name          TEXT PRIMARY KEY,
@@ -339,6 +349,13 @@ class PostgresStore:
         )
         return [(r["target"], r["field"], r["last_at"]) for r in rows]
 
+    async def list_vault_updates(self) -> dict[str, datetime]:
+        rows = await self.pool.fetch(
+            "SELECT target, max(created_at) AS last_at FROM audit_log "
+            "WHERE action = 'vault.updated' GROUP BY 1"
+        )
+        return {r["target"]: r["last_at"] for r in rows}
+
     # --- 볼트 ---
 
     async def add_vault_record(self, record: VaultRecord) -> None:
@@ -356,15 +373,34 @@ class PostgresStore:
                 record.ciphertext,
                 record.created_at,
             )
+            if record.login_host is not None:
+                await conn.execute(
+                    "INSERT INTO vault_login_hosts (item_id, host) VALUES ($1, $2)",
+                    record.id,
+                    record.login_host,
+                )
             await _audit(conn, "user", "vault.created", record.id, {"kind": record.kind})
 
     async def get_vault_record(self, item_id: str) -> VaultRecord | None:
-        row = await self.pool.fetchrow("SELECT * FROM vault_items WHERE id = $1", item_id)
+        row = await self.pool.fetchrow(f"{_VAULT_RECORDS} WHERE id = $1", item_id)
         return VaultRecord(**row) if row else None
 
     async def list_vault_records(self) -> list[VaultRecord]:
-        rows = await self.pool.fetch("SELECT * FROM vault_items ORDER BY created_at, id")
+        rows = await self.pool.fetch(f"{_VAULT_RECORDS} ORDER BY created_at, id")
         return [VaultRecord(**r) for r in rows]
+
+    async def update_vault_record(self, record: VaultRecord) -> bool:
+        async with self.pool.acquire() as conn, conn.transaction():
+            changed = await conn.fetchval(
+                "UPDATE vault_items SET fields = $2, ciphertext = $3 WHERE id = $1 RETURNING id",
+                record.id,
+                record.fields,
+                record.ciphertext,
+            )
+            if changed is None:
+                return False
+            await _audit(conn, "user", "vault.updated", record.id, {})
+        return True
 
     async def delete_vault_record(self, item_id: str) -> bool:
         async with self.pool.acquire() as conn, conn.transaction():
@@ -721,7 +757,8 @@ class PostgresStore:
                 )
                 await conn.execute(
                     """
-                    UPDATE approvals SET summary = $2, arguments = '{}', decision_note = NULL
+                    UPDATE approvals
+                    SET summary = $2, arguments = '{}', card = NULL, decision_note = NULL
                     WHERE conversation_id = $1
                     """,
                     conversation_id,
@@ -1170,14 +1207,15 @@ class PostgresStore:
         risk: s.RiskLevel,
         arguments: dict[str, Any],
         ttl_seconds: int,
+        card: s.ApprovalCard | None = None,
     ) -> s.Approval:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
                 INSERT INTO approvals (id, task_id, conversation_id, tool_name, summary, risk,
-                                       arguments, status, created_at, expires_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING *
+                                       arguments, status, created_at, expires_at, card)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10) RETURNING *
                 """,
                 approval_id,
                 task_id,
@@ -1188,6 +1226,7 @@ class PostgresStore:
                 arguments,
                 now,
                 now + timedelta(seconds=ttl_seconds),
+                card.model_dump(mode="json") if card else None,
             )
             await conn.execute(
                 """

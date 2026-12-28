@@ -97,11 +97,6 @@ def _site(url: str) -> str:
     return _host(url) or "주소가 없는 화면"
 
 
-def _not_done(status: str) -> ToolError:
-    """끝을 누르지 않고 시간이 지났으면 로그인이나 결제까지 해 두었을 수 있다."""
-    return ToolUnsure(EXPIRED) if status == "expired" else ToolError(CANCELED)
-
-
 class HandoverError(Exception):
     """사용자의 요청을 처리할 수 없다. 메시지는 앱에 그대로 보여 준다."""
 
@@ -184,20 +179,30 @@ class BrowserHandovers:
         reason = " ".join(str(arguments.get("reason") or "").split())[:REASON_MAX_CHARS]
         if not reason:
             raise ToolError("reason 에는 사용자가 직접 할 일을 짧게 적어야 합니다")
-        task_id = browser_task_id.get()
         async with self._sessions.lend() as session:
-            if session.declined is not None and session.declined[0] == task_id:
-                raise _not_done(session.declined[1])
-            status = await self._hand_over(session, reason, task_id)
-            if status != "done":
-                session.declined = (task_id, status)
-                raise _not_done(status)
+            await self.hand_over(session, reason)
+        return await self.read_after()
+
+    async def hand_over(self, session: Session, reason: str) -> None:
+        """lend 로 빌린 세션을 넘기고, 사용자가 끝냈다고 할 때까지 기다린다. 끝내지 않으면 ToolError 다."""
+        session.refuse_again()
+        session.lent = True
+        session.checked.clear()
+        status = await self._hand_over(session, reason, browser_task_id.get())
+        if status == "expired":
+            # 끝을 누르지 않았어도 로그인이나 결제까지 해 두었을 수 있다.
+            raise session.decline(ToolUnsure(EXPIRED))
+        if status != "done":
+            raise session.decline(ToolError(CANCELED))
+
+    async def read_after(self, note: dict[str, str] | None = None) -> str:
+        """사용자가 끝낸 뒤의 화면을 모델에 돌려준다."""
         try:
             async with asyncio.timeout(READ_SECONDS):
                 page = json.loads(await self._sessions.look({}))
         except ToolError as exc:
             raise ToolUnsure(f"사용자는 끝냈다고 했지만 화면을 읽지 못해 됐는지 알 수 없습니다. {exc}") from None
-        return json.dumps({"handover": DONE, **page}, ensure_ascii=False)
+        return json.dumps({**(note or {"handover": DONE}), **page}, ensure_ascii=False)
 
     async def _hand_over(self, session: Session, reason: str, task_id: str | None) -> str:
         now = utcnow()
@@ -541,7 +546,7 @@ class BrowserHandovers:
             Tool(
                 ToolSpec(
                     "browser_ask_user",
-                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트에 없는 로그인, "
+                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트로 안 되는 로그인, "
                     "캡차, 2단계 인증, 결제의 마지막 버튼에 쓴다. 사용자가 끝냈다고 하면 바뀐 화면을 돌려준다. "
                     "끝날 때까지 기다리므로 넘기기 전에 할 수 있는 입력은 먼저 해 둔다.",
                     {

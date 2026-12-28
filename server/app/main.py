@@ -125,6 +125,7 @@ from .approvals import (
     without_unasked,
 )
 from .briefing import add_briefing_once, renew_briefing
+from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
@@ -169,6 +170,7 @@ from .resume import (
     SCHEDULE_STARTED,
     STOP_ASKED,
     TOOL_STARTED,
+    TOOL_WAITS,
     EarlierWork,
     earlier_work,
     left_by,
@@ -203,6 +205,7 @@ from .tools.about import ABOUT_NOW, asks_about_app, build_about_tool
 from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
+from .tools.browser_login import LoginError, LoginRequests
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
@@ -225,7 +228,15 @@ from .tools.memory import (
 )
 from .tools.record import NAME as RECORD_NAME
 from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
-from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, build_default_registry
+from .tools.registry import (
+    Line,
+    Plain,
+    Tool,
+    ToolError,
+    ToolOutcome,
+    ToolRegistry,
+    build_default_registry,
+)
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -352,6 +363,8 @@ STORE_RETRY_SECONDS = 5.0
 STOPPED = "멈췄습니다."
 # 승인받은 일이 끝나야 멈출 수 있을 때 멈추기 요청이 기다리는 시간
 STOP_WAIT_SECONDS = 5.0
+# 서버를 켠 뒤 로그인 카드를 띄우려고 앱이 다시 연결하기를 기다리는 시간. 앱은 1, 2, 4, 8초로 늘려 가며 다시 연결한다.
+APP_SECONDS = 30.0
 Saved = TypeVar("Saved")
 Result = TypeVar("Result")
 
@@ -373,6 +386,11 @@ class Runtime:
     browser_sessions: BrowserSessions | None = None
     # 그 페이지를 잠시 사용자의 폰으로 넘긴 것
     handovers: BrowserHandovers | None = None
+    logins: LoginRequests | None = None
+    # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
+    app_cards: frozenset[str] = frozenset()
+    # 서버를 켠 뒤 앱이 한 번이라도 연결했는지
+    app_connected: asyncio.Event = field(default_factory=asyncio.Event)
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -529,6 +547,16 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
     )
     runtime.tools.extend(runtime.handovers.tools())
+    runtime.logins = LoginRequests(
+        runtime.browser_sessions,
+        runtime.handovers,
+        vault,
+        partial(_announce_login, runtime),
+        waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
+        app_draws=partial(_app_draws_login, runtime),
+    )
+    if vault.enabled:
+        runtime.tools.extend(runtime.logins.tools())
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
@@ -884,7 +912,9 @@ async def _run_chat(
     job: Job | None = None,
     turn: Answer | None = None,
     earlier: EarlierWork | None = None,
-    leave_card: Callable[[Tool, dict[str, Any], s.RiskLevel, str], Awaitable[ToolOutcome | None]]
+    leave_card: Callable[
+        [Tool, dict[str, Any], s.RiskLevel, str, s.ApprovalCard | None], Awaitable[ToolOutcome | None]
+    ]
     | None = None,
     cards_until: datetime | None = None,
 ) -> str:
@@ -1014,8 +1044,9 @@ async def _run_chat(
         if tool.describe is not None:
             described = tool.describe(arguments)
             summary = await described if isawaitable(described) else described
+        card = await plain_card(tool, arguments)
         if leave_card is not None:
-            instead = await leave_card(tool, arguments, risk, summary)
+            instead = await leave_card(tool, arguments, risk, summary, card)
             if instead is not None:
                 raise CardLeft(instead)
         limits = rt.settings
@@ -1036,6 +1067,7 @@ async def _run_chat(
             risk=risk,
             arguments=arguments,
             ttl_seconds=wait,
+            card=card,
         )
         if turn is not None:
             turn.card = approval
@@ -1831,6 +1863,7 @@ def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
 async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
     """모델 없이 승인 흐름을 확인하는 데모. 실제 툴과 같은 게이트를 지난다."""
     summary = text.strip()[len(DEMO_APPROVAL_TRIGGER) :].strip() or "고위험 작업 예시"
+    arguments = {"requested_text": summary}
     approval, waiter = await _request_approval(
         rt,
         task_id=task_id,
@@ -1838,8 +1871,9 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
         tool_name=DEMO_TOOL.spec.name,
         summary=summary,
         risk=DEMO_TOOL.risk,
-        arguments={"requested_text": summary},
+        arguments=arguments,
         ttl_seconds=rt.settings.approval_ttl_seconds,
+        card=await plain_card(DEMO_TOOL, arguments),
     )
     await _finish_approval(rt, approval, waiter)
 
@@ -1848,9 +1882,18 @@ async def _demo_action(arguments: dict[str, Any]) -> str:
     return f"[스텁] 승인된 고위험 작업을 실행했습니다: {arguments['requested_text']}"
 
 
+def _demo_plain(arguments: dict[str, Any]) -> Plain:
+    line = Line("내용", arguments["requested_text"], ("requested_text",), long=True)
+    return Plain(("연습이라 실제로 바뀌는 것 없음",), (line,))
+
+
 # 레지스트리에 넣지 않으므로 모델은 호출할 수 없다.
 DEMO_TOOL = Tool(
-    ToolSpec("demo.high_risk_action", "고위험 작업 데모"), s.RiskLevel.HIGH, _demo_action
+    ToolSpec("demo.high_risk_action", "고위험 작업 데모"),
+    s.RiskLevel.HIGH,
+    _demo_action,
+    title="승인 연습",
+    plain=_demo_plain,
 )
 
 
@@ -1864,6 +1907,7 @@ async def _request_approval(
     risk: s.RiskLevel,
     arguments: dict[str, Any],
     ttl_seconds: int,
+    card: s.ApprovalCard | None = None,
     made: Callable[[s.Approval, asyncio.Future[None]], None] | None = None,
 ) -> tuple[s.Approval, asyncio.Future[None]]:
     """승인 카드를 만들고 알린다. made 는 카드가 생기자마자, 알리기 전에 부른다."""
@@ -1879,6 +1923,7 @@ async def _request_approval(
             risk=risk,
             arguments=arguments,
             ttl_seconds=ttl_seconds,
+            card=card,
         )
     except BaseException:
         rt.approval_waiters.pop(approval_id, None)
@@ -1957,6 +2002,37 @@ async def _announce_handover(
         title="직접 확인해 주세요",
         body=f"{handover.site}: {handover.reason}"[:NOTIFY_BODY_MAX_CHARS],
         payload={"handover_id": handover.id, **ids},
+    )
+
+
+async def _app_draws_login(rt: Runtime) -> bool | None:
+    """마지막으로 연결한 앱이 로그인 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(APP_SECONDS):
+            await rt.app_connected.wait()
+    return "login" in rt.app_cards if rt.app_connected.is_set() else None
+
+
+async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
+    """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
+    data = {"login": login.model_dump(mode="json")}
+    if login.status != "waiting":
+        # log_in 이면 카드에 적은 대로 넣고 누르는 것까지 사용자가 승인한 것이다.
+        detail = {"status": login.status, "log_in": login.log_in}
+        await rt.store.add_audit("system", "vault.login_ended", login.id, detail)
+        await rt.publish("vault.login.updated", data)
+        return
+    ids = {"conversation_id": login.conversation_id, "task_id": login.task_id}
+    await rt.store.add_audit(
+        "system", "vault.login_asked", login.id, {"task_id": login.task_id, "site": login.site}
+    )
+    await rt.publish("vault.login.requested", data)
+    await _notify(
+        rt,
+        kind="vault_login",
+        title="로그인이 필요해요" if login.site else "로그인 저장",
+        body=f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요",
+        payload={"login_id": login.id, **ids},
     )
 
 
@@ -2508,6 +2584,8 @@ async def _done_before_stop(rt: Runtime, task_id: str, earlier: EarlierWork) -> 
         for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED)
         if approval.task_id == task_id and approval.execution is None
     ]
+    if earlier.waited:
+        never_began.append(tools.title(earlier.waited))
     failed = ", ".join(filter(None, [earlier.failed(tools), *never_began]))
     return _done_so_far(
         "멈추기 전에", earlier.did(tools), failed, earlier.doubtful(tools)
@@ -2867,6 +2945,7 @@ async def _leave_card(
     arguments: dict[str, Any],
     risk: s.RiskLevel,
     summary: str,
+    plain: s.ApprovalCard | None = None,
     *,
     began: datetime | None = None,
     manual: bool = False,
@@ -2938,6 +3017,7 @@ async def _leave_card(
         risk=risk,
         arguments=arguments,
         ttl_seconds=rt.settings.background_approval_ttl_seconds,
+        card=plain,
         made=partial(_keep_card, rt, task),
     )
     return ToolOutcome(name, False, CARD_LEFT_NOTE, denied=True, waiting=True)
@@ -3398,6 +3478,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request, HTTPException(exc.status, detail=str(exc), headers=NO_STORE)
         )
 
+    @app.exception_handler(LoginError)
+    async def login_error_handler(request: Request, exc: LoginError) -> JSONResponse:
+        return await http_exception_handler(
+            request, HTTPException(exc.status, detail=str(exc), headers=NO_STORE)
+        )
+
     @app.exception_handler(VaultDisabled)
     async def vault_disabled_handler(request: Request, exc: VaultDisabled) -> JSONResponse:
         return JSONResponse(
@@ -3837,6 +3923,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not await rt.vault.delete(item_id):
             raise HTTPException(status_code=404, detail="vault item not found")
 
+    @app.patch("/api/v1/vault/items/{item_id}", response_model=s.VaultItem, tags=["vault"])
+    async def update_vault_item(
+        item_id: str, body: s.VaultItemUpdate, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.VaultItem:
+        """적은 필드만 바꾼다. 이름과 도메인은 바꿀 수 없다."""
+        try:
+            item = await rt.vault.update(item_id, body.fields)
+        except ToolError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if item is None:
+            raise HTTPException(status_code=404, detail="vault item not found")
+        return item
+
+    @app.get("/api/v1/vault/logins", response_model=s.LoginRequestList, tags=["vault"])
+    async def list_login_requests(
+        response: Response, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.LoginRequestList:
+        """사용자를 기다리는 로그인 카드. 앱을 다시 열었을 때 쓴다."""
+        response.headers.update(NO_STORE)
+        return s.LoginRequestList(items=rt.logins.waiting())
+
+    @app.post(
+        "/api/v1/vault/logins/{login_id}/save", response_model=s.LoginRequest, tags=["vault"]
+    )
+    async def save_login(
+        login_id: str,
+        body: s.LoginValues,
+        response: Response,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.LoginRequest:
+        """카드에 적힌 사이트의 로그인을 볼트에 저장한다. 비서가 그 자리에서 이어 간다."""
+        response.headers.update(NO_STORE)
+        return await rt.logins.save(login_id, body)
+
+    @app.post(
+        "/api/v1/vault/logins/{login_id}/finish", response_model=s.LoginRequest, tags=["vault"]
+    )
+    async def finish_login(
+        login_id: str,
+        body: s.LoginRequestFinish,
+        response: Response,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.LoginRequest:
+        """저장하지 않고 직접 로그인하거나, 그만둔다."""
+        response.headers.update(NO_STORE)
+        return await rt.logins.finish(login_id, body.result)
+
     # --- 외부 서비스 연결 (토큰을 돌려주는 엔드포인트는 만들지 않는다) ---
 
     @app.get("/api/v1/connectors", response_model=s.ConnectorList, tags=["connectors"])
@@ -4207,6 +4342,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
 
         await websocket.accept()
+        rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
+        rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
 

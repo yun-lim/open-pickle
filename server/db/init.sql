@@ -99,7 +99,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     expires_at       TIMESTAMPTZ NOT NULL,
     decided_at       TIMESTAMPTZ,
     decision_note    TEXT,
-    execution        TEXT  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    execution        TEXT,  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    card             JSONB  -- 카드에 보인 쉬운 말. 줄을 만들지 못했거나 대화를 지웠으면 NULL
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
 
@@ -112,6 +113,12 @@ CREATE TABLE IF NOT EXISTS vault_items (
     fields      TEXT[] NOT NULL,
     ciphertext  BYTEA NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
+);
+
+-- 로그인 카드로 저장한 화면의 호스트. vault_items 에 칸을 더하면 옛 서버로 되돌렸을 때 볼트를 읽지 못해 따로 둔다.
+CREATE TABLE IF NOT EXISTS vault_login_hosts (
+    item_id  TEXT PRIMARY KEY REFERENCES vault_items(id) ON DELETE CASCADE,
+    host     TEXT NOT NULL
 );
 
 -- 외부 서비스 연결 (ciphertext 는 볼트 키에서 만든 키로 암호화한 갱신 토큰)

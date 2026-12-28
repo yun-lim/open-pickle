@@ -297,6 +297,37 @@ def test_far_places_use_trains_that_run_that_day(times):
     assert ask(0, 6, leave="08:30", day=MONDAY + timedelta(days=1))["routes"][0]["leave"] > "2027-01-20"
 
 
+@pytest.mark.parametrize(
+    ("day", "leave", "days"),
+    [
+        ("2027-01-01", "08:30", "1월 1일은 공휴일"),
+        ("2027-02-05", "08:30", "2월 5일은 설(2월 7일) 연휴 무렵"),
+        # 기차가 끝나 다음 날 첫차를 권할 때는 물은 날도 본다.
+        ("2027-03-02", "08:30", ""),
+        ("2027-03-01", "11:00", "3월 1일은 공휴일"),
+        ("2027-02-09", "11:00", "2월 9일은 설(2월 7일) 연휴 무렵, 2월 10일은 설(2월 7일) 연휴 무렵"),
+        ("2027-02-10", "11:00", "2월 10일은 설(2월 7일) 연휴 무렵"),
+        ("2027-01-20", "11:00", ""),
+    ],
+)
+def test_a_way_by_train_tells_of_the_holiday_first(times, day, leave, days):
+    result = ask(0, 6, leave=leave, day=datetime.fromisoformat(day))
+    assert result.get("holiday_note", "").partition("이라 다니는 기차가 다를 수 있으니")[0] == days
+    assert not days or list(result)[:2] == ["supported", "holiday_note"]
+
+
+def test_no_way_by_train_on_a_holiday_is_told_with_the_holiday(times):
+    # 금요일 기차가 끝났고 토요일에는 다니지 않는다.
+    result = ask(0, 6, leave="11:00", day=datetime(2027, 1, 1))
+    assert result["supported"] is False and "1월 1일은 공휴일이라 다니는 기차가 다를 수 있으니" in result["reason"]
+    assert "공휴일" not in ask(0, 6, leave="11:00", day=datetime(2027, 1, 22))["reason"]
+
+
+def test_the_metro_on_a_holiday_needs_no_notice(times):
+    # 전철은 공휴일 시각표가 따로 있다.
+    assert "holiday_note" not in ask(0, 2, leave="08:00", day=datetime(2027, 1, 1))
+
+
 def test_a_trip_by_train_costs_what_the_fare_table_says(times):
     assert ask(5, 6, leave="09:30")["routes"][0]["fare"] == "미확인 (기차 요금은 코레일에서 확인)"
     times._fare_tables.append({(5, 6): 54_400})

@@ -44,6 +44,7 @@ SIDE = 0.07
 # 이보다 긴 낱말은 줄을 나눠도 된다. 한글로 센 글자 수다.
 LONG_WORD = 12
 PLACES = {"top": "flex-start", "center": "center", "bottom": "flex-end"}
+PLACE_NAMES = {"top": "위", "center": "가운데", "bottom": "아래"}
 PARAMETERS = {
     "text": {
         "type": "string",
