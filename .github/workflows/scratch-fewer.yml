@@ -1,0 +1,21 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: page-photo review (scratch)
+on:
+  push:
+    branches: [capy/fewer-cards-scratch]
+permissions:
+  contents: read
+jobs:
+  photo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env: { OPEN_PICKLE_TEST_CHROMIUM: "1" }
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml }
+      - run: sudo apt-get install -y -qq fonts-nanum && pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+      - run: pytest -q -s -n 0 --tb=short tests/test_zz_rev180.py tests/test_zz_rev180b.py tests/test_zz_rev180c.py tests/test_zz_rev180f.py || true
+      - uses: actions/upload-artifact@v4
+        with: { name: photos, path: ~/.capy/work/rev180, include-hidden-files: true }
