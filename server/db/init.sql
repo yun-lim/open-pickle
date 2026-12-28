@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_conversation_idx
     ON messages (conversation_id, created_at);
+-- 답장한 메시지와, 하던 답이 이 말까지 함께 답했으면 그 답의 태스크. app/postgres_store.py 의 MIGRATIONS 와 같다.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_message_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS answered_by_task_id TEXT;
 
 -- 메시지에 붙은 파일. message_id 가 NULL 이면 올리기만 하고 아직 보내지 않은 것이다.
 -- pages 와 images 는 모델이 읽도록 뽑아 둔 글과 JPEG 이다.
@@ -36,7 +39,10 @@ CREATE TABLE IF NOT EXISTS files (
     pages       TEXT[] NOT NULL,
     images      BYTEA[] NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL,
-    position    INTEGER NOT NULL DEFAULT 0
+    position    INTEGER NOT NULL DEFAULT 0,
+    -- 사진을 바로 세웠을 때의 픽셀 크기
+    width       INTEGER,
+    height      INTEGER
 );
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 

@@ -218,6 +218,7 @@ class Store(Protocol):
         text: str,
         title: str | None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         """같은 (conversation_id, client_message_id) 를 한 번만 접수한다.
 
@@ -256,7 +257,16 @@ class Store(Protocol):
         task_id: str | None = None,
         message_id: str | None = None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> s.ChatMessage: ...
+
+    async def get_message(self, message_id: str) -> s.ChatMessage | None:
+        """메시지 하나. 첨부는 담지 않는다."""
+        ...
+
+    async def answer_with(self, message_id: str, task_id: str) -> None:
+        """이 말에는 하던 답(task_id)이 함께 답한다고 적는다."""
+        ...
 
     async def list_messages(
         self,
@@ -270,6 +280,13 @@ class Store(Protocol):
         """최신 limit 건을 오래된 순으로 돌려준다. cursor 를 주면 그 메시지보다 오래된 것만 본다.
 
         after 를 주면 그 시각보다 뒤에 온 것만 본다. oldest 면 최신이 아니라 오래된 쪽 limit 건을 돌려준다.
+        """
+        ...
+
+    async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
+        """그 태스크의 사용자 글, 툴 기록, 답을 오래된 순으로 돌려준다. 첨부는 담지 않는다.
+
+        다른 태스크로 온 말이라도 이 태스크가 이어받아 답하는 것이면(answer_with) 함께 돌려준다.
         """
         ...
 
@@ -384,8 +401,18 @@ class Store(Protocol):
         """그 태스크에서 등록, 전송, 저장처럼 무언가를 바꾼 툴이 성공했는지 감사 로그에서 찾는다."""
         ...
 
+    async def task_log(self, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+        """그 태스크의 감사 로그를 (action, detail) 로, 남긴 순서대로 돌려준다."""
+        ...
+
     async def was_recorded(self, action: str) -> bool:
         """감사 로그에 그 일이 한 번이라도 있는지."""
+        ...
+
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        """그때부터 감사 로그에 남은 그 일들의 (action, target, 남긴 시각). 오래된 것부터."""
         ...
 
     async def tool_usage(self) -> list[ToolUsage]:
@@ -559,8 +586,20 @@ class InMemoryStore:
             if entry["action"] == "tool.executed" and entry["target"] == task_id
         )
 
+    async def task_log(self, task_id: str) -> list[tuple[str, dict[str, Any]]]:
+        return [(e["action"], e["detail"]) for e in self.audit_log if e["target"] == task_id]
+
     async def was_recorded(self, action: str) -> bool:
         return any(entry["action"] == action for entry in self.audit_log)
+
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        return [
+            (entry["action"], entry["target"], entry["created_at"])
+            for entry in self.audit_log
+            if entry["action"] in actions and entry["created_at"] >= since
+        ]
 
     async def tool_usage(self) -> list[ToolUsage]:
         runs: dict[str, list[dict[str, Any]]] = {}
@@ -844,6 +883,7 @@ class InMemoryStore:
         text: str,
         title: str | None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         # await 가 없으므로 확인과 기록이 한 번에 끝난다 (동시 중복 요청에도 하나만 접수).
         key = (conversation_id, client_message_id)
@@ -864,6 +904,7 @@ class InMemoryStore:
             text=text,
             task_id=task_id,
             created_at=now,
+            reply_to_message_id=reply_to_message_id,
         )
         self.messages[message.id] = message
         self.messages_by_conversation.setdefault(conversation_id, []).append(message.id)
@@ -898,6 +939,7 @@ class InMemoryStore:
         task_id: str | None = None,
         message_id: str | None = None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> s.ChatMessage:
         message = s.ChatMessage(
             id=message_id or new_id("msg"),
@@ -906,6 +948,7 @@ class InMemoryStore:
             text=text,
             task_id=task_id,
             created_at=utcnow(),
+            reply_to_message_id=reply_to_message_id,
         )
         self._attach_files(message.id, file_ids)
         self.messages[message.id] = message
@@ -914,6 +957,14 @@ class InMemoryStore:
         if entry is not None:
             entry.updated_at = message.created_at
         return message
+
+    async def get_message(self, message_id: str) -> s.ChatMessage | None:
+        return self.messages.get(message_id)
+
+    async def answer_with(self, message_id: str, task_id: str) -> None:
+        self.messages[message_id] = self.messages[message_id].model_copy(
+            update={"answered_by_task_id": task_id}
+        )
 
     async def list_messages(
         self,
@@ -940,6 +991,12 @@ class InMemoryStore:
         return [
             self.messages[i].model_copy(update={"attachments": attached.get(i, [])}) for i in page
         ], next_cursor
+
+    async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
+        found = [
+            m for m in self.messages.values() if task_id in (m.task_id, m.answered_by_task_id)
+        ]
+        return sorted(found, key=lambda m: m.created_at)
 
     async def get_notes(self, conversation_id: str) -> ConversationNotes:
         return self.notes.get(conversation_id, ConversationNotes())
@@ -976,11 +1033,11 @@ class InMemoryStore:
         for file in self.files.values():
             if not file.message_id:
                 continue
-            task_id = self.messages[file.message_id].task_id
+            task_id = self.messages[file.message_id].answer_task_id
             talk = "\n".join(
                 m.text
                 for m in self.messages.values()
-                if m.task_id == task_id and m.role in ("user", "assistant")
+                if m.answer_task_id == task_id and m.role in ("user", "assistant")
             ).strip()
             text = "\n".join([file.name, *file.pages, talk]).lower()
             if all(word.lower() in text for word in words):

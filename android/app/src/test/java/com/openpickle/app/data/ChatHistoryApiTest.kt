@@ -145,6 +145,23 @@ class ChatHistoryApiTest {
     }
 
     @Test
+    fun `답장한 글의 id 는 답장일 때만 보낸다`() {
+        val accepted = """{"message_id":"m","conversation_id":"c","run_id":"r","task_id":"t","status":"queued"}"""
+        withJsonServer(accepted) { api, requests ->
+            runBlocking { api.sendMessage("그거 내일로", "c", "id-1", replyTo = "msg_1") }
+            runBlocking { api.sendMessage("안녕", "c", "id-2") }
+            val (reply, plain) = requests().map { Json.parseToJsonElement(it.body).jsonObject }
+            assertEquals("msg_1", reply.getValue("reply_to_message_id").jsonPrimitive.content)
+            assertTrue("reply_to_message_id" !in plain)
+        }
+        val listed = """{"items":[{"id":"m2","conversation_id":"c","role":"user","text":"그거","reply_to_message_id":"m1","answered_by_task_id":"t1"}]}"""
+        withJsonServer(listed) { api, _ ->
+            val message = runBlocking { api.listMessages("c") }.items.single()
+            assertEquals("m1" to "t1", message.replyTo to message.answeredBy)
+        }
+    }
+
+    @Test
     fun `a download keeps only a complete file`() {
         val folder = Files.createTempDirectory("attachments").toFile()
         try {
