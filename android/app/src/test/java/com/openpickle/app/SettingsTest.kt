@@ -3,6 +3,7 @@ package com.openpickle.app
 import android.app.Activity
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Looper
 import android.view.View
@@ -15,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.core.content.FileProvider
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.Notice
@@ -35,6 +37,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -70,11 +73,19 @@ class SettingsTest {
         frames(5)
     }
 
+    /** FileProvider 는 처음 읽은 앱의 폴더를 계속 쓴다. 폴더가 시험마다 달라, 앞뒤의 시험과 섞이지 않게 다시 읽게 한다. */
+    @Before
+    fun forgetFolders() {
+        val provider = ProviderInfo().apply { authority = "${app.packageName}.files"; grantUriPermissions = true }
+        Robolectric.buildContentProvider(FileProvider::class.java).create(provider)
+    }
+
     @After
     fun stop() {
         activity.close()
         server.close()
         shadowOf(Looper.getMainLooper()).idle()
+        forgetFolders()
     }
 
     private fun View.compose(): RootForTest? = this as? ViewRootForTest
