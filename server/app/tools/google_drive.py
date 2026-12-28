@@ -169,7 +169,8 @@ class GoogleDrive:
         inside = f"{_quoted(folder)} in parents" if folder else ""
         latest = "modifiedTime desc"
         if words:
-            # 이름에 있는 것은 최근에 고친 것부터 받는다. 내용으로 찾을 때는 차례를 함께 청하면 거절하므로, 가장 맞는 것을 받아 여기서 늘어놓는다.
+            # 이름에 있는 것은 최근에 고친 것부터 받는다. 내용으로 찾으며 차례를 함께 청하면 거절하는 것으로 알려져(문서에서는
+            # 확인하지 못했다) 차례 없이 받아 여기서 늘어놓는다.
             (named, more_named), (inner, more_inner) = await asyncio.gather(
                 *(
                     self._find(" and ".join(filter(None, (_all(field, words), inside))), SHOWN_EACH, order)
