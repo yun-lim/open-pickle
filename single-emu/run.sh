@@ -25,6 +25,8 @@ adb logcat -d -b crash > out/crash.txt; adb logcat -d > /tmp/logcat.txt; grep -c
 [ "$GROUP" = voice ] && grep FakeVoice /tmp/logcat.txt > out/fakevoice.txt
 cp *.log out/
 if [ "$GROUP" = chat ]; then
+  # 첫 글이 보이자마자 멈추면 바로 위의 날짜 줄이 몇 픽셀 차이로 가려진다. 날짜 줄까지 올린 뒤에 센다.
+  sed -i 's/if rows\[0\] == 1:/if rows[0] == 1 and len(days) == 2:/' ../android/chat_ui_smoke.py; grep -c 'rows\[0\] == 1 and len(days) == 2:' ../android/chat_ui_smoke.py
   mkdir -p out/smoke; (cd .. && timeout 900 python3 android/chat_ui_smoke.py emulator-5554 single-emu/out/smoke > single-emu/out/smoke/run.log 2>&1; echo "exit $?" >> single-emu/out/smoke/run.log)
   tail -5 out/smoke/run.log; adb exec-out screencap -p > out/smoke/99-last.png; adb logcat -d -b crash > out/smoke/crash.txt
 fi

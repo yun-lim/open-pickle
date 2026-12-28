@@ -167,12 +167,12 @@ def type_text(text): click(find(f"^{INPUT}$")); time.sleep(1.5); sh("input", "te
 def hide_ime():
     if ime(): sh("input", "keyevent", "4"); time.sleep(1.2)
 def card_in(found): return any(re.search(CARD, x) for x in seen(found))
-def note_card(name, what):
-    """승인 카드가 보일 때까지 보고, 안 보이면 목록 아래에 있는지도 확인한다."""
+def note_card(name, what, many=False):
+    """승인 카드가 보일 때까지 보고, 안 보이면 목록 아래에 있는지도 확인한다. [many] 면 카드가 둘 이상 보여도 된다."""
     ok = find(CARD, 12) is not None; time.sleep(3); found = nodes(); late = card_in(found); up = ime(); shot(name); buttons = [box(n) for n in found if n.get("text") in ("거절", "승인")]
     top_of_input = next((box(n)[1] for n in found if INPUT in label(n)), H); below = None
     if not late: swipe(.35, .15, 400); below = card_in(nodes()); shot(name + "-pulled")
-    log(what, ok and late and len(buttons) == 2 and all(b[3] <= top_of_input for b in buttons), dict(first=ok, later=late, keyboard=up, buttons=buttons, input=top_of_input, found_below=below, seen=seen(found)[-7:]))
+    log(what, ok and late and (len(buttons) == 2 or many and len(buttons) > 2) and all(b[3] <= top_of_input for b in buttons), dict(first=ok, later=late, keyboard=up, buttons=buttons, input=top_of_input, found_below=below, seen=seen(found)[-7:]))
     for a in api("GET", "/approvals?status=pending")["items"]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
     time.sleep(2.5)
 def ask(n): api("POST", "/chat/messages", dict(text=f"!demo-approval 승인 {n}"))
@@ -208,7 +208,7 @@ def carded():
         for i in range(jobs): ask(f"K{k}-{i + 1}"); time.sleep(5)
         waiting = sorted(api("GET", "/approvals?status=pending")["items"], key=lambda a: a["created_at"]); log(f"K{k}. (전제) 승인 {jobs}개가 기다린다", len(waiting) == jobs, len(waiting))
         for a in waiting[:done]: api("POST", f"/approvals/{a['id']}/decision", dict(decision="reject"))
-        tap_note("승인이 필요해요", f"a{k}-shade"); note_card(f"a{k}-opened", f"K{k}. {what}: 알림을 누르면 카드가 보인다")
+        tap_note("승인이 필요해요", f"a{k}-shade"); note_card(f"a{k}-opened", f"K{k}. {what}: 알림을 누르면 카드가 보인다", many=jobs > 1)
 
 
 def taps():
