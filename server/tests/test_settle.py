@@ -9,12 +9,14 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+from app import main
 from app.approvals import USER_SETTLED
 from app.main import CANNOT_ASK_AGAIN
 from app.schemas import RiskLevel
 from app.settling import NAME, UNSURE_HEADER
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.registry import FIRST_MAY_BE_DONE, Card, ToolError, ToolUnsure
+from app.tools.schedules import asked_at
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -134,6 +136,7 @@ def test_done_only_changes_the_record(lost):
     wait_until_idle(client)
     assert NAME not in offered(sent[-1]) and UNSURE_HEADER not in told(sent[-1])
     assert f"{USER_SETTLED}김대리에게 메일 보내기 → 됐음" in told(sent[-1])
+    assert SAID not in str(sent[-1]["messages"]), "안내를 비서의 답으로 보내면 다음 답이 따라 한다"
 
 
 def test_not_done_asks_with_a_new_card_and_does_it_once(lost):
@@ -226,6 +229,10 @@ def test_the_chat_can_settle_it(lost, done):
     time.sleep(0.2)
     wait_for_task(client, _last_task(client), "completed")
     assert NAME not in offered(sent[-1])
+    # 툴 이름이 아니라 그 일의 이름으로 한 번만 남는다.
+    assert str(sent[-1]["messages"]).count(USER_SETTLED) == 1 and NAME not in str(sent[-1]["messages"])
+    record = client.app.state.runtime.tools.get("my_record")
+    assert NAME not in client.portal.call(record.handler, {})
 
 
 def _router(client, sent, replies):
@@ -272,7 +279,7 @@ def test_an_old_one_is_left_to_the_buttons(lost):
 def test_every_one_of_several_is_listed(assistant):  # noqa: F811
     """툴이 됐는지 모른다고 하면 모델은 답을 이어 간다. 그 답 하나에 매듭지을 일이 둘이다."""
     other = tool_reply("mail", '{"to": "park@example.com"}')
-    client, _ = assistant(tool_reply("mail", MAIL), other, text_reply("확인하지 못했어요"))
+    client, sent = assistant(tool_reply("mail", MAIL), other, text_reply("확인하지 못했어요"))
 
     async def mail(arguments):
         raise ToolUnsure("답을 받지 못했습니다")
@@ -288,6 +295,29 @@ def test_every_one_of_several_is_listed(assistant):  # noqa: F811
     assert {a["task_id"] for a in both} == {task_id} == {task for task, _ in talk_of(client)}
     settle(client, both[0]["id"], True)
     assert {a["settled"] for a in unsure(client)} == {"done", None}
+    # 이미 답한 뒤에 알려 준 것도 다음 답이 안다.
+    chat(client, "고마워")
+    wait_until_idle(client)
+    assert f"{USER_SETTLED}{both[0]['summary']} → 됐음" in told(sent[-1])
+
+
+def test_the_second_try_counts_from_when_it_was_asked(lost):
+    """"30분 뒤에" 는 새 카드를 승인한 때가 아니라 그 말을 한 때부터 센다."""
+    client, _, _, approval_id = lost()
+    seen = []
+
+    async def mail(arguments):
+        seen.append(asked_at.get())
+        return "보냈습니다"
+
+    add_tool(client, "mail", mail, risk=RiskLevel.HIGH)
+    settle(client, approval_id, False)
+    (card,) = cards(client)
+    decide(client, card["id"], "approve")
+    wait_for_task(client, card["task_id"], "completed")
+    items = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()["items"]
+    (asked,) = [m["created_at"] for m in items if m["role"] == "user"]
+    assert seen == [datetime.fromisoformat(asked)]
 
 
 @pytest.mark.parametrize("why", ["passed", "gone"])
@@ -422,17 +452,23 @@ def test_a_card_left_by_a_schedule_can_be_settled(assistant):  # noqa: F811
     assert len(ran) == 2 and "승인하신 일을 했습니다" in talk_of(client)[-1][1]
 
 
-def test_what_a_job_did_can_be_settled(with_jobs):  # noqa: F811
+def test_what_a_job_did_can_be_settled(with_jobs, monkeypatch):  # noqa: F811
     client, _, _ = with_jobs(
-        [START, text_reply("시작했어요")], [tool_reply("mail", MAIL), text_reply("끝")]
+        [START, text_reply("시작했어요"), text_reply("네"), tool_reply("save"), text_reply("끝")],
+        [tool_reply("mail", MAIL), text_reply("끝")],
     )
     lose_first(client)
+    add_tool(client, "save", changes=True, confirm_after_untrusted=True)
     chat(client, "메일 보내는 일 맡길게")
     decide(client, wait_for_cards(client, 1)[0]["id"], "approve")
     (job,) = wait_for_job(client, "failed")
     wait_until_idle(client)
     (item,) = unsure(client)
     assert item["task_id"] == job["id"] in [task for task, _ in talk_of(client)]
+    # 그 결과가 기록에서 밀려난 뒤에도, 일의 글에는 맡긴 일이 읽은 외부 글이 섞였을 수 있어 바꾸는 일은 묻는다.
+    wait_for_task(client, chat(client, "고마워")["task_id"], "completed")
+    monkeypatch.setattr(main, "HISTORY_LIMIT", 1)
+    wait_for_task(client, chat(client, "그 일 적어 둬")["task_id"], "waiting_approval")
     assert settle(client, item["id"], True).status_code == 200
 
 
@@ -469,7 +505,9 @@ def test_a_mail_is_not_offered_again_if_the_thread_went_on(lost_mail, google, si
     app, approval_id = lost_mail
     if since == "mail":
         google.receive("m2", KIM, "Re: 회의 시간", part("text/plain", "회의는 취소입니다"))
-        google.mail["m2"]["internalDate"] = str(int(time.time() * 1000) + 60_000)
+        # 앞의 카드를 띄운 뒤, 매듭짓기 전에 왔다.
+        google.mail["m2"]["internalDate"] = str(int(time.time() * 1000))
+        time.sleep(0.01)
     settle(app, approval_id, False)
     wait_for_mail = time.monotonic() + 5
     while since == "mail" and len(talk_of(app)) < 2:

@@ -1181,9 +1181,10 @@ class ChatScreenTest {
         assertEquals("답에 적힌 것을 오류로 또 알리지 않는다", emptyList<String>(), shown().filter { "답을 끝내지" in it || "[오류]" in it })
         assertEquals("한 가지면 무슨 일인지는 답에만 있다", 0, shown().count { it == "김대리에게 메일 보내기" })
         press("됐음")
+        press("안 됐음")
         waitFor("알려 준 것") { "됐다고 하셨습니다." in shown() }
         assertTrue("됐음" !in shown() && "안 됐음" !in shown())
-        assertEquals(listOf("apr-t1-0" to true), server.told)
+        assertEquals("먼저 누른 것만 보낸다", listOf("apr-t1-0" to true), server.told)
         server.disconnect()
         waitFor("다시 연결") { server.connections == 2 && "실시간 연결됨" in shown() }
         frames(20)
@@ -1254,6 +1255,28 @@ class ChatScreenTest {
         frames(20)
         server.releaseApprovals()
         waitForUnsure()
+    }
+
+    @Test
+    fun `답을 다 쓴 뒤에 단추가 생기고 맨 아래를 보고 있었으면 단추까지 내린다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        open()
+        send("메일 보내 줘")
+        accepted()
+        server.markUnsure("t1", "메일 보내기")
+        server.write("t1", "메일이 갔는지")
+        waitFor("쓰는 중") { "메일이 갔는지" in shown() }
+        frames(20)
+        assertTrue(shown().toString(), "됐음" !in shown())
+        server.answer("t1", "메일이 갔는지 확인하지 못했습니다.")
+        waitForUnsure()
+        send("일정도 잡아 줘")
+        accepted()
+        server.answer("t2", "일정이 들어갔는지 확인하지 못했습니다.")
+        waitFor("다음 답") { "일정이 들어갔는지 확인하지 못했습니다." in shown() }
+        frames(60)
+        server.markUnsure("t2", "일정 등록")
+        waitFor("마지막 답의 단추") { buttons("안 됐음").any { it.boundsInRoot.top > tops("일정이 들어갔는지 확인하지 못했습니다.").single() } }
     }
 
     @Test
