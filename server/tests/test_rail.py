@@ -207,19 +207,36 @@ def test_the_last_train_comes_from_lines_with_a_known_timetable(times):
     )
 
 
-@pytest.mark.parametrize(
-    ("leaves", "minutes", "asked", "sure"),
-    [
-        ("09:10", 15, {"leave": "09:06"}, True),
-        ("09:08", 4, {"leave": "09:06"}, False),
-        ("09:13", 17, {"by": "09:31"}, True),
-        ("09:24", 5, {"by": "09:31"}, False),
-    ],
-)
-def test_a_known_timetable_comes_first_when_it_is_about_as_fast(times, leaves, minutes, asked, sure):
-    # 가 → 라 로 바로 가는 오래된 노선과, 09:10 에 떠나 갈아타고 09:30 에 닿는 길을 견준다.
+def test_does_not_say_the_last_train_is_gone_when_an_old_line_ran_later(times):
     times.dates["3호선"] = "2020-01-01"
     times.patterns.append(["3호선", 0, [0, 4], []])
+    times.trips.append((len(times.patterns) - 1, 1, at("23:40"), [40]))
+    result = ask(0, 4, leave="23:45")
+    assert result["arrival"] == (
+        "23:45 에는 시각표가 맞는 노선의 막차가 끊김. 3호선은 시각표가 오래돼 막차를 모르니 "
+        "역이나 지도에서 확인. 첫차로 가면 01-19 09:00 출발, 01-19 09:20 도착"
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "leaves", "minutes", "asked", "sure"),
+    [
+        # '나'에서 갈아타는 오래된 노선: 환승이 같으니 5분까지 봐준다.
+        (3, "09:20", 5, {"leave": "09:06"}, True),
+        (3, "09:20", 4, {"leave": "09:06"}, False),
+        # '가'에서 바로 가는 오래된 노선: 환승이 한 번 많은 만큼 6분을 더해 견준다.
+        (0, "09:10", 21, {"leave": "09:06"}, True),
+        (0, "09:10", 20, {"leave": "09:06"}, False),
+        (0, "09:08", 4, {"leave": "09:06"}, False),
+        (0, "09:09", 17, {"by": "09:31"}, True),
+        (0, "09:10", 17, {"by": "09:31"}, False),
+        (0, "09:24", 5, {"by": "09:31"}, False),
+    ],
+)
+def test_a_known_timetable_comes_first_when_it_is_about_as_fast(times, start, leaves, minutes, asked, sure):
+    # 오래된 노선으로 가는 길과, 09:10 에 떠나 한 번 갈아타고 09:30 에 닿는 길을 견준다.
+    times.dates["3호선"] = "2020-01-01"
+    times.patterns.append(["3호선", 0, [start, 4], []])
     times.trips.append((len(times.patterns) - 1, 1, at(leaves), [minutes * 2]))
     result = ask(0, 4, **asked)
     assert ("estimate" not in result) is ("estimate" not in result["routes"][0]) is sure
@@ -310,13 +327,15 @@ def real():
     return rail._times()
 
 
-def find(real, start: str, end: str, line: str, other: str) -> dict:
+def find(
+    real, start: str, end: str, line: str, other: str, leave: datetime = datetime(2027, 1, 19, 9)
+) -> dict:
     def spot(name, line):
         return next((s[2], s[3]) for s in real.stations if s[0] == name and s[1] == line)
 
     return rail.plan(
         spot(start, line), spot(end, other), start, end, origin_station=start,
-        destination_station=end, leave=datetime(2027, 1, 19, 9), by=None, now=datetime(2027, 1, 19),
+        destination_station=end, leave=leave, by=None, now=datetime(2027, 1, 19),
     )
 
 
@@ -340,6 +359,19 @@ def test_known_routes_take_a_likely_time(real, start, line, end, other, shortest
     best = result["routes"][0]
     assert shortest <= best["duration_minutes"] <= longest and best["transfers"] <= 2
     assert best["fare"].startswith(fare)
+
+
+@pytest.mark.parametrize(
+    ("start", "line", "end", "other", "leave", "unsure"),
+    [
+        ("동작", "9호선", "독바위", "6호선", datetime(2026, 12, 29, 0, 9), "9호선은"),
+        ("건대입구", "7호선", "방화", "5호선", datetime(2026, 12, 28, 23, 53), "9호선은"),
+        ("양재", "3호선", "성수", "2호선", datetime(2026, 12, 29, 0, 42), "신분당선은"),
+    ],
+)
+def test_late_at_night_an_old_line_is_not_said_to_be_over(real, start, line, end, other, leave, unsure):
+    arrival = find(real, start, end, line, other, leave)["arrival"]
+    assert arrival.startswith(f"{leave:%H:%M} 에는 시각표가 맞는 노선의 막차가 끊김. {unsure} 시각표가 오래돼")
 
 
 def test_two_stations_with_nearly_the_same_name_stay_apart(real):

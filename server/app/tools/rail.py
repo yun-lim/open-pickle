@@ -562,6 +562,11 @@ def _span(minutes: int) -> str:
     return " ".join(part for part in (f"{hours}시간" * bool(hours), f"{rest}분" * bool(rest)) if part) or "0분"
 
 
+def _josa(word: str, closed: str, open_: str) -> str:
+    """끝 글자에 받침이 있으면 closed 를, 없으면 open_ 을 붙인다."""
+    return word + (closed if (ord(word[-1]) - ord("가")) % 28 else open_)
+
+
 def _steps(trip: Trip, origin: str, destination: str, *, exact: bool) -> list[str]:
     """길을 한 줄씩. exact 가 아니면 열차마다의 시각은 적지 않는다."""
     rides = trip.rides
@@ -654,13 +659,18 @@ def plan(
     if trips[0].old_lines and not missed:
         # 시각표가 맞는 길이 비슷하게 닿으면 그 길을 먼저 권해 출발 시각과 막차까지 말한다.
         sure = next(iter(find(begin or by, begin is None, sure=True)), None)
-        if sure is not None and (
-            trips[0].leaves - sure.leaves if begin is None else sure.arrives - trips[0].arrives
-        ) <= _SURE_WITHIN:
-            trips = [sure, *(trip for trip in trips if trip != sure)][:3]
+        if sure is not None:
+            behind = trips[0].leaves - sure.leaves if begin is None else sure.arrives - trips[0].arrives
+            behind += timedelta(seconds=30 * RIDE_COST) * (sure.transfers - trips[0].transfers)
+            if behind <= _SURE_WITHIN:
+                trips = [sure, *(trip for trip in trips if trip != sure)][:3]
     best = trips[0]
     old = best.old_lines
     asked = (begin or by).date()
+    ends = (
+        times.near(origin, origin_station, trains=far),
+        times.near(destination, destination_station, trains=far),
+    )
 
     def clock(moment: datetime) -> str:
         return f"{moment:%H:%M}" if moment.date() == asked else f"{moment:%m-%d %H:%M}"
@@ -668,7 +678,16 @@ def plan(
     if old:
         text = _rough_arrival(best, begin, by, clock)
     elif missed:
-        text = f"{clock(begin)} 에는 막차가 끊김. 첫차로 가면 {clock(best.leaves)} 출발, {clock(best.arrives)} 도착"
+        gone = times.last(*ends, _service_day(begin), trains=far, most=MAX_RIDES)
+        unsure = gone.old_lines if gone is not None else []
+        text = f"{clock(begin)} 에는 막차가 끊김"
+        if unsure:
+            # 그 노선의 막차가 늦춰졌을 수 있어 끊겼다고 하지 않는다.
+            text = (
+                f"{clock(begin)} 에는 시각표가 맞는 노선의 막차가 끊김. {_josa(', '.join(unsure), '은', '는')} "
+                "시각표가 오래돼 막차를 모르니 역이나 지도에서 확인"
+            )
+        text += f". 첫차로 가면 {clock(best.leaves)} 출발, {clock(best.arrives)} 도착"
     elif begin is None:
         spare = int((by - best.arrives).total_seconds() // 60)
         text = f"{clock(by)} 까지 가려면 {clock(best.leaves)} 에는 출발. {clock(best.arrives)} 도착, {_span(spare)} 여유"
@@ -708,16 +727,12 @@ def plan(
             "열차를 기다리는 시간은 빠져 있고, 열차마다의 출발 시각은 역이나 지도에서 확인"
         )
     day = _service_day(best.leaves)
-    ends = (
-        times.near(origin, origin_station, trains=far),
-        times.near(destination, destination_station, trains=far),
-    )
     most = min(MAX_RIDES, len(best.rides) + 1)
     last = times.last(*ends, day, trains=far, most=most)
     later = ""
     if last is not None and last.old_lines and not old:
         # 권하는 길은 시각표가 맞으니 막차를 모른다고 하지 않고, 확실한 노선만으로 다시 찾는다.
-        later = f". {', '.join(last.old_lines)}을 타는 더 늦은 길은 시각표가 오래돼 모름"
+        later = f". {_josa(', '.join(last.old_lines), '을', '를')} 타는 더 늦은 길은 시각표가 오래돼 모름"
         last = times.last(*ends, day, trains=far, most=most, sure=True)
     if last is not None:
         left = int((last.leaves - (begin or best.leaves)).total_seconds() // 60)
