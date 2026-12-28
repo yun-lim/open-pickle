@@ -651,6 +651,189 @@ def test_a_left_card_is_still_there_when_the_server_really_restarts(database_url
         assert mailed == [{"to": "a"}]
 
 
+# --- 카드의 글을 고쳐 다시 하기 ---
+
+BODY = "안녕하세요. " * 200 + "끝."
+
+
+def test_closing_a_card_gives_back_what_it_said(assistant):  # noqa: F811
+    """"제목만 바꿔서 보내 줘" 라고 하면 본문은 사용자가 카드에서 본 글 그대로여야 한다."""
+    client, sent = assistant(letter("kim", "일정", BODY), BRIEFING)
+    add_letters(client)
+    run_due(client, create_schedule(client, title="답장", prompt="답장해 줘")["id"])
+    (job,) = jobs(client)
+    manager = client.app.state.runtime.jobs
+    assert "안녕하세요." in client.portal.call(manager.list, {})
+    closed = client.portal.call(manager.cancel, {"job_id": job["id"]})
+    assert "나머지는 이 글 그대로" in closed and '"subject": "일정"' in closed and BODY in closed
+    assert "안녕하세요." not in client.portal.call(manager.list, {})
+
+
+@pytest.mark.parametrize("asked_by", ["chat", "schedule", "job"])
+@pytest.mark.parametrize("end", ["reject", "expire"])
+def test_the_chat_can_change_a_card_that_was_not_approved(with_jobs, asked_by, end):  # noqa: F811
+    first = {"chat": [], "schedule": [], "job": [START, text_reply("시작했어요")]}[asked_by]
+    mail = [letter("kim", "일정", BODY)]
+    in_chat = [*first, *([] if asked_by == "job" else mail), *([BRIEFING] if asked_by == "schedule" else [])]
+    short = {"background_approval_ttl_seconds": 1} if (asked_by, end) == ("job", "expire") else {}
+    client, sent, _ = with_jobs(
+        [*in_chat, text_reply("바꿨어요")], [*mail, text_reply("못 보냈습니다")], **short
+    )
+    add_letters(client)
+    if asked_by == "schedule":
+        run_due(client, create_schedule(client, title="답장", prompt="답장해 줘")["id"])
+    else:
+        chat(client, "김대리에게 메일 보내 줘")
+    (card,) = wait_for_cards(client, 1)
+    if end == "reject":
+        decide(client, card["id"], "reject")
+    elif not short:
+        let_expire(client, card)
+    ended = {"chat": "canceled", "job": "completed", "schedule": "canceled" if end == "reject" else "failed"}
+    wait_for_task(client, card["task_id"], ended[asked_by])
+    wait_until_idle(client)
+    wait_for_task(client, chat(client, "제목만 '재택'으로 바꿔서 다시 보내 줘")["task_id"], "completed")
+    told = [message["content"] for message in sent[-1]["messages"] if BODY in str(message["content"])]
+    assert len(told) == 1 and '"subject": "일정"' in told[0]
+
+
+# --- 다시 켠 뒤의 승인 ---
+
+
+def test_minutes_from_now_are_counted_from_the_request_even_after_a_restart(assistant):  # noqa: F811
+    reminder = {
+        "title": "약", "prompt": "약 드실 시간이라고 알려 준다", "schedule_type": "once", "after_minutes": 30
+    }
+    client, _ = assistant(
+        tool_reply("create_schedule", json.dumps(reminder)), text_reply("알려 드릴게요")
+    )
+    accepted = chat(client, "30분 뒤에 약 먹으라고 알려 줘")
+    card = wait_for_task(client, accepted["task_id"], "waiting_approval")["approval_id"]
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID}).json()
+    asked = datetime.fromisoformat(page["items"][0]["created_at"])
+    restart(client)
+    time.sleep(1.1)
+    decide(client, card, "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    (made,) = client.get(SCHEDULES_URL).json()["items"]
+    late = datetime.fromisoformat(made["next_run_at"]) - asked - timedelta(minutes=30)
+    assert abs(late.total_seconds()) < 1
+
+
+def test_a_chat_that_looks_like_a_schedule_is_closed_when_its_card_expires(assistant):  # noqa: F811
+    client, _ = assistant(MAIL)
+    add_mail(client)
+    accepted = chat(client, "[스케줄] 정리해서 김대리에게 메일 보내 줘")
+    wait_for_task(client, accepted["task_id"], "waiting_approval")
+    let_expire(client, cards(client)[0])
+    wait_for_task(client, accepted["task_id"], "canceled")
+    wait_until_idle(client)
+    assert said(client)[-1] == f"김대리에게 메일 보내기\n\n{EXPIRED}"
+
+
+# --- 카드의 글을 본 다음 답 ---
+
+
+def add_save(client):
+    """외부 글을 읽은 대화에서는 승인을 묻는, 기억 저장 같은 툴."""
+    add_tool(client, "save", changes=True, confirm_after_untrusted=True)
+
+
+@pytest.mark.parametrize("end", ["approve", "reject", "expire"])
+def test_the_chat_distrusts_the_card_of_a_run_it_never_saw(assistant, end):  # noqa: F811
+    """알리지 않은 실행은 대화가 지워져, 무엇을 읽고 카드를 썼는지 남지 않는다."""
+    client, _ = assistant(
+        text_reply("새 소식 없음"),
+        MAIL,
+        text_reply("새 소식 없음"),
+        tool_reply("save"),
+        text_reply("네"),
+    )
+    add_mail(client)
+    add_save(client)
+    schedule = create_schedule(client, title="소식", prompt="메일 정리", silent_if_unchanged=True)
+    assert run_due(client, schedule["id"], times=2) == [True, False]
+    (card,) = cards(client)
+    if end == "expire":
+        let_expire(client, card)
+    else:
+        decide(client, card["id"], end)
+    wait_for_job(client, {"approve": "completed", "reject": "canceled", "expire": "failed"}[end])
+    wait_until_idle(client)
+    wait_for_task(client, chat(client, "그거 저장해 줘")["task_id"], "waiting_approval")
+
+
+@pytest.mark.parametrize("end", ["approve", "reject", "approved before"])
+def test_the_chat_distrusts_a_job_stopped_by_a_restart(with_jobs, end):  # noqa: F811
+    client, *_ = with_jobs(
+        [START, text_reply("시작했어요"), tool_reply("save"), text_reply("네")], [MAIL, tool_reply("slow")]
+    )
+    add_mail(client)
+    add_save(client)
+    ran, _ = add_gate(client)
+    ask(client)
+    wait_for_job(client, "waiting_approval")
+    if end == "approved before":
+        decide(client, cards(client)[0]["id"], "approve")
+        while not ran:
+            time.sleep(0.02)
+    restart(client)
+    if end != "approved before":
+        decide(client, cards(client)[0]["id"], end)
+    wait_for_job(client, "failed")
+    wait_until_idle(client)
+    wait_for_task(client, chat(client, "그거 저장해 줘")["task_id"], "waiting_approval")
+
+
+def test_a_run_distrusts_the_card_it_is_told_about(mailing):
+    """앞 차례의 카드에는 그때 읽은 메일의 글이 있을 수 있다. 그 뒤의 저장과, 그 결과를 본 채팅의 저장도 묻는다."""
+    client, _, _, schedule_id = mailing(
+        [letter("kim", "일정")],
+        [letter("kim", "견적"), tool_reply("save")],
+        then=[tool_reply("save"), text_reply("네")],
+    )
+    add_save(client)
+    run_due(client, schedule_id, times=2)
+    assert sorted(card["tool_name"] for card in cards(client)) == ["mail", "save"]
+    wait_for_task(client, chat(client, "그거 저장해 줘")["task_id"], "waiting_approval")
+
+
+def test_reading_a_card_makes_the_chat_careful(briefing):
+    client, sent, *_ = briefing(
+        MAIL, BRIEFING, tool_reply("list_background_jobs"), tool_reply("save"), text_reply("네")
+    )
+    add_save(client)
+    wait_for_task(client, chat(client, "그 메일에 뭐라고 썼어?")["task_id"], "waiting_approval")
+    assert '승인 카드에 적은 것: mail {"to": "kim@example.com"}' in sent[-1]["messages"][-1]["content"]
+    closing = client.app.state.runtime.tools.get("cancel_background_job")
+    # 닫는 일은 답을 마무리할 때에도 할 수 있어야 한다.
+    assert closing.returns_untrusted and not _only_looks(closing)
+
+
+# --- 같은 일인지 ---
+
+
+def test_what_a_card_is_about(client):
+    tools = client.app.state.runtime.tools
+    tools.extend([*build_mail_tools(None, None), *build_calendar_tools(None)])
+
+    def about(name, **arguments):
+        return card_about(tools.get(name), arguments)
+
+    mail = {"subject": "일정", "body": "내용"}
+    kim = about("gmail_send", to=["김대리 <Kim@example.com>"], **mail)
+    assert kim == about("gmail_send", to=["kim@example.com"], subject="견적", body="다른 글")
+    assert kim != about("gmail_send", to=["kim@example.com"], cc=["park@example.com"], **mail)
+    first = about("calendar_create_event", title="회의", start="2027-01-18T10:00")
+    assert first == about("calendar_create_event", title=" 회의 ", start="2027-01-18T10:00", location="본사")
+    assert first != about("calendar_create_event", title="회의", start="2027-01-25T10:00")
+    press = [{"action": "fill", "ref": 1, "name": "내용", "text": "글"}, {"action": "click", "ref": 2, "name": "등록"}]
+    assert about("browser_act", site="shop.example", steps=press) == "shop.example 등록"
+    assert about("calendar_delete_event", event_id="e1", title="회의") == "e1"
+    # 대화를 지우면 카드의 인자도 비운다.
+    assert about("gmail_send") != kim and about("browser_act") == about("calendar_create_event") == "{}"
+
+
 # --- 늦게 승인한 웹페이지 누르기 ---
 
 

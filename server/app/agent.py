@@ -445,7 +445,7 @@ def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
 
 def _only_looks(tool: Tool | None) -> bool:
     """마무리할 때 빼는, 찾아 읽기만 하는 툴. 쓰던 화면은 마칠 수 있게 둔다."""
-    return tool is not None and tool.returns_untrusted and not tool.returns_screen
+    return tool is not None and tool.returns_untrusted and not (tool.returns_screen or tool.changes)
 
 
 def _runs_a_look(tool: Tool | None) -> bool:
