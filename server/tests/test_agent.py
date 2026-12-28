@@ -121,6 +121,12 @@ def test_the_shape_of_the_answer_does_not_weigh_on_whether_to_look_something_up(
     assert told == [0, 1, 1] and "굵게" not in str(sent[0]["messages"])
 
 
+def test_what_was_read_on_a_page_is_told_with_the_day_it_was_seen(deepseek):
+    client, sent = deepseek([tool_reply("get_current_time"), text_reply("22시까지입니다")])
+    wait_for_task(client, chat(client, "이 가게 지금 열었어?")["task_id"], "completed")
+    assert ["본 날짜" in str(request["messages"]) for request in sent] == [False, True]
+
+
 def test_earlier_messages_are_sent_in_order(deepseek):
     client, sent = deepseek([text_reply("첫 답"), text_reply("둘째 답")])
     first = chat(client, "첫 질문")
