@@ -64,7 +64,7 @@ internal fun AssistantReplyText(reply: String, arriving: Boolean, onReply: (() -
                     Box(Modifier.width(2.dp).fillMaxHeight().background(LocalOpenPickleColors.current.minor))
                     ReplyProse(block.spans, MaterialTheme.colorScheme.onSurfaceVariant, action.padding(start = 10.dp))
                 }
-                is ReplyBlock.Table -> ReplyTable(block.rows, action)
+                is ReplyBlock.Table -> ReplyTable(block.rows, onReply)
                 ReplyBlock.Rule -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
@@ -123,7 +123,7 @@ private fun AnnotatedString.Builder.appendReply(spans: List<ReplySpan>, ink: Col
 
 /** 낱말이 칸 안에서 끊기지 않게 하고, 그러면 화면에 다 들어가지 않는 표는 가로로 민다. */
 @Composable
-private fun ReplyTable(rows: List<List<List<ReplySpan>>>, action: Modifier) {
+private fun ReplyTable(rows: List<List<List<ReplySpan>>>, onReply: (() -> Unit)?) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
@@ -143,7 +143,7 @@ private fun ReplyTable(rows: List<List<List<ReplySpan>>>, action: Modifier) {
         }
         Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
             rows.forEachIndexed { index, row ->
-                Row(action.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
+                Row(Modifier.replyAction(onReply).fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
                     row.forEachIndexed { column, cell ->
                         val ink = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                         val words = cell.joinToString("") { it.text }
