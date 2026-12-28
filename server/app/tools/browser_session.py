@@ -118,6 +118,7 @@ NOT_RESENT = (
 )
 NOT_OPENED = "페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요"
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
+LOOK_LATER = "보낸 것은 끊지 않았으니, 잠시 뒤 browser_look 으로 다시 보면 늦게 온 결과나 파일이 있을 수 있습니다"
 STOPPED_BEFORE = "사용자가 멈추라고 해서 누르지 않았습니다"
 STOPPED_AFTER = f"눌렀지만 결과가 나오기 전에 사용자가 멈추라고 해서 됐는지 알 수 없습니다. {CHECK_FIRST}"
 
@@ -435,10 +436,13 @@ class Session:
         if self.declined is not None and self.declined[0] == browser_task_id.get():
             raise self.declined[1]
 
-    @property
-    def awaits_order(self) -> bool:
+    def requests(self, pressed: bool) -> list[Any]:
+        """비서가 보낸 요청. 누르지 않고 연 것이면 페이지가 뒤에서 스스로 보내는 요청(접속 기록)은 뺀다."""
+        return [r for r in self.asked or () if pressed or r.is_navigation_request()]
+
+    def awaits_order(self, pressed: bool) -> bool:
         """무언가를 바꿀 수 있는 것을 보냈고, 그 뒤에 올 페이지가 아직 오지 않았는지."""
-        sent = any(r.method not in SAFE_METHODS for r in self.asked or ())
+        sent = any(r.method not in SAFE_METHODS for r in self.requests(pressed))
         return sent and self.answers is not None and self.answers.page_due
 
     def hear(self, request: Any) -> None:
@@ -1153,7 +1157,7 @@ class BrowserSessions:
                 patience = STOP_READING_SECONDS if session.answers is None else STOP_SECONDS
                 if stopped is not None and now - stopped > patience:
                     break
-                if session.awaits_order and now - began > SENT_SECONDS:
+                if session.awaits_order(pressed) and now - began > SENT_SECONDS:
                     break
             else:
                 return work.result()
@@ -1161,17 +1165,15 @@ class BrowserSessions:
             if not work.done():
                 work.cancel()
                 await asyncio.wait({work})
-        error = self._unanswered(session, pressed=True, no_screen=True)
-        raise ToolUnsure(STOPPED_AFTER) if pressed and not isinstance(error, ToolUnsure) else error
+        error = self._unanswered(session, pressed, no_screen=True)
+        if stopped is not None:
+            raise ToolUnsure(STOPPED_AFTER) if pressed and not isinstance(error, ToolUnsure) else error
+        raise ToolUnsure(f"{error}. {LOOK_LATER}")
 
     @staticmethod
     def _unanswered(session: Session, pressed: bool, no_screen: bool) -> ToolError | None:
-        """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다.
-
-        누르지 않고 연 페이지가 뒤에서 스스로 보내는 요청은 보지 않는다.
-        """
-        asked = [r for r in session.asked or () if pressed or r.is_navigation_request()]
-        asked = [r for r in asked if not NOT_SENT.search(r.failure or "")]
+        """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다."""
+        asked = [r for r in session.requests(pressed) if not NOT_SENT.search(r.failure or "")]
         sent = [r for r in asked if r.method not in SAFE_METHODS]
         maybe = [r for r in sent if _cut_off(r)]
         if no_screen:

@@ -1052,7 +1052,7 @@ async def test_an_order_without_an_answer_is_given_up_but_can_be_seen_later(brow
     monkeypatch.setattr(browser_session, "SENT_SECONDS", 1)
     await browser.call("browser_visit", url=f"{url}/order")
     began = time.monotonic()
-    with pytest.raises(ToolUnsure, match="보냈지만 결과를 받지 못해"):
+    with pytest.raises(ToolUnsure, match="보냈지만 결과를 받지 못해.* browser_look 으로 다시 보면"):
         await browser.act(("click", "결제하기", {}))
     assert time.monotonic() - began < 5
     # 보낸 것을 끊지 않았으므로 늦게 온 결과를 볼 수 있다.
@@ -1091,6 +1091,27 @@ async def test_a_stop_does_not_wait_for_a_silent_shop(browser, shop, late, monke
     assert time.monotonic() - began < 5
     # 링크를 연 것은 아무것도 바꾸지 않아 다시 해도 된다.
     assert isinstance(failure.value, ToolUnsure) == (name != "안내")
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_a_link_is_not_an_order_even_if_the_page_keeps_sending(browser, shop, late, monkeypatch, stop):
+    """접속 기록이나 채팅을 뒤에서 보내는 페이지에서 연 링크는 아무것도 바꾸지 않아 다시 해도 된다."""
+    url, seen = shop
+    monkeypatch.setattr(browser_session, "SENT_SECONDS", 0.5)
+    monkeypatch.setattr(browser_session, "STOP_SECONDS", 0.5)
+    log = "<script>setInterval(() => fetch('/log', {method: 'POST', body: '1'}), 100)</script>"
+    late.order = f"<a href='/late'>안내</a>{log}"
+    await browser.call("browser_visit", url=f"{url}/order")
+    before = seen.count("POST /log")
+    if stop:
+        stop_wanted.set(lambda: "GET /late" in seen)
+        with pytest.raises(ToolError, match="열지 못했습니다") as failure:
+            await browser.act(("click", "안내", {}))
+        assert not isinstance(failure.value, ToolUnsure)
+    else:
+        threading.Timer(2, late.set).start()
+        assert "주문을 받았습니다" in (await browser.act(("click", "안내", {})))["text"]
+    assert seen.count("POST /log") > before
 
 
 async def test_a_stop_before_the_press_does_not_press(browser, shop, late):
