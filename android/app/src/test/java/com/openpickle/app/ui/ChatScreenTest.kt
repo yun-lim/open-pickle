@@ -67,6 +67,8 @@ import org.robolectric.shadows.ShadowDialog
 private const val PREPARING = "답을 준비하고 있습니다"
 private const val FRAME = 16L
 private const val PAGE = 50
+private const val VIDEO_FILE =
+    """{"id":"v1","name":"산책.mp4","mime":"video/mp4","size":900,"kind":"video","duration_ms":42000,"scenes_ms":[0,14000,28000]}"""
 
 /**
  * 채팅 화면을 가짜 서버에 붙여, 이벤트와 응답이 어떤 순서로 오거나 빠져도 화면이 맞는지 본다.
@@ -211,6 +213,26 @@ class ChatScreenTest {
             .first { "사진·영상 고르기" in it.words() }.config[SemanticsActions.OnClick].action!!()
         val asked = shadowOf(activity.get()).nextStartedActivityForResult.intent
         assertEquals("종류를 정하지 않으면 사진과 영상을 모두 보인다", MediaStore.ACTION_PICK_IMAGES to null, asked.action to asked.type)
+    }
+
+    @Test
+    fun `이 휴대폰에 원본이 없는 영상을 누르면 보낸 장면을 보이고, 답 알림을 누르면 닫는다`() {
+        server.ask("t0", "여기 어디야?", "completed", VIDEO_FILE)
+        open()
+        server.answer("t0", "부산입니다")
+        waitFor("영상과 답") { "영상 · 0:42" in shown() && "부산입니다" in shown() }
+        press("영상 · 0:42")
+        waitFor("보낸 장면") { "0:00 · 장면 1/3" in shown() }
+        openTask = "t0"
+        waitFor("닫힘") { "0:00 · 장면 1/3" !in shown() && openTask == null }
+    }
+
+    @Test
+    fun `모아 보기에서 붙인 영상은 첫 장면을 받는다`() {
+        server.video = """{"message_id":"v","sent_at":"2026-12-28T05:00:00Z","file":$VIDEO_FILE}"""
+        open()
+        openFind()
+        waitFor("첫 장면을 받음") { "GET /files/v1/scenes/0" in server.log }
     }
 
     @Test
@@ -1028,9 +1050,9 @@ class ChatScreenTest {
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
 private class ChatServer {
-    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now()) {
+    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now(), val files: String = "") {
         @Volatile var answeredBy: String? = null
-        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
+        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","attachments":[$files],"answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
     }
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
@@ -1102,13 +1124,15 @@ private class ChatServer {
 
     /** 주고받은 PDF 하나. 비어 있으면 없다. */
     @Volatile var file = ""
+    /** 주고받은 영상 하나. 비어 있으면 없다. */
+    @Volatile var video = ""
     /** 거짓이면 찾기와 파일 목록이 없던 서버다. */
     @Volatile var canFind = true
 
 
     /** 앱을 열기 전에 보낸 질문. */
-    fun ask(task: String, text: String, state: String) {
-        saved += Saved("q-$task", "user", text, task)
+    fun ask(task: String, text: String, state: String, files: String = "") {
+        saved += Saved("q-$task", "user", text, task, files = files)
         status[task] = state
     }
 
@@ -1240,7 +1264,8 @@ private class ChatServer {
                 target.substringAfter('?').split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") },
             )
             path.endsWith("/messages/search") -> search(body)
-            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else ""}]}"""
+            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
+            "/scenes/" in path -> null
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)
