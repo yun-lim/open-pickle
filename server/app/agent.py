@@ -900,6 +900,8 @@ async def run_agent(
                         await replace_answer("")
                         continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
+                        if not replace(doubts, sums=()):
+                            answer = await with_facts_checked(answer, thought, clock)
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft, finished = doubts, answer, frozenset(changed)

@@ -418,8 +418,13 @@ def note(sums: tuple[WrongSum, ...]) -> str:
     )
 
 
-def warning(sums: tuple[WrongSum, ...]) -> str:
+def warning(sums: tuple[WrongSum, ...], answer: str) -> str:
     """다시 써도 어긋난 합계를 답 끝에 알리는 말. 무엇을 곱하거나 뺀 맞는 합계일 수 있어 답의 숫자는 바꾸지 않는다."""
-    off = list(dict.fromkeys(f"{one.total} (더하면 {one.right})" for one in sums if one.sure))
+    # "더하면 530만 원이라 적힌 값과 다릅니다" 라고 답이 이미 알렸으면 되풀이하지 않는다.
+    told = "".join(re.findall(r"(?:더하|더한|합치|합은|합이)[^\n]{0,60}", answer)).replace(" ", "")
+    off = [
+        f"{one.total} (더하면 {one.right})" for one in sums if one.sure and one.right.replace(" ", "") not in told
+    ]
+    off = list(dict.fromkeys(off))
     more = f" 외 {len(off) - SHOWN_SUMS}곳" if len(off) > SHOWN_SUMS else ""
     return OFF.format(", ".join(off[:SHOWN_SUMS]) + more) if off else ""

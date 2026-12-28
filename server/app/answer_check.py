@@ -433,7 +433,7 @@ class Doubts:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         if self.watched:
             answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
-        if off := sum_check.warning(self.sums):
+        if off := sum_check.warning(self.sums, answer):
             answer = f"{answer.rstrip()}\n\n{off}"
         return answer
 

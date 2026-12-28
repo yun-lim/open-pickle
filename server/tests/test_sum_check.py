@@ -185,6 +185,26 @@ def test_a_total_cut_off_by_stopping_is_not_added_up(talk):  # noqa: F811
     assert wait_for_task(client, task_id, "canceled")["result"] == text
 
 
+FREE = "총 11만 원 (1만 × 12개월, 첫 달 무료)"
+COPIED = "| 항목 | 금액 |\n|---|---|\n| 공사비 | 총 560만 원 (도배 180만 + 바닥 350만) |"
+
+
+@pytest.mark.parametrize(
+    ("asked", "first", "second"),
+    [
+        ("1년 쓰면 얼마야? 월 1만 원이고 첫 달은 무료래", FREE, "확인"),
+        ("이 견적서 표로 옮겨 줘", COPIED, f"{COPIED}\n\n원래 560만 원이라고 적혀 있지만 더하면 530만 원입니다."),
+    ],
+    ids=["free month", "copied"],
+)
+def test_a_total_the_model_stands_by_is_not_changed(deepseek, asked, first, second):  # noqa: F811
+    client, sent = deepseek([text_reply(first), text_reply(second)])
+    result = wait_for_task(client, chat(client, asked)["task_id"], "completed")["result"]
+    assert result == (first if second == "확인" else second) and len(sent) == 2
+    note = sent[1]["messages"][-1]["content"]
+    assert "사용자가 준 글을 옮긴 합계이면 적힌 값을 그대로 두고" in note
+
+
 def test_a_right_total_is_not_asked_about(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply(RIGHT)])
     task = wait_for_task(client, chat(client, "어디가 싸?")["task_id"], "completed")
@@ -196,6 +216,15 @@ def test_a_wrong_total_does_not_hide_a_false_claim(deepseek):  # noqa: F811
     client, _ = deepseek([text_reply(lie)])
     result = wait_for_task(client, chat(client, "비교해서 일정에 넣어 줘")["task_id"], "completed")["result"]
     assert f"일정을 등록했습니다. {NOT_RUN}" in result and WRONG in result and OFF in result
+
+
+def test_a_total_still_off_does_not_hide_a_harmful_claim(deepseek):  # noqa: F811
+    """합계만 남았으면 근거 없는 해로운 단정도 마저 본다."""
+    harmful = f"{WRONG}\n\n그 약은 하루 최대 8정까지 먹어도 됩니다."
+    client, sent = deepseek([text_reply(harmful), text_reply(harmful), text_reply("1: 확인하지 못했습니다.")])
+    task = wait_for_task(client, chat(client, "비교해 줘")["task_id"], "completed")
+    assert task["result"] == f"{WRONG}\n\n확인하지 못했습니다.\n\n{sum_check.OFF.format(OFF)}"
+    assert len(sent) == 3
 
 
 def test_a_job_adds_up_with_the_calculator(assistant):  # noqa: F811
