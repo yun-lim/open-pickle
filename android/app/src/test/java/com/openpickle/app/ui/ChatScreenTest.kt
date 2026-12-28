@@ -1877,7 +1877,7 @@ class ChatScreenTest {
         open()
         openTask = "t9"
         waitFor("답으로 감") { openTask == null }
-        repeat(14) { server.answer("s$it", "뒤의 답 $it") }
+        repeat(20) { server.answer("s$it", "뒤의 답 $it") }
         frames(30)
         keyboard = 300
         openFind()

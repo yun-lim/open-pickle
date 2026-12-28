@@ -206,6 +206,8 @@ internal fun ChatScreen(
     var returnTo by remember { mutableStateOf<ChatBubble?>(null) }
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
     var answerWhenSent by remember { mutableStateOf<String?>(null) }
+    // 알림으로 간 답의 끝이 가려 따라가지 않고 있는지. 사용자가 다른 데로 가면 잊는다.
+    var cutAnswer by remember { mutableStateOf(false) }
     val approvalInView = remember { ApprovalInView() }
     // 목록에 이미 보인 카드.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
@@ -213,6 +215,7 @@ internal fun ChatScreen(
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
             if (scrolling) {
+                cutAnswer = false
                 answerWhenSent = null
             } else if (listState.layoutInfo.totalItemsCount > 0) {
                 followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
@@ -234,6 +237,7 @@ internal fun ChatScreen(
                 // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
                 if (place() != before && !listState.isScrollInProgress) {
                     returnTo = null
+                    cutAnswer = false
                     answerWhenSent = null
                     followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
                 }
@@ -321,6 +325,16 @@ internal fun ChatScreen(
                     if (holdAfterSending(pendingApprovals.keys, shownApprovals)) followLatest = false
                 }
             }
+        }
+    }
+
+    // 알림으로 간 답의 끝이 가려 있다가, 위의 상태 줄이나 키보드가 사라져 끝까지 보이면 그때부터 따라간다.
+    LaunchedEffect(listState) {
+        var before = 0
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
+            val whole = !listState.isScrollInProgress && !listState.canScrollForward
+            if (cutAnswer && before in 1 until height && whole && pendingApprovals.isEmpty()) followLatest = true
+            before = height
         }
     }
 
@@ -543,9 +557,10 @@ internal fun ChatScreen(
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
         val whole = listState.layoutInfo.run {
-            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+            visibleItemsInfo.any { it.key == currentRows.lastOrNull()?.key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
         }
         followLatest = whole && shownApprovals.isEmpty()
+        cutAnswer = !whole
         // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
         if (whole || !hadCards) followBeforeApproval = whole
     }
