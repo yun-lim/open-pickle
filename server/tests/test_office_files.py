@@ -11,6 +11,8 @@ from datetime import date, datetime
 
 import pytest
 from openpyxl import Workbook
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
 
 from app import files
 from app.files import FileRejected, label, read_upload
@@ -231,8 +233,15 @@ NUMBERS = [
     (0.125, "0.0%", "12.5%"),
     (0.1 + 0.2, "0.00", "0.3"),
     (0, '_-* #,##0_-;-* #,##0_-;_-* "-"_-;_-@_-', "0"),
+    (0, '_-* #,##0_-;-* #,##0_-;_-* "-"??_-;_-@_-', "0"),
+    (0, '_-"₩"* #,##0_-;-"₩"* #,##0_-;_-"₩"* "-"??_-;_-@_-', "₩0"),
+    (-3, '0"(예정)"', "-3(예정)"),
     (1, '"예";"예";"아니오"', "예(1)"),
     (0, '"예";"예";"아니오"', "아니오(0)"),
+    (-3, '"상승";"하락";"보합"', "하락(-3)"),
+    (5, 'G/표준"원"', "5원"),
+    (46384, "aaa", "2026-12-28"),
+    (46384, "aaaa", "2026-12-28"),
     (1, "h:mm", "24:00"),
     (1.5, "[h]:mm", "36:00"),
 ]
@@ -310,6 +319,26 @@ def test_a_long_sheet_is_split_with_its_header_and_says_where_it_stopped():
     assert read[-1].endswith(f"(여기까지만 읽었다. {last:,}행 뒤는 읽지 않았다)")
 
 
+def test_a_workbook_cut_in_the_middle_says_the_row_it_really_reached():
+    book = Workbook(write_only=True)
+    for name in "가나다라마":
+        sheet = book.create_sheet(name)
+        sheet.append([f"{column}번째 항목의 이름" for column in range(40)])
+        for number in range(3_500):
+            sheet.append([number, name * 100])
+    out = io.BytesIO()
+    book.save(out)
+    read = pages("거래.xlsx", out.getvalue())
+    assert sum(map(len, read)) <= 1_000_000 and "약" not in read[0].splitlines()[0]
+    told = dict(re.findall(r"시트 '(.)' 은 (읽지 않았다|[\d,]+행)", read[0].splitlines()[0]))
+    listed = re.findall(r"(.)\((\d+)쪽\)", read[0].splitlines()[1])
+    assert [name for name, _ in listed] == list("가나다") and told["라"] == told["마"] == "읽지 않았다"
+    for (name, first), after in zip(listed, [*(int(page) for _, page in listed[1:]), len(read) + 1]):
+        assert f"[시트: {name}]" in read[int(first) - 1]
+        rows = re.findall(r"^(\d+) \| ", read[after - 2], re.M)
+        assert f"{int(rows[-1]):,}행" == told[name]
+
+
 def word_text(body, **parts):
     return pages("a.docx", word(body, **parts))[0]
 
@@ -331,6 +360,8 @@ def test_word_equations_and_check_marks_keep_their_meaning():
         "비율 (수식: (1/2)) 규모 (수식: 10^(6))"
     )
     assert word_text(f"<w:p>{m('oMath', root)}{m('oMath', letters('y'))}</w:p>") == "(수식: √(x))y"
+    carbon = m("sPre", m("sub", letters("6")) + m("sup", letters("14")) + m("e", letters("C")))
+    assert word_text(f"<w:p>{m('oMath', carbon)}</w:p>") == "(수식: _(6)^(14)C)"
 
     font = '<w:rPr><w:rFonts w:ascii="Wingdings"/></w:rPr>'
     for yes, no in (
@@ -345,6 +376,78 @@ def test_word_equations_and_check_marks_keep_their_meaning():
         assert word_text(said) == "☑ 동의 ☐ 동의 안 함"
     at_least = run('<w:sym w:font="Symbol" w:char="F0B3"/>')
     assert word_text(f"<w:p>{run('<w:t>나이 </w:t>')}{at_least}{run('<w:t> 19</w:t>')}</w:p>") == "나이 ≥ 19"
+
+
+RAISED = [
+    # 앞의 글, 첨자, 뒤의 글, 읽은 글
+    ("10", "6", "원", "10^(6)원"),
+    ("1,234", "1)", "억원", "1,234[1)]억원"),
+    ("1,234", "주1)", "억원", "1,234[주1)]억원"),
+    ("기업", "1)", " 300", "기업1) 300"),
+    ("", "1)", "2,300", "[1)]2,300"),
+    ("46", "*", "개", "46*개"),
+    ("면적 5m", "2", "", "면적 5m^(2)"),
+    ("10", "-6", "5", "10^(-6)5"),
+]
+LOWERED = [("H", "2", "O", "H2O"), ("log", "2", "8", "log_(2)8"), ("10", "2", "진수", "10_(2)진수")]
+
+
+def in_word(text, place):
+    look = {"up": "superscript", "down": "subscript"}.get(place, "baseline")
+    return f'<w:r><w:rPr><w:vertAlign w:val="{look}"/></w:rPr><w:t>{text}</w:t></w:r>'
+
+
+def in_slide(text, place):
+    look = {"up": ' baseline="30000"', "down": ' baseline="-25000"'}.get(place, ' baseline="0"')
+    return f"<a:r><a:rPr{look}/><a:t>{text}</a:t></a:r>"
+
+
+def in_hwpx(text, place):
+    return f'<run charPrIDRef="{["", "up", "down"].index(place)}"><t>{text}</t></run>'
+
+
+def hwp_scripts(rows):
+    info = b"".join(record(21, 0, bytes(46) + struct.pack("<I", bits << 15).ljust(26, b"\0")) for bits in (0, 1, 2))
+    section = b""
+    for row in rows:
+        at, spans, raw = 0, b"", ""
+        for text, place in row:
+            spans += struct.pack("<II", at, ["", "up", "down"].index(place))
+            at, raw = at + len(text), raw + text
+        section += hwp_paragraph(raw) + record(68, 1, spans)
+    return hwp(section, info=info)
+
+
+def test_raised_and_lowered_text_does_not_join_the_number_beside_it():
+    rows = [[(a, ""), (b, place), (c, "")] for place, all_ in (("up", RAISED), ("down", LOWERED)) for a, b, c, _ in all_]
+    # 한 첨자가 둘로 나뉘어 적히기도 한다.
+    rows.append([("10", ""), ("1", "up"), ("2", "up"), ("원", "")])
+    wanted = [row[-1] for row in RAISED + LOWERED] + ["10^(12)원"]
+
+    def runs(write):
+        return ["".join(write(text, place) for text, place in row if text) for row in rows]
+
+    document = "".join(f"<w:p>{row}</w:p>" for row in runs(in_word))
+    assert word_text(document).splitlines() == wanted
+
+    slide = "".join(f"<a:p>{row}</a:p>" for row in runs(in_slide))
+    show = f'<p:presentation xmlns:p="p" xmlns:r="{RELATIONSHIPS}"><p:sldId r:id="r1"/></p:presentation>'
+    assert pages("a.pptx", zipped(office("ppt/presentation.xml", SLIDES_TYPE, show, **{
+        "ppt/_rels/presentation.xml.rels": links(("slide", "slides/slide1.xml")),
+        "ppt/slides/slide1.xml": (
+            '<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree><p:sp><p:txBody>'
+            f"{slide}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+        ),
+    })))[0].splitlines()[1:] == wanted
+
+    header = '<h><charPr id="0"/><charPr id="1"><supscript/></charPr><charPr id="2"><subscript/></charPr></h>'
+    new = pages("a.hwpx", hwpx("".join(f"<p>{row}</p>" for row in runs(in_hwpx)), header))
+    assert new[0].splitlines() == wanted
+    assert pages("a.hwp", hwp_scripts(rows))[0].splitlines() == wanted
+
+    font = {"up": InlineFont(vertAlign="superscript"), "down": InlineFont(vertAlign="subscript"), "": InlineFont()}
+    cells = [(CellRichText(*(TextBlock(font[place], text) for text, place in row if text)), "") for row in rows]
+    assert [line.partition(" | ")[2] for line in sheet_rows(cells)[2:]] == wanted
 
 
 def test_word_counts_empty_numbered_paragraphs_and_tells_of_charts():
@@ -451,6 +554,46 @@ def hwp_notice(flags=1):
 )
 def test_both_hangul_formats_read_the_same(name, data):
     assert pages(name, data) == NOTICE
+
+
+def hwp_form(kind, said):
+    said = f"CommonSet:set:36:Name:wstring:4:Edit Editable:bool:1  {said} "
+    form = kind * 2 + struct.pack("<IH", len(said), len(said)) + said.encode("utf-16-le")
+    return hwp_paragraph(struct.pack("<H12xH", 11, 11)) + record(71, 1, b"mrof".ljust(46, b"\0")) + record(91, 2, form)
+
+
+def test_form_boxes_say_what_is_chosen_or_that_it_is_unknown():
+    unread, undecided = "(양식 칸을 읽지 못함)", "(골랐는지 정해지지 않은 칸)"
+    old = [
+        (b"tbc+", "ButtonSet:set:43:Caption:wstring:2:동의 Value:int:1 TriState:bool:0", "☑ 동의"),
+        (b"tbc+", "ButtonSet:set:43:Caption:wstring:11:Value:int:1 Value:int:0", "☐ Value:int:1"),
+        (b"tbr+", "Caption:wstring:2:여자 RadioGroupName:wstring:0: Value:int:0", "☐ 여자"),
+        (b"tbc+", "Caption:wstring:2:기타 Value:int:2 TriState:bool:1", f"{undecided} 기타"),
+        (b"boc+", "ComboBoxSet:set:40:ListBoxRows:int:4 Text:wstring:2:서울 EditEnable:bool:1", "[서울]"),
+        (b"tde+", "EditSet:set:35:Text:wstring:0: MultiLine:bool:0", "[빈칸]"),
+        (b"tbp+", "ButtonSet:set:24:Caption:wstring:2:제출", "[제출]"),
+        (b"tbc+", "Caption:wstring:2:동의", unread),
+        (b"tde+", "", unread),
+        (b"tde+", "Text:wstring:-9:", "[빈칸]"),
+        (b"wen+", "Text:wstring:2:새것", unread),
+    ]
+    bare = hwp_paragraph(struct.pack("<H12xH", 11, 11)) + record(71, 1, b"mrof".ljust(46, b"\0"))
+    read = pages("신청서.hwp", hwp(b"".join(hwp_form(kind, said) for kind, said, _ in old) + bare))
+    assert "".join(read).split("\n") == [shown for *_, shown in old] + [unread]
+
+    new = [
+        ('<checkBtn caption="동의" value="CHECKED"/>', "☑ 동의"),
+        ('<radioBtn caption="여자" value="UNCHECKED"/>', "☐ 여자"),
+        ('<checkBtn caption="기타" value="INDETERMINATE"/>', f"{undecided} 기타"),
+        ('<comboBox selectedValue="02"><listItem displayText="서울" value="02"/></comboBox>', "[서울]"),
+        ('<comboBox selectedValue="직접 쓴 값"/>', "[직접 쓴 값]"),
+        ("<edit><text>홍길동</text></edit>", "[홍길동]"),
+        ("<edit><text/></edit>", "[빈칸]"),
+        ('<btn caption="제출"/>', "[제출]"),
+        ("<scrollBar/>", unread),
+    ]
+    read = pages("신청서.hwpx", hwpx("".join(f"<p><run>{form}</run></p>" for form, _ in new)))
+    assert "".join(read).split("\n") == [shown for _, shown in new]
 
 
 def test_a_document_that_carries_a_pdf_is_still_a_document():
