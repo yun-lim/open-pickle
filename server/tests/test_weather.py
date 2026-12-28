@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -25,6 +26,7 @@ from app.tools.weather import (
     WeatherError,
     build_weather_tool,
     describe_weather,
+    found_elsewhere,
 )
 
 from .conftest import make_client  # noqa: F401
@@ -666,13 +668,16 @@ NAVER = "https://search.naver.com/search.naver?query="
 @pytest.mark.parametrize(
     ("name", "arguments", "content", "found"),
     [
-        ("browser_open_url", {"url": f"{NAVER}%EB%B6%80%EC%82%B0+%EC%A4%91%EA%B5%AC+%EB%82%A0%EC%94%A8"}, "맑음 7°", True),
-        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "현재 온도 7.1°", True),
-        ("web_search", {"query": "부산 중구 오늘 날씨"}, "낮 최고 7도, 맑음", True),
-        # 열었지만 날씨가 없거나, 다른 곳이거나, 그곳의 다른 것을 찾았다.
-        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "페이지를 표시할 수 없습니다", False),
-        ("browser_open_url", {"url": f"{NAVER}대구+중구+날씨"}, "대구 7° 부산 9°", False),
-        ("web_search", {"query": "부산 중구 맛집"}, "평점 4.5, 3층", False),
+        ("browser_open_url", {"url": f"{NAVER}%EB%B6%80%EC%82%B0+%EC%A4%91%EA%B5%AC+%EB%82%A0%EC%94%A8"}, "부산 중구 맑음 7°", True),
+        ("browser_visit", {"url": f"{NAVER}부산+중구+날씨"}, "부산광역시 중구 대청동 현재 온도 7.1 °", True),
+        # 열었지만 기온이 없거나, 다른 곳의 화면이거나, 그곳의 다른 것을 찾았다.
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "부산 중구 페이지를 표시할 수 없습니다", False),
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+날씨"}, "서울특별시 중구 현재 온도 7°", False),
+        ("browser_open_url", {"url": f"{NAVER}대구+중구+날씨"}, "대구 중구 7° 부산 9°", False),
+        ("browser_open_url", {"url": f"{NAVER}부산+중구+맛집"}, "부산 중구 맛집. 날씨 좋은 날 소주 16도", False),
+        # 검색 요약과 메일에는 지난 기온이 흔하다.
+        ("web_search", {"query": "부산 중구 날씨"}, "부산 중구 날씨. 12월 18일~27일 예보, 낮 7℃까지", False),
+        ("mail_search", {"query": "부산 중구 날씨"}, "부산 중구 냉장고 온도 4도, 날씨와 무관", False),
     ],
 )
 def test_a_failed_lookup_is_not_listed_when_another_tool_found_the_weather(name, arguments, content, found):
@@ -682,8 +687,7 @@ def test_a_failed_lookup_is_not_listed_when_another_tool_found_the_weather(name,
     tools = ToolRegistry(
         [
             build_weather_tool(client=make_weather()),
-            Tool(ToolSpec("browser_open_url", "열기"), RiskLevel.LOW, run, title="페이지 열기"),
-            Tool(ToolSpec("web_search", "검색"), RiskLevel.LOW, run, title="웹 검색"),
+            *(Tool(ToolSpec(x, x), RiskLevel.LOW, run) for x in ("browser_open_url", "browser_visit", "web_search", "mail_search")),
         ]
     )
     failed = ToolOutcome("get_weather", False, "후보가 없음", arguments='{"location": "부산시 중구"}')
@@ -693,15 +697,13 @@ def test_a_failed_lookup_is_not_listed_when_another_tool_found_the_weather(name,
     assert receipt([failed, replace(other, ok=False)], tools).count("하지 못함") == 2
 
 
-async def test_the_weather_of_another_day_does_not_hide_a_failed_lookup():
-    tool = build_weather_tool(client=make_weather())
-    arguments = {"location": "서울", "date": (START + timedelta(days=30)).isoformat()}
-    with pytest.raises(ToolError) as raised:
-        await tool.handler(arguments)
-    failed = ToolOutcome("get_weather", False, str(raised.value), arguments=json.dumps(arguments))
-    other = ToolOutcome("web_search", True, "서울 오늘 날씨 7°", arguments='{"query": "서울 날씨"}')
-    assert not tool.found_elsewhere(failed, other)
-    assert tool.found_elsewhere(replace(failed, content="서버에 연결하지 못했습니다"), other)
+def test_the_weather_of_another_day_does_not_hide_a_failed_lookup():
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    page = ToolOutcome("browser_open_url", True, "서울 잠실 7°", arguments=json.dumps({"url": f"{NAVER}서울+잠실+날씨"}))
+    for day, found in ((None, True), (today, True), (today + timedelta(days=1), False), (today + timedelta(days=30), False)):
+        asked = {"location": "서울 잠실", **({"date": day.isoformat()} if day else {})}
+        failed = ToolOutcome("get_weather", False, "후보가 없음", arguments=json.dumps(asked))
+        assert found_elsewhere(failed, page) is found, day
 
 
 # --- 실패 처리 ---

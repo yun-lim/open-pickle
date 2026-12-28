@@ -24,6 +24,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date as date_type
+from datetime import datetime
 from typing import Any
 from urllib.parse import unquote_plus
 
@@ -31,6 +32,7 @@ import httpx
 
 from ..router import ToolSpec
 from ..schemas import RiskLevel
+from .memory import DISPLAY_ZONE
 from .registry import Tool, ToolError, ToolOutcome
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -103,7 +105,8 @@ DAILY_FIELDS = (
 )
 
 _FORECAST_WORDS = re.compile("날씨|기온|예보|weather|forecast", re.IGNORECASE)
-_NO_SUCH_DAY = "예보에 없는 날"
+# 연 페이지의 글을 돌려주는 툴. 검색 요약이나 메일에는 지난 기온이 흔하다.
+_OPENS_PAGES = ("browser_open_url", "browser_visit")
 _DEGREES = re.compile(r"\d\s?(?:°|℃|도(?![가-힣]))")
 _WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 _HANGUL_CHAR = re.compile(r"[가-힣]")
@@ -721,10 +724,10 @@ class WeatherClient:
         first, last = dates[0], dates[-1]
         if day < first:
             raise WeatherError(
-                f"{_NO_SUCH_DAY}입니다. 지난 날짜({day})의 날씨는 제공하지 않습니다. 예보는 {first}부터 {last}까지 있습니다"
+                f"지난 날짜({day})의 날씨는 제공하지 않습니다. 예보는 {first}부터 {last}까지 있습니다"
             )
         raise WeatherError(
-            f"{_NO_SUCH_DAY}입니다. 예보는 {first}부터 {last}까지 {len(dates)}일치만 제공합니다. {day} 는 범위 밖입니다"
+            f"예보는 {first}부터 {last}까지 {len(dates)}일치만 제공합니다. {day} 는 범위 밖입니다"
         )
 
     def _current(self, current: dict[str, Any], hourly: dict[str, Any]) -> dict[str, Any]:
@@ -831,22 +834,27 @@ class WeatherClient:
 
 
 def found_elsewhere(failed: ToolOutcome, other: ToolOutcome) -> bool:
-    """찾지 못한 곳의 날씨를 다른 툴이 읽어 왔는지. 바로 그곳을 찾은 글에 날씨와 기온이 있어야 한다.
+    """찾지 못한 곳의 오늘 날씨를 다른 툴이 읽어 왔는지.
 
-    예보가 없는 날을 물은 것이면 다른 글의 기온은 다른 날의 것일 수 있어 찾지 못한 것으로 둔다.
+    그곳의 날씨를 보려고 연 페이지에 그곳의 이름과 기온이 있어야 한다. 다른 날을 물었으면 페이지의 기온이 그날의
+    것인지 알 수 없어 찾지 못한 것으로 둔다.
     """
     try:
-        asked = str(json.loads(failed.arguments)["location"]).lower().split()
+        asked = json.loads(failed.arguments)
+        words = str(asked["location"]).lower().split()
+        day = str(asked.get("date") or "").strip()
         looked_for = unquote_plus(json.dumps(json.loads(other.arguments), ensure_ascii=False)).lower()
     except (ValueError, TypeError, KeyError):
         return False
-    names = [name for name in asked if not name.endswith("도")] or asked
+    places = [_CITY_SUFFIX.sub("", word) for word in words if not word.endswith("도")] or words
+    page = other.content.lower()
     return (
-        bool(names)
-        and _NO_SUCH_DAY not in failed.content
-        and all(_CITY_SUFFIX.sub("", name) in looked_for for name in names)
-        and _FORECAST_WORDS.search(f"{looked_for} {other.content}") is not None
-        and _DEGREES.search(other.content) is not None
+        other.name in _OPENS_PAGES
+        and day in ("", datetime.now(DISPLAY_ZONE).date().isoformat())
+        and bool(places)
+        and all(place and place in looked_for and place in page for place in places)
+        and _FORECAST_WORDS.search(looked_for) is not None
+        and _DEGREES.search(page) is not None
     )
 
 

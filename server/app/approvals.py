@@ -353,7 +353,7 @@ def _found_elsewhere(failed: ToolOutcome, outcomes: list[ToolOutcome], tools: To
     return (
         tool is not None
         and tool.found_elsewhere is not None
-        and any(o.ok and o.target is None and tool.found_elsewhere(failed, o) for o in outcomes)
+        and any(o.ok and tool.found_elsewhere(failed, o) for o in outcomes)
     )
 
 
