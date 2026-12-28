@@ -2,9 +2,11 @@ package com.openpickle.app.ui
 
 import com.openpickle.app.data.ConnectorInfo
 import com.openpickle.app.data.ConnectorState
+import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
 import com.openpickle.app.data.ScheduleListState
+import com.openpickle.app.data.RuntimeApiClient.JobDto
 import com.openpickle.app.data.VaultListState
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -25,6 +27,17 @@ class SettingsStatusTest {
         assertEquals("없음", ScheduleListState.Available(emptyList()).statusText())
         assertEquals("없음", VaultListState.Available(emptyList()).statusText())
         assertEquals("쓸 수 없음", VaultListState.Disabled.statusText())
+    }
+
+    @Test
+    fun `맡긴 일은 남은 것이 있는지, 모두 끝났는지 적는다`() {
+        fun jobs(vararg states: String) = JobListState.Available(
+            states.mapIndexed { index, status -> JobDto("j$index", "일", status) },
+        ).statusText()
+        assertEquals("없음", jobs())
+        assertEquals("모두 끝남", jobs("completed", "failed", "canceled"))
+        assertEquals("3개 남음", jobs("queued", "running", "waiting_approval", "completed"))
+        assertEquals(null, JobListState.Unavailable.statusText())
     }
 
     @Test
