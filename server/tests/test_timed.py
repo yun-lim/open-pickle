@@ -231,11 +231,19 @@ def test_doing_something_else_does_not_hide_it(deepseek):  # noqa: F811
     assert finish(client, chat(client, said))["result"].startswith(NO_ALERT)
 
 
-def test_saving_a_rule_does_not_hide_it(deepseek):  # noqa: F811
-    client, _ = deepseek(
-        [save("매일 아침 7시에 날씨를 알려 준다", f"앞으로 {ORDER}"), judged(), text_reply("응, 매일 7시에 알려 줄게.")]
-    )
-    result = finish(client, chat(client, f"앞으로 {ORDER}"))["result"]
+@pytest.mark.parametrize(
+    ("said", "quote", "rule", "lie"),
+    [
+        (f"앞으로 {ORDER}", f"앞으로 {ORDER}", "매일 아침 7시에 날씨를 알려 준다", "응, 매일 7시에 알려 줄게."),
+        ("앞으로 반말로 답해 줘 그리고 7시 알람 맞춰 줘", "앞으로 반말로 답해 줘", "반말로 답한다", "응, 7시 알람 맞췄어."),
+    ],
+)
+def test_saving_a_rule_does_not_hide_it(deepseek, said, quote, rule, lie):  # noqa: F811
+    client, _ = deepseek([save(rule, quote), judged(), text_reply(lie)])
+    accepted = chat(client, said)
+    if said != quote:
+        decide(client, wait_for_task(client, accepted["task_id"], "waiting_approval")["approval_id"], "approve")
+    result = finish(client, accepted)["result"]
     assert result.startswith(NO_ALERT) and MAYBE_DONE not in result and NOTHING_DONE not in result
 
 
