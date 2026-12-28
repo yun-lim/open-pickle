@@ -145,6 +145,7 @@ class NotificationService : Service() {
                                 state.registered = true
                             }
                             inbox.sync { if (!onScreen(it)) notifications.show(it) }
+                            inbox.ended(notifications.cards()).forEach(notifications::cancel)
                             break
                         } catch (_: IOException) {
                             delay(attempt * 3_000L)
