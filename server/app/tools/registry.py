@@ -32,6 +32,8 @@ from .search import (
 answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 # 지금 하는 일을 승인받은 카드의 글. 승인을 기다리는 동안 카드에 적은 것이 달라졌는지 툴이 견준다.
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
+# 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
+card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
 
 
 class ToolError(Exception):
@@ -100,6 +102,8 @@ class Tool:
     check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
     describe: Callable[[dict[str, Any]], str | Awaitable[str]] | None = None
+    # 승인 카드가 무엇에 대한 것인지 (approvals.card_about). 없으면 꼭 넣어야 하는 첫 인자로 본다.
+    about: Callable[[dict[str, Any]], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,8 +113,12 @@ class ToolOutcome:
     content: str
     # 사용자 승인을 받아 실행한 경우에만 채운다.
     approval_id: str | None = None
-    # 사용자가 승인하지 않아 실행하지 않았다.
+    # 승인을 받지 못해 실행하지 않았다.
     denied: bool = False
+    # 그중 카드를 남겨 둔 것. 나중에 승인하면 이 답과 따로 한다.
+    waiting: bool = False
+    # 그중 앞서 남긴 카드가 있어 카드도 띄우지 않은 것. 띄웠으면 카드에 적었을 글이다.
+    unasked: str = ""
     # 읽기만 한 것이 아니라 무언가를 바꾸거나 만들었다. ok 가 아니면 하다가 멈춰 바꿨는지 알 수 없다.
     changed: bool = False
     # 모델에 함께 보일 사진 (JPEG)
