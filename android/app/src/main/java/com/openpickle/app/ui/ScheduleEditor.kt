@@ -301,7 +301,7 @@ private fun FieldLabel(text: String, modifier: Modifier = Modifier) = Text(
 
 /** 여러 개 중에서 고르는 칸. 고른 것은 색이 아니라 진한 테두리와 굵은 글씨로 보인다. */
 @Composable
-private fun Choice(text: String, selected: Boolean, enabled: Boolean, modifier: Modifier) {
+internal fun Choice(text: String, selected: Boolean, enabled: Boolean, modifier: Modifier) {
     val extras = LocalOpenPickleColors.current
     val ink = MaterialTheme.colorScheme.onSurface
     val shape = MaterialTheme.shapes.medium
