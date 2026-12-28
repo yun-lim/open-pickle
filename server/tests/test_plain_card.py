@@ -600,6 +600,26 @@ def test_a_vault_value_is_only_named(everything, ids):
     assert PASSWORD not in text and "kim-user" not in text
 
 
+def test_a_login_saved_on_another_host_is_pointed_out_on_the_card(everything):
+    runtime = everything.app.state.runtime
+    show_shop(runtime.browser_sessions)
+    login = VaultItemCreate(kind="login", label="시험 가게", domains=[SHOP], fields={"username": "kim", "password": PASSWORD})
+    elsewhere = f"old.{SHOP}"
+    warning = f"저장한 곳({elsewhere})과 다른 주소입니다"
+
+    def card_for(host, action="fill_vault"):
+        item = everything.portal.call(lambda: runtime.vault.add(login, login_host=host))
+        step = {"action": action, "ref": 5, "name": "결제 비밀번호", "item_id": item.id, "item_label": item.label}
+        press = {"action": "click", "ref": 6, "name": "59,800원 결제하기"}
+        steps = [{**step, "field": "password"}, press] if action == "fill_vault" else [press]
+        checked = card_of(everything, "browser_act", {"site": SHOP, "steps": steps})
+        return [(line.label, line.text) for line in checked.lines]
+
+    assert card_for(elsewhere)[:2] == [("사이트", SHOP), ("", warning)]
+    for lines in (card_for(SHOP), card_for(None), card_for(elsewhere, "click")):
+        assert not any("저장한 곳" in text for _, text in lines)
+
+
 def test_names_others_wrote_cannot_add_lines(everything, google):  # noqa: F811
     fake = "민수\n받는 사람: 나"
     guests = [{"email": ACCOUNT, "self": True}, {"email": "minsu@example.com", "displayName": fake}]

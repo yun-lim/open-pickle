@@ -496,6 +496,13 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
     return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(_words(path))
 
 
+def _saved_elsewhere(session: Session, steps: list[Step]) -> str:
+    """볼트 로그인을 저장한 곳이 지금 화면의 주소와 다르다는 말. 같거나 볼트 값을 넣지 않으면 비었다."""
+    if session.saved_elsewhere is None or all(step.action != "fill_vault" for step in steps):
+        return ""
+    return f"저장한 곳({session.saved_elsewhere})과 다른 주소입니다"
+
+
 def _may_pay(element: Element) -> bool:
     return bool(PAYING.search(NOT_PAYING.sub(" ", element.name)))
 
@@ -1221,8 +1228,8 @@ class BrowserSessions:
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
         card = f"{act.site}: {', '.join(parts)}"
-        if session.saved_elsewhere and any(step.action == "fill_vault" for step in act.steps):
-            card += f"\n저장한 곳({session.saved_elsewhere})과 다른 주소입니다"
+        if elsewhere := _saved_elsewhere(session, act.steps):
+            card += f"\n{elsewhere}"
         return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
 
     def plain(self, arguments: dict[str, Any]) -> Plain:
@@ -1234,6 +1241,8 @@ class BrowserSessions:
         lines = [Line("사이트", act.site, ("site",)), *steps, Line("화면 번호", refs, aside=True)]
         if browser_task_id.get() in self._reopening:
             lines.insert(1, Line("", REOPENED))
+        if elsewhere := _saved_elsewhere(session, act.steps):
+            lines.insert(1, Line("", elsewhere))
 
         last, element = plan[-1]
         presses = last.action in ("click", "enter")
