@@ -1,0 +1,42 @@
+"""로그인 카드의 고침을 하나씩 빼고 새 시험이 실패하는지 본다. server 에서 돌린다."""
+import pathlib, subprocess, sys
+T = ["tests/test_save_login.py", "tests/test_vault.py"]
+L, S, B, V = "app/tools/browser_login.py", "app/tools/sites.py", "app/tools/browser_session.py", "app/vault.py"
+M = [
+ ("다른 호스트에서도 한 번에 진행", L, "        moved = item is not None and item.login_host not in (None, host)\n", "        moved = False\n"),
+ ("주소가 바뀌어도 진행", L, "            if self._urls(session, plan) == login.urls:", "            if True:"),
+ ("저장만 하기도 진행", L, "        if login.info.log_in:\n", "        if True:\n"),
+ ("할 일이 없는 카드도 진행", L, "values.log_in and login.info.action is not None", "values.log_in"),
+ ("https 를 보지 않음", L, '            or not all(url.startswith("https://") for url in self._urls(session, plan))\n', ""),
+ ("다른 주소의 프레임을 받음", L, "            len(hosts) > 1\n            or site is None\n            or site != registrable(session.site)\n", "            site is None\n"),
+ ("다시 보내면 또 저장", L, '            if login.info.status == "saved":\n                return login.info\n            if login.info.status != "waiting":', '            if login.info.status not in ("waiting", "saved"):'),
+ ("끝난 카드에 저장", L, '            if login.info.status != "waiting":\n                raise LoginError(410, "이미 끝난 카드입니다")\n', ""),
+ ("칸과 버튼을 가리지 않음", L, '            or any(step.action != "fill_vault" or FILLS.get(step.field or "") != element.kind for step, element in fills)\n', ""),
+ ("이름의 숨은 글자를 둠", L, """ if char.isprintable() and char != "'")""", ")"),
+ ("이미 있는 로그인을 또 저장", L, "        if here:\n", "        if False:\n"),
+ ("오류의 글을 기록", L, "raise ToolUnsure(\n                        \"로그인을 볼트에 저장하고", "raise ToolUnsure(\n                        str(exc) + \"로그인을 볼트에 저장하고"),
+ ("나눠 쓰는 호스트를 모름", S, "    for shared in SHARED_HOSTS:", "    for shared in ():"),
+ ("꾸민 앞부분을 모름", S, "    if front := _DRESSED_UP.search(host.removesuffix(site)):", "    if False and (front := None):"),
+ ("비슷한 이름을 모름", S, "        if len(known) >= MIN_NAME_CHARS and (", "        if False and ("),
+ ("영문이 아닌 글자를 모름", S, '    if any(label.startswith("xn--") for label in host.split(".")):', "    if False:"),
+ ("승인 카드에 다른 주소를 적지 않음", B, "            if item.login_host not in (None, _host(url)):", "            if False:"),
+ ("거절한 뒤 또 물음", B, "        if self.declined is not None and self.declined[0] == browser_task_id.get():", "        if False:"),
+ ("고친 항목의 옛 값을 잊음", V, "            if item_id in updated:", "            if False:"),
+ ("없는 필드를 받음", V, "        if not set(fields) <= required | optional:", "        if False:"),
+ ("고치면 나머지 값이 사라짐", V, "        values = {} if required <= set(fields) else self._decrypt(record)\n", "        values = {}\n"),
+]
+SHARD = int(sys.argv[1]); bad = 0
+for name, path, old, new in [("그대로", L, "", "")][:SHARD == 0] + M[SHARD::6]:
+    p = pathlib.Path(path); src = p.read_text()
+    if old and src.count(old) != 1:
+        print(f"#### 적용 못 함 ({src.count(old)}): {name}", flush=True); bad += 1; continue
+    p.write_text(src.replace(old, new) if old else src)
+    try:
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "4", "--maxfail=2", "--tb=no", *T], capture_output=True, text=True, timeout=270)
+        failed = [l.split("::")[1].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED")]
+        note = "" if failed or not r.returncode else r.stdout[-300:]
+    except subprocess.TimeoutExpired:
+        failed, note = ["(끝나지 않음)"], ""
+    p.write_text(src)
+    print(f"#### {'잡음' if failed else '놓침'}: {name} → {failed[:3]} {note}", flush=True); bad += not failed
+sys.exit(bool(bad))
