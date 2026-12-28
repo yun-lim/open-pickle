@@ -284,6 +284,35 @@ def test_the_chat_knows_of_a_card_that_is_waiting(briefing):
         wait_for_job(client, "canceled")
 
 
+@pytest.mark.parametrize("kind", ["job", "schedule"])
+def test_the_chat_knows_of_a_card_as_soon_as_it_can_be_seen(with_jobs, monkeypatch, kind):  # noqa: F811
+    """카드는 DB 에 생긴 순간 보인다. 알림까지 보내기 전에 온 말도 그 카드를 안다."""
+    ordered = [START, text_reply("시작했어요")] if kind == "job" else [MAIL]
+    client, sent, _ = with_jobs([*ordered, text_reply("네")], [MAIL, text_reply("끝")])
+    add_mail(client)
+    notify, late = main._notify, client.portal.call(asyncio.Event)
+
+    async def slow(rt, **notice):
+        if notice["kind"] == "approval_requested":
+            await late.wait()
+        await notify(rt, **notice)
+
+    monkeypatch.setattr(main, "_notify", slow)
+    if kind == "job":
+        ask(client)
+    else:
+        schedule = create_schedule(client, title="브리핑", prompt="메일 보내 줘")
+        runtime, now = client.app.state.runtime, datetime.now(UTC)
+        call(client, runtime.store.update_schedule, schedule["id"], next_run_at=now)
+        call(client, runtime.scheduler.run_once)
+    (card,) = wait_for_cards(client, 1)
+    wait_for_task(client, chat(client, "응, 보내 줘")["task_id"], "completed")
+    assert card["task_id"] in sent[-1]["messages"][0]["content"]
+    client.portal.call(late.set)
+    decide(client, card["id"], "approve")
+    wait_for_job(client, "completed")
+
+
 def test_waiting_cards_leave_room_for_new_jobs(with_jobs, monkeypatch):  # noqa: F811
     monkeypatch.setattr("app.jobs.MAX_UNFINISHED", 1)
     client, *_ = with_jobs([MAIL, BRIEFING, START, text_reply("시작했어요")], [text_reply("끝")])
@@ -531,6 +560,18 @@ def test_a_chat_opens_the_page_again_after_a_late_approval(assistant, shop):  # 
     result = wait_for_task(client, task_id, "completed")["result"]
     assert result.startswith("저장했습니다") and seen.count("POST /js-post") == 1
     assert "화면이 닫혀" in str(sent[2]["messages"])
+
+
+def test_a_schedule_goes_back_to_the_site_whose_page_it_asked_to_open(with_jobs, monkeypatch):  # noqa: F811
+    """로그인한 사이트의 주소를 여는 카드에는 site 가 없고 url 만 있다."""
+    visit = tool_reply("browser_visit", '{"url": "https://shop.example/orders?ref=mail"}')
+    client, _, job_sent = with_jobs([visit, BRIEFING], [text_reply("주문을 확인했습니다")])
+    opener = client.app.state.runtime.tools.get("browser_visit")
+    monkeypatch.setitem(vars(opener), "assess", lambda arguments: RiskLevel.HIGH)
+    run_due(client, create_schedule(client, title="아침", prompt="주문 확인해 줘")["id"])
+    decide(client, wait_for_cards(client, 1)[0]["id"], "approve")
+    wait_for_job(client, "completed")
+    assert "https://shop.example/ 를 다시 열어" in job_sent[0]["messages"][-1]["content"]
 
 
 @needs_chromium

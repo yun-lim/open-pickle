@@ -22,15 +22,24 @@ M = [
  ("이어진 메일을 보지 않음", "app/tools/google_mail.py", "        if newest > shown_at.timestamp() * 1000:", "        if False:"),
  ("오래 기다린 뒤 시각을 알리지 않음", "app/agent.py", "                    if time.monotonic() - began > LONG_WAIT_SECONDS:", "                    if False:"),
  ("기다린 시간을 상한에 셈", "app/agent.py", "        remaining -= loop.time() - began\n", "        remaining -= 1.2\n"),
+ ("떠 있는 카드를 답에 늦게 적음", "app/main.py", "            turn.asking = summary\n", "            pass\n"),
+ ("맡긴 일의 카드를 늦게 적음", "app/main.py", "            rt.jobs.step_aside(job)\n        approval, waiter = await _request_approval(", "            pass\n        approval, waiter = await _request_approval("),
+ ("남긴 카드를 알린 뒤에 적음", "app/main.py", "        made(approval, waiter)\n    task = await rt.store.get_task(task_id)\n    await rt.publish(\"task.updated\", {\"task\": task.model_dump(mode=\"json\")})\n    await rt.publish(\"approval.requested\", {\"approval\": approval.model_dump(mode=\"json\")})\n", "        asyncio.get_running_loop().call_later(3, made, approval, waiter)\n    task = await rt.store.get_task(task_id)\n    await rt.publish(\"task.updated\", {\"task\": task.model_dump(mode=\"json\")})\n    await rt.publish(\"approval.requested\", {\"approval\": approval.model_dump(mode=\"json\")})\n"),
 ]
+SHARD = int(sys.argv[1])
+T.insert(1, "tests/test_turns.py")
 bad = 0
-for name, path, old, new in M:
+for name, path, old, new in [("그대로", "app/main.py", "", "")][:SHARD == 0] + M[SHARD::6]:
     p = pathlib.Path(path); src = p.read_text()
-    if src.count(old) != 1:
+    if old and src.count(old) != 1:
         print(f"#### 적용 못 함 ({src.count(old)}): {name}", flush=True); bad += 1; continue
-    p.write_text(src.replace(old, new))
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "4", "--maxfail=3", "--tb=no", *T], capture_output=True, text=True)
+    p.write_text(src.replace(old, new) if old else src)
+    try:
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "4", "--maxfail=2", "--tb=no", *T], capture_output=True, text=True, timeout=270)
+        failed = [l.split("::")[1].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED")]
+        note = "" if failed or not r.returncode else r.stdout[-300:]
+    except subprocess.TimeoutExpired:
+        failed, note = ["(끝나지 않음)"], ""
     p.write_text(src)
-    failed = [l.split("::")[1].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED")]
-    print(f"#### {'잡음' if failed else '놓침'}: {name} → {failed[:3]}", flush=True); bad += not failed
+    print(f"#### {'잡음' if failed else '놓침'}: {name} → {failed[:3]} {note}", flush=True); bad += not failed
 sys.exit(bool(bad))

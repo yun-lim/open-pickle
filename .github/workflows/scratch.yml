@@ -13,12 +13,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: focus, args: 'tests/test_approval_wait.py'}
-          - {name: all, args: '-n 4 --dist worksteal'}
-          - {name: mutants, args: ''}
+          - {name: m0, args: '0'}
+          - {name: m1, args: '1'}
+          - {name: m2, args: '2'}
+          - {name: m3, args: '3'}
+          - {name: m4, args: '4'}
+          - {name: m5, args: '5'}
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: server
@@ -43,7 +46,4 @@ jobs:
       - run: pip install -e ".[dev,browser]"
       - run: playwright install --with-deps --only-shell chromium
       - run: ruff check .
-      - if: matrix.name != 'mutants'
-        run: pytest -q --tb=short --durations=10 ${{ matrix.args }}
-      - if: matrix.name == 'mutants'
-        run: python scratch_mut.txt
+      - run: python scratch_mut.txt ${{ matrix.args }}
