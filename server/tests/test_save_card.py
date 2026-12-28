@@ -255,10 +255,8 @@ def test_the_tool_asks_the_user_and_needs_no_approval(desk):  # noqa: F811
 # --- 앱이 부르는 API ---
 
 
-@needs_chromium
-@pytest.mark.parametrize("cards", ["login", "login,card"])
-def test_the_card_stays_out_of_everything_but_the_vault(deepseek, pay, caplog, cards):  # noqa: F811
-    caplog.set_level(logging.DEBUG)
+def paying(deepseek, pay):  # noqa: F811
+    """모델이 결제 화면을 열고 카드를 저장하게 하는 앱과, 모델에 보낸 것."""
     steps = [
         {"action": "fill_vault", "ref": ref, "name": name, "field": field}
         for ref, name, field in ((1, "카드번호", "number"), (2, "월", "exp_month"), (3, "년", "exp_year"), (4, "명의", "holder"))
@@ -273,14 +271,31 @@ def test_the_card_stays_out_of_everything_but_the_vault(deepseek, pay, caplog, c
     )
     runtime = app.app.state.runtime
     runtime.browser_reader._resolver, runtime.browser_reader._connect = public_resolver, connect_public_to_local
-    with app.websocket_connect(f"/ws/chat?token={TOKEN}", headers={"X-App-Cards": cards}) as ws:
+    return app, sent
+
+
+@needs_chromium
+def test_an_app_that_draws_only_the_login_card_gets_the_page(deepseek, pay):  # noqa: F811
+    """로그인 카드만 아는 옛 앱에는 결제 카드를 저장하는 카드를 띄우지 않고 화면을 넘긴다."""
+    app, sent = paying(deepseek, pay)
+    with app.websocket_connect(f"/ws/chat?token={TOKEN}", headers={"X-App-Cards": "login"}) as ws:
         accepted = chat(app, "이 주문 결제해 줘")
-        if cards == "login":
-            # 결제 카드를 그릴 줄 모르는 앱에는 화면을 넘긴다.
-            handover = receive_until(ws, "browser.handover.requested")[-1]["data"]["handover"]
-            assert handover["reason"] == browser_login.CARD_DIRECT and app.get(CARDS).json() == {"items": []}
-            app.post(f"/api/v1/browser/handovers/{handover['id']}/finish", json={"result": "canceled"})
-            return
+        events = receive_until(ws, "browser.handover.requested")
+        handover = events[-1]["data"]["handover"]
+        assert handover["reason"] == browser_login.CARD_DIRECT
+        assert "vault.login.requested" not in [event["type"] for event in events] and app.get(CARDS).json() == {"items": []}
+        app.post(f"/api/v1/browser/handovers/{handover['id']}/finish", json={"result": "done"})
+    wait_for_task(app, accepted["task_id"], "completed")
+    assert app.get(ITEMS).json() == {"items": []} and "카드 저장 카드는 띄우지 않았습니다" in json.dumps(sent, ensure_ascii=False)
+
+
+@needs_chromium
+def test_the_card_stays_out_of_everything_but_the_vault(deepseek, pay, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    app, sent = paying(deepseek, pay)
+    runtime = app.app.state.runtime
+    with app.websocket_connect(f"/ws/chat?token={TOKEN}", headers={"X-App-Cards": "login,card"}) as ws:
+        accepted = chat(app, "이 주문 결제해 줘")
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert app.get(CARDS).json() == {"items": [card]} and card["kind"] == "card"
         one = f"{CARDS}/{card['id']}/save"

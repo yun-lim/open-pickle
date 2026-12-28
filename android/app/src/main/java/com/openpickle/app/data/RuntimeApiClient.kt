@@ -654,7 +654,7 @@ class RuntimeApiClient(
             Request.Builder().url(wsUrl("/ws/chat"))
                 .header("Authorization", "Bearer $apiToken")
                 // 이 앱이 그릴 수 있는 카드. 서버는 알리지 않은 앱에 그 카드를 띄우지 않는다.
-                .header("X-App-Cards", "login")
+                .header("X-App-Cards", "login,card")
                 .build()
         } catch (_: IllegalArgumentException) {
             close(ChatReconnectStopped())

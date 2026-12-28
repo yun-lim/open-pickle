@@ -58,7 +58,6 @@ def _boxes(sizes: list[int], length: int) -> int:
 def _option(options: list[list[str]], field: str, value: str) -> int:
     """그 달이나 해를 뜻하는 선택지. 값(value)은 0부터 세기도 하므로 보이는 이름을 먼저 본다."""
 
-
     def means(text: str) -> int | None:
         if field == "exp_month" and text.strip()[:3].lower() in MONTHS:
             return MONTHS.index(text.strip()[:3].lower()) + 1
