@@ -11,27 +11,53 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [pr, base]
+        how: [fix, mutants]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false, fetch-depth: 0}
+        with: {persist-credentials: false}
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: "17", cache: gradle}
       - shell: bash {0}
         run: |
-          T=android/app/src/test/java/com/openpickle/app/ui; M=android/app/src/main/java/com/openpickle/app/ui/BrowserHandover.kt
-          cp r261/ReviewHandoverTest.kt $T/
-          [ ${{ matrix.how }} = base ] && git show origin/main:$M > $M
-          cd android
-          bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "*ReviewHandoverTest" > run.log 2>&1; echo "#### ${{ matrix.how }} run exit $?"
-          grep -E "^e: " run.log | head -8
-          python3 - <<'E2'
-          import glob, xml.etree.ElementTree as E
-          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
-              t = E.parse(f)
-              for o in t.iter("system-out"):
-                  for l in (o.text or "").splitlines():
-                      if l.startswith("####"): print(l)
-              for c in t.iter("testcase"):
-                  for x in c.findall("failure"): print("#### FAILED", c.get("name"), "|", (x.get("message") or "")[:500].replace("\n", " "))
-          E2
+          one() {
+            git checkout -q -- android/app/src/main; python3 r261/prep.py $1 || exit 1
+            (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun "${@:2}" > run.log 2>&1; echo "#### $1 run exit $?"; grep -E "^e: " run.log | head -8; python3 ../r261/out.py; rm -rf app/build/test-results)
+          }
+          if [ ${{ matrix.how }} = fix ]; then
+            cp r261/ReviewHandoverTest.kt android/app/src/test/java/com/openpickle/app/ui/
+            one fix --tests "*ReviewHandoverTest" --tests "*BrowserHandoverTest" --tests "*HandoverSessionTest" --tests "*HandoverClientTest" --tests "*PageView*"
+          else
+            for m in pr m-below m-width m-tight m-scroll; do one $m --tests "*BrowserHandoverTest"; done
+          fi
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [pr, fix]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: |
+          pip install --quiet pillow
+          python3 r261/prep.py shot ${{ matrix.how }}
+          cp r261/ReviewActivity.kt android/app/src/debug/java/com/openpickle/app/ui/; cp r261/AndroidManifest.xml android/app/src/debug/
+          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk r261/app.apk
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
+          script: bash r261/run.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "emulator-${{ matrix.how }}", path: r261/out, retention-days: 7}
