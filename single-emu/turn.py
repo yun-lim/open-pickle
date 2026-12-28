@@ -7,10 +7,11 @@ OPEN, SHEET, CARD = "^대화로 돌아가기$", "이 사이트에서만 쓸 수 
 
 
 def made(): return adb("shell", "logcat", "-b", "events", "-d").decode("utf8", "ignore").count("wm_on_create_called")
-def turn(way):
-    """폰을 돌린다. 화면을 새로 만들었는지 센다."""
+def turn(way, look=True):
+    """폰을 돌린다. 화면을 새로 만들었는지 센다. look 이 아니면 화면의 글을 읽지 않고 바로 돌아온다."""
     n = made(); sh("settings", "put", "system", "user_rotation", str(way)); end = time.time() + 15
     while time.time() < end and made() == n: time.sleep(.3)
+    if not look: time.sleep(2); return made() - n
     find("^실시간 연결됨$|" + OPEN, 20); time.sleep(2); return made() - n
 def is_open(): return find(OPEN, 1) is not None
 def stays_shut(t=8):
@@ -35,8 +36,8 @@ def turned():
     # 끝낸 것
     tap("^그만두기$"); ok = find("^로그인하지 않았습니다", 40) is not None; got = [(turn(w), stays_shut()) for w in (1, 0)]; s = seen(); shot("t04-ended-turned"); log("끝낸 화면: 돌려도 다시 열리지 않고 카드도 없다", ok and all(n >= 1 and shut for n, shut in got) and "직접 확인 필요" not in s and handed() == [], (ok, got, s[-7:]))
     # 답을 받기 전에 돌린다. 로그인 시트는 아직 끝나지 않았으므로 다시 열리는 것이 맞다
-    ok = start(); hold("login"); tap(f"^{MYSELF}$"); time.sleep(1); s = seen(); n = turn(1); s2 = seen(); shot("t05-black"); early = len(cards()) == 1 and handed() == []; log("답을 받기 전에 돌리기: (전제) 서버는 아직 모른다", ok and early and n >= 1, (early, n, s[-4:], s2[:8]))
-    free("login"); ok = find(OPEN, 30) is not None and find(PAGE, 20) is not None; log("답을 받기 전에 돌리기: 넘겨받은 화면이 저절로 열린다", ok and len(handed()) == 1 and cards() == [], (len(handed()), seen()[:10]))
+    ok = start(); hold("login"); at = time.time(); tap(f"^{MYSELF}$"); n = turn(1, look=False); early = len(cards()) == 1 and handed() == []; held = round(time.time() - at, 1); free("login"); log("답을 받기 전에 돌리기: (전제) 서버는 아직 모르고 앱은 아직 기다린다(20초)", ok and early and n >= 1 and held < 18, (early, n, held))
+    ok = find(OPEN, 30) is not None and find(PAGE, 20) is not None; log("답을 받기 전에 돌리기: 넘겨받은 화면이 저절로 열린다", ok and len(handed()) == 1 and cards() == [], (len(handed()), seen()[:10]))
     for h in handed(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
     time.sleep(3); got = [(turn(w), stays_shut()) for w in (0, 1)]; s = seen(); log("다른 곳에서 끝낸 화면: 돌려도 다시 열리지 않는다", all(n >= 1 and shut for n, shut in got) and "직접 확인 필요" not in s, (got, s[-7:]))
     # 로그인 시트
