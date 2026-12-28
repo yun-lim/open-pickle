@@ -921,8 +921,9 @@ async def _run_chat(
         said_before.append("".join(streamed).rstrip())
 
     def leave_if_stopping() -> None:
-        """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 _stop_answer 가 남긴다."""
-        if turn is not None and turn.stopping:
+        """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
+        work = job or turn
+        if work is not None and work.stopping:
             raise asyncio.CancelledError
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
@@ -2397,7 +2398,7 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
     """
     await rt.store.add_audit("user", STOP_ASKED, task_id, {})
     if (turn := rt.turns.get(task_id)) is not None:
-        turn.stop()
+        turn.stopping = True
     async with rt.busy(task_id):
         task = await rt.store.get_task(task_id)
         if task is None or task.conversation_id is None or task.status in FINISHED:

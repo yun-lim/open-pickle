@@ -92,6 +92,8 @@ class Job:
     work: Callable[[Job], Awaitable[None]] | None = None
     # 취소해도 드는 돈
     still_costs: str = ""
+    # 사용자가 멈추라고 했다. 하던 일의 결과가 나오면 끝난다.
+    stopping: bool = False
     # 취소하며 닫은 승인 카드의 글
     closed_card: str = ""
 
@@ -311,12 +313,17 @@ class BackgroundJobs:
 
     async def stop(self, job: Job) -> bool:
         """승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춘다. 그사이 끝났으면 False."""
+        job.stopping = True
         async with job.busy:
             task = await self._store.get_task(job.id)
             if task is None or task.status in FINISHED:
                 return False
             if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
-                await self._withdraw(job, task.approval_id)
+                try:
+                    await self._withdraw(job, task.approval_id)
+                except ToolError:
+                    job.stopping = False
+                    raise
             job.run.cancel()
             await asyncio.wait({job.run})
             # 멈추는 사이에 띄운 카드도 닫는다. 남으면 몇 시간 뒤까지 누를 수 있다.

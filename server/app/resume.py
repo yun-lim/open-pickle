@@ -202,12 +202,12 @@ async def earlier_work(
             )
     approvals = [a for a in await store.list_approvals() if a.task_id == task_id]
     for approval in approvals:
-        # 실행하고 나서 기록하기 전에 꺼졌다.
-        if approval.id in recorded or approval.execution not in ("started", "succeeded", "unknown"):
+        # 실행하고 나서 기록하기 전에 꺼졌거나 사용자가 멈췄다.
+        if approval.id in recorded or approval.execution is None:
             continue
-        ok = approval.execution == "succeeded"
-        changed = not ok or _acts(tools, approval.tool_name)
-        content = "" if ok else CUT_OFF
+        ok, failed = approval.execution == "succeeded", approval.execution == "failed"
+        changed = not failed and (not ok or _acts(tools, approval.tool_name))
+        content = "" if ok or failed else CUT_OFF
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
     files: list[s.FileInfo] = []

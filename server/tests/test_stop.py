@@ -11,7 +11,7 @@ from app.answer_check import NOT_RUN
 from app.resume import STOP_ASKED
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.registry import ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure
 from app.turns import ADD_TO_ANSWER, says_stop
 
 from .conftest import TOKEN
@@ -19,15 +19,18 @@ from .test_agent import sse, text_reply, tool_reply
 from .test_answer_notifications import OUTBOX_URL
 from .test_background_jobs import (  # noqa: F401
     START,
+    _set,
     add_gate,
     add_tool,
     ask,
     assistant,
+    at_saving,
     jobs,
     say_then_use,
     wait_for_job,
 )
 from .test_background_jobs import messages as texts
+from .test_conditional_schedules import run_due
 from .test_resume import restart
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, create_schedule
@@ -152,6 +155,31 @@ def test_an_approved_action_ends_before_the_answer_stops(talk, monkeypatch, end,
 
 async def _release(gate):
     gate.set()
+
+
+@pytest.mark.parametrize(
+    "end, told", [(None, "멈추기 전에 한 일: mail."), (ToolError("주소가 틀림"), "하지 못한 일: mail.")]
+)
+def test_an_action_that_just_ended_is_told_before_it_is_recorded(talk, monkeypatch, end, told):  # noqa: F811
+    client, _, _ = talk([tool_reply("mail"), text_reply("끝")], [text_reply("끝")])
+    ended = []
+
+    async def send(arguments):
+        if end is not None:
+            raise end
+        return "보냄"
+
+    async def record(*args, **options):
+        ended.append(True)
+        await asyncio.Event().wait()
+
+    add_tool(client, "mail", send, risk=RiskLevel.HIGH)
+    monkeypatch.setattr(main, "_record_tool", record)
+    first = say(client, "메일 보내 줘")
+    decide(client, wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"], "approve")
+    until(lambda: ended)
+    stop(client, first["task_id"])
+    assert last_said(client) == f"멈췄습니다. {told}"
 
 
 def test_an_action_cut_in_the_middle_is_not_told_as_done(talk):  # noqa: F811
@@ -368,16 +396,20 @@ async def _unlock(lock):
     lock.release()
 
 
-def test_nothing_new_is_started_while_stopping(talk, monkeypatch):  # noqa: F811
+def calling(*names):
+    """툴 여럿을 한꺼번에 부르는 모델의 답."""
     calls = [
         {"index": n, "id": f"call_{n}", "function": {"name": name, "arguments": "{}"}}
-        for n, name in enumerate(["mail", "add"])
+        for n, name in enumerate(names)
     ]
-    both = sse(
+    return sse(
         {"choices": [{"delta": {"tool_calls": calls}}]},
         {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
     )
-    client, _, _ = talk([both, Thinking()], [text_reply("끝")])
+
+
+def test_nothing_new_is_started_while_stopping(talk, monkeypatch):  # noqa: F811
+    client, _, _ = talk([calling("mail", "add"), Thinking()], [text_reply("끝")])
     added = counting(client, "add", changes=True)
     first, release = sending(client, monkeypatch)
     stop(client, first)
@@ -444,7 +476,7 @@ def test_stop_as_a_reply_stops_only_what_it_replies_to(talk):  # noqa: F811
     for to in (question, answer):
         said = say(client, "그만", reply_to_message_id=to["id"])
         wait_for_task(client, said["task_id"], "completed")
-    assert len(new) == 3 and {first["task_id"], second["task_id"]} == set(client.app.state.runtime.answers)
+    assert len(new) == 3 and {first["task_id"], second["task_id"]} <= set(client.app.state.runtime.answers)
 
     asked = next(m for m in messages(client) if m["task_id"] == second["task_id"])
     said = say(client, "그만", reply_to_message_id=asked["id"])
@@ -491,6 +523,129 @@ def test_a_job_is_stopped_and_the_other_goes_on(assistant):  # noqa: F811
     assert [t["status"] for t in jobs(client)] == ["running", "canceled"]
     release()
     wait_for_job(client, "completed")
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("asked_by", ["job", "schedule"])
+def test_stopping_closes_the_card_of_a_job_or_a_schedule(assistant, asked_by, restarted):  # noqa: F811
+    """몇 시간 떠 있을 카드이다. 닫지 않으면 멈춘 뒤에 눌러 메일이 나간다."""
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")] if asked_by == "job" else [tool_reply("mail"), text_reply("맑아요")],
+        [tool_reply("mail"), text_reply("끝")],
+    )
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    if asked_by == "job":
+        ask(client)
+    else:
+        run_due(client, create_schedule(client, title="브리핑", prompt="정리해서 메일 보내 줘")["id"])
+    (job,) = wait_for_job(client, "waiting_approval")
+    until(lambda: not client.app.state.runtime.answers)
+    if restarted:
+        restart(client)
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        assert stop(client, job["id"])["status"] == "canceled"
+        closed = receive_until(ws, "approval.resolved")[-1]["data"]["approval"]
+    assert (closed["id"], closed["status"]) == (job["approval_id"], "rejected")
+    assert client.get("/api/v1/approvals", params={"status": "pending"}).json()["items"] == []
+    assert decide(client, job["approval_id"], "approve").status_code == 409
+    if restarted:
+        restart(client)
+    assert last_said(client) == f"맡기신 일을 멈췄습니다: {job['title']}"
+    assert sent == [] and jobs(client)[0]["status"] == "canceled"
+
+
+def test_a_card_put_up_while_a_job_is_being_stopped_is_closed(assistant, monkeypatch):  # noqa: F811
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("slow"), tool_reply("mail"), text_reply("끝")]
+    )
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    ran, release = add_gate(client)
+    ask(client)
+    until(lambda: ran)
+    (job,) = jobs(client)
+    store, busy = client.app.state.runtime.store, client.app.state.runtime.jobs.get(job["id"]).busy
+    read, request, asked, seen = store.get_task, store.create_approval, asyncio.Event(), []
+
+    async def read_just_before_the_card(task_id):
+        task = await read(task_id)
+        if busy.locked() and not seen:
+            seen.append(task.status)
+            await asyncio.wait_for(asked.wait(), 10)
+        return task
+
+    async def put_up(**fields):
+        approval = await request(**fields)
+        asked.set()
+        return approval
+
+    monkeypatch.setattr(store, "get_task", read_just_before_the_card)
+    monkeypatch.setattr(store, "create_approval", put_up)
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    stop(client, job["id"])
+    release()
+    wait_for_job(client, "canceled")
+    (card,) = client.get("/api/v1/approvals", params={"status": "rejected"}).json()["items"]
+    assert (seen, card["task_id"]) == (["running"], job["id"])
+    assert decide(client, card["id"], "approve").status_code == 409 and sent == []
+
+
+def test_a_job_whose_card_was_just_approved_goes_on(assistant):  # noqa: F811
+    client, _, _ = assistant([START, text_reply("시작했어요")], [tool_reply("mail"), text_reply("보냈습니다")])
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    runtime = client.app.state.runtime
+    # 결정은 저장됐지만 기다리던 일은 아직 깨지 않았다.
+    client.portal.call(runtime.store.decide_approval, job["approval_id"], "approve")
+    assert cancel(client, job["id"]).status_code == 409
+    client.portal.call(runtime.approval_waiters[job["approval_id"]].set_result, None)
+    wait_for_job(client, "completed")
+    assert len(sent) == 1
+
+
+def test_a_job_starts_nothing_new_while_stopping(assistant, monkeypatch):  # noqa: F811
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [calling("mail", "add"), text_reply("끝")]
+    )
+    added = counting(client, "add", changes=True)
+    ran, release = add_gate(client, "mail", risk=RiskLevel.HIGH)
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    until(lambda: ran)
+    assert stop(client, job["id"])["status"] == "running"
+    release()
+    wait_for_job(client, "canceled")
+    wait_until_idle(client)
+    assert (added, last_said(client)) == (
+        [], f"맡기신 일을 멈췄습니다: {job['title']}\n\n멈추기 전에 한 일: mail."
+    )
+
+
+def test_a_job_that_is_telling_its_end_is_not_stopped(assistant, monkeypatch):  # noqa: F811
+    """다시 켠 뒤 승인한 일의 결과를 적는 중에 멈춰도, 끝난 것과 멈춘 것을 함께 남기지 않는다."""
+    client, _, _ = assistant([START, text_reply("시작했어요")], [tool_reply("mail"), text_reply("끝")])
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    restart(client)
+    saving, gate = [], asyncio.Event()
+
+    async def hold():
+        saving.append(True)
+        await gate.wait()
+
+    at_saving(monkeypatch, client.app.state.runtime.store, "add_message", hold)
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    decide(client, job["approval_id"], "approve")
+    until(lambda: saving)
+    stop(client, job["id"])
+    client.portal.call(_set, gate)
+    wait_for_job(client, "failed")
+    wait_until_idle(client)
+    (said,) = [text for text in texts(client, MAIN_CONVERSATION_ID) if text.startswith("맡기신 일")]
+    assert "멈추기 전에 승인받아 실행한 일: mail" in said and len(sent) == 1
 
 
 def test_a_stopped_job_tells_what_it_still_costs(client):

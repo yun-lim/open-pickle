@@ -106,7 +106,7 @@ class Answer:
     heard: bool = False
     # 더 받지 않는다.
     closed: bool = False
-    # 사용자가 멈추라고 했다. 하던 일의 결과가 나오면 끝난다.
+    # 사용자가 멈추라고 했다. 하던 일의 결과가 나오면 끝나고, 그사이 넘겨받은 말은 듣지 않고 돌려준다.
     stopping: bool = False
     # 더 받지 않는데 끝나기를 기다리는 말이 있다. 그 말이 막히지 않게 승인 카드를 띄워 두지 않는다.
     awaited: bool = False
@@ -158,13 +158,6 @@ class Answer:
         said, self._inbox = self._inbox, []
         self.heard = self.heard or bool(said)
         return said
-
-    def stop(self) -> None:
-        """이제부터 온 말도, 아직 듣지 않은 말도 받지 않는다. 받으면 그 말까지 답 없이 멈춘다."""
-        self.stopping = self.closed = True
-        for said in self._inbox:
-            said.settle(None)
-        self._inbox = []
 
     def end(self) -> None:
         """답이 어떻게 끝났든 부른다. 받지 못한 말은 이 말을 이어받은 답에 넘기거나, 넘긴 쪽에 돌려준다."""
