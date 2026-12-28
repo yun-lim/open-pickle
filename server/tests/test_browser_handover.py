@@ -69,13 +69,55 @@ WIDE = """<body style="margin:0;width:1200px;height:3000px">
 <button style="position:absolute;left:1000px;top:100px;width:150px;height:60px"
  onclick="document.title='오른쪽'">오른쪽 끝</button>"""
 
+# 사용자가 넘겨받아 넣은 값이 마지막에 만진 칸이 아닌 곳에 남는 페이지. 칸의 이름만 보고는 가릴 수 없게 적는다.
+GUIDE = "<p style='margin:0;height:100px;overflow:hidden'>" + "안내 글입니다. " * 20 + "</p>"
+
+
+def boxes(count, size):
+    """다 채우면 다음 칸으로 저절로 넘어가는 칸들"""
+    cells = "".join(
+        f'<input class="box" maxlength="{size}" aria-label="{n}번째 칸" style="position:static;width:50px">'
+        for n in range(1, count + 1)
+    )
+    return f"""{PHONE}{GUIDE}<div>{cells}</div><script>
+for (const box of document.querySelectorAll('.box')) box.addEventListener('input', () => {{
+  if (box.value.length >= box.maxLength) box.nextElementSibling?.focus();
+}});</script>"""
+
+
+KEYPAD = PHONE + '<input id="k" readonly aria-label="누른 값" style="top:50px">' + "".join(
+    f'<button style="top:{100 + n * 50}px" onclick="k.value += {n}">{n}</button>' for n in range(10)
+)
+ZIP = PHONE + """<button style="top:100px" onclick="opener.document.querySelector('input').value = '서울 비밀로 7'; window.close()">
+여기</button>"""
+ORDER = PHONE + """<input name="orderer" aria-label="주문자" style="top:100px"><input name="receiver" aria-label="받는 사람"
+style="top:150px"><button style="top:200px" onclick="put(orderer.value)">주문자와 같음</button>
+<button style="top:250px" onclick="window.open('/zip')">주소 찾기</button>
+<button style="top:300px" onclick="again()">다시 그리기</button>
+<button style="top:350px" onclick="location = '/check?' + encodeURIComponent(orderer.value)">다음</button>
+<input type="checkbox" aria-label="선물" style="top:400px"><input type="radio" name="r" aria-label="문 앞" style="top:450px">
+<select aria-label="고를 달" style="position:absolute;top:500px;left:20px"><option>01</option><option>02</option></select>
+<script>const [orderer, receiver] = document.querySelectorAll('input'), put = text => { receiver.value = text; };
+const again = () => { document.body.innerHTML = '<input id="r7" aria-label="다시 확인하세요" value="' + orderer.value + '">'; };
+</script>"""
+CHECK = """<input aria-label="보내는 분"><script>
+document.querySelector('input').value = decodeURIComponent(location.search.slice(1));</script>"""
+HIDDEN = "(채워져 있음, 값은 숨김)"
+
 
 def page_for(method, path, form):
     if method == "POST" and path == "/login":
         return f"<h1>환영합니다 {form['id'][0]}</h1><p>입력: {form['pw'][0]}</p><a href='/{form['id'][0]}'>내 정보</a>"
     if path.startswith("/find"):
         return "<h1>찾기 결과</h1>"
+    if path.startswith("/check?"):
+        return CHECK
     pages = {
+        "/code": boxes(6, 1),
+        "/card": boxes(4, 4),
+        "/keypad": KEYPAD,
+        "/zip": ZIP,
+        "/order": ORDER,
         "/": LOGIN,
         "/pay": PAY,
         "/buy": BUY,
@@ -422,6 +464,80 @@ async def test_what_the_user_wrote_stays_out_of_ordinary_fields_too(phone, shop)
     await phone.handovers.finish(handover.id, "done")
     page = json.loads(await running)
     assert page["url"].endswith(f"/find?q={TYPED}")
+
+
+@pytest.mark.parametrize(("path", "text", "count"), [("/code", "482913", 6), ("/card", "4111222233334444", 4)])
+async def test_a_value_split_over_fields_is_not_listed(phone, shop, path, text, count):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0] + path)
+    running, handover = await phone.ask()
+    await phone.send(handover, type="tap", x=30 / 420, y=120 / 800)
+    await phone.send(handover, type="text", text=text)
+    written = "[...document.querySelectorAll('.box')].map(box => box.value).join('')"
+    assert await phone.window.evaluate(written) == text
+    await phone.handovers.finish(handover.id, "done")
+    page = json.loads(await running)
+    assert page["elements"] == [f"[{n}] field '{n}번째 칸' {HIDDEN}" for n in range(1, count + 1)]
+
+
+async def test_a_value_pressed_on_a_keypad_is_not_listed(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/keypad")
+    running, handover = await phone.ask()
+    for digit in "482913":
+        await phone.tap(handover, 100 + int(digit) * 50)
+    assert await phone.window.evaluate("k.value") == "482913"
+    await phone.handovers.finish(handover.id, "done")
+    assert json.loads(await running)["elements"][0].startswith(f"[1] field '누른 값' {HIDDEN}")
+
+
+async def test_an_address_picked_in_another_window_is_not_listed(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 250)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    await phone.handovers.finish(handover.id, "done")
+    result = await running
+    assert f"field '주문자' {HIDDEN}" in result and "비밀로" not in result
+
+
+async def test_a_value_the_page_copied_is_not_listed(phone, shop):  # noqa: F811
+    """비서가 적은 칸이어도 페이지가 사용자의 값으로 덮어쓰거나, 다시 그리거나, 다음 페이지에 옮겨 적으면 숨긴다."""
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await phone.send(handover, type="text", text="이서연")
+    await phone.handovers.finish(handover.id, "done")
+    phone.page = json.loads(await running)
+    page = await phone.act(("fill", "받는 사람", {"text": "홍길동"}))
+    assert page["elements"][:2] == [f"[1] field '주문자' {HIDDEN}", "[2] field '받는 사람' 값 '홍길동'"]
+    page = await phone.act(("click", "주문자와 같음", {}))
+    assert page["elements"][1] == f"[2] field '받는 사람' {HIDDEN}"
+    page = await phone.act(("click", "다시 그리기", {}))
+    assert page["elements"] == [f"[1] field '다시 확인하세요' {HIDDEN}"]
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    await phone.window.evaluate("orderer.value = '이서연'")
+    page = await phone.act(("click", "다음", {}))
+    assert page["elements"] == [f"[1] field '보내는 분' {HIDDEN}"]
+
+
+async def test_what_the_user_picked_is_not_listed(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    await phone.tap(handover, 400)
+    await phone.tap(handover, 450)
+    # 넘긴 화면에서는 select 목록이 펼쳐지지 않아 사용자가 키보드로 고른 것처럼 바꾼다.
+    await phone.window.evaluate("document.querySelector('select').value = '02'")
+    await phone.handovers.finish(handover.id, "done")
+    phone.page = page = json.loads(await running)
+    listed = "\n".join(page["elements"])
+    assert "toggle '선물' (켜졌는지는 숨김)" in listed and "toggle '문 앞' (켜졌는지는 숨김)" in listed
+    assert f"select '고를 달' 선택지: 01, 02 {HIDDEN}" in listed
+    page = await phone.act(("uncheck", "선물", {}), ("select", "고를 달", {"text": "01"}))
+    listed = "\n".join(page["elements"])
+    assert "toggle '선물' (꺼짐)" in listed and "선택지: 01, 02 값 '01'" in listed
 
 
 @pytest.mark.parametrize("path", ["/", "/framed"])
