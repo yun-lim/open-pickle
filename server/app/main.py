@@ -360,6 +360,8 @@ class Runtime:
     # 그 페이지를 잠시 사용자의 폰으로 넘긴 것
     handovers: BrowserHandovers | None = None
     logins: LoginRequests | None = None
+    # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
+    app_cards: frozenset[str] = frozenset()
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -505,7 +507,11 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     runtime.tools.extend(runtime.handovers.tools())
     runtime.logins = LoginRequests(
-        runtime.browser_sessions, runtime.handovers, vault, partial(_announce_login, runtime)
+        runtime.browser_sessions,
+        runtime.handovers,
+        vault,
+        partial(_announce_login, runtime),
+        app_draws=lambda: "login" in runtime.app_cards,
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
@@ -3965,6 +3971,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
 
         await websocket.accept()
+        rt.app_cards = frozenset(websocket.query_params.get("cards", "").split(","))
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
 
