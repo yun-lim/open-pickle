@@ -1,0 +1,26 @@
+name: no-resend checks (scratch)
+on:
+  push:
+    branches: [capy/fewer-cards-scratch]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { code: [old, wait, waitmain] } }
+    name: ${{ matrix.code }}
+    env: { OPEN_PICKLE_TEST_CHROMIUM: "1" }
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml }
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+      - if: matrix.code != 'wait'
+        run: git checkout 3b769a8 -- app && git diff --cached --stat
+      - if: matrix.code == 'old'
+        run: pytest -q -n 4 --tb=line tests/test_browser_handover.py || true
+      - if: matrix.code != 'old'
+        run: pytest -q -s -n 0 --tb=short tests/test_zz_wait.py || true
