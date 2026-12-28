@@ -340,12 +340,7 @@ TOOL_HISTORY_MAX_CHARS = 2000
 # 승인하지 않은 카드의 글은 고쳐서 다시 해 달라고 할 수 있어 더 길게 보낸다.
 CARD_RECORD_MAX_CHARS = 4000
 
-# 모델 서버가 바빠서처럼 찾다가 실패한 답의 바로 다음 말에는, 찾은 것을 처음부터 다시 찾지 않게 넉넉히 보낸다.
-FOUND_MAX_RECORDS = 30
-FOUND_RECORD_MAX_CHARS = 2_000
-FOUND_MAX_CHARS = 24_000
-GO_ON = "이어서 하거나 다시 해 달라고 하면, 아래 기록에 이미 있는 것은 다시 찾지 않고 남은 것만 찾아 답한다."
-FOUND_KEPT = "{}. 찾은 것은 남겨 두었으니 '이어서 해 줘'라고 하시면 이어서 답합니다"
+GO_ON = "{}. '이어서 해 줘'라고 하시면 이어서 답합니다"
 MODEL_BUSY = "모델이 바빠 기다리는 중"
 
 # 거절, 만료, 실패로 답 없이 끝난 요청을 다음 사용자 메시지 앞에 적는 블록
@@ -1145,7 +1140,7 @@ async def _run_chat(
 
     def failed_with(exc: Exception) -> str:
         found = turn is not None and any(o.ok and registry.returns_untrusted(o.name) for o in outcomes)
-        return FOUND_KEPT.format(exc) if found else str(exc)
+        return GO_ON.format(exc) if found else str(exc)
 
     async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
         summary, card = await _written_card(tool, arguments)
@@ -1773,7 +1768,6 @@ def _tool_history_block(
     *,
     max_records: int = TOOL_HISTORY_MAX_RECORDS,
     max_chars: int = TOOL_HISTORY_MAX_CHARS,
-    record_chars: int = TOOL_HISTORY_RECORD_MAX_CHARS,
 ) -> str:
     """DB 의 툴 실행 기록을 모델이 지시로 오해하지 않을 참고 블록으로 묶는다.
 
@@ -1790,7 +1784,7 @@ def _tool_history_block(
         if CARD_SAID in cleaned:
             lines.append("- " + _clip(cleaned, CARD_RECORD_MAX_CHARS))
             continue
-        line = "- " + _clip(cleaned, record_chars)
+        line = "- " + _clip(cleaned, TOOL_HISTORY_RECORD_MAX_CHARS)
         extra = len(line) + (1 if lines else 0)
         if used + extra > max_chars:
             break
@@ -1869,8 +1863,6 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     unanswered: list[s.ChatMessage] = []
     ended: list[str] = []
     ended_tools: list[str] = []
-    # 답 없이 끝난 마지막 요청이 실패한 것인지
-    failed = False
     pictures: list[tuple[dict[str, Any], str]] = []
 
     def answered() -> None:
@@ -1883,7 +1875,6 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         ended_tools.clear()
 
     async def close_unanswered() -> None:
-        nonlocal failed
         if unanswered:
             popped = history.pop()
             pictures[:] = [picture for picture in pictures if picture[0] is not popped]
@@ -1895,7 +1886,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 result.overheard |= bool(answer.written() or answer.asking)
             else:
                 for message in unanswered:
-                    line, answered_since, failed = await _ended_request(rt, message)
+                    line, answered_since = await _ended_request(rt, message)
                     ended.append(line)
                     result.overheard |= answered_since
                 ended_tools.extend(pending_tools)
@@ -1908,21 +1899,9 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             )
         pending_tools.clear()
 
-    def ended_block(go_on: bool = False) -> str:
-        found = go_on and bool(ended_tools)
-        lines = [ENDED_HEADER, *ended, *([GO_ON] if found else []), ENDED_FOOTER]
-        blocks = ["\n".join(lines)] if ended else []
-        if found:
-            blocks.append(
-                _tool_history_block(
-                    rt,
-                    ended_tools,
-                    max_records=FOUND_MAX_RECORDS,
-                    max_chars=FOUND_MAX_CHARS,
-                    record_chars=FOUND_RECORD_MAX_CHARS,
-                )
-            )
-        elif ended_tools:
+    def ended_block() -> str:
+        blocks = ["\n".join([ENDED_HEADER, *ended, ENDED_FOOTER])] if ended else []
+        if ended_tools:
             blocks.append(_tool_history_block(rt, ended_tools))
         return "".join(f"{block}\n\n" for block in blocks)
 
@@ -1982,7 +1961,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             answered()
             history.append({"role": "assistant", "content": answer})
     await close_unanswered()
-    result.ended = ended_block(go_on=bool(ended) and failed)
+    result.ended = ended_block()
     images: dict[int, tuple[dict[str, Any], list[bytes]]] = {}
     for entry, file_id in pictures[-MAX_EARLIER_IMAGES:]:
         file = await rt.store.get_file(file_id)
@@ -2050,8 +2029,8 @@ def _running_request(
     return "\n".join(lines)
 
 
-async def _ended_request(rt: Runtime, message: s.ChatMessage) -> tuple[str, bool, bool]:
-    """답 없이 끝난 말과 그 까닭, 이번 말이 온 뒤에 나온 답을 옮겨 적었는지, 실패했는지."""
+async def _ended_request(rt: Runtime, message: s.ChatMessage) -> tuple[str, bool]:
+    """답 없이 끝난 말과 그 까닭, 이번 말이 온 뒤에 나온 답을 옮겨 적었는지."""
     answered = False
     task_id = message.answer_task_id
     task = await rt.store.get_task(task_id) if task_id else None
@@ -2070,8 +2049,7 @@ async def _ended_request(rt: Runtime, message: s.ChatMessage) -> tuple[str, bool
         state = f"답했습니다: {_clip(' '.join(task.result.split()), ENDED_TEXT_MAX_CHARS)}"
     else:
         state = "답하지 못하고 끝났습니다"
-    failed = task is not None and task.status is s.TaskStatus.FAILED
-    return f"- {_request_line(message)} → {state}", answered, failed
+    return f"- {_request_line(message)} → {state}", answered
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:

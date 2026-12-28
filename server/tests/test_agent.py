@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from app.agent import ANSWER_SHAPE
-from app.main import GO_ON, MODEL_BUSY
+from app.main import MODEL_BUSY
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolRegistry
@@ -194,27 +194,22 @@ def test_stopping_while_waiting_for_a_busy_model_server(deepseek, monkeypatch):
     assert len(sent) == 1
 
 
-def test_what_was_found_before_the_model_got_busy_is_not_looked_up_again(deepseek):
+@pytest.mark.parametrize("found", [True, False])
+def test_an_answer_that_failed_after_finding_something_says_how_to_go_on(deepseek, found):
     async def search(arguments):
-        return f"{arguments['query']}: " + "가" * 1_000 + "끝"
+        return "수영장은 9시에 연다"
 
-    words = [f"수영장 {n}" for n in range(10)]
-    looks = [tool_reply("web_search", json.dumps({"query": x})) for x in words]
+    looks = [tool_reply("web_search", '{"query": "수영장"}')] * found
     # conftest 의 간격대로 세 번 더 청하고 그만둔다.
-    client, sent = deepseek([*looks, *[httpx.Response(429)] * 4, text_reply("두 곳입니다"), text_reply("네")])
+    client, sent = deepseek([*looks, *[httpx.Response(429)] * 4, text_reply("9시입니다")])
     client.app.state.runtime.tools.register(
         Tool(ToolSpec("web_search", "검색"), RiskLevel.LOW, search, returns_untrusted=True)
     )
     task, error = failed_chat(client)
-    assert "너무 많습니다" in task["error"] and "이어서 해 줘" in error["message"]
+    assert "너무 많습니다" in task["error"] and ("이어서 해 줘" in error["message"]) is found
 
     wait_for_task(client, chat(client, "이어서 해 줘")["task_id"], "completed")
-    asked = sent[-1]["messages"][-1]["content"]
-    assert GO_ON in asked and [f"{x}: {'가' * 1_000}끝" in asked for x in words] == [True] * 10
-
-    # 답한 뒤에는 보통 대화처럼 짧게 보낸다.
-    wait_for_task(client, chat(client, "고마워")["task_id"], "completed")
-    assert GO_ON not in str(sent[-1]) and "가" * 1_000 not in str(sent[-1])
+    assert ("수영장은 9시에 연다" in sent[-1]["messages"][-1]["content"]) is found
 
 
 @pytest.mark.parametrize(
