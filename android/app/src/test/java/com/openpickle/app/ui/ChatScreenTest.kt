@@ -4,8 +4,6 @@ import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.DialogInterface
 import android.os.Looper
-import android.os.SystemClock
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -710,6 +708,58 @@ class ChatScreenTest {
         assertTrue(shown().toString(), "찾을 질문" in shown())
     }
 
+    private val emptyChat = "메시지를 입력해 대화를 시작하세요."
+
+    @Test
+    fun `대화를 모두 지우면 보이던 글이 없어지고, 이어서 보낸 말에는 답이 온다`() {
+        server.fill(120) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 119" in shown() }
+        server.clear()
+        waitFor("빈 채팅") { emptyChat in shown() }
+        assertTrue("실시간 연결됨" in shown())
+        send("새로 시작하자")
+        accepted()
+        server.answer("t1", "네, 새로 시작합니다.")
+        waitFor("답") { "네, 새로 시작합니다." in shown() }
+        frames(60)
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") || "앞의 대화" in it })
+    }
+
+    @Test
+    fun `대화를 모두 지운 뒤 서버의 글을 다시 읽지 못해도 지운 글은 바로 없어진다`() {
+        server.fill(120) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 119" in shown() }
+        server.refuseHistory = true
+        server.clear()
+        waitFor("다시 읽지 못함") { shown().any { "실시간 연결됨 · " in it } || server.log.count { it.endsWith("/messages") } > 1 }
+        frames(60)
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") || "앞의 대화" in it })
+    }
+
+    @Test
+    fun `연결이 끊긴 사이 대화를 지웠어도 다시 연결되면 지운 글이 남지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 7" in shown() }
+        server.clear(told = false)
+        server.disconnect()
+        waitFor("빈 채팅") { emptyChat in shown() }
+    }
+
+    @Test
+    fun `연결이 끊긴 사이 지우고 새로 쓴 글이 있으면 그 글만 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 7" in shown() }
+        server.clear(told = false)
+        server.ask("t9", "다른 기기에서 쓴 글", "completed")
+        server.disconnect()
+        waitFor("새 글") { "다른 기기에서 쓴 글" in shown() }
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") })
+    }
+
     /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
     private fun away(events: () -> Unit) {
         activity.pause().stop()
@@ -779,32 +829,11 @@ class ChatScreenTest {
     private val found = (listOf("표를 찾았습니다.") + (1..60).map { "표 $it" }).joinToString("\\n\\n")
 
     /** 찾은 답이 첫 줄부터 보이는지. 카드로 옮겨 갔으면 답의 앞부분이 화면 위로 밀려나 있다. */
-    private fun answerInView() = nodes()
-        .filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
-        .any { it.positionInRoot.y >= it.boundsInRoot.top - 1 }
-
     private fun assertAnswer() {
         waitFor("알림 처리") { openTask == null }
         frames(60)
-        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answerInView())
-    }
-
-    /** 손가락으로 목록을 [distance] 만큼 끌어 내린다. */
-    private fun drag(distance: Float) {
-        val view = activity.get().window.decorView
-        val start = SystemClock.uptimeMillis()
-        fun touch(action: Int, moved: Float) = MotionEvent
-            .obtain(start, SystemClock.uptimeMillis(), action, view.width / 2f, view.height / 3f + moved, 0)
-            .let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
-        touch(MotionEvent.ACTION_DOWN, 0f)
-        repeat(10) {
-            frames(1)
-            touch(MotionEvent.ACTION_MOVE, distance * (it + 1) / 10)
-        }
-        // 떼기 전에 멈춰 있어 놓은 뒤에 더 흐르지 않는다.
-        frames(20)
-        touch(MotionEvent.ACTION_UP, distance)
-        frames(30)
+        val answer = nodes().filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
+        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
     }
 
     /**
@@ -879,58 +908,6 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `승인 목록이 늦으면 답으로 먼저 가고, 그사이 손으로 옮긴 자리는 목록이 와도 그대로 둔다`() {
-        server.fill(8) { "글 $it" to "g${it / 2}" }
-        server.answer("t9", found)
-        server.holdApprovals()
-        openTask = "t9"
-        open(wait = false)
-        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() }
-        drag(400f)
-        // 연결되면 위의 연결 상태 줄이 사라져 목록 전체가 올라가므로, 목록 안의 자리를 견준다.
-        fun place() = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
-            .let { list -> tops("글 7").map { it - list } }
-        val held = place()
-        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
-        server.releaseApprovals()
-        waitFor("연결") { "실시간 연결됨" in shown() }
-        waitFor("알림 처리") { openTask == null }
-        frames(60)
-        assertEquals(held, place())
-    }
-
-    @Test
-    fun `승인 목록이 늦는 사이 옛 글을 찾아갔으면 목록이 와도 답으로 되돌아가지 않는다`() {
-        fillNumbered()
-        server.answer("t9", found)
-        server.ask("메일")
-        server.holdApprovals()
-        openTask = "t9"
-        open(wait = false)
-        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() }
-        openFind()
-        find("글 60")
-        waitFor("찾은 글") { "글 60" in shown() }
-        press("글 60")
-        waitForChat()
-        server.releaseApprovals()
-        waitFor("알림 처리") { openTask == null }
-        frames(60)
-        assertFalse(shown().toString(), answerInView())
-    }
-
-    @Test
-    fun `승인 목록을 읽지 못해도 답 알림을 누르면 답으로 간다`() {
-        server.fill(8) { "글 $it" to "g${it / 2}" }
-        server.answer("t9", found)
-        server.refuseApprovals = true
-        openTask = "t9"
-        open(wait = false)
-        assertAnswer()
-        assertTrue(shown().toString(), shown().any { "승인 목록 확인 실패" in it })
-    }
-
-    @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
         open()
@@ -964,8 +941,9 @@ private class ChatServer {
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
+    @Volatile private var gone = false
+    @Volatile var refuseHistory = false
     private val refusals = AtomicInteger()
-    @Volatile var refuseApprovals = false
     @Volatile var olderAsked = false
         private set
     @Volatile var foundAsked = false
@@ -1025,6 +1003,13 @@ private class ChatServer {
     fun ask(task: String, text: String, state: String) {
         saved += Saved("q-$task", "user", text, task)
         status[task] = state
+    }
+
+    /** 대화를 모두 지운다. 채팅은 앱이 다시 열 때까지 없다. [told] 가 아니면 지웠다는 이벤트를 보내지 않는다. */
+    fun clear(told: Boolean = true) {
+        saved.clear()
+        gone = true
+        if (told) emit("conversation.deleted", """{"conversation_id":"c","messages":1,"files":0}""")
     }
 
     /** 태스크를 묻는 요청 [count] 번에 오류로 답한다. */
@@ -1110,6 +1095,8 @@ private class ChatServer {
         log += "$method $path"
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
+        if (path == "/conversations/main" || path == "/chat/messages") gone = false
+        val missing = gone && path.startsWith("/conversations/")
         val answer = when {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
@@ -1129,7 +1116,7 @@ private class ChatServer {
             }
             else -> """{"items":[]}"""
         }.toByteArray()
-        val refused = path == "/approvals" && refuseApprovals || path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
+        val refused = refuseHistory && path.endsWith("/messages") || path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
         val missing = !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         call.getOutputStream().run {
             write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)

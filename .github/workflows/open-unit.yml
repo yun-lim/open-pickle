@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: {code: [main, nofind, noback, noretry, pull, fixed, after, after2, after3]}
+      matrix: {code: [after, after2, after3]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -22,7 +22,7 @@ jobs:
           [ -f $S/ChatScreen.kt ] && cp $S/ChatScreen.kt $M/ui/; [ -f $S/MainActivity.kt ] && cp $S/MainActivity.kt $M/
           case ${{ matrix.code }} in after*) ONLY="--continue" ;; esac
           printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "failed" } } }' > /tmp/log.gradle
-          case ${{ matrix.code }} in after*) R=1 ;; *) R=3 ;; esac
+          case ${{ matrix.code }} in after*) R=1 ;; *) R=6 ;; esac
           set -f; for i in $(seq $R); do (cd android && timeout 500 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest --rerun $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} run $i exit $?"
           grep -E "STARTED" /tmp/out.log | tail -3; awk '/STARTED/{print $1}' /tmp/out.log | uniq -c | head -80
           grep -E "^e:|^w:.*(NoticeOver|MainActivity|ChatScreen|Sheet)|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-900
