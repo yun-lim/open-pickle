@@ -54,6 +54,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
+import com.openpickle.app.data.RuntimeApiClient.ConversationDeletedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
@@ -347,9 +348,11 @@ internal fun ChatScreen(
     suspend fun syncHistory() = readingHistory.withLock {
         readMark.lose(bubbles)
         try {
-            val page = apiClient.listMessages(openChat(), HISTORY_PAGE)
-            val gap = hasGap(readMark.until, page.items)
-            val merge = mergeServerHistory(bubbles, page.items, gap)
+            val page = apiClient.latestMessages(openChat(), HISTORY_PAGE)
+            // 서버의 글이 이것뿐이면, 그보다 앞의 글은 그사이 지운 것이다.
+            val gap = page.nextCursor == null || hasGap(readMark.until, page.items)
+            val shown = if (page.items.isEmpty()) dropDeleted(bubbles, readMark.until) else bubbles
+            val merge = mergeServerHistory(shown, page.items, gap)
             bubbles = merge.bubbles
             if (gap) {
                 olderCursor = page.nextCursor
@@ -972,6 +975,22 @@ internal fun ChatScreen(
                             "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
                             else -> "승인 상태: ${d.approval.status}"
                         }
+                        }
+                }
+                "conversation.deleted" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ConversationDeletedData>(data) }
+                        .getOrNull()
+                        ?.takeIf { isCurrentConversation(conversationId, it.conversationId) }
+                        ?.let {
+                            replyingTo = null
+                            // 다시 읽지 못해도 지운 글이 남아 있지 않게 먼저 치운다.
+                            bubbles = dropDeleted(bubbles, serverTime(event.ts))
+                            olderCursor = null
+                            skipped = null
+                            scope.launch {
+                                files.forget()
+                                syncHistory()
+                            }
                         }
                 }
                 "browser.handover.requested", "browser.handover.updated" -> handovers.onEvent(event.data)
