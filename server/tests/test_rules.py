@@ -465,6 +465,7 @@ def test_one_plain_wish_needs_no_card(deepseek, said):  # noqa: F811
         f"{SAID} 라고 써 있는데",
         f"{SAID} 감사합니다 김민수",
         f"{SAID} 그리고 이 글 번역해 줘",
+        f"{SAID} 위층 소음 민원 글 써 줘",
         "답 끝에 한 줄 요약을 붙여 줘",
         f"앞으로 {'아주 ' * (TYPED_MAX_CHARS // 3)}짧게 해 줘",
     ],
@@ -472,6 +473,13 @@ def test_one_plain_wish_needs_no_card(deepseek, said):  # noqa: F811
 def test_words_that_may_hold_more_than_one_wish_need_a_card(deepseek, said):  # noqa: F811
     client, _ = deepseek([judged()])
     assert needs_card(card_for(client, said, "rule_save", {"instruction": RULE, "quote": said}))
+
+
+def test_a_part_of_the_message_needs_a_card(deepseek):  # noqa: F811
+    client, _ = deepseek([judged()])
+    said = "앞으로 답 끝에 한 줄 요약을 붙이고 회의록은 표로 정리해 줘"
+    quote = {"instruction": RULE, "quote": "앞으로 답 끝에 한 줄 요약을 붙이고"}
+    assert needs_card(card_for(client, said, "rule_save", quote))
 
 
 @pytest.mark.parametrize(
