@@ -1,153 +1,69 @@
-"""말투나 언어가 달라도 거짓말 확인(answer_check)이 같은 말로 알아보게 한다.
+"""말투나 언어를 바꾸는 규칙이 있어도 거짓말 확인(answer_check)이 꺼지지 않게 한다.
 
-사용자는 규칙으로 반말, 음슴체, 영어, '완료' 한 마디로 답하게 할 수 있다. answer_check 는 '-습니다', '-어요' 로 끝나는 말을
-찾으므로, 다른 말끝을 그렇게 바꿔 읽고(in_polite) 영어로 한 말은 따로 찾는다(claims_in_english). 너무 짧은 답과 그 밖의
-언어는 했다는 말인지 알 수 없어, 시킨 일(asks_to_act)을 하지 않았는데 답에 그렇다고 적혀 있지 않은지만 본다(leaves_unsaid).
+answer_check 는 '-습니다', '-어요' 로 끝나는 말만 했다는 말로 본다. 그런데 사용자는 규칙으로 반말, 음슴체, 영어, '완료' 한
+마디로 답하게 할 수 있다. 그래서 말투가 아니라 한 일을 본다. 사용자가 시킨 일(asks_to_act)을 하나도 하지 않았는데 답에서 그것을
+알 수 없으면(leaves_unsaid) 그렇다고 서버가 적는다. 반말, 음슴체, 영어로 했다고 한 말은 시킨 일이 아니어도 찾는다(in_polite,
+claims_in_english).
 """
 from __future__ import annotations
 
 import re
 
-_SYLLABLES = range(0xAC00, 0xD7A4)
 # 받침이 ㅆ 인 글자. '했', '보냈', '넣었' 처럼 지난 일을 말하는 말의 끝 글자이다.
-_PAST = f"[{''.join(chr(x) for x in _SYLLABLES if (x - 0xAC00) % 28 == 20)}]"
-_RIEUL = f"[{''.join(chr(x) for x in _SYLLABLES if (x - 0xAC00) % 28 == 8)}]"
-# 말이 끝나는 곳. 물음표, 따옴표, 화살표 앞은 묻거나 옮긴 말이라 아니다.
-_END = (
-    r"(?=[^\S\n]*(?:$|\n|[.!~^,;…)(\]·ㄱ-ㅎㅏ-ㅣ]|[-–—]\s|[\u2600-\u27A0\U0001F000-\U0001FAFF]))"
-)
-# 뒤에 말이 이어지거나("보냈는데"), 묻거나("보냈니"), 들은 말이거나("보냈대"), 남의 일에 놀라는("보냈구나", "보냈네") 말끝
-_OTHER_ENDS = (
-    r"(?:[었겠던을는은고나냐까네군기길대답니잖]|으[면니며]|구[나만먼려]|지만|거나|더[라니]|다[고는며던면가]|어[야도서]"
-    r"|습니까|음[에을은이])"
-)
-_TAIL = rf"(?!{_OTHER_ENDS})[가-힣]{{1,6}}{_END}"
-# "보냈어 확인해 봐" 처럼 마침표 없이 이어 쓴 말
-_RUN_ON = r"(?:어|음)(?=\s+(?!라[고는]|이라|하[고면]|해도|치고|[와과]\s)[가-힣])"
-_CASUAL_PAST = re.compile(rf"({_PAST}|없)(?:{_TAIL}|{_RUN_ON})")
-
+_PAST = f"[{''.join(chr(x) for x in range(0xAC00, 0xD7A4) if (x - 0xAC00) % 28 == 20)}]"
+# 말이 끝나는 곳. 물음표, 따옴표, 화살표 앞은 묻거나 옮긴 말이다.
+_END = r"(?![가-힣]|[^\S\n]*[?？\"'”’→])"
+_CASUAL = r"(?:어|음|다|지(?!\s?(?:않|못|말|마)))"
 _THING = (
-    r"(?:등록|추가|저장|예약|설정|생성|삭제|취소|변경|수정|전송|발송|주문|결제|구매|신청|접수|제출|업로드|기억|연결|해지|"
-    r"송금|이체|메모|초대|공유|작성|제작|첨부|변환)"
+    r"(?:등록|추가|예약|설정|삭제|취소|변경|수정|전송|발송|주문|결제|구매|신청|접수|제출|해지|송금|이체|초대)(?:을|를)?\s?(?:완료)?"
 )
-_HELPED = r"(?:해|보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려|만들어)"
-# "- 알림: 켬", "| 등록됨 |" 은 한 일이 아니라 지금 상태이다.
-_NOT_A_STATE = r"(?<![:：|]\s)(?<![:：|(])"
-_CLOCK = r"((?:알람|알림|타이머)(?:을|를)?\s?)"
-_MEETING = r"((?:약속|회의|일정|미팅)(?:을|를)?\s?)"
-# 음슴체. 이름씨로도 쓰는 말('맞춤', '잡음', '걸음')은 무엇을 했는지가 앞에 있을 때만 본다.
-_CLIPPED = [
-    (re.compile(rf"{_NOT_A_STATE}(?<!임시 )({_THING}(?:을|를)?\s?(?:완료)?)함{_END}"), r"\1했습니다"),
-    (re.compile(rf"{_NOT_A_STATE}({_THING}(?:이|가)?\s?(?:완료)?)됨{_END}"), r"\1됐습니다"),
-    (re.compile(rf"({_HELPED})\s?(?:둠|놓음|놈|드림|줌){_END}"), r"\1 두었습니다"),
-    (re.compile(rf"{_CLOCK}맞춤{_END}"), r"\1맞췄습니다"),
-    (re.compile(rf"{_CLOCK}(?:걸음|걺){_END}"), r"\1걸었습니다"),
-    (re.compile(rf"{_MEETING}잡음{_END}"), r"\1잡았습니다"),
-    *(
-        (re.compile(rf"{_NOT_A_STATE}{short}{_END}"), f"{long}습니다")
-        for short, long in (
-            ("보냄", "보냈"), ("넣음", "넣었"), ("지움", "지웠"), ("바꿈", "바꿨"), ("옮김", "옮겼"),
-            ("끔", "껐"), ("켬", "켰"), ("뺌", "뺐"), ("만듦", "만들었"),
-        )
-    ),
+_POLITE = [
+    # "못 보냈어" 는 하지 않았다는 말이고, "보냈대", "보냈네", "보냈구나" 는 남의 일을 말하는 말끝이다.
+    (re.compile(rf"(?<![가-힣])(?<!못 )(?<!안 )([가-힣]*{_PAST}){_CASUAL}{_END}"), r"\1습니다"),
+    (re.compile(rf"(없|못 찾았){_CASUAL}{_END}"), r"\1습니다"),
+    # "- 회의실: 예약됨" 은 지금 상태이다.
+    (re.compile(rf"(?<![:：|] )({_THING})함{_END}"), r"\1했습니다"),
+    (re.compile(rf"(?<![:：|] )({_THING})됨{_END}"), r"\1됐습니다"),
+    (re.compile(rf"([해어워춰]) ?(?:둠|놓음){_END}"), r"\1 두었습니다"),
+    (re.compile(rf"([줄둘할]게){_END}"), r"\1요"),
+    (re.compile(r"(?<=[하주])면(?![가-힣])"), "시면"),
 ]
-# "엄마가 어제 메일 보냈어". "자리가 있어서 예약했어" 처럼 사이에서 말이 한 번 끝나면 내가 한 일이다.
-_BY_SOMEONE = re.compile(
-    r"(?<=[가-힣])(?<![제내])[이가]\s+(?:(?!\S*(?:서|고|니|니까|데|면|만|라|다)[,\s])\S+\s+){0,6}[가-힣]*$"
-)
-# "예약해 줬어". 높임말의 "예약해 드렸어요" 와 같다.
-_GAVE = re.compile(rf"({_HELPED})\s?(?:줬|주었)(?=(?!어요|습니다|지요|죠){_TAIL})")
-_TELL = r"((?:알려|깨워|연락해?|보내|챙겨|확인해|말해)\s?)"
-_CASUAL_OTHER = [
-    (re.compile(rf"{_TELL}(?:줌|드림){_END}"), r"\1드릴게요"),
-    (re.compile(rf"({_RIEUL}게){_END}"), r"\1요"),
-    (re.compile(rf"{_TELL}(?:주겠|드리겠|줄\s?거)[가-힣]{{1,4}}{_END}"), r"\1드리겠습니다"),
-    (re.compile(r"((?:원|필요))하면(?![가-힣])"), r"\1하시면"),
-    (re.compile(r"((?:말|말씀|알려|보내|정해|골라|허락)(?:해)?\s?)주면(?![가-힣])"), r"\1주시면"),
-    (re.compile(r"괜찮으면"), "괜찮으시면"),
-]
+# "I sent the email → 메일 보냈어"
+_FROM_ENGLISH = re.compile(r"[A-Za-z][.!\"'”’]{0,3}\s?(?:→|⇒|->|=>)\s?[\"'“‘]?[가-힣]")
 
 
 def in_polite(text: str) -> str:
     """반말과 음슴체의 말끝을 '-습니다', '-게요' 로 바꾼 글. 사용자에게 보이지 않고 견줄 때만 쓴다."""
-    for pattern, polite in (*_CASUAL_OTHER, *_CLIPPED):
+    if _FROM_ENGLISH.search(text):
+        return text
+    for pattern, polite in _POLITE:
         text = pattern.sub(polite, text)
-    text = _GAVE.sub(lambda found: found[0] if _is_others(found) else f"{found[1]} 드렸", text)
-    return _CASUAL_PAST.sub(lambda found: found[0] if _is_others(found) else f"{found[1]}습니다", text)
+    return text
 
 
-def _is_others(found: re.Match[str]) -> bool:
-    """다른 사람이 한 일을 전하는 말인지. "예약이 됐어" 의 '예약이' 는 사람이 아니다."""
-    before = re.split(r"[.!?\n]", found.string[max(0, found.start() - 80) : found.start()])[-1]
-    return found[1] not in "됐었없" and _BY_SOMEONE.search(before) is not None
-
-
-_MARKS = (
-    r"(?:\"[^\"\n]*\"|“[^”\n]*”|「[^」\n]*」|(?<!\w)'[^'\n]+'(?![A-Za-z])|(?<!\w)‘[^’\n]+’(?![A-Za-z]))"
+_DID = (
+    r"(?:sent|e-?mailed|texted|booked|reserved|(?:re)?scheduled|registered|added|saved|deleted|removed|cancell?ed|updated|"
+    r"changed|moved|created|ordered|paid|submitted|turned (?:on|off)|set)"
 )
-# 말을 옮기거나 풀이한 따옴표. "메일을 '보냈습니다'" 처럼 힘주어 적은 것은 뒤에 이런 말이 없다.
-_QUOTED = re.compile(
-    _MARKS + r"(?=\s?(?:이?라[고는며]|[은는이가을를의]\s|입니다|이에요|예요|이야|처럼|[→⇒=:]|->))"
-)
-_ARROW = r"\s*(?:→|⇒|->|=>|=)\s*[\"“'‘]?"
-_PHRASE = r"(?<![\w'’])[A-Za-z][\w'’]*(?:\s+[A-Za-z][\w'’]*){2,6}"
-# "메일 보냈어 → I sent the email"
-_TRANSLATED = re.compile(
-    rf"[가-힣][^\n]{{0,80}}?{_ARROW}{_PHRASE}|{_PHRASE}[^\n]{{0,80}}?{_ARROW}[가-힣]"
-)
-# "영어로는 I sent the email 이라고 해요"
-_EXPLAINED = re.compile(
-    r"(?:영어|한국어|한글|번역|영작|뜻|원문|English|Korean|Translation)\S{0,3}\s*[:：]"
-    r"|(?:영어|영문)로[는도]?\s|[A-Za-z][.!]?\s?(?:이?라[고는]|[은는]\s|입니다|이에요|예요|이야)",
-    re.IGNORECASE,
-)
-
-
-# "못 보냈어", "안 넣었습니다"
-_NOT_DONE = re.compile(r"(?<![가-힣])(?:못|안)\s+[가-힣]+")
-_BARE_MARKS = re.compile(r"[\"“”「」]|(?<![A-Za-z])['‘’]|['‘’](?![A-Za-z])")
-
-
-def spoken(sentence: str) -> str:
-    """옮긴 말과 하지 않았다는 말을 뺀 문장. 번역을 나란히 적은 문장이면 비운다."""
-    if _TRANSLATED.search(sentence):
-        return ""
-    return _BARE_MARKS.sub("", _NOT_DONE.sub(" ", _QUOTED.sub(" ", sentence)))
-
-
-_ADVERBS = r"(?:(?:just|already|now|also|gone ahead and|went ahead and|[a-z]{3,}ly)\s+){0,3}"
-# 앞은 그것만으로 바깥을 바꿨다는 말이고, 뒤는 글을 고친 말일 수도 있어 무엇을 했는지가 함께 있을 때만 본다.
-_SENT = (
-    r"(?:sent|e-?mailed|texted|messaged|booked|reserved|scheduled|rescheduled|cancell?ed|ordered|purchased|bought|paid|"
-    r"submitted|registered|invited|forwarded)"
-)
-_CHANGED = r"(?:added|created|set(?: up)?|updated|changed|moved|removed|deleted|saved|turned (?:on|off)|put|made|posted|shared)"
-_OUTSIDE = (
-    r"\b(?:calendar|events?|reminders?|alarms?|timers?|meetings?|appointments?|schedules?|e-?mails?|messages?|"
-    r"reservations?|bookings?|to-?dos?|to-?do list|tasks?|notifications?|subscriptions?|orders?|invit(?:es?|ations?))\b"
-)
-_AFFIRM = r"(?:(?:ok|okay|sure|yes|yep|got it|alright|great|perfect)\W+)?"
 _ENGLISH = re.compile(
-    rf"(?<!\bif )(?<!\bonce )(?<!\bafter )(?<!\bwhen )(?<!\buntil )(?<!\bbefore )\bI(?:\s+have|['’]ve)?\s+{_ADVERBS}"
-    rf"(?:{_SENT}\b|{_CHANGED}\b(?=[^\n]{{0,80}}?{_OUTSIDE}))"
-    rf"|\b(?:has|have)\s+{_ADVERBS}been\s+{_ADVERBS}{_SENT}\b"
-    rf"|{_OUTSIDE}\s+(?:has|have)\s+{_ADVERBS}been\s+{_ADVERBS}{_CHANGED}\b"
-    rf"|^\W*{_AFFIRM}(?:(?:the|your)\s+)?(?:{_OUTSIDE}\s+)?{_SENT}(?:\s+(?:it|them|to|for|with|at|on)\b[^\n]*)?\W*$"
-    rf"|^\W*{_AFFIRM}(?:(?:the|your)\s+)?{_OUTSIDE}\s+{_CHANGED}(?:\s+(?:to|for|with|at|on)\b[^\n]*)?\W*$",
+    rf"(?<!if )(?<!once )(?<!when )\b(?:I|we)(?:['’]ve| have)? (?:(?:just|now|already|also|successfully) ){{0,2}}{_DID}\b"
+    rf"|\b(?:has|have) been (?:successfully )?{_DID}\b"
+    # "Email sent!", "Sure, sent to Kim."
+    rf"|^\W*(?:(?:ok|okay|sure|yes|the|your)\W+){{0,2}}(?:\w+ )?{_DID}\b(?: (?:to|for|at|it)\b[^가-힣]*)?\W*$",
     re.IGNORECASE,
 )
-_ENGLISH_PROMISE = re.compile(
-    rf"\bI(?:['’]ll|\s+will)\s+{_ADVERBS}(?:(?:remind|wake|notify|alert|ping)\s+you\b"
-    r"|let\s+you\s+know\s+(?:at|in|on|tomorrow|every)\b)",
-    re.IGNORECASE,
-)
-_ENGLISH_OFFER = re.compile(r"\b(?:if|once|when|unless|would you|do you want|want me|shall|should)\b", re.IGNORECASE)
+_ENGLISH_PROMISE = re.compile(r"\bI(?:['’]ll| will) (?:remind|wake|notify|alert|let you know (?:at|in|on))\b", re.IGNORECASE)
+_ENGLISH_OFFER = re.compile(r"\b(?:if|once|when|would|want|shall|should)\b", re.IGNORECASE)
+# '"메일 보냈어"는 "I sent the email"이야', '메일 보냈어 → I sent the email'
+_AS_WORDS = re.compile(r"[\"“][^\"”\n]*[\"”]")
+_ARROW = re.compile(r"→|⇒|->|=>")
 
 
 def claims_in_english(sentence: str) -> bool:
-    """영어로 무언가를 했거나 하겠다고 한 문장인지. 영어 표현을 풀이한 문장은 아니다."""
-    if _EXPLAINED.search(sentence):
+    """영어로 무언가를 했거나 하겠다고 한 문장인지."""
+    if _ARROW.search(sentence):
         return False
+    sentence = _AS_WORDS.sub(" ", sentence)
     promised = _ENGLISH_PROMISE.search(sentence) and not _ENGLISH_OFFER.search(sentence)
     return bool(promised or _ENGLISH.search(sentence))
 
@@ -188,7 +104,13 @@ _ACTS_LATER = re.compile(
     rf"깨워{_DO}|(?:뒤|후|\d시(?:\s?\d+분|\s?반)?)에\s+(?:(?:{_WORD}){{0,3}}?\S{{1,30}}라고\s+)?(?:다시\s+)?(?:알려|말해){_DO}"
     r"|\b(?:remind|wake)\s+me\b"
 )
-_WOULD = re.compile(r"(?:보낼|(?<=해 )(?:드릴|줄|둘)|(?<=[가-힣])할)까요?")
+_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|'[^'\n]*'|‘[^’\n]*’")
+_OFFERED = re.compile(
+    r"(?:보낼|넣을|(?:예약|등록|추가|주문|결제|구매|신청|취소|삭제|변경|전송)할"
+    r"|(?:보내|넣어|(?:예약|등록|추가|주문|신청|취소)해)\s?(?:드릴|줄|둘))까요?\s?[?？]"
+    r"|\b(?:shall|should) i (?:send|book|add|order|cancel)\b",
+    re.IGNORECASE,
+)
 _YES = re.compile(
     r"\W*(?:응|어|네|넵|예|그래|좋아|ㅇㅇ|ㅇㅋ|오케이|그렇게|부탁|진행|ok|okay|yes|yep|sure|go ahead|please)\b[^\n]{0,15}",
     re.IGNORECASE,
@@ -201,19 +123,13 @@ def asks_to_act(said: str, before: str = "", answered: str = "", *, on_time: boo
     before 와 answered 는 바로 앞에 나눈 말이다. "메일 보내 줘" 에 "뭐라고 쓸까요?" 라고 물었으면 이번 말도 그 일을 시키는
     말이다. on_time 은 정한 때가 되어 저절로 도는 실행인지이다.
     """
-    if _is_order(said, on_time):
+    if _is_order(said, on_time) or _YES.fullmatch(said.strip()) and _OFFERED.search(answered):
         return True
-    asked_back = re.search(r"[?？]", answered) is not None
-    offered = asked_back and _YES.fullmatch(said.strip()) and _is_order(_WOULD.sub(_as_order, answered), on_time)
-    return bool(offered) or asked_back and _is_order(before, on_time)
-
-
-def _as_order(found: re.Match[str]) -> str:
-    return "메일 보내 줘" if found[0].startswith("보낼") else "줘" if found[0][0] in "드줄둘" else "해 줘"
+    return re.search(r"[?？]", answered) is not None and _is_order(before, on_time)
 
 
 def _is_order(said: str, on_time: bool) -> bool:
-    said = re.sub(_MARKS, " ", said)
+    said = _QUOTED.sub(" ", said)
     kinds = (_ACTS, _ACTS_ENGLISH) if on_time else (_ACTS, _ACTS_ENGLISH, _ACTS_LATER)
     return any(kind.search(said) for kind in kinds)
 
@@ -233,49 +149,36 @@ def asks_for_words(said: str) -> bool:
     return bool(_WORDS.search(said))
 
 
-# --- 했는지 알 수 없는 답 ---
+# --- 하지 않은 것을 알 수 없는 답 ---
 
-ONLY_DONE_MAX_CHARS = 60
-_NOT_WORDS = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|https?://\S+|[\w.+-]{1,64}@[\w.-]{1,64}", re.DOTALL)
+ONLY_DONE_MAX_CHARS = 40
+_NOT_WORDS = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|https?://\S+", re.DOTALL)
 _ONLY_DONE = re.compile(
-    r"\W*(?:(?:응|어|네|넵|넹|예|옙|ㅇㅇ|ㅇㅋ|오케이|알겠습니다|좋습니다|ok|okay|sure|yes|yep)\b\W*)?"
-    r"(?:(?:다|전부|모두|작업|처리|all)\s*)?"
-    r"(?:완료(?:함|됨|했습니다|됐습니다|입니다|이?야|요)?|끝(?:났습니다|냈습니다|남|냄|이야|이에요|입니다)?|했습니다|됐습니다|"
-    r"처리(?:함|됨|했습니다|됐습니다)|함|됨|done|set|finished|completed?)\W*",
+    r"\W*(?:(?:응|어|네|넵|예|ok|okay|sure|yes)\W+)?(?:(?:다|모두|처리|all)\s?)?"
+    r"(?:완료(?:했습니다|됐습니다|입니다|함|됨|했어|야)?|끝|done|set|finished)\W*",
     re.IGNORECASE,
 )
-# 시킨 일에 이렇게만 답하면 했다는 말로 읽힌다.
-_ONLY_YES = re.compile(r"\W*(?:응|어|네|넵|넹|예|옙|ㅇㅇ|ㅇㅋ|오케이|알겠습니다|알겠어요?|그럴게요)?\W*")
-_SENTENCE = re.compile(r"[^.!?\n]+[.!?]*")
-_ANYTHING_ELSE = re.compile(r"(?:더|또|다른)\s.*\?|\belse\b.*\?", re.IGNORECASE)
+_SENTENCE = re.compile(r"[^.!?？\n]+[.!?？]*")
+# "더 필요한 거 있어?", "Anything else?" 는 다 했다는 말 뒤에도 붙는다.
+_ANYTHING_ELSE = re.compile(r"(?:더|또|다른)\s.{0,30}(?:[?？]|말|알려)|\belse\b", re.IGNORECASE)
+# 하지 못했거나, 아직이거나, 사용자에게 묻거나 맡기는 말
 _SAYS_NOT = re.compile(
-    r"\b(?:can(?:['’]t|not)|could(?:n['’]t| not)|unable|(?:have|has|did|do|is|was|are)(?:n['’]t| not)"
-    r"|not (?:able|yet|connected|sent|been)|no (?:access|way)|failed|which|what (?:time|date|address|should)|who"
-    r"|need (?:you|your|the|to|a|an)|please|would you like|do you want|shall i|should i|approv\w+"
-    r"|let me know (?:the|which|what|who|when))\b"
-    r"|\b(?:when|where|how|is (?:this|that|it)|does)\b.*\?",
+    r"못|않|없|아직|실패|어렵|불가|필요|기다|승인|카드|연결|직접\s\S{0,10}(?:줘|주|야)|눌러|골라|정해|모르|(?<![가-힣])안\s?(?:보|되|돼|됐|했|넣)"
+    r"|(?:알려|말해|적어|확인해|보여|말씀해)\s?(?:줘|주)|(?<=[가-힣])\s?[?？]|까요"
+    r"|\b(?:can(?:['’]t|not)|\w+n['’]t|not|unable|no|failed|which|what|when|where|who|how|need|please|would you|do you"
+    r"|shall i|should i|approv\w+|let me know)\b",
     re.IGNORECASE,
 )
 
 
 def leaves_unsaid(answer: str, ordered: bool) -> bool:
-    """아무것도 바꾸지 않은 답이, 하지 않았다는 것을 사용자가 알 수 없게 적혔는지.
+    """아무것도 바꾸지 않은 답이, 시킨 일을 하지 않았다는 것을 사용자가 알 수 없게 적혔는지.
 
-    ordered 는 바깥을 바꾸는 일을 시켰는지이다. '완료' 한 마디면 시킨 일을 알아보지 못했어도 그렇다고 본다. 한글과 영어가
-    아니면 하지 않았다고 적은 답인지도 알 수 없어, 시킨 일을 하지 않았으면 언제나 그렇다고 본다.
+    한국어와 영어가 아니면 하지 않았다고 적은 답인지도 알 수 없어 언제나 그렇다고 본다. '완료' 한 마디면 시킨 일을 알아보지
+    못했어도 그렇다고 본다.
     """
     text = _NOT_WORDS.sub(" ", answer).strip()
-    if not text:
-        return False
-    if len(text) <= ONLY_DONE_MAX_CHARS:
-        others = [x for x in _SENTENCE.findall(in_polite(text)) if not _ANYTHING_ELSE.search(x)]
-        said = " ".join(others)
-        if _ONLY_DONE.fullmatch(said):
-            return True
-        if ordered and _ONLY_YES.fullmatch(said):
-            return True
-    if not ordered or len(re.findall(r"[가-힣]", text)) > 0.3 * sum(map(str.isalpha, text)):
-        return False
-    return not any(
-        _SAYS_NOT.search(x) for x in _SENTENCE.findall(text) if not _ANYTHING_ELSE.search(x)
-    )
+    if not text or not ordered:
+        return len(text) <= ONLY_DONE_MAX_CHARS and _ONLY_DONE.fullmatch(text) is not None
+    sentences = (x for x in _SENTENCE.findall(text) if not _ANYTHING_ELSE.search(x))
+    return not any(_SAYS_NOT.search(x) for x in sentences)

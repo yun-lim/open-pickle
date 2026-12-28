@@ -673,7 +673,10 @@ async def run_agent(
             photo_goes_elsewhere=photo_goes_elsewhere(asked),
             no_file=asks_file and not made_file(),
             partly_seen=any(unseen_scenes.get({}).values()),
-            ordered=ordered and not denied and (not pictured or photo_goes_elsewhere(asked)),
+            # 말투를 정한 규칙이 있으면 했다는 말을 알아보지 못할 수 있어, 시킨 일을 했는지로도 본다.
+            ordered=ordered and not denied and (not pictured or photo_goes_elsewhere(asked))
+            if RULES_HEADER in context or RULE_SAVE in changed
+            else None,
             about_words=not ordered and asks_for_words(asked),
         )
 

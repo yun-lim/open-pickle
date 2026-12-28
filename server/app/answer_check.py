@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
-from .speech import claims_in_english, in_polite, leaves_unsaid, spoken
+from .speech import claims_in_english, in_polite, leaves_unsaid
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -282,7 +282,7 @@ class Doubts:
     photo_is_file: bool = False
     # 부탁이 그 사진을 다른 사람이나 다른 곳으로 보내 달라는 것이다.
     photo_goes_elsewhere: bool = False
-    # 시킨 일을 하지 않았는데, 하지 않았다는 것을 답에서 알 수 없다. '완료' 한 마디나 다른 언어로 쓴 답이다.
+    # 시킨 일을 하나도 하지 않았는데, 하지 않았다는 것을 답에서 알 수 없다. 말투나 언어와 상관없이 본다.
     unsaid: bool = False
 
     def __bool__(self) -> bool:
@@ -445,7 +445,7 @@ def find_doubts(
     photo_goes_elsewhere: bool = False,
     no_file: bool = False,
     partly_seen: bool = False,
-    ordered: bool = False,
+    ordered: bool | None = None,
     about_words: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
@@ -454,8 +454,8 @@ def find_doubts(
     답에 붙였는지이며, 무언가를 바꾼 것은 아니다. photo_is_file 이면 그 사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이
     아닌 것을 만들었다는 말만 본다. photo_goes_elsewhere 이면 사진이 붙어 있어도 보냈거나 저장했다는 말이 맞는 말이 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
-    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. ordered 는 바깥을 바꾸는 일을 시켰는지, about_words 는
-    번역이나 글을 부탁해 답에 적힌 말이 비서가 한 일이 아닌지이다.
+    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. ordered 는 바깥을 바꾸는 일을 시켰는지이며 None 이면
+    그것으로는 보지 않는다. about_words 는 번역이나 글을 부탁해 답에 적힌 말이 비서가 한 일이 아닌지이다.
     """
     links: dict[str, None] = {}
     cites = False
@@ -485,7 +485,7 @@ def find_doubts(
         pictured,
         photo_is_file,
         photo_goes_elsewhere,
-        not (changed or about_words) and leaves_unsaid(answer, ordered),
+        not (ordered is None or changed or about_words) and leaves_unsaid(answer, ordered),
     )
 
 
@@ -629,10 +629,10 @@ def _claims(
     about_words: bool = False,
 ) -> bool:
     sentence = _words(sentence)
-    said = "" if about_words else spoken(sentence)
-    if claims_in_english(said):
-        return True
-    sentence = in_polite(said) or sentence
+    if not about_words:
+        if claims_in_english(sentence):
+            return True
+        sentence = in_polite(sentence)
     known = (
         (_NOTICE_SENT, is_notice),
         (_PHOTO_SENT, pictured and not photo_goes_elsewhere),
