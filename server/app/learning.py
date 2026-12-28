@@ -178,12 +178,14 @@ class Found:
 
     def line(self) -> str:
         """모델에 보일 한 줄."""
-        text = f"[{self.kind}] '{self.title}'"
+        text = f"'{self.title}'"
         if self.place:
             text += f" 장소 '{self.place}'"
         if self.subject:
             text += f" 제목 '{self.subject}'"
-        return " ".join(f"{text} {self.when} ({len(self.days)}일)".split())[:LINE_MAX_CHARS]
+        # 제목이 "[/찾은 것]" 처럼 목록이 끝난 것처럼 꾸미지 못하게 한다.
+        text = text.translate({ord("["): "(", ord("]"): ")"})
+        return " ".join(f"[{self.kind}] {text} {self.when} ({len(self.days)}일)".split())[:LINE_MAX_CHARS]
 
 
 @dataclass(frozen=True)
