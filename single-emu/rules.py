@@ -26,7 +26,7 @@ def part(n, w): return n is not None and box(n)[0] >= 0 and box(n)[2] <= W and 0
 def rules():
     wipe(); boot(); sheet("규칙"); s = seen(); shot("r01-empty"); log("규칙: 없으면 없다고 하고 어떻게 만드는지 알린다", has(s, "아직 규칙이 없습니다") and has(s, "앞으로 이렇게 해 줘"), s); to_chat()
     # 말한 것이 규칙이 된다
-    said = "앞으로 답 끝에 한 줄 요약을 붙여 줘"; got = ask(said, "그러겠습니다"); find("^그러겠습니다", 15); time.sleep(1.5); s = seen(); shot("r02-said"); log("규칙: 말하면 카드 없이 저장되고 답에 무엇을 저장했는지 적힌다", rules_now() == {ONE: True} and pending() == [] and got and ONE in got and any(x.startswith("그러겠습니다") for x in s) and any(ONE in x and "앞으로" not in x for x in s), (got, rules_now(), s[-6:]))
+    said = f"앞으로 이렇게 해 줘|{ONE}"; got = ask(said, "그러겠습니다"); find("^그러겠습니다", 15); time.sleep(1.5); s = seen(); shot("r02-said"); log("규칙: 말하면 카드 없이 저장되고 답에 무엇을 저장했는지 적힌다", rules_now() == {ONE: True} and pending() == [] and got and ONE in got and any(x.startswith("그러겠습니다") for x in s) and any(ONE in x and "앞으로" not in x for x in s), (got, rules_now(), s[-6:]))
     tap("^설정$"); time.sleep(3); s = seen(); at = s.index("규칙") if "규칙" in s else -1; log("규칙: 설정의 규칙 줄에 켜 둔 수가 보인다", at >= 0 and "1개" in s[at:at + 4], s); sheet("규칙"); s = seen(); shot("r03-list"); log("규칙: 목록에 말한 규칙이 켜진 채로 있다", ONE in s and "켜짐" in s, s)
     # 끄고 켠다. 다음 답을 만들 때 받은 규칙까지 본다
     button("끄기", f"{ONE} 끄기"); time.sleep(3); s = seen(); shot("r04-off"); k = kept(); log("규칙: 끄면 꺼짐으로 바뀌고 다음 답부터 지키지 않는다", rules_now() == {ONE: False} and "꺼짐" in s and "켜짐" not in s and k == ["없음"], (rules_now(), k, s))
@@ -53,7 +53,7 @@ def rules():
     log("규칙: 앞으로인지 모를 말에는 지킬 규칙과 하신 말이 적힌 카드가 뜨고 아직 저장하지 않는다", ok and rules_now() == {} and {"규칙 저장", "지킬 규칙", POLITE, "하신 말"} <= set(s) and "다음 답부터 지킴" in " ".join(s), (rules_now(), a and a[0].get("card"), s[-14:])); n = onto("^승인$"); n is not None and click(n); time.sleep(6); log("규칙: 승인하면 저장된다", rules_now() == {POLITE: True}, (rules_now(), seen()[-6:]))
     api("POST", "/chat/messages", dict(text=f"이렇게 해 줘|{ONE}")); wait_pending(); find(CARD, 15); time.sleep(1.5); n = onto("^거절$"); n is not None and click(n); time.sleep(6); log("규칙: 거절하면 저장하지 않는다", rules_now() == {POLITE: True}, (rules_now(), seen()[-6:]))
     # 함께 지킬 수 없는 규칙
-    got = ask("앞으로 반말로 답해 줘", "그러겠습니다"); sheet("규칙"); s = seen(); log("규칙: 함께 지킬 수 없는 앞의 규칙은 새것으로 바뀌어 하나만 남는다", rules_now() == {PLAIN: True} and pending() == [] and PLAIN in s and POLITE not in s, (got, rules_now(), s)); to_chat()
+    got = ask(f"앞으로 바꿔 줘|{rule_id(POLITE)}|{PLAIN}", "그러겠습니다"); sheet("규칙"); s = seen(); log("규칙: 함께 지킬 수 없는 앞의 규칙은 새것으로 바뀌어 하나만 남는다", rules_now() == {PLAIN: True} and pending() == [] and PLAIN in s and POLITE not in s, (got, rules_now(), s)); to_chat()
     # 켜 둔 규칙이 가득 찼을 때. 끈 규칙은 목록의 맨 아래에 있다
     api("PATCH", "/rules/" + rule_id(PLAIN), dict(enabled=False)); api("POST", "/_rules", dict(items=[(f"{i}번 규칙은 " + "길게 적은 설명입니다 " * 25)[:299] + "끝" for i in range(1, 6)])); full = rules_now(); sheet("규칙"); n = onto(f"^{PLAIN} 켜기$"); n is not None and click(n); time.sleep(3); s = seen(); shot("r14-full")
     log("규칙: 가득 찼으면 더 켜지 않고, 아래쪽 규칙을 눌렀어도 까닭이 바로 보인다", n is not None and sum(full.values()) == 5 and rules_now() == full and has(s, "저장하지 않았습니다") and has(s, "30개"), (sum(full.values()), rules_now().get(PLAIN), s)); to_chat()
