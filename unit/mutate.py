@@ -1,27 +1,14 @@
+"""고침을 하나씩 되돌려 시험이 빨개지는지 본다. 인자는 되돌릴 것의 이름."""
 import pathlib, sys
-app = pathlib.Path('android/app/src')
-ui = app / 'main/java/com/openpickle/app/ui'
-test = app / 'test/java/com/openpickle/app/ui/ChatScreenTest.kt'
+ui = pathlib.Path('android/app/src/main/java/com/openpickle/app/ui')
 def sub(p, a, b):
-    s = p.read_text()
-    assert s.count(a) == 1, (p.name, a, s.count(a))
-    p.write_text(s.replace(a, b))
-screen, live, what = ui / 'ChatScreen.kt', ui / 'LiveAnswer.kt', sys.argv[1]
-if what == 'repeat':
-    sub(test, '@RunWith(RobolectricTestRunner::class)', '@RunWith(org.robolectric.ParameterizedRobolectricTestRunner::class)')
-    sub(test, 'class ChatScreenTest {', '''class ChatScreenTest(private val turn: Int) {
-    companion object {
-        @JvmStatic
-        @org.robolectric.ParameterizedRobolectricTestRunner.Parameters
-        fun turns() = (1..15).map { arrayOf<Any>(it) }
-    }
-''')
-if what in ('bind', 'single'):
-    sub(live, 'bubbles.any { it.taskId == taskId && (!it.fromUser || it.answeredBy != null) }', 'bubbles.any { it.answers(taskId) }')
-if what == 'single':
-    sub(screen, 'if (task.status in ENDED) endedTasks += task.id', 'if (task.status in ENDED) { endedTasks.clear(); endedTasks += task.id }')
-    sub(screen, 'endedTasks += d.taskId', 'Unit')
-if what == 'session': sub(screen, ' || sessions != session', '')
-if what == 'merged': sub(screen, '"chat.merged" ->', '"chat.merged.off" ->')
-if what == 'missed': sub(screen, 'if (endedWithoutAnswer(bubbles, d.task)) scope.launch { syncHistory() }', '')
-if what == 'jump': sub(screen, 'if (now >= 0 && now != index) listState.scrollToItem(now)', '')
+    s = p.read_text(); assert s.count(a) == 1, (p.name, a, s.count(a)); p.write_text(s.replace(a, b))
+page, what = ui / 'BrowserHandover.kt', sys.argv[1]
+if what == 'stacked': sub(page, 'orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= WIDE_MIN_DP', 'orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= 9 * WIDE_MIN_DP')
+if what == 'split': sub(page, ' && screenWidthDp >= WIDE_MIN_DP', '')
+if what == 'pushed':  # 입력 칸과 끝내기도 함께 밀리게 둔다
+    sub(page, '''                            if (secure) PageButtons(session, typing, wide = true)
+                        }
+                        Controls(site, session, secure, typing)''', '''                            if (secure) PageButtons(session, typing, wide = true)
+                            Controls(site, session, secure, typing)
+                        }''')

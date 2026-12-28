@@ -9,8 +9,6 @@ jobs:
   unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy: {fail-fast: false, matrix: {what: [repeat, merged, bind]}}
-    name: ${{ matrix.what }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
@@ -24,26 +22,18 @@ jobs:
             curl -sSf --retry 5 -O "https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented/$v/android-all-instrumented-$v.jar"
           done
           printf '%s  %s\n' 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701 android-all-instrumented-14-robolectric-10818077-i7.jar 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f android-all-instrumented-15-robolectric-12650502-i7.jar | sha256sum -c
-      - env: {WHAT: '${{ matrix.what }}'}
-        run: |
-          python3 unit/mutate.py "$WHAT"
-          cd android
-          set +e
-          if [ "$WHAT" = as-is ]; then set -- :app:testDebugUnitTest :app:lintDebug; else set -- :app:testDebugUnitTest --tests '*ChatScreenTest*' --tests '*LiveAnswerTest*'; fi
-          bash ./gradlew --no-daemon -x :app:robolectricAndroid "$@" > /tmp/log 2>&1; code=$?
-          grep -E '^e: |^BUILD|errors?, ' /tmp/log | head -20
-          grep -A6 'went wrong' /tmp/log | cut -c1-300
-          python3 - <<'PY'
+      - run: |
+          for WHAT in $(cat unit/run); do
+            git checkout -q "$(cat unit/REF)" -- android && python3 unit/mutate.py "$WHAT"
+            (cd android && bash ./gradlew --no-daemon -x :app:robolectricAndroid :app:testDebugUnitTest --tests "$(cat unit/TESTS)" > /tmp/log 2>&1); code=$?
+            echo "=== $WHAT $code"; grep -E '^e: |^BUILD' /tmp/log | head; grep -A6 'went wrong' /tmp/log | cut -c1-300
+            python3 - <<'PY'
           import glob, xml.etree.ElementTree as E
-          n = bad = 0
-          for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
+          for f in glob.glob('android/app/build/test-results/testDebugUnitTest/*.xml'):
               for case in E.parse(f).getroot().iter('testcase'):
-                  n += 1
-                  for x in case.findall('failure'):
-                      bad += 1
-                      print('RED', case.get('classname').split('.')[-1], case.get('name'), '|', (x.get('message') or '')[:900])
-                  if 'ChatScreenTest' in f: print('TIME', case.get('name'), case.get('time'))
-          print('TOTAL', n, 'RED', bad)
+                  bad = [x.get('message') or '' for k in ('failure', 'error', 'skipped') for x in case.findall(k)]
+                  print('RED' if bad else 'ok ', case.get('name'), case.get('time'), '|', ' '.join(bad)[:700])
           PY
-          exit $code
-        shell: bash
+            rm -rf android/app/build/test-results
+          done
+        shell: bash --noprofile --norc {0}

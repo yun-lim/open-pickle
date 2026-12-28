@@ -1,0 +1,10 @@
+--- a/android/app/src/main/java/com/openpickle/app/ui/BrowserHandover.kt	2026-12-28 18:56:11.792200748 +0000
++++ b/android/app/src/main/java/com/openpickle/app/ui/BrowserHandover.kt	2026-12-28 18:56:11.798659508 +0000
+@@ -291,7 +291,6 @@
+     DisposableEffect(context) {
+         val window = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+             .filterIsInstance<Activity>().firstOrNull()?.window
+-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+     }
+ }
