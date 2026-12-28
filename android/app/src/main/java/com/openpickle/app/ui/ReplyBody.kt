@@ -121,13 +121,6 @@ private fun AnnotatedString.Builder.appendReply(spans: List<ReplySpan>, ink: Col
     }
 }
 
-/** 표의 한 줄을 어느 칸인지 알 수 있게 읽을 말. "받는 분 김**, 도착 12월 29일". 빈 칸은 읽지 않는다. */
-private fun spokenRow(titles: List<List<ReplySpan>>, row: List<List<ReplySpan>>): String {
-    fun plain(cell: List<ReplySpan>) = cell.joinToString("") { it.text }.trim()
-    return titles.zip(row).filter { (_, cell) -> plain(cell).isNotEmpty() }
-        .joinToString { (title, cell) -> "${plain(title)} ${plain(cell)}".trim() }
-}
-
 /** 낱말이 칸 안에서 끊기지 않게 하고, 그러면 화면에 다 들어가지 않는 표는 가로로 민다. */
 @Composable
 private fun ReplyTable(rows: List<List<List<ReplySpan>>>, action: Modifier) {
@@ -150,16 +143,16 @@ private fun ReplyTable(rows: List<List<List<ReplySpan>>>, action: Modifier) {
         }
         Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
             rows.forEachIndexed { index, row ->
-                Row(
-                    action.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {
-                        if (index > 0) contentDescription = spokenRow(rows.first(), row)
-                    },
-                ) {
+                Row(action.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
                     row.forEachIndexed { column, cell ->
                         val ink = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                        val words = cell.joinToString("") { it.text }
+                        val title = rows.first()[column].joinToString("") { it.text }
                         Text(
                             remember(cell, ink) { buildAnnotatedString { appendReply(cell, ink) } },
-                            modifier = Modifier.width((widths[column] - 10).dp),
+                            modifier = Modifier.width((widths[column] - 10).dp).semantics {
+                                if (index > 0 && words.isNotBlank()) contentDescription = "$title $words"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = if (index == 0) FontWeight.SemiBold else null,
                             color = ink,
