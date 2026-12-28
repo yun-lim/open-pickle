@@ -996,7 +996,6 @@ class BrowserSessions:
         from playwright.async_api import Error as PlaywrightError
 
         self._touch(key, session)
-        session.unsent = False
         host = _host(url)
         try:
             await self._pick_window(session, url, *sources)
@@ -1023,9 +1022,11 @@ class BrowserSessions:
         session.window.strangers.pop(target["targetId"], None)
         session.window.open(url, session.page, **how)
         try:
-            await session.page.goto(
+            answer = await session.page.goto(
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
             )
+            # 같은 페이지의 다른 자리(#)로만 갔으면 답이 없고, 적은 글도 칸에 남아 있다.
+            session.unsent &= answer is None
         except PlaywrightError:
             if session.window.left is None:
                 raise
