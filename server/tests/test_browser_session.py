@@ -5,11 +5,13 @@ import asyncio
 import datetime
 import json
 import os
+import socket
 import ssl
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import BaseRequestHandler, ThreadingTCPServer
 from urllib.parse import parse_qs
 
 import pytest
@@ -806,6 +808,18 @@ def half_answer(handler):
     handler.close_connection = True
 
 
+def broken_answer(handler):
+    """요청을 받은 뒤 암호를 풀 수 없는 것을 보낸다. head 가 있으면 답의 머리까지는 제대로 보낸다."""
+    if "head" in handler.path:
+        handler.send_response(200)
+        handler.send_header("Content-Length", "9999")
+        handler.end_headers()
+        handler.wfile.flush()
+    with socket.socket(fileno=os.dup(handler.connection.fileno())) as wire:
+        wire.sendall(b"\x17\x03\x03\x00\x20" + bytes(32))
+    handler.close_connection = True
+
+
 def garbled_answer(handler):
     """다 보냈지만 브라우저가 풀지 못하는 답."""
     handler.send_response(200)
@@ -816,7 +830,9 @@ def garbled_answer(handler):
 
 
 def cut_shop(monkeypatch, order):
-    """/order 에 order 를 보이고, 주소에 cut 이 있으면 요청을 받은 뒤 답 없이, half 가 있으면 답하다가 끊는 가게."""
+    """/order 에 order 를 보이고, 주소에 cut 이 있으면 요청을 받은 뒤 답 없이, half 가 있으면 답하다가 끊는 가게.
+    broken 이 있으면 요청을 받은 뒤 암호 연결이 깨진다.
+    """
     answer = page_for
 
     def cut(method, path, form):
@@ -824,6 +840,8 @@ def cut_shop(monkeypatch, order):
             raise ConnectionError("받고 나서 끊는다")
         if "half" in path:
             return half_answer
+        if "broken" in path:
+            return broken_answer
         if path == "/garbled":
             return garbled_answer
         return {"/order": order, "/moved": "=> /cut", "/paid": "<h1>주문을 받았습니다</h1>"}.get(
@@ -872,11 +890,15 @@ def search_form(action, beside):
         (pay_script(f"{READ_HALF}.catch(() => 0)"), "POST /half"),
         (pay_script("location.href = '/order/pay?half'"), "GET /order/pay?half"),
         (pay_form("/cut", CLOSE_SOON, "pay"), "POST /cut"),
+        (pay_form("/broken"), "POST /broken"),
+        (pay_form("/broken?head"), "POST /broken?head"),
+        (pay_script("fetch('/broken', {method: 'POST', body: '1'}).catch(() => 0)"), "POST /broken"),
     ],
     ids=[
         "same window", "new window", "frame", "script", "script then page", "taken then cut", "paying address",
         "half", "half with a title", "half in a new window", "half in a frame", "half for a script",
         "half of a paying address", "window closed by the shop",
+        "broken connection", "broken after the head", "broken for a script",
     ],
 )
 async def test_a_press_cut_off_before_the_answer_may_have_worked(browser, shop, monkeypatch, order, last):
@@ -952,17 +974,19 @@ async def test_what_a_page_sends_beside_the_order_is_not_the_order(browser, shop
     assert "주문을 받았습니다" in page["text"] and "POST /paid" in seen
 
 
-async def test_an_order_that_never_got_a_secure_connection_was_not_sent(browser, shop, monkeypatch):
+@pytest.mark.parametrize("alert", [40, 112], ids=["no common cipher", "unknown name"])
+async def test_an_order_that_never_got_a_secure_connection_was_not_sent(browser, shop, monkeypatch, alert):
     """암호 연결을 맺지 못한 곳에는 내용이 나가지 않았다."""
     url, _ = shop
 
-    class Plain(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
+    class Refuses(BaseRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            self.request.sendall(bytes([0x15, 3, 3, 0, 2, 2, alert]))
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+    server = ThreadingTCPServer(("127.0.0.1", 0), Refuses)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    there = f"https://shop.example:{server.server_port}/pay"
+    there = f"https://shop.example:{server.server_address[1]}/pay"
     script = pay_script(f"fetch('{there}', {{method: 'POST', body: '1'}}).catch(() => 0)")
     cut_shop(monkeypatch, script + pay_form(there).replace("결제하기", "폼으로 결제"))
     await browser.call("browser_visit", url=f"{url}/order")
@@ -971,6 +995,7 @@ async def test_an_order_that_never_got_a_secure_connection_was_not_sent(browser,
         await browser.act(("click", "폼으로 결제", {}))
     assert not isinstance(failure.value, ToolUnsure)
     server.shutdown()
+    server.server_close()
 
 
 @pytest.mark.parametrize("auto_approve", [RiskLevel.LOW, RiskLevel.HIGH])

@@ -77,9 +77,11 @@ MAX_FIND_CHARS = 100
 # 무언가를 바꾸지 않는 요청
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # 사이트에 닿기 전에 끝난 요청의 오류. 막힌 주소와 연결하지 못한 주소는 검사 프록시가 TUNNEL 로 끝낸다. https 페이지가
-# http 로 보내 브라우저가 막은 것에는 ERR_ 가 붙지 않는다.
+# http 로 보내 브라우저가 막은 것에는 ERR_ 가 붙지 않는다. 암호 연결의 다른 오류(SSL_PROTOCOL_ERROR 등)는 가게가 주문을
+# 받은 뒤에도 난다.
 NOT_SENT = re.compile(
-    r"mixed-content|ERR_(TUNNEL_|PROXY_|CERT_|SSL_|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))"
+    r"mixed-content|ERR_(TUNNEL_|PROXY_|CERT_|SSL_(VERSION_OR_CIPHER_MISMATCH|UNRECOGNIZED_NAME_ALERT)"
+    r"|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))"
 )
 # 페이지가 그만뒀거나, 온 답을 브라우저가 페이지에 주지 않은 요청의 오류. 연결이 끊긴 것이 아니다.
 NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE|CONTENT_DECODING_FAILED)")
