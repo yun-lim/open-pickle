@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
 
 import pytest
 from docx import Document
@@ -12,7 +13,7 @@ from docx.oxml.ns import qn
 from pptx import Presentation
 from pptx.util import Pt
 
-from app.documents import _html, make_file
+from app.documents import _html, _ruled, make_file
 from app.files import FileRejected, read_upload
 from app.office_writer import SLIDES_MAX
 
@@ -306,6 +307,13 @@ async def test_slides_copied_from_what_was_read_look_the_same():
     assert after[1].notes_slide.notes_text_frame.text == "천천히 말한다"
     assert not after[2].has_notes_slide and any(shape.has_table for shape in after[2].shapes)
     assert re.findall(r'<a:bu(?:AutoNum type|Char char)="([^"]+)"', after[1].part.blob.decode()) == ["arabicPeriod"] * 2 + ["☑", "☐"]
+
+
+@pytest.mark.parametrize("line", ["|" + "-" * 90_000 + "x|", "| " * 45_000 + "x", "|" * 90_000, "| 가 " * 20_000 + "|"])
+def test_odd_long_lines_are_typeset_quickly(line):
+    start = time.perf_counter()
+    _ruled(f"| 가 |\n{line}\n{line}\n")
+    assert time.perf_counter() - start < 0.5
 
 
 @pytest.mark.parametrize(

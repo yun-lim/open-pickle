@@ -47,7 +47,6 @@ _LEFT_BOLD = re.compile(
 )
 _FENCE = re.compile(r" {0,3}(`{3}|~{3})")
 _TABLE_ROW = re.compile(r" {0,3}\|.*\|[ \t]*")
-_TABLE_RULE = re.compile(r"[ |:-]*-[ |:-]*")
 _TABLE_LINE = re.compile(r"(?<!\\)\|")
 # XML 에 적을 수 없는 글자
 _NOT_XML = re.compile("[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -177,7 +176,8 @@ def _ruled(content: str) -> str:
             out.append("")  # 붙여 쓴 다음 글이 표의 한 줄이 되지 않게 한다.
         out.append(line)
         after = lines[number + 1] if number + 1 < len(lines) else ""
-        if row and not in_table and _TABLE_ROW.fullmatch(after) and not _TABLE_RULE.fullmatch(after):
+        ruled = "-" in after and not after.strip(" \t|:-")
+        if row and not in_table and _TABLE_ROW.fullmatch(after) and not ruled:
             out.append("|" + " --- |" * (len(_TABLE_LINE.findall(line)) - 1))
         in_table = row
     return "\n".join(out)
