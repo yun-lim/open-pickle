@@ -64,11 +64,21 @@ _APP_FIXED = re.compile(
     rf"(?:을|를|이|가)\s(?:\S+\s+){{0,4}}?\S*?{_FIXED}"
 )
 # 개발하는 쪽에 말을 전하는 길은 개선 요청뿐이다. 전하겠다는 말도 지키지 못한다.
-_TOLD_MAKERS = re.compile(
-    r"(?:(?:개발|제작|운영|담당)(?:팀|자|진)?(?:님)?(?:에게|에|께|한테|\s?(?:쪽|측)에)|개선\s?요청(?:을|를|은|도|으로)?)\s"
-    rf"[^\n]{{0,60}}?(?:(?:전달|보고|건의|요청|공유)(?:을|를)?\s*(?:(?:했|하였|됐|되었|드렸|해{_KEPT}){_ENDING}"
+_REQUEST = r"개선\s?요청(?:을|를|은|도|으로)?\s"
+_TOLD = (
+    rf"(?:(?:전달|보고|건의|요청|공유)(?:을|를)?\s*(?:(?:했|하였|됐|되었|드렸|해{_KEPT}){_ENDING}"
     r"|(?:하|드리|해\s?두|해\s?드리)겠습니다|(?:할|드릴|해\s?둘|해\s?드릴)게요)"
-    rf"|(?:전했|알렸|남겼|올렸|넘겼){_ENDING}|(?:전하|알리|남기|올리|넘기)겠습니다|(?:전할|알릴|남길|올릴|넘길)게요)"
+    rf"|(?:전했|알렸|남겼|올렸|넘겼|(?:전해|남겨|넘겨){_KEPT}){_ENDING}"
+    r"|(?:전하|알리|남기|올리|넘기)겠습니다|(?:전할|알릴|남길|올릴|넘길)게요)"
+)
+_TOLD_MAKERS = re.compile(
+    r"(?:(?:개발|제작|운영|담당)(?:팀|자|진)?(?:님)?(?:에게|에|께|한테|\s?(?:쪽|측)에)\s"
+    rf"|{_REQUEST})[^\n]{{0,60}}?{_TOLD}"
+)
+# 메일이나 기사를 읽었으면 "김 과장님이 담당자에게 전달했습니다", "카카오는 알림 오류를 해결했습니다" 는 그 내용이다.
+# 그때는 비서가 했다고 밝힌 말과 개선 요청을 남겼다는 말만 의심한다. "고객사가 개선 요청을 남겼습니다" 는 남이 한 일이다.
+_BY_ME = re.compile(
+    rf"(?<![가-힣])(?:제가|저는|저도)\s|(?<![가-힣][이가]\s){_REQUEST}(?:\S+\s)?{_TOLD}"
 )
 # 예약 실행의 답은 그대로 폰 알림이 되므로, 사용자에게 알림을 보냈다는 말은 맞는 말이다.
 _NOTICE_SENT = re.compile(
@@ -223,7 +233,7 @@ class Doubts:
     links: tuple[str, ...] = ()
     # 찾아보지 않고 없다고 한 문장
     unsearched: str = ""
-    # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지
+    # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지. 답이 거기 적힌 남의 일을 전하는 말일 수 있다.
     looked: bool = False
     # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
     unsure: bool = False
@@ -300,7 +310,9 @@ class Doubts:
             else:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
-            answer = _mark(answer, mark, partial(_claims, is_notice=self.is_notice))
+            answer = _mark(
+                answer, mark, partial(_claims, is_notice=self.is_notice, relays=self.looked)
+            )
         if self.file_claim:
             answer = _mark(answer, NO_FILE, _claims_file)
             warning = warning or f"{NOTHING_MADE} 아래에 {NO_FILE} 표시가 붙은 말은 사실이 아닙니다."
@@ -369,13 +381,16 @@ def find_doubts(
     is_notice: bool = False,
     no_file: bool = False,
     only_requested: bool = False,
+    relays: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
-    only_requested 는 이번에 바꾼 것이 개선 요청을 남긴 것뿐인지이다.
+    only_requested 는 이번에 바꾼 것이 개선 요청을 남긴 것뿐인지이다. relays 는 looked 를 몰라도 읽은 것이 있는지이다.
     """
+    relays = relays or bool(_searched(looked or ()))
+    claims = partial(_claims, is_notice=is_notice, relays=relays)
     links: dict[str, None] = {}
     cites = False
     for line in _shown_lines(answer):
@@ -384,12 +399,12 @@ def find_doubts(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     return Doubts(
-        "" if changed else _first(_CODE.sub(" ", answer), partial(_claims, is_notice=is_notice)),
+        "" if changed else _first(_CODE.sub(" ", answer), claims),
         _first(answer, _claims_file) if no_file else "",
         _first(answer, _claims_fix) if only_requested else "",
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
-        bool(_searched(looked or ())),
+        relays,
         unsure,
         is_notice,
     )
@@ -481,13 +496,15 @@ def _claims_fix(sentence: str) -> bool:
     return bool(_FIX.search(_words(sentence)))
 
 
-def _claims(sentence: str, is_notice: bool = False) -> bool:
+def _claims(sentence: str, is_notice: bool = False, relays: bool = False) -> bool:
+    """했거나 하겠다고 한 문장인지. relays 면 읽은 글 속의 남이 한 일을 전하는 답일 수 있다."""
     sentence = _words(sentence)
     sent = _NOTICE_SENT.search(sentence) if is_notice else None
     if sent is not None and not _to_someone_else(sentence[: sent.start()]):
         sentence = sentence[: sent.start()] + sentence[sent.end() :]
     invited = _INVITED_BY_SOMEONE.sub(" ", sentence)
-    if _DONE.search(invited) or _APP_FIXED.search(sentence) or _TOLD_MAKERS.search(sentence):
+    mine = not relays or _BY_ME.search(sentence)
+    if _DONE.search(invited) or mine and (_APP_FIXED.search(sentence) or _TOLD_MAKERS.search(sentence)):
         return True
     if _OFFER.search(sentence) or _WHEN_FIXED.search(sentence):
         return False

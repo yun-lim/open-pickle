@@ -48,6 +48,13 @@ TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 STEPS = ("requested", "received", "fixing", "reviewing", "merged", "shipped")
 # 소식 앞에 남기는 기록의 이름. 등록된 툴이 아니므로 대화는 외부 글을 읽은 것이 된다.
 IMPROVEMENT_RECORD = "improvement"
+# 폰 자판이 이모지 뒤에 붙이는 글자. 보이지 않고 없어도 되므로, 거절하지 않고 뺀다.
+EMOJI_STYLE = "\ufe0f"
+# isprintable() 은 지나지만 화면에 보이지 않는 글자. 다른 글을 숨겨 내보낼 수 있다. 유니코드 15.0 의
+# Default_Ignorable_Code_Point 가운데 isprintable() 을 지나는 것 모두와 빈 점자(U+2800)이다.
+UNSEEN = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
 # 공개하면 안 되는 것이 분명한 모양. 이름이나 병원처럼 모양으로 알 수 없는 것은 모델이 빼고 사용자가 카드에서 본다.
 PRIVATE = {
     "메일 주소": re.compile(r"[\w.+-]@[\w-]+\.\w"),
@@ -140,13 +147,14 @@ class Improvements:
         return kind, title, self._public(arguments, "body", BODY_MAX_CHARS)
 
     def _public(self, arguments: dict[str, Any], name: str, limit: int) -> str:
-        """승인 카드에 보이는 그대로 공개해도 되는 글. 고쳐서 내보내지 않고, 안 되면 다시 적게 한다."""
+        """승인 카드에 보이는 그대로 공개해도 되는 글. 이모지에 붙는 글자만 빼고, 안 되면 고치지 않고 다시 적게 한다."""
         text = arguments.get(name)
-        if not isinstance(text, str) or not text.strip():
+        text = text.replace(EMOJI_STYLE, "") if isinstance(text, str) else ""
+        if not text.strip():
             raise ToolError(f"{name} 을 적어 주세요")
         if len(text) > limit:
             raise ToolError(f"{name} 은 {limit:,}자 이하여야 합니다")
-        if text != text.strip() or not text.isprintable():
+        if text != text.strip() or not text.isprintable() or UNSEEN.search(text):
             raise ToolError(f"{name} 은 앞뒤 빈칸, 줄바꿈, 보이지 않는 글자 없이 한 줄로 적으세요")
         found = [what for what, shape in PRIVATE.items() if shape.search(text)]
         if self._redact(text) != text:
@@ -156,7 +164,8 @@ class Improvements:
         return text
 
     async def _check(self, arguments: dict[str, Any]) -> None:
-        self._read(arguments)
+        # 카드와 승인 기록에도 나갈 글이 그대로 남게 한다.
+        _, arguments["title"], arguments["body"] = self._read(arguments)
 
     def _describe(self, arguments: dict[str, Any]) -> str:
         kind, title, _ = self._read(arguments)

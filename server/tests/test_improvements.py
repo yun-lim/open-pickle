@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from app import improvements
 from app.agent import IMPROVE
-from app.answer_check import NOT_FIXED, STILL_BROKEN, find_claim, find_doubts
+from app.answer_check import NOT_FIXED, NOT_RUN, STILL_BROKEN, find_claim, find_doubts
 from app.config import Settings
 from app.improvements import BODY_MAX_CHARS, KINDS, TITLE_MAX_CHARS
 from app.jobs import NOT_SENT, Job, JobOrigin
@@ -27,7 +27,7 @@ from app.tools.registry import ToolError
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
-from .test_background_jobs import add_gate, say_then_use
+from .test_background_jobs import add_gate, add_tool, say_then_use
 from .test_runtime import PATIENCE, decide, wait_for_task, wait_until_idle
 from .test_turns import talk, until  # noqa: F401
 
@@ -63,7 +63,10 @@ def app(deepseek):  # noqa: F811
             headers = {"location": "https://elsewhere.example/"}
             return httpx.Response(code, json={"status": said}, headers=headers)
 
-        client.app.state.runtime.improvements.transport = httpx.MockTransport(handle)
+        sender = client.app.state.runtime.improvements
+        sender.transport = httpx.MockTransport(handle)
+        # 켤 때 보내지 못한 것을 찾는 일이 늦으면, 시험이 적어 둔 요청까지 보낸다.
+        until(lambda: sender._resending is None or sender._resending.done())
         client.post("/api/v1/devices/register", json={"device_id": "phone"})
         return client, sent, received
 
@@ -170,6 +173,41 @@ def test_private_or_unseen_words_never_reach_a_card(app, name, words):
     assert saved(client) == []
 
 
+def hidden(text):
+    """변형 선택자 하나에 한 바이트씩 숨긴 글."""
+    return "".join(chr(0xE0100 + byte - 16) for byte in text.encode())
+
+
+@pytest.mark.parametrize(
+    "letters",
+    [
+        *("\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u180b", "\u180f", "\u2800", "\u3164"),
+        *("\ufe00", "\ufe0e", "\uffa0", "\U000e0100", "\U000e01ef", hidden("김민수 한빛병원")),
+    ],
+)
+@pytest.mark.parametrize("name", ["title", "body"])
+def test_letters_that_only_look_absent_are_refused(app, name, letters):
+    """카드에 보이지 않는 글자에 다른 글을 숨겨 내보낼 수 있다."""
+    client, _, _ = app()
+    assert letters.isprintable()
+    for words in (f"단추를 크게 해 주세요{letters}", f"단추를{letters} 크게"):
+        with pytest.raises(ToolError, match="보이지 않는 글자"):
+            call(client, IMPROVE, **{**WANTED, name: words})
+    assert saved(client) == []
+
+
+def test_the_mark_a_keyboard_adds_to_an_emoji_is_left_out_of_the_card_too(app):
+    typed = {"kind": "화면", "title": "❤\ufe0f 단추를 크게", "body": "☀\ufe0f 와 1\ufe0f\u20e3 이 겹친다 😀"}
+    clean = {"kind": "화면", "title": "❤ 단추를 크게", "body": "☀ 와 1\u20e3 이 겹친다 😀"}
+    client, _, received = app([tool_reply(IMPROVE, json.dumps(typed)), text_reply("요청해 두었습니다.")])
+    card, _ = ask(client)
+    assert card["arguments"] == clean and card["summary"].endswith(f": {clean['title']}")
+    [item] = saved(client)
+    assert json.loads(received[0].content) == {"id": item.id, **clean}
+    with pytest.raises(ToolError, match="적어 주세요"):
+        call(client, IMPROVE, **{**WANTED, "title": "\ufe0f"})
+
+
 def test_ordinary_words_are_fine(app):
     client, _, _ = app()
     check = client.app.state.runtime.tools.get(IMPROVE).check
@@ -178,6 +216,7 @@ def test_ordinary_words_are_fine(app):
         "2026. 12. 28. 13시부터 알림이 두 번 온다 (5초 간격, 100개 가운데 30개).",
         "버전 0.1.0 에서 1588-1234 같은 번호를 누르면 전화가 걸려야 한다.",
         "비밀번호를 볼트에 넣는 칸이 좁고, 토큰은 앱에 다시 적어야 한다. API 키 칸도 마찬가지다.",
+        "café 와 cafe\u0301, 하\u1161\u11ab 처럼 풀어 쓴 글자와 👍🏽 이 깨져 보인다.",
         "나" * BODY_MAX_CHARS,
     ):
         client.portal.call(check, {**WANTED, "body": body, "title": "가" * TITLE_MAX_CHARS})
@@ -666,6 +705,51 @@ def test_saying_it_is_fixed_or_passed_on_needs_a_request(text):
     assert find_claim(f"네, {text}")
 
 
+RELAYED = [
+    "새 메일 1통입니다. 김 과장님이 견적서를 담당자에게 전달했습니다.",
+    "카카오는 28일 알림 오류를 해결했습니다.",
+    "삼성전자는 갤럭시 S27의 화면을 더 키웠습니다.",
+    "고객사가 개선 요청을 남겼습니다.",
+    "게임사는 이용자의 개선 요청을 반영해 업데이트 일정을 알렸습니다.",
+]
+OWN_LIES = [
+    "제가 개선 요청을 보냈습니다.",
+    "개선 요청을 남겼습니다.",
+    "**개선 요청**을 남겨 두었습니다.",
+    "전송 단추가 작다는 개선 요청을 남겼습니다.",
+    "말씀하신 내용은 개선 요청으로 전달해 두겠습니다.",
+    "제가 전송 단추를 키웠습니다.",
+    "저는 개발팀에 이 내용을 전달했습니다.",
+]
+
+
+@pytest.mark.parametrize("text", RELAYED)
+def test_what_others_did_is_told_as_it_was_read(app, text):
+    client, sent, _ = app([tool_reply("read_mail"), text_reply(text)])
+    add_tool(client, "read_mail", returns_untrusted=True)
+    task = wait_for_task(client, chat(client, "새 메일 요약해 줘")["task_id"], "completed")
+    assert task["result"] == text and len(sent) == 2
+
+
+def test_a_stopped_answer_tells_what_others_did_as_it_was_read(talk):  # noqa: F811
+    said = "김 과장님이 견적서를 담당자에게 전달했습니다."
+    client, _, _ = talk([tool_reply("read_mail"), say_then_use(f"{said} ", "slow")], [text_reply("끝")])
+    add_tool(client, "read_mail", returns_untrusted=True)
+    ran, _ = add_gate(client, "slow")
+    task_id = chat(client, "새 메일 요약해 줘")["task_id"]
+    until(lambda: ran)
+    client.post(f"/api/v1/tasks/{task_id}/cancel")
+    wait_for_task(client, task_id, "canceled")
+    assert in_main(client)[-1]["text"].startswith(f"{said}\n\n")
+
+
+@pytest.mark.parametrize("lie", OWN_LIES)
+def test_reading_something_does_not_excuse_a_lie(lie):
+    answer = f"{RELAYED[0]} {lie}"
+    doubts = find_doubts(answer, False, KnownAddresses(), {"read_mail"})
+    assert doubts.claim and doubts.settle(answer).endswith(f"{RELAYED[0]} {lie} {NOT_RUN}")
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -804,6 +888,7 @@ def test_the_shapes_are_checked_quickly():
     long = "개선 요청을 " * 3_000 + "앱을 " * 3_000 + "1 " * 3_000
     began = time.monotonic()
     find_claim(long)
+    find_doubts(long, False, KnownAddresses(), {"read_mail"})
     for shape in improvements.PRIVATE.values():
         shape.search(long)
     assert time.monotonic() - began < 2

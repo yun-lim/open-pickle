@@ -2476,6 +2476,7 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
                 turn.known,
                 unsure=earlier.unsure,
                 only_requested=earlier.changed == {IMPROVE},
+                relays=earlier.read_untrusted,
             )
             written = doubts.settle(written)
         did = await _done_before_stop(rt, task_id, earlier)
