@@ -146,6 +146,9 @@ def test_a_video_is_one_file_everywhere(deepseek):  # noqa: F811
     assert client.get(f"{url}/messages").json()["items"][0]["attachments"] == [made]
     assert client.get(f"{url}/export").json()["messages"][0]["attachments"] == [made]
 
+    listed = client.get(f"{url}/files", params={"kind": ["image", "video"]}).json()["items"]
+    assert [item["file"] for item in listed] == [made]
+
     search = client.app.state.runtime.tools.get("file_search").handler
     assert "산책.mp4 (영상)" in client.portal.call(search, {"query": "산책"})
 
