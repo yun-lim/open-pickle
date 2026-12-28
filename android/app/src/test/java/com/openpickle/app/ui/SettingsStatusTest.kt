@@ -5,6 +5,8 @@ import com.openpickle.app.data.ConnectorState
 import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
+import com.openpickle.app.data.RuleItem
+import com.openpickle.app.data.RuleListState
 import com.openpickle.app.data.ScheduleListState
 import com.openpickle.app.data.RuntimeApiClient.JobDto
 import com.openpickle.app.data.VaultListState
@@ -38,6 +40,15 @@ class SettingsStatusTest {
         assertEquals("모두 끝남", jobs("completed", "failed", "canceled"))
         assertEquals("3개 남음", jobs("queued", "running", "waiting_approval", "completed"))
         assertEquals(null, JobListState.Unavailable.statusText())
+    }
+
+    @Test
+    fun `규칙은 켜 둔 것만 센다`() {
+        fun rules(vararg on: Boolean) = RuleListState.Available(on.mapIndexed { index, it -> RuleItem("r$index", "규칙", enabled = it) }).statusText()
+        assertEquals("1개", rules(true, false))
+        assertEquals("모두 꺼짐", rules(false))
+        assertEquals("없음", rules())
+        assertEquals(null, RuleListState.Unsupported.statusText())
     }
 
     @Test
