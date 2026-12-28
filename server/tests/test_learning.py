@@ -1,6 +1,7 @@
 """연결한 구글의 일정과 메일에서 알아 둘 것을 찾아 기억하기. 일정과 메일, 사람은 모두 지어낸 것이다."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs
@@ -15,6 +16,7 @@ from app.jobs import JOB_RECORD
 from app.learning import HOW_TO_DROP, NOTHING_FOUND, OFFER, PICK_PROMPT, count_letters
 from app.main import _offer_learning
 from app.router import build_default_router
+from app.router.line import Work, working_on
 from app.store import MAIN_CONVERSATION_ID as MAIN
 from app.tools.google_mail import Received
 from app.tools.memory import DISPLAY_ZONE, GUESSED
@@ -413,6 +415,31 @@ def test_nothing_is_kept_when_the_model_or_google_fails(pickle, google):
     wait_for_job(client, "failed", 2)
     assert memories(client) == []
     assert str(messages(client, MAIN, "assistant")).count("맡기신 일을 끝내지 못했습니다") == 2
+
+
+def test_it_reads_and_keeps_only_so_much_and_gives_way_to_chat(pickle, google, monkeypatch):
+    monkeypatch.setattr("app.learning.MAX_LETTERS", 6)
+    monkeypatch.setattr("app.learning.MAX_FACTS", 1)
+    for shop in ("별빛극장", "달빛서점", "햇빛문구", "바람책방"):
+        google.write(f"{shop} <pay@{len(google.mail)}.example>", "결제 영수증", 31, 1)
+    client, sent = pickle(*GO, picks=[[{"n": 1, "name": "별빛극장"}, {"n": 2, "name": "달빛서점"}]])
+    learner, works = client.app.state.runtime.learner, []
+    ask = learner._ask
+    monkeypatch.setattr(learner, "_ask", lambda request: works.append(working_on.get()) or ask(request))
+    google.requests.clear()
+    assert "메일 6통의 제목" in learn(client, "내 메일 보고 기억해 줘")
+    assert len([r for r in google.sent("GET") if "/messages/" in r.url.path]) == 6
+    assert len(memories(client)) == 1 and "햇빛문구" in listed(sent)[0] and "바람책방" not in listed(sent)[0]
+    assert works == [Work.JOB]
+
+
+def test_it_stops_when_reading_takes_too_long(pickle, google, monkeypatch):
+    monkeypatch.setattr("app.learning.READ_SECONDS", 0.05)
+    client, sent = pickle(*GO)
+    monkeypatch.setattr(client.app.state.runtime.learner._mail, "recent", lambda *_: asyncio.sleep(30))
+    wait_for_task(client, chat(client, YES)["task_id"], "completed")
+    (job,) = wait_for_job(client, "failed")
+    assert "제때 끝나지 않아 아무것도 기억하지 않았습니다" in job["error"] and listed(sent) == []
 
 
 def test_it_can_be_tried_again_after_a_failure(pickle, google):
