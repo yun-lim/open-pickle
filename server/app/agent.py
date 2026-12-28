@@ -878,6 +878,7 @@ async def run_agent(
                         outcome,
                         content=redact(outcome.content),
                         target=target_of(registry.get(call.name), call.arguments),
+                        arguments=call.arguments,
                     )
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)

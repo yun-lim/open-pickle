@@ -813,6 +813,67 @@ def test_adding_a_guest_keeps_the_others(connected, google, with_guest):
     assert "이미 초대한" in refused(connected, "calendar_update_event", **change)
 
 
+def test_an_old_note_is_not_shown_to_a_new_guest_without_asking(connected, google):
+    """'지수에게는 아직 말 안 함' 이 적힌 일정에 지수를 초대하면 그 메모가 지수에게 보인다."""
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    event_id = google.add("회의", *times, description="지수에게는 아직 말 안 함")
+    change = {"event_id": event_id, "title": "회의", "attendees": [JISU]}
+    google.friends = {"jisu@example.com"}
+    reason = refused(connected, "calendar_update_event", **change)
+    assert "상대에게도 보입니다" in reason and "말 안 함" not in reason
+    shown = card(connected, "calendar_update_event", **change, share_description=True).summary
+    assert shown.splitlines() == [
+        "일정 수정 · 회의",
+        "참석자에게 보이는 설명: 지수에게는 아직 말 안 함",
+        "참석자 1명에게 메일이 나감: 지수 <jisu@example.com>",
+    ]
+    cleared = card(connected, "calendar_update_event", **change, description="").summary
+    assert "없어지는 설명: 지수에게는 아직 말 안 함\n참석자에게 보이는 설명: 없음" in cleared
+    longer = card(connected, "calendar_update_event", **change, description="지수에게는 아직 말 안 함. 3층").summary
+    assert "없어지는 설명" not in longer and "보이는 설명: 지수에게는 아직 말 안 함. 3층" in longer
+    run(connected, "calendar_update_event", **change, description="")
+    assert google.events[ACCOUNT][event_id]["description"] == ""
+
+
+def test_a_note_for_guests_is_shown_on_the_card(connected, google, with_guest):
+    line = "참석자에게 보이는 설명: 자료를 가져와 주세요"
+    note = {"description": "자료를 가져와 주세요"}
+    assert line in card(connected, "calendar_update_event", **with_guest, **note).summary
+    assert line in card(connected, "calendar_create_event", **MEETING, attendees=[JISU], **note).summary
+    long = card(connected, "calendar_update_event", **with_guest, description="가" * 900).summary
+    assert "가… (모두 900자)" in long
+    # 시간만 옮기거나 아무도 남지 않으면 새로 보이는 것이 없다.
+    google.events[ACCOUNT][with_guest["event_id"]]["description"] = "메모"
+    for change in ({"start": "2027-01-19T15:00"}, {"remove_attendees": [JISU], **note}):
+        assert "보이는 설명" not in card(connected, "calendar_update_event", **with_guest, **change).summary
+
+
+def test_one_guest_is_removed_and_the_others_stay(connected, google, with_guest):
+    """'지수는 빼 줘'"""
+    run(connected, "calendar_update_event", **with_guest, attendees=["minsu@example.com"])
+    google.mailed.clear()
+    change = {**with_guest, "remove_attendees": [JISU]}
+    shown = card(connected, "calendar_update_event", **change)
+    assert shown.risk == "high" and shown.summary.splitlines() == [
+        "일정 수정 · 회의",
+        "참석자 2명에게 메일이 나감: 지수 <jisu@example.com> (초대 취소), minsu@example.com",
+    ]
+    quiet = card(connected, "calendar_update_event", **change, notify_guests=False)
+    assert "메일이 나가지 않음: 지수 <jisu@example.com> (초대 취소)" in quiet.summary
+    assert run(connected, "calendar_update_event", **change)["attendees"] == ["minsu@example.com"]
+    saved = google.events[ACCOUNT][with_guest["event_id"]]["attendees"]
+    assert [a["email"] for a in saved] == [ACCOUNT, "minsu@example.com"]
+    assert "지금 참석자: minsu@example.com" in refused(connected, "calendar_update_event", **change)
+
+
+def test_a_guest_can_be_swapped_for_another(connected, google, with_guest):
+    change = {**with_guest, "remove_attendees": [JISU], "attendees": ["민수 <minsu@example.com>"]}
+    assert card(connected, "calendar_update_event", **change).summary.endswith(
+        "지수 <jisu@example.com> (초대 취소), 민수 <minsu@example.com> (주고받은 적 없는 주소) (새로 초대)"
+    )
+    assert run(connected, "calendar_update_event", **change)["attendees"] == ["민수 <minsu@example.com>"]
+
+
 @pytest.mark.parametrize(
     ("name", "change"),
     [
@@ -863,6 +924,24 @@ def test_chat_always_asks_before_inviting(deepseek, google):  # noqa: F811
     decide(client, approval["id"], "approve")
     wait_for_task(client, accepted["task_id"], "completed")
     assert google.mailed == [["jisu@example.com"]]
+
+
+def test_a_question_answered_by_the_model_is_not_a_failure_on_the_receipt(deepseek, google):  # noqa: F811
+    """보여도 되는지 묻느라 멈춘 것은, 모자란 인자만 더해 다시 해서 됐으면 하지 못한 일이 아니다."""
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    event_id = google.add("회의", *times, description="자료는 3쪽부터")
+    first = {"event_id": event_id, "title": "회의", "attendees": [JISU]}
+    calls = [first, {**first, "share_description": True}]
+    replies = [tool_reply("calendar_update_event", json.dumps(c, ensure_ascii=False)) for c in calls]
+    client, sent = deepseek([*replies, text_reply("초대했습니다")], **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    accepted = chat(client, "회의에 지수 초대해 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    assert "상대에게도 보입니다" in json.dumps(sent[-1], ensure_ascii=False)
+    decide(client, task["approval_id"], "approve")
+    result = wait_for_task(client, accepted["task_id"], "completed")["result"]
+    assert "✅ 캘린더 일정 수정: 승인 후 실행됨" in result and "⚠️" not in result
 
 
 def test_a_guest_added_while_waiting_is_mailed_only_after_a_new_card(deepseek, google, with_guest):  # noqa: F811

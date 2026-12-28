@@ -234,6 +234,7 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐으면 뺀다. 바꾸는 툴은 다른 것이 됐다고
     실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
     승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
+    실패한 인자를 그대로 두고 모자란 것만 더해 다시 했으면 같은 일이다.
     """
     last_ok = {
         (o.name, o.target): n
@@ -242,6 +243,8 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     }
 
     def made_up_for(n: int, o: ToolOutcome) -> bool:
+        if any(d.ok and d.name == o.name and _completes(o, d) for d in outcomes[n + 1 :]):
+            return True
         done = last_ok.get((o.name, o.target))
         return done is not None and (o.target is None or done > n)
 
@@ -251,6 +254,18 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
         if not (o.ok or o.approval_id)
         and (o.denied or o.changed or not made_up_for(n, o))
     ]
+
+
+def _completes(failed: ToolOutcome, done: ToolOutcome) -> bool:
+    """실패한 부탁의 인자가 모두 같은 값으로 들어 있는지. false 는 적지 않은 것과 같다."""
+    try:
+        before, after = json.loads(failed.arguments), json.loads(done.arguments)
+    except ValueError:
+        return False
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    asked = {name: value for name, value in before.items() if value is not False}
+    return bool(asked) and all(name in after and after[name] == asked[name] for name in asked)
 
 
 def _why_not(outcome: ToolOutcome) -> str:
