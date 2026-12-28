@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from app.agent import ANSWER_ONLY, CREATE_FILE, MUST_ACT_STEPS
+from app.agent import ANSWER_ONLY, CREATE_FILE, CREATE_IMAGE, MUST_ACT_STEPS
 from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
@@ -947,6 +947,7 @@ def test_a_remark_during_the_review_does_not_bring_the_false_claim_back(deepseek
     )
     assert ask(client)[0] == HONEST
 
+
 FILE_LIE = "이번 주 저녁 식단표 PDF를 만들었어요.\n\n- **월**: 두부조림"
 FILE = json.dumps({"name": "식단표.md", "content": "| 요일 | 메뉴 |\n|---|---|\n| 월 | 두부조림 |"})
 ENDINGS = ["{}었어요", "{}었습니다", "{}어 뒀어요", "{}어 두었습니다", "{}어 놨어요", "{}어 드렸어요", "{}었고"]
@@ -971,6 +972,7 @@ def endings(*verbs):
         ("PDF는 {}.", ("만들",)),
         ("아래에 {}.", ("첨부하",)),
         ("비교표를 {}.", ("첨부하",)),
+        ("그림 파일을 만들어 {}.", ("첨부하", "붙이")),
         ("아까 말한 일정을 PDF로 {}.", ("만들",)),
         ("아까 만든 PDF를 고쳐 새로 {}.", ("만들",)),
     ],
@@ -1141,6 +1143,19 @@ def test_a_file_left_to_a_job_is_not_doubted(assistant):  # noqa: F811
     said = "비교표 PDF는 뒤에서 만들고 있어요. 자료는 문서로 정리해 뒀어요."
     client, sent, _ = assistant([START, text_reply(said)], [text_reply("끝")])
     assert ask(client, "비교해서 PDF로 만들어 줘")[0] == said and len(sent) == 2
+
+
+def test_a_picture_that_will_come_later_is_not_doubted(deepseek):  # noqa: F811
+    said = "고양이 그림 파일을 만들었어요. 다 되면 여기에 붙습니다."
+    client, sent = deepseek([tool_reply(CREATE_IMAGE), text_reply(said)])
+
+    async def draw(arguments):
+        return "맡겼습니다"
+
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec(CREATE_IMAGE, "그림", {"type": "object"}), RiskLevel.LOW, draw, changes=True)
+    )
+    assert ask(client, "고양이 그림 그려 줘")[0] == said and len(sent) == 2
 
 
 def test_a_file_that_was_never_made_is_not_a_fact_later():

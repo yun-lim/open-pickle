@@ -94,6 +94,7 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+CREATE_IMAGE = "create_image"
 # 앞에서 만든 파일이 있었는지 알 수 있는 툴
 FILE_RECORDS = frozenset(
     ("memory_search", "file_search", "read_file", "list_background_jobs", "my_record")
@@ -245,6 +246,14 @@ def _text_of(content: str | list[dict[str, Any]]) -> str:
     return "\n".join(part.get("text", "") for part in content)
 
 
+def _only_these(tool: Tool, arguments: dict[str, Any], pictures: Collection[str]) -> bool:
+    """사용자가 말한 그림(pictures)이 있고, 툴이 내보낼 사진이 그 밖에 없는지."""
+    if tool.pictures_argument is None or not pictures:
+        return False
+    sent = arguments.get(tool.pictures_argument) or []
+    return isinstance(sent, list) and all(file_id in pictures for file_id in sent)
+
+
 async def _run_tool(
     registry: ToolRegistry,
     gate: ApprovalGate,
@@ -252,6 +261,7 @@ async def _run_tool(
     call: ToolCall,
     read_untrusted: bool,
     asked: str,
+    pictures: Collection[str],
     known: KnownAddresses,
     denied: dict[str, ToolOutcome],
     on_start: Callable[[Tool, dict[str, Any]], Awaitable[None]],
@@ -295,7 +305,8 @@ async def _run_tool(
                 "읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다. "
                 "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
             )
-        if made_up or (tool.confirm_after_untrusted and not said_by_user(tool, arguments, asked)):
+        told = _only_these(tool, arguments, pictures) or said_by_user(tool, arguments, asked)
+        if made_up or (tool.confirm_after_untrusted and not told):
             risk = raise_risk(risk, RiskLevel.MEDIUM)
     if needs_approval(risk, gate.auto_approve_max_risk):
         if call.name in denied:
@@ -401,6 +412,7 @@ async def run_agent(
     context: str = "",
     read_untrusted: bool = False,
     asked: str = "",
+    pictures: Collection[str] = (),
     known: KnownAddresses | None = None,
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
@@ -411,8 +423,9 @@ async def run_agent(
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
     context 는 시스템 프롬프트 뒤에 붙일 지금 시각, 기억, 지난 대화 요약이다. read_untrusted 는 history 에 외부 글을 읽은
-    툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. 외부 글을 읽은 뒤에는
-    known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
+    툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. pictures 는
+    이번에 붙인 사진과 바로 앞의 그림의 id 이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 비운다. 외부 글을
+    읽은 뒤에는 known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
     answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. made_before 는 앞의 답에 붙은 파일이 있는지이다.
     resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때, 끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
 
@@ -491,8 +504,8 @@ async def run_agent(
         await on_start(tool, arguments)
 
     def made_file() -> bool:
-        """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지."""
-        return not changed.isdisjoint((CREATE_FILE, START_JOB))
+        """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림도 뒤에서 만들어 나중에 붙는다."""
+        return not changed.isdisjoint((CREATE_FILE, START_JOB, CREATE_IMAGE))
 
     def doubts_about(answer: str) -> Doubts:
         files = Files(
@@ -744,6 +757,7 @@ async def run_agent(
                             call,
                             read_untrusted,
                             asked,
+                            pictures,
                             known,
                             denied,
                             starting,
@@ -751,7 +765,8 @@ async def run_agent(
                             used_before,
                         )
                         running = False
-                    read_untrusted = read_untrusted or registry.returns_untrusted(call.name)
+                    if registry.returns_untrusted(call.name):
+                        read_untrusted, pictures = True, ()
                     outcome = replace(
                         outcome,
                         content=redact(outcome.content),
@@ -765,7 +780,7 @@ async def run_agent(
                         looked.add(call.name)
                     if outcome.ok:
                         done.append(registry.title(call.name))
-                        if call.name in (CREATE_FILE, START_JOB):
+                        if call.name in (CREATE_FILE, START_JOB, CREATE_IMAGE):
                             file.over()
                         if call.name == CREATE_FILE and CREATE_FILE not in changed:
                             leave_time(clock, ANSWER_SECONDS)
