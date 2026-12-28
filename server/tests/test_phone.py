@@ -63,7 +63,7 @@ def test_only_what_the_phone_found_reaches_the_model_and_it_is_not_kept(deepseek
 
     runtime = client.app.state.runtime
     conversation = accepted["conversation_id"]
-    chat(client, "고마워", conversation)
+    wait_for_task(client, chat(client, "고마워", conversation)["task_id"], "completed")
     messages = client.get("/api/v1/chat/messages", params={"conversation_id": conversation}).json()["items"]
     record = next(m["text"] for m in messages if m["role"] == "tool")
     assert record.startswith(f"{CONTACTS}: 찾아봤습니다")
@@ -167,13 +167,12 @@ def test_the_days_are_read_like_the_google_calendar(deepseek):  # noqa: F811
 def test_work_done_without_the_user_does_not_look_at_the_phone(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("했습니다")])
     runtime = client.app.state.runtime
-    with client.websocket_connect(**NEW_APP) as ws:
+    with client.websocket_connect(**NEW_APP):
         body = {"title": "안부", "prompt": "김대리 번호 알려 줘", "schedule_type": "daily", "daily_time": "07:00"}
         schedule = client.post("/api/v1/schedules", json=body).json()
         run = client.post(f"/api/v1/schedules/{schedule['id']}/run").json()
         wait_for_task(client, run["task_id"], "completed")
-        chat(client)
-        receive_until(ws, "chat.completed")
+        wait_for_task(client, chat(client)["task_id"], "completed")
     assert not offered(sent[0]).keys() & {*PHONE_TOOLS}
     assert offered(sent[-1]).keys() >= {*PHONE_TOOLS}
     job = Job("task_1", "조사", "조사해 줘", JobOrigin("conv_1", "msg_1", KnownAddresses()))

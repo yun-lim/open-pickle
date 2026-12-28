@@ -29,6 +29,9 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.NotificationSettingsStore
+import com.openpickle.app.data.PhoneLookups
+import com.openpickle.app.data.PhonePermission
+import com.openpickle.app.data.PhoneSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
@@ -89,6 +92,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 연락처나 캘린더를 처음 찾을 때와 설정에서 켤 때 묻는다. */
+    private val askPhone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        PhonePermission.answered(granted, PhoneSettingsStore(this))
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         readNotice(intent)
@@ -111,6 +119,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         started = true
+        PhonePermission.show = { askPhone.launch(it) }
         updateChatVisible()
         if (notificationSettings.enabled) NotificationService.update(this)
     }
@@ -125,6 +134,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         started = false
+        PhonePermission.show = null
         updateChatVisible()
         super.onStop()
     }
@@ -222,7 +232,7 @@ class MainActivity : ComponentActivity() {
                     // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
                     key(active) {
                         val apiClient = remember {
-                            RuntimeApiClient(baseUrl = active.runtimeUrl, apiToken = active.apiToken)
+                            RuntimeApiClient(active.runtimeUrl, active.apiToken, PhoneLookups(applicationContext))
                         }
                         ChatScreen(
                             apiClient = apiClient,

@@ -112,7 +112,9 @@ class PhoneLookups:
 
     def fit(self, tools: ToolRegistry) -> ToolRegistry:
         """지금 앱에 맞춘 레지스트리. 폰의 일정은 이미 볼 수 있을 때만 늘 함께 보게 한다. 아니면 일정을 물을 때마다 권한을 묻게 된다."""
-        tools = tools.without(*self.unseen())
+        # 뺄 것이 없으면 그대로 준다. 답하는 도중에 등록한 툴도 쓸 수 있어야 한다.
+        if unseen := self.unseen():
+            tools = tools.without(*unseen)
         calendar = tools.get(CALENDAR)
         if calendar is None or (self._app or {}).get("calendar") != "on":
             return tools
