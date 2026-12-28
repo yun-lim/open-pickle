@@ -103,9 +103,9 @@ EDITED_INSIDE = (
     "하나씩 옮기거나 Google 캘린더 앱에서 옮겨야 합니다"
 )
 GUESTS_WILL_SEE = (
-    "이 일정에는 설명이 적혀 있고, 초대하면 상대에게도 보입니다. calendar_list_events 의 description 을 보세요. 사용자의 메모거나 상대가 "
-    "보면 곤란할 수 있으면 툴을 부르지 말고, 그대로 보일지 지울지 사용자에게 먼저 물어보세요. 묻지 않고 지우면 사용자의 메모가 "
-    "사라집니다. 보여도 되면 share_description=true, 바꾸거나 지우기로 했으면 description 에 새 글이나 빈 글을 적으세요"
+    "이 일정에는 설명이 적혀 있고, 초대하면 상대에게도 보입니다. calendar_list_events 의 description 이 상대가 보아도 되는 안내면 "
+    "share_description=true 를 적어 다시 부르세요. 사용자의 메모거나 상대가 보면 곤란할 수 있으면 지금 초대하지 말고, 그대로 보일지 "
+    "지울지 사용자에게 물은 뒤 답을 기다리세요. 사용자가 시키지 않았는데 지우지 마세요"
 )
 GUESTS_MAY_SEE = (
     "따로 고친 회차에 적힌 설명도 상대에게 보일 수 있습니다: {}. 그대로 보여도 되는지 사용자에게 먼저 물어보세요. 보여도 되면 "
@@ -1595,7 +1595,7 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
                 "share_description": {
                     "type": "boolean",
                     "description": "초대할 일정에 이미 적힌 설명을 상대에게 그대로 보여도 되는지 확인했을 때만 true. 사적인 메모면 "
-                    "사용자에게 먼저 묻는다",
+                    "지우지 말고 사용자에게 먼저 묻는다",
                 },
             },
             ["event_id", "title"],
