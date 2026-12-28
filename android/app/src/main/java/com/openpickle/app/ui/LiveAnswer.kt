@@ -45,9 +45,9 @@ internal fun startLive(bubbles: List<ChatBubble>, sent: String, since: Long, tas
 internal fun cancelLive(bubbles: List<ChatBubble>, sent: String): List<ChatBubble> =
     bubbles.filterNot { it.id == "live-$sent" && it.taskId == null }
 
-/** 접수된 글의 말풍선을 [taskId] 와 잇는다. 응답보다 이벤트가 먼저 와서 이미 이어졌거나 끝났으면([ended]) 하나만 남긴다. */
+/** 접수된 글의 말풍선을 [taskId] 와 잇는다. 이미 이어졌거나 끝났거나([ended]) 하던 답에 합쳐졌으면 기다리던 것을 없앤다. */
 internal fun bindLive(bubbles: List<ChatBubble>, sent: String, taskId: String, since: Long, ended: Boolean): List<ChatBubble> {
-    if (ended || bubbles.any { it.answers(taskId) }) return cancelLive(bubbles, sent)
+    if (ended || bubbles.any { it.taskId == taskId && (!it.fromUser || it.answeredBy != null) }) return cancelLive(bubbles, sent)
     val held = bubbles.firstOrNull { it.id == "live-$sent" && it.taskId == null }
         ?: return startLive(bubbles, taskId, since, taskId)
     return bubbles.map { if (it === held) it.copy(taskId = taskId) else it }
@@ -79,6 +79,10 @@ internal fun updateLive(
 internal fun dropLive(bubbles: List<ChatBubble>, taskId: String): List<ChatBubble> =
     bubbles.filterNot { it.answers(taskId) && it.waiting }.map { if (it.answers(taskId)) it.copy(live = null) else it }
 
+/** 하던 답([answer])이 [taskId] 의 말까지 함께 답한다. 그 말의 말풍선은 쓰던 글까지 없애고, 말에 어느 답인지 남긴다. */
+internal fun mergeLive(bubbles: List<ChatBubble>, taskId: String, messageId: String, answer: String): List<ChatBubble> =
+    bubbles.filterNot { it.answers(taskId) }.map { if (it.id == messageId) it.copy(taskId = taskId, answeredBy = answer) else it }
+
 /** 하지 않고 멈춘 태스크. 말풍선을 [at] 의 자리에 남기고 까닭을 보인다. */
 internal fun stopLive(bubbles: List<ChatBubble>, taskId: String, at: Instant): List<ChatBubble> =
     stopWriting(bubbles, at, taskId).map {
@@ -103,9 +107,9 @@ internal fun takeOver(bubbles: List<ChatBubble>, messageId: String, taskId: Stri
     return bubbles.map { if (it === held) it.copy(id = messageId, slot = it.slot ?: it.id) else it }
 }
 
-/** 서버에 상태를 물어볼 태스크. 준비 중인 것과, 마지막 질문에 아직 답이 없으면 그 질문의 태스크다. */
+/** 서버에 상태를 물어볼 태스크. 준비 중인 것과, 마지막 질문에 아직 답이 없으면 그 질문에 답하는 태스크다. */
 internal fun unansweredTasks(bubbles: List<ChatBubble>): Set<String> {
     val waiting = bubbles.filter { it.live != null && it.live.phase != LivePhase.Stopped }.mapNotNull { it.taskId }
-    val asked = bubbles.lastOrNull { it.fromUser }?.taskId?.takeIf { task -> bubbles.none { it.answers(task) } }
+    val asked = bubbles.lastOrNull { it.fromUser }?.run { answeredBy ?: taskId }?.takeIf { task -> bubbles.none { it.answers(task) } }
     return (waiting + listOfNotNull(asked)).toSet()
 }

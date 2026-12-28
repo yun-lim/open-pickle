@@ -51,15 +51,17 @@ class ReplyCopyTest {
         compose.setContent {
             clipboard = LocalClipboardManager.current
             OpenPickleTheme {
-                BubbleRow(ChatBubble("a", false, "이렇게 왔습니다.\n> 내일 봅시다.\n> 열 시입니다.\n답을 보낼까요?"))
+                BubbleRow(
+                    ChatBubble("a", false, "이렇게 왔습니다.\n> 내일 봅시다.\n> 열 시입니다.\n답을 보낼까요?"),
+                    onReply = {},
+                )
             }
         }
-        val from = compose.onNode(hasText("이렇게 왔습니다.")).fetchSemanticsNode().boundsInRoot
-        val to = compose.onNode(hasText("답을 보낼까요?")).fetchSemanticsNode().boundsInRoot
+        val reply = compose.onNode(hasText("이렇게 왔습니다.")).fetchSemanticsNode().boundsInRoot
         compose.onRoot().performMouseInput {
-            moveTo(from.topLeft + Offset(0f, 1f))
+            moveTo(reply.topLeft + Offset(0f, 1f))
             press()
-            moveTo(to.bottomRight - Offset(1f, 1f))
+            moveTo(reply.bottomRight - Offset(1f, 1f))
             release()
         }
         compose.onRoot().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
