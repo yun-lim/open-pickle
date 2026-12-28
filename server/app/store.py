@@ -1317,12 +1317,9 @@ class InMemoryStore:
         tasks = [t for t in self.tasks.values() if t.kind == "background" and t.conversation_id]
         tasks.sort(key=lambda t: t.updated_at, reverse=True)
         tasks.sort(key=lambda t: t.status in ended)
-        told = {
-            (m.task_id, m.conversation_id): m.id
-            for m in sorted(self.messages.values(), key=lambda m: (m.created_at, m.id))
-            if m.role == "assistant"
-        }
-        return [(t, told.get((t.id, t.conversation_id))) for t in tasks[:limit]]
+        said = sorted(self.messages.values(), key=lambda m: (m.created_at, m.id))
+        told = {m.task_id: m.id for m in said if m.role == "assistant"}
+        return [(t, told.get(t.id)) for t in tasks[:limit]]
 
     # --- 승인 ---
 

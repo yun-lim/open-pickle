@@ -1210,11 +1210,9 @@ class PostgresStore:
                 WHERE kind = 'background' AND conversation_id IS NOT NULL
                 ORDER BY ended, updated_at DESC LIMIT $1
             ), told AS (
-                SELECT DISTINCT ON (m.task_id) m.task_id, m.id
-                FROM messages m
-                JOIN jobs ON jobs.id = m.task_id AND jobs.conversation_id = m.conversation_id
-                WHERE m.role = 'assistant'
-                ORDER BY m.task_id, m.created_at DESC, m.id DESC
+                SELECT DISTINCT ON (task_id) task_id, id FROM messages
+                WHERE role = 'assistant' AND task_id IN (SELECT id FROM jobs)
+                ORDER BY task_id, created_at DESC, id DESC
             )
             SELECT jobs.*, told.id AS message_id FROM jobs LEFT JOIN told ON told.task_id = jobs.id
             ORDER BY ended, updated_at DESC
