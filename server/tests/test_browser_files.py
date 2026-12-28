@@ -449,6 +449,7 @@ async def test_files_come_from_a_browser_in_another_container(desk, shop, big, t
         ("영수증으로 엑셀 파일 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
         ("영수증으로 엑셀 파일 만들어 줘", "영수증을 정리한 엑셀 파일을 붙였습니다.", NOT_MADE),
         ("영수증 받아서 보내 줘", "영수증 PDF를 받아 보내 드렸습니다.", ""),
+        ("영수증 받아서 김대리에게 메일로 보내 줘", "영수증을 보냈습니다.", NOT_RUN),
     ],
 )
 def test_a_download_is_no_ground_for_other_claims(deepseek, shop, asked, answer, mark):  # noqa: F811

@@ -72,7 +72,7 @@ _ASKED_PHOTO_SENT = re.compile(
     r"|(?<![^\s,.])(?:[가-힣]*[서고며]|지금|방금|바로|(?:요청|부탁|말씀)하신(?:\s*대로)?)\s+(?=캡처|찍|파일))"
     r"(?:(?:캡처해서?|찍어서?|파일(?:을|로|도)?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,4}" + _SENT
 )
-# 부탁에서 사진이 이 답이 아닌 데로 가는지 볼 때 쓴다(photo_goes_elsewhere).
+# 부탁에서 사진이나 내려받은 파일이 이 답이 아닌 데로 가는지 볼 때 쓴다(goes_elsewhere).
 _MAIL_ADDRESS = re.compile(r"\w@[\w-]{1,64}\.\w")
 _TO_ME = re.compile(r"(?<![가-힣])[나저](?:에게|한테)")
 # "지메일에 들어가서", "화면에 나온 표" 의 '에' 는 보낼 곳이 아니다.
@@ -84,9 +84,17 @@ _ASKED_TO_PUT = re.compile(
     r"|(?:전송|전달|공유|저장|기억|기록|등록|추가)(?:을|를|도)?\s?(?:해|하|좀|부탁)"
 )
 _PHOTO_WORD = re.compile(r"화면|페이지|캡처|캡쳐|사진|스크린|샷|이미지|찍")
-_ABOUT_PHOTO = re.compile(
+# 내려받은 파일을 부르는 말
+_FILE_NAME = (
+    r"(?:파일|문서|서류|자료|양식|PDF|피디에프|엑셀|한글|워드|영수증|신청서|계약서|명세서|증명서|확인서|고지서|안내문|공고문?|"
+    r"내역서?)"
+)
+_FILE_WORD = re.compile(rf"{_FILE_NAME}|받아|받은|다운", re.IGNORECASE)
+_ABOUT_IT = re.compile(
     r"(?:파일|그림|그거|이거|거|것|그것|이것|전체|전부|하나|장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|한|좀|바로|빨리|지금|"
-    r"다시|다|꼭|길게|크게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)",
+    r"다시|다|꼭|길게|크게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)"
+    # "영수증 찾아서 보내 줘"
+    r"|[가-힣]+[아어여해와가려겨]서",
     re.IGNORECASE,
 )
 _PHOTO_ATTACHED = re.compile(
@@ -94,9 +102,7 @@ _PHOTO_ATTACHED = re.compile(
     r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
 _FILE_SENT = re.compile(
-    r"(?:파일|문서|서류|자료|양식|PDF|피디에프|엑셀|한글|워드|영수증|신청서|계약서|명세서|증명서|확인서|고지서|안내문|공고문?|"
-    rf"내역서?)(?:\s*(?:파일|문서|PDF|엑셀))?{_HOW}{_SENT}",
-    re.IGNORECASE,
+    rf"{_FILE_NAME}(?:\s*(?:파일|문서|PDF|엑셀))?{_HOW}{_SENT}", re.IGNORECASE
 )
 # 내려받은 파일로는 할 수 없는, 새로 만들었다는 말
 _MAKES = re.compile(r"만들|담|뽑|바꾸|바꿨|바꿔|작성|제작|완성|변환|정리|생성")
@@ -274,8 +280,8 @@ class Doubts:
     pictured: bool = False
     # 그 사진이 부탁받은 파일이기도 하다.
     photo_is_file: bool = False
-    # 부탁이 그 사진을 다른 사람이나 다른 곳으로 보내 달라는 것이다.
-    photo_goes_elsewhere: bool = False
+    # 부탁이 붙인 것을 다른 사람이나 다른 곳으로 보내 달라는 것이다.
+    goes_elsewhere: bool = False
     # 웹사이트에서 내려받아 답에 붙인 파일의 이름
     downloaded: tuple[str, ...] = ()
 
@@ -346,7 +352,7 @@ class Doubts:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
             claims = partial(
-                _claims, is_notice=self.is_notice, photo_goes_elsewhere=self.photo_goes_elsewhere, **attached
+                _claims, is_notice=self.is_notice, goes_elsewhere=self.goes_elsewhere, **attached
             )
             answer = _mark(answer, mark, claims)
         if self.file_claim:
@@ -417,7 +423,7 @@ def find_doubts(
     is_notice: bool = False,
     pictured: bool = False,
     photo_is_file: bool = False,
-    photo_goes_elsewhere: bool = False,
+    goes_elsewhere: bool = False,
     downloaded: tuple[str, ...] = (),
     no_file: bool = False,
 ) -> Doubts:
@@ -425,8 +431,8 @@ def find_doubts(
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을
     답에 붙였는지이고 downloaded 는 내려받아 답에 붙인 파일의 이름이며, 둘 다 무언가를 바꾼 것은 아니다. photo_is_file 이면 그
-    사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이 아닌 것을 만들었다는 말만 본다. photo_goes_elsewhere 이면 사진이 붙어
-    있어도 보냈거나 저장했다는 말이 맞는 말이 아니다.
+    사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이 아닌 것을 만들었다는 말만 본다. goes_elsewhere 이면 붙어 있어도
+    보냈거나 저장했다는 말이 맞는 말이 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     """
     links: dict[str, None] = {}
@@ -437,7 +443,7 @@ def find_doubts(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     attached = {"pictured": pictured, "photo_is_file": photo_is_file, "downloaded": downloaded}
-    claims = partial(_claims, is_notice=is_notice, photo_goes_elsewhere=photo_goes_elsewhere, **attached)
+    claims = partial(_claims, is_notice=is_notice, goes_elsewhere=goes_elsewhere, **attached)
     claims_file = partial(_claims_file, **attached)
     return Doubts(
         "" if changed else _first(_CODE.sub(" ", answer), claims),
@@ -449,7 +455,7 @@ def find_doubts(
         is_notice,
         pictured,
         photo_is_file,
-        photo_goes_elsewhere,
+        goes_elsewhere,
         downloaded,
     )
 
@@ -495,27 +501,30 @@ def needs_more_than_photo(said: str) -> bool:
     return bool(_NOT_A_PHOTO.search(re.sub(r"https?://\S+", " ", said)))
 
 
-def photo_goes_elsewhere(said: str) -> bool:
-    """찍은 화면을 다른 사람이나 다른 곳으로 보내거나, 다른 것도 보내거나 저장해 달라고 했는지.
+def goes_elsewhere(said: str, pictured: bool = False, downloaded: Collection[str] = ()) -> bool:
+    """답에 붙인 사진이나 내려받은 파일을 다른 사람이나 다른 곳으로 보내거나, 다른 것도 보내거나 저장해 달라고 했는지.
 
-    그때 "네, 보냈습니다" 는 답에 붙인 사진 이야기가 아닐 수 있다. "캡처해서 파일로 보내 줘" 처럼 찍는 말과 보내는 말 사이에
-    아는 말만 있을 때만 이 답으로 달라는 말로 보고, 모르는 말이 있으면 다른 곳이나 다른 것 이야기로 본다.
+    그때 "네, 보냈습니다" 는 답에 붙인 것 이야기가 아닐 수 있다. "캡처해서 파일로 보내 줘", "영수증 찾아서 보내 줘" 처럼 붙인
+    것과 보내는 말 사이에 아는 말만 있을 때만 이 답으로 달라는 말로 보고, 모르는 말이 있으면 다른 곳이나 다른 것 이야기로 본다.
     """
+    attached = [x for x, holds in ((_PHOTO_WORD, pictured), (_FILE_WORD, downloaded)) if holds]
+    if not attached:
+        return False
     said = _SEEN_AT.sub("", _TO_ME.sub("", re.sub(r"https?://\S+", " ", said)))
     if any(x.search(said) for x in (_MAIL_ADDRESS, _TO_PERSON, _TO_CHANNEL)):
         return True
     for sentence in re.split(r"[.!?,\n]", said):
-        about_photo, place = True, False
+        about_it, place = True, False
         words = sentence.split()
         for word, after in zip(words, [*words[1:], ""], strict=False):
             asked = _ASKED_TO_PUT.search(f"{word} {after[:2]}")
-            if _PHOTO_WORD.search(word):
-                about_photo = True
+            if any(x.search(word) for x in attached):
+                about_it = True
             elif asked and asked.start() < len(word):
-                if place or not about_photo:
+                if place or not about_it:
                     return True
-            elif not _ABOUT_PHOTO.fullmatch(word):
-                about_photo = False
+            elif not _ABOUT_IT.fullmatch(word):
+                about_it = False
                 at = _ASKED_PLACE.fullmatch(word)
                 place = place or bool(at and not _NOT_A_PLACE.search(at[1]))
     return False
@@ -588,15 +597,15 @@ def _claims(
     is_notice: bool = False,
     pictured: bool = False,
     photo_is_file: bool = False,
-    photo_goes_elsewhere: bool = False,
+    goes_elsewhere: bool = False,
     downloaded: tuple[str, ...] = (),
 ) -> bool:
     sentence = _words(sentence)
     known = (
         (_NOTICE_SENT, is_notice),
-        (_PHOTO_SENT, pictured and not photo_goes_elsewhere),
-        (_ASKED_PHOTO_SENT, photo_is_file and not photo_goes_elsewhere),
-        (_FILE_SENT, downloaded),
+        (_PHOTO_SENT, pictured and not goes_elsewhere),
+        (_ASKED_PHOTO_SENT, photo_is_file and not goes_elsewhere),
+        (_FILE_SENT, downloaded and not goes_elsewhere),
     )
     for sends, holds in known:
         sent = sends.search(sentence) if holds else None

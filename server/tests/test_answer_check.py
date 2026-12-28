@@ -32,10 +32,10 @@ from app.answer_check import (
     asks_as_file,
     find_claim,
     find_doubts,
+    goes_elsewhere,
     is_ok,
     needs_more_than_photo,
     only_announces,
-    photo_goes_elsewhere,
     with_right_links,
 )
 from app.documents import FORMATS
@@ -268,11 +268,37 @@ def test_words_a_page_photo_cannot_answer(said, needs):
     ],
 )
 def test_where_the_photo_was_asked_to_go(said, elsewhere):
-    assert photo_goes_elsewhere(said) is elsewhere
+    assert goes_elsewhere(said, pictured=True) is elsewhere and not goes_elsewhere(said)
     sent = "화면 사진을 보냈습니다."
     doubts = find_doubts(
-        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, photo_goes_elsewhere=elsewhere
+        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, goes_elsewhere=elsewhere
     )
+    assert bool(doubts.claim) is elsewhere
+    if elsewhere:
+        assert doubts.settle(sent).endswith(NOT_RUN)
+
+
+@pytest.mark.parametrize(
+    "said, elsewhere",
+    [
+        ("영수증 받아서 김대리에게 메일로 보내 줘", True),
+        ("영수증 내려받아서 kim@example.com 으로 보내 줘", True),
+        ("확인서 PDF 받아서 회사로 보내 줘", True),
+        ("고지서를 받아서 드라이브에 저장해 줘", True),
+        ("영수증 받아서 보내 주고 금액은 가계부에 저장해 줘", True),
+        ("이번 달 금액 기억하고 영수증도 저장해 줘", True),
+        ("영수증 받아서 보내 줘", False),
+        ("지난달 전기요금 고지서 찾아서 보내 줘", False),
+        ("홈택스에 로그인해서 소득 확인서 발급받아서 파일로 저장해 줘", False),
+        ("홈페이지에 있는 첨부파일 다 받아서 저장해 줘.", False),
+        ("영수증 PDF로 나한테 보내 줘", False),
+    ],
+)
+def test_where_the_download_was_asked_to_go(said, elsewhere):
+    files = ("영수증.pdf",)
+    assert goes_elsewhere(said, downloaded=files) is elsewhere
+    sent = "영수증을 보냈습니다."
+    doubts = find_doubts(sent, False, KnownAddresses(), downloaded=files, goes_elsewhere=elsewhere)
     assert bool(doubts.claim) is elsewhere
     if elsewhere:
         assert doubts.settle(sent).endswith(NOT_RUN)

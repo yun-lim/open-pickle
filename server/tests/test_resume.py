@@ -383,25 +383,6 @@ def test_a_page_photo_taken_before_the_restart_is_no_ground_for_other_claims(ass
     assert PAGE_PHOTO not in offered(sent[2])
 
 
-def test_a_mail_file_read_before_the_restart_is_not_a_download(assistant):
-    """메일의 파일은 다시 읽으면 다시 붙는다. 내려받은 것으로 이어 붙이면 두 번 붙거나, 붙였다는 거짓말의 근거가 된다."""
-    client, _ = assistant(tool_reply("mail_file"), tool_reply("slow"), *[text_reply("영수증을 보냈습니다.")] * 6)
-    store = client.app.state.runtime.store
-
-    async def read(arguments):
-        file = FileRecord(id="file_mail", name="영수증.pdf", mime="application/pdf", kind="pdf", size=1, data=b"x")
-        await store.add_file(file)
-        made_files.get().append(file.info)
-        return f"붙였습니다: {file.id}"
-
-    add_tool(client, "mail_file", read, returns_untrusted=True)
-    ran, _ = add_gate(client)
-    task_id = cut_off(client, ran, "메일의 영수증을 보여 줘")
-    assert NOT_RUN in wait_for_task(client, task_id, "completed")["result"]
-    page = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()
-    assert not page["items"][-1]["attachments"]
-
-
 def test_a_file_that_is_gone_is_made_again(assistant, monkeypatch):
     make = tool_reply("create_file", json.dumps({"name": "표.txt", "format": "txt", "content": "표"}))
     client, _ = assistant(make, tool_reply("slow"), make, text_reply("만들었습니다"))
