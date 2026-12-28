@@ -15,6 +15,7 @@ import asyncpg
 from . import schemas as s
 from .connectors import ConnectionRecord
 from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
+from .finding import RECEIPT
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
@@ -499,6 +500,45 @@ class PostgresStore:
         )
         return [s.ChatMessage(**r) for r in rows]
 
+    async def find_messages(
+        self, conversation_id: str, patterns: list[str], *, limit: int, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
+        rows = await self.pool.fetch(
+            """
+            SELECT m.id, m.conversation_id, m.role, said AS text, m.task_id, m.created_at
+            FROM messages m, LATERAL (
+                SELECT CASE m.role WHEN 'assistant' THEN regexp_replace(m.text, $2, '')
+                                   ELSE m.text END AS said
+            ) shown
+            WHERE m.conversation_id = $1 AND m.role IN ('user', 'assistant')
+              AND ($3::timestamptz IS NULL OR (m.created_at, m.id) < ($3, $4))
+              AND said ~* ALL($5::text[])
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT $6
+            """,
+            conversation_id,
+            RECEIPT,
+            await self._sent_at(conversation_id, cursor),
+            cursor,
+            patterns,
+            limit + 1,
+        )
+        items = [s.ChatMessage(**r) for r in rows[:limit]]
+        return items, items[-1].id if len(rows) > limit else None
+
+    async def _sent_at(self, conversation_id: str, cursor: str | None) -> datetime | None:
+        """이어 읽을 자리로 준 메시지의 때."""
+        if cursor is None:
+            return None
+        sent_at = await self.pool.fetchval(
+            "SELECT created_at FROM messages WHERE id = $1 AND conversation_id = $2",
+            cursor,
+            conversation_id,
+        )
+        if sent_at is None:
+            raise CursorNotFound(cursor)
+        return sent_at
+
     # --- 대화 / 메시지 ---
 
     async def ensure_conversation(self, conversation_id: str | None) -> str:
@@ -828,15 +868,7 @@ class PostgresStore:
         after: datetime | None = None,
         oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
-        before = None
-        if cursor is not None:
-            before = await self.pool.fetchval(
-                "SELECT created_at FROM messages WHERE id = $1 AND conversation_id = $2",
-                cursor,
-                conversation_id,
-            )
-            if before is None:
-                raise CursorNotFound(cursor)
+        before = await self._sent_at(conversation_id, cursor)
         order = "ASC" if oldest else "DESC"
         rows = await self.pool.fetch(
             f"""
@@ -934,6 +966,46 @@ class PostgresStore:
             (s.FileInfo(**{k: v for k, v in row.items() if k != "talk"}), row["talk"].strip())
             for row in rows
         ]
+
+    async def list_shared_files(
+        self,
+        conversation_id: str,
+        kinds: list[str],
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> tuple[list[s.SharedFile], str | None]:
+        order = ("m.created_at", "m.id", "f.position", "f.created_at", "f.id")
+        joined = """
+            FROM files f JOIN messages m ON m.id = f.message_id
+            WHERE m.conversation_id = $1 AND m.role IN ('user', 'assistant')
+        """
+        before = ""
+        args: list[Any] = [conversation_id, kinds, limit + 1]
+        if cursor is not None:
+            last = await self.pool.fetchrow(
+                f"SELECT {', '.join(order)} {joined} AND f.id = $2", conversation_id, cursor
+            )
+            if last is None:
+                raise CursorNotFound(cursor)
+            before = f"AND ({', '.join(order)}) < ($4, $5, $6, $7, $8)"
+            args += last.values()
+        rows = await self.pool.fetch(
+            f"""
+            SELECT m.id AS message_id, m.created_at AS sent_at,
+                   {", ".join(f"f.{name}" for name in _FILE_INFO.split(", "))}
+            {joined} AND f.kind = ANY($2) {before}
+            ORDER BY {", ".join(f"{name} DESC" for name in order)} LIMIT $3
+            """,
+            *args,
+        )
+        items = [
+            s.SharedFile(
+                message_id=row.pop("message_id"), sent_at=row.pop("sent_at"), file=s.FileInfo(**row)
+            )
+            for row in map(dict, rows[:limit])
+        ]
+        return items, items[-1].file.id if len(rows) > limit else None
 
     # --- 태스크 ---
 
