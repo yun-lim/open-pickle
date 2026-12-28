@@ -130,6 +130,7 @@ internal fun ChatScreen(
     onHandoverOpened: () -> Unit = {},
     openLogin: String? = null,
     onLoginOpened: () -> Unit = {},
+    onCovered: (covered: Boolean, openCards: Set<String>) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -214,9 +215,12 @@ internal fun ChatScreen(
             }
         }
     }
-    val rows = remember(bubbles, skipped) { chatRows(bubbles, skippedAfter = skipped?.after) }
+    val rows = remember(bubbles, skipped, olderCursor == null) {
+        chatRows(bubbles, skippedAfter = skipped?.after, hasOlder = olderCursor != null)
+    }
     val quotes = remember(bubbles) { quotes(bubbles) }
     val currentRows by rememberUpdatedState(rows)
+    val listedBubbles by rememberUpdatedState(bubbles)
     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
 
     /** 목록에서 몇 번째 줄인지. 앞의 글을 불러오는 줄, 글과 날짜, 승인 카드 순서다. */
@@ -435,8 +439,7 @@ internal fun ChatScreen(
 
     /** 글이 그려진 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
     suspend fun drawnIndex(bubble: ChatBubble): Int = snapshotFlow {
-        val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-        if (drawn == bubbles) rowIndex(bubble.rowKey) else -1
+        if (listedBubbles == bubbles) rowIndex(bubble.rowKey) else -1
     }.first { it >= 0 }
 
     /**
@@ -1200,10 +1203,27 @@ internal fun ChatScreen(
         )
     }
     viewing?.let { file ->
-        if (file.isScenes) ScenesScreen(file, files) { viewing = null } else PictureScreen(file, files) { viewing = null }
+        val close = { viewing = null }
+        val waiting = @Composable {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                WaitingRows(
+                    pendingApprovals.isNotEmpty(), handovers.waiting.isNotEmpty(), logins.waiting.isNotEmpty(),
+                    onApproval = {
+                        close()
+                        pendingApprovals.keys.firstOrNull()?.let(::showCard)
+                    },
+                    onClose = close,
+                )
+            }
+        }
+        if (file.isScenes) ScenesScreen(file, files, waiting, close) else PictureScreen(file, files, waiting, close)
     }
     HandoverScreen(handovers)
     LoginSheet(logins)
+    // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
+    val openCards = setOfNotNull(handovers.opened?.id, logins.opened?.id)
+    val covered = viewing != null || openCards.isNotEmpty()
+    LaunchedEffect(covered, openCards) { onCovered(covered, openCards) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
         if (handovers.opened != null || logins.opened != null) voiceInput.leave()
@@ -1225,7 +1245,7 @@ internal fun ChatScreen(
     }
     LaunchedEffect(openLogin) {
         if (openLogin == null) return@LaunchedEffect
-        logins.open(openLogin)
+        logins.open(openLogin, writing = openSheet.busy)
         onLoginOpened()
     }
 
