@@ -237,6 +237,7 @@ DESCRIBE_JS = """
     checked: kind === 'toggle' ? el.checked : null,
     options: kind === 'select' ? [...el.options].map(o => o.label.trim()) : [],
     locked: writes && (el.readOnly === true || el.getAttribute('aria-readonly') === 'true'),
+    off: kind !== 'link' && !!el.closest('[aria-disabled="true"]'), aside: !!el.closest('[aria-hidden="true"]'),
     id: el.name || el.id || '', about, masked, filled: !!value?.trim(), value: masked ? '' : value,
   };
 })
@@ -281,6 +282,15 @@ class Act(BaseModel):
     site: str
     steps: list[Step] = Field(min_length=1, max_length=MAX_STEPS)
 
+
+# 요소를 만지지 못한 까닭. 오류의 글에는 페이지의 글도 섞여 있어 그대로 옮기지 않고 아는 말만 찾는다.
+COVERED = "가려졌거나 화면 밖에 있습니다. 먼저 닫을 창이나, 달력처럼 다음으로 넘기는 버튼이 있는지 보세요"
+STUCK = {
+    "intercepts pointer events": COVERED,
+    "outside of the viewport": COVERED,
+    "element is not enabled": "지금은 쓸 수 없습니다. 먼저 채우거나 골라야 할 것이 있는지 보세요",
+    "element is not visible": "지금은 보이지 않습니다",
+}
 
 ALLOWED_KINDS = {
     "fill": {"field"},
@@ -513,12 +523,14 @@ def _element_name(
     return f"{name} ({frame_host})" if frame_index and frame_host else name
 
 
-def _in_order(elements: list[Element]) -> list[Element]:
+def _in_order(elements: list[Element], waits: Callable[[Element], bool]) -> list[Element]:
     """늦게 생긴 것을 칸과 버튼부터 앞에 두고 나머지는 페이지에 적힌 차례로 둔다.
 
-    원래 있던 칸과 버튼, 앞에서 눌러 생긴 칸과 버튼이 나중에 생긴 링크에 밀려나지 않게 한다.
+    원래 있던 칸과 버튼, 앞에서 눌러 생긴 칸과 버튼이 나중에 생긴 링크에 밀려나지 않게 한다. 달력은 앞뒤 달을 옆에 숨겨
+    두기도 하므로, 지금 누를 수 없어 보이는 것(waits)은 저마다의 자리 안에서 뒤에 둔다.
     """
     top = elements[0].frame if elements else None
+    elements = sorted(elements, key=waits)
     kept = [e for e in elements if not e.since and e.frame is top and e.kind != "link"][:MAX_KEPT]
     late = sorted((e for e in elements if e.since), key=lambda e: (e.kind == "link", -e.since))
     late = late[: MAX_ELEMENTS - len(kept)]
@@ -526,6 +538,13 @@ def _in_order(elements: list[Element]) -> list[Element]:
     rest = [e for e in elements if e not in placed]
     shown = {*kept, *rest[: MAX_ELEMENTS - len(placed)]}
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
+
+
+def _why_not(exc: Exception) -> str:
+    """요소를 만지지 못한 까닭. 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
+    log = str(exc)
+    found = max(STUCK, key=log.rfind)
+    return f": {STUCK[found]}" if found in log else ""
 
 
 def _bare(text: str) -> str:
@@ -999,7 +1018,10 @@ class BrowserSessions:
         def found(element: Element) -> bool:
             return fits(f"{element.kind} {element.name}") or any(map(fits, visible[element]["options"]))
 
-        order = sorted(_in_order(list(visible)), key=lambda element: not found(element))
+        def waits(element: Element) -> bool:
+            return visible[element]["off"] or visible[element]["aside"]
+
+        order = sorted(_in_order(list(visible), waits), key=lambda element: not found(element))
         lines: list[str] = []
         own: list[str] = []
         for ref, element in enumerate(order[:MAX_ELEMENTS], 1):
@@ -1060,6 +1082,11 @@ class BrowserSessions:
 
     def _line(self, session: Session, ref: int, element: Element, info: dict[str, Any]) -> str:
         line = f"[{ref}] {element.kind} '{element.name}'"
+        # KnownAddresses 가 링크의 주소를 줄 끝에서 읽으므로 그 앞에 적는다.
+        if info["off"]:
+            line += " (지금은 눌리지 않음)"
+        elif info["aside"]:
+            line += " (지금 화면에는 숨겨져 있을 수 있음)"
         if element.kind == "link":
             line += f" -> {session.hide_url(info['href'])[:120]}"
         if element.kind == "toggle":
@@ -1140,9 +1167,19 @@ class BrowserSessions:
 
     async def check(self, arguments: dict[str, Any]) -> None:
         """승인을 묻기 전에 실행할 수 있는 요청인지 확인한다."""
+        from playwright.async_api import Error as PlaywrightError
+
         _, session = self._current()
         self._shown[browser_task_id.get()] = session
-        for step, element in self._plan(session, self._parse(arguments)):
+        plan = self._plan(session, self._parse(arguments))
+        # 뒤의 단계는 앞 단계에서 칸을 채우면 켜질 수 있어 첫 단계만 본다.
+        first, target = plan[0]
+        if first.action != "enter" and target.kind != "link":
+            with suppress(PlaywrightError, TimeoutError):
+                async with asyncio.timeout(STEP_TIMEOUT_MS / 1000):
+                    if not await target.handle.is_enabled():
+                        raise ToolError(f"'{first.name}' 은(는) {STUCK['element is not enabled']}")
+        for step, element in plan:
             if step.action != "fill_vault":
                 continue
             items = {item.id: item for item in await self._vault.list()} if self._vault.enabled else {}
@@ -1278,9 +1315,10 @@ class BrowserSessions:
                         await element.handle.evaluate(SAME_WINDOW_JS)
                 except ToolError:
                     raise
-                except Exception:
+                except Exception as exc:
                     raise ToolError(
-                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다. 버튼은 누르지 않았습니다"
+                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
+                        "버튼은 누르지 않았습니다"
                     ) from None
             if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.

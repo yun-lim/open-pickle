@@ -49,6 +49,15 @@ class PhoneNotificationsTest {
     }
 
     @Test
+    fun `대화를 지우면 답이 적힌 알림만 치운다`() {
+        phone.show(reminder(1))
+        phone.show(answer(1))
+        phone.show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일 보내기", approvalId = "apr"))
+        phone.cancelAnswers()
+        assertEquals(listOf("approval"), manager.activeNotifications.map { it.notification.channelId })
+    }
+
+    @Test
     fun `알림을 눌러 앱을 열면 묶음은 남은 답 가운데 가장 최근 것을 연다`() {
         (1..3).forEach { phone.show(reminder(it)); ShadowSystemClock.advanceBy(Duration.ofSeconds(1)) }
         phone.renewBundle(opened = "r3")

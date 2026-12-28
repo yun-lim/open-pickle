@@ -22,6 +22,7 @@ from app.approvals import assess_risk
 from app.schemas import RiskLevel, VaultItemCreate
 from app.store import InMemoryStore
 from app.tools import browser_session, browser_worker
+from app.tools.addresses import KnownAddresses
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
 from app.tools.registry import ToolError, ToolUnsure
@@ -162,6 +163,44 @@ FORM = f"""
 """
 
 
+def month(name, days, off=(), hidden=False):
+    cells = "".join(
+        f"""<button role="gridcell"{' aria-disabled="true"' if day in off else ""} onclick="took.textContent = '{name} {day}일'">{day}</button>"""
+        for day in range(1, days + 1)
+    )
+    return f'<section style="flex:0 0 300px" aria-hidden="{str(hidden).lower()}"><h2>{name}</h2>{cells}</section>'
+
+
+# 다음 달을 옆에 숨겨 두고 버튼으로 넘기는 달력. 지난 날짜는 눌리지 않는다.
+CALENDAR = f"""
+<div style="width:300px;overflow:clip"><div id="months" style="display:flex">
+{month("12월", 31, off=range(1, 28))}{month("1월", 31, hidden=True)}</div></div>
+<button onclick="turn()">다음 달</button><p id="took"></p>
+<div style="position:relative"><button>확인</button><div style="position:absolute;inset:0">안내</div></div>
+<script>
+const turn = () => {{
+  months.style.transform = 'translateX(-300px)';
+  [...months.children].forEach((month, n) => month.setAttribute('aria-hidden', String(n === 0)));
+}};
+</script>"""
+
+# 누르면 위의 달력이 열리는 화면. 원래 있던 버튼과 링크가 달력 뒤에 있다.
+PICKER = f"""
+<button onclick="picker.hidden = false">날짜 고르기</button><div id="picker" hidden>{CALENDAR}</div>
+{"".join(f'<a href="/old/{n}">원래 링크 {n}</a> ' for n in range(12))}"""
+
+# 수량을 적어야 켜지는 버튼과 링크가 많은 화면
+STORE = f"""
+<label>수량 <input oninput="buy.setAttribute('aria-disabled', String(!this.value))"></label>
+<button id="buy" aria-disabled="true">구매하기</button>
+{"".join(f'<a href="/goods/{n}">상품 {n}</a> ' for n in range(100))}"""
+
+# 창을 띄우며 뒤의 본문에 aria-hidden 을 붙인 화면
+DIALOG = """
+<main aria-hidden="true"><a href="/notice">공지 하나</a></main>
+<dialog open><button>닫기</button><a href="/next" aria-disabled="true">다음 글</a></dialog>"""
+
+
 def page_for(method, path, form):
     if method == "POST" and path == "/login":
         return f"<h1>환영합니다 {form['id'][0]}</h1><p>입력한 비밀번호: {form['pw'][0]}</p>"
@@ -187,6 +226,10 @@ def page_for(method, path, form):
         "/popup": "<h1>새 창입니다</h1><button onclick='window.close()'>닫기</button>",
         "/robot": "<h1>로봇이 아닙니다</h1><button>확인</button>",
         "/trains": TRAINS,
+        "/calendar": CALENDAR,
+        "/picker": PICKER,
+        "/store": STORE,
+        "/dialog": DIALOG,
         "/form": FORM,
         "/address": ADDRESS,
         "/copy": COPY,
@@ -585,6 +628,66 @@ async def test_a_field_that_only_opens_a_list_is_pressed_not_typed(browser, shop
         await browser.risk(("click", "역 검색", {}))
     assert await browser.risk(("click", "출발역", {})) is RiskLevel.LOW
     assert (await browser.act(("click", "출발역", {})))["new_elements"] == 60
+
+
+async def test_days_of_a_month_kept_aside_come_after_the_ones_shown(browser, shop):
+    """달력이 옆에 숨겨 둔 다음 달의 2일과 지난 날짜는 뒤에 나오고, 넘긴 뒤에는 앞에 나와 눌린다."""
+    page = await browser.call("browser_visit", url=f"{shop[0]}/calendar")
+    assert page["elements"][:2] == ["[1] button '28'", "[2] button '29'"]
+    listed = "\n".join(page["elements"])
+    assert "button '27' (지금은 눌리지 않음)" in listed
+    assert "button '2' (지금 화면에는 숨겨져 있을 수 있음)" in listed
+    aside = next(n for n, line in enumerate(page["elements"], 1) if "'2' (지금 화면에는" in line)
+    with pytest.raises(ToolError, match="'2'.* 가려졌거나 화면 밖에 있습니다.* 다음으로 넘기는 버튼"):
+        await browser.call(
+            "browser_act", site="shop.example", steps=[{"action": "click", "ref": aside, "name": "2"}]
+        )
+    await browser.act(("click", "다음 달", {}))
+    assert browser.page["elements"][1] == "[2] button '2'"
+    page = await browser.act(("click", "2", {}))
+    assert "1월 2일" in page["text"]
+
+
+async def test_a_press_that_failed_says_why(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/calendar")
+    with pytest.raises(ToolError, match="'확인'.* 가려졌거나 화면 밖에 있습니다.* 버튼은 누르지 않았습니다"):
+        await browser.act(("click", "확인", {}))
+    with pytest.raises(ToolError, match="'27'.* 지금은 쓸 수 없습니다"):
+        await browser.act(("click", "27", {}))
+
+
+async def test_new_things_come_first_even_when_some_are_kept_aside(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/picker")
+    page = await browser.act(("click", "날짜 고르기", {}))
+    new = page["elements"][: page["new_elements"]]
+    assert "[1] button '28'" in new and any("'2' (지금 화면에는" in line for line in new)
+    assert page["new_elements"] == 64 and not any("원래 링크" in line or "날짜 고르기" in line for line in new)
+
+
+async def test_what_cannot_be_pressed_yet_is_listed_last_not_left_out(browser, shop):
+    """수량을 적어야 켜지는 버튼이 많은 링크에 밀려 빠지지 않고, 켜기 전에는 승인을 묻지 않는다."""
+    page = await browser.call("browser_visit", url=f"{shop[0]}/store")
+    assert "'수량'" in page["elements"][0] and "more_elements" in page
+    assert page["elements"][-1] == "[80] button '구매하기' (지금은 눌리지 않음)"
+    with pytest.raises(ToolError, match="'구매하기'.* 지금은 쓸 수 없습니다"):
+        await browser.risk(("click", "구매하기", {}))
+    fill = ("fill", "수량", {"text": "2"})
+    assert await browser.risk(fill, ("click", "구매하기", {})) is RiskLevel.HIGH
+    assert "[2] button '구매하기'" in (await browser.act(fill))["elements"]
+    assert await browser.risk(("click", "구매하기", {})) is RiskLevel.HIGH
+
+
+async def test_a_link_kept_aside_is_still_an_address_that_was_read(browser, shop):
+    """앞에 창이 뜬 화면의 링크도 읽은 주소로 남는다. 링크는 주소로 열리므로 눌리지 않는다고 하지 않는다."""
+    page = await browser.call("browser_visit", url=f"{shop[0]}/dialog")
+    assert page["elements"] == [
+        "[1] button '닫기'",
+        f"[2] link '다음 글' -> {shop[0]}/next",
+        f"[3] link '공지 하나' (지금 화면에는 숨겨져 있을 수 있음) -> {shop[0]}/notice",
+    ]
+    known = KnownAddresses()
+    known.add_result(json.dumps(page))
+    assert not known.made_up(f"{shop[0]}/notice") and known.made_up(f"{shop[0]}/notice/none")
 
 
 async def test_risk_follows_the_element_not_the_model(browser, shop):
