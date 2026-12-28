@@ -9,16 +9,15 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
-import com.openpickle.app.data.ConnectionSettings
-import com.openpickle.app.data.JobClient
+import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
+import kotlin.concurrent.thread
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -65,7 +64,8 @@ class JobSheetTest {
     private val stops = CopyOnWriteArrayList<String>()
     private val results = CopyOnWriteArrayList<String>()
     @Volatile private var listing = 200
-    @Volatile private var stopping = 200 to "{}"
+    @Volatile private var stopping = 200
+    private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
 
     /** 멈추라는 요청을 받으면 서버의 일이 바뀐다. */
     @Volatile private var onStop: (Job) -> Job = { it.copy(status = "canceled", message = "r-${it.id}") }
@@ -76,20 +76,29 @@ class JobSheetTest {
         if (method == "GET") return listing to """{"items":[${jobs.joinToString { it.json() }}]}"""
         val id = path[path.size - 2]
         stops += "$id ${path.last()}"
-        if (stopping.first == 200) change(id, onStop)
-        return stopping
+        if (stopping != 200) return stopping to "{}"
+        change(id, onStop)
+        return 200 to """{"id":"$id","status":"${jobs.first { it.id == id }.status}"}"""
+    }
+
+    private fun serve(call: Socket) {
+        val lines = call.getInputStream().bufferedReader()
+        val (method, path) = lines.readLine().split(' ')
+        while (lines.readLine().isNotEmpty()) Unit
+        val (code, text) = answer(method, path.split('/'))
+        val body = text.toByteArray()
+        call.getOutputStream().write("HTTP/1.1 $code OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
     }
 
     private fun open(vararg given: Job) {
         jobs += given
-        val http = OkHttpClient.Builder().addInterceptor { chain ->
-            val (code, text) = answer(chain.request().method, chain.request().url.pathSegments)
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
-                .body(text.toResponseBody("application/json".toMediaType())).build()
-        }.build()
-        val client = JobClient(ConnectionSettings("https://example.test", "fixture-only"), http)
-        compose.setContent { OpenPickleTheme { JobSheet(client, { results += it }, {}, {}) } }
+        thread(isDaemon = true) { runCatching { while (true) socket.accept().use(::serve) } }
+        val api = RuntimeApiClient("http://127.0.0.1:${socket.localPort}", "fixture-only")
+        compose.setContent { OpenPickleTheme { JobSheet(api, { results += it }, {}, {}) } }
     }
+
+    @After
+    fun stop() = socket.close()
 
     private fun matcher(text: String): SemanticsMatcher = hasText(text, substring = true) or hasContentDescription(text, substring = true)
 
@@ -134,21 +143,18 @@ class JobSheetTest {
     }
 
     @Test
-    fun `멈추지 못하면 까닭을 알리고 다시 누를 수 있다`() {
+    fun `멈추지 못하면 알리고 다시 누를 수 있다`() {
         open(doing)
         waitFor("맡긴 일 청소기 비교")
         press("맡긴 일 청소기 비교")
-        stopping = 409 to """{"detail":"방금 승인 요청에 답했습니다."}"""
-        press("청소기 비교 멈추기")
-        waitFor("방금 승인 요청에 답했습니다.")
-        stopping = 500 to "{}"
+        stopping = 409
         press("청소기 비교 멈추기")
         waitFor("멈추지 못했습니다. 다시 눌러 주세요.")
-        stopping = 200 to "{}"
+        stopping = 200
         press("청소기 비교 멈추기")
         waitFor("끝난 일")
         assertFalse(has("멈추지 못했습니다."))
-        assertEquals(3, stops.size)
+        assertEquals(2, stops.size)
     }
 
     @Test

@@ -500,6 +500,7 @@ internal fun ChatScreen(
     }
     LaunchedEffect(openMessage) {
         if (openMessage == null) return@LaunchedEffect
+        returnTo = null
         openFound(FoundPlace(openMessage, Instant.EPOCH))?.let { notice = it }
         onMessageOpened()
     }

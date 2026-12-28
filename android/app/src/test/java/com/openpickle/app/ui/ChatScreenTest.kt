@@ -679,7 +679,7 @@ class ChatScreenTest {
     fun `맡긴 일의 결과를 불러오지 못하면 알리고 채팅은 그대로 둔다`() {
         fillNumbered()
         open()
-        server.refuseTasks(1, "from_message_id")
+        server.refuseTasks(1, "/conversations/c/messages")
         openMessage = "m61"
         waitFor("알림") { "그 자리를 불러오지 못했습니다. 연결을 확인하세요." in shown() }
         assertEquals(null, openMessage)
@@ -1235,6 +1235,24 @@ class ChatScreenTest {
         waitForChat()
         server.releaseApprovals()
         waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse(shown().toString(), answerInView())
+    }
+
+    @Test
+    fun `승인 목록이 늦는 사이 맡긴 일의 결과로 갔으면 목록이 와도 답으로 되돌아가지 않는다`() {
+        fillNumbered()
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() && openTask == null }
+        openMessage = "m60"
+        waitFor("그 결과") { openMessage == null }
+        assertEquals(60, numbered().first().first)
+        server.releaseApprovals()
+        waitFor("승인 카드") { tops("메일 하기").isNotEmpty() }
         frames(60)
         assertFalse(shown().toString(), answerInView())
     }

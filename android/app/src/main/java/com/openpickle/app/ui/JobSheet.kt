@@ -33,12 +33,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.R
-import com.openpickle.app.data.JobClient
 import com.openpickle.app.data.JobListState
-import com.openpickle.app.data.JobSummary
+import com.openpickle.app.data.RuntimeApiClient
+import com.openpickle.app.data.RuntimeApiClient.JobDto
 import com.openpickle.app.data.momentText
+import com.openpickle.app.data.readJobs
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import com.openpickle.app.ui.theme.tabular
+import java.io.IOException
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -48,9 +50,9 @@ import kotlinx.coroutines.launch
  * ([onOpenResult] 에 결과의 글 id 를 준다).
  */
 @Composable
-internal fun JobSheet(client: JobClient, onOpenResult: (String) -> Unit, onBack: () -> Unit, onDismiss: () -> Unit) {
-    var generation by remember(client) { mutableIntStateOf(0) }
-    var state by remember(client, generation) { mutableStateOf<JobListState?>(null) }
+internal fun JobSheet(api: RuntimeApiClient, onOpenResult: (String) -> Unit, onBack: () -> Unit, onDismiss: () -> Unit) {
+    var generation by remember(api) { mutableIntStateOf(0) }
+    var state by remember(api) { mutableStateOf<JobListState?>(null) }
     var link by remember { mutableStateOf(LiveLink.Online) }
     var opened by remember { mutableStateOf(emptySet<String>()) }
     var stopping by remember { mutableStateOf(emptySet<String>()) }
@@ -59,29 +61,32 @@ internal fun JobSheet(client: JobClient, onOpenResult: (String) -> Unit, onBack:
     val (ended, unfinished) = (state as? JobListState.Available)?.items.orEmpty().partition { it.ended }
     val doing = unfinished.sortedBy { it.createdAt }
 
-    LaunchedEffect(client, generation) { state = client.list() }
+    LaunchedEffect(api, generation) { state = api.readJobs() }
 
     /** 보던 목록을 둔 채 다시 읽는다. 읽지 못하면 그대로 두고, 진행이 멈춰 보이지 않게 연결 중이라고 알린다. */
     suspend fun reread() {
-        val listed = client.list()
+        val listed = api.readJobs()
         link = if (listed is JobListState.Available) LiveLink.Online else LiveLink.Connecting
         if (listed is JobListState.Available) state = listed
     }
 
     val working = doing.isNotEmpty()
-    LaunchedEffect(client, working) {
+    LaunchedEffect(api, working) {
         while (working) {
             delay(5_000)
             reread()
         }
     }
 
-    fun stop(job: JobSummary) {
+    fun stop(job: JobDto) {
         stopping += job.id
         notice = null
         scope.launch {
-            client.stop(job.id)?.let {
-                notice = it
+            try {
+                api.cancelTask(job.id)
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                notice = "멈추지 못했습니다. 다시 눌러 주세요."
                 stopping -= job.id
             }
             reread()
@@ -97,6 +102,7 @@ internal fun JobSheet(client: JobClient, onOpenResult: (String) -> Unit, onBack:
             SheetTitle("맡긴 일", Modifier.weight(1f))
             if (state is JobListState.Available || state == JobListState.Unavailable) {
                 IconAction(R.drawable.ic_refresh, "새로고침", {
+                    state = null
                     notice = null
                     generation++
                 }, Modifier.offset(x = 14.dp))
@@ -114,7 +120,6 @@ internal fun JobSheet(client: JobClient, onOpenResult: (String) -> Unit, onBack:
             null -> SheetSkeleton("맡긴 일을 확인하는 중…")
             JobListState.Unsupported -> SheetMessage("이 서버에는 맡긴 일 목록이 없습니다. 서버를 업데이트해 주세요.")
             JobListState.SignInRequired -> SheetMessage("목록을 읽을 수 없습니다. 서버 주소와 토큰을 확인하세요.")
-            JobListState.InsecureConnection -> SheetMessage("맡긴 일을 보려면 HTTPS 서버 연결이 필요합니다.")
             JobListState.Unavailable -> SheetMessage("맡긴 일을 확인하지 못했습니다. 새로고침해 보세요.")
             is JobListState.Available -> {
                 if (doing.isEmpty() && ended.isEmpty()) SheetMessage("맡긴 일이 없습니다.", R.drawable.ic_job)
@@ -146,7 +151,7 @@ internal fun JobSheet(client: JobClient, onOpenResult: (String) -> Unit, onBack:
     }
 }
 
-private fun JobSummary.live(open: Boolean, stopping: Boolean) = LiveAnswer(
+private fun JobDto.live(open: Boolean, stopping: Boolean) = LiveAnswer(
     since = serverTime(createdAt)?.toEpochMilli() ?: System.currentTimeMillis(),
     phase = when (status) {
         "queued" -> LivePhase.Queued
@@ -158,7 +163,7 @@ private fun JobSummary.live(open: Boolean, stopping: Boolean) = LiveAnswer(
     stopping = stopping,
 ).catchUp(steps)
 
-private fun JobSummary.outcome(): String = when {
+private fun JobDto.outcome(): String = when {
     asks -> "물어보고 멈춤"
     status == "completed" -> "마침"
     status == "failed" -> "끝내지 못함"
@@ -177,7 +182,7 @@ private fun GroupTitle(text: String) {
 
 /** 끝난 일 하나. 결과의 글이 없으면([onOpen] 이 null) 누를 수 없다. */
 @Composable
-private fun EndedJobRow(job: JobSummary, now: ZonedDateTime, onOpen: (() -> Unit)?) {
+private fun EndedJobRow(job: JobDto, now: ZonedDateTime, onOpen: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val press = if (onOpen == null) Modifier else {
         Modifier.clickable(onClickLabel = "결과 보기", role = Role.Button, onClick = onOpen)

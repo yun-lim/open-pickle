@@ -16,7 +16,6 @@ import com.openpickle.app.data.ChatRecords
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectorClient
 import com.openpickle.app.data.ConnectorState
-import com.openpickle.app.data.JobClient
 import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.MemoryListState
@@ -26,6 +25,7 @@ import com.openpickle.app.data.ScheduleListState
 import com.openpickle.app.data.VaultInputClient
 import com.openpickle.app.data.VaultListClient
 import com.openpickle.app.data.VaultListState
+import com.openpickle.app.data.readJobs
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -102,8 +102,8 @@ internal fun SettingsSheets(
     }
     val back = { onOpen(SettingsPage.Home) }
     val http = remember { OkHttpClient() }
+    val api = remember(saved) { RuntimeApiClient(saved.runtimeUrl, saved.apiToken) }
     val schedules = remember(saved) { ScheduleListClient(saved, http) }
-    val jobs = remember(saved) { JobClient(saved, http) }
     val memories = remember(saved) { MemoryClient(saved, http) }
     val google = remember(saved) { ConnectorClient(saved, http) }
     val vault = remember(saved) { VaultListClient(saved, http) }
@@ -118,7 +118,7 @@ internal fun SettingsSheets(
                         status.server = listed.serverText()
                     }
                     launch {
-                        val listed = jobs.list()
+                        val listed = api.readJobs()
                         status.jobs = listed.statusText()
                         status.hasJobs = listed != JobListState.Unsupported
                     }
@@ -130,7 +130,7 @@ internal fun SettingsSheets(
             SettingsSheet(status, notificationRow, onOpen, close)
         }
         SettingsPage.Schedules -> ScheduleListDialog(schedules, back, close)
-        SettingsPage.Jobs -> JobSheet(jobs, onOpenResult, back, close)
+        SettingsPage.Jobs -> JobSheet(api, onOpenResult, back, close)
         SettingsPage.Memories -> MemorySheet(memories, back, close)
         SettingsPage.Google -> GoogleSheet(google, back, close)
         SettingsPage.Vault -> {
@@ -139,7 +139,7 @@ internal fun SettingsSheets(
         }
         SettingsPage.Conversation -> {
             val context = LocalContext.current
-            val records = remember(saved) { ChatRecords(context, RuntimeApiClient(saved.runtimeUrl, saved.apiToken)) }
+            val records = remember(saved) { ChatRecords(context, api) }
             ConversationSheet(records, onConversationDeleted, back, close)
         }
         SettingsPage.Server -> ConnectionSettingsDialog(saved, onSave, back, close)
