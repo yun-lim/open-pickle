@@ -54,12 +54,7 @@ def looks():
         for _ in range(6):
             if "이 규칙 지우기" in seen(): break
             swipe(.6, .4, 300, .8)
-        tap("^이 규칙 지우기$"); time.sleep(1.5); s = seen(); shot(f"y-{name}-4-confirm"); log(f"{name}: 지울지 묻는 말과 두 버튼이 보인다", has(s, "이 규칙을 지울까요?") and {"그만두기", "지우기"} <= set(s), s); button("그만두기"); tap("^취소$"); time.sleep(1); to_chat(); tap("^설정$"); time.sleep(1.5)
-        for _ in range(8):
-            n = find("^대화$", 1)
-            if n is not None and box(n)[3] < box(find("^닫기$", 3))[1] - 20: break
-            swipe(.6, .48, 400, 1)
-        tap("^대화$"); time.sleep(3); s = seen(); shot(f"y-{name}-5-chat"); log(f"{name}: 대화 화면에 두 가지 모양이 보인다", {"글 (.txt)", "JSON"} <= set(s), s); to_chat()
+        tap("^이 규칙 지우기$"); time.sleep(1.5); s = seen(); shot(f"y-{name}-4-confirm"); log(f"{name}: 지울지 묻는 말과 두 버튼이 보인다", has(s, "이 규칙을 지울까요?") and {"그만두기", "지우기"} <= set(s), s); button("그만두기"); tap("^취소$"); time.sleep(1); to_chat(); sheet("대화"); s = seen(); shot(f"y-{name}-5-chat"); log(f"{name}: 대화 화면에 두 가지 모양이 보인다", {"글 (.txt)", "JSON"} <= set(s), s); to_chat()
     sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(3)
     # 규칙이 없던 때의 서버
     open("no-rules", "w").close(); restart(); find("^실시간 연결됨$", 30); tap("^설정$"); time.sleep(4); s = seen(); shot("y-old-server"); log("규칙이 없던 때의 서버면 규칙 줄이 없고 다른 줄은 그대로다", "규칙" not in s and {"기억", "볼트", "대화", "서버 연결"} <= set(s), s); os.remove("no-rules"); to_chat()

@@ -35,6 +35,13 @@ PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pag
 FILES = {"/receipt": ("영수증.do", PDF, 0), "/setup": ("영수증 보기.pdf", b"MZ\x90\x00\x03" + b"\x00" * 60 + b"PE\x00\x00", 0), "/late": ("확인서.pdf", PDF, 18), "/soon": ("증명서.pdf", PDF, 8)}
 
 
+CARD = LOGIN.split("<h1")[0] + '<h1 style="margin:30px 20px">주문서</h1><form method=post action=/paid><input class=at style="top:100px" name=number aria-label="카드번호" autocomplete=off>' + "".join(
+    f'<select class=at style="top:170px;width:180px;left:{left}px" name={name} aria-label="{label}"><option>선택</option>' + "".join(f"<option>{n:02}{label}</option>" for n in range(*span)) + "</select>"
+    for left, name, label, span in ((20, "month", "월", (1, 13)), (220, "year", "년", (2026, 2046)))) + """<input class=at style="top:240px" name=holder aria-label="명의" autocomplete=off>
+<input class=at style="top:310px" type=password name=cvc aria-label="CVC"><button class=at style="top:380px">결제하기</button></form>
+<script>document.querySelectorAll('input,select').forEach(e=>e.oninput=()=>fetch('/did?'+encodeURIComponent(e.name+'='+(e.options?e.value:e.value.length))))</script>"""
+
+
 class Shop(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -43,7 +50,11 @@ class Shop(BaseHTTPRequestHandler):
         if self.path.rstrip("?") in FILES:
             name, data, wait = FILES[self.path.rstrip("?")]; SEEN.append(f"GET {self.path.rstrip('?')}"); time.sleep(wait); self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
-        if self.path == "/orders": page = ORDERS
+        if self.path == "/pay": page = CARD
+        elif self.path == "/paid" and self.command == "POST":
+            one = lambda k: form.get(k, [""])[0]
+            SEEN.append(f"POST /paid {len(one('number'))} {one('month')} {one('year')} {one('holder')} {len(one('cvc'))}"); page = PAID
+        elif self.path == "/orders": page = ORDERS
         elif self.path == "/cart":
             if self.command == "POST": SEEN.append("POST /cart")
             page = PAY if self.command == "GET" else SHEET if SEEN.count("POST /cart") == 1 else PAID
@@ -55,6 +66,7 @@ class Shop(BaseHTTPRequestHandler):
             page = ORDER.replace("/order", self.path)
         elif self.path.startswith("/did?"): SEEN.append(unquote(self.path[5:])); page = ""
         elif self.path == "/order": page = ORDER if self.command == "GET" else f"<!doctype html><meta charset=utf-8><title>시험 가게</title><h1>주문을 받았습니다 {form.get('id', [''])[0]}</h1>"; SEEN.append(f"{self.command} /order {form.get('id', [''])[0]}")
+        elif self.path == "/login?google": page = LOGIN.replace("</form>", "</form><button class=at style=\"top:640px\">Google로 계속하기</button>", 1)
         elif self.command == "POST" and form.get("pw") == ["synthetic-pw-wrong"]: SEEN.append("POST /login 틀림"); page = LOGIN.replace("</h1>", "</h1><p>아이디나 비밀번호가 틀렸습니다</p>", 1)
         elif self.command == "POST":
             name, word = form.get("id", [""])[0], form.get("pw", [""])[0]; SEEN.append(f"POST {self.path} {name} {len(word)}")

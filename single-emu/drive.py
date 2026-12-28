@@ -2,8 +2,8 @@
 from lib import *
 from sheets import connection, memory, vault, schedules
 from exporting import exporting, looks as rule_looks
-from exporting import exporting, looks as rule_looks
 from hands import handover, covered
+from paying import paying, paylook
 from behind import behind
 from settle import unsure, twice
 from improve import improve

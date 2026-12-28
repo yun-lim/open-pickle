@@ -6,7 +6,11 @@ def sub(p, a, b):
 page, what = ui / 'BrowserHandover.kt', sys.argv[1]
 if what == 'stacked': sub(page, 'orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= WIDE_MIN_DP', 'orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= 9 * WIDE_MIN_DP')
 if what == 'split': sub(page, ' && screenWidthDp >= WIDE_MIN_DP', '')
-if what == 'untight': sub(page, 'val tight = wide && typing', 'val tight = false && typing')
+if what == 'hidden': sub(page, 'if (typing) SiteLine(site, session)', '')
+if what == 'large-only':  # 앞의 고침(bfb73cdc): 글자가 클 때만 주소를 옮긴다
+    sub(page, 'if (typing) SiteLine(site, session)', 'if (typing && density.fontScale >= 1.5f) SiteLine(site, session)')
+    sub(page, 'if (!typing) {\n                                header()', 'if (!typing || density.fontScale < 1.5f) {\n                                header()')
+if what == 'two-lines': sub(page, 'labelLines = if (typing) 1 else Int.MAX_VALUE', 'labelLines = Int.MAX_VALUE')
 if what == 'pushed':  # 입력 칸과 끝내기도 함께 밀리게 둔다
     sub(page, '''                            }
                         }

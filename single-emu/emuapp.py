@@ -116,27 +116,6 @@ class NoRules:
 app.add_middleware(NoRules)
 
 
-@app.post("/_rules_said")
-async def rules_said(req: Request):
-    from datetime import timedelta
-    from app import schemas as s
-    from app.store import utcnow
-    body, store, now = await req.json(), app.state.runtime.store, utcnow()
-    await store.change_rules({f"rule_{i}": s.Rule(id=f"rule_{i}", instruction=x["text"], said=x["said"], enabled=x["on"], created_at=now, updated_at=now - timedelta(minutes=i)) for i, x in enumerate(body["items"])})
-    return {}
-
-
-class NoRules:
-    def __init__(self, inner): self.inner = inner
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"].startswith("/api/v1/rules") and os.path.exists(os.environ["EMU_DIR"] + "/no-rules"): scope = {**scope, "path": "/api/v1/none", "raw_path": b"/api/v1/none"}
-        await self.inner(scope, receive, send)
-
-
-app.add_middleware(NoRules)
-
-
 def slow_handover():
     """hold-handover 가 있는 동안 화면을 넘기지 않는다. 직접 로그인을 고른 뒤 화면이 오기 전의 틈을 늘린다."""
     handovers = app.state.runtime.handovers; real = handovers.hand_over
