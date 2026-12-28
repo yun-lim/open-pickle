@@ -1,0 +1,59 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다. #129 의 마지막 재검토를 되풀이한다.
+name: link-guard recheck (scratch)
+
+on:
+  push:
+    branches: [capy/link-guard-recheck-scratch]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: attack-head, ref: 7d6b078, n: 5, k: "nested or opened_before" }
+          - { name: attack-nofix-nested, ref: 7d6b078, n: 3, nofix: nested, k: "nested" }
+          - { name: attack-nofix-before, ref: 7d6b078, n: 3, nofix: "strangers,closing", k: "opened_before" }
+          - { name: attack-nofix-strangers, ref: 7d6b078, n: 3, nofix: strangers, k: "opened_before" }
+          - { name: flows-head, ref: 7d6b078, n: 1, k: "not nested and not opened_before", flows: 1 }
+          - { name: flows-main, ref: 406461d, n: 1, k: "not nested and not opened_before", flows: 1, old: 1 }
+          - { name: own-head, ref: 7d6b078, own: 5 }
+          - { name: own-nofix-nested, ref: 7d6b078, own: 5, nofix: nested, only: "window_opened_by_the_window" }
+          - { name: own-nofix-strangers, ref: 7d6b078, own: 5, nofix: strangers, only: "page_open_before_the_login or search_result_that_opens" }
+          - { name: own-nofix-before, ref: 7d6b078, own: 5, nofix: "strangers,closing", only: "page_open_before_the_login or search_result_that_opens" }
+    name: ${{ matrix.name }}
+    env:
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+      REV_NOFIX: ${{ matrix.nofix }}
+      REV_N: ${{ matrix.n || 1 }}
+      REV_OUT: /tmp/rev/out.jsonl
+      PYTHONPATH: /tmp/rev
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: mkdir -p /tmp/rev && cp scratch129/* /tmp/rev/ && git checkout -q --detach ${{ matrix.ref }}
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+        working-directory: server
+      - run: cp /tmp/rev/test_rev_flows.py /tmp/rev/test_rev_final.py server/tests/
+      - if: matrix.old
+        run: cp /tmp/rev/old_test_browser_login.py server/tests/test_browser_login.py
+      - if: matrix.k
+        working-directory: server
+        run: |
+          pytest -q -p rev_nofix -o faulthandler_timeout=90 tests/test_rev_final.py -k "${{ matrix.k }}" 2>&1 | tail -15 || true
+          [ -z "${{ matrix.flows }}" ] || pytest -q -p rev_nofix -o faulthandler_timeout=90 tests/test_rev_flows.py -k "pay_returns or captcha or direct_oauth or named_target or connect_attack" 2>&1 | tail -15 || true
+          echo "=== RESULT"; cat $REV_OUT
+      - if: matrix.own
+        working-directory: server
+        run: |
+          for i in $(seq ${{ matrix.own }}); do
+            echo "== $i"
+            pytest -q -p rev_nofix -rfE -o faulthandler_timeout=90 tests/test_browser_login.py -k "${{ matrix.only || 'window_opened_by_the_window or page_open_before_the_login or search_result_that_opens' }}" 2>&1 | grep -E "^(FAILED|ERROR)|passed|failed" | cut -c1-170 || true
+          done
