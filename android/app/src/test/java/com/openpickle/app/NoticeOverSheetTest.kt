@@ -228,6 +228,31 @@ class NoticeOverSheetTest {
     }
 
     @Test
+    fun `직접 로그인을 고르고 화면이 오기 전에 폰을 돌려도 넘겨받은 화면이 저절로 열린다`() {
+        for (answered in listOf(true, false)) {
+            val server = ChatServer()
+            connect(server)
+            waitFor("실시간 연결됨")
+            server.askLogin()
+            waitFor("로그인 적기")
+            press("로그인 적기")
+            if (!answered) server.holdLogin()
+            press("저장하지 않고 직접 로그인")
+            while (server.log.none { it.endsWith("/vault/logins/l1/finish") }) frames(5)
+            if (answered) server.endLogin("l1").also { waitFor("직접 로그인할 화면을 준비하고 있습니다.") }
+            val saved = Bundle()
+            activity.pause().stop().saveInstanceState(saved).destroy()
+            activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+            waitFor("실시간 연결됨")
+            if (!answered) server.endLogin("l1")
+            server.handOver(task = "t1")
+            waitFor("대화로 돌아가기")
+            server.releaseLogin()
+            server.close()
+        }
+    }
+
+    @Test
     fun `열어 보고 있는 넘겨받은 화면의 알림은 띄우지 않고 떠 있으면 치우며, 다른 화면의 알림은 띄운다`() {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
