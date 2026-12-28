@@ -1029,6 +1029,32 @@ async def test_a_search_without_its_result_can_be_done_again(browser, shop, monk
     assert not isinstance(failure.value, ToolUnsure) and "POST /paid" in seen
 
 
+@pytest.mark.parametrize(
+    ("press", "action", "last"),
+    [
+        ("onclick=\"this.form.method = 'post'; this.form.action = '/cut'\"", "/search", "POST /cut"),
+        ("formmethod='post' formaction='/cut'", "/search", "POST /cut"),
+        (f"onclick=\"event.preventDefault(); {SEND_CUT}.catch(() => 0)\"", "/search", "POST /cut"),
+        (f"onclick=\"event.preventDefault(); {SEND_CUT}.catch(() => location = '/orders')\"", "/search", "GET /orders"),
+        ("onclick=\"this.form.method = 'post'; this.form.action = '/moved'\"", "/search", "GET /cut"),
+        ("", "/order/pay/cut", "GET /order/pay/cut?q="),
+    ],
+    ids=["turned into a post", "formmethod", "script", "script then page", "taken then cut", "paying address"],
+)
+async def test_an_order_button_in_a_search_form_is_not_a_search(browser, shop, monkeypatch, press, action, last):
+    """상품 화면을 통째로 검색 폼에 넣은 가게도 있다. 검색 폼의 주소로 옮겨 가지 않았으면 찾기로 보지 않는다."""
+    url, seen = shop
+    cut_shop(
+        monkeypatch,
+        f"<form method='get' action='{action}'><input name='q' aria-label='검색어'><button {press}>바로 구매하기</button></form>",
+    )
+    browser_user_text.set("운동화 구매해 줘")
+    await browser.call("browser_visit", url=f"{url}/order")
+    with pytest.raises(ToolUnsure, match="결과를 받지 못해 됐는지 알 수 없습니다"):
+        await browser.act(("click", "바로 구매하기", {}))
+    assert seen[-1] == last
+
+
 @pytest.mark.parametrize("wait", [None, 100], ids=["at once", "later"])
 async def test_a_form_the_opened_page_sends_may_have_worked(browser, shop, monkeypatch, wait):
     """결제창으로 넘기는 화면처럼 열자마자 스스로 폼을 보내는 페이지도 받고 끊으면 됐는지 모른다."""
@@ -1205,8 +1231,13 @@ async def test_a_page_opened_by_a_button_is_waited_for_longer_than_an_order(brow
         (pay_form("/late"), "결제하기", "보냈지만 결과를 받지 못해"),
         (pay_script("location = '/late'"), "결제하기", "멈추라고 해서 됐는지 알 수 없습니다"),
         ("<a href='/late'>안내</a>", "안내", "열지 못했습니다"),
+        (
+            "<form method='get' action='/'><button formmethod='post' formaction='/late'>결제하기</button></form>",
+            "결제하기",
+            "보냈지만 결과를 받지 못해",
+        ),
     ],
-    ids=["form", "script", "link"],
+    ids=["form", "script", "link", "order in a search form"],
 )
 async def test_a_stop_does_not_wait_for_a_silent_shop(browser, shop, late, monkeypatch, order, name, error):
     url, seen = shop

@@ -289,8 +289,11 @@ DESCRIBE_JS = """
     about = [...names, el.name, el.id, el.autocomplete, near].filter(Boolean).join(' ');
   }
   const form = el.form;
-  const search = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
-    form.hasAttribute('action') && !form.querySelector('input[type=password]');
+  // 이름이 action 인 칸이 있으면 form.action 은 그 칸이다.
+  const action = form && form.getAttribute('action');
+  const searches = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
+    form.hasAttribute('action') && !form.querySelector('input[type=password]') && URL.canParse(action, document.baseURI);
+  const search = searches ? new URL(action, document.baseURI).href : '';
   return {
     visible, kind, href, name: name.slice(0, 500), submit: type === 'submit' || type === 'image',
     form: form ? [...document.forms].indexOf(form) : -1, search,
@@ -366,7 +369,8 @@ class Element:
     href: str
     submit: bool
     form: tuple[int, int]
-    search: bool
+    # 검색 폼에 든 것이면 그 폼을 보낼 주소
+    search: str
     # 눌러서 고르기만 하고 글은 적을 수 없는 칸(readonly)인지
     locked: bool = False
     # 다시 그려도 같은 칸인지 알아보는 표시(호스트, 종류, name 이나 id, 이름)와, 화면에 하나뿐인지
@@ -441,13 +445,19 @@ class Session:
         if self.declined is not None and self.declined[0] == browser_task_id.get():
             raise self.declined[1]
 
-    def requests(self, pressed: bool, searched: bool = False) -> list[Any]:
-        """비서가 보낸, 무언가를 바꿀 수 있는 요청과 이동. 누르지 않고 연 것이면 페이지가 뒤에서 스스로 보내는 요청(접속
-        기록)은 뺀다. searched 면 찾기만 한 것이라 아무것도 없다."""
-        asked = () if searched else self.asked or ()
-        return [r for r in asked if pressed or r.is_navigation_request()]
+    def finds(self, searched: str) -> bool:
+        """찾기만 했는지. 검색 폼의 주소(searched)로 옮겨 갔을 때만이다. 같은 폼의 버튼이 스크립트로 주문을 보내기도 한다."""
+        wanted = f"GET {_address(searched)}"
+        return bool(searched) and any(
+            r.is_navigation_request() and request_address(r) == wanted for r in self.asked or ()
+        )
 
-    def awaits_order(self, pressed: bool, searched: bool) -> bool:
+    def requests(self, pressed: bool, searched: str = "") -> list[Any]:
+        """비서가 보낸 요청. 누르지 않고 연 것이나 찾기만 한 것이면 페이지가 뒤에서 스스로 보내는 요청(접속 기록)은 뺀다."""
+        pressed = pressed and not self.finds(searched)
+        return [r for r in self.asked or () if pressed or r.is_navigation_request()]
+
+    def awaits_order(self, pressed: bool, searched: str) -> bool:
         """무언가를 바꿀 수 있는 것을 보냈고, 그 뒤에 올 페이지가 아직 오지 않았는지."""
         sent = any(r.method not in SAFE_METHODS for r in self.requests(pressed, searched))
         return sent and self.answers is not None and self.answers.page_due
@@ -628,8 +638,12 @@ def _element_name(hidden: str, frame_index: int, frame_host: str) -> str:
 
 def request_address(request: Any) -> str:
     """뒤에 붙는 값(?)을 뺀 요청의 주소."""
-    url = urlsplit(request.url)
-    return f"{request.method} {url.scheme}://{url.netloc}{url.path}"
+    return f"{request.method} {_address(request.url)}"
+
+
+def _address(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}{parts.path}"
 
 
 def _cut_off(request: Any) -> bool:
@@ -1143,10 +1157,10 @@ class BrowserSessions:
         if session.answers is not None and session.answers.all_came:
             self._expect_nothing(session)
 
-    async def _read_after(self, session: Session, pressed: bool, searched: bool = False) -> str:
+    async def _read_after(self, session: Session, pressed: bool, searched: str = "") -> str:
         """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다.
 
-        searched 는 사용자가 말한 낱말로 찾기만 한 것인지다. 페이지가 함께 보낸 방문 기록이 끊겨도 결과를 읽어 준다.
+        searched 는 사용자가 말한 낱말로 찾은 검색 폼의 주소다. 페이지가 함께 보낸 방문 기록이 끊겨도 결과를 읽어 준다.
         """
         dialogs, ended, downloads = session.dialogs, session.ended, session.downloads
         result = await self._read(session)
@@ -1164,13 +1178,13 @@ class BrowserSessions:
         return result
 
     async def _in_time(
-        self, session: Session, reading: Coroutine[Any, Any, str], pressed: bool, searched: bool = False
+        self, session: Session, reading: Coroutine[Any, Any, str], pressed: bool, searched: str = ""
     ) -> str:
         """누르거나 링크를 연 뒤의 화면. 사이트가 끝내 답하지 않거나 사용자가 멈추라고 하면 더 기다리지 않는다.
 
         새 페이지의 답이 올 때까지 Chromium 은 지금 화면도 읽어 주지 않아, 그냥 두면 프록시가 연결을 끊는 60초까지 막힌다.
         보낸 것은 끊지 않으므로 늦게 온 결과는 browser_look 으로 볼 수 있다. pressed 는 버튼을 누른 것인지고,
-        searched 는 그 버튼으로 찾기만 한 것인지다.
+        searched 는 그 버튼이 든 검색 폼의 주소다.
         """
         loop, stopped = asyncio.get_running_loop(), None
         work, began = asyncio.ensure_future(reading), loop.time()
@@ -1192,13 +1206,13 @@ class BrowserSessions:
                 await asyncio.wait({work})
         error = self._unanswered(session, pressed, True, searched)
         if stopped is not None:
-            unsure = pressed and not searched and not isinstance(error, ToolUnsure)
+            unsure = pressed and not session.finds(searched) and not isinstance(error, ToolUnsure)
             raise ToolUnsure(STOPPED_AFTER) if unsure else error
         raise ToolUnsure(f"{error}. {LOOK_LATER}")
 
     @staticmethod
     def _unanswered(
-        session: Session, pressed: bool, no_screen: bool, searched: bool = False
+        session: Session, pressed: bool, no_screen: bool, searched: str = ""
     ) -> ToolError | None:
         """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다."""
         asked = [r for r in session.requests(pressed, searched) if not NOT_SENT.search(r.failure or "")]
@@ -1672,7 +1686,9 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            searched = risk is RiskLevel.LOW
+            # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다.
+            finds = risk is RiskLevel.LOW and not _risky_address(element.search, logged_in=bool(window.sites))
+            searched = element.search if finds else ""
             reading = self._read_after(session, pressed=True, searched=searched)
             return await self._in_time(session, reading, pressed=True, searched=searched)
 
