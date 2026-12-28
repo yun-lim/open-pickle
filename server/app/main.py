@@ -155,10 +155,13 @@ from .finding import matches, patterns
 from .images import ImageMaker
 from .improvements import NEWS, UNSENT, Improvements, improvement_news, improvement_record
 from .jobs import (
+    CHANGE_JOB,
     FINISHED,
+    JOB_CHANGED,
     JOB_RECORD,
     JOB_RULE,
     JOB_TOOLS,
+    JOBS_RULE,
     START_JOB,
     TITLE_MAX_CHARS,
     BackgroundJobs,
@@ -346,7 +349,7 @@ MAX_LEFT_CARDS = 5
 CARDS_RULE = (
     "사용자의 승인을 기다리는 일이 있고 화면에 그 카드가 떠 있다: {}. 사용자가 그 일을 하라고 하면 툴을 또 부르지 말고 "
     "카드에서 '승인' 을 눌러 달라고 답한다. 무엇이 적혀 있는지 묻거나 어느 카드인지 모르면 list_background_jobs 로 본다. 고쳐 "
-    "달라고 하면 cancel_background_job 으로 그 카드를 닫고, 돌려받은 글에서 고칠 것만 바꿔 새로 한다. 나머지를 새로 짓지 않는다."
+    f"달라고 하면 {CHANGE_JOB} 을 부른다. 닫은 카드의 글을 돌려받았으면 고칠 것만 바꿔 여기서 새로 한다. 나머지를 새로 짓지 않는다."
 )
 # 그 카드가 이미 닫힌 웹페이지의 것이었을 때, 승인한 뒤 뒤에서 이어서 할 일의 지시
 REOPEN_ORDER = (
@@ -606,6 +609,7 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.publish,
         runtime.spawn,
         partial(_run_job, runtime),
+        partial(_withdraw_card, runtime),
         settings.job_max_running,
     )
     runtime.tools.extend(runtime.jobs.tools())
@@ -986,6 +990,10 @@ async def _run_chat(
 
     message_id = answer_message_id(task_id)
     registry = tools or rt.tools
+    if turn is not None and not rt.jobs.unfinished():
+        registry = registry.without(CHANGE_JOB)
+    # 이어서 온 말을 듣는 곳. 맡긴 일은 대화의 답이 전한 바뀐 조건만 듣는다.
+    talk = job.turn if job is not None else turn
     busy = job.busy if job is not None else rt.busy(task_id)
     origin = (
         job.origin
@@ -1094,8 +1102,8 @@ async def _run_chat(
         if cards_until is not None:
             wait = min(wait, max(int((cards_until - utcnow()).total_seconds()), 0))
         # 카드는 만드는 순간 보인다. 그때 온 말이 이 카드를 알도록 먼저 적는다.
-        if turn is not None:
-            turn.asking = summary
+        if talk is not None:
+            talk.asking = summary
         if job is not None:
             rt.jobs.step_aside(job)
         approval, waiter = await _request_approval(
@@ -1109,15 +1117,15 @@ async def _run_chat(
             ttl_seconds=wait,
             card=card,
         )
-        if turn is not None:
-            turn.card = approval
-            if turn.has_unheard or turn.awaited:
-                await _withdraw_card(rt, turn)
+        if talk is not None:
+            talk.card = approval
+            if talk.has_unheard or talk.awaited:
+                await _withdraw_card(rt, talk)
         approved = await _wait_for_approval(rt, approval, waiter)
-        if turn is not None:
-            turn.card, turn.asking = None, ""
-            if turn.withdrawn == approval.id:
-                raise ApprovalWithdrawn(goes_on=not turn.closed)
+        if talk is not None:
+            talk.card, talk.asking = None, ""
+            if talk.withdrawn == approval.id:
+                raise ApprovalWithdrawn(goes_on=not talk.closed)
         if not approved:
             why = await _why_denied(rt, approval.id)
             # 예약 실행은 카드 하나를 놓쳤다고 나머지 답까지 버리지 않는다.
@@ -1130,16 +1138,16 @@ async def _run_chat(
             return await _execute_approved(rt, approval_id, tool, timeout)
 
     async def has_news(tool: Tool) -> bool:
-        return tool.spec.name != ADD_TO_ANSWER and await turn.has_news()
+        return tool.spec.name != ADD_TO_ANSWER and await talk.has_news()
 
     async def on_more(finishing: bool) -> More | None:
         nonlocal outdated
-        said = await turn.listen(finishing)
+        said = await talk.listen(finishing)
         if finishing and said:
             outdated = True
-            turn.keeps_answer = bool(turn.written())
+            talk.keeps_answer = bool(talk.written())
         try:
-            return await hear(said) if said else None
+            return await (hear if job is None else hear_change)(said) if said else None
         finally:
             for one in said:
                 one.settle(None)
@@ -1168,6 +1176,9 @@ async def _run_chat(
         read_untrusted = overheard or bool(attached)
         origin.read_untrusted |= read_untrusted
         leave_if_stopping()
+        if registry.get(START_JOB) is not None and rt.jobs.unfinished():
+            # 이 답이 방금 맡긴 일의 조건을 바꾸는 말일 수 있다.
+            registry.register(rt.tools.get(CHANGE_JOB))
         for one in said:
             await rt.store.answer_with(one.message_id, task_id)
             one.settle(task_id)
@@ -1181,6 +1192,27 @@ async def _run_chat(
         pictures = tuple(file.id for file in attached) if only_photos else None
         return More(messages, text, read_untrusted, pictures)
 
+    async def hear_change(said: list[Said]) -> More:
+        """맡긴 일이 바뀐 조건을 듣는다. 조건은 대화의 모델이 적은 글이라 사용자가 한 말로 치지 않는다."""
+        messages: list[dict[str, Any]] = []
+        attached: list[FileRecord] = []
+        for one in said:
+            new_files = await rt.store.list_message_files(one.message_id)
+            words = f"[바뀐 조건] {_said_at(one.sent_at, one.text)}"
+            if new_files:
+                block = new_files_block(new_files, rt.vault.redact, first_look(new_files))
+                words += f"\n\n{block}"
+            messages.append({"role": "user", "content": with_images(words, new_images(new_files))})
+            attached += new_files
+            _note_unseen(new_files)
+        browser_user_text.set(origin.known.user_text)
+        asked_at.set(said[-1].sent_at)
+        origin.read_untrusted |= bool(attached)
+        scenes = SCENES_ONLY if any(file.scenes_ms for file in attached) else ""
+        rule = "\n".join(filter(None, [JOB_CHANGED, scenes]))
+        messages.append({"role": "system", "content": rule})
+        return More(messages, "\n".join(one.text for one in said), origin.read_untrusted)
+
     async def record_start(tool: Tool) -> None:
         await rt.store.add_audit("system", TOOL_STARTED, task_id, {"tool_name": tool.spec.name})
 
@@ -1191,7 +1223,7 @@ async def _run_chat(
         record_start=record_start,
         unattended=unattended,
         goes_on=job is not None,
-        has_news=has_news if turn is not None else None,
+        has_news=has_news if talk is not None else None,
         take_turn=partial(rt.jobs.take_turn, job) if job is not None else None,
     )
     failure: tuple[str, str] | None = None
@@ -1283,6 +1315,9 @@ async def _run_chat(
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
+            if working := rt.jobs.unfinished():
+                names = ", ".join(f"'{other.title}' (job_id: {other.id})" for other in working)
+                now += f"\n{JOBS_RULE.format(names)}"
             if waiting := rt.jobs.waiting():
                 cards = ", ".join(f"'{other.title}' (job_id: {other.id})" for other in waiting)
                 now += f"\n{CARDS_RULE.format(cards)}"
@@ -1321,9 +1356,10 @@ async def _run_chat(
             already_read=already_read,
             wants_file=wants_file,
             asks_file=asks_as_file(order),
-            on_more=on_more if turn is not None else None,
+            on_more=on_more if talk is not None else None,
             resumed=earlier,
             quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),
+            in_back=job is not None,
         )
         unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
@@ -1348,6 +1384,8 @@ async def _run_chat(
         failure = ("chat_failed", "서버 내부 오류로 처리하지 못했습니다")
     finally:
         rt.steps.pop(task_id, None)
+        if job is not None:
+            job.turn.closed = True
         if rt.browser_sessions is not None:
             rt.browser_sessions.release(task_id)
 
@@ -1373,6 +1411,9 @@ async def _run_chat(
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
                     body = "\n\n".join(filter(None, [answer, footer]))
                     body = body or ("" if failure is not None else reply)
+                    if unheard := await job.turn.listen(True):
+                        missed = ", ".join(one.text for one in unheard)
+                        body = f"{body}\n\n도중에 바꾸신 조건은 반영하지 못했습니다: {missed}".strip()
                     reason = failure[1] if failure is not None else ""
                     reply = job_report(job.title, body, failure=reason, question=job.question)
                     await _finish_job(
@@ -3548,7 +3589,9 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+    tools = rt.tools.without(
+        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS
+    )
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:

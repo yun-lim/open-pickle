@@ -138,6 +138,13 @@ class KnownAddresses:
                 except ValueError:
                     continue
 
+    def add_known(self, other: KnownAddresses) -> None:
+        """다른 대화에서 사용자가 말했거나 읽은 주소를 이어받는다."""
+        self.trusted_pages += other.trusted_pages
+        self.user_text += f"\n{other.user_text}"
+        self.links |= other.links
+        self.mentioned = {**other.mentioned, **self.mentioned}
+
     def meant(self, url: str) -> str | None:
         """한두 글자 잘못 옮긴 주소가 가리키던, 실제로 본 주소. 하나로 정해지지 않으면 None.
 
