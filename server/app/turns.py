@@ -132,6 +132,12 @@ class Answer:
     _undecided: set[Answer] = field(default_factory=set)
     _news: asyncio.Event = field(default_factory=asyncio.Event)
 
+    def number(self) -> int:
+        """앱에 보낼 다음 것의 차례 번호. 시간이 다 되어 끊긴 툴은 끝났다는 말 없이 글이 이어지므로 하던 툴도 여기서 지운다."""
+        self.pieces += 1
+        self.doing = None
+        return self.pieces
+
     def decide(self) -> None:
         """이 말을 하던 답에 넘길지 정했다."""
         for answer in self.older:

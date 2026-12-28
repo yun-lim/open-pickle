@@ -149,13 +149,16 @@ def test_the_tool_running_now_is_told_again_after_the_words(talk):  # noqa: F811
     client, _, _ = talk([say_then_use("찾아볼게요. ", "slow"), text_reply("맑습니다.")], [text_reply("끝")])
     with client.websocket_connect(SOCKET) as first:
         _, release = running(client)
-        told = started(receive_until(first, "tool.started"))
+        whole = receive_until(first, "tool.started")
         with client.websocket_connect(SOCKET) as second:
-            events = [second.receive_json() for _ in range(3)]
+            events = [second.receive_json(), second.receive_json()]
             release()
             events += receive_until(second, "chat.completed")
+        whole += receive_until(first, "chat.completed")
     assert [e["type"] for e in events[:3]] == ["session.ready", "chat.delta", "tool.started"]
-    assert started(events) == told and len(told) == 1
+    assert started(events) == started(whole) and len(started(whole)) == 1
+    numbers = [e["data"]["seq"] for e in whole if e["type"] in ("chat.delta", "tool.started")]
+    assert numbers == list(range(1, len(numbers) + 1))
 
 
 def test_only_the_last_of_two_tools_is_told_again(talk):  # noqa: F811
@@ -168,8 +171,9 @@ def test_only_the_last_of_two_tools_is_told_again(talk):  # noqa: F811
     until(lambda: ran)
     with client.websocket_connect(SOCKET) as ws:
         ws.receive_json()
+        so_far = ws.receive_json()
         release_second()
-        events = receive_until(ws, "chat.completed")
+        events = [so_far, *receive_until(ws, "chat.completed")]
     assert [e["type"] for e in events[:2]] == ["chat.delta", "tool.started"]
     assert [d["tool_name"] for d in started(events)] == ["slower"]
 
@@ -251,7 +255,7 @@ def answer_in(turns, *parts, task_id="task_1"):
     answer.written = lambda: "".join(text)
     for part in parts:
         text.append(part)
-        answer.pieces += 1
+        answer.number()
         events.append(delta(answer, part))
     return answer, events
 
@@ -263,8 +267,7 @@ def delta(answer, part, **more):
 
 def tool(answer, text):
     """툴을 시작했다."""
-    answer.pieces += 1
-    answer.doing = {"task_id": answer.task_id, "tool_name": "web_search", "text": text, "seq": answer.pieces}
+    answer.doing = {"task_id": answer.task_id, "tool_name": "web_search", "text": text, "seq": answer.number()}
     return {"type": "tool.started", "ts": "2026-12-28T00:00:00+00:00", "data": answer.doing}
 
 
@@ -303,6 +306,15 @@ async def test_a_tool_still_on_the_way_is_not_started_again():
     assert sent(relay, [third]) == [third]
 
 
+async def test_words_written_after_a_tool_mean_it_ended():
+    """시간이 다 되면 도는 툴이 끊기고, 끝났다는 말 없이 마무리하는 글이 나온다."""
+    turns = Turns()
+    answer, _ = answer_in(turns, "찾아볼게요. ")
+    tool(answer, "웹 검색")
+    answer.number()
+    assert [kind for kind, _ in Relay(turns).catch_up()] == ["chat.delta"]
+
+
 async def test_a_piece_dropped_before_a_tool_is_made_up_for():
     turns = Turns()
     answer, events = answer_in(turns, "찾아", "볼게요. ")
@@ -315,7 +327,7 @@ async def test_a_piece_dropped_before_a_tool_is_made_up_for():
 async def test_a_rewritten_answer_replaces_what_was_dropped():
     turns = Turns()
     answer, events = answer_in(turns, "가", "나")
-    answer.pieces += 1
+    answer.number()
     out = sent(Relay(turns), [events[0], delta(answer, "고쳐 쓴 답", replace=True)])
     assert joined(out) == "고쳐 쓴 답" and len(out) == 2
 

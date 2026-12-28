@@ -955,9 +955,7 @@ async def _run_chat(
     async def send(delta: str, **extra: Any) -> None:
         if turn is not None:
             # 글을 더한 뒤 기다리지 않고 센다. 그 사이에 연결한 앱이 이 조각을 두 번 받거나 놓치지 않는다.
-            turn.pieces += 1
-            turn.doing = None
-            extra["seq"] = turn.pieces
+            extra["seq"] = turn.number()
         await rt.publish(
             "chat.delta",
             {
@@ -1017,8 +1015,7 @@ async def _run_chat(
         if turn is not None:
             turn.needs_hand = tool.waits_for_user
             turn.decide()
-            turn.pieces += 1
-            started["seq"] = turn.pieces
+            started["seq"] = turn.number()
             turn.doing = started
         await rt.publish("tool.started", started)
 
