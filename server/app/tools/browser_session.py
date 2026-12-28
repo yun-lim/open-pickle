@@ -67,6 +67,10 @@ MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
 # 무언가를 바꾸지 않는 요청
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+# 사이트에 닿기 전에 끝난 요청의 오류. 막힌 주소와 연결하지 못한 주소는 검사 프록시가 TUNNEL 로 끝낸다.
+NOT_SENT = re.compile(r"ERR_(TUNNEL_|PROXY_|CERT_|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))")
+# 페이지가 그만뒀거나, 온 답을 브라우저가 페이지에 주지 않은 요청의 오류. 연결이 끊긴 것이 아니다.
+NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE)")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -98,6 +102,7 @@ NOT_RESENT = (
     "앞이나 뒤로 가면 전에 보낸 주문이나 신청이 한 번 더 들어가므로 멈췄습니다. 지금 화면은 가기 전 그대로입니다. 결과는 그 사이트의 "
     "주문 내역 같은 곳에서 확인하고, 같은 것을 다시 보내지 마세요"
 )
+NOT_OPENED = "페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요"
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
@@ -400,6 +405,8 @@ class Session:
     # 동안에도 보낸다(browser_photo). 찍는 동안(photographed) 처음 보낸 것은 넣지 않는다.
     sent: WeakKeyDictionary[Any, set[str]] = field(default_factory=WeakKeyDictionary, repr=False)
     photographed: bool = False
+    # 비서가 지금 열거나 누르면서 보낸 요청. 화면을 옮기거나 무언가를 바꿀 수 있는 것만 둔다.
+    asked: list[Any] | None = field(default=None, repr=False)
 
     def decline(self, error: ToolError) -> ToolError:
         """이 태스크에서는 사용자에게 다시 넘기지 않는다."""
@@ -413,6 +420,10 @@ class Session:
     def hear(self, request: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
 
+        # 방문을 기록하는 신호(ping)는 페이지도 답을 보지 않는다.
+        if self.asked is not None and request.resource_type != "ping":
+            if request.is_navigation_request() or request.method not in SAFE_METHODS:
+                self.asked.append(request)
         # 새 창의 첫 요청은 어느 페이지의 것인지 아직 모른다.
         with suppress(PlaywrightError):
             page = request.frame.page
@@ -584,6 +595,12 @@ def request_address(request: Any) -> str:
     return f"{request.method} {url.scheme}://{url.netloc}{url.path}"
 
 
+def _cut_off(request: Any) -> bool:
+    """보냈지만 답이 오기 전에 연결이 끊긴 요청인지."""
+    failure = request.failure
+    return bool(failure) and not NOT_CUT.search(failure) and request.timing["responseStart"] < 0
+
+
 def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
     return _host(frame.url), info["kind"], info["id"], info["name"]
 
@@ -737,7 +754,11 @@ class BrowserSessions:
             # 차례를 기다리는 동안 사용자에게 넘어갔을 수 있다.
             if session.handed_over:
                 raise ToolError(HANDED_OVER)
-            yield
+            session.asked = []
+            try:
+                yield
+            finally:
+                session.asked = None
 
     @asynccontextmanager
     async def using(self) -> AsyncIterator[Session]:
@@ -956,14 +977,15 @@ class BrowserSessions:
             effects.append("여는 것만으로 바뀌는 것이 있을 수 있음")
         return Plain(tuple(effects), lines)
 
-    async def _goto(self, key: str, session: Session, url: str, *sources: str, **how: Any) -> str:
+    async def _goto(
+        self, key: str, session: Session, url: str, *sources: str, pressed: bool = False, **how: Any
+    ) -> str:
         from playwright.async_api import Error as PlaywrightError
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
         self._touch(key, session)
         self._expect_nothing(session)
         host = _host(url)
-        failed = ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요")
         try:
             await self._pick_window(session, url, *sources)
             window = session.window
@@ -982,12 +1004,8 @@ class BrowserSessions:
             slow = sources and isinstance(exc, PlaywrightTimeoutError) and self._store is not None
             if not (slow and session.answers and session.answers.page_due):
                 self._expect_nothing(session)
-                raise failed from None
-        result = await self._read_after(session)
-        if session.page.url.startswith("chrome-error:"):
-            session.elements = {}
-            raise failed
-        return result
+                raise self._unanswered(session, pressed, no_screen=True) from None
+        return await self._read_after(session, pressed)
 
     async def _load(self, session: Session, url: str, **how: Any) -> None:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
@@ -1071,13 +1089,43 @@ class BrowserSessions:
         if session.answers is not None and session.answers.all_came:
             self._expect_nothing(session)
 
-    async def _read_after(self, session: Session) -> str:
-        """비서가 열거나 누른 뒤의 페이지를 읽는다."""
+    async def _read_after(self, session: Session, pressed: bool) -> str:
+        """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다."""
+        dialogs, ended = session.dialogs, session.ended
         result = await self._read(session)
-        if session.window.sites and session.window.approved:
+        no_screen = session.page.url.startswith("chrome-error:")
+        if session.window.sites and session.window.approved and not no_screen:
             # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
             await session.signed_in(session.site)
+        if error := self._unanswered(session, pressed, no_screen):
+            # 읽은 화면은 버려지므로, 한 번만 알리는 것은 다음에 읽을 때 알린다.
+            session.dialogs, session.ended = dialogs, ended
+            raise error
         return result
+
+    @staticmethod
+    def _unanswered(session: Session, pressed: bool, no_screen: bool) -> ToolError | None:
+        """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다.
+
+        누르지 않고 연 페이지가 뒤에서 스스로 보내는 요청은 보지 않는다.
+        """
+        asked = [r for r in session.asked or () if pressed or r.is_navigation_request()]
+        asked = [r for r in asked if not NOT_SENT.search(r.failure or "")]
+        sent = [r for r in asked if r.method not in SAFE_METHODS]
+        maybe = [r for r in sent if _cut_off(r)]
+        if no_screen:
+            session.elements = {}
+            carries = session.window.carries
+            # 보낸 것은 답을 받았어도 결과 화면을 보지 못했다. 여는 것만으로 무언가 바뀔 수 있는 주소도 됐을 수 있다.
+            maybe = maybe or sent or [
+                r for r in asked
+                if pressed and _cut_off(r) and _risky_address(r.url, logged_in=carries(_host(r.url)))
+            ]
+        if maybe:
+            return ToolUnsure(
+                f"{_host(maybe[0].url)} 에 보냈지만 결과를 받지 못해 됐는지 알 수 없습니다. {CHECK_FIRST}"
+            )
+        return ToolError(NOT_OPENED) if no_screen else None
 
     async def _read(self, session: Session, find: str = "", *, look: bool = False) -> str:
         """화면을 읽는다. 읽는 동안 페이지가 옮겨 가거나 창이 닫히면, 누른 일은 됐으므로 이동을 기다려 다시 읽기만 한다."""
@@ -1421,7 +1469,8 @@ class BrowserSessions:
         """단계를 차례로 실행한다.
 
         마지막 click 이나 enter 를 하기 전에 멈추면 아무것도 보내지 않은 것이 확실하므로 ToolError 다.
-        그 뒤의 오류는 결과를 모르므로 그대로 올리고, 삭제나 결제 같은 링크를 열지 못하면 ToolUnsure 다.
+        그 뒤의 오류는 결과를 모르므로 그대로 올리고, 삭제나 결제 같은 링크를 열지 못하거나 보낸 것이 답을 받지 못하면
+        ToolUnsure 다. 읽기만 하는 주소가 열리지 않은 것은 다시 해도 되므로 ToolError 다.
         """
         if approved_card.get() is not None:
             self._still_shown()
@@ -1489,6 +1538,7 @@ class BrowserSessions:
                         session,
                         url,
                         *sources,
+                        pressed=approved,
                         approved=goes_on,
                         connecting=connecting and not back,
                         within=within,
@@ -1513,7 +1563,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            return await self._read_after(session)
+            return await self._read_after(session, pressed=True)
 
     def _expect_answers(self, session: Session) -> None:
         self._expect_nothing(session)

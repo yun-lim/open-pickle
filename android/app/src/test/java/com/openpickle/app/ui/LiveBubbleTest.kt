@@ -9,16 +9,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -218,6 +222,96 @@ class LiveBubbleTest {
         assertEquals(1, stops)
         live = LiveAnswer(0, LivePhase.Queued, job = "청소기 비교"); frames(20)
         assertNull(said("맡긴 일 청소기 비교, 순서를 기다리고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
+    }
+
+    /** 단추와 아래 줄의 자리. 글의 높이를 픽셀로 맞추며 생기는 1픽셀은 움직인 것이 아니다. */
+    private fun assertSteady(stop: String, changes: Int, change: (Int) -> Unit) {
+        fun places() = compose.onNode(hasContentDescription(stop)).fetchSemanticsNode().boundsInRoot.run { listOf(left, top, right, bottom, below()) }
+        val before = places()
+        for (number in 1..changes) {
+            change(number); frames(20)
+            assertTrue("$number: $before ${places()}", before.zip(places()).all { (a, b) -> abs(a - b) <= 1f })
+        }
+    }
+
+    /** 목록이 맨 아래에 붙어 있으면 아래 줄이, 아니면 위가 그대로다. 둘 다 그대로여야 어느 쪽이든 단추가 움직이지 않는다. */
+    @Test
+    fun `펼쳐 둔 동안 한 일이 늘거나 하는 일이 두 줄이 되어도 멈추기가 움직이지 않는다`() {
+        for (before in listOf(0, 2, 9)) {
+            live = (1..before).fold(LiveAnswer(0, job = "청소기 비교")) { live, step -> live.start("한 일 $step") }
+            if (before == 0) show()
+            live = live?.copy(open = true); frames(30)
+            assertSteady("청소기 비교 멈추기", changes = 10) { live = live?.start(if (it % 3 == 0) "웹페이지 읽기 ·\nexample.com" else "할 일 $it") }
+            live = null; frames(30)
+        }
+    }
+
+    @Test
+    fun `답을 준비하는 동안 하는 일의 글이 짧거나 길어도 멈추기가 움직이지 않는다`() {
+        show()
+        assertSteady("답 멈추기", changes = 3) { live = live?.start(listOf("웹 검색", "웹페이지 읽기 · example.com", "찾기")[it - 1]) }
+    }
+
+    /** 바탕이 보이는 동안 너비가 바뀌면 넓었던 말풍선이 좁아지며 튄다. */
+    @Test
+    fun `멈추기가 없어지거나 답이 와도 바탕이 걷힐 때까지 말풍선의 너비가 그대로다`() {
+        var width = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            OpenPickleTheme {
+                AssistantBubble(live, text.isNotEmpty(), link, still, { now }, {}, Modifier.onSizeChanged { width = it.width }, onStop = {}) { Text(text) }
+            }
+        }
+        frames(30)
+        val full = width
+        for (end in listOf<() -> Unit>({ live = live?.type() }, { live = null })) {
+            live = LiveAnswer(0).start("웹 검색"); text = ""; frames(30)
+            assertEquals(full, width)
+            live = live?.copy(stopping = true); frames(30)
+            assertEquals("멈추는 중", full, width)
+            live = live?.copy(stopping = false); frames(30)
+            end(); text = "네"
+            assertEquals("답이 온 뒤", List(10) { full }, List(10) { frames(1); width })
+            frames(20)
+            assertTrue("바탕이 걷히면 답의 글만큼이다: $width", width < full / 2)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-420dpi", fontScale = 2f)
+    fun `좁은 화면에서 글씨가 커도 글이 멈추기에 가려지지 않는다`() {
+        live = LiveAnswer(0, job = "아주 긴 이름을 가진 동네 도서관 휴관일과 주차 비교 조사", open = true)
+        show()
+        now += 90_000
+        for (step in listOf("웹페이지 읽기 · www.example.com", "상영 시간표 읽기", "찾기")) { live = live?.start(step); frames(80) }
+        fun place(text: String) = compose.onNode(hasContentDescription(text, substring = true) or hasText(text)).fetchSemanticsNode().boundsInRoot
+        val stop = place("비교 조사 멈추기")
+        assertTrue("줄 $stop", place("지금 찾기").right <= stop.left && stop.right <= compose.activity.window.decorView.width)
+        assertTrue("한 일 $stop", place("상영 시간표 읽기").top >= stop.bottom)
+    }
+
+    @Test
+    fun `멈춘 뒤에는 잡아 둔 높이를 풀어 빈 줄을 남기지 않는다`() {
+        show()
+        live = live?.start("날씨 조회")?.start("웹 검색")?.copy(open = true); frames(30)
+        val held = below()
+        live = live?.enter(LivePhase.Stopped); frames(60)
+        val last = compose.onNode(hasText("웹 검색")).fetchSemanticsNode().boundsInRoot.bottom
+        assertTrue("$held ${below()} $last", below() < held && with(compose.density) { (below() - last).toDp() } < 16.dp)
+    }
+
+    @Test
+    fun `새로 한 일이 보이고 넘친 일은 밀어 올려 본다`() {
+        live = LiveAnswer(0, job = "청소기 비교", open = true)
+        show()
+        fun seen(text: String) = compose.onNode(hasText(text)).fetchSemanticsNode().run { boundsInRoot.height >= size.height - 1 }
+        assertTrue(seen("아직 끝낸 일이 없습니다."))
+        for (step in 1..9) { live = live?.start("한 일 $step"); frames(20) }
+        assertTrue(seen("한 일 8") && !seen("한 일 1"))
+        compose.onNode(hasScrollAction()).fetchSemanticsNode().config[SemanticsActions.ScrollBy].action!!(0f, 1_000f); frames(60)
+        assertTrue(seen("한 일 1") && !seen("한 일 8"))
+        live = live?.start("한 일 10"); frames(20)
+        assertFalse("읽는 동안 맨 아래로 끌려가지 않는다", seen("한 일 9"))
     }
 
     @Test
