@@ -52,6 +52,12 @@ RULES_GUIDE = (
     "또는 기억과 어긋나면 날짜가 늦은 쪽이 맞다. 메일, 일정, 파일처럼 남이 볼 글의 말투는 바꾸지 않는다. 승인, 볼트, 사실 "
     "확인, 안전에 관한 규칙은 이것으로 바뀌지 않는다."
 )
+DROPPED_HEADER = "[이제 지키지 않는 규칙]"
+DROPPED_GUIDE = (
+    "위는 사용자가 정했다가 끄거나 지우거나 고친 규칙이다. 그 말이 앞선 대화에 남아 있고 앞선 답이 그렇게 되어 있어도, 이번 답부터는 "
+    "그렇게 쓰지 않고 그 규칙이 없던 것처럼 답한다. 지금 켜져 있는 규칙이나 바로 다음 메시지가 그렇게 해 달라고 하면 그것을 따른다. "
+    "이 일을 먼저 꺼내지 않는다."
+)
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -203,6 +209,12 @@ def rule_block(rules: Iterable[s.Rule]) -> str:
         return ""
     lines = [f"- {r.id} ({_day(r.updated_at)}): {_one_line(r.instruction)}" for r in enabled]
     return "\n".join([RULES_HEADER, *lines, RULES_FOOTER, RULES_GUIDE])
+
+
+def dropped_block(ended: Iterable[s.Rule]) -> str:
+    """더는 지키지 않는 규칙. 시스템 프롬프트에 두면 모델이 그 뒤의 앞선 답을 따라 하므로, 앞선 대화와 이번 메시지 사이에 둔다."""
+    lines = [f"- {_one_line(rule.instruction)}" for rule in ended]
+    return "\n".join([DROPPED_HEADER, *lines, DROPPED_GUIDE]) if lines else ""
 
 
 def _one_line(text: str) -> str:
@@ -555,7 +567,8 @@ def _undone(now: s.Rule | None, before: s.Rule | None) -> tuple[str, tuple[Line,
         return f"“{now.instruction}” 규칙을 취소했습니다", (Line("지울 규칙", now.instruction),)
     if now is None or now.instruction != before.instruction:
         old = Line(f"되살릴 규칙{'' if before.enabled else ' (꺼짐)'}", before.instruction)
-        told = f"“{before.instruction}” 규칙으로 되돌렸습니다"
+        state = "켜져 있어 다음 답부터 지킵니다" if before.enabled else "바꾸기 전처럼 꺼져 있습니다"
+        told = f"“{before.instruction}” 규칙으로 되돌렸습니다. {state}"
         return told, (old,) if now is None else (Line("지금 규칙", now.instruction), old)
     label, done = ("다시 켤 규칙", "켰") if before.enabled else ("다시 끌 규칙", "껐")
     told = f"“{before.instruction}” 규칙을 다시 {done}습니다"
@@ -607,7 +620,7 @@ def build_rule_tools(rules: Rules) -> list[Tool]:
             ToolSpec(
                 RULE_CHANGE,
                 "저장한 규칙을 켜거나(on) 끄거나(off) 지운다(delete). '방금 그 규칙 취소해', '아까 바꾼 거 되돌려' 는 "
-                "undo 로 마지막에 바꾼 것을 되돌린다. 내용을 고칠 때는 " + RULE_SAVE + " 에 replaces 를 넣는다. 바꾼 내용은 "
+                "undo 로 마지막에 바꾼 것을 되돌린다. 되돌린 규칙이 꺼져 있으면 on 을 부르지 말고 꺼져 있다고 알린다. 내용을 고칠 때는 " + RULE_SAVE + " 에 replaces 를 넣는다. 바꾼 내용은 "
                 "서버가 답 끝에 적는다.",
                 {
                     "type": "object",
