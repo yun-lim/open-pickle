@@ -29,7 +29,7 @@ from .answer_check import (
     with_right_links,
     without_unseen,
 )
-from .answer_facts import find_suspects, mend, question, told_by_user, with_values
+from .answer_facts import asks_for_letter, find_suspects, mend, question, told_by_user, with_values
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
@@ -712,6 +712,10 @@ async def run_agent(
         """붙인 사진이 부탁받은 파일인지. "화면을 파일로 줘" 는 그렇고 "화면을 캡처하고 표를 엑셀로 정리해 줘" 는 아니다."""
         return pictured and bool(SCREEN_ASKED.search(asked)) and not needs_more_than_photo(asked)
 
+    def the_order() -> str:
+        """시킨 일. 맡긴 일과 예약 실행은 asked 가 비어 있고, 할 일은 대화의 마지막 말에 있다."""
+        return asked or (_text_of(history[-1]["content"]) if history else "")
+
     def doubts_about(answer: str) -> Doubts:
         # "앞으로 짧게 답해 줘. 그리고 메일 보내 줘" 에 규칙만 저장하고 보냈다고 할 수 있다.
         alert_left = timed and changed.isdisjoint(ALERT_TOOLS)
@@ -740,13 +744,13 @@ async def run_agent(
             else None,
             about_words=not (ordered or timed) and asks_for_words(asked),
             alert_left=alert_left,
+            is_last=in_back and changed.isdisjoint(ALERT_TOOLS) and (timed or not asks_for_letter(the_order())),
         )
 
     async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
         """제 값과 어긋나는 "가장" 과 근거를 찾지 못한 해로운 단정을, 그 문장만 모델에 다시 보여 고친 답."""
         nonlocal draft, finished
-        # 맡긴 일과 예약 실행은 asked 가 비어 있고, 할 일은 대화의 마지막 말에 있다.
-        order = asked or (_text_of(history[-1]["content"]) if history else "")
+        order = the_order()
         suspects = find_suspects(answer, read, order, found_out)
         if not suspects:
             return answer
@@ -826,8 +830,7 @@ async def run_agent(
                 asks_file = False
             asks_file = asks_file or asks_as_file(more.text)
             ordered = ordered or asks_to_act(more.text)
-            # 맡긴 일에는 예약하는 툴이 없다.
-            timed = timed or not in_back and asks_to_set(more.text)
+            timed = timed or asks_to_set(more.text)
             # 앞서 승인하지 않은 일도 이번 말로 다시 시킬 수 있다.
             denied.clear()
         return more
@@ -970,6 +973,7 @@ async def run_agent(
                             unsure=review.unsure,
                             unsaid=review.unsaid,
                             unset=review.unset,
+                            promised=review.promised,
                         )
                         if kept:
                             await replace_answer(kept.settle("".join(text)))
@@ -1024,7 +1028,7 @@ async def run_agent(
                         await replace_answer("")
                         continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
-                        if not replace(doubts, sums=(), unsaid=False, unset=False):
+                        if not replace(doubts, sums=(), unsaid=False, unset=False, promised=""):
                             answer = await with_facts_checked(answer, thought, clock)
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
