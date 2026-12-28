@@ -211,6 +211,15 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun `서버에 글이 하나도 없으면 읽었던 글은 버리고, 저장되지 않은 글과 읽는 사이 온 글은 남긴다`() {
+        val read = listOf(ChatBubble("m1", true, "질문", createdAt = at(1)), ChatBubble("m2", false, "답", createdAt = at(2)))
+        val draft = ChatBubble("u-1", true, "보내지 못한 글", deliveryIssue = ChatDeliveryIssue.NotSent)
+        val fresh = ChatBubble("m9", true, "방금 보낸 글", createdAt = at(9))
+        assertEquals(listOf("m9", "u-1"), dropDeleted(read + fresh + draft, readUntil = at(2)).ids())
+        assertEquals("처음 읽는 것이면 지운 것이 아니다", listOf("m1", "m2"), dropDeleted(read, readUntil = null).ids())
+    }
+
+    @Test
     fun `앞의 글에 같은 말이 있어도 보내지 못한 글을 접수된 것으로 보지 않는다`() {
         val draft = ChatBubble("u-1", true, "네", deliveryIssue = ChatDeliveryIssue.Unconfirmed)
         assertEquals(listOf("m1", "u-1"), prependHistory(listOf(draft), listOf(saved("m1", "user", 1, "네"))).ids())

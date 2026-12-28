@@ -88,11 +88,14 @@ internal class PhoneNotifications(private val context: Context) {
     fun cancel(id: String) = manager.cancel(id, NOTICE_ID)
 
     /** 앱을 열면 화면에서 볼 수 있는 승인 요청, 직접 확인, 답변 알림을 치운다. */
-    fun cancelSeen() {
-        manager.activeNotifications
-            .filter { it.notification.channelId in setOf(APPROVAL, HANDOVER, ANSWER) }
-            .forEach { manager.cancel(it.tag, it.id) }
-    }
+    fun cancelSeen() = cancelAll(APPROVAL, HANDOVER, ANSWER)
+
+    /** 대화를 지웠다. 지운 답이 적힌 알림을 치운다. */
+    fun cancelAnswers() = cancelAll(REMINDER, ANSWER)
+
+    private fun cancelAll(vararg channels: String) = manager.activeNotifications
+        .filter { it.notification.channelId in channels }
+        .forEach { manager.cancel(it.tag, it.id) }
 
     /**
      * 앱이 열렸다. 예약 알림의 묶음이 이미 본 답을 다시 열지 않게, 남은 알림 가운데 가장 최근 답으로 바꾼다.
