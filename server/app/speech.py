@@ -173,7 +173,7 @@ _YOU_DO = r"\s?(?:줘|주(?:[세시면라실십]))"
 _SAYS_NOT = re.compile(
     rf"(?<![잘연])못|않|없|아직|실패|어렵|불가|필요(?!한\s)|기다|승인|카드(?:를|가|에서)?\s?(?:눌|확인|떴|떠|띄|올라)|연결(?:해{_YOU_DO}|하[면세시고려]|되면|돼야)"
     rf"|직접\s\S{{0,10}}(?:줘|주(?!겠|기로)|야)|눌러|(?:골라|정해|로그인해|알려|말해|적어|확인해|보여|말씀해){_YOU_DO}|모르겠|몰라|이미\s찼"
-    r"|(?<![가-힣])안\s?(?:보|되|돼|됐|했|넣)|(?<=[가-힣])\s?[?？]|까요"
+    r"|(?<![가-힣])안\s?(?:보|되|돼|됐|됨|했|넣)|(?<=[가-힣])\s?[?？]|까요"
     r"|\b(?:can(?:['’]t|not)|\w+n['’]t|not|unable|no|failed|need|please|tell me|approv\w+|let me know)\b"
     r"|\b(?:which|what|when|where|who|how|would you|do you|shall i|should i)\b.*\?",
     re.IGNORECASE,
