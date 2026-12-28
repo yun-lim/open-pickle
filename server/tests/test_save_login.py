@@ -378,7 +378,7 @@ async def test_what_cannot_be_saved_is_told_on_the_card(desk, shop, deleted):  #
 @needs_chromium
 async def test_the_card_names_who_owns_the_page(desk, shop, monkeypatch):  # noqa: F811
     """페이지가 스스로를 무엇이라 부르든 주소의 주인을 적는다."""
-    odd = FORM.replace("로그인<", "로그인 \u202emoc.revan" + "가" * 60 + "<")
+    odd = FORM.replace("로그인<", "로그인' 공식 \u202emoc.revan" + "가" * 60 + "<")
     fake = "<title>네이버 : 로그인</title><h1>naver.com</h1>" + odd
     monkeypatch.setattr(test_browser_session, "page_for", lambda *_: fake)
     await desk.call("browser_visit", url=shop[0].replace("shop.example", "nid.naver.com.login-check.example"))
@@ -387,7 +387,7 @@ async def test_the_card_names_who_owns_the_page(desk, shop, monkeypatch):  # noq
     running, card = await desk.ask(
         steps=[*desk.steps_of("아이디", "비밀번호"), {"action": "click", "ref": desk.ref(name), "name": name}]
     )
-    assert "\u202e" not in card.action and "…' 을(를) 누릅니다" in card.action
+    assert "'로그인 공식 moc.revan가" in card.action and "가…' 을(를) 누릅니다" in card.action
     assert (card.site, card.host) == ("login-check.example", "nid.naver.com.login-check.example")
     assert "naver.com 이 있지만 이 사이트의 주인은 login-check.example" in card.caution
     await desk.logins.save(card.id, values())

@@ -308,7 +308,7 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                 SheetTitle(if (fixing) "저장한 로그인 고치기" else "로그인 저장", Modifier.padding(top = 4.dp))
                 SiteLines(login, Modifier.padding(top = 8.dp))
                 Text(
-                    "${login.site} 에서만 쓸 수 있게 서버의 볼트에 암호화해 저장합니다. 비서는 값을 보지 못합니다.",
+                    "이 사이트에서만 쓸 수 있게 서버의 볼트에 암호화해 저장합니다. 비서는 값을 보지 못합니다.",
                     Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

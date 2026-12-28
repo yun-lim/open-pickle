@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -13,8 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.LoginClient
@@ -80,6 +81,7 @@ class LoginSheetTest {
     )
 
     private fun button(text: String) = compose.onNode(hasText(text) and hasClickAction())
+    private fun SemanticsNodeInteraction.press() = performSemanticsAction(SemanticsActions.OnClick)
     private fun field(label: String) = compose.onNode(hasText(label) and hasSetTextAction())
 
     private fun open(login: LoginRequest): LoginCards {
@@ -110,7 +112,7 @@ class LoginSheetTest {
         button("저장하고 로그인").assertIsNotEnabled()
         field("비밀번호").performTextInput("fixture-password")
         compose.onAllNodesWithText("fixture-password").assertCountEquals(0)
-        button("저장하고 로그인").performClick()
+        button("저장하고 로그인").press()
         compose.waitUntil(5_000) { logins.opened == null }
         val (what, body) = sent.single().split(" ", limit = 2)
         assertEquals("save", what)
@@ -125,7 +127,7 @@ class LoginSheetTest {
         open(login)
         field("아이디 또는 이메일").performTextInput("fixture-user")
         field("비밀번호").performTextInput("fixture-password")
-        button("저장만 하기").performClick()
+        button("저장만 하기").press()
         waitForSent()
         assertTrue(sent.first().contains(""""log_in":false"""))
     }
@@ -143,7 +145,7 @@ class LoginSheetTest {
     @Test
     fun `값을 적지 않아도 직접 로그인할 수 있다`() {
         open(login)
-        button("저장하지 않고 직접 로그인").performScrollTo().performClick()
+        button("저장하지 않고 직접 로그인").press()
         waitForSent()
         assertEquals("""finish {"result":"direct"}""", sent.first())
     }
@@ -166,11 +168,11 @@ class LoginSheetTest {
         compose.onNodeWithText("cgv-main").assertExists()
         compose.onNodeWithText("cgv.co.kr").assertExists()
         assertNotEquals(0, compose.onAllNodesWithText("비밀번호").fetchSemanticsNodes().size)
-        button("볼트에 저장").performClick()
+        button("볼트에 저장").press()
         compose.onNodeWithText("바꿀 값을 적어 주세요.").assertExists()
         assertTrue(sent.isEmpty())
         field("비밀번호").performTextInput("fixture-new")
-        button("볼트에 저장").performClick()
+        button("볼트에 저장").press()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("볼트에 저장했습니다.").fetchSemanticsNodes().isNotEmpty() }
         assertEquals("""vlt_1 {"fields":{"password":"fixture-new"}}""", sent.single())
     }
