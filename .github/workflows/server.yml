@@ -2,7 +2,7 @@ name: server
 
 on:
   push:
-    branches: [main]
+    branches: [main, capy/calendar-guests-scratch]
   pull_request:
 
 permissions:
