@@ -13,7 +13,8 @@ DB_NAME="${DB_NAME:-openpickle}"
 usage() {
   cat <<'USAGE'
 사용법: backup.sh
-  백업을 만들고, 임시 DB 에 복원해 본 뒤(restore.sh), 통과했을 때만 오래된 백업을 지운다.
+  백업을 만들고, 임시 DB 에 복원해 본다(restore.sh). 통과하면 .dump 로 두고 오래된 .dump 를 지운다.
+  통과하지 못하면 .dump.unverified 로 두고 .dump 는 지우지 않는다. .dump.unverified 는 가장 새것 하나만 남긴다.
   환경 변수
     BACKUP_DIR      백업 파일을 둘 폴더 (기본: /root/open-pickle-backups)
     RETENTION_DAYS  보관 일수. 이보다 오래된 .dump 는 지운다 (기본: 7)
@@ -70,6 +71,7 @@ if [ -e "$final" ]; then
   final="$BACKUP_DIR/openpickle-$stamp-$$.dump"
 fi
 tmp="$final.part"
+unverified="$final.unverified"
 
 cleanup() {
   local rc=$?
@@ -113,14 +115,17 @@ if ! docker exec -i "$pg" pg_restore -f /dev/null <"$tmp"; then
 fi
 
 chmod 600 -- "$tmp"
-mv -f -- "$tmp" "$final"
-echo "[backup] 저장 완료: $final ($(wc -c <"$final" | tr -d ' ') bytes)"
+mv -f -- "$tmp" "$unverified"
 
-# 읽히기만 하고 복원되지 않는 백업도 있다. 복원해 보기 전에는 지난 백업을 지우지 않는다.
-if ! "$(dirname "$(readlink -f "$0")")/restore.sh" --verify -- "$final"; then
-  echo "[backup] 복원 검증을 마치지 못했습니다. 지난 백업은 지우지 않습니다." >&2
+# 읽히기만 하고 복원되지 않는 백업도 있다. 복원해 본 것만 .dump 로 부르고, 지난 .dump 는 통과한 날에만 지운다.
+# 통과하지 못한 것은 새것 하나만 남긴다. 자리가 모자라 해 보지 못하는 날이 이어져도 쌓이지 않아 백업이 멈추지 않는다.
+if ! "$(dirname "$(readlink -f "$0")")/restore.sh" --verify -- "$unverified"; then
+  find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.unverified' ! -name "${unverified##*/}" -delete
+  echo "[backup] 복원 검증을 마치지 못했습니다. 새 백업은 $unverified 로 두고, 검증한 지난 백업은 지우지 않습니다." >&2
   exit 1
 fi
+mv -f -- "$unverified" "$final"
+echo "[backup] 저장 완료: $final ($(wc -c <"$final" | tr -d ' ') bytes)"
 
 # 최근 KEEP_LAST 개는 나이와 관계없이 두고, 나머지 가운데 RETENTION_DAYS 일 이상 지난 .dump 를 지운다. 나이만 보면 백업이
 # 오래 멈췄다 되살아난 날에 지난 백업이 모두 지워진다. DB 를 잃고 다시 설치한 날이면 빈 백업만 남는다.
@@ -135,6 +140,8 @@ while IFS= read -r -d '' old; do
   fi
 done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -printf '%T@\t%p\0' |
   sort -znr | tail -zn "+$((KEEP_LAST + 1))" | cut -zf 2-)
+# 한 번도 통과하지 못하다가 DB 를 잃었으면 대화는 여기에만 있다. 통과한 첫날 바로 지우지 않는다.
+find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.unverified' -mtime "+$((RETENTION_DAYS - 1))" -delete
 
 kept=0
 while IFS= read -r -d '' _; do

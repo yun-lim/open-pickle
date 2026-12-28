@@ -126,7 +126,7 @@ jobs:
           test "$(sudo ls /tmp/small)" = old.dump
           test "$(psql -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = 'openpickle_restore_check'")" = 0
 
-          # 읽히지만 복원되지 않는 백업이 생긴 날에는 지난 백업을 지우지 않는다.
+          # 복원되지 않는 날이 이어지면 검증한 백업은 그대로 두고, 검증하지 못한 것은 새것 하나만 남겨 쌓이지 않는다.
           backups=/root/open-pickle-backups
           talk=$(sudo ls $backups)
           psql -d openpickle <<'SQL'
@@ -135,11 +135,14 @@ jobs:
           CREATE TABLE notes (note text); INSERT INTO notes VALUES ('a'); CREATE INDEX ON notes (first_word(note));
           SQL
           sudo touch -d '30 days ago' "$backups/$talk"
+          unverified() { sudo find $backups -name '*.dump.unverified' -printf '%f\n'; }
           if sudo KEEP_LAST=1 ./backup.sh; then exit 1; fi
-          sudo test -e "$backups/$talk"
+          first=$(unverified) && test -n "$first" && sleep 1
+          if sudo KEEP_LAST=1 ./backup.sh; then exit 1; fi
+          test "$(unverified | wc -l)" = 1 && test "$(unverified)" != "$first"
+          test "$(sudo find $backups -name '*.dump' -printf '%f\n')" = "$talk"
 
           # DB 를 잃고 다시 설치한 날, 빈 DB 의 백업이 대화가 든 하나뿐인 백업을 지우지 않는다.
-          sudo find $backups -name '*.dump' ! -name "$talk" -delete
           docker compose down -v && sudo ./install.sh
           test "$(psql -d openpickle -c 'SELECT count(*) FROM messages')" = 0
           run_cron
@@ -148,6 +151,17 @@ jobs:
           # 새 백업이 충분히 쌓이면 보관 기간이 지난 것을 지운다.
           sudo KEEP_LAST=1 ./backup.sh
           if sudo test -e "$backups/$talk"; then exit 1; fi
+
+          # 되돌리려고 api 를 멈추기를 기다리다 끊겨도 api 는 다시 켜져 있다.
+          api=$(docker compose ps -q api)
+          docker kill -s STOP $api
+          sudo ./restore.sh --apply --yes "$(sudo find $backups -name '*.dump' | head -1)" > /tmp/restore.log 2>&1 &
+          timeout 60 sh -c 'until grep -q 멈춥니다 /tmp/restore.log; do sleep 0.2; done'
+          sleep 2 && sudo pkill -TERM -f '[r]estore.sh --apply' && sleep 5 && docker kill -s CONT $api
+          if wait $!; then exit 1; fi
+          cat /tmp/restore.log
+          grep -q '답하는 것을 확인했습니다' /tmp/restore.log
+          sleep 5 && curl -fsS http://127.0.0.1:8010/health
       - name: Read a page through the isolated browser
         working-directory: deploy/oci
         run: |
