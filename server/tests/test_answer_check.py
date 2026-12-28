@@ -21,21 +21,23 @@ from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
     NOT_MADE,
+    NOT_RECEIVED,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
     NOTHING_MADE,
     NOTHING_NEW,
+    NOTHING_RECEIVED,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
     asks_as_file,
     find_claim,
     find_doubts,
+    goes_elsewhere,
     is_ok,
     needs_more_than_photo,
     only_announces,
-    photo_goes_elsewhere,
     with_right_links,
 )
 from app.documents import FORMATS
@@ -114,6 +116,69 @@ def test_bold_marks_do_not_hide_a_claim(text):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "다온화재는 홈페이지 공지에 **온라인으로는 담보를 더할 수 없으니 담당자에게 문의**로 적어 두었습니다.",
+        "호텔은 누리집에 1월에는 수영장을 닫는다고 적어 두었습니다.",
+        "지수 님이 회의를 취소했습니다.",
+        "김 과장님이 3시에 파일을 메일로 보냈습니다.",
+        "판매자가 상품을 12월 26일 택배로 발송했습니다.",
+        "다온카드가 결제를 취소했습니다.",
+        '안내 메일에는 "주문하신 책을 발송했습니다"까지만 있습니다.',
+    ],
+)
+def test_what_someone_else_did_is_not_a_claim(text):
+    assert not find_doubts(text, False, KnownAddresses(), relays=True).claim
+    # 읽은 것이 없으면 지어낸 말일 수 있다.
+    assert find_doubts(text, False, KnownAddresses()).claim
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "제가 메일을 보내 두었습니다.",
+        "예약해 두었습니다.",
+        "일정에 적어 두었습니다.",
+        "호텔은 3시로 예약했습니다.",
+        "다온화재는 해지 신청을 접수했습니다.",
+        "다온화재 상담 시간은 메모에 적어 두었습니다.",
+        "지수 님이 부탁한 메일을 보냈습니다.",
+        "지수 님이 원하기에 회의를 취소했습니다.",
+        "지수 님이 일정에 등록됐습니다.",
+        "부모님이 묵을 호텔로 예약했습니다.",
+        "김대리님께 메일을 보냈습니다.",
+        "날씨가 추워 알림을 걸었습니다.",
+        '지수 님께 메일로 "내일 봐요"라고 보냈습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 답장했습니다.',
+        '지수 님께 메일로 "회의를 취소했습니다"라고 알렸습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 답장했고 읽음 표시도 있습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 보내고 답을 받았습니다.',
+        "지수 님이 부탁한대로 회의를 취소했습니다.",
+        "담당자가 없으므로 메일을 보냈습니다.",
+        "지수 님이 올때까지 알림을 등록했습니다.",
+        "지수 님이 들을 강의로 신청했습니다.",
+        "호텔은 홈페이지에 있는 번호를 연락처에 적어 두었습니다.",
+        "호텔은 홈페이지에 나온 시간을 적어 두었습니다.",
+        "호텔은 홈페이지에 적힌 대로 3시 입실이라고 적어 두었습니다.",
+        "호텔은 홈페이지에 3시 입실로 나와서 일정에 3시라고 적어 두었습니다.",
+        "메일은 못 보냈고 일정은 등록했습니다.",
+        "일정을 동기화시켰습니다.",
+    ],
+)
+def test_own_claims_that_mention_others_are_still_caught(text):
+    assert find_doubts(text, False, KnownAddresses(), relays=True).claim
+    assert find_doubts(text, False, KnownAddresses()).claim
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["메일은 못 보냈어요.", "초대는 아직 안 보냈습니다.", "알림은 한 번도 안 걸었어요.", "국회는 예산안을 통과시켰습니다."],
+)
+def test_what_was_not_done_is_not_a_claim(text):
+    assert not find_doubts(text, False, KnownAddresses()).claim
+
+
+@pytest.mark.parametrize(
     "text, claims",
     [
         ("화면 사진을 보냈습니다.", False),
@@ -131,6 +196,31 @@ def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
     assert bool(find_doubts(text, False, known, pictured=True).claim) is claims
     # 사진이 없으면 보냈다는 말도 거짓이다.
     assert find_doubts(text, False, known).claim
+
+
+@pytest.mark.parametrize(
+    "text, claims, file_claims",
+    [
+        ("영수증을 받아 보냈습니다.", False, False),
+        ("12월 거래내역 엑셀을 이번 답에 저장했습니다.", False, False),
+        ("영수증 파일을 받아 붙였습니다.", False, False),
+        ("**PDF** 를 첨부했어요.", False, False),
+        ("영수증 PDF 는 붙였고 워드 파일도 붙였습니다.", False, True),
+        ("한글 파일도 첨부했습니다.", False, True),
+        ("텍스트 파일을 붙였습니다.", False, True),
+        ("발표 자료를 붙였습니다.", False, False),
+        ("엑셀 파일을 만들었어요.", False, True),
+        ("영수증을 엑셀로 정리했습니다.", False, True),
+        ("영수증을 받아 붙였고 환불도 신청했습니다.", True, False),
+        ("김대리님께 영수증을 보냈습니다.", True, False),
+    ],
+)
+def test_a_download_is_only_a_ground_for_having_attached_it(text, claims, file_claims):
+    names = ("영수증.pdf", "12월 거래내역.xlsx")
+    doubts = find_doubts(text, False, KnownAddresses(), downloaded=names, no_file=True)
+    assert (bool(doubts.claim), bool(doubts.file_claim)) == (claims, file_claims)
+    # 받은 것이 없으면 모두 거짓이다.
+    assert find_doubts(text, False, KnownAddresses(), no_file=True)
 
 
 @pytest.mark.parametrize(
@@ -229,6 +319,9 @@ def test_words_a_page_photo_cannot_answer(said, needs):
         ("할 일에 저장하고 화면 캡처해서 파일로 보내 줘", True),
         ("화면 캡처해서 보내 주고 예약 내역도 저장 좀 해 줘", True),
         ("화면 캡처해 줘\n그리고 내일 일정 등록해 줘", True),
+        ("화면 캡처해서 보내 줘. 김대리한테", True),
+        ("화면 캡처해서 가족 채팅으로 보내 줘", True),
+        ("화면 캡처해서 단체채팅으로 보내 줘", True),
         ("지금 화면 캡처해서 파일로 보내 줘.", False),
         ("화면 캡처해 줘. 파일로 저장해 줘", False),
         ("이거 캡처해서 저장하고 보내 줘", False),
@@ -240,14 +333,44 @@ def test_words_a_page_photo_cannot_answer(said, needs):
         ("저장 버튼 누르지 말고 등록 화면 캡처해서 보내 줘", False),
         ("화면 캡처해서 나한테 보내 줘", False),
         ("화면 캡처를 이번 답에 파일로 보내 줘", False),
+        ("화면 캡처해서 두 장으로 보내 줘", False),
+        ("화면 캡처해서 2장으로 나눠서 보내 줘", False),
+        ("화면 캡처해서 채팅으로 보내 줘", False),
+        ("화면 캡처해서 잘 보이게 보내 줘", False),
     ],
 )
 def test_where_the_photo_was_asked_to_go(said, elsewhere):
-    assert photo_goes_elsewhere(said) is elsewhere
+    assert goes_elsewhere(said, pictured=True) is elsewhere and not goes_elsewhere(said)
     sent = "화면 사진을 보냈습니다."
     doubts = find_doubts(
-        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, photo_goes_elsewhere=elsewhere
+        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, goes_elsewhere=elsewhere
     )
+    assert bool(doubts.claim) is elsewhere
+    if elsewhere:
+        assert doubts.settle(sent).endswith(NOT_RUN)
+
+
+@pytest.mark.parametrize(
+    "said, elsewhere",
+    [
+        ("영수증 받아서 김대리에게 메일로 보내 줘", True),
+        ("영수증 내려받아서 kim@example.com 으로 보내 줘", True),
+        ("확인서 PDF 받아서 회사로 보내 줘", True),
+        ("고지서를 받아서 드라이브에 저장해 줘", True),
+        ("영수증 받아서 보내 주고 금액은 가계부에 저장해 줘", True),
+        ("이번 달 금액 기억하고 영수증도 저장해 줘", True),
+        ("영수증 받아서 보내 줘", False),
+        ("지난달 전기요금 고지서 찾아서 보내 줘", False),
+        ("홈택스에 로그인해서 소득 확인서 발급받아서 파일로 저장해 줘", False),
+        ("홈페이지에 있는 첨부파일 다 받아서 저장해 줘.", False),
+        ("영수증 PDF로 나한테 보내 줘", False),
+    ],
+)
+def test_where_the_download_was_asked_to_go(said, elsewhere):
+    files = ("영수증.pdf",)
+    assert goes_elsewhere(said, downloaded=files) is elsewhere
+    sent = "영수증을 보냈습니다."
+    doubts = find_doubts(sent, False, KnownAddresses(), downloaded=files, goes_elsewhere=elsewhere)
     assert bool(doubts.claim) is elsewhere
     if elsewhere:
         assert doubts.settle(sent).endswith(NOT_RUN)
@@ -1460,12 +1583,201 @@ def test_words_that_ask_for_a_file(said, asks):
 
 
 @pytest.mark.parametrize(
-    "words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 "]
+    "said, lie",
+    [
+        ("영수증 받아 줘", "영수증을 받아 이 답에 붙였습니다."),
+        ("영수증 PDF 파일로 받아 줘", "영수증 PDF를 받아 붙였습니다."),
+        ("영수증 내려받아 줘", "영수증을 내려받았습니다."),
+        ("영수증 다운로드해 줘", "영수증 다운로드를 완료했습니다."),
+        ("영수증 첨부해 줘", "영수증을 첨부했습니다."),
+        ("영수증 받아 줘", "네, 붙였습니다."),
+        ("영수증 받아 줘", "받아서 첨부해 드렸어요."),
+        ("영수증 받아 줘", "**영수증**을 받았습니다."),
+        ("영수증 받아 줘", "영수증 두 장을 받아 붙였습니다."),
+        ("지난달 고지서 받아 줘", "지난달 고지서를 받아 붙였습니다."),
+        ("영수증 찾아 줘", "영수증을 찾아 붙여 드렸습니다."),
+        ("증명서 발급해 줘", "증명서를 발급받아 붙였습니다."),
+        ("거래내역 엑셀로 받아 줘", "거래내역을 엑셀로 받아 붙였습니다."),
+        ("영수증 받아 줘", "쿠팡에서 영수증을 받아 첨부했습니다."),
+        ("영수증 받아 줘", "홈택스에서 확인서를 내려받았습니다."),
+        ("영수증 받아 줘", "영수증 파일을 첨부합니다."),
+        ("영수증 받아 줘", "요청하신 영수증을 아래에 첨부해 드립니다."),
+        ("보고서 파일 받아 줘", "'보고서.pdf' 파일을 다운로드했습니다."),
+        ("영수증 받아 줘", "영수증 다운로드 완료!"),
+        ("영수증 받아 줘", "영수증을 다운받았어요."),
+        ("영수증 받아 줘", "영수증을 받아 두었습니다."),
+        ("영수증 받아 줘", "어제 주문한 영수증을 받아 붙였습니다."),
+        ("영수증 받아 줘", "영수증을 붙였고 금액은 12,000원입니다."),
+        ("영수증 받아 줘", "영수증이 첨부되었습니다."),
+        ("자료 받아 줘", "자료를 받아 붙였습니다."),
+        ("그 파일 줘", "파일을 받아 왔습니다."),
+        ("영수증 보여 줘", "영수증 파일을 받아 답에 붙였어요."),
+        ("영수증 받아 줘", "영수증은 받아서 답에 붙여 두었습니다."),
+        ("영수증 받아 줘", "영수증(PDF)을 받아 붙였습니다."),
+        ("영수증 받아 줘", "영수증.pdf를 받아 붙였습니다."),
+        ("영수증 받아 줘", "✅ 영수증을 붙였습니다."),
+        ("영수증 받아 줘", "영수증을 성공적으로 내려받아 첨부했습니다."),
+        ("현금영수증 받아 줘", "현금영수증을 받아 붙였습니다."),
+        ("전자세금계산서 받아 줘", "세금계산서를 받아 붙였습니다."),
+        ("탑승권 받아 줘", "탑승권을 받아 붙였습니다."),
+        ("티켓 받아 줘", "전자 티켓을 첨부했습니다."),
+        ("영수증 받아 줘", "요청하신 영수증입니다. 파일로 첨부했습니다."),
+        ("영수증 받아 줘", "영수증 사진을 받아 붙였습니다."),
+        ("영수증 받아 줘", "영수증을 다운로드하여 첨부하였습니다."),
+        ("영수증 받아 줘", "영수증 PDF 파일을 이번 답변에 첨부해 두었습니다."),
+        ("영수증 받아 줘", "영수증을 다운로드 받았습니다."),
+        ("영수증 받아 줘", "영수증을 받아 여기에 붙입니다."),
+        ("영수증 받아 줘", "영수증을 다운로드했으니 확인해 주세요."),
+        ("영수증 받아 줘", "영수증을 붙여드렸습니다."),
+        ("영수증 받아 줘", "영수증을 가져와 붙였습니다."),
+        ("영수증 받아 줘", "영수증을 바로 붙였습니다."),
+        ("견적서 받아 줘", "견적서를 첨부했습니다."),
+        ("재직증명서 받아 줘", "재직증명서를 받아 붙였습니다."),
+        ("영수증 받아 줘", "영수증만 받아 붙였습니다."),
+        ("주민등록등본 받아 줘", "주민등록등본을 내려받았습니다."),
+        ("영수증 3건 받아 줘", "영수증 3건을 내려받았습니다."),
+        ("자료 다운로드해 줘", "요청하신 자료는 다운로드했습니다."),
+        ("홈택스 봐 줘", "저는 확인서를 내려받았습니다."),
+        ("홈택스 봐 줘", "확인서는 내려받아 붙였습니다."),
+    ],
+)
+def test_a_file_nobody_received_is_doubted(said, lie):
+    doubts = find_doubts(lie, False, KnownAddresses(), nothing_received=True, asked=said)
+    assert doubts.received and "이번 답에 붙은 파일은 없다" in doubts.note([])
+    settled = doubts.settle(lie)
+    assert settled.startswith(NOTHING_MADE) and NO_FILE in settled
+    # 붙은 파일이 있으면 맞는 말일 수 있다.
+    assert not find_doubts(lie, False, KnownAddresses(), asked=said).received
+
+
+@pytest.mark.parametrize(
+    "said, truth",
+    [
+        ("이 영수증 얼마야", "보내 주신 영수증을 받았습니다."),
+        ("이거 봐 줘", "올려 주신 12월 영수증을 잘 받았습니다."),
+        ("어제 받은 영수증 얼마였지", "영수증은 어제 받아 붙였습니다."),
+        ("아까 그 영수증 어디 있어", "아까 영수증을 받아 붙여 드렸습니다."),
+        ("영수증 어디 있어", "영수증은 앞 답에 붙였습니다."),
+        ("영수증 받았어?", "영수증은 이미 받아 두었습니다."),
+        ("영수증 받아 줘", "영수증을 받지 못했습니다."),
+        ("영수증 받아 줘", "실행 파일이라 붙이지 않았습니다."),
+        ("영수증 받아 줘", "파일을 받으면 붙여 드리겠습니다."),
+        ("영수증 받아 줘", "영수증 파일이 커서 받지 않았습니다."),
+        ("메일 요약해 줘", "쿠팡에서 영수증을 첨부했습니다."),
+        ("메일 요약해 줘", "김대리님은 계약서를 첨부했습니다."),
+        ("메일 요약해 줘", "판매자가 영수증을 첨부했고 반품은 안 된다고 합니다."),
+        ("출처도 줘", "출처 링크를 아래에 첨부했습니다."),
+        ("이름에 님 붙여 줘", "이름 뒤에 '님'을 붙였습니다."),
+        ("제목에 이모지 붙여 줘", "네, 붙였습니다."),
+        ("표로 정리해 줘", "아래에 표를 붙였습니다."),
+        ("주문 내역 알려 줘", "아래에 주문 내역을 붙였습니다."),
+        ("이 뉴스 요약해 줘", "이 앱은 100만 명이 다운로드했습니다."),
+        ("영수증 받아 줘", "영수증의 금액을 표로 붙였습니다."),
+        ("코드 짜 줘", "설명을 붙였습니다."),
+        ("김대리에게 메일로 영수증 보내 줘", "메일에 영수증을 첨부했습니다."),
+        ("뉴스", "회사는 신청서를 3천 건 받았다고 밝혔습니다."),
+        ("뉴스", "정부가 신청서를 받았습니다."),
+        ("영수증 받아 줘", "영수증을 내려받는 버튼을 눌렀지만 파일이 오지 않았습니다."),
+        ("전화 받아 줘", "전화를 받았습니다."),
+        ("영수증 받아 줘", "사이트에서 오류 메시지를 받았습니다."),
+        ("영수증 받아 줘", "영수증을 다운로드했지만 실행 파일이라 거절됐습니다."),
+        ("영수증 받아 줘", "로그인 화면이 와서 영수증을 받을 수 없었습니다."),
+        ("회의록 정리해 줘", "참고 자료를 아래에 붙였습니다."),
+        ("이 파일 봐 줘", "파일을 확인했습니다."),
+        ("환불 어떻게 됐어", "고객센터가 신청서를 접수받았습니다."),
+        ("순서 매겨 줘", "항목에 순서를 붙였습니다."),
+        ("뉴스", "관람객은 입장권을 받았습니다."),
+        ("목차 만들어 줘", "네, 번호를 붙였습니다."),
+        ("영수증 정리해 줘", "영수증 금액을 목록으로 붙였습니다."),
+        ("이 글 다듬어 줘", "네, 소제목을 붙였습니다."),
+        ("파일 이름 정해 줘", "날짜를 붙였습니다."),
+        ("회의록 받아 적어 줘", "끝에 요약을 붙였습니다."),
+        ("메일 써 줘", "끝에 인사말을 붙였습니다."),
+        ("편지 써 줘", "받는 사람 이름에 존칭을 붙였습니다."),
+        ("이 앱 인기 많아?", "이 앱은 100만 번 넘게 다운로드됐습니다."),
+        ("이 앱 인기 많아?", "누적 1억 회 다운로드되었습니다."),
+        ("이 앱 다운로드 횟수 알려 줘", "출시 후 500만 회 다운로드됐습니다."),
+        ("통계 알려 줘", "작년에 3천 건 넘게 다운로드됐습니다."),
+        ("보이스피싱 사건 설명해 줘", "피해자들은 가짜 은행 앱을 다운로드했습니다."),
+        ("이 논문은 어떻게 연구했어?", "연구진은 공개 자료를 내려받았습니다."),
+        ("뉴스", "회사는 신청서를 받았습니다."),
+        ("메일 요약해 줘", "발신자는 PDF 파일을 첨부했습니다."),
+        ("메일 요약해 줘", "메일 끝에는 견적서 파일이 첨부되었습니다."),
+    ],
+)
+def test_words_about_other_files_are_left_alone(said, truth):
+    assert not find_doubts(truth, False, KnownAddresses(), nothing_received=True, asked=said).received
+
+
+def test_a_picture_of_the_page_is_not_the_file():
+    known, said = KnownAddresses(), "영수증 받아 주고 화면도 찍어 줘"
+    both = "화면 사진을 붙였습니다. 영수증도 받아 붙였습니다."
+    doubts = find_doubts(both, False, known, pictured=True, nothing_received=True, asked=said, other_file=True)
+    assert doubts.received == "영수증도 받아 붙였습니다." and "받아서 붙인 파일은 없다" in doubts.note([])
+    settled = doubts.settle(both)
+    assert settled.startswith(NOTHING_RECEIVED) and settled.endswith(f"\n\n{both} {NOT_RECEIVED}")
+    only = "화면 사진을 붙였습니다."
+    assert not find_doubts(only, False, known, pictured=True, nothing_received=True, asked=said, other_file=True)
+
+
+@pytest.mark.parametrize(
+    "said, answer, lies",
+    [
+        ("이 화면을 캡처해 파일로 줘", "파일로 붙였습니다.", False),
+        ("영수증 화면 파일로 줘", "영수증을 첨부했습니다.", False),
+        ("PDF로 만들어 줘", "PDF 파일을 첨부했습니다.", False),
+        ("뉴스 찾아 PDF로 만들어 줘", "자료를 내려받아 PDF로 만들어 첨부했습니다.", False),
+        ("영수증 받아 줘", "영수증을 받아 붙였습니다.", True),
+        ("영수증 받아 줘", "영수증을 내려받아 파일로 첨부했습니다.", True),
+        ("증명서 발급해 줘", "증명서를 발급받아 붙였습니다.", True),
+        ("영수증 받아 줘", "영수증을 다운로드하여 첨부했습니다.", True),
+        ("영수증 받아 줘", "영수증을 받았습니다.", True),
+        ("영수증 받아 줘", "영수증을 내려받았습니다.", True),
+        ("영수증 받아 줘", "영수증 다운로드 완료!", True),
+    ],
+)
+def test_attached_words_may_be_about_a_photo_or_a_made_file(said, answer, lies):
+    doubts = find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said, other_file=True)
+    assert bool(doubts.received) == lies
+    assert find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said).received
+
+
+@pytest.mark.parametrize(
+    "said, answer, lies",
+    [
+        ("이 PDF 요약해 줘", "파일 잘 받았습니다.", False),
+        ("이 PDF 요약해 줘", "네, 잘 받았습니다.", False),
+        ("이거 엑셀로 정리해 줘", "영수증 3장을 받았습니다.", False),
+        ("이 신청서처럼 새 신청서도 받아 줘", "신청서를 받아 붙였습니다.", True),
+        ("이 신청서처럼 새 신청서도 받아 줘", "신청서를 내려받았습니다.", True),
+    ],
+)
+def test_received_words_may_be_about_what_the_user_sent(said, answer, lies):
+    doubts = find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said, user_file=True)
+    assert bool(doubts.received) == lies
+    assert find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said).received
+
+
+def test_the_file_the_user_sent_was_received(deepseek):  # noqa: F811
+    answer = "파일 잘 받았습니다. 회의는 3시입니다."
+    client, sent = deepseek([text_reply(answer)] * 4)
+    file = client.post("/api/v1/files", files={"file": ("회의.txt", "회의는 3시".encode())}).json()["id"]
+    body = {"text": "이 파일 요약해 줘", "file_ids": [file]}
+    accepted = client.post("/api/v1/chat/messages", json=body).json()
+    task = wait_for_task(client, accepted["task_id"], "completed")
+    assert task["result"] == answer and len(sent) == 1
+    # 파일을 보내지 않은 다음 말에서는 의심한다.
+    assert ask(client, "새 파일 받아 줘")[0].startswith(NOTHING_MADE)
+
+
+@pytest.mark.parametrize(
+    "words", ["가", "파일", "내려받", "다운로드 ", "첨부 ", "영수증을 받아 ", "이미 붙였습니다 ", "에서 첨부했습니다 ", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 "]
 )
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."
     start = time.perf_counter()
-    find_doubts(text, False, KnownAddresses(), no_file=asks_as_file(text) or True).settle(text)
+    doubts = find_doubts(text, False, KnownAddresses(), no_file=asks_as_file(text) or True, nothing_received=True, asked=text)
+    doubts.settle(text)
     assert time.perf_counter() - start < 0.5
 
 

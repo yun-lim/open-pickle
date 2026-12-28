@@ -56,11 +56,14 @@ LOCKED = "암호가 걸린 파일입니다. 암호를 푼 뒤 다시 올려 주�
 TOO_BIG = "파일을 풀면 너무 커서 읽지 못합니다. 나눠서 올려 주세요"
 CUT_SHORT = "파일이 끝까지 오지 않았거나 망가져 읽지 못했습니다. 다시 받아 올려 주세요"
 OLD_FORMATS = {
-    "WordDocument": ("워드", ".doc", ".docx"),
-    "Workbook": ("엑셀", ".xls", ".xlsx"),
-    "Book": ("엑셀", ".xls", ".xlsx"),
-    "PowerPoint Document": ("파워포인트", ".ppt", ".pptx"),
+    "WordDocument": ("application/msword", "워드", ".doc", ".docx"),
+    "Workbook": ("application/vnd.ms-excel", "엑셀", ".xls", ".xlsx"),
+    "Book": ("application/vnd.ms-excel", "엑셀", ".xls", ".xlsx"),
+    "PowerPoint Document": ("application/vnd.ms-powerpoint", "파워포인트", ".ppt", ".pptx"),
 }
+BINARY_EXCEL_MIME = "application/vnd.ms-excel.sheet.binary.macroEnabled.12"
+# 암호를 건 워드, 엑셀, 파워포인트. 암호를 풀기 전에는 셋 가운데 무엇인지 알 수 없다.
+LOCKED_OFFICE_MIME = "application/x-ole-storage"
 SAVE_AS = (
     "{0} 형식({1})은 읽지 못합니다. 파일을 열고 '다른 이름으로 저장'에서 {2} 나 PDF 로 저장한 뒤 다시 올려 주세요"
 )
@@ -76,14 +79,21 @@ _CHECKS = {"1": "☑", "0": "☐", "CHECKED": "☑", "UNCHECKED": "☐"}
 
 
 class Unreadable(Exception):
-    """사용자에게 그대로 보여 줄 이유. 비어 있으면 이 파일이 읽을 수 있는 형식이 아니다."""
+    """사용자에게 그대로 보여 줄 이유. 비어 있으면 이 파일이 읽을 수 있는 형식이 아니다.
+
+    mime 은 여기서만 읽지 못할 뿐 사용자는 열 수 있는 문서일 때 적는다.
+    """
+
+    def __init__(self, reason: str = "", mime: str = "") -> None:
+        super().__init__(reason)
+        self.mime = mime
 
 
 def read(data: bytes) -> dict[str, Any]:
     try:
         mime, pages = _read_zip(data) if data.startswith(b"PK") else _read_ole(data)
     except Unreadable as exc:
-        return {"error": str(exc)}
+        return {"error": str(exc), "mime": exc.mime}
     except MemoryError:
         return {"error": TOO_BIG}
     pages = _capped([_OWN_GLYPH.sub(_glyph, page) for page in pages] or [""])
@@ -489,7 +499,7 @@ def _read_zip(data: bytes) -> tuple[str, list[str]]:
     if main is None:
         raise Unreadable
     if main.endswith(".bin"):
-        raise Unreadable(SAVE_AS.format("엑셀 바이너리", ".xlsb", ".xlsx"))
+        raise Unreadable(SAVE_AS.format("엑셀 바이너리", ".xlsb", ".xlsx"), BINARY_EXCEL_MIME)
     types = {
         _attr(e, "PartName").lstrip("/").lower(): _attr(e, "ContentType")
         for e in _all(package.xml("[Content_Types].xml"), "Override")
@@ -1394,7 +1404,7 @@ class _Hangul:
 def _read_hwpx(package: Package) -> list[str]:
     manifest = package.read("META-INF/manifest.xml") or b""
     if b"encryption-data" in manifest:
-        raise Unreadable(LOCKED)
+        raise Unreadable(LOCKED, HWPX_MIME)
     header = package.xml("contents/header.xml")
     hangul = _Hangul()
     for shape in _all(header, "paraPr"):
@@ -1580,10 +1590,10 @@ def _read_ole(data: bytes) -> tuple[str, list[str]]:
 
     ole = olefile.OleFileIO(io.BytesIO(data))
     if ole.exists("EncryptedPackage"):
-        raise Unreadable(LOCKED)
-    for stream, names in OLD_FORMATS.items():
+        raise Unreadable(LOCKED, LOCKED_OFFICE_MIME)
+    for stream, (mime, name, *suffixes) in OLD_FORMATS.items():
         if ole.exists(stream):
-            raise Unreadable(SAVE_AS.format(f"옛 {names[0]}", *names[1:]))
+            raise Unreadable(SAVE_AS.format(f"옛 {name}", *suffixes), mime)
     if not ole.exists("FileHeader"):
         raise Unreadable
     header = ole.openstream("FileHeader").read(256)
@@ -1591,9 +1601,9 @@ def _read_ole(data: bytes) -> tuple[str, list[str]]:
         raise Unreadable
     flags = struct.unpack_from("<I", header, 36)[0]
     if flags & 2:
-        raise Unreadable(LOCKED)
+        raise Unreadable(LOCKED, HWP_MIME)
     if flags & 4:
-        raise Unreadable(FOR_READING_ONLY)
+        raise Unreadable(FOR_READING_ONLY, HWP_MIME)
     left = MAX_UNZIPPED_BYTES
 
     def stream(name: str) -> bytes:

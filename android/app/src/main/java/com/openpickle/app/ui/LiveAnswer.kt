@@ -130,6 +130,8 @@ internal fun stopLive(bubbles: List<ChatBubble>, taskId: String, at: Instant): L
 
 /** 실패한 태스크. 기다리던 말풍선이 [error] 로 바뀌고, 쓰던 글이 있으면 그 뒤에 둔다. 같은 태스크의 오류는 하나만 보인다. */
 internal fun failLive(bubbles: List<ChatBubble>, error: ChatBubble): List<ChatBubble> {
+    // 됐는지 모르게 끝난 일은 답에 이미 그렇게 적혀 있다.
+    if (bubbles.any { it.answers(error.taskId) && UNSURE_SAID in it.text }) return dropLive(bubbles, error.taskId!!)
     val told = bubbles.firstOrNull { it.isError && it.answers(error.taskId) }
     if (told != null) return bubbles.map { if (it === told) it.copy(text = error.text) else it }
     val held = bubbles.firstOrNull { it.answers(error.taskId) && it.waiting }
