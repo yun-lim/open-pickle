@@ -124,8 +124,8 @@ class Settings(BaseSettings):
     image_warm_up_minutes: int = Field(default=10, ge=1)
     # 마지막 그림 뒤에 켜 두는 시간(분). 끄는 일은 AWS 가 하므로 준비 스크립트의 --keep-warm 과 같아야 한다.
     image_keep_warm_minutes: int = Field(default=15, ge=1)
-    # 영상은 같은 AWS 의 Bedrock 이 만든다. 하루(한국 시각)에 맡길 개수와 한 달에 쓸 돈(달러)
-    video_daily_count: int = Field(default=3, ge=1)
+    # 영상은 같은 AWS 의 Bedrock 이 만든다. 하루(한국 시각)에 맡길 개수(0 이면 영상 툴을 넣지 않는다)와 한 달에 쓸 돈(달러)
+    video_daily_count: int = Field(default=3, ge=0)
     video_monthly_usd: int = Field(default=40, ge=1)
 
     # --- 브라우저 워커 ---
@@ -270,6 +270,10 @@ class Settings(BaseSettings):
     @property
     def can_make_images(self) -> bool:
         return all(self._image_settings)
+
+    @property
+    def can_make_videos(self) -> bool:
+        return self.can_make_images and self.video_daily_count > 0
 
     @property
     def is_prod(self) -> bool:

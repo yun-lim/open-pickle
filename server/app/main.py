@@ -287,7 +287,7 @@ class Runtime:
     scheduler: SchedulerService | None = None
     # 대화에서 맡겨 뒤에서 하는 일
     jobs: BackgroundJobs | None = None
-    # 그림 만들기. AWS 를 설정하지 않았으면 없다.
+    # 그림과 영상 만들기. AWS 를 설정하지 않았으면 없다.
     images: ImageMaker | None = None
     videos: VideoMaker | None = None
     notes: Notes = field(init=False)
@@ -430,10 +430,12 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.images = ImageMaker(
             settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
         )
+        runtime.tools.register(runtime.images.tool())
+    if settings.can_make_videos:
         runtime.videos = VideoMaker(
             settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
         )
-        runtime.tools.extend([runtime.images.tool(), runtime.videos.tool()])
+        runtime.tools.register(runtime.videos.tool())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
         build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
@@ -858,8 +860,7 @@ async def _run_chat(
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
-        linked, here = (tools.get(CREATE_IMAGE) is not None for tools in (rt.tools, registry))
-        if rule := media_rule(f"{said}\n{text}", linked, here):
+        if rule := media_rule(f"{said}\n{text}", rt.tools, registry):
             now += f"\n{rule}"
         # 문서를 함께 붙였거나 끊기기 전에 외부 글을 읽었으면 그 글이 시킨 것일 수 있다.
         pictures = [file.id for file in files] + history.last_pictures

@@ -5,10 +5,10 @@ import re
 from typing import Any
 
 from . import schemas as s
-from .agent import CREATE_IMAGE
+from .agent import CREATE_IMAGE, CREATE_VIDEO
 from .files import FileRecord
 from .store import Store
-from .tools.registry import ToolError
+from .tools.registry import ToolError, ToolRegistry
 
 TITLE_MAX_CHARS = 60
 MEDIA_ASKED = re.compile(
@@ -16,25 +16,31 @@ MEDIA_ASKED = re.compile(
     "|image|picture|photo|logo|video",
     re.IGNORECASE,
 )
+VIDEO_ASKED = re.compile("영상|비디오|애니메이션|video", re.IGNORECASE)
 NOT_LINKED = (
     "그림과 영상 만들기는 아직 연결되지 않았다. 부탁받으면 아직 연결되지 않아 만들 수 없다고 말하고, "
     "글자로 그리거나 다른 파일로 대신하지 않는다."
 )
 ONLY_IN_CHAT = "그림과 영상은 사용자가 대화에서 부탁할 때만 만들 수 있고 지금은 만들 수 없다."
+NO_VIDEO = "영상 만들기는 이 서버에서 꺼 두었다. 부탁받으면 만들 수 없다고 말하고 그림으로 대신하지 않는다."
 
 
 class MediaFailed(Exception):
     """그림이나 영상을 받지 못했다. 메시지는 사용자에게 그대로 보여 준다."""
 
 
-def media_rule(said: str, linked: bool, here: bool) -> str:
-    """그림과 영상을 부탁받았을 때 할 말. linked 는 서버에 연결했는지, here 는 지금 쓸 수 있는지이다.
+def media_rule(said: str, server: ToolRegistry, now: ToolRegistry) -> str:
+    """그림과 영상을 부탁받았는데 만들 수 없을 때 할 말. server 는 서버에 있는 툴, now 는 지금 쓸 수 있는 툴이다.
 
     모든 요청이 길어지지 않게 그런 말(said)을 했을 때만 돌려준다.
     """
-    if here or not MEDIA_ASKED.search(said):
+    if not MEDIA_ASKED.search(said):
         return ""
-    return ONLY_IN_CHAT if linked else NOT_LINKED
+    if server.get(CREATE_IMAGE) is None:
+        return NOT_LINKED
+    if now.get(CREATE_IMAGE) is None:
+        return ONLY_IN_CHAT
+    return NO_VIDEO if VIDEO_ASKED.search(said) and now.get(CREATE_VIDEO) is None else ""
 
 
 def media_report(title: str, failure: str = "") -> str:

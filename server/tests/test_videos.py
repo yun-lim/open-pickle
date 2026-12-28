@@ -13,12 +13,14 @@ import pytest
 from PIL import Image
 from pydantic import SecretStr
 
-from app import videos
+from app import media, videos
 from app.aws import MAX_VIDEO_BYTES, Aws, signed_headers
 from app.store import MAIN_CONVERSATION_ID, InMemoryStore
+from app.tools.about import NO_IMAGES, NO_VIDEOS
 from app.tools.memory import DISPLAY_ZONE
 
 from .conftest import TOKEN
+from .test_about_me import about
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
 from .test_background_jobs import add_gate, jobs, messages, offered, wait_for_job
@@ -467,6 +469,17 @@ def test_a_card_from_before_a_restart_still_makes_the_video(studio):
     wait_for_video(fake)
     fake.finish_video()
     wait_for_job(client, "completed")
+
+
+def test_videos_can_be_turned_off_without_pictures(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("네")], **AWS, video_daily_count=0)
+    ask(client, "안녕")
+    assert "create_image" in offered(sent[-1]) and "create_video" not in offered(sent[-1])
+    assert media.NO_VIDEO not in sent[-1]["messages"][0]["content"]
+    ask(client, "빵집 영상 만들어 줘")
+    assert media.NO_VIDEO in sent[-1]["messages"][0]["content"]
+    ask(client, "빵집 배너 그려 줘", conversation_id=None)
+    assert NO_VIDEOS in about(client) and NO_IMAGES not in about(client)
 
 
 def test_a_video_cannot_be_uploaded(studio):
