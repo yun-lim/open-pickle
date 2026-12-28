@@ -269,12 +269,12 @@ internal fun FindScreen(
             ) {
                 if (wanted.isEmpty()) {
                     if (shared.problem != FIND_OLD_SERVER) line("date") {
-                        SheetLinkRow(R.drawable.ic_calendar, "날짜로 가기") {
+                        SheetLinkRow(R.drawable.ic_calendar, "날짜로 가기", onClick = {
                             focus.clearFocus()
                             picker = context.pickPastDate { day ->
                                 open(FoundPlace(null, day.atStartOfDay(ZoneId.systemDefault()).toInstant()))
                             }
-                        }
+                        })
                     }
                     line("tabs") { Tabs(tab) { tab = it } }
                     byMonth(shared.items).forEach { (month, items) ->

@@ -180,7 +180,8 @@ _LANGUAGE = re.compile(
     re.MULTILINE | re.ASCII,
 )
 _ADDRESS_PART = re.compile(
-    r"(?<=\])\(\s*<?(?:https?|mailto|tel):(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)", re.IGNORECASE
+    r"(?<=\])\(\s*(?:<(?:https?|mailto|tel):[^<>\n]*>|(?:https?|mailto|tel):(?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)"
+    r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)", re.IGNORECASE
 )
 _AUTOLINK = re.compile(r"<((?:https?|mailto|tel):[^<>\s]*|[^<>@\s:]+@[^<>\s]+)>", re.IGNORECASE)
 _CHECKED = re.compile(r"(?<=\s)\[[xX]\](?=\s)")

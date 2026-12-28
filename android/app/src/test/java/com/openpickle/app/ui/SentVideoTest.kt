@@ -20,6 +20,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.AttachmentProblem
+import com.openpickle.app.data.ChatDelete
+import com.openpickle.app.data.ChatRecords
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.sceneTimes
@@ -103,8 +105,9 @@ class SentVideoTest {
     fun stop() = server.close()
 
     /** 앱을 새로 켤 때마다 새로 만들어진다. */
-    private fun files() =
-        AttachmentFiles(compose.activity, RuntimeApiClient("http://127.0.0.1:${server.localPort}", "fixture-token"))
+    private fun files() = AttachmentFiles(compose.activity, api())
+
+    private fun api() = RuntimeApiClient("http://127.0.0.1:${server.localPort}", "fixture-token")
 
     private fun giveScenes(durationMs: Int, times: List<Int> = sceneTimes(durationMs)) {
         val source = DataSource.toDataSource(compose.activity, picked)
@@ -191,6 +194,23 @@ class SentVideoTest {
         card(files())
         compose.waitUntil(5_000) { viewed == listOf("v1") }
         assertNull(opened())
+    }
+
+    @Test
+    fun `대화를 지우면 원본이 있는 자리와 읽을 권한을 지우고, 원본은 그대로 둔다`() {
+        giveScenes(42_000)
+        val ways = mapOf<String, suspend () -> Unit>(
+            "채팅 화면" to { files().forget() },
+            "설정" to { assertEquals(ChatDelete.Deleted, ChatRecords(compose.activity, api()).delete()) },
+        )
+        for ((way, delete) in ways) {
+            upload()
+            assertEquals(way, picked, runBlocking { files().original(sent) }?.data)
+            runBlocking { delete() }
+            assertNull(way, runBlocking { files().original(sent) })
+            assertEquals(way, 0, compose.activity.contentResolver.persistedUriPermissions.size)
+            assertTrue(way, gallery.original.exists())
+        }
     }
 
     @Test

@@ -5,18 +5,24 @@
   ChatMessageList(오래된 순 + next_cursor 페이지네이션)를 돌려준다.
 - `DELETE /api/v1/conversations/{id}` 는 대화와 메시지·첨부 파일을 지운다 (204, 없는 대화 404,
   진행 중 태스크·대기 승인이 걸리면 409).
-- `GET /api/v1/conversations/{id}/export` 는 페이지 제한 없이 전체 메시지를 시간순으로,
-  첨부는 메타데이터만 담아 JSON 첨부 파일로 돌려준다.
+- `GET /api/v1/conversations/{id}/export` 는 페이지 제한 없이 사용자와 비서의 글을 시간순으로,
+  첨부는 메타데이터만 담아 JSON 첨부 파일로 돌려준다. 볼트 값과 연결 링크는 가린다.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import re
+
+import pytest
 
 from app import schemas as s
 from app.router import ToolSpec
-from app.store import CONVERSATION_TITLE_MAX_CHARS, MAIN_CONVERSATION_ID
+from app.store import CONVERSATION_TITLE_MAX_CHARS, MAIN_CONVERSATION_ID, ConversationBusy
 from app.tools.registry import Tool
+from app.vault import REDACTED
 
+from .conftest import build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_files import attach
 from .test_runtime import decide, wait_for_task, wait_until_idle
@@ -172,6 +178,73 @@ def test_deleting_conversation_removes_messages_files_and_keeps_task_record(make
     assert "지울 대화야" not in str(audit) and "지울 첨부 본문" not in str(audit)
 
 
+def test_a_message_accepted_just_before_deleting_is_kept(make_client, monkeypatch):
+    client = make_client()
+    store = client.app.state.runtime.store
+    conv_id = client.portal.call(store.ensure_conversation, "conv_race")
+    client.portal.call(store.add_message, conv_id, "user", "앞의 말")
+    delete = store.delete_conversation
+
+    async def delete_after_new_message(conversation_id, **options):
+        await store.claim_chat_request(
+            conversation_id, "req_race", message_id="msg_race", task_id="task_race",
+            run_id="run_race", text="방금 보낸 말", title="방금 보낸 말",
+        )
+        return await delete(conversation_id, **options)
+
+    monkeypatch.setattr(store, "delete_conversation", delete_after_new_message)
+    assert client.delete(f"/api/v1/conversations/{conv_id}").status_code == 409
+    kept = client.get(f"/api/v1/conversations/{conv_id}/messages").json()["items"]
+    assert [m["text"] for m in kept] == ["앞의 말", "방금 보낸 말"]
+
+
+@needs_postgres
+def test_deleting_waits_for_a_message_being_saved(database_url):
+    with build_client(store="postgres", database_url=database_url) as client:
+        store = client.app.state.runtime.store
+
+        async def race():
+            conv_id = await store.ensure_conversation("conv_race")
+            async with store.pool.acquire() as conn, conn.transaction():
+                await conn.execute(
+                    "INSERT INTO tasks (id, kind, status, conversation_id, title)"
+                    " VALUES ('task_race', 'chat', 'queued', $1, '보내는 중')",
+                    conv_id,
+                )
+                deleting = asyncio.create_task(store.delete_conversation(conv_id, only_idle=True))
+                await asyncio.sleep(0.3)
+                assert not deleting.done()
+            with pytest.raises(ConversationBusy):
+                await deleting
+            assert await store.get_conversation(conv_id) is not None
+
+        client.portal.call(race)
+
+
+@needs_postgres
+def test_a_message_sent_while_deleting_starts_the_chat_anew(database_url):
+    with build_client(store="postgres", database_url=database_url) as client:
+        store = client.app.state.runtime.store
+
+        async def race():
+            conv_id = await store.ensure_conversation("conv_race")
+            await store.add_message(conv_id, "user", "앞의 말")
+            async with store.pool.acquire() as conn, conn.transaction():
+                await conn.execute("DELETE FROM conversations WHERE id = $1", conv_id)
+                sending = asyncio.create_task(
+                    store.claim_chat_request(
+                        conv_id, "req_race", message_id="msg_race", task_id="task_race",
+                        run_id="run_race", text="방금 보낸 말", title="방금 보낸 말",
+                    )
+                )
+                await asyncio.sleep(0.3)
+                assert not sending.done()
+            assert (await sending)[1]
+            assert [m.text for m in await store.export_conversation(conv_id)] == ["방금 보낸 말"]
+
+        client.portal.call(race)
+
+
 def test_deleting_conversation_with_unfinished_work_conflicts(make_client):
     client = make_client()
     accepted = client.post("/api/v1/chat/messages", json={"text": "바쁜 대화"}).json()
@@ -278,6 +351,52 @@ def test_export_includes_messages_beyond_the_500_page_limit(make_client):
     assert export["message_count"] == 505 == len(export["messages"])
     assert [m["text"] for m in export["messages"]] == [f"m{i}" for i in range(505)]
     assert export["conversation"]["title"] == "m0"
+
+
+def test_export_leaves_out_what_the_tools_read(make_client):
+    client = make_client()
+    store = client.app.state.runtime.store
+    conv_id = client.portal.call(store.ensure_conversation, "conv_export_tools")
+
+    async def fill():
+        await store.add_message(conv_id, "user", "메일 읽어 줘")
+        await store.add_message(conv_id, "tool", "read_mail: 화면에 없는 메일 본문")
+        await store.add_message(conv_id, "assistant", "회의가 3시로 바뀌었습니다.")
+
+    client.portal.call(fill)
+    response = client.get(f"/api/v1/conversations/{conv_id}/export")
+    assert "메일 본문" not in response.text
+    export = response.json()
+    assert export["message_count"] == 2
+    assert [m["role"] for m in export["messages"]] == ["user", "assistant"]
+
+
+def test_export_hides_vault_values_and_connect_links(make_client):
+    client = make_client()
+    runtime = client.app.state.runtime
+    runtime.vault._injected["pa55-word"] = re.compile("pa55-word")
+    conv_id = client.portal.call(runtime.store.ensure_conversation, "conv_export_secrets")
+    link = "https://pickle.example.ts.net:8443/api/v1/connectors/google/start?state=one-time"
+
+    async def fill():
+        await runtime.store.add_message(conv_id, "user", "비밀번호는 pa55-word 야")
+        await runtime.store.add_message(
+            conv_id, "assistant", f"[연결하기]({link}) 를 누르세요. 안내는 https://example.com/help?a=1 에 있습니다."
+        )
+
+    client.portal.call(fill)
+    response = client.get(f"/api/v1/conversations/{conv_id}/export")
+    assert "pa55-word" not in response.text and "one-time" not in response.text
+    assert "example.ts.net" not in response.text
+    export = response.json()
+    assert export["conversation"]["title"] == f"비밀번호는 {REDACTED} 야"
+    assert [m["text"] for m in export["messages"]] == [
+        f"비밀번호는 {REDACTED} 야",
+        "[연결하기]([연결 링크 숨김]) 를 누르세요. 안내는 https://example.com/help?a=1 에 있습니다.",
+    ]
+    # 채팅에 보이는 글은 바꾸지 않는다.
+    shown = client.get(f"/api/v1/conversations/{conv_id}/messages").json()["items"]
+    assert link in shown[1]["text"]
 
 
 def test_delete_and_export_validate_and_require_auth(make_client):

@@ -80,9 +80,52 @@ internal fun localFileName(name: String): String {
     return clean.take(dot).take(60) + clean.substring(dot)
 }
 
+/** 서버에서 받은 파일을 두는 곳. 하루 지난 것은 [AttachmentFiles.clearOld] 가 지운다. */
+internal fun Context.receivedFiles() = File(cacheDir, "attachments")
+
+/**
+ * 내보내려고 받은 대화를 두는 곳. 다른 앱은 보낸 파일을 나중에 읽을 수 있어, 대화를 지워도 두고
+ * 하루 지난 것만 [AttachmentFiles.clearOld] 가 지운다.
+ */
+internal fun Context.exportedFiles() = File(cacheDir, "exports")
+
+/** 붙인 영상의 원본이 이 휴대폰의 어디에 있는지. */
+private fun Context.videoOriginals() = getSharedPreferences("video_originals", Context.MODE_PRIVATE)
+
+/**
+ * 대화를 지웠다. 받아 둔 파일과, 붙인 영상의 원본이 있는 자리와 그것을 읽을 권한을 지운다.
+ * 원본은 사용자의 것이라 그대로 둔다.
+ */
+internal fun Context.forgetFiles() {
+    receivedFiles().deleteRecursively()
+    videoOriginals().edit().clear().apply()
+    for (uri in contentResolver.persistedUriPermissions.map { it.uri }) {
+        try {
+            contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            // 설정에서 지우면 채팅 화면도 같은 때에 지운다. 그쪽이 먼저 놓았다.
+        }
+    }
+}
+
+private fun Context.shared(file: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+
+/** 받아 둔 파일을 다른 앱에서 열거나([send] 가 아니면) 다른 앱으로 보내는 화면. */
+internal fun Context.fileIntent(file: File, mime: String, send: Boolean): Intent {
+    val uri = shared(file)
+    val intent = if (send) {
+        Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+    } else {
+        Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+    }
+    intent.clipData = ClipData.newRawUri(null, uri)
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return if (send) Intent.createChooser(intent, null) else intent
+}
+
 /** 고른 파일을 서버가 받는 모양으로 올리고, 대화에 붙은 파일을 이 기기에 받아 둔다. */
 internal class AttachmentFiles(private val context: Context, private val api: RuntimeApiClient) {
-    private val received = File(context.cacheDir, "attachments")
+    private val received = context.receivedFiles()
     private val camera = File(context.cacheDir, "camera")
     private val pictures = object : LruCache<String, ImageBitmap>(PICTURE_CACHE_BYTES) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
@@ -90,14 +133,13 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
     private val receiving = Mutex()
     /** 영상은 커서, 받는 동안 사진이 기다리지 않게 따로 받는다. */
     private val receivingVideo = Mutex()
-    /** 붙인 영상의 원본이 이 휴대폰의 어디에 있는지. */
-    private val originals = context.getSharedPreferences("video_originals", Context.MODE_PRIVATE)
+    private val originals = context.videoOriginals()
 
     /** 카메라 앱이 사진을 저장할 주소. */
     fun newCameraPhoto(): Uri {
         camera.mkdirs()
         val name = "photo-${DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())}.jpg"
-        return shared(File(camera, name))
+        return context.shared(File(camera, name))
     }
 
     suspend fun describe(uri: Uri): PickedFile = withContext(Dispatchers.IO) {
@@ -285,28 +327,23 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
     }
 
     /** 이 파일을 다른 앱에서 열거나([send] 가 아니면) 다른 앱으로 보내는 화면. */
-    suspend fun intent(file: FileDto, send: Boolean): Intent {
-        val uri = shared(withContext(Dispatchers.IO) { local(file) })
-        val intent = if (send) {
-            Intent(Intent.ACTION_SEND).setType(file.mime).putExtra(Intent.EXTRA_STREAM, uri)
-        } else {
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, file.mime)
-        }
-        intent.clipData = ClipData.newRawUri(null, uri)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        return if (send) Intent.createChooser(intent, null) else intent
+    suspend fun intent(file: FileDto, send: Boolean): Intent =
+        context.fileIntent(withContext(Dispatchers.IO) { local(file) }, file.mime, send)
+
+    /** 대화를 지웠다. 받아 둔 파일과 읽어 둔 그림도 지운다. */
+    suspend fun forget() = withContext(Dispatchers.IO) {
+        pictures.evictAll()
+        context.forgetFiles()
     }
 
     /** 하루 지난 것을 지운다. 대화의 파일은 볼 때 서버에서 다시 받는다. */
     suspend fun clearOld() = withContext(Dispatchers.IO) {
         val before = System.currentTimeMillis() - KEEP_MILLIS
-        for (file in received.walkBottomUp() + camera.walkBottomUp()) {
+        for (file in received.walkBottomUp() + camera.walkBottomUp() + context.exportedFiles().walkBottomUp()) {
             if (file.isFile && file.lastModified() < before) file.delete()
             if (file.isDirectory && file.list()?.isEmpty() == true) file.delete()
         }
     }
-
-    private fun shared(file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 
     private fun place(file: FileDto, scene: Int? = null): File {
         val folder = File(received, file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' })

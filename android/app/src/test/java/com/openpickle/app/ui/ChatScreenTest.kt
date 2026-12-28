@@ -869,6 +869,58 @@ class ChatScreenTest {
         assertTrue(shown().toString(), "찾을 질문" in shown())
     }
 
+    private val emptyChat = "메시지를 입력해 대화를 시작하세요."
+
+    @Test
+    fun `대화를 모두 지우면 보이던 글이 없어지고, 이어서 보낸 말에는 답이 온다`() {
+        server.fill(120) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 119" in shown() }
+        server.clear()
+        waitFor("빈 채팅") { emptyChat in shown() }
+        assertTrue("실시간 연결됨" in shown())
+        send("새로 시작하자")
+        accepted()
+        server.answer("t1", "네, 새로 시작합니다.")
+        waitFor("답") { "네, 새로 시작합니다." in shown() }
+        frames(60)
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") || "앞의 대화" in it })
+    }
+
+    @Test
+    fun `대화를 모두 지운 뒤 서버의 글을 다시 읽지 못해도 지운 글은 바로 없어진다`() {
+        server.fill(120) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 119" in shown() }
+        server.refuseTasks(100, "/conversations/c/messages")
+        server.clear()
+        waitFor("다시 읽지 못함") { shown().any { "실시간 연결됨 · " in it } || server.log.count { it.endsWith("/messages") } > 1 }
+        frames(60)
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") || "앞의 대화" in it })
+    }
+
+    @Test
+    fun `연결이 끊긴 사이 대화를 지웠어도 다시 연결되면 지운 글이 남지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 7" in shown() }
+        server.clear(told = false)
+        server.disconnect()
+        waitFor("빈 채팅") { emptyChat in shown() }
+    }
+
+    @Test
+    fun `연결이 끊긴 사이 지우고 새로 쓴 글이 있으면 그 글만 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 7" in shown() }
+        server.clear(told = false)
+        server.ask("t9", "다른 기기에서 쓴 글", "completed")
+        server.disconnect()
+        waitFor("새 글") { "다른 기기에서 쓴 글" in shown() }
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") })
+    }
+
     /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
     private fun away(events: () -> Unit) {
         activity.pause().stop()
@@ -1071,6 +1123,7 @@ private class ChatServer {
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
+    @Volatile private var gone = false
     private val refusals = AtomicInteger()
     @Volatile private var refused = "/tasks/"
     @Volatile var olderAsked = false
@@ -1134,6 +1187,13 @@ private class ChatServer {
     fun ask(task: String, text: String, state: String, files: String = "") {
         saved += Saved("q-$task", "user", text, task, files = files)
         status[task] = state
+    }
+
+    /** 대화를 모두 지운다. 채팅은 앱이 다시 열 때까지 없다. [told] 가 아니면 지웠다는 이벤트를 보내지 않는다. */
+    fun clear(told: Boolean = true) {
+        saved.clear()
+        gone = true
+        if (told) emit("conversation.deleted", """{"conversation_id":"c","messages":1,"files":0}""")
     }
 
     fun startJob(id: String, title: String, vararg steps: String, at: Instant = opened) {
@@ -1256,6 +1316,8 @@ private class ChatServer {
         log += "$method $path"
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
+        if (path == "/conversations/main" || path == "/chat/messages") gone = false
+        val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {
             path.startsWith(refused) && refusals.getAndDecrement() > 0 -> null
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
@@ -1281,7 +1343,6 @@ private class ChatServer {
         }
         val refused = reply == null
         val answer = reply.orEmpty().toByteArray()
-        val missing = !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         call.getOutputStream().run {
             write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()

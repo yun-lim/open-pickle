@@ -26,6 +26,7 @@ from .store import (
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
+    ConversationBusy,
     ConversationNotes,
     CursorNotFound,
     DeletedConversation,
@@ -593,7 +594,7 @@ class PostgresStore:
             )
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user"
+        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
     ) -> DeletedConversation | None:
         async with self.pool.acquire() as conn, conn.transaction():
             exists = await conn.fetchval(
@@ -601,6 +602,17 @@ class PostgresStore:
             )
             if exists is None:
                 return None
+            # 대화를 잠근 뒤에 본다. 먼저 보면 그사이 받은 말이 함께 지워진다.
+            if only_idle and await conn.fetchval(
+                """
+                SELECT EXISTS (SELECT 1 FROM tasks WHERE conversation_id = $1
+                               AND status NOT IN ('completed', 'failed', 'canceled'))
+                    OR EXISTS (SELECT 1 FROM approvals WHERE conversation_id = $1
+                               AND status = 'pending')
+                """,
+                conversation_id,
+            ):
+                raise ConversationBusy(conversation_id)
             # messages·chat_requests 는 conversations 를 따라 CASCADE 로, files 는 messages 를
             # 따라 CASCADE 로 지워진다. tasks.conversation_id 는 SET NULL 로 남는다.
             counts = await conn.fetchrow(
@@ -703,6 +715,14 @@ class PostgresStore:
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
+            # 대화를 모두 지우는 중이면 끝날 때까지 기다렸다가, 새로 만든 대화에서 받는다.
+            await conn.execute(
+                """
+                INSERT INTO conversations (id) VALUES ($1)
+                ON CONFLICT (id) DO UPDATE SET updated_at = conversations.updated_at
+                """,
+                conversation_id,
+            )
             row = await conn.fetchrow(
                 """
                 INSERT INTO chat_requests (conversation_id, client_message_id, message_id,
