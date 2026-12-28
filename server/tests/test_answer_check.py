@@ -1207,6 +1207,16 @@ def test_words_about_a_file_that_was_not_made(text):
         ("방금 정리한 걸 발표 자료로 바꿔 줘", True),
         ("발표 자료로요", True),
         ("발표 자료 부탁해", True),
+        ("발표 자료 작성 부탁드려도 될까요?", True),
+        ("발표 자료 하나만 만들어 줘", True),
+        ("발표 자료만 만들어 줘", True),
+        ("발표 자료 준비해 줘", True),
+        ("프레젠테이션 만들어 줘", True),
+        ("프리젠테이션 자료 준비해 주세요", True),
+        ("이걸 프레젠테이션으로 만들어 줄 수 있을까요?", True),
+        ("지수한테 보여 줄 발표 자료 만들어 줘", True),
+        ("팀과 함께 발표 자료 만들어 줘", True),
+        ('발표 자료 만들어 줘 "워크숍 계획" 으로', True),
         ("계획을 정리해 줘.\n발표 자료 만들어", True),
         ("발표 자료 만들어야 하는데 뭘 넣지?", False),
         ("발표 자료 만들 때 주의할 점 알려 줘", False),
@@ -1218,7 +1228,20 @@ def test_words_about_a_file_that_was_not_made(text):
         ("아까 만들어 준 발표 자료 어디 있어?", False),
         ("팀장님이 발표 자료 만들어 달라고 했어", False),
         ("지수에게 발표 자료 만들어 달라는 메일 보내 줘", False),
+        ("지수한테 발표 자료 부탁해 줘", False),
+        ("발표 자료 부탁 메일 써 줘", False),
+        ('"발표 자료 만들어 줘" 라고 지수한테 보내 줘', False),
+        ("'발표 자료 만들어 주세요.' 라고 전해 줘", False),
+        ("발표 자료 만들어 줘라고 답장해 줘", False),
+        ("지수에게 발표 자료 만들어 달라 메일 보내 줘", False),
+        ("지수가 발표 자료 만들어 줄 수 있는지 물어봐 줘", False),
+        ("부장님께 프레젠테이션 만들어 주실 수 있냐고 물어봐 줘", False),
+        ("팀장님이 발표 자료 만들어 주라고 했어", False),
         ("할 일에 발표 자료 작성 넣어 줘", False),
+        ("프레젠테이션 준비하는 법 알려 줘", False),
+        ("프레젠테이션 대본 만들어 줘", False),
+        ("프레젠테이션 잘하게 연습 문제 만들어 줘", False),
+        ("발표 자료 준비해야 하는데 도와줘", False),
         ("발표 자료 초안 만들어 줘", False),
         ("발표 자료 내용을 표로 만들어 줘", False),
         ("발표 자료에 넣을 문구 만들어 줘", False),
@@ -1249,7 +1272,7 @@ def test_words_that_ask_for_a_file(said, asks):
 
 
 @pytest.mark.parametrize(
-    "words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 "]
+    "words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 "]
 )
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."
@@ -1280,6 +1303,7 @@ def test_a_file_that_was_not_made_is_made_on_the_second_look(deepseek):  # noqa:
     [
         ("그 내용으로 발표할 PPT 도 만들어 줘", "방금 만든 계획서 내용 그대로 발표용 PPT로 만들었습니다."),
         ("발표 자료 만들어 줘", "발표 자료를 만들었습니다."),
+        ("프레젠테이션 준비해 줘", "프레젠테이션을 준비했습니다."),
     ],
 )
 def test_slides_that_were_not_made_are_made_on_the_second_look(deepseek, order, lie):  # noqa: F811
