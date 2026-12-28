@@ -1,6 +1,7 @@
 """앱을 닫아 둔 사용자에게 답이 끝났음을 알린다 (#47 P0-2)."""
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -67,6 +68,35 @@ def test_a_notification_is_left_for_every_device_or_none(deepseek, monkeypatch):
     wait_until_idle(client)
     assert tried == ["phone", "tablet"]
     assert client.get(OUTBOX_URL).json()["items"] == []
+
+
+def test_a_notification_that_takes_long_to_save_is_not_missed(client):
+    """폰은 마지막으로 받은 번호의 뒤만 읽는다. 뒷번호를 먼저 보이면 앞 번호는 다시 보지 않는다."""
+    store = client.app.state.runtime.store
+
+    def add(body):
+        return store.add_outbox("phone", kind="chat_completed", title="", body=body)
+
+    async def save_two():
+        added, go = asyncio.Event(), asyncio.Event()
+
+        async def slow():
+            async with store.atomic():
+                await add("늦게 끝난 저장")
+                added.set()
+                await go.wait()
+
+        first = asyncio.create_task(slow())
+        await added.wait()
+        second = asyncio.create_task(add("바로 끝난 저장"))
+        await asyncio.wait({second}, timeout=0.3)
+        seen, cursor = await store.list_outbox("phone")
+        go.set()
+        await asyncio.gather(first, second)
+        rest, _ = await store.list_outbox("phone", cursor)
+        return [notice.body for notice in seen + rest]
+
+    assert client.portal.call(save_two) == ["늦게 끝난 저장", "바로 끝난 저장"]
 
 
 def test_the_notification_leaves_out_what_was_said_before_using_a_tool(deepseek):  # noqa: F811

@@ -197,7 +197,7 @@ class Device:
         self.check(fixture.requests.count("latest") >= 2, "same chat restored after process restart")
         self.check(set(fixture.requests) == {"latest"}, "older messages are not loaded before scrolling up")
         labels = {n.get("content-desc") for n in self.nodes()}
-        self.check("서버 연결 설정" in labels and not labels & {"새 대화", "대화 목록"}, "there is only one chat")
+        self.check("설정" in labels and not labels & {"새 대화", "대화 목록"}, "there is only one chat")
         self.shell("settings", "put", "system", "user_rotation", "1")
         self.find("reply-history-smoke")
         self.check(fixture.requests.count("latest") >= 3, "same history loaded after rotation")

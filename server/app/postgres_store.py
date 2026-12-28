@@ -15,6 +15,7 @@ import asyncpg
 from . import schemas as s
 from .connectors import ConnectionRecord
 from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
+from .finding import RECEIPT
 from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
@@ -25,6 +26,7 @@ from .store import (
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
+    ConversationBusy,
     ConversationNotes,
     CursorNotFound,
     DeletedConversation,
@@ -38,6 +40,9 @@ from .store import (
 from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
+
+# 알림을 저장하는 동안 잡는 advisory lock 의 번호
+OUTBOX_LOCK = 20261228
 
 _FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
 # 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
@@ -468,6 +473,45 @@ class PostgresStore:
         )
         return [s.ChatMessage(**r) for r in rows]
 
+    async def find_messages(
+        self, conversation_id: str, patterns: list[str], *, limit: int, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
+        rows = await self.pool.fetch(
+            """
+            SELECT m.id, m.conversation_id, m.role, said AS text, m.task_id, m.created_at
+            FROM messages m, LATERAL (
+                SELECT CASE m.role WHEN 'assistant' THEN regexp_replace(m.text, $2, '')
+                                   ELSE m.text END AS said
+            ) shown
+            WHERE m.conversation_id = $1 AND m.role IN ('user', 'assistant')
+              AND ($3::timestamptz IS NULL OR (m.created_at, m.id) < ($3, $4))
+              AND said ~* ALL($5::text[])
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT $6
+            """,
+            conversation_id,
+            RECEIPT,
+            await self._sent_at(conversation_id, cursor),
+            cursor,
+            patterns,
+            limit + 1,
+        )
+        items = [s.ChatMessage(**r) for r in rows[:limit]]
+        return items, items[-1].id if len(rows) > limit else None
+
+    async def _sent_at(self, conversation_id: str, cursor: str | None) -> datetime | None:
+        """이어 읽을 자리로 준 메시지의 때."""
+        if cursor is None:
+            return None
+        sent_at = await self.pool.fetchval(
+            "SELECT created_at FROM messages WHERE id = $1 AND conversation_id = $2",
+            cursor,
+            conversation_id,
+        )
+        if sent_at is None:
+            raise CursorNotFound(cursor)
+        return sent_at
+
     # --- 대화 / 메시지 ---
 
     async def ensure_conversation(self, conversation_id: str | None) -> str:
@@ -548,7 +592,7 @@ class PostgresStore:
             )
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user"
+        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
     ) -> DeletedConversation | None:
         async with self.pool.acquire() as conn, conn.transaction():
             exists = await conn.fetchval(
@@ -556,6 +600,17 @@ class PostgresStore:
             )
             if exists is None:
                 return None
+            # 대화를 잠근 뒤에 본다. 먼저 보면 그사이 받은 말이 함께 지워진다.
+            if only_idle and await conn.fetchval(
+                """
+                SELECT EXISTS (SELECT 1 FROM tasks WHERE conversation_id = $1
+                               AND status NOT IN ('completed', 'failed', 'canceled'))
+                    OR EXISTS (SELECT 1 FROM approvals WHERE conversation_id = $1
+                               AND status = 'pending')
+                """,
+                conversation_id,
+            ):
+                raise ConversationBusy(conversation_id)
             # messages·chat_requests 는 conversations 를 따라 CASCADE 로, files 는 messages 를
             # 따라 CASCADE 로 지워진다. tasks.conversation_id 는 SET NULL 로 남는다.
             counts = await conn.fetchrow(
@@ -658,6 +713,14 @@ class PostgresStore:
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
+            # 대화를 모두 지우는 중이면 끝날 때까지 기다렸다가, 새로 만든 대화에서 받는다.
+            await conn.execute(
+                """
+                INSERT INTO conversations (id) VALUES ($1)
+                ON CONFLICT (id) DO UPDATE SET updated_at = conversations.updated_at
+                """,
+                conversation_id,
+            )
             row = await conn.fetchrow(
                 """
                 INSERT INTO chat_requests (conversation_id, client_message_id, message_id,
@@ -797,15 +860,7 @@ class PostgresStore:
         after: datetime | None = None,
         oldest: bool = False,
     ) -> tuple[list[s.ChatMessage], str | None]:
-        before = None
-        if cursor is not None:
-            before = await self.pool.fetchval(
-                "SELECT created_at FROM messages WHERE id = $1 AND conversation_id = $2",
-                cursor,
-                conversation_id,
-            )
-            if before is None:
-                raise CursorNotFound(cursor)
+        before = await self._sent_at(conversation_id, cursor)
         order = "ASC" if oldest else "DESC"
         rows = await self.pool.fetch(
             f"""
@@ -903,6 +958,46 @@ class PostgresStore:
             (s.FileInfo(**{k: v for k, v in row.items() if k != "talk"}), row["talk"].strip())
             for row in rows
         ]
+
+    async def list_shared_files(
+        self,
+        conversation_id: str,
+        kinds: list[str],
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> tuple[list[s.SharedFile], str | None]:
+        order = ("m.created_at", "m.id", "f.position", "f.created_at", "f.id")
+        joined = """
+            FROM files f JOIN messages m ON m.id = f.message_id
+            WHERE m.conversation_id = $1 AND m.role IN ('user', 'assistant')
+        """
+        before = ""
+        args: list[Any] = [conversation_id, kinds, limit + 1]
+        if cursor is not None:
+            last = await self.pool.fetchrow(
+                f"SELECT {', '.join(order)} {joined} AND f.id = $2", conversation_id, cursor
+            )
+            if last is None:
+                raise CursorNotFound(cursor)
+            before = f"AND ({', '.join(order)}) < ($4, $5, $6, $7, $8)"
+            args += last.values()
+        rows = await self.pool.fetch(
+            f"""
+            SELECT m.id AS message_id, m.created_at AS sent_at,
+                   {", ".join(f"f.{name}" for name in _FILE_INFO.split(", "))}
+            {joined} AND f.kind = ANY($2) {before}
+            ORDER BY {", ".join(f"{name} DESC" for name in order)} LIMIT $3
+            """,
+            *args,
+        )
+        items = [
+            s.SharedFile(
+                message_id=row.pop("message_id"), sent_at=row.pop("sent_at"), file=s.FileInfo(**row)
+            )
+            for row in map(dict, rows[:limit])
+        ]
+        return items, items[-1].file.id if len(rows) > limit else None
 
     # --- 태스크 ---
 
@@ -1190,18 +1285,24 @@ class PostgresStore:
         approval_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> s.OutboxNotification:
-        row = await self.pool.fetchrow(
-            """
-            INSERT INTO notification_outbox (device_id, kind, title, body, approval_id, payload)
-            VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
-            """,
-            device_id,
-            kind,
-            title,
-            body,
-            approval_id,
-            payload or {},
-        )
+        """번호 순서대로 보이게 하나씩 저장한다. 폰은 마지막 번호의 뒤만 읽으므로, 앞 번호가 늦게 보이면 놓친다.
+
+        atomic() 이 끝날 때까지 다른 알림이 기다린다. 서로 기다리지 않게, 그 안에서는 잠글 것을 다 잠근 뒤에 부른다.
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", OUTBOX_LOCK)
+            row = await conn.fetchrow(
+                """
+                INSERT INTO notification_outbox (device_id, kind, title, body, approval_id, payload)
+                VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
+                """,
+                device_id,
+                kind,
+                title,
+                body,
+                approval_id,
+                payload or {},
+            )
         return _outbox_item(row)
 
     async def list_outbox(

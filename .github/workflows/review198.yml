@@ -1,21 +1,37 @@
-name: review198 (scratch)
+name: review198 jobs (scratch)
 on:
   push:
     branches: [capy/review198-scratch]
 permissions:
   contents: read
 jobs:
-  app:
+  rows:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {what: head, ref: 8b0b194ba720f7f729a0aee4ea1ec94cb6f0f82e, fix: ""}
+          - {what: fixed, ref: 8b0b194ba720f7f729a0aee4ea1ec94cb6f0f82e, fix: "1"}
+          - {what: main, ref: b533da5237beff2a5efbcbc4896f4a2f31882b5f, fix: ""}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false}
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+      - uses: actions/checkout@v4
+        with: {ref: "${{ matrix.ref }}", persist-credentials: false}
+      - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '17', cache: gradle}
-      - shell: bash {0}
-        working-directory: android
+      - working-directory: android
         run: |
-          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*Review198Test*' > run.log 2>&1
-          grep -E "^e:|^BUILD|FAILED|Error" run.log | head -20; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest
-          echo "#### 결과"; grep -rhoE "REVIEW.*" app/build/test-results/testDebugUnitTest | cut -c1-400
+          if [ -n "${{ matrix.fix }}" ]; then
+            python3 - <<'P'
+          p = "app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt"; s = open(p).read()
+          a = "saved.filter { from == null || it.createdAt!! >= from }"; assert s.count(a) == 1
+          open(p, "w").write(s.replace(a, "saved.filter { from == null || it.live?.job != null || it.createdAt!! >= from }"))
+          P
+          fi
+          for i in 1 2 3 4 5 6; do
+            bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests '*ChatScreenTest.맡긴 일*' > r$i.log 2>&1 && echo "#### ${{ matrix.what }} $i ok" || { echo "#### ${{ matrix.what }} $i $(grep -c ' FAILED' r$i.log) failed"; grep -E "^e:|FAILED|^BUILD" r$i.log | head -5; grep -ohE "AssertionError: .{0,700}" app/build/test-results/testDebugUnitTest/*.xml | head -2; }
+          done
+          if [ "${{ matrix.what }}" != main ]; then
+            bash ./gradlew --no-daemon :app:testDebugUnitTest > all.log 2>&1 && echo "#### ${{ matrix.what }} all ok" || { echo "#### ${{ matrix.what }} all failed"; grep -E "^e:|FAILED|tests completed" all.log | head; }
+          fi
