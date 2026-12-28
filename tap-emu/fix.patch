@@ -140,15 +140,21 @@ index 4573634..5eaaadf 100644
                  }
              }
 diff --git a/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt b/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt
-index 334641a..86bab84 100644
+index 334641a..0659ccd 100644
 --- a/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt
 +++ b/android/app/src/main/java/com/openpickle/app/data/AttachmentFiles.kt
-@@ -64,9 +64,27 @@ internal fun localFileName(name: String): String {
+@@ -64,9 +64,33 @@ internal fun localFileName(name: String): String {
      return clean.take(dot).take(60) + clean.substring(dot)
  }
  
 +/** 서버에서 받은 파일을 두는 곳. 하루 지난 것은 [AttachmentFiles.clearOld] 가 지운다. */
 +internal fun Context.receivedFiles() = File(cacheDir, "attachments")
++
++/**
++ * 내보내려고 받은 대화를 두는 곳. 다른 앱은 보낸 파일을 나중에 읽을 수 있어, 대화를 지워도 두고
++ * 하루 지난 것만 [AttachmentFiles.clearOld] 가 지운다.
++ */
++internal fun Context.exportedFiles() = File(cacheDir, "exports")
 +
 +private fun Context.shared(file: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", file)
 +
@@ -172,7 +178,7 @@ index 334641a..86bab84 100644
      private val camera = File(context.cacheDir, "camera")
      private val pictures = object : LruCache<String, ImageBitmap>(PICTURE_CACHE_BYTES) {
          override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
-@@ -79,7 +97,7 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
+@@ -79,7 +103,7 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
      fun newCameraPhoto(): Uri {
          camera.mkdirs()
          val name = "photo-${DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now())}.jpg"
@@ -181,7 +187,7 @@ index 334641a..86bab84 100644
      }
  
      suspend fun describe(uri: Uri): PickedFile = withContext(Dispatchers.IO) {
-@@ -193,16 +211,13 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
+@@ -193,29 +217,24 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
      }
  
      /** 이 파일을 다른 앱에서 열거나([send] 가 아니면) 다른 앱으로 보내는 화면. */
@@ -205,7 +211,12 @@ index 334641a..86bab84 100644
      }
  
      /** 하루 지난 것을 지운다. 대화의 파일은 볼 때 서버에서 다시 받는다. */
-@@ -214,8 +229,6 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
+     suspend fun clearOld() = withContext(Dispatchers.IO) {
+         val before = System.currentTimeMillis() - KEEP_MILLIS
+-        for (file in received.walkBottomUp() + camera.walkBottomUp()) {
++        for (file in received.walkBottomUp() + camera.walkBottomUp() + context.exportedFiles().walkBottomUp()) {
+             if (file.isFile && file.lastModified() < before) file.delete()
+             if (file.isDirectory && file.list()?.isEmpty() == true) file.delete()
          }
      }
  
@@ -216,7 +227,7 @@ index 334641a..86bab84 100644
          folder.mkdirs()
 diff --git a/android/app/src/main/java/com/openpickle/app/data/ChatRecords.kt b/android/app/src/main/java/com/openpickle/app/data/ChatRecords.kt
 new file mode 100644
-index 0000000..82edf3b
+index 0000000..e5d6c34
 --- /dev/null
 +++ b/android/app/src/main/java/com/openpickle/app/data/ChatRecords.kt
 @@ -0,0 +1,78 @@
@@ -229,6 +240,7 @@ index 0000000..82edf3b
 +import java.io.IOException
 +import java.time.LocalDateTime
 +import java.time.format.DateTimeFormatter
++import java.util.UUID
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.withContext
 +
@@ -245,10 +257,9 @@ index 0000000..82edf3b
 +/** 하나뿐인 채팅의 기록을 파일로 내보내고 지운다. */
 +internal class ChatRecords(private val context: Context, private val api: RuntimeApiClient) {
 +
-+    /** 대화를 모두 담은 파일을 이 앱 안에 받는다. 전에 받은 것은 지운다. */
++    /** 대화를 모두 담은 파일을 이 앱 안에 받는다. 전에 보낸 파일과 이름이 같아도 덮어쓰지 않는다. */
 +    suspend fun export(): File = withContext(Dispatchers.IO) {
-+        val folder = File(context.receivedFiles(), "export")
-+        folder.deleteRecursively()
++        val folder = File(context.exportedFiles(), UUID.randomUUID().toString())
 +        if (!folder.mkdirs()) throw IOException("파일을 둘 곳을 만들지 못했습니다")
 +        val time = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").format(LocalDateTime.now())
 +        File(folder, "오픈피클-대화-$time.json").also { api.exportConversation(api.mainConversation().id, it) }
@@ -299,18 +310,10 @@ index 0000000..82edf3b
 +    }
 +}
 diff --git a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
-index abb0ff6..8b91944 100644
+index a1a10cb..c50b7fd 100644
 --- a/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
 +++ b/android/app/src/main/java/com/openpickle/app/data/RuntimeApiClient.kt
-@@ -17,6 +17,7 @@ import okhttp3.Callback
- import okhttp3.MediaType.Companion.toMediaType
- import okhttp3.MediaType.Companion.toMediaTypeOrNull
- import okhttp3.MultipartBody
-+import okhttp3.HttpUrl
- import okhttp3.HttpUrl.Companion.toHttpUrl
- import okhttp3.OkHttpClient
- import okhttp3.Request
-@@ -324,6 +325,9 @@ class RuntimeApiClient(
+@@ -365,6 +365,9 @@ class RuntimeApiClient(
          val text: String = "",
      )
  
@@ -320,7 +323,7 @@ index abb0ff6..8b91944 100644
      @Serializable
      data class ApprovalEventData(val approval: ApprovalDto)
  
-@@ -378,9 +382,11 @@ class RuntimeApiClient(
+@@ -419,9 +422,11 @@ class RuntimeApiClient(
      }
  
      /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
@@ -334,32 +337,23 @@ index abb0ff6..8b91944 100644
          val request = Request.Builder().url(url).header("Authorization", "Bearer $apiToken").get().build()
          execute(request, fileClient) { body -> partial.outputStream().use { body.byteStream().copyTo(it) } }
          if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")
-@@ -390,10 +396,23 @@ class RuntimeApiClient(
+@@ -431,6 +436,16 @@ class RuntimeApiClient(
      suspend fun mainConversation(): ConversationDto =
          json.decodeFromString(execute(authed("/api/v1/conversations/main").get().build()))
  
-+    private fun conversationUrl(id: String): HttpUrl.Builder =
-+        httpUrl("/api/v1/conversations").toHttpUrl().newBuilder().addPathSegment(id)
-+
 +    /** 대화의 글을 모두 담은 JSON 을 [target] 에 받는다. 사진과 파일은 이름 같은 정보만 들어 있다. */
 +    suspend fun exportConversation(id: String, target: File) =
-+        receive(conversationUrl(id).addPathSegment("export").build(), target)
++        receive(conversationUrl(id, "export").build(), target)
 +
 +    /** 대화의 글과 파일을 모두 지운다. 하고 있는 일이나 기다리는 승인이 있으면 서버가 409 로 거절한다. */
 +    suspend fun deleteConversation(id: String) {
-+        val request = Request.Builder().url(conversationUrl(id).build())
-+            .header("Authorization", "Bearer $apiToken").delete(oneShotRuntimePost("")).build()
++        val request = authed(conversationUrl(id).build()).delete(oneShotRuntimePost("")).build()
 +        execute(request, oneShotClient) { }
 +    }
 +
      /** 최근 메시지 [limit] 건(오래된 순). [cursor] 를 주면 그보다 앞의 [limit] 건이다. */
-     suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList {
--        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
--            .addPathSegment(conversationId).addPathSegment("messages")
-+        val url = conversationUrl(conversationId).addPathSegment("messages")
-             .addQueryParameter("limit", limit.coerceIn(1, 500).toString())
-             .apply { cursor?.let { addQueryParameter("cursor", it) } }
-             .build()
+     suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList =
+         readMessages(conversationId, limit, "cursor" to cursor)
 diff --git a/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt b/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt
 index 90f8a48..47a7de7 100644
 --- a/android/app/src/main/java/com/openpickle/app/service/NotificationService.kt
@@ -397,13 +391,13 @@ index e7ae924..7bb3c23 100644
      /**
       * 앱이 열렸다. 예약 알림의 묶음이 이미 본 답을 다시 열지 않게, 남은 알림 가운데 가장 최근 답으로 바꾼다.
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
-index a0cfa62..917a120 100644
+index d872518..2a51927 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
-@@ -155,7 +155,7 @@ internal fun ChatTopBar(
-                 )
+@@ -157,7 +157,7 @@ internal fun ChatTopBar(
              }
          }
+         IconAction(R.drawable.ic_search, "지난 글 찾기", onFind)
 -        IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
 +        IconAction(R.drawable.ic_sliders, "설정", onOpenSettings)
      }
@@ -437,7 +431,7 @@ index 81601b9..30fea45 100644
   * 글도 승인 카드도 없을 때 가운데에 보일 글. 앞의 글이 더 있으면(최근 기록이 모두 툴 기록일 때) null 이고,
   * 그때는 목록을 그려 앞의 글을 이어 읽는다.
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
-index 4497957..76c35c5 100644
+index 8c21650..046f75d 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt
 @@ -54,6 +54,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
@@ -448,7 +442,7 @@ index 4497957..76c35c5 100644
  import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
  import com.openpickle.app.data.RuntimeApiClient.FileDto
  import com.openpickle.app.data.RuntimeApiClient.TaskDto
-@@ -330,9 +331,11 @@ internal fun ChatScreen(
+@@ -345,9 +346,11 @@ internal fun ChatScreen(
      suspend fun syncHistory() = readingHistory.withLock {
          readMark.lose(bubbles)
          try {
@@ -463,7 +457,7 @@ index 4497957..76c35c5 100644
              bubbles = merge.bubbles
              if (gap) {
                  olderCursor = page.nextCursor
-@@ -821,6 +824,18 @@ internal fun ChatScreen(
+@@ -927,6 +930,22 @@ internal fun ChatScreen(
                          }
                          }
                  }
@@ -473,6 +467,10 @@ index 4497957..76c35c5 100644
 +                        ?.takeIf { isCurrentConversation(conversationId, it.conversationId) }
 +                        ?.let {
 +                            replyingTo = null
++                            // 다시 읽지 못해도 지운 글이 남아 있지 않게 먼저 치운다.
++                            bubbles = dropDeleted(bubbles, serverTime(event.ts))
++                            olderCursor = null
++                            skipped = null
 +                            scope.launch {
 +                                files.forget()
 +                                syncHistory()
@@ -483,7 +481,7 @@ index 4497957..76c35c5 100644
                  "error" -> event.data?.let { data ->
                      runCatching { json.decodeFromJsonElement<ErrorEventData>(data) }
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt b/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
-index ff05c8d..0671187 100644
+index 53b74d7..bd17c8a 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ChatTimeline.kt
 @@ -174,6 +174,13 @@ internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean
@@ -583,7 +581,7 @@ index 826b225..40ccafb 100644
  }
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt b/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt
 new file mode 100644
-index 0000000..5276d91
+index 0000000..ec1d97e
 --- /dev/null
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt
 @@ -0,0 +1,168 @@
@@ -732,7 +730,7 @@ index 0000000..5276d91
 +            enabled = work == null,
 +        )
 +        HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
-+        Note("모두 지우면 글과 주고받은 사진, 파일이 서버와 이 폰에서 없어집니다. 대화에서 배운 기억은 남고, 기억에서 따로 지울 수 있습니다.")
++        Note("모두 지우면 글과 주고받은 사진, 파일이 서버와 이 폰에서 없어집니다. 대화에서 배운 기억은 남고, 기억에서 따로 지울 수 있습니다. 다른 앱으로 보낸 파일은 이 폰에 하루쯤 남습니다.")
 +        PlainTextButton("대화 모두 지우기", { confirming = true }, Modifier.offset(x = (-10).dp), enabled = work == null && !confirming)
 +        notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(top = 4.dp)) }
 +    }
@@ -1151,3 +1149,13 @@ index 0000000..151c441
 +        android:strokeLineCap="round"
 +        android:strokeLineJoin="round" />
 +</vector>
+diff --git a/android/app/src/main/res/xml/file_paths.xml b/android/app/src/main/res/xml/file_paths.xml
+index 3862ac9..3c566b5 100644
+--- a/android/app/src/main/res/xml/file_paths.xml
++++ b/android/app/src/main/res/xml/file_paths.xml
+@@ -3,4 +3,5 @@
+ <paths>
+     <cache-path name="attachments" path="attachments/" />
+     <cache-path name="camera" path="camera/" />
++    <cache-path name="exports" path="exports/" />
+ </paths>

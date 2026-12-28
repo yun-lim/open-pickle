@@ -71,6 +71,8 @@ def export():
     log(f"[{API}] 저장한 파일에 대화가 모두 있다", ok and same, dict(files=got, size=len(data), messages=len(body.get("messages", [])) if isinstance(body, dict) else body, want=len(want["messages"])))
     tap("^파일로 저장$"); find("^SAVE$", 20, True); back(); time.sleep(1); back() if find("^SAVE$", 2, True) else None; s = seen(); log(f"[{API}] 고르지 않고 돌아오면 저장했다고 하지 않는다", "대화 모두 지우기" in s and not any("저장했습니다" in x for x in s) and len(files()) == len(got), dict(seen=s, files=files()))
     tap("^다른 앱으로 보내기$"); time.sleep(5); s = seen(nodes(True)); shot("export-3-share"); log(f"[{API}] 다른 앱으로 보내기가 파일과 함께 뜬다", any("오픈피클-대화-" in x for x in s), s[:20]); back(); time.sleep(1.5); s = seen(); log(f"[{API}] 보내기를 그만두면 대화 화면이다", "대화 모두 지우기" in s, s)
+    kept = lambda: sh("run-as", PKG, "find", "cache/exports", "-name", "*.json").split(); one = kept(); tap("^대화 모두 지우기$"); time.sleep(1.5); tap(WIPE); ok = find("대화를 모두 지웠습니다", 15) is not None; time.sleep(1.5); now = kept()
+    log(f"[{API}] 모두 지워도 다른 앱으로 보낸 파일은 남아 있다", ok and len(one) == 1 and now == one and int(sh("run-as", PKG, "stat", "-c", "%s", one[0]).strip()) > 100, dict(before=one, after=now))
     api("POST", "/_reset"); chat()
 
 
