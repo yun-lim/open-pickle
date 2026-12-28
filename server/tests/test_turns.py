@@ -361,7 +361,7 @@ def add_mail(client):
         return "보냄"
 
     tool = Tool(
-        ToolSpec("mail", "메일을 보낸다", {"type": "object", "properties": {}}),
+        ToolSpec("mail", "메일을 보낸다", {"type": "object", "properties": {"at": {"type": "string"}}}),
         RiskLevel.HIGH,
         send,
         title="메일 보내기",

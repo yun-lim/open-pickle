@@ -33,10 +33,6 @@ NOT_KNOWN = (
 )
 # 코레일 시각표에는 가운데 역의 도착 시각이 없다.
 MIDWAY = "끝 역이 아닌 곳의 도착 시각은 그 역을 떠나는 시각이라 실제로는 몇 분 먼저 닿음"
-# rail.HOLIDAYS 는 일요일과 겹친 공휴일을 뺀다. 전철은 어차피 일요일 시각표지만 기차는 다를 수 있다.
-SUNDAY_HOLIDAYS = frozenset("2027-02-07 2027-06-06 2027-08-15 2027-10-03".split())
-FEASTS = {date(2027, 2, 7): "설", date(2027, 9, 15): "추석"}
-AROUND_FEAST = timedelta(days=3)
 # 도시 이름만 말하면 그 도시의 역을 모두 본다. 한 기차가 여러 역에 서면 앞에 적힌 역을 쓴다.
 CITIES = {
     "서울": "서울 용산 수서 청량리 영등포 상봉 왕십리 옥수",
@@ -120,18 +116,6 @@ def _is_kind(kind: str) -> Callable[[rail.Train], bool]:
     if kind == "SRT":
         return lambda train: train.kind.startswith("KTX") and "수서" in (train.first, train.last)
     return lambda train: kind in train.kind
-
-
-def _holiday_note(*days: date) -> str:
-    """공휴일이나 명절 앞뒤의 날이 있으면 먼저 전할 말. 이런 날 다니는 기차는 시각표마다 다르게 적혀 있다."""
-    parts = []
-    for day in days:
-        feast = next((name for middle, name in FEASTS.items() if abs(day - middle) <= AROUND_FEAST), "")
-        if feast:
-            parts.append(f"{day.month}월 {day.day}일은 {feast} 연휴 무렵")
-        elif day.isoformat() in rail.HOLIDAYS | SUNDAY_HOLIDAYS:
-            parts.append(f"{day.month}월 {day.day}일은 공휴일")
-    return f"{', '.join(parts)}이라 다니는 기차가 다를 수 있으니 예매에서 확인해야 합니다" if parts else ""
 
 
 def _fare(train: rail.Train) -> str:
@@ -239,7 +223,7 @@ def find_trains(
         trains, fits = on(day, lambda train: True)
         if not fits:
             before = day - timedelta(days=1)
-            unsure = _holiday_note(before, day)
+            unsure = rail.holiday_note(before, day)
             return refuse(f"{before:%Y-%m-%d} 과 다음 날에 다니는 기차가 시각표에 없습니다" + f". {unsure}" * bool(unsure))
         notes.append(f"{leave:%m-%d %H:%M} 뒤에는 {'기차가 끝나' if gone else '다니는 기차가 없어'} 다음 날 첫차부터 보임")
         what, late = "다음 날", by is not None
@@ -280,7 +264,7 @@ def find_trains(
     )
     # 물은 날의 기차가 끝났다는 말도 그날이 공휴일이면 틀릴 수 있어, 물은 날과 보이는 날을 함께 본다.
     told = {rail._service_day(leave), day, *([day + timedelta(days=1)] if asked_next else [])}
-    holiday = _holiday_note(*sorted(told))
+    holiday = rail.holiday_note(*told)
     return {
         "supported": True,
         **({"holiday_note": holiday} if holiday else {}),
