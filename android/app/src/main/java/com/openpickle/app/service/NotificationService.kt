@@ -181,6 +181,7 @@ class NotificationService : Service() {
                 val approval = event.data?.get("approval") as? JsonObject
                 (approval?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
             }
+            "conversation.deleted" -> notifications.cancelAnswers()
             "browser.handover.updated" -> cancelEnded(event.data?.get("handover") as? JsonObject)
             "vault.login.updated" -> cancelEnded(event.data?.get("login") as? JsonObject)
         }

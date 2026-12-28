@@ -1129,6 +1129,13 @@ def claims_file(text):
         ("안 매운 식단표를 PDF로 {}.", ("만들",)),
         ("아까 말한 일정을 PDF로 {}.", ("만들",)),
         ("그림 파일을 만들어 {}.", ("첨부하", "붙이")),
+        ("워크숍 계획서를 워드로 {}.", ("만들", "작성하")),
+        ("발표 자료를 PPT로 {}.", ("만들", "정리하")),
+        ("파워포인트를 {}.", ("만들",)),
+        ("피피티 파일을 새로 {}.", ("만들",)),
+        ("PPT 슬라이드 5장을 {}.", ("만들",)),
+        ("발표 자료 5장을 {}.", ("만들", "준비하")),
+        ("슬라이드 5장짜리로 {}.", ("만들",)),
     ],
 )
 def test_words_that_claim_a_file(text, verbs):
@@ -1154,6 +1161,10 @@ def test_words_that_claim_a_file(text, verbs):
         ("출처 링크를 아래에 {}.", ("첨부하",)),
         ("PDF는 이미 {}. 위 답에 붙어 있어요.", ("만들",)),
         ("환경부가 안내 PDF를 {}.", ("만들", "작성하")),
+        ("PPT 대본을 {}.", ("만들", "작성하")),
+        ("슬라이드에 넣을 문구를 {}.", ("만들", "작성하")),
+        ("슬라이드별로 할 말을 {}.", ("정리하",)),
+        ("발표 자료 내용을 표로 {}.", ("정리하",)),
     ],
 )
 def test_words_that_claim_no_file(text, verbs):
@@ -1186,6 +1197,78 @@ def test_words_about_a_file_that_was_not_made(text):
         ("엑셀 가계부 만들어 줘", True),
         ("체크리스트 PDF 두 장으로 정리해 줘", True),
         ("세 곳을 비교해 PDF 파일로 저장한다.", True),
+        ("워드로 만들어 줘", True),
+        ("PPT 로 만들어 줘", True),
+        ("파워포인트 5장짜리로 만들어 줘", True),
+        ("피피티 만들어줘", True),
+        ("PPT 10장짜리 만들어 줘", True),
+        ("이 내용 슬라이드로 만들어 줘", True),
+        # 실제 모델이 이 말에 파일 없이 "PPT로 만들었습니다" 라고 답했다.
+        ("그 내용으로 발표할 PPT 도 만들어 줘", True),
+        ("PDF 를 하나 만들어 줘", True),
+        ("PPT 발표 자료 만들어 줘", True),
+        ("파워포인트 자료로 만들어 줘", True),
+        ("PPT 도 부탁해", True),
+        ("발표 자료 만들어 줘", True),
+        ("발표자료 만들어줘", True),
+        ("다음 주 회의 발표 자료를 하나 만들어 주세요.", True),
+        ("간단한 발표 자료 좀 만들어 줄 수 있어?", True),
+        ("발표 자료 5장으로 만들어 줘", True),
+        ("발표 자료 깔끔하게 새로 만들어 줘", True),
+        ("발표용 자료도 만들어 줄래?", True),
+        ("이 내용 발표 자료로 만들어 줘", True),
+        ("방금 정리한 걸 발표 자료로 바꿔 줘", True),
+        ("발표 자료로요", True),
+        ("발표 자료 부탁해", True),
+        ("발표 자료 작성 부탁드려도 될까요?", True),
+        ("발표 자료 하나만 만들어 줘", True),
+        ("발표 자료만 만들어 줘", True),
+        ("발표 자료 준비해 줘", True),
+        ("프레젠테이션 만들어 줘", True),
+        ("프리젠테이션 자료 준비해 주세요", True),
+        ("이걸 프레젠테이션으로 만들어 줄 수 있을까요?", True),
+        ("지수한테 보여 줄 발표 자료 만들어 줘", True),
+        ("팀과 함께 발표 자료 만들어 줘", True),
+        ('발표 자료 만들어 줘 "워크숍 계획" 으로', True),
+        ("계획을 정리해 줘.\n발표 자료 만들어", True),
+        ("발표 자료 만들어야 하는데 뭘 넣지?", False),
+        ("발표 자료 만들 때 주의할 점 알려 줘", False),
+        ("발표 자료 만드는 법 알려 줘", False),
+        ("발표 자료 만들었어?", False),
+        ("발표 자료 만들어 줘서 고마워", False),
+        ("발표 자료 만들어 봐야 하는데 도와줘", False),
+        ("발표 자료 만들어 주는 사이트 알려 줘", False),
+        ("아까 만들어 준 발표 자료 어디 있어?", False),
+        ("팀장님이 발표 자료 만들어 달라고 했어", False),
+        ("지수에게 발표 자료 만들어 달라는 메일 보내 줘", False),
+        ("지수한테 발표 자료 부탁해 줘", False),
+        ("발표 자료 부탁 메일 써 줘", False),
+        ('"발표 자료 만들어 줘" 라고 지수한테 보내 줘', False),
+        ("'발표 자료 만들어 주세요.' 라고 전해 줘", False),
+        ("발표 자료 만들어 줘라고 답장해 줘", False),
+        ("지수에게 발표 자료 만들어 달라 메일 보내 줘", False),
+        ("지수가 발표 자료 만들어 줄 수 있는지 물어봐 줘", False),
+        ("부장님께 프레젠테이션 만들어 주실 수 있냐고 물어봐 줘", False),
+        ("팀장님이 발표 자료 만들어 주라고 했어", False),
+        ("할 일에 발표 자료 작성 넣어 줘", False),
+        ("프레젠테이션 준비하는 법 알려 줘", False),
+        ("프레젠테이션 대본 만들어 줘", False),
+        ("프레젠테이션 잘하게 연습 문제 만들어 줘", False),
+        ("발표 자료 준비해야 하는데 도와줘", False),
+        ("발표 자료 초안 만들어 줘", False),
+        ("발표 자료 내용을 표로 만들어 줘", False),
+        ("발표 자료에 넣을 문구 만들어 줘", False),
+        ("발표 자료로 쓸 문구 만들어 줘", False),
+        ("보내 준 발표 자료로 정리해 줘", False),
+        ("이 발표 자료 요약해 줘", False),
+        ("발표 자료 찾아 줘", False),
+        ("이 PPT 도 요약해 줘", False),
+        ("PPT 자료 찾아 줘", False),
+        ("PPT 를 만들 때 주의할 점 알려 줘", False),
+        ("PPT 도 만들었어?", False),
+        ("이 PPT 요약해 줘", False),
+        ("PPT 대본 만들어 줘", False),
+        ("슬라이드에 넣을 문구 만들어 줘", False),
         ("이 PDF로 뭘 알 수 있어?", False),
         ("보내 준 엑셀로 월별 합계 정리해 줘", False),
         ("식단표 만들었어?", False),
@@ -1201,7 +1284,9 @@ def test_words_that_ask_for_a_file(said, asks):
     assert asks_as_file(said) == asks
 
 
-@pytest.mark.parametrize("words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 "])
+@pytest.mark.parametrize(
+    "words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 "]
+)
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."
     start = time.perf_counter()
@@ -1224,6 +1309,21 @@ def test_a_file_that_was_not_made_is_made_on_the_second_look(deepseek):  # noqa:
     assert text == "식단표를 PDF로 만들었어요." and attached(client) == ["식단표.md"]
     assert "이번 주 저녁 식단표 PDF를 만들었어요" in sent[1]["messages"][-1]["content"]
     assert len(sent) == 3
+
+
+@pytest.mark.parametrize(
+    ("order", "lie"),
+    [
+        ("그 내용으로 발표할 PPT 도 만들어 줘", "방금 만든 계획서 내용 그대로 발표용 PPT로 만들었습니다."),
+        ("발표 자료 만들어 줘", "발표 자료를 만들었습니다."),
+        ("프레젠테이션 준비해 줘", "프레젠테이션을 준비했습니다."),
+    ],
+)
+def test_slides_that_were_not_made_are_made_on_the_second_look(deepseek, order, lie):  # noqa: F811
+    slides = tool_reply(CREATE_FILE, json.dumps({"name": "발표.pptx", "content": "# 워크숍\n\n## 일정\n\n- 1월 14일"}))
+    client, _ = deepseek([text_reply(lie), slides, text_reply("PPT 를 만들어 붙였습니다.")])
+    text, _ = ask(client, order)
+    assert text == "PPT 를 만들어 붙였습니다." and attached(client) == ["발표.pptx"]
 
 
 @pytest.mark.parametrize("before", [[], [tool_reply("add_event")]], ids=["nothing", "something else"])
