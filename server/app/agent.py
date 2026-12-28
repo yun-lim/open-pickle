@@ -22,7 +22,9 @@ from .answer_check import (
     asks_as_file,
     find_doubts,
     is_ok,
+    needs_more_than_photo,
     only_announces,
+    photo_goes_elsewhere,
     with_right_links,
     without_unseen,
 )
@@ -41,7 +43,7 @@ from .approvals import (
     target_of,
     without_receipt,
 )
-from .files import FILES_HEADER, with_images
+from .files import FILES_HEADER, unseen_scenes, with_images
 from .quick import QUICK_TOOLS
 from .router import (
     Capability,
@@ -116,8 +118,9 @@ CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
 MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
 WRITE_ON_IMAGE = "write_on_image"
+PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴
-FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE)
+FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -126,6 +129,8 @@ FILE_TOKENS = 30_000
 ANSWER_SECONDS = 30.0
 FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|docx|파워포인트|피피티|pptx?|슬라이드|발표(?:용|할)? ?자료|프[레리]젠테이션|문서|파일|보고서|인쇄"
 FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
+# 화면의 사진을 부탁했을 때만 그 사진을 부탁받은 파일로 본다.
+SCREEN_ASKED = re.compile(r"사진|캡처|캡쳐|스크린\s*샷|화면|찍")
 # "파일은 필요 없어요". 같은 줄에 만들라는 말이 이어지면 부탁으로 본다.
 FILE_REFUSED = re.compile(
     rf"(?:{FILE_WORDS})\s*(?:은|는|이|가|을|를|도|로|으로|까지)?\s*"
@@ -437,6 +442,8 @@ async def _run_tool(
     if tool.waits_for_user:
         clock.reschedule(None)
         wait_for_user()
+    # 화면의 사진은 다시 부르지 않게 할 뿐, 예약이나 등록처럼 무언가를 바꾼 일이 아니다.
+    changes = changes and call.name != PAGE_PHOTO
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -562,8 +569,8 @@ async def run_agent(
     # 고쳐 써도 하지 않은 일을 했다고 하면 그 답을 버린다. 그때부터 무언가를 바꾸거나 ANSWER_ONLY 를 부를 때까지
     # 글로만 답하지 못하게 할 남은 단계 수
     must_act_left: int | None = None
-    # 버린 답이 파일을 만들었다는 말이었으면, 다른 것을 바꿨어도 파일을 만들 때까지이다.
-    must_make = False
+    # 버린 답이 파일을 만들었다는 말이었으면, 다른 것을 바꿨어도 파일을 만들 때까지이다. 그 전에 찍은 사진은 그 파일이 아니다.
+    must_make = had_photo = False
     # 버릴 답을 쓰기 전까지의 메시지 수
     before_draft = 0
     # 바꾸는 툴이 하다가 멈춰, 다시 하면 두 번 할 수 있다. running 은 그런 툴이 지금 도는 중인지이다.
@@ -579,6 +586,8 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
+    # 열어 둔 화면의 사진을 이번 답에 붙였는지
+    pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
@@ -609,12 +618,16 @@ async def run_agent(
 
     async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
         nonlocal running
-        running = changes_something(tool, assess_risk(tool, arguments))
+        running = changes_something(tool, assess_risk(tool, arguments)) and tool.spec.name != PAGE_PHOTO
         await on_start(tool, arguments)
 
     def made_file() -> bool:
         """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림과 영상도 뒤에서 만들어 나중에 붙는다."""
         return not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
+
+    def photo_is_file() -> bool:
+        """붙인 사진이 부탁받은 파일인지. "화면을 파일로 줘" 는 그렇고 "화면을 캡처하고 표를 엑셀로 정리해 줘" 는 아니다."""
+        return pictured and bool(SCREEN_ASKED.search(asked)) and not needs_more_than_photo(asked)
 
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(
@@ -624,7 +637,11 @@ async def run_agent(
             looked,
             unsure=unsure or running,
             is_notice=answer_is_notice,
+            pictured=pictured,
+            photo_is_file=photo_is_file(),
+            photo_goes_elsewhere=photo_goes_elsewhere(asked),
             no_file=asks_file and not made_file(),
+            partly_seen=any(unseen_scenes.get({}).values()),
         )
 
     async def emit(part: str) -> None:
@@ -729,7 +746,9 @@ async def run_agent(
                     and (wrap_up_from is None or not _only_looks(tool))
                 ]
                 can_make = any(spec.name == CREATE_FILE for spec in offered)
-                acted = made_file() or not can_make if must_make else bool(changed)
+                acted = bool(changed)
+                if must_make:
+                    acted = made_file() or not can_make or photo_is_file() and not had_photo
                 must_act = bool(must_act_left) and not (acted or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
@@ -787,8 +806,9 @@ async def run_agent(
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
                         # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
-                        if review.links:
-                            await replace_answer(Doubts(links=review.links).settle("".join(text)))
+                        kept = Doubts(links=review.links, watched=review.watched)
+                        if kept:
+                            await replace_answer(kept.settle("".join(text)))
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)
@@ -827,7 +847,7 @@ async def run_agent(
                         # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로, 그 답과 확인 요청을 빼고 다시 시킨다.
                         # 다시 보는 동안 부른 툴의 결과는 남긴다.
                         must_act_left = MUST_ACT_STEPS
-                        must_make = bool(doubts.file_claim) and can_make
+                        must_make, had_photo = bool(doubts.file_claim) and can_make, pictured
                         del messages[before_draft : before_draft + 2]
                         for message in messages[before_draft:]:
                             if "tool_calls" in message:
@@ -939,6 +959,7 @@ async def run_agent(
                             leave_time(clock, ANSWER_SECONDS)
                         if outcome.changed:
                             changed.add(call.name)
+                        pictured = pictured or call.name == PAGE_PHOTO
                     elif call.name == CREATE_FILE and file.given:
                         # 만들지 못하는 형식처럼 고쳐 부르면 되는 실패가 많다.
                         file.give(CREATE_FILE)

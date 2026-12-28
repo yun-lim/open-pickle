@@ -42,7 +42,10 @@ CREATE TABLE IF NOT EXISTS files (
     position    INTEGER NOT NULL DEFAULT 0,
     -- 사진을 바로 세웠을 때의 픽셀 크기
     width       INTEGER,
-    height      INTEGER
+    height      INTEGER,
+    -- 붙인 영상의 길이와, images 에 담은 장면의 시각. 원본은 폰에만 있다
+    duration_ms INTEGER,
+    scenes_ms   INTEGER[] NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 
