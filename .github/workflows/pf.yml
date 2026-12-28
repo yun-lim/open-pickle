@@ -1,0 +1,130 @@
+name: page-files-scratch
+on:
+  push:
+    branches: [capy/page-files-scratch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [new, broken0, broken1, broken2, broken3, broken4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: openpickle
+          POSTGRES_PASSWORD: openpickle
+          POSTGRES_DB: openpickle
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U openpickle"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      OPEN_PICKLE_TEST_REDIS_URL: redis://localhost:6379/0
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/pyproject.toml
+      - run: pip install -e ".[dev,browser]"
+      - run: playwright install --with-deps --only-shell chromium
+      - if: matrix.code == 'files'
+        run: ruff check . && pytest -q -n 4 --tb=short 
+      - if: matrix.code == 'new'
+        run: ruff check . && pytest -q -n 4 --dist worksteal
+      - if: startsWith(matrix.code, 'broken')
+        run: |
+          PART=$(echo "${{ matrix.code }}" | tr -dc 0-9)
+          f=app/tools/browser_files.py
+          at=0
+          try() {
+            at=$((at + 1)); [ $((at % 5)) = "$PART" ] || return 0
+            git checkout -q -- app && sed -i "$2" ${3:-$f} && echo "== $1: $(git diff --shortstat)"
+            timeout 400 pytest -q -n 4 --maxfail=1 tests/test_browser_files.py tests/test_answer_check.py tests/test_resume.py tests/test_files.py 2>&1 | grep -E "^FAILED|passed|failed" | cut -c1-160 || true
+          }
+          try no-size 's/if max(event\["receivedBytes"\], event\["totalBytes"\]) > MAX_FILE_BYTES:/if False:/'
+          try no-wait 's/        while any(/        while False and any(/'
+          try no-empty-close 's/^                    await page.close()/                    pass/'
+          try no-count 's/elif len(self._going) >= s.MAX_MESSAGE_FILES:/elif False:/; s/if len(made) >= s.MAX_MESSAGE_FILES:/if False:/'
+          try no-hide 's/pages=hide_pieces(file.pages, hide)/pages=file.pages/'
+          try no-hide-name 's/clean_name(HIDDEN.sub("○○○", hide(name)))/clean_name(name)/'
+          try no-late 's/^                continue/                self._going.remove(coming); continue/'
+          try no-program 's/    if _is_program(data):/    if False:/' app/files.py
+          try no-suffix 's/    if suffix in right:/    if True:/' app/files.py
+          try no-text-name 's/        if suffix not in (".txt", \*TEXT_MIMES):/        if False:/' app/files.py
+          try no-unreadable 's/        if result.get("mime"):/        if False:/' app/files.py
+          try no-guard 's/    return not ip.is_global/    return False/' app/tools/browser_worker.py
+          try no-claim 's/^                        downloaded += tuple(.*/                        pass/' app/agent.py
+          try no-record 's/^    if outcome.files:/    if False:/' app/main.py
+          try no-resume 's/ is not None and tool.returns_screen:/ is not None and False:/' app/resume.py
+          try resume-all 's/ is not None and tool.returns_screen:/ is not None:/' app/resume.py
+          try no-late-resume 's/ is not None and tool.returns_screen:/ is not None and _acts(tools, outcome.name):/' app/resume.py
+          try download-is-a-change 's/^            bool(changed),$/            bool(changed) or downloaded,/' app/agent.py
+          try download-is-any-file 's/if not _MAKES.search(found\[0\]) and _was_downloaded(.*/if downloaded:/' app/answer_check.py
+          try download-any-format 's/return bool(names) and .*/return bool(names)/' app/answer_check.py
+          try download-not-sent 's/(_FILE_SENT, downloaded and not goes_elsewhere)/(_FILE_SENT, False)/' app/answer_check.py
+          try download-goes-anywhere 's/(_FILE_SENT, downloaded and not goes_elsewhere)/(_FILE_SENT, downloaded)/' app/answer_check.py
+          try no-file-word 's/, (_FILE_WORD, downloaded))/, (_PHOTO_WORD, downloaded))/' app/answer_check.py
+          try found-is-unknown 's/^    r"|\[가-힣\]+\[아어여해와눠가려겨\]서",$/    "",/' app/answer_check.py
+          try goes-elsewhere 's/goes_elsewhere=goes_elsewhere(asked, pictured, downloaded)/goes_elsewhere=False/' app/agent.py
+          try our-chat 's/_OUR_CHAT.sub("", said)/said/' app/answer_check.py
+          try receiver-last 's/^    receivers = .*/    receivers = _OUR_CHAT.sub("", said)/' app/answer_check.py
+          try attach-any 's/if not (self._approved or self._pressed or .*/if False:/'
+          try link-is-approved 's/files.ask(pressed=not is_link, approved=approved)/files.ask(pressed=not is_link, approved=True)/' app/tools/browser_session.py
+          try press-is-nothing 's/files.ask(pressed=not is_link, approved=approved)/files.ask(approved=approved)/' app/tools/browser_session.py
+          try next-page-counts 's/^            self._pressed, self._opened = False, set()/            pass/'
+          try approval-ends 's/^            self._pressed, self._opened = False, set()/            self._approved, self._opened = False, set()/'
+          try no-redirect 's/^            self._opened.add(.*/            pass/'
+          try no-forget 's/^                session.files.forget()/                pass/' app/tools/browser_session.py
+          try forget-but-ask 's/^        self._over = True$/        pass/'
+          try no-user-press 's/files.ask(approved=not isinstance(action, s.BrowserBack))/files.ask()/' app/tools/browser_handover.py
+          try back-is-press 's/files.ask(approved=not isinstance(action, s.BrowserBack))/files.ask(approved=True)/' app/tools/browser_handover.py
+          try scroll-is-press 's/if not isinstance(action, s.BrowserScroll):/if True:/' app/tools/browser_handover.py
+          try macro-parts 's/if await asyncio.to_thread(_has_macros, data, suffix):/if False:/' app/files.py
+          try macro-kind 's/if "macroEnabled" in file.mime:/if False:/' app/files.py
+          try macro-unread 's/if "macroEnabled" in exc.mime:/if False:/' app/files.py
+          try no-total 's/ and time.monotonic() < last:/:/'
+          try waits-again 's/ if look or not coming.waited else 0$//'
+          try data-forever 's/^        if self._looked:/        if False:/'
+          try close-any-empty 's/empty = not page.url or .*/empty = page.url in ("", "about:blank")/'
+          try dom-only 's/ or session.files.cut_short):/):/' app/tools/browser_session.py
+          try cut-in-two 's/^            pieces\[n - 1 : n + 1\] = .*/            pass/' app/files.py
+          try read-in-two 's/read_pages(replace(file, pages=hide_pieces(file.pages, redact)), page/read_pages(file, page/' app/tools/files.py
+          try attach-in-two 's/read_pages(replace(file, pages=hide_pieces(file.pages, redact)), 1/read_pages(file, 1/' app/files.py
+          try never-received 's/nothing_received=not received,/nothing_received=False,/' app/agent.py
+          try always-received 's/nothing_received=not received,/nothing_received=True,/' app/agent.py
+          try photo-counts 's/ and call.name not in FILE_TOOLS$//' app/agent.py
+          try resume-forgets 's/^    received = bool(downloaded)/    received = False/' app/agent.py
+          try others-count 's/^        if not found\["pulled"\] and _BY_OTHERS.*/        if False:/' app/answer_check.py
+          try before-counts 's/^        if _BEFORE_NOW.search(before) or .*/        if False:/' app/answer_check.py
+          try over-first 's/if not (self._approved or self._pressed or /if not self._over and not (self._approved or self._pressed or /'
+          try no-other-file 's/other_file=pictured or made_file(),/other_file=False,/' app/agent.py
+          try photo-only-other 's/other_file=pictured or made_file(),/other_file=pictured,/' app/agent.py
+          try put-always-ok 's/if other_file and not _FETCHED.search(.*/if other_file:/' app/answer_check.py
+          try fetched-then-made 's/_FETCHED.search(_MAKES.split(before)\[-1\])/_FETCHED.search(before)/' app/answer_check.py
+          try no-user-file 's/^            user_file=user_file,/            user_file=False,/' app/agent.py
+          try user-file-all 's/^        elif user_file and not found\["pulled"\]:/        elif user_file:/' app/answer_check.py
+          try link-gives-up 's/^            slow = sources and .*/            slow = False/' app/tools/browser_session.py
+          try visit-waits-too 's/slow = sources and isinstance/slow = isinstance/' app/tools/browser_session.py
+          try gave-up-but-waits 's/^                self._expect_nothing(session)$/                pass/' app/tools/browser_session.py
+          try stuck-read 's/^        if session.answers is None:/        if True:/' app/tools/browser_session.py
+          try error-page 's/if session.page.url.startswith("chrome-error:"):/if False:/' app/tools/browser_session.py
