@@ -185,7 +185,6 @@ class LiveAnswerTest {
     fun `맡긴 일은 맡긴 자리에 하나씩 있고 대화를 이어 가도 움직이지 않는다`() {
         var bubbles = showJob(asked(task = "t1"), job("j1", "queued"), 0, at(2))
         bubbles = finalizeBubble(bubbles, "a1", "맡았습니다", createdAt = at(3), taskId = "t1")
-        assertEquals("사이에 진행이 있어도 바로 이어진 답이다", emptyMap<String, Quote>(), quotes(bubbles))
         bubbles = showJob(bubbles, job("j2"), 0, at(4))
         bubbles = asked("u-2", "t2", bubbles, minute = 5)
         val order = listOf("q-t1", "live-j1", "a1", "live-j2", "q-t2", "live-u-2")
@@ -197,6 +196,7 @@ class LiveAnswerTest {
         bubbles = mergeServerHistory(bubbles, listOf(saved("q-t1", "user", 1, "t1"), saved("a1", "assistant", 3, "t1"), saved("q-t2", "user", 5, "t2"))).bubbles
         assertEquals(order, bubbles.ids())
         assertEquals("웹 검색", bubbles[1].live?.doing)
+        assertEquals("사이에 진행이 있어도 바로 이어진 답이다", emptyMap<String, Quote>(), quotes(bubbles))
         assertEquals("답을 기다리는 질문만 따로 묻는다", setOf("t2"), unansweredTasks(bubbles))
     }
 
@@ -212,6 +212,15 @@ class LiveAnswerTest {
         for (end in listOf("canceled", "failed", "completed")) {
             assertEquals(listOf("q-t2", "live-u-2"), showJob(running, job("j1", end), 0, at(1)).ids())
         }
+    }
+
+    @Test
+    fun `맡긴 일의 줄은 답으로 세지 않고 끊겼던 답이 이어져도 제자리에 있다`() {
+        val bubbles = showJob(asked(task = "t1"), job("j1"), 0, at(2))
+        assertTrue(bubbles.first { it.id == "live-j1" }.preparing)
+        assertEquals("q-t1", sentAbove(bubbles, null, cards = true)?.id)
+        val cut = stopWriting(applyDelta(bubbles, "a1", "쓰던", "t1"), at(1))
+        assertEquals(listOf("q-t1", "live-j1", "a1"), applyDelta(cut, "a1", " 글", "t1").ids())
     }
 
     @Test

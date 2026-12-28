@@ -465,6 +465,24 @@ class ChatScreenTest {
 
     private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
 
+    @Test
+    fun `맡긴 일의 결과 알림을 누르면 끊긴 사이 남은 진행 줄이 아니라 결과로 간다`() {
+        server.startJob("j1", "청소기 비교")
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        away {
+            server.loseEvents()
+            server.answer("j1", "맡기신 일을 마쳤습니다: 청소기 비교")
+            repeat(20) { server.ask("m$it", "다음 말 $it", "completed") }
+            whileAway { server.disconnect() }
+            openTask = "j1"
+        }
+        waitFor("알림 처리") { openTask == null }
+        frames(20)
+        assertTrue(shown().toString(), tops("맡기신 일을 마쳤습니다: 청소기 비교").isNotEmpty())
+        assertEquals(emptyList<String>(), jobs())
+    }
+
     private fun assertCard(name: String) {
         val summary = tops("$name 하기").singleOrNull()
         assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
