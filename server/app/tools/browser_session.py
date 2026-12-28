@@ -76,10 +76,13 @@ MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
 # 무언가를 바꾸지 않는 요청
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
-# 사이트에 닿기 전에 끝난 요청의 오류. 막힌 주소와 연결하지 못한 주소는 검사 프록시가 TUNNEL 로 끝낸다.
-NOT_SENT = re.compile(r"ERR_(TUNNEL_|PROXY_|CERT_|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))")
+# 사이트에 닿기 전에 끝난 요청의 오류. 막힌 주소와 연결하지 못한 주소는 검사 프록시가 TUNNEL 로 끝낸다. https 페이지가
+# http 로 보내 브라우저가 막은 것에는 ERR_ 가 붙지 않는다.
+NOT_SENT = re.compile(
+    r"mixed-content|ERR_(TUNNEL_|PROXY_|CERT_|SSL_|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))"
+)
 # 페이지가 그만뒀거나, 온 답을 브라우저가 페이지에 주지 않은 요청의 오류. 연결이 끊긴 것이 아니다.
-NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE)")
+NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE|CONTENT_DECODING_FAILED)")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -444,6 +447,10 @@ class Session:
             elif not self.photographed and request.method not in SAFE_METHODS:
                 self.sent.setdefault(page, set()).add(request_address(request))
 
+    def half_read(self) -> bool:
+        """맨 위 페이지의 답이 오다 끊겼는지. 온 데까지는 보이지만, 다 열렸다는 신호는 오지 않는다."""
+        return any(_cut_off(r) and _came_to_page(r) for r in self.asked or ())
+
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
         windows = (self.window, *self.kept)
@@ -605,9 +612,14 @@ def request_address(request: Any) -> str:
 
 
 def _cut_off(request: Any) -> bool:
-    """보냈지만 답이 오기 전에 연결이 끊긴 요청인지."""
-    failure = request.failure
-    return bool(failure) and not NOT_CUT.search(failure) and request.timing["responseStart"] < 0
+    """보냈지만 답이 오기 전이나 오는 도중에 연결이 끊긴 요청인지."""
+    return bool(request.failure) and not NOT_CUT.search(request.failure)
+
+
+def _came_to_page(request: Any) -> bool:
+    """맨 위 페이지를 옮기는 요청이고 답이 오기 시작했는지."""
+    began = request.timing["responseStart"] >= 0
+    return began and request.is_navigation_request() and request.frame.parent_frame is None
 
 
 def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
@@ -1101,7 +1113,7 @@ class BrowserSessions:
         if session.answers is not None and await session.answers.wait():
             self._expect_nothing(session)
         for state, timeout in (("domcontentloaded", self._reader.timeout_ms), ("networkidle", 3_000)):
-            if state == "domcontentloaded" and session.files.cut_short:
+            if state == "domcontentloaded" and (session.files.cut_short or session.half_read()):
                 continue
             try:
                 await session.page.wait_for_load_state(state, timeout=timeout)
@@ -1110,30 +1122,39 @@ class BrowserSessions:
         if session.answers is not None and session.answers.all_came:
             self._expect_nothing(session)
 
-    async def _read_after(self, session: Session, pressed: bool) -> str:
-        """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다."""
+    async def _read_after(self, session: Session, pressed: bool, searched: bool = False) -> str:
+        """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다.
+
+        searched 는 사용자가 말한 낱말로 찾기만 한 것인지다. 페이지가 함께 보낸 방문 기록이 끊겨도 결과를 읽어 준다.
+        """
         dialogs, ended, downloads = session.dialogs, session.ended, session.downloads
         result = await self._read(session)
         no_screen = session.page.url.startswith("chrome-error:")
+        if session.half_read():
+            # 답의 머리만 왔거나 보일 글이 오기 전에 끊겼다.
+            no_screen = no_screen or not json.loads(result)["text"]
         if session.window.sites and session.window.approved and not no_screen:
             # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
             await session.signed_in(session.site)
-        if error := self._unanswered(session, pressed, no_screen):
+        if error := self._unanswered(session, pressed, no_screen, searched):
             # 읽은 화면은 버려지므로, 한 번만 알리는 것은 다음에 읽을 때 알린다.
             session.dialogs, session.ended, session.downloads = dialogs, ended, downloads
             raise error
         return result
 
     @staticmethod
-    def _unanswered(session: Session, pressed: bool, no_screen: bool) -> ToolError | None:
+    def _unanswered(
+        session: Session, pressed: bool, no_screen: bool, searched: bool = False
+    ) -> ToolError | None:
         """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다.
 
         누르지 않고 연 페이지가 뒤에서 스스로 보내는 요청은 보지 않는다.
         """
-        asked = [r for r in session.asked or () if pressed or r.is_navigation_request()]
+        asked = [] if searched else session.asked or ()
+        asked = [r for r in asked if pressed or r.is_navigation_request()]
         asked = [r for r in asked if not NOT_SENT.search(r.failure or "")]
         sent = [r for r in asked if r.method not in SAFE_METHODS]
-        maybe = [r for r in sent if _cut_off(r)]
+        maybe = [r for r in sent if _cut_off(r) and not _came_to_page(r)]
         if no_screen:
             session.elements = {}
             carries = session.window.carries
@@ -1175,13 +1196,9 @@ class BrowserSessions:
             )
         page = session.page
         title = session.hide(await page.title())
-        # 이동을 끊은 페이지에는 body 가 없을 수 있다.
-        if session.answers is None:
-            body = await page.inner_text("html")
-        else:
-            # 옮겨 갈 페이지의 답을 기다리는 동안 Chromium 은 지금 화면도 읽어 주지 않아, inner_text 는 30초 뒤에 실패한다.
-            # 답이 오거나 프록시가 연결을 끊을 때까지 기다린다.
-            body = await page.evaluate("document.documentElement?.innerText") or ""
+        # 이동을 끊은 페이지에는 body 가, 답의 머리만 온 페이지에는 html 도 없을 수 있다. inner_text 는 그런 페이지와 옮겨 갈
+        # 페이지의 답을 기다리는 화면에서 30초 뒤에 실패한다.
+        body = await page.evaluate("document.documentElement?.innerText") or ""
         body = session.hide(body)
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
@@ -1524,7 +1541,8 @@ class BrowserSessions:
             session.turn += 1
             session.acted = {e.frame for _, e in plan}
             window, sources = session.window, (session.site, _host(element.frame.url))
-            approved = needs_approval(self.assess(arguments), self._auto_approve)
+            risk = self.assess(arguments)
+            approved = needs_approval(risk, self._auto_approve)
             to = _host(element.href)
             # 결제창에서 QR코드 같은 링크나 결제를 시작한 가게로 돌아가는 링크를 열어도 앞의 승인은 이어진다. 다만 남이 쓴
             # 글의 링크일 수도 있으므로 이미 거쳐 온 사이트 사이로 좁아진다. 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을
@@ -1598,7 +1616,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            return await self._read_after(session, pressed=True)
+            return await self._read_after(session, pressed=True, searched=risk is RiskLevel.LOW)
 
     def _expect_answers(self, session: Session) -> None:
         self._expect_nothing(session)
