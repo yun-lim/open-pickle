@@ -176,14 +176,15 @@ internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean 
 
 /**
  * 서버에 글이 하나도 없다. 전에 읽은 글이 있으면 그사이 대화를 모두 지운 것이라, 읽기 시작한 때([readUntil])까지의 글을 버린다.
- * 아직 저장되지 않은 글과 읽는 사이 온 글은 남긴다.
+ * 아직 저장되지 않은 글과 읽는 사이 온 글은 남긴다. 맡긴 일의 줄은 글이 아니라 하고 있는 일이라 남긴다.
  */
 internal fun dropDeleted(bubbles: List<ChatBubble>, readUntil: Instant?): List<ChatBubble> =
-    bubbles.filter { readUntil == null || it.createdAt == null || it.createdAt > readUntil }
+    bubbles.filter { readUntil == null || it.live?.job != null || it.createdAt == null || it.createdAt > readUntil }
 
 /**
  * 최근 서버 기록(오래된 순)을 말풍선에 합친다. 이미 읽은 앞의 글은 남기고, 아직 서버에 없는 말풍선(쓰는 중인 답,
  * 보내지 못한 글)은 뒤에 남긴다. [gap] 이면 앞의 글을 버리고 이 기록부터 다시 이어 읽는다.
+ * 맡긴 일의 줄은 맡긴 때의 자리에 있으므로 앞에 있어도 남긴다.
  * - 같은 id 는 서버 문장을 정본으로 삼는다(`chat.completed` 이후의 전체 문장 등).
  * - 서버가 발급한 id 를 아직 모르는 낙관적 사용자 말풍선(`u-N`)은 같은 역할·같은 문장의 서버 메시지 한 건과 한 번만 짝지어
  *   중복으로 그리지 않는다(전송 미확인 뒤 서버에 접수된 것이 확인된 경우 등). 붙인 파일도 같아야 하고, 보내기 전에
@@ -225,7 +226,7 @@ internal fun mergeServerHistory(
     }
     val from = if (gap) server.firstOrNull()?.let { serverTime(it.createdAt) } else null
     val (saved, unsaved) = remainingLocal.partition { it.createdAt != null }
-    val kept = saved.filter { from == null || it.createdAt!! >= from }
+    val kept = saved.filter { from == null || it.live?.job != null || it.createdAt!! >= from }
     return HistoryMerge(
         bubbles = (fromServer + kept).sortedBy { it.createdAt } + unsaved,
         confirmedLocalIds = confirmed,
