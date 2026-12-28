@@ -19,11 +19,16 @@ CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때�
 요청은 두 곳에서 멈춘다. Playwright 의 route 는 302 로 이어진 요청을 놓치고, 페이지마다 거는 CDP 는 새 창의 첫 요청을
 놓친다. 브라우저 전체에 CDP 를 하나 걸면 다 보이지만, 서버가 죽어도 컨테이너의 브라우저에 남아 모든 페이지를 멈춘다.
 route 를 걸면 Playwright 가 그 창의 캐시를 끄고, 다른 CDP 연결로는 다시 켜지지 않는다.
+
+로그인하지 않은 창에서는 승인 없이 누를 수 있는 대신, 누른 페이지가 무언가를 보내지 못하게 한다(hush). 버튼의 이름은 페이지가
+마음대로 적으므로 이름이 아니라 실제로 나가는 요청을 보고 끊는다. 여기서도 route 와 CDP 를 함께 쓴다. route 는 페이지를
+떠나면서 보내는 요청과 302 로 이어진 요청을, 페이지의 CDP 는 새 창의 첫 요청과 다른 사이트의 프레임을 놓친다.
 """
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -69,6 +74,16 @@ def _is_account_site(url: str) -> bool:
 def _blank(page: Any) -> bool:
     """아직 사이트를 열지 않은 창인지. about:blank#x 나 blob: 은 그 창을 연 프레임이 마음대로 채운다."""
     return not page.url.startswith(("http://", "https://"))
+
+
+# 페이지의 CDP 로 보는 요청. 평소에는 문서만 본다.
+_DOCUMENTS = [{"resourceType": "Document"}]
+_EVERYTHING = [{"urlPattern": "*"}]
+# 끊은 동안 WebSocket 은 새로 열리지 않고, 열려 있던 것이 보내는 글은 풀릴 때까지 나가지 않는다.
+_NO_SOCKETS = [
+    {"urlPattern": f"{scheme}://*:*/*", "offline": True, "latency": 0, "downloadThroughput": 0, "uploadThroughput": 0}
+    for scheme in ("ws", "wss")
+]
 
 
 @dataclass(frozen=True)
@@ -121,12 +136,6 @@ class Window:
     trail: list[str] = field(default_factory=list)
     # 이 창에서 승인받아 누르거나 사용자가 만진 적이 있는지
     touched: bool = False
-    # 사용자의 정보를 적었거나, 신청 같은 것을 승인받아 눌렀거나, 주소 자체가 열쇠인 페이지를 연 사이트. 여기서 이어진
-    # 동안에는(guarding) 로그인하지 않았어도 누르는 것마다 승인을 받는다.
-    guarded: set[str] = field(default_factory=set)
-    guarding: bool = False
-    # 비서가 이 사이트를 첫 화면부터 열었는지. 그 주소에는 열쇠가 있을 수 없다.
-    from_home: bool = False
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
@@ -142,12 +151,27 @@ class Window:
     # 로그인할 때 이미 열려 있던 다른 사이트의 페이지(CDP target)와 그 사이트. 그 페이지가 옮긴 창도 넣는다.
     strangers: dict[str, str] = field(default_factory=dict)
     routed: bool = False
+    # 승인 없이 누른 뒤 아무것도 보내지 못하는 페이지. 승인받아 누르거나 새 페이지가 열리면 풀린다.
+    hushed: set[Any] = field(default_factory=set)
+    muting: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    lifting: set[asyncio.Future[None]] = field(default_factory=set, repr=False)
+    # GET 이어도 여는 것만으로 무언가 바뀔 수 있는 주소인지
+    risky: Callable[[str], bool] = field(default=lambda url: False, repr=False)
+    # 그동안 보내려다 끊은 것 (POST shop.example/order)
+    stopped: list[str] = field(default_factory=list)
+    # 페이지마다 열려 있는 WebSocket
+    sockets: defaultdict[Any, list[Any]] = field(default_factory=lambda: defaultdict(list))
+    # 비서가 글을 적어 승인받아 보낸 사이트와, 거기서 이어져 도착한 사이트. 메일이나 받은 번호로 로그인했을 수 있어,
+    # 그런 사이트에 있는 동안에는(guarding) 로그인한 창처럼 누르는 것마다 승인을 받는다.
+    guarded: set[str] = field(default_factory=set)
+    guarding: bool = False
 
     async def enter(self, context: Any) -> None:
         """새 컨텍스트에서 시작한다. 떠났던 창이면 로그인이 되살아나 있다."""
         self.context, self.state, self.leaving, self.routed = context, None, False, False
         for left in (
-            self.watching, self.refused, self.admitted, self.strangers, self.frames, self.closed
+            self.watching, self.refused, self.admitted, self.strangers, self.frames, self.closed,
+            self.hushed, self.stopped, self.sockets,
         ):
             left.clear()
         await self.sign_in()
@@ -180,6 +204,64 @@ class Window:
     def guard(self, *hosts: str) -> None:
         self.guarded.update(filter(None, hosts))
         self.guarding = True
+
+    def guards(self, host: str) -> bool:
+        return any(self.same_site(site, host) for site in self.guarded)
+
+    async def hush(self, risky: Callable[[str], bool]) -> None:
+        """승인 없이 누르기 전에 부른다. 지금 열린 페이지에서는 GET 과 HEAD 만, 그것도 risky 가 아닌 주소로만 나간다.
+
+        늦게 보내는 것도 끊도록 시간을 재지 않는다. GET 으로 옮겨 간 새 페이지는 주소로 연 것과 같으므로 두고, 승인받아
+        누르거나 주소를 열면 unhush 로 푼다.
+        """
+        self.risky = risky
+        if not self.routed:
+            self.routed = True
+            await self.context.route("**/*", self._on_route)
+        for page in self.context.pages:
+            if page not in self.hushed and not _blank(page):
+                self.hushed.add(page)
+                await self._mute(page)
+
+    async def unhush(self, *pages: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        pages = pages or tuple(self.hushed)
+        self.hushed.difference_update(pages)
+        for page in pages:
+            with suppress(PlaywrightError):
+                await self._mute(page)
+
+    async def _mute(self, page: Any) -> None:
+        cdp, _ = await self.watch(page)
+        async with self.muting:
+            on = page in self.hushed
+            await cdp.send("Fetch.enable", {"patterns": _EVERYTHING if on else _DOCUMENTS})
+            await cdp.send(
+                "Network.emulateNetworkConditionsByRule",
+                {"matchedNetworkConditions": _NO_SOCKETS if on else []},
+            )
+
+    def _stops(self, page: Any, method: str, url: str, kind: str) -> bool:
+        """승인 없이 누른 페이지가 보내려는 것이라 끊을 요청인지. page 가 없으면 아직 모르는 새 창이다."""
+        if not self.hushed or not (page is None or _blank(page) or page in self.hushed):
+            return False
+        if method in ("GET", "HEAD", "OPTIONS") and not self.risky(url):
+            return False
+        address = urlsplit(url)
+        said = f"{method} {address.netloc}{address.path}"
+        # 통계는 화면에 아무 일도 하지 않으므로 말없이 끊는다.
+        if kind != "ping" and said not in self.stopped:
+            self.stopped.append(said)
+        return True
+
+    def talks(self, host: str) -> bool:
+        """그 사이트에 WebSocket 이 열려 있는지. 요청 없이도 보낼 수 있고, 끊어 둔 글은 풀 때 나간다."""
+        return any(
+            not socket.is_closed() and self.same_site(host, _host(socket.url))
+            for sockets in self.sockets.values()
+            for socket in sockets
+        )
 
     async def learn_domains(self) -> None:
         self.domains = {
@@ -240,9 +322,12 @@ class Window:
 
     def follow(self, page: Any) -> None:
         def closed(_: Any) -> None:
+            self.hushed.discard(page)
+            self.sockets.pop(page, None)
             if self._target(page) not in self.strangers:
                 self.closed.add(page.url.partition("#")[0])
 
+        page.on("websocket", lambda socket: self.sockets[page].append(socket))
         page.on("framenavigated", self._on_frame)
         page.on("close", closed)
         self._on_frame(page.main_frame)
@@ -288,7 +373,7 @@ class Window:
         return watched.result()[1]["targetId"]
 
     def watch(self, page: Any) -> asyncio.Future[tuple[Any, dict[str, Any]]]:
-        """그 페이지에서 302 로 이어진 요청을 보내기 전에 본다."""
+        """그 페이지에서 302 로 이어진 요청과, 승인 없이 누른 뒤의 요청을 보내기 전에 본다."""
         if page not in self.watching:
             self.watching[page] = asyncio.ensure_future(self._watch(page))
         return self.watching[page]
@@ -303,6 +388,9 @@ class Window:
             request = event["request"]
             answer = {"requestId": event["requestId"]}
             with suppress(PlaywrightError):
+                if self._stops(page, request["method"], request["url"], event["resourceType"].lower()):
+                    await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
+                    return
                 if event.get("redirectedRequestId") and event["frameId"] == target["targetId"]:
                     if self.sites and not self.leaving:
                         await self.learn_domains()
@@ -313,16 +401,39 @@ class Window:
                         return
                 await cdp.send("Fetch.continueRequest", answer)
 
+        def on_opened(event: dict[str, Any]) -> None:
+            frame = event["frame"]
+            if "parentId" in frame:
+                return
+            self.sockets.pop(page, None)
+            # blob: 은 앞의 페이지가 마음대로 채운 것이라 새 페이지로 치지 않는다.
+            if page in self.hushed and frame["url"].startswith(("http://", "https://")):
+                self.hushed.discard(page)
+                self.lifting.add(lift := asyncio.ensure_future(self.unhush(page)))
+                lift.add_done_callback(self.lifting.discard)
+
+        cdp.on("Page.frameNavigated", on_opened)
         cdp.on("Fetch.requestPaused", on_paused)
-        await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document"}]})
+        await cdp.send("Fetch.enable", {"patterns": _DOCUMENTS})
+        # 막 열린 빈 창은 바로 답하지 않는다. 기다리면 그 창을 둘지 정하기 전에 첫 이동이 지나간다.
+        enabling = asyncio.ensure_future(cdp.send("Page.enable"))
+        enabling.add_done_callback(lambda done: done.cancelled() or done.exception())
         return cdp, target
 
     async def _on_route(self, route: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
 
-        allowed = not route.request.is_navigation_request()
-        with suppress(PlaywrightError):
-            allowed = allowed or await self._allows_navigation(route.request)
+        request = route.request
+        try:
+            page = request.frame.page
+        except PlaywrightError:
+            # 새 창의 첫 요청은 Playwright 가 그 창을 알기 전에 온다.
+            page = None
+        allowed = not self._stops(page, request.method, request.url, request.resource_type)
+        if allowed and self.sites and request.is_navigation_request():
+            allowed = False
+            with suppress(PlaywrightError):
+                allowed = await self._allows_navigation(request)
         with suppress(PlaywrightError):
             await (route.continue_() if allowed else route.abort("aborted"))
 

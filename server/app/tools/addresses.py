@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from os.path import commonprefix
 from typing import Any
@@ -118,8 +117,6 @@ class KnownAddresses:
     links: set[SplitResult] = field(default_factory=set)
     # 글에 적힌 것까지 본 주소 전부와 그때 적혀 있던 모양. 답의 링크가 진짜인지 볼 때만 쓰고 승인 판단에는 쓰지 않는다.
     mentioned: dict[SplitResult, str] = field(default_factory=dict)
-    # 누구나 보는 페이지와 검색 결과에서 본 주소. 로그인한 창이나 사용자에게 온 주소로 연 페이지의 것은 뺀다.
-    public: set[SplitResult] = field(default_factory=set)
 
     def add_text(self, text: str) -> None:
         """모델이 본 글에 적힌 주소를 기억한다."""
@@ -175,12 +172,9 @@ class KnownAddresses:
         opened = [url for url in (page.get("url"), page.get("final_url")) if isinstance(url, str)]
         # 주소에 넣어 보낸 글을 그대로 링크로 걸어 주는 페이지가 있다.
         sent = unquote(" ".join(opened))
-        public = not page.get("logged_in") and not any(map(self.was_sent, opened))
         for url in [*opened, *(u for u in _links(page) if unquote(u) not in sent)]:
             try:
                 self.links.add(_split(url))
-                if public:
-                    self.public.add(_plain(url))
             except ValueError:
                 continue
 
@@ -199,31 +193,9 @@ class KnownAddresses:
             known = {(link.netloc, path) for link in self.links for path in (link.path, "")}
             if (address.netloc, address.path) in known:
                 return False
-        return not self._typed(address)
-
-    def was_sent(self, url: str) -> bool:
-        """메일이나 로그인한 창처럼 사용자에게 온 글에서 본 주소이거나, 그것을 고친 주소일 수 있는지.
-
-        그런 주소는 가진 것만으로 주문 취소나 초대 수락을 할 수 있는 열쇠일 수 있다. 모델이 ? 뒤를 떼거나 잘못 옮길 수
-        있어, 그런 글에 같은 사이트의 주소가 있으면 다른 주소도 그렇게 본다.
-        """
-        try:
-            address = _plain(url)
-            if not (address.path or address.query) or self._typed(_split(url)):
-                return False
-        except ValueError:
-            return True
-        seen = {_plain(link.geturl().removeprefix("//")) for link in self.links}.union(self.mentioned)
-        return address not in self.public and any(
-            page.netloc == address.netloc and (page.path or page.query) and not self._typed(page)
-            for page in seen - self.public
-        )
-
-    def _typed(self, address: SplitResult) -> bool:
-        """사용자가 직접 적은 주소인지."""
         written = re.sub(r"https?://|www\.", " ", self.user_text, flags=re.IGNORECASE)
         bare = re.escape(address.geturl().removeprefix("//"))
-        return bool(re.search(rf"(?<![a-z0-9.@-]){bare}(?![a-z0-9-])", written, re.IGNORECASE))
+        return not re.search(rf"(?<![a-z0-9.@-]){bare}(?![a-z0-9-])", written, re.IGNORECASE)
 
     def _trusted(self, address: SplitResult) -> bool:
         if re.search(r"\.\.|%2e|\\", address.path, re.IGNORECASE):
@@ -237,10 +209,6 @@ class KnownAddresses:
             ):
                 return True
         return False
-
-
-# 지금 답하는 일에서 모델이 본 주소
-known_addresses: ContextVar[KnownAddresses | None] = ContextVar("known_addresses", default=None)
 
 
 def _links(page: dict[str, Any]) -> Iterable[str]:

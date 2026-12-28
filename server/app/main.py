@@ -1595,7 +1595,6 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             if rt.tools.returns_untrusted(name):
                 result.read_untrusted = True
                 result.known.add_result(content)
-            result.known.add_text(content)
             continue
         if message.role == "user":
             said = message.text if message.text.strip() else FILES_ONLY
