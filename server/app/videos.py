@@ -56,7 +56,7 @@ RECEIVE_SECONDS = 30.0
 SENT = "video.sent"
 STARTED = "video.started"
 REFUSED = "video.refused"
-IF_CANCELED = "이미 맡긴 영상의 값은 취소해도 든다고 짧게 함께 알리세요."
+STILL_COSTS = "이미 맡긴 영상의 값"
 ONE_AT_A_TIME = (
     "지금 다른 영상을 만드는 중입니다. AWS 는 한 번에 하나만 만들고, 취소한 영상도 끝까지 만듭니다. 몇 분 뒤 끝나면 다시 "
     "부탁해 주세요"
@@ -194,7 +194,7 @@ class VideoMaker:
                 f"'{order.title}' 영상",
                 lambda job: self._run(job, CREATE_VIDEO, partial(self._make, job.id, order, request)),
                 doing="영상을 만드는 중",
-                if_canceled=IF_CANCELED,
+                still_costs=STILL_COSTS,
             )
             self._making = job.run
         return (
@@ -325,7 +325,7 @@ class VideoMaker:
             task,
             lambda job: self._run(job, CREATE_VIDEO, receive),
             doing="영상을 만드는 중",
-            if_canceled=IF_CANCELED,
+            still_costs=STILL_COSTS,
         )
 
     async def resume(self, task: s.Task) -> bool:
