@@ -1,0 +1,71 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: scratch-repeat
+
+on:
+  push:
+    branches: [capy/faster-ci-scratch]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: serial, ref: 11ce204, how: serial, times: 20 }
+          - { name: busy-after, ref: 11ce204, how: busy, times: 20 }
+          - { name: busy-before, ref: 670fdd2, how: busy, times: 20 }
+    name: ${{ matrix.name }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: openpickle
+          POSTGRES_PASSWORD: openpickle
+          POSTGRES_DB: openpickle
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U openpickle"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      TIMES: ${{ matrix.times }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git checkout --detach ${{ matrix.ref }}
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q -e ".[dev,browser]"
+        working-directory: server
+      - name: test_wrap_up.py 를 Postgres 로 하나씩
+        if: matrix.how == 'serial'
+        working-directory: server
+        run: |
+          bad=0
+          for i in $(seq $TIMES); do
+            echo "== $i"
+            pytest -q tests/test_wrap_up.py -k postgres 2>&1 | grep -E "^(FAILED|E  )|passed|failed" || true
+            [ "${PIPESTATUS[0]}" = 0 ] || bad=$((bad+1))
+          done
+          for i in $(seq 50); do
+            pytest -q tests/test_resume.py -k "broken_store and postgres" 2>&1 | grep -E "^(FAILED|E  )|passed|failed" || true
+            [ "${PIPESTATUS[0]}" = 0 ] || bad=$((bad+1))
+          done
+          echo "실패한 번: $bad"; [ $bad = 0 ]
+      - name: 코어 하나에 프로세스 넷과 바쁜 일 둘
+        if: matrix.how == 'busy'
+        working-directory: server
+        run: |
+          for _ in 1 2; do taskset -c 0 python -c "while True: pass" & done
+          bad=0
+          for i in $(seq $TIMES); do
+            echo "== $i"
+            taskset -c 0 pytest -q -n 4 --dist worksteal tests/test_wrap_up.py 2>&1 | grep -E "^(FAILED|E  )|passed|failed" || true
+            [ "${PIPESTATUS[0]}" = 0 ] || bad=$((bad+1))
+          done
+          echo "실패한 번: $bad"; [ $bad = 0 ]
