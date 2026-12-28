@@ -503,6 +503,31 @@ async def test_an_address_picked_in_another_window_is_not_listed(phone, shop):  
     assert f"field '주문자' {HIDDEN}" in result and "비밀로" not in result
 
 
+async def test_a_button_that_closes_its_window_is_not_an_error(phone, shop, monkeypatch):  # noqa: F811
+    """주소 찾기나 결제 창은 누르는 순간 닫히기도 한다. 손을 떼기 전에 닫혀도 누른 것이다."""
+    monkeypatch.setattr("tests.test_browser_handover.ZIP", ZIP.replace("onclick", "onmousedown"))
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 250)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    popup = phone.window
+    await popup.wait_for_load_state()
+
+    async def click(x, y):
+        await popup.mouse.move(x, y)
+        await popup.mouse.down()
+        await settled(lambda: asyncio.sleep(0, popup.is_closed()))
+        await popup.mouse.up()
+
+    monkeypatch.setattr(popup.mouse, "click", click)
+    await phone.tap(handover, 100)
+    assert await first.input_value("[name=orderer]") == "서울 비밀로 7"
+    assert phone.window is first
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
 async def test_a_value_the_page_copied_is_not_listed(phone, shop):  # noqa: F811
     """비서가 적은 칸이어도 페이지가 사용자의 값으로 덮어쓰거나, 다시 그리거나, 다음 페이지에 옮겨 적으면 숨긴다."""
     await phone.call("browser_visit", url=f"{shop[0]}/order")
