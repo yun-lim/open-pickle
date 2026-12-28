@@ -56,6 +56,8 @@ MAX_STEPS = 12
 MAX_ELEMENTS = 80
 # 새로 생긴 것이 많아도 맨 위 페이지에 원래 있던 칸과 버튼에 남겨 두는 자리. 코레일의 역 목록은 버튼이 53개다.
 MAX_KEPT = 20
+# 아직 눌리지 않는 칸과 버튼을 링크 대신 남기는 수. '예약하기' 는 거의 화면의 끝에 있어 뒤에서부터 고른다.
+MAX_WAITING = 10
 MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
@@ -579,7 +581,7 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
 
     원래 있던 칸과 버튼, 앞에서 눌러 생긴 칸과 버튼이 나중에 생긴 링크에 밀려나지 않게 한다. 달력은 앞뒤 달을 옆에 숨겨
     두기도 하므로, 지금 누를 수 없어 보이는 것(waits)은 저마다의 자리 안에서 뒤에 둔다. 그 가운데 눌리지 않는다고 적힌
-    칸과 버튼(1)은 링크 대신 남긴다. 다 적어야 켜지는 '가입하기' 가 빠지면 없는 줄 안다. 숨겨 둔 것(2)은 그러지 않는다.
+    칸과 버튼(1)은 몇 개만 링크 대신 남긴다. 다 적어야 켜지는 '가입하기' 가 빠지면 없는 줄 안다. 숨겨 둔 것(2)은 그러지 않는다.
     """
     top = elements[0].frame if elements else None
     elements = sorted(elements, key=waits)
@@ -590,7 +592,7 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
     rest = [e for e in elements if e not in placed]
     room = MAX_ELEMENTS - len(placed)
     first = [e for e in rest[:room] if e.kind != "link"]
-    first += [e for e in rest if e.kind != "link" and waits(e) == 1]
+    first += [e for e in rest if e.kind != "link" and waits(e) == 1][-MAX_WAITING:]
     shown = {*kept, *list(dict.fromkeys([*first, *rest]))[:room]}
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 

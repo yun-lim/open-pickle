@@ -206,6 +206,12 @@ GOODS = f"""
 {"".join(f'<p><a href="/goods/{n}">상품 {n}</a> <button>담기 {n}</button></p>' for n in range(50))}
 <button aria-disabled="true">주문하기</button>"""
 
+# 눌리지 않는 날짜가 많고, 날짜를 골라야 켜지는 버튼이 맨 끝에 있는 화면
+BOOKING = f"""
+{month("1월", 31, off=range(1, 32))}{month("2월", 29, off=range(1, 30))}
+{"".join(f'<a href="/rooms/{n}">방 {n}</a> ' for n in range(100))}
+<button aria-disabled="true">예약하기</button>"""
+
 # 창을 띄우며 뒤의 본문에 aria-hidden 을 붙인 화면
 DIALOG = """
 <main aria-hidden="true"><a href="/notice">공지 하나</a></main>
@@ -242,6 +248,7 @@ def page_for(method, path, form):
         "/store": STORE,
         "/join": JOIN,
         "/goods": GOODS,
+        "/booking": BOOKING,
         "/dialog": DIALOG,
         "/form": FORM,
         "/address": ADDRESS,
@@ -690,9 +697,11 @@ async def test_what_cannot_be_pressed_yet_is_listed_last_not_left_out(browser, s
     assert await browser.risk(("click", "구매하기", {})) is RiskLevel.HIGH
 
 
-@pytest.mark.parametrize(("path", "name", "links"), [("join", "가입하기", 54), ("goods", "주문하기", 39)])
+@pytest.mark.parametrize(
+    ("path", "name", "links"), [("join", "가입하기", 54), ("goods", "주문하기", 39), ("booking", "예약하기", 50)]
+)
 async def test_a_button_not_on_yet_takes_the_place_of_a_link(browser, shop, path, name, links):
-    """칸과 버튼이 많아도 켜지지 않은 버튼이 링크에 밀려 빠지지 않고, 링크는 그 자리만큼만 빠진다."""
+    """칸과 버튼이 많아도 켜지지 않은 버튼이 링크에 밀려 빠지지 않고, 그런 버튼이 많아도 링크는 남는다."""
     listed = (await browser.call("browser_visit", url=f"{shop[0]}/{path}"))["elements"]
     assert listed[-1] == f"[80] button '{name}' (지금은 눌리지 않음)"
     assert sum("] link " in line for line in listed) == links
