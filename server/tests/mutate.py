@@ -1,6 +1,7 @@
 """임시: 찾아보기 카드의 조건을 하나씩 빼고 시험이 실패하는지 본다."""
 import pathlib, re, subprocess, sys
 S, W, L = (pathlib.Path("app/tools") / f for f in ("browser_session.py", "browser_window.py", "look_around.py"))
+A = pathlib.Path("app/approvals.py")
 M = [
     ("채팅이 아니어도", S, "not browser_in_chat.get() or session.in_job or ", ""),
     ("로그인한 창과 볼트를 쓴 창도", S, "window.sites or session.lent or session.from_vault or ", "session.lent or "),
@@ -27,6 +28,9 @@ M = [
     ("결제 화면이 떠도 이어 감", W, "if pays:\n", "if False:\n"),
     ("누구인지 적어도", S, "if who or (approved", "if (approved"),
     ("결제를 승인한 뒤에도", S, 'if who or (approved and PAYING.search(NOT_PAYING.sub(" ", plan[-1][1].names))):', "if who:"),
+    ("첫 누르기가 안 되면 답도 실패로", A, "approval.card.title == look_around.TITLE", "False"),
+    ("첫 누르기의 실패를 되풀이해 적음", A, "(o.ok or not o.looks_around)", "True"),
+    ("첫 누르기의 실패를 적지 않음", A, "(o.approval_id and not o.looks_around)", "o.approval_id"),
 ]
 only = sys.argv[1] if len(sys.argv) > 1 else ""
 for name, file, a, b in M:

@@ -32,6 +32,8 @@ from .search import (
 
 # 지금 요청이 끝나야 하는 시각(이벤트 루프 시계). 이때까지 답도 써야 하므로 오래 걸리는 툴이 맞춰 멈춘다.
 answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
+# 사용자가 이번에 직접 쓴 말. 붙인 파일, 답장한 메시지, 읽은 글은 없고, 예약 실행과 맡긴 일에서는 비어 있다.
+said_now: ContextVar[str] = ContextVar("said_now", default="")
 # 지금 하는 일을 승인받은 카드의 글. 승인을 기다리는 동안 카드에 적은 것이 달라졌는지 툴이 견준다.
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
 # 그 카드에 사람이 읽게 적은 줄. 옛 서버가 띄운 카드면 없다 (as_shown).
@@ -98,6 +100,9 @@ class Card:
     risk: RiskLevel = RiskLevel.LOW
     # 없으면 Tool.plain 을 쓴다.
     plain: Plain | None = None
+    # 할 일이 모두 사용자가 방금 한 말에서 왔다고 툴이 확인했다. 외부 글을 읽은 대화에서도 확인을 묻지 않는다.
+    # 다른 값이 이 자리에 잘못 들어가 카드가 사라지지 않게 이름을 적어야만 넣을 수 있다.
+    from_user: bool = field(default=False, kw_only=True)
 
 
 # 폭이 없거나 뒤에 오는 글의 방향을 뒤집는 글자. 이모지를 잇는 U+200D 는 뺀다.
@@ -153,6 +158,8 @@ class Tool:
     waits_for_user: bool = False
     # 사용자가 승인하지 않아도 이 일 없이 나머지에 답할 수 있다. 아니면 승인하지 않을 때 태스크를 취소한다.
     optional: bool = False
+    # 성공하면 돌려준 글이 사용자에게도 보인다. 모델이 빠뜨려도 답 끝의 실행 기록에 남는다.
+    tells: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다. 카드를 돌려주면 describe 대신 쓴다.
     check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
@@ -198,6 +205,8 @@ class ToolOutcome:
     files: tuple[str, ...] = ()
     # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
     arguments: str = field(default="", repr=False)
+    # '이 사이트에서 찾아보기' 카드로 승인받은 것. 이어지는 누르기에는 승인이 없으므로 승인 없이 한 것처럼 센다.
+    looks_around: bool = False
 
 
 class ToolRegistry:

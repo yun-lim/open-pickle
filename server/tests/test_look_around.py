@@ -39,6 +39,7 @@ TIMES = """<h1>시간표</h1>
 <select aria-label="날짜"><option>오늘</option><option>내일</option><option>전화로 예약</option></select>
 <button id="book">예매하기</button> <button id="log">로그인</button> <button id="send">문의 보내기</button>
 <button id="pay" aria-label="다음">59,000원 결제하기</button> <button id="btn7"><svg width="20" height="20"></svg></button>
+<button id="cancel">예매 취소</button> <button id="erase">선택 삭제</button> <button id="agree">모두 동의</button> <button id="buy">결제하기</button>
 <button id="arrow">&gt;</button> <button id="file">시간표 내려받기</button> <label><input type="checkbox"> 왕복</label> <input aria-label="편명">
 <form method="post" action="/seat/add"><button>자리 보기</button></form>
 <form method="post" action="{evil}/go"><button>다른 곳에서 보기</button></form>
@@ -114,9 +115,28 @@ async def test_one_card_covers_looking_around(times, shop):  # noqa: F811
     assert times.page["site"] == "my.shop.example"
 
 
+MORE = """<button onclick="days.hidden = false">날짜 선택</button> <div id="days" hidden><button onclick="add('30일')">30</button></div>
+<button onclick="add('조회')">검색</button> <button onclick="add('이어서')">더보기</button>
+<a href="#" onclick="add('2쪽'); return false">2</a> <a href="javascript:add('다음 쪽')">다음 페이지</a> <ul id="list"></ul>
+<script>const add = text => fetch('/list?' + text, {method: 'POST'}).then(() => list.innerHTML += `<li>${text} 09:00</li>`)</script>"""
+
+
+@needs_chromium
+async def test_a_list_that_grows_on_the_same_page_needs_one_card(times, shop, sites):  # noqa: F811
+    """검색, 날짜 고르기, 다음 쪽, '더보기' 는 주소를 바꾸지 않고 POST 로 받아 이어 붙이는 곳이 많다."""
+    sites[1].pages["/times"] = MORE
+    await times.call("browser_visit", url=f"{shop[0]}/times")
+    assert await looks(times, "날짜 선택")
+    for name, came in (("30", "30일"), ("검색", "조회"), ("더보기", "이어서"), ("더보기", "이어서"), ("2", "2쪽"), ("다음 페이지", "다음 쪽")):
+        before = times.page["text"].count(f"{came} 09:00")
+        assert await press(times, click(name)) is None
+        assert times.page["text"].count(f"{came} 09:00") == before + 1
+
+
 @needs_chromium
 @pytest.mark.parametrize("steps", [
-    [click("예매하기")], [click("로그인")], [click("문의 보내기")], [click("시간표 내려받기")], [click("btn7")], [click(">")], [click("자세히")],
+    [click("예매하기")], [click("예매 취소")], [click("선택 삭제")], [click("모두 동의")], [click("결제하기")],
+    [click("로그인")], [click("문의 보내기")], [click("시간표 내려받기")], [click("btn7")], [click(">")], [click("자세히")],
     [click("자리 보기")], [click("다른 곳에서 보기")], [click("안쪽 단추 (evil.example)")],
     [("check", "왕복", {})], [("fill", "편명", {"text": "101"})], [("fill", "편명", {"text": "101"}), click("조회하기")],
     [("enter", "편명", {})], [("select", "날짜", {"text": "전화로 예약"})], [("check", "왕복", {}), click("조회하기")],
@@ -305,6 +325,7 @@ async def test_a_file_the_next_page_pushes_needs_its_own_card(user, sites, asked
     assert [one.endswith(UNASKED) for one in told] == [not asked] and len(made) == asked
 
 
+UNDONE = "⚠️ 웹페이지에서 입력하고 누르기: 하지 못함"
 TWO = "<button>출발지 선택</button><button>도착지 선택</button>"
 
 
@@ -327,6 +348,25 @@ def test_a_chat_asks_once(deepseek, shop, monkeypatch):  # noqa: F811
     decide(client, card["id"], "approve")
     assert wait_for_task(client, task_id, "completed")["result"].startswith("시간표입니다")
     assert cards(client) == [] and len(cards(client, "approved")) == 1
+
+
+COVERED = "<div style='position:relative'><button>출발지 선택</button><div style='position:absolute;inset:0'></div></div>"
+
+
+@needs_chromium
+@pytest.mark.parametrize("goes_on", [True, False], ids=["the next press works", "nothing else is tried"])
+def test_a_first_press_that_fails_does_not_fail_the_answer(deepseek, shop, monkeypatch, goes_on):  # noqa: F811
+    """카드는 첫 누르기에만 있다. 그것이 안 됐어도 다른 것을 눌러 찾은 답을 실패로 끝내지 않는다."""
+    monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: COVERED + "<button>도착지 선택</button>")
+    client, _ = deepseek([*two_presses(shop[0])[: 3 if goes_on else 2], text_reply("시간표입니다")])
+    shopping(client)
+    task_id = chat(client, f"{shop[0]} 에서 시간표 찾아 줘")["task_id"]
+    (card,) = wait_for_cards(client, 1)
+    decide(client, card["id"], "approve")
+    answer = wait_for_task(client, task_id, "completed")["result"]
+    assert answer.startswith("시간표입니다") and (UNDONE in answer) is not goes_on
+    assert [one["execution"] for one in cards(client, "approved")] == ["failed"]
 
 
 @needs_chromium

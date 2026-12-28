@@ -15,6 +15,7 @@ from typing import Any
 
 from .schemas import Approval, RiskLevel
 from .store import DELETED_TITLE, Store
+from .tools import look_around
 from .tools.registry import (
     FIRST_MAY_BE_DONE,
     Tool,
@@ -229,6 +230,7 @@ async def execute_approved(
     name = tool.spec.name
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
+    looks = approval.card is not None and approval.card.title == look_around.TITLE
     card, shown_at = approved_card.set(asked_first(approval)), card_shown_at.set(approval.created_at)
     lines = approved_lines.set(approval.card)
     by = answer_by.set(asyncio.get_running_loop().time() + timeout)
@@ -239,9 +241,9 @@ async def execute_approved(
         except ToolError as exc:
             unsure = isinstance(exc, ToolUnsure)
             await store.finish_execution(approval_id, "unknown" if unsure else "failed")
-            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure)
+            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure, looks_around=looks)
         await store.finish_execution(approval_id, "succeeded")
-        return ToolOutcome(name, True, content, approval_id, changed=changes)
+        return ToolOutcome(name, True, content, approval_id, changed=changes, looks_around=looks)
     except Exception as exc:
         logger.exception("approved tool outcome unknown: %s", name)
         with suppress(Exception):
@@ -262,9 +264,11 @@ def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
 def failed_action(outcomes: list[ToolOutcome], tools: ToolRegistry) -> ToolOutcome | None:
     """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다.
 
-    페이지 읽기처럼 읽기만 하는 것은 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
+    페이지 읽기처럼 읽기만 하는 것과 찾아보기는 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
     """
-    approved = [o for o in outcomes if o.approval_id and not _only_reads(tools.get(o.name))]
+    approved = [
+        o for o in outcomes if o.approval_id and not (o.looks_around or _only_reads(tools.get(o.name)))
+    ]
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 
@@ -282,12 +286,17 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
 
     승인 없이 실행한 툴의 실패 이유는 모델에게 쓴 글이라 옮기지 않는다. 답하지 못한 것은 모델이 설명한다.
     """
+
+    def tells(o: ToolOutcome) -> bool:
+        tool = tools.get(o.name)
+        return o.ok and tool is not None and tool.tells
+
     lines = [
-        f"✅ {tools.title(o.name)}: 승인 후 실행됨{_link(o)}"
+        f"✅ {tools.title(o.name)}: {o.content if tells(o) else f'승인 후 실행됨{_link(o)}'}"
         if o.ok
         else f"⚠️ {tools.title(o.name)}: {'됐는지 확인하지 못함' if o.changed else '실패'} - {o.content}"
         for o in outcomes
-        if o.approval_id
+        if (o.approval_id and (o.ok or not o.looks_around)) or tells(o)
     ]
     worked = {o.name for o in outcomes if o.ok}
 
@@ -336,7 +345,7 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
     return [
         o
         for n, o in enumerate(outcomes)
-        if not (o.ok or o.approval_id)
+        if not (o.ok or (o.approval_id and not o.looks_around))
         and (o.denied or o.changed or not made_up_for(n, o))
     ]
 
