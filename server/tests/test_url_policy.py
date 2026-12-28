@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
@@ -13,9 +14,10 @@ from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.tools.addresses import KnownAddresses
 from app.tools.browser_worker import MAX_LINKS, WebPageReader
-from app.tools.registry import Tool
+from app.tools.registry import Tool, ToolError
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_answer_notifications import wait_for_outbox
 from .test_browser_egress import connect_public_to_local, public_resolver, serve  # noqa: F401
 from .test_runtime import decide, wait_for_task
 from .test_scheduler import call, create_schedule, wait_for_schedule
@@ -99,6 +101,27 @@ def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url)
     decide(client, task["approval_id"], "reject")
     wait_for_task(client, accepted["task_id"], "canceled")
     assert opened == [LINK]
+
+
+def test_an_approved_read_that_failed_does_not_fail_the_answer(deepseek):  # noqa: F811
+    client, opened = start(deepseek, LINK, "https://evil.example/")
+    client.post("/api/v1/devices/register", json={"device_id": "phone"})
+    tool = client.app.state.runtime.tools.get("open_page")
+    read = tool.handler
+
+    async def fail_second(arguments):
+        page = await read(arguments)
+        if len(opened) == 2:
+            raise ToolError("15초가 넘어 중단했습니다")
+        return page
+
+    client.app.state.runtime.tools.register(replace(tool, handler=fail_second))
+    accepted = chat(client, "이 페이지 봐 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    result = wait_for_task(client, accepted["task_id"], "completed")["result"]
+    assert result.startswith("끝") and "실패 - 15초가 넘어 중단했습니다" in result
+    assert [n["title"] for n in wait_for_outbox(client, 2)] == ["승인이 필요해요", "답변이 왔어요"]
 
 
 def test_an_approved_read_is_not_recorded_as_a_change(deepseek):  # noqa: F811

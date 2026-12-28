@@ -1009,6 +1009,19 @@ def test_the_notification_starts_after_the_last_tool_even_when_a_remark_is_dropp
     assert item["body"] == "눈이 옵니다."
 
 
+def test_the_notification_stays_with_the_last_answer_when_the_answer_is_corrected(
+    deepseek,  # noqa: F811
+):
+    said = "회의는 10시입니다."
+    fake = "https://n.news.naver.com/mnews/article/029/0000000000"
+    client, _ = deepseek([looking(said), text_reply(f"눈이 옵니다: {fake}"), text_reply("확인")])
+    answer, deltas = ask(client)
+    assert answer == f"{said}\n\n눈이 옵니다: {fake} {UNSEEN}"
+    assert (deltas[-1]["delta"], deltas[-1]["replace"]) == (answer, True)
+    (item,) = wait_for_outbox(client, 1)
+    assert item["body"] == f"눈이 옵니다: {fake} {UNSEEN}"
+
+
 def test_progress_remarks_give_way_to_the_answer(deepseek):  # noqa: F811
     client, _ = deepseek(
         [

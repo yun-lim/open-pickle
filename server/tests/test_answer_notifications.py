@@ -10,14 +10,14 @@ from app.schemas import RiskLevel
 
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_response_speed import register
-from .test_runtime import decide, wait_for_task
+from .test_runtime import PATIENCE, decide, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL
 
 OUTBOX_URL = "/api/v1/devices/phone/notifications/outbox"
 
 
 def wait_for_outbox(client, count):
-    deadline = time.time() + 5
+    deadline = time.time() + PATIENCE
     while time.time() < deadline:
         items = client.get(OUTBOX_URL).json()["items"]
         if len(items) >= count:
@@ -47,6 +47,26 @@ def test_the_end_of_an_answer_is_left_for_every_device(deepseek, reply, kind, ti
     }
     tablet = client.get(OUTBOX_URL.replace("phone", "tablet")).json()["items"]
     assert [i["title"] for i in tablet] == [title]
+
+
+def test_a_notification_is_left_for_every_device_or_none(deepseek, monkeypatch):  # noqa: F811
+    client, _ = deepseek([text_reply("네")])
+    for device in ("phone", "tablet"):
+        client.post("/api/v1/devices/register", json={"device_id": device})
+    store = client.app.state.runtime.store
+    add, tried = store.add_outbox, []
+
+    async def fails_at_the_second(device_id, **notice):
+        tried.append(device_id)
+        if len(tried) == 2:
+            raise RuntimeError("저장하지 못함")
+        return await add(device_id, **notice)
+
+    monkeypatch.setattr(store, "add_outbox", fails_at_the_second)
+    wait_for_task(client, chat(client)["task_id"], "completed")
+    wait_until_idle(client)
+    assert tried == ["phone", "tablet"]
+    assert client.get(OUTBOX_URL).json()["items"] == []
 
 
 def test_the_notification_leaves_out_what_was_said_before_using_a_tool(deepseek):  # noqa: F811

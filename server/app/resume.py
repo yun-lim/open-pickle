@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from . import schemas as s
-from .agent import CREATE_FILE, START_JOB, TOOL_HISTORY_NAME
+from .agent import CREATE_IMAGE, FILE_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
@@ -43,7 +43,7 @@ class EarlierWork:
     summaries: dict[str, str] = field(default_factory=dict)
     # 만들었지만 아직 답에 붙이지 못한 파일
     files: tuple[s.FileInfo, ...] = ()
-    # 맡긴 일이 서버와 함께 멈췄는지
+    # 맡긴 일이나 그림이 서버와 함께 멈췄는지
     lost_job: bool = False
     # 웹페이지 같은 외부 글을 읽었는지
     read_untrusted: bool = False
@@ -165,7 +165,7 @@ async def earlier_work(
         elif action == RUN_STARTED:
             runs += 1
             # 만들다 만 파일은 사용자에게 보이지 않으므로 다시 만들어도 된다.
-            if running and running != CREATE_FILE:
+            if running and running not in FILE_TOOLS:
                 outcomes.append(ToolOutcome(running, False, CUT_OFF, changed=True))
             running = ""
         elif action == TOOL_EXECUTED:
@@ -196,7 +196,7 @@ async def earlier_work(
     files: list[s.FileInfo] = []
     lost_job = False
     for outcome in list(outcomes):
-        if outcome.name == CREATE_FILE and outcome.ok:
+        if outcome.name in FILE_TOOLS and outcome.ok:
             found = _FILE_ID.search(outcome.content)
             file = await store.get_file(found[0]) if found else None
             if file is not None:
@@ -204,10 +204,10 @@ async def earlier_work(
             else:
                 # 답에 붙일 수 없으므로 다시 만들게 한다.
                 outcomes.remove(outcome)
-        if outcome.name == START_JOB and outcome.ok:
+        if outcome.name in (START_JOB, CREATE_IMAGE) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None
-            lost_job = job is None or job.status is s.TaskStatus.FAILED
+            lost_job = lost_job or job is None or job.status is s.TaskStatus.FAILED
     used = {o.name for o in outcomes if o.changed or (o.ok and _acts(tools, o.name))}
     kept = [
         # 하려던 것(target)은 적어 두지 않아 알 수 없다.
