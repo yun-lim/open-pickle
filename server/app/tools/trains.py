@@ -63,26 +63,42 @@ def _plain(name: str) -> str:
     return re.sub(r"[\s()]|KTX|SRT", "", name.upper()).replace("EXPO", "엑스포")
 
 
+def _known() -> dict[str, int]:
+    return {_plain(name): index for index, (name, line, *_) in enumerate(rail._times().stations) if line == rail.TRAIN}
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"(?<=..)(?:(?:특별자치|특별|광역)?시|역)$", "", _plain(text))
+
+
+def _like(text: str) -> list[str]:
+    """이름에 그 말이 든 기차역. '송정' 이면 광주송정."""
+    name = _bare((text.split() or [""])[-1])
+    return [one for one in _known() if len(name) > 1 and name in one]
+
+
 def find_stations(text: str) -> list[int]:
-    """말한 역이나 도시의 기차역. '서울역'은 그 역만, '서울'은 서울의 기차역을 모두 찾는다."""
-    known = {
-        _plain(name): index for index, (name, line, *_) in enumerate(rail._times().stations) if line == rail.TRAIN
-    }
+    """말한 역이나 도시의 기차역. '서울역'은 그 역만, '서울'은 서울의 기차역을 모두 찾는다.
+
+    '부산 송정', '중앙역' 처럼 이름이 비슷할 뿐인 다른 도시의 역은 짐작해 고르지 않는다.
+    """
+    known = _known()
     if re.search("경기.*광주", text):
         return []  # 경기 광주에는 전철만 선다. 광주광역시로 찾으면 안 된다.
-    for part in dict.fromkeys((text, (text.split() or [""])[-1])):
-        name = _plain(part)
-        if name.endswith("역") and (name[:-1] in known or name[:-1] in OLD_NAMES):
-            return [known[OLD_NAMES.get(name[:-1], name[:-1])]]
-        name = re.sub(r"(?<=..)(?:(?:특별자치|특별|광역)?시|역)$", "", name)
-        if name in CITIES:
+    place, _, last = text.strip().rpartition(" ")
+    cities = [CITIES[city].split() for city in CITIES if city in _plain(place)]
+    for part in dict.fromkeys((text, last)):
+        name = _bare(part)
+        if name in CITIES and not (_plain(part).endswith("역") and name in known):
             return [known[one] for one in CITIES[name].split() if one in known]
         name = OLD_NAMES.get(name, name)
-        if name in known:
-            return [known[name]]
-        near = [index for one, index in known.items() if len(name) > 1 and name in one]
-        if len(near) == 1:
-            return near
+        found = [name] if name in known else [one for one in _like(part) if any(one in city for city in cities)]
+        if part != text and name in known:
+            # '서울 양평역' 은 양평군의 역이 아니고, '전라남도 장흥' 은 양주의 장흥역이 아니다.
+            here = any(name in city for city in cities) if cities else _like(part) == [name]
+            found = found if here else []
+        if len(found) == 1:
+            return [known[found[0]]]
     return []
 
 
@@ -119,18 +135,33 @@ def find_trains(
     def refuse(reason: str) -> dict[str, Any]:
         return {"supported": False, "reason": reason, **merged, "book_url": BOOK_URL}
 
+    notes = []
     starts, ends = find_stations(origin), find_stations(destination)
+
+    def others(found: list[int], text: str) -> str:
+        """이름이 비슷한 다른 역. 사용자가 말한 곳인지는 모른다."""
+        names = [one for one in _like(text) if one not in {_plain(times.stations[index][0]) for index in found}]
+        where = {one: city for city, stations in CITIES.items() for one in stations.split()}
+        some = ", ".join(f"{one}역" + (f"({where[one]})" if one in where else "") for one in names[:5])
+        return some and (
+            f"'{text}' 와(과) 이름이 비슷한 기차역: {some}. 사용자가 말한 곳인지 분명하지 않으면 그 역으로 답하지 말고 되물으세요. "
+        )
+
     for found, text in ((starts, origin), (ends, destination)):
         if not found:
             return refuse(
-                f"'{text}' 은(는) 기차가 서는 역이나 도시로 찾지 못했습니다. 가까운 기차역 이름으로 다시 부르거나, "
-                "역까지 가는 길도 함께 찾으려면 directions 를 mode=transit 으로 부르세요"
+                f"'{text}' 은(는) 기차가 서는 역이나 도시로 찾지 못했습니다. {others(found, text)}가까운 기차역 이름으로 다시 "
+                "부르거나, 역까지 가는 길도 함께 찾으려면 directions 를 mode=transit 으로 부르세요"
             )
+        name = times.stations[found[0]][0]
+        if len(found) == 1 and _plain(name) not in _plain(text):
+            notes.append(f"'{text}' 은(는) {name}역으로 봄")
     stops = times.train_stops(starts, [one for one in ends if one not in starts])
     if not stops:
         return refuse(
-            f"{origin}에서 {destination}까지 한 번에 가는 기차가 시각표에 없습니다. 갈아타는 길은 directions 를 "
-            "mode=transit 으로 불러 찾으세요"
+            "".join(f"{note}. " for note in notes)
+            + f"{origin}에서 {destination}까지 한 번에 가는 기차가 시각표에 없습니다. {others(starts, origin)}"
+            f"{others(ends, destination)}갈아타는 길은 directions 를 mode=transit 으로 불러 찾으세요"
         )
 
     if leave is None:
@@ -141,38 +172,8 @@ def find_trains(
     if f"{day:%Y%m%d}" > times.trains_until:
         until = datetime.strptime(times.trains_until, "%Y%m%d")
         return refuse(f"기차 시각표가 {until:%Y-%m-%d} 까지뿐이라 그 뒤는 모릅니다")
-    notes = []
     label = ["기차"]
-
-    def on(day: date) -> list[rail.Train]:
-        """그날의 기차. 바란 종류가 없으면 다른 기차를 보인다."""
-        every = _that_day(stops, day)
-        for one in dict.fromkeys((kind, "KTX" if kind == "SRT" else kind, "")):
-            if chosen := [train for train in every if _is_kind(one)(train)]:
-                label[0] = "수서역 KTX" if one == "SRT" else one or "기차"
-                if one != kind:
-                    wanted = "수서역에서 떠나거나 닿는 KTX" if kind == "SRT" else kind
-                    notes.append(f"{wanted} 기차는 이날 이 두 곳을 한 번에 가지 않아 다른 기차를 보임")
-                return chosen
-        return []
-
-    trains = on(day)
-    what = f"{leave:%H:%M} 뒤" if by is None else f"{by:%H:%M} 까지 도착하는"
-    fits = [train for train in trains if train.leaves >= leave and (by is None or train.arrives <= by)]
-    late = by is not None and not fits
-    if late:
-        fits = sorted((train for train in trains if train.leaves >= leave), key=lambda train: train.arrives)[:3]
-        fits.sort(key=lambda train: train.leaves)
-        what = "그 뒤에 가장 먼저 닿는"
-        notes.append(f"{by:%H:%M} 까지 닿는 기차는 없음. 그 뒤에 닿는 기차를 보임")
-    if not fits:
-        gone, day = bool(trains), day + timedelta(days=1)
-        notes.clear()
-        fits = trains = on(day)
-        if not fits:
-            return refuse(f"{day - timedelta(days=1):%Y-%m-%d} 과 다음 날에 다니는 기차가 시각표에 없습니다")
-        notes.append(f"{leave:%m-%d %H:%M} 뒤에는 {'기차가 끝나' if gone else '다니는 기차가 없어'} 다음 날 첫차부터 보임")
-        what, late = "다음 날", by is not None
+    asked_next = {}
 
     def clock(moment: datetime) -> str:
         return f"{moment:%H:%M}" if moment.date() == day else f"{moment:%m-%d %H:%M}"
@@ -182,6 +183,48 @@ def find_trains(
             f"{clock(train.leaves)} {train.start} → {clock(train.arrives)} {train.end} "
             f"({train.kind} {train.number}, {rail._span(train.minutes)}, {_fare(train)})"
         )
+
+    def on(day: date, can: Callable[[rail.Train], bool]) -> tuple[list[rail.Train], list[rail.Train]]:
+        """그날의 기차와 그 가운데 탈 수 있는(can) 것. 바란 종류에 탈 것이 없으면 다른 종류를 보이고 까닭을 적는다."""
+        every = _that_day(stops, day)
+        for one in dict.fromkeys((kind, "KTX" if kind == "SRT" else kind, "")):
+            chosen = [train for train in every if _is_kind(one)(train)]
+            fits = [train for train in chosen if can(train)]
+            if not fits:
+                continue
+            label[0] = "수서역 KTX" if one == "SRT" else one or "기차"
+            if one != kind:
+                wanted = "수서역에서 떠나거나 닿는 KTX" if kind == "SRT" else kind
+                asked = [train for train in every if _is_kind(kind)(train)]
+                if not asked:
+                    why = f"{wanted} 기차는 이날 이 두 곳을 한 번에 가지 않아"
+                elif asked[-1].leaves < leave:
+                    why = f"{wanted} 기차는 {asked[-1].start}역 {asked[-1].leaves:%H:%M} 막차로 끝났고, 이날 아직 남은"
+                    after = [train for train in _that_day(stops, day + timedelta(days=1)) if _is_kind(kind)(train)]
+                    asked_next.update({"asked_kind_next_day": f"{wanted} 첫차: {line(after[0])}"} if after else {})
+                else:
+                    why = f"{wanted} 기차로는 {by:%H:%M} 까지 닿지 못해"
+                stations = ", ".join(f"{name}역" for name in dict.fromkeys(train.start for train in fits))
+                notes.append(f"{why} 다른 기차를 보임(떠나는 역: {stations})")
+            return chosen, fits
+        return every, []
+
+    what = f"{leave:%H:%M} 뒤" if by is None else f"{by:%H:%M} 까지 도착하는"
+    trains, fits = on(day, lambda train: train.leaves >= leave and (by is None or train.arrives <= by))
+    late = by is not None and not fits
+    if late:
+        trains, fits = on(day, lambda train: train.leaves >= leave)
+        fits = sorted(sorted(fits, key=lambda train: train.arrives)[:3], key=lambda train: train.leaves)
+        what = "그 뒤에 가장 먼저 닿는"
+        if fits:
+            notes.append(f"{by:%H:%M} 까지 닿는 기차는 없음. 그 뒤에 닿는 기차를 보임")
+    if not fits:
+        gone, day = bool(trains), day + timedelta(days=1)
+        trains, fits = on(day, lambda train: True)
+        if not fits:
+            return refuse(f"{day - timedelta(days=1):%Y-%m-%d} 과 다음 날에 다니는 기차가 시각표에 없습니다")
+        notes.append(f"{leave:%m-%d %H:%M} 뒤에는 {'기차가 끝나' if gone else '다니는 기차가 없어'} 다음 날 첫차부터 보임")
+        what, late = "다음 날", by is not None
 
     def marks_of(train: rail.Train) -> list[str]:
         return [mark for mark, one in marked.items() if one == train] + ["이미 떠남"] * (train.leaves < now)
@@ -222,6 +265,7 @@ def find_trains(
         "date": f"{day:%Y-%m-%d}({WEEK[day.weekday()]})",
         **({"note": ". ".join(notes)} if notes else {}),
         **merged,
+        **asked_next,
         "summary": f"{what} {label[0]} {len(fits)}편. " + ". ".join(
             f"{mark}: {line(train)}" for mark, train in marked.items()
         ),
@@ -283,7 +327,9 @@ def build_train_tool(*, now: Callable[[], datetime] | None = None) -> Tool:
                 "둘 다 말한다. trains 는 일부라 거기서 막차를 고르지 않는다. 시각과 요금은 결과에 있는 "
                 "것만 적고, '미확인' 은 모른다고 적는다. 빈자리, 지연, 임시열차를 물으면 모른다고 말하고, 확인과 예매는 "
                 "book_url 을 눌러 하라고 한다. 그것을 알아보려고 웹에서 찾거나 그 링크와 코레일 사이트를 열지 않는다. "
-                "srt_note 가 있으면 그 말을 날짜와 함께 먼저 전한다. 집이나 가게에서 떠나는 길 전체는 directions 로 찾는다."
+                "srt_note 가 있으면 그 말을 날짜와 함께 먼저 전한다. note 는 빠뜨리지 않고 전한다. 물은 종류가 끝나 다른 "
+                "종류를 보이면 그날 남은 그 기차를 떠나는 역과 함께 먼저 말하고, 기차가 끝났다고 하지 않는다. reason 에 "
+                "비슷한 역이 있으면 사용자가 말한 곳인지 되묻는다. 집이나 가게에서 떠나는 길 전체는 directions 로 찾는다."
             ),
             parameters={
                 "type": "object",

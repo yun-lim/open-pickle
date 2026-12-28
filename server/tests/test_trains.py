@@ -179,6 +179,41 @@ def test_says_so_when_the_asked_kind_does_not_go_there(times):
     assert numbers(result) == ["KTX-이음 801"]
 
 
+def test_when_the_asked_kind_is_over_the_other_trains_left_that_day_come_first(times):
+    # 수서역 KTX 와 무궁화는 끝났지만 서울역 23:00 KTX 가 남아 있다.
+    srt = ask(kind="SRT", now="22:30")
+    assert srt["date"] == "2027-01-18(월)" and numbers(srt) == ["KTX 7"]
+    assert srt["note"] == (
+        "수서역에서 떠나거나 닿는 KTX 기차는 수서역 10:05 막차로 끝났고, 이날 아직 남은 다른 기차를 보임(떠나는 역: 서울역)"
+    )
+    assert srt["asked_kind_next_day"].startswith("수서역에서 떠나거나 닿는 KTX 첫차: 01-19 10:05 수서 → 01-19 12:25 부산")
+    slow = ask(kind="무궁화", now="22:30")
+    assert numbers(slow) == ["KTX 7"] and slow["note"].startswith("무궁화 기차는 서울역 09:30 막차로 끝났고")
+    # 모든 종류가 끝나야 끝났다고 하고 다음 날의 바란 종류를 보인다.
+    over = ask(kind="SRT", now="23:30")
+    assert over["note"] == "01-18 23:30 뒤에는 기차가 끝나 다음 날 첫차부터 보임"
+    assert numbers(over) == ["KTX 333"] and "asked_kind_next_day" not in over
+
+
+def test_another_kind_is_shown_when_the_asked_one_cannot_make_it(times):
+    result = ask(kind="무궁화", by="13:00")
+    assert result["note"] == "무궁화 기차로는 13:00 까지 닿지 못해 다른 기차를 보임(떠나는 역: 서울역, 수서역)"
+    assert numbers(result) == ["KTX 3", "KTX 333", "KTX-산천 45"] and "asked_kind_next_day" not in result
+    # 어느 종류로도 닿지 못하면 바란 종류를 보인다.
+    late = ask(kind="무궁화", by="11:00")
+    assert numbers(late) == ["무궁화 1155"] and late["note"].startswith("11:00 까지 닿는 기차는 없음")
+
+
+def test_a_station_of_another_city_is_offered_not_answered(times):
+    for said in ("부산 송정", "송정역"):
+        reason = ask(said, "서울")["reason"]
+        assert "이름이 비슷한 기차역: 광주송정역(광주)" in reason and "되물으세요" in reason
+    assert "비슷한" not in ask("강남", "부산")["reason"]
+    # 같은 도시의 역이면 답하되 무엇으로 봤는지 적는다.
+    assert "'광주광역시 송정역' 은(는) 광주송정역으로 봄" in ask("광주광역시 송정역", "서울")["reason"]
+    assert "note" not in ask("서울역", "부산역")
+
+
 @pytest.mark.parametrize(
     ("origin", "destination", "more", "reason"),
     [
@@ -203,7 +238,12 @@ def test_gives_the_reason_instead_of_a_made_up_train(times, origin, destination,
         ("서울특별시 중구 서울역", ["서울"]),
         ("대구", ["동대구", "서대구"]),
         ("전라도 광주", ["광주송정"]),
-        ("송정", ["광주송정"]),
+        ("광주 송정역", ["광주송정"]),
+        ("광주광역시 송정역", ["광주송정"]),
+        # 이름만 비슷한 역은 다른 도시의 것일 수 있어 고르지 않는다.
+        ("송정", []),
+        ("부산 송정", []),
+        ("부산 청량리역", []),
         ("강남역", []),
         ("", []),
     ],
@@ -247,6 +287,13 @@ def test_the_file_has_a_number_for_every_train_and_a_fare_for_every_ktx():
     stops = times.train_stops(find_stations("서울역"), find_stations("부산역"))
     fares = {train.fare for train in times.trains(stops, MONDAY.date()) if train.kind.startswith("KTX")}
     assert {54_400, 54_000, 49_300} <= fares
+
+
+def test_every_station_is_found_by_its_own_name_and_no_other_city_answers():
+    stations = [(index, name) for index, (name, line, *_) in enumerate(rail._times().stations) if line == rail.TRAIN]
+    assert all(find_stations(f"{name}역") == [index] for index, name in stations)
+    for said in ("중앙역", "안산 중앙역", "부산 송정역", "서울 양평역", "대구 대곡역", "전라남도 장흥"):
+        assert find_stations(said) == [], said
 
 
 def test_both_ways_between_big_cities_have_trains_all_day():
