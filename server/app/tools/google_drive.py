@@ -29,7 +29,6 @@ from ..files import (
     READ_MAX_CHARS,
     FileRecord,
     FileRejected,
-    hide_pieces,
     read_download,
     read_pages,
     read_upload,
@@ -93,13 +92,13 @@ def _owner(file: dict[str, Any]) -> str:
     return "나" if owner.get("me") else " ".join(filter(None, map(owner.get, ("displayName", "emailAddress"))))
 
 
-def _shown(file: dict[str, Any]) -> dict[str, Any]:
+def _shown(file: dict[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
     shown = {
         "file_id": file["id"],
-        "name": file.get("name"),
+        "name": redact(str(file.get("name") or "")),
         "type": _kind(file),
         "modified": _when(file),
-        "owner": _owner(file),
+        "owner": redact(_owner(file)),
         "link": file.get("webViewLink"),
     }
     return {k: v for k, v in shown.items() if v}
@@ -183,7 +182,7 @@ class GoogleDrive:
             files, more = await self._find(inside, 2 * SHOWN_EACH, latest)
         shown: dict[str, dict[str, Any]] = {}
         for file in files:
-            shown.setdefault(file["id"], _shown(file))
+            shown.setdefault(file["id"], _shown(file, self._redact))
         result: dict[str, Any] = {"files": list(shown.values())}
         if words and shown:
             result["order"] = "이름에 그 말이 있는 파일이 먼저이고, 내용에만 있는 파일이 뒤이다. 저마다 최근에 고친 것부터"
@@ -232,7 +231,7 @@ class GoogleDrive:
         try:
             received = await open_(new_id("file"), name, response.content)
         except FileRejected as exc:
-            raise ToolError(f"{name}: {exc}. {OPEN_IT}") from None
+            raise ToolError(f"{self._redact(name)}: {exc}. {OPEN_IT}") from None
         if received.kind == "image" and ONLY_FOR_USER_MARK in received.data[:1_000]:
             received.images.clear()
         return received
@@ -248,9 +247,8 @@ class GoogleDrive:
         pages = max(len(received.pages), 1)
         if type(page) is not int or not 1 <= page <= pages:
             raise ToolError(f"page 는 1부터 {pages}까지입니다")
-        hidden = replace(received, pages=hide_pieces(received.pages, self._redact))
-        text, more = read_pages(hidden, page, READ_MAX_CHARS)
-        lines = [f"{file.get('name')} ({_kind(file)}, {_when(file)} 고침)", text]
+        text, more = read_pages(received, page, READ_MAX_CHARS, self._redact)
+        lines = [self._redact(f"{file.get('name')} ({_kind(file)}, {_when(file)} 고침)"), text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
         images = tuple(received.images) if page == 1 else ()
@@ -266,7 +264,7 @@ class GoogleDrive:
         file = await self._receive(await self._about(_file_id(arguments)), read_download)
         await self._store.add_file(file)
         made.append(file.info)
-        return f"이번 답에 붙였습니다: {file.id}: {file.name}"
+        return f"이번 답에 붙였습니다: {file.id}: {self._redact(file.name)}"
 
 
 def _file_id(arguments: dict[str, Any]) -> str:
