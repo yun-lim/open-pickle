@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -126,6 +128,7 @@ internal data class ConnectionStatus(val label: String, val tone: ConnectionTone
 internal fun ChatTopBar(
     connected: Boolean,
     onOpenSettings: () -> Unit,
+    onFind: () -> Unit,
 ) {
     val success = LocalOpenPickleColors.current.success
     Row(
@@ -153,6 +156,7 @@ internal fun ChatTopBar(
                 )
             }
         }
+        IconAction(R.drawable.ic_search, "지난 글 찾기", onFind)
         IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
     }
 }
@@ -204,12 +208,13 @@ internal fun BubbleRow(
     quote: Quote? = null,
     onOpenQuote: (String) -> Unit = {},
     onReply: (() -> Unit)? = null,
+    found: Boolean = false,
     onNotice: (String?) -> Unit = {},
 ) = ReplyMenu(onReply) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onNotice)
+        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, found, onNotice)
         // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
-        else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp)) {
+        else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp).foundMark(found)) {
             quote?.let { QuoteLine(it, onOpenQuote, Modifier.padding(start = 1.dp)) }
             if (bubble.isError) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
@@ -250,10 +255,11 @@ private fun UserBubbleRow(
     quote: Quote?,
     onOpenQuote: (String) -> Unit,
     onReply: (() -> Unit)?,
+    found: Boolean,
     onNotice: (String?) -> Unit,
 ) {
     val extras = LocalOpenPickleColors.current
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp).foundMark(found)) {
         Column(
             modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.84f),
             horizontalAlignment = Alignment.End,
@@ -361,7 +367,7 @@ internal fun ApprovalCard(
         HorizontalDivider(Modifier.padding(top = 7.dp, bottom = 8.dp), color = extras.hairlineSoft)
         when (availability) {
             ApprovalAvailability.Submitting -> ApprovalStatusLine("처리 중…", scheme.onSurfaceVariant)
-            ApprovalAvailability.Expired -> ApprovalStatusLine("만료된 승인 요청입니다.", scheme.error)
+            ApprovalAvailability.Expired -> ApprovalStatusLine(APPROVAL_EXPIRED, scheme.error)
             ApprovalAvailability.RefreshRequired ->
                 ApprovalStatusLine("대기 목록을 확인한 뒤 처리할 수 있습니다.", extras.warning)
             ApprovalAvailability.Actionable -> Unit
@@ -424,15 +430,17 @@ private fun ApprovalStatusLine(text: String, color: Color) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalExpiryRow(expiresAt: String, now: Instant) {
     val extras = LocalOpenPickleColors.current
     val quiet = MaterialTheme.typography.bodySmall.tabular()
     val expiry = approvalExpiry(expiresAt, now)
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    // 글자를 크게 쓰면 한 줄에 다 들어가지 않는다. 낱말이 아니라 만료 시각을 통째로 다음 줄로 내린다.
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         if (expiry == null) {
             Text("만료: $expiresAt", style = quiet, color = extras.inkTertiary)
-            return@Row
+            return@FlowRow
         }
         expiry.remaining?.let { remaining ->
             Text(

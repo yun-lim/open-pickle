@@ -30,6 +30,9 @@ M = [
  ("이미 저장한 사이트를 또 받음", L, "        if any(item.kind == \"login\" and is_domain_allowed(site, item.domains) for item in await self._vault.list()):", "        if False:"),
  ("빈 카드에서 직접 로그인을 받음", L, '        if result == "direct" and not login.urls:', "        if False:"),
  ("닫은 빈 카드를 또 띄움", L, "        if self._refused == task_id:", "        if False:"),
+ ("로그인 화면을 열 때도 승인을 받음", "app/tools/addresses.py", " or address.netloc + address.path in LOGIN_PAGES:", ":"),
+ ("로그인 화면의 ? 뒤를 보지 않음", "app/tools/addresses.py", "        if not (address.query or address.fragment):", "        if True:"),
+ ("그 사이트의 다른 경로도 승인 없이 엶", "app/tools/addresses.py", "address.netloc + address.path in LOGIN_PAGES:", "address.netloc in LOGIN_PAGES:"),
  ("이메일을 사이트로 봄", S, 'None if "@" in address.netloc else registrable(host)', "registrable(host)"),
 ]
 SHARD = int(sys.argv[1]); bad = 0
