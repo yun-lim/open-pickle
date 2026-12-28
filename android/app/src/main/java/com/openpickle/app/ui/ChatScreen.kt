@@ -394,10 +394,12 @@ internal fun ChatScreen(
             // 카드가 있으면 맨 아래는 답이 아니라 카드다.
             followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
+            // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
+            val before = listState.layoutInfo
             goingTo[0] = found.rowKey
             listState.requestScrollToItem(index)
             try {
-                withFrameNanos { }
+                snapshotFlow { listState.layoutInfo }.first { it !== before }
             } finally {
                 goingTo[0] = null
             }
