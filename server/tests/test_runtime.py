@@ -22,7 +22,7 @@ def wait_for_task(client, task_id, status):
         if task["status"] == status:
             return task
         time.sleep(0.02)
-    raise AssertionError(f"task {task_id} is {task['status']}, expected {status}")
+    raise AssertionError(f"task {task_id} is {task['status']}, expected {status}: {task['error']}")
 
 
 def wait_until_idle(client):
