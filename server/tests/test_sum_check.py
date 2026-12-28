@@ -1,18 +1,22 @@
 """답에 적은 합계를 바로 옆에 적은 값들로 다시 더해 본다."""
 from __future__ import annotations
 
+import json
 import time
 
+import httpx
 import pytest
 
 from app import sum_check
+from app.agent import ANSWER_CUT, FILE_MADE
 from app.answer_check import NOT_RUN, Doubts
-from app.jobs import JOB_NOTE
+from app.jobs import JOB_NOTE, START_JOB
 from app.sum_check import find_wrong_sums
 
-from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_background_jobs import (  # noqa: F401
     START,
+    TABLE,
     add_gate,
     ask,
     assistant,
@@ -183,6 +187,32 @@ def test_a_total_cut_off_by_stopping_is_not_added_up(talk):  # noqa: F811
     wait_for_call(ran)
     client.post(f"/api/v1/tasks/{task_id}/cancel")
     assert wait_for_task(client, task_id, "canceled")["result"] == text
+
+
+HALF = "숙박 60만 + 식비 20만 = 총 8"
+
+
+@pytest.mark.parametrize(
+    ("replies", "end"),
+    [
+        (
+            [
+                tool_reply("get_current_time", tokens=97),
+                sse({"choices": [{"delta": {"content": "표를 "}, "finish_reason": "length"}]}),
+                sse({"choices": [{"delta": {"content": HALF}, "finish_reason": "length"}]}),
+            ],
+            ANSWER_CUT,
+        ),
+        ([say_then_use(HALF, "create_file", TABLE), httpx.Response(400)], FILE_MADE),
+    ],
+    ids=["cut", "file made"],
+)
+def test_a_total_cut_off_by_a_limit_is_not_added_up(assistant, replies, end):  # noqa: F811
+    asked = tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"}))
+    client, _, _ = assistant([asked, text_reply("시작했어요")], replies, job_max_tokens=100)
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 비교\n\n{HALF}\n\n{end}"
 
 
 FREE = "총 11만 원 (1만 × 12개월, 첫 달 무료)"
