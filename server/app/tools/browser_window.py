@@ -350,7 +350,7 @@ class Window:
         again: dict[str, str] = {}
         # 끊은 이동을 다시 하겠다고 사용자가 답한 때와 그 폼, 그 답으로 시작한 이동이 보내도 되는 폼
         agreed: dict[str, tuple[float, bytes | None]] = {}
-        meant: dict[str, bytes | None] = {}
+        meant: dict[str, tuple[float, bytes | None]] = {}
         # 지금의 이동을 눌러서 시작한 프레임
         by_press: set[str] = set()
         # 페이지의 지금 이동이 보낸 폼
@@ -381,13 +381,14 @@ class Window:
             began, pressed = opened.get(frame, -math.inf), self.pressed_at
             asked = self._asked_since(max(resized, began + SETTLED_SECONDS))
             again.pop(frame, None)
-            meant.pop(frame, None)
             by_press.discard(frame)
             if frame == target["targetId"]:
                 going.clear()
-            answered, form = agreed.pop(frame, (-math.inf, None))
+            # 답으로 시작한 이동이 보내기 전에 다른 이동으로 바뀌었으면, 그 답은 아직 쓰지 않은 것이다.
+            unused = meant.pop(frame, (-math.inf, None))
+            answered, form = agreed.pop(frame, unused)
             if time.monotonic() - answered < RELOAD_SECONDS:
-                meant[frame] = form
+                meant[frame] = answered, form
                 by_press.add(frame)
                 return
             # 비서는 두 번 누르지 않으므로 막 열린 화면을 눌러도 누른 것이다.
@@ -424,7 +425,9 @@ class Window:
             if how == "reload":
                 world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame})
                 script = {"expression": "location.reload()", "contextId": world["executionContextId"]}
-                await cdp.send("Runtime.evaluate", script)
+                # 그사이 페이지가 스스로 다시 새로 고쳤으면 그것이 답을 썼다.
+                if frame in agreed:
+                    await cdp.send("Runtime.evaluate", script)
                 return
             self.backs -= 1
             if frame == target["targetId"]:
@@ -437,7 +440,7 @@ class Window:
             form, frame = _form(request), event["frameId"]
             how = again.pop(frame, "")
             # 답한 것과 다른 폼이면 묻지 않고 끊는다.
-            other = meant.pop(frame, form) != form
+            other = meant.pop(frame, (0, form))[1] != form
             how = "back" if other else how
             redirected = event.get("redirectedRequestId")
             # 돌려받은 뒤에는 새로 고치지 않고 스크립트로 같은 폼을 보내는 것도 끊는다. 결제사가 가게로 넘기는 폼은 처음 보내는 것이라 지나간다.

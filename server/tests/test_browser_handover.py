@@ -380,8 +380,8 @@ async def test_the_user_answers_the_payment_dialog(phone, shop):  # noqa: F811
             await phone.screen(handover)
         await asyncio.sleep(browser_handover.DIALOG_SECONDS)
         await phone.tap(handover, 500, x=x)
-        # 답한 바로 뒤에 누른 것은 버리므로 조금 기다린다.
-        await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+        # 답한 바로 뒤에 누른 것은 버리므로 새 화면을 보고 나서 누른다.
+        await phone.look(handover)
 
     await answer(0.2)
     # 연달아 누른 것은 보지 못한 창의 답이 되지 않는다.
@@ -779,15 +779,106 @@ async def test_a_page_that_keeps_reloading_asks_again_only_after_a_press(phone, 
     await asyncio.sleep(1)
     assert dialogs == [] and shop[1].count("POST /done") == 2
     await phone.look(handover)
-    # 누른 바로 뒤의 새로 고침 하나는 누른 것으로 보아 보내고, 그다음 것부터 다시 묻는다.
+    # 누른 바로 뒤의 새로 고침 하나는 누른 것으로 보아 보내고, 그다음 것부터 다시 묻는다. 누르기 바로 전에 시작한 것이 먼저
+    # 물었으면 그 하나도 보내지 않는다. 어느 쪽이든 묻는 동안에는 보내지 않는다.
     await phone.tap(handover, 100)
     await settled(lambda: asyncio.sleep(0, bool(dialogs)))
-    assert shop[1].count("POST /done") == 3
+    sent = shop[1].count("POST /done")
+    assert sent in (2, 3)
+    await asyncio.sleep(1)
+    assert shop[1].count("POST /done") == sent and len(dialogs) == 1
     await phone.handovers.finish(handover.id, "done")
     assert "not_reloaded" in await running
     await asyncio.sleep(1)
     # 끝난 뒤에는 볼 사람이 없으므로 묻지 않고 끊는다.
-    assert shop[1].count("POST /done") == 3 and dialogs == []
+    assert shop[1].count("POST /done") == sent and dialogs == []
+
+
+@pytest.mark.parametrize("pressed", ["before it asks", "while it asks"])
+@pytest.mark.parametrize("sends", [True, False], ids=["send", "cancel"])
+async def test_a_press_around_the_question_does_not_send_before_the_answer(phone, shop, monkeypatch, pressed, sends):  # noqa: F811
+    """스스로 되풀이해 새로 고치는 화면에서 버튼을 누르는 순간 묻는 창이 떴다. 그 누르기가 다음 새로 고침을 허락하면 안 된다."""
+    waits = "<h1>처리 중</h1><button style='top:100px' onclick='document.title = 1'>확인</button>"
+    monkeypatch.setattr(test_browser_session, "page_for", posted(lambda n: waits))
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    state, window = phone.handovers._find(handover.id), phone.sessions._sessions["conv_test"].window
+    await phone.tap(handover, 100)
+    await reads(phone, "처리 중")
+    await asyncio.sleep(browser_window.SETTLED_SECONDS)
+    reload = "setTimeout(() => location.reload())"
+    if pressed == "before it asks":
+        asks, stopped, tapped = window.sends_again, asyncio.Event(), asyncio.Event()
+
+        async def after_the_tap():
+            stopped.set()
+            await tapped.wait()
+            return await asks()
+
+        monkeypatch.setattr(window, "sends_again", after_the_tap)
+        await phone.window.evaluate(reload)
+        await stopped.wait()
+        await phone.tap(handover, 100)
+        tapped.set()
+        await settled(lambda: asyncio.sleep(0, bool(state.dialogs)))
+    else:
+        at = phone.handovers._at
+
+        async def asked_meanwhile(page, x, y):
+            found = await at(page, x, y)
+            await page.evaluate(reload)
+            await settled(lambda: asyncio.sleep(0, bool(state.dialogs)))
+            return found
+
+        monkeypatch.setattr(phone.handovers, "_at", asked_meanwhile)
+        await phone.tap(handover, 100)
+    # 창이 떠 있으면 누르기는 기다리지 않고 답한다.
+    await settled(lambda: phone.window.evaluate("document.title === '1'"))
+    for _ in range(2):
+        await phone.window.evaluate(reload)
+        await asyncio.sleep(0.3)
+        assert shop[1].count("POST /done") == 1 and len(state.dialogs) == 1
+    await choose(phone, handover, sends=sends)
+    if sends:
+        await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
+        await reads(phone, "처리 중")
+    await phone.window.evaluate(reload)
+    await asyncio.sleep(0.5)
+    assert shop[1].count("POST /done") == 1 + sends and len(state.dialogs) == sends
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+@pytest.mark.parametrize("when", ["before ours", "with ours"])
+async def test_a_page_that_reloads_as_the_user_agrees_sends_once(phone, shop, monkeypatch, when):  # noqa: F811
+    """다시 보내겠다고 답한 순간 페이지도 스스로 새로 고친다. 또 묻지 않고, 두 번 보내지도 않는다."""
+    monkeypatch.setattr(test_browser_session, "page_for", posted(lambda n: f"<h1>{n}번째 화면</h1>"))
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    dialogs = phone.handovers._find(handover.id).dialogs
+    await phone.tap(handover, 100)
+    await reads(phone, "1번째 화면")
+    await phone.window.evaluate("setTimeout(() => location.reload())")
+    cdp, _ = await phone.sessions._sessions["conv_test"].window.watch(phone.window)
+    send = cdp.send
+
+    async def page_reloads_too(method, params=None):
+        if method == "Page.createIsolatedWorld" and when == "before ours":
+            world = await send(method, params)
+            await phone.window.evaluate("setTimeout(() => location.reload())")
+            await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
+            return world
+        if method == "Runtime.evaluate" and when == "with ours":
+            params = {**params, "expression": "location.reload(); location.reload()"}
+        return await send(method, params)
+
+    monkeypatch.setattr(cdp, "send", page_reloads_too)
+    await choose(phone, handover, sends=True)
+    await reads(phone, "2번째 화면")
+    await asyncio.sleep(1)
+    assert shop[1].count("POST /done") == 2 and dialogs == []
+    await phone.handovers.finish(handover.id, "done")
+    await running
 
 
 @pytest.mark.parametrize("sends", [True, False], ids=["send", "cancel"])
