@@ -33,7 +33,7 @@ def test_abilities_are_the_tools_that_are_registered(make_client):
     can = next(line for line in about(client).splitlines() if line.startswith("[할 수 있는 일]"))
     assert all(tool.title in can for tool in tools.tools)
     assert "메일 보내기" not in can
-    assert "- Google 일정, 메일, 할 일은 이 서버에 설정되어 있지 않아 할 수 없다" in about(client)
+    assert "- Google 일정, 메일, 할 일, 드라이브는 이 서버에 설정되어 있지 않아 할 수 없다" in about(client)
     # 없는 기능이라고 적은 것을 할 수 있게 되면 여기서 걸린다.
     for word in re.findall(r"전화|문자|카카오톡|다른 앱|그림|소리", NOT_ABLE):
         assert not any(word in tool.title for tool in tools.tools), word
