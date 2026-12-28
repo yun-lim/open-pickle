@@ -521,6 +521,37 @@ class ChatScreenTest {
         assertEquals(emptyList<String>(), jobs())
     }
 
+    @Test
+    fun `승인 카드를 보다가 답 알림을 누르면 맡긴 일의 진행이 바뀌는 중에도 그 답으로 간다`() {
+        server.fill(40) { if (it == 21) "찾을 답" to "far" else "글 $it" to "g${it / 2}" }
+        server.startJob("j1", "청소기 비교")
+        open()
+        server.ask("메일")
+        waitFor("카드") { tops("메일 하기").isNotEmpty() && jobs().size == 1 }
+        // 실제 화면은 옮긴 목록을 다음 프레임에야 그린다. 여기서는 두 프레임에 한 번만 그려 그 사이에도 진행이 바뀌게 한다.
+        fun slowFrames(count: Int) = repeat(count) {
+            repeat(2) {
+                shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
+                Thread.sleep(3)
+            }
+            root().measureAndLayoutForTest()
+        }
+        val working = AtomicBoolean(true)
+        val steps = thread { while (working.get()) { server.step("j1", "읽기"); Thread.sleep(1) } }
+        repeat(8) {
+            openTask = "far"
+            while (openTask != null) slowFrames(1)
+            slowFrames(4)
+            assertTrue("$it: ${shown()}", tops("찾을 답").isNotEmpty())
+            tapped = "apr-메일"
+            while (tapped != null) slowFrames(1)
+            slowFrames(4)
+            assertCard("메일")
+        }
+        working.set(false)
+        steps.join()
+    }
+
     private fun assertCard(name: String) {
         val summary = tops("$name 하기").singleOrNull()
         assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
