@@ -137,6 +137,10 @@ NOT_PAYING = re.compile(
 RISKY_ADDRESS = re.compile(
     r"삭제|탈퇴|해지|취소(?!\s*(?:목록|내역))|로그아웃|송금|이체|delete(?!d)|remove(?![drs])"
     r"|cancel(?!l|ed|(?:[ _-]?(?:order|return|refund|exchange))*[ _-]?(?:list|history))"
+    r"|(?<!policy/)(?<!help/)(?<!guide/)refund(?!ed|s(?![a-z])|(?:[\W_]*(?:order|return|cancel|exchange))*"
+    r"[\W_]*(?:list|history|polic|guide|info|rule|status|faq|notice|detail|view|안내|내역|조회))"
+    # "/bus/stop/12", "/non-stop"
+    r"|(?<![a-z])(?<!bus[\W_])(?<!one[\W_])(?<!non[\W_])stop(?![a-z-])"
     r"|withdraw|sece(?:de|ssion)|unsubscribe|unregister|deactivate|confirm(?!ation|ed)|transfer"
     r"|(?<![a-z])(?:del(?![a-z-])|leave(?=$|[/.]))"
     r"|(?:log|sign)(?:out|off)|(?<![a-z])(?:log|sign)[\W_](?:out|off)(?![a-z])"
