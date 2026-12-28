@@ -70,7 +70,7 @@ internal fun endedWithoutAnswer(bubbles: List<ChatBubble>, task: TaskDto): Boole
 /**
  * 글 위에 한 줄로 보일 인용. 열쇠는 인용을 다는 글의 id 다.
  * - 답장한 글에는 고른 글을 단다.
- * - 답과 그 질문 사이에 다른 말이나 답이 끼면 답에 질문을 단다. 오류와 멈춤도 그 질문의 답으로 본다.
+ * - 답과 그 질문 사이에 다른 말이나 답이 끼면 답에 질문을 단다. 오류와 멈춤도 그 질문의 답으로 본다. 맡긴 일의 진행은 답이 아니다.
  * - 나중 말까지 합쳐 답했으면 달지 않는다. 합쳐질지 아직 모르는, 첫 글자를 기다리는 말풍선에도 달지 않는다.
  * - 가리키는 글이 지워졌거나 아직 불러오지 않았으면 달지 않는다.
  */
@@ -85,7 +85,8 @@ internal fun quotes(bubbles: List<ChatBubble>): Map<String, Quote> = buildMap {
             if (task != null) questions[task] = index
         } else if (task != null && !bubble.preparing && task !in merged) {
             val question = questions[task] ?: return@forEachIndexed
-            val apart = bubbles.subList(question + 1, index).any { it.taskId != task && !(it.isError && it.taskId == null) }
+            val apart = bubbles.subList(question + 1, index)
+                .any { it.taskId != task && it.live?.job == null && !(it.isError && it.taskId == null) }
             if (apart) put(bubble.id, quoteOf(bubbles[question]))
         }
     }

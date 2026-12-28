@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +49,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.R
@@ -69,10 +73,12 @@ private const val SHOW_ELAPSED_AFTER = 10
 
 internal fun liveText(live: LiveAnswer, link: LiveLink): String = when {
     live.phase == LivePhase.Stopped -> "하지 않고 멈췄습니다."
+    live.stopping -> "멈추고 있습니다."
     link == LiveLink.Connecting -> "서버에 연결하고 있습니다."
     link == LiveLink.Lost -> "연결이 끊겨 진행 상황을 볼 수 없습니다."
+    live.phase == LivePhase.Queued -> "순서를 기다리고 있습니다."
     live.phase == LivePhase.Approval -> "승인을 기다리고 있습니다."
-    else -> live.doing ?: "답을 준비하고 있습니다"
+    else -> live.doing ?: if (live.job == null) "답을 준비하고 있습니다" else "준비하고 있습니다"
 }
 
 internal fun elapsedText(seconds: Long): String = when {
@@ -91,6 +97,7 @@ internal fun motionOff(): Boolean = rememberCoroutineScope().coroutineContext[Mo
 /**
  * 비서의 말풍선. 답을 기다리는 동안에는 옅은 바탕 안에서 진행을 알리고, 첫 글자가 오면 바탕과 여백이 걷히며 답이 된다.
  * 답을 쓰다가 다른 일을 하면 그 글 아래에서 알린다. [still] 이면 아래의 승인 버튼이 움직이지 않게 한 번에 바뀐다.
+ * 맡긴 일은 실수로 멈추지 않게 펼친 뒤에만 멈추기([onStop])가 보인다.
  */
 @Composable
 internal fun AssistantBubble(
@@ -101,6 +108,7 @@ internal fun AssistantBubble(
     clock: () -> Long,
     onToggleSteps: () -> Unit,
     modifier: Modifier = Modifier,
+    onStop: (() -> Unit)? = null,
     answer: @Composable () -> Unit,
 ) {
     val waiting = live != null && !written
@@ -120,8 +128,18 @@ internal fun AssistantBubble(
         if (written) {
             Box(Modifier.padding(side, edge).then(if (filled > 0f) Modifier.graphicsLayer { alpha = 1 - filled } else Modifier)) { answer() }
         }
-        if (live != null && (waiting || !live.typing || link != LiveLink.Online)) {
-            LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge)
+        if (live != null) {
+            val stop = onStop?.takeIf { live.phase != LivePhase.Stopped && !live.stopping && (live.job == null || live.open) }
+            if (waiting || !live.typing || live.stopping || link != LiveLink.Online) {
+                LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge, stop)
+            } else if (stop != null) {
+                // 걷히는 여백만큼 겹쳐 두어, 첫 글자가 올 때 커졌다가 다시 줄지 않게 한다.
+                StopButton("답 멈추기", stop, Modifier.layout { button, constraints ->
+                    val placeable = button.measure(constraints)
+                    val over = 2 * edge.roundToPx()
+                    layout(placeable.width, placeable.height - over) { placeable.place(0, -over) }
+                }, label = "멈추기")
+            }
         }
     }
 }
@@ -135,9 +153,10 @@ private fun LiveLine(
     onToggleSteps: () -> Unit,
     side: Dp,
     edge: Dp,
+    onStop: (() -> Unit)?,
 ) {
     val text = liveText(live, link)
-    val working = live.phase == LivePhase.Working && link == LiveLink.Online
+    val working = live.phase == LivePhase.Working && link == LiveLink.Online && !live.stopping
     var seconds by remember(live.since) { mutableLongStateOf((clock() - live.since) / 1_000) }
     LaunchedEffect(live.since, working, clock) {
         while (working) {
@@ -146,45 +165,54 @@ private fun LiveLine(
             delay(1_000 - elapsed.mod(1_000L))
         }
     }
-    val steps = live.done.isNotEmpty()
+    val steps = live.done.isNotEmpty() || live.job != null
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.bodyMedium
     val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
     val press = if (!steps) Modifier else Modifier.clickable(
         onClickLabel = if (live.open) "지금까지 한 일 접기" else "지금까지 한 일 보기", role = Role.Button, onClick = onToggleSteps,
     )
+    val name = SpanStyle(color = MaterialTheme.colorScheme.onSurface)
     Column {
-        Row(
-            press.padding(side, edge).heightIn(min = line).clearAndSetSemantics {
-                // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
-                contentDescription = listOfNotNull(
-                    if (working && live.doing != null) "지금 $text" else text,
-                    if (working && seconds >= 60) "${seconds / 60}분 지남" else null,
-                ).joinToString(", ")
-                if (steps) stateDescription = if (live.open) "펼침" else "접힘"
-                if (!working) liveRegion = LiveRegionMode.Polite
-            },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LiveMark(live.phase, link)
-            Box(Modifier.weight(1f, fill = false)) {
-                val label: @Composable (String) -> Unit = {
-                    // 지난 시간이 붙어 자리가 좁아져도 줄이 바뀌면 안 된다. 아래에 승인 카드가 있으면 버튼이 밀린다.
-                    Text(it, style = style, color = quiet, maxLines = if (still && working) 1 else 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f, fill = false).then(press).padding(side, edge).heightIn(min = line).clearAndSetSemantics {
+                    // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
+                    contentDescription = listOfNotNull(
+                        live.job?.let { "맡긴 일 $it" },
+                        if (working && live.doing != null) "지금 $text" else text,
+                        if (working && seconds >= 60) "${seconds / 60}분 지남" else null,
+                    ).joinToString(", ")
+                    if (steps) stateDescription = if (live.open) "펼침" else "접힘"
+                    if (!working && live.phase != LivePhase.Queued) liveRegion = LiveRegionMode.Polite
+                },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LiveMark(live.phase, link)
+                Box(Modifier.weight(1f, fill = false)) {
+                    val label: @Composable (String) -> Unit = {
+                        val words = buildAnnotatedString {
+                            live.job?.let { job -> withStyle(name) { append(job) }; append(" · ") }
+                            append(it)
+                        }
+                        // 지난 시간이 붙어 자리가 좁아져도 줄이 바뀌면 안 된다. 아래에 승인 카드가 있으면 버튼이 밀린다.
+                        Text(words, style = style, color = quiet, maxLines = if (still && working) 1 else 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (still) label(text) else Crossfade(text, animationSpec = tween(150), label = "step") { label(it) }
                 }
-                if (still) label(text) else Crossfade(text, animationSpec = tween(150), label = "step") { label(it) }
+                if (working && seconds >= SHOW_ELAPSED_AFTER) Text(elapsedText(seconds), style = style.tabular(), color = quiet)
+                if (steps) {
+                    val turned by animateFloatAsState(if (live.open) 180f else 0f, tween(150), label = "chevron")
+                    Icon(
+                        painterResource(R.drawable.ic_chevron_down), null,
+                        Modifier.size(16.dp).graphicsLayer { rotationZ = turned }, tint = quiet,
+                    )
+                }
             }
-            if (working && seconds >= SHOW_ELAPSED_AFTER) Text(elapsedText(seconds), style = style.tabular(), color = quiet)
-            if (steps) {
-                val turned by animateFloatAsState(if (live.open) 180f else 0f, tween(150), label = "chevron")
-                Icon(
-                    painterResource(R.drawable.ic_chevron_down), null,
-                    Modifier.size(16.dp).graphicsLayer { rotationZ = turned }, tint = quiet,
-                )
-            }
+            if (onStop != null) StopButton("${live.job ?: "답"} 멈추기", onStop)
         }
-        AnimatedVisibility(steps && live.open, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
+        AnimatedVisibility(live.done.isNotEmpty() && live.open, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
             Column(Modifier.padding(start = side, end = side, bottom = edge)) {
                 live.done.forEach { step ->
                     Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -197,6 +225,21 @@ private fun LiveLine(
     }
 }
 
+/** 누르면 바로 멈춘다. 글이 나오는 동안에는 무엇의 단추인지 알 수 있게 [label] 을 함께 보인다. */
+@Composable
+private fun StopButton(description: String, onStop: () -> Unit, modifier: Modifier = Modifier, label: String? = null) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onStop)
+            .clearAndSetSemantics { contentDescription = description }
+            .heightIn(min = 40.dp).widthIn(min = 40.dp).padding(horizontal = if (label == null) 0.dp else 10.dp),
+        Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_stop), null, Modifier.size(20.dp), tint = quiet)
+        label?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = quiet) }
+    }
+}
+
 private val MARK_WIDTH = 22.dp
 
 @Composable
@@ -206,6 +249,7 @@ private fun LiveMark(phase: LivePhase, link: LiveLink) {
     when {
         phase == LivePhase.Stopped -> Icon(painterResource(R.drawable.ic_stop), null, Modifier.size(15.dp), tint = quiet)
         link != LiveLink.Online -> Dot(6, if (link == LiveLink.Lost) MaterialTheme.colorScheme.error else extras.warning)
+        phase == LivePhase.Queued -> Icon(painterResource(R.drawable.ic_clock), null, Modifier.size(15.dp), tint = quiet)
         phase == LivePhase.Approval -> Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(15.dp), tint = quiet)
         else -> WorkingDots(quiet)
     }

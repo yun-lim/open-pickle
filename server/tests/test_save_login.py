@@ -32,6 +32,7 @@ from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  #
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import KEY, Browser, add_login, login_steps, make_reader, shop  # noqa: F401
 from .test_runtime import wait_for_task
+from .test_stop import stop
 from .test_vault import URL as ITEMS
 from .test_vault import add, inject, restarted_vault
 
@@ -39,7 +40,7 @@ needs_chromium = pytest.mark.skipif(
     os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1", reason="OPEN_PICKLE_TEST_CHROMIUM=1 이 필요하다"
 )
 CARDS = "/api/v1/vault/logins"
-APP = f"/ws/chat?token={TOKEN}&cards=login"
+APP = {"url": f"/ws/chat?token={TOKEN}", "headers": {"X-App-Cards": "login"}}
 USER_ID, PASSWORD, NEW = "lee-user", "Pa55-처음 것", "Pa55-바꾼 것"
 FORM = '<form action="/login" method="post"><input name="id" aria-label="아이디">' \
     '<input name="pw" type="password" aria-label="비밀번호"><button>로그인</button></form>'
@@ -621,7 +622,7 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
     )
     reader = client.app.state.runtime.browser_reader
     reader._resolver, reader._connect = public_resolver, connect_public_to_local
-    with client.websocket_connect(APP) as ws:
+    with client.websocket_connect(**APP) as ws:
         accepted = chat(client, "시험 가게 주문 내역 보여 줘")
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert (card["task_id"], card["conversation_id"]) == (
@@ -677,6 +678,33 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
     assert seen.count("POST /login") == 1 and client.get("/api/v1/approvals").json()["items"] == []
 
 
+@needs_chromium
+def test_stopping_the_answer_closes_the_card_and_writes_nothing(deepseek, shop):  # noqa: F811
+    url, seen = shop
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            tool_reply("browser_ask_login", json.dumps({"steps": STEPS}, ensure_ascii=False)),
+        ],
+        vault_key=KEY,
+    )
+    runtime = client.app.state.runtime
+    runtime.browser_reader._resolver = public_resolver
+    runtime.browser_reader._connect = connect_public_to_local
+    with client.websocket_connect(**APP) as ws:
+        task_id = chat(client, "시험 가게 주문 내역 보여 줘")["task_id"]
+        card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        assert stop(client, task_id)["status"] == "canceled"
+        assert receive_until(ws, "vault.login.updated")[-1]["data"]["login"]["status"] == "canceled"
+    login = {"username": USER_ID, "password": PASSWORD, "log_in": True}
+    assert client.get(CARDS).json() == {"items": []}
+    assert client.post(f"{CARDS}/{card['id']}/save", json=login).status_code == 410
+    assert client.get(ITEMS).json()["items"] == [] and "POST /login" not in seen
+    (session,) = runtime.browser_sessions._sessions.values()
+    written = "['id', 'pw'].map(name => document.querySelector(`[name=${name}]`).value).join('')"
+    assert client.portal.call(session.page.evaluate, written) == ""
+
+
 def test_the_card_is_not_offered_without_a_vault(make_client):
     without, tools = (make_client(**options).app.state.runtime.tools for options in ({}, {"vault_key": KEY}))
     for name in ("browser_ask_login", "vault_ask_login"):
@@ -689,7 +717,7 @@ def test_a_short_word_brings_the_card_with_an_empty_site(deepseek):  # noqa: F81
     client, sent = deepseek(
         [tool_reply("vault_ask_login", "{}"), text_reply("github.com 로그인을 저장했습니다")], vault_key=KEY
     )
-    with client.websocket_connect(APP) as ws:
+    with client.websocket_connect(**APP) as ws:
         task_id = chat(client, "볼트 열어")["task_id"]
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert card["site"] is None and card["host"] is None
@@ -710,7 +738,7 @@ def test_the_app_that_connected_last_decides_whether_the_card_is_shown(deepseek)
     client, sent = deepseek(
         [tool_reply("vault_ask_login", "{}"), text_reply("앱의 볼트에서 추가해 주세요")], vault_key=KEY
     )
-    with client.websocket_connect(APP):
+    with client.websocket_connect(**APP):
         pass
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         wait_for_task(client, chat(client, "볼트 열어")["task_id"], "completed")

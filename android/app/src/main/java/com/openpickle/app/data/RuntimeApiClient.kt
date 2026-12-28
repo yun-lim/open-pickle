@@ -234,7 +234,13 @@ class RuntimeApiClient(
         val result: String? = null,
         val error: String? = null,
         @SerialName("approval_id") val approvalId: String? = null,
+        /** 지금까지 한 일과 지금 하는 일(마지막). 하고 있는 태스크를 조회할 때만 온다. */
+        val steps: List<String> = emptyList(),
+        @SerialName("created_at") val createdAt: String = "",
     )
+
+    @Serializable
+    data class TaskList(val items: List<TaskDto> = emptyList())
 
     @Serializable
     data class ApprovalDto(
@@ -477,6 +483,14 @@ class RuntimeApiClient(
     suspend fun getTask(taskId: String): TaskDto =
         json.decodeFromString(execute(authed("/api/v1/tasks/$taskId").get().build()))
 
+    /** 아직 끝나지 않은 태스크 모두. */
+    suspend fun listUnfinishedTasks(): TaskList =
+        json.decodeFromString(execute(authed("/api/v1/tasks?unfinished=true").get().build()))
+
+    /** 답이나 맡긴 일을 멈춘다. 이미 끝났으면 끝난 그대로 오므로 다시 불러도 된다. */
+    suspend fun cancelTask(taskId: String): TaskDto =
+        json.decodeFromString(execute(authed("/api/v1/tasks/$taskId/cancel").post(ByteArray(0).toRequestBody()).build()))
+
     suspend fun listPendingApprovals(): ApprovalList =
         json.decodeFromString(execute(authed("/api/v1/approvals?status=pending").get().build()))
 
@@ -543,9 +557,10 @@ class RuntimeApiClient(
     /** One socket session; callers that need recovery collect [chatConnection] instead. */
     private fun chatEvents(): Flow<WsEvent> = callbackFlow {
         val request = try {
-            // 이 앱이 그릴 수 있는 카드를 알린다. 서버는 알리지 않은 앱에 그 카드를 띄우지 않는다.
-            Request.Builder().url(wsUrl("/ws/chat?cards=login"))
+            Request.Builder().url(wsUrl("/ws/chat"))
                 .header("Authorization", "Bearer $apiToken")
+                // 이 앱이 그릴 수 있는 카드. 서버는 알리지 않은 앱에 그 카드를 띄우지 않는다.
+                .header("X-App-Cards", "login")
                 .build()
         } catch (_: IllegalArgumentException) {
             close(ChatReconnectStopped())
