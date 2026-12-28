@@ -385,6 +385,37 @@ def rev():
     at_answer("알림 20개가 한꺼번에 와도 묶음을 누르면 가장 최근 답이 보인다", names[-1], dict(clicked=c, count=len(before), shed=len(shed), after=mine())); leave(); wipe_all()
 
 
+def swipes():
+    """하나씩 밀어서 지운다. 앞의 시험은 14·15 에서 밀기가 먹지 않아 다시 본다."""
+    fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+    for order in ("new", "old"):
+        names = pile("p" + order, 3); left = names[::-1] if order == "new" else list(names); ok = True
+        while left:
+            x, gone = left[0], False
+            for ms in ("90", "160", "300", "600"):
+                open_shade("cmd"); r = expand([x] + left[1:]) if len(left) > 1 else row(x, 8)
+                if r is None: leave(); continue
+                y = (r[1][1] + r[1][3]) // 2; sh("input", "swipe", str(r[1][0] + 60), str(y), str(r[1][2] - 5), str(y), ms); time.sleep(2); now = mine(); gone = not any(n[1] == x for n in now); shot(f"swipe-{x}-{ms}"); leave()
+                if gone: break
+            print("SWIPE", order, x, "ms", ms, "지워짐", gone, now, flush=True); left.pop(0)
+            if not gone: ok = False; break
+        log(f"[{API}] {'최근' if order == 'new' else '오래된'} 것부터 하나씩 밀어 다 지우면 빈 묶음이 남지 않는다", ok and mine() == [], mine()); wipe_all()
+
+
+def cool():
+    """알림이 잇달아 올 때 소리가 나는지. 묶음을 더한 앱과 더하기 전 앱을 같은 간격으로 견준다."""
+    build = os.environ.get("BUILD"); api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home()
+    for gap, n in ((3, 5), (15, 4), (40, 3)):
+        time.sleep(75); names = [f"q{gap}-{i}" for i in range(1, n + 1)]; ids = [schedule(x) for x in names]; clear_log(); start = time.time()
+        for k, i in enumerate(ids):
+            while time.time() < start + k * gap: time.sleep(.05)
+            run_schedule(i)
+        wait_note(names[-1]); time.sleep(5); lines = [l for l in events().splitlines() if "notification_alert:" in l and PKG in l]; child = [l for l in lines if "|2002|" in l]
+        shown = [(l[6:18], l.split("|")[3], l.split("notification_alert:")[1].rsplit("]", 1)[0].split(",")[1:]) for l in lines]
+        print(f"COOL [{API}] {build} {gap}초마다 {n}개: 소리 {sum(l.split(',')[2] == '1' for l in child)}번 / {len(child)}개", shown, flush=True)
+        wipe_all()
+
+
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)
