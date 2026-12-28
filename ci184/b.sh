@@ -21,14 +21,14 @@ chat; sudo $oci/backup.sh | tail -1; dump=$(sudo sh -c "ls $bdir/*.dump"); M=$(c
 sudo sh -c "head -c \$((\$(stat -c %s $dump) * 2 / 3)) $dump > /root/cut.dump"
 res "백업의 대화 $M, 지금 대화 $N"
 state() { local a; a=$(docker ps -aq --filter label=com.docker.compose.project=open-pickle-prod --filter label=com.docker.compose.service=api); echo "api 실행 $(docker inspect -f '{{.State.Running}}' $a), health $(health), 대화 $(count), DB $(dbs)"; }
-repair() {
+repair() { sudo rm -f /tmp/hit
   local d; d=$(dbs)
   if [[ ",$d," != *,openpickle,* ]]; then psql_ -d postgres -c "ALTER DATABASE \"$(tr , '\n' <<<"$d" | grep before_restore | head -1)\" RENAME TO openpickle"; fi
   for x in $(dbs | tr , '\n' | grep -v '^openpickle$'); do psql_ -d postgres -c "DROP DATABASE \"$x\" WITH (FORCE)"; done
   (cd $oci && sudo docker compose start api >/dev/null 2>&1); health >/dev/null
 }
 one() { # 이름, 스크립트, FAIL_ON, HOW, 신호, 파일
-  rm -f /tmp/hit /tmp/pid
+  sudo rm -f /tmp/hit /tmp/pid; N=$(count)
   sudo setsid env PATH=/tmp/fake:$PATH FAIL_ON="$3" HOW="$4" bash -c 'echo $$ > /tmp/pid; exec "$@"' _ $oci/$2 --apply --yes "${6:-$dump}" >/tmp/out.txt 2>&1 &
   local p=$!
   if [ -n "$5" ]; then for _ in $(seq 300); do [ -e /tmp/hit ] && break; sleep 0.1; done; sleep ${WAIT:-2}; sudo kill -$5 -- -$(cat /tmp/pid); fi

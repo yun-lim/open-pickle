@@ -8,7 +8,10 @@ for gb in 300 1200; do
   docker volume create --driver local --opt type=ext4 --opt device=$loop --label com.docker.compose.project=open-pickle-prod --label com.docker.compose.volume=pgdata open-pickle-prod_pgdata >/dev/null
   sudo $oci/install.sh 2>&1 | tail -2
   psql_ -d openpickle -c "CREATE TABLE blob(b bytea); ALTER TABLE blob ALTER b SET STORAGE EXTERNAL; INSERT INTO blob SELECT (SELECT string_agg(sha256((g*100000+i)::text::bytea), ''::bytea) FROM generate_series(1,32768) i) FROM generate_series(1,$gb) g"
+  # 오래 조용하던 DB 처럼 WAL 을 줄여 둔다. 설정은 되돌린다.
+  psql_ -d postgres -c "ALTER SYSTEM SET max_wal_size='96MB'" -c "SELECT pg_reload_conf()" >/dev/null; sleep 1
   for _ in $(seq 12); do psql_ -d openpickle -c "SELECT pg_switch_wal()" -c "UPDATE blob SET b=b WHERE false" -c CHECKPOINT >/dev/null; done
+  psql_ -d postgres -c "ALTER SYSTEM RESET max_wal_size" -c "SELECT pg_reload_conf()" >/dev/null
   sudo $oci/backup.sh | tail -2
   size=$(psql_ -d postgres -c "SELECT pg_database_size('openpickle')"); wal=$(psql_ -d postgres -c "SELECT sum(size) FROM pg_ls_waldir()")
   avail() { df --output=avail -B1 /mnt/pg | tail -1; }
@@ -20,6 +23,6 @@ for gb in 300 1200; do
   tail -6 /tmp/r.txt
   pg=$(docker ps -aq --filter label=com.docker.compose.service=postgres)
   res "검증 종료 $rc, 가장 적었던 자리 $(mb $(sort -n /tmp/avail.txt | head -1)), postgres 재시작 $(docker inspect -f '{{.RestartCount}}' $pg)"
-  docker logs --since $since $pg 2>&1 | grep -E 'PANIC|No space|terminated|recovery|shut' | sort | uniq -c | sort -rn | head -8
-  sleep 5; res "그 뒤: health $(health), 대화 $(count), DB $(dbs), 자리 $(mb $(avail)), postgres $(docker inspect -f '{{.State.Status}}' $pg)"
+  docker logs --since $since $pg 2>&1 | grep -E 'PANIC|No space|terminated|recovery|shut|FATAL' | sort | uniq -c | sort -rn | head -8
+  sleep 60; res "그 뒤: health $(health), 대화 $(count), DB $(dbs), 자리 $(mb $(avail)), postgres $(docker inspect -f '{{.State.Status}}' $pg)"
 done

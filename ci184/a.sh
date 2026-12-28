@@ -33,7 +33,7 @@ sudo cat /var/log/open-pickle-backup.log
 sudo test -e "$bdir/$good" && res "① 옛 백업이 남음" || res "① 옛 백업이 지워짐. 남은 것: $(sudo ls -s $bdir | tail -n +2 | tr '\n' ' ')"
 
 echo "=== ① 읽히지만 복원되지 않는 백업"
-chat; sudo rm -f $bdir/*; sudo $oci/backup.sh >/dev/null; good=$(sudo ls $bdir | head -1); sudo touch -d '10 days ago' "$bdir/$good"
+chat; sudo sh -c "rm -f $bdir/*"; sudo $oci/backup.sh >/dev/null; good=$(sudo ls $bdir | head -1); sudo touch -d '10 days ago' "$bdir/$good"
 psql_ -d openpickle <<'S'
 CREATE TABLE cfg(v text); INSERT INTO cfg VALUES ('x'); CREATE TABLE t(a text); INSERT INTO t VALUES ('a');
 CREATE FUNCTION f(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT v FROM cfg LIMIT 1'; CREATE INDEX ON t(f(a));
@@ -44,11 +44,11 @@ sudo test -e "$bdir/$good" && res "① 복원 검증이 실패한 날 옛 백업
 psql_ -d openpickle -c 'DROP TABLE t; DROP FUNCTION f; DROP TABLE cfg'
 
 echo "=== ① 시각이 앞서 있는 백업"
-sudo rm -f $bdir/*; sudo $oci/backup.sh >/dev/null; f=$(sudo ls $bdir | head -1); sudo mv $bdir/$f $bdir/openpickle-20300101T000000Z.dump; sudo touch -d '3 days' $bdir/openpickle-20300101T000000Z.dump; sleep 1
+sudo sh -c "rm -f $bdir/*"; sudo $oci/backup.sh >/dev/null; f=$(sudo ls $bdir | head -1); sudo mv $bdir/$f $bdir/openpickle-20300101T000000Z.dump; sudo touch -d '3 days' $bdir/openpickle-20300101T000000Z.dump; sleep 1
 sudo truncate -s 0 /var/log/open-pickle-backup.log; cronline; res "① 앞선 시각의 백업이 있을 때: 종료 코드 $?, 만든 것 $(sudo grep -o '저장 완료: [^ ]*' /var/log/open-pickle-backup.log), $(sudo grep '검증 대상' /var/log/open-pickle-backup.log)"
 
 echo "=== ④ DB 가 준 글"
-sudo rm -f $bdir/* /tmp/pwned*; sudo $oci/backup.sh > /dev/null
+sudo sh -c "rm -f $bdir/* /tmp/pwned*"; sudo $oci/backup.sh > /dev/null
 pg=$(docker ps -q --filter label=com.docker.compose.service=postgres)
 docker exec "$pg" sh -c 'mv /usr/bin/psql /usr/bin/psql.real'
 for evil in 'a[$(touch /tmp/pwned1)]' '$(touch /tmp/pwned2)' '5\n6' '08' '99999999999999999999999999'; do
@@ -62,7 +62,7 @@ docker exec "$pg" sh -c 'mv -f /usr/bin/psql.real /usr/bin/psql'
 echo "=== ⑤ 겹쳐 돌기"
 psql_ -d openpickle -c "CREATE TABLE blob(b bytea); ALTER TABLE blob ALTER b SET STORAGE EXTERNAL; INSERT INTO blob SELECT (SELECT string_agg(sha256((g*100000+i)::text::bytea), ''::bytea) FROM generate_series(1,3000) i) FROM generate_series(1,1500) g"
 for round in 1 2 3 4 5 6; do
-  sudo rm -f $bdir/*; sudo truncate -s 0 /var/log/open-pickle-backup.log
+  sudo sh -c "rm -f $bdir/*"; sudo truncate -s 0 /var/log/open-pickle-backup.log
   (for i in $(seq 40); do psql_ -d openpickle -c "INSERT INTO blob VALUES (sha256('$round$i'))" -c "UPDATE messages SET created_at = created_at" >/dev/null 2>&1; done) &
   while [ "$(date +%N | cut -c1)" != 1 ]; do sleep 0.02; done
   cronline & p1=$!; cronline & p2=$!; wait $p1; c1=$?; wait $p2; c2=$?; wait
@@ -71,5 +71,5 @@ for round in 1 2 3 4 5 6; do
   [ $round = 1 ] && sudo cat /var/log/open-pickle-backup.log
 done
 echo "=== 겹친 이름표"
-sudo rm -f $bdir/*; docker create --label com.docker.compose.project=open-pickle-prod --label com.docker.compose.service=postgres --label com.docker.compose.oneoff=False redis:7-alpine >/dev/null
+sudo sh -c "rm -f $bdir/*"; docker create --label com.docker.compose.project=open-pickle-prod --label com.docker.compose.service=postgres --label com.docker.compose.oneoff=False redis:7-alpine >/dev/null
 sudo $oci/backup.sh > /tmp/e1 2>&1; res "이름표가 같은 멈춘 컨테이너가 더 있으면 backup 종료 코드 $?: $(tail -1 /tmp/e1)"
