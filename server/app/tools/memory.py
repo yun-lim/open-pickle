@@ -195,7 +195,7 @@ FORGET = re.compile(
     r"(?:(?:말|얘기|이야기)[^\s.?!,]*(?: [거건것]\S*)?|(?<!\S)[그이요][거건것]\S*) ?(?:지워(?!졌|진)|빼 ?[줘주])|"
     r"안 (?:적어|남겨|외워|기억해|저장해)[^\s.?!,]*(?: [^\s.?!,]+)??도 ?(?:돼|되|괜찮)(?!\S*\?)|"
     r"(?:기억|저장|메모|기록|적(?=[지을어으])|남[기길겨긴]|외[우울워])[^\s.?!,]*(?: [^\s.?!,]+){0,2}? ?"
-    r"(?:(?<!지우)지(?:는|도)? ?(?:마|말|않아도)|말아|빼 ?[줘주]|지워(?!졌|진)|안 \S+으면 ?[좋해한]|"
+    r"(?:(?<!지우)(?<!잊)(?<!먹)(?<!버리)(?<!놓치)지(?:는|도)? ?(?:마|말|않아도)|말아|빼 ?[줘주]|지워(?!졌|진)|안 \S+으면 ?[좋해한]|"
     r"(?:필요\S* ?없|면 안 ?[돼되]|안 [^\s.?!,]*(?: [^\s.?!,]+)??도 ?(?:돼|되|괜찮))(?!\S*\?))"
 )
 ASKED_TO_KEEP = r"기억|잊지|외워|외우|저장|메모|적어"
@@ -658,6 +658,8 @@ def build_memory_tools(
         message = await store.get_message(message_id) if message_id else None
         if message is None:
             return
+        if FORGET.search(fact):
+            raise ToolError(ASKED_TO_FORGET)
         messages, _ = await store.list_messages(message.conversation_id, RECENT_SAID)
         before = [m.text for m in messages if m.role == "user" and m.id != message.id]
         said, earlier, prompt = message.text, "\n".join(before), TRUE_PROMPT

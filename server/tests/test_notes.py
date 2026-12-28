@@ -649,6 +649,28 @@ def test_what_the_user_asked_to_forget_is_not_looked_at_again(deepseek, asked, t
     assert len(sent) == 3 and PILLS not in str(sent[1:]), "그 뒤에 한 말은 다시 본다"
 
 
+@pytest.mark.asks
+@pytest.mark.parametrize(("verdict", "left"), [("아님", False), ("맞음", True)])
+def test_what_was_said_next_is_shown_when_asking_about_a_fact(deepseek, verdict, left):  # noqa: F811
+    """어떤 말투로 남기지 말라고 해도 알아듣게, 낱말로 가리지 않고 모델에게 함께 보인다."""
+    fact = "사용자는 우울증 약을 먹는다"
+    client, sent = deepseek([facts({"quote": "우울증 약 먹는데", "fact": fact}), text_reply(verdict)])
+    say(client, (PILLS, "힘드시겠어요"), ("너만 알고 있어 줘", "네"))
+    tidy(client)
+    assert memories(client) == ([fact] if left else [])
+    asked = sent[1]["messages"][1]["content"]
+    assert asked == f"[말] {PILLS}\n[그 뒤에 한 말] 너만 알고 있어 줘\n[사실] {fact}"
+
+
+def test_the_request_to_forget_is_not_picked(deepseek):  # noqa: F811
+    asked = "이건 적어 두지 마"
+    fact = "사용자는 우울증 약을 먹는다는 말을 기억에 남기지 말라고 했다"
+    client, _ = deepseek([facts({"quote": asked, "fact": fact})])
+    say(client, (PILLS, "힘드시겠어요"), (asked, "네"))
+    tidy(client)
+    assert memories(client) == []
+
+
 @pytest.mark.parametrize("asked", STILL_KEEP)
 def test_asking_about_a_memory_is_not_asking_to_forget(deepseek, asked):  # noqa: F811
     pills = {"quote": "우울증 약 먹는데", "fact": "사용자는 우울증 약을 먹는다"}
