@@ -140,6 +140,7 @@ from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
+from .quick import is_quick
 from .resume import (
     RUN_STARTED,
     SCHEDULE_STARTED,
@@ -1030,6 +1031,7 @@ async def _run_chat(
         overheard = overheard or any(file.kind != "image" for file in files)
         if overheard or (earlier and earlier.read_untrusted):
             pictures = None
+        in_chat = turn is not None and earlier is None
         await run_agent(
             rt.router,
             registry,
@@ -1053,6 +1055,7 @@ async def _run_chat(
             asks_file=asks_as_file(order),
             on_more=on_more if turn is not None else None,
             resumed=earlier,
+            quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),
         )
         unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
@@ -1215,6 +1218,18 @@ async def _merge_chat(
 
 def new_images(files: list[FileRecord]) -> list[bytes]:
     return [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+
+
+async def _starts_quick(
+    rt: Runtime, history: History, message_id: str, text: str, files: list[FileRecord]
+) -> bool:
+    """생각하지 않고 답을 시작할 말인지. 답장이거나, 하던 답이나 사용자를 기다리는 카드가 있으면 짧아도 생각한다."""
+    if files or history.running or history.ended or not is_quick(text):
+        return False
+    message = await rt.store.get_message(message_id)
+    if message is None or message.reply_to_message_id or rt.handovers.waiting():
+        return False
+    return not await rt.store.list_approvals(s.ApprovalStatus.PENDING)
 
 
 async def _spoken(

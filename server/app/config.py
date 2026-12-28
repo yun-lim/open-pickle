@@ -73,14 +73,15 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = 60.0
     # 한 모델 서버에 한 번에 보내는 요청 수. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다. 0 이면 제한하지 않는다.
     model_max_concurrent: int = Field(default=1, ge=0)
-    # 답하기 전에 모델이 따로 생각하게 한다. 느려지고 토큰을 더 쓴다. 기억 고르기와 대화 정리에는 쓰지 않는다.
-    model_thinking: bool = False
+    # 답하기 전에 모델이 따로 생각하게 한다. 느려지고 토큰을 더 쓰지만 답이 낫다. 기억 고르기와 대화 정리에는 쓰지 않고,
+    # 채팅의 짧은 인사 같은 말(quick.py)은 끈 채 시작한다.
+    model_thinking: bool = True
 
     # --- 실행 상한 (메시지 하나를 처리하는 동안) ---
     # 70% 를 쓰면 더 찾지 않고 답을 마치게 한다. 토큰은 단계마다 다시 보내는 대화까지 더한 값이다.
     agent_max_steps: int = Field(default=12, ge=1)
     agent_max_seconds: float = Field(default=180.0, gt=0)
-    agent_max_tokens: int = Field(default=300_000, ge=1)
+    agent_max_tokens: int = Field(default=450_000, ge=1)
     agent_max_same_failures: int = Field(default=3, ge=1)
     # 뒤에서 하는 일 하나의 상한과, 함께 실행할 개수. 넘는 일은 순서를 기다린다.
     job_max_steps: int = Field(default=40, ge=1)
