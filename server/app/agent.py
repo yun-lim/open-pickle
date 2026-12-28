@@ -16,8 +16,6 @@ from .answer_check import (
     NOT_ON_THE_LIST,
     RECORD_SEARCHES,
     Doubts,
-    Files,
-    asks_as_file,
     find_doubts,
     is_ok,
     only_announces,
@@ -95,10 +93,6 @@ REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
 CREATE_IMAGE = "create_image"
-# 앞에서 만든 파일이 있었는지 알 수 있는 툴
-FILE_RECORDS = frozenset(
-    ("memory_search", "file_search", "read_file", "list_background_jobs", "my_record")
-)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -417,7 +411,7 @@ async def run_agent(
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
     wants_file: bool = False,
-    made_before: bool = False,
+    asks_file: bool = False,
     resumed: EarlierWork | None = None,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
@@ -426,8 +420,9 @@ async def run_agent(
     툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. pictures 는
     이번에 붙인 사진과 바로 앞의 그림의 id 이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 비운다. 외부 글을
     읽은 뒤에는 known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
-    answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. made_before 는 앞의 답에 붙은 파일이 있는지이다.
-    resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때, 끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
+    answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때,
+    끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다. asks_file 은 이번 말이 파일로 달라는 것인지이다. 그런데
+    만들지 않고 만들었다고 하면 거짓말로 본다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
     만들지 못했으면(wants_file) 그 전에 만들 기회를 준다. 그러다 멈추면 조사한 것으로 답하고, 만든 파일은 답과 함께 간다.
@@ -508,12 +503,6 @@ async def run_agent(
         return not changed.isdisjoint((CREATE_FILE, START_JOB, CREATE_IMAGE))
 
     def doubts_about(answer: str) -> Doubts:
-        files = Files(
-            made=made_file(),
-            made_before=made_before or not looked.isdisjoint(FILE_RECORDS),
-            mail=any(name.startswith("gmail_") for name in looked | changed),
-            asked=asks_as_file(asked),
-        )
         return find_doubts(
             answer,
             bool(changed),
@@ -521,7 +510,7 @@ async def run_agent(
             looked,
             unsure=unsure or running,
             is_notice=answer_is_notice,
-            files=files,
+            no_file=asks_file and not made_file(),
         )
 
     async def emit(part: str) -> None:
@@ -598,7 +587,8 @@ async def run_agent(
                     and not (tool.spec.name in finished and changes_something(tool, tool.risk))
                     and (wrap_up_from is None or not _only_looks(tool))
                 ]
-                acted = made_file() if must_make else bool(changed)
+                can_make = any(spec.name == CREATE_FILE for spec in offered)
+                acted = made_file() or not can_make if must_make else bool(changed)
                 must_act = bool(must_act_left) and not (acted or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
@@ -678,11 +668,12 @@ async def run_agent(
                         return answer
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
                     dropped = must_act_left is not None
-                    lied = bool(doubts.claim or doubts.file_claim)
+                    lied = doubts.claim or doubts.file_claim and can_make
                     if lied and draft is not None and in_time and not (dropped or unsure):
                         # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로, 그 답과 확인 요청을 빼고 다시 시킨다.
                         # 다시 보는 동안 부른 툴의 결과는 남긴다.
-                        must_act_left, must_make = MUST_ACT_STEPS, bool(doubts.file_claim)
+                        must_act_left = MUST_ACT_STEPS
+                        must_make = bool(doubts.file_claim) and can_make
                         del messages[before_draft : before_draft + 2]
                         for message in messages[before_draft:]:
                             if "tool_calls" in message:

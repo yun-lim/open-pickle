@@ -94,7 +94,7 @@ from .agent import (
     asks_for_file,
     run_agent,
 )
-from .answer_check import find_claim
+from .answer_check import asks_as_file, find_claim
 from .approvals import (
     ApprovalDenied,
     OutcomeUnknown,
@@ -828,7 +828,8 @@ async def _run_chat(
                 already_read.append(name)
             except Exception:
                 logger.exception("could not read %s", name)
-        wants_file = asks_for_file(text if job is None else job.instructions, history.messages)
+        order = text if job is None else job.instructions
+        wants_file = asks_for_file(order, history.messages)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):
@@ -878,7 +879,7 @@ async def _run_chat(
             answer_is_notice=answer_is_notice,
             already_read=already_read,
             wants_file=wants_file,
-            made_before=history.made_file,
+            asks_file=asks_as_file(order),
             resumed=earlier,
         )
         unfinished = failed_action(outcomes, rt.tools)
@@ -1092,8 +1093,6 @@ class History:
     ended: str = ""
     # messages 보다 앞선 대화의 요약. 시스템 프롬프트 뒤에 붙인다.
     summary: str = ""
-    # 비서가 만들어 붙인 파일이 있는지. 요약한 대화는 보지 못하므로 있었다고 본다.
-    made_file: bool = False
     # 바로 앞의 비서 답에 붙은, 만든 그림의 id
     last_pictures: list[str] = field(default_factory=list)
 
@@ -1122,8 +1121,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     messages = recent(messages, HISTORY_MAX_CHARS)
     result = History(known=KnownAddresses(rt.settings.trusted_pages))
     if notes.summary:
-        # 요약한 대화에 외부 글을 읽은 답이나 파일을 붙인 답이 있었을 수 있다.
-        result.read_untrusted = result.made_file = True
+        # 요약한 대화에 외부 글을 읽은 답이 있었을 수 있다.
+        result.read_untrusted = True
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
     last_answer = next((m for m in reversed(messages) if m.role == "assistant"), None)
     if last_answer is not None:
@@ -1187,7 +1186,6 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 pictures += [(history[-1], f.id) for f in message.attachments if f.kind == "image"]
             result.known.user_text += message.text + "\n"
         elif message.role == "assistant":
-            result.made_file |= bool(message.attachments)
             answer = without_receipt(message.text)
             if not answer:
                 continue
@@ -1327,7 +1325,9 @@ async def _request_approval(
 
 
 async def _notify(rt: Runtime, **notice: Any) -> None:
-    await _publish_notices(rt, await _save_notices(rt, **notice))
+    async with rt.store.atomic():
+        notices = await _save_notices(rt, **notice)
+    await _publish_notices(rt, notices)
 
 
 async def _save_notices(
@@ -1339,7 +1339,10 @@ async def _save_notices(
     payload: dict[str, Any],
     approval_id: str | None = None,
 ) -> list[s.OutboxNotification]:
-    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다."""
+    """기기 알림(outbox)을 등록된 기기마다, 없으면 broadcast 로 1건 적재한다.
+
+    어떤 기기에는 있고 어떤 기기에는 없는 때가 없도록 atomic() 안에서 부른다.
+    """
     return [
         await rt.store.add_outbox(
             device_id, kind=kind, title=title, body=body, approval_id=approval_id, payload=payload
