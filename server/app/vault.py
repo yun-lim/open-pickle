@@ -13,7 +13,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -37,6 +37,10 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
+INJECTED = "vault.injected"
+USES_LIMIT = 100
+# 아이디와 비밀번호처럼 이만큼 안에 이어서 넣은 칸은 한 번 쓴 것으로 본다.
+SAME_USE = timedelta(minutes=1)
 
 
 class VaultDisabled(Exception):
@@ -136,6 +140,31 @@ class Vault:
         self._require_cipher()
         return [record.public() for record in await self._store.list_vault_records()]
 
+    async def uses(self) -> list[s.VaultUse]:
+        """어느 항목을 언제 어느 사이트에 넣었는지. 넣기 직전에 남긴 기록이라 넣다가 실패한 것도 들어 있다."""
+        self._require_cipher()
+        labels = {record.id: record.label for record in await self._store.list_vault_records()}
+        uses: list[s.VaultUse] = []
+        for _, item_id, detail, at in await self._store.list_audit_since(
+            datetime.fromtimestamp(0, UTC), INJECTED
+        ):
+            host, name = detail["host"], detail["field"]
+            last = uses[-1] if uses else None
+            if last and (last.item_id, last.host) == (item_id, host) and at - last.used_at <= SAME_USE:
+                fields = list(dict.fromkeys([*last.fields, name]))
+                uses[-1] = last.model_copy(update={"fields": fields, "used_at": at})
+            else:
+                uses.append(
+                    s.VaultUse(
+                        item_id=item_id,
+                        label=labels.get(item_id),
+                        host=host,
+                        fields=[name],
+                        used_at=at,
+                    )
+                )
+        return uses[: -USES_LIMIT - 1 : -1]
+
     async def delete(self, item_id: str) -> bool:
         self._require_cipher()
         return await self._store.delete_vault_record(item_id)
@@ -175,7 +204,7 @@ class Vault:
         value = self._decrypt(record)[field]
         self._remember(field, value)
         await self._store.add_audit(
-            "system", "vault.injected", item_id, {"field": field, "host": host}
+            "system", INJECTED, item_id, {"field": field, "host": host}
         )
         failed = False
         try:
