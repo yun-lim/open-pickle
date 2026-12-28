@@ -14,7 +14,10 @@ internal data class ConnectorInfo(
     val account: String? = null,
     @SerialName("missing_scopes") val missingScopes: List<String> = emptyList(),
     @SerialName("connected_at") val connectedAt: String? = null,
-)
+) {
+    /** 드라이브를 더하기 전에 연결했다. 일정, 메일, 할 일은 그대로 된다. */
+    val onlyDriveMissing get() = missingScopes.isNotEmpty() && missingScopes.all { it.endsWith("/drive.readonly") }
+}
 
 @Serializable
 private data class ConnectorListPayload(val items: List<ConnectorInfo>)
@@ -101,5 +104,6 @@ internal fun scopeText(scope: String): String = when (val name = scope.substring
     "gmail.readonly" -> "메일 읽기"
     "gmail.compose" -> "메일 쓰기와 보내기"
     "tasks" -> "할 일 보기와 고치기"
+    "drive.readonly" -> "드라이브 파일 보기"
     else -> name
 }

@@ -53,20 +53,20 @@ OPEN_PICKLE_AGENT_MAX_STEPS=20
 OPEN_PICKLE_JOB_MAX_SECONDS=3600
 ```
 
-## Google 연결 (캘린더, Gmail, 할 일)
+## Google 연결 (캘린더, Gmail, 할 일, 드라이브)
 
-일정, 메일, 할 일을 다루려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.
+일정, 메일, 할 일을 다루고 드라이브의 파일을 읽으려면 본인의 Google 계정으로 OAuth 클라이언트를 만듭니다. 이 값은 저장소, 이슈, 채팅에 넣지 마세요.
 
 1. 캘린더를 쓰는 Google 계정으로 [개인용 모드 설정 페이지](https://console.cloud.google.com/auth/overview/personal)를 엽니다. 개인용 모드는 앱 심사가 필요 없고, 테스트 모드처럼 7일마다 연결이 끊기지 않습니다.
 2. 유형은 **웹 애플리케이션**, 승인된 리디렉션 URI 는 `https://<서버이름>.<tailnet>.ts.net:8443/api/v1/connectors/google/callback` 으로 합니다. `.env` 의 `OPEN_PICKLE_PUBLIC_BASE_URL` 도 같은 주소여야 합니다.
-3. 같은 프로젝트에서 [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com)를 켭니다.
+3. 같은 프로젝트에서 [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com), [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com)를 켭니다.
 4. `sudo nano deploy/oci/.env` 로 두 값을 넣고 `install.sh` 를 다시 실행합니다.
 
    ```bash
    OPEN_PICKLE_GOOGLE_CLIENT_ID=<클라이언트 ID>
    OPEN_PICKLE_GOOGLE_CLIENT_SECRET=<보안 비밀번호>
    ```
-5. 앱에서 "구글 연결해 줘"라고 하고, 나온 링크를 Tailscale 이 켜진 기기에서 엽니다. 동의 화면에서는 모든 항목에 체크합니다. 예전에 캘린더만 연결했다면 캘린더는 그대로 되고, 메일과 할 일을 쓰려면 한 번 더 연결합니다.
+5. 앱에서 "구글 연결해 줘"라고 하고, 나온 링크를 Tailscale 이 켜진 기기에서 엽니다. 동의 화면에서는 모든 항목에 체크합니다. 예전에 연결했다면 그때 허락한 것은 그대로 되고, 드라이브처럼 나중에 더한 것을 쓰려면 한 번 더 연결합니다.
 
 ## 그림 만들기
 
