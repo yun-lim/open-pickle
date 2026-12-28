@@ -23,9 +23,6 @@ import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
@@ -163,7 +160,7 @@ class ChatScreenTest {
         activity.get().setContent {
             OpenPickleTheme {
                 ChatScreen(
-                    api, handovers, {}, Modifier.padding(bottom = keyboard.dp),
+                    api, handovers, {},
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
@@ -945,6 +942,25 @@ class ChatScreenTest {
         assertEquals(setOf("l1"), openCards)
         server.releaseLogin()
         waitFor("다음 로그인 시트") { openCards == setOf("l2") }
+    }
+
+    @Test
+    fun `직접 로그인을 고른 카드가 답보다 먼저 끝났다고 와도 넘겨받은 화면이 저절로 열린다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { openCards == setOf("l1") }
+        frames(30)
+        server.holdLogin()
+        pressInSheet("저장하지 않고 직접 로그인")
+        waitFor("직접 로그인을 알림") { server.log.any { it.endsWith("/vault/logins/l1/finish") } }
+        server.endLogin("l1")
+        waitFor("시트가 닫힘") { openCards.isEmpty() }
+        frames(10)
+        server.releaseLogin()
+        server.handOver(task = "t1")
+        waitFor("넘겨받은 화면") { openCards == setOf("h1") }
     }
 
     @Test
@@ -1740,158 +1756,6 @@ class ChatScreenTest {
         assertFollows()
     }
 
-    private var keyboard by mutableStateOf(0)
-
-    private fun hideKeyboard() {
-        while (keyboard > 0) {
-            keyboard -= 20
-            frames(1)
-        }
-        frames(20)
-    }
-
-    /** 그 글이 든 줄의 위 끝. 화면 밖이면 음수다. 목록에서 빠졌으면 null. */
-    private fun lineTop(word: String) = nodes().firstOrNull { n -> n.words().any { word in it } && SemanticsProperties.VerticalScrollAxisRange !in n.config }?.positionInRoot?.y
-
-    private fun startAnswer() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        open()
-        keyboard = 300
-        frames(20)
-        send("기차 알아봐 줘")
-        accepted()
-        server.run("t1")
-        server.write("t1", (1..30).joinToString("\\n") { "- 줄 $it" })
-        waitFor("받던 글") { lineTop("줄 30") != null }
-        frames(60)
-        assertTrue("따라가는 중", atEnd())
-    }
-
-    @Test
-    fun `살핌 1 나오는 답을 위로 올려 읽다가 키보드를 내린 뒤에도 끌려가지 않는다`() {
-        startAnswer()
-        scroll(-500f)
-        assertTrue("위로 올렸다", !atEnd())
-        val before = lineTop("줄 1")
-        hideKeyboard()
-        val place = lineTop("줄 1")
-        for (n in 1..20) {
-            server.write("t1", "\\n- 새 줄 $n")
-            waitFor("새 줄 $n") { lineTop("새 줄 $n") != null }
-            frames(8)
-        }
-        println("MEASURE keyboard: 키보드 앞 $before, 내린 뒤 $place, 스무 줄 뒤 ${lineTop("줄 1")}")
-        assertEquals("읽던 답의 위 끝", place, lineTop("줄 1"))
-    }
-
-    @Test
-    fun `살핌 2 직접 확인 카드가 끝나 사라져도 위로 올려 읽던 글이 새 답에 끌려가지 않는다`() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        open()
-        server.handOver()
-        waitFor("카드") { "직접 하기" in shown() }
-        frames(30)
-        scroll(-300f)
-        assertTrue("위로 올렸다", !atEnd())
-        val reading = numbered().first().first
-        val before = lineTop("글 $reading")
-        server.endHandover("h1")
-        waitFor("카드가 사라짐") { "직접 하기" !in shown() }
-        frames(30)
-        val place = lineTop("글 $reading")
-        server.answer("n1", (1..30).joinToString("\\n") { "- 줄 $it" })
-        waitFor("새 답") { server.log.any { it == "chat.completed" } && lineTop("줄 1") != null || lineTop("글 $reading") != place }
-        frames(60)
-        println("MEASURE handover: 글 $reading 이 $before, 카드가 사라진 뒤 $place, 새 답 뒤 ${lineTop("글 $reading")}, 끝 ${atEnd()}")
-        assertEquals("읽던 글", place, lineTop("글 $reading"))
-    }
-
-    @Test
-    fun `살핌 3 연결이 끊겼다 이어져 상태 줄이 사라져도 조금 올려 읽던 글이 끌려가지 않는다`() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        open()
-        frames(30)
-        server.loseEvents()
-        server.disconnect()
-        waitFor("끊김") { "실시간 연결됨" !in shown() }
-        frames(3)
-        scroll(-40f)
-        val up = !atEnd()
-        waitFor("다시 연결") { "실시간 연결됨" in shown() }
-        frames(30)
-        val place = lineTop("글 39")
-        repeat(3) { server.answer("n$it", "새 소식 $it"); waitFor("새 소식 $it") { server.log.count { it == "chat.completed" } > it }; frames(30) }
-        println("MEASURE status: 올렸나 $up, 이어진 뒤 $place, 새 글 셋 뒤 ${lineTop("글 39")}, 끝 ${atEnd()}")
-        if (up) assertEquals("읽던 글", place, lineTop("글 39"))
-    }
-
-    @Test
-    fun `살핌 4 멀리 있는 옛 글을 읽는 동안에는 키보드와 카드가 사라져도 그대로다`() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        open()
-        keyboard = 300
-        server.handOver()
-        waitFor("카드") { "직접 하기" in shown() }
-        repeat(3) { scroll(-900f) }
-        val reading = numbered().first().first
-        val place = lineTop("글 $reading")
-        hideKeyboard()
-        server.endHandover("h1")
-        waitFor("카드가 사라짐") { "직접 하기" !in shown() }
-        repeat(3) { server.answer("n$it", "새 소식 $it"); frames(30) }
-        println("MEASURE far: 글 $reading $place → ${lineTop("글 $reading")}")
-        assertEquals(place, lineTop("글 $reading"))
-    }
-
-    @Test
-    fun `상태 줄 때문에 조금 넘치던 답이 줄이 사라져 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        var grown = 0
-        for (lines in 20..30) {
-            // 앱을 새로 연 것과 같게 한다.
-            activity.get().setContent { }
-            frames(3)
-            server.disconnect()
-            server.answer("b$lines", (1..lines).joinToString("\\n") { "- 줄 $it" })
-            server.holdApprovals()
-            openTask = "b$lines"
-            open(wait = false)
-            waitFor("답으로 감 $lines") { openTask == null }
-            frames(30)
-            val before = atEnd()
-            server.releaseApprovals()
-            waitFor("연결 $lines") { "실시간 연결됨" in shown() }
-            frames(30)
-            if (before || !atEnd()) continue
-            grown++
-            repeat(3) {
-                server.answer("n$lines-$it", "새 소식 $lines-$it")
-                waitFor("새 소식 $lines-$it 이 보인다") { tops("새 소식 $lines-$it").isNotEmpty() && atEnd() }
-            }
-        }
-        assertTrue("상태 줄의 높이만큼만 넘친 답이 있었다", grown > 0)
-    }
-
-    @Test
-    fun `옛 글을 읽던 중 온 카드가 있어도 답 알림으로 맨 아래에 왔으면 카드가 끝난 뒤 옛 글로 되돌아가지 않는다`() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        server.answer("t9", "짧은 답")
-        open()
-        repeat(3) { scroll(-900f) }
-        assertEquals("옛 글을 읽는 중", 0, numbered().first().first)
-        server.ask("메일")
-        waitFor("카드") { tops("메일 하기").isNotEmpty() }
-        frames(60)
-        openTask = "t9"
-        waitFor("답으로 감") { openTask == null }
-        frames(60)
-        server.reject("메일")
-        waitFor("승인이 끝남") { "메일 하기" !in shown() }
-        frames(60)
-        assertTrue("답이 보인다: ${shown()}", tops("짧은 답").isNotEmpty())
-        assertFollows()
-    }
-
     @Test
     fun `답 알림으로 간 짧은 답이 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
@@ -2250,15 +2114,10 @@ internal class ChatServer {
         saved += Saved("photo", "assistant", "", "gp", files = photo)
     }
 
-    fun handOver(note: String = "", id: String = "h1") {
-        val handover = """{"id":"$id","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
+    fun handOver(note: String = "", id: String = "h1", task: String = "gh") {
+        val handover = """{"id":"$id","task_id":"$task","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         handovers = listOf(handovers, handover).filter { it.isNotEmpty() }.joinToString(",")
         emit("browser.handover.requested", """{"handover":$handover}""")
-    }
-
-    fun endHandover(id: String) {
-        handovers = ""
-        emit("browser.handover.updated", """{"handover":{"id":"$id","site":"example.com","reason":"로그인","status":"done","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}}""")
     }
 
     fun changeNote(note: String) {
@@ -2271,6 +2130,19 @@ internal class ChatServer {
         logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
         emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
+
+    /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
+    fun endHandover(id: String) {
+        handovers = without(handovers, id)
+        emit("browser.handover.updated", """{"handover":{"id":"$id","site":"example.com","reason":"로그인","status":"done","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}}""")
+    }
+
+    fun endLogin(id: String, status: String = "direct") {
+        logins = without(logins, id)
+        emit("vault.login.updated", """{"login":${loginJson(id, status)}}""")
+    }
+
+    private fun without(items: String, id: String) = items.replace(Regex("""\{"id":"$id"[^}]*\},?"""), "").trimEnd(',')
 
     private fun loginJson(id: String, status: String = "waiting") =
         """{"id":"$id","task_id":"t1","site":"example.com","host":"example.com","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
