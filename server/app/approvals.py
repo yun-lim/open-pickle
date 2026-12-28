@@ -257,14 +257,14 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
 
 
 def _completes(failed: ToolOutcome, done: ToolOutcome) -> bool:
-    """실패한 부탁의 인자가 모두 같은 값으로 들어 있는지. false 는 적지 않은 것과 같다."""
+    """실패한 부탁의 인자가 모두 같은 값으로 들어 있는지. 보여도 되는지 아직 묻지 않은 것은 적지 않은 것과 같다."""
     try:
         before, after = json.loads(failed.arguments), json.loads(done.arguments)
     except ValueError:
         return False
     if not isinstance(before, dict) or not isinstance(after, dict):
         return False
-    asked = {name: value for name, value in before.items() if value is not False}
+    asked = {name: before[name] for name in before if name != "share_description" or before[name]}
     return bool(asked) and all(name in after and after[name] == asked[name] for name in asked)
 
 
