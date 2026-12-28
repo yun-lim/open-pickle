@@ -163,7 +163,7 @@ MAX_COMMAND_WORDS = 4
 SECRET_FIELD = re.compile(
     r"비밀 ?번호|패스워드|비번|암호|핀 ?번호|(?:인증|보안|확인|승인) ?(?:번호|코드|문자)|카드|유효 ?(?:기간|년|월)"
     r"|주민|등록 ?번호|여권|면허|통관|계좌|토큰|(?:인증|비밀|보안|접근|액세스|api) ?키"
-    r"|pass ?(?:word|wd|code|phrase|port)|(?<![a-z])(?:pass|pwd?|pin|otp)(?![a-z])|one-time|verif|digit code"
+    r"|pass ?(?:word|wd|code|phrase|port)|pwd|pw(?![a-z])|(?<![a-z])(?:pass|pin|otp)(?![a-z])|one-time|verif|digit code"
     r"|(?:security|access|auth|confirm|confirmation)[ _-]?code|token|secret|(?:api|access|private|license)[ _-]?key"
     r"|credit|card[ _-]?(?:no|num|code|holder|exp|valid|cv|\d)|(?<![a-z])cc-|cvc|cvv|csc|expir|ssn"
     r"|account[ _-]?n(?:o|um)"
@@ -340,8 +340,8 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
-    # 비서가 적거나 고른 글(_bare)과 그 칸
-    wrote: dict[str, set[tuple[str, ...]]] = field(default_factory=dict, repr=False)
+    # 칸마다 비서가 마지막에 적거나 고른 글(_bare). 여럿을 기억하면 한 칸에 차례로 적어 다른 칸의 값을 짐작해 맞힌다.
+    wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
     checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
     stopped_by: str | None = None
@@ -385,7 +385,7 @@ class Session:
             self.checked[element.key] = step.action == "check"
         elif step.action in ("fill", "select", "click"):
             text = element.key[-1] if step.action == "click" else step.text
-            self.wrote.setdefault(_bare(text), set()).add(element.key)
+            self.wrote[element.key] = _bare(text)
 
     def knows(self, element: Element, value: str) -> bool:
         """지금 값이 비서가 이미 아는 글인지.
@@ -393,16 +393,18 @@ class Session:
         번호는 바로 그 칸에 적은 것만 친다. 다른 칸에 적은 1 이나 08 과 견주어 인증번호나 유효기간을 알아낼 수 있다.
         """
         text = _bare(value)
-        fields = self.wrote.get(text)
-        if fields is None or element.key in self.from_vault:
+        if element.key in self.from_vault:
             return False
-        return bool(WORD.search(text)) or (element.alone and element.key in fields)
+        if WORD.search(text):
+            return text in self.wrote.values()
+        return element.alone and self.wrote.get(element.key) == text
 
     def arrive(self, document: tuple[Any, Any], elements: list[Element]) -> None:
         """비서가 누르거나 적은 뒤에 생긴 요소에 몇 번째 뒤인지(since) 적는다.
 
         맨 위 페이지, 비서가 누르거나 적은 프레임, 누른 뒤에 처음 보인 프레임(결제, 주소 찾기)에 생긴 것만 친다.
-        다른 프레임은 스스로 바뀌는 광고일 때가 많다. 같은 것을 다시 그리거나 링크의 주소, 시계, 시세를 바꾸는
+        다른 프레임은 스스로 바뀌는 광고일 때가 많다. 광고는 프레임을 새로 만들기도 하므로, 처음 보인 프레임의 링크는
+        비서가 그 안에서 누르거나 적기 전까지 치지 않는다. 같은 것을 다시 그리거나 링크의 주소, 시계, 시세를 바꾸는
         페이지가 많아 종류와 숫자를 뺀 이름으로 견준다. 앞에서보다 많아졌으면 어느 것이 새것인지 알 수 없으므로
         모두 새것으로 본다.
         """
@@ -417,7 +419,8 @@ class Session:
         seen = {}
         for key, count in Counter(map(key_of, elements)).items():
             before, since = self.seen.get(key, (0, 0))
-            if count > before and (key[0] is top or key[0] in self.acted or key[0] not in known):
+            opened = key[0] not in known and key[1] != "link"
+            if count > before and (key[0] is top or key[0] in self.acted or opened):
                 since = self.turn
             seen[key] = (count, since)
         self.seen = seen
@@ -558,10 +561,13 @@ def _element_name(
 
 
 def _in_order(elements: list[Element]) -> list[Element]:
-    """늦게 생긴 것을 앞에 두고 나머지는 페이지에 적힌 차례로 둔다. 원래 있던 칸과 버튼이 밀려나지 않게 자리를 남긴다."""
+    """늦게 생긴 것을 칸과 버튼부터 앞에 두고 나머지는 페이지에 적힌 차례로 둔다.
+
+    원래 있던 칸과 버튼, 앞에서 눌러 생긴 칸과 버튼이 나중에 생긴 링크에 밀려나지 않게 한다.
+    """
     top = elements[0].frame if elements else None
     kept = [e for e in elements if not e.since and e.frame is top and e.kind != "link"][:MAX_KEPT]
-    late = sorted((e for e in elements if e.since), key=lambda e: (-e.since, e.kind == "link"))
+    late = sorted((e for e in elements if e.since), key=lambda e: (e.kind == "link", -e.since))
     late = late[: MAX_ELEMENTS - len(kept)]
     placed = {*late, *kept}
     rest = [e for e in elements if e not in placed]
