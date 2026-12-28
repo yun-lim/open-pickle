@@ -282,6 +282,23 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `태스크를 묻는 동안에도 이벤트는 바로 보인다`() {
+        open()
+        send("표 찾아 줘")
+        accepted()
+        server.holdTasks()
+        server.disconnect()
+        waitFor("다시 연결") { asked("t1") == 1 }
+        val from = System.nanoTime()
+        server.write("t1", "찾는 중")
+        waitFor("받던 글") { "찾는 중" in shown() }
+        assertTrue("응답을 기다리지 않는다", System.nanoTime() - from < TimeUnit.SECONDS.toNanos(5))
+        server.releaseTasks()
+        server.answer("t1", "표를 찾았습니다.")
+        waitFor("답") { preparing() == 0 && "표를 찾았습니다." in shown() }
+    }
+
+    @Test
     fun `앱을 새로 열면 답이 없는 질문마다 진행이 보인다`() {
         server.ask("t1", "메일 보내 줘", "waiting_approval")
         server.ask("t2", "전에 실패한 질문", "failed")
@@ -333,6 +350,7 @@ private class ChatServer {
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
+    @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var silent = false
     private val refusals = AtomicInteger()
     @Volatile var olderAsked = false
@@ -352,6 +370,7 @@ private class ChatServer {
     fun close() {
         releaseResponse()
         releaseOlder()
+        releaseTasks()
         socket.close()
         live?.close()
     }
@@ -360,6 +379,8 @@ private class ChatServer {
     fun releaseResponse() { slow?.countDown() }
     fun holdOlder() { older = CountDownLatch(1) }
     fun releaseOlder() { older?.countDown() }
+    fun holdTasks() { tasks = CountDownLatch(1) }
+    fun releaseTasks() { tasks?.countDown() }
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
@@ -435,7 +456,10 @@ private class ChatServer {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
-            path.startsWith("/tasks/") -> taskJson(path.removePrefix("/tasks/"))
+            path.startsWith("/tasks/") -> {
+                tasks?.await(30, TimeUnit.SECONDS)
+                taskJson(path.removePrefix("/tasks/"))
+            }
             else -> """{"items":[]}"""
         }.toByteArray()
         val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0

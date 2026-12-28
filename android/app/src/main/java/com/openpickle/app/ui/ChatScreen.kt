@@ -477,7 +477,8 @@ internal fun ChatScreen(
         } else {
             ConnectionStatus("실시간 연결됨 · $problem", ConnectionTone.Failed)
         }
-        syncTasks()
+        // 이벤트를 받는 곳에서 부르므로, 여러 태스크를 묻는 동안 새 글과 승인 카드를 막지 않는다.
+        scope.launch { syncTasks() }
     }
 
     // 앱을 떠난 사이 연결이 조용히 끊겼을 수 있다. 돌아오면 기다리지 않고 바로 다시 읽는다.
