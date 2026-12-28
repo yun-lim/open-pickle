@@ -32,6 +32,7 @@ from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  #
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import KEY, Browser, add_login, login_steps, make_reader, shop  # noqa: F401
 from .test_runtime import wait_for_task
+from .test_stop import stop
 from .test_vault import URL as ITEMS
 from .test_vault import add, inject, restarted_vault
 
@@ -675,6 +676,33 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
     for text in everything:
         assert USER_ID not in text and PASSWORD not in text
     assert seen.count("POST /login") == 1 and client.get("/api/v1/approvals").json()["items"] == []
+
+
+@needs_chromium
+def test_stopping_the_answer_closes_the_card_and_writes_nothing(deepseek, shop):  # noqa: F811
+    url, seen = shop
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            tool_reply("browser_ask_login", json.dumps({"steps": STEPS}, ensure_ascii=False)),
+        ],
+        vault_key=KEY,
+    )
+    runtime = client.app.state.runtime
+    runtime.browser_reader._resolver = public_resolver
+    runtime.browser_reader._connect = connect_public_to_local
+    with client.websocket_connect(**APP) as ws:
+        task_id = chat(client, "시험 가게 주문 내역 보여 줘")["task_id"]
+        card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        assert stop(client, task_id)["status"] == "canceled"
+        assert receive_until(ws, "vault.login.updated")[-1]["data"]["login"]["status"] == "canceled"
+    login = {"username": USER_ID, "password": PASSWORD, "log_in": True}
+    assert client.get(CARDS).json() == {"items": []}
+    assert client.post(f"{CARDS}/{card['id']}/save", json=login).status_code == 410
+    assert client.get(ITEMS).json()["items"] == [] and "POST /login" not in seen
+    (session,) = runtime.browser_sessions._sessions.values()
+    written = "['id', 'pw'].map(name => document.querySelector(`[name=${name}]`).value).join('')"
+    assert client.portal.call(session.page.evaluate, written) == ""
 
 
 def test_the_card_is_not_offered_without_a_vault(make_client):
