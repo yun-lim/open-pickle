@@ -18,6 +18,7 @@ from app.approvals import assess_risk
 from app.schemas import RiskLevel
 from app.store import InMemoryStore
 from app.tools import browser_login
+from app.tools.addresses import KnownAddresses
 from app.tools.browser_handover import BrowserHandovers
 from app.tools.browser_login import LoginError, LoginRequests
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_task_id
@@ -117,6 +118,26 @@ def test_an_address_made_to_look_like_another_is_pointed_out(host, told):
 )
 def test_the_site_can_be_typed_as_any_address_of_it(typed, site):
     assert typed_site(typed) == site
+
+
+@pytest.mark.parametrize(
+    ("url", "asks"),
+    [
+        ("https://github.com/login", False),
+        ("https://www.github.com/", False),
+        ("https://nid.naver.com/nidlogin.login", False),
+        # 대화 내용을 실어 보내거나 다른 사이트로 가게 만들 수 있는 주소는 전처럼 승인을 받는다.
+        ("https://github.com/login?return_to=https://evil.kr", True),
+        ("https://github.com/login#비밀", True),
+        ("https://github.com/evil/비밀", True),
+        ("https://github.com.evil.kr/login", True),
+        ("https://github.com@evil.kr/login", True),
+        ("https://github.com:8443/login", True),
+        ("https://login.evil.kr/login", True),
+    ],
+)
+def test_after_outside_text_only_known_login_pages_open_without_asking(url, asks):
+    assert KnownAddresses().made_up(url) is asks
 
 
 # --- 카드 ---
