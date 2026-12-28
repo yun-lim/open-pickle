@@ -1,0 +1,29 @@
+name: Review 263 (scratch)
+on:
+  push:
+    branches: [capy/review263-scratch]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [stuck, stuck-slow, layout]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - shell: bash {0}
+        run: |
+          T=android/app/src/test/java/com/openpickle/app/ui; cp r263/ReviewStuckTest.kt r263/ReviewRuleLayoutTest.kt $T/
+          [ ${{ matrix.how }} = layout ] && W='*ReviewRuleLayoutTest' || W='*ReviewStuck*'
+          [ ${{ matrix.how }} = stuck-slow ] && for i in 1 2 3 4 5 6; do (while :; do :; done) & done
+          cd android; bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "$W" > run.log 2>&1; echo "#### ${{ matrix.how }} run exit $?"
+          grep -E "^e: " run.log | head -12; python3 ../r263/out.py; kill $(jobs -p) 2>/dev/null; mkdir -p app/build/r263; cp run.log app/build/r263/
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "look-${{ matrix.how }}", path: android/app/build/r263, retention-days: 7}
