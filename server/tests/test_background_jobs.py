@@ -379,7 +379,8 @@ def test_an_answer_written_while_saving_is_delivered(assistant, replies, deliver
     conversation_id = ask(client)
     wait_for_job(client, "completed")
     wait_until_idle(client)
-    head = "맡기신 일이 끝났습니다. 못 한 일이 있습니다" if "⚠️" in delivered else "맡기신 일을 마쳤습니다"
+    undone = "⚠️" in delivered or FILE_MADE in delivered
+    head = "맡기신 일이 끝났습니다. 못 한 일이 있습니다" if undone else "맡기신 일을 마쳤습니다"
     assert messages(client, conversation_id)[-1] == f"{head}: 청소기 비교\n\n{delivered}"
     body = last_notice(client)["body"]
     assert body == f"청소기 비교: {delivered.split('[실행 기록]')[0].strip()}"
