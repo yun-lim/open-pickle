@@ -81,6 +81,16 @@ _FOR_THE_DAY = re.compile(
     r"|(?:오늘|내일)[^\n]*(?:일정|할 ?일|챙길)"
 )
 _SHORT = 40
+# 그런 물음에 쓰는 말. 이 밖의 말은 '발리' 같은 곳의 이름일 수 있다.
+_PLAIN = re.compile(
+    r"(?:오늘|내일|모레|지금|현재|이따|아침|점심|오전|오후|저녁|새벽|주말|이번|다음|요즘|출근|퇴근|날씨|기온|온도|미세|먼지|우산|일정"
+    r"|어때|어떨|어떻|어떤|알려|보여|말해|챙[겨기길]|있|없|필요|추[워울]|더[워울]|춥|덥|우리|동네|바깥)[가-힣]{0,4}"
+    r"|[비눈밤낮밖](?:이|가|은|는|도|에)?|할|할일[은이]?|일[은이]?|주|주간|몇|몇도|도|도야|심해|심해요|뭐|뭐야|뭐지|뭘|무슨|좀|나|내|여기"
+    r"|와|와요|오나요?|오니|올까요?|온대요?|오려나|내려|내리나|해|해요|할까요?|하나요?|하지|돼|되나|될까|야|야해|줘|줘요|주세요|봐|봐줘|들고|가져가야"
+)
+_LIVES = re.compile(r"사는 ?곳|산다|살고|살아|거주|집[은이]? |자택")
+_ASKS_BACK = re.compile(r"[?？]|(?:어느|어디|어떤)[^\n]{0,40}(?:알려|말씀|말해|적어|골라)")
+_LINK = re.compile(r"https?://\S+")
 _SENDS_IT = re.compile("날씨|브리핑")
 
 
@@ -136,11 +146,14 @@ async def _create(store: Store, prompt: str, *, enabled: bool = True) -> s.Sched
 async def ask_once(store: Store, said: str, answer: str) -> str:
     """꺼 둔 브리핑을 켤지 묻는 글. 이미 물었거나, 사용자가 브리핑을 건드렸거나, 어울리지 않는 때면 비운다.
 
-    답이 되묻고 있으면 물음이 둘이 되고, 구글을 연결하라고 하고 있으면 권하는 것이 둘이 된다.
+    답이 되묻고 있으면 물음이 둘이 되고, 구글을 연결하라고 하고 있으면 권하는 것이 둘이 된다. 한 번밖에 못 묻는데 브리핑은
+    사는 곳의 날씨를 보내므로, 사는 곳을 모르거나 다른 곳을 물었으면 다음으로 미룬다.
     """
-    if len(said) > _SHORT or not _FOR_THE_DAY.search(said) or answer.endswith(("?", "？")) or "구글" in answer:
+    if len(said) > _SHORT or not _FOR_THE_DAY.search(said):
         return ""
-    if await store.was_recorded(ASKED):
+    if "구글" in answer or _ASKS_BACK.search(_LINK.sub("", answer)):
+        return ""
+    if await store.was_recorded(ASKED) or not _is_about_home(said, await store.list_memories()):
         return ""
     schedules = await store.list_schedules()
     waiting = [x for x in schedules if x.prompt == WITHOUT_GOOGLE and _untouched(x) and not x.enabled]
@@ -149,6 +162,13 @@ async def ask_once(store: Store, said: str, answer: str) -> str:
     # 먼저 적는다. 답을 남기다 실패하면 권하지 못할 뿐 두 번 권하지는 않는다.
     await store.add_audit("system", ASKED, waiting[0].id, {})
     return ASK.format(waiting[0])
+
+
+def _is_about_home(said: str, memories: list[s.Memory]) -> bool:
+    homes = " ".join(memory.content for memory in memories if _LIVES.search(memory.content))
+    others = [word for word in re.findall(r"\w+", said) if not _PLAIN.fullmatch(word)]
+    # "수원은" 처럼 조사가 붙은 말도 사는 곳이면 된다.
+    return bool(homes) and all(word in homes or len(word) > 2 and word[:-1] in homes for word in others)
 
 
 def _untouched(schedule: s.Schedule) -> bool:

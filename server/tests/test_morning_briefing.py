@@ -199,13 +199,19 @@ ASKED = ASK.format(BRIEFING)
 SUNNY = "오늘 수원은 맑고 최고 3도입니다."
 
 
+def offer(client, home="사용자는 경기 수원시 영통구에 산다"):  # noqa: F811
+    store = client.app.state.runtime.store
+    client.portal.call(offer_briefing_once, store)
+    client.portal.call(store.add_memory, home)
+
+
 def told(client, said):  # noqa: F811
     return wait_for_task(client, chat(client, said)["task_id"], "completed")["result"]
 
 
 def test_the_waiting_briefing_is_suggested_once(deepseek):  # noqa: F811
     client, _ = deepseek([text_reply(SUNNY)])  # noqa: F811
-    client.portal.call(offer_briefing_once, client.app.state.runtime.store)
+    offer(client)
     assert told(client, "김치찌개 어떻게 끓여?") == SUNNY
     assert told(client, "오늘 날씨 어때?") == f"{SUNNY}\n\n{ASKED}"
     assert messages(client)[-1]["text"].endswith(ASKED)
@@ -220,11 +226,15 @@ def test_the_waiting_briefing_is_suggested_once(deepseek):  # noqa: F811
         ("오늘 일정 뭐 있어?", "일정을 보려면 설정에서 구글을 연결해 주세요."),
         ("노트북 추천해 줘. " + "가볍고 오래가는 것으로 부탁해. " * 3 + "그리고 오늘 날씨도", SUNNY),
         ("비용이 얼마야?", "3만 원입니다."),
+        ("오늘 날씨 어때?", "서울은 맑습니다. 어느 동네(예: 파주 운정)인지 알려 주시면 다시 찾아 드릴게요.\n\n출처: 네이버"),
+        ("발리 날씨 어때?", "발리는 지금 비가 옵니다."),
+        ("주말에 제주도 날씨 알려 줘", "제주는 토요일에 맑습니다."),
+        ("내일 하와이 비 와?", "내일 하와이는 맑습니다."),
     ],
 )
 def test_the_briefing_is_not_suggested_when_it_does_not_fit(deepseek, said, answer):  # noqa: F811
     client, _ = deepseek([text_reply(answer)])  # noqa: F811
-    client.portal.call(offer_briefing_once, client.app.state.runtime.store)
+    offer(client)
     assert told(client, said) == answer
 
 
@@ -241,7 +251,7 @@ def test_the_briefing_is_not_suggested_when_it_does_not_fit(deepseek, said, answ
 )
 def test_a_briefing_the_user_touched_is_not_suggested(deepseek, changes):  # noqa: F811
     client, _ = deepseek([text_reply(SUNNY)])  # noqa: F811
-    client.portal.call(offer_briefing_once, client.app.state.runtime.store)
+    offer(client)
     path = f"/api/v1/schedules/{schedules(client)[0]['id']}"
     for change in changes:
         client.patch(path, json=change) if change else client.delete(path)
@@ -250,10 +260,28 @@ def test_a_briefing_the_user_touched_is_not_suggested(deepseek, changes):  # noq
 
 def test_the_briefing_is_not_suggested_to_someone_who_gets_the_weather(deepseek):  # noqa: F811
     client, _ = deepseek([text_reply(SUNNY)])  # noqa: F811
-    client.portal.call(offer_briefing_once, client.app.state.runtime.store)
+    offer(client)
     mine = {"title": "출근 날씨", "prompt": "날씨 알려 줘", "schedule_type": "daily", "daily_time": "08:00"}
     assert client.post("/api/v1/schedules", json=mine).status_code < 300
     assert told(client, "오늘 날씨 어때?") == SUNNY
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["수원 날씨 어때?", "수원은 내일 비 와?", "영통구 미세먼지 어때", "내일 아침에 우산 챙겨야 해?", "오늘 할 일 뭐 있지?"],
+)
+def test_the_briefing_is_suggested_when_asked_about_home(deepseek, said):  # noqa: F811
+    client, _ = deepseek([text_reply(f"{SUNNY} 출처: https://a.example/?q=1")])  # noqa: F811
+    offer(client)
+    assert told(client, said).endswith(ASKED)
+
+
+def test_the_suggestion_waits_until_the_home_is_known(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply(SUNNY)])  # noqa: F811
+    offer(client, "사용자는 땅콩 알레르기가 있다")
+    assert told(client, "오늘 날씨 어때?") == SUNNY
+    client.portal.call(client.app.state.runtime.store.add_memory, "사용자의 집은 수원이다. 집은 영통구")
+    assert told(client, "오늘 날씨 어때?").endswith(ASKED)
 
 
 def test_connecting_google_ends_the_suggestion(offered, google):  # noqa: F811
