@@ -1,7 +1,7 @@
 """Scratch: 넘겨받기 시험용 가게(https://shop.example:8444). 공용 주소처럼 보이게 하고 실제로는 이 기기의 시험 서버에 잇는다."""
-import asyncio, os, ssl, threading
+import asyncio, os, ssl, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, quote, unquote
 from app.main import app
 from app.tools import browser_worker
 from fastapi import Request
@@ -23,12 +23,37 @@ ORDER = """<!doctype html><meta charset=utf-8><meta name=viewport content="width
 <h1>주문서</h1><form method=post action=/order><input name=id aria-label="받는 사람"><button>결제하기</button></form>"""
 
 
+# 파일을 받는 가게(#215)와, 폼으로 연 화면이 스스로 새로 고치는 가게(#220)
+ORDERS = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>시험 가게</title><h1>주문 내역</h1>
+<p><a href="/receipt">영수증</a></p><p><a href="/setup">설치 파일</a></p><p><a href="/late">확인서</a></p><form method=get action=/late><button>확인서 만들기</button></form><p><a href="/soon">증명서</a></p>"""
+BIG = "position:absolute;left:20px;width:380px;height:50px;font-size:18px"
+PAY = f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>시험 가게</title><style>body{{margin:0;font:18px sans-serif}}</style>
+<h1 style="margin:30px 20px">장바구니</h1><form method=post action=/cart><button style="{BIG};top:120px">주문서로</button></form>"""
+SHEET = PAY.replace("장바구니", "주문서").replace("<form method=post action=/cart>", "").replace("</form>", "").replace("<button ", "<button onclick='setTimeout(() => location.reload(), 2500)' ").replace("주문서로", "결제")
+PAID = PAY.split("<form")[0].replace("장바구니", "결제 완료")
+PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 40 100 Td (Receipt 12345) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R/Size 6>>\n%%EOF"
+FILES = {"/receipt": ("영수증.do", PDF, 0), "/setup": ("영수증 보기.pdf", b"MZ\x90\x00\x03" + b"\x00" * 60 + b"PE\x00\x00", 0), "/late": ("확인서.pdf", PDF, 18), "/soon": ("증명서.pdf", PDF, 8)}
+
+
 class Shop(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def answer(self):
         form, page = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()), LOGIN
-        if self.path.startswith("/did?"): SEEN.append(unquote(self.path[5:])); page = ""
+        if self.path.rstrip("?") in FILES:
+            name, data, wait = FILES[self.path.rstrip("?")]; SEEN.append(f"GET {self.path.rstrip('?')}"); time.sleep(wait); self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+        if self.path == "/orders": page = ORDERS
+        elif self.path == "/cart":
+            if self.command == "POST": SEEN.append("POST /cart")
+            page = PAY if self.command == "GET" else SHEET if SEEN.count("POST /cart") == 1 else PAID
+        elif self.path in ("/lost", "/stall"):  # 주문은 받고 답을 잃는다. 바로 끊거나, 답하지 않고 붙든다
+            if self.command == "POST":
+                SEEN.append(f"POST {self.path}"); self.close_connection = True
+                if self.path == "/stall": time.sleep(150)
+                self.connection.close(); return
+            page = ORDER.replace("/order", self.path)
+        elif self.path.startswith("/did?"): SEEN.append(unquote(self.path[5:])); page = ""
         elif self.path == "/order": page = ORDER if self.command == "GET" else f"<!doctype html><meta charset=utf-8><title>시험 가게</title><h1>주문을 받았습니다 {form.get('id', [''])[0]}</h1>"; SEEN.append(f"{self.command} /order {form.get('id', [''])[0]}")
         elif self.command == "POST" and form.get("pw") == ["synthetic-pw-wrong"]: SEEN.append("POST /login 틀림"); page = LOGIN.replace("</h1>", "</h1><p>아이디나 비밀번호가 틀렸습니다</p>", 1)
         elif self.command == "POST":

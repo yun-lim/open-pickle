@@ -1,0 +1,38 @@
+"""Scratch: 넘겨받은 화면이 폼을 다시 보내려 할 때 '취소 / 다시 보내기' 를 폰에서 고르는지 본다(#220). 화면은 캡처가 막혀 있어 서버의 그림과 가게가 받은 주문으로 확인한다."""
+from hands import *
+ASK = "이 화면을 다시 열려면 앞에서 보낸 내용을 한 번 더 보내야 합니다"
+NO, YES = (105, 520), (315, 520)  # 창의 두 단추(화면의 60~70% 높이)
+BUTTON = (210, 145)
+
+
+def asking(): return api("POST", "/_dialog")["dialogs"]
+def wait_asking(want=True, t=15):
+    end = time.time() + t
+    while time.time() < end:
+        if bool(asking()) == want: return True
+        time.sleep(.4)
+    return False
+def orders(): return did().count("POST /cart")
+def wait_orders(n, t=15):
+    end = time.time() + t
+    while time.time() < end and orders() != n: time.sleep(.4)
+    return orders()
+def pick(where, a): time.sleep(2.5); press(*where, a); time.sleep(1.5)
+
+
+def resend():
+    api("POST", "/_reset"); did(True); fresh(); launch(); find(re.escape(EMPTY)); ask("/cart"); find("^직접 확인 필요$", 40); time.sleep(1); ok = open_page(); a = area(); did(True)
+    press(*BUTTON, a); n = wait_orders(1); time.sleep(3); picture("r01-sheet"); log("다시 보내기: (전제) 폼을 보내 주문서를 열었다", ok and n == 1 and asking() == [], (n, asking()))
+    press(*BUTTON, a); ok = wait_asking(); picture("r02-asked"); s = seen(); log("다시 보내기: 화면이 스스로 다시 열리려 하면 먼저 묻는다", ok and has(asking(), ASK) and orders() == 1, (asking(), orders())); log("다시 보내기: 묻는 동안에도 화면이 닫히지 않는다", has(s, PAGE) and "끝났어요" in s, s[:10])
+    pick((210, 300), a); log("다시 보내기: 창의 단추가 아닌 곳을 누르면 그대로 묻고 있다", len(asking()) == 1 and orders() == 1, (asking(), orders()))
+    pick(NO, a); ok = wait_asking(False, 5); time.sleep(4); picture("r03-canceled"); log("취소: 주문이 늘지 않고 또 묻지 않는다", ok and orders() == 1 and asking() == [], (orders(), asking()))
+    press(*BUTTON, a); ok = wait_asking(); log("취소한 뒤: 다시 누르면 다시 묻는다", ok and orders() == 1, (asking(), orders()))
+    pick(YES, a); n = wait_orders(2); time.sleep(4); picture("r04-sent"); log("다시 보내기: 한 번만 더 간다", n == 2 and orders() == 2 and asking() == [], (orders(), asking()))
+    tap("^끝났어요$"); ok = find("^결제를 확인했습니다$", 40) is not None; s = seen(); shot("r05-done"); log("다시 보내기: 비서가 넘어간 화면을 읽고 이어 간다", ok and waiting() == [] and orders() == 2, (s[-5:], orders()))
+    # 답하지 않고 그만둔다
+    did(True); ask("/cart"); find("^직접 확인 필요$", 40); time.sleep(1); open_page(); a = area(); did(True); press(*BUTTON, a); wait_orders(1); time.sleep(3); press(*BUTTON, a); ok = wait_asking(); tap("^그만두기$"); time.sleep(6); log("묻는 중에 그만두면: 보내지 않는다", ok and orders() == 1 and waiting() == [], (orders(), seen()[-5:]))
+    # 묻는 중에 앱을 껐다 켠다
+    did(True); ask("/cart"); find("^직접 확인 필요$", 40); time.sleep(1); open_page(); a = area(); did(True); press(*BUTTON, a); wait_orders(1); time.sleep(3); press(*BUTTON, a); ok = wait_asking(); restart(); find("^직접 확인 필요$", 30); time.sleep(1); open_page(); a = area(); time.sleep(2); still = asking(); picture("r06-reopened")
+    log("묻는 중에 앱을 껐다 켜면: 다시 열어도 묻고 있고 주문은 그대로다", ok and has(still, ASK) and orders() == 1, (still, orders())); pick(YES, a); n = wait_orders(2); time.sleep(3); log("묻는 중에 앱을 껐다 켜면: 그 창에서 다시 보낼 수 있다", n == 2 and orders() == 2, orders())
+    for h in waiting(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
+    api("POST", "/_reset")

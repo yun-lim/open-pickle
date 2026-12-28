@@ -58,7 +58,8 @@ jobs:
             quote) cp built/app.apk quote-emu/; /tmp/v/bin/pip install -q uvicorn starlette websockets; (cd quote-emu && nohup /tmp/v/bin/python server.py > server.log 2>&1 &); sleep 3; curl -sf http://127.0.0.1:8001/_log; exit 0 ;;
             find) /tmp/v/bin/pip install -q pillow; (nohup /tmp/v/bin/python find-emu/server.py > find-emu/server.log 2>&1 &); for _ in $(seq 30); do curl -sf http://127.0.0.1:18745/health && break; sleep 2; done; (cd single-emu && echo 18745 > target && nohup python3 proxy.py > proxy.log 2>&1 &); sleep 2; curl -sf --cacert single-emu/tls.pem https://localhost:8443/health; exit 0 ;;
             finish) /tmp/v/bin/pip install -q uvicorn starlette websockets; exit 0 ;;
-            handover|behind|logins|plain) /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; EMU_SHOP=1 bash single-emu/serve.sh /tmp/v/bin/python ;;
+            handover|behind|logins|plain|unsure|webfiles|resend) /tmp/v/bin/playwright install --with-deps chromium > /tmp/pw.log 2>&1 || tail /tmp/pw.log; EMU_SHOP=1 bash single-emu/serve.sh /tmp/v/bin/python ;;
+            clip) sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null; bash single-emu/clips.sh; bash single-emu/serve.sh /tmp/v/bin/python ;;
             *) bash single-emu/serve.sh /tmp/v/bin/python ;;
           esac
           curl -sf http://127.0.0.1:8000/health
