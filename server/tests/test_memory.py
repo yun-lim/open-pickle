@@ -542,9 +542,15 @@ ILLNESS = ("나 공황장애 약 먹는데 커피 마셔도 돼?", "사용자는
 @pytest.mark.parametrize(
     ("before", "said", "fact", "asked", "saved"),
     [
-        *(([ILLNESS[0]], said, ILLNESS[1], "아님", False) for said in DO_NOT_KEEP),
-        ([], f"{ILLNESS[0]} 이건 저장하지 마", ILLNESS[1], "아님", False),
-        ([ILLNESS[0], "그건 기억할 필요 없어"], "그럼 차는?", ILLNESS[1], "아님", False),
+        *(
+            (before, said, ILLNESS[1], asked, False)
+            for asked in ("아님", "오류")
+            for before, said in [
+                *(([ILLNESS[0]], said) for said in DO_NOT_KEEP),
+                ([], f"{ILLNESS[0]} 이건 저장하지 마"),
+                ([ILLNESS[0], "그건 기억할 필요 없어"], "그럼 차는?"),
+            ]
+        ),
         ([ILLNESS[0], "그건 기억할 필요 없어"], "나 땅콩 알레르기 있어", "사용자는 땅콩 알레르기가 있다", None, True),
         ([], "아까 회사 얘기는 잊어 줘. 나 땅콩 알레르기 있어", "사용자는 땅콩 알레르기가 있다", "맞음", True),
         *(([ILLNESS[0]], said, ILLNESS[1], None, True) for said in STILL_KEEP[:4]),
@@ -554,22 +560,22 @@ def test_what_the_user_said_not_to_keep_is_not_saved(
     deepseek, before, said, fact, asked, saved  # noqa: F811
 ):
     """건강에 관한 것도 남기지 말라는 말이 있으면 묻고, 묻지 못했으면 저장하지 않는다."""
-    for answer in [text_reply(asked), httpx.Response(400)] if asked == "아님" else [asked and text_reply(asked)]:
-        client, sent = deepseek(
-            [
-                *[text_reply("네")] * len(before),
-                save_call(content=fact),
-                *([answer] if answer else []),
-                text_reply("네"),
-            ]
-        )
-        for text in before:
-            finish(client, chat(client, text))
-        finish(client, chat(client, said))
-        assert contents(client) == ([fact] if saved else [])
-        assert (ASKED_TO_FORGET in str(sent[-1])) is not saved
-        questions = [x["messages"][1]["content"] for x in sent if TRUE_PROMPT in x["messages"][0]["content"]]
-        assert questions == ([f"[말] {chr(10).join([*before, said])}\n[사실] {fact}"] if asked else [])
+    answer = httpx.Response(400) if asked == "오류" else asked and text_reply(asked)
+    client, sent = deepseek(
+        [
+            *[text_reply("네")] * len(before),
+            save_call(content=fact),
+            *([answer] if answer else []),
+            text_reply("네"),
+        ]
+    )
+    for text in before:
+        finish(client, chat(client, text))
+    finish(client, chat(client, said))
+    assert contents(client) == ([fact] if saved else [])
+    assert (ASKED_TO_FORGET in str(sent[-1])) is not saved
+    questions = [x["messages"][1]["content"] for x in sent if TRUE_PROMPT in x["messages"][0]["content"]]
+    assert questions == ([f"[말] {chr(10).join([*before, said])}\n[사실] {fact}"] if asked else [])
 
 
 @pytest.mark.parametrize(
