@@ -95,16 +95,47 @@ def wipe():
 
 
 READER = "com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService"
+def finger(points, gap=0.012):
+    """진짜 손가락처럼 넣는다. input swipe 는 접근성 필터를 거치지 않아 TalkBack 의 손짓이 되지 않는다."""
+    import socket
+    c = socket.create_connection(("127.0.0.1", 5554), 5); c.settimeout(5)
+    def read():
+        got = b""
+        while not (got.rstrip().endswith(b"OK") or b"KO" in got): got += c.recv(4096)
+        return got.decode(errors="replace")
+    read(); out = []
+    for line in ["auth " + open(os.path.expanduser("~/.emulator_console_auth_token")).read().strip()]: c.sendall(line.encode() + b"\n"); read()
+    for x, y, down in points: c.sendall(f"event mouse {int(x)} {int(y)} 0 {down}\n".encode()); out.append(read().strip()[-30:]); time.sleep(gap)
+    c.close(); return out[-1]
+KERNEL = []
+def kernel(points):
+    """콘솔이 듣지 않으면 커널의 터치 장치에 바로 쓴다."""
+    if not KERNEL:
+        adb("root"); time.sleep(4); adb("wait-for-device"); t = sh("getevent", "-pl"); d = re.search(r"add device \d+: (\S+)\s+name:\s+\"virtio_input_multi_touch_1\"", t); KERNEL.append(d[1] if d else "/dev/input/event2"); print("touch", KERNEL, d is not None, flush=True)
+    e = "sendevent " + KERNEL[0]; r = [f"{e} 3 47 0", f"{e} 3 57 77", f"{e} 1 330 1"]
+    for x, y, down in points: r += [f"{e} 3 53 {int(x * 32767 / W)}", f"{e} 3 54 {int(y * 32767 / H)}", f"{e} 3 58 1024", f"{e} 0 0 0"] if down else [f"{e} 3 57 -1", f"{e} 1 330 0", f"{e} 0 0 0"]
+    return adb("shell", "; ".join(r)).decode("utf8", "ignore")[-200:]
+WAY = [finger]
+def next_item(): return WAY[0]([(W * (.3 + .045 * i), H * .62, 1) for i in range(10)] + [(W * .72, H * .62, 0)])
+def picture(n): shot(n); return open(f"{OUT}/{n}.png", "rb").read()
+def walk(name, count):
+    was = picture(f"{name}-00")
+    for i in range(count):
+        try: r = next_item()
+        except Exception as e: r = repr(e)
+        time.sleep(1.5); now = picture(f"{name}-{i + 1:02d}"); print(name, i + 1, WAY[0].__name__, now != was, r, flush=True)
+        if i == 1 and now == was and WAY[0] is finger: WAY[0] = kernel
+        was = now
 def reader():
     """TalkBack 을 켜고 오른쪽으로 쓸어 넘기며 초점이 가는 차례를 사진으로 남긴다."""
     have = "talkback" in sh("pm", "list", "packages"); print("talkback:", have, flush=True); seeded(); go(); s = seen(); log(f"[{API}] 접근성 트리의 차례", [x for x in s if x in ROWS] == ROWS, s)
     if not have: return
-    chat(); sh("pm", "grant", "com.google.android.marvin.talkback", "android.permission.POST_NOTIFICATIONS"); sh("settings", "put", "secure", "enabled_accessibility_services", READER); sh("settings", "put", "secure", "accessibility_enabled", "1"); time.sleep(12); shot("tb-00-on"); print(sh("dumpsys", "activity", "activities")[:0], sh("dumpsys", "window")[-1:], flush=True)
+    row = center(find("^대화$", 5)); tap("^대화$"); time.sleep(2); print("대화 화면의 차례", seen()); ask = center(find("^대화 모두 지우기$", 5)); tap("^대화 모두 지우기$"); time.sleep(2); print("묻는 화면의 차례", seen(), flush=True); back()
+    chat(); sh("settings", "put", "system", "screen_off_timeout", "1800000"); sh("pm", "grant", "com.google.android.marvin.talkback", "android.permission.POST_NOTIFICATIONS"); sh("settings", "put", "secure", "enabled_accessibility_services", READER); sh("settings", "put", "secure", "accessibility_enabled", "1"); time.sleep(12)
     for _ in range(3):
         if PKG in "".join(l for l in sh("dumpsys", "window").splitlines() if "mCurrentFocus" in l): break
         sh("input", "keyevent", "4"); time.sleep(2)
-    shot("tb-01-chat"); x, y = int(W * .93), int(H * .085)
-    for step in range(2): sh("input", "tap", str(x), str(y)); time.sleep(1.5)
-    sh("input", "tap", str(x), str(y)); sh("input", "tap", str(x), str(y)); time.sleep(4); shot("tb-02-settings")
-    for i in range(16): sh("input", "swipe", str(int(W * .25)), str(int(H * .5)), str(int(W * .8)), str(int(H * .5)), "120"); time.sleep(1.6); shot(f"tb-{i + 3:02d}")
+    x, y = str(int(W * .93)), str(int(H * .085)); sh("input", "tap", x, y); time.sleep(4); walk("tb-home", 14)
+    sh("input", "tap", *map(str, row)); time.sleep(4); walk("tb-chat", 9)
+    sh("input", "tap", *map(str, ask)); time.sleep(4); walk("tb-ask", 14)
     sh("settings", "put", "secure", "accessibility_enabled", "0"); sh("settings", "delete", "secure", "enabled_accessibility_services")

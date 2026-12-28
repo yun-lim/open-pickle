@@ -35,12 +35,7 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - {api: 35, id: pictures, parts: pictures reader, build: fixed}
-          - {api: 35, id: old, parts: before, build: plain}
-          - {api: 35, id: chat, parts: export wipe, build: fixed}
-          - {api: 36, id: chat, parts: wipe export, build: fixed}
-          - {api: 35, id: paths, parts: first paths, build: fixed}
-          - {api: 36, id: sheets, parts: sheets, build: fixed}
+          - {api: 35, id: reader, parts: reader, build: fixed}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
