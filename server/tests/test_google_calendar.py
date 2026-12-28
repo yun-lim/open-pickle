@@ -795,6 +795,32 @@ def test_adding_a_guest_keeps_the_others(connected, google, with_guest):
     assert "이미 초대한" in refused(connected, "calendar_update_event", **change)
 
 
+def test_one_guest_is_removed_and_the_others_stay(connected, google, with_guest):
+    """'지수는 빼 줘'"""
+    run(connected, "calendar_update_event", **with_guest, attendees=["minsu@example.com"])
+    google.mailed.clear()
+    change = {**with_guest, "remove_attendees": [JISU]}
+    shown = card(connected, "calendar_update_event", **change)
+    assert shown.risk == "high" and shown.summary.splitlines() == [
+        "일정 수정 · 회의",
+        "참석자 2명에게 메일이 나감: 지수 <jisu@example.com> (초대 취소), minsu@example.com",
+    ]
+    quiet = card(connected, "calendar_update_event", **change, notify_guests=False)
+    assert "메일이 나가지 않음: 지수 <jisu@example.com> (초대 취소)" in quiet.summary
+    assert run(connected, "calendar_update_event", **change)["attendees"] == ["minsu@example.com"]
+    saved = google.events[ACCOUNT][with_guest["event_id"]]["attendees"]
+    assert [a["email"] for a in saved] == [ACCOUNT, "minsu@example.com"]
+    assert "지금 참석자: minsu@example.com" in refused(connected, "calendar_update_event", **change)
+
+
+def test_a_guest_can_be_swapped_for_another(connected, google, with_guest):
+    change = {**with_guest, "remove_attendees": [JISU], "attendees": ["민수 <minsu@example.com>"]}
+    assert card(connected, "calendar_update_event", **change).summary.endswith(
+        "지수 <jisu@example.com> (초대 취소), 민수 <minsu@example.com> (주고받은 적 없는 주소) (새로 초대)"
+    )
+    assert run(connected, "calendar_update_event", **change)["attendees"] == ["민수 <minsu@example.com>"]
+
+
 @pytest.mark.parametrize(
     ("name", "change"),
     [

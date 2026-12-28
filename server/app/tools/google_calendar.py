@@ -318,6 +318,8 @@ class Guest:
     email: str
     # 이번에 초대하는 사람
     new: bool = False
+    # 이번에 초대를 취소하는 사람
+    gone: bool = False
 
 
 def _guests(events: Iterable[dict[str, Any]]) -> list[Guest]:
@@ -362,6 +364,7 @@ def _guest_line(guests: list[Guest], mails: bool, notes: dict[str, str]) -> str:
         (f"{g.name} <{g.email}>" if g.name else g.email)
         + notes.get(g.email.lower(), "")
         + (" (새로 초대)" if mixed and g.new else "")
+        + (" (초대 취소)" if g.gone else "")
         for g in guests
     ]
     sent = "메일이 나감" if mails else "메일이 나가지 않음"
@@ -411,13 +414,34 @@ def _new_times(
     return start, end
 
 
-def _new_fields(arguments: dict[str, Any], event: dict[str, Any], added: list[Guest]) -> dict[str, Any]:
+def _new_guests(
+    arguments: dict[str, Any], event: dict[str, Any], me: str, others: Iterable[dict[str, Any]] = ()
+) -> tuple[list[Guest], list[dict[str, Any]] | None]:
+    """카드에 적을 참석자와, 바꾼 뒤의 참석자. 바꾸지 않으면 뒤의 것은 None 이다. others 는 함께 바뀌는 회차."""
+    already = {guest.email.lower(): guest for guest in _guests([event])}
+    added = _invited(arguments, already.values(), me)
+    gone = {email.lower() for _, email in recipients(arguments, "remove_attendees")}
+    if gone - already.keys():
+        now = ", ".join(_names(list(already.values()))) or "없음"
+        raise ToolError(f"초대하지 않은 사람은 뺄 수 없습니다. 지금 참석자: {now}")
+    shown = {guest.email.lower(): guest for guest in _guests([event, *others])}
+    shown |= {email: replace(already[email], gone=True) for email in already if email in gone}
+    shown |= {guest.email.lower(): guest for guest in added}
+    if not added and not gone:
+        return list(shown.values()), None
+    kept = [p for p in event.get("attendees") or [] if str(p.get("email")).lower() not in gone]
+    return list(shown.values()), [*kept, *_as_attendees(added)]
+
+
+def _new_fields(
+    arguments: dict[str, Any], attendees: list[dict[str, Any]] | None
+) -> dict[str, Any]:
     fields = _optional_fields(arguments)
     title = text_argument(arguments, "new_title")
     if title:
         fields["summary"] = title
-    if added:
-        fields["attendees"] = [*(event.get("attendees") or []), *_as_attendees(added)]
+    if attendees is not None:
+        fields["attendees"] = attendees
     return fields
 
 
@@ -1016,9 +1040,8 @@ def _event_update(
     arguments: dict[str, Any], calendar_id: str, event: dict[str, Any], me: str
 ) -> Plan:
     zone = _zone(arguments)
-    guests = _guests([event])
-    added = _invited(arguments, guests, me)
-    fields = _new_fields(arguments, event, added)
+    guests, attendees = _new_guests(arguments, event, me)
+    fields = _new_fields(arguments, attendees)
     old = _event_times(event, zone)
     start, end = _new_times(arguments, *old, zone)
     repeats = bool(event.get("recurringEventId"))
@@ -1034,8 +1057,7 @@ def _event_update(
     if (start, end) != old or "recurrence" in fields:
         fields |= {"start": _api_time(start, zone), "end": _api_time(end, zone, last_day=True)}
     _may_change(event, fields)
-    everyone = guests + added
-    return Plan(lines, everyone, _mails(arguments, everyone, fields), calendar_id, event, fields, zone)
+    return Plan(lines, guests, _mails(arguments, guests, fields), calendar_id, event, fields, zone)
 
 
 def _repeated(fields: dict[str, Any], start: Moment) -> Series:
@@ -1064,9 +1086,8 @@ def _series_update(
 ) -> Plan:
     zone, target, whole = one.zone, one.target, scope == ALL or not one.ahead
     changed = {m: e for m, e in one.edited.items() if whole or m >= target}
-    guests = _guests([one.event, *changed.values()])
-    added = _invited(arguments, guests, me)
-    fields = _new_fields(arguments, one.event, added)
+    guests, attendees = _new_guests(arguments, one.event, me, changed.values())
+    fields = _new_fields(arguments, attendees)
     start, end = _new_times(arguments, target, target + one.length, zone)
     timed = "recurrence" in fields or (start, end) != (target, target + one.length)
     if not fields and not timed:
@@ -1129,11 +1150,10 @@ def _series_update(
             "end": _api_time(last, zone, last_day=True),
             "recurrence": [f"RRULE:{series.rule}", *map(skip_line, skip)],
         }
-    everyone = guests + added
     plan = Plan(
         lines,
-        everyone,
-        _mails(arguments, everyone, fields if whole else None),
+        guests,
+        _mails(arguments, guests, fields if whole else None),
         calendar_id,
         one.event,
         fields,
@@ -1145,12 +1165,13 @@ def _series_update(
     if whole:
         return plan
     copied = {name: one.event[name] for name in COPIED if name in one.event}
-    attendees = [_asked_again(person) for person in one.event.get("attendees") or []]
-    new = {**copied, **({"attendees": attendees} if attendees else {}), **fields}
+    if attendees is None:
+        attendees = one.event.get("attendees") or []
+    new = {**copied, **fields, "attendees": [_asked_again(person) for person in attendees]}
     # 하다가 멈춘 같은 일을 다시 하면 같은 id 가 되어 두 벌이 생기지 않는다.
     made_from = json.dumps([one.event["etag"], new], sort_keys=True).encode()
     new["id"] = hashlib.sha256(made_from).hexdigest()[:32]
-    if everyone and not plan.mails:
+    if guests and not plan.mails:
         lines.append(NOT_SYNCED)
     return replace(plan, new=new, body=_ended(one), last_kept=one.ahead[-1])
 
@@ -1345,7 +1366,7 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
         tool(
             "calendar_update_event",
             "캘린더 일정 수정",
-            "일정의 시간, 제목, 장소, 설명, 알림, 반복 규칙을 바꾸거나 사람을 더 초대한다. 적은 항목만 바뀐다. start 만 적으면 "
+            "일정의 시간, 제목, 장소, 설명, 알림, 반복 규칙을 바꾸거나 사람을 더 초대하거나 뺀다. 적은 항목만 바뀐다. start 만 적으면 "
             "길이는 그대로 옮긴다. 반복 일정은 scope 로 어디까지 바꿀지 정하고, start 에는 event_id 의 회차를 옮길 때를 적는다. "
             "'매주 월요일 회의를 이제 화요일로' 는 다음 월요일 회차의 event_id 와 그 주 화요일의 start, scope=following 이다.",
             {
@@ -1353,6 +1374,11 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
                 "new_title": {"type": "string", "description": "제목을 바꿀 때만"},
                 "start": {"type": "string", "description": _WHEN},
                 **_FIELDS,
+                "remove_attendees": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "초대를 취소할 사람. calendar_list_events 의 attendees 에 적힌 그대로. 나머지 참석자는 남는다",
+                },
             },
             ["event_id", "title"],
             risk=s.RiskLevel.MEDIUM,

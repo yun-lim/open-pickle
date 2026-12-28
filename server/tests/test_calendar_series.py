@@ -462,6 +462,30 @@ def test_moving_a_series_with_guests_says_who_gets_mail(connected, google):
     assert made["attendees"] == [{"email": ACCOUNT}, JISU]
 
 
+def test_guests_change_from_a_day_on(connected, google):
+    """앞의 회차에는 그대로 있고, 새 시리즈의 참석자는 모두 다시 답한다."""
+    come = {"responseStatus": "accepted"}
+    series = weekly(google, attendees=[{**JISU, **come}, {"email": "minsu@example.com", **come}])
+    change = {**one(series, "01-19"), "scope": "following", "remove_attendees": ["jisu@example.com"]}
+    change["attendees"] = ["hana@example.com"]
+    assert "지수 <jisu@example.com> (초대 취소)" in card(connected, "calendar_update_event", **change).summary
+    approve(connected, "calendar_update_event", **change)
+    (made,) = (json.loads(r.content) for r in google.sent("POST"))
+    assert made["attendees"] == [{"email": "minsu@example.com"}, {"email": "hana@example.com"}]
+    assert google.events[ACCOUNT][series]["attendees"][0]["email"] == JISU["email"]
+    assert days(google, "2037-02-01") == BEFORE
+
+
+def test_a_guest_of_one_day_can_be_invited_to_the_whole_series(connected, google):
+    series = weekly(google)
+    people = {"attendees": ["minsu@example.com"]}
+    run(connected, "calendar_update_event", **one(series, "01-19"), scope="this", **people)
+    change = {**one(series, "01-12"), "scope": "all", **people}
+    assert "참석자 1명에게 메일이 나감: minsu" in card(connected, "calendar_update_event", **change).summary
+    approve(connected, "calendar_update_event", **change)
+    assert google.events[ACCOUNT][series]["attendees"] == [{"email": "minsu@example.com"}]
+
+
 def test_guests_are_not_mailed_when_the_user_says_so(connected, google):
     series = weekly(google, attendees=[JISU])
     change = {**one(series, "01-19"), **MOVE, "notify_guests": False}
