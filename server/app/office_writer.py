@@ -864,6 +864,8 @@ def _fill(shape: Any, blocks: Sequence[Block], size: float, top: float, height: 
             # 1 부터 세는 첫 목록은 번호를 맡겨 두어 줄을 더하면 따라 바뀐다. 앞 장에서 이어지는 목록 같은 것은 줄마다
             # 번호를 정한다. 첫 번호만 적으면 리브레오피스가 모든 줄에 그 번호를 쓴다.
             own = "" if follows and next(iter(counted)) == which else f' startAt="{now}"'
+            # 정하지 않으면 번호가 첫 글자의 글꼴을 따라, 네모가 앞에 있는 줄만 다르게 보인다.
+            look.append(parse_xml(f'<a:buFont {_NAMES} typeface="{FONT}"/>'))
             mark = f'<a:buAutoNum {{}} type="arabic{"ParenR" if block.paren else "Period"}"{own}/>'
         else:
             look.append(parse_xml(f'<a:buFont {_NAMES} typeface="Arial"/>'))

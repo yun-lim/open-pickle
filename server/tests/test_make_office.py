@@ -438,7 +438,8 @@ async def test_boxes_after_a_number_are_drawn_in_a_font_that_has_them():
     (slide,) = await slides("## 가\n\n1. [ ] 잔금")
     (box, said) = slide.placeholders[1].text_frame.paragraphs[0].runs
     assert (box.text, said.text) == ("☐ ", "잔금") and said.font.name is None
-    assert re.findall(r'<a:(?:latin|ea) typeface="([^"]+)"', slide.part.blob.decode()) == ["Segoe UI Symbol"] * 2
+    found = re.findall(r'<a:(latin|ea|buFont) typeface="([^"]+)"', slide.part.blob.decode())
+    assert found == [("buFont", "맑은 고딕"), ("latin", "Segoe UI Symbol"), ("ea", "Segoe UI Symbol")]
 
 
 async def test_only_web_mail_and_phone_addresses_become_links():
