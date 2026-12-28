@@ -5,14 +5,38 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: rev174-scratch-upward
+  group: rev174-scratch-again
   cancel-in-progress: true
 env:
-  BASE: 3ad14427e8fd55fd6a8d509ec09060fccdde99f7
+  BASE: b5af08f
 jobs:
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [head, main]
+        tests: ['RevReplyTest.a_* RevReplyTest.h_* RevReplyTest.i_* RevScreenTest.*', 'RevReplyTest.b_* RevReplyTest.c_* RevReplyTest.d_*', 'RevReplyTest.f_* RevReplyTest.g_* RevReplyTest.f_*']
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - if: matrix.code == 'main'
+        run: git checkout $BASE -- android/app/src/main/java/com/openpickle/app/ui/ReplyBody.kt android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt android/app/src/main/java/com/openpickle/app/ui/ReplyQuote.kt
+      - run: python3 emu/patch.py && git diff --stat
+      - working-directory: android
+        run: |
+          for i in 1 2 3 4 5 6; do bash ./gradlew --no-daemon :app:robolectricAndroid :app:compileDebugUnitTestKotlin > build.log 2>&1 && break; grep -E "429|^e: " build.log | head -3; sleep 60; done
+          for t in ${{ matrix.tests }}; do bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*$t" > one.log 2>&1 || echo "실패 $t" >> review.log; cat one.log >> review.log; done
+          grep -E "^e: |실패|FAILED|####|PASSED" review.log | cut -c1-600 | grep -v "#### LAY\|#### SPOKEN" || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "screens-${{ matrix.code }}-${{ strategy.job-index }}", path: "android/review.log\nandroid/app/build/review", retention-days: 14}
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false, fetch-depth: 0}
@@ -23,7 +47,7 @@ jobs:
       - run: |
           O=android/app/build/outputs/apk/debug/app-debug.apk
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp $O emu/head.apk
-          git checkout $BASE -- android/app/src/main/java/com/openpickle/app/ui/ReplyBody.kt android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt
+          git checkout $BASE -- android/app/src/main/java/com/openpickle/app/ui/ReplyBody.kt android/app/src/main/java/com/openpickle/app/ui/ChatComponents.kt android/app/src/main/java/com/openpickle/app/ui/ReplyQuote.kt
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp $O emu/main.apk
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -33,7 +57,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
-          script: bash emu/emu.sh upward
+          script: bash emu/emu.sh again
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: emulator-upward, path: emu/out, retention-days: 14}
+        with: {name: emulator-again, path: emu/out, retention-days: 14}

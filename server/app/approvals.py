@@ -15,7 +15,14 @@ from typing import Any
 
 from .schemas import RiskLevel
 from .store import Store
-from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, ToolUnsure
+from .tools.registry import (
+    Tool,
+    ToolError,
+    ToolOutcome,
+    ToolRegistry,
+    ToolUnsure,
+    approved_card,
+)
 
 logger = logging.getLogger("open_pickle.approvals")
 
@@ -159,6 +166,7 @@ async def execute_approved(
     name = tool.spec.name
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
+    card = approved_card.set(approval.summary)
     try:
         try:
             async with asyncio.timeout(timeout):
@@ -174,6 +182,8 @@ async def execute_approved(
         with suppress(Exception):
             await store.finish_execution(approval_id, "unknown")
         raise OutcomeUnknown(tool.title or name) from exc
+    finally:
+        approved_card.reset(card)
 
 
 def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:

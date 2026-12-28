@@ -130,13 +130,16 @@ class RevActivity : ComponentActivity() {
             }
         }
         val view = ComposeView(this)
+        var turn by androidx.compose.runtime.mutableStateOf(1)
         root.addView(view.apply {
             setContent {
+                LaunchedEffect(Unit) { while (true) { turn = android.provider.Settings.Global.getInt(contentResolver, "rev174_turn", 1); delay(100) } }
+                val now = turn
                 OpenPickleTheme {
                     Surface(Modifier.fillMaxSize()) {
                         Column(Modifier.systemBarsPadding().padding(20.dp)) {
                             Text("처음")
-                            BubbleRow(ChatBubble("a", false, RevCases.replies.getValue(case), createdAt = java.time.Instant.EPOCH), onReply = { Log.i(TAG, "REPLY") })
+                            BubbleRow(ChatBubble("a", false, RevCases.replies.getValue(case) + if (now > 1) "\n\n덧붙은 글 $now" else "", createdAt = java.time.Instant.EPOCH), onReply = { Log.i(TAG, "REPLY $now") })
                             Text("마지막")
                         }
                     }

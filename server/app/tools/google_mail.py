@@ -177,7 +177,7 @@ def _text(arguments: dict[str, Any], name: str) -> str:
     return value.strip()
 
 
-def _recipients(arguments: dict[str, Any], name: str) -> list[tuple[str, str]]:
+def recipients(arguments: dict[str, Any], name: str) -> list[tuple[str, str]]:
     values = arguments.get(name) or []
     if isinstance(values, str):
         values = [values]
@@ -193,6 +193,28 @@ def _recipients(arguments: dict[str, Any], name: str) -> list[tuple[str, str]]:
     return found
 
 
+def _error(response: httpx.Response) -> str:
+    if response.status_code == 404:
+        return "없는 메일입니다. gmail_search 로 다시 확인하세요"
+    return error_text(response, "Gmail", LIBRARY)
+
+
+async def _get(google: Connector, path: str, params: Any = None) -> Any:
+    try:
+        response = await google.request(GMAIL_READ, "GET", f"{API}/{path}", params=params)
+    except httpx.HTTPError:
+        raise ToolError("Gmail 에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요") from None
+    if response.status_code != 200:
+        raise ToolError(_error(response))
+    return response.json()
+
+
+async def has_mailed(google: Connector, address: str) -> bool:
+    """그 주소와 메일을 주고받은 적이 있는지."""
+    query = {"q": f"from:{address} OR to:{address}", "maxResults": "1"}
+    return bool((await _get(google, "messages", query)).get("messages"))
+
+
 class GoogleMail:
     def __init__(self, google: Connector, store: Store) -> None:
         self._google = google
@@ -200,20 +222,8 @@ class GoogleMail:
         # 승인 카드에 적을, 주고받은 적이 없는 주소
         self._strangers: set[str] = set()
 
-    async def _get(self, path: str, params: Any = None, *, scope: str = GMAIL_READ) -> Any:
-        try:
-            response = await self._google.request(scope, "GET", f"{API}/{path}", params=params)
-        except httpx.HTTPError:
-            raise ToolError("Gmail 에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요") from None
-        if response.status_code != 200:
-            raise ToolError(self._error(response))
-        return response.json()
-
-    @staticmethod
-    def _error(response: httpx.Response) -> str:
-        if response.status_code == 404:
-            return "없는 메일입니다. gmail_search 로 다시 확인하세요"
-        return error_text(response, "Gmail", LIBRARY)
+    async def _get(self, path: str, params: Any = None) -> Any:
+        return await _get(self._google, path, params)
 
     async def _link(self, thread_id: str | None, box: str = "all") -> str:
         account = (await self._google.status()).account or ""
@@ -313,7 +323,7 @@ class GoogleMail:
 
     async def _compose(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """보낼 메일을 만든다. 답장이면 원래 메일에 이어지게 한다."""
-        to, cc = _recipients(arguments, "to"), _recipients(arguments, "cc")
+        to, cc = recipients(arguments, "to"), recipients(arguments, "cc")
         subject, body = _text(arguments, "subject"), _text(arguments, "body")
         if not to:
             raise ToolError("to 에 받는 사람의 메일 주소가 필요합니다")
@@ -354,19 +364,16 @@ class GoogleMail:
         await self._compose(arguments)
         me = ((await self._google.status()).account or "").lower()
         for name in ("to", "cc"):
-            for _, address in _recipients(arguments, name):
+            for _, address in recipients(arguments, name):
                 address = address.lower()
                 self._strangers.discard(address)
                 if address == me:
                     continue
-                page = await self._get(
-                    "messages", {"q": f"from:{address} OR to:{address}", "maxResults": "1"}
-                )
-                if not page.get("messages"):
+                if not await has_mailed(self._google, address):
                     self._strangers.add(address)
 
     def describe(self, verb: str, arguments: dict[str, Any]) -> str:
-        people = [a for name in ("to", "cc") for _, a in _recipients(arguments, name)]
+        people = [a for name in ("to", "cc") for _, a in recipients(arguments, name)]
         shown = ", ".join(
             f"{a} (주고받은 적 없는 주소)" if a.lower() in self._strangers else a for a in people[:3]
         )
@@ -378,7 +385,7 @@ class GoogleMail:
         if response.status_code >= 500:
             raise RuntimeError(f"gmail draft returned {response.status_code}")
         if response.status_code != 200:
-            raise ToolError(self._error(response))
+            raise ToolError(_error(response))
         return response.json()
 
     async def save_draft(self, arguments: dict[str, Any]) -> str:
@@ -411,7 +418,7 @@ class GoogleMail:
             except ToolError:
                 raise ToolUnsure(UNSURE) from None
             if removed.status_code in (200, 204):
-                reason = self._error(response) if response is not None else "Gmail 이 답하지 않았습니다"
+                reason = _error(response) if response is not None else "Gmail 이 답하지 않았습니다"
                 raise ToolError(f"보내지 못했습니다. {reason}")
             if removed.status_code != 404:
                 raise RuntimeError("gmail send could not be confirmed")
@@ -419,7 +426,7 @@ class GoogleMail:
         thread_id = sent.get("threadId") or (draft.get("message") or {}).get("threadId")
         result = {
             "sent": True,
-            "to": [a for _, a in _recipients(arguments, "to")],
+            "to": [a for _, a in recipients(arguments, "to")],
             "subject": _text(arguments, "subject"),
             "link": await self._link(thread_id),
         }
@@ -507,7 +514,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
         tool(
             "gmail_read_attachment",
             "메일 첨부 읽기",
-            "메일에 붙은 사진, PDF, 글 파일을 읽고 이번 답에 붙인다.",
+            "메일에 붙은 사진, PDF, 워드, 엑셀, 파워포인트, 한글, 글 파일을 읽고 이번 답에 붙인다.",
             {
                 "message_id": {"type": "string"},
                 "name": {"type": "string", "description": "gmail_read 의 attachments 에 있는 파일 이름 그대로"},

@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .agent import CREATE_IMAGE, CREATE_VIDEO, WRITE_ON_IMAGE
+from .agent import CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO, WRITE_ON_IMAGE
 from .files import FileRecord
 from .store import Store
 from .tools.registry import ToolError, ToolRegistry
@@ -24,6 +24,7 @@ NOT_LINKED = (
 ONLY_IN_CHAT = "그림과 영상은 사용자가 대화에서 부탁할 때만 만들 수 있고 지금은 만들 수 없다."
 TEXT_ONLY = f"사진에 글자를 넣는 것은 {WRITE_ON_IMAGE} 로 지금도 할 수 있다."
 NO_VIDEO = "영상 만들기는 이 서버에서 꺼 두었다. 부탁받으면 만들 수 없다고 말하고 그림으로 대신하지 않는다."
+TAKEN_ONLY = f"끄기 전에 맡긴 영상은 {RECEIVE_VIDEO} 로 다시 받을 수 있다."
 
 
 class MediaFailed(Exception):
@@ -47,7 +48,9 @@ def media_rule(said: str, server: ToolRegistry, now: ToolRegistry) -> str:
     if not MEDIA_ASKED.search(said):
         return ""
     if now.get(CREATE_IMAGE) is not None:
-        return NO_VIDEO if VIDEO_ASKED.search(said) and now.get(CREATE_VIDEO) is None else ""
+        if now.get(CREATE_VIDEO) is not None or not VIDEO_ASKED.search(said):
+            return ""
+        return NO_VIDEO if now.get(RECEIVE_VIDEO) is None else f"{NO_VIDEO} {TAKEN_ONLY}"
     rule = NOT_LINKED if server.get(CREATE_IMAGE) is None else ONLY_IN_CHAT
     return rule if now.get(WRITE_ON_IMAGE) is None else f"{rule} {TEXT_ONLY}"
 

@@ -6,6 +6,12 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionTracer
+import androidx.compose.runtime.InternalComposeTracingApi
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
@@ -31,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -64,6 +71,8 @@ private const val REV_PAGE = 50
 class RevScreenTest {
     private val server = RevServer()
     private lateinit var activity: ActivityController<ComponentActivity>
+    private var tapped by mutableStateOf<String?>(null)
+    private var openTask by mutableStateOf<String?>(null)
 
     @Before
     fun start() {
@@ -115,7 +124,15 @@ class RevScreenTest {
     private fun open() {
         val api = RuntimeApiClient(server.url, "fixture-token")
         val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
-        activity.get().setContent { OpenPickleTheme { ChatScreen(api, handovers, {}) } }
+        activity.get().setContent {
+            OpenPickleTheme {
+                ChatScreen(
+                    api, handovers, {},
+                    openTask = openTask, onTaskOpened = { openTask = null },
+                    openApproval = tapped, onApprovalOpened = { tapped = null },
+                )
+            }
+        }
         waitFor("연결") { "실시간 연결됨" in shown() }
     }
 
@@ -156,6 +173,22 @@ class RevScreenTest {
         assertEquals("합쳐진 답에는 인용이 없다", emptyList<String>(), shown().filter { it.startsWith("인용: ") })
     }
 
+    /** [work] 를 하는 동안 다시 그린 Composable 의 이름. */
+    @OptIn(InternalComposeTracingApi::class)
+    private fun drawnDuring(work: () -> Unit): List<String> {
+        val drawn = mutableListOf<String>()
+        var tracing = true
+        Composer.setTracer(object : CompositionTracer {
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                drawn += info.substringBefore(" (").substringAfterLast('.')
+            }
+            override fun traceEventEnd() = Unit
+            override fun isTraceInProgress() = tracing
+        })
+        try { work() } finally { tracing = false }
+        return drawn
+    }
+
     private fun count(what: String, block: () -> Unit) {
         frames(20); ReviewCount.clear(); val from = System.nanoTime(); block(); frames(10)
         println("#### COUNT $what $ReviewCount")
@@ -180,6 +213,29 @@ class RevScreenTest {
         count("다른 답이 끝남") { server.answer("t1", "다 됐습니다."); waitFor("답") { "다 됐습니다." in shown() } }
         println("#### COUNT 긴 답이 아직 화면에 있나 ${shown().any { "긴 답 끝입니다." in it }}")
     }
+
+    /** 답이 오는 동안과 끝난 뒤, 그리고 그 답이 고쳐진 뒤에 답장하면 무엇에 답장하는지. */
+    @Test
+    fun revReplyTarget() {
+        server.fill(4) { (if (it % 2 == 0) "물음 $it" else "지난 답 $it\\n\\n| 가 | 나 |\\n|---|---|\\n| 다 | 라$it |") to "g${it / 2}" }
+        open(); frames(30)
+        fun actions() = nodes().flatMap { n -> n.config.getOrNull(SemanticsActions.CustomActions).orEmpty().filter { it.label == "답장" }.map { n to it } }
+        fun near(n: androidx.compose.ui.semantics.SemanticsNode) = n.words().joinToString("/").replace("\n", "⏎").takeLast(30)
+        fun target(what: String, a: androidx.compose.ui.semantics.CustomAccessibilityAction) {
+            val before = shown().toSet(); a.action(); frames(20)
+            println("#### TARGET $what → 새로 보이는 글 ${(shown().toSet() - before).map { it.replace("\n", "⏎").take(60) }}")
+        }
+        println("#### TARGET 동작 ${actions().map { near(it.first) }}")
+        val held = actions()
+        target("처음, 첫 동작", held.first().second); target("처음, 끝 동작", held.last().second)
+        send("다음 물음"); accepted()
+        server.write("t1", "새 답의 앞부분"); waitFor("조각") { shown().any { "새 답의 앞부분" in it } }; frames(20)
+        println("#### TARGET 오는 동안 동작 ${actions().map { near(it.first) }}")
+        target("오는 동안, 전에 붙든 끝 동작", held.last().second); target("오는 동안, 전에 붙든 첫 동작", held.first().second)
+        server.answer("t1", "다 쓴 새 답입니다."); waitFor("답") { "다 쓴 새 답입니다." in shown() }; frames(30)
+        println("#### TARGET 끝난 뒤 동작 ${actions().map { near(it.first) }}")
+        target("끝난 뒤, 새 답의 동작", actions().last { "다 쓴 새 답" in near(it.first) }.second)
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [REV_PAGE] 개씩 준다. */
@@ -191,11 +247,15 @@ private class RevServer {
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
+    private val approvals = CopyOnWriteArrayList<String>()
+    @Volatile private var handovers = ""
     private val status = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
+    @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var silent = false
+    private val refusals = AtomicInteger()
     @Volatile var olderAsked = false
         private set
     @Volatile var connections = 0
@@ -213,6 +273,7 @@ private class RevServer {
     fun close() {
         releaseResponse()
         releaseOlder()
+        releaseTasks()
         socket.close()
         live?.close()
     }
@@ -221,6 +282,8 @@ private class RevServer {
     fun releaseResponse() { slow?.countDown() }
     fun holdOlder() { older = CountDownLatch(1) }
     fun releaseOlder() { older?.countDown() }
+    fun holdTasks() { tasks = CountDownLatch(1) }
+    fun releaseTasks() { tasks?.countDown() }
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
@@ -228,6 +291,15 @@ private class RevServer {
         val (text, task) = message(it)
         saved += Saved("m$it", if (it % 2 == 0) "user" else "assistant", text, task, Instant.now().minusSeconds(10L * (count - it)))
     }
+
+    /** 앱을 열기 전에 보낸 질문. */
+    fun ask(task: String, text: String, state: String) {
+        saved += Saved("q-$task", "user", text, task)
+        status[task] = state
+    }
+
+    /** 태스크를 묻는 요청 [count] 번에 오류로 답한다. */
+    fun refuseTasks(count: Int) { refusals.set(count) }
 
     /** 다시 연결할 때까지 보내는 이벤트가 앱에 닿지 않는다. */
     fun loseEvents() { silent = true }
@@ -244,6 +316,28 @@ private class RevServer {
         emit("chat.completed", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","text":"$text"}""")
         update(task, "completed")
     }
+
+    /** 다른 기기에서 보낸 말이 승인을 기다린다. */
+    fun ask(name: String) {
+        saved += Saved("q-$name", "user", "$name 해 줘", name)
+        emit("chat.accepted", """{"conversation_id":"c","task_id":"$name","message_id":"q-$name"}""")
+        update(name, "waiting_approval")
+        approvals += name
+        emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
+    }
+
+    fun handOver() {
+        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}"""
+    }
+
+    fun reject(name: String) {
+        approvals -= name
+        emit("approval.resolved", """{"approval":${approvalJson(name, "rejected")}}""")
+        update(name, "canceled")
+    }
+
+    private fun approvalJson(name: String, status: String) =
+        """{"id":"apr-$name","task_id":"$name","tool_name":"demo","summary":"$name 하기","risk":"HIGH","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
 
     /** [told] 가 아니면 chat.merged 를, [ended] 가 아니면 태스크가 끝났다는 이벤트를 보내지 않는다. */
     fun merge(task: String, into: String, told: Boolean = true, ended: Boolean = true) {
@@ -287,11 +381,17 @@ private class RevServer {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
-            path.startsWith("/tasks/") -> taskJson(path.removePrefix("/tasks/"))
+            path == "/browser/handovers" -> """{"items":[$handovers]}"""
+            path == "/approvals" -> """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
+            path.startsWith("/tasks/") -> {
+                tasks?.await(30, TimeUnit.SECONDS)
+                taskJson(path.removePrefix("/tasks/"))
+            }
             else -> """{"items":[]}"""
         }.toByteArray()
+        val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
         call.getOutputStream().run {
-            write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
+            write("HTTP/1.1 ${if (refused) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
         }
         call.close()

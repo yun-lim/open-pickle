@@ -18,9 +18,11 @@ dependencies = [
     "asyncpg>=0.29,<1.0",
     "cryptography>=43",
     "markdown-it-py>=3,<5",
+    "olefile>=0.47,<1",
     "openpyxl>=3.1,<4",
     "pillow>=11",
     "pypdfium2>=4.30,<6",
+    "python-dateutil>=2.9,<3",
     "python-multipart>=0.0.18",
     "tzdata",
 ]
@@ -30,7 +32,7 @@ dependencies = [
 #   pip install -e ".[browser]" && playwright install chromium
 #   (리눅스에 시스템 라이브러리가 없으면: playwright install --with-deps chromium)
 browser = [
-    "playwright>=1.45,<2.0",
+    "playwright>=1.51,<2.0",
 ]
 dev = [
     "pytest>=8.0",

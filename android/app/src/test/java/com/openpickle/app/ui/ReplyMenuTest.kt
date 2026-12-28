@@ -9,6 +9,9 @@ import android.widget.PopupMenu
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
@@ -159,6 +162,19 @@ class ReplyMenuTest {
         )
         compose.runOnIdle { read.forEach { it.config[SemanticsActions.CustomActions].single().action() } }
         assertEquals(read.map { "답장" }, done)
+    }
+
+    @Test
+    fun `답장 동작이 바뀌면 바뀐 것을 부른다`() {
+        var turn by mutableIntStateOf(1)
+        compose.setContent {
+            val now = turn
+            OpenPickleTheme { BubbleRow(ChatBubble("a", false, "답"), onReply = { done += "답장 $now" }) }
+        }
+        compose.runOnIdle { turn = 2 }
+        val actions = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).fetchSemanticsNode().config
+        compose.runOnIdle { actions[SemanticsActions.CustomActions].single().action() }
+        assertEquals(listOf("답장 2"), done)
     }
 
     @Test

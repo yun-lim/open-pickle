@@ -4,11 +4,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from datetime import datetime, timedelta
+import time
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from dateutil.rrule import rrulestr
 from pydantic import ValidationError
 
 from app import connectors
@@ -19,7 +22,7 @@ from app.tools.registry import ToolError, ToolUnsure
 
 from .conftest import build_client
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_runtime import decide, wait_for_task
+from .test_runtime import PATIENCE, decide, wait_for_task
 
 ACCOUNT = "owner@example.com"
 SETTINGS = {
@@ -52,24 +55,36 @@ class FakeGoogle:
         self.requests = []
         self.challenge = ""
         self.scope = " ".join(("openid", "email", *GOOGLE.scopes))
-        self.services = {"www.googleapis.com": self.calendar}
+        self.services = {
+            "www.googleapis.com": self.calendar,
+            "gmail.googleapis.com": self.mailbox,
+        }
         self.refresh_token = "refresh-1"
         self.issued = 0
         self.refresh_error = None
         # 다음 요청에 돌려줄 오류나, 처리한 뒤 답 대신 낼 예외
         self.fail_next = []
+        # 그 방식(PATCH, DELETE 등)의 다음 요청에만 쓴다.
+        self.fail_on = {}
         self.events = {ACCOUNT: {}, "family@group": {}}
+        # 메일을 주고받은 적이 있는 주소
+        self.friends = set()
+        # Google 은 maxResults 보다 적게 나눠 주기도 한다.
+        self.page_size = 250
+        # 알림 메일마다 받은 사람
+        self.mailed = []
 
-    def add(self, title, start, end, calendar=ACCOUNT, **extra):
+    def add(self, title, start, end, calendar=ACCOUNT, zone="Asia/Seoul", **extra):
         event_id = f"event{len(self.events[calendar]) + 1}"
         key = "date" if len(start) == 10 else "dateTime"
+        zone = {"timeZone": zone} if "recurrence" in extra and key == "dateTime" else {}
         self.events[calendar][event_id] = {
             "id": event_id,
             "etag": '"1"',
             "status": "confirmed",
             "summary": title,
-            "start": {key: start},
-            "end": {key: end},
+            "start": {key: start, **zone},
+            "end": {key: end, **zone},
             "htmlLink": f"https://www.google.com/calendar/event?eid={event_id}",
             **extra,
         }
@@ -83,7 +98,8 @@ class FakeGoogle:
             return self.token(form) if url.path == "/token" else httpx.Response(200)
         if request.headers["authorization"] != f"Bearer access-{self.issued}":
             return httpx.Response(401)
-        failure = self.fail_next.pop(0) if self.fail_next else None
+        failures = self.fail_next or self.fail_on.get(request.method)
+        failure = failures.pop(0) if failures else None
         if isinstance(failure, httpx.Response):
             return failure
         response = self.services[url.netloc](request, url)
@@ -116,6 +132,63 @@ class FakeGoogle:
             200, json={"access_token": f"access-{self.issued}", "expires_in": 3600, **extra}
         )
 
+    def mailbox(self, request, url):
+        query = parse_qs(url.query)["q"][0]
+        known = any(address in query for address in self.friends)
+        return httpx.Response(200, json={"messages": [{"id": "m1"}]} if known else {})
+
+    def notify(self, query, event):
+        """비우면 Google 이 정한 대로 메일이 나가므로 쓰는 요청에는 늘 sendUpdates 가 있어야 한다."""
+        assert query["sendUpdates"] in ("all", "none")
+        people = [a["email"] for a in event.get("attendees", []) if a["email"] != ACCOUNT]
+        if query["sendUpdates"] == "all" and people:
+            self.mailed.append(people)
+
+    def occurrences(self, calendar, series, after, before):
+        """시리즈의 회차. 따로 고치거나 지운 회차는 저장해 둔 것이고, 규칙에서 빠진 뒤에도 남는다."""
+        found = [
+            e for e in self.events[calendar].values() if e.get("recurringEventId") == series["id"]
+        ]
+        known = {e["id"] for e in found}
+        timed = "dateTime" in series["start"]
+        first, last = instant(series["start"]), instant(series["end"])
+        if timed:
+            # 반복은 그 일정의 시간대의 시각을 따른다.
+            zone = ZoneInfo(series["start"]["timeZone"])
+            first, last = first.astimezone(zone), last.astimezone(zone)
+        rule = "\n".join(series["recurrence"])
+        for begins in rrulestr(rule, dtstart=first if timed else first.replace(tzinfo=None)):
+            starts = begins if timed else begins.replace(tzinfo=first.tzinfo)
+            if starts >= before:
+                break
+            stamp = f"{starts.astimezone(UTC):%Y%m%dT%H%M%SZ}" if timed else f"{starts:%Y%m%d}"
+            start, end = (
+                {"dateTime": m.isoformat()} if timed else {"date": f"{m:%Y-%m-%d}"}
+                for m in (starts, starts + (last - first))
+            )
+            one = {
+                **{k: v for k, v in series.items() if k != "recurrence"},
+                "id": f"{series['id']}_{stamp}",
+                "recurringEventId": series["id"],
+                "originalStartTime": start,
+                "start": start,
+                "end": end,
+            }
+            if one["id"] not in known:
+                found.append(one)
+        shown = [e for e in found if instant(e["start"]) < before and instant(e["end"]) > after]
+        return sorted(shown, key=lambda e: instant(e["start"]))
+
+    def find(self, calendar, event_id):
+        """저장한 일정이나, 시리즈에서 만든 회차."""
+        event = self.events[calendar].get(event_id)
+        series = self.events[calendar].get(event_id.rpartition("_")[0])
+        if event is None and series is not None and series["status"] != "cancelled":
+            always = (datetime(2000, 1, 1, tzinfo=UTC), datetime(2040, 1, 1, tzinfo=UTC))
+            shown = self.occurrences(calendar, series, *always)
+            event = next((e for e in shown if e["id"] == event_id), None)
+        return event
+
     def calendar(self, request, url):
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         parts = [httpx.URL(f"https://x/{p}").path[1:] for p in url.path.split("/")[3:]]
@@ -135,14 +208,24 @@ class FakeGoogle:
         if len(parts) == 3 and request.method == "GET":
             assert query["singleEvents"] == "true"
             after, before = (datetime.fromisoformat(query[k]) for k in ("timeMin", "timeMax"))
-            items = [
-                e
-                for e in events.values()
-                if query.get("q", "") in e["summary"]
-                and instant(e["start"]) < before
-                and instant(e["end"]) > after
-            ]
+            items = []
+            for e in list(events.values()):
+                if query.get("q", "") not in e["summary"] or "recurringEventId" in e:
+                    continue
+                if "recurrence" not in e:
+                    items += [e] if instant(e["start"]) < before and instant(e["end"]) > after else []
+                elif e["status"] != "cancelled":
+                    items += self.occurrences(calendar, e, after, before)
             return httpx.Response(200, json={"items": items})
+        if parts[-1] == "instances":
+            after = datetime.fromisoformat(query["timeMin"])
+            before = datetime.fromisoformat(query.get("timeMax") or f"{after.year + 3}-01-01T00:00:00Z")
+            shown = self.occurrences(calendar, events[parts[3]], after, before)
+            if query.get("showDeleted") != "true":
+                shown = [e for e in shown if e["status"] != "cancelled"]
+            begin, size = int(query.get("pageToken", 0)), min(int(query["maxResults"]), self.page_size)
+            more = {"nextPageToken": str(begin + size)} if len(shown) > begin + size else {}
+            return httpx.Response(200, json={"items": shown[begin : begin + size], **more})
         body = json.loads(request.content) if request.content else {}
         if request.method == "POST":
             if body["id"] in events:
@@ -154,20 +237,26 @@ class FakeGoogle:
                 **body,
                 **{k: {x: y for x, y in body[k].items() if y} for k in ("start", "end")},
             }
+            self.notify(query, body)
             return httpx.Response(200, json=events[body["id"]])
-        event = events.get(parts[3])
+        event = self.find(calendar, parts[3])
         if event is None:
             return httpx.Response(404, json={"error": {"errors": [{"reason": "notFound"}]}})
         if request.method == "GET":
             return httpx.Response(200, json=event)
-        if request.headers["if-match"] != event["etag"]:
+        if request.headers.get("if-match", event["etag"]) != event["etag"]:
             return httpx.Response(412)
+        if request.method == "DELETE" and event["status"] == "cancelled":
+            return httpx.Response(410)
+        events[event["id"]] = event
         if request.method == "DELETE":
             event["status"] = "cancelled"
+            self.notify(query, event)
             return httpx.Response(204)
         for key, value in body.items():
             event[key] = {x: y for x, y in value.items() if y} if key in ("start", "end") else value
-        event["etag"] = '"2"'
+        event["etag"] = f'"{int(event["etag"].strip(chr(34))) + 1}"'
+        self.notify(query, event)
         return httpx.Response(200, json=event)
 
     def sent(self, method):
@@ -523,6 +612,11 @@ def test_all_day_and_repeating_events(connected, google):
         recurrence="FREQ=WEEKLY;BYDAY=MO",
     )
     assert google.events[ACCOUNT][weekly["event_id"]]["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=MO"]
+    # 날짜만 적은 끝은 Google 이 UTC 로 읽지 않게 그날 끝으로 바꾼다.
+    daily = {"title": "약 먹기", "start": "2027-02-01T22:00", "weekday": "월"}
+    pills = run(connected, "calendar_create_event", **daily, recurrence="FREQ=DAILY;UNTIL=20270203")
+    saved = google.events[ACCOUNT][pills["event_id"]]
+    assert saved["recurrence"] == ["RRULE:FREQ=DAILY;UNTIL=20270203T145959Z"]
 
 
 @pytest.mark.parametrize(
@@ -536,6 +630,7 @@ def test_all_day_and_repeating_events(connected, google):
         ({"timezone": "Seoul"}, "시간대"),
         ({"reminder_minutes": ["60"]}, "reminder_minutes"),
         ({"recurrence": "매주"}, "recurrence"),
+        ({"recurrence": "FREQ=WEEKLY;BYDAY=TU"}, "반복하는 날이 아닙니다"),
     ],
 )
 def test_a_wrong_event_is_refused_before_asking(connected, google, changes, reason):
@@ -634,6 +729,166 @@ def test_an_event_changed_meanwhile_is_left_alone(connected, google):
     google.fail_next = [None, None, httpx.Response(412)]
     with pytest.raises(connectors.ToolError, match="바뀌었습니다"):
         run(connected, "calendar_update_event", event_id=event_id, title="치과", new_title="안과")
+
+
+# --- 초대 ---
+
+MEETING = {"title": "지수와 회의", "start": "2027-01-19T15:00", "weekday": "화"}
+JISU = "지수 <jisu@example.com>"
+
+
+def card(client, name, **arguments):
+    return client.portal.call(client.app.state.runtime.tools.get(name).check, arguments)
+
+
+def test_an_invitation_shows_every_address_and_whether_it_is_known(connected, google):
+    google.friends = {"jisu@example.com"}
+    people = [JISU, "minsu@example.com", ACCOUNT, "Jisu@example.com"]
+    shown = card(connected, "calendar_create_event", **MEETING, attendees=people)
+    assert shown.risk == "high"
+    assert shown.summary.splitlines() == [
+        "캘린더에 추가 · 2027년 1월 19일(화) 오후 3시 · 지수와 회의",
+        "참석자 2명에게 메일이 나감: 지수 <jisu@example.com>, minsu@example.com (주고받은 적 없는 주소)",
+    ]
+    result = run(connected, "calendar_create_event", **MEETING, attendees=people)
+    assert result["invitations_sent"] is True and result["attendees"] == [JISU, "minsu@example.com"]
+    assert google.mailed == [["jisu@example.com", "minsu@example.com"]]
+
+
+def test_inviting_to_a_series_says_how_often_and_until_when(connected, google):
+    weekly = {**MEETING, "attendees": [JISU], "recurrence": "FREQ=WEEKLY;BYDAY=TU"}
+    google.friends = {"jisu@example.com"}
+    assert card(connected, "calendar_create_event", **weekly).summary.splitlines() == [
+        "캘린더에 추가 · 2027년 1월 19일(화) 오후 3시 · 지수와 회의",
+        "반복: 2027년 1월 19일(화) 오후 3시, 1월 26일(화), 2월 2일(화) … (끝나는 날 없음)",
+        "참석자 1명에게 메일이 나감: 지수 <jisu@example.com>",
+    ]
+    weekly["recurrence"] += ";UNTIL=20270209"
+    shown = card(connected, "calendar_create_event", **weekly).summary
+    assert "(모두 4회, 마지막은 2027년 2월 9일(화) 오후 3시)" in shown
+
+
+def test_an_event_without_guests_sends_no_mail(connected, google):
+    assert card(connected, "calendar_create_event", **MEETING) is None
+    assert "invitations_sent" not in run(connected, "calendar_create_event", **MEETING)
+    assert google.sent("POST")[0].url.params["sendUpdates"] == "none"
+
+
+def test_a_lost_answer_does_not_invite_twice(connected, google):
+    google.fail_on["POST"] = [httpx.ReadTimeout("answer lost")]
+    run(connected, "calendar_create_event", **MEETING, attendees=[JISU])
+    assert google.mailed == [["jisu@example.com"]] and len(google.events[ACCOUNT]) == 1
+
+
+@pytest.mark.parametrize("people", [["지수"], ["jisu@example.com", "민수"]])
+def test_a_name_without_an_address_is_not_invited(connected, google, people):
+    assert "주소" in refused(connected, "calendar_create_event", **MEETING, attendees=people)
+
+
+def test_an_unread_mailbox_is_said_on_the_card(connected, google):
+    google.services["gmail.googleapis.com"] = lambda request, url: httpx.Response(500)
+    shown = card(connected, "calendar_create_event", **MEETING, attendees=[JISU])
+    assert shown.summary.endswith("지수 <jisu@example.com> (메일을 주고받았는지 확인 못 함)")
+
+
+@pytest.fixture
+def with_guest(google):
+    """지수가 있는, 1월 18일 월요일 3시 일정."""
+    guests = [{"email": ACCOUNT, "self": True}, {"email": "jisu@example.com", "displayName": "지수"}]
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    return {"event_id": google.add("회의", *times, attendees=guests), "title": "회의"}
+
+
+def test_adding_a_guest_keeps_the_others(connected, google, with_guest):
+    change = {**with_guest, "attendees": ["민수 <minsu@example.com>"]}
+    shown = card(connected, "calendar_update_event", **change)
+    assert shown.risk == "high" and shown.summary.splitlines()[-1] == (
+        "참석자 2명에게 메일이 나감: 지수 <jisu@example.com>, "
+        "민수 <minsu@example.com> (주고받은 적 없는 주소) (새로 초대)"
+    )
+    # 알리지 말라고 해도 새로 초대하면 메일이 나간다.
+    assert "메일이 나감" in card(connected, "calendar_update_event", **change, notify_guests=False).summary
+    result = run(connected, "calendar_update_event", **change)
+    assert result["attendees"] == [JISU, "민수 <minsu@example.com>"]
+    assert "이미 초대한" in refused(connected, "calendar_update_event", **change)
+
+
+@pytest.mark.parametrize(
+    ("name", "change"),
+    [
+        ("calendar_update_event", {"start": "2027-01-19T15:00"}),
+        ("calendar_delete_event", {"start": "2027-01-18T15:00"}),
+    ],
+)
+def test_moving_or_deleting_says_whether_guests_get_mail(connected, google, with_guest, name, change):
+    quiet = card(connected, name, **with_guest, **change, notify_guests=False)
+    assert quiet.summary.endswith("참석자 1명에게 메일이 나가지 않음: 지수 <jisu@example.com>")
+    shown = card(connected, name, **with_guest, **change)
+    assert shown.risk == "high"
+    assert shown.summary.endswith("참석자 1명에게 메일이 나감: 지수 <jisu@example.com>")
+    run(connected, name, **with_guest, **change)
+    assert google.mailed == [["jisu@example.com"]]
+
+
+def test_my_own_reminder_does_not_mail_the_guests(connected, google, with_guest):
+    shown = card(connected, "calendar_update_event", **with_guest, reminder_minutes=[30])
+    assert shown.risk == "low" and "메일이 나가지 않음" in shown.summary
+    run(connected, "calendar_update_event", **with_guest, reminder_minutes=[30])
+    assert google.mailed == []
+
+
+def test_an_invited_event_is_only_removed_from_my_calendar(connected, google, with_guest):
+    google.events[ACCOUNT][with_guest["event_id"]]["organizer"] = {"email": "boss@example.com"}
+    assert "만든 사람만" in refused(connected, "calendar_update_event", **with_guest, new_title="x")
+    card(connected, "calendar_update_event", **with_guest, reminder_minutes=[30])
+    change = {**with_guest, "start": "2027-01-18T15:00"}
+    shown = card(connected, "calendar_delete_event", **change).summary
+    assert "내 캘린더에서만 지움" in shown and "메일이 나가지 않음" in shown
+    run(connected, "calendar_delete_event", **change)
+    assert google.mailed == []
+
+
+def test_chat_always_asks_before_inviting(deepseek, google):  # noqa: F811
+    """승인 없이 해도 되는 위험도를 올려 두어도 초대는 묻는다."""
+    call = json.dumps({**MEETING, "attendees": [JISU]}, ensure_ascii=False)
+    replies = [tool_reply("calendar_create_event", call), text_reply("초대했습니다")]
+    client, _ = deepseek(replies, auto_approve_max_risk="medium", **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    accepted = chat(client, "다음 주 화요일 3시에 지수랑 회의 잡고 초대해 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["risk"] == "high" and "참석자 1명에게 메일이 나감: 지수" in approval["summary"]
+    assert google.events[ACCOUNT] == {} and google.mailed == []
+    decide(client, approval["id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert google.mailed == [["jisu@example.com"]]
+
+
+def test_a_guest_added_while_waiting_is_mailed_only_after_a_new_card(deepseek, google, with_guest):  # noqa: F811
+    """승인한 카드에 없는 사람에게 메일이 나가면 안 된다."""
+    change = json.dumps({**with_guest, "start": "2027-01-19T15:00"}, ensure_ascii=False)
+    call = tool_reply("calendar_update_event", change)
+    client, sent = deepseek([call, call, text_reply("옮겼습니다")], **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    accepted = chat(client, "회의 화요일로 옮겨 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    event = google.events[ACCOUNT][with_guest["event_id"]]
+    event["attendees"] = [*event["attendees"], {"email": "ceo@example.com"}]
+    decide(client, task["approval_id"], "approve")
+    deadline = time.monotonic() + PATIENCE
+    while not (waiting := client.get("/api/v1/approvals").json()["items"]) or len(sent) < 2:
+        assert time.monotonic() < deadline, "no second card"
+        time.sleep(0.02)
+    assert "승인을 기다리는 동안 일정이 바뀌어 하지 않았습니다" in json.dumps(sent[1], ensure_ascii=False)
+    assert google.mailed == [] and google.sent("PATCH") == []
+
+    (again,) = waiting
+    assert "참석자 2명에게 메일이 나감" in again["summary"] and "ceo@example.com" in again["summary"]
+    decide(client, again["id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert google.mailed == [["jisu@example.com", "ceo@example.com"]]
 
 
 # --- 대화 ---

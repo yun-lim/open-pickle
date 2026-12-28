@@ -168,9 +168,13 @@ class RevReplyTest {
     @Test
     fun h_upward() {
         show()
+        for (s in listOf(1f, 2f)) { scale = s; upward("x$s") }
+    }
+
+    private fun upward(size: String) {
         fun go(name: String, what: String, from: () -> Offset, to: () -> Offset) {
             set(name)
-            say("UP $name / $what → [${drag(from(), to())}]")
+            say("UP $size $name / $what → [${drag(from(), to())}]")
         }
         go("table-only", "끝 칸에서 제목 첫 칸까지", { at("12월 31일", 0f, .5f, 50f) }, { at("받는 분", 0f, .5f, .5f) })
         go("table-only", "끝줄 첫 칸 가운데에서 김** 까지", { at("이**님", 0f, .5f, 18f) }, { at("김**", 0f, .5f, .5f) })
@@ -181,7 +185,55 @@ class RevReplyTest {
         go("table-then-prose", "뒷글에서 이름까지", { at("뒷글", .5f) }, { at("이름", 0f, .5f, .5f) })
         go("table-then-prose", "뒷글에서 앞글까지", { at("뒷글", .5f) }, { at("앞글", 0f, .5f, .5f) })
         go("blank-cells", "끝칸에서 이름까지", { at("끝칸", 0f, .5f, 20f) }, { at("이름", 0f, .5f, .5f) })
+        go("two-line-cell", "짧다에서 둘줄까지", { at("짧다", 0f, .5f, 20f) }, { at("첫줄", 0f, .8f, .5f) })
+        go("two-line-cell", "짧다에서 첫줄까지", { at("짧다", 0f, .5f, 20f) }, { at("첫줄", 0f, .2f, .5f) })
+        go("two-line-cell", "뒷글에서 둘줄까지", { at("뒷글", .5f) }, { at("첫줄", 0f, .8f, .5f) })
+        go("long-first", "끝값에서 긴 칸 끝줄까지", { at("끝값", 0f, .5f, 20f) }, { at("이 첫 칸은", 0f, .9f, .5f) })
+        go("long-first", "끝값에서 긴 칸 첫 줄까지", { at("끝값", 0f, .5f, 20f) }, { at("이 첫 칸은", 0f, .1f, .5f) })
+        go("long-first", "내려가기: 긴 칸 첫 줄에서 끝값까지", { at("이 첫 칸은", 0f, .1f, .5f) }, { at("끝값", 0f, .5f, 20f) })
+        go("long-first", "내려가기: 긴 칸 끝줄에서 끝값까지", { at("이 첫 칸은", 0f, .9f, .5f) }, { at("끝값", 0f, .5f, 20f) })
         go("wide", "아래에서 위로", { at("넓은 표 끝", .5f) }, { at("넓은 표입니다", 0f, .5f, .5f) })
+    }
+
+    /** 답장 동작을 붙든 뒤 글이 바뀌거나, 답이 바뀌거나, 목록의 자리가 다른 답에 쓰일 때. */
+    @Test
+    fun i_stale() {
+        val done = mutableListOf<String>()
+        var list by mutableStateOf(listOf<ChatBubble>())
+        var reply by mutableStateOf(true)
+        val state = LazyListState()
+        compose.setContent {
+            OpenPickleTheme {
+                LazyColumn(Modifier.fillMaxSize(), state) {
+                    items(list, key = { it.id }, contentType = { it.fromUser }) { b ->
+                        BubbleRow(b, onReply = if (reply) ({ done += b.id + ":" + b.text.replace("\n", "/").takeLast(24) }) else null)
+                    }
+                }
+            }
+        }
+        val has = SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)
+        fun now() = compose.onAllNodes(has).fetchSemanticsNodes().flatMap { it.config[SemanticsActions.CustomActions] }
+        fun call(actions: List<CustomAccessibilityAction>): List<String> { done.clear(); compose.runOnIdle { actions.forEach { it.action() } }; compose.waitForIdle(); return done.distinct() }
+        val table = "\n\n| 가 | 나 |\n|---|---|\n| 다 | 라 |"
+        fun b(id: String, text: String) = ChatBubble(id, false, text, createdAt = Instant.EPOCH)
+        list = listOf(b("a", "첫 글$table")); compose.waitForIdle()
+        val held = now(); say("STALE 처음 ${call(held)}")
+        list = listOf(b("a", "첫 글$table\n\n자란 글")); compose.waitForIdle()
+        say("STALE 글이 자란 뒤, 전에 붙든 동작 ${call(held)} 새로 읽은 동작 ${call(now())}")
+        list = listOf(b("a", "아주 다른 글")); compose.waitForIdle()
+        say("STALE 글이 바뀐 뒤, 전에 붙든 동작 ${call(held)} 새로 읽은 동작 ${call(now())}")
+        reply = false; compose.waitForIdle(); say("STALE 답장할 수 없을 때 동작 수 ${now().size}, 전에 붙든 동작 ${call(held)}")
+        list = listOf(b("a", "다시 바뀐 글")); reply = true; compose.waitForIdle(); say("STALE 다시 답장할 수 있을 때 ${call(now())}")
+        list = List(300) { b("n$it", "답 $it$table") }; compose.waitForIdle()
+        var bad = 0; var seen = 0
+        for (at in listOf(0, 40, 80, 41, 200, 199, 3, 0, 250, 100)) {
+            compose.runOnIdle { kotlinx.coroutines.runBlocking { state.scrollToItem(at) } }; compose.waitForIdle()
+            val visible = state.layoutInfo.visibleItemsInfo.map { it.key as String }
+            val got = call(now()).map { it.substringBefore(":") }; seen += got.size
+            if (!visible.containsAll(got) || got.isEmpty()) { bad++; say("STALE 자리 $at 보임=$visible 답장=$got") }
+        }
+        list = listOf(b("new", "맨 위에 낀 답$table")) + list; compose.runOnIdle { kotlinx.coroutines.runBlocking { state.scrollToItem(0) } }; compose.waitForIdle()
+        say("STALE 목록에서 자리를 돌려 쓸 때 본 답=$seen 틀림=$bad, 위에 낀 뒤 ${call(now()).map { it.substringBefore(":") }}")
     }
 
     @Test

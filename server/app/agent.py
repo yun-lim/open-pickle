@@ -323,12 +323,16 @@ async def _run_tool(
     if not isinstance(arguments, dict):
         return ToolOutcome(call.name, False, "툴 인자가 올바른 JSON 객체가 아닙니다")
 
+    card = None
     if tool.check is not None:
         try:
-            await tool.check(arguments)
+            card = await tool.check(arguments)
         except ToolError as exc:
             return ToolOutcome(call.name, False, str(exc))
     risk = assess_risk(tool, arguments)
+    if card is not None:
+        risk = raise_risk(risk, card.risk)
+        tool = replace(tool, describe=lambda _: card.summary)
     # 같은 툴이라도 인자에 따라 다르고, 실행한 뒤에는 화면이 바뀌어 다시 판단할 수 없다.
     changes = changes_something(tool, risk)
     if call.name in finished and changes:
@@ -397,8 +401,8 @@ async def _run_tool(
     except HandedOver:
         raise
     except ToolError as exc:
-        unsure = isinstance(exc, ToolUnsure)
-        return ToolOutcome(call.name, False, str(exc), changed=changes and unsure)
+        # 링크를 여는 low 동작도 폼을 보낸 뒤 답을 받지 못할 수 있다.
+        return ToolOutcome(call.name, False, str(exc), changed=isinstance(exc, ToolUnsure))
     except Exception:
         logger.exception("tool failed: %s", call.name)
         return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다", changed=changes)
