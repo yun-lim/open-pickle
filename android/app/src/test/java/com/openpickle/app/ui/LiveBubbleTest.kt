@@ -9,7 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -247,6 +249,44 @@ class LiveBubbleTest {
     fun `답을 준비하는 동안 하는 일의 글이 짧거나 길어도 멈추기가 움직이지 않는다`() {
         show()
         assertSteady("답 멈추기", changes = 3) { live = live?.start(listOf("웹 검색", "웹페이지 읽기 · example.com", "찾기")[it - 1]) }
+    }
+
+    /** 바탕이 보이는 동안 너비가 바뀌면 넓었던 말풍선이 좁아지며 튄다. */
+    @Test
+    fun `멈추기가 없어지거나 답이 와도 바탕이 걷힐 때까지 말풍선의 너비가 그대로다`() {
+        var width = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            OpenPickleTheme {
+                AssistantBubble(live, text.isNotEmpty(), link, still, { now }, {}, Modifier.onSizeChanged { width = it.width }, onStop = {}) { Text(text) }
+            }
+        }
+        frames(30)
+        val full = width
+        for (end in listOf<() -> Unit>({ live = live?.type() }, { live = null })) {
+            live = LiveAnswer(0).start("웹 검색"); text = ""; frames(30)
+            assertEquals(full, width)
+            live = live?.copy(stopping = true); frames(30)
+            assertEquals("멈추는 중", full, width)
+            live = live?.copy(stopping = false); frames(30)
+            end(); text = "네"
+            assertEquals("답이 온 뒤", List(10) { full }, List(10) { frames(1); width })
+            frames(20)
+            assertTrue("바탕이 걷히면 답의 글만큼이다: $width", width < full / 2)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-420dpi", fontScale = 2f)
+    fun `좁은 화면에서 글씨가 커도 글이 멈추기에 가려지지 않는다`() {
+        live = LiveAnswer(0, job = "아주 긴 이름을 가진 동네 도서관 휴관일과 주차 비교 조사", open = true)
+        show()
+        now += 90_000
+        for (step in listOf("웹페이지 읽기 · www.example.com", "상영 시간표 읽기", "찾기")) { live = live?.start(step); frames(80) }
+        fun place(text: String) = compose.onNode(hasContentDescription(text, substring = true) or hasText(text)).fetchSemanticsNode().boundsInRoot
+        val stop = place("비교 조사 멈추기")
+        assertTrue("줄 $stop", place("지금 찾기").right <= stop.left && stop.right <= compose.activity.window.decorView.width)
+        assertTrue("한 일 $stop", place("상영 시간표 읽기").top >= stop.bottom)
     }
 
     @Test

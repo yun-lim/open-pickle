@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -125,12 +126,15 @@ internal fun AssistantBubble(
     val filled = if (cut) target else moving
     val side = 1.dp + 13.dp * filled
     val edge = 8.dp * filled
+    // 하는 일의 글이 짧아지거나 길어질 때 멈추기가 옆으로 움직이지 않게 답 너비를 채운다. 멈추기가 없어지거나 답이 와도 바탕이 다 걷힐 때까지 그대로 둔다.
+    val wide = live?.job == null || live.open
     val shape = MaterialTheme.shapes.large
     Column(
         modifier
             .background(LocalOpenPickleColors.current.surfaceSubtle.copy(alpha = filled), shape)
             .then(if (waiting) Modifier.clip(shape) else Modifier)
-            .easeShrink(enabled = !cut),
+            .easeShrink(enabled = !cut)
+            .then(if (wide && filled > 0f) Modifier.fillMaxWidth() else Modifier),
     ) {
         if (written) {
             Box(Modifier.padding(side, edge).then(if (filled > 0f) Modifier.graphicsLayer { alpha = 1 - filled } else Modifier)) { answer() }
@@ -138,7 +142,7 @@ internal fun AssistantBubble(
         if (live != null) {
             val stop = onStop?.takeIf { live.phase != LivePhase.Stopped && !live.stopping && (live.job == null || live.open) }
             if (waiting || !live.typing || live.stopping || link != LiveLink.Online) {
-                LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge, stop)
+                LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge, wide, stop)
             } else if (stop != null) {
                 // 걷히는 여백만큼 겹쳐 두어, 첫 글자가 올 때 커졌다가 다시 줄지 않게 한다.
                 StopButton("답 멈추기", stop, Modifier.layout { button, constraints ->
@@ -160,6 +164,7 @@ private fun LiveLine(
     onToggleSteps: () -> Unit,
     side: Dp,
     edge: Dp,
+    wide: Boolean,
     onStop: (() -> Unit)?,
 ) {
     val text = liveText(live, link)
@@ -185,8 +190,7 @@ private fun LiveLine(
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
-                // 단추가 있으면 너비를 채운다. 하는 일의 글이 짧아지거나 길어질 때 단추가 옆으로 움직이지 않는다.
-                Modifier.weight(1f, fill = onStop != null).then(press).padding(side, edge).heightIn(min = if (opened) row * 2 else line).clearAndSetSemantics {
+                Modifier.weight(1f, fill = wide).then(press).padding(side, edge).heightIn(min = if (opened) row * 2 else line).clearAndSetSemantics {
                     // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
                     contentDescription = listOfNotNull(
                         live.job?.let { "맡긴 일 $it" },
