@@ -350,6 +350,8 @@ STORE_RETRY_SECONDS = 5.0
 STOPPED = "멈췄습니다."
 # 승인받은 일이 끝나야 멈출 수 있을 때 멈추기 요청이 기다리는 시간
 STOP_WAIT_SECONDS = 5.0
+# 서버를 켠 뒤 로그인 카드를 띄우려고 앱이 다시 연결하기를 기다리는 시간. 앱은 1, 2, 4, 8초로 늘려 가며 다시 연결한다.
+APP_SECONDS = 30.0
 Saved = TypeVar("Saved")
 Result = TypeVar("Result")
 
@@ -374,6 +376,8 @@ class Runtime:
     logins: LoginRequests | None = None
     # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
     app_cards: frozenset[str] = frozenset()
+    # 서버를 켠 뒤 앱이 한 번이라도 연결했는지
+    app_connected: asyncio.Event = field(default_factory=asyncio.Event)
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -534,7 +538,7 @@ def build_runtime(settings: Settings) -> Runtime:
         vault,
         partial(_announce_login, runtime),
         waits=lambda task_id, waits: store.add_audit("system", TOOL_WAITS, task_id, {"waits": waits}),
-        app_draws=lambda: "login" in runtime.app_cards,
+        app_draws=partial(_app_draws_login, runtime),
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
@@ -1946,6 +1950,14 @@ async def _announce_handover(
         body=f"{handover.site}: {handover.reason}"[:NOTIFY_BODY_MAX_CHARS],
         payload={"handover_id": handover.id, **ids},
     )
+
+
+async def _app_draws_login(rt: Runtime) -> bool | None:
+    """마지막으로 연결한 앱이 로그인 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 다시 연결하기를 잠시 기다리고, 그래도 없으면 None 이다."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(APP_SECONDS):
+            await rt.app_connected.wait()
+    return "login" in rt.app_cards if rt.app_connected.is_set() else None
 
 
 async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
@@ -4193,6 +4205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         await websocket.accept()
         rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
+        rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
 

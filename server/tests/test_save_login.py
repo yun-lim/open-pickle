@@ -13,6 +13,7 @@ import traceback
 
 import pytest
 
+from app import main
 from app import schemas as s
 from app.approvals import assess_risk
 from app.schemas import RiskLevel
@@ -195,7 +196,10 @@ async def desk(shop):  # noqa: F811
     async def waits(task_id, waits):
         pass
 
-    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=lambda: "login" in app, waits=waits)
+    async def app_draws():
+        return "login" in app
+
+    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=app_draws, waits=waits)
     yield Desk(sessions, vault, handovers, logins, announced, app)
     await sessions.close()
     await reader.close()
@@ -865,6 +869,28 @@ def test_the_app_that_connected_last_decides_whether_the_card_is_shown(deepseek)
         ws.send_json({"type": "ping"})
         assert "vault.login.requested" not in [event["type"] for event in receive_until(ws, "pong")]
     assert "옛 앱" in [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+
+
+@pytest.mark.parametrize("then", ["connects", "never connects", "stopped"])
+def test_after_a_restart_the_card_waits_for_the_app_to_connect(deepseek, monkeypatch, then):  # noqa: F811
+    """새로 켠 서버는 어떤 앱인지 아직 모른다. 옛 앱이라고 하지 않고 첫 연결을 기다린다."""
+    monkeypatch.setattr(main, "APP_SECONDS", 0.2 if then == "never connects" else 30)
+    client, sent = deepseek([tool_reply("vault_ask_login", "{}"), text_reply("알겠습니다")], vault_key=KEY)
+    task_id = chat(client, "볼트 열어")["task_id"]
+    store = client.app.state.runtime.store
+    while "tool.waits" not in [action for action, _ in client.portal.call(store.task_log, task_id)]:
+        time.sleep(0.02)
+    if then == "stopped":
+        stop(client, task_id)
+        assert last_said(client) == "멈췄습니다. 하지 못한 일: 로그인 저장."
+        return
+    if then == "connects":
+        with client.websocket_connect(**APP) as ws:
+            card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+            assert client.post(f"{CARDS}/{card['id']}/finish", json={"result": "canceled"}).status_code == 200
+    wait_for_task(client, task_id, "completed")
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+    assert "옛 앱" not in told and ("아직 연결하지 않아" in told) is (then == "never connects")
 
 
 # --- 저장한 항목 고치기 ---

@@ -70,15 +70,19 @@ DIRECT_DONE = (
 )
 CHOSE_DIRECT = f"사용자가 저장하지 않고 직접 로그인하기를 골라 화면을 넘겼고, {DIRECT_DONE}"
 NO_CARD_DIRECT = (
-    "사용자의 앱이 옛 앱이라 로그인 저장 카드는 띄우지 않았습니다. 그 대신 로그인 화면을 사용자에게 넘겼고, 사용자가 "
-    f"{DIRECT_DONE}"
+    "사용자의 앱이 옛 앱이거나 아직 연결하지 않아 로그인 저장 카드는 띄우지 않았습니다. 그 대신 로그인 화면을 사용자에게 넘겼고, "
+    f"사용자가 {DIRECT_DONE}"
 )
 NOT_AGAIN = "이번 답에서는 다시 묻지 말고, 로그인 없이 할 수 있는 만큼 답하세요"
 CANCELED = f"사용자가 로그인을 저장하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 답하지 않아 로그인 카드를 닫았습니다. {NOT_AGAIN}"
 NO_CARD = (
-    "사용자의 앱이 로그인 저장 카드를 그리지 못하는 옛 앱입니다. 앱의 '서버 연결 설정' 에 있는 '볼트' 에서 추가할 수 있다고 "
-    "알리고, 로그인할 사이트가 있으면 말해 달라고 하세요"
+    "사용자의 앱이 로그인 저장 카드를 그리지 못하는 옛 앱입니다. 앱 설정의 '볼트' 에서 추가할 수 있다고 알리고, 로그인할 사이트가 "
+    "있으면 말해 달라고 하세요"
+)
+NO_APP = (
+    "서버가 다시 켜진 뒤 사용자의 앱이 아직 연결하지 않아 로그인 저장 카드를 띄우지 못했습니다. 앱을 열고 다시 말해 달라고 하거나, 앱 "
+    "설정의 '볼트' 에서 추가할 수 있다고 알리세요"
 )
 HAND_OVER = "browser_ask_user 로 화면을 넘기세요"
 # 누를 것의 폼이 보내는 주소와, Enter 를 누르면 눌릴 버튼의 이름. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
@@ -131,7 +135,7 @@ class LoginRequests:
         handovers: BrowserHandovers,
         vault: Vault,
         announce: Callable[[s.LoginRequest], Awaitable[None]],
-        app_draws: Callable[[], bool],
+        app_draws: Callable[[], Awaitable[bool | None]],
         waits: Callable[[str, bool], Awaitable[None]],
     ) -> None:
         self._sessions = sessions
@@ -149,11 +153,16 @@ class LoginRequests:
 
     # --- 모델 쪽: 카드를 띄우고 기다린다 ---
 
+    async def _app(self) -> bool | None:
+        """앱이 카드를 그릴 수 있는지. 서버를 켠 뒤 앱이 아직 연결하지 않았으면 None 이다. 여기부터 카드의 답까지는 기다리기만 한다."""
+        await self._waits(browser_task_id.get() or "", True)
+        return await self._app_draws()
+
     async def ask(self, arguments: dict[str, Any]) -> str:
         async with self._sessions.lend() as session:
             session.refuse_again()
+            draws = await self._app()
             login, plan = await self._card(session, arguments)
-            draws = self._app_draws()
             status = await self._wait(login) if draws else "direct"
             if status == "direct":
                 await self._waits(login.info.task_id, False)
@@ -194,8 +203,8 @@ class LoginRequests:
         task_id = browser_task_id.get() or ""
         if self._refused == task_id:
             raise ToolError(CANCELED)
-        if not self._app_draws():
-            raise ToolError(NO_CARD)
+        if not (draws := await self._app()):
+            raise ToolError(NO_APP if draws is None else NO_CARD)
         login = _Login(self._info(), None, [], [], "")
         if await self._wait(login) != "saved":
             self._refused = task_id
@@ -316,7 +325,6 @@ class LoginRequests:
             self._logins.pop(next(iter(self._logins)))
         self._logins[login.info.id] = login
         try:
-            await self._waits(login.info.task_id, True)
             await self._announce(login.info)
             with suppress(TimeoutError):
                 async with asyncio.timeout(WAIT_SECONDS):
