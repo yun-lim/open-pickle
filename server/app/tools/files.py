@@ -7,10 +7,21 @@ from typing import Any
 from .. import schemas as s
 from ..agent import CREATE_FILE
 from ..documents import FORMATS, make_file
-from ..files import ONLY_FOR_USER, READ_MAX_CHARS, FileRejected, label, read_pages
+from ..files import (
+    ONLY_FOR_USER,
+    READ_MAX_CHARS,
+    FileRejected,
+    clock_text,
+    label,
+    read_pages,
+    scene_pages,
+    scene_times,
+    scenes_on,
+    unseen_scenes,
+)
 from ..office_writer import count_slides
 from ..router import ToolSpec
-from ..store import Store, new_id
+from ..store import FileRecord, Store, new_id
 from .browser_worker import BrowserToolError
 from .memory import DISPLAY_ZONE
 from .registry import Tool, ToolError, ToolResult, made_files
@@ -59,9 +70,11 @@ def build_file_tools(
         made = {info.id for info in made_files.get([])}
         if file is None or (file.message_id is None and file.id not in made):
             raise ToolError("그런 파일이 없습니다. file_search 로 file_id 를 찾으세요")
-        page = arguments.get("page", 1)
-        if not isinstance(page, int) or not 1 <= page <= max(len(file.pages), 1):
-            raise ToolError(f"page 는 1부터 {max(len(file.pages), 1)}까지입니다")
+        page, pages = arguments.get("page", 1), max(len(file.pages), scene_pages(file), 1)
+        if not isinstance(page, int) or not 1 <= page <= pages:
+            raise ToolError(f"page 는 1부터 {pages}까지입니다")
+        if file.scenes_ms:
+            return look(file, page, pages)
         text, more = read_pages(file, page, READ_MAX_CHARS)
         lines = [f"{file.name} ({label(file)})", text]
         if more is not None:
@@ -74,6 +87,18 @@ def build_file_tools(
         if images:
             lines.append(f"(사진 {len(images)}장을 이어서 붙였다)")
         return ToolResult(redact("\n".join(line for line in lines if line)), images)
+
+    def look(file: FileRecord, page: int, pages: int) -> ToolResult:
+        scenes = scenes_on(file, page)
+        unseen = unseen_scenes.get({}).setdefault(file.id, set(range(len(file.scenes_ms))))
+        unseen.difference_update(scenes)
+        lines = [
+            f"{file.name} (영상 {clock_text(file.duration_ms or 0)}, 소리는 들을 수 없음)",
+            f"(장면 {len(scenes)}장을 이어서 붙였다. 차례로 {scene_times(file, scenes)})",
+        ]
+        if page < pages:
+            lines.append(f"(보지 않은 장면이 더 있다. page={page + 1} 로 이어 본다)")
+        return ToolResult(redact("\n".join(lines)), tuple(file.images[n] for n in scenes))
 
     async def search(arguments: dict[str, Any]) -> str:
         query = arguments.get("query")
@@ -129,8 +154,8 @@ def build_file_tools(
         Tool(
             ToolSpec(
                 "read_file",
-                "사용자가 대화에 붙였던 파일의 글과 사진을 다시 읽는다. 이번 메시지에 붙은 파일은 이미 "
-                "보이므로, 앞선 대화의 파일이나 길어서 잘린 뒷부분을 읽을 때 쓴다.",
+                "사용자가 대화에 붙였던 파일의 글과 사진, 영상의 장면을 다시 본다. 이번 메시지에 붙은 파일은 이미 "
+                "보이므로, 앞선 대화의 파일이나 길어서 잘린 뒷부분, 아직 보지 않은 장면을 볼 때 쓴다.",
                 {
                     "type": "object",
                     "properties": {

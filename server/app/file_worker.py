@@ -1,4 +1,4 @@
-"""받은 사진과 PDF 를 모델이 읽을 글과 그림으로 바꾸는 별도 프로세스.
+"""받은 사진과 영상의 장면, PDF 를 모델이 읽을 글과 그림으로 바꾸는 별도 프로세스.
 
 망가졌거나 악의적인 파일이 서버를 멈추지 못하게 files.py 가 메모리·시간 상한을 두고 따로 띄운다.
 서버 코드를 불러오지 않는다. 표준 입력으로 파일을 받아 표준 출력에 JSON 을 쓴다.
@@ -20,6 +20,7 @@ CPU_LIMIT_SECONDS = 25
 
 MAX_IMAGE_PIXELS = 60_000_000
 IMAGE_MAX_SIDE = 2048
+SCENE_MAX_SIDE = 1024
 JPEG_QUALITY = 85
 
 PDF_MIME = "application/pdf"
@@ -51,7 +52,7 @@ def _jpeg(image: Any) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
-def read_image(data: bytes) -> dict[str, Any]:
+def read_image(data: bytes, max_side: int = IMAGE_MAX_SIDE) -> dict[str, Any]:
     from PIL import ExifTags, Image, ImageOps
 
     Image.MAX_IMAGE_PIXELS = None
@@ -62,10 +63,20 @@ def read_image(data: bytes) -> dict[str, Any]:
     width, height = image.size
     if image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
         width, height = height, width
-    image.draft("RGB", (IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+    image.draft("RGB", (max_side, max_side))
     image = ImageOps.exif_transpose(image)
-    image.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+    image.thumbnail((max_side, max_side))
     return {"pages": [], "images": [_jpeg(image)], "width": width, "height": height}
+
+
+def read_scenes(data: bytes) -> dict[str, Any]:
+    """길이(4바이트)를 앞에 적어 이어 붙인 사진들. 크기는 첫 장면의 것이다."""
+    scenes = []
+    while data:
+        end = 4 + int.from_bytes(data[:4])
+        scenes.append(read_image(data[4:end], SCENE_MAX_SIDE))
+        data = data[end:]
+    return scenes[0] | {"images": [scene["images"][0] for scene in scenes]}
 
 
 def read_pdf(data: bytes) -> dict[str, Any]:
@@ -103,7 +114,8 @@ def main() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
     data = sys.stdin.buffer.read()
     try:
-        result = {"image": read_image, "pdf": read_pdf, "office": read_office}[sys.argv[1]](data)
+        readers = {"image": read_image, "scenes": read_scenes, "pdf": read_pdf, "office": read_office}
+        result = readers[sys.argv[1]](data)
     except Unreadable as exc:
         result = {"error": str(exc), "mime": exc.mime}
     json.dump(result, sys.stdout)

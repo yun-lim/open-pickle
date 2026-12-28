@@ -322,7 +322,7 @@ def test_export_contains_every_message_in_order_without_file_bodies(make_client)
     attachment = export["messages"][2]["attachments"]
     assert [a["id"] for a in attachment] == [file_id]
     assert set(attachment[0]) == {
-        "id", "name", "mime", "size", "kind", "created_at", "width", "height"
+        "id", "name", "mime", "size", "kind", "created_at", "width", "height", "duration_ms", "scenes_ms"
     }
     assert (attachment[0]["name"], attachment[0]["size"]) == ("memo.txt", len(body))
     assert body.decode() not in response.text

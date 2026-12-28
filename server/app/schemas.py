@@ -104,6 +104,11 @@ class FileInfo(APIModel):
     created_at: datetime
     width: int | None = Field(default=None, description="사진을 바로 세웠을 때의 픽셀 크기")
     height: int | None = None
+    duration_ms: int | None = Field(default=None, description="붙인 영상의 길이")
+    scenes_ms: list[int] = Field(
+        default_factory=list,
+        description="붙인 영상에서 폰이 뽑은 장면의 시각. 장면은 GET /api/v1/files/{id}/scenes/{순서} 로 받는다",
+    )
 
 
 # --- 채팅 ---
