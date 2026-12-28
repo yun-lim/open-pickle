@@ -96,7 +96,7 @@ jobs:
           shots() { for l in light dark large; do for try in 1 2 3 4; do bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*JobPictures.$l" > out/$1-$l.log 2>&1 && break; echo "$1 $l $try again"; grep -E "^e:|Exception|Error" out/$1-$l.log | head -4; done; done; mkdir -p out/$1; mv app/build/job-pictures/* out/$1/; ls out/$1; }
           shots after
           cp app/src/test/java/com/openpickle/app/JobPictures.kt /tmp/
-          git fetch -q --depth 1 origin 6c104d83ae018612ea9be4436bb8b7bf3edbbd7d && rm -rf app/src && git checkout FETCH_HEAD -- app/src && cp /tmp/JobPictures.kt app/src/test/java/com/openpickle/app/
+          git fetch -q --depth 1 origin 391dc347ef36c60cd9d68fe3d101329a8ca34910 && rm -rf app/src && git checkout FETCH_HEAD -- app/src && cp /tmp/JobPictures.kt app/src/test/java/com/openpickle/app/
           shots before
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

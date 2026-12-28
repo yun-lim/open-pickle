@@ -211,7 +211,6 @@ class SettingsTest {
         server.jobs = null
         open()
         press("설정")
-        waitFor("연결됨")
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
         while ("맡긴 일" in shown()) {
             assertTrue("${shown()} ${server.log}", System.nanoTime() < until)

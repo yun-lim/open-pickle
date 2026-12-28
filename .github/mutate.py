@@ -16,7 +16,7 @@ SERVER = [
     ("하고 있는 일을 주지 않음", "app/main.py", "job_summary(rt.with_steps(task), message_id)", "job_summary(task, message_id)"),
 ]
 R = "app/src/main/java/com/openpickle/app/"
-SH, CL, SE, MA, CH = R + "ui/JobSheet.kt", R + "data/JobClient.kt", R + "ui/SettingsSheets.kt", R + "MainActivity.kt", R + "ui/ChatScreen.kt"
+SH, CL, SE, MA, CH = R + "ui/JobSheet.kt", R + "data/JobList.kt", R + "ui/SettingsSheets.kt", R + "MainActivity.kt", R + "ui/ChatScreen.kt"
 ANDROID = [
     ("물어본 것을 마침으로 보임", SH, '    asks -> "물어보고 멈춤"\n', ""),
     ("스스로 다시 읽지 않음", SH, "        while (working) {\n", "        while (working && generation < 0) {\n"),
@@ -24,7 +24,8 @@ ANDROID = [
     ("읽지 못하면 목록이 없어짐", SH, "        if (listed is JobListState.Available) state = listed\n", "        state = listed\n"),
     ("멈추지 못해도 멈추는 중으로 남음", SH, "                stopping -= job.id\n", ""),
     ("멈추는 중으로 보이지 않음", SH, "        stopping += job.id\n", ""),
-    ("서버가 준 까닭을 보이지 않음", CL, "?.let { serverMessage(it.body) }", "?.let { null }"),
+    ("멈추지 못해도 알리지 않음", SH, '                notice = "멈추지 못했습니다. 다시 눌러 주세요."\n', ""),
+    ("늦은 승인 카드가 답으로 되돌림", CH, "        if (openMessage == null) return@LaunchedEffect\n        returnTo = null\n", "        if (openMessage == null) return@LaunchedEffect\n"),
     ("결과의 글이 없어도 눌림", SH, "job.messageId?.let { id -> { onOpenResult(id) } }", "{ onOpenResult(job.messageId.orEmpty()) }"),
     ("알림을 눌러도 결과로 옮겨 감", MA, "            openedResult = null\n            noticesOpened++\n", "            noticesOpened++\n"),
     ("결과로 가지 않음", MA, "                                openedResult = it\n", ""),
@@ -53,7 +54,7 @@ if where == "server":
     broken = [l for l in said.splitlines() if l.startswith("ERROR") or "SyntaxError" in l][:3]
 else:
     subprocess.run("rm -rf app/build/test-results", shell=True)
-    subprocess.run(["bash", "./gradlew", "--no-daemon", ":app:testDebugUnitTest", "--tests", "*JobSheetTest", "--tests", "*SettingsTest", "--tests", "*SettingsStatusTest", "--tests", "*ChatScreenTest.맡긴 일*"], stdout=log, stderr=log)
+    subprocess.run(["bash", "./gradlew", "--no-daemon", ":app:testDebugUnitTest", "--tests", "*JobSheetTest", "--tests", "*SettingsTest", "--tests", "*SettingsStatusTest", "--tests", "*ChatScreenTest*맡긴 일*"], stdout=log, stderr=log)
     failed = [c.get("name") for p in glob.glob("app/build/test-results/testDebugUnitTest/*.xml") for c in E.parse(p).getroot().iter("testcase") if c.find("failure") is not None]
     broken = [l for l in open("mutant.log") if l.startswith("e:")][:3]
 print("####", "BROKEN" if broken else "CAUGHT" if failed else "MISSED", "|", name, "|", len(failed), failed[:3], broken, flush=True)
