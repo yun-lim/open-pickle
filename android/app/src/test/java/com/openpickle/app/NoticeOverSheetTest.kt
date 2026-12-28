@@ -1,0 +1,173 @@
+package com.openpickle.app
+
+import android.content.Intent
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import com.openpickle.app.data.ConnectionSettings
+import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.NotificationSettingsStore
+import com.openpickle.app.service.PhoneNotifications
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowDialog
+
+private const val FRAME = 16L
+
+/** 설정이나 목록 창을 연 채로 알림을 눌렀을 때 창이 닫히는지. Compose 의 시험 도구를 쓰지 않는 까닭은 ChatScreenTest 에 있다. */
+@RunWith(RobolectricTestRunner::class)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+@Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
+@OptIn(ExperimentalComposeUiApi::class)
+class NoticeOverSheetTest {
+    private lateinit var activity: ActivityController<MainActivity>
+
+    @Before
+    fun start() {
+        val app = RuntimeEnvironment.getApplication()
+        ConnectionSettingsStore(app).save(ConnectionSettings("https://127.0.0.1:1", "fixture-only"))
+        NotificationSettingsStore(app).asked = true
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME))
+        frames(5)
+    }
+
+    @After
+    fun stop() {
+        activity.close()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun View.compose(): RootForTest? = this as? ViewRootForTest
+        ?: (this as? ViewGroup)?.run { (0 until childCount).firstNotNullOfOrNull { getChildAt(it).compose() } }
+
+    /** 앱의 화면과 그 위에 뜬 창들. */
+    private fun roots() = (listOf(activity.get().window) + ShadowDialog.getShownDialogs().filter { it.isShowing }.map { it.window!! })
+        .mapNotNull { it.decorView.compose() }
+
+    private fun nodes() = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+
+    private fun SemanticsNode.words() = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+        config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
+    private fun frames(count: Int) = repeat(count) {
+        shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
+        roots().forEach { it.measureAndLayoutForTest() }
+    }
+
+    private fun press(label: String) {
+        val button = nodes().filter { label in it.words() }.firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.OnClick) }
+        assertTrue("'$label' 버튼: ${nodes().flatMap { it.words() }}", button?.action?.invoke() == true)
+        frames(60)
+    }
+
+    private fun fields() = nodes().filter { SemanticsActions.SetText in it.config }
+
+    private fun write(label: String, text: String) {
+        fields().first { field -> field.words().any { it.startsWith(label) } }.config[SemanticsActions.SetText].action!!(AnnotatedString(text))
+        frames(5)
+    }
+
+    private fun written() = fields().mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
+
+    private fun openSettings() = press("서버 연결 설정")
+
+    private fun tapNotice(extra: String = PhoneNotifications.EXTRA_TASK_ID) {
+        activity.newIntent(Intent().putExtra(extra, "x1"))
+        frames(60)
+    }
+
+    /** 열린 창의 제목. */
+    private fun sheets() = nodes().filter { SemanticsProperties.Heading in it.config }.flatMap { it.words() } - "오픈 피클"
+
+    @Test
+    fun `답이나 승인이나 직접 확인 알림을 누르면 설정과 목록 창이 닫힌다`() {
+        val extras = listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)
+        for (extra in extras) for (row in listOf(null, "저장된 서버의 스케줄", "기억 관리", "Google 연결", "볼트")) {
+            openSettings()
+            row?.let { press(it) }
+            assertEquals("$row", 1, sheets().size)
+            tapNotice(extra)
+            assertEquals("$extra, $row", emptyList<String>(), sheets())
+        }
+    }
+
+    @Test
+    fun `답이나 승인이나 직접 확인 알림을 누르면 첨부 창이 닫힌다`() {
+        for (extra in listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)) {
+            press("파일 첨부")
+            assertEquals(listOf("파일 첨부"), sheets())
+            tapNotice(extra)
+            assertEquals(extra, emptyList<String>(), sheets())
+        }
+    }
+
+    @Test
+    fun `볼 것이 없는 서버 연결 알림을 누르면 창을 그대로 둔다`() {
+        openSettings()
+        tapNotice(PhoneNotifications.EXTRA_NOTICE_ID)
+        assertEquals(listOf("서버 연결"), sheets())
+    }
+
+    @Test
+    fun `쓰던 주소가 있으면 설정 창을 닫지 않는다`() {
+        openSettings()
+        write("서버 주소", "https://other.ts.net")
+        tapNotice()
+        assertEquals(listOf("서버 연결"), sheets())
+        assertTrue("https://other.ts.net" in written())
+    }
+
+    @Test
+    fun `기억에 쓰던 글이 있으면 닫지 않고, 쓴 것이 없으면 닫는다`() {
+        openSettings()
+        press("기억 관리")
+        press("추가")
+        write("내용", "매운 음식을 못 먹는다")
+        tapNotice()
+        assertEquals(listOf("기억 추가"), sheets())
+        assertTrue("매운 음식을 못 먹는다" in written())
+        write("내용", "")
+        tapNotice()
+        assertEquals(emptyList<String>(), sheets())
+    }
+
+    @Test
+    fun `볼트에 쓰던 글이 있으면 닫지 않고, 쓴 것이 없으면 목록까지 닫는다`() {
+        openSettings()
+        press("볼트")
+        press("추가")
+        write("이름", "cgv-main")
+        tapNotice()
+        assertEquals(listOf("볼트 보안 입력"), sheets())
+        write("이름", "")
+        tapNotice()
+        assertEquals(emptyList<String>(), sheets())
+    }
+}

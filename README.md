@@ -207,10 +207,11 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
 | `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
 | `OPEN_PICKLE_MODEL_MAX_CONCURRENT` | 한 모델 서버에 한 번에 보내는 요청 수. 기본 1, `0` 이면 제한하지 않는다. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다 |
+| `OPEN_PICKLE_MODEL_THINKING` | 답하기 전에 모델이 따로 생각할지. 기본 `true`. 답이 나아지지만 느려지고 토큰을 더 쓴다. 인사, 기억해 달라는 말, 한 번 알림, 날짜와 하루 일정을 묻는 짧은 말은 켜 두어도 생각하지 않고 바로 답한다 |
 | `OPEN_PICKLE_REQUEST_TIMEOUT_SECONDS` | 모델 요청 하나의 제한 시간(초). 기본 60 |
-| `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 180초, 300000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3) |
+| `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 300초, 450000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3). `.env` 에 `OPEN_PICKLE_AGENT_MAX_SECONDS=180` 이나 `OPEN_PICKLE_AGENT_MAX_TOKENS=300000` 처럼 옛 기본값이 적혀 있으면 그 값이 쓰이므로, 새 기본값을 쓰려면 그 줄을 지운다 |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
-| `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 기본 300. 만료 시 기본 거절 |
+| `OPEN_PICKLE_APPROVAL_TTL_SECONDS` / `OPEN_PICKLE_BACKGROUND_APPROVAL_TTL_SECONDS` | 승인 카드가 기다리는 시간(초). 채팅은 기본 3600(1시간), 예약 실행과 맡긴 일은 기본 43200(12시간). 지나면 하지 않는다. 예전 `.env.example` 은 앞의 값을 300 으로 적어 두었다. `.env` 에 그 줄이 남아 있으면 그 값이 이겨 채팅의 카드가 5분 뒤에 닫히므로, 지우거나 3600 으로 바꾸고 서버를 다시 켠다 |
 | `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 1800초, 4000000토큰)과 함께 실행할 개수(기본 2) |
 | `OPEN_PICKLE_AWS_ACCESS_KEY_ID` / `OPEN_PICKLE_AWS_SECRET_ACCESS_KEY` / `OPEN_PICKLE_IMAGE_BUCKET` | 그림과 영상 만들기에 쓸 AWS 키와 S3 버킷. 셋을 함께 정하고, 비우면 그림과 영상 툴이 없고, 사진에 글자를 넣는 것만 된다. 값은 [`deploy/aws/setup.sh`](deploy/aws/README.md) 가 만든다. 흔한 이름 `AWS_ACCESS_KEY_ID` 는 읽지 않는다 |
 | `OPEN_PICKLE_IMAGE_MODEL` / `_STEPS` | AWS 에 올린 그림 모델(기본 `black-forest-labs/FLUX.2-klein-4B`)과 그림 하나를 다듬는 횟수(기본 4, `0` 이면 모델의 기본값) |
