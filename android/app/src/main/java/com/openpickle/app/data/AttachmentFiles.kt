@@ -110,7 +110,9 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
         } catch (_: RuntimeException) {
             null
         }
-        PickedFile(name?.ifBlank { null } ?: if (photo) "사진.jpg" else if (video) "영상.mp4" else "파일", photo, video)
+        // 시스템의 사진 고르기는 이름 대신 "1000000022.mp4" 같은 번호를 준다.
+        val numbered = video && uri.authority == MediaStore.AUTHORITY && uri.path.orEmpty().startsWith("/picker")
+        PickedFile(name?.takeUnless { it.isBlank() || numbered } ?: if (photo) "사진.jpg" else if (video) "영상.mp4" else "파일", photo, video)
     }
 
     /**
