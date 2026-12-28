@@ -31,6 +31,17 @@ class ApprovalDenied(Exception):
     """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
 
 
+class ApprovalWithdrawn(ApprovalDenied):
+    """사용자가 이어서 다른 말을 해 승인 요청을 닫았다.
+
+    goes_on 이면 답은 그 말까지 듣고 계속하고, 아니면 이미 다 써서 다시 보던 답이므로 거기서 마친다.
+    """
+
+    def __init__(self, goes_on: bool) -> None:
+        super().__init__()
+        self.goes_on = goes_on
+
+
 class OutcomeUnknown(Exception):
     """실행을 시작했지만 결과를 모른다. 중복 실행을 막기 위해 다시 실행하지 않는다."""
 
