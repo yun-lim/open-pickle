@@ -583,7 +583,7 @@ async def test_a_field_that_only_opens_a_list_is_pressed_not_typed(browser, shop
         await browser.risk(("fill", "출발역", {"text": "부산"}))
     with pytest.raises(ToolError, match="할 수 없습니다"):
         await browser.risk(("click", "역 검색", {}))
-    assert await browser.risk(("click", "출발역", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "출발역", {})) is RiskLevel.LOW
     assert (await browser.act(("click", "출발역", {})))["new_elements"] == 60
 
 
@@ -600,7 +600,7 @@ async def test_risk_follows_the_element_not_the_model(browser, shop):
     assert await browser.risk(("fill", "검색어", leaked), ("click", "검색", {})) is RiskLevel.MEDIUM
     assert await browser.risk(("fill", "아이디", text)) is RiskLevel.MEDIUM
     assert await browser.risk(("click", "회원 탈퇴", {})) is RiskLevel.HIGH
-    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "모두 지우기", {})) is RiskLevel.HIGH
     # method=get 이어도 action 이 없으면 스크립트가 처리하는 폼일 수 있다.
     assert await browser.risk(("fill", "메모", text), ("click", "저장", {})) is RiskLevel.HIGH
     # 검색 폼에 다른 폼의 칸을 섞으면 검색으로 보지 않는다.

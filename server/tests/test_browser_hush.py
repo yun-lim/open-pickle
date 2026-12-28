@@ -365,7 +365,7 @@ async def test_what_was_picked_is_shown_before_it_is_sent(browser, web):  # noqa
     assert "not_sent" in await press(browser, "결과 보기")
     assert sent(seen) == []
     asked = browser.tools["browser_act"].describe(call_of(browser, ("click", "결과 보기", {})))
-    assert "앞서 고른 것: 남성, 당뇨, 직업 의사" in asked
+    assert "앞서 고른 것: 남성, 당뇨, 의사" in asked
 
 
 async def test_several_picks_at_once_ask(browser, web):  # noqa: F811

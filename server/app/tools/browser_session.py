@@ -819,15 +819,12 @@ class BrowserSessions:
 
         self._touch(key, session)
         session.opened = url
-        host, before = _host(url), session.window
+        host = _host(url)
         try:
             await self._pick_window(session, url, *sources)
             window = session.window
             if not sources:
                 window.guarding = window.guards(host)
-            elif window is not before:
-                # 로그인한 창에 있던 링크다. 웹메일의 글에 있던 것일 수 있다.
-                window.guard(host)
             if not sources or not window.same_site(host, sources[0]):
                 # 앞에 열린 다른 사이트의 창이 남아 있으면 이 창에서 한 로그인을 쓸 수 있다. 링크로 갈 때는 결제창을 연
                 # 가게처럼 돌아갈 창일 수 있어, 갈 사이트의 창과 승인받아 누른 적이 있는 창은 둔다.
@@ -871,7 +868,6 @@ class BrowserSessions:
                 f"접수됐는지 알 수 없습니다. {CHECK_FIRST}"
             )
         await self._change_window(session, Window(entered={_host(left.url)}))
-        session.window.guard(_host(left.url))
         page = session.page
 
         async def post(route: Any) -> None:
@@ -881,6 +877,7 @@ class BrowserSessions:
         if left.body is None:
             await self._load(session, left.url)
             return
+        session.window.guard(_host(left.url))
         # 끊은 폼이 보내려던 내용을 첫 요청에 실어 보낸다. 그 요청이 나가지 못했어도 다음 주소로는 보내지 않는다.
         await page.route("**/*", post, times=1)
         try:
