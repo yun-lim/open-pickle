@@ -1,0 +1,50 @@
+name: notice-scratch
+on:
+  push:
+    branches: [capy/notice-main-scratch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: openpickle
+          POSTGRES_PASSWORD: openpickle
+          POSTGRES_DB: openpickle
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U openpickle"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      OPEN_PICKLE_TEST_REDIS_URL: redis://localhost:6379/0
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/pyproject.toml
+      - run: pip install -e ".[dev,browser]"
+      # 프로세스를 나눠 돌린다. DB 는 프로세스마다 따로 쓴다(tests/conftest.py).
+      - run: |
+          for i in 1 2 3 4 5 6 7 8; do (while :; do :; done) & done
+          pytest -q -n 8 tests/test_notice_order.py -k "not memory" || echo NEW FAILED
+          sort /tmp/order.txt | uniq -c
+          for i in $(seq 25); do pytest -q -n 8 tests/test_background_jobs.py -k "written_while_saving and postgres" 2>&1 | grep -E "^FAILED| passed| failed|^E  "; done
+          kill $(jobs -p)
+
