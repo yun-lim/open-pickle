@@ -115,6 +115,10 @@ class Window:
     trail: list[str] = field(default_factory=list)
     # 이 창에서 승인받아 누르거나 사용자가 만진 적이 있는지
     touched: bool = False
+    # 사용자의 정보를 적었거나, 신청 같은 것을 승인받아 눌렀거나, 주소 자체가 열쇠인 페이지를 연 사이트. 여기서 이어진
+    # 동안에는(guarding) 로그인하지 않았어도 누르는 것마다 승인을 받는다.
+    guarded: set[str] = field(default_factory=set)
+    guarding: bool = False
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
@@ -164,6 +168,10 @@ class Window:
 
     def is_home(self, host: str) -> bool:
         return any(self.same_site(home, host) for home in self.homes)
+
+    def guard(self, *hosts: str) -> None:
+        self.guarded.update(filter(None, hosts))
+        self.guarding = True
 
     async def learn_domains(self) -> None:
         self.domains = {
