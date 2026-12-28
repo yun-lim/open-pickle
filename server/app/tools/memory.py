@@ -761,7 +761,11 @@ def build_memory_tools(
             said = said or not asked
             if asked and task is not None and task.error:
                 snippet += f" → 하지 않고 끝남: {task.error}"
-            elif find_claim(answer) and not (task and await store.changed_anything(task.id)):
+            elif (
+                not message.is_improvement_news
+                and find_claim(answer)
+                and not (task and await store.changed_anything(task.id))
+            ):
                 # 했다는 거짓 답을 나중에 사실로 옮기지 않게 한다.
                 if asked:
                     snippet += f" → {NEVER_DONE}"
