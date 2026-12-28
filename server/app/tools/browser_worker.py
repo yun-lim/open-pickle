@@ -560,6 +560,7 @@ class WebPageReader:
         server_url: str | None = None,
         proxy_url: str | None = None,
         connect: Callable[[str, int], Awaitable[Streams]] = _open,
+        redact: Callable[[str], str] = str,
     ) -> None:
         self.allowed_domains = tuple(
             domain.strip().lower() for domain in allowed_domains if domain and domain.strip()
@@ -576,6 +577,7 @@ class WebPageReader:
         self._server_url = server_url
         self._proxy_url = proxy_url
         self._connect = connect
+        self._redact = redact
         self._proxy: EgressProxy | None = None
         self._proxy_address = ""
 
@@ -594,7 +596,8 @@ class WebPageReader:
             raise BrowserLoadError(
                 f"페이지를 여는 데 {timeout_seconds:g}초가 넘어 중단했습니다. 잠시 뒤 다시 시도해 주세요"
             ) from None
-        body = (fetched.body or "").strip()
+        # 자른 뒤에는 그 자리에 걸친 볼트 값의 앞부분을 알아볼 수 없다.
+        body = self._redact(fetched.body or "").strip()
         truncated = len(body) > self.max_text_chars
         if truncated:
             body = body[: self.max_text_chars]
