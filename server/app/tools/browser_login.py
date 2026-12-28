@@ -59,8 +59,8 @@ NAME_MAX_CHARS = 40
 
 
 def _quoted(name: str) -> str:
-    """페이지가 적은 이름. 글의 방향을 뒤집는 글자처럼 보이지 않는 것은 뺀다."""
-    shown = "".join(char for char in name if char.isprintable())
+    """페이지가 적은 이름. 글의 방향을 뒤집는 글자처럼 보이지 않는 것과, 이름이 끝난 것처럼 꾸밀 따옴표는 뺀다."""
+    shown = "".join(char for char in name if char.isprintable() and char != "'")
     return f"'{shown[:NAME_MAX_CHARS]}{'…' if len(shown) > NAME_MAX_CHARS else ''}'"
 
 
