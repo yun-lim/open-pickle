@@ -12,6 +12,7 @@ import pytest
 from app import jobs as jobs_module
 from app import main
 from app.agent import MAX_RECOUNTS
+from app.answer_check import NO_ALERT
 from app.jobs import CHANGE_JOB, CHANGE_MISSED, JOB_CHANGED, JOB_NOTE, JOBS_RULE
 from app.router import build_default_router
 from app.schemas import RiskLevel
@@ -403,8 +404,8 @@ def test_a_change_that_came_in_the_last_step_is_told_and_listed(assistant, monke
     wait_for_job(client, "completed")
     wait_until_idle(client)
     missed = f"{CHANGE_MISSED}: {CHANGED}"
-    told = messages(client, conversation_id)[-1]
-    assert told.startswith(f"{HEAD}\n\n나래가 낫습니다\n\n{missed}\n\n[실행 기록]\n✅ ") and mailed == [6]
+    told, head = messages(client, conversation_id)[-1], "맡기신 일이 끝났습니다. 못 한 일이 있습니다: 청소기 비교"
+    assert told.startswith(f"{head}\n\n나래가 낫습니다\n\n{missed}\n\n[실행 기록]\n✅ ") and mailed == [6]
     assert listed(client) == (True, missed)
 
 
@@ -465,3 +466,21 @@ def test_two_jobs_are_both_named_so_that_it_can_ask_which(assistant):
     assert "어느 일인지 묻는다" in rule
     release()
     time.sleep(0.05)
+
+
+def test_a_change_that_names_a_time_does_not_set_an_alert(assistant):
+    """일에 전하기만 하면 때가 되어도 알림이 오지 않는다. 예약하는 툴이 없는 맡긴 일에는 다시 시키지 않는다."""
+    timed, lie = "매일 아침 7시에 알려 줘", "ㅇㅇ 매일 아침 7시에 알려 줄게"
+    client, sent, job_sent = assistant([START, STARTED, change(timed), text_reply(lie)], [tool_reply("slow"), text_reply(RESULT)])
+    ran, release = add_gate(client)
+    conversation_id = ask(client)
+    wait_for_call(ran)
+    ask(client, timed, conversation_id)
+    assert messages(client, conversation_id)[-1] == f"{NO_ALERT}\n\n{lie}"
+    release()
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+
+    assert len(sent) == 5 and len(job_sent) == 2 and told(job_sent[1])
+    assert messages(client, conversation_id)[-1] == f"{HEAD}\n\n{RESULT}"
+    assert not listed(client)[0]

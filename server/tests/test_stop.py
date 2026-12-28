@@ -11,7 +11,7 @@ from app.answer_check import NOT_RUN
 from app.resume import STOP_ASKED
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.registry import ToolError, ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure, stop_wanted
 from app.turns import ADD_TO_ANSWER, says_stop
 
 from .conftest import TOKEN
@@ -668,6 +668,41 @@ def test_a_job_approved_while_the_stop_closes_its_card_goes_on(assistant, monkey
     assert cancel(client, task["id"]).status_code == 409
     wait_for_job(client, "completed")
     assert len(sent) == 1
+
+
+def add_waiting(client, name):
+    """멈추라고 할 때까지 답을 기다리는 툴."""
+    began = []
+
+    async def wait(arguments):
+        began.append(arguments)
+        while not stop_wanted.get()():
+            await asyncio.sleep(0.01)
+        raise ToolUnsure("답이 오지 않음")
+
+    add_tool(client, name, wait, RiskLevel.HIGH)
+    return began
+
+
+def test_an_action_waiting_for_an_answer_hears_the_stop(talk):  # noqa: F811
+    client, _, _ = talk([tool_reply("press"), Thinking()], [text_reply("끝")])
+    began = add_waiting(client, "press")
+    first = say(client, "주문해 줘")
+    decide(client, wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"], "approve")
+    until(lambda: began)
+    assert stop(client, first["task_id"])["status"] == "canceled"
+    assert last_said(client) == "멈췄습니다. 됐는지 확인하지 못한 일: press."
+
+
+def test_an_action_of_a_job_hears_the_stop(assistant):  # noqa: F811
+    client, _, _ = assistant([START, text_reply("시작했어요")], [tool_reply("press"), text_reply("끝")])
+    began = add_waiting(client, "press")
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    until(lambda: began)
+    assert stop(client, job["id"])["status"] == "canceled"
+    assert last_said(client).endswith("됐는지 확인하지 못한 일: press.")
 
 
 def test_a_job_starts_nothing_new_while_stopping(assistant, monkeypatch):  # noqa: F811

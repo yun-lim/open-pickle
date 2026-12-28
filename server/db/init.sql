@@ -148,6 +148,22 @@ CREATE INDEX IF NOT EXISTS memories_embedding_idx
     ON memories USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS memories_namespace_idx ON memories (namespace, created_at DESC);
 
+-- 앞으로의 답에서 지킬 방식. said 와 message_id 는 근거가 된 사용자의 말이고 그 대화를 지울 때 비운다. app/postgres_store.py 의 MIGRATIONS 와 같다.
+CREATE TABLE IF NOT EXISTS rules (
+    id           TEXT PRIMARY KEY,
+    instruction  TEXT NOT NULL,
+    said         TEXT NOT NULL,
+    message_id   TEXT,
+    enabled      BOOLEAN NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL,
+    updated_at   TIMESTAMPTZ NOT NULL
+);
+-- 규칙을 마지막으로 바꾸기 전의 모습 {id: 규칙 또는 null}. "방금 그 규칙 취소해" 에 쓴다.
+CREATE TABLE IF NOT EXISTS rule_undo (
+    only_row  BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
+    before    JSONB NOT NULL
+);
+
 -- 코드를 바꿔야 하는 개선 요청. kind, title, body 만 밖으로 나가고, 어느 말에서 나왔는지(message_id)는 여기에만 둔다.
 -- app/postgres_store.py 의 MIGRATIONS 와 같은 정의를 유지한다.
 CREATE TABLE IF NOT EXISTS improvements (
