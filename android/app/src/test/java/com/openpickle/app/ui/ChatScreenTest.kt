@@ -1163,6 +1163,75 @@ class ChatScreenTest {
         frames(20)
         assertTrue(shown().toString(), "대화로 돌아가기" in shown())
     }
+
+    private fun sentences(numbers: IntRange) = numbers.joinToString(" ") { "${it}번째 문장입니다." }
+
+    private fun answers() = shown().filter { "번째 문장입니다." in it }.map { it.trim() }
+
+    /** 셋째 문장까지 보일 때 [reopen] 을 한다. 그사이 서버는 두 문장을 더 쓰고, 다시 이은 뒤 끝까지 쓴다. */
+    private fun assertNothingMissing(reopen: (meanwhile: () -> Unit) -> Unit) {
+        server.fill(4) { "지난 글 $it" to "g${it / 2}" }
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..3))
+        waitFor("셋째 문장") { answers() == listOf(sentences(1..3)) }
+        reopen { server.write("t9", " " + sentences(4..5)) }
+        waitFor("다시 연결") { "실시간 연결됨" in shown() }
+        server.write("t9", " " + sentences(6..6))
+        waitFor("여섯째 문장") { answers().any { "6번째" in it } }
+        assertEquals("쓰는 중", listOf(sentences(1..6)), answers())
+        assertTrue(shown().toString(), "답 멈추기" in shown())
+        server.answer("t9", sentences(1..14))
+        waitFor("다 씀") { answers().any { "14번째" in it } }
+        frames(40)
+        assertEquals("다 쓴 뒤", listOf(sentences(1..14)), answers())
+    }
+
+    @Test
+    fun `답을 쓰는 중에 앱을 껐다 켜도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        server.disconnect()
+        activity.get().setContent {}
+        frames(10, draw = false)
+        meanwhile()
+        open()
+    }
+
+    @Test
+    fun `답을 쓰는 중에 어두운 화면으로 바꿔도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        val light = activity.get()
+        server.disconnect()
+        RuntimeEnvironment.setQualifiers("+night")
+        activity.configurationChange()
+        assertTrue("화면을 다시 만든다", activity.get() !== light && activity.get().resources.configuration.isNightModeActive)
+        meanwhile()
+        open()
+    }
+
+    @Test
+    fun `답을 쓰는 중에 홈에 갔다 와도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        away { whileAway(meanwhile) }
+        assertEquals("연결은 그대로다", 1, server.connections)
+    }
+
+    @Test
+    fun `답을 쓰는 중에 연결이 끊겼다 이어져도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        server.disconnect()
+        meanwhile()
+        waitFor("둘째 연결") { server.connections == 2 }
+    }
+
+    @Test
+    fun `끊긴 사이 다 쓴 답을 쓰다 만 글로 덮지 않는다`() {
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..3))
+        waitFor("셋째 문장") { answers() == listOf(sentences(1..3)) }
+        server.disconnect()
+        server.answer("t9", sentences(1..14))
+        waitFor("다시 연결") { server.connections == 2 && "실시간 연결됨" in shown() }
+        frames(40)
+        assertEquals(listOf(sentences(1..14)), answers())
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
@@ -1298,9 +1367,22 @@ private class ChatServer {
 
     fun fail(task: String) = update(task, "failed")
 
+    @Synchronized
     fun write(task: String, delta: String) {
         written.merge(task, delta, String::plus)
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
+    }
+
+    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글을 한 번 보낸다. */
+    @Synchronized
+    private fun greet(call: Socket) {
+        live = call
+        silent = false
+        connections++
+        emit("session.ready", "{}")
+        written.filterKeys { !ended(it) }.forEach { (task, text) ->
+            emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$text","replace":true}""")
+        }
     }
 
     fun answer(task: String, text: String) {
@@ -1363,7 +1445,9 @@ private class ChatServer {
         return """{"id":"$task","kind":"${if (job == null) "chat" else "background"}","status":"${status[task]}","conversation_id":"c","title":"${job?.first}","steps":[$steps],"created_at":"${jobAt[task] ?: opened}"}"""
     }
 
-    private fun unfinished() = jobs.keys.filter { status[it] !in setOf("completed", "canceled", "failed") }.joinToString(",", transform = ::taskJson)
+    private fun ended(task: String) = status[task] in setOf("completed", "canceled", "failed")
+
+    private fun unfinished() = jobs.keys.filterNot(::ended).joinToString(",", transform = ::taskJson)
 
     @Synchronized
     private fun emit(type: String, data: String) {
@@ -1479,10 +1563,7 @@ private class ChatServer {
             write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${Base64.getEncoder().encodeToString(proof)}\r\n\r\n".toByteArray())
             flush()
         }
-        live = call
-        silent = false
-        connections++
-        emit("session.ready", "{}")
+        greet(call)
         while (call.getInputStream().read() >= 0) Unit
     }
 }

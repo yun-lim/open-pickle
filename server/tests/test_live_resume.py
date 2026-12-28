@@ -82,6 +82,27 @@ def test_a_reconnected_app_gets_the_answer_so_far_once(talk, seen):  # noqa: F81
     assert {d["message_id"] for d in deltas(events)} == {done["message_id"]}
 
 
+def test_an_app_closed_and_opened_while_an_answer_is_written_misses_nothing(talk):  # noqa: F811
+    """셋째 문장까지 본 앱을 껐다 켠다. 그사이 두 문장을 더 썼다."""
+    sentences = [f"{number}번째 문장입니다. " for number in range(1, 15)]
+    reply = Writing(*sentences)
+    client, _, _ = talk([reply], [text_reply("끝")])
+    with client.websocket_connect(SOCKET) as ws:
+        task_id = say(client, "길게 써 줘")["task_id"]
+        reply.allow(3)
+        seen = []
+        while joined(seen) != "".join(sentences[:3]):
+            seen.append(ws.receive_json())
+    reply.allow(2)
+    until(lambda: written(client, task_id) == "".join(sentences[:5]))
+    with client.websocket_connect(SOCKET) as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        reply.allow(len(sentences))
+        events = receive_until(ws, "chat.completed")
+    assert deltas(events)[0]["delta"].startswith("".join(sentences[:5]))
+    assert joined(events).strip() == events[-1]["data"]["text"].strip() == "".join(sentences).strip()
+
+
 def test_every_answer_being_written_is_sent(talk):  # noqa: F811
     reply = Writing("부산은 ", "흐립니다.")
     client, _, _ = talk([say_then_use("서울을 찾아볼게요. ", "slow"), text_reply("맑습니다.")], [reply])
