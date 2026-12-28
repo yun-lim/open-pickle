@@ -33,7 +33,7 @@ def covered():
     """크게 보던 사진이나 첨부 창을 연 채 나갔다가 직접 확인 알림을 누른다(#190). 화면을 닫으면 사진도 창도 없는 대화다.
     앱이 보이는 동안에는 알림이 오지 않는다(NotificationService.onScreen). 그때 무엇이 보이는지는 적어만 둔다."""
     api("POST", "/_reset"); api("POST", "/_photo"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
-    for k, (what, press, inside) in enumerate((("크게 보던 사진", "영수증.jpg", "사진첩에 저장"), ("첨부 창", "^파일 첨부$", "사진 고르기")), 1):
+    for k, (what, press, inside) in enumerate((("크게 보던 사진", "영수증.jpg", "사진첩에 저장"), ("첨부 창", "^파일 첨부$", "사진·영상 고르기")), 1):
         tap(press); time.sleep(2); was = seen(); shot(f"e{k}-open"); home(); ask(); ok = wait_note("직접 확인해 주세요", 40); tap_note("직접 확인해 주세요", f"e{k}-shade"); page = find(PAGE, 20) is not None; s = seen()
         log(f"{what}: 직접 확인 알림을 누르면 닫히고 그 화면이 열린다", inside in was and ok and page and inside not in s, dict(was=was[-8:], notice=ok, page=page, seen=s[:10]))
         if page: tap("^대화로 돌아가기$"); time.sleep(2)

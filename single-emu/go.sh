@@ -6,6 +6,7 @@ ALL="chat approvals cards notices handover sheets closing race voice finish quot
 JOINED="$(python3 -c "import json;print(*[x['name'] for x in json.load(open('joined/all.json'))])")"
 # 아직 main 에 없는 기능은 그 코드가 든 커밋에서만 돌린다.
 git cat-file -e "$F:server/app/tools/browser_login.py" 2>/dev/null && ALL="$ALL logins"; git cat-file -e "$F:server/app/cards.py" 2>/dev/null && ALL="$ALL plain"
+git grep -q "직접 확인을 기다리는 일이 있습니다" "$F" -- android/app/src/main/java/com/openpickle/app/ui/SheetComponents.kt && ALL="$ALL behind"
 ONE=""; TWO=""
 for g in ${*:-$ALL $JOINED}; do case " $ALL " in *" $g "*) ONE="$ONE $g"; continue ;; esac; case " $JOINED " in *" $g "*) TWO="$TWO $g" ;; *) echo "없는 묶음: $g"; exit 1 ;; esac; done
 git merge-base --is-ancestor "$F" origin/main || { echo "main 에 없는 커밋: $F"; exit 1; }
