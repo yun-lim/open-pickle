@@ -48,6 +48,7 @@ BRIEFING = s.ScheduleCreate(
         "없는 항목은 적지 않는다. 확인하지 못한 것은 확인하지 못했다고 적는다."
     ),
 )
+# 고치면 전에 넣어 둔 것을 알아보지 못해, 구글을 연결해도 바꾸지 못한다. 고칠 때는 옛 글도 알아보게 한다.
 WITHOUT_GOOGLE = (
     "아침 브리핑을 쓴다. 폰에서 30초 안에 읽게 500자 안으로 쓰고, 넘으면 덜 급한 것부터 뺀다. 구글 계정 없이 쓰는 "
     "브리핑이라 캘린더, 메일, 할 일은 열지 않는다. 거기서 본 것처럼 쓰지 않고, 보지 못한다는 말도 적지 않는다.\n"
@@ -118,13 +119,12 @@ async def _create(store: Store, prompt: str, *, enabled: bool = True) -> s.Sched
 
 
 async def _with_google(store: Store) -> s.Schedule | None:
-    """넣어 둔 브리핑이 일정과 메일도 보게 한다. 앞으로 아침마다 가는 것만 돌려준다."""
+    """넣어 둔 브리핑이 일정과 메일도 보게 한다."""
     for schedule in await store.list_schedules():
         if schedule.prompt == WITHOUT_GOOGLE:
             # 한 번도 건드리지 않았으면 꺼 달라고 한 적이 없는 것이다.
             on = schedule.enabled or schedule.updated_at == schedule.created_at
             patch = s.ScheduleUpdate(prompt=BRIEFING.prompt, enabled=on)
             fields = merge_schedule_update(schedule, patch, utcnow())
-            schedule = await store.update_schedule(schedule.id, **fields)
-            return schedule if on else None
+            return await store.update_schedule(schedule.id, **fields)
     return None
