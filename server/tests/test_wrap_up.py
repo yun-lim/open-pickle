@@ -462,15 +462,15 @@ def test_a_file_goes_out_even_if_the_model_never_answers(deepseek):  # noqa: F81
 
 
 def test_a_refused_file_can_be_made_again(deepseek):  # noqa: F811
-    replies = [look(97), create("비교.docx"), create("비교.md"), text_reply("붙였습니다")]
-    answer, _ = run_with_real_files(deepseek, replies, "워드 문서로 줘", agent_max_tokens=100)
+    replies = [look(97), create("비교.hwp"), create("비교.md"), text_reply("붙였습니다")]
+    answer, _ = run_with_real_files(deepseek, replies, "한글 문서로 줘", agent_max_tokens=100)
     assert answer["text"].startswith("붙였습니다") and names(answer) == ["비교.md"]
 
 
 def test_a_file_refused_twice_ends_with_the_findings(deepseek):  # noqa: F811
-    replies = [look(97), *[create("비교.docx")] * 3, text_reply("docx 는 만들 수 없습니다")]
-    answer, sent = run_with_real_files(deepseek, replies, "워드 문서로 줘", agent_max_tokens=100)
-    assert answer["text"].startswith("docx 는 만들 수 없습니다") and names(answer) == []
+    replies = [look(97), *[create("비교.hwp")] * 3, text_reply("hwp 는 만들 수 없습니다")]
+    answer, sent = run_with_real_files(deepseek, replies, "한글 문서로 줘", agent_max_tokens=100)
+    assert answer["text"].startswith("hwp 는 만들 수 없습니다") and names(answer) == []
     assert len(sent) == 5 and "만들다 실패했으면 그 이유를" in ANSWER_NOW
 
 
@@ -514,6 +514,10 @@ def test_a_file_left_to_a_job_is_not_made_in_the_chat(deepseek):  # noqa: F811
         ("파일 만들지 말고 여기에 적어 줘", [("assistant", "PDF 로 드릴까요?")], False),
         ("더 싼 곳은?", [("user", "비교해 줘. PDF 는 필요 없어"), ("assistant", "A 가 쌉니다.")], False),
         ("PDF 말고 엑셀로 줘", [], True),
+        ("워드로 만들어 줘", [], True),
+        ("PPT 로 만들어 줘", [], True),
+        ("파워포인트 발표 자료 만들어 줘", [], True),
+        ("응", [("user", "워크숍 계획 짜 줘"), ("assistant", "짰습니다.\n피피티로 드릴까요?")], True),
         ("이 파일 말고 새로 만들어 줘", [], True),
         ("파일에서 필요 없는 줄은 빼 줘", [], True),
         ("표를 PDF 로 만든다\n엑셀 파일은 필요 없다", [], True),

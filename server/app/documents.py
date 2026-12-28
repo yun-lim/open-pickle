@@ -1,13 +1,14 @@
-"""모델이 쓴 글을 내려받을 파일로 만든다: PDF, 엑셀, CSV, 마크다운, 텍스트 (#59)."""
+"""모델이 쓴 글을 내려받을 파일로 만든다: PDF, 워드, 파워포인트, 엑셀, CSV, 마크다운, 텍스트 (#59)."""
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import re
-import unicodedata
 from collections.abc import Awaitable, Callable
 from html import escape
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from markdown_it import MarkdownIt
 from openpyxl import Workbook
@@ -17,10 +18,13 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .files import TEXT_MIMES, FileRecord, FileRejected, clean_name, split_text
+from .office_writer import slide_file, text_width, word_file
 
-FORMATS = (".pdf", ".xlsx", ".csv", ".md", ".txt")
+FORMATS = (".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".md", ".txt")
 MIMES = {
     ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
@@ -41,6 +45,8 @@ _LEFT_BOLD = re.compile(
     r"(<pre\b.*?</pre>)|\*\*(?=\S)((?:<code>[^<]*</code>|</?a\b[^>*]*>|[^*<])+?)(?<=\S)\*\*|<code>[^<]*</code>",
     re.DOTALL,
 )
+# XML 에 적을 수 없는 글자
+_NOT_XML = re.compile("[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
 
 # 태그와 코드는 그대로 두고 그 사이의 글만 고친다.
@@ -114,6 +120,9 @@ async def make_file(
     if suffix == ".pdf":
         page = _PAGE.format(title=escape(Path(name).stem), fonts=FONTS, body=_html(content))
         data = await print_pdf(page)
+    elif suffix in (".docx", ".pptx"):
+        make = word_file if suffix == ".docx" else slide_file
+        data = await asyncio.to_thread(_office, make, content, Path(name).stem)
     elif suffix in (".xlsx", ".csv"):
         rows = _rows(content)
         content = _csv(rows)
@@ -137,16 +146,28 @@ async def make_file(
     )
 
 
+def _office(make: Callable[[str, str], bytes], content: str, title: str) -> bytes:
+    content = _NOT_XML.sub("", content)
+    try:
+        return make(_marked(content), title)
+    except ParseError:
+        # "[a**b](주소)c**" 처럼 굵은 글씨가 링크에 걸치면 태그가 엇갈린다.
+        return make(_MARKDOWN.render(content), title)
+
+
+def _marked(content: str) -> str:
+    return _LEFT_BOLD.sub(lambda m: f"<strong>{m[2]}</strong>" if m[2] else m[0], _MARKDOWN.render(content))
+
+
 def _html(content: str) -> str:
-    body = _MARKDOWN.render(content)
-    body = _LEFT_BOLD.sub(lambda m: f"<strong>{m[2]}</strong>" if m[2] else m[0], body)
+    body = _marked(content)
     body = _CHECKBOX.sub(
         lambda m: f'<li class="check">{m[1] or ""}'
         f'<span class="box{"" if m[2] == " " else " done"}"></span>',
         body,
     )
     body = _ROW_NAME.sub(
-        lambda m: f'{m[1]} class="whole"{m[2]}{m[3]}' if _width(m[3]) <= ROW_NAME_MAX_WIDTH else m[0],
+        lambda m: f'{m[1]} class="whole"{m[2]}{m[3]}' if text_width(m[3]) <= ROW_NAME_MAX_WIDTH else m[0],
         body,
     )
     parts = _MARKUP.split(body)
@@ -201,7 +222,7 @@ def _workbook(rows: list[list[str]]) -> bytes:
     sheet = book.create_sheet("Sheet1")
     sheet.freeze_panes = "A2"
     for index, column in enumerate(zip(*rows, strict=True), start=1):
-        width = max(_width(line) for value in column for line in value.split("\n"))
+        width = max(text_width(line) for value in column for line in value.split("\n"))
         sheet.column_dimensions[get_column_letter(index)].width = min(width + 3, COLUMN_MAX_WIDTH)
     for number, row in enumerate(rows):
         cells = []
@@ -224,7 +245,3 @@ def _workbook(rows: list[list[str]]) -> bytes:
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()
-
-
-def _width(text: str) -> int:
-    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
