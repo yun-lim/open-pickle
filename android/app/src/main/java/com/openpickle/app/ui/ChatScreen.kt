@@ -185,6 +185,8 @@ internal fun ChatScreen(
     val handovers = rememberBrowserHandovers(handoverClient) { notice = it }
     val loginClient = remember(handoverClient) { LoginClient(handoverClient.settings) }
     val logins = rememberLoginCards(loginClient, onStatus = { notice = it }, onDirect = handovers::openNext)
+    /** 폰을 돌리기 전에 열어 보던 카드를 아직 다시 열지 못했다. */
+    var reopening by remember { mutableStateOf(handovers.opening || logins.opening) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -215,9 +217,12 @@ internal fun ChatScreen(
             }
         }
     }
-    val rows = remember(bubbles, skipped) { chatRows(bubbles, skippedAfter = skipped?.after) }
+    val rows = remember(bubbles, skipped, olderCursor == null) {
+        chatRows(bubbles, skippedAfter = skipped?.after, hasOlder = olderCursor != null)
+    }
     val quotes = remember(bubbles) { quotes(bubbles) }
     val currentRows by rememberUpdatedState(rows)
+    val listedBubbles by rememberUpdatedState(bubbles)
     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
 
     /** 목록에서 몇 번째 줄인지. 앞의 글을 불러오는 줄, 글과 날짜, 승인 카드 순서다. */
@@ -436,8 +441,7 @@ internal fun ChatScreen(
 
     /** 글이 그려진 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
     suspend fun drawnIndex(bubble: ChatBubble): Int = snapshotFlow {
-        val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-        if (drawn == bubbles) rowIndex(bubble.rowKey) else -1
+        if (listedBubbles == bubbles) rowIndex(bubble.rowKey) else -1
     }.first { it >= 0 }
 
     /**
@@ -657,6 +661,7 @@ internal fun ChatScreen(
                 if (error !is IOException && error !is IllegalArgumentException) throw error
             }
         }
+        reopening = false
         // 읽는 사이 연결이 끊겼으면 연결 상태를 덮어쓰지 않는다.
         if (!online) return
         val problem = historyProblem?.status ?: if (approvalsSynced) null else "승인 목록 확인 실패"
@@ -1220,7 +1225,7 @@ internal fun ChatScreen(
     LoginSheet(logins)
     // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
     val openCards = setOfNotNull(handovers.opened?.id, logins.opened?.id)
-    val covered = viewing != null || openCards.isNotEmpty()
+    val covered = viewing != null || openCards.isNotEmpty() || reopening
     LaunchedEffect(covered, openCards) { onCovered(covered, openCards) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
