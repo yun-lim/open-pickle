@@ -399,6 +399,7 @@ class ChatScreenTest {
         waitFor("앞의 글을 부름") { server.olderAsked }
         frames(60)
         assertEquals("앞의 글이 위에 붙어도 그대로다", at, numbered().first { it.first == 60 })
+        assertPasses(50..60, to = 50, by = -900f)
         assertPasses(60..299, to = 299, by = 900f)
         assertPasses(10..299, to = 10, by = -900f)
     }
@@ -467,7 +468,8 @@ class ChatScreenTest {
         pickDate(days[first])
         waitForChat()
         assertEquals(first, numbered().first().first)
-        assertTrue(shown().toString(), dayLabel(days[first], LocalDate.now()) in shown())
+        val label = dayLabel(days[first], LocalDate.now())
+        assertTrue(shown().toString(), nodes().any { label in it.words() && it.boundsInRoot.height >= it.size.height - 1 })
     }
 
     @Test

@@ -8,6 +8,7 @@ import java.time.ZoneOffset
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 찾은 옛 글과 최근 글 사이를 채우는 순수 함수. 서버처럼 쪽을 나눠 준다. */
@@ -40,6 +41,18 @@ class SkippedHistoryTest {
 
     private fun List<ChatBubble>.ids() = map { it.id }
 
+    private fun number(id: String) = id.drop(1).toInt()
+
+    /** 빈 곳에는 정말 빠진 글이 있고, 그 줄은 빠진 글이 들어갈 자리에 있다. */
+    private fun assertGap(name: String, bubbles: List<ChatBubble>, skipped: SkippedHistory) {
+        val missing = number(skipped.newer) until number(skipped.older)
+        assertTrue(name, !missing.isEmpty() && bubbles.none { number(it.id) in missing })
+        val at = bubbles.indexOfFirst { it.id == skipped.after }
+        assertTrue(name, number(bubbles[at].id) < missing.first)
+        // 최근 글이 모두 툴 기록이면 빈 곳 뒤에 보이는 글이 없다.
+        bubbles.getOrNull(at + 1)?.let { assertTrue(name, number(it.id) > missing.last) }
+    }
+
     @Test
     fun `옛 글은 최근 글 앞에 놓이고 사이는 빈 곳으로 남는다`() {
         val (recent, cursor) = recent()
@@ -57,6 +70,8 @@ class SkippedHistoryTest {
         assertEquals(shownFrom(85), touching.bubbles.ids())
         assertNull(touching.skipped)
         assertEquals("m85", touching.olderCursor)
+        val next = openPast(recent, null, cursor, from("m80", 10))
+        assertEquals("바로 앞까지 닿아도", shownFrom(80) to null, next.bubbles.ids() to next.skipped)
         val first = openPast(recent, null, cursor, from("m0", 100))
         assertEquals(shownFrom(0) to null, first.bubbles.ids() to first.skipped)
         assertNull(first.olderCursor)
@@ -107,6 +122,7 @@ class SkippedHistoryTest {
             var bubbles = past.bubbles
             var skipped = past.skipped
             var pages = 0
+            if (skipped != null) assertGap("seed $seed", bubbles, skipped)
             while (skipped != null) {
                 val gap = skipped
                 val above = random.nextBoolean()
@@ -116,10 +132,11 @@ class SkippedHistoryTest {
                 bubbles = filled
                 skipped = rest
                 assertEquals("seed $seed", bubbles.ids().distinct(), bubbles.ids())
-                assertEquals("seed $seed", bubbles.ids().sortedBy { it.drop(1).toInt() }, bubbles.ids())
+                assertEquals("seed $seed", bubbles.ids().sortedBy(::number), bubbles.ids())
+                if (rest != null) assertGap("seed $seed", bubbles, rest)
                 check(pages++ < 200)
             }
-            val from = minOf(target, bubbles.first().id.drop(1).toInt())
+            val from = minOf(target, number(bubbles.first().id))
             assertEquals("seed $seed", shownFrom(from), bubbles.ids())
         }
     }
