@@ -257,6 +257,71 @@ def many():
         clear_log(); press((r[1][0] + r[1][2]) // 2, r[1][3] - 25, 80); time.sleep(1.5); ok = find("^받은 글: fourth-q$", 14) is not None; shot("many-answers-opened"); log(f"[{API}] 답변 2개: 묶음을 누르면 가장 최근 답이 보인다", ok, dict(front=front(), seen=seen()[:9], before=before))
 
 
+def tapped(): return [l.split("notification_clicked:")[1].strip()[:70] for l in events().splitlines() if "notification_clicked:" in l]
+def expand(names):
+    """묶음을 펼쳐 첫째 알림의 줄을 찾는다."""
+    r = bundle_row(names)
+    if r is None: return None
+    b = [n for n in raw_nodes() if (n.get("resource-id") or "").endswith("expand_button") and r[1][1] <= box(n)[1] <= r[1][3]]
+    if b: press(*center(b[0]), 80); time.sleep(2)
+    got = [x for x in rows_of(tree()) if names[0] in x[0]]; return min(got, key=lambda x: x[1][3] - x[1][1]) if got else None
+def wipe_all(): sh("cmd", "statusbar", "expand-notifications"); time.sleep(1.5); [press(*center(n), 80) for n in raw_nodes() if label(n) in ("Clear all", "모두 지우기")][:1]; time.sleep(1.5); leave()
+
+
+def land():
+    """맨 위에 날짜 줄이 보이던 채팅에서, 셋 가운데 가장 오래된 알림을 누른다. 세 번 본다."""
+    for k in range(3):
+        api("POST", "/_reset"); newer(f"old{k}", 45); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+        for _ in range(12): swipe(.3, .8, 80, .2)
+        time.sleep(2); at_top = any("요일" in x for x in seen()); home()
+        names = [f"g{k}-{i}" for i in (1, 2, 3)]; ids = [schedule(x) for x in names]
+        for i, x in zip(ids, names): run_schedule(i); wait_note(x)
+        newer(f"new{k}", 30); time.sleep(10); open_shade("cmd"); r = expand(names)
+        if r is None: log(f"[{API}] 날짜 줄이 맨 위인 채팅 {k}", False, "알림을 찾지 못했다"); wipe_all(); continue
+        clear_log(); press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, (r[1][1] + r[1][3]) // 2, 80); time.sleep(1.5); c = tapped()
+        at_answer(f"날짜 줄이 맨 위인 채팅 {k}: 가장 오래된 알림을 누르면 그 답이 보인다", names[0], dict(clicked=c, at_top=at_top)); leave(); wipe_all()
+
+
+def alert():
+    """알림마다 배너와 소리가 나는지, 묶음은 조용한지. 시스템이 적는 notification_alert 와 heads_up 기록으로 본다."""
+    api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); home(); time.sleep(8)
+    for i in range(1, 5):
+        x = f"a-{i}"; s = schedule(x); clear_log(); run_schedule(s); wait_note(x); time.sleep(9); lines = [l for l in events().splitlines() if PKG in l]
+        rang = [l.split("notification_alert:")[1].strip()[:110] for l in lines if "notification_alert:" in l]; up = [l.split("sysui_heads_up_status:")[1].strip()[:80] for l in lines if "sysui_heads_up_status:" in l and l.rstrip().endswith(",1]")]
+        log(f"[{API}] 알림 {i}: 배너가 한 번 뜬다", len(up) == 1 and "|2002|" in up[0], dict(up=up, rang=rang)); print("ALERT", i, rang, flush=True)
+    print("CHANNELS", [l.strip()[:240] for l in sh("dumpsys", "notification", "--noredact").splitlines() if "mId='reminder'" in l][:2], flush=True); wipe_all()
+
+
+def locked_now(): w = sh("dumpsys", "window"); return "mShowingLockscreen=true" in w or "isKeyguardShowing=true" in w or "KeyguardShowing=true" in w
+def lock():
+    """PIN 없이 잠긴 화면에서 누르는 것과, 내용을 숨긴 잠금 화면에 글이 새는지."""
+    api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+    sh("locksettings", "set-disabled", "false"); sh("settings", "put", "secure", "lock_screen_show_notifications", "1"); sh("settings", "put", "secure", "lock_screen_allow_private_notifications", "1")
+    t = "k-swipe"; home(); sh("input", "keyevent", "26"); time.sleep(8); app_note(t); time.sleep(3); sh("input", "keyevent", "224"); time.sleep(3); shot("lock-swipe"); is_locked = locked_now(); r = row(t, 8)
+    if r is None or not is_locked: log(f"[{API}] PIN 없이 잠긴 화면", False, dict(locked=is_locked, row=r))
+    else: clear_log(); press(*spot(r, t, body_of(t), "body"), 80); time.sleep(2.5); at_answer("PIN 없이 잠긴 화면", t, dict(clicked=tapped(), locked=is_locked))
+    sh("wm", "dismiss-keyguard"); time.sleep(1); leave(); wipe_all()
+    sh("settings", "put", "secure", "lock_screen_allow_private_notifications", "0"); sh("locksettings", "set-pin", "1111")
+    launch(); home(); sh("input", "keyevent", "223"); time.sleep(8); names = ["h-1", "h-2", "h-3"]; ids = [schedule(x) for x in names]
+    for i, x in zip(ids, names): run_schedule(i); wait_note(x)
+    time.sleep(3); sh("input", "keyevent", "224"); time.sleep(3); shot("lock-hidden"); is_locked = locked_now(); words = [label(n) for n in raw_nodes() if label(n)]
+    leak = [w for w in words if "h-" in w or "결과가" in w]; log(f"[{API}] 내용을 숨긴 잠금 화면에 글이 보이지 않는다", is_locked and not leak, dict(locked=is_locked, leak=leak, words=words[:16]))
+    r = next((x for x in rows_of(tree()) if any("새 알림" in w for w in x[0])), None)
+    if r is not None:
+        sh("input", "swipe", str(W // 2), str((r[1][1] + r[1][3]) // 2), str(W // 2), str((r[1][1] + r[1][3]) // 2 + 500), "300"); time.sleep(2); shot("lock-hidden-pulled"); words = [label(n) for n in raw_nodes() if label(n)]; leak = [w for w in words if "h-" in w or "결과가" in w]; log(f"[{API}] 잠금 화면에서 묶음을 펼쳐도 글이 보이지 않는다", not leak, dict(leak=leak, words=words[:16]))
+    sh("input", "keyevent", "224"); sh("wm", "dismiss-keyguard"); time.sleep(1.5); sh("input", "text", "1111"); sh("input", "keyevent", "66"); time.sleep(2); sh("locksettings", "clear", "--old", "1111"); leave(); wipe_all()
+
+
+def closed():
+    """화면을 닫은 앱의 배너를 바로 누른다. 배너가 화면에 있는 것을 본 뒤에 그 자리를 누른다."""
+    api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); sh("settings", "put", "secure", "accessibility_interactive_ui_timeout_ms", "30000")
+    for k in range(3):
+        t = f"c{k}"; gone = close_app(); app_note(t); r = row(t, 12); shot(f"closed-{k}"); on_shade = "mExpandedFraction=1.0" in panel()
+        if r is None: log(f"[{API}] 화면을 닫은 앱의 배너 {k}", False, "배너를 찾지 못했다"); continue
+        clear_log(); press(*spot(r, t, body_of(t), "body"), 80); time.sleep(1.5); at_answer(f"화면을 닫은 앱의 배너 {k}: 누르면 그 답이 보인다", t, dict(clicked=tapped(), row=r[1], closed=gone[1], shade=on_shade)); leave()
+    sh("settings", "delete", "secure", "accessibility_interactive_ui_timeout_ms")
+
+
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)

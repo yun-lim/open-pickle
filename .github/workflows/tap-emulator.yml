@@ -34,14 +34,12 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - {api: 35, parts: edge, build: plain}
-          - {api: 34, parts: edge, build: plain}
-          - {api: 36, parts: edge, build: plain}
-          - {api: 35, parts: states, build: fixed}
-          - {api: 35, parts: many, build: plain}
-          - {api: 35, parts: many, build: fixed}
-          - {api: 36, parts: many, build: fixed}
-    name: ${{ matrix.api }}-${{ matrix.parts }}-${{ matrix.build }}
+          - {api: 35, id: rest, parts: land alert lock closed, build: plain}
+          - {api: 35, id: rest, parts: land alert lock closed, build: fixed}
+          - {api: 36, id: rest, parts: land alert lock closed, build: fixed}
+          - {api: 35, id: many, parts: many states, build: fixed}
+          - {api: 36, id: many, parts: many, build: fixed}
+    name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -65,4 +63,4 @@ jobs:
           script: BUILD=${{ matrix.build }} bash tap-emu/run.sh ${{ matrix.parts }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'tap-${{ matrix.api }}-${{ matrix.parts }}-${{ matrix.build }}', path: tap-emu/out, retention-days: 7}
+        with: {name: 'tap-${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}', path: tap-emu/out, retention-days: 7}
