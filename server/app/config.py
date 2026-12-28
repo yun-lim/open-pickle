@@ -91,7 +91,10 @@ class Settings(BaseSettings):
     shutdown_wait_seconds: float = Field(default=20.0, ge=0)
 
     # --- 승인 게이트 ---
-    approval_ttl_seconds: int = 300
+    # 사용자가 앞에 있는 채팅과 "지금 실행"의 카드가 기다리는 시간(초)
+    approval_ttl_seconds: int = 3600
+    # 저절로 도는 예약 실행과 맡긴 일의 카드가 기다리는 시간(초)
+    background_approval_ttl_seconds: int = 12 * 3600
     # TTL이 지나도록 응답이 없으면 어떤 결정을 기록할지 (기본: 거절)
     approval_expired_decision: Literal["reject"] = "reject"
     # 이 위험도까지는 승인 없이 실행한다. high 는 항상 승인을 받아야 하므로 고를 수 없다.
