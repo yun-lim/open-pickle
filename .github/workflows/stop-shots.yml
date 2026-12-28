@@ -1,0 +1,42 @@
+name: stop-shots
+on:
+  push:
+    branches: [capy/stop-shots-scratch]
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Check Gradle wrapper
+        run: echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
+      - name: Set up Android SDK and install required packages
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          cmdline-tools-version: '11076708'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - name: Shots
+        run: |
+          (cd .. && git apply shots/harness.patch)
+          cp ../shots/SettleShotTest.kt app/src/test/java/com/openpickle/app/ui/
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*SettleShotTest*'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: shots
+          path: |
+            android/app/build/shots
+            android/app/build/reports/tests
+

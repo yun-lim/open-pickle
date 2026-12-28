@@ -1,0 +1,28 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index ab56687..3fc3707 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -66,9 +66,7 @@ android {
+     testOptions {
+         unitTests.isIncludeAndroidResources = true
+         unitTests.all { test ->
+-            test.dependsOn(robolectricAndroid)
+-            test.systemProperty("robolectric.offline", "true")
+-            test.systemProperty("robolectric.dependency.dir", robolectricAndroid.get().destinationDir.path)
++            test.maxHeapSize = "3g"
+         }
+     }
+ 
+diff --git a/android/gradle/libs.versions.toml b/android/gradle/libs.versions.toml
+index a0e63af..8eae998 100644
+--- a/android/gradle/libs.versions.toml
++++ b/android/gradle/libs.versions.toml
+@@ -9,7 +9,7 @@ coroutines = "1.9.0"
+ okhttp = "4.12.0"
+ serializationJson = "1.7.3"
+ junit = "4.13.2"
+-robolectric = "4.14.1"
++robolectric = "4.18.1"
+ # Robolectric 의 버전을 올리면 함께 맞춘다. 34 는 시험이 도는 버전, 35 는 Robolectric 이 앱의 자원을 읽을 때 쓰는 버전이다.
+ robolectricAndroid34 = "14-robolectric-10818077-i7"
+ robolectricAndroid35 = "15-robolectric-12650502-i7"
