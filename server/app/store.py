@@ -395,8 +395,10 @@ class Store(Protocol):
         """시작한 실행의 결과를 기록한다. 이미 결과가 있으면 바꾸지 않는다."""
         ...
 
-    async def settle_approval(self, approval_id: str, done: bool) -> s.Approval | None:
-        """결과를 모르는 일이 됐는지 사용자가 알려 준 것을 적는다. 모르는 일이 아니거나 이미 알려 줬으면 None."""
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
+        """결과를 모르는 일을 매듭짓는다. 모르는 일이 아니거나 이미 매듭지었으면 None."""
         ...
 
     async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse: ...
@@ -1435,14 +1437,15 @@ class InMemoryStore:
         if approval.execution == "started":
             self.approvals[approval_id] = approval.model_copy(update={"execution": outcome})
 
-    async def settle_approval(self, approval_id: str, done: bool) -> s.Approval | None:
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
         approval = await self.get_approval(approval_id)
         if approval.execution != "unknown" or approval.settled is not None:
             return None
-        settled = "done" if done else "not_done"
         updated = approval.model_copy(update={"settled": settled})
         self.approvals[approval_id] = updated
-        self._audit("user", "approval.settled", approval_id, {"settled": settled})
+        self._audit("system" if settled == "redone" else "user", "approval.settled", approval_id, {"settled": settled})
         return updated
 
     # --- 기기 / 알림 ---

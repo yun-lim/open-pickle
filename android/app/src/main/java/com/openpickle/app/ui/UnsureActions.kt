@@ -44,6 +44,7 @@ internal fun UnsureActions(items: List<ApprovalDto>, telling: Set<String>, onTel
                         SecondaryButton("안 됐음", { onTell(item, false) }, enabled = enabled)
                     }
                     "done" -> Text("됐다고 하셨습니다.", style = MaterialTheme.typography.bodySmall, color = muted)
+                    "redone" -> Text("다시 해서 됐습니다.", style = MaterialTheme.typography.bodySmall, color = muted)
                     else -> Text("안 됐다고 하셨습니다.", style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }

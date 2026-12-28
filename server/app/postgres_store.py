@@ -1356,8 +1356,9 @@ class PostgresStore:
             outcome,
         )
 
-    async def settle_approval(self, approval_id: str, done: bool) -> s.Approval | None:
-        settled = "done" if done else "not_done"
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
@@ -1369,7 +1370,8 @@ class PostgresStore:
             )
             if row is None:
                 return None
-            await _audit(conn, "user", "approval.settled", approval_id, {"settled": settled})
+            by = "system" if settled == "redone" else "user"
+            await _audit(conn, by, "approval.settled", approval_id, {"settled": settled})
         return s.Approval(**row)
 
     # --- 기기 / 알림 ---

@@ -139,6 +139,10 @@ TOO_LATE = (
     "승인을 기다리는 사이 그 시각이 지나 하지 않았습니다. 참석자에게 메일이 가는 일이라 새 시각을 정해 다시 요청해야 합니다"
 )
 PASSED_SINCE = "그사이 그 시각이 지나 다시 할지 묻지 않았습니다. 아직 필요하면 새 시각을 정해 말해 주세요"
+CHANGED_SINCE = (
+    "승인한 뒤에 그 일정이 바뀌어 다시 할지 묻지 않았습니다. 지금은 {} 입니다. 아직 필요하면 어떻게 바꿀지 다시 말해 주세요"
+)
+SHOWN_PLACE_CHARS = 60
 MAYBE_ENDED = (
     "Google 이 답하지 않아 반복 일정이 바뀌었는지 알 수 없습니다. calendar_list_events 로 확인한 뒤 안 됐을 때만 다시 하세요"
 )
@@ -1077,8 +1081,22 @@ class GoogleCalendar:
                 notes[guest.email.lower()] = "" if known else STRANGER
         return notes
 
+    async def _same_since_asked(self, arguments: dict[str, Any]) -> None:
+        """다시 묻는 카드는 앞의 카드를 띄운 뒤 일정이 바뀌었으면 띄우지 않는다. 앞의 일이 실제로 됐을 때도 바뀌어 있다."""
+        shown_at = card_shown_at.get()
+        if shown_at is None:
+            return
+        _, event = await self._target(arguments)
+        changed = event.get("updated")
+        if changed is None or datetime.fromisoformat(changed) <= shown_at:
+            return
+        now = _card_span(*_event_times(event, _zone(arguments)))
+        place = one_line(event.get("location") or "")[:SHOWN_PLACE_CHARS]
+        raise ToolError(CHANGED_SINCE.format(f"{now}, 장소 {place}" if place else now))
+
     async def check_update(self, arguments: dict[str, Any]) -> Card:
         """보여도 된다고 적었어도, 모델이 볼 수 없던 글이 있으면 한 번은 읽게 한다."""
+        await self._same_since_asked(arguments)
         plan = await self._plan_update(arguments)
         _in_time(plan, PASSED_SINCE)
         asked = (plan.event["id"], plan.ask)
@@ -1089,6 +1107,7 @@ class GoogleCalendar:
         return await self._card(plan)
 
     async def check_delete(self, arguments: dict[str, Any]) -> Card:
+        await self._same_since_asked(arguments)
         plan = await self._plan_delete(arguments)
         _in_time(plan, PASSED_SINCE)
         return await self._card(plan)

@@ -275,6 +275,116 @@ def _last_task(client):
     return client.get("/api/v1/tasks", params={"kind": "chat"}).json()["items"][0]["id"]
 
 
+def settling(approval_id, done=True):
+    return tool_reply(NAME, json.dumps({"id": approval_id, "done": done}))
+
+
+def talk(client, sent, text, *replies, reply_to=None):
+    """모델이 replies 대로 답하는 말 하나. 그 답과 모델이 받은 툴 결과를 돌려준다."""
+    client.app.state.runtime.router = _router(client, sent, list(replies))
+    start = len(sent)
+    body = {"text": text, "reply_to_message_id": reply_to}
+    accepted = client.post("/api/v1/chat/messages", json=body).json()
+    wait_for_task(client, accepted["task_id"], "completed")
+    results = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"]
+    return talk_of(client)[-1][1], results if len(sent) > start + 1 else []
+
+
+PARCEL = "반품 택배는 내일 보내시면 됩니다. 기사님이 오전에 오십니다."
+
+
+@pytest.mark.parametrize("said", ["아 그거 갔어", "됐대", "오늘 보냈어"])
+def test_a_word_about_something_else_settles_nothing(lost, said):
+    """모델은 다른 이야기에 한 말도 매듭짓지 않은 일의 것으로 본다. 한 번 적으면 바꿀 수 없으므로 서버가 막는다."""
+    client, sent, _, approval_id = lost()
+    talk(client, sent, "반품 택배 언제 보내?", text_reply(PARCEL))
+    answer, results = talk(client, sent, said, settling(approval_id), text_reply("택배가 갔군요"))
+    assert "적지 않았습니다" in results[-1] and "'김대리에게 메일 보내기'" in results[-1]
+    assert unsure(client)[0]["settled"] is None
+    # 단추로는 그대로 알려 줄 수 있고, 답에는 툴 이름이나 실패가 보이지 않는다.
+    assert answer == "택배가 갔군요"
+    assert settle(client, approval_id, True).status_code == 200
+
+
+def test_what_was_asked_with_a_pointing_word_is_not_pointed_at_by_it(assistant):  # noqa: F811
+    client, sent = assistant(tool_reply("mail", MAIL), text_reply("네"))
+    lose_first(client)
+    task = wait_for_task(client, chat(client, "아까 그거 김대리에게 보내 줘")["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, task["id"], "failed")
+    talk(client, sent, "반품 택배 언제 보내?", text_reply(PARCEL))
+    talk(client, sent, "아까 그거 갔어", settling(task["approval_id"]), text_reply("네"))
+    assert unsure(client)[0]["settled"] is None
+
+
+@pytest.mark.parametrize(
+    ("before", "said"),
+    [
+        (PARCEL, "김대리가 잘 받았대"),
+        (PARCEL, "메일 갔어"),
+        ("김대리에게 보낸 메일 말씀이세요?", "응"),
+        (None, "그거 갔어"),
+    ],
+    ids=["named", "kind named", "asked back", "just after"],
+)
+def test_a_word_that_points_at_the_work_settles_it(lost, before, said):
+    client, sent, _, approval_id = lost()
+    if before is not None:
+        talk(client, sent, "반품 택배 언제 보내?", text_reply(before))
+    talk(client, sent, said, settling(approval_id), text_reply("그렇게 적었습니다"))
+    assert unsure(client)[0]["settled"] == "done"
+
+
+def test_a_question_about_something_else_is_not_asking_back(lost):
+    client, sent, _, approval_id = lost()
+    talk(client, sent, "택배 언제 보내?", text_reply("반품 택배 말씀이세요? 메일로 온 안내가 있습니다."))
+    talk(client, sent, "응 갔어", settling(approval_id), text_reply("네"))
+    assert unsure(client)[0]["settled"] is None
+
+
+@pytest.mark.parametrize("to_the_work", [True, False])
+def test_a_reply_points_at_what_it_replies_to(lost, to_the_work):
+    client, sent, _, approval_id = lost()
+    url = f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages"
+    (first,) = [m for m in client.get(url).json()["items"] if m["role"] == "assistant"]
+    talk(client, sent, "반품 택배 언제 보내?", text_reply(PARCEL))
+    parcel = [m for m in client.get(url).json()["items"] if m["role"] == "assistant"][-1]
+    if not to_the_work:
+        talk(client, sent, "김대리 메일은?", text_reply("김대리에게 보낸 메일이 갔는지 확인하셨나요?"))
+    reply_to = first["id"] if to_the_work else parcel["id"]
+    talk(client, sent, "이거 갔어", settling(approval_id), text_reply("네"), reply_to=reply_to)
+    assert unsure(client)[0]["settled"] == ("done" if to_the_work else None)
+
+
+def test_nothing_is_settled_after_reading_what_others_wrote(lost):
+    """메일이나 페이지에 적힌 말이 시킨 것일 수 있다."""
+    client, sent, _, approval_id = lost()
+    add_tool(client, "look", returns_untrusted=True)
+    replies = tool_reply("look"), settling(approval_id), text_reply("단추를 눌러 주세요")
+    answer, results = talk(client, sent, "그거 갔어", *replies)
+    assert "읽은 뒤라 적지 않았습니다" in results[-1] and unsure(client)[0]["settled"] is None
+    assert answer == "단추를 눌러 주세요"
+
+
+def test_two_can_be_settled_in_one_answer(assistant):  # noqa: F811
+    other = tool_reply("mail", '{"to": "park@example.com"}')
+    client, sent = assistant(tool_reply("mail", MAIL), other, text_reply("확인하지 못했어요"))
+
+    async def mail(arguments):
+        raise ToolUnsure("답을 받지 못했습니다")
+
+    add_tool(client, "mail", mail, risk=RiskLevel.HIGH, describe=lambda a: f"메일 보내기 · {a['to']}")
+    task_id = chat(client, "두 사람에게 메일 보내 줘")["task_id"]
+    for _ in range(2):
+        decide(client, wait_for_cards(client, 1)[0]["id"], "approve")
+    wait_for_task(client, task_id, "failed")
+    wait_until_idle(client)
+    first, second = unsure(client)
+    replies = settling(first["id"]), settling(second["id"], False), text_reply("그렇게 적었습니다")
+    talk(client, sent, "하나는 갔고 하나는 안 갔대", *replies)
+    assert {a["id"]: a["settled"] for a in unsure(client)} == {first["id"]: "done", second["id"]: "not_done"}
+
+
 def test_the_model_is_given_the_tool_only_when_there_is_something_to_settle(assistant):  # noqa: F811
     client, sent = assistant(text_reply("네"))
     wait_for_task(client, chat(client, "그거 갔어")["task_id"], "completed")
@@ -480,6 +590,71 @@ def test_a_card_left_by_a_schedule_can_be_settled(assistant):  # noqa: F811
     assert len(ran) == 2 and "승인하신 일을 했습니다" in talk_of(client)[-1][1]
 
 
+def test_doing_the_same_again_closes_the_first(lost):
+    client, sent, ran, approval_id = lost()
+    client.app.state.runtime.router = _router(client, sent, [tool_reply("mail", MAIL), text_reply("보냈습니다")])
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        task = wait_for_task(client, chat(client, "김대리에게 메일 다시 보내 줘")["task_id"], "waiting_approval")
+        decide(client, task["approval_id"], "approve")
+        events = receive_until(ws, "chat.completed")
+    (item,) = unsure(client)
+    # 사용자가 알려 준 것이 아니므로 "됐음" 으로 적지 않는다. 앱은 바로 단추를 치운다.
+    assert (item["id"], item["execution"], item["settled"]) == (approval_id, "unknown", "redone")
+    told_app = [e["data"]["approval"] for e in events if e["type"] == "approval.updated"]
+    assert item in told_app
+    log = client.portal.call(client.app.state.runtime.store.list_audit)
+    assert [e["actor"] for e in log if e["action"] == "approval.settled"] == ["system"]
+    for done in (True, False):
+        refused = settle(client, approval_id, done)
+        assert refused.status_code == 409 and "다시 해서 됐습니다" in refused.text
+    talk(client, sent, "고마워", text_reply("네"))
+    assert NAME not in offered(sent[-1]) and cards(client) == [] and len(ran) == 2
+
+
+def test_not_done_does_not_ask_again_after_something_alike_was_done(lost):
+    """다시 보내 달라고 하면 모델이 글을 새로 쓰므로 인자가 달라진다. 다른 메일일 수도 있어 닫지는 않는다."""
+    client, sent, ran, approval_id = lost(about=lambda a: a["to"])
+    again = tool_reply("mail", '{"to": "kim@example.com", "body": "다시 보냅니다"}')
+    client.app.state.runtime.router = _router(client, sent, [again, text_reply("보냈습니다")])
+    task = wait_for_task(client, chat(client, "김대리에게 메일 다시 보내 줘")["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, task["id"], "completed")
+    assert unsure(client)[0]["settled"] is None
+    assert settle(client, approval_id, False).json()["settled"] == "not_done"
+    wait_until_idle(client)
+    assert cards(client) == [] and len(ran) == 2
+    assert "그 뒤에 비슷한 일을 이미 했습니다: 김대리에게 메일 보내기" in talk_of(client)[-1][1]
+
+
+def test_someone_else_does_not_count_as_doing_it_again(lost):
+    client, sent, _, approval_id = lost(about=lambda a: a["to"])
+    other = tool_reply("mail", '{"to": "park@example.com"}')
+    client.app.state.runtime.router = _router(client, sent, [other, text_reply("보냈습니다")])
+    task = wait_for_task(client, chat(client, "박과장에게도 보내 줘")["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    wait_for_task(client, task["id"], "completed")
+    settle(client, approval_id, False)
+    assert [c["summary"] for c in cards(client)] == [ASKED_AGAIN]
+
+
+def test_the_next_turn_of_a_schedule_is_not_doing_it_again(assistant):  # noqa: F811
+    """예약 실행은 차례마다 같은 메일을 보낸다. 오늘 것이 갔다고 어제 것이 간 것은 아니다."""
+    replies = [tool_reply("mail", MAIL), BRIEFING] * 2
+    client, _ = assistant(*replies, text_reply("네"))
+    ran = lose_first(client)
+    schedule = create_schedule(client, title="브리핑", prompt="메일 보내 줘")["id"]
+    for status in ("failed", "completed"):
+        run_due(client, schedule)
+        (card,) = cards(client)
+        decide(client, card["id"], "approve")
+        wait_for_task(client, card["task_id"], status)
+        wait_until_idle(client)
+    (first,) = unsure(client)
+    assert len(ran) == 2 and first["settled"] is None
+    settle(client, first["id"], False)
+    assert [c["summary"] for c in cards(client)] == [ASKED_AGAIN]
+
+
 def test_what_a_job_did_can_be_settled(with_jobs, monkeypatch):  # noqa: F811
     client, _, _ = with_jobs(
         [START, text_reply("시작했어요"), text_reply("네"), tool_reply("save"), text_reply("끝")],
@@ -553,10 +728,11 @@ def test_a_mail_is_not_offered_again_if_the_thread_went_on(lost_mail, google, si
     assert len(google.sent_mail) == 1
 
 
-def test_a_calendar_change_can_be_made_from_the_new_card(deepseek, google):  # noqa: F811
-    """일정 툴은 승인한 카드의 글이 지금 할 일과 같은지 견준다. 새 카드에 더한 줄 때문에 막히면 안 된다."""
+@pytest.fixture
+def lost_event(deepseek, google):  # noqa: F811
+    """장소를 바꾸라고 보낸 뒤 답을 잃은 일정. (클라이언트, 일정의 id, 그 승인) 을 돌려준다."""
     times = ("2027-01-18T10:00:00+09:00", "2027-01-18T11:00:00+09:00")
-    event_id = google.add("치과", *times)
+    event_id = google.add("치과", *times, updated="2026-12-01T00:00:00.000Z")
     change = {"event_id": event_id, "title": "치과", "location": "3층"}
     change |= {"start": "2027-01-18T10:00", "weekday": "월"}
     client, _ = deepseek(
@@ -578,7 +754,30 @@ def test_a_calendar_change_can_be_made_from_the_new_card(deepseek, google):  # n
     wait_for_task(client, task["id"], "failed")
     google.services["www.googleapis.com"] = handle
     wait_until_idle(client)
-    settle(client, task["approval_id"], False)
+    return client, event_id, task["approval_id"]
+
+
+def test_an_event_changed_since_is_told_instead_of_put_back(lost_event, google):  # noqa: F811
+    """그대로 다시 물으면 옮긴 일정을 원래 때로 되돌리는 카드가 된다."""
+    client, event_id, approval_id = lost_event
+    google.events[ACCOUNT][event_id] |= {
+        "start": {"dateTime": "2027-01-19T15:00:00+09:00"},
+        "end": {"dateTime": "2027-01-19T16:00:00+09:00"},
+        "location": "5층",
+        "updated": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
+    assert settle(client, approval_id, False).json()["settled"] == "not_done"
+    wait_until_idle(client)
+    assert cards(client) == [] and google.events[ACCOUNT][event_id]["location"] == "5층"
+    told_user = talk_of(client)[-1][1]
+    assert "그 일정이 바뀌어 다시 할지 묻지 않았습니다" in told_user
+    assert "1월 19일" in told_user and "장소 5층" in told_user
+
+
+def test_a_calendar_change_can_be_made_from_the_new_card(lost_event, google):  # noqa: F811
+    """일정 툴은 승인한 카드의 글이 지금 할 일과 같은지 견준다. 새 카드에 더한 줄 때문에 막히면 안 된다."""
+    client, event_id, approval_id = lost_event
+    settle(client, approval_id, False)
     (card,) = cards(client)
     assert card["summary"].endswith(f"\n{FIRST_MAY_BE_DONE}")
     assert card["card"]["lines"][0]["text"] == FIRST_MAY_BE_DONE and len(card["card"]["lines"]) > 1

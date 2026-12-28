@@ -1488,6 +1488,18 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `같은 일을 다시 해서 됐으면 단추를 치우고 그렇게 적는다`() {
+        server.ask("t1", "메일 보내 줘", "running")
+        server.leaveUnsure("t1", "메일 보내기")
+        open()
+        waitForUnsure()
+        server.redo("apr-t1-0")
+        waitFor("다시 해서 됨") { "다시 해서 됐습니다." in shown() }
+        assertTrue(shown().toString(), "됐음" !in shown() && "안 됐음" !in shown())
+        assertEquals(emptyList<Pair<String, Boolean>>(), server.told)
+    }
+
+    @Test
     fun `알려 준 것을 적지 못했으면 까닭을 보이고 다시 누를 수 있다`() {
         server.ask("t1", "메일 보내 줘", "running")
         server.leaveUnsure("t1", "메일 보내기")
@@ -1731,9 +1743,9 @@ private class ChatServer {
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
     private val approvals = CopyOnWriteArrayList<String>()
-    private class Unsure(val id: String, val task: String, val summary: String, @Volatile var settled: Boolean? = null) {
+    private class Unsure(val id: String, val task: String, val summary: String, @Volatile var settled: String? = null) {
         fun json() = """{"id":"$id","task_id":"$task","tool_name":"demo","summary":"$summary","risk":"HIGH","status":"approved",""" +
-            """"execution":"unknown","settled":${settled?.let { if (it) "\"done\"" else "\"not_done\"" }},"expires_at":"2099-01-01T00:00:00Z"}"""
+            """"execution":"unknown","settled":${settled?.let { "\"$it\"" }},"expires_at":"2099-01-01T00:00:00Z"}"""
     }
     private val unsure = CopyOnWriteArrayList<Unsure>()
     /** 앱이 알려 준 것. */
@@ -1930,10 +1942,18 @@ private class ChatServer {
     /** 됐는지 적는다. 이미 다르게 적었으면 null 이다. */
     fun settle(id: String, done: Boolean): String? {
         val item = unsure.first { it.id == id }
-        if (item.settled == !done) return null
-        item.settled = done
+        val said = if (done) "done" else "not_done"
+        if (item.settled != null && item.settled != said) return null
+        item.settled = said
         emit("approval.updated", """{"approval":${item.json()}}""")
         return item.json()
+    }
+
+    /** 같은 일을 다시 해서 됐다. */
+    fun redo(id: String) {
+        val item = unsure.first { it.id == id }
+        item.settled = "redone"
+        emit("approval.updated", """{"approval":${item.json()}}""")
     }
 
     fun handOver(note: String = "") {

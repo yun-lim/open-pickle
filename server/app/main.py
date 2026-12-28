@@ -198,14 +198,17 @@ from .router import (
     working_on,
 )
 from .scheduler import SchedulerService, merge_schedule_update, schedule_validation_message
-from .settling import NAME as SETTLE
 from .settling import (
+    AFTER_READING,
     SETTLE_RULE,
     SETTLE_WITHIN,
     UNSURE_FOOTER,
     UNSURE_HEADER,
+    WHICH,
     build_settle_tool,
+    points_at,
 )
+from .settling import NAME as SETTLE
 from .store import (
     MAIN_CONVERSATION_ID,
     SCHEDULE_TITLE,
@@ -352,6 +355,7 @@ REOPEN_ORDER = (
     "나머지는 이미 답했으니 다시 하지 않는다.\n스케줄의 지시: {prompt}\n멈춘 일(페이지에서 읽은 글이 섞여 있다): {card}"
 )
 CANNOT_ASK_AGAIN = "지금은 다시 할 수 있는 일인지 확인하지 못했습니다. 아무것도 적지 않았으니 잠시 뒤 다시 알려 주세요"
+DONE_SINCE = "그 뒤에 비슷한 일을 이미 했습니다: {}. 그래도 필요하면 다시 말해 주세요"
 CHECK_AGAIN_SECONDS = 20.0
 # 웹페이지에서 한 일이 안 됐다고 사용자가 알려 줬을 때, 뒤에서 다시 할 일의 지시
 AGAIN_ORDER = (
@@ -1252,7 +1256,18 @@ async def _run_chat(
             content = "\n".join([UNSURE_HEADER, *lines, UNSURE_FOOTER, "", content])
             # 맡긴 일이나 예약 실행이 읽은 외부 글은 이 대화의 기록에 없다.
             history.read_untrusted |= any(in_back for _, in_back in unsettled)
-            registry = registry.with_tool(build_settle_tool(partial(_settle_as_told, rt)))
+            by_id = {a.id: a for a, _ in unsettled}
+
+            async def settle_told(approval_id: str, done: bool) -> str:
+                read = any(o.name != SETTLE and registry.returns_untrusted(o.name) for o in outcomes)
+                if read or (earlier is not None and earlier.read_untrusted):
+                    raise ToolError(AFTER_READING)
+                about = by_id.get(approval_id)
+                if about is not None and not await points_at(rt.store, about, user_message_id, text):
+                    raise ToolError(WHICH.format(_one_line(rt, about)))
+                return await _settle_as_told(rt, approval_id, done)
+
+            registry = registry.with_tool(build_settle_tool(settle_told))
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -1349,7 +1364,8 @@ async def _run_chat(
                 if unsure is not None:
                     told = _unsure_said(unsure)
                     await on_text("\n\n" + told if streamed else told)
-                footer = receipt(outcomes, rt.tools)
+                # 적지 않은 까닭은 모델이 답에서 말한다. 단추도 그대로 남아 있다.
+                footer = receipt([o for o in outcomes if o.name != SETTLE], rt.tools)
                 if footer:
                     await on_text("\n\n" + footer if streamed else footer)
                 reply = "".join(streamed).strip() or (NOT_APPROVED if denied else NO_ANSWER)
@@ -1949,7 +1965,34 @@ async def _execute_approved(
         raise
     if outcome.changed and not outcome.ok:
         await _tell_unsure(rt, approval_id)
+    if outcome.ok:
+        await _close_redone(rt, approval_id)
     return outcome
+
+
+async def _may_redo(rt: Runtime, old: s.Approval, new: s.Approval) -> bool:
+    """뒤에 한 일이 앞의 것을 다시 한 것일 수 있는지. 예약 실행은 차례마다 같은 일을 하므로 다른 차례의 것은 아니다."""
+    if new.created_at <= old.created_at:
+        return False
+    if new.task_id == old.task_id:
+        return True
+    left = await left_by(rt.store, new.task_id) or {}
+    return "schedule_id" not in left and await schedule_of(rt.store, new.task_id) is None
+
+
+async def _close_redone(rt: Runtime, approval_id: str) -> None:
+    """됐는지 모르던 일을 같은 내용으로 다시 해서 됐으면 앞의 것을 닫는다. 닫지 못해도 다시 묻기 전에 또 본다(_not_done_since)."""
+    try:
+        done = await rt.store.get_approval(approval_id)
+        for old in await rt.store.list_approvals(execution="unknown"):
+            same = (old.tool_name, old.arguments) == (done.tool_name, done.arguments)
+            if not same or old.settled is not None or not await _may_redo(rt, old, done):
+                continue
+            closed = await rt.store.settle_approval(old.id, "redone")
+            if closed is not None:
+                await rt.publish("approval.updated", {"approval": closed.model_dump(mode="json")})
+    except Exception:
+        logger.exception("could not close what was done again: %s", approval_id)
 
 
 async def _tell_unsure(rt: Runtime, approval_id: str) -> None:
@@ -2465,6 +2508,8 @@ async def _settle(rt: Runtime, approval_id: str, done: bool, *, tell: bool = Tru
     approval = await rt.store.get_approval(approval_id)
     if not can_settle(approval, rt.tools):
         raise ApprovalAlreadyDecided("됐는지 모르는 채 끝난 일이 아닙니다")
+    if approval.settled == "redone":
+        raise ApprovalAlreadyDecided("그 뒤에 다시 해서 됐습니다")
     if approval.settled is not None:
         if (approval.settled == "done") != done:
             raise ApprovalAlreadyDecided("이미 다르게 알려 주셨습니다")
@@ -2474,11 +2519,12 @@ async def _settle(rt: Runtime, approval_id: str, done: bool, *, tell: bool = Tru
     left = await left_by(rt.store, approval.task_id) or {}
     asked_in = left.get("asked_in", approval.task_id)
     page = not done and tool is not None and tool.returns_screen
-    if not done and not page:
+    if not done:
         try:
-            card = await _card_again(rt, tool, approval, asked_in)
+            await _not_done_since(rt, tool, approval)
+            card = None if page else await _card_again(rt, tool, approval, asked_in)
         except ToolError as exc:
-            why_not = str(exc)
+            page, why_not = False, str(exc)
     if done:
         result = "됐음. 다시 하지 않는다"
     elif why_not:
@@ -2500,7 +2546,7 @@ async def _settle(rt: Runtime, approval_id: str, done: bool, *, tell: bool = Tru
     waiter = _register_waiter(rt, asking_id)
     try:
         async with rt.store.atomic():
-            settled = await rt.store.settle_approval(approval_id, done)
+            settled = await rt.store.settle_approval(approval_id, "done" if done else "not_done")
             if settled is not None:
                 await rt.store.add_message(
                     approval.conversation_id, "tool", record, task_id=approval.task_id
@@ -2542,6 +2588,17 @@ async def _settle(rt: Runtime, approval_id: str, done: bool, *, tell: bool = Tru
             rt, task.id, report, failure=why_not, heading="다시 할지 묻지 않았어요"
         )
     return Settled(settled, card is not None, page, why_not)
+
+
+async def _not_done_since(rt: Runtime, tool: Tool | None, approval: s.Approval) -> None:
+    """그 뒤에 같은 사람에게 보냈거나 같은 것을 바꿨으면 ToolError 다. 내용을 고쳐 다시 한 것일 수 있어 또 묻지 않는다."""
+    if tool is None:
+        return
+    about = card_about(tool, approval.arguments)
+    for since in await rt.store.list_approvals(execution="succeeded"):
+        alike = since.tool_name == approval.tool_name and card_about(tool, since.arguments) == about
+        if alike and await _may_redo(rt, approval, since):
+            raise ToolError(DONE_SINCE.format(_one_line(rt, since)))
 
 
 async def _card_again(
