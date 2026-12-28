@@ -1,0 +1,36 @@
+"""고침을 하나씩 빼고 새 시험이 실패하는지 본다. server 에서 돌린다."""
+import pathlib, subprocess, sys
+T = ["tests/test_approval_wait.py", "tests/test_google_mail.py", "tests/test_google_calendar.py"]
+M = [
+ ("맡긴 일이 자리를 내놓지 않음", "app/jobs.py", "            job.placed = False\n            self._slots.release()\n", "            pass\n"),
+ ("승인 뒤 자리를 다시 얻지 않음", "app/main.py", "        take_turn=partial(rt.jobs.take_turn, job) if job is not None else None,\n", ""),
+ ("예약 실행이 제자리에서 기다림", "app/main.py", "leave_card=None if manual else partial(_leave_card, rt, schedule, task_id)", "leave_card=None"),
+ ("다음 차례에 비키지 않음", "app/main.py", "                cards_until=schedule.next_run_at,\n", ""),
+ ("같은 카드를 또 남김", "app/main.py", '        if left["run"] != run_id or card.arguments == arguments:', "        if False:"),
+ ("맡긴 일도 1시간", "app/main.py", "limits.approval_ttl_seconds if job is None else limits.background_approval_ttl_seconds", "limits.approval_ttl_seconds"),
+ ("남긴 카드도 1시간", "app/main.py", "        ttl_seconds=rt.settings.background_approval_ttl_seconds,\n", "        ttl_seconds=rt.settings.approval_ttl_seconds,\n"),
+ ("만료를 대화에 남기지 않음", "app/main.py", "        await _tell_expired(rt, approval)\n", "        pass\n"),
+ ("만료 안내를 답처럼 보냄", "app/main.py", "            if unanswered and answer.endswith(EXPIRED):", "            if False:"),
+ ("지금 실행의 만료가 전체를 끝냄", "app/main.py", "goes_on=answer_is_notice and why == NOT_IN_TIME", "goes_on=False"),
+ ("다시 켜면 카드를 닫음", "app/main.py", "            if approval is not None and rt.tools.get(approval.tool_name) is not None:\n                _keep_card", "            if False:\n                _keep_card"),
+ ("다시 열 주소를 모름", "app/main.py", "                filter(None, [schedule.prompt, schedule.condition, site])\n", "                []\n"),
+ ("채팅이 카드를 모름", "app/main.py", "            if waiting := rt.jobs.waiting():", "            if waiting := []:"),
+ ("기다리는 일도 열 개에 셈", "app/jobs.py", "len(self._jobs) - len(self.waiting()) >=", "len(self._jobs) >="),
+ ("바뀐 화면에서도 누름", "app/tools/browser_session.py", "        if approved_card.get() is not None:\n            self._still_shown()\n", ""),
+ ("닫힌 화면을 계속 맡음", "app/tools/browser_session.py", "            self._users.pop(key, None)\n            task = ", "            task = "),
+ ("지난 시각을 보지 않음", "app/tools/google_calendar.py", "    if shown_at is not None and shown_at < ", "    if False and shown_at < "),
+ ("이어진 메일을 보지 않음", "app/tools/google_mail.py", "        if newest > shown_at.timestamp() * 1000:", "        if False:"),
+ ("오래 기다린 뒤 시각을 알리지 않음", "app/agent.py", "                    if time.monotonic() - began > LONG_WAIT_SECONDS:", "                    if False:"),
+ ("기다린 시간을 상한에 셈", "app/agent.py", "        remaining -= loop.time() - began\n", "        remaining -= 1.2\n"),
+]
+bad = 0
+for name, path, old, new in M:
+    p = pathlib.Path(path); src = p.read_text()
+    if src.count(old) != 1:
+        print(f"#### 적용 못 함 ({src.count(old)}): {name}", flush=True); bad += 1; continue
+    p.write_text(src.replace(old, new))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-n", "4", "--maxfail=3", "--tb=no", *T], capture_output=True, text=True)
+    p.write_text(src)
+    failed = [l.split("::")[1].split(" - ")[0] for l in r.stdout.splitlines() if l.startswith("FAILED")]
+    print(f"#### {'잡음' if failed else '놓침'}: {name} → {failed[:3]}", flush=True); bad += not failed
+sys.exit(bool(bad))

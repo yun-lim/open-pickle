@@ -279,7 +279,6 @@ def test_the_chat_knows_of_a_card_that_is_waiting(briefing):
     (job,) = jobs(client)
     for waiting in (True, False):
         wait_for_task(client, chat(client, "응, 보내 줘")["task_id"], "completed")
-        wait_until_idle(client)
         assert (f"'브리핑 · mail' (job_id: {job['id']})" in sent[-1]["messages"][0]["content"]) == waiting
         decide(client, job["approval_id"], "reject")
         wait_for_job(client, "canceled")
