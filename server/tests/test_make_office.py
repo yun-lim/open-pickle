@@ -13,7 +13,8 @@ from docx.oxml.ns import qn
 from pptx import Presentation
 from pptx.util import Pt
 
-from app.documents import _html, _ruled, make_file
+from app import documents
+from app.documents import MAX_COLUMNS, _html, _shown, make_file
 from app.files import FileRejected, read_upload
 from app.office_writer import SLIDES_MAX
 
@@ -312,8 +313,12 @@ async def test_slides_copied_from_what_was_read_look_the_same():
 @pytest.mark.parametrize("line", ["|" + "-" * 90_000 + "x|", "| " * 45_000 + "x", "|" * 90_000, "| 가 " * 20_000 + "|"])
 def test_odd_long_lines_are_typeset_quickly(line):
     start = time.perf_counter()
-    _ruled(f"| 가 |\n{line}\n{line}\n")
-    assert time.perf_counter() - start < 0.5
+    try:
+        _html(f"| 가 |\n{line}\n{line}\n")
+    except FileRejected as refused:
+        assert f"표는 {MAX_COLUMNS}칸" in str(refused)
+    # 표를 찾는 것만이 아니라 조판을 모두 잰다. 18만 자를 한 번 훑는 데 0.6초쯤 걸린다.
+    assert time.perf_counter() - start < 3
 
 
 @pytest.mark.parametrize(
@@ -346,6 +351,154 @@ async def test_tables_without_a_rule_are_tables(content, tables, wanted):
     assert [[[cell.text for cell in row.cells] for row in table.rows] for table in document.tables] == tables
     assert wanted in [p.text for p in document.paragraphs]
     assert _html(content).count("<table") == len(tables), "PDF 도 같다"
+
+
+async def shown(content):
+    """받은 사람이 볼 글을 줄마다. 저절로 붙는 번호와 점도 적는다."""
+    seen = []
+    for name in ("a.docx", "a.pptx"):
+        pages = (await read_upload("file_2", name, (await made(name, f"## 제목\n\n{content}\n")).data)).pages
+        lines = "\n".join(pages).replace("\t", " ").split("\n")
+        seen.append([line.strip() for line in lines if line.strip() and "# 제목" not in line and "[슬라이드" not in line])
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("content", "wanted"),
+    [
+        # 빈 줄 없이 쓴 목록에서는 코드나 가로줄 뒤의 글이 <p> 없이 온다.
+        (
+            "1. 설치한다\n   ```\n   pip install x\n   ```\n   끝나면 **100번** 포트를 연다\n2. 켠다",
+            ["1. 설치한다", "pip install x", "끝나면 100번 포트를 연다", "2. 켠다"],
+        ),
+        ("- 하나\n  ***\n  둘", ["- 하나", "둘"]),
+        ("2027. 1. 5. 계약\n2027. 1. 9. 끝\n\n2027. 2. 1. 잔금", ["2027. 1. 5. 계약", "2027. 1. 9. 끝", "2027. 2. 1. 잔금"]),
+        ("1. 2027. 2. 1. 잔금\n2. 1. 5.(화) 회의", ["1. 2027. 2. 1. 잔금", "2. 1. 5.(화) 회의"]),
+        ("2027. 상반기\n2028. 하반기\n\n01. 하나", ["2027. 상반기", "2028. 하반기", "01. 하나"]),
+        ("1. 하나\n3. 셋\n7. 일곱\n8. 여덟\n8. 또\n9. 아홉", ["1. 하나", "3. 셋", "7. 일곱", "8. 여덟", "8. 또", "9. 아홉"]),
+        ("1. 하나\n1. 둘\n1. 셋", ["1. 하나", "2. 둘", "3. 셋"]),
+        ("1. 하나\n2. 둘\n1) 셋\n2) 넷", ["1. 하나", "2. 둘", "1) 셋", "2) 넷"]),
+        ("0. 준비\n1. 시작\n2. 끝", ["0. 준비", "1. 시작", "2. 끝"]),
+        ("40000. 준비\n40001. 시작", ["40000. 준비", "40001. 시작"]),
+        ("1.\n2.\n3. 셋", ["1.", "2.", "3. 셋"]),
+        ("1. [x] 계약\n2. [ ] 잔금", ["1. ☑ 계약", "2. ☐ 잔금"]),
+        ("10*20*30cm", ["10*20*30cm"]),
+        ("[1]: https://a.com/1", ["[1]: https://a.com/1"]),
+        ("- 메모: 우유 사기", ["- 메모: 우유 사기"]),
+        ("가&#12;나", ["가나"]),
+    ],
+)
+async def test_words_and_numbers_come_out_as_written(content, wanted):
+    word_lines, slide_lines = await shown(content)
+    assert word_lines == wanted and slide_lines == wanted
+    # PDF 의 네모는 글자가 아니라 그림이고, "1)" 은 브라우저가 적는다.
+    paper = re.sub(r"\s", "", _shown(_html(content)))
+    assert paper == re.sub(r"^- |[☑☐]|\s", "", re.sub(r"^(\d)\)", r"\1.", "\n".join(wanted), flags=re.M), flags=re.M)
+
+
+@pytest.mark.parametrize(
+    ("content", "rows"),
+    [
+        ("| 품목 | 값 |\n| 우유 | 3,000 | 할인 500 |", [["품목", "값", ""], ["우유", "3,000", "할인 500"]]),
+        ("| 견적 |\n| 우유 | 2 | 3,000 |", [["견적", "", ""], ["우유", "2", "3,000"]]),
+        ("| 품목 | 값 |\n| --- | ---: |\n| 우유 | 3,000 | 할인 |\n| 빵 | 900", [["품목", "값", ""], ["우유", "3,000", "할인"], ["빵", "900", ""]]),
+        ("- 표\n  | 가 | 나 |\n  | 1 | 2 | 3 |", [["가", "나", ""], ["1", "2", "3"]]),
+        ("| 가 | 나 |\n|---|---|\n| 1 | 2 ||", [["가", "나"], ["1", "2"]]),
+        ("가 | 나\n--- | ---\n1 | 2 | 3", [["가", "나", ""], ["1", "2", "3"]]),
+    ],
+)
+async def test_cells_beyond_the_first_row_are_kept(content, rows):
+    (table,) = (await word(content)).tables
+    assert [[cell.text for cell in row.cells] for row in table.rows] == rows
+    (slide,) = await slides(f"## 제목\n\n{content}")
+    (table,) = [shape.table for shape in slide.shapes if shape.has_table]
+    assert [[cell.text for cell in row.cells] for row in table.rows] == rows
+    cells = re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", _html(content))
+    assert cells == [cell for row in rows for cell in row], "PDF 도 같다"
+
+
+async def test_a_table_too_big_to_make_is_refused():
+    row = "|" + " 가 |" * MAX_COLUMNS + "\n"
+    assert len((await word(row * 2)).tables[0].columns) == MAX_COLUMNS
+    for content in ("|" + " 가 |" * (MAX_COLUMNS + 1) + "\n|" + " 가 |\n", row + "| 가 |\n" * 400):
+        with pytest.raises(FileRejected, match="엑셀"):
+            await made("a.docx", content)
+
+
+async def test_slide_numbers_stay_in_the_range_the_format_allows():
+    (slide,) = await slides("## 가\n\n0. 준비\n1. 시작\n\n가\n\n999. 큰 수\n40000. 더 큰 수")
+    starts = [int(start) for start in re.findall(r'startAt="(\d+)"', slide.part.blob.decode())]
+    assert starts == [1, 999]
+
+
+async def test_only_web_mail_and_phone_addresses_become_links():
+    good = ["https://a.com/x", "HTTP://b.com", "mailto:a@b.com", "tel:010-0000-0000"]
+    bad = ["//evil.example/x", "smb://evil/x", "file:///c:/x", "search-ms:query=x", "보고서.docx", "https:/\\evil/x"]
+    content = "\n\n".join(f"[글]({url})" for url in good + bad) + "\n\n<smb://evil/y>"
+    paragraphs = (await word(content)).paragraphs
+    assert [p.hyperlinks[0].address.lower() for p in paragraphs[: len(good)]] == [url.lower() for url in good]
+    # 링크가 되지 않은 것은 주소까지 보인다.
+    assert [p.text for p in paragraphs[len(good) :]] == [f"[글]({url})" for url in bad] + ["<smb://evil/y>"]
+    assert not any(p.hyperlinks for p in paragraphs[len(good) :])
+    (slide,) = await slides(f"## 제목\n\n{content}")
+    assert len([rel for rel in slide.part.rels.values() if rel.is_external]) == len(good)
+    assert len(re.findall("<a href", _html(content))) == len(good)
+
+
+async def test_items_indented_by_two_go_under_their_number():
+    """받은 파일을 읽은 글은 한 단계마다 두 칸을 들여 쓴다. 마크다운은 "1. " 아래를 세 칸부터 안으로 본다."""
+    content = "1. 하나\n2. 둘\n  - 아래\n    - 더 아래\n    ```\n    코드\n    ```\n3. 셋\n  1. 셋의 하나\n10. 열\n  - 열 아래"
+    levels = {"하나": 0, "둘": 0, "아래": 1, "더 아래": 2, "코드": None, "셋": 0, "셋의 하나": 1, "열": 0, "열 아래": 1}
+    paragraphs = (await word(content)).paragraphs
+    assert {p.text: (number_of(p) or (0, None))[1] for p in paragraphs} == levels
+    (slide,) = await slides(f"## 제목\n\n{content}")
+    found = {p.text: p.level for p in slide.placeholders[1].text_frame.paragraphs}
+    assert found == levels | {"코드": 2}
+
+
+async def test_a_slide_with_only_a_title_is_as_big_as_the_cover():
+    deck = await slides("# 표지\n\n## 할 일\n\n- 가\n\n## 감사합니다\n\n메모: 인사한다")
+    assert [slide.slide_layout.name for slide in deck] == ["Title Slide", "Title and Content", "Title Slide"]
+    assert texts(deck[2]) == ["감사합니다"] and deck[2].notes_slide.notes_text_frame.text == "인사한다"
+    assert deck[2].shapes.title.text_frame.paragraphs[0].runs[0].font.size == Pt(40)
+
+
+@pytest.mark.parametrize("name", ["a.docx", "a.pptx", "a.pdf"])
+async def test_a_file_that_lost_a_word_or_a_number_is_not_given(monkeypatch, name):
+    content = "# 견적\n\n1. 우유 두 갑\n2. 합계 3,000원"
+
+    async def print_pdf(page):
+        return b"%PDF"
+
+    assert (await make_file("file_1", name, content, print_pdf)).data
+    for lost, wanted in (("우유 ", "우유"), ("3,000", "3")):
+        real = documents._rendered
+        with monkeypatch.context() as patch:
+            patch.setattr(documents, "_rendered", lambda text: real(text).replace(lost, ""))
+            with pytest.raises(FileRejected, match=f"빠지는 글이 있어 만들지 않았습니다: '{wanted}'") as refused:
+                await make_file("file_1", name, content, print_pdf)
+        assert next(line for line in content.split("\n") if lost in line) in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[글](https://a.com/b_(c)?d=1 '설명')을 보고 <https://a.com/%EA%B0%80>을 본다. <a@b.com>로 보낸다",
+        "```python\nx = '&eacute; &#49;'\n```\n\n&eacute;",
+        "`K \\`가` 나 `다` 라",
+        "> 1. [X] 하나\n>    - [ ] 둘\n\n1. 가\n1. 나\n\n메모: 다",
+        "**굵**은 *기울*임 a\\_b C:\\temp 1~3일 ~~지움~~",
+        "제목 #1\n===\n\n### 꼬리 ###\n\n가  \n나\\\n다",
+        "가" * 9000 + " 끝 7",
+        "```\n" + "가나다 12 " * 1500 + "\n```",
+        # 읽은 글을 그대로 옮기면 쪽의 표시도 따라온다.
+        "[슬라이드 1]\n\n가\n\n[슬라이드 2]\n\n나",
+    ],
+)
+async def test_files_that_lost_nothing_are_given(content):
+    for name in ("a.docx", "a.pptx"):
+        await made(name, f"## 제목\n\n{content}\n")
+    documents._refuse_lost(content, _shown(_html(content)))
 
 
 async def test_the_files_can_be_read_back():

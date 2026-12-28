@@ -60,8 +60,11 @@ class Block:
     level: int = 0
     # 번호 목록이면 (몇 번째 목록인지, 이 줄의 번호)
     order: tuple[int, int] | None = None
+    # "1." 이 아니라 "1)" 로 센다.
+    paren: bool = False
     # 목록의 점이나 번호가 차지하는 폭. 글자 크기의 몇 배인지이고 같은 목록이면 같다.
     mark: float = 1.25
+    # 저절로 붙는 점이나 번호 대신 적는 것: "☑", "☐", "0."
     box: str = ""
     rows: tuple[tuple[tuple[Run, ...], ...], ...] = ()
     # 오른쪽으로 맞추는 칸
@@ -84,23 +87,29 @@ def read_blocks(html: str) -> list[Block]:
     found: list[Block] = []
     lists = 0
 
-    def walk(elements: Iterable[ET.Element], depth: int, kind: str) -> None:
+    def walk(parts: Iterable[ET.Element | tuple[Run, ...]], depth: int, kind: str) -> None:
         nonlocal lists
-        for element in elements:
+        for element in parts:
+            if isinstance(element, tuple):
+                found.append(Block(kind, element, depth))
+                continue
             tag = element.tag
             if tag in ("ul", "ol"):
                 lists += 1
-                mine, first = lists, int(element.get("start", "1"))
-                digits = len(str(first + len(element) - 1)) if tag == "ol" else 1
-                for number, entry in enumerate(element, start=first):
-                    item(entry, depth, (mine, number) if tag == "ol" else None, 0.65 + 0.6 * digits, kind)
+                mine, last = lists, 0
+                numbers = [int(entry.get("value", "0")) for entry in element]
+                width = 0.65 + 0.6 * len(str(max(numbers, default=0)))
+                look = Block("item", level=depth, mark=width, paren=element.get("class") == "paren")
+                for entry, number in zip(element, numbers, strict=True):
+                    item(entry, replace(look, order=(mine, number)) if tag == "ol" else look, last, kind)
+                    last = number
             elif tag == "table":
                 rows = [tuple(_said(cell) for cell in row) for row in element.iter("tr")]
                 heads = next(element.iter("tr"))
                 right = tuple("right" in cell.get("style", "") for cell in heads)
                 found.append(Block("table", rows=tuple(rows), right=right))
             elif tag == "blockquote":
-                walk(element, depth, "quote")
+                walk(_parts(element), depth, "quote")
             elif tag == "pre":
                 found.append(Block("code", (Run("".join(element.itertext()).rstrip("\n"), code=True),), depth))
             elif tag == "hr":
@@ -110,22 +119,40 @@ def read_blocks(html: str) -> list[Block]:
             else:
                 found.append(Block(kind, _said(element), depth))
 
-    def item(entry: ET.Element, depth: int, order: tuple[int, int] | None, mark: float, kind: str) -> None:
-        cut = next((n for n, child in enumerate(entry) if child.tag in _OUTSIDE), len(entry))
-        runs, rest = _joined(_spoken(entry.text, entry[:cut], Run(""))), entry[cut:]
-        if not runs and rest and rest[0].tag == "p":
-            runs, rest = _said(rest[0]), rest[1:]
-        box = ""
+    def item(entry: ET.Element, look: Block, last: int, kind: str) -> None:
+        rest = list(_parts(entry))
+        first = rest.pop(0) if rest and (isinstance(rest[0], tuple) or rest[0].tag == "p") else ()
+        runs, box = first if isinstance(first, tuple) else _said(first), ""
         if runs and (checked := _BOX.match(runs[0].text)):
             box = "☐" if " " in (checked[1] or "") or checked[2] == "☐" else "☑"
             runs = (replace(runs[0], text=runs[0].text[checked.end() :]), *runs[1:])
-        found.append(Block("item", runs, depth, order, mark, box))
-        walk(rest, depth + 1, "quote" if kind == "quote" else "text")
+            if look.order:
+                runs, box = (Run(f"{box} "), *runs), ""
+        # 파워포인트는 0 부터 세지 못하고, 같은 번호를 거듭 적으면 이어서 세고, 글이 없는 줄에는 번호를 보이지 않는다.
+        if look.order and (look.order[1] in (0, last) or not runs):
+            box = f"{look.order[1]}{')' if look.paren else '.'}"
+        found.append(replace(look, runs=runs, box=box))
+        walk(rest, look.level + 1, "quote" if kind == "quote" else "text")
 
-    walk(ET.fromstring(f"<body>{html}</body>"), 0, "text")
+    walk(_parts(ET.fromstring(f"<body>{html}</body>")), 0, "text")
     if not any(block.text or block.rows for block in found):
         raise FileRejected("content 에 파일에 넣을 글이 없습니다")
     return found
+
+
+def _parts(element: ET.Element) -> Iterator[ET.Element | tuple[Run, ...]]:
+    """안에 든 덩어리와, 그 사이의 글을 차례로. 빈 줄 없이 쓴 목록에서는 글이 <p> 없이 덩어리의 앞뒤에 온다."""
+    text, line = element.text, []
+    for child in element:
+        if child.tag not in _OUTSIDE:
+            line.append(child)
+            continue
+        if runs := _joined(_spoken(text, line, Run(""))):
+            yield runs
+        yield child
+        text, line = child.tail, []
+    if runs := _joined(_spoken(text, line, Run(""))):
+        yield runs
 
 
 def _said(element: ET.Element) -> tuple[Run, ...]:
@@ -273,7 +300,9 @@ def word_file(html: str, title: str) -> bytes:
         if block.kind == "item":
             shape.left_indent, shape.first_line_indent = Pt(INDENT * (block.level + 1)), Pt(-INDENT)
             if block.box:
-                _use_font(paragraph.add_run(block.box), BOX_FONT)
+                sign = paragraph.add_run(block.box)
+                if not block.order:
+                    _use_font(sign, BOX_FONT)
                 paragraph.add_run("\t")
             else:
                 number = paragraph._p.get_or_add_pPr().get_or_add_numPr()
@@ -392,28 +421,31 @@ def _word_lists(document: Any) -> Any:
     taken = [int(e.get(qn("w:abstractNumId"))) for e in root.iter(qn("w:abstractNum"))]
     bullet = max(taken, default=0) + 1
     first = next(iter(root.iter(qn("w:num"))), None)
-    for shape, style in ((bullet, "bullet"), (bullet + 1, "decimal")):
+    for shape, style, end in ((bullet, "bullet", ""), (bullet + 1, "decimal", "."), (bullet + 2, "decimal", ")")):
         whole = _w("abstractNum", abstractNumId=shape)
         whole.append(_w("multiLevelType", val="hybridMultilevel"))
         for depth in range(9):
             level = _w("lvl", ilvl=depth)
-            mark = BULLETS[depth % 3] if style == "bullet" else f"%{depth + 1}."
+            mark = BULLETS[depth % 3] if style == "bullet" else f"%{depth + 1}{end}"
             level.extend([_w("start", val=1), _w("numFmt", val=style), _w("lvlText", val=mark), _w("lvlJc", val="left")])
             look, place = _w("pPr"), _w("ind", left=INDENT * 20 * (depth + 1), hanging=INDENT * 20)
             look.append(place)
             level.append(look)
             whole.append(level)
         first.addprevious(whole) if first is not None else root.append(whole)
-    made: dict[int, int] = {}
+    # 목록마다 (번호 매기기의 id, 마지막 번호)
+    made: dict[int, tuple[int, int]] = {}
 
     def number(block: Block) -> int:
-        which, start = block.order or (0, 1)
-        if which not in made:
-            entry = root.add_num(bullet if block.order is None else bullet + 1)
-            if block.order is not None:
-                entry.add_lvlOverride(ilvl=min(block.level, 8)).add_startOverride(start)
-            made[which] = entry.numId
-        return made[which]
+        which, now = block.order or (0, 0)
+        shape, last = made.get(which, (0, 0))
+        if not shape or (block.order and now != last + 1):
+            entry = root.add_num(bullet + 1 + block.paren if block.order else bullet)
+            if block.order:
+                entry.add_lvlOverride(ilvl=min(block.level, 8)).add_startOverride(now)
+            shape = entry.numId
+        made[which] = shape, now
+        return shape
 
     return number
 
@@ -546,7 +578,7 @@ def _outline(blocks: list[Block], title: str) -> list[_Slide]:
         slide, found = slides[-1], _NOTE.search(block.text)
         if noting:
             slide.notes += [block.text] if block.text else [" | ".join(_plain(cell) for cell in row) for row in block.rows]
-        elif found and block.kind in ("text", "item"):
+        elif found and (block.kind == "text" or (block.kind == "item" and found.start())):
             if found.start():
                 slide.blocks.append(replace(block, runs=_trimmed(_slice(block.runs, 0, found.start()))))
             line, _, more = block.text[found.end() :].partition("\n")
@@ -556,8 +588,9 @@ def _outline(blocks: list[Block], title: str) -> list[_Slide]:
         else:
             slide.blocks.append(block)
     for slide in slides:
-        # "# 제목" 아래에 짧은 글만 있으면 표지이고, 목록이나 표가 있으면 그냥 한 장이다.
-        slide.cover &= len(slide.blocks) <= 3 and all(
+        # "# 제목" 아래에 짧은 글만 있으면 표지이고, 목록이나 표가 있으면 그냥 한 장이다. "## 감사합니다" 처럼 제목만 있는
+        # 장도 표지처럼 크게 보인다.
+        slide.cover = (slide.cover or not slide.blocks) and len(slide.blocks) <= 3 and all(
             block.kind == "text" and _lines(block.text, BODY_WIDTH / 20) <= 2 for block in slide.blocks
         )
     return slides
@@ -671,8 +704,12 @@ def _cut(block: Block, size: float, room: float, first: bool) -> list[Block | No
     def fits(end: int) -> bool:
         return _height(replace(much, runs=_slice(much.runs, 0, end)), size) <= room
 
-    ends = [found.start() for found in re.finditer(r"(?<!^)\n" if code else r"(?<!^)\s", much.text)]
-    if not ends or not fits(ends[0]):
+    # 코드는 줄 사이에서, 한 줄이 한 장보다 길면 낱말 사이에서, 낱말도 길면 그 가운데서 나눈다.
+    for between in (r"(?<!^)\n", r"(?<!^)\s") if code else (r"(?<!^)\s",):
+        ends = [found.start() for found in re.finditer(between, much.text)]
+        if ends and fits(ends[0]):
+            break
+    else:
         ends = list(range(1, len(much.text)))
     low, high = 0, len(ends)
     while low < high:
@@ -798,8 +835,10 @@ def _fill(shape: Any, blocks: Sequence[Block], size: float, top: float, height: 
     frame = shape.text_frame
     frame.word_wrap = True
     frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    # 1 부터 하나씩 센 목록의 마지막 번호. 그렇지 않은 목록은 -1.
     counted: dict[int, int] = {}
     for number, block in enumerate(blocks):
+        runs = block.runs
         paragraph = frame.paragraphs[0] if number == 0 else frame.add_paragraph()
         paragraph.level = min(block.level, 8) if block.kind != "heading" else 0
         paragraph.space_before = Points(GAP if number else 0)
@@ -809,22 +848,26 @@ def _fill(shape: Any, blocks: Sequence[Block], size: float, top: float, height: 
         look.attrib.update({"marL": str(Points(_left(block, size))), "indent": str(-hang)})
         if block.kind != "item":
             mark = "<a:buNone {}/>"
+        elif block.box and block.order:
+            counted[block.order[0]] = -1
+            runs, mark = (Run(f"{block.box}\t"), *runs), "<a:buNone {}/>"
         elif block.box:
             look.append(parse_xml(f'<a:buFont {_NAMES} typeface="{BOX_FONT}"/>'))
             mark = f'<a:buChar {{}} char="{block.box}"/>'
         elif block.order:
-            which, number_ = block.order
-            counted.setdefault(which, number_)
+            which, now = block.order
+            follows = now == counted.get(which, 0) + 1
+            counted[which] = now if follows else -1
             # 1 부터 세는 첫 목록은 번호를 맡겨 두어 줄을 더하면 따라 바뀐다. 앞 장에서 이어지는 목록 같은 것은 줄마다
             # 번호를 정한다. 첫 번호만 적으면 리브레오피스가 모든 줄에 그 번호를 쓴다.
-            own = "" if next(iter(counted.items())) == (which, 1) else f' startAt="{number_}"'
-            mark = f'<a:buAutoNum {{}} type="arabicPeriod"{own}/>'
+            own = "" if follows and next(iter(counted)) == which else f' startAt="{now}"'
+            mark = f'<a:buAutoNum {{}} type="arabic{"ParenR" if block.paren else "Period"}"{own}/>'
         else:
             look.append(parse_xml(f'<a:buFont {_NAMES} typeface="Arial"/>'))
             mark = f'<a:buChar {{}} char="{BULLETS[block.level % 3]}"/>'
         look.append(parse_xml(mark.format(_NAMES)))
         color = {"heading": GREEN, "quote": SOFT_INK}.get(block.kind, "")
-        _write_slide(paragraph, block.runs, _size(block, size), color, bold=block.kind == "heading")
+        _write_slide(paragraph, runs, _size(block, size), color, bold=block.kind == "heading")
 
 
 def _write_slide(paragraph: Any, runs: Sequence[Run], size: float, color: str = "", bold: bool = False) -> None:
