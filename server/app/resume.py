@@ -23,6 +23,8 @@ from .videos import may_have_paid
 RUN_STARTED = "run.started"
 TOOL_STARTED = "tool.started"
 TOOL_EXECUTED = "tool.executed"
+# 사용자가 답을 멈추라고 했다.
+STOP_ASKED = "run.stop_asked"
 # 예약 실행의 태스크가 어느 스케줄의 것인지 남긴다.
 SCHEDULE_STARTED = "schedule.started"
 
@@ -247,6 +249,10 @@ async def schedule_of(store: Store, task_id: str) -> str | None:
     """예약 실행의 태스크면 그 스케줄의 id."""
     log = await store.task_log(task_id)
     return next((str(d["schedule_id"]) for action, d in log if action == SCHEDULE_STARTED), None)
+
+
+async def stop_asked(store: Store, task_id: str) -> bool:
+    return any(action == STOP_ASKED for action, _ in await store.task_log(task_id))
 
 
 def _acts(tools: ToolRegistry, name: str) -> bool:

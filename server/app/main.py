@@ -146,10 +146,12 @@ from .quick import is_quick
 from .resume import (
     RUN_STARTED,
     SCHEDULE_STARTED,
+    STOP_ASKED,
     TOOL_STARTED,
     EarlierWork,
     earlier_work,
     schedule_of,
+    stop_asked,
 )
 from .router import (
     ModelRouter,
@@ -733,7 +735,8 @@ async def _answer_chat(
         # 끊기기 전에 이어받은 말도 다시 듣는다.
         turn.give(Said(message.id, message.text, message.created_at))
     try:
-        if turn.older and says_stop(text) and (stopped := await _stop_older(rt, turn)):
+        told = await _told_to_stop(rt, turn, user_message_id) if says_stop(text) else []
+        if told and (stopped := await _stop_older(rt, told)):
             await rt.store.answer_with(user_message_id, stopped)
             await _merge_chat(rt, task_id, conversation_id, user_message_id, stopped)
             return
@@ -868,7 +871,13 @@ async def _run_chat(
         answer_from = len(streamed)
         said_before.append("".join(streamed).rstrip())
 
+    def leave_if_stopping() -> None:
+        """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 _stop_answer 가 남긴다."""
+        if turn is not None and turn.stopping:
+            raise asyncio.CancelledError
+
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
+        leave_if_stopping()
         if tool.spec.name == ADD_TO_ANSWER:
             return  # 말을 넘기는 것은 사용자에게 보일 일이 아니다
         label = _tool_label(tool, arguments)
@@ -926,6 +935,7 @@ async def _run_chat(
 
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
+            leave_if_stopping()
             return await execute_approved(rt.store, approval_id, tool, timeout)
 
     async def has_news(tool: Tool) -> bool:
@@ -965,6 +975,7 @@ async def _run_chat(
         asked_at.set(said[-1].sent_at)
         read_untrusted = overheard or bool(attached)
         origin.read_untrusted |= read_untrusted
+        leave_if_stopping()
         for one in said:
             await rt.store.answer_with(one.message_id, task_id)
             one.settle(task_id)
@@ -1033,7 +1044,11 @@ async def _run_chat(
         if turn is not None and history.running:
             block = "\n".join([RUNNING_HEADER, *history.running.values(), RUNNING_FOOTER])
             content = f"{block}\n\n{content}"
-            shown = {n: a for n, a in enumerate(history.running, 1) if a in turn.older}
+            shown = {
+                n: a
+                for n, a in enumerate(history.running, 1)
+                if a in turn.older and not a.stopping
+            }
             if any(a.handed_to is None and not a.needs_hand for a in shown.values()):
                 said = Said(user_message_id, text, sent_at)
                 registry = registry.with_tool(_add_tool(rt, turn, said, shown, outcomes))
@@ -1198,7 +1213,8 @@ def _add_tool(
         answer.awaited = True
         await _withdraw_card(rt, answer)
         await answer.ended.wait()
-        task = await rt.store.get_task(answer.task_id)
+        async with rt.busy(answer.task_id):  # 사용자가 멈췄으면 한 일을 적을 때까지
+            task = await rt.store.get_task(answer.task_id)
         ended = (task.result or task.error or "") if task is not None else ""
         return (
             "하던 답이 먼저 끝나 넘기지 못했습니다. 사용자가 이미 본 것은 되풀이하지 말고, 이번 말에 여기서 답하세요. "
@@ -1626,6 +1642,8 @@ def _running_request(
 ) -> str:
     """아직 만들고 있는 답 하나. 무엇에 답하는 중이고 어디까지 했는지 적는다."""
     state = "먼저 하던 답에 넘겼습니다" if answer.handed_to else "따로 처리하고 있습니다"
+    if answer.stopping:
+        state = "사용자가 멈추라고 해서 하던 일만 마치고 끝냅니다"
     lines = [f"{number}. {' / 이어서: '.join(map(_request_line, messages))} → {state}"]
     if tools:
         lines.append(_tool_history_block(rt, tools))
@@ -2034,6 +2052,10 @@ async def _recover_tasks(rt: Runtime) -> None:
                 await _stop_job(rt, task, approval, unknown.get(task.id))
             continue
         try:
+            if await stop_asked(rt.store, task.id):
+                # 멈추는 중에 꺼졌다. 남은 일을 하지 않고 마저 멈춘다.
+                await _stop_answer(rt, task.id)
+                continue
             schedule_id = await schedule_of(rt.store, task.id)
             if approval is None:
                 answering = await _resume(rt, task, unknown.get(task.id))
@@ -2207,13 +2229,23 @@ async def _stop_task(rt: Runtime, task_id: str) -> None:
         )
 
 
-async def _stop_older(rt: Runtime, turn: Answer) -> str:
-    """"그만해" 라는 말에 하던 답을 모두 멈춘다. 멈춘 답의 태스크 id 를 돌려주고, 모두 이미 끝났으면 빈 문자열이다.
+async def _told_to_stop(rt: Runtime, turn: Answer, message_id: str) -> list[Answer]:
+    """"그만해" 가 멈추라는 답. 답장이면 그 글에 답하던 것만이라, 다른 글에 한 답장이면 없다."""
+    message = await rt.store.get_message(message_id)
+    to = message.reply_to_message_id if message is not None else None
+    replied = await rt.store.get_message(to) if to else None
+    if replied is None:
+        return turn.older
+    return [answer for answer in turn.older if answer.task_id == replied.answer_task_id]
+
+
+async def _stop_older(rt: Runtime, older: list[Answer]) -> str:
+    """"그만해" 라는 말에 하던 답을 멈춘다. 멈춘 답의 태스크 id 를 돌려주고, 모두 이미 끝났으면 빈 문자열이다.
 
     하던 답에 넘기면 모델이 하던 생각을 마친 뒤에야 듣는다.
     """
     # 기다리는 사이 이 말의 답까지 멈춰도 하던 답은 끝까지 정리한다.
-    stops = {rt.spawn(_stop_answer(rt, a.task_id)): a.task_id for a in turn.older}
+    stops = {rt.spawn(_stop_answer(rt, a.task_id)): a.task_id for a in older}
     await asyncio.wait(stops)
     return next((task_id for stop, task_id in stops.items() if stop.result()), "")
 
@@ -2221,13 +2253,17 @@ async def _stop_older(rt: Runtime, turn: Answer) -> str:
 async def _stop_answer(rt: Runtime, task_id: str) -> bool:
     """답을 멈추고 그때까지 쓴 글을 대화에 남긴다. 이미 끝났으면 False.
 
-    무엇을 했는지는 모델의 말이 아니라 실행 기록으로 적는다.
+    무엇을 했는지는 모델의 말이 아니라 실행 기록으로 적는다. 멈추라고 한 것부터 저장해, 하던 일이 끝나기를 기다리는
+    사이 서버가 꺼져도 다시 켠 뒤에 이어서 하지 않는다.
     """
+    await rt.store.add_audit("user", STOP_ASKED, task_id, {})
+    if (turn := rt.turns.get(task_id)) is not None:
+        turn.stop()
     async with rt.busy(task_id):
         task = await rt.store.get_task(task_id)
         if task is None or task.conversation_id is None or task.status in FINISHED:
             return False
-        turn, run = rt.turns.get(task_id), rt.answers.get(task_id)
+        turn, run = turn or rt.turns.get(task_id), rt.answers.get(task_id)
         if run is not None:
             run.cancel()
             await asyncio.wait({run})
