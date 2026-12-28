@@ -583,10 +583,10 @@ index 826b225..40ccafb 100644
  }
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt b/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt
 new file mode 100644
-index 0000000..3c47424
+index 0000000..5276d91
 --- /dev/null
 +++ b/android/app/src/main/java/com/openpickle/app/ui/ConversationSheet.kt
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,168 @@
 +package com.openpickle.app.ui
 +
 +import android.content.ActivityNotFoundException
@@ -703,6 +703,7 @@ index 0000000..3c47424
 +            details = listOf(
 +                "지워지는 것" to "모든 글, 주고받은 사진과 파일",
 +                "남는 것" to "기억, 스케줄, 볼트, Google 연결",
++                "서버 백업" to "며칠 더 남을 수 있습니다",
 +            ),
 +        ),
 +        actions = { close -> SecondaryButton("닫기", close, Modifier.weight(1f)) },
