@@ -417,6 +417,20 @@ class ChatTimelineTest {
         assertEquals(listOf("q", "s", "a"), bubbles.ids())
     }
 
+    /** 서버는 답을 쓰는 중에 연결한 앱에 여기까지의 글을 한 번 보내고 이어 보낸다. */
+    @Test
+    fun `다시 연결해 여기까지의 글을 받으면 앞의 글과 바꾸고 그 뒤를 잇는다`() {
+        val asked = listOf(ChatBubble("q", true, "질문", createdAt = at(1)))
+        val cut = stopWriting(applyDelta(asked, "a", "첫째. ", "task_a"), at(1))
+        for (before in listOf(asked, cut)) {
+            var bubbles = finalizeBubble(before, "a", "첫째. 둘째. ", taskId = "task_a")
+            assertEquals(listOf("질문", "첫째. 둘째. "), bubbles.map { it.text })
+            bubbles = applyDelta(bubbles, "a", "셋째.", "task_a")
+            assertEquals(listOf("질문", "첫째. 둘째. 셋째."), bubbles.map { it.text })
+            assertEquals("a", answerInProgress(bubbles))
+        }
+    }
+
     @Test
     fun `끊긴 사이 쌓인 글은 그동안 글을 보냈어도 건너뛰지 않는다`() {
         val mark = ReadMark()
