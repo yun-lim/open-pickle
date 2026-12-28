@@ -383,6 +383,10 @@ class Store(Protocol):
 
     async def list_vault_records(self) -> list[VaultRecord]: ...
 
+    async def update_vault_record(self, record: VaultRecord) -> bool:
+        """값과 필드 이름만 바꾼다. 그사이 지웠으면 False."""
+        ...
+
     async def delete_vault_record(self, item_id: str) -> bool: ...
 
     async def save_connection(self, record: ConnectionRecord) -> None: ...
@@ -625,6 +629,13 @@ class InMemoryStore:
         }
         return [(item_id, field, at) for (item_id, field), at in sorted(latest.items())]
 
+    async def list_vault_updates(self) -> dict[str, datetime]:
+        return {
+            entry["target"]: entry["created_at"]
+            for entry in self.audit_log
+            if entry["action"] == "vault.updated"
+        }
+
     # --- 볼트 ---
 
     async def add_vault_record(self, record: VaultRecord) -> None:
@@ -636,6 +647,13 @@ class InMemoryStore:
 
     async def list_vault_records(self) -> list[VaultRecord]:
         return list(self.vault.values())
+
+    async def update_vault_record(self, record: VaultRecord) -> bool:
+        if record.id not in self.vault:
+            return False
+        self.vault[record.id] = record
+        self._audit("user", "vault.updated", record.id, {})
+        return True
 
     async def delete_vault_record(self, item_id: str) -> bool:
         if self.vault.pop(item_id, None) is None:

@@ -316,6 +316,13 @@ class PostgresStore:
         )
         return [(r["target"], r["field"], r["last_at"]) for r in rows]
 
+    async def list_vault_updates(self) -> dict[str, datetime]:
+        rows = await self.pool.fetch(
+            "SELECT target, max(created_at) AS last_at FROM audit_log "
+            "WHERE action = 'vault.updated' GROUP BY 1"
+        )
+        return {r["target"]: r["last_at"] for r in rows}
+
     # --- 볼트 ---
 
     async def add_vault_record(self, record: VaultRecord) -> None:
@@ -342,6 +349,19 @@ class PostgresStore:
     async def list_vault_records(self) -> list[VaultRecord]:
         rows = await self.pool.fetch("SELECT * FROM vault_items ORDER BY created_at, id")
         return [VaultRecord(**r) for r in rows]
+
+    async def update_vault_record(self, record: VaultRecord) -> bool:
+        async with self.pool.acquire() as conn, conn.transaction():
+            changed = await conn.fetchval(
+                "UPDATE vault_items SET fields = $2, ciphertext = $3 WHERE id = $1 RETURNING id",
+                record.id,
+                record.fields,
+                record.ciphertext,
+            )
+            if changed is None:
+                return False
+            await _audit(conn, "user", "vault.updated", record.id, {})
+        return True
 
     async def delete_vault_record(self, item_id: str) -> bool:
         async with self.pool.acquire() as conn, conn.transaction():
