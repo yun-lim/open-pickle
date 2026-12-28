@@ -102,7 +102,9 @@ private const val SEEK_PAGES = 4
  * - 채팅은 서버에 하나뿐이다. id 는 `GET /api/v1/conversations/main` 에서 받고 이 기기에 저장하지 않는다.
  * - 첫 연결·재연결(`session.ready`)과 앱으로 돌아올 때 최근 글을 다시 읽고, 위로 올리면 앞의 글을 이어 읽는다.
  * - 보내자마자 비서의 말풍선이 생겨 답이 나올 때까지 진행을 알린다. 태스크마다 하나다(LiveAnswer.kt).
- * - 뒤에서 도는 일의 `chat.delta` 등은 다른 conversation_id 로 오므로 버린다. 승인 요청은 어디서 와도 보인다.
+ * - 뒤에서 도는 일의 `chat.delta` 등은 다른 conversation_id 로 오므로 버리고, 맡긴 일은 지금 하는 일만 한 줄로 보인다.
+ *   승인 요청은 어디서 와도 보인다.
+ * - 답과 맡긴 일은 그 말풍선에서 멈춘다(POST /api/v1/tasks/{id}/cancel).
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
@@ -524,9 +526,17 @@ internal fun ChatScreen(
         taskId = taskId,
     )
 
-    /** 태스크 하나의 상태를 말풍선에 옮긴다. 맡긴 일은 이 채팅의 답이 아니라 말풍선을 두지 않는다. */
+    /** 서버의 시각 [at] 부터 흐른 시간(밀리초). 서버의 시계를 아직 모르면 0 이다. */
+    fun passed(at: Instant?): Long =
+        at?.let { serverClock.now()?.toEpochMilli()?.minus(it.toEpochMilli()) }?.coerceAtLeast(0) ?: 0
+
+    /** 태스크 하나의 상태를 말풍선에 옮긴다. 맡긴 일은 답이 아니므로 맡긴 자리에 따로 한 줄을 둔다. */
     fun showTask(task: TaskDto, at: Instant) {
-        if (task.kind == "background") return
+        if (task.kind == "background") {
+            val asked = serverTime(task.createdAt) ?: at
+            bubbles = showJob(bubbles, task, uptime() - passed(asked), asked)
+            return
+        }
         chatTasks += task.id
         if (task.status in ENDED) endedTasks += task.id
         // 답이 끝났으면 "승인 기록됨 · 도구 실행 결과는 별도 확인" 같은 안내는 할 일이 끝났다.
@@ -535,18 +545,32 @@ internal fun ChatScreen(
             "completed" -> dropLive(bubbles, task.id)
             "failed" -> failLive(bubbles, taskError(task.id, task.error, at))
             "canceled" -> stopLive(bubbles, task.id, at)
-            "waiting_approval" -> updateLive(bubbles, task.id, uptime(), sending) { it.enter(LivePhase.Approval) }
-            else -> updateLive(bubbles, task.id, uptime(), sending) { it.enter(LivePhase.Working) }
+            "waiting_approval" -> updateLive(bubbles, task.id, uptime(), sending) { it.enter(LivePhase.Approval).catchUp(task.steps) }
+            else -> updateLive(bubbles, task.id, uptime(), sending) { it.enter(LivePhase.Working).catchUp(task.steps) }
         }
     }
 
     /**
      * 끊긴 사이 놓친 태스크의 상태를 맞춘다. 앱을 새로 열었으면 답이 없는 최근 질문의 답이 아직 준비 중인지도 본다.
+     * [jobs] 면 하고 있는 맡긴 일도 다시 보인다.
      * 읽지 못한 것은 [retries] 번까지 잠시 뒤 다시 묻는다. 그사이 다시 연결되면 그때 모두 새로 묻는다.
      */
-    suspend fun syncTasks(tasks: Set<String> = unansweredTasks(bubbles), retries: Int = TASK_RETRIES) {
+    suspend fun syncTasks(tasks: Set<String> = unansweredTasks(bubbles), retries: Int = TASK_RETRIES, jobs: Boolean = true) {
         val session = sessions
         val missed = mutableSetOf<String>()
+        var missedJobs = false
+        if (jobs) {
+            try {
+                val running = readSettled({ taskEvents }) { apiClient.listUnfinishedTasks() }.items.filter {
+                    it.kind == "background" && it.status !in ENDED && isCurrentConversation(conversationId, it.conversationId)
+                }
+                bubbles = bubbles.filter { it.live?.job == null || running.any { job -> job.id == it.taskId } }
+                running.forEach { showTask(it, Instant.now()) }
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                missedJobs = true
+            }
+        }
         for (taskId in tasks) {
             val task = try {
                 readSettled({ taskEvents }) { apiClient.getTask(taskId) }
@@ -565,19 +589,18 @@ internal fun ChatScreen(
                 }
             }
             if (bubbles.any { !it.fromUser && it.taskId == taskId && it.live == null }) continue
-            val asked = bubbles.lastOrNull { it.fromUser && it.taskId == taskId }?.createdAt
-            val waited = asked?.let { serverClock.now()?.toEpochMilli()?.minus(it.toEpochMilli()) }?.coerceAtLeast(0) ?: 0
+            val waited = passed(bubbles.lastOrNull { it.fromUser && it.taskId == taskId }?.createdAt)
             val known = bubbles.any { !it.fromUser && it.taskId == taskId }
             // 전에 끝난 일은 지금 알리지 않는다.
             if (!known && task.status in ENDED) continue
             if (!known) bubbles = startLive(bubbles, taskId, uptime() - waited, taskId)
             showTask(task, serverClock.now() ?: Instant.now())
         }
-        if (missed.isEmpty() || retries == 0) return
+        if ((missed.isEmpty() && !missedJobs) || retries == 0) return
         // 이벤트를 받는 곳에서 부르므로 기다리는 동안 이벤트를 막지 않는다.
         scope.launch {
             delay(TASK_RETRY_MILLIS)
-            if (online && sessions == session) syncTasks(missed intersect unansweredTasks(bubbles), retries - 1)
+            if (online && sessions == session) syncTasks(missed intersect unansweredTasks(bubbles), retries - 1, missedJobs)
         }
     }
 
@@ -795,6 +818,29 @@ internal fun ChatScreen(
         }
     }
 
+    /** 답이나 맡긴 일을 멈춘다. 그때까지의 글과 한 일은 서버가 글로 보낸다. */
+    fun stop(taskId: String) {
+        fun mark(stopping: Boolean) {
+            bubbles = bubbles.map { if (!it.fromUser && it.taskId == taskId) it.copy(live = it.live?.copy(stopping = stopping)) else it }
+        }
+        mark(true)
+        scope.launch {
+            try {
+                val task = apiClient.cancelTask(taskId)
+                clearNotice()
+                if (task.status in ENDED && bubbles.any { !it.fromUser && it.taskId == taskId && it.live != null }) {
+                    // 이벤트가 닿지 않는 동안에도 멈춘 것이 보이게 한다.
+                    syncHistory()
+                    showTask(task, serverClock.now() ?: Instant.now())
+                }
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                mark(false)
+                notice = "멈추지 못했습니다. 다시 눌러 주세요."
+            }
+        }
+    }
+
     LaunchedEffect(apiClient, refreshConnection) {
         apiClient.chatConnection().collect { update ->
             if (update !is ChatConnectionEvent.Message) {
@@ -829,7 +875,7 @@ internal fun ChatScreen(
                     connection = ConnectionStatus("실시간 연결됨 · 승인 확인 중…", ConnectionTone.Pending)
                     // 끊긴 사이 멈춘 답이 있으면 그 자리에 둔다. 아직 쓰는 중이면 이어서 온다.
                     bubbles = stopWriting(bubbles, bubbles.mapNotNull { it.createdAt }.maxOrNull())
-                        .map { it.copy(live = it.live?.settle()) }
+                        .map { it.copy(live = it.live?.settle()?.copy(stopping = false)) }
                     syncChat()
                 }
                 "chat.accepted" -> event.data?.let { data ->
@@ -849,7 +895,8 @@ internal fun ChatScreen(
                     runCatching { json.decodeFromJsonElement<ToolStartedData>(data) }
                         .getOrNull()
                         ?.let { d ->
-                            if (d.taskId != null && isCurrentConversation(conversationId, d.conversationId)) {
+                            // 맡긴 일은 따로 만든 대화에서 한다.
+                            if (d.taskId != null && (isCurrentConversation(conversationId, d.conversationId) || bubbles.hasJob(d.taskId))) {
                                 val step = ToolProgress(d.toolName, d.text).label
                                 bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step) }
                             }
@@ -1010,6 +1057,7 @@ internal fun ChatScreen(
                         quote = quotes[row.bubble.id],
                         onOpenQuote = { goTo(it) },
                         onReply = if (canReply(row.bubble)) ({ replyTo(row.bubble) }) else null,
+                        onStop = row.bubble.taskId?.let { task -> { stop(task) } },
                         found = row.bubble.id == foundId,
                     ) { notice = it }
                 }
