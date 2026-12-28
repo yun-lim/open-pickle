@@ -484,6 +484,8 @@ class Plan:
     new: dict[str, Any] | None = None
     # 이번부터일 때 그 회차
     since: Moment | None = None
+    # 새 시리즈를 만들 때, 원래 시리즈에 남는 마지막 회차
+    last_kept: Moment | None = None
     # 바꾼 뒤 처음 몇 번의 시작
     dates: list[Moment] | None = None
     # 원래 시리즈가 바뀐 뒤 갈 곳이 없어지는, 따로 고친 회차의 id
@@ -823,6 +825,11 @@ class GoogleCalendar:
             # 시리즈의 시작은 첫 회차라 지난 날일 수 있다.
             del result["start"], result["end"]
             result |= await self._read_back(plan, event["id"])
+        if plan.last_kept is not None:
+            # 적지 않으면 모델이 고른 회차가 옛날 날짜에도 남아 있다고 답하기도 한다.
+            result["before"] = (
+                f"바꾸기 전의 반복은 {_show(plan.last_kept)} 회차가 마지막이다. {_show(plan.since)} 회차부터 모두 바뀌었다"
+            )
         if plan.mails:
             result["guests_notified"] = True
         return json.dumps(result, ensure_ascii=False)
@@ -1145,7 +1152,7 @@ def _series_update(
     new["id"] = hashlib.sha256(made_from).hexdigest()[:32]
     if everyone and not plan.mails:
         lines.append(NOT_SYNCED)
-    return replace(plan, new=new, body=_ended(one))
+    return replace(plan, new=new, body=_ended(one), last_kept=one.ahead[-1])
 
 
 def _still_on(series: Series, moment: Moment) -> bool:
@@ -1195,7 +1202,7 @@ def _series_delete(arguments: dict[str, Any], scope: str, calendar_id: str, one:
     lines += [
         f"이번부터 모두: {_card_time(one.target)}부터 {one.how_many_left()}",
         f"지우는 날: {_card_dates(one.left())}",
-        f"마지막 회차: {_card_time(one.ahead[-1])}. 그 앞의 {len(one.ahead)}회는 그대로",
+        f"남는 회차: {len(one.ahead)}회. 마지막은 {_card_time(one.ahead[-1])}",
     ]
     if changed:
         lines.append(f"따로 고친 {_days(changed)}도 지움")
