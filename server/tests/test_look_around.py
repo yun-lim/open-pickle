@@ -134,20 +134,27 @@ async def test_a_hidden_name_that_pays_asks_every_time_after(times, shop):  # no
 
 
 @needs_chromium
-@pytest.mark.parametrize("stopped", [False, True], ids=["only written", "could not press"])
-async def test_text_that_was_not_sent_yet_is_not_sent_without_a_card(times, monkeypatch, stopped):
+@pytest.mark.parametrize("after", ["only written", "could not press", "same page"])
+async def test_text_that_was_not_sent_yet_is_not_sent_without_a_card(times, shop, monkeypatch, after):  # noqa: F811
     """적기만 했거나 누르지 못해 칸에 남은 글을, 이어지는 '조회하기' 가 말없이 보내지 않는다."""
     monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
     assert await looks(times)
     writes = "fill", "편명", {"text": "외부로 나갈 말"}
-    if stopped:
+    if after == "could not press":
         with pytest.raises(ToolError, match="버튼은 누르지 않았습니다"):
             await press(times, writes, click("가려진 단추"))
         await times.call("browser_look")
     else:
         assert await press(times, writes) is not None
+    if after == "same page":
+        await times.call("browser_visit", url=f"{shop[0]}/times#more")
+        assert await times.window.locator("[aria-label=편명]").input_value() == "외부로 나갈 말"
     card = await press(times, click("조회하기"))
     assert card is not None and card.title != look_around.TITLE
+    assert await press(times, click("조회하기")) is None
+    # 다른 페이지로 갔다 오면 남은 글이 없다.
+    assert await press(times, writes) is not None
+    await times.call("browser_visit", url=f"{shop[0]}/times")
     assert await press(times, click("조회하기")) is None
 
 
@@ -220,6 +227,14 @@ async def test_a_payment_screen_ends_it(times, sites, opens):  # noqa: F811
         await times.window.evaluate("box.innerHTML = ''")
     await times.call("browser_look")
     assert times.page["site"] == "shop.example"
+    assert await asks_every_time(times)
+
+
+@needs_chromium
+async def test_a_page_with_a_payment_screen_asks_every_time(times, sites):  # noqa: F811
+    where, seen = sites
+    seen.pages["/times"] = f'<button>출발지 선택</button><iframe src="{where["pay"]}/pg"></iframe>'
+    await times.call("browser_visit", url=f"{where['shop']}/times")
     assert await asks_every_time(times)
 
 
