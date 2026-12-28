@@ -53,7 +53,7 @@ internal sealed interface LoginReply {
 }
 
 /** 로그인 카드. 적은 값은 [save] 로만, HTTPS 로만 보내고 오류나 기록에 남기지 않는다. */
-internal class LoginClient(settings: ConnectionSettings, client: OkHttpClient = OkHttpClient()) {
+internal class LoginClient(val settings: ConnectionSettings, client: OkHttpClient = OkHttpClient()) {
     private val http = RuntimeHttp(settings, client)
     val secure: Boolean = normalizeRuntimeUrl(settings.runtimeUrl)?.startsWith("https://") == true
 
