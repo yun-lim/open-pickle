@@ -18,11 +18,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -71,6 +75,10 @@ internal enum class LiveLink { Online, Connecting, Lost }
 /** 이보다 오래 걸리면 지난 시간을 보인다. */
 private const val SHOW_ELAPSED_AFTER = 10
 
+/** 펼칠 때 지금까지 한 일에 잡아 두는 줄 수. 그때까지 한 일이 많으면 [MOST_STEPS] 까지 늘린다. */
+private const val LEAST_STEPS = 3
+private const val MOST_STEPS = 6
+
 internal fun liveText(live: LiveAnswer, link: LiveLink): String = when {
     live.phase == LivePhase.Stopped -> "하지 않고 멈췄습니다."
     live.stopping -> "멈추고 있습니다."
@@ -118,12 +126,15 @@ internal fun AssistantBubble(
     val filled = if (cut) target else moving
     val side = 1.dp + 13.dp * filled
     val edge = 8.dp * filled
+    // 하는 일의 글이 짧아지거나 길어질 때 멈추기가 옆으로 움직이지 않게 답 너비를 채운다. 멈추기가 없어지거나 답이 와도 바탕이 다 걷힐 때까지 그대로 둔다.
+    val wide = live?.job == null || live.open
     val shape = MaterialTheme.shapes.large
     Column(
         modifier
             .background(LocalOpenPickleColors.current.surfaceSubtle.copy(alpha = filled), shape)
             .then(if (waiting) Modifier.clip(shape) else Modifier)
-            .easeShrink(enabled = !cut),
+            .easeShrink(enabled = !cut)
+            .then(if (wide && filled > 0f) Modifier.fillMaxWidth() else Modifier),
     ) {
         if (written) {
             Box(Modifier.padding(side, edge).then(if (filled > 0f) Modifier.graphicsLayer { alpha = 1 - filled } else Modifier)) { answer() }
@@ -131,7 +142,7 @@ internal fun AssistantBubble(
         if (live != null) {
             val stop = onStop?.takeIf { live.phase != LivePhase.Stopped && !live.stopping && (live.job == null || live.open) }
             if (waiting || !live.typing || live.stopping || link != LiveLink.Online) {
-                LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge, stop)
+                LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge, wide, stop)
             } else if (stop != null) {
                 // 걷히는 여백만큼 겹쳐 두어, 첫 글자가 올 때 커졌다가 다시 줄지 않게 한다.
                 StopButton("답 멈추기", stop, Modifier.layout { button, constraints ->
@@ -153,6 +164,7 @@ private fun LiveLine(
     onToggleSteps: () -> Unit,
     side: Dp,
     edge: Dp,
+    wide: Boolean,
     onStop: (() -> Unit)?,
 ) {
     val text = liveText(live, link)
@@ -169,6 +181,10 @@ private fun LiveLine(
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.bodyMedium
     val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
+    val row = with(LocalDensity.current) { style.lineHeight.toDp() }
+    val opened = steps && live.open
+    // 멈춘 뒤에는 누를 단추가 없으므로 자리를 잡아 두지 않는다.
+    val held = opened && live.phase != LivePhase.Stopped
     val press = if (!steps) Modifier else Modifier.clickable(
         onClickLabel = if (live.open) "지금까지 한 일 접기" else "지금까지 한 일 보기", role = Role.Button, onClick = onToggleSteps,
     )
@@ -176,7 +192,7 @@ private fun LiveLine(
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.weight(1f, fill = false).then(press).padding(side, edge).heightIn(min = line).clearAndSetSemantics {
+                Modifier.weight(1f, fill = wide).then(press).padding(side, edge).heightIn(min = if (held) row * 2 else line).clearAndSetSemantics {
                     // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
                     contentDescription = listOfNotNull(
                         live.job?.let { "맡긴 일 $it" },
@@ -212,14 +228,28 @@ private fun LiveLine(
             }
             if (onStop != null) StopButton("${live.job ?: "답"} 멈추기", onStop)
         }
-        AnimatedVisibility(live.done.isNotEmpty() && live.open, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
-            Column(Modifier.padding(start = side, end = side, bottom = edge)) {
-                live.done.forEach { step ->
-                    Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Box(Modifier.size(MARK_WIDTH, 4.dp), Alignment.Center) { Dot(4, LocalOpenPickleColors.current.minor) }
-                        Text(step, style = style, color = quiet)
-                    }
-                }
+        AnimatedVisibility(opened, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
+            DoneSteps(live.done, row, held, Modifier.padding(start = side, end = side, bottom = edge))
+        }
+    }
+}
+
+/**
+ * 지금까지 한 일. [held] 인 동안 높이가 그대로이고 새로 한 일은 안에서 밀려 올라온다. 목록은 맨 아래에 붙어 있어, 높이가 늘면
+ * 위에 있는 멈추기가 누르려는 순간에 올라가 버린다. 반 줄을 더 두어 위로 넘친 일이 있으면 잘린 줄로 알 수 있다.
+ */
+@Composable
+private fun DoneSteps(done: List<String>, line: Dp, held: Boolean, modifier: Modifier) {
+    val style = MaterialTheme.typography.bodyMedium
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val rows = remember { done.size.coerceIn(LEAST_STEPS, MOST_STEPS) }
+    val room = if (held) Modifier.height((line + 6.dp) * (rows + 0.5f)).verticalScroll(rememberScrollState(), reverseScrolling = true) else Modifier
+    Column(modifier.fillMaxWidth().then(room)) {
+        if (done.isEmpty()) Text("아직 끝낸 일이 없습니다.", Modifier.padding(vertical = 3.dp), style = style, color = quiet)
+        done.forEach { step ->
+            Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Box(Modifier.size(MARK_WIDTH, 4.dp), Alignment.Center) { Dot(4, LocalOpenPickleColors.current.minor) }
+                Text(step, style = style, color = quiet)
             }
         }
     }

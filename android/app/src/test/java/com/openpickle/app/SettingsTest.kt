@@ -24,6 +24,7 @@ import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.exportedFiles
 import com.openpickle.app.data.receivedFiles
+import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -183,9 +184,11 @@ class SettingsTest {
     fun `끝난 맡긴 일을 누르면 창이 닫히고 채팅의 그 결과가 보인다`() {
         openJobs()
         assertTrue(shown().toString(), server.result !in shown())
+        assertFalse("목록이 채팅을 가린 동안 온 답은 알린다", NotificationService.chatVisible)
         press("청소기 비교")
         waitFor(server.result)
         assertEquals(emptyList<String>(), sheets())
+        assertTrue(NotificationService.chatVisible)
     }
 
     @Test
