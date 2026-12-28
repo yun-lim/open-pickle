@@ -462,8 +462,8 @@ class BackgroundJobs:
                             "title": {"type": "string", "description": "무슨 일인지 짧게. 예: 무선 청소기 비교"},
                             "instructions": {
                                 "type": "string",
-                                "description": "부탁받은 일, 사용자가 말한 조건, 기준으로 든 것('A 보다 나은 것' 의 A 도 "
-                                "같은 항목으로 찾아 표에 넣으라고 적는다), 이미 확인한 것과 그 주소, file_id, 원하는 결과의 모양",
+                                "description": "부탁받은 일, 사용자가 말한 조건, 견줄 기준이 있으면 그것도 같은 항목으로 찾으라는 말, "
+                                "이미 확인한 것과 그 주소, file_id, 원하는 결과의 모양",
                             },
                         },
                         "required": ["title", "instructions"],
