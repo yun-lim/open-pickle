@@ -3,6 +3,7 @@ package com.openpickle.app
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -164,6 +165,13 @@ class NoticeOverSheetTest {
         assertEquals(listOf("h1"), posted())
         activity.pause().stop().restart().resume()
         frames(5)
+        assertEquals(listOf("h1"), posted())
+        // 어두운 화면으로 바꾸면 화면을 새로 만든다.
+        val saved = Bundle()
+        activity.pause().stop().saveInstanceState(saved).destroy()
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+        frames(30)
+        assertEquals(listOf("설정"), sheets())
         assertEquals(listOf("h1"), posted())
         press("닫기")
         assertEquals(emptyList<String>(), posted())

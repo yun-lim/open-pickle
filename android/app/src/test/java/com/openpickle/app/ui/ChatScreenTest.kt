@@ -836,6 +836,16 @@ class ChatScreenTest {
         waitFor("넘겨받은 화면") { covered.last() }
     }
 
+    @Test
+    fun `로그인을 적는 시트는 채팅을 가린 것으로 본다`() {
+        open()
+        server.askLogin()
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        assertEquals(listOf(false), covered)
+        press("로그인 적기")
+        waitFor("로그인 시트") { covered.last() }
+    }
+
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
     private fun pressOldWithSlowResponse() {
         fillNumbered()
