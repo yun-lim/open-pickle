@@ -22,6 +22,7 @@ from .tools.registry import (
     ToolOutcome,
     ToolRegistry,
     ToolUnsure,
+    answer_by,
     approved_card,
     approved_lines,
     card_shown_at,
@@ -230,6 +231,7 @@ async def execute_approved(
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
     card, shown_at = approved_card.set(asked_first(approval)), card_shown_at.set(approval.created_at)
     lines = approved_lines.set(approval.card)
+    by = answer_by.set(asyncio.get_running_loop().time() + timeout)
     try:
         try:
             async with asyncio.timeout(timeout):
@@ -249,6 +251,7 @@ async def execute_approved(
     finally:
         approved_card.reset(card)
         approved_lines.reset(lines)
+        answer_by.reset(by)
         card_shown_at.reset(shown_at)
 
 

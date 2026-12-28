@@ -393,6 +393,7 @@ class RuntimeApiClient(
         @SerialName("task_id") val taskId: String? = null,
         @SerialName("tool_name") val toolName: String,
         val text: String = "",
+        val seq: Int? = null,
     )
 
     @Serializable

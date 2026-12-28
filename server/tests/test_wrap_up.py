@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import aclosing
 from contextvars import ContextVar
 
@@ -29,7 +30,7 @@ from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolError, ToolRegistry
 
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
-from .test_runtime import decide, wait_for_task, wait_until_idle
+from .test_runtime import PATIENCE, decide, wait_for_task, wait_until_idle
 
 # 지금 만드는 답의 시간 상한
 limit: ContextVar[asyncio.Timeout] = ContextVar("limit")
@@ -171,6 +172,82 @@ def test_one_broken_tool_does_not_end_the_answer(deepseek):  # noqa: F811
     assert answer.startswith("다른 길로 찾았습니다\n\n[실행 기록]") and len(ran) == 3
     assert offered == [ALL, ["read", "screen", "save"], ["read", "screen", "save"]]
     assert "더 쓸 수 없습니다" in sent[1]["messages"][-1]["content"]
+
+
+def together(name, calls):
+    """한 단계에서 같은 툴을 인자만 바꿔 여러 번 부르는 답."""
+    asked = [
+        {"index": n, "id": f"call_{n}", "function": {"name": name, "arguments": json.dumps(call)}}
+        for n, call in enumerate(calls)
+    ]
+    return sse(
+        {"choices": [{"delta": {"tool_calls": asked}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+
+
+def test_calls_made_together_fail_once_so_the_model_can_correct_them(deepseek):  # noqa: F811
+    async def route(arguments):
+        if arguments["origin"] == "운정동":
+            raise ToolError("출발지 '운정동' 위치를 찾지 못했습니다")
+        return "51분"
+
+    def ask(origin):
+        return together("search", [{"origin": origin, "to": to} for to in ("홍천", "가평", "화성", "영종")])
+
+    replies = [ask("운정동"), ask("파주 운정"), text_reply("표입니다")]
+    answer, offered, _ = run(deepseek, replies, registry(route))
+    assert answer.startswith("표입니다") and offered == [ALL] * 3
+    # 까닭을 보고도 되풀이하면 전처럼 막는다.
+    replies = [ask("운정동")] * 3 + [text_reply("길은 못 찾았습니다")]
+    answer, offered, _ = run(deepseek, replies, registry(route))
+    assert answer.startswith("길은 못 찾았습니다") and offered[-1] == ["read", "screen", "save"]
+
+
+def test_the_rest_of_a_step_is_not_called_after_the_same_failure_again_and_again(deepseek):  # noqa: F811
+    called = []
+
+    async def slow(arguments):
+        called.append(arguments["q"])
+        if arguments["q"] < 100:
+            raise ToolError("시간 안에 답이 오지 않았습니다")
+        return "찾은 글"
+
+    replies = [
+        together("search", [{"q": n} for n in range(12)]),
+        together("search", [{"q": n} for n in range(100, 105)]),
+        text_reply("찾았습니다"),
+    ]
+    answer, offered, sent = run(deepseek, replies, registry(slow))
+    assert called == [0, 1, 2, 100, 101, 102, 103, 104]
+    # 부르지 않은 것도 까닭을 돌려주고, 툴은 막지 않아 다음 단계에서 고쳐 부른다.
+    told = [message["content"] for message in sent[1]["messages"] if message["role"] == "tool"]
+    assert len(told) == 12 and set(told) == {"시간 안에 답이 오지 않았습니다"}
+    assert answer.startswith("찾았습니다") and offered == [ALL] * 3
+
+
+def test_approved_calls_that_fail_the_same_way_stop_asking_for_approval(deepseek):  # noqa: F811
+    called = []
+
+    async def refused(arguments):
+        called.append(arguments["day"])
+        raise ToolError("Google 이 거절했습니다(403)")
+
+    client, sent = deepseek([together("book", [{"day": day} for day in range(8)]), text_reply("넣지 못했습니다")])
+    book = Tool(ToolSpec("book", "일정 등록"), RiskLevel.HIGH, refused, title="일정 등록")
+    client.app.state.runtime.tools = ToolRegistry([book])
+    task_id = chat(client)["task_id"]
+    cards = set()
+    deadline = time.monotonic() + PATIENCE
+    # 승인한 일을 끝내지 못한 답은 실패로 남는다.
+    while (task := client.get(f"/api/v1/tasks/{task_id}").json())["status"] != "failed":
+        assert time.monotonic() < deadline, task
+        if task["status"] == "waiting_approval" and task["approval_id"] not in cards:
+            cards.add(task["approval_id"])
+            decide(client, task["approval_id"], "approve")
+        time.sleep(0.02)
+    assert len(cards) == 3 and called == [0, 1, 2]
+    assert "Google 이 거절했습니다(403)" in task["error"] and len(sent) == 2
 
 
 def with_file(made, search=None, seconds=0.0):
