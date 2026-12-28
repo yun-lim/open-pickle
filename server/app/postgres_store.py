@@ -99,6 +99,7 @@ ALTER TABLE schedules
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
 MIGRATIONS = """
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS card JSONB;
 CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 CREATE TABLE IF NOT EXISTS vault_items (
     id          TEXT PRIMARY KEY,
@@ -678,7 +679,8 @@ class PostgresStore:
                 )
                 await conn.execute(
                     """
-                    UPDATE approvals SET summary = $2, arguments = '{}', decision_note = NULL
+                    UPDATE approvals
+                    SET summary = $2, arguments = '{}', card = NULL, decision_note = NULL
                     WHERE conversation_id = $1
                     """,
                     conversation_id,
@@ -1130,14 +1132,15 @@ class PostgresStore:
         risk: s.RiskLevel,
         arguments: dict[str, Any],
         ttl_seconds: int,
+        card: s.ApprovalCard | None = None,
     ) -> s.Approval:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
                 INSERT INTO approvals (id, task_id, conversation_id, tool_name, summary, risk,
-                                       arguments, status, created_at, expires_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING *
+                                       arguments, status, created_at, expires_at, card)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10) RETURNING *
                 """,
                 approval_id,
                 task_id,
@@ -1148,6 +1151,7 @@ class PostgresStore:
                 arguments,
                 now,
                 now + timedelta(seconds=ttl_seconds),
+                card.model_dump(mode="json") if card else None,
             )
             await conn.execute(
                 """

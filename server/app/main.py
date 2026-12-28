@@ -123,6 +123,7 @@ from .approvals import (
     without_unasked,
 )
 from .briefing import add_briefing_once, renew_briefing
+from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
@@ -205,6 +206,7 @@ from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
 from .tools.browser_login import LoginError, LoginRequests
+from .tools.browser_photo import PagePhotos
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
@@ -227,7 +229,15 @@ from .tools.memory import (
 )
 from .tools.record import NAME as RECORD_NAME
 from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
-from .tools.registry import Tool, ToolError, ToolOutcome, ToolRegistry, build_default_registry
+from .tools.registry import (
+    Line,
+    Plain,
+    Tool,
+    ToolError,
+    ToolOutcome,
+    ToolRegistry,
+    build_default_registry,
+)
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -532,6 +542,7 @@ def build_runtime(settings: Settings) -> Runtime:
         browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
+    runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
     runtime.handovers = BrowserHandovers(
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
     )
@@ -885,7 +896,9 @@ async def _run_chat(
     job: Job | None = None,
     turn: Answer | None = None,
     earlier: EarlierWork | None = None,
-    leave_card: Callable[[Tool, dict[str, Any], s.RiskLevel, str], Awaitable[ToolOutcome | None]]
+    leave_card: Callable[
+        [Tool, dict[str, Any], s.RiskLevel, str, s.ApprovalCard | None], Awaitable[ToolOutcome | None]
+    ]
     | None = None,
     cards_until: datetime | None = None,
 ) -> str:
@@ -1016,8 +1029,9 @@ async def _run_chat(
         if tool.describe is not None:
             described = tool.describe(arguments)
             summary = await described if isawaitable(described) else described
+        card = await plain_card(tool, arguments)
         if leave_card is not None:
-            instead = await leave_card(tool, arguments, risk, summary)
+            instead = await leave_card(tool, arguments, risk, summary, card)
             if instead is not None:
                 raise CardLeft(instead)
         limits = rt.settings
@@ -1038,6 +1052,7 @@ async def _run_chat(
             risk=risk,
             arguments=arguments,
             ttl_seconds=wait,
+            card=card,
         )
         if turn is not None:
             turn.card = approval
@@ -1325,7 +1340,8 @@ def _add_tool(
             raise ToolError(f"number 는 {', '.join(map(str, shown))} 가운데 하나입니다")
         while answer.handed_to is not None:
             answer = answer.handed_to  # 그 말도 더 앞의 답에 넘겼다. 함께 답할 답에 넘긴다.
-        if turn.heard or any(outcome.changed for outcome in outcomes):
+        # 이 답에 붙인 파일은 넘긴 답에 붙지 않는다.
+        if turn.heard or made_files.get([]) or any(outcome.changed for outcome in outcomes):
             return "이 말로 이미 한 일이 있어 넘기지 않았습니다. 여기서 이어서 답하세요"
         if answer.card is not None and arguments.get("card") == AS_IS:
             return PRESS_CARD
@@ -1847,6 +1863,7 @@ def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
 async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, text: str) -> None:
     """모델 없이 승인 흐름을 확인하는 데모. 실제 툴과 같은 게이트를 지난다."""
     summary = text.strip()[len(DEMO_APPROVAL_TRIGGER) :].strip() or "고위험 작업 예시"
+    arguments = {"requested_text": summary}
     approval, waiter = await _request_approval(
         rt,
         task_id=task_id,
@@ -1854,8 +1871,9 @@ async def _run_approval_demo(rt: Runtime, task_id: str, conversation_id: str, te
         tool_name=DEMO_TOOL.spec.name,
         summary=summary,
         risk=DEMO_TOOL.risk,
-        arguments={"requested_text": summary},
+        arguments=arguments,
         ttl_seconds=rt.settings.approval_ttl_seconds,
+        card=await plain_card(DEMO_TOOL, arguments),
     )
     await _finish_approval(rt, approval, waiter)
 
@@ -1864,9 +1882,18 @@ async def _demo_action(arguments: dict[str, Any]) -> str:
     return f"[스텁] 승인된 고위험 작업을 실행했습니다: {arguments['requested_text']}"
 
 
+def _demo_plain(arguments: dict[str, Any]) -> Plain:
+    line = Line("내용", arguments["requested_text"], ("requested_text",), long=True)
+    return Plain(("연습이라 실제로 바뀌는 것 없음",), (line,))
+
+
 # 레지스트리에 넣지 않으므로 모델은 호출할 수 없다.
 DEMO_TOOL = Tool(
-    ToolSpec("demo.high_risk_action", "고위험 작업 데모"), s.RiskLevel.HIGH, _demo_action
+    ToolSpec("demo.high_risk_action", "고위험 작업 데모"),
+    s.RiskLevel.HIGH,
+    _demo_action,
+    title="승인 연습",
+    plain=_demo_plain,
 )
 
 
@@ -1880,6 +1907,7 @@ async def _request_approval(
     risk: s.RiskLevel,
     arguments: dict[str, Any],
     ttl_seconds: int,
+    card: s.ApprovalCard | None = None,
     made: Callable[[s.Approval, asyncio.Future[None]], None] | None = None,
 ) -> tuple[s.Approval, asyncio.Future[None]]:
     """승인 카드를 만들고 알린다. made 는 카드가 생기자마자, 알리기 전에 부른다."""
@@ -1895,6 +1923,7 @@ async def _request_approval(
             risk=risk,
             arguments=arguments,
             ttl_seconds=ttl_seconds,
+            card=card,
         )
     except BaseException:
         rt.approval_waiters.pop(approval_id, None)
@@ -2866,6 +2895,7 @@ async def _leave_card(
     arguments: dict[str, Any],
     risk: s.RiskLevel,
     summary: str,
+    plain: s.ApprovalCard | None = None,
     *,
     began: datetime | None = None,
     manual: bool = False,
@@ -2937,6 +2967,7 @@ async def _leave_card(
         risk=risk,
         arguments=arguments,
         ttl_seconds=rt.settings.background_approval_ttl_seconds,
+        card=plain,
         made=partial(_keep_card, rt, task),
     )
     return ToolOutcome(name, False, CARD_LEFT_NOTE, denied=True, waiting=True)

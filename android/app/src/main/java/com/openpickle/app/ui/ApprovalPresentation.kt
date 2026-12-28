@@ -6,6 +6,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -28,11 +29,68 @@ internal fun approvalExpiry(expiresAt: String, now: Instant, zone: ZoneId = Zone
         !now.isBefore(expiry) -> null
         // 예약 실행과 맡긴 일의 카드는 12시간을 기다린다.
         left.toHours() >= 2 -> "${left.toHours()}시간 ${left.toMinutes() % 60}분"
-        else -> "%02d:%02d".format(java.util.Locale.ROOT, left.seconds / 60, left.seconds % 60)
+        else -> "%02d:%02d".format(Locale.ROOT, left.seconds / 60, left.seconds % 60)
     }
     val at = expiry.atZone(zone)
     val tomorrow = if (at.toLocalDate() == now.atZone(zone).toLocalDate().plusDays(1)) "내일 " else ""
     return ApprovalExpiry(remaining, tomorrow + at.format(expiryClock))
+}
+
+private const val TOP_DOMAIN = """(?:xn--[a-z0-9-]+|[a-z]{2,}|한국)"""
+
+/** 최상위 도메인이 아니라 파일 이름의 끝에 오는 말. 보고서.pdf 는 눌러도 열리지 않는다. */
+private const val FILE_ENDING =
+    "(?:pdf|docx?|xlsx?|pptx?|hwpx?|txt|csv|jpe?g|png|gif|webp|heic|svg|html?|xml|json|js|css|exe|apk|gz)(?![a-z0-9-])"
+
+/** 메일 주소(1번 묶음), http 로 시작하는 링크, http 없이 적은 주소의 시작. 메일 앱은 evil.shop 도 눌리게 만든다. */
+private val destinationPattern = Regex(
+    """((?<![a-z0-9._%+-])[a-z0-9._%+-]++@(?:[\p{L}\p{N}-]+\.){1,30}$TOP_DOMAIN)|https?://""" +
+        """|(?<![\p{L}\p{N}@._-])(?:[\p{L}\p{N}-]+\.){1,30}(?!$FILE_ENDING)$TOP_DOMAIN(?![a-z0-9@-])""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** 이 뒤에 오는 주소는 앞에 적은 링크의 일부이다. 쉼표, 괄호, 가운뎃점으로 붙인 것은 다른 링크로 센다. */
+private const val INSIDE_LINK = "/=&?#%:~+"
+
+private data class Destination(val end: Int, val mail: Boolean)
+
+/** 글에 적힌 링크와 메일 주소. 빈칸 없이 붙여 적어도 따로 센다. */
+private fun destinationsIn(text: String): List<Destination> {
+    val found = mutableListOf<Destination>()
+    var wordEnd = 0
+    for (match in destinationPattern.findAll(text)) {
+        val start = match.range.first
+        val mail = match.groups[1] != null
+        if (start >= wordEnd) {
+            wordEnd = start
+            while (wordEnd < text.length && !text[wordEnd].isWhitespace()) wordEnd++
+        } else if (!found.last().mail) {
+            if (text[start - 1] in INSIDE_LINK) continue
+            found[found.lastIndex] = Destination(start, mail = false)
+        }
+        found += Destination(if (mail) match.range.last + 1 else wordEnd, mail)
+    }
+    return found
+}
+
+/** 접은 글에서 가려진 것. */
+internal data class HiddenText(val chars: Int, val links: Int, val addresses: Int) {
+    val label: String get() = "나머지 %,d자 보기".format(Locale.ROOT, chars)
+
+    /** 가려진 채로 승인하면 안 될 만한 것. 없으면 null이다. */
+    val warning: String?
+        get() = listOfNotNull(
+            if (links > 0) "링크 ${links}개" else null,
+            if (addresses > 0) "메일 주소 ${addresses}개" else null,
+        ).takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "가려진 ")
+}
+
+/** [text]를 [visible]자까지만 보일 때 가려지는 것. 중간에서 잘린 링크와 주소는 끝을 볼 수 없으므로 가려진 것으로 센다. */
+internal fun hiddenText(text: String, visible: Int): HiddenText? {
+    val rest = text.substring(visible).trim()
+    if (rest.isEmpty()) return null
+    val (addresses, links) = destinationsIn(text).filter { it.end > visible }.partition { it.mail }
+    return HiddenText(rest.codePointCount(0, rest.length), links.size, addresses.size)
 }
 
 /**

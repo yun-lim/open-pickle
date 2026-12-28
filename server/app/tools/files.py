@@ -9,6 +9,7 @@ from .. import schemas as s
 from ..agent import CREATE_FILE
 from ..documents import FORMATS, make_file
 from ..files import (
+    ONLY_FOR_USER,
     READ_MAX_CHARS,
     FileRejected,
     clock_text,
@@ -84,6 +85,8 @@ def build_file_tools(
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
         if file.kind == "video":
             lines.append("(영상의 내용은 볼 수 없다)")
+        if file.kind == "image" and not file.images:
+            lines.append(f"({ONLY_FOR_USER} 볼 수 없다)")
         images = tuple(file.images) if page == 1 else ()
         if images:
             lines.append(f"(사진 {len(images)}장을 이어서 붙였다)")
