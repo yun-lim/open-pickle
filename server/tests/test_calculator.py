@@ -9,7 +9,13 @@ import pytest
 
 from app.answer_check import find_doubts
 from app.tools.addresses import KnownAddresses
-from app.tools.calculator import MAX_CHARS, MAX_EXPRESSIONS, build_calculator_tool, calculate
+from app.tools.calculator import (
+    MAX_CHARS,
+    MAX_EXPRESSIONS,
+    ONLY_ASKED,
+    build_calculator_tool,
+    calculate,
+)
 from app.tools.registry import ToolError
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -259,7 +265,7 @@ async def test_several_expressions_at_once(monkeypatch):
     )
     run = build_calculator_tool().handler
     assert await run({"expressions": ["59000 * 85%", " today + 1 "]}) == (
-        "59000 * 85% = 50,150\ntoday + 1 = 2026-12-29 (화요일)"
+        f"59000 * 85% = 50,150\ntoday + 1 = 2026-12-29 (화요일)\n{ONLY_ASKED}"
     )
     with pytest.raises(ToolError, match=r"^1 / 0: 0 으로"):
         await run({"expressions": ["1 + 1", "1 / 0"]})
@@ -279,7 +285,8 @@ def test_the_model_gets_the_result_without_an_approval(deepseek):  # noqa: F811
     task = wait_for_task(client, chat(client, "7명이 나누면?")["task_id"], "completed")
     assert task["result"] == "32,943원씩입니다."
     assert client.get("/api/v1/approvals").json()["items"] == []
-    assert sent[1]["messages"][-1]["content"] == "(187400 + 43200) / 7 = 약 32,942.8571428571"
+    result = sent[1]["messages"][-1]["content"]
+    assert result == f"(187400 + 43200) / 7 = 약 32,942.8571428571\n{ONLY_ASKED}"
 
 
 def test_calculating_is_not_searching():

@@ -5,11 +5,16 @@ from calendar import monthrange
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from itertools import islice, zip_longest
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
 
 Moment = date | datetime
+# 짝이 맞는지 보는 회차의 수. 매달이면 80년, 매일이면 3년쯤이다.
+PAIRS = 1000
+# 끝이 있는 반복은 끝까지 센다. 이보다 많으면 세는 동안 서버가 멈춘다.
+MAX_DAYS = 10_000
 DAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
 
@@ -18,7 +23,15 @@ class OddRule(ValueError):
 
 
 def _parts(rule: str) -> dict[str, str]:
-    return dict(part.split("=", 1) for part in rule.split(";"))
+    try:
+        return dict(part.split("=", 1) for part in rule.split(";"))
+    except ValueError as exc:
+        raise OddRule(rule) from exc
+
+
+def same_rule(one: str, other: str) -> bool:
+    """항목의 순서만 다른 규칙은 같다."""
+    return _parts(one) == _parts(other)
 
 
 def _joined(parts: dict[str, str]) -> str:
@@ -60,9 +73,11 @@ class Series:
             found = rrulestr(_joined(parts), dtstart=first)
         except ValueError as exc:
             raise OddRule(self.rule) from exc
-        for moment in found:
+        for index, moment in enumerate(found):
             if moment > last:
                 return
+            if index >= MAX_DAYS and not self.endless:
+                raise OddRule(self.rule)
             yield moment.replace(tzinfo=zone) if timed else moment.date()
 
     @property
@@ -137,13 +152,44 @@ def moved_start(series: Series, rule: str, before: Moment, after: Moment) -> Mom
     old, new, begun = (
         m.date() if isinstance(m, datetime) else m for m in (before, after, series.start)
     )
-    if old != new and rule != series.rule and _parts(rule)["FREQ"] in ("MONTHLY", "YEARLY"):
+    if old != new and _parts(rule)["FREQ"] in ("MONTHLY", "YEARLY"):
         if "BYDAY" in _parts(rule):
             # 셋째 월요일과 셋째 화요일의 간격은 달마다 다르다.
             if (old.year, old.month) != (new.year, new.month):
                 raise OddRule(rule)
             return next(iter(Series(with_count(rule, None), at(begun.replace(day=1)))))
+        # 달의 길이가 달라 날수로 옮기면 하루 이틀 어긋난다.
+        months = begun.year * 12 + begun.month + (new.year - old.year) * 12 + new.month - old.month - 1
+        try:
+            return at(date(months // 12, months % 12 + 1, new.day))
+        except ValueError as exc:
+            raise OddRule(rule) from exc
     return at(begun + (new - old))
+
+
+def keeps_step(
+    rule: str, old: Iterable[Moment], new: Iterable[Moment], before: Moment, after: Moment
+) -> bool:
+    """before 를 after 로 옮긴 회차가 앞의 회차와 하나씩 짝이 맞는지.
+
+    31일을 30일로 옮기면 31일이 없는 달에도 생겨, 횟수와 빼 둔 날이 다른 회차로 밀린다.
+    """
+
+    def apart(one: Moment, other: Moment) -> tuple[int, int]:
+        return (
+            other.toordinal() - one.toordinal(),
+            (other.year - one.year) * 12 + other.month - one.month,
+        )
+
+    days, months = apart(before, after)
+    monthly = _parts(rule).get("FREQ") in ("MONTHLY", "YEARLY")
+    for one, other in islice(zip_longest(old, new), PAIRS):
+        if one is None or other is None:
+            return False
+        moved_days, moved_months = apart(one, other)
+        if moved_days != days and not (monthly and moved_months == months):
+            return False
+    return True
 
 
 def skipped(lines: Iterable[str], start: Moment) -> set[Moment]:
