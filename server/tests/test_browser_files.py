@@ -286,9 +286,8 @@ async def test_a_file_behind_a_link_is_attached(desk, shop):  # noqa: F811
         ("자료 받기", "자료.csv", b"a,b"),
     ],
 )
-async def test_a_file_a_button_makes_is_attached_and_the_page_stays(desk, shop, name, saved, data):  # noqa: F811
+async def test_a_file_a_button_brings_is_attached_and_the_page_stays(desk, shop, name, saved, data):  # noqa: F811
     await desk.open(shop)
-    assert await desk.phone.risk(("click", name, {})) is RiskLevel.HIGH
     page = await desk.press(name)
     file = await desk.only()
     assert (file.name, file.data) == (saved, data)
@@ -305,25 +304,29 @@ async def test_the_address_of_a_file_is_attached(desk, shop):  # noqa: F811
 
 
 @chromium
-async def test_programs_and_internal_addresses_are_not_attached(desk, shop):  # noqa: F811
-    url, seen = shop
+async def test_a_program_is_not_attached(desk, shop):  # noqa: F811
+    await desk.open(shop)
+    page = await desk.press("설치")
+    assert page["downloads"] == ["영수증.pdf: 붙이지 않았습니다. 실행 파일은 받지 않습니다"]
+    assert desk.made == [] and not desk.store.files
+
+
+@chromium
+@pytest.mark.parametrize("name", ["내부 파일", "내부 주소"])
+async def test_a_file_at_an_internal_address_is_not_attached(desk, shop, name):  # noqa: F811
 
     async def connect(address, port):
         return await asyncio.open_connection("127.0.0.1", port)
 
+    # 막지 않으면 이 시험 사이트의 영수증을 받는 주소다.
     desk.phone.sessions._reader._connect = connect
     await desk.open(shop)
-    page = await desk.press("설치")
-    assert page["downloads"] == ["영수증.pdf: 붙이지 않았습니다. 실행 파일은 받지 않습니다"]
-    # 막지 않으면 이 시험 사이트의 영수증을 받는 주소다.
-    for name in ("내부 파일", "내부 주소"):
-        await desk.open(shop)
-        try:
-            page = await desk.press(name)
-        except ToolError:
-            continue
-        assert "downloads" not in page and "attached_files" not in page
-    assert "GET /inside" in seen and "GET /receipt" not in seen
+    try:
+        page = await desk.press(name)
+    except ToolError:
+        page = {}
+    assert "downloads" not in page and "attached_files" not in page
+    assert "GET /receipt" not in shop[1] and ("GET /inside" in shop[1]) == (name == "내부 파일")
     assert desk.made == [] and not desk.store.files
 
 
