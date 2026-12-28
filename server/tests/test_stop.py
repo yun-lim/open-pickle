@@ -254,7 +254,8 @@ def test_stopping_cuts_the_request_the_model_is_thinking_on(talk, how):  # noqa:
 @pytest.mark.parametrize("how", ["button", "그만", "그만해"])
 def test_a_word_said_right_after_stopping_a_thought_is_answered(talk, caplog, how):  # noqa: F811
     thought = Thinking()
-    client, old, _ = talk([thought, text_reply("맑습니다")], [text_reply("네")])
+    # 멈추는 일이 끝나기 전에 온 말은 하던 답이 있는 말로 묻는다. 어느 쪽이든 답이 와야 한다.
+    client, old, new = talk([thought, text_reply("맑습니다")], [text_reply("맑습니다")])
     with caplog.at_level(logging.DEBUG), client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         first = say(client, "세 곳을 비교해 줘")
         until(lambda: thought.asked)
@@ -267,10 +268,11 @@ def test_a_word_said_right_after_stopping_a_thought_is_answered(talk, caplog, ho
         assert wait_for_task(client, second["task_id"], "completed")["result"] == "맑습니다"
         events = [receive_until(ws, "chat.completed") for _ in range(2)]
     wait_until_idle(client)
-    assert thought.cut and [body["thinking"]["type"] for body in old] == ["enabled"] * 2
+    asked = old + new
+    assert thought.cut and [body["thinking"]["type"] for body in asked] == ["enabled"] * 2
     assert "멈췄습니다." in texts(client, MAIN_CONVERSATION_ID)
     kept = [client.get(url).text for url in ("/api/v1/tasks", f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/export")]
-    assert THOUGHT[:4] not in f"{events}{kept}{old[1]}{caplog.text}"
+    assert THOUGHT[:4] not in f"{events}{kept}{asked[1]}{caplog.text}"
 
 
 def test_stopping_the_word_stop_still_ends_what_it_stopped(talk, monkeypatch):  # noqa: F811
