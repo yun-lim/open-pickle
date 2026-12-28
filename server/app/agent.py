@@ -921,6 +921,9 @@ async def run_agent(
             reason = str(exc) or "시간이 너무 오래 걸렸습니다"
             note = f"({reason})" if isinstance(exc, ApprovalDenied) else NOT_HEARD.format(reason)
             draft = f"{before_more.rstrip()}\n\n{note}"
+        elif refused and str(exc) and not doubts_about(draft).claim:
+            # 다시 보던 답은 이 일을 모른다. 했다고 적은 답이면 settle() 이 알리므로 두 번 적지 않는다.
+            draft = f"{draft.rstrip()}\n\n({exc})"
         if draft is not None:
             # 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
             draft = with_right_links(draft, known)
