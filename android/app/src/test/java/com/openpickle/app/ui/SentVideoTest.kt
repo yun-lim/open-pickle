@@ -31,10 +31,18 @@ import java.io.FileNotFoundException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -81,7 +89,8 @@ class SentVideoTest {
     private val sent = FileDto("v1", NAME, "video/mp4", 900, "video", 1_024, 576, 42_000, listOf(0, 14_000, 28_000))
     private val picked = Uri.parse("content://picked/video/7")
     private val gallery = Robolectric.setupContentProvider(Gallery::class.java, "picked")
-    private val viewed = mutableListOf<String>()
+    /** Compose 의 시험 도구는 파일을 읽던 스레드에서 더한다. 앱에서는 늘 메인 스레드다. */
+    private val viewed = CopyOnWriteArrayList<String>()
 
     init {
         thread(isDaemon = true) {
@@ -166,6 +175,47 @@ class SentVideoTest {
         ShadowMediaMetadataRetriever.reset()
         assertEquals("영상을 읽지 못했습니다", assertThrows(AttachmentProblem::class.java) { upload() }.message)
         assertEquals("다시 보내지 않는다", 1, requests.size)
+    }
+
+    @Test
+    fun `몇 번째 장면인지 알리고, 그만두면 남은 장면을 뽑지도 보내지도 않는다`() {
+        giveScenes(42_000)
+        val told = CopyOnWriteArrayList<String>()
+        runBlocking { files().upload(picked) { told += it } }
+        assertEquals((1..24).map { "장면 $it/24" } + "올리는 중", told)
+
+        told.clear()
+        val failed = runBlocking {
+            runCatching {
+                coroutineScope {
+                    files().upload(picked) {
+                        told += it
+                        if (it == "장면 3/24") cancel()
+                    }
+                }
+            }.exceptionOrNull()
+        }
+        assertTrue("$failed", failed is CancellationException)
+        assertEquals(listOf("장면 1/24", "장면 2/24", "장면 3/24"), told)
+        assertEquals("앞의 것만 보냈다", 1, requests.size)
+    }
+
+    @Test
+    fun `올리는 중에 그만두면 서버와 이은 연결을 끊는다`() {
+        giveScenes(42_000)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { slow ->
+            slow.soTimeout = 20_000
+            val files = AttachmentFiles(compose.activity, RuntimeApiClient("http://127.0.0.1:${slow.localPort}", "fixture-token"))
+            runBlocking {
+                val upload = launch { files.upload(picked) }
+                withContext(Dispatchers.IO) { slow.accept() }.use { connection ->
+                    connection.soTimeout = 5_000
+                    upload.cancelAndJoin()
+                    val ended = runCatching { connection.getInputStream().readAllBytes() }.exceptionOrNull()
+                    assertTrue("답을 기다리며 이어져 있다", ended !is SocketTimeoutException)
+                }
+            }
+        }
     }
 
     @Test

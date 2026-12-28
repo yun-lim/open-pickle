@@ -1,6 +1,7 @@
 package com.openpickle.app.ui
 
 import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,16 @@ internal class ApprovalInView {
     var wanted by mutableStateOf<String?>(null)
     var shown: LazyListItemInfo? = null
 
+    /** 카드로 옮기기 전에 그려진 목록. 여기에 카드가 보여도 옮긴 뒤에 보이는지는 모른다. */
+    var before: LazyListLayoutInfo? = null
+        private set
+
+    /** [key] 카드로 옮긴다. [drawn] 은 지금 그려져 있는 목록이다. */
+    fun want(key: String, drawn: LazyListLayoutInfo) {
+        wanted = key
+        before = drawn
+    }
+
     /** 다른 글로 옮길 때 부른다. 보던 카드를 잊어, 같은 때 안내 줄이 떠서 카드가 가려져도 목록을 카드로 되돌리지 않는다. */
     fun leave() {
         wanted = null
@@ -70,7 +81,7 @@ internal suspend fun LazyListState.keepApprovalInView(view: ApprovalInView, inde
         view.wanted?.let { key ->
             val card = cards.firstOrNull { it.key == key }
             val index = indexOf(key)
-            if (index < 0 || (card != null && cardInView(card.offset, card.size, end))) {
+            if (index < 0 || (card != null && info !== view.before && cardInView(card.offset, card.size, end))) {
                 view.wanted = null
             } else {
                 val before = covered?.takeIf { it.key == key }
