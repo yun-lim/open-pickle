@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [tests, shots]
+        side: [tests, shots, before]
     name: ${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -18,23 +18,28 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0, persist-credentials: false}
+        with: {fetch-depth: 0}
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           cmdline-tools-version: '11076708'
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - if: matrix.side == 'before'
+        working-directory: .
+        run: git fetch -q origin main && rm -rf android/app/src && git checkout origin/main -- android/app/src/main && git checkout HEAD -- android/app/src/test/java/com/openpickle/app/ui/ShotBase.kt android/app/src/test/java/com/openpickle/app/ui/BeforeShots.kt
       - if: matrix.side == 'shots'
+        run: rm app/src/test/java/com/openpickle/app/ui/BeforeShots.kt
+      - if: matrix.side != 'tests'
         run: sed -i 's/^    testImplementation(libs.robolectric)$/&\n    debugImplementation(platform(libs.androidx.compose.bom))\n    debugImplementation("androidx.compose.ui:ui-test-manifest")/; s/^        unitTests.all { test ->$/&\n            test.maxHeapSize = "3g"\n            test.testLogging { showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }/' app/build.gradle.kts && git diff
       - run: for i in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:robolectricAndroid && break; sleep 60; done
       - if: matrix.side == 'tests'
-        run: rm app/src/test/java/com/openpickle/app/ui/LoginShots.kt && bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+        run: (cd app/src/test/java/com/openpickle/app/ui && rm ShotBase.kt LoginShots.kt BeforeShots.kt) && bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
       - if: matrix.side == 'tests' && always()
         run: python3 -c "import glob,xml.etree.ElementTree as E;r=[E.parse(f).getroot() for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml')];print('####',{k:sum(int(x.get(k)) for x in r) for k in ('tests','failures','errors','skipped')});[print('#### FAILED',c.get('classname'),c.get('name'),(c.find('failure').get('message') or '')[:400]) for x in r for c in x.iter('testcase') if c.find('failure') is not None]"
-      - if: matrix.side == 'shots'
-        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*LoginShots*'
+      - if: matrix.side != 'tests'
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*Shots*'
         env: {SHOT_DIR: /tmp/shots}
       - uses: actions/upload-artifact@v4
-        if: matrix.side == 'shots' && always()
+        if: matrix.side != 'tests' && always()
         with: {name: 'shots-${{ matrix.side }}', path: /tmp/shots}
