@@ -1,0 +1,37 @@
+name: Review 261 (scratch)
+on:
+  push:
+    branches: [capy/review261-scratch]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [pr, base]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - shell: bash {0}
+        run: |
+          T=android/app/src/test/java/com/openpickle/app/ui; M=android/app/src/main/java/com/openpickle/app/ui/BrowserHandover.kt
+          cp r261/ReviewHandoverTest.kt $T/
+          [ ${{ matrix.how }} = base ] && git show origin/main:$M > $M
+          cd android
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "*ReviewHandoverTest" > run.log 2>&1; echo "#### ${{ matrix.how }} run exit $?"
+          grep -E "^e: " run.log | head -8
+          python3 - <<'E2'
+          import glob, xml.etree.ElementTree as E
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              t = E.parse(f)
+              for o in t.iter("system-out"):
+                  for l in (o.text or "").splitlines():
+                      if l.startswith("####"): print(l)
+              for c in t.iter("testcase"):
+                  for x in c.findall("failure"): print("#### FAILED", c.get("name"), "|", (x.get("message") or "")[:500].replace("\n", " "))
+          E2
