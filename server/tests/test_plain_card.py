@@ -603,3 +603,28 @@ def test_the_card_is_stored_with_the_approval(deepseek, google):  # noqa: F811
     decide(client, approval["id"], "approve")
     wait_for_task(client, task["id"], "completed")
     assert str(google.letter()["Subject"]) == "회의"
+
+
+def test_the_practice_card_says_nothing_changes(make_client):
+    client = make_client()
+    task = wait_for_task(client, chat(client, "!demo-approval 메일 보내기")["task_id"], "waiting_approval")
+    card = client.get(f"/api/v1/approvals/{task['approval_id']}").json()["card"]
+    assert (card["title"], card["effects"]) == ("승인 연습", ["연습이라 실제로 바뀌는 것 없음"])
+    assert [line["text"] for line in card["lines"]] == ["메일 보내기"]
+
+
+def test_what_is_done_is_compared_with_the_stored_card(deepseek, google):  # noqa: F811
+    """끝나는 시각은 요약에는 없고 카드의 줄에만 있다."""
+    event = google.add("치과", "2027-01-20T10:00:00+09:00", "2027-01-20T11:00:00+09:00")
+    change = {"event_id": event, "title": "치과", "start": "2027-01-21T10:00", "weekday": "목"}
+    client, _ = deepseek(
+        [tool_reply("calendar_update_event", json.dumps(change)), text_reply("옮겼습니다")], **GOOGLE
+    )
+    use_fake_google(client, google)
+    open_link(client, google)
+    task = wait_for_task(client, chat(client, "치과 하루 미뤄 줘")["task_id"], "waiting_approval")
+    google.events[ACCOUNT][event]["end"] = {"dateTime": "2027-01-20T13:00:00+09:00"}
+    decide(client, task["approval_id"], "approve")
+    failed = wait_for_task(client, task["id"], "failed")
+    assert "승인을 기다리는 동안 일정이 바뀌어 하지 않았습니다" in failed["error"]
+    assert google.events[ACCOUNT][event]["start"]["dateTime"].startswith("2027-01-20")
