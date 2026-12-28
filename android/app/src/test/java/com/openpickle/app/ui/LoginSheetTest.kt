@@ -144,7 +144,8 @@ class LoginSheetTest {
 
     @Test
     fun `사이트가 빈 카드에는 사이트도 적어 저장만 한다`() {
-        val logins = open(login.copy(site = null, host = null, action = null))
+        val note = "Google로 계속하기는 막힙니다. 그 사이트의 아이디와 비밀번호를 적어 주세요."
+        val logins = open(login.copy(site = null, host = null, action = null, note = note))
         reply = """{"id":"lgn_1","site":"github.com","host":null,"status":"saved","log_in":false,"expires_at":"$expires"}"""
         compose.onAllNodesWithText("저장하지 않고 직접 로그인").assertCountEquals(0)
         compose.onNodeWithText("Google로 계속하기는 막힙니다. 그 사이트의 아이디와 비밀번호를 적어 주세요.").assertExists()
