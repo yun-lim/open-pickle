@@ -122,11 +122,11 @@ def _agreed(calls: list[str]) -> list[str]:
 
 
 def test_the_terms_of_the_video_model_are_shown_and_agreed_once(setup, tmp_path):
-    shown = setup()[0].stdout
+    shown = setup("--video")[0].stdout
     for part in ("사용 약관에 동의한다", "bedrock/third-party-models", "5초 540p 하나가 $3.75"):
         assert part in shown
-    setup("--apply", *EMAIL)
-    done, calls = setup("--apply", *EMAIL)
+    setup("--apply", *EMAIL, "--video")
+    done, calls = setup("--apply", *EMAIL, "--video")
     assert done.returncode == 0
     (call,) = _agreed(calls)
     assert call.endswith("--model-id luma.ray-v2:0 --offer-token offer-1")
@@ -156,9 +156,12 @@ def test_the_terms_of_the_video_model_are_shown_and_agreed_once(setup, tmp_path)
     assert Settings(_env_file=tmp_path / ".env").can_make_videos
 
 
-def test_pictures_can_be_set_up_without_videos(setup, tmp_path):
-    done, calls = setup("--apply", *EMAIL, "--no-video")
-    assert done.returncode == 0 and "약관에 동의한다" not in done.stdout
+@pytest.mark.parametrize("again", [(), ("--new-key",), ("--budget", "30")])
+def test_videos_are_set_up_only_when_asked(setup, tmp_path, again):
+    setup("--apply", *EMAIL)
+    done, calls = setup("--apply", *EMAIL, *again)
+    assert done.returncode == 0, done.stderr
+    assert "약관에 동의한다" not in done.stdout and "쓰려면 --video" in done.stdout
     assert not any("bedrock" in call for call in calls)
     settings = Settings(_env_file=tmp_path / ".env")
     assert settings.can_make_images and not settings.can_make_videos
@@ -168,8 +171,8 @@ def test_pictures_can_be_set_up_without_videos(setup, tmp_path):
     ("agreed", "reason"), [("", "약관에 동의하지 못했습니다"), ("PENDING", "아직 열리지 않았습니다")]
 )
 def test_a_video_model_that_does_not_open_stops_before_the_gpu(setup, agreed, reason):
-    done, calls = setup("--apply", *EMAIL, agreed=agreed)
-    assert done.returncode == 1 and reason in done.stderr and "--no-video" in done.stderr
+    done, calls = setup("--apply", *EMAIL, "--video", agreed=agreed)
+    assert done.returncode == 1 and reason in done.stderr and "--video 를 빼세요" in done.stderr
     assert _made(calls) == 0
 
 

@@ -47,8 +47,12 @@ BEDROCK = "bedrock-runtime"
 LAST = {"video": "", "arn": ""}
 
 
+def refusal(status, code):
+    return httpx.Response(status, headers={"x-amzn-errortype": code})
+
+
 class FakeBedrock(FakeAws):
-    """맡긴 영상은 finish_video 를 부를 때까지 나오지 않는다. 같은 token 은 한 번만 만든다."""
+    """맡긴 영상은 finish_video 를 부를 때까지 나오지 않는다. 한 번에 하나만 만들고, 같은 token 은 한 번만 받는다."""
 
     def __init__(self):
         super().__init__()
@@ -56,6 +60,9 @@ class FakeBedrock(FakeAws):
         self.status = {}
         # 받기는 했는데 답이 끊긴 횟수
         self.lose = 0
+        # 만드는 중에 다른 영상을 맡기면 할 답과, 이미 받은 token 을 다시 보내면 할 답
+        self.full = refusal(429, "ThrottlingException")
+        self.again = None
 
     def __call__(self, request):
         if not request.url.host.startswith(BEDROCK):
@@ -68,6 +75,11 @@ class FakeBedrock(FakeAws):
         if request.method == "POST":
             assert request.url.path == "/async-invoke"
             body = json.loads(request.content)
+            if body["clientRequestToken"] in self.orders:
+                if self.again is not None:
+                    return self.again
+            elif "InProgress" in self.status.values():
+                return self.full
             arn = f"arn:aws:bedrock:us-west-2:123456789012:async-invoke/{len(self.orders) + 1}"
             arn = self.orders.setdefault(body["clientRequestToken"], (arn, body))[0]
             self.status.setdefault(arn, "InProgress")
@@ -192,7 +204,9 @@ def test_a_video_is_approved_made_behind_the_chat_and_joins_it(studio, caplog):
     caplog.set_level("DEBUG")
     client, sent, fake = studio()
     approval = card(client, sent)
-    assert approval["summary"] == "영상 만들기 · 빵집 소개 · 5초 540p · 약 $3.75"
+    # 접힌 알림에서 잘려도 금액은 보인다.
+    assert approval["summary"] == "약 $3.75 · 영상 만들기 · 빵집 소개 · 5초 540p"
+    assert wait_for_outbox(client, 1)[-1]["body"].startswith("약 $3.75 · ")
     assert approval["risk"] == "high" and approval["arguments"] == ORDER
     # 승인하기 전에는 아무것도 나가지 않고 돈도 세지 않는다.
     assert not fake.headers and not video_log(client)
@@ -233,7 +247,7 @@ def test_a_video_is_approved_made_behind_the_chat_and_joins_it(studio, caplog):
 
     # 다음 영상도 다시 묻고, 거절하면 만들지 않고 나머지 답은 한다.
     approval = card(client, sent, seconds=9, quality="720p", ratio="9:16")
-    assert "9초 720p · 약 $13.50" in approval["summary"]
+    assert approval["summary"] == "약 $13.50 · 영상 만들기 · 빵집 소개 · 9초 720p"
     reject(client, approval)
     assert len(fake.orders) == 1 and len(jobs(client)) == 1
 
@@ -242,7 +256,8 @@ def test_a_picture_can_be_the_first_frame(studio):
     client, sent, fake = studio()
     photo = attach(client, "가게.jpg", jpeg((1000, 700), color="blue"))
     approval = card(client, sent, photo, file_id=photo, ratio="4:3")
-    assert approval["summary"].endswith("약 $3.75 · 사진 1장을 AWS 로 보냄")
+    assert approval["summary"].startswith("약 $3.75 · ")
+    assert approval["summary"].endswith(" · AWS 로 보낼 사진: 가게.jpg")
     decide(client, approval["id"], "approve")
     wait_for_video(fake)
     ((_, body),) = fake.orders.values()
@@ -314,7 +329,7 @@ def test_the_limits_are_kept_before_asking(studio, limits, again, reason):
     # 지난달에 만든 것은 세지 않는다.
     this_month = datetime.now(DISPLAY_ZONE).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     date_log(client, this_month - timedelta(seconds=1))
-    assert card(client, sent, **again)["summary"].startswith("영상 만들기")
+    assert "영상 만들기" in card(client, sent, **again)["summary"]
 
 
 def test_cards_waiting_together_do_not_pass_the_limit(studio):
@@ -331,11 +346,11 @@ def test_cards_waiting_together_do_not_pass_the_limit(studio):
 @pytest.mark.parametrize(
     ("answer", "reason"),
     [
-        (httpx.Response(403, headers={"x-amzn-errortype": "AccessDeniedException"}), "권한이 없습니다"),
-        (
-            httpx.Response(400, headers={"x-amzn-errortype": "ValidationException:http://x"}),
-            "영상 모델이 부탁을 받지 않았습니다",
-        ),
+        (refusal(403, "AccessDeniedException"), "권한이 없습니다"),
+        (refusal(400, "ValidationException:http://x"), "영상 모델이 부탁을 받지 않았습니다"),
+        # 다른 데서 맡긴 영상을 만드는 중이면 여기서는 알 수 없다.
+        (refusal(429, "ThrottlingException"), "이번 영상은 맡기지 않아 돈이 들지 않았습니다"),
+        (refusal(400, "ServiceQuotaExceededException"), "몇 분 뒤 다시 부탁해 주세요"),
     ],
 )
 def test_a_video_aws_did_not_take_costs_nothing(studio, answer, reason):
@@ -349,6 +364,40 @@ def test_a_video_aws_did_not_take_costs_nothing(studio, answer, reason):
     fake.refuse.clear()
     order(client, sent)
     assert "오늘 1/3개" in told(sent) or "오늘 1/1개" in told(sent)
+
+
+def test_one_video_is_made_at_a_time(studio):
+    client, sent, fake = studio()
+    waiting = card(client, sent)
+    order(client, sent)
+    wait_for_video(fake)
+    # 묻지 않고 거절하고, 먼저 떠 있던 카드를 승인해도 맡기지 않는다.
+    assert "지금 다른 영상을 만드는 중입니다" in refused(client, sent)
+    assert client.get("/api/v1/approvals").json()["items"][0]["id"] == waiting["id"]
+    decide(client, waiting["id"], "approve")
+    error = wait_for_task(client, waiting["task_id"], "failed")["error"]
+    assert "지금 다른 영상을 만드는 중입니다" in error
+    assert len(fake.orders) == len(jobs(client)) == 1 and video_log(client).count("video.sent") == 1
+
+    fake.finish_video()
+    wait_for_job(client, "completed")
+    order(client, sent)
+    assert "오늘 2/3개, 이번 달 $7.50" in told(sent)
+    wait_for_video(fake, 2)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_aws_goes_on_with_a_canceled_video(studio, again):
+    client, sent, fake = studio()
+    order(client, sent)
+    wait_for_log(client, "video.started")
+    cancel_last(client)
+    if again:
+        restart(client)
+    assert "취소한 영상도 끝까지 만듭니다" in refused(client, sent)
+    fake.finish_video()
+    order(client, sent)
+    wait_for_video(fake, 2)
 
 
 def test_a_lost_answer_does_not_make_the_video_twice(studio):
@@ -371,9 +420,30 @@ def test_a_video_that_may_have_been_ordered_is_counted(studio):
 
 
 @pytest.mark.parametrize(
+    "again",
+    [
+        refusal(400, "ConflictException"),
+        refusal(400, "ServiceQuotaExceededException"),
+        refusal(403, "AccessDeniedException"),
+        refusal(429, "ThrottlingException"),
+    ],
+)
+def test_a_video_aws_took_is_counted_though_it_refuses_the_second_try(studio, again):
+    client, sent, fake = studio(video_daily_count=1)
+    fake.lose, fake.again = 1, again
+    order(client, sent)
+    (job,) = wait_for_job(client, "failed")
+    assert "돈이 나갔을 수 있어" in job["error"] and "부탁해" not in job["error"]
+    wait_until_idle(client)
+    assert video_log(client) == ["video.sent"] and len(fake.orders) == 1
+    fake.finish_video()
+    assert "1개를 모두 맡겼습니다" in refused(client, sent)
+
+
+@pytest.mark.parametrize(
     ("status", "data", "reason"),
     [
-        ("Failed", MP4, "이 영상을 만들지 못했습니다"),
+        ("Failed", MP4, "이 영상을 만들지 못했습니다. 값이 들었을 수 있어"),
         ("Completed", b"<html>", "MP4 영상이 아닙니다"),
         ("Completed", bytes(MAX_VIDEO_BYTES + 1), "너무 커서"),
     ],
@@ -388,6 +458,62 @@ def test_a_failed_video_is_told_with_its_reason(studio, status, data, reason):
     message = last_message(client)
     assert message["text"].startswith("'빵집 소개' 영상을 만들지 못했습니다.\n\n")
     assert not message["attachments"]
+
+
+def receive(client, sent, job_id):
+    """다시 받아 달라고 해서 모델이 받은 툴 결과."""
+    call = tool_reply("receive_video", json.dumps({"job_id": job_id}))
+    client.app.state.runtime.router = replay(client, [call, text_reply("네")], sent)
+    ask(client, "다시 받아 줘")
+    return told(sent)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [refusal(403, "AccessDeniedException"), httpx.Response(200, json={"state": "Completed"})],
+)
+def test_a_video_that_was_paid_for_can_be_received_again(studio, answer):
+    client, sent, fake = studio(video_daily_count=1)
+    fake.refuse[BEDROCK, "GET"] = answer
+    order(client, sent)
+    (job,) = wait_for_job(client, "failed")
+    assert "값은 이미 들었고" in job["error"] and "3일" in job["error"]
+    wait_until_idle(client)
+    told_user = messages(client, MAIN_CONVERSATION_ID)
+    assert sum('"다시 받아 줘" 라고 하면' in text for text in told_user) == 1
+
+    fake.refuse.clear()
+    assert "돈은 더 들지 않습니다" in receive(client, sent, job["id"])
+    fake.finish_video()
+    (done,) = wait_for_job(client, "completed")
+    assert done["id"] == job["id"] and done["error"] is None
+    (file,) = last_message(client)["attachments"]
+    assert file["name"] == "빵집 소개.mp4"
+    assert len(fake.orders) == 1 and video_log(client).count("video.sent") == 1
+    assert "이미 받아" in receive(client, sent, job["id"])
+
+
+def test_only_a_video_aws_still_has_can_be_received_again(studio):
+    client, sent, fake = studio()
+    fake.refuse[BEDROCK, "POST"] = refusal(403, "AccessDeniedException")
+    order(client, sent)
+    (job,) = wait_for_job(client, "failed")
+    for job_id in (job["id"], "task_none"):
+        assert "다시 받을 수 없습니다" in receive(client, sent, job_id)
+    fake.refuse.clear()
+    fake.refuse[BEDROCK, "GET"] = refusal(403, "AccessDeniedException")
+    order(client, sent)
+    wait_for_log(client, "video.started")
+    (_, job) = sorted(wait_for_job(client, "failed", 2), key=lambda job: job["created_at"])
+    date_log(client, datetime.now(UTC) - timedelta(days=3, seconds=1))
+    assert "3일이 지나지 않은" in receive(client, sent, job["id"])
+
+
+def test_a_video_is_not_received_twice_at_once(studio):
+    client, sent, fake = studio()
+    order(client, sent)
+    (job,) = wait_for_job(client, "running")
+    assert "아직 만들거나 받는 중" in receive(client, sent, job["id"])
 
 
 def test_a_video_that_never_comes_is_given_up(studio, monkeypatch):
@@ -437,7 +563,8 @@ def test_a_video_aws_had_not_taken_before_a_restart_is_told_and_counted(studio, 
     restart(client)
     wait_until_idle(client)
     lost = "맡기신 일을 끝내지 못했습니다: '빵집 소개' 영상"
-    assert sum(lost in text for text in messages(client, MAIN_CONVERSATION_ID)) == 1
+    (text,) = [text for text in messages(client, MAIN_CONVERSATION_ID) if lost in text]
+    assert "돈이 나갔을 수 있어" in text and "부탁해" not in text
     assert "1개를 모두 맡겼습니다" in refused(client, sent)
 
 
@@ -460,6 +587,44 @@ def test_an_answer_that_goes_on_after_a_restart_does_not_order_again(studio):
     wait_for_job(client, "completed")
 
 
+def test_an_answer_that_goes_on_after_a_restart_tells_about_the_money(studio, monkeypatch):
+    client, sent, fake = studio()
+    monkeypatch.setattr(videos, "POLL_SECONDS", 60)
+    fake.lose = 1
+    ran, _ = add_gate(client)
+    replies = [film(), tool_reply("slow"), text_reply("끝")]
+    client.app.state.runtime.router = replay(client, replies, sent)
+    task_id = send(client, "영상 만들고 찾아 줘").json()["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    decide(client, approval_id, "approve")
+    wait_until_running(ran)
+    wait_for_video(fake)
+    restart(client)
+    wait_for_task(client, task_id, "completed")
+    note = note_of(sent[-1])
+    assert "돈이 나갔을 수 있어" in note and "함께 멈췄고" not in note
+
+
+def test_a_video_is_received_after_videos_are_turned_off(studio):
+    client, _, fake = studio(video_daily_count=0)
+    runtime = client.app.state.runtime
+
+    async def left_over():
+        task = await runtime.store.create_task(
+            kind="background", conversation_id=MAIN_CONVERSATION_ID, title="'빵집 소개' 영상"
+        )
+        uri = f"s3://{BUCKET}/video/{task.id}"
+        arn = await runtime.videos.aws.start_video(task.id, videos.MODEL, {}, uri)
+        started = {"arn": arn, "title": "빵집 소개"}
+        await runtime.store.add_audit("system", videos.STARTED, task.id, started)
+
+    client.portal.call(left_over)
+    restart(client)
+    fake.finish_video()
+    wait_for_job(client, "completed")
+    assert last_message(client)["attachments"][0]["name"] == "빵집 소개.mp4"
+
+
 def test_a_card_from_before_a_restart_still_makes_the_video(studio):
     client, sent, fake = studio()
     approval = card(client, sent)
@@ -474,7 +639,8 @@ def test_a_card_from_before_a_restart_still_makes_the_video(studio):
 def test_videos_can_be_turned_off_without_pictures(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("네")], **AWS, video_daily_count=0)
     ask(client, "안녕")
-    assert "create_image" in offered(sent[-1]) and "create_video" not in offered(sent[-1])
+    assert "create_image" in offered(sent[-1])
+    assert not {"create_video", "receive_video"} & offered(sent[-1])
     assert media.NO_VIDEO not in sent[-1]["messages"][0]["content"]
     ask(client, "빵집 영상 만들어 줘")
     assert media.NO_VIDEO in sent[-1]["messages"][0]["content"]

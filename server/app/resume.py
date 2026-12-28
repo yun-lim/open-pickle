@@ -17,6 +17,7 @@ from .agent import FILE_TOOLS, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
+from .videos import may_have_paid
 
 # 답을 만들기 시작할 때마다 남긴다. 없으면 TOOL_STARTED 를 남기지 않던 옛 서버가 하던 답이다.
 RUN_STARTED = "run.started"
@@ -45,6 +46,8 @@ class EarlierWork:
     files: tuple[s.FileInfo, ...] = ()
     # 맡긴 일이나 그림, 영상이 서버와 함께 멈췄는지
     lost_job: bool = False
+    # 받지 못한 영상의 돈이 나갔을 수 있는지
+    paid_video: bool = False
     # 웹페이지 같은 외부 글을 읽었는지
     read_untrusted: bool = False
     # 답을 만들기 시작한 횟수
@@ -107,6 +110,11 @@ class EarlierWork:
             lines.append(
                 "- 뒤에서 하던 일은 서버와 함께 멈췄고 결과가 오지 않는다. 하고 있다고 적지 말고, 멈췄으니 다시 "
                 "부탁해 달라고 적는다."
+            )
+        if self.paid_video:
+            lines.append(
+                "- 뒤에서 만들던 영상은 받지 못했다. 이미 맡겨져 돈이 나갔을 수 있어 이번 달에 쓴 돈으로 세었다고 적는다. "
+                "만들고 있다고 적거나 다시 부탁하라고 하지 않는다."
             )
         return "\n".join(lines)
 
@@ -194,7 +202,7 @@ async def earlier_work(
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
     files: list[s.FileInfo] = []
-    lost_job = False
+    lost_job = paid_video = False
     for outcome in list(outcomes):
         if outcome.name in FILE_TOOLS and outcome.ok:
             found = _FILE_ID.search(outcome.content)
@@ -207,7 +215,9 @@ async def earlier_work(
         if outcome.name in (START_JOB, *MEDIA_TOOLS) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None
-            lost_job = lost_job or job is None or job.status is s.TaskStatus.FAILED
+            if job is None or job.status is s.TaskStatus.FAILED:
+                paid = job is not None and await may_have_paid(store, job.id)
+                lost_job, paid_video = lost_job or not paid, paid_video or paid
     used = {o.name for o in outcomes if o.changed or (o.ok and _acts(tools, o.name))}
     kept = [
         # 하려던 것(target)은 적어 두지 않아 알 수 없다.
@@ -221,6 +231,7 @@ async def earlier_work(
         summaries={a.id: a.summary for a in approvals},
         files=tuple(files),
         lost_job=lost_job,
+        paid_video=paid_video,
         read_untrusted=any(tools.returns_untrusted(o.name) for o in outcomes if o.ok),
         runs=runs - 1,
         request=next((m for m in messages if m.role == "user"), None),

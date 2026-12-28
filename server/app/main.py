@@ -56,6 +56,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
+from inspect import isawaitable
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
@@ -204,7 +205,7 @@ from .tools.schedules import (
 )
 from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
-from .videos import VideoMaker
+from .videos import MAYBE_PAID, VideoMaker, may_have_paid
 
 logger = logging.getLogger("open_pickle")
 
@@ -438,11 +439,12 @@ def build_runtime(settings: Settings) -> Runtime:
             browser_reader.draw,
         )
         runtime.tools.register(runtime.images.tool())
-    if settings.can_make_videos:
+        # 영상을 꺼도 이미 돈을 낸 것은 받는다.
         runtime.videos = VideoMaker(
             settings, store, runtime.jobs, partial(_run_media, runtime), vault.redact
         )
-        runtime.tools.register(runtime.videos.tool())
+    if settings.can_make_videos:
+        runtime.tools.extend(runtime.videos.tools())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
         build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
@@ -784,14 +786,16 @@ async def _run_chat(
         await _record_tool(rt, task_id, conversation_id, outcome, in_chat=job is None)
 
     async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
+        summary = tool.title or tool.spec.description
+        if tool.describe is not None:
+            described = tool.describe(arguments)
+            summary = await described if isawaitable(described) else described
         approval, waiter = await _request_approval(
             rt,
             task_id=task_id,
             conversation_id=conversation_id,
             tool_name=tool.spec.name,
-            summary=tool.describe(arguments)
-            if tool.describe
-            else tool.title or tool.spec.description,
+            summary=summary,
             risk=risk,
             arguments=arguments,
         )
@@ -1922,6 +1926,8 @@ async def _stop_job(
         await rt.store.expire_approval(pending.id)
     if unknown is not None:
         error = str(OutcomeUnknown(rt.tools.title(unknown.tool_name)))
+    elif await may_have_paid(rt.store, task.id):
+        error = f"서버가 다시 시작돼 멈췄습니다. {MAYBE_PAID}"
     else:
         error = "서버가 다시 시작돼 멈췄습니다. 저절로 다시 하지 않으니 필요하면 다시 부탁해 주세요"
     await _fail_job(rt, task.id, task.title or "", error)

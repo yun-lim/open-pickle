@@ -16,7 +16,7 @@ usage() {
   --keep-warm <분>     마지막 그림 뒤에 그림 서버를 켜 두는 시간 (기본 15)
   --model <이름>       Hugging Face 의 모델 (기본 black-forest-labs/FLUX.2-klein-4B)
   --instance <종류>    GPU 종류 (기본 ml.g6.xlarge)
-  --no-video           영상을 빼고 그림만 준비한다. 영상 모델의 약관에 동의하지 않는다
+  --video              영상도 준비하고, 영상 모델(Luma Ray2)의 사용 약관에 동의한다. 적지 않으면 그림만 준비한다
   --new-key            서버가 쓰는 열쇠를 새로 만들고 전의 것을 지운다
   --seal <인증서>      .env 를 만들지 않고, 그 인증서의 열쇠로만 풀 수 있게 잠가 화면에 찍는다 (README)
 TEXT
@@ -27,7 +27,7 @@ die() {
   exit 1
 }
 
-apply='' delete='' new_key='' no_video='' email='' seal=''
+apply='' delete='' new_key='' with_video='' email='' seal=''
 budget=50
 keep_warm=15
 model=black-forest-labs/FLUX.2-klein-4B
@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
     --apply) apply=1 ;;
     --delete) delete=1 ;;
     --new-key) new_key=1 ;;
-    --no-video) no_video=1 ;;
+    --video) with_video=1 ;;
     --help) usage; exit ;;
     --email | --budget | --keep-warm | --model | --instance | --seal)
       [ $# -ge 2 ] || die "$1 의 값이 없습니다"
@@ -100,7 +100,7 @@ show_cost() {
     printf "  서버의 하루 상한(기본 120분)을 날마다 다 쓰면 하루 $%.2f, 30일 $%.2f 입니다\n", price * 2, price * 60
   }'
   echo "  이 스크립트도 그림 서버를 처음 만들 때 한 번 켭니다"
-  [ -n "$no_video" ] || echo "  영상은 만들 때만 1초에 \$0.75(540p)나 \$1.50(720p)입니다. 5초 540p 하나가 \$3.75 이고, 서버는 기본으로 한 달 \$40 까지만 씁니다"
+  [ -z "$with_video" ] || echo "  영상은 만들 때만 1초에 \$0.75(540p)나 \$1.50(720p)입니다. 5초 540p 하나가 \$3.75 이고, 서버는 기본으로 한 달 \$40 까지만 씁니다"
   echo "  S3, 로그, 알람 두 개는 모두 더해 한 달에 1달러가 안 됩니다"
 }
 
@@ -130,9 +130,9 @@ show_quota() {
 }
 
 show_plan() {
-  local key_goes="$PWD/.env 에 적는다" video='만들지 않는다 (--no-video)'
+  local key_goes="$PWD/.env 에 적는다" video='준비하지 않는다. 쓰려면 --video 를 붙인다'
   [ -z "$seal" ] || key_goes="$seal 로 잠가 화면에 찍는다"
-  [ -n "$no_video" ] || video="Bedrock 의 Luma Ray2. 이 계정으로 사용 약관에 동의한다: https://aws.amazon.com/legal/bedrock/third-party-models/"
+  [ -z "$with_video" ] || video="Bedrock 의 Luma Ray2. 이 계정으로 사용 약관에 동의한다: https://aws.amazon.com/legal/bedrock/third-party-models/"
   cat <<TEXT
 만들 것 ($AWS_REGION)
   S3 버킷      open-pickle-media-<계정 번호>: 맡긴 사진과 만든 그림, 영상을 잠시 둔다. 모두 3~4일 뒤 지워진다. 그림은 서버가 받고 바로 지운다
@@ -193,9 +193,9 @@ make_budget() {
 
 # 다른 회사의 모델은 계정에서 한 번 약관에 동의해야 열린다. 서버의 IAM 사용자에게는 동의할 권한을 주지 않는다.
 open_video_model() {
-  [ -z "$no_video" ] || return 0
+  [ -n "$with_video" ] || return 0
   echo "영상 모델"
-  local offer left=12 instead="그림만 쓰려면 --no-video 를 붙이세요"
+  local offer left=12 instead="그림만 쓰려면 --video 를 빼세요"
   [ "$(video_access)" != AVAILABLE ] || return 0
   offer=$(names bedrock list-foundation-model-agreement-offers --model-id "$video_model" --query 'offers[0].offerToken') &&
     aws bedrock create-foundation-model-agreement --model-id "$video_model" --offer-token "$offer" >/dev/null ||
@@ -362,7 +362,7 @@ make_user() {
     aws iam wait user-exists --user-name "$user"
   fi
   # Bedrock 은 맡긴 사람의 권한으로 영상을 버킷에 적는다.
-  [ -n "$no_video" ] || video=",
+  [ -z "$with_video" ] || video=",
       {\"Effect\": \"Allow\", \"Action\": \"bedrock:InvokeModel\",
         \"Resource\": [\"arn:aws:bedrock:$AWS_REGION::foundation-model/$video_model\", \"arn:aws:bedrock:$AWS_REGION:$account:async-invoke/*\"]},
       {\"Effect\": \"Allow\", \"Action\": \"bedrock:GetAsyncInvoke\", \"Resource\": \"arn:aws:bedrock:$AWS_REGION:$account:async-invoke/*\"},
@@ -415,7 +415,7 @@ settings() {
   echo "OPEN_PICKLE_IMAGE_BUCKET=$bucket"
   echo "OPEN_PICKLE_IMAGE_MODEL=$model"
   echo "OPEN_PICKLE_IMAGE_KEEP_WARM_MINUTES=$keep_warm"
-  [ -z "$no_video" ] || echo "OPEN_PICKLE_VIDEO_DAILY_COUNT=0"
+  [ -n "$with_video" ] || echo "OPEN_PICKLE_VIDEO_DAILY_COUNT=0"
 }
 
 # ---- 지우기 ----

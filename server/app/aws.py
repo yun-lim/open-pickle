@@ -27,6 +27,7 @@ MAX_RESPONSE_BYTES = 30_000_000
 # 영상은 받지 못하면 이미 낸 몇 달러를 버리므로, 9초에 나올 만한 크기보다 넉넉하게 받는다.
 MAX_VIDEO_BYTES = 60_000_000
 NO_SERVER = "AWS 에 그림 서버나 저장소가 없습니다. deploy/aws 의 준비 스크립트를 확인해야 합니다"
+NO_ORDER = "AWS 에서 이 영상을 찾지 못했습니다"
 BAD_VIDEO = "영상 모델이 부탁을 받지 않았습니다. 설명이 너무 길거나 사진의 가로나 세로가 512px 보다 작을 수 있습니다"
 _ERROR_CODE = re.compile(r"<Code>(\w+)</Code>")
 
@@ -36,7 +37,11 @@ class AwsError(Exception):
 
 
 class AwsUnreachable(AwsError):
-    """연결이 끊겼거나 AWS 가 잠시 답하지 못한다. 다시 하면 될 수 있다."""
+    """연결이 끊겼거나 AWS 가 잠시 답하지 못한다. 다시 하면 될 수 있고, 보낸 요청은 받았을 수도 있다."""
+
+
+class AwsBusy(AwsUnreachable):
+    """한도에 걸려 AWS 가 요청을 받지 않았다. 다시 하면 될 수 있다."""
 
 
 def signed_headers(
@@ -89,8 +94,10 @@ def _error_code(response: httpx.Response) -> str:
 def _refused(response: httpx.Response, invalid: str = NO_SERVER) -> AwsError:
     """invalid 는 요청의 내용이 틀렸다고 할 때 보일 이유다."""
     status, code = response.status_code, _error_code(response)
-    if status == 429 or status >= 500 or "Throttl" in code:
-        return AwsUnreachable(f"AWS 가 잠시 답하지 못했습니다 ({status} {code})".replace(" )", ")"))
+    if status == 429 or status >= 500 or "Throttl" in code or "QuotaExceeded" in code:
+        busy = status < 500 or "Throttl" in code
+        why = f"AWS 가 잠시 답하지 못했습니다 ({status} {code})".replace(" )", ")")
+        return AwsBusy(why) if busy else AwsUnreachable(why)
     if status in (401, 403):
         why = "AWS 열쇠가 맞지 않거나 권한이 없습니다. 서버의 AWS 설정을 확인해야 합니다"
     elif "ValidationException" in code or "ValidationError" in code or status == 404:
@@ -227,7 +234,9 @@ class Aws:
 
     # --- Bedrock ---
 
-    async def _bedrock(self, method: str, path: str, body: bytes = b"") -> dict[str, Any]:
+    async def _bedrock(
+        self, method: str, path: str, invalid: str, body: bytes = b""
+    ) -> dict[str, Any]:
         response = await self._send(
             method,
             "bedrock",
@@ -237,7 +246,7 @@ class Aws:
             body,
         )
         if response.status_code != 200:
-            raise _refused(response, BAD_VIDEO)
+            raise _refused(response, invalid)
         return response.json()
 
     async def start_video(self, token: str, model: str, order: dict[str, Any], uri: str) -> str:
@@ -248,10 +257,10 @@ class Aws:
             "modelInput": order,
             "outputDataConfig": {"s3OutputDataConfig": {"s3Uri": uri}},
         }
-        answer = await self._bedrock("POST", "/async-invoke", json.dumps(body).encode())
+        answer = await self._bedrock("POST", "/async-invoke", BAD_VIDEO, json.dumps(body).encode())
         return answer["invocationArn"]
 
     async def video_status(self, arn: str) -> tuple[str, str]:
         """InProgress, Completed, Failed 가운데 하나와, 영상이 놓이는 S3 의 폴더."""
-        answer = await self._bedrock("GET", f"/async-invoke/{quote(arn, safe='')}")
+        answer = await self._bedrock("GET", f"/async-invoke/{quote(arn, safe='')}", NO_ORDER)
         return answer["status"], answer["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"]

@@ -1,15 +1,17 @@
 """영상 만들기: Bedrock 의 Luma Ray2 에 맡기고, 다 되면 부탁한 대화에 붙인다.
 
 한 번에 몇 달러가 들어 부를 때마다 승인을 받고, 하루 개수와 한 달 금액을 넘는 부탁은 묻기 전에 거절한다. 돈은
-맡길 때 나가므로, 서버가 다시 시작해도 맡긴 영상은 이어서 받는다.
+맡길 때 나가므로, 서버가 다시 시작해도 맡긴 영상은 이어서 받고, 받지 못했으면 그 사실을 알리고 다시 받게 한다.
+맡겼는지 모를 때는 쓴 돈으로 센다.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import io
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+import logging
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
@@ -18,17 +20,19 @@ from typing import Any
 from PIL import Image
 
 from . import schemas as s
-from .agent import CREATE_VIDEO
-from .aws import MAX_VIDEO_BYTES, Aws, AwsError, AwsUnreachable
+from .agent import CREATE_VIDEO, RECEIVE_VIDEO
+from .aws import MAX_VIDEO_BYTES, Aws, AwsBusy, AwsError, AwsUnreachable
 from .config import Settings
 from .events import utcnow
 from .files import FileRejected, video_file
-from .jobs import BackgroundJobs, Job, job_origin
+from .jobs import FINISHED, BackgroundJobs, Job, job_origin
 from .media import ONLY_IN_CHAT, Made, MediaFailed, photo_of, text_in, title_in
 from .router import ToolSpec
-from .store import Store, new_id
+from .store import Store
 from .tools.memory import DISPLAY_ZONE
 from .tools.registry import Tool, ToolError
+
+logger = logging.getLogger(__name__)
 
 MODEL = "luma.ray-v2:0"
 # 1초에 드는 달러 (us-west-2, 2026년 12월)
@@ -46,11 +50,27 @@ SEND_TRIES = 5
 DOWNLOAD_SECONDS = 180.0
 # S3 에 남는 동안은 서버가 다시 시작해도 받을 수 있다.
 KEPT = timedelta(days=3)
-# 감사 로그에 남기는, 영상 하나를 맡기려 할 때와 AWS 가 받았을 때와 받지 않았을 때
+# 감사 로그에 맡긴 일의 id 로 남기는, 영상을 맡기려 할 때와 AWS 가 받았을 때와 받지 않았을 때
 SENT = "video.sent"
 STARTED = "video.started"
 REFUSED = "video.refused"
 IF_CANCELED = "이미 맡긴 영상의 값은 취소해도 든다고 짧게 함께 알리세요."
+ONE_AT_A_TIME = (
+    "지금 다른 영상을 만드는 중입니다. AWS 는 한 번에 하나만 만들고, 취소한 영상도 끝까지 만듭니다. 몇 분 뒤 끝나면 다시 "
+    "부탁해 주세요"
+)
+NOT_TAKEN = (
+    "AWS 가 지금은 영상을 받지 않습니다. 앞서 맡긴 영상을 아직 만드는 중일 수 있으니 몇 분 뒤 다시 부탁해 주세요. 이번 "
+    "영상은 맡기지 않아 돈이 들지 않았습니다"
+)
+MAYBE_PAID = (
+    "영상을 맡겼는지 알 수 없습니다. 맡겼으면 돈이 나갔을 수 있어 이번 달에 쓴 돈으로 세었습니다. 또 만들면 값이 한 번 더 들 "
+    "수 있습니다"
+)
+RECEIVE_AGAIN = (
+    f"값은 이미 들었고, 영상은 맡긴 때부터 {KEPT.days}일 동안 AWS 의 S3 에 있습니다. 그 안에 \"다시 받아 줘\" 라고 하면 "
+    "돈을 더 들이지 않고 다시 받아 봅니다"
+)
 
 
 @dataclass(frozen=True)
@@ -74,14 +94,6 @@ def _choice(arguments: dict[str, Any], name: str, choices: tuple[Any, ...], defa
     return value
 
 
-def _describe(arguments: dict[str, Any]) -> str:
-    """승인 카드의 제목. 얼마를 쓰는지 알고 승인하게 한다."""
-    order = _order(arguments)
-    price = f"{order.seconds}초 {order.quality} · 약 ${order.usd:.2f}"
-    sent = " · 사진 1장을 AWS 로 보냄" if order.photo else ""
-    return f"영상 만들기 · {order.title} · {price}{sent}"
-
-
 def _order(arguments: dict[str, Any]) -> Order:
     return Order(
         title=title_in(arguments),
@@ -91,6 +103,26 @@ def _order(arguments: dict[str, Any]) -> Order:
         ratio=_choice(arguments, "ratio", RATIOS, None),
         photo=arguments.get("file_id") or None,
     )
+
+
+@contextmanager
+def _telling(cost: str) -> Iterator[None]:
+    """돈이 나갔을 수 있는 뒤에 실패하면 무슨 까닭이든 그 사실을 함께 알린다."""
+    try:
+        yield
+    except MediaFailed:
+        raise
+    except (AwsError, FileRejected) as exc:
+        raise MediaFailed(f"{exc}. {cost}") from None
+    except Exception:
+        logger.exception("could not make a video")
+        raise MediaFailed(f"서버 내부 오류로 처리하지 못했습니다. {cost}") from None
+
+
+async def may_have_paid(store: Store, task_id: str) -> bool:
+    """AWS 에 보낸 영상인지. 받지 않았다고 AWS 가 답한 것만 뺀다."""
+    log = {action for action, _ in await store.task_log(task_id)}
+    return SENT in log and REFUSED not in log
 
 
 class VideoMaker:
@@ -108,37 +140,59 @@ class VideoMaker:
         self._run = run
         self._redact = redact
         self.aws = Aws(settings.aws_access_key_id, settings.aws_secret_access_key)
-        # 상한을 확인하고 적는 사이에 다른 부탁이 끼어들지 않게 한다.
-        self._counting = asyncio.Lock()
+        # 확인하고 맡기는 사이에 다른 부탁이 끼어들지 않게 한다.
+        self._starting = asyncio.Lock()
+        # 이 서버가 마지막으로 맡아 만드는 영상
+        self._making: asyncio.Task[None] | None = None
+
+    async def describe(self, arguments: dict[str, Any]) -> str:
+        """승인 카드의 제목. 얼마를 쓰고 무엇을 보내는지 알고 승인하게 하고, 잘려도 금액은 보이게 한다."""
+        order = _order(arguments)
+        parts = [f"약 ${order.usd:.2f}", "영상 만들기", order.title, f"{order.seconds}초 {order.quality}"]
+        if order.photo is not None:
+            parts.append(f"AWS 로 보낼 사진: {(await photo_of(self._store, order.photo)).name}")
+        return " · ".join(parts)
 
     async def check(self, arguments: dict[str, Any]) -> None:
         """승인을 묻기 전에 할 수 있는 부탁인지 본다."""
-        order = _order(arguments)
+        await self._check(_order(arguments))
+
+    async def _check(self, order: Order) -> tuple[int, float]:
+        """맡겨도 되면 오늘 맡긴 개수와 이번 달에 쓴 돈을 돌려준다."""
         if self._redact(order.title + order.prompt) != order.title + order.prompt:
             raise ToolError("볼트에 있는 값은 영상에 넣을 수 없습니다")
         if order.photo is not None:
             await self._first_frame(order.photo)
         self._jobs.check_room()
-        await self._check_limits(order)
+        used = await self._check_limits(order)
+        await self._check_free()
+        return used
+
+    async def _check_free(self) -> None:
+        """AWS 는 이 모델의 영상을 한 번에 하나만 만든다. 취소했거나 다시 켜기 전에 맡긴 것은 AWS 에 묻는다."""
+        making = self._making is not None and not self._making.done()
+        if not making:
+            since = utcnow() - LONGEST
+            for *_, detail, _ in (await self._store.list_audit_since(since, STARTED))[-1:]:
+                with suppress(AwsError):
+                    making = (await self.aws.video_status(detail["arn"]))[0] == "InProgress"
+        if making:
+            raise ToolError(ONE_AT_A_TIME)
 
     async def start(self, arguments: dict[str, Any]) -> str:
         if job_origin.get() is None:
             raise ToolError(ONLY_IN_CHAT)
-        await self.check(arguments)
         order = _order(arguments)
-        request = await self._request(order)
-        video_id = new_id("video")
-        async with self._counting:
-            count, spent = await self._check_limits(order)
-            await self._store.add_audit("system", SENT, video_id, {"usd": order.usd})
-        job = await self._jobs.begin(
-            f"'{order.title}' 영상",
-            lambda job: self._run(
-                job, CREATE_VIDEO, partial(self._make, job.id, video_id, order.title, request)
-            ),
-            doing="영상을 만드는 중",
-            if_canceled=IF_CANCELED,
-        )
+        async with self._starting:
+            count, spent = await self._check(order)
+            request = await self._request(order)
+            job = await self._jobs.begin(
+                f"'{order.title}' 영상",
+                lambda job: self._run(job, CREATE_VIDEO, partial(self._make, job.id, order, request)),
+                doing="영상을 만드는 중",
+                if_canceled=IF_CANCELED,
+            )
+            self._making = job.run
         return (
             f"영상을 맡겼습니다 (job_id: {job.id}). 보통 2~8분 걸리고 약 ${order.usd:.2f} 가 듭니다. 오늘 "
             f"{count + 1}/{self._settings.video_daily_count}개, 이번 달 ${spent + order.usd:.2f}/"
@@ -170,14 +224,14 @@ class VideoMaker:
         """하나 더 만들어도 되면 오늘 맡긴 개수와 이번 달에 쓴 돈을 돌려준다."""
         day = utcnow().astimezone(DISPLAY_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
         sent, refused = {}, set()
-        for action, video_id, detail, at in await self._store.list_audit_since(
+        for action, task_id, detail, at in await self._store.list_audit_since(
             day.replace(day=1), SENT, REFUSED
         ):
             if action == SENT:
-                sent[video_id] = (detail["usd"], at)
+                sent[task_id] = (detail["usd"], at)
             else:
-                refused.add(video_id)
-        paid = [value for video_id, value in sent.items() if video_id not in refused]
+                refused.add(task_id)
+        paid = [value for task_id, value in sent.items() if task_id not in refused]
         count = sum(at >= day for _, at in paid)
         spent = sum(usd for usd, _ in paid)
         if count >= self._settings.video_daily_count:
@@ -192,47 +246,46 @@ class VideoMaker:
             )
         return count, spent
 
-    async def _make(
-        self, task_id: str, video_id: str, title: str, request: dict[str, Any]
-    ) -> Made:
-        try:
-            arn = await self._send(video_id, request)
-        except AwsUnreachable:
-            raise MediaFailed(
-                "AWS 가 답하지 않아 영상을 맡겼는지 알 수 없습니다. 맡겨졌으면 돈이 나갔을 수 있으니 이번 달에 쓴 돈으로 "
-                "세었습니다. 잠시 뒤 다시 부탁해 주세요"
-            ) from None
-        except AwsError as exc:
-            await self._store.add_audit("system", REFUSED, video_id, {})
-            raise MediaFailed(str(exc)) from None
-        started = {"task_id": task_id, "arn": arn, "title": title}
-        await self._store.add_audit("system", STARTED, video_id, started)
-        return await self._receive(video_id, arn, title)
+    async def _make(self, task_id: str, order: Order, request: dict[str, Any]) -> Made:
+        await self._store.add_audit("system", SENT, task_id, {"usd": order.usd})
+        with _telling(MAYBE_PAID):
+            arn = await self._send(task_id, request)
+            started = {"arn": arn, "title": order.title}
+            await self._store.add_audit("system", STARTED, task_id, started)
+        return await self._receive(task_id, **started)
 
-    async def _send(self, video_id: str, request: dict[str, Any]) -> str:
-        uri = f"s3://{self._settings.image_bucket}/video/{video_id}"
+    async def _send(self, task_id: str, request: dict[str, Any]) -> str:
+        """맡긴 영상의 이름. AWS 는 같은 token 을 한 번만 받으므로, 답을 잃으면 다시 보내도 두 번 만들지 않는다."""
+        uri = f"s3://{self._settings.image_bucket}/video/{task_id}"
+        lost: AwsUnreachable | None = None
         for left in reversed(range(SEND_TRIES)):
             try:
-                return await self.aws.start_video(video_id, MODEL, request, uri)
-            except AwsUnreachable:
-                if not left:
-                    raise
-                await asyncio.sleep(POLL_SECONDS)
+                return await self.aws.start_video(task_id, MODEL, request, uri)
+            except AwsError as exc:
+                if isinstance(exc, AwsUnreachable) and not isinstance(exc, AwsBusy):
+                    lost = exc
+                if lost is None:
+                    await self._store.add_audit("system", REFUSED, task_id, {})
+                    raise MediaFailed(NOT_TAKEN if isinstance(exc, AwsBusy) else str(exc)) from None
+                if not left or not isinstance(exc, AwsUnreachable):
+                    # 다시 보낸 것은 받지 않았어도 답을 잃은 것은 받았을 수 있다.
+                    raise lost from None
+            await asyncio.sleep(POLL_SECONDS)
         raise AssertionError
 
-    async def _receive(self, video_id: str, arn: str, title: str) -> Made:
+    async def _receive(self, task_id: str, arn: str, title: str) -> Made:
         """영상이 나올 때까지 기다려 받는다. S3 의 사본은 저장하다 멈춰도 다시 받을 수 있게 두고, 3일 뒤 지워진다."""
         clock = asyncio.get_running_loop().time
         until = clock() + LONGEST.total_seconds()
         bucket = self._settings.image_bucket
-        try:
+        with _telling(RECEIVE_AGAIN):
             while clock() < until:
                 with suppress(AwsUnreachable):
                     status, folder = await self.aws.video_status(arn)
                     if status == "Failed":
                         raise MediaFailed(
-                            "영상 모델이 이 영상을 만들지 못했습니다. 설명이나 사진이 모델의 규칙에 걸렸을 수 있으니 바꿔서 "
-                            "다시 부탁해 주세요"
+                            "영상 모델이 이 영상을 만들지 못했습니다. 값이 들었을 수 있어 이번 달에 쓴 돈으로 세었습니다. 설명이나 "
+                            "사진이 모델의 규칙에 걸렸을 수 있으니 바꿔서 다시 부탁해 주세요"
                         )
                     if status == "Completed":
                         key = folder.removeprefix(f"s3://{bucket}/").strip("/") + "/output.mp4"
@@ -240,31 +293,58 @@ class VideoMaker:
                             bucket, key, seconds=DOWNLOAD_SECONDS, max_bytes=MAX_VIDEO_BYTES
                         )
                         if data is not None:
-                            file_id = video_id.replace("video", "file")
+                            file_id = task_id.replace("task", "file")
                             return Made(video_file(file_id, f"{title}.mp4", data))
                 await asyncio.sleep(POLL_SECONDS)
-        except (AwsError, FileRejected) as exc:
-            raise MediaFailed(str(exc)) from None
         raise MediaFailed(
-            f"{LONGEST.seconds // 60}분이 지나도 영상을 받지 못했습니다. AWS 의 S3 버킷에 3일 동안 남아 있을 수 있습니다"
+            f"{LONGEST.seconds // 60}분이 지나도 영상을 받지 못했습니다. {RECEIVE_AGAIN}"
+        )
+
+    async def _taken(self, task_id: str) -> dict[str, str] | None:
+        """AWS 가 받았고 S3 에서 아직 지워지지 않았을 영상이면 그 기록(STARTED)."""
+        log = await self._store.list_audit_since(utcnow() - KEPT, STARTED)
+        return next((detail for _, target, detail, _ in log if target == task_id), None)
+
+    def _go_on(self, task: s.Task, taken: dict[str, str]) -> None:
+        receive = partial(self._receive, task.id, **taken)
+        self._jobs.resume(
+            task,
+            lambda job: self._run(job, CREATE_VIDEO, receive),
+            doing="영상을 만드는 중",
+            if_canceled=IF_CANCELED,
         )
 
     async def resume(self, task: s.Task) -> bool:
         """서버가 다시 시작하기 전에 AWS 가 받은 영상이면 이어서 기다린다."""
-        for _, video_id, detail, _ in await self._store.list_audit_since(utcnow() - KEPT, STARTED):
-            if detail["task_id"] == task.id:
-                receive = partial(self._receive, video_id, detail["arn"], detail["title"])
-                self._jobs.resume(
-                    task,
-                    lambda job: self._run(job, CREATE_VIDEO, receive),
-                    doing="영상을 만드는 중",
-                    if_canceled=IF_CANCELED,
-                )
-                return True
-        return False
+        taken = await self._taken(task.id)
+        if taken is not None:
+            self._go_on(task, taken)
+        return taken is not None
 
-    def tool(self) -> Tool:
-        return Tool(
+    async def receive_again(self, arguments: dict[str, Any]) -> str:
+        """값은 냈지만 받지 못하고 끝난 영상을 다시 받는다. 새로 맡기지 않는다."""
+        job_id = text_in(arguments, "job_id", 100)
+        async with self._starting:
+            task = await self._store.get_task(job_id)
+            if task is not None and task.status not in FINISHED:
+                raise ToolError("아직 만들거나 받는 중입니다. 다 되면 대화에 올라옵니다")
+            if task is not None and task.status is s.TaskStatus.COMPLETED:
+                raise ToolError("이미 받아 대화에 올린 영상입니다")
+            taken = await self._taken(job_id)
+            if task is None or taken is None:
+                raise ToolError(
+                    f"다시 받을 수 없습니다. AWS 가 받은 지 {KEPT.days}일이 지나지 않은 영상만 됩니다. "
+                    "list_background_jobs 에서 job_id 를 확인하세요"
+                )
+            task = await self._store.update_task(job_id, status=s.TaskStatus.RUNNING, error=None)
+            self._go_on(task, taken)
+        return (
+            f"영상을 다시 받습니다 (job_id: {task.id}). 돈은 더 들지 않습니다. 다 받으면 영상이 이 대화에 올라오고 알림이 "
+            "갑니다. 벌써 받았다고 하지 마세요."
+        )
+
+    def tools(self) -> list[Tool]:
+        create = Tool(
             ToolSpec(
                 CREATE_VIDEO,
                 "짧은 영상을 만들거나, 붙인 사진이나 만든 그림을 움직이게 한다. 사용자가 영상을 만들어 달라고 할 때만 쓴다. "
@@ -309,5 +389,27 @@ class VideoMaker:
             title="영상 만들기 시작",
             optional=True,
             check=self.check,
-            describe=_describe,
+            describe=self.describe,
         )
+        receive = Tool(
+            ToolSpec(
+                RECEIVE_VIDEO,
+                "값은 냈지만 받지 못하고 끝난 영상을 AWS 에서 다시 받는다. 사용자가 다시 받아 달라고 할 때 쓴다. 새로 만들지 "
+                "않아 돈이 들지 않으므로 create_video 를 다시 부르지 않는다.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "job_id": {
+                            "type": "string",
+                            "description": "그 영상을 맡은 일의 id. list_background_jobs 에서 본다",
+                        }
+                    },
+                    "required": ["job_id"],
+                },
+            ),
+            s.RiskLevel.LOW,
+            self.receive_again,
+            title="영상 다시 받기",
+            changes=True,
+        )
+        return [create, receive]

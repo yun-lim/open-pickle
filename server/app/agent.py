@@ -94,7 +94,8 @@ CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
 CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
-MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO)
+RECEIVE_VIDEO = "receive_video"
+MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
 WRITE_ON_IMAGE = "write_on_image"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE)
