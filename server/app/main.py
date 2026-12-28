@@ -915,8 +915,11 @@ async def _run_chat(
         wait = limits.approval_ttl_seconds if job is None else limits.background_approval_ttl_seconds
         if cards_until is not None:
             wait = min(wait, max(int((cards_until - utcnow()).total_seconds()), 0))
+        # 카드는 만드는 순간 보인다. 그때 온 말이 이 카드를 알도록 먼저 적는다.
         if turn is not None:
             turn.asking = summary
+        if job is not None:
+            rt.jobs.step_aside(job)
         approval, waiter = await _request_approval(
             rt,
             task_id=task_id,
@@ -927,8 +930,6 @@ async def _run_chat(
             arguments=arguments,
             ttl_seconds=wait,
         )
-        if job is not None:
-            rt.jobs.step_aside(job)
         if turn is not None:
             turn.card = approval
             if turn.has_unheard or turn.awaited:
@@ -1705,7 +1706,9 @@ async def _request_approval(
     risk: s.RiskLevel,
     arguments: dict[str, Any],
     ttl_seconds: int,
+    made: Callable[[s.Approval, asyncio.Future[None]], None] | None = None,
 ) -> tuple[s.Approval, asyncio.Future[None]]:
+    """승인 카드를 만들고 알린다. made 는 카드가 생기자마자, 알리기 전에 부른다."""
     approval_id = new_id("apr")
     waiter = _register_waiter(rt, approval_id)
     try:
@@ -1722,6 +1725,8 @@ async def _request_approval(
     except BaseException:
         rt.approval_waiters.pop(approval_id, None)
         raise
+    if made is not None:
+        made(approval, waiter)
     task = await rt.store.get_task(task_id)
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     await rt.publish("approval.requested", {"approval": approval.model_dump(mode="json")})
@@ -2531,7 +2536,7 @@ async def _leave_card(
     await rt.store.add_audit(
         "system", CARD_LEFT, task.id, {"schedule_id": schedule.id, "run": run_id}
     )
-    approval, waiter = await _request_approval(
+    await _request_approval(
         rt,
         task_id=task.id,
         conversation_id=conversation_id,
@@ -2540,8 +2545,8 @@ async def _leave_card(
         risk=risk,
         arguments=arguments,
         ttl_seconds=rt.settings.background_approval_ttl_seconds,
+        made=partial(_keep_card, rt, task),
     )
-    _keep_card(rt, task, approval, waiter)
     return CARD_LEFT_NOTE
 
 
