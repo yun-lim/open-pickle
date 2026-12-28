@@ -92,6 +92,15 @@ STOPPED = (
     "'{name}' 을(를) 누르자 페이지가 사이트에 무언가를 보내려고 해서 멈췄습니다. 하려면 승인이 필요합니다. 화면이 바라던 대로 "
     "바뀌었으면 그대로 이어 가고, 아니면 같은 것을 다시 누르세요. 그때 사용자에게 승인을 묻습니다. 보내려던 것: {sent}"
 )
+NOT_RELOADED = (
+    "창의 크기가 바뀌자 이 화면이 스스로 새로 고치려 했습니다. 그러면 앞에서 보낸 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
+    "이 화면은 새로 고쳐지지 않은 옛것이라 '처리 중' 이라고 적혀 있어도 이미 끝났을 수 있습니다. 결과는 이 화면으로 말하지 말고 "
+    "그 사이트의 주문 내역 같은 곳에서 확인하세요. 같은 것을 다시 보내지 마세요"
+)
+NOT_RESENT = (
+    "앞이나 뒤로 가면 전에 보낸 주문이나 신청이 한 번 더 들어가므로 멈췄습니다. 지금 화면은 가기 전 그대로입니다. 결과는 그 사이트의 "
+    "주문 내역 같은 곳에서 확인하고, 같은 것을 다시 보내지 마세요"
+)
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
@@ -1063,6 +1072,11 @@ class BrowserSessions:
         if session.ended:
             result["login_ended"] = sorted(session.ended)
             session.ended = set()
+        if window.stale.get(page):
+            result["not_reloaded"] = NOT_RELOADED
+        if window.backs:
+            result["not_resent"] = NOT_RESENT
+            window.backs = 0
         if session.dialogs:
             result["dismissed_dialogs"] = session.dialogs
             session.dialogs = []
@@ -1310,6 +1324,8 @@ class BrowserSessions:
                 try:
                     # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
                     session.did(step, element)
+                    if approved:
+                        window.presses()
                     await self._prepare(step, element)
                     if step.action in ("click", "enter") and element.search and not (approved or is_link):
                         await element.handle.evaluate(SAME_WINDOW_JS)
@@ -1344,6 +1360,8 @@ class BrowserSessions:
                         "확인한 뒤 되어 있지 않을 때만 다시 하세요"
                     ) from None
             page = session.page
+            if approved:
+                window.presses()
             try:
                 if step.action == "click":
                     await element.handle.click(timeout=STEP_TIMEOUT_MS, no_wait_after=True)
