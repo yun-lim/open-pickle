@@ -1074,6 +1074,14 @@ async def test_directions_counts_the_arrival_for_the_model(times, expected):
     assert json.loads(result).get("arrival") == expected
 
 
+async def test_a_long_drive_is_not_advised_hours_too_early():
+    far = {**OSRM_OK, "routes": [{"distance": 390_000.0, "duration": 16_200.0, "legs": []}]}
+    _, tool = build_places_tools(client=make_places(FakeMaps(osrm=far)))
+    asked = {"origin": "파주 운정", "destination": "신촌 세브란스병원", "arrive_by": "2027-01-18T10:00"}
+    arrival = json.loads(await tool.handler(asked))["arrival"]
+    assert arrival.startswith("권하는 출발: 04:20 (막힐 때와 주차, 걷기를 어림해 1시간 10분 더함.")
+
+
 async def test_directions_transit_without_a_route_does_not_guess_the_arrival():
     fake = FakeMaps({**DEFAULT_NOMINATIM, "도동항": [DODONG_PORT]})
     _, tool = build_places_tools(client=make_places(fake))
