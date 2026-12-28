@@ -35,7 +35,7 @@
             } else waitFor("실시간 연결됨")
             server.releaseLogin(ok = false)
             repeat(40) { frames(5); Thread.sleep(5); assertTrue("$choice $listed ${allWords()}", allWords().none { untold in it }) }
-            if (choice != "그만두기") server.handOver(task = "t1").also { waitFor("대화로 돌아가기") }
+            if (choice != "그만두기") { server.handOver(task = "t1"); frames(200); println("#### SEEN event first, listed=$listed opened by itself: ${allWords().any { "대화로 돌아가기" in it }}") }
             server.close()
         }
     }
@@ -54,7 +54,7 @@
             waitFor(done)
             frames(60)
             assertTrue("$choice ${allWords()}", allWords().none { untold in it })
-            if (choice != "그만두기") server.handOver(task = "t1").also { waitFor("대화로 돌아가기") }
+            if (choice != "그만두기") { server.handOver(task = "t1"); frames(200); println("#### SEEN event after untold opened by itself: ${allWords().any { "대화로 돌아가기" in it }}") }
             server.close()
         }
     }

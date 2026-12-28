@@ -11,3 +11,7 @@ if how == "anytask": sub(M + "HandoverSession.kt", "else if (expected.value == t
 if how == "whilesending": sub(M + "LoginCards.kt", "logins.problem(login).takeIf { sending == null }", "logins.problem(login)")
 if how == "gone": sub(M + "LoginCards.kt", "if (!caller.isActive && waiting.any { it.id == login.id })", "if (!caller.isActive)")
 if how == "keep": sub(M + "LoginCards.kt", "        lost -= client.settings to login.id\n", "")
+if how == "base":
+    import subprocess
+    for f in ("android/app/src/main/java/com/openpickle/app/data/LoginClient.kt", M + "HandoverSession.kt", M + "LoginCards.kt"):
+        open(f, "wb").write(subprocess.check_output(["git", "show", "origin/main:" + f]))
