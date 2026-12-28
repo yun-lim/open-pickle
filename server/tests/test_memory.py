@@ -529,12 +529,11 @@ def test_asking_to_forget_is_told_from_asking_about_it():
     assert [x for x in STILL_KEEP if FORGET.search(x)] == []
 
 
-def test_the_request_to_forget_is_not_a_memory(deepseek):  # noqa: F811
-    client, sent = deepseek(
-        [save_call(content="사용자는 공황장애 약 이야기를 적어 두지 말라고 했다"), text_reply("네")]
-    )
-    finish(client, chat(client, "나 공황장애 약 먹어. 이건 적어 두지 마"))
-    assert contents(client) == [] and ASKED_TO_FORGET in str(sent[-1])
+def test_a_lasting_request_not_to_write_something_is_saved(deepseek):  # noqa: F811
+    fact = "사용자는 앞으로 일정 제목에 병원 이름은 적지 말라고 했다"
+    client, _ = deepseek([save_call(content=fact), text_reply("맞음"), text_reply("네")])
+    finish(client, chat(client, "앞으로 일정 제목에 병원 이름은 적지 마"))
+    assert contents(client) == [fact]
 
 
 ILLNESS = ("나 공황장애 약 먹는데 커피 마셔도 돼?", "사용자는 공황장애 약을 먹는다")

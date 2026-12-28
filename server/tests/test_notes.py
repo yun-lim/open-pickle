@@ -662,13 +662,12 @@ def test_what_was_said_next_is_shown_when_asking_about_a_fact(deepseek, verdict,
     assert asked == f"[말] {PILLS}\n[그 뒤에 한 말] 너만 알고 있어 줘\n[사실] {fact}"
 
 
-def test_the_request_to_forget_is_not_picked(deepseek):  # noqa: F811
-    asked = "이건 적어 두지 마"
-    fact = "사용자는 우울증 약을 먹는다는 말을 기억에 남기지 말라고 했다"
-    client, _ = deepseek([facts({"quote": asked, "fact": fact})])
-    say(client, (PILLS, "힘드시겠어요"), (asked, "네"))
+def test_a_lasting_request_not_to_write_something_is_picked(deepseek):  # noqa: F811
+    said, fact = "앞으로 일정 제목에 병원 이름은 적지 마", "사용자는 앞으로 일정 제목에 병원 이름은 적지 말라고 했다"
+    client, _ = deepseek([facts({"quote": said, "fact": fact})])
+    say(client, (said, "네"))
     tidy(client)
-    assert memories(client) == []
+    assert memories(client) == [fact]
 
 
 @pytest.mark.parametrize("asked", STILL_KEEP)

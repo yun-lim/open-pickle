@@ -658,8 +658,6 @@ def build_memory_tools(
         message = await store.get_message(message_id) if message_id else None
         if message is None:
             return
-        if FORGET.search(fact):
-            raise ToolError(ASKED_TO_FORGET)
         messages, _ = await store.list_messages(message.conversation_id, RECENT_SAID)
         before = [m.text for m in messages if m.role == "user" and m.id != message.id]
         said, earlier, prompt = message.text, "\n".join(before), TRUE_PROMPT

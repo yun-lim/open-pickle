@@ -349,8 +349,7 @@ class Notes:
         changed: dict[str, tuple[list[Dated], list[Dated], bool]] = {}
         # 한 기억을 두 번 바꾸는 말이 있으면 모델이 적은 순서가 아니라 말한 차례로 바꾼다.
         for number, fact, (said_at, source) in sorted(found, key=lambda item: item[2][0]):
-            # "공황장애 약 이야기를 남기지 말라고 했다"처럼 적으면 남기지 말라는 것이 그대로 남는다.
-            if FORGET.search(fact) or (only_once(fact, source) and not must_keep(fact, source)):
+            if only_once(fact, source) and not must_keep(fact, source):
                 continue
             old = memories[number - 1] if 0 < number <= len(memories) else None
             known = fact in stored or fact in [x for x, _ in added]
