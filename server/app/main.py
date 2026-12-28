@@ -1780,8 +1780,8 @@ async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
     await _notify(
         rt,
         kind="vault_login",
-        title="로그인이 필요해요",
-        body=f"{login.site} 의 아이디와 비밀번호를 적어 주세요",
+        title="로그인이 필요해요" if login.site else "로그인 저장",
+        body=f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요",
         payload={"login_id": login.id, **ids},
     )
 

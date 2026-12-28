@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from functools import cache
+from urllib.parse import urlsplit
 
 from publicsuffixlist import PublicSuffixList
 
@@ -43,6 +44,17 @@ def registrable(host: str) -> str | None:
         if host.endswith(f".{shared}"):
             return f"{host.removesuffix(f'.{shared}').rsplit('.', 1)[-1]}.{shared}"
     return _suffixes().privatesuffix(host)
+
+
+def typed_site(text: str) -> str | None:
+    """사용자가 적은 주소의 도메인. github.com 도 https://github.com/login 도 받고, 이메일은 사이트로 보지 않는다."""
+    text = text.strip().lower()
+    try:
+        address = urlsplit(text if "://" in text else f"https://{text}")
+        host = (address.hostname or "").encode("idna").decode()
+    except (ValueError, UnicodeError):
+        return None
+    return None if "@" in address.netloc else registrable(host)
 
 
 def caution(host: str, site: str, saved: Iterable[str]) -> str | None:
