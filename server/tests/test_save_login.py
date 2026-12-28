@@ -266,6 +266,27 @@ async def test_the_user_also_writes_the_site_when_none_was_talked_about(desk):
 
 
 @needs_chromium
+async def test_a_login_asked_on_two_pages_is_approved_again_for_the_second(desk, shop, monkeypatch):  # noqa: F811
+    """아이디를 넣고 다음으로 넘어가야 비밀번호 칸이 나오는 곳. 카드에 적지 않은 칸에는 다시 승인을 받아 넣는다."""
+    pages = {
+        "/": '<form action="/next" method="post"><input name="id" aria-label="아이디"><button>다음</button></form>',
+        "/next": '<form action="/login" method="post"><input name="pw" type="password" aria-label="비밀번호">'
+        "<button>로그인</button></form>",
+    }
+    monkeypatch.setattr(test_browser_session, "page_for", lambda method, path, form: pages.get(path, "<h1>환영합니다</h1>"))
+    await desk.call("browser_visit", url=shop[0])
+    fill = {"action": "fill_vault", "ref": desk.ref("아이디"), "name": "아이디", "field": "username"}
+    running, card = await desk.ask(steps=[fill, {"action": "click", "ref": desk.ref("다음"), "name": "다음"}])
+    assert card.action == "'아이디' 칸에 넣고 '다음' 을(를) 누릅니다"
+    await desk.logins.save(card.id, values(log_in=True))
+    desk.page = page = json.loads(await running)
+    item = {"item_id": page["item_id"], "item_label": page["item_label"], "field": "password"}
+    steps = [("fill_vault", "비밀번호", item), ("click", "로그인", {})]
+    assert await desk.risk(*steps) == RiskLevel.HIGH and "POST /login" not in shop[1]
+    assert "환영합니다" in (await desk.act(*steps))["text"]
+
+
+@needs_chromium
 async def test_saving_only_leaves_the_page_alone(desk, shop):  # noqa: F811
     url, seen = shop
     await desk.call("browser_visit", url=url)

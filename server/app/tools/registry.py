@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -127,6 +127,8 @@ class ToolOutcome:
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
+    # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
+    arguments: str = field(default="", repr=False)
 
 
 class ToolRegistry:
