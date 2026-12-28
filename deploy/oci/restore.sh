@@ -5,10 +5,6 @@
 set -euo pipefail
 umask 077
 
-ORIG_PWD="$PWD"
-SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
-cd -- "$SCRIPT_DIR"
-
 BACKUP_DIR="${BACKUP_DIR:-/root/open-pickle-backups}"
 DB_USER="${DB_USER:-openpickle}"
 DB_NAME="${DB_NAME:-openpickle}"
@@ -98,11 +94,6 @@ if [ -z "$file" ]; then
     echo "[restore] $BACKUP_DIR 에 .dump 파일이 없습니다." >&2
     exit 1
   fi
-else
-  case "$file" in
-    /*) ;;
-    *) file="$ORIG_PWD/$file" ;;
-  esac
 fi
 
 if [ ! -f "$file" ]; then
@@ -118,25 +109,37 @@ if [ "$(head -c 5 -- "$file")" != "PGDMP" ]; then
   exit 1
 fi
 
+# 저장소의 compose 파일과 .env 를 읽지 않으려고 컨테이너를 이름표로 찾는다. cron 이 root 로 돌리기 때문이다.
+container() { # $1=서비스
+  docker ps --all --quiet --filter label=com.docker.compose.project=open-pickle-prod \
+    --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False
+}
+pg="$(container postgres)"
+api="$(container api)"
+if [ -z "$pg" ] || [ -z "$api" ]; then
+  echo "[restore] postgres 나 api 컨테이너가 없습니다. install.sh 를 먼저 실행하세요." >&2
+  exit 1
+fi
+
 drop_db() {
   # IF EXISTS 의 NOTICE 를 숨기려고 client_min_messages 를 낮춘다. psql stdin 은 문장마다 따로 실행된다.
-  docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
+  docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 >/dev/null <<SQL
 SET client_min_messages TO warning;
 DROP DATABASE IF EXISTS "$1" WITH (FORCE);
 SQL
 }
 
 create_db() {
-  docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+  docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
     -c "CREATE DATABASE \"$1\";" >/dev/null
 }
 
 # DB 를 하나 더 만들 자리가 없으면 시작하지 않는다. Postgres 의 디스크가 가득 차면 서버까지 멈춘다.
 need_space() {
   local size free
-  size="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -At -v ON_ERROR_STOP=1 \
-    -c "SELECT pg_database_size('$DB_NAME') * 6 / 5" </dev/null)"
-  free="$(docker compose exec -T postgres df --output=avail -B1 /var/lib/postgresql/data </dev/null | tail -n 1)"
+  size="$(docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -At -v ON_ERROR_STOP=1 \
+    -c "SELECT pg_database_size('$DB_NAME') * 6 / 5" | grep -xE '[0-9]+')"
+  free="$(docker exec -i "$pg" df --output=avail -B1 /var/lib/postgresql/data | grep -xE ' *[0-9]+')"
   if [ "$free" -lt "$size" ]; then
     echo "[restore] 디스크가 모자랍니다: $((free / 1048576))MB 남음, $((size / 1048576))MB 필요" >&2
     exit 1
@@ -144,13 +147,14 @@ need_space() {
 }
 
 restore_into() { # $1=대상 DB, $2=.dump 파일
-  docker compose exec -T postgres pg_restore -U "$DB_USER" -d "$1" \
+  docker exec -i "$pg" pg_restore -U "$DB_USER" -d "$1" \
     --no-owner --no-privileges --exit-on-error <"$2"
 }
 
+# 숫자일 때만 받는다. bash 는 계산식에 든 글을 명령으로 실행할 수 있다.
 table_count() { # $1=DB, $2=테이블
-  docker compose exec -T postgres psql -U "$DB_USER" -d "$1" -X -q -At -v ON_ERROR_STOP=1 \
-    -c "SELECT count(*) FROM public.\"$2\";"
+  docker exec -i "$pg" psql -U "$DB_USER" -d "$1" -X -q -At -v ON_ERROR_STOP=1 \
+    -c "SELECT count(*) FROM public.\"$2\";" | grep -xE '[0-9]+'
 }
 
 cleanup_verify() {
@@ -216,7 +220,7 @@ swap_done=0
 cleanup_apply() {
   local rc=$?
   if [ "$renamed_old" -eq 1 ] && [ "$swap_done" -ne 1 ]; then
-    if docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+    if docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
       -c "ALTER DATABASE \"$old_db\" RENAME TO \"$DB_NAME\";" >/dev/null 2>&1; then
       echo "[restore] 이름 바꾸기 실패를 되돌렸습니다: $old_db → $DB_NAME" >&2
     else
@@ -227,7 +231,7 @@ cleanup_apply() {
     drop_db "$SWAP_DB" >/dev/null 2>&1 || true
   fi
   if [ "$api_stopped" -eq 1 ]; then
-    if docker compose start api >/dev/null; then
+    if docker start "$api" >/dev/null; then
       echo "[restore] api 를 다시 시작했습니다."
     else
       echo "[restore] 경고: api 를 다시 시작하지 못했습니다. docker compose start api 를 직접 실행하세요." >&2
@@ -242,7 +246,7 @@ trap cleanup_apply EXIT
 
 need_space
 echo "[restore] 먼저 api 컨테이너를 멈춥니다."
-docker compose stop api
+docker stop "$api" >/dev/null
 api_stopped=1
 
 echo "[restore] 임시 DB $SWAP_DB 에 먼저 복원합니다."
@@ -259,12 +263,12 @@ done
 
 old_db="${DB_NAME}_before_restore_$(date -u +%Y%m%dT%H%M%SZ)"
 echo "[restore] DB 이름 바꾸기: $DB_NAME → $old_db, $SWAP_DB → $DB_NAME"
-docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
   -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$DB_NAME' AND pid <> pg_backend_pid();" >/dev/null
-docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
   -c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"$old_db\";"
 renamed_old=1
-docker compose exec -T postgres psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
+docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
   -c "ALTER DATABASE \"$SWAP_DB\" RENAME TO \"$DB_NAME\";"
 swap_done=1
 

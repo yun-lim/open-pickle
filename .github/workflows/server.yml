@@ -104,6 +104,13 @@ jobs:
           sudo crontab -r
           sudo ./daily-backup.sh && cmp /tmp/first.cron $cron
 
+          # cron 이 root 로 돌리는 파일은 root 만 고칠 수 있고, 다시 설치하면 새것이 된다.
+          scripts=$(grep '^[0-9]' $cron | grep -oE '/[^ ]+\.sh')
+          test "$(stat -c '%U:%G %a' $scripts $(dirname $scripts) | sort -u)" = "root:root 755"
+          echo '# old' | sudo tee -a $scripts >/dev/null
+          sudo ./daily-backup.sh
+          for script in $scripts; do cmp "$script" "$(basename "$script")"; done
+
           sudo env -i PATH=/usr/bin:/bin bash -c "$(sed -n 's/^[0-9].* root //p' $cron)" ||
             { sudo cat /var/log/open-pickle-backup.log; exit 1; }
           sudo cat /var/log/open-pickle-backup.log | tee /tmp/backup.log

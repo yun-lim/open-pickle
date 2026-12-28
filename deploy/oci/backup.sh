@@ -4,10 +4,6 @@
 set -euo pipefail
 umask 077
 
-ORIG_PWD="$PWD"
-SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
-cd -- "$SCRIPT_DIR"
-
 BACKUP_DIR="${BACKUP_DIR:-/root/open-pickle-backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
 DB_USER="${DB_USER:-openpickle}"
@@ -47,17 +43,22 @@ if [ "$RETENTION_DAYS" -lt 1 ]; then
   exit 2
 fi
 
-# 상대 경로로 준 BACKUP_DIR 는 실행한 위치를 기준으로 삼는다.
-case "$BACKUP_DIR" in
-  /*) ;;
-  *) BACKUP_DIR="$ORIG_PWD/$BACKUP_DIR" ;;
-esac
-
 if ! mkdir -p -- "$BACKUP_DIR"; then
   echo "[backup] 백업 폴더를 만들지 못했습니다: $BACKUP_DIR (sudo 로 실행해야 하나요?)" >&2
   exit 1
 fi
 chmod 700 -- "$BACKUP_DIR"
+
+# 저장소의 compose 파일과 .env 를 읽지 않으려고 컨테이너를 이름표로 찾는다. cron 이 root 로 돌리기 때문이다.
+container() { # $1=서비스
+  docker ps --all --quiet --filter label=com.docker.compose.project=open-pickle-prod \
+    --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False
+}
+pg="$(container postgres)"
+if [ -z "$pg" ]; then
+  echo "[backup] postgres 컨테이너가 없습니다. install.sh 를 먼저 실행하세요." >&2
+  exit 1
+fi
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 final="$BACKUP_DIR/openpickle-$stamp.dump"
@@ -81,8 +82,9 @@ find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump.part' -mmin +1440 -delete
 echo "[backup] $(date -u +%FT%TZ) 시작: $DB_NAME → $final"
 
 # 보통 DB 와 같은 디스크라 가득 채우면 서버까지 멈춘다. 압축되지 않는 사진은 백업이 원본보다 조금 크다.
-db_size="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -X -At \
-  -c "SELECT pg_database_size(current_database()) * 6 / 5" </dev/null)" || {
+# 컨테이너가 준 글은 숫자일 때만 받는다. bash 는 계산식에 든 글을 명령으로 실행할 수 있다.
+db_size="$(docker exec "$pg" psql -U "$DB_USER" -d "$DB_NAME" -X -At \
+  -c "SELECT pg_database_size(current_database()) * 6 / 5" | grep -xE '[0-9]+')" || {
   echo "[backup] DB 에 연결하지 못했습니다. postgres 컨테이너가 실행 중인지 확인하세요." >&2
   exit 1
 }
@@ -92,14 +94,14 @@ if [ "$free" -lt "$db_size" ]; then
   exit 1
 fi
 
-if ! docker compose exec -T postgres pg_dump -U "$DB_USER" -Fc "$DB_NAME" >"$tmp"; then
+if ! docker exec "$pg" pg_dump -U "$DB_USER" -Fc "$DB_NAME" >"$tmp"; then
   echo "[backup] pg_dump 실패" >&2
   exit 1
 fi
 sync -- "$tmp"
 
 # 끝까지 읽어 본다. 비었거나 잘렸거나 깨진 파일이면 여기서 끝나고, 지난 백업은 지우지 않는다.
-if ! docker compose exec -T postgres pg_restore -f /dev/null <"$tmp"; then
+if ! docker exec -i "$pg" pg_restore -f /dev/null <"$tmp"; then
   echo "[backup] 백업 파일이 온전하지 않습니다. 디스크가 모자라지 않은지 확인하세요." >&2
   exit 1
 fi

@@ -149,19 +149,21 @@ sudo BACKUP_DIR=/mnt/open-pickle-backups RETENTION_DAYS=14 ./deploy/oci/backup.s
 
 ### 매일 백업
 
-`sudo` 로 실행한 `install.sh` 는 매일 한국 시각 새벽 4시에 백업하고 이어서 복원 검증까지 하도록 `/etc/cron.d/open-pickle-backup` 을 만듭니다. 이 파일이 있거나 다른 cron 에 손으로 건 백업이 있으면 아무것도 바꾸지 않습니다. 기록은 `/var/log/open-pickle-backup.log` 에 남습니다. 실패해도 따로 알리지 않으니 가끔 확인하세요.
+`sudo` 로 실행한 `install.sh` 는 매일 한국 시각 새벽 4시에 백업하고 이어서 복원 검증까지 하도록 `/etc/cron.d/open-pickle-backup` 을 만듭니다. 이 파일이 있거나 다른 cron 에 손으로 건 백업이 있으면 예약을 바꾸지 않습니다. 기록은 `/var/log/open-pickle-backup.log` 에 남습니다. 실패해도 따로 알리지 않으니 가끔 확인하세요.
+
+cron 은 root 로 돌기 때문에 저장소 폴더의 스크립트를 바로 돌리지 않습니다. `install.sh` 가 root 만 고칠 수 있는 `/usr/local/lib/open-pickle` 에 `backup.sh` 와 `restore.sh` 를 복사하고, 설치할 때마다 새로 복사합니다. 손으로 건 백업이 다른 곳의 스크립트를 돌리면 그 파일은 바꾸지 않습니다.
 
 | 할 일 | 방법 |
 | --- | --- |
 | 지난 백업 확인 | `sudo tail /var/log/open-pickle-backup.log` |
 | 시각, 폴더, 보관 일수 바꾸기 | `/etc/cron.d/open-pickle-backup` 의 시각을 고치거나 `BACKUP_DIR=`, `RETENTION_DAYS=` 줄을 넣습니다 |
 | 끄기 | `sudo sed -i 's/^[0-9]/# &/' /etc/cron.d/open-pickle-backup` |
-| 저장소 폴더를 옮긴 뒤 다시 걸기 | `sudo rm /etc/cron.d/open-pickle-backup` 뒤에 `sudo ./deploy/oci/daily-backup.sh` |
+| 손으로 건 것을 이것으로 바꾸기 | 손으로 건 줄이나 파일을 지우고 `sudo ./deploy/oci/daily-backup.sh` |
 
-끄려고 파일을 지우면 다음 `install.sh` 가 다시 겁니다. 서버를 아예 치울 때는 예약과 기록을 지웁니다. 백업까지 지우면 대화를 되살릴 수 없습니다.
+끄려고 파일을 지우면 다음 `install.sh` 가 다시 겁니다. 서버를 아예 치울 때는 예약, 복사본, 기록을 지웁니다. 백업까지 지우면 대화를 되살릴 수 없습니다.
 
 ```bash
-sudo rm -f /etc/cron.d/open-pickle-backup /var/log/open-pickle-backup.log
+sudo rm -rf /etc/cron.d/open-pickle-backup /usr/local/lib/open-pickle /var/log/open-pickle-backup.log
 sudo rm -r /root/open-pickle-backups
 ```
 
