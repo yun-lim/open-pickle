@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, START_JOB
+from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, RULE_TOOLS, START_JOB
 from .answer_check import (
     MAYBE_DONE,
+    NO_ALERT,
     NOT_FIXED,
     NOT_SEARCHED,
     NOTHING_DONE,
@@ -33,19 +34,27 @@ from .store import (
     ApprovalExpired,
     Improvement,
     Store,
+    utcnow,
 )
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
 from .tools.registry import Tool, ToolError, ToolRegistry
-from .tools.schedules import SCHEDULING_TOOLS
+from .tools.schedules import SCHEDULING_TOOLS, asked_at
+from .turns import Answer, Said
 
 JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
+# 맡긴 일이 있을 때만 모델에 준다.
+CHANGE_JOB = "change_background_job"
 ASK_USER = "ask_user"
 # 외부 글을 읽은 일의 결과 앞에 남기는 기록의 이름. 등록된 툴이 아니므로 대화는 외부 글을 읽은 것이 된다.
 JOB_RECORD = "background_job"
 MAX_UNFINISHED = 10
 LIST_LIMIT = 20
 LISTED_CARD_MAX_CHARS = 2_000
+LISTED_ORDER_MAX_CHARS = 300
+ENDED_MAX_CHARS = 4_000
+# 이미 답을 다 쓰고 확인하는 일이 끝나기를 기다리는 시간. 넘으면 다음 결과를 보고 다시 말해 달라고 한다.
+ENDING_SECONDS = 30.0
 TITLE_MAX_CHARS = 60
 LINE_MAX_CHARS = 200
 
@@ -59,6 +68,16 @@ JOB_NOTE = (
     "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답은 끝나자마자 사용자의 대화와 "
     "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
     "파일은 지시에 있을 때만 만든다. 직접 더한 합계는 calculate 로 더한 값만 적는다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
+)
+JOBS_RULE = (
+    "뒤에서 하고 있는 맡긴 일: {}. 사용자가 그 일의 조건을 바꾸거나 더하면 취소하거나 새로 맡기지 말고 "
+    f"{CHANGE_JOB} 으로 전한다. 여럿이고 이번 말과 앞 대화로 어느 일인지 분명하지 않으면, 전하지 말고 어느 일인지 묻는다."
+)
+JOB_CHANGED = (
+    "바로 위는 이 일을 맡긴 사용자가 도중에 바꾸거나 더한 조건이다. 앞의 지시와 다르면 이 조건을 따른다. 이미 찾은 것과 "
+    "만든 것은 그대로 쓰고, 이 조건 때문에 달라지는 것만 더 찾거나 다시 한다. 이미 등록하거나 보낸 것이 달라져야 하면 새로 "
+    "하나 더 만들지 말고 그것을 고친다(승인을 새로 묻는다). 고칠 수 없으면 무엇이 전 조건대로 남았는지 답에 적는다. 이미 "
+    "쓴 답은 사용자에게 보이지 않으므로 처음부터 다시 쓰고, 바뀐 조건으로 했다고 첫 문장에 적는다."
 )
 
 STATUS_LABELS = {
@@ -82,9 +101,11 @@ IMPROVEMENT_LABELS = {
     "unreachable": "받는 쪽이 꺼져 있어 보내지 못함",
 }
 ASKED_HEAD = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다"
+CHANGE_MISSED = "도중에 바꾸신 조건은 반영하지 못했습니다"
 # 다 했다고 적은 답이라도 그렇지 않으면 서버가 따로 한 줄을 두어 적는 말
 NOT_ALL_DONE = (
     NOTHING_DONE,
+    NO_ALERT,
     MAYBE_DONE,
     NOTHING_MADE,
     NOTHING_NEW,
@@ -93,6 +114,7 @@ NOT_ALL_DONE = (
     NOT_SEARCHED,
     ANSWER_CUT,
     FILE_MADE,
+    CHANGE_MISSED,
 )
 NOT_SENT = "적어 두었지만 아직 보내지 못함"
 FINISHED = (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED)
@@ -138,6 +160,13 @@ class Job:
     stopping: bool = False
     # 취소하며 닫은 승인 카드의 글
     closed_card: str = ""
+    # 도중에 바뀐 조건들
+    changes: list[str] = field(default_factory=list)
+    # 바뀐 조건을 채팅의 답과 같은 길로 듣는다.
+    turn: Answer = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.turn = Answer(self.id, self.origin.conversation_id)
 
     @property
     def prompt(self) -> str:
@@ -148,10 +177,17 @@ class Job:
 
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
-        tools = registry.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+        tools = registry.without(
+            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+        )
 
         async def ask(arguments: dict[str, Any]) -> str:
-            self.question = _text(arguments, "question")
+            question = _text(arguments, "question")
+            if self.turn.has_unheard:
+                return (
+                    "묻지 않았습니다. 사용자가 방금 조건을 바꿨습니다. 뒤에 나오는 그 말을 보고도 더 할 수 없을 때만 다시 물으세요"
+                )
+            self.question = question
             tools.keep_only(ASK_USER)
             return "이 질문과 지금까지 확인한 것을 답으로 적고 끝내세요. 사용자가 답하면 새로 이어서 합니다."
 
@@ -198,8 +234,9 @@ def job_report(
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
 
 
-def _undone(told: str) -> str | None:
+def undone_line(result: str) -> str | None:
     """하지 못했거나 됐는지 모르는 일이 있다고 서버가 결과에 적은 줄. 모델은 그래도 다 했다고 적을 수 있다."""
+    told = result.partition("\n\n")[2]
     said, header, record = told.rpartition(RECEIPT_HEADER)
     if not header:
         said, record = told, ""
@@ -214,7 +251,7 @@ def job_summary(task: s.Task, message_id: str | None) -> s.JobSummary:
     if task.status == s.TaskStatus.FAILED:
         told = task.error or ""
     asks = (task.result or "").startswith(ASKED_HEAD)
-    undone = _undone(told) if completed and not asks else None
+    undone = undone_line(task.result or "") if completed and not asks else None
     said = [line.strip() for line in told.splitlines() if line.strip(" #*-_|:`")]
     lines = [line for line in said if line != RECEIPT_HEADER]
     line = undone or next((line for line in lines if line[0] not in "#|"), lines[0] if lines else None)
@@ -247,14 +284,14 @@ def improvement_lines(items: list[Improvement]) -> list[str]:
     return lines
 
 
-async def executed_before(store: Store, task_id: str) -> str:
-    """멈춘 일이 그전에 승인받아 실행한 것. 되돌리지 않으므로 알린다."""
+async def executed_before(store: Store, task_id: str, before: str = "멈추기 전에") -> str:
+    """멈추거나 조건이 바뀐 일이 그전에 승인받아 실행한 것. 되돌리지 않으므로 알린다."""
     done = [
         approval.summary
         for approval in await store.list_approvals(s.ApprovalStatus.APPROVED)
         if approval.task_id == task_id and approval.execution == "succeeded"
     ]
-    return f"멈추기 전에 승인받아 실행한 일: {', '.join(done)}" if done else ""
+    return f"{before} 승인받아 실행한 일: {', '.join(done)}" if done else ""
 
 
 def _text(arguments: dict[str, Any], name: str) -> str:
@@ -273,12 +310,14 @@ class BackgroundJobs:
         publish: Callable[[str, dict[str, Any]], Awaitable[None]],
         spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]],
         execute: Callable[[Job], Awaitable[None]],
+        close_card: Callable[[Answer], Awaitable[None]],
         max_running: int,
     ) -> None:
         self._store = store
         self._publish = publish
         self._spawn = spawn
         self._execute = execute
+        self._close_card = close_card
         self._max_running = max_running
         self._slots = asyncio.Semaphore(max_running)
         self._jobs: dict[str, Job] = {}
@@ -293,6 +332,7 @@ class BackgroundJobs:
         finally:
             self.step_aside(job)
             self._jobs.pop(job.id, None)
+            job.turn.end()
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
@@ -310,6 +350,9 @@ class BackgroundJobs:
         if job.placed:
             job.placed = False
             self._slots.release()
+
+    def unfinished(self) -> list[Job]:
+        return list(self._jobs.values())
 
     def waiting(self) -> list[Job]:
         """사용자의 승인을 기다리는 일."""
@@ -379,6 +422,9 @@ class BackgroundJobs:
             job = self._jobs.get(task.id)
             if job is not None and job.doing and task.status == s.TaskStatus.RUNNING:
                 state += f", {job.doing}"
+            if job is not None and job.instructions:
+                order = " ".join(job.instructions.split())[:LISTED_ORDER_MAX_CHARS]
+                state += "".join([f". 지시: {order}", *(f". 바뀐 조건: {x}" for x in job.changes)])
             if task.status == s.TaskStatus.FAILED:
                 state += f", {task.error}"
             if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
@@ -389,10 +435,78 @@ class BackgroundJobs:
         lines += improvement_lines(await self._store.list_improvements(limit=LIST_LIMIT))
         return "\n".join(lines) or "맡은 일이 없습니다"
 
-    async def cancel(self, arguments: dict[str, Any]) -> str:
+    def _find(self, arguments: dict[str, Any]) -> Job:
         job = self._jobs.get(_text(arguments, "job_id"))
         if job is None or job.run is None:
             raise ToolError("하고 있는 일 중에 그런 id 가 없습니다. list_background_jobs 로 확인하세요")
+        return job
+
+    async def change(self, arguments: dict[str, Any]) -> str:
+        """하고 있는 일에 바뀐 조건을 전한다. 일은 하던 단계를 마치고 들어, 그때까지 한 것을 버리지 않는다."""
+        origin = job_origin.get()
+        if origin is None:
+            raise ToolError("여기서는 맡긴 일을 바꿀 수 없습니다")
+        job, change = self._find(arguments), _text(arguments, "change")
+        if not job.instructions:
+            if not job.aside:
+                raise ToolError(
+                    "모델 없이 기다리기만 하는 일이라 도중에 바꿀 수 없습니다. 그림과 영상은 다 된 것을 보고 고치거나, "
+                    "취소하고 새로 맡길지 사용자에게 물어보세요"
+                )
+            return await self.cancel(arguments)
+        said = Said(origin.message_id, change, asked_at.get() or utcnow())
+        if job.question or job.stopping or not job.turn.give(said):
+            return await self._ended_first(job)
+        job.changes.append(change)
+        job.origin.read_untrusted |= origin.read_untrusted
+        job.origin.known.add_known(origin.known)
+        card, doing = job.turn.card, job.busy.locked()
+        await self._close_card(job.turn)
+        if title := " ".join(str(arguments.get("title") or "").split())[:TITLE_MAX_CHARS]:
+            job.title = title
+            task = await self._store.update_task(job.id, title=title)
+            await self._publish("task.updated", {"task": task.model_dump(mode="json")})
+        asked = ""
+        if card is not None and job.turn.withdrawn == card.id:
+            asked = "떠 있던 승인 카드는 닫았습니다. 아직 필요한 일이면 바뀐 내용으로 새 카드를 띄웁니다."
+        elif card is not None or doing:
+            asked = "사용자가 이미 승인한 일을 하는 중이라 그것은 카드에 적힌 대로 됩니다. 고치려면 승인을 새로 묻는다고 알리세요."
+        if done := await executed_before(self._store, job.id, "바꾸기 전에"):
+            done += ". 이것은 저절로 바뀌지 않고, 바뀐 조건에 맞춰 고치려면 승인을 새로 묻는다고 알리세요."
+        return "\n".join(
+            filter(
+                None,
+                [
+                    f"전했습니다: {job.title} (job_id: {job.id}). 하던 단계를 마치거나 순서가 되면 이 조건으로 하고, 결과에 반영합니다.",
+                    asked,
+                    done,
+                    "아직 반영한 것은 아니니 다 됐다고 하지 말고, 무엇을 바꿔 이어서 하는지만 짧게 답하세요.",
+                ],
+            )
+        )
+
+    async def _ended_first(self, job: Job) -> str:
+        """답을 다 쓴 일은 조건을 더 듣지 못한다. 곧 끝나므로 그 결과를 돌려준다."""
+        job.turn.awaited = True
+        await self._close_card(job.turn)
+        try:
+            async with asyncio.timeout(ENDING_SECONDS):
+                await job.turn.ended.wait()
+        except TimeoutError:
+            return (
+                "이미 결과를 정리하는 중이라 전하지 못했습니다. 곧 올라올 결과에는 이 조건이 들어 있지 않으니, 결과를 "
+                "받은 뒤 다시 말해 달라고 답하세요"
+            )
+        task = await self._store.get_task(job.id)
+        ended = (task.result or task.error or "") if task is not None else ""
+        return (
+            "그 일이 먼저 끝나 전하지 못했고, 결과는 이미 대화에 올라갔습니다. 이 조건에 맞추려면 이미 찾은 것은 그대로 쓰고 "
+            f"달라지는 것만 여기서 고쳐 답하거나, 더 찾을 것이 많으면 아래 결과와 바뀐 조건을 함께 적어 {START_JOB} 으로 "
+            f"맡기세요.\n끝난 결과: {ended[:ENDED_MAX_CHARS]}"
+        )
+
+    async def cancel(self, arguments: dict[str, Any]) -> str:
+        job = self._find(arguments)
         if job.busy.locked():
             raise ToolError("승인받은 일을 실행하거나 결과를 정리하는 중이라 지금은 멈출 수 없습니다")
         if not await self.stop(job):
@@ -485,6 +599,36 @@ class BackgroundJobs:
                 self.list,
                 title="맡은 일 보기",
                 # 승인 카드의 글과 끝내지 못한 까닭에는 모델이 외부 글을 보고 적은 것이 섞인다.
+                returns_untrusted=True,
+            ),
+            Tool(
+                ToolSpec(
+                    CHANGE_JOB,
+                    "뒤에서 하고 있거나 순서나 승인을 기다리는 맡긴 일에, 사용자가 바꾸거나 더한 조건을 전한다. 그때까지 한 것을 "
+                    "버리지 않고 이어서 한다. 떠 있던 승인 카드는 닫고 바뀐 내용으로 새로 묻는다. 어느 일의 조건인지 분명하지 "
+                    "않으면 부르지 말고 사용자에게 묻는다. 일을 그만두라는 말이면 cancel_background_job 을 쓴다.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "job_id": {"type": "string", "description": "task_ 로 시작하는 id"},
+                            "change": {
+                                "type": "string",
+                                "description": "무엇이 어떻게 바뀌는지. 뒤에서는 이 대화를 볼 수 없으므로 따로 읽어도 알 수 "
+                                "있게 적는다. 예: 식당 예약 시간을 저녁 6시가 아니라 7시로 한다",
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "지금 제목이 바뀐 조건과 맞지 않을 때만, 새 제목",
+                            },
+                        },
+                        "required": ["job_id", "change"],
+                    },
+                ),
+                s.RiskLevel.LOW,
+                self.change,
+                title="맡은 일 바꾸기",
+                changes=True,
+                # 승인받아 한 일이나 먼저 끝난 결과에는 모델이 외부 글을 보고 적은 것이 섞인다.
                 returns_untrusted=True,
             ),
             Tool(
