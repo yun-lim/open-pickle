@@ -14,6 +14,14 @@ class AttachmentFilesTest {
     }
 
     @Test
+    fun `scenes are spread over the whole video and a short one has fewer`() {
+        assertEquals(List(24) { it * 150_000 }, sceneTimes(3_600_000))
+        assertEquals(listOf(0, 500, 1_000, 1_500, 2_000, 2_500), sceneTimes(3_000))
+        assertEquals(listOf(0), sceneTimes(300))
+        assertEquals("a day does not overflow", 82_800_000, sceneTimes(86_400_000).last())
+    }
+
+    @Test
     fun `a file name cannot leave its folder and keeps its extension`() {
         assertEquals("1월 가계부.xlsx", localFileName("1월 가계부.xlsx"))
         assertEquals("_.._etc_passwd", localFileName("/../etc/passwd"))
