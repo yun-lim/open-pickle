@@ -554,7 +554,7 @@ internal fun ChatScreen(
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
         val whole = listState.layoutInfo.run {
-            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+            visibleItemsInfo.any { it.key == currentRows.lastOrNull()?.key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
         }
         followLatest = whole && shownApprovals.isEmpty()
         // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
