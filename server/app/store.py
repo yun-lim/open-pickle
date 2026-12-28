@@ -98,6 +98,10 @@ class DeletedConversation:
     files: int
 
 
+class ConversationBusy(RuntimeError):
+    """끝나지 않은 태스크나 대기 중인 승인이 있어 대화를 지우지 않았다."""
+
+
 class ApprovalNotFound(KeyError):
     pass
 
@@ -184,9 +188,12 @@ class Store(Protocol):
         ...
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user"
+        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
     ) -> DeletedConversation | None:
         """대화와 메시지·첨부 파일을 지운다. 없는 대화면 None.
+
+        only_idle 이면 끝나지 않은 태스크나 대기 중인 승인이 있을 때 아무것도 지우지 않고
+        ConversationBusy 를 던진다. 확인과 지우기 사이에 받은 말이 함께 지워지지 않는다.
 
         태스크는 남기고 conversation_id 연결만 끊는다. 사용자가 지우면 태스크와 승인에 옮겨 적힌
         질문, 답, 인자를 비우고 그 대화의 알림을 지운다. 종류, 상태, 시각은 이력으로 남는다.
@@ -852,8 +859,16 @@ class InMemoryStore:
                     records[key] = item.model_copy(update={"conversation_id": conversation_id})
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user"
+        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
     ) -> DeletedConversation | None:
+        if only_idle and (
+            any(t.conversation_id == conversation_id for t in await self.list_unfinished_tasks())
+            or any(
+                a.conversation_id == conversation_id
+                for a in await self.list_approvals(s.ApprovalStatus.PENDING)
+            )
+        ):
+            raise ConversationBusy(conversation_id)
         if self.conversations.pop(conversation_id, None) is None:
             return None
         message_ids = self.messages_by_conversation.pop(conversation_id, [])
