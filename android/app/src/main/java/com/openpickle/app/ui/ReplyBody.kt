@@ -142,6 +142,7 @@ private fun ReplyTable(rows: List<List<List<ReplySpan>>>, onReply: (() -> Unit)?
             )
         }
         Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
+            val cellHeight = with(density) { style.lineHeight.toDp() }
             rows.forEachIndexed { index, row ->
                 Row(Modifier.replyAction(onReply).fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
                     row.forEachIndexed { column, cell ->
@@ -158,7 +159,8 @@ private fun ReplyTable(rows: List<List<List<ReplySpan>>>, onReply: (() -> Unit)?
                             color = ink,
                         )
                         val end = if (column < row.lastIndex) "\t" else if (index < rows.lastIndex) "\n" else ""
-                        CopyOnly(end, Modifier.size(10.dp, 1.dp))
+                        // 옆 칸과 높이가 같아야 아래에서 위로 골라도 함께 복사된다.
+                        if (end.isNotEmpty()) CopyOnly(end, Modifier.size(10.dp, cellHeight))
                     }
                 }
                 if (index < rows.lastIndex) HorizontalDivider(color = line)

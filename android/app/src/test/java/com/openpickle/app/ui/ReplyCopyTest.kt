@@ -45,9 +45,9 @@ class ReplyCopyTest {
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
 
-    /** [first] 로 시작해 [last] 로 끝나는 답을 모두 끌어 복사한 글. */
+    /** [first] 로 시작해 [last] 로 끝나는 답을 모두 끌어 복사한 글. [upward] 면 [last] 에서 [first] 로 끈다. */
     @OptIn(ExperimentalTestApi::class)
-    private fun copied(reply: String, first: String, last: String): String? {
+    private fun copied(reply: String, first: String, last: String, upward: Boolean = false): String? {
         lateinit var clipboard: ClipboardManager
         compose.setContent {
             clipboard = LocalClipboardManager.current
@@ -55,10 +55,11 @@ class ReplyCopyTest {
         }
         val from = compose.onNode(hasText(first)).fetchSemanticsNode().boundsInRoot
         val to = compose.onNode(hasText(last)).fetchSemanticsNode().boundsInRoot
+        val path = listOf(from.topLeft + Offset(0f, 1f), to.bottomRight - Offset(1f, 1f))
         compose.onRoot().performMouseInput {
-            moveTo(from.topLeft + Offset(0f, 1f))
+            moveTo(if (upward) to.centerRight - Offset(1f, 0f) else path.first())
             press()
-            moveTo(to.bottomRight - Offset(1f, 1f))
+            moveTo(if (upward) from.centerLeft else path.last())
             release()
         }
         compose.onRoot().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
@@ -75,6 +76,14 @@ class ReplyCopyTest {
         copied(
             "두 건입니다.\n\n| 받는 분 | 도착 |\n|---|---|\n| 김** | 12월 29일 |\n| 이**님 | 12월 31일 |\n\n끝입니다.",
             "두 건입니다.", "끝입니다.",
+        ),
+    )
+
+    @Test fun `table cells and rows stay apart when selected from the bottom up`() = assertEquals(
+        "김**\t12월 29일\n이**님\t12월 31일",
+        copied(
+            "| 받는 분 | 도착 |\n|---|---|\n| 김** | 12월 29일 |\n| 이**님 | 12월 31일 |",
+            "김**", "12월 31일", upward = true,
         ),
     )
 }
