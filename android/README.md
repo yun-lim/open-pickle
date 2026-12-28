@@ -11,7 +11,9 @@ app/src/main/java/com/openpickle/app/
 ├── data/RuntimeApiClient.kt       REST + /ws/chat WebSocket (OkHttp, kotlinx.serialization)
 ├── ui/ChatScreen.kt               하나뿐인 채팅 + 승인 카드(승인/거절)
 ├── data/ConnectionSettings.kt     서버 주소·토큰 검증과 저장
-├── ui/ConnectionSettingsDialog.kt 서버 연결 설정 창
+├── ui/SettingsSheets.kt           설정 화면과 거기서 여는 창
+├── ui/ConversationSheet.kt        대화 내보내기와 모두 지우기
+├── ui/ConnectionSettingsDialog.kt 서버 연결 창
 ├── ui/ScheduleListDialog.kt       스케줄 목록, 켜고 끄기, 지우기, 지금 실행 (입력은 ScheduleEditor.kt)
 ├── ui/VaultSheet.kt               볼트 항목 목록, 지우기 (입력은 VaultInputDialog.kt)
 ├── ui/GoogleSheet.kt              Google 계정 연결 상태, 브라우저로 연결, 해제

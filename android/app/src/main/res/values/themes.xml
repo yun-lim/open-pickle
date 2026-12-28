@@ -1,12 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Compose Material3 가 화면을 그리므로 플랫폼 NoActionBar 테마만 최소로 지정 -->
     <style name="Theme.OpenPickle" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/canvas</item>
     </style>
 
-    <!-- 시스템 날짜·시각 선택기 -->
-    <style name="Theme.OpenPickle.Picker" parent="android:Theme.Material.Light.Dialog.Alert">
+    <!-- 시스템 날짜·시각 선택기. 밝은 화면과 어두운 화면은 바탕 테마와 색만 다르다. -->
+    <style name="Theme.OpenPickle.PickerBase" parent="android:Theme.Material.Light.Dialog.Alert" />
+    <style name="Theme.OpenPickle.Picker" parent="Theme.OpenPickle.PickerBase">
         <item name="android:colorAccent">@color/ink</item>
+        <item name="android:colorBackgroundFloating">@color/card</item>
+        <item name="android:dialogCornerRadius" tools:targetApi="28">18dp</item>
+        <item name="android:datePickerStyle">@style/Widget.OpenPickle.DatePicker</item>
+        <item name="android:timePickerStyle">@style/Widget.OpenPickle.TimePicker</item>
+        <item name="android:buttonBarButtonStyle">@style/Widget.OpenPickle.PickerButton</item>
+    </style>
+
+    <!-- 이름에 Light 가 없는 쪽을 써야 머리의 글자가 바탕에 맞는 본문 색이 된다. Light 쪽은 색을 칠한 머리에 맞춘 흰 글자다. -->
+    <style name="Widget.OpenPickle.DatePicker" parent="android:Widget.Material.DatePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+    </style>
+    <style name="Widget.OpenPickle.TimePicker" parent="android:Widget.Material.TimePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+        <item name="android:numbersBackgroundColor">@color/surface_subtle</item>
+    </style>
+    <style name="Widget.OpenPickle.PickerButton" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:minWidth">64dp</item>
+        <item name="android:textAllCaps">false</item>
     </style>
 </resources>

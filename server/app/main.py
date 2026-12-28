@@ -76,7 +76,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import ValidationError
+from pydantic import AwareDatetime, ValidationError
 from starlette.datastructures import UploadFile
 
 from . import schemas as s
@@ -131,6 +131,7 @@ from .files import (
     read_upload,
     with_images,
 )
+from .finding import matches, patterns
 from .images import ImageMaker
 from .jobs import (
     FINISHED,
@@ -177,6 +178,7 @@ from .store import (
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
+    ConversationBusy,
     CursorNotFound,
     InMemoryStore,
     ScheduleNotFound,
@@ -638,6 +640,21 @@ async def _current_conversation(rt: Runtime, conversation_id: str | None) -> str
     if not conversation_id or await rt.store.was_merged(conversation_id):
         return MAIN_CONVERSATION_ID
     return conversation_id
+
+
+async def _messages_since(
+    rt: Runtime, conversation_id: str, since: datetime, limit: int
+) -> s.ChatMessageList:
+    """since 부터 뒤로 limit 건. 앞과 뒤에 글이 더 있으면 이어 읽을 자리도 준다."""
+    items, _ = await rt.store.list_messages(
+        conversation_id, limit=limit + 1, after=since - timedelta(microseconds=1), oldest=True
+    )
+    newer = items[limit].id if len(items) > limit else None
+    items = items[:limit]
+    earlier = items and (await rt.store.list_messages(conversation_id, 1, items[0].id))[0]
+    return s.ChatMessageList(
+        items=items, next_cursor=items[0].id if earlier else None, newer_cursor=newer
+    )
 
 
 async def _accept_chat(
@@ -2903,6 +2920,9 @@ async def _save_schedule_notices(
 # 외부 서비스 연결 페이지
 # ---------------------------------------------------------------------------
 
+# 비서가 답에 적어 준 외부 서비스 연결 링크. 서버 주소와 한 번 쓰는 값이 들어 있다.
+CONNECT_LINK = re.compile(r"https?://[^\s<>()\[\]\"']+/api/v1/connectors/\w+/start\?[^\s<>()\[\]\"']*")
+
 # 주소에 한 번 쓰는 코드가 있으므로 캐시와 다음 사이트에 남기지 않는다.
 CONNECT_PAGE_HEADERS = {
     "Cache-Control": "no-store",
@@ -3226,14 +3246,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: AuthDep = None,
         limit: int = Query(default=100, ge=1, le=500),
         cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
+        from_message_id: str | None = Query(
+            default=None, description="이 메시지부터 뒤로 읽는다. 이전 응답의 newer_cursor 를 넣으면 이어 읽는다"
+        ),
+        since: AwareDatetime | None = Query(default=None, description="이때부터 뒤로 읽는다"),
     ) -> s.ChatMessageList:
         """한 대화의 메시지 (오래된 순). `GET /api/v1/chat/messages` 와 같은 형식이다.
 
-        최신 limit 건을 돌려주고, 더 오래된 메시지가 있으면 next_cursor 로 이어서 받는다.
+        최신 limit 건을 돌려주고, 더 오래된 메시지가 있으면 next_cursor 로 이어서 받는다. cursor,
+        from_message_id, since 는 하나만 쓴다. 뒤의 둘을 주면 거기서부터 limit 건을 돌려준다.
         """
+        if sum(value is not None for value in (cursor, from_message_id, since)) > 1:
+            raise HTTPException(status_code=400, detail="use one of cursor, from_message_id, since")
         conversation_id = await _current_conversation(rt, conversation_id)
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")
+        if from_message_id is not None:
+            first = await rt.store.get_message(from_message_id)
+            if first is None or first.conversation_id != conversation_id:
+                raise HTTPException(status_code=400, detail="invalid cursor")
+            since = first.created_at
+        if since is not None:
+            return await _messages_since(rt, conversation_id, since, limit)
         try:
             items, next_cursor = await rt.store.list_messages(
                 conversation_id, limit=limit, cursor=cursor
@@ -3241,6 +3275,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except CursorNotFound:
             raise HTTPException(status_code=400, detail="invalid cursor")
         return s.ChatMessageList(items=items, next_cursor=next_cursor)
+
+    @app.post(
+        "/api/v1/conversations/{conversation_id}/messages/search",
+        response_model=s.FoundMessageList,
+        tags=["chat"],
+    )
+    async def search_conversation_messages(
+        conversation_id: str, body: s.MessageSearchRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.FoundMessageList:
+        """낱말이 모두 든 사용자와 비서의 글을 새것부터 돌려준다. 조사와 띄어쓰기는 달라도 된다.
+
+        툴 기록과 답 끝의 실행 기록에서는 찾지 않는다. 찾는 말이 접근 기록에 남지 않도록 본문으로 받는다.
+        """
+        wanted = patterns(body.text)
+        try:
+            items, next_cursor = await rt.store.find_messages(
+                await _current_conversation(rt, conversation_id),
+                wanted,
+                limit=body.limit,
+                cursor=body.cursor,
+            )
+        except CursorNotFound:
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        return s.FoundMessageList(
+            items=[
+                s.FoundMessage(
+                    id=m.id,
+                    role=m.role,  # type: ignore[arg-type]
+                    text=m.text,
+                    created_at=m.created_at,
+                    found=matches(wanted, m.text),
+                )
+                for m in items
+            ],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/conversations/{conversation_id}/files",
+        response_model=s.SharedFileList,
+        tags=["files"],
+    )
+    async def list_conversation_files(
+        conversation_id: str,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        kind: list[s.FileKind] = Query(..., description="여러 번 적으면 모두 돌려준다"),
+        limit: int = Query(default=60, ge=1, le=200),
+        cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
+    ) -> s.SharedFileList:
+        """대화에서 주고받은 파일을 새것부터 돌려준다. 내용은 `GET /api/v1/files/{id}` 로 받는다."""
+        try:
+            items, next_cursor = await rt.store.list_shared_files(
+                await _current_conversation(rt, conversation_id), list(kind), limit=limit, cursor=cursor
+            )
+        except CursorNotFound:
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        return s.SharedFileList(items=items, next_cursor=next_cursor)
 
     @app.get(
         "/api/v1/conversations/{conversation_id}/export",
@@ -3252,13 +3344,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         """한 대화의 전체 기록을 JSON 파일로 내려준다 (첨부 파일 본문은 제외).
 
-        메시지는 페이지 제한 없이 시간순 전부 담는다. 첨부는 id·name·mime·size·kind·
+        화면에 보이는 사용자와 비서의 글만 담고 메일 본문 같은 툴 기록은 뺀다. 볼트 값과 Google 연결
+        링크는 가린다. 메시지는 페이지 제한 없이 시간순 전부 담는다. 첨부는 id·name·mime·size·kind·
         created_at 메타데이터만 담고, 본문은 `GET /api/v1/files/{id}` 로 받는다.
         """
         conversation = await rt.store.get_conversation(conversation_id)
         if conversation is None:
             raise HTTPException(status_code=404, detail="conversation not found")
-        messages = await rt.store.export_conversation(conversation_id)
+
+        def clean(text: str) -> str:
+            return CONNECT_LINK.sub("[연결 링크 숨김]", rt.vault.redact(text))
+
+        if conversation.title:
+            conversation = conversation.model_copy(update={"title": clean(conversation.title)})
+        messages = [
+            message.model_copy(update={"text": clean(message.text)})
+            for message in await rt.store.export_conversation(conversation_id)
+            if message.role in ("user", "assistant")
+        ]
         export = s.ConversationExport(
             exported_at=utcnow(),
             conversation=conversation,
@@ -3290,23 +3393,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")
-        async with rt.notes.paused():
-            unfinished = [
-                task
-                for task in await rt.store.list_unfinished_tasks()
-                if task.conversation_id == conversation_id
-            ]
-            pending = [
-                approval
-                for approval in await rt.store.list_approvals(s.ApprovalStatus.PENDING)
-                if approval.conversation_id == conversation_id
-            ]
-            if unfinished or pending:
-                raise HTTPException(
-                    status_code=409,
-                    detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
-                )
-            deleted = await rt.store.delete_conversation(conversation_id)
+        try:
+            async with rt.notes.paused():
+                deleted = await rt.store.delete_conversation(conversation_id, only_idle=True)
+        except ConversationBusy:
+            raise HTTPException(
+                status_code=409,
+                detail="진행 중인 태스크나 대기 중인 승인이 있어 대화를 삭제할 수 없습니다",
+            ) from None
         if deleted is None:
             raise HTTPException(status_code=404, detail="conversation not found")
         await rt.publish(
