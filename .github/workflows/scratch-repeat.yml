@@ -11,45 +11,25 @@ permissions:
 jobs:
   repeat:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        code: [95e12ef, ce2ce2a, head]
-        what: [pair, risks]
-        include:
-          - { code: head, what: pay }
-          - { code: 95e12ef, what: pay }
-    name: ${{ matrix.code }} ${{ matrix.what }}
+        code: [95e12ef, head]
+    name: ${{ matrix.code }} q129
     env:
       OPEN_PICKLE_TEST_CHROMIUM: "1"
-      F: "^(DIAG|LAYER|ACCOUNT|QUIET|FAILED|ERROR|E  )|passed|failed"
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - run: mkdir -p /tmp/rev && cp scratch129/* /tmp/rev/ && git checkout -q --detach 016e223
       - if: matrix.code == '95e12ef'
-        run: git checkout 95e12ef -- server/app && git diff --cached --stat | tail -1
-      - if: matrix.code == 'ce2ce2a'
-        run: git checkout ce2ce2a -- server/app/tools/browser_window.py server/app/tools/browser_session.py && git diff --cached --stat | tail -1
+        run: git checkout 95e12ef -- server/app
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
         working-directory: server
-      - if: matrix.what == 'pair'
-        working-directory: server
+      - working-directory: server
         run: |
-          for i in $(seq 10); do
-            pytest -q -o faulthandler_timeout=90 --tb=short tests/test_browser_login.py -k "returns_through or window_the_shop_opened or in_a_post" 2>&1 | grep -E "$F" | cut -c1-200 || true
-          done
-      - if: matrix.what == 'risks'
-        working-directory: server
-        run: |
-          cp /tmp/rev/test_zz_rest129.py tests/
-          for i in 1 2 3; do pytest -q -s -o faulthandler_timeout=90 --tb=short tests/test_zz_rest129.py 2>&1 | grep -E "$F" | cut -c1-260 || true; done
-      - if: matrix.what == 'pay'
-        working-directory: server
-        run: |
-          for i in 1 2 3; do
-            pytest -q -o faulthandler_timeout=90 --tb=short tests/test_browser_login.py -k "payment or paying or pay or bank or logging_in_through or connecting_another or window_the_shop_opened" 2>&1 | grep -E "$F" | cut -c1-200 || true
-          done
+          cp /tmp/rev/test_zz_q129.py tests/
+          for i in 1 2; do pytest -q -s -o faulthandler_timeout=90 --tb=short tests/test_zz_q129.py -k "not bounce307" 2>&1 | grep -E "^(FORM|AWAY|PAY|FAILED|ERROR|E  )|(passed|failed).* in " | cut -c1-420 || true; done
