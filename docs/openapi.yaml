@@ -36,6 +36,8 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: rules
+    description: 답하는 방식의 규칙 ("앞으로 이렇게 해". 다음 답부터 모든 답에서 지킨다)
   - name: improvements
     description: 앱을 고쳐 달라는 요청의 상태를 받는 쪽이 알리기
   - name: browser
@@ -1066,6 +1068,81 @@ paths:
       tags: [memory]
       operationId: deleteMemory
       summary: 기억 삭제 (되돌릴 수 없음)
+      responses:
+        '204':
+          description: 삭제됨
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/rules:
+    get:
+      tags: [rules]
+      operationId: listRules
+      summary: 규칙 목록 (켠 것과 끈 것 모두. 최근에 저장하거나 바꾼 것부터)
+      description: 규칙은 사용자가 채팅에서 한 말로만 생긴다. 여기서 새로 만들지는 않는다.
+      responses:
+        '200':
+          description: 규칙 목록
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Rule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/rules/{rule_id}:
+    parameters:
+      - name: rule_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [rules]
+      operationId: updateRule
+      summary: 규칙 고치기, 켜기, 끄기 (적은 것만 바뀐다)
+      description: instruction 을 바꾸면 저장해도 되는 규칙인지 모델이 확인하느라 몇 초, 길면 20초쯤 걸린다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleEdit'
+      responses:
+        '200':
+          description: 바뀐 규칙
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 켜 둔 규칙이 상한(30개, 모두 합쳐 1,500자)을 넘어 바꾸지 않음. message 를 그대로 보여 주면 된다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 저장할 수 없는 규칙(승인, 볼트, 사실 확인, 안전을 바꾸는 것)이거나 요청 값이 틀림. 앞의 것은 message 에 까닭이 있다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [rules]
+      operationId: deleteRule
+      summary: 규칙 삭제 (바로 뒤에 채팅에서 "방금 그거 취소해" 로 되돌릴 수 있음)
       responses:
         '204':
           description: 삭제됨
@@ -2158,6 +2235,44 @@ components:
               changed_at:
                 type: string
                 format: date-time
+
+    RuleEdit:
+      type: object
+      properties:
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: 앞으로 지킬 방식 하나. 줄바꿈과 연속 공백은 한 칸으로 줄이고, 공백만 있으면 422
+        enabled:
+          type: boolean
+
+    Rule:
+      type: object
+      required: [id, instruction, said, message_id, enabled, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        instruction:
+          type: string
+          example: 답 끝에 한 줄 요약을 붙인다
+        said:
+          type: string
+          description: 근거가 된 사용자의 말. 그 대화를 지우면 빈 문자열이 되고 규칙은 남는다
+          example: 앞으로 답 끝에 한 줄 요약을 붙여 줘
+        message_id:
+          type: string
+          nullable: true
+          description: 그 말이 있는 메시지. 대화를 지우면 null
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: 고치거나 켜고 끈 때. 규칙끼리 또는 기억과 어긋나면 늦은 쪽이 맞다
 
     ImprovementUpdate:
       type: object
