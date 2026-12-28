@@ -66,6 +66,10 @@ def repeatable(tool: Tool) -> bool:
     return tool.assess is None and not changes_something(tool, tool.risk)
 
 
+def _only_reads(tool: Tool | None) -> bool:
+    return tool is not None and repeatable(tool)
+
+
 def target_of(tool: Tool | None, arguments: str) -> str | None:
     """바꾸는 툴로 하려던 것. 실패한 것을 다시 했는지, 다른 것을 했는지 구분한다. 읽기만 하는 툴이면 None.
 
@@ -169,9 +173,12 @@ def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
     return list({outcome.name: outcome for outcome in outcomes}.values())
 
 
-def failed_action(outcomes: list[ToolOutcome]) -> ToolOutcome | None:
-    """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다."""
-    approved = [o for o in outcomes if o.approval_id]
+def failed_action(outcomes: list[ToolOutcome], tools: ToolRegistry) -> ToolOutcome | None:
+    """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다.
+
+    페이지 읽기처럼 읽기만 하는 것은 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
+    """
+    approved = [o for o in outcomes if o.approval_id and not _only_reads(tools.get(o.name))]
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 

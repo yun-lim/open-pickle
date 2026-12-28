@@ -1016,7 +1016,7 @@ async def _run_chat(
             on_more=on_more if turn is not None else None,
             resumed=earlier,
         )
-        unfinished = failed_action(outcomes)
+        unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
             failure = (
                 "action_failed",
