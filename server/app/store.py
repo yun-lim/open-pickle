@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from copy import deepcopy
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 from . import schemas as s
 from .files import UNSENT_FILE_TTL, FileNotAttachable, FileRecord
+from .finding import without_receipt
 from .scheduler import compute_next_run_at, ensure_utc
 
 if TYPE_CHECKING:
@@ -469,6 +471,26 @@ class Store(Protocol):
         """
         ...
 
+    async def find_messages(
+        self, conversation_id: str, patterns: list[str], *, limit: int, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
+        """patterns(finding.patterns)에 모두 맞는 사용자·비서 메시지를 새것부터, 이어 읽을 자리와 함께 돌려준다.
+
+        비서의 글은 실행 기록을 빼고 찾고, 뺀 글로 돌려준다. 첨부는 담지 않는다.
+        """
+        ...
+
+    async def list_shared_files(
+        self,
+        conversation_id: str,
+        kinds: list[str],
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> tuple[list[s.SharedFile], str | None]:
+        """대화에서 주고받은 파일을 새것부터, 이어 읽을 자리와 함께 돌려준다. 툴 기록에 붙은 것은 뺀다."""
+        ...
+
     # --- 스케줄러 ---
 
     async def create_schedule(
@@ -712,6 +734,51 @@ class InMemoryStore:
         ]
         scored.sort(key=lambda row: row[:3], reverse=True)
         return [row[3] for row in scored if row[0]][:limit]
+
+    async def find_messages(
+        self, conversation_id: str, patterns: list[str], *, limit: int, cursor: str | None = None
+    ) -> tuple[list[s.ChatMessage], str | None]:
+        ids = self.messages_by_conversation.get(conversation_id, [])
+        if cursor is not None:
+            if cursor not in ids:
+                raise CursorNotFound(cursor)
+            ids = ids[: ids.index(cursor)]
+        found = []
+        for message in (self.messages[i] for i in reversed(ids)):
+            if message.role not in ("user", "assistant"):
+                continue
+            if message.role == "assistant":
+                message = message.model_copy(update={"text": without_receipt(message.text)})
+            if all(re.search(pattern, message.text, re.IGNORECASE) for pattern in patterns):
+                found.append(message)
+        return found[:limit], found[limit - 1].id if len(found) > limit else None
+
+    async def list_shared_files(
+        self,
+        conversation_id: str,
+        kinds: list[str],
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> tuple[list[s.SharedFile], str | None]:
+        order = {i: n for n, i in enumerate(self.messages_by_conversation.get(conversation_id, []))}
+        shared = [
+            f for f in self.files.values()
+            if f.message_id in order and self.messages[f.message_id].role in ("user", "assistant")
+        ]
+        shared.sort(key=lambda f: order[f.message_id])
+        if cursor is not None:
+            if cursor not in [f.id for f in shared]:
+                raise CursorNotFound(cursor)
+            shared = shared[: [f.id for f in shared].index(cursor)]
+        found = [f for f in reversed(shared) if f.kind in kinds]
+        items = [
+            s.SharedFile(
+                message_id=f.message_id, sent_at=self.messages[f.message_id].created_at, file=f.info
+            )
+            for f in found[:limit]
+        ]
+        return items, items[-1].file.id if len(found) > limit else None
 
     # --- 대화 / 메시지 ---
 

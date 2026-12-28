@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="canvas">#0C0C0E</color>
+    <color name="card">#161618</color>
+    <color name="surface_subtle">#1E1E22</color>
     <color name="ink">#F5F5F7</color>
 </resources>
