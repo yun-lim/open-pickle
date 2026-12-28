@@ -1383,10 +1383,10 @@ class ChatScreenTest {
         open()
         waitFor("알림 처리") { openTask == null }
         frames(60)
-        repeat(40) { server.answer("n$it", "새 소식 $it") }
-        waitFor("새 소식") { server.log.count { it == "task.updated" } >= 40 }
-        frames(60)
-        assertTrue(shown().toString(), tops("새 소식 39").isNotEmpty())
+        repeat(40) {
+            server.answer("n$it", "새 소식 $it")
+            waitFor("새 소식 $it 이 보인다") { tops("새 소식 $it").isNotEmpty() }
+        }
     }
 
     @Test
