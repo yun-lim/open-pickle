@@ -45,8 +45,10 @@ internal class PhoneNotifications(private val context: Context) {
             NoticeKind.Reminder -> REMINDER
             NoticeKind.Answer -> ANSWER
         }
-        // 승인과 직접 확인은 앱만 열려도 카드로 보이므로 묶지 않는다.
-        val group = channel.takeIf { notice.kind == NoticeKind.Reminder || notice.kind == NoticeKind.Answer }
+        val id = notice.approvalId ?: notice.handoverId ?: notice.id
+        // 승인과 직접 확인은 앱만 열려도 카드로 보이므로 묶지 않고 저마다 다른 그룹에 둔다.
+        // 그룹이 없는 알림이 둘이 되면 Android 16 이 스스로 묶으면서 둘째부터 소리와 배너를 없앤다.
+        val bundled = notice.kind == NoticeKind.Reminder || notice.kind == NoticeKind.Answer
         val text = replyPlainText(notice.text)
         val notification = base(channel, notice.title)
             .setContentText(text)
@@ -59,11 +61,11 @@ internal class PhoneNotifications(private val context: Context) {
                 else NotificationCompat.CATEGORY_MESSAGE,
             )
             .hideOnLockScreen(channel)
-            .setGroup(group)
+            .setGroup(if (bundled) channel else id)
             .apply { left?.let(::setTimeoutAfter) }
             .build()
-        manager.notify(notice.approvalId ?: notice.handoverId ?: notice.id, NOTICE_ID, notification)
-        if (group != null) manager.notify(group, BUNDLE_ID, bundle(group, notice.taskId))
+        manager.notify(id, NOTICE_ID, notification)
+        if (bundled) manager.notify(channel, BUNDLE_ID, bundle(channel, notice.taskId))
     }
 
     /**
