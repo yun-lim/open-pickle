@@ -1,6 +1,9 @@
 package com.openpickle.app
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -15,12 +18,17 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.Notice
+import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationSettingsStore
+import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
+import com.openpickle.app.ui.ChatServer
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -116,7 +124,7 @@ class NoticeOverSheetTest {
 
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 설정과 목록 창이 닫힌다`() {
-        for (extra in extras) for (row in listOf(null, "스케줄", "기억", "규칙", "Google 연결", "볼트", "대화", "서버 연결")) {
+        for (extra in extras) for (row in listOf(null, "스케줄", "맡긴 일", "기억", "규칙", "Google 연결", "볼트", "대화", "서버 연결")) {
             openSettings()
             row?.let { press(it) }
             assertEquals("$row", 1, sheets().size)
@@ -133,6 +141,117 @@ class NoticeOverSheetTest {
             tapNotice(extra)
             assertEquals(extra, emptyList<String>(), sheets())
         }
+    }
+
+    @Test
+    fun `앱을 열어도 설정 창이 채팅을 덮고 있으면 채팅이 보이지 않는 것으로 본다`() {
+        assertTrue(NotificationService.chatVisible)
+        openSettings()
+        assertFalse(NotificationService.chatVisible)
+        press("닫기")
+        assertTrue(NotificationService.chatVisible)
+        activity.pause().stop()
+        assertFalse(NotificationService.chatVisible)
+        activity.restart().resume()
+        assertTrue(NotificationService.chatVisible)
+    }
+
+    @Test
+    fun `채팅이 가려진 동안 온 알림은 앱을 나갔다 와도 남고, 채팅이 보이면 치운다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        openSettings()
+        PhoneNotifications(app).show(Notice("n1", NoticeKind.Handover, "직접 확인", "example.com", handoverId = "h1"))
+        assertEquals(listOf("h1"), posted())
+        activity.pause().stop().restart().resume()
+        frames(5)
+        assertEquals(listOf("h1"), posted())
+        // 어두운 화면으로 바꾸면 화면을 새로 만든다.
+        val saved = Bundle()
+        activity.pause().stop().saveInstanceState(saved).destroy()
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+        frames(30)
+        assertEquals(listOf("설정"), sheets())
+        assertEquals(listOf("h1"), posted())
+        press("닫기")
+        assertEquals(emptyList<String>(), posted())
+    }
+
+    private fun connect(server: ChatServer) {
+        activity.pause().stop().destroy()
+        ConnectionSettingsStore(RuntimeEnvironment.getApplication()).save(ConnectionSettings(server.url, "fixture-only"))
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+    }
+
+    private fun waitFor(label: String) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (nodes().none { label in it.words() }) {
+            assertTrue("$label: ${nodes().flatMap { it.words() }}", System.nanoTime() < until)
+            frames(5)
+            Thread.sleep(5)
+        }
+    }
+
+    @Test
+    fun `넘겨받은 화면을 보다가 폰을 돌려도 보지 못한 승인 알림은 남고, 닫으면 치운다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        val server = ChatServer()
+        server.handOver()
+        connect(server)
+        waitFor("직접 하기")
+        press("직접 하기")
+        PhoneNotifications(app).show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "a1"))
+        val saved = Bundle()
+        activity.pause().stop().saveInstanceState(saved).destroy()
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+        waitFor("대화로 돌아가기")
+        frames(30)
+        assertFalse(NotificationService.chatVisible)
+        assertEquals(listOf("a1"), posted())
+        press("대화로 돌아가기")
+        assertTrue(NotificationService.chatVisible)
+        assertEquals(emptyList<String>(), posted())
+        // 폰을 돌리는 사이 끝났으면 채팅이 보인다.
+        press("직접 하기")
+        PhoneNotifications(app).show(Notice("n2", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "a2"))
+        activity.pause().stop().saveInstanceState(saved).destroy()
+        server.endHandover("h1")
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+        waitFor("시간이 지났거나 이미 끝난 확인입니다.")
+        frames(30)
+        assertTrue(NotificationService.chatVisible)
+        assertEquals(emptyList<String>(), posted())
+        server.close()
+    }
+
+    @Test
+    fun `열어 보고 있는 넘겨받은 화면의 알림은 띄우지 않고 떠 있으면 치우며, 다른 화면의 알림은 띄운다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        fun notice(id: String) = Notice("n-$id", NoticeKind.Handover, "직접 확인", "example.com", handoverId = id)
+        val server = ChatServer()
+        server.handOver()
+        server.handOver(id = "h2")
+        connect(server)
+        waitFor("직접 하기")
+        PhoneNotifications(app).show(notice("h1"))
+        PhoneNotifications(app).show(notice("h2"))
+        press("직접 하기")
+        assertFalse(NotificationService.chatVisible)
+        assertEquals("보고 있는 화면의 알림은 치운다", listOf("h2"), posted())
+        assertTrue(NotificationService.onScreen(notice("h1")))
+        assertFalse(NotificationService.onScreen(notice("h2")))
+        activity.pause().stop()
+        assertFalse("앱을 나가면 알린다", NotificationService.onScreen(notice("h1")))
+        activity.restart().resume()
+        assertTrue(NotificationService.onScreen(notice("h1")))
+        openSettings()
+        assertFalse("설정이 덮으면 알린다", NotificationService.onScreen(notice("h1")))
+        server.close()
     }
 
     @Test

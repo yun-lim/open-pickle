@@ -35,6 +35,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 private const val ENDED = "시간이 지났거나 이미 끝난 확인입니다."
 private const val SIGN_IN = "서버 연결 인증을 확인하세요."
 private const val NOT_OPENED = "직접 확인할 화면을 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."
+private const val OPENS_NEXT = "이 화면을 닫으면 방금 누른 직접 확인이 열립니다."
 private const val NOT_YET = "화면이 바뀌고 있습니다. 새 화면이 오면 다시 눌러 주세요."
 private val eventJson = Json { ignoreUnknownKeys = true }
 
@@ -54,6 +55,12 @@ internal class BrowserHandovers(
 
     val opened: Handover? get() = waiting.firstOrNull { it.id == openedId.value }
 
+    /** 연 화면이 아직 목록에 없다. 화면을 새로 만든 뒤 목록을 받기 전에 그렇다. */
+    val opening: Boolean get() = openedId.value != null && opened == null
+
+    /** 연 화면을 닫은 뒤에 열 것. */
+    private var next: String? = null
+
     /** 직접 로그인하겠다고 해서 곧 화면을 넘길 태스크. */
     private var expected: String? = null
 
@@ -64,18 +71,28 @@ internal class BrowserHandovers(
     }
 
     private fun openExpected() {
-        val next = waiting.firstOrNull { it.taskId != null && it.taskId == expected } ?: return
+        val handover = waiting.firstOrNull { it.taskId != null && it.taskId == expected } ?: return
         expected = null
-        open(next.id)
+        open(handover.id)
     }
 
-    /** 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다. */
+    /**
+     * 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다.
+     * 다른 화면이 열려 있으면 쓰던 글과 보내는 중인 입력을 잃지 않게, 그것을 닫은 뒤에 연다.
+     */
     fun open(id: String) {
-        openedId.value = id
+        val now = opened
+        if (now == null || now.id == id) {
+            openedId.value = id
+        } else {
+            next = id
+            sessions.tell(now.id, OPENS_NEXT)
+        }
     }
 
     fun close() {
-        openedId.value = null
+        openedId.value = next
+        next = null
     }
 
     /** 앱을 다시 열거나 다시 연결했을 때 놓친 것을 맞춘다. 확인하지 못하면 알던 것을 그대로 둔다. */
@@ -92,6 +109,7 @@ internal class BrowserHandovers(
             val current = waiting === known
             if (current) {
                 waiting = listed
+                if (listed.none { it.id == next }) next = null
                 openExpected()
                 if (openedId.value != null && opened == null) {
                     close()
@@ -150,6 +168,7 @@ internal class BrowserHandovers(
         // 폰을 돌린 직후에는 열려 있던 것도 아직 목록에 없다.
         if (waiting.none { it.id == id } && openedId.value != id) return
         waiting = waiting.filter { it.id != id }
+        if (next == id) next = null
         if (openedId.value == id) close()
         onStatus(text)
     }
@@ -181,6 +200,11 @@ internal class HandoverSessions(private val scope: CoroutineScope) {
         ?: HandoverSession(client, id, onUntold = { end(HandoverEnd(id, null, it)) }) { end(HandoverEnd(id, it, null)) }
 
     fun finishing(id: String): Boolean = live[id]?.finishing == true
+
+    /** 연 화면의 위 줄에 알린다. */
+    fun tell(id: String, text: String) {
+        live[id]?.notice = text
+    }
 
     fun show(session: HandoverSession) {
         use(session.client)

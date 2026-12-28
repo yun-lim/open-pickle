@@ -69,6 +69,24 @@ class LiveAnswerTest {
     }
 
     @Test
+    fun `다시 연결할 때마다 같은 일을 또 들어도 한 일로 세지 않는다`() {
+        val first = LiveAnswer(0).start("웹 검색", 2).start("웹페이지 읽기", 4)
+        assertEquals(listOf("웹 검색") to "웹페이지 읽기", first.done to first.doing)
+        val back = generateSequence(first) { it.settle().type().start("웹페이지 읽기", 4) }.take(4).toList()
+        assertEquals("끊겼다 이어질 때마다", List(4) { first }, back)
+        assertEquals("끊기지 않고 또 들음", first, first.start("웹페이지 읽기", 4))
+        assertEquals("같은 툴을 또 시작함", listOf("웹 검색", "웹페이지 읽기"), first.start("웹페이지 읽기", 5).done)
+        assertEquals("서버가 다시 켜져 번호를 새로 셈", listOf("웹 검색", "웹페이지 읽기"), first.settle().start("지도 보기", 4).done)
+    }
+
+    @Test
+    fun `번호가 없는 맡긴 일과 옛 서버는 들을 때마다 새로 시작한 일로 본다`() {
+        val live = LiveAnswer(0).start("웹 검색").start("웹 검색")
+        assertEquals(listOf("웹 검색") to "웹 검색", live.done to live.doing)
+        assertEquals(listOf("웹 검색", "웹 검색"), live.settle().start("웹 검색").done)
+    }
+
+    @Test
     fun `잇달아 보낸 질문은 태스크마다 말풍선이 하나씩이고 서로의 답을 가져가지 않는다`() {
         var bubbles = asked("u-2", "t2", asked(), 2)
         assertEquals(listOf("q-t1", "q-t2", "live-u-1", "live-u-2"), bubbles.ids())
@@ -138,6 +156,14 @@ class LiveAnswerTest {
         assertTrue(writing.live().isEmpty())
         // 태스크를 모르는 오류는 맨 뒤의 저장된 글 다음에 둔다.
         assertEquals(listOf("q-t1", "err", "live-u-1"), failLive(asked(), error(null, "[오류] x")).ids())
+    }
+
+    @Test
+    fun `답에 됐는지 모른다고 적혀 있으면 오류로 또 알리지 않는다`() {
+        val told = finalizeBubble(asked(), "a1", "메일 보내기\n됐는지 확인하지 못했습니다. $UNSURE_SAID", createdAt = at(2), taskId = "t1")
+        assertEquals(told, failLive(told, error("t1", "[오류] 까닭")))
+        val other = finalizeBubble(asked(), "a1", "찾은 것", createdAt = at(2), taskId = "t1")
+        assertEquals(listOf("q-t1", "a1", "err"), failLive(other, error("t1", "[오류] 까닭")).ids())
     }
 
     @Test

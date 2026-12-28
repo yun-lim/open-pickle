@@ -435,6 +435,50 @@ def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk,
     assert (sent, last_said(client)) == ([], "멈췄습니다. 하지 못한 일: mail.")
 
 
+def failing_once(client, monkeypatch, busy):
+    """멈추려고 상태를 읽을 때 저장소가 한 번 답하지 않는다."""
+    store, failed = client.app.state.runtime.store, []
+    read = store.get_task
+
+    async def get_task(task_id, **options):
+        if busy.locked() and not failed:
+            failed.append(task_id)
+            raise RuntimeError("저장소가 답하지 않는다")
+        return await read(task_id, **options)
+
+    monkeypatch.setattr(store, "get_task", get_task)
+    return failed
+
+
+def test_an_answer_that_could_not_be_stopped_goes_on(talk, monkeypatch):  # noqa: F811
+    client, _, _ = talk([tool_reply("slow"), tool_reply("add"), text_reply("끝")], [text_reply("끝")])
+    added = counting(client, "add", changes=True)
+    first, release = running(client)
+    failed = failing_once(client, monkeypatch, client.app.state.runtime.busy(first["task_id"]))
+    with pytest.raises(RuntimeError):
+        cancel(client, first["task_id"])
+    release()
+    assert wait_for_task(client, first["task_id"], "completed")["result"] == "끝"
+    assert len(added) == len(failed) == 1
+
+
+def test_a_job_that_could_not_be_stopped_goes_on(assistant, monkeypatch):  # noqa: F811
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("slow"), tool_reply("add"), text_reply("끝")]
+    )
+    added = counting(client, "add", changes=True)
+    ran, release = add_gate(client)
+    ask(client)
+    until(lambda: ran)
+    (job,) = jobs(client)
+    failed = failing_once(client, monkeypatch, client.app.state.runtime.jobs.get(job["id"]).busy)
+    with pytest.raises(RuntimeError):
+        cancel(client, job["id"])
+    release()
+    wait_for_job(client, "completed")
+    assert len(added) == len(failed) == 1
+
+
 def test_an_answer_being_stopped_does_not_go_on_after_a_restart(talk, monkeypatch):  # noqa: F811
     client, old, _ = talk([tool_reply("mail"), tool_reply("add"), text_reply("끝")], [text_reply("끝")])
     added = counting(client, "add", changes=True)
@@ -644,6 +688,40 @@ def test_a_job_starts_nothing_new_while_stopping(assistant, monkeypatch):  # noq
     assert (added, last_said(client)) == (
         [], f"맡기신 일을 멈췄습니다: {job['title']}\n\n멈추기 전에 한 일: mail."
     )
+
+
+def test_a_job_starts_nothing_new_while_the_stop_looks_it_up(assistant, monkeypatch):  # noqa: F811
+    """승인이 필요 없는 일이 막 끝난 때이다. 닫을 카드가 없으면 태스크를 읽기 전부터 막는다."""
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [calling("look", "add"), text_reply("끝")]
+    )
+    looking, gate = [], asyncio.Event()
+
+    async def look(arguments):
+        looking.append(arguments)
+        await gate.wait()
+        return "찾음"
+
+    add_tool(client, "look", look)
+    added = counting(client, "add", changes=True)
+    ask(client)
+    (job,) = wait_for_job(client, "running")
+    until(lambda: looking)
+    runtime = client.app.state.runtime
+    run, read = runtime.jobs.get(job["id"]).run, runtime.store.get_task
+
+    async def read_late(task_id):
+        monkeypatch.setattr(runtime.store, "get_task", read)
+        gate.set()
+        async with asyncio.timeout(10):
+            while not (added or run.done()):
+                await asyncio.sleep(0)
+        return await read(task_id)
+
+    monkeypatch.setattr(runtime.store, "get_task", read_late)
+    client.portal.call(main._stop_task, runtime, job["id"])
+    wait_until_idle(client)
+    assert (added, jobs(client)[0]["status"]) == ([], "canceled")
 
 
 def test_a_job_that_is_telling_its_end_is_not_stopped(assistant, monkeypatch):  # noqa: F811

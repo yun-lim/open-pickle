@@ -35,6 +35,10 @@ class ApprovalStatus(str, Enum):
     EXPIRED = "expired"
 
 
+# 개선 요청의 id 앞에 붙는다.
+IMPROVEMENT_PREFIX = "req"
+
+
 class APIModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -170,6 +174,12 @@ class ChatMessage(APIModel):
         return self.answered_by_task_id or self.task_id
 
 
+    @property
+    def is_improvement_news(self) -> bool:
+        """개선 요청이 어떻게 됐는지 서버가 남긴 글인지. 태스크 id 자리에 요청의 id 가 있다."""
+        return (self.task_id or "").startswith(f"{IMPROVEMENT_PREFIX}_")
+
+
 class ChatMessageList(APIModel):
     items: list[ChatMessage]
     next_cursor: str | None = Field(default=None, description="이보다 앞의 글을 이어 읽을 자리")
@@ -267,6 +277,25 @@ class TaskList(APIModel):
     items: list[Task]
 
 
+class JobSummary(APIModel):
+    """맡긴 일 하나. 결과 전체는 message_id 의 글에 있다."""
+
+    id: str = Field(description="태스크 id. 멈출 때 쓴다")
+    title: str
+    status: TaskStatus
+    asks: bool = Field(description="사용자에게 물을 것이 있어 멈춘 채 끝났다. status 는 completed 이다")
+    undone: bool = Field(description="하지 못했거나 됐는지 모르는 일이 남았다. status 는 completed 이다")
+    line: str | None = Field(description="결과의 첫 문장. 끝내지 못했거나 undone 이면 그 까닭")
+    steps: list[str] = Field(description="지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 있다")
+    message_id: str | None = Field(description="대화에 남긴 결과의 글")
+    created_at: datetime
+    updated_at: datetime = Field(description="끝났으면 끝난 때")
+
+
+class JobList(APIModel):
+    items: list[JobSummary] = Field(description="끝나지 않은 일 다음에 끝난 일을 최근에 끝난 것부터")
+
+
 # --- 승인 ---
 
 
@@ -300,6 +329,9 @@ class Approval(APIModel):
     decision_note: str | None = None
     # 승인된 작업의 실행 상태. 아직 시작하지 않았으면 None, 결과를 모르면 unknown.
     execution: Literal["started", "succeeded", "failed", "unknown"] | None = None
+    # 결과를 모르는 일이 됐는지 사용자가 알려 준 것. 서버가 확인한 것이 아니므로 execution 은 unknown 으로 둔다.
+    # redone 은 사용자가 알려 주기 전에 같은 일을 다시 해서 된 것이다.
+    settled: Literal["done", "not_done", "redone"] | None = None
     # 없으면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다.
     card: ApprovalCard | None = None
 
@@ -311,6 +343,10 @@ class ApprovalList(APIModel):
 class ApprovalDecisionRequest(APIModel):
     decision: Literal["approve", "reject"]
     note: str | None = Field(default=None, max_length=500)
+
+
+class ApprovalSettleRequest(APIModel):
+    done: bool = Field(description="됐으면 true. false 면 같은 내용으로 다시 할지 새 승인 카드로 묻는다")
 
 
 class ApprovalDecisionResponse(APIModel):
@@ -759,6 +795,41 @@ class MemoryList(APIModel):
     items: list[Memory]
 
 
+# --- 개선 요청 ---
+
+
+class ImprovementUpdate(APIModel):
+    """받는 쪽이 알리는 상태. 보내지 않은 이슈와 PR 주소는 그대로 둔다."""
+
+    status: Literal[
+        "received", "fixing", "reviewing", "merged", "shipped", "declined", "reverted"
+    ]
+    # 지금 상태에 붙이는 한 줄. 대화에 그대로 보이므로 주소를 넣지 못한다.
+    note: str | None = Field(default=None, max_length=200)
+    issue_url: str | None = Field(default=None, max_length=200)
+    pr_url: str | None = Field(default=None, max_length=200)
+
+    @field_validator("note")
+    @classmethod
+    def _plain_line(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not all(char.isprintable() or char.isspace() for char in value):
+            raise ValueError("note 에는 보이지 않는 글자를 넣을 수 없습니다")
+        if re.search(r"://|www\.|\]\(", value, re.IGNORECASE):
+            raise ValueError("note 에는 주소를 넣을 수 없습니다. issue_url 과 pr_url 에 넣으세요")
+        return " ".join(value.split())
+
+
+class ImprovementState(APIModel):
+    id: str
+    status: str
+    note: str
+    issue_url: str | None = None
+    pr_url: str | None = None
+    updated_at: datetime
+
+
 # --- 기기 / 알림 동기화 ---
 
 
@@ -874,6 +945,7 @@ class WsServerEvent(APIModel):
         "tool.started",
         "approval.requested",
         "approval.resolved",
+        "approval.updated",
         "notification.created",
         "schedule.run_requested",
         "schedule.updated",

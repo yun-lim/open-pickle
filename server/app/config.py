@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     AliasChoices,
@@ -134,6 +135,14 @@ class Settings(BaseSettings):
     video_daily_count: int = Field(default=3, ge=0)
     video_monthly_usd: int = Field(default=40, ge=1)
 
+    # --- 개선 요청 ---
+    # 채팅에서 승인한 개선 요청을 보낼 https 주소. 주소를 알면 누구나 보낼 수 있으므로 비밀 값이다. 비워 두면 적어 두기만 한다.
+    improve_webhook_url: SecretStr | None = None
+    # 받는 쪽이 어떻게 됐는지 알릴 때 쓰는 열쇠. 다른 API 는 열지 못한다. 비워 두면 그 API 를 닫는다.
+    improve_token: SecretStr | None = None
+    # 이슈와 PR 이 올라가는 GitHub 저장소. 다른 곳의 주소는 받지 않는다.
+    improve_repository: str = "yun-lim/open-pickle"
+
     # --- 브라우저 워커 ---
     # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
     # 아래 mode·cdp_url 은 사용자 맥북 Chrome 세션에 CDP 로 붙는 BrowserWorker 용(향후)이다.
@@ -228,6 +237,43 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"[0-9a-fA-F]{64}", value.get_secret_value()):
             raise ValueError("OPEN_PICKLE_VAULT_KEY 는 16진수 64자여야 합니다 (openssl rand -hex 32)")
         return value
+
+    @field_validator("improve_webhook_url")
+    @classmethod
+    def _webhook_is_https(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value().strip():
+            return None
+        url = value.get_secret_value().strip()
+        try:
+            parts = urlsplit(url)
+            # 포트가 숫자가 아니면 읽을 때 ValueError 가 난다.
+            usable = parts.scheme == "https" and bool(parts.hostname) and parts.port != 0
+        except ValueError:
+            usable = False
+        if not usable or re.search(r"\s", url):
+            raise ValueError("OPEN_PICKLE_IMPROVE_WEBHOOK_URL 은 https:// 로 시작하는 주소여야 합니다")
+        return SecretStr(url)
+
+    @field_validator("improve_repository")
+    @classmethod
+    def _is_repository(cls, value: str) -> str:
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", value, re.ASCII):
+            raise ValueError("OPEN_PICKLE_IMPROVE_REPOSITORY 는 owner/repo 모양이어야 합니다")
+        return value
+
+    @field_validator("improve_token")
+    @classmethod
+    def _blank_token_means_none(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value is not None and value.get_secret_value().strip() else None
+
+    @model_validator(mode="after")
+    def _improve_token_opens_nothing_else(self) -> Settings:
+        token = self.improve_token.get_secret_value() if self.improve_token else None
+        if token is not None and (len(token) < 32 or token == self.api_token):
+            raise ValueError(
+                "OPEN_PICKLE_IMPROVE_TOKEN 은 OPEN_PICKLE_API_TOKEN 과 다른 32자 이상의 임의 값이어야 합니다"
+            )
+        return self
 
     @model_validator(mode="after")
     def _require_private_token(self) -> Settings:

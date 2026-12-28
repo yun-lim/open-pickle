@@ -45,7 +45,9 @@ import com.openpickle.app.data.LoginRequest
 import com.openpickle.app.data.RuntimeJson
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
@@ -66,13 +68,23 @@ internal class LoginCards(
 
     val opened: LoginRequest? get() = waiting.firstOrNull { it.id == openedId.value }
 
-    /** 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다. */
-    fun open(id: String) {
-        openedId.value = id
+    /** 연 카드가 아직 목록에 없다. 화면을 새로 만든 뒤 목록을 받기 전에 그렇다. */
+    val opening: Boolean get() = openedId.value != null && opened == null
+
+    /** 연 카드를 닫은 뒤에 열 것. */
+    private var next: String? = null
+
+    /**
+     * 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다.
+     * [writing] 이면 다른 카드에 쓰던 글을 잃지 않게, 그것을 닫은 뒤에 연다.
+     */
+    fun open(id: String, writing: Boolean = false) {
+        if (writing && opened != null && opened?.id != id) next = id else openedId.value = id
     }
 
     fun close() {
-        openedId.value = null
+        openedId.value = next
+        next = null
     }
 
     /** 앱을 다시 열거나 다시 연결했을 때 놓친 것을 맞춘다. 확인하지 못하면 알던 것을 그대로 둔다. */
@@ -92,6 +104,7 @@ internal class LoginCards(
             val current = waiting === known
             if (current) {
                 waiting = listed
+                if (listed.none { it.id == next }) next = null
                 if (openedId.value != null && opened == null) {
                     close()
                     onStatus(ENDED)
@@ -130,9 +143,11 @@ internal class LoginCards(
         untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
     )
 
-    suspend fun finish(login: LoginRequest, direct: Boolean): String? =
+    /** 끝났다는 이벤트가 답보다 먼저 오면 시트가 닫히면서 부른 곳이 멈춘다. 그래도 답을 받아 이어서 할 일을 한다. */
+    suspend fun finish(login: LoginRequest, direct: Boolean): String? = withContext(NonCancellable) {
         settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
             .also { if (it == null && direct) onDirect(login.taskId) }
+    }
 
     private fun settle(login: LoginRequest, reply: LoginReply, untold: String): String? {
         when (reply) {
@@ -150,6 +165,7 @@ internal class LoginCards(
         // 이벤트와 답이 함께 오면 한 번만 알린다.
         if (waiting.none { it.id == id } && openedId.value != id) return
         waiting = waiting.filter { it.id != id }
+        if (next == id) next = null
         if (openedId.value == id) close()
         onStatus(text)
     }

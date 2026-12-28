@@ -15,10 +15,25 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import MEDIA_TOOLS, START_JOB
-from .approvals import card_note
+from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, START_JOB
+from .answer_check import (
+    MAYBE_DONE,
+    NOT_FIXED,
+    NOT_SEARCHED,
+    NOTHING_DONE,
+    NOTHING_MADE,
+    NOTHING_NEW,
+    NOTHING_RECEIVED,
+)
+from .approvals import RECEIPT_HEADER, card_note
 from .router import ToolSpec
-from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
+from .store import (
+    IMPROVEMENT_FINISHED,
+    ApprovalAlreadyDecided,
+    ApprovalExpired,
+    Improvement,
+    Store,
+)
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
 from .tools.registry import Tool, ToolError, ToolRegistry
@@ -32,6 +47,7 @@ MAX_UNFINISHED = 10
 LIST_LIMIT = 20
 LISTED_CARD_MAX_CHARS = 2_000
 TITLE_MAX_CHARS = 60
+LINE_MAX_CHARS = 200
 
 JOB_RULE = (
     "여러 곳을 하나씩 찾거나 찾아서 표나 문서로 만드는 일은 "
@@ -42,7 +58,7 @@ JOB_NOTE = (
     "[맡긴 일] 사용자가 맡기고 자리를 비운 일이다. 앞선 대화는 보이지 않으므로 아래 지시만 보고 한다. "
     "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답은 끝나자마자 사용자의 대화와 "
     "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
-    "파일은 지시에 있을 때만 만든다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
+    "파일은 지시에 있을 때만 만든다. 직접 더한 합계는 calculate 로 더한 값만 적는다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
 )
 
 STATUS_LABELS = {
@@ -53,6 +69,32 @@ STATUS_LABELS = {
     s.TaskStatus.FAILED: "끝내지 못함",
     s.TaskStatus.CANCELED: "취소함",
 }
+IMPROVEMENT_LABELS = {
+    "requested": "보냈고 아직 답이 없음",
+    "received": "접수됨",
+    "fixing": "고치는 중",
+    "reviewing": "검토 중",
+    "merged": "저장소에 들어갔고 서버에는 아직 올라가지 않음",
+    "shipped": "올림",
+    "declined": "하지 않기로 함",
+    "reverted": "올렸다가 되돌림",
+    "refused": "받는 쪽이 받지 않아 보내지 못함",
+    "unreachable": "받는 쪽이 꺼져 있어 보내지 못함",
+}
+ASKED_HEAD = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다"
+# 다 했다고 적은 답이라도 그렇지 않으면 서버가 따로 한 줄을 두어 적는 말
+NOT_ALL_DONE = (
+    NOTHING_DONE,
+    MAYBE_DONE,
+    NOTHING_MADE,
+    NOTHING_NEW,
+    NOTHING_RECEIVED,
+    NOT_FIXED,
+    NOT_SEARCHED,
+    ANSWER_CUT,
+    FILE_MADE,
+)
+NOT_SENT = "적어 두었지만 아직 보내지 못함"
 FINISHED = (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED)
 
 
@@ -106,7 +148,7 @@ class Job:
 
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
-        tools = registry.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+        tools = registry.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
 
         async def ask(arguments: dict[str, Any]) -> str:
             self.question = _text(arguments, "question")
@@ -148,12 +190,61 @@ def job_report(
     if failure:
         head, first = "맡기신 일을 끝내지 못했습니다", failure
     elif question:
-        head, first = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다", question
+        head, first = ASKED_HEAD, question
     elif stopped:
         head, first = "맡기신 일을 멈췄습니다", ""
     else:
         head, first = "맡기신 일을 마쳤습니다", ""
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
+
+
+def _undone(told: str) -> str | None:
+    """하지 못했거나 됐는지 모르는 일이 있다고 서버가 결과에 적은 줄. 모델은 그래도 다 했다고 적을 수 있다."""
+    said, header, record = told.rpartition(RECEIPT_HEADER)
+    if not header:
+        said, record = told, ""
+    warned = [line for line in said.splitlines() if line.startswith(NOT_ALL_DONE)]
+    return next(iter(warned + [line for line in record.splitlines() if line.startswith("⚠️")]), None)
+
+
+def job_summary(task: s.Task, message_id: str | None) -> s.JobSummary:
+    """목록에 보일 것. 결과의 첫 문단은 무엇의 결과인지 적은 머리라 건너뛰고, 제목과 표보다 문장을 고른다."""
+    completed = task.status == s.TaskStatus.COMPLETED
+    told = (task.result or "").partition("\n\n")[2] if completed else ""
+    if task.status == s.TaskStatus.FAILED:
+        told = task.error or ""
+    asks = (task.result or "").startswith(ASKED_HEAD)
+    undone = _undone(told) if completed and not asks else None
+    said = [line.strip() for line in told.splitlines() if line.strip(" #*-_|:`")]
+    lines = [line for line in said if line != RECEIPT_HEADER]
+    line = undone or next((line for line in lines if line[0] not in "#|"), lines[0] if lines else None)
+    return s.JobSummary(
+        id=task.id,
+        title=task.title or "",
+        status=task.status,
+        asks=asks,
+        undone=undone is not None,
+        line=line and line[:LINE_MAX_CHARS],
+        steps=task.steps,
+        message_id=message_id,
+        created_at=task.created_at,
+        updated_at=task.updated_at,
+    )
+
+
+def improvement_lines(items: list[Improvement]) -> list[str]:
+    """목록에 보일 개선 요청. 설명은 받는 쪽이 쓴 외부 글이라, 이것을 보여 주는 툴은 returns_untrusted 여야 한다."""
+    lines = ["[개선 요청] '올림' 이 아니면 아직 고쳐지지 않았다"] if items else []
+    if any(item.sent_at and item.status not in IMPROVEMENT_FINISHED for item in items):
+        lines[0] += ". 고친 것이 서버에 올라가거나 하지 않기로 하면 대화와 알림으로 저절로 알린다"
+    for item in items:
+        unsent = item.status == "requested" and item.sent_at is None
+        state = NOT_SENT if unsent else IMPROVEMENT_LABELS[item.status]
+        at = f"{item.created_at.astimezone(DISPLAY_ZONE):%m-%d %H:%M}"
+        links = "".join(f", {url}" for url in (item.issue_url, item.pr_url) if url)
+        note = f". 받는 쪽의 설명: {item.note}" if item.note else ""
+        lines.append(f"- {item.id} ({at} 요청): {item.title} → {state}{links}{note}")
+    return lines
 
 
 async def executed_before(store: Store, task_id: str) -> str:
@@ -295,6 +386,7 @@ class BackgroundJobs:
                 state += f". {card[:LISTED_CARD_MAX_CHARS]}"
             at = f"{task.created_at.astimezone(DISPLAY_ZONE):%m-%d %H:%M}"
             lines.append(f"- {task.id} ({at} 시작): {task.title} → {state}")
+        lines += improvement_lines(await self._store.list_improvements(limit=LIST_LIMIT))
         return "\n".join(lines) or "맡은 일이 없습니다"
 
     async def cancel(self, arguments: dict[str, Any]) -> str:
@@ -313,19 +405,19 @@ class BackgroundJobs:
 
     async def stop(self, job: Job) -> bool:
         """승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춘다. 그사이 끝났으면 False."""
-        # 카드를 닫지 못하면 물러나 일을 그대로 둔다. 그때까지 일이 스스로 끝나면 안 되므로, 승인받은 일을 실행하는 중일
-        # 때만 그 뒤의 일을 시작하지 않고 끝내게 한다.
-        job.stopping = job.busy.locked()
+        # 카드를 닫지 못하면 물러나 일을 그대로 둔다. 그때까지 일이 스스로 끝나면 안 되므로, 카드를 띄운 일이면 승인받은
+        # 일을 실행하는 중일 때만 그 뒤의 일을 시작하지 않고 끝내게 한다. 카드가 없으면 물러날 일이 없어 바로 막는다.
+        job.stopping = job.busy.locked() or not job.aside
         async with job.busy:
-            task = await self._store.get_task(job.id)
-            if task is None or task.status in FINISHED:
-                return False
-            if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
-                try:
+            try:
+                task = await self._store.get_task(job.id)
+                if task is None or task.status in FINISHED:
+                    return False
+                if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
                     await self._withdraw(job, task.approval_id)
-                except ToolError:
-                    job.stopping = False
-                    raise
+            except Exception:
+                job.stopping = False  # 멈추지 못했으므로 하던 일을 이어서 한다
+                raise
             job.run.cancel()
             await asyncio.wait({job.run})
             # 멈추는 사이에 띄운 카드도 닫는다. 남으면 몇 시간 뒤까지 누를 수 있다.
@@ -385,8 +477,8 @@ class BackgroundJobs:
             Tool(
                 ToolSpec(
                     "list_background_jobs",
-                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글을 본다. "
-                    "맡긴 일이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
+                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글, 그리고 남긴 개선 "
+                    "요청을 본다. 맡긴 일이나 고쳐 달라고 한 것이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
                     {"type": "object", "properties": {}},
                 ),
                 s.RiskLevel.LOW,

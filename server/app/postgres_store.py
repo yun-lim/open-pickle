@@ -20,6 +20,8 @@ from .scheduler import compute_next_run_at, ensure_utc
 from .store import (
     AUDITED_TASK_STATUSES,
     DELETED_TITLE,
+    IMPROVEMENT_FIELDS,
+    IMPROVEMENT_FINISHED,
     SCHEDULE_FIELDS,
     SCHEDULE_TITLE,
     ApprovalAlreadyDecided,
@@ -31,6 +33,7 @@ from .store import (
     CursorNotFound,
     Dated,
     DeletedConversation,
+    Improvement,
     ScheduleNotFound,
     ToolUsage,
     conversation_title_from,
@@ -48,6 +51,7 @@ OUTBOX_LOCK = 20261228
 _FILE_INFO = "id, name, mime, kind, size, created_at, width, height, duration_ms, scenes_ms"
 # 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
 _FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
+_IMPROVEMENT = ", ".join(f.name for f in dataclass_fields(Improvement))
 
 _VAULT_RECORDS = (
     "SELECT id, kind, label, domains, fields, ciphertext, created_at, host AS login_host "
@@ -100,6 +104,7 @@ ALTER TABLE schedules
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
 MIGRATIONS = """
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS settled TEXT;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS card JSONB;
 CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 CREATE TABLE IF NOT EXISTS vault_items (
@@ -162,6 +167,20 @@ ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DE
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
     CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
+CREATE TABLE IF NOT EXISTS improvements (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    message_id  TEXT,
+    status      TEXT NOT NULL DEFAULT 'requested',
+    sent_at     TIMESTAMPTZ,
+    note        TEXT NOT NULL DEFAULT '',
+    issue_url   TEXT,
+    pr_url      TEXT,
+    created_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL
+);
 """
 
 
@@ -494,6 +513,68 @@ class PostgresStore:
             if deleted is not None:
                 await _audit(conn, actor, "memory.deleted", memory_id, {})
         return deleted is not None
+
+    # --- 개선 요청 ---
+
+    async def add_improvement(
+        self, *, kind: str, title: str, body: str, message_id: str | None = None
+    ) -> Improvement:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"""
+                INSERT INTO improvements (id, kind, title, body, message_id, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, now(), now()) RETURNING {_IMPROVEMENT}
+                """,
+                new_id(s.IMPROVEMENT_PREFIX),
+                kind,
+                title,
+                body,
+                message_id,
+            )
+            await _audit(conn, "user", "improvement.created", row["id"], {"kind": kind})
+        return Improvement(**row)
+
+    async def get_improvement(
+        self, improvement_id: str, *, lock: bool = False
+    ) -> Improvement | None:
+        row = await self.pool.fetchrow(
+            f"SELECT {_IMPROVEMENT} FROM improvements WHERE id = $1{' FOR UPDATE' if lock else ''}",
+            improvement_id,
+        )
+        return Improvement(**row) if row else None
+
+    async def list_improvements(
+        self, *, unfinished: bool = False, limit: int = 20
+    ) -> list[Improvement]:
+        rows = await self.pool.fetch(
+            f"""
+            SELECT {_IMPROVEMENT} FROM improvements WHERE NOT $1 OR status <> ALL($2::text[])
+            ORDER BY created_at DESC, id DESC LIMIT $3
+            """,
+            unfinished,
+            list(IMPROVEMENT_FINISHED),
+            limit,
+        )
+        return [Improvement(**r) for r in rows]
+
+    async def update_improvement(self, improvement_id: str, **fields: Any) -> Improvement:
+        unknown = fields.keys() - IMPROVEMENT_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement fields: {sorted(unknown)}")
+        assignments = "".join(f"{name} = ${i}, " for i, name in enumerate(fields, start=2))
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"UPDATE improvements SET {assignments}updated_at = now() WHERE id = $1"
+                f" RETURNING {_IMPROVEMENT}",
+                improvement_id,
+                *fields.values(),
+            )
+            if row is None:
+                raise KeyError(improvement_id)
+            await _audit(
+                conn, "system", "improvement.updated", improvement_id, {"status": row["status"]}
+            )
+        return Improvement(**row)
 
     async def search_messages(
         self, terms: list[str], *, exclude_id: str | None = None, limit: int = 8
@@ -1122,6 +1203,25 @@ class PostgresStore:
         )
         return [s.Task(**r) for r in rows]
 
+    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
+        rows = await self.pool.fetch(
+            """
+            WITH jobs AS (
+                SELECT *, status IN ('completed', 'failed', 'canceled') AS ended FROM tasks
+                WHERE kind = 'background' AND conversation_id IS NOT NULL
+                ORDER BY ended, updated_at DESC LIMIT $1
+            ), told AS (
+                SELECT DISTINCT ON (task_id) task_id, id FROM messages
+                WHERE role = 'assistant' AND task_id IN (SELECT id FROM jobs)
+                ORDER BY task_id, created_at DESC, id DESC
+            )
+            SELECT jobs.*, told.id AS message_id FROM jobs LEFT JOIN told ON told.task_id = jobs.id
+            ORDER BY ended, updated_at DESC
+            """,
+            limit,
+        )
+        return [(s.Task(**r), r["message_id"]) for r in rows]
+
     # --- 승인 ---
 
     async def create_approval(
@@ -1184,13 +1284,17 @@ class PostgresStore:
             raise ApprovalNotFound(approval_id)
         return s.Approval(**row)
 
-    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
+    async def list_approvals(
+        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
+    ) -> list[s.Approval]:
         rows = await self.pool.fetch(
             """
-            SELECT * FROM approvals WHERE $1::text IS NULL OR status = $1
+            SELECT * FROM approvals
+            WHERE ($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR execution = $2)
             ORDER BY created_at DESC
             """,
             status.value if status else None,
+            execution,
         )
         return [s.Approval(**r) for r in rows]
 
@@ -1270,6 +1374,24 @@ class PostgresStore:
             approval_id,
             outcome,
         )
+
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                UPDATE approvals SET settled = $2
+                WHERE id = $1 AND execution = 'unknown' AND settled IS NULL RETURNING *
+                """,
+                approval_id,
+                settled,
+            )
+            if row is None:
+                return None
+            by = "system" if settled == "redone" else "user"
+            await _audit(conn, by, "approval.settled", approval_id, {"settled": settled})
+        return s.Approval(**row)
 
     # --- 기기 / 알림 ---
 

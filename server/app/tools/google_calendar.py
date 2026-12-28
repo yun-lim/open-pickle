@@ -15,7 +15,7 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Collection, Coroutine, Iterable, Iterator
+from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -138,6 +138,11 @@ CHANGED_MEANWHILE = "승인을 기다리는 동안 일정이 바뀌어 하지 �
 TOO_LATE = (
     "승인을 기다리는 사이 그 시각이 지나 하지 않았습니다. 참석자에게 메일이 가는 일이라 새 시각을 정해 다시 요청해야 합니다"
 )
+PASSED_SINCE = "그사이 그 시각이 지나 다시 할지 묻지 않았습니다. 아직 필요하면 새 시각을 정해 말해 주세요"
+CHANGED_SINCE = (
+    "승인한 뒤에 그 일정이 바뀌어 다시 할지 묻지 않았습니다. 지금은 {} 입니다. 아직 필요하면 어떻게 바꿀지 다시 말해 주세요"
+)
+SHOWN_PLACE_CHARS = 60
 MAYBE_ENDED = (
     "Google 이 답하지 않아 반복 일정이 바뀌었는지 알 수 없습니다. calendar_list_events 로 확인한 뒤 안 됐을 때만 다시 하세요"
 )
@@ -292,19 +297,22 @@ def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
         ):
             minutes = round((begins - before[0]).total_seconds() / 60)
             shown["after_previous"] = (
-                f"'{before[1]}' 이 끝난 뒤 빈 시간은 {minutes}분"
+                f"{before[1]} 이 끝난 뒤 빈 시간은 {minutes}분"
                 if minutes >= 0
-                else f"'{before[1]}' 과 시간이 겹침"
+                else f"{before[1]} 과 시간이 겹침"
             )
             if minutes >= 0 and _must_travel(before[2], place):
                 shown["after_previous"] = (
-                    f"'{before[1]}' 이 끝난 뒤 이동에 쓸 수 있는 시간은 {minutes}분. "
+                    f"{before[1]} 이 끝난 뒤 이동에 쓸 수 있는 시간은 {minutes}분. "
                     "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
                     f"leave_at {before[0]:%Y-%m-%dT%H:%M}, arrive_by {begins:%Y-%m-%dT%H:%M} 을 "
                     "넣으면 늦는지 알 수 있음)"
                 )
         if before is None or ends > before[0]:
-            before = (ends, shown["title"], place)
+            # 시작과 끝을 함께 적는다. 끝나는 때만 주면 그때 시작하는 일정으로 옮겨 적는다.
+            form = "%H:%M" if begins.date() == ends.date() else "%m-%d %H:%M"
+            span = f"{begins:{form}}~{ends:{form}}"
+            before = (ends, f"'{shown['title']}'({span})", place)
 
 
 def _card_time(moment: Moment) -> str:
@@ -750,8 +758,9 @@ def _error(response: httpx.Response) -> str:
 
 
 class GoogleCalendar:
-    def __init__(self, google: Connector) -> None:
+    def __init__(self, google: Connector, redact: Callable[[str], str]) -> None:
         self._google = google
+        self._redact = redact
         # 시간 상한에 닿은 뒤에도 마저 하는 일
         self._unfinished: set[asyncio.Task[dict[str, Any]]] = set()
         # 모델에 확인하게 했고 아직 카드를 띄우지 않은 일정과 그 말
@@ -824,10 +833,10 @@ class GoogleCalendar:
             _add_gaps(items)
         return [shown for _, _, shown in items], incomplete
 
-    @staticmethod
-    def _show_event(event: dict[str, Any], zone: ZoneInfo) -> dict[str, Any]:
+    def _show_event(self, event: dict[str, Any], zone: ZoneInfo) -> dict[str, Any]:
         start, end = _event_times(event, zone)
-        description = event.get("description") or ""
+        # 자른 뒤에는 그 자리에 걸친 볼트 값의 앞부분을 알아볼 수 없다.
+        description = self._redact(event.get("description") or "")
         if len(description) > DESCRIPTION_CLIP:
             description = description[:DESCRIPTION_CLIP] + "…"
         shown = {
@@ -873,11 +882,12 @@ class GoogleCalendar:
     # --- 등록 ---
 
     async def check_new(self, arguments: dict[str, Any]) -> Card | None:
-        _new_event(arguments)
+        _, start, _ = _new_event(arguments)
         await self._google.require(CALENDAR_EVENTS)
         guests = _invited(arguments, me=await self._me())
         if not guests:
             return None
+        _still_ahead(start, _zone(arguments), PASSED_SINCE)
         me = await self._me()
         notes = await self._strangers(guests)
         about = _about_text({}, _optional_fields(arguments), guests)
@@ -1032,8 +1042,10 @@ class GoogleCalendar:
         try:
             if scope != THIS:
                 one = await self._repeating(calendar_id, event, _zone(arguments))
-                return _series_update(arguments, scope, calendar_id, one, await self._me())
-            return _event_update(arguments, calendar_id, event, await self._me())
+                return _series_update(
+                    arguments, scope, calendar_id, one, await self._me(), self._redact
+                )
+            return _event_update(arguments, calendar_id, event, await self._me(), self._redact)
         except OddRule:
             raise ToolError(ODD_RULE) from None
 
@@ -1075,9 +1087,24 @@ class GoogleCalendar:
                 notes[guest.email.lower()] = "" if known else STRANGER
         return notes
 
+    async def _same_since_asked(self, arguments: dict[str, Any]) -> None:
+        """다시 묻는 카드는 앞의 카드를 띄운 뒤 일정이 바뀌었으면 띄우지 않는다. 앞의 일이 실제로 됐을 때도 바뀌어 있다."""
+        shown_at = card_shown_at.get()
+        if shown_at is None:
+            return
+        _, event = await self._target(arguments)
+        changed = event.get("updated")
+        if changed is None or datetime.fromisoformat(changed) <= shown_at:
+            return
+        now = _card_span(*_event_times(event, _zone(arguments)))
+        place = one_line(event.get("location") or "")[:SHOWN_PLACE_CHARS]
+        raise ToolError(CHANGED_SINCE.format(f"{now}, 장소 {place}" if place else now))
+
     async def check_update(self, arguments: dict[str, Any]) -> Card:
         """보여도 된다고 적었어도, 모델이 볼 수 없던 글이 있으면 한 번은 읽게 한다."""
+        await self._same_since_asked(arguments)
         plan = await self._plan_update(arguments)
+        _in_time(plan, PASSED_SINCE)
         asked = (plan.event["id"], plan.ask)
         if plan.ask and (_unshared(arguments) or (plan.clipped and asked not in self._asked)):
             self._asked.add(asked)
@@ -1086,7 +1113,10 @@ class GoogleCalendar:
         return await self._card(plan)
 
     async def check_delete(self, arguments: dict[str, Any]) -> Card:
-        return await self._card(await self._plan_delete(arguments))
+        await self._same_since_asked(arguments)
+        plan = await self._plan_delete(arguments)
+        _in_time(plan, PASSED_SINCE)
+        return await self._card(plan)
 
     async def update_event(self, arguments: dict[str, Any]) -> str:
         plan = _as_approved(await self._plan_update(arguments))
@@ -1310,18 +1340,22 @@ def _as_approved(plan: Plan) -> Plan:
     lines = replace(plan, guests=[]).plain().lines
     if approved != plan.card() or not as_shown(replace(plan.plain(), lines=lines)):
         raise ToolError(CHANGED_MEANWHILE)
-    if plan.mails:
-        after = {**plan.event, **(plan.body or {})}
-        dates = plan.dates or [plan.since or _event_times(after, plan.zone)[0]]
-        _still_ahead(dates[0], plan.zone)
+    _in_time(plan)
     return plan
 
 
-def _still_ahead(start: Moment, zone: ZoneInfo) -> None:
-    """참석자에게 메일이 가는 일은, 승인을 기다리는 사이 그 시각이 지났으면 하지 않는다."""
+def _in_time(plan: Plan, why: str = TOO_LATE) -> None:
+    if plan.mails:
+        after = {**plan.event, **(plan.body or {})}
+        dates = plan.dates or [plan.since or _event_times(after, plan.zone)[0]]
+        _still_ahead(dates[0], plan.zone, why)
+
+
+def _still_ahead(start: Moment, zone: ZoneInfo, why: str = TOO_LATE) -> None:
+    """참석자에게 메일이 가는 일은, 승인을 기다리는 사이 그 시각이 지났으면 하지 않는다. 다시 묻는 카드는 띄우지도 않는다."""
     shown_at = card_shown_at.get()
     if shown_at is not None and shown_at < _aware(start, zone) <= datetime.now(zone):
-        raise ToolError(TOO_LATE)
+        raise ToolError(why)
 
 
 def _mails(arguments: dict[str, Any], guests: list[Guest], fields: Iterable[str] | None = None) -> bool:
@@ -1332,7 +1366,11 @@ def _mails(arguments: dict[str, Any], guests: list[Guest], fields: Iterable[str]
 
 
 def _event_update(
-    arguments: dict[str, Any], calendar_id: str, event: dict[str, Any], me: str
+    arguments: dict[str, Any],
+    calendar_id: str,
+    event: dict[str, Any],
+    me: str,
+    redact: Callable[[str], str],
 ) -> Plan:
     zone = _zone(arguments)
     guests, attendees = _new_guests(arguments, event, me)
@@ -1352,7 +1390,7 @@ def _event_update(
     if end - start != old[1] - old[0]:
         notes.append(f"끝: {_card_time(end)}")
     notes += _about_text(event, fields, guests)
-    ask, clipped = _to_confirm(event, fields, guests)
+    ask, clipped = _to_confirm(event, fields, guests, redact)
     if (start, end) != old or "recurrence" in fields:
         fields |= {"start": _api_time(start, zone), "end": _api_time(end, zone, last_day=True)}
     _may_change(event, fields)
@@ -1418,7 +1456,12 @@ def _may_change(event: dict[str, Any], fields: dict[str, Any]) -> None:
 
 
 def _series_update(
-    arguments: dict[str, Any], scope: str, calendar_id: str, one: Repeating, me: str
+    arguments: dict[str, Any],
+    scope: str,
+    calendar_id: str,
+    one: Repeating,
+    me: str,
+    redact: Callable[[str], str],
 ) -> Plan:
     if one.lost:
         raise ToolError(NOT_FOUND.format(_days(map(one.seen, one.lost))))
@@ -1492,7 +1535,7 @@ def _series_update(
             notes.append(Line("", f"따로 고친 {days}에는 초대가 남을 수 있음: {_names([guest])[0]}"))
     apart = [changed[m] for m in sorted(kept)]
     notes += _about_text(one.event, fields, guests, apart)
-    ask, clipped = _to_confirm(one.event, fields, guests, apart)
+    ask, clipped = _to_confirm(one.event, fields, guests, redact, apart)
 
     seen_old = one.seen(old[0]), one.seen(old[1])
     mails = _mails(arguments, guests, fields if whole else None)
@@ -1655,13 +1698,15 @@ def _to_confirm(
     event: dict[str, Any],
     fields: dict[str, Any],
     guests: list[Guest],
+    redact: Callable[[str], str],
     edited: Collection[dict[str, Any]] = (),
 ) -> tuple[str, bool]:
     """초대하면 새로 보이는, 전에 적어 둔 설명을 모델이 먼저 확인하게 하는 말. 목록에서 잘린 글이 있으면 뒤의 것이 참이다."""
     if not any(guest.new for guest in guests):
         return "", False
     asks = []
-    old = "" if "description" in fields else event.get("description") or ""
+    # 목록에 보인 글(_show_event)의 뒷부분이라 같은 글을 같은 자리에서 자른다.
+    old = "" if "description" in fields else redact(event.get("description") or "")
     if old.strip():
         asks.append(GUESTS_WILL_SEE)
     if rest := old[DESCRIPTION_CLIP:].strip():
@@ -1814,8 +1859,8 @@ _TARGET = {
 }
 
 
-def build_calendar_tools(google: Connector) -> list[Tool]:
-    calendar = GoogleCalendar(google)
+def build_calendar_tools(google: Connector, redact: Callable[[str], str]) -> list[Tool]:
+    calendar = GoogleCalendar(google, redact)
 
     async def connect(_: dict[str, Any]) -> str:
         link = google.start()

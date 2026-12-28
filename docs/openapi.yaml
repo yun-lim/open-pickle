@@ -7,7 +7,8 @@ info:
     안 기어오르는 오픈 피클(Open Pickle) 개인 런타임의 Week 1 API 명세입니다.
 
     - 인증: 모든 `/api/v1/*` 요청과 WebSocket 에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
-      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외입니다.
+      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외이고,
+      `/api/v1/improvements/{improvement_id}` 는 `OPEN_PICKLE_IMPROVE_TOKEN` 으로만 열립니다.
     - 스트리밍 채팅: `POST /api/v1/chat/messages` 는 접수(202)만 하고, 토큰 델타는
       `WS /ws/chat` 의 `chat.delta` 이벤트로 수신합니다.
     - 승인 게이트: 고위험 작업은 `approval.requested` 이벤트 -> 사용자 터치 ->
@@ -35,6 +36,8 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: improvements
+    description: 앱을 고쳐 달라는 요청의 상태를 받는 쪽이 알리기
   - name: browser
     description: 비서가 넘긴 브라우저 화면을 사용자가 직접 만지기
   - name: connectors
@@ -719,6 +722,25 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /api/v1/jobs:
+    get:
+      tags: [tasks]
+      operationId: listJobs
+      summary: 맡긴 일의 목록
+      description: |
+        뒤에서 하는 일(`kind` 가 `background` 인 태스크)을 최근 50개까지 돌려줍니다. 끝나지 않은 일이 먼저이고, 그 뒤에 끝난 일이
+        최근에 끝난 것부터 옵니다. 맡긴 대화를 지운 일은 없습니다. 결과 전체는 `message_id` 의 글에 있고, 하고 있는 일은
+        `POST /api/v1/tasks/{task_id}/cancel` 로 멈춥니다.
+      responses:
+        '200':
+          description: 맡긴 일의 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /api/v1/approvals:
     get:
       tags: [approvals]
@@ -731,6 +753,15 @@ paths:
           schema:
             $ref: '#/components/schemas/ApprovalStatus'
           description: 생략하면 pending 만 반환합니다.
+        - name: execution
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [unknown]
+          description: |
+            됐는지 모르는 채 끝난 일만 반환합니다. 사용자가 이미 알려 준 것(settled)도 들어 있습니다.
+            읽기만 하는 일과 지운 대화의 일은 뺍니다. 이때 status 를 생략하면 상태를 가리지 않습니다.
       responses:
         '200':
           description: 승인 요청 목록
@@ -763,6 +794,45 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/approvals/{approval_id}/settle:
+    post:
+      tags: [approvals]
+      operationId: settleApproval
+      summary: 됐는지 모르는 채 끝난 일이 됐는지 알려 주기
+      description: |
+        execution 이 unknown 인 일이 됐는지 사용자가 알려 준 것을 settled 에 적습니다. execution 은 바꾸지 않습니다.
+        done 이 false 면 같은 내용으로 다시 할지 새 승인 카드로 묻습니다(`approval.requested`). 웹페이지에서 한 일은 뒤에서
+        페이지를 다시 열고 누르기 전에 묻습니다. 때가 지났거나, 그 메일에 새 메일이 이어졌거나, 그 일정이 바뀌었거나, 그 뒤에 비슷한 일을 이미 했으면 묻지 않고
+        까닭을 대화에 남깁니다. 같은 답을 다시 보내면 아무것도 바꾸지 않고 200 을 반환합니다. 다른 답이거나, 다시 해서 이미
+        됐거나, 됐는지 모르는 일이 아니면 409 입니다.
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalSettleRequest'
+      responses:
+        '200':
+          description: 기록됨
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: 아직 할 수 있는 일인지 확인하지 못했습니다. 아무것도 적지 않았으므로 다시 보내도 됩니다.
 
   /api/v1/approvals/{approval_id}/decision:
     post:
@@ -1283,6 +1353,42 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/improvements/{improvement_id}:
+    post:
+      tags: [improvements]
+      operationId: updateImprovement
+      summary: 개선 요청이 어떻게 됐는지 알리기
+      description: |
+        웹훅으로 받은 요청의 `id` 로 부릅니다. `shipped` 나 `declined` 로 바뀌면 대화와 기기 알림에 한 번 남습니다.
+        부르지 않아도 서버가 공개 저장소의 이슈와 PR 에서 그 `id` 를 찾아 상태를 읽습니다.
+      security:
+        - improveAuth: []
+      parameters:
+        - name: improvement_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImprovementUpdate'
+      responses:
+        '200':
+          description: 적음
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImprovementState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
   /api/v1/devices/register:
     post:
       tags: [devices]
@@ -1427,6 +1533,7 @@ paths:
           - `tool.started`          data: ToolStartedData          (툴을 실행하기 직전)
           - `approval.requested`    data: ApprovalEventData
           - `approval.resolved`     data: ApprovalEventData
+          - `approval.updated`      data: ApprovalEventData        (됐는지 모르게 끝났거나, 됐는지 사용자가 알려 줌)
           - `notification.created`  data: NotificationCreatedData
           - `pong`                  data: {"server_time": "..."}
           - `error`                 data: ErrorData
@@ -1514,6 +1621,10 @@ components:
       type: http
       scheme: bearer
       description: OPEN_PICKLE_API_TOKEN (앱 <-> 개인 런타임 공유 페어링 토큰)
+    improveAuth:
+      type: http
+      scheme: bearer
+      description: OPEN_PICKLE_IMPROVE_TOKEN (개선 요청을 받는 쪽만 쓰고 다른 API 는 열지 못하는 열쇠)
 
   responses:
     Unauthorized:
@@ -1931,6 +2042,53 @@ components:
           items:
             $ref: '#/components/schemas/Task'
 
+    JobSummary:
+      type: object
+      required: [id, title, status, asks, undone, line, steps, message_id, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: 태스크 id. 멈출 때 쓴다
+          examples: [task_1a2b3c4d5e6f7788]
+        title:
+          type: string
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        asks:
+          type: boolean
+          description: 사용자에게 물을 것이 있어 멈춘 채 끝났다. status 는 completed 이다
+        undone:
+          type: boolean
+          description: 하지 못했거나 됐는지 모르는 일이 남았다. status 는 completed 이다
+        line:
+          type: [string, 'null']
+          description: 결과의 첫 문장. 끝내지 못했거나 undone 이면 그 까닭
+        steps:
+          type: array
+          items:
+            type: string
+          description: 지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 있다
+        message_id:
+          type: [string, 'null']
+          description: 대화에 남긴 결과의 글
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: 끝났으면 끝난 때
+
+    JobList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: 끝나지 않은 일 다음에 끝난 일을 최근에 끝난 것부터
+          items:
+            $ref: '#/components/schemas/JobSummary'
+
     RiskLevel:
       type: string
       enum: [low, medium, high]
@@ -2116,6 +2274,46 @@ components:
                 type: string
                 format: date-time
 
+    ImprovementUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [received, fixing, reviewing, merged, shipped, declined, reverted]
+          description: 접수, 고치는 중, 검토 중, 저장소에 들어감, 서버에 올림, 하지 않음, 되돌림
+        note:
+          type: [string, 'null']
+          maxLength: 200
+          description: 지금 상태에 붙이는 한 줄. 주소는 넣지 못한다
+        issue_url:
+          type: [string, 'null']
+          maxLength: 200
+          description: OPEN_PICKLE_IMPROVE_REPOSITORY 의 이슈 주소. 보내지 않으면 그대로 둔다
+        pr_url:
+          type: [string, 'null']
+          maxLength: 200
+          description: OPEN_PICKLE_IMPROVE_REPOSITORY 의 PR 주소. 보내지 않으면 그대로 둔다
+
+    ImprovementState:
+      type: object
+      required: [id, status, note, updated_at]
+      properties:
+        id:
+          type: string
+          examples: [req_0123456789abcdef]
+        status:
+          type: string
+        note:
+          type: string
+        issue_url:
+          type: [string, 'null']
+        pr_url:
+          type: [string, 'null']
+        updated_at:
+          type: string
+          format: date-time
+
     Connector:
       type: object
       required: [name, title, configured, connected]
@@ -2187,6 +2385,12 @@ components:
           type: [string, 'null']
           enum: [started, succeeded, failed, unknown, null]
           description: 승인된 작업의 실행 상태. 시작 전이면 null, 결과를 모르면 unknown
+        settled:
+          type: [string, 'null']
+          enum: [done, not_done, redone, null]
+          description: |
+            결과를 모르는 일이 됐는지 사용자가 알려 준 것. 서버가 확인한 것이 아닙니다.
+            redone 은 알려 주기 전에 같은 내용으로 다시 해서 된 것입니다
         card:
           description: 사람이 읽게 적은 카드. null 이면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다
           oneOf:
@@ -2239,6 +2443,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Approval'
+
+    ApprovalSettleRequest:
+      type: object
+      required: [done]
+      properties:
+        done:
+          type: boolean
+          description: 됐으면 true. false 면 같은 내용으로 다시 할지 새 승인 카드로 묻습니다
 
     ApprovalDecisionRequest:
       type: object
@@ -2593,6 +2805,7 @@ components:
             - tool.started
             - approval.requested
             - approval.resolved
+            - approval.updated
             - notification.created
             - browser.handover.requested
             - browser.handover.updated
@@ -2617,6 +2830,7 @@ components:
         tool.started: '#/components/schemas/ToolStartedData'
         approval.requested: '#/components/schemas/ApprovalEventData'
         approval.resolved: '#/components/schemas/ApprovalEventData'
+        approval.updated: '#/components/schemas/ApprovalEventData'
         notification.created: '#/components/schemas/NotificationCreatedData'
         browser.handover.requested: '#/components/schemas/BrowserHandoverEventData'
         browser.handover.updated: '#/components/schemas/BrowserHandoverEventData'
@@ -2642,7 +2856,9 @@ components:
         seq:
           type: integer
           minimum: 1
-          description: 채팅의 답에서 몇 번째 이벤트인지. ChatDeltaData 의 `seq` 와 같다
+          description: >-
+            채팅의 답에서 몇 번째 이벤트인지. ChatDeltaData 의 `seq` 와 같다. 다시 연결한 앱에는 도는 툴을 같은 번호로
+            다시 알리므로, 마지막에 들은 번호면 새로 시작한 일이 아니다
 
     SessionReadyData:
       type: object

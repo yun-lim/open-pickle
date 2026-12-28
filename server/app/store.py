@@ -100,6 +100,35 @@ class DeletedConversation:
     files: int
 
 
+@dataclass(frozen=True)
+class Improvement:
+    """코드를 바꿔야 하는 개선 요청 하나."""
+
+    id: str
+    kind: str
+    # 승인 카드에 보인 글. 이것만 밖으로 나간다.
+    title: str
+    body: str
+    # 어느 말에서 나왔는지. 밖으로 보내지 않는다.
+    message_id: str | None
+    created_at: datetime
+    updated_at: datetime
+    # requested, 받는 쪽이 알리거나 GitHub 에서 본 상태(schemas.ImprovementUpdate), 보내지 못한 상태(improvements.UNSENT)
+    status: str = "requested"
+    # 받는 쪽이 요청을 받은 때. 비어 있으면 다시 보낸다.
+    sent_at: datetime | None = None
+    # 받는 쪽이 지금 상태에 붙인 한 줄. 다른 사람이 쓴 글로 다룬다.
+    note: str = ""
+    issue_url: str | None = None
+    pr_url: str | None = None
+
+
+# 더 보내거나 볼 것이 없는 상태
+IMPROVEMENT_FINISHED = ("refused", "unreachable", "shipped", "declined", "reverted")
+# update_improvement 가 바꿀 수 있는 필드
+IMPROVEMENT_FIELDS = {"status", "sent_at", "note", "issue_url", "pr_url"}
+
+
 class ConversationBusy(RuntimeError):
     """끝나지 않은 태스크나 대기 중인 승인이 있어 대화를 지우지 않았다."""
 
@@ -323,6 +352,11 @@ class Store(Protocol):
 
     async def list_unfinished_tasks(self) -> list[s.Task]: ...
 
+    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
+        """맡긴 일과, 대화에 남긴 그 결과의 글 id. 끝나지 않은 일이 먼저이고, 그 안에서는 최근에 바뀐 것부터다.
+        맡긴 대화를 지운 일은 뺀다."""
+        ...
+
     async def create_approval(
         self,
         *,
@@ -344,7 +378,9 @@ class Store(Protocol):
 
     async def get_approval(self, approval_id: str) -> s.Approval: ...
 
-    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]: ...
+    async def list_approvals(
+        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
+    ) -> list[s.Approval]: ...
 
     async def decide_approval(
         self, approval_id: str, decision: str, note: str | None = None
@@ -362,6 +398,12 @@ class Store(Protocol):
         self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
     ) -> None:
         """시작한 실행의 결과를 기록한다. 이미 결과가 있으면 바꾸지 않는다."""
+        ...
+
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
+        """결과를 모르는 일을 매듭짓는다. 모르는 일이 아니거나 이미 매듭지었으면 None."""
         ...
 
     async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse: ...
@@ -506,6 +548,26 @@ class Store(Protocol):
         """대화에서 주고받은 파일을 새것부터, 이어 읽을 자리와 함께 돌려준다. 툴 기록에 붙은 것은 뺀다."""
         ...
 
+    # --- 개선 요청 ---
+
+    async def add_improvement(
+        self, *, kind: str, title: str, body: str, message_id: str | None = None
+    ) -> Improvement: ...
+
+    async def get_improvement(
+        self, improvement_id: str, *, lock: bool = False
+    ) -> Improvement | None:
+        """lock 이면 atomic() 이 끝날 때까지 다른 곳에서 이 요청을 바꾸지 못한다."""
+        ...
+
+    async def list_improvements(
+        self, *, unfinished: bool = False, limit: int = 20
+    ) -> list[Improvement]:
+        """최근에 적은 것부터 돌려준다. unfinished 면 IMPROVEMENT_FINISHED 가 아닌 것만 본다."""
+        ...
+
+    async def update_improvement(self, improvement_id: str, **fields: Any) -> Improvement: ...
+
     # --- 스케줄러 ---
 
     async def create_schedule(
@@ -583,6 +645,7 @@ class InMemoryStore:
         self.vault: dict[str, VaultRecord] = {}
         self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
+        self.improvements: dict[str, Improvement] = {}
         self.files: dict[str, FileRecord] = {}
 
     async def open(self) -> None:
@@ -820,6 +883,42 @@ class InMemoryStore:
             for f in found[:limit]
         ]
         return items, items[-1].file.id if len(found) > limit else None
+
+    # --- 개선 요청 ---
+
+    async def add_improvement(
+        self, *, kind: str, title: str, body: str, message_id: str | None = None
+    ) -> Improvement:
+        now = utcnow()
+        item = Improvement(new_id(s.IMPROVEMENT_PREFIX), kind, title, body, message_id, now, now)
+        self.improvements[item.id] = item
+        self._audit("user", "improvement.created", item.id, {"kind": kind})
+        return item
+
+    async def get_improvement(
+        self, improvement_id: str, *, lock: bool = False
+    ) -> Improvement | None:
+        return self.improvements.get(improvement_id)
+
+    async def list_improvements(
+        self, *, unfinished: bool = False, limit: int = 20
+    ) -> list[Improvement]:
+        items = [
+            x
+            for x in self.improvements.values()
+            if not (unfinished and x.status in IMPROVEMENT_FINISHED)
+        ]
+        items.sort(key=lambda x: (x.created_at, x.id), reverse=True)
+        return items[:limit]
+
+    async def update_improvement(self, improvement_id: str, **fields: Any) -> Improvement:
+        unknown = fields.keys() - IMPROVEMENT_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement fields: {sorted(unknown)}")
+        item = replace(self.improvements[improvement_id], **fields, updated_at=utcnow())
+        self.improvements[improvement_id] = item
+        self._audit("system", "improvement.updated", improvement_id, {"status": item.status})
+        return item
 
     # --- 대화 / 메시지 ---
 
@@ -1221,6 +1320,15 @@ class InMemoryStore:
         items.sort(key=lambda t: t.created_at, reverse=True)
         return items[:limit]
 
+    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
+        ended = {s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED}
+        tasks = [t for t in self.tasks.values() if t.kind == "background" and t.conversation_id]
+        tasks.sort(key=lambda t: t.updated_at, reverse=True)
+        tasks.sort(key=lambda t: t.status in ended)
+        said = sorted(self.messages.values(), key=lambda m: (m.created_at, m.id))
+        told = {m.task_id: m.id for m in said if m.role == "assistant"}
+        return [(t, told.get(t.id)) for t in tasks[:limit]]
+
     # --- 승인 ---
 
     async def create_approval(
@@ -1273,10 +1381,14 @@ class InMemoryStore:
             raise ApprovalNotFound(approval_id)
         return approval
 
-    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
+    async def list_approvals(
+        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
+    ) -> list[s.Approval]:
         items = list(self.approvals.values())
         if status is not None:
             items = [a for a in items if a.status == status]
+        if execution is not None:
+            items = [a for a in items if a.execution == execution]
         items.sort(key=lambda a: a.created_at, reverse=True)
         return items
 
@@ -1338,6 +1450,17 @@ class InMemoryStore:
         approval = await self.get_approval(approval_id)
         if approval.execution == "started":
             self.approvals[approval_id] = approval.model_copy(update={"execution": outcome})
+
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
+        approval = await self.get_approval(approval_id)
+        if approval.execution != "unknown" or approval.settled is not None:
+            return None
+        updated = approval.model_copy(update={"settled": settled})
+        self.approvals[approval_id] = updated
+        self._audit("system" if settled == "redone" else "user", "approval.settled", approval_id, {"settled": settled})
+        return updated
 
     # --- 기기 / 알림 ---
 
