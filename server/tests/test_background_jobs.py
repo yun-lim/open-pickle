@@ -91,6 +91,13 @@ def jobs(client, status=None):
     return [t for t in items if t["kind"] == "background" and status in (None, t["status"])]
 
 
+def last_notice(client):
+    """맡긴 일의 마지막 알림. 맡은 답의 알림은 따로 저장해 이보다 늦게 올 수 있다."""
+    done = {job["id"] for job in jobs(client)}
+    notices = client.get(OUTBOX_URL).json()["items"]
+    return [n for n in notices if n["payload"]["task_id"] in done][-1]
+
+
 def wait_for_job(client, status, count=1):
     deadline = time.monotonic() + PATIENCE
     while time.monotonic() < deadline:
@@ -161,7 +168,7 @@ def test_chat_goes_on_and_the_result_comes_back_to_the_same_conversation(assista
     assert [c["id"] for c in client.get("/api/v1/conversations").json()["items"]] == [conversation_id]
     done = [e["data"] for e in events if e["type"] == "chat.completed"][-1]
     assert (done["conversation_id"], done["text"]) == (conversation_id, result)
-    note = client.get(OUTBOX_URL).json()["items"][-1]
+    note = last_notice(client)
     assert (note["kind"], note["title"]) == ("chat_completed", "맡긴 일을 마쳤어요")
     assert note["body"] == "청소기 비교: A 가 낫습니다"
     assert note["payload"] == {"task_id": job["id"], "conversation_id": conversation_id}
@@ -312,7 +319,7 @@ def test_correcting_the_answer_of_a_job_does_not_bring_back_what_it_said_before(
     answer = f"A 가 낫습니다: {fake} {UNSEEN}"
     last = messages(client, conversation_id)[-1]
     assert last == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{answer}"
-    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == f"청소기 비교: {answer}"
+    assert last_notice(client)["body"] == f"청소기 비교: {answer}"
 
 
 FOUND = "A 호텔은 10만원, B 호텔은 12만원이라 A 가 낫습니다."
@@ -373,7 +380,7 @@ def test_an_answer_written_while_saving_is_delivered(assistant, replies, deliver
     wait_for_job(client, "completed")
     wait_until_idle(client)
     assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{delivered}"
-    body = client.get(OUTBOX_URL).json()["items"][-1]["body"]
+    body = last_notice(client)["body"]
     assert body == f"청소기 비교: {delivered.split('[실행 기록]')[0].strip()}"
 
 
@@ -410,7 +417,7 @@ def test_a_job_that_hits_its_limit_says_so_in_its_conversation(assistant):
     assert last == f"맡기신 일을 끝내지 못했습니다: 청소기 비교\n\n{job['error']}"
     # 앱은 error 를 지금 보고 있는 다른 대화에 띄운다.
     assert "error" not in [e["type"] for e in events]
-    note = client.get(OUTBOX_URL).json()["items"][-1]
+    note = last_notice(client)
     assert (note["kind"], note["title"]) == ("task_updated", "맡긴 일을 끝내지 못했어요")
 
 
@@ -465,7 +472,7 @@ def test_what_a_job_says_after_its_file_stopped_leaves_out_what_it_said_before(a
     wait_for_job(client, "completed")
     wait_until_idle(client)
     assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
-    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == "비교: A 가 낫습니다"
+    assert last_notice(client)["body"] == "비교: A 가 낫습니다"
 
 
 class Slow:
@@ -1109,7 +1116,7 @@ def test_a_job_that_needs_an_answer_stops_with_the_question(assistant):
     wait_until_idle(client)
     head = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다: 청소기 비교"
     assert messages(client, conversation_id)[-1] == f"{head}\n\n{question}\n\n세 곳을 찾았습니다"
-    note = client.get(OUTBOX_URL).json()["items"][-1]
+    note = last_notice(client)
     assert (note["title"], note["body"]) == ("물어볼 것이 있어요", f"청소기 비교: {question}")
     # 묻는 것만으로는 외부 글을 읽은 것이 되지 않는다.
     assert len(messages(client, conversation_id, "tool")) == 1
