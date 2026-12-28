@@ -101,10 +101,18 @@ OPEN_PICKLE_JOB_MAX_SECONDS=3600
 ```bash
 sudo docker compose stop api
 sudo ./backup.sh
-git ls-tree --name-only <돌아갈 커밋> ../../server/app/images.py ../../server/app/jobs.py
+git ls-tree --name-only <돌아갈 커밋> ../../server/app/{videos,images,jobs}.py
 ```
 
-**`images.py` 가 나오지 않으면** 사진의 크기(`files` 의 `width`, `height`)를 적기 전 버전입니다. 그대로 돌아가면 파일을 받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 두 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기만 비어 있습니다.
+**`videos.py` 가 나오지 않으면** 만든 영상을 모르는 버전입니다. 그대로 돌아가면 영상이 있는 대화를 읽지 못합니다. 영상을 보통 파일로 바꿉니다. 옛 버전에서도 받을 수 있고, 다시 최신으로 올린 뒤에도 보통 파일로 남습니다.
+
+```bash
+sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
+UPDATE files SET kind = 'text' WHERE kind = 'video';
+SQL
+```
+
+**`images.py` 도 나오지 않으면** 사진의 크기(`files` 의 `width`, `height`)를 적기 전 버전입니다. 그대로 돌아가면 파일을 내려받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 위의 것에 더해 두 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기만 비어 있습니다.
 
 ```bash
 sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
@@ -112,7 +120,7 @@ ALTER TABLE files DROP COLUMN IF EXISTS width, DROP COLUMN IF EXISTS height;
 SQL
 ```
 
-**`jobs.py` 도 나오지 않으면** 뒤에서 하는 긴 작업(`background` 태스크)이 생기기 전 버전입니다. 그대로 돌아가면 옛 서버가 켜지지 않거나 채팅이 막힙니다. 위의 것에 더해 그 태스크를 보통 태스크로 바꿉니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 승인을 기다리던 작업만은 옛 서버에서도 승인 카드가 남아, 만료되기 전에 승인하면 그 일이 실행됩니다. 원하지 않으면 거절합니다.
+**`jobs.py` 도 나오지 않으면** 뒤에서 하는 긴 작업(`background` 태스크)이 생기기 전 버전입니다. 그대로 돌아가면 옛 서버가 켜지지 않거나 채팅이 막힙니다. 위의 둘에 더해 그 태스크를 보통 태스크로 바꿉니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 승인을 기다리던 작업만은 옛 서버에서도 승인 카드가 남아, 만료되기 전에 승인하면 그 일이 실행됩니다. 원하지 않으면 거절합니다.
 
 ```bash
 sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'

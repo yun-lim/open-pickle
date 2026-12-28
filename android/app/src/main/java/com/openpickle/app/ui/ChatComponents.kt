@@ -9,7 +9,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -64,20 +62,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openpickle.app.R
@@ -88,7 +76,6 @@ import com.openpickle.app.ui.theme.ChatUserStyle
 import com.openpickle.app.ui.theme.ComposerMultilineShape
 import com.openpickle.app.ui.theme.ComposerShape
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
-import com.openpickle.app.ui.theme.MonoCodeSpan
 import com.openpickle.app.ui.theme.MonoStyle
 import com.openpickle.app.ui.theme.tabular
 import java.time.Instant
@@ -235,9 +222,13 @@ internal fun BubbleRow(
             } else AssistantBubble(
                 bubble.live, written = bubble.text.isNotBlank() || bubble.attachments.isNotEmpty(),
                 link, still, clock, onToggleSteps,
+                // 답이 인용으로 시작하면 질문 인용의 옆줄과 이어져 하나로 보인다.
+                Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
             ) {
                 Column {
-                    SelectionContainer(Modifier.replyAction(onReply)) { AssistantReplyText(bubble.text) }
+                    SelectionContainer(Modifier.replyAction(onReply)) {
+                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true)
+                    }
                     if (bubble.attachments.isNotEmpty()) {
                         MessageFiles(
                             bubble.attachments, files, Alignment.Start, onNotice, onView, Modifier.padding(top = 10.dp),
@@ -290,84 +281,6 @@ private fun UserBubbleRow(
                     fontWeight = FontWeight.SemiBold,
                     color = if (rejected) MaterialTheme.colorScheme.error else extras.warning,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssistantReplyText(reply: String) {
-    val blocks = remember(reply) { parseReplyBlocks(reply) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is ReplyBlock.Prose -> Text(replyText(block.spans), style = MaterialTheme.typography.bodyLarge)
-                is ReplyBlock.Table -> ReplyTable(block.rows)
-                ReplyBlock.Rule -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        }
-    }
-}
-
-/** 낱말이 칸 안에서 끊기지 않게 하고, 그러면 화면에 다 들어가지 않는 표는 가로로 민다. */
-@Composable
-private fun ReplyTable(rows: List<List<List<ReplySpan>>>) {
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-    val line = MaterialTheme.colorScheme.outlineVariant
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val widths = remember(rows, maxWidth, density, style) {
-            fun widest(texts: List<String>) = with(density) {
-                texts.distinct().sortedByDescending(::displayWidth).take(3)
-                    .maxOf { measurer.measure(it, style, softWrap = false).size.width }.toDp().value + 12
-            }
-            val columns = rows.first().indices.map { column -> rows.map { row -> row[column].joinToString("") { it.text } } }
-            columnWidths(
-                words = columns.map { cells -> widest(cells.flatMap { it.split(' ', '\n') }) },
-                lines = columns.map { cells -> widest(cells.flatMap(String::lines)) },
-                available = maxWidth.value,
-            )
-        }
-        Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
-            rows.forEachIndexed { index, row ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
-                    row.forEachIndexed { column, cell ->
-                        Text(
-                            replyText(cell),
-                            modifier = Modifier.width(widths[column].dp).padding(end = 10.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (index == 0) FontWeight.SemiBold else null,
-                            color = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-                if (index < rows.lastIndex) HorizontalDivider(color = line)
-            }
-        }
-    }
-}
-
-@Composable
-private fun replyText(spans: List<ReplySpan>): AnnotatedString {
-    val ink = MaterialTheme.colorScheme.onSurface
-    return remember(spans, ink) {
-        buildAnnotatedString {
-            spans.forEach { span ->
-                when (span.style) {
-                    ReplyStyle.Link -> withLink(
-                        LinkAnnotation.Url(
-                            checkNotNull(span.url),
-                            TextLinkStyles(style = SpanStyle(color = ink, textDecoration = TextDecoration.Underline)),
-                        ),
-                    ) { append(span.text) }
-                    ReplyStyle.Bold, ReplyStyle.Heading ->
-                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(span.text) }
-                    ReplyStyle.Code ->
-                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = MonoCodeSpan.fontSize)) { append(span.text) }
-                    ReplyStyle.Plain -> append(span.text)
-                }
             }
         }
     }

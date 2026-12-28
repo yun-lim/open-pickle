@@ -27,6 +27,7 @@ from .test_google_calendar import (  # noqa: F401
     refused,
     run,
 )
+from .test_office_files import NOTICE, hwp_notice, ole
 from .test_runtime import decide, wait_for_task
 
 KIM = "kim@example.com"
@@ -192,6 +193,24 @@ def test_an_attached_file_can_be_read_and_comes_with_the_answer(connected, googl
     assert [f.name for f in made] == ["청구서.csv"]
     with pytest.raises(ToolError, match="청구서.csv"):
         connected.portal.call(call, "없는파일.pdf")
+
+
+def test_an_attached_document_is_read_like_an_uploaded_one(connected, google):  # noqa: F811
+    for number, (name, data) in enumerate({"공고.hwp": hwp_notice(), "옛 문서.doc": ole({"WordDocument": b"x"})}.items()):
+        file = {**part("application/octet-stream", "", name=name), "body": {"attachmentId": f"o{number}", "size": len(data)}}
+        google.files[f"o{number}"] = data
+        google.receive(f"o{number}", KIM, "공고", part("text/plain", "첨부합니다"), file, thread=f"o{number}")
+    made = []
+    read = connected.app.state.runtime.tools.get("gmail_read_attachment").handler
+
+    async def call(message_id, name):
+        made_files.set(made)
+        return await read({"message_id": message_id, "name": name})
+
+    assert NOTICE[0] in connected.portal.call(call, "o0", "공고.hwp").text
+    assert [(f.name, f.kind, f.mime) for f in made] == [("공고.hwp", "text", "application/x-hwp")]
+    with pytest.raises(ToolError, match="옛 워드 형식"):
+        connected.portal.call(call, "o1", "옛 문서.doc")
 
 
 # --- 보내기 ---

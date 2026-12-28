@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import CREATE_IMAGE, START_JOB
+from .agent import MEDIA_TOOLS, START_JOB
 from .router import ToolSpec
 from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
 from .tools.addresses import KnownAddresses, find_addresses
@@ -95,7 +95,7 @@ class Job:
 
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
-        tools = registry.without(*JOB_TOOLS, CREATE_IMAGE, *SCHEDULING_TOOLS)
+        tools = registry.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
 
         async def ask(arguments: dict[str, Any]) -> str:
             self.question = _text(arguments, "question")
@@ -216,6 +216,18 @@ class BackgroundJobs:
         if origin is None:
             raise ToolError("여기서는 일을 따로 맡길 수 없습니다")
         return await self._add(title, origin, work=work, doing=doing, if_canceled=if_canceled)
+
+    def resume(
+        self, task: s.Task, work: Callable[[Job], Awaitable[None]], *, doing: str, if_canceled: str
+    ) -> Job:
+        """서버가 다시 시작하기 전에 begin 으로 시작한 일을 이어서 한다."""
+        origin = JobOrigin(task.conversation_id or "", "", KnownAddresses())
+        job = Job(
+            task.id, task.title or "", "", origin, work=work, doing=doing, if_canceled=if_canceled
+        )
+        self._jobs[job.id] = job
+        job.run = self._spawn(self._run(job))
+        return job
 
     async def start(self, arguments: dict[str, Any]) -> str:
         origin = job_origin.get()

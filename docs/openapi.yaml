@@ -28,7 +28,7 @@ tags:
   - name: chat
     description: 채팅 메시지 전송/조회
   - name: files
-    description: 메시지에 붙이는 사진, PDF, 글 파일
+    description: 메시지에 붙이는 사진, PDF, 문서, 글 파일
   - name: tasks
     description: 태스크 상태 조회
   - name: vault
@@ -166,7 +166,9 @@ paths:
       summary: 파일 올리기
       description: |
         올린 파일은 `POST /api/v1/chat/messages` 의 `file_ids` 로 메시지에 붙입니다.
-        JPEG, PNG, WebP 사진과 PDF, UTF-8 또는 CP949 글(txt, md, csv, json 등)을 20MB 까지 받습니다.
+        JPEG, PNG, WebP 사진과 PDF, 워드(docx), 엑셀(xlsx), 파워포인트(pptx), 한글(hwpx, hwp 5.x),
+        UTF-8 또는 CP949 글(txt, md, csv, json 등)을 20MB 까지 받습니다. 옛 doc, xls, ppt 와 암호가 걸린 파일은
+        이유를 적어 거절합니다.
         형식은 확장자가 아니라 내용으로 정합니다. HEIC 는 앱에서 JPEG 로 바꿔 올립니다.
         하루 안에 보내지 않은 파일은 지웁니다.
       requestBody:
@@ -1272,7 +1274,10 @@ components:
           description: 바이트
         kind:
           type: string
-          enum: [image, pdf, text]
+          enum: [image, pdf, text, video]
+          description: |
+            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 입니다.
+            올릴 수는 없습니다
         created_at:
           type: string
           format: date-time
