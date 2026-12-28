@@ -19,6 +19,7 @@ import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.HandoverClient
+import com.openpickle.app.data.LoginClient
 import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationInbox
@@ -126,11 +127,13 @@ class NotificationService : Service() {
             val store = NotificationSettingsStore(this@NotificationService)
             val state = store.inbox(target.runtimeUrl)
             val handovers = HandoverClient(target)
+            val logins = LoginClient(target)
             val inbox = NotificationInbox(
                 state,
                 fetch = { sinceId, limit -> api.fetchOutbox(store.deviceId, sinceId, limit) },
                 pendingApprovals = { api.listPendingApprovals().items },
                 waitingHandovers = { handovers.waiting() },
+                waitingLogins = { logins.waiting() },
             )
             launch {
                 for (unused in newNotice) {
@@ -179,12 +182,14 @@ class NotificationService : Service() {
                 (approval?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
             }
             "conversation.deleted" -> notifications.cancelAnswers()
-            "browser.handover.updated" -> {
-                val handover = event.data?.get("handover") as? JsonObject
-                if ((handover?.get("status") as? JsonPrimitive)?.content == "waiting") return
-                (handover?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
-            }
+            "browser.handover.updated" -> cancelEnded(event.data?.get("handover") as? JsonObject)
+            "vault.login.updated" -> cancelEnded(event.data?.get("login") as? JsonObject)
         }
+    }
+
+    private fun cancelEnded(card: JsonObject?) {
+        if ((card?.get("status") as? JsonPrimitive)?.content == "waiting") return
+        (card?.get("id") as? JsonPrimitive)?.let { notifications.cancel(it.content) }
     }
 
     private fun setConnected(value: Boolean, text: String) {
@@ -194,7 +199,7 @@ class NotificationService : Service() {
 
     /** 앱에서 이미 보고 있는 내용이면 알림을 띄우지 않는다. 예약 알림은 늘 띄운다. */
     private fun onScreen(notice: Notice): Boolean = appVisible && when (notice.kind) {
-        NoticeKind.Approval, NoticeKind.Handover, NoticeKind.Answer -> true
+        NoticeKind.Approval, NoticeKind.Handover, NoticeKind.Login, NoticeKind.Answer -> true
         NoticeKind.Reminder -> false
     }
 

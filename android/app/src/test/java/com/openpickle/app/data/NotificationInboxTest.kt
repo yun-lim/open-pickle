@@ -119,6 +119,32 @@ class NotificationInboxTest {
     }
 
     @Test
+    fun `아직 기다리는 로그인 카드만 알린다`() = runTest {
+        fun login(id: String) = OutboxNotificationDto(
+            "n_$id", kind = "vault_login", title = "로그인이 필요해요", body = "example.com",
+            payload = JsonObject(mapOf("login_id" to JsonPrimitive(id), "conversation_id" to JsonPrimitive("conv"))),
+        )
+        outbox += listOf(login("over"), login("open"))
+        NotificationInbox(
+            State(),
+            fetch = { _, _ -> OutboxNotificationList(outbox) },
+            pendingApprovals = { emptyList() },
+            waitingLogins = {
+                listOf(LoginRequest("open", "example.com", "www.example.com", "waiting", "2026-12-27T12:10:00+09:00"))
+            },
+        ).sync(shown::add)
+        assertEquals(
+            listOf(
+                Notice(
+                    "n_open", NoticeKind.Login, "로그인이 필요해요", "example.com",
+                    expiresAt = Instant.parse("2026-12-27T03:10:00Z"), loginId = "open",
+                ),
+            ),
+            shown,
+        )
+    }
+
+    @Test
     fun `알림은 채팅에서 답을 찾을 일의 id 를 갖는다`() = runTest {
         val payload = JsonObject(mapOf("schedule_id" to JsonPrimitive("sch"), "task_id" to JsonPrimitive("task_1")))
         outbox += OutboxNotificationDto("1", title = "스케줄 · 빨래", payload = payload)
