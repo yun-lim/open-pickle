@@ -58,6 +58,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
 import com.openpickle.app.data.RuntimeApiClient.ConversationDeletedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
+import com.openpickle.app.data.isScenes
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeApiClient.ToolStartedData
@@ -1192,17 +1193,20 @@ internal fun ChatScreen(
         )
     }
     viewing?.let { file ->
-        PictureScreen(
-            file, files,
-            approvalWaiting = pendingApprovals.isNotEmpty(),
-            handoverWaiting = handovers.waiting.isNotEmpty(),
-            loginWaiting = logins.waiting.isNotEmpty(),
-            onApproval = {
-                viewing = null
-                pendingApprovals.keys.firstOrNull()?.let(::showCard)
-            },
-            onClose = { viewing = null },
-        )
+        val close = { viewing = null }
+        val waiting = @Composable {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                WaitingRows(
+                    pendingApprovals.isNotEmpty(), handovers.waiting.isNotEmpty(), logins.waiting.isNotEmpty(),
+                    onApproval = {
+                        close()
+                        pendingApprovals.keys.firstOrNull()?.let(::showCard)
+                    },
+                    onClose = close,
+                )
+            }
+        }
+        if (file.isScenes) ScenesScreen(file, files, waiting, close) else PictureScreen(file, files, waiting, close)
     }
     HandoverScreen(handovers)
     LoginSheet(logins)
@@ -1236,7 +1240,7 @@ internal fun ChatScreen(
 
     if (showAttach) {
         AttachSheet(
-            onPhotos = { choose { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+            onPhotos = { choose { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } },
             onCamera = {
                 choose {
                     val photo = files.newCameraPhoto()

@@ -23,6 +23,8 @@ internal data class LoginRequest(
     val action: String? = null,
     /** 고칠 볼트 항목의 이름. 없으면 새로 저장한다. */
     @SerialName("item_label") val itemLabel: String? = null,
+    /** 지금 화면에서 막히는 로그인과 다른 길. 없으면 비어 있다. */
+    val note: String = "",
     /** 저장하면서 [action] 까지 하라고 했는지. */
     @SerialName("log_in") val logIn: Boolean = false,
 ) {

@@ -569,6 +569,16 @@ def test_touching_past_events_is_said_up_front(everything, ids):
         ("바로 구매", f"https://{SHOP}/buy?id=1", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
         ("주문 내역 확인 후 결제하기", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
         ("안내 사항에 동의하고 구매하기", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("결제하기(취소 불가)", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문하기 취소불가 상품", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("구매하기 취소 안 됨", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("결제하기 취소/환불 불가", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("구매하기 취소 및 교환은 불가능합니다", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문하기 취소가 안 됩니다", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("결제 취소할 수 없음", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("Pay, cancel anytime", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문을 취소하기", "", ["되돌리지 못할 수 있음"]),
+        ("주문 취소 안내", "", ["되돌리지 못할 수 있음"]),
         ("주문/배송 조회", "", ["되돌리지 못할 수 있음"]),
         ("Cancel my order", "", ["되돌리지 못할 수 있음"]),
     ],
@@ -640,6 +650,13 @@ def test_names_others_wrote_cannot_turn_the_address_around(everything, google): 
     lines = {line.label: line.text for line in card.lines}
     assert lines["참석자"] == "민수 👩‍💻 <minsu@example.com>" and lines["참석자"] in checked.summary
     assert one_line("\ufeff가\u200f\n나\u2060") == "가 나"
+
+
+def test_the_mail_card_shows_the_title_that_is_sent(everything):  # noqa: F811
+    mail = {"to": [f"김\u2028대리 <{KIM}>"], "subject": "\u202e견적\u200b\u2028확인  \x85요청", "body": "10시입니다"}
+    checked, card = card_of(everything, "gmail_send", mail, summary=True)
+    lines = {line.label: line.text for line in card.lines}
+    assert lines["제목"] == "견적 확인   요청" and lines["받는 사람"].startswith(f"김 대리 <{KIM}>")
 
 
 # --- 적은 대로 실행한다 ---
