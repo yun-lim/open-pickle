@@ -3,6 +3,7 @@ package com.openpickle.app.ui
 import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.DialogInterface
+import android.content.res.Configuration
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -1199,10 +1200,13 @@ class ChatScreenTest {
     @Test
     fun `답을 쓰는 중에 어두운 화면으로 바꿔도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
         val light = activity.get()
+        val dark = Configuration(light.resources.configuration).apply {
+            uiMode = uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or Configuration.UI_MODE_NIGHT_YES
+        }
         server.disconnect()
-        RuntimeEnvironment.setQualifiers("+night")
-        activity.configurationChange()
-        assertTrue("화면을 다시 만든다", activity.get() !== light && activity.get().resources.configuration.isNightModeActive)
+        activity.configurationChange(dark)
+        assertTrue("화면을 다시 만든다", activity.get() !== light)
+        assertTrue("어두운 화면이다", activity.get().resources.configuration.isNightModeActive)
         meanwhile()
         open()
     }
