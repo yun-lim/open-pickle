@@ -1051,13 +1051,22 @@ class ChatScreenTest {
 
     private fun middle(text: String) = nodes().last { text in it.words() }.boundsInWindow.center
 
-    /** 새 답 여럿이 잇달아 와도 맨 아래를 보인다. */
+    /** 채팅이 맨 아래에 있는지. 한 일의 목록도 밀리므로 바깥의 것을 본다. */
+    private fun atEnd() = nodes().firstNotNullOf { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }.run { value() >= maxValue() }
+
+    /** 화면을 넘칠 만큼 새 답이 와도 맨 아래를 보인다. */
     private fun assertFollows() {
-        repeat(12) { server.answer("r$it", "새 답 $it") }
-        waitFor("새 답") { "새 답 11" in shown() }
-        frames(40)
-        assertTrue("맨 아래를 따라간다: ${shown()}", tops("새 답 11").isNotEmpty())
+        repeat(30) {
+            server.answer("r$it", "새 답 $it")
+            waitFor("새 답 $it 이 보인다") { tops("새 답 $it").isNotEmpty() && atEnd() }
+        }
     }
+
+    /** 펼친 칸보다 많은 일. 마지막은 지금 하는 일이라 칸에 없다. */
+    private val many = Array(41) { "일 $it" }
+
+    /** 펼친 칸에 보이는 일의 번호. */
+    private fun steps() = (0 until 40).filter { tops("일 $it").isNotEmpty() }
 
     @Test
     fun `한 일 위에서 끌어 옛 글을 보는 동안 한 일이 늘어도 맨 아래로 끌려가지 않는다`() {
@@ -1080,19 +1089,21 @@ class ChatScreenTest {
 
     @Test
     fun `한 일의 오른쪽을 밀어도 넘친 일이 나오고 채팅은 그대로다`() {
-        openJob("첫 일", "둘째 일", "셋째 일", "넷째 일", "다섯째 일", "여섯째 일", "일곱째 일", "여덟째 일", "아홉째 일")
+        openJob(*many)
         val place = stopAt()
-        assertEquals("넘친 일", emptyList<Float>(), tops("첫 일"))
-        drag(110f, from = Offset(place.center.x, middle("여덟째 일").y))
-        assertTrue("넘친 일이 나온다: ${shown()}", tops("첫 일").isNotEmpty())
+        val last = steps()
+        assertTrue("넘친 일이 있다: $last", last.first() > 0 && last.last() == 39)
+        drag(200f, from = Offset(place.center.x, middle("일 38").y))
+        assertTrue("넘친 일이 나온다: $last ${steps()}", steps().first() < last.first())
         assertEquals("채팅은 그대로다", place.top, stopAt().top, 2f)
         assertFollows()
     }
 
     @Test
     fun `한 일에 손가락을 댄 채 일이 끝나도 그 뒤의 답을 따라간다`() {
-        openJob("첫 일", "둘째 일", "셋째 일", "넷째 일", "다섯째 일", "여섯째 일", "일곱째 일", "여덟째 일", "아홉째 일")
-        drag(60f, from = middle("여덟째 일")) {
+        openJob(*many)
+        drag(200f, from = middle("일 38")) {
+            assertTrue("넘친 일을 보는 중이다: ${steps()}", steps().last() < 39)
             server.answer("j1", "맡기신 일을 마쳤습니다: 청소기 비교")
             waitFor("끝남") { jobs().isEmpty() && "맡기신 일을 마쳤습니다: 청소기 비교" in shown() }
         }
@@ -1108,13 +1119,13 @@ class ChatScreenTest {
         waitFor("표") { "무게" in shown() }
         frames(40)
         drag(0f, from = middle("무게"), aside = -300f) {
-            repeat(12) { server.write("t9", "문단 $it\\n\\n") }
+            repeat(3) { server.write("t9", "문단 $it\\n\\n") }
             frames(60)
         }
-        server.write("t9", "마지막 문단")
-        waitFor("마지막 문단") { "마지막 문단" in shown() }
-        frames(40)
-        assertTrue("맨 아래를 따라간다: ${shown()}", tops("마지막 문단").isNotEmpty())
+        repeat(30) {
+            server.write("t9", "글 $it\\n\\n")
+            waitFor("글 $it") { shown().any { text -> text.trimEnd().endsWith("글 $it") } && atEnd() }
+        }
     }
 
     private fun assertCard(name: String) {

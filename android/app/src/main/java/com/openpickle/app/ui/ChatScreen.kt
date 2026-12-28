@@ -219,9 +219,17 @@ internal fun ChatScreen(
     // 말풍선 안의 밀리는 목록(지금까지 한 일)에서 시작한 끌기는, 남은 만큼 채팅을 옮기지만 isScrollInProgress 를 바꾸지 않는다.
     val dragged = remember(listState) {
         object : NestedScrollConnection {
+            var before = 0 to 0
+            fun place() = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                before = place()
+                return Offset.Zero
+            }
+
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                // 표를 옆으로 미는 것은 채팅을 옮긴 것이 아니다.
-                if (consumed.y + available.y != 0f && !listState.isScrollInProgress) {
+                // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
+                if (place() != before && !listState.isScrollInProgress) {
                     answerWhenSent = null
                     followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
                 }
