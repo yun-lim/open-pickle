@@ -5,7 +5,7 @@ sys.path.insert(0, "server")
 import uvicorn
 from app.config import Settings
 from app.main import create_app
-from app.schemas import utcnow
+from app.store import utcnow
 from app.jobs import job_report
 
 app = create_app(Settings(api_token="synthetic-ui-smoke-only", store="memory"))
