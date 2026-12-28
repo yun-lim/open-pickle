@@ -1,0 +1,38 @@
+name: Reply quote screens (scratch)
+on:
+  push:
+    branches: [capy/reply-quote-scratch]
+permissions:
+  contents: read
+concurrency:
+  group: reply-quote-scratch
+  cancel-in-progress: true
+jobs:
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: screens, tests: '*RevQuote.*', from: 1}
+          - {name: replies, tests: '*RevQuoteTwo.*', from: 1000}
+          - {name: orders1, tests: '*RevQuoteTwo.mergeOrders', from: 2000}
+          - {name: orders2, tests: '*RevQuoteTwo.mergeOrders', from: 3000}
+          - {name: orders3, tests: '*RevQuoteTwo.mergeOrders', from: 4000}
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '11076708'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '${{ matrix.tests }}'
+        env:
+          REV_FROM: ${{ matrix.from }}
