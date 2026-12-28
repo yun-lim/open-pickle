@@ -201,6 +201,27 @@ def test_an_attached_file_can_be_read_and_comes_with_the_answer(connected, googl
         connected.portal.call(call, "없는파일.pdf")
 
 
+def test_a_vault_value_where_the_mail_is_cut_is_hidden(connected, google):  # noqa: F811
+    """볼트에서 넣은 값이 메일이나 첨부의 잘리는 자리에 걸쳐도 앞뒤 조각이 남지 않는다."""
+    runtime = connected.app.state.runtime
+    runtime.vault._remember("password", "S3cret-pw-value")
+    data = ("x" * 3990 + "S3cret-pw-value" + "y" * 100).encode()
+    file = {**part("text/csv", "", name="표.csv"), "body": {"attachmentId": "a1", "size": len(data)}}
+    google.files["a1"] = data
+    body = "가" * 9_990 + " S3cret-pw-value 나"
+    google.receive("m5", KIM, "표", part("text/plain", body), file, thread="t5")
+    [mail] = run(connected, "gmail_read", thread_id="t5")["messages"]
+    assert "10,000자만" in mail["cut"] and "S3" not in mail["body"]
+
+    async def call():
+        made_files.set([])
+        return await runtime.tools.get("gmail_read_attachment").handler({"message_id": "m5", "name": "표.csv"})
+
+    text = connected.portal.call(call).text
+    assert "(2/2쪽)" in text and "S3cret" not in text and "value" not in text
+    assert (text.count("x"), text.count("y")) == (3990, 100)
+
+
 def test_an_attached_document_is_read_like_an_uploaded_one(connected, google):  # noqa: F811
     for number, (name, data) in enumerate({"공고.hwp": hwp_notice(), "옛 문서.doc": ole({"WordDocument": b"x"})}.items()):
         file = {**part("application/octet-stream", "", name=name), "body": {"attachmentId": f"o{number}", "size": len(data)}}
