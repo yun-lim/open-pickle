@@ -99,6 +99,8 @@ DENIED = "{} 실행하지 않았습니다. 이 일 없이 할 수 있는 만큼 
 WRAP_UP_AT = 0.7
 ANSWER_NOW_AT = 0.85
 WRAP_UP_STEPS = 2
+# 맡긴 일의 조건이 바뀌면 상한을 다시 세는 횟수. 거듭 바꿔도 한 일이 끝없이 길어지지 않게 한다.
+MAX_RECOUNTS = 5
 # 한 단계에서 토큰 상한을 넘었어도 마지막 답에는 이만큼을 준다.
 ANSWER_TOKENS = 8_000
 # 상한이 큰 일도 모델 서버에 한 번에 달라고 하는 답은 이만큼까지다.
@@ -401,6 +403,8 @@ async def _run_tool(
         except ApprovalWithdrawn as exc:
             if not exc.goes_on:
                 raise
+            if gate.take_turn is not None:
+                await gate.take_turn()
             clock.reschedule(loop.time() + remaining)
             return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
         except CardLeft as exc:
@@ -517,6 +521,8 @@ async def run_agent(
     on_more: Callable[[bool], Awaitable[More | None]] | None = None,
     resumed: EarlierWork | None = None,
     quick: bool = False,
+    in_back: bool = False,
+    hidden: Collection[str] = (),
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -540,6 +546,9 @@ async def run_agent(
     받았으면 그 말까지 반영해 처음부터 다시 쓴다.
     quick 이면 생각하는 단계를 끈 채 시작한다. QUICK_TOOLS 밖의 툴을 부르거나, 툴이 실패하거나, 이어서 온 말이 있거나,
     답을 고쳐 써야 하면 그때부터 켠다.
+    in_back 은 맡긴 일인지이다. on_more 는 시작하기 전에 바뀐 것까지 도중에 바뀐 조건을 돌려주고, 끝날 무렵에 바뀌어도
+    반영할 수 있게 상한을 그때부터 다시 센다(MAX_RECOUNTS 번까지).
+    hidden 은 지금은 쓸 데가 없어 모델에 보이지 않을 툴의 이름이다. 도중에 바뀔 수 있다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -597,6 +606,8 @@ async def run_agent(
     finished: frozenset[str] = frozenset()
     # 이어서 온 말을 받기 전에 다 쓴 답. 그 말에 답하지 못하면 이것이라도 보낸다.
     before_more = ""
+    # 상한의 단계를 세기 시작한 곳과, 다시 센 횟수
+    counted_from = recounts = 0
 
     def time_used(clock: asyncio.Timeout) -> float:
         left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
@@ -709,13 +720,18 @@ async def run_agent(
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
         nonlocal asked, asks_file, read_untrusted, pictures, quick, user_file
+        nonlocal counted_from, recounts, tokens, wrap_up_from
         if on_more is None:
             return None
         async with _off_the_clock(clock):
             more = await on_more(finishing)
         if more is not None:
             quick = False
-            asked = f"{asked}\n{more.text}"
+            if in_back and recounts < MAX_RECOUNTS:
+                counted_from, recounts, tokens, wrap_up_from = number, recounts + 1, 0, None
+                clock.reschedule(asyncio.get_running_loop().time() + limits.max_seconds)
+            if not in_back:
+                asked = f"{asked}\n{more.text}"
             read_untrusted = read_untrusted or more.read_untrusted
             if pictures is not None:
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
@@ -771,10 +787,11 @@ async def run_agent(
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
             for number in count():
-                hears = number or (resumed is not None and resumed.more)
+                hears = number or in_back or (resumed is not None and resumed.more)
                 if hears and draft is None and (more := await more_words(clock, False)):
                     messages.extend(more.messages)
-                left, spent = limits.max_steps + file.more_steps - number, used(clock)
+                left = limits.max_steps + file.more_steps - (number - counted_from)
+                spent = used(clock)
                 if not left:
                     break
                 started = wrap_up_from is not None
@@ -797,6 +814,7 @@ async def run_agent(
                     for tool in registry.tools
                     if not last
                     and tool.spec.name not in blocked
+                    and tool.spec.name not in hidden
                     and tool.spec.name not in used_before
                     and not (tool.spec.name in finished and changes_something(tool, tool.risk))
                     and (wrap_up_from is None or not _only_looks(tool))
@@ -883,7 +901,8 @@ async def run_agent(
                     if (right := with_right_links(final, known)) != final:
                         await replace_answer(right, before)
                         answer = before + right
-                    if draft is None and not last and left > 1:
+                    can_recount = in_back and recounts < MAX_RECOUNTS
+                    if draft is None and (can_recount or not last and left > 1):
                         if more := await more_words(clock, True):
                             messages += [{"role": "assistant", "content": answer}, *more.messages]
                             before_more = answer
