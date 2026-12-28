@@ -32,6 +32,7 @@ REST
   PATCH/DELETE /api/v1/memories/{id}    장기 기억 수정 / 삭제
   GET  /api/v1/rules                    답하는 방식의 규칙 목록
   PATCH/DELETE /api/v1/rules/{id}       규칙 고치기·켜기·끄기 / 삭제
+  POST /api/v1/improvements/{id}        개선 요청이 어떻게 됐는지 받기 (전용 열쇠로만)
   GET  /api/v1/connectors               외부 서비스 연결 상태
   POST /api/v1/connectors/{name}/authorize   연결 링크 만들기
   GET  /api/v1/connectors/{name}/start, /callback   브라우저가 여는 연결 페이지
@@ -89,6 +90,7 @@ from .agent import (
     CREATE_FILE,
     CREATE_IMAGE,
     DENIED,
+    IMPROVE,
     MEDIA_TOOLS,
     RULE_TOOLS,
     SUMMARY_FOOTER,
@@ -150,6 +152,7 @@ from .files import (
 )
 from .finding import matches, patterns
 from .images import ImageMaker
+from .improvements import NEWS, UNSENT, Improvements, improvement_news, improvement_record
 from .jobs import (
     FINISHED,
     JOB_RECORD,
@@ -183,6 +186,7 @@ from .resume import (
     left_by,
     schedule_of,
     stop_asked,
+    was_kept,
 )
 from .router import (
     ModelRouter,
@@ -202,6 +206,7 @@ from .store import (
     ChatRequestRecord,
     ConversationBusy,
     CursorNotFound,
+    Improvement,
     InMemoryStore,
     ScheduleNotFound,
     Store,
@@ -422,6 +427,8 @@ class Runtime:
     # 그림과 영상 만들기. AWS 를 설정하지 않았으면 없다.
     images: ImageMaker | None = None
     videos: VideoMaker | None = None
+    # 개선 요청을 적고 보내는 것
+    improvements: Improvements | None = None
     notes: Notes = field(init=False)
     rules: Rules = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
@@ -583,6 +590,14 @@ def build_runtime(settings: Settings) -> Runtime:
         settings.job_max_running,
     )
     runtime.tools.extend(runtime.jobs.tools())
+    runtime.improvements = Improvements(
+        settings,
+        store,
+        lambda text: runtime.browser_sessions.hide_typed(vault.redact(text)),
+        runtime.spawn,
+        partial(_update_improvement, runtime),
+    )
+    runtime.tools.register(runtime.improvements.tool())
     if settings.can_make_images:
         runtime.images = ImageMaker(
             settings,
@@ -623,8 +638,8 @@ def get_runtime(request: Request) -> Runtime:
 RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
 
 
-def _check_bearer(rt: Runtime, authorization: str | None) -> None:
-    expected = rt.settings.api_token
+def _check_bearer(expected: str | None, authorization: str | None) -> None:
+    """expected 가 없으면 어떤 토큰으로도 열리지 않는다."""
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -639,7 +654,7 @@ def _check_bearer(rt: Runtime, authorization: str | None) -> None:
             detail="Authorization: Bearer <api_token> 형식이어야 합니다",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not secrets.compare_digest(token, expected):
+    if expected is None or not secrets.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid api token",
@@ -651,10 +666,18 @@ def require_token(
     rt: RuntimeDep,
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
-    _check_bearer(rt, authorization)
+    _check_bearer(rt.settings.api_token, authorization)
 
 
 AuthDep = Annotated[None, Depends(require_token)]
+
+
+def require_improve_token(
+    rt: RuntimeDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    token = rt.settings.improve_token
+    _check_bearer(token.get_secret_value() if token else None, authorization)
 
 
 def find_connector(name: str, rt: RuntimeDep) -> Connector:
@@ -965,8 +988,7 @@ async def _run_chat(
     async def send(delta: str, **extra: Any) -> None:
         if turn is not None:
             # 글을 더한 뒤 기다리지 않고 센다. 그 사이에 연결한 앱이 이 조각을 두 번 받거나 놓치지 않는다.
-            turn.pieces += 1
-            extra["seq"] = turn.pieces
+            extra["seq"] = turn.number()
         await rt.publish(
             "chat.delta",
             {
@@ -1017,22 +1039,23 @@ async def _run_chat(
         rt.steps.setdefault(task_id, []).append(label)
         if job is not None:
             job.doing = label
+        started: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "task_id": task_id,
+            "tool_name": tool.spec.name,
+            "text": label,
+        }
         if turn is not None:
             turn.needs_hand = tool.waits_for_user
             turn.decide()
-        await rt.publish(
-            "tool.started",
-            {
-                "conversation_id": conversation_id,
-                "task_id": task_id,
-                "tool_name": tool.spec.name,
-                "text": label,
-            },
-        )
+            started["seq"] = turn.number()
+            turn.doing = started
+        await rt.publish("tool.started", started)
 
     async def on_tool(outcome: ToolOutcome) -> None:
         if turn is not None:
             turn.needs_hand = False
+            turn.doing = None
         origin.read_untrusted |= registry.returns_untrusted(outcome.name) or bool(outcome.unasked)
         if outcome.name == ADD_TO_ANSWER:
             return
@@ -1774,7 +1797,10 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 # 답이 아니라 하지 않았다는 안내다. 답처럼 보내면 모델이 다음 답에서 그 문구를 따라 한다.
                 pending_tools.append(f"승인 시간이 지나 하지 않은 일: {answer.removesuffix(EXPIRED)}")
                 continue
-            if find_claim(answer) and not (
+            if message.is_improvement_news:
+                # 받는 쪽이 쓴 설명은 비서의 말이 아니라 툴 기록으로만 보인다.
+                answer = answer.partition("\n\n")[0]
+            elif find_claim(answer) and not (
                 message.task_id and await rt.store.changed_anything(message.task_id)
             ):
                 # 하지 않은 일을 했다고 한 옛 답을 다음 답이 사실로 옮기지 않게 한다.
@@ -1815,6 +1841,8 @@ def _by_request(messages: list[s.ChatMessage]) -> list[s.ChatMessage]:
 
 async def _unasked(rt: Runtime, message: s.ChatMessage) -> str:
     """사용자가 묻지 않았는데 온 답이 무엇인지."""
+    if message.is_improvement_news:
+        return f"({_korean_time(message.created_at)}, 사용자가 보낸 말이 아니라 개선 요청의 소식)"
     task = await rt.store.get_task(message.task_id) if message.task_id else None
     title = (task.title or "") if task is not None else ""
     if task is not None and task.kind == "background":
@@ -2331,7 +2359,14 @@ async def _recover_tasks(rt: Runtime) -> None:
     unknown: dict[str, s.Approval] = {}
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
-            await rt.store.finish_execution(approval.id, "unknown")
+            try:
+                kept = await was_kept(rt.store, approval)
+            except Exception:
+                logger.exception("could not tell what became of an approval: %s", approval.id)
+                kept = False
+            await rt.store.finish_execution(approval.id, "succeeded" if kept else "unknown")
+            if kept:
+                continue
         # 지난번에 켤 때 여기까지만 적고 멈췄으면 이미 unknown 이다. 최근 것부터 오므로 멈출 때 하던 것이 남는다.
         if approval.execution in ("started", "unknown"):
             unknown.setdefault(approval.task_id, approval)
@@ -2340,21 +2375,21 @@ async def _recover_tasks(rt: Runtime) -> None:
     resumed_schedules = set()
     # 맡긴 일을 먼저 끝내, 이어서 하는 답이 그 일이 멈춘 것을 알게 한다. 답은 말한 순서대로 시작해야 뒤의 말을 앞의 답에 넘길 수 있다.
     for task in sorted(unfinished, key=lambda task: (task.kind != "background", task.created_at)):
-        approval = pending.get(task.id)
-        if task.kind == "background":
-            if approval is not None and rt.tools.get(approval.tool_name) is not None:
-                _keep_card(rt, task, approval, _register_waiter(rt, approval.id))
-            elif rt.videos is None or not await rt.videos.resume(task):
-                await _stop_job(rt, task, approval, unknown.get(task.id))
-            continue
+        approval, cut = pending.get(task.id), unknown.get(task.id)
         try:
+            if task.kind == "background":
+                if approval is not None and rt.tools.get(approval.tool_name) is not None:
+                    _keep_card(rt, task, approval, _register_waiter(rt, approval.id))
+                elif rt.videos is None or not await rt.videos.resume(task):
+                    await _stop_job(rt, task, approval, cut)
+                continue
             if await stop_asked(rt.store, task.id):
                 # 멈추는 중에 꺼졌다. 남은 일을 하지 않고 마저 멈춘다.
                 await _stop_answer(rt, task.id)
                 continue
             schedule_id = await schedule_of(rt.store, task.id)
             if approval is None:
-                answering = await _resume(rt, task, unknown.get(task.id))
+                answering = await _resume(rt, task, cut)
             elif approval.tool_name != DEMO_TOOL.spec.name and (
                 schedule_id
                 or any(m.role == "user" for m in await rt.store.list_task_messages(task.id))
@@ -2366,9 +2401,10 @@ async def _recover_tasks(rt: Runtime) -> None:
                 rt.spawn_answer(task.id, _finish_approval(rt, approval, waiter))
                 continue
         except Exception:
-            # 답 하나 때문에 서버가 켜지지 못하면 안 된다.
-            logger.exception("could not resume the answer: %s", task.id)
-            await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=INTERRUPTED)
+            # 답이나 맡긴 일 하나 때문에 서버가 켜지지 못하면 안 된다.
+            logger.exception("could not resume the task: %s", task.id)
+            error = str(OutcomeUnknown(rt.tools.title(cut.tool_name))) if cut else INTERRUPTED
+            await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=error)
             continue
         if answering is not None:
             rt.spawn_answer(task.id, answering)
@@ -2569,7 +2605,12 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
         if turn is not None:
             written = turn.written().strip()
             doubts = find_doubts(
-                written, bool(earlier.changed), turn.known, unsure=earlier.unsure
+                written,
+                bool(earlier.changed),
+                turn.known,
+                unsure=earlier.unsure,
+                only_requested=earlier.changed == {IMPROVE},
+                relays=earlier.read_untrusted,
             )
             written = doubts.settle(written)
         did = await _done_before_stop(rt, task_id, earlier)
@@ -2785,6 +2826,51 @@ async def _finish_job(
         )
     await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
     await _publish_notices(rt, notices)
+
+
+async def _update_improvement(
+    rt: Runtime, improvement_id: str, *, status: str, **fields: Any
+) -> Improvement | None:
+    """개선 요청의 상태를 적고, 알릴 상태(NEWS)로 바뀌었으면 대화와 기기 알림에 한 번 남긴다."""
+    message: s.ChatMessage | None = None
+    notices: list[s.OutboxNotification] = []
+    async with rt.store.atomic():
+        before = await rt.store.get_improvement(improvement_id, lock=True)
+        if before is None:
+            return None
+        if before.sent_at is None and status not in UNSENT:
+            # 보낸 뒤 답을 잃었어도 받은 것이다.
+            fields["sent_at"] = utcnow()
+        changed = status != before.status
+        if changed:
+            fields.setdefault("note", "")
+        item = await rt.store.update_improvement(improvement_id, status=status, **fields)
+        if changed and item.status in NEWS:
+            main = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
+            await rt.store.add_message(main, "tool", improvement_record(item), task_id=item.id)
+            message = await rt.store.add_message(
+                main, "assistant", improvement_news(item), task_id=item.id
+            )
+            notices = await _save_notices(
+                rt,
+                kind="chat_completed",
+                title=NEWS[item.status][0],
+                body="\n".join(filter(None, [item.title, item.note])),
+                payload={"task_id": item.id, "conversation_id": main},
+            )
+    if message is not None:
+        await rt.publish(
+            "chat.completed",
+            {
+                "conversation_id": message.conversation_id,
+                "task_id": item.id,
+                "message_id": message.id,
+                "text": message.text,
+                "attachments": [],
+            },
+        )
+    await _publish_notices(rt, notices)
+    return item
 
 
 async def _stop_job(
@@ -3093,7 +3179,9 @@ async def _finish_schedule_run(
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     # 규칙은 사용자가 한 말로만 바꾼다.
-    tools = rt.tools.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS)
+    tools = rt.tools.without(
+        IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+    )
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:
@@ -3348,6 +3436,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if merged := await runtime.store.merge_conversations(MAIN_CONVERSATION_ID):
                 logger.info("merged %d conversations into one", merged)
             await _recover_tasks(runtime)
+            runtime.improvements.start()
             await renew_briefing(runtime.store)
             google = await runtime.connectors["google"].status()
             if google.connected and not google.missing_scopes:
@@ -3360,6 +3449,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if runtime.scheduler is not None:
                 await runtime.scheduler.stop()
+            await runtime.improvements.stop()
             await runtime.finish_answers()
             await runtime.stop_background_tasks()
             if runtime.browser_sessions is not None:
@@ -4165,6 +4255,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not await rt.rules.delete(rule_id):
             raise HTTPException(status_code=404, detail="rule not found")
 
+    # --- 개선 요청 ---
+
+    @app.post(
+        "/api/v1/improvements/{improvement_id}",
+        response_model=s.ImprovementState,
+        tags=["improvements"],
+    )
+    async def update_improvement(
+        improvement_id: str,
+        body: s.ImprovementUpdate,
+        rt: RuntimeDep,
+        _: Annotated[None, Depends(require_improve_token)] = None,
+    ) -> s.ImprovementState:
+        """개선 요청을 받은 쪽이 어떻게 됐는지 알린다. 앱 토큰이 아니라 OPEN_PICKLE_IMPROVE_TOKEN 으로만 된다."""
+        place = f"https://github.com/{rt.settings.improve_repository}"
+        for name, kind in (("issue_url", "issues"), ("pr_url", "pull")):
+            url = getattr(body, name)
+            if url is not None and not re.fullmatch(rf"{re.escape(place)}/{kind}/[0-9]+", url):
+                raise HTTPException(422, detail=f"{name} 은 {place}/{kind}/번호 여야 합니다")
+        item = await _update_improvement(rt, improvement_id, **body.model_dump(exclude_none=True))
+        if item is None:
+            raise HTTPException(status_code=404, detail="improvement not found")
+        return s.ImprovementState(
+            id=item.id,
+            status=item.status,
+            note=item.note,
+            issue_url=item.issue_url,
+            pr_url=item.pr_url,
+            updated_at=item.updated_at,
+        )
+
     # --- 기기 / 알림 동기화 ---
 
     @app.post(
@@ -4369,10 +4490,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if (task := await _missed_while_down(rt)) is not None:
                     data = {"task": task.model_dump(mode="json")}
                     await websocket.send_json(_ws_event("task.updated", data))
-                for so_far in relay.catch_up():
-                    await websocket.send_json(_ws_event("chat.delta", so_far))
+                for kind, data in relay.catch_up():
+                    await websocket.send_json(_ws_event(kind, data))
                 while True:
-                    if (event := relay.fit(await queue.get())) is not None:
+                    for event in relay.fit(await queue.get()):
                         await websocket.send_json(event)
             except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
                 return

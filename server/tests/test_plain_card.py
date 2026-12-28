@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app import cards
-from app.agent import CREATE_IMAGE, CREATE_VIDEO
+from app.agent import CREATE_IMAGE, CREATE_VIDEO, IMPROVE
 from app.cards import plain_card
 from app.schemas import RiskLevel, VaultItemCreate
 from app.tools.browser_session import Element, Session, browser_conversation_id, browser_user_text
@@ -140,6 +140,7 @@ def samples(ids):
                 },
             )
         ],
+        IMPROVE: [({"kind": "화면", "title": "전송 단추를 더 크게", "body": "작아서 누르기 어렵다."}, {})],
         "tasks_add": [
             (
                 {"title": "우유 사기", "notes": "저지방", "due": "2027-01-18", "weekday": "월", "list": "장보기"},
