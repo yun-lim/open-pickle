@@ -1,0 +1,41 @@
+name: approval shots scratch
+on:
+  push:
+    branches: [capy/approval-shots-scratch]
+permissions:
+  contents: read
+jobs:
+  shots:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    name: ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - if: matrix.side == 'before'
+        working-directory: .
+        run: git checkout 85531cb -- android/app/src/main
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '11076708'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - run: sed -i 's/^    testImplementation(libs.robolectric)$/&\n    debugImplementation(platform(libs.androidx.compose.bom))\n    debugImplementation("androidx.compose.ui:ui-test-manifest")/; s/^        unitTests.all { test ->$/&\n            test.maxHeapSize = "3g"\n            test.testLogging { showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }/' app/build.gradle.kts && git diff
+      - run: for i in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:robolectricAndroid && break; sleep 60; done
+      - if: matrix.side == 'after'
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ApprovalPresentationTest*' --tests '*V1ChatPresentationTest*' --tests '*ChatScreenTest*'
+      - if: matrix.side == 'before'
+        run: rm app/src/test/java/com/openpickle/app/ui/ApprovalPresentationTest.kt
+      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ApprovalShots*'
+        env: {SHOT_DIR: /tmp/shots}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'shots-${{ matrix.side }}', path: /tmp/shots}
