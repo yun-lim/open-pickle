@@ -1,0 +1,40 @@
+name: notice review scratch
+on:
+  push:
+    branches: [capy/notice-review-scratch]
+permissions:
+  contents: read
+jobs:
+  notice:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [pr, base, fix]
+    name: ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '11076708'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - if: matrix.side == 'base'
+        working-directory: .
+        run: git fetch -q origin 9c77ee6fb98a7d2ceab4888f828676ffc4db1c15 && rm -rf android/app/src/main && git checkout 9c77ee6fb98a7d2ceab4888f828676ffc4db1c15 -- android/app/src/main
+      - if: matrix.side == 'fix'
+        working-directory: .
+        run: python3 rv230_fix.py . && git diff --stat && git diff -- android/app/src/main
+      - if: matrix.side != 'fix'
+        run: find app/src/test -name '*.kt' ! -name RvNotice230Test.kt -delete
+      - run: sed -i 's/^        unitTests.all { test ->$/&\n            test.maxHeapSize = "3g"\n            test.testLogging { showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }/' app/build.gradle.kts
+      - run: for i in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:robolectricAndroid && break; sleep 60; done
+      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest
+      - if: always()
+        run: python3 -c "import glob,xml.etree.ElementTree as E;r=[E.parse(f).getroot() for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml')];print('####',{k:sum(int(x.get(k)) for x in r) for k in ('tests','failures','errors','skipped')});[print('#### FAILED',c.get('classname'),c.get('name'),(c.find('failure').get('message') or '')[:900]) for x in r for c in x.iter('testcase') if c.find('failure') is not None]"
