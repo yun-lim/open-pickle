@@ -19,7 +19,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .. import schemas as s
-from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
+from ..agent import (
+    MEMORY_FOOTER,
+    MEMORY_HEADER,
+    MEMORY_NAME,
+    RULE_SAVE,
+    TOOL_HISTORY_NAME,
+    without_rules_name,
+)
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store, utcnow
@@ -163,7 +170,7 @@ def _when(value: datetime) -> str:
 
 def _memory_line(memory: s.Memory) -> str:
     # 기억 속 글에 구분 블록 이름이 있어도 블록을 닫거나 다른 블록을 열지 못하게 바꾼다.
-    content = " ".join(memory.content.split())
+    content = without_rules_name(" ".join(memory.content.split()))
     for name in (MEMORY_NAME, TOOL_HISTORY_NAME):
         content = content.replace(name, "…")
     line = f"- {memory.id} ({_day(memory.updated_at)}): {content}"
@@ -789,6 +796,7 @@ def build_memory_tools(
             ToolSpec(
                 "memory_save",
                 "앞으로의 모든 대화에서 쓸 사용자의 사실, 선호, 약속을 한 문장으로 기억한다. "
+                f"비서가 답하는 방식은 기억이 아니라 {RULE_SAVE} 로 저장한다. "
                 "이미 있는 기억이 일부라도 바뀌었으면 memory_id 를 넣어 바뀐 사실만 적는다. 함께 적혀 있던 다른 사실은 "
                 "시스템이 따로 남긴다. 잊어 달라고 한 것은 memory_forget 으로 지운다. "
                 "비밀번호, 카드번호, 인증번호, API 키는 저장하지 않는다.",
