@@ -1203,6 +1203,25 @@ class PostgresStore:
         )
         return [s.Task(**r) for r in rows]
 
+    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
+        rows = await self.pool.fetch(
+            """
+            WITH jobs AS (
+                SELECT *, status IN ('completed', 'failed', 'canceled') AS ended FROM tasks
+                WHERE kind = 'background' AND conversation_id IS NOT NULL
+                ORDER BY ended, updated_at DESC LIMIT $1
+            ), told AS (
+                SELECT DISTINCT ON (task_id) task_id, id FROM messages
+                WHERE role = 'assistant' AND task_id IN (SELECT id FROM jobs)
+                ORDER BY task_id, created_at DESC, id DESC
+            )
+            SELECT jobs.*, told.id AS message_id FROM jobs LEFT JOIN told ON told.task_id = jobs.id
+            ORDER BY ended, updated_at DESC
+            """,
+            limit,
+        )
+        return [(s.Task(**r), r["message_id"]) for r in rows]
+
     # --- 승인 ---
 
     async def create_approval(

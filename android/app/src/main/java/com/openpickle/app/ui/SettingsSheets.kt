@@ -16,6 +16,7 @@ import com.openpickle.app.data.ChatRecords
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectorClient
 import com.openpickle.app.data.ConnectorState
+import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryClient
 import com.openpickle.app.data.MemoryListState
 import com.openpickle.app.data.RuleClient
@@ -26,17 +27,22 @@ import com.openpickle.app.data.ScheduleListState
 import com.openpickle.app.data.VaultInputClient
 import com.openpickle.app.data.VaultListClient
 import com.openpickle.app.data.VaultListState
+import com.openpickle.app.data.readJobs
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /** 설정과 거기서 여는 화면. */
-internal enum class SettingsPage { Home, Schedules, Memories, Rules, Google, Vault, Conversation, Server }
+internal enum class SettingsPage { Home, Schedules, Jobs, Memories, Rules, Google, Vault, Conversation, Server }
 
 /** 설정의 줄마다 보일 지금 상태. 아직 모르거나 읽지 못했으면 null 이고 아무것도 보이지 않는다. */
 internal class SettingsStatus {
     var schedules by mutableStateOf<String?>(null)
+    var jobs by mutableStateOf<String?>(null)
+
+    /** 맡긴 일의 목록이 없던 때의 서버면 그 줄을 보이지 않는다. */
+    var hasJobs by mutableStateOf(true)
     var memories by mutableStateOf<String?>(null)
     var rules by mutableStateOf<String?>(null)
 
@@ -50,6 +56,11 @@ internal class SettingsStatus {
 private fun countText(count: Int) = if (count == 0) "없음" else "${count}개"
 
 internal fun ScheduleListState.statusText(): String? = (this as? ScheduleListState.Available)?.let { countText(it.items.size) }
+
+internal fun JobListState.statusText(): String? = (this as? JobListState.Available)?.run {
+    val left = items.count { !it.ended }
+    if (left > 0) "${left}개 남음" else if (items.isEmpty()) "없음" else "모두 끝남"
+}
 
 internal fun MemoryListState.statusText(): String? = (this as? MemoryListState.Available)?.let { countText(it.items.size) }
 
@@ -84,7 +95,7 @@ internal fun ScheduleListState.serverText(): String? = when (this) {
 
 /**
  * 설정과 거기서 여는 시트. 한 번에 하나([page])만 보인다. 안쪽 시트에서 뒤로 가면 설정으로, 바깥을 누르면 채팅으로 간다.
- * 아직 연결하지 않았으면([saved] 가 null) 서버 연결만 보인다.
+ * 아직 연결하지 않았으면([saved] 가 null) 서버 연결만 보인다. [onOpenResult] 는 맡긴 일의 결과가 있는 글의 id 를 받는다.
  */
 @Composable
 internal fun SettingsSheets(
@@ -93,6 +104,7 @@ internal fun SettingsSheets(
     onOpen: (SettingsPage?) -> Unit,
     onSave: (ConnectionSettings) -> Unit,
     onConversationDeleted: () -> Unit,
+    onOpenResult: (String) -> Unit,
     notificationRow: @Composable () -> Unit,
 ) {
     val close = { onOpen(null) }
@@ -102,6 +114,7 @@ internal fun SettingsSheets(
     }
     val back = { onOpen(SettingsPage.Home) }
     val http = remember { OkHttpClient() }
+    val api = remember(saved) { RuntimeApiClient(saved.runtimeUrl, saved.apiToken) }
     val schedules = remember(saved) { ScheduleListClient(saved, http) }
     val memories = remember(saved) { MemoryClient(saved, http) }
     val rules = remember(saved) { RuleClient(saved, http) }
@@ -117,6 +130,11 @@ internal fun SettingsSheets(
                         status.schedules = listed.statusText()
                         status.server = listed.serverText()
                     }
+                    launch {
+                        val listed = api.readJobs()
+                        status.jobs = listed.statusText()
+                        status.hasJobs = listed != JobListState.Unsupported
+                    }
                     launch { status.memories = memories.list().statusText() }
                     launch {
                         val listed = rules.list()
@@ -130,6 +148,7 @@ internal fun SettingsSheets(
             SettingsSheet(status, notificationRow, onOpen, close)
         }
         SettingsPage.Schedules -> ScheduleListDialog(schedules, back, close)
+        SettingsPage.Jobs -> JobSheet(api, onOpenResult, back, close)
         SettingsPage.Memories -> MemorySheet(memories, back, close)
         SettingsPage.Rules -> RuleSheet(rules, back, close)
         SettingsPage.Google -> GoogleSheet(google, back, close)
@@ -139,7 +158,7 @@ internal fun SettingsSheets(
         }
         SettingsPage.Conversation -> {
             val context = LocalContext.current
-            val records = remember(saved) { ChatRecords(context, RuntimeApiClient(saved.runtimeUrl, saved.apiToken)) }
+            val records = remember(saved) { ChatRecords(context, api) }
             ConversationSheet(records, onConversationDeleted, back, close)
         }
         SettingsPage.Server -> ConnectionSettingsDialog(saved, onSave, back, close)
@@ -160,6 +179,9 @@ private fun SettingsSheet(
         SheetTitle("설정", Modifier.padding(bottom = 6.dp))
         notificationRow()
         SettingsRow(R.drawable.ic_clock, "스케줄", "정해 둔 때에 알아서 할 일", status.schedules) { onOpen(SettingsPage.Schedules) }
+        if (status.hasJobs) {
+            SettingsRow(R.drawable.ic_job, "맡긴 일", "뒤에서 하는 일과 그 결과", status.jobs) { onOpen(SettingsPage.Jobs) }
+        }
         SettingsRow(R.drawable.ic_memory, "기억", "비서가 기억하는 나에 대한 것", status.memories) { onOpen(SettingsPage.Memories) }
         if (status.hasRules) {
             SettingsRow(R.drawable.ic_rule, "규칙", "앞으로 이렇게 해 달라고 한 것", status.rules) { onOpen(SettingsPage.Rules) }
