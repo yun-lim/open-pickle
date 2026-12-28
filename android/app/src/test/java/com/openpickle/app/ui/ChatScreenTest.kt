@@ -2365,7 +2365,7 @@ internal class ChatServer {
         val (method, target) = line(input).split(' ')
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
-        log += "$method $path"
+        log += "$method $path" + if ("execution=" in target) "?execution" else ""
         if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
