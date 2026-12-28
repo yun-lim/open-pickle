@@ -67,7 +67,7 @@ DIALOG_SECONDS = 0.7
 # 창에 답한 뒤 그 뒤의 화면을 폰에 보내고 이만큼 지나야 누른 것을 받는다. 그림이 가고 누른 것이 오는 시간까지 넣은 것이다.
 BEHIND_SECONDS = 1.5
 # 답한 뒤 이 안에 또 누르면 연달아 누르는 것으로 보고 다음 화면부터 다시 센다. 계속 그러면 천천히 다시 눌러도 받지 못한다.
-REPEAT_SECONDS = 2
+REPEAT_SECONDS = 3
 DIALOG_HTML = """<!doctype html><meta charset="utf-8"><style>
 body {{ margin: 0; height: 100vh; background: #5b5b60; font: 17px/1.5 sans-serif; color: #111 }}
 main {{ position: absolute; left: 24px; right: 24px; bottom: 30%; background: #fff; border-radius: 14px }}
@@ -182,6 +182,8 @@ class _Handover:
         asking = next((dialog for dialog in self.dialogs if isinstance(dialog, _Resend)), None)
         if asking is None:
             self.on_dialog(_Resend(answer))
+            # 묻기 바로 전에 누른 것이 다음 새로 고침을 허락하면, 답하기 전에 폼이 나간다.
+            self.session.window.pressed_at = -math.inf
         else:
             # 창은 하나만 두고, 답은 마지막에 끊은 것에 쓴다.
             await asking.dismiss()
@@ -513,7 +515,8 @@ class BrowserHandovers:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
             if was_writing and not writing:
                 await self._remember_written(handover.session, page)
-            if presses:
+            # 누를 자리를 보는 사이 묻는 창이 떴으면, 이 누르기가 다음 새로 고침을 허락하지 않는다.
+            if presses and not handover.dialogs:
                 window.presses()
             if presses or isinstance(action, s.BrowserBack):
                 handover.declined = False
