@@ -828,7 +828,7 @@ def test_an_old_note_is_not_shown_to_a_new_guest_without_asking(connected, googl
         "참석자 1명에게 메일이 나감: 지수 <jisu@example.com>",
     ]
     cleared = card(connected, "calendar_update_event", **change, description="").summary
-    assert "참석자에게 보이는 설명: 없음" in cleared
+    assert "없어지는 설명: 지수에게는 아직 말 안 함\n참석자에게 보이는 설명: 없음" in cleared
     run(connected, "calendar_update_event", **change, description="")
     assert google.events[ACCOUNT][event_id]["description"] == ""
 
@@ -922,6 +922,24 @@ def test_chat_always_asks_before_inviting(deepseek, google):  # noqa: F811
     decide(client, approval["id"], "approve")
     wait_for_task(client, accepted["task_id"], "completed")
     assert google.mailed == [["jisu@example.com"]]
+
+
+def test_a_question_answered_by_the_model_is_not_a_failure_on_the_receipt(deepseek, google):  # noqa: F811
+    """보여도 되는지 묻느라 멈춘 것은, 모자란 인자만 더해 다시 해서 됐으면 하지 못한 일이 아니다."""
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    event_id = google.add("회의", *times, description="자료는 3쪽부터")
+    first = {"event_id": event_id, "title": "회의", "attendees": [JISU]}
+    calls = [first, {**first, "share_description": True}]
+    replies = [tool_reply("calendar_update_event", json.dumps(c, ensure_ascii=False)) for c in calls]
+    client, sent = deepseek([*replies, text_reply("초대했습니다")], **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    accepted = chat(client, "회의에 지수 초대해 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    assert "상대에게도 보입니다" in json.dumps(sent[-1], ensure_ascii=False)
+    decide(client, task["approval_id"], "approve")
+    result = wait_for_task(client, accepted["task_id"], "completed")["result"]
+    assert "✅ 캘린더 일정 수정: 승인 후 실행됨" in result and "⚠️" not in result
 
 
 def test_a_guest_added_while_waiting_is_mailed_only_after_a_new_card(deepseek, google, with_guest):  # noqa: F811

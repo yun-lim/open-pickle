@@ -103,9 +103,9 @@ EDITED_INSIDE = (
     "하나씩 옮기거나 Google 캘린더 앱에서 옮겨야 합니다"
 )
 GUESTS_WILL_SEE = (
-    "이 일정에는 설명이 적혀 있고, 초대하면 상대에게도 보입니다. calendar_list_events 의 description 을 보고 사용자의 사적인 메모거나 "
-    "상대가 보면 곤란할 수 있으면 부르기 전에 사용자에게 어떻게 할지 물어보세요. 그대로 보여도 되면 share_description=true, "
-    "바꾸거나 지우려면 description 에 새 글이나 빈 글을 적으세요"
+    "이 일정에는 설명이 적혀 있고, 초대하면 상대에게도 보입니다. calendar_list_events 의 description 을 보세요. 사용자의 메모거나 상대가 "
+    "보면 곤란할 수 있으면 툴을 부르지 말고, 그대로 보일지 지울지 사용자에게 먼저 물어보세요. 묻지 않고 지우면 사용자의 메모가 "
+    "사라집니다. 보여도 되면 share_description=true, 바꾸거나 지우기로 했으면 description 에 새 글이나 빈 글을 적으세요"
 )
 NOT_YOURS = (
     "다른 사람이 초대한 일정이라 만든 사람만 바꿀 수 있습니다. 여기서는 내 알림(reminder_minutes)만 바꾸거나, 이 회차나 전체를 내 "
@@ -714,7 +714,7 @@ class GoogleCalendar:
         guests = _invited(arguments, me=await self._me())
         if not guests:
             return None
-        card = [_describe_new(arguments), *_shared_text(arguments, {}, _optional_fields(arguments), guests)]
+        card = [_describe_new(arguments), *_about_text(arguments, {}, _optional_fields(arguments), guests)]
         card.append(_guest_line(guests, True, await self._strangers(guests)))
         return Card("\n".join(card), s.RiskLevel.HIGH)
 
@@ -1152,7 +1152,7 @@ def _event_update(
         lines.append(f"반복: {_card_dates(series)} ({_card_end(series, series.endless)})")
     if end - start != old[1] - old[0]:
         lines.append(f"끝: {_card_time(end)}")
-    lines += _shared_text(arguments, event, fields, guests)
+    lines += _about_text(arguments, event, fields, guests)
     if (start, end) != old or "recurrence" in fields:
         fields |= {"start": _api_time(start, zone), "end": _api_time(end, zone, last_day=True)}
     _may_change(event, fields)
@@ -1250,7 +1250,7 @@ def _series_update(
         lines.append(f"지운 회차는 계속 빼 둠: {_days(map(one.seen, skipping))}")
     if forgotten:
         lines.append(f"지웠던 {_days(map(one.seen, forgotten))}는 새 규칙과 날이 달라 반영하지 않음")
-    lines += _shared_text(arguments, one.event, fields, guests)
+    lines += _about_text(arguments, one.event, fields, guests)
 
     plan = Plan(
         lines,
@@ -1365,19 +1365,26 @@ def _ended(one: Repeating) -> dict[str, Any]:
     return {"recurrence": [rule, *exdates, *map(skip_line, more)]}
 
 
-def _shared_text(
+def _about_text(
     arguments: dict[str, Any], event: dict[str, Any], fields: dict[str, Any], guests: list[Guest]
 ) -> list[str]:
-    """이번에 참석자에게 새로 보이는 설명. 원래 있던 메모를 초대하는 사람에게 보여도 되는지는 모델이 먼저 확인하게 한다."""
+    """없어지는 설명과, 이번에 참석자에게 새로 보이는 설명. 원래 있던 메모를 보여도 되는지는 모델이 먼저 확인하게 한다."""
+
+    def shown(text: str) -> str:
+        more = f"… (모두 {len(text)}자)" if len(text) > DESCRIPTION_CLIP else ""
+        return text[:DESCRIPTION_CLIP] + more
+
+    old = (event.get("description") or "").strip()
+    text = fields.get("description", old)
+    lines = [f"없어지는 설명: {shown(old)}"] if old and text != old else []
     invites = any(guest.new for guest in guests)
     if all(guest.gone for guest in guests) or not (invites or "description" in fields):
-        return []
-    text = (fields.get("description", event.get("description")) or "").strip()
+        return lines
     if text and "description" not in fields and arguments.get("share_description") is not True:
         raise ToolError(GUESTS_WILL_SEE)
-    if len(text) > DESCRIPTION_CLIP:
-        text = f"{text[:DESCRIPTION_CLIP]}… (모두 {len(text)}자)"
-    return [f"참석자에게 보이는 설명: {text or '없음'}"] if text or "description" in fields else []
+    if text or lines:
+        lines.append(f"참석자에게 보이는 설명: {shown(text) or '없음'}")
+    return lines
 
 
 def _event_delete(
