@@ -23,9 +23,9 @@ EFFECTS = (
 
 # 버튼의 이름이나 고를 말에 있으면 다시 묻는 말. 위험한 링크의 이름(RISKY_LINK)에 더한다.
 ASKS_AGAIN = re.compile(
-    r"지우|예약|예매|가입|등록|접수|제출|보내|전송|발송|저장|작성|게시|댓글|추천|좋아요|투표|신고|구독|팔로우|상담|문의"
+    r"내려 ?받|다운로드|받기|지우|예약|예매|가입|등록|접수|제출|보내|전송|발송|저장|작성|게시|댓글|추천|좋아요|투표|신고|구독|팔로우|상담|문의"
     r"|로그인|인증|입금|충전|후원|기부|응모|참여|전화|통화|업로드|수락|승인|거절|철회|환불|참석|계속하기|시작하기"
-    r"|(?<![a-z])(?:book(?:ing)?|reserv\w*|register|subscribe|submit|send|post|save|vote|like|follow|report|donate"
+    r"|(?<![a-z])(?:download|book(?:ing)?|reserv\w*|register|subscribe|submit|send|post|save|vote|like|follow|report|donate"
     r"|upload|join|apply|agree|accept|call|(?:sign|log)[ _-]?(?:up|in))(?![a-z])",
     re.IGNORECASE,
 )

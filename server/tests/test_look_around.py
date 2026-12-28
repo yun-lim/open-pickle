@@ -10,19 +10,22 @@ import pytest
 from app.approvals import assess_risk, needs_approval
 from app.cards import plain_card
 from app.schemas import RiskLevel
+from app.store import InMemoryStore
 from app.tools import browser_session, look_around
+from app.tools.browser_files import UNASKED
 from app.tools.browser_session import (
     browser_in_chat,
     browser_in_job,
     browser_task_id,
     browser_user_text,
 )
-from app.tools.registry import ToolError, approved_card, approved_lines
+from app.tools.registry import ToolError, approved_card, approved_lines, made_files
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_approval_wait import cards, needs_chromium, run_due, shopping, wait_for_cards, with_jobs  # noqa: F401
 from .test_background_jobs import START, ask, wait_for_job
+from .test_browser_files import RECEIPT, file
 from .test_browser_handover import phone  # noqa: F401
 from .test_browser_login import sites, user  # noqa: F401
 from .test_browser_session import add_login, login_steps, shop  # noqa: F401
@@ -36,7 +39,7 @@ TIMES = """<h1>시간표</h1>
 <select aria-label="날짜"><option>오늘</option><option>내일</option><option>전화로 예약</option></select>
 <button id="book">예매하기</button> <button id="log">로그인</button> <button id="send">문의 보내기</button>
 <button id="pay" aria-label="다음">59,000원 결제하기</button> <button id="btn7"><svg width="20" height="20"></svg></button>
-<button id="arrow">&gt;</button> <label><input type="checkbox"> 왕복</label> <input aria-label="편명">
+<button id="arrow">&gt;</button> <button id="file">시간표 내려받기</button> <label><input type="checkbox"> 왕복</label> <input aria-label="편명">
 <form method="post" action="/seat/add"><button>자리 보기</button></form>
 <form method="post" action="{evil}/go"><button>다른 곳에서 보기</button></form>
 <form method="post" action="/times"><button>더 보기</button></form>
@@ -113,7 +116,7 @@ async def test_one_card_covers_looking_around(times, shop):  # noqa: F811
 
 @needs_chromium
 @pytest.mark.parametrize("steps", [
-    [click("예매하기")], [click("로그인")], [click("문의 보내기")], [click("btn7")], [click(">")], [click("자세히")],
+    [click("예매하기")], [click("로그인")], [click("문의 보내기")], [click("시간표 내려받기")], [click("btn7")], [click(">")], [click("자세히")],
     [click("자리 보기")], [click("다른 곳에서 보기")], [click("안쪽 단추 (evil.example)")],
     [("check", "왕복", {})], [("fill", "편명", {"text": "101"})], [("fill", "편명", {"text": "101"}), click("조회하기")],
     [("enter", "편명", {})], [("select", "날짜", {"text": "전화로 예약"})], [("check", "왕복", {}), click("조회하기")],
@@ -280,6 +283,24 @@ async def test_a_handover_after_the_card_ends_it(times):
     await times.handovers.finish(handover.id, "done")
     times.page = json.loads(await running)
     assert await asks_every_time(times)
+
+
+@needs_chromium
+@pytest.mark.parametrize("asked", [True, False], ids=["its own card", "looking around"])
+async def test_a_file_the_next_page_pushes_needs_its_own_card(times, sites, asked):  # noqa: F811
+    """'발급했습니다' 페이지가 보내는 파일은 그 누르기를 승인받았을 때만 붙인다."""
+    where, seen = sites
+    times.sessions._store = InMemoryStore()
+    made_files.set(made := [])
+    seen.pages["/times"] = "<button>출발지 선택</button><button onclick=\"location = '/issued'\">다음 단계</button>"
+    seen.pages["/issued"] = "<h1>발급했습니다</h1><script>location = '/receipt'</script>"
+    seen.pages["/receipt"] = file("영수증.pdf", RECEIPT)
+    await times.call("browser_visit", url=f"{where['shop']}/times")
+    assert await looks(times, "다음 단계" if asked else "출발지 선택")
+    if not asked:
+        assert await press(times, click("다음 단계")) is None
+    told = times.page.get("downloads") or (await times.call("browser_look"))["downloads"]
+    assert [one.endswith(UNASKED) for one in told] == [not asked] and len(made) == asked
 
 
 TWO = "<button>출발지 선택</button><button>도착지 선택</button>"
