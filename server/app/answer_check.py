@@ -13,6 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
+from . import sum_check
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -378,6 +379,8 @@ class Doubts:
     looked: bool = False
     # 보지 않은 장면이 남았는데 영상을 다 봤다고 한 문장
     watched: str = ""
+    # 적힌 값을 더한 것과 다른 합계
+    sums: tuple[sum_check.WrongSum, ...] = ()
     # 받거나 붙인 파일이 없는데 받았거나 붙였다고 한 문장
     received: str = ""
     # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
@@ -408,6 +411,7 @@ class Doubts:
             or self.links
             or self.unsearched
             or self.watched
+            or self.sums
         )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -470,6 +474,8 @@ class Doubts:
                 f'- 답에 "{self.watched}" 라고 적었지만, 영상에서 뽑은 장면 가운데 일부만 보았다. read_file 로 보지 않은 '
                 "장면을 마저 보거나, 장면 몇 장만 보고 답한 것이라고 고쳐 쓴다."
             )
+        if self.sums:
+            lines.append(sum_check.note(self.sums))
         lines.append(
             "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
             f"일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면 '{REVIEW_OK}' 한 단어만 답한다."
@@ -520,6 +526,8 @@ class Doubts:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         if self.watched:
             answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
+        if off := sum_check.warning(self.sums, answer):
+            answer = f"{answer.rstrip()}\n\n{off}"
         return answer
 
 
@@ -628,6 +636,7 @@ def find_doubts(
         unsearched="" if looked is None else _find_unsearched(answer, looked),
         looked=relays,
         watched=_first(answer, _claims_all_watched) if partly_seen else "",
+        sums=sum_check.find_wrong_sums(answer),
         received=_first(answer, claims_received) if nothing_received else "",
         unsure=unsure,
         is_notice=is_notice,

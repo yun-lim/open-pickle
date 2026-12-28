@@ -414,6 +414,22 @@ def test_a_vault_value_cut_in_two_by_the_pages_is_hidden(connected, google):  # 
         assert not any(PASSWORD[at : at + 4] in read for at in range(len(PASSWORD) - 3))
 
 
+def test_a_vault_value_in_the_name_of_a_file_is_hidden(connected, google):  # noqa: F811
+    inject(connected, add(connected, fields={**LOGIN["fields"], "password": PASSWORD})["id"])
+    owner = [{"displayName": f"집 공유기 {PASSWORD}", "emailAddress": "home@example.com"}]
+    google.keep("named", f"공유기 {PASSWORD}.txt", b"router", "text/plain", owners=owner)
+    google.keep("broken", f"옛 공유기 {PASSWORD}.zip", b"PK\x03\x04", "application/zip")
+    made = []
+    found = call(connected, "drive_search", query="공유기")
+    told = [found, call(connected, "drive_read", file_id="named"), call(connected, "drive_attach", made, file_id="named")]
+    with pytest.raises(ToolError) as refused:
+        call(connected, "drive_read", file_id="broken")
+    for text in (*told, str(refused.value)):
+        assert "공유기 [볼트 값 숨김]" in text and PASSWORD not in text
+    # 사용자가 받는 파일의 이름은 그대로다.
+    assert [file.name for file in made] == [f"공유기 {PASSWORD}.txt"]
+
+
 # --- 드라이브 권한이 없는 연결 ---
 
 

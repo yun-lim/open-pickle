@@ -915,7 +915,7 @@ def test_reading_a_card_makes_the_chat_careful(briefing):
 
 def test_what_a_card_is_about(client):
     tools = client.app.state.runtime.tools
-    tools.extend([*build_mail_tools(None, None), *build_calendar_tools(None)])
+    tools.extend([*build_mail_tools(None, None, str), *build_calendar_tools(None, str)])
 
     def about(name, **arguments):
         return card_about(tools.get(name), arguments)
