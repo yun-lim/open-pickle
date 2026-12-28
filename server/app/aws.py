@@ -1,0 +1,214 @@
+"""그림을 만들 때 쓰는 AWS 요청. S3 에 올리고 받기, SageMaker 의 상태 보기와 맡기기뿐이라 SDK 대신 서명만 한다.
+
+열쇠와 AWS 의 응답 본문은 오류와 로그에 넣지 않는다. 서명 오류의 본문에는 열쇠 id 가 들어 있다.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any
+
+import httpx
+from pydantic import SecretStr
+
+from .events import utcnow
+
+# deploy/aws/setup.sh 가 모든 것을 만드는 곳
+REGION = "us-west-2"
+TIMEOUT_SECONDS = 30.0
+# 그림 하나는 몇 MB 다. 잘못 놓인 큰 파일로 서버의 메모리를 채우지 않는다.
+MAX_RESPONSE_BYTES = 30_000_000
+_ERROR_CODE = re.compile(r"<Code>(\w+)</Code>")
+
+
+class AwsError(Exception):
+    """AWS 가 요청을 받지 않았거나 답이 없다. 메시지는 사용자에게 그대로 보여도 된다."""
+
+
+class AwsUnreachable(AwsError):
+    """연결이 끊겼거나 AWS 가 잠시 답하지 못한다. 다시 하면 될 수 있다."""
+
+
+def signed_headers(
+    method: str,
+    url: httpx.URL,
+    service: str,
+    region: str,
+    key_id: str,
+    secret: str,
+    headers: Mapping[str, str],
+    body: bytes,
+    now: datetime,
+) -> dict[str, str]:
+    """AWS Signature Version 4. 주소에 물음표 뒤가 없고 글자를 바꿔 적을 것도 없는 요청만 서명한다."""
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    digest = hashlib.sha256(body).hexdigest()
+    signed = {name.lower(): value.strip() for name, value in headers.items()}
+    signed |= {"host": url.host, "x-amz-content-sha256": digest, "x-amz-date": stamp}
+    names = ";".join(sorted(signed))
+    lines = [f"{name}:{signed[name]}" for name in sorted(signed)]
+    request = "\n".join([method, url.path, "", *lines, "", names, digest])
+    scope = f"{stamp[:8]}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(
+        ["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(request.encode()).hexdigest()]
+    )
+    key = f"AWS4{secret}".encode()
+    for part in scope.split("/"):
+        key = hmac.digest(key, part.encode(), "sha256")
+    signature = hmac.new(key, to_sign.encode(), "sha256").hexdigest()
+    return signed | {
+        "authorization": f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, "
+        f"SignedHeaders={names}, Signature={signature}"
+    }
+
+
+def _error_code(response: httpx.Response) -> str:
+    try:
+        code = str(response.json().get("__type") or response.json().get("Code") or "")
+    except (ValueError, AttributeError):
+        found = _ERROR_CODE.search(response.text[:2000])
+        code = found[1] if found else ""
+    code = response.headers.get("x-amzn-errortype", code).partition(":")[0].rpartition("#")[2]
+    return code if code.isalnum() else ""
+
+
+def _refused(response: httpx.Response) -> AwsError:
+    status, code = response.status_code, _error_code(response)
+    if status == 429 or status >= 500 or "Throttl" in code:
+        return AwsUnreachable(f"AWS 가 잠시 답하지 못했습니다 ({status} {code})".replace(" )", ")"))
+    if status in (401, 403):
+        why = "AWS 열쇠가 맞지 않거나 권한이 없습니다. 서버의 AWS 설정을 확인해야 합니다"
+    elif "ValidationException" in code or "ValidationError" in code or status == 404:
+        why = "AWS 에 그림 서버나 저장소가 없습니다. deploy/aws 의 준비 스크립트를 확인해야 합니다"
+    else:
+        why = "AWS 가 요청을 받지 않았습니다"
+    return AwsError(f"{why} ({status} {code})".replace(" )", ")"))
+
+
+class Aws:
+    def __init__(
+        self,
+        key_id: SecretStr,
+        secret: SecretStr,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._key_id = key_id
+        self._secret = secret
+        self._transport = transport
+
+    async def _send(
+        self,
+        method: str,
+        service: str,
+        host: str,
+        path: str,
+        headers: Mapping[str, str] | None = None,
+        body: bytes = b"",
+    ) -> httpx.Response:
+        url = httpx.URL(f"https://{host}{path}")
+        signed = signed_headers(
+            method,
+            url,
+            service,
+            REGION,
+            self._key_id.get_secret_value(),
+            self._secret.get_secret_value(),
+            headers or {},
+            body,
+            utcnow(),
+        )
+        try:
+            async with (
+                asyncio.timeout(TIMEOUT_SECONDS),
+                httpx.AsyncClient(transport=self._transport, timeout=TIMEOUT_SECONDS) as client,
+                client.stream(method, url, headers=signed, content=body) as response,
+            ):
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data += chunk
+                    if len(data) > MAX_RESPONSE_BYTES:
+                        raise AwsError("AWS 가 보낸 결과가 너무 커서 받지 않았습니다")
+                # 이미 풀어서 읽었으므로 압축했다는 표시는 뺀다.
+                kept = httpx.Headers(response.headers)
+                kept.pop("content-encoding", None)
+                return httpx.Response(response.status_code, headers=kept, content=bytes(data))
+        except (httpx.HTTPError, TimeoutError):
+            raise AwsUnreachable("AWS 에 연결하지 못했습니다") from None
+
+    # --- S3 ---
+
+    async def _object(
+        self, method: str, bucket: str, key: str, body: bytes = b""
+    ) -> httpx.Response:
+        host = f"{bucket}.s3.{REGION}.amazonaws.com"
+        return await self._send(method, "s3", host, f"/{key}", body=body)
+
+    async def put(self, bucket: str, key: str, body: bytes) -> None:
+        response = await self._object("PUT", bucket, key, body)
+        if response.status_code != 200:
+            raise _refused(response)
+
+    async def get(self, bucket: str, key: str) -> bytes | None:
+        """아직 없으면 None."""
+        response = await self._object("GET", bucket, key)
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise _refused(response)
+        return response.content
+
+    async def delete(self, bucket: str, key: str) -> None:
+        response = await self._object("DELETE", bucket, key)
+        if response.status_code not in (200, 204, 404):
+            raise _refused(response)
+
+    # --- SageMaker ---
+
+    async def endpoint(self, name: str) -> dict[str, Any]:
+        response = await self._send(
+            "POST",
+            "sagemaker",
+            f"api.sagemaker.{REGION}.amazonaws.com",
+            "/",
+            {
+                "content-type": "application/x-amz-json-1.1",
+                "x-amz-target": "SageMaker.DescribeEndpoint",
+            },
+            json.dumps({"EndpointName": name}).encode(),
+        )
+        if response.status_code != 200:
+            raise _refused(response)
+        return response.json()
+
+    async def invoke_later(
+        self, endpoint: str, input_uri: str, attributes: str, *, wait: int, run: int
+    ) -> tuple[str, str]:
+        """요청을 줄 세우고, 결과와 실패 이유가 놓일 S3 주소를 돌려준다.
+
+        wait 초 안에 시작하지 못하거나 run 초 안에 끝나지 않으면 AWS 가 버린다.
+        """
+        response = await self._send(
+            "POST",
+            "sagemaker",
+            f"runtime.sagemaker.{REGION}.amazonaws.com",
+            f"/endpoints/{endpoint}/async-invocations",
+            {
+                "x-amzn-sagemaker-content-type": "application/json",
+                "x-amzn-sagemaker-accept": "application/json",
+                "x-amzn-sagemaker-custom-attributes": attributes,
+                "x-amzn-sagemaker-inputlocation": input_uri,
+                "x-amzn-sagemaker-requestttlseconds": str(wait),
+                "x-amzn-sagemaker-invocationtimeoutseconds": str(run),
+            },
+        )
+        if response.status_code != 202:
+            raise _refused(response)
+        return (
+            response.headers["x-amzn-sagemaker-outputlocation"],
+            response.headers["x-amzn-sagemaker-failurelocation"],
+        )

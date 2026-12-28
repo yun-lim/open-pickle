@@ -396,6 +396,12 @@ class Store(Protocol):
         """감사 로그에 그 일이 한 번이라도 있는지."""
         ...
 
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        """그때부터 감사 로그에 남은 그 일들의 (action, target, 남긴 시각). 오래된 것부터."""
+        ...
+
     async def tool_usage(self) -> list[ToolUsage]:
         """툴마다 실행한 횟수. 많이 쓴 순서."""
         ...
@@ -572,6 +578,15 @@ class InMemoryStore:
 
     async def was_recorded(self, action: str) -> bool:
         return any(entry["action"] == action for entry in self.audit_log)
+
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        return [
+            (entry["action"], entry["target"], entry["created_at"])
+            for entry in self.audit_log
+            if entry["action"] in actions and entry["created_at"] >= since
+        ]
 
     async def tool_usage(self) -> list[ToolUsage]:
         runs: dict[str, list[dict[str, Any]]] = {}

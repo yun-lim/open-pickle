@@ -141,6 +141,9 @@ class RuntimeApiClient(
         val mime: String,
         val size: Long = 0,
         val kind: String = "",
+        /** 그림의 보이는 크기(픽셀). 옛 서버와 옛 파일에는 없다. */
+        val width: Int? = null,
+        val height: Int? = null,
     )
 
     @Serializable

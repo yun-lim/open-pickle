@@ -7,14 +7,19 @@ import android.view.Menu
 import android.view.View
 import android.widget.PopupMenu
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
 import org.junit.Assert.assertEquals
@@ -142,5 +147,29 @@ class ReplyMenuTest {
         }
         compose.onNodeWithContentDescription("인용: 우산 챙길까").performClick()
         assertEquals(listOf("q1"), done)
+    }
+
+    @Test
+    fun `사진을 누르면 크게 보고 꾹 누르면 답장한다`() {
+        val photos = listOf("비서.png" to false, "나.png" to true)
+        compose.setContent {
+            OpenPickleTheme {
+                Column {
+                    for ((name, mine) in photos) BubbleRow(
+                        ChatBubble(
+                            name, mine, "", createdAt = Instant.parse("2026-12-27T01:00:00Z"),
+                            attachments = listOf(FileDto(name, name, "image/png", kind = "image", width = 1_536, height = 512)),
+                        ),
+                        onView = { done += "보기 ${it.name}" },
+                        onReply = { done += "답장 $name" },
+                    )
+                }
+            }
+        }
+        for ((name) in photos) {
+            compose.onNodeWithContentDescription("사진 $name").performTouchInput { click() }
+            compose.onNodeWithContentDescription("사진 $name").performTouchInput { longClick() }
+        }
+        assertEquals(listOf("보기 비서.png", "답장 비서.png", "보기 나.png", "답장 나.png"), done)
     }
 }
