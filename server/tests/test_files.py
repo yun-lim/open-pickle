@@ -238,6 +238,14 @@ def test_a_value_where_the_pages_part_is_hidden():
     assert [together.count(c) for c in "xyz"] == [3990, 3985, 100]
 
 
+def test_a_value_where_two_pages_part_is_hidden():
+    data = "x" * 3990 + "S3cret-pw-value" + "y" * 100
+    file = asyncio.run(read_upload("file_1", "표.csv", data.encode()))
+    assert len(file.pages) == 2 and "S3cret-pw-value" not in "".join(file.pages[:1])
+    text = new_files_block([file], hide, {"file_1": []})
+    assert "숨김" in text and "S3cret" not in text and "value" not in text
+
+
 def test_nothing_is_lost_or_left_where_values_meet_page_after_page():
     """줄바꿈 없는 글의 줄마다 값이 있어 쪽마다 걸쳐도, 조각이 남거나 다른 글이 빠지지 않는다."""
     for value in ("minjun.kim@example.com", "sk-" + "a1B2" * 45):

@@ -134,7 +134,15 @@ from .approvals import (
 from .briefing import add_briefing_once, renew_briefing
 from .cards import plain_card
 from .config import Settings, get_settings
-from .connectors import ConnectError, Connector, build_connectors
+from .connectors import (
+    CALENDAR_EVENTS,
+    CALENDAR_LIST,
+    GMAIL_READ,
+    TASKS,
+    ConnectError,
+    Connector,
+    build_connectors,
+)
 from .events import EventBus, RedisStreamsEventBus, utcnow
 from .files import (
     MAX_EARLIER_IMAGES,
@@ -242,6 +250,7 @@ from .tools.browser_session import (
 from .tools.browser_worker import WebPageReader
 from .tools.files import build_file_tools, made_files
 from .tools.google_calendar import WEEKDAYS, build_calendar_tools
+from .tools.google_drive import build_drive_tools
 from .tools.google_mail import build_mail_tools
 from .tools.google_tasks import build_task_tools
 from .tools.memory import (
@@ -604,6 +613,7 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.tools.extend(build_calendar_tools(google, vault.redact))
         runtime.tools.extend(build_mail_tools(google, store, vault.redact))
         runtime.tools.extend(build_task_tools(google))
+        runtime.tools.extend(build_drive_tools(google, store, vault.redact))
     runtime.jobs = BackgroundJobs(
         store,
         runtime.publish,
@@ -3735,6 +3745,12 @@ CONNECT_PAGE_HEADERS = {
 }
 
 
+def _can_brief(google: s.Connector) -> bool:
+    """아침 브리핑이 읽는 일정, 메일, 할 일의 권한이 있는지. 드라이브처럼 쓰지 않는 권한은 빠져 있어도 된다."""
+    needed = {CALENDAR_EVENTS, CALENDAR_LIST, GMAIL_READ, TASKS}
+    return google.connected and needed.isdisjoint(google.missing_scopes)
+
+
 def _connect_page(title: str, message: str, *, ok: bool = True) -> HTMLResponse:
     title, message = html.escape(title), html.escape(message)
     return HTMLResponse(
@@ -3793,8 +3809,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await _recover_tasks(runtime)
             runtime.improvements.start()
             await renew_briefing(runtime.store)
-            google = await runtime.connectors["google"].status()
-            if google.connected and not google.missing_scopes:
+            if _can_brief(await runtime.connectors["google"].status()):
                 await add_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
@@ -4494,20 +4509,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ConnectError as exc:
             return _connect_page("연결하지 못했습니다", str(exc), ok=False)
         title = connector.service.title
-        if result.missing_scopes:
-            return _connect_page(
-                "권한이 일부 빠졌습니다",
-                "동의 화면에서 체크하지 않은 항목이 있어 일부 기능을 쓸 수 없습니다. "
-                "새 링크를 받아 모든 항목에 체크해 주세요.",
-                ok=False,
-            )
         note = ""
-        briefing = await add_briefing_once(rt.store)
+        briefing = await add_briefing_once(rt.store) if _can_brief(result) else None
         if briefing is not None:
             await rt.publish("schedule.updated", {"schedule": briefing.model_dump(mode="json")})
             note = (
                 f" 매일 아침 {briefing.daily_time} 에 일정과 메일, 날씨를 정리해 보냅니다. "
                 "그만 받으려면 대화에서 아침 브리핑을 꺼 달라고 하세요."
+            )
+        if result.missing_scopes:
+            missing = ", ".join(connector.service.scopes[scope] for scope in result.missing_scopes)
+            return _connect_page(
+                "권한이 일부 빠졌습니다",
+                f"동의 화면에서 체크하지 않아 할 수 없는 일: {missing}. 나머지는 연결했습니다.{note} "
+                "모두 쓰려면 새 링크를 받아 모든 항목에 체크해 주세요.",
+                ok=False,
             )
         return _connect_page(
             f"{title} 연결 완료",

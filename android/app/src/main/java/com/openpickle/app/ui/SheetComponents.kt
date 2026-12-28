@@ -98,6 +98,13 @@ internal class SheetConfirm(
 /** 하단 버튼이 바뀐 뒤 같은 자리를 이어 누른 손가락을 무시하는 시간. */
 private const val SWAP_GUARD_MS = 600L
 
+/** 방금 나타난 단추를 이어 누른 손가락을 무시한다. TalkBack 은 터치로 누르지 않으므로 막히지 않는다. */
+internal fun Modifier.ignoreTouch(ignoring: Boolean) = if (!ignoring) this else pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+}
+
 /** 지금 열린 시트. 저장하는 중이거나 쓰던 글이 있으면([busy]) 알림을 눌러도 닫지 않는다. */
 internal class OpenSheet {
     var busy = false
@@ -215,11 +222,7 @@ internal fun OpenPickleSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (settled == asking) Modifier else Modifier.pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                        }
-                    })
+                    .ignoreTouch(settled != asking)
                     .padding(top = 14.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
