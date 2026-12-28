@@ -225,7 +225,7 @@ internal fun BubbleRow(
             ) {
                 Column {
                     SelectionContainer(Modifier.replyAction(onReply)) {
-                        AssistantReplyText(bubble.text, arriving = bubble.live != null)
+                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true)
                     }
                     if (bubble.attachments.isNotEmpty()) {
                         MessageFiles(

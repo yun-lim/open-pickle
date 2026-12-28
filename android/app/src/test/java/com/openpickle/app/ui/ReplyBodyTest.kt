@@ -83,6 +83,10 @@ class ReplyBodyTest {
         }
         assertEquals(listOf("kim***@example.com"), bold("**kim***@example.com**로 보냈습니다"))
         assertEquals("a**b", shown("`a**b`"))
+        assertEquals("공식 계정은 @tteuntteun 입니다", shown("공식 계정은 **@tteuntteun** 입니다"))
+        assertEquals(listOf("@tteuntteun"), bold("공식 계정은 **@tteuntteun** 입니다"))
+        assertEquals("계정은 @a 이고 값은 3,000원", shown("계정은 **@a** 이고 값은 **3,000원**"))
+        assertEquals(listOf("@a", "3,000원"), bold("계정은 **@a** 이고 값은 **3,000원**"))
     }
 
     @Test fun `links and code inside bold text still work and stay safe`() {

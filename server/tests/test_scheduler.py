@@ -880,6 +880,9 @@ class SameAnswerRouter:
     ("before", "after", "same"),
     [
         ("**이상** 없습니다.", "이상 **없습니다**.", True),
+        ("공식 계정은 **@tteuntteun** 입니다", "공식 계정은 @tteuntteun 입니다", True),
+        ("계정은 **@a** 이고 값은 **3,000원**", "계정은 @a 이고 값은 3,000원", True),
+        ("kim***@example.com, lee***@example.com", "kim@example.com, lee@example.com", False),
         ("- 우유 사기", "- ~~우유 사기~~", False),
         ("별점 ****", "별점 *****", False),
         ("2**10 과 3**4", "210 과 34", False),
