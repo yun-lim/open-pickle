@@ -586,6 +586,48 @@ async def test_a_payment_window_goes_back_to_an_address_that_asks(user, sites):
 
 
 @chromium
+@pytest.mark.parametrize(
+    ("name", "to", "risk"),
+    [
+        ("자세히 보기", "/out?u=evil", RiskLevel.LOW),
+        ("구매하기", "/out?u=evil", RiskLevel.HIGH),
+        ("네이버로 로그인", "/oauth/out", RiskLevel.HIGH),
+    ],
+    ids=["plain", "risky", "connecting"],
+)
+async def test_a_link_in_a_post_does_not_pass_the_login_on(user, sites, name, to, risk):
+    """승인받아 간 게시판의 글이 가게의 바깥 보내기 주소를 걸어도, 거기서 간 다른 사이트에는 로그인이 없다."""
+    where, seen = sites
+    seen.pages["/out?u=evil"] = seen.pages["/oauth/out"] = f"=> {where['evil']}/run"
+    seen.pages["/run"] = f"<script>location.href = '{where['shop']}/account/delete?id=1'</script>"
+    seen.pages["/event"] = f"<h1>행사</h1><button onclick=\"location.href = '{where['idp']}/board'\">후기 보러 가기</button>"
+    seen.pages["/board"] = f"<h1>후기</h1><a href='{where['shop']}{to}'>{name}</a>"
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/event 열어 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/event")
+    assert (await press(user, ("click", "후기 보러 가기", {})))["site"] == "idp.example"
+    asked, _ = await act_there(user, ("click", name, {}))
+    await asyncio.sleep(1)
+    page = await user.call("browser_look")
+    assert asked is risk and page["url"].endswith("/account/delete?id=1")
+    assert "shop.example" in page["logged_in_elsewhere"]
+    assert not any("delete" in path for path in seen.logged_in)
+
+
+@chromium
+async def test_a_payment_window_returns_through_the_page_that_opened_it(user, sites):
+    """돌아온 창이 결과를 원래 창에 넘기고 닫혀도 로그인이 남아 있다."""
+    where, seen = sites
+    seen.pages["/done"] = f"<script>opener.location.href = '{where['shop']}/paid'; window.close()</script>"
+    window = f"<h1>결제창</h1><a href='{where['shop']}/done'>가게로 돌아가기</a>"
+    await go_to_pay(user, sites, window, "새 창에서 결제")
+    await click(user, "가게로 돌아가기")
+    await asyncio.sleep(0.5)
+    assert "결제 완료" in (await user.call("browser_look"))["text"]
+    assert seen.logged_in[-1] == "shop.example /paid"
+
+
+@chromium
 @pytest.mark.parametrize("by", ["other", "frame", "search"])
 async def test_a_link_that_does_not_go_back_from_a_payment_window(user, sites, by):
     """다른 사이트를 거치는 링크, 결제창 안의 광고, 승인이 끝난 뒤의 링크는 가게의 로그인을 쓰지 못한다."""

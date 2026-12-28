@@ -896,14 +896,16 @@ class BrowserSessions:
                 await session.signed_in(*hosts, typed=True)
             window, sources = session.window, (session.site, _host(element.frame.url))
             approved = needs_approval(self.assess(arguments), self._auto_approve)
-            # 결제창 안의 광고 프레임에 있는 링크는 결제창의 링크로 치지 않는다.
-            goes_on = (
-                is_link
-                and window.same_site(*sources)
-                and window.goes_on(session.page, _host(element.href))
+            to = _host(element.href)
+            # 결제창에서 QR코드 같은 링크를 열어도 앞의 승인은 이어진다.
+            goes_on = is_link and window.crossed(session.site) and all(
+                window.same_site(host, to) for host in sources
             )
-            if goes_on:
-                sources = (_host(element.href),)
+            # 결제를 시작한 가게로 돌아가는 링크는 가게 안의 링크처럼 연다. 로그인은 이어지지만 승인은 거기서 끝난다.
+            # 남이 쓴 글의 링크일 수도 있어, 승인까지 이으면 가게의 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을 넘긴다.
+            back = is_link and window.same_site(*sources) and window.goes_back(session.page, to)
+            if back:
+                sources = (to,)
             if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
                 window.press(session.page, *(_host(frame.url) for frame in frames))
@@ -927,10 +929,10 @@ class BrowserSessions:
                 url = urldefrag(element.href).url
                 connecting = _is_connecting_link(element, window)
                 risky = connecting or _is_risky_link(element, window)
-                goes_on = goes_on or (approved and not connecting)
+                goes_on = goes_on or (approved and not (connecting or back))
                 try:
                     return await self._goto(
-                        key, session, url, *sources, approved=goes_on, connecting=connecting
+                        key, session, url, *sources, approved=goes_on, connecting=connecting and not back
                     )
                 except ToolError:
                     if not risky:

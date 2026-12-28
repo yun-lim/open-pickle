@@ -202,18 +202,15 @@ class Window:
         sites = enumerate(self.trail)
         return next((n for n, site in sites if self.same_site(site, host)), len(self.trail))
 
-    def goes_on(self, page: Any, to: str) -> bool:
-        """승인받아 건너온 page 에서 to 로 가는 링크를 열어도 앞의 승인이 이어지는지.
+    def crossed(self, host: str) -> bool:
+        """승인받아 건너온 사이트인지. 결제창에서는 승인 없는 링크를 열어도 가게로 돌아갈 수 있어야 한다."""
+        return self.approved and not any(self.same_site(site, host) for site in self.entered)
 
-        결제창에서 QR코드 같은 링크를 연 뒤에도 가게로 돌아올 수 있어야 한다. 결제를 시작한 가게로 돌아가는 링크도
-        결제창이 스스로 돌아올 때처럼 로그인을 이어 준다.
-        """
-        here = _host(page.url)
+    def goes_back(self, page: Any, to: str) -> bool:
+        """승인받아 건너온 page 에서 to 로 가는 링크가 결제를 시작한 가게로 돌아가는 것인지."""
         if not self.approved or self._target(page) in self.strangers:
             return False
-        if self.same_site(here, to):
-            return not any(self.same_site(site, here) for site in self.entered)
-        return self.carries(to) and self._step_of(to) < self._step_of(here)
+        return self.carries(to) and self._step_of(to) < self._step_of(_host(page.url))
 
     def follow(self, page: Any) -> None:
         def closed(_: Any) -> None:
