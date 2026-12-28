@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -1023,23 +1024,97 @@ class ChatScreenTest {
 
     @Test
     fun `맡긴 일을 펼쳐 둔 동안 한 일이 늘어도 멈추기가 그 자리에 있다`() {
-        server.fill(40) { "글 $it" to "g${it / 2}" }
-        server.startJob("j1", "청소기 비교", "웹 검색")
-        open()
-        waitFor("보임") { jobs().size == 1 }
-        press(jobs().single())
-        fun stop() = nodes().single { "청소기 비교 멈추기" in it.words() }.boundsInRoot
-        waitFor("펼침") { "청소기 비교 멈추기" in shown() }
-        frames(40)
-        val place = stop()
+        openJob("웹 검색")
+        val place = stopAt()
         for (step in listOf("찾기", "웹페이지 읽기 · example.com", "웹 검색", "상영 시간표 읽기", "찾기")) {
             server.step("j1", step)
             waitFor(step) { "맡긴 일 청소기 비교, 지금 $step" in shown() }
             frames(40)
-            assertTrue("$step: $place ${stop()}", (stop().topLeft - place.topLeft).getDistance() <= 2f)
+            assertTrue("$step: $place ${stopAt()}", (stopAt().topLeft - place.topLeft).getDistance() <= 2f)
         }
         press("청소기 비교 멈추기")
         waitFor("멈춤") { "맡기신 일을 멈췄습니다: 청소기 비교" in shown() }
+    }
+
+    /** 맡긴 일 하나가 맨 아래에 펼쳐져 있다. [steps] 의 마지막이 지금 하는 일이다. */
+    private fun openJob(vararg steps: String) {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.startJob("j1", "청소기 비교", *steps)
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        press(jobs().single())
+        waitFor("펼침") { "청소기 비교 멈추기" in shown() }
+        frames(40)
+    }
+
+    private fun stopAt() = nodes().single { "청소기 비교 멈추기" in it.words() }.boundsInWindow
+
+    private fun middle(text: String) = nodes().last { text in it.words() }.boundsInWindow.center
+
+    /** 새 답 여럿이 잇달아 와도 맨 아래를 보인다. */
+    private fun assertFollows() {
+        repeat(12) { server.answer("r$it", "새 답 $it") }
+        waitFor("새 답") { "새 답 11" in shown() }
+        frames(40)
+        assertTrue("맨 아래를 따라간다: ${shown()}", tops("새 답 11").isNotEmpty())
+    }
+
+    @Test
+    fun `한 일 위에서 끌어 옛 글을 보는 동안 한 일이 늘어도 맨 아래로 끌려가지 않는다`() {
+        openJob("웹 검색", "찾기", "웹페이지 읽기")
+        val bottom = stopAt().top
+        fun assertStays(step: String) {
+            val place = stopAt().top
+            assertTrue("끌어 내린 만큼 내려가 있다: $bottom $place", place > bottom + 100)
+            server.step("j1", step)
+            waitFor(step) { "맡긴 일 청소기 비교, 지금 $step" in shown() }
+            frames(40)
+            assertEquals(step, place, stopAt().top, 2f)
+        }
+        drag(300f, from = middle("찾기")) { assertStays("표 만들기") }
+        assertStays("지도 보기")
+        drag(-600f)
+        assertEquals("맨 아래로 돌아옴", bottom, stopAt().top, 2f)
+        assertFollows()
+    }
+
+    @Test
+    fun `한 일의 오른쪽을 밀어도 넘친 일이 나오고 채팅은 그대로다`() {
+        openJob("첫 일", "둘째 일", "셋째 일", "넷째 일", "다섯째 일", "여섯째 일", "일곱째 일", "여덟째 일", "아홉째 일")
+        val place = stopAt()
+        assertEquals("넘친 일", emptyList<Float>(), tops("첫 일"))
+        drag(110f, from = Offset(place.center.x, middle("여덟째 일").y))
+        assertTrue("넘친 일이 나온다: ${shown()}", tops("첫 일").isNotEmpty())
+        assertEquals("채팅은 그대로다", place.top, stopAt().top, 2f)
+        assertFollows()
+    }
+
+    @Test
+    fun `한 일에 손가락을 댄 채 일이 끝나도 그 뒤의 답을 따라간다`() {
+        openJob("첫 일", "둘째 일", "셋째 일", "넷째 일", "다섯째 일", "여섯째 일", "일곱째 일", "여덟째 일", "아홉째 일")
+        drag(60f, from = middle("여덟째 일")) {
+            server.answer("j1", "맡기신 일을 마쳤습니다: 청소기 비교")
+            waitFor("끝남") { jobs().isEmpty() && "맡기신 일을 마쳤습니다: 청소기 비교" in shown() }
+        }
+        assertFollows()
+    }
+
+    @Test
+    fun `답이 나오는 동안 표를 옆으로 밀어도 맨 아래를 따라간다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.ask("t9", "표로 써 줘", "running")
+        open()
+        server.write("t9", "| 이름 | 값 |\\n| --- | --- |\\n| 무게 | 2kg |\\n\\n")
+        waitFor("표") { "무게" in shown() }
+        frames(40)
+        drag(0f, from = middle("무게"), aside = -300f) {
+            repeat(12) { server.write("t9", "문단 $it\\n\\n") }
+            frames(60)
+        }
+        server.write("t9", "마지막 문단")
+        waitFor("마지막 문단") { "마지막 문단" in shown() }
+        frames(40)
+        assertTrue("맨 아래를 따라간다: ${shown()}", tops("마지막 문단").isNotEmpty())
     }
 
     private fun assertCard(name: String) {
@@ -1106,21 +1181,23 @@ class ChatScreenTest {
         assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answerInView())
     }
 
-    /** 손가락으로 목록을 [distance] 만큼 끌어 내린다. */
-    private fun drag(distance: Float) {
+    /** 손가락으로 [from](없으면 목록의 가운데)에서 [distance] 만큼 끌어 내리고 [aside] 만큼 옆으로 민다. 떼기 전에 [held] 를 한다. */
+    private fun drag(distance: Float, from: Offset? = null, aside: Float = 0f, held: () -> Unit = {}) {
         val view = activity.get().window.decorView
+        val (x, y) = from ?: Offset(view.width / 2f, view.height / 3f)
         val start = SystemClock.uptimeMillis()
-        fun touch(action: Int, moved: Float) = MotionEvent
-            .obtain(start, SystemClock.uptimeMillis(), action, view.width / 2f, view.height / 3f + moved, 0)
+        fun touch(action: Int, part: Float) = MotionEvent
+            .obtain(start, SystemClock.uptimeMillis(), action, x + aside * part, y + distance * part, 0)
             .let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
         touch(MotionEvent.ACTION_DOWN, 0f)
         repeat(10) {
             frames(1)
-            touch(MotionEvent.ACTION_MOVE, distance * (it + 1) / 10)
+            touch(MotionEvent.ACTION_MOVE, (it + 1) / 10f)
         }
         // 떼기 전에 멈춰 있어 놓은 뒤에 더 흐르지 않는다.
         frames(20)
-        touch(MotionEvent.ACTION_UP, distance)
+        held()
+        touch(MotionEvent.ACTION_UP, 1f)
         frames(30)
     }
 

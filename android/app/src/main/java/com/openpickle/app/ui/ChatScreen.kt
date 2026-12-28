@@ -35,6 +35,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -209,6 +213,19 @@ internal fun ChatScreen(
                 answerWhenSent = null
             } else if (listState.layoutInfo.totalItemsCount > 0) {
                 followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+            }
+        }
+    }
+    // 말풍선 안의 밀리는 목록(지금까지 한 일)에서 시작한 끌기는, 남은 만큼 채팅을 옮기지만 isScrollInProgress 를 바꾸지 않는다.
+    val dragged = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // 표를 옆으로 미는 것은 채팅을 옮긴 것이 아니다.
+                if (consumed.y + available.y != 0f && !listState.isScrollInProgress) {
+                    answerWhenSent = null
+                    followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+                }
+                return Offset.Zero
             }
         }
     }
@@ -1077,7 +1094,8 @@ internal fun ChatScreen(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .nestedScroll(dragged),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
             if (olderCursor != null) {
