@@ -1,0 +1,31 @@
+name: phone repeat scratch
+on:
+  push:
+    branches: [capy/phone-contacts-scratch]
+permissions:
+  contents: read
+jobs:
+  all:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [new1, new2, new3, old1, old2, old3]
+    name: ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          cmdline-tools-version: '11076708'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - if: startsWith(matrix.side, 'old')
+        run: cp ../rv/PhoneLookupsTest.old.kt app/src/test/java/com/openpickle/app/data/PhoneLookupsTest.kt
+      - run: sed -i 's/^        unitTests.all { test ->$/&\n            test.testLogging { showStackTraces = true; showCauses = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }/' app/build.gradle.kts
+      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest
