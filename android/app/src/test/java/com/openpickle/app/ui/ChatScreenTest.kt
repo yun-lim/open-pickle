@@ -1189,6 +1189,13 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `껐다 켤 때 옛 글을 스치지 않고 바로 카드를 보인다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+        assertFalse("맨 위가 한 번이라도 보였으면 앞의 글을 더 불러온다", server.olderAsked)
+    }
+
+    @Test
     fun `껐다 켤 때 글이 승인 카드보다 바로 먼저 와도 카드가 보인다`() {
         openWaiting(first = "지난 글 11")
         assertCard("메일")
@@ -1321,10 +1328,10 @@ class ChatScreenTest {
         open()
         waitFor("알림 처리") { openTask == null }
         frames(60)
-        repeat(12) { server.answer("n$it", "새 소식 $it") }
-        waitFor("새 소식") { "새 소식 11" in shown() }
+        repeat(40) { server.answer("n$it", "새 소식 $it") }
+        waitFor("새 소식") { server.log.count { it == "task.updated" } >= 40 }
         frames(60)
-        assertTrue(shown().toString(), tops("새 소식 11").isNotEmpty())
+        assertTrue(shown().toString(), tops("새 소식 39").isNotEmpty())
     }
 
     @Test
