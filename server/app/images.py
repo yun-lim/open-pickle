@@ -127,7 +127,7 @@ class ImageMaker:
                         f"'{title}' 그림",
                         lambda job: self._work(job, drawing_id, key, title, lettering),
                         doing="그리는 중" if is_on else "그림 서버를 켜는 중",
-                        if_canceled="그림 서버를 켠 비용은 취소해도 든다고 짧게 함께 알리세요.",
+                        still_costs="그림 서버를 켠 비용",
                     )
                 except BaseException:
                     await self._discard(key)

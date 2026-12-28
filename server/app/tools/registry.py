@@ -117,7 +117,7 @@ class ToolOutcome:
     denied: bool = False
     # 그중 카드를 남겨 둔 것. 나중에 승인하면 이 답과 따로 한다.
     waiting: bool = False
-    # 그중 앞서 남긴 카드가 있어 카드도 띄우지 않은 것. 띄웠으면 카드에 적었을 글이다.
+    # 그중 카드도 띄우지 않은 것. 띄웠으면 카드에 적었을 글과 띄우지 않은 까닭이다.
     unasked: str = ""
     # 읽기만 한 것이 아니라 무언가를 바꾸거나 만들었다. ok 가 아니면 하다가 멈춰 바꿨는지 알 수 없다.
     changed: bool = False
