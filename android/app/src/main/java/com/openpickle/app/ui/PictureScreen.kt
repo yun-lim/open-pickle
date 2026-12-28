@@ -53,7 +53,15 @@ private const val CLOSER = 2.5f
 
 /** 대화에서 누른 사진을 크게 보는 화면. 채팅 위를 모두 덮는다. */
 @Composable
-internal fun PictureScreen(file: FileDto, files: AttachmentFiles, onClose: () -> Unit) {
+internal fun PictureScreen(
+    file: FileDto,
+    files: AttachmentFiles,
+    approvalWaiting: Boolean,
+    handoverWaiting: Boolean,
+    loginWaiting: Boolean,
+    onApproval: () -> Unit,
+    onClose: () -> Unit,
+) {
     BackHandler(onBack = onClose)
     val focus = LocalFocusManager.current
     LaunchedEffect(focus) { focus.clearFocus() }
@@ -75,6 +83,9 @@ internal fun PictureScreen(file: FileDto, files: AttachmentFiles, onClose: () ->
                     IconAction(R.drawable.ic_download, "사진첩에 저장", rememberSaver(file, files) { message = it })
                 }
                 IconAction(R.drawable.ic_share, "다른 앱으로 보내기", { opener.start(send = true) })
+            }
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                WaitingRows(approvalWaiting, handoverWaiting, loginWaiting, onApproval, onClose)
             }
             Box(
                 Modifier.weight(1f).fillMaxWidth().background(LocalOpenPickleColors.current.surfaceSubtle),

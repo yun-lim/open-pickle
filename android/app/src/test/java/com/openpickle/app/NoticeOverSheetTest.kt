@@ -1,5 +1,7 @@
 package com.openpickle.app
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.os.Looper
 import android.view.View
@@ -15,12 +17,16 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
+import com.openpickle.app.data.Notice
+import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationSettingsStore
+import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -133,6 +139,34 @@ class NoticeOverSheetTest {
             tapNotice(extra)
             assertEquals(extra, emptyList<String>(), sheets())
         }
+    }
+
+    @Test
+    fun `앱을 열어도 설정 창이 채팅을 덮고 있으면 채팅이 보이지 않는 것으로 본다`() {
+        assertTrue(NotificationService.chatVisible)
+        openSettings()
+        assertFalse(NotificationService.chatVisible)
+        press("닫기")
+        assertTrue(NotificationService.chatVisible)
+        activity.pause().stop()
+        assertFalse(NotificationService.chatVisible)
+        activity.restart().resume()
+        assertTrue(NotificationService.chatVisible)
+    }
+
+    @Test
+    fun `채팅이 가려진 동안 온 알림은 앱을 나갔다 와도 남고, 채팅이 보이면 치운다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        openSettings()
+        PhoneNotifications(app).show(Notice("n1", NoticeKind.Handover, "직접 확인", "example.com", handoverId = "h1"))
+        assertEquals(listOf("h1"), posted())
+        activity.pause().stop().restart().resume()
+        frames(5)
+        assertEquals(listOf("h1"), posted())
+        press("닫기")
+        assertEquals(emptyList<String>(), posted())
     }
 
     @Test

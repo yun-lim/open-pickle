@@ -128,6 +128,7 @@ internal fun ChatScreen(
     onHandoverOpened: () -> Unit = {},
     openLogin: String? = null,
     onLoginOpened: () -> Unit = {},
+    onCovered: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -1190,9 +1191,24 @@ internal fun ChatScreen(
             onClose = { finding = false },
         )
     }
-    viewing?.let { file -> PictureScreen(file, files) { viewing = null } }
+    viewing?.let { file ->
+        PictureScreen(
+            file, files,
+            approvalWaiting = pendingApprovals.isNotEmpty(),
+            handoverWaiting = handovers.waiting.isNotEmpty(),
+            loginWaiting = logins.waiting.isNotEmpty(),
+            onApproval = {
+                viewing = null
+                pendingApprovals.keys.firstOrNull()?.let(::showCard)
+            },
+            onClose = { viewing = null },
+        )
+    }
     HandoverScreen(handovers)
     LoginSheet(logins)
+    // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
+    val covered = viewing != null || handovers.opened != null || logins.opened != null
+    LaunchedEffect(covered) { onCovered(covered) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
         if (handovers.opened != null || logins.opened != null) voiceInput.leave()
