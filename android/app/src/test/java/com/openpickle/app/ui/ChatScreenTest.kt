@@ -2,6 +2,8 @@ package com.openpickle.app.ui
 
 import android.content.ComponentName
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -455,11 +457,32 @@ class ChatScreenTest {
     private val found = (listOf("표를 찾았습니다.") + (1..60).map { "표 $it" }).joinToString("\\n\\n")
 
     /** 찾은 답이 첫 줄부터 보이는지. 카드로 옮겨 갔으면 답의 앞부분이 화면 위로 밀려나 있다. */
+    private fun answerInView() = nodes()
+        .filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
+        .any { it.positionInRoot.y >= it.boundsInRoot.top - 1 }
+
     private fun assertAnswer() {
         waitFor("알림 처리") { openTask == null }
         frames(60)
-        val answer = nodes().filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
-        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
+        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answerInView())
+    }
+
+    /** 손가락으로 목록을 [distance] 만큼 끌어 내린다. */
+    private fun drag(distance: Float) {
+        val view = activity.get().window.decorView
+        val start = SystemClock.uptimeMillis()
+        fun touch(action: Int, moved: Float) = MotionEvent
+            .obtain(start, SystemClock.uptimeMillis(), action, view.width / 2f, view.height / 3f + moved, 0)
+            .let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
+        touch(MotionEvent.ACTION_DOWN, 0f)
+        repeat(10) {
+            frames(1)
+            touch(MotionEvent.ACTION_MOVE, distance * (it + 1) / 10)
+        }
+        // 떼기 전에 멈춰 있어 놓은 뒤에 더 흐르지 않는다.
+        frames(20)
+        touch(MotionEvent.ACTION_UP, distance)
+        frames(30)
     }
 
     /**
@@ -534,6 +557,38 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `승인 목록이 늦으면 답으로 먼저 가고, 그사이 손으로 옮긴 자리는 목록이 와도 그대로 둔다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() }
+        drag(400f)
+        // 연결되면 위의 연결 상태 줄이 사라져 목록 전체가 올라가므로, 목록 안의 자리를 견준다.
+        fun place() = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
+            .let { list -> tops("글 7").map { it - list } }
+        val held = place()
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertEquals(held, place())
+    }
+
+    @Test
+    fun `승인 목록을 읽지 못해도 답 알림을 누르면 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.refuseApprovals = true
+        openTask = "t9"
+        open(wait = false)
+        assertAnswer()
+        assertTrue(shown().toString(), shown().any { "승인 목록 확인 실패" in it })
+    }
+
+    @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
         open()
@@ -567,6 +622,7 @@ private class ChatServer {
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
     private val refusals = AtomicInteger()
+    @Volatile var refuseApprovals = false
     @Volatile var olderAsked = false
         private set
     @Volatile var connections = 0
@@ -712,7 +768,7 @@ private class ChatServer {
             }
             else -> """{"items":[]}"""
         }.toByteArray()
-        val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
+        val refused = path == "/approvals" && refuseApprovals || path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
         call.getOutputStream().run {
             write("HTTP/1.1 ${if (refused) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
