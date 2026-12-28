@@ -69,6 +69,7 @@ class Hold:
         if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
         if path.endswith("/settle"): return "settle"
+        if path.startswith("/api/v1/vault/logins/") and path.endswith("/finish"): return "login"
         if path.startswith("/api/v1/rules/"): return "rule"
         if path == "/api/v1/files/video": return "video"
         if path == "/api/v1/memories" and scope["method"] == "POST": return "memory"
@@ -82,7 +83,8 @@ class Hold:
         async def wait():
             if name == "schedules" and os.path.exists(DELAY): await asyncio.sleep(int(open(DELAY).read() or 0) / 1000)
             while os.path.exists(HOLD + name): await asyncio.sleep(.1)
-        if name == "ws": await wait(); return await self.inner(scope, receive, send)
+        # login 은 서버가 받기 전에 붙든다. 앱이 아직 답을 받지 못한 때를 본다.
+        if name in ("ws", "login"): await wait(); return await self.inner(scope, receive, send)
 
         async def late(message):
             if message["type"] == "http.response.start": await wait()
@@ -91,6 +93,16 @@ class Hold:
 
 
 app.add_middleware(Hold)
+
+
+def slow_handover():
+    """hold-handover 가 있는 동안 화면을 넘기지 않는다. 직접 로그인을 고른 뒤 화면이 오기 전의 틈을 늘린다."""
+    handovers = app.state.runtime.handovers; real = handovers.hand_over
+    async def hand_over(*a, **k):
+        while os.path.exists(HOLD + "handover"): await asyncio.sleep(.1)
+        return await real(*a, **k)
+    handovers.hand_over = hand_over
+if getattr(app.state.runtime, "handovers", None) is not None: slow_handover()
 
 
 if os.environ.get("EMU_SHOP"): import shop  # noqa: E402,F401

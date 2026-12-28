@@ -26,6 +26,7 @@ case "$GROUP" in
   stopping) PARTS="stopping jobs midway" ;;
   papers) PARTS="papers" ;;
   closing|race) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
+  turn) PARTS="turned"; export APP_URL=https://localhost:8443 ;;
   logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   behind|unsure|improve|webfiles|resend|steady|clip|rules) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
