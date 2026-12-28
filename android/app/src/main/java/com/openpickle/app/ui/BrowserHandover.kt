@@ -107,7 +107,7 @@ internal fun HandoverCards(handovers: BrowserHandovers) {
     val handover = handovers.waiting.firstOrNull() ?: return
     HandoverCard(
         handover = handover,
-        remaining = remainingTime(handover),
+        remaining = remainingTime(handover.expiresAt),
         others = handovers.waiting.size - 1,
         canceling = canceling == handover.id || handovers.sessions.finishing(handover.id),
         onOpen = { handovers.open(handover.id) },
@@ -153,6 +153,7 @@ internal fun HandoverCard(
         }
         Text(handover.site, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
         Text(handover.reason, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium)
+        HandoverNote(handover, Modifier.padding(top = 4.dp))
         if (others > 0) {
             Text(
                 "이 밖에 ${others}건이 더 기다리고 있습니다.",
@@ -168,8 +169,20 @@ internal fun HandoverCard(
     }
 }
 
+/** 이 화면에서 막히는 길과 다른 길. 로그인을 해 보기 전에 알 수 있게 카드와 화면에 모두 보인다. */
 @Composable
-private fun RemainingTime(remaining: String?) = Text(
+private fun HandoverNote(handover: Handover, modifier: Modifier = Modifier) {
+    if (handover.note.isEmpty()) return
+    Text(
+        handover.note,
+        modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
+        color = LocalOpenPickleColors.current.warning,
+    )
+}
+
+@Composable
+internal fun RemainingTime(remaining: String?) = Text(
     if (remaining == null) "시간 지남" else "$remaining 남음",
     style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp).tabular(),
     color = if (remaining == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -177,14 +190,14 @@ private fun RemainingTime(remaining: String?) = Text(
 
 /** 1초마다 다시 센다. 시간이 지났으면 null 이다. */
 @Composable
-private fun remainingTime(handover: Handover): String? {
+internal fun remainingTime(expiresAt: String): String? {
     val now by produceState(Instant.now()) {
         while (true) {
             delay(1_000)
             value = Instant.now()
         }
     }
-    return approvalExpiry(handover.expiresAt, now)?.remaining
+    return approvalExpiry(expiresAt, now)?.remaining
 }
 
 /** 사용자가 연 브라우저 화면. 채팅 위를 모두 덮고, 연 것이 없으면 아무것도 그리지 않는다. */
@@ -212,6 +225,8 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
                 ScreenHeader(handover, site, session, onClose = { handovers.close() })
+                // 글을 쓰는 동안에는 화면을 볼 자리를 먼저 남긴다.
+                if (!typing) HandoverNote(handover, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Box(
                     Modifier.weight(1f).fillMaxWidth().background(LocalOpenPickleColors.current.surfaceSubtle),
@@ -262,7 +277,7 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
                     color = if (trouble == null) MaterialTheme.colorScheme.onSurfaceVariant
                     else LocalOpenPickleColors.current.warning,
                 )
-                RemainingTime(remainingTime(handover))
+                RemainingTime(remainingTime(handover.expiresAt))
             }
         }
     }

@@ -56,6 +56,9 @@ class MainActivity : ComponentActivity() {
     /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
     private var openedHandover by mutableStateOf<String?>(null)
 
+    /** 알림을 눌러 열려는 로그인 카드. 채팅 화면이 열면 비운다. */
+    private var openedLogin by mutableStateOf<String?>(null)
+
     /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
     private var openedApproval by mutableStateOf<String?>(null)
 
@@ -87,8 +90,9 @@ class MainActivity : ComponentActivity() {
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
         openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
+        openedLogin = intent.getStringExtra(PhoneNotifications.EXTRA_LOGIN_ID)
         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
-        if (openedTask != null || openedHandover != null || openedApproval != null) noticesOpened++
+        if (listOf(openedTask, openedHandover, openedApproval, openedLogin).any { it != null }) noticesOpened++
     }
 
     override fun onStart() {
@@ -198,6 +202,8 @@ class MainActivity : ComponentActivity() {
                             onApprovalOpened = { openedApproval = null },
                             openHandover = openedHandover,
                             onHandoverOpened = { openedHandover = null },
+                            openLogin = openedLogin,
+                            onLoginOpened = { openedLogin = null },
                         )
                     }
 

@@ -146,6 +146,9 @@ class RuntimeApiClient(
         /** 그림의 보이는 크기(픽셀). 옛 서버와 옛 파일에는 없다. */
         val width: Int? = null,
         val height: Int? = null,
+        /** 붙인 영상의 길이와 서버에 있는 장면들의 시각. 만든 영상에는 없다. */
+        @SerialName("duration_ms") val durationMs: Int? = null,
+        @SerialName("scenes_ms") val scenesMs: List<Int> = emptyList(),
     )
 
     @Serializable
@@ -252,7 +255,21 @@ class RuntimeApiClient(
         val arguments: Map<String, JsonElement> = emptyMap(),
         val status: String,
         @SerialName("expires_at") val expiresAt: String,
+        val card: ApprovalCardDto? = null,
     )
+
+    /** 사람이 읽게 적은 카드. 옛 서버의 카드이거나 서버가 만들지 못했으면 없다. */
+    @Serializable
+    data class ApprovalCardDto(
+        val title: String,
+        val effects: List<String> = emptyList(),
+        val lines: List<ApprovalLineDto> = emptyList(),
+        val details: List<ApprovalLineDto> = emptyList(),
+    )
+
+    /** [label]이 비었으면 [text]만으로 읽히는 문장이다. [long]이면 접어도 되는 긴 글이다. */
+    @Serializable
+    data class ApprovalLineDto(val label: String, val text: String, val long: Boolean = false)
 
     @Serializable
     data class ApprovalList(
@@ -427,9 +444,24 @@ class RuntimeApiClient(
         return json.decodeFromString(execute(authed("/api/v1/files").post(form).build(), fileClient))
     }
 
-    /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
-    suspend fun downloadFile(id: String, target: File) =
-        receive(httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build(), target)
+    /** 영상 대신 거기서 뽑은 장면(시각과 JPEG)들을 올린다. */
+    suspend fun uploadScenes(name: String, durationMs: Int, scenes: List<Pair<Int, ByteArray>>): FileDto {
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("name", name)
+            .addFormDataPart("duration_ms", "$durationMs")
+        scenes.forEachIndexed { number, (at, jpeg) ->
+            form.addFormDataPart("scenes_ms", "$at")
+            form.addFormDataPart("scenes", "$number.jpg", jpeg.toRequestBody("image/jpeg".toMediaTypeOrNull()))
+        }
+        return json.decodeFromString(execute(authed("/api/v1/files/video").post(form.build()).build(), fileClient))
+    }
+
+    /** 파일이나 붙인 영상의 장면 하나를 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
+    suspend fun downloadFile(id: String, target: File, scene: Int? = null) {
+        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id)
+        if (scene != null) url.addPathSegment("scenes").addPathSegment("$scene")
+        receive(url.build(), target)
+    }
 
     private suspend fun receive(url: HttpUrl, target: File) {
         val partial = File(target.path + ".part")
@@ -574,6 +606,8 @@ class RuntimeApiClient(
         val request = try {
             Request.Builder().url(wsUrl("/ws/chat"))
                 .header("Authorization", "Bearer $apiToken")
+                // 이 앱이 그릴 수 있는 카드. 서버는 알리지 않은 앱에 그 카드를 띄우지 않는다.
+                .header("X-App-Cards", "login")
                 .build()
         } catch (_: IllegalArgumentException) {
             close(ChatReconnectStopped())

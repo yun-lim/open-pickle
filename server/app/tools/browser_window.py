@@ -459,11 +459,15 @@ class Window:
             by_script = _blank(page) and page is not self.opened_in
             target = (await self.watch(page))[1] if by_script else {}
             return [target] if target.get("openerId") else []
-        known = [await watched for page, watched in self.watching.items() if not page.is_closed()]
+        known: dict[Any, tuple[Any, dict[str, Any]]] = {}
+        # 기다리는 사이 열린 창도 센다. 빠뜨리면 모르는 창으로 보아 함께 끊는다.
+        while more := {p: watched for p, watched in self.watching.items() if p not in known and not p.is_closed()}:
+            for opened, watched in more.items():
+                known[opened] = await watched
         if not known:
             return []
-        cdp, here = known[0]
-        ids = {target["targetId"] for _, target in known}
+        cdp, here = next(iter(known.values()))
+        ids = {target["targetId"] for _, target in known.values()}
         return [
             target
             for target in (await cdp.send("Target.getTargets"))["targetInfos"]
