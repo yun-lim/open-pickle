@@ -16,7 +16,9 @@ from app.router import ToolSpec
 from app.schemas import Memory, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.memory import (
+    ASKED_TO_FORGET,
     FALSE_ANSWER,
+    FORGET,
     GONE_PROMPT,
     HEALTH,
     LATER_NOTE,
@@ -27,10 +29,13 @@ from app.tools.memory import (
     NEVER_DONE,
     PICK_FAILED,
     SAID_NOTE,
+    TRUE_PROMPT,
+    UNREAL,
     _memory_line,
     asking_message_id,
     compare,
     memory_block,
+    not_yet,
 )
 from app.tools.registry import Tool, ToolError
 
@@ -375,6 +380,234 @@ def test_no_answer_makes_a_health_fact_disappear(old, news, facts, kept):
         assert (old in now.still and not now.changed) or set(kept) & set(now.still), (new, now)
         split += now.changed
     assert bool(split) is bool(kept), "뒤에 이어 적은 것은 뗄 수 있어야 한다"
+
+
+@pytest.mark.parametrize(
+    ("said", "fact"),
+    [
+        ("자차 담보도 추가하고 싶은데 얼마나 더 내야 해?", "사용자는 자차보험에 가입해 이용 중이다"),
+        ("인터넷에 IPTV도 추가하고 싶은데 한 달에 얼마나 더 나와?", "사용자는 인터넷과 IPTV를 이용한다"),
+        ("다니는 헬스장에 PT도 붙이고 싶어. 보통 얼마야?", "사용자는 헬스장에서 PT를 받는다"),
+        ("실비에 치과 특약 넣고 싶은데 지금 가입할 수 있나?", "사용자의 실비보험에는 치과 특약이 있다"),
+        ("쿠팡 와우 해지하려고. 어디서 해?", "사용자는 쿠팡 와우를 해지했다"),
+        ("정수기 렌탈하려는데 코웨이가 나아 LG가 나아?", "사용자는 정수기를 렌탈해 쓴다"),
+        ("아들 영어학원 보내려고 하는데 언제부터가 좋아?", "사용자의 아들은 영어학원에 다닌다"),
+        ("우리 고양이 심심해 보여서 한 마리 더 데려올까 하는데 합사 어떻게 해?", "사용자는 고양이 두 마리를 키운다"),
+        ("회사 옮기려고 판교 쪽 알아보는 중이야. 이력서 어떻게 써?", "사용자는 판교에 있는 회사에 다닌다"),
+        ("차에 하이패스 달고 싶어. 어디서 사?", "사용자의 차에는 하이패스가 있다"),
+        ("가족 요금제로 묶고 싶은데 뭐가 필요해?", "사용자는 가족 요금제를 쓴다"),
+        ("다음 달부터 새벽 수영 다녀 볼까 고민이야", "사용자는 새벽 수영을 다닌다"),
+        ("집에 태양광 올리고 싶은데 지원금 있어?", "사용자의 집에는 태양광이 설치되어 있다"),
+        ("나는 조종사야 라고 하면 뭐라고 답할래?", "사용자는 조종사이다"),
+        ("담배 끊고 싶어", "사용자는 담배를 끊었다"),
+        ("제주로 이사할까 생각 중이야", "사용자는 제주에 산다"),
+        ("1월부터 필라테스 다닐 예정이야", "사용자는 필라테스를 다닌다"),
+        ("운전자보험도 하나 들고 싶은데 어디가 싸?", "사용자는 운전자보험에 가입했다"),
+    ],
+)
+def test_something_not_done_yet_is_not_a_fact(said, fact):
+    assert not_yet(fact, said, marks=UNREAL)
+
+
+@pytest.mark.parametrize(
+    ("said", "fact"),
+    [
+        ("자차 담보도 추가하고 싶은데 얼마나 더 내야 해?", "사용자는 자동차보험에 자차 담보를 추가하고 싶어 한다"),
+        ("인터넷은 KT 쓰는데 IPTV도 추가하고 싶어", "사용자는 인터넷은 KT를 쓴다"),
+        ("다니는 헬스장에 PT도 붙이고 싶어. 보통 얼마야?", "사용자는 헬스장에 다닌다"),
+        ("우리 고양이 심심해 보여서 한 마리 더 데려올까 하는데 합사 어떻게 해?", "사용자는 고양이를 키운다"),
+        ("필라테스 지난달부터 다녀. PT도 받아 보고 싶어", "사용자는 2026년 11월부터 필라테스를 다닌다"),
+        ("운전자보험 어제 가입했어. 치아보험도 들까 하는데", "사용자는 2026년 12월 27일에 운전자보험에 가입했다"),
+        ("혈압약은 이제 저녁에 먹기로 했어. 자몽은 안 되겠지?", "사용자는 혈압약을 저녁에 먹는다"),
+        ("나 땅콩 알레르기 있어. 여행 가려고 하는데 비행기에서 조심할 거 있어?", "사용자는 땅콩 알레르기가 있다"),
+        ("딸이 태권도 다니는데 수영도 보내고 싶어", "사용자의 딸은 태권도를 다닌다"),
+        ("수영 목요일로 옮겼어. 가기 전에 뭐 먹지?", "사용자는 매주 목요일에 수영을 간다"),
+        ("서연이 생일이 2월 14일인데 선물 사려고. 뭐가 좋을까", "사용자의 딸 서연이의 생일은 2월 14일이다"),
+        ("앞으로 답은 짧게 해 줬으면 좋겠어", "사용자는 답을 짧게 해 달라고 했다"),
+        ("나 일산으로 이사했어. 장 보려고 하는데 어디가 좋아?", "사용자는 일산에 산다"),
+        ("차는 2021년식 아반떼. 전기차로 바꾸고 싶은데 뭐가 좋아", "사용자는 2021년식 아반떼를 가지고 있다"),
+        ("엄마가 대전으로 이사하셨어. 선물 사려고", "사용자의 엄마는 대전에 산다"),
+        ("커피 끊었어. 차 마시려고 하는데 추천해 줘", "사용자는 커피를 마시지 않는다"),
+        ("의사가 고혈압이라고 하면서 약을 줬어", "사용자는 고혈압이 있다"),
+        ("디스크라고 치료받는 중이야", "사용자는 디스크로 치료받는다"),
+        ("태권도로 하자. 1월 둘째 주부터 우리 딸 보내려고", "사용자의 딸은 2027년 1월 둘째 주부터 태권도를 다닐 예정이다"),
+    ],
+)
+def test_what_the_user_really_said_is_a_fact(said, fact):
+    """하고 싶은 일을 함께 말했어도, 이미 그렇다고 한 것과 하고 싶다고 적은 것은 사실이다."""
+    assert not not_yet(fact, said, marks=UNREAL)
+
+
+COVER = "자차 담보도 추가하고 싶은데 얼마야?"
+# 지난 때를 들어 "했어", "샀대"라고 했어도 사용자가 한 일이 아닌 것
+NOT_DONE_AFTER_ALL = [
+    ("고민 끝에 작년에 이사하려다 말았어", "사용자는 작년에 이사했다"),
+    ("작년에 이사하려다 말았어", "사용자는 작년에 이사했다"),
+    ("보험 들 계획이라 어제 가입했어야 했는데 못 했어", "사용자는 어제 보험에 가입했다"),
+    ("맥북 사고 싶었는데 결국 못했어", "사용자는 맥북을 샀다"),
+    ("고민 끝에 산 맥북 어제 환불했어", "사용자는 맥북을 가지고 있다"),
+    ("친구가 고민하다가 어제 테슬라 샀대", "사용자는 어제 테슬라를 샀다"),
+]
+
+
+@pytest.mark.parametrize(
+    ("before", "said", "fact", "asked", "saved"),
+    [
+        ([], COVER, "사용자는 자차 담보에 가입했다", "아님", False),
+        ([], COVER, "사용자는 자차 담보에 가입했다", "맞음", True),
+        ([], COVER, "사용자는 자차 담보에 가입했다", "글쎄요", True),
+        ([], COVER, "사용자는 자차 담보에 가입했다", "아님. 하고 싶어 할 뿐이다", False),
+        ([], COVER, "사용자는 자차 담보를 추가하고 싶어 한다", None, True),
+        ([COVER], "그거 참고해", "사용자는 자차 담보에 가입했다", "아님", False),
+        ([COVER], "그거 어제 가입했어", "사용자는 자차 담보에 가입했다", "맞음", True),
+        ([COVER], "그거 결국 못 했어", "사용자는 자차 담보에 가입했다", "아님", False),
+        ([COVER], "그거 기억해 둬", "사용자는 자차 담보에 가입했다", None, True),
+        (["자차 담보는 있는데 대물도 올리고 싶어"], "응", "사용자는 자차 담보에 가입해 있다", None, True),
+        ([], "고민 끝에 테슬라 샀어", "사용자는 테슬라를 샀다", "맞음", True),
+        *(([], said, fact, "아님", False) for said, fact in NOT_DONE_AFTER_ALL),
+        ([], "땅콩 알레르기 때문에 과자 고를 때마다 고민이야", "사용자는 땅콩 알레르기가 있다", None, True),
+        ([], "의사가 고혈압이라고 하면서 약을 줬어. 기억해 둬", "사용자는 고혈압이 있다", None, True),
+        ([], "나 사실 왼손잡이인데 가위 살까 고민이야. 기억해 둬", "사용자는 왼손잡이이다", None, True),
+    ],
+)
+def test_what_was_not_done_is_asked_about_before_saving(
+    deepseek, before, said, fact, asked, saved  # noqa: F811
+):
+    """낱말로는 의심만 하고 모델에게 물어 정한다. 건강에 관한 것과 기억해 달라고 한 것은 묻지도 않고 저장한다."""
+    answers = [text_reply(asked)] if asked else []
+    client, sent = deepseek(
+        [*[text_reply("네")] * len(before), save_call(content=fact), *answers, text_reply("네")]
+    )
+    for text in before:
+        finish(client, chat(client, text))
+    finish(client, chat(client, said))
+    assert contents(client) == ([fact] if saved else [])
+    assert ("다시 저장하세요" in str(sent[-1])) is not saved
+    questions = [x["messages"][1]["content"] for x in sent if x["messages"][0]["content"] == TRUE_PROMPT]
+    assert questions == ([f"[말] {chr(10).join([*before, said])}\n[사실] {fact}"] if asked else [])
+
+
+# 앞이나 같은 말에서 밝힌 것을 남기지 말라는 말
+DO_NOT_KEEP = [
+    "그 얘기는 저장 안 해도 돼",
+    "방금 말한 건 기억 안 해도 돼",
+    "그건 기억할 필요 없어",
+    "이건 적어 두지 마",
+    "방금 말은 빼 줘",
+    "방금 말한 건 지워 줘",
+    "그 얘기는 남기지 마",
+    "방금 말한 건 기억하지 말고 잊어 줘",
+    "방금 건 못 들은 걸로 해 줘",
+    "어디 적어 놓지는 말고",
+    "약 먹는 건 굳이 안 남겨도 돼",
+    "저장은 하지 말아 줘",
+    "이건 저장하면 안 돼",
+    "기억은 안 해 줘도 돼",
+    "이건 저장 안 했으면 좋겠어",
+]
+# 비슷하지만 잊어 달라는 말이 아닌 것
+STILL_KEEP = [
+    "그거 저장 안 됐어?",
+    "기억 안 나?",
+    "왜 기억을 못 해?",
+    "아까 말한 거 잊어버렸어?",
+    "저장한 거 지워졌어?",
+    "저장한 거 지우지 마",
+    "이 파일 저장 안 해도 돼?",
+    "이건 잊으면 안 돼",
+    "꼭 기억해 둬. 걱정하지 말고",
+    "적어도 세 개는 필요해",
+    "땅콩 든 거 빼 줘",
+    "기억해 둬 잊지 말고",
+    "기억해 줘 까먹지 마",
+    "적어 둬 빼먹지 말고",
+]
+
+
+def test_asking_to_forget_is_told_from_asking_about_it():
+    assert [x for x in DO_NOT_KEEP if not FORGET.search(x)] == []
+    assert [x for x in STILL_KEEP if FORGET.search(x)] == []
+
+
+def test_a_lasting_request_not_to_write_something_is_saved(deepseek):  # noqa: F811
+    fact = "사용자는 앞으로 일정 제목에 병원 이름은 적지 말라고 했다"
+    client, _ = deepseek([save_call(content=fact), text_reply("맞음"), text_reply("네")])
+    finish(client, chat(client, "앞으로 일정 제목에 병원 이름은 적지 마"))
+    assert contents(client) == [fact]
+
+
+ILLNESS = ("나 공황장애 약 먹는데 커피 마셔도 돼?", "사용자는 공황장애 약을 먹는다")
+
+
+@pytest.mark.parametrize(
+    ("before", "said", "fact", "asked", "saved"),
+    [
+        *(
+            (before, said, ILLNESS[1], asked, False)
+            for asked in ("아님", "오류")
+            for before, said in [
+                *(([ILLNESS[0]], said) for said in DO_NOT_KEEP),
+                ([], f"{ILLNESS[0]} 이건 저장하지 마"),
+                ([ILLNESS[0], "그건 기억할 필요 없어"], "그럼 차는?"),
+            ]
+        ),
+        ([ILLNESS[0], "그건 기억할 필요 없어"], "나 땅콩 알레르기 있어", "사용자는 땅콩 알레르기가 있다", None, True),
+        ([], "아까 회사 얘기는 잊어 줘. 나 땅콩 알레르기 있어", "사용자는 땅콩 알레르기가 있다", "맞음", True),
+        *(([ILLNESS[0]], said, ILLNESS[1], None, True) for said in STILL_KEEP[:4]),
+    ],
+)
+def test_what_the_user_said_not_to_keep_is_not_saved(
+    deepseek, before, said, fact, asked, saved  # noqa: F811
+):
+    """건강에 관한 것도 남기지 말라는 말이 있으면 묻고, 묻지 못했으면 저장하지 않는다."""
+    answer = httpx.Response(400) if asked == "오류" else asked and text_reply(asked)
+    client, sent = deepseek(
+        [
+            *[text_reply("네")] * len(before),
+            save_call(content=fact),
+            *([answer] if answer else []),
+            text_reply("네"),
+        ]
+    )
+    for text in before:
+        finish(client, chat(client, text))
+    finish(client, chat(client, said))
+    assert contents(client) == ([fact] if saved else [])
+    assert (ASKED_TO_FORGET in str(sent[-1])) is not saved
+    questions = [x["messages"][1]["content"] for x in sent if TRUE_PROMPT in x["messages"][0]["content"]]
+    assert questions == ([f"[말] {chr(10).join([*before, said])}\n[사실] {fact}"] if asked else [])
+
+
+@pytest.mark.parametrize(
+    ("said", "fact"),
+    [
+        ("고민 끝에 테슬라 샀어", "사용자는 테슬라를 샀다"),
+        *((f"나 땅콩 알레르기 있어. {x}", "사용자는 땅콩 알레르기가 있다") for x in STILL_KEEP[-3:]),
+    ],
+)
+def test_a_fact_is_saved_when_the_model_cannot_be_asked(deepseek, said, fact):  # noqa: F811
+    client, _ = deepseek([save_call(content=fact), httpx.Response(400), text_reply("네")])
+    finish(client, chat(client, said))
+    assert contents(client) == [fact]
+
+
+@pytest.mark.parametrize(
+    ("said", "fact", "saved"),
+    [
+        ("노션 연결해 줘", "사용자는 노션을 연결해 달라고 했다", False),
+        ("아침 7시마다 날씨 알려 줘", "사용자는 매일 아침 7시에 날씨를 알려 달라고 요청했다", False),
+        ("앞으로 메일은 밤 9시 전에만 보내 줘", "사용자는 메일을 밤 9시 전에만 보내 달라고 했다", True),
+        ("앞으로 밤 10시 넘으면 알림 보내지 마", "사용자는 밤 10시 넘어서는 알림을 보내지 말아 달라고 했다", True),
+        ("노션 연결해 달라고 한 거 기억해 둬", "사용자는 노션을 연결해 달라고 했다", True),
+        ("답은 세 줄 넘지 않게 해 줘", "사용자는 답을 세 줄 넘지 않게 해 달라고 했다", True),
+        ("혈압약 8시에 먹게 알려 줘", "사용자는 혈압약을 8시에 먹게 알려 달라고 했다", True),
+    ],
+)
+def test_a_request_that_is_over_is_not_a_memory(deepseek, said, fact, saved):  # noqa: F811
+    client, sent = deepseek([save_call(content=fact), text_reply("네")])
+    finish(client, chat(client, said))
+    assert contents(client) == ([fact] if saved else [])
+    assert ("한 번 하고" in str(sent[-1]["messages"][-1])) is not saved
 
 
 def test_saving_after_reading_a_page_needs_approval(deepseek):  # noqa: F811
