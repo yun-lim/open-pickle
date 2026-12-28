@@ -1608,6 +1608,10 @@ class ChatScreenTest {
         server.fill(40) { "글 $it" to "g${it / 2}" }
         var grown = 0
         for (lines in 20..30) {
+            // 앱을 새로 연 것과 같게 한다.
+            activity.get().setContent { }
+            frames(3)
+            server.disconnect()
             server.answer("b$lines", (1..lines).joinToString("\\n") { "- 줄 $it" })
             server.holdApprovals()
             openTask = "b$lines"
@@ -1626,6 +1630,26 @@ class ChatScreenTest {
             }
         }
         assertTrue("상태 줄의 높이만큼만 넘친 답이 있었다", grown > 0)
+    }
+
+    @Test
+    fun `옛 글을 읽던 중 온 카드가 있어도 답 알림으로 맨 아래에 왔으면 카드가 끝난 뒤 옛 글로 되돌아가지 않는다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", "짧은 답")
+        open()
+        repeat(3) { scroll(-900f) }
+        assertEquals("옛 글을 읽는 중", 0, numbered().first().first)
+        server.ask("메일")
+        waitFor("카드") { tops("메일 하기").isNotEmpty() }
+        frames(60)
+        openTask = "t9"
+        waitFor("답으로 감") { openTask == null }
+        frames(60)
+        server.reject("메일")
+        waitFor("승인이 끝남") { "메일 하기" !in shown() }
+        frames(60)
+        assertTrue("답이 보인다: ${shown()}", tops("짧은 답").isNotEmpty())
+        assertFollows()
     }
 
     @Test
