@@ -860,6 +860,7 @@ async def _run_chat(
             answer_is_notice=answer_is_notice,
             already_read=already_read,
             wants_file=wants_file,
+            made_before=history.made_file,
             resumed=earlier,
         )
         unfinished = failed_action(outcomes)
@@ -1073,6 +1074,8 @@ class History:
     ended: str = ""
     # messages 보다 앞선 대화의 요약. 시스템 프롬프트 뒤에 붙인다.
     summary: str = ""
+    # 비서가 만들어 붙인 파일이 있는지. 요약한 대화는 보지 못하므로 있었다고 본다.
+    made_file: bool = False
 
 
 async def _load_history(rt: Runtime, conversation_id: str, before_message_id: str) -> History:
@@ -1099,8 +1102,8 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
     messages = recent(messages, HISTORY_MAX_CHARS)
     result = History(known=KnownAddresses(rt.settings.trusted_pages))
     if notes.summary:
-        # 요약한 대화에 외부 글을 읽은 답이 있었을 수 있다.
-        result.read_untrusted = True
+        # 요약한 대화에 외부 글을 읽은 답이나 파일을 붙인 답이 있었을 수 있다.
+        result.read_untrusted = result.made_file = True
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
     history = result.messages
     pending_tools: list[str] = []
@@ -1161,6 +1164,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 pictures += [(history[-1], f.id) for f in message.attachments if f.kind == "image"]
             result.known.user_text += message.text + "\n"
         elif message.role == "assistant":
+            result.made_file |= bool(message.attachments)
             answer = without_receipt(message.text)
             if not answer:
                 continue

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from functools import partial
 
 from .tools.addresses import KnownAddresses, find_addresses
 
@@ -19,6 +20,8 @@ NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니�
 NOT_SEARCHED = "⚠️ 이번에는 찾아보지 못한 채 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
 UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
+NOTHING_MADE = "⚠️ 이번 답에 붙은 파일은 없습니다."
+NO_FILE = "(붙은 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
@@ -44,6 +47,51 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
+# 파일을 만들거나 답에 붙였다는 말. 답 안에 글로 쓴 표나 문장과 가르려고, 파일을 가리키는 말이 함께 있을 때만 본다.
+_FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
+_FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일(?!럿))"
+# "이번 주 식단표 PDF 파일 두 개를", "엑셀 가계부로"
+_FILE_NAMED = re.compile(
+    rf"(?:{_FILE_FORMAT}\s+(?!(?:수식|함수|매크로|이름|제목|목차|목록|내용|요약|번역|분석|문구|초안|설명|사용법|방법)(?:을|를|은|는|도)?\s)"
+    rf"[가-힣]+(?=[을를]\s)|{_FILE}(?:\s*(?:파일|문서|버전|형식|표|시트))*)"
+    r"(?:\s*(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|쪽|권)))?"
+    r"(?P<how>으로|로|에|을|를|이|가|은|는|도)?(?:는|도)?(?=[\s,]|$)",
+    re.IGNORECASE,
+)
+_DID_KEEP = r"\s*(?:두었|뒀|놓았|놨|드렸|냈|봤|보았)"
+_DID = r"(?:습니다|어요|지요|죠|네요|거든요|고요?|으니|으며|는데|어)(?![가-힣])"
+_WORK = r"(?:작성|제작|완성|변환|준비|생성|저장)"
+_MADE = re.compile(
+    rf"(?:만들(?:었|어{_DID_KEEP}|어\s*졌)|{_WORK}(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었|해{_DID_KEEP})|뽑(?:았|아{_DID_KEEP}))"
+    rf"{_DID}|{_WORK}\s*완료(?=\s*(?:입니다|[.!✅\n]|$))"
+    # "PDF 를 정리했어요" 는 받은 PDF 를 간추린 것이라 "PDF 로" 일 때만 본다.
+    rf"|(?P<into>(?:정리(?:했|하였|해{_DID_KEEP})|바(?:꿨|꾸었|꿔{_DID_KEEP})){_DID})"
+    rf"|(?P<filled>담(?:았|아{_DID_KEEP}){_DID})"
+    rf"|(?P<attached>첨부(?:를|가)?\s*(?:(?:했|하였|됐|되었|드렸|해{_DID_KEEP}){_DID}|(?:해\s*)?(?:드립니다|드려요)|합니다))"
+    rf"|(?P<put>(?:붙(?:였|여{_DID_KEEP})|올(?:렸|려{_DID_KEEP})|보(?:냈|내{_DID_KEEP})){_DID})"
+)
+# "보내 주신 PDF 로 표를 만들었어요" 의 PDF 는 만든 것이 아니다.
+_GIVEN_FILE = re.compile(r"(?:(?:^|\s)(?:이|그|저|해당)|주신|받은|보낸|보내신|올린|올리신|첨부한|첨부하신|있는|있던)\s+$")
+# 파일 이름과 "만들었어요" 사이에 있으면 그 파일을 만들었다는 말이 아니다. 받은 파일을 보고 쓴 것이거나, 만들지 않았거나, 만들 것이다.
+_OTHER_FILE_TALK = re.compile(
+    r"(?:주신|받은|보낸|보내신|올린|올리신|있는|있던|적힌|담긴|나온)\s|읽|보고\s|열어|참고|바탕|토대|기준|근거|"
+    r"못|안\s|없|아니|말고|대신|빼고|(?:만들|넣을|쓸|볼|열|할|올릴|옮길|옮기기|붙일|보낼)\s"
+)
+_MADE_FROM = re.compile(r"[을를]\s|(?<!새)(?<!따)(?<!대)(?<!별도)(?<!장으)(?<!쪽으)(?<!개)로\s")
+_JUST_ADVERBS = re.compile(r"[\s,]*(?:(?:다|새로|하나|바로|잘|직접|각각|따로|함께|같이|아래에?|여기에?|이번에|방금|이미|아까)[\s,]*)*")
+_HAS_OBJECT = re.compile(r"(?:[을를은는도]|(?<!대)로)\s")
+# 답 안에 적고도 "첨부했다" 고 하는 것
+_WRITTEN_IN = re.compile(
+    r"(?:링크|주소|URL|출처|(?<![가-힣])표|코드|설명|문구|문장|글|내용|예시|목록|번호|지도)(?:을|를|은|는|도|이|가)?\s", re.IGNORECASE
+)
+# "아까 식단표는 PDF 로 만들어 드렸어요". "아까 말한 일정을 PDF 로 만들었어요" 는 이번에 만들었다는 말이다.
+_MADE_BEFORE = re.compile(
+    r"(?:아까|앞서|앞에서|이미|어제|그제|그때|예전에|이전에|전에|(?:지난|저)번에?|지난\s?(?:주|달)에|위에|"
+    r"(?:앞|위|앞선|지난|이전)\s?(?:답|대화|메시지)(?:에서?)?|오[전후]에|아침에)\s+"
+    rf"(?:(?!\S*[을를한은던든신린본된]\s)\S+\s+){{0,3}}(?:{_FILE}|만들|작성|첨부|붙|올)",
+    re.IGNORECASE,
+)
+_ASKED_AS_FILE = re.compile(rf"(?<!이 )(?<!그 )(?:{_FILE_FORMAT}|문서)(?:\s*파일)?\s*(?:으로|로)(?=\s|$)", re.IGNORECASE)
 _TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
 # "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
 _TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
@@ -119,10 +167,26 @@ ANNOUNCE_MAX_CHARS = 200
 
 
 @dataclass(frozen=True)
+class Files:
+    """파일을 만들었다는 말이 맞는지 볼 기록."""
+
+    # 이번 답에 붙은 파일이 있거나, 만드는 일을 뒤에 맡겼다.
+    made: bool = False
+    # 앞의 답에 붙은 파일이 있다.
+    made_before: bool = False
+    # 메일을 읽거나 보냈다. "첨부했습니다" 는 그 메일 이야기일 수 있다.
+    mail: bool = False
+    # 사용자가 방금 파일로 달라고 했다. "네, 만들었어요" 만으로도 파일 이야기이다.
+    asked: bool = False
+
+
+@dataclass(frozen=True)
 class Doubts:
     """답에서 실행 기록이나 읽은 자료로 뒷받침되지 않는 곳."""
 
     claim: str = ""
+    # 붙은 파일이 없는데 만들거나 붙였다고 한 문장
+    file_claim: str = ""
     links: tuple[str, ...] = ()
     # 찾아보지 않고 없다고 한 문장
     unsearched: str = ""
@@ -132,9 +196,10 @@ class Doubts:
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
     is_notice: bool = False
+    files: Files = Files()
 
     def __bool__(self) -> bool:
-        return bool(self.claim or self.links or self.unsearched)
+        return bool(self.claim or self.file_claim or self.links or self.unsearched)
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
         """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 그 일을 되풀이하지 않게 한다."""
@@ -160,6 +225,12 @@ class Doubts:
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
             )
+        if self.file_claim:
+            lines.append(
+                f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 만들어 답에 붙은 파일은 없다. 파일을 부탁받았으면 '
+                "파일 만드는 툴을 지금 부르고, 만들 수 없으면 만들지 못했다고 첫 문장에 밝힌다. 답 안에 글이나 표로 "
+                "적었다는 뜻이면 파일이라고 하지 않는다."
+            )
         if self.links:
             lines.append(
                 f"- 읽은 자료에 없는 주소를 적었다: {' , '.join(self.links)} . 툴로 열어 확인하거나 자료에 "
@@ -180,6 +251,7 @@ class Doubts:
 
     def settle(self, answer: str) -> str:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
+        warning = ""
         for link in self.links:
             answer = re.sub(rf"{_only(link)}\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
@@ -189,7 +261,12 @@ class Doubts:
             else:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
-            answer = f"{warning}\n\n{_mark_claims(answer, mark, self.is_notice)}"
+            answer = _mark(answer, mark, partial(_claims, is_notice=self.is_notice))
+        if self.file_claim:
+            answer = _mark(answer, NO_FILE, partial(_claims_file, files=self.files))
+            warning = warning or f"{NOTHING_MADE} 아래에 {NO_FILE} 표시가 붙은 말은 사실이 아닙니다."
+        if warning:
+            answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         return answer
@@ -236,11 +313,14 @@ def find_doubts(
     *,
     unsure: bool = False,
     is_notice: bool = False,
+    files: Files | None = None,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
-    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
+    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. files 를 모르면
+    무언가를 바꿨을 때 파일도 만든 것으로 본다.
     """
+    files = files or Files(made=changed, made_before=True)
     links: dict[str, None] = {}
     cites = False
     for line in _CODE.sub(" ", answer).splitlines():
@@ -249,12 +329,14 @@ def find_doubts(
             (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
         )
     return Doubts(
-        "" if changed else _first_claim(answer, is_notice),
+        "" if changed else _first(_CODE.sub(" ", answer), partial(_claims, is_notice=is_notice)),
+        "" if files.made else _first(answer, partial(_claims_file, files=files)),
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
         unsure,
         is_notice,
+        files,
     )
 
 
@@ -276,18 +358,26 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
 
 def find_claim(answer: str) -> str:
     """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
-    return "" if MAYBE_DONE in answer else _first_claim(answer)
+    if MAYBE_DONE in answer:
+        return ""
+    files = Files(made_before=True, mail="메일" in answer)
+    return _first(_CODE.sub(" ", answer), _claims) or _first(answer, partial(_claims_file, files=files))
 
 
-def _first_claim(answer: str, is_notice: bool = False) -> str:
-    sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
-    return next((x for x in sentences if _claims(x, is_notice)), "").strip(" *#>-_")
+def asks_as_file(said: str) -> bool:
+    """"PDF 로 만들어 줘" 처럼 파일로 달라고 했는지."""
+    return bool(_ASKED_AS_FILE.search(said))
 
 
-def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
+def _first(answer: str, claims: Callable[[str], bool]) -> str:
+    sentences = [x for x in _SENTENCE_OR_BLOCK.findall(answer) if not x.startswith("```")]
+    return next((x for x in sentences if claims(x)), "").strip(" *#>-_")
+
+
+def _mark(answer: str, mark: str, claims: Callable[[str], bool]) -> str:
     def add_mark(found: re.Match[str]) -> str:
         said = found[0]
-        if said.startswith("```") or not _claims(_CODE.sub(" ", said), is_notice):
+        if said.startswith("```") or not claims(said):
             return said
         return f"{said.rstrip()} {mark}"
 
@@ -306,7 +396,44 @@ def _to_someone_else(before: str) -> bool:
     return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
+def _claims_file(sentence: str, files: Files) -> bool:
+    """붙은 파일이 없는데 파일을 만들거나 붙였다고 했는지."""
+    sentence = re.sub(r"[*`\"'“”‘’]", "", sentence)
+    for found in _MADE.finditer(sentence):
+        before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
+        if (found["attached"] or found["put"]) and files.mail:
+            continue
+        if files.made_before and _MADE_BEFORE.search(before + found[0]):
+            continue
+        named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
+        if named is None:
+            if found["attached"]:
+                claimed = not _WRITTEN_IN.search(before)
+            else:
+                bare = not (found["into"] or found["filled"] or found["put"] or _HAS_OBJECT.search(before))
+                claimed = files.asked and bare
+        elif _GIVEN_FILE.search(before[: named.start()]):
+            claimed = False
+        else:
+            how, between = named["how"], before[named.end() :]
+            if how in ("로", "으로"):
+                claimed = True
+            elif how == "에" or found["filled"]:
+                claimed = how == "에" and bool(found["filled"])
+            elif found["into"]:
+                claimed = False
+            elif how is None:
+                claimed = bool(_JUST_ADVERBS.fullmatch(between))
+            else:
+                claimed = not _MADE_FROM.search(between)
+            claimed = claimed and not _OTHER_FILE_TALK.search(between)
+        if claimed:
+            return True
+    return False
+
+
 def _claims(sentence: str, is_notice: bool = False) -> bool:
+    sentence = _CODE.sub(" ", sentence)
     sent = _NOTICE_SENT.search(sentence) if is_notice else None
     if sent is not None and not _to_someone_else(sentence[: sent.start()]):
         sentence = sentence[: sent.start()] + sentence[sent.end() :]

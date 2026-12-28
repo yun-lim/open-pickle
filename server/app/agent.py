@@ -16,6 +16,8 @@ from .answer_check import (
     NOT_ON_THE_LIST,
     RECORD_SEARCHES,
     Doubts,
+    Files,
+    asks_as_file,
     find_doubts,
     is_ok,
     only_announces,
@@ -92,6 +94,10 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+# 앞에서 만든 파일이 있었는지 알 수 있는 툴
+FILE_RECORDS = frozenset(
+    ("memory_search", "file_search", "read_file", "list_background_jobs", "my_record")
+)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -399,6 +405,7 @@ async def run_agent(
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
     wants_file: bool = False,
+    made_before: bool = False,
     resumed: EarlierWork | None = None,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
@@ -406,8 +413,8 @@ async def run_agent(
     context 는 시스템 프롬프트 뒤에 붙일 지금 시각, 기억, 지난 대화 요약이다. read_untrusted 는 history 에 외부 글을 읽은
     툴 기록이 있는지이며, 실행 중에 외부 글을 읽으면 그때부터 참이 된다. asked 는 사용자가 방금 쓴 글이다. 외부 글을 읽은 뒤에는
     known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
-    answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때,
-    끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
+    answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. made_before 는 앞의 답에 붙은 파일이 있는지이다.
+    resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때, 끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
     만들지 못했으면(wants_file) 그 전에 만들 기회를 준다. 그러다 멈추면 조사한 것으로 답하고, 만든 파일은 답과 함께 간다.
@@ -435,6 +442,8 @@ async def run_agent(
     # 고쳐 써도 하지 않은 일을 했다고 하면 그 답을 버린다. 그때부터 무언가를 바꾸거나 ANSWER_ONLY 를 부를 때까지
     # 글로만 답하지 못하게 할 남은 단계 수
     must_act_left: int | None = None
+    # 버린 답이 파일을 만들었다는 말이었으면, 다른 것을 바꿨어도 파일을 만들 때까지이다.
+    must_make = False
     # 버릴 답을 쓰기 전까지의 메시지 수
     before_draft = 0
     # 바꾸는 툴이 하다가 멈춰, 다시 하면 두 번 할 수 있다. running 은 그런 툴이 지금 도는 중인지이다.
@@ -481,7 +490,17 @@ async def run_agent(
         running = changes_something(tool, assess_risk(tool, arguments))
         await on_start(tool, arguments)
 
+    def made_file() -> bool:
+        """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지."""
+        return not changed.isdisjoint((CREATE_FILE, START_JOB))
+
     def doubts_about(answer: str) -> Doubts:
+        files = Files(
+            made=made_file(),
+            made_before=made_before or not looked.isdisjoint(FILE_RECORDS),
+            mail=any(name.startswith("gmail_") for name in looked | changed),
+            asked=asks_as_file(asked),
+        )
         return find_doubts(
             answer,
             bool(changed),
@@ -489,6 +508,7 @@ async def run_agent(
             looked,
             unsure=unsure or running,
             is_notice=answer_is_notice,
+            files=files,
         )
 
     async def emit(part: str) -> None:
@@ -565,7 +585,8 @@ async def run_agent(
                     and not (tool.spec.name in finished and changes_something(tool, tool.risk))
                     and (wrap_up_from is None or not _only_looks(tool))
                 ]
-                must_act = bool(must_act_left) and not (changed or unsure or last)
+                acted = made_file() if must_make else bool(changed)
+                must_act = bool(must_act_left) and not (acted or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
                     messages=messages,
@@ -644,10 +665,11 @@ async def run_agent(
                         return answer
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
                     dropped = must_act_left is not None
-                    if doubts.claim and draft is not None and in_time and not (dropped or unsure):
+                    lied = bool(doubts.claim or doubts.file_claim)
+                    if lied and draft is not None and in_time and not (dropped or unsure):
                         # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로, 그 답과 확인 요청을 빼고 다시 시킨다.
                         # 다시 보는 동안 부른 툴의 결과는 남긴다.
-                        must_act_left = MUST_ACT_STEPS
+                        must_act_left, must_make = MUST_ACT_STEPS, bool(doubts.file_claim)
                         del messages[before_draft : before_draft + 2]
                         for message in messages[before_draft:]:
                             if "tool_calls" in message:
