@@ -722,9 +722,10 @@ def _time_argument(arguments: dict[str, Any], name: str) -> datetime | None:
     return moment if moment.tzinfo is None else moment.astimezone(DISPLAY_ZONE).replace(tzinfo=None)
 
 
-# 권하는 출발 시각에 더하는 시간. 실제 교통이 아니라 어림이다.
+# 권하는 출발 시각에 더하는 시간. 실제 교통이 아니라 어림이다. 먼 길도 내내 막히지는 않는다.
 SPARE = timedelta(minutes=10)
 TRAFFIC = 0.5
+MOST_TRAFFIC = timedelta(hours=1)
 
 
 def _arrival(
@@ -747,7 +748,7 @@ def _arrival(
     basis = "길이 막히지 않을 때" if drives else "추정"
     if by is not None:
         latest = by - travel
-        advised = latest - SPARE - (travel * TRAFFIC if drives else timedelta())
+        advised = latest - SPARE - (min(travel * TRAFFIC, MOST_TRAFFIC) if drives else timedelta())
         advised -= timedelta(minutes=advised.minute % 5, seconds=advised.second)
         why = "막힐 때와 주차, 걷기를" if drives else "헤매거나 기다릴 때를"
         advice = f"권하는 출발: {show(advised)} ({why} 어림해 {length(latest - advised)} 더함"
