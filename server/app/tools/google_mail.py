@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import getaddresses
+from functools import partial
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote
@@ -39,6 +40,10 @@ UNSURE = (
 )
 ANSWERED_MEANWHILE = (
     "승인을 기다리는 사이 이 메일에 새 메일이 이어져 보내지 않았습니다. gmail_read 로 읽어 보고, 아직 필요하면 그에 맞춰 다시 쓰세요"
+)
+MAIL_SINCE = (
+    "그 뒤로 이 메일에 새 메일이 이어져 있어 다시 보낼지 묻지 않았습니다. 앞의 답장이 실제로 갔거나 새 답장이 왔을 수 "
+    "있으니 확인해 보고, 아직 필요하면 말해 주세요"
 )
 ZONE = ZoneInfo("Asia/Seoul")
 WEEKDAYS = "월화수목금토일"
@@ -362,9 +367,11 @@ class GoogleMail:
         message["raw"] = base64.urlsafe_b64encode(mail.as_bytes()).decode()
         return {"message": message}
 
-    async def check(self, arguments: dict[str, Any]) -> None:
+    async def check(self, arguments: dict[str, Any], *, sends: bool = False) -> None:
         await self._google.require(GMAIL_COMPOSE)
-        await self._compose(arguments)
+        body = await self._compose(arguments)
+        if sends:
+            await self._still_last(body["message"].get("threadId"), MAIL_SINCE)
         me = ((await self._google.status()).account or "").lower()
         for name in ("to", "cc"):
             for _, address in recipients(arguments, name):
@@ -399,8 +406,11 @@ class GoogleMail:
             ensure_ascii=False,
         )
 
-    async def _still_last(self, thread_id: str | None) -> None:
-        """답장을 승인하기까지 몇 시간이 걸렸을 수 있다. 그사이 그 메일에 새 메일이 이어졌으면 보내지 않는다."""
+    async def _still_last(self, thread_id: str | None, why: str = ANSWERED_MEANWHILE) -> None:
+        """답장을 승인하기까지 몇 시간이 걸렸을 수 있다. 그사이 그 메일에 새 메일이 이어졌으면 보내지 않는다.
+
+        처음 묻는 카드를 띄우기 전에는 견줄 때(card_shown_at)가 없어 보지 않는다. 다시 묻는 카드는 앞의 카드부터 본다.
+        """
         shown_at = card_shown_at.get()
         if shown_at is None or not thread_id:
             return
@@ -408,7 +418,7 @@ class GoogleMail:
         letters = [m for m in thread.get("messages") or [] if "DRAFT" not in (m.get("labelIds") or [])]
         newest = max((int(m.get("internalDate") or 0) for m in letters), default=0)
         if newest > shown_at.timestamp() * 1000:
-            raise ToolError(ANSWERED_MEANWHILE)
+            raise ToolError(why)
 
     async def send(self, arguments: dict[str, Any]) -> str:
         body = await self._compose(arguments)
@@ -567,7 +577,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             ["to", "subject", "body"],
             risk=s.RiskLevel.HIGH,
             handler=mail.send,
-            check=mail.check,
+            check=partial(mail.check, sends=True),
             describe=lambda arguments: mail.describe("메일 보내기", arguments),
             about=_people,
         ),

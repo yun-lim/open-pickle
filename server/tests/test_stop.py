@@ -434,6 +434,50 @@ def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk,
     assert (sent, last_said(client)) == ([], "멈췄습니다. 하지 못한 일: mail.")
 
 
+def failing_once(client, monkeypatch, busy):
+    """멈추려고 상태를 읽을 때 저장소가 한 번 답하지 않는다."""
+    store, failed = client.app.state.runtime.store, []
+    read = store.get_task
+
+    async def get_task(task_id, **options):
+        if busy.locked() and not failed:
+            failed.append(task_id)
+            raise RuntimeError("저장소가 답하지 않는다")
+        return await read(task_id, **options)
+
+    monkeypatch.setattr(store, "get_task", get_task)
+    return failed
+
+
+def test_an_answer_that_could_not_be_stopped_goes_on(talk, monkeypatch):  # noqa: F811
+    client, _, _ = talk([tool_reply("slow"), tool_reply("add"), text_reply("끝")], [text_reply("끝")])
+    added = counting(client, "add", changes=True)
+    first, release = running(client)
+    failed = failing_once(client, monkeypatch, client.app.state.runtime.busy(first["task_id"]))
+    with pytest.raises(RuntimeError):
+        cancel(client, first["task_id"])
+    release()
+    assert wait_for_task(client, first["task_id"], "completed")["result"] == "끝"
+    assert len(added) == len(failed) == 1
+
+
+def test_a_job_that_could_not_be_stopped_goes_on(assistant, monkeypatch):  # noqa: F811
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("slow"), tool_reply("add"), text_reply("끝")]
+    )
+    added = counting(client, "add", changes=True)
+    ran, release = add_gate(client)
+    ask(client)
+    until(lambda: ran)
+    (job,) = jobs(client)
+    failed = failing_once(client, monkeypatch, client.app.state.runtime.jobs.get(job["id"]).busy)
+    with pytest.raises(RuntimeError):
+        cancel(client, job["id"])
+    release()
+    wait_for_job(client, "completed")
+    assert len(added) == len(failed) == 1
+
+
 def test_an_answer_being_stopped_does_not_go_on_after_a_restart(talk, monkeypatch):  # noqa: F811
     client, old, _ = talk([tool_reply("mail"), tool_reply("add"), text_reply("끝")], [text_reply("끝")])
     added = counting(client, "add", changes=True)

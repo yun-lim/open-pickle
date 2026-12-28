@@ -39,7 +39,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
-from .registry import Tool, ToolError, ToolUnsure, approved_card
+from .registry import FIRST_MAY_BE_DONE, Tool, ToolError, ToolUnsure, approved_card
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -540,6 +540,8 @@ class BrowserSessions:
         self._shown: dict[str | None, Session] = {}
         # 승인을 기다리다 화면이 닫혀 다시 여는 태스크
         self._reopening: set[str | None] = set()
+        # 앞에서 했지만 됐는지 모르는 일을 다시 하는 태스크
+        self._again: set[str | None] = set()
         self._opening = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
 
@@ -564,10 +566,15 @@ class BrowserSessions:
         self._users = {key: user for key, user in self._users.items() if user != task_id}
         self._shown.pop(task_id, None)
         self._reopening.discard(task_id)
+        self._again.discard(task_id)
 
     def reopening(self, task_id: str | None) -> None:
         """승인을 받았지만 화면이 닫혀 다시 연다. 다음 승인 카드에 적는다."""
         self._reopening.add(task_id)
+
+    def doing_again(self, task_id: str | None) -> None:
+        """앞의 것이 됐는지 모르는데 사용자가 안 됐다고 해서 다시 한다. 다음 승인 카드에 적는다."""
+        self._again.add(task_id)
 
     async def _drop(self, key: str) -> None:
         session = self._sessions.pop(key, None)
@@ -1180,7 +1187,9 @@ class BrowserSessions:
         card = f"{act.site}: {', '.join(parts)}"
         if session.saved_elsewhere and any(step.action == "fill_vault" for step in act.steps):
             card += f"\n저장한 곳({session.saved_elsewhere})과 다른 주소입니다"
-        return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
+        if browser_task_id.get() in self._reopening:
+            card += f"\n({REOPENED})"
+        return f"{card}\n{FIRST_MAY_BE_DONE}" if browser_task_id.get() in self._again else card
 
     async def act(self, arguments: dict[str, Any]) -> str:
         """단계를 차례로 실행한다.
