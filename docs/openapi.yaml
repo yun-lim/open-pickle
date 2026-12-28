@@ -2722,6 +2722,10 @@ components:
           type: string
           description: 상태 줄에 보일 글. 웹페이지는 사이트 이름만 적고 전체 주소는 넣지 않는다
           examples: ["웹페이지 읽기 · search.naver.com"]
+        seq:
+          type: integer
+          minimum: 1
+          description: 채팅의 답에서 몇 번째 이벤트인지. ChatDeltaData 의 `seq` 와 같다
 
     SessionReadyData:
       type: object
@@ -2788,8 +2792,8 @@ components:
           type: integer
           minimum: 1
           description: >-
-            채팅의 답에서 몇 번째 조각인지. 서버가 연결마다 이미 보낸 조각을 거르고 빠진 조각을 채우는 데 쓴다.
-            맡긴 일과 예약 실행의 조각에는 없다
+            채팅의 답에서 몇 번째 이벤트인지. `chat.delta` 와 `tool.started` 를 함께 센다. 서버가 연결마다 이미 보낸 것을 거르고
+            빠진 조각을 채우는 데 쓴다. 맡긴 일과 예약 실행의 조각에는 없다
 
     ChatCompletedData:
       type: object
