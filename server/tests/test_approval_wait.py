@@ -27,6 +27,7 @@ from .test_conditional_schedules import run_due
 from .test_resume import assistant, counting_tool, notices, restart  # noqa: F401
 from .test_runtime import decide, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, call, create_schedule, wait_for_schedule
+from .test_thinking import OFF, ON, modes
 
 needs_chromium = pytest.mark.skipif(
     os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1", reason="OPEN_PICKLE_TEST_CHROMIUM=1 이 필요하다"
@@ -92,6 +93,18 @@ def test_a_chat_card_waits_an_hour_and_does_not_use_up_the_time_to_answer(assist
     decide(client, card["id"], "approve")
     assert wait_for_task(client, accepted["task_id"], "completed")["result"].startswith("보냈습니다")
     assert len(mailed) == 1
+
+
+def test_the_answer_after_a_long_wait_is_still_thought_about(assistant):  # noqa: F811
+    """기다린 시간을 상한에 세면 답을 서둘러 마칠 때로 보고 생각하지 않는다."""
+    client, sent = assistant(MAIL, text_reply("보냈습니다"), agent_max_seconds=3)
+    add_mail(client)
+    accepted = chat(client, "메일 보내 줘")
+    card = wait_for_task(client, accepted["task_id"], "waiting_approval")["approval_id"]
+    time.sleep(2.2)
+    decide(client, card, "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert modes(sent) == [ON, ON]
 
 
 @pytest.mark.parametrize("late", [False, True])
@@ -280,6 +293,17 @@ def test_the_chat_knows_of_a_card_that_is_waiting(briefing):
     for waiting in (True, False):
         wait_for_task(client, chat(client, "응, 보내 줘")["task_id"], "completed")
         assert (f"'브리핑 · mail' (job_id: {job['id']})" in sent[-1]["messages"][0]["content"]) == waiting
+        decide(client, job["approval_id"], "reject")
+        wait_for_job(client, "canceled")
+
+
+def test_a_short_word_is_thought_about_while_a_left_card_waits(briefing):
+    client, sent, *_ = briefing(MAIL, BRIEFING, text_reply("천만에요"))
+    (job,) = jobs(client)
+    for mode in (ON, OFF):
+        wait_for_task(client, chat(client, "고마워!")["task_id"], "completed")
+        told = f"(job_id: {job['id']})" in sent[-1]["messages"][0]["content"]
+        assert (modes(sent[-1:]), told) == ([mode], mode == ON)
         decide(client, job["approval_id"], "reject")
         wait_for_job(client, "canceled")
 
