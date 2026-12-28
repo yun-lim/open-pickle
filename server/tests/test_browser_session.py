@@ -833,7 +833,7 @@ async def test_a_press_cut_off_before_the_answer_may_have_worked(browser, shop, 
     url, seen = shop
     cut_shop(monkeypatch, order)
     await browser.call("browser_visit", url=f"{url}/order")
-    with pytest.raises(ToolUnsure, match="shop.example 에 보낸 뒤 연결이 끊겨 됐는지 알 수 없습니다"):
+    with pytest.raises(ToolUnsure, match="shop.example 에 보냈지만 결과를 받지 못해 됐는지 알 수 없습니다"):
         await browser.act(("click", "결제하기", {}))
     assert seen[-1] == last
 
@@ -895,16 +895,35 @@ async def test_what_a_page_sends_beside_the_order_is_not_the_order(browser, shop
     assert "주문을 받았습니다" in page["text"] and "POST /paid" in seen
 
 
-@pytest.mark.parametrize("wait", [None, 0, 100], ids=["at once", "loaded", "later"])
+@pytest.mark.parametrize("wait", [None, 100], ids=["at once", "later"])
 async def test_a_form_the_opened_page_sends_may_have_worked(browser, shop, monkeypatch, wait):
     """결제창으로 넘기는 화면처럼 열자마자 스스로 폼을 보내는 페이지도 받고 끊으면 됐는지 모른다."""
     url, seen = shop
     submit = "document.forms[0].submit()"
     script = submit if wait is None else f"setTimeout(() => {submit}, {wait})"
     cut_shop(monkeypatch, pay_form("/cut", f"<script>{script}</script>"))
-    with pytest.raises(ToolUnsure, match="연결이 끊겨 됐는지 알 수 없습니다"):
+    with pytest.raises(ToolUnsure, match="결과를 받지 못해 됐는지 알 수 없습니다"):
         await browser.call("browser_visit", url=f"{url}/order")
     assert seen == ["GET /order", "POST /cut"]
+
+
+async def test_a_form_sent_while_the_page_was_opening_may_have_worked(browser, shop, monkeypatch):
+    """다 열리기 전에 폼을 보낸 페이지는 열지 못했어도 다시 열라고 하지 않는다."""
+    url, seen = shop
+    script = "<script>setTimeout(() => document.forms[0].submit())</script><script src='/slow'></script>"
+    cut_shop(monkeypatch, pay_form("/slow", script))
+    answer = page_for
+
+    def slow(method, path, form):
+        if path == "/slow":
+            time.sleep(3)
+        return answer(method, path, form)
+
+    monkeypatch.setitem(globals(), "page_for", slow)
+    monkeypatch.setattr(browser.sessions._reader, "timeout_ms", 1_500)
+    with pytest.raises(ToolUnsure, match="결과를 받지 못해 됐는지 알 수 없습니다"):
+        await browser.call("browser_visit", url=f"{url}/order")
+    assert seen.count("POST /slow") == 1
 
 
 async def test_opening_a_page_does_not_mind_what_it_sends_behind(browser, shop, monkeypatch):

@@ -1076,7 +1076,7 @@ class BrowserSessions:
             ]
         if maybe:
             return ToolUnsure(
-                f"{_host(maybe[0].url)} 에 보낸 뒤 연결이 끊겨 됐는지 알 수 없습니다. {CHECK_FIRST}"
+                f"{_host(maybe[0].url)} 에 보냈지만 결과를 받지 못해 됐는지 알 수 없습니다. {CHECK_FIRST}"
             )
         return ToolError(NOT_OPENED) if no_screen else None
 
