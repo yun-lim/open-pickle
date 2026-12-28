@@ -190,6 +190,7 @@ async def earlier_work(
                     approval_id,
                     denied=bool(detail.get("denied")),
                     changed=bool(detail.get("changed", ok and approval_id)),
+                    files=tuple(detail.get("files", ())),
                 )
             )
     approvals = [a for a in await store.list_approvals() if a.task_id == task_id]
@@ -213,6 +214,9 @@ async def earlier_work(
             else:
                 # 답에 붙일 수 없으므로 다시 만들게 한다.
                 outcomes.remove(outcome)
+        elif _acts(tools, outcome.name):
+            # 웹사이트에서 내려받은 파일. 페이지를 여는 툴은 이어서 답할 때 다시 쓰지 못하므로 받은 것을 붙인다.
+            files += [file.info for id_ in outcome.files if (file := await store.get_file(id_))]
         if outcome.name in (START_JOB, *MEDIA_TOOLS) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..config import Settings
 from ..router import ToolSpec
-from ..schemas import RiskLevel
+from ..schemas import FileInfo, RiskLevel
 from .browser_worker import (
     MAX_NAVIGATION_TIMEOUT_MS,
     MAX_PAGE_TEXT_CHARS,
@@ -32,6 +32,8 @@ from .search import (
 answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 # 지금 하는 일을 승인받은 카드의 글. 승인을 기다리는 동안 카드에 적은 것이 달라졌는지 툴이 견준다.
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
+# 이번 답에 붙일, 모델이 만들었거나 받은 파일
+made_files: ContextVar[list[FileInfo]] = ContextVar("made_files")
 
 
 class ToolError(Exception):
@@ -119,6 +121,8 @@ class ToolOutcome:
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
+    # 실행하는 동안 이번 답에 붙은 파일의 id
+    files: tuple[str, ...] = ()
 
 
 class ToolRegistry:

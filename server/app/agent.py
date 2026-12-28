@@ -59,6 +59,7 @@ from .tools.registry import (
     ToolResult,
     ToolUnsure,
     answer_by,
+    made_files,
 )
 from .turns import HandedOver
 
@@ -533,6 +534,8 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
+    # 웹사이트에서 내려받은 것까지, 이번 답에 파일이 붙었는지
+    attached = resumed is not None and bool(resumed.files)
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
@@ -568,12 +571,12 @@ async def run_agent(
 
     def made_file() -> bool:
         """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림과 영상도 뒤에서 만들어 나중에 붙는다."""
-        return not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
+        return attached or not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
 
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(
             answer,
-            bool(changed),
+            bool(changed) or attached,
             known,
             looked,
             unsure=unsure or running,
@@ -840,6 +843,7 @@ async def run_agent(
                         )
                         file.give(SEARCH_OVER)
                         continue
+                    before = len(made_files.get([]))
                     if call.name in blocked:
                         outcome = ToolOutcome(call.name, False, blocked[call.name])
                     else:
@@ -864,11 +868,14 @@ async def run_agent(
                         outcome,
                         content=redact(outcome.content),
                         target=target_of(registry.get(call.name), call.arguments),
+                        files=tuple(file.id for file in made_files.get([])[before:]),
                     )
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
                     tool = registry.get(call.name)
+                    if outcome.files and not repeatable(tool):
+                        attached = True
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
                     if outcome.ok:
