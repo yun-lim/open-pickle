@@ -297,19 +297,22 @@ def _add_gaps(items: list[tuple[datetime, Moment, dict[str, Any]]]) -> None:
         ):
             minutes = round((begins - before[0]).total_seconds() / 60)
             shown["after_previous"] = (
-                f"'{before[1]}' 이 끝난 뒤 빈 시간은 {minutes}분"
+                f"{before[1]} 이 끝난 뒤 빈 시간은 {minutes}분"
                 if minutes >= 0
-                else f"'{before[1]}' 과 시간이 겹침"
+                else f"{before[1]} 과 시간이 겹침"
             )
             if minutes >= 0 and _must_travel(before[2], place):
                 shown["after_previous"] = (
-                    f"'{before[1]}' 이 끝난 뒤 이동에 쓸 수 있는 시간은 {minutes}분. "
+                    f"{before[1]} 이 끝난 뒤 이동에 쓸 수 있는 시간은 {minutes}분. "
                     "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
                     f"leave_at {before[0]:%Y-%m-%dT%H:%M}, arrive_by {begins:%Y-%m-%dT%H:%M} 을 "
                     "넣으면 늦는지 알 수 있음)"
                 )
         if before is None or ends > before[0]:
-            before = (ends, shown["title"], place)
+            # 시작과 끝을 함께 적는다. 끝나는 때만 주면 그때 시작하는 일정으로 옮겨 적는다.
+            form = "%H:%M" if begins.date() == ends.date() else "%m-%d %H:%M"
+            span = f"{begins:{form}}~{ends:{form}}"
+            before = (ends, f"'{shown['title']}'({span})", place)
 
 
 def _card_time(moment: Moment) -> str:
