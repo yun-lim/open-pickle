@@ -831,6 +831,18 @@ _GIVEN = re.compile(
 _REWORD = re.compile(r"번역|옮겨|고쳐|바꿔|바꾸|다듬|(?i:\b(?:translate|rewrite)\b)")
 
 
+# 맡긴 일의 지시에 든, 남에게 줄 글을 쓰는 일: "사과문을 세 가지 말투로 써 줘", "접수 확인 메일을 쓴다". "메일을 읽고 요약을 쓴다" 는 아니다.
+_LETTER_ORDER = re.compile(
+    rf"(?:{_LETTER}|안내|초안|초대장|[가-힣]문)(?:을|를|도)?\s(?:(?!\S*(?:[을를서고]|[으하되]면)\s)\S+\s){{0,5}}"
+    r"(?:쓰|쓴|써|적는|적어|작성|만들|만든|지어|짓|다듬|고치|고친|고쳐|뽑)"
+)
+
+
+def asks_for_letter(order: str) -> bool:
+    """맡긴 일의 결과가 남에게 줄 글인지. 거기 든 "재입고되면 알려 드리겠습니다" 는 비서의 말이 아니다."""
+    return _asks_to_write(order) or bool(_LETTER_ORDER.search(order))
+
+
 def _asks_to_write(asked: str, answer: str = "") -> bool:
     """답이 사용자가 쓸 글인지. 찾아서 정리해 달라는 말이나, 약이나 규정을 묻는 말은 아니다."""
     careful = _HARM.search(asked) or _TERMS.search(asked)

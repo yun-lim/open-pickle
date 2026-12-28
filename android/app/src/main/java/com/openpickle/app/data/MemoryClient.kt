@@ -153,10 +153,12 @@ internal const val MEMORY_MAX_CHARS = 500
  * 서버의 422 는 이유를 글로 주지 않아서, 앱이 먼저 세어 사용자에게 말해 준다.
  * 글자 수는 서버(Pydantic `max_length`)와 같게 코드 포인트로 센다.
  */
-internal fun memoryLengthNotice(text: String): String? {
+internal fun lengthNotice(text: String, max: Int): String? {
     val length = text.codePointCount(0, text.length)
-    return if (length > MEMORY_MAX_CHARS) "${MEMORY_MAX_CHARS}자까지 적을 수 있습니다 (지금 ${length}자)" else null
+    return if (length > max) "${max}자까지 적을 수 있습니다 (지금 ${length}자)" else null
 }
+
+internal fun memoryLengthNotice(text: String): String? = lengthNotice(text, MEMORY_MAX_CHARS)
 
 /** 찾기는 기기에서 한다. 앞뒤 공백을 지우고 대소문자를 무시한 부분 일치. */
 internal fun filterMemories(items: List<MemoryItem>, query: String): List<MemoryItem> {
