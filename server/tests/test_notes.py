@@ -519,6 +519,57 @@ def test_facts_said_in_passing_are_remembered(deepseek):  # noqa: F811
     assert len(sent) == 1, "이미 본 말은 다시 보지 않는다"
 
 
+WANTED = "사용자는 운전자보험에 가입하고 싶어 한다"
+
+
+@pytest.mark.parametrize(
+    ("written", "left"),
+    [(WANTED, [WANTED]), ("사용자는 운전자보험에 가입했다", []), ("사용자는 보험이 있다", []), ("아님", [])],
+)
+def test_something_the_user_wants_is_not_saved_as_done(deepseek, written, left):  # noqa: F811
+    said, fact = "운전자보험도 하나 들고 싶은데 어디가 싸?", "사용자는 운전자보험에 가입해 이용 중이다"
+    client, sent = deepseek([facts({"quote": said, "fact": fact}), text_reply(written)])
+    say(client, (said, "다이렉트가 쌉니다"))
+    tidy(client)
+    assert memories(client) == left and len(sent) == 2
+
+
+def test_a_request_that_is_over_is_not_saved(deepseek):  # noqa: F811
+    always = "사용자는 앞으로 메일을 존댓말로 써 달라고 했다"
+    client, _ = deepseek(
+        [
+            facts(
+                {"quote": "구글 캘린더 연결해 줘", "fact": "사용자는 구글 캘린더를 연결해 달라고 했다"},
+                {"quote": "앞으로 메일은 존댓말로 써 줘", "fact": always},
+            )
+        ]
+    )
+    say(client, ("구글 캘린더 연결해 줘", "네"), ("앞으로 메일은 존댓말로 써 줘", "네"))
+    tidy(client)
+    assert memories(client) == [always]
+
+
+def test_a_fact_the_model_passed_over_is_looked_at_again(deepseek):  # noqa: F811
+    said, fact = "서연이 생일이 2월 14일인데 선물 뭐가 좋을까", "서연이는 생일이 2월 14일이다"
+    client, sent = deepseek([facts(), facts({"quote": "서연이 생일이 2월 14일인데", "fact": fact}), facts()])
+    say(client, ("오늘 뭐 먹지", "국수요"), (said, "인형이요"))
+    tidy(client)
+    again = sent[1]["messages"][1]["content"]
+    assert memories(client) == [fact] and said in again and "오늘 뭐 먹지" not in again
+    say(client, ("서연이 생일 케이크는 어디서 사?", "빵집이요"))
+    tidy(client)
+    assert len(sent) == 3, "이미 아는 것을 다시 말했으면 한 번만 본다"
+
+
+@pytest.mark.parametrize("again", [text_reply("없습니다"), facts()])
+def test_the_second_look_does_not_lose_the_first(deepseek, again):  # noqa: F811
+    fact = "사용자는 땅콩 알레르기가 있다"
+    client, _ = deepseek([facts({"quote": "땅콩 알레르기 있어", "fact": fact}), again])
+    say(client, ("나 땅콩 알레르기 있어", "네"), ("엄마 생신에 뭐 하지", "외식이요"))
+    tidy(client)
+    assert memories(client) == [fact] and notes_of(client).learned_until is not None
+
+
 @pytest.mark.asks
 @pytest.mark.parametrize(("verdict", "kept"), [("맞음", True), ("아님", False), ("글쎄요", False)])
 def test_each_picked_fact_is_asked_about_once_more(deepseek, verdict, kept):  # noqa: F811

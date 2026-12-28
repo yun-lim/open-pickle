@@ -130,6 +130,38 @@ JOINT = re.compile(r"[가-힣](?:(?<![최창광중재참경장금])고|며),? +(
 OLD_TEXT_NOTE = (
     "(옛 글도 아직 저장돼 있다. 잊어 달라고 하면 memory_forget 에 그 기억의 id 와 옛 글을 똑같이 적어 지운다)"
 )
+# 하고 싶거나 하려는 일. "옮기기로 했어"는 정한 일이라 넣지 않는다.
+WISH = re.compile(
+    r"고 ?싶|[가-힣]려(?:고|는|면|던)|[가-힣]까 (?:하|해|생각|고민|싶|말까|봐)|[해아어여워와녀겨려켜꿔써내] ?볼까|"
+    r"면 좋겠|예정|계획|고민|알아보(?:는|고) ?(?:중|있)|생각 ?중"
+)
+# 거기에 "나는 조종사야 라고 하면"처럼 가정해 본 말도 더한 것
+UNREAL = re.compile(rf"{WISH.pattern}|만약|만일|[라다자야]고 (?:하면|치)")
+# 그런 일을 말한 그대로 적은 사실
+AS_WISH = re.compile(
+    r"싶|려고|려는|려 (?:한|했|하)|까 |예정|계획|고민|원하|원한|바라|바란|희망|알아보|생각|고려|검토|관심|기로|달라고|요청|부탁|선호|좋아|싫어|이름"
+)
+CLAUSE = re.compile(r"[.?!,~\n]+|(?<=[는은인한던]데) |(?<=지만) |(?<=니까) |(?<=거든) |(?<=[아어여해라]서) |(?<=[가-힣]고) (?!싶|하면|치)")
+# "다니는 헬스장에 PT도 붙이고 싶어"에서 헬스장은 지금 다니는 곳이다.
+ALREADY = re.compile(r"(?:다니|쓰|타|사|먹|키우|하|보|듣|가지고 있)는 \S+")
+PEOPLE = re.compile(
+    r"사용자|가족|아내|남편|배우자|와이프|부모|어머니|아버지|엄마|아빠|장모|장인|할머니|할아버지|자녀|아들|딸(?!기)|아이|"
+    r"동생|언니|누나|오빠|형|자매|조카|친구"
+)
+ONE_OFF = re.compile(
+    r"(?:연결|연동|예약|예매|등록|추가|설정|정리|확인|취소|결제|주문|번역|요약|검색|찾|보내|만들|잡아|꺼|켜)\S*"
+    r"(?: \S{1,2})? ?(?:달라고|(?:요청|부탁)(?:했|하였|한))"
+)
+LASTING = re.compile(r"앞으로|항상|언제나|늘 |매번|때마다|때는|때엔|때에는|매일|매주|매달|마다|평소|이제부터|다음부터")
+NOT_YET = (
+    "사용자가 하고 싶거나 하려는 일, 또는 가정해 본 일을 이미 그런 것으로 적어 저장하지 않았습니다. '…하고 싶어 한다'나 '…하려고 한다'처럼 "
+    "말한 그대로 적어 다시 저장하세요. 가정해 본 말이면 저장하지 않습니다"
+)
+ONLY_ONCE = (
+    "한 번 하고 끝나는 부탁이라 저장하지 않았습니다. 앞으로 늘 그렇게 해 달라고 한 것이면 '앞으로 …'라고 적으세요"
+)
+ASKED_TO_KEEP = r"기억|잊지|외워|외우|저장|메모|적어"
+RECENT_SAID = 40
 NEVER_DONE = "실행 기록을 보면 이때 등록, 예약, 전송, 저장한 것은 없음"
 FALSE_ANSWER = "(하지 않은 일을 했다고 한 답이라 내용을 뺐다)"
 # 비서의 말과 요약에는 읽은 웹페이지의 거짓말이 옮겨 적혔을 수 있다.
@@ -259,6 +291,12 @@ def _words(text: str) -> list[str]:
 def _long_words(text: str) -> list[str]:
     """뜻이 있는 낱말. 짧은 낱말은 "있다"처럼 옮겨 적으면서 생길 수 있다."""
     return [word for word in _words(text) if len(word) > 2 and word[:3] != "사용자"]
+
+
+def new_words(pattern: re.Pattern[str], said: str, memories: Iterable[str]) -> bool:
+    """said 에서 pattern 에 맞는 낱말 가운데 기억에 아직 없는 것이 있는지."""
+    found = [x for x in said.split() if pattern.search(x)] or pattern.findall(said)
+    return bool(found) and _missing([w for x in found for w in _words(x)], memories)
 
 
 def _missing(words: Iterable[str], texts: Iterable[str]) -> bool:
@@ -400,6 +438,39 @@ async def compare(
     return Compared(left, sure[WRONG], sure[FORGOTTEN])
 
 
+def not_yet(
+    fact: str, said: str, told: Iterable[str] = (), marks: re.Pattern[str] = WISH
+) -> bool:
+    """said 에서 하고 싶거나 하려고 한다고만 한 일을 fact 가 이미 그런 것으로 적었는지. told 는 사용자가 한 다른 말이다.
+
+    fact 의 낱말이 그렇게 말한 대목에만 있으면 그렇게 본다. "인터넷은 KT 쓰는데 IPTV도 추가하고 싶어"에서 KT 를 쓴다는
+    것은 사실이고 IPTV 를 본다는 것은 아니다.
+    """
+    if AS_WISH.search(fact):
+        return False
+    wished = [x for x in CLAUSE.split(said) if x and marks.search(x)]
+    known = [x for text in (said, *told) for x in CLAUSE.split(text) if x and not marks.search(x)]
+    known += [now for x in wished for now in ALREADY.findall(x)]
+    # "마시지 않는다"처럼 무엇을 하는지만 적은 말은 다른 대목에도 나오므로, 무엇의 일인지를 적은 낱말로 본다.
+    words = re.findall(r"(?![가-힣]+지 (?:않|못))[^\W\d]\w+", fact)
+    return any(
+        _missing([x], known) and not _missing([x], wished)
+        for x in words
+        if not PEOPLE.match(x) and (_did(x) or not re.search(r"[고며]$|(?<!이)다$", x))
+    )
+
+
+def _did(said: str) -> bool:
+    """이미 했다는 말이 있는지. "했어", "샀는데"처럼 받침 ㅆ 으로 적는다."""
+    told = "".join(x for x in CLAUSE.split(said) if x and not WISH.search(x))
+    return any("가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 == 20 and c not in "있겠" for c in told)
+
+
+def only_once(fact: str, said: str) -> bool:
+    """'구글 캘린더를 연결해 달라고 했다'처럼 한 번 하고 끝난 부탁인지."""
+    return bool(ONE_OFF.search(fact)) and not LASTING.search(f"{fact} {said}")
+
+
 @dataclass(frozen=True)
 class Forgetting:
     """memory_forget 이 지울 것. 승인 카드와 실행이 함께 써서, 카드에 없는 것은 지워지지 않는다."""
@@ -520,6 +591,23 @@ def build_memory_tools(
         message_id = asking_message_id.get()
         message = await store.get_message(message_id) if message_id else None
         return redact(message.text)[:SAID_MAX_CHARS] if message else ""
+
+    async def check_save(arguments: dict[str, Any]) -> None:
+        """하지 않은 일이나 끝난 부탁을 사실로 저장하지 않게, 사용자가 한 말과 견준다."""
+        message_id, fact = asking_message_id.get(), _content(arguments)
+        message = await store.get_message(message_id) if message_id else None
+        if message is None:
+            return
+        messages, _ = await store.list_messages(message.conversation_id, RECENT_SAID)
+        before = [m.text for m in messages if m.role == "user" and m.id != message.id]
+        if not_yet(fact, message.text, before, UNREAL) or (
+            # "그거 가입했어. 기억해 둬"는 앞에서 하고 싶다고 한 일을 했다는 말이다.
+            not _did(message.text)
+            and not_yet(fact, "\n".join(before), [message.text], UNREAL)
+        ):
+            raise ToolError(NOT_YET)
+        if only_once(fact, message.text) and not re.search(ASKED_TO_KEEP, message.text):
+            raise ToolError(ONLY_ONCE)
 
     async def save(arguments: dict[str, Any]) -> str:
         content = _content(arguments)
@@ -785,7 +873,8 @@ def build_memory_tools(
             ToolSpec(
                 "memory_save",
                 "앞으로의 모든 대화에서 쓸 사용자의 사실, 선호, 약속을 한 문장으로 기억한다. "
-                "이미 있는 기억이 일부라도 바뀌었으면 memory_id 를 넣어 바뀐 사실만 적는다. 함께 적혀 있던 다른 사실은 "
+                "하고 싶거나 하려는 일은 이미 한 일로 적지 않고 '…하고 싶어 한다'처럼 말한 그대로 적는다. 한 번 하고 끝나는 부탁은 "
+                "저장하지 않는다. 이미 있는 기억이 일부라도 바뀌었으면 memory_id 를 넣어 바뀐 사실만 적는다. 함께 적혀 있던 다른 사실은 "
                 "시스템이 따로 남긴다. 잊어 달라고 한 것은 memory_forget 으로 지운다. "
                 "비밀번호, 카드번호, 인증번호, API 키는 저장하지 않는다.",
                 {
@@ -806,10 +895,11 @@ def build_memory_tools(
             save,
             title="기억 저장",
             plain=plain_save,
+            check=check_save,
             changes=True,
             confirm_after_untrusted=True,
             from_user=("content", "memory_id"),
-            asked_with=r"기억|잊지|외워|외우|저장|메모|적어",
+            asked_with=ASKED_TO_KEEP,
             optional=True,
         ),
         Tool(
