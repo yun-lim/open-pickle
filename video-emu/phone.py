@@ -56,7 +56,13 @@ class Phone(smoke.Device):
 
     def scan(self, name):
         if API >= 30: self.shell("content call --uri content://media/ --method scan_volume --arg external_primary; true")
-        else: self.shell(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/{name}.mp4; true")
+        else:
+            path = f"/storage/emulated/0/Movies/{name}.mp4"
+            self.shell(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{path}; true"); time.sleep(4)
+            known = self.shell("content query --uri content://media/external/video/media --projection _data; true"); print("known videos", known.strip(), flush=True)
+            if path not in known:
+                print(self.shell(f"content insert --uri content://media/external/video/media --bind _data:s:{path} --bind mime_type:s:video/mp4; true"), flush=True)
+                print("after insert", self.shell("content query --uri content://media/external/video/media --projection _data; true").strip(), flush=True)
         time.sleep(4)
 
     def attach(self, name, how):
