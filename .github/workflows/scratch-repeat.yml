@@ -34,7 +34,7 @@ jobs:
       - working-directory: server
         run: |
           cp /tmp/rev/test_zz_*.py tests/
-          for i in 1 2 3; do
-            pytest -q -s -o faulthandler_timeout=90 --tb=short tests/test_zz_diag.py tests/test_zz_rest129.py 2>&1 | grep -E "^(DIAG|LAYER|ACCOUNT|QUIET|FAILED|ERROR|E  )|passed|failed" | cut -c1-260 || true
+          for i in 1 2 3 4 5; do
+            pytest -q -s -o faulthandler_timeout=90 --tb=short tests/test_zz_diag.py 2>&1 | grep -E "^(DIAG|LAYER|ACCOUNT|QUIET|FAILED|ERROR|E  )|passed|failed" | cut -c1-260 || true
           done
           pytest -q -o faulthandler_timeout=90 --tb=short tests/test_browser_login.py -k "returns_through" 2>&1 | grep -E "^(FAILED|E  )|passed|failed" | cut -c1-260 || true

@@ -3,6 +3,8 @@ import asyncio
 
 import pytest
 
+from app.tools.registry import ToolError, assess_risk
+
 from .test_browser_login import (  # noqa: F401
     act_there, browser_user_text, chromium, go_to_pay, log_in, phone, press, shop, sites, user,
 )
@@ -13,7 +15,17 @@ HAND = (
 )
 
 
-async def told(user, seen, case, page=None):
+async def step(user, name):
+    arguments = {**user.arguments(("click", name, {})), "site": user.page["site"]}
+    risk = assess_risk(user.tools["browser_act"], arguments)
+    try:
+        await user.call("browser_act", **arguments)
+    except ToolError as exc:
+        return f"{risk} {type(exc).__name__}"
+    return f"{risk} ok"
+
+
+async def told(user, seen, case):
     await asyncio.sleep(1)
     page = await user.call("browser_look")
     text = " ".join(page["text"].split())[:60]
@@ -26,7 +38,7 @@ async def test_link(user, sites, at):  # noqa: F811
     where, seen = sites
     seen.pages["/hand"] = HAND.format(**where)
     await go_to_pay(user, sites, f"<h1>결제창</h1><a href='{where[at]}/hand'>다음으로</a>", "새 창에서 결제")
-    risk, _ = await act_there(user, ("click", "다음으로", {}))
+    risk = await step(user, "다음으로")
     await told(user, seen, f"결제창의 링크 -> {at} {risk}")
 
 
@@ -43,7 +55,7 @@ async def test_own_popup(user, sites, name):  # noqa: F811
     await user.call("browser_visit", url=f"{where['shop']}/basket")
     page = await press(user, ("click", "쿠폰 고르기", {}))
     assert page["url"].endswith("/coupon")
-    risk, _ = await act_there(user, ("click", name, {}))
+    risk = await step(user, name)
     await told(user, seen, f"가게 창의 링크 {risk}")
 
 
