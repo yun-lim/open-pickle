@@ -119,6 +119,7 @@ private const val SEEK_PAGES = 4
  * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  * - [openLogin] 은 알림을 눌러 열려는 로그인 카드의 id 다. 연 뒤 [onLoginOpened] 를 부른다.
+ * - [openMessage] 는 맡긴 일 목록에서 고른 결과의 글 id 다. 찾은 글처럼 가서 칠해 둔 뒤 [onMessageOpened] 를 부른다.
  */
 @Composable
 internal fun ChatScreen(
@@ -134,6 +135,8 @@ internal fun ChatScreen(
     onHandoverOpened: () -> Unit = {},
     openLogin: String? = null,
     onLoginOpened: () -> Unit = {},
+    openMessage: String? = null,
+    onMessageOpened: () -> Unit = {},
     onCovered: (covered: Boolean, openCards: Set<String>) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
@@ -193,6 +196,8 @@ internal fun ChatScreen(
     val handovers = rememberBrowserHandovers(handoverClient) { notice = it }
     val loginClient = remember(handoverClient) { LoginClient(handoverClient.settings) }
     val logins = rememberLoginCards(loginClient, onStatus = { notice = it }, onDirect = handovers::openNext)
+    /** 폰을 돌리기 전에 열어 보던 카드를 아직 다시 열지 못했다. */
+    var reopening by remember { mutableStateOf(handovers.opening || logins.opening) }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -210,6 +215,8 @@ internal fun ChatScreen(
     var returnTo by remember { mutableStateOf<ChatBubble?>(null) }
     // 마지막으로 보낼 때 나오던 답. 그 답이 맨 끝인 동안에는 맨 아래 대신 보낸 글을 보인다.
     var answerWhenSent by remember { mutableStateOf<String?>(null) }
+    // 알림으로 간 답의 끝이 가려 따라가지 않고 있는지. 사용자가 다른 데로 가면 잊는다.
+    var cutAnswer by remember { mutableStateOf(false) }
     val approvalInView = remember { ApprovalInView() }
     // 목록에 이미 보인 카드.
     var shownApprovals by remember { mutableStateOf(emptySet<String>()) }
@@ -217,6 +224,7 @@ internal fun ChatScreen(
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             // requestScrollToItem does not start a scroll mutation. An active gesture or fling wins.
             if (scrolling) {
+                cutAnswer = false
                 answerWhenSent = null
             } else if (listState.layoutInfo.totalItemsCount > 0) {
                 followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
@@ -238,6 +246,7 @@ internal fun ChatScreen(
                 // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
                 if (place() != before && !listState.isScrollInProgress) {
                     returnTo = null
+                    cutAnswer = false
                     answerWhenSent = null
                     followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
                 }
@@ -326,6 +335,16 @@ internal fun ChatScreen(
                     if (holdAfterSending(pendingApprovals.keys, shownApprovals)) followLatest = false
                 }
             }
+        }
+    }
+
+    // 알림으로 간 답의 끝이 가려 있다가, 위의 상태 줄이나 키보드가 사라져 끝까지 보이면 그때부터 따라간다.
+    LaunchedEffect(listState) {
+        var before = 0
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
+            val whole = !listState.isScrollInProgress && !listState.canScrollForward
+            if (cutAnswer && before in 1 until height && whole && pendingApprovals.isEmpty()) followLatest = true
+            before = height
         }
     }
 
@@ -518,6 +537,7 @@ internal fun ChatScreen(
         // 날짜로 갔으면 그 글 위의 날짜부터 보인다.
         val day = if (place.messageId == null) rowIndex("$DAY_KEY${bubble.id}") else -1
         approvalInView.leave()
+        cutAnswer = false
         listState.scrollToItem(if (day < 0) index else day)
         followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
         foundId = bubble.id
@@ -528,6 +548,12 @@ internal fun ChatScreen(
         if (foundId == null || finding) return@LaunchedEffect
         delay(FOUND_MILLIS)
         foundId = null
+    }
+    LaunchedEffect(openMessage) {
+        if (openMessage == null) return@LaunchedEffect
+        returnTo = null
+        openFound(FoundPlace(openMessage, Instant.EPOCH))?.let { notice = it }
+        onMessageOpened()
     }
 
     fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
@@ -548,9 +574,10 @@ internal fun ChatScreen(
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
         val whole = listState.layoutInfo.run {
-            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+            visibleItemsInfo.any { it.key == currentRows.lastOrNull()?.key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
         }
         followLatest = whole && shownApprovals.isEmpty()
+        cutAnswer = !whole
         // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
         if (whole || !hadCards) followBeforeApproval = whole
     }
@@ -706,6 +733,7 @@ internal fun ChatScreen(
                 if (error !is IOException && error !is IllegalArgumentException) throw error
             }
         }
+        reopening = false
         // 읽는 사이 연결이 끊겼으면 연결 상태를 덮어쓰지 않는다.
         if (!online) return
         val problem = historyProblem?.status ?: if (approvalsSynced) null else "승인 목록 확인 실패"
@@ -1306,7 +1334,7 @@ internal fun ChatScreen(
     LoginSheet(logins)
     // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
     val openCards = setOfNotNull(handovers.opened?.id, logins.opened?.id)
-    val covered = viewing != null || openCards.isNotEmpty()
+    val covered = viewing != null || openCards.isNotEmpty() || reopening
     LaunchedEffect(covered, openCards) { onCovered(covered, openCards) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {

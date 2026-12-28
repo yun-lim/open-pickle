@@ -145,6 +145,27 @@ class NotificationInboxTest {
     }
 
     @Test
+    fun `알림이 떠 있는 카드 가운데 이미 끝난 것을 고른다`() = runTest {
+        approvals = listOf(approval("a1"), approval("a2", status = "approved"))
+        val inbox = NotificationInbox(
+            State(),
+            fetch = { _, _ -> error("알림 목록은 읽지 않는다") },
+            pendingApprovals = { approvals },
+            waitingHandovers = { listOf(Handover("h1", "example.com", "로그인", "waiting", 420, 800, "2026-12-27T12:10:00+09:00")) },
+            waitingLogins = { listOf(LoginRequest("l1", "example.com", "example.com", "waiting", "2026-12-27T12:10:00+09:00")) },
+        )
+        assertEquals(setOf("a2", "a3", "h2", "l2"), inbox.ended(setOf("a1", "a2", "a3", "h1", "h2", "l1", "l2")))
+        assertEquals(emptySet<String>(), inbox.ended(setOf("h1")))
+    }
+
+    @Test
+    fun `떠 있는 카드가 없으면 서버에 묻지 않고, 확인하지 못하면 끝났다고 보지 않는다`() = runTest {
+        val offline = NotificationInbox(State(), { _, _ -> throw IOException() }, { throw IOException() })
+        assertEquals(emptySet<String>(), offline.ended(emptySet()))
+        assertTrue(runCatching { offline.ended(setOf("a1")) }.exceptionOrNull() is IOException)
+    }
+
+    @Test
     fun `알림은 채팅에서 답을 찾을 일의 id 를 갖는다`() = runTest {
         val payload = JsonObject(mapOf("schedule_id" to JsonPrimitive("sch"), "task_id" to JsonPrimitive("task_1")))
         outbox += OutboxNotificationDto("1", title = "스케줄 · 빨래", payload = payload)
