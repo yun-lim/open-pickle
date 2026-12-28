@@ -99,7 +99,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     expires_at       TIMESTAMPTZ NOT NULL,
     decided_at       TIMESTAMPTZ,
     decision_note    TEXT,
-    execution        TEXT  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    execution        TEXT,  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    card             JSONB  -- 카드에 보인 쉬운 말. 줄을 만들지 못했거나 대화를 지웠으면 NULL
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
 

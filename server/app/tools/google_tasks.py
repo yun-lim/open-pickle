@@ -18,7 +18,7 @@ from ..connectors import TASKS, Connector
 from ..router import ToolSpec
 from .google_api import error_text
 from .google_calendar import WEEKDAYS, check_weekday, text_argument
-from .registry import Tool, ToolError, ToolUnsure
+from .registry import Line, Plain, Tool, ToolError, ToolUnsure, one_line
 
 API = "https://tasks.googleapis.com/tasks/v1"
 LIBRARY = "tasks.googleapis.com"
@@ -39,6 +39,68 @@ def _due(arguments: dict[str, Any]) -> str | None:
         raise ToolError("due 는 2027-01-18 형식의 날짜입니다. 시각은 적을 수 없습니다") from None
     check_weekday(arguments, day)
     return f"{day.isoformat()}T00:00:00.000Z"
+
+
+def _new_task(arguments: dict[str, Any]) -> dict[str, Any]:
+    title = text_argument(arguments, "title")
+    if not title:
+        raise ToolError("title 이 필요합니다")
+    body = {"title": title, "notes": text_argument(arguments, "notes"), "due": _due(arguments)}
+    return {k: v for k, v in body.items() if v}
+
+
+def _changes(arguments: dict[str, Any]) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if title := text_argument(arguments, "new_title"):
+        changes["title"] = title
+    if (notes := text_argument(arguments, "notes")) is not None:
+        changes["notes"] = notes
+    if (due := _due(arguments)) is not None:
+        changes["due"] = due or None
+    done = arguments.get("done")
+    if isinstance(done, bool):
+        changes["status"] = "completed" if done else "needsAction"
+    if not changes:
+        raise ToolError("바꿀 내용이 없습니다")
+    return changes
+
+
+def _plain_fields(body: dict[str, Any]) -> list[Line]:
+    """Google 에 보낼 내용 가운데 제목이 아닌 것."""
+    lines = []
+    if "status" in body:
+        done = "끝냄으로 표시" if body["status"] == "completed" else "아직 안 끝남으로 되돌림"
+        lines.append(Line("상태", done, ("done",)))
+    if "due" in body:
+        day = date.fromisoformat(body["due"][:10]) if body["due"] else None
+        shown = f"{day.year}년 {day.month}월 {day.day}일({WEEKDAYS[day.weekday()]})" if day else "지움"
+        lines.append(Line("날짜", shown, ("due", "weekday")))
+    if "notes" in body:
+        lines.append(Line("메모", body["notes"] or "지움", ("notes",), long=True))
+    return lines
+
+
+def _plain_new(arguments: dict[str, Any]) -> Plain:
+    body = _new_task(arguments)
+    lines = [Line("할 일", one_line(body["title"]), ("title",)), *_plain_fields(body)]
+    if wanted := text_argument(arguments, "list"):
+        lines.insert(1, Line("목록", one_line(wanted), ("list",)))
+    return Plain(("내 할 일 목록만 바뀜",), tuple(lines))
+
+
+def _plain_target(arguments: dict[str, Any]) -> tuple[Line, ...]:
+    return (
+        Line("할 일", one_line(text_argument(arguments, "title") or ""), ("title",)),
+        Line("할 일 ID", str(arguments.get("task_id")), ("task_id",), aside=True),
+        Line("목록 ID", str(arguments.get("list_id")), ("list_id",), aside=True),
+    )
+
+
+def _plain_change(arguments: dict[str, Any]) -> Plain:
+    changes = _changes(arguments)
+    new = [Line("새 제목", one_line(changes["title"]), ("new_title",))] if "title" in changes else []
+    lines = (*_plain_target(arguments), *new, *_plain_fields(changes))
+    return Plain(("내 할 일 목록만 바뀜",), lines)
 
 
 def _shown(task: dict[str, Any], name: str, list_id: str) -> dict[str, Any]:
@@ -99,10 +161,7 @@ class GoogleTasks:
         return json.dumps(result, ensure_ascii=False)
 
     async def add(self, arguments: dict[str, Any]) -> str:
-        title = text_argument(arguments, "title")
-        if not title:
-            raise ToolError("title 이 필요합니다")
-        body = {"title": title, "notes": text_argument(arguments, "notes"), "due": _due(arguments)}
+        body = _new_task(arguments)
         lists = await self._lists()
         wanted = text_argument(arguments, "list")
         list_id, name = next(
@@ -110,11 +169,7 @@ class GoogleTasks:
         )
         if list_id is None:
             raise ToolError(f"'{wanted}' 목록이 없습니다. 있는 목록: {', '.join(n for _, n in lists)}")
-        task = await self._call(
-            "POST",
-            f"lists/{quote(list_id, safe='')}/tasks",
-            json={k: v for k, v in body.items() if v},
-        )
+        task = await self._call("POST", f"lists/{quote(list_id, safe='')}/tasks", json=body)
         return json.dumps({"saved": True, **_shown(task, name, list_id)}, ensure_ascii=False)
 
     async def _target(self, arguments: dict[str, Any]) -> str:
@@ -130,18 +185,7 @@ class GoogleTasks:
         return path
 
     async def update(self, arguments: dict[str, Any]) -> str:
-        changes: dict[str, Any] = {}
-        if title := text_argument(arguments, "new_title"):
-            changes["title"] = title
-        if (notes := text_argument(arguments, "notes")) is not None:
-            changes["notes"] = notes
-        if (due := _due(arguments)) is not None:
-            changes["due"] = due or None
-        done = arguments.get("done")
-        if isinstance(done, bool):
-            changes["status"] = "completed" if done else "needsAction"
-        if not changes:
-            raise ToolError("바꿀 내용이 없습니다")
+        changes = _changes(arguments)
         path = await self._target(arguments)
         list_id = text_argument(arguments, "list_id") or ""
         name = dict(await self._lists()).get(list_id, "")
@@ -201,6 +245,7 @@ def build_task_tools(google: Connector) -> list[Tool]:
             ["title"],
             risk=s.RiskLevel.LOW,
             handler=tasks.add,
+            plain=_plain_new,
             changes=True,
             confirm_after_untrusted=True,
             from_user=("title", "notes", "list"),
@@ -221,6 +266,7 @@ def build_task_tools(google: Connector) -> list[Tool]:
             ["task_id", "list_id", "title"],
             risk=s.RiskLevel.LOW,
             handler=tasks.update,
+            plain=_plain_change,
             changes=True,
             confirm_after_untrusted=True,
             optional=True,
@@ -235,5 +281,6 @@ def build_task_tools(google: Connector) -> list[Tool]:
             handler=tasks.delete,
             check=tasks.check_delete,
             describe=lambda arguments: f"할 일 삭제 · {text_argument(arguments, 'title')}",
+            plain=lambda arguments: Plain(("내 할 일 목록에서 지워짐",), _plain_target(arguments)),
         ),
     ]
