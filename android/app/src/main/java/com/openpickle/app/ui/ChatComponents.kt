@@ -153,7 +153,7 @@ internal fun ChatTopBar(
                 )
             }
         }
-        IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
+        IconAction(R.drawable.ic_sliders, "설정", onOpenSettings)
     }
 }
 
@@ -226,8 +226,9 @@ internal fun BubbleRow(
                 Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
             ) {
                 Column {
-                    SelectionContainer(Modifier.replyAction(onReply)) {
-                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true)
+                    val reply = steadyReply(onReply)
+                    SelectionContainer {
+                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true, reply)
                     }
                     if (bubble.attachments.isNotEmpty()) {
                         MessageFiles(

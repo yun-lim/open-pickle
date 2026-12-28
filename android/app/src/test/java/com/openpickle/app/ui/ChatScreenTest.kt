@@ -6,6 +6,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionTracer
+import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -168,6 +171,40 @@ class ChatScreenTest {
         }
         assertTrue(shown().toString(), shown().containsAll(listOf("표 찾아 줘", "두 사람이야", "두 사람 표를 찾았습니다.")))
         assertEquals("합쳐진 답에는 인용이 없다", emptyList<String>(), shown().filter { it.startsWith("인용: ") })
+    }
+
+    /** [work] 를 하는 동안 다시 그린 Composable 의 이름. */
+    @OptIn(InternalComposeTracingApi::class)
+    private fun drawnDuring(work: () -> Unit): List<String> {
+        val drawn = mutableListOf<String>()
+        var tracing = true
+        Composer.setTracer(object : CompositionTracer {
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                drawn += info.substringBefore(" (").substringAfterLast('.')
+            }
+            override fun traceEventEnd() = Unit
+            override fun isTraceInProgress() = tracing
+        })
+        try { work() } finally { tracing = false }
+        return drawn
+    }
+
+    @Test
+    fun `새 답이 오는 동안 앞의 답과 표를 다시 그리지 않는다`() {
+        server.fill(2) { (if (it == 0) "비교해 줘" else "앞의 답\\n\\n| 이름 | 값 |\\n|---|---|\\n| 가 | 하나 |") to "old" }
+        val first = drawnDuring { open(); waitFor("앞의 답") { "하나" in shown() } }
+        assertTrue("$first", "ReplyTable" in first && "AssistantReplyText" in first)
+        send("표 찾아 줘")
+        accepted()
+        server.write("t1", "새 답")
+        waitFor("받던 글") { "새 답" in shown() }
+        frames(60)
+        val drawn = drawnDuring {
+            for (n in 1..10) { server.write("t1", " $n"); waitFor("조각 $n") { shown().any { it.endsWith(" $n") } } }
+            frames(10)
+        }
+        assertEquals("새 답만 조각마다 그린다", 10, drawn.count { it == "AssistantReplyText" })
+        assertEquals(0, drawn.count { it == "ReplyTable" })
     }
 
     @Test
@@ -347,6 +384,46 @@ class ChatScreenTest {
         server.releaseOlder()
         frames(150)
         assertTrue(shown().toString(), "찾을 질문" in shown())
+    }
+
+    private val emptyChat = "메시지를 입력해 대화를 시작하세요."
+
+    @Test
+    fun `대화를 모두 지우면 보이던 글이 없어지고, 이어서 보낸 말에는 답이 온다`() {
+        server.fill(120) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 119" in shown() }
+        server.clear()
+        waitFor("빈 채팅") { emptyChat in shown() }
+        assertTrue("실시간 연결됨" in shown())
+        send("새로 시작하자")
+        accepted()
+        server.answer("t1", "네, 새로 시작합니다.")
+        waitFor("답") { "네, 새로 시작합니다." in shown() }
+        frames(60)
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") || "앞의 대화" in it })
+    }
+
+    @Test
+    fun `연결이 끊긴 사이 대화를 지웠어도 다시 연결되면 지운 글이 남지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 7" in shown() }
+        server.clear(told = false)
+        server.disconnect()
+        waitFor("빈 채팅") { emptyChat in shown() }
+    }
+
+    @Test
+    fun `연결이 끊긴 사이 지우고 새로 쓴 글이 있으면 그 글만 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 7" in shown() }
+        server.clear(told = false)
+        server.ask("t9", "다른 기기에서 쓴 글", "completed")
+        server.disconnect()
+        waitFor("새 글") { "다른 기기에서 쓴 글" in shown() }
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") })
     }
 
     /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
@@ -529,6 +606,7 @@ private class ChatServer {
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
+    @Volatile private var gone = false
     private val refusals = AtomicInteger()
     @Volatile var olderAsked = false
         private set
@@ -576,6 +654,13 @@ private class ChatServer {
     fun ask(task: String, text: String, state: String) {
         saved += Saved("q-$task", "user", text, task)
         status[task] = state
+    }
+
+    /** 대화를 모두 지운다. 채팅은 앱이 다시 열 때까지 없다. [told] 가 아니면 지웠다는 이벤트를 보내지 않는다. */
+    fun clear(told: Boolean = true) {
+        saved.clear()
+        gone = true
+        if (told) emit("conversation.deleted", """{"conversation_id":"c","messages":1,"files":0}""")
     }
 
     /** 태스크를 묻는 요청 [count] 번에 오류로 답한다. */
@@ -660,6 +745,8 @@ private class ChatServer {
         log += "$method $path"
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
+        if (path == "/conversations/main" || path == "/chat/messages") gone = false
+        val missing = gone && path.startsWith("/conversations/")
         val answer = when {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
@@ -677,7 +764,7 @@ private class ChatServer {
         }.toByteArray()
         val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
         call.getOutputStream().run {
-            write("HTTP/1.1 ${if (refused) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
+            write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
         }
         call.close()
