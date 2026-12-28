@@ -46,6 +46,7 @@ WebSocket
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -2668,10 +2669,18 @@ async def _leave_card(
 async def _note_unasked(
     rt: Runtime, schedule: s.Schedule, run_id: str, name: str, about: str, *, since: datetime
 ) -> None:
-    """카드도 띄우지 않은 일을 적는다. 막고 있는 카드가 뜬(since) 뒤에 같은 일을 이미 적은 차례가 있으면 처음이 아니다."""
-    what = {"schedule_id": schedule.id, "tool_name": name, "about": about}
-    noted = await rt.store.list_audit_since(since, CARD_NOT_ASKED)
-    first = not any(run != run_id and what.items() <= detail.items() for _, run, detail, _ in noted)
+    """카드도 띄우지 않은 일을 적는다. 막고 있는 카드가 뜬(since) 뒤에 같은 일을 이미 알린 차례가 있으면 처음이 아니다.
+
+    감사 로그는 대화를 지워도 남으므로 받는 사람 같은 글은 적지 않고, 같은 일인지만 견줄 수 있게 해시로 적는다.
+    """
+    digest = hashlib.sha256(about.encode()).hexdigest()
+    what = {"schedule_id": schedule.id, "tool_name": name, "about": digest}
+    first = True
+    for _, run, detail, _ in await rt.store.list_audit_since(since, CARD_NOT_ASKED):
+        if first and run != run_id and what.items() <= detail.items():
+            # 끝내지 못한 차례는 무엇이 빠졌는지 알리지 못했다.
+            task = await rt.store.get_task(run)
+            first = task is None or task.status != s.TaskStatus.COMPLETED
     await rt.store.add_audit("system", CARD_NOT_ASKED, run_id, {**what, "first": first})
 
 
@@ -2789,15 +2798,14 @@ async def _finish_schedule_run(
     completed = task is not None and task.status == s.TaskStatus.COMPLETED
     if ended and completed:
         answer = without_receipt(task.result or "")
-    result = (answer or task.result or "") if completed else ""
-    # 카드도 없이 빠진 일은 모델이 답에 적지 않았어도 알린다. 긴 답에서 잘리지 않게 앞에 둔다.
+    result = ((answer or task.result or "") if completed else "")[:SCHEDULE_RESULT_MAX_CHARS]
+    # 카드도 없이 빠진 일은 모델이 답에 적지 않았어도 알린다. 답을 자른 뒤에 붙여, 지난번 답과 견줄 때 같은 데까지 본다.
     missed = unasked_in(task.result or "") if completed else ""
     if answer and missed:
         result = f"{missed}\n\n{result}"
     # 자주 도는 스케줄이 같은 일을 묻지 못할 때마다 알리지 않게, 앞의 카드에 답할 때까지 처음 한 번만 알린다.
     log = await _when_store_answers(partial(rt.store.task_log, task_id)) if missed else []
     newly_missed = any(action == CARD_NOT_ASKED and detail["first"] for action, detail in log)
-    result = result[:SCHEDULE_RESULT_MAX_CHARS]
     error = task.error if task is not None and task.error else "스케줄 실행이 실패했습니다"
     met = check.met if check else None
     if met is False:

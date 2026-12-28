@@ -3,12 +3,16 @@ import pathlib, subprocess, sys
 T = ["tests/test_approval_wait.py", "tests/test_conditional_schedules.py"]
 A, P = "app/main.py", "app/approvals.py"
 M = [
- ("제목이 다르면 또 알림", A, "    first = not any(run != run_id and what.items() <= detail.items() for _, run, detail, _ in noted)", "    first = True"),
+ ("제목이 다르면 또 알림", A, "            first = task is None or task.status != s.TaskStatus.COMPLETED", "            first = True"),
  ("답이 같아도 제목만 다르면 알림", A, "without_unasked(text)) for text", "text) for text"),
  ("조건 없는 스케줄이 빠진 일을 숨김", A, " and told == last and not newly_missed", " and told == last"),
  ("조건 있는 스케줄이 빠진 일을 숨김", A, "previous.condition_met and not newly_missed", "previous.condition_met"),
- ("다른 사람이 빠진 것을 숨김", A, '"tool_name": name, "about": about}', '"tool_name": name}'),
- ("답한 뒤에도 앞의 기록을 셈", A, "    noted = await rt.store.list_audit_since(since, CARD_NOT_ASKED)", "    noted = await rt.store.list_audit_since(since - timedelta(days=1), CARD_NOT_ASKED)"),
+ ("다른 사람이 빠진 것을 숨김", A, '"tool_name": name, "about": digest}', '"tool_name": name}'),
+ ("답한 뒤에도 앞의 기록을 셈", A, "in await rt.store.list_audit_since(since, CARD_NOT_ASKED):", "in await rt.store.list_audit_since(since - timedelta(days=1), CARD_NOT_ASKED):"),
+ ("실패한 차례도 알린 것으로 셈", A, "            first = task is None or task.status != s.TaskStatus.COMPLETED", "            first = False"),
+ ("감사 로그에 주소를 그대로 적음", A, "    digest = hashlib.sha256(about.encode()).hexdigest()", "    digest = about"),
+ ("빠진 일을 붙인 뒤에 자름", A, '        result = f"{missed}\\n\\n{result}"', '        result = f"{missed}\\n\\n{result}"[:SCHEDULE_RESULT_MAX_CHARS]'),
+ ("답을 자르지 않음", A, 'if completed else "")[:SCHEDULE_RESULT_MAX_CHARS]', 'if completed else "")'),
  ("다시 켠 뒤 말없이 넘어감", A, "            if card.tool_name == name and card.arguments == arguments:", "            if alike and (card.arguments == arguments or (began is not None and card.created_at < began)):"),
  ("다시 켠 뒤 또 물음", A, "                earlier.append(card)", "                pass"),
  ("다시 켠 뒤를 앞서 남긴 카드라고 함", A, "        (earlier, ASKED_BEFORE_RESTART, ASKED_BEFORE_NOTE),", "        (earlier, NOT_ASKED, CARD_THERE_NOTE),"),
