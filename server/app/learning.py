@@ -28,7 +28,7 @@ from typing import Any
 from . import schemas as s
 from .agent import DROP_LEARNED, LEARN
 from .connectors import CALENDAR_EVENTS, CALENDAR_LIST, GMAIL_READ, Connector
-from .jobs import BackgroundJobs, Job, job_origin
+from .jobs import JOB_RECORD, BackgroundJobs, Job, job_origin
 from .notes import SECRET
 from .resume import TOOL_EXECUTED
 from .router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
@@ -116,6 +116,8 @@ _AFTER = re.compile(
 _ENDED = re.compile(r"해지|탈퇴|구독 ?(?:취소|종료)|(?i:subscription.*(?:cancell?ed|ended))")
 _TAG = re.compile(r"^\s*[\[【]([^\]】]{2,20})[\]】]")
 _WITH = re.compile(r"(?<![가-힣])([가-힣]{2,5}?)(?:이?랑|하고|와|과)(?=\s)")
+
+_TIMED = re.compile(r"[월화수목금토일]요일|매일|매주|격주|매달|매월|평일|주말")
 
 # "일정과 메일 보고 나에 대해 알아 둬"
 _ABOUT = r"메일|일정|캘린더|구글|연결한 계정|나에 ?대해|나를|내가 어떤"
@@ -206,7 +208,7 @@ class Learned:
     letters: int
     facts: list[Fact]
     # 지금 기억과 달라 저장하지 않은 것과 그 기억
-    differs: list[tuple[Fact, str]]
+    differs: list[tuple[Fact, s.Memory]]
     known: int
     # 전에 찾아 기억했지만 이제 없는 것. 사용자가 뺐을 것이므로 다시 담지 않는다.
     dropped: list[Fact]
@@ -395,6 +397,16 @@ def _fits(name: str, source: str) -> bool:
     )
 
 
+def _against(fact: Fact, memories: Sequence[s.Memory], old: int) -> str:
+    """fact 와 함께 맞을 수 없는 기억의 id. old 는 모델이 그렇다고 한 번호이고 없으면 0 이다."""
+    # 모델이 번호를 틀릴 수 있어, 같은 이름이 적힌 기억이 있으면 그것으로 본다.
+    named = [m for m in memories if _squeezed(fact.name) in _squeezed(m.content)]
+    if old:
+        return next((m for m in named if m is memories[old - 1]), named[0] if named else memories[old - 1]).id
+    # 모델이 말하지 않았어도 때가 적힌 기억이 이미 있으면 둘 다 담지 않는다.
+    return next((m.id for m in named if fact.found.when and _TIMED.search(m.content)), "")
+
+
 def _picks(reply: str) -> list[dict[str, Any]] | None:
     found = re.search(r"\[.*\]", reply, re.DOTALL)
     try:
@@ -426,7 +438,7 @@ def learned_report(learned: Learned) -> str:
     else:
         parts.append(f"{looked}새로 기억한 것은 없습니다." if learned.differs or learned.known or learned.dropped else f"{looked}{NOTHING_FOUND}")
     if learned.differs:
-        lines = [f"- 지금 기억: {old}\n  찾은 것: {fact.said} — {_how(fact)}" for fact, old in learned.differs]
+        lines = [f"- 지금 기억: {old.content}\n  찾은 것: {fact.said} — {_how(fact)}" for fact, old in learned.differs]
         parts.append("지금 기억과 달라 저장하지 않은 것입니다. 어느 쪽이 맞나요?\n\n" + "\n".join(lines))
     if learned.known:
         parts.append(f"이미 알고 있던 것 {learned.known}개는 그대로 뒀습니다.")
@@ -438,6 +450,12 @@ def learned_report(learned: Learned) -> str:
     if learned.facts:
         parts.append(HOW_TO_DROP)
     return "\n\n".join(parts)
+
+
+def learned_record(learned: Learned) -> str:
+    """다음 답의 모델에게 보일 기록. 어느 쪽이 맞는지 물은 기억을 고칠 수 있게 id 를 적는다."""
+    asked = "".join(f"\n물은 기억 {old.id}: {old.content}" for _, old in learned.differs)
+    return f"{JOB_RECORD}: {JOB_TITLE}{asked}"
 
 
 class Learner:
@@ -550,10 +568,10 @@ class Learner:
         picked = await self._pick(found, memories) if found else []
         seen: set[str] = set()
         facts: list[Fact] = []
-        differs: list[tuple[Fact, str]] = []
+        differs: list[tuple[Fact, s.Memory]] = []
         dropped: list[Fact] = []
         known = 0
-        there = {memory.id: self._redact(memory.content) for memory in memories}
+        there = {m.id: m.model_copy(update={"content": self._redact(m.content)}) for m in memories}
         before = await self._found_before()
         for item in picked:
             number = _number(item, "n", len(found))
@@ -565,14 +583,12 @@ class Learner:
                 continue
             seen.add(fact.key)
             old = _number(item, "differs", len(memories))
-            other = memories[old - 1].id if old else before.get(fact.key)
-            if _number(item, "same", len(memories)) or any(fact.said in content for content in there.values()):
+            if _number(item, "same", len(memories)) or any(fact.said in m.content for m in memories):
                 known += 1
-            elif other in there:
-                # 전에 이렇게 찾아 기억한 것이 그사이 달라졌거나, 모델이 다르다고 한 기억이다.
-                differs.append((fact, there[other]))
-            elif other:
+            elif fact.key in before and before[fact.key] not in there:
                 dropped.append(fact)
+            elif other := before.get(fact.key) or _against(fact, memories, old):
+                differs.append((fact, there[other]))
             elif len(facts) < MAX_FACTS:
                 facts.append(fact)
         return Learned(len(events), len(letters), facts, differs, known, dropped, unread)

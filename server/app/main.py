@@ -192,7 +192,16 @@ from .jobs import (
     job_summary,
     undone_line,
 )
-from .learning import DROP_WITHIN, LEARNED, OFFER, OFFERED, Learned, Learner, learned_report
+from .learning import (
+    DROP_WITHIN,
+    LEARNED,
+    OFFER,
+    OFFERED,
+    Learned,
+    Learner,
+    learned_record,
+    learned_report,
+)
 from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
@@ -3232,7 +3241,7 @@ async def _run_learning(
             job_report(job.title, body),
             notice=body,
             # 일정과 메일의 제목이 섞여 있어 다음 답이 외부 글로 다루게 한다.
-            record=f"{JOB_RECORD}: {job.title}",
+            record=rt.vault.redact(learned_record(learned)),
             also=partial(rt.learner.save, job.id, learned),
         )
 

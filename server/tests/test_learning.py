@@ -302,12 +302,15 @@ def test_a_cancelled_subscription_is_not_kept():
 # --- 지금 기억과 견주고, 빼기 ---
 
 
-def test_what_differs_from_a_memory_is_asked_and_what_is_known_is_left(pickle, google):
+@pytest.mark.parametrize("differs", [0, 1, 2])
+def test_what_differs_from_a_memory_is_asked_and_what_is_known_is_left(pickle, google, differs):
+    # 모델이 다른 기억의 번호를 적거나 다르다고 하지 않아도, 같은 이름과 때가 적힌 기억을 묻는다.
     google.meet("필라테스", 1, 8, 15)
     google.write("별빛극장 <pay@byeolbit.example>", "결제 영수증", 31, 1)
-    client, _ = pickle(
+    client, sent = pickle(
         *GO,
-        picks=[[{"n": 1, "name": "필라테스", "differs": 2}, {"n": 2, "name": "별빛극장", "same": 1}]],
+        text_reply("네"),
+        picks=[[{"n": 1, "name": "필라테스", "differs": differs}, {"n": 2, "name": "별빛극장", "same": 1}]],
         connect=False,
     )
     mine = ["사용자는 격주 수요일 아침에 필라테스를 간다", "사용자는 별빛극장을 구독한다"]
@@ -318,6 +321,10 @@ def test_what_differs_from_a_memory_is_asked_and_what_is_known_is_left(pickle, g
     assert sorted(memories(client)) == sorted(mine)
     assert "어느 쪽이 맞나요?" in told and mine[0] in told and "19:00에 '필라테스' 일정이 있다" in told
     assert "이미 알고 있던 것 1개" in told
+    # 고칠 때 쓸 id 는 모델만 본다.
+    asked = next(m for m in client.get("/api/v1/memories").json()["items"] if m["content"] == mine[0])
+    wait_for_task(client, chat(client, "찾은 게 맞아")["task_id"], "completed")
+    assert asked["id"] not in told and f"물은 기억 {asked['id']}" in str(sent[-1]["messages"])
 
 
 def test_a_number_takes_it_out_and_it_does_not_come_back(pickle, google):
