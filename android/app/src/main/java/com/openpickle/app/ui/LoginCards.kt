@@ -15,10 +15,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.openpickle.app.R
+import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.LoginClient
 import com.openpickle.app.data.LoginEventData
 import com.openpickle.app.data.LoginReply
@@ -46,6 +49,8 @@ import com.openpickle.app.data.RuntimeJson
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -54,14 +59,17 @@ import kotlinx.serialization.json.decodeFromJsonElement
 private const val ENDED = "시간이 지났거나 이미 끝난 로그인 카드입니다."
 private const val NOT_OPENED = "로그인 카드를 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."
 
+/** 폰을 돌려 누른 화면이 없어진 뒤에 알리지 못한 까닭. 새로 만든 화면이 보이게 앱에 하나만 둔다. */
+private val lost = mutableStateMapOf<Pair<ConnectionSettings, String>, String>()
+
 /** 로그인을 기다리는 카드들과 지금 연 카드. 끝난 것은 [onStatus] 로 한 번만 알린다. */
 @Stable
 internal class LoginCards(
     val client: LoginClient,
     private val openedId: MutableState<String?>,
     private val onStatus: (String) -> Unit,
-    /** 직접 로그인하겠다고 했다. 그 태스크가 곧 화면을 넘긴다. 알리지 못했으면 null 로 다시 부른다. */
-    private val onDirect: (taskId: String?) -> Unit = {},
+    /** 직접 로그인하겠다고 했으면 [direct] 다. 그 태스크가 곧 화면을 넘긴다. 다른 것을 골랐거나 알리지 못했으면 아니다. */
+    private val onDirect: (taskId: String?, direct: Boolean) -> Unit = { _, _ -> },
 ) {
     var waiting by mutableStateOf(emptyList<LoginRequest>())
         private set
@@ -137,18 +145,36 @@ internal class LoginCards(
     }
 
     /** 스스로 다시 보내지 않는다. 끝나지 않았으면 그 까닭을 돌려준다. */
-    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean, site: String? = null): String? = settle(
-        login,
-        client.save(login.id, username, password, logIn, site),
-        untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
-    )
+    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean, site: String? = null): String? {
+        choose(login, direct = false)
+        return settle(
+            login,
+            client.save(login.id, username, password, logIn, site),
+            untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
+        )
+    }
 
     /** 답이 오기 전에 이벤트로 시트가 닫히거나 폰을 돌려도 끝까지 알린다. 그때도 화면이 열리게 [onDirect] 는 보내기 전에 부른다. */
-    suspend fun finish(login: LoginRequest, direct: Boolean): String? = withContext(NonCancellable) {
-        if (direct) onDirect(login.taskId)
-        settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
-            .also { if (it != null && direct) onDirect(null) }
+    suspend fun finish(login: LoginRequest, direct: Boolean): String? {
+        val caller = currentCoroutineContext().job
+        return withContext(NonCancellable) {
+            choose(login, direct)
+            val problem = settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
+            if (problem != null) {
+                onDirect(login.taskId, false)
+                if (!caller.isActive && waiting.any { it.id == login.id }) lost[client.settings to login.id] = problem
+            }
+            problem
+        }
     }
+
+    private fun choose(login: LoginRequest, direct: Boolean) {
+        lost -= client.settings to login.id
+        onDirect(login.taskId, direct)
+    }
+
+    /** 폰을 돌리기 전에 누른 것을 알리지 못했으면 그 까닭이다. */
+    fun problem(login: LoginRequest): String? = lost[client.settings to login.id]
 
     private fun settle(login: LoginRequest, reply: LoginReply, untold: String): String? {
         when (reply) {
@@ -176,7 +202,7 @@ internal class LoginCards(
 internal fun rememberLoginCards(
     client: LoginClient,
     onStatus: (String) -> Unit,
-    onDirect: (taskId: String?) -> Unit,
+    onDirect: (taskId: String?, direct: Boolean) -> Unit,
 ): LoginCards {
     val opened = rememberSaveable { mutableStateOf<String?>(null) }
     return remember(client) { LoginCards(client, opened, onStatus, onDirect) }
@@ -188,6 +214,8 @@ internal fun LoginCardRow(logins: LoginCards, onProblem: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var canceling by remember { mutableStateOf<String?>(null) }
     val login = logins.waiting.firstOrNull() ?: return
+    val lost = logins.problem(login)
+    LaunchedEffect(lost) { if (lost != null) onProblem(lost) }
     LoginCard(
         login = login,
         remaining = remainingTime(login.expiresAt),
@@ -394,7 +422,7 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    problem?.let { SheetNotice(it, isError = true) }
+                    (problem ?: logins.problem(login).takeIf { sending == null })?.let { SheetNotice(it, isError = true) }
                 }
                 Column(Modifier.padding(top = 4.dp).offset(x = (-10).dp)) {
                     if (login.action != null) {

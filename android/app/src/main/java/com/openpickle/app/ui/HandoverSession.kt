@@ -63,9 +63,9 @@ internal class BrowserHandovers(
     /** 연 화면을 닫은 뒤에 열 것. */
     private var next: String? = null
 
-    /** [taskId] 가 화면을 넘기면 카드를 누르지 않아도 연다. null 이면 기다리지 않는다. */
-    fun openNext(taskId: String?) {
-        expected.value = taskId
+    /** [taskId] 가 화면을 넘기면 카드를 누르지 않아도 연다. [direct] 가 아니면 그러기로 한 것을 잊는다. */
+    fun openNext(taskId: String?, direct: Boolean = true) {
+        if (direct) expected.value = taskId else if (expected.value == taskId) expected.value = null
         openExpected()
     }
 
