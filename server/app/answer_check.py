@@ -60,17 +60,23 @@ _DONE = re.compile(
 _NOT_DONE = re.compile(r"(?:^|\s)(?:안|못)\s+$")
 # 메일에 적힌 "발송했습니다" 를 옮긴 말. 15" 같은 크기는 따옴표가 아니다.
 _QUOTING = re.compile(r'(?:메일|문자|안내|공지|기사)[^"“”]*(?:(?<![^\s(:,])"|“)(?!\s)[^"“”]*$')
+# 따옴표 뒤에 거기 적혀 있다는 말이 있을 때만 옮긴 말이다. '문자로 "취소했습니다"라고 답장했습니다' 는 비서가 했다는 말이다.
+_WRITTEN_THERE = re.compile(
+    r'[^"“”]*["”](?:(?!보내|답|회신|전달|알[리렸]|[했냈])[^"“”])*(?:적혀|쓰여|나와|있|왔|받았)'
+)
 _SOMEONE_ELSE = (
     r"(?:님|(?<![날글])씨|대리|과장|부장|팀장|대표|사장|교수|원장|담당자|판매자|관계자|직원|회사|본사|업체|정부|국회|법원|검찰|경찰"
     r"|[가-힣A-Z]{2}(?:보험|화재|해상|생명|은행|카드|증권|항공|전자|통신|공사|공단|협회))"
 )
 # "부모님이 묵을 호텔을 예약했습니다" 와 "병원은 3시로 예약했습니다" 는 비서가 했다는 말이라, 누가 했는지 분명한 것만 본다.
-_WHERE = r"(?:(?:\S+(?:(?<!기)에|께|한테|로|까지|부터)|\d+(?:시|분|월|일|건|개|편|명|장))\s+)"
+_WHERE = r"(?:(?:\S+(?:(?<!기)에|께|한테|(?<![대므])로|(?<!때)(?:까지|부터))|\d+(?:시|분|월|일|건|개|편|명|장))\s+)"
 _BY_SOMEONE_ELSE = re.compile(
-    rf"{_SOMEONE_ELSE}[이가]\s{_WHERE}{{0,4}}(?:\S*[^\s먹묵받입읽앉있없찾맡않었았했][을를]\s+)?{_WHERE}{{0,4}}$"
+    rf"{_SOMEONE_ELSE}[이가]\s{_WHERE}{{0,4}}(?:\S*[^\s먹묵받입읽앉있없찾맡않었았했들신좋닫걷맞많넘늦잊][을를]\s+)?{_WHERE}{{0,4}}$"
 )
 _ON_THEIR_PAGE = re.compile(
     rf"(?:{_SOMEONE_ELSE}|병원|호텔|학교|매장)[은는이가]\s(?:\S+\s+){{0,3}}?(?:홈페이지|누리집|약관|설명서|FAQ)(?:\s?공지)?에(?:는|도)?\s"
+    # "홈페이지에 있는 번호를 연락처에 적어 두었습니다" 는 비서가 적었다는 말이다.
+    r"(?!\S*(?:[있없]는|[된한온린힌뜬])\s)(?!.*\S에\s).*(?:[다라]고|(?:불가|가능|문의|필요|제외)로)\s+$"
 )
 # 앱이나 서버를 고쳤다는 말. "표를 고쳤습니다" 처럼 답을 고친 말일 수 있어, 개선 요청만 보냈거나 앱의 무엇을 고쳤다고
 # 했을 때만 본다.
@@ -849,13 +855,13 @@ def _claims_all_watched(sentence: str) -> bool:
     return bool(_WATCHED_ALL.search(_words(sentence)))
 
 
-def _not_by_me(before: str, done: str, relays: bool) -> bool:
-    """했다는 말(done)이 하지 않았다는 말이거나 남이 한 일을 전하는 말인 것이 앞의 말에서 분명한지."""
+def _not_by_me(before: str, done: str, after: str, relays: bool) -> bool:
+    """했다는 말(done)이 하지 않았다는 말이거나 남이 한 일을 전하는 말인 것이 앞뒤의 말에서 분명한지."""
     before = before[-_BEFORE_NOTICE_CHARS:]
     if _NOT_DONE.search(before):
         return True
     return relays and bool(
-        _QUOTING.search(before)
+        _QUOTING.search(before) and _WRITTEN_THERE.match(after[:_BEFORE_NOTICE_CHARS])
         or not re.search("됐|되었", done) and _BY_SOMEONE_ELSE.search(before)
         or done.startswith("적어") and _ON_THEIR_PAGE.search(before)
     )
@@ -890,7 +896,7 @@ def _claims(
     by_me = _BY_ME.search(sentence)
     fixed = (by_me or not (relays or gives_code)) and _APP_FIXED.search(sentence)
     told = (by_me or not relays) and _TOLD_MAKERS.search(sentence)
-    done = any(not _not_by_me(invited[: x.start()], x[0], relays) for x in _DONE.finditer(invited))
+    done = any(not _not_by_me(invited[: x.start()], x[0], invited[x.end() :], relays) for x in _DONE.finditer(invited))
     if done or fixed or told:
         return True
     if _OFFER.search(sentence) or _WHEN_FIXED.search(sentence):
