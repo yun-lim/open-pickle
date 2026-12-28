@@ -17,8 +17,9 @@ import pytest
 from app.config import Settings
 from app.main import create_app
 from app.tools import rail
+from app.tools.rail import FEASTS, SUNDAY_HOLIDAYS
 from app.tools.registry import ToolError
-from app.tools.trains import FEASTS, SUNDAY_HOLIDAYS, build_train_tool, find_stations, find_trains
+from app.tools.trains import build_train_tool, find_stations, find_trains
 
 NAMES = ["서울", "수서", "서대구", "동대구", "부산", "강릉", "청량리", "광주송정"]
 MONDAY = datetime(2027, 1, 18)
@@ -199,10 +200,10 @@ def test_when_the_asked_kind_is_over_the_other_trains_left_that_day_come_first(t
     ("day", "why"),
     [
         ("2027-01-01", "1월 1일은 공휴일"),
-        ("2027-02-09", "2월 9일은 설 연휴 무렵"),  # 대체 공휴일
+        ("2027-02-09", "2월 9일은 설(2월 7일) 연휴 무렵"),  # 대체 공휴일
         ("2027-02-07", "2월 7일은 설 연휴 무렵"),
-        ("2027-02-04", "2월 4일은 설 연휴 무렵"),
-        ("2027-09-17", "9월 17일은 추석 연휴 무렵"),
+        ("2027-02-04", "2월 4일은 설(2월 7일) 연휴 무렵"),
+        ("2027-09-17", "9월 17일은 추석(9월 15일) 연휴 무렵"),
         ("2027-08-15", "8월 15일은 공휴일"),  # 일요일과 겹친 공휴일
         ("2027-07-19", "7월 19일은 공휴일"),
         ("2026-12-31", ""),
@@ -234,8 +235,8 @@ def test_the_holiday_is_of_the_day_the_shown_trains_run(times):
     "day, shown, days",
     [
         ("2027-01-01", "2027-01-02(토)", "1월 1일은 공휴일"),
-        ("2027-02-09", "2027-02-10(수)", "2월 9일은 설 연휴 무렵, 2월 10일은 설 연휴 무렵"),
-        ("2027-02-10", "2027-02-11(목)", "2월 10일은 설 연휴 무렵"),
+        ("2027-02-09", "2027-02-10(수)", "2월 9일은 설(2월 7일) 연휴 무렵, 2월 10일은 설(2월 7일) 연휴 무렵"),
+        ("2027-02-10", "2027-02-11(목)", "2월 10일은 설(2월 7일) 연휴 무렵"),
         ("2027-01-18", "2027-01-19(화)", ""),
     ],
 )

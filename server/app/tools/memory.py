@@ -23,7 +23,7 @@ from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store, utcnow
-from .registry import Tool, ToolError, answer_by
+from .registry import Line, Plain, Tool, ToolError, answer_by, as_shown
 
 logger = logging.getLogger("open_pickle.memory")
 
@@ -56,6 +56,7 @@ LIFE = re.compile(
 )
 MEMORY_MORE_NOTE = "- (더 있음. memory_search 로 찾는다)"
 VAULT_VALUE_MESSAGE = "볼트에 있는 값은 기억에 저장할 수 없습니다"
+CHANGED_MEANWHILE = "승인을 기다리는 동안 기억이 바뀌어 고치지 않았습니다. 기억을 다시 확인하고 요청하세요"
 SEARCH_LIMIT = 8
 SEARCH_MAX_TERMS = 8
 SEARCH_SNIPPET_CHARS = 300
@@ -71,7 +72,6 @@ PICK_SECONDS = 20.0
 ASK_TOKENS = 400
 SAID_MAX_CHARS = 1_000
 NOT_THE_SAME = "memory_id 와 content 가 저장된 기억과 같아야 지울 수 있습니다"
-CHANGED_MEANWHILE = "그사이 기억이 바뀌었습니다. 다시 확인하고 고치세요"
 NOT_SPLIT = (
     "그 사실만 떼어 내지 못해 아무것도 지우지 않았습니다. 이 기억을 모두 지워도 되는지 사용자에게 묻고, 된다고 하면 content 에 "
     "저장된 글을 똑같이 적으세요"
@@ -432,6 +432,8 @@ def build_memory_tools(
             return f"이미 기억하고 있습니다: {same.id}: {same.content}"
         left = ""
         if memory_id:
+            if not as_shown(await plain_save(arguments)):
+                raise ToolError(CHANGED_MEANWHILE)
             old = next((m for m in memories if m.id == memory_id), None)
             if old is None:
                 raise ToolError("고칠 기억을 찾지 못했습니다")
@@ -475,6 +477,26 @@ def build_memory_tools(
                 forget_previous=True,
             ):
                 raise ToolError(CHANGED_MEANWHILE)
+
+    async def plain_save(arguments: dict[str, Any]) -> Plain:
+        content = Line("기억할 말", _content(arguments), ("content",), long=True)
+        memory_id = arguments.get("memory_id")
+        if not memory_id:
+            return Plain(("앞으로의 대화에서 기억함",), (content,))
+        old = [m.content for m in await store.list_memories() if m.id == str(memory_id)]
+        lines = (
+            *(Line("지금 기억", text, long=True) for text in old),
+            content,
+            Line("기억 ID", str(memory_id), ("memory_id",), aside=True),
+        )
+        return Plain(("지금 기억을 이 말로 바꿈",), lines)
+
+    def plain_forget(arguments: dict[str, Any]) -> Plain:
+        lines = (
+            Line("지울 기억", str(arguments.get("content")), ("content",), long=True),
+            Line("기억 ID", str(arguments.get("memory_id")), ("memory_id",), aside=True),
+        )
+        return Plain(("기억이 지워짐", "되돌릴 수 없음"), lines)
 
     async def forget(arguments: dict[str, Any]) -> str:
         """승인 카드에 보인 글(content)만 지운다."""
@@ -662,6 +684,7 @@ def build_memory_tools(
             s.RiskLevel.LOW,
             save,
             title="기억 저장",
+            plain=plain_save,
             changes=True,
             confirm_after_untrusted=True,
             from_user=("content", "memory_id"),
@@ -689,6 +712,7 @@ def build_memory_tools(
             s.RiskLevel.MEDIUM,
             forget,
             title="기억 삭제",
+            plain=plain_forget,
         ),
         Tool(
             ToolSpec(
