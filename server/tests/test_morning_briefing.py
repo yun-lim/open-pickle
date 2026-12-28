@@ -3,12 +3,24 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from app.briefing import BRIEFING, OLD_PROMPTS, renew_briefing
+import pytest
+
+from app.briefing import (
+    BRIEFING,
+    CONNECT_HINT,
+    OLD_PROMPTS,
+    WITHOUT_GOOGLE,
+    offer_briefing_once,
+    renew_briefing,
+)
 
 from .conftest import build_client
+from .test_agent import deepseek, text_reply  # noqa: F401
+from .test_conditional_schedules import run_due
 from .test_google_calendar import (  # noqa: F401
     ACCOUNT,
     SETTINGS,
+    attach,
     client,
     google,
     open_link,
@@ -73,8 +85,101 @@ def test_a_restart_does_not_add_a_briefing_while_a_permission_is_missing(
         assert schedules(restarted) == []
 
 
-def test_without_google_there_is_no_briefing(make_client):
+def test_a_server_that_runs_no_schedules_offers_no_briefing(make_client):
     assert schedules(make_client()) == []
+
+
+@pytest.fixture
+def offered(make_client, google):  # noqa: F811
+    """구글을 연결하지 않은 서버. 목록에는 꺼진 브리핑이 하나 있다."""
+    client = make_client(scheduler_enabled=True, **SETTINGS)  # noqa: F811
+    attach(client, google)
+    [briefing] = schedules(client)
+    return client, f"/api/v1/schedules/{briefing['id']}"
+
+
+def test_without_google_the_briefing_waits_turned_off(offered):
+    client, path = offered  # noqa: F811
+    [briefing] = schedules(client)
+    assert (briefing["title"], briefing["daily_time"]) == (BRIEFING.title, "07:00")
+    assert (briefing["enabled"], briefing["next_run_at"]) == (False, None)
+    turned_on = client.patch(path, json={"enabled": True}).json()
+    assert turned_on["enabled"] and turned_on["next_run_at"]
+
+
+def test_a_restart_does_not_offer_the_briefing_again(offered):
+    client, path = offered  # noqa: F811
+    store = client.app.state.runtime.store
+    client.portal.call(offer_briefing_once, store)
+    assert len(schedules(client)) == 1
+    client.delete(path)
+    client.portal.call(offer_briefing_once, store)
+    assert schedules(client) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "enabled"),
+    [
+        ([], True),
+        ([{"enabled": True, "daily_time": "06:30"}], True),
+        ([{"enabled": True}, {"enabled": False}], False),
+    ],
+    ids=["never touched", "turned on", "turned off again"],
+)
+def test_connecting_google_later_changes_the_same_briefing(offered, google, before, enabled):  # noqa: F811
+    client, path = offered  # noqa: F811
+    for change in before:
+        client.patch(path, json=change)
+    [old] = schedules(client)
+    page = open_link(client, google)[1]
+    [briefing] = schedules(client)
+    assert (briefing["id"], briefing["prompt"]) == (old["id"], BRIEFING.prompt)
+    assert (briefing["enabled"], briefing["daily_time"]) == (enabled, old["daily_time"])
+    assert (briefing["next_run_at"] is not None) is enabled
+    assert (f"매일 아침 {old['daily_time']}" in page.text) is enabled
+
+
+def test_connecting_google_leaves_a_deleted_or_rewritten_briefing_alone(offered, google):  # noqa: F811
+    client, path = offered  # noqa: F811
+    client.patch(path, json={"prompt": "주식만 알려 줘", "enabled": True})
+    page = open_link(client, google)[1]
+    [briefing] = schedules(client)
+    assert (briefing["prompt"], "매일 아침" in page.text) == ("주식만 알려 줘", False)
+    client.delete(path)
+    open_link(client, google)
+    assert schedules(client) == []
+
+
+def test_a_briefing_deleted_before_connecting_google_stays_deleted(offered, google):  # noqa: F811
+    client, path = offered  # noqa: F811
+    client.delete(path)
+    assert "매일 아침" not in open_link(client, google)[1].text
+    assert schedules(client) == []
+
+
+def turned_on(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("오늘은 맑아요")])  # noqa: F811
+    client.portal.call(offer_briefing_once, client.app.state.runtime.store)
+    path = f"/api/v1/schedules/{schedules(client)[0]['id']}"
+    client.patch(path, json={"enabled": True})
+    return client, sent, path
+
+
+def test_only_the_first_briefing_without_google_tells_about_connecting(deepseek):  # noqa: F811
+    client, sent, path = turned_on(deepseek)  # noqa: F811
+    run_due(client, path.rpartition("/")[2], times=2)
+    first, second = (body["messages"][-1]["content"] for body in sent)
+    assert WITHOUT_GOOGLE in first and WITHOUT_GOOGLE in second
+    assert CONNECT_HINT in first and CONNECT_HINT not in second
+
+
+def test_only_the_briefing_without_google_sees_the_background_jobs(deepseek):  # noqa: F811
+    client, sent, path = turned_on(deepseek)  # noqa: F811
+    run_due(client, path.rpartition("/")[2])
+    client.patch(path, json={"prompt": BRIEFING.prompt})
+    run_due(client, path.rpartition("/")[2])
+    tools = [{tool["function"]["name"] for tool in body["tools"]} for body in sent]
+    assert tools[0] - tools[1] == {"list_background_jobs"} and "list_schedules" in tools[1]
 
 
 def test_only_a_default_prompt_the_user_did_not_touch_is_renewed(client, google, monkeypatch):  # noqa: F811
