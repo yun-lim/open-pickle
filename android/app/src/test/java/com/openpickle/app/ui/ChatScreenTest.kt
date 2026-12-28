@@ -104,9 +104,9 @@ class ChatScreenTest {
 
     private fun preparing() = shown().count { it.startsWith(PREPARING) }
 
-    private fun frames(count: Int) = repeat(count) {
+    private fun frames(count: Int, draw: Boolean = true) = repeat(count) {
         shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
-        root().measureAndLayoutForTest()
+        if (draw) root().measureAndLayoutForTest()
         Thread.sleep(2)
     }
 
@@ -359,10 +359,7 @@ class ChatScreenTest {
 
     private fun whileAway(event: () -> Unit) {
         event()
-        repeat(10) {
-            shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
-            Thread.sleep(2)
-        }
+        frames(10, draw = false)
     }
 
     private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
@@ -428,7 +425,24 @@ class ChatScreenTest {
         assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
     }
 
-    /** 답으로 옮긴 바로 다음 그림에서도 목록이 바뀌게, 다른 답을 그림마다 한 조각씩 쓴다. */
+    /**
+     * 답 알림을 누른 뒤 목록을 쉬지 않고 바꾼다. 답으로 옮긴 뒤 그리기 전에 여러 번 바뀌도록, 못 본 글을 읽고도
+     * 스무 번은 화면을 그리지 않는다.
+     */
+    private fun changeWhileGoing(change: () -> Unit) {
+        val asked = server.log.count { it.endsWith("/messages") }
+        var undrawn = 20
+        while (undrawn > 0) {
+            change()
+            frames(1, draw = false)
+            if (server.log.count { it.endsWith("/messages") } > asked) undrawn--
+        }
+        repeat(20) {
+            change()
+            frames(1)
+        }
+    }
+
     @Test
     fun `답 알림을 누른 사이 다른 글이 계속 와도 그사이 온 승인 카드가 아니라 답으로 간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
@@ -437,14 +451,24 @@ class ChatScreenTest {
         away(settle = 0) {
             whileAway { server.answer("t9", found) }
             whileAway { server.ask("메일") }
-            openTask = "t9"
         }
-        var after = 20
-        while (after > 0 && server.connections == 1) {
-            server.write("t8", "글 ")
-            frames(1)
-            if (openTask == null) after--
-        }
+        openTask = "t9"
+        changeWhileGoing { server.write("t8", "글 ") }
+        assertAnswer()
+    }
+
+    @Test
+    fun `승인 카드를 보다가 답 알림을 눌러도, 하던 일의 진행이 바뀌는 사이 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.answer("t9", found)
+        server.ask("메일")
+        waitFor("카드") { "메일 하기" in shown() }
+        frames(60)
+        assertCard("메일")
+        openTask = "t9"
+        var step = 0
+        changeWhileGoing { server.step("t8", "찾는 중 ${step++}") }
         assertAnswer()
     }
 
@@ -565,6 +589,9 @@ private class ChatServer {
 
     fun write(task: String, delta: String) =
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
+
+    fun step(task: String, text: String) =
+        emit("tool.started", """{"conversation_id":"c","task_id":"$task","tool_name":"demo","text":"$text"}""")
 
     fun answer(task: String, text: String) {
         saved += Saved("a-$task", "assistant", text, task)
