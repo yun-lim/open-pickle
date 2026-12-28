@@ -1007,6 +1007,10 @@ class BrowserSessions:
             if not page.is_closed():
                 await page.unroute("**/*")
 
+    def hide(self, session: Session, text: str) -> str:
+        """사용자가 입력한 글과 볼트 값을 가린다. 자를 글은 자르기 전에 가려야 조각이 남지 않는다."""
+        return self._vault.redact(session.hide(text))
+
     async def look(self, arguments: dict[str, Any]) -> str:
         find = arguments.get("find") or ""
         if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
@@ -1205,7 +1209,7 @@ class BrowserSessions:
         if is_private(session, element.key, element.alone, info):
             return " (채워져 있음, 값은 숨김)"
         # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
-        value = " ".join(self._vault.redact(session.hide(info["value"])).split())
+        value = " ".join(self.hide(session, info["value"]).split())
         return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---

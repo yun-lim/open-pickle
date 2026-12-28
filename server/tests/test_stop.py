@@ -429,6 +429,7 @@ def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk,
     decide(client, card, "approve")
     until(lambda: busy._waiters)
     assert stop(client, first["task_id"])["status"] == "running"
+    until(lambda: client.app.state.runtime.turns.get(first["task_id"]).stopping)
     client.portal.call(_unlock, busy)
     wait_for_task(client, first["task_id"], "canceled")
     assert (sent, last_said(client)) == ([], "멈췄습니다. 하지 못한 일: mail.")
@@ -599,6 +600,28 @@ def test_a_job_whose_card_was_just_approved_goes_on(assistant):  # noqa: F811
     client.portal.call(runtime.store.decide_approval, job["approval_id"], "approve")
     assert cancel(client, job["id"]).status_code == 409
     client.portal.call(runtime.approval_waiters[job["approval_id"]].set_result, None)
+    wait_for_job(client, "completed")
+    assert len(sent) == 1
+
+
+def test_a_job_approved_while_the_stop_closes_its_card_goes_on(assistant, monkeypatch):  # noqa: F811
+    """승인받은 일을 막 시작하려는 때이다. 멈추기는 물러나므로 일이 스스로 끝나면 '하는 중' 으로 남는다."""
+    client, _, _ = assistant([START, text_reply("시작했어요")], [tool_reply("mail"), text_reply("보냈습니다")])
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    ask(client)
+    (task,) = wait_for_job(client, "waiting_approval")
+    runtime = client.app.state.runtime
+    job, withdraw = runtime.jobs.get(task["id"]), runtime.jobs._withdraw
+
+    async def approved_first(held, approval_id):
+        await main._apply_approval_decision(runtime, approval_id, "approve", None)
+        async with asyncio.timeout(10):
+            while not (job.busy._waiters or job.run.done()):
+                await asyncio.sleep(0)
+        await withdraw(held, approval_id)
+
+    monkeypatch.setattr(runtime.jobs, "_withdraw", approved_first)
+    assert cancel(client, task["id"]).status_code == 409
     wait_for_job(client, "completed")
     assert len(sent) == 1
 
