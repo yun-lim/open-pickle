@@ -6,6 +6,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionTracer
+import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -168,6 +171,40 @@ class ChatScreenTest {
         }
         assertTrue(shown().toString(), shown().containsAll(listOf("표 찾아 줘", "두 사람이야", "두 사람 표를 찾았습니다.")))
         assertEquals("합쳐진 답에는 인용이 없다", emptyList<String>(), shown().filter { it.startsWith("인용: ") })
+    }
+
+    /** [work] 를 하는 동안 다시 그린 Composable 의 이름. */
+    @OptIn(InternalComposeTracingApi::class)
+    private fun drawnDuring(work: () -> Unit): List<String> {
+        val drawn = mutableListOf<String>()
+        var tracing = true
+        Composer.setTracer(object : CompositionTracer {
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                drawn += info.substringBefore(" (").substringAfterLast('.')
+            }
+            override fun traceEventEnd() = Unit
+            override fun isTraceInProgress() = tracing
+        })
+        try { work() } finally { tracing = false }
+        return drawn
+    }
+
+    @Test
+    fun `새 답이 오는 동안 앞의 답과 표를 다시 그리지 않는다`() {
+        server.fill(2) { (if (it == 0) "비교해 줘" else "앞의 답\\n\\n| 이름 | 값 |\\n|---|---|\\n| 가 | 하나 |") to "old" }
+        val first = drawnDuring { open(); waitFor("앞의 답") { "하나" in shown() } }
+        assertTrue("$first", "ReplyTable" in first && "AssistantReplyText" in first)
+        send("표 찾아 줘")
+        accepted()
+        server.write("t1", "새 답")
+        waitFor("받던 글") { "새 답" in shown() }
+        frames(60)
+        val drawn = drawnDuring {
+            for (n in 1..10) { server.write("t1", " $n"); waitFor("조각 $n") { shown().any { it.endsWith(" $n") } } }
+            frames(10)
+        }
+        assertEquals("새 답만 조각마다 그린다", 10, drawn.count { it == "AssistantReplyText" })
+        assertEquals(0, drawn.count { it == "ReplyTable" })
     }
 
     @Test
