@@ -32,6 +32,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -104,6 +105,9 @@ class BrowserHandoverTest {
         compose.waitUntil("글을 쓰는 동안", 5_000) { compose.onAllNodes(hasText("끝났어요")).fetchSemanticsNodes().isEmpty() }
         return window().bottom - tall
     }
+
+    /** 글을 쓰는 줄의 높이. */
+    private fun typedLine() = compose.onNode(hasText("화면에서 칸을 누른 뒤 쓰세요"), useUnmergedTree = true).fetchSemanticsNode().size.height
 
     private fun window() = compose.onRoot().fetchSemanticsNode().boundsInRoot
 
@@ -179,11 +183,13 @@ class BrowserHandoverTest {
     /** 비밀번호를 쓰는 동안 어느 사이트인지 늘 보여야 한다. [keyboard] 에는 위아래 줄의 높이도 들어 있다. */
     private fun assertTypable(fontScale: Float, keyboard: Int, site: String = SITE) {
         open(fontScale, site)
+        val line = typedLine()
         val top = showKeyboard(keyboard)
         listOf("주소" to hasText(site), "입력 칸" to hasSetTextAction(), "페이지" to PAGE).forEach { (what, matcher) ->
             val spot = assertSeen(what, matcher)
             assertTrue("$what $spot 이 키보드($top) 위에 있다", spot.bottom <= top)
         }
+        assertEquals("쓰는 줄이 눌리지 않는다", line, typedLine())
     }
 
     @Test
