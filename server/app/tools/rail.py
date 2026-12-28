@@ -60,6 +60,9 @@ _FAST_SECTIONS = {
     "공항철도 직통열차": (("서울", "인천공항1터미널", "인천공항2터미널"),),
 }
 _OLD_AFTER = timedelta(days=365)
+_SURE_WITHIN = timedelta(minutes=5)
+# 급행이 하루 내내 자주 다니는 노선. 시각표가 오래돼도 급행을 타는 것으로 셈한다.
+_FAST_ALL_DAY = frozenset({"9호선"})
 SOON_MINUTES = 60
 # 역 사이 직선거리를 서울교통공사 역간거리와 맞춘 값과, 노선마다 다른 만큼의 폭.
 _TRACK, _TRACK_SPREAD = 1.042, 0.02
@@ -237,8 +240,8 @@ class RailTimes:
             if service not in running:
                 continue
             line, fast, ids, _ = self.patterns[index]
-            # 오래된 시각표의 급행은 지금도 그 무렵에 다니는지 몰라 걸리는 시간을 셈할 때 뺀다.
-            if (fast or sure) and line in old:
+            # 오래된 시각표의 드문 급행은 지금도 그 무렵에 다니는지 몰라 걸리는 시간을 셈할 때 뺀다.
+            if line in old and (sure or fast and line not in _FAST_ALL_DAY):
                 continue
             leaves = start
             for place in range(len(ids) - 1):
@@ -627,13 +630,13 @@ def plan(
         until = datetime.strptime(times.trains_until, "%Y%m%d")
         no_trains = f"기차 시각표가 {until:%Y-%m-%d} 까지뿐이라 기차는 빼고 셈함"
 
-    def find(moment: datetime, arrive: bool) -> list[Trip]:
+    def find(moment: datetime, arrive: bool, sure: bool = False) -> list[Trip]:
         found: list[Trip] = []
         for trains in (True, False) if far else (False,):
             starts = times.near(origin, origin_station, trains=trains)
             ends = times.near(destination, destination_station, trains=trains)
             if starts and ends:
-                trips = times.search(starts, ends, moment, arrive=arrive, trains=trains)
+                trips = times.search(starts, ends, moment, arrive=arrive, trains=trains, sure=sure)
                 found += [trip for trip in trips[: 2 if far else 3] if trip not in found]
         return found
 
@@ -648,6 +651,13 @@ def plan(
             "그 시각에 전철과 기차로 이어지는 길을 시각표에서 찾지 못했습니다." + f" {no_trains}." * bool(no_trains)
         )}
 
+    if trips[0].old_lines and not missed:
+        # 시각표가 맞는 길이 비슷하게 닿으면 그 길을 먼저 권해 출발 시각과 막차까지 말한다.
+        sure = next(iter(find(begin or by, begin is None, sure=True)), None)
+        if sure is not None and (
+            trips[0].leaves - sure.leaves if begin is None else sure.arrives - trips[0].arrives
+        ) <= _SURE_WITHIN:
+            trips = [sure, *(trip for trip in trips if trip != sure)][:3]
     best = trips[0]
     old = best.old_lines
     asked = (begin or by).date()

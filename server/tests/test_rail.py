@@ -207,6 +207,25 @@ def test_the_last_train_comes_from_lines_with_a_known_timetable(times):
     )
 
 
+@pytest.mark.parametrize(
+    ("leaves", "minutes", "asked", "sure"),
+    [
+        ("09:10", 15, {"leave": "09:06"}, True),
+        ("09:08", 4, {"leave": "09:06"}, False),
+        ("09:13", 17, {"by": "09:31"}, True),
+        ("09:24", 5, {"by": "09:31"}, False),
+    ],
+)
+def test_a_known_timetable_comes_first_when_it_is_about_as_fast(times, leaves, minutes, asked, sure):
+    # 가 → 라 로 바로 가는 오래된 노선과, 09:10 에 떠나 갈아타고 09:30 에 닿는 길을 견준다.
+    times.dates["3호선"] = "2020-01-01"
+    times.patterns.append(["3호선", 0, [0, 4], []])
+    times.trips.append((len(times.patterns) - 1, 1, at(leaves), [minutes * 2]))
+    result = ask(0, 4, **asked)
+    assert ("estimate" not in result) is ("estimate" not in result["routes"][0]) is sure
+    assert any("estimate" in route for route in result["routes"])
+
+
 def test_a_line_changes_only_from_the_day_of_the_change(times):
     times.changed["1호선"] = "2027-01-19"
     assert "estimate" not in ask(0, 2, leave="09:06")
@@ -308,6 +327,8 @@ def find(real, start: str, end: str, line: str, other: str) -> dict:
         ("수원", "1호선", "시청", "1호선", 50, 75, "2,"),
         ("해운대", "부산 2호선", "부산", "부산 1호선", 38, 60, "1,800원"),
         ("서울", "4호선", "부산", "부산 1호선", 130, 200, "미확인"),
+        # 9호선은 시각표가 오래돼도 하루 내내 다니는 급행으로 셈한다. 각역 열차로는 한 시간쯤이다.
+        ("김포공항", "9호선", "종합운동장", "9호선", 36, 46, "1,"),
         # 순환하는 노선의 요금은 순환 구간까지 넣은 가장 짧은 거리로 셈한다.
         ("성수", "2호선", "건대입구", "2호선", 1, 4, "1,550원"),
         ("잠실", "2호선", "을지로입구", "2호선", 22, 32, "1,650원"),
