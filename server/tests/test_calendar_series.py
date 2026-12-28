@@ -195,7 +195,7 @@ def test_a_class_ends_after_this_month(connected, google):
         "반복 일정 삭제 · 주간 회의",
         "이번부터 모두: 2037년 2월 2일(월) 오전 10시부터 6회",
         "지우는 날: 2037년 2월 2일(월) 오전 10시, 2월 9일(월), 2월 16일(월) …",
-        "마지막 회차: 2037년 1월 26일(월) 오전 10시. 그 앞의 4회는 그대로",
+        "남는 회차: 4회. 마지막은 2037년 1월 26일(월) 오전 10시",
     ]
     assert "2월 2일(월) 오전 10시부터 모두 지웠습니다" in approve(connected, "calendar_delete_event", **change)
     assert days(google) == [f"{day}T10:00" for day in ("01-05", "01-12", "01-19", "01-26")]

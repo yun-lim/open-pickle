@@ -1202,7 +1202,7 @@ def _series_delete(arguments: dict[str, Any], scope: str, calendar_id: str, one:
     lines += [
         f"이번부터 모두: {_card_time(one.target)}부터 {one.how_many_left()}",
         f"지우는 날: {_card_dates(one.left())}",
-        f"마지막 회차: {_card_time(one.ahead[-1])}. 그 앞의 {len(one.ahead)}회는 그대로",
+        f"남는 회차: {len(one.ahead)}회. 마지막은 {_card_time(one.ahead[-1])}",
     ]
     if changed:
         lines.append(f"따로 고친 {_days(changed)}도 지움")
