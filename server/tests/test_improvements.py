@@ -371,19 +371,24 @@ def test_a_slow_receiver_does_not_hold_the_answer(app, monkeypatch):
 def test_a_request_sent_with_no_time_left_is_kept_and_sent_later(app, monkeypatch):
     """답할 시간이 다 돼 끊기면, 적어 둔 요청을 두고 직접 확인하라고 하게 된다."""
     monkeypatch.setattr(improvements, "RETRY_SECONDS", 0.3)
-    client, sent, received = app(agent_max_seconds=improvements.ANSWER_SECONDS + 0.5)
-    working = client.app.state.runtime.improvements.transport
+    monkeypatch.setattr(improvements, "SEND_SECONDS", 60)
+    monkeypatch.setattr(improvements, "ANSWER_SECONDS", 7)
+    client, sent, received = app(agent_max_seconds=8)
+    sender, held = client.app.state.runtime.improvements, []
+    answer = sender.transport.handler
 
-    async def never(request):
-        await asyncio.sleep(60)
+    async def slow_once(request):
+        if not held:
+            held.append(request)
+            await asyncio.sleep(60)
+        return answer(request)
 
-    client.app.state.runtime.improvements.transport = httpx.MockTransport(never)
+    sender.transport = httpx.MockTransport(slow_once)
     ask(client)
     assert "저절로 다시 보내니" in sent[-1]["messages"][-1]["content"]
-    client.app.state.runtime.improvements.transport = working
     wait_until_sent(client)
     [item] = saved(client)
-    assert [request.headers["Idempotency-Key"] for request in received] == [item.id]
+    assert [x.headers["Idempotency-Key"] for x in held + received] == [item.id] * 2
 
 
 @pytest.mark.parametrize("is_kept", [True, False])
