@@ -1,0 +1,40 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: link-guard diag (scratch)
+
+on:
+  push:
+    branches: [capy/link-guard-scratch]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [3ad1442, 65e24e6, ce2ce2a, new]
+    name: ${{ matrix.code }}
+    env:
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: mkdir -p /tmp/rev && cp scratch129/* /tmp/rev/ && git checkout -q --detach ce2ce2a
+      - if: matrix.code != 'new'
+        run: git checkout ${{ matrix.code }} -- server/app && git diff --cached --stat | tail -1
+      - if: matrix.code == 'new'
+        run: cp /tmp/rev/browser_window.py server/app/tools/ && git diff --stat
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+        working-directory: server
+      - working-directory: server
+        run: |
+          cp /tmp/rev/test_zz_*.py tests/
+          for i in 1 2 3; do
+            pytest -q -s -o faulthandler_timeout=90 --tb=short tests/test_zz_diag.py tests/test_zz_rest129.py 2>&1 | grep -E "^(DIAG|LAYER|ACCOUNT|QUIET|FAILED|ERROR|E  )|passed|failed" | cut -c1-260 || true
+          done
+          pytest -q -o faulthandler_timeout=90 --tb=short tests/test_browser_login.py -k "returns_through" 2>&1 | grep -E "^(FAILED|E  )|passed|failed" | cut -c1-260 || true
