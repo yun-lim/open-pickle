@@ -21,7 +21,17 @@ from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_files import attach
 from .test_runtime import decide, wait_for_task, wait_until_idle
 
-MESSAGE_KEYS = {"id", "conversation_id", "role", "text", "task_id", "created_at", "attachments"}
+MESSAGE_KEYS = {
+    "id",
+    "conversation_id",
+    "role",
+    "text",
+    "task_id",
+    "created_at",
+    "attachments",
+    "reply_to_message_id",
+    "answered_by_task_id",
+}
 
 
 def test_conversation_list_is_newest_first_and_restorable(make_client):
