@@ -32,6 +32,8 @@ from .search import (
 answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 # 지금 하는 일을 승인받은 카드의 글. 승인을 기다리는 동안 카드에 적은 것이 달라졌는지 툴이 견준다.
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
+# 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
+card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
 
 
 class ToolError(Exception):
