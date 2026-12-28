@@ -27,6 +27,7 @@ case "$GROUP" in
   papers) PARTS="papers" ;;
   closing|race) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
+  behind) PARTS="behind"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac
