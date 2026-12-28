@@ -63,6 +63,37 @@ class ApprovalPresentationTest {
         listOf("보고서.pdf", "report.pdf", "3.5점", "kim@example.com", "1.2.3", "오전 10시/오후 3시").forEach { assertEquals(it, 0, links(it)) }
     }
 
+    @Test fun `links written without a space between them count one by one`() {
+        fun counts(text: String) = hiddenText(text, 0)!!.let { it.links to it.addresses }
+        val shop = "https://a.example/x"
+        for (joint in listOf(",", "(", "·", "|", ")(", "、")) assertEquals(joint, 2 to 0, counts("$shop${joint}https://evil.example/y"))
+        assertEquals(3 to 0, counts("$shop,evil.shop,pay.evil.io"))
+        assertEquals(2 to 1, counts("evil.shop(kim@example.com)결제.com"))
+        // 링크 안에 든 주소는 그 링크의 일부이다.
+        listOf("$shop?from=naver.com", "$shop/b.shop", "https://kim@evil.example/", "$shop?to=https://b.example").forEach {
+            assertEquals(it, 1 to 0, counts(it))
+        }
+        // 앞의 것은 끝까지 보이고 뒤의 것만 가려졌다.
+        assertEquals(1, hiddenText("$shop,evil.shop", shop.length + 1)!!.links)
+        assertEquals(2, hiddenText("$shop,evil.shop", shop.length - 1)!!.links)
+    }
+
+    @Test fun `an address without http counts because mail apps make it a link`() {
+        fun counts(text: String) = hiddenText(text, 0)!!.let { it.links to it.addresses }
+        listOf("evil.shop", "pay.evil.io", "결제.com", "결제.한국", "xn--od1b.xn--3e0b707e", "주소:evil.shop", "evil.shop에서", "evil.shop.다음").forEach {
+            assertEquals(it, 1 to 0, counts(it))
+        }
+        listOf("kim.lee@example.com", "문의는kim@example.com으로", "kim.lee@결제.com", "a+b@example.co.kr.").forEach { assertEquals(it, 0 to 1, counts(it)) }
+        listOf("회의록.HWPX", "a.jpeg", "index.html", "1.5kg", "12.30", "했습니다.그리고", "node.js").forEach { assertEquals(it, 0 to 0, counts(it)) }
+    }
+
+    @Test(timeout = 5_000) fun `long writing without spaces is counted quickly`() {
+        val n = 60_000
+        listOf("a".repeat(n), "a.".repeat(n / 2), "aa.".repeat(n / 3) + "@", "https://a.co,".repeat(n / 13), "a@".repeat(n / 2), "-".repeat(n), "가.".repeat(n / 2)).forEach {
+            hiddenText(it, 0)
+        }
+    }
+
     @Test fun `edge whitespace and line breaks keep their JSON notation`() {
         assertEquals("\" a@b.c\"", approvalValueText(JsonPrimitive(" a@b.c")))
         assertEquals("\"a@b.c \"", approvalValueText(JsonPrimitive("a@b.c ")))

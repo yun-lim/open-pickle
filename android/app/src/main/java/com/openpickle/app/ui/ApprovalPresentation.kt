@@ -36,11 +36,42 @@ internal fun approvalExpiry(expiresAt: String, now: Instant, zone: ZoneId = Zone
     return ApprovalExpiry(remaining, tomorrow + at.format(expiryClock))
 }
 
-private val linkPattern = Regex(
-    """(?:https?://|www\.)\S+|(?<![A-Za-z0-9@._-])(?:[a-z0-9-]+\.)+(?:[a-z]{2,}/\S*|(?:com|net|org|kr)(?![a-z0-9]))""",
+private const val TOP_DOMAIN = """(?:xn--[a-z0-9-]+|[a-z]{2,}|한국)"""
+
+/** 최상위 도메인이 아니라 파일 이름의 끝에 오는 말. 보고서.pdf 는 눌러도 열리지 않는다. */
+private const val FILE_ENDING =
+    "(?:pdf|docx?|xlsx?|pptx?|hwpx?|txt|csv|jpe?g|png|gif|webp|heic|svg|html?|xml|json|js|css|exe|apk|gz)(?![a-z0-9-])"
+
+/** 메일 주소(1번 묶음), http 로 시작하는 링크, http 없이 적은 주소의 시작. 메일 앱은 evil.shop 도 눌리게 만든다. */
+private val destinationPattern = Regex(
+    """((?<![a-z0-9._%+-])[a-z0-9._%+-]++@(?:[\p{L}\p{N}-]+\.){1,30}$TOP_DOMAIN)|https?://""" +
+        """|(?<![\p{L}\p{N}@._-])(?:[\p{L}\p{N}-]+\.){1,30}(?!$FILE_ENDING)$TOP_DOMAIN(?![a-z0-9@-])""",
     RegexOption.IGNORE_CASE,
 )
-private val mailPattern = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+""")
+
+/** 이 뒤에 오는 주소는 앞에 적은 링크의 일부이다. 쉼표, 괄호, 가운뎃점으로 붙인 것은 다른 링크로 센다. */
+private const val INSIDE_LINK = "/=&?#%:~+"
+
+private data class Destination(val end: Int, val mail: Boolean)
+
+/** 글에 적힌 링크와 메일 주소. 빈칸 없이 붙여 적어도 따로 센다. */
+private fun destinationsIn(text: String): List<Destination> {
+    val found = mutableListOf<Destination>()
+    var wordEnd = 0
+    for (match in destinationPattern.findAll(text)) {
+        val start = match.range.first
+        val mail = match.groups[1] != null
+        if (start >= wordEnd) {
+            wordEnd = start
+            while (wordEnd < text.length && !text[wordEnd].isWhitespace()) wordEnd++
+        } else if (!found.last().mail) {
+            if (text[start - 1] in INSIDE_LINK) continue
+            found[found.lastIndex] = Destination(start, mail = false)
+        }
+        found += Destination(if (mail) match.range.last + 1 else wordEnd, mail)
+    }
+    return found
+}
 
 /** 접은 글에서 가려진 것. */
 internal data class HiddenText(val chars: Int, val links: Int, val addresses: Int) {
@@ -58,8 +89,8 @@ internal data class HiddenText(val chars: Int, val links: Int, val addresses: In
 internal fun hiddenText(text: String, visible: Int): HiddenText? {
     val rest = text.substring(visible).trim()
     if (rest.isEmpty()) return null
-    fun hidden(pattern: Regex) = pattern.findAll(text).count { it.range.last >= visible }
-    return HiddenText(rest.codePointCount(0, rest.length), hidden(linkPattern), hidden(mailPattern))
+    val (addresses, links) = destinationsIn(text).filter { it.end > visible }.partition { it.mail }
+    return HiddenText(rest.codePointCount(0, rest.length), links.size, addresses.size)
 }
 
 /**
