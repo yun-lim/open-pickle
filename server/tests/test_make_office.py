@@ -431,6 +431,16 @@ async def test_slide_numbers_stay_in_the_range_the_format_allows():
     assert starts == [1, 999]
 
 
+async def test_boxes_after_a_number_are_drawn_in_a_font_that_has_them():
+    # 글꼴을 정하지 않으면 색이 든 그림 글자로 보이는 곳이 있다.
+    paragraph = (await word("1. [x] 계약")).paragraphs[0]
+    assert [(run.text, run.font.name) for run in paragraph.runs] == [("☑ ", "Segoe UI Symbol"), ("계약", None)]
+    (slide,) = await slides("## 가\n\n1. [ ] 잔금")
+    (box, said) = slide.placeholders[1].text_frame.paragraphs[0].runs
+    assert (box.text, said.text) == ("☐ ", "잔금") and said.font.name is None
+    assert re.findall(r'<a:(?:latin|ea) typeface="([^"]+)"', slide.part.blob.decode()) == ["Segoe UI Symbol"] * 2
+
+
 async def test_only_web_mail_and_phone_addresses_become_links():
     good = ["https://a.com/x", "HTTP://b.com", "mailto:a@b.com", "tel:010-0000-0000"]
     bad = ["//evil.example/x", "smb://evil/x", "file:///c:/x", "search-ms:query=x", "보고서.docx", "https:/\\evil/x"]
