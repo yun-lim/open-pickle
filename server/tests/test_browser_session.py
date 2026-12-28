@@ -26,7 +26,7 @@ from app.tools import browser_session, browser_worker
 from app.tools.addresses import KnownAddresses
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import ToolError, ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure, stop_wanted
 from app.vault import REDACTED, Vault
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -1021,6 +1021,95 @@ async def test_a_long_name_with_a_live_tail_is_still_pressed(browser, shop, monk
     await browser.act(("click", name[:80], {}))
     await asyncio.sleep(0.5)
     assert "POST /bought" in seen
+
+
+@pytest.fixture
+def late(monkeypatch):
+    """/late 를 부르면 이것을 켤 때까지 답하지 않는 가게. /order 에 보일 글은 order 에 적는다."""
+    answer = threading.Event()
+    answer.order = pay_form("/late")
+
+    def say(handler):
+        answer.wait(20)
+        body = "<h1>주문을 받았습니다</h1>".encode()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def page(method, path, form):
+        busy = "<h1>주문을 받았습니다</h1><img src='/late'>"
+        return {"/late": say, "/order": answer.order, "/busy": busy}.get(path, "<h1>가게</h1>")
+
+    monkeypatch.setattr(sys.modules[__name__], "page_for", page)
+    yield answer
+    answer.set()
+
+
+async def test_an_order_without_an_answer_is_given_up_but_can_be_seen_later(browser, shop, late, monkeypatch):
+    url, seen = shop
+    monkeypatch.setattr(browser_session, "SENT_SECONDS", 1)
+    await browser.call("browser_visit", url=f"{url}/order")
+    began = time.monotonic()
+    with pytest.raises(ToolUnsure, match="보냈지만 결과를 받지 못해"):
+        await browser.act(("click", "결제하기", {}))
+    assert time.monotonic() - began < 5
+    # 보낸 것을 끊지 않았으므로 늦게 온 결과를 볼 수 있다.
+    late.set()
+    assert "주문을 받았습니다" in (await browser.call("browser_look"))["text"]
+    assert seen.count("POST /late") == 1
+
+
+async def test_a_page_opened_by_a_button_is_waited_for_longer_than_an_order(browser, shop, late, monkeypatch):
+    """확인서를 만드는 버튼은 오래 걸리기도 한다. 보낸 것이 없으면 일찍 그만두지 않는다."""
+    monkeypatch.setattr(browser_session, "SENT_SECONDS", 0.5)
+    late.order = pay_script("location = '/late'")
+    await browser.call("browser_visit", url=f"{shop[0]}/order")
+    threading.Timer(2, late.set).start()
+    assert "주문을 받았습니다" in (await browser.act(("click", "결제하기", {})))["text"]
+
+
+@pytest.mark.parametrize(
+    ("order", "name", "error"),
+    [
+        (pay_form("/late"), "결제하기", "보냈지만 결과를 받지 못해"),
+        (pay_script("location = '/late'"), "결제하기", "멈추라고 해서 됐는지 알 수 없습니다"),
+        ("<a href='/late'>안내</a>", "안내", "열지 못했습니다"),
+    ],
+    ids=["form", "script", "link"],
+)
+async def test_a_stop_does_not_wait_for_a_silent_shop(browser, shop, late, monkeypatch, order, name, error):
+    url, seen = shop
+    monkeypatch.setattr(browser_session, "STOP_SECONDS", 0.5)
+    late.order = order
+    await browser.call("browser_visit", url=f"{url}/order")
+    stop_wanted.set(lambda: any("/late" in line for line in seen))
+    began = time.monotonic()
+    with pytest.raises(ToolError, match=error) as failure:
+        await browser.act(("click", name, {}))
+    assert time.monotonic() - began < 5
+    # 링크를 연 것은 아무것도 바꾸지 않아 다시 해도 된다.
+    assert isinstance(failure.value, ToolUnsure) == (name != "안내")
+
+
+async def test_a_stop_before_the_press_does_not_press(browser, shop, late):
+    url, seen = shop
+    await browser.call("browser_visit", url=f"{url}/order")
+    stop_wanted.set(lambda: True)
+    with pytest.raises(ToolError, match="누르지 않았습니다") as failure:
+        await browser.act(("click", "결제하기", {}))
+    assert not isinstance(failure.value, ToolUnsure) and "POST /late" not in seen
+
+
+async def test_a_stop_after_the_answer_came_still_reads_it(browser, shop, late, monkeypatch):
+    """답이 왔으면 됐는지 알 수 있으므로, 그림을 받느라 늦어도 마저 읽는다."""
+    monkeypatch.setattr(browser_session, "STOP_SECONDS", 1.5)
+    late.order = pay_form("/busy")
+    url, seen = shop
+    await browser.call("browser_visit", url=f"{url}/order")
+    stop_wanted.set(lambda: "POST /busy" in seen)
+    assert "주문을 받았습니다" in (await browser.act(("click", "결제하기", {})))["text"]
 
 
 async def test_a_new_window_is_followed_and_left_when_closed(browser, shop):
