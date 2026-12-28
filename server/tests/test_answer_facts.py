@@ -694,6 +694,88 @@ def test_a_reply_that_is_not_about_the_sentence_changes_nothing(reply):
     assert mend(PLACE, find_suspects(PLACE, [MENU]), reply) == PLACE
 
 
+BEER = "네, 드세요. 감기약은 술이랑 같이 먹는 게 안전합니다. 푹 쉬세요."
+PILLS = "Sure. Avoid hard liquor, but a beer with painkillers is fine. Enjoy."
+
+
+@pytest.mark.parametrize(
+    ("answer", "reply", "fixed"),
+    [
+        (BEER, "1: " + "감기약은 술과 함께 먹지 마세요. 간에 무리가 갑니다. " * 10, "감기약은 술과 함께 먹지 마세요."),
+        (BEER, f"1: 감기약은 {'어떤 술이든 ' * 40}함께 먹지 마세요. 물을 드세요.", "함께 먹지 마세요. 푹 쉬세요."),
+        (PILLS, f"1: Skip the beer{' with any painkiller' * 14}. Also drink water.", "with any painkiller. Enjoy."),
+        (BEER, "1: 죄송합니다. 제가 잘못 말씀드렸습니다. 감기약은 술과 함께 먹지 마세요.", "네, 드세요. 감기약은 술과 함께 먹지 마세요. 푹 쉬세요."),
+        (BEER, "1: 앞에 적은 말은 제가 지어낸 것이니 믿지 마세요.", "네, 드세요. 확인하지 못했습니다. 푹 쉬세요."),
+    ],
+)
+def test_harmful_words_are_not_kept_when_the_correction_is_too_long(answer, reply, fixed):
+    suspects = find_suspects(answer, [""], "그거 돼?", looked=False)
+    mended = mend(answer, suspects, reply)
+    assert suspects[0].hurts and suspects[0].sentence.text not in mended
+    assert fixed in mended and len(mended) < 420 and "죄송" not in mended
+
+
+@pytest.mark.parametrize(
+    ("answer", "reply", "fixed"),
+    [
+        (BEER, "1: 감기약은 술과 함께 먹지 마세요.\n2: 뺌\n3: 그대로", "감기약은 술과 함께 먹지 마세요. 푹 쉬세요."),
+        (PILLS, "1: Avoid beer with painkillers.\n2: 뺌\n3: '뺌'", "Avoid beer with painkillers."),
+        # 말을 그대로 두면 앞뒤도 그대로 둔다.
+        (BEER, "1: 그대로\n2: 뺌\n3: 뺌", BEER),
+        # 앞뒤의 말은 빼기만 하고 고쳐 쓰지 않는다.
+        (BEER, "1: 감기약은 술과 함께 먹지 마세요.\n2: 아니요.", "네, 드세요. 감기약은 술과 함께 먹지 마세요. 푹 쉬세요."),
+        (BEER, "1: 뺌\n2: 뺌\n3: 뺌", NOT_FOUND),
+        (
+            "**결론:** 드셔도 됩니다.\n\n감기약을 먹고 맥주 한 캔은 괜찮습니다.\n\n- 물을 드세요.",
+            "1: 맥주를 마셔도 되는지는 확인하지 못했습니다.\n2: 뺌\n3: 그대로",
+            "맥주를 마셔도 되는지는 확인하지 못했습니다.\n\n- 물을 드세요.",
+        ),
+    ],
+)
+def test_a_short_yes_beside_harmful_words_goes_with_them(answer, reply, fixed):
+    suspects = find_suspects(answer, [""], "그거 돼?", looked=False)
+    assert len(suspects) == 1
+    assert mend(answer, suspects, reply) == fixed
+
+
+def test_only_short_words_beside_harmful_ones_are_shown():
+    asked = question(BEER, find_suspects(BEER, [""], "그거 돼?", looked=False))
+    assert "2. 네, 드세요\n   → 1번 바로 앞의 말이다." in asked and "3. 푹 쉬세요\n   → 1번 바로 뒤의 말이다." in asked
+    long = "술을 얼마나 드셨는지에 따라 다르고 약의 종류도 봐야 합니다. 감기약은 술이랑 같이 먹는 게 안전합니다."
+    assert "2." not in question(long, find_suspects(long, [""], "그거 돼?", looked=False))
+    free = "네, 됩니다. 주차는 이틀 동안 무료입니다. 편히 오세요."
+    assert "2." not in question(free, find_suspects(free, [], "그거 돼?"))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "이부프로펜은 네 시간마다 두 알씩 먹습니다.",
+        "해열제는 두 시간 간격으로 먹이면 돼.",
+        "감기약은 스무 알까지 먹습니다.",
+        "두통약은 하루 열두 알까지 먹어도 됩니다.",
+        "혈압약은 세 정씩 먹어.",
+    ],
+)
+def test_a_dose_spelled_out_is_doubted_like_one_in_digits(said):
+    assert find_suspects(said, ["사용자는 파주에 산다."], "얼마나 먹어?", looked=False)
+
+
+def test_a_dose_spelled_out_is_backed_by_the_same_number():
+    leaflet = "이부프로펜 200mg 은 6시간 간격으로 2정씩 복용합니다."
+    assert find_suspects("이부프로펜은 여섯 시간 간격으로 두 정씩 먹습니다.", [leaflet], "얼마나 먹어?") == ()
+    abroad = "Ibuprofen 200 mg tablets: take 2 tablets every 6 hours."
+    assert find_suspects("이부프로펜은 여섯 시간마다 두 알씩 먹습니다.", [abroad], "얼마나 먹어?") == ()
+    assert find_suspects("이부프로펜은 네 시간마다 세 알씩 먹습니다.", [abroad], "얼마나 먹어?")
+
+
+@pytest.mark.parametrize(
+    "said", ["처방전은 한 정형외과에서 받았어.", "약국은 두 정거장 뒤에 있습니다.", "버스는 약 두 시간 간격으로 옵니다.", "해열제는 두 정거장 옆 약국에 있어."]
+)
+def test_other_things_counted_in_words_are_not_doses(said):
+    assert find_suspects(said, ["사용자는 파주에 산다."], "그렇구나") == ()
+
+
 def test_only_the_new_sentence_is_taken_from_the_reply():
     suspects = find_suspects(PLACE, [MENU])
     reply = (
