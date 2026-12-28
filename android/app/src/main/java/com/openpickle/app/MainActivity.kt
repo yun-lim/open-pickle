@@ -80,6 +80,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readNotice(intent: Intent) {
+        // 최근 앱에서 열면 시스템이 처음의 인텐트를 다시 준다. 이미 본 알림이다.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)

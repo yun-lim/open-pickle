@@ -2,7 +2,9 @@ package com.openpickle.app.service
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Intent
 import android.service.notification.StatusBarNotification
+import com.openpickle.app.MainActivity
 import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
 import java.time.Duration
@@ -11,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -67,6 +70,18 @@ class PhoneNotificationsTest {
         phone.show(reminder(2))
         phone.renewBundle(opened = "reminder")
         assertTrue(posted("reminder").none { it.isBundle })
+    }
+
+    @Test
+    fun `알림으로 연 앱을 최근 앱에서 다시 열어도 그사이 온 알림이 남는다`() {
+        phone.show(reminder(1))
+        val tapped = shadowOf(posted("reminder").single { it.isBundle }.notification.contentIntent).savedIntent
+        manager.cancelAll()
+        (2..3).forEach { phone.show(reminder(it)); ShadowSystemClock.advanceBy(Duration.ofSeconds(1)) }
+        val again = Intent(tapped).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        Robolectric.buildActivity(MainActivity::class.java, again).create().start().resume()
+        assertEquals("task-r3", posted("reminder").single { it.isBundle }.opens)
+        assertEquals(2, posted("reminder").count { !it.isBundle })
     }
 
     @Test
