@@ -11,7 +11,7 @@ from app.turns import Turns, answer_message_id
 
 from .conftest import TOKEN
 from .test_agent import text_reply
-from .test_background_jobs import say_then_use
+from .test_background_jobs import _set, say_then_use
 from .test_runtime import receive_until, wait_for_task
 from .test_turns import running, say, talk, until  # noqa: F401
 
@@ -131,6 +131,28 @@ def test_nothing_is_sent_before_the_first_word_or_after_the_last(talk):  # noqa:
         assert ws.receive_json()["type"] == "pong"
 
 
+def test_an_app_connecting_while_the_answer_is_saved_gets_the_saved_one(talk, monkeypatch):  # noqa: F811
+    client, _, _ = talk([text_reply("맑습니다.")], [text_reply("끝")])
+    store = client.app.state.runtime.store
+    add, saving, go_on = store.add_message, [], asyncio.Event()
+
+    async def slow(conversation_id, role, *args, **fields):
+        if role == "assistant":
+            saving.append(role)
+            await go_on.wait()
+        return await add(conversation_id, role, *args, **fields)
+
+    monkeypatch.setattr(store, "add_message", slow)
+    say(client, "날씨 알려 줘")
+    until(lambda: saving)
+    with client.websocket_connect(SOCKET) as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        client.portal.call(asyncio.sleep, 0.1)
+        client.portal.call(_set, go_on)
+        events = receive_until(ws, "chat.completed")
+    assert deltas(events) == [] and events[-1]["data"]["text"] == "맑습니다."
+
+
 # --- 연결마다 맞추기 ---
 
 
@@ -180,6 +202,20 @@ async def test_a_rewritten_answer_replaces_what_was_dropped():
     answer.pieces += 1
     out = sent(Relay(turns), [events[0], delta(answer, "고쳐 쓴 답", replace=True)])
     assert joined(out) == "고쳐 쓴 답" and len(out) == 2
+
+
+async def test_an_answer_begun_again_replaces_the_old_one_on_the_same_connection():
+    """답을 쓰던 서버만 다시 켜지고 앱은 다른 서버에 연결된 채일 수 있다. 번호는 1부터 다시 온다."""
+    turns = Turns()
+    _, old = answer_in(Turns(), "쓰다 ", "만 ", "글")
+    answer, new = answer_in(turns, "다시 ", "쓴 ", "글")
+    new[0]["data"]["replace"] = True
+    relay = Relay(Turns())
+    assert joined(sent(relay, [*old, *new])) == "다시 쓴 글"
+    # 여기까지의 글을 이미 받은 연결에 그 조각들이 늦게 와도 끝은 같다.
+    late = Relay(turns)
+    first = [{"type": "chat.delta", "data": so_far} for so_far in late.catch_up()]
+    assert joined([*first, *sent(late, new)]) == "다시 쓴 글" == answer.written()
 
 
 async def test_an_answer_being_saved_is_left_to_the_saved_text():

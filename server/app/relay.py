@@ -34,12 +34,14 @@ class Relay:
             return event
         task_id, seq = data["task_id"], data["seq"]
         last = self._sent.get(task_id, 0)
-        if seq <= last:
-            return None
-        if seq > last + 1 and not data.get("replace"):
-            answer = self._turns.get(task_id)
-            if answer is not None and (so_far := self._so_far(answer)) is not None:
-                return {**event, "data": so_far}
+        # 글을 통째로 바꾸는 조각은 늘 보내고 거기서부터 다시 센다. 끊긴 답을 이어서 하면 번호가 1부터 다시 온다.
+        if not data.get("replace"):
+            if seq <= last:
+                return None
+            if seq > last + 1:
+                answer = self._turns.get(task_id)
+                if answer is not None and (so_far := self._so_far(answer)) is not None:
+                    return {**event, "data": so_far}
         self._sent[task_id] = seq
         return event
 
