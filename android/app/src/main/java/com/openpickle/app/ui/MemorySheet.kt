@@ -52,6 +52,7 @@ private data class MemoryDraft(
     val known: Set<String>? = null,
     /** 추가하려고 보냈지만 저장됐는지 모르는 글. */
     val tried: List<String> = emptyList(),
+    val before: String = text,
 )
 
 /**
@@ -140,6 +141,7 @@ internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
     OpenPickleSheet(
         onDismiss = onDismiss,
         dismissible = !saving,
+        unsaved = draft?.let { it.text != it.before } == true,
         actions = { close ->
             if (editing) {
                 SecondaryButton("취소", ::leaveEditor, Modifier.weight(1f), enabled = !saving)
