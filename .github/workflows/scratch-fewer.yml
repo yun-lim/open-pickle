@@ -1,0 +1,58 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: no-resend (scratch)
+on:
+  push:
+    branches: [capy/fewer-cards-scratch]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [repeat, old]
+    name: ${{ matrix.code }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_USER: openpickle, POSTGRES_PASSWORD: openpickle, POSTGRES_DB: openpickle }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U openpickle" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      OPEN_PICKLE_TEST_REDIS_URL: redis://localhost:6379/0
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+      NEW: "sent_once or sent_again or presses_is_sent or other_reloads or looking_around or just_before or reloads_once or double_tap or going_back"
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml }
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+      - if: matrix.code == 'new'
+        run: ruff check . --exclude tests/test_rv_resend.py && pytest -q -n 4 --dist worksteal --ignore tests/test_rv_resend.py
+      - if: matrix.code == 'repeat'
+        run: |
+          cat > /tmp/conftest_repeat.py <<'EOF'
+          def pytest_generate_tests(metafunc):
+              metafunc.fixturenames.append("again")
+              metafunc.parametrize("again", range(15))
+          EOF
+          PYTHONPATH=/tmp pytest -q -n 4 --tb=line -p conftest_repeat tests/test_browser_handover.py -k "$NEW" 2>&1 | tail -25
+      # 앱 코드만 앞의 판으로 되돌리면 새 시험이 실패하는지
+      - if: matrix.code == 'old'
+        run: |
+          for c in 92ba7011c31b3860d419460e63dbdba60324fba3 origin/main; do
+            git checkout -q $c -- app; echo "== $c"; pytest -q -n 4 --tb=line tests/test_browser_handover.py -k "$NEW" 2>&1 | grep -E "FAILED|passed|failed" || true
+          done
+      # 검토자의 재현
+      - if: matrix.code == 'rv10'
+        run: |
+          export RV_OUT=/tmp/rv.txt; : > $RV_OUT; pytest -q -n 4 --tb=short tests/test_rv_resend.py 2>&1 | tail -40 || true; sort $RV_OUT
