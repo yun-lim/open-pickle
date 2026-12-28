@@ -39,15 +39,15 @@ private val CLOCK_SLACK = Duration.ofMinutes(1)
 /** 아직 쓰는 중이라 서버에 저장되지 않은 답인지. */
 private val ChatBubble.writing get() = !fromUser && !isError && createdAt == null
 
-/** 맨 끝에서 쓰는 중인 답의 id. */
-internal fun answerInProgress(bubbles: List<ChatBubble>): String? = bubbles.lastOrNull()?.takeIf { it.writing }?.id
+/** 맨 끝에서 쓰는 중인 답의 id. 첫 글자를 기다리는 말풍선은 답으로 세지 않는다. */
+internal fun answerInProgress(bubbles: List<ChatBubble>): String? = bubbles.lastOrNull { !it.preparing }?.takeIf { it.writing }?.id
 
 /**
  * 맨 아래로 가면 가려질 수 있는, 방금 보낸 글. 보낸 글은 그때 나오던 답([answer])과 승인 카드([cards]) 위에 놓인다.
  * 그 답 뒤에 다른 글이 오면 null 이고, 다시 맨 아래를 따라가면 된다.
  */
 internal fun sentAbove(bubbles: List<ChatBubble>, answer: String?, cards: Boolean): ChatBubble? {
-    val last = bubbles.lastOrNull() ?: return null
+    val last = bubbles.lastOrNull { !it.preparing } ?: return null
     return if (if (last.fromUser) cards else last.id == answer) bubbles.lastOrNull { it.fromUser } else null
 }
 
@@ -67,12 +67,14 @@ internal fun applyDelta(
     delta: String,
     taskId: String? = null,
 ): List<ChatBubble> {
-    val known = bubbles.firstOrNull { it.id == messageId }
+    val held = takeOver(bubbles, messageId, taskId)
+    val known = held.firstOrNull { it.id == messageId }
         ?: return bubbles + ChatBubble(id = messageId, fromUser = false, text = delta, taskId = taskId)
-    val more = known.copy(text = known.text + delta, createdAt = null)
-    if (known.writing) return bubbles.map { if (it.id == messageId) more else it }
+    val more = known.copy(text = known.text + delta, createdAt = null, live = known.live?.type())
+    if (known.writing) return held.map { if (it.id == messageId) more else it }
     // 연결이 끊겨 멈춘 것으로 본 답이 이어서 오면 다시 쓰는 중인 답이다.
-    return bubbles.filter { it.id != messageId } + more
+    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing }
+    return others + more + waiting
 }
 
 /** 답 하나를 전체 글로 바꾼다. [createdAt] 이 있으면 다 쓴 답이라 저장된 순서에 맞춰 넣는다. */
@@ -84,19 +86,27 @@ internal fun finalizeBubble(
     createdAt: Instant? = null,
     taskId: String? = null,
 ): List<ChatBubble> {
-    val known = bubbles.firstOrNull { it.id == messageId }
-    val whole = (known ?: ChatBubble(messageId, false, "", taskId = taskId))
-        .copy(text = fullText, attachments = attachments, createdAt = createdAt ?: known?.createdAt)
+    val held = takeOver(bubbles, messageId, taskId)
+    val known = held.firstOrNull { it.id == messageId }
+    val whole = (known ?: ChatBubble(messageId, false, "", taskId = taskId)).copy(
+        text = fullText, attachments = attachments, createdAt = createdAt ?: known?.createdAt,
+        live = if (createdAt == null) known?.live?.type() else null,
+    )
     return when {
-        createdAt != null -> addBubble(bubbles.filter { it.id != messageId }, whole)
+        createdAt != null -> addBubble(held.filter { it.id != messageId }, whole)
         known == null -> bubbles + whole
-        else -> bubbles.map { if (it.id == messageId) whole else it }
+        else -> held.map { if (it.id == messageId) whole else it }
     }
 }
 
-/** 끝까지 오지 않을 답을 [at] 에 쓴 것으로 굳혀, 다시 읽을 때 새 글 뒤로 밀리지 않게 한다. */
+/**
+ * 끝까지 오지 않을 답을 [at] 에 쓴 것으로 굳혀, 다시 읽을 때 새 글 뒤로 밀리지 않게 한다.
+ * [taskId] 가 없으면 연결이 끊긴 것이다. 첫 글자를 기다리는 말풍선은 태스크가 끝날 때까지 그대로 기다린다.
+ */
 internal fun stopWriting(bubbles: List<ChatBubble>, at: Instant?, taskId: String? = null): List<ChatBubble> =
-    bubbles.map { if (it.writing && (taskId == null || it.taskId == taskId)) it.copy(createdAt = at) else it }
+    bubbles.map {
+        if (it.writing && (if (taskId == null) !it.preparing else it.taskId == taskId)) it.copy(createdAt = at) else it
+    }
 
 /** 접수된 글이 말풍선으로도, 서버 기록([messageId])으로도 보이지 않으면 [sent] 를 다시 넣는다. */
 internal fun keepSent(bubbles: List<ChatBubble>, sent: ChatBubble, messageId: String): List<ChatBubble> =
@@ -108,11 +118,12 @@ internal fun confirmSent(
     localId: String,
     messageId: String,
     createdAt: Instant?,
+    taskId: String? = null,
 ): List<ChatBubble> {
     val others = bubbles.filter { it.id != localId }
     if (others.any { it.id == messageId }) return others
     val sent = bubbles.firstOrNull { it.id == localId } ?: return bubbles
-    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
+    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt, taskId = taskId))
 }
 
 /**
@@ -125,9 +136,11 @@ internal fun newBubble(
     attachments: List<FileDto>,
     shown: List<ChatBubble>,
     serverNow: Instant? = null,
+    replyTo: String? = null,
 ): ChatBubble {
     val last = shown.mapNotNull { it.createdAt }.maxOrNull()
-    return ChatBubble(id, true, text, attachments = attachments, sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) })
+    val sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) }
+    return ChatBubble(id, true, text, attachments = attachments, sentAfter = sentAfter, replyTo = replyTo)
 }
 
 /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
@@ -142,7 +155,7 @@ private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
     .map {
         ChatBubble(
             id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments,
-            createdAt = serverTime(it.createdAt), taskId = it.taskId,
+            createdAt = serverTime(it.createdAt), taskId = it.taskId, replyTo = it.replyTo, answeredBy = it.answeredBy,
         )
     }
 
@@ -174,14 +187,21 @@ internal fun mergeServerHistory(
     server: List<ChatMessageDto>,
     gap: Boolean = false,
 ): HistoryMerge {
-    val fromServer = server.toBubbles()
+    val read = server.toBubbles()
+    // 하던 답에 합쳐진 말의 답은 오지 않는다. 받던 글이 있어도 버린다.
+    val merged = read.filter { it.answeredBy != null }.mapNotNullTo(HashSet()) { it.taskId }
+    val expected = local.filterNot { !it.fromUser && it.taskId in merged }
+    // 끊긴 사이 답이 저장됐으면 기다리던 말풍선이 그 답이 된다.
+    val held = read.filter { !it.fromUser }.fold(expected) { bubbles, answer -> takeOver(bubbles, answer.id, answer.taskId) }
+    val slots = held.associate { it.id to it.slot }
+    val fromServer = read.map { it.copy(slot = slots[it.id]) }
     val serverIds = fromServer.mapTo(HashSet()) { it.id }
-    val localIds = local.mapTo(HashSet()) { it.id }
+    val localIds = held.mapTo(HashSet()) { it.id }
     // Exclude rows we already know by ID. One old identical message is not proof a new draft landed.
     val unmatched = fromServer.filterTo(mutableListOf()) { it.fromUser && it.id !in localIds }
     val confirmed = mutableSetOf<String>()
     val remainingLocal = mutableListOf<ChatBubble>()
-    for (bubble in local) {
+    for (bubble in held) {
         if (bubble.id in serverIds) {
             confirmed += bubble.id
             continue
@@ -217,11 +237,14 @@ internal sealed interface ChatRow {
 
     data class Day(override val key: String, val label: String) : ChatRow
     data class Message(val bubble: ChatBubble) : ChatRow {
-        override val key get() = "$CHAT_KEY${bubble.id}"
+        override val key get() = bubble.rowKey
     }
 }
 
 internal const val CHAT_KEY = "chat:"
+
+/** 목록에서 이 글의 줄. 기다리던 말풍선이 답이 되어도 같은 줄이다. */
+internal val ChatBubble.rowKey: String get() = "$CHAT_KEY${slot ?: id}"
 
 /** 날짜가 바뀌는 곳마다 날짜 줄을 넣는다. 아직 저장되지 않은 글에는 날짜가 없다. */
 internal fun chatRows(

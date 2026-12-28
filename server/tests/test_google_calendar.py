@@ -377,7 +377,7 @@ def test_the_time_between_events_is_counted_for_the_model(connected, google):
     assert [e.get("after_previous") for e in events] == [
         None,
         "'가스 점검' 과 시간이 겹침",
-        "'가스 점검' 이 끝나고 20분 뒤에 시작",
+        "'가스 점검' 이 끝난 뒤 빈 시간은 20분",
         None,
     ]
 
@@ -395,12 +395,13 @@ def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected,
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
     assert [e.get("after_previous") for e in events] == [
         None,
-        "'회의' 이 끝나고 20분 뒤에 시작. 장소가 다르게 적혀 있고 이동 시간은 모름 (directions 에 "
+        "'회의' 이 끝난 뒤 이동에 쓸 수 있는 시간은 20분. "
+        "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
         "leave_at 2027-01-18T11:00, arrive_by 2027-01-18T11:20 을 넣으면 늦는지 알 수 있음)",
-        "'치과' 이 끝나고 10분 뒤에 시작",
-        "'같은 건물 약국' 이 끝나고 220분 뒤에 시작",
-        "'팀 공유' 이 끝나고 90분 뒤에 시작",
-        "'저녁' 이 끝나고 60분 뒤에 시작",
+        "'치과' 이 끝난 뒤 빈 시간은 10분",
+        "'같은 건물 약국' 이 끝난 뒤 빈 시간은 220분",
+        "'팀 공유' 이 끝난 뒤 빈 시간은 90분",
+        "'저녁' 이 끝난 뒤 빈 시간은 60분",
     ]
 
 
@@ -430,6 +431,13 @@ def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected,
         ("본사 화상회의실", True),
         ("아줌마네 식당", True),
         ("생명의전화", True),
+        ("서울역 https://naver.me/xK3pQ7ab", True),
+        ("서울역 https://place.map.kakao.com/123", True),
+        ("서울역 https://maps.app.goo.gl/aB3dE", True),
+        ("강남파이낸스센터 https://naver.me/xK3pQ7ab", False),
+        ("https://naver.me/xK3pQ7ab", False),
+        ("주간 회의 https://meet.google.com/abc-defg-hij", False),
+        ("줌 https://naver.me/xK3pQ7ab", False),
         ("고양시 정발산로 24", True),
     ],
 )
@@ -448,6 +456,26 @@ def test_numbered_branches_of_one_shop_are_different_places(connected, google):
     google.add("다음", "2027-01-18T11:20:00+09:00", "2027-01-18T12:00:00+09:00", location=second)
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
     assert "directions" in events[1]["after_previous"]
+
+
+def test_events_close_together_across_midnight_follow_each_other(connected, google):
+    google.add("공연", "2027-01-18T22:00:00+09:00", "2027-01-18T23:50:00+09:00", location="서울역")
+    google.add("심야 버스", "2027-01-19T00:30:00+09:00", "2027-01-19T02:00:00+09:00", location="인천공항")
+    google.add("아침 회의", "2027-01-19T09:00:00+09:00", "2027-01-19T10:00:00+09:00", location="서울역")
+    google.add("저녁", "2027-01-19T18:00:00+09:00", "2027-01-19T21:00:00+09:00", location="서울역")
+    google.add("새벽 산책", "2027-01-20T00:01:00+09:00", "2027-01-20T01:00:00+09:00", location="남산")
+    events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-20")["events"]
+    assert [e.get("after_previous") for e in events] == [
+        None,
+        "'공연' 이 끝난 뒤 이동에 쓸 수 있는 시간은 40분. "
+        "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
+        "leave_at 2027-01-18T23:50, arrive_by 2027-01-19T00:30 을 넣으면 늦는지 알 수 있음)",
+        "'심야 버스' 이 끝난 뒤 이동에 쓸 수 있는 시간은 420분. "
+        "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
+        "leave_at 2027-01-19T02:00, arrive_by 2027-01-19T09:00 을 넣으면 늦는지 알 수 있음)",
+        "'아침 회의' 이 끝난 뒤 빈 시간은 480분",
+        None,
+    ]
 
 
 def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_itself(
@@ -634,3 +662,23 @@ def test_chat_creates_the_event_only_after_approval(deepseek, google):  # noqa: 
     (event,) = google.events[ACCOUNT].values()
     assert f"승인 후 실행됨 · {event['htmlLink']}" in result
     assert not any(secret in json.dumps(sent, ensure_ascii=False) for secret in SECRETS)
+
+
+def test_an_event_refused_before_approval_is_not_hidden_by_another_day(deepseek, google):  # noqa: F811
+    monday = {"title": "헬스", "start": "2027-01-18T07:00", "weekday": "화"}
+    wednesday = {"title": "헬스", "start": "2027-01-20T07:00", "weekday": "수"}
+    calls = [
+        tool_reply("calendar_create_event", json.dumps(event, ensure_ascii=False))
+        for event in (monday, wednesday)
+    ]
+    client, _ = deepseek([*calls, text_reply("월요일과 수요일에 헬스를 넣었습니다")], **SETTINGS)
+    attach(client, google)
+    open_link(client, google)
+    accepted = chat(client, "월, 수 아침 7시에 헬스 넣어 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    decide(client, task["approval_id"], "approve")
+    result = wait_for_task(client, accepted["task_id"], "completed")["result"]
+    (event,) = google.events[ACCOUNT].values()
+    assert event["start"]["dateTime"].startswith("2027-01-20T07:00")
+    assert "✅ 캘린더에 일정 추가: 승인 후 실행됨" in result
+    assert result.endswith("⚠️ 캘린더에 일정 추가: 일부는 하지 못함")

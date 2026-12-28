@@ -1,5 +1,6 @@
 package com.openpickle.app.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -8,7 +9,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -63,20 +62,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openpickle.app.R
@@ -87,7 +76,6 @@ import com.openpickle.app.ui.theme.ChatUserStyle
 import com.openpickle.app.ui.theme.ComposerMultilineShape
 import com.openpickle.app.ui.theme.ComposerShape
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
-import com.openpickle.app.ui.theme.MonoCodeSpan
 import com.openpickle.app.ui.theme.MonoStyle
 import com.openpickle.app.ui.theme.tabular
 import java.time.Instant
@@ -108,6 +96,14 @@ internal data class ChatBubble(
     val taskId: String? = null,
     /** 서버 시각으로 이 뒤에 보냈다. 서버의 옛 글을 방금 보낸 글로 잘못 보지 않게 한다. */
     val sentAfter: Instant? = null,
+    /** 답을 준비하거나 쓰는 동안의 상태. */
+    val live: LiveAnswer? = null,
+    /** 답을 기다리던 말풍선의 id. 답이 그 자리를 이어받았을 때만 있다. */
+    val slot: String? = null,
+    /** 이 글이 답장한 글의 id. */
+    val replyTo: String? = null,
+    /** 하던 답에 합쳐진 말이면 그 답의 태스크 id. 이 말의 태스크에는 따로 답이 없다. */
+    val answeredBy: String? = null,
 )
 
 /** Rejected 는 서버가 거절한 것, NotSent 는 서버에 닿지 못해 보내지 않은 것, Unconfirmed 는 결과를 모르는 것. */
@@ -119,6 +115,7 @@ internal data class FailedChatDraft(
     val bubbleId: String,
     val clientMessageId: String,
     val attachments: List<FileDto> = emptyList(),
+    val replyTo: String? = null,
 )
 
 internal enum class ConnectionTone { Connected, Pending, Failed }
@@ -196,32 +193,64 @@ internal fun ConnectionStatusLine(status: ConnectionStatus, canRetryNow: Boolean
 }
 
 @Composable
-internal fun BubbleRow(bubble: ChatBubble, files: AttachmentFiles? = null, onProblem: (String) -> Unit = {}) {
+internal fun BubbleRow(
+    bubble: ChatBubble,
+    files: AttachmentFiles? = null,
+    link: LiveLink = LiveLink.Online,
+    still: Boolean = false,
+    clock: () -> Long = SystemClock::elapsedRealtime,
+    onToggleSteps: () -> Unit = {},
+    onView: (FileDto) -> Unit = {},
+    quote: Quote? = null,
+    onOpenQuote: (String) -> Unit = {},
+    onReply: (() -> Unit)? = null,
+    onNotice: (String?) -> Unit = {},
+) = ReplyMenu(onReply) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble, files, onProblem)
-        bubble.isError -> Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_alert_circle), null,
-                Modifier.padding(top = 2.dp).size(16.dp), tint = MaterialTheme.colorScheme.error,
-            )
-            SelectionContainer {
-                Text(bubble.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-            }
-        }
-        else -> Column(Modifier.padding(start = 1.dp, end = 1.dp, top = 8.dp)) {
-            SelectionContainer { AssistantReplyText(bubble.text) }
-            if (bubble.attachments.isNotEmpty()) {
-                MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp))
+        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onNotice)
+        // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
+        else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp)) {
+            quote?.let { QuoteLine(it, onOpenQuote, Modifier.padding(start = 1.dp)) }
+            if (bubble.isError) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    painterResource(R.drawable.ic_alert_circle), null,
+                    Modifier.padding(top = 2.dp).size(16.dp), tint = MaterialTheme.colorScheme.error,
+                )
+                SelectionContainer {
+                    Text(bubble.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                }
+            } else AssistantBubble(
+                bubble.live, written = bubble.text.isNotBlank() || bubble.attachments.isNotEmpty(),
+                link, still, clock, onToggleSteps,
+                // 답이 인용으로 시작하면 질문 인용의 옆줄과 이어져 하나로 보인다.
+                Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
+            ) {
+                Column {
+                    SelectionContainer(Modifier.replyAction(onReply)) {
+                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true)
+                    }
+                    if (bubble.attachments.isNotEmpty()) {
+                        MessageFiles(
+                            bubble.attachments, files, Alignment.Start, onNotice, onView, Modifier.padding(top = 10.dp),
+                            large = true, onReply = onReply,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem: (String) -> Unit) {
+private fun UserBubbleRow(
+    bubble: ChatBubble,
+    files: AttachmentFiles?,
+    onView: (FileDto) -> Unit,
+    quote: Quote?,
+    onOpenQuote: (String) -> Unit,
+    onReply: (() -> Unit)?,
+    onNotice: (String?) -> Unit,
+) {
     val extras = LocalOpenPickleColors.current
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
         Column(
@@ -229,11 +258,15 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (bubble.attachments.isNotEmpty()) MessageFiles(bubble.attachments, files, Alignment.End, onProblem)
+            quote?.let { QuoteLine(it, onOpenQuote) }
+            if (bubble.attachments.isNotEmpty()) {
+                MessageFiles(bubble.attachments, files, Alignment.End, onNotice, onView, onReply = onReply)
+            }
             if (bubble.text.isNotBlank()) SelectionContainer {
                 Text(
                     bubble.text,
                     modifier = Modifier
+                        .replyAction(onReply)
                         .background(extras.userBubble, MaterialTheme.shapes.large)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     style = ChatUserStyle,
@@ -248,84 +281,6 @@ private fun UserBubbleRow(bubble: ChatBubble, files: AttachmentFiles?, onProblem
                     fontWeight = FontWeight.SemiBold,
                     color = if (rejected) MaterialTheme.colorScheme.error else extras.warning,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssistantReplyText(reply: String) {
-    val blocks = remember(reply) { parseReplyBlocks(reply) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is ReplyBlock.Prose -> Text(replyText(block.spans), style = MaterialTheme.typography.bodyLarge)
-                is ReplyBlock.Table -> ReplyTable(block.rows)
-                ReplyBlock.Rule -> HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-        }
-    }
-}
-
-/** 낱말이 칸 안에서 끊기지 않게 하고, 그러면 화면에 다 들어가지 않는 표는 가로로 민다. */
-@Composable
-private fun ReplyTable(rows: List<List<List<ReplySpan>>>) {
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-    val line = MaterialTheme.colorScheme.outlineVariant
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val widths = remember(rows, maxWidth, density, style) {
-            fun widest(texts: List<String>) = with(density) {
-                texts.distinct().sortedByDescending(::displayWidth).take(3)
-                    .maxOf { measurer.measure(it, style, softWrap = false).size.width }.toDp().value + 12
-            }
-            val columns = rows.first().indices.map { column -> rows.map { row -> row[column].joinToString("") { it.text } } }
-            columnWidths(
-                words = columns.map { cells -> widest(cells.flatMap { it.split(' ', '\n') }) },
-                lines = columns.map { cells -> widest(cells.flatMap(String::lines)) },
-                available = maxWidth.value,
-            )
-        }
-        Column(Modifier.horizontalScroll(rememberScrollState()).width(widths.sum().dp)) {
-            rows.forEachIndexed { index, row ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
-                    row.forEachIndexed { column, cell ->
-                        Text(
-                            replyText(cell),
-                            modifier = Modifier.width(widths[column].dp).padding(end = 10.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (index == 0) FontWeight.SemiBold else null,
-                            color = if (index == 0) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-                if (index < rows.lastIndex) HorizontalDivider(color = line)
-            }
-        }
-    }
-}
-
-@Composable
-private fun replyText(spans: List<ReplySpan>): AnnotatedString {
-    val ink = MaterialTheme.colorScheme.onSurface
-    return remember(spans, ink) {
-        buildAnnotatedString {
-            spans.forEach { span ->
-                when (span.style) {
-                    ReplyStyle.Link -> withLink(
-                        LinkAnnotation.Url(
-                            checkNotNull(span.url),
-                            TextLinkStyles(style = SpanStyle(color = ink, textDecoration = TextDecoration.Underline)),
-                        ),
-                    ) { append(span.text) }
-                    ReplyStyle.Bold, ReplyStyle.Heading ->
-                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(span.text) }
-                    ReplyStyle.Code ->
-                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = MonoCodeSpan.fontSize)) { append(span.text) }
-                    ReplyStyle.Plain -> append(span.text)
-                }
             }
         }
     }

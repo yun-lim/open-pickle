@@ -1,0 +1,264 @@
+package com.openpickle.app.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.openpickle.app.R
+import com.openpickle.app.ui.theme.LocalOpenPickleColors
+import com.openpickle.app.ui.theme.tabular
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** 답의 진행을 들을 수 있는지. Lost 는 저절로 다시 연결하지 않는 것이다. */
+internal enum class LiveLink { Online, Connecting, Lost }
+
+/** 이보다 오래 걸리면 지난 시간을 보인다. */
+private const val SHOW_ELAPSED_AFTER = 10
+
+internal fun liveText(live: LiveAnswer, link: LiveLink): String = when {
+    live.phase == LivePhase.Stopped -> "하지 않고 멈췄습니다."
+    link == LiveLink.Connecting -> "서버에 연결하고 있습니다."
+    link == LiveLink.Lost -> "연결이 끊겨 진행 상황을 볼 수 없습니다."
+    live.phase == LivePhase.Approval -> "승인을 기다리고 있습니다."
+    else -> live.doing ?: "답을 준비하고 있습니다"
+}
+
+internal fun elapsedText(seconds: Long): String = when {
+    seconds < 60 -> "${seconds}초"
+    seconds < 3_600 -> "${seconds / 60}분 ${seconds % 60}초"
+    else -> "${seconds / 3_600}시간 ${seconds / 60 % 60}분"
+}
+
+/** 물결의 [index] 번째 점이 떠 있는 높이(0~1). [phase] 는 한 번 오르내리는 동안 0에서 1로 간다. */
+internal fun dotLift(phase: Float, index: Int): Float = (1 - cos(2 * PI * (phase - index * 0.16f)).toFloat()) / 2
+
+/** 휴대폰에서 애니메이션을 껐는지. */
+@Composable
+internal fun motionOff(): Boolean = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+
+/**
+ * 비서의 말풍선. 답을 기다리는 동안에는 옅은 바탕 안에서 진행을 알리고, 첫 글자가 오면 바탕과 여백이 걷히며 답이 된다.
+ * 답을 쓰다가 다른 일을 하면 그 글 아래에서 알린다. [still] 이면 아래의 승인 버튼이 움직이지 않게 한 번에 바뀐다.
+ */
+@Composable
+internal fun AssistantBubble(
+    live: LiveAnswer?,
+    written: Boolean,
+    link: LiveLink,
+    still: Boolean,
+    clock: () -> Long,
+    onToggleSteps: () -> Unit,
+    modifier: Modifier = Modifier,
+    answer: @Composable () -> Unit,
+) {
+    val waiting = live != null && !written
+    val cut = still || motionOff()
+    val target = if (waiting) 1f else 0f
+    val moving by animateFloatAsState(target, tween(200), label = "bubble")
+    val filled = if (cut) target else moving
+    val side = 1.dp + 13.dp * filled
+    val edge = 8.dp * filled
+    val shape = MaterialTheme.shapes.large
+    Column(
+        modifier
+            .background(LocalOpenPickleColors.current.surfaceSubtle.copy(alpha = filled), shape)
+            .then(if (waiting) Modifier.clip(shape) else Modifier)
+            .easeShrink(enabled = !cut),
+    ) {
+        if (written) {
+            Box(Modifier.padding(side, edge).then(if (filled > 0f) Modifier.graphicsLayer { alpha = 1 - filled } else Modifier)) { answer() }
+        }
+        if (live != null && (waiting || !live.typing || link != LiveLink.Online)) {
+            LiveLine(live, link, still = cut, clock, onToggleSteps, side, if (written) 8.dp else edge)
+        }
+    }
+}
+
+@Composable
+private fun LiveLine(
+    live: LiveAnswer,
+    link: LiveLink,
+    still: Boolean,
+    clock: () -> Long,
+    onToggleSteps: () -> Unit,
+    side: Dp,
+    edge: Dp,
+) {
+    val text = liveText(live, link)
+    val working = live.phase == LivePhase.Working && link == LiveLink.Online
+    var seconds by remember(live.since) { mutableLongStateOf((clock() - live.since) / 1_000) }
+    LaunchedEffect(live.since, working, clock) {
+        while (working) {
+            val elapsed = clock() - live.since
+            seconds = elapsed / 1_000
+            delay(1_000 - elapsed.mod(1_000L))
+        }
+    }
+    val steps = live.done.isNotEmpty()
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.bodyMedium
+    val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
+    val press = if (!steps) Modifier else Modifier.clickable(
+        onClickLabel = if (live.open) "지금까지 한 일 접기" else "지금까지 한 일 보기", role = Role.Button, onClick = onToggleSteps,
+    )
+    Column {
+        Row(
+            press.padding(side, edge).heightIn(min = line).clearAndSetSemantics {
+                // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
+                contentDescription = listOfNotNull(
+                    if (working && live.doing != null) "지금 $text" else text,
+                    if (working && seconds >= 60) "${seconds / 60}분 지남" else null,
+                ).joinToString(", ")
+                if (steps) stateDescription = if (live.open) "펼침" else "접힘"
+                if (!working) liveRegion = LiveRegionMode.Polite
+            },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LiveMark(live.phase, link)
+            Box(Modifier.weight(1f, fill = false)) {
+                val label: @Composable (String) -> Unit = {
+                    // 지난 시간이 붙어 자리가 좁아져도 줄이 바뀌면 안 된다. 아래에 승인 카드가 있으면 버튼이 밀린다.
+                    Text(it, style = style, color = quiet, maxLines = if (still && working) 1 else 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (still) label(text) else Crossfade(text, animationSpec = tween(150), label = "step") { label(it) }
+            }
+            if (working && seconds >= SHOW_ELAPSED_AFTER) Text(elapsedText(seconds), style = style.tabular(), color = quiet)
+            if (steps) {
+                val turned by animateFloatAsState(if (live.open) 180f else 0f, tween(150), label = "chevron")
+                Icon(
+                    painterResource(R.drawable.ic_chevron_down), null,
+                    Modifier.size(16.dp).graphicsLayer { rotationZ = turned }, tint = quiet,
+                )
+            }
+        }
+        AnimatedVisibility(steps && live.open, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
+            Column(Modifier.padding(start = side, end = side, bottom = edge)) {
+                live.done.forEach { step ->
+                    Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Box(Modifier.size(MARK_WIDTH, 4.dp), Alignment.Center) { Dot(4, LocalOpenPickleColors.current.minor) }
+                        Text(step, style = style, color = quiet)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val MARK_WIDTH = 22.dp
+
+@Composable
+private fun LiveMark(phase: LivePhase, link: LiveLink) {
+    val extras = LocalOpenPickleColors.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    when {
+        phase == LivePhase.Stopped -> Icon(painterResource(R.drawable.ic_stop), null, Modifier.size(15.dp), tint = quiet)
+        link != LiveLink.Online -> Dot(6, if (link == LiveLink.Lost) MaterialTheme.colorScheme.error else extras.warning)
+        phase == LivePhase.Approval -> Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(15.dp), tint = quiet)
+        else -> WorkingDots(quiet)
+    }
+}
+
+@Composable
+private fun Dot(size: Int, color: Color) {
+    Box(Modifier.size(size.dp).background(color, CircleShape))
+}
+
+/** 점 셋이 차례로 오르내린다. 그리는 단계에서만 바뀌어 글과 목록은 다시 재지 않는다. 깜빡이지 않는다. */
+@Composable
+private fun WorkingDots(color: Color) {
+    val phase = if (motionOff()) null else rememberInfiniteTransition(label = "working")
+        .animateFloat(0f, 1f, infiniteRepeatable(tween(1_300, easing = LinearEasing)), label = "wave")
+    Canvas(Modifier.size(MARK_WIDTH, 12.dp)) {
+        repeat(3) { index ->
+            val lift = phase?.let { dotLift(it.value, index) } ?: 0.5f
+            drawCircle(color, 2.5.dp.toPx(), Offset((3 + index * 8).dp.toPx(), (8.5f - 5 * lift).dp.toPx()))
+        }
+    }
+}
+
+/** 줄어들 때만 부드럽게 줄인다. 늘어나는 글은 바로 늘려야 목록이 맨 아래를 따라간다. */
+@Composable
+private fun Modifier.easeShrink(enabled: Boolean): Modifier {
+    val scope = rememberCoroutineScope()
+    val room = remember { ShrinkingRoom(scope) }
+    return layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height + room.after(placeable.height, enabled)) { placeable.place(0, 0) }
+    }
+}
+
+/** 내용이 줄어든 뒤 아래에 잠시 남겨 두는 자리. */
+private class ShrinkingRoom(private val scope: CoroutineScope) {
+    private val left = Animatable(0f)
+    /** 줄어든 바로 그 프레임의 자리. 애니메이션은 다음 프레임부터 움직인다. */
+    private var starting: Float? = null
+    private var content: Int? = null
+
+    fun after(height: Int, enabled: Boolean): Int {
+        val now = starting ?: left.value
+        val room = if (enabled) (now + ((content ?: height) - height)).coerceAtLeast(0f) else 0f
+        if (room != now) {
+            starting = room
+            scope.launch {
+                left.snapTo(room)
+                starting = null
+                left.animateTo(0f, tween(200))
+            }
+        }
+        content = height
+        return room.roundToInt()
+    }
+}

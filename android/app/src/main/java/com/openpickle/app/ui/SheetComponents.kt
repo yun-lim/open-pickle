@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,7 @@ import com.openpickle.app.R
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import com.openpickle.app.ui.theme.tabular
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** 되돌릴 수 없는 일을 하기 전에 한 번 더 묻는 말과 버튼. */
@@ -92,6 +94,9 @@ internal class SheetConfirm(
 
 /** 하단 버튼이 바뀐 뒤 같은 자리를 이어 누른 손가락을 무시하는 시간. */
 private const val SWAP_GUARD_MS = 600L
+
+/** 시트가 열린 것으로 기억될 때까지 여는 횟수. 창의 높이가 0이면 몇 번을 열어도 그렇게 되지 않아 끝을 둔다. */
+private const val OPEN_TRIES = 5
 
 /**
  * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. [confirm] 이 있으면 본문이 길어도 보이도록
@@ -115,11 +120,26 @@ internal fun OpenPickleSheet(
     val scope = rememberCoroutineScope()
     val canDismiss by rememberUpdatedState(dismissible)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val confirmValueChange = remember { { value: SheetValue -> value != SheetValue.Hidden || canDismiss } }
+    // 닫기 시작했으면 그 뒤에 저장이 시작돼도 끝까지 닫는다. 그때 막으면 시트는 이미 화면 밖이라 빈 창만 앱을 덮는다.
+    val confirmValueChange = remember {
+        var closing = false
+        val confirm = { value: SheetValue ->
+            closing = value == SheetValue.Hidden && (closing || canDismiss)
+            closing || value != SheetValue.Hidden
+        }
+        confirm
+    }
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = confirmValueChange,
     )
+    // material3 1.3.1은 시트가 막 다 열린 순간 내용의 높이가 바뀌면 시트를 닫힌 것으로 기억한다. 그러면 다음에
+    // 내용이 바뀔 때 시트가 화면 밖으로 사라지고 빈 창만 앱을 덮으므로, 열린 것으로 기억하지 않았으면 다시 연다.
+    // 그사이 사용자가 닫으면 show() 가 취소되어 여기도 끝난다.
+    LaunchedEffect(sheetState) {
+        snapshotFlow { sheetState.targetValue }.first { it != SheetValue.Hidden }
+        repeat(OPEN_TRIES) { if (!sheetState.isVisible) sheetState.show() }
+    }
     val close: () -> Unit = {
         if (canDismiss) {
             scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnDismiss() }

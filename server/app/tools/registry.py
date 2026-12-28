@@ -72,7 +72,11 @@ class Tool:
     # 이 인자에 적은 글이 모두 사용자가 방금 한 말에서 왔으면 위 확인을 묻지 않는다 (approvals.said_by_user).
     from_user: tuple[str, ...] = ()
     # 그 말에 이 일을 시키는 낱말도 있어야 한다. "약 먹기 전 주의할 점" 은 "약 먹기" 스케줄을 끄라는 말이 아니다.
+    # from_user 없이 이것만 적으면 낱말만 보고 확인을 묻지 않는다.
     asked_with: str = ""
+    # 내보낼 사진의 id 목록이 들어 있는 인자의 이름. 사용자가 이번에 붙인 사진이나 바로 앞에 만든 그림을 두고 한 말이고
+    # 이 인자에 그것만 있으면, 그런 낱말이 없어도 확인을 묻지 않는다.
+    pictures_argument: str | None = None
     # 열 주소가 들어 있는 인자의 이름. 외부 글을 읽은 뒤 모델이 만든 주소면 medium 이상으로 올린다.
     url_argument: str | None = None
     # 지금 화면을 돌려주는 툴. 새 화면이 나오면 이전 화면은 모델에 다시 보내지 않는다.
@@ -84,7 +88,7 @@ class Tool:
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.
     check: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
-    describe: Callable[[dict[str, Any]], str] | None = None
+    describe: Callable[[dict[str, Any]], str | Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,8 @@ class ToolOutcome:
     images: tuple[bytes, ...] = ()
     # 이미 한 일을 되풀이하지 않으려고 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
     skipped: bool = False
+    # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
+    target: str | None = None
 
 
 class ToolRegistry:
@@ -230,7 +236,8 @@ def build_default_registry(
                 default_max_results=DEFAULT_MAX_RESULTS,
             )
         )
-    # 날씨·장소 툴은 레지스트리를 만들 때 들여와, 다른 툴 모듈과 import 블록이 부딪히지 않게 한다.
+    # 날씨·장소·계산 툴은 레지스트리를 만들 때 들여와, 다른 툴 모듈과 import 블록이 부딪히지 않게 한다.
+    from .calculator import build_calculator_tool
     from .places import build_places_tools
     from .weather import build_weather_tool
 
@@ -256,6 +263,7 @@ def build_default_registry(
                 handler=_current_time,
                 title="현재 시각 확인",
             ),
+            build_calculator_tool(),
             Tool(
                 spec=ToolSpec(
                     name="browser_open_url",

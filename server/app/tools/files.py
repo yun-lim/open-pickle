@@ -23,6 +23,14 @@ CONTENT_MAX_CHARS = 100_000
 made_files: ContextVar[list[s.FileInfo]] = ContextVar("made_files")
 
 
+def room_for_file() -> list[s.FileInfo]:
+    """이번 답에 붙일 파일의 목록. 더 붙일 수 없으면 알린다."""
+    made = made_files.get()
+    if len(made) >= s.MAX_MESSAGE_FILES:
+        raise ToolError(f"한 답에는 파일을 {s.MAX_MESSAGE_FILES}개까지만 붙일 수 있습니다")
+    return made
+
+
 def build_file_tools(
     store: Store, redact: Callable[[str], str], print_pdf: Callable[[str], Awaitable[bytes]]
 ) -> list[Tool]:
@@ -34,9 +42,7 @@ def build_file_tools(
             raise ToolError(f"content 는 {CONTENT_MAX_CHARS:,}자 이하여야 합니다")
         if redact(name + content) != name + content:
             raise ToolError("볼트에 있는 값은 파일에 넣을 수 없습니다")
-        made = made_files.get()
-        if len(made) >= s.MAX_MESSAGE_FILES:
-            raise ToolError(f"한 답에는 파일을 {s.MAX_MESSAGE_FILES}개까지만 붙일 수 있습니다")
+        made = room_for_file()
         try:
             file = await make_file(new_id("file"), name, content, print_pdf)
         except (FileRejected, BrowserToolError) as exc:
@@ -57,6 +63,8 @@ def build_file_tools(
         lines = [f"{file.name} ({KIND_LABELS[file.kind]})", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
+        if file.kind == "video":
+            lines.append("(영상의 내용은 볼 수 없다)")
         images = tuple(file.images) if page == 1 else ()
         if images:
             lines.append(f"(사진 {len(images)}장을 이어서 붙였다)")

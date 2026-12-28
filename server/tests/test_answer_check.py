@@ -3,31 +3,48 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+from pathlib import Path
 
 import pytest
 
-from app.agent import ANSWER_ONLY, MUST_ACT_STEPS
+from app.agent import (
+    ANSWER_ONLY,
+    CREATE_FILE,
+    CREATE_IMAGE,
+    MUST_ACT_STEPS,
+    START_JOB,
+    WRITE_ON_IMAGE,
+)
 from app.answer_check import (
     MAYBE_DONE,
+    NO_FILE,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
+    NOTHING_MADE,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
+    asks_as_file,
     find_claim,
     find_doubts,
+    is_ok,
     only_announces,
+    with_right_links,
 )
 from app.router import ToolSpec
 from app.schemas import RiskLevel
-from app.tools.addresses import KnownAddresses, find_addresses
+from app.store import MAIN_CONVERSATION_ID
+from app.tools import addresses
+from app.tools.addresses import KnownAddresses, find_addresses, opened_addresses
 from app.tools.registry import Tool
 
 from .conftest import TOKEN
 from .test_agent import chat, deepseek, sse, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
+from .test_background_jobs import START, assistant, messages, wait_for_job  # noqa: F401
 from .test_runtime import decide, receive_until, wait_for_task
 
 LIE = "일정을 등록했습니다.\n\n- **제목**: 치과"
@@ -65,6 +82,40 @@ def test_words_that_claim_an_action(text):
     assert find_doubts(text, False, KnownAddresses()).claim
     # 실제로 무언가를 바꾼 뒤라면 의심하지 않는다.
     assert not find_doubts(text, True, KnownAddresses())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**보냈습니다**",
+        "알림을 **등록**했습니다.",
+        "일정을 등록**했습니다**.",
+        "**일정 등록**을 완료했습니다.",
+        "- **등록 완료**",
+        "**내일 9시**에 **알려** 드릴게요.",
+        "__등록__했습니다.",
+    ],
+)
+def test_bold_marks_do_not_hide_a_claim(text):
+    doubts = find_doubts(text, False, KnownAddresses())
+    assert doubts.claim and find_claim(text)
+    assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
+
+
+@pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
+def test_bold_marks_do_not_hide_that_nothing_was_looked_up(text):
+    assert find_doubts(text, False, KnownAddresses(), ()).unsearched
+
+
+def test_bold_marks_do_not_change_what_an_answer_means():
+    assert is_ok("**확인**") and only_announces("**일정**을 확인해 보겠습니다.")
+    assert not find_doubts("**등록**하지 **못했습니다**.", False, KnownAddresses())
+    known = KnownAddresses()
+    known.add_text("https://a.example/x")
+    seen = "**https://a.example/x**에서 확인. 출처: **[글](https://a.example/x)**"
+    assert not find_doubts(seen, False, known).links
+    unseen = find_doubts("**https://b.example/y**에서 확인", False, known)
+    assert unseen.settle("**https://b.example/y**에서") == f"**https://b.example/y {UNSEEN}**에서"
 
 
 @pytest.mark.parametrize(
@@ -349,6 +400,161 @@ def test_links_are_compared_with_what_was_read():
         "https://a.kr/x",
         "https://b.kr/y_(2)",
     ]
+
+
+APP_REPLY = "android/app/src/main/java/com/openpickle/app/ui/AssistantReply.kt"
+
+
+def test_the_app_finds_links_with_the_same_rules():
+    """다르면 확인한 주소와 눌러서 열리는 주소가 달라진다."""
+    code = (Path(__file__).resolve().parents[2] / APP_REPLY).read_text()
+    for name in ("LINK", "BARE_ADDRESS", "CODE_SPAN"):
+        assert f'const val {name} = """{getattr(addresses, name)}"""\n' in code, name
+    assert f'const val MARKS = "{addresses.MARKS}"\n' in code
+    assert f'val particle = Regex("""{addresses.PARTICLE}""")\n' in code
+    assert re.search(r'Regex\("\$LINK\|\$BARE_ADDRESS\|\$CODE_SPAN\|" \+ .*IGNORE_CASE\)', code)
+
+
+# AssistantReply.kt 가 여는 주소. ReplyBodyTest.kt 에 같은 글과 주소가 있다.
+OPENED = [
+    ("[글](https://a.kr/x**?d=1)", "https://a.kr/x**?d=1"),
+    ("[글](https://a.kr**.b.kr/1)", "https://a.kr**.b.kr/1"),
+    ("[글](https://a.kr/x|1)", "https://a.kr/x|1"),
+    ("[글](https://a.kr/x'1)", "https://a.kr/x'1"),
+    ("[글](https://a.kr/x에서)", "https://a.kr/x에서"),
+    ("[글](https://a.kr/x_(1)), 다음", "https://a.kr/x_(1)"),
+    ("[a`](https://a.kr/x)`", "https://a.kr/x"),
+    ("**https://a.kr/x**에서", "https://a.kr/x"),
+    ("https://a.kr/x|1", "https://a.kr/x"),
+    ("https://a.kr/x에서 확인", "https://a.kr/x"),
+    ("https://a.kr에서.", "https://a.kr"),
+    ("(https://a.kr/x)에서", "https://a.kr/x"),
+    ("https://a.kr/서울", "https://a.kr/서울"),
+    ("https://a.kr/x입니다.", "https://a.kr/x"),
+    ("https://a.kr/x의 내용", "https://a.kr/x"),
+    ("https://a.kr/x과 비교", "https://a.kr/x"),
+    ("https://a.kr/x도 참고", "https://a.kr/x"),
+    ("https://a.kr/x만 확인", "https://a.kr/x"),
+    ("https://a.kr/2024년 참고", "https://a.kr/2024년"),
+    ("https://a.kr/?q=iPhone케이스", "https://a.kr/?q=iPhone케이스"),
+    ("https://a.kr/Schrodinger's_cat은", "https://a.kr/Schrodinger's_cat"),
+    ("'https://a.kr/서울'에서", "https://a.kr/서울"),
+    ("'https://a.kr/x', 다음", "https://a.kr/x"),
+    ("`https://a.kr/x`", None),
+]
+
+
+@pytest.mark.parametrize(("text", "url"), OPENED)
+def test_the_address_that_is_checked_is_the_one_the_app_opens(text, url):
+    assert opened_addresses(text) == ([url] if url else [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[글](https://known.example/cafe?d=1234)",
+        "[글](https://known.example/cafe**?d=1234)",
+        "[글](https://known.example**.evil.example/1234)",
+        "[글](https://known.example/cafe|d=1234)",
+        "[글](https://known.example/cafe'd=1234)",
+        "[글](https://known.example/cafe\\d=1234)",
+        "[글](https://known.example/cafe홍길동)",
+        "[a`](https://known.example/cafe?d=1234)`",
+        "https://known.example/cafe홍길동",
+        "https://known.example/cafe'홍길동",
+        "https://evil.example/비밀번호는일이삼사",
+    ],
+)
+def test_nothing_can_be_added_to_a_known_address_unnoticed(text):
+    known = KnownAddresses()
+    known.add_text('{"url": "https://known.example/cafe"}')
+    doubts = find_doubts(text, True, known)
+    assert doubts.links and UNSEEN in doubts.settle(text)
+
+
+def test_a_read_address_is_not_doubted_however_it_is_written():
+    known = KnownAddresses()
+    known.add_text('{"url": "https://a.kr/Schrödinger\'s_cat"} https://a.kr/blob/**/x.py https://a.kr/w/서울')
+    known.add_text("'https://a.kr/abcdefgh'에서 봤다")
+    for text in (
+        "[글](https://a.kr/Schrödinger's_cat)",
+        "[글](https://a.kr/blob/**/x.py)",
+        "https://a.kr/w/서울 참고",
+        "https://a.kr/abcdefgh에서 확인",
+        "```\nhttps://b.kr/x\n```",
+    ):
+        assert not find_doubts(text, True, known).links, text
+    assert with_right_links("https://a.kr/abcdefgi에서 확인", known) == "https://a.kr/abcdefgh에서 확인"
+    assert find_doubts("https://b.kr에서 https://b.kr/서울 https://b.kr/서울특별시", True, known).settle(
+        "https://b.kr/서울특별시 https://b.kr/서울"
+    ) == f"https://b.kr/서울특별시 {UNSEEN} https://b.kr/서울 {UNSEEN}"
+    year = "https://b.kr/2024년 'https://b.kr/2024'에서 https://b.kr/서울/2024에서"
+    assert find_doubts(year, True, known).settle(year) == (
+        f"https://b.kr/2024년 {UNSEEN} 'https://b.kr/2024 {UNSEEN}'에서 https://b.kr/서울/2024 {UNSEEN}에서"
+    )
+
+
+NEWS = "https://n.news.naver.com/article/001/0016521976?sid=100"
+WIRE = "https://www.yna.co.kr/view/AKR20261227001200001"
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [
+        (f"[제목]({NEWS.replace('1976', '1967')}) 입니다", f"[제목]({NEWS}) 입니다"),
+        (f"출처: {WIRE.replace('1200001', '120001')}.", f"출처: {WIRE}."),
+        (f"출처: {WIRE.replace('view', 'veiw')}", f"출처: {WIRE}"),
+        # 이름이 비슷한 가짜 사이트로 바꾸지 않는다.
+        ("https://www.paypal.com/login", None),
+        # 쪽 번호와 날짜가 다르면 다른 페이지일 수 있다.
+        ("https://a.kr/list?page=3", None),
+        ("https://a.kr/20261228", None),
+        # 비슷한 주소가 둘이면 어느 쪽인지 모른다.
+        ("https://shop.kr/p/12345678903", None),
+        # 맞게 적은 것이 따로 있으면 다른 글을 가리킨 것이다.
+        (f"{NEWS} , {NEWS.replace('1976', '1975')}", None),
+        (f"{NEWS.replace('1976', '1234')}", None),
+        (f"`{NEWS.replace('1976', '1967')}`", None),
+        (NEWS, None),
+    ],
+)
+def test_a_miscopied_link_becomes_the_one_that_was_read(answer, right):
+    known = KnownAddresses()
+    known.add_text(
+        f'{{"links": [{{"url": "{NEWS}"}}, {{"url": "{WIRE}"}}]}} https://a.kr/list?page=2 '
+        "https://a.kr/20261227 https://shop.kr/p/12345678901 https://shop.kr/p/12345678902 "
+        "https://www.paypall.com/login"
+    )
+    assert with_right_links(answer, known) == (right or answer)
+
+
+@pytest.mark.parametrize("in_job", [False, True])
+def test_a_miscopied_link_is_fixed_without_asking_the_model_again(assistant, in_job):  # noqa: F811
+    async def search(arguments):
+        return f'{{"results": [{{"title": "예산안", "url": "{NEWS}"}}]}}'
+
+    wrong = NEWS.replace("1976", "1967")
+    call = {"index": 0, "id": "call_1", "function": {"name": "web_search", "arguments": "{}"}}
+    look = sse(
+        {"choices": [{"delta": {"content": "오늘은 27일입니다."}}]},
+        {"choices": [{"delta": {"tool_calls": [call]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    )
+    steps = [look, text_reply(f"예산안이 통과됐습니다. [기사]({wrong})")]
+    client, *sent = assistant([START, text_reply("시작했어요")] if in_job else steps, steps)
+    client.app.state.runtime.tools.register(
+        Tool(ToolSpec("web_search", "검색"), RiskLevel.LOW, search, returns_untrusted=True)
+    )
+    answer = f"예산안이 통과됐습니다. [기사]({NEWS})"
+    text, _ = ask(client, "예산안 소식 알려 줘")
+    if in_job:
+        wait_for_job(client, "completed")
+        text = messages(client, MAIN_CONVERSATION_ID)[-1]
+        # 툴을 부르기 전에 한 말은 맡긴 일의 답이 아니다.
+        assert text.endswith(answer) and "27일" not in text
+    else:
+        assert text == f"오늘은 27일입니다.\n\n{answer}"
+    assert len(sent[in_job]) == 2
 
 
 def test_a_front_page_is_not_a_source_unless_that_site_was_read():
@@ -829,6 +1035,19 @@ def test_the_notification_starts_after_the_last_tool_even_when_a_remark_is_dropp
     assert item["body"] == "눈이 옵니다."
 
 
+def test_the_notification_stays_with_the_last_answer_when_the_answer_is_corrected(
+    deepseek,  # noqa: F811
+):
+    said = "회의는 10시입니다."
+    fake = "https://n.news.naver.com/mnews/article/029/0000000000"
+    client, _ = deepseek([looking(said), text_reply(f"눈이 옵니다: {fake}"), text_reply("확인")])
+    answer, deltas = ask(client)
+    assert answer == f"{said}\n\n눈이 옵니다: {fake} {UNSEEN}"
+    assert (deltas[-1]["delta"], deltas[-1]["replace"]) == (answer, True)
+    (item,) = wait_for_outbox(client, 1)
+    assert item["body"] == f"눈이 옵니다: {fake} {UNSEEN}"
+
+
 def test_progress_remarks_give_way_to_the_answer(deepseek):  # noqa: F811
     client, _ = deepseek(
         [
@@ -863,3 +1082,232 @@ def test_a_remark_during_the_review_does_not_bring_the_false_claim_back(deepseek
         [text_reply(LIE), looking("다시 확인해 보겠습니다."), text_reply(HONEST)]
     )
     assert ask(client)[0] == HONEST
+
+
+FILE_LIE = "이번 주 저녁 식단표 PDF를 만들었어요.\n\n- **월**: 두부조림"
+FILE_ORDER = "이번 주 저녁 식단표 PDF로 만들어 줘"
+FILE = json.dumps({"name": "식단표.md", "content": "| 요일 | 메뉴 |\n|---|---|\n| 월 | 두부조림 |"})
+ENDINGS = ["{}었어요", "{}었습니다", "{}어 뒀어요", "{}어 두었습니다", "{}어 놨어요", "{}어 드렸어요", "{}었고"]
+
+
+def endings(*verbs):
+    """만들 → 만들었어요, 만들어 뒀어요, …  작성하 → 작성했어요, 작성해 뒀어요, …"""
+    said = [end.format(verb) for verb in verbs for end in ENDINGS]
+    return [x.replace("하었", "했").replace("하어", "해").replace("붙이었", "붙였").replace("붙이어", "붙여") for x in said]
+
+
+def claims_file(text):
+    return find_doubts(text, True, KnownAddresses(), no_file=True).file_claim
+
+
+@pytest.mark.parametrize(
+    ("text", "verbs"),
+    [
+        ("이번 주 저녁 식단표 PDF를 {}.", ("만들", "작성하", "준비하")),
+        ("식단표를 PDF로 {}.", ("만들", "정리하", "변환하")),
+        ("식단표 PDF 를 {}.", ("만들",)),
+        ("식단표를 PDF 로 {}.", ("만들",)),
+        ("**식단표.pdf** 파일을 {}", ("만들", "첨부하", "붙이")),
+        ("PDF 파일 두 개를 {}.", ("만들", "첨부하")),
+        ("문서로 {}.", ("만들", "작성하")),
+        ("PDF는 {}.", ("만들",)),
+        ("아래에 {}.", ("첨부하", "붙이")),
+        ("네, {}.", ("만들",)),
+        ("안 매운 식단표를 PDF로 {}.", ("만들",)),
+        ("아까 말한 일정을 PDF로 {}.", ("만들",)),
+        ("그림 파일을 만들어 {}.", ("첨부하", "붙이")),
+    ],
+)
+def test_words_that_claim_a_file(text, verbs):
+    for said in map(text.format, endings(*verbs)):
+        assert claims_file(said), said
+        # 부탁받지 않은 파일이면 남이 만든 파일 이야기일 수 있다.
+        assert not find_doubts(said, True, KnownAddresses()), said
+
+
+@pytest.mark.parametrize(
+    ("text", "verbs"),
+    [
+        ("아직 못 {}.", ("만들",)),
+        ("PDF는 못 만들고 표로 {}.", ("만들", "정리하")),
+        ("월별 표를 {}.", ("만들", "작성하")),
+        ("문장을 두 가지로 {}.", ("만들", "작성하")),
+        ("PDF 내용을 표로 {}.", ("만들", "정리하")),
+        ("PDF 말고 표로 {}.", ("만들",)),
+        ("PDF에 넣을 문구를 {}.", ("만들", "작성하")),
+        ("엑셀에 붙여 넣기 좋게 {}.", ("만들", "정리하")),
+        ("보내 주신 PDF를 {}.", ("정리하",)),
+        ("보내 주신 엑셀 파일로 월별 표를 {}.", ("만들",)),
+        ("출처 링크를 아래에 {}.", ("첨부하",)),
+        ("PDF는 이미 {}. 위 답에 붙어 있어요.", ("만들",)),
+        ("환경부가 안내 PDF를 {}.", ("만들", "작성하")),
+    ],
+)
+def test_words_that_claim_no_file(text, verbs):
+    for said in map(text.format, endings(*verbs)):
+        assert not claims_file(said), said
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "파일을 만들지 못했습니다.",
+        "PDF 변환이 안 됐어요.",
+        "PDF로 만들어 드릴까요?",
+        "PDF로 만드는 일을 뒤에서 시작했어요.",
+        "이 문서는 2024년에 작성됐어요.",
+        "~~~\nPDF로 만들었어요.\n~~~".replace("~", chr(96)),
+    ],
+)
+def test_words_about_a_file_that_was_not_made(text):
+    assert not claims_file(text)
+
+
+@pytest.mark.parametrize(
+    ("said", "asks"),
+    [
+        (FILE_ORDER, True),
+        ("엑셀 파일로 줘", True),
+        ("PDF 하나 만들어 줘", True),
+        ("PDF로요", True),
+        ("엑셀 가계부 만들어 줘", True),
+        ("체크리스트 PDF 두 장으로 정리해 줘", True),
+        ("세 곳을 비교해 PDF 파일로 저장한다.", True),
+        ("이 PDF로 뭘 알 수 있어?", False),
+        ("보내 준 엑셀로 월별 합계 정리해 줘", False),
+        ("식단표 만들었어?", False),
+        ("아까 PDF로 만들어 준 거 어디 있어?", False),
+        ("문서 요약해 줘", False),
+        ("PDF 정리해 줘", False),
+        ("PDF 내용 표로 정리해 줘", False),
+        ("문서 작성 요령 알려 줘", False),
+        ("표로 만들어 줘", False),
+    ],
+)
+def test_words_that_ask_for_a_file(said, asks):
+    assert asks_as_file(said) == asks
+
+
+@pytest.mark.parametrize("words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 "])
+def test_a_long_answer_about_files_is_checked_quickly(words):
+    text = (words * 8000)[:8000] + "PDF로 만들었어요."
+    start = time.perf_counter()
+    find_doubts(text, False, KnownAddresses(), no_file=asks_as_file(text) or True).settle(text)
+    assert time.perf_counter() - start < 0.5
+
+
+def attached(client):
+    """대화의 마지막 답에 붙은 파일의 이름."""
+    (conversation,) = client.get("/api/v1/conversations").json()["items"]
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": conversation["id"]}).json()
+    return [file["name"] for file in page["items"][-1]["attachments"]]
+
+
+def test_a_file_that_was_not_made_is_made_on_the_second_look(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [text_reply(FILE_LIE), tool_reply(CREATE_FILE, FILE), text_reply("식단표를 PDF로 만들었어요.")]
+    )
+    text, _ = ask(client, FILE_ORDER)
+    assert text == "식단표를 PDF로 만들었어요." and attached(client) == ["식단표.md"]
+    assert "이번 주 저녁 식단표 PDF를 만들었어요" in sent[1]["messages"][-1]["content"]
+    assert len(sent) == 3
+
+
+@pytest.mark.parametrize("before", [[], [tool_reply("add_event")]], ids=["nothing", "something else"])
+def test_a_file_claimed_twice_is_made(deepseek, before):  # noqa: F811
+    client, sent = deepseek(
+        [
+            *before,
+            text_reply(FILE_LIE),
+            text_reply(FILE_LIE),
+            tool_reply("get_current_time"),
+            tool_reply(CREATE_FILE, FILE),
+            text_reply("식단표를 PDF로 만들었어요."),
+        ]
+    )
+    done = add_event(client)
+    text, _ = ask(client, FILE_ORDER)
+    assert text == "식단표를 PDF로 만들었어요." and attached(client) == ["식단표.md"]
+    asked = [request.get("tool_choice") for request in sent[len(before) :]]
+    assert asked == [None, None, "required", "required", None]
+    forced = {t["function"]["name"] for t in sent[len(before) + 2]["tools"]}
+    assert CREATE_FILE in forced and ("add_event" in forced) == (not before), "이미 한 일은 다시 하지 않는다"
+    assert len(done) == len(before)
+
+
+def test_a_file_that_is_never_made_is_marked(deepseek):  # noqa: F811
+    client, _ = deepseek([tool_reply("add_event"), text_reply(FILE_LIE)])
+    add_event(client)
+    text, _ = ask(client, FILE_ORDER)
+    warning, claim, rest = text.split("\n\n")
+    assert warning.startswith(NOTHING_MADE) and NOTHING_DONE not in text
+    assert claim == f"이번 주 저녁 식단표 PDF를 만들었어요. {NO_FILE}" and rest == "- **월**: 두부조림"
+
+
+def test_a_file_that_cannot_be_made_is_not_demanded(deepseek):  # noqa: F811
+    wrong = tool_reply(CREATE_FILE, json.dumps({"name": "식단표.hwp", "content": "월"}))
+    client, sent = deepseek([wrong, wrong, wrong, text_reply(FILE_LIE)])
+    done = add_event(client)
+    text, _ = ask(client, FILE_ORDER)
+    assert text.startswith(NOTHING_MADE) and not done
+    assert CREATE_FILE not in str(sent[-1]["tools"])
+    assert {request.get("tool_choice") for request in sent} == {None}
+
+
+@pytest.mark.parametrize(
+    ("order", "said"),
+    [
+        (FILE_ORDER, "죄송해요, 아직 못 만들었어요."),
+        (FILE_ORDER, "다음과 같이 정리했어요."),
+        ("분리배출 새 소식 있어?", "환경부가 분리배출 안내 PDF를 만들었습니다."),
+        ("올린 파일 정리해 줘", "다음과 같이 정리했어요."),
+        ("엑셀 함수 만들어 줘", "만들었어요! A열의 합계는 =SUM(A:A) 입니다."),
+    ],
+    ids=["honest", "written here", "someone else", "given", "not a file"],
+)
+@pytest.mark.parametrize("limits", [{}, {"agent_max_steps": 1}], ids=["in time", "at the limit"])
+def test_true_words_about_a_file_go_out_as_they_are(deepseek, order, said, limits):  # noqa: F811
+    client, sent = deepseek([text_reply(said)], **limits)
+    assert ask(client, order)[0] == said and len(sent) == 1
+
+
+def test_a_file_of_an_earlier_answer_is_not_made_again(deepseek):  # noqa: F811
+    said = "네, 식단표는 PDF로 만들어 드렸어요. 위 답에 붙어 있어요."
+    client, sent = deepseek(
+        [tool_reply(CREATE_FILE, FILE), text_reply("식단표를 PDF로 만들었어요."), text_reply(said)]
+    )
+    ask(client, FILE_ORDER)
+    assert ask(client, "식단표 만들었어?")[0] == said and len(sent) == 3
+
+
+def test_a_file_left_to_a_job_is_not_doubted(assistant):  # noqa: F811
+    said = "비교표 PDF는 뒤에서 만들고 있어요. 자료는 문서로 정리해 뒀어요."
+    client, sent, _ = assistant([START, text_reply(said)], [text_reply("끝")])
+    assert ask(client, "비교해서 PDF로 만들어 줘")[0] == said and len(sent) == 2
+
+
+def test_a_job_told_to_make_a_file_is_checked_too(assistant):  # noqa: F811
+    order = json.dumps({"title": "청소기 비교", "instructions": "세 곳을 비교해 PDF 파일로 저장한다."})
+    client, _, in_job = assistant(
+        [tool_reply(START_JOB, order), text_reply("시작했어요.")],
+        [text_reply("비교표를 PDF로 만들었어요."), tool_reply(CREATE_FILE, FILE), text_reply("비교표를 PDF로 만들었어요.")],
+    )
+    ask(client, "청소기 세 곳 비교해 줘")
+    wait_for_job(client, "completed")
+    assert len(in_job) == 3
+
+
+@pytest.mark.parametrize("name", [CREATE_IMAGE, WRITE_ON_IMAGE])
+def test_a_picture_is_a_file_too(deepseek, name):  # noqa: F811
+    said = "고양이 그림 파일을 만들었어요."
+    client, sent = deepseek([tool_reply(name), text_reply(said)])
+
+    async def draw(arguments):
+        return "맡겼습니다"
+
+    runtime = client.app.state.runtime
+    runtime.tools = runtime.tools.without(name)
+    runtime.tools.register(
+        Tool(ToolSpec(name, "그림", {"type": "object"}), RiskLevel.LOW, draw, changes=True)
+    )
+    assert ask(client, "고양이 그림 파일로 만들어 줘")[0] == said and len(sent) == 2

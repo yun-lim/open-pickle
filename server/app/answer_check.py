@@ -9,22 +9,26 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from functools import partial
 
-from .tools.addresses import KnownAddresses, find_addresses
+from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
 NOT_SEARCHED = "⚠️ 이번에는 찾아보지 못한 채 답했습니다. 찾아봐 달라고 하시면 찾아보겠습니다."
 UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
+NOTHING_MADE = "⚠️ 이번 답에 붙은 파일은 없습니다."
+NO_FILE = "(붙은 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
 NOT_ON_THE_LIST = "실행된 툴 목록에 없는 일은 하지 않은 것이니, 했다고 쓰지 말고 못 했다고 적는다."
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+_EMPHASIS = re.compile(r"\*+|__+|~~")
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
 _SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
@@ -44,6 +48,38 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
+_FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
+_FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
+_COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권))"
+_NOT_ASKING = r"(?!었|았|했|하는|하?면|\S{0,9}\s*(?:준|줬|주신|달라|드린|뒀|놨|요령|방법|법\s))"
+# "식단표 PDF 로 정리해 줘", "엑셀 가계부 하나 만들어 줘". 받은 파일을 다루는 "파일 정리해 줘" 와 "엑셀 함수 만들어 줘" 는
+# 아니다. 잘못 보면 참말에 표시가 붙으므로 헷갈리는 말은 놓친다.
+_ASKED_AS_FILE = re.compile(
+    rf"(?<!이 )(?<!그 )(?<!위 )(?<!주신 )(?<!준 )(?<!한 )(?<!린 )(?<!첨부 ){_FILE}(?:\s*(?:파일|문서|버전|시트|표))?"
+    rf"(?:(?:\s*{_COUNT})?\s?(?:으로|로)(?:요|도|만)?(?:\s*(?:$|[.!]|(?:해\s*)?(?:줘|주세요)|부탁|받고)"
+    rf"|\s*(?:\S{{1,20}}\s+){{0,3}}?(?:만들|작성|제작|정리|저장|변환|바꿔|뽑|묶|붙여|첨부|보내){_NOT_ASKING})"
+    rf"|(?:\s*[가-힣]{{1,3}}[표서부])?[을를도]?(?:\s*(?:{_COUNT}|좀|새로))*\s*(?:부탁|(?:만들|작성|제작|뽑){_NOT_ASKING}))",
+    re.IGNORECASE,
+)
+_KEEP = r"\s*(?:두었|뒀|놓았|놨|드렸|냈|봤|보았)"
+_WORK = r"(?:작성|제작|완성|변환|정리|준비|생성|저장|첨부)"
+_MADE = re.compile(
+    rf"(?:(?:만들|담|뽑)(?:었|았|어\s*졌|[어아]{_KEEP})|(?:붙|올|바꾸|보내)(?:였|렸|었|았|여{_KEEP}|려{_KEEP}|{_KEEP})|바꿨|바꿔{_KEEP}|보냈"
+    rf"|{_WORK}(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었|드렸|해{_KEEP}))"
+    r"(?:습니다|어요|지요|죠|네요|거든요|고요?|으니|으며|는데|어)(?![가-힣])"
+    rf"|{_WORK}\s*완료(?=\s*(?:입니다|[.!✅\n]|$))|첨부(?:합니다|드립니다|드려요)"
+)
+# 파일 이름 뒤에 다른 것이 나오면 그것을 만들었다는 말이다. "PDF 내용을 표로 만들었어요"
+_FILE_NAMED = re.compile(
+    rf"{_FILE}(?:\s*(?:파일|문서|시트))*(?:\s*{_COUNT})?"
+    r"(?:\s?(?P<to>으로|로)|에)?(?:\s?[을를이가은는도])?(?=[\s,]|$)",
+    re.IGNORECASE,
+)
+_OTHER_THING = re.compile(r"(?:[을를은는만]|(?<!새)(?<!대)로)\s")
+# 받은 파일이나 앞에서 만든 파일이거나, 만들지 않았거나, 남이 만들었다는 말
+_KNOWN_FILE = re.compile(r"(?:(?:^|\s)[이그]|주신|올린|보낸|첨부(?:한|하신)?|아까|이미|앞\s?답에|위에)\s+$")
+_NOT_MADE = re.compile(r"(?:^|\s)(?:못|안|아까|이미|어제|옮|넣|붙|들어|만들(?![어었]))")
+_SOMEONE = re.compile(r"(?<=[가-힣])(?<![제내같많없])(?<!파일)(?<!문서)[이가]\s")
 _TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
 # "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
 _TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
@@ -93,9 +129,11 @@ _NOT_ON_OUR_RECORD = re.compile(
 _IN_GIVEN_TEXT = re.compile(
     r"주신|(?:글|본문|문서|파일|첨부|사진|이미지|코드|표|(?:이|위|아래) ?(?:기록|대화|목록|내용))(?:에|엔)"
 )
+# 시각을 보거나 계산한 것은 무엇을 찾아본 것이 아니다.
+_NOT_A_SEARCH = frozenset(("get_current_time", "calculate"))
 # 지난 기록이 아니라 바깥을 보는 툴. 이것만 부르고 기록에 없다고 할 수는 없다.
 _OUTSIDE = frozenset(
-    ("web_search", "places_search", "directions", "get_weather", "get_current_time")
+    ("web_search", "places_search", "directions", "get_weather", "about_me")
     + ("browser_open_url", "browser_visit", "browser_look", "browser_act")
 )
 # 오류로 끝났으면 찾아본 것이 아니다. 페이지나 파일은 열지 못한 것도 못 찾았다는 말의 근거가 된다.
@@ -121,6 +159,8 @@ class Doubts:
     """답에서 실행 기록이나 읽은 자료로 뒷받침되지 않는 곳."""
 
     claim: str = ""
+    # 붙은 파일이 없는데 만들거나 붙였다고 한 문장
+    file_claim: str = ""
     links: tuple[str, ...] = ()
     # 찾아보지 않고 없다고 한 문장
     unsearched: str = ""
@@ -132,7 +172,7 @@ class Doubts:
     is_notice: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.claim or self.links or self.unsearched)
+        return bool(self.claim or self.file_claim or self.links or self.unsearched)
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
         """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 그 일을 되풀이하지 않게 한다."""
@@ -158,6 +198,12 @@ class Doubts:
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
             )
+        if self.file_claim:
+            lines.append(
+                f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 만들어 답에 붙은 파일은 없다. 지금 파일 만드는 '
+                "툴을 부르고, 만들 수 없으면 만들지 못했다고 첫 문장에 밝힌다. 답 안에 글이나 표로 적었다는 뜻이면 "
+                "파일이라고 하지 않는다."
+            )
         if self.links:
             lines.append(
                 f"- 읽은 자료에 없는 주소를 적었다: {' , '.join(self.links)} . 툴로 열어 확인하거나 자료에 "
@@ -178,8 +224,9 @@ class Doubts:
 
     def settle(self, answer: str) -> str:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
+        warning = ""
         for link in self.links:
-            answer = re.sub(rf"{re.escape(link)}(?![\w/?&=%#-])\)?", rf"\g<0> {UNSEEN}", answer)
+            answer = re.sub(rf"{_only(link)}\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
             # 알림에는 앞부분만 보이므로 맨 앞에 적고, 했다고 한 문장마다 표시한다.
             if self.unsure:
@@ -187,10 +234,42 @@ class Doubts:
             else:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
-            answer = f"{warning}\n\n{_mark_claims(answer, mark, self.is_notice)}"
+            answer = _mark(answer, mark, partial(_claims, is_notice=self.is_notice))
+        if self.file_claim:
+            answer = _mark(answer, NO_FILE, _claims_file)
+            warning = warning or f"{NOTHING_MADE} 아래에 {NO_FILE} 표시가 붙은 말은 사실이 아닙니다."
+        if warning:
+            answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         return answer
+
+
+def with_right_links(answer: str, known: KnownAddresses) -> str:
+    """한두 글자 잘못 옮긴 링크를 실제로 본 주소로 바꾼다. 그 주소가 답에 따로 있으면 다른 페이지를 말한 것이다."""
+    written = dict.fromkeys(url for line in _shown_lines(answer) for url in opened_addresses(line))
+    for link in written:
+        right = None if known.seen(link) else known.meant(link)
+        if right and right not in written:
+            answer = re.sub(_only(link), lambda _, right=right: right, answer)
+    return answer
+
+
+def _only(link: str) -> str:
+    """더 긴 주소의 앞부분이 아니라 이 주소만 찾는 식."""
+    # "…/x에서" 의 조사는 주소가 아니지만 "…/2024년" 은 "…/2024" 가 아니다.
+    particle = rf"(?:{PARTICLES})?" if re.search(r"[A-Za-z0-9]$", link) else ""
+    return rf"{re.escape(link)}(?![A-Za-z0-9_/?&=%#-])(?={particle}(?![가-힣]))"
+
+
+def _shown_lines(answer: str) -> Iterable[str]:
+    """앱이 코드로 보이는 줄을 뺀 답의 줄."""
+    in_code = False
+    for line in re.split(r"\r\n|\r|\n", answer):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        elif not in_code:
+            yield line
 
 
 def without_unseen(answer: str) -> str:
@@ -200,7 +279,7 @@ def without_unseen(answer: str) -> str:
 
 def only_announces(text: str) -> bool:
     """답이 아니라 이제 무엇을 찾아볼지만 알리는 글인지."""
-    sentences = [x.strip() for x in _SENTENCE.findall(text) if x.strip()]
+    sentences = [x.strip() for x in _SENTENCE.findall(without_emphasis(text)) if x.strip()]
     return len(text) <= ANNOUNCE_MAX_CHARS and all(
         _ANNOUNCES.search(x) and not _KNOWN_SO_FAR.search(x) for x in sentences
     )
@@ -208,7 +287,7 @@ def only_announces(text: str) -> bool:
 
 def is_ok(answer: str) -> bool:
     """note() 에 고칠 것이 없다고 답했는지."""
-    return answer.strip(" \n.!'\"") == REVIEW_OK
+    return answer.strip(" \n.!'\"*") == REVIEW_OK
 
 
 def find_doubts(
@@ -219,20 +298,23 @@ def find_doubts(
     *,
     unsure: bool = False,
     is_notice: bool = False,
+    no_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
+    no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     """
     links: dict[str, None] = {}
     cites = False
-    for line in _CODE.sub(" ", answer).splitlines():
+    for line in _shown_lines(answer):
         cites = bool(_CITES.search(line) or cites and _LISTED.match(line))
         links.update(
-            (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
+            (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     return Doubts(
-        "" if changed else _first_claim(answer, is_notice),
+        "" if changed else _first(_CODE.sub(" ", answer), partial(_claims, is_notice=is_notice)),
+        _first(answer, _claims_file) if no_file else "",
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
@@ -241,9 +323,18 @@ def find_doubts(
     )
 
 
+def without_emphasis(text: str) -> str:
+    """굵은 표시를 뺀 글. "알림을 **등록**했습니다" 도 표시가 없을 때와 똑같이 본다."""
+    return _EMPHASIS.sub("", text)
+
+
+def _words(answer: str) -> str:
+    """코드와 굵은 표시를 뺀, 사용자가 읽는 말."""
+    return without_emphasis(_CODE.sub(" ", answer))
+
+
 def _searched(looked: Collection[str]) -> set[str]:
-    """시각을 본 것은 무엇을 찾아본 것이 아니다."""
-    return set(looked) - {"get_current_time"}
+    return set(looked) - _NOT_A_SEARCH
 
 
 def _find_unsearched(answer: str, looked: Collection[str]) -> str:
@@ -252,7 +343,7 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
     if anywhere - _OUTSIDE:
         return ""
     suspects = [_NOT_ON_OUR_RECORD] if anywhere else [_NOT_ON_RECORD, _NOT_FOUND]
-    for sentence in _SENTENCE.findall(_CODE.sub(" ", answer)):
+    for sentence in _SENTENCE.findall(_words(answer)):
         if not _IN_GIVEN_TEXT.search(sentence) and any(x.search(sentence) for x in suspects):
             return sentence.strip(" *#>-_\n")
     return ""
@@ -260,18 +351,23 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
 
 def find_claim(answer: str) -> str:
     """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
-    return "" if MAYBE_DONE in answer else _first_claim(answer)
+    return "" if MAYBE_DONE in answer else _first(_CODE.sub(" ", answer), _claims)
 
 
-def _first_claim(answer: str, is_notice: bool = False) -> str:
-    sentences = _SENTENCE.findall(_CODE.sub(" ", answer))
-    return next((x for x in sentences if _claims(x, is_notice)), "").strip(" *#>-_")
+def asks_as_file(said: str) -> bool:
+    """"PDF 로 만들어 줘" 처럼 파일로 달라고 했는지."""
+    return bool(_ASKED_AS_FILE.search(said))
 
 
-def _mark_claims(answer: str, mark: str, is_notice: bool) -> str:
+def _first(answer: str, claims: Callable[[str], bool]) -> str:
+    sentences = [x for x in _SENTENCE_OR_BLOCK.findall(answer) if not x.startswith("```")]
+    return next((x for x in sentences if claims(x)), "").strip(" *#>-_")
+
+
+def _mark(answer: str, mark: str, claims: Callable[[str], bool]) -> str:
     def add_mark(found: re.Match[str]) -> str:
         said = found[0]
-        if said.startswith("```") or not _claims(_CODE.sub(" ", said), is_notice):
+        if said.startswith("```") or not claims(said):
             return said
         return f"{said.rstrip()} {mark}"
 
@@ -290,7 +386,26 @@ def _to_someone_else(before: str) -> bool:
     return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
+def _claims_file(sentence: str) -> bool:
+    """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다."""
+    sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
+    for found in _MADE.finditer(sentence):
+        before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
+        named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
+        rest = before[named.end() :] if named else before
+        if named is None and "정리" in found[0]:
+            continue
+        if _NOT_MADE.search(rest) or _SOMEONE.search(before):
+            continue
+        if named and _KNOWN_FILE.search(before[: named.start()]):
+            continue
+        if named and named["to"] or not _OTHER_THING.search(rest):
+            return True
+    return False
+
+
 def _claims(sentence: str, is_notice: bool = False) -> bool:
+    sentence = _words(sentence)
     sent = _NOTICE_SENT.search(sentence) if is_notice else None
     if sent is not None and not _to_someone_else(sentence[: sent.start()]):
         sentence = sentence[: sent.start()] + sentence[sent.end() :]

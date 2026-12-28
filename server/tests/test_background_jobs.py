@@ -10,14 +10,16 @@ import asyncpg
 import httpx
 import pytest
 
-from app.agent import ANSWER_CUT
+from app.agent import ANSWER_CUT, FILE_MADE
+from app.answer_check import UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import _recover_tasks
+from app.postgres_store import PostgresStore
 from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.browser_session import browser_conversation_id
-from app.tools.registry import Tool, ToolError
+from app.tools.registry import Tool, ToolError, ToolUnsure
 from app.tools.schedules import SCHEDULING_TOOLS
 
 from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
@@ -26,8 +28,8 @@ from .test_answer_notifications import OUTBOX_URL, wait_for_outbox
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import shop  # noqa: F401
 from .test_notes import tidy
-from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
-from .test_scheduler import SCHEDULES_URL
+from .test_runtime import PATIENCE, decide, receive_until, wait_for_task, wait_until_idle
+from .test_scheduler import SCHEDULES_URL, commit_late, disconnect, lose_answer
 
 START = tool_reply(
     "start_background_job", json.dumps({"title": "청소기 비교", "instructions": "세 곳을 비교해"})
@@ -90,7 +92,7 @@ def jobs(client, status=None):
 
 
 def wait_for_job(client, status, count=1):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + PATIENCE
     while time.monotonic() < deadline:
         found = jobs(client, status)
         if len(found) >= count:
@@ -99,13 +101,19 @@ def wait_for_job(client, status, count=1):
     raise AssertionError(f"jobs are {[t['status'] for t in jobs(client)]}, expected {status}")
 
 
+def wait_for_call(ran):
+    deadline = time.monotonic() + 5
+    while not ran and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
 def messages(client, conversation_id, *roles):
     page = client.get("/api/v1/chat/messages", params={"conversation_id": conversation_id}).json()
     return [m["text"] for m in page["items"] if m["role"] in (roles or ("user", "assistant"))]
 
 
-def say_then_use(text, name):
-    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": "{}"}}
+def say_then_use(text, name, arguments="{}"):
+    call = {"index": 0, "id": "call_1", "function": {"name": name, "arguments": arguments}}
     return sse(
         {"choices": [{"delta": {"content": text}}]},
         {"choices": [{"delta": {"tool_calls": [call]}}]},
@@ -132,6 +140,7 @@ def test_chat_goes_on_and_the_result_comes_back_to_the_same_conversation(assista
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         conversation_id = ask(client)
         (job,) = wait_for_job(client, "running")
+        wait_for_call(ran)
         assert ask(client, "몇 시야?", conversation_id) == conversation_id
         assert jobs(client, "running") and ran == ["slow"]
         release()
@@ -289,6 +298,103 @@ def test_only_the_last_words_of_a_job_are_delivered(assistant):
     assert last == "맡기신 일을 마쳤습니다: 청소기 비교\n\nA 가 낫습니다"
 
 
+def test_correcting_the_answer_of_a_job_does_not_bring_back_what_it_said_before(assistant):
+    said = "1~2월 기준으로 실제 페이지를 열어 확인하겠습니다. 먼저 이동 시간부터 조회합니다."
+    fake = "https://n.news.naver.com/mnews/article/029/0000000000"
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [say_then_use(said, "get_current_time"), text_reply(f"A 가 낫습니다: {fake}")],
+        job_max_steps=2,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    answer = f"A 가 낫습니다: {fake} {UNSEEN}"
+    last = messages(client, conversation_id)[-1]
+    assert last == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{answer}"
+    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == f"청소기 비교: {answer}"
+
+
+FOUND = "A 호텔은 10만원, B 호텔은 12만원이라 A 가 낫습니다."
+NOWHERE = "https://n.news.naver.com/mnews/article/029/0000000000"
+TABLE = json.dumps({"name": "비교.md", "content": "| 호텔 | 값 |\n|---|---|\n| A | 10 |"})
+
+
+@pytest.mark.parametrize(
+    ("replies", "delivered"),
+    [
+        (
+            [say_then_use(FOUND, "create_file", TABLE), httpx.Response(400)],
+            f"{FOUND}\n\n{FILE_MADE}",
+        ),
+        (
+            [
+                tool_reply("get_current_time"),
+                tool_reply("get_current_time"),
+                say_then_use(FOUND, "look"),
+                text_reply("위에 정리한 대로입니다."),
+            ],
+            f"{FOUND}\n\n위에 정리한 대로입니다.",
+        ),
+        (
+            [
+                say_then_use(FOUND, "save"),
+                text_reply(f"출처: {NOWHERE}"),
+                text_reply(f"{FOUND} 기억해 두었습니다."),
+            ],
+            f"{FOUND} 기억해 두었습니다.",
+        ),
+        (
+            [say_then_use(FOUND, "save"), text_reply(f"출처: {NOWHERE}"), text_reply("확인")],
+            f"{FOUND}\n\n출처: {NOWHERE} {UNSEEN}",
+        ),
+        (
+            [say_then_use(FOUND, "save"), text_reply("기억해 두었습니다.")],
+            f"{FOUND}\n\n기억해 두었습니다.",
+        ),
+        (
+            [say_then_use(FOUND, "broken_save"), text_reply("")],
+            f"{FOUND}\n\n[실행 기록]\n⚠️ broken_save: 하지 못함",
+        ),
+    ],
+    ids=["file then error", "search not run", "rewritten", "marked", "saved", "nothing more"],
+)
+def test_an_answer_written_while_saving_is_delivered(assistant, replies, delivered):
+    """답을 다 쓰면서 저장이나 파일을 부르거나, 마무리라 실행하지 않은 찾기를 불러도 그 답이 결과에 남는다."""
+    client, _, _ = assistant([START, text_reply("시작했어요")], replies, job_max_steps=4)
+
+    async def broken(arguments):
+        raise ToolError("안 됨")
+
+    add_tool(client, "look", returns_untrusted=True)
+    add_tool(client, "save", changes=True)
+    add_tool(client, "broken_save", broken, changes=True)
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{delivered}"
+    body = client.get(OUTBOX_URL).json()["items"][-1]["body"]
+    assert body == f"청소기 비교: {delivered.split('[실행 기록]')[0].strip()}"
+
+
+def test_an_address_a_job_was_not_allowed_to_open_is_marked(assistant):
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [
+            tool_reply("look"),
+            tool_reply("open", json.dumps({"url": f"{NOWHERE}?a=1"})),
+            text_reply(f"A 가 낫습니다: {NOWHERE}?a=1"),
+            text_reply("확인"),
+        ],
+    )
+    add_tool(client, "look", returns_untrusted=True)
+    add_tool(client, "open", returns_untrusted=True, url_argument="url")
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert f"A 가 낫습니다: {NOWHERE}?a=1 {UNSEEN}" in messages(client, conversation_id)[-1]
+
+
 def test_a_job_that_hits_its_limit_says_so_in_its_conversation(assistant):
     client, _, _ = assistant(
         [START, text_reply("시작했어요")], [tool_reply("get_current_time")], job_max_steps=2
@@ -322,6 +428,44 @@ def test_a_job_whose_file_is_cut_off_still_tells_what_it_found(assistant):
     wait_for_job(client, "completed")
     assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
     assert len(job_sent) == 3
+
+
+def test_a_job_does_not_wait_twice_for_a_busy_model(assistant, monkeypatch):
+    monkeypatch.setattr("app.router.model_router.PATIENT_DELAYS", (0.0, 0.0, 0.0))
+    client, _, job_sent = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [tool_reply("get_current_time"), httpx.Response(503)],
+    )
+    ask(client)
+    (job,) = wait_for_job(client, "failed")
+    assert "모델 서버에 문제가" in job["error"]
+    # 끝까지 기다린 요청 7번, 조사한 것으로 답하려는 요청 4번
+    assert len(job_sent) == 1 + 7 + 4
+
+
+def test_what_a_job_says_after_its_file_stopped_leaves_out_what_it_said_before(assistant):
+    cut = sse({"choices": [{"delta": {"content": "표를 "}, "finish_reason": "length"}]})
+    client, _, _ = assistant(
+        [
+            tool_reply(START_JOB, json.dumps({"title": "비교", "instructions": "비교해서 PDF 로"})),
+            text_reply("시작했어요"),
+        ],
+        [
+            say_then_use("공식 정보를 확인합니다. \n", "get_current_time"),
+            tool_reply("get_current_time", tokens=97),
+            cut,
+            text_reply("A 가 낫습니다"),
+        ],
+        job_max_tokens=100,
+    )
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert messages(client, conversation_id)[-1] == "맡기신 일을 마쳤습니다: 비교\n\nA 가 낫습니다"
+    assert client.get(OUTBOX_URL).json()["items"][-1]["body"] == "비교: A 가 낫습니다"
 
 
 class Slow:
@@ -578,8 +722,8 @@ def test_a_job_tells_how_it_ended_once_the_database_is_back(assistant, monkeypat
             raise OSError("DB 연결이 끊김")
         return await delete(*args, **options)
 
-    async def get(task_id):
-        task = await get_task(task_id)
+    async def get(task_id, **options):
+        task = await get_task(task_id, **options)
         if down and task.kind == "background":
             tries.append(task_id)
             if len(tries) < 3:
@@ -620,6 +764,229 @@ def test_a_job_tells_how_it_ended_even_if_its_conversation_stays(assistant, monk
     wait_until_idle(client)
     notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
     assert ("맡긴 일을 마쳤어요" if starts else "맡긴 일을 끝내지 못했어요") in notices
+
+
+def at_saving(monkeypatch, store, step, then):
+    """맡긴 일이 끝났다고 남기는 순간, 저장소의 step 을 부르기 전에 then 을 한다."""
+    call = getattr(store, step)
+
+    async def watched(*args, **fields):
+        if step == "add_message":
+            saving = args[2].startswith("맡기신 일")
+        elif step == "add_outbox":
+            saving = "맡긴 일" in fields["title"]
+        elif step == "update_task":
+            task = await store.get_task(args[0])
+            saving = task.kind == "background" and fields["status"] in ("completed", "failed")
+        else:
+            saving = True
+        if saving:
+            await then()
+        return await call(*args, **fields)
+
+    monkeypatch.setattr(store, step, watched)
+
+
+def told(client):
+    """맡긴 대화에 남은 결과와 기기 알림의 제목."""
+    said = [m for m in messages(client, MAIN_CONVERSATION_ID) if m.startswith("맡기신 일")]
+    notices = [n["title"] for n in client.get(OUTBOX_URL).json()["items"]]
+    return said, [title for title in notices if "맡긴 일" in title]
+
+
+@pytest.mark.parametrize("step", ["add_message", "move_task_messages", "update_task", "add_outbox"])
+def test_a_result_is_told_once_even_if_the_database_drops_while_saving_it(
+    assistant, monkeypatch, step
+):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    store = client.app.state.runtime.store
+    at_saving(monkeypatch, store, step, disconnect(store, times=2))
+    ask(client)
+    wait_until_idle(client)
+    assert [job["status"] for job in jobs(client)] == ["completed"]
+    assert told(client) == (
+        ["맡기신 일을 마쳤습니다: 청소기 비교\n\nA 가 가장 쌉니다"], ["맡긴 일을 마쳤어요"]
+    )
+
+
+@pytest.mark.parametrize("lose", [lose_answer, commit_late])
+@pytest.mark.parametrize(
+    ("starts", "status", "notice"),
+    [(True, "completed", "맡긴 일을 마쳤어요"), (False, "failed", "맡긴 일을 끝내지 못했어요")],
+)
+def test_a_saved_result_is_not_saved_again_when_only_the_answer_was_lost(
+    assistant, monkeypatch, lose, starts, status, notice
+):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    runtime = client.app.state.runtime
+    ensure, publish = runtime.store.ensure_conversation, runtime.publish
+    live = []
+
+    async def ensure_or_fail(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID and not starts:
+            raise RuntimeError("일을 시작하지 못함")
+        return await ensure(conversation_id)
+
+    async def watched(kind, data):
+        if "맡기신 일" in data.get("text", "") or "맡긴 일" in str(data.get("notification")):
+            live.append(kind)
+        await publish(kind, data)
+
+    monkeypatch.setattr(runtime.store, "ensure_conversation", ensure_or_fail)
+    monkeypatch.setattr(runtime, "publish", watched)
+    lose(monkeypatch, runtime.store)
+    ask(client)
+    wait_until_idle(client)
+    assert [job["status"] for job in jobs(client)] == [status]
+    said, notices = told(client)
+    assert len(said) == 1 and notices == [notice]
+    assert live == ["chat.completed", "notification.created"]
+
+
+@pytest.mark.parametrize("step", ["add_message", "update_task", "add_outbox"])
+def test_a_failure_is_told_once_even_if_the_database_drops_while_telling(
+    assistant, monkeypatch, step
+):
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("끝")])
+    store = client.app.state.runtime.store
+    ensure = store.ensure_conversation
+
+    async def broken(conversation_id):
+        if conversation_id != MAIN_CONVERSATION_ID:
+            raise RuntimeError("일을 시작하지 못함")
+        return await ensure(conversation_id)
+
+    monkeypatch.setattr(store, "ensure_conversation", broken)
+    at_saving(monkeypatch, store, step, disconnect(store, times=2))
+    ask(client)
+    wait_until_idle(client)
+    (job,) = jobs(client, "failed")
+    assert told(client) == (
+        [f"맡기신 일을 끝내지 못했습니다: 청소기 비교\n\n{job['error']}"], ["맡긴 일을 끝내지 못했어요"]
+    )
+
+
+@pytest.mark.parametrize("step", ["move_task_messages", "update_task", "add_outbox"])
+def test_a_restart_while_saving_leaves_one_ending(assistant, monkeypatch, step):
+    client, *_ = assistant([START, text_reply("시작했어요")], [text_reply("A 가 가장 쌉니다")])
+    runtime = client.app.state.runtime
+    stopped = asyncio.Event()
+
+    async def hang():
+        if not stopped.is_set():
+            stopped.set()
+            await asyncio.Event().wait()
+
+    at_saving(monkeypatch, runtime.store, step, hang)
+    ask(client)
+    client.portal.call(asyncio.wait_for, stopped.wait(), 5)
+    client.portal.call(_restart, runtime)
+    (job,) = jobs(client)
+    said, notices = told(client)
+    assert len(said) == len(notices) == 1
+    assert said[0].startswith("맡기신 일을 끝내지 못했습니다") is (job["status"] == "failed")
+
+
+def test_a_job_can_end_while_its_chat_is_being_deleted(assistant):
+    """대화를 지우는 쪽과 다른 순서로 잠그면 서로 기다리다 한쪽이 실패한다."""
+    client, *_ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("slow"), text_reply("A 가 가장 쌉니다")]
+    )
+    store = client.app.state.runtime.store
+    if not isinstance(store, PostgresStore):
+        pytest.skip("메모리 저장소에는 잠금이 없다")
+    ran, release = add_gate(client)
+    locked = asyncio.Event()
+
+    async def delete_slowly():
+        async with store.atomic():
+            await store.pool.execute(
+                "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE", MAIN_CONVERSATION_ID
+            )
+            locked.set()
+            await asyncio.sleep(0.5)
+            return await store.delete_conversation(MAIN_CONVERSATION_ID)
+
+    ask(client)
+    while not ran:
+        time.sleep(0.02)
+    deleting = client.portal.start_task_soon(delete_slowly)
+    client.portal.call(asyncio.wait_for, locked.wait(), 5)
+    release()
+    assert deleting.result(5) is not None
+    wait_until_idle(client)
+    assert [job["status"] for job in jobs(client)] == ["completed"]
+
+
+def test_a_second_restart_still_warns_that_an_approved_action_may_be_done(assistant, monkeypatch):
+    """미확인이라고만 적고 다시 멈췄어도, 멈출 때 하던 일이 이미 됐을 수 있다고 알린다."""
+    client, *_ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("press_button"), tool_reply("send_mail")]
+    )
+    runtime = client.app.state.runtime
+    sending, stopped = asyncio.Event(), asyncio.Event()
+
+    async def press(arguments):
+        raise ToolUnsure("눌렀는지 알 수 없습니다")
+
+    async def send(arguments):
+        sending.set()
+        await asyncio.Event().wait()
+
+    async def hang():
+        if not stopped.is_set():
+            stopped.set()
+            await asyncio.Event().wait()
+
+    async def stop_while_recovering():
+        recovering = asyncio.create_task(_recover_tasks(runtime))
+        await asyncio.wait_for(stopped.wait(), 5)
+        recovering.cancel()
+        await asyncio.wait({recovering})
+
+    add_tool(client, "press_button", press, RiskLevel.HIGH)
+    add_tool(client, "send_mail", send, RiskLevel.HIGH)
+    ask(client)
+    for _ in range(2):
+        (job,) = wait_for_job(client, "waiting_approval")
+        decide(client, job["approval_id"], "approve")
+    client.portal.call(asyncio.wait_for, sending.wait(), 5)
+    client.portal.call(runtime.stop_background_tasks)
+    at_saving(monkeypatch, runtime.store, "add_outbox", hang)
+    client.portal.call(stop_while_recovering)
+    assert told(client) == ([], [])
+    client.portal.call(_recover_tasks, runtime)
+    (said,), notices = told(client)
+    assert "승인된 작업(send_mail)" in said and "이미 실행됐을 수 있어" in said
+    assert notices == ["맡긴 일을 끝내지 못했어요"]
+
+
+def test_a_broken_record_does_not_keep_the_place_of_a_job(assistant, monkeypatch):
+    """연결과 상관없는 오류는 다시 해도 같으므로 되풀이하지 않는다."""
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    client, *_ = assistant(
+        [START, text_reply("시작했어요")] * 2, [text_reply("끝")], job_max_running=1
+    )
+    store = client.app.state.runtime.store
+    get_task = store.get_task
+
+    async def broken(task_id, **options):
+        task = await get_task(task_id, **options)
+        if task.kind == "background":
+            if isinstance(store, PostgresStore):
+                await store.pool.fetchval("SELECT $1::int", "숫자가 아님")
+            raise ValueError("읽을 수 없는 태스크")
+        return task
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get_task", broken)
+        ask(client)
+        wait_until_idle(client)
+    ask(client)
+    wait_for_job(client, "completed")
 
 
 @pytest.mark.skipif(

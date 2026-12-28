@@ -1,0 +1,187 @@
+package com.openpickle.app.ui
+
+import android.content.ComponentName
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performSemanticsAction
+import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
+import org.robolectric.annotation.GraphicsMode
+
+/** 답을 준비하던 말풍선이 답으로 바뀌는 동안을 한 프레임씩 보고, TalkBack 이 읽을 것을 본다. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+@Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
+class LiveBubbleTest {
+    private class Motion : MotionDurationScale {
+        override var scaleFactor by mutableFloatStateOf(1f)
+    }
+
+    private val motion = Motion()
+    private val compose = createAndroidComposeRule<ComponentActivity>(motion)
+
+    private val blankActivity = object : ExternalResource() {
+        override fun before() {
+            val app = RuntimeEnvironment.getApplication()
+            shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
+        }
+    }
+
+    @get:Rule
+    val rules: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
+
+    private var now = 0L
+    private var link by mutableStateOf(LiveLink.Online)
+    private var still by mutableStateOf(false)
+    private var live by mutableStateOf<LiveAnswer?>(LiveAnswer(0))
+    private var text by mutableStateOf("")
+
+    private fun show() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            OpenPickleTheme {
+                Column {
+                    BubbleRow(
+                        ChatBubble("a", false, text, live = live), link = link, still = still, clock = { now },
+                        onToggleSteps = { live = live?.run { copy(open = !open) } },
+                    )
+                    Text("다음 줄")
+                }
+            }
+        }
+        frames(30)
+    }
+
+    private fun frames(count: Int) = repeat(count) {
+        now += 16
+        compose.mainClock.advanceTimeByFrame()
+        shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
+    }
+
+    private fun below() = compose.onNode(hasText("다음 줄")).fetchSemanticsNode().positionInRoot.y
+
+    private fun said(text: String) = compose.onNode(hasContentDescription(text)).fetchSemanticsNode().config
+
+    /** 바뀐 뒤 아래 줄의 자리를 프레임마다 적는다. */
+    private fun path(change: () -> Unit): List<Float> {
+        val from = below()
+        change()
+        return listOf(from) + List(30) { frames(1); below() }
+    }
+
+    @Test
+    fun `첫 글자가 오면 높이가 튀지 않고 줄어든다`() {
+        show()
+        live = live?.start("웹 검색")?.start("웹페이지 읽기")?.copy(open = true)
+        frames(30)
+        val path = path { live = live?.type(); text = "첫 글자" }
+        val moves = path.zipWithNext { a, b -> b - a }
+        val total = path.first() - path.last()
+        assertTrue(path.toString(), total > 0 && moves.all { it <= 0.5f })
+        assertTrue(path.toString(), moves.all { abs(it) < total / 3 })
+    }
+
+    @Test
+    fun `닫히지 않은 굵은 표시는 글이 나오는 동안만 감춘다`() {
+        show()
+        live = live?.type(); text = "예약자는 홍**님"; frames(30)
+        compose.onNode(hasText("예약자는 홍님")).assertExists()
+        live = live?.enter(LivePhase.Stopped); frames(30)
+        compose.onNode(hasText("예약자는 홍**님")).assertExists()
+    }
+
+    @Test
+    fun `승인 카드가 있거나 애니메이션을 껐으면 한 번에 바뀐다`() {
+        show()
+        for (cut in listOf({ still = true }, { still = false; motion.scaleFactor = 0f })) {
+            text = ""; live = LiveAnswer(0); cut(); frames(30)
+            val path = path { live = live?.type(); text = "첫 글자" }
+            assertEquals(path.toString(), 1, path.zipWithNext().count { (a, b) -> a != b })
+        }
+    }
+
+    @Test
+    fun `승인 카드가 있으면 하는 일이 길어도 한 줄이고 지난 시간이 붙어도 아래가 밀리지 않는다`() {
+        show()
+        val one = below()
+        // 이 시험은 글자 폭을 재지 않으므로 줄바꿈으로 두 줄을 만든다.
+        live = live?.start("웹페이지 읽기 ·\nexample.com"); frames(20)
+        assertTrue("두 줄까지 보인다", below() > one)
+        still = true; frames(20)
+        assertEquals(one, below())
+        now += 15_000; frames(80)
+        assertEquals(one, below())
+    }
+
+    @Test
+    fun `움직이거나 도구가 바뀔 때는 읽지 않고 기다리거나 멈출 때만 알린다`() {
+        show()
+        assertNull(said("답을 준비하고 있습니다").getOrNull(SemanticsProperties.LiveRegion))
+        live = live?.start("웹 검색"); frames(1_200)
+        // 지난 시간은 보이지만 1초마다 바뀌는 글을 읽을 거리로 내놓지 않는다.
+        val line = said("지금 웹 검색")
+        assertNull(line.getOrNull(SemanticsProperties.LiveRegion))
+        assertNull(line.getOrNull(SemanticsProperties.Text))
+        now += 60_000; frames(80)
+        said("지금 웹 검색, 1분 지남")
+
+        live = live?.enter(LivePhase.Approval); frames(20)
+        assertEquals(LiveRegionMode.Polite, said("승인을 기다리고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
+        link = LiveLink.Connecting; frames(20)
+        assertEquals(LiveRegionMode.Polite, said("서버에 연결하고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
+    }
+
+    @Test
+    fun `누르면 지금까지 한 일을 펼치고 다시 누르면 접는다`() {
+        show()
+        assertNull(said("답을 준비하고 있습니다").getOrNull(SemanticsActions.OnClick))
+        live = live?.start("날씨 조회")?.start("웹 검색"); frames(20)
+        val steps = { compose.onAllNodes(hasText("날씨 조회")).fetchSemanticsNodes().size }
+        assertEquals("접힘", said("지금 웹 검색").getOrNull(SemanticsProperties.StateDescription))
+        assertEquals(0, steps())
+        compose.onNode(hasContentDescription("지금 웹 검색")).performSemanticsAction(SemanticsActions.OnClick); frames(20)
+        assertEquals("펼침", said("지금 웹 검색").getOrNull(SemanticsProperties.StateDescription))
+        assertEquals(1, steps())
+        compose.onNode(hasContentDescription("지금 웹 검색")).performSemanticsAction(SemanticsActions.OnClick); frames(20)
+        assertEquals(0, steps())
+    }
+
+    @Test
+    fun `점은 물결처럼 이어서 움직인다`() {
+        val path = (0..1_000).map { dotLift(it / 1_000f, 1) }
+        assertTrue(path.all { it in 0f..1f })
+        assertTrue(path.zipWithNext { a, b -> abs(b - a) }.max() < 0.01f)
+        assertEquals(path.first(), path.last(), 0.001f)
+    }
+}

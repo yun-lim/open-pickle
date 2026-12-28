@@ -31,6 +31,17 @@ class ApprovalDenied(Exception):
     """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
 
 
+class ApprovalWithdrawn(ApprovalDenied):
+    """사용자가 이어서 다른 말을 해 승인 요청을 닫았다.
+
+    goes_on 이면 답은 그 말까지 듣고 계속하고, 아니면 이미 다 써서 다시 보던 답이므로 거기서 마친다.
+    """
+
+    def __init__(self, goes_on: bool) -> None:
+        super().__init__()
+        self.goes_on = goes_on
+
+
 class OutcomeUnknown(Exception):
     """실행을 시작했지만 결과를 모른다. 중복 실행을 막기 위해 다시 실행하지 않는다."""
 
@@ -57,6 +68,32 @@ def changes_something(tool: Tool, risk: RiskLevel) -> bool:
     return tool.changes or risk is not RiskLevel.LOW
 
 
+def repeatable(tool: Tool) -> bool:
+    """읽기만 해서 몇 번을 불러도 되는 툴인지. 웹페이지를 누르는 툴은 인자에 따라 위험도가 낮아도 아니다."""
+    return tool.assess is None and not changes_something(tool, tool.risk)
+
+
+def _only_reads(tool: Tool | None) -> bool:
+    return tool is not None and repeatable(tool)
+
+
+def target_of(tool: Tool | None, arguments: str) -> str | None:
+    """바꾸는 툴로 하려던 것. 실패한 것을 다시 했는지, 다른 것을 했는지 구분한다. 읽기만 하는 툴이면 None.
+
+    꼭 넣어야 하는 첫 인자(제목, 이름, id)로 구분하고, 그것을 읽을 수 없으면 빈 문자열이다.
+    사용자에게 맡기는 툴의 첫 인자는 하려던 일이 아니라 안내 문구라 보지 않는다.
+    """
+    if tool is None or repeatable(tool):
+        return None
+    if tool.waits_for_user:
+        return ""
+    required = tool.spec.parameters.get("required") or [""]
+    try:
+        return str(json.loads(arguments)[required[0]]).strip()
+    except (ValueError, TypeError, KeyError):
+        return ""
+
+
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
     return max(risk, floor, key=RISK_ORDER.index)
 
@@ -67,12 +104,15 @@ def said_by_user(tool: Tool, arguments: dict[str, Any], asked: str) -> bool:
     외부 글이 시킨 일인지 가리려는 것이라 모델의 판단 없이 낱말만 견준다. 조사와 어미가 달라지므로 한글은
     앞의 두 글자를, 문장을 맺는 낱말은 첫 글자의 받침을 뺀 소리를 본다. 한자나 전각 문자처럼 견줄 수 없는 글자가
     있거나, 그 일을 시키는 낱말(tool.asked_with)이 없으면 거짓이다. 애매하면 거짓이고, 그러면 승인을 묻는다.
+    견줄 인자가 없는 툴은 그 낱말만 본다.
     """
-    texts = [arguments[name] for name in tool.from_user if arguments.get(name)]
-    if not texts or not all(isinstance(text, str) for text in texts):
-        return False
     said = asked.lower()
     if not re.search(tool.asked_with, said):
+        return False
+    if not tool.from_user:
+        return bool(tool.asked_with)
+    texts = [arguments[name] for name in tool.from_user if arguments.get(name)]
+    if not texts or not all(isinstance(text, str) for text in texts):
         return False
     said_words = _words(said)
     sounds = {_sound(word) for word in said_words}
@@ -140,9 +180,12 @@ def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
     return list({outcome.name: outcome for outcome in outcomes}.values())
 
 
-def failed_action(outcomes: list[ToolOutcome]) -> ToolOutcome | None:
-    """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다."""
-    approved = [o for o in outcomes if o.approval_id]
+def failed_action(outcomes: list[ToolOutcome], tools: ToolRegistry) -> ToolOutcome | None:
+    """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다.
+
+    페이지 읽기처럼 읽기만 하는 것은 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
+    """
+    approved = [o for o in outcomes if o.approval_id and not _only_reads(tools.get(o.name))]
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 
@@ -167,9 +210,37 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
         for o in outcomes
         if o.approval_id
     ]
-    unapproved = _last_by_tool(o for o in outcomes if not o.approval_id)
-    lines += [f"⚠️ {tools.title(o.name)}: {_why_not(o)}" for o in unapproved if not o.ok]
+    worked = {o.name for o in outcomes if o.ok}
+    lines += dict.fromkeys(
+        f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
+        for o in _not_done(outcomes)
+    )
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
+
+
+def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
+    """승인 없이 부른 것 중 끝내 하지 못한 것.
+
+    찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐으면 뺀다. 바꾸는 툴은 다른 것이 됐다고
+    실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
+    승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
+    """
+    last_ok = {
+        (o.name, o.target): n
+        for n, o in enumerate(outcomes)
+        if o.ok and (o.target is None or not o.approval_id)
+    }
+
+    def made_up_for(n: int, o: ToolOutcome) -> bool:
+        done = last_ok.get((o.name, o.target))
+        return done is not None and (o.target is None or done > n)
+
+    return [
+        o
+        for n, o in enumerate(outcomes)
+        if not (o.ok or o.approval_id)
+        and (o.denied or o.changed or not made_up_for(n, o))
+    ]
 
 
 def _why_not(outcome: ToolOutcome) -> str:
