@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -125,6 +126,37 @@ def detect_human_verification(title: str, text: str) -> str | None:
         if marker in haystack:
             return marker
     return None
+
+
+# 사이트가 이 서버나 브라우저를 막았을 때 대신 보이는 글. 기사나 안내에도 나오는 말이라 짧은 화면에서만 본다.
+BLOCKED = re.compile(
+    r"(?:접속|접근|이용)[이은]? ?(?:일시적으로 ?)?(?:차단|제한)(?:되|하)|비정상적인 접[근속]|자동화된 요청"
+    r"|you have been blocked|access(?: is| was)? denied|permission to access|403 forbidden"
+)
+# 점검이나 로그인 안내에도 쓰는 말이라, 접속한 IP 나 요청 번호를 함께 적은 화면에서만 본다.
+REFUSED = re.compile(r"이용하실 수 없|권한이 없")
+TRACE = re.compile(r"(?<![a-z])ip(?![a-z])|ray[ _]?id|reference")
+# 보통 화면 위에 띄우는 안내 (코레일)
+NO_SERVERS = re.compile(r"(?:vpn|데이터 ?센터)[^\n]{0,40}(?:이용|접속)[^\n]{0,10}(?:없|제한|차단)")
+MAX_BLOCK_CHARS = 1_000
+
+
+def is_blocked(text: str) -> bool:
+    """사이트가 이 서버에서 여는 것을 막은 화면으로 보이는지."""
+    text = text.lower()
+    if NO_SERVERS.search(text):
+        return True
+    if len(text) > MAX_BLOCK_CHARS:
+        return False
+    return bool(BLOCKED.search(text) or (REFUSED.search(text) and TRACE.search(text)))
+
+
+def block_note(url: str) -> str:
+    return (
+        "사이트가 서버에서 여는 것을 막은 것으로 보입니다. 되풀이하면 사용자의 계정까지 막힐 수 있으니 다시 열거나 누르지 말고, "
+        "다른 길로 돌아 들어가지도 마세요. 사용자에게 사이트가 적은 까닭을 짧게 전하고, 여기서는 쓸 수 없으니 폰에서 직접 "
+        f"열라고 하면서 이 링크와 지금까지 정한 것(날짜, 구간, 검색어)을 함께 주세요: {url}"
+    )
 
 
 class BrowserWorker:
@@ -412,6 +444,8 @@ class WebPage:
         }
         if self.needs_human_verification:
             payload["note"] = WebPageReader.human_verification_note(self.verification_reason)
+        elif is_blocked(self.text):
+            payload["note"] = block_note(self.url)
         return payload
 
 

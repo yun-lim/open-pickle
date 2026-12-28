@@ -38,6 +38,8 @@ from .browser_worker import (
     BrowserPolicyError,
     BrowserToolError,
     WebPageReader,
+    block_note,
+    is_blocked,
     is_domain_allowed,
 )
 from .human_check import find_human_check
@@ -106,7 +108,7 @@ RISKY_BUTTON = re.compile(
 )
 # 앞에서 벌어진 일을 확정하는 말. 첫 화면부터 들어간 사이트가 아니면 무엇을 확정하는지 알 수 없다.
 CONSENT_BUTTON = re.compile(
-    r"확인|완료|계속|진행|허용|(?<![가-힣])[예네](?![가-힣])|(?<![a-z])(?:ok(?:ay)?|yes|continue|proceed|done|allow)(?![a-z])"
+    r"확인|(?<!선택)(?<!선택 )완료|계속|진행|허용|(?<![가-힣])[예네](?![가-힣])|(?<![a-z])(?:ok(?:ay)?|yes|continue|proceed|done|allow)(?![a-z])"
 )
 # 고르기만 해도 사용자의 정보가 되는 칸. 이름, 이름표, 가까이 적힌 글에서 찾는다.
 PERSONAL_FIELD = re.compile(
@@ -345,6 +347,8 @@ class Session:
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
     checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
     stopped_by: str | None = None
+    # 마지막으로 연 주소. 막힌 화면의 주소 대신 사용자에게 준다.
+    opened: str = ""
     dialogs: list[str] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
     # 사용자가 화면을 넘겨받아 쓰는 중이다.
@@ -851,6 +855,7 @@ class BrowserSessions:
         from playwright.async_api import Error as PlaywrightError
 
         self._touch(key, session)
+        session.opened = url
         host = _host(url)
         try:
             await self._pick_window(session, url, *sources)
@@ -1084,6 +1089,8 @@ class BrowserSessions:
                 f"사람 확인이 필요해 보여 멈췄습니다 ({session.stopped_by}). "
                 f"이 페이지에서는 입력하거나 누를 수 없습니다. {ASK_USER}"
             )
+        elif is_blocked(text):
+            result["note"] = block_note(session.hide_url(session.opened or page.url))
         return json.dumps(result, ensure_ascii=False)
 
     def _line(self, session: Session, ref: int, element: Element, info: dict[str, Any]) -> str:

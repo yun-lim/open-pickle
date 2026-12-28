@@ -168,7 +168,7 @@ PICKS = """
 <label><input type="checkbox"> 직통</label><label><input type="checkbox"> 약관에 동의</label>
 <input type="date" aria-label="가는 날"><input type="date" aria-label="생년월일">
 <input aria-label="이름"><input aria-label="역 이름 검색">
-<button>조회하기</button><button>예매하기</button><button id="btnPay">계속</button><button style="width:9px;height:9px"></button>
+<button>조회하기</button><button>예매하기</button><button>선택 완료</button><button id="btnPay">계속</button><button style="width:9px;height:9px"></button>
 <form method="post" action="/next"><button>다음</button></form>
 <form action="/order/cancel"><button>보기</button></form>
 <button onclick="location.href = '/plain'">신청하기</button>
@@ -211,6 +211,8 @@ def page_for(method, path, form):
         "/plain": NOTICE,
         "/invite/a": NOTICE,
         "/r/85aec50f": NOTICE,
+        "/seats?to=busan": "<h1>표</h1><button onclick=\"location.href = '/denied'\">조회</button>",
+        "/denied": "<p>해당 IP는 비정상적인 접근이 감지되어, 접속이 일시적으로 제한되었습니다.</p>",
         "/i/3xYzAbC": "=> /plain",
     }
     return pages.get(path, "<h1>기타</h1>")
@@ -635,6 +637,7 @@ async def test_picking_one_thing_without_a_login_is_low(browser, shop):
         ("click", "출발일 선택", {}),
         ("click", "29", {}),
         ("click", "적용", {}),
+        ("click", "선택 완료", {}),
         ("select", "좌석", {"text": "특실"}),
         ("check", "직통", {}),
         ("fill", "가는 날", {"text": SOON}),
@@ -822,6 +825,14 @@ async def test_human_verification_stops_actions(browser, shop):
     assert "사람 확인" in page["note"]
     with pytest.raises(ToolError, match="사람 확인"):
         await browser.risk(("click", "확인", {}))
+
+
+async def test_a_site_that_shuts_the_server_out_is_left_to_the_phone(browser, shop):
+    """사이트가 막은 화면의 주소가 아니라 채워 둔 주소를 준다."""
+    url = f"{shop[0]}/seats?to=busan"
+    assert "note" not in await browser.call("browser_visit", url=url)
+    page = await browser.act(("click", "조회", {}))
+    assert page["url"].endswith("/denied") and "폰에서 직접" in page["note"] and page["note"].endswith(url)
 
 
 async def test_internal_addresses_stay_blocked(browser, shop):

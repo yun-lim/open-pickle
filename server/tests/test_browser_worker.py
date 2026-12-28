@@ -431,6 +431,31 @@ async def test_tool_handler_returns_page_json():
     }
 
 
+@pytest.mark.parametrize(
+    ("text", "blocked"),
+    [
+        ("비정상적으로 CGV에 접속한 것이\n확인되어 이용이 제한되었어요.\nCLIENT_IP\n203.0.113.7", True),
+        ("이 페이지에 접근할 수 있는 권한이 없습니다.\nReference : 18.8d02\nClient IP : 203.0.113.7", True),
+        ("서비스 접속이 차단되었습니다.\n현재 접속하신 단말에서는 접속이 불가능합니다.", True),
+        ("일시적으로 서비스를 이용하실 수 없습니다.\nIP\t203.0.113.7\nRayID\ta70d", True),
+        ("Sorry, you have been blocked\nYou are unable to access example.com", True),
+        ("해당 IP는 비정상적인 접근이 감지되어,\n접속이 일시적으로 제한되었습니다.", True),
+        ("메뉴\n" * 500 + "VPN 또는 데이터센터를 통해서는 서비스를 이용할 수 없습니다.", True),
+        ("일시적으로 서비스를 이용하실 수 없습니다. 점검 시간 02:00 ~ 04:00", False),
+        ("이 게시판을 볼 권한이 없습니다. 로그인해 주세요.", False),
+        ("뉴스\n" * 500 + "정부는 해외에서의 접속이 차단되었다고 밝혔다.", False),
+        ("VPN 을 쓰면 집 밖에서도 안전하게 접속할 수 있습니다.", False),
+    ],
+)
+async def test_a_page_that_shut_the_server_out_says_to_open_it_on_the_phone(text, blocked):
+    url = "https://example.com/search?q=%EC%9A%B0%EC%9C%A0"
+    page = FetchedPage(final_url="https://example.com/denied", status_code=403, title="", body=text)
+    payload = (await make_reader(fetcher=make_fetcher(page)[0]).read(url)).to_dict()
+    assert ("note" in payload) is blocked
+    if blocked:
+        assert "폰에서 직접" in payload["note"] and payload["note"].endswith(url)
+
+
 async def test_tool_handler_maps_policy_error_to_tool_error():
     registry = build_default_registry(
         Settings(_env_file=None, force_stub_models=True), browser_reader=make_reader()
