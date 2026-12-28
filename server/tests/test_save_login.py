@@ -39,7 +39,7 @@ needs_chromium = pytest.mark.skipif(
     os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1", reason="OPEN_PICKLE_TEST_CHROMIUM=1 이 필요하다"
 )
 CARDS = "/api/v1/vault/logins"
-APP = f"/ws/chat?token={TOKEN}&cards=login"
+APP = {"url": f"/ws/chat?token={TOKEN}", "headers": {"X-App-Cards": "login"}}
 USER_ID, PASSWORD, NEW = "lee-user", "Pa55-처음 것", "Pa55-바꾼 것"
 FORM = '<form action="/login" method="post"><input name="id" aria-label="아이디">' \
     '<input name="pw" type="password" aria-label="비밀번호"><button>로그인</button></form>'
@@ -621,7 +621,7 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
     )
     reader = client.app.state.runtime.browser_reader
     reader._resolver, reader._connect = public_resolver, connect_public_to_local
-    with client.websocket_connect(APP) as ws:
+    with client.websocket_connect(**APP) as ws:
         accepted = chat(client, "시험 가게 주문 내역 보여 줘")
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert (card["task_id"], card["conversation_id"]) == (
@@ -689,7 +689,7 @@ def test_a_short_word_brings_the_card_with_an_empty_site(deepseek):  # noqa: F81
     client, sent = deepseek(
         [tool_reply("vault_ask_login", "{}"), text_reply("github.com 로그인을 저장했습니다")], vault_key=KEY
     )
-    with client.websocket_connect(APP) as ws:
+    with client.websocket_connect(**APP) as ws:
         task_id = chat(client, "볼트 열어")["task_id"]
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert card["site"] is None and card["host"] is None
@@ -710,7 +710,7 @@ def test_the_app_that_connected_last_decides_whether_the_card_is_shown(deepseek)
     client, sent = deepseek(
         [tool_reply("vault_ask_login", "{}"), text_reply("앱의 볼트에서 추가해 주세요")], vault_key=KEY
     )
-    with client.websocket_connect(APP):
+    with client.websocket_connect(**APP):
         pass
     with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
         wait_for_task(client, chat(client, "볼트 열어")["task_id"], "completed")

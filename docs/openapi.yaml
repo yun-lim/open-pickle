@@ -1313,8 +1313,8 @@ paths:
           schema:
             type: string
           description: OPEN_PICKLE_API_TOKEN. 틀리면 close code 4401 로 종료됩니다.
-        - name: cards
-          in: query
+        - name: X-App-Cards
+          in: header
           required: false
           schema:
             type: string

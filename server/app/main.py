@@ -3971,7 +3971,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
 
         await websocket.accept()
-        rt.app_cards = frozenset(websocket.query_params.get("cards", "").split(","))
+        rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
 
