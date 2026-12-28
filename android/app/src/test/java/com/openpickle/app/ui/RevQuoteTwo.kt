@@ -43,12 +43,13 @@ class QuietMagnifierTwo {
     @Implementation fun dismiss() {}
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi", shadows = [QuietMagnifierTwo::class])
 class RevQuoteTwo {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @OptIn(ExperimentalTestApi::class) @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(if (System.getenv("REV_LOOSE") == "1") kotlinx.coroutines.test.UnconfinedTestDispatcher() else kotlinx.coroutines.test.StandardTestDispatcher())
     private val server = MockWebServer()
 
     private data class Msg(val id: String, val role: String, val text: String, val task: String?, val reply: String? = null, @Volatile var by: String? = null, val at: Instant = Instant.now())
@@ -217,15 +218,16 @@ class RevQuoteTwo {
         msgs += Msg("m0", "user", "처음", "x0"); msgs += Msg("m1", "assistant", "처음 답", "x0"); state("x0", "completed"); open()
         var bad = 0
         val from = (System.getenv("REV_FROM") ?: "1").toInt()
-        for (seed in from until from + 100) {
-            val r = Random(seed); val t1 = ask("앞 질문 $seed"); if (r.nextBoolean()) { delta(t1, "앞"); rest(2) }
-            hold = CountDownLatch(1); quietAccept = true; val before = n; type("더한 말 $seed"); until("보냄") { n > before }; val t2 = "t$n"; val into = t1; val failed = r.nextInt(5) == 0
+        val picked = System.getenv("REV_SEEDS").orEmpty().split(",").mapNotNull { it.toIntOrNull() }
+        for ((round, seed) in List(100) { if (picked.isEmpty()) from + it else picked[it % picked.size] }.withIndex()) {
+            val r = Random(seed); val t1 = ask("앞 질문 $seed.$round"); if (r.nextBoolean()) { delta(t1, "앞"); rest(2) }
+            hold = CountDownLatch(1); quietAccept = true; val before = n; type("더한 말 $seed.$round"); until("보냄") { n > before }; val t2 = "t$n"; val into = t1; val failed = r.nextInt(5) == 0
             val events = mutableListOf<Pair<String, () -> Unit>>(
                 "accepted" to { emit("chat.accepted", """{"conversation_id":"c","task_id":"$t2","message_id":"q-$t2"}""") }, "running" to { update(t2, "running") },
                 "merged" to { merge(t2, into) }, "completed2" to { update(t2, "completed") }, "delta1" to { delta(t1, " 함께") },
             )
             if (r.nextInt(3) == 0) events.add(2, "delta2" to { delta(t2, "버릴 글") })
-            if (failed) events += "failed1" to { update(t1, "failed", "까닭 $seed") } else { events += "answer1" to { complete(t1, "함께 답 $seed") }; events += "completed1" to { update(t1, "completed") } }
+            if (failed) events += "failed1" to { update(t1, "failed", "까닭 $seed.$round") } else { events += "answer1" to { complete(t1, "함께 답 $seed.$round") }; events += "completed1" to { update(t1, "completed") } }
             val answerAt = r.nextInt(events.size + 1); val dropAt = if (r.nextInt(3) > 0) r.nextInt(events.size) else -1; val backAt = if (dropAt >= 0) r.nextInt(dropAt, events.size) + 1 else -1
             val log = mutableListOf<String>()
             events.forEachIndexed { i, (name, act) ->
@@ -237,11 +239,11 @@ class RevQuoteTwo {
             hold.countDown(); if (dropAt >= 0 && backAt >= events.size) { back(); log += "연결" }; quietAccept = false
             rest(12); frames(60)
             // 함께 답한 것은 한 번, 준비 중 0, 이번 두 말에 붙은 인용 0
-            val now = seen(); val left = now.count { it.startsWith(ready) }; val quotes = now.filter { it == "인용: 앞 질문 $seed" || it == "인용: 더한 말 $seed" }
-            val good = left == 0 && quotes.isEmpty() && times("앞 질문 $seed") == 1 && times("더한 말 $seed") == 1 && !shown("버릴 글") && (if (failed) now.count { "까닭 $seed" in it } == 1 else times("함께 답 $seed") == 1)
-            if (!good) { bad++; say("씨앗 $seed 틀림: $log -> ${now.takeLast(6)}"); cut(); back(); say("  다시 연결하면: ${seen().takeLast(5)}") }
+            val now = seen(); val left = now.count { it.startsWith(ready) }; val quotes = now.filter { it == "인용: 앞 질문 $seed.$round" || it == "인용: 더한 말 $seed.$round" }
+            val good = left == 0 && quotes.isEmpty() && times("앞 질문 $seed.$round") == 1 && times("더한 말 $seed.$round") == 1 && !shown("버릴 글") && (if (failed) now.count { "까닭 $seed.$round" in it } == 1 else times("함께 답 $seed.$round") == 1)
+            if (!good) { bad++; say("씨앗 $seed.$round 틀림: $log -> ${now.takeLast(6)}"); cut(); back(); say("  다시 연결하면: ${seen().takeLast(5)}") }
         }
-        say("합쳐지는 순서 100가지(${System.getenv("REV_FROM")}부터) 가운데 틀린 것 $bad")
+        say("합쳐지는 순서 100가지 가운데 틀린 것 $bad")
     }
 
     private fun tapQuote(delay: Int) {

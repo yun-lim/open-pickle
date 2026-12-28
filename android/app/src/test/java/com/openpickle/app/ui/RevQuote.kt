@@ -42,12 +42,13 @@ class QuietMagnifier {
     @Implementation fun dismiss() {}
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "ko-w411dp-h914dp-420dpi", shadows = [QuietMagnifier::class])
 class RevQuote {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @OptIn(ExperimentalTestApi::class) @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(if (System.getenv("REV_LOOSE") == "1") kotlinx.coroutines.test.UnconfinedTestDispatcher() else kotlinx.coroutines.test.StandardTestDispatcher())
     private val server = MockWebServer()
 
     private data class Msg(val id: String, val role: String, val text: String, val task: String?, val reply: String? = null, @Volatile var by: String? = null, val at: Instant = Instant.now())

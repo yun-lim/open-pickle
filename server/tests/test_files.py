@@ -1,11 +1,14 @@
 """사진, PDF, 글 파일을 올려 메시지에 붙이고 모델이 읽게 한다 (#59)."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
+import struct
 from datetime import timedelta
 
+import asyncpg
 import pytest
 from PIL import Image
 
@@ -13,7 +16,7 @@ from app import files
 from app.events import utcnow
 from app.files import FILES_FOOTER, FILES_HEADER, READ_MAX_CHARS, clean_name
 
-from .conftest import TOKEN
+from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_runtime import receive_until, wait_for_task
 
@@ -119,6 +122,75 @@ def test_photos_are_shrunk_turned_upright_and_lose_their_location(deepseek):  # 
     image = Image.open(io.BytesIO(shown(sent[0]["messages"][-1])[1][0]))
     assert image.size == (512, 2048)
     assert not image.getexif()
+
+
+@pytest.mark.parametrize(("turned", "expected"), [(1, (4000, 1000)), (3, (4000, 1000)), (6, (1000, 4000))])
+def test_the_app_is_told_how_large_a_photo_looks(deepseek, turned, expected):  # noqa: F811
+    client, _ = deepseek([text_reply("네")])
+    exif = Image.Exif()
+    exif[0x0112] = turned
+    photo = upload(client, "a.jpg", jpeg((4000, 1000), exif=exif)).json()
+    note = upload(client, "a.txt", b"hi").json()
+    assert (photo["width"], photo["height"]) == expected
+    assert note["width"] is None and note["height"] is None
+    conversation = ask(client, "봐 줘", photo["id"], note["id"])["conversation_id"]
+    items = client.get(f"/api/v1/conversations/{conversation}/messages").json()["items"]
+    assert items[0]["attachments"] == [photo, note]
+
+
+@needs_postgres
+def test_photos_received_before_sizes_were_kept_have_none(database_url):
+    async def go_back():
+        conn = await asyncpg.connect(database_url)
+        await conn.execute("ALTER TABLE files DROP COLUMN width, DROP COLUMN height")
+        await conn.execute(
+            "INSERT INTO files (id, name, mime, kind, size, data, pages, images, created_at) "
+            "VALUES ('file_old', 'a.jpg', 'image/jpeg', 'image', 1, 'x', '{}', '{}', now())"
+        )
+        await conn.close()
+
+    asyncio.run(go_back())
+    with build_client(store="postgres", database_url=database_url) as client:
+        old = client.portal.call(client.app.state.runtime.store.get_file, "file_old").info
+        assert (old.width, old.height) == (None, None)
+        assert upload(client, "b.jpg", jpeg((40, 30))).json()["width"] == 40
+
+
+@needs_postgres
+def test_a_column_added_by_a_later_version_is_ignored(database_url):
+    async def run(sql):
+        conn = await asyncpg.connect(database_url)
+        await conn.execute(sql)
+        await conn.close()
+
+    with build_client(store="postgres", database_url=database_url) as client:
+        photo = attach(client, "a.jpg", jpeg())
+        conversation = ask(client, "봐 줘", photo)["conversation_id"]
+    asyncio.run(run("ALTER TABLE files ADD COLUMN later INTEGER DEFAULT 1"))
+    try:
+        with build_client(store="postgres", database_url=database_url) as client:
+            assert client.get(f"/api/v1/files/{photo}").status_code == 200
+            ask(client, "안녕", conversation_id=conversation)
+            ask(client, "이것도 봐 줘", attach(client, "b.jpg", jpeg()), conversation_id=conversation)
+    finally:
+        asyncio.run(run("ALTER TABLE files DROP COLUMN later"))
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "turned"),
+    [(2, b"6\0", "6"), (7, b"\6", b"\6"), (3, b"\0\0", 0), (3, b"\x09\0", 9)],
+    ids=["text", "bytes", "zero", "nine"],
+)
+def test_a_photo_with_a_strange_rotation_is_kept_as_it_is(make_client, kind, value, turned):
+    # Pillow 는 회전 값을 숫자로만 적으므로 EXIF 를 직접 쓴다.
+    count = len(value) // 2 if kind == 3 else len(value)
+    entry = struct.pack("<HHI4s", 0x0112, kind, count, value)
+    exif = b"Exif\0\0II*\0" + struct.pack("<IH", 8, 1) + entry + bytes(4)
+    data = jpeg((40, 30), exif=exif)
+    assert Image.open(io.BytesIO(data)).getexif()[0x0112] == turned
+    photo = upload(make_client(), "a.jpg", data)
+    assert photo.status_code == 201, photo.text
+    assert (photo.json()["width"], photo.json()["height"]) == (40, 30)
 
 
 def test_transparent_pictures_get_a_white_background(deepseek):  # noqa: F811

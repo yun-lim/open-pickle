@@ -66,8 +66,10 @@ _INSIDE_LONG = re.compile(rf"(?P<address>{_ADDRESS})|(?:{_WHOLE})[·~]?", re.ASC
 _ROW_NAME = re.compile(r"(<tr>\s*<t[hd])((?: style=\"[^\"]*\")?>)([^<\n]+)(?=</t[hd]>)")
 ROW_NAME_MAX_WIDTH = 16
 
+# 앞의 것부터 쓴다. 배포한 브라우저에는 NanumGothic 이 있다 (Dockerfile).
+FONTS = '"NanumGothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif'
 _PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8"><title>{title}</title><style>
-body {{ font: 11pt/1.65 "NanumGothic", "Noto Sans CJK KR", "Noto Sans KR", sans-serif; color: #111;
+body {{ font: 11pt/1.65 {fonts}; color: #111;
   margin: 0; word-break: keep-all; overflow-wrap: anywhere }}
 h1 {{ font-size: 19pt; line-height: 1.3; margin: 20pt 0 12pt }}
 h2 {{ font-size: 14pt; margin: 18pt 0 6pt }}
@@ -107,7 +109,7 @@ async def make_file(
     if suffix not in FORMATS:
         raise FileRejected(f"name 은 {', '.join(FORMATS)} 중 하나로 끝나야 합니다")
     if suffix == ".pdf":
-        page = _PAGE.format(title=escape(Path(name).stem), body=_html(content))
+        page = _PAGE.format(title=escape(Path(name).stem), fonts=FONTS, body=_html(content))
         data = await print_pdf(page)
     elif suffix in (".xlsx", ".csv"):
         rows = _rows(content)

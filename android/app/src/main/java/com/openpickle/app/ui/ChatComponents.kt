@@ -213,13 +213,14 @@ internal fun BubbleRow(
     still: Boolean = false,
     clock: () -> Long = SystemClock::elapsedRealtime,
     onToggleSteps: () -> Unit = {},
+    onView: (FileDto) -> Unit = {},
     quote: Quote? = null,
     onOpenQuote: (String) -> Unit = {},
     onReply: (() -> Unit)? = null,
     onProblem: (String) -> Unit = {},
 ) = ReplyMenu(onReply) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble, files, quote, onOpenQuote, onReply, onProblem)
+        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onProblem)
         // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
         else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp)) {
             quote?.let { QuoteLine(it, onOpenQuote, Modifier.padding(start = 1.dp)) }
@@ -238,7 +239,10 @@ internal fun BubbleRow(
                 Column {
                     SelectionContainer(Modifier.replyAction(onReply)) { AssistantReplyText(bubble.text) }
                     if (bubble.attachments.isNotEmpty()) {
-                        MessageFiles(bubble.attachments, files, Alignment.Start, onProblem, Modifier.padding(top = 10.dp), onReply)
+                        MessageFiles(
+                            bubble.attachments, files, Alignment.Start, onProblem, onView, Modifier.padding(top = 10.dp),
+                            large = true, onReply = onReply,
+                        )
                     }
                 }
             }
@@ -250,6 +254,7 @@ internal fun BubbleRow(
 private fun UserBubbleRow(
     bubble: ChatBubble,
     files: AttachmentFiles?,
+    onView: (FileDto) -> Unit,
     quote: Quote?,
     onOpenQuote: (String) -> Unit,
     onReply: (() -> Unit)?,
@@ -264,7 +269,7 @@ private fun UserBubbleRow(
         ) {
             quote?.let { QuoteLine(it, onOpenQuote) }
             if (bubble.attachments.isNotEmpty()) {
-                MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onReply = onReply)
+                MessageFiles(bubble.attachments, files, Alignment.End, onProblem, onView, onReply = onReply)
             }
             if (bubble.text.isNotBlank()) SelectionContainer {
                 Text(

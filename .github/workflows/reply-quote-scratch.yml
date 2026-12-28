@@ -15,11 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: screens, tests: '*RevQuote.*', from: 1}
-          - {name: replies, tests: '*RevQuoteTwo.*', from: 1000}
-          - {name: orders1, tests: '*RevQuoteTwo.mergeOrders', from: 2000}
-          - {name: orders2, tests: '*RevQuoteTwo.mergeOrders', from: 3000}
-          - {name: orders3, tests: '*RevQuoteTwo.mergeOrders', from: 4000}
+          - {name: screens, tests: '*RevQuote.*', from: 1, loose: 0, seeds: ''}
+          - {name: replies, tests: '*RevQuoteTwo.*', from: 5000, loose: 0, seeds: ''}
+          - {name: orders, tests: '*RevQuoteTwo.mergeOrders', from: 3000, loose: 0, seeds: ''}
+          - {name: again-app, tests: '*RevQuoteTwo.mergeOrders', from: 0, loose: 0, seeds: '3042,3073'}
+          - {name: again-loose, tests: '*RevQuoteTwo.mergeOrders', from: 0, loose: 1, seeds: '3042,3073'}
     name: ${{ matrix.name }}
     defaults:
       run:
@@ -33,6 +33,9 @@ jobs:
         with:
           cmdline-tools-version: '11076708'
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+      - run: for i in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:robolectricAndroid :app:compileDebugUnitTestKotlin && break; sleep 60; done
       - run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '${{ matrix.tests }}'
         env:
           REV_FROM: ${{ matrix.from }}
+          REV_LOOSE: ${{ matrix.loose }}
+          REV_SEEDS: ${{ matrix.seeds }}
