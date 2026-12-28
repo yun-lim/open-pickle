@@ -927,7 +927,7 @@ internal fun ChatScreen(
                             // 맡긴 일은 따로 만든 대화에서 한다.
                             if (d.taskId != null && (isCurrentConversation(conversationId, d.conversationId) || bubbles.hasJob(d.taskId))) {
                                 val step = ToolProgress(d.toolName, d.text).label
-                                bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step) }
+                                bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step, d.seq) }
                             }
                         }
                 }
