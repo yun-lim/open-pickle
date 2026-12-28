@@ -30,7 +30,7 @@ private fun PreviewFrame(content: @Composable () -> Unit) {
 @Composable
 private fun ApprovalPreview() = PreviewFrame {
     val now = Instant.parse("2026-12-26T10:40:19Z")
-    ChatTopBar(connected = true, onOpenSettings = {})
+    ChatTopBar(connected = true, onOpenSettings = {}, onFind = {})
     Column(Modifier.padding(horizontal = 20.dp)) {
         ApprovalCard(
             approval = ApprovalDto(
