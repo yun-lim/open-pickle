@@ -335,11 +335,54 @@ def test_what_the_user_asked_to_write_is_never_doubted(asked, said):
     assert find_suspects(said, [MENU], asked, looked=True) == ()
 
 
+@pytest.mark.parametrize("looked", [False, True])
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        ("약국 앞에 붙일 안내 문안 만들어 줘", "처방약은 접수하신 차례대로 드립니다. 감기약은 식후 30분에 드시면 됩니다."),
+        ("이 문장 자연스럽게 고쳐 줘: 진통제는 하루 세 번 먹는 게 가능합니다", "진통제는 하루 세 번 드실 수 있습니다."),
+        ("메뉴판에 넣을 알레르기 안내 써 줘", "저희 빵에는 땅콩이 들어 있지 않습니다. 같은 주방에서 호두를 씁니다."),
+        ("환불 정책 써 줘", "수강 시작 전에는 전액 환불됩니다. 시작 뒤에는 남은 횟수만큼 돌려받습니다."),
+        ("행사 전단 만들어 줘", "개업 첫날 커피 한 잔이 무료입니다! 선착순 100분께 드립니다."),
+        ("회원 모집 전단지 문안 잡아 줘", "만 19세 이상이면 누구나 가입할 수 있습니다. 첫 달 회비는 무료입니다."),
+        ("이용 약관 초안 잡아 줘", "해지는 신청 즉시 효력이 생깁니다. 남은 기간의 요금은 환불됩니다."),
+        ("카페 소개 좀 써 줘", "직접 볶은 원두로 내린 커피가 있는 곳입니다. 리필은 한 번 무료입니다."),
+        ("이거 공손하게 바꿔 줘: 취소하면 돈 안 돌려줘", "취소하시면 요금은 환불되지 않습니다."),
+        ("인스타에 올릴 거 하나 써 줘, 떡볶이집이야", "하나도 맵지 않습니다. 아이랑 같이 오셔도 돼요. 튀김은 오늘만 무료!"),
+        ("저희 가게를 찾아 주신 손님께 드릴 감사 카드 써 줘", "다음에 오시면 커피가 무료입니다."),
+    ],
+)
+def test_writing_is_known_by_the_shape_of_the_request(asked, said, looked):
+    assert find_suspects(said, [MENU], asked, looked) == ()
+
+
 @pytest.mark.parametrize(
     "asked", ["환불 되는지 메일 찾아서 알려 줘", "그 글 읽고 요약해 줘", "호텔 다섯 곳 찾아서 표로 적어 줘", "한글 파일로 만들어 줘", "3시 일정 적어 줘"]
 )
 def test_looking_something_up_is_not_writing(asked):
     assert find_suspects("7일 안에 취소하면 전액 환불됩니다.", [MENU], asked)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "가장 싼 곳 찾아서 표로 만들어 줘",
+        "환불 되는 숙소만 골라서 정리해 만들어 줘",
+        "주차 무료인 식당 알아봐 줘. 보기 좋게 만들어 줘",
+        "강릉 호텔 다섯 곳 요금 비교표 만들어 줘",
+        "그 숙소 환불 규칙 표로 만들어 줘",
+        "취소 규정 확인해서 안내 써 줘",
+        "이 약 설명서 읽고 쉽게 바꿔 줘",
+        "해열제 먹이는 시간 짧게 써 줘",
+        "주차 되는 곳 글로 써 줘",
+        "이 약 같이 먹어도 되는지 쉽게 써 줘",
+        "숙소를 더 가까운 곳으로 바꿔 줘",
+        "이 연고 애한테 써 줘도 돼?",
+    ],
+)
+def test_gathering_facts_is_checked_even_when_asked_to_make_something(asked):
+    assert find_suspects("7일 안에 취소하면 전액 환불됩니다.", [MENU], asked)
+    assert find_suspects("감기약은 식후 30분에 드시면 됩니다.", [MENU], asked, looked=False)
 
 
 @pytest.mark.parametrize(
@@ -547,6 +590,18 @@ def test_an_unbacked_claim_is_asked_about_and_then_trusted(deepseek):  # noqa: F
     text, _ = ask(client, "회식 식당 찾아 줘")
     assert text == said and len(sent) == 3
     assert said in sent[2]["messages"][-1]["content"]
+
+
+def test_only_past_talks_found_is_not_something_looked_up(deepseek):  # noqa: F811
+    said = "7일 안에 취소하면 전액 환불됩니다."
+    client, sent = deepseek([tool_reply("memory_search"), text_reply(said)])
+
+    async def found():
+        return "지난 대화: 강릉 숙소를 알아봄"
+
+    add_tool(client, "memory_search", found, returns_untrusted=True)
+    text, _ = ask(client, "그 숙소 어땠지?")
+    assert text == said and len(sent) == 2
 
 
 def test_the_answer_stays_when_the_model_cannot_be_asked(deepseek):  # noqa: F811

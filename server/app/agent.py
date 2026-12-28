@@ -581,8 +581,8 @@ async def run_agent(
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
-    # 이번 답을 쓰며 바깥의 글을 찾거나 읽었는지
-    found_out = bool(already_read)
+    # 이번 답을 쓰며 바깥의 글을 찾거나 읽었는지. 지난 대화와 기억, 제 기록만 본 것은 아니다.
+    found_out = False
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
     review: Doubts | None = None
     draft: str | None = None
@@ -994,7 +994,7 @@ async def run_agent(
                         arguments=call.arguments,
                     )
                     if registry.returns_untrusted(call.name):
-                        found_out = found_out or outcome.ok
+                        found_out = found_out or outcome.ok and call.name != "memory_search"
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
                     read.append(outcome.content)
