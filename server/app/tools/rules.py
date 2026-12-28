@@ -63,9 +63,23 @@ REWORDED_GUIDE = (
     "앞선 답은 고치기 전의 규칙으로 쓴 것이다. 이번 답부터 '지금'에 적힌 대로 꼭 지키고, '전'에만 있던 것은 하지 않는다. 이 일을 먼저 "
     "꺼내지 않는다."
 )
+# 이제 지키지 않는 규칙과 비슷한 규칙이 켜져 있으면, 모델은 시스템 프롬프트에 있는 켜진 규칙보다 나중에 읽은 그 말을 따른다.
+STILL_ON_HEADER = "[지금 켜져 있는 규칙]"
+STILL_ON_GUIDE = (
+    "위에 적은 이제 지키지 않는 규칙과 비슷해도 이것은 켜져 있으니, 해당하는 답이면 이번 답부터 적힌 그대로 꼭 지킨다. 이번 메시지에 길이와 "
+    "모양이 따로 있으면 그것이 먼저다."
+)
 # 존댓말은 규칙이 없을 때의 말투이다. 존댓말 규칙을 이제 지키지 않는다고 알리면 모델이 반말을 한다.
 _POLITE = r"(?:존댓말|높임말|존대)"
 _IS_POLITE = re.compile(rf"{_POLITE}(?!\S*\s(?:\S+\s)?(?:말고|\S*않|마(?![가-힣])|마[라세]|금지|안(?=\s)))")
+# "존댓말로 짧게 답한다" 를 끄면 짧게 답하는 것만 그만둔다.
+_POLITE_PART = re.compile(
+    rf"(?:(?:항상|늘|언제나|답은|말은|(?:정중|공손|친절|부드러)[한운])\s)*{_POLITE}(?:로|을|를|은|는)?(?:만)?,?\s?"
+    r"(?:(?:쓰|하|답하|말하|대답하|사용하)(?:고|되|며|면서),?\s?)?"
+)
+_NOTHING_ELSE = re.compile(
+    r"항상|늘|언제나|모든|해요체|사용자(?:에게|께)?|답변?|대답|말|작성|사용|유지|쓴다|쓰기|한다|하기|할\s때(?:는|도)?|[은는을를에도로\s.,]"
+)
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -233,15 +247,23 @@ def dropped_block(rules: Iterable[s.Rule], ended: Iterable[s.Rule]) -> str:
     now = {rule.id: rule for rule in rules if rule.enabled}
     ended = [*ended]
     block = []
-    if reworded := [
-        f"- 전: {_one_line(rule.instruction)} → 지금: {_one_line(now[rule.id].instruction)}" for rule in ended if rule.id in now
-    ]:
-        block += [REWORDED_HEADER, *reworded, REWORDED_GUIDE]
-    if dropped := [
-        f"- {_one_line(rule.instruction)}" for rule in ended if rule.id not in now and not _IS_POLITE.search(rule.instruction)
-    ]:
-        block += [DROPPED_HEADER, *dropped, DROPPED_GUIDE]
+    if reworded := [rule for rule in ended if rule.id in now]:
+        lines = [f"- 전: {_one_line(r.instruction)} → 지금: {_one_line(now[r.id].instruction)}" for r in reworded]
+        block += [REWORDED_HEADER, *lines, REWORDED_GUIDE]
+    if dropped := [text for rule in ended if rule.id not in now and (text := _but_polite(_one_line(rule.instruction)))]:
+        block += [DROPPED_HEADER, *(f"- {text}" for text in dropped), DROPPED_GUIDE]
+        told = {rule.id for rule in reworded}
+        if still_on := [f"- {_one_line(rule.instruction)}" for rule in now.values() if rule.id not in told]:
+            block += [STILL_ON_HEADER, *still_on, STILL_ON_GUIDE]
     return "\n".join(block)
+
+
+def _but_polite(instruction: str) -> str:
+    """규칙에서 존댓말을 쓰라는 부분을 뺀 글. 그것뿐인 규칙이면 비운다."""
+    if not _IS_POLITE.search(instruction):
+        return instruction
+    rest = _POLITE_PART.sub("", instruction).strip(" ,.")
+    return "" if "반말" in rest or not _NOTHING_ELSE.sub("", rest) else rest
 
 
 def _one_line(text: str) -> str:
