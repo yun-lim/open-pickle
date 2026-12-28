@@ -40,6 +40,7 @@ from .test_images import (
 )
 from .test_resume import note_of, notices, restart, wait_until_running
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
+from .test_scheduler import disconnect
 from .test_turns import say, talk, until  # noqa: F401
 from .test_vault import KEY as VAULT_KEY
 from .test_vault import PASSWORD, add, inject
@@ -560,6 +561,51 @@ def files_in_chat(client):
     return [file["id"] for m in page.json()["items"] for file in m["attachments"]]
 
 
+def failed_to_receive(client, sent, fake):
+    """값은 냈지만 받지 못하고 끝난 영상의 일."""
+    fake.refuse[BEDROCK, "GET"] = refusal(403, "AccessDeniedException")
+    order(client, sent)
+    (job,) = wait_for_job(client, "failed")
+    wait_until_idle(client)
+    fake.refuse.clear()
+    return job
+
+
+def test_a_finished_video_is_above_the_answer_that_says_so(studio):
+    client, sent, fake = studio()
+    job = failed_to_receive(client, sent, fake)
+    fake.finish_video()
+    assert "이번 답 바로 위에" in receive(client, sent, job["id"])
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID})
+    video, answer = [m for m in page.json()["items"] if m["role"] == "assistant"][-2:]
+    assert [file["name"] for file in video["attachments"]] == ["빵집 소개.mp4"]
+    assert answer["text"] == "네" and not answer["attachments"]
+
+
+@pytest.mark.parametrize(
+    ("status", "data", "reason"),
+    [("Failed", MP4, "영상을 만들지 못했습니다"), ("Completed", b"<html>", "MP4 영상이 아닙니다")],
+)
+def test_the_answer_knows_that_a_video_could_not_be_received_again(studio, status, data, reason):
+    client, sent, fake = studio()
+    job = failed_to_receive(client, sent, fake)
+    fake.finish_video(status=status, data=data)
+    result = receive(client, sent, job["id"])
+    assert "다시 받지 못했고" in result and reason in result
+
+
+def test_the_answer_does_not_wait_long_for_a_slow_video(studio, monkeypatch):
+    monkeypatch.setattr(videos, "RECEIVE_SECONDS", 0.05)
+    client, sent, fake = studio()
+    job = failed_to_receive(client, sent, fake)
+    fake.finish_video()
+    slow = fake.objects.copy()
+    fake.objects.clear()
+    assert "벌써 받았다고 하지 마세요" in receive(client, sent, job["id"])
+    fake.objects.update(slow)
+    wait_for_job(client, "completed")
+
+
 def test_only_a_video_aws_still_has_can_be_received_again(studio):
     client, sent, fake = studio()
     fake.refuse[BEDROCK, "POST"] = refusal(403, "AccessDeniedException")
@@ -603,6 +649,44 @@ def test_a_video_that_never_comes_is_given_up(studio, monkeypatch):
     order(client, sent)
     (job,) = wait_for_job(client, "failed")
     assert "영상을 받지 못했습니다" in job["error"] and "3일" in job["error"]
+
+
+def drop_while_writing(client, monkeypatch, action):
+    """영상의 그 일을 적으려 할 때 DB 가 두 번 끊긴다."""
+    monkeypatch.setattr("app.main.STORE_RETRY_SECONDS", 0.02)
+    store = client.app.state.runtime.store
+    write, drop = store.add_audit, disconnect(store, times=2)
+
+    async def add_audit(*entry):
+        if entry[1] == action:
+            await drop()
+        await write(*entry)
+
+    monkeypatch.setattr(store, "add_audit", add_audit)
+
+
+def test_a_video_aws_took_is_received_though_the_database_drops(studio, monkeypatch):
+    client, sent, fake = studio()
+    drop_while_writing(client, monkeypatch, "video.started")
+    order(client, sent)
+    wait_for_log(client, "video.started")
+    assert video_log(client) == ["video.sent", "video.started"]
+    fake.finish_video()
+    wait_for_job(client, "completed")
+    assert last_message(client)["attachments"][0]["name"] == "빵집 소개.mp4"
+    assert len(fake.orders) == 1
+
+
+def test_a_video_aws_refused_costs_nothing_though_the_database_drops(studio, monkeypatch):
+    client, sent, fake = studio(video_daily_count=1)
+    drop_while_writing(client, monkeypatch, "video.refused")
+    fake.refuse[BEDROCK, "POST"] = refusal(403, "AccessDeniedException")
+    order(client, sent)
+    (job,) = wait_for_job(client, "failed")
+    assert "권한이 없습니다" in job["error"] and "돈이 나갔을" not in job["error"]
+    assert video_log(client) == ["video.sent", "video.refused"]
+    fake.refuse.clear()
+    assert "영상 만들기" in card(client, sent)["summary"]
 
 
 def test_a_canceled_video_is_still_paid_for(studio):
@@ -686,8 +770,8 @@ def test_an_answer_that_goes_on_after_a_restart_tells_about_the_money(studio, mo
     assert "돈이 나갔을 수 있어" in note and "함께 멈췄고" not in note
 
 
-def test_a_video_is_received_after_videos_are_turned_off(studio):
-    client, _, fake = studio(video_daily_count=0)
+def leave_a_video(client):
+    """영상을 끄기 전에 맡겨 아직 받지 못한 영상."""
     runtime = client.app.state.runtime
 
     async def left_over():
@@ -700,10 +784,40 @@ def test_a_video_is_received_after_videos_are_turned_off(studio):
         await runtime.store.add_audit("system", videos.STARTED, task.id, started)
 
     client.portal.call(left_over)
+
+
+def test_a_video_is_received_after_videos_are_turned_off(studio):
+    client, _, fake = studio(video_daily_count=0)
+    leave_a_video(client)
     restart(client)
     fake.finish_video()
     wait_for_job(client, "completed")
     assert last_message(client)["attachments"][0]["name"] == "빵집 소개.mp4"
+
+
+def test_a_video_can_be_received_again_after_videos_are_turned_off(studio):
+    client, sent, fake = studio(video_daily_count=0)
+    leave_a_video(client)
+    date_log(client, datetime.now(UTC) - videos.KEPT - timedelta(seconds=1))
+    restart(client)
+    assert client.app.state.runtime.tools.get("receive_video") is None
+    fake.finish_video()
+
+    leave_a_video(client)
+    fake.refuse[BEDROCK, "GET"] = refusal(403, "AccessDeniedException")
+    restart(client)
+    job = max(wait_for_job(client, "failed", 2), key=lambda job: job["created_at"])
+    assert '"다시 받아 줘" 라고 하면' in job["error"]
+    fake.refuse.clear()
+    fake.finish_video(2)
+    call = tool_reply("receive_video", json.dumps({"job_id": job["id"]}))
+    client.app.state.runtime.router = replay(client, [call, text_reply("네")], sent)
+    ask(client, "그 영상 다시 받아 줘")
+    assert "receive_video" in offered(sent[-1]) and "create_video" not in offered(sent[-1])
+    rules = sent[-1]["messages"][0]["content"]
+    assert media.NO_VIDEO in rules and media.TAKEN_ONLY in rules
+    assert "대화에 올렸습니다" in told(sent)
+    assert len(files_in_chat(client)) == 1
 
 
 def test_a_card_from_before_a_restart_still_makes_the_video(studio):
