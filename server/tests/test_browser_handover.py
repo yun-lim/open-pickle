@@ -22,6 +22,7 @@ from app.tools.browser_handover import (
     BrowserHandovers,
     HandoverConflict,
     HandoverEnded,
+    HandoverError,
     HandoverNotFound,
 )
 from app.tools.browser_session import (
@@ -526,6 +527,62 @@ async def test_a_button_that_closes_its_window_is_not_an_error(phone, shop, monk
     assert phone.window is first
     await phone.handovers.finish(handover.id, "done")
     await running
+
+
+@pytest.mark.parametrize("closes_at", [3, 6])
+async def test_a_key_after_the_code_closes_its_window_goes_nowhere(phone, shop, monkeypatch, closes_at):  # noqa: F811
+    """인증번호 창이 글을 쓰는 중이나 다 쓴 뒤에 닫혀도, 이어서 보낸 엔터가 남은 창의 버튼을 누르지 않는다."""
+    code = f"""{PHONE}<input style="top:100px" oninput="if (value.length === {closes_at}) window.close()">"""
+    monkeypatch.setattr("tests.test_browser_handover.ZIP", code)
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 250)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
+    await phone.tap(handover, 100)
+    with contextlib.suppress(HandoverError):
+        await phone.send(handover, type="text", text="482913")
+        await settled(lambda: asyncio.sleep(0, phone.window is first))
+        await phone.send(handover, type="key", key="Enter")
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    await asyncio.sleep(0.3)
+    assert first.context.pages == [first]
+    # 화면을 보고 다시 누르면 된다.
+    await phone.tap(handover, 100)
+    await phone.send(handover, type="text", text="김")
+    assert await first.input_value("[name=orderer]") == "김"
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+async def test_text_after_the_code_closes_its_window_is_hidden_by_itself(phone, shop, monkeypatch):  # noqa: F811
+    """인증번호 창이 닫혀 거절된 뒤에 쓴 글은 인증번호에 붙지 않고 그 글대로 가려진다."""
+    code = PHONE + """<input style="top:100px" oninput="if (value.length === 6) {
+        opener.document.querySelector('.box').focus(); window.close(); }">"""
+    main = boxes(4, 1) + """<button style="top:300px" onclick="window.open('/zip')">인증</button><p id="said"></p><script>
+document.addEventListener('input', () => { said.textContent =
+    '보안번호 ' + [...document.querySelectorAll('.box')].map(box => box.value).join('') + ' 확인'; });</script>"""
+    monkeypatch.setattr("tests.test_browser_handover.ZIP", code)
+    monkeypatch.setattr("tests.test_browser_handover.ORDER", main)
+    await phone.call("browser_visit", url=f"{shop[0]}/order")
+    running, handover = await phone.ask()
+    first = phone.window
+    await phone.tap(handover, 300)
+    await settled(lambda: asyncio.sleep(0, phone.window is not first))
+    await phone.window.wait_for_load_state()
+    await phone.tap(handover, 100)
+    with contextlib.suppress(HandoverError):
+        await phone.send(handover, type="text", text="482913")
+    await settled(lambda: asyncio.sleep(0, phone.window is first))
+    with pytest.raises(HandoverError):
+        await phone.send(handover, type="key", key="Enter")
+    for digit in "7391":
+        await phone.send(handover, type="text", text=digit)
+    assert await first.inner_text("#said") == "보안번호 7391 확인"
+    await phone.handovers.finish(handover.id, "done")
+    answer = str(await running)
+    assert "보안번호" in answer and "7391" not in answer
 
 
 async def test_a_value_the_page_copied_is_not_listed(phone, shop):  # noqa: F811
