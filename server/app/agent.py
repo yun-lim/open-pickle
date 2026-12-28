@@ -50,7 +50,7 @@ from .router import (
     wait_for_user,
 )
 from .schemas import RiskLevel
-from .tools.addresses import KnownAddresses
+from .tools.addresses import KnownAddresses, known_addresses
 from .tools.registry import (
     Tool,
     ToolError,
@@ -498,6 +498,7 @@ async def run_agent(
     받았으면 그 말까지 반영해 처음부터 다시 쓴다.
     """
     known = known or KnownAddresses()
+    known_addresses.set(known)
     known.add_text(context)
     for message in history:
         known.add_text(without_unseen(_text_of(message["content"])))

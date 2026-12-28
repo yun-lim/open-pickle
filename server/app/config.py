@@ -136,6 +136,11 @@ class Settings(BaseSettings):
     # 쉼표로 구분한 허용 도메인. 비어 있으면 허용목록 없이 SSRF 가드(로컬·사설 IP 차단)만 거치고
     # 공개 http/https 읽기를 허용한다. 값이 있으면 그 도메인과 서브도메인만 연다.
     browser_allowed_domains: str = ""
+    # 데이터센터의 접속을 막는 것을 확인한 사이트 (쉼표로 구분, 서브도메인 포함). 열지 않고 폰에서 열라고 안내한다. SRT 는
+    # 되풀이하면 회원 자격을 잃을 수 있다고 적는다. 집 컴퓨터에서 돌리면 막히지 않으므로 비워도 된다.
+    browser_blocked_sites: str = (
+        "srail.kr,www.korail.com,letskorail.com,coupang.com,cgv.co.kr,gov.kr,catchtable.co.kr"
+    )
     # 외부 글을 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표로 구분). 끝이 / 이면
     # 그 아래 전체, 아니면 그 페이지만 연다. 주소에 실린 내용을 다른 사람이 볼 수 있거나 다른 사이트로
     # 넘겨 주는 페이지(폼, 짧은 주소, 개인 사이트, 이동 링크)는 넣지 않는다.
@@ -289,6 +294,10 @@ class Settings(BaseSettings):
     @property
     def allowed_domains(self) -> list[str]:
         return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
+
+    @property
+    def blocked_sites(self) -> list[str]:
+        return [d.strip().lower() for d in self.browser_blocked_sites.split(",") if d.strip()]
 
     @property
     def trusted_pages(self) -> tuple[str, ...]:

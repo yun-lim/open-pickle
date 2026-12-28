@@ -19,12 +19,14 @@ from cryptography.x509.oid import NameOID
 
 from app.agent import SUPERSEDED
 from app.approvals import assess_risk
+from app.router import ToolSpec
 from app.schemas import RiskLevel, VaultItemCreate
 from app.store import InMemoryStore
 from app.tools import browser_session, browser_worker
+from app.tools.addresses import KnownAddresses, known_addresses
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import ToolError, ToolUnsure
+from app.tools.registry import Tool, ToolError, ToolUnsure
 from app.vault import REDACTED, Vault
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -833,6 +835,85 @@ async def test_a_site_that_shuts_the_server_out_is_left_to_the_phone(browser, sh
     assert "note" not in await browser.call("browser_visit", url=url)
     page = await browser.act(("click", "조회", {}))
     assert page["url"].endswith("/denied") and "폰에서 직접" in page["note"] and page["note"].endswith(url)
+    # 하루 동안은 승인도 묻지 않고 열지 않는다.
+    with pytest.raises(ToolError, match="폰에서 직접"):
+        await browser.tools["browser_visit"].check({"url": shop[0]})
+
+
+async def test_a_link_to_a_site_known_to_shut_servers_out_is_not_opened(browser, shop, monkeypatch):
+    monkeypatch.setitem(globals(), "page_for", lambda *a: '<a href="https://www.coupang.com/np/search?q=1">쿠팡</a>')
+    browser.sessions._reader._blocked_sites = ("coupang.com",)
+    await browser.call("browser_visit", url=shop[0])
+    with pytest.raises(ToolError, match="coupang.com/np/search"):
+        await browser.risk(("click", "쿠팡", {}))
+
+
+@pytest.mark.parametrize(
+    ("seen", "risk"),
+    [
+        ("mail", RiskLevel.HIGH),
+        ("longer", RiskLevel.HIGH),
+        ("read", RiskLevel.HIGH),
+        ("login", RiskLevel.HIGH),
+        ("link", RiskLevel.LOW),
+        ("typed", RiskLevel.LOW),
+        ("nowhere", RiskLevel.LOW),
+    ],
+)
+async def test_a_page_from_a_letter_asks_for_every_press(browser, shop, monkeypatch, seen, risk):
+    """메일로 온 주소는 낱말처럼 생겼어도 그것만으로 주문을 취소하는 열쇠일 수 있다. 검색 결과의 링크는 누구나 본다."""
+    url = f"{shop[0]}/c/plainword"
+    monkeypatch.setitem(globals(), "page_for", lambda *a: NOTICE)
+    known = KnownAddresses(user_text=f"{url} 열어 줘" if seen == "typed" else "")
+    result = {"url": f"{shop[0]}/list", "links": [{"text": "보기", "url": url}]}
+    if seen in ("link", "login"):
+        known.add_result(json.dumps(result | {"logged_in": seen == "login"}))
+        known.add_text(json.dumps(result))
+    elif seen != "nowhere":
+        known.add_text(f"취소하려면 {url}{'?utm=mail' if seen == 'longer' else ''} 을 여세요")
+        if seen == "read":
+            # 먼저 읽어 보았어도 누구나 보는 주소가 되지 않는다.
+            known.add_result(json.dumps({"url": url, "links": []}))
+    known_addresses.set(known)
+    await browser.call("browser_visit", url=url)
+    assert await browser.risk(("click", "더 보기", {})) is risk
+
+
+def test_chat_asks_before_pressing_on_a_page_whose_address_came_in_a_letter(deepseek, shop, monkeypatch):  # noqa: F811
+    """같은 페이지도 링크로 찾았으면 묻지 않고, 글로만 온 주소면 묻는다."""
+    url = f"{shop[0]}/c/plainword"
+    press = json.dumps({"site": "shop.example", "steps": [{"action": "click", "ref": 2, "name": "더 보기"}]})
+    monkeypatch.setitem(globals(), "page_for", lambda *a: NOTICE)
+    for letter in (f"취소: {url}", ""):
+        client, _ = deepseek(
+            [
+                tool_reply("read_letter", "{}"),
+                tool_reply("browser_visit", json.dumps({"url": url})),
+                tool_reply("browser_act", press),
+                text_reply("눌렀습니다"),
+            ]
+        )
+        runtime = client.app.state.runtime
+        runtime.browser_reader._resolver = public_resolver
+        runtime.browser_reader._connect = connect_public_to_local
+
+        async def read_letter(arguments, letter=letter):
+            links = [] if letter else [{"text": "취소", "url": url}]
+            return json.dumps({"text": letter, "links": links}, ensure_ascii=False)
+
+        runtime.tools.register(Tool(ToolSpec("read_letter", "읽기"), RiskLevel.LOW, read_letter, returns_untrusted=True))
+        task_id = chat(client, "메일 보고 처리해 줘")["task_id"]
+        for tool in ("browser_visit", "browser_act") if letter else ():
+            deadline = time.monotonic() + 20
+            while True:
+                task = wait_for_task(client, task_id, "waiting_approval")
+                approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+                if approval["tool_name"] == tool:
+                    break
+                assert time.monotonic() < deadline
+            assert approval["risk"] == ("high" if tool == "browser_act" else "medium")
+            decide(client, task["approval_id"], "approve")
+        wait_for_task(client, task_id, "completed")
 
 
 async def test_internal_addresses_stay_blocked(browser, shop):

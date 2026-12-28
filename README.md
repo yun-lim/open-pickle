@@ -221,6 +221,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
 | `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
 | `OPEN_PICKLE_BROWSER_TRUSTED_PAGES` | 웹페이지를 읽은 대화에서도 모델이 만든 주소를 승인 없이 여는 페이지 (쉼표 구분, 끝이 `/` 이면 그 아래 전체). 기본값은 네이버 검색·뉴스·금융·날씨, 위키백과 등. 그 밖의 주소는 사용자가 적었거나 읽은 페이지에 링크로 있을 때만 그냥 연다 |
+| `OPEN_PICKLE_BROWSER_BLOCKED_SITES` | 데이터센터의 접속을 막는 것을 확인한 사이트 (쉼표 구분, 서브도메인 포함). 열지 않고 폰에서 열 링크를 준다. 기본값은 SRT, 코레일 예매, 쿠팡, CGV, 정부24, 캐치테이블이다. 집 컴퓨터에서 돌리면 비운다. 목록에 없는 사이트가 막는 것을 알아보면 서버가 켜져 있는 동안 하루는 다시 열지 않는다 |
 | `OPEN_PICKLE_BROWSER_NAVIGATION_TIMEOUT_MS` | 페이지 열기 제한 시간(ms). 기본 15000, 최대 15000 |
 | `OPEN_PICKLE_BROWSER_MAX_TEXT_CHARS` | 툴이 돌려주는 본문 최대 글자 수. 기본 8000 |
 | `OPEN_PICKLE_SEARCH_PROVIDER` | 웹 검색(`web_search`) 프로바이더: `auto`(기본 — 키가 있으면 brave 부터, 없으면 키 없는 폴백 체인 `duckduckgo` HTML → `duckduckgo_lite` → `naver` → `yahoo` → `bing`) / `brave` / `tavily` / `serper` / `duckduckgo` / `duckduckgo_lite` / `naver` / `yahoo` / `bing` |

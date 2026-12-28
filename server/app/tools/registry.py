@@ -196,6 +196,16 @@ def _browser_open_url_handler(
     return browser_open_url
 
 
+def refuse_blocked(reader: WebPageReader) -> Callable[[dict[str, Any]], Awaitable[None]]:
+    async def check(arguments: dict[str, Any]) -> None:
+        try:
+            reader.refuse_blocked(arguments.get("url"))
+        except (BrowserToolError, ValueError) as exc:
+            raise ToolError(str(exc)) from None
+
+    return check
+
+
 def _web_search_handler(
     search: WebSearch,
 ) -> Callable[[dict[str, Any]], Awaitable[str]]:
@@ -237,6 +247,7 @@ def build_default_registry(
                 settings.browser_navigation_timeout_ms if settings else MAX_NAVIGATION_TIMEOUT_MS
             ),
             max_text_chars=settings.browser_max_text_chars if settings else MAX_PAGE_TEXT_CHARS,
+            blocked_sites=settings.blocked_sites if settings else (),
         )
     if search is None:
         search = (
@@ -303,6 +314,7 @@ def build_default_registry(
                 risk=RiskLevel.LOW,
                 handler=_browser_open_url_handler(browser_reader),
                 title="웹페이지 읽기",
+                check=refuse_blocked(browser_reader),
                 returns_untrusted=True,
                 url_argument="url",
                 optional=True,

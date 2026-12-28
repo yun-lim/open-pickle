@@ -33,6 +33,7 @@ from ..approvals import needs_approval
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
+from .addresses import known_addresses
 from .browser_window import Window, _host
 from .browser_worker import (
     BrowserPolicyError,
@@ -43,7 +44,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
-from .registry import Tool, ToolError, ToolUnsure
+from .registry import Tool, ToolError, ToolUnsure, refuse_blocked
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -856,13 +857,19 @@ class BrowserSessions:
 
         self._touch(key, session)
         session.opened = url
-        host = _host(url)
+        host, before = _host(url), session.window
         try:
             await self._pick_window(session, url, *sources)
             window = session.window
             if not sources:
                 window.guarding = any(window.same_site(site, host) for site in window.guarded)
                 window.from_home = not re.search(r"[/?#][^/]", url.partition("://")[2])
+                known = known_addresses.get()
+                if known is not None and known.was_sent(url):
+                    window.guard(host)
+            elif window is not before:
+                # 로그인한 창에 있던 링크다. 웹메일의 글에 있던 것일 수 있다.
+                window.guard(host)
             if not sources or not window.same_site(host, sources[0]):
                 # 앞에 열린 다른 사이트의 창이 남아 있으면 이 창에서 한 로그인을 쓸 수 있다. 링크로 갈 때는 결제창을 연
                 # 가게처럼 돌아갈 창일 수 있어, 갈 사이트의 창과 승인받아 누른 적이 있는 창은 둔다.
@@ -909,8 +916,7 @@ class BrowserSessions:
                 f"접수됐는지 알 수 없습니다. {CHECK_FIRST}"
             )
         await self._change_window(session, Window(entered={_host(left.url)}))
-        if left.body is not None:
-            session.window.guard(_host(left.url))
+        session.window.guard(_host(left.url))
         page = session.page
 
         async def post(route: Any) -> None:
@@ -1069,6 +1075,8 @@ class BrowserSessions:
                 "find 에 이름의 일부나 종류를 적으세요"
             )
         window.known.add_result(json.dumps({"url": result["url"], "elements": own}))
+        if window.sites:
+            result["logged_in"] = True
         if elsewhere := {
             site for w in session.kept for site in w.sites if session.login_for(site) is w
         }:
@@ -1090,6 +1098,10 @@ class BrowserSessions:
                 f"이 페이지에서는 입력하거나 누를 수 없습니다. {ASK_USER}"
             )
         elif is_blocked(text):
+            # www.yanolja.com 을 열어 nol.yanolja.com 에서 막히면 둘 다 다시 열지 않는다.
+            asked = _host(session.opened)
+            same = session.site.endswith(f".{asked.removeprefix('www.')}")
+            self._reader.shut_out(session.site, *([asked] if asked and same else []))
             result["note"] = block_note(session.hide_url(session.opened or page.url))
         return json.dumps(result, ensure_ascii=False)
 
@@ -1156,6 +1168,11 @@ class BrowserSessions:
                 )
             if element.locked and step.action in ("fill", "fill_vault"):
                 raise ToolError(f"'{step.name}' 에는 글을 적을 수 없습니다. click 으로 눌러서 고르세요")
+            if step.action == "click" and element.kind == "link":
+                try:
+                    self._reader.refuse_blocked(session.hide_url(element.href))
+                except BrowserToolError as exc:
+                    raise ToolError(str(exc)) from None
             pressed = step.action == "click" and element.locked
             if element.kind not in ALLOWED_KINDS[step.action] and not pressed:
                 if step.action == "fill" and element.kind == "password":
@@ -1400,6 +1417,7 @@ class BrowserSessions:
                 ),
                 RiskLevel.LOW,
                 self.visit,
+                check=refuse_blocked(self._reader),
                 assess=self.assess_visit,
                 describe=self.describe_visit,
                 title="웹페이지 열기",

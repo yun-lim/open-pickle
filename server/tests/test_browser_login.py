@@ -847,6 +847,20 @@ async def log_in_to_mail(user, sites):
 
 
 @chromium
+async def test_a_link_in_a_mail_asks_for_every_press(user, sites):
+    """웹메일의 글에 있던 링크는 로그인하지 않은 창에서 열려도 그 주소가 열쇠일 수 있다."""
+    where, seen = sites
+    await log_in_to_mail(user, sites)
+    seen.pages["/mail"] = f"<h1>메일</h1><a href='{where['shop']}/c/plainword'>자세히</a>"
+    seen.pages["/c/plainword"] = "<h1>예약</h1><button>더 보기</button>"
+    page = await user.call("browser_visit", url=f"{where['idp']}/mail")
+    assert page["logged_in"] is True
+    page = await click(user, "자세히")
+    assert page["site"] == "shop.example" and "logged_in" not in page
+    assert (await act_there(user, ("click", "더 보기", {})))[0] is RiskLevel.HIGH
+
+
+@chromium
 async def test_arriving_without_a_login_does_not_hide_the_login(user, sites):
     """로그인해 둔 계정으로 가게에서 결제하려다 그만둬도, 그 계정으로는 로그인한 창으로 돌아간다."""
     where, seen = sites

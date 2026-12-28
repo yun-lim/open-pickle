@@ -390,6 +390,7 @@ def build_runtime(settings: Settings) -> Runtime:
         max_text_chars=settings.browser_max_text_chars,
         server_url=settings.browser_server_url,
         proxy_url=settings.browser_proxy_url,
+        blocked_sites=settings.blocked_sites,
     )
     runtime = Runtime(
         settings=settings,
@@ -1496,6 +1497,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             if rt.tools.returns_untrusted(name):
                 result.read_untrusted = True
                 result.known.add_result(content)
+            result.known.add_text(content)
             continue
         if message.role == "user":
             said = message.text if message.text.strip() else FILES_ONLY
