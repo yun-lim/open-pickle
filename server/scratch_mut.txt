@@ -3,8 +3,50 @@ import pathlib, subprocess, sys
 T = ["tests/test_save_login.py", "tests/test_vault.py", "tests/test_old_database.py"]
 L, S, B, V = "app/tools/browser_login.py", "app/tools/sites.py", "app/tools/browser_session.py", "app/vault.py"
 M = [
+ ("다른 호스트에서도 한 번에 진행", L, "        moved = item is not None and item.login_host not in (None, host)\n", "        moved = False\n"),
+ ("주소가 바뀌어도 진행", L, "            if self._urls(session, plan) == login.urls:", "            if True:"),
+ ("저장만 하기도 진행", L, "        if login.info.log_in:\n", "        if True:\n"),
+ ("할 일이 없는 카드도 진행", L, "values.log_in and login.info.action is not None", "values.log_in"),
+ ("https 를 보지 않음", L, '            or not all(url.startswith("https://") for url in self._urls(session, plan))\n', ""),
+ ("다른 주소의 프레임을 받음", L, "            len(hosts) > 1\n            or site is None\n            or site != registrable(session.site)\n", "            site is None\n"),
+ ("다시 보내면 또 저장", L, '            if login.info.status == "saved":\n                return login.info\n            if login.info.status != "waiting":', '            if login.info.status not in ("waiting", "saved"):'),
+ ("끝난 카드에 저장", L, '            if login.info.status != "waiting":\n                raise LoginError(410, "이미 끝난 카드입니다")\n', ""),
+ ("칸과 버튼을 가리지 않음", L, '            or any(step.action != "fill_vault" or FILLS.get(step.field or "") != element.kind for step, element in fills)\n', ""),
+ ("이름의 숨은 글자를 둠", L, """ if char.isprintable() and char != "'")""", ")"),
+ ("이미 있는 로그인을 또 저장", L, "        if here:\n", "        if False:\n"),
+ ("오류의 글을 기록", L, "raise ToolUnsure(\n                        \"로그인을 볼트에 저장하고", "raise ToolUnsure(\n                        str(exc) + \"로그인을 볼트에 저장하고"),
+ ("나눠 쓰는 호스트를 모름", S, "    for shared in SHARED_HOSTS:", "    for shared in ():"),
+ ("꾸민 앞부분을 모름", S, "    if front := _DRESSED_UP.search(host.removesuffix(site)):", "    if False and (front := None):"),
+ ("비슷한 이름을 모름", S, "        if len(known) >= MIN_NAME_CHARS and (", "        if False and ("),
+ ("영문이 아닌 글자를 모름", S, '    if any(label.startswith("xn--") for label in host.split(".")):', "    if False:"),
+ ("승인 카드에 다른 주소를 적지 않음", B, "            if item.login_host not in (None, _host(url)):", "            if False:"),
+ ("거절한 뒤 또 물음", B, "        if self.declined is not None and self.declined[0] == browser_task_id.get():", "        if False:"),
+ ("고친 항목의 옛 값을 잊음", V, "            if item_id in updated:", "            if False:"),
+ ("없는 필드를 받음", V, "        if not set(fields) <= required | optional:", "        if False:"),
+ ("고치면 나머지 값이 사라짐", V, "        values = {} if required <= set(fields) else self._decrypt(record)\n", "        values = {}\n"),
+ ("저장한 뒤 다시 보내면 덮어씀", L, '            if login.info.status == "saved":\n                return login.info\n', '            if False:\n                pass\n'),
+ ("빈 카드의 사이트를 그대로 믿음", L, "            site = login.info.site or await self._typed(values.site)", "            site = login.info.site or values.site or 'example.com'"),
+ ("앱이 보낸 사이트로 바꿈", L, "            site = login.info.site or await self._typed(values.site)", "            site = values.site or login.info.site"),
+ ("이미 저장한 사이트를 또 받음", L, "        if any(item.kind == \"login\" and is_domain_allowed(site, item.domains) for item in await self._vault.list()):", "        if False:"),
+ ("빈 카드에서 직접 로그인을 받음", L, '        if result == "direct" and not login.urls:', "        if False:"),
+ ("닫은 빈 카드를 또 띄움", L, "        if self._refused == task_id:", "        if False:"),
+ ("로그인 화면을 열 때도 승인을 받음", "app/tools/addresses.py", " or address.netloc + address.path in LOGIN_PAGES:", ":"),
+ ("로그인 화면의 ? 뒤를 보지 않음", "app/tools/addresses.py", "        if not (address.query or address.fragment):", "        if True:"),
+ ("그 사이트의 다른 경로도 승인 없이 엶", "app/tools/addresses.py", "address.netloc + address.path in LOGIN_PAGES:", "address.netloc in LOGIN_PAGES:"),
+ ("탈퇴 버튼도 저장하고 바로 누름", L, "only_save = moved or await self._does_more(last, pressed)", "only_save = moved"),
+ ("Enter 가 누를 버튼을 보지 않음", L, 'found["buttons"] if last.action == "enter" else []', "[]"),
+ ("제출 버튼이 없는 폼의 버튼을 보지 않음", L, "if (!buttons.length) buttons =", "if (false) buttons ="),
+ ("제출하지 않는 버튼까지 봄", L, "buttons = buttons.filter(b => ['submit', 'image'].includes(b.type));", ""),
+ ("탈퇴하는 화면의 주소를 보지 않음", L, 'for url in (pressed.frame.url, found["action"])', 'for url in (found["action"],)'),
+ ("폼이 보내는 주소를 보지 않음", L, 'for url in (pressed.frame.url, found["action"])', 'for url in (pressed.frame.url,)'),
  ("기다리던 것을 적지 않음", L, '        await self._waits(browser_task_id.get() or "", True)\n', ""),
+ ("저장한 뒤에도 기다리던 것으로 봄", L, "                raise LoginError(422, \"아이디를 적어 주세요\")\n            site = login.info.site or await self._typed(values.site)\n            await self._waits(login.info.task_id, False)\n", "                raise LoginError(422, \"아이디를 적어 주세요\")\n            site = login.info.site or await self._typed(values.site)\n"),
  ("직접 로그인한 뒤에도 기다리던 것으로 봄", L, "                await self._waits(login.info.task_id, False)\n", ""),
+ ("멈춘 뒤에 하지 못했다고 적지 않음", "app/main.py", "    if earlier.waited:\n", "    if False:\n"),
+ ("다시 켜지면 됐는지 모르는 일로 봄", "app/resume.py", "if running and not waits and running not in FILE_TOOLS:", "if running and running not in FILE_TOOLS:"),
+ ("나눠 쓰는 주소 자체에 저장", S, " or host in SHARED_HOSTS:", ":"),
+ ("도중에 멈춘 것을 숨김", L, "CHANGED if session.acted is before else STOPPED", "CHANGED"),
+ ("넣지 않았는데 넣었을 수 있다고 함", L, "CHANGED if session.acted is before else STOPPED", "STOPPED"),
  ("옛 앱에도 카드를 띄움", L, 'await self._wait(login) if draws else "direct"', "await self._wait(login)"),
  ("옛 앱에 카드를 띄운 것처럼 알림", L, "CHOSE_DIRECT if draws else NO_CARD_DIRECT", "CHOSE_DIRECT"),
  ("옛 앱에도 빈 카드를 띄움", L, "        if not (draws := await self._app()):", "        if (draws := await self._app()) is ...:"),
@@ -15,12 +57,17 @@ M = [
  ("새로 고친 페이지의 오류를 그대로 올림", L, 'except (PlaywrightError, TimeoutError):\n            raise ToolError("그사이', 'except TimeoutError:\n            raise ToolError("그사이'),
  ("secession 을 모름", B, "sece(?:de|ssion)", "secede"),
  ("앞서 연결한 앱까지 봄", "app/main.py", "        rt.app_cards = frozenset(", "        rt.app_cards |= frozenset("),
+ ("옛 DB 에 표를 만들지 않음", "app/postgres_store.py", """CREATE TABLE IF NOT EXISTS vault_login_hosts (
     item_id  TEXT PRIMARY KEY REFERENCES vault_items(id) ON DELETE CASCADE,
     host     TEXT NOT NULL
 );
 """, ""),
+ ("이메일을 사이트로 봄", S, 'None if "@" in address.netloc else registrable(host)', "registrable(host)"),
 ]
 SHARD = int(sys.argv[1]); bad = 0
+KEEP = ['기다리던 것을 적지 않음', '직접 로그인한 뒤에도 기다리던 것으로 봄', '옛 앱에도 카드를 띄움', '옛 앱에도 빈 카드를 띄움', '옛 앱에 카드를 띄운 것처럼 알림', '앱이 알린 것을 보지 않음', '앞서 연결한 앱까지 봄', '첫 연결을 기다리지 않음', '연결하지 않은 앱을 옛 앱이라고 함', '멈춘 페이지를 끝없이 기다림', '새로 고친 페이지의 오류를 그대로 올림', 'secession 을 모름']
+M = [m for m in M if m[0] in KEEP]
+assert len(M) == len(KEEP)
 for name, path, old, new in [("그대로", L, "", "")][:SHARD == 0] + M[SHARD::6]:
     p = pathlib.Path(path); src = p.read_text()
     if old and src.count(old) != 1:
