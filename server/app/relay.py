@@ -18,6 +18,8 @@ class Relay:
     def __init__(self, turns: Turns) -> None:
         self._turns = turns
         self._sent: dict[str, int] = {}
+        # 여기까지를 보낸 답
+        self._caught_up: dict[str, Answer] = {}
 
     def catch_up(self) -> Iterator[tuple[str, dict[str, Any]]]:
         """막 연결한 앱에 보낼, 쓰는 중인 답들의 여기까지. 이벤트의 이름과 내용이다."""
@@ -29,18 +31,19 @@ class Relay:
         data = event["data"]
         if event["type"] == "task.updated" and data["task"]["status"] in FINISHED:
             self._sent.pop(data["task"]["id"], None)
+            self._caught_up.pop(data["task"]["id"], None)
         if event["type"] not in ("chat.delta", "tool.started") or "seq" not in data:
             return [event]
         task_id, seq = data["task_id"], data["seq"]
         last = self._sent.get(task_id, 0)
-        # 글을 통째로 바꾸는 조각은 늘 보내고 거기서부터 다시 센다. 끊긴 답을 이어서 하면 번호가 1부터 다시 온다.
-        if not data.get("replace"):
-            if seq <= last:
-                return []
-            if seq > last + 1:
-                answer = self._turns.get(task_id)
-                if answer is not None and (so_far := self._so_far(answer)):
-                    return [{**event, "type": kind, "data": data} for kind, data in so_far]
+        answer = self._turns.get(task_id)
+        replace = data.get("replace", False)
+        # 글을 통째로 바꾸는 조각은 거기서부터 다시 센다. 끊긴 답을 이어서 하면 번호가 1부터 다시 온다. 다만 이 답의
+        # 여기까지를 보낸 뒤면, 거기 이미 든 조각이 늦게 온 것이다.
+        if seq <= last and (not replace or (answer is not None and self._caught_up.get(task_id) is answer)):
+            return []
+        if seq > last + 1 and not replace and answer is not None and (so_far := self._so_far(answer)):
+            return [{**event, "type": kind, "data": data} for kind, data in so_far]
         self._sent[task_id] = seq
         return [event]
 
@@ -54,6 +57,7 @@ class Relay:
         if answer.saved or not text:
             return []
         self._sent[answer.task_id] = answer.pieces
+        self._caught_up[answer.task_id] = answer
         written = {
             "conversation_id": answer.conversation_id,
             "task_id": answer.task_id,

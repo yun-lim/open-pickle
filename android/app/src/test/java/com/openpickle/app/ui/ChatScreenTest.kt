@@ -1260,6 +1260,28 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `툴이 도는 동안 연결이 여러 번 끊겨도 지금 하는 일이 한 일로 늘지 않는다`() {
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..1))
+        server.step("t9", "웹 검색")
+        server.step("t9", "지도 보기")
+        waitFor("도는 툴") { "지금 지도 보기" in shown() }
+        repeat(3) { cut ->
+            server.disconnect()
+            waitFor("다시 연결 ${cut + 1}") { server.connections == cut + 2 }
+            frames(40)
+            waitFor("이어서 보임 ${cut + 1}") { "실시간 연결됨" in shown() && "지금 지도 보기" in shown() }
+        }
+        press("지금 지도 보기")
+        waitFor("펼침") { "웹 검색" in shown() }
+        assertEquals("펼친 한 일", listOf("웹 검색"), shown().filter { it == "웹 검색" || it == "지도 보기" })
+        server.step("t9", "지도 보기")
+        waitFor("같은 툴을 또 시작함") { shown().count { it == "지도 보기" } == 1 }
+        assertEquals(listOf(sentences(1..1)), answers())
+    }
+
+    @Test
     fun `끊긴 사이 다 쓴 답을 쓰다 만 글로 덮지 않는다`() {
         server.ask("t9", "길게 써 줘", "running")
         open()
@@ -1306,6 +1328,9 @@ private class ChatServer {
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
     private val written = ConcurrentHashMap<String, String>()
+    /** 채팅의 답마다 앱에 보낸 조각과 툴 시작의 수, 지금 도는 툴을 시작할 때 보낸 것. */
+    private val pieces = ConcurrentHashMap<String, Int>()
+    private val doing = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
@@ -1393,11 +1418,14 @@ private class ChatServer {
         run(id)
     }
 
-    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 한다. */
+    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 하고 차례 번호가 없다. */
+    @Synchronized
     fun step(task: String, text: String) {
         jobs.computeIfPresent(task) { _, (title, steps) -> title to steps + text }
-        val conversation = if (task in jobs) "work" else "c"
-        emit("tool.started", """{"conversation_id":"$conversation","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        if (task in jobs) return emit("tool.started", """{"conversation_id":"work","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        val started = """{"conversation_id":"c","task_id":"$task","tool_name":"tool","text":"$text","seq":${pieces.merge(task, 1, Int::plus)}}"""
+        doing[task] = started
+        emit("tool.started", started)
     }
 
     private fun cancel(task: String): String {
@@ -1425,10 +1453,12 @@ private class ChatServer {
     @Synchronized
     fun write(task: String, delta: String) {
         written.merge(task, delta, String::plus)
+        pieces.merge(task, 1, Int::plus)
+        doing -= task
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
     }
 
-    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글을 한 번 보낸다. */
+    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글과 지금 도는 툴을 한 번 보낸다. */
     @Synchronized
     private fun greet(call: Socket) {
         live = call
@@ -1437,6 +1467,7 @@ private class ChatServer {
         emit("session.ready", "{}")
         written.filterKeys { !ended(it) }.forEach { (task, text) ->
             emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$text","replace":true}""")
+            doing[task]?.let { emit("tool.started", it) }
         }
     }
 

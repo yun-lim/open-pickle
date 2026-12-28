@@ -332,6 +332,17 @@ async def test_a_rewritten_answer_replaces_what_was_dropped():
     assert joined(out) == "고쳐 쓴 답" and len(out) == 2
 
 
+async def test_a_rewrite_still_on_the_way_is_not_sent_again():
+    """이미 받은 고쳐 쓴 글이 늦게 또 오면 번호를 거기서부터 다시 세어, 그 뒤의 툴도 두 번 시작한다."""
+    turns = Turns()
+    answer, events = answer_in(turns, "가", "고쳐 쓴 답")
+    events[1]["data"]["replace"] = True
+    events.append(tool(answer, "웹 검색"))
+    relay = Relay(turns)
+    assert [kind for kind, _ in relay.catch_up()] == ["chat.delta", "tool.started"]
+    assert sent(relay, events) == []
+
+
 async def test_an_answer_begun_again_replaces_the_old_one_on_the_same_connection():
     """답을 쓰던 서버만 다시 켜지고 앱은 다른 서버에 연결된 채일 수 있다. 번호는 1부터 다시 온다."""
     turns = Turns()
@@ -344,6 +355,17 @@ async def test_an_answer_begun_again_replaces_the_old_one_on_the_same_connection
     late = Relay(turns)
     first = [{"type": kind, "data": data} for kind, data in late.catch_up()]
     assert joined([*first, *sent(late, new)]) == "다시 쓴 글" == answer.written()
+
+
+async def test_an_answer_begun_again_here_is_not_taken_for_a_late_rewrite():
+    """다른 서버가 쓰던 답을 이 서버가 이어서 하면, 벌써 그만큼 썼더라도 옛 글 뒤에 붙이지 않는다."""
+    turns = Turns()
+    relay = Relay(turns)
+    _, old = answer_in(Turns(), "쓰다 ", "만 ", "글")
+    before = sent(relay, old)
+    answer, new = answer_in(turns, "다시 ", "쓴 ", "긴 ", "글")
+    new[0]["data"]["replace"] = True
+    assert joined([*before, *sent(relay, new)]) == answer.written() == "다시 쓴 긴 글"
 
 
 async def test_an_answer_being_saved_is_left_to_the_saved_text():
