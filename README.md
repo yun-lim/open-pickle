@@ -211,7 +211,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 180초, 300000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3) |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 기본 300. 만료 시 기본 거절 |
-| `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 900초, 1500000토큰)과 함께 실행할 개수(기본 2) |
+| `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 1800초, 4000000토큰)과 함께 실행할 개수(기본 2) |
 | `OPEN_PICKLE_SHUTDOWN_WAIT_SECONDS` | 서버를 끌 때 하던 답이 끝나기를 기다리는 시간(초). 기본 20. 못 끝낸 답은 다시 켜질 때 이어서 한다. `deploy/oci/docker-compose.yml` 의 `stop_grace_period`(40초)보다 짧아야 한다 |
 | `OPEN_PICKLE_BROWSER_CDP_URL` | 내 맥북 Chrome CDP 주소 (예: `http://<맥북-tailscale-ip>:9222`) |
 | `OPEN_PICKLE_BROWSER_ALLOWED_DOMAINS` | 브라우저 툴이 탐색할 수 있는 도메인 허용 목록 (쉼표 구분, 서브도메인 포함). 비어 있으면 허용목록 없이 SSRF 가드만 거치고 공개 http/https 를 읽는다 |
