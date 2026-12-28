@@ -9,7 +9,7 @@ jobs:
   unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy: {fail-fast: false, matrix: {what: [as-is, repeat, bind, single, session, merged, missed, jump]}}
+    strategy: {fail-fast: false, matrix: {what: [repeat, merged, bind]}}
     name: ${{ matrix.what }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

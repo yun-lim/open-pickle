@@ -800,10 +800,10 @@ index 235598c..a50aa40 100644
          val folder = Files.createTempDirectory("attachments").toFile()
 diff --git a/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
 new file mode 100644
-index 0000000..ddd269a
+index 0000000..7cf7f81
 --- /dev/null
 +++ b/android/app/src/test/java/com/openpickle/app/ui/ChatScreenTest.kt
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,422 @@
 +package com.openpickle.app.ui
 +
 +import android.content.ComponentName
@@ -1012,6 +1012,31 @@ index 0000000..ddd269a
 +        waitFor("합쳐짐") { "두 사람이면" !in shown() }
 +        assertEquals(1, preparing())
 +        finishFirst()
++        assertNothingLeft()
++    }
++
++    /** 서버는 하던 답이 끝난 뒤에야 합쳐졌다고 알릴 수도 있다. */
++    @Test
++    fun `앞의 답이 끝난 뒤에 합쳐졌다고 들어도 말풍선만 없어지고 답은 그대로다`() {
++        open()
++        send("표 찾아 줘")
++        accepted()
++        send("두 사람이야")
++        accepted()
++        finishFirst()
++        assertEquals(1, preparing())
++        server.merge("t2", into = "t1", ended = false)
++        waitFor("합쳐짐") { preparing() == 0 }
++        assertNothingLeft()
++    }
++
++    @Test
++    fun `응답이 늦는 사이 앞의 답이 끝나고 나서 합쳐져도 말풍선이 남지 않는다`() {
++        sendSecondWithSlowResponse()
++        finishFirst()
++        server.merge("t2", into = "t1")
++        waitFor("합쳐짐") { preparing() == 0 }
++        server.releaseResponse()
 +        assertNothingLeft()
 +    }
 +
