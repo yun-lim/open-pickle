@@ -565,13 +565,16 @@ class ChatScreenTest {
         open(wait = false)
         waitFor("승인 목록이 오기 전에 답으로 감") { answerInView() }
         drag(400f)
-        val held = tops("글 7")
+        // 연결되면 위의 연결 상태 줄이 사라져 목록 전체가 올라가므로, 목록 안의 자리를 견준다.
+        fun place() = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
+            .let { list -> tops("글 7").map { it - list } }
+        val held = place()
         assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
         server.releaseApprovals()
         waitFor("연결") { "실시간 연결됨" in shown() }
         waitFor("알림 처리") { openTask == null }
         frames(60)
-        assertEquals(held, tops("글 7"))
+        assertEquals(held, place())
     }
 
     @Test
