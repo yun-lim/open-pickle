@@ -7,6 +7,7 @@ import re
 import httpx
 import pytest
 
+from app.agent import ANSWER_SHAPE
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.tools.registry import Tool, ToolRegistry
@@ -111,6 +112,13 @@ def test_tool_round_trip_streams_and_is_recorded(deepseek):
     assert {"tool_name": "get_current_time", "ok": True} in [e["detail"] for e in audit]
     models = {m["id"]: m for m in client.get("/api/v1/models").json()["models"]}
     assert (models["deepseek"]["requests"], models["deepseek"]["total_tokens"]) == (2, 20)
+
+
+def test_the_shape_of_the_answer_does_not_weigh_on_whether_to_look_something_up(deepseek):
+    client, sent = deepseek([tool_reply("get_current_time"), tool_reply("get_current_time"), text_reply("낮입니다")])
+    wait_for_task(client, chat(client, "몇 시야?")["task_id"], "completed")
+    told = [sum(m["content"] == ANSWER_SHAPE for m in request["messages"]) for request in sent]
+    assert told == [0, 1, 1] and "굵게" not in str(sent[0]["messages"])
 
 
 def test_earlier_messages_are_sent_in_order(deepseek):
