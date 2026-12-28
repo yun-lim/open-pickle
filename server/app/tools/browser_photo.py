@@ -50,11 +50,13 @@ COVER_MARGIN = 2
 MAX_AROUND_CHARS = 100
 # 찍는 동안 가릴 자리가 바뀌면 이만큼까지 다시 찍는다.
 TRIES = 4
-FRAME_SECONDS = 3
+# 긴 글이 든 페이지는 읽는 데 몇 초가 걸린다. 광고처럼 답하지 않는 프레임은 오래 기다리지 않는다.
+PAGE_SECONDS, FRAME_SECONDS = 10, 3
 PHOTO_SECONDS = 40
 IMAGES_MS = 4_000
 
-# 칸의 지금 값과 자리, 보이는 글의 낱말마다의 자리. 어느 것을 가릴지는 서버가 정한다.
+# 칸의 지금 값과 자리, 글의 낱말과 창에 들어온 낱말마다의 자리. 어느 것을 가릴지는 서버가 정한다. 긴 글의 낱말을 모두
+# 재면 몇 초가 걸려 창 밖의 것은 재지 않는다.
 SEE_JS = r"""
 () => {
   const describe = DESCRIBE;
@@ -66,7 +68,7 @@ SEE_JS = r"""
     return el;
   };
   const range = document.createRange(), roots = [document.documentElement];
-  const fields = [], words = [], nodes = [];
+  const fields = [], words = [], spots = [];
   let block, spaced = true;
   while (roots.length) {
     const walker = document.createTreeWalker(roots.pop(), NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
@@ -79,14 +81,19 @@ SEE_JS = r"""
       if (node.nodeType !== Node.TEXT_NODE) continue;
       const parent = node.parentElement || node.getRootNode().host;
       range.selectNodeContents(node);
-      if (![...range.getClientRects()].some(shown) || !visible(parent)) continue;
+      const lines = [...range.getClientRects()].filter(shown);
+      if (!lines.length || !visible(parent)) continue;
+      const near = lines.some(r => r.bottom > 0 && r.top < innerHeight);
       const inside = blockOf(parent);
       let gap = inside !== block ? '\n' : spaced || /^\s/.test(node.data) ? ' ' : '';
       for (const word of node.data.matchAll(/\S+/g)) {
-        range.setStart(node, word.index);
-        range.setEnd(node, word.index + word[0].length);
-        words.push([gap, word[0], [...range.getClientRects()].filter(shown).map(box)]);
-        nodes.push(parent);
+        const spot = [parent, node, word.index, word.index + word[0].length];
+        if (near) {
+          range.setStart(node, spot[2]);
+          range.setEnd(node, spot[3]);
+        }
+        words.push([gap, word[0], near ? [...range.getClientRects()].filter(shown).map(box) : []]);
+        spots.push(spot);
         gap = ' ';
       }
       block = inside;
@@ -97,18 +104,28 @@ SEE_JS = r"""
     ...info, text: info.kind === 'button' ? fields[i].value : info.value,
     box: box(fields[i].getBoundingClientRect()),
   }));
-  return {nodes, seen: {root: box(document.documentElement.getBoundingClientRect()), fields: about, words}};
+  return {spots, seen: {root: box(document.documentElement.getBoundingClientRect()), fields: about, words}};
 }
 """.replace("DESCRIBE", DESCRIBE_JS.strip())
 BLOCK_JS = """
-({nodes}, [index, width, height, most]) => {
-  let el = nodes[index];
+({spots}, [index, width, height, most]) => {
+  let el = spots[index][0];
   for (;;) {
     const r = el.getBoundingClientRect(), up = el.parentElement || el.getRootNode().host;
     if (r.width >= width && r.height >= height || !up || up === document.body ||
         up.getBoundingClientRect().height > most) return el;
     el = up;
   }
+}
+"""
+# 낱말이 있는 줄을 창의 가운데로 옮기고, 그 줄이 block 의 위에서 얼마나 떨어져 있는지 돌려준다.
+LINE_JS = """
+({spots}, [index, block]) => {
+  const [, node, start, end] = spots[index], range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  scrollBy({top: range.getBoundingClientRect().y - innerHeight / 2, behavior: 'instant'});
+  return range.getBoundingClientRect().y - block.getBoundingClientRect().y;
 }
 """
 # 찍느라 옮긴 스크롤을 되돌리는 함수
@@ -315,7 +332,7 @@ class PagePhotos:
         else:
             raise ToolError("화면에서 그 글을 찾지 못했습니다. browser_look 에 나온 글의 일부를 그대로 적으세요")
 
-        text = (await seen.handle.evaluate_handle("({nodes}, n) => nodes[n]", word)).as_element()
+        text = (await seen.handle.evaluate_handle("({spots}, n) => spots[n][0]", word)).as_element()
         least = [word, PART_WIDTH, PART_HEIGHT, PART_MOST]
         block = (await seen.handle.evaluate_handle(BLOCK_JS, least)).as_element()
         tall = _box(await block.bounding_box())[3]
@@ -331,25 +348,17 @@ class PagePhotos:
             await target.scroll_into_view_if_needed(timeout=FRAME_SECONDS * 1000)
         if cut:
             # 요소 하나가 아주 길면 그 안에서 글이 있는 줄로 옮긴다.
-            by = await self._line(seen.frame, word) - height / 2
-            await seen.frame.evaluate("by => scrollBy({top: by, behavior: 'instant'})", by)
+            down = await seen.handle.evaluate(LINE_JS, [word, block])
         await page.evaluate(DRAWN_JS, IMAGES_MS)
         left, top, across, tall = _box(await block.bounding_box())
         if cut:
-            top, tall = await self._line(seen.frame, word) - PART_MOST / 2, PART_MOST
+            top, tall = top + down - PART_MOST / 2, PART_MOST
         beside, above = max(PADDING, (PART_WIDTH - across) / 2), max(PADDING, (PART_HEIGHT - tall) / 2)
         wide = left - beside, top - above, across + 2 * beside, tall + 2 * above
         clip = _overlap(wide, (0, 0, width, height))
         if clip is None:
             raise ToolError("그 글이 있는 곳은 지금 화면에 보이지 않아 찍지 못했습니다")
         return clip, cut
-
-    async def _line(self, frame: Any, word: int) -> float:
-        """낱말이 지금 있는 높이."""
-        words = (await self._see(frame)).words
-        if word >= len(words) or not words[word][2]:
-            raise ToolError("그사이 화면이 바뀌어 그 부분을 찍지 못했습니다. browser_look 으로 다시 확인하세요")
-        return words[word][2][0][1]
 
     async def _shoot(self, session: Session, page: Any, clip: Box) -> tuple[FileRecord, int]:
         left, top, width, height = clip
@@ -384,7 +393,7 @@ class PagePhotos:
         return await asyncio.to_thread(_paint, png, clip, covers, name), len(hidden)
 
     async def _see(self, frame: Any) -> _Seen:
-        async with asyncio.timeout(FRAME_SECONDS):
+        async with asyncio.timeout(FRAME_SECONDS if frame.parent_frame else PAGE_SECONDS):
             handle = await frame.evaluate_handle(SEE_JS)
             seen = await handle.evaluate("({seen}) => seen")
             root = _box(await (await frame.query_selector("html")).bounding_box())

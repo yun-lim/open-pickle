@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+from urllib.parse import unquote
 
 import pytest
 from PIL import Image
@@ -46,8 +47,9 @@ DONE = STYLE + """<header>시험 가게</header><main><h1>주문이 완료되었
 <input id="memo" aria-label="남길 말" value="문 앞에"><input id="pw" type="password" value="pw-secret">
 <input id="off" aria-label="받는 분" value="WHO" disabled><input id="out" type="submit" value="WHO 로그아웃">
 <iframe srcdoc="<p style='margin:20px'>받는 분 <b>WHO</b></p>" style="border:7px solid red;width:300px;height:90px"></iframe>
-<div id="shadow"></div></main>
-<script>document.getElementById('shadow').attachShadow({mode: 'open'}).innerHTML = '<p>받는 분 <b>WHO</b></p>';</script>"""
+<iframe id="other" style="width:300px;height:90px"></iframe><div id="shadow"></div></main>
+<script>document.getElementById('other').src = 'https://pay.example:' + location.port + '/pay?WHO';
+document.getElementById('shadow').attachShadow({mode: 'open'}).innerHTML = '<p>받는 분 <b>WHO</b></p>';</script>"""
 LONG = STYLE + """<header>머리띠</header><main style="height:2500px"><p id="top">맨 위</p><div style="height:600px;overflow:auto" id="box">
 <div style="height:1500px">상자 속</div></div><p id="part" style="margin-top:900px">접수 번호 777</p>
 <img id="late" loading="lazy" width="200" height="100" style="display:block;margin-top:500px"
@@ -65,6 +67,8 @@ style="position:absolute;top:100px;left:20px;width:380px;height:40px"><p id="ech
 def page_for(method, path, form):
     if method == "POST":
         return DONE.replace("WHO", form["who"][0]).replace("ZIP", form["zip"][0])
+    if path.startswith("/pay?"):
+        return f"<p style='margin:20px'>보내는 분 <b>{unquote(path[5:])}</b></p>"
     pages = {"/": FORM, "/long": LONG, "/hero": HERO, "/moving": MOVING, "/code": CODE, "/notes": NOTES}
     return pages.get(path, "<h1>기타</h1>")
 
@@ -130,8 +134,10 @@ async def test_vault_values_are_covered_and_the_rest_is_shown(camera, shop):  # 
     await camera.take()
     for selector in ("#who", "#zip", "#card i", "#until", "#pw", "#off", "#out", "#shadow b"):
         assert await camera.is_hidden(selector), selector
-    frame = camera.phone.window.frames[1]
-    assert await camera.is_hidden("b", frame) and not await camera.is_hidden("p", frame)
+    # 같은 사이트의 프레임과 다른 사이트의 프레임
+    for frame in camera.phone.window.frames[1:]:
+        assert await camera.is_hidden("b", frame) and not await camera.is_hidden("p", frame), frame.url
+    assert len(camera.phone.window.frames) == 3
     # 비서가 적은 글, 사이트가 적은 번호, 볼트의 유효기간과 닮은 날짜는 그대로 보인다.
     for selector in ("h1", "#number", "#day", "#memo"):
         assert not await camera.is_hidden(selector), selector
