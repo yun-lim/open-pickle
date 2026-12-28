@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: {code: [noend, after, after2, after3]}
+      matrix: {code: [always, never, noscroll, nodrag, nofound, after, after2, after3]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -18,7 +18,7 @@ jobs:
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests
         run: |
-          M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *ChatScreenTest --tests *NoticeOverSheetTest --tests *HandoverSessionTest --tests *LoginCardsTest --tests *NotificationServiceTest --tests *NotificationInboxTest"
+          M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *ChatScreenTest"
           [ -d $S ] && cp -r $S/. $M/
           case ${{ matrix.code }} in after*) ONLY="--continue" ;; esac
           printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "failed" } } }' > /tmp/log.gradle
