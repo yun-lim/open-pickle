@@ -202,6 +202,7 @@ from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
 from .tools.browser_login import LoginError, LoginRequests
+from .tools.browser_photo import PagePhotos
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
@@ -537,6 +538,7 @@ def build_runtime(settings: Settings) -> Runtime:
         browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
+    runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
     runtime.handovers = BrowserHandovers(
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
     )
@@ -1326,7 +1328,8 @@ def _add_tool(
             raise ToolError(f"number 는 {', '.join(map(str, shown))} 가운데 하나입니다")
         while answer.handed_to is not None:
             answer = answer.handed_to  # 그 말도 더 앞의 답에 넘겼다. 함께 답할 답에 넘긴다.
-        if turn.heard or any(outcome.changed for outcome in outcomes):
+        # 이 답에 붙인 파일은 넘긴 답에 붙지 않는다.
+        if turn.heard or made_files.get([]) or any(outcome.changed for outcome in outcomes):
             return "이 말로 이미 한 일이 있어 넘기지 않았습니다. 여기서 이어서 답하세요"
         if answer.card is not None and arguments.get("card") == AS_IS:
             return PRESS_CARD
