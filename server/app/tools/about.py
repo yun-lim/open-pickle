@@ -10,8 +10,9 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from ..agent import CREATE_IMAGE, CREATE_VIDEO
+from ..agent import CREATE_FILE, CREATE_IMAGE, CREATE_VIDEO
 from ..connectors import Connector
+from ..documents import FORMATS
 from ..router import Capability, ModelRouter, ToolSpec
 from ..schemas import RiskLevel
 from .registry import Tool, ToolRegistry
@@ -24,6 +25,10 @@ ABOUT_NOW = (
 NOT_ABLE = "전화 걸기, 문자나 카카오톡 보내기, 폰의 다른 앱 조작, 소리로 답하기"
 NO_IMAGES = "- 그림과 영상 만들기, 글자 넣기 말고 사진을 고치는 일은 이 서버에 설정되어 있지 않아 할 수 없다"
 NO_VIDEOS = "- 영상 만들기는 이 서버에서 꺼 두어 할 수 없다"
+FILES = (
+    f"- 파일 만들기: {', '.join(FORMATS)} 만 만든다. 한글(hwp, hwpx) 파일은 만들지 못한다. 받은 파일을 고칠 때도 글을 읽어 "
+    "새 파일로 만들므로 원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 옮겨지지 않는다"
+)
 APP_GUIDE = """[앱 화면] 안드로이드 앱이고 채팅 화면은 하나다.
 - 맨 위 '오픈 피클' 옆의 초록 점: 앱이 이 서버와 실시간으로 연결되어 있고 대화와 승인 목록까지 읽었다는 실제 연결 상태다. \
 연결이 끊기면 사라지고, 그 아래에 주황 점이나 빨간 점과 함께 '실시간 연결 중…', '연결 끊김', '연결할 수 없음' 같은 글이 \
@@ -91,6 +96,7 @@ def build_about_tool(
                     for a in accounts
                     if not a.connected
                 ),
+                *([FILES] if tools.get(CREATE_FILE) else []),
                 *(
                     [NO_IMAGES]
                     if tools.get(CREATE_IMAGE) is None
