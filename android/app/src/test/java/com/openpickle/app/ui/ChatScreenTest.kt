@@ -38,6 +38,7 @@ import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
@@ -122,7 +123,7 @@ class ChatScreenTest {
         }
     }
 
-    private fun open() {
+    private fun open(wait: Boolean = true) {
         val api = RuntimeApiClient(server.url, "fixture-token")
         val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
         activity.get().setContent {
@@ -134,7 +135,7 @@ class ChatScreenTest {
                 )
             }
         }
-        waitFor("연결") { "실시간 연결됨" in shown() }
+        if (wait) waitFor("연결") { "실시간 연결됨" in shown() }
     }
 
     private fun send(text: String) {
@@ -570,6 +571,63 @@ class ChatScreenTest {
         assertEquals("보여 준 뒤에는 비운다", null, tapped)
     }
 
+    /** 화면보다 긴 답. 이 시험의 글꼴은 긴 문단도 한 줄로 재므로 문단을 여럿 둔다. */
+    private val found = (listOf("표를 찾았습니다.") + (1..60).map { "표 $it" }).joinToString("\\n\\n")
+
+    /** 찾은 답이 첫 줄부터 보이는지. 카드로 옮겨 갔으면 답의 앞부분이 화면 위로 밀려나 있다. */
+    private fun assertAnswer() {
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        val answer = nodes().filter { node -> node.boundsInRoot.height > 0 && node.words().any { it.startsWith("표를 찾았습니다.") } }
+        assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answer.any { it.positionInRoot.y >= it.boundsInRoot.top - 1 })
+    }
+
+    /** 옮긴 뒤 그리기 전에 글이 바뀌게, 다른 답을 쉬지 않고 쓴다. */
+    @Test
+    fun `답 알림을 누른 사이 다른 글이 계속 와도 그사이 온 승인 카드가 아니라 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        frames(20)
+        val writing = AtomicBoolean(true)
+        away {
+            whileAway { server.answer("t9", found) }
+            whileAway { server.ask("메일") }
+            openTask = "t9"
+            thread(isDaemon = true) { while (writing.get()) { server.write("t8", "글 "); Thread.sleep(1) } }
+        }
+        waitFor("알림 처리") { openTask == null }
+        frames(20)
+        writing.set(false)
+        assertAnswer()
+    }
+
+    @Test
+    fun `먼저 온 승인 카드가 있어도 답 알림을 누르면 마지막에 온 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        frames(20)
+        away {
+            whileAway { server.ask("메일") }
+            whileAway { server.answer("t9", found) }
+            openTask = "t9"
+        }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답 알림으로 연 뒤 승인 목록이 늦게 와도 답이 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("승인 목록을 물음") { "GET /approvals" in server.log }
+        frames(60)
+        server.releaseApprovals()
+        assertAnswer()
+    }
+
     @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
@@ -603,6 +661,7 @@ private class ChatServer {
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
+    @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
     private val refusals = AtomicInteger()
     @Volatile private var refused = "/tasks/"
@@ -624,6 +683,7 @@ private class ChatServer {
         releaseResponse()
         releaseOlder()
         releaseTasks()
+        releaseApprovals()
         socket.close()
         live?.close()
     }
@@ -634,6 +694,8 @@ private class ChatServer {
     fun releaseOlder() { older?.countDown() }
     fun holdTasks() { tasks = CountDownLatch(1) }
     fun releaseTasks() { tasks?.countDown() }
+    fun holdApprovals() { cards = CountDownLatch(1) }
+    fun releaseApprovals() { cards?.countDown() }
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
@@ -770,7 +832,10 @@ private class ChatServer {
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
-            path == "/approvals" -> """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
+            path == "/approvals" -> {
+                cards?.await(30, TimeUnit.SECONDS)
+                """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
+            }
             path.startsWith("/tasks/") -> {
                 tasks?.await(30, TimeUnit.SECONDS)
                 val task = path.removePrefix("/tasks/")
