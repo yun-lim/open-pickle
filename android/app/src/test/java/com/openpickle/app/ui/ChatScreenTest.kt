@@ -1852,13 +1852,32 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `답 알림으로 간 뒤 손으로 옮긴 자리도 키보드가 내려가며 끝이 보인다고 따라가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", (1..60).joinToString("\\n") { "- 줄 $it" })
+        open()
+        openTask = "t9"
+        waitFor("답으로 감") { openTask == null }
+        keyboard = 300
+        frames(20)
+        assertFalse(atEnd())
+        scroll(20_000f)
+        assertTrue(atEnd())
+        scroll(-500f)
+        assertFalse(atEnd())
+        hideKeyboard()
+        assertTrue(atEnd())
+        assertReadingStays("줄 1")
+    }
+
+    @Test
     fun `답 알림으로 간 뒤 찾기로 옮긴 자리도 키보드가 내려가며 끝이 보인다고 따라가지 않는다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         server.answer("t9", (1..60).joinToString("\\n") { "- 줄 $it" })
         open()
         openTask = "t9"
         waitFor("답으로 감") { openTask == null }
-        repeat(9) { server.answer("s$it", "뒤의 답 $it") }
+        repeat(14) { server.answer("s$it", "뒤의 답 $it") }
         frames(30)
         keyboard = 300
         openFind()
@@ -1874,12 +1893,12 @@ class ChatScreenTest {
     }
 
     private fun assertReadingStays(text: String) {
-        val reading = tops(text).single()
+        val reading = textTop(text)
         repeat(3) {
             server.answer("later$it", "나중 글 $it")
             frames(30)
         }
-        assertEquals(text, listOf(reading), tops(text))
+        assertEquals(text, reading, textTop(text))
     }
 
     @Test
