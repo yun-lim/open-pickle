@@ -106,6 +106,9 @@ class JobSheetTest {
 
     private fun waitFor(text: String) = compose.waitUntil("'$text'", 20_000) { has(text) }
 
+    /** 끝난 일의 제목이 나올 때까지. 시트의 설명에도 같은 말이 있어 글 전체로 견준다. */
+    private fun waitForEnded() = compose.waitUntil("끝난 일", 20_000) { compose.onAllNodes(hasText("끝난 일")).fetchSemanticsNodes().isNotEmpty() }
+
     private fun press(text: String) = compose.onNode(matcher(text) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
 
     /** 목록을 스스로 다시 읽을 때까지 기다린다. */
@@ -121,7 +124,7 @@ class JobSheetTest {
         press("맡긴 일 청소기 비교")
         waitFor("웹 검색")
         press("청소기 비교 멈추기")
-        waitFor("끝난 일")
+        waitForEnded()
         assertEquals(listOf("j1 cancel"), stops)
         assertFalse(has("지금 하는 일"))
         press("청소기 비교")
@@ -139,7 +142,7 @@ class JobSheetTest {
         assertFalse(has("청소기 비교 멈추기"))
         change("j1") { it.copy(status = "canceled") }
         reread()
-        waitFor("끝난 일")
+        waitForEnded()
     }
 
     @Test
@@ -152,7 +155,7 @@ class JobSheetTest {
         waitFor("멈추지 못했습니다. 다시 눌러 주세요.")
         stopping = 200
         press("청소기 비교 멈추기")
-        waitFor("끝난 일")
+        waitForEnded()
         assertFalse(has("멈추지 못했습니다."))
         assertEquals(2, stops.size)
     }
