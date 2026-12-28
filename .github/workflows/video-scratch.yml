@@ -1,0 +1,59 @@
+name: Video (scratch)
+on:
+  push:
+    branches: [capy/video-scratch]
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 29]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: |
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null)
+          bash video-emu/clips.sh
+          pip install --quiet -e server aiohttp pillow
+          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk video-emu/app.apk
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 6000M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
+          script: bash video-emu/run.sh ${{ matrix.api }}
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "emulator-${{ matrix.api }}", path: video-emu/out, retention-days: 7}
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - shell: bash {0}
+        run: |
+          sudo apt-get install -y -qq fonts-nanum python3-pil > /dev/null 2>&1 || (sudo apt-get update -qq; sudo apt-get install -y -qq fonts-nanum python3-pil > /dev/null)
+          python3 .github/scenes.py video-scenes $(fc-list | grep -i "NanumGothicBold.ttf" | head -1 | cut -d: -f1); ls video-scenes | wc -l
+          cd android; mkdir -p out
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*SentVideoTest*' --tests '*VideoCardTest*' --tests '*MessageFilesTest*' --tests '*AttachmentFilesTest*' --tests '*ChatScreenTest*' --tests '*VideoPictures*' > out/tests.log 2>&1
+          grep -E "^e:|^BUILD|FAILED" out/tests.log | head -40; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest
+          cp -r app/build/video-pictures out/after; ls out/after
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: screens, path: android/out, retention-days: 7}
