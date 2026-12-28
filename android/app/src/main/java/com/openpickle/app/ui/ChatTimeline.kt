@@ -175,13 +175,6 @@ internal fun hasGap(readUntil: Instant?, latest: List<ChatMessageDto>): Boolean 
 }
 
 /**
- * 서버에 글이 하나도 없다. 전에 읽은 글이 있으면 그사이 대화를 모두 지운 것이라, 읽기 시작한 때([readUntil])까지의 글을 버린다.
- * 아직 저장되지 않은 글과 읽는 사이 온 글은 남긴다.
- */
-internal fun dropDeleted(bubbles: List<ChatBubble>, readUntil: Instant?): List<ChatBubble> =
-    bubbles.filter { readUntil == null || it.createdAt == null || it.createdAt > readUntil }
-
-/**
  * 최근 서버 기록(오래된 순)을 말풍선에 합친다. 이미 읽은 앞의 글은 남기고, 아직 서버에 없는 말풍선(쓰는 중인 답,
  * 보내지 못한 글)은 뒤에 남긴다. [gap] 이면 앞의 글을 버리고 이 기록부터 다시 이어 읽는다.
  * - 같은 id 는 서버 문장을 정본으로 삼는다(`chat.completed` 이후의 전체 문장 등).

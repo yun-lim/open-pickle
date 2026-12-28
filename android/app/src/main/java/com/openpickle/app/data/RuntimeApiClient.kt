@@ -17,7 +17,6 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -326,9 +325,6 @@ class RuntimeApiClient(
     )
 
     @Serializable
-    data class ConversationDeletedData(@SerialName("conversation_id") val conversationId: String)
-
-    @Serializable
     data class ApprovalEventData(val approval: ApprovalDto)
 
     @Serializable
@@ -382,11 +378,9 @@ class RuntimeApiClient(
     }
 
     /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
-    suspend fun downloadFile(id: String, target: File) =
-        receive(httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build(), target)
-
-    private suspend fun receive(url: HttpUrl, target: File) {
+    suspend fun downloadFile(id: String, target: File) {
         val partial = File(target.path + ".part")
+        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $apiToken").get().build()
         execute(request, fileClient) { body -> partial.outputStream().use { body.byteStream().copyTo(it) } }
         if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")
@@ -396,23 +390,10 @@ class RuntimeApiClient(
     suspend fun mainConversation(): ConversationDto =
         json.decodeFromString(execute(authed("/api/v1/conversations/main").get().build()))
 
-    private fun conversationUrl(id: String): HttpUrl.Builder =
-        httpUrl("/api/v1/conversations").toHttpUrl().newBuilder().addPathSegment(id)
-
-    /** 대화의 글을 모두 담은 JSON 을 [target] 에 받는다. 사진과 파일은 이름 같은 정보만 들어 있다. */
-    suspend fun exportConversation(id: String, target: File) =
-        receive(conversationUrl(id).addPathSegment("export").build(), target)
-
-    /** 대화의 글과 파일을 모두 지운다. 하고 있는 일이나 기다리는 승인이 있으면 서버가 409 로 거절한다. */
-    suspend fun deleteConversation(id: String) {
-        val request = Request.Builder().url(conversationUrl(id).build())
-            .header("Authorization", "Bearer $apiToken").delete(oneShotRuntimePost("")).build()
-        execute(request, oneShotClient) { }
-    }
-
     /** 최근 메시지 [limit] 건(오래된 순). [cursor] 를 주면 그보다 앞의 [limit] 건이다. */
     suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList {
-        val url = conversationUrl(conversationId).addPathSegment("messages")
+        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
+            .addPathSegment(conversationId).addPathSegment("messages")
             .addQueryParameter("limit", limit.coerceIn(1, 500).toString())
             .apply { cursor?.let { addQueryParameter("cursor", it) } }
             .build()

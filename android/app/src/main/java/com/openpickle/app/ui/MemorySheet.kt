@@ -56,11 +56,11 @@ private data class MemoryDraft(
 )
 
 /**
- * 기억 시트. 보기·찾기·추가·고치기·지우기를 한 화면에서 한다.
+ * 장기 기억 관리 시트. 보기·찾기·추가·고치기·지우기를 한 화면에서 한다.
  * 찾기는 서버가 아니라 이 기기에서 한다(서버 목록 API 에 검색 인자가 없다).
  */
 @Composable
-internal fun MemorySheet(client: MemoryClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+internal fun MemorySheet(client: MemoryClient, onDismiss: () -> Unit) {
     var generation by remember(client) { mutableIntStateOf(0) }
     var state by remember(client, generation) { mutableStateOf<MemoryListState?>(null) }
     var query by remember { mutableStateOf("") }
@@ -140,7 +140,6 @@ internal fun MemorySheet(client: MemoryClient, onBack: () -> Unit, onDismiss: ()
     val editing = draft != null
     OpenPickleSheet(
         onDismiss = onDismiss,
-        onBack = onBack,
         dismissible = !saving,
         unsaved = draft?.let { it.text != it.before } == true,
         actions = { close ->

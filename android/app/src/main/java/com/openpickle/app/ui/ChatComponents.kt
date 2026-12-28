@@ -155,7 +155,7 @@ internal fun ChatTopBar(
                 )
             }
         }
-        IconAction(R.drawable.ic_sliders, "설정", onOpenSettings)
+        IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
     }
 }
 
