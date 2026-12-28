@@ -128,7 +128,7 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
 2. **CTA는 딥 차콜 블랙** — 주요 행동(승인·저장·볼트에 저장·전송)만 `#111113` 채움 + 흰 글씨. 다크에서는 반전(`#F5F5F7` + `#111113`).
 3. **시그널은 두 점뿐** — ① 연결됨 6px 그린 점 `#1F9D55` ② 위험도 `HIGH`의 차분한 레드 텍스트 `#C93B2B`. 경고(MEDIUM·재연결·전송 미확인)는 앰버 텍스트 `#9A5B00`. **배경으로 칠하지 않는다.**
 4. **크롬은 조용히** — 헤더에는 단어표식과 작은 아이콘 하나. 정상 연결은 점 하나로 말하고, 비정상일 때만 얇은 상태 줄이 나타난다. "승인 대기 N건 보기" 스트립은 없다(카드가 오면 피드가 그 카드로 간다).
-5. **정직성 계약은 100% 그대로** — 승인 카드의 위험도·요약·도구·인자·만료·상태 문구, 전송 거절/미확인 구분, 자동 재전송 금지, `FLAG_SECURE`·복사 차단, 허용 호스트 안내. 이 문서 §8이 체크리스트다.
+5. **정직성 계약은 100% 그대로** — 승인 카드의 일어나는 일·할 일의 모든 값·만료·상태 문구, 전송 거절/미확인 구분, 자동 재전송 금지, `FLAG_SECURE`·복사 차단, 허용 호스트 안내. 이 문서 §8이 체크리스트다.
 
 ---
 
@@ -259,7 +259,7 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
 | Material 3 역할 | 크기 / 줄높이 / 굵기 | 쓰임 |
 |---|---|---|
 | `titleLarge` | 20sp / 28sp / 600, tracking −0.1 | TopAppBar 단어표식("오픈 피클"), 시트 제목 |
-| `titleMedium` | 17sp / 24sp / 600, tracking −0.1 | 승인 카드 요약("메일 발송 요청") |
+| `titleMedium` | 17sp / 24sp / 600, tracking −0.1 | 승인 카드 제목("메일 보내기") |
 | `titleSmall` | 16sp / 24sp / 600, tracking −0.1 | 스케줄 행 제목 |
 | `bodyLarge` | 16sp / 25sp / 400 (≈1.55) | AI 답변, 채팅 본문 |
 | (파생) `chatUser` | 15sp / 22sp / 400 | 사용자 말풍선 |
@@ -335,11 +335,15 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
 
 ```
 ┌──────────────────────────────────────────────┐  ← canvas, 1dp hairline #E8E8EC, r18, pad 13/16/12
-│  ⛨ 승인 필요                      위험도 HIGH │  ← 좌: 12sp/600 inkSecondary + 13dp shield(inkSecondary)
-│  메일 발송 요청                                │  ← 17sp/24 600 ink (approval.summary)
-│  도구       send_email                         │  ← 2열 리스트(62dp | 1fr), 배경 없음, 패딩 3dp
-│  to         test@example.com                   │     k: 12sp/500 inkSecondary · v: 13.5→14sp ink
-│  subject    확인 요청                          │     도구 값만 mono 13sp
+│  ⛨ 승인 필요                                  │  ← 12sp/600 inkSecondary + 13dp shield(inkSecondary)
+│  메일 보내기                                   │  ← 17sp/24 600 ink (card.title)
+│  메일이 나감 · 되돌릴 수 없음                  │  ← 13sp/600, 위험도의 색 (card.effects)
+│  받는 사람  김대리 <kim@example.com>           │  ← 2열 리스트(62dp | 1fr), 배경 없음, 패딩 3dp
+│  제목       주간 보고                          │     k: 12sp/500 inkSecondary · v: 14sp ink
+│  내용       안녕하세요. 이번 주에 한 일을 …    │     긴 글만 6줄까지 보이고 접는다
+│             [ 나머지 214자 보기              ⌄ ]│  ← surfaceSubtle r10, 13sp/600 ink
+│             [ 가려진 링크 1개 · 메일 주소 1개  ]│     12sp/600 warning (있을 때만)
+│  자세히 ⌄                                      │  ← 12sp/500 inkSecondary
 │  ────────────────────────────────────────────  │  ← 1dp hairlineSoft
 │  04:41 남음 · 19:45 만료                       │  ← 13sp/600 tnum ink · 12sp inkTertiary
 │  [     거절     ]   [        승인        ]     │  ← 46dp, r12, flex 1:1, gap 8
@@ -347,10 +351,16 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
 ```
 
 - **표면**: `canvas` + 1dp `hairline`, r18dp, 패딩 13×16×12. 그림자 없음. 색 면 없음.
-- **헤더**: 왼쪽 `shield` 13dp(`inkSecondary`) + **"승인 필요"** 12sp 600 `inkSecondary` (tracking 0.2). 오른쪽 **"위험도"** 12sp `inkTertiary` + **`HIGH`** 12sp 700 `danger` (tracking 0.5). v2의 "위험도 HIGH" 칩과 같은 정보·같은 높이(16sp), 배경만 뺐다. 접근성 문구: `"승인 필요, 위험도 HIGH"`(risk.uppercase()).
+- **사람이 읽는 말로 보인다**(2026-12-28): 서버가 `approval.card` 로 준 제목, 일어나는 일, 줄을 보인다. 개발자가 보는 이름(`gmail_send`, `subject`, `HIGH`)은 '자세히' 에만 둔다.
+  - **일어나는 일**(`card.effects`): "메일이 나감 · 되돌릴 수 없음", "참석자의 캘린더에서도 지워짐" 처럼 서버가 아는 사실만 적는다. "내 캘린더만 바뀜" 은 내가 만들고 참석자와 회의실이 없는 일정일 때만 쓴다. 색은 위험도의 색(`MEDIUM` → `warning`, `LOW` → `inkSecondary`, 그 밖은 `danger`)이고 배경은 없다. 접근성 문구는 쉼표로 잇는다.
+  - **줄**(`card.lines`): 이름이 빈 줄은 글이 전체 폭을 쓴다. 받는 사람, 금액, 주소, 시간처럼 승인할지를 가르는 줄은 길어도 접지 않는다.
+  - **긴 글**(`long`): 본문, 설명, 메모처럼 글인 것만 6줄까지 보이고 접는다. 가려진 글자 수를 "나머지 214자 보기" 로 적고, 가려진 글에 링크나 메일 주소가 있으면 수를 함께 적는다. 접힌 자리에서 잘린 링크, `evil.shop` 처럼 http 없이 적은 주소, 쉼표나 괄호로 붙여 적은 링크도 하나씩 센다. TalkBack 도 접힌 곳까지만 읽고 이 버튼을 이어 읽는다. 펼치면 "접기" 가 된다.
+  - **자세히**: 도구(mono), 위험도, `card.details`(id, 반복 규칙)를 펼친다. 처음에는 접혀 있다.
+  - `approval.card` 가 없으면(옛 서버, 만들지 못한 카드) 아래의 헤더 오른쪽, 요약, 2열 리스트로 보인다.
+- **헤더**: 왼쪽 `shield` 13dp(`inkSecondary`) + **"승인 필요"** 12sp 600 `inkSecondary` (tracking 0.2). `card` 가 없을 때만 오른쪽 **"위험도"** 12sp `inkTertiary` + **`HIGH`** 12sp 700 `danger` (tracking 0.5). v2의 "위험도 HIGH" 칩과 같은 정보·같은 높이(16sp), 배경만 뺐다. 접근성 문구: `"승인 필요, 위험도 HIGH"`(risk.uppercase()).
   - `MEDIUM` → `warning`, `LOW` → `inkSecondary`.
-- **요약**: `approval.summary`, 17sp/24 600, `ink`.
-- **2열 리스트**: 배경 박스 없음. 첫 행 `도구` → `approval.toolName`(mono 13sp). 이후 `approval.arguments.forEach { (key, value) }` 한 행씩: 키 62dp 열(12sp 500 `inkSecondary`), 값 `ink` 14sp `overflow-wrap:anywhere` 줄바꿈. **인자는 전부 표시(누락 금지)**.
+- **요약**(`card` 가 없을 때): `approval.summary`, 17sp/24 600, `ink`.
+- **2열 리스트**(`card` 가 없을 때): 배경 박스 없음. 첫 행 `도구` → `approval.toolName`(mono 13sp). 이후 `approval.arguments.forEach { (key, value) }` 한 행씩: 키 62dp 열(12sp 500 `inkSecondary`), 값 `ink` 14sp `overflow-wrap:anywhere` 줄바꿈. **인자는 전부 표시(누락 금지)**.
 - **만료 행**: 구분선 `hairlineSoft` 아래 한 줄. `mm:ss 남음` 13sp 600 tabular("04:41 남음") · `·` `minor` · `HH:mm 만료` 12sp 400 tabular `inkTertiary`. 두 시간 넘게 남았으면 "11시간 58분 남음", 다음 날이면 "내일 07:38 만료". 기존 1초 틱(`now`)과 `expiresAt` 파싱으로 계산, 파싱 불가 → `RefreshRequired` 상태 줄로 대체(기존 `approvalAvailability` 로직 그대로).
 - **상태 줄** (`when (availability)`, 만료 행 자리에 표시 — 문구·조건 100% 동일):
   - `Submitting` → "처리 중…" (`inkSecondary`)
@@ -664,7 +674,7 @@ naver.com                                       16/600 고정폭
 | 4 | 볼트 저장 결과 6갈래 상태 구분 + 차단 | `VaultSave.Saved/SignInRequired/Invalid/Unavailable/Unconfirmed`, `blocked` | §6.9 인라인 안내 스트립, 문구·활성 조건 동일. `Unconfirmed`는 자동 재시도 없이 서버 목록 확인 안내 |
 | 5 | **전송 거절(Rejected) vs 전송 미확인(Unconfirmed) 구분** | `ChatDeliveryIssue`, `chatExplicitlyRejected` 분류 | 말풍선 태그 "전송되지 않음"(danger)/"전송 미확인"(warning) + 복구 카드 문구 그대로 |
 | 6 | **자동 재전송 금지**, 사용자 터치로만 재시도 | `FailedChatDraft`, `clientMessageId` | 복구 카드의 "삭제" / "재시도"(같은 `client_message_id` 재사용, 전송 중 비활성). 전송 실패해도 입력은 잠그지 않는다(#37) |
-| 7 | 승인 카드의 **위험도·요약·도구·인자·만료** 항상 표시 | `ApprovalCard()`: `approval.risk`, `summary`, `toolName`, `arguments`, `expiresAt` | 헤더("승인 필요" + `위험도 HIGH`)·요약·2열 리스트(도구 + 모든 인자)·만료 행(`mm:ss 남음` + `HH:mm 만료`). 항목 누락 없음 |
+| 7 | 승인 카드에 **일어나는 일·할 일의 모든 값·만료** 항상 표시 | `ApprovalCard()`: `approval.card`, `expiresAt`. `card` 가 없으면 `risk`, `summary`, `toolName`, `arguments` | 일어나는 일·줄·만료 행(`mm:ss 남음` + `HH:mm 만료`)은 접지 않는다. 긴 글은 가려진 글자 수를, 도구 이름·위험도·id 는 '자세히' 를 보인다. 항목 누락 없음(2026-12-28 사람이 읽는 말로 바꿈, §6.3) |
 | 8 | 승인 상태 4종 문구·조건 | `ApprovalAvailability`: Submitting "처리 중…", Expired "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요", RefreshRequired "대기 목록을 확인한 뒤 처리할 수 있습니다.", Actionable | §6.3 상태 줄, 문구 그대로. 버튼은 `Actionable`일 때만 활성 |
 | 9 | 승인 결정 로직 불변 | `decide()` 최신 승인 대조, `decidingIds`, 결과 문구("승인 기록됨 · 도구 실행 결과는 별도 확인" 등) | 그대로. 버튼 표현만 변경(거절 → 승인 순서 유지) |
 | 10 | 만료 시각은 서버 `expires_at` 기준, 만료 후 결정 불가 | `approvalAvailability(now)`, `resolveApprovalExpiry` | 1초 틱(`now`) 카운트다운. 만료 시 Expired 상태 + 버튼 비활성. 새 결정 경로 없음 |
@@ -874,7 +884,7 @@ fun OpenPickleTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Compos
 
 1. **에뮬레이터 캡처** — API 35 전화 에뮬레이터에서 5개 화면 + 다크 + `font_scale 1.3`/`2.0`. 이 문서의 PNG는 HTML 목업이며 에뮬레이터 캡처가 아니다.
 2. **다크/글자 크기** — `adb shell cmd uimode night yes`, `adb shell settings put system font_scale 1.3` 후 라벨 잘림·버튼 줄바꿈 확인.
-3. **TalkBack** — 연결 점의 `contentDescription "실시간 연결됨"`, 승인 카드 읽기 순서(헤더 → 요약 → 인자 → 만료 → 버튼), "승인"/"거절" 역할, 아이콘 버튼 라벨.
+3. **TalkBack** — 연결 점의 `contentDescription "실시간 연결됨"`, 승인 카드 읽기 순서(헤더 → 제목 → 일어나는 일 → 줄 → 자세히 → 만료 → 버튼), "승인"/"거절" 역할, 아이콘 버튼 라벨.
 4. **터치 타깃** — 모든 인터랙티브 요소 ≥48dp(보이는 버튼 46dp·아이콘 40dp의 히트 영역 확인).
 5. **대비** — §3.3 표를 Compose 색으로 재검증. `inkTertiary`는 `#F6F6F7` 위에 올리지 않았는지 lint로 확인.
 6. **계약 회귀** — 기존 JVM 테스트(`ApprovalAvailability`, `AssistantReply`, `ScheduleListClient`, `ConnectionSettings`, `VaultInputClient` 계열) 전부 통과 + §8 체크리스트 수동 확인.
