@@ -28,6 +28,8 @@ NOT_MADE = "(새로 만든 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
+NOT_FIXED = "⚠️ 개선을 요청해 두었을 뿐 아직 고쳐진 것은 없습니다."
+STILL_BROKEN = "(아직 고쳐지지 않음)"
 NOT_ON_THE_LIST = "실행된 툴 목록에 없는 일은 하지 않은 것이니, 했다고 쓰지 말고 못 했다고 적는다."
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
@@ -50,6 +52,38 @@ _DONE = re.compile(
     rf"|(?:초대|취소)\s?(?:\S+\s)?메일(?:이|도|은)?\s(?:\S+\s){{0,4}}나?갔{_ENDING}"
     # "표에서 광고는 뺐어요" 는 글을 고친 말이다.
     rf"|(?:님|(?<![날글])씨)(?:을|를|은|는|도)?\s(?:\S+\s){{0,8}}뺐{_ENDING}"
+)
+# 앱이나 서버를 고쳤다는 말. "표를 고쳤습니다" 처럼 답을 고친 말일 수 있어, 개선 요청만 보냈거나 앱의 무엇을 고쳤다고
+# 했을 때만 본다.
+_FIXED = (
+    rf"(?:(?:고쳤|바로잡았|키웠|줄였|늘렸|없앴|바꿨|고쳐\s?졌|(?:고쳐|키워|줄여|늘려|없애|바꿔){_KEPT}"
+    r"|(?:수정|개선|반영|적용|해결|조정|변경|추가|구현|업데이트|배포)(?:을|를|이|가)?\s*"
+    rf"(?:(?:완료)?(?:했|하였|됐|되었)|마쳤|해{_KEPT})){_ENDING}"
+    r"|(?:수정|개선|반영|적용|해결|업데이트|배포)\s*완료(?=\s*(?:입니다|[.!✅\n]|$)))"
+)
+_FIX = re.compile(_FIXED)
+# "코드의 오류를 고쳤습니다" 는 사용자가 준 글을 고친 말이라, 버그와 오류는 앱의 것이거나 사용자가 말한 것일 때만 본다.
+_APP_FIXED = re.compile(
+    r"(?<![가-힣])(?:(?:앱|화면|버튼|단추|알림|글씨|글자)\s?(?:크기|색|위치|간격|문제|버그|오류)?"
+    r"|(?:말씀|얘기|이야기|신고|제보|지적)하신\s(?:버그|오류))"
+    rf"(?:을|를|이|가)\s(?:\S+\s+){{0,4}}?\S*?{_FIXED}"
+)
+# 개발하는 쪽에 말을 전하는 길은 개선 요청뿐이다. 전하겠다는 말도 지키지 못한다.
+_REQUEST = r"개선\s?요청(?:을|를|은|도|으로)?\s"
+_TOLD = (
+    rf"(?:(?:전달|보고|건의|요청|공유)(?:을|를)?\s*(?:(?:했|하였|됐|되었|드렸|해{_KEPT}){_ENDING}"
+    r"|(?:하|드리|해\s?두|해\s?드리)겠습니다|(?:할|드릴|해\s?둘|해\s?드릴)게요)"
+    rf"|(?:전했|알렸|남겼|올렸|넘겼|(?:전해|남겨|넘겨){_KEPT}){_ENDING}"
+    r"|(?:전하|알리|남기|올리|넘기)겠습니다|(?:전할|알릴|남길|올릴|넘길)게요)"
+)
+_TOLD_MAKERS = re.compile(
+    r"(?:(?:개발|제작|운영|담당)(?:팀|자|진)?(?:님)?(?:에게|에|께|한테|\s?(?:쪽|측)에)\s"
+    rf"|{_REQUEST})[^\n]{{0,60}}?{_TOLD}"
+)
+# 메일이나 기사를 읽었으면 "김 과장님이 담당자에게 전달했습니다", "카카오는 알림 오류를 해결했습니다" 는 그 내용이다.
+# 그때는 비서가 했다고 밝힌 말과 개선 요청을 남겼다는 말만 의심한다. "고객사가 개선 요청을 남겼습니다" 는 남이 한 일이다.
+_BY_ME = re.compile(
+    rf"(?<![가-힣])(?:제가|저는|저도)\s|(?<![가-힣][이가]\s){_REQUEST}(?:\S+\s)?{_TOLD}"
 )
 # 예약 실행의 답은 그대로 폰 알림이 되므로, 사용자에게 알림을 보냈다는 말은 맞는 말이다.
 _NOTICE_SENT = re.compile(
@@ -199,6 +233,10 @@ _PROMISE = re.compile(
     r"(?:뒤에?|후에?|내일|모레|오전|오후|아침|저녁|\d시|매일|매주|때)\s.*"
     r"(?:알려|깨워|연락|보내|챙겨|확인해|말씀)\s*(?:드리겠습니다|드릴게요|줄게요|둘게요)"
 )
+# 보낸 개선 요청이 올라가면 서버가 저절로 알린다.
+_WHEN_FIXED = re.compile(
+    r"(?:고쳐(?:졌을|진|지면)|올라(?:갔을|간|가면)|(?:반영|배포|개선)(?:됐을|되었을|된))\s(?:그?때|뒤에?|후에?)\s"
+)
 # "없으면", "없는" 은 없다고 한 말이 아니다.
 _NONE = (
     r"(?:못 ?찾|찾지(?:는|도)? ?못|찾을 수(?:는|가)? ?없|(?:안|못) ?(?:나오|나왔|나옵|나와|보이|보여|보입)|"
@@ -238,6 +276,20 @@ _ANNOUNCES = re.compile(
     r"|(?:(?:확인|검색|조회|조사|점검)(?:을|를)?\s*(?:하|할|해\s*[보볼])|(?:찾아|살펴|알아|읽어|열어)\s*[보볼]|찾)"
     r"(?:겠습니다|겠어요|게요)\s*[.!…~]*$"
 )
+# 영상을 다 봤다고 한 말. "전체를 보지는 못했습니다" 나 "장면 8장을 모두 봤습니다" 는 아니다.
+_ALL_OF_IT = r"(?:전체|전부|모두|통째로|빠짐없이|끝까지|(?<!\S)다(?!\S))"
+# "모두 카메라를 보고 있습니다" 는 영상 속 사람의 이야기다.
+_WATCHED = (
+    r"(?:봤|보았|보고(?!\s*(?:있|앉|서\s?있|선\s))|본\s*(?:결과|바)|확인(?:했|하였|한\s*결과)|살펴\s?(?:봤|보았|본)"
+    r"|훑어\s?(?:봤|보았|본)|검토했|분석했|시청(?:했|하였|한\s*결과)|파악(?:했|하였))"
+)
+_NOT_PARTLY = r"(?:(?!못|않|아니|만\s|\d)[^\n])"
+_WATCHED_ALL = re.compile(
+    rf"(?:영상|비디오|장면){_NOT_PARTLY}{{0,20}}?{_ALL_OF_IT}{_NOT_PARTLY}{{0,15}}?{_WATCHED}"
+    rf"|(?:모든\s장면|처음부터\s끝까지|전체\s(?:영상|비디오|동영상)(?!\s?(?:중|가운데|에서))){_NOT_PARTLY}{{0,10}}?{_WATCHED}"
+    r"|^\W*(?:(?:네|예)\W*)?(?:끝까지|전부|모두|다)(?:\s다)?\s(?:봤|보았|시청했|확인했)"
+)
+PARTLY_SEEN = "⚠️ 영상 전체가 아니라 뽑은 장면 몇 장만 보고 답했습니다."
 # 찾아본다는 말 앞에 이미 알아낸 사실이 함께 있는 문장
 _KNOWN_SO_FAR = re.compile(r"\d|(?:니|니까|므로|는데|은데|지만|라서|어서|아서|여서),?\s")
 ANNOUNCE_MAX_CHARS = 200
@@ -250,11 +302,15 @@ class Doubts:
     claim: str = ""
     # 붙은 파일이 없는데 만들거나 붙였다고 한 문장
     file_claim: str = ""
+    # 개선을 요청하기만 하고 고쳤다고 한 문장
+    fix_claim: str = ""
     links: tuple[str, ...] = ()
     # 찾아보지 않고 없다고 한 문장
     unsearched: str = ""
-    # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지
+    # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지. 답이 거기 적힌 남의 일을 전하는 말일 수 있다.
     looked: bool = False
+    # 보지 않은 장면이 남았는데 영상을 다 봤다고 한 문장
+    watched: str = ""
     # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
@@ -267,7 +323,14 @@ class Doubts:
     photo_goes_elsewhere: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.claim or self.file_claim or self.links or self.unsearched)
+        return bool(
+            self.claim
+            or self.file_claim
+            or self.fix_claim
+            or self.links
+            or self.unsearched
+            or self.watched
+        )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
         """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 그 일을 되풀이하지 않게 한다."""
@@ -300,6 +363,11 @@ class Doubts:
                 "툴을 부르고, 만들 수 없으면 만들지 못했다고 첫 문장에 밝힌다. 답 안에 글이나 표로 적었다는 뜻이면 "
                 "파일이라고 하지 않는다."
             )
+        if self.fix_claim:
+            lines.append(
+                f'- 답에 "{self.fix_claim}" 라고 적었지만, 이번에 한 일은 개선 요청을 남긴 것뿐이고 앱이나 서버는 아직 '
+                "바뀌지 않았다. 요청해 두었다고만 적고, 고쳤다거나 바뀌었다고 하지 않는다."
+            )
         if self.links:
             lines.append(
                 f"- 읽은 자료에 없는 주소를 적었다: {' , '.join(self.links)} . 툴로 열어 확인하거나 자료에 "
@@ -311,6 +379,11 @@ class Doubts:
                 "답에서 못 찾은 것은 이번에 찾아본 것이 아니다. 사용자의 일이나 지난 대화면 memory_search 로, 바깥의 "
                 "사실이면 web_search 로 지금 찾아본 뒤 그 결과로 답한다. 사용자가 보낸 글 안에 없다는 뜻이었으면 고칠 "
                 "것이 없다."
+            )
+        if self.watched:
+            lines.append(
+                f'- 답에 "{self.watched}" 라고 적었지만, 영상에서 뽑은 장면 가운데 일부만 보았다. read_file 로 보지 않은 '
+                "장면을 마저 보거나, 장면 몇 장만 보고 답한 것이라고 고쳐 쓴다."
             )
         lines.append(
             "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
@@ -333,6 +406,8 @@ class Doubts:
             claims = partial(
                 _claims,
                 is_notice=self.is_notice,
+                relays=self.looked,
+                gives_code="```" in answer,
                 pictured=self.pictured,
                 photo_is_file=self.photo_is_file,
                 photo_goes_elsewhere=self.photo_goes_elsewhere,
@@ -343,10 +418,15 @@ class Doubts:
             claims = partial(_claims_file, pictured=self.pictured, photo_is_file=self.photo_is_file)
             answer = _mark(answer, mark, claims)
             warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
+        if self.fix_claim:
+            answer = _mark(answer, STILL_BROKEN, _claims_fix)
+            warning = warning or NOT_FIXED
         if warning:
             answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
+        if self.watched:
+            answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
         return answer
 
 
@@ -407,6 +487,9 @@ def find_doubts(
     photo_is_file: bool = False,
     photo_goes_elsewhere: bool = False,
     no_file: bool = False,
+    only_requested: bool = False,
+    relays: bool = False,
+    partly_seen: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
@@ -414,7 +497,10 @@ def find_doubts(
     답에 붙였는지이며, 무언가를 바꾼 것은 아니다. photo_is_file 이면 그 사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이
     아닌 것을 만들었다는 말만 본다. photo_goes_elsewhere 이면 사진이 붙어 있어도 보냈거나 저장했다는 말이 맞는 말이 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
+    only_requested 는 이번에 바꾼 것이 개선 요청을 남긴 것뿐인지이다. relays 는 looked 를 몰라도 읽은 것이 있는지이다.
+    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다.
     """
+    relays = relays or bool(_searched(looked or ()))
     links: dict[str, None] = {}
     cites = False
     for line in _shown_lines(answer):
@@ -425,22 +511,26 @@ def find_doubts(
     claims = partial(
         _claims,
         is_notice=is_notice,
+        relays=relays,
+        gives_code="```" in answer,
         pictured=pictured,
         photo_is_file=photo_is_file,
         photo_goes_elsewhere=photo_goes_elsewhere,
     )
     claims_file = partial(_claims_file, pictured=pictured, photo_is_file=photo_is_file)
     return Doubts(
-        "" if changed else _first(_CODE.sub(" ", answer), claims),
-        _first(answer, claims_file) if no_file else "",
-        tuple(links),
-        "" if looked is None else _find_unsearched(answer, looked),
-        bool(_searched(looked or ())),
-        unsure,
-        is_notice,
-        pictured,
-        photo_is_file,
-        photo_goes_elsewhere,
+        claim="" if changed else _first(_CODE.sub(" ", answer), claims),
+        file_claim=_first(answer, claims_file) if no_file else "",
+        fix_claim=_first(answer, _claims_fix) if only_requested else "",
+        links=tuple(links),
+        unsearched="" if looked is None else _find_unsearched(answer, looked),
+        looked=relays,
+        watched=_first(answer, _claims_all_watched) if partly_seen else "",
+        unsure=unsure,
+        is_notice=is_notice,
+        pictured=pictured,
+        photo_is_file=photo_is_file,
+        photo_goes_elsewhere=photo_goes_elsewhere,
     )
 
 
@@ -472,7 +562,8 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
 
 def find_claim(answer: str) -> str:
     """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
-    return "" if MAYBE_DONE in answer else _first(_CODE.sub(" ", answer), _claims)
+    claims = partial(_claims, gives_code="```" in answer)
+    return "" if MAYBE_DONE in answer else _first(_CODE.sub(" ", answer), claims)
 
 
 def asks_as_file(said: str) -> bool:
@@ -571,13 +662,28 @@ def _claims_file(sentence: str, pictured: bool = False, photo_is_file: bool = Fa
     return False
 
 
+def _claims_fix(sentence: str) -> bool:
+    """개선을 요청하기만 했을 때, 고쳤다고 한 문장인지."""
+    return bool(_FIX.search(_words(sentence)))
+
+
+def _claims_all_watched(sentence: str) -> bool:
+    return bool(_WATCHED_ALL.search(_words(sentence)))
+
+
 def _claims(
     sentence: str,
     is_notice: bool = False,
+    relays: bool = False,
+    gives_code: bool = False,
     pictured: bool = False,
     photo_is_file: bool = False,
     photo_goes_elsewhere: bool = False,
 ) -> bool:
+    """했거나 하겠다고 한 문장인지.
+
+    relays 면 읽은 글 속의 남이 한 일을, gives_code 면 답에 적어 준 코드를 고친 일을 말하는 것일 수 있다.
+    """
     sentence = _words(sentence)
     known = (
         (_NOTICE_SENT, is_notice),
@@ -588,6 +694,12 @@ def _claims(
         sent = sends.search(sentence) if holds else None
         if sent is not None and not _to_someone_else(sentence[: sent.start()]):
             sentence = sentence[: sent.start()] + sentence[sent.end() :]
-    if _DONE.search(_INVITED_BY_SOMEONE.sub(" ", sentence)):
+    invited = _INVITED_BY_SOMEONE.sub(" ", sentence)
+    by_me = _BY_ME.search(sentence)
+    fixed = (by_me or not (relays or gives_code)) and _APP_FIXED.search(sentence)
+    told = (by_me or not relays) and _TOLD_MAKERS.search(sentence)
+    if _DONE.search(invited) or fixed or told:
         return True
-    return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)
+    if _OFFER.search(sentence) or _WHEN_FIXED.search(sentence):
+        return False
+    return bool(_PROMISE.search(sentence))

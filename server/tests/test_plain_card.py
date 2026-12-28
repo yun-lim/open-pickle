@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app import cards
-from app.agent import CREATE_IMAGE, CREATE_VIDEO
+from app.agent import CREATE_IMAGE, CREATE_VIDEO, IMPROVE
 from app.cards import plain_card
 from app.schemas import RiskLevel, VaultItemCreate
 from app.tools.browser_session import Element, Session, browser_conversation_id, browser_user_text
@@ -139,6 +139,7 @@ def samples(ids):
                 },
             )
         ],
+        IMPROVE: [({"kind": "화면", "title": "전송 단추를 더 크게", "body": "작아서 누르기 어렵다."}, {})],
         "tasks_add": [
             (
                 {"title": "우유 사기", "notes": "저지방", "due": "2027-01-18", "weekday": "월", "list": "장보기"},
@@ -174,7 +175,10 @@ def samples(ids):
         ],
         "disable_schedule": [(change, {})],
         "memory_save": [({"content": "커피는 디카페인만 마신다", "memory_id": ids["memory"]}, {})],
-        "memory_forget": [({"content": "커피를 좋아한다", "memory_id": ids["memory"]}, {})],
+        "memory_forget": [
+            ({"content": "커피를 좋아한다", "memory_id": ids["memory"]}, {}),
+            ({"content": "커피를 좋아한다", "memory_id": ids["memory"], "keep": "커피"}, {}),
+        ],
         "browser_open_url": [({"url": "https://news.example/a?q=1"}, {})],
         "browser_visit": [({"url": "https://news.example/a?q=1"}, {})],
         "browser_act": [
@@ -569,6 +573,16 @@ def test_touching_past_events_is_said_up_front(everything, ids):
         ("바로 구매", f"https://{SHOP}/buy?id=1", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
         ("주문 내역 확인 후 결제하기", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
         ("안내 사항에 동의하고 구매하기", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("결제하기(취소 불가)", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문하기 취소불가 상품", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("구매하기 취소 안 됨", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("결제하기 취소/환불 불가", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("구매하기 취소 및 교환은 불가능합니다", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문하기 취소가 안 됩니다", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("결제 취소할 수 없음", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("Pay, cancel anytime", "", ["돈이 들 수 있음", "되돌리지 못할 수 있음"]),
+        ("주문을 취소하기", "", ["되돌리지 못할 수 있음"]),
+        ("주문 취소 안내", "", ["되돌리지 못할 수 있음"]),
         ("주문/배송 조회", "", ["되돌리지 못할 수 있음"]),
         ("Cancel my order", "", ["되돌리지 못할 수 있음"]),
     ],
@@ -640,6 +654,13 @@ def test_names_others_wrote_cannot_turn_the_address_around(everything, google): 
     lines = {line.label: line.text for line in card.lines}
     assert lines["참석자"] == "민수 👩‍💻 <minsu@example.com>" and lines["참석자"] in checked.summary
     assert one_line("\ufeff가\u200f\n나\u2060") == "가 나"
+
+
+def test_the_mail_card_shows_the_title_that_is_sent(everything):  # noqa: F811
+    mail = {"to": [f"김\u2028대리 <{KIM}>"], "subject": "\u202e견적\u200b\u2028확인  \x85요청", "body": "10시입니다"}
+    checked, card = card_of(everything, "gmail_send", mail, summary=True)
+    lines = {line.label: line.text for line in card.lines}
+    assert lines["제목"] == "견적 확인   요청" and lines["받는 사람"].startswith(f"김 대리 <{KIM}>")
 
 
 # --- 적은 대로 실행한다 ---
@@ -728,7 +749,86 @@ def test_a_memory_changed_while_waiting_is_not_overwritten(everything, ids):
         approve(everything, "memory_save", new, lambda: everything.portal.call(change))
     assert content() == ["땅콩 알레르기가 있다"]
     approve(everything, "memory_save", new)
-    assert content() == ["커피는 디카페인만 마신다"]
+    assert content() == ["커피는 디카페인만 마신다", "땅콩 알레르기가 있다"], "알레르기는 고쳐 적어도 남는다"
+
+
+MOTHER = "사용자의 엄마는 새우 알레르기가 있고 대구에 산다"
+VIDEOS = "사용자는 넷플릭스와 쿠팡플레이를 구독한다"
+
+
+@pytest.mark.parametrize(
+    ("asked", "effect", "lines", "left"),
+    [
+        (
+            {"content": "사용자의 엄마는 대구에 산다", "keep": "사용자의 엄마는 새우 알레르기가 있다"},
+            "이 사실만 지워짐",
+            [("지울 사실", "사용자의 엄마는 대구에 산다"), ("남는 기억", "사용자의 엄마는 새우 알레르기가 있다")],
+            "사용자의 엄마는 새우 알레르기가 있다",
+        ),
+        (
+            {"content": "사용자의 엄마는 새우 알레르기가 있다", "keep": "사용자의 엄마는 대구에 산다"},
+            "이 사실만 지워짐",
+            [("지울 사실", "사용자의 엄마는 새우 알레르기가 있다"), ("남는 기억", "사용자의 엄마는 대구에 산다")],
+            "사용자의 엄마는 대구에 산다",
+        ),
+        (
+            {"content": "사용자의 엄마는 대구에 산다", "keep": "사용자의 엄마는 대구"},
+            "기억을 통째로 지우고 남길 말을 다시 저장함",
+            [("지울 기억", MOTHER), ("다시 저장할 말", "사용자의 엄마는 대구"), ("잊을 것", "사용자의 엄마는 대구에 산다")],
+            "사용자의 엄마는 대구",
+        ),
+        ({"content": MOTHER, "keep": ""}, "기억이 지워짐", [("지울 기억", MOTHER)], None),
+        (
+            {"content": "사용자는 쿠팡플레이를 구독한다", "keep": "사용자는 넷플릭스를 구독한다"},
+            "기억을 통째로 지우고 남길 말을 다시 저장함",
+            [
+                ("지울 기억", VIDEOS),
+                ("다시 저장할 말", "사용자는 넷플릭스를 구독한다"),
+                ("잊을 것", "사용자는 쿠팡플레이를 구독한다"),
+            ],
+            "사용자는 넷플릭스를 구독한다",
+        ),
+    ],
+)
+def test_everything_that_is_forgotten_is_on_the_card(everything, asked, effect, lines, left):
+    store = everything.app.state.runtime.store
+    old, changed_at = "사용자의 엄마는 부산에 산다", datetime(2027, 1, 4, tzinfo=ZoneInfo("Asia/Seoul"))
+
+    async def prepare():
+        memory = await store.add_memory("가", actor="user")
+        text = VIDEOS if "구독" in asked["content"] else MOTHER
+        await store.update_memory(memory.id, text, actor="user", gone=[(old, changed_at)])
+        return memory.id
+
+    arguments = {"memory_id": everything.portal.call(prepare), **asked}
+    card, _ = approve(everything, "memory_forget", arguments)
+    assert card.effects == [effect, "되돌릴 수 없음"]
+    assert [(line.label, line.text) for line in card.lines] == [*lines, ("함께 지울 옛 글", old)]
+    assert not any(line.long for line in card.lines)
+    items = {m.id: m for m in everything.portal.call(store.list_memories)}
+    memory = items.get(arguments["memory_id"])
+    assert (memory and memory.content) == left and not (memory and memory.previous)
+
+
+def test_only_the_same_old_text_goes_with_it(everything):
+    """다른 기억의 옛 글은 같은 사실일 때만 함께 지우고, 카드에 적는다."""
+    store, mothers, mine = everything.app.state.runtime.store, "사용자의 엄마는 대구에 산다", "사용자는 대구에 산다"
+
+    async def prepare():
+        now = datetime(2027, 1, 4, tzinfo=ZoneInfo("Asia/Seoul"))
+        other = await store.add_memory("가", actor="user")
+        await store.update_memory(other.id, "나", actor="user", gone=[(mothers, now), (mine, now)])
+        return other.id, (await store.add_memory(mothers, actor="user")).id
+
+    other, memory = everything.portal.call(prepare)
+    card, _ = approve(everything, "memory_forget", {"memory_id": memory, "content": mothers})
+    assert [(line.label, line.text) for line in card.lines] == [("지울 기억", mothers)]
+    (left,) = [m for m in everything.portal.call(store.list_memories) if m.id == other]
+    assert [x.content for x in left.previous] == [mine]
+    card, _ = approve(everything, "memory_forget", {"memory_id": other, "content": mine})
+    assert (card.effects[0], card.lines[0].label) == ("바뀌기 전의 글이 지워짐", "지울 옛 글")
+    (left,) = [m for m in everything.portal.call(store.list_memories) if m.id == other]
+    assert (left.content, left.previous) == ("나", [])
 
 
 def test_the_year_is_always_written(everything):
@@ -764,7 +864,7 @@ def test_only_writing_folds(everything, ids):
     for name, requests in samples(ids).items():
         for arguments, _ in requests:
             folds |= {line.label for line in card_of(everything, name, arguments).lines if line.long}
-    assert folds == {"내용", "설명", SEEN_BY_GUESTS, "메모", "할 일", "기억할 말", "지금 기억", "지울 기억", "입력"}
+    assert folds == {"내용", "설명", SEEN_BY_GUESTS, "메모", "할 일", "기억할 말", "지금 기억", "입력"}
 
 
 # --- 앱에 보내고 저장한다 ---

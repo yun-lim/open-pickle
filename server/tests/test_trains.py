@@ -7,6 +7,7 @@ from __future__ import annotations
 import gzip
 import importlib.util
 import json
+import re
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -74,7 +75,7 @@ def ask(origin="서울", destination="부산", *, now="09:00", day=MONDAY, **mor
     def moment(text):
         return day + timedelta(minutes=at(text) / 2)
 
-    more = {name: moment(value) if name in ("leave", "by") else value for name, value in more.items()}
+    more = {name: moment(value) if name in ("leave", "before", "by") else value for name, value in more.items()}
     return find_trains(origin, destination, now=moment(now), **more)
 
 
@@ -130,6 +131,42 @@ def test_arriving_in_time_shows_the_last_ones_that_make_it(times):
     none = ask(by="11:00")
     assert none["note"] == "11:00 까지 닿는 기차는 없음. 그 뒤에 닿는 기차를 보임"
     assert numbers(none)[0] == "KTX 3" and "가장 늦게 떠나도 됨" not in none["summary"]
+
+
+def test_leaving_in_the_morning_lists_every_train_that_leaves_before_noon(times):
+    # 09:30 무궁화는 15시에, 10:10 KTX-산천은 정오를 넘겨 닿아도 오전에 떠난다. 12:00 에 떠나는 것은 오전이 아니다.
+    result = ask(leave="00:00", before="12:00", limit=1)
+    assert numbers(result) == ["KTX 1", "무궁화 1155", "KTX 3", "KTX 333", "KTX-산천 45"]
+    assert result["summary"].startswith("12:00 전에 떠나는 기차 5편. 가장 먼저 도착: 06:00 서울")
+    assert result["date"] == "2027-01-18(월)" and "not_shown" not in result and "note" not in result
+    assert marks(result)["KTX 1"].endswith("이미 떠남") and "이미 떠남" not in marks(result).get("KTX 3", "")
+    assert numbers(ask(before="12:00", kind="KTX")) == ["KTX 3", "KTX 333", "KTX-산천 45"]
+    # 지난 때나 다른 날을 물으면 그날 첫차부터 본다.
+    assert numbers(ask(before="12:00", now="15:00")) == numbers(result)
+    assert numbers(ask(before="36:00", kind="KTX")) == ["KTX 1", "KTX 3", "KTX 333", "KTX-산천 45"]
+
+
+def test_leaving_before_and_arriving_by_are_both_kept(times):
+    result = ask(before="10:08", by="12:28")
+    assert numbers(result) == ["KTX 333"]
+    assert result["summary"].startswith("09:00 뒤 10:08 전에 떠나 12:28 까지 도착하는 기차 1편. 가장 늦게 떠나도 됨")
+
+
+def test_when_nothing_leaves_before_then_the_later_ones_are_shown(times):
+    result = ask(leave="10:20", before="11:30", limit=1)
+    assert result["note"] == "10:20 뒤 11:30 전에 떠나는 기차는 없음. 더 늦게 떠나는 기차를 보임"
+    assert numbers(result) == ["KTX 49"] and result["summary"].startswith("더 늦게 떠나는 기차 3편.")
+    other = ask(leave="09:10", before="09:50", kind="KTX")
+    assert numbers(other) == ["무궁화 1155"]
+    assert other["note"].startswith("KTX 기차는 09:50 전에 떠나는 것이 없어(그 뒤 첫 기차: 10:00 서울 → 12:30 부산 (KTX 3, ")
+
+
+def test_the_trains_just_after_midnight_belong_to_that_morning_too(times):
+    # 월요일 23:00 에 서울을 떠난 KTX 7 이 화요일 00:41 에 동대구를 떠난다.
+    result = ask("동대구", "부산", leave="24:00", before="36:00")
+    assert result["date"] == "2027-01-19(화)" and numbers(result)[0] == "KTX 1"
+    assert [one.partition(" (")[0] for one in result["after_midnight"]] == ["00:41 동대구 → 01:30 부산"]
+    assert "after_midnight" not in ask("동대구", "부산", before="36:00")
 
 
 def test_after_the_last_train_it_shows_the_next_day(times):
@@ -312,6 +349,8 @@ async def test_the_tool_checks_its_arguments_and_reads_the_clock(times):
         {"origin": "서울", "destination": "부산", "kind": "비행기"},
         {"origin": "서울", "destination": "부산", "limit": 50},
         {"origin": "서울", "destination": "부산", "leave_at": "내일"},
+        {"origin": "서울", "destination": "부산", "leave_at": "2027-01-18T12:00", "leave_before": "2027-01-18T12:00"},
+        {"origin": "서울", "destination": "부산", "leave_at": "2027-01-18T12:00", "leave_before": "2027-01-20T12:00"},
     ):
         with pytest.raises(ToolError):
             await tool.handler(wrong)
@@ -379,6 +418,22 @@ def test_both_ways_between_big_cities_have_trains_all_day():
 
 
 # --- 운임표 읽기 ---
+
+
+def test_a_morning_between_big_cities_is_shown_whole_and_a_whole_day_says_where_it_stopped():
+    day = MONDAY + timedelta(days=1)
+    morning = find_trains("서울", "대전", leave=day, before=day.replace(hour=12), now=MONDAY)
+    assert "not_shown" not in morning and len(morning["trains"]) > 40
+    assert all(train["leave"] < "12:00" for train in morning["trains"])
+    # 하루를 다 물으면 어디서 끊겼는지 적어, 그 말대로 이어 부르면 빠지는 기차가 없다.
+    seen, part = set(), {"see_rest": f"{day.isoformat()} "}
+    while "see_rest" in part:
+        begin = datetime.fromisoformat(re.search(r"2027-\S+", part["see_rest"])[0])
+        part = find_trains("서울", "대전", leave=begin, before=day + timedelta(days=1), now=MONDAY)
+        seen |= {(train["train"], train["leave"]) for train in part["trains"]}
+    assert len(seen) == int(re.search(r"기차 (\d+)편", find_trains(
+        "서울", "대전", leave=day, before=day + timedelta(days=1), now=MONDAY
+    )["summary"])[1])
 
 
 def test_the_build_picks_the_fare_sheet_of_the_way_a_train_takes(tmp_path, monkeypatch):

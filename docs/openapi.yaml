@@ -7,7 +7,8 @@ info:
     안 기어오르는 오픈 피클(Open Pickle) 개인 런타임의 Week 1 API 명세입니다.
 
     - 인증: 모든 `/api/v1/*` 요청과 WebSocket 에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
-      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외입니다.
+      (WebSocket 은 `?token=<OPEN_PICKLE_API_TOKEN>` 쿼리도 허용)이 필요합니다. `/health` 는 예외이고,
+      `/api/v1/improvements/{improvement_id}` 는 `OPEN_PICKLE_IMPROVE_TOKEN` 으로만 열립니다.
     - 스트리밍 채팅: `POST /api/v1/chat/messages` 는 접수(202)만 하고, 토큰 델타는
       `WS /ws/chat` 의 `chat.delta` 이벤트로 수신합니다.
     - 승인 게이트: 고위험 작업은 `approval.requested` 이벤트 -> 사용자 터치 ->
@@ -35,6 +36,8 @@ tags:
     description: 암호화 볼트
   - name: memory
     description: 장기 기억 (모든 대화에 반영되는 사용자의 사실과 선호)
+  - name: improvements
+    description: 앱을 고쳐 달라는 요청의 상태를 받는 쪽이 알리기
   - name: browser
     description: 비서가 넘긴 브라우저 화면을 사용자가 직접 만지기
   - name: connectors
@@ -194,11 +197,95 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/files/video:
+    post:
+      tags: [files]
+      operationId: uploadVideoScenes
+      summary: 영상에서 뽑은 장면 올리기
+      description: |
+        영상은 원본을 받지 않습니다. 폰이 고르게 뽑은 장면을 시각과 함께 올리면 파일 하나(`kind` 가 video)로 저장하고,
+        `file_ids` 로 메시지에 붙입니다. 소리는 올리지 않습니다. 장면은 사진처럼 긴 변 1,024px 이하의 JPEG 로 다시
+        저장하므로 촬영 위치가 남지 않습니다. 하루 안에 보내지 않으면 지웁니다.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [duration_ms, scenes_ms, scenes]
+              properties:
+                name:
+                  type: string
+                  description: 폰에 있는 영상의 이름
+                duration_ms:
+                  type: integer
+                  minimum: 1
+                  maximum: 86400000
+                  description: 영상의 길이
+                scenes_ms:
+                  type: array
+                  minItems: 1
+                  maxItems: 24
+                  description: 장면의 시각. 작은 것부터 scenes 와 같은 수만큼 되풀이해 넣습니다
+                  items:
+                    type: integer
+                scenes:
+                  type: array
+                  minItems: 1
+                  maxItems: 24
+                  description: 장면(JPEG, PNG, WebP). 모두 합쳐 20MB 까지
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '201':
+          description: 저장한 영상
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files/{file_id}/scenes/{number}:
+    get:
+      tags: [files]
+      operationId: downloadScene
+      summary: 붙인 영상의 장면 하나 받기
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: number
+          in: path
+          required: true
+          description: "`scenes_ms` 에서의 순서. 0부터 셉니다"
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: 장면
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/files/{file_id}:
     get:
       tags: [files]
       operationId: downloadFile
       summary: 올린 그대로의 파일 받기
+      description: 붙인 영상은 원본이 폰에만 있어 404 입니다. 장면은 `/scenes/{number}` 로 받습니다.
       parameters:
         - name: file_id
           in: path
@@ -1104,8 +1191,8 @@ paths:
       summary: 사용자를 기다리는 브라우저 화면 (앱을 다시 열었을 때)
       description: |
         로그인, 캡차, 2단계 인증, 결제의 마지막 버튼처럼 사용자가 직접 할 일이 있으면 비서가 화면을 넘기고
-        10분까지 기다립니다. 그동안 다른 사이트로 옮겨 가면 `site` 를 고치고 `browser.handover.updated` 를
-        `waiting` 그대로 보냅니다. 상태는 서버 메모리에만 있습니다. 이 경로들의 응답은 모두 `Cache-Control: no-store` 입니다.
+        10분까지 기다립니다. 그동안 다른 사이트로 옮겨 가거나 알릴 것이 바뀌면 `site` 와 `note` 를 고치고
+        `browser.handover.updated` 를 `waiting` 그대로 보냅니다. 상태는 서버 메모리에만 있습니다. 이 경로들의 응답은 모두 `Cache-Control: no-store` 입니다.
       responses:
         '200':
           description: status 가 waiting 인 것만
@@ -1196,6 +1283,42 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/improvements/{improvement_id}:
+    post:
+      tags: [improvements]
+      operationId: updateImprovement
+      summary: 개선 요청이 어떻게 됐는지 알리기
+      description: |
+        웹훅으로 받은 요청의 `id` 로 부릅니다. `shipped` 나 `declined` 로 바뀌면 대화와 기기 알림에 한 번 남습니다.
+        부르지 않아도 서버가 공개 저장소의 이슈와 PR 에서 그 `id` 를 찾아 상태를 읽습니다.
+      security:
+        - improveAuth: []
+      parameters:
+        - name: improvement_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImprovementUpdate'
+      responses:
+        '200':
+          description: 적음
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImprovementState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationError'
 
@@ -1430,6 +1553,10 @@ components:
       type: http
       scheme: bearer
       description: OPEN_PICKLE_API_TOKEN (앱 <-> 개인 런타임 공유 페어링 토큰)
+    improveAuth:
+      type: http
+      scheme: bearer
+      description: OPEN_PICKLE_IMPROVE_TOKEN (개선 요청을 받는 쪽만 쓰고 다른 API 는 열지 못하는 열쇠)
 
   responses:
     Unauthorized:
@@ -1601,8 +1728,8 @@ components:
           type: string
           enum: [image, pdf, text, video]
           description: |
-            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 입니다.
-            올릴 수는 없습니다
+            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 이거나,
+            `scenes_ms` 가 있으면 사용자가 붙인 영상입니다
         created_at:
           type: string
           format: date-time
@@ -1614,6 +1741,14 @@ components:
         height:
           type: [integer, 'null']
           description: 사진의 세로 픽셀 수. 규칙은 width 와 같습니다
+        duration_ms:
+          type: [integer, 'null']
+          description: 붙인 영상의 길이. 다른 파일이면 null 입니다
+        scenes_ms:
+          type: array
+          description: 붙인 영상에서 뽑은 장면의 시각. 다른 파일이면 비어 있습니다
+          items:
+            type: integer
 
     ChatMessageRequest:
       type: object
@@ -1945,6 +2080,10 @@ components:
         item_label:
           type: [string, 'null']
           description: 고칠 볼트 항목의 이름. 없으면 새로 저장한다
+        note:
+          type: string
+          description: 지금 화면에서 막히는 로그인과 다른 길. 없으면 빈 글
+          examples: ["'Google로 계속하기'는 Google이 막습니다. github.com의 아이디와 비밀번호로 로그인해 주세요."]
         status:
           type: string
           enum: [waiting, saved, direct, canceled, expired]
@@ -2004,6 +2143,58 @@ components:
         created_at:
           type: string
           format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        previous:
+          type: array
+          description: 비서가 이 기억을 바꾸기 전에 적혀 있던, 이제 맞지 않는 사실. 오래된 것부터. 사용자가 잊어 달라고 한 것은 남기지 않고, 기억을 지우면 함께 지워진다.
+          items:
+            type: object
+            required: [content, changed_at]
+            properties:
+              content:
+                type: string
+              changed_at:
+                type: string
+                format: date-time
+
+    ImprovementUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [received, fixing, reviewing, merged, shipped, declined, reverted]
+          description: 접수, 고치는 중, 검토 중, 저장소에 들어감, 서버에 올림, 하지 않음, 되돌림
+        note:
+          type: [string, 'null']
+          maxLength: 200
+          description: 지금 상태에 붙이는 한 줄. 주소는 넣지 못한다
+        issue_url:
+          type: [string, 'null']
+          maxLength: 200
+          description: OPEN_PICKLE_IMPROVE_REPOSITORY 의 이슈 주소. 보내지 않으면 그대로 둔다
+        pr_url:
+          type: [string, 'null']
+          maxLength: 200
+          description: OPEN_PICKLE_IMPROVE_REPOSITORY 의 PR 주소. 보내지 않으면 그대로 둔다
+
+    ImprovementState:
+      type: object
+      required: [id, status, note, updated_at]
+      properties:
+        id:
+          type: string
+          examples: [req_0123456789abcdef]
+        status:
+          type: string
+        note:
+          type: string
+        issue_url:
+          type: [string, 'null']
+        pr_url:
+          type: [string, 'null']
         updated_at:
           type: string
           format: date-time
@@ -2294,6 +2485,10 @@ components:
           description: 화면 그림의 CSS 픽셀 너비
         height:
           type: integer
+        note:
+          type: string
+          description: 지금 화면에서 막히는 길과 다른 길. 없으면 빈 글
+          examples: ["'Google로 계속하기'는 Google이 막습니다. github.com의 아이디와 비밀번호로 로그인해 주세요."]
         created_at:
           type: string
           format: date-time
@@ -2527,6 +2722,12 @@ components:
           type: string
           description: 상태 줄에 보일 글. 웹페이지는 사이트 이름만 적고 전체 주소는 넣지 않는다
           examples: ["웹페이지 읽기 · search.naver.com"]
+        seq:
+          type: integer
+          minimum: 1
+          description: >-
+            채팅의 답에서 몇 번째 이벤트인지. ChatDeltaData 의 `seq` 와 같다. 다시 연결한 앱에는 도는 툴을 같은 번호로
+            다시 알리므로, 마지막에 들은 번호면 새로 시작한 일이 아니다
 
     SessionReadyData:
       type: object
@@ -2586,7 +2787,15 @@ components:
         replace:
           type: boolean
           default: false
-          description: 참이면 지금까지 받은 글을 버리고 `delta` 로 바꾼다. 다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있어 고쳐 쓴 때다
+          description: >-
+            참이면 지금까지 받은 글을 버리고 `delta` 로 바꾼다. 다 쓴 답에 하지 않은 일이나 보지 못한 주소가 있어 고쳐 썼거나,
+            답을 쓰는 중에 연결해 여기까지의 글을 한 번에 받는 때다
+        seq:
+          type: integer
+          minimum: 1
+          description: >-
+            채팅의 답에서 몇 번째 이벤트인지. `chat.delta` 와 `tool.started` 를 함께 센다. 서버가 연결마다 이미 보낸 것을 거르고
+            빠진 조각을 채우는 데 쓴다. 맡긴 일과 예약 실행의 조각에는 없다
 
     ChatCompletedData:
       type: object

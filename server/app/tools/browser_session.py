@@ -56,6 +56,8 @@ MAX_STEPS = 12
 MAX_ELEMENTS = 80
 # 새로 생긴 것이 많아도 맨 위 페이지에 원래 있던 칸과 버튼에 남겨 두는 자리. 코레일의 역 목록은 버튼이 53개다.
 MAX_KEPT = 20
+# 아직 눌리지 않는 칸과 버튼을 링크 대신 남기는 수. '예약하기' 는 거의 화면의 끝에 있어 뒤에서부터 고른다.
+MAX_WAITING = 10
 MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
@@ -115,9 +117,15 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
 )
+# '결제하기 취소·환불 불가' 의 취소는 하려는 일이 아니라 결제의 조건이다.
+CANCEL = (
+    r"(?:cancel|취소(?!(?:[\s·/,가는은]|및|환불|반품|교환|변경)*"
+    r"(?:불가|가능|못|되지|안\s?[되돼된됨됩]|(?:할|하실)\s?수)))"
+)
 # 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다.
 NOT_PAYING = re.compile(
-    rf"(?:{PAYING.pattern})\S{{0,3}}\s*(?:취소|cancel|{READ_ONLY_LINK.pattern})"
+    rf"(?:{PAYING.pattern})(?:[가-힣]{{0,3}}\s*{CANCEL}"
+    rf"|\S{{0,3}}\s*(?:{READ_ONLY_LINK.pattern}))"
     rf"|cancel\w*\s+(?:(?:my|the|this|your)\s+)?(?:{PAYING.pattern})",
     re.IGNORECASE,
 )
@@ -568,11 +576,12 @@ def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
     return _host(frame.url), info["kind"], info["id"], info["name"]
 
 
-def _in_order(elements: list[Element], waits: Callable[[Element], bool]) -> list[Element]:
+def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[Element]:
     """늦게 생긴 것을 칸과 버튼부터 앞에 두고 나머지는 페이지에 적힌 차례로 둔다.
 
     원래 있던 칸과 버튼, 앞에서 눌러 생긴 칸과 버튼이 나중에 생긴 링크에 밀려나지 않게 한다. 달력은 앞뒤 달을 옆에 숨겨
-    두기도 하므로, 지금 누를 수 없어 보이는 것(waits)은 저마다의 자리 안에서 뒤에 둔다.
+    두기도 하므로, 지금 누를 수 없어 보이는 것(waits)은 저마다의 자리 안에서 뒤에 둔다. 그 가운데 눌리지 않는다고 적힌
+    칸과 버튼(1)은 몇 개만 링크 대신 남긴다. 다 적어야 켜지는 '가입하기' 가 빠지면 없는 줄 안다. 숨겨 둔 것(2)은 그러지 않는다.
     """
     top = elements[0].frame if elements else None
     elements = sorted(elements, key=waits)
@@ -581,7 +590,10 @@ def _in_order(elements: list[Element], waits: Callable[[Element], bool]) -> list
     late = late[: MAX_ELEMENTS - len(kept)]
     placed = {*late, *kept}
     rest = [e for e in elements if e not in placed]
-    shown = {*kept, *rest[: MAX_ELEMENTS - len(placed)]}
+    room = MAX_ELEMENTS - len(placed)
+    first = [e for e in rest[:room] if e.kind != "link"]
+    first += [e for e in rest if e.kind != "link" and waits(e) == 1][-MAX_WAITING:]
+    shown = {*kept, *list(dict.fromkeys([*first, *rest]))[:room]}
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 
 
@@ -631,6 +643,12 @@ class BrowserSessions:
         for key in list(self._sessions):
             await self._drop(key)
         await asyncio.gather(*self._closing, return_exceptions=True)
+
+    def hide_typed(self, text: str) -> str:
+        """열어 둔 화면을 넘겨받아 사용자가 적은 글을 가린다."""
+        for session in self._sessions.values():
+            text = session.hide(text)
+        return text
 
     async def close_conversation(self, key: str) -> None:
         """다시 이어 쓰지 않을 대화의 페이지를 닫는다."""
@@ -979,6 +997,10 @@ class BrowserSessions:
             if not page.is_closed():
                 await page.unroute("**/*")
 
+    def hide(self, session: Session, text: str) -> str:
+        """사용자가 입력한 글과 볼트 값을 가린다. 자를 글은 자르기 전에 가려야 조각이 남지 않는다."""
+        return self._vault.redact(session.hide(text))
+
     async def look(self, arguments: dict[str, Any]) -> str:
         find = arguments.get("find") or ""
         if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
@@ -1075,8 +1097,8 @@ class BrowserSessions:
         def found(element: Element) -> bool:
             return fits(f"{element.kind} {element.name}") or any(map(fits, visible[element]["options"]))
 
-        def waits(element: Element) -> bool:
-            return visible[element]["off"] or visible[element]["aside"]
+        def waits(element: Element) -> int:
+            return 2 if visible[element]["aside"] else int(visible[element]["off"])
 
         order = sorted(_in_order(list(visible), waits), key=lambda element: not found(element))
         lines: list[str] = []
@@ -1162,7 +1184,7 @@ class BrowserSessions:
         if is_private(session, element.key, element.alone, info):
             return " (채워져 있음, 값은 숨김)"
         # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
-        value = " ".join(self._vault.redact(session.hide(info["value"])).split())
+        value = " ".join(self.hide(session, info["value"]).split())
         return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---

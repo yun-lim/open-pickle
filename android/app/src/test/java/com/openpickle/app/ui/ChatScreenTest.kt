@@ -1,10 +1,17 @@
 package com.openpickle.app.ui
 
+import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.DialogInterface
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -63,12 +70,18 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 
 private const val PREPARING = "답을 준비하고 있습니다"
 private const val FRAME = 16L
 private const val PAGE = 50
+private const val VIDEO_FILE =
+    """{"id":"v1","name":"산책.mp4","mime":"video/mp4","size":900,"kind":"video","duration_ms":42000,"scenes_ms":[0,14000,28000]}"""
 
 /**
  * 채팅 화면을 가짜 서버에 붙여, 이벤트와 응답이 어떤 순서로 오거나 빠져도 화면이 맞는지 본다.
@@ -202,6 +215,68 @@ class ChatScreenTest {
         })
         try { work() } finally { tracing = false }
         return drawn
+    }
+
+    /** "사진·영상 고르기" 를 눌러 연 화면. */
+    private fun askForVideo(): Intent {
+        press("파일 첨부")
+        frames(20)
+        ShadowDialog.getLatestDialog().window!!.decorView.compose()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .first { "사진·영상 고르기" in it.words() }.config[SemanticsActions.OnClick].action!!()
+        return shadowOf(activity.get()).nextStartedActivityForResult.intent
+    }
+
+    private fun pickVideo(uri: Uri) {
+        val asked = askForVideo()
+        shadowOf(activity.get()).receiveResult(asked, Activity.RESULT_OK, Intent().setData(uri))
+    }
+
+    @Test
+    fun `사진을 고를 때 영상도 고를 수 있다`() {
+        open()
+        val asked = askForVideo()
+        assertEquals("종류를 정하지 않으면 사진과 영상을 모두 보인다", MediaStore.ACTION_PICK_IMAGES to null, asked.action to asked.type)
+    }
+
+    @Test
+    @Config(shadows = [HeldRetriever::class])
+    fun `영상을 올리는 동안 몇 번째 장면인지 보이고, 빼면 남은 장면을 뽑지도 보내지도 않는다`() {
+        val uri = Uri.parse("content://picked/video/7")
+        Robolectric.setupContentProvider(SentVideoTest.Gallery::class.java, "picked")
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(activity.get(), uri), MediaMetadataRetriever.METADATA_KEY_DURATION, "42000")
+        HeldRetriever.hold(scene = 3)
+        open()
+        pickVideo(uri)
+        waitFor("셋째 장면") { "올리는 중, 장면 3/24" in shown() }
+        press("산책.mp4 빼기")
+        waitFor("빠짐") { shown().none { "산책.mp4" in it } }
+        HeldRetriever.release()
+
+        pickVideo(uri)
+        waitFor("다시 고른 것은 보냄") { "POST /files/video" in server.log }
+        frames(40)
+        assertEquals(1, server.log.count { it == "POST /files/video" })
+        assertEquals("뺀 영상은 뽑던 장면까지만 뽑는다", 3 + 24, HeldRetriever.taken.get())
+    }
+
+    @Test
+    fun `이 휴대폰에 원본이 없는 영상을 누르면 보낸 장면을 보이고, 답 알림을 누르면 닫는다`() {
+        server.ask("t0", "여기 어디야?", "completed", VIDEO_FILE)
+        open()
+        server.answer("t0", "부산입니다")
+        waitFor("영상과 답") { "영상 · 0:42" in shown() && "부산입니다" in shown() }
+        press("영상 · 0:42")
+        waitFor("보낸 장면") { "0:00 · 장면 1/3" in shown() }
+        openTask = "t0"
+        waitFor("닫힘") { "0:00 · 장면 1/3" !in shown() && openTask == null }
+    }
+
+    @Test
+    fun `모아 보기에서 붙인 영상은 첫 장면을 받는다`() {
+        server.video = """{"message_id":"v","sent_at":"2026-12-28T05:00:00Z","file":$VIDEO_FILE}"""
+        open()
+        openFind()
+        waitFor("첫 장면을 받음") { "GET /files/v1/scenes/0" in server.log }
     }
 
     @Test
@@ -1151,6 +1226,209 @@ class ChatScreenTest {
         assertTrue(shown().toString(), shown().any { "승인 목록 확인 실패" in it })
     }
 
+    /** 연결 상태 줄이 사라지면 목록 전체가 올라가므로, 목록 안의 자리로 견준다. */
+    private fun placeOf(label: String): List<Float> {
+        val list = nodes().single { SemanticsProperties.VerticalScrollAxisRange in it.config }.boundsInRoot.top
+        return tops(label).map { it - list }
+    }
+
+    /**
+     * 글 예순 개와 기다리는 카드가 있는 채팅을 켠다. 글과 승인 목록이 거의 함께 와, 다 올 때까지 화면을 그리지 못한다.
+     * [first] 가 먼저 오고, 비어 있으면 둘을 한꺼번에 보낸다.
+     */
+    private fun openWaiting(first: String?) {
+        server.fill(60) { "지난 글 $it" to "g${it / 2}" }
+        server.ask("메일")
+        if (first != "메일 하기") server.holdApprovals()
+        if (first != "지난 글 11") server.holdRecent()
+        open(wait = false)
+        fun undrawn(what: String, condition: () -> Boolean) {
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (!condition()) {
+                assertTrue("$what: ${shown()} ${server.log}", System.nanoTime() < until)
+                frames(1, draw = false)
+            }
+        }
+        undrawn("둘 다 물음") { "GET /approvals" in server.log && "GET /conversations/c/messages" in server.log }
+        if (first != null) undrawn("먼저 온 것") { first in shown() }
+        server.releaseApprovals()
+        server.releaseRecent()
+        undrawn("연결") { "실시간 연결됨" in shown() }
+        frames(60)
+    }
+
+    @Test
+    fun `껐다 켤 때 승인 카드가 글보다 바로 먼저 와도 카드가 보인다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켤 때 옛 글을 스치지 않고 바로 카드를 보인다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+        assertFalse("맨 위가 한 번이라도 보였으면 앞의 글을 더 불러온다", server.olderAsked)
+    }
+
+    @Test
+    fun `껐다 켤 때 글이 승인 카드보다 바로 먼저 와도 카드가 보인다`() {
+        openWaiting(first = "지난 글 11")
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켤 때 글과 승인 카드가 한꺼번에 와도 카드가 보인다`() {
+        openWaiting(first = null)
+        assertCard("메일")
+    }
+
+    @Test
+    fun `껐다 켠 뒤 손으로 옮긴 자리는 글이 더 와도 그대로 둔다`() {
+        openWaiting(first = "메일 하기")
+        assertCard("메일")
+        drag(1200f)
+        val held = placeOf("지난 글 50")
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty() && "승인" !in shown())
+        server.answer("t9", "새로 온 답")
+        frames(60)
+        assertEquals(held, placeOf("지난 글 50"))
+    }
+
+    @Test
+    fun `답을 본 뒤 연결이 끊긴 사이 손으로 옮긴 자리는 다시 연결돼도 그대로 둔다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        // 다시 연결돼도 글을 읽지 못한 채로 두어, 손으로 옮긴 다음에 맞추게 한다.
+        server.holdRecent()
+        server.disconnect()
+        // 앱은 승인 목록을 다 읽은 뒤에야 끊긴 것을 안다.
+        frames(10)
+        server.releaseApprovals()
+        waitFor("끊김") { shown().any { it.startsWith("연결 끊김") } }
+        drag(400f)
+        val held = placeOf("글 7")
+        assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
+        server.releaseRecent()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertEquals(held, placeOf("글 7"))
+    }
+
+    @Test
+    fun `답을 보고 바로 말을 보냈으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        send("고마워")
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답을 보고 보내지 못한 말을 다시 보냈으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.answer("t9", found)
+        server.refuseTasks(1, "/chat/messages")
+        nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.SetText) }.action!!(AnnotatedString("고마워"))
+        frames(3)
+        press("전송")
+        waitFor("보내지 못함") { "재시도" in shown() }
+        server.ask("메일")
+        server.holdApprovals()
+        server.loseEvents()
+        server.disconnect()
+        waitFor("다시 연결") { server.log.count { it == "GET /approvals" } == 2 }
+        openTask = "t9"
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        press("재시도")
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답을 본 뒤 승인 알림을 누르면 늦게 온 그 카드로 가고 답으로 되돌아가지 않는다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.ask("메일")
+        server.ask("일정")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(20)
+        openTask = null
+        tapped = "apr-일정"
+        frames(20)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        waitFor("알림 처리") { tapped == null }
+        frames(60)
+        assertCard("일정")
+    }
+
+    @Test
+    fun `승인 카드가 없으면 목록이 늦게 와도 긴 답의 첫 줄에 머문다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(60)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답으로 간 뒤에 승인 목록을 읽지 못한 것을 알아도 긴 답의 첫 줄에 머문다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", found)
+        server.refuseTasks(100, "/approvals")
+        server.holdApprovals()
+        openTask = "t9"
+        open(wait = false)
+        waitFor("먼저 답으로 감") { answerInView() }
+        frames(60)
+        server.releaseApprovals()
+        waitFor("읽지 못함") { shown().any { "승인 목록 확인 실패" in it } }
+        assertAnswer()
+    }
+
+    @Test
+    fun `답 알림으로 간 짧은 답이 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", "짧은 답")
+        openTask = "t9"
+        open()
+        waitFor("알림 처리") { openTask == null }
+        frames(60)
+        repeat(40) {
+            server.answer("n$it", "새 소식 $it")
+            waitFor("새 소식 $it 이 보인다") { tops("새 소식 $it").isNotEmpty() }
+        }
+    }
+
     @Test
     fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
         server.handOver()
@@ -1163,13 +1441,150 @@ class ChatScreenTest {
         frames(20)
         assertTrue(shown().toString(), "대화로 돌아가기" in shown())
     }
+
+    private fun sentences(numbers: IntRange) = numbers.joinToString(" ") { "${it}번째 문장입니다." }
+
+    private fun answers() = shown().filter { "번째 문장입니다." in it }.map { it.trim() }
+
+    /** 셋째 문장까지 보일 때 [reopen] 을 한다. 그사이 서버는 두 문장을 더 쓰고, 다시 이은 뒤 끝까지 쓴다. */
+    private fun assertNothingMissing(reopen: (meanwhile: () -> Unit) -> Unit) {
+        server.fill(4) { "지난 글 $it" to "g${it / 2}" }
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..3))
+        waitFor("셋째 문장") { answers() == listOf(sentences(1..3)) }
+        reopen { server.write("t9", " " + sentences(4..5)) }
+        waitFor("다시 연결") { "실시간 연결됨" in shown() }
+        server.write("t9", " " + sentences(6..6))
+        waitFor("여섯째 문장") { answers().any { "6번째" in it } }
+        assertEquals("쓰는 중", listOf(sentences(1..6)), answers())
+        assertTrue(shown().toString(), "답 멈추기" in shown())
+        server.answer("t9", sentences(1..14))
+        waitFor("다 씀") { answers().any { "14번째" in it } }
+        frames(40)
+        assertEquals("다 쓴 뒤", listOf(sentences(1..14)), answers())
+    }
+
+    @Test
+    fun `답을 쓰는 중에 앱을 껐다 켜도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        server.disconnect()
+        activity.get().setContent {}
+        frames(10, draw = false)
+        meanwhile()
+        open()
+    }
+
+    @Test
+    fun `답을 쓰는 중에 어두운 화면으로 바꿔도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        val light = activity.get()
+        val dark = Configuration(light.resources.configuration).apply {
+            uiMode = uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or Configuration.UI_MODE_NIGHT_YES
+        }
+        server.disconnect()
+        activity.configurationChange(dark).visible()
+        assertTrue("화면을 다시 만든다", activity.get() !== light)
+        assertTrue("어두운 화면이다", activity.get().resources.configuration.isNightModeActive)
+        frames(10, draw = false)
+        meanwhile()
+        open()
+    }
+
+    @Test
+    fun `답을 쓰는 중에 홈에 갔다 와도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        away { whileAway(meanwhile) }
+        assertEquals("연결은 그대로다", 1, server.connections)
+    }
+
+    @Test
+    fun `답을 쓰는 중에 연결이 끊겼다 이어져도 첫 문장부터 보인다`() = assertNothingMissing { meanwhile ->
+        server.disconnect()
+        meanwhile()
+        waitFor("둘째 연결") { server.connections == 2 }
+    }
+
+    @Test
+    fun `툴이 도는 동안 연결이 여러 번 끊겨도 지금 하는 일이 한 일로 늘지 않는다`() {
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..1))
+        server.step("t9", "웹 검색")
+        server.step("t9", "지도 보기")
+        waitFor("도는 툴") { "지금 지도 보기" in shown() }
+        repeat(3) { cut ->
+            server.disconnect()
+            waitFor("다시 연결 ${cut + 1}") { server.connections == cut + 2 }
+            frames(40)
+            waitFor("이어서 보임 ${cut + 1}") { "실시간 연결됨" in shown() && "지금 지도 보기" in shown() }
+        }
+        press("지금 지도 보기")
+        waitFor("펼침") { "웹 검색" in shown() }
+        assertEquals("펼친 한 일", listOf("웹 검색"), shown().filter { it == "웹 검색" || it == "지도 보기" })
+        server.step("t9", "지도 보기")
+        waitFor("같은 툴을 또 시작함") { shown().count { it == "지도 보기" } == 1 }
+        assertEquals(listOf(sentences(1..1)), answers())
+    }
+
+    @Test
+    fun `끊긴 사이 다 쓴 답을 쓰다 만 글로 덮지 않는다`() {
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..3))
+        waitFor("셋째 문장") { answers() == listOf(sentences(1..3)) }
+        server.disconnect()
+        server.answer("t9", sentences(1..14))
+        waitFor("다시 연결") { server.connections == 2 && "실시간 연결됨" in shown() }
+        frames(40)
+        assertEquals(listOf(sentences(1..14)), answers())
+    }
+
+    @Test
+    fun `막히는 로그인은 카드와 넘겨받은 화면에 보이고 막힌 뒤에는 다른 길로 바뀐다`() {
+        server.handOver("구글 로그인은 막힙니다")
+        open()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        assertEquals(1, shown().count { it == "구글 로그인은 막힙니다" })
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { "대화로 돌아가기" in shown() }
+        assertEquals("카드와 화면", 2, shown().count { it == "구글 로그인은 막힙니다" })
+        server.changeNote("비밀번호로 로그인하세요")
+        waitFor("다른 길") { shown().count { it == "비밀번호로 로그인하세요" } == 2 }
+        assertTrue(shown().toString(), "구글 로그인은 막힙니다" !in shown() && "대화로 돌아가기" in shown())
+    }
+}
+
+/** 장면을 뽑는 데 오래 걸리는 영상. [hold] 로 정한 장면에서 [release] 할 때까지 멈춘다. */
+@Implements(MediaMetadataRetriever::class)
+class HeldRetriever : ShadowMediaMetadataRetriever() {
+    private var scene = 0
+
+    @Implementation
+    override fun getScaledFrameAtTime(time: Long, option: Int, width: Int, height: Int): Bitmap {
+        taken.incrementAndGet()
+        scene += 1
+        if (scene >= held) gate.await(20, TimeUnit.SECONDS)
+        return Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888)
+    }
+
+    companion object {
+        val taken = AtomicInteger()
+        @Volatile private var held = 0
+        @Volatile private var gate = CountDownLatch(1)
+
+        fun hold(scene: Int) {
+            taken.set(0)
+            held = scene
+            gate = CountDownLatch(1)
+        }
+
+        fun release() = gate.countDown()
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
 private class ChatServer {
-    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now()) {
+    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now(), val files: String = "") {
         @Volatile var answeredBy: String? = null
-        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
+        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","attachments":[$files],"answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
     }
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
@@ -1184,6 +1599,9 @@ private class ChatServer {
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
     private val written = ConcurrentHashMap<String, String>()
+    /** 채팅의 답마다 앱에 보낸 조각과 툴 시작의 수, 지금 도는 툴을 시작할 때 보낸 것. */
+    private val pieces = ConcurrentHashMap<String, Int>()
+    private val doing = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
@@ -1246,13 +1664,15 @@ private class ChatServer {
 
     /** 주고받은 PDF 하나. 비어 있으면 없다. */
     @Volatile var file = ""
+    /** 주고받은 영상 하나. 비어 있으면 없다. */
+    @Volatile var video = ""
     /** 거짓이면 찾기와 파일 목록이 없던 서버다. */
     @Volatile var canFind = true
 
 
     /** 앱을 열기 전에 보낸 질문. */
-    fun ask(task: String, text: String, state: String) {
-        saved += Saved("q-$task", "user", text, task)
+    fun ask(task: String, text: String, state: String, files: String = "") {
+        saved += Saved("q-$task", "user", text, task, files = files)
         status[task] = state
     }
 
@@ -1269,11 +1689,14 @@ private class ChatServer {
         run(id)
     }
 
-    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 한다. */
+    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 하고 차례 번호가 없다. */
+    @Synchronized
     fun step(task: String, text: String) {
         jobs.computeIfPresent(task) { _, (title, steps) -> title to steps + text }
-        val conversation = if (task in jobs) "work" else "c"
-        emit("tool.started", """{"conversation_id":"$conversation","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        if (task in jobs) return emit("tool.started", """{"conversation_id":"work","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        val started = """{"conversation_id":"c","task_id":"$task","tool_name":"tool","text":"$text","seq":${pieces.merge(task, 1, Int::plus)}}"""
+        doing[task] = started
+        emit("tool.started", started)
     }
 
     private fun cancel(task: String): String {
@@ -1298,9 +1721,25 @@ private class ChatServer {
 
     fun fail(task: String) = update(task, "failed")
 
+    @Synchronized
     fun write(task: String, delta: String) {
         written.merge(task, delta, String::plus)
+        pieces.merge(task, 1, Int::plus)
+        doing -= task
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
+    }
+
+    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글과 지금 도는 툴을 한 번 보낸다. */
+    @Synchronized
+    private fun greet(call: Socket) {
+        live = call
+        silent = false
+        connections++
+        emit("session.ready", "{}")
+        written.filterKeys { !ended(it) }.forEach { (task, text) ->
+            emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$text","replace":true}""")
+            doing[task]?.let { emit("tool.started", it) }
+        }
     }
 
     fun answer(task: String, text: String) {
@@ -1322,9 +1761,14 @@ private class ChatServer {
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
     }
 
-    fun handOver() {
-        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}"""
+    fun handOver(note: String = "") {
+        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"note":"$note","expires_at":"2099-01-01T00:00:00Z"}"""
         emit("browser.handover.requested", """{"handover":$handovers}""")
+    }
+
+    fun changeNote(note: String) {
+        handovers = handovers.replace(Regex(""""note":"[^"]*""""), """"note":"$note"""")
+        emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
     fun askLogin() {
@@ -1363,7 +1807,9 @@ private class ChatServer {
         return """{"id":"$task","kind":"${if (job == null) "chat" else "background"}","status":"${status[task]}","conversation_id":"c","title":"${job?.first}","steps":[$steps],"created_at":"${jobAt[task] ?: opened}"}"""
     }
 
-    private fun unfinished() = jobs.keys.filter { status[it] !in setOf("completed", "canceled", "failed") }.joinToString(",", transform = ::taskJson)
+    private fun ended(task: String) = status[task] in setOf("completed", "canceled", "failed")
+
+    private fun unfinished() = jobs.keys.filterNot(::ended).joinToString(",", transform = ::taskJson)
 
     @Synchronized
     private fun emit(type: String, data: String) {
@@ -1393,14 +1839,19 @@ private class ChatServer {
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
         val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {
-            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> null
+            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> {
+                if (path == "/approvals") cards?.await(30, TimeUnit.SECONDS)
+                null
+            }
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(
                 target.substringAfter('?').split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") },
             )
             path.endsWith("/messages/search") -> search(body)
-            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else ""}]}"""
+            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
+            "/scenes/" in path -> null
+            path == "/files/video" -> VIDEO_FILE
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/vault/logins" -> """{"items":[$logins]}"""
             path == "/approvals" -> {
@@ -1479,10 +1930,7 @@ private class ChatServer {
             write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${Base64.getEncoder().encodeToString(proof)}\r\n\r\n".toByteArray())
             flush()
         }
-        live = call
-        silent = false
-        connections++
-        emit("session.ready", "{}")
+        greet(call)
         while (call.getInputStream().read() >= 0) Unit
     }
 }

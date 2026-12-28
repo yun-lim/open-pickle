@@ -43,7 +43,7 @@ from .approvals import (
     target_of,
     without_receipt,
 )
-from .files import FILES_HEADER, with_images
+from .files import FILES_HEADER, unseen_scenes, with_images
 from .quick import QUICK_TOOLS
 from .router import (
     Capability,
@@ -103,6 +103,7 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+IMPROVE = "improve_request"
 CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
@@ -623,6 +624,8 @@ async def run_agent(
             photo_is_file=photo_is_file(),
             photo_goes_elsewhere=photo_goes_elsewhere(asked),
             no_file=asks_file and not made_file(),
+            only_requested=changed == {IMPROVE},
+            partly_seen=any(unseen_scenes.get({}).values()),
         )
 
     async def emit(part: str) -> None:
@@ -787,8 +790,9 @@ async def run_agent(
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
                         # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
-                        if review.links:
-                            await replace_answer(Doubts(links=review.links).settle("".join(text)))
+                        kept = Doubts(links=review.links, watched=review.watched)
+                        if kept:
+                            await replace_answer(kept.settle("".join(text)))
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)
@@ -887,6 +891,7 @@ async def run_agent(
                     }
                 )
                 images: list[bytes] = []
+                failed: dict[tuple[str, str, str], set[str]] = {}
                 for nth, call in enumerate(calls):
                     # 한 단계에서 느린 페이지를 여럿 열다가 답할 시간까지 쓰지 않게 한다.
                     late = nth and time_used(clock) >= WRAP_UP_AT
@@ -897,8 +902,15 @@ async def run_agent(
                         file.give(SEARCH_OVER)
                         continue
                     began = time.monotonic()
-                    if call.name in blocked:
-                        outcome = ToolOutcome(call.name, False, blocked[call.name])
+                    # 한 단계에서 같은 까닭으로 거듭 실패하면 나머지는 부르지 않는다. 툴은 막지 않아 다음 단계에서 고쳐 부를 수 있다.
+                    stuck = [
+                        why
+                        for (name, why, _), tried in failed.items()
+                        if name == call.name and len(tried) >= limits.max_same_failures
+                    ]
+                    if call.name in blocked or stuck:
+                        why = blocked.get(call.name) or stuck[0]
+                        outcome = ToolOutcome(call.name, False, why)
                     else:
                         outcome = await _run_tool(
                             registry,
@@ -958,7 +970,11 @@ async def run_agent(
                         screen = result
                     if not (outcome.ok or outcome.denied or outcome.skipped):
                         failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
-                        failures[failure] += 1
+                        # 한꺼번에 부른 길찾기 셋이 같은 출발지를 못 찾은 것은, 까닭을 보고 고칠 기회가 없었으므로 한 번으로 센다.
+                        # 승인받고 실패한 것은 하나씩 센다. 카드를 거듭 누르게 하지 않는다.
+                        tried = failed.setdefault(failure, set())
+                        failures[failure] += bool(outcome.approval_id) or not tried or call.arguments in tried
+                        tried.add(call.arguments)
                         if failures[failure] >= limits.max_same_failures:
                             blocked[call.name] = outcome.content
                             result["content"] = BLOCKED.format(

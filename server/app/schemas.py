@@ -35,6 +35,10 @@ class ApprovalStatus(str, Enum):
     EXPIRED = "expired"
 
 
+# 개선 요청의 id 앞에 붙는다.
+IMPROVEMENT_PREFIX = "req"
+
+
 class APIModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -104,6 +108,11 @@ class FileInfo(APIModel):
     created_at: datetime
     width: int | None = Field(default=None, description="사진을 바로 세웠을 때의 픽셀 크기")
     height: int | None = None
+    duration_ms: int | None = Field(default=None, description="붙인 영상의 길이")
+    scenes_ms: list[int] = Field(
+        default_factory=list,
+        description="붙인 영상에서 폰이 뽑은 장면의 시각. 장면은 GET /api/v1/files/{id}/scenes/{순서} 로 받는다",
+    )
 
 
 # --- 채팅 ---
@@ -163,6 +172,12 @@ class ChatMessage(APIModel):
     def answer_task_id(self) -> str | None:
         """이 말에 답한 태스크."""
         return self.answered_by_task_id or self.task_id
+
+
+    @property
+    def is_improvement_news(self) -> bool:
+        """개선 요청이 어떻게 됐는지 서버가 남긴 글인지. 태스크 id 자리에 요청의 id 가 있다."""
+        return (self.task_id or "").startswith(f"{IMPROVEMENT_PREFIX}_")
 
 
 class ChatMessageList(APIModel):
@@ -578,6 +593,8 @@ class LoginRequest(APIModel):
     action: str | None = None
     # 고칠 볼트 항목의 이름. 없으면 새로 저장한다.
     item_label: str | None = None
+    # 지금 화면에서 막히는 로그인과 다른 길. 없으면 빈 글이다.
+    note: str = ""
     status: Literal["waiting", "saved", "direct", "canceled", "expired"]
     # 저장하면서 action 까지 하라고 했는지
     log_in: bool = False
@@ -653,6 +670,8 @@ class BrowserHandover(APIModel):
     # 화면 그림의 크기 (CSS 픽셀)
     width: int
     height: int
+    # 지금 화면에서 막히는 길과 다른 길. 없으면 빈 글이다.
+    note: str = ""
     created_at: datetime
     expires_at: datetime
 
@@ -730,15 +749,59 @@ class MemoryWrite(APIModel):
         return value
 
 
+class OldFact(APIModel):
+    """사용자의 말로 바뀌어 이제 맞지 않는 사실. 비서가 잘못 바꿨을 때 볼 수 있게 남긴다."""
+
+    content: str
+    changed_at: datetime
+
+
 class Memory(APIModel):
     id: str
     content: str
     created_at: datetime
     updated_at: datetime
+    # 비서가 이 기억을 바꾸기 전에 적혀 있던 것. 오래된 것부터. 기억을 지우면 함께 지워진다.
+    previous: list[OldFact] = Field(default_factory=list)
 
 
 class MemoryList(APIModel):
     items: list[Memory]
+
+
+# --- 개선 요청 ---
+
+
+class ImprovementUpdate(APIModel):
+    """받는 쪽이 알리는 상태. 보내지 않은 이슈와 PR 주소는 그대로 둔다."""
+
+    status: Literal[
+        "received", "fixing", "reviewing", "merged", "shipped", "declined", "reverted"
+    ]
+    # 지금 상태에 붙이는 한 줄. 대화에 그대로 보이므로 주소를 넣지 못한다.
+    note: str | None = Field(default=None, max_length=200)
+    issue_url: str | None = Field(default=None, max_length=200)
+    pr_url: str | None = Field(default=None, max_length=200)
+
+    @field_validator("note")
+    @classmethod
+    def _plain_line(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not all(char.isprintable() or char.isspace() for char in value):
+            raise ValueError("note 에는 보이지 않는 글자를 넣을 수 없습니다")
+        if re.search(r"://|www\.|\]\(", value, re.IGNORECASE):
+            raise ValueError("note 에는 주소를 넣을 수 없습니다. issue_url 과 pr_url 에 넣으세요")
+        return " ".join(value.split())
+
+
+class ImprovementState(APIModel):
+    id: str
+    status: str
+    note: str
+    issue_url: str | None = None
+    pr_url: str | None = None
+    updated_at: datetime
 
 
 # --- 기기 / 알림 동기화 ---
