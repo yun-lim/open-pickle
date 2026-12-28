@@ -592,20 +592,6 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
-class VaultUse(APIModel):
-    """볼트 항목을 사이트에 넣은 기록 하나. 값은 없다."""
-
-    item_id: str
-    label: str | None = Field(description="항목의 이름. 지운 항목이면 null")
-    host: str = Field(description="값을 넣은 칸이 있던 페이지나 프레임의 호스트")
-    fields: list[str] = Field(description="넣은 필드의 이름")
-    used_at: datetime = Field(description="마지막 칸에 넣은 때")
-
-
-class VaultUseList(APIModel):
-    items: list[VaultUse] = Field(description="최근 것부터")
-
-
 VaultValue = Annotated[SecretStr, Field(min_length=1, max_length=8000)]
 
 

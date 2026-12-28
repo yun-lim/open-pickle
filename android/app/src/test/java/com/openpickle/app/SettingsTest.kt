@@ -212,10 +212,20 @@ class SettingsTest {
     @Test
     fun `맡긴 일의 목록이 없는 서버면 설정에 그 줄이 없다`() {
         server.jobs = null
+        assertNoRow("맡긴 일")
+    }
+
+    @Test
+    fun `규칙이 없던 때의 서버면 설정에 그 줄이 없다`() {
+        server.hasRules = false
+        assertNoRow("규칙")
+    }
+
+    private fun assertNoRow(name: String) {
         open()
         press("설정")
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-        while ("맡긴 일" in shown()) {
+        while (name in shown()) {
             assertTrue("${shown()} ${server.log}", System.nanoTime() < until)
             frames(5)
             Thread.sleep(5)
@@ -393,6 +403,7 @@ private class RecordServer {
 
     /** 맡긴 일 하나. 비어 있으면 없고, null 이면 목록이 없던 때의 서버다. */
     @Volatile var jobs: String? = ""
+    @Volatile var hasRules = true
     val result = "맡기신 일을 마쳤습니다: 청소기 비교"
     @Volatile var held: CountDownLatch? = null
 
@@ -415,6 +426,7 @@ private class RecordServer {
             method == "DELETE" -> deleteStatus
             "/ws/" in path -> 503
             path.endsWith("/jobs") && jobs == null -> 404
+            path.endsWith("/rules") && !hasRules -> 404
             else -> 200
         }
         val body = when {
