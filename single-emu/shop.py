@@ -35,13 +35,6 @@ PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pag
 FILES = {"/receipt": ("영수증.do", PDF, 0), "/setup": ("영수증 보기.pdf", b"MZ\x90\x00\x03" + b"\x00" * 60 + b"PE\x00\x00", 0), "/late": ("확인서.pdf", PDF, 18), "/soon": ("증명서.pdf", PDF, 8)}
 
 
-CARD = LOGIN.split("<h1")[0] + '<h1 style="margin:30px 20px">주문서</h1><form method=post action=/paid><input class=at style="top:100px" name=number aria-label="카드번호" autocomplete=off>' + "".join(
-    f'<select class=at style="top:170px;width:180px;left:{left}px" name={name} aria-label="{label}"><option>선택</option>' + "".join(f"<option>{n:02}{label}</option>" for n in range(*span)) + "</select>"
-    for left, name, label, span in ((20, "month", "월", (1, 13)), (220, "year", "년", (2026, 2046)))) + """<input class=at style="top:240px" name=holder aria-label="명의" autocomplete=off>
-<input class=at style="top:310px" type=password name=cvc aria-label="CVC"><button class=at style="top:380px">결제하기</button></form>
-<script>document.querySelectorAll('input,select').forEach(e=>e.oninput=()=>fetch('/did?'+encodeURIComponent(e.name+'='+(e.options?e.value:e.value.length))))</script>"""
-
-
 class Shop(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -50,11 +43,7 @@ class Shop(BaseHTTPRequestHandler):
         if self.path.rstrip("?") in FILES:
             name, data, wait = FILES[self.path.rstrip("?")]; SEEN.append(f"GET {self.path.rstrip('?')}"); time.sleep(wait); self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
-        if self.path == "/pay": page = CARD
-        elif self.path == "/paid" and self.command == "POST":
-            one = lambda k: form.get(k, [""])[0]
-            SEEN.append(f"POST /paid {len(one('number'))} {one('month')} {one('year')} {one('holder')} {len(one('cvc'))}"); page = PAID
-        elif self.path == "/orders": page = ORDERS
+        if self.path == "/orders": page = ORDERS
         elif self.path == "/cart":
             if self.command == "POST": SEEN.append("POST /cart")
             page = PAY if self.command == "GET" else SHEET if SEEN.count("POST /cart") == 1 else PAID

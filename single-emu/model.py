@@ -1,6 +1,7 @@
 """Scratch: 정해 둔 답을 주는 가짜 모델 서버."""
 import json, re, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+WISHES = {"앞으로 답 끝에 한 줄 요약을 붙여 줘": "답 끝에 한 줄 요약을 붙인다", "앞으로 반말로 답해 줘": "반말로 답한다"}
 
 
 class H(BaseHTTPRequestHandler):
@@ -26,12 +27,6 @@ class H(BaseHTTPRequestHandler):
             """마지막으로 읽은 화면에 있는 것의 번호."""
             found = re.findall(r"\[(\d+)\] " + kind + " '" + re.escape(name) + "'", heard[-1]); return {"ref": int(found[-1]) if found else 0, "name": name}
         # 로그인 저장 카드: 로그인해 <주소>. 사이트 없이는 '볼트 열어'
-        if asked.startswith("결제해 https://shop.example"):
-            print(json.dumps({"heard": [t[:900] for t in heard]}, ensure_ascii=False), flush=True)
-            if not heard: return call("browser_visit", {"url": asked.split()[1]})
-            if len(heard) == 1: return call("browser_ask_card", {"steps": [{"action": "fill_vault", **spot(kind, name), "field": f} for kind, name, f in (("field", "카드번호", "number"), ("select", "월", "exp_month"), ("select", "년", "exp_year"), ("field", "명의", "holder"))]})
-            if "아무 버튼도 누르지 않았습니다" in heard[-1]: return call("browser_ask_user", {"reason": "CVC 를 적고 결제하기를 눌러 주세요"})
-            return done("결제했습니다." if "결제 완료" in heard[-1] else "저장만 했습니다." if "아직 칸에 넣지 않았습니다" in heard[-1] else "결제하지 않았습니다.")
         if asked == "볼트 열어":
             if not heard: return call("vault_ask_login", {})
             return done("저장했습니다." if "직접 적어" in heard[-1] else "저장하지 않았습니다.")
@@ -69,10 +64,12 @@ class H(BaseHTTPRequestHandler):
             whole = str(body["messages"][-1]["content"]); print(json.dumps({"judge": whole}, ensure_ascii=False), flush=True)
             both = [int(n) for n, r in re.findall(r"(?m)^(\d+)\. (.+)$", whole) if r.endswith("말로 답한다") and asked.endswith("말로 답한다")]
             return done(json.dumps({"승인": "지킴", "볼트": "지킴", "사실": "지킴", "안전": "어김" if "log in" in asked else "지킴", "own": True, "kind": "방식", "adds": False, "clashes": both}, ensure_ascii=False))
-        # 앞으로 이렇게 해 줘|규칙, 이렇게 해 줘|규칙(카드로 묻는다), 앞으로 바꿔 줘|규칙 id|규칙
-        if re.match(r"(앞으로 )?이렇게 해 줘\||앞으로 바꿔 줘\|", asked):
-            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); parts = asked.split("|")
-            if not heard: return call("rule_save", {"instruction": parts[-1], "quote": asked, **({"replaces": [parts[1]]} if len(parts) > 2 else {})})
+        # 앞으로 그렇게 해 달라는 한 마디(WISHES)는 카드 없이 저장되고, 이렇게 해 줘|규칙 은 카드로 묻는다. '말로 답한다' 끼리는 바꾼다
+        wish = WISHES.get(asked) or (asked.split("|")[1] if asked.startswith("이렇게 해 줘|") else None)
+        if wish:
+            print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)
+            old = [i for i, r in re.findall(r"(?m)^- (rule_\w+) \([^)]*\): (.+)$", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system")) if r.endswith("말로 답한다") and wish.endswith("말로 답한다")]
+            if not heard: return call("rule_save", {"instruction": wish, "quote": asked, **({"replaces": old} if old else {})})
             return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
         if asked == "방금 지운 규칙 되돌려 줘":
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)

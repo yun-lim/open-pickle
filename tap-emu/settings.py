@@ -62,7 +62,8 @@ def first():
 
 
 def export():
-    seeded(); go("대화"); want = api("GET", "/conversations/conv_main/export"); sh("rm", "-rf", "/sdcard/Download/*.json")
+    # 글로 내보내는 것은 single-emu 의 exporting 이 본다. 여기서는 JSON 을 고른다.
+    seeded(); go("대화"); "JSON" in seen() and tap("^JSON$"); want = api("GET", "/conversations/conv_main/export"); sh("rm", "-rf", "/sdcard/Download/*.json")
     tap("^파일로 저장$"); n = find("^SAVE$", 20, True); shot("export-1-picker"); picked = seen(nodes(True)); log(f"[{API}] 저장할 곳을 고르는 화면에 파일 이름이 있다", n is not None and any("오픈피클-대화-" in x for x in picked), picked[:20])
     if n is not None: click(n)
     ok = find("파일로 저장했습니다", 15) is not None; shot("export-2-saved"); got = files(); data = adb("exec-out", "cat", *[f"/sdcard/Download/{x}" for x in got[:1]]) if got else b""
