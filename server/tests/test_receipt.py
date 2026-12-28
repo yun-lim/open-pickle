@@ -145,7 +145,7 @@ def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, to
     def lines(**more):
         failed = add("회의", False, arguments='{"title": "회의", "day": "월"}', **more)
         done = add("회의", True, approval_id="a", arguments=json.dumps(again, ensure_ascii=False))
-        assert "못함" in receipt([done, failed], tools)
+        assert "⚠️ 할 일 추가: 일부는" in receipt([done, failed], tools)
         return receipt([failed, done], tools)
 
     assert ("일부는 하지 못함" in lines()) == told
