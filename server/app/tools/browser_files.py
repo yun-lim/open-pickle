@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import schemas as s
-from ..files import MAX_FILE_BYTES, FileRejected, clean_name, label, read_download
+from ..files import MAX_FILE_BYTES, FileRejected, clean_name, hide_pieces, label, read_download
 from ..store import Store, new_id
 from .registry import made_files
 
@@ -236,7 +236,7 @@ class PageFiles:
         except FileRejected as exc:
             return f"{name}: 붙이지 않았습니다. {exc}"
         # 사용자가 넘겨받아 적은 글은 파일을 읽을 때도 모델에 보이지 않게 한다. 파일은 받은 그대로 둔다.
-        file = replace(file, pages=[hide(page) for page in file.pages])
+        file = replace(file, pages=hide_pieces(file.pages, hide))
         await store.add_file(file)
         made.append(file.info)
         return f"{file.name}: 받아서 이번 답에 붙였습니다 ({file.id}, {label(file)})"

@@ -217,6 +217,17 @@ def split_text(text: str) -> list[str]:
     return [*pages, text]
 
 
+def hide_pieces(pieces: Iterable[str], hide: Callable[[str], str]) -> list[str]:
+    """이어진 글을 나눈 조각들을 가린다. 조각마다 가리면 나눈 자리에 걸친 값이 앞뒤로 나뉘어 모두 남는다."""
+    pieces = list(pieces)
+    for n in range(1, len(pieces)):
+        before, after = pieces[n - 1 : n + 1]
+        whole = hide(before + after)
+        if whole != hide(before) + hide(after):
+            pieces[n - 1 : n + 1] = whole[: len(before)], whole[len(before) :]
+    return [hide(piece) for piece in pieces]
+
+
 async def _talk(process: asyncio.subprocess.Process, data: bytes) -> tuple[bytes, bytes]:
     """communicate 와 같지만, 워커가 아무리 많이 보내도 WORKER_OUTPUT_MAX_BYTES 까지만 받는다."""
     assert process.stdin and process.stdout and process.stderr
@@ -478,7 +489,7 @@ def new_files_block(
         if file.scenes_ms:
             lines.append(_scenes_note(file, look[file.id], shown))
         shown += len(look[file.id])
-        text, more = read_pages(file, 1, left)
+        text, more = read_pages(replace(file, pages=hide_pieces(file.pages, redact)), 1, left)
         left -= len(text)
         if text:
             lines.append(text)
