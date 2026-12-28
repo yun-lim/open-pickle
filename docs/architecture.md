@@ -295,11 +295,11 @@ embedding              (Week 3) 로컬 임베딩      → stub
 | --- | --- | --- |
 | `session.ready` | WS 클라이언트 | `connection_id`, `server_time` |
 | `chat.accepted` | WS 브로드캐스트 (REST·WS 접수마다 1회, WS 중복 전송은 그 연결에만) | `conversation_id`, `task_id`, `message_id`, `reply_to_message_id` |
-| `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta`, `replace` (참이면 이어 붙이지 않고 지금까지의 글을 `delta` 로 바꾼다), `seq` (채팅의 답에서 몇 번째 조각인지. 1부터) |
+| `chat.delta` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `delta`, `replace` (참이면 이어 붙이지 않고 지금까지의 글을 `delta` 로 바꾼다), `seq` (채팅의 답에서 몇 번째 이벤트인지. `tool.started` 와 함께 1부터 센다) |
 | `chat.completed` | WS 브로드캐스트 | `conversation_id`, `task_id`, `message_id`, `text`, `attachments` (비서가 만든 파일) |
 | `chat.merged` | WS 브로드캐스트. 하던 답이 이 말을 받은 뒤 (§3.4.6). 이 말의 답은 따로 오지 않는다 | `conversation_id`, `task_id`, `message_id`, `answered_by_task_id` |
 | `task.updated` | WS 브로드캐스트 | `task` |
-| `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글) |
+| `tool.started` | WS 브로드캐스트. 툴을 실제로 실행하기 직전 (승인이 필요하면 승인된 뒤) | `conversation_id`, `task_id`, `tool_name`, `text` (상태 줄에 보일 글), `seq` (`chat.delta` 와 같다) |
 | `approval.requested` / `approval.resolved` | WS 브로드캐스트 (+outbox) | `approval` |
 | `notification.created` | WS 브로드캐스트 | `notification` (outbox 항목) |
 | `conversation.deleted` | WS 브로드캐스트 (대화 삭제) | `conversation_id`, `messages`, `files` (지운 건수) |
@@ -309,7 +309,7 @@ embedding              (Week 3) 로컬 임베딩      → stub
 - **구현(2026-12-26)**: `OPEN_PICKLE_EVENT_BUS=redis` 를 고르면 `RedisStreamsEventBus` 가 이벤트를 `XADD`(MAXLEN 제한)로 스트림에 넣고, 버스 인스턴스마다 리더 하나가 `XREAD BLOCK` 으로 읽어 자기 구독자 큐에 순서대로 fan-out 한다. 인스턴스별로 마지막 id 를 기억하므로 여러 프로세스·워커의 구독자가 같은 이벤트를 모두 받고, 연결이 끊기면 다시 붙어 놓친 이벤트를 따라잡는다. 기본값은 `memory` 이며, `/health` 의 redis 항목은 버스 ping 결과를 반영한다(실패 시 `degraded`, 내부 주소 대신 예외 클래스 이름만 노출). `publish` 는 알림이라 Redis 오류·시간 초과(기본 1초)를 기록만 하고 정상 반환해 승인·채팅 흐름을 멈추지 않으며, 해석할 수 없는 스트림 항목도 읽기 위치를 옮겨 같은 항목을 다시 읽지 않는다.
 - **Day 2**: 동일 인터페이스(`subscribe/publish/unsubscribe`)로 **Redis Streams**(`XADD`/`XREADGROUP`) 구현으로 교체 → 런타임을 여러 프로세스로 늘려도 이벤트가 유지되고, 내구성이 생긴다.
 - **WebSocket `/ws/chat`**: 인증된 연결마다 버스 구독자 하나를 만들고, 수신한 버스 이벤트를 그대로 JSON 프레임으로 전달한다.
-- **쓰는 중에 다시 연결** (`app/relay.py`): 연결하면 `session.ready` 뒤에, 쓰는 중인 채팅의 답마다 여기까지의 글을 `replace` 가 참인 `chat.delta` 로 한 번 보낸다. 글은 서버의 메모리에 있는 것(`turns.Answer.written`)이다. 연결마다 어디까지 보냈는지 `seq` 로 알고, 그 글에 이미 든 조각은 거른다. 느린 연결이라 버스가 버린 조각이 있으면 여기까지를 다시 보낸다. 앱은 `replace` 만 알면 되므로 옛 앱도 그대로 된다. 저장하기 시작한 답은 보내지 않는다. 저장한 글과 `chat.completed` 가 대신한다.
+- **쓰는 중에 다시 연결** (`app/relay.py`): 연결하면 `session.ready` 뒤에, 쓰는 중인 채팅의 답마다 여기까지의 글을 `replace` 가 참인 `chat.delta` 로 한 번 보낸다. 글은 서버의 메모리에 있는 것(`turns.Answer.written`)이다. 그때 도는 툴이 있으면 시작할 때 보낸 `tool.started` 를 그 뒤에 다시 보낸다. 앱은 글을 받으면 하는 일을 감추기 때문이다. 글이 아직 없으면 보내지 않는다. 하는 일은 앱이 연결할 때 묻는 태스크의 `steps` 에 있다. 연결마다 어디까지 보냈는지 `seq` 로 알고, 그 글에 이미 든 조각은 거른다. 느린 연결이라 버스가 버린 조각이 있으면 여기까지를 다시 보낸다. 앱은 `replace` 만 알면 되므로 옛 앱도 그대로 된다. 저장하기 시작한 답은 보내지 않는다. 저장한 글과 `chat.completed` 가 대신한다.
 
 ### 3.6 메모리
 
