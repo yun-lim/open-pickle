@@ -128,6 +128,7 @@ internal data class ConnectionStatus(val label: String, val tone: ConnectionTone
 internal fun ChatTopBar(
     connected: Boolean,
     onOpenSettings: () -> Unit,
+    onFind: () -> Unit,
 ) {
     val success = LocalOpenPickleColors.current.success
     Row(
@@ -155,6 +156,7 @@ internal fun ChatTopBar(
                 )
             }
         }
+        IconAction(R.drawable.ic_search, "지난 글 찾기", onFind)
         IconAction(R.drawable.ic_sliders, "서버 연결 설정", onOpenSettings)
     }
 }
@@ -206,12 +208,14 @@ internal fun BubbleRow(
     quote: Quote? = null,
     onOpenQuote: (String) -> Unit = {},
     onReply: (() -> Unit)? = null,
+    onStop: (() -> Unit)? = null,
+    found: Boolean = false,
     onNotice: (String?) -> Unit = {},
 ) = ReplyMenu(onReply) {
     when {
-        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, onNotice)
+        bubble.fromUser -> UserBubbleRow(bubble, files, onView, quote, onOpenQuote, onReply, found, onNotice)
         // 인용은 바로 위의 다른 답이 아니라 아래의 답에 붙어 보여야 한다.
-        else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp)) {
+        else -> Column(Modifier.fillMaxWidth().padding(top = if (quote == null) 8.dp else 14.dp).foundMark(found)) {
             quote?.let { QuoteLine(it, onOpenQuote, Modifier.padding(start = 1.dp)) }
             if (bubble.isError) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
@@ -226,6 +230,7 @@ internal fun BubbleRow(
                 link, still, clock, onToggleSteps,
                 // 답이 인용으로 시작하면 질문 인용의 옆줄과 이어져 하나로 보인다.
                 Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
+                onStop,
             ) {
                 Column {
                     val reply = steadyReply(onReply)
@@ -252,10 +257,11 @@ private fun UserBubbleRow(
     quote: Quote?,
     onOpenQuote: (String) -> Unit,
     onReply: (() -> Unit)?,
+    found: Boolean,
     onNotice: (String?) -> Unit,
 ) {
     val extras = LocalOpenPickleColors.current
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 18.dp).foundMark(found)) {
         Column(
             modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.84f),
             horizontalAlignment = Alignment.End,

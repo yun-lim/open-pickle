@@ -2,7 +2,7 @@
 
 실제 외부 네트워크 없이 httpx.MockTransport 로 OpenStreetMap Nominatim·Overpass·OSRM 응답을
 흉내 낸다. 정상 파싱, 주변 검색('지역 + 업종'), 한국어 지명 모호성·북한 오탐 제외, OSM에 없는
-장소의 0건+지도 링크 안내, 실패·타임아웃·응답 크기 초과, 대중교통 미지원 안내, 볼트 비밀값 보호,
+장소의 0건+지도 링크 안내, 실패·타임아웃·응답 크기 초과, 대중교통을 셈하지 못할 때의 안내, 볼트 비밀값 보호,
 레지스트리·런타임 등록을 검증한다.
 """
 from __future__ import annotations
@@ -307,6 +307,16 @@ ANTWERP_CENTRAL = {
         "country_code": "be",
     },
     "extratags": {},
+}
+
+# 걸어갈 만한 거리에 전철역도 기차역도 없는 곳.
+DODONG_PORT = {
+    **SEVERANCE,
+    "osm_id": 1,
+    "lat": "37.4811000",
+    "lon": "130.9087000",
+    "name": "도동항",
+    "display_name": "도동항, 울릉읍, 울릉군, 경상북도, 대한민국",
 }
 
 DEFAULT_NOMINATIM: dict[str, list[dict]] = {
@@ -1055,10 +1065,6 @@ async def test_directions_walk_and_bike_use_matching_profiles(mode, profile, kak
             "추정: 11:00 출발 + 이동 32분 = 11:32 예상 도착, 11:20 보다 12분 늦음. "
             "제때 가려면 12분 이른 10:48 에는 출발",
         ),
-        (
-            {"leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20", "mode": "transit"},
-            "이동 시간을 몰라 제때 도착하는지 계산하지 못함. 어림한 시간도 적지 않는다",
-        ),
         ({}, None),
     ],
 )
@@ -1066,6 +1072,57 @@ async def test_directions_counts_the_arrival_for_the_model(times, expected):
     _, tool = build_places_tools(client=make_places())
     result = await tool.handler({"origin": "파주 운정", "destination": "신촌 세브란스병원", **times})
     assert json.loads(result).get("arrival") == expected
+
+
+async def test_directions_transit_without_a_route_does_not_guess_the_arrival():
+    fake = FakeMaps({**DEFAULT_NOMINATIM, "도동항": [DODONG_PORT]})
+    _, tool = build_places_tools(client=make_places(fake))
+    result = await tool.handler({
+        "origin": "도동항", "destination": "신촌 세브란스병원", "mode": "transit",
+        "leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20",
+    })
+    expected = "이동 시간을 몰라 제때 도착하는지 계산하지 못함. 어림한 시간도 적지 않는다"
+    assert json.loads(result)["arrival"] == expected
+
+
+async def test_directions_transit_counts_from_the_timetable_and_keeps_the_map_links():
+    fake = FakeMaps()
+    _, tool = build_places_tools(client=make_places(fake))
+    result = json.loads(await tool.handler({
+        "origin": "파주 운정", "destination": "신촌 세브란스병원", "mode": "transit",
+        "leave_at": "2027-01-18T11:00", "arrive_by": "2027-01-18T11:20",
+    }))
+    assert result["supported"] is True and 40 <= result["duration_minutes"] <= 90
+    assert "늦음" in result["arrival"] and "제때 가려면" in result["arrival"]
+    assert "운정역 경의중앙선" in result["routes"][0]["steps"][0]
+    assert result["last_departure"] and "경의중앙선 20" in result["timetable_dates"]
+    assert "GTX-A(운정중앙~서울)" in result["not_counted"]
+    assert "공공데이터포털" in result["source"] and "버스는 넣지 않았고" in result["disclaimer"]
+    assert "/-/transit" in result["map_links"]["naver_directions"]
+    assert fake.osrm_paths == []
+
+
+async def test_directions_gives_both_the_car_and_the_trains_when_the_mode_is_not_said():
+    fake = FakeMaps()
+    _, tool = build_places_tools(client=make_places(fake))
+    asked = {
+        "origin": "파주 운정", "destination": "신촌 세브란스병원", "leave_at": "2027-01-18T11:00",
+    }
+    result = json.loads(await tool.handler(asked))
+    assert result["mode"] == "drive" and result["duration_minutes"] == 31.7
+    transit = result["transit"]
+    assert transit["supported"] is True and "대중교통" in transit["summary"] and transit["arrival"]
+    assert transit["steps"] and "/-/transit" in transit["naver_directions"]
+    assert "공공데이터포털" in transit["source"] and "버스" in transit["notice"]
+    assert "transit" not in json.loads(await tool.handler({**asked, "mode": "drive"}))
+
+
+async def test_directions_says_why_there_is_no_transit_beside_the_car():
+    fake = FakeMaps({**DEFAULT_NOMINATIM, "도동항": [DODONG_PORT]})
+    _, tool = build_places_tools(client=make_places(fake))
+    result = json.loads(await tool.handler({"origin": "도동항", "destination": "신촌 세브란스병원"}))
+    assert result["duration_minutes"] == 31.7
+    assert result["transit"]["supported"] is False and "1.5km" in result["transit"]["reason"]
 
 
 @pytest.mark.parametrize("value", ["2027-01-18", "11:00", "오전 11시", 11])
@@ -1078,8 +1135,8 @@ async def test_directions_asks_again_for_a_time_it_cannot_read(value):
 
 
 async def test_directions_transit_reports_unsupported_without_fake_estimates():
-    fake = FakeMaps()
-    payload = await make_places(fake).directions("서울역", "부산역", "transit")
+    fake = FakeMaps({**DEFAULT_NOMINATIM, "도동항": [DODONG_PORT]})
+    payload = await make_places(fake).directions("도동항", "부산역", "transit")
 
     assert payload["mode"] == "transit" and payload["mode_label"] == "대중교통"
     assert payload["supported"] is False
