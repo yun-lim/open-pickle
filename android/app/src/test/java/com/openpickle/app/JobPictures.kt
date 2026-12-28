@@ -50,16 +50,17 @@ class JobPictures {
     private lateinit var activity: ActivityController<MainActivity>
     private val now = Instant.now()
 
-    private fun job(id: String, title: String, status: String, ago: Long, line: String? = null, asks: Boolean = false, message: Boolean = true, steps: List<String> = emptyList()): String {
+    private fun job(id: String, title: String, status: String, ago: Long, line: String? = null, asks: Boolean = false, undone: Boolean = false, message: Boolean = true, steps: List<String> = emptyList()): String {
         fun q(s: String?) = s?.let { "\"$it\"" }
         val at = now.minusSeconds(ago)
-        return """{"id":"$id","title":"$title","status":"$status","asks":$asks,"line":${q(line)},"steps":[${steps.joinToString { "\"$it\"" }}],"message_id":${q("r-$id".takeIf { message })},"created_at":"$at","updated_at":"$at"}"""
+        return """{"id":"$id","title":"$title","status":"$status","asks":$asks,"undone":$undone,"line":${q(line)},"steps":[${steps.joinToString { "\"$it\"" }}],"message_id":${q("r-$id".takeIf { message })},"created_at":"$at","updated_at":"$at"}"""
     }
 
     private val jobs = listOf(
         job("j1", "무선 청소기 비교", "running", 134, message = false, steps = listOf("웹 검색", "웹페이지 읽기", "웹 검색")),
         job("j2", "김대리에게 견적서 보내기", "waiting_approval", 400, message = false),
         job("a", "강릉 숙소 찾기", "completed", 70_000, "**세인트존스 호텔**이 2박 31만 원으로 가장 쌉니다."),
+        job("u", "거래처 세 곳에 메일 보내기", "completed", 75_000, "⚠️ 메일 보내기: 일부는 승인하지 않아 하지 않음", undone = true),
         job("b", "부모님 선물 고르기", "completed", 80_000, "예산은 얼마까지인가요?", asks = true),
         job("c", "이번 달 카드값 표로 정리", "failed", 86_000, "카드사 페이지가 열리지 않아 금액을 읽지 못했습니다."),
         job("d", "회의록 요약", "canceled", 170_000),

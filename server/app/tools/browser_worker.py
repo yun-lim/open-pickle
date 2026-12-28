@@ -313,6 +313,9 @@ _SKIPPED_RESOURCE_TYPES = frozenset({"Image", "Media", "Font"})
 # WebRTC 는 프록시를 거치지 않고 UDP 로 직접 연결할 수 있어 막는다.
 CHROMIUM_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
 
+# 연 주소가 페이지가 아니라 파일일 때 Playwright 가 내는 오류의 글
+FILE_STARTED = "Download is starting"
+
 PLAYWRIGHT_MISSING_MESSAGE = (
     "브라우저 엔진(Playwright)이 설치되어 있지 않습니다. 서버에서 "
     "`pip install -e \".[browser]\"` 와 `playwright install chromium` 을 실행해 주세요."
@@ -557,6 +560,7 @@ class WebPageReader:
         server_url: str | None = None,
         proxy_url: str | None = None,
         connect: Callable[[str, int], Awaitable[Streams]] = _open,
+        redact: Callable[[str], str] = str,
     ) -> None:
         self.allowed_domains = tuple(
             domain.strip().lower() for domain in allowed_domains if domain and domain.strip()
@@ -573,6 +577,7 @@ class WebPageReader:
         self._server_url = server_url
         self._proxy_url = proxy_url
         self._connect = connect
+        self._redact = redact
         self._proxy: EgressProxy | None = None
         self._proxy_address = ""
 
@@ -591,7 +596,8 @@ class WebPageReader:
             raise BrowserLoadError(
                 f"페이지를 여는 데 {timeout_seconds:g}초가 넘어 중단했습니다. 잠시 뒤 다시 시도해 주세요"
             ) from None
-        body = (fetched.body or "").strip()
+        # 자른 뒤에는 그 자리에 걸친 볼트 값의 앞부분을 알아볼 수 없다.
+        body = self._redact(fetched.body or "").strip()
         truncated = len(body) > self.max_text_chars
         if truncated:
             body = body[: self.max_text_chars]
@@ -717,10 +723,10 @@ class WebPageReader:
         finally:
             await context.close()
 
-    async def new_context(self, storage_state: Any = None) -> Any:
+    async def new_context(self, storage_state: Any = None, *, downloads: bool = False) -> Any:
         """쿠키를 공유하지 않는 새 브라우저 컨텍스트. 모든 통신은 검사 프록시를 지난다.
 
-        storage_state 는 닫은 컨텍스트에서 받아 둔 쿠키와 저장소다.
+        storage_state 는 닫은 컨텍스트에서 받아 둔 쿠키와 저장소다. downloads 면 파일을 받는다. 크기는 부른 쪽이 센다.
         """
         browser = await self._ensure_browser()
         return await browser.new_context(
@@ -730,7 +736,7 @@ class WebPageReader:
             # 기본값은 루프백 주소를 프록시 없이 연결하므로 그 예외를 끈다.
             proxy={"server": self._proxy_address, "bypass": "<-loopback>"},
             service_workers="block",
-            accept_downloads=False,
+            accept_downloads=downloads,
             storage_state=storage_state,
         )
 
@@ -833,9 +839,14 @@ class WebPageReader:
                     f"페이지 응답이 {timeout_seconds:g}초 안에 오지 않아 중단했습니다. "
                     "잠시 뒤 다시 시도해 주세요"
                 ) from None
-            except PlaywrightError:
+            except PlaywrightError as exc:
                 if blocked:
                     raise BrowserPolicyError(blocked[0]) from None
+                if FILE_STARTED in str(exc):
+                    raise BrowserLoadError(
+                        "이 주소는 웹페이지가 아니라 파일입니다. browser_visit 으로 열면 파일을 받아 답에 붙이고, "
+                        "read_file 로 읽을 수 있습니다"
+                    ) from None
                 raise BrowserLoadError(
                     "페이지에 연결하지 못했습니다. 주소가 올바른지 확인해 주세요"
                 ) from None

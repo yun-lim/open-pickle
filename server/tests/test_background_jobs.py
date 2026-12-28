@@ -11,9 +11,9 @@ import httpx
 import pytest
 
 from app.agent import ANSWER_CUT, FILE_MADE
-from app.answer_check import UNSEEN
+from app.answer_check import NOT_SEARCHED, NOTHING_DONE, NOTHING_RECEIVED, UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
-from app.main import _recover_tasks
+from app.main import NO_ANSWER, _recover_tasks
 from app.postgres_store import PostgresStore
 from app.router import ToolSpec, build_default_router
 from app.schemas import ApprovalStatus, RiskLevel
@@ -1174,6 +1174,74 @@ def test_the_list_tells_a_question_a_failure_and_a_stop_apart(assistant):
     assert texts[stopped["message_id"]].startswith("맡기신 일을 멈췄습니다: 청소기 비교")
     assert texts[failed["message_id"]].startswith("맡기신 일을 끝내지 못했습니다: 청소기 비교")
     assert failed["line"] and failed["line"] in texts[failed["message_id"]]
+
+
+@pytest.mark.parametrize(("error", "left"), [
+    (None, "승인하지 않아 하지 않음"), (ToolError, "하지 못함"), (ToolUnsure, "됐는지 확인하지 못함"),
+])
+def test_the_list_does_not_call_a_job_done_when_the_record_says_otherwise(assistant, error, left):
+    """모델은 다 했다고 적었어도, 실행 기록에 못 한 일이 있으면 그 줄을 보인다."""
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")],
+        [tool_reply("mail"), tool_reply("cart"), text_reply("메일을 보내고 장바구니에 담았습니다.")],
+    )
+
+    async def fail(arguments):
+        raise error("응답이 없습니다")
+
+    add_tool(client, "mail", risk=RiskLevel.HIGH, changes=True)
+    add_tool(
+        client, "cart", fail if error else None, RiskLevel.LOW if error else RiskLevel.HIGH, changes=True
+    )
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    if error is None:
+        while not (asked := client.get("/api/v1/approvals?status=pending").json()["items"]):
+            time.sleep(0.02)
+        decide(client, asked[0]["id"], "reject")
+    wait_until_idle(client)
+    (done,) = listed(client)
+    assert (done["status"], done["undone"], done["line"]) == ("completed", True, f"⚠️ cart: {left}")
+
+
+@pytest.mark.parametrize("before", ["", "A 가 가장 가볍습니다."])
+def test_the_list_does_not_call_a_job_done_when_nothing_was_answered(assistant, before):
+    """툴을 부르기 전에 쓴 글이 있으면 버리지 않고 결과에 남긴다."""
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [say_then_use(before, "look"), text_reply(""), text_reply("")]
+    )
+    add_tool(client, "look")
+    conversation_id = ask(client)
+    wait_until_idle(client)
+    (job,) = listed(client)
+    assert (job["status"], job["undone"], job["line"]) == ("failed", False, NO_ANSWER)
+    told = ["맡기신 일을 끝내지 못했습니다: 청소기 비교", NO_ANSWER, before]
+    assert messages(client, conversation_id)[-1] == "\n\n".join(filter(None, told))
+    assert last_notice(client)["title"] == "맡긴 일을 끝내지 못했어요"
+
+
+@pytest.mark.parametrize(("body", "undone", "line"), [
+    (f"{NOTHING_DONE} 아래를 보세요.\n\n보냈습니다.", True, f"{NOTHING_DONE} 아래를 보세요."),
+    (f"{NOTHING_RECEIVED} 아래를 보세요.\n\n붙였습니다.", True, f"{NOTHING_RECEIVED} 아래를 보세요."),
+    (f"기록에 없습니다.\n\n{NOT_SEARCHED}", True, NOT_SEARCHED),
+    (f"A 가 가볍고\n\n{ANSWER_CUT}", True, ANSWER_CUT),
+    (f"표입니다.\n\n{FILE_MADE}\n\n[실행 기록]\n✅ 메일: 승인 후 실행됨", True, FILE_MADE),
+    ("보냈습니다.\n\n[실행 기록]\n✅ 메일: 승인 후 실행됨", False, "보냈습니다."),
+    ("[실행 기록]\n✅ 메일: 승인 후 실행됨", False, "✅ 메일: 승인 후 실행됨"),
+    ("⚠️ 비가 옵니다.", False, "⚠️ 비가 옵니다."),
+])
+def test_the_list_believes_the_server_over_the_answer(client, body, undone, line):
+    store = client.app.state.runtime.store
+
+    async def fill():
+        main = await store.ensure_conversation(MAIN_CONVERSATION_ID)
+        task = await store.create_task(kind="background", conversation_id=main, title="일")
+        await store.update_task(task.id, status="completed", result=f"맡기신 일을 마쳤습니다: 일\n\n{body}")
+
+    client.portal.call(fill)
+    (job,) = listed(client)
+    assert (job["undone"], job["line"]) == (undone, line)
 
 
 def test_the_list_keeps_what_is_not_finished_and_leaves_out_the_rest(client):

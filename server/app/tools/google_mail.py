@@ -12,7 +12,7 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -59,6 +59,10 @@ UNSURE = (
 )
 ANSWERED_MEANWHILE = (
     "승인을 기다리는 사이 이 메일에 새 메일이 이어져 보내지 않았습니다. gmail_read 로 읽어 보고, 아직 필요하면 그에 맞춰 다시 쓰세요"
+)
+MAIL_SINCE = (
+    "그 뒤로 이 메일에 새 메일이 이어져 있어 다시 보낼지 묻지 않았습니다. 앞의 답장이 실제로 갔거나 새 답장이 왔을 수 "
+    "있으니 확인해 보고, 아직 필요하면 말해 주세요"
 )
 # 승인 카드의 주소 뒤에 붙인다. 모델이 지어낸 주소일 수 있다.
 STRANGER = " (주고받은 적 없는 주소)"
@@ -241,9 +245,10 @@ async def has_mailed(google: Connector, address: str) -> bool:
 
 
 class GoogleMail:
-    def __init__(self, google: Connector, store: Store) -> None:
+    def __init__(self, google: Connector, store: Store, redact: Callable[[str], str]) -> None:
         self._google = google
         self._store = store
+        self._redact = redact
         # 승인 카드에 적을, 주고받은 적이 없는 주소
         self._strangers: set[str] = set()
 
@@ -299,6 +304,8 @@ class GoogleMail:
             body = _body(payload)
             if len(messages) > 1:
                 body = _new_words(body) or body
+            # 자른 뒤에는 그 자리에 걸친 볼트 값의 앞부분을 알아볼 수 없다.
+            body = self._redact(body)
             room = min(left, MESSAGE_MAX_CHARS)
             if room <= 0:
                 break
@@ -341,7 +348,7 @@ class GoogleMail:
             file.images.clear()
         await self._store.add_file(file)
         made.append(file.info)
-        text, more = read_pages(file, 1, READ_MAX_CHARS)
+        text, more = read_pages(file, 1, READ_MAX_CHARS, self._redact)
         lines = [f"{file.name} (이번 답에 {file.id} 로 붙였습니다)", text]
         if only_for_user:
             lines.append(f"({ONLY_FOR_USER} 볼 수 없다)")
@@ -385,9 +392,11 @@ class GoogleMail:
         message["raw"] = base64.urlsafe_b64encode(mail.as_bytes()).decode()
         return {"message": message}
 
-    async def check(self, arguments: dict[str, Any]) -> None:
+    async def check(self, arguments: dict[str, Any], *, sends: bool = False) -> None:
         await self._google.require(GMAIL_COMPOSE)
-        await self._compose(arguments)
+        body = await self._compose(arguments)
+        if sends:
+            await self._still_last(body["message"].get("threadId"), MAIL_SINCE)
         me = ((await self._google.status()).account or "").lower()
         for name in ("to", "cc"):
             for _, address in recipients(arguments, name):
@@ -447,8 +456,11 @@ class GoogleMail:
             ensure_ascii=False,
         )
 
-    async def _still_last(self, thread_id: str | None) -> None:
-        """답장을 승인하기까지 몇 시간이 걸렸을 수 있다. 그사이 그 메일에 새 메일이 이어졌으면 보내지 않는다."""
+    async def _still_last(self, thread_id: str | None, why: str = ANSWERED_MEANWHILE) -> None:
+        """답장을 승인하기까지 몇 시간이 걸렸을 수 있다. 그사이 그 메일에 새 메일이 이어졌으면 보내지 않는다.
+
+        처음 묻는 카드를 띄우기 전에는 견줄 때(card_shown_at)가 없어 보지 않는다. 다시 묻는 카드는 앞의 카드부터 본다.
+        """
         shown_at = card_shown_at.get()
         if shown_at is None or not thread_id:
             return
@@ -456,7 +468,7 @@ class GoogleMail:
         letters = [m for m in thread.get("messages") or [] if "DRAFT" not in (m.get("labelIds") or [])]
         newest = max((int(m.get("internalDate") or 0) for m in letters), default=0)
         if newest > shown_at.timestamp() * 1000:
-            raise ToolError(ANSWERED_MEANWHILE)
+            raise ToolError(why)
 
     async def send(self, arguments: dict[str, Any]) -> str:
         body = await self._compose(arguments)
@@ -577,8 +589,8 @@ _MAIL = {
 }
 
 
-def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
-    mail = GoogleMail(google, store)
+def build_mail_tools(google: Connector, store: Store, redact: Callable[[str], str]) -> list[Tool]:
+    mail = GoogleMail(google, store, redact)
 
     def tool(
         name: str, title: str, description: str, properties: dict[str, Any], required: list[str], **kw: Any
@@ -650,7 +662,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             ["to", "subject", "body"],
             risk=s.RiskLevel.HIGH,
             handler=mail.send,
-            check=mail.check,
+            check=partial(mail.check, sends=True),
             describe=lambda arguments: mail.describe("메일 보내기", arguments),
             plain=partial(mail.plain, ("메일이 나감", "되돌릴 수 없음")),
             about=_people,
