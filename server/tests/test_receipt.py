@@ -143,7 +143,8 @@ def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, to
     tools = ToolRegistry([Tool(spec, RiskLevel.LOW, run, title="할 일 추가", changes=True)])
 
     def lines(**more):
-        failed = add("회의", False, arguments='{"title": "회의", "day": "월"}', **more)
+        asked = '{"title": "회의", "day": "월", "share": false}'
+        failed = add("회의", False, arguments=asked, **more)
         done = add("회의", True, approval_id="a", arguments=json.dumps(again, ensure_ascii=False))
         assert "⚠️ 할 일 추가: 일부는" in receipt([done, failed], tools)
         return receipt([failed, done], tools)
