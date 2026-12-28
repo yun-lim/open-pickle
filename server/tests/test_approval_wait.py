@@ -7,11 +7,13 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from app import main
 from app.agent import _only_looks
 from app.approvals import ASKED_BEFORE_RESTART, EXPIRED, NOT_ASKED, card_about
+from app.resume import CARD_NOT_ASKED
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools import browser_session
@@ -473,6 +475,34 @@ def test_every_person_left_out_is_told_once(mailing, monkeypatch):
     turns = [[letter(to, "일정")] for to in ("kim", "park", "park", "lee", "park")]
     client, *_, schedule_id = mailing(*turns, silent_if_unchanged=True)
     assert run_due(client, schedule_id, times=5) == [True, True, False, True, False]
+
+
+def test_what_a_failed_turn_could_not_ask_is_told_by_the_next(mailing):
+    """묻지 못한 차례가 모델 오류로 끝나면 무엇이 빠졌는지 알리지 못했으므로 다음 차례가 알린다."""
+    left_out = letter("kim", "견적")
+    done = text_reply("새 메일에 답했습니다")
+    client, *_, schedule_id = mailing(
+        [letter("kim", "일정")],
+        then=(left_out, httpx.Response(402), left_out, done, left_out, done),
+        silent_if_unchanged=True,
+    )
+    assert run_due(client, schedule_id, times=4) == [True, True, True, False]
+    missed = f"⚠️ 메일 보내기 · kim · 견적: {NOT_ASKED}"
+    assert [body for body in bodies(client) if missed in body] == [f"{missed}\n\n새 메일에 답했습니다"]
+    # 감사 로그는 대화를 지워도 남으므로 받는 사람을 적지 않는다.
+    began = datetime.now(UTC) - timedelta(minutes=1)
+    noted = call(client, client.app.state.runtime.store.list_audit_since, began, CARD_NOT_ASKED)
+    assert len(noted) == 3 and "kim" not in str(noted)
+
+
+def test_a_long_answer_does_not_tell_again_what_was_not_asked(mailing, monkeypatch):
+    """제목의 길이에 따라 답이 다른 데서 잘리면 지난번과 다른 답으로 보인다."""
+    monkeypatch.setattr(main, "SCHEDULE_RESULT_MAX_CHARS", 5)
+    turns = [[letter("kim", subject)] for subject in ("일정", "견적", "견적 회신", "Re: 견적")]
+    client, *_, schedule_id = mailing(*turns, silent_if_unchanged=True)
+    assert run_due(client, schedule_id, times=4) == [True, True, False, False]
+    result = client.get(f"{SCHEDULES_URL}/{schedule_id}").json()["last_result"]
+    assert result == f"⚠️ 메일 보내기 · kim · Re: 견적: {NOT_ASKED}\n\n새 메일에"
 
 
 @pytest.mark.parametrize("again", ["kim", "park"])
