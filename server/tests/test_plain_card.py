@@ -307,8 +307,12 @@ def ids(everything, google):  # noqa: F811
     return {"weekly": f"{weekly}_20270118T010000Z", "photo": photo, "memory": memory, "vault": vault, "schedule": schedule}
 
 
-def show_shop(sessions, *, risky="59,800원 결제하기", href=""):
+def show_shop(sessions, *, risky="59,800원 결제하기", href="", enabled=True):
     """화면을 읽은 뒤의 상태. 이름과 종류는 브라우저가 읽은 것이고 모델은 번호와 이름만 고른다."""
+
+    async def is_enabled():
+        return enabled
+
     frame = SimpleNamespace(url=f"https://{SHOP}/cart")
     kinds = [
         ("field", "받는 분"),
@@ -320,7 +324,7 @@ def show_shop(sessions, *, risky="59,800원 결제하기", href=""):
     ]
     elements = {
         ref: Element(
-            handle=None,
+            handle=SimpleNamespace(is_enabled=is_enabled),
             frame=frame,
             kind=kind,
             name=name,
@@ -579,6 +583,13 @@ def test_a_press_says_when_it_may_cost_money(everything, button, href, effects):
     fill = {"action": "fill", "ref": 1, "name": "받는 분", "text": "홍길동"}
     typed = card_of(everything, "browser_act", {"site": SHOP, "steps": [fill]})
     assert (typed.title, typed.effects) == ("웹페이지에 입력하기", ["입력만 하고 버튼은 누르지 않음"])
+
+
+def test_a_button_that_cannot_be_pressed_gets_no_card(everything):
+    show_shop(everything.app.state.runtime.browser_sessions, enabled=False)
+    press = {"action": "click", "ref": 6, "name": "59,800원 결제하기"}
+    with pytest.raises(ToolError, match="지금은 쓸 수 없습니다"):
+        card_of(everything, "browser_act", {"site": SHOP, "steps": [press]})
 
 
 def test_a_vault_value_is_only_named(everything, ids):
