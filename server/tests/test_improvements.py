@@ -120,6 +120,10 @@ def test_only_what_the_card_showed_goes_out(app):
     card, task = ask(client)
     assert card["risk"] == "high" and card["arguments"] == WANTED
     assert WANTED["title"] in card["summary"] and "공개 저장소" in card["summary"]
+    assert card["card"]["effects"] == ["공개 저장소에 올라가 누구나 볼 수 있음"]
+    assert [(x["text"], x["long"]) for x in card["card"]["lines"]] == [
+        (WANTED[name], False) for name in ("kind", "title", "body")
+    ]
     [request], [item] = received, saved(client)
     assert (request.method, str(request.url)) == ("POST", HOOK)
     # 받는 쪽은 이 머리글이 같으면 한 번만 시작한다.
@@ -202,6 +206,7 @@ def test_the_mark_a_keyboard_adds_to_an_emoji_is_left_out_of_the_card_too(app):
     client, _, received = app([tool_reply(IMPROVE, json.dumps(typed)), text_reply("요청해 두었습니다.")])
     card, _ = ask(client)
     assert card["arguments"] == clean and card["summary"].endswith(f": {clean['title']}")
+    assert [x["text"] for x in card["card"]["lines"]] == list(clean.values())
     [item] = saved(client)
     assert json.loads(received[0].content) == {"id": item.id, **clean}
     with pytest.raises(ToolError, match="적어 주세요"):
@@ -245,6 +250,7 @@ def test_without_a_place_to_send_it_says_so(app):
     client, sent, received = app(improve_webhook_url="")
     card, _ = ask(client)
     assert "적어 둘 개선 요청" in card["summary"]
+    assert card["card"]["effects"][0] == "지금은 적어 두기만 함"
     [item] = saved(client)
     assert received == [] and item.sent_at is None
     assert "적어 두었지만 보낼 곳이 설정되지 않아" in sent[-1]["messages"][-1]["content"]

@@ -24,7 +24,7 @@ from .config import Settings
 from .jobs import IMPROVEMENT_LABELS, job_origin
 from .router import ToolSpec
 from .store import Improvement, Store, utcnow
-from .tools.registry import Tool, ToolError
+from .tools.registry import Line, Plain, Tool, ToolError
 
 logger = logging.getLogger("open_pickle.improvements")
 
@@ -172,6 +172,14 @@ class Improvements:
         head = "공개 저장소에 올릴 개선 요청" if self._url else "적어 둘 개선 요청 (보낼 곳을 정하면 공개 저장소에 올라감)"
         return f"{head} · {kind}: {title}"
 
+    def _plain(self, arguments: dict[str, Any]) -> Plain:
+        """공개되는 글이라 접지 않고 다 보인다(Line.long)."""
+        kind, title, body = self._read(arguments)
+        shown = "공개 저장소에 올라가 누구나 볼 수 있음"
+        effects = (shown,) if self._url else ("지금은 적어 두기만 함", f"보낼 곳을 정하면 {shown}")
+        lines = Line("종류", kind, ("kind",)), Line("제목", title, ("title",)), Line("내용", body, ("body",))
+        return Plain(effects, lines)
+
     async def _request(self, arguments: dict[str, Any]) -> str:
         kind, title, body = self._read(arguments)
         origin = job_origin.get()
@@ -233,6 +241,7 @@ class Improvements:
             title="개선 요청 남기기",
             check=self._check,
             describe=self._describe,
+            plain=self._plain,
         )
 
     # --- 보내기 ---
