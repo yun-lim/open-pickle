@@ -146,6 +146,9 @@ class RuntimeApiClient(
         /** 그림의 보이는 크기(픽셀). 옛 서버와 옛 파일에는 없다. */
         val width: Int? = null,
         val height: Int? = null,
+        /** 붙인 영상의 길이와 서버에 있는 장면들의 시각. 만든 영상에는 없다. */
+        @SerialName("duration_ms") val durationMs: Int? = null,
+        @SerialName("scenes_ms") val scenesMs: List<Int> = emptyList(),
     )
 
     @Serializable
@@ -418,10 +421,23 @@ class RuntimeApiClient(
         return json.decodeFromString(execute(authed("/api/v1/files").post(form).build(), fileClient))
     }
 
-    /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
-    suspend fun downloadFile(id: String, target: File) {
+    /** 영상 대신 거기서 뽑은 장면(시각과 JPEG)들을 올린다. */
+    suspend fun uploadScenes(name: String, durationMs: Int, scenes: List<Pair<Int, ByteArray>>): FileDto {
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("name", name)
+            .addFormDataPart("duration_ms", "$durationMs")
+        scenes.forEachIndexed { number, (at, jpeg) ->
+            form.addFormDataPart("scenes_ms", "$at")
+            form.addFormDataPart("scenes", "$number.jpg", jpeg.toRequestBody("image/jpeg".toMediaTypeOrNull()))
+        }
+        return json.decodeFromString(execute(authed("/api/v1/files/video").post(form.build()).build(), fileClient))
+    }
+
+    /** 파일이나 붙인 영상의 장면 하나를 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
+    suspend fun downloadFile(id: String, target: File, scene: Int? = null) {
         val partial = File(target.path + ".part")
-        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build()
+        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id)
+            .apply { if (scene != null) addPathSegment("scenes").addPathSegment("$scene") }.build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $apiToken").get().build()
         execute(request, fileClient) { body -> partial.outputStream().use { body.byteStream().copyTo(it) } }
         if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")

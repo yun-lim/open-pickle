@@ -77,6 +77,7 @@ import com.openpickle.app.data.RuntimeApiClient.FoundMessageDto
 import com.openpickle.app.data.RuntimeApiClient.SharedFileDto
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.VIDEO
+import com.openpickle.app.data.isScenes
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
@@ -426,12 +427,12 @@ private fun FoundRow(message: FoundMessageDto, onOpen: () -> Unit) {
     }
 }
 
-/** 영상은 커서 첫 장면을 보려고 받지 않는다. 채팅에서 이미 받아 둔 것만 보인다. */
+/** 만든 영상은 커서 첫 장면을 보려고 받지 않는다. 채팅에서 이미 받아 둔 것만 보인다. */
 @Composable
 private fun Tile(shared: SharedFileDto, files: AttachmentFiles, onOpen: () -> Unit) {
     val extras = LocalOpenPickleColors.current
     val video = shared.file.kind == VIDEO
-    val picture = rememberPicture(shared.file, files, THUMBNAIL_LONG_SIDE, wanted = !video)
+    val picture = rememberPicture(shared.file, files, THUMBNAIL_LONG_SIDE, wanted = !video || shared.file.isScenes)
     Box(
         Modifier.aspectRatio(1f).clip(MaterialTheme.shapes.small).background(extras.surfaceSubtle)
             .clickable(onClickLabel = "그 자리로 가기", role = Role.Button, onClick = onOpen)
@@ -439,11 +440,7 @@ private fun Tile(shared: SharedFileDto, files: AttachmentFiles, onOpen: () -> Un
         contentAlignment = Alignment.Center,
     ) {
         picture.image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        if (video) {
-            Box(Modifier.size(36.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_play), null, Modifier.size(20.dp), tint = Color.White)
-            }
-        } else if (picture.image == null) {
+        if (video) PlayMark(36.dp) else if (picture.image == null) {
             Icon(painterResource(R.drawable.ic_photo), null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

@@ -56,6 +56,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
+import com.openpickle.app.data.isScenes
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
 import com.openpickle.app.data.RuntimeApiClient.TaskEventData
 import com.openpickle.app.data.RuntimeApiClient.ToolStartedData
@@ -1088,7 +1089,9 @@ internal fun ChatScreen(
             onClose = { finding = false },
         )
     }
-    viewing?.let { file -> PictureScreen(file, files) { viewing = null } }
+    viewing?.let { file ->
+        if (file.isScenes) ScenesScreen(file, files) { viewing = null } else PictureScreen(file, files) { viewing = null }
+    }
     HandoverScreen(handovers)
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null, voiceInput.listening) {
@@ -1109,7 +1112,7 @@ internal fun ChatScreen(
 
     if (showAttach) {
         AttachSheet(
-            onPhotos = { choose { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+            onPhotos = { choose { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } },
             onCamera = {
                 choose {
                     val photo = files.newCameraPhoto()

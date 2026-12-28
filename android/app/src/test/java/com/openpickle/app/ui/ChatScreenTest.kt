@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.DialogInterface
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -198,6 +199,17 @@ class ChatScreenTest {
         })
         try { work() } finally { tracing = false }
         return drawn
+    }
+
+    @Test
+    fun `사진을 고를 때 영상도 고를 수 있다`() {
+        open()
+        press("파일 첨부")
+        frames(20)
+        ShadowDialog.getLatestDialog().window!!.decorView.compose()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .first { "사진·영상 고르기" in it.words() }.config[SemanticsActions.OnClick].action!!()
+        val asked = shadowOf(activity.get()).nextStartedActivityForResult.intent
+        assertEquals("종류를 정하지 않으면 사진과 영상을 모두 보인다", MediaStore.ACTION_PICK_IMAGES to null, asked.action to asked.type)
     }
 
     @Test
