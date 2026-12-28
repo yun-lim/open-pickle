@@ -19,6 +19,12 @@ class ApprovalPresentationTest {
         assertEquals(ApprovalExpiry("90:00", "21:10"), approvalExpiry("2026-12-26T21:10:19+09:00", now, seoul))
     }
 
+    @Test fun `a card that waits for hours says hours and the next day`() {
+        assertEquals(ApprovalExpiry("2시간 0분", "21:40"), approvalExpiry("2026-12-26T12:40:19Z", now, seoul))
+        assertEquals(ApprovalExpiry("11시간 58분", "내일 07:38"), approvalExpiry("2026-12-26T22:38:30Z", now, seoul))
+        assertEquals(ApprovalExpiry(null, "19:39"), approvalExpiry("2026-12-26T10:39:19Z", now, seoul))
+    }
+
     @Test fun `expired requests show no countdown and unreadable ones no made up time`() {
         assertEquals(ApprovalExpiry(null, "19:40"), approvalExpiry("2026-12-26T10:40:19Z", now, seoul))
         assertNull(approvalExpiry("?", now, seoul))

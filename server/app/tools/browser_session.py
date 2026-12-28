@@ -39,7 +39,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
-from .registry import Tool, ToolError, ToolUnsure
+from .registry import Tool, ToolError, ToolUnsure, approved_card
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -73,6 +73,10 @@ JOBS_FULL = (
     "다른 맡긴 일이 브라우저를 쓰고 있어 페이지를 열 수 없습니다. 되풀이해서 시도하지 말고, 읽기만 하면 "
     "되는 것은 browser_open_url 로 읽고 나머지는 하지 못했다고 답에 적으세요"
 )
+SCREEN_GONE = (
+    "승인을 기다리는 사이 화면이 닫혀 아무것도 누르거나 입력하지 않았습니다. 페이지를 다시 열어 이어서 해야 합니다"
+)
+REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
 
@@ -512,6 +516,10 @@ class BrowserSessions:
         self._sessions: dict[str, Session] = {}
         # 대화마다 지금 브라우저를 쓰는 태스크
         self._users: dict[str, str] = {}
+        # 태스크마다 승인 카드를 띄운 화면. 늦게 승인하면 그사이 닫혔거나 다른 화면이 열렸을 수 있다.
+        self._shown: dict[str | None, Session] = {}
+        # 승인을 기다리다 화면이 닫혀 다시 여는 태스크
+        self._reopening: set[str | None] = set()
         self._opening = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
 
@@ -534,6 +542,12 @@ class BrowserSessions:
 
     def release(self, task_id: str) -> None:
         self._users = {key: user for key, user in self._users.items() if user != task_id}
+        self._shown.pop(task_id, None)
+        self._reopening.discard(task_id)
+
+    def reopening(self, task_id: str | None) -> None:
+        """승인을 받았지만 화면이 닫혀 다시 연다. 다음 승인 카드에 적는다."""
+        self._reopening.add(task_id)
 
     async def _drop(self, key: str) -> None:
         session = self._sessions.pop(key, None)
@@ -553,6 +567,8 @@ class BrowserSessions:
             session.timer.cancel()
 
         def expire() -> None:
+            # 승인을 기다리는 태스크가 닫힌 화면을 계속 맡아 두면 다른 부탁이 브라우저를 쓰지 못한다.
+            self._users.pop(key, None)
             task = asyncio.ensure_future(self._drop(key))
             self._closing.add(task)
             task.add_done_callback(self._closing.discard)
@@ -1074,6 +1090,7 @@ class BrowserSessions:
         from playwright.async_api import Error as PlaywrightError
 
         _, session = self._current()
+        self._shown[browser_task_id.get()] = session
         plan = self._plan(session, self._parse(arguments))
         # 뒤의 단계는 앞 단계에서 칸을 채우면 켜질 수 있어 첫 단계만 본다.
         first, target = plan[0]
@@ -1130,7 +1147,8 @@ class BrowserSessions:
             parts.append(f"'{last.name}' 누르기{address}")
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
-        return f"{act.site}: {', '.join(parts)}"
+        card = f"{act.site}: {', '.join(parts)}"
+        return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
 
     async def act(self, arguments: dict[str, Any]) -> str:
         """단계를 차례로 실행한다.
@@ -1138,6 +1156,8 @@ class BrowserSessions:
         마지막 click 이나 enter 를 하기 전에 멈추면 아무것도 보내지 않은 것이 확실하므로 ToolError 다.
         그 뒤의 오류는 결과를 모르므로 그대로 올리고, 삭제나 결제 같은 링크를 열지 못하면 ToolUnsure 다.
         """
+        if approved_card.get() is not None:
+            self._still_shown()
         key, session = self._current()
         async with self._hold(session):
             self._touch(key, session)
@@ -1220,6 +1240,15 @@ class BrowserSessions:
                 if not page.is_closed():
                     raise
             return await self._read_after(session)
+
+    def _still_shown(self) -> None:
+        """승인 카드를 띄운 화면이 아직 열려 있는지. 같은 이름의 버튼이 있어도 새로 연 화면에서는 누르지 않는다."""
+        task_id = browser_task_id.get()
+        shown = self._shown.get(task_id)
+        now = self._sessions.get(browser_conversation_id.get() or "")
+        if shown is None or shown is not now or shown.page.is_closed():
+            self.reopening(task_id)
+            raise ToolError(SCREEN_GONE)
 
     async def _verify(self, session: Session, plan: list[tuple[Step, Element]]) -> None:
         """승인을 기다리는 동안 페이지가 바뀌었으면 아무것도 하지 않는다."""
@@ -1347,5 +1376,6 @@ class BrowserSessions:
                 returns_screen=True,
                 check=self.check,
                 describe=self.describe,
+                about=lambda arguments: f"{arguments['site']} {arguments['steps'][-1]['name']}",
             ),
         ]
