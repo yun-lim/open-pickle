@@ -396,6 +396,13 @@ def calculate(expression: str, today: date) -> str:
             raise ToolError("계산할 수 없는 식이거나 값이 범위를 벗어났습니다") from None
 
 
+# 묻지 않은 비교는 계산하지 않고 덧붙이다가 틀린다. 시스템 프롬프트에 두면 계산하지 않은 답에도 닿아 결과 끝에 둔다.
+ONLY_ASKED = (
+    "(묻지 않은 수나 비교(가장 큰 것, 남거나 모자라는 값, 몇 시까지면 되는지)는 답에 덧붙이지 않는다. "
+    "꼭 필요하면 이 툴로 계산한 것만 적는다.)"
+)
+
+
 async def _calculate(arguments: dict[str, Any]) -> str:
     expressions = arguments.get("expressions")
     if (
@@ -411,7 +418,7 @@ async def _calculate(arguments: dict[str, Any]) -> str:
             lines.append(f"{expression.strip()} = {calculate(expression, today)}")
         except ToolError as exc:
             raise ToolError(f"{expression.strip()[:60]}: {exc}") from None
-    return "\n".join(lines)
+    return "\n".join((*lines, ONLY_ASKED))
 
 
 def build_calculator_tool() -> Tool:

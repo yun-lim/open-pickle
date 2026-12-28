@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 그림 만들기에 쓸 AWS 를 준비하거나 모두 지운다. --apply 가 없으면 무엇을 하고 얼마가 드는지만 보여 준다.
+# 그림과 영상 만들기에 쓸 AWS 를 준비하거나 모두 지운다. --apply 가 없으면 무엇을 하고 얼마가 드는지만 보여 준다.
 set -euo pipefail
 cd "$(dirname "$0")"
 export AWS_REGION=us-west-2 AWS_DEFAULT_REGION=us-west-2 AWS_PAGER=""
@@ -16,6 +16,7 @@ usage() {
   --keep-warm <분>     마지막 그림 뒤에 그림 서버를 켜 두는 시간 (기본 15)
   --model <이름>       Hugging Face 의 모델 (기본 black-forest-labs/FLUX.2-klein-4B)
   --instance <종류>    GPU 종류 (기본 ml.g6.xlarge)
+  --video              영상도 준비하고, 영상 모델(Luma Ray2)의 사용 약관에 동의한다. 적지 않으면 그림만 준비한다
   --new-key            서버가 쓰는 열쇠를 새로 만들고 전의 것을 지운다
   --seal <인증서>      .env 를 만들지 않고, 그 인증서의 열쇠로만 풀 수 있게 잠가 화면에 찍는다 (README)
 TEXT
@@ -26,7 +27,7 @@ die() {
   exit 1
 }
 
-apply='' delete='' new_key='' email='' seal=''
+apply='' delete='' new_key='' with_video='' email='' seal=''
 budget=50
 keep_warm=15
 model=black-forest-labs/FLUX.2-klein-4B
@@ -36,6 +37,7 @@ while [ $# -gt 0 ]; do
     --apply) apply=1 ;;
     --delete) delete=1 ;;
     --new-key) new_key=1 ;;
+    --video) with_video=1 ;;
     --help) usage; exit ;;
     --email | --budget | --keep-warm | --model | --instance | --seal)
       [ $# -ge 2 ] || die "$1 의 값이 없습니다"
@@ -65,6 +67,7 @@ role=open-pickle-image-server
 user=open-pickle-media
 budget_name=open-pickle
 logs=/aws/sagemaker/Endpoints/$endpoint
+video_model=luma.ray-v2:0
 container=763104351884.dkr.ecr.$AWS_REGION.amazonaws.com/vllm:omni-sagemaker-cuda-v1.10
 scaling=(
   --service-namespace sagemaker
@@ -97,6 +100,7 @@ show_cost() {
     printf "  서버의 하루 상한(기본 120분)을 날마다 다 쓰면 하루 $%.2f, 30일 $%.2f 입니다\n", price * 2, price * 60
   }'
   echo "  이 스크립트도 그림 서버를 처음 만들 때 한 번 켭니다"
+  [ -z "$with_video" ] || echo "  영상은 만들 때만 1초에 \$0.75(540p)나 \$1.50(720p)입니다. 5초 540p 하나가 \$3.75 이고, 서버는 기본으로 한 달 \$40 까지만 씁니다"
   echo "  S3, 로그, 알람 두 개는 모두 더해 한 달에 1달러가 안 됩니다"
 }
 
@@ -126,15 +130,17 @@ show_quota() {
 }
 
 show_plan() {
-  local key_goes="$PWD/.env 에 적는다"
+  local key_goes="$PWD/.env 에 적는다" video='준비하지 않는다. 쓰려면 --video 를 붙인다'
   [ -z "$seal" ] || key_goes="$seal 로 잠가 화면에 찍는다"
+  [ -z "$with_video" ] || video="Bedrock 의 Luma Ray2. 이 계정으로 사용 약관에 동의한다: https://aws.amazon.com/legal/bedrock/third-party-models/"
   cat <<TEXT
 만들 것 ($AWS_REGION)
-  S3 버킷      open-pickle-media-<계정 번호>: 맡긴 사진과 그림을 잠시 둔다. 서버가 바로 지우고, 남은 것도 3~4일 뒤 지워진다
+  S3 버킷      open-pickle-media-<계정 번호>: 맡긴 사진과 만든 그림, 영상을 잠시 둔다. 모두 3~4일 뒤 지워진다. 그림은 서버가 받고 바로 지운다
   그림 서버    $endpoint: $instance 에 $model
   켜고 끄기    그림을 맡기면 1대를 켜고, 마지막 그림 $keep_warm분 뒤 0대로 줄인다
+  영상 모델    $video
   IAM 역할     $role: 그림 서버가 그 버킷과 자기 로그만 쓴다
-  IAM 사용자   $user: Open Pickle 서버가 그림을 맡기고 받기만 한다. 열쇠는 $key_goes
+  IAM 사용자   $user: Open Pickle 서버가 그림과 영상을 맡기고 받기만 한다. 열쇠는 $key_goes
   예산 알림    $budget_name: 계정 전체가 한 달 \$$budget 의 50%, 80%, 100% 를 쓰면 메일을 보낸다. 크레딧으로 낸 것도 센다
   로그         $logs: 14일 뒤 지워진다
 
@@ -183,6 +189,26 @@ make_budget() {
     \"BudgetLimit\": {\"Amount\": \"$budget\", \"Unit\": \"USD\"},
     \"CostTypes\": {\"IncludeCredit\": false, \"IncludeRefund\": false}
   }" --notifications-with-subscribers "[$alerts]"
+}
+
+# 다른 회사의 모델은 계정에서 한 번 약관에 동의해야 열린다. 서버의 IAM 사용자에게는 동의할 권한을 주지 않는다.
+open_video_model() {
+  [ -n "$with_video" ] || return 0
+  echo "영상 모델"
+  local offer left=12 instead="그림만 쓰려면 --video 를 빼세요"
+  [ "$(video_access)" != AVAILABLE ] || return 0
+  offer=$(names bedrock list-foundation-model-agreement-offers --model-id "$video_model" --query 'offers[0].offerToken') &&
+    aws bedrock create-foundation-model-agreement --model-id "$video_model" --offer-token "$offer" >/dev/null ||
+    die "영상 모델의 약관에 동의하지 못했습니다. $instead"
+  until [ "$(video_access)" = AVAILABLE ]; do
+    left=$((left - 1))
+    [ "$left" -gt 0 ] || die "약관에 동의했지만 영상 모델이 아직 열리지 않았습니다. 15분쯤 뒤 다시 돌리세요. $instead"
+    sleep 10
+  done
+}
+
+video_access() {
+  names bedrock get-foundation-model-availability --model-id "$video_model" --query agreementAvailability.status
 }
 
 # 방금 만든 IAM 역할이 AWS 에 퍼질 때까지 2분쯤 다시 한다.
@@ -329,12 +355,18 @@ scale_when() {
 
 make_user() {
   echo "IAM 사용자"
-  local found keys key secret
+  local found keys key secret video=''
   found=$(names iam list-users --query "Users[?UserName=='$user'].UserName")
   if [ -z "$found" ]; then
     aws iam create-user --user-name "$user" >/dev/null
     aws iam wait user-exists --user-name "$user"
   fi
+  # Bedrock 은 맡긴 사람의 권한으로 영상을 버킷에 적는다.
+  [ -z "$with_video" ] || video=",
+      {\"Effect\": \"Allow\", \"Action\": \"bedrock:InvokeModel\",
+        \"Resource\": [\"arn:aws:bedrock:$AWS_REGION::foundation-model/$video_model\", \"arn:aws:bedrock:$AWS_REGION:$account:async-invoke/*\"]},
+      {\"Effect\": \"Allow\", \"Action\": \"bedrock:GetAsyncInvoke\", \"Resource\": \"arn:aws:bedrock:$AWS_REGION:$account:async-invoke/*\"},
+      {\"Effect\": \"Allow\", \"Action\": [\"s3:PutObject\", \"s3:GetObject\"], \"Resource\": \"arn:aws:s3:::$bucket/video/*\"}"
   # ListBucket 이 없으면 S3 가 아직 없는 그림에 404 대신 403 을 돌려준다.
   aws iam put-user-policy --user-name "$user" --policy-name media --policy-document "{
     \"Version\": \"2012-10-17\", \"Statement\": [
@@ -343,7 +375,7 @@ make_user() {
       {\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:s3:::$bucket\"},
       {\"Effect\": \"Allow\", \"Action\": [\"s3:PutObject\", \"s3:DeleteObject\"], \"Resource\": \"arn:aws:s3:::$bucket/in/*\"},
       {\"Effect\": \"Allow\", \"Action\": [\"s3:GetObject\", \"s3:DeleteObject\"],
-        \"Resource\": [\"arn:aws:s3:::$bucket/out/*\", \"arn:aws:s3:::$bucket/failed/*\"]}
+        \"Resource\": [\"arn:aws:s3:::$bucket/out/*\", \"arn:aws:s3:::$bucket/failed/*\"]}$video
     ]
   }"
 
@@ -383,6 +415,7 @@ settings() {
   echo "OPEN_PICKLE_IMAGE_BUCKET=$bucket"
   echo "OPEN_PICKLE_IMAGE_MODEL=$model"
   echo "OPEN_PICKLE_IMAGE_KEEP_WARM_MINUTES=$keep_warm"
+  [ -n "$with_video" ] || echo "OPEN_PICKLE_VIDEO_DAILY_COUNT=0"
 }
 
 # ---- 지우기 ----
@@ -480,6 +513,9 @@ if [ -n "$delete" ]; then
 지울 것 ($AWS_REGION)
   그림 서버 $endpoint 와 그 로그, S3 버킷 open-pickle-media-<계정 번호> 와 든 것 모두
   IAM 사용자 $user 와 그 열쇠, IAM 역할 $role, 예산 알림 $budget_name
+남는 것
+  영상 모델의 약관 동의. 돈이 들지 않는다. 거두려면 다른 데서 쓰지 않는지 보고 아래를 돌린다
+  aws bedrock delete-foundation-model-agreement --region $AWS_REGION --model-id $video_model
 TEXT
 else
   show_plan
@@ -501,6 +537,7 @@ fi
 [ -n "$email" ] || [ -n "$(find_budget)" ] || die "예산 알림을 받을 메일을 --email 로 적으세요"
 make_bucket
 make_budget
+open_video_model
 make_role
 make_image_server
 make_user

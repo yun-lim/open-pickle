@@ -88,7 +88,7 @@ class Tool:
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다.
     check: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
-    describe: Callable[[dict[str, Any]], str] | None = None
+    describe: Callable[[dict[str, Any]], str | Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)

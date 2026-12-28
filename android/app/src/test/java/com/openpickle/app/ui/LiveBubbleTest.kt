@@ -113,6 +113,15 @@ class LiveBubbleTest {
     }
 
     @Test
+    fun `닫히지 않은 굵은 표시는 글이 나오는 동안만 감춘다`() {
+        show()
+        live = live?.type(); text = "예약자는 홍**님"; frames(30)
+        compose.onNode(hasText("예약자는 홍님")).assertExists()
+        live = live?.enter(LivePhase.Stopped); frames(30)
+        compose.onNode(hasText("예약자는 홍**님")).assertExists()
+    }
+
+    @Test
     fun `승인 카드가 있거나 애니메이션을 껐으면 한 번에 바뀐다`() {
         show()
         for (cut in listOf({ still = true }, { still = false; motion.scaleFactor = 0f })) {
@@ -120,6 +129,19 @@ class LiveBubbleTest {
             val path = path { live = live?.type(); text = "첫 글자" }
             assertEquals(path.toString(), 1, path.zipWithNext().count { (a, b) -> a != b })
         }
+    }
+
+    @Test
+    fun `승인 카드가 있으면 하는 일이 길어도 한 줄이고 지난 시간이 붙어도 아래가 밀리지 않는다`() {
+        show()
+        val one = below()
+        // 이 시험은 글자 폭을 재지 않으므로 줄바꿈으로 두 줄을 만든다.
+        live = live?.start("웹페이지 읽기 ·\nexample.com"); frames(20)
+        assertTrue("두 줄까지 보인다", below() > one)
+        still = true; frames(20)
+        assertEquals(one, below())
+        now += 15_000; frames(80)
+        assertEquals(one, below())
     }
 
     @Test

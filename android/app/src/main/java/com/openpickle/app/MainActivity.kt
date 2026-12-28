@@ -59,6 +59,9 @@ class MainActivity : ComponentActivity() {
 
     /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
     private var openedHandover by mutableStateOf<String?>(null)
+
+    /** 앱을 연 알림. 묶음을 고치면 비운다. */
+    private var openedNotice: String? = null
     private var openSettingsIfDenied = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -77,8 +80,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readNotice(intent: Intent) {
+        // 최근 앱에서 열면 시스템이 처음의 인텐트를 다시 준다. 이미 본 알림이다.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
+        openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
     }
 
     override fun onStart() {
@@ -91,6 +97,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshNotificationState()
+        // 앱을 보다가 알림창에서 눌러도 onNewIntent 다음에 여기로 온다.
+        PhoneNotifications(this).renewBundle(openedNotice)
+        openedNotice = null
     }
 
     override fun onStop() {
