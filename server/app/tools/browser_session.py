@@ -103,9 +103,11 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
 )
-# 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다.
+# 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다. '결제하기(취소 불가)' 의 취소는 하려는
+# 일이 아니라 결제의 조건이다.
 NOT_PAYING = re.compile(
-    rf"(?:{PAYING.pattern})\S{{0,3}}\s*(?:취소|cancel|{READ_ONLY_LINK.pattern})"
+    rf"(?:{PAYING.pattern})(?:[가-힣]{{0,3}}\s*(?:취소(?!\s*(?:불가|가능|안\s?[되돼됨]|할\s?수))|cancel)"
+    rf"|\S{{0,3}}\s*(?:{READ_ONLY_LINK.pattern}))"
     rf"|cancel\w*\s+(?:(?:my|the|this|your)\s+)?(?:{PAYING.pattern})",
     re.IGNORECASE,
 )
