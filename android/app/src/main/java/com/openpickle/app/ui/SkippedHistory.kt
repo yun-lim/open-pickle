@@ -34,9 +34,11 @@ internal data class SkippedHistory(val after: String, val newer: String, val old
 /** 옛 글을 넣은 뒤의 목록. [olderCursor] 는 맨 위의 글보다 앞의 글을 이어 읽는 자리다. */
 internal data class PastHistory(val bubbles: List<ChatBubble>, val skipped: SkippedHistory?, val olderCursor: String?)
 
-/** 빈 곳 뒤의 최근 글만. */
-internal fun recentOnly(bubbles: List<ChatBubble>, skipped: SkippedHistory): List<ChatBubble> =
-    bubbles.drop(bubbles.indexOfFirst { it.id == skipped.after } + 1)
+/** 빈 곳 뒤의 최근 글만. 맡긴 일의 줄은 맡긴 때의 자리에 있으므로 빈 곳 앞에 있어도 남긴다. */
+internal fun recentOnly(bubbles: List<ChatBubble>, skipped: SkippedHistory): List<ChatBubble> {
+    val last = bubbles.indexOfFirst { it.id == skipped.after }
+    return bubbles.filterIndexed { index, bubble -> index > last || bubble.live?.job != null }
+}
 
 /**
  * 찾은 글부터 읽은 [page] 를 최근 글 앞에 둔다. 앞서 열어 둔 옛 글은 버린다. 최근 글까지 닿았으면 빈 곳이 없다.
@@ -49,7 +51,7 @@ internal fun openPast(
     page: ChatMessageList,
 ): PastHistory {
     val recent = if (skipped == null) bubbles else recentOnly(bubbles, skipped)
-    val recentFrom = recent.firstNotNullOfOrNull { it.createdAt }
+    val recentFrom = recent.firstOrNull { it.createdAt != null && it.live?.job == null }?.createdAt
     val pageFrom = page.items.firstOrNull()?.let { serverTime(it.createdAt) }
     if (recentFrom != null && pageFrom != null && pageFrom >= recentFrom) {
         return PastHistory(mergeServerHistory(bubbles, page.items).bubbles, skipped, olderCursor)

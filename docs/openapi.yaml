@@ -555,6 +555,13 @@ paths:
           required: false
           schema:
             $ref: '#/components/schemas/TaskStatus'
+        - name: unfinished
+          in: query
+          required: false
+          description: true 면 아직 끝나지 않은 것만 모두 돌려주고 status 와 limit 은 보지 않습니다.
+          schema:
+            type: boolean
+            default: false
         - name: limit
           in: query
           required: false
@@ -595,6 +602,38 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{task_id}/cancel:
+    post:
+      tags: [tasks]
+      operationId: cancelTask
+      summary: 하고 있는 답이나 맡긴 일 멈추기
+      description: |
+        모델에 보낸 요청을 끊고 태스크를 `canceled` 로 끝냅니다. 답이면 그때까지 쓴 글에 "멈췄습니다." 를 붙여, 맡긴 일이면
+        "맡기신 일을 멈췄습니다: 제목" 으로 대화에 남기고 `chat.completed` 와 `task.updated` 로 알립니다. 이미 한 일과 됐는지
+        확인하지 못한 일이 있으면 함께 적습니다. 기다리던 승인 카드는 거절로 닫습니다.
+
+        승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춥니다. 5초가 넘게 걸리면 지금 상태(`running`)로 먼저 답하고, 멈춘
+        것은 이벤트로 알립니다. 이미 끝난 태스크는 끝난 그대로 돌려주므로 다시 불러도 됩니다. 예약 실행은 409 입니다.
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 지금 상태의 태스크
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/approvals:
     get:
@@ -1642,6 +1681,11 @@ components:
           type: [string, 'null']
         approval_id:
           type: [string, 'null']
+        steps:
+          type: array
+          items:
+            type: string
+          description: 지금까지 한 일과 지금 하는 일(마지막). 하고 있는 태스크를 `GET` 으로 조회할 때만 있다
         created_at:
           type: string
           format: date-time

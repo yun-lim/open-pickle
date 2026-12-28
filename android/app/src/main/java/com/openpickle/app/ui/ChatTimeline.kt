@@ -73,7 +73,7 @@ internal fun applyDelta(
     val more = known.copy(text = known.text + delta, createdAt = null, live = known.live?.type())
     if (known.writing) return held.map { if (it.id == messageId) more else it }
     // 연결이 끊겨 멈춘 것으로 본 답이 이어서 오면 다시 쓰는 중인 답이다.
-    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing }
+    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing && it.createdAt == null }
     return others + more + waiting
 }
 
@@ -232,10 +232,11 @@ internal fun mergeServerHistory(
     )
 }
 
-/** 앞의 서버 기록을 지금 보이는 글 앞에 붙인다. */
+/** 앞의 서버 기록을 지금 보이는 글 앞에 붙인다. 맨 위에 있던 맡긴 일은 그보다 앞에서 맡긴 것일 수 있어 제자리에 다시 둔다. */
 internal fun prependHistory(bubbles: List<ChatBubble>, older: List<ChatMessageDto>): List<ChatBubble> {
     val known = bubbles.mapTo(HashSet()) { it.id }
-    return older.toBubbles().filter { it.id !in known } + bubbles
+    val jobs = bubbles.takeWhile { it.live?.job != null }
+    return jobs.fold(older.toBubbles().filter { it.id !in known }, ::addBubble) + bubbles.drop(jobs.size)
 }
 
 /** 채팅 목록의 한 줄. */
