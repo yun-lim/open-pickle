@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, RULE_TOOLS, START_JOB
+from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, LEARN_TOOLS, MEDIA_TOOLS, RULE_TOOLS, START_JOB
 from .answer_check import (
     MAYBE_DONE,
     NO_ALERT,
@@ -178,7 +178,7 @@ class Job:
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
         tools = registry.without(
-            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *LEARN_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
         )
 
         async def ask(arguments: dict[str, Any]) -> str:

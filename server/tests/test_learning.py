@@ -8,9 +8,11 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from app.agent import DROP_LEARNED as DROP
+from app.agent import LEARN
 from app.answer_check import find_claim
 from app.jobs import JOB_RECORD
-from app.learning import DROP, HOW_TO_DROP, LEARN, NOTHING_FOUND, OFFER, PICK_PROMPT, count_letters
+from app.learning import HOW_TO_DROP, NOTHING_FOUND, OFFER, PICK_PROMPT, count_letters
 from app.main import _offer_learning
 from app.router import build_default_router
 from app.store import MAIN_CONVERSATION_ID as MAIN
@@ -344,6 +346,22 @@ def test_a_habit_that_moved_is_asked_about(pickle, google):
     assert f"지금 기억: {kept}" in told and "07:00에 '필라테스'" in told and "어느 쪽이 맞나요?" in told
 
 
+def test_the_tool_that_drops_is_shown_only_after_something_was_found(pickle, google, monkeypatch):
+    google.meet("필라테스", 1, 8, 15)
+    client, sent = pickle(*GO, text_reply("네"), picks=[PILATES])
+
+    def shown():
+        return [t["function"]["name"] for t in sent[-1]["tools"]]
+
+    learn(client)
+    assert DROP not in [t["function"]["name"] for t in sent[0]["tools"]]
+    wait_for_task(client, chat(client, "고마워")["task_id"], "completed")
+    assert DROP in shown() and LEARN in shown()
+    monkeypatch.setattr("app.main.DROP_WITHIN", timedelta(0))
+    wait_for_task(client, chat(client, "할 일 2번 빼 줘")["task_id"], "completed")
+    assert DROP not in shown()
+
+
 def test_only_guesses_from_the_last_list_can_be_taken_out_without_asking(pickle, google):
     google.meet("필라테스", 1, 8, 15)
     client, _ = pickle(*GO, picks=[PILATES])
@@ -383,6 +401,16 @@ def test_nothing_is_kept_when_the_model_or_google_fails(pickle, google):
     wait_for_job(client, "failed", 2)
     assert memories(client) == []
     assert str(messages(client, MAIN, "assistant")).count("맡기신 일을 끝내지 못했습니다") == 2
+
+
+def test_it_can_be_tried_again_after_a_failure(pickle, google):
+    google.meet("필라테스", 1, 8, 15)
+    client, _ = pickle(tool_reply(LEARN), text_reply("네"), *GO, picks=[PILATES])
+    google.fail_next = [httpx.Response(500)] * 3
+    wait_for_task(client, chat(client, YES)["task_id"], "completed")
+    wait_for_job(client, "failed")
+    google.fail_next = []
+    assert "'필라테스' 일정이 있다" in learn(client, "다시 해 줘")
 
 
 def test_a_missing_permission_leaves_that_part_out(pickle, google):

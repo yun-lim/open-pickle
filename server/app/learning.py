@@ -21,10 +21,12 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from hashlib import sha256
+from itertools import takewhile
 from statistics import median
 from typing import Any
 
 from . import schemas as s
+from .agent import DROP_LEARNED, LEARN
 from .connectors import CALENDAR_EVENTS, CALENDAR_LIST, GMAIL_READ, Connector
 from .jobs import BackgroundJobs, Job, job_origin
 from .notes import SECRET
@@ -36,14 +38,14 @@ from .tools.google_mail import GoogleMail, Received
 from .tools.memory import DISPLAY_ZONE, GUESSED, HEALTH
 from .tools.registry import Tool, ToolError, said_now
 
-LEARN = "learn_from_google"
-DROP = "drop_learned"
 JOB_TITLE = "일정과 메일에서 알아 두기"
 # 감사 로그에 계정마다 남기는, 알아 둘지 물었거나 해 달라고 한 것
 OFFERED = "google.learn_offered"
 # 감사 로그에 기억의 id 로 남기는, 찾아서 기억한 것. 무엇인지는 적지 않고 다시 찾았을 때 같은지만 알 수 있게 한다.
 LEARNED = "google.learned"
 EVER = datetime(2026, 1, 1, tzinfo=UTC)
+# 찾은 지 이만큼 지나면 "2번 빼 줘" 가 이 목록의 번호로 읽히지 않게 그 툴을 보이지 않는다.
+DROP_WITHIN = timedelta(days=7)
 OFFER = (
     "구글 일정과 메일을 볼 수 있습니다. 최근 일정과 메일에서 되풀이되는 일정, 자주 가는 곳, 다달이 결제하는 것처럼 앞으로 도움이 "
     "될 것을 찾아 기억해 둘까요?\n\n메일은 보낸 사람과 제목만 봅니다. 건강, 비밀번호, 계좌와 카드 번호는 담지 않습니다. 찾은 것은 "
@@ -118,7 +120,7 @@ _ASKED = re.compile(rf"(?=.*(?:{_ABOUT}))(?=.*(?:{_TO_LEARN}))", re.DOTALL)
 # 알아 둘지 물은 것에 좋다고 한 말. "어제", "네이버", "예약" 은 아니다.
 _YES = re.compile(
     r"^\W*(?:(?:음+|아+|오+|그럼|일단|그냥|한번)\W+)*(?:(?:응+|어+|엉|웅|네+|넵|넹|예+)(?![가-힣])|ㅇ|ㄱ|그래|그러(?:자|세요|시죠|든)|그렇게|"
-    r"좋|오케|콜|당연|물론|부탁|하자|찾아|기억|해 ?(?:줘|주|봐|도 ?(?:돼|좋))|(?:메일|일정|캘린더)(?:만|[은는] ?(?:빼|말))|"
+    r"좋|오케|콜|다시|당연|물론|부탁|하자|찾아|기억|해 ?(?:줘|주|봐|도 ?(?:돼|좋))|(?:메일|일정|캘린더)(?:만|[은는] ?(?:빼|말))|"
     r"(?i:(?:ok(?:ay)?|yes|yep|yeah|sure|go)\b))"
 )
 NOT_ASKED = (
@@ -475,7 +477,10 @@ class Learner:
         return "" if OFFERED in told else account
 
     async def _was_asked(self, message_id: str) -> bool:
-        """사용자가 이번에 해 달라고 했거나, 그렇게 해 둘지 물은 것에 답했는지. 모델이 스스로 시작하지 못하게 한다."""
+        """사용자가 이번에 해 달라고 했거나, 해 둘지 물은 것에 좋다고 했거나, 하다 만 것을 다시 하라고 했는지.
+
+        모델이 스스로 시작하지 못하게 한다.
+        """
         said = said_now.get()
         if _ASKED.search(said):
             return True
@@ -483,11 +488,13 @@ class Learner:
         if message is None or not _YES.search(said):
             return False
         if message.reply_to_message_id:
-            before = await self._store.get_message(message.reply_to_message_id)
+            before = [await self._store.get_message(message.reply_to_message_id)]
         else:
+            # 사용자가 앞서 한 말 뒤에 온 것. 맡긴 일의 결과는 그 답보다 먼저 올라오기도 한다.
             recent, _ = await self._store.list_messages(message.conversation_id, limit=20, cursor=message_id)
-            before = next((m for m in reversed(recent) if m.role == "assistant"), None)
-        return before is not None and before.role == "assistant" and "?" in before.text and bool(_ASKED.search(before.text))
+            before = takewhile(lambda m: m.role != "user", reversed(recent))
+        texts = [m.text for m in before if m is not None and m.role == "assistant"]
+        return any(JOB_TITLE in text or ("?" in text and _ASKED.search(text)) for text in texts)
 
     async def start(self, arguments: dict[str, Any]) -> str:
         origin = job_origin.get()
@@ -671,7 +678,7 @@ class Learner:
             ),
             Tool(
                 ToolSpec(
-                    DROP,
+                    DROP_LEARNED,
                     f"{LEARN} 이 마지막에 찾아 기억한 것에서 사용자가 빼 달라고 한 번호를 뺀다. 승인을 묻지 않는다. '넷플릭스는 빼 줘' "
                     "처럼 이름으로 말해도 그 목록에서 번호를 찾아 부른다. 다른 기억은 memory_forget 으로 지운다.",
                     {

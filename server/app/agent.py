@@ -127,6 +127,9 @@ CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
 MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
+LEARN = "learn_from_google"
+DROP_LEARNED = "drop_learned"
+LEARN_TOOLS = (LEARN, DROP_LEARNED)
 WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴

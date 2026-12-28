@@ -92,7 +92,9 @@ from .agent import (
     CREATE_FILE,
     CREATE_IMAGE,
     DENIED,
+    DROP_LEARNED,
     IMPROVE,
+    LEARN_TOOLS,
     MEDIA_TOOLS,
     RULE_TOOLS,
     SUMMARY_FOOTER,
@@ -189,7 +191,7 @@ from .jobs import (
     job_summary,
     undone_line,
 )
-from .learning import OFFER, OFFERED, Learned, Learner, learned_report
+from .learning import DROP_WITHIN, LEARNED, OFFER, OFFERED, Learned, Learner, learned_report
 from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
@@ -1034,6 +1036,8 @@ async def _run_chat(
     message_id = answer_message_id(task_id)
     registry = tools or rt.tools
     hidden = set() if rt.jobs.unfinished() else {CHANGE_JOB}
+    if not await rt.store.list_audit_since(utcnow() - DROP_WITHIN, LEARNED):
+        hidden.add(DROP_LEARNED)
     # 이어서 온 말을 듣는 곳. 맡긴 일은 대화의 답이 전한 바뀐 조건만 듣는다.
     talk = job.turn if job is not None else turn
     busy = job.busy if job is not None else rt.busy(task_id)
@@ -1224,7 +1228,7 @@ async def _run_chat(
         leave_if_stopping()
         if rt.jobs.unfinished():
             # 이 답이 방금 맡긴 일의 조건을 바꾸는 말일 수 있다.
-            hidden.clear()
+            hidden.discard(CHANGE_JOB)
         for one in said:
             await rt.store.answer_with(one.message_id, task_id)
             one.settle(task_id)
@@ -3717,7 +3721,7 @@ async def _finish_schedule_run(
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     # 규칙은 사용자가 한 말로만 바꾼다.
     tools = rt.tools.without(
-        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *LEARN_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
     )
     prompt = due_now(schedule.prompt, manual=manual)
     try:
