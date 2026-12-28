@@ -222,6 +222,8 @@ internal fun BubbleRow(
             } else AssistantBubble(
                 bubble.live, written = bubble.text.isNotBlank() || bubble.attachments.isNotEmpty(),
                 link, still, clock, onToggleSteps,
+                // 답이 인용으로 시작하면 질문 인용의 옆줄과 이어져 하나로 보인다.
+                Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
             ) {
                 Column {
                     SelectionContainer(Modifier.replyAction(onReply)) {
