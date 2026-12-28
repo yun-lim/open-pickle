@@ -35,6 +35,7 @@ import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
@@ -464,6 +465,41 @@ class ChatScreenTest {
     }
 
     private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
+
+    @Test
+    fun `맡긴 일의 진행이 잇달아 바뀌어도 답 알림을 누르면 그 답으로 간다`() {
+        server.fill(40) { if (it == 21) "찾을 답" to "far" else "글 $it" to "g${it / 2}" }
+        server.startJob("j1", "청소기 비교")
+        server.startJob("j2", "숙소 비교")
+        open()
+        waitFor("둘 다 보임") { jobs().size == 2 }
+        val working = AtomicBoolean(true)
+        val steps = thread { while (working.get()) { server.step("j1", "읽기"); Thread.sleep(1) } }
+        openTask = "far"
+        waitFor("알림 처리") { openTask == null }
+        working.set(false)
+        steps.join()
+        frames(20)
+        assertTrue(shown().toString(), tops("찾을 답").isNotEmpty())
+    }
+
+    @Test
+    fun `맡긴 일의 결과 알림을 누르면 끊긴 사이 남은 진행 줄이 아니라 결과로 간다`() {
+        server.startJob("j1", "청소기 비교")
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        away {
+            server.loseEvents()
+            server.answer("j1", "맡기신 일을 마쳤습니다: 청소기 비교")
+            repeat(20) { server.ask("m$it", "다음 말 $it", "completed") }
+            whileAway { server.disconnect() }
+            openTask = "j1"
+        }
+        waitFor("알림 처리") { openTask == null }
+        frames(20)
+        assertTrue(shown().toString(), tops("맡기신 일을 마쳤습니다: 청소기 비교").isNotEmpty())
+        assertEquals(emptyList<String>(), jobs())
+    }
 
     private fun assertCard(name: String) {
         val summary = tops("$name 하기").singleOrNull()

@@ -38,8 +38,8 @@ internal data class LiveAnswer(
     else copy(doing = steps.last(), done = steps.dropLast(1))
 }
 
-/** 첫 글자를 기다리는 말풍선인지. */
-internal val ChatBubble.preparing: Boolean get() = waiting && createdAt == null
+/** 첫 글자를 기다리는 말풍선이나 맡긴 일의 진행인지. 답으로 세지 않는다. */
+internal val ChatBubble.preparing: Boolean get() = waiting && (createdAt == null || live?.job != null)
 
 /** 아직 글이 없는, 상태만 보이는 말풍선인지. 멈춘 것도 든다. */
 private val ChatBubble.waiting: Boolean get() = live != null && text.isBlank() && attachments.isEmpty()

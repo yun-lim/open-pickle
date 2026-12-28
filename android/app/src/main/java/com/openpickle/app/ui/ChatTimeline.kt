@@ -73,7 +73,7 @@ internal fun applyDelta(
     val more = known.copy(text = known.text + delta, createdAt = null, live = known.live?.type())
     if (known.writing) return held.map { if (it.id == messageId) more else it }
     // 연결이 끊겨 멈춘 것으로 본 답이 이어서 오면 다시 쓰는 중인 답이다.
-    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing }
+    val (waiting, others) = held.filter { it.id != messageId }.partition { it.preparing && it.createdAt == null }
     return others + more + waiting
 }
 

@@ -226,10 +226,13 @@ internal fun ChatScreen(
     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
     val listed = remember(rows, olderCursor == null) { Any() }
     val drawn = remember { arrayOf(listed) }
+    // 알림을 눌러 가려는 줄. 옮긴 목록이 그려지기 전에 맡긴 일의 진행 같은 것이 바뀌어도 읽던 자리로 되돌리지 않는다.
+    val going = remember { arrayOf<String?>(null) }
     SideEffect {
         if (drawn[0] !== listed && !followLatest) {
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
-            rowToHold(visible, listState.isScrollInProgress)?.let { row ->
+            val hold = going[0]?.let { VisibleRow(it, 0) } ?: rowToHold(visible, listState.isScrollInProgress)
+            hold?.let { row ->
                 val index = rowIndex(row.key)
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
@@ -388,7 +391,13 @@ internal fun ChatScreen(
             }.first { it >= 0 }
             followLatest = found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
-            listState.requestScrollToItem(index)
+            going[0] = found.rowKey
+            try {
+                listState.requestScrollToItem(index)
+                repeat(2) { withFrameNanos { } }
+            } finally {
+                going[0] = null
+            }
         }
         onTaskOpened()
     }

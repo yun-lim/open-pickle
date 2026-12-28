@@ -215,6 +215,15 @@ class LiveAnswerTest {
     }
 
     @Test
+    fun `맡긴 일의 줄은 답으로 세지 않고 끊겼던 답이 이어져도 제자리에 있다`() {
+        val bubbles = showJob(asked(task = "t1"), job("j1"), 0, at(2))
+        assertTrue(bubbles.first { it.id == "live-j1" }.preparing)
+        assertEquals("q-t1", sentAbove(bubbles, null, cards = true)?.id)
+        val cut = stopWriting(applyDelta(bubbles, "a1", "쓰던", "t1"), at(1))
+        assertEquals(listOf("q-t1", "live-j1", "a1"), applyDelta(cut, "a1", " 글", "t1").ids())
+    }
+
+    @Test
     fun `앱을 새로 열면 그때까지 한 일도 보이고 그 뒤에 들은 것은 지우지 않는다`() {
         val live = LiveAnswer(0)
         val read = live.catchUp(listOf("웹 검색", "웹페이지 읽기"))
