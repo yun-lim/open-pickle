@@ -1,8 +1,9 @@
-"""전철과 기차 시각표로 길을 찾는다. directions 의 대중교통(transit)이 쓴다.
+"""전철과 기차 시각표로 길을 찾는다. directions 의 대중교통(transit)과 train_times 가 쓴다.
 
 - 서버에 든 시각표(rail_times.json.gz)만 읽는다. 밖으로 요청하지 않고 키도 없다.
   전철은 공공데이터포털의 '이용허락범위 제한 없음' 자료이고, 기차는 코레일 시각표를 옮긴
-  GTFS(CC BY 4.0, Mikołaj Kuranowski)다. 만드는 법은 scripts/build_rail.py 에 있다.
+  GTFS(CC BY 4.0, Mikołaj Kuranowski)다. 기차 요금은 코레일 운임표에서 옮겼다. 만드는 법은
+  scripts/build_rail.py 에 있다.
 - 버스와, 시각표를 구하지 못한 노선(GTX-A, 에버라인, 대경선, 양산선)은 없다. 가까이에 그런 역이 있으면 알린다.
 - 기준일이 1년 넘었거나 그 뒤에 시각표가 바뀐 노선이 든 길은 걸리는 시간과 갈아타는 곳만 어림으로 답한다.
   열차마다의 출발 시각과 막차는 틀릴 수 있어 결과에 넣지 않는다.
@@ -28,11 +29,11 @@ from pathlib import Path
 from typing import Any
 
 DATA = Path(__file__).with_name("rail_times.json.gz")
-SOURCE = (
-    "전철: 서울교통공사, 인천교통공사, 국가철도공단 시각표(공공데이터포털). "
+TRAIN_SOURCE = (
     "기차: 코레일 시각표(Mikołaj Kuranowski 의 GTFS, https://mkuran.pl/gtfs/ , "
-    "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/deed.ko , 필요한 것만 골라 형식을 바꿈)"
+    "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/deed.ko , 필요한 것만 골라 형식을 바꿈)와 코레일 운임표"
 )
+SOURCE = f"전철: 서울교통공사, 인천교통공사, 국가철도공단 시각표(공공데이터포털). {TRAIN_SOURCE}"
 # 월력요항의 공휴일(일요일은 뺌). 전철은 이날 일요일·공휴일 시각표로 다닌다.
 HOLIDAYS = frozenset(
     "2026-12-25 2027-01-01 2027-02-06 2027-02-08 2027-02-09 2027-03-01 2027-05-01 2027-05-03 "
@@ -40,6 +41,10 @@ HOLIDAYS = frozenset(
     "2027-10-04 2027-10-09 2027-10-11 2027-12-25 2027-12-27".split()
 )
 HOLIDAYS_UNTIL = date(2027, 12, 31)
+# HOLIDAYS 는 일요일과 겹친 공휴일을 뺀다. 전철은 어차피 일요일 시각표지만 기차는 다를 수 있다.
+SUNDAY_HOLIDAYS = frozenset("2027-02-07 2027-06-06 2027-08-15 2027-10-03".split())
+FEASTS = {date(2027, 2, 7): "설", date(2027, 9, 15): "추석"}
+AROUND_FEAST = timedelta(days=3)
 
 TRAIN = "기차"
 _WEEKDAY, _SATURDAY, _HOLIDAY = 1, 2, 4
@@ -99,6 +104,7 @@ class Ride:
     arrives: datetime
     stops: int
     walk_before: int  # 앞 열차에서 내려 이 열차를 탈 때까지 걷는 분
+    fare: int | None = None  # 기차의 어른 일반실 요금
 
     @property
     def is_train(self) -> bool:
@@ -140,6 +146,25 @@ class Trip:
 
 
 @dataclass(frozen=True)
+class Train:
+    """두 역을 한 번에 가는 기차 한 대."""
+
+    kind: str
+    number: str
+    start: str
+    end: str
+    leaves: datetime
+    arrives: datetime
+    fare: int | None  # 어른 일반실 요금. 운임표에 없으면 None
+    first: str  # 이 기차가 처음 떠나는 역과 마지막에 닿는 역
+    last: str
+
+    @property
+    def minutes(self) -> int:
+        return round((self.arrives - self.leaves).total_seconds() / 60)
+
+
+@dataclass(frozen=True)
 class _Way:
     """링크 순서로 적은 길. 거꾸로 찾은 길도 앞에서부터 적는다."""
 
@@ -164,8 +189,16 @@ class RailTimes:
             (index, service, start, shape)
             for index, pattern in enumerate(self.patterns)
             for shape, runs in pattern[3]
-            for service, start in runs
+            for service, start, *_ in runs
         ]
+        # 기차의 순번과 열차 번호
+        numbers = (run[2:] for pattern in self.patterns for _, runs in pattern[3] for run in runs)
+        found = {trip: number[0] for trip, number in enumerate(numbers) if number}
+        self._numbers = dict(sorted(found.items(), key=lambda one: int(one[1])))
+        # 기차 요금은 길마다 달라 노선마다 맞는 표를 따로 본다.
+        self.fare_dates: dict[str, str] = data["fares"]["dates"]
+        self._fare_tables = [{(a, b): won for a, b, won in table} for table in data["fares"]["tables"]]
+        self._fare_of: dict[int, int] = dict(data["fares"]["of"])
         # 순환선에서 번호만 바뀌어 이어 달리는 다음 열차와 앞 열차
         self._after: dict[int, int] = dict(data["joins"])
         self._before = {after: before for before, after in self._after.items()}
@@ -355,6 +388,50 @@ class RailTimes:
         index = min(range(len(self.stations)), key=lambda one: meters(spot, self.spot(one)))
         return self.stations[index][0], self.stations[index][1], round(meters(spot, self.spot(index)))
 
+    def train_fare(self, pattern: int, start: int, end: int) -> int | None:
+        """그 기차의 어른 일반실 요금. 같은 두 역도 도는 길에 따라 다르다."""
+        if pattern not in self._fare_of:
+            return None
+        table = self._fare_tables[self._fare_of[pattern]]
+        return table.get((start, end)) or table.get((end, start))
+
+    def train_stops(self, starts: list[int], ends: list[int]) -> dict[int, tuple[int, int]]:
+        """두 곳을 한 번에 가는 기차 노선마다 타고 내리는 자리. 여러 역에 서면 앞에 적힌 역을 고른다."""
+        found = {}
+        for index in {self.trips[trip][0] for trip in self._numbers}:
+            ids = self.patterns[index][2]
+            place = next((
+                (ids.index(a), ids.index(b, ids.index(a) + 1))
+                for a in starts if a in ids for b in ends if b in ids[ids.index(a) + 1:]
+            ), None)
+            if place is not None:
+                found[index] = place
+        return found
+
+    def trains(self, stops: dict[int, tuple[int, int]], day: date) -> list[Train]:
+        """그 운행일에 다니는 기차. stops 는 train_stops 가 찾은 것."""
+        midnight = datetime.combine(day, datetime.min.time())
+        running = self._running(day, trains=True)
+        found: dict[tuple[int, ...], Train] = {}
+        for trip, number in self._numbers.items():
+            index, service, start, shape = self.trips[trip]
+            if index not in stops or service not in running:
+                continue
+            kind, _, ids, _ = self.patterns[index]
+            on, off = stops[index]
+            # 표에 적힌 대로 30초는 버린다.
+            leaves = (start + (shape[2 * on - 1] if on else 0)) // 2
+            arrives = (start + shape[2 * off - 2]) // 2
+            name = [self.stations[one][0] for one in (ids[on], ids[off], ids[0], ids[-1])]
+            train = Train(
+                kind, number, name[0], name[1], midnight + timedelta(minutes=leaves),
+                midnight + timedelta(minutes=arrives), self.train_fare(index, ids[on], ids[off]),
+                name[2], name[3],
+            )
+            # 두 대를 이어 달리는 열차는 번호가 둘(45와 9045)이다. 번호 순서로 들어 있어 작은 것이 먼저 나온다.
+            found.setdefault((ids[on], ids[off], leaves, arrives), train)
+        return sorted(found.values(), key=lambda train: (train.leaves, train.arrives))
+
     def not_counted(self, origin: Spot, destination: Spot) -> list[str]:
         """시각표가 없어 셈하지 못했지만 이 길에 쓸 만한 노선."""
         found = {
@@ -444,12 +521,14 @@ class RailTimes:
 
         rides = []
         for on, off, a, b, leaves, arrives, walk in way.rides:
-            line, fast, ids, _ = self.patterns[self.trips[on][0]]
+            index = self.trips[on][0]
+            line, fast, ids, _ = self.patterns[index]
             board, passed = self._passed(on, off, a, b, leaves, arrives)
             rides.append(Ride(
                 line, bool(fast), self.stations[ids[board + 1]][0],
                 "" if on in self._after else self.stations[ids[-1]][0], self.stations[a][0],
                 self.stations[b][0], at(leaves), at(arrives), passed, math.ceil(walk / 2),
+                self.train_fare(index, a, b),
             ))
         first, last = way.rides[0], way.rides[-1]
         walk_first, walk_last = origin[first[2]], target[last[3]]
@@ -527,13 +606,16 @@ def _capital_fare(km: float) -> int:
 
 
 def fare_text(rides: Iterable[Ride]) -> str:
-    """어른 교통카드 요금. 표나 거리로 셈할 수 없으면 모른다고 적는다."""
+    """어른 교통카드 요금과 기차의 일반실 요금. 표나 거리로 셈할 수 없으면 모른다고 적는다."""
     rides = tuple(rides)
     lines = {ride.line for ride in rides}
     places = {place for ride in rides for place in (ride.start, ride.end)}
     unknown = "미확인 (이 길의 요금은 셈하지 못함)"
-    if any(ride.is_train for ride in rides):
-        return "미확인 (기차 요금은 코레일에서 확인)"
+    if trains := [ride for ride in rides if ride.is_train]:
+        if any(ride.fare is None for ride in trains):
+            return "미확인 (기차 요금은 코레일에서 확인)"
+        text = f"기차 {sum(ride.fare for ride in trains):,}원 (어른 일반실)"
+        return text + (" + 전철 별도 요금" if len(trains) < len(rides) else "")
     km = _times().track_km(
         f"{rides[0].line} {rides[0].start}", f"{rides[-1].line} {rides[-1].end}"
     )
@@ -608,6 +690,20 @@ def _service_day(moment: datetime) -> date:
     return moment.date() - timedelta(days=moment.hour < _NEW_DAY_HOUR)
 
 
+def holiday_note(*days: date) -> str:
+    """공휴일이나 명절 앞뒤의 날이 있으면 먼저 전할 말. 이런 날 다니는 기차는 시각표마다 다르게 적혀 있다."""
+    parts = []
+    for day in sorted(set(days)):
+        feast = next((middle for middle in FEASTS if abs(day - middle) <= AROUND_FEAST), None)
+        if feast is not None:
+            # 명절의 날짜를 잘못 알고 다른 날을 물었을 수 있어 그 날짜도 적는다.
+            when = f"({feast.month}월 {feast.day}일)" * (day != feast)
+            parts.append(f"{day.month}월 {day.day}일은 {FEASTS[feast]}{when} 연휴 무렵")
+        elif day.isoformat() in HOLIDAYS | SUNDAY_HOLIDAYS:
+            parts.append(f"{day.month}월 {day.day}일은 공휴일")
+    return f"{', '.join(parts)}이라 다니는 기차가 다를 수 있으니 예매에서 확인해야 합니다" if parts else ""
+
+
 def plan(
     origin: Spot, destination: Spot, origin_name: str, destination_name: str, *,
     origin_station: str, destination_station: str,
@@ -651,9 +747,12 @@ def plan(
         next_day = _service_day(begin) + timedelta(days=1)
         trips = find(datetime.combine(next_day, datetime.min.time().replace(hour=_NEW_DAY_HOUR)), False)
         missed = bool(trips)
+    asked_day = _service_day(begin or by)
     if not trips:
+        days = [asked_day, *([next_day] if begin is not None else [])]
+        note = no_trains or (holiday_note(*days) if far else "")
         return {"supported": False, "reason": (
-            "그 시각에 전철과 기차로 이어지는 길을 시각표에서 찾지 못했습니다." + f" {no_trains}." * bool(no_trains)
+            "그 시각에 전철과 기차로 이어지는 길을 시각표에서 찾지 못했습니다." + f" {note}." * bool(note)
         )}
 
     if trips[0].old_lines and not missed:
@@ -752,8 +851,13 @@ def plan(
         result["train_note"] = no_trains
     if on_foot <= best.minutes:
         result["walk_note"] = f"걸어가면 {on_foot}분쯤(직선거리로 어림)이라 더 빠를 수 있음"
-    if any(trip.leaves.date() > HOLIDAYS_UNTIL for trip in trips):
-        result["holiday_note"] = "이 해의 공휴일은 몰라 요일로만 셈함"
+    notes = ["이 해의 공휴일은 몰라 요일로만 셈함"] * any(trip.leaves.date() > HOLIDAYS_UNTIL for trip in trips)
+    rides = [ride for trip in (*trips, *([last] if last is not None else [])) for ride in trip.rides]
+    if far and not no_trains and (missed or any(ride.is_train for ride in rides)):
+        # 막차가 끊겼다는 말도 그날이 공휴일이면 틀릴 수 있어, 물은 날과 떠나는 날을 함께 본다.
+        notes.insert(0, holiday_note(asked_day, *(_service_day(trip.leaves) for trip in trips)))
+    if note := ". ".join(filter(None, notes)):
+        return {"supported": True, "holiday_note": note, **result}
     return result
 
 
