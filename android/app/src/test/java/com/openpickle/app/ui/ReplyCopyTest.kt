@@ -53,8 +53,8 @@ class ReplyCopyTest {
             clipboard = LocalClipboardManager.current
             OpenPickleTheme { BubbleRow(ChatBubble("a", false, reply), onReply = {}) }
         }
-        val from = compose.onNode(hasText(first)).fetchSemanticsNode().boundsInRoot
-        val to = compose.onNode(hasText(last)).fetchSemanticsNode().boundsInRoot
+        val from = compose.onNode(hasText(first), useUnmergedTree = upward).fetchSemanticsNode().boundsInRoot
+        val to = compose.onNode(hasText(last), useUnmergedTree = upward).fetchSemanticsNode().boundsInRoot
         val path = listOf(from.topLeft + Offset(0f, 1f), to.bottomRight - Offset(1f, 1f))
         compose.onRoot().performMouseInput {
             moveTo(if (upward) to.centerRight - Offset(1f, 0f) else path.first())

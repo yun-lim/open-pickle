@@ -159,8 +159,8 @@ private fun ReplyTable(rows: List<List<List<ReplySpan>>>, onReply: (() -> Unit)?
                             color = ink,
                         )
                         val end = if (column < row.lastIndex) "\t" else if (index < rows.lastIndex) "\n" else ""
-                        // 옆 칸과 높이가 같아야 아래에서 위로 골라도 함께 복사된다.
-                        if (end.isNotEmpty()) CopyOnly(end, Modifier.size(10.dp, cellHeight))
+                        // 옆 칸의 한 줄과 높이가 같아야 아래에서 위로 골라도 함께 복사된다.
+                        if (end.isNotEmpty()) CopyOnly(end, Modifier.padding(start = 9.dp).size(1.dp, cellHeight))
                     }
                 }
                 if (index < rows.lastIndex) HorizontalDivider(color = line)
