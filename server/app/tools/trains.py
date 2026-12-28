@@ -201,8 +201,18 @@ def find_trains(
         marked[f"{main}역에서 {goal}"] = best([train for train in fits if train.start == main])
     shown = fits[-limit:] if until else fits[:limit]
     shown = [train for train in fits if train in shown or train in marked.values()]
-    first, last = trains[0], trains[-1]
-    left = int((last.leaves - leave).total_seconds() // 60)
+    usual = Counter((train.start, train.end) for train in trains).most_common(1)[0][0]
+
+    def edge(name: str, place: int) -> str:
+        """첫차나 막차. 그 기차가 서는 역이 여느 기차와 다르면 기차가 가장 많은 역의 것도 적는다."""
+        chosen = [trains[place], [train for train in trains if (train.start, train.end) == usual][place]]
+        parts = []
+        for train in dict.fromkeys(chosen):
+            left = int((train.leaves - leave).total_seconds() // 60)
+            near = f"{name}가 가까움. {rail._span(left)} 뒤: " * (name == "막차" and 0 <= left <= rail.SOON_MINUTES)
+            parts.append(near + line(train) + " (이미 떠남)" * (train.leaves < now))
+        return f". {usual[0]}역에서 {usual[1]}역까지 가는 {name}: ".join(parts)
+
     kinds = dict(
         next((start, made) for start, made in times.fare_dates.items() if train.kind.startswith(start))
         for train in shown if train.fare is not None
@@ -227,8 +237,8 @@ def find_trains(
             for train in shown
         ],
         **({"not_shown": len(fits) - len(shown)} if len(fits) > len(shown) else {}),
-        "first_train": line(first) + " (이미 떠남)" * (first.leaves < now),
-        "last_train": f"막차가 가까움. {rail._span(left)} 뒤: " * (0 <= left <= rail.SOON_MINUTES) + line(last),
+        "first_train": edge("첫차", 0),
+        "last_train": edge("막차", -1),
         **({"arrive_note": MIDWAY} if any(train.end != train.last for train in shown) else {}),
         "fare_note": "어른 일반실 정가이고 할인은 넣지 않음. 운임표 기준일 "
         + ", ".join(f"{start} {made}" for start, made in kinds.items()) if kinds else "요금은 확인하지 못함",
@@ -269,7 +279,8 @@ def build_train_tool(*, now: Callable[[], datetime] | None = None) -> Tool:
                 "첫차와 막차, '저녁 7시 전에 부산 도착', 기차 요금을 물으면 웹에서 찾지 말고 이 툴을 쓴다. 웹에는 "
                 "옛 시간표가 많다. 서버에 든 코레일 시각표에서 그날 다니는 기차만 골라 종류와 번호, 떠나는 시각과 도착 "
                 "시각, 걸리는 시간, 요금을 주고, 가장 먼저 도착하는 것과 걸리는 시간이 가장 짧은 것을 표시한다. '제일 빠른' "
-                "것을 물으면 그 둘을 함께 말한다. first_train 은 그날 첫차, last_train 은 막차다. 시각과 요금은 결과에 있는 "
+                "것을 물으면 그 둘을 함께 말한다. 첫차와 막차는 first_train 과 last_train 에 적힌 것만 말하고, 역에 따라 둘이면 "
+                "둘 다 말한다. trains 는 일부라 거기서 막차를 고르지 않는다. 시각과 요금은 결과에 있는 "
                 "것만 적고, '미확인' 은 모른다고 적는다. 빈자리, 지연, 임시열차를 물으면 모른다고 말하고, 확인과 예매는 "
                 "book_url 을 눌러 하라고 한다. 그것을 알아보려고 웹에서 찾거나 그 링크와 코레일 사이트를 열지 않는다. "
                 "srt_note 가 있으면 그 말을 날짜와 함께 먼저 전한다. 집이나 가게에서 떠나는 길 전체는 directions 로 찾는다."

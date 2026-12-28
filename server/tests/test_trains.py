@@ -140,6 +140,22 @@ def test_after_the_last_train_it_shows_the_next_day(times):
     assert ask(kind="KTX", now="22:30")["last_train"].startswith("막차가 가까움. 30분 뒤: 23:00 서울")
 
 
+def test_the_last_train_is_told_for_the_usual_station_too(times):
+    # 수서에서 23:30 에 떠나는 막차만 말하면 서울역 막차를 짐작하게 된다.
+    index = next(place for place, (_, _, ids, _) in enumerate(times.patterns) if ids == [1, 3, 4])
+    times.trips.append((index, 8, at("23:30"), [180, 182, 280]))
+    times._numbers[len(times.trips) - 1] = "399"
+    result = ask(limit=1)
+    assert result["last_train"] == (
+        "23:30 수서 → 01-19 01:50 부산 (KTX 399, 2시간 20분, 52,900원). "
+        "서울역에서 부산역까지 가는 막차: 23:00 서울 → 01-19 01:30 부산 (KTX 7, 2시간 30분, 54,400원)"
+    )
+    late = ask(now="23:10")
+    assert late["last_train"].startswith("막차가 가까움. 20분 뒤: 23:30 수서")
+    assert late["last_train"].endswith("(이미 떠남)")
+    assert ask("수서역", "부산역")["last_train"].count("막차") == 0
+
+
 def test_a_train_after_midnight_belongs_to_the_day_before(times):
     # 월요일 23:00 에 서울을 떠난 7이 화요일 0시 41분에 동대구를 떠난다.
     result = ask("동대구", "부산", now="00:10", day=MONDAY + timedelta(days=1))
