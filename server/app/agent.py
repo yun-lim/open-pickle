@@ -323,12 +323,16 @@ async def _run_tool(
     if not isinstance(arguments, dict):
         return ToolOutcome(call.name, False, "툴 인자가 올바른 JSON 객체가 아닙니다")
 
+    card = None
     if tool.check is not None:
         try:
-            await tool.check(arguments)
+            card = await tool.check(arguments)
         except ToolError as exc:
             return ToolOutcome(call.name, False, str(exc))
     risk = assess_risk(tool, arguments)
+    if card is not None:
+        risk = raise_risk(risk, card.risk)
+        tool = replace(tool, describe=lambda _: card.summary)
     # 같은 툴이라도 인자에 따라 다르고, 실행한 뒤에는 화면이 바뀌어 다시 판단할 수 없다.
     changes = changes_something(tool, risk)
     if call.name in finished and changes:
