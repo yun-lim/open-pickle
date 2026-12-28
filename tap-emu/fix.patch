@@ -753,6 +753,25 @@ index 0000000..ec1d97e
 +    ChatDelete.Unavailable -> "지우지 못했습니다. 연결을 확인하고 다시 시도해 주세요."
 +    ChatDelete.Unconfirmed -> "지워졌는지 확인하지 못했습니다. 채팅에 글이 남아 있으면 다시 지워 주세요."
 +}
+diff --git a/android/app/src/main/java/com/openpickle/app/ui/FindScreen.kt b/android/app/src/main/java/com/openpickle/app/ui/FindScreen.kt
+index 55bff73..8acbb8d 100644
+--- a/android/app/src/main/java/com/openpickle/app/ui/FindScreen.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/FindScreen.kt
+@@ -268,12 +268,12 @@ internal fun FindScreen(
+             ) {
+                 if (wanted.isEmpty()) {
+                     if (shared.problem != FIND_OLD_SERVER) line("date") {
+-                        SheetLinkRow(R.drawable.ic_calendar, "날짜로 가기") {
++                        SheetLinkRow(R.drawable.ic_calendar, "날짜로 가기", onClick = {
+                             focus.clearFocus()
+                             picker = context.pickPastDate { day ->
+                                 open(FoundPlace(null, day.atStartOfDay(ZoneId.systemDefault()).toInstant()))
+                             }
+-                        }
++                        })
+                     }
+                     line("tabs") { Tabs(tab) { tab = it } }
+                     byMonth(shared.items).forEach { (month, items) ->
 diff --git a/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt b/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt
 index a4eb449..d87f089 100644
 --- a/android/app/src/main/java/com/openpickle/app/ui/GoogleSheet.kt
