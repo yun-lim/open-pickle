@@ -1,6 +1,7 @@
 package com.openpickle.app
 
 import android.content.Intent
+import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -15,15 +16,19 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.service.PhoneNotifications
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
@@ -35,15 +40,22 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
 class NoticeOverSheetTest {
+    private val compose = createEmptyComposeRule()
+
+    /** 화면을 치우며 맡긴 일이 남은 채 끝나면 같은 프로세스에서 도는 다음 시험의 화면이 멈춘다. */
+    private val leftovers = object : ExternalResource() {
+        override fun after() = shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+    }
+
     @get:Rule
-    val compose = createEmptyComposeRule()
+    val rules: RuleChain = RuleChain.outerRule(leftovers).around(compose)
 
     private lateinit var activity: ActivityController<MainActivity>
 
     @Before
     fun start() {
         val app = RuntimeEnvironment.getApplication()
-        ConnectionSettingsStore(app).save(ConnectionSettings("http://127.0.0.1:1", "fixture-only"))
+        ConnectionSettingsStore(app).save(ConnectionSettings("https://127.0.0.1:1", "fixture-only"))
         NotificationSettingsStore(app).asked = true
         activity = Robolectric.buildActivity(MainActivity::class.java).setup()
     }
