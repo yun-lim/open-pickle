@@ -1,13 +1,14 @@
 """맡긴 일: 몇 분 걸릴 부탁을 작업용 대화에서 따로 하고, 끝나면 맡긴 대화로 결과를 옮긴다.
 
 실행은 채팅과 같은 길(main._run_chat)을 지나 승인, 외부 글 규칙, 실행 기록이 그대로 적용된다. 여기서는
-차례와 취소, 모델이 쓰는 툴만 다룬다. 서버가 다시 시작하면 이어서 하지 않는다.
+차례와 취소, 모델이 쓰는 툴만 다룬다. 서버가 다시 시작하면 이어서 하지 않고, 떠 있던 승인 카드만 살린다.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from typing import Any
 
 from . import schemas as s
 from .agent import MEDIA_TOOLS, START_JOB
+from .approvals import card_note
 from .router import ToolSpec
 from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
 from .tools.addresses import KnownAddresses, find_addresses
@@ -28,6 +30,7 @@ ASK_USER = "ask_user"
 JOB_RECORD = "background_job"
 MAX_UNFINISHED = 10
 LIST_LIMIT = 20
+LISTED_CARD_MAX_CHARS = 2_000
 TITLE_MAX_CHARS = 60
 
 JOB_RULE = (
@@ -77,14 +80,20 @@ class Job:
     run: asyncio.Task[None] | None = None
     # 승인받은 일을 실행하거나 결과를 저장하는 동안 잡는다. 그 사이에는 취소하지 않는다.
     busy: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 함께 실행할 자리를 얻었는지
+    placed: bool = False
+    # 사용자의 승인을 기다리느라 그 자리를 내놓았는지
+    aside: bool = False
     # 지금 쓰는 툴 (목록에 보인다)
     doing: str = ""
     # 사용자에게 물을 것이 있어 멈췄으면 그 질문
     question: str = ""
-    # 모델 없이 결과를 기다리기만 하는 일이면 할 것. 그런 일에는 지시가 없다.
+    # 모델 없이 결과나 승인을 기다리기만 하는 일이면 할 것. 끝난 뒤 모델이 할 일이 남았으면 instructions 에 적는다.
     work: Callable[[Job], Awaitable[None]] | None = None
     # 취소해도 드는 돈
     still_costs: str = ""
+    # 취소하며 닫은 승인 카드의 글
+    closed_card: str = ""
 
     @property
     def prompt(self) -> str:
@@ -185,17 +194,36 @@ class BackgroundJobs:
         try:
             if job.work is not None:
                 await job.work(job)
-            else:
-                async with self._slots:
-                    await self._execute(job)
+            if job.instructions:
+                await self.take_turn(job)
+                await self._execute(job)
         finally:
+            self.step_aside(job)
             self._jobs.pop(job.id, None)
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
 
+    async def take_turn(self, job: Job) -> None:
+        """함께 실행할 자리가 날 때까지 기다린다. 이미 있으면 그대로 간다."""
+        job.aside = False
+        if not job.placed:
+            await self._slots.acquire()
+            job.placed = True
+
+    def step_aside(self, job: Job) -> None:
+        """자리를 내놓는다. 사용자가 몇 시간 뒤에 승인해도 그동안 다른 일을 할 수 있다."""
+        job.aside = True
+        if job.placed:
+            job.placed = False
+            self._slots.release()
+
+    def waiting(self) -> list[Job]:
+        """사용자의 승인을 기다리는 일."""
+        return [job for job in self._jobs.values() if job.aside]
+
     def check_room(self) -> None:
-        if len(self._jobs) >= MAX_UNFINISHED:
+        if len(self._jobs) - len(self.waiting()) >= MAX_UNFINISHED:
             raise ToolError(f"끝나지 않은 일이 {MAX_UNFINISHED}개입니다. 끝나거나 취소한 뒤에 맡기세요")
 
     async def _add(
@@ -227,7 +255,7 @@ class BackgroundJobs:
     def resume(
         self, task: s.Task, work: Callable[[Job], Awaitable[None]], *, doing: str, still_costs: str
     ) -> Job:
-        """서버가 다시 시작하기 전에 begin 으로 시작한 일을 이어서 한다."""
+        """태스크가 이미 있는, 모델이 필요 없는 일을 한다. 서버가 다시 시작하기 전에 하던 것과 남은 승인 카드이다."""
         origin = JobOrigin(task.conversation_id or "", "", KnownAddresses())
         job = Job(
             task.id, task.title or "", "", origin, work=work, doing=doing, still_costs=still_costs
@@ -244,7 +272,8 @@ class BackgroundJobs:
         instructions = _text(arguments, "instructions")
         self.check_room()
         job = await self._add(title, origin, instructions)
-        waits = sum(other.work is None for other in self._jobs.values()) > self._max_running
+        ahead = [other for other in self._jobs.values() if other.instructions and not other.aside]
+        waits = len(ahead) > self._max_running
         return (
             f"{'앞선 일이 끝나면 시작합니다' if waits else '시작했습니다'} (job_id: {job.id}). "
             "끝나면 결과가 이 대화에 올라오고 알림이 갑니다. 여기서는 더 찾지 말고, 무엇을 맡았는지만 짧게 답하세요."
@@ -259,6 +288,9 @@ class BackgroundJobs:
                 state += f", {job.doing}"
             if task.status == s.TaskStatus.FAILED:
                 state += f", {task.error}"
+            if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
+                card = card_note(await self._store.get_approval(task.approval_id))
+                state += f". {card[:LISTED_CARD_MAX_CHARS]}"
             at = f"{task.created_at.astimezone(DISPLAY_ZONE):%m-%d %H:%M}"
             lines.append(f"- {task.id} ({at} 시작): {task.title} → {state}")
         return "\n".join(lines) or "맡은 일이 없습니다"
@@ -273,7 +305,9 @@ class BackgroundJobs:
             raise ToolError("이미 끝났습니다. 결과는 맡긴 대화에 있습니다")
         costs = job.still_costs and f"{job.still_costs}은 취소해도 든다고 짧게 함께 알리세요."
         done = await executed_before(self._store, job.id)
-        return "\n".join(filter(None, [f"취소했습니다: {job.title}", costs, done]))
+        card = job.closed_card
+        again = f"고쳐서 다시 할 것이면 고칠 것만 바꾸고 나머지는 이 글 그대로 부르세요. {card}" if card else ""
+        return "\n".join(filter(None, [f"취소했습니다: {job.title}", costs, done, again]))
 
     async def stop(self, job: Job) -> bool:
         """승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춘다. 그사이 끝났으면 False."""
@@ -282,25 +316,32 @@ class BackgroundJobs:
             if task is None or task.status in FINISHED:
                 return False
             if task.status == s.TaskStatus.WAITING_APPROVAL and task.approval_id:
-                await self._withdraw(task.approval_id)
+                await self._withdraw(job, task.approval_id)
             job.run.cancel()
             await asyncio.wait({job.run})
+            # 멈추는 사이에 띄운 카드도 닫는다. 남으면 몇 시간 뒤까지 누를 수 있다.
+            for approval in await self._store.list_approvals(s.ApprovalStatus.PENDING):
+                if approval.task_id == job.id:
+                    with suppress(ToolError):
+                        await self._withdraw(job, approval.id)
             task = await self._store.update_task(
                 job.id, status=s.TaskStatus.CANCELED, error="사용자가 취소했습니다"
             )
         await self._publish("task.updated", {"task": task.model_dump(mode="json")})
         return True
 
-    async def _withdraw(self, approval_id: str) -> None:
+    async def _withdraw(self, job: Job, approval_id: str) -> None:
         """기다리던 승인 카드를 닫는다. 나중에 눌러도 실행되지 않는다."""
         try:
             approval = await self._store.decide_approval(
                 approval_id, "reject", "맡긴 일을 취소했습니다"
             )
         except ApprovalExpired:
+            job.closed_card = card_note(await self._store.get_approval(approval_id))
             return
         except ApprovalAlreadyDecided:
             raise ToolError("방금 사용자가 승인 요청에 답했습니다. 잠시 뒤 다시 확인하세요") from None
+        job.closed_card = card_note(approval)
         await self._publish("approval.resolved", {"approval": approval.model_dump(mode="json")})
 
     def tools(self) -> list[Tool]:
@@ -335,18 +376,21 @@ class BackgroundJobs:
             Tool(
                 ToolSpec(
                     "list_background_jobs",
-                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태를 본다. 맡긴 일이 어떻게 "
-                    "됐는지 물으면 짐작하지 말고 여기서 확인한다.",
+                    "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글을 본다. "
+                    "맡긴 일이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
                     {"type": "object", "properties": {}},
                 ),
                 s.RiskLevel.LOW,
                 self.list,
                 title="맡은 일 보기",
+                # 승인 카드의 글과 끝내지 못한 까닭에는 모델이 외부 글을 보고 적은 것이 섞인다.
+                returns_untrusted=True,
             ),
             Tool(
                 ToolSpec(
                     "cancel_background_job",
-                    "뒤에서 하고 있거나 순서를 기다리는 일을 멈춘다. 이미 실행한 것은 되돌리지 않는다.",
+                    "뒤에서 하고 있거나 순서나 승인을 기다리는 일을 멈춘다. 이미 실행한 것은 되돌리지 않는다. 떠 있던 승인 "
+                    "카드는 닫고, 거기 적은 글을 돌려준다.",
                     {
                         "type": "object",
                         "properties": {"job_id": {"type": "string", "description": "task_ 로 시작하는 id"}},
@@ -357,5 +401,6 @@ class BackgroundJobs:
                 self.cancel,
                 title="맡은 일 취소하기",
                 changes=True,
+                returns_untrusted=True,
             ),
         ]

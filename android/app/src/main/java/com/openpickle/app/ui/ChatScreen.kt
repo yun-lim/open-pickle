@@ -680,14 +680,14 @@ internal fun ChatScreen(
                 notice = when (result.approval.status) {
                     "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
                     "rejected" -> "거절 기록됨"
-                    "expired" -> "승인 만료됨"
+                    "expired" -> APPROVAL_EXPIRED
                     else -> "승인 상태: ${result.approval.status}"
                 }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 if (error is IOException && apiClient.resolveApprovalExpiry(approval.id, error)) {
                     pendingApprovals = pendingApprovals - approval.id
-                    notice = "승인 시간이 만료되어 실행하지 않았습니다."
+                    notice = APPROVAL_EXPIRED
                 } else {
                     notice = "승인 처리 결과를 확인하지 못했습니다. 대기 목록을 다시 불러오세요."
                     approvalsSynced = false
@@ -848,7 +848,7 @@ internal fun ChatScreen(
                             approvalEvents++
                             pendingApprovals = pendingApprovals - d.approval.id
                             notice = when (d.approval.status) {
-                            "expired" -> "승인 시간이 만료되어 실행하지 않았습니다."
+                            "expired" -> APPROVAL_EXPIRED
                             "rejected" -> "거절 기록됨"
                             "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
                             else -> "승인 상태: ${d.approval.status}"

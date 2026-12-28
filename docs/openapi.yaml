@@ -12,7 +12,7 @@ info:
       `WS /ws/chat` 의 `chat.delta` 이벤트로 수신합니다.
     - 승인 게이트: 고위험 작업은 `approval.requested` 이벤트 -> 사용자 터치 ->
       `POST /api/v1/approvals/{approval_id}/decision` 순서로 진행됩니다.
-      TTL(기본 300초) 안에 결정이 없으면 기본 거절(expired)로 처리됩니다.
+      TTL(채팅 1시간, 예약 실행과 맡긴 일 12시간) 안에 결정이 없으면 기본 거절(expired)로 처리됩니다.
     - 오류 형식: `{"error": {"code": "...", "message": "...", "details": {...}}}`.
     - 이 명세의 모든 스키마는 `server/app/schemas.py` 와 1:1 대응합니다.
 servers:

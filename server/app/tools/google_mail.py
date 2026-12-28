@@ -30,12 +30,15 @@ from ..router import ToolSpec
 from ..store import Store, new_id
 from .files import made_files
 from .google_api import error_text
-from .registry import Tool, ToolError, ToolResult, ToolUnsure
+from .registry import Tool, ToolError, ToolResult, ToolUnsure, card_shown_at
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 LIBRARY = "gmail.googleapis.com"
 UNSURE = (
     "Gmail 이 답하지 않아 보냈는지 알 수 없습니다. gmail_search 로 보낸 메일(in:sent)을 확인한 뒤 없을 때만 다시 보내세요"
+)
+ANSWERED_MEANWHILE = (
+    "승인을 기다리는 사이 이 메일에 새 메일이 이어져 보내지 않았습니다. gmail_read 로 읽어 보고, 아직 필요하면 그에 맞춰 다시 쓰세요"
 )
 ZONE = ZoneInfo("Asia/Seoul")
 WEEKDAYS = "월화수목금토일"
@@ -396,8 +399,20 @@ class GoogleMail:
             ensure_ascii=False,
         )
 
+    async def _still_last(self, thread_id: str | None) -> None:
+        """답장을 승인하기까지 몇 시간이 걸렸을 수 있다. 그사이 그 메일에 새 메일이 이어졌으면 보내지 않는다."""
+        shown_at = card_shown_at.get()
+        if shown_at is None or not thread_id:
+            return
+        thread = await self._get(f"threads/{quote(thread_id, safe='')}", {"format": "minimal"})
+        letters = [m for m in thread.get("messages") or [] if "DRAFT" not in (m.get("labelIds") or [])]
+        newest = max((int(m.get("internalDate") or 0) for m in letters), default=0)
+        if newest > shown_at.timestamp() * 1000:
+            raise ToolError(ANSWERED_MEANWHILE)
+
     async def send(self, arguments: dict[str, Any]) -> str:
         body = await self._compose(arguments)
+        await self._still_last(body["message"].get("threadId"))
         try:
             draft = await self._draft(body)
         except (httpx.HTTPError, RuntimeError):
@@ -437,6 +452,11 @@ def _address(pair: tuple[str, str]) -> str:
     label, address = pair
     label = re.sub(r"[\"\\\r\n]", "", label)
     return f'"{label}" <{address}>' if label else address
+
+
+def _people(arguments: dict[str, Any]) -> str:
+    """누구에게 보내는 메일인지. 이름, 순서, 대소문자는 보지 않는다."""
+    return " ".join(sorted({a.lower() for name in ("to", "cc") for _, a in recipients(arguments, name)}))
 
 
 def _attachments(arguments: dict[str, Any]) -> list[tuple[str, str]]:
@@ -535,6 +555,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             handler=mail.save_draft,
             check=mail.check,
             describe=lambda arguments: mail.describe("메일 초안 저장", arguments),
+            about=_people,
         ),
         tool(
             "gmail_send",
@@ -548,6 +569,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             handler=mail.send,
             check=mail.check,
             describe=lambda arguments: mail.describe("메일 보내기", arguments),
+            about=_people,
         ),
     ]
 
