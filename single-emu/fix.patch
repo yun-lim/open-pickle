@@ -1,0 +1,11 @@
+--- a/android/app/src/main/java/com/openpickle/app/ui/LoginCards.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/LoginCards.kt
+@@ -479,7 +479,7 @@
+         onDismiss = logins::close,
+         dismissible = sending == null,
+         unsaved = unsaved,
+-        securePolicy = SecureFlagPolicy.SecureOn,
++        securePolicy = SecureFlagPolicy.SecureOff,
+         actions = { close ->
+             val now = login.action != null
+             val button = if (now) words.now else SAVE_ONLY

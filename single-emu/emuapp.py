@@ -69,6 +69,7 @@ class Hold:
         if path == "/api/v1/schedules" and scope["method"] == "GET": return "schedules"
         if path.endswith("/input"): return "input"
         if path.endswith("/settle"): return "settle"
+        if path.startswith("/api/v1/vault/logins/") and path.endswith("/finish"): return "login"
         if path.startswith("/api/v1/rules/"): return "rule"
         if path == "/api/v1/files/video": return "video"
         if path == "/api/v1/memories" and scope["method"] == "POST": return "memory"
@@ -82,7 +83,8 @@ class Hold:
         async def wait():
             if name == "schedules" and os.path.exists(DELAY): await asyncio.sleep(int(open(DELAY).read() or 0) / 1000)
             while os.path.exists(HOLD + name): await asyncio.sleep(.1)
-        if name == "ws": await wait(); return await self.inner(scope, receive, send)
+        # login 은 서버가 받기 전에 붙든다. 앱이 아직 답을 받지 못한 때를 본다.
+        if name in ("ws", "login"): await wait(); return await self.inner(scope, receive, send)
 
         async def late(message):
             if message["type"] == "http.response.start": await wait()
@@ -93,25 +95,14 @@ class Hold:
 app.add_middleware(Hold)
 
 
-@app.post("/_rules_said")
-async def rules_said(req: Request):
-    from datetime import timedelta
-    from app import schemas as s
-    from app.store import utcnow
-    body, store, now = await req.json(), app.state.runtime.store, utcnow()
-    await store.change_rules({f"rule_{i}": s.Rule(id=f"rule_{i}", instruction=x["text"], said=x["said"], enabled=x["on"], created_at=now, updated_at=now - timedelta(minutes=i)) for i, x in enumerate(body["items"])})
-    return {}
-
-
-class NoRules:
-    def __init__(self, inner): self.inner = inner
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"].startswith("/api/v1/rules") and os.path.exists(os.environ["EMU_DIR"] + "/no-rules"): scope = {**scope, "path": "/api/v1/none", "raw_path": b"/api/v1/none"}
-        await self.inner(scope, receive, send)
-
-
-app.add_middleware(NoRules)
+def slow_handover():
+    """hold-handover 가 있는 동안 화면을 넘기지 않는다. 직접 로그인을 고른 뒤 화면이 오기 전의 틈을 늘린다."""
+    handovers = app.state.runtime.handovers; real = handovers.hand_over
+    async def hand_over(*a, **k):
+        while os.path.exists(HOLD + "handover"): await asyncio.sleep(.1)
+        return await real(*a, **k)
+    handovers.hand_over = hand_over
+if getattr(app.state.runtime, "handovers", None) is not None: slow_handover()
 
 
 if os.environ.get("EMU_SHOP"): import shop  # noqa: E402,F401

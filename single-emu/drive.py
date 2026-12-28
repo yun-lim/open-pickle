@@ -1,10 +1,10 @@
 """Scratch: 앱을 실제 서버(가짜 모델)에 붙여 에뮬레이터에서 써 본다. 인자는 결과 폴더와 묶음 이름들."""
 from lib import *
 from sheets import connection, memory, vault, schedules
-from small import small
 from hands import handover, covered
+from paying import paying, paylook
 from behind import behind
-from settle import unsure
+from settle import unsure, twice
 from improve import improve
 from webfiles import webfiles
 from resend import resend
@@ -16,6 +16,8 @@ from stopping import stopping, jobs, midway
 from papers import papers
 from waits import restarts
 from logins import logins
+from turn import turned
+from wide import wide
 from plain import plain
 from race import race
 from closing import closing
