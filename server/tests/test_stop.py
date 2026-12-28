@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import pytest
 
@@ -416,6 +417,35 @@ def test_nothing_new_is_started_while_stopping(talk, monkeypatch):  # noqa: F811
     release()
     wait_for_task(client, first, "canceled")
     assert (added, last_said(client)) == ([], SENT)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_nothing_new_is_started_while_the_stop_is_being_saved(talk, monkeypatch, saved):  # noqa: F811
+    """멈추라고 한 것이 저장되기 전에 하던 일이 끝나도 다음 일은 하지 않는다. 저장하지 못했으면 이어서 한다."""
+    client, _, _ = talk([calling("slow", "add"), text_reply("끝")], [text_reply("끝")])
+    added = counting(client, "add", changes=True)
+    first, release = running(client)
+    store, saving, gate = client.app.state.runtime.store, [], client.portal.call(asyncio.Event)
+    add_audit = store.add_audit
+
+    async def slowly(actor, action, *args, **more):
+        if action == STOP_ASKED:
+            saving.append(action)
+            await gate.wait()
+            if not saved:
+                raise RuntimeError("저장소가 답하지 않는다")
+        return await add_audit(actor, action, *args, **more)
+
+    monkeypatch.setattr(store, "add_audit", slowly)
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    stop(client, first["task_id"])
+    until(lambda: saving)
+    release()
+    time.sleep(0.5)
+    assert added == []
+    client.portal.call(_release, gate)
+    wait_for_task(client, first["task_id"], "canceled" if saved else "completed")
+    assert len(added) == (0 if saved else 1)
 
 
 def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk, monkeypatch):  # noqa: F811

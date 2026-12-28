@@ -42,7 +42,8 @@ from .tools.registry import Tool, ToolError, ToolRegistry
 from .tools.schedules import SCHEDULING_TOOLS, asked_at
 from .turns import Answer, Said
 
-JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
+LIST_JOBS = "list_background_jobs"
+JOB_TOOLS = (START_JOB, LIST_JOBS, "cancel_background_job")
 # 맡긴 일이 있을 때만 모델에 준다.
 CHANGE_JOB = "change_background_job"
 ASK_USER = "ask_user"
@@ -66,7 +67,8 @@ JOB_RULE = (
 JOB_NOTE = (
     "[맡긴 일] 사용자가 맡기고 자리를 비운 일이다. 앞선 대화는 보이지 않으므로 아래 지시만 보고 한다. "
     "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답은 끝나자마자 사용자의 대화와 "
-    "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
+    "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답으로 끝나 다시 돌지 않으므로 나중에 확인하거나 알려 주겠다고 "
+    "하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
     "파일은 지시에 있을 때만 만든다. 직접 더한 합계는 calculate 로 더한 값만 적는다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
 )
 JOBS_RULE = (
@@ -592,7 +594,7 @@ class BackgroundJobs:
             ),
             Tool(
                 ToolSpec(
-                    "list_background_jobs",
+                    LIST_JOBS,
                     "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글, 그리고 남긴 개선 "
                     "요청을 본다. 맡긴 일이나 고쳐 달라고 한 것이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
                     {"type": "object", "properties": {}},
