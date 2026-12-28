@@ -14,7 +14,14 @@ from urllib.parse import quote, unquote
 import pytest
 
 from app import schemas as s
-from app.answer_check import NO_FILE, NOT_MADE, NOT_RECEIVED, NOT_RUN, NOTHING_MADE, ONLY_PHOTO
+from app.answer_check import (
+    NO_FILE,
+    NOT_MADE,
+    NOT_RECEIVED,
+    NOT_RUN,
+    NOTHING_MADE,
+    NOTHING_RECEIVED,
+)
 from app.files import RECEIVABLE, UNREAD, FileRejected, hide_pieces, read_download
 from app.resume import TOOL_EXECUTED, earlier_work
 from app.schemas import RiskLevel
@@ -781,7 +788,27 @@ def test_a_photo_does_not_stand_in_for_a_refused_file(deepseek, shop):  # noqa: 
     )
     told = the_answer(client, shop, f"{shop[0]}/ 화면을 찍고 {shop[0]}/setup 영수증도 받아 줘")
     assert len(told["attachments"]) == 1
-    assert told["text"].startswith(ONLY_PHOTO) and told["text"].endswith(f"{lie} {NOT_RECEIVED}")
+    assert told["text"].startswith(NOTHING_RECEIVED) and told["text"].endswith(f"{lie} {NOT_RECEIVED}")
+
+
+@chromium
+@pytest.mark.parametrize(
+    "answer, marked", [("영수증을 받아 붙였습니다.", True), ("주문 내역을 표로 만들어 붙였습니다.", False)]
+)
+def test_a_made_file_does_not_stand_in_for_a_refused_file(deepseek, shop, answer, marked):  # noqa: F811
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/setup"})),
+            tool_reply("create_file", json.dumps({"name": "주문.md", "content": "| 주문 |\n|---|\n| 1 |"})),
+            *[text_reply(answer)] * 6,
+        ]
+    )
+    told = the_answer(client, shop, f"{shop[0]}/setup 영수증 받아 주고 주문 내역은 표 파일로 만들어 줘")
+    assert [file["name"] for file in told["attachments"]] == ["주문.md"]
+    if marked:
+        assert told["text"].startswith(NOTHING_RECEIVED) and told["text"].endswith(f"{answer} {NOT_RECEIVED}")
+    else:
+        assert told["text"] == answer
 
 
 @chromium

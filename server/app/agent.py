@@ -572,8 +572,9 @@ async def run_agent(
     # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트에서 내려받아 붙인 파일의 이름
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     downloaded = resumed.downloaded if resumed else ()
-    # 화면의 사진 말고 답에 붙인 파일이 있는지
-    attached = resumed is not None and bool(downloaded or (resumed.files and not pictured))
+    # 웹사이트나 메일에서 받아 답에 붙인 파일이 있는지와, 사용자가 이번에 파일을 보냈는지
+    received = bool(downloaded)
+    user_file = any(FILES_HEADER in _text_of(message["content"]) for message in history[-1:])
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
@@ -629,8 +630,10 @@ async def run_agent(
             goes_elsewhere=goes_elsewhere(asked, pictured, downloaded),
             no_file=asks_file and not made_file(),
             partly_seen=any(unseen_scenes.get({}).values()),
-            nothing_attached=not (attached or made_file()),
+            nothing_received=not received,
             asked=asked,
+            other_file=pictured or made_file(),
+            user_file=user_file,
         )
 
     async def emit(part: str) -> None:
@@ -643,7 +646,7 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, asks_file, read_untrusted, pictures, quick
+        nonlocal asked, asks_file, read_untrusted, pictures, quick, user_file
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -656,6 +659,7 @@ async def run_agent(
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
+                user_file = user_file or FILES_HEADER in _text_of(message["content"])
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
             elif FILE_REFUSED.search(more.text):
@@ -939,7 +943,7 @@ async def run_agent(
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
                     tool = registry.get(call.name)
-                    attached = attached or bool(outcome.files) and call.name != PAGE_PHOTO
+                    received = received or bool(outcome.files) and call.name not in FILE_TOOLS
                     if outcome.files and tool is not None and tool.returns_screen:
                         downloaded += tuple(file.name for file in made_files.get([])[before:])
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):

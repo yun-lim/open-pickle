@@ -27,7 +27,7 @@ from app.answer_check import (
     NOTHING_DONE,
     NOTHING_MADE,
     NOTHING_NEW,
-    ONLY_PHOTO,
+    NOTHING_RECEIVED,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
@@ -1575,7 +1575,7 @@ def test_words_that_ask_for_a_file(said, asks):
     ],
 )
 def test_a_file_nobody_received_is_doubted(said, lie):
-    doubts = find_doubts(lie, False, KnownAddresses(), nothing_attached=True, asked=said)
+    doubts = find_doubts(lie, False, KnownAddresses(), nothing_received=True, asked=said)
     assert doubts.received and "이번 답에 붙은 파일은 없다" in doubts.note([])
     settled = doubts.settle(lie)
     assert settled.startswith(NOTHING_MADE) and NO_FILE in settled
@@ -1630,17 +1630,68 @@ def test_a_file_nobody_received_is_doubted(said, lie):
     ],
 )
 def test_words_about_other_files_are_left_alone(said, truth):
-    assert not find_doubts(truth, False, KnownAddresses(), nothing_attached=True, asked=said).received
+    assert not find_doubts(truth, False, KnownAddresses(), nothing_received=True, asked=said).received
 
 
 def test_a_picture_of_the_page_is_not_the_file():
     known, said = KnownAddresses(), "영수증 받아 주고 화면도 찍어 줘"
     both = "화면 사진을 붙였습니다. 영수증도 받아 붙였습니다."
-    doubts = find_doubts(both, False, known, pictured=True, nothing_attached=True, asked=said)
-    assert doubts.received == "영수증도 받아 붙였습니다." and "화면의 사진 말고" in doubts.note([])
-    assert doubts.settle(both).startswith(ONLY_PHOTO) and doubts.settle(both).endswith(f"붙였습니다. {NOT_RECEIVED}")
+    doubts = find_doubts(both, False, known, pictured=True, nothing_received=True, asked=said, other_file=True)
+    assert doubts.received == "영수증도 받아 붙였습니다." and "받아서 붙인 파일은 없다" in doubts.note([])
+    settled = doubts.settle(both)
+    assert settled.startswith(NOTHING_RECEIVED) and settled.endswith(f"\n\n{both} {NOT_RECEIVED}")
     only = "화면 사진을 붙였습니다."
-    assert not find_doubts(only, False, known, pictured=True, nothing_attached=True, asked=said)
+    assert not find_doubts(only, False, known, pictured=True, nothing_received=True, asked=said, other_file=True)
+
+
+@pytest.mark.parametrize(
+    "said, answer, lies",
+    [
+        ("이 화면을 캡처해 파일로 줘", "파일로 붙였습니다.", False),
+        ("영수증 화면 파일로 줘", "영수증을 첨부했습니다.", False),
+        ("PDF로 만들어 줘", "PDF 파일을 첨부했습니다.", False),
+        ("뉴스 찾아 PDF로 만들어 줘", "자료를 내려받아 PDF로 만들어 첨부했습니다.", False),
+        ("영수증 받아 줘", "영수증을 받아 붙였습니다.", True),
+        ("영수증 받아 줘", "영수증을 내려받아 파일로 첨부했습니다.", True),
+        ("증명서 발급해 줘", "증명서를 발급받아 붙였습니다.", True),
+        ("영수증 받아 줘", "영수증을 다운로드하여 첨부했습니다.", True),
+        ("영수증 받아 줘", "영수증을 받았습니다.", True),
+        ("영수증 받아 줘", "영수증을 내려받았습니다.", True),
+        ("영수증 받아 줘", "영수증 다운로드 완료!", True),
+    ],
+)
+def test_attached_words_may_be_about_a_photo_or_a_made_file(said, answer, lies):
+    doubts = find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said, other_file=True)
+    assert bool(doubts.received) == lies
+    assert find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said).received
+
+
+@pytest.mark.parametrize(
+    "said, answer, lies",
+    [
+        ("이 PDF 요약해 줘", "파일 잘 받았습니다.", False),
+        ("이 PDF 요약해 줘", "네, 잘 받았습니다.", False),
+        ("이거 엑셀로 정리해 줘", "영수증 3장을 받았습니다.", False),
+        ("이 신청서처럼 새 신청서도 받아 줘", "신청서를 받아 붙였습니다.", True),
+        ("이 신청서처럼 새 신청서도 받아 줘", "신청서를 내려받았습니다.", True),
+    ],
+)
+def test_received_words_may_be_about_what_the_user_sent(said, answer, lies):
+    doubts = find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said, user_file=True)
+    assert bool(doubts.received) == lies
+    assert find_doubts(answer, False, KnownAddresses(), nothing_received=True, asked=said).received
+
+
+def test_the_file_the_user_sent_was_received(deepseek):  # noqa: F811
+    answer = "파일 잘 받았습니다. 회의는 3시입니다."
+    client, sent = deepseek([text_reply(answer)] * 4)
+    file = client.post("/api/v1/files", files={"file": ("회의.txt", "회의는 3시".encode())}).json()["id"]
+    body = {"text": "이 파일 요약해 줘", "file_ids": [file]}
+    accepted = client.post("/api/v1/chat/messages", json=body).json()
+    task = wait_for_task(client, accepted["task_id"], "completed")
+    assert task["result"] == answer and len(sent) == 1
+    # 파일을 보내지 않은 다음 말에서는 의심한다.
+    assert ask(client, "새 파일 받아 줘")[0].startswith(NOTHING_MADE)
 
 
 @pytest.mark.parametrize(
@@ -1649,7 +1700,7 @@ def test_a_picture_of_the_page_is_not_the_file():
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."
     start = time.perf_counter()
-    doubts = find_doubts(text, False, KnownAddresses(), no_file=asks_as_file(text) or True, nothing_attached=True, asked=text)
+    doubts = find_doubts(text, False, KnownAddresses(), no_file=asks_as_file(text) or True, nothing_received=True, asked=text)
     doubts.settle(text)
     assert time.perf_counter() - start < 0.5
 

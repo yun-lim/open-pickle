@@ -25,8 +25,8 @@ NO_FILE = "(붙은 파일 없음)"
 # 화면의 사진이나 내려받은 파일은 붙어 있을 때
 NOTHING_NEW = "⚠️ 이번에 새로 만든 파일은 없습니다."
 NOT_MADE = "(새로 만든 파일 없음)"
-# 받아 붙였다고 했지만 받은 것이 없고 화면의 사진만 붙어 있을 때
-ONLY_PHOTO = "⚠️ 이번 답에 붙은 것은 화면의 사진뿐입니다."
+# 받아 붙였다고 했지만 화면의 사진이나 만든 파일만 붙어 있을 때
+NOTHING_RECEIVED = "⚠️ 이번 답에 받아서 붙인 파일은 없습니다."
 NOT_RECEIVED = "(받은 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
@@ -207,10 +207,12 @@ _FINISHED = r"\s*완료(?=\s*(?:입니다|[.!✅\n]|$))"
 _RECEIVED = re.compile(
     rf"(?P<pulled>(?:내려|다운)\s?받(?:았|아{_HELD}){_PAST}"
     rf"|다운로드(?:를|가|도)?\s?(?:(?:완료)?(?:했|하였|됐|되었)|마쳤|해{_HELD}){_PAST}|다운로드(?:를|가)?{_FINISHED})"
-    rf"|(?:(?:붙였|붙여{_HELD}|첨부(?:를|도)?\s?(?:완료)?(?:했|하였|됐|되었|드렸|해{_HELD})){_PAST}"
+    rf"|(?P<put>(?:붙였|붙여{_HELD}|첨부(?:를|도)?\s?(?:완료)?(?:했|하였|됐|되었|드렸|해{_HELD})){_PAST}"
     rf"|첨부(?:를)?{_FINISHED}|첨부(?:합니다|드립니다|드려요|해\s?(?:드립니다|드려요))|붙(?:입니다|여\s?(?:드립니다|드려요)))"
     rf"|(?<![가-힣])받(?:았|아{_HELD}){_PAST}"
 )
+# "영수증을 받아 붙였습니다"
+_FETCHED = re.compile(r"(?:(?<![가-힣])|내려|다운|발급)\s?받(?:아|고)|다운로드")
 # 받거나 붙인 것의 이름. _SURE_NAME 이 아니면 답에 글로 적은 것이거나("아래에 내역을 붙였습니다") 파일이 아닐 수 있다("순서").
 _RECEIVED_NAME = re.compile(
     rf"(?:[가-힣]{{0,6}}{_FILE_NAME}|[가-힣]{{1,8}}(?:서|증|권|등본|초본|성적표)|티켓)(?:\s?(?:파일|문서|사본|원본|사진|이미지|PDF|엑셀))*"
@@ -348,6 +350,10 @@ class Doubts:
     downloaded: tuple[str, ...] = ()
     # 사용자가 쓴 말
     asked: str = ""
+    # 화면의 사진이나 만든 파일이 답에 붙어 있다.
+    other_file: bool = False
+    # 사용자가 이번에 파일을 보냈다.
+    user_file: bool = False
 
     def __bool__(self) -> bool:
         return bool(
@@ -387,7 +393,7 @@ class Doubts:
                 "파일이라고 하지 않는다."
             )
         elif self.received:
-            nothing = "화면의 사진 말고 붙은 파일은" if self.pictured else "이번 답에 붙은 파일은"
+            nothing = "이번 답에 받아서 붙인 파일은" if self.other_file else "이번 답에 붙은 파일은"
             lines.append(
                 f'- 답에 "{self.received}" 라고 적었지만, {nothing} 없다. 받지 못했거나 거절됐으면 받지 못했다고 까닭과 함께 첫 '
                 "문장에 밝히고, 아직 받을 수 있으면 지금 받는다. 사용자가 보낸 파일이나 앞에서 받은 파일 이야기이면 고치지 않는다."
@@ -439,8 +445,11 @@ class Doubts:
             answer = _mark(answer, mark, partial(_claims_file, **attached))
             warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
         elif self.received:
-            mark, nothing = (NOT_RECEIVED, ONLY_PHOTO) if self.pictured else (NO_FILE, NOTHING_MADE)
-            answer = _mark(answer, mark, partial(_claims_received, asked=self.asked, pictured=self.pictured))
+            mark, nothing = (NOT_RECEIVED, NOTHING_RECEIVED) if self.other_file else (NO_FILE, NOTHING_MADE)
+            claims = partial(
+                _claims_received, asked=self.asked, other_file=self.other_file, user_file=self.user_file
+            )
+            answer = _mark(answer, mark, claims)
             warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
         if warning:
             answer = f"{warning}\n\n{answer}"
@@ -510,8 +519,10 @@ def find_doubts(
     downloaded: tuple[str, ...] = (),
     no_file: bool = False,
     partly_seen: bool = False,
-    nothing_attached: bool = False,
+    nothing_received: bool = False,
     asked: str = "",
+    other_file: bool = False,
+    user_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
@@ -520,8 +531,9 @@ def find_doubts(
     사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이 아닌 것을 만들었다는 말만 본다. goes_elsewhere 이면 붙어 있어도
     보냈거나 저장했다는 말이 맞는 말이 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
-    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. nothing_attached 는 화면의 사진 말고는 답에 붙인 파일이
-    없는지이고, 그때는 부탁(asked)이 무엇이었든 받았거나 붙였다는 말을 본다.
+    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다. nothing_received 는 웹사이트나 메일에서 받아 답에 붙인
+    파일이 없는지이고, 그때는 부탁(asked)이 무엇이었든 받았거나 붙였다는 말을 본다. other_file 은 화면의 사진이나 만든 파일은
+    붙어 있는지, user_file 은 사용자가 이번에 파일을 보냈는지이다.
     """
     links: dict[str, None] = {}
     cites = False
@@ -533,6 +545,7 @@ def find_doubts(
     attached = {"pictured": pictured, "photo_is_file": photo_is_file, "downloaded": downloaded}
     claims = partial(_claims, is_notice=is_notice, goes_elsewhere=goes_elsewhere, **attached)
     claims_file = partial(_claims_file, **attached)
+    claims_received = partial(_claims_received, asked=asked, other_file=other_file, user_file=user_file)
     return Doubts(
         "" if changed else _first(_CODE.sub(" ", answer), claims),
         _first(answer, claims_file) if no_file else "",
@@ -540,7 +553,7 @@ def find_doubts(
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
         _first(answer, _claims_all_watched) if partly_seen else "",
-        _first(answer, partial(_claims_received, asked=asked, pictured=pictured)) if nothing_attached else "",
+        _first(answer, claims_received) if nothing_received else "",
         unsure,
         is_notice,
         pictured,
@@ -548,6 +561,8 @@ def find_doubts(
         goes_elsewhere,
         downloaded,
         asked,
+        other_file,
+        user_file,
     )
 
 
@@ -696,10 +711,16 @@ def _claims_file(
     return False
 
 
-def _claims_received(sentence: str, asked: str = "", pictured: bool = False) -> bool:
-    """이번 답에 붙은 파일이 없는데 파일을 받았거나 붙였다고 한 문장인지. 남이 한 일과 앞에서 한 일은 아니다."""
+def _claims_received(
+    sentence: str, asked: str = "", other_file: bool = False, user_file: bool = False
+) -> bool:
+    """받아서 붙인 파일이 없는데 파일을 받았거나 붙였다고 한 문장인지. 남이 한 일과 앞에서 한 일은 아니다.
+
+    other_file 이면 붙였다는 말은 화면의 사진이나 만든 파일 이야기로 보고, 받아서 붙였다는 말만 본다. user_file 이면 받았다는
+    말은 사용자가 보낸 파일 이야기로 본다.
+    """
     sentence = re.sub(r"[`\"'“”‘’]|\([^()\n]{0,40}\)", "", without_emphasis(sentence))
-    if pictured:
+    if other_file:
         sentence = _PHOTO_ATTACHED.sub(" ", sentence)
     asked_file = bool(_ASKED_TO_RECEIVE.search(asked))
     for found in _RECEIVED.finditer(sentence):
@@ -709,6 +730,12 @@ def _claims_received(sentence: str, asked: str = "", pictured: bool = False) -> 
         if _BEFORE_NOW.search(before) or _THEN.search(rest) or named and _GIVEN.search(before[: named.start()]):
             continue
         if not found["pulled"] and _BY_OTHERS.search(before):
+            continue
+        if found["put"]:
+            # "자료를 받아 엑셀로 정리해 붙였습니다" 는 만든 파일 이야기이다.
+            if other_file and not _FETCHED.search(_MAKES.split(before)[-1]):
+                continue
+        elif user_file and not found["pulled"]:
             continue
         if _SOMEONE.search(before) and _SOMEONE.search(_RECEIVED_NAME.sub(" ", before)):
             continue
