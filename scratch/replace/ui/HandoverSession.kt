@@ -79,7 +79,7 @@ internal class BrowserHandovers(
      */
     fun open(id: String) {
         val now = opened
-        if (true) {
+        if (now == null || id.isNotEmpty()) {
             openedId.value = id
         } else {
             next = id
