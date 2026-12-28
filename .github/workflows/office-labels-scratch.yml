@@ -1,0 +1,44 @@
+name: Office labels (scratch)
+on:
+  push:
+    branches: [capy/office-labels-scratch]
+permissions:
+  contents: read
+jobs:
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*OfficeLabelPictures*' --tests '*MessageFilesTest*' --tests '*ChatTimelineTest*' --tests '*SheetOpenTest*' -i > screens.log 2>&1
+        working-directory: android
+      - if: always()
+        run: |
+          grep -E -A12 "^e:|^w: .*Attachments|FAILED|^BUILD|####" screens.log | cut -c1-400 | head -200
+          python3 - <<'EOF'
+          import glob, xml.etree.ElementTree as E
+          for p in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              r = E.parse(p).getroot()
+              print(r.get("name"), "tests", r.get("tests"), "failures", r.get("failures"), "errors", r.get("errors"), "skipped", r.get("skipped"))
+          EOF
+        working-directory: android
+      - name: The new assertions fail on the old label
+        run: |
+          python3 - <<'EOF'
+          p = "app/src/main/java/com/openpickle/app/ui/Attachments.kt"
+          s = open(p).read()
+          new = 'else -> DOCUMENT_TYPES.entries.firstOrNull { it.key in file.mime }?.value ?: "글"'
+          assert new in s
+          s = s.replace(new, 'file.mime.endsWith("spreadsheetml.sheet") -> "엑셀"\n        else -> "글"')
+          open(p, "w").write(s)
+          EOF
+          if bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatTimelineTest*' -i > old.log 2>&1; then echo "OLD CODE PASSED"; exit 1; fi
+          grep -E "FAILED|ComparisonFailure|tests completed" old.log | head
+          grep -q "a file card says what it is FAILED" old.log
+        working-directory: android
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: screens, path: "android/screens.log\nandroid/old.log\nandroid/app/build/office-labels", retention-days: 7}
