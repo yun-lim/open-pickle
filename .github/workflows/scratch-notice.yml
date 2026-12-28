@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [new, old, all]
+        side: [new]
     name: ${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -32,6 +32,6 @@ jobs:
         run: find app/src/test -name '*.kt' ! -name RvNotice230Test.kt -delete
       - run: sed -i 's/^        unitTests.all { test ->$/&\n            test.maxHeapSize = "3g"\n            test.testLogging { showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }/' app/build.gradle.kts
       - run: for i in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:robolectricAndroid && break; sleep 60; done
-      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest
+      - run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*queued*" --tests "*finishedThenNext*" --tests "*direct30*" --tests "*anotherHandover*"
       - if: always()
         run: python3 -c "import glob,xml.etree.ElementTree as E;r=[E.parse(f).getroot() for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml')];print('####',{k:sum(int(x.get(k)) for x in r) for k in ('tests','failures','errors','skipped')});[print('#### FAILED',c.get('classname'),c.get('name'),(c.find('failure').get('message') or '')[:900]) for x in r for c in x.iter('testcase') if c.find('failure') is not None]"
