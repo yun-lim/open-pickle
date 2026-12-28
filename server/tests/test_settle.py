@@ -335,9 +335,13 @@ def test_a_word_that_points_at_the_work_settles_it(lost, before, said):
     assert unsure(client)[0]["settled"] == "done"
 
 
-def test_a_question_about_something_else_is_not_asking_back(lost):
+@pytest.mark.parametrize(
+    "before", ["반품 택배 말씀이세요? 메일로 온 안내가 있습니다.", "김대리에게 보낸 메일이 하나 있습니다."]
+)
+def test_a_question_about_something_else_is_not_asking_back(lost, before):
+    """그 일의 낱말이 있어도 묻지 않았으면 되물은 것이 아니다."""
     client, sent, _, approval_id = lost()
-    talk(client, sent, "택배 언제 보내?", text_reply("반품 택배 말씀이세요? 메일로 온 안내가 있습니다."))
+    talk(client, sent, "택배 언제 보내?", text_reply(before))
     talk(client, sent, "응 갔어", settling(approval_id), text_reply("네"))
     assert unsure(client)[0]["settled"] is None
 
