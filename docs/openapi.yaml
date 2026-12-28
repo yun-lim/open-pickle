@@ -197,11 +197,95 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/files/video:
+    post:
+      tags: [files]
+      operationId: uploadVideoScenes
+      summary: 영상에서 뽑은 장면 올리기
+      description: |
+        영상은 원본을 받지 않습니다. 폰이 고르게 뽑은 장면을 시각과 함께 올리면 파일 하나(`kind` 가 video)로 저장하고,
+        `file_ids` 로 메시지에 붙입니다. 소리는 올리지 않습니다. 장면은 사진처럼 긴 변 1,024px 이하의 JPEG 로 다시
+        저장하므로 촬영 위치가 남지 않습니다. 하루 안에 보내지 않으면 지웁니다.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [duration_ms, scenes_ms, scenes]
+              properties:
+                name:
+                  type: string
+                  description: 폰에 있는 영상의 이름
+                duration_ms:
+                  type: integer
+                  minimum: 1
+                  maximum: 86400000
+                  description: 영상의 길이
+                scenes_ms:
+                  type: array
+                  minItems: 1
+                  maxItems: 24
+                  description: 장면의 시각. 작은 것부터 scenes 와 같은 수만큼 되풀이해 넣습니다
+                  items:
+                    type: integer
+                scenes:
+                  type: array
+                  minItems: 1
+                  maxItems: 24
+                  description: 장면(JPEG, PNG, WebP). 모두 합쳐 20MB 까지
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '201':
+          description: 저장한 영상
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files/{file_id}/scenes/{number}:
+    get:
+      tags: [files]
+      operationId: downloadScene
+      summary: 붙인 영상의 장면 하나 받기
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: number
+          in: path
+          required: true
+          description: "`scenes_ms` 에서의 순서. 0부터 셉니다"
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: 장면
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/files/{file_id}:
     get:
       tags: [files]
       operationId: downloadFile
       summary: 올린 그대로의 파일 받기
+      description: 붙인 영상은 원본이 폰에만 있어 404 입니다. 장면은 `/scenes/{number}` 로 받습니다.
       parameters:
         - name: file_id
           in: path
@@ -1644,8 +1728,8 @@ components:
           type: string
           enum: [image, pdf, text, video]
           description: |
-            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 입니다.
-            올릴 수는 없습니다
+            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 이거나,
+            `scenes_ms` 가 있으면 사용자가 붙인 영상입니다
         created_at:
           type: string
           format: date-time
@@ -1657,6 +1741,14 @@ components:
         height:
           type: [integer, 'null']
           description: 사진의 세로 픽셀 수. 규칙은 width 와 같습니다
+        duration_ms:
+          type: [integer, 'null']
+          description: 붙인 영상의 길이. 다른 파일이면 null 입니다
+        scenes_ms:
+          type: array
+          description: 붙인 영상에서 뽑은 장면의 시각. 다른 파일이면 비어 있습니다
+          items:
+            type: integer
 
     ChatMessageRequest:
       type: object

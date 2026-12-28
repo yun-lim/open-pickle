@@ -115,9 +115,15 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
 )
+# '결제하기 취소·환불 불가' 의 취소는 하려는 일이 아니라 결제의 조건이다.
+CANCEL = (
+    r"(?:cancel|취소(?!(?:[\s·/,가는은]|및|환불|반품|교환|변경)*"
+    r"(?:불가|가능|못|되지|안\s?[되돼된됨됩]|(?:할|하실)\s?수)))"
+)
 # 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다.
 NOT_PAYING = re.compile(
-    rf"(?:{PAYING.pattern})\S{{0,3}}\s*(?:취소|cancel|{READ_ONLY_LINK.pattern})"
+    rf"(?:{PAYING.pattern})(?:[가-힣]{{0,3}}\s*{CANCEL}"
+    rf"|\S{{0,3}}\s*(?:{READ_ONLY_LINK.pattern}))"
     rf"|cancel\w*\s+(?:(?:my|the|this|your)\s+)?(?:{PAYING.pattern})",
     re.IGNORECASE,
 )
