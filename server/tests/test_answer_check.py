@@ -20,10 +20,12 @@ from app.agent import (
 from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
+    NOT_MADE,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
     NOTHING_MADE,
+    NOTHING_NEW,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
@@ -31,6 +33,7 @@ from app.answer_check import (
     find_claim,
     find_doubts,
     is_ok,
+    needs_more_than_photo,
     only_announces,
     with_right_links,
 )
@@ -76,6 +79,12 @@ def ask(client, text="내일 3시 치과 넣어 줘"):
         "주문이 완료되었습니다.",
         "30분 뒤에 알려드릴게요.",
         "내일 아침 7시에 깨워 드리겠습니다.",
+        "지수 님을 회의에 초대했어요.",
+        "기획 회의에서 지수 님을 **뺐어요**.",
+        "초대 취소 메일도 지수 님에게 나갔습니다.",
+        "제가 지수 님을 내일 회의에 초대했습니다.",
+        "지수 님을 1월 8일(금) 11:00 기획 회의 참석자에서 뺐습니다.",
+        "네, 지수씨는 뺐어요.",
     ],
 )
 def test_words_that_claim_an_action(text):
@@ -129,6 +138,7 @@ def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
         ("12월 거래내역 엑셀을 이번 답에 저장했습니다.", False, False),
         ("영수증 파일을 받아 붙였습니다.", False, False),
         ("**PDF** 를 첨부했어요.", False, False),
+        ("영수증 PDF 는 붙였고 워드 파일도 붙였습니다.", False, True),
         ("엑셀 파일을 만들었어요.", False, True),
         ("영수증을 엑셀로 정리했습니다.", False, True),
         ("영수증을 받아 붙였고 환불도 신청했습니다.", True, False),
@@ -136,10 +146,53 @@ def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
     ],
 )
 def test_a_download_is_only_a_ground_for_having_attached_it(text, claims, file_claims):
-    doubts = find_doubts(text, False, KnownAddresses(), downloaded=True, no_file=True)
+    names = ("영수증.pdf", "12월 거래내역.xlsx")
+    doubts = find_doubts(text, False, KnownAddresses(), downloaded=names, no_file=True)
     assert (bool(doubts.claim), bool(doubts.file_claim)) == (claims, file_claims)
     # 받은 것이 없으면 모두 거짓이다.
     assert find_doubts(text, False, KnownAddresses(), no_file=True)
+
+
+@pytest.mark.parametrize(
+    "text, photo_is_file, claims",
+    [
+        ("화면을 캡처하고 엑셀 파일을 만들었습니다.", False, True),
+        ("화면 사진과 엑셀 파일을 붙였습니다.", False, True),
+        ("파일을 만들었어요.", False, True),
+        ("화면 사진 파일을 붙였습니다. 엑셀은 만들지 못했습니다.", False, False),
+        ("화면을 캡처해 파일로 첨부해 드렸습니다.", False, False),
+        ("캡처 파일을 만들었어요.", False, False),
+        ("네, 파일로 만들었어요. 원하시면 PDF 로 바꿔 드릴게요.", True, False),
+        ("화면을 **PDF** 파일로 만들었습니다.", True, True),
+        ("화면을 캡처해 PDF로 붙였습니다.", True, True),
+        ("화면의 표를 문서로 정리했습니다.", True, True),
+    ],
+)
+def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
+    doubts = find_doubts(
+        text, False, KnownAddresses(), pictured=True, photo_is_file=photo_is_file, no_file=True
+    )
+    assert bool(doubts.file_claim) is claims
+    if claims:
+        settled = doubts.settle(text)
+        assert settled.startswith(NOTHING_NEW) and settled.endswith(NOT_MADE) and "붙은 파일" not in settled
+        assert "화면의 사진뿐" in doubts.note([])
+
+
+@pytest.mark.parametrize(
+    "said, needs",
+    [
+        ("화면을 캡처하고 표를 엑셀로 정리해 줘", True),
+        ("화면을 PDF로 저장해 줘", True),
+        ("화면에 나온 내용을 문서로 정리해 줘", True),
+        ("화면을 찍고 표는 xlsx 파일로 줘", True),
+        ("화면을 파일로 줘", False),
+        ("키워드 검색 화면을 캡처해 파일로 줘", False),
+        ("https://docs.example/a.pdf 화면을 찍어 파일로 줘", False),
+    ],
+)
+def test_words_a_page_photo_cannot_answer(said, needs):
+    assert needs_more_than_photo(said) is needs
 
 
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
@@ -168,6 +221,13 @@ def test_bold_marks_do_not_change_what_an_answer_means():
         "영업시간은 오전 10시부터입니다.",
         "```\n저장했습니다.\n```",
         "등록하려면 예약 완료 문자가 필요합니다.",
+        "초대하면 지수 님에게 메일이 나갑니다.",
+        "이 표에서 광고는 뺐어요.",
+        "박 팀장님이 내일 3시 회의에 **초대했어요**.",
+        "1월 5일 워크숍에 초대되었습니다.",
+        "어제 전 직원에게 안내 메일이 나갔습니다.",
+        "이 일정에서 이동 시간은 뺐습니다.",
+        "명단에서 중복된 이름은 뺐습니다.",
     ],
 )
 def test_words_that_do_not(text):

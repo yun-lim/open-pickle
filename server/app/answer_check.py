@@ -36,6 +36,7 @@ _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
 _SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
 _KEPT = r"\s*(?:두었|뒀|놓았|놨|드렸)"
+_INVITED = rf"초대(?:를)?\s*(?:(?:완료)?(?:했|하였)|해{_KEPT}){_ENDING}"
 _DONE = re.compile(
     r"(?:등록|추가|저장|예약|설정|생성|삭제|취소|변경|수정|전송|발송|주문|결제|구매|신청|접수|제출|"
     r"업로드|기억|연결|해지|송금|이체|메모)(?:을|를|이|가)?\s*"
@@ -44,6 +45,11 @@ _DONE = re.compile(
     r"(?=\s*(?:입니다|[.!✅\n]|$))"
     rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|켰){_ENDING}"
     rf"|(?:보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려){_KEPT}{_ENDING}"
+    # "워크숍에 초대되었습니다" 와 "안내 메일이 나갔습니다" 는 읽은 메일을 전하는 말일 때가 많다.
+    rf"|{_INVITED}"
+    rf"|(?:초대|취소)\s?(?:\S+\s)?메일(?:이|도|은)?\s(?:\S+\s){{0,4}}나?갔{_ENDING}"
+    # "표에서 광고는 뺐어요" 는 글을 고친 말이다.
+    rf"|(?:님|(?<![날글])씨)(?:을|를|은|는|도)?\s(?:\S+\s){{0,8}}뺐{_ENDING}"
 )
 # 예약 실행의 답은 그대로 폰 알림이 되므로, 사용자에게 알림을 보냈다는 말은 맞는 말이다.
 _NOTICE_SENT = re.compile(
@@ -52,22 +58,37 @@ _NOTICE_SENT = re.compile(
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
 # 찍은 화면이나 내려받은 파일이 답에 붙어 있으면 그것을 보냈다는 말은 맞는 말이다.
-_SENT = (
-    r"(?:을|를|도|은|는|으로|로)?\s*"
-    r"(?:(?:찍어서?|캡처해서?|(?:내려)?받아서?|다운로드해서?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
-    rf"(?:보냈|보내{_KEPT}|(?:전송|저장)(?:을\s*)?(?:완료)?(?:했|해{_KEPT})){_ENDING}"
+_HOW = (
+    r"(?:을|를|도|은|는|으로|로)?\s*(?:(?:찍어서?|캡처해서?|(?:내려)?받아서?|다운로드해서?|파일로|함께|같이|여기에?|아래에?|"
+    r"(?:이번\s*)?답(?:변)?에)\s*){0,3}"
 )
-_PHOTO_SENT = re.compile(
-    rf"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?{_SENT}"
+_SENT = rf"(?:보냈|보내{_KEPT}|(?:전송|저장)(?:을\s*)?(?:완료)?(?:했|해{_KEPT})){_ENDING}"
+_PHOTO = rf"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?{_HOW}"
+_PHOTO_SENT = re.compile(_PHOTO + _SENT)
+_PHOTO_ATTACHED = re.compile(
+    rf"{_PHOTO}(?:붙였|붙여{_KEPT}|첨부(?:를\s*)?(?:완료)?(?:했|해{_KEPT})|보냈|보내{_KEPT})"
+    r"|(?:사진|캡처|캡쳐|스크린\s*샷)\s*파일(?:을|도)?\s*(?:만들었|저장했)"
 )
 _FILE_SENT = re.compile(
     r"(?:파일|문서|서류|자료|양식|PDF|피디에프|엑셀|한글|워드|영수증|신청서|계약서|명세서|증명서|확인서|고지서|안내문|공고문?|"
-    rf"내역서?)(?:\s*(?:파일|문서|PDF|엑셀))?{_SENT}",
+    rf"내역서?)(?:\s*(?:파일|문서|PDF|엑셀))?{_HOW}{_SENT}",
     re.IGNORECASE,
 )
 # 내려받은 파일로는 할 수 없는, 새로 만들었다는 말
 _MAKES = re.compile(r"만들|담|뽑|바꾸|바꿨|바꿔|작성|제작|완성|변환|정리|생성")
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
+# 파일의 형식과 그 이름의 끝
+_SUFFIXES = {
+    "PDF|피디에프": (".pdf",),
+    "엑셀|xlsx?|스프레드시트": (".xlsx", ".xls", ".csv"),
+    "csv": (".csv",),
+    "워드|docx?": (".docx", ".doc"),
+    "pptx?": (".pptx", ".ppt"),
+}
+# 화면을 찍은 사진으로는 대신할 수 없는 파일
+_NOT_A_PHOTO = re.compile(
+    rf"(?<![가-힣A-Za-z])(?:{_FILE_FORMAT}|문서|보고서|파워포인트|피피티|한글\s*파일|hwpx?)(?![A-Za-z])", re.IGNORECASE
+)
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
 _COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권))"
 _NOT_ASKING = r"(?!었|았|했|하는|하?면|\S{0,9}\s*(?:준|줬|주신|달라|드린|뒀|놨|요령|방법|법\s))"
@@ -99,6 +120,8 @@ _OTHER_THING = re.compile(r"(?:[을를은는만]|(?<!새)(?<!대)로)\s")
 _KNOWN_FILE = re.compile(r"(?:(?:^|\s)[이그]|주신|올린|보낸|첨부(?:한|하신)?|아까|이미|앞\s?답에|위에)\s+$")
 _NOT_MADE = re.compile(r"(?:^|\s)(?:못|안|아까|이미|어제|옮|넣|붙|들어|만들(?![어었]))")
 _SOMEONE = re.compile(r"(?<=[가-힣])(?<![제내같많없])(?<!파일)(?<!문서)[이가]\s")
+# "박 팀장님이 회의에 초대했어요"
+_INVITED_BY_SOMEONE = re.compile(rf"{_SOMEONE.pattern}(?:(?!제가\s|내가\s)\S+\s){{0,6}}{_INVITED}")
 _TO_PERSON = re.compile(r"(?<!사용자)(?<!사용자님)(?:에게|한테|(?<!함)께)(?:도|만|는)?\s")
 # "아내 폰으로". 앞말이 사람이 아니라 문장의 앞부분이면("시간이라고 폰으로") 사용자의 폰이다.
 _TO_PHONE = re.compile(r"(?:(\S+)\s+)?(\S*?)(?:휴대|핸드|스마트)?폰(?:으로|에)(?:도|만|는)?\s")
@@ -189,9 +212,12 @@ class Doubts:
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
     is_notice: bool = False
-    # 열어 둔 화면의 사진이나 웹사이트에서 내려받은 파일이 답에 붙어 있다.
+    # 열어 둔 화면의 사진이 답에 붙어 있다.
     pictured: bool = False
-    downloaded: bool = False
+    # 그 사진이 부탁받은 파일이기도 하다.
+    photo_is_file: bool = False
+    # 웹사이트에서 내려받아 답에 붙인 파일의 이름
+    downloaded: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.file_claim or self.links or self.unsearched)
@@ -221,8 +247,10 @@ class Doubts:
                 "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
             )
         if self.file_claim:
+            others = ["화면의 사진"] * self.pictured + ["내려받은 파일"] * bool(self.downloaded)
+            attached = f"답에 붙은 것은 {'과 '.join(others)}뿐이고 새로 만든" if others else "만들어 답에 붙은"
             lines.append(
-                f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 만들어 답에 붙은 파일은 없다. 지금 파일 만드는 '
+                f'- 답에 "{self.file_claim}" 라고 적었지만, 이번 요청에서 {attached} 파일은 없다. 지금 파일 만드는 '
                 "툴을 부르고, 만들 수 없으면 만들지 못했다고 첫 문장에 밝힌다. 답 안에 글이나 표로 적었다는 뜻이면 "
                 "파일이라고 하지 않는다."
             )
@@ -262,7 +290,13 @@ class Doubts:
             mark, nothing = NO_FILE, NOTHING_MADE
             if self.pictured or self.downloaded:
                 mark, nothing = NOT_MADE, NOTHING_NEW
-            answer = _mark(answer, mark, partial(_claims_file, downloaded=self.downloaded))
+            claims = partial(
+                _claims_file,
+                pictured=self.pictured,
+                photo_is_file=self.photo_is_file,
+                downloaded=self.downloaded,
+            )
+            answer = _mark(answer, mark, claims)
             warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
         if warning:
             answer = f"{warning}\n\n{answer}"
@@ -325,13 +359,15 @@ def find_doubts(
     unsure: bool = False,
     is_notice: bool = False,
     pictured: bool = False,
-    downloaded: bool = False,
+    photo_is_file: bool = False,
+    downloaded: tuple[str, ...] = (),
     no_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
-    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을,
-    downloaded 는 내려받은 파일을 답에 붙였는지이며, 무언가를 바꾼 것은 아니다.
+    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을
+    답에 붙였는지이고 downloaded 는 내려받아 답에 붙인 파일의 이름이며, 둘 다 무언가를 바꾼 것은 아니다. photo_is_file 이면 그
+    사진이 부탁받은 파일이므로, 엑셀이나 PDF 처럼 사진이 아닌 것을 만들었다는 말만 본다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     """
     links: dict[str, None] = {}
@@ -342,15 +378,17 @@ def find_doubts(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     claims = partial(_claims, is_notice=is_notice, pictured=pictured, downloaded=downloaded)
+    claims_file = partial(_claims_file, pictured=pictured, photo_is_file=photo_is_file, downloaded=downloaded)
     return Doubts(
         "" if changed else _first(_CODE.sub(" ", answer), claims),
-        _first(answer, partial(_claims_file, downloaded=downloaded)) if no_file else "",
+        _first(answer, claims_file) if no_file else "",
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
         unsure,
         is_notice,
         pictured,
+        photo_is_file,
         downloaded,
     )
 
@@ -391,6 +429,11 @@ def asks_as_file(said: str) -> bool:
     return bool(_ASKED_AS_FILE.search(said))
 
 
+def needs_more_than_photo(said: str) -> bool:
+    """엑셀, PDF, 문서처럼 화면의 사진으로는 대신할 수 없는 파일을 말했는지."""
+    return bool(_NOT_A_PHOTO.search(re.sub(r"https?://\S+", " ", said)))
+
+
 def _first(answer: str, claims: Callable[[str], bool]) -> str:
     sentences = [x for x in _SENTENCE_OR_BLOCK.findall(answer) if not x.startswith("```")]
     return next((x for x in sentences if claims(x)), "").strip(" *#>-_")
@@ -418,15 +461,23 @@ def _to_someone_else(before: str) -> bool:
     return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
-def _claims_file(sentence: str, downloaded: bool = False) -> bool:
+def _was_downloaded(said: str, names: tuple[str, ...]) -> bool:
+    """내려받은 파일 가운데 그 형식의 것이 있는지. 형식을 말하지 않았으면 그렇다고 본다."""
+    kinds = [suffixes for word, suffixes in _SUFFIXES.items() if re.search(word, said, re.IGNORECASE)]
+    return bool(names) and (not kinds or any(name.lower().endswith(kind) for kind in kinds for name in names))
+
+
+def _claims_file(
+    sentence: str, pictured: bool = False, photo_is_file: bool = False, downloaded: tuple[str, ...] = ()
+) -> bool:
     """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다.
 
-    downloaded 면 붙였다는 말은 맞는 말이므로 만들었다는 말만 본다.
+    내려받은 파일을 붙였다는 말은 맞는 말이다. PDF 를 내려받고 엑셀을 붙였다고 한 것은 아니다.
     """
     sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
+    if pictured:
+        sentence = _PHOTO_ATTACHED.sub(" ", sentence)
     for found in _MADE.finditer(sentence):
-        if downloaded and not _MAKES.search(found[0]):
-            continue
         before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
         named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
         rest = before[named.end() :] if named else before
@@ -436,13 +487,17 @@ def _claims_file(sentence: str, downloaded: bool = False) -> bool:
             continue
         if named and _KNOWN_FILE.search(before[: named.start()]):
             continue
+        if not _MAKES.search(found[0]) and _was_downloaded(named[0] if named else "", downloaded):
+            continue
+        if photo_is_file and not (named and needs_more_than_photo(named[0])):
+            continue
         if named and named["to"] or not _OTHER_THING.search(rest):
             return True
     return False
 
 
 def _claims(
-    sentence: str, is_notice: bool = False, pictured: bool = False, downloaded: bool = False
+    sentence: str, is_notice: bool = False, pictured: bool = False, downloaded: tuple[str, ...] = ()
 ) -> bool:
     sentence = _words(sentence)
     known = (_NOTICE_SENT, is_notice), (_PHOTO_SENT, pictured), (_FILE_SENT, downloaded)
@@ -450,6 +505,6 @@ def _claims(
         sent = sends.search(sentence) if holds else None
         if sent is not None and not _to_someone_else(sentence[: sent.start()]):
             sentence = sentence[: sent.start()] + sentence[sent.end() :]
-    if _DONE.search(sentence):
+    if _DONE.search(_INVITED_BY_SOMEONE.sub(" ", sentence)):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)

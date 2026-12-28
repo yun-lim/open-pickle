@@ -25,6 +25,8 @@ TOOL_STARTED = "tool.started"
 TOOL_EXECUTED = "tool.executed"
 # 예약 실행의 태스크가 어느 스케줄의 것인지 남긴다.
 SCHEDULE_STARTED = "schedule.started"
+# 예약 실행이 기다리지 않고 남긴 승인 카드의 태스크에, 어느 스케줄의 어느 실행이 남겼는지 적는다.
+CARD_LEFT = "schedule.card_left"
 
 CUT_OFF = "하는 도중에 서버가 꺼져 됐는지 알 수 없습니다"
 _FILE_ID = re.compile(r"\bfile_\w+")
@@ -44,8 +46,8 @@ class EarlierWork:
     summaries: dict[str, str] = field(default_factory=dict)
     # 만들었지만 아직 답에 붙이지 못한 파일
     files: tuple[s.FileInfo, ...] = ()
-    # 그 가운데 웹사이트에서 내려받은 것이 있는지
-    downloaded: bool = False
+    # 그 가운데 웹사이트에서 내려받은 것의 이름
+    downloaded: tuple[str, ...] = ()
     # 맡긴 일이나 그림, 영상이 서버와 함께 멈췄는지
     lost_job: bool = False
     # 받지 못한 영상의 돈이 나갔을 수 있는지
@@ -73,7 +75,8 @@ class EarlierWork:
 
     @property
     def denied(self) -> dict[str, ToolOutcome]:
-        return {o.name: o for o in self.outcomes if o.denied}
+        """사용자가 승인하지 않은 일. 카드만 남긴 툴로는 다른 일을 또 물을 수 있어 넣지 않는다."""
+        return {o.name: o for o in self.outcomes if o.denied and not o.waiting}
 
     def did(self, tools: ToolRegistry) -> str:
         """한 일의 이름."""
@@ -181,6 +184,8 @@ async def earlier_work(
             running = ""
         elif action == TOOL_EXECUTED:
             running = ""
+            if detail.get("unasked"):
+                continue  # 하지도 묻지도 않았으므로 이어서 답할 때 다시 부르면 된다
             condition = detail.get("condition", condition)
             ok, approval_id = bool(detail.get("ok")), detail.get("approval_id")
             recorded.add(approval_id)
@@ -191,6 +196,7 @@ async def earlier_work(
                     contents[name].popleft() if contents[name] else "",
                     approval_id,
                     denied=bool(detail.get("denied")),
+                    waiting=bool(detail.get("waiting")),
                     changed=bool(detail.get("changed", ok and approval_id)),
                     files=tuple(detail.get("files", ())),
                 )
@@ -206,7 +212,8 @@ async def earlier_work(
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
     files: list[s.FileInfo] = []
-    lost_job = paid_video = downloaded = False
+    downloaded: tuple[str, ...] = ()
+    lost_job = paid_video = False
     for outcome in list(outcomes):
         if outcome.name in FILE_TOOLS and outcome.ok:
             found = _FILE_ID.search(outcome.content)
@@ -220,14 +227,18 @@ async def earlier_work(
             # 웹사이트에서 내려받은 파일. 열어 둔 페이지는 서버와 함께 사라져 다시 받지 못하므로 받은 것을 붙인다.
             received = [file.info for id_ in outcome.files if (file := await store.get_file(id_))]
             files += received
-            downloaded = downloaded or bool(received)
+            downloaded += tuple(info.name for info in received)
         if outcome.name in (START_JOB, *MEDIA_TOOLS) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None
             if job is None or job.status is s.TaskStatus.FAILED:
                 paid = job is not None and await may_have_paid(store, job.id)
                 lost_job, paid_video = lost_job or not paid, paid_video or paid
-    used = {o.name for o in outcomes if o.changed or (o.ok and _acts(tools, o.name))}
+    used = {
+        o.name
+        for o in outcomes
+        if o.changed or (o.ok and _acts(tools, o.name) and not _only_opened(tools, o))
+    }
     kept = [
         # 하려던 것(target)은 적어 두지 않아 알 수 없다.
         replace(o, target="" if o.name in used else None)
@@ -258,6 +269,17 @@ async def schedule_of(store: Store, task_id: str) -> str | None:
     return next((str(d["schedule_id"]) for action, d in log if action == SCHEDULE_STARTED), None)
 
 
+async def left_by(store: Store, task_id: str) -> dict[str, str] | None:
+    """예약 실행이 남긴 승인 카드의 태스크면 그 스케줄(schedule_id)과 실행(run)."""
+    return next((d for action, d in await store.task_log(task_id) if action == CARD_LEFT), None)
+
+
 def _acts(tools: ToolRegistry, name: str) -> bool:
     tool = tools.get(name)
     return tool is not None and not repeatable(tool)
+
+
+def _only_opened(tools: ToolRegistry, outcome: ToolOutcome) -> bool:
+    """승인 없이 페이지를 연 것인지. 서버가 꺼지면 열어 둔 페이지도 닫히므로 다시 열 수 있어야 한다."""
+    tool = tools.get(outcome.name)
+    return tool is not None and tool.url_argument is not None and outcome.approval_id is None

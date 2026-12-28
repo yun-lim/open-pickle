@@ -27,6 +27,7 @@ from app.tools.registry import ToolError
 
 from . import test_browser_session
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_answer_check import add_tool
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_handover import PHONE, phone  # noqa: F401
 from .test_browser_login import free_port
@@ -246,15 +247,17 @@ def test_programs_and_unknown_kinds_are_refused(name, data, why):
 
 async def test_a_file_received_before_a_restart_is_still_attached(client):
     store, tools = InMemoryStore(), client.app.state.runtime.tools
+    add_tool(client, "mail_attachment", returns_untrusted=True)
     # 늦게 온 파일은 browser_look 에서 붙는다. 메일의 첨부는 다시 읽을 수 있어 그때 다시 붙는다.
     files = []
-    for name in ("browser_visit", "browser_look", "gmail_read_attachment"):
+    for name in ("browser_visit", "browser_look", "mail_attachment"):
         files.append(await read_download(f"file_{name}", "영수증.pdf", RECEIPT))
         await store.add_file(files[-1])
         detail = {"tool_name": name, "ok": True, "files": [files[-1].id, "file_gone"]}
         await store.add_audit("system", TOOL_EXECUTED, "task_1", detail)
     work = await earlier_work(store, tools, "task_1")
-    assert work.files == tuple(file.info for file in files[:2]) and work.downloaded and not work.changed
+    assert work.files == tuple(file.info for file in files[:2]) and not work.changed
+    assert work.downloaded == ("영수증.pdf",) * 2
 
 
 # --- 실제 브라우저 ---
@@ -444,6 +447,7 @@ async def test_files_come_from_a_browser_in_another_container(desk, shop, big, t
     [
         ("예약하고 영수증도 줘", "예약을 완료했습니다.", NOT_RUN),
         ("영수증으로 엑셀 파일 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
+        ("영수증으로 엑셀 파일 만들어 줘", "영수증을 정리한 엑셀 파일을 붙였습니다.", NOT_MADE),
         ("영수증 받아서 보내 줘", "영수증 PDF를 받아 보내 드렸습니다.", ""),
     ],
 )

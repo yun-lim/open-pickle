@@ -224,10 +224,12 @@ internal fun ChatScreen(
     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
     val listed = remember(rows, olderCursor == null) { Any() }
     val drawn = remember { arrayOf(listed) }
+    // 알림을 눌러 옮겨 가는 답의 줄. 그려지기 전에 글이 또 바뀌면, 보던 줄로 되돌아가지 않고 이 줄로 간다.
+    val goingTo = remember { arrayOf<String?>(null) }
     SideEffect {
         if (drawn[0] !== listed && !followLatest) {
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
-            rowToHold(visible, listState.isScrollInProgress)?.let { row ->
+            (goingTo[0]?.let { VisibleRow(it, 0) } ?: rowToHold(visible, listState.isScrollInProgress))?.let { row ->
                 val index = rowIndex(row.key)
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
@@ -380,13 +382,24 @@ internal fun ChatScreen(
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
             // 방금 맞춘 글이 그려진 뒤에 옮긴다. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다.
+            // 승인 목록도 다 읽은 뒤에 옮긴다. 먼저 옮기면 늦게 온 카드가 목록을 카드로 데려간다.
             val index = snapshotFlow {
                 val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-                if (drawn == bubbles) rowIndex(found.rowKey) else -1
+                val cardsSeen = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
+                if (cardsSeen && drawn == bubbles) rowIndex(found.rowKey) else -1
             }.first { it >= 0 }
-            followLatest = found.id == bubbles.last { !it.preparing }.id
+            // 카드가 있으면 맨 아래는 답이 아니라 카드다.
+            followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
+            // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
+            val before = listState.layoutInfo
+            goingTo[0] = found.rowKey
             listState.requestScrollToItem(index)
+            try {
+                snapshotFlow { listState.layoutInfo }.first { it !== before }
+            } finally {
+                goingTo[0] = null
+            }
         }
         onTaskOpened()
     }
@@ -657,14 +670,14 @@ internal fun ChatScreen(
                 notice = when (result.approval.status) {
                     "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
                     "rejected" -> "거절 기록됨"
-                    "expired" -> "승인 만료됨"
+                    "expired" -> APPROVAL_EXPIRED
                     else -> "승인 상태: ${result.approval.status}"
                 }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 if (error is IOException && apiClient.resolveApprovalExpiry(approval.id, error)) {
                     pendingApprovals = pendingApprovals - approval.id
-                    notice = "승인 시간이 만료되어 실행하지 않았습니다."
+                    notice = APPROVAL_EXPIRED
                 } else {
                     notice = "승인 처리 결과를 확인하지 못했습니다. 대기 목록을 다시 불러오세요."
                     approvalsSynced = false
@@ -801,7 +814,7 @@ internal fun ChatScreen(
                             approvalEvents++
                             pendingApprovals = pendingApprovals - d.approval.id
                             notice = when (d.approval.status) {
-                            "expired" -> "승인 시간이 만료되어 실행하지 않았습니다."
+                            "expired" -> APPROVAL_EXPIRED
                             "rejected" -> "거절 기록됨"
                             "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
                             else -> "승인 상태: ${d.approval.status}"
@@ -956,8 +969,8 @@ internal fun ChatScreen(
         if (handovers.opened != null) voiceInput.leave()
     }
     // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
-    LaunchedEffect(openTask, openApproval) {
-        if (openTask == null && openApproval == null) return@LaunchedEffect
+    LaunchedEffect(openTask, openApproval, openHandover) {
+        if (openTask == null && openApproval == null && openHandover == null) return@LaunchedEffect
         viewing = null
         showAttach = false
     }

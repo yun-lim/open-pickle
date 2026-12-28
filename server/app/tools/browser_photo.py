@@ -32,6 +32,7 @@ from ..router import ToolSpec
 from ..store import Store, new_id
 from ..vault import Vault
 from .browser_session import DESCRIBE_JS, BrowserSessions, Session, element_key, is_private
+from .browser_window import _host
 from .files import room_for_file
 from .registry import Tool, ToolError
 
@@ -47,13 +48,23 @@ JPEG_QUALITY = 85
 COVER = (128, 128, 136)
 COVER_MARGIN = 2
 MAX_AROUND_CHARS = 100
-# 찍는 동안 가릴 자리가 바뀌면 이만큼까지 다시 찍는다.
-TRIES = 4
+# 찍는 동안 가릴 자리가 바뀌면 조금 쉬었다가 이만큼까지 다시 찍는다. 천천히 나타나는 글은 1초 안팎이면 멈춘다.
+TRIES, REST_SECONDS = 4, 0.4
 # 긴 글이 든 페이지는 읽는 데 몇 초가 걸린다. 광고처럼 답하지 않는 프레임은 오래 기다리지 않는다.
 PAGE_SECONDS, FRAME_SECONDS = 10, 3
 PHOTO_SECONDS = 40
 # 스크롤할 때마다, 그때부터 받는 그림을 이만큼까지 기다린다.
 IMAGES_MS = 2_500
+# 스크롤을 되돌린 뒤, 페이지가 그 스크롤에 답해 보내는 것까지 끊는다.
+SETTLE_SECONDS = 0.3
+
+HIDDEN = "비밀번호나 직접 적은 값처럼 숨길 곳은 사진에서 가렸습니다."
+CUT = "길어서 일부만 찍었습니다. 다른 곳이 필요하면 around 에 그곳의 글을 적으세요."
+SHIFTED = (
+    "찍는 사이에 페이지의 길이가 바뀌어 일부만 찍었습니다. 가운데에 빠진 줄이 있을 수 있으니, 중요한 곳은 around 로 따로 "
+    "찍으세요."
+)
+STOPPED = "찍는 동안 페이지가 스스로 보내려던 요청은 막았습니다. 그 때문에 화면에 오류가 나올 수 있습니다."
 
 # 칸의 지금 값과 자리, 글의 낱말과 창에 들어온 낱말마다의 자리. 어느 것을 가릴지는 서버가 정한다. 긴 글의 낱말을 모두
 # 재면 몇 초가 걸려 창 밖의 것은 재지 않는다. labels 는 글 요소가 아닌데 글이 보이는 것(펼쳐진 목록의 항목, 받지 못한
@@ -209,14 +220,15 @@ SCROLLER_JS = """
 }
 """
 # 상자의 위에서 wanted 만큼 내려온 줄부터 보이게 스크롤하고, 창에서 새로 찍을 자리(from, to)를 돌려준다. 머리띠와 막대는
-# 맨 위와 맨 아래를 찍을 때만 넣는다. 더 내려가지 않거나 창을 덮은 것이 있으면 null 이다.
+# 맨 위와 맨 아래를 찍을 때만 넣는다. 더 내려가지 않거나 창을 덮은 것이 있으면 null 이다. above 는 앞에서 본 머리띠의 아래
+# 끝이다. 그만큼 비워 두고 내려야, 올리면 다시 나오는 머리띠가 찍을 줄을 덮지 않는다.
 STEP_JS = """
-async (el, [wanted, wait]) => {
+async (el, [wanted, above, wait]) => {
   const band = BAND, drawn = DRAWN;
   const page = el === (document.scrollingElement || document.documentElement);
   const base = page ? 0 : el.getBoundingClientRect().top + el.clientTop;
   const start = Math.max(0, Math.ceil(base)), end = Math.min(innerHeight, page ? innerHeight : base + el.clientHeight);
-  let top = start, bottom;
+  let top = Math.max(start, above), bottom;
   for (let n = 0; n < 3; n++) {
     el.scrollTo({top: wanted + base - top, behavior: 'instant'});
     await new Promise(done => setTimeout(done, 50));
@@ -230,7 +242,7 @@ async (el, [wanted, wait]) => {
   const last = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
   const covered = bottom - top < innerHeight / 2, to = last || covered ? innerHeight : bottom;
   return {
-    from: wanted ? Math.round(from) : 0, to, last, covered,
+    from: wanted ? Math.round(from) : 0, to, last, covered, top,
     next: el.scrollTop + to - base, tall: innerHeight + el.scrollHeight - el.clientHeight,
   };
 }
@@ -323,6 +335,11 @@ def _overlap(a: Box, b: Box) -> Box | None:
     return (left, top, width, height) if width > 0 and height > 0 else None
 
 
+def _address(url: str) -> str:
+    """페이지 안의 자리(#)를 뺀 주소."""
+    return url.partition("#")[0]
+
+
 def _scale(width: float, height: float) -> float:
     return max(1, min(MAX_SCALE, (MAX_PIXELS / (width * height)) ** 0.5))
 
@@ -374,31 +391,67 @@ class PagePhotos:
         async with self._sessions.using() as session:
             if self._vault.redact(session.hide(title)) != title:
                 raise ToolError("title 에 볼트 값이나 사용자가 직접 적은 값을 넣을 수 없습니다")
-            file, hidden, cut = await self._photograph(session, around.strip())
+            file, notes = await self._photograph(session, around.strip())
         file = replace(file, name=clean_name(f"{title}.jpg"))
         await self._store.add_file(file)
         made.append(file.info)
-        told = [f"사진을 찍어 이번 답에 붙였습니다: {file.id}: {file.name}."]
-        if hidden:
-            told.append("비밀번호나 직접 적은 값처럼 숨길 곳은 사진에서 가렸습니다.")
-        if cut:
-            told.append("길어서 일부만 찍었습니다. 다른 곳이 필요하면 around 에 그곳의 글을 적으세요.")
-        told.append("사진은 사용자에게만 보입니다. 화면에 대해서는 browser_look 으로 읽은 것만 말하세요.")
+        told = [
+            f"사진을 찍어 이번 답에 붙였습니다: {file.id}: {file.name}.",
+            *notes,
+            "사진은 사용자에게만 보입니다. 화면에 대해서는 browser_look 으로 읽은 것만 말하세요.",
+        ]
         return " ".join(told)
 
-    async def _photograph(self, session: Session, around: str) -> tuple[FileRecord, bool, bool]:
+    async def _photograph(self, session: Session, around: str) -> tuple[FileRecord, list[str]]:
+        """찍은 사진과, 모델에 함께 알릴 것."""
         from playwright.async_api import Error as PlaywrightError
 
         page = session.page
+        address = _address(page.url)
         try:
-            async with asyncio.timeout(PHOTO_SECONDS), self._as_it_was(page):
+            async with asyncio.timeout(PHOTO_SECONDS), self._sends_nothing(page) as stopped, self._as_it_was(page):
                 if around:
-                    strips, hidden, cut = await self._part(session, page, around)
+                    strips, notes = await self._part(session, page, around)
                 else:
-                    strips, hidden, cut = await self._whole(session, page)
+                    strips, notes = await self._whole(session, page)
         except (PlaywrightError, TimeoutError):
+            if _address(page.url) != address:
+                session.elements = {}
+                raise ToolError(
+                    "찍는 동안 페이지가 다른 주소로 옮겨 가 찍지 못했습니다. browser_look 으로 지금 화면을 확인하세요"
+                ) from None
             raise ToolError("사진을 찍지 못했습니다. 잠시 뒤 다시 하거나, 안 되면 사진 없이 답하세요") from None
-        return await asyncio.to_thread(_join, strips), hidden, cut
+        if stopped:
+            notes.append(STOPPED)
+        return await asyncio.to_thread(_join, strips), notes
+
+    @asynccontextmanager
+    async def _sends_nothing(self, page: Any) -> AsyncIterator[list[str]]:
+        """찍는 동안 GET 이 아닌 요청을 끊는다. 스크롤하면 읽음으로 치거나 폼을 보내는 페이지가 있다.
+
+        끊은 것 가운데 화면에 오류로 나올 수 있는 것의 주소를 돌려준다. 방문 기록을 남기는 다른 사이트로 가는 것은 뺀다.
+        """
+        quiet, stopped = True, []
+
+        async def stop(route: Any) -> None:
+            request = route.request
+            with suppress(Exception):
+                if not quiet or request.method in ("GET", "HEAD", "OPTIONS"):
+                    await route.fallback()
+                    return
+                mine = request.resource_type != "ping" and _host(request.url) == _host(page.url)
+                if mine or request.is_navigation_request():
+                    stopped.append(request.url)
+                await route.abort("aborted")
+
+        try:
+            await page.route("**/*", stop)
+            yield stopped
+        finally:
+            quiet = False
+            with suppress(Exception):
+                async with asyncio.timeout(FRAME_SECONDS):
+                    await page.unroute("**/*", stop)
 
     @asynccontextmanager
     async def _as_it_was(self, page: Any) -> AsyncIterator[None]:
@@ -420,29 +473,34 @@ class PagePhotos:
                     for restore in restores:
                         with suppress(Exception):
                             await restore.evaluate("restore => restore()")
+            await asyncio.sleep(SETTLE_SECONDS)
 
-    async def _whole(self, session: Session, page: Any) -> tuple[list[Image.Image], bool, bool]:
+    async def _whole(self, session: Session, page: Any) -> tuple[list[Image.Image], list[str]]:
         """맨 위부터 한 장에 담을 수 있는 데까지."""
         scroller, width = await page.evaluate_handle(SCROLLER_JS), page.viewport_size["width"]
         strips: list[Image.Image] = []
-        some, wanted, left, scale = False, 0, 0, 0.0
-        while step := await scroller.evaluate(STEP_JS, [wanted, IMAGES_MS]):
+        hidden = shifted = False
+        cut = True
+        wanted, above, left, tall, scale = 0, 0, 0, 0, 0.0
+        while step := await scroller.evaluate(STEP_JS, [wanted, above, IMAGES_MS]):
             if not strips:
-                left = step["to"] if step["covered"] else min(step["tall"], MAX_HEIGHT)
+                tall = step["tall"]
+                left = step["to"] if step["covered"] else min(tall, MAX_HEIGHT)
                 scale = _scale(width, left)
+            shifted = shifted or abs(step["tall"] - tall) > 1
             height = min(step["to"] - step["from"], left)
-            strip, hidden = await self._shoot(session, page, (0, step["from"], width, height), scale)
+            strip, some = await self._shoot(session, page, (0, step["from"], width, height), scale)
             strips.append(strip)
-            some, left, wanted = some or hidden, left - height, step["next"]
+            hidden, left = hidden or some, left - height
+            wanted, above = step["next"], max(above, step["top"])
             if step["last"] and step["from"] + height == step["to"]:
-                return strips, some, False
+                cut = False
+                break
             if step["covered"] or left < 1:
                 break
-        return strips, some, True
+        return strips, [*[HIDDEN] * hidden, *([CUT] if cut else [SHIFTED] * shifted)]
 
-    async def _part(
-        self, session: Session, page: Any, around: str
-    ) -> tuple[list[Image.Image], bool, bool]:
+    async def _part(self, session: Session, page: Any, around: str) -> tuple[list[Image.Image], list[str]]:
         """around 가 적힌 곳을 담은 덩어리. 창에 보이는 만큼만 찍는다."""
         view, word = await self._find(session, page, around)
         frame, handle = view.frame, view.seen.handle
@@ -476,7 +534,7 @@ class PagePhotos:
         wide = left - beside, above - over, across + 2 * beside, tall + 2 * over
         clip = _overlap(wide, (0, top, width, bottom - top))
         strip, hidden = await self._shoot(session, page, clip, _scale(clip[2], clip[3]))
-        return [strip], hidden, cut
+        return [strip], [*[HIDDEN] * hidden, *[CUT] * cut]
 
     async def _find(self, session: Session, page: Any, around: str) -> tuple[_View, int]:
         """around 가 적힌 프레임과 낱말. 숨길 낱말에 닿는 자리는 없는 글과 똑같이 답해, 숨긴 값을 맞혀 볼 수 없게 한다."""
@@ -520,6 +578,8 @@ class PagePhotos:
                 before, places = places, await self._places(session, page)
                 if before == places:
                     break
+                await asyncio.sleep(REST_SECONDS)
+                places = await self._places(session, page)
             else:
                 raise ToolError(
                     "화면이 계속 움직여 숨길 값을 가릴 수 없으므로 찍지 않았습니다. 움직임이 끝난 뒤 다시 하거나 "
