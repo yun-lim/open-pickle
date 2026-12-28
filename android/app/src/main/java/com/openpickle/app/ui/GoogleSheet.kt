@@ -123,7 +123,7 @@ internal fun GoogleSheet(client: ConnectorClient, onBack: () -> Unit, onDismiss:
             }
         }
         Text(
-            "비서가 일정, 메일, 할 일을 보고 정리합니다. 메일을 보내거나 일정을 바꾸기 전에는 승인을 받습니다.",
+            "비서가 일정, 메일, 할 일을 보고 정리하고, 드라이브의 파일을 찾아 읽습니다. 메일을 보내거나 일정을 바꾸기 전에는 승인을 받고, 드라이브의 파일은 바꾸지 않습니다.",
             modifier = Modifier.padding(bottom = 12.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -154,7 +154,7 @@ internal fun GoogleSheet(client: ConnectorClient, onBack: () -> Unit, onDismiss:
         if (google?.connected == true) {
             if (confirming) {
                 Text(
-                    "연결을 해제할까요? 비서가 일정, 메일, 할 일을 볼 수 없게 됩니다.",
+                    "연결을 해제할까요? 비서가 일정, 메일, 할 일, 드라이브를 볼 수 없게 됩니다.",
                     modifier = Modifier.padding(top = 14.dp),
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -185,7 +185,11 @@ private fun ConnectedAccount(google: ConnectorInfo) {
                 LocalOpenPickleColors.current.warning,
             )
             Text(
-                "다시 연결하면서 동의 화면의 모든 항목에 체크해 주세요.",
+                if (google.onlyDriveMissing) {
+                    "일정, 메일, 할 일은 지금도 됩니다. 드라이브의 파일까지 찾고 읽으려면 다시 연결하면서 동의 화면의 모든 항목에 체크해 주세요."
+                } else {
+                    "다시 연결하면서 동의 화면의 모든 항목에 체크해 주세요."
+                },
                 modifier = Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
