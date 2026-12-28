@@ -12,7 +12,7 @@ import pytest
 from app import jobs as jobs_module
 from app import main
 from app.agent import MAX_RECOUNTS
-from app.jobs import CHANGE_JOB, JOB_CHANGED, JOB_NOTE, JOBS_RULE
+from app.jobs import CHANGE_JOB, CHANGE_MISSED, JOB_CHANGED, JOB_NOTE, JOBS_RULE
 from app.router import build_default_router
 from app.schemas import RiskLevel
 
@@ -78,6 +78,12 @@ def told(body):
     said = [m for m in body["messages"] if "[바뀐 조건]" in str(m["content"])]
     assert len(said) == sum(m["content"].startswith(JOB_CHANGED) for m in body["messages"] if m["role"] == "system")
     return [m["content"] for m in said]
+
+
+def listed(client):
+    """앱의 맡긴 일 목록에서 마지막 일에 못 한 일이 남았다고 보이는지와, 그 줄."""
+    job = client.get("/api/v1/jobs").json()["items"][0]
+    return job["undone"], job["line"]
 
 
 def add_search(client):
@@ -187,6 +193,8 @@ def test_a_changed_card_is_closed_and_asked_again(assistant):
     assert card["summary"].startswith("7시로")
     decide(client, card["id"], "approve")
     wait_for_job(client, "completed")
+    # 닫은 옛 카드는 하지 못한 일이 아니다.
+    assert listed(client) == (False, "7시로 보냈습니다")
     assert mailed == [7] and len(searched) == 1 and len(told(job_sent[2])) == 1
 
 
@@ -373,7 +381,31 @@ def test_a_change_that_could_not_be_done_is_told(assistant):
     ask(client, "비용이 제일 중요해", conversation_id)
     wait_for_job(client, "failed")
     wait_until_idle(client)
-    assert f"도중에 바꾸신 조건은 반영하지 못했습니다: {CHANGED}" in messages(client, conversation_id)[-1]
+    assert f"{CHANGE_MISSED}: {CHANGED}" in messages(client, conversation_id)[-1]
+
+
+def test_a_change_that_came_in_the_last_step_is_told_and_listed(assistant, monkeypatch):
+    """상한을 더 셀 수 없는 마지막 단계에 온 조건은 듣지 못한다. 결과와 목록에 그렇게 적는다."""
+    client, _, _ = assistant([START, STARTED], [mail(6), text_reply("나래가 낫습니다")], job_max_steps=2)
+    mailed, listen, runtime = add_mail(client), main.Answer.listen, client.app.state.runtime
+    monkeypatch.setattr("app.agent.MAX_RECOUNTS", 0)
+
+    async def late(self, finishing):
+        said = await listen(self, finishing)
+        if mailed and not finishing and (job := runtime.jobs.get(self.task_id)):
+            self.give(main.Said(job.origin.message_id, CHANGED, main.utcnow()))
+        return said
+
+    monkeypatch.setattr(main.Answer, "listen", late)
+    conversation_id = ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    missed = f"{CHANGE_MISSED}: {CHANGED}"
+    told = messages(client, conversation_id)[-1]
+    assert told.startswith(f"{HEAD}\n\n나래가 낫습니다\n\n{missed}\n\n[실행 기록]\n✅ ") and mailed == [6]
+    assert listed(client) == (True, missed)
 
 
 def test_a_job_does_not_ask_about_what_the_user_just_said(assistant):

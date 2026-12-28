@@ -15,6 +15,7 @@ REST
   GET  /api/v1/tasks                    태스크 목록
   GET  /api/v1/tasks/{task_id}          태스크 상태 조회
   POST /api/v1/tasks/{task_id}/cancel   하고 있는 답이나 맡긴 일 멈추기
+  GET  /api/v1/jobs                     맡긴 일의 목록과 결과가 있는 글
   GET  /api/v1/approvals                승인 요청 목록
   GET  /api/v1/approvals/{approval_id}  승인 요청 단건
   POST /api/v1/approvals/{approval_id}/decision   승인/거절
@@ -156,6 +157,7 @@ from .images import ImageMaker
 from .improvements import NEWS, UNSENT, Improvements, improvement_news, improvement_record
 from .jobs import (
     CHANGE_JOB,
+    CHANGE_MISSED,
     FINISHED,
     JOB_CHANGED,
     JOB_RECORD,
@@ -170,6 +172,7 @@ from .jobs import (
     executed_before,
     job_origin,
     job_report,
+    job_summary,
 )
 from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
@@ -537,6 +540,7 @@ def build_runtime(settings: Settings) -> Runtime:
         max_text_chars=settings.browser_max_text_chars,
         server_url=settings.browser_server_url,
         proxy_url=settings.browser_proxy_url,
+        redact=vault.redact,
     )
     runtime = Runtime(
         settings=settings,
@@ -601,8 +605,8 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
-        runtime.tools.extend(build_calendar_tools(google))
-        runtime.tools.extend(build_mail_tools(google, store))
+        runtime.tools.extend(build_calendar_tools(google, vault.redact))
+        runtime.tools.extend(build_mail_tools(google, store, vault.redact))
         runtime.tools.extend(build_task_tools(google))
     runtime.jobs = BackgroundJobs(
         store,
@@ -1409,12 +1413,12 @@ async def _run_chat(
                 reply = "".join(streamed).strip() or (NOT_APPROVED if denied else NO_ANSWER)
                 if job is not None:
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
-                    body = "\n\n".join(filter(None, [answer, footer]))
-                    body = body or ("" if failure is not None else reply)
-                    if unheard := await job.turn.listen(True):
-                        missed = ", ".join(one.text for one in unheard)
-                        body = f"{body}\n\n도중에 바꾸신 조건은 반영하지 못했습니다: {missed}".strip()
-                    reason = failure[1] if failure is not None else ""
+                    silent = not (answer or footer or made or denied or job.question)
+                    said = answer or ("" if footer or failure is not None else reply)
+                    missed = ", ".join(one.text for one in await job.turn.listen(True))
+                    # 실행 기록 뒤에 적으면 목록이 그 기록의 줄로 읽는다.
+                    body = "\n\n".join(filter(None, [said, missed and f"{CHANGE_MISSED}: {missed}", footer]))
+                    reason = failure[1] if failure is not None else NO_ANSWER if silent else ""
                     reply = job_report(job.title, body, failure=reason, question=job.question)
                     await _finish_job(
                         rt,
@@ -4341,6 +4345,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             tasks = await rt.store.list_tasks(status=status_filter, limit=limit)
         return s.TaskList(items=[rt.with_steps(task) for task in tasks])
+
+    @app.get("/api/v1/jobs", response_model=s.JobList, tags=["tasks"])
+    async def list_jobs(rt: RuntimeDep, _: AuthDep = None) -> s.JobList:
+        """맡긴 일. 최근 50개까지이고, 맡긴 대화를 지운 일은 없다."""
+        return s.JobList(
+            items=[
+                job_summary(rt.with_steps(task), message_id)
+                for task, message_id in await rt.store.list_jobs(50)
+            ]
+        )
 
     @app.get("/api/v1/tasks/{task_id}", response_model=s.Task, tags=["tasks"])
     async def get_task(task_id: str, rt: RuntimeDep, _: AuthDep = None) -> s.Task:
