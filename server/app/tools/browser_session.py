@@ -319,8 +319,8 @@ class Session:
     on_dialog: Callable[[Any], None] | None = None
     # 넘겨받은 사용자가 입력한 글. 여기에만 두고, 페이지에 다시 보이면 가린다.
     typed: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
-    # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
-    declined: tuple[str | None, str] | None = None
+    # 사용자가 넘겨받지 않겠다고 한 태스크와, 어떻게 끝났고 어디서 멈췄는지
+    declined: tuple[str | None, str, str] | None = None
 
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""

@@ -534,6 +534,8 @@ class BrowserHandover(APIModel):
     # 화면 그림의 크기 (CSS 픽셀)
     width: int
     height: int
+    # 지금 화면에서 막히는 길과 다른 길. 없으면 빈 글이다.
+    note: str = ""
     created_at: datetime
     expires_at: datetime
 

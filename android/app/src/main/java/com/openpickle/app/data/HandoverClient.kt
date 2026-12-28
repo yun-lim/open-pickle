@@ -25,6 +25,8 @@ internal data class Handover(
     val width: Int,
     val height: Int,
     @SerialName("expires_at") val expiresAt: String,
+    /** 이 화면에서 막히는 길과 다른 길. 없으면 비어 있다. */
+    val note: String = "",
 ) {
     val waiting: Boolean get() = status == "waiting"
 }
