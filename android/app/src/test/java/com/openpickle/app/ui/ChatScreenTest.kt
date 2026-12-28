@@ -1581,6 +1581,31 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `상태 줄 때문에 조금 넘치던 답이 줄이 사라져 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        var grown = 0
+        for (lines in 20..30) {
+            server.answer("b$lines", (1..lines).joinToString("\\n") { "- 줄 $it" })
+            server.holdApprovals()
+            openTask = "b$lines"
+            open(wait = false)
+            waitFor("답으로 감 $lines") { openTask == null }
+            frames(30)
+            val before = atEnd()
+            server.releaseApprovals()
+            waitFor("연결 $lines") { "실시간 연결됨" in shown() }
+            frames(30)
+            if (before || !atEnd()) continue
+            grown++
+            repeat(3) {
+                server.answer("n$lines-$it", "새 소식 $lines-$it")
+                waitFor("새 소식 $lines-$it 이 보인다") { tops("새 소식 $lines-$it").isNotEmpty() && atEnd() }
+            }
+        }
+        assertTrue("상태 줄의 높이만큼만 넘친 답이 있었다", grown > 0)
+    }
+
+    @Test
     fun `답 알림으로 간 짧은 답이 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         server.answer("t9", "짧은 답")

@@ -320,6 +320,17 @@ internal fun ChatScreen(
         }
     }
 
+    // 위의 상태 줄이나 키보드가 사라져 목록이 길어지면, 손대지 않아도 맨 아래가 보일 수 있다. 그때부터 따라간다.
+    LaunchedEffect(listState) {
+        var before = 0
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
+            if (before in 1 until height && !listState.isScrollInProgress && !listState.canScrollForward && pendingApprovals.isEmpty()) {
+                followLatest = true
+            }
+            before = height
+        }
+    }
+
     // Show new approvals as soon as the user's gesture finishes. Keep an anchor for the chat above.
     var followBeforeApproval by remember { mutableStateOf(true) }
     var readingBeforeApproval by remember { mutableStateOf<Pair<String, Int>?>(null) }
