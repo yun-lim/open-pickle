@@ -68,7 +68,7 @@ internal class ChatRecords(private val context: Context, private val api: Runtim
         } catch (_: IOException) {
             ChatDelete.Unconfirmed
         }
-        if (result == ChatDelete.Deleted) withContext(Dispatchers.IO) { context.receivedFiles().deleteRecursively() }
+        if (result == ChatDelete.Deleted) withContext(Dispatchers.IO) { context.forgetFiles() }
         return result
     }
 
