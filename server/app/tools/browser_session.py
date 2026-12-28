@@ -44,7 +44,16 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
-from .registry import Line, Plain, Tool, ToolError, ToolUnsure, approved_card, made_files
+from .registry import (
+    FIRST_MAY_BE_DONE,
+    Line,
+    Plain,
+    Tool,
+    ToolError,
+    ToolUnsure,
+    approved_card,
+    made_files,
+)
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -671,6 +680,8 @@ class BrowserSessions:
         self._shown: dict[str | None, Session] = {}
         # 승인을 기다리다 화면이 닫혀 다시 여는 태스크
         self._reopening: set[str | None] = set()
+        # 앞에서 했지만 됐는지 모르는 일을 다시 하는 태스크
+        self._again: set[str | None] = set()
         self._opening = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
 
@@ -705,10 +716,15 @@ class BrowserSessions:
         self._users = {key: user for key, user in self._users.items() if user != task_id}
         self._shown.pop(task_id, None)
         self._reopening.discard(task_id)
+        self._again.discard(task_id)
 
     def reopening(self, task_id: str | None) -> None:
         """승인을 받았지만 화면이 닫혀 다시 연다. 다음 승인 카드에 적는다."""
         self._reopening.add(task_id)
+
+    def doing_again(self, task_id: str | None) -> None:
+        """앞의 것이 됐는지 모르는데 사용자가 안 됐다고 해서 다시 한다. 다음 승인 카드에 적는다."""
+        self._again.add(task_id)
 
     async def _drop(self, key: str) -> None:
         session = self._sessions.pop(key, None)
@@ -1415,7 +1431,9 @@ class BrowserSessions:
         card = f"{act.site}: {', '.join(parts)}"
         if elsewhere := _saved_elsewhere(session, act.steps):
             card += f"\n{elsewhere}"
-        return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
+        if browser_task_id.get() in self._reopening:
+            card += f"\n({REOPENED})"
+        return f"{card}\n{FIRST_MAY_BE_DONE}" if browser_task_id.get() in self._again else card
 
     def plain(self, arguments: dict[str, Any]) -> Plain:
         act = self._parse(arguments)
@@ -1428,6 +1446,8 @@ class BrowserSessions:
             lines.insert(1, Line("", REOPENED))
         if elsewhere := _saved_elsewhere(session, act.steps):
             lines.insert(1, Line("", elsewhere))
+        if browser_task_id.get() in self._again:
+            lines.insert(0, Line("", FIRST_MAY_BE_DONE))
 
         last, element = plan[-1]
         presses = last.action in ("click", "enter")
