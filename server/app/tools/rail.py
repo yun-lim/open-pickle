@@ -118,7 +118,12 @@ class Trip:
 
     @property
     def minutes(self) -> int:
-        return round((self.arrives - self.leaves).total_seconds() / 60)
+        """걸리는 시간. 시각표가 오래되면 갈아타며 기다릴 시간도 알 수 없어 타고 걷는 시간만 더한다."""
+        if not self.old_lines:
+            return round((self.arrives - self.leaves).total_seconds() / 60)
+        aboard = sum((ride.arrives - ride.leaves).total_seconds() for ride in self.rides)
+        walks = self.walk_first + self.walk_last + sum(ride.walk_before for ride in self.rides)
+        return math.ceil(aboard / 60) + walks
 
     @property
     def transfers(self) -> int:
@@ -221,16 +226,19 @@ class RailTimes:
                     running.add(int(key))
         return frozenset(running)
 
-    @lru_cache(maxsize=6)  # noqa: B019 - 하나뿐인 객체다
-    def _links(self, running: frozenset[int], old: frozenset[str], back: bool) -> array:
-        """역에서 다음 역까지 한 칸씩. 먼저 떠나는 순서로 하나의 정수에 담아 메모리를 아낀다."""
+    @lru_cache(maxsize=8)  # noqa: B019 - 하나뿐인 객체다
+    def _links(self, running: frozenset[int], old: frozenset[str], back: bool, sure: bool = False) -> array:
+        """역에서 다음 역까지 한 칸씩. 먼저 떠나는 순서로 하나의 정수에 담아 메모리를 아낀다.
+
+        sure 면 시각표가 오래된 노선은 모두 뺀다.
+        """
         links = []
         for number, (index, service, start, shape) in enumerate(self.trips):
             if service not in running:
                 continue
             line, fast, ids, _ = self.patterns[index]
             # 오래된 시각표의 급행은 지금도 그 무렵에 다니는지 몰라 걸리는 시간을 셈할 때 뺀다.
-            if fast and line in old:
+            if (fast or sure) and line in old:
                 continue
             leaves = start
             for place in range(len(ids) - 1):
@@ -367,7 +375,7 @@ class RailTimes:
 
     def search(
         self, origin: dict[int, int], target: dict[int, int], moment: datetime, *,
-        arrive: bool, trains: bool, most: int = MAX_RIDES,
+        arrive: bool, trains: bool, most: int = MAX_RIDES, sure: bool = False,
     ) -> list[Trip]:
         """moment 에 떠나거나(arrive=False) 그때까지 닿는(arrive=True) 길. 권하는 길이 먼저다."""
         day = moment.date()
@@ -382,7 +390,7 @@ class RailTimes:
             starts, ends = (target, origin) if back else (origin, target)
             begin = _NEVER - way_time if back else way_time
             return self._scan(
-                self._links(running, old, back),
+                self._links(running, old, back, sure),
                 {station: begin + walk for station, walk in starts.items()},
                 ends, back, rides,
             )
@@ -419,11 +427,12 @@ class RailTimes:
         return [self._trip(way, midnight, origin, target) for way in kept[:3]]
 
     def last(
-        self, origin: dict[int, int], target: dict[int, int], day: date, *, trains: bool, most: int
+        self, origin: dict[int, int], target: dict[int, int], day: date, *,
+        trains: bool, most: int, sure: bool = False,
     ) -> Trip | None:
-        """그 운행일에 끝까지 갈 수 있는 마지막 출발."""
+        """그 운행일에 끝까지 갈 수 있는 마지막 출발. sure 면 시각표가 오래된 노선은 타지 않는다."""
         end = datetime.combine(day, datetime.min.time()) + timedelta(days=1, hours=2, minutes=59)
-        found = self.search(origin, target, end, arrive=True, trains=trains, most=most)
+        found = self.search(origin, target, end, arrive=True, trains=trains, most=most, sure=sure)
         return max(found, key=lambda trip: trip.leaves, default=None)
 
     def _trip(self, way: _Way, midnight: datetime, origin, target) -> Trip:
@@ -667,12 +676,13 @@ def plan(
                 text += f". 제때 가려면 {clock(in_time.leaves)} 에는 출발"
 
     lines = {(TRAIN if ride.is_train else ride.line) for trip in trips for ride in trip.rides}
+    rough = "쯤(오래된 시각표로 어림, 기다리는 시간은 뺌)" if old else ""
     result: dict[str, Any] = {
         "supported": True,
         "arrival": text,
         "summary": (
-            f"{origin_name} → {destination_name} 대중교통 {_span(best.minutes)}"
-            f"{'쯤(오래된 시각표로 어림)' * bool(old)}, 환승 {best.transfers}번, 요금 {fare_text(best.rides)}"
+            f"{origin_name} → {destination_name} 대중교통 {_span(best.minutes)}{rough}, "
+            f"환승 {best.transfers}번, 요금 {fare_text(best.rides)}"
         ),
         "duration_minutes": best.minutes,
         "routes": [_route(trip, origin_name, destination_name) for trip in trips],
@@ -685,25 +695,31 @@ def plan(
     if old:
         result["estimate"] = (
             f"{', '.join(old)} 시각표가 오래돼 걸리는 시간과 갈아타는 곳만 어림한 값. "
-            "열차마다의 출발 시각은 역이나 지도에서 확인"
+            "열차를 기다리는 시간은 빠져 있고, 열차마다의 출발 시각은 역이나 지도에서 확인"
         )
     day = _service_day(best.leaves)
-    last = times.last(
+    ends = (
         times.near(origin, origin_station, trains=far),
         times.near(destination, destination_station, trains=far),
-        day, trains=far, most=min(MAX_RIDES, len(best.rides) + 1),
     )
+    most = min(MAX_RIDES, len(best.rides) + 1)
+    last = times.last(*ends, day, trains=far, most=most)
+    later = ""
+    if last is not None and last.old_lines and not old:
+        # 권하는 길은 시각표가 맞으니 막차를 모른다고 하지 않고, 확실한 노선만으로 다시 찾는다.
+        later = f". {', '.join(last.old_lines)}을 타는 더 늦은 길은 시각표가 오래돼 모름"
+        last = times.last(*ends, day, trains=far, most=most, sure=True)
     if last is not None:
         left = int((last.leaves - (begin or best.leaves)).total_seconds() // 60)
         soon = not missed and 0 <= left <= SOON_MINUTES
-        if last.old_lines or old:
+        if old:
             result["last_departure"] = "막차 무렵일 수 있음. " * soon + (
-                f"막차는 모름. {', '.join(last.old_lines or old)} 시각표가 오래돼 역이나 지도에서 확인"
+                f"막차는 모름. {', '.join(old)} 시각표가 오래돼 역이나 지도에서 확인"
             )
         else:
             ride = last.rides[0]
             result["last_departure"] = f"막차가 가까움. {_span(left)} 뒤인 " * soon + (
-                f"{clock(last.leaves)} 출발이 마지막 ({ride.start}역 {ride.line} {ride.leaves:%H:%M} 열차)"
+                f"{clock(last.leaves)} 출발이 마지막 ({ride.start}역 {ride.line} {ride.leaves:%H:%M} 열차){later}"
             )
     if skipped := times.not_counted(origin, destination):
         result["not_counted"] = f"시각표가 없어 빼고 셈한 노선: {', '.join(skipped)}. 타면 더 빠를 수 있음"

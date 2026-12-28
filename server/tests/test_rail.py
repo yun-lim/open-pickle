@@ -154,16 +154,19 @@ def test_an_old_timetable_gives_only_the_rough_time_and_the_changes(times, why):
     else:
         times.dates["2호선"] = "2026-01-17"
     result = ask(0, 4, leave="09:06")
-    assert result["arrival"] == "09:06 에 나서면 빨라도 09:26 쯤 도착. 열차를 기다리는 시간은 넣지 못함"
-    assert "20분쯤(오래된 시각표로 어림)" in result["summary"] and "2호선 시각표가 오래돼" in result["estimate"]
+    # 타는 5분과 6분, 갈아타며 걷는 3분만 더한다. 옛 시각표에서 기다린 6분은 지금과 다를 수 있다.
+    assert result["arrival"] == "09:06 에 나서면 빨라도 09:20 쯤 도착. 열차를 기다리는 시간은 넣지 못함"
+    assert "14분쯤(오래된 시각표로 어림, 기다리는 시간은 뺌)" in result["summary"]
+    assert "2호선 시각표가 오래돼" in result["estimate"]
     route = result["routes"][0]
+    assert result["duration_minutes"] == route["duration_minutes"] == 14
     assert route["steps"] == [
         "가역 1호선 나 방면(다행) → 나역 (1개 역, 5분쯤)", "나역에서 갈아타기", "나역 2호선 라행 → 라역 (1개 역, 6분쯤)",
     ]
     assert "leave" not in route and "arrive" not in route
     assert result["last_departure"] == "막차는 모름. 2호선 시각표가 오래돼 역이나 지도에서 확인"
     # 물은 시각과 거기에 걸리는 시간을 더하고 뺀 것 말고는 시각이 없다.
-    assert set(CLOCK.findall(json.dumps(result, ensure_ascii=False))) == {"09:06", "09:26"}
+    assert set(CLOCK.findall(json.dumps(result, ensure_ascii=False))) == {"09:06", "09:20"}
     # 2호선을 타지 않는 길은 그대로 시각을 말한다.
     assert ask(0, 2, leave="09:06")["routes"][0]["leave"] == "2027-01-18 09:10"
 
@@ -171,16 +174,16 @@ def test_an_old_timetable_gives_only_the_rough_time_and_the_changes(times, why):
 @pytest.mark.parametrize(
     ("asked", "expected"),
     [
-        ({"by": "09:33"}, "09:33 까지 가려면 늦어도 09:13 쯤에는 출발. 열차를 기다리는 시간은 더 필요함"),
+        ({"by": "09:33"}, "09:33 까지 가려면 늦어도 09:19 쯤에는 출발. 열차를 기다리는 시간은 더 필요함"),
         (
             {"leave": "09:06", "by": "09:40"},
-            "09:06 에 나서면 빨라도 09:26 쯤 도착. 열차를 기다리는 시간은 넣지 못함. "
-            "09:40 까지 14분 남지만 기다리는 시간을 빼야 함",
+            "09:06 에 나서면 빨라도 09:20 쯤 도착. 열차를 기다리는 시간은 넣지 못함. "
+            "09:40 까지 20분 남지만 기다리는 시간을 빼야 함",
         ),
         (
-            {"leave": "09:06", "by": "09:20"},
-            "09:06 에 나서면 빨라도 09:26 쯤 도착. 열차를 기다리는 시간은 넣지 못함. "
-            "09:20 보다 6분 넘게 늦음. 제때 가려면 늦어도 09:00 쯤에는 출발",
+            {"leave": "09:06", "by": "09:14"},
+            "09:06 에 나서면 빨라도 09:20 쯤 도착. 열차를 기다리는 시간은 넣지 못함. "
+            "09:14 보다 6분 넘게 늦음. 제때 가려면 늦어도 09:00 쯤에는 출발",
         ),
         ({"leave": "03:30"}, "03:30 무렵에는 열차가 뜸하거나 끊겼을 수 있음. 걸리는 시간만 어림한 값"),
         ({"leave": "23:05"}, "23:05 무렵에는 열차가 뜸하거나 끊겼을 수 있음. 걸리는 시간만 어림한 값"),
@@ -192,6 +195,16 @@ def test_an_old_timetable_never_tells_when_a_train_leaves(times, asked, expected
     assert result["arrival"] == expected
     shown = json.dumps([result["routes"], result["last_departure"]], ensure_ascii=False)
     assert not CLOCK.search(shown)
+
+
+def test_the_last_train_comes_from_lines_with_a_known_timetable(times):
+    # 가 → 라 로 바로 가는 23:40 열차가 있지만 그 노선의 시각표는 오래됐다.
+    times.dates["3호선"] = "2020-01-01"
+    times.patterns.append(["3호선", 0, [0, 4], []])
+    times.trips.append((len(times.patterns) - 1, 1, at("23:40"), [40]))
+    assert ask(0, 4, leave="09:06")["last_departure"] == (
+        "23:00 출발이 마지막 (가역 1호선 23:00 열차). 3호선을 타는 더 늦은 길은 시각표가 오래돼 모름"
+    )
 
 
 def test_a_line_changes_only_from_the_day_of_the_change(times):
