@@ -56,6 +56,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
+from inspect import isawaitable
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlsplit
 
@@ -83,6 +84,7 @@ from .agent import (
     CREATE_FILE,
     CREATE_IMAGE,
     DENIED,
+    MEDIA_TOOLS,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
     TOOL_HISTORY_FOOTER,
@@ -121,7 +123,7 @@ from .files import (
     read_upload,
     with_images,
 )
-from .images import Drawn, ImageFailed, ImageMaker, image_record, image_report, media_rule
+from .images import ImageMaker
 from .jobs import (
     FINISHED,
     JOB_RULE,
@@ -135,6 +137,7 @@ from .jobs import (
     job_report,
 )
 from .lettering import build_text_tool
+from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
 from .resume import (
@@ -216,8 +219,11 @@ from .turns import (
     Turns,
 )
 from .vault import Vault, VaultDisabled, vault_list_tool
+from .videos import MAYBE_PAID, VideoMaker, may_have_paid
 
 logger = logging.getLogger("open_pickle")
+# 짝이 맞는 굵은 표시. "2**10" 이나 "~~취소~~" 는 뜻이 있는 글자라 그대로 둔다.
+_BOLD = re.compile(r"(?<![A-Za-z0-9*])\*\*([^*\s](?:[^*\n]*[^*\s])?)\*\*(?!\*)")
 
 # 채팅 텍스트가 이 접두사로 시작하면 고위험 작업 승인 흐름을 시뮬레이션한다 (스캐폴딩 데모용).
 # 예) "!demo-approval 받은편지함 정리 메일 발송"
@@ -306,8 +312,9 @@ class Runtime:
     scheduler: SchedulerService | None = None
     # 대화에서 맡겨 뒤에서 하는 일
     jobs: BackgroundJobs | None = None
-    # 그림 만들기. AWS 를 설정하지 않았으면 없다.
+    # 그림과 영상 만들기. AWS 를 설정하지 않았으면 없다.
     images: ImageMaker | None = None
+    videos: VideoMaker | None = None
     notes: Notes = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
     tidying: bool = False
@@ -416,6 +423,7 @@ def build_runtime(settings: Settings) -> Runtime:
         build_memory_tools(store, vault.redact, lambda request: runtime.router.stream(request))
     )
     runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
+    runtime.tools.register(build_text_tool(store, vault.redact, browser_reader.draw))
     # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
     from .tools.weather import build_weather_tool
 
@@ -451,13 +459,22 @@ def build_runtime(settings: Settings) -> Runtime:
             settings,
             store,
             runtime.jobs,
-            partial(_run_image, runtime),
+            partial(_run_media, runtime),
             vault.redact,
             browser_reader.draw,
         )
-        runtime.tools.extend(
-            [runtime.images.tool(), build_text_tool(store, vault.redact, browser_reader.draw)]
+        runtime.tools.register(runtime.images.tool())
+        # 영상을 꺼도 이미 돈을 낸 것은 받는다.
+        runtime.videos = VideoMaker(
+            settings,
+            store,
+            runtime.jobs,
+            partial(_run_media, runtime),
+            vault.redact,
+            _when_store_answers,
         )
+    if settings.can_make_videos:
+        runtime.tools.extend(runtime.videos.tools())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
         build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
@@ -854,14 +871,16 @@ async def _run_chat(
         await _record_tool(rt, task_id, conversation_id, outcome, in_chat=job is None)
 
     async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
+        summary = tool.title or tool.spec.description
+        if tool.describe is not None:
+            described = tool.describe(arguments)
+            summary = await described if isawaitable(described) else described
         approval, waiter = await _request_approval(
             rt,
             task_id=task_id,
             conversation_id=conversation_id,
             tool_name=tool.spec.name,
-            summary=tool.describe(arguments)
-            if tool.describe
-            else tool.title or tool.spec.description,
+            summary=summary,
             risk=risk,
             arguments=arguments,
         )
@@ -923,7 +942,7 @@ async def _run_chat(
             await rt.store.answer_with(one.message_id, task_id)
             one.settle(task_id)
         text = "\n".join(one.text for one in said)
-        rule = media_rule(text, linked, here)
+        rule = media_rule(text, rt.tools, registry)
         messages.append({"role": "system", "content": "\n".join(filter(None, [MORE_SAID, rule]))})
         only_photos = all(file.kind == "image" for file in attached) and not overheard
         pictures = tuple(file.id for file in attached) if only_photos else None
@@ -1006,8 +1025,7 @@ async def _run_chat(
             now += f"\n{JOB_RULE}"
         if registry.get(ADD_TO_ANSWER) is not None:
             now += f"\n{ADD_RULE}"
-        linked, here = (tools.get(CREATE_IMAGE) is not None for tools in (rt.tools, registry))
-        if rule := media_rule(f"{said}\n{text}", linked, here):
+        if rule := media_rule(f"{said}\n{text}", rt.tools, registry):
             now += f"\n{rule}"
         # 문서를 함께 붙였거나, 끊기기 전에 외부 글을 읽었거나, 다른 답의 글이 섞였으면 그 글이 시킨 것일 수 있다.
         pictures = [file.id for file in files] + history.last_pictures
@@ -1934,8 +1952,11 @@ async def _recover_tasks(rt: Runtime) -> None:
 
     승인을 기다리던 태스크는 남은 시간만큼 계속 기다렸다가, 답하던 태스크는 바로, 한 번만 이어서 답한다(_resume).
     승인된 작업을 실행하다가 멈췄으면 결과를 '미확인' 으로 남긴다. 맡긴 일은 승인을 기다리고
-    있었어도 끝내고, 맡긴 대화와 알림에 남긴다.
+    있었어도 끝내고, 맡긴 대화와 알림에 남긴다. AWS 가 이미 맡은 영상만 이어서 기다린다.
     """
+    # 영상을 껐어도 끄기 전에 맡긴 것은 다시 받을 수 있게 한다.
+    if rt.videos is not None and not rt.settings.can_make_videos and await rt.videos.any_taken():
+        rt.tools.register(rt.videos.receive_tool())
     unknown: dict[str, s.Approval] = {}
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
@@ -1950,7 +1971,8 @@ async def _recover_tasks(rt: Runtime) -> None:
     for task in sorted(unfinished, key=lambda task: (task.kind != "background", task.created_at)):
         approval = pending.get(task.id)
         if task.kind == "background":
-            await _stop_job(rt, task, approval, unknown.get(task.id))
+            if rt.videos is None or not await rt.videos.resume(task):
+                await _stop_job(rt, task, approval, unknown.get(task.id))
             continue
         try:
             schedule_id = await schedule_of(rt.store, task.id)
@@ -2142,31 +2164,31 @@ async def _run_job(rt: Runtime, job: Job) -> None:
             logger.exception("could not delete the conversation of a job: %s", job.id)
 
 
-async def _run_image(
-    rt: Runtime, job: Job, draw: Callable[[], Awaitable[Drawn]]
+async def _run_media(
+    rt: Runtime, job: Job, tool_name: str, make: Callable[[], Awaitable[Made]]
 ) -> None:
-    """맡긴 그림을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
-    drawn, failure = None, ""
+    """맡긴 그림이나 영상을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
+    made, failure = None, ""
     try:
         task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-        drawn = await draw()
-    except ImageFailed as exc:
+        made = await make()
+    except MediaFailed as exc:
         failure = str(exc)
     except Exception:
-        logger.exception("could not make an image: %s", job.id)
+        logger.exception("could not make a picture or a video: %s", job.id)
         failure = "서버 내부 오류로 처리하지 못했습니다"
     async with job.busy:
         await _finish_job(
             rt,
             job.id,
-            image_report(job.title, failure or (drawn.note if drawn else ""), bool(failure)),
+            media_report(job.title, failure or (made.note if made else ""), bool(failure)),
             failure=failure,
-            notice="다 그렸습니다",
-            record=image_record(drawn) if drawn else "",
-            record_files=[drawn.plain.id] if drawn and drawn.plain else [],
-            files=[drawn.file.info] if drawn else [],
-            unsaved=[file for file in (drawn.file, drawn.plain) if file] if drawn else [],
+            notice="다 그렸습니다" if tool_name == CREATE_IMAGE else "다 만들었습니다",
+            record=media_record(tool_name, made) if made else "",
+            record_files=[made.plain.id] if made and made.plain else [],
+            files=[made.file.info] if made else [],
+            unsaved=[file for file in (made.file, made.plain) if file] if made else [],
         )
 
 
@@ -2275,6 +2297,8 @@ async def _stop_job(
         await rt.store.expire_approval(pending.id)
     if unknown is not None:
         error = str(OutcomeUnknown(rt.tools.title(unknown.tool_name)))
+    elif await may_have_paid(rt.store, task.id):
+        error = f"서버가 다시 시작돼 멈췄습니다. {MAYBE_PAID}"
     else:
         error = "서버가 다시 시작돼 멈췄습니다. 저절로 다시 하지 않으니 필요하면 다시 부탁해 주세요"
     await _fail_job(rt, task.id, task.title or "", error)
@@ -2371,7 +2395,7 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(*JOB_TOOLS, CREATE_IMAGE, *SCHEDULING_TOOLS)
+    tools = rt.tools.without(*JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:
@@ -2429,7 +2453,8 @@ async def _finish_schedule_run(
         for name in ("prompt", "condition", "enabled")
     )
     if check is None:
-        unchanged = completed and result != "" and result == previous.last_result
+        same = _BOLD.sub(r"\1", result) == _BOLD.sub(r"\1", previous.last_result or "")
+        unchanged = completed and result != "" and same
         notified = not (previous.silent_if_unchanged and unchanged)
     elif outdated:
         notified = False

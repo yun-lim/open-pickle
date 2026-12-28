@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
-from .tools.addresses import KnownAddresses, find_addresses
+from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
@@ -28,6 +28,7 @@ UNCONFIRMED = "(됐는지 확인하지 못함)"
 NOT_ON_THE_LIST = "실행된 툴 목록에 없는 일은 하지 않은 것이니, 했다고 쓰지 말고 못 했다고 적는다."
 
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+_EMPHASIS = re.compile(r"\*+|__+|~~")
 _SENTENCE = re.compile(r"[^\n.!?]+[.!?]*")
 _SENTENCE_OR_BLOCK = re.compile(r"```.*?(?:```|\Z)|" + _SENTENCE.pattern, re.DOTALL)
 _ENDING = r"(?:습니다|어요|지요|죠|네요)"
@@ -246,7 +247,7 @@ class Doubts:
 
 def with_right_links(answer: str, known: KnownAddresses) -> str:
     """한두 글자 잘못 옮긴 링크를 실제로 본 주소로 바꾼다. 그 주소가 답에 따로 있으면 다른 페이지를 말한 것이다."""
-    written = dict.fromkeys(find_addresses(_CODE.sub(" ", answer)))
+    written = dict.fromkeys(url for line in _shown_lines(answer) for url in opened_addresses(line))
     for link in written:
         right = None if known.seen(link) else known.meant(link)
         if right and right not in written:
@@ -256,7 +257,19 @@ def with_right_links(answer: str, known: KnownAddresses) -> str:
 
 def _only(link: str) -> str:
     """더 긴 주소의 앞부분이 아니라 이 주소만 찾는 식."""
-    return rf"{re.escape(link)}(?![\w/?&=%#-])"
+    # "…/x에서" 의 조사는 주소가 아니지만 "…/2024년" 은 "…/2024" 가 아니다.
+    particle = rf"(?:{PARTICLES})?" if re.search(r"[A-Za-z0-9]$", link) else ""
+    return rf"{re.escape(link)}(?![A-Za-z0-9_/?&=%#-])(?={particle}(?![가-힣]))"
+
+
+def _shown_lines(answer: str) -> Iterable[str]:
+    """앱이 코드로 보이는 줄을 뺀 답의 줄."""
+    in_code = False
+    for line in re.split(r"\r\n|\r|\n", answer):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        elif not in_code:
+            yield line
 
 
 def without_unseen(answer: str) -> str:
@@ -266,7 +279,7 @@ def without_unseen(answer: str) -> str:
 
 def only_announces(text: str) -> bool:
     """답이 아니라 이제 무엇을 찾아볼지만 알리는 글인지."""
-    sentences = [x.strip() for x in _SENTENCE.findall(text) if x.strip()]
+    sentences = [x.strip() for x in _SENTENCE.findall(without_emphasis(text)) if x.strip()]
     return len(text) <= ANNOUNCE_MAX_CHARS and all(
         _ANNOUNCES.search(x) and not _KNOWN_SO_FAR.search(x) for x in sentences
     )
@@ -274,7 +287,7 @@ def only_announces(text: str) -> bool:
 
 def is_ok(answer: str) -> bool:
     """note() 에 고칠 것이 없다고 답했는지."""
-    return answer.strip(" \n.!'\"") == REVIEW_OK
+    return answer.strip(" \n.!'\"*") == REVIEW_OK
 
 
 def find_doubts(
@@ -294,10 +307,10 @@ def find_doubts(
     """
     links: dict[str, None] = {}
     cites = False
-    for line in _CODE.sub(" ", answer).splitlines():
+    for line in _shown_lines(answer):
         cites = bool(_CITES.search(line) or cites and _LISTED.match(line))
         links.update(
-            (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
+            (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     return Doubts(
         "" if changed else _first(_CODE.sub(" ", answer), partial(_claims, is_notice=is_notice)),
@@ -310,6 +323,16 @@ def find_doubts(
     )
 
 
+def without_emphasis(text: str) -> str:
+    """굵은 표시를 뺀 글. "알림을 **등록**했습니다" 도 표시가 없을 때와 똑같이 본다."""
+    return _EMPHASIS.sub("", text)
+
+
+def _words(answer: str) -> str:
+    """코드와 굵은 표시를 뺀, 사용자가 읽는 말."""
+    return without_emphasis(_CODE.sub(" ", answer))
+
+
 def _searched(looked: Collection[str]) -> set[str]:
     return set(looked) - _NOT_A_SEARCH
 
@@ -320,7 +343,7 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
     if anywhere - _OUTSIDE:
         return ""
     suspects = [_NOT_ON_OUR_RECORD] if anywhere else [_NOT_ON_RECORD, _NOT_FOUND]
-    for sentence in _SENTENCE.findall(_CODE.sub(" ", answer)):
+    for sentence in _SENTENCE.findall(_words(answer)):
         if not _IN_GIVEN_TEXT.search(sentence) and any(x.search(sentence) for x in suspects):
             return sentence.strip(" *#>-_\n")
     return ""
@@ -365,7 +388,7 @@ def _to_someone_else(before: str) -> bool:
 
 def _claims_file(sentence: str) -> bool:
     """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다."""
-    sentence = re.sub(r"[*`\"'“”‘’]", "", sentence)
+    sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
     for found in _MADE.finditer(sentence):
         before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
         named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
@@ -382,7 +405,7 @@ def _claims_file(sentence: str) -> bool:
 
 
 def _claims(sentence: str, is_notice: bool = False) -> bool:
-    sentence = _CODE.sub(" ", sentence)
+    sentence = _words(sentence)
     sent = _NOTICE_SENT.search(sentence) if is_notice else None
     if sent is not None and not _to_someone_else(sentence[: sent.start()]):
         sentence = sentence[: sent.start()] + sentence[sent.end() :]
