@@ -152,7 +152,7 @@ def call(client, name, said, arguments):
 
 
 def test_correcting_one_fact_keeps_the_other_and_remembers_what_it_was(deepseek):  # noqa: F811
-    client, sent = deepseek([text_reply(LINES)])
+    client, sent = deepseek([text_reply(LINES), text_reply("틀림")])
     memory = remember(client, TWO_FACTS)
     new = "사용자의 엄마는 대전에 산다"
     said = "엄마가 대전으로 이사하셨어"
@@ -189,11 +189,11 @@ def test_what_the_user_asks_to_forget_is_not_kept_anywhere(deepseek, reply):  # 
 def test_deleting_a_memory_keeps_only_what_the_user_did_not_ask_to_forget(
     deepseek, said, left  # noqa: F811
 ):
-    client, sent = deepseek([text_reply("그대로" if said == "응" else LINES)])
+    client, sent = deepseek([text_reply("그대로" if said == "응" else LINES), text_reply("틀림")])
     memory = remember(client, TWO_FACTS)
     call(client, "memory_forget", said, {"memory_id": memory["id"], "content": TWO_FACTS})
     assert contents(client) == left and "대구" not in client.get(URL).text
-    assert len(sent) == (0 if "잊어" in said else 1)
+    assert len(sent) == {"그건 잊어 줘": 0, "응": 1}.get(said, 2)
 
 
 def test_what_the_user_writes_on_the_memory_screen_is_kept_as_written(deepseek):  # noqa: F811

@@ -276,8 +276,9 @@ async def compare(
             break
     else:
         return Compared([old], [])
-    # 이사했다는 말에 함께 적힌 직업까지 틀렸다고도 한다. 알레르기, 약, 병은 잘못 지우면 다칠 수 있다.
-    risky = [x for x in gone if len(gone) > 1 or (HEALTH.search(x) and not FORGET.search(said))]
+    # 출근지가 바뀌었다는 말에 함께 적힌 직업을 틀렸다고도 한다. 알레르기, 약, 병은 잘못 지우면 다칠 수 있다.
+    several = len(still) + len(gone) > 1
+    risky = [x for x in gone if several or (HEALTH.search(x) and not FORGET.search(said))]
     for fact in risky:
         verdict = await reply(GONE_PROMPT, f"[말] {said} {new}\n[사실] {fact}")
         if verdict.strip(" .'\"") != WRONG:
