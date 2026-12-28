@@ -177,6 +177,7 @@ from .tools.about import ABOUT_NOW, asks_about_app, build_about_tool
 from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
+from .tools.browser_photo import PagePhotos
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
@@ -458,6 +459,7 @@ def build_runtime(settings: Settings) -> Runtime:
         browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
+    runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
     runtime.handovers = BrowserHandovers(
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
     )

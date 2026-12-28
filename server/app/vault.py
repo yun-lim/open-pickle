@@ -195,6 +195,10 @@ class Vault:
                 self.unredactable_until,
             )
 
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """redact 가 가릴 자리."""
+        return [m.span() for pattern in self._injected.values() for m in pattern.finditer(text)]
+
     def redact(self, text: str) -> str:
         """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다."""
         for value in sorted(self._injected, key=len, reverse=True):
