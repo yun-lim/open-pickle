@@ -99,17 +99,22 @@ class Phone(smoke.Device):
             if len(seen) >= 2: break
             time.sleep(0.3)
         self.shot("20-counting"); print("counted", seen, flush=True); self.ok(len(seen) >= 2, "the count goes up", seen=seen)
+        during = self.load(); print("load during", during, flush=True)
         began = time.monotonic(); self.press("^big.mp4 빼기", False); gone = self.box("big.mp4") is None
         self.ok(gone, "the tile is gone", seconds=round(time.monotonic() - began, 1)); self.shot("21-removed")
-        busy = [self.cpu() for _ in range(6)]; print("app cpu after", busy, flush=True)
+        after = [self.load() for _ in range(6)]; print("load after", after, flush=True)
         time.sleep(150); log = (HERE / "out" / "server.log").read_text(errors="replace"); sent = log.count("/api/v1/files/video")
-        self.ok(sent == 0 and "GET /api/v1" in log, "nothing was sent", sent=sent); self.ok(busy[-1] < 40, "the phone stops working on it", cpu=busy)
+        self.ok(sent == 0 and "GET /api/v1" in log, "nothing was sent", sent=sent); self.ok(sum(after[-1].values()) < sum(during.values()) / 4, "the phone stops working on it", during=round(sum(during.values()), 1), after=[round(sum(a.values()), 1) for a in after])
 
-    def cpu(self):
-        """앱이 5초 동안 쓴 CPU(%)."""
+    def load(self):
+        """앱과 영상을 푸는 시스템 프로세스들이 5초 동안 쓴 CPU(%)."""
         def ticks():
-            pid = self.shell("pidof", smoke.APP).strip(); part = self.shell(f"cat /proc/{pid}/stat").rsplit(")", 1)[1].split(); return int(part[11]) + int(part[12])
-        a = ticks(); time.sleep(5); return round((ticks() - a) / 5, 1)
+            said = self.shell("for p in $(ps -A -o PID,NAME | grep -iE 'media|codec|openpickle' | while read a b; do echo $a; done); do cat /proc/$p/stat 2>/dev/null; done; true"); found = {}
+            for line in said.splitlines():
+                if ")" in line: head, rest = line.rsplit(")", 1); part = rest.split(); found[head.replace(" (", " ", 1)] = int(part[11]) + int(part[12])
+            return found
+        began = time.monotonic(); a = ticks(); time.sleep(5); b = ticks(); spent = time.monotonic() - began
+        return {k: round((v - a.get(k, 0)) / spent, 1) for k, v in b.items() if v > a.get(k, 0)}
 
     def videos(self): return get("/conversations/conv_main/files?kind=video")["items"]
 
@@ -138,7 +143,8 @@ class Phone(smoke.Device):
         self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
         self.shell("mkdir -p /sdcard/Movies"); self.launch(); self.wait("파일 첨부", True); time.sleep(3)
 
-        if "stop" in sys.argv: self.stops()
+        if "stop" in sys.argv or "stoponly" in sys.argv: self.stops()
+        if "stoponly" in sys.argv: return
         for name, how, seconds, size in (
             ("short", "사진·영상 고르기", 3, (1024, 576)), ("turned", "사진·영상 고르기", 24, (576, 1024)),
             ("big", "파일 고르기", 24, (1024, 576)), ("walk", "사진·영상 고르기", 24, (1024, 576)),

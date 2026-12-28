@@ -57,6 +57,7 @@ ANDROID = [
     ("장면마다 멈췄는지 보지 않음", AF, "                currentCoroutineContext().ensureActive()\n", ""),
     ("멈춤을 읽지 못한 것으로 바꿈", AF, "        } catch (stopped: CancellationException) {\n            throw stopped\n", ""),
     ("몇 번째인지 보이지 않음", CH, "scope.launch { update { it.copy(progress = said) } }", "said"),
+    ("그만둬도 연결을 끊지 않음", D + "RuntimeApiClient.kt", "        cont.invokeOnCancellation { call.cancel() }\n", ""),
 ]
 where, n = sys.argv[1], sys.argv[2]
 L = SERVER if where == "server" else ANDROID
