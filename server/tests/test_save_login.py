@@ -31,8 +31,9 @@ from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  # noqa: F401
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import KEY, Browser, add_login, login_steps, make_reader, shop  # noqa: F401
+from .test_resume import restart
 from .test_runtime import wait_for_task
-from .test_stop import stop
+from .test_stop import last_said, stop
 from .test_vault import URL as ITEMS
 from .test_vault import add, inject, restarted_vault
 
@@ -190,7 +191,11 @@ async def desk(shop):  # noqa: F811
     browser_task_id.set("task_1")
     handovers = BrowserHandovers(sessions, reader, announce)
     app = {"login"}
-    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=lambda: "login" in app)
+
+    async def waits(task_id, waits):
+        pass
+
+    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=lambda: "login" in app, waits=waits)
     yield Desk(sessions, vault, handovers, logins, announced, app)
     await sessions.close()
     await reader.close()
@@ -389,6 +394,50 @@ async def test_a_button_that_does_more_than_log_in_needs_its_own_approval(desk, 
     saved = await desk.logins.save(card.id, values(log_in=True))
     assert not saved.log_in and json.loads(await running)["login"] == browser_login.SAVED
     assert "POST /login" not in shop[1]
+
+
+BUTTON = "<button>로그인</button>"
+ENTERS = {
+    "submit": (BUTTON.replace("로그인", "회원 탈퇴"), True),
+    "image": ('<input type="image" alt="회원 탈퇴">', True),
+    # 폼이 스스로 보내지 않고 스크립트가 누른다.
+    "script": ('<button type="button">회원 탈퇴</button>', True),
+    "login": (BUTTON, False),
+    "login beside another": (f'{BUTTON}<button type="button">취소</button>', False),
+    "login in another form": (f"{BUTTON}</form><form><button>주문하기</button>", False),
+}
+
+
+@needs_chromium
+@pytest.mark.parametrize(("buttons", "more"), ENTERS.values(), ids=ENTERS)
+async def test_enter_is_as_careful_as_the_button_it_presses(desk, shop, monkeypatch, buttons, more):  # noqa: F811
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: FORM.replace(BUTTON, buttons))
+    await desk.call("browser_visit", url=shop[0])
+    enter = {"action": "enter", "ref": desk.ref("비밀번호"), "name": "비밀번호"}
+    running, card = await desk.ask(steps=[*desk.steps_of("아이디", "비밀번호"), enter])
+    assert (card.action is None) is more
+    await desk.logins.save(card.id, values(log_in=True))
+    assert json.loads(await running)["login"] == (browser_login.SAVED if more else browser_login.LOGGED_IN)
+    assert ("POST /login" in shop[1]) is not more
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("path", "action", "more"),
+    [
+        ("/member/withdraw", "/check", True),
+        ("/member", "/memberWithdraw.do", True),
+        ("/login?next=/order/cancel", "/check?next=/withdraw", False),
+    ],
+)
+async def test_a_plain_button_on_a_page_for_leaving_needs_its_own_approval(desk, shop, monkeypatch, path, action, more):  # noqa: F811
+    form = FORM.replace("로그인", "확인").replace("/login", action)
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: form)
+    await desk.call("browser_visit", url=shop[0].rstrip("/") + path)
+    press = {"action": "click", "ref": desk.ref("확인"), "name": "확인"}
+    running, card = await desk.ask(steps=[*desk.steps_of("아이디", "비밀번호"), press])
+    assert (card.action is None) is more
+    running.cancel()
 
 
 @needs_chromium
@@ -703,6 +752,61 @@ def test_stopping_the_answer_closes_the_card_and_writes_nothing(deepseek, shop):
     (session,) = runtime.browser_sessions._sessions.values()
     written = "['id', 'pw'].map(name => document.querySelector(`[name=${name}]`).value).join('')"
     assert client.portal.call(session.page.evaluate, written) == ""
+    # 아무것도 하지 않은 것이 분명하므로 됐는지 모른다고 하지 않는다.
+    assert last_said(client) == "멈췄습니다. 하지 못한 일: 로그인 저장."
+
+
+@needs_chromium
+@pytest.mark.parametrize("then", ["saved", "direct"])
+def test_stopping_after_the_card_was_answered_does_not_say_nothing_was_done(deepseek, shop, monkeypatch, then):  # noqa: F811
+    client, _ = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": shop[0]})),
+            tool_reply("browser_ask_login", json.dumps({"steps": STEPS}, ensure_ascii=False)),
+        ],
+        vault_key=KEY,
+    )
+    runtime = client.app.state.runtime
+    runtime.browser_reader._resolver = public_resolver
+    runtime.browser_reader._connect = connect_public_to_local
+    began = []
+
+    async def hold(*arguments):
+        began.append(arguments)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime.browser_sessions, "act", hold)
+    monkeypatch.setattr(runtime.handovers, "hand_over", hold)
+    with client.websocket_connect(**APP) as ws:
+        task_id = chat(client, "시험 가게 주문 내역 보여 줘")["task_id"]
+        card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        one, login = f"{CARDS}/{card['id']}", {"username": USER_ID, "password": PASSWORD, "log_in": True}
+        if then == "saved":
+            assert client.post(f"{one}/save", json=login).status_code == 200
+        else:
+            assert client.post(f"{one}/finish", json={"result": "direct"}).status_code == 200
+        while not began:
+            time.sleep(0.02)
+        stop(client, task_id)
+    assert last_said(client) == "멈췄습니다. 됐는지 확인하지 못한 일: 로그인 저장."
+
+
+def test_a_card_lost_in_a_restart_is_put_up_again(deepseek):  # noqa: F811
+    """카드만 떠 있을 때 꺼졌으면 아무것도 하지 않은 것이 분명하므로, 이어서 답할 때 다시 띄울 수 있다."""
+    client, sent = deepseek(
+        [tool_reply("vault_ask_login", "{}"), tool_reply("vault_ask_login", "{}"), text_reply("저장했습니다")],
+        vault_key=KEY,
+    )
+    with client.websocket_connect(**APP) as ws:
+        task_id = chat(client, "볼트 열어")["task_id"]
+        first = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        restart(client)
+        again = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        assert again["id"] != first["id"] and client.get(CARDS).json() == {"items": [again]}
+        login = {"username": USER_ID, "password": PASSWORD, "site": "github.com"}
+        assert client.post(f"{CARDS}/{again['id']}/save", json=login).status_code == 200
+    wait_for_task(client, task_id, "completed")
+    assert "됐는지 모르는 일" not in json.dumps(sent[1]["messages"], ensure_ascii=False)
 
 
 def test_the_card_is_not_offered_without_a_vault(make_client):
