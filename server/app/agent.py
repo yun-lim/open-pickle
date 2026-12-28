@@ -24,6 +24,7 @@ from .answer_check import (
     is_ok,
     needs_more_than_photo,
     only_announces,
+    photo_goes_elsewhere,
     with_right_links,
     without_unseen,
 )
@@ -618,6 +619,7 @@ async def run_agent(
             is_notice=answer_is_notice,
             pictured=pictured,
             photo_is_file=photo_is_file(),
+            photo_goes_elsewhere=photo_goes_elsewhere(asked),
             no_file=asks_file and not made_file(),
         )
 
