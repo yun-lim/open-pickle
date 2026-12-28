@@ -63,6 +63,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -866,6 +867,19 @@ class ChatScreenTest {
         waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
         press("로그인을 기다리는 일이 있습니다")
         waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
+    @Test
+    fun `찾는 동안 결제 카드를 적을 일이 오면 로그인이라고 하지 않고 알린다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.askLogin(kind = "card")
+        waitFor("카드 안내") { "카드 정보를 기다리는 일이 있습니다" in shown() }
+        assertTrue("로그인을 기다리는 일이 있습니다" !in shown())
+        press("카드 정보를 기다리는 일이 있습니다")
+        waitFor("카드") { "대화로 돌아가기" !in shown() && "카드 적기" in shown() }
+        assertTrue("카드 정보 필요" in shown())
     }
 
     private fun openPhoto() {
@@ -2150,6 +2164,44 @@ class ChatScreenTest {
         assertEquals(before, tops("승인"))
     }
 
+    /** 손가락으로 한 번 누른다. */
+    private fun tap(label: String) {
+        val view = activity.get().window.decorView
+        val (x, y) = middle(label)
+        val at = SystemClock.uptimeMillis()
+        listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEach { action ->
+            MotionEvent.obtain(at, at, action, x, y, 0).let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
+        }
+        frames(5)
+    }
+
+    private fun decisions() = server.log.count { it.endsWith("/decision") }
+
+    @Test
+    fun `쓰는 중에 뜬 승인 카드는 이어 누른 손가락을 잠깐 무시한다`() {
+        open()
+        val asked = System.nanoTime()
+        server.ask("메일")
+        waitFor("카드") { "거절" in shown() }
+        tap("거절")
+        // 화면의 delay 는 이 시험에서도 실제 시간으로 센다.
+        assumeTrue("기기가 느려 이미 눌려도 되는 때이다", System.nanoTime() - asked < TimeUnit.MILLISECONDS.toNanos(600))
+        Thread.sleep(700)
+        frames(5)
+        assertEquals(server.log.toString(), 0, decisions())
+        tap("거절")
+        waitFor("거절") { decisions() == 1 }
+    }
+
+    @Test
+    fun `앱을 열 때 이미 기다리던 승인 카드는 바로 눌린다`() {
+        server.ask("메일")
+        open(wait = false)
+        waitFor("카드") { "거절" in shown() }
+        tap("거절")
+        waitFor("거절") { decisions() == 1 }
+    }
+
     @Test
     fun `결과로 고르지 못하는 옛 서버의 승인에는 단추를 두지 않는다`() {
         server.fill(2) { "글 $it" to "메일" }
@@ -2551,10 +2603,11 @@ internal class ChatServer {
         emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
-    fun askLogin(id: String = "l1") {
-        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
-        logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
-        emit("vault.login.requested", """{"login":${loginJson(id)}}""")
+    fun askLogin(id: String = "l1", kind: String = "login") {
+        check(appCards == "login,card") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
+        val login = loginJson(id).replaceFirst("\"task_id\"", "\"kind\":\"$kind\",\"task_id\"")
+        logins = listOf(logins, login).filter { it.isNotEmpty() }.joinToString(",")
+        emit("vault.login.requested", """{"login":$login}""")
     }
 
     /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */

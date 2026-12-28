@@ -98,6 +98,13 @@ internal class SheetConfirm(
 /** 하단 버튼이 바뀐 뒤 같은 자리를 이어 누른 손가락을 무시하는 시간. */
 private const val SWAP_GUARD_MS = 600L
 
+/** 방금 나타난 단추를 이어 누른 손가락을 무시한다. TalkBack 은 터치로 누르지 않으므로 막히지 않는다. */
+internal fun Modifier.ignoreTouch(ignoring: Boolean) = if (!ignoring) this else pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+}
+
 /** 지금 열린 시트. 저장하는 중이거나 쓰던 글이 있으면([busy]) 알림을 눌러도 닫지 않는다. */
 internal class OpenSheet {
     var busy = false
@@ -215,11 +222,7 @@ internal fun OpenPickleSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (settled == asking) Modifier else Modifier.pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                        }
-                    })
+                    .ignoreTouch(settled != asking)
                     .padding(top = 14.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -390,12 +393,15 @@ internal fun SheetField(
     )
 }
 
-/** 채팅을 모두 덮는 화면에서, 가려진 채 기다리는 카드를 알린다. 직접 확인과 로그인은 채팅으로만 돌아가면 보인다. */
+/** 채팅을 모두 덮는 화면에서, 가려진 채 기다리는 카드를 알린다. 직접 확인, 로그인, 결제 카드는 채팅으로만 돌아가면 보인다. */
 @Composable
-internal fun WaitingRows(approval: Boolean, handover: Boolean, login: Boolean, onApproval: () -> Unit, onClose: () -> Unit) {
+internal fun WaitingRows(
+    approval: Boolean, handover: Boolean, login: Boolean, payment: Boolean, onApproval: () -> Unit, onClose: () -> Unit,
+) {
     if (approval) SheetLinkRow(R.drawable.ic_shield, "승인을 기다리는 일이 있습니다", onApproval)
     if (handover) SheetLinkRow(R.drawable.ic_shield, "직접 확인을 기다리는 일이 있습니다", onClose)
     if (login) SheetLinkRow(R.drawable.ic_lock, "로그인을 기다리는 일이 있습니다", onClose)
+    if (payment) SheetLinkRow(R.drawable.ic_lock, "카드 정보를 기다리는 일이 있습니다", onClose)
 }
 
 /** 구분선 사이에 놓는 48dp 이동 행. [hint] 는 무엇이 있는 곳인지, [status] 는 지금 어떤지다. */
