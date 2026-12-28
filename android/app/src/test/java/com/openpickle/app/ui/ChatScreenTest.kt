@@ -1,9 +1,14 @@
 package com.openpickle.app.ui
 
+import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.DialogInterface
+import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -65,8 +70,12 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowMediaMetadataRetriever
+import org.robolectric.shadows.util.DataSource
 
 private const val PREPARING = "답을 준비하고 있습니다"
 private const val FRAME = 16L
@@ -208,15 +217,46 @@ class ChatScreenTest {
         return drawn
     }
 
-    @Test
-    fun `사진을 고를 때 영상도 고를 수 있다`() {
-        open()
+    /** "사진·영상 고르기" 를 눌러 연 화면. */
+    private fun askForVideo(): Intent {
         press("파일 첨부")
         frames(20)
         ShadowDialog.getLatestDialog().window!!.decorView.compose()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
             .first { "사진·영상 고르기" in it.words() }.config[SemanticsActions.OnClick].action!!()
-        val asked = shadowOf(activity.get()).nextStartedActivityForResult.intent
+        return shadowOf(activity.get()).nextStartedActivityForResult.intent
+    }
+
+    private fun pickVideo(uri: Uri) {
+        val asked = askForVideo()
+        shadowOf(activity.get()).receiveResult(asked, Activity.RESULT_OK, Intent().setData(uri))
+    }
+
+    @Test
+    fun `사진을 고를 때 영상도 고를 수 있다`() {
+        open()
+        val asked = askForVideo()
         assertEquals("종류를 정하지 않으면 사진과 영상을 모두 보인다", MediaStore.ACTION_PICK_IMAGES to null, asked.action to asked.type)
+    }
+
+    @Test
+    @Config(shadows = [HeldRetriever::class])
+    fun `영상을 올리는 동안 몇 번째 장면인지 보이고, 빼면 남은 장면을 뽑지도 보내지도 않는다`() {
+        val uri = Uri.parse("content://picked/video/7")
+        Robolectric.setupContentProvider(SentVideoTest.Gallery::class.java, "picked")
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(activity.get(), uri), MediaMetadataRetriever.METADATA_KEY_DURATION, "42000")
+        HeldRetriever.hold(scene = 3)
+        open()
+        pickVideo(uri)
+        waitFor("셋째 장면") { "올리는 중, 장면 3/24" in shown() }
+        press("산책.mp4 빼기")
+        waitFor("빠짐") { shown().none { "산책.mp4" in it } }
+        HeldRetriever.release()
+
+        pickVideo(uri)
+        waitFor("다시 고른 것은 보냄") { "POST /files/video" in server.log }
+        frames(40)
+        assertEquals(1, server.log.count { it == "POST /files/video" })
+        assertEquals("뺀 영상은 뽑던 장면까지만 뽑는다", 3 + 24, HeldRetriever.taken.get())
     }
 
     @Test
@@ -1283,6 +1323,28 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `툴이 도는 동안 연결이 여러 번 끊겨도 지금 하는 일이 한 일로 늘지 않는다`() {
+        server.ask("t9", "길게 써 줘", "running")
+        open()
+        server.write("t9", sentences(1..1))
+        server.step("t9", "웹 검색")
+        server.step("t9", "지도 보기")
+        waitFor("도는 툴") { "지금 지도 보기" in shown() }
+        repeat(3) { cut ->
+            server.disconnect()
+            waitFor("다시 연결 ${cut + 1}") { server.connections == cut + 2 }
+            frames(40)
+            waitFor("이어서 보임 ${cut + 1}") { "실시간 연결됨" in shown() && "지금 지도 보기" in shown() }
+        }
+        press("지금 지도 보기")
+        waitFor("펼침") { "웹 검색" in shown() }
+        assertEquals("펼친 한 일", listOf("웹 검색"), shown().filter { it == "웹 검색" || it == "지도 보기" })
+        server.step("t9", "지도 보기")
+        waitFor("같은 툴을 또 시작함") { shown().count { it == "지도 보기" } == 1 }
+        assertEquals(listOf(sentences(1..1)), answers())
+    }
+
+    @Test
     fun `끊긴 사이 다 쓴 답을 쓰다 만 글로 덮지 않는다`() {
         server.ask("t9", "길게 써 줘", "running")
         open()
@@ -1310,6 +1372,34 @@ class ChatScreenTest {
     }
 }
 
+/** 장면을 뽑는 데 오래 걸리는 영상. [hold] 로 정한 장면에서 [release] 할 때까지 멈춘다. */
+@Implements(MediaMetadataRetriever::class)
+class HeldRetriever : ShadowMediaMetadataRetriever() {
+    private var scene = 0
+
+    @Implementation
+    override fun getScaledFrameAtTime(time: Long, option: Int, width: Int, height: Int): Bitmap {
+        taken.incrementAndGet()
+        scene += 1
+        if (scene >= held) gate.await(20, TimeUnit.SECONDS)
+        return Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888)
+    }
+
+    companion object {
+        val taken = AtomicInteger()
+        @Volatile private var held = 0
+        @Volatile private var gate = CountDownLatch(1)
+
+        fun hold(scene: Int) {
+            taken.set(0)
+            held = scene
+            gate = CountDownLatch(1)
+        }
+
+        fun release() = gate.countDown()
+    }
+}
+
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
 private class ChatServer {
     private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now(), val files: String = "") {
@@ -1329,6 +1419,9 @@ private class ChatServer {
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
     private val written = ConcurrentHashMap<String, String>()
+    /** 채팅의 답마다 앱에 보낸 조각과 툴 시작의 수, 지금 도는 툴을 시작할 때 보낸 것. */
+    private val pieces = ConcurrentHashMap<String, Int>()
+    private val doing = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
@@ -1416,11 +1509,14 @@ private class ChatServer {
         run(id)
     }
 
-    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 한다. */
+    /** 툴을 쓰기 시작한다. 맡긴 일은 따로 만든 대화에서 하고 차례 번호가 없다. */
+    @Synchronized
     fun step(task: String, text: String) {
         jobs.computeIfPresent(task) { _, (title, steps) -> title to steps + text }
-        val conversation = if (task in jobs) "work" else "c"
-        emit("tool.started", """{"conversation_id":"$conversation","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        if (task in jobs) return emit("tool.started", """{"conversation_id":"work","task_id":"$task","tool_name":"tool","text":"$text"}""")
+        val started = """{"conversation_id":"c","task_id":"$task","tool_name":"tool","text":"$text","seq":${pieces.merge(task, 1, Int::plus)}}"""
+        doing[task] = started
+        emit("tool.started", started)
     }
 
     private fun cancel(task: String): String {
@@ -1448,10 +1544,12 @@ private class ChatServer {
     @Synchronized
     fun write(task: String, delta: String) {
         written.merge(task, delta, String::plus)
+        pieces.merge(task, 1, Int::plus)
+        doing -= task
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
     }
 
-    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글을 한 번 보낸다. */
+    /** 서버는 새로 연결한 앱에, 쓰고 있는 답마다 여기까지의 글과 지금 도는 툴을 한 번 보낸다. */
     @Synchronized
     private fun greet(call: Socket) {
         live = call
@@ -1460,6 +1558,7 @@ private class ChatServer {
         emit("session.ready", "{}")
         written.filterKeys { !ended(it) }.forEach { (task, text) ->
             emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$text","replace":true}""")
+            doing[task]?.let { emit("tool.started", it) }
         }
     }
 
@@ -1569,6 +1668,7 @@ private class ChatServer {
             path.endsWith("/messages/search") -> search(body)
             path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
             "/scenes/" in path -> null
+            path == "/files/video" -> VIDEO_FILE
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/vault/logins" -> """{"items":[$logins]}"""
             path == "/approvals" -> {

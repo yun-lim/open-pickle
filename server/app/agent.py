@@ -103,6 +103,7 @@ ANSWER_TOKENS = 8_000
 REPLY_MAX_TOKENS = 300_000
 CREATE_FILE = "create_file"
 START_JOB = "start_background_job"
+IMPROVE = "improve_request"
 CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
@@ -623,6 +624,7 @@ async def run_agent(
             photo_is_file=photo_is_file(),
             photo_goes_elsewhere=photo_goes_elsewhere(asked),
             no_file=asks_file and not made_file(),
+            only_requested=changed == {IMPROVE},
             partly_seen=any(unseen_scenes.get({}).values()),
         )
 
