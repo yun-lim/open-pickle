@@ -72,6 +72,32 @@ OPEN_PICKLE_JOB_MAX_SECONDS=3600
 
 채팅에서 그림을 그리고 사진을 고치려면 본인의 AWS 계정에 그림 서버를 준비합니다. 만드는 스크립트, 드는 돈, 서버에 넣을 값은 [`deploy/aws/README.md`](../aws/README.md)에 있습니다.
 
+## 개선 요청 보내기
+
+채팅에서 "이 버튼이 너무 작아"처럼 말하면, 승인한 글만 정해 둔 주소로 보냅니다. `sudo nano deploy/oci/.env` 로 아래 값을 넣고 `install.sh` 를 다시 실행합니다. 주소와 열쇠는 비밀 값이니 저장소, 이슈, 채팅에 넣지 마세요. 비워 두면 보내지 않고 적어 두기만 합니다.
+
+```bash
+OPEN_PICKLE_IMPROVE_WEBHOOK_URL=<Capy 자동화의 웹훅 주소>
+```
+
+어떻게 됐는지는 서버가 공개 저장소의 이슈와 PR 에서 읽습니다. 자동화의 작업자에게 아래를 지키게 하세요.
+
+- 이슈와 PR 의 본문에 **`개선 요청: req_…` 만 적은 줄**을 하나 넣습니다. 서버는 이 줄만 읽으므로, 다른 문장에서 id 를 말하는 것은 괜찮습니다.
+- 이 줄은 **그 요청을 끝내는 PR 하나에만** 적습니다. PR 을 여럿으로 나누면 마지막 것에만 적거나, 모두 열어 이 줄을 적은 뒤에 합치기 시작합니다. 이 줄이 있는 PR 이 모두 합쳐져 서버에 올라가야 올린 것이 됩니다.
+- 이슈와 PR 은 **저장소에 쓸 수 있는 본인 계정(`yun-lim`)으로** 엽니다. 누구나 id 를 보고 적을 수 있어 저장소 주인과 협업자의 것만 믿습니다. `capy-ai[bot]` 같은 봇이 열면 소식이 오지 않습니다.
+- 하지 않기로 하면 이슈를 `not planned` 로 닫습니다. 다른 이슈와 겹치면 `duplicate` 로 닫습니다. 이것은 하지 않는다는 뜻으로 보지 않습니다.
+- 자동화의 AI triage 는 끕니다. 켜져 있으면 받은 요청을 건너뛸 수 있고, 서버는 보낸 것으로만 압니다.
+
+서버에 올라가거나 하지 않기로 하면 채팅과 폰 알림으로도 알립니다. 지금 도는 커밋으로 판단하므로, 머지한 뒤 `install.sh` 를 실행해야 올라간 것이 됩니다.
+
+받는 쪽이 이 서버에 닿을 수 있으면 직접 알려도 됩니다. `OPEN_PICKLE_IMPROVE_TOKEN` 에 `openssl rand -hex 32` 로 만든 값을 넣고 아래처럼 부릅니다. 상태의 종류는 [아키텍처 문서](../../docs/architecture.md)의 "개선 요청"에 있습니다.
+
+```bash
+curl -s -X POST http://127.0.0.1:8010/api/v1/improvements/<요청 id> \
+  -H "Authorization: Bearer <OPEN_PICKLE_IMPROVE_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"status":"shipped","pr_url":"https://github.com/yun-lim/open-pickle/pull/1","note":"단추를 키웠습니다"}'
+```
+
 ## 웹페이지 읽기
 
 웹페이지는 별도 컨테이너(`browser`)의 Chromium 으로 엽니다. 이 컨테이너에는 토큰과 키가 없고 인터넷, DB, Redis 에 직접 연결되지 않습니다. 모든 통신은 `api` 의 검사 프록시를 지나며 내부·사설 주소는 막힙니다. 메모리를 최대 1.5GB 까지 씁니다.
