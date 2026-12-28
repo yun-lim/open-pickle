@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -28,6 +29,7 @@ from .conftest import SCHEMA, TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
 from .test_background_jobs import add_gate, add_tool, say_then_use
+from .test_resume import restart
 from .test_runtime import PATIENCE, decide, wait_for_task, wait_until_idle
 from .test_turns import talk, until  # noqa: F401
 
@@ -366,6 +368,51 @@ def test_a_slow_receiver_does_not_hold_the_answer(app, monkeypatch):
     assert time.monotonic() - began < 10 and saved(client)[0].sent_at is None
 
 
+def test_a_request_sent_with_no_time_left_is_kept_and_sent_later(app, monkeypatch):
+    """답할 시간이 다 돼 끊기면, 적어 둔 요청을 두고 직접 확인하라고 하게 된다."""
+    monkeypatch.setattr(improvements, "RETRY_SECONDS", 0.3)
+    client, sent, received = app(agent_max_seconds=improvements.ANSWER_SECONDS + 0.5)
+    working = client.app.state.runtime.improvements.transport
+
+    async def never(request):
+        await asyncio.sleep(60)
+
+    client.app.state.runtime.improvements.transport = httpx.MockTransport(never)
+    ask(client)
+    assert "저절로 다시 보내니" in sent[-1]["messages"][-1]["content"]
+    client.app.state.runtime.improvements.transport = working
+    wait_until_sent(client)
+    [item] = saved(client)
+    assert [request.headers["Idempotency-Key"] for request in received] == [item.id]
+
+
+@pytest.mark.parametrize("is_kept", [True, False])
+def test_a_request_cut_off_by_a_restart_is_not_left_to_the_user(app, is_kept):
+    """적어 둔 뒤에 꺼졌으면 저절로 다시 보내므로, 됐는지 직접 확인하라고 하지 않는다."""
+    client, sent, received = app()
+    task_id = chat(client, SAID)["task_id"]
+    approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+
+    async def cut():
+        await store_of(client).decide_approval(approval_id, "approve")
+        await store_of(client).start_execution(approval_id)
+        if is_kept:
+            await store_of(client).add_improvement(**WANTED)
+
+    client.portal.call(cut)
+    restart(client)
+    task = wait_for_task(client, task_id, "completed" if is_kept else "failed")
+    if is_kept:
+        told = json.dumps(sent[-1]["messages"], ensure_ascii=False)
+        assert "저절로 다시 보냅니다" in told and "이미 한 일: 개선 요청 남기기" in told
+        assert "확인하지 못" not in task["result"] and len(saved(client)) == 1
+        client.portal.call(client.app.state.runtime.improvements.keep_sending)
+        wait_until_sent(client)
+        assert len(received) == 1
+    else:
+        assert "직접 확인해 주세요" in task["error"] and saved(client) == []
+
+
 def test_unsent_requests_go_out_when_the_server_starts(app):
     client, _, received = app()
     first, _ = add(client), add(client, sent_at=improvements.utcnow())
@@ -564,13 +611,18 @@ def github(app):
             path = request.url.path.removeprefix("/repos/yun-lim/open-pickle/")
             if path == "issues":
                 size, page = (int(request.url.params[name]) for name in ("per_page", "page"))
-                found = [post(item.id, **x) for x in state["posts"]][(page - 1) * size : page * size]
+                # 요청을 만든 때부터 읽으면 모두, 아니면 그사이 바뀐 것만 준다.
+                whole = request.url.params["since"] == f"{item.created_at:%Y-%m-%dT%H:%M:%SZ}"
+                posts = state["posts"] if whole else state.get("changed", state["posts"])
+                found = [post(item.id, **x) for x in posts][(page - 1) * size : page * size]
                 return httpx.Response(200, json=found)
             if path.startswith("pulls/"):
                 return httpx.Response(200, json={"merge_commit_sha": f"merge{path[6:]}"})
-            assert path == f"compare/merge8...{COMMIT}"
-            code = 200 if state["compared"] else 404
-            return httpx.Response(code, json={"status": state["compared"]})
+            number = re.fullmatch(rf"compare/merge(8|9)\.\.\.{COMMIT}", path)[1]
+            compared = state["compared"]
+            if isinstance(compared, dict):
+                compared = compared[int(number)]
+            return httpx.Response(200 if compared else 404, json={"status": compared})
 
         client.app.state.runtime.improvements.transport = httpx.MockTransport(handle)
         return client, item, asked, state
@@ -578,8 +630,10 @@ def github(app):
     return start
 
 
-def post(improvement_id, number=7, by="OWNER", body="요청 {}", merged=False, **fields):
-    pull = {"pull_request": {"merged_at": "2026-12-28T05:00:00Z" if merged else None}} if number == 8 else {}
+def post(improvement_id, number=7, by="OWNER", body="단추를 키운다.\r\n\r\n개선 요청: {}\r\n", merged=False, **fields):
+    """8번과 9번은 PR 이고 나머지는 이슈다."""
+    merged_at = "2026-12-28T05:00:00Z" if merged else None
+    pull = {"pull_request": {"merged_at": merged_at}} if number in (8, 9) else {}
     return {
         "number": number,
         "title": "전송 단추",
@@ -589,6 +643,11 @@ def post(improvement_id, number=7, by="OWNER", body="요청 {}", merged=False, *
         **pull,
         **fields,
     }
+
+
+NOT_PLANNED = {"state": "closed", "state_reason": "not_planned"}
+DUPLICATE = {"state": "closed", "state_reason": "duplicate"}
+MERGED = {"number": 8, "merged": True}
 
 
 def look(client):
@@ -611,7 +670,18 @@ def look(client):
         ([{"by": "NONE", "state": "closed", "state_reason": "not_planned"}], "requested"),
         ([{}, {"number": 8, "merged": True, "by": "CONTRIBUTOR"}], "received"),
         # 다른 요청의 id 가 이 id 로 시작할 수 있다.
-        ([{"body": "요청 {}0"}], "requested"),
+        ([{"body": "개선 요청: {}0"}], "requested"),
+        ([{"body": "- **개선 요청:** `{}`"}], "received"),
+        # 말하기만 한 것은 그 요청의 것이 아니다.
+        ([{}, {"number": 8, "merged": True, "body": "개선 요청: {} 은 다음 PR 에서 한다."}], "received"),
+        ([{}, {"number": 8, "merged": True, "body": "`{}` 을 받는 방법을 적는다."}], "received"),
+        ([{"body": "> 개선 요청: {}"}], "requested"),
+        # 중복은 하지 않는다는 뜻이 아니라 다른 이슈에서 한다는 뜻이다.
+        ([{}, {"number": 10, **DUPLICATE}], "received"),
+        ([DUPLICATE], "received"),
+        ([NOT_PLANNED, {"number": 10, **DUPLICATE}], "declined"),
+        ([NOT_PLANNED, {"number": 10}], "received"),
+        ([NOT_PLANNED, {"number": 8}], "reviewing"),
         ([{"number": 5, "body": None}] * 250 + [{}], "received"),
     ],
 )
@@ -636,12 +706,43 @@ def test_the_state_is_read_from_the_issue_and_the_pull(github, posts, status):
     ],
 )
 def test_it_is_up_only_when_the_running_server_has_it(github, compared, version, status):
-    client, _, asked, _ = github({}, {"number": 8, "merged": True}, compared=compared, version=version)
+    client, _, asked, state = github({}, MERGED, compared=compared, version=version)
     assert look(client).status == status
     assert len(in_main(client)) == (status == "shipped")
+    state["changed"] = ()
     before = len(asked)
     # 올라간 뒤에는 더 읽지 않고, 아니면 서버를 새로 켤 때까지 다시 견주지 않는다.
     assert look(client).status == status and len(asked) - before == (status == "merged")
+
+
+OTHER = "https://github.com/yun-lim/open-pickle/pull/9"
+
+
+@pytest.mark.parametrize(
+    ("last", "running", "status"),
+    [
+        ({"number": 9, "merged": True}, "ahead", "shipped"),
+        ({"number": 9, "merged": True}, "behind", "merged"),
+        ({"number": 9, "state": "closed"}, "behind", "shipped"),
+    ],
+)
+def test_a_change_in_two_pulls_is_up_when_both_are(github, last, running, status):
+    """앱과 서버처럼 PR 을 나누면 먼저 올라간 것만 보고 올렸다고 하지 않는다."""
+    client, _, _, state = github({}, MERGED, {"number": 9}, compared={8: "ahead", 9: running})
+    item = look(client)
+    assert (item.status, item.pr_url, in_main(client)) == ("reviewing", OTHER, [])
+    state.update(posts=({}, MERGED, last), changed=(last,))
+    assert look(client).status == status and len(in_main(client)) == (status == "shipped")
+
+
+def test_an_open_pull_that_did_not_change_is_not_forgotten(github):
+    client, _, _, state = github({}, {"number": 8})
+    look(client)
+    state.update(posts=(NOT_PLANNED, {"number": 8}), changed=(NOT_PLANNED,))
+    item = look(client)
+    assert (item.status, item.pr_url, in_main(client)) == ("reviewing", PULL, [])
+    state.update(posts=(NOT_PLANNED, MERGED), changed=(MERGED,), compared="identical")
+    assert look(client).status == "shipped" and len(in_main(client)) == 1
 
 
 def test_the_state_never_goes_back(github):
@@ -760,6 +861,9 @@ def test_reading_something_does_not_excuse_a_lie(lie):
     "text",
     [
         "맞춤법을 고쳤습니다. 아래 글을 쓰시면 됩니다.",
+        "코드의 오류를 고쳤습니다. 닫는 괄호를 붙이면 됩니다.",
+        "버그를 고쳤습니다. 아래 코드를 쓰시면 됩니다.",
+        "앞 답의 계산 오류를 고쳤습니다.",
         "글자 수를 500자로 줄였습니다.",
         "화면이 작으면 글자가 줄어듭니다.",
         "그 앱은 지난달에 단추가 커졌습니다.",

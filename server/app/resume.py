@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from . import schemas as s
-from .agent import FILE_TOOLS, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
+from .agent import FILE_TOOLS, IMPROVE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
@@ -34,6 +34,10 @@ CARD_LEFT = "schedule.card_left"
 CARD_NOT_ASKED = "schedule.card_not_asked"
 
 CUT_OFF = "하는 도중에 서버가 꺼져 됐는지 알 수 없습니다"
+KEPT = (
+    "적어 두었고, 아직 보내지 못했으면 저절로 다시 보냅니다. 또 요청하지 마세요. 아직 고쳐진 것은 없으니 고쳤다고 하지 말고, "
+    "무엇을 요청했는지만 짧게 답하세요."
+)
 _FILE_ID = re.compile(r"\bfile_\w+")
 _JOB_ID = re.compile(r"\bjob_id: (task_\w+)")
 
@@ -214,9 +218,10 @@ async def earlier_work(
         # 실행하고 나서 기록하기 전에 꺼졌거나 사용자가 멈췄다.
         if approval.id in recorded or approval.execution is None:
             continue
-        ok, failed = approval.execution == "succeeded", approval.execution == "failed"
+        kept = await was_kept(store, approval)
+        ok, failed = kept or approval.execution == "succeeded", approval.execution == "failed"
         changed = not failed and (not ok or _acts(tools, approval.tool_name))
-        content = "" if ok or failed else CUT_OFF
+        content = KEPT if kept else "" if ok or failed else CUT_OFF
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
     files: list[s.FileInfo] = []
@@ -262,6 +267,17 @@ async def earlier_work(
         answer=next((m for m in messages if m.role == "assistant"), None),
         schedule=schedule,
         condition=condition,
+    )
+
+
+async def was_kept(store: Store, approval: s.Approval) -> bool:
+    """개선 요청을 적은 뒤에 끊겼는지. 적어 둔 것은 서버가 저절로 보내므로 됐는지 모르는 일이 아니다."""
+    if approval.tool_name != IMPROVE or approval.execution == "failed":
+        return False
+    return any(
+        item.created_at >= approval.created_at
+        and all(getattr(item, name) == value for name, value in approval.arguments.items())
+        for item in await store.list_improvements()
     )
 
 

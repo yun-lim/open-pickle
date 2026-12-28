@@ -176,6 +176,7 @@ from .resume import (
     left_by,
     schedule_of,
     stop_asked,
+    was_kept,
 )
 from .router import (
     ModelRouter,
@@ -2312,6 +2313,9 @@ async def _recover_tasks(rt: Runtime) -> None:
     unknown: dict[str, s.Approval] = {}
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
+            if await was_kept(rt.store, approval):
+                await rt.store.finish_execution(approval.id, "succeeded")
+                continue
             await rt.store.finish_execution(approval.id, "unknown")
         # 지난번에 켤 때 여기까지만 적고 멈췄으면 이미 unknown 이다. 최근 것부터 오므로 멈출 때 하던 것이 남는다.
         if approval.execution in ("started", "unknown"):

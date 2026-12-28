@@ -14,17 +14,18 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from itertools import count
 from typing import Any
 
 import httpx
 
 from . import schemas as s
-from .agent import IMPROVE
+from .agent import ANSWER_SECONDS, IMPROVE
 from .config import Settings
 from .jobs import IMPROVEMENT_LABELS, job_origin
 from .router import ToolSpec
 from .store import Improvement, Store, utcnow
-from .tools.registry import Line, Plain, Tool, ToolError
+from .tools.registry import Line, Plain, Tool, ToolError, answer_by
 
 logger = logging.getLogger("open_pickle.improvements")
 
@@ -41,7 +42,6 @@ WATCH_SECONDS = 600.0
 # 이보다 오래된 요청은 더 보지 않는다.
 WATCH_DAYS = 30
 POSTS_PER_PAGE = 100
-POST_PAGES = 5
 # 공개 저장소라 누구나 요청의 id 를 적은 이슈와 PR 을 올릴 수 있다. 저장소에 쓸 수 있는 사람의 것만 믿는다.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 # 이슈와 PR 에서 본 상태는 이 순서에서 앞으로만 간다.
@@ -122,8 +122,6 @@ class Improvements:
         self._watching: asyncio.Task[None] | None = None
         # 여기까지는 이슈와 PR 을 다 보았다.
         self._seen: datetime | None = None
-        # 저장소에는 들어갔지만 지금 도는 서버에는 없는 요청. 서버를 새로 켜야 바뀐다.
-        self._not_running: set[str] = set()
 
     def start(self) -> None:
         """보내지 못한 요청을 보내고, 보낸 요청이 어떻게 되는지 보기 시작한다. 보낼 곳이 없으면 아무것도 하지 않는다."""
@@ -191,7 +189,9 @@ class Improvements:
                 f"적어 두었지만 보낼 곳이 설정되지 않아 보내지 않았습니다 (id: {item.id}). 사용자에게 그대로 "
                 f"알리세요. {NOT_FIXED_YET}"
             )
-        outcome = await self._send(item)
+        # 답할 시간이 모자라면 기다리지 않고 뒤에서 보낸다. 하다가 끊기면 됐는지 모르는 일이 된다.
+        by = answer_by.get()
+        outcome = await self._send(item, by and by - ANSWER_SECONDS)
         if outcome in UNSENT:
             await self._store.update_improvement(item.id, status=outcome)
             raise ToolError(f"{UNSENT[outcome]} 보내지 못했습니다. 적어 두었지만 저절로 다시 보내지는 않습니다")
@@ -246,16 +246,18 @@ class Improvements:
 
     # --- 보내기 ---
 
-    async def _send(self, item: Improvement) -> str:
+    async def _send(self, item: Improvement, by: float | None = None) -> str:
         """받는 쪽(Capy 자동화의 웹훅)에 보낸다. sent, 다시 보낼 later, 다시 보내지 않을 UNSENT 가운데 하나를 돌려준다.
 
-        답을 잃으면 또 보내므로, 같은 요청으로 두 번 시작하지 않게 id 를 Idempotency-Key 로 붙인다.
+        답을 잃으면 또 보내므로, 같은 요청으로 두 번 시작하지 않게 id 를 Idempotency-Key 로 붙인다. by(이벤트 루프 시계)가
+        지나면 답을 기다리지 않는다.
         """
         message = {"id": item.id, "kind": item.kind, "title": item.title, "body": item.body}
         outcome = "later"
         quiet = _sending.set(True)
         try:
             async with (
+                asyncio.timeout_at(by),
                 asyncio.timeout(SEND_SECONDS),
                 httpx.AsyncClient(transport=self.transport, timeout=SEND_SECONDS) as client,
             ):
@@ -321,20 +323,25 @@ class Improvements:
         waiting = await self._waiting()
         if not waiting:
             return
-        began = utcnow()
+        began, first = utcnow(), min(x.created_at for x in waiting)
         async with httpx.AsyncClient(transport=self.transport, timeout=SEND_SECONDS) as github:
-            posts = await self._posts(github, self._seen or min(x.created_at for x in waiting))
+            changed = await self._posts(github, self._seen or first)
+            everything = None if self._seen else changed
             # 읽는 사이 받는 쪽이 알려 온 것이 있을 수 있어 다시 읽는다.
             for item in await self._waiting():
+                posts = _about(item, changed)
+                if any(x["state"] == "closed" for x in posts):
+                    # 닫힌 것이 있으면 끝났을 수 있다. 이번에 바뀌지 않은 이슈와 PR 까지 모두 보고 정한다.
+                    if everything is None:
+                        everything = await self._posts(github, first)
+                    posts = _about(item, everything)
                 found = self._found(item, posts)
                 if any(getattr(item, name) != value for name, value in found.items()):
                     item = await self._update(item.id, **found) or item
-                if item.status != "merged" or not item.pr_url or item.id in self._not_running:
-                    continue
-                if await self._is_running(github, item.pr_url):
-                    await self._update(item.id, status="shipped")
-                else:
-                    self._not_running.add(item.id)
+                opened, merged = _pulls(posts)
+                if item.status == "merged" and merged and not opened:
+                    if await self._are_running(github, merged):
+                        await self._update(item.id, status="shipped")
         # GitHub 의 시계와 조금 달라도 빠뜨리지 않게 겹쳐 본다.
         self._seen = began - timedelta(minutes=5)
 
@@ -346,7 +353,7 @@ class Improvements:
     async def _posts(self, github: httpx.AsyncClient, since: datetime) -> list[dict[str, Any]]:
         """그 뒤로 바뀐 이슈와 PR. 이 API 는 둘을 함께 돌려준다."""
         posts: list[dict[str, Any]] = []
-        for page in range(1, POST_PAGES + 1):
+        for page in count(1):
             batch = await self._get(
                 github,
                 "issues",
@@ -362,51 +369,67 @@ class Improvements:
         return posts
 
     def _found(self, item: Improvement, posts: list[dict[str, Any]]) -> dict[str, str]:
-        """제목이나 본문에 이 요청의 id 가 있는 이슈와 PR 로 본 상태와 주소. 새로 볼 것이 없으면 비어 있다.
+        """이 요청의 이슈와 PR 로 본 상태와 주소. 새로 볼 것이 없으면 비어 있다.
 
         남이 쓴 글은 가져오지 않는다. 주소도 번호로 새로 만든다.
         """
-        named = re.compile(rf"\b{re.escape(item.id)}\b")
-        mine = [x for x in posts if named.search(f"{x['title']}\n{x['body'] or ''}")]
-        mine.sort(key=lambda x: x["number"])
-        issues = [x for x in mine if "pull_request" not in x]
-        pulls = [x for x in mine if "pull_request" in x]
-        merged = [x for x in pulls if x["pull_request"].get("merged_at")]
-        opened = [x for x in pulls if x["state"] == "open"]
+        issues = [x for x in posts if "pull_request" not in x]
+        opened, merged = _pulls(posts)
+        # 중복은 하지 않는다는 뜻이 아니라 다른 이슈에서 한다는 뜻이다.
+        wanted = [x for x in issues if x.get("state_reason") != "duplicate"]
         place = f"https://github.com/{self._repository}"
         found: dict[str, str] = {}
         if issues and item.issue_url is None:
             found["issue_url"] = f"{place}/issues/{issues[0]['number']}"
         if merged or opened:
-            pull = (merged or opened)[-1]
-            status = "merged" if merged else "fixing" if pull.get("draft") else "reviewing"
+            pull = (opened or merged)[-1]
+            status = "merged" if not opened else "fixing" if pull.get("draft") else "reviewing"
             if STEPS.index(status) >= STEPS.index(item.status):
                 found |= {"status": status, "pr_url": f"{place}/pull/{pull['number']}"}
-        elif item.status != "merged" and any(
-            x["state"] == "closed" and x.get("state_reason") in ("not_planned", "duplicate")
-            for x in issues
+        elif (
+            item.status != "merged"
+            and wanted
+            and all(x["state"] == "closed" and x.get("state_reason") == "not_planned" for x in wanted)
         ):
             found["status"] = "declined"
         elif issues and item.status == "requested":
             found["status"] = "received"
         return {"status": item.status, **found} if found else {}
 
-    async def _is_running(self, github: httpx.AsyncClient, pr_url: str) -> bool:
-        """지금 도는 서버에 그 PR 이 들어 있는지."""
+    async def _are_running(self, github: httpx.AsyncClient, merged: list[dict[str, Any]]) -> bool:
+        """지금 도는 서버에 그 PR 이 모두 들어 있는지."""
         if not self._commit:
             return False
-        pull = await self._get(github, f"pulls/{pr_url.rpartition('/')[2]}")
-        try:
-            # 둘째 쪽부터는 바뀐 파일을 보내지 않는다.
-            compared = await self._get(
-                github, f"compare/{pull['merge_commit_sha']}...{self._commit}", per_page=1, page=2
-            )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404:
-                # 지금 도는 커밋이 GitHub 에 없다.
+        for post in merged:
+            pull = await self._get(github, f"pulls/{post['number']}")
+            try:
+                # 둘째 쪽부터는 바뀐 파일을 보내지 않는다.
+                compared = await self._get(
+                    github, f"compare/{pull['merge_commit_sha']}...{self._commit}", per_page=1, page=2
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    # 지금 도는 커밋이 GitHub 에 없다.
+                    return False
+                raise
+            if compared["status"] not in ("ahead", "identical"):
                 return False
-            raise
-        return compared["status"] in ("ahead", "identical")
+        return True
+
+
+def _about(item: Improvement, posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """본문에 "개선 요청: req_…" 만 적은 줄이 있는 이슈와 PR. id 를 말하기만 한 것은 그 요청의 것이 아니다."""
+    line = re.compile(
+        rf"^[\s*_-]*개선 요청[\s*_]*:[\s*_`]*{re.escape(item.id)}[\s*_`.]*$", re.MULTILINE
+    )
+    return sorted((x for x in posts if line.search(x["body"] or "")), key=lambda x: x["number"])
+
+
+def _pulls(posts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """열린 PR 과 머지된 PR."""
+    pulls = [x for x in posts if "pull_request" in x]
+    opened = [x for x in pulls if x["state"] == "open"]
+    return opened, [x for x in pulls if x["pull_request"].get("merged_at")]
 
 
 def improvement_record(item: Improvement) -> str:
