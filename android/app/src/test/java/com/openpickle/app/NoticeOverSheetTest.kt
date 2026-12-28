@@ -23,6 +23,7 @@ import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
+import com.openpickle.app.ui.ChatServer
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -175,6 +176,40 @@ class NoticeOverSheetTest {
         assertEquals(listOf("h1"), posted())
         press("닫기")
         assertEquals(emptyList<String>(), posted())
+    }
+
+    @Test
+    fun `열어 보고 있는 넘겨받은 화면의 알림은 띄우지 않고 떠 있으면 치우며, 다른 화면의 알림은 띄운다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        fun notice(id: String) = Notice("n-$id", NoticeKind.Handover, "직접 확인", "example.com", handoverId = id)
+        val server = ChatServer()
+        server.handOver()
+        server.handOver(id = "h2")
+        activity.pause().stop().destroy()
+        ConnectionSettingsStore(app).save(ConnectionSettings(server.url, "fixture-only"))
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (nodes().none { "직접 하기" in it.words() }) {
+            assertTrue("${nodes().flatMap { it.words() }}", System.nanoTime() < until)
+            frames(5)
+            Thread.sleep(5)
+        }
+        PhoneNotifications(app).show(notice("h1"))
+        PhoneNotifications(app).show(notice("h2"))
+        press("직접 하기")
+        assertFalse(NotificationService.chatVisible)
+        assertEquals("보고 있는 화면의 알림은 치운다", listOf("h2"), posted())
+        assertTrue(NotificationService.onScreen(notice("h1")))
+        assertFalse(NotificationService.onScreen(notice("h2")))
+        activity.pause().stop()
+        assertFalse("앱을 나가면 알린다", NotificationService.onScreen(notice("h1")))
+        activity.restart().resume()
+        assertTrue(NotificationService.onScreen(notice("h1")))
+        openSettings()
+        assertFalse("설정이 덮으면 알린다", NotificationService.onScreen(notice("h1")))
+        server.close()
     }
 
     @Test

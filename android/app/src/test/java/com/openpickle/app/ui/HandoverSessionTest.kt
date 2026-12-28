@@ -316,6 +316,36 @@ class HandoverSessionTest {
         assertEquals(listOf("시간이 지났거나 이미 끝난 확인입니다."), told)
     }
 
+    @Test fun `another handover from a notification waits until the opened one is closed`() = runTest {
+        fun event(json: String) = Json.parseToJsonElement("""{"handover":$json}""").jsonObject
+        val sessions = HandoverSessions(backgroundScope)
+        val handovers = Chat(this, sessions, opened = null).handovers
+        for (id in listOf("hov_1", "hov_2", "hov_3")) handovers.onEvent(event(handoverJson(id)))
+        handovers.open("hov_1")
+        val screen = Screen(this, sessions)
+        handovers.open("hov_2")
+        assertEquals("hov_1", handovers.opened?.id)
+        assertEquals("이 화면을 닫으면 방금 누른 직접 확인이 열립니다.", screen.session.notice)
+        handovers.open("hov_1")
+        handovers.close()
+        assertEquals("hov_2", handovers.opened?.id)
+        handovers.open("hov_3")
+        handovers.onEvent(event(handoverJson("hov_2", "done")))
+        assertEquals("hov_3", handovers.opened?.id)
+        // 기다리던 것이 먼저 끝나면 열지 않는다.
+        handovers.open("hov_1")
+        handovers.onEvent(event(handoverJson("hov_1", "expired")))
+        handovers.close()
+        assertNull(handovers.opened)
+        handovers.open("hov_3")
+        handovers.open("hov_1")
+        listed = "[${handoverJson("hov_3")}]"
+        handovers.sync()
+        handovers.close()
+        handovers.sync()
+        assertNull(handovers.opened)
+    }
+
     /** 채팅 화면 하나. 폰을 돌리면 새로 만들어진다. */
     private inner class Chat(
         scope: TestScope,

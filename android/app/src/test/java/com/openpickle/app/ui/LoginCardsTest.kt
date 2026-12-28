@@ -88,6 +88,28 @@ class LoginCardsTest {
     }
 
     @Test
+    fun `쓰던 카드가 있으면 다른 카드는 그것을 닫은 뒤에 연다`() = runTest {
+        for (id in listOf("lgn_1", "lgn_2", "lgn_3")) event(card(id))
+        logins.open("lgn_1")
+        logins.open("lgn_2", writing = true)
+        assertEquals("lgn_1", logins.opened?.id)
+        logins.close()
+        assertEquals("lgn_2", logins.opened?.id)
+        logins.open("lgn_3")
+        assertEquals("쓰던 글이 없으면 바로 연다", "lgn_3", logins.opened?.id)
+        logins.open("lgn_1", writing = true)
+        event(card("lgn_1", status = "expired"))
+        event(card("lgn_3", status = "saved"))
+        assertNull("기다리던 것이 먼저 끝나면 열지 않는다", opened.value)
+        logins.open("lgn_2")
+        logins.open("lgn_3", writing = true)
+        answer = { 200 to """{"items":[${card("lgn_2")}]}""" }
+        logins.sync()
+        logins.close()
+        assertNull(opened.value)
+    }
+
+    @Test
     fun `답을 잃으면 스스로 다시 보내지 않고 다시 누르면 저장된 것으로 끝낸다`() = runTest {
         event(card())
         suspend fun save() = logins.save(logins.waiting.single(), "fixture-user", "fixture-password", logIn = false)
