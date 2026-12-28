@@ -437,7 +437,8 @@ def test_the_card_says_what_the_undo_will_bring_back(client, step, lines):
 
 def test_a_rule_is_shown_whole_on_the_card(deepseek):  # noqa: F811
     long = "날씨를 알려 줄 때는 미세먼지도 함께 알려 준다. " * 10
-    client, _ = deepseek([save(long, "응"), text_reply("모르겠습니다"), text_reply("네")])
+    # 글의 방향을 뒤집는 글자는 카드에서 다르게 보이므로 저장하지도 않는다.
+    client, _ = deepseek([save(f"\u202e{long}", "응"), text_reply("모르겠습니다"), text_reply("네")])
     task = wait_for_task(client, chat(client, "응")["task_id"], "waiting_approval")
     card = client.get(f"/api/v1/approvals/{task['approval_id']}").json()["card"]
     assert card["title"] == "규칙 저장" and card["effects"][0] == "다음 답부터 지킴"
