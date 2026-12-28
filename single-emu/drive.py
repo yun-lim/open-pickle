@@ -3,6 +3,7 @@ from lib import *
 from sheets import connection, memory, vault, schedules
 from hands import handover, covered
 from waits import waits, answers
+from stopping import stopping, jobs
 from race import race
 from closing import closing
 

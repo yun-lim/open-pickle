@@ -28,6 +28,19 @@ class H(BaseHTTPRequestHandler):
             if not tools: return call("browser_visit", {"url": shop[0]})
             if len(tools) == 1: return call("browser_ask_user", {"reason": "로그인 버튼까지 눌러 주세요"})
             out({"content": "로그인을 확인했습니다" if "환영합니다" in tools[-1] else "로그인하지 않았습니다"}); out({}, "stop"); self.wfile.write(b"data: [DONE]\n\n"); return
+        done = lambda text: (out({"content": text}), out({}, "stop"), self.wfile.write(b"data: [DONE]\n\n"))
+        turn = body["messages"][max((i for i, m in enumerate(body["messages"]) if m["role"] == "user"), default=0):]
+        # 일을 맡긴다: 맡겨|제목|지시. 맡은 쪽은 한 걸음에 6초씩 여덟 번 찾는다.
+        handed = re.match(r"맡겨\|([^|]+)\|(.+)", asked)
+        if handed:
+            if not any(m["role"] == "tool" for m in turn): return call("start_background_job", {"title": handed[1], "instructions": handed[2]})
+            return done("시작했습니다.")
+        job_of = re.match(r"\[일\] (.+)", asked)
+        if job_of and "forget|" not in asked:
+            step = sum(m["role"] == "tool" for m in turn)
+            if step < 8: time.sleep(6); return call("memory_search", {"question": f"{job_of[1]} {step + 1}번째 후보", "query": f"후보{step + 1}"})
+            return done(f"조사 결과입니다: {job_of[1]}")
+        if asked.startswith("think"): time.sleep(25); return done("생각 끝에 한 답입니다.")
         # 기억 하나를 지우려고 승인 카드를 띄운다.
         forget = re.search(r"forget\|(\S+?)\|([^|]+)", asked)
         if forget:

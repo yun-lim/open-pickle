@@ -23,6 +23,7 @@ case "$GROUP" in
   close-now|close-fixed) PARTS="closing"; export APP_URL=https://localhost:8443 ;;
   cards) PARTS="carded" ;;
   waits|answers) PARTS="$GROUP" ;;
+  stopping) PARTS="stopping jobs" ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

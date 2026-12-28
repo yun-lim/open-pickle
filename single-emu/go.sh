@@ -2,7 +2,7 @@
 # go.sh <커밋> [묶음…]. main 의 그 커밋으로 전체 실행 두 개(single-emulator, joined)를 시작한다. 묶음을 적으면 single-emulator 의 그 묶음만 돌린다. 결과는 collect.sh 로 모은다.
 set -euo pipefail; cd "$(dirname "$0")/.."; git fetch -q
 F="$(git rev-parse --verify "${1:?커밋을 적는다}^{commit}")"; shift
-ALL="chat approvals cards notices handover sheets voice finish quote waits answers find"; PICK="${*:-$ALL}"
+ALL="chat approvals cards notices handover sheets voice finish quote waits answers stopping find"; PICK="${*:-$ALL}"
 for g in $PICK; do case " $ALL " in *" $g "*) ;; *) echo "없는 묶음: $g"; exit 1 ;; esac; done
 git merge-base --is-ancestor "$F" origin/main || { echo "main 에 없는 커밋: $F"; exit 1; }
 [ -z "$(git status --short -- android server)" ] || { echo "android 나 server 가 바뀌어 있다"; exit 1; }
