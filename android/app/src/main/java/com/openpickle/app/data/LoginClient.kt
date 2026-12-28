@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 
-/** 비서가 로그인이나 결제 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 연 페이지의 주소로 정한다. */
+/** 비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 연 페이지의 주소로 정한다. */
 @Serializable
 internal data class LoginRequest(
     val id: String,
@@ -27,11 +27,8 @@ internal data class LoginRequest(
     val note: String = "",
     /** 저장하면서 [action] 까지 하라고 했는지. */
     @SerialName("log_in") val logIn: Boolean = false,
-    /** 저장할 것. `card` 면 결제 카드다. */
-    val kind: String = "login",
 ) {
     val waiting: Boolean get() = status == "waiting"
-    val isCard: Boolean get() = kind == "card"
 }
 
 @Serializable
@@ -80,11 +77,7 @@ internal class LoginClient(val settings: ConnectionSettings, client: OkHttpClien
         return send(id, "save", JsonObject(values))
     }
 
-    /** 결제 카드. [fields] 에 없는 값은 저장해 둔 것을 그대로 둔다. */
-    suspend fun saveCard(id: String, fields: Map<String, String>, fill: Boolean): LoginReply =
-        send(id, "save", JsonObject(fields.mapValues { JsonPrimitive(it.value) } + ("log_in" to JsonPrimitive(fill))))
-
-    /** 저장하지 않고 직접 하거나([direct]) 그만둔다. 같은 결과는 여러 번 알려도 된다. */
+    /** 저장하지 않고 직접 로그인하거나([direct]) 그만둔다. 같은 결과는 여러 번 알려도 된다. */
     suspend fun finish(id: String, direct: Boolean): LoginReply =
         send(id, "finish", JsonObject(mapOf("result" to JsonPrimitive(if (direct) "direct" else "canceled"))), plain = true)
 

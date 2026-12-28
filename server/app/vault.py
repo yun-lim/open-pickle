@@ -37,8 +37,6 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
-# 카드의 달과 해를 한 칸에 적는 곳에 넣는 08/29. 저장하지 않고 넣을 때 만든다.
-EXPIRY = "expiry"
 
 
 class VaultDisabled(Exception):
@@ -73,11 +71,6 @@ class VaultRecord:
             login_host=self.login_host,
             created_at=self.created_at,
         )
-
-
-def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
-    """이 항목으로 칸에 넣을 수 있는 필드인지."""
-    return field in item.fields or (field == EXPIRY and item.kind == "card")
 
 
 def _redaction_pattern(value: str) -> str:
@@ -129,13 +122,7 @@ class Vault:
         required, optional = s.VAULT_FIELDS[record.kind]
         if not set(fields) <= required | optional:
             raise ToolError("이 항목에 없는 필드입니다")
-        try:
-            values = self._decrypt(record)
-        except ToolError:
-            # 볼트 키가 바뀌어 열 수 없는 항목도 필수 값을 모두 다시 적으면 쓸 수 있다.
-            if not required <= set(fields):
-                raise
-            values = {}
+        values = {} if required <= set(fields) else self._decrypt(record)
         values |= {name: value.get_secret_value() for name, value in fields.items()}
         changed = self._seal(replace(record, fields=sorted(values)), values)
         return changed.public() if await self._store.update_vault_record(changed) else None
@@ -179,17 +166,13 @@ class Vault:
         record = await self._store.get_vault_record(item_id)
         if record is None:
             raise ToolError("볼트에 없는 항목입니다")
-        if not can_fill(record, field):
+        if field not in record.fields:
             raise ToolError("볼트 항목에 없는 필드입니다")
         target = urlparse(url)
         host = target.hostname or ""
         if target.scheme != "https" or not is_domain_allowed(host, record.domains):
             raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
-        values = self._decrypt(record)
-        if field == EXPIRY:
-            value = f"{values['exp_month'].strip().zfill(2)}/{values['exp_year'].strip()[-2:]}"
-        else:
-            value = values[field]
+        value = self._decrypt(record)[field]
         self._remember(field, value)
         await self._store.add_audit(
             "system", "vault.injected", item_id, {"field": field, "host": host}

@@ -1312,8 +1312,7 @@ internal fun ChatScreen(
             apiClient, { openChat() }, files, findText,
             approvalWaiting = pendingApprovals.isNotEmpty(),
             handoverWaiting = handovers.waiting.isNotEmpty(),
-            loginWaiting = logins.waiting.any { !it.isCard },
-            paymentWaiting = logins.waiting.any { it.isCard },
+            loginWaiting = logins.waiting.isNotEmpty(),
             onQuery = { findText = it },
             onOpen = { openFound(it) },
             onApproval = {
@@ -1328,8 +1327,7 @@ internal fun ChatScreen(
         val waiting = @Composable {
             Column(Modifier.padding(horizontal = 20.dp)) {
                 WaitingRows(
-                    pendingApprovals.isNotEmpty(), handovers.waiting.isNotEmpty(),
-                    logins.waiting.any { !it.isCard }, logins.waiting.any { it.isCard },
+                    pendingApprovals.isNotEmpty(), handovers.waiting.isNotEmpty(), logins.waiting.isNotEmpty(),
                     onApproval = {
                         close()
                         pendingApprovals.keys.firstOrNull()?.let(::showCard)
