@@ -98,7 +98,7 @@ def posted():
     out = {}
     for rec in sh("dumpsys", "notification", "--noredact").split("NotificationRecord(")[1:]:
         if f"pkg={PKG}" not in rec[:200]: continue
-        title, text = re.search(r"android.title=String \((.*)\)", rec), re.search(r"android.text=String \((.*)\)", rec)
+        title, text = re.search(r"android.title=String \((.*)\)", rec), re.search(r"android.text=String \((.*?)\)\n", rec, re.S)
         if title: out[title[1]] = text[1] if text else ""
     return out
 def wait_note(title, t=40):
