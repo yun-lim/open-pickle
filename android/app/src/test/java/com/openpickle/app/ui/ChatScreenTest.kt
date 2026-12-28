@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -1197,6 +1198,143 @@ class ChatScreenTest {
         assertEquals(emptyList<String>(), jobs())
     }
 
+    @Test
+    fun `맡긴 일을 펼쳐 둔 동안 한 일이 늘어도 멈추기가 그 자리에 있다`() {
+        openJob("웹 검색")
+        val place = stopAt()
+        for (step in listOf("찾기", "웹페이지 읽기 · example.com", "웹 검색", "상영 시간표 읽기", "찾기")) {
+            server.step("j1", step)
+            waitFor(step) { "맡긴 일 청소기 비교, 지금 $step" in shown() }
+            frames(40)
+            assertTrue("$step: $place ${stopAt()}", (stopAt().topLeft - place.topLeft).getDistance() <= 2f)
+        }
+        press("청소기 비교 멈추기")
+        waitFor("멈춤") { "맡기신 일을 멈췄습니다: 청소기 비교" in shown() }
+    }
+
+    /** 맡긴 일 하나가 맨 아래에 펼쳐져 있다. [steps] 의 마지막이 지금 하는 일이다. */
+    private fun openJob(vararg steps: String) {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.startJob("j1", "청소기 비교", *steps)
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        press(jobs().single())
+        waitFor("펼침") { "청소기 비교 멈추기" in shown() }
+        frames(40)
+    }
+
+    private fun stopAt() = nodes().single { "청소기 비교 멈추기" in it.words() }.boundsInWindow
+
+    private fun middle(text: String) = nodes().last { text in it.words() }.boundsInWindow.center
+
+    /** 채팅의 목록. 펼친 한 일도 밀리는 목록이므로 바깥의 것을 본다. */
+    private fun chat() = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }
+
+    private fun atEnd() = chat().config[SemanticsProperties.VerticalScrollAxisRange].run { value() >= maxValue() }
+
+    /** 화면을 넘칠 만큼 새 답이 와도 맨 아래를 보인다. */
+    private fun assertFollows() {
+        repeat(30) {
+            server.answer("r$it", "새 답 $it")
+            waitFor("새 답 $it 이 보인다") { tops("새 답 $it").isNotEmpty() && atEnd() }
+        }
+    }
+
+    /** 펼친 칸보다 많은 일. 마지막은 지금 하는 일이라 칸에 없다. */
+    private val many = Array(41) { "일 $it" }
+
+    /** 펼친 칸에 보이는 일의 번호. */
+    private fun steps() = (0 until 40).filter { tops("일 $it").isNotEmpty() }
+
+    @Test
+    fun `한 일 위에서 끌어 옛 글을 보는 동안 한 일이 늘어도 맨 아래로 끌려가지 않는다`() {
+        openJob("웹 검색", "찾기", "웹페이지 읽기")
+        val bottom = stopAt().top
+        fun assertStays(step: String) {
+            val place = stopAt().top
+            assertTrue("끌어 내린 만큼 내려가 있다: $bottom $place", place > bottom + 100)
+            server.step("j1", step)
+            waitFor(step) { "맡긴 일 청소기 비교, 지금 $step" in shown() }
+            frames(40)
+            assertEquals(step, place, stopAt().top, 2f)
+        }
+        drag(300f, from = middle("찾기")) { assertStays("표 만들기") }
+        assertStays("지도 보기")
+        drag(-600f)
+        assertEquals("맨 아래로 돌아옴", bottom, stopAt().top, 2f)
+        assertFollows()
+    }
+
+    @Test
+    fun `한 일의 오른쪽을 밀어도 넘친 일이 나오고 채팅은 그대로다`() {
+        openJob(*many)
+        val place = stopAt()
+        val last = steps()
+        assertTrue("넘친 일이 있다: $last", last.first() > 0 && last.last() == 39)
+        drag(200f, from = Offset(place.center.x, middle("일 38").y))
+        assertTrue("넘친 일이 나온다: $last ${steps()}", steps().first() < last.first())
+        assertEquals("채팅은 그대로다", place.top, stopAt().top, 2f)
+        assertFollows()
+    }
+
+    @Test
+    fun `한 일에 손가락을 댄 채 일이 끝나도 그 뒤의 답을 따라간다`() {
+        openJob(*many)
+        drag(200f, from = middle("일 38")) {
+            assertTrue("넘친 일을 보는 중이다: ${steps()}", steps().last() < 39)
+            server.answer("j1", "맡기신 일을 마쳤습니다: 청소기 비교")
+            waitFor("끝남") { jobs().isEmpty() && "맡기신 일을 마쳤습니다: 청소기 비교" in shown() }
+        }
+        assertFollows()
+    }
+
+    @Test
+    fun `답을 본 뒤 한 일 위에서 끌어 옮겼으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        // 답과 그 아래의 맡긴 일은 한 화면에 들어가지만, 카드까지는 들어가지 않는다.
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", "표를 찾았습니다.\\n" + (1..17).joinToString("\\n") { "- 표 $it" })
+        server.startJob("j1", "청소기 비교", "웹 검색", "찾기", "표 만들기", "지도 보기", at = Instant.now())
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        press(jobs().single())
+        waitFor("펼침") { "청소기 비교 멈추기" in shown() }
+        // 다시 연결됐지만 승인 목록은 아직이다.
+        server.loseEvents()
+        server.ask("메일")
+        server.holdApprovals()
+        server.disconnect()
+        openTask = "t9"
+        waitFor("답으로 감") { server.log.count { it == "GET /approvals" } == 2 && openTask == null }
+        frames(40)
+        assertTrue("답의 첫 줄이 보인다: ${shown()}", answerInView())
+        val place = stopAt().top
+        drag(300f, from = middle("찾기"))
+        assertTrue("손으로 옮겼다: $place ${stopAt().top}", stopAt().top > place + 100)
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        frames(60)
+        assertCard("메일")
+        assertFalse("답으로 되돌아갔다", answerInView())
+    }
+
+    @Test
+    fun `답이 나오는 동안 표를 옆으로 밀어도 맨 아래를 따라간다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.ask("t9", "표로 써 줘", "running")
+        open()
+        server.write("t9", "| 이름 | 값 |\\n| --- | --- |\\n| 무게 | 2kg |\\n\\n")
+        waitFor("표") { "무게" in shown() }
+        frames(40)
+        drag(0f, from = middle("무게"), aside = -300f) {
+            repeat(3) { server.write("t9", "문단 $it\\n\\n") }
+            frames(60)
+        }
+        repeat(30) {
+            server.write("t9", "글 $it\\n\\n")
+            waitFor("글 $it") { shown().any { text -> text.trimEnd().endsWith("글 $it") } && atEnd() }
+        }
+    }
+
     private fun assertCard(name: String) {
         val summary = tops("$name 하기").singleOrNull()
         assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
@@ -1261,21 +1399,23 @@ class ChatScreenTest {
         assertTrue("답의 첫 줄이 보인다: ${shown().map { it.take(20) }}", answerInView())
     }
 
-    /** 손가락으로 목록을 [distance] 만큼 끌어 내린다. */
-    private fun drag(distance: Float) {
+    /** 손가락으로 [from](없으면 목록의 가운데)에서 [distance] 만큼 끌어 내리고 [aside] 만큼 옆으로 민다. 떼기 전에 [held] 를 한다. */
+    private fun drag(distance: Float, from: Offset? = null, aside: Float = 0f, held: () -> Unit = {}) {
         val view = activity.get().window.decorView
+        val (x, y) = from ?: Offset(view.width / 2f, view.height / 3f)
         val start = SystemClock.uptimeMillis()
-        fun touch(action: Int, moved: Float) = MotionEvent
-            .obtain(start, SystemClock.uptimeMillis(), action, view.width / 2f, view.height / 3f + moved, 0)
+        fun touch(action: Int, part: Float) = MotionEvent
+            .obtain(start, SystemClock.uptimeMillis(), action, x + aside * part, y + distance * part, 0)
             .let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
         touch(MotionEvent.ACTION_DOWN, 0f)
         repeat(10) {
             frames(1)
-            touch(MotionEvent.ACTION_MOVE, distance * (it + 1) / 10)
+            touch(MotionEvent.ACTION_MOVE, (it + 1) / 10f)
         }
         // 떼기 전에 멈춰 있어 놓은 뒤에 더 흐르지 않는다.
         frames(20)
-        touch(MotionEvent.ACTION_UP, distance)
+        held()
+        touch(MotionEvent.ACTION_UP, 1f)
         frames(30)
     }
 
@@ -1589,6 +1729,31 @@ class ChatScreenTest {
         server.releaseApprovals()
         waitFor("읽지 못함") { shown().any { "승인 목록 확인 실패" in it } }
         assertAnswer()
+    }
+
+    @Test
+    fun `답으로 옮기는 사이 첫 승인 카드가 와도 승인이 끝난 뒤의 답을 따라간다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.ask("메일")
+        server.answer("t9", "짧은 답")
+        server.holdApprovals()
+        open(wait = false)
+        waitFor("답") { "짧은 답" in shown() && "GET /approvals" in server.log }
+        frames(30)
+        val asked = server.log.size
+        server.holdRecent()
+        openTask = "t9"
+        waitFor("글을 다시 물음") { "GET /conversations/c/messages" in server.log.drop(asked) }
+        // 글을 읽고 답으로 옮기지만 아직 화면을 그리지 못했다.
+        server.releaseRecent()
+        frames(4, draw = false)
+        server.releaseApprovals()
+        frames(12, draw = false)
+        waitFor("카드") { openTask == null && tops("메일 하기").isNotEmpty() }
+        frames(60)
+        server.reject("메일")
+        waitFor("승인이 끝남") { "메일 하기" !in shown() }
+        assertFollows()
     }
 
     @Test

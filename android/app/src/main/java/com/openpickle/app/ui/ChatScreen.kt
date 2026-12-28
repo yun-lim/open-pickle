@@ -35,6 +35,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -214,6 +218,28 @@ internal fun ChatScreen(
                 answerWhenSent = null
             } else if (listState.layoutInfo.totalItemsCount > 0) {
                 followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+            }
+        }
+    }
+    // 말풍선 안의 밀리는 목록(지금까지 한 일)에서 시작한 끌기는, 남은 만큼 채팅을 옮기지만 isScrollInProgress 를 바꾸지 않는다.
+    val dragged = remember(listState) {
+        object : NestedScrollConnection {
+            var before = 0 to 0
+            fun place() = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                before = place()
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
+                if (place() != before && !listState.isScrollInProgress) {
+                    returnTo = null
+                    answerWhenSent = null
+                    followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+                }
+                return Offset.Zero
             }
         }
     }
@@ -505,6 +531,7 @@ internal fun ChatScreen(
 
     suspend fun goToAnswer(answer: ChatBubble) {
         val index = drawnIndex(answer)
+        val hadCards = shownApprovals.isNotEmpty()
         followLatest = false
         approvalInView.leave()
         // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
@@ -517,7 +544,12 @@ internal fun ChatScreen(
             goingTo[0] = null
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
-        followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+        val whole = listState.layoutInfo.run {
+            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+        }
+        followLatest = whole && shownApprovals.isEmpty()
+        // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
+        if (whole || !hadCards) followBeforeApproval = whole
     }
 
     LaunchedEffect(returnTo) {
@@ -1098,7 +1130,8 @@ internal fun ChatScreen(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .nestedScroll(dragged),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
             if (olderCursor != null) {
