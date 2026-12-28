@@ -11,6 +11,9 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from .totp import BadKey, read_key
 
 
 class RiskLevel(str, Enum):
@@ -529,7 +532,8 @@ class ScheduleRunResponse(APIModel):
 VaultKind = Literal["login", "card", "address", "secret"]
 # 종류별 (필수, 선택) 필드
 VAULT_FIELDS: dict[str, tuple[set[str], set[str]]] = {
-    "login": ({"username", "password"}, set()),
+    # totp 는 인증 앱 설정 키다. 넣을 때는 키가 아니라 그 순간의 코드를 넣는다.
+    "login": ({"username", "password"}, {"totp"}),
     "card": ({"number", "exp_month", "exp_year"}, {"holder"}),
     "address": (
         {"name", "line1"},
@@ -540,6 +544,15 @@ VAULT_FIELDS: dict[str, tuple[set[str], set[str]]] = {
 HOST_PATTERN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
 # co.kr 처럼 여러 주인이 나눠 쓰는 도메인. 허용하면 그 아래 모든 사이트에 입력할 수 있게 된다.
 SHARED_SUFFIX_PATTERN = re.compile(r"(?:ac|co|com|edu|go|gov|ne|net|or|org|pe|re)\.[a-z]{2}")
+
+
+def _check_totp(key: SecretStr | None) -> None:
+    if key is not None:
+        try:
+            read_key(key.get_secret_value())
+        except BadKey as exc:
+            # 앱이 까닭을 보여 줄 수 있게 다른 오류와 나눈다.
+            raise PydanticCustomError("totp_key", str(exc)) from None
 
 
 class VaultItemCreate(APIModel):
@@ -572,6 +585,7 @@ class VaultItemCreate(APIModel):
             )
         if any(not 1 <= len(v.get_secret_value()) <= 8000 for v in self.fields.values()):
             raise ValueError("필드 값은 1~8000자여야 합니다")
+        _check_totp(self.fields.get("totp"))
         return self
 
 
@@ -598,7 +612,16 @@ VaultValue = Annotated[SecretStr, Field(min_length=1, max_length=8000)]
 class VaultItemUpdate(APIModel):
     """적은 필드만 바꾼다. 나머지 값과 이름, 도메인은 그대로다."""
 
-    fields: dict[str, VaultValue] = Field(min_length=1)
+    fields: dict[str, VaultValue] = Field(default_factory=dict)
+    # 지울 선택 필드
+    remove: set[str] = Field(default_factory=set, max_length=20)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> VaultItemUpdate:
+        if not self.fields and not self.remove:
+            raise ValueError("바꾸거나 지울 필드를 적어야 합니다")
+        _check_totp(self.fields.get("totp"))
+        return self
 
 
 class LoginRequest(APIModel):
@@ -638,6 +661,8 @@ class LoginValues(APIModel):
     # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
     username: VaultValue | None = None
     password: VaultValue
+    # 인증 앱 설정 키. 비우면 그대로 둔다. 읽을 수 없는 키는 LoginRequests.save 가 까닭과 함께 거절한다.
+    totp: VaultValue | None = None
     # 카드의 action 까지 승인한다. 거짓이면 저장만 한다.
     log_in: bool = False
 

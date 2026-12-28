@@ -214,6 +214,8 @@ class BrowserHandovers:
         """
         session.refuse_again()
         session.lent = True
+        # 이제 사용자가 직접 로그인한다.
+        session.code_pass = None
         session.checked.clear()
         status, seen = await self._hand_over(session, reason, browser_task_id.get())
         if status == "expired":

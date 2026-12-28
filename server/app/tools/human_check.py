@@ -2,6 +2,9 @@
 
 글에 captcha 같은 낱말이 있는 것만으로는 멈추지 않는다. 아직 풀지 않은 확인 위젯이 보이거나, 확인을
 요구하는 짧은 글 바로 곁에 빈 칸(로봇 확인은 버튼도)이 있을 때만 찾은 것으로 본다. 풀거나 우회하지 않는다.
+
+사용자가 볼트에 맡긴 인증 앱의 코드를 넣어도 되는 칸인지도 가린다(asks_app_code). 문자나 메일로 보낸 번호를 묻는
+칸은 아니다.
 """
 from __future__ import annotations
 
@@ -18,6 +21,8 @@ WIDGET = re.compile(
     r"|https://(?:[\w.-]+\.)?(?:arkoselabs|funcaptcha)\.com/"
 )
 MIN_WIDGET_PIXELS = 30
+# find_human_check 가 찾은 것 가운데 인증 앱의 코드를 물을 수 있는 것
+CODE_CHECKS = ("인증번호", "2단계 인증")
 
 # 사용자가 위젯을 풀면 부모 페이지의 숨은 칸에 값이 들어간다.
 SOLVED_JS = """
@@ -26,8 +31,9 @@ SOLVED_JS = """
 )].some(el => el.value)
 """
 
+# 칸(target)을 주면, 무엇을 찾았는지 대신 그 칸이 인증 앱의 코드를 묻는지 답한다. 틀린 코드가 남아 있는 칸도 본다.
 ASKS_JS = r"""
-() => {
+(target = null) => {
   const ROBOT = /로봇이 ?아닙니다|로봇이 ?아님|not a robot|are you (a robot|human)|you are (a )?human/i;
   const CODES = [
     // "reCAPTCHA 로 보호됩니다" 는 안내일 뿐이라 captcha 만 따로 쓴 것만 본다.
@@ -50,17 +56,33 @@ ASKS_JS = r"""
   const ordinary = (text, el) => !PERSON.test(text) && (COUPON.test(text) ||
     [...(el.form || document).querySelectorAll('input')].some(isCard));
   const isSearch = el => el.name === 'q' || /검색|search/i.test(words(el)) || !!el.closest('[role=search]');
-  const emptyField = el => el.matches('input') && !el.value && !el.readOnly &&
+  const emptyField = el => el.matches('input') && (!el.value || el === target) && !el.readOnly &&
     ['text', 'tel', 'number', 'password'].includes(el.type);
   const robotControl = el => el.type === 'checkbox' ? !el.checked :
     emptyField(el) || el.matches('button, [role=button], [role=checkbox], input[type=submit], input[type=button]');
+  const APP = /(?:인증|otp)(?:용)? ?(?:앱|어플|애플리케이션)|google otp|authenticat(?:or|ion app)|totp/i;
+  // "문자로 받기" 는 다른 방법으로 바꾸는 버튼일 뿐이라 이미 보냈다는 말만 본다.
+  const SENT = new RegExp([
+    /(?:문자|sms|메일|메시지|휴대폰|휴대 ?전화|핸드폰|톡)(?:으)?로 ?(?:받은|받으신|온|도착한|보낸|보냈|발송된|전송된)/,
+    /보냈습니다|보냈어요|보내 ?드렸|(?:발송|전송)(?:했|하였|됐|되었|해 ?드렸)/,
+    /\b(?:we|we've|we have|was|been|just) (?:just )?(?:sent|texted|emailed)|\bsent (?:to|you|a|an|the)\b/,
+  ].map(one => one.source).join('|'), 'i');
+  const fromApp = () => {
+    let near = words(target);
+    for (let up = 0, box = target.parentElement; up < 5 && box && box.innerText.length <= 400; up++, box = box.parentElement)
+      near = words(target) + ' ' + box.innerText;
+    return APP.test(near) || !SENT.test(near);
+  };
+  const found = (code, fields) => !target ? code[0] : code === CODES[0] ? false :
+    fields.includes(target) ? fromApp() : null;
 
   for (const el of document.querySelectorAll('input')) {
     if (!emptyField(el) || !shown(el)) continue;
-    if (el.autocomplete === 'one-time-code') return '인증번호';
-    if (/captcha/i.test(el.name)) return CODES[0][0];
-    const asked = CODES.find(([, pattern]) => pattern.test(words(el)));
-    if (asked && (asked === CODES[0] || !ordinary(words(el), el))) return asked[0];
+    const sure = el.autocomplete === 'one-time-code' ? CODES[1] : /captcha/i.test(el.name) ? CODES[0] : null;
+    const asked = sure || CODES.find(([, pattern]) => pattern.test(words(el)));
+    if (!asked || !(sure || asked === CODES[0] || !ordinary(words(el), el))) continue;
+    const told = found(asked, [el]);
+    if (told !== null) return told;
   }
 
   const walker = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
@@ -77,16 +99,17 @@ ASKS_JS = r"""
     for (let up = 0; up < 5 && box && box.innerText.length <= 400; up++, box = box.parentElement) {
       const controls = [...box.querySelectorAll('input, button, [role=button], [role=checkbox]')]
         .filter(el => shown(el) && !el.closest('nav, header, footer'));
-      if (robot && controls.some(robotControl)) return '로봇이 아닌지 확인';
+      if (robot && controls.some(robotControl)) return target ? false : '로봇이 아닌지 확인';
       const fields = controls.filter(el => emptyField(el) && !isSearch(el) &&
         (code === CODES[0] || !ordinary(text, el)));
       if (!code || !fields.length) continue;
       // 로그인 폼 곁의 "2단계 인증을 켜세요" 같은 안내는 지금 입력하라는 말이 아니다.
       if (code !== CODES[0] && fields.length > 1 && fields.some(el => el.type === 'password')) break;
-      return code[0];
+      const told = found(code, fields);
+      if (told !== null) return told;
     }
   }
-  return null;
+  return target ? false : null;
 }
 """
 
@@ -99,6 +122,16 @@ async def _widget_waits(frame: Any) -> bool:
     if box is None or min(box["width"], box["height"]) < MIN_WIDGET_PIXELS or box["y"] + box["height"] <= 0:
         return False
     return not await frame.parent_frame.evaluate(SOLVED_JS)
+
+
+async def asks_app_code(field: Any) -> bool:
+    """이 칸이 인증 앱의 코드를 묻는지. 문자나 메일로 보냈다는 번호이거나 알 수 없으면 거짓이다."""
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        return await field.evaluate(ASKS_JS)
+    except PlaywrightError:
+        return False
 
 
 async def find_human_check(page: Any) -> str | None:
