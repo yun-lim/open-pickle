@@ -1,0 +1,39 @@
+name: Rule off (scratch)
+on:
+  push:
+    branches: [capy/rule-off-scratch]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [before, after]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - shell: bash {0}
+        run: |
+          H=${{ matrix.how }}; A=android/app/src
+          cp scr/RulePictures.kt $A/test/java/com/openpickle/app/ui/
+          [ $H = before ] && cp scr/RuleSheet.before.kt $A/main/java/com/openpickle/app/ui/RuleSheet.kt
+          cd android
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*RulePictures' --tests '*RuleSheetTest' > run.log 2>&1; echo "#### $H run exit $?"
+          grep -E "^e: |FAILED|AssertionError|expected" run.log | head -20
+          python3 - <<'P'
+          import glob, xml.etree.ElementTree as E
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              r = E.parse(f).getroot()
+              for c in r.iter("testcase"):
+                  bad = c.find("failure")
+                  print("####", "FAILED" if bad is not None else "ok", r.get("name").split(".")[-1], c.get("name"), (bad.get("message") or "")[:120] if bad is not None else "")
+          P
+          mkdir -p app/build/pictures; cp run.log app/build/pictures/
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "${{ matrix.how }}", path: android/app/build/pictures, retention-days: 7}
