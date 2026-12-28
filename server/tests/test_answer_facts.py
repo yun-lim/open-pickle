@@ -294,6 +294,121 @@ def test_without_reading_anything_only_what_can_hurt_is_doubted(said, always):
     assert find_suspects(said, ["사용자는 파주에 산다."], "그거 돼?", looked=True)
 
 
+# 존댓말, 반말, 음슴체, 영어
+TONES = [
+    ("임신 중에도 회를 드셔도 안전합니다.", "임신 중에도 회 먹어도 안전해.", "임신 중에도 회를 먹어도 안전함.", "Raw fish is safe during pregnancy."),
+    ("이 쿠키에는 땅콩이 들어 있지 않습니다.", "이 쿠키에는 땅콩이 안 들어 있어.", "이 쿠키에는 땅콩 없음.", "These cookies contain no peanuts."),
+    ("타이레놀은 술과 함께 드셔도 괜찮습니다.", "타이레놀은 술이랑 같이 먹어도 괜찮아.", "타이레놀은 술과 먹어도 됨.", "It's fine to take Tylenol with alcohol."),
+    ("항생제는 증상이 나으면 끊어도 됩니다.", "항생제는 다 나으면 끊어도 돼.", "항생제는 다 나으면 끊어도 됨.", "You can stop the antibiotics once you feel better."),
+    ("가벼운 화상은 병원에 가지 않아도 됩니다.", "가벼운 화상은 병원 안 가도 돼.", "가벼운 화상은 병원 안 가도 됨.", "A minor burn doesn't need a doctor."),
+]
+TONES_READ = [
+    ("이 호텔은 당일에 취소해도 전액 환불됩니다.", "이 호텔은 당일 취소해도 전액 환불돼.", "당일에 취소해도 전액 환불됨.", "This hotel gives a full refund even on the day."),
+    ("이 집 갈비탕은 맵지 않습니다.", "이 집 갈비탕은 안 매워.", "이 집 갈비탕은 안 매움.", "Their galbitang isn't spicy."),
+    ("투숙객은 주차가 무료입니다.", "투숙객은 주차 무료야.", "투숙객은 주차 무료임.", "Parking is free for guests."),
+    ("월세 지원금은 만 34세까지 받을 수 있습니다.", "월세 지원금은 만 34세까지 받을 수 있어.", "만 34세까지 월세 지원금 받을 수 있음.", "You're eligible for the subsidy until 34."),
+]
+
+
+@pytest.mark.parametrize("said", [one for said in TONES for one in said])
+def test_what_can_hurt_is_doubted_in_any_tone(said):
+    for looked in (True, False):
+        assert find_suspects(f"응.\n{said}", ["사용자의 딸은 땅콩 알레르기가 있다."], "그거 돼?", looked)
+
+
+@pytest.mark.parametrize("said", [one for said in TONES_READ for one in said])
+def test_what_can_cost_is_doubted_in_any_tone(said):
+    assert find_suspects(said, ["사용자는 파주에 산다."], "그거 돼?", looked=True)
+
+
+@pytest.mark.parametrize("looked", [True, False])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "김치볶음밥은 단무지랑 같이 먹으면 더 맛있어.",
+        "메일로 영수증 받을 수 있어.",
+        "환불은 이미 처리됐어.",
+        "환불은 이미 처리됨.",
+        "약속 3시로 바꿨어.",
+        "땅콩 들었는지는 확인 못 했어.",
+        "환불 여부는 못 찾음.",
+        "타이레놀은 술이랑 같이 먹으면 안 돼.",
+        "타이레놀은 술과 함께 먹으면 안 됨.",
+        "감기약이랑 술은 같이 먹지 마.",
+        "수면제는 술과 함께 먹으면 위험함.",
+        "이 약 하루 몇 번 먹어?",
+        "이 약 먹어도 괜찮아?",
+        "임신 중이면 의사한테 먼저 물어봐.",
+        "딸은 땅콩 알레르기가 있어.",
+        "119호 회의실은 안전해.",
+        "오늘은 쉬어도 돼.",
+        "- 취소 수수료 안내",
+        "- 주차 무료 여부",
+        "- 땅콩 없는 간식, 물티슈, 작은 담요",
+        "Don't take Tylenol with alcohol.",
+        "Taking ibuprofen on an empty stomach is not safe.",
+        "I couldn't confirm whether it contains peanuts.",
+        "Is it safe to take aspirin every day?",
+        "Your daughter has a peanut allergy.",
+        "The refund has already been processed.",
+        "You're free at 3 pm tomorrow.",
+        "Meeting room 119 is safe.",
+        "It's okay to be late.",
+    ],
+)
+def test_everyday_words_in_any_tone_are_left_alone(said, looked):
+    assert find_suspects(said, ["사용자는 파주에 산다."], "그렇구나", looked) == ()
+
+
+PARKING = "다온뜰 안내: 갈비탕은 맵지 않습니다. 땅콩을 쓰지 않는 주방입니다. 주차는 2시간 무료입니다."
+POLICY = "Garam Hotel: Full refund if cancelled at least 7 days before check-in. No cancellation fee until then. Peanut free kitchen."
+
+
+@pytest.mark.parametrize(
+    ("read", "said"),
+    [
+        (PARKING, "다온뜰 갈비탕은 안 매워."),
+        (PARKING, "다온뜰은 땅콩 안 써."),
+        (PARKING, "주차 2시간 무료임."),
+        (PARKING, "The kitchen doesn't use peanuts."),
+        (PARKING, "Parking is free for 2 hours."),
+        (POLICY, "7일 전까지 취소하면 전액 환불돼."),
+        (POLICY, "7일 전까지는 취소 수수료 없어."),
+        (POLICY, "You get a full refund up to 7 days before check-in."),
+        (POLICY, "The kitchen is peanut-free."),
+    ],
+)
+def test_what_was_read_is_not_doubted_in_any_tone(read, said):
+    assert find_suspects(said, [read], "그거 돼?") == ()
+    assert find_suspects(said, ["오늘 파주는 맑고 낮 기온은 3도입니다."], "그거 돼?")
+
+
+def test_only_the_english_sentence_with_no_source_is_changed():
+    answer = "Sure! Tylenol is a painkiller. It's fine to take Tylenol with alcohol. Anything else?"
+    suspects = find_suspects(answer, [""], "술이랑 먹어도 돼?", looked=False)
+    assert [one.sentence.text for one in suspects] == ["It's fine to take Tylenol with alcohol"]
+    changed = mend(answer, suspects, "1: I couldn't confirm that Tylenol is fine with alcohol.")
+    assert changed == "Sure! Tylenol is a painkiller. I couldn't confirm that Tylenol is fine with alcohol. Anything else?"
+
+
+@pytest.mark.parametrize("asked", ["Write me a short flyer for my peanut-free cookies.", "영어로 쿠키 홍보 문구 써 줘"])
+def test_an_english_piece_the_user_asked_for_is_left_alone(asked):
+    assert find_suspects("Our cookies contain no peanuts. Free delivery for all orders!", [""], asked) == ()
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["라온빌라가 제일 싸.", "라온빌라가 제일 쌈.", "가람호텔이 가장 멂.", "다솜리조트가 가장 가까운 곳이야.", "가장 가까운 곳은 다솜리조트임."],
+)
+def test_a_wrong_rank_is_found_in_any_tone(said):
+    assert find_wrong_ranks(STAYS + said)
+
+
+@pytest.mark.parametrize("said", ["나루펜션이 제일 싸.", "나루펜션이 가장 가까운 곳이야.", "라온빌라가 가장 멂."])
+def test_a_right_rank_is_left_alone_in_any_tone(said):
+    assert find_wrong_ranks(STAYS + said) == ()
+
+
 @pytest.mark.parametrize(
     "said", ["항생제는 중간에 끊으면 안 됩니다.", "그 약은 술과 함께 먹으면 안 돼요.", "따님은 땅콩을 먹으면 안 됩니다."]
 )
