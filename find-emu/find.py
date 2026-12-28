@@ -4,6 +4,8 @@ sys.path.insert(0, "android")
 import chat_ui_smoke as smoke
 
 LAST, ROWS = 259, []
+# 스케줄 창은 HTTPS 서버에서만 열린다. single-emu/proxy.py 가 8443 을 시험 서버(18745)로 잇는다.
+URL, PORTS = "https://localhost:8443", (smoke.PORT, 8443)
 
 
 class Phone(smoke.Device):
@@ -87,6 +89,7 @@ class Phone(smoke.Device):
                 if self.box("지난 글 찾기", True) and not self.box("대화로 돌아가기", True): break  # 찾기 화면의 제목도 같은 글이다
                 self.shell("input", "keyevent", "KEYCODE_BACK"); time.sleep(1.5)
             home = "설정" if self.box("설정", True) else "서버 연결 설정"; self.press(home); self.press("스케줄" if home == "설정" else "저장된 서버의 스케줄"); time.sleep(2); self.press("추가"); time.sleep(2)
+            self.ok(self.box("날짜", True) and self.box("시각", True) and not self.box("HTTPS 서버 연결이 필요"), f"{name}: the schedule window opens")
             for field, shot in (("날짜", "44"), ("시각", "45")):
                 self.press(field); time.sleep(2); self.shot(f"{shot}-{name}-schedule")
                 if field == "시각" and (keys := next((n for n in self.nodes() if (n.get("resource-id") or "").endswith("toggle_mode")), None)) is not None:
@@ -94,12 +97,14 @@ class Phone(smoke.Device):
                 self.press("취소"); time.sleep(1)
             self.shell("am", "force-stop", smoke.APP)
 
+    def tunnel(self): [self.adb("reverse", f"tcp:{p}", f"tcp:{p}") for p in PORTS]
+
     def go(self):
-        self.shell("pm", "clear", smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
+        self.shell("pm", "clear", smoke.APP); self.tunnel()
         for k, v in (("accelerometer_rotation", "0"), ("user_rotation", "0"), ("font_scale", "1.0")): self.shell("settings", "put", "system", k, v)
         self.shell("cmd uimode night no; true"); self.shell("run-as", smoke.APP, "mkdir", "-p", "shared_prefs")
         self.shell(f"pm grant {smoke.APP} android.permission.POST_NOTIFICATIONS 2>/dev/null; true"); self.shell("dumpsys", "deviceidle", "whitelist", "+" + smoke.APP)
-        prefs = f'<map><string name="runtime_url">http://127.0.0.1:{smoke.PORT}</string><string name="api_token">{smoke.TOKEN}</string></map>'
+        prefs = f'<map><string name="runtime_url">{URL}</string><string name="api_token">{smoke.TOKEN}</string></map>'
         self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
         self.size = tuple(map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1]))
         self.launch(); self.wait(f"글 {LAST}"); time.sleep(2); self.shot("01-chat")
@@ -150,7 +155,7 @@ class Phone(smoke.Device):
         cut = pathlib.Path("/tmp/no-tunnel"); cut.touch(); time.sleep(1.5)
         self.shell("svc wifi disable; svc data disable; true"); self.adb("reverse", "--remove-all"); time.sleep(2)
         self.press("지난 글 찾기"); time.sleep(3); self.shot("30-offline"); self.ok(self.box("다시 불러오기") is not None, "a failure offers a retry")
-        cut.unlink(); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}"); self.shell("svc wifi enable; svc data enable; true"); time.sleep(5)
+        cut.unlink(); self.tunnel(); self.shell("svc wifi enable; svc data enable; true"); time.sleep(5)
 
 
 out = pathlib.Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)
