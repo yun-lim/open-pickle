@@ -742,12 +742,12 @@ def _rough_arrival(
     if wait > timedelta(minutes=30):
         return f"{clock(asked)} 무렵에는 열차가 뜸하거나 끊겼을 수 있음. 걸리는 시간만 어림한 값"
     if begin is None:
-        return f"{clock(by)} 까지 가려면 늦어도 {clock(by - travel)} 쯤에는 출발. 열차를 기다리는 시간은 더 필요함"
-    text = f"{clock(begin)} 에 나서면 빨라도 {clock(begin + travel)} 쯤 도착. 열차를 기다리는 시간은 넣지 못함"
+        return f"{clock(by)} 까지 가려면 {clock(by - travel)} 쯤보다 일찍 출발. 열차를 기다리는 시간은 더 필요함"
+    text = f"{clock(begin)} 에 나서면 {clock(begin + travel)} 쯤 도착. 열차를 기다리는 시간은 넣지 못해 그만큼 더 늦음"
     if by is None:
         return text
     spare = int((by - begin - travel).total_seconds() // 60)
     if spare > 0:
         return f"{text}. {clock(by)} 까지 {_span(spare)} 남지만 기다리는 시간을 빼야 함"
     late = f"{_span(-spare)} 넘게 늦음" if spare else "기다리는 시간만큼 늦음"
-    return f"{text}. {clock(by)} 보다 {late}. 제때 가려면 늦어도 {clock(by - travel)} 쯤에는 출발"
+    return f"{text}. {clock(by)} 보다 {late}. 제때 가려면 {clock(by - travel)} 쯤보다 일찍 출발"
