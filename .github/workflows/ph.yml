@@ -1,0 +1,63 @@
+name: page-photo-scratch
+on:
+  push:
+    branches: [capy/page-photo-scratch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [broken]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: openpickle
+          POSTGRES_PASSWORD: openpickle
+          POSTGRES_DB: openpickle
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U openpickle"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      OPEN_PICKLE_TEST_REDIS_URL: redis://localhost:6379/0
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/pyproject.toml
+      - run: pip install -e ".[dev,browser]"
+      - run: playwright install --with-deps --only-shell chromium
+      - if: matrix.code == 'broken'
+        run: |
+          try() {
+            git checkout -q -- app && sed -i "$2" ${3:-app/tools/browser_photo.py} && echo "== $1: $(git diff --shortstat)"
+            timeout 400 pytest -q -n 4 ${4:-tests/test_browser_photo.py} 2>&1 | grep -E "^FAILED|passed|failed" | cut -c1-170 || true
+          }
+          try asked-photo-marked 's/(_ASKED_PHOTO_SENT, photo_is_file and .*),/(_ASKED_PHOTO_SENT, False),/' app/answer_check.py 'tests/test_answer_check.py tests/test_browser_photo.py'
+          try photo-not-sent 's/(_PHOTO_SENT, pictured and .*),/(_PHOTO_SENT, False),/' app/answer_check.py 'tests/test_answer_check.py tests/test_browser_photo.py'
+          try goes-elsewhere 's/photo_goes_elsewhere=photo_goes_elsewhere(asked)/photo_goes_elsewhere=False/' app/agent.py 'tests/test_answer_check.py tests/test_browser_photo.py'
+          try mail-address 's/for x in (_MAIL_ADDRESS, /for x in (/' app/answer_check.py tests/test_answer_check.py
+          try head-place 's/if place or not about_photo:/if not about_photo:/' app/answer_check.py tests/test_answer_check.py
+          try unknown-word 's/if place or not about_photo:/if place:/' app/answer_check.py tests/test_answer_check.py
+          try no-rest 's/^                await asyncio.sleep(REST_SECONDS)/                pass/'
+          try no-bars 's/if (.fixed|sticky.\.test(/if (false \&\& \/fixed|sticky\/.test(/'
