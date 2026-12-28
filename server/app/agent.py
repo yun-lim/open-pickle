@@ -841,7 +841,7 @@ async def run_agent(
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
         nonlocal asked, asks_file, ordered, timed, read_untrusted, pictures, quick, user_file
-        nonlocal counted_from, recounts, tokens, wrap_up_from
+        nonlocal counted_from, look_back_at, recounts, tokens, wrap_up_from
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -849,6 +849,9 @@ async def run_agent(
         if more is not None:
             more = replace(more, messages=[*map(_no_rules_block, more.messages)])
             quick = False
+            # 이어서 부탁한 것을 찾기 전에, 앞의 부탁을 찾은 것만 보고 답하지 않게 한다.
+            searched.clear()
+            look_back_at = SEARCHES_AT
             if in_back and recounts < MAX_RECOUNTS:
                 counted_from, recounts, tokens, wrap_up_from = number, recounts + 1, 0, None
                 clock.reschedule(asyncio.get_running_loop().time() + limits.max_seconds)
@@ -1187,7 +1190,7 @@ async def run_agent(
                     if outcome.ok:
                         done.append(registry.title(call.name))
                         if words := searched_for(tool, call.arguments):
-                            searched.append(words[:SEARCHED_CHARS])
+                            searched.append(without_rules_name(words)[:SEARCHED_CHARS])
                         if call.name in (CREATE_FILE, START_JOB, *MEDIA_TOOLS):
                             file.over()
                         if call.name == CREATE_FILE and CREATE_FILE not in changed:
