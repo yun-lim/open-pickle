@@ -149,7 +149,7 @@ OLD_TEXT_NOTE = (
 )
 # 하고 싶거나 하려는 일. "옮기기로 했어"는 정한 일이라 넣지 않는다.
 WISH = re.compile(
-    r"고 ?싶|[가-힣]려(?:고|는|면|던)|[가-힣]까 (?:하|해|생각|고민|싶|말까|봐)|[해아어여워와녀겨려켜꿔써내] ?볼까|"
+    r"고 ?싶|[가-힣]려(?:고|는|면|던|다)|[가-힣]까 (?:하|해|생각|고민|싶|말까|봐)|[해아어여워와녀겨려켜꿔써내] ?볼까|"
     r"면 좋겠|예정|계획|고민|알아보(?:는|고) ?(?:중|있)|생각 ?중"
 )
 SUPPOSED = r"하면(?!서)|치(?:면|자|고)"
@@ -165,9 +165,6 @@ CLAUSE = re.compile(
 )
 # "다니는 헬스장에 PT도 붙이고 싶어"에서 헬스장은 지금 다니는 곳이다.
 ALREADY = re.compile(r"(?:다니|쓰|타|사|먹|키우|하|보|듣|가지고 있)는 \S+")
-# "예정대로 어제 퇴사했어"의 뒤쪽처럼 지난 때를 들어 한 말
-PAST = re.compile(r"(?:어제|그제|그저께|오늘|아까|방금|지난 ?[주달해번]\S*|작년\S*|\d일에?) .+")
-NOT_DONE = re.compile(rf"{WISH.pattern}|기로 |(?<!\S)[안못] |지 ?[않못]")
 PEOPLE = re.compile(
     r"사용자|가족|아내|남편|배우자|와이프|부모|어머니|아버지|엄마|아빠|장모|장인|할머니|할아버지|자녀|아들|딸(?!기)|아이|"
     r"동생|언니|누나|오빠|형|자매|조카|친구"
@@ -494,14 +491,6 @@ def _did(said: str) -> bool:
     return any("가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 == 20 and c not in "있겠" for c in told)
 
 
-def done_by_now(fact: str, said: str) -> bool:
-    """fact 가 "예정대로 어제 퇴사했어"처럼 하고 싶다는 낱말이 섞였어도 지난 때를 들어 했다고 한 일인지."""
-    past = [PAST.search(x) for x in CLAUSE.split(said) if x and WISH.search(x)]
-    done = [x[0] for x in past if x and not NOT_DONE.search(x[0]) and _did(x[0].split()[-1])]
-    words = [x for x in re.findall(r"(?<!\w)[^\W\d]\w+", fact) if not PEOPLE.match(x)]
-    return bool(done) and not _missing(words, done)
-
-
 def only_once(fact: str, said: str) -> bool:
     """'구글 캘린더를 연결해 달라고 했다'처럼 한 번 하고 끝났거나 스케줄로 만들 부탁인지."""
     both = f"{fact} {said}"
@@ -639,7 +628,7 @@ def build_memory_tools(
         """하지 않은 일이나 끝난 부탁을 사실로 저장하지 않게, 사용자가 한 말과 견준다."""
         message_id, fact = asking_message_id.get(), _content(arguments)
         message = await store.get_message(message_id) if message_id else None
-        if message is None or must_keep(fact, message.text) or done_by_now(fact, message.text):
+        if message is None or must_keep(fact, message.text):
             return
         if only_once(fact, message.text):
             raise ToolError(ONLY_ONCE)
@@ -648,9 +637,9 @@ def build_memory_tools(
         before = [m.text for m in messages if m.role == "user" and m.id != message.id]
         if not not_yet(fact, said, before, UNREAL):
             earlier = "\n".join(before)
-            # "그거 어제 가입했어"는 앞에서 하고 싶다고 한 일을 했다는 말이다.
-            if _did(said) or not not_yet(fact, earlier, [said], UNREAL):
+            if not not_yet(fact, earlier, [said], UNREAL):
                 return
+            # "그거 어제 가입했어"일 수도 "그거 결국 못 했어"일 수도 있어, 이어서 보이고 묻는다.
             said = f"{earlier}\n{said}"
         try:
             reply = await ask_once(TRUE_PROMPT, f"[말] {redact(said)[-DOUBT_MAX_CHARS:]}\n[사실] {fact}")

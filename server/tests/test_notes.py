@@ -18,6 +18,7 @@ from app.tools.memory import NEVER_DONE, NOT_YET
 
 from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
+from .test_memory import NOT_DONE_AFTER_ALL
 from .test_runtime import wait_for_task, wait_until_idle
 
 
@@ -566,12 +567,13 @@ def test_a_fact_said_with_a_wish_is_saved_as_it_is(deepseek, said, fact):  # noq
 
 
 @pytest.mark.asks
-def test_what_was_done_yesterday_is_saved_without_asking(deepseek):  # noqa: F811
-    said, fact = "예정대로 어제 퇴사했어. 실업급여 받을 수 있나?", "사용자는 2026년 12월 27일에 퇴사했다"
-    client, sent = deepseek([facts({"quote": "예정대로 어제 퇴사했어", "fact": fact}), text_reply("아님")])
-    say(client, (said, "자발적 퇴사면 어렵습니다"))
+@pytest.mark.parametrize(("said", "fact"), NOT_DONE_AFTER_ALL)
+def test_a_past_time_does_not_make_it_done(deepseek, said, fact):  # noqa: F811
+    client, sent = deepseek([facts({"quote": said, "fact": fact}), text_reply("아님")])
+    say(client, (said, "네"))
     tidy(client)
-    assert memories(client) == [fact] and len(sent) == 1
+    assert memories(client) == []
+    assert sent[1]["messages"][1]["content"] == f"[말] {said}\n[사실] {fact}", "고른 사실은 모두 묻는다"
 
 
 @pytest.mark.parametrize(("result", "left"), [(NOT_YET, True), ("기억했습니다: 1: 아반떼", False)])

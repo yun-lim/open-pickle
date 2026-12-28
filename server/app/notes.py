@@ -35,7 +35,6 @@ from .tools.memory import (
     SAID_MAX_CHARS,
     TRUE_PROMPT,
     compare,
-    done_by_now,
     must_keep,
     new_words,
     not_yet,
@@ -347,7 +346,7 @@ class Notes:
                 continue
             if old is not None and old.updated_at > said_at:
                 continue  # 그 말을 한 뒤에 사용자가 바로잡은 기억이다
-            if not done_by_now(fact, source) and not await self._really_said(fact, source):
+            if not await self._really_said(fact, source):
                 fact = await self._as_wished(fact, source) if not_yet(fact, source, words) else ""
                 if not fact or fact in stored or fact in [x for x, _ in added]:
                     continue
