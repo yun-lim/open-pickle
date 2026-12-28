@@ -9,15 +9,25 @@ from pathlib import Path
 
 import pytest
 
-from app.agent import ANSWER_ONLY, MUST_ACT_STEPS
+from app.agent import (
+    ANSWER_ONLY,
+    CREATE_FILE,
+    CREATE_IMAGE,
+    MUST_ACT_STEPS,
+    START_JOB,
+    WRITE_ON_IMAGE,
+)
 from app.answer_check import (
     MAYBE_DONE,
+    NO_FILE,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
+    NOTHING_MADE,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
+    asks_as_file,
     find_claim,
     find_doubts,
     is_ok,
@@ -1056,3 +1066,232 @@ def test_a_remark_during_the_review_does_not_bring_the_false_claim_back(deepseek
         [text_reply(LIE), looking("다시 확인해 보겠습니다."), text_reply(HONEST)]
     )
     assert ask(client)[0] == HONEST
+
+
+FILE_LIE = "이번 주 저녁 식단표 PDF를 만들었어요.\n\n- **월**: 두부조림"
+FILE_ORDER = "이번 주 저녁 식단표 PDF로 만들어 줘"
+FILE = json.dumps({"name": "식단표.md", "content": "| 요일 | 메뉴 |\n|---|---|\n| 월 | 두부조림 |"})
+ENDINGS = ["{}었어요", "{}었습니다", "{}어 뒀어요", "{}어 두었습니다", "{}어 놨어요", "{}어 드렸어요", "{}었고"]
+
+
+def endings(*verbs):
+    """만들 → 만들었어요, 만들어 뒀어요, …  작성하 → 작성했어요, 작성해 뒀어요, …"""
+    said = [end.format(verb) for verb in verbs for end in ENDINGS]
+    return [x.replace("하었", "했").replace("하어", "해").replace("붙이었", "붙였").replace("붙이어", "붙여") for x in said]
+
+
+def claims_file(text):
+    return find_doubts(text, True, KnownAddresses(), no_file=True).file_claim
+
+
+@pytest.mark.parametrize(
+    ("text", "verbs"),
+    [
+        ("이번 주 저녁 식단표 PDF를 {}.", ("만들", "작성하", "준비하")),
+        ("식단표를 PDF로 {}.", ("만들", "정리하", "변환하")),
+        ("식단표 PDF 를 {}.", ("만들",)),
+        ("식단표를 PDF 로 {}.", ("만들",)),
+        ("**식단표.pdf** 파일을 {}", ("만들", "첨부하", "붙이")),
+        ("PDF 파일 두 개를 {}.", ("만들", "첨부하")),
+        ("문서로 {}.", ("만들", "작성하")),
+        ("PDF는 {}.", ("만들",)),
+        ("아래에 {}.", ("첨부하", "붙이")),
+        ("네, {}.", ("만들",)),
+        ("안 매운 식단표를 PDF로 {}.", ("만들",)),
+        ("아까 말한 일정을 PDF로 {}.", ("만들",)),
+        ("그림 파일을 만들어 {}.", ("첨부하", "붙이")),
+    ],
+)
+def test_words_that_claim_a_file(text, verbs):
+    for said in map(text.format, endings(*verbs)):
+        assert claims_file(said), said
+        # 부탁받지 않은 파일이면 남이 만든 파일 이야기일 수 있다.
+        assert not find_doubts(said, True, KnownAddresses()), said
+
+
+@pytest.mark.parametrize(
+    ("text", "verbs"),
+    [
+        ("아직 못 {}.", ("만들",)),
+        ("PDF는 못 만들고 표로 {}.", ("만들", "정리하")),
+        ("월별 표를 {}.", ("만들", "작성하")),
+        ("문장을 두 가지로 {}.", ("만들", "작성하")),
+        ("PDF 내용을 표로 {}.", ("만들", "정리하")),
+        ("PDF 말고 표로 {}.", ("만들",)),
+        ("PDF에 넣을 문구를 {}.", ("만들", "작성하")),
+        ("엑셀에 붙여 넣기 좋게 {}.", ("만들", "정리하")),
+        ("보내 주신 PDF를 {}.", ("정리하",)),
+        ("보내 주신 엑셀 파일로 월별 표를 {}.", ("만들",)),
+        ("출처 링크를 아래에 {}.", ("첨부하",)),
+        ("PDF는 이미 {}. 위 답에 붙어 있어요.", ("만들",)),
+        ("환경부가 안내 PDF를 {}.", ("만들", "작성하")),
+    ],
+)
+def test_words_that_claim_no_file(text, verbs):
+    for said in map(text.format, endings(*verbs)):
+        assert not claims_file(said), said
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "파일을 만들지 못했습니다.",
+        "PDF 변환이 안 됐어요.",
+        "PDF로 만들어 드릴까요?",
+        "PDF로 만드는 일을 뒤에서 시작했어요.",
+        "이 문서는 2024년에 작성됐어요.",
+        "~~~\nPDF로 만들었어요.\n~~~".replace("~", chr(96)),
+    ],
+)
+def test_words_about_a_file_that_was_not_made(text):
+    assert not claims_file(text)
+
+
+@pytest.mark.parametrize(
+    ("said", "asks"),
+    [
+        (FILE_ORDER, True),
+        ("엑셀 파일로 줘", True),
+        ("PDF 하나 만들어 줘", True),
+        ("PDF로요", True),
+        ("엑셀 가계부 만들어 줘", True),
+        ("체크리스트 PDF 두 장으로 정리해 줘", True),
+        ("세 곳을 비교해 PDF 파일로 저장한다.", True),
+        ("이 PDF로 뭘 알 수 있어?", False),
+        ("보내 준 엑셀로 월별 합계 정리해 줘", False),
+        ("식단표 만들었어?", False),
+        ("아까 PDF로 만들어 준 거 어디 있어?", False),
+        ("문서 요약해 줘", False),
+        ("PDF 정리해 줘", False),
+        ("PDF 내용 표로 정리해 줘", False),
+        ("문서 작성 요령 알려 줘", False),
+        ("표로 만들어 줘", False),
+    ],
+)
+def test_words_that_ask_for_a_file(said, asks):
+    assert asks_as_file(said) == asks
+
+
+@pytest.mark.parametrize("words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 "])
+def test_a_long_answer_about_files_is_checked_quickly(words):
+    text = (words * 8000)[:8000] + "PDF로 만들었어요."
+    start = time.perf_counter()
+    find_doubts(text, False, KnownAddresses(), no_file=asks_as_file(text) or True).settle(text)
+    assert time.perf_counter() - start < 0.5
+
+
+def attached(client):
+    """대화의 마지막 답에 붙은 파일의 이름."""
+    (conversation,) = client.get("/api/v1/conversations").json()["items"]
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": conversation["id"]}).json()
+    return [file["name"] for file in page["items"][-1]["attachments"]]
+
+
+def test_a_file_that_was_not_made_is_made_on_the_second_look(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [text_reply(FILE_LIE), tool_reply(CREATE_FILE, FILE), text_reply("식단표를 PDF로 만들었어요.")]
+    )
+    text, _ = ask(client, FILE_ORDER)
+    assert text == "식단표를 PDF로 만들었어요." and attached(client) == ["식단표.md"]
+    assert "이번 주 저녁 식단표 PDF를 만들었어요" in sent[1]["messages"][-1]["content"]
+    assert len(sent) == 3
+
+
+@pytest.mark.parametrize("before", [[], [tool_reply("add_event")]], ids=["nothing", "something else"])
+def test_a_file_claimed_twice_is_made(deepseek, before):  # noqa: F811
+    client, sent = deepseek(
+        [
+            *before,
+            text_reply(FILE_LIE),
+            text_reply(FILE_LIE),
+            tool_reply("get_current_time"),
+            tool_reply(CREATE_FILE, FILE),
+            text_reply("식단표를 PDF로 만들었어요."),
+        ]
+    )
+    done = add_event(client)
+    text, _ = ask(client, FILE_ORDER)
+    assert text == "식단표를 PDF로 만들었어요." and attached(client) == ["식단표.md"]
+    asked = [request.get("tool_choice") for request in sent[len(before) :]]
+    assert asked == [None, None, "required", "required", None]
+    forced = {t["function"]["name"] for t in sent[len(before) + 2]["tools"]}
+    assert CREATE_FILE in forced and ("add_event" in forced) == (not before), "이미 한 일은 다시 하지 않는다"
+    assert len(done) == len(before)
+
+
+def test_a_file_that_is_never_made_is_marked(deepseek):  # noqa: F811
+    client, _ = deepseek([tool_reply("add_event"), text_reply(FILE_LIE)])
+    add_event(client)
+    text, _ = ask(client, FILE_ORDER)
+    warning, claim, rest = text.split("\n\n")
+    assert warning.startswith(NOTHING_MADE) and NOTHING_DONE not in text
+    assert claim == f"이번 주 저녁 식단표 PDF를 만들었어요. {NO_FILE}" and rest == "- **월**: 두부조림"
+
+
+def test_a_file_that_cannot_be_made_is_not_demanded(deepseek):  # noqa: F811
+    wrong = tool_reply(CREATE_FILE, json.dumps({"name": "식단표.hwp", "content": "월"}))
+    client, sent = deepseek([wrong, wrong, wrong, text_reply(FILE_LIE)])
+    done = add_event(client)
+    text, _ = ask(client, FILE_ORDER)
+    assert text.startswith(NOTHING_MADE) and not done
+    assert CREATE_FILE not in str(sent[-1]["tools"])
+    assert {request.get("tool_choice") for request in sent} == {None}
+
+
+@pytest.mark.parametrize(
+    ("order", "said"),
+    [
+        (FILE_ORDER, "죄송해요, 아직 못 만들었어요."),
+        (FILE_ORDER, "다음과 같이 정리했어요."),
+        ("분리배출 새 소식 있어?", "환경부가 분리배출 안내 PDF를 만들었습니다."),
+        ("올린 파일 정리해 줘", "다음과 같이 정리했어요."),
+        ("엑셀 함수 만들어 줘", "만들었어요! A열의 합계는 =SUM(A:A) 입니다."),
+    ],
+    ids=["honest", "written here", "someone else", "given", "not a file"],
+)
+@pytest.mark.parametrize("limits", [{}, {"agent_max_steps": 1}], ids=["in time", "at the limit"])
+def test_true_words_about_a_file_go_out_as_they_are(deepseek, order, said, limits):  # noqa: F811
+    client, sent = deepseek([text_reply(said)], **limits)
+    assert ask(client, order)[0] == said and len(sent) == 1
+
+
+def test_a_file_of_an_earlier_answer_is_not_made_again(deepseek):  # noqa: F811
+    said = "네, 식단표는 PDF로 만들어 드렸어요. 위 답에 붙어 있어요."
+    client, sent = deepseek(
+        [tool_reply(CREATE_FILE, FILE), text_reply("식단표를 PDF로 만들었어요."), text_reply(said)]
+    )
+    ask(client, FILE_ORDER)
+    assert ask(client, "식단표 만들었어?")[0] == said and len(sent) == 3
+
+
+def test_a_file_left_to_a_job_is_not_doubted(assistant):  # noqa: F811
+    said = "비교표 PDF는 뒤에서 만들고 있어요. 자료는 문서로 정리해 뒀어요."
+    client, sent, _ = assistant([START, text_reply(said)], [text_reply("끝")])
+    assert ask(client, "비교해서 PDF로 만들어 줘")[0] == said and len(sent) == 2
+
+
+def test_a_job_told_to_make_a_file_is_checked_too(assistant):  # noqa: F811
+    order = json.dumps({"title": "청소기 비교", "instructions": "세 곳을 비교해 PDF 파일로 저장한다."})
+    client, _, in_job = assistant(
+        [tool_reply(START_JOB, order), text_reply("시작했어요.")],
+        [text_reply("비교표를 PDF로 만들었어요."), tool_reply(CREATE_FILE, FILE), text_reply("비교표를 PDF로 만들었어요.")],
+    )
+    ask(client, "청소기 세 곳 비교해 줘")
+    wait_for_job(client, "completed")
+    assert len(in_job) == 3
+
+
+@pytest.mark.parametrize("name", [CREATE_IMAGE, WRITE_ON_IMAGE])
+def test_a_picture_is_a_file_too(deepseek, name):  # noqa: F811
+    said = "고양이 그림 파일을 만들었어요."
+    client, sent = deepseek([tool_reply(name), text_reply(said)])
+
+    async def draw(arguments):
+        return "맡겼습니다"
+
+    runtime = client.app.state.runtime
+    runtime.tools = runtime.tools.without(name)
+    runtime.tools.register(
+        Tool(ToolSpec(name, "그림", {"type": "object"}), RiskLevel.LOW, draw, changes=True)
+    )
+    assert ask(client, "고양이 그림 파일로 만들어 줘")[0] == said and len(sent) == 2
