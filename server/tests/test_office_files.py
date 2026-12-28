@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
 import struct
 import zipfile
 import zlib
@@ -66,12 +67,15 @@ def ole(streams):
         names.index(path.split("/")[0]) + 1 if "/" in path else 0 for path in streams
     ]
     end, free = 0xFFFFFFFE, 0xFFFFFFFF
-    body, table, starts = b"", [], []
-    for _, _, data in entries:
-        size = -(-len(data) // 512)
+    # 진짜 파일처럼 목록을 앞에 두어, 뒤가 잘려도 이름과 크기는 읽힌다.
+    listed = -(-len(entries) // 4)
+    sizes = [-(-len(data) // 512) for _, _, data in entries]
+    fats = next(n for n in range(1, 110) if n * 128 >= n + listed + sum(sizes))
+    table = [0xFFFFFFFD] * fats
+    starts = []
+    for size in (listed, *sizes):
         starts.append(len(table) if size else end)
         table += [*range(len(table) + 1, len(table) + size), end] if size else []
-        body += data.ljust(size * 512, b"\0")
     listing = b""
     for number, (name, kind, data) in enumerate(entries):
         same = [n for n in range(number + 1, len(entries)) if parents[n] == parents[number]]
@@ -79,20 +83,14 @@ def ole(streams):
         raw = name.encode("utf-16-le")
         listing += raw.ljust(64, b"\0") + struct.pack(
             "<HBBIII36xIQ", len(raw) + 2, kind, 1, free, same[0] if number and same else free,
-            inside[0] if inside else free, starts[number], len(data),
+            inside[0] if inside else free, starts[number + 1], len(data),
         )
-    first = len(table)
-    size = -(-len(listing) // 512)
-    table += [*range(first + 1, first + size), end]
-    body += listing.ljust(size * 512, b"\0")
-    fats = next(n for n in range(1, 110) if n * 128 >= len(table) + n)
-    where = [len(table) + n for n in range(fats)]
-    table += [0xFFFFFFFD] * fats
-    body += struct.pack(f"<{fats * 128}I", *table, *[free] * (fats * 128 - len(table)))
     head = struct.pack(
-        "<8s16x5H6x9I", files.OLE, 0x3E, 3, 0xFFFE, 9, 6, 0, fats, first, 0, 4096, end, 0, end, 0
-    )
-    return head + struct.pack("<109I", *where, *[free] * (109 - fats)) + body
+        "<8s16x5H6x9I", files.OLE, 0x3E, 3, 0xFFFE, 9, 6, 0, fats, starts[0], 0, 4096, end, 0, end, 0
+    ) + struct.pack("<109I", *range(fats), *[free] * (109 - fats))
+    chains = struct.pack(f"<{fats * 128}I", *table, *[free] * (fats * 128 - len(table)))
+    body = b"".join(data.ljust(size * 512, b"\0") for size, (_, _, data) in zip(sizes, entries, strict=True))
+    return head + chains + listing.ljust(listed * 512, b"\0") + body
 
 
 def record(tag, level, data):
@@ -192,6 +190,7 @@ def test_excel_shows_sheets_dates_and_saved_results():
     # openpyxl 은 수식의 결과를 적지 않는다. 엑셀이 저장한 파일처럼 한 칸에만 적는다.
     with zipfile.ZipFile(out) as archive:
         parts = {name: archive.read(name) for name in archive.namelist()}
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace(b'fullCalcOnLoad="1"', b"")
     part = "xl/worksheets/sheet1.xml"
     parts[part] = parts[part].replace(b"</f><v></v>", b"</f><v>18000.5</v>").replace(b"</f><v />", b"</f><v>18000.5</v>")
     assert pages("지출.xlsx", zipped(parts)) == [
@@ -199,6 +198,99 @@ def test_excel_shows_sheets_dates_and_saved_results():
         "2 | 2027-01-03 | 커피 | 4500 | 25%\n3 | 2027-01-04 18:30 | 저녁 | 13500.5 | 75%\n4 |  | 합계 | 18000.5",
         "[시트: 메모 (숨긴 시트)]\n행 | A | B\n1 | 1월 | =1+1 (계산한 값이 파일에 없음)",
     ]
+
+
+def sheet_rows(rows, setup=lambda sheet: None):
+    """(값, 표시 형식)들을 한 줄에 하나씩 적은 엑셀에서 읽은 줄들. 앞의 시트 이름과 칸 이름은 뺀다."""
+    book = Workbook()
+    for number, (value, code) in enumerate(rows, start=1):
+        cell = book.active.cell(number, 1, value)
+        if code:
+            cell.number_format = code
+    setup(book.active)
+    out = io.BytesIO()
+    book.save(out)
+    return "\n".join(pages("a.xlsx", out.getvalue())).splitlines()
+
+
+NUMBERS = [
+    (1012345678, "0##-####-####", "010-1234-5678"),
+    (1012345678, "[<=9999999]####-####;(0##) ####-####", "(010) 1234-5678"),
+    (5551234, "[<=9999999]####-####;(0##) ####-####", "555-1234"),
+    (1012345678, "0##########", "01012345678"),
+    (1012345678, '000"-"0000"-"0000', "010-1234-5678"),
+    (9012311234567, "000000\\-0000000", "901231-1234567"),
+    (42, "00000", "00042"),
+    (1234567, "#,##0,", "1234.567(실제 값 1234567)"),
+    (1234567, '#,##0,"천원"', "1234.567천원(실제 값 1234567)"),
+    (-2500000, "#,##0,,;△#,##0,,", "-2.5(실제 값 -2500000)"),
+    (1234.5, '"$"#,##0.00', "$1234.5"),
+    (4500, "[$₩-412]#,##0", "₩4500"),
+    (-4500, '#,##0"원";[Red](#,##0"원")', "-4500원"),
+    (25, '0"%"', "25%"),
+    (0.125, "0.0%", "12.5%"),
+    (0.1 + 0.2, "0.00", "0.3"),
+    (0, '_-* #,##0_-;-* #,##0_-;_-* "-"_-;_-@_-', "0"),
+    (1, '"예";"예";"아니오"', "예(1)"),
+    (0, '"예";"예";"아니오"', "아니오(0)"),
+    (1, "h:mm", "24:00"),
+    (1.5, "[h]:mm", "36:00"),
+]
+
+
+def test_excel_numbers_mean_what_the_sheet_shows():
+    read = sheet_rows([(value, code) for value, code, _ in NUMBERS])[2:]
+    assert read == [f"{n} | {shown}" for n, (_, _, shown) in enumerate(NUMBERS, start=1)]
+
+
+def saved(row, *changes):
+    """한 줄짜리 엑셀의 시트를 다른 프로그램이 저장한 모양으로 바꿔 읽은 마지막 줄."""
+    book = Workbook()
+    book.active.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    with zipfile.ZipFile(out) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    assert b'fullCalcOnLoad="1"' in parts["xl/workbook.xml"]
+    part = "xl/worksheets/sheet1.xml"
+    for old, new in changes:
+        parts[part], found = re.subn(old, new, parts[part])
+        assert found == 1
+    return pages("a.xlsx", zipped(parts))[0].splitlines()[-1]
+
+
+def test_a_formula_saved_before_it_was_calculated_is_marked():
+    shown = saved([100, 200, "=SUM(A1:B1)"], (rb"</f><v ?/>|</f><v></v>", b"</f><v>0</v>"))
+    assert shown == "1 | 100 | 200 | 0 (=SUM(A1:B1) 를 다시 계산하기 전 값)"
+
+
+def test_long_numbers_keep_every_digit_the_file_has():
+    shown = saved([111, 222], (b"<v>111</v>", b"<v>1234567890123456789</v>"), (b"<v>222</v>", b"<v>1.23456789012346E+18</v>"))
+    assert shown == "1 | 1234567890123456789 | 1234567890123460000(앞의 열다섯 자리만 파일에 있음)"
+
+
+def test_merged_and_hidden_cells_are_told():
+    def setup(sheet):
+        sheet["B1"], sheet["C1"], sheet["B2"], sheet["C2"] = "1월", 10, "2월", 20
+        sheet["B3"], sheet["A3"] = "합계", None
+        sheet.merge_cells("A1:A2")
+        sheet.merge_cells("B3:C3")
+        sheet.column_dimensions["C"].hidden = True
+
+    assert sheet_rows([("영업부", ""), (None, "")], setup)[2:] == [
+        "행 | A | B | C(숨긴 열)", "1 | 영업부 | 1월 | 10", "2 | 〃 | 2월 | 20", "3 |  | 합계 | 〃"
+    ]
+
+
+def test_columns_of_a_wide_sheet_keep_their_names():
+    book = Workbook()
+    book.active.append([f"값{n}" for n in range(1, 701)])
+    out = io.BytesIO()
+    book.save(out)
+    read = pages("a.xlsx", out.getvalue())
+    assert " | AX | (모두 700칸)" in read[0] and " | 값50 | AY: 값51 | " in "".join(read)
+    # 긴 줄은 칸 사이에서만 나뉜다.
+    assert len(read) > 2 and all(page.splitlines()[-1].startswith((" | ", "1 | ")) for page in read[1:])
 
 
 def test_a_long_sheet_is_split_with_its_header_and_says_where_it_stopped():
@@ -218,6 +310,59 @@ def test_a_long_sheet_is_split_with_its_header_and_says_where_it_stopped():
     assert read[-1].endswith(f"(여기까지만 읽었다. {last:,}행 뒤는 읽지 않았다)")
 
 
+def word_text(body, **parts):
+    return pages("a.docx", word(body, **parts))[0]
+
+
+def test_word_equations_and_check_marks_keep_their_meaning():
+    def run(inside):
+        return f"<w:r>{inside}</w:r>"
+
+    def m(name, inside):
+        return f"<w:{name}>{inside}</w:{name}>"
+
+    def letters(text):
+        return m("r", m("t", text))
+
+    half = m("f", m("num", letters("1")) + m("den", letters("2")))
+    power = m("sSup", m("e", letters("10")) + m("sup", letters("6")))
+    root = m("rad", m("deg", "") + m("e", letters("x")))
+    assert word_text(f"<w:p>{run('<w:t>비율 </w:t>')}{m('oMath', half)}{run('<w:t> 규모 </w:t>')}{m('oMath', power)}</w:p>") == (
+        "비율 (수식: (1/2)) 규모 (수식: 10^(6))"
+    )
+    assert word_text(f"<w:p>{m('oMath', root)}{m('oMath', letters('y'))}</w:p>") == "(수식: √(x))y"
+
+    font = '<w:rPr><w:rFonts w:ascii="Wingdings"/></w:rPr>'
+    for yes, no in (
+        ('<w:sym w:font="Wingdings" w:char="F0FE"/>', '<w:sym w:font="Wingdings" w:char="F0A8"/>'),
+        ("<w:t>\uf0fe</w:t>", "<w:t>\uf06f</w:t>"),
+        (f"{font}<w:t>\u00fe</w:t>", f"{font}<w:t>o</w:t>"),
+        ('<w:sym w:font="Wingdings 2" w:char="F052"/>', '<w:sym w:font="Wingdings 2" w:char="F0A3"/>'),
+        ("<w:fldChar><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar>",
+         '<w:fldChar><w:ffData><w:checkBox><w:default w:val="0"/></w:checkBox></w:ffData></w:fldChar>'),
+    ):
+        said = f"<w:p>{run(yes)}{run('<w:t> 동의 </w:t>')}{run(no)}{run('<w:t> 동의 안 함</w:t>')}</w:p>"
+        assert word_text(said) == "☑ 동의 ☐ 동의 안 함"
+    at_least = run('<w:sym w:font="Symbol" w:char="F0B3"/>')
+    assert word_text(f"<w:p>{run('<w:t>나이 </w:t>')}{at_least}{run('<w:t> 19</w:t>')}</w:p>") == "나이 ≥ 19"
+
+
+def test_word_counts_empty_numbered_paragraphs_and_tells_of_charts():
+    numbering = (
+        '<w:numbering xmlns:w="w"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">'
+        '<w:numFmt w:val="decimal"/><w:lvlText w:val="제%1조"/></w:lvl></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    )
+    item = '<w:numPr><w:numId w:val="1"/></w:numPr>'
+    chart = '<w:p><w:r><w:drawing><w:chart r:id="r9"/></w:drawing></w:r></w:p>'
+    art = '<w:p><w:r><w:drawing><w:relIds r:dm="r2"/></w:drawing></w:r></w:p>'
+    model = '<d:dataModel xmlns:d="d" xmlns:a="a"><d:pt><d:t><a:p><a:r><a:t>기획</a:t></a:r></a:p></d:t></d:pt></d:dataModel>'
+    assert word_text(p("목적", item) + p("", item) + p("정의", item) + chart + art, **{
+        "word/_rels/document.xml.rels": links(("numbering", "numbering.xml"), ("diagramData", "data1.xml")),
+        "word/numbering.xml": numbering, "word/data1.xml": model,
+    }) == "제1조 목적\n제2조\n제3조 정의\n(차트)\n\n(스마트아트)\n- 기획"
+
+
 def test_slides_come_in_order_with_their_notes():
     def shape(text, role):
         return (
@@ -230,23 +375,27 @@ def test_slides_come_in_order_with_their_notes():
             f'<p:{root} xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree>{"".join(shapes)}</p:spTree></p:cSld></p:{root}>'
         )
 
+    check = (
+        '<p:sp><p:txBody><a:p><a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>\u00fe</a:t></a:r>'
+        "<a:r><a:t> 승인</a:t></a:r></a:p></p:txBody></p:sp>"
+    )
     show = (
         f'<p:presentation xmlns:p="p" xmlns:r="{RELATIONSHIPS}"><p:sldIdLst><p:sldId id="256" r:id="r2"/>'
         '<p:sldId id="257" r:id="r1"/></p:sldIdLst></p:presentation>'
     )
     data = zipped(office("ppt/presentation.xml", SLIDES_TYPE, show, **{
         "ppt/_rels/presentation.xml.rels": links(("slide", "slides/slide1.xml"), ("slide", "slides/slide2.xml")),
-        "ppt/slides/slide1.xml": slide(shape("일정", "title"), shape("3월 출시", "body"), shape("2", "sldNum")),
+        "ppt/slides/slide1.xml": slide(shape("일정", "title"), shape("3월 출시", "body"), check, shape("2", "sldNum")),
         "ppt/slides/slide2.xml": slide(shape("사업 계획", "ctrTitle")),
         "ppt/slides/_rels/slide1.xml.rels": links(("notesSlide", "../notesSlides/notesSlide1.xml")),
         "ppt/notesSlides/notesSlide1.xml": slide(shape("날짜를 강조한다", "body"), root="notes"),
     }))
     assert pages("계획.pptx", data) == [
-        "[슬라이드 1]\n# 사업 계획", "[슬라이드 2]\n# 일정\n3월 출시\n메모:\n날짜를 강조한다"
+        "[슬라이드 1]\n# 사업 계획", "[슬라이드 2]\n# 일정\n3월 출시\n☑ 승인\n메모:\n날짜를 강조한다"
     ]
 
 
-NOTICE = ["(〃 는 위나 왼쪽과 합친 칸)\n# 1. 목적\n지원 사업을 알립니다.\n| 구분 | 〃 | 금액 |\n| 운영비 | 인건비 | 300 |\n| 〃 | 임차료 | 50 |"]
+NOTICE = ["(〃 는 위나 왼쪽과 합친 칸)\n# 1. 목적\n지원 사업을 알립니다.\n표 1 지원 규모 (단위: 백만원)\n| 구분 | 〃 | 금액 |\n| 운영비 | 인건비 | 300 |\n| 〃 | 임차료 | 50 |"]
 NOTICE_CELLS = [
     (0, 0, 1, 2, "구분"), (0, 2, 1, 1, "금액"),
     (1, 0, 2, 1, "운영비"), (1, 1, 1, 1, "인건비"), (1, 2, 1, 1, "300"),
@@ -265,7 +414,11 @@ def hwpx_notice():
         '<h><paraPr id="0"/><paraPr id="1"><heading type="OUTLINE" idRef="0" level="0"/></paraPr>'
         '<numbering id="1"><paraHead level="1" numFormat="DIGIT" start="1">^1.</paraHead></numbering></h>'
     )
-    table = "<tbl>" + "".join(f"<tr>{cell(*one)}</tr>" for one in NOTICE_CELLS) + "</tbl>"
+    caption = (
+        '<caption><subList><p><run><t>표 </t><ctrl><autoNum num="1" numType="TABLE"/></ctrl>'
+        "<t> 지원 규모 (단위: 백만원)</t></run></p></subList></caption>"
+    )
+    table = f"<tbl>{caption}" + "".join(f"<tr>{cell(*one)}</tr>" for one in NOTICE_CELLS) + "</tbl>"
     return hwpx(
         '<p paraPrIDRef="1"><run><secPr outlineShapeIDRef="1"/><t>목적</t></run></p>'
         '<p paraPrIDRef="0"><run><t>지원 사업을 알립니다.</t></run></p>'
@@ -280,7 +433,9 @@ def hwp_notice(flags=1):
     numbering += struct.pack("<IHHIH", 0, 0, 0, 0, 0) * 6 + struct.pack("<H7I", 0, *[1] * 7)
     info = record(23, 0, numbering)
     info += record(25, 0, bytes(54)) + record(25, 0, struct.pack("<I", 1 << 23).ljust(54, b"\0"))
-    table = record(71, 1, b" lbt".ljust(46, b"\0")) + record(77, 2, bytes(22))
+    title = "표 ".encode("utf-16-le") + struct.pack("<H12xH", 18, 18) + " 지원 규모 (단위: 백만원)".encode("utf-16-le")
+    table = record(71, 1, b" lbt".ljust(46, b"\0")) + record(72, 2, bytes(22)) + hwp_paragraph(title, level=2)
+    table += record(71, 3, b"onta" + struct.pack("<IH6x", 4, 1)) + record(77, 2, bytes(22))
     for row, column, down, right, text in NOTICE_CELLS:
         table += record(72, 2, bytes(8) + struct.pack("<4H", column, row, right, down)) + hwp_paragraph(text, level=2)
     anchor = struct.pack("<H12xH", 11, 11)
@@ -326,6 +481,7 @@ ENTITY = '<!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><w:document xmln
         ("a.zip", zipped({"a.txt": "a"}), "한글(hwp, hwpx)"),
         # 엔티티로 서버의 파일을 읽거나 글을 부풀리지 못한다.
         ("a.docx", zipped(office("word/document.xml", WORD_TYPE, ENTITY)), "손상"),
+        ("a.docx", zipped(office("word/document.xml", WORD_TYPE, f"<!--{'x' * 70_000}-->{ENTITY}")), "손상"),
     ],
     ids=lambda value: value if isinstance(value, str) else "",
 )
@@ -347,6 +503,62 @@ def test_documents_that_cannot_be_read_say_why(name, data, message):
 )
 def test_small_files_that_grow_huge_are_refused(name, make):
     assert "너무 커서" in refusal(name, make())
+
+
+LETTERS = "가나다 " * 750_000
+
+
+@pytest.mark.parametrize(
+    ("name", "make"),
+    [
+        ("문단.docx", lambda: word(p(LETTERS))),
+        ("문단.hwpx", lambda: hwpx(f"<p><run><t>{LETTERS}</t></run></p>")),
+        ("문단.hwp", lambda: hwp(hwp_paragraph(LETTERS))),
+        ("문단.pptx", lambda: zipped(office("ppt/presentation.xml", SLIDES_TYPE, (
+            f'<p xmlns:r="{RELATIONSHIPS}"><sldId r:id="r1"/></p>'
+        ), **{
+            "ppt/_rels/presentation.xml.rels": links(("slide", "slide1.xml")),
+            "ppt/slide1.xml": f"<sld><cSld><spTree><sp><txBody><p><r><t>{LETTERS}</t></r></p></txBody></sp></spTree></cSld></sld>",
+        }))),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_one_endless_paragraph_is_cut_and_told(name, make):
+    read = pages(name, make())
+    assert 990_000 < sum(map(len, read)) < 1_001_000
+    assert re.match(r"\(글이 많아 앞의 약 1,000,000자만 읽었다. 뒤의 약 [12],\d{3},\d{3}자는 읽지 않았다\)", read[0])
+    assert "여기까지만 읽었다" in read[-1]
+
+
+def test_endless_cells_and_sheet_names_are_cut():
+    book = Workbook()
+    book.active.append(["가" * 32_767] * 40)
+    out = io.BytesIO()
+    book.save(out)
+    with zipfile.ZipFile(out) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace(b'name="Sheet"', b'name="' + b"n" * 500_000 + b'"')
+    read = pages("a.xlsx", zipped(parts))
+    assert sum(map(len, read)) < 400_000 and f"[시트: {'n' * 100}]" in read[0]
+    assert "1행의 앞부분까지만 읽었다" in read[0] and "1행의 앞부분까지만" not in read[1]
+
+
+def test_the_server_takes_only_so_much_from_the_worker(monkeypatch, tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text("import sys\nwhile True: sys.stdout.write('x' * 65536)")
+    monkeypatch.setattr(files, "WORKER", worker)
+    monkeypatch.setattr(files, "WORKER_OUTPUT_MAX_BYTES", 1_000_000)
+    assert "너무 많아" in refusal("a.docx", word(p("본문")))
+
+
+def test_a_hangul_file_that_did_not_arrive_whole_is_refused():
+    long = b"".join(hwp_paragraph(f"{n}번째 문단 {n * 7919 % 10007}") for n in range(3_000))
+    whole = hwp(long)
+    assert "2999번째" in pages("a.hwp", whole)[-1]
+    # 문단의 길이가 남은 글보다 길게 적힌 파일
+    broken = long + struct.pack("<I", 67 | 1 << 10 | 500 << 20) + "잘린 글".encode("utf-16-le")
+    for data in (whole[: len(whole) * 95 // 100], whole[: len(whole) // 2], hwp(broken)):
+        assert "끝까지 오지 않았거나 망가져" in refusal("a.hwp", data)
 
 
 def test_macros_and_outside_links_are_left_alone():
