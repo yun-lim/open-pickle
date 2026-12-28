@@ -41,6 +41,7 @@ from ..store import Store, new_id
 from .files import made_files
 from .google_api import error_text
 from .registry import (
+    UNSEEN,
     Line,
     Plain,
     Tool,
@@ -398,7 +399,7 @@ class GoogleMail:
             f"{a}{STRANGER}" if a.lower() in self._strangers else a for a in people[:3]
         )
         more = f" 외 {len(people) - 3}명" if len(people) > 3 else ""
-        return f"{verb} · {shown}{more} · {_text(arguments, 'subject')}"
+        return f"{verb} · {shown}{more} · {_subject(arguments)}"
 
     def plain(self, effects: tuple[str, ...], arguments: dict[str, Any]) -> Plain:
         letter = _letter(arguments)
@@ -484,7 +485,7 @@ class GoogleMail:
         result = {
             "sent": True,
             "to": [a for _, a in recipients(arguments, "to")],
-            "subject": _text(arguments, "subject"),
+            "subject": _subject(arguments),
             "link": await self._link(thread_id),
         }
         return json.dumps(result, ensure_ascii=False)
@@ -503,22 +504,30 @@ class Letter:
 def _letter(arguments: dict[str, Any]) -> Letter:
     """보낼 메일에 들어갈 것. 승인 카드의 줄도 이것으로 적는다."""
     to, cc = recipients(arguments, "to"), recipients(arguments, "cc")
-    subject, body = _text(arguments, "subject"), _text(arguments, "body")
+    subject, body = _subject(arguments), _text(arguments, "body")
     if not to:
         raise ToolError("to 에 받는 사람의 메일 주소가 필요합니다")
     if len(to) + len(cc) > MAX_RECIPIENTS:
         raise ToolError(f"받는 사람은 {MAX_RECIPIENTS}명까지입니다")
     if not body or len(body) > MAX_BODY_CHARS:
         raise ToolError(f"body 는 1~{MAX_BODY_CHARS:,}자여야 합니다")
-    if not subject or "\n" in subject or "\r" in subject:
+    if not subject:
         raise ToolError("subject 에 한 줄 제목을 적으세요. 답장이면 'Re: 원래 제목' 입니다")
     reply_to = _text(arguments, "reply_to_message_id")
     return Letter(to, cc, subject, body, reply_to, _attachments(arguments))
 
 
+def _subject(arguments: dict[str, Any]) -> str:
+    """보낼 제목. 받은 메일의 제목에서 옮겨 온, 보이지 않거나 글의 방향을 뒤집거나 줄을 나누는 글자를 뺀다."""
+    subject = _text(arguments, "subject")
+    if "\n" in subject or "\r" in subject:
+        return ""
+    return " ".join(UNSEEN.sub("", subject).splitlines()).strip()
+
+
 def _address(pair: tuple[str, str]) -> str:
     label, address = pair
-    label = re.sub(r"[\"\\\r\n]", "", label)
+    label = re.sub(r"[\"\\]", "", one_line(label))
     return f'"{label}" <{address}>' if label else address
 
 
