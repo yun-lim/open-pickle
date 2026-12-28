@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.time.Instant
 import java.util.UUID
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
@@ -117,6 +118,50 @@ class ChatHistoryApiTest {
             val page = runBlocking { api.listMessages("conv_main", 50, cursor = "msg_9") }
             assertEquals("GET /api/v1/conversations/conv_main/messages?limit=50&cursor=msg_9 HTTP/1.1", requests().single().line)
             assertEquals("msg_0", page.nextCursor)
+        }
+    }
+
+    @Test
+    fun `찾은 글부터 뒤로 읽고 날짜부터도 읽는다`() {
+        val page = """{"items":[],"next_cursor":"msg_3","newer_cursor":"msg_9"}"""
+        withJsonServer(page) { api, requests ->
+            val read = runBlocking { api.messagesFrom("conv_main", "msg_3", 50) }
+            assertEquals("msg_3" to "msg_9", read.nextCursor to read.newerCursor)
+            runBlocking { api.messagesSince("conv_main", Instant.parse("2026-12-02T15:00:00Z"), 50) }
+            assertEquals(
+                listOf(
+                    "GET /api/v1/conversations/conv_main/messages?limit=50&from_message_id=msg_3 HTTP/1.1",
+                    "GET /api/v1/conversations/conv_main/messages?limit=50&since=2026-12-02T15%3A00%3A00Z HTTP/1.1",
+                ),
+                requests().map { it.line.replace("T15:00:00Z", "T15%3A00%3A00Z") },
+            )
+        }
+    }
+
+    @Test
+    fun `찾는 말은 주소가 아니라 본문으로 보낸다`() {
+        val found = """{"items":[{"id":"m1","role":"user","text":"병원 예약","created_at":"2026-12-27T01:00:00Z","found":["병원"]}],"next_cursor":"m1"}"""
+        withJsonServer(found) { api, requests ->
+            val page = runBlocking { api.searchMessages("conv_main", "병원", "m9") }
+            assertEquals(listOf("병원"), page.items.single().found)
+            assertEquals("m1", page.nextCursor)
+            runBlocking { api.searchMessages("conv_main", "병원") }
+            val (next, first) = requests()
+            assertEquals("POST /api/v1/conversations/conv_main/messages/search HTTP/1.1", next.line)
+            assertEquals("""{"text":"병원","cursor":"m9"}""", next.body)
+            assertEquals("""{"text":"병원"}""", first.body)
+        }
+    }
+
+    @Test
+    fun `주고받은 파일은 고른 종류만 묻는다`() {
+        val files = """{"items":[{"message_id":"m1","sent_at":"2026-12-27T01:00:00Z","file":{"id":"f1","name":"a.pdf","mime":"application/pdf","size":3,"kind":"pdf"}}]}"""
+        withJsonServer(files) { api, requests ->
+            val page = runBlocking { api.sharedFiles("conv_main", listOf("pdf", "text"), "f9") }
+            assertEquals("m1" to "f1", page.items.single().run { messageId to file.id })
+            assertEquals(
+                "GET /api/v1/conversations/conv_main/files?kind=pdf&kind=text&cursor=f9 HTTP/1.1", requests().single().line,
+            )
         }
     }
 
