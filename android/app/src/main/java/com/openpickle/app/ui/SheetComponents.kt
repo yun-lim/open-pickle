@@ -319,6 +319,7 @@ internal fun SheetField(
     enabled: Boolean = true,
     singleLine: Boolean = true,
     minLines: Int = 1,
+    labelLines: Int = Int.MAX_VALUE,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     trailing: (@Composable () -> Unit)? = null,
@@ -343,7 +344,13 @@ internal fun SheetField(
         interactionSource = interactions,
         decorationBox = { innerTextField ->
             Column(Modifier.alpha(if (enabled) 1f else 0.5f)) {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = labelLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(
                     modifier = Modifier
                         .padding(top = 5.dp)
