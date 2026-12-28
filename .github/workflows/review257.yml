@@ -1,0 +1,41 @@
+name: Review 257 (scratch)
+on:
+  push:
+    branches: [capy/review257-scratch]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [pr, anytask, whilesending, gone, keep]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - shell: bash {0}
+        run: |
+          python3 r257/patch.py ${{ matrix.how }} || exit 1
+          cd android
+          for n in $(seq 1 $([ ${{ matrix.how }} = pr ] && echo 3 || echo 1)); do
+            bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "*NoticeOverSheetTest" --tests "*LoginCardsTest" --tests "*BrowserHandoversTest" > run.log 2>&1 || bash -c 'grep -q "No tests found" run.log && ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "*NoticeOverSheetTest" --tests "*LoginCardsTest" > run.log 2>&1'; echo "#### ${{ matrix.how }} run exit $?"
+            grep -E "^e: " run.log | head -5
+            python3 - <<'E2'
+          import glob, xml.etree.ElementTree as E
+          n = 0
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              t = E.parse(f)
+              for o in t.iter("system-out"):
+                  for l in (o.text or "").splitlines():
+                      if l.startswith("#### SEEN"): print(l)
+              for c in t.iter("testcase"):
+                  n += 1
+                  for x in c.findall("failure"):
+                      print("#### FAILED", c.get("name"), "|", (x.get("message") or "")[:500].replace("\n", " "))
+          print("#### tests", n)
+          E2
+          done
