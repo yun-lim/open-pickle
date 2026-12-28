@@ -232,6 +232,7 @@ internal fun ChatScreen(
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
                 if (place() != before && !listState.isScrollInProgress) {
+                    returnTo = null
                     answerWhenSent = null
                     followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
                 }

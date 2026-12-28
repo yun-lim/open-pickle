@@ -1051,8 +1051,10 @@ class ChatScreenTest {
 
     private fun middle(text: String) = nodes().last { text in it.words() }.boundsInWindow.center
 
-    /** 채팅이 맨 아래에 있는지. 한 일의 목록도 밀리므로 바깥의 것을 본다. */
-    private fun atEnd() = nodes().firstNotNullOf { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }.run { value() >= maxValue() }
+    /** 채팅의 목록. 펼친 한 일도 밀리는 목록이므로 바깥의 것을 본다. */
+    private fun chat() = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }
+
+    private fun atEnd() = chat().config[SemanticsProperties.VerticalScrollAxisRange].run { value() >= maxValue() }
 
     /** 화면을 넘칠 만큼 새 답이 와도 맨 아래를 보인다. */
     private fun assertFollows() {
@@ -1108,6 +1110,30 @@ class ChatScreenTest {
             waitFor("끝남") { jobs().isEmpty() && "맡기신 일을 마쳤습니다: 청소기 비교" in shown() }
         }
         assertFollows()
+    }
+
+    @Test
+    fun `답을 본 뒤 한 일 위에서 끌어 옮긴 자리는 늦은 카드가 와도 그대로 둔다`() {
+        openJob("웹 검색", "찾기", "표 만들기", "지도 보기")
+        server.answer("t9", "짧은 답")
+        waitFor("답") { "짧은 답" in shown() }
+        // 다시 연결됐지만 승인 목록은 아직이다.
+        server.loseEvents()
+        server.ask("메일")
+        server.holdApprovals()
+        server.disconnect()
+        openTask = "t9"
+        waitFor("답으로 감") { server.log.count { it == "GET /approvals" } == 2 && openTask == null }
+        frames(40)
+        drag(700f, from = middle("찾기"))
+        // 연결 상태 줄이 사라지면 목록 전체가 올라가므로, 목록 안의 자리로 견준다.
+        fun place() = tops("글 38").map { it - chat().boundsInRoot.top }
+        val held = place()
+        assertTrue("손으로 옮겼다: ${shown()}", held.isNotEmpty() && !atEnd())
+        server.releaseApprovals()
+        waitFor("연결") { "실시간 연결됨" in shown() }
+        frames(60)
+        assertEquals(held, place())
     }
 
     @Test
