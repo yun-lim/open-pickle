@@ -127,7 +127,7 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
         unsaved = current?.changed == true,
         confirm = current?.takeIf { confirmingDelete }?.let {
             SheetConfirm(
-                question = "이 규칙을 지울까요? 되돌릴 수 없습니다.",
+                question = "이 규칙을 지울까요? 잘못 지웠으면 바로 채팅에서 \"방금 지운 규칙 되돌려 줘\"라고 말해 주세요.",
                 action = if (busy) "지우는 중…" else "지우기",
                 enabled = !busy,
                 onConfirm = { delete(it.rule) },
