@@ -219,7 +219,7 @@ class BackgroundJobs:
 
     def resume(
         self, task: s.Task, work: Callable[[Job], Awaitable[None]], *, doing: str, if_canceled: str
-    ) -> None:
+    ) -> Job:
         """서버가 다시 시작하기 전에 begin 으로 시작한 일을 이어서 한다."""
         origin = JobOrigin(task.conversation_id or "", "", KnownAddresses())
         job = Job(
@@ -227,6 +227,7 @@ class BackgroundJobs:
         )
         self._jobs[job.id] = job
         job.run = self._spawn(self._run(job))
+        return job
 
     async def start(self, arguments: dict[str, Any]) -> str:
         origin = job_origin.get()

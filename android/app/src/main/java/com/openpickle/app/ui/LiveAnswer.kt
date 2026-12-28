@@ -107,9 +107,13 @@ internal fun takeOver(bubbles: List<ChatBubble>, messageId: String, taskId: Stri
     return bubbles.map { if (it === held) it.copy(id = messageId, slot = it.slot ?: it.id) else it }
 }
 
-/** 서버에 상태를 물어볼 태스크. 준비 중인 것과, 마지막 질문에 아직 답이 없으면 그 질문에 답하는 태스크다. */
+/** 답이 없는 질문이 많아도 이만큼만 묻는다. 전에 실패하거나 멈춘 질문도 답이 없는 채로 남아 있다. */
+private const val UNANSWERED_LIMIT = 5
+
+/** 서버에 상태를 물어볼 태스크. 준비 중인 것과, 아직 답이 없는 최근 질문에 답하는 태스크다. */
 internal fun unansweredTasks(bubbles: List<ChatBubble>): Set<String> {
     val waiting = bubbles.filter { it.live != null && it.live.phase != LivePhase.Stopped }.mapNotNull { it.taskId }
-    val asked = bubbles.lastOrNull { it.fromUser }?.run { answeredBy ?: taskId }?.takeIf { task -> bubbles.none { it.answers(task) } }
-    return (waiting + listOfNotNull(asked)).toSet()
+    val answered = bubbles.filter { !it.fromUser }.mapNotNullTo(HashSet()) { it.taskId }
+    val asked = bubbles.filter { it.fromUser }.mapNotNull { it.answeredBy ?: it.taskId }.distinct()
+    return (waiting + asked.filter { it !in answered }.takeLast(UNANSWERED_LIMIT)).toSet()
 }
