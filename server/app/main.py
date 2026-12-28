@@ -137,7 +137,13 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import add_briefing_once, renew_briefing
+from .briefing import (
+    WITHOUT_GOOGLE,
+    add_briefing_once,
+    asked_now,
+    offer_briefing_once,
+    renew_briefing,
+)
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -178,6 +184,7 @@ from .jobs import (
     JOB_RULE,
     JOB_TOOLS,
     JOBS_RULE,
+    LIST_JOBS,
     START_JOB,
     TITLE_MAX_CHARS,
     BackgroundJobs,
@@ -284,6 +291,7 @@ from .tools.registry import (
     ToolRegistry,
     build_default_registry,
     card_shown_at,
+    stop_wanted,
 )
 from .tools.rules import Rules, RulesFull, build_rule_tools, rule_block
 from .tools.schedules import (
@@ -1077,10 +1085,13 @@ async def _run_chat(
         answer_from = len(streamed)
         said_before.append("".join(streamed).rstrip())
 
+    def stopping() -> bool:
+        work = job or turn
+        return work is not None and work.stopping
+
     def leave_if_stopping() -> None:
         """멈추는 중이면 다음 일을 시작하지 않고 끝낸다. 쓴 글과 한 일은 멈추는 쪽이 남긴다."""
-        work = job or turn
-        if work is not None and work.stopping:
+        if stopping():
             raise asyncio.CancelledError
 
     async def on_start(tool: Tool, arguments: dict[str, Any]) -> None:
@@ -1160,6 +1171,7 @@ async def _run_chat(
     async def execute(approval_id: str, tool: Tool, timeout: float) -> ToolOutcome:
         async with busy:
             leave_if_stopping()
+            stop_wanted.set(stopping)
             return await _execute_approved(rt, approval_id, tool, timeout)
 
     async def has_news(tool: Tool) -> bool:
@@ -3246,11 +3258,13 @@ async def _finish_job(
                 title = "물어볼 것이 있어요" if asks else title
                 fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
             task = await rt.store.update_task(task_id, **fields)
+            # 모델이 답을 비웠으면 다 했다는 결과의 머리 대신 목록에 보이는 줄을 알린다.
+            told = failure or notice or job_summary(task, None).line or report
             notices = await _save_notices(
                 rt,
                 kind="task_updated" if failure else "chat_completed",
                 title=heading or title,
-                body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
+                body=f"{task.title}: {told}"[:NOTIFY_BODY_MAX_CHARS],
                 payload={"task_id": task_id, "conversation_id": task.conversation_id},
             )
             saved = task, message, notices
@@ -3627,10 +3641,13 @@ async def _finish_schedule_run(
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
     # 규칙은 사용자가 한 말로만 바꾼다.
-    tools = rt.tools.without(
+    hidden = {
         IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
-    )
-    prompt = due_now(schedule.prompt, manual=manual)
+    }
+    if schedule.prompt == WITHOUT_GOOGLE:
+        hidden.remove(LIST_JOBS)
+    tools = rt.tools.without(*hidden)
+    prompt = due_now(asked_now(schedule), manual=manual)
     try:
         if ended:
             if check and earlier:
@@ -3894,6 +3911,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await renew_briefing(runtime.store)
             if _can_brief(await runtime.connectors["google"].status()):
                 await add_briefing_once(runtime.store)
+            elif settings.scheduler_enabled:
+                await offer_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
             # 꺼지기 전에 못 한 정리와 합친 대화를 이어서 정리한다.

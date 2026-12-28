@@ -38,6 +38,9 @@ SCHEDULE = {"title": "날씨", "prompt": "오늘 날씨 알려 줘", "schedule_t
         "매일 아침 뉴스 요약해 줘",
         "매주 월요일 아침 9시에 이번 주 일정 정리해 줘",
         "매달 25일에 월세 내라고 알려 줘",
+        "취소표가 나올 때마다 알려 줘",
+        "가격이 내려갈 때 알려 줘",
+        "공지가 뜰 때마다 정리해서 보내 줘",
         "주말마다 날씨 알려줘",
         "30분마다 스트레칭하라고 알려줘",
         "저녁 8시에 약 먹으라고 해 줘",
@@ -102,6 +105,9 @@ def test_a_request_for_later_is_seen(said):
         "매주 식단 짜 줘",
         "매주 월요일 회의 시간 알려 줘",
         "비 오면 뭐 입어야 하는지 알려 줘",
+        "비 올 때 갈 만한 곳 알려 줘",
+        "라면 끓일 때 주의할 점 알려 줘",
+        "필요할 때마다 알려 줘",
         "미세먼지 나쁘면 뭐 해야 하는지 알려 줘",
         "비행기 결항되면 환불되는지 알려 줘",
         "칫솔은 몇 달마다 바꾸는지 알려 줘",
@@ -227,6 +233,16 @@ def test_an_alert_that_is_already_there_is_told_after_looking():
         "I will notify you as soon as it's back in stock.",
         "I'll keep an eye on it and ping you when the price changes.",
         "You'll get an update every morning.",
+        "You'll get an alert when the price drops.",
+        "가격이 내려갈 때 알려 드리겠습니다.",
+        "취소표가 나올 때마다 바로 알려 드리겠습니다.",
+        "변동이 생기는 즉시 알려 드리겠습니다.",
+        "수시로 확인해서 알려 드리겠습니다.",
+        "앞으로도 계속 확인하겠습니다.",
+        "가격은 계속 지켜보겠습니다.",
+        "더 내려가면 바로 말할게",
+        "변동 있으면 바로 알림",
+        "매일 아침 7시 알림 예정",
     ],
 )
 def test_a_promise_for_later_is_seen_in_any_style(answer):
@@ -261,14 +277,19 @@ def test_a_promise_for_later_is_seen_in_any_style(answer):
         "내려갔을 때 알려 달라고 하셨지만 이 일에서는 할 수 없습니다.",
         "매장에 전화하면 재고를 알려 줌",
         "항목별로 보면 아래와 같이 정리해 드립니다.",
+        "필요할 때마다 말씀하시면 확인하겠습니다.",
+        "출발할 때 확인하면 됩니다.",
+        "가격이 내려갈 때 사는 것을 권합니다.",
+        "계속 확인한 결과 30만 원이 가장 쌉니다.",
+        "매주 월요일 공지 예정",
     ],
 )
 def test_a_result_that_promises_nothing_is_left_alone(answer):
     assert not find_doubts(answer, True, KnownAddresses(), alert_left=True, is_last=True).promised
 
 
-def test_words_that_a_shop_may_have_said_are_a_promise_only_when_asked():
-    said = "재입고되면 알려 드립니다."
+@pytest.mark.parametrize("said", ["재입고되면 알려 드립니다.", "You'll get a confirmation email once the order ships."])
+def test_words_that_a_shop_may_have_said_are_a_promise_only_when_asked(said):
     assert promises_later(said, asked=True) and not promises_later(said, asked=False)
 
 
@@ -350,9 +371,9 @@ WATCH = "가격을 매일 확인해서 내려가면 알려 주세요"
 PRICE = "지금은 30만 원입니다."
 
 
-def watch(assistant, *replies, rule=""):  # noqa: F811
-    """가격을 지켜봐 달라고 맡긴 일이 replies 로 답한 뒤의 목록과, 그 일이 모델에 보낸 것."""
-    start = tool_reply("start_background_job", json.dumps({"title": "가격", "instructions": WATCH}))
+def watch(assistant, *replies, rule="", order=WATCH):  # noqa: F811
+    """맡긴 일(order)이 replies 로 답한 뒤의 목록과, 그 일이 모델에 보낸 것."""
+    start = tool_reply("start_background_job", json.dumps({"title": "가격", "instructions": order}))
     client, _, in_job = assistant([start, text_reply("맡겼어요")], [text_reply(x) for x in replies])
     if rule:
         make(client, rule)
@@ -382,6 +403,36 @@ def test_a_job_cannot_promise_to_tell_later(assistant, rule, lie, again):  # noq
 def test_a_job_that_takes_its_promise_back_is_not_marked(assistant):  # noqa: F811
     job, told, _ = watch(assistant, f"{PRICE} 내려가면 알려 드릴게요.", PRICE)
     assert told.endswith(f"\n\n{PRICE}") and NO_ALERT not in told and not job["undone"]
+
+
+@pytest.mark.parametrize(
+    ("order", "letter"),
+    [
+        ("재입고를 문의한 손님에게 보낼 답장 써 줘", "재입고되면 바로 알려 드리겠습니다."),
+        ("채용 지원자에게 보낼 접수 확인 메일을 쓴다", "서류 검토가 끝나면 1월 10일까지 개별 연락드리겠습니다."),
+        ("배송 지연 사과문을 세 가지 말투로 써 줘", "출고되면 송장 번호를 문자로 보내 드리겠습니다."),
+        ("재고를 확인하고 재입고 답장 초안을 작성한다", "> 재입고되면 바로 알려 드리겠습니다."),
+        ("휴무 안내문을 만든다", "다시 열면 문자로 알려 드리겠습니다."),
+    ],
+)
+def test_a_letter_for_someone_else_may_promise(assistant, order, letter):  # noqa: F811
+    """남에게 줄 글의 "알려 드리겠습니다" 는 그 글을 보낼 사용자의 말이다."""
+    job, told, in_job = watch(assistant, letter, order=order)
+    assert told.endswith(f"\n\n{letter}") and NO_ALERT not in told and not job["undone"] and len(in_job) == 1
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        "청소기 세 개를 비교해서 요약을 써 줘",
+        "받은 메일을 읽고 요약을 쓴다",
+        "공지를 확인해서 표로 만든다",
+        "손님에게 보낼 답장 써 줘. 그리고 가격을 매일 확인해서 알려 줘",
+    ],
+)
+def test_other_work_may_not_promise_even_if_it_writes(assistant, order):  # noqa: F811
+    job, _, _ = watch(assistant, f"{PRICE} 내려가면 알려 드리겠습니다.", REVIEW_OK, order=order)
+    assert (job["undone"], job["line"]) == (True, NO_ALERT)
 
 
 def test_a_job_that_put_it_on_the_calendar_may_say_so(assistant):  # noqa: F811

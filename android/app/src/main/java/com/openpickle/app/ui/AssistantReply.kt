@@ -118,13 +118,13 @@ internal fun columnWidths(words: List<Float>, lines: List<Float>, available: Flo
     return widths
 }
 
-/** 알림처럼 글만 보일 곳에 쓴다. */
-internal fun replyPlainText(text: String): String = parseReplyBlocks(text).mapNotNull { block ->
+/** 알림처럼 글만 보일 곳에 쓴다. [say] 는 조각 하나를 글로 적는다. */
+internal fun replyPlainText(text: String, say: (ReplySpan) -> String = ReplySpan::text): String = parseReplyBlocks(text).mapNotNull { block ->
     when (block) {
-        is ReplyBlock.Prose -> block.spans.joinToString("") { it.text }
-        is ReplyBlock.Quote -> block.spans.joinToString("") { it.text }
+        is ReplyBlock.Prose -> block.spans.joinToString("", transform = say)
+        is ReplyBlock.Quote -> block.spans.joinToString("", transform = say)
         is ReplyBlock.Table -> block.rows.joinToString("\n") { row ->
-            row.map { cell -> cell.joinToString("") { it.text } }.filter(String::isNotBlank).joinToString(" · ")
+            row.map { cell -> cell.joinToString("", transform = say) }.filter(String::isNotBlank).joinToString(" · ")
         }
         ReplyBlock.Rule -> null
     }
