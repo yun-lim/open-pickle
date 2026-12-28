@@ -491,6 +491,66 @@ def test_an_edited_day_that_would_mix_with_the_moved_series_is_not_guessed(conne
     assert "따로 고친 1회(2037년 1월 8일(목)) 때문에" in refused(connected, "calendar_update_event", **change)
 
 
+def test_a_deleted_day_does_not_block_the_series_after_its_time_moved(connected, google):
+    """지운 회차는 시리즈를 옮긴 뒤에도 옛 시각으로 남아 있을 수 있다."""
+    series = weekly(google)
+    run(connected, "calendar_delete_event", **one(series, "01-12"), scope="this", start="2037-01-12T10:00")
+    approve(connected, "calendar_update_event", **one(series, "01-19"), scope="all", start="2037-01-19T11:00")
+    later = {"event_id": f"{series}_20370202T020000Z", "title": "주간 회의", "start": "2037-02-02T11:00"}
+    assert "전체: 끝나는 날 없이" in card(connected, "calendar_delete_event", **later, scope="all").summary
+    approve(connected, "calendar_delete_event", **later, scope="following")
+    assert days(google) == ["01-05T11:00", "01-19T11:00", "01-26T11:00"]
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_deleted_day_that_would_hide_a_moved_day_is_not_guessed(connected, google, back):
+    series = weekly(google)
+    run(connected, "calendar_delete_event", **one(series, "01-26"), scope="this", start="2037-01-26T10:00")
+    chosen = one(series, "01-19")
+    if back:
+        # 11시로 옮겼다가 10시로 되돌리면 옛 시각의 지운 회차가 다시 겹치지만, 그날은 어차피 빼 둔 날이다.
+        approve(connected, "calendar_update_event", **chosen, scope="all", start="2037-01-19T11:00")
+        chosen["event_id"] = f"{series}_20370119T020000Z"
+        approve(connected, "calendar_update_event", **chosen, scope="all", start="2037-01-19T10:00")
+        assert days(google, "2037-02-03") == ["01-05T10:00", "01-12T10:00", "01-19T10:00", "02-02T10:00"]
+        return
+    reason = refused(connected, "calendar_update_event", **chosen, scope="all", start="2037-01-26T10:00")
+    assert "따로 지운 1회(2037년 1월 26일(월)) 때문에" in reason
+    approve(connected, "calendar_update_event", **chosen, scope="following", start="2037-01-26T10:00")
+    assert days(google, "2037-02-10") == ["01-05T10:00", "01-12T10:00", "01-26T10:00", "02-09T10:00"]
+
+
+@pytest.mark.parametrize("name", ["calendar_update_event", "calendar_delete_event"])
+def test_days_deleted_before_the_cut_do_not_come_back(connected, google, name):
+    """규칙을 바꾸면 Google 이 하나씩 지운 회차를 잊을 수 있다."""
+    series = weekly(google, skips=["EXDATE;TZID=Asia/Seoul:20370119T100000"])
+    run(connected, "calendar_delete_event", **one(series, "01-12"), scope="this", start="2037-01-12T10:00")
+    approve(connected, name, **one(series, "02-02"), scope="following", start="2037-02-02T10:00", **(
+        {"new_title": "팀 회의"} if name == "calendar_update_event" else {}
+    ))
+    old = google.events[ACCOUNT][series]
+    assert old["recurrence"][1:] == [
+        "EXDATE;TZID=Asia/Seoul:20370119T100000", "EXDATE;TZID=Asia/Seoul:20370112T100000",
+    ]
+    for event in list(google.events[ACCOUNT].values()):
+        if event["status"] == "cancelled":
+            del google.events[ACCOUNT][event["id"]]
+    assert days(google, "2037-02-01") == ["01-05T10:00", "01-26T10:00"]
+
+
+def test_what_is_left_before_the_cut_is_told(connected, google):
+    """'이제 화요일로' 를 다음 주부터 옮기면, 오늘 저녁 회의는 아직 하지 않았고 그대로 한다."""
+    now = datetime.now(SEOUL).replace(second=0, microsecond=0)
+    first = now - timedelta(days=7) + timedelta(hours=1)
+    series = google.add("주간 회의", first.isoformat(), (first + timedelta(hours=1)).isoformat(), recurrence=["RRULE:FREQ=WEEKLY"])
+    shown = google.occurrences(ACCOUNT, google.events[ACCOUNT][series], now, now + timedelta(days=20))
+    coming, chosen = (instant(e["start"]).astimezone(SEOUL) for e in shown[:2])
+    change = {"event_id": shown[1]["id"], "title": "주간 회의", "scope": "following"}
+    moved = approve(connected, "calendar_update_event", **change, start=f"{chosen + timedelta(days=1):%Y-%m-%dT%H:%M}")
+    assert f"{coming:%H:%M}는 아직 하지 않았으며 그대로 한다" in moved["before"]
+    assert f"{coming:%Y-%m-%d}" in moved["before"] and "지금은" in moved["before"]
+
+
 def test_days_google_counts_differently_are_not_touched(connected, google):
     series = weekly(google)
     handle = google.services["www.googleapis.com"]
@@ -507,6 +567,32 @@ def test_days_google_counts_differently_are_not_touched(connected, google):
     google.services["www.googleapis.com"] = one_more_day
     change = {**one(series, "01-19"), "scope": "following", "start": "2037-01-19T10:00"}
     assert "이 회차만 바꿀 수 있습니다" in refused(connected, "calendar_delete_event", **change)
+
+
+def test_a_day_moved_far_away_is_not_taken_for_a_deleted_one(connected, google):
+    """5월로 옮겨 둔 보강을 지운 회차로 보면, 그 회차를 빼 달라고 보내고 거기 적힌 메모도 묻지 않는다."""
+    series = weekly(google, "FREQ=WEEKLY;BYDAY=MO;COUNT=5")
+    moved, later = one(series, "01-12"), one(series, "01-26")
+    far = {"start": "2037-05-20T10:00", "description": "지수 평가 이야기"}
+    run(connected, "calendar_update_event", **moved, scope="this", **far)
+    google.requests.clear()
+    for change in (
+        {"scope": "following", "start": "2037-01-27T10:00"},
+        {"scope": "all", "attendees": ["jisu@example.com"], "share_description": True},
+    ):
+        reason = refused(connected, "calendar_update_event", **later, **change)
+        assert "있어야 할 1회(2037년 1월 12일(월))를 찾지 못해" in reason
+    gone = {**later, "start": "2037-01-26T10:00"}
+    assert "찾지 못해" in refused(connected, "calendar_delete_event", **gone, scope="following")
+    # 옮겨 둔 그 회차를 고르면 어디 있는지 안다.
+    shown = card(connected, "calendar_update_event", **moved, scope="all", new_title="수업").summary
+    assert "따로 고친 1회(2037년 1월 12일(월))는" in shown
+    # 모두 지울 때는 몰라도 된다.
+    shown = card(connected, "calendar_delete_event", **gone, scope="all").summary
+    assert "전체: 5회" in shown and "찾지 못한 1회(2037년 1월 12일(월))도 지움" in shown
+    assert google.sent("PATCH") == google.sent("POST") == []
+    approve(connected, "calendar_delete_event", **gone, scope="all")
+    assert days(google, "2037-06-01") == []
 
 
 # --- 카드를 띄우지 않는 것 ---
@@ -705,6 +791,20 @@ def test_moving_a_series_with_guests_says_who_gets_mail(connected, google):
     assert made["attendees"] == [{"email": ACCOUNT}, JISU]
 
 
+def test_guests_change_from_a_day_on(connected, google):
+    """앞의 회차에는 그대로 있고, 새 시리즈의 참석자는 모두 다시 답한다."""
+    come = {"responseStatus": "accepted"}
+    series = weekly(google, attendees=[{**JISU, **come}, {"email": "minsu@example.com", **come}])
+    change = {**one(series, "01-19"), "scope": "following", "remove_attendees": ["jisu@example.com"]}
+    change["attendees"] = ["hana@example.com"]
+    assert "지수 <jisu@example.com> (초대 취소)" in card(connected, "calendar_update_event", **change).summary
+    approve(connected, "calendar_update_event", **change)
+    (made,) = (json.loads(r.content) for r in google.sent("POST"))
+    assert made["attendees"] == [{"email": "minsu@example.com"}, {"email": "hana@example.com"}]
+    assert google.events[ACCOUNT][series]["attendees"][0]["email"] == JISU["email"]
+    assert days(google, "2037-02-01") == BEFORE
+
+
 def test_a_new_guest_does_not_carry_the_old_replies_along(connected, google):
     series = weekly(google, attendees=[{**JISU, "responseStatus": "accepted"}])
     change = {**one(series, "01-19"), "scope": "following", "attendees": ["hana@example.com"]}
@@ -729,6 +829,40 @@ def test_mail_sent_before_going_back_is_told(connected, google):
     with pytest.raises(ToolError, match="원래대로 두었습니다.* 새 초대 메일과 취소 메일이 나갔을 수 있으니"):
         approve(connected, "calendar_update_event", **one(series, "01-19"), **MOVE)
     assert google.mailed == [[JISU["email"]]] * 2 and days(google, "2037-02-01") == BEFORE
+
+
+def test_a_note_on_one_edited_day_is_asked_about_before_inviting_to_the_series(connected, google):
+    """전체에 초대하면 한 회차에만 적은 메모도 상대에게 보일 수 있다."""
+    series = weekly(google)
+    day = one(series, "01-12")
+    run(connected, "calendar_update_event", **day, scope="this", description="지수 평가 이야기")
+    change = {**one(series, "01-19"), "attendees": ["지수 <jisu@example.com>"]}
+    reason = refused(connected, "calendar_update_event", **change, scope="all")
+    assert "따로 고친 회차에 적힌 설명도 상대에게 보일 수 있습니다: 지수 평가 이야기" in reason
+    shown = card(connected, "calendar_update_event", **change, scope="all", share_description=True)
+    assert "따로 고친 회차의 설명도 보일 수 있음: 지수 평가 이야기" in shown.summary
+    # 이번부터면 앞의 회차에는 초대하지 않고, 초대하지 않으면 새로 보이는 것이 없다.
+    alone = {**one(series, "01-19"), "new_title": "팀 회의", "scope": "all"}
+    for quiet in ({**change, "scope": "following"}, alone):
+        assert "보일 수 있" not in card(connected, "calendar_update_event", **quiet).summary
+    run(connected, "calendar_update_event", **day, scope="this", description="")
+    assert "보일 수 있" not in card(connected, "calendar_update_event", **change, scope="all").summary
+
+
+def test_what_an_edited_day_shows_or_keeps_is_on_the_card(connected, google):
+    """전체를 바꿔도 따로 고친 회차는 그대로일 수 있다."""
+    series = weekly(google, attendees=[JISU])
+    edited = {"new_title": "지수 몰래 평가", "location": "3층"}
+    run(connected, "calendar_update_event", **one(series, "01-12"), scope="this", **edited)
+    change = {**one(series, "01-19"), "scope": "all"}
+    lines = card(connected, "calendar_update_event", **change, attendees=["hana@example.com"]).summary.splitlines()
+    assert "따로 고친 회차의 제목도 보일 수 있음: 지수 몰래 평가" in lines
+    assert "따로 고친 회차의 장소도 보일 수 있음: 3층" in lines
+    removing = {**change, "remove_attendees": ["jisu@example.com"]}
+    lines = card(connected, "calendar_update_event", **removing).summary.splitlines()
+    assert "따로 고친 1회(2037년 1월 12일(월))에는 초대가 남을 수 있음: 지수 <jisu@example.com>" in lines
+    assert not any("도 보일 수 있음" in line for line in lines)
+    assert "초대가 남을" not in card(connected, "calendar_update_event", **change, new_title="팀 회의").summary
 
 
 def test_guests_are_not_mailed_when_the_user_says_so(connected, google):
