@@ -4,6 +4,7 @@ from sheets import connection, memory, vault, schedules
 from hands import handover, covered
 from waits import waits, answers
 from stopping import stopping, jobs
+from papers import papers
 from race import race
 from closing import closing
 
@@ -154,7 +155,7 @@ def fixes():
     say("while-cut"); time.sleep(2); shot("66-sent-while-cut"); free("ws"); ok = find("^실시간 연결됨$", 60) is not None; time.sleep(3); got = set()
     for _ in range(30):
         found = nodes(); got |= set(rows(found))
-        if any(re.match(r"(받은 글: next-one|지난 글)", x) for x in seen(found)): break
+        if any(re.match(r"(받은 글: next-one|지난 글 \d)", x) for x in seen(found)): break
         swipe(.3, .7)
     miss = sorted(set(range(201, 271)) - got); shot("67-gap-filled"); log("5. 끊긴 사이 50개 넘게 쌓여도 못 본 글을 건너뛰지 않는다", ok and not miss, dict(missing=miss))
     # 앱이 답을 받아 둔 뒤 못 본 글이 쌓였을 때 그 답의 알림을 누른다
@@ -255,7 +256,7 @@ def looks():
     bottom(); sh("cmd", "uimode", "night", "yes"); time.sleep(4); shot("50-dark"); api("POST", "/chat/messages", dict(text="!demo-approval 어두운 화면 확인")); find(CARD); time.sleep(1); shot("51-dark-approval"); tap("^거절$"); time.sleep(1)
     restart(); 
     for _ in range(60):
-        if find(r"^\d+월 \d+일 .요일$", 2): break
+        if find(r"^\d+월 \d+일 .요일$", 2) is not None: break
         swipe(.25, .75, 150, .6)
     shot("52-dark-day"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "1.6"); time.sleep(4); restart(); shot("53-large"); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(3)
     log("화면 모양을 찍었다", True)

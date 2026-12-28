@@ -29,6 +29,9 @@ def by_itself(title, prompt):
 def past(n=60):
     api("POST", "/_reset"); now = D.datetime.now(D.timezone.utc)
     api("POST", "/_seed", dict(items=[dict(role="user" if i % 2 else "assistant", text=f"지난 글 {i}", at=(now - D.timedelta(minutes=5 * (n + 10 - i))).isoformat()) for i in range(1, n + 1)]))
+def show_card():
+    """카드가 화면 밖에 있으면 맨 아래로 내린다. 바로 보였는지를 준다. 뒤의 확인이 앞의 잘못에 막히지 않게 한다."""
+    there = find(CARD, 12) is not None; there or bottom(); return there
 def boot(n=60): past(n); fresh(); launch(); find(f"^지난 글 {n}$"); time.sleep(8)
 
 
@@ -44,14 +47,14 @@ def waits():
     log("기다리는 시간: 예약 실행의 카드는 12시간이고 시간과 분으로 보인다", ok and len(a) == 1 and seconds(a[0]) == 43200 and len(left()) == 1 and re.fullmatch(r"11시간 5\d분 남음", left()[0]) and ends() == [clock(a[0])], ([seconds(x) for x in a], left(), ends(), a and clock(a[0]), s[-9:]))
     log("기다리는 시간: 카드가 남아 있어도 예약의 답은 이미 왔다", any(t.startswith("오늘 정리할 것은 하나입니다.") for t in server_texts(5)) and len(pending()) == 1, server_texts(5))
     api("POST", "/chat/messages", dict(text="카드를 두고 한 말")); time.sleep(5); s = seen(); log("기다리는 시간: 카드를 두고 말해도 답이 오고 카드가 남는다", "받은 글: 카드를 두고 한 말" in server_texts(5) and has(s, "승인 필요") and len(pending()) == 1, s[-9:])
-    sh("cmd", "uimode", "night", "yes"); time.sleep(3); shot("w03-dark"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "2.0"); time.sleep(4); find(CARD, 15)
+    sh("cmd", "uimode", "night", "yes"); time.sleep(3); shot("w03-dark"); log("기다리는 시간: 어두운 화면으로 바꿔도 카드가 그대로 보인다", show_card(), seen()[:8]); shot("w03-dark-card"); sh("cmd", "uimode", "night", "no"); time.sleep(3); show_card(); sh("settings", "put", "system", "font_scale", "2.0"); time.sleep(4); show_card()
     for _ in range(3):
         if ends(): break
         swipe(.6, .4)
     found = nodes(); shot("w04-large"); l, e = (next((box(n) for n in found if re.fullmatch(p, n.get("text") or "")), None) for p in (r".+ 남음", r"(내일 )?\d\d:\d\d 만료"))
     log("기다리는 시간: 글자가 두 배여도 두 시각이 잘리지 않고 저마다 한 줄이다", l and e and max(l[2], e[2]) <= W and min(l[0], e[0]) >= 0 and (e[3] - e[1]) < 1.6 * (l[3] - l[1]), dict(left=l, ends=e)); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(3)
     # 앱을 나갔다가 늦게 승인한다. 카드에 적힌 일만 하고 결과가 온다
-    home(); time.sleep(20); launch(); find(CARD, 20); time.sleep(2); tap("^승인$"); time.sleep(5); s = seen(); shot("w05-approved-late"); log("기다리는 시간: 늦게 승인하면 그 일을 하고 결과를 대화에 남긴다", memories() == [] and has(s, "승인하신 일을 했습니다: 기억 삭제") and not has(s, "승인 필요"), (memories(), s[-6:]))
+    show_card(); home(); time.sleep(20); launch(); log("기다리는 시간: 나갔다 돌아와도 카드가 그대로 보인다", show_card(), seen()[:8]); time.sleep(2); tap("^승인$"); time.sleep(5); s = seen(); shot("w05-approved-late"); log("기다리는 시간: 늦게 승인하면 그 일을 하고 결과를 대화에 남긴다", memories() == [] and has(s, "승인하신 일을 했습니다: 기억 삭제") and not has(s, "승인 필요"), (memories(), s[-6:]))
     # 카드 둘: 채팅 1시간, 예약 12시간
     order = remember(); by_itself("기억 정리 둘", order); wait_pending(1, 60); api("POST", "/chat/messages", dict(text="!demo-approval 합성 메일 보내기")); two = wait_pending(2); time.sleep(4); every, line = set(), set()
     for a, b in ((.4, .4), (.45, .7), (.45, .7), (.7, .3), (.7, .3), (.7, .3)):
@@ -80,7 +83,9 @@ def tap_now(title, name):
     time.sleep(1.5); sh("cmd", "statusbar", "collapse"); time.sleep(1)
 def on_answer(title):
     """긴 답의 첫 줄이 화면에 있는지. 카드나 맨 아래로 갔으면 첫 줄은 위로 가려진다."""
-    head = f"{title} 결과가 나왔습니다."; ok = find("^" + re.escape(head) + "$", 20) is not None; time.sleep(3); found = nodes(); n = next((n for n in found if n.get("text") == head), None); return ok and n is not None, dict(head=n is not None and box(n), card=any(re.search(CARD, x) for x in seen(found)), seen=seen(found)[:8])
+    head = f"{title} 결과가 나왔습니다."; ok = find("^" + re.escape(head), 20) is not None; time.sleep(3); found = nodes(); n = next((n for n in found if (n.get("text") or "").startswith(head)), None)
+    # 긴 답은 글 하나로 읽힌다. 위 끝이 제목 줄 바로 아래보다 위에 걸려 있으면 첫 줄이 가려진 것이다.
+    bar = next((box(n)[3] for n in found if label(n) == "지난 글 찾기"), 0); return ok and n is not None and bar <= box(n)[1] < H * .5, dict(bar=bar, head=n is not None and box(n), card=any(re.search(CARD, x) for x in seen(found)), seen=seen(found)[:8])
 def answers():
     """승인 카드가 기다리는 동안 온 긴 답. 답 알림을 누르면 카드가 아니라 답으로 간다."""
     demo = lambda k: api("POST", "/chat/messages", dict(text=f"!demo-approval 승인 {k}"))

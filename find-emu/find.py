@@ -74,8 +74,9 @@ class Phone(smoke.Device):
             self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2); self.shot(f"40-{name}-date")
             self.ok(self.box("취소", True) and self.box("확인", True) and not self.box("OK", True), f"{name}: the date window is in Korean")
             if name == "light":
-                self.press("이전 달"); time.sleep(2)
-                day = next((n for n in self.nodes() if re.search(r"(^|\D)0?6일", n.get("content-desc") or "")), None)
+                self.press("지난달"); time.sleep(2)
+                # 날짜의 설명은 안드로이드의 달력이 붙인다("06 11월 2026"). 순서는 바꿀 수 없어 말만 본다.
+                day = next((n for n in self.nodes() if re.fullmatch(r"0?6 \d+월 \d{4}|(\d{4}년 )?\d+월 0?6일.*", n.get("content-desc") or "")), None)
                 self.ok(day is not None, "a day has a Korean name", said=day is not None and day.get("content-desc"))
                 self.at(tuple(map(int, re.findall(r"\d+", day.get("bounds"))))); time.sleep(1); self.shot("41-picked"); self.press("확인"); time.sleep(4); self.shot("42-day")
                 label = next((n.get("text") for n in self.nodes() if re.fullmatch(r"\d+월 \d+일 .요일", n.get("text") or "")), None)

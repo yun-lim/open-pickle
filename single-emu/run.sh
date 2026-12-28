@@ -24,6 +24,7 @@ case "$GROUP" in
   cards) PARTS="carded" ;;
   waits|answers) PARTS="$GROUP" ;;
   stopping) PARTS="stopping jobs" ;;
+  papers) PARTS="papers" ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

@@ -41,6 +41,12 @@ class H(BaseHTTPRequestHandler):
             if step < 8: time.sleep(6); return call("memory_search", {"question": f"{job_of[1]} {step + 1}번째 후보", "query": f"후보{step + 1}"})
             return done(f"조사 결과입니다: {job_of[1]}")
         if asked.startswith("think"): time.sleep(25); return done("생각 끝에 한 답입니다.")
+        # 워드나 파워포인트를 만든다: make|이름.docx
+        made = re.match(r"make\|(.+\.(?:docx|pptx))$", asked)
+        if made:
+            if any(m["role"] == "tool" for m in turn): return done("안건 셋을 담았습니다.")
+            deck = made[1].endswith("pptx"); rows = "\n".join(f"| {i}번 안건 | {i * 1200}원 |" for i in range(1, 4))
+            return call("create_file", {"name": made[1], "content": "# 봄 나들이 준비\n\n" + ("## 안건\n\n" if deck else "") + f"| 안건 | 비용 |\n|---|---|\n{rows}\n\n" + ("## 다음\n\n- 버스 예약\n- 도시락 고르기\n\n메모: 비 소식을 먼저 말한다" if deck else "1. 버스 예약\n2. 도시락 고르기")})
         # 기억 하나를 지우려고 승인 카드를 띄운다.
         forget = re.search(r"forget\|(\S+?)\|([^|]+)", asked)
         if forget:
