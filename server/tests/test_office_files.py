@@ -551,6 +551,20 @@ def test_the_server_takes_only_so_much_from_the_worker(monkeypatch, tmp_path):
     assert "너무 많아" in refusal("a.docx", word(p("본문")))
 
 
+def test_a_worker_stopped_while_it_still_sends_does_not_hold_the_server(monkeypatch, tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text("import sys\nwhile True: sys.stdout.write('x' * 65536)")
+
+    async def give_up(process, data):
+        await asyncio.sleep(0.5)  # 받는 쪽이 꽉 차 더 받지 않을 때까지
+        raise FileRejected("너무 많아")
+
+    monkeypatch.setattr(files, "WORKER", worker)
+    monkeypatch.setattr(files, "_talk", give_up)
+    with pytest.raises(FileRejected):
+        asyncio.run(asyncio.wait_for(files._run_worker("office", b""), 10))
+
+
 def test_a_hangul_file_that_did_not_arrive_whole_is_refused():
     long = b"".join(hwp_paragraph(f"{n}번째 문단 {n * 7919 % 10007}") for n in range(3_000))
     whole = hwp(long)
