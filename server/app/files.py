@@ -197,6 +197,9 @@ async def _run_worker(kind: str, data: bytes) -> dict[str, Any]:
     finally:
         if process.returncode is None:
             process.kill()
+            # 받다 만 출력이 남아 있으면 파이프가 닫히지 않아 wait 가 끝나지 않는다.
+            while process.stdout and await process.stdout.read(65_536):
+                pass
             await process.wait()
     if process.returncode != 0:
         # 오류 글에는 파일 내용이 섞일 수 있어 마지막 줄의 예외 이름만 남긴다.
