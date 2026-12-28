@@ -124,7 +124,7 @@ class NoticeOverSheetTest {
 
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 설정과 목록 창이 닫힌다`() {
-        for (extra in extras) for (row in listOf(null, "스케줄", "맡긴 일", "기억", "규칙", "Google 연결", "볼트", "대화", "서버 연결")) {
+        for (extra in extras) for (row in listOf(null, "스케줄", "맡긴 일", "기억", "Google 연결", "볼트", "대화", "서버 연결")) {
             openSettings()
             row?.let { press(it) }
             assertEquals("$row", 1, sheets().size)
@@ -225,6 +225,104 @@ class NoticeOverSheetTest {
         assertTrue(NotificationService.chatVisible)
         assertEquals(emptyList<String>(), posted())
         server.close()
+    }
+
+    @Test
+    fun `폰을 돌리는 사이 끝났으면 지난 글이 늦어도 채팅이 보이는 것으로 본다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        val server = ChatServer()
+        server.handOver()
+        connect(server)
+        waitFor("직접 하기")
+        press("직접 하기")
+        PhoneNotifications(app).show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "a1"))
+        val saved = Bundle()
+        activity.pause().stop().saveInstanceState(saved).destroy()
+        server.endHandover("h1")
+        server.holdRecent()
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+        waitFor("시간이 지났거나 이미 끝난 확인입니다.")
+        frames(30)
+        assertTrue(NotificationService.chatVisible)
+        assertEquals(emptyList<String>(), posted())
+        server.releaseRecent()
+        server.close()
+    }
+
+    @Test
+    fun `앱이 꺼져 있을 때 직접 확인 알림으로 열어도 보지 못한 승인 알림은 남는다`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun posted() = app.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+        val server = ChatServer()
+        server.handOver()
+        activity.pause().stop().destroy()
+        ConnectionSettingsStore(app).save(ConnectionSettings(server.url, "fixture-only"))
+        PhoneNotifications(app).show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "a1"))
+        val tap = Intent(app, MainActivity::class.java).putExtra(PhoneNotifications.EXTRA_HANDOVER_ID, "h1")
+        activity = Robolectric.buildActivity(MainActivity::class.java, tap).setup()
+        waitFor("대화로 돌아가기")
+        frames(30)
+        assertEquals(listOf("a1"), posted())
+        server.close()
+    }
+
+    @Test
+    fun `직접 로그인을 고르고 화면이 오기 전에 폰을 돌려도 넘겨받은 화면이 저절로 열린다`() {
+        for (answered in listOf(true, false)) {
+            val server = ChatServer()
+            connect(server)
+            waitFor("실시간 연결됨")
+            server.askLogin()
+            waitFor("로그인 적기")
+            press("로그인 적기")
+            if (!answered) server.holdLogin()
+            press("저장하지 않고 직접 로그인")
+            while (server.log.none { it.endsWith("/vault/logins/l1/finish") }) frames(5)
+            if (answered) server.endLogin("l1").also { waitFor("직접 로그인할 화면을 준비하고 있습니다.") }
+            val saved = Bundle()
+            activity.pause().stop().saveInstanceState(saved).destroy()
+            activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+            waitFor("실시간 연결됨")
+            if (!answered) server.endLogin("l1")
+            server.handOver(task = "t1")
+            waitFor("대화로 돌아가기")
+            server.releaseLogin()
+            server.close()
+        }
+    }
+
+    @Test
+    fun `폰을 돌린 뒤 직접 로그인이나 그만두기를 알리지 못하면 새 화면에 알리고, 다시 누를 수 있다`() {
+        val untold = "알리지 못했습니다. 다시 눌러 주세요."
+        for (choice in listOf("저장하지 않고 직접 로그인", "그만두기")) {
+            val direct = choice != "그만두기"
+            val server = ChatServer()
+            connect(server)
+            waitFor("실시간 연결됨")
+            server.askLogin()
+            waitFor("로그인 적기")
+            if (direct) press("로그인 적기")
+            server.holdLogin()
+            press(choice)
+            while (server.log.none { it.endsWith("/vault/logins/l1/finish") }) frames(5)
+            val saved = Bundle()
+            activity.pause().stop().saveInstanceState(saved).destroy()
+            activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+            waitFor(choice)
+            assertTrue(nodes().none { untold in it.words() })
+            server.releaseLogin(ok = false)
+            waitFor(untold)
+            val shown = if (direct) roots().drop(1) else roots()
+            assertTrue(shown.flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }.any { untold in it.words() })
+            press(choice)
+            while (server.log.count { it.endsWith("/vault/logins/l1/finish") } < 2) frames(5)
+            waitFor("직접 로그인할 화면을 준비하고 있습니다.")
+            assertTrue(nodes().none { untold in it.words() })
+            server.close()
+        }
     }
 
     @Test

@@ -5,8 +5,6 @@ import com.openpickle.app.data.ConnectorState
 import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
-import com.openpickle.app.data.RuleItem
-import com.openpickle.app.data.RuleListState
 import com.openpickle.app.data.ScheduleListState
 import com.openpickle.app.data.RuntimeApiClient.JobDto
 import com.openpickle.app.data.VaultListState
@@ -15,6 +13,10 @@ import org.junit.Test
 
 /** 설정의 줄마다 보이는 지금 상태. */
 class SettingsStatusTest {
+    private companion object {
+        const val DRIVE = "https://www.googleapis.com/auth/drive.readonly"
+    }
+
     private fun google(configured: Boolean = true, connected: Boolean = true, missing: List<String> = emptyList()) =
         ConnectorState.Available(ConnectorInfo("google", configured, connected, missingScopes = missing)).statusText()
 
@@ -39,15 +41,6 @@ class SettingsStatusTest {
     }
 
     @Test
-    fun `규칙은 켜 둔 것만 센다`() {
-        fun rules(vararg on: Boolean) = RuleListState.Available(on.mapIndexed { index, it -> RuleItem("r$index", "규칙", enabled = it) }).statusText()
-        assertEquals("1개", rules(true, false))
-        assertEquals("모두 꺼짐", rules(false))
-        assertEquals("없음", rules())
-        assertEquals(null, RuleListState.Unsupported.statusText())
-    }
-
-    @Test
     fun `읽지 못한 것은 없다고 적지 않는다`() {
         assertEquals(null, MemoryListState.Unavailable.statusText())
         assertEquals(null, ScheduleListState.SignInRequired.statusText())
@@ -59,6 +52,8 @@ class SettingsStatusTest {
     fun `Google 은 연결됐어도 빠진 권한이 있으면 알린다`() {
         assertEquals("연결됨", google())
         assertEquals("권한 부족", google(missing = listOf("calendar")))
+        assertEquals("드라이브 빠짐", google(missing = listOf(DRIVE)))
+        assertEquals("권한 부족", google(missing = listOf("calendar", DRIVE)))
         assertEquals("연결 안 됨", google(connected = false))
         assertEquals("쓸 수 없음", google(configured = false, connected = false))
     }

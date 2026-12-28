@@ -2339,6 +2339,7 @@ internal class ChatServer {
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var login: CountDownLatch? = null
+    @Volatile private var loginFails = false
     private val closed = CountDownLatch(1)
     @Volatile private var silent = false
     @Volatile private var gone = false
@@ -2387,7 +2388,11 @@ internal class ChatServer {
     fun holdApprovals() { cards = CountDownLatch(1) }
     fun releaseApprovals() { cards?.countDown() }
     fun holdLogin() { login = CountDownLatch(1) }
-    fun releaseLogin() { login?.countDown() }
+    /** [ok] 가 아니면 붙들던 요청에 오류로 답한다. */
+    fun releaseLogin(ok: Boolean = true) {
+        loginFails = !ok
+        login?.countDown()
+    }
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
@@ -2661,7 +2666,7 @@ internal class ChatServer {
             }
             path.startsWith("/vault/logins/") -> {
                 login?.await(30, TimeUnit.SECONDS)
-                loginJson(path.split('/')[3], "direct")
+                loginJson(path.split('/')[3], "direct").takeIf { !loginFails }.also { loginFails = false }
             }
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)

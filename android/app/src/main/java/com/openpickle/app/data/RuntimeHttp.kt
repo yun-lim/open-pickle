@@ -38,8 +38,8 @@ internal fun OkHttpClient.Builder.freshConnections() = connectionPool(Connection
  * 설정 화면들이 함께 쓰는 서버 호출. HTTPS 로만 보내고, 다시 보내거나 다른 주소로 따라가지 않는다.
  * 사용자의 값이 없는 요청만 [plain] 으로 HTTPS 가 아닌 서버에도 보낸다.
  */
-internal class RuntimeHttp(private val settings: ConnectionSettings, client: OkHttpClient, callSeconds: Long = 20) {
-    private val http = client.newBuilder().callTimeout(callSeconds, TimeUnit.SECONDS)
+internal class RuntimeHttp(private val settings: ConnectionSettings, client: OkHttpClient) {
+    private val http = client.newBuilder().callTimeout(20, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .freshConnections().build()
 

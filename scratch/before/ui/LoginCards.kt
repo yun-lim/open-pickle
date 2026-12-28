@@ -1,0 +1,421 @@
+package com.openpickle.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.openpickle.app.R
+import com.openpickle.app.data.LoginClient
+import com.openpickle.app.data.LoginEventData
+import com.openpickle.app.data.LoginReply
+import com.openpickle.app.data.LoginRequest
+import com.openpickle.app.data.RuntimeJson
+import com.openpickle.app.ui.theme.LocalOpenPickleColors
+import java.io.IOException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+
+private const val ENDED = "시간이 지났거나 이미 끝난 로그인 카드입니다."
+private const val NOT_OPENED = "로그인 카드를 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."
+
+/** 로그인을 기다리는 카드들과 지금 연 카드. 끝난 것은 [onStatus] 로 한 번만 알린다. */
+@Stable
+internal class LoginCards(
+    val client: LoginClient,
+    private val openedId: MutableState<String?>,
+    private val onStatus: (String) -> Unit,
+    /** 직접 로그인하겠다고 했다. 그 태스크가 곧 화면을 넘긴다. 알리지 못했으면 null 로 다시 부른다. */
+    private val onDirect: (taskId: String?, direct: Boolean) -> Unit = { _, _ -> },
+) {
+    var waiting by mutableStateOf(emptyList<LoginRequest>())
+        private set
+
+    val opened: LoginRequest? get() = waiting.firstOrNull { it.id == openedId.value }
+
+    /** 연 카드가 아직 목록에 없다. 화면을 새로 만든 뒤 목록을 받기 전에 그렇다. */
+    val opening: Boolean get() = openedId.value != null && opened == null
+
+    /** 연 카드를 닫은 뒤에 열 것. */
+    private var next: String? = null
+
+    /**
+     * 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다.
+     * [writing] 이면 다른 카드에 쓰던 글을 잃지 않게, 그것을 닫은 뒤에 연다.
+     */
+    fun open(id: String, writing: Boolean = false) {
+        if (writing && opened != null && opened?.id != id) next = id else openedId.value = id
+    }
+
+    fun close() {
+        openedId.value = next
+        next = null
+    }
+
+    /** 앱을 다시 열거나 다시 연결했을 때 놓친 것을 맞춘다. 확인하지 못하면 알던 것을 그대로 둔다. */
+    suspend fun sync() {
+        do {
+            val known = waiting
+            val listed = try {
+                client.waiting()
+            } catch (_: IOException) {
+                if (openedId.value != null && opened == null) {
+                    close()
+                    onStatus(NOT_OPENED)
+                }
+                return
+            }
+            // 읽는 사이 이벤트로 바뀌었으면 늦은 목록으로 덮지 않고 다시 읽는다.
+            val current = waiting === known
+            if (current) {
+                waiting = listed
+                if (listed.none { it.id == next }) next = null
+                if (openedId.value != null && opened == null) {
+                    close()
+                    onStatus(ENDED)
+                }
+            }
+        } while (!current)
+    }
+
+    /** `vault.login.*` 이벤트의 data. */
+    fun onEvent(data: JsonObject?) {
+        val event = data?.let { runCatching { RuntimeJson.decodeFromJsonElement<LoginEventData>(it) }.getOrNull() }
+        if (event != null) update(event.login)
+    }
+
+    fun update(login: LoginRequest) {
+        if (login.waiting) {
+            waiting = waiting.filter { it.id != login.id } + login
+            return
+        }
+        remove(
+            login.id,
+            when (login.status) {
+                "saved" -> if (login.logIn) "볼트에 저장했습니다. 비서가 로그인합니다." else "볼트에 저장했습니다. 비서가 이어서 합니다."
+                "direct" -> "직접 로그인할 화면을 준비하고 있습니다."
+                "canceled" -> "로그인하지 않기로 했습니다."
+                "expired" -> "로그인을 적을 시간이 지났습니다."
+                else -> ENDED
+            },
+        )
+    }
+
+    /** 스스로 다시 보내지 않는다. 끝나지 않았으면 그 까닭을 돌려준다. */
+    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean, site: String? = null): String? = settle(
+        login,
+        client.save(login.id, username, password, logIn, site),
+        untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
+    )
+
+    /** 답이 오기 전에 이벤트로 시트가 닫히거나 폰을 돌려도 끝까지 알린다. 그때도 화면이 열리게 [onDirect] 는 보내기 전에 부른다. */
+    suspend fun finish(login: LoginRequest, direct: Boolean): String? = withContext(NonCancellable) {
+        if (direct) onDirect(login.taskId, true)
+        settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
+            .also { if (it != null && direct) onDirect(login.taskId, false) }
+    }
+
+    private fun settle(login: LoginRequest, reply: LoginReply, untold: String): String? {
+        when (reply) {
+            is LoginReply.Ok -> update(reply.login)
+            LoginReply.Ended -> remove(login.id, ENDED)
+            LoginReply.SignInRequired -> return "서버 연결 인증을 확인하세요."
+            LoginReply.InsecureConnection -> return "HTTPS 서버 연결이 필요합니다."
+            is LoginReply.Rejected -> return reply.message ?: "저장하지 못했습니다. 적은 값을 확인하세요."
+            LoginReply.Unconfirmed -> return untold
+        }
+        return null
+    }
+
+    private fun remove(id: String, text: String) {
+        // 이벤트와 답이 함께 오면 한 번만 알린다.
+        if (waiting.none { it.id == id } && openedId.value != id) return
+        waiting = waiting.filter { it.id != id }
+        if (next == id) next = null
+        if (openedId.value == id) close()
+        onStatus(text)
+    }
+}
+
+@Composable
+internal fun rememberLoginCards(
+    client: LoginClient,
+    onStatus: (String) -> Unit,
+    onDirect: (taskId: String?, direct: Boolean) -> Unit,
+): LoginCards {
+    val opened = rememberSaveable { mutableStateOf<String?>(null) }
+    return remember(client) { LoginCards(client, opened, onStatus, onDirect) }
+}
+
+/** 입력창 위에 놓는 카드. 여럿이면 먼저 온 것부터 하나씩 보인다. */
+@Composable
+internal fun LoginCardRow(logins: LoginCards, onProblem: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var canceling by remember { mutableStateOf<String?>(null) }
+    val login = logins.waiting.firstOrNull() ?: return
+    LoginCard(
+        login = login,
+        remaining = remainingTime(login.expiresAt),
+        others = logins.waiting.size - 1,
+        canceling = canceling == login.id,
+        onOpen = { logins.open(login.id) },
+        onCancel = {
+            canceling = login.id
+            scope.launch {
+                logins.finish(login, direct = false)?.let(onProblem)
+                canceling = null
+            }
+        },
+    )
+}
+
+@Composable
+internal fun LoginCard(
+    login: LoginRequest,
+    remaining: String?,
+    others: Int = 0,
+    canceling: Boolean = false,
+    onOpen: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val extras = LocalOpenPickleColors.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            .fillMaxWidth()
+            .background(extras.card, MaterialTheme.shapes.large)
+            .border(1.dp, extras.hairline, MaterialTheme.shapes.large)
+            .padding(start = 16.dp, top = 13.dp, end = 16.dp, bottom = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(13.dp), tint = quiet)
+            Text(
+                when {
+                    login.itemLabel != null -> "저장한 로그인 고치기"
+                    login.site == null -> "로그인 저장"
+                    else -> "로그인 필요"
+                },
+                Modifier.weight(1f).padding(horizontal = 5.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = quiet,
+            )
+            RemainingTime(remaining)
+        }
+        SiteLines(login, Modifier.padding(top = 4.dp))
+        NoGoogleLogin(login)
+        if (others > 0) {
+            Text(
+                "이 밖에 ${others}건이 더 기다리고 있습니다.",
+                Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = extras.inkTertiary,
+            )
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton(if (canceling) "알리는 중…" else "그만두기", onCancel, Modifier.weight(1f), !canceling)
+            PrimaryButton("로그인 적기", onOpen, Modifier.weight(1f), !canceling && remaining != null)
+        }
+    }
+}
+
+/** 사이트와 지금 열린 주소. rn 과 m, l 과 1 이 달라 보이도록 글자마다 폭이 같은 글꼴로 적는다. */
+@Composable
+private fun SiteLines(login: LoginRequest, modifier: Modifier = Modifier) = Column(modifier) {
+    if (login.site == null) {
+        Text("어느 사이트의 로그인인지도 적어 주세요", style = MaterialTheme.typography.titleMedium)
+        return@Column
+    }
+    val mono = FontFamily.Monospace
+    Text(login.site, style = MaterialTheme.typography.titleMedium.copy(fontFamily = mono))
+    if (login.host != login.site) {
+        Text(
+            "지금 열린 주소 ${login.host}",
+            Modifier.padding(top = 2.dp),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    login.caution?.let { Notice(it, MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp)) }
+}
+
+/** Google 은 서버의 브라우저에서 로그인을 막는다. 다른 사이트에 Google 계정으로 들어가던 사용자가 헛걸음하지 않게 한다. 글은 서버가 적는다. */
+@Composable
+private fun NoGoogleLogin(login: LoginRequest) {
+    if (login.note.isEmpty()) return
+    Text(
+        login.note,
+        Modifier.padding(top = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** 연 로그인 카드. 연 것이 없으면 아무것도 그리지 않는다. */
+@Composable
+internal fun LoginSheet(logins: LoginCards) {
+    val login = logins.opened ?: return
+    key(login.id) { LoginInput(login, logins) }
+}
+
+@Composable
+private fun LoginInput(login: LoginRequest, logins: LoginCards) {
+    val scope = rememberCoroutineScope()
+    // 저장된 화면 상태에 비밀이 남지 않게 rememberSaveable 을 쓰지 않는다.
+    var site by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val fixing = login.itemLabel != null
+    val remaining = remainingTime(login.expiresAt)
+    val open = sending == null && remaining != null && logins.client.secure
+    val filled = password.isNotEmpty() && (fixing || username.isNotBlank()) && (login.site != null || site.isNotBlank())
+
+    fun send(what: String, request: suspend () -> String?) {
+        if (sending != null) return
+        sending = what
+        problem = null
+        scope.launch {
+            try {
+                problem = request()
+            } finally {
+                sending = null
+            }
+        }
+    }
+
+    fun save(logIn: Boolean) = send(if (logIn) LOG_IN else SAVE_ONLY) {
+        logins.save(login, username.trim(), password, logIn, site.trim().takeIf { login.site == null })
+    }
+
+    OpenPickleSheet(
+        onDismiss = logins::close,
+        dismissible = sending == null,
+        unsaved = site.isNotEmpty() || username.isNotEmpty() || password.isNotEmpty(),
+        securePolicy = SecureFlagPolicy.SecureOn,
+        actions = { close ->
+            val logIn = login.action != null
+            SecondaryButton("닫기", close, Modifier.weight(1f), sending == null)
+            PrimaryButton(
+                label(if (logIn) LOG_IN else SAVE_ONLY, sending), { save(logIn) }, Modifier.weight(1.45f), open && filled,
+            )
+        },
+    ) {
+        // 시트는 창이 따로라 입력 칸이 있는 곳에서 복사와 붙여넣기를 막는다.
+        CompositionLocalProvider(LocalTextToolbar provides noVaultTextToolbar) {
+            Column {
+                SecureCaption()
+                SheetTitle(if (fixing) "저장한 로그인 고치기" else "로그인 저장", Modifier.padding(top = 4.dp))
+                SiteLines(login, Modifier.padding(top = 8.dp))
+                Text(
+                    "이 사이트에서만 쓸 수 있게 서버의 볼트에 암호화해 저장합니다. 비서는 값을 보지 못합니다.",
+                    Modifier.padding(top = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                NoGoogleLogin(login)
+                when {
+                    !logins.client.secure -> Notice(
+                        "서버를 HTTPS로 설정해야 저장할 수 있습니다.", MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp),
+                    )
+                    remaining == null -> Notice(ENDED, MaterialTheme.colorScheme.error, Modifier.padding(top = 8.dp))
+                }
+                Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    if (login.site == null) {
+                        SheetField(
+                            value = site,
+                            onValueChange = { site = it.take(2_000) },
+                            label = "사이트 주소",
+                            modifier = noClipboardWrites,
+                            placeholder = "github.com",
+                            enabled = open,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                        )
+                    }
+                    SheetField(
+                        value = username,
+                        onValueChange = { username = it.take(8_000) },
+                        label = "아이디 또는 이메일",
+                        modifier = noClipboardWrites,
+                        hint = if (fixing) "비워 두면 저장해 둔 아이디를 그대로 씁니다" else null,
+                        enabled = open,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    )
+                    SheetField(
+                        value = password,
+                        onValueChange = { password = it.take(8_000) },
+                        label = "비밀번호",
+                        modifier = noClipboardWrites,
+                        enabled = open,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    )
+                    Text(
+                        login.action?.let { "'$LOG_IN'을 누르면 저장한 뒤 바로 $it" }
+                            ?: "저장만 합니다. 칸에 넣기 전에 승인 카드로 다시 묻습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    problem?.let { SheetNotice(it, isError = true) }
+                }
+                Column(Modifier.padding(top = 4.dp).offset(x = (-10).dp)) {
+                    if (login.action != null) {
+                        PlainTextButton(label(SAVE_ONLY, sending), { save(false) }, enabled = open && filled)
+                    }
+                    // 사이트가 비어 있으면 열어 둔 화면도 없다.
+                    if (login.site != null) {
+                        PlainTextButton(
+                            if (sending == DIRECT) "알리는 중…" else DIRECT,
+                            { send(DIRECT) { logins.finish(login, direct = true) } },
+                            enabled = sending == null && remaining != null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private const val LOG_IN = "저장하고 로그인"
+private const val SAVE_ONLY = "저장만 하기"
+private const val DIRECT = "저장하지 않고 직접 로그인"
+
+private fun label(button: String, sending: String?) = if (sending == button) "저장 중…" else button
