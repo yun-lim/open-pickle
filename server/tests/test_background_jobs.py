@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.agent import ANSWER_CUT, FILE_MADE
-from app.answer_check import NOT_SEARCHED, NOTHING_DONE, NOTHING_RECEIVED, UNSEEN
+from app.answer_check import NO_ALERT, NOT_SEARCHED, NOTHING_DONE, NOTHING_RECEIVED, UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import NO_ANSWER, _recover_tasks
 from app.postgres_store import PostgresStore
@@ -1205,6 +1205,29 @@ def test_the_list_does_not_call_a_job_done_when_the_record_says_otherwise(assist
     assert (done["status"], done["undone"], done["line"]) == ("completed", True, f"⚠️ cart: {left}")
 
 
+@pytest.mark.parametrize(("asks", "title"), [
+    (False, "맡긴 일이 끝났어요. 못 한 일이 있어요"),
+    (True, "물어볼 것이 있어요"),
+])
+def test_the_notice_does_not_call_a_job_done_when_something_is_left(assistant, asks, title):
+    """모델은 다 했다고 적었어도 알림의 제목이 못 한 일을 알린다. 물어보고 멈췄으면 물은 것이 먼저다."""
+    question = [tool_reply("ask_user", json.dumps({"question": "예산은 얼마까지인가요?"}))] if asks else []
+    said = text_reply("메일을 보내고 장바구니에 담았습니다.")
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("mail"), tool_reply("cart"), *question, said]
+    )
+
+    async def fail(arguments):
+        raise ToolError("응답이 없습니다")
+
+    add_tool(client, "mail", changes=True)
+    add_tool(client, "cart", fail, changes=True)
+    ask(client)
+    wait_until_idle(client)
+    note = last_notice(client)
+    assert (note["kind"], note["title"]) == ("chat_completed", title)
+
+
 @pytest.mark.parametrize("before", ["", "A 가 가장 가볍습니다."])
 def test_the_list_does_not_call_a_job_done_when_nothing_was_answered(assistant, before):
     """툴을 부르기 전에 쓴 글이 있으면 버리지 않고 결과에 남긴다."""
@@ -1223,6 +1246,7 @@ def test_the_list_does_not_call_a_job_done_when_nothing_was_answered(assistant, 
 
 @pytest.mark.parametrize(("body", "undone", "line"), [
     (f"{NOTHING_DONE} 아래를 보세요.\n\n보냈습니다.", True, f"{NOTHING_DONE} 아래를 보세요."),
+    (f"{NO_ALERT}\n\n지금은 30만 원입니다. 매일 확인해서 내려가면 알려 드리겠습니다.", True, NO_ALERT),
     (f"{NOTHING_RECEIVED} 아래를 보세요.\n\n붙였습니다.", True, f"{NOTHING_RECEIVED} 아래를 보세요."),
     (f"기록에 없습니다.\n\n{NOT_SEARCHED}", True, NOT_SEARCHED),
     (f"A 가 가볍고\n\n{ANSWER_CUT}", True, ANSWER_CUT),

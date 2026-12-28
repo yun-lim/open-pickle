@@ -183,6 +183,8 @@ internal fun ChatScreen(
     var canRetryNow by remember { mutableStateOf(false) }
     var approvalsSynced by remember { mutableStateOf(false) }
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
+    // 앱을 열고 처음 읽은 목록에 있던 승인. 그 뒤에 뜬 카드는 잠깐 터치를 받지 않는다.
+    var waitingAtOpen by remember { mutableStateOf<Set<String>?>(null) }
     var approvalEvents by remember { mutableStateOf(0) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     // 됐는지 모르게 끝난 일 (UnsureActions.kt).
@@ -196,8 +198,10 @@ internal fun ChatScreen(
     val handovers = rememberBrowserHandovers(handoverClient) { notice = it }
     val loginClient = remember(handoverClient) { LoginClient(handoverClient.settings) }
     val logins = rememberLoginCards(loginClient, onStatus = { notice = it }, onDirect = handovers::openNext)
-    /** 폰을 돌리기 전에 열어 보던 카드를 아직 다시 열지 못했다. */
-    var reopening by remember { mutableStateOf(handovers.opening || logins.opening) }
+    /** 폰을 돌리기 전에 열어 보던 카드나 알림으로 열려는 카드를 아직 열지 못했다. */
+    var reopening by remember {
+        mutableStateOf(handovers.opening || logins.opening || openHandover != null || openLogin != null)
+    }
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -721,19 +725,22 @@ internal fun ChatScreen(
         approvalsSynced = false
         coroutineScope {
             launch { syncHistory() }
-            launch { handovers.sync() }
-            launch { logins.sync() }
             launch { syncUnsure() }
-            try {
-                pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
-                    .filter { it.status == "pending" }
-                    .associateBy { it.id }
-                approvalsSynced = true
-            } catch (error: Exception) {
-                if (error !is IOException && error !is IllegalArgumentException) throw error
+            coroutineScope {
+                launch { handovers.sync() }
+                launch { logins.sync() }
+                try {
+                    pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
+                        .filter { it.status == "pending" }
+                        .associateBy { it.id }
+                    if (waitingAtOpen == null) waitingAtOpen = pendingApprovals.keys
+                    approvalsSynced = true
+                } catch (error: Exception) {
+                    if (error !is IOException && error !is IllegalArgumentException) throw error
+                }
             }
+            reopening = false
         }
-        reopening = false
         // 읽는 사이 연결이 끊겼으면 연결 상태를 덮어쓰지 않는다.
         if (!online) return
         val problem = historyProblem?.status ?: if (approvalsSynced) null else "승인 목록 확인 실패"
@@ -1244,6 +1251,7 @@ internal fun ChatScreen(
                         approval = approval,
                         availability = approvalAvailability(approval, approvalsSynced, approval.id in decidingIds, now),
                         now = now,
+                        isNew = approval.id !in waitingAtOpen.orEmpty(),
                         onApprove = { decide(approval, "approve") },
                         onReject = { decide(approval, "reject") },
                     )

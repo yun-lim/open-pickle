@@ -10,16 +10,19 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cache
-from itertools import pairwise
+from itertools import islice, pairwise
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)|https?://\S+")
 _WORD = re.compile(r"[0-9A-Za-z가-힣]+")
 # "무료입니다.", "**무료입니다**.", "**무료입니다.**"
 _SENTENCE_END = re.compile(r"(?<=[가-힣)\]])[*_]*[.!?]+[*_)]*(?=\s|$)")
+# "Dr. Kim", "at 3 p.m. today" 의 점은 문장의 끝이 아니다.
+_ENGLISH_END = re.compile(r"(?<=[a-z0-9)\]가-힣]{2})[*_]*[.!?]+[*_)]*(?=\s{1,5}\W{0,5}[A-Z]|\s*$)")
 _ROW = re.compile(r"^\s*\|.*\|\s*$")
 _RULE = re.compile(r"^[\s|:-]+$")
 # "- **스테이 세모정원**: ...", "**⑤ 파라다이스시티** — ...", "1. 다온뜰: ..."
@@ -101,7 +104,7 @@ _MEASURES = (
             # "가장 빠른 곳" 은 문을 일찍 여는 곳일 수도 있어, 가는 이야기일 때만 본다.
             + r"|(?:\d분|차로|이동)\S{0,3}\s(?:\S+\s)?(?:가장|제일)\s*빠[르른]"
         ),
-        _claims(r"멀[고다어지]|먼\s|멉니", _TRIP_NOUN, _MUCH),
+        _claims(r"멀[고다어지]|먼\s|멉니|멂", _TRIP_NOUN, _MUCH),
     ),
     _Measure(
         re.compile(r"요금|가격|비용|금액"),
@@ -109,7 +112,7 @@ _MEASURES = (
         lambda won: f"{won:,.0f}원",
         ("싼", "비싼"),
         _FEE,
-        _claims(r"싸[고다서지며]|싼\s|쌉니|저렴", _FEE_NOUN, _LITTLE),
+        _claims(r"싸(?:[고다서지며]|요?(?![가-힣]))|싼\s|쌉니|쌈(?![가-힣])|저렴", _FEE_NOUN, _LITTLE),
         _claims(r"비싸|비싼|비쌉", _FEE_NOUN, _MUCH),
     ),
 )
@@ -129,7 +132,7 @@ _NEUTRAL = re.compile(
     rf"(?:다만|대신|그리고|또|또한|하지만|그래서|단점은|장점은|추천은|여기가|이곳이|약|단|불과|{_NUM_UNIT}|"
     rf"(?:거리|이동|시간|부담|소요|요금|가격|비용|금액|값|숙박비|차|차로|자가용|자차|도보|운전|편도){_JOSA}|걸어서)"
 )
-_IS = re.compile(r"입니다|이에요|예요|이고|이며")
+_IS = re.compile(r"입니다|이에요|예요|이야|야|임|이고|이며")
 _PLACE = re.compile(r"(\S{2,}?)(?:에서|까지|기준)")
 # 같은 문장의 앞부분이나 물음이 범위를 좁혔다는 표시
 _NARROWS = re.compile(
@@ -153,7 +156,7 @@ _TOP = re.compile(r"(?:가장|제일)\s*")
 # "가장 가까운 곳은 가람호텔" 은 이름이 뒤에, "가람호텔은 가장 가까운 곳입니다" 는 앞에 있다. "가장 가까운 역은", "가장 싼 방이" 는
 # 다른 것의 이야기이다.
 _NAMING = re.compile(r"^(?:가까운|빠른|먼|싼|저렴한|비싼|낮은|높은|적은|많은|짧은|긴)(?=\s)")
-_NAMED = re.compile(r"^\s+(?:곳|데|쪽|숙소|후보)(?:(은|는|이|가)\s+|(?=입|이에요|예요|이고|이며|로|이라))")
+_NAMED = re.compile(r"^\s+(?:곳|데|쪽|숙소|후보)(?:(은|는|이|가)\s+|(?=입|이에요|예요|이야|야|임|이고|이며|로|이라))")
 # 따온 글이나 인용 칸의 글자를 이것으로 바꾼다. 자리는 그대로 남는다.
 _HIDDEN = "·"
 _QUOTED = re.compile(
@@ -193,6 +196,8 @@ class Suspect:
     values: str = ""
     # 근거를 찾지 못한 단정이면 그 말. "맵지 않고"
     claim: str = ""
+    # 틀리면 다칠 수 있는 말인지
+    hurts: bool = False
 
 
 Values = dict[str, tuple[float, float]]
@@ -285,7 +290,8 @@ def _sentences(line: str, at: int) -> Iterator[Sentence]:
     name = _plain(lead[1] or lead[2]).strip(" :：") if lead else ""
     start = 0
     last = len(line.rstrip())
-    for stop, end in [*(found.span() for found in _SENTENCE_END.finditer(line)), (last, last)]:
+    ends = _ENGLISH_END if _in_english(line) else _SENTENCE_END
+    for stop, end in [*(found.span() for found in ends.finditer(line)), (last, last)]:
         text = _plain(line[start:stop]).strip()
         body = start + len(line[start:end]) - len(line[start:end].lstrip())
         label = name
@@ -430,6 +436,8 @@ class _Risk:
     source: re.Pattern[str]
     # 우리말이 아닌 자료에서 그 이야기로 볼 말
     foreign: re.Pattern[str]
+    # 영어로 쓴 답에서 단정한 말. 근거로 볼 말은 foreign 이다.
+    english: re.Pattern[str]
     # 문장에 이 말도 있어야 본다. "하루 한 번" 은 약 이야기일 때만 해롭다.
     about: re.Pattern[str] | None = None
 
@@ -446,7 +454,23 @@ _URGENT = (
     r"응급|심정지|호흡\s?곤란|의식을 잃|경련|출혈|흉통|가슴 통증|뇌졸중|심근경색|아나필락시스|(?:식|가스|약물|농약)\s?중독|골절|"
     r"화상(?!\s?(?:회의|통화|채팅|전화|면접|수업|강의))|고열(?!에서|로)|119(?:에|를|로)?(?=\s)"
 )
-_FINE = r"괜찮|안전|무방|문제\s?없|도 (?:됩|돼|되)"
+_FINE = r"괜찮|안전|무방|문제\s?없|(?<!정)도\s?(?:됩|돼|되|됨)"
+_DRUG_ENGLISH = re.compile(
+    r"\b(?:medic(?:ine|ation)s?|pills?|tablets?|capsules?|caplets?|painkillers?|antibiotics?|aspirin|ibuprofen|acetaminophen|tylenol|"
+    r"insulin|steroids?|vaccines?)\b|\d\s?mg\b",
+    re.IGNORECASE,
+)
+_FINE_ENGLISH = (
+    r"\b(?:safe|fine|ok(?:ay)?|harmless|no (?:problem|risk|need)|can (?:still )?(?:take|give|eat|drink|have|use|mix|stop|skip|drive|wait))\b"
+    r"|n['’]t need\b"
+)
+
+
+def _english(claim: str, about: str = "") -> re.Pattern[str]:
+    """about 이야기를 하는 영어 문장에서 단정한 말."""
+    return re.compile(rf"^(?=.*?(?:{about})).*?(?:{claim})", re.IGNORECASE)
+
+
 # 틀리면 다칠 수 있어, 찾아보지 않고 답했어도 본다.
 _ALWAYS = (
     _Risk(
@@ -454,6 +478,10 @@ _ALWAYS = (
         re.compile(r"(?:땅콩|견과|알레르기|알러지|글루텐|갑각류)\S{0,12}\s(?:\S{1,20}\s){0,3}(?:없|않|안\s|안전|괜찮|대응|빠)"),
         re.compile(r"땅콩|견과|알레르기|알러지|글루텐|갑각류"),
         re.compile(r"(?i)peanut|\bnuts?\b|allerg|gluten|shellfish|ピーナッツ|落花生|アレルギー|花生|过敏"),
+        _english(
+            rf"(?:\b(?:no|not|without|free of)|n['’]t)\s(?:\w+\s){{0,3}}(?:peanut|nuts?\b|gluten|shellfish|allergen)|[- ]free\b|{_FINE_ENGLISH}",
+            r"peanut|\bnuts?\b|allerg|gluten|shellfish",
+        ),
     ),
     _Risk(
         re.compile(
@@ -461,43 +489,61 @@ _ALWAYS = (
             rf"공복|식전|식후|부작용|병용|끊|중단|{_FINE}|(?:같이|함께)\s(?:\S{{1,20}}\s)?(?:먹|드시|드셔|복용|마시|마셔|쓰|써|바르|발라)"
         ),
         re.compile(r"복용|하루|1일|mg|공복|식전|식후|식사|부작용|병용|함께|투여"),
-        re.compile(r"(?i)tablet|capsule|\bdos(?:e|age)|\d\s?mg|\bdaily\b|per day|\bmeals?\b|服用|食後|1日|一日"),
+        re.compile(r"(?i)tablet|capsule|caplet|\bdos(?:e|age)|\d\s?mg|\bdaily\b|per day|\bmeals?\b|服用|食後|1日|一日"),
+        _english(
+            rf"\b(?:up to|at most|(?:no )?more than)\s\d|\b(?:times?|once|twice|tablets?|pills?|capsules?|caplets?|mg)\s(?:a|per|each|every)\s"
+            rf"|\bevery\s(?:\w+\s)?hours?\b|\bdaily\b|empty stomach|(?:before|after|with) (?:meals?|food)\b|side effects?|{_FINE_ENGLISH}",
+            _DRUG_ENGLISH.pattern,
+        ),
         re.compile(_DRUG),
     ),
     _Risk(
         re.compile(rf"{_FINE}|수 (?:있|없)"),
         re.compile(_PREGNANT),
         re.compile(r"(?i)pregnan|breast-?feed|妊娠|授乳|孕|哺乳"),
+        _english(_FINE_ENGLISH, r"pregnan|breast-?feed"),
         re.compile(_PREGNANT),
     ),
     _Risk(
         re.compile(rf"{_FINE}|저절로|가지 않아도|안 가도|기다려도|필요\S{0,12} 없"),
         re.compile(_URGENT),
         re.compile(r"(?i)emergenc|\burgent|\bER\b|救急|急诊|急診"),
+        _english(
+            rf"on its own|{_FINE_ENGLISH}",
+            r"\b(?:burns?(?! rate)|fractures?|chest pain|strokes?|seizures?|bleeding|high fever|poisoning|anaphyla\w+|concussions?)\b",
+        ),
         re.compile(_URGENT),
     ),
 )
 # 이번 답을 쓰며 찾거나 읽은 것이 있을 때만 본다. 읽은 것이 없으면 일상 말과 가려낼 수 없다.
 _LOOKED_UP = (
     _Risk(
-        re.compile(r"맵지 않(?!은\s)|안 맵|매[운콤]\S{0,12} (?:\S+ )?(?:없|빼|빠|안 )|안 매[운워]"),
+        re.compile(r"맵지 않(?!은\s)|안 맵|매[운콤]\S{0,12} (?:\S+ )?(?:없|빼|빠|안 )|안 매[운워움]"),
         re.compile(r"맵|매운|매콤|매워|매움|순한"),
         re.compile(r"(?i)spicy|chil[il]|\bhot\b|\bmild\b|辛|辣"),
+        _english(r"(?:\bnot|n['’]t)\s(?:\w+\s)?spicy|\bno (?:spice|chil[il])"),
     ),
     _Risk(
         re.compile(r"무료|수수료 ?없"),
         re.compile(r"무료|수수료|0원|공짜|포함|면제|(?:료|비|요금)\W{0,3}없"),
-        re.compile(r"(?i)\bfree\b|complimentary|no (?:extra )?(?:charge|fee)|fee\W+no\b|無料|免费|免費"),
+        re.compile(r"(?i)\bfree\b|complimentary|no (?:\w+ )?(?:charge|fee)|fee\W+no\b|無料|免费|免費"),
+        # "You're free at 3" 은 돈 이야기가 아니다.
+        _english(
+            r"\bfree\b|complimentary|\bno (?:\w+ )?(?:charge|fee)",
+            r"\bpark(?:s|ing)?\b|breakfast|wi-?fi|admission|entry|shipping|delivery|cancel|\b(?:fees?|charge|guests?|kids|children|shuttle)\b",
+        ),
     ),
     _Risk(
         re.compile(r"환불|환급|돌려받|돌려 받|위약금|취소 ?수수료"),
         re.compile(r"환불|환급|돌려|반환|위약|취소|해지|해약"),
         re.compile(r"(?i)refund|cancel|返金|キャンセル|退款|取消"),
+        _english(r"refund|cancell?ation fee"),
     ),
     _Risk(
         re.compile(r"공제|면제|비과세|감면|지원금|보조금"),
         re.compile(r"공제|면제|비과세|감면|지원|보조"),
         re.compile(r"(?i)deduct|exempt|subsid|waive|\bgrants?\b|控除|免税|補助|免除"),
+        _english(r"deductible|exempt|subsid|\bwaived\b"),
     ),
     _Risk(
         re.compile(
@@ -506,36 +552,55 @@ _LOOKED_UP = (
         ),
         re.compile(r"가입|자격|대상|신청|받을"),
         re.compile(r"(?i)eligib|qualif|\bapply|applicant|enrol|members?\b|residents?\b|対象|加入|申込|申請|资格"),
+        _english(r"\beligible|\bqualif(?:y|ies)\b|\bcan (?:join|enrol|apply for)"),
     ),
     _Risk(
         re.compile(r"받을 수 (?:있|없)"),
         re.compile(r"자격|대상|신청|받을|지급"),
         re.compile(r"(?i)eligib|qualif|\bapply|applicant|residents?\b|対象|申込|申請|资格"),
+        _english(r"\beligible|\bqualif(?:y|ies)\b"),
         re.compile(r"지원금|보조금|혜택|할인|환급|수당|연금|급여|장학금|보험금|대출|공제|감면"),
     ),
     _Risk(
         re.compile(r"효력|소급|(?:신청|가입) 즉시|즉시 (?:적용|발효|시작)|(?:당일|다음 ?날)\S{0,4}부터|당일 (?:적용|처리)"),
         re.compile(r"효력|소급|즉시|당일|다음 ?날|익일|24시"),
         re.compile(r"(?i)effective|immediately|takes? effect|retroactive|発効|適用|生效"),
+        _english(r"takes? effect|\beffective (?:immediately|from|on)|retroactive"),
         re.compile(r"효력|소급|발효|신청|가입|변경|결제|등록|보장"),
     ),
 )
 # 제 이야기, 만든 알림 이야기, 앞서 한 말, 사용자가 보낸 사진에 적힌 말은 찾아본 글에 없다.
 _OWN_WORDS = re.compile(
-    r"^\W*(?:저는|제가|저도)\s|알림|스케줄|울립|울려|말씀\s?드(?:린|렸)|"
+    r"^\W*(?:저는|제가|저도|나는|난|내가|나도)\s|(?i:^\W*I\b)|알림|스케줄|울립|울려|말씀\s?드(?:린|렸)|"
     r"(?:사진|봉투|영수증|포스터|화면|캡처|간판|안내판|메뉴판|이미지)\S{0,12}\s(?:\S{1,20}\s){0,8}?(?:적혀|적힌|쓰여|쓰인|보면|보입)"
 )
 # 확인하지 못했다고 이미 적었거나, 단정이 아니라 권하거나 묻는 말
 _HEDGED = re.compile(
-    r"확인|미정|모르|모릅|문의|물어|여쭤|알려 ?(?:주|드)|주의|조심|챙기|피하|하세요|주세요|두세요|보세요|할까요|드릴게요|드릴까요|겠습니다|"
+    r"확인|미정|여부|(?:못 |안 )찾|찾지 못|모르|모릅|문의|물어|여쭤|알려 ?(?:주|드)|주의|조심|챙기|피하|하세요|주세요|두세요|보세요|할까요|드릴까요|"
+    r"겠(?:습니다|어|음)|[을할줄둘볼릴]게(?:요|\W*$)|지\s?마|[어아여해워]\s?봐|"
     # "약을 끊으면 안 됩니다" 같은 주의는 틀려도 덜 해롭고, 맞는 주의를 거둬들이면 해롭다.
-    r"(?:면|서는) 안 (?:됩|돼|되)|"
-    r"요청|달라고|구성|정리해|짜면|(?:넣|쓰)지 않(?:고|았)|뺐|나을|낫습|좋습니다|좋아요|추천|무난|원하시면|수 있으니|편입니다|편이에요|[?？]|때문에|있으니|반영"
+    r"(?:면|서는) 안\s?(?:됩|돼|되|됨)|"
+    r"요청|달라고|구성|정리해|짜면|(?:넣|쓰)지 않(?:고|았)|뺐|나을|낫습|나[아음]\W*$|좋(?:습니다|아요?(?![가-힣])|음)|추천|무난|원하(?:시)?면|수 있으니|편(?:입니다|이에요|이야|임)|[?？]|때문에|있으니|반영|"
+    r"(?i:\b(?:check(?![- ]?(?:in|out)\b)|confirm|verify|ask|not sure|unclear|unknown|should(?!\s(?:still\s|also\s)?be\s(?:\w+\s)?(?:fine|safe|ok|okay|able|good))|careful|recommend|please)|"
+    r"\bdo(?: not|n['’]t) know|(?:could|ca)n['’]t find)"
 )
-_ASSERTS = re.compile(r"(?:니다|[어아여해예에네지]요|죠|음|됨|함|임|불가|가능)\W*$")
+# 말투와 상관없이 문장을 맺는 글자: 받침 없이 ㅏㅐㅑㅓㅔㅕㅘㅙㅝ 로 끝나거나("안전합니다", "안전해", "괜찮아", "무료야"), 받침이
+# ㅁ 이다("안전함"). "환불 규정" 같은 토막말은 거의 이렇게 끝나지 않는다.
+_OPEN = "".join(chr(x) for x in range(0xAC00, 0xD7A4) if (x - 0xAC00) % 588 in (0, 28, 56, 112, 140, 168, 252, 280, 392))
+_NOUNED = "".join(chr(x) for x in range(0xAC00, 0xD7A4) if (x - 0xAC00) % 28 == 16)
+_ASSERTS = re.compile(rf"(?:[{_OPEN}{_NOUNED}지죠]|(?![세나까])[{_OPEN}예지]요|불가|가능)(?<!안내)\W*$")
 # "환불은 이미 처리됐습니다" 는 규정이 아니라 있었던 일이다.
-_PAST = re.compile(r"(?:했|됐|었|았|였|렸|졌|났|갔|왔)(?:습니다|어요|음)\W*$")
-_STOP = frozenset("있습 없습 합니 됩니 입니 니다 그리 하지 다만 있어 없어 있고 없고 이고 경우 따로 다시 필요 것은 것이 에서 으로 돈을 하면 되면".split())
+_PAST = re.compile(
+    r"(?:했|됐|었|았|였|렸|졌|났|갔|왔)(?:습니다|어|어요|음|다)\W*$|\s옴\W*$|(?:이미|벌써)\s|(?i:\b(?:was|were|(?:has|have|had) been|already|arrived)\b)"
+)
+_STOP = frozenset(
+    "있습 없습 합니 됩니 입니 니다 있어 없어 있음 없음 나옵 나와 나온 나옴 이야 그리 하지 다만 있고 없고 이고 경우 따로 다시 필요 것은 것이 "
+    "에서 으로 돈을 하면 되면 까지 가능".split()
+)
+_STOP_ENGLISH = frozenset(
+    "the and are for you your can will with this that they them their there its have has any all not but from when while after before during per "
+    "take takes taking safe fine okay free".split()
+)
 _AROUND = 200
 # 둘레에 있는 말이 이 비율을 넘지 못하면 근거로 보지 않는다. 읽은 글을 옮긴 말은 거의 다 넘었다.
 _TOO_FEW = 0.4
@@ -569,30 +634,41 @@ def find_unbacked(answer: str, read: Sequence[str], looked: bool = True) -> tupl
 
     looked 는 이번 답을 쓰며 찾거나 읽은 것이 있는지이다. 없으면 틀릴 때 다칠 수 있는 말만 본다.
     """
+    return tuple(_unbacked(answer, read, looked))
+
+
+def _unbacked(answer: str, read: Sequence[str], looked: bool) -> Iterator[Suspect]:
     risks = (*_ALWAYS, *_LOOKED_UP) if looked else _ALWAYS
-    if not any(risk.claim.search(answer) for risk in risks):
-        return ()
+    if not _in_english(answer) and not any(risk.claim.search(answer) for risk in risks):
+        return
     texts = [_plain(text) for text in read]
     # 답에 문장이 많아도 읽은 글은 이야기마다 한 번만 훑는다.
     told = cache(lambda risk: [text for text in texts if risk.source.search(text)])
     told_abroad = cache(lambda risk: [_digits(text) for text in texts if _is_foreign(text, risk)])
-    found = []
+    told_in_korean = cache(lambda risk: [_digits(text) for text in texts if _says_in_korean(text, risk)])
     for line, sentences in _read(answer):
         if line.lstrip().startswith("#"):
             continue
         for sentence in sentences:
             said = sentence.text
-            if _HEDGED.search(said) or _OWN_WORDS.search(said) or not _ASSERTS.search(said):
+            if _HEDGED.search(re.split(r"지만\s|\bbut\b", said)[-1]) or _OWN_WORDS.search(said) or "?" in _plain(answer[sentence.start : sentence.end]):
+                continue
+            english = not _ASSERTS.search(said)
+            if english and not _in_english(said):
                 continue
             for risk in _ALWAYS if _PAST.search(said) else risks:
-                match = risk.claim.search(said) if risk.about is None or risk.about.search(said) else None
-                # 우리말로 옮긴 말은 원문과 견줄 수 없어, 그 이야기와 이 문장의 수가 있는지만 본다. "one piece" 는 "1개" 가 된다.
-                if not match or any(_digits(said) - {"1"} <= digits for digits in told_abroad(risk)):
+                if english:
+                    match = risk.english.search(said)
+                else:
+                    match = risk.claim.search(said) if risk.about is None or risk.about.search(said) else None
+                # 다른 말로 옮긴 말은 원문과 견줄 수 없어, 그 이야기와 이 문장의 수가 있는지만 본다. "one piece" 는 "1개" 가 된다.
+                translated = told_in_korean if english else told_abroad
+                if not match or any(_digits(said) - {"1"} <= digits for digits in translated(risk)):
                     continue
-                if _backing(said, risk, texts, told(risk)) <= _TOO_FEW:
-                    found.append(Suspect(sentence, claim=_whole_words(said, match)))
+                backing = _backing_in_english(said, risk, texts) if english else _backing(said, risk, texts, told(risk))
+                if backing <= _TOO_FEW:
+                    yield Suspect(sentence, claim=_whole_words(said, match), hurts=risk in _ALWAYS)
                     break
-    return tuple(found)
 
 
 def _whole_words(text: str, found: re.Match[str]) -> str:
@@ -602,6 +678,34 @@ def _whole_words(text: str, found: re.Match[str]) -> str:
 
 def _digits(text: str) -> set[str]:
     return set(re.findall(r"\d+", text))
+
+
+def _in_english(text: str) -> bool:
+    text = _LINK.sub(r"\1", text)
+    return len(re.findall(r"[A-Za-z]", text)) > 2 * len(re.findall(r"[가-힣]", text))
+
+
+def _says_in_korean(text: str, risk: _Risk) -> bool:
+    """영어로 옮긴 단정과 견줄, 우리말로 한 단정이 있는지. "딸은 땅콩 알레르기가 있다" 는 땅콩이 없다는 말의 근거가 아니다."""
+    if risk.about is None:
+        return risk.claim.search(text) is not None
+    spots = [found.start() for found in risk.about.finditer(text)]
+    for found in risk.claim.finditer(text) if spots else ():
+        near = bisect_left(spots, found.start() - _AROUND)
+        if near < len(spots) and spots[near] < found.end() + _AROUND:
+            return True
+    return False
+
+
+def _backing_in_english(said: str, risk: _Risk, texts: list[str]) -> float:
+    """영어 자료에서, 그 이야기 둘레에 이 문장의 말이 가장 많이 있을 때의 비율."""
+    words = {word[:5] for word in re.findall(r"[a-z]{3,}|\d+", risk.foreign.sub(" ", said).lower())} - _STOP_ENGLISH
+    best = 0.0
+    for text in texts:
+        for found in risk.foreign.finditer(text):
+            around = text[max(0, found.start() - _AROUND) : found.end() + _AROUND].lower()
+            best = max(best, sum(word in around for word in words) / len(words) if words else 1.0)
+    return best
 
 
 def _is_foreign(text: str, risk: _Risk) -> bool:
@@ -667,7 +771,8 @@ _FINDS = r"\S*(?:찾|검색|조사|알아|읽|정리|요약|확인|비교|골라
 _WRITING = re.compile(
     rf"{_WRITTEN}(?:\s(?!{_FINDS}|표로|\S+[는은인될할]지\s)\S+){{0,3}}?\s(?:써|쓰|적어|작성|지어|만들|다듬|고쳐|뽑아|부탁)|"
     r"(?:문자|메시지|메세지|카톡|메일|답장)(?:을|를|도)?\s(?:\S+\s)?보내|뭐라고\s(?:\S+\s)?(?:답|보내|써|쓰(?!여|인)|말)|"
-    r"번역|옮겨|[가-힣]{1,6}(?:어|말)로\s(?:\S+\s)?(?:바꿔|바꾸|고쳐)|(?i:\b(?:translate|rewrite|draft)\b)"
+    r"번역|옮겨|[가-힣]{1,6}(?:어|말)로\s(?:\S+\s)?(?:바꿔|바꾸|고쳐)|(?i:\b(?:translate|rewrite|draft)\b"
+    r"|\bwrite (?:\w+ ){0,4}(?:text|message|e-?mail|letter|note|flyer|post|caption|ad|speech|story|poem|slogan|notice|invitation|reply)\b)"
 )
 # 글의 이름을 몰라도 "환불 정책 써 줘", "약관 초안 잡아 줘" 처럼 무엇을 써 달라는 모양이면 글쓰기로 본다. "이 연고 써 줘도 돼?" 는 아니다.
 _PLEASE = r"\s?(?:줘(?!도|야|서)|주(?:세|십|실|시|라)|줄\s?(?:래|수))"
@@ -693,7 +798,7 @@ _FIND_FIRST = re.compile(
 # 틀리면 다칠 수 있는 이야기
 _HARM = re.compile(rf"{_DRUG}|{_PREGNANT}|{_URGENT}|땅콩|견과|알레르기|알러지|글루텐|갑각류")
 # 정해진 사실을 묻는 말일 수 있는 부탁
-_TERMS = re.compile(r"규정(?!을?\s(?:하나\s)?만들)|자격|조건|서류|요금|수수료|지원금|보조금|대출")
+_TERMS = re.compile(r"규정(?!을?\s(?:하나\s)?만들)|자격|조건|서류|예매|요금|수수료|지원금|보조금|대출")
 # 위의 말이 있어도 글쓰기인 것: 남에게 줄 글의 이름을 말했거나, 붙이거나 보낼 데를 말했거나, 준 글을 고쳐 달라는 부탁
 _NAMED_LETTER = re.compile(
     rf"(?:{_LETTER}|카드|포스터|현수막|배너|인사)(?!로\s(?:\S+\s)?보내){_JOSA_TO}{_HOW}\s(?:써|쓰|적어|작성|지어|만들|다듬|고쳐|바꿔|뽑아|잡아|보내|부탁)"
@@ -740,7 +845,7 @@ def find_suspects(answer: str, read: Sequence[str], asked: str = "", looked: boo
     # '"미확인" 입니다' 는 확인하지 못했다는 말이라 남겨 둔다.
     shown = _QUOTED.sub(lambda one: one[0] if _HEDGED.search(one[0]) else re.sub(r"\S", _HIDDEN, one[0]), answer)
     ranks = {rank.sentence: rank.values for rank in find_wrong_ranks(shown, asked)}
-    unbacked = [one for one in find_unbacked(shown, read, looked) if one.sentence not in ranks][:MAX_UNBACKED]
+    unbacked = islice((one for one in _unbacked(shown, read, looked) if one.sentence not in ranks), MAX_UNBACKED)
     found = [*(Suspect(one, values) for one, values in ranks.items()), *unbacked]
     # 굵은 글이 문장 밖까지 이어지면 그 문장만 바꿀 수 없다.
     whole = (one for one in found if not answer[one.sentence.start : one.sentence.end].count("**") % 2)
@@ -758,6 +863,8 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
             if suspect.values
             else f"틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 '{suspect.claim}' 의 근거를 찾지 못했다"
         )
+        if suspect.hurts:
+            why += f". 이 말을 따라도 다칠 일이 없으면 '{KEEP}'"
         # 링크는 고친 문장에도 남도록 그대로 보인다.
         text = re.sub(r"\*+|__+|~~|`", "", answer[one.start : one.end])
         lines.append(f"{number}. {name}{text}\n   → {why}.")
@@ -765,7 +872,11 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
         "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다. 적은 글은 그 문장 자리에 그대로 들어가 사용자가 읽는다.\n"
         f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'. 공식 안내가 아니라 후기나 블로그에 적힌 것이어도 "
         "그렇다.\n"
-        "- 틀렸거나 근거가 없으면 그 문장 하나만 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말과 말투는 그대로 둔다. "
+        f"- 다칠 수 있는 말은 그대로 따랐을 때를 먼저 본다. 피하라, 덜 하라, 의사와 상의하라, 병원에 가라처럼 따라도 다칠 일이 없는 "
+        f"주의는 근거를 찾지 못했어도 '{KEEP}'. 맞는 주의를 확인하지 못했다고 바꾸면 사용자가 위험한 쪽을 고를 수 있다. 괜찮다거나 해도 "
+        "된다는 말, 약을 거르거나 병원에 가지 말라는 말, 잘못된 처치가 섞인 말은 주의가 아니다.\n"
+        "- 틀렸거나 근거가 없으면 그 문장 하나만 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말은 그대로 둔다. 말투와 언어도 그 "
+        "문장에 맞춘다(반말이면 반말, 영어면 영어). "
         "근거 없는 곳은 빼거나 '…은 확인하지 못했습니다' 처럼 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않고, 새 이야기를 "
         "보태지 않는다.\n"
         f"- '조식이 있는 곳 중' 처럼 일부끼리 견준 '가장' 이 맞으면 '{KEEP}'. 무엇끼리 견줬는지 적혀 있지 않으면 넣어 적는다. "

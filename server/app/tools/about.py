@@ -78,6 +78,10 @@ def asks_about_app(text: str) -> bool:
     )
 
 
+def _names(connector: Connector, scopes: list[str]) -> str:
+    return ", ".join(connector.service.scopes[scope] for scope in scopes)
+
+
 def build_about_tool(
     version: str, router: ModelRouter, tools: ToolRegistry, connectors: Mapping[str, Connector]
 ) -> Tool:
@@ -94,7 +98,7 @@ def build_about_tool(
                 "사실은 찾아보고 답한다고 알린다",
                 f"[할 수 있는 일] {', '.join(t.title or t.spec.name for t in tools.tools)}",
                 *(
-                    f"- {a.title} 일정, 메일, 할 일은 "
+                    f"- {a.title} 일정, 메일, 할 일, 드라이브는 "
                     + (
                         f"앱의 '{a.title} 연결' 에서 계정을 연결해야 할 수 있다"
                         if a.configured
@@ -102,6 +106,12 @@ def build_about_tool(
                     )
                     for a in accounts
                     if not a.connected
+                ),
+                *(
+                    f"- {a.title} 연결에 빠진 권한: {_names(connectors[a.name], a.missing_scopes)}. 이 일은 앱의 "
+                    f"'{a.title} 연결' 에서 다시 연결해야 할 수 있고, 나머지는 지금도 된다"
+                    for a in accounts
+                    if a.missing_scopes
                 ),
                 *([FILES] if tools.get(CREATE_FILE) else []),
                 *(
