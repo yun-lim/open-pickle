@@ -12,10 +12,10 @@ for gb in 300 1200; do
   psql_ -d postgres -c "ALTER SYSTEM SET max_wal_size='96MB'" -c "SELECT pg_reload_conf()" >/dev/null; sleep 1
   for _ in $(seq 12); do psql_ -d openpickle -c "SELECT pg_switch_wal()" -c "UPDATE blob SET b=b WHERE false" -c CHECKPOINT >/dev/null; done
   psql_ -d postgres -c "ALTER SYSTEM RESET max_wal_size" -c "SELECT pg_reload_conf()" >/dev/null
-  sudo $oci/backup.sh | tail -2
+  sudo $oci/backup.sh | tail -4
   size=$(psql_ -d postgres -c "SELECT pg_database_size('openpickle')"); wal=$(psql_ -d postgres -c "SELECT sum(size) FROM pg_ls_waldir()")
   avail() { df --output=avail -B1 /mnt/pg | tail -1; }
-  need=$((size * 6 / 5)); fill=$(( $(avail) - need - 30 * 1048576 ))
+  need=$((size * 6 / 5)); need=$((need + (need < 1073741824 ? need : 1073741824) + 536870912)); fill=$(( $(avail) - need - 30 * 1048576 ))
   sudo fallocate -l $fill /mnt/pg/filler; sync
   res "DB $(mb $size), WAL $(mb $wal), 검사가 바라는 자리 $(mb $need), 남긴 자리 $(mb $(avail))"
   sudo mkdir -p $bdir; (while :; do avail; sleep 0.2; done) > /tmp/avail.txt & w=$!

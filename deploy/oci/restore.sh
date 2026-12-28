@@ -129,16 +129,38 @@ DROP DATABASE IF EXISTS "$1" WITH (FORCE);
 SQL
 }
 
+# 자리가 모자라 Postgres 가 죽으면 되살아날 때까지 지울 수 없다. 2분까지 다시 해 본다.
+drop_db_later() {
+  local try
+  for try in $(seq 12); do
+    if drop_db "$1" 2>/dev/null; then
+      return 0
+    fi
+    [ "$try" -eq 12 ] || sleep 10
+  done
+  return 1
+}
+
 create_db() {
   docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
     -c "CREATE DATABASE \"$1\";" >/dev/null
 }
 
+system_number() { # $1=SELECT 문
+  docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -At -v ON_ERROR_STOP=1 -c "$1" | grep -xE '[0-9]+'
+}
+
 # DB 를 하나 더 만들 자리가 없으면 시작하지 않는다. Postgres 의 디스크가 가득 차면 서버까지 멈춘다.
-need_space() {
-  local size free
-  size="$(docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -At -v ON_ERROR_STOP=1 \
-    -c "SELECT pg_database_size('$DB_NAME') * 6 / 5" | grep -xE '[0-9]+')"
+need_space() { # $1=.dump 파일
+  local size wal free
+  size="$(system_number "SELECT pg_database_size('$DB_NAME') * 6 / 5")"
+  # 새로 설치한 빈 DB 에 되돌릴 때처럼 백업이 지금 DB 보다 크면 백업을 풀었을 때의 크기로 본다. 색인 때문에 그보다 커진다.
+  if [ "$(wc -c <"$1")" -gt "$size" ]; then
+    size="$(($(docker exec -i "$pg" pg_restore -f - <"$1" | wc -c) * 3 / 2))"
+  fi
+  # 복원하는 동안 WAL 도 max_wal_size 안팎까지 쌓인다. 조금 넘을 수 있고 다른 프로그램도 쓰므로 512MB 를 더 남긴다.
+  wal="$(system_number "SELECT pg_size_bytes(current_setting('max_wal_size'))")"
+  size=$((size + (size < wal ? size : wal) + 512 * 1048576))
   free="$(docker exec -i "$pg" df --output=avail -B1 /var/lib/postgresql/data | grep -xE ' *[0-9]+')"
   if [ "$free" -lt "$size" ]; then
     echo "[restore] 디스크가 모자랍니다: $((free / 1048576))MB 남음, $((size / 1048576))MB 필요" >&2
@@ -159,7 +181,7 @@ table_count() { # $1=DB, $2=테이블
 
 cleanup_verify() {
   local rc=$?
-  if drop_db "$CHECK_DB" >/dev/null 2>&1; then
+  if drop_db_later "$CHECK_DB"; then
     echo "[restore] 임시 DB $CHECK_DB 를 지웠습니다."
   else
     echo "[restore] 경고: 임시 DB $CHECK_DB 를 지우지 못했습니다." >&2
@@ -172,7 +194,7 @@ if [ "$mode" = "verify" ]; then
   echo "[restore] 본 DB 는 건드리지 않고 임시 DB $CHECK_DB 에 복원해 봅니다."
 
   drop_db "$CHECK_DB"
-  need_space
+  need_space "$file"
   create_db "$CHECK_DB"
   trap cleanup_verify EXIT
 
@@ -214,21 +236,12 @@ echo "[restore] 실제 복원: $file → 본 DB $DB_NAME"
 api_stopped=0
 swap_created=0
 old_db=""
-renamed_old=0
 swap_done=0
 
 cleanup_apply() {
   local rc=$?
-  if [ "$renamed_old" -eq 1 ] && [ "$swap_done" -ne 1 ]; then
-    if docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
-      -c "ALTER DATABASE \"$old_db\" RENAME TO \"$DB_NAME\";" >/dev/null 2>&1; then
-      echo "[restore] 이름 바꾸기 실패를 되돌렸습니다: $old_db → $DB_NAME" >&2
-    else
-      echo "[restore] 경고: 본 DB 이름을 되돌리지 못했습니다. $old_db 가 원래 DB 입니다." >&2
-    fi
-  fi
-  if [ "$swap_done" -ne 1 ] && [ "$swap_created" -eq 1 ]; then
-    drop_db "$SWAP_DB" >/dev/null 2>&1 || true
+  if [ -n "$old_db" ] && [ "$swap_done" -ne 1 ]; then
+    echo "[restore] 경고: DB 이름을 바꿨다는 답을 받지 못했습니다. $old_db 가 있으면 복원된 것이고, 없으면 바뀐 것이 없습니다." >&2
   fi
   if [ "$api_stopped" -eq 1 ]; then
     if docker start "$api" >/dev/null; then
@@ -240,14 +253,18 @@ cleanup_apply() {
       fi
     fi
   fi
+  if [ "$swap_done" -ne 1 ] && [ "$swap_created" -eq 1 ] && ! drop_db_later "$SWAP_DB"; then
+    echo "[restore] 경고: 임시 DB $SWAP_DB 를 지우지 못했습니다." >&2
+  fi
   exit "$rc"
 }
 trap cleanup_apply EXIT
 
-need_space
+need_space "$file"
 echo "[restore] 먼저 api 컨테이너를 멈춥니다."
-docker stop "$api" >/dev/null
+# 멈추는 데 수십 초가 걸린다. 기다리다 끊겨도 다시 켜지게 먼저 적는다.
 api_stopped=1
+docker stop "$api" >/dev/null
 
 echo "[restore] 임시 DB $SWAP_DB 에 먼저 복원합니다."
 drop_db "$SWAP_DB"
@@ -263,13 +280,11 @@ done
 
 old_db="${DB_NAME}_before_restore_$(date -u +%Y%m%dT%H%M%SZ)"
 echo "[restore] DB 이름 바꾸기: $DB_NAME → $old_db, $SWAP_DB → $DB_NAME"
-docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
-  -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$DB_NAME' AND pid <> pg_backend_pid();" >/dev/null
-docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
-  -c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"$old_db\";"
-renamed_old=1
-docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -v ON_ERROR_STOP=1 \
-  -c "ALTER DATABASE \"$SWAP_DB\" RENAME TO \"$DB_NAME\";"
+# 한 트랜잭션에서 바꾼다. 하나만 바뀌면 $DB_NAME DB 가 없어 서버가 켜지지 않는다.
+docker exec -i "$pg" psql -U "$DB_USER" -d "$SYSTEM_DB" -X -q -1 -v ON_ERROR_STOP=1 \
+  -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$DB_NAME' AND pid <> pg_backend_pid();" \
+  -c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"$old_db\";" \
+  -c "ALTER DATABASE \"$SWAP_DB\" RENAME TO \"$DB_NAME\";" >/dev/null
 swap_done=1
 
 echo "[restore] 복원 완료. 이전 DB 는 $old_db 로 남겨 두었습니다."
