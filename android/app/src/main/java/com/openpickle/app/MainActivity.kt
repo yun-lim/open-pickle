@@ -60,6 +60,9 @@ class MainActivity : ComponentActivity() {
     /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
     private var openedHandover by mutableStateOf<String?>(null)
 
+    /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
+    private var openedApproval by mutableStateOf<String?>(null)
+
     /** 앱을 연 알림. 묶음을 고치면 비운다. */
     private var openedNotice: String? = null
     private var openSettingsIfDenied = false
@@ -84,6 +87,7 @@ class MainActivity : ComponentActivity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
+        openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
     }
 
@@ -188,6 +192,8 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.safeDrawingPadding(),
                             openTask = openedTask,
                             onTaskOpened = { openedTask = null },
+                            openApproval = openedApproval,
+                            onApprovalOpened = { openedApproval = null },
                             openHandover = openedHandover,
                             onHandoverOpened = { openedHandover = null },
                         )

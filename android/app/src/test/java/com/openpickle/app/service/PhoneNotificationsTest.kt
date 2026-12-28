@@ -103,6 +103,13 @@ class PhoneNotificationsTest {
     }
 
     @Test
+    fun `승인 알림을 누르면 그 승인을 연다`() {
+        phone.show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "ap1", expiresAt = Instant.now().plusSeconds(600)))
+        val intent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        assertEquals("ap1", intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID))
+    }
+
+    @Test
     fun `승인과 직접 확인은 묶지 않고, 시스템이 묶어 조용하게 만들지 않도록 저마다 그룹을 둔다`() {
         val soon = Instant.now().plusSeconds(600)
         phone.show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "ap1", expiresAt = soon))

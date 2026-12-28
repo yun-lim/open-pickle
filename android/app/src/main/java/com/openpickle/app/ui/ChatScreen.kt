@@ -97,6 +97,7 @@ private const val SEEK_PAGES = 4
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
+ * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  */
 @Composable
@@ -107,6 +108,8 @@ internal fun ChatScreen(
     modifier: Modifier = Modifier,
     openTask: String? = null,
     onTaskOpened: () -> Unit = {},
+    openApproval: String? = null,
+    onApprovalOpened: () -> Unit = {},
     openHandover: String? = null,
     onHandoverOpened: () -> Unit = {},
 ) {
@@ -222,7 +225,6 @@ internal fun ChatScreen(
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
             rowToHold(visible, listState.isScrollInProgress)?.let { row ->
                 val index = rowIndex(row.key)
-                println("TRACE hold ${row.key} index=$index " + listState.layoutInfo.let { i -> "first=${listState.firstVisibleItemIndex} total=${i.totalItemsCount} vis=${i.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}" })
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
         }
@@ -233,7 +235,6 @@ internal fun ChatScreen(
             if (height > 0 && bubbles.isNotEmpty() && followLatest && !listState.isScrollInProgress) {
                 val sent = sentAbove(bubbles, answerWhenSent, pendingApprovals.isNotEmpty())
                     ?.let { rowIndex(it.rowKey) } ?: -1
-                println("TRACE follow sent=$sent tail=$tailIndex " + listState.layoutInfo.let { i -> "first=${listState.firstVisibleItemIndex} total=${i.totalItemsCount} vis=${i.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}" })
                 if (sent < 0) {
                     listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
                 } else {
@@ -259,11 +260,14 @@ internal fun ChatScreen(
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
     LaunchedEffect(listState) { listState.keepApprovalInView(approvalInView) { rowIndex(it) } }
-    LaunchedEffect(pendingApprovals.keys) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(pendingApprovals.keys, openApproval) {
+        // 앱이 뒤에 있으면 목록이 그려지지 않아 카드로 옮겨도 남지 않는다. 그사이 온 카드는 앱을 열 때 한꺼번에 본다.
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         val before = shownApprovals
-        val arrived = (pendingApprovals.keys - before).isNotEmpty()
+        val tapped = openApproval?.takeIf { it in pendingApprovals }
+        val arrived = tapped != null || (pendingApprovals.keys - before).isNotEmpty()
         val settled = before.isNotEmpty() && pendingApprovals.isEmpty()
-        println("TRACE keys before=$before now=${pendingApprovals.keys} arrived=$arrived follow=$followLatest " + listState.layoutInfo.let { i -> "first=${listState.firstVisibleItemIndex} total=${i.totalItemsCount} vis=${i.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}" })
         if (arrived && before.isEmpty()) {
             followBeforeApproval = followLatest
             readingBeforeApproval = null
@@ -278,13 +282,14 @@ internal fun ChatScreen(
                     ?.let { it.key.toString() to it.offset }
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
-            if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
-                val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
+            val seen = before.filter { it in pendingApprovals }.map { "$APPROVAL_KEY$it" }
+            if (tapped != null || visible.none { it.key in seen }) {
+                val key = "$APPROVAL_KEY${tapped ?: pendingApprovals.keys.firstOrNull()}"
                 val index = rowIndex(key)
                 approvalInView.wanted = key
-                println("TRACE want $key index=$index")
                 if (index >= 0) listState.requestScrollToItem(index)
             }
+            if (tapped != null) onApprovalOpened()
         } else if (settled) {
             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
             // 승인이 만료되거나 다른 기기에서 처리돼도 읽던 자리를 끌어내리지 않는다.
@@ -603,7 +608,6 @@ internal fun ChatScreen(
         if (editDictated && handovers.opened == null && openHandover == null) runCatching { inputFocus.requestFocus() }
         editDictated = false
     }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         // 화면을 떠난 동안에는 듣지 않는다.
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voiceInput.leave() }

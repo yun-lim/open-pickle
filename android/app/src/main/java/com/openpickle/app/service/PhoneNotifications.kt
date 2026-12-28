@@ -54,7 +54,7 @@ internal class PhoneNotifications(private val context: Context) {
         val notification = base(channel, notice.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(id, notice.taskId, notice.handoverId))
+            .setContentIntent(openApp(id, notice.taskId, notice.handoverId, notice.approvalId))
             .addExtras(Bundle().apply { putString(EXTRA_TASK_ID, notice.taskId) })
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
@@ -127,6 +127,7 @@ internal class PhoneNotifications(private val context: Context) {
         id: String,
         taskId: String? = null,
         handoverId: String? = null,
+        approvalId: String? = null,
     ): PendingIntent = PendingIntent.getActivity(
         context,
         0,
@@ -136,7 +137,8 @@ internal class PhoneNotifications(private val context: Context) {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_NOTICE_ID, id)
             .putExtra(EXTRA_TASK_ID, taskId)
-            .putExtra(EXTRA_HANDOVER_ID, handoverId),
+            .putExtra(EXTRA_HANDOVER_ID, handoverId)
+            .putExtra(EXTRA_APPROVAL_ID, approvalId),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
@@ -144,6 +146,7 @@ internal class PhoneNotifications(private val context: Context) {
         const val EXTRA_NOTICE_ID = "notice_id"
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_HANDOVER_ID = "handover_id"
+        const val EXTRA_APPROVAL_ID = "approval_id"
         const val CONNECTION_ID = 2001
         private const val NOTICE_ID = 2002
         private const val BUNDLE_ID = 2003

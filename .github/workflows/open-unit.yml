@@ -8,13 +8,17 @@ jobs:
   unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: {code: [before, after]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
-      - name: Look
+      - name: Tests
         run: |
-          (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest.look*') > /tmp/out.log 2>&1; echo "exit $?"; grep -E "^e:|FAILED|BUILD|went wrong|tests completed" -A2 /tmp/out.log
-          grep -hE "^(LOOK|TRACE)" android/app/build/test-results/testDebugUnitTest/*.xml | cut -c1-900
+          if [ ${{ matrix.code }} = before ]; then cp scratch/ChatScreen.before android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt; fi
+          (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest' --tests '*OpenTaskTest' --tests '*PhoneNotificationsTest' --tests '*ApprovalScrollTest') > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} exit $?"
+          grep -E "^e:|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-700
         shell: bash {0}

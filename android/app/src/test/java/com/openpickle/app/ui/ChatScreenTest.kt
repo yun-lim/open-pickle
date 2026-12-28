@@ -6,6 +6,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
@@ -64,6 +67,7 @@ private const val PAGE = 50
 class ChatScreenTest {
     private val server = ChatServer()
     private lateinit var activity: ActivityController<ComponentActivity>
+    private var tapped by mutableStateOf<String?>(null)
 
     @Before
     fun start() {
@@ -115,7 +119,9 @@ class ChatScreenTest {
     private fun open() {
         val api = RuntimeApiClient(server.url, "fixture-token")
         val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
-        activity.get().setContent { OpenPickleTheme { ChatScreen(api, handovers, {}) } }
+        activity.get().setContent {
+            OpenPickleTheme { ChatScreen(api, handovers, {}, openApproval = tapped, onApprovalOpened = { tapped = null }) }
+        }
         waitFor("연결") { "실시간 연결됨" in shown() }
     }
 
@@ -268,35 +274,69 @@ class ChatScreenTest {
         assertTrue(shown().toString(), "찾을 질문" in shown())
     }
 
-    private fun seen(label: String) = nodes().any { node -> label in node.words() && node.boundsInRoot.height > 0 }
-    private fun top() = nodes().filter { it.boundsInRoot.height > 0 }.flatMap { it.words() }.take(16)
-    private fun away(count: Int) = repeat(count) { shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS); Thread.sleep(2) }
-    private fun look(what: String) { println("LOOK $what card=${seen("승인 필요, 위험도 HIGH")} button=${seen("승인")} ${top()}") }
+    /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
+    private fun away(events: () -> Unit) {
+        activity.pause().stop()
+        events()
+        activity.restart().resume()
+        frames(60)
+    }
 
-    private fun rounds(name: String, history: Int, answerFirst: Boolean = true) {
-        server.fill(history) { "글 $it" to "g${it / 2}" }
-        open()
-        frames(40)
-        for (round in 1..2) {
-            println("LOOK ---- $name round $round leave")
-            activity.pause().stop(); away(5)
-            val names = (1..3).map { "r$round-$it" }
-            names.forEach { server.ask(it); away(20) }
-            if (answerFirst) { server.reject(names[0]); away(20) }
-            println("LOOK ---- $name round $round back")
-            activity.restart().resume()
-            frames(120)
-            look("$name round=$round")
-            (if (answerFirst) names.drop(1) else names).forEach { server.reject(it); frames(20) }
-            frames(60)
+    private fun whileAway(event: () -> Unit) {
+        event()
+        repeat(10) {
+            shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS)
+            Thread.sleep(2)
         }
     }
 
-    @Test fun look1() = rounds("empty", 0)
-    @Test fun look3() = rounds("eight", 8)
-    @Test fun look5() = rounds("empty-all", 0, answerFirst = false)
-    @Test fun look6() = rounds("many", 100)
+    private fun tops(label: String) = nodes().filter { label in it.words() && it.boundsInRoot.height > 0 }.map { it.boundsInRoot.top }
 
+    private fun assertCard(name: String) {
+        val summary = tops("$name 하기").singleOrNull()
+        assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
+    }
+
+    @Test
+    fun `앱이 뒤에 있는 동안 온 승인 가운데 첫째가 먼저 끝나도 열면 남은 카드가 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        frames(20)
+        away {
+            listOf("메일", "일정", "송금").forEach { whileAway { server.ask(it) } }
+            whileAway { server.reject("메일") }
+        }
+        assertCard("일정")
+    }
+
+    @Test
+    fun `카드를 보다가 떠난 사이 그 승인이 끝나고 다른 승인이 와도 열면 새 카드가 보인다`() {
+        open()
+        server.ask("메일")
+        waitFor("첫 카드") { "메일 하기" in shown() }
+        frames(20)
+        away {
+            whileAway { server.ask("일정") }
+            whileAway { server.reject("메일") }
+            whileAway { server.say(12) }
+        }
+        assertCard("일정")
+    }
+
+    @Test
+    fun `승인 알림을 누르면 여러 카드 가운데 그 카드가 보인다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        server.ask("메일")
+        waitFor("첫 카드") { "메일 하기" in shown() }
+        frames(20)
+        away {
+            listOf("일정", "송금", "예매", "삭제").forEach { whileAway { server.ask(it) } }
+            tapped = "apr-삭제"
+        }
+        assertCard("삭제")
+        assertEquals("보여 준 뒤에는 비운다", null, tapped)
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
@@ -370,6 +410,12 @@ private class ChatServer {
         update(name, "waiting_approval")
         approvals += name
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
+    }
+
+    /** 다른 기기에서 오간 글 [count] 개. */
+    fun say(count: Int) = repeat(count) {
+        saved += Saved("s$it", "assistant", "다른 기기의 글 $it", "s$it")
+        emit("chat.completed", """{"conversation_id":"c","task_id":"s$it","message_id":"s$it","text":"다른 기기의 글 $it"}""")
     }
 
     fun reject(name: String) {
