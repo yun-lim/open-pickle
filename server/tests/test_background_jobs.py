@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.agent import ANSWER_CUT, FILE_MADE
-from app.answer_check import NOT_SEARCHED, NOTHING_DONE, NOTHING_RECEIVED, UNSEEN
+from app.answer_check import NO_ALERT, NOT_SEARCHED, NOTHING_DONE, NOTHING_RECEIVED, UNSEEN
 from app.jobs import JOB_NOTE, JOB_RULE, JOB_TOOLS, START_JOB
 from app.main import NO_ANSWER, _recover_tasks
 from app.postgres_store import PostgresStore
@@ -1223,6 +1223,7 @@ def test_the_list_does_not_call_a_job_done_when_nothing_was_answered(assistant, 
 
 @pytest.mark.parametrize(("body", "undone", "line"), [
     (f"{NOTHING_DONE} 아래를 보세요.\n\n보냈습니다.", True, f"{NOTHING_DONE} 아래를 보세요."),
+    (f"{NO_ALERT}\n\n지금은 30만 원입니다. 매일 확인해서 내려가면 알려 드리겠습니다.", True, NO_ALERT),
     (f"{NOTHING_RECEIVED} 아래를 보세요.\n\n붙였습니다.", True, f"{NOTHING_RECEIVED} 아래를 보세요."),
     (f"기록에 없습니다.\n\n{NOT_SEARCHED}", True, NOT_SEARCHED),
     (f"A 가 가볍고\n\n{ANSWER_CUT}", True, ANSWER_CUT),

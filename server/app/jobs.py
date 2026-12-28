@@ -18,6 +18,7 @@ from . import schemas as s
 from .agent import ANSWER_CUT, FILE_MADE, IMPROVE, MEDIA_TOOLS, RULE_TOOLS, START_JOB
 from .answer_check import (
     MAYBE_DONE,
+    NO_ALERT,
     NOT_FIXED,
     NOT_SEARCHED,
     NOTHING_DONE,
@@ -85,6 +86,7 @@ ASKED_HEAD = "맡기신 일을 하다가 여쭤볼 것이 있어 멈췄습니다
 # 다 했다고 적은 답이라도 그렇지 않으면 서버가 따로 한 줄을 두어 적는 말
 NOT_ALL_DONE = (
     NOTHING_DONE,
+    NO_ALERT,
     MAYBE_DONE,
     NOTHING_MADE,
     NOTHING_NEW,
