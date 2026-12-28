@@ -80,10 +80,13 @@ MIC, LISTENING, STOP, SEND, CANCEL, EMPTY = "^받아쓰기$", "듣고 있습니�
 def listen(label="ears"): n = len(heard()); tap(MIC); return wait_line(f"^{label} listen", n, 12)
 def field(): return next((n.get("text") for n in nodes() if n.get("class") == "android.widget.EditText"), None)
 def clear():
-    t = field() or ""
-    if not t or t == "오픈 피클에게 메시지": return
-    x, y = center(next(n for n in nodes() if n.get("class") == "android.widget.EditText")); sh("input", "tap", str(x), str(y)); sh("input", "keyevent", "123"); [sh("input", "keyevent", *["67"] * 20) for _ in range(len(t) // 20 + 1)]
-    hide()
+    """누른 자리에 커서가 남으면 뒤의 글이 지워지지 않는다. 앞뒤로 지우고, 빈 것을 볼 때까지 되풀이한다."""
+    for _ in range(4):
+        t = field() or ""
+        if not t or t == "오픈 피클에게 메시지": return
+        x, y = center(next(n for n in nodes() if n.get("class") == "android.widget.EditText")); sh("input", "tap", str(x), str(y)); time.sleep(.5); sh("input", "keyevent", "123"); [sh("input", "keyevent", *[k] * 20) for k in ("67", "112") for _ in range(len(t) // 20 + 1)]
+        hide()
+    log("(전제) 입력칸을 비운다", False, field())
 def hide():
     if "mInputShown=true" in sh("dumpsys", "input_method"): sh("input", "keyevent", "4"); time.sleep(1)
 def now_recording(): x = sh("dumpsys", "audio"); return [l.strip()[:220] for l in x[x.find("RecordActivityMonitor"):].splitlines() if re.search(r"^\s*session:", l)]
