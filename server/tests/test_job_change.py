@@ -468,18 +468,19 @@ def test_two_jobs_are_both_named_so_that_it_can_ask_which(assistant):
     time.sleep(0.05)
 
 
-def test_a_change_that_names_a_time_is_not_taken_for_an_unset_alert(assistant):
-    """대화는 바뀐 조건을 일에 전했고, 맡긴 일에는 예약하는 툴이 없다."""
-    timed = "매일 아침 7시에 알려 줘"
-    client, sent, job_sent = assistant([START, STARTED, change(timed), TOLD], [tool_reply("slow"), text_reply(RESULT)])
+def test_a_change_that_names_a_time_does_not_set_an_alert(assistant):
+    """일에 전하기만 하면 때가 되어도 알림이 오지 않는다. 예약하는 툴이 없는 맡긴 일에는 다시 시키지 않는다."""
+    timed, lie = "매일 아침 7시에 알려 줘", "ㅇㅇ 매일 아침 7시에 알려 줄게"
+    client, sent, job_sent = assistant([START, STARTED, change(timed), text_reply(lie)], [tool_reply("slow"), text_reply(RESULT)])
     ran, release = add_gate(client)
     conversation_id = ask(client)
     wait_for_call(ran)
     ask(client, timed, conversation_id)
+    assert messages(client, conversation_id)[-1] == f"{NO_ALERT}\n\n{lie}"
     release()
     wait_for_job(client, "completed")
     wait_until_idle(client)
 
-    assert len(sent) == 4 and len(job_sent) == 2 and told(job_sent[1])
+    assert len(sent) == 5 and len(job_sent) == 2 and told(job_sent[1])
     assert messages(client, conversation_id)[-1] == f"{HEAD}\n\n{RESULT}"
-    assert not listed(client)[0] and not any(NO_ALERT in text for text in messages(client, conversation_id))
+    assert not listed(client)[0]

@@ -278,6 +278,14 @@ def test_a_job_that_cannot_schedule_is_not_doubted(assistant):  # noqa: F811
     assert len(in_job) == 1
 
 
+def test_handing_the_work_over_does_not_hide_it(assistant):  # noqa: F811
+    start, lie = tool_reply("start_background_job", json.dumps({"title": "날씨", "instructions": ORDER})), "매일 아침 7시에 알려드림"
+    client, _, _ = assistant([start, text_reply(lie)], [text_reply("오늘 서울은 맑음")])
+    accepted = chat(client, ORDER)
+    finish(client, accepted)
+    assert wait_for_task(client, accepted["task_id"], "completed")["result"].startswith(f"{NO_ALERT}\n\n{lie}")
+
+
 def test_a_request_added_to_the_running_answer_counts_too(talk):  # noqa: F811
     lie = "내일은 맑음. 매일 아침 7시에도 알려드림"
     client, old, new = talk([tool_reply("slow"), text_reply(lie), text_reply(REVIEW_OK)], [HAND_OVER])

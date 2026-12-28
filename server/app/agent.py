@@ -131,9 +131,10 @@ WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
-# 때를 정한 알림이나 되풀이되는 일을 맡는 툴. 규칙이나 기억만 저장하면 때가 되어도 아무 일이 없다.
+# 때를 정한 알림이나 되풀이되는 일을 맡는 툴. 규칙이나 기억만 저장하거나, 예약하는 툴이 없는 맡긴 일에 전하기만 하면 때가 되어도
+# 아무 일이 없다.
 ALERT_TOOLS = (
-    *("create_schedule", "update_schedule", "disable_schedule", START_JOB, "change_background_job"),
+    *("create_schedule", "update_schedule", "disable_schedule"),
     *("calendar_create_event", "calendar_update_event", "calendar_delete_event", "tasks_add", "tasks_update", "tasks_delete"),
 )
 _ALERT_RECORD = re.compile(rf"^- (?:{'|'.join(ALERT_TOOLS)}): \{{", re.MULTILINE)
