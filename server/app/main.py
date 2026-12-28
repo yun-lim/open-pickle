@@ -119,7 +119,7 @@ from .files import (
     read_upload,
     with_images,
 )
-from .images import ImageFailed, ImageMaker, image_record, image_report, media_rule
+from .images import Drawn, ImageFailed, ImageMaker, image_record, image_report, media_rule
 from .jobs import (
     FINISHED,
     JOB_RULE,
@@ -132,6 +132,7 @@ from .jobs import (
     job_origin,
     job_report,
 )
+from .lettering import build_text_tool
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
 from .resume import (
@@ -424,9 +425,16 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(runtime.jobs.tools())
     if settings.can_make_images:
         runtime.images = ImageMaker(
-            settings, store, runtime.jobs, partial(_run_image, runtime), vault.redact
+            settings,
+            store,
+            runtime.jobs,
+            partial(_run_image, runtime),
+            vault.redact,
+            browser_reader.draw,
         )
-        runtime.tools.register(runtime.images.tool())
+        runtime.tools.extend(
+            [runtime.images.tool(), build_text_tool(store, vault.redact, browser_reader.draw)]
+        )
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
         build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
@@ -1124,7 +1132,14 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
         result.summary = "\n".join([SUMMARY_HEADER, notes.summary, SUMMARY_FOOTER])
     last_answer = next((m for m in reversed(messages) if m.role == "assistant"), None)
     if last_answer is not None:
-        result.last_pictures = [f.id for f in last_answer.attachments if f.kind == "image"]
+        # 글자를 얹기 전 그림은 같은 태스크의 툴 기록에 붙어 있다.
+        result.last_pictures = [
+            file.id
+            for m in messages
+            if m is last_answer or (m.role == "tool" and m.task_id == last_answer.task_id)
+            for file in m.attachments
+            if file.kind == "image"
+        ]
     history = result.messages
     pending_tools: list[str] = []
     unanswered: s.ChatMessage | None = None
@@ -1762,14 +1777,14 @@ async def _run_job(rt: Runtime, job: Job) -> None:
 
 
 async def _run_image(
-    rt: Runtime, job: Job, draw: Callable[[], Awaitable[FileRecord]]
+    rt: Runtime, job: Job, draw: Callable[[], Awaitable[Drawn]]
 ) -> None:
     """맡긴 그림을 기다려 부탁한 대화에 붙이고 기기 알림을 남긴다. 모델은 부르지 않는다."""
-    picture, failure = None, ""
+    drawn, failure = None, ""
     try:
         task = await rt.store.update_task(job.id, status=s.TaskStatus.RUNNING, progress=0.05)
         await rt.publish("task.updated", {"task": task.model_dump(mode="json")})
-        picture = await draw()
+        drawn = await draw()
     except ImageFailed as exc:
         failure = str(exc)
     except Exception:
@@ -1779,12 +1794,13 @@ async def _run_image(
         await _finish_job(
             rt,
             job.id,
-            image_report(job.title, failure),
+            image_report(job.title, failure or (drawn.note if drawn else ""), bool(failure)),
             failure=failure,
             notice="다 그렸습니다",
-            record=image_record(picture.info) if picture else "",
-            files=[picture.info] if picture else [],
-            unsaved=picture,
+            record=image_record(drawn) if drawn else "",
+            record_files=[drawn.plain.id] if drawn and drawn.plain else [],
+            files=[drawn.file.info] if drawn else [],
+            unsaved=[file for file in (drawn.file, drawn.plain) if file] if drawn else [],
         )
 
 
@@ -1809,13 +1825,15 @@ async def _finish_job(
     notice: str = "",
     asks: bool = False,
     record: str = "",
+    record_files: Sequence[str] = (),
     message_id: str | None = None,
     files: Sequence[s.FileInfo] = (),
-    unsaved: FileRecord | None = None,
+    unsaved: Sequence[FileRecord] = (),
 ) -> None:
     """맡긴 대화의 메시지, 태스크의 상태, 기기 알림을 함께 남긴다. 저장하다 멈추면 하나도 남지 않는다.
 
-    이미 끝난 일이면 아무것도 하지 않는다. unsaved 는 files 가운데 아직 저장하지 않은 것이다.
+    이미 끝난 일이면 아무것도 하지 않는다. unsaved 는 files 와 record_files(툴 기록에 붙일 파일의 id)
+    가운데 아직 저장하지 않은 것이다.
     """
     saved: tuple[s.Task, s.ChatMessage | None, list[s.OutboxNotification]] | None = None
 
@@ -1826,13 +1844,17 @@ async def _finish_job(
             task = await rt.store.get_task(task_id, lock=True)
             if task is None or task.status in FINISHED:
                 return
-            if unsaved is not None:
-                await rt.store.add_file(unsaved)
+            for file in unsaved:
+                await rt.store.add_file(file)
             message = None
             if task.conversation_id is not None:
                 if record:
                     await rt.store.add_message(
-                        task.conversation_id, "tool", record, task_id=task_id
+                        task.conversation_id,
+                        "tool",
+                        record,
+                        task_id=task_id,
+                        file_ids=list(record_files),
                     )
                 message = await rt.store.add_message(
                     task.conversation_id,
