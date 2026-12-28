@@ -883,11 +883,15 @@ async def run_agent(
                             before_more = answer
                             before_aside = before and before.rstrip() + "\n\n"
                             continue
-                    if draft is not None and (is_ok(answer) or not answer.strip()):
+                    confirmed = draft is not None and is_ok(answer)
+                    if confirmed or draft is not None and not answer.strip():
                         # 툴로 확인해 보고 고칠 것이 없다고 했거나, 다시 쓴 답이 비었다.
                         answer = draft
                         await replace_answer(answer)
                     doubts = doubts_about(answer)
+                    if confirmed:
+                        # 사람 수를 곱한 것처럼 맞는 합계인지는 모델이 판단한다.
+                        doubts = replace(doubts, sums=())
                     if not doubts:
                         return await with_facts_checked(answer, thought, clock)
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
@@ -905,6 +909,8 @@ async def run_agent(
                         await replace_answer("")
                         continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
+                        if not replace(doubts, sums=()):
+                            answer = await with_facts_checked(answer, thought, clock)
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft, finished = doubts, answer, frozenset(changed)

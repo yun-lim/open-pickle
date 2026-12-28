@@ -2963,7 +2963,8 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
                 only_requested=earlier.changed == {IMPROVE},
                 relays=earlier.read_untrusted,
             )
-            written = doubts.settle(written)
+            # 쓰다가 멈춘 합계는 견주지 않는다.
+            written = replace(doubts, sums=()).settle(written)
         did = await _done_before_stop(rt, task_id, earlier)
         ending = " ".join(filter(None, [STOPPED, did]))
         await _complete_chat(
