@@ -79,6 +79,7 @@ internal fun VaultInputDialog(client: VaultInputClient, onDismiss: () -> Unit) {
     OpenPickleSheet(
         onDismiss = onDismiss,
         dismissible = !saving,
+        unsaved = result != VaultSave.Saved && (label.isNotEmpty() || hosts.isNotEmpty() || fields.values.any { it.isNotEmpty() }),
         securePolicy = SecureFlagPolicy.SecureOn,
         actions = { close ->
             SecondaryButton("닫기", close, Modifier.weight(1f), enabled = !saving)

@@ -42,6 +42,7 @@ fun ConnectionSettingsDialog(
 
     OpenPickleSheet(
         onDismiss = onDismiss,
+        unsaved = url != current?.runtimeUrl.orEmpty() || token != current?.apiToken.orEmpty(),
         actions = { close ->
             SecondaryButton("취소", close, Modifier.weight(1f))
             PrimaryButton(
