@@ -75,6 +75,8 @@ _ASKED_PHOTO_SENT = re.compile(
 # 부탁에서 사진이나 내려받은 파일이 이 답이 아닌 데로 가는지 볼 때 쓴다(goes_elsewhere).
 _MAIL_ADDRESS = re.compile(r"\w@[\w-]{1,64}\.\w")
 _TO_ME = re.compile(r"(?<![가-힣])[나저](?:에게|한테)")
+# "캡처해서 채팅으로" 는 이 대화이다. "가족 채팅으로" 는 '가족' 이 모르는 말이라 다른 곳으로 본다.
+_OUR_CHAT = re.compile(r"(?<![가-힣])채팅창?(?:에|으로)(?=\s)")
 # "지메일에 들어가서", "화면에 나온 표" 의 '에' 는 보낼 곳이 아니다.
 _SEEN_AT = re.compile(r"(?<=에)\s+(?=있|나온|나오|뜬|보이|적힌|들어가|접속|로그인|가서)")
 _ASKED_PLACE = re.compile(r"(\S+)에(?:도|만|는|다가?)?")
@@ -91,10 +93,10 @@ _FILE_NAME = (
 )
 _FILE_WORD = re.compile(rf"{_FILE_NAME}|받아|받은|다운", re.IGNORECASE)
 _ABOUT_IT = re.compile(
-    r"(?:파일|그림|그거|이거|거|것|그것|이것|전체|전부|하나|장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|한|좀|바로|빨리|지금|"
-    r"다시|다|꼭|길게|크게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)"
+    r"(?:파일|그림|그거|이거|거|것|그것|이것|전체|전부|하나|\d{0,3}장)(?:으로|로|을|를|도|만)?|[그이]걸|(?:jpe?g|png)로?|[한두세네]|여러|좀|바로|빨리|지금|"
+    r"다시|다|꼭|길게|크게|잘|보이게|그대로|해서|뒤에?|다음에?|후에?|여기(?:에|로)?|이번|답변?에|(?:채팅|대화)창?(?:에|으로)|폰(?:에|으로)"
     # "영수증 찾아서 보내 줘"
-    r"|[가-힣]+[아어여해와가려겨]서",
+    r"|[가-힣]+[아어여해와눠가려겨]서",
     re.IGNORECASE,
 )
 _PHOTO_ATTACHED = re.compile(
@@ -533,7 +535,9 @@ def goes_elsewhere(said: str, pictured: bool = False, downloaded: Collection[str
     if not attached:
         return False
     said = _SEEN_AT.sub("", _TO_ME.sub("", re.sub(r"https?://\S+", " ", said)))
-    if any(x.search(said) for x in (_MAIL_ADDRESS, _TO_PERSON, _TO_CHANNEL)):
+    # "보내 줘. 김대리한테" 처럼 받는 사람으로 끝나는 말도 본다.
+    receivers = re.sub(r"[.!?,]", " ", _OUR_CHAT.sub("", said)) + " "
+    if _MAIL_ADDRESS.search(said) or _TO_PERSON.search(receivers) or _TO_CHANNEL.search(receivers):
         return True
     for sentence in re.split(r"[.!?,\n]", said):
         about_it, place = True, False

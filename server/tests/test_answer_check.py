@@ -254,6 +254,9 @@ def test_words_a_page_photo_cannot_answer(said, needs):
         ("할 일에 저장하고 화면 캡처해서 파일로 보내 줘", True),
         ("화면 캡처해서 보내 주고 예약 내역도 저장 좀 해 줘", True),
         ("화면 캡처해 줘\n그리고 내일 일정 등록해 줘", True),
+        ("화면 캡처해서 보내 줘. 김대리한테", True),
+        ("화면 캡처해서 가족 채팅으로 보내 줘", True),
+        ("화면 캡처해서 단체채팅으로 보내 줘", True),
         ("지금 화면 캡처해서 파일로 보내 줘.", False),
         ("화면 캡처해 줘. 파일로 저장해 줘", False),
         ("이거 캡처해서 저장하고 보내 줘", False),
@@ -265,6 +268,10 @@ def test_words_a_page_photo_cannot_answer(said, needs):
         ("저장 버튼 누르지 말고 등록 화면 캡처해서 보내 줘", False),
         ("화면 캡처해서 나한테 보내 줘", False),
         ("화면 캡처를 이번 답에 파일로 보내 줘", False),
+        ("화면 캡처해서 두 장으로 보내 줘", False),
+        ("화면 캡처해서 2장으로 나눠서 보내 줘", False),
+        ("화면 캡처해서 채팅으로 보내 줘", False),
+        ("화면 캡처해서 잘 보이게 보내 줘", False),
     ],
 )
 def test_where_the_photo_was_asked_to_go(said, elsewhere):
