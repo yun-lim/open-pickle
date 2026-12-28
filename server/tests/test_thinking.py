@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 import httpx
 import pytest
@@ -70,7 +71,13 @@ THINKS = [
     "저 사람은 채식이야. 기억해 줘",
     "나 앞에 말한 거 좋아해. 기억해 줘",
     "내 번호는 그대로야. 기억해 줘",
+    "내 선택은 세 번째야. 기억해 줘",
+    "내 생각은 같은 거야. 기억해 줘",
     "3시에 그거 하라고 알려 줘",
+    "3시에 거기 가라고 알려 줘",
+    "3시에 똑같이 하라고 알려 줘",
+    "3시에 마저 하라고 알려 줘",
+    "3시에 하라고 알려 줘",
     "몇 시야?",
     "내일 몇 시야?",
     "그날 무슨 요일이야?",
@@ -79,6 +86,12 @@ THINKS = [
     "30분 뒤에 30분 간격으로 물 마시라고 알려 줘",
     "7시에 매일 약 먹으라고 알려 줘",
     "7시에 월수금 깨워 줘",
+    "7시에 월수금 운동하라고 알려 줘",
+    "7시에 월요일 운동하라고 알려 줘",
+    "7시에 평일 운동하라고 알려 줘",
+    "7시에 주말 운동하라고 알려 줘",
+    "7시에 주중 운동하라고 알려 줘",
+    "7시에 격일 운동하라고 알려 줘",
     "내일부터 7시에 깨워 줘",
     "1시간 뒤에 계속 걸으라고 알려 줘",
     "평일 아침 7시 반마다 출근길 날씨 알려 줘",
@@ -141,6 +154,13 @@ def test_a_short_word_starts_without_thinking(text):
 @pytest.mark.parametrize("text", THINKS)
 def test_anything_else_is_thought_about(text):
     assert not is_quick(text)
+
+
+@pytest.mark.parametrize("rest", ["!" * 7990 + "x", "\n" + "-" * 7990 + "\n표", " 안녕" * 2600 + "x"])
+def test_a_long_message_does_not_hold_the_server(rest):
+    started = time.perf_counter()
+    assert not is_quick("안녕" + rest)
+    assert time.perf_counter() - started < 0.1
 
 
 def test_every_answer_is_thought_about_unless_it_is_a_short_word(deepseek):  # noqa: F811
