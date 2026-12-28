@@ -6,9 +6,10 @@ def sub(p, a, b):
 page, what = ui / 'BrowserHandover.kt', sys.argv[1]
 if what == 'stacked': sub(page, 'orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= WIDE_MIN_DP', 'orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= 9 * WIDE_MIN_DP')
 if what == 'split': sub(page, ' && screenWidthDp >= WIDE_MIN_DP', '')
+if what == 'untight': sub(page, 'val tight = wide && typing', 'val tight = false && typing')
 if what == 'pushed':  # 입력 칸과 끝내기도 함께 밀리게 둔다
-    sub(page, '''                            if (secure) PageButtons(session, typing, wide = true)
+    sub(page, '''                            }
                         }
-                        Controls(site, session, secure, typing)''', '''                            if (secure) PageButtons(session, typing, wide = true)
+                        Controls(site, session, secure, typing)''', '''                            }
                             Controls(site, session, secure, typing)
                         }''')

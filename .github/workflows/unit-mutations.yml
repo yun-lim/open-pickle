@@ -23,9 +23,10 @@ jobs:
           done
           printf '%s  %s\n' 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701 android-all-instrumented-14-robolectric-10818077-i7.jar 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f android-all-instrumented-15-robolectric-12650502-i7.jar | sha256sum -c
       - run: |
+          TESTS="$(cat unit/TESTS)"
           for WHAT in $(cat unit/run); do
             git checkout -q "$(cat unit/REF)" -- android && python3 unit/mutate.py "$WHAT"
-            (cd android && bash ./gradlew --no-daemon -x :app:robolectricAndroid :app:testDebugUnitTest --tests "$(cat unit/TESTS)" > /tmp/log 2>&1); code=$?
+            (cd android && bash ./gradlew --no-daemon -x :app:robolectricAndroid :app:testDebugUnitTest --tests "$TESTS" > /tmp/log 2>&1); code=$?
             echo "=== $WHAT $code"; grep -E '^e: |^BUILD' /tmp/log | head; grep -A6 'went wrong' /tmp/log | cut -c1-300
             python3 - <<'PY'
           import glob, xml.etree.ElementTree as E

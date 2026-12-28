@@ -26,12 +26,6 @@ class H(BaseHTTPRequestHandler):
             """마지막으로 읽은 화면에 있는 것의 번호."""
             found = re.findall(r"\[(\d+)\] " + kind + " '" + re.escape(name) + "'", heard[-1]); return {"ref": int(found[-1]) if found else 0, "name": name}
         # 로그인 저장 카드: 로그인해 <주소>. 사이트 없이는 '볼트 열어'
-        if asked.startswith("결제해 https://shop.example"):
-            print(json.dumps({"heard": [t[:900] for t in heard]}, ensure_ascii=False), flush=True)
-            if not heard: return call("browser_visit", {"url": asked.split()[1]})
-            if len(heard) == 1: return call("browser_ask_card", {"steps": [{"action": "fill_vault", **spot(kind, name), "field": f} for kind, name, f in (("field", "카드번호", "number"), ("select", "월", "exp_month"), ("select", "년", "exp_year"), ("field", "명의", "holder"))]})
-            if "아무 버튼도 누르지 않았습니다" in heard[-1]: return call("browser_ask_user", {"reason": "CVC 를 적고 결제하기를 눌러 주세요"})
-            return done("결제했습니다." if "결제 완료" in heard[-1] else "저장만 했습니다." if "아직 칸에 넣지 않았습니다" in heard[-1] else "결제하지 않았습니다.")
         if asked == "볼트 열어":
             if not heard: return call("vault_ask_login", {})
             return done("저장했습니다." if "직접 적어" in heard[-1] else "저장하지 않았습니다.")
@@ -74,6 +68,11 @@ class H(BaseHTTPRequestHandler):
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True); parts = asked.split("|")
             if not heard: return call("rule_save", {"instruction": parts[-1], "quote": asked, **({"replaces": [parts[1]]} if len(parts) > 2 else {})})
             return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
+        plain = {"앞으로 답 끝에 한 줄 요약을 붙여 줘": "답 끝에 한 줄 요약을 붙인다", "앞으로 반말로 답해 줘": "반말로 답한다"}.get(asked)
+        if plain:
+            if heard: return done("그러겠습니다." if "다음 답부터 지킵니다" in heard[-1] else "규칙을 저장하지 않았습니다.")
+            old = re.findall(r"- (rule_\w+) \([^)]*\): 존댓말로 답한다", " ".join(str(m["content"]) for m in body["messages"] if m["role"] == "system")) if plain == "반말로 답한다" else []
+            return call("rule_save", {"instruction": plain, "quote": asked, **({"replaces": old} if old else {})})
         if asked == "방금 지운 규칙 되돌려 줘":
             print(json.dumps({"heard": heard}, ensure_ascii=False), flush=True)
             return done("되돌렸습니다.") if heard else call("rule_change", {"rule_id": "last", "action": "undo"})

@@ -2,7 +2,7 @@
 # run.sh <묶음>. 묶음 하나를 에뮬레이터 하나에서 돌리고 결과를 out/ 에 남긴다.
 cd "$(dirname "$0")"; GROUP="$1"; [ "$GROUP" = voice ] && cd ../voice-emu; [ "$GROUP" = finish ] && cd ../hov-emu; [ "$GROUP" = quote ] && cd ../quote-emu; mkdir -p out
 # 고친 앱(fix.patch)이 아니라 커밋 그대로의 앱으로 보는 묶음
-case "$GROUP" in *-now|handover|turn|paying|logins) cp plain.apk app.apk ;; esac
+case "$GROUP" in *-now|handover|turn) cp plain.apk app.apk ;; esac
 adb wait-for-device; adb shell settings put global window_animation_scale 0; adb shell settings put global hide_error_dialogs 1; adb shell settings put secure show_ime_with_hard_keyboard 1; sleep 30
 adb logcat -G 16M; adb logcat -c; adb install -r app.apk
 # 에뮬레이터와 이어진 adb 가 저절로 끊겼다 이어지면 폰에서 시험 서버로 가는 길이 사라진다. 없어진 길을 바로 다시 만들고 적어 둔다.
@@ -31,7 +31,7 @@ case "$GROUP" in
   turn) PARTS="turned"; export APP_URL=https://localhost:8443 ;;
   logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
   behind|unsure|improve|webfiles|resend|steady|clip|rules|wide) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
-  paying|paylook) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;
+  small) PARTS="small"; export APP_URL=https://localhost:8443 ;;
   handover) PARTS="covered handover"; export APP_URL=https://localhost:8443 ;;
   voice) adb install -r -g fake.apk ;;
 esac

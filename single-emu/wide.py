@@ -27,7 +27,7 @@ def wide():
     sh("cmd", "uimode", "night", "yes"); time.sleep(5); find(PAGE, 25); shot("v06-wide-dark"); sh("cmd", "uimode", "night", "no"); time.sleep(5); find(PAGE, 25)
     ok = scale(2.0); g = look("v07-wide-large", "가로, 글자 두 배"); print("본 것", g, flush=True); log("가로, 글자 두 배: 페이지가 크고 쓰는 칸과 끝내기가 화면 안에 있다", ok and g["tall"] > .75 and shown(g["done"]) and g["field"] and shown(g["field"][0]), g)
     was = spot("지우기"); w, h = size(); sh("input", "swipe", str(int(w * .8)), str(int(h * .42)), str(int(w * .8)), str(int(h * .12)), "500"); time.sleep(2); s = seen(); shot("v08-wide-large-scrolled"); last = spot("지우기"); log("가로, 글자 두 배: 옆을 밀면 마지막 페이지 단추에 닿는다", shown(last), (was, last, s))
-    click(edits()[0]); time.sleep(2.5); t = look("v09-wide-large-typing", "가로, 글자 두 배로 쓰는 중"); log("가로, 글자 두 배: 쓰는 중에도 쓰는 칸이 보인다", t["field"] and shown(t["field"][0]), t); hide_ime(); time.sleep(2)
+    click(edits()[0]); time.sleep(2.5); t = look("v09-wide-large-typing", "가로, 글자 두 배로 쓰는 중"); log("가로, 글자 두 배: 쓰는 중에도 주소와 쓰는 칸과 페이지가 보인다", t["field"] and shown(t["field"][0]) and shown(spot("shop.example")) and t["area"] and t["area"][3] - t["area"][1] > 80, (spot("shop.example"), t)); hide_ime(); time.sleep(2)
     turn(0); p = look("v10-portrait-large", "세로, 글자 두 배"); log("세로, 글자 두 배: 끝내기가 보인다", shown(p["done"]), p); scale(1.0)
     turn(1); tap(f"^{FULL}$"); ok = find("^로그인을 확인했습니다$|^로그인하지 않았습니다", 40) is not None; log("가로: 끝났어요를 누르면 끝난다", ok and waiting() == [], seen()[-6:]); turn_back()
 def turn_back(): sh("settings", "put", "system", "user_rotation", "0"); time.sleep(2)
