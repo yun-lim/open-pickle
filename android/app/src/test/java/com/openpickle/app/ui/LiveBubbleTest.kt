@@ -123,6 +123,18 @@ class LiveBubbleTest {
     }
 
     @Test
+    fun `승인 카드가 있으면 하는 일이 길어도 한 줄이고 지난 시간이 붙어도 아래가 밀리지 않는다`() {
+        show()
+        val one = below()
+        live = live?.start("아주 긴 이름 ".repeat(200)); frames(20)
+        assertTrue("두 줄까지 보인다", below() > one)
+        still = true; frames(20)
+        assertEquals(one, below())
+        now += 15_000; frames(80)
+        assertEquals(one, below())
+    }
+
+    @Test
     fun `움직이거나 도구가 바뀔 때는 읽지 않고 기다리거나 멈출 때만 알린다`() {
         show()
         assertNull(said("답을 준비하고 있습니다").getOrNull(SemanticsProperties.LiveRegion))
