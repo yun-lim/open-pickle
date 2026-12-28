@@ -9,7 +9,7 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy: {fail-fast: false, matrix: {code: [head, base]}}
+    strategy: {fail-fast: false, matrix: {code: [launch]}}
     name: ${{ matrix.code }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -21,7 +21,14 @@ jobs:
           git rm -rq android && git checkout -q "$(cat rev166/HEAD)" -- android
           if [ "${{ matrix.code }}" = base ]; then git rm -rqf android/app/src/main; git checkout -q "$(cat rev166/BASE)" -- android/app/src/main; fi
           echo "#### 코드 ${{ matrix.code }}: UNANSWERED_LIMIT $(grep -c UNANSWERED_LIMIT android/app/src/main/java/com/openpickle/app/ui/LiveAnswer.kt)"
-          rm -f android/app/src/test/java/com/openpickle/app/ui/LiveBubbleTest.kt
+          if [ "${{ matrix.code }}" = launch ]; then python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt'); t = p.read_text()
+          a = "        }\n        syncTasks()\n    }\n"
+          assert t.count(a) == 1, t.count(a)
+          p.write_text(t.replace(a, "        }\n        scope.launch { syncTasks() }\n    }\n"))
+          PY
+          fi
           cp rev166/Rev166Test.kt android/app/src/test/java/com/openpickle/app/ui/
           mkdir -p android/app/build/robolectric-android && cd android/app/build/robolectric-android
           for v in 14-robolectric-10818077-i7 15-robolectric-12650502-i7; do
@@ -30,7 +37,7 @@ jobs:
           printf '%s  %s\n' 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701 android-all-instrumented-14-robolectric-10818077-i7.jar 33c2d7cc4186d4605269d5d411fa1818972c5b30a9f70bfbbd3d430b076af52f android-all-instrumented-15-robolectric-12650502-i7.jar | sha256sum -c
       - run: |
           cd android; set +e
-          bash ./gradlew --no-daemon -x :app:robolectricAndroid :app:testDebugUnitTest --tests '*Rev166Test*' > /tmp/log 2>&1
+          bash ./gradlew --no-daemon -x :app:robolectricAndroid :app:testDebugUnitTest --tests '*Rev166Test*' --tests '*ChatScreenTest*' --tests '*LiveAnswerTest*' > /tmp/log 2>&1
           grep -E '^e: |^BUILD' /tmp/log | head -20
           mkdir -p app/build/review && cp /tmp/log app/build/test-results/testDebugUnitTest/*.xml app/build/review/
           python3 - <<'PY'
