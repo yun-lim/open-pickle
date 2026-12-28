@@ -11,8 +11,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,9 +38,13 @@ class PhoneLookupsTest {
     /** 서버가 아직 기다리는지. null 이면 보내지 못한다. */
     private var waits: Boolean? = true
 
+    /** 보내는 사이에 일어나는 일 */
+    private var whileSending: () -> Unit = {}
+    private lateinit var rows: PhoneRows
+
     @Before
     fun contacts() {
-        Robolectric.setupContentProvider(PhoneRows::class.java, ContactsContract.AUTHORITY).run {
+        rows = Robolectric.setupContentProvider(PhoneRows::class.java, ContactsContract.AUTHORITY).apply {
             for (id in 1L..12L) person(id, "김철수", "phone_v2" to listOf("010-0000-${1000 + id}", 2, null))
         }
     }
@@ -60,8 +66,9 @@ class PhoneLookupsTest {
 
     private fun ask(id: String, kind: String = "contacts") {
         val event = Json.parseToJsonElement("""{"lookup":{"id":"$id","kind":"$kind","names":["김철수"],"limit":10,"new":1}}""").jsonObject
-        PhoneLookups(app, scope).onAsked(event) { _, answer ->
-            sent += answer
+        PhoneLookups(app, scope).onAsked(event) { _, answer, allowed ->
+            whileSending()
+            if (allowed()) sent += answer
             waits ?: throw IOException("fixture")
         }
         shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.MINUTES)
@@ -111,6 +118,31 @@ class PhoneLookupsTest {
     }
 
     @Test
+    fun `읽는 도중에 끄면 찾은 것을 보내지 않는다`() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+        rows.meanwhile = { settings.turnOff(PhoneKind.Contacts) }
+        ask("h1")
+        assertEquals(listOf(PhoneAnswer("off")), sent)
+    }
+
+    @Test
+    fun `보내다 끊긴 사이에 끄면 다시 보낼 때 껐다고만 알린다`() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+        whileSending = { settings.turnOff(PhoneKind.Contacts) }
+        waits = null
+        ask("i1")
+        assertEquals("연결을 기다리던 첫 번째는 내보내지 않는다", listOf(PhoneAnswer("off"), PhoneAnswer("off")), sent)
+
+        var on = true
+        val body = postIfStill("찾은 것") { on }
+        assertEquals("찾은 것", Buffer().also(body::writeTo).readUtf8())
+        on = false
+        val out = Buffer()
+        assertThrows(IOException::class.java) { body.writeTo(out) }
+        assertEquals(0, out.size)
+    }
+
+    @Test
     fun `앱이 화면에 없거나 서버가 그만뒀으면 권한을 묻지 않는다`() {
         ask("d1")
         assertEquals(listOf("closed"), statuses())
@@ -148,7 +180,7 @@ class PhoneLookupsTest {
         ask("g1", kind = "calendar")
         assertEquals("기간이 없는 물음", listOf("failed"), statuses())
         ask("g2", kind = "photos")
-        PhoneLookups(app, scope).onAsked(null) { _, _ -> error("답하지 않는다") }
+        PhoneLookups(app, scope).onAsked(null) { _, _, _ -> error("답하지 않는다") }
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, sent.size)
     }

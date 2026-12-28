@@ -22,6 +22,8 @@ class PhoneRows : ContentProvider() {
     val rows = mutableListOf<Map<String, Any?>>()
     var asked: Uri? = null
     var where: String? = null
+    /** 읽는 사이에 일어나는 일 */
+    var meanwhile: () -> Unit = {}
 
     override fun onCreate() = true
     override fun getType(uri: Uri): String? = null
@@ -31,6 +33,7 @@ class PhoneRows : ContentProvider() {
     override fun query(uri: Uri, columns: Array<String>?, where: String?, args: Array<String>?, order: String?): Cursor {
         asked = uri
         this.where = where
+        meanwhile()
         return MatrixCursor(columns!!).also { cursor -> rows.forEach { row -> cursor.addRow(columns.map(row::get)) } }
     }
 }

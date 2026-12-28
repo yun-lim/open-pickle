@@ -66,6 +66,19 @@ internal class RuntimeHttpException(val status: Int, body: String) : IOException
 /** 매 전송마다 새로 만드는 멱등키. 같은 초안의 재시도는 이 값을 그대로 쓴다. */
 internal fun newClientMessageId(): String = UUID.randomUUID().toString()
 
+/** 연결을 기다리는 사이에 [allowed] 가 아니게 됐으면 내보내지 않고 실패한다. */
+internal fun postIfStill(payload: String, allowed: () -> Boolean): RequestBody {
+    val delegate = payload.toRequestBody(JSON_MEDIA_TYPE)
+    return object : RequestBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength() = delegate.contentLength()
+        override fun writeTo(sink: BufferedSink) {
+            if (!allowed()) throw IOException("보내기 전에 껐습니다")
+            delegate.writeTo(sink)
+        }
+    }
+}
+
 /** An ambiguous response must not replay user chat or an approval decision. */
 internal fun oneShotRuntimePost(payload: String): RequestBody {
     val delegate = payload.toRequestBody(JSON_MEDIA_TYPE)
@@ -649,8 +662,8 @@ class RuntimeApiClient internal constructor(
     }
 
     /** 서버가 아직 기다리고 있었는지 돌려준다. */
-    private suspend fun answerLookup(id: String, answer: PhoneAnswer): Boolean {
-        val body = json.encodeToString(answer).toRequestBody(JSON_MEDIA_TYPE)
+    private suspend fun answerLookup(id: String, answer: PhoneAnswer, allowed: () -> Boolean): Boolean {
+        val body = postIfStill(json.encodeToString(answer), allowed)
         return try {
             execute(authed("/api/v1/phone/lookups/$id/answer").post(body).build())
             true

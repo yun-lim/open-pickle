@@ -141,15 +141,23 @@ internal class PhoneLookups(
 
     fun header(): String = settings.header()
 
-    /** [send] 는 답을 보내고, 서버가 아직 기다리고 있었는지 돌려준다. 보내지 못하면 [IOException] 을 던진다. */
-    fun onAsked(data: JsonObject?, send: suspend (id: String, answer: PhoneAnswer) -> Boolean) {
+    /**
+     * [send] 는 답을 보내고, 서버가 아직 기다리고 있었는지 돌려준다. 보내지 못하면 [IOException] 을 던진다. 연결을 기다리는
+     * 사이에도 설정이 바뀔 수 있어, 내보내기 바로 전에 allowed 를 보고 아니면 보내지 않는다.
+     */
+    fun onAsked(data: JsonObject?, send: suspend (id: String, answer: PhoneAnswer, allowed: () -> Boolean) -> Boolean) {
         val lookup = data?.let { runCatching { RuntimeJson.decodeFromJsonElement<PhoneLookupData>(it).lookup }.getOrNull() }
         val kind = PhoneKind.entries.firstOrNull { it.key == lookup?.kind }
         if (lookup == null || kind == null) return
         synchronized(taken) { if (!taken.add(lookup.id)) return }
         scope.launch {
             try {
-                answer(kind, lookup) { answer -> retrying { send(lookup.id, answer) } }
+                answer(kind, lookup) { answer ->
+                    retrying {
+                        val now = stillSeen(kind, answer)
+                        send(lookup.id, now) { stillSeen(kind, now) == now }
+                    }
+                }
             } catch (_: IOException) {
                 // 다시 연결하면 서버가 또 묻는다.
                 synchronized(taken) { taken.remove(lookup.id) }
@@ -165,15 +173,20 @@ internal class PhoneLookups(
             PhonePermission.ask(kind)
             access = settings.access(kind)
         }
-        send(
-            when (access) {
-                PhoneAccess.On -> find(kind, lookup)
-                PhoneAccess.Ask -> PhoneAnswer("closed")
-                PhoneAccess.Refused -> PhoneAnswer("denied")
-                PhoneAccess.Off -> PhoneAnswer("off")
-            },
-        )
+        send(access.unseen() ?: find(kind, lookup))
     }
+
+    /** 볼 수 없으면 그 까닭을 알리는 답 */
+    private fun PhoneAccess.unseen(): PhoneAnswer? = when (this) {
+        PhoneAccess.On -> null
+        PhoneAccess.Ask -> PhoneAnswer("closed")
+        PhoneAccess.Refused -> PhoneAnswer("denied")
+        PhoneAccess.Off -> PhoneAnswer("off")
+    }
+
+    /** 찾거나 다시 보내는 사이에 껐으면 찾은 것 대신 껐다고 답한다. */
+    private fun stillSeen(kind: PhoneKind, answer: PhoneAnswer): PhoneAnswer =
+        if (answer.status == "found") settings.access(kind).unseen() ?: answer else answer
 
     private fun find(kind: PhoneKind, lookup: PhoneLookup): PhoneAnswer = runCatching {
         when (kind) {
