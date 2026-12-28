@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: focus, args: 'tests/test_save_login.py tests/test_vault.py tests/test_browser_handover.py'}
+          - {name: focus, args: 'tests/test_save_login.py tests/test_browser_handover.py tests/test_browser_session.py tests/test_vault.py'}
           - {name: all, args: '-n 4 --dist worksteal'}
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest

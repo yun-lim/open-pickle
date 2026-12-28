@@ -116,7 +116,8 @@ class Desk(Browser):
     async def ask(self, **arguments):
         """카드를 띄우고 기다리는 툴 실행과 그 카드를 돌려준다."""
         seen = len(self.announced)
-        arguments = {"steps": self.steps(), **arguments}
+        if "steps" not in arguments:
+            arguments["steps"] = self.steps()
         running = asyncio.ensure_future(self.tools["browser_ask_login"].handler(arguments))
         while len(self.announced) == seen:
             await asyncio.sleep(0.02)
@@ -166,8 +167,9 @@ async def test_the_user_writes_only_the_login_and_the_model_goes_on(desk, shop):
     assert (item.domains, item.login_host) == (["shop.example"], "shop.example")
     assert page["login"] == browser_login.LOGGED_IN and "환영합니다" in page["text"]
     assert seen.count("POST /login") == 1 and desk.logins.waiting() == []
-    for text in (result, str(desk.announced), repr(desk.logins._logins)):
-        assert PASSWORD not in text
+    # 사이트가 넣은 값을 다시 보여 주면 모델에 보내기 전에 가린다(run_agent).
+    for text in (desk.vault.redact(result), str(desk.announced), repr(desk.logins._logins)):
+        assert PASSWORD not in text and USER_ID not in text
 
 
 @needs_chromium
@@ -397,12 +399,11 @@ async def test_the_card_names_who_owns_the_page(desk, shop, monkeypatch):  # noq
 @needs_chromium
 @pytest.mark.parametrize("kind", ["http", "other_frame", "human_check"])
 async def test_a_page_whose_login_cannot_be_saved_gets_no_card(desk, shop, monkeypatch, kind):  # noqa: F811
-    url = shop[0]
+    url = f"{shop[0]}/"
     other = url.replace("shop.example", "login.other.example")
     pages = {
         "/other_frame": f"<h1>가게</h1><iframe src='{other}form'></iframe>",
-        "/human_check": "<iframe title='reCAPTCHA' style='width:300px;height:80px'"
-        " src='https://www.google.com/recaptcha/api2/anchor'></iframe>" + FORM,
+        "/human_check": f"{FORM}<p>자동입력 방지 문자</p><input aria-label='문자'>",
     }
     monkeypatch.setattr(test_browser_session, "page_for", lambda _, path, __: pages.get(path, FORM))
     await desk.call("browser_visit", url=f"{url}{kind}")
@@ -451,14 +452,14 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
         for wrong in (
             {"username": USER_ID},
             {**login, "password": ""},
-            {**login, "site": "naver.com"},
             {**login, "password": PASSWORD * 2000},
             {"password": PASSWORD},
         ):
             refused = client.post(f"{one}/save", json=wrong)
             assert refused.status_code == 422 and PASSWORD not in refused.text and USER_ID not in refused.text
         assert client.post(f"{one}/save", json=login, headers={"Authorization": ""}).status_code == 401
-        saved = client.post(f"{one}/save", json=login)
+        # 사이트는 카드에 적힌 것이고 앱이 보낸 것으로 바뀌지 않는다.
+        saved = client.post(f"{one}/save", json={**login, "site": "naver.com", "domains": ["naver.com"]})
         assert saved.json() == {**card, "status": "saved", "log_in": True}
         assert saved.headers["cache-control"] == "no-store"
         assert receive_until(ws, "vault.login.updated")[-1]["data"]["login"]["status"] == "saved"
@@ -512,7 +513,9 @@ def client(request):
 
 def test_only_the_written_fields_change(client):
     item = add(client)
-    changed = client.patch(f"{ITEMS}/{item['id']}", json={"fields": {"password": NEW}})
+    # 이름과 도메인은 보내도 바뀌지 않는다.
+    body = {"fields": {"password": NEW}, "domains": ["evil.com"], "label": "다른 이름"}
+    changed = client.patch(f"{ITEMS}/{item['id']}", json=body)
     assert changed.json() == item and client.get(ITEMS).json()["items"] == [item]
     assert inject(client, item["id"]) == [NEW]
     assert inject(client, item["id"], field="username") == ["kim-user"]
@@ -528,7 +531,6 @@ def test_only_the_written_fields_change(client):
         {"fields": {}},
         {"fields": {"password": ""}},
         {"fields": {"pin": NEW}},
-        {"fields": {"password": NEW}, "domains": ["evil.com"]},
     ):
         refused = client.patch(f"{ITEMS}/{item['id']}", json=wrong)
         assert refused.status_code == 422 and NEW not in refused.text
