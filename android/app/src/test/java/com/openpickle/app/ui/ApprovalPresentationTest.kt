@@ -83,7 +83,7 @@ class ApprovalPresentationTest {
         listOf("evil.shop", "pay.evil.io", "결제.com", "결제.한국", "xn--od1b.xn--3e0b707e", "주소:evil.shop", "evil.shop에서", "evil.shop.다음").forEach {
             assertEquals(it, 1 to 0, counts(it))
         }
-        listOf("kim.lee@example.com", "문의는kim@example.com으로", "kim.lee@결제.com", "a+b@example.co.kr.").forEach { assertEquals(it, 0 to 1, counts(it)) }
+        listOf("kim.lee@example.com", "문의는kim@example.com으로", "문의는kim.lee@example.com으로", "kim.lee@결제.com", "a+b@example.co.kr.").forEach { assertEquals(it, 0 to 1, counts(it)) }
         listOf("회의록.HWPX", "a.jpeg", "index.html", "1.5kg", "12.30", "했습니다.그리고", "node.js").forEach { assertEquals(it, 0 to 0, counts(it)) }
     }
 
