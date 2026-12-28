@@ -55,7 +55,7 @@ internal fun RuleSheet(client: RuleClient, onBack: () -> Unit, onDismiss: () -> 
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(client, generation) { state = client.list() }
+    LaunchedEffect(client, generation) { val got = client.list(); Probe.note("규칙 상태를 바꿈"); state = got }
 
     fun open(next: RuleEdit?, message: String? = null) {
         edit = next
@@ -223,7 +223,7 @@ private fun RuleList(
     notice?.let { SheetNotice(it, isError = true, Modifier.padding(bottom = 10.dp)) }
     HorizontalDivider(color = hairline)
     when (state) {
-        null -> SheetSkeleton("규칙을 확인하는 중…")
+        null -> { Probe.first("규칙"); SheetSkeleton("규칙을 확인하는 중…") }
         RuleListState.Unsupported -> SheetMessage("이 서버에는 규칙이 없습니다. 서버를 업데이트하면 쓸 수 있습니다.")
         RuleListState.SignInRequired -> SheetMessage("규칙을 읽을 수 없습니다. 서버 주소와 토큰을 확인하세요.")
         RuleListState.InsecureConnection -> SheetMessage("규칙을 보려면 HTTPS 서버 연결이 필요합니다.")
