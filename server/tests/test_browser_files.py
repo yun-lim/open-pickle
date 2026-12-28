@@ -43,7 +43,6 @@ from .test_browser_session import (  # noqa: F401
     PASSWORD,
     SEND_CUT,
     add_login,
-    cut_shop,
     login_steps,
     pay_script,
     shop,
@@ -227,6 +226,10 @@ def big(monkeypatch, endless):
         where, _, query = path.partition("?")
         if where == "/news":
             return NEWS + PUSH.get(unquote(query), PUSH["주소로"])
+        if where == "/order":
+            return pay_script(f"{SEND_CUT}.catch(() => 0); location = '{query}'")
+        if where == "/cut":
+            raise ConnectionError("받고 나서 끊는다")
         if where == "/for":
             return file(f"{unquote(query)} 영수증.pdf", pdf(unquote(query)))
         pages = {
@@ -594,10 +597,9 @@ async def test_a_program_is_not_attached(desk, shop):  # noqa: F811
         ("/receipt", "영수증.pdf: 받아서 이번 답에 붙였습니다"),
     ],
 )
-async def test_a_file_that_came_with_a_cut_off_press_is_still_told(desk, shop, monkeypatch, path, told):  # noqa: F811
+async def test_a_file_that_came_with_a_cut_off_press_is_still_told(desk, shop, path, told):  # noqa: F811
     """버튼 하나가 주문도 보내고 파일도 받을 때, 주문이 끊겨 그 화면을 버려도 파일 소식은 다음 화면에서 알린다."""
-    cut_shop(monkeypatch, pay_script(f"{SEND_CUT}.catch(() => 0); location = '{path}'"))
-    await desk.open(shop, "/order")
+    await desk.open(shop, f"/order?{path}")
     with pytest.raises(ToolUnsure):
         await desk.press("결제하기")
     (line,) = (await desk.phone.call("browser_look"))["downloads"]
