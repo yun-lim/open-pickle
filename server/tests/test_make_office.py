@@ -474,6 +474,18 @@ async def test_a_slide_with_only_a_title_is_as_big_as_the_cover():
     assert deck[2].shapes.title.text_frame.paragraphs[0].runs[0].font.size == Pt(40)
 
 
+async def test_many_lists_that_start_over_are_made_quickly():
+    """이어지지 않는 번호마다 번호 매기기를 새로 만든다. 3,000줄에 1분이 넘게 걸렸다."""
+    numbers = [i % 9 + 2 for i in range(3000)]
+    start = time.perf_counter()
+    document = await word("\n\n글\n\n".join(f"{n}. 항목" for n in numbers))
+    assert time.perf_counter() - start < 20
+    lists = document.part.numbering_part.element
+    starts = {num.numId: num.lvlOverride_lst[0].startOverride.val for num in lists.num_lst if num.lvlOverride_lst}
+    items = [p._p.pPr.numPr.numId.val for p in document.paragraphs if p.text == "항목"]
+    assert [starts[item] for item in items] == numbers and len(set(items)) == 3000
+
+
 @pytest.mark.parametrize("name", ["a.docx", "a.pptx", "a.pdf"])
 async def test_a_file_that_lost_a_word_or_a_number_is_not_given(monkeypatch, name):
     content = "# 견적\n\n1. 우유 두 갑\n2. 합계 3,000원"
@@ -495,6 +507,7 @@ async def test_a_file_that_lost_a_word_or_a_number_is_not_given(monkeypatch, nam
     "content",
     [
         "[글](https://a.com/b_(c)?d=1 '설명')을 보고 <https://a.com/%EA%B0%80>을 본다. <a@b.com>로 보낸다",
+        "[위키](https://ko.wikipedia.org/wiki/A_(B_(C2)))와 [글](<https://a.com/a b2> '설명')",
         "```python\nx = '&eacute; &#49;'\n```\n\n&eacute;",
         "`K \\`가` 나 `다` 라",
         "> 1. [X] 하나\n>    - [ ] 둘\n\n1. 가\n1. 나\n\n메모: 다",
