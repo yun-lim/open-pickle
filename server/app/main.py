@@ -2201,6 +2201,7 @@ async def _resume_after_approval(
                 job_origin.set(origin)
                 # "30분 뒤에" 는 승인한 때가 아니라 그 말을 한 때부터 센다.
                 asked_at.set(asked[-1].created_at)
+                asking_message_id.set(asked[0].id)
             async with rt.busy(task_id):
                 outcome = await execute_approved(
                     rt.store, approval.id, tool, rt.limits.max_seconds

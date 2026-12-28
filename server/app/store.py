@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -95,6 +95,8 @@ class ConversationNotes:
 
 
 DELETED_TITLE = "지운 대화"
+# 기억에 적힌 사실과 그때
+Dated = tuple[str, datetime]
 
 
 @dataclass(frozen=True)
@@ -464,8 +466,16 @@ class Store(Protocol):
         actor: str = "user",
         said_at: datetime | None = None,
         unchanged_since: datetime | None = None,
+        gone: Sequence[Dated] = (),
+        still: Sequence[Dated] = (),
+        forget_previous: bool = False,
     ) -> s.Memory | None:
-        """없는 기억이면 None. unchanged_since 를 주면 updated_at 이 그대로일 때만 고친다."""
+        """없는 기억이면 None. unchanged_since 를 주면 updated_at 이 그대로일 때만 고친다.
+
+        gone 은 이제 맞지 않는 옛 사실과 바뀐 때이고 previous 에 더한다. forget_previous 면 전에 남긴 것은 지우고 gone 만
+        남긴다. still 은 함께 적혀 있던, 아직 맞는 사실과 그 말을 한 때이고 기억 하나씩으로 남는다. 고치는 것과 한 번에
+        저장한다.
+        """
         ...
 
     async def delete_memory(
@@ -749,13 +759,25 @@ class InMemoryStore:
         actor: str = "user",
         said_at: datetime | None = None,
         unchanged_since: datetime | None = None,
+        gone: Sequence[Dated] = (),
+        still: Sequence[Dated] = (),
+        forget_previous: bool = False,
     ) -> s.Memory | None:
         memory = self.memories.get(memory_id)
         if memory is None or unchanged_since not in (None, memory.updated_at):
             return None
-        memory = memory.model_copy(update={"content": content, "updated_at": said_at or utcnow()})
+        old = [s.OldFact(content=text, changed_at=at) for text, at in gone]
+        memory = memory.model_copy(
+            update={
+                "content": content,
+                "updated_at": said_at or utcnow(),
+                "previous": old if forget_previous else [*memory.previous, *old],
+            }
+        )
         self.memories[memory_id] = memory
         self._audit(actor, "memory.updated", memory_id, {})
+        for text, at in still:
+            await self.add_memory(text, actor=actor, said_at=at)
         return memory
 
     async def delete_memory(
