@@ -569,6 +569,32 @@ def test_days_google_counts_differently_are_not_touched(connected, google):
     assert "이 회차만 바꿀 수 있습니다" in refused(connected, "calendar_delete_event", **change)
 
 
+def test_a_day_moved_far_away_is_not_taken_for_a_deleted_one(connected, google):
+    """5월로 옮겨 둔 보강을 지운 회차로 보면, 그 회차를 빼 달라고 보내고 거기 적힌 메모도 묻지 않는다."""
+    series = weekly(google, "FREQ=WEEKLY;BYDAY=MO;COUNT=5")
+    moved, later = one(series, "01-12"), one(series, "01-26")
+    far = {"start": "2037-05-20T10:00", "description": "지수 평가 이야기"}
+    run(connected, "calendar_update_event", **moved, scope="this", **far)
+    google.requests.clear()
+    for change in (
+        {"scope": "following", "start": "2037-01-27T10:00"},
+        {"scope": "all", "attendees": ["jisu@example.com"], "share_description": True},
+    ):
+        reason = refused(connected, "calendar_update_event", **later, **change)
+        assert "있어야 할 1회(2037년 1월 12일(월))를 찾지 못해" in reason
+    gone = {**later, "start": "2037-01-26T10:00"}
+    assert "찾지 못해" in refused(connected, "calendar_delete_event", **gone, scope="following")
+    # 옮겨 둔 그 회차를 고르면 어디 있는지 안다.
+    shown = card(connected, "calendar_update_event", **moved, scope="all", new_title="수업").summary
+    assert "따로 고친 1회(2037년 1월 12일(월))는" in shown
+    # 모두 지울 때는 몰라도 된다.
+    shown = card(connected, "calendar_delete_event", **gone, scope="all").summary
+    assert "전체: 5회" in shown and "찾지 못한 1회(2037년 1월 12일(월))도 지움" in shown
+    assert google.sent("PATCH") == google.sent("POST") == []
+    approve(connected, "calendar_delete_event", **gone, scope="all")
+    assert days(google, "2037-06-01") == []
+
+
 # --- 카드를 띄우지 않는 것 ---
 
 
@@ -821,6 +847,22 @@ def test_a_note_on_one_edited_day_is_asked_about_before_inviting_to_the_series(c
         assert "보일 수 있" not in card(connected, "calendar_update_event", **quiet).summary
     run(connected, "calendar_update_event", **day, scope="this", description="")
     assert "보일 수 있" not in card(connected, "calendar_update_event", **change, scope="all").summary
+
+
+def test_what_an_edited_day_shows_or_keeps_is_on_the_card(connected, google):
+    """전체를 바꿔도 따로 고친 회차는 그대로일 수 있다."""
+    series = weekly(google, attendees=[JISU])
+    edited = {"new_title": "지수 몰래 평가", "location": "3층"}
+    run(connected, "calendar_update_event", **one(series, "01-12"), scope="this", **edited)
+    change = {**one(series, "01-19"), "scope": "all"}
+    lines = card(connected, "calendar_update_event", **change, attendees=["hana@example.com"]).summary.splitlines()
+    assert "따로 고친 회차의 제목도 보일 수 있음: 지수 몰래 평가" in lines
+    assert "따로 고친 회차의 장소도 보일 수 있음: 3층" in lines
+    removing = {**change, "remove_attendees": ["jisu@example.com"]}
+    lines = card(connected, "calendar_update_event", **removing).summary.splitlines()
+    assert "따로 고친 1회(2037년 1월 12일(월))에는 초대가 남을 수 있음: 지수 <jisu@example.com>" in lines
+    assert not any("도 보일 수 있음" in line for line in lines)
+    assert "초대가 남을" not in card(connected, "calendar_update_event", **change, new_title="팀 회의").summary
 
 
 def test_guests_are_not_mailed_when_the_user_says_so(connected, google):

@@ -835,6 +835,26 @@ def test_an_old_note_is_not_shown_to_a_new_guest_without_asking(connected, googl
     assert google.events[ACCOUNT][event_id]["description"] == ""
 
 
+def test_a_note_cut_off_in_the_list_is_read_before_it_is_shown(connected, google):
+    """목록은 긴 설명을 자른다. 화상 회의 안내 뒤에 적은 메모를 모델도 사용자도 보지 못한 채 보이면 안 된다."""
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    note = "가" * 700 + " 지수는 이번 평가에서 탈락시킬 예정"
+    event_id = google.add("회의", *times, description=note)
+    listed = run(connected, "calendar_list_events", start="2027-01-18")["events"][0]["description"]
+    assert "탈락" not in listed
+    change = {"event_id": event_id, "title": "회의", "attendees": [JISU]}
+    allowed = {**change, "share_description": True}
+    # 보지 못한 글을 보여도 된다고 적어도 한 번은 읽게 한다. 다음에 다른 사람을 초대할 때도 그렇다.
+    for first in (change, allowed):
+        reason = refused(connected, "calendar_update_event", **first)
+        assert "탈락시킬 예정" in reason and "가" * 201 not in reason
+        shown = card(connected, "calendar_update_event", **allowed).summary
+        assert f"참석자에게 보이는 설명: {note}\n" in shown
+    refused(connected, "calendar_update_event", **allowed)
+    run(connected, "calendar_update_event", **allowed)
+    assert google.mailed == [["jisu@example.com"]]
+
+
 def test_a_note_for_guests_is_shown_on_the_card(connected, google, with_guest):
     line = "참석자에게 보이는 설명: 자료를 가져와 주세요"
     note = {"description": "자료를 가져와 주세요"}

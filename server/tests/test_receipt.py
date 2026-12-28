@@ -126,11 +126,12 @@ def test_a_failure_is_left_out_only_when_it_was_made_up_for(outcomes, lines):
 @pytest.mark.parametrize(
     ("again", "told"),
     [
-        ({"title": "회의", "day": "월", "share": True}, False),
-        ({"title": "회의", "day": "월"}, False),
-        # 하나라도 다르거나 빠졌으면 다른 일일 수 있다.
-        ({"title": "회의", "day": "화", "share": True}, True),
-        ({"title": "회의", "share": True}, True),
+        ({"title": "회의", "on": False, "share_description": True}, False),
+        ({"title": "회의", "on": False}, False),
+        # 하나라도 다르거나 빠졌으면 다른 일일 수 있다. 끄기와 켜기도 그렇다.
+        ({"title": "모임", "on": False, "share_description": True}, True),
+        ({"title": "회의", "on": True, "share_description": True}, True),
+        ({"title": "회의", "share_description": True}, True),
     ],
 )
 def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, told):
@@ -143,7 +144,7 @@ def test_a_failure_is_dropped_only_when_the_same_request_was_completed(again, to
     tools = ToolRegistry([Tool(spec, RiskLevel.LOW, run, title="할 일 추가", changes=True)])
 
     def lines(**more):
-        asked = '{"title": "회의", "day": "월", "share": false}'
+        asked = '{"title": "회의", "on": false, "share_description": false}'
         failed = add("회의", False, arguments=asked, **more)
         done = add("회의", True, approval_id="a", arguments=json.dumps(again, ensure_ascii=False))
         assert "⚠️ 할 일 추가: 일부는" in receipt([done, failed], tools)
