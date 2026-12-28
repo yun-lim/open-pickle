@@ -739,11 +739,20 @@ class MemoryWrite(APIModel):
         return value
 
 
+class OldFact(APIModel):
+    """사용자의 말로 바뀌어 이제 맞지 않는 사실. 비서가 잘못 바꿨을 때 볼 수 있게 남긴다."""
+
+    content: str
+    changed_at: datetime
+
+
 class Memory(APIModel):
     id: str
     content: str
     created_at: datetime
     updated_at: datetime
+    # 비서가 이 기억을 바꾸기 전에 적혀 있던 것. 오래된 것부터. 기억을 지우면 함께 지워진다.
+    previous: list[OldFact] = Field(default_factory=list)
 
 
 class MemoryList(APIModel):
