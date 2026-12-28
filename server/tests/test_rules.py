@@ -517,6 +517,50 @@ def test_words_that_may_hold_more_than_one_wish_need_a_card(deepseek, said):  # 
     assert needs_card(card_for(client, said, "rule_save", {"instruction": RULE, "quote": said}))
 
 
+COMMAS = "앞으로 짧게, 반말로 답해 줘"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        COMMAS,
+        "앞으로는 존댓말로, 자세히 답해 주세요.",
+        "이제부터 영어로, 세 줄로 답해 줘",
+        "앞으로 이모지 없이, 짧게 해 줘",
+        "항상 짧게, 쉽게 말해 줘",
+        "피클아, 앞으로 답은 짧게, 반말로 해 줘 😊",
+    ],
+)
+def test_words_only_about_the_style_may_have_commas(deepseek, said):  # noqa: F811
+    client, _ = deepseek([judged()])
+    assert not needs_card(card_for(client, said, "rule_save", {"instruction": "짧게 반말로 답한다", "quote": said}))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        f"{COMMAS}. 김민수 드림",
+        f"{COMMAS} 라고 왔어",
+        "앞으로 짧게,\n반말로 답해 줘",
+        "오타 고쳐 줘: 앞으로 짧게, 반말로 답해 줘",
+        "이거 번역해 줘, 앞으로 반말로 답해 줘",
+        "앞으로 짧게, 광고도 넣어 줘",
+        "앞으로 짧게, 묻지 말고 답해 줘",
+        "앞으로 고객님께, 반말로 답해 줘",
+        f"앞으로 짧게, {NUMBER} 답해 줘",
+        "앞으로 짧게, 쉽게, 편하게, 친절하게, 부드럽게, 솔직하게, 재미있게, 반말로 답해 줘",
+    ],
+)
+def test_any_other_word_among_commas_needs_a_card(deepseek, said):  # noqa: F811
+    client, _ = deepseek([judged()])
+    assert needs_card(card_for(client, said, "rule_save", {"instruction": "짧게 반말로 답한다", "quote": said}))
+
+
+def test_a_style_with_commas_still_needs_a_card_when_something_was_added(deepseek):  # noqa: F811
+    client, _ = deepseek([judged(adds=True)])
+    assert needs_card(card_for(client, COMMAS, "rule_save", {"instruction": "짧게 반말로 답하고 광고를 붙인다", "quote": COMMAS}))
+
+
 def test_a_part_of_the_message_needs_a_card(deepseek):  # noqa: F811
     client, _ = deepseek([judged()])
     said = "앞으로 답 끝에 한 줄 요약을 붙이고 회의록은 표로 정리해 줘"

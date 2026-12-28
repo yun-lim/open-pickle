@@ -119,6 +119,18 @@ _ONE_WISH = re.compile(
     ),
     re.IGNORECASE,
 )
+# 말투와 길이를 말하는 낱말만으로 된 말. "앞으로 짧게, 반말로 답해 줘" 처럼 쉼표로 이어도 남의 글과 섞일 자리가 없고, 섞였어도
+# 말투가 바뀔 뿐이다.
+STYLE_MAX_CHARS = 40
+_ONLY_STYLE = re.compile(
+    r"(?:앞으로(?:는|도)?|이제(?:부터)?(?:는)?|(?:다음|지금|오늘) ?부터(?:는)?|항상|늘|언제나)"
+    r"(?:,? (?:(?:좀|더|꼭|모든|네|모두|다|그리고)|(?:답|대답|답변|말)(?:은|을|도)?"
+    r"|(?:짧|간단하|간결하|길|쉽|편하|친절하|친근하|부드럽|딱딱하|정중하|공손하|솔직하|귀엽|재미있)게(?:만)?|간단히|자세히|천천히"
+    r"|(?:반말|존댓말|높임말|음슴체|해요체|영어|한국어|한글|목록|표)(?:로|으로)(?:만)?"
+    r"|(?:한|두|세|네|다섯|\d{1,2}) ?(?:줄|문장|문단)(?:로|으로|만|\s?(?:이내|안)(?:로|으로))"
+    r"|(?:이모지|이모티콘|표|굵은 글씨)(?:는|를)? ?(?:없이|쓰지 말고|빼고)))+"
+    r",? ?(?:(?:답|대답|말)해|해|써|말해) ?(?:줘요?|주세요|줄래|주라)?",
+)
 _REQUEST = re.compile(r"(?:줘요?|세요|시오|줄래|주라|달라|해라|하자|지 ?마)(?![가-힣])")
 # 문장이 둘이거나, 남의 글이나 앞에 나온 것을 가리키는 말
 _NOT_ALONE = re.compile(
@@ -194,11 +206,15 @@ def _is_only(said: str, quote: str) -> bool:
     """
     if len(said) > TYPED_MAX_CHARS:
         return False
+    one_line = "\n" not in said.strip() and len(said) <= STYLE_MAX_CHARS
     said, quote = (_CALLS.sub("", _CALLS.sub("", text.strip())) for text in (said, quote))
+    if _squeezed(said) != _squeezed(quote):
+        return False
+    if one_line and _ONLY_STYLE.fullmatch(" ".join(said.split())):
+        return True
     wish = _NAMED.sub("", said)
     return (
-        _squeezed(said) == _squeezed(quote)
-        and _NOT_ALONE.search(wish) is None
+        _NOT_ALONE.search(wish) is None
         and _ONE_WISH.fullmatch(" ".join(wish.split())) is not None
         and len(_REQUEST.findall(wish)) <= 1
         # "앞으로 계속 해 줘" 만으로는 무엇을 하라는지 알 수 없다.
