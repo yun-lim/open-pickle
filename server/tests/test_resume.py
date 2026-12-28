@@ -307,6 +307,24 @@ def test_only_an_answer_whose_steps_were_recorded_is_resumed(assistant, status):
         assert notices(client) == [("답하지 못했어요", main.INTERRUPTED)] and sent == []
 
 
+@pytest.mark.parametrize("cut", ["run.started", "running"])
+def test_an_answer_cut_off_as_it_starts_is_finished(assistant, monkeypatch, cut):
+    """시작을 적는 두 기록 사이에서 꺼져도 옛 서버가 하던 답으로 보지 않는다."""
+    client, sent = assistant(text_reply("네"))
+    store = client.app.state.runtime.store
+    held, release = (
+        hold(monkeypatch, store, "add_audit", lambda *args: cut in args)
+        if cut == "run.started"
+        else hold(monkeypatch, store, "update_task", lambda _, **kw: kw.get("status") == cut)
+    )
+    task_id = chat(client, "안녕")["task_id"]
+    wait_until_running(held)
+    release()
+    restart(client)
+    assert wait_for_task(client, task_id, "completed")["result"] == "네"
+    assert notices(client) == [("답변이 왔어요", "네")] and len(sent) == 1
+
+
 def test_a_saved_answer_is_not_written_again(assistant, monkeypatch):
     client, sent = assistant(text_reply("3시예요"))
     store = client.app.state.runtime.store
