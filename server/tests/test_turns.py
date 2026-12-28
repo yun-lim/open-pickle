@@ -12,7 +12,8 @@ import pytest
 
 from app import main
 from app.agent import CREATE_FILE
-from app.images import NOT_LINKED
+from app.answer_check import MAYBE_DONE, NOTHING_DONE
+from app.media import NOT_LINKED, TEXT_ONLY
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -536,7 +537,7 @@ def test_an_added_word_about_pictures_brings_their_rule(talk):
     until(lambda: new)
     release()
     wait_for_task(client, first["task_id"], "completed")
-    assert old[1]["messages"][-1]["content"] == f"{MORE_SAID}\n{NOT_LINKED}"
+    assert old[1]["messages"][-1]["content"] == f"{MORE_SAID}\n{NOT_LINKED} {TEXT_ONLY}"
 
 
 def add_guarded(client):
@@ -707,6 +708,40 @@ def test_an_answer_already_shown_stays_when_the_added_work_is_not_done(talk, end
     # 앱이 답을 지우지 않도록, 끝나기 전에 취소로 알리지 않는다.
     statuses = [e["data"]["task"]["status"] for e in events if e["type"] == "task.updated"]
     assert "canceled" not in statuses
+
+
+@pytest.mark.parametrize("said", ["https://made-up.example/1 를 보세요", "메일을 보냈습니다"])
+@pytest.mark.parametrize("end", ["reject", "expire", "unknown", "hang"])
+def test_a_rewritten_answer_says_once_that_the_added_work_is_not_done(talk, end, said):
+    """새로 쓴 답을 다시 보다가 뜬 카드의 일이 되지 않았거나 됐는지 모르면, 그 답에 한 번만 알린다."""
+    client, old, new = talk(
+        [text_reply("홍구삼겹입니다"), text_reply(f"홍구삼겹. {said}"), tool_reply("mail")],
+        [HAND_OVER],
+        approval_ttl_seconds=1 if end == "expire" else 300,
+        agent_max_seconds=3 if end == "hang" else 180,
+    )
+    if end in ("unknown", "hang"):
+
+        async def broken(arguments):
+            await asyncio.sleep(60 if end == "hang" else 0)
+            raise OSError("끊김")
+
+        add_tool(client, "mail", broken, risk=RiskLevel.HIGH)
+    else:
+        add_mail(client)
+    first, second = finished_then_added(client, "맛집 추천해 줘", "그거 메일로 보내 줘")
+    if end != "expire":
+        card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+        decide(client, card, "reject" if end == "reject" else "approve")
+    answer = wait_for_task(client, first["task_id"], "completed")["result"]
+    told = {
+        "reject": ["사용자가 승인을 거절해 '메일 보내기' 작업은 하지 않았습니다", NOTHING_DONE],
+        "expire": ["시간 안에 승인하지 않아 '메일 보내기' 작업은 하지 않았습니다", NOTHING_DONE],
+        "unknown": ["의 결과를 확인하지 못했습니다(미확인)", MAYBE_DONE],
+        "hang": ["의 결과를 확인하지 못했습니다(미확인)", MAYBE_DONE],
+    }[end]
+    assert len(old) == 3 and "홍구삼겹. " in answer
+    assert [answer.count(x) for x in told] == ([0, 1] if "보냈습니다" in said else [1, 0])
 
 
 def test_words_joined_to_an_answer_stay_with_it_later(talk):
