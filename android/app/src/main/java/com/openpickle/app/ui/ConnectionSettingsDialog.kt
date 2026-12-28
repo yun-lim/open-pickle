@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,14 +21,18 @@ import com.openpickle.app.R
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.isValidToken
 import com.openpickle.app.data.normalizeRuntimeUrl
+import com.openpickle.app.ui.theme.LocalOpenPickleColors
 
-/** 서버 주소와 토큰. 아직 연결하지 않았으면 앱을 열 때 바로 뜬다. */
 @Composable
-internal fun ConnectionSettingsDialog(
+fun ConnectionSettingsDialog(
     current: ConnectionSettings?,
     onSave: (ConnectionSettings) -> Unit,
-    onBack: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenVault: (() -> Unit)? = null,
+    onOpenSchedules: (() -> Unit)? = null,
+    onOpenMemories: (() -> Unit)? = null,
+    onOpenGoogle: (() -> Unit)? = null,
+    notificationRow: (@Composable () -> Unit)? = null,
 ) {
     var url by remember { mutableStateOf(current?.runtimeUrl.orEmpty()) }
     var token by remember { mutableStateOf(current?.apiToken.orEmpty()) }
@@ -37,7 +42,6 @@ internal fun ConnectionSettingsDialog(
 
     OpenPickleSheet(
         onDismiss = onDismiss,
-        onBack = onBack,
         unsaved = url != current?.runtimeUrl.orEmpty() || token != current?.apiToken.orEmpty(),
         actions = { close ->
             SecondaryButton("취소", close, Modifier.weight(1f))
@@ -51,7 +55,7 @@ internal fun ConnectionSettingsDialog(
     ) {
         SheetTitle("서버 연결")
         Text(
-            "서버 주소와 토큰은 이 폰에만 저장됩니다.",
+            "런타임 주소와 토큰은 이 기기에 저장됩니다.",
             modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -81,6 +85,30 @@ internal fun ConnectionSettingsDialog(
                     )
                 },
             )
+        }
+        if (onOpenSchedules != null || onOpenMemories != null || onOpenVault != null) {
+            val hairline = LocalOpenPickleColors.current.hairline
+            HorizontalDivider(Modifier.padding(top = 14.dp), color = hairline)
+            notificationRow?.let {
+                it()
+                HorizontalDivider(color = hairline)
+            }
+            onOpenSchedules?.let {
+                SheetLinkRow(R.drawable.ic_clock, "저장된 서버의 스케줄", it)
+                HorizontalDivider(color = hairline)
+            }
+            onOpenMemories?.let {
+                SheetLinkRow(R.drawable.ic_memory, "기억 관리", it)
+                HorizontalDivider(color = hairline)
+            }
+            onOpenGoogle?.let {
+                SheetLinkRow(R.drawable.ic_link, "Google 연결", it)
+                HorizontalDivider(color = hairline)
+            }
+            onOpenVault?.let {
+                SheetLinkRow(R.drawable.ic_lock, "볼트", it)
+                HorizontalDivider(color = hairline)
+            }
         }
     }
 }

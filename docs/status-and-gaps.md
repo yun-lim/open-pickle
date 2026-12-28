@@ -123,7 +123,7 @@
 ### P2 — Week 2 이후
 
 14. 스케줄러(cron), Android `NotificationListenerService`, outbox 폴링, `BleGlassesHub`(스마트글래스: 빠른 음성 입력 + 병렬 텍스트 HUD 출력).
-15. 대화의 삭제·내보내기는 있다(서버 API 2026-12-27: `DELETE /api/v1/conversations/{id}`, `GET /api/v1/conversations/{id}/export`, 앱은 설정의 "대화"). 남은 것은 기억·파일까지 포함한 전체 데이터 export/전체 삭제 API 와 UI 다.
+15. 대화 하나의 삭제·내보내기 서버 API 는 있다(2026-12-27: `DELETE /api/v1/conversations/{id}`, `GET /api/v1/conversations/{id}/export`). 남은 것은 기억·파일까지 포함한 전체 데이터 export/전체 삭제 API 와 UI 다.
 16. usage/비용 집계, 프로바이더 오류 코드(`provider_error`), 능력별 라우팅 env 오버라이드.
 17. 라이선스 미확정(Apache-2.0 또는 MIT 제안).
 18. 문서-코드 미세 불일치: `next_cursor` 미채움, `/health` 하드코딩, WS 스텁 이벤트가 `WsServerEvent` Literal 밖, `adb reverse` 의 `127.0.0.1` 평문 미허용.

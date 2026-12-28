@@ -76,7 +76,7 @@ private data class ScheduleNotice(val text: String, val isError: Boolean = true)
 
 /** 스케줄 시트. 목록을 보고, 만들고, 고치고, 켜고 끄고, 지우고, 지금 실행한다. */
 @Composable
-internal fun ScheduleListDialog(client: ScheduleListClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+internal fun ScheduleListDialog(client: ScheduleListClient, onDismiss: () -> Unit) {
     var generation by remember(client) { mutableIntStateOf(0) }
     var state by remember(client) { mutableStateOf<ScheduleListState?>(null) }
     var edit by remember { mutableStateOf<ScheduleEdit?>(null) }
@@ -210,7 +210,6 @@ internal fun ScheduleListDialog(client: ScheduleListClient, onBack: () -> Unit, 
 
     OpenPickleSheet(
         onDismiss = onDismiss,
-        onBack = onBack,
         // 고치던 내용이 있으면 바깥을 눌러도 닫지 않는다. 버리려면 취소를 누른다.
         dismissible = !busy && edit?.changed != true,
         confirm = edit?.schedule?.takeIf { confirmingDelete }?.let { schedule ->

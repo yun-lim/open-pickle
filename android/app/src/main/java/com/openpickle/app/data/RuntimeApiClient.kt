@@ -366,9 +366,6 @@ class RuntimeApiClient(
     )
 
     @Serializable
-    data class ConversationDeletedData(@SerialName("conversation_id") val conversationId: String)
-
-    @Serializable
     data class ApprovalEventData(val approval: ApprovalDto)
 
     @Serializable
@@ -422,11 +419,9 @@ class RuntimeApiClient(
     }
 
     /** 파일을 [target] 에 받는다. 끝까지 받은 것만 남긴다. */
-    suspend fun downloadFile(id: String, target: File) =
-        receive(httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build(), target)
-
-    private suspend fun receive(url: HttpUrl, target: File) {
+    suspend fun downloadFile(id: String, target: File) {
         val partial = File(target.path + ".part")
+        val url = httpUrl("/api/v1/files").toHttpUrl().newBuilder().addPathSegment(id).build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $apiToken").get().build()
         execute(request, fileClient) { body -> partial.outputStream().use { body.byteStream().copyTo(it) } }
         if (!partial.renameTo(target)) throw IOException("받은 파일을 저장하지 못했습니다")
@@ -435,16 +430,6 @@ class RuntimeApiClient(
     /** 이 서버에 하나뿐인 채팅. 없으면 서버가 만든다. */
     suspend fun mainConversation(): ConversationDto =
         json.decodeFromString(execute(authed("/api/v1/conversations/main").get().build()))
-
-    /** 대화의 글을 모두 담은 JSON 을 [target] 에 받는다. 사진과 파일은 이름 같은 정보만 들어 있다. */
-    suspend fun exportConversation(id: String, target: File) =
-        receive(conversationUrl(id, "export").build(), target)
-
-    /** 대화의 글과 파일을 모두 지운다. 하고 있는 일이나 기다리는 승인이 있으면 서버가 409 로 거절한다. */
-    suspend fun deleteConversation(id: String) {
-        val request = authed(conversationUrl(id).build()).delete(oneShotRuntimePost("")).build()
-        execute(request, oneShotClient) { }
-    }
 
     /** 최근 메시지 [limit] 건(오래된 순). [cursor] 를 주면 그보다 앞의 [limit] 건이다. */
     suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList =

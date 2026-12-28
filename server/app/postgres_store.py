@@ -26,7 +26,6 @@ from .store import (
     ApprovalExpired,
     ApprovalNotFound,
     ChatRequestRecord,
-    ConversationBusy,
     ConversationNotes,
     CursorNotFound,
     DeletedConversation,
@@ -589,7 +588,7 @@ class PostgresStore:
             )
 
     async def delete_conversation(
-        self, conversation_id: str, *, actor: str = "user", only_idle: bool = False
+        self, conversation_id: str, *, actor: str = "user"
     ) -> DeletedConversation | None:
         async with self.pool.acquire() as conn, conn.transaction():
             exists = await conn.fetchval(
@@ -597,17 +596,6 @@ class PostgresStore:
             )
             if exists is None:
                 return None
-            # 대화를 잠근 뒤에 본다. 먼저 보면 그사이 받은 말이 함께 지워진다.
-            if only_idle and await conn.fetchval(
-                """
-                SELECT EXISTS (SELECT 1 FROM tasks WHERE conversation_id = $1
-                               AND status NOT IN ('completed', 'failed', 'canceled'))
-                    OR EXISTS (SELECT 1 FROM approvals WHERE conversation_id = $1
-                               AND status = 'pending')
-                """,
-                conversation_id,
-            ):
-                raise ConversationBusy(conversation_id)
             # messages·chat_requests 는 conversations 를 따라 CASCADE 로, files 는 messages 를
             # 따라 CASCADE 로 지워진다. tasks.conversation_id 는 SET NULL 로 남는다.
             counts = await conn.fetchrow(

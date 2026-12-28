@@ -112,7 +112,6 @@ private const val OPEN_TRIES = 5
  * v3 시트 공통 셸: 본문은 스크롤하고 하단 액션은 고정한다. [confirm] 이 있으면 본문이 길어도 보이도록
  * 하단 액션 자리에서 묻고, 뒤로 가기는 시트를 닫지 않고 묻기만 그만둔다. 두 버튼 줄은 자리가 같으므로
  * 바뀐 직후의 터치는 무시한다. 접근성 동작은 막지 않는다. [unsaved] 는 닫으면 사라질 글이 있는지다.
- * 뒤로 가기와 하단의 닫기 버튼은 [onBack] 을, 바깥을 누르거나 끌어내리는 것은 [onDismiss] 를 부른다.
  *
  * material3 1.3.1은 뒤로 가기 허용 여부를 시트를 만들 때 읽은 값으로 굳힌다. 저장 중에만 닫기를
  * 막아야 하므로 시트 자체의 뒤로 가기는 끄고, 시트 창 안의 BackHandler가 현재 값을 확인한다.
@@ -121,7 +120,6 @@ private const val OPEN_TRIES = 5
 @Composable
 internal fun OpenPickleSheet(
     onDismiss: () -> Unit,
-    onBack: () -> Unit = onDismiss,
     dismissible: Boolean = true,
     unsaved: Boolean = false,
     securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
@@ -136,7 +134,6 @@ internal fun OpenPickleSheet(
     DisposableEffect(openSheet) { onDispose { openSheet.busy = false } }
     val canDismiss by rememberUpdatedState(dismissible)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    val currentOnBack by rememberUpdatedState(onBack)
     // 닫기 시작했으면 그 뒤에 저장이 시작돼도 끝까지 닫는다. 그때 막으면 시트는 이미 화면 밖이라 빈 창만 앱을 덮는다.
     val confirmValueChange = remember {
         var closing = false
@@ -159,7 +156,7 @@ internal fun OpenPickleSheet(
     }
     val close: () -> Unit = {
         if (canDismiss) {
-            scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnBack() }
+            scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnDismiss() }
         }
     }
 
@@ -390,39 +387,19 @@ internal fun SheetField(
     )
 }
 
-/** 구분선 사이에 놓는 48dp 이동 행. [hint] 는 무엇이 있는 곳인지, [status] 는 지금 어떤지다. */
+/** 구분선 사이에 놓는 48dp 이동 행. */
 @Composable
-internal fun SheetLinkRow(
-    @DrawableRes icon: Int,
-    text: String,
-    onClick: () -> Unit,
-    hint: String? = null,
-    status: String? = null,
-    enabled: Boolean = true,
-) {
+internal fun SheetLinkRow(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(icon), null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f).padding(vertical = if (hint == null) 0.dp else 8.dp)) {
-            Text(text, style = MaterialTheme.typography.bodyMedium)
-            hint?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        status?.let {
-            Text(
-                it,
-                Modifier.padding(start = 10.dp, end = 4.dp),
-                style = MaterialTheme.typography.bodySmall.tabular(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Icon(
             painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp),
             tint = LocalOpenPickleColors.current.minor,

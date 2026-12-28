@@ -54,7 +54,6 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
-import com.openpickle.app.data.RuntimeApiClient.ConversationDeletedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
@@ -346,11 +345,9 @@ internal fun ChatScreen(
     suspend fun syncHistory() = readingHistory.withLock {
         readMark.lose(bubbles)
         try {
-            val page = apiClient.latestMessages(openChat(), HISTORY_PAGE)
-            // 서버의 글이 이것뿐이면, 그보다 앞의 글은 그사이 지운 것이다.
-            val gap = page.nextCursor == null || hasGap(readMark.until, page.items)
-            val shown = if (page.items.isEmpty()) dropDeleted(bubbles, readMark.until) else bubbles
-            val merge = mergeServerHistory(shown, page.items, gap)
+            val page = apiClient.listMessages(openChat(), HISTORY_PAGE)
+            val gap = hasGap(readMark.until, page.items)
+            val merge = mergeServerHistory(bubbles, page.items, gap)
             bubbles = merge.bubbles
             if (gap) {
                 olderCursor = page.nextCursor
@@ -414,10 +411,10 @@ internal fun ChatScreen(
         }
     }
 
-    /** 글이 그려지고 [ready] 가 된 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
-    suspend fun drawnIndex(bubble: ChatBubble, ready: () -> Boolean = { true }): Int = snapshotFlow {
+    /** 글이 그려진 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
+    suspend fun drawnIndex(bubble: ChatBubble): Int = snapshotFlow {
         val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-        if (ready() && drawn == bubbles) rowIndex(bubble.rowKey) else -1
+        if (drawn == bubbles) rowIndex(bubble.rowKey) else -1
     }.first { it >= 0 }
 
     /**
@@ -495,19 +492,29 @@ internal fun ChatScreen(
         }
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            // 승인 목록도 다 읽은 뒤에 옮긴다. 먼저 옮기면 늦게 온 카드가 목록을 카드로 데려간다.
-            val index = drawnIndex(found) { (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys }
-            // 카드가 있으면 맨 아래는 답이 아니라 카드다.
-            followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
-            approvalInView.leave()
-            // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
-            val before = listState.layoutInfo
-            goingTo[0] = found.rowKey
-            listState.requestScrollToItem(index)
-            try {
-                snapshotFlow { listState.layoutInfo }.first { it !== before }
-            } finally {
-                goingTo[0] = null
+            fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
+            suspend fun go() {
+                val index = drawnIndex(found)
+                // 카드가 있으면 맨 아래는 답이 아니라 카드다.
+                followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
+                approvalInView.leave()
+                // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
+                val before = listState.layoutInfo
+                goingTo[0] = found.rowKey
+                listState.requestScrollToItem(index)
+                try {
+                    snapshotFlow { listState.layoutInfo }.first { it !== before }
+                } finally {
+                    goingTo[0] = null
+                }
+            }
+            val early = !cardsSeen()
+            go()
+            if (early) {
+                // 승인 목록이 늦게 와 카드가 목록을 데려가면 답으로 되돌린다. 그사이 손으로 옮기거나 찾기를 열었으면 그대로 둔다.
+                val moved = snapshotFlow { (listState.isScrollInProgress || finding) to cardsSeen() }
+                    .first { (moving, seen) -> moving || seen }.first
+                if (!moved && pendingApprovals.isNotEmpty()) go()
             }
         }
         onTaskOpened()
@@ -928,22 +935,6 @@ internal fun ChatScreen(
                             "approved" -> "승인 기록됨 · 도구 실행 결과는 별도 확인"
                             else -> "승인 상태: ${d.approval.status}"
                         }
-                        }
-                }
-                "conversation.deleted" -> event.data?.let { data ->
-                    runCatching { json.decodeFromJsonElement<ConversationDeletedData>(data) }
-                        .getOrNull()
-                        ?.takeIf { isCurrentConversation(conversationId, it.conversationId) }
-                        ?.let {
-                            replyingTo = null
-                            // 다시 읽지 못해도 지운 글이 남아 있지 않게 먼저 치운다.
-                            bubbles = dropDeleted(bubbles, serverTime(event.ts))
-                            olderCursor = null
-                            skipped = null
-                            scope.launch {
-                                files.forget()
-                                syncHistory()
-                            }
                         }
                 }
                 "browser.handover.requested", "browser.handover.updated" -> handovers.onEvent(event.data)

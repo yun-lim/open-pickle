@@ -12,7 +12,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.time.Instant
@@ -30,14 +29,6 @@ internal fun historyProblem(error: Exception, chatOpened: Boolean): HistoryProbl
     } else {
         HistoryProblem.Failed
     }
-
-/** 최근 글. 대화를 모두 지우면 채팅([id])도 없어지므로, 그때는 다시 열어 새 채팅을 읽는다. */
-internal suspend fun RuntimeApiClient.latestMessages(id: String, limit: Int): RuntimeApiClient.ChatMessageList = try {
-    listMessages(id, limit)
-} catch (error: RuntimeHttpException) {
-    if (error.status != 404) throw error
-    listMessages(mainConversation().id, limit)
-}
 
 /**
  * 글도 승인 카드도 없을 때 가운데에 보일 글. 앞의 글이 더 있으면(최근 기록이 모두 툴 기록일 때) null 이고,
