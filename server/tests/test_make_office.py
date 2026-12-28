@@ -12,7 +12,7 @@ from docx.oxml.ns import qn
 from pptx import Presentation
 from pptx.util import Pt
 
-from app.documents import make_file
+from app.documents import _html, make_file
 from app.files import FileRejected, read_upload
 from app.office_writer import SLIDES_MAX
 
@@ -96,7 +96,7 @@ def test_office_files_come_attached_to_the_answer(deepseek, name, said, told):  
     assert file["name"] == name and "officedocument" in file["mime"] and file["kind"] == "text"
     result = sent[1]["messages"][-1]["content"]
     assert told in result
-    assert "사용자가 준 파일을 고친 것이면" in result and "서식은 옮겨지지 않았다고 답에 적는다" in result
+    assert "사용자가 준 파일을 고친 것이면" in result and "쪽 배치는 옮겨지지 않았다고 답에 적는다" in result
     data = client.get(f"/api/v1/files/{file['id']}").content
     assert data[:2] == b"PK" and len(data) == file["size"]
 
@@ -106,7 +106,7 @@ def test_the_model_is_told_what_it_cannot_do(deepseek):  # noqa: F811
     ask(client, "안녕")
     (tool,) = [t["function"] for t in sent[0]["tools"] if t["function"]["name"] == "create_file"]
     assert "한글(hwp, hwpx) 파일은 만들지 못하니" in tool["description"]
-    assert "원래의 글꼴, 색, 그림, 쪽 배치는 지키지 못한다" in tool["description"]
+    assert "원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 지키지 못한다" in tool["description"]
     assert "'## 제목' 마다 한 장" in json.dumps(tool["parameters"], ensure_ascii=False)
 
 
@@ -266,6 +266,63 @@ async def test_odd_text_still_makes_a_file(content, wanted):
 async def test_a_long_line_with_a_space_first_is_split_and_ends():
     (first, *rest) = await slides("## 코드\n\n```\n " + "a" * 9000 + "\n```\n")
     assert sum(text.count("a") for slide in (first, *rest) for text in texts(slide)) == 9000
+
+
+DECK = """# 워크숍
+
+기획팀
+
+## 할 일
+
+1. 예약
+2. 버스
+
+- [x] 끝낸 일
+- [ ] 남은 일
+
+메모: 천천히 말한다
+
+## 예산
+
+모두 30만 원
+
+| 항목 | 금액 |
+| --- | --- |
+| 숙박 | 20만 |
+| 식사 | 10만 |
+
+앞당겨 예약
+"""
+
+
+async def test_slides_copied_from_what_was_read_look_the_same():
+    """실제 모델은 받은 PPT 를 고칠 때 read_file 로 읽은 글을 그대로 옮겨 적었다. 표가 "| 항목 | 금액 |" 이라는 글자로 나왔다."""
+    first = await made("발표.pptx", DECK)
+    read = "\n".join((await read_upload("file_2", "발표.pptx", first.data)).pages)
+    assert "| 항목 | 금액 |\n| 숙박 | 20만 |" in read and "1. 예약\n2. 버스\n- ☑ 끝낸 일\n- ☐ 남은 일\n메모:\n천천히 말한다" in read
+    copied = re.sub(r"\[슬라이드 \d\]\n# (?!워크숍)", "## ", read).replace("[슬라이드 1]\n", "")
+    before, after = await slides(DECK), await slides(copied)
+    assert [texts(slide) for slide in after] == [texts(slide) for slide in before]
+    assert after[1].notes_slide.notes_text_frame.text == "천천히 말한다"
+    assert not after[2].has_notes_slide and any(shape.has_table for shape in after[2].shapes)
+    assert re.findall(r'<a:bu(?:AutoNum type|Char char)="([^"]+)"', after[1].part.blob.decode()) == ["arabicPeriod"] * 2 + ["☑", "☐"]
+
+
+@pytest.mark.parametrize(
+    ("content", "tables", "wanted"),
+    [
+        ("합계\n| 가 | 나 |\n| 1 | 2 |\n다음 글", [[["가", "나"], ["1", "2"]]], "다음 글"),
+        ("| 가 | 나 |\n|---|---|\n| 1 | 2 |", [[["가", "나"], ["1", "2"]]], ""),
+        ("| 가 \\| 다 | 나 |\n| 1 | 2 |", [[["가 | 다", "나"], ["1", "2"]]], ""),
+        ("|x| 는 절댓값\n\n|x|", [], "|x|"),
+        ("```\n| 가 | 나 |\n| 1 | 2 |\n```", [], "| 가 | 나 |\n| 1 | 2 |"),
+    ],
+)
+async def test_tables_without_a_rule_are_tables(content, tables, wanted):
+    document = await word(content)
+    assert [[[cell.text for cell in row.cells] for row in table.rows] for table in document.tables] == tables
+    assert wanted in [p.text for p in document.paragraphs]
+    assert _html(content).count("<table") == len(tables), "PDF 도 같다"
 
 
 async def test_the_files_can_be_read_back():

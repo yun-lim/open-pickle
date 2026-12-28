@@ -75,7 +75,8 @@ class Block:
 
 
 _OUTSIDE = {"p", "ul", "ol", "pre", "blockquote", "table", "hr", "h1", "h2", "h3", "h4", "h5", "h6"}
-_BOX = re.compile(r"\[([ xX])\] ")
+# "☑ " 는 읽은 파일에서 옮겨 적은 것이다.
+_BOX = re.compile(r"(?:\[([ xX])\]|([☑☐])) ")
 
 
 def read_blocks(html: str) -> list[Block]:
@@ -116,7 +117,7 @@ def read_blocks(html: str) -> list[Block]:
             runs, rest = _said(rest[0]), rest[1:]
         box = ""
         if runs and (checked := _BOX.match(runs[0].text)):
-            box = "☐" if checked[1] == " " else "☑"
+            box = "☐" if " " in (checked[1] or "") or checked[2] == "☐" else "☑"
             runs = (replace(runs[0], text=runs[0].text[checked.end() :]), *runs[1:])
         found.append(Block("item", runs, depth, order, mark, box))
         walk(rest, depth + 1, "quote" if kind == "quote" else "text")
@@ -144,6 +145,10 @@ def _spoken(text: str | None, children: Iterable[ET.Element], look: Run) -> Iter
             )
             yield from _spoken(child.text, child, inside)
         yield replace(look, text=(child.tail or "").replace("\n", ""))
+
+
+def _plain(runs: Iterable[Run]) -> str:
+    return "".join(run.text for run in runs)
 
 
 def _joined(runs: Iterable[Run]) -> tuple[Run, ...]:
@@ -478,7 +483,8 @@ TABLE_GAP = 10.0
 SLIDE_CELL_PAD = 6.0
 # 줄의 높이는 글꼴마다 달라, 글꼴에 맡기지 않고 이 값으로 정해 준다.
 LINE_HEIGHT = 1.3
-NOTE = "메모:"
+# 장의 끝에 적는 발표자 메모. 앞의 글과 빈 줄로 나누지 않아도 줄의 처음이면 알아본다.
+_NOTE = re.compile(r"(?:^|\n)메모:")
 SLIDES_MAX = 200
 TOO_MANY = f"슬라이드가 {SLIDES_MAX}장을 넘습니다. 내용을 줄이거나 워드로 만들어 주세요"
 # 가장 작은 글자로도 한 장에 이보다 많이 들어가지 않는다.
@@ -527,18 +533,28 @@ def count_slides(data: bytes) -> int:
 
 def _outline(blocks: list[Block], title: str) -> list[_Slide]:
     slides: list[_Slide] = []
+    noting = False
     for block in blocks:
         if block.kind == "heading" and block.level <= 2:
             slides.append(_Slide(block.text, cover=block.level == 1))
-        elif block.kind == "rule":
+            noting = False
             continue
+        if block.kind == "rule":
+            continue
+        if not slides:
+            slides.append(_Slide(title))
+        slide, found = slides[-1], _NOTE.search(block.text)
+        if noting:
+            slide.notes += [block.text] if block.text else [" | ".join(_plain(cell) for cell in row) for row in block.rows]
+        elif found and block.kind in ("text", "item"):
+            if found.start():
+                slide.blocks.append(replace(block, runs=_trimmed(_slice(block.runs, 0, found.start()))))
+            said = block.text[found.end() :].strip()
+            slide.notes += [said] if said else []
+            # "메모:" 만 적은 줄이면 읽은 파일을 옮겨 적은 것이고, 그 장의 끝까지 메모다.
+            noting = not said
         else:
-            if not slides:
-                slides.append(_Slide(title))
-            if block.kind == "text" and block.text.startswith(NOTE):
-                slides[-1].notes.append(block.text.removeprefix(NOTE).strip())
-            else:
-                slides[-1].blocks.append(block)
+            slide.blocks.append(block)
     for slide in slides:
         # "# 제목" 아래에 짧은 글만 있으면 표지이고, 목록이나 표가 있으면 그냥 한 장이다.
         slide.cover &= len(slide.blocks) <= 3 and all(

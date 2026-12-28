@@ -45,6 +45,10 @@ _LEFT_BOLD = re.compile(
     r"(<pre\b.*?</pre>)|\*\*(?=\S)((?:<code>[^<]*</code>|</?a\b[^>*]*>|[^*<])+?)(?<=\S)\*\*|<code>[^<]*</code>",
     re.DOTALL,
 )
+_FENCE = re.compile(r" {0,3}(`{3}|~{3})")
+_TABLE_ROW = re.compile(r" {0,3}\|.*\|[ \t]*")
+_TABLE_RULE = re.compile(r"[ |:-]*-[ |:-]*")
+_TABLE_LINE = re.compile(r"(?<!\\)\|")
 # XML 에 적을 수 없는 글자
 _NOT_XML = re.compile("[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
@@ -152,11 +156,31 @@ def _office(make: Callable[[str, str], bytes], content: str, title: str) -> byte
         return make(_marked(content), title)
     except ParseError:
         # "[a**b](주소)c**" 처럼 굵은 글씨가 링크에 걸치면 태그가 엇갈린다.
-        return make(_MARKDOWN.render(content), title)
+        return make(_MARKDOWN.render(_ruled(content)), title)
 
 
 def _marked(content: str) -> str:
-    return _LEFT_BOLD.sub(lambda m: f"<strong>{m[2]}</strong>" if m[2] else m[0], _MARKDOWN.render(content))
+    html = _MARKDOWN.render(_ruled(content))
+    return _LEFT_BOLD.sub(lambda m: f"<strong>{m[2]}</strong>" if m[2] else m[0], html)
+
+
+def _ruled(content: str) -> str:
+    """구분줄이 없는 표에 구분줄을 넣는다. 받은 파일의 표는 구분줄 없이 읽히고, 모델이 그대로 옮겨 적기도 한다."""
+    lines = content.split("\n")
+    out: list[str] = []
+    fence, in_table = "", False
+    for number, line in enumerate(lines):
+        if mark := _FENCE.match(line):
+            fence = "" if fence == mark[1] else fence or mark[1]
+        row = not fence and _TABLE_ROW.fullmatch(line) is not None
+        if in_table and not row and line.strip():
+            out.append("")  # 붙여 쓴 다음 글이 표의 한 줄이 되지 않게 한다.
+        out.append(line)
+        after = lines[number + 1] if number + 1 < len(lines) else ""
+        if row and not in_table and _TABLE_ROW.fullmatch(after) and not _TABLE_RULE.fullmatch(after):
+            out.append("|" + " --- |" * (len(_TABLE_LINE.findall(line)) - 1))
+        in_table = row
+    return "\n".join(out)
 
 
 def _html(content: str) -> str:

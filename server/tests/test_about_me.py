@@ -44,7 +44,7 @@ def test_the_file_formats_are_the_ones_it_can_make(make_client):
     (line,) = [line for line in text.splitlines() if line.startswith("- 파일 만들기:")]
     assert all(suffix in line for suffix in FORMATS)
     assert "한글(hwp, hwpx) 파일은 만들지 못한다" in line
-    assert "원래의 글꼴, 색, 그림, 쪽 배치는 옮겨지지 않는다" in line
+    assert "원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 옮겨지지 않는다" in line
 
 
 def test_no_key_token_or_address_is_told(deepseek):  # noqa: F811

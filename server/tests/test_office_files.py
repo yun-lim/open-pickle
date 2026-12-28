@@ -325,6 +325,34 @@ def test_what_lies_over_the_cells_is_told():
     assert boxed(book) == f"[시트: Sheet]\n행 | A | B\n1 | 합계 | 300\n{over}"
 
 
+def test_slide_numbers_and_check_marks_that_are_not_letters_are_read():
+    def line(text, mark="", level=0):
+        return f'<a:p><a:pPr lvl="{level}">{mark}</a:pPr><a:r><a:t>{text}</a:t></a:r></a:p>'
+
+    def auto(kind="arabicPeriod", start=""):
+        return f'<a:buAutoNum type="{kind}"{start}/>'
+
+    check = '<a:buFont typeface="Wingdings"/><a:buChar char="\u00fe"/>'
+    said = "".join([
+        line("예약", auto()), line("결제", auto()), line("카드", auto("alphaLcParenR"), 1), line("현금", auto("alphaLcParenR"), 1),
+        line("", auto()), line("출발", auto()), line("점심", auto("circleNumDbPlain")), line("설명"), line("처음부터", auto()),
+        line("이어서", auto(start=' startAt="7"')), line("묶음", auto("romanUcParenBoth")), line("점", '<a:buChar char="•"/>'),
+        line("끝낸 일", check), line("남은 일", '<a:buChar char="☐"/>', 1), line("없음", "<a:buNone/>"),
+    ])
+    show = (
+        f'<p:presentation xmlns:p="p" xmlns:r="{RELATIONSHIPS}"><p:sldIdLst><p:sldId id="256" r:id="r1"/>'
+        "</p:sldIdLst></p:presentation>"
+    )
+    slide = f'<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree><p:sp><p:txBody>{said}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+    data = zipped(office("ppt/presentation.xml", SLIDES_TYPE, show, **{
+        "ppt/_rels/presentation.xml.rels": links(("slide", "slides/slide1.xml")), "ppt/slides/slide1.xml": slide,
+    }))
+    assert pages("순서.pptx", data)[0].splitlines()[1:] == [
+        "1. 예약", "2. 결제", "  a) 카드", "  b) 현금", "3. 출발", "① 점심", "설명", "1. 처음부터", "7. 이어서", "(I) 묶음", "- 점",
+        "- ☑ 끝낸 일", "  - ☐ 남은 일", "없음",
+    ]
+
+
 def test_text_in_hidden_shapes_is_told_apart():
     def box(text, hidden="", role=""):
         holder = f'<x:nvPr><x:ph type="{role}"/></x:nvPr>' if role else ""

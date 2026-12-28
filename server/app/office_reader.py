@@ -1251,7 +1251,7 @@ def _slide_blocks(
             role = _attr(holder, "type", "body") if holder is not None else ""
             if role in _SLIDE_FURNITURE or (only and role != only):
                 continue
-            texts = [_slide_text(p) for p in _all(_child(shape, "txBody"), "p")]
+            texts = _slide_texts(_all(_child(shape, "txBody"), "p"))
             if role in ("title", "ctrTitle") and any(texts) and not hidden:
                 blocks.append(f"# {' '.join(' '.join(texts).split())}")
             else:
@@ -1285,6 +1285,42 @@ def _marked_hidden(blocks: list[Any]) -> list[Any]:
     return marked
 
 
+# 파워포인트의 번호 모양에서 세는 법과 글. "alphaLcPeriod" 는 a. 이다.
+_SLIDE_COUNTS = {
+    "alphaLc": "lowerLetter", "alphaUc": "upperLetter", "romanLc": "lowerRoman", "romanUc": "upperRoman",
+    "circleNum": "decimalEnclosedCircle",
+}
+_SLIDE_MARKS = {"ParenBoth": "(%1)", "ParenR": "%1)", "Period": "%1.", "Plain": "%1", "Minus": "%1 -"}
+_CHECK_MARKS = "☑☐☒✓✔✗✘"
+
+
+def _slide_texts(paragraphs: Iterable[ET.Element]) -> list[str]:
+    """문단들의 글. 저절로 붙는 번호와 점은 글자로 적혀 있지 않아 여기서 적는다."""
+    texts: list[str] = []
+    counts: dict[int, tuple[str, int, int]] = {}
+    for paragraph in paragraphs:
+        said, look = _slide_text(paragraph), _child(paragraph, "pPr")
+        if not said:
+            texts.append(said)
+            continue
+        level, auto = int(_attr(look, "lvl", "0")), _child(look, "buAutoNum")
+        counts = {one: count for one, count in counts.items() if one <= level}
+        mark, before = "", counts.pop(level, None)
+        if auto is not None:
+            kind, start = _attr(auto, "type"), int(_attr(auto, "startAt", "1"))
+            now = before[2] + 1 if before and before[:2] == (kind, start) else start
+            counts[level] = kind, start, now
+            count = next((name for prefix, name in _SLIDE_COUNTS.items() if kind.startswith(prefix)), "decimal")
+            shape = next((text for end, text in _SLIDE_MARKS.items() if kind.endswith(end)), "%1.")
+            mark = shape.replace("%1", NUMBER_FORMATS.get(count, str)(now)) + " "
+        elif (dot := _child(look, "buChar")) is not None:
+            shown = _symbols(_attr(dot, "char"), _attr(_child(look, "buFont"), "typeface"))
+            mark = f"- {shown} " if shown and shown in _CHECK_MARKS else "- "
+        inside = said.lstrip(" ")
+        texts.append(said[: len(said) - len(inside)] + mark + inside)
+    return texts
+
+
 def _slide_text(paragraph: ET.Element) -> str:
     text = []
     for run in paragraph:
@@ -1312,7 +1348,7 @@ def _slide_table(table: ET.Element) -> Table:
             merged = "1" in (_attr(cell, "hMerge"), _attr(cell, "vMerge")) or "true" in (
                 _attr(cell, "hMerge"), _attr(cell, "vMerge")
             )
-            line.append(None if merged else [_slide_text(p) for p in _all(cell, "p")])
+            line.append(None if merged else _slide_texts(_all(cell, "p")))
         rows.append(line)
     return Table(rows)
 
