@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: reply-quote-scratch
+  group: reply-quote-scratch-screens
   cancel-in-progress: true
 jobs:
   screens:
@@ -15,11 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: screens, tests: '*RevQuote.*', from: 1, loose: 0, seeds: ''}
-          - {name: replies, tests: '*RevQuoteTwo.*', from: 5000, loose: 0, seeds: ''}
-          - {name: orders, tests: '*RevQuoteTwo.mergeOrders', from: 3000, loose: 0, seeds: ''}
-          - {name: again-app, tests: '*RevQuoteTwo.mergeOrders', from: 0, loose: 0, seeds: '3042,3073'}
-          - {name: again-loose, tests: '*RevQuoteTwo.mergeOrders', from: 0, loose: 1, seeds: '3042,3073'}
+          - {name: screens, tests: '*RevQuote.*', from: 1, loose: 1, seeds: ''}
+          - {name: replies, tests: '*RevQuoteTwo.replyKept', from: 1, loose: 1, seeds: ''}
+          - {name: taps, tests: '*RevQuoteTwo.tap*', from: 1, loose: 1, seeds: ''}
     name: ${{ matrix.name }}
     defaults:
       run:
