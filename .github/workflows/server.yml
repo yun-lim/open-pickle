@@ -2,7 +2,7 @@ name: server
 
 on:
   push:
-    branches: [main]
+    branches: [capy/phone-contacts-scratch]
   pull_request:
 
 permissions:
