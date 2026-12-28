@@ -1273,8 +1273,12 @@ class PlacesClient:
         *,
         leave: datetime | None = None,
         by: datetime | None = None,
+        with_transit: bool = False,
     ) -> dict[str, Any]:
-        """출발지·도착지 사이의 이동 시간·거리를 돌려준다. 대중교통은 leave, by 로 열차를 고른다."""
+        """출발지·도착지 사이의 이동 시간·거리를 돌려준다. 대중교통은 leave, by 로 열차를 고른다.
+
+        with_transit 이면 다른 수단의 결과에 대중교통을 짧게 함께 넣는다(사용자가 수단을 말하지 않았을 때).
+        """
         origin_text = self._validate_text(origin, "출발지")
         destination_text = self._validate_text(destination, "도착지")
         normalized_mode = normalize_mode(mode)
@@ -1312,10 +1316,17 @@ class PlacesClient:
                 "잠시 뒤 다시 시도해 주세요"
             ) from None
         transit = None
-        if normalized_mode == "transit" and not ambiguous:
+        if (normalized_mode == "transit" or with_transit) and not ambiguous:
             transit = await asyncio.to_thread(
                 self._transit, origin_text, destination_text, origin_place, destination_place, leave, by
             )
+        if transit is not None and normalized_mode != "transit":
+            payload = self._directions_payload(
+                origin_text, destination_text, origin_place, destination_place, normalized_mode, route,
+                origin_others=origin_others, destination_others=destination_others,
+                no_route_code=no_route_code,
+            )
+            return {**payload, "transit": self._transit_brief(origin_place, destination_place, transit)}
         return self._directions_payload(
             origin_text,
             destination_text,
@@ -1356,6 +1367,30 @@ class PlacesClient:
             by=by,
             now=datetime.now(DISPLAY_ZONE).replace(tzinfo=None),
         )
+
+    def _transit_brief(
+        self, origin: Place, destination: Place, transit: dict[str, Any]
+    ) -> dict[str, Any]:
+        """자가용 결과 옆에 놓을 짧은 대중교통. 가장 권하는 길 하나만 준다."""
+        link = _naver_directions_url(
+            replace(origin, name=self._clean(origin.name)),
+            replace(destination, name=self._clean(destination.name)),
+            "transit",
+        )
+        if not transit["supported"]:
+            return {"supported": False, "reason": transit["reason"], "naver_directions": link}
+        kept = (
+            "summary", "arrival", "estimate", "last_departure", "not_counted", "train_note", "walk_note",
+            "holiday_note", "timetable_dates",
+        )
+        return {
+            "supported": True,
+            **{key: transit[key] for key in kept if key in transit},
+            "steps": transit["routes"][0]["steps"],
+            "notice": "버스는 넣지 않음",
+            "source": rail.SOURCE,
+            "naver_directions": link,
+        }
 
     async def _route(
         self,
@@ -1474,8 +1509,9 @@ class PlacesClient:
                 "source": f"{SOURCE_GEOCODING}. {rail.SOURCE}",
                 "disclaimer": (
                     "서버에 든 전철·기차 시각표로 셈한 값입니다. 버스는 넣지 않았고 지연, 혼잡, 임시 변경은 "
-                    "모릅니다. 시각표의 기준일은 timetable_dates 에 있습니다. 버스가 나을 수 있는 짧은 길이나 "
-                    "확실해야 하는 막차는 지도 링크로 다시 보게 하세요."
+                    "모릅니다. 시각표의 기준일은 timetable_dates 에 있습니다. estimate 가 있으면 걸리는 시간과 "
+                    "갈아타는 곳만 어림으로 말하고 열차의 출발 시각과 막차는 말하지 마세요. 버스가 나을 수 있는 "
+                    "짧은 길이나 확실해야 하는 막차는 지도 링크로 다시 보게 하세요."
                 ),
             }
         if transit is not None:
@@ -1725,12 +1761,14 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
         destination = arguments.get("destination")
         if not isinstance(destination, str) or not destination.strip():
             raise ToolError("destination 인자에는 도착지 이름이 필요합니다 (예: 신촌 세브란스병원)")
-        mode = arguments.get("mode", "drive")
+        mode = arguments.get("mode") or None
         if mode is not None and not isinstance(mode, str):
             raise ToolError("mode 는 drive·walk·bike·transit 중 하나여야 합니다")
         leave, by = (_time_argument(arguments, name) for name in ("leave_at", "arrive_by"))
         try:
-            payload = await places.directions(origin, destination, mode, leave=leave, by=by)
+            payload = await places.directions(
+                origin, destination, mode or "drive", leave=leave, by=by, with_transit=mode is None
+            )
         except PlaceError as exc:
             raise ToolError(str(exc)) from None
         if "arrival" not in payload and (leave is not None or by is not None):
@@ -1744,14 +1782,18 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
             description=(
                 "출발지와 도착지 사이의 이동 시간·거리를 계산한다. 나서는 시각이나 가야 하는 시각이 있으면 "
                 "leave_at, arrive_by 에 넣고, 두 일정 사이의 이동이면 둘 다 넣는다 — 도착 시각과 늦는 분, 여유를 "
-                "서버가 세어 arrival 로 주므로 직접 더하거나 빼지 않는다. mode 는 drive(자가용, 기본)·"
-                "walk(도보)·bike(자전거)·transit(대중교통). OpenStreetMap Nominatim 지명 검색과 "
+                "서버가 세어 arrival 로 주므로 직접 더하거나 빼지 않는다. mode 는 drive(자가용)·"
+                "walk(도보)·bike(자전거)·transit(대중교통). 사용자가 수단을 말하지 않았으면 mode 를 비운다 — "
+                "자가용에 더해 transit 칸에 대중교통도 주므로, 자가용만 말하지 말고 둘 다 한두 줄로 짧게 적는다. "
+                "OpenStreetMap Nominatim 지명 검색과 "
                 "FOSSGIS OSRM 무료 라우팅을 쓰며 API 키는 필요 없다. "
                 "drive·walk·bike 는 경로 거리와 예상 소요 시간을 돌려준다(실시간 교통·통행료 미반영, "
                 "OSRM 추정치). transit(대중교통)은 서버에 든 전국 전철과 기차 시각표로 셈해 routes 에 떠나는 시각, "
                 "도착 시각, 갈아타는 곳, 요금을 주고 last_departure 에 막차를 준다. 시각을 넣지 않으면 지금 떠나는 "
                 "것으로 본다. 답에는 걸리는 시간과 갈아타는 곳, 요금, 도착 시각을 적고, 막차가 가깝다고 하면 그 말을, "
-                "not_counted 가 있으면 빠진 노선을 함께 적는다. 버스는 넣지 못하므로 전철과 기차로 본 것이라고 "
+                "not_counted 가 있으면 빠진 노선을 함께 적는다. estimate 가 있으면 시각표가 오래된 노선이니 걸리는 "
+                "시간과 갈아타는 곳만 어림이라고 밝혀 적고, 열차가 떠나는 시각과 막차는 말하지 않고 역이나 지도에서 "
+                "확인하라고 한다. 버스는 넣지 못하므로 전철과 기차로 본 것이라고 "
                 "밝히고 지도 링크를 준다. 가까이에 역이 없거나 길을 못 찾으면 시간을 지어내지 않고 supported=false 와 "
                 "네이버 지도·카카오맵 대중교통 길찾기 링크만 돌려준다. 시간·노선·환승은 이 툴이나 웹에서 확인한 "
                 "것만 적고, 아는 대로 어림해 덧붙이지 않는다. 지도 링크는 사용자가 누르는 것이니 열어서 읽지 않는다. "
@@ -1779,7 +1821,10 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
                     "mode": {
                         "type": "string",
                         "enum": ["drive", "walk", "bike", "transit"],
-                        "description": "이동 수단. drive(자가용, 기본) · walk(도보) · bike(자전거) · transit(대중교통)",
+                        "description": (
+                            "이동 수단. 사용자가 말했을 때만 적는다. drive(자가용) · walk(도보) · bike(자전거) · "
+                            "transit(대중교통). 비우면 자가용과 대중교통을 함께 준다"
+                        ),
                     },
                     "leave_at": {
                         "type": "string",

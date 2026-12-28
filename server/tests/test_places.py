@@ -1094,13 +1094,35 @@ async def test_directions_transit_counts_from_the_timetable_and_keeps_the_map_li
     }))
     assert result["supported"] is True and 40 <= result["duration_minutes"] <= 90
     assert "늦음" in result["arrival"] and "제때 가려면" in result["arrival"]
-    first = result["routes"][0]
-    assert first["leave"] >= "2027-01-18 11:00" and "운정역 경의중앙선" in first["steps"][0]
+    assert "운정역 경의중앙선" in result["routes"][0]["steps"][0]
     assert result["last_departure"] and "경의중앙선 20" in result["timetable_dates"]
     assert "GTX-A(운정중앙~서울)" in result["not_counted"]
     assert "공공데이터포털" in result["source"] and "버스는 넣지 않았고" in result["disclaimer"]
     assert "/-/transit" in result["map_links"]["naver_directions"]
     assert fake.osrm_paths == []
+
+
+async def test_directions_gives_both_the_car_and_the_trains_when_the_mode_is_not_said():
+    fake = FakeMaps()
+    _, tool = build_places_tools(client=make_places(fake))
+    asked = {
+        "origin": "파주 운정", "destination": "신촌 세브란스병원", "leave_at": "2027-01-18T11:00",
+    }
+    result = json.loads(await tool.handler(asked))
+    assert result["mode"] == "drive" and result["duration_minutes"] == 31.7
+    transit = result["transit"]
+    assert transit["supported"] is True and "대중교통" in transit["summary"] and transit["arrival"]
+    assert transit["steps"] and "/-/transit" in transit["naver_directions"]
+    assert "공공데이터포털" in transit["source"] and "버스" in transit["notice"]
+    assert "transit" not in json.loads(await tool.handler({**asked, "mode": "drive"}))
+
+
+async def test_directions_says_why_there_is_no_transit_beside_the_car():
+    fake = FakeMaps({**DEFAULT_NOMINATIM, "도동항": [DODONG_PORT]})
+    _, tool = build_places_tools(client=make_places(fake))
+    result = json.loads(await tool.handler({"origin": "도동항", "destination": "신촌 세브란스병원"}))
+    assert result["duration_minutes"] == 31.7
+    assert result["transit"]["supported"] is False and "1.5km" in result["transit"]["reason"]
 
 
 @pytest.mark.parametrize("value", ["2027-01-18", "11:00", "오전 11시", 11])

@@ -5,8 +5,12 @@
 from __future__ import annotations
 
 import gzip
+import importlib.util
 import json
+import re
+from collections import Counter
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -36,7 +40,10 @@ def times(tmp_path, monkeypatch):
     runs = lambda mask, *starts: [[mask, at(start)] for start in starts]  # noqa: E731
     data = {
         "dates": {"1호선": "2026-09-01", "2호선": "2026-06-30", "기차": "2026-11-01"},
+        "changed": {},
+        "joins": [],
         "missing": [["에버라인", "마", 37.52, 127.051]]
+        + [["공항철도 직통열차", name, 36.0, 126.5] for name in ("서울", "인천공항1터미널", "인천공항2터미널")]
         + [["GTX-A", name, lat, 126.0] for name, lat in (
             ("운정중앙", 36.0), ("킨텍스", 36.0), ("대곡", 36.0), ("연신내", 36.0), ("서울", 36.0),
             ("수서", 36.0), ("성남", 36.0), ("구성", 36.0), ("동탄", 36.0),
@@ -83,9 +90,9 @@ def test_takes_the_next_train_and_waits_for_a_transfer_it_can_make(times):
     assert (route["leave"][-5:], route["arrive"][-5:], route["transfers"]) == ("09:10", "09:30", 1)
     assert result["arrival"] == "09:06 뒤 09:10 에 출발하면 09:30 도착"
     assert route["steps"] == [
-        "09:10 가역 1호선 나 방면 → 09:15 나역 (1개 역)",
+        "09:10 가역 1호선 나 방면(다행) → 09:15 나역 (1개 역)",
         "나역에서 갈아타기 9분",
-        "09:24 나역 2호선 라 방면 → 09:30 라역 (1개 역)",
+        "09:24 나역 2호선 라행 → 09:30 라역 (1개 역)",
     ]
     assert result["timetable_dates"] == "1호선 2026-09-01, 2호선 2026-06-30"
     assert result["not_counted"] == "시각표가 없어 빼고 셈한 노선: 에버라인 마역. 타면 더 빠를 수 있음"
@@ -130,6 +137,106 @@ def test_after_midnight_still_belongs_to_the_day_before(times):
 def test_weekends_and_holidays_use_their_own_timetable(times, day, leaves):
     result = ask(0, 2, leave="08:00", day=datetime.fromisoformat(day))
     assert result["routes"][0]["leave"] == f"{day} {leaves}"
+
+
+@pytest.mark.parametrize("day", ["2027-02-06", "2027-05-01", "2027-07-17", "2027-10-09", "2027-12-25"])
+def test_a_holiday_on_saturday_uses_the_holiday_timetable(day):
+    assert date.fromisoformat(day).weekday() == 5 and rail.day_kind(date.fromisoformat(day)) == 4
+
+
+CLOCK = re.compile(r"\d\d:\d\d")
+
+
+@pytest.mark.parametrize("why", ["changed", "a year old"])
+def test_an_old_timetable_gives_only_the_rough_time_and_the_changes(times, why):
+    if why == "changed":
+        times.changed["2호선"] = "2026-12-01"
+    else:
+        times.dates["2호선"] = "2026-01-17"
+    result = ask(0, 4, leave="09:06")
+    assert result["arrival"] == "09:06 에 나서면 빨라도 09:26 쯤 도착. 열차를 기다리는 시간은 넣지 못함"
+    assert "20분쯤(오래된 시각표로 어림)" in result["summary"] and "2호선 시각표가 오래돼" in result["estimate"]
+    route = result["routes"][0]
+    assert route["steps"] == [
+        "가역 1호선 나 방면(다행) → 나역 (1개 역, 5분쯤)", "나역에서 갈아타기", "나역 2호선 라행 → 라역 (1개 역, 6분쯤)",
+    ]
+    assert "leave" not in route and "arrive" not in route
+    assert result["last_departure"] == "막차는 모름. 2호선 시각표가 오래돼 역이나 지도에서 확인"
+    # 물은 시각과 거기에 걸리는 시간을 더하고 뺀 것 말고는 시각이 없다.
+    assert set(CLOCK.findall(json.dumps(result, ensure_ascii=False))) == {"09:06", "09:26"}
+    # 2호선을 타지 않는 길은 그대로 시각을 말한다.
+    assert ask(0, 2, leave="09:06")["routes"][0]["leave"] == "2027-01-18 09:10"
+
+
+@pytest.mark.parametrize(
+    ("asked", "expected"),
+    [
+        ({"by": "09:33"}, "09:33 까지 가려면 늦어도 09:13 쯤에는 출발. 열차를 기다리는 시간은 더 필요함"),
+        (
+            {"leave": "09:06", "by": "09:40"},
+            "09:06 에 나서면 빨라도 09:26 쯤 도착. 열차를 기다리는 시간은 넣지 못함. "
+            "09:40 까지 14분 남지만 기다리는 시간을 빼야 함",
+        ),
+        (
+            {"leave": "09:06", "by": "09:20"},
+            "09:06 에 나서면 빨라도 09:26 쯤 도착. 열차를 기다리는 시간은 넣지 못함. "
+            "09:20 보다 6분 넘게 늦음. 제때 가려면 늦어도 09:00 쯤에는 출발",
+        ),
+        ({"leave": "03:30"}, "03:30 무렵에는 열차가 뜸하거나 끊겼을 수 있음. 걸리는 시간만 어림한 값"),
+        ({"leave": "23:05"}, "23:05 무렵에는 열차가 뜸하거나 끊겼을 수 있음. 걸리는 시간만 어림한 값"),
+    ],
+)
+def test_an_old_timetable_never_tells_when_a_train_leaves(times, asked, expected):
+    times.changed["2호선"] = "2026-12-01"
+    result = ask(0, 4, **asked)
+    assert result["arrival"] == expected
+    shown = json.dumps([result["routes"], result["last_departure"]], ensure_ascii=False)
+    assert not CLOCK.search(shown)
+
+
+def test_a_line_changes_only_from_the_day_of_the_change(times):
+    times.changed["1호선"] = "2027-01-19"
+    assert "estimate" not in ask(0, 2, leave="09:06")
+    assert "estimate" in ask(0, 2, leave="09:06", day=MONDAY + timedelta(days=1))
+
+
+def test_old_express_trains_do_not_shorten_the_rough_time(times):
+    # 급행은 '나'를 지나 5분 만에 '다'에 닿는다. 오래된 시각표의 급행은 지금도 있는지 모른다.
+    times.patterns.append(["1호선", 1, [0, 2], []])
+    times.trips.append((len(times.patterns) - 1, 1, at("09:07"), [10]))
+    assert ask(0, 2, leave="09:06")["duration_minutes"] == 5
+    times.changed["1호선"] = "2026-12-01"
+    times._links.cache_clear()
+    assert ask(0, 2, leave="09:06")["duration_minutes"] == 11
+
+
+def test_a_loop_line_goes_on_without_a_change_where_its_number_changes(times):
+    # 가 → 나 → 다 로 온 열차가 30초 뒤 번호만 바꿔 다 → 나 → 가 로 간다.
+    times.patterns.append(["1호선", 0, [2, 1, 0], []])
+    times.trips.append((len(times.patterns) - 1, 1, at("09:21") + 1, [10, 12, 22]))
+    first = next(
+        number for number, (index, _, start, _) in enumerate(times.trips)
+        if index == 0 and start == at("09:10")
+    )
+    times._after[first], times._before[len(times.trips) - 1] = len(times.trips) - 1, first
+    for moment, arrive in ((at("09:10"), False), (at("09:40"), True)):
+        when = MONDAY + timedelta(minutes=moment / 2)
+        found = times.search({0: 0}, {0: 0}, when, arrive=arrive, trains=False)
+        ride, = next(trip.rides for trip in found if trip.transfers == 0)
+        assert (ride.stops, ride.way) == (4, "나 방면")
+        # '나'에는 두 번 서므로, 탄 시각으로 자리를 찾아야 방면이 맞는다.
+        ride, = times.search({1: 0}, {0: 0}, when, arrive=arrive, trains=False)[0].rides
+        assert (ride.stops, ride.way) == (1, "가행")
+
+
+def test_the_same_station_needs_no_train(times):
+    result = ask(1, 3, leave="09:00")
+    assert result["supported"] is False and "같은 역이거나" in result["reason"]
+
+
+def test_says_when_the_train_timetable_has_run_out(times):
+    result = ask(0, 6, leave="08:30", day=datetime(2027, 11, 8))
+    assert result["supported"] is False and "기차 시각표가 2027-11-01 까지뿐이라" in result["reason"]
 
 
 def test_far_places_use_trains_that_run_that_day(times):
@@ -188,6 +295,10 @@ def find(real, start: str, end: str, line: str, other: str) -> dict:
         ("수원", "1호선", "시청", "1호선", 50, 75, "2,"),
         ("해운대", "부산 2호선", "부산", "부산 1호선", 38, 60, "1,800원"),
         ("서울", "4호선", "부산", "부산 1호선", 130, 200, "미확인"),
+        # 순환하는 노선의 요금은 순환 구간까지 넣은 가장 짧은 거리로 셈한다.
+        ("성수", "2호선", "건대입구", "2호선", 1, 4, "1,550원"),
+        ("잠실", "2호선", "을지로입구", "2호선", 22, 32, "1,650원"),
+        ("구산", "6호선", "합정", "6호선", 12, 20, "1,550원"),
     ],
 )
 def test_known_routes_take_a_likely_time(real, start, line, end, other, shortest, longest, fare):
@@ -204,3 +315,104 @@ def test_every_train_in_the_file_moves_forward_in_time(real):
         assert shape == sorted(shape) and shape[-1] > 0 <= start and start + shape[-1] < rail._NEVER
     assert len(real.trips) < 1 << 15 and len(real.stations) < 1 << 11
     assert rail.day_kind(date(2027, 2, 9)) == 4
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "line", "first", "stops", "longest"),
+    [
+        # 부개는 급행이 서지 않고, 부산 1호선과 의정부경전철은 자료에 끝 역의 시각이 비어 있다.
+        ("용산", "부개", "1호선", "노량진 방면(인천행)", 16, 45),
+        ("서면", "노포", "부산 1호선", "부전 방면(노포행)", 15, 35),
+        ("회룡", "탑석", "의정부경전철", "범골 방면(탑석행)", 13, 25),
+        # 자료에 역 이름 여섯 개가 빠져 있던 방향
+        ("명덕", "칠곡운암", "대구 3호선", "남산 방면(칠곡경대병원행)", 15, 30),
+        # 번호가 바뀌며 끊긴 역을 그대로 타고 지난다.
+        ("강변", "왕십리", "2호선", "구의 방면", 6, 16),
+        ("새절", "구산", "6호선", "응암 방면", 6, 16),
+        ("응암", "합정", "6호선", "새절 방면", 7, 17),
+    ],
+)
+def test_goes_straight_where_the_source_is_broken(real, start, end, line, first, stops, longest):
+    best = find(real, start, end, line, line)["routes"][0]
+    assert best["transfers"] == 0 and best["duration_minutes"] <= longest
+    step = best["steps"][0]
+    assert f"{start}역 {line} {first}" in step and f"{end}역 ({stops}개 역" in step
+
+
+def test_every_station_can_be_left_and_reached_by_any_train(real):
+    ends = Counter(), Counter()
+    for _, _, ids, _ in real.patterns:
+        ends[0].update(set(ids[:-1]))
+        ends[1].update(set(ids[1:]))
+    none = [
+        station[:2] for one, station in enumerate(real.stations)
+        if station[1] != rail.TRAIN and not (ends[0][one] and ends[1][one])
+    ]
+    assert none == []
+
+
+# --- 시각표 파일을 만들 때의 검사 ---
+
+
+@pytest.fixture(scope="module")
+def build():
+    path = Path(__file__).parents[1] / "scripts" / "build_rail.py"
+    spec = importlib.util.spec_from_file_location("build_rail", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("broken", "found"),
+    [
+        (None, None),
+        ("no train back from the end", "닿는 열차 20대, 떠나는 열차 0대"),
+        ("a station without trains", "내리는 열차가 없는 역 ['미금']"),
+        ("a local train that skips", "강남에서 정자까지 ['양재'] 를 건너뜀"),
+        ("an express that stops anywhere", "서면 안 되는 곳 ['양재']"),
+        ("a station in the wrong place", "양재~정자 의 빠르기"),
+        ("a dropped train", "버린 열차가 1대 (역의 시각이 빔)"),
+    ],
+)
+def test_the_build_stops_when_something_does_not_fit(build, tmp_path, broken, found):
+    (tmp_path / "express.csv").write_text("급행명,순서,역명\n급행,1,강남\n급행,2,정자\n급행,3,광교\n")
+    (tmp_path / "distance.csv").write_text("연번,호선,역명,역간거리(km),누계\n")
+    names = ["강남", "양재", "정자", "광교"]
+    stations = [[name, "신분당선", 37.5 - 0.03 * place, 127.0] for place, name in enumerate(names)]
+    local, runs = [6, 7, 13, 14, 20], [[7, start] for start in range(600, 620)]
+    patterns = [["신분당선", 0, [0, 1, 2, 3], [[local, runs]]], ["신분당선", 0, [3, 2, 1, 0], [[local, runs]]]]
+    places = {name: [("수도권", "신분당선", (37.5, 127.0))] for name in names}
+    dropped = Counter()
+    if broken == "no train back from the end":
+        patterns[1] = ["신분당선", 0, [2, 1, 0], [[[6, 7, 13], runs]]]
+    elif broken == "a station without trains":
+        places["미금"] = places["정자"]
+    elif broken == "a local train that skips":
+        patterns.append(["신분당선", 0, [0, 2, 3], [[[13, 14, 20], [[7, 700]]]]])
+    elif broken == "an express that stops anywhere":
+        patterns.append(["신분당선", 1, [0, 1, 3], [[[6, 7, 18], [[7, 700]]]]])
+    elif broken == "a station in the wrong place":
+        stations[2][2] = 36.9
+    elif broken == "a dropped train":
+        dropped["신분당선", "역의 시각이 빔"] = 1
+    data = {"stations": stations, "patterns": patterns, "tracks": [], "joins": []}
+    wrong = build.check(data, dropped, places, tmp_path)
+    assert wrong == [] if found is None else found in "\n".join(wrong)
+
+
+def test_the_build_reads_passing_trains_blank_ends_and_blank_names(build):
+    # 끝 역의 시각은 같은 두 역 사이를 다닌 열차에서, 이름은 반대 방향 열차에서 찾는다.
+    trains = [
+        [["가", None, 10], ["나", 14, 15], ["다", 20, None]],
+        [["다", None, 30], [None, 34, 35], ["가", None, None]],
+    ]
+    build.mend(trains)
+    assert trains[1] == [["다", None, 30], ["나", 34, 35], ["가", 39, None]]
+    assert build.clean([["가", None, 600], ["나", None, None], ["다", 610, None]]) == "역의 시각이 빔"
+    assert build.clean([["가", None, 600], [None, 605, 605], ["다", 610, None]]) == "역 이름이 빔"
+    # 한 역만 엉뚱하면 앞뒤의 가운데로 고치고, 여러 역이면 버린다.
+    odd = [["가", None, 600], ["나", 90, 90], ["다", 612, 612], ["라", 620, None]]
+    assert build.clean(odd)[1] == ["나", 606, 606]
+    odd = [["가", None, 600], ["나", 90, 90], ["다", 612, 612], ["라", 90, 90], ["마", 624, None]]
+    assert build.clean(odd) == "여러 역의 시각이 엉뚱함"
