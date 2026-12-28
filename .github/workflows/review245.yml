@@ -26,5 +26,5 @@ jobs:
           for n in 1 2 3; do
             bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "*NoticeOverSheetTest" --tests "*NotificationServiceTest" > run.log 2>&1; echo "#### ${{ matrix.how }} run $n exit $?"
             grep -E "^e: " run.log | head -5; grep -E "FAILED$" run.log | head
-            grep -hE "^(<system-out><!\[CDATA\[)?#### " app/build/test-results/testDebugUnitTest/*.xml | sed 's/.*#### /#### /'
+            grep -hE "^ *(<system-out><!\[CDATA\[)?#### " app/build/test-results/testDebugUnitTest/*.xml | sed 's/.*#### /#### /'
           done
