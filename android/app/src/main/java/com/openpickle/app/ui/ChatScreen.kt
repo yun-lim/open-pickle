@@ -526,6 +526,7 @@ internal fun ChatScreen(
 
     suspend fun goToAnswer(answer: ChatBubble) {
         val index = drawnIndex(answer)
+        val hadCards = shownApprovals.isNotEmpty()
         followLatest = false
         approvalInView.leave()
         // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
@@ -538,7 +539,12 @@ internal fun ChatScreen(
             goingTo[0] = null
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
-        followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+        val whole = listState.layoutInfo.run {
+            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+        }
+        followLatest = whole && shownApprovals.isEmpty()
+        // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
+        if (whole || !hadCards) followBeforeApproval = whole
     }
 
     LaunchedEffect(returnTo) {

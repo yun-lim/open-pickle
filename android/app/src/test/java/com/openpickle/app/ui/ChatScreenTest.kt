@@ -1551,6 +1551,31 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `답으로 옮기는 사이 첫 승인 카드가 와도 승인이 끝난 뒤의 답을 따라간다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.ask("메일")
+        server.answer("t9", "짧은 답")
+        server.holdApprovals()
+        open(wait = false)
+        waitFor("답") { "짧은 답" in shown() && "GET /approvals" in server.log }
+        frames(30)
+        val asked = server.log.size
+        server.holdRecent()
+        openTask = "t9"
+        waitFor("글을 다시 물음") { "GET /conversations/c/messages" in server.log.drop(asked) }
+        // 글을 읽고 답으로 옮기지만 아직 화면을 그리지 못했다.
+        server.releaseRecent()
+        frames(4, draw = false)
+        server.releaseApprovals()
+        frames(12, draw = false)
+        waitFor("카드") { openTask == null && tops("메일 하기").isNotEmpty() }
+        frames(60)
+        server.reject("메일")
+        waitFor("승인이 끝남") { "메일 하기" !in shown() }
+        assertFollows()
+    }
+
+    @Test
     fun `답 알림으로 간 짧은 답이 끝까지 보이면 그 뒤에 온 답을 따라간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         server.answer("t9", "짧은 답")
