@@ -789,8 +789,8 @@ async def run_agent(
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
-                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
-                        kept = Doubts(links=review.links, watched=review.watched)
+                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소와 합계는 기록과 셈으로 알 수 있다.
+                        kept = Doubts(links=review.links, watched=review.watched, sums=review.sums)
                         if kept:
                             await replace_answer(kept.settle("".join(text)))
                         return "".join(text)
