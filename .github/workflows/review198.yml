@@ -1,0 +1,21 @@
+name: review198 (scratch)
+on:
+  push:
+    branches: [capy/review198-scratch]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - shell: bash {0}
+        working-directory: android
+        run: |
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*Review198Test*' > run.log 2>&1
+          grep -E "^e:|^BUILD|FAILED|Error" run.log | head -20; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest
+          echo "#### 결과"; grep -rhoE "REVIEW.*" app/build/test-results/testDebugUnitTest | cut -c1-400
