@@ -140,6 +140,13 @@ internal fun ReplyMenu(onReply: (() -> Unit)?, content: @Composable () -> Unit) 
     CompositionLocalProvider(LocalTextToolbar provides if (onReply == null) usual else toolbar, content = content)
 }
 
+/** 그릴 때마다 새로 만들어 넘기는 답장 동작을 하나로 붙든다. 그대로 넘기면 바뀐 것이 없는 답의 글과 표도 함께 다시 그린다. */
+@Composable
+internal fun steadyReply(onReply: (() -> Unit)?): (() -> Unit)? {
+    val latest by rememberUpdatedState(onReply)
+    return remember<(() -> Unit)?>(onReply == null) { if (onReply == null) null else ({ latest?.invoke() }) }
+}
+
 /** 화면 읽기 프로그램은 꾹 눌러 글을 고르기 어려우므로 동작으로도 알린다. */
 internal fun Modifier.replyAction(onReply: (() -> Unit)?): Modifier =
     if (onReply == null) this else semantics(mergeDescendants = true) {
