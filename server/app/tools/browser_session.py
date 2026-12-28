@@ -115,9 +115,15 @@ READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", 
 PAYING = re.compile(
     r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
 )
+# '결제하기 취소·환불 불가' 의 취소는 하려는 일이 아니라 결제의 조건이다.
+CANCEL = (
+    r"(?:cancel|취소(?!(?:[\s·/,가는은]|및|환불|반품|교환|변경)*"
+    r"(?:불가|가능|못|되지|안\s?[되돼된됨됩]|(?:할|하실)\s?수)))"
+)
 # 그 말이 있어도 돈이 들지 않는 말. '주문 내역 확인 후 결제하기' 는 '주문 내역' 만 뺀다.
 NOT_PAYING = re.compile(
-    rf"(?:{PAYING.pattern})\S{{0,3}}\s*(?:취소|cancel|{READ_ONLY_LINK.pattern})"
+    rf"(?:{PAYING.pattern})(?:[가-힣]{{0,3}}\s*{CANCEL}"
+    rf"|\S{{0,3}}\s*(?:{READ_ONLY_LINK.pattern}))"
     rf"|cancel\w*\s+(?:(?:my|the|this|your)\s+)?(?:{PAYING.pattern})",
     re.IGNORECASE,
 )
@@ -979,6 +985,10 @@ class BrowserSessions:
             if not page.is_closed():
                 await page.unroute("**/*")
 
+    def hide(self, session: Session, text: str) -> str:
+        """사용자가 입력한 글과 볼트 값을 가린다. 자를 글은 자르기 전에 가려야 조각이 남지 않는다."""
+        return self._vault.redact(session.hide(text))
+
     async def look(self, arguments: dict[str, Any]) -> str:
         find = arguments.get("find") or ""
         if not isinstance(find, str) or len(find) > MAX_FIND_CHARS:
@@ -1162,7 +1172,7 @@ class BrowserSessions:
         if is_private(session, element.key, element.alone, info):
             return " (채워져 있음, 값은 숨김)"
         # 자른 뒤에는 가릴 글의 앞부분만 남아 알아보지 못하므로 먼저 가린다.
-        value = " ".join(self._vault.redact(session.hide(info["value"])).split())
+        value = " ".join(self.hide(session, info["value"]).split())
         return f" 값 '{value[:MAX_VALUE_CHARS]}{'…' * (len(value) > MAX_VALUE_CHARS)}'"
 
     # --- 입력과 누르기 ---
