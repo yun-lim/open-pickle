@@ -5,12 +5,15 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from .answer_check import (
     NOT_ON_THE_LIST,
@@ -26,6 +29,7 @@ from .answer_check import (
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
+    CardLeft,
     OutcomeUnknown,
     ReceiptGuard,
     assess_risk,
@@ -137,6 +141,9 @@ ANSWER_NOW = (
     "만들다 실패했으면 그 이유를, 아니면 '조사가 길어져 파일을 만들지 못했습니다' 라고 적는다."
 )
 CUT_OFF = "끝나기 전에 멈췄습니다"
+# 사용자를 이보다 오래 기다렸으면 지금 시각을 다시 알린다. 처음에 알린 "오늘" 이 지났을 수 있다.
+LONG_WAIT_SECONDS = 600
+WAITED = "(사용자를 기다리는 사이 시간이 지났다. 지금은 {:%Y-%m-%d %H:%M} (한국 시각)이다)"
 WITHDRAWN = (
     "사용자가 이어서 다른 말을 해 실행하지 않았습니다. 뒤에 나오는 그 말을 보고, 아직 필요한 일이면 그 말에 맞춰 다시 부르세요"
 )
@@ -220,7 +227,7 @@ class Limits:
 @dataclass(frozen=True)
 class ApprovalGate:
     auto_approve_max_risk: RiskLevel
-    # 승인을 요청하고 기다려 승인 ID 를 돌려준다. 거절이나 만료면 ApprovalDenied 를 던진다.
+    # 승인을 요청하고 기다려 승인 ID 를 돌려준다. 거절이나 만료면 ApprovalDenied, 기다리지 않으면 CardLeft 를 던진다.
     approve: Callable[[Tool, dict[str, Any], RiskLevel], Awaitable[str]]
     # 승인 ID, 툴, 제한 시간(초)을 받아 저장된 인자로 한 번 실행한다.
     execute: Callable[[str, Tool, float], Awaitable[ToolOutcome]]
@@ -232,6 +239,8 @@ class ApprovalGate:
     goes_on: bool = False
     # 이 답을 기다리던 사용자가 이어서 한 말이 있는지. 있으면 무언가를 바꾸기 전에 그 말부터 듣는다.
     has_news: Callable[[Tool], Awaitable[bool]] | None = None
+    # 승인을 기다리며 내놓은 자리를 다시 얻는다. 승인한 일을 한 뒤, 다음 단계로 가기 전에 부른다.
+    take_turn: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -375,16 +384,24 @@ async def _run_tool(
                 raise
             clock.reschedule(loop.time() + remaining)
             return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
+        except CardLeft as exc:
+            clock.reschedule(loop.time() + remaining)
+            return exc.outcome
         except ApprovalDenied as exc:
-            if not (tool.optional or gate.goes_on):
+            if not (tool.optional or gate.goes_on or exc.goes_on):
                 raise ApprovalDenied(NOT_DONE.format(exc, tool.title or call.name)) from None
+            if gate.take_turn is not None:
+                await gate.take_turn()
             clock.reschedule(loop.time() + remaining)
             denied[call.name] = ToolOutcome(call.name, False, DENIED.format(exc), denied=True)
             return denied[call.name]
-        deadline = loop.time() + remaining
+        began = loop.time()
         await on_start(tool, arguments)
         outcome = await gate.execute(approval_id, tool, remaining)
-        clock.reschedule(deadline)
+        remaining -= loop.time() - began
+        if gate.take_turn is not None:
+            await gate.take_turn()
+        clock.reschedule(loop.time() + remaining)
         return outcome
 
     await on_start(tool, arguments)
@@ -430,7 +447,7 @@ def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
 
 def _only_looks(tool: Tool | None) -> bool:
     """마무리할 때 빼는, 찾아 읽기만 하는 툴. 쓰던 화면은 마칠 수 있게 둔다."""
-    return tool is not None and tool.returns_untrusted and not tool.returns_screen
+    return tool is not None and tool.returns_untrusted and not (tool.returns_screen or tool.changes)
 
 
 def _runs_a_look(tool: Tool | None) -> bool:
@@ -855,6 +872,7 @@ async def run_agent(
                         )
                         file.give(SEARCH_OVER)
                         continue
+                    began = time.monotonic()
                     if call.name in blocked:
                         outcome = ToolOutcome(call.name, False, blocked[call.name])
                     else:
@@ -874,7 +892,7 @@ async def run_agent(
                         )
                         running = False
                     quick = quick and outcome.ok and call.name in QUICK_TOOLS
-                    if registry.returns_untrusted(call.name):
+                    if registry.returns_untrusted(call.name) or outcome.unasked:
                         read_untrusted, pictures = True, None
                     outcome = replace(
                         outcome,
@@ -900,7 +918,10 @@ async def run_agent(
                         file.give(CREATE_FILE)
                     if not outcome.skipped:
                         await on_tool(outcome)
-                    result = {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
+                    told = outcome.content
+                    if time.monotonic() - began > LONG_WAIT_SECONDS:
+                        told += "\n\n" + WAITED.format(datetime.now(ZoneInfo("Asia/Seoul")))
+                    result = {"role": "tool", "tool_call_id": call.id, "content": told}
                     messages.append(result)
                     unsure = unsure or (outcome.changed and not outcome.ok)
                     images.extend(outcome.images)

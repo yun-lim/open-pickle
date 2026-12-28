@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import email
 import json
+import time
 from email import policy
 from urllib.parse import parse_qs
 
@@ -324,6 +325,25 @@ def test_sending_waits_for_approval(deepseek, google):  # noqa: F811
     result = wait_for_task(app, task["id"], "completed")["result"]
     assert "✅ 메일 보내기: 승인 후 실행됨 · https://mail.google.com/" in result
     assert len(google.sent_mail) == 1
+
+
+@pytest.mark.parametrize("since", ["mail", "draft", "nothing"])
+def test_a_reply_is_not_sent_if_the_mail_went_on_while_waiting(deepseek, google, since):  # noqa: F811
+    reply = json.dumps({**NOTE, "reply_to_message_id": "m1"})
+    app, sent = deepseek([tool_reply("gmail_send", reply), text_reply("보냈습니다")], **SETTINGS)
+    attach(app, google)
+    open_link(app, google)
+    task = wait_for_task(app, chat(app, "10시라고 답장해 줘")["task_id"], "waiting_approval")
+    if since != "nothing":
+        google.receive("m2", KIM, "Re: 회의 시간", part("text/plain", "회의는 취소입니다"))
+        later = {"internalDate": str(int(time.time() * 1000) + 60_000)}
+        google.mail["m2"] |= later | ({"labelIds": ["DRAFT"]} if since == "draft" else {})
+    decide(app, task["approval_id"], "approve")
+    ended = wait_for_task(app, task["id"], "failed" if since == "mail" else "completed")
+    assert len(google.sent_mail) == (since != "mail") and google.drafts == {}
+    if since == "mail":
+        assert "새 메일이 이어져 보내지 않았습니다" in ended["error"]
+        assert "gmail_read 로 읽어 보고" in str(sent[1]["messages"])
 
 
 def test_an_older_connection_keeps_the_calendar_and_asks_for_the_rest(client, google):  # noqa: F811
