@@ -7,9 +7,6 @@ import com.openpickle.app.data.LoginClient
 import java.io.IOException
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -24,7 +21,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class LoginCardsTest {
     /** 가짜 시계와 맞도록 요청을 그 자리에서 처리한다. */
     private val inline = object : AbstractExecutorService() {
@@ -92,26 +88,23 @@ class LoginCardsTest {
     }
 
     @Test
-    fun `답을 잃으면 다시 보내고 서버가 이미 저장했으면 저장된 것으로 끝낸다`() = runTest {
+    fun `답을 잃으면 스스로 다시 보내지 않고 다시 누르면 저장된 것으로 끝낸다`() = runTest {
         event(card())
-        answer = { if (seen.size == 1) 0 to "" else 200 to card(status = "saved") }
-        val problem = async { logins.save(logins.waiting.single(), "fixture-user", "fixture-password", logIn = false) }
-        advanceUntilIdle()
-        assertNull(problem.await())
-        assertEquals(listOf("save", "save"), seen)
+        suspend fun save() = logins.save(logins.waiting.single(), "fixture-user", "fixture-password", logIn = false)
+        answer = { 0 to "" }
+        assertEquals("저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.", save())
+        assertEquals(listOf("save"), seen)
+        answer = { 200 to card(status = "saved") }
+        assertNull(save())
         assertEquals(listOf("볼트에 저장했습니다. 비서가 이어서 합니다."), told)
     }
 
     @Test
     fun `저장하지 못하면 카드를 남기고 까닭을 돌려준다`() = runTest {
         event(card())
-        for ((code, tries) in listOf(0 to 3, 422 to 1, 401 to 1)) {
-            seen.clear()
+        for (code in listOf(0, 401, 422, 500)) {
             answer = { code to "{}" }
-            val problem = async { logins.save(logins.waiting.single(), "fixture-user", "fixture-password", logIn = true) }
-            advanceUntilIdle()
-            assertNotNull(problem.await())
-            assertEquals(tries, seen.size)
+            assertNotNull(logins.save(logins.waiting.single(), "fixture-user", "fixture-password", logIn = true))
         }
         assertEquals(1, logins.waiting.size)
         assertTrue(told.isEmpty())

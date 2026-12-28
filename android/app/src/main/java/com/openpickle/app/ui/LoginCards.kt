@@ -45,15 +45,12 @@ import com.openpickle.app.data.LoginRequest
 import com.openpickle.app.data.RuntimeJson
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
 private const val ENDED = "시간이 지났거나 이미 끝난 로그인 카드입니다."
 private const val NOT_OPENED = "로그인 카드를 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."
-private const val TELL_RETRIES = 2
-private const val TELL_AGAIN_MILLIS = 2_000L
 
 /** 로그인을 기다리는 카드들과 지금 연 카드. 끝난 것은 [onStatus] 로 한 번만 알린다. */
 @Stable
@@ -126,25 +123,20 @@ internal class LoginCards(
         )
     }
 
-    /** 답이 없으면 다시 보낸다. 서버는 한 번만 저장한다. 끝나지 않았으면 그 까닭을 돌려준다. */
-    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean): String? =
-        settle(login, "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.") {
-            client.save(login.id, username, password, logIn)
-        }
+    /** 스스로 다시 보내지 않는다. 끝나지 않았으면 그 까닭을 돌려준다. */
+    suspend fun save(login: LoginRequest, username: String, password: String, logIn: Boolean): String? = settle(
+        login,
+        client.save(login.id, username, password, logIn),
+        untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
+    )
 
     suspend fun finish(login: LoginRequest, direct: Boolean): String? =
-        settle(login, "알리지 못했습니다. 다시 눌러 주세요.") { client.finish(login.id, direct) }
+        settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
             .also { if (it == null && direct) onDirect(login.taskId) }
 
-    private suspend fun settle(login: LoginRequest, untold: String, send: suspend () -> LoginReply): String? {
-        var reply = send()
-        repeat(TELL_RETRIES) {
-            if (reply != LoginReply.Unconfirmed) return@repeat
-            delay(TELL_AGAIN_MILLIS)
-            reply = send()
-        }
-        when (val last = reply) {
-            is LoginReply.Ok -> update(last.login)
+    private fun settle(login: LoginRequest, reply: LoginReply, untold: String): String? {
+        when (reply) {
+            is LoginReply.Ok -> update(reply.login)
             LoginReply.Ended -> remove(login.id, ENDED)
             LoginReply.SignInRequired -> return "서버 연결 인증을 확인하세요."
             LoginReply.InsecureConnection -> return "HTTPS 서버 연결이 필요합니다."
@@ -335,7 +327,7 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                         modifier = noClipboardWrites,
                         hint = if (fixing) "비워 두면 저장해 둔 아이디를 그대로 씁니다" else null,
                         enabled = open,
-                        // 보이게 적되 키보드가 배우지 않게 한다.
+                        visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     )
                     SheetField(
