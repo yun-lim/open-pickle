@@ -867,12 +867,15 @@ class GoogleCalendar:
         )
         if ends <= begins or ends - begins > timedelta(days=LIST_MAX_DAYS + 1):
             raise ToolError("end 는 start 보다 뒤이고 1년 안이어야 합니다")
-        events, incomplete = await self._between(begins, ends, zone, text_argument(arguments, "query"))
+        query = text_argument(arguments, "query")
+        events, incomplete = await self._between(begins, ends, zone, query)
         result: dict[str, Any] = {
             "from": _show(begins),
             "to": _show(ends),
             "events": events[:LIST_LIMIT],
         }
+        if query and not events:
+            result["note"] = "그 낱말이 적힌 일정이 없습니다. 이름이 다르게 적혀 있을 수 있으니 query 를 빼고 다시 보세요"
         if len(events) > LIST_LIMIT:
             result["more"] = "일정이 더 있습니다. 기간을 좁혀 다시 찾으세요"
         if incomplete:
@@ -1883,7 +1886,7 @@ def build_calendar_tools(google: Connector, redact: Callable[[str], str]) -> lis
         tool(
             "connect_google",
             "Google 연결 링크 만들기",
-            "사용자의 Google 계정(캘린더, Gmail, 할 일)을 연결할 링크를 만든다. 사용자가 연결해 달라고 하거나 툴이 "
+            "사용자의 Google 계정(캘린더, Gmail, 할 일, 드라이브)을 연결할 링크를 만든다. 사용자가 연결해 달라고 하거나 툴이 "
             "연결되지 않았거나 권한이 빠졌다고 하면 이 툴을 부르고 link 를 사용자에게 보여 준다.",
             {},
             [],

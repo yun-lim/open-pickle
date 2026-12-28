@@ -49,6 +49,7 @@ private fun ApprovalPreview() = PreviewFrame {
             ),
             availability = ApprovalAvailability.Actionable,
             now = now,
+            isNew = false,
             onApprove = {},
             onReject = {},
         )
