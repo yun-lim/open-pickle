@@ -82,6 +82,10 @@ private const val PRELOAD_ROWS = 5
 
 private val ENDED = setOf("completed", "failed", "canceled")
 
+/** 태스크의 상태를 읽지 못했을 때 다시 묻는 횟수와 그 사이. */
+private const val TASK_RETRIES = 2
+private const val TASK_RETRY_MILLIS = 3_000L
+
 /** 알림이 가리키는 답을 찾으려고 앞의 글을 더 불러오는 횟수. */
 private const val SEEK_PAGES = 4
 
@@ -97,6 +101,7 @@ private const val SEEK_PAGES = 4
  * - 고위험 작업: approval.requested 이벤트가 오면 승인 카드가 뜨고,
  *   [승인] / [거절] 터치가 POST /api/v1/approvals/{id}/decision 으로 전달된다.
  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
+ * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
  */
 @Composable
@@ -107,6 +112,8 @@ internal fun ChatScreen(
     modifier: Modifier = Modifier,
     openTask: String? = null,
     onTaskOpened: () -> Unit = {},
+    openApproval: String? = null,
+    onApprovalOpened: () -> Unit = {},
     openHandover: String? = null,
     onHandoverOpened: () -> Unit = {},
 ) {
@@ -257,9 +264,13 @@ internal fun ChatScreen(
         }.collect { (pending, visible) -> if (pending) cardVisible = visible }
     }
     LaunchedEffect(listState) { listState.keepApprovalInView(approvalInView) { rowIndex(it) } }
-    LaunchedEffect(pendingApprovals.keys) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(pendingApprovals.keys, openApproval) {
+        // 앱이 뒤에 있으면 목록이 그려지지 않아 카드로 옮겨도 남지 않는다. 그사이 온 카드는 앱을 열 때 한꺼번에 본다.
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
         val before = shownApprovals
-        val arrived = (pendingApprovals.keys - before).isNotEmpty()
+        val tapped = openApproval?.takeIf { it in pendingApprovals }
+        val arrived = tapped != null || (pendingApprovals.keys - before).isNotEmpty()
         val settled = before.isNotEmpty() && pendingApprovals.isEmpty()
         if (arrived && before.isEmpty()) {
             followBeforeApproval = followLatest
@@ -275,12 +286,14 @@ internal fun ChatScreen(
                     ?.let { it.key.toString() to it.offset }
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
-            if (visible.none { it.key.toString().removePrefix(APPROVAL_KEY) in before }) {
-                val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
+            val seen = before.filter { it in pendingApprovals }.map { "$APPROVAL_KEY$it" }
+            if (tapped != null || visible.none { it.key in seen }) {
+                val key = "$APPROVAL_KEY${tapped ?: pendingApprovals.keys.firstOrNull()}"
                 val index = rowIndex(key)
                 approvalInView.wanted = key
                 if (index >= 0) listState.requestScrollToItem(index)
             }
+            if (tapped != null) onApprovalOpened()
         } else if (settled) {
             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
             // 승인이 만료되거나 다른 기기에서 처리돼도 읽던 자리를 끌어내리지 않는다.
@@ -366,7 +379,11 @@ internal fun ChatScreen(
         if (!readMark.caughtUp) return@LaunchedEffect
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            val index = snapshotFlow { rowIndex(found.rowKey) }.first { it >= 0 }
+            // 방금 맞춘 글이 그려진 뒤에 옮긴다. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다.
+            val index = snapshotFlow {
+                val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
+                if (drawn == bubbles) rowIndex(found.rowKey) else -1
+            }.first { it >= 0 }
             followLatest = found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
             listState.requestScrollToItem(index)
@@ -404,21 +421,29 @@ internal fun ChatScreen(
         }
     }
 
-    /** 끊긴 사이 놓친 태스크의 상태를 맞춘다. 앱을 새로 열었으면 마지막 질문의 답이 아직 준비 중인지도 본다. */
-    suspend fun syncTasks() {
-        for (taskId in unansweredTasks(bubbles)) {
+    /**
+     * 끊긴 사이 놓친 태스크의 상태를 맞춘다. 앱을 새로 열었으면 답이 없는 최근 질문의 답이 아직 준비 중인지도 본다.
+     * 읽지 못한 것은 [retries] 번까지 잠시 뒤 다시 묻는다. 그사이 다시 연결되면 그때 모두 새로 묻는다.
+     */
+    suspend fun syncTasks(tasks: Set<String> = unansweredTasks(bubbles), retries: Int = TASK_RETRIES) {
+        val session = sessions
+        val missed = mutableSetOf<String>()
+        for (taskId in tasks) {
             val task = try {
                 readSettled({ taskEvents }) { apiClient.getTask(taskId) }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 // 서버가 모르는 태스크는 더 기다려도 답이 오지 않는다.
-                if (error is RuntimeHttpException && error.status == 404) bubbles = dropLive(bubbles, taskId)
+                if (error is RuntimeHttpException && error.status == 404) bubbles = dropLive(bubbles, taskId) else missed += taskId
                 continue
             }
             if (task.status == "completed") {
                 // 글을 읽은 뒤에 끝났을 수 있다. 답이 정말 없을 때만 말풍선을 없앤다.
                 syncHistory()
-                if (historyProblem != null) continue
+                if (historyProblem != null) {
+                    missed += taskId
+                    continue
+                }
             }
             if (bubbles.any { !it.fromUser && it.taskId == taskId && it.live == null }) continue
             val asked = bubbles.lastOrNull { it.fromUser && it.taskId == taskId }?.createdAt
@@ -428,6 +453,12 @@ internal fun ChatScreen(
             if (!known && task.status in ENDED) continue
             if (!known) bubbles = startLive(bubbles, taskId, uptime() - waited, taskId)
             showTask(task, serverClock.now() ?: Instant.now())
+        }
+        if (missed.isEmpty() || retries == 0) return
+        // 이벤트를 받는 곳에서 부르므로 기다리는 동안 이벤트를 막지 않는다.
+        scope.launch {
+            delay(TASK_RETRY_MILLIS)
+            if (online && sessions == session) syncTasks(missed intersect unansweredTasks(bubbles), retries - 1)
         }
     }
 
@@ -455,7 +486,8 @@ internal fun ChatScreen(
         } else {
             ConnectionStatus("실시간 연결됨 · $problem", ConnectionTone.Failed)
         }
-        syncTasks()
+        // 이벤트를 받는 곳에서 부르므로, 여러 태스크를 묻는 동안 새 글과 승인 카드를 막지 않는다.
+        scope.launch { syncTasks() }
     }
 
     // 앱을 떠난 사이 연결이 조용히 끊겼을 수 있다. 돌아오면 기다리지 않고 바로 다시 읽는다.
@@ -595,7 +627,6 @@ internal fun ChatScreen(
         if (editDictated && handovers.opened == null && openHandover == null) runCatching { inputFocus.requestFocus() }
         editDictated = false
     }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         // 화면을 떠난 동안에는 듣지 않는다.
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voiceInput.leave() }
@@ -924,11 +955,11 @@ internal fun ChatScreen(
     LaunchedEffect(handovers.opened != null, voiceInput.listening) {
         if (handovers.opened != null) voiceInput.leave()
     }
-    // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
-    LaunchedEffect(openTask) {
-        if (openTask == null) return@LaunchedEffect
-        handovers.close()
+    // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
+    LaunchedEffect(openTask, openApproval) {
+        if (openTask == null && openApproval == null) return@LaunchedEffect
         viewing = null
+        showAttach = false
     }
     LaunchedEffect(openHandover) {
         if (openHandover == null) return@LaunchedEffect

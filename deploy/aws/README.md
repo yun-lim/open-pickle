@@ -127,7 +127,7 @@ CloudShell 은 20~30분 동안 키를 누르지 않으면 끊깁니다. 화면�
 ./setup.sh --apply --video                              # 영상도 준비한다. Luma 의 약관에 동의한다
 ```
 
-모델이나 켜 두는 시간을 바꿨으면 서버의 `OPEN_PICKLE_IMAGE_MODEL`, `OPEN_PICKLE_IMAGE_KEEP_WARM_MINUTES` 도 같게 합니다. 스크립트가 끝에 적을 줄을 보여 줍니다. 그림만 쓰다가 영상을 켤 때는 서버의 `OPEN_PICKLE_VIDEO_DAILY_COUNT=0` 을 지웁니다. 그림 모델은 [vLLM-Omni](https://github.com/vllm-project/vllm-omni) 가 그림 모델로 지원하고 Hugging Face 에서 동의 없이 받을 수 있는 것이어야 합니다. 하루 상한은 서버의 [환경 변수](../../README.md#주요-환경-변수-serverenvexample)로만 바꿉니다.
+모델이나 켜 두는 시간을 바꿨으면 서버의 `OPEN_PICKLE_IMAGE_MODEL`, `OPEN_PICKLE_IMAGE_KEEP_WARM_MINUTES` 도 같게 합니다. 스크립트가 끝에 적을 줄을 보여 줍니다. 그림만 쓰다가 영상을 켤 때는 서버의 `OPEN_PICKLE_VIDEO_DAILY_COUNT=0` 을 지웁니다. 영상이 생기기 전(2026년 12월 28일 전)의 스크립트로 그림만 준비한 서버에는 이 줄이 없어, 영상 툴이 보이지만 승인하면 권한이 없다고 실패합니다(돈은 들지 않습니다). 이 줄을 직접 적거나 `--video` 로 다시 준비하세요. 그림 모델은 [vLLM-Omni](https://github.com/vllm-project/vllm-omni) 가 그림 모델로 지원하고 Hugging Face 에서 동의 없이 받을 수 있는 것이어야 합니다. 하루 상한은 서버의 [환경 변수](../../README.md#주요-환경-변수-serverenvexample)로만 바꿉니다.
 
 ## 모두 지우기
 

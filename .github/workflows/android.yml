@@ -41,8 +41,8 @@ jobs:
         with:
           cmdline-tools-version: '11076708'
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
-      - name: Assemble debug APK and run JVM tests
-        run: bash ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest
+      - name: Assemble debug APK, run lint and JVM tests
+        run: bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
       - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

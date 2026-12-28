@@ -10,7 +10,9 @@ import base64
 import io
 import json
 import resource
+import runpy
 import sys
+from pathlib import Path
 from typing import Any
 
 MEMORY_LIMIT_BYTES = 1_500_000_000
@@ -85,12 +87,18 @@ def read_pdf(data: bytes) -> dict[str, Any]:
     return {"pages": pages, "images": images}
 
 
+def read_office(data: bytes) -> dict[str, Any]:
+    # 서버의 다른 모듈을 불러올 수 없게 띄우므로(-I) 옆의 파일 하나만 이름으로 읽는다.
+    reader = runpy.run_path(str(Path(__file__).with_name("office_reader.py")), run_name="office_reader")
+    return reader["read"](data)
+
+
 def main() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
     data = sys.stdin.buffer.read()
     try:
-        result = {"image": read_image, "pdf": read_pdf}[sys.argv[1]](data)
+        result = {"image": read_image, "pdf": read_pdf, "office": read_office}[sys.argv[1]](data)
     except Unreadable as exc:
         result = {"error": str(exc)}
     json.dump(result, sys.stdout)

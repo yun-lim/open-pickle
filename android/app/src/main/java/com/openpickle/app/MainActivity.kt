@@ -16,8 +16,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +39,7 @@ import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
 import com.openpickle.app.ui.GoogleSheet
+import com.openpickle.app.ui.LocalOpenSheet
 import com.openpickle.app.ui.NotificationRow
 import com.openpickle.app.ui.VaultSheet
 import com.openpickle.app.ui.MemorySheet
@@ -59,6 +62,15 @@ class MainActivity : ComponentActivity() {
 
     /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
     private var openedHandover by mutableStateOf<String?>(null)
+
+    /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
+    private var openedApproval by mutableStateOf<String?>(null)
+
+    /** 볼 것이 있는 알림을 누른 횟수. 바뀌면 열린 설정·목록 창을 닫는다. */
+    private var noticesOpened by mutableIntStateOf(0)
+
+    /** 앱을 연 알림. 묶음을 고치면 비운다. */
+    private var openedNotice: String? = null
     private var openSettingsIfDenied = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -77,8 +89,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readNotice(intent: Intent) {
+        // 최근 앱에서 열면 시스템이 처음의 인텐트를 다시 준다. 이미 본 알림이다.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
+        openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
+        openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
+        if (openedTask != null || openedHandover != null || openedApproval != null) noticesOpened++
     }
 
     override fun onStart() {
@@ -91,6 +108,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshNotificationState()
+        // 앱을 보다가 알림창에서 눌러도 onNewIntent 다음에 여기로 온다.
+        PhoneNotifications(this).renewBundle(openedNotice)
+        openedNotice = null
     }
 
     override fun onStop() {
@@ -166,6 +186,15 @@ class MainActivity : ComponentActivity() {
                     var viewingGoogle by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
+                    val openSheet = LocalOpenSheet.current
+                    LaunchedEffect(noticesOpened) {
+                        if (noticesOpened == 0 || openSheet.busy) return@LaunchedEffect
+                        editing = saved == null
+                        viewingVault = false
+                        viewingSchedules = false
+                        viewingMemories = false
+                        viewingGoogle = false
+                    }
 
                     // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
                     key(active) {
@@ -179,6 +208,8 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.safeDrawingPadding(),
                             openTask = openedTask,
                             onTaskOpened = { openedTask = null },
+                            openApproval = openedApproval,
+                            onApprovalOpened = { openedApproval = null },
                             openHandover = openedHandover,
                             onHandoverOpened = { openedHandover = null },
                         )

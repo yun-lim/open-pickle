@@ -170,7 +170,8 @@ private fun LiveLine(
             LiveMark(live.phase, link)
             Box(Modifier.weight(1f, fill = false)) {
                 val label: @Composable (String) -> Unit = {
-                    Text(it, style = style, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // 지난 시간이 붙어 자리가 좁아져도 줄이 바뀌면 안 된다. 아래에 승인 카드가 있으면 버튼이 밀린다.
+                    Text(it, style = style, color = quiet, maxLines = if (still && working) 1 else 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (still) label(text) else Crossfade(text, animationSpec = tween(150), label = "step") { label(it) }
             }
