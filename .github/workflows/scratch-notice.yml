@@ -27,7 +27,7 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
       - if: matrix.side == 'base'
         working-directory: .
-        run: git fetch -q origin 9c77ee6fb98a7d2ceab4888f828676ffc4db1c15 && rm -rf android/app/src/main && git checkout 9c77ee6fb98a7d2ceab4888f828676ffc4db1c15 -- android/app/src/main
+        run: git fetch -q origin bc5a3d693ca8a5cb4ea7d45078786c94a3139f02 && rm -rf android/app/src/main && git checkout bc5a3d693ca8a5cb4ea7d45078786c94a3139f02 -- android/app/src/main
       - if: matrix.side == 'fix'
         working-directory: .
         run: python3 rv230_fix.py . && git diff --stat && git diff -- android/app/src/main

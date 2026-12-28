@@ -172,6 +172,20 @@ class RvNotice230Test {
     @Test fun direct100() = direct(100)
 
     @Test
+    fun directWhenTheEventComesFirst() {
+        server.eventFirst = true
+        server.askLogin("l1", "t1")
+        waitFor("로그인 카드") { "로그인 적기" in shown() }
+        press("로그인 적기")
+        waitFor("로그인 시트") { "저장하지 않고 직접 로그인" in shown() }
+        frames(30)
+        press("저장하지 않고 직접 로그인")
+        waitFor("넘겨받기") { handoverOpen() || "직접 하기" in shown() }
+        frames(120)
+        say("직접 로그인, 이벤트가 답보다 먼저: 화면이 스스로 열림 ${handoverOpen()}, 카드만 보임 ${"직접 하기" in shown()}")
+    }
+
+    @Test
     fun openedBeforeServiceReconnects() {
         server.dropService()
         server.handOver("h1", "t1")
@@ -200,6 +214,7 @@ class RvNotice230Test {
         activity.newIntent(shadowOf(notice.notification.contentIntent).savedIntent)
         frames(90)
         val other = ("other.example" in shown()) to length("입력할 글")
+        if (!other.first) return say("다른 넘겨받기: 적은 글자 $typed, 알림 $seen, 누른 뒤에도 처음 화면이고 칸의 글자 ${other.second}")
         press("대화로 돌아가기")
         waitFor("닫힘") { !handoverOpen() }
         press("직접 하기")
@@ -366,6 +381,9 @@ private class RvServer {
     @Volatile var lag = 0L
     @Volatile private var closed = false
 
+    /** 직접 로그인하겠다는 요청의 답보다 이벤트가 먼저 닿는다. */
+    @Volatile var eventFirst = false
+
     init {
         thread(isDaemon = true) {
             runCatching { while (true) socket.accept().let { call -> thread(isDaemon = true) { runCatching { serve(call) } } } }
@@ -468,12 +486,23 @@ private class RvServer {
                 """{"items":[${outbox.filter { since == null || it.first > since }.joinToString(",") { it.second }}],"next_cursor":null}"""
             }
             path == "/browser/handovers" -> """{"items":[${handovers.values.joinToString(",")}]}"""
-            path.startsWith("/browser/handovers/") || path.startsWith("/files/") -> null
+            path.startsWith("/files/") -> {
+                while (!closed) Thread.sleep(50)
+                null
+            }
+            path.startsWith("/browser/handovers/") -> null
             path == "/vault/logins" -> """{"items":[${logins.values.joinToString(",")}]}"""
             path.startsWith("/vault/logins/") -> {
                 check("direct" in body) { body }
                 val id = path.split('/')[3]
-                val json = endLogin(id, "direct")
+                val json = logins.remove(id)!!.replace(""""status":"waiting"""", """"status":"direct"""")
+                val told = """{"login":$json}"""
+                if (eventFirst) {
+                    emit("vault.login.updated", told)
+                    Thread.sleep(150)
+                } else {
+                    thread(isDaemon = true) { Thread.sleep(50); emit("vault.login.updated", told) }
+                }
                 val task = Regex("\"task_id\":\"([^\"]+)\"").find(json)!!.groupValues[1]
                 // 서버는 창을 폰 크기로 맞춘 뒤에 화면을 넘긴다.
                 thread(isDaemon = true) { Thread.sleep(400); handOver("h-$task", task) }

@@ -24,3 +24,14 @@ edit("ui/ChatScreen.kt",
     ("    onCovered: (Boolean) -> Unit = {},\n", "    onCovered: (Boolean) -> Unit = {},\n    onCardOpened: (String?) -> Unit = {},\n"),
     ("    LaunchedEffect(covered) { onCovered(covered) }\n",
      "    LaunchedEffect(covered) { onCovered(covered) }\n    val openedCard = logins.opened?.id ?: handovers.opened?.id\n    LaunchedEffect(openedCard) { onCardOpened(openedCard) }\n"))
+edit("ui/ChatScreen.kt",
+    ("        handovers.open(openHandover)\n",
+     "        if (handovers.opened == null) handovers.open(openHandover)\n"),
+    ("    val covered = viewing != null || handovers.opened != null || logins.opened != null\n",
+     "    val covered = viewing != null || handovers.wanted || logins.wanted\n"))
+edit("ui/HandoverSession.kt",
+    ("    val opened: Handover? get() = waiting.firstOrNull { it.id == openedId.value }\n",
+     "    val opened: Handover? get() = waiting.firstOrNull { it.id == openedId.value }\n    val wanted: Boolean get() = openedId.value != null\n"))
+edit("ui/LoginCards.kt",
+    ("    val opened: LoginRequest? get() = waiting.firstOrNull { it.id == openedId.value }\n",
+     "    val opened: LoginRequest? get() = waiting.firstOrNull { it.id == openedId.value }\n    val wanted: Boolean get() = openedId.value != null\n"))
