@@ -1313,6 +1313,14 @@ paths:
           schema:
             type: string
           description: OPEN_PICKLE_API_TOKEN. 틀리면 close code 4401 로 종료됩니다.
+        - name: cards
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            앱이 그릴 수 있는 카드를 쉼표로 이어 적습니다. 지금은 `login`(로그인 저장 카드) 하나입니다. 마지막으로 연결한
+            앱이 적지 않았으면 서버는 그 카드를 띄우지 않고 화면을 넘깁니다(`browser.handover.requested`).
       responses:
         '101':
           description: Switching Protocols — 이후 위 이벤트 봉투(JSON 텍스트 프레임)로 통신

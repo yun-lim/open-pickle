@@ -543,7 +543,8 @@ class RuntimeApiClient(
     /** One socket session; callers that need recovery collect [chatConnection] instead. */
     private fun chatEvents(): Flow<WsEvent> = callbackFlow {
         val request = try {
-            Request.Builder().url(wsUrl("/ws/chat"))
+            // 이 앱이 그릴 수 있는 카드를 알린다. 서버는 알리지 않은 앱에 그 카드를 띄우지 않는다.
+            Request.Builder().url(wsUrl("/ws/chat?cards=login"))
                 .header("Authorization", "Bearer $apiToken")
                 .build()
         } catch (_: IllegalArgumentException) {

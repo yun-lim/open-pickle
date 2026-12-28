@@ -5,7 +5,7 @@
 - 사용자가 적은 값은 볼트 API 로 바로 와서 암호화된다. 모델, 대화, 로그, 감사 로그, 알림에는 남지 않는다.
 - 카드에는 어느 칸에 넣고 무엇을 누르는지도 적는다. 사용자가 '저장하고 로그인' 을 고르면 그것이 승인이다. 주소, 칸, 버튼이
   카드를 띄울 때와 모두 같을 때만 그대로 하고, 하나라도 다르면 넣지 않는다. 그때는 browser_act 가 다시 승인을 받는다.
-- 저장하지 않고 직접 로그인하겠다고 하면 같은 화면을 넘긴다(browser_handover).
+- 저장하지 않고 직접 로그인하겠다고 하거나, 사용자의 앱이 이 카드를 모르는 옛 앱이면 같은 화면을 넘긴다(browser_handover).
 - 상태는 메모리에만 있다. 서버가 다시 시작하면 띄운 카드는 없던 것이 된다.
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ from ..vault import Vault
 from .browser_handover import MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers
 from .browser_session import (
     MAX_STEPS,
+    RISKY_LINK,
     BrowserSessions,
     Element,
     Session,
@@ -56,9 +57,18 @@ SAVED_ANY = (
     "browser_visit 으로 로그인 화면을 열어 이어 가세요"
 )
 CHANGED = f"그사이 화면이 바뀌어 카드에 적은 대로 하지 않았습니다. {SAVED}"
+STOPPED = (
+    "사용자가 로그인을 볼트에 저장했고, 카드에 적은 대로 하다가 도중에 멈췄습니다. 아이디나 비밀번호는 이미 칸에 들어갔을 수 "
+    "있습니다. 아래 화면에서 로그인됐는지 먼저 확인하고, 되지 않았으면 이 item_id 와 item_label 의 username, password 를 "
+    "browser_act 의 fill_vault 로 처음부터 다시 넣으세요"
+)
 NOT_AGAIN = "이번 답에서는 다시 묻지 말고, 로그인 없이 할 수 있는 만큼 답하세요"
 CANCELED = f"사용자가 로그인을 저장하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 답하지 않아 로그인 카드를 닫았습니다. {NOT_AGAIN}"
+NO_CARD = (
+    "사용자의 앱이 로그인 저장 카드를 그리지 못하는 옛 앱입니다. 앱의 '서버 연결 설정' 에 있는 '볼트' 에서 추가할 수 있다고 "
+    "알리고, 로그인할 사이트가 있으면 말해 달라고 하세요"
+)
 HAND_OVER = "browser_ask_user 로 화면을 넘기세요"
 FILLS = {"username": "field", "password": "password"}
 NAME_MAX_CHARS = 40
@@ -98,12 +108,15 @@ class LoginRequests:
         handovers: BrowserHandovers,
         vault: Vault,
         announce: Callable[[s.LoginRequest], Awaitable[None]],
+        app_draws: Callable[[], bool],
     ) -> None:
         self._sessions = sessions
         self._handovers = handovers
         self._vault = vault
         # 카드를 띄울 때와 끝날 때 부른다.
         self._announce = announce
+        # 사용자의 앱이 카드를 그릴 수 있는지. 그리지 못하는 앱에 띄우면 아무것도 보이지 않은 채 시간이 지난다.
+        self._app_draws = app_draws
         self._logins: dict[str, _Login] = {}
         # 사이트가 빈 카드를 닫은 태스크. 그 답에서는 다시 띄우지 않는다.
         self._refused: str | None = None
@@ -114,7 +127,7 @@ class LoginRequests:
         async with self._sessions.lend() as session:
             session.refuse_again()
             login, plan = await self._card(session, arguments)
-            status = await self._wait(login)
+            status = await self._wait(login) if self._app_draws() else "direct"
             if status == "direct":
                 await self._handovers.hand_over(session, DIRECT)
             elif status != "saved":
@@ -125,13 +138,15 @@ class LoginRequests:
         note = SAVED
         if login.info.log_in:
             if self._urls(session, plan) == login.urls:
+                before = session.acted
                 try:
                     page = json.loads(await self._sessions.act(self._filled(login)))
                     return json.dumps({"login": LOGGED_IN, **saved, **page}, ensure_ascii=False)
                 except ToolUnsure:
                     raise
                 except ToolError:
-                    note = CHANGED
+                    # 칸에 넣기 시작할 때 acted 를 새로 적는다(BrowserSessions.act).
+                    note = CHANGED if session.acted is before else STOPPED
                 except Exception as exc:
                     # 오류의 글에는 넣은 값이 있을 수 있다.
                     logger.warning("saved login could not be used: %s", type(exc).__name__)
@@ -151,6 +166,8 @@ class LoginRequests:
         task_id = browser_task_id.get() or ""
         if self._refused == task_id:
             raise ToolError(CANCELED)
+        if not self._app_draws():
+            raise ToolError(NO_CARD)
         login = _Login(self._info(), None, [], [], "")
         if await self._wait(login) != "saved":
             self._refused = task_id
@@ -212,12 +229,15 @@ class LoginRequests:
             or not all(url.startswith("https://") for url in self._urls(session, plan))
         ):
             raise ToolError(
-                "주소가 https 가 아니거나 도메인이 없거나, 다른 사이트의 로그인 창이라 저장할 수 없는 화면입니다. "
+                "주소가 https 가 아니거나, 도메인이 없거나 여럿이 나눠 쓰는 주소거나, 다른 사이트의 로그인 창이라 저장할 수 "
+                "없는 화면입니다. "
                 + HAND_OVER
             )
         item, logins = await self._saved(host, arguments.get("item_id"))
         # 다른 가게나 다른 사람의 하위 도메인일 수 있다. 저장만 하고, 넣을 때 다시 승인을 받는다.
         moved = item is not None and item.login_host not in (None, host)
+        # '회원 탈퇴' 같은 버튼을 '저장하고 로그인' 으로 누르게 하지 않는다.
+        only_save = moved or RISKY_LINK.search(pressed.name) is not None
         names = ", ".join(_quoted(element.name) for _, element in fills)
         press = "에서 Enter 를" if last.action == "enter" else "을(를)"
         info = self._info(
@@ -226,7 +246,7 @@ class LoginRequests:
             caution=f"저장한 곳({item.login_host})과 다른 주소입니다"
             if moved
             else caution(host, site, [d for saved in logins for d in saved.domains]),
-            action=None if moved else f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다",
+            action=None if only_save else f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다",
             item_label=item.label if item else None,
         )
         steps = [step for step, _ in plan]
@@ -321,7 +341,11 @@ class LoginRequests:
         """사이트가 빈 카드에 사용자가 적은 주소의 도메인."""
         site = typed_site(text or "")
         if site is None:
-            raise LoginError(422, "사이트를 github.com 처럼 주소로 적어 주세요")
+            raise LoginError(
+                422,
+                "사이트를 github.com 처럼 주소로 적어 주세요. tistory.com 처럼 여럿이 나눠 쓰는 곳은 kim.tistory.com 처럼 가게 "
+                "주소까지 적어 주세요",
+            )
         if any(item.kind == "login" and is_domain_allowed(site, item.domains) for item in await self._vault.list()):
             raise LoginError(422, f"{site} 의 로그인은 이미 저장돼 있습니다. 볼트에서 고쳐 주세요")
         return site
