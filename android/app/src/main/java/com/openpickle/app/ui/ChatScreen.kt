@@ -133,6 +133,7 @@ internal fun ChatScreen(
     onLoginOpened: () -> Unit = {},
     openMessage: String? = null,
     onMessageOpened: () -> Unit = {},
+    onCovered: (covered: Boolean, openCards: Set<String>) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -1211,10 +1212,27 @@ internal fun ChatScreen(
         )
     }
     viewing?.let { file ->
-        if (file.isScenes) ScenesScreen(file, files) { viewing = null } else PictureScreen(file, files) { viewing = null }
+        val close = { viewing = null }
+        val waiting = @Composable {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                WaitingRows(
+                    pendingApprovals.isNotEmpty(), handovers.waiting.isNotEmpty(), logins.waiting.isNotEmpty(),
+                    onApproval = {
+                        close()
+                        pendingApprovals.keys.firstOrNull()?.let(::showCard)
+                    },
+                    onClose = close,
+                )
+            }
+        }
+        if (file.isScenes) ScenesScreen(file, files, waiting, close) else PictureScreen(file, files, waiting, close)
     }
     HandoverScreen(handovers)
     LoginSheet(logins)
+    // 기다리는 카드가 가려지는 화면들. 지난 글 찾기는 기다리는 일을 스스로 알린다.
+    val openCards = setOfNotNull(handovers.opened?.id, logins.opened?.id)
+    val covered = viewing != null || openCards.isNotEmpty()
+    LaunchedEffect(covered, openCards) { onCovered(covered, openCards) }
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
     LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
         if (handovers.opened != null || logins.opened != null) voiceInput.leave()
@@ -1236,7 +1254,7 @@ internal fun ChatScreen(
     }
     LaunchedEffect(openLogin) {
         if (openLogin == null) return@LaunchedEffect
-        logins.open(openLogin)
+        logins.open(openLogin, writing = openSheet.busy)
         onLoginOpened()
     }
 
