@@ -21,7 +21,8 @@ CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때�
 route 를 걸면 Playwright 가 그 창의 캐시를 끄고, 다른 CDP 연결로는 다시 켜지지 않는다.
 
 로그인과 상관없이, 창의 크기가 바뀌면 새로 고치는 페이지가 주문을 다시 보내지 못하게 한다. 넘겨받기는 창을 폰 크기로
-바꿨다가 되돌린다. 폼을 보내 받은 페이지를 스크립트가 새로 고치면 Chromium 은 묻지 않고 그 폼을 다시 보낸다.
+바꿨다가 되돌린다. 폼을 보내 받은 페이지를 스크립트가 새로 고치면 Chromium 은 묻지 않고 그 폼을 다시 보낸다. 얼마나
+기다렸다 새로 고치는지는 페이지마다 다르므로, 크기가 바뀐 뒤로 승인받아 누르거나 사용자가 만지지 않았으면 언제든 끊는다.
 """
 from __future__ import annotations
 
@@ -37,9 +38,6 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from .addresses import KnownAddresses
-
-# 창의 크기가 바뀐 뒤 이만큼 안에 새로 고치면 크기가 바뀌어서라고 본다. 조금 기다렸다 새로 고치는 페이지도 있다.
-RESIZE_SECONDS = 3
 
 
 def _host(url: str) -> str:
@@ -127,8 +125,9 @@ class Window:
     connecting: bool = False
     # 이어진 승인으로 누른 사이트들의 호스트. 결제창에서 앞의 것(결제를 시작한 가게)으로 돌아갈 수 있다.
     trail: list[str] = field(default_factory=list)
-    # 이 창에서 승인받아 누르거나 사용자가 만진 적이 있는지
+    # 이 창에서 승인받아 누르거나 사용자가 만진 적이 있는지와, 마지막으로 그런 때
     touched: bool = False
+    pressed_at: float = -math.inf
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
@@ -206,6 +205,7 @@ class Window:
     def press(self, page: Any, *frames: str) -> None:
         """승인받아 page 를 누르거나 사용자가 만졌다. frames 는 누른 자리에 있는 프레임의 호스트다."""
         self.approved, self.touched, self.left, self.within = True, True, None, ()
+        self.pressed_at = time.monotonic()
         self.pressed.update(filter(None, frames))
         here = _host(page.url)
         self.trail[self._step_of(here) :] = [here]
@@ -297,16 +297,21 @@ class Window:
         cdp = await self.context.new_cdp_session(page)
         target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
         resized = -math.inf
-        # 크기가 바뀌어 새로 고치려는 프레임
+        # 프레임마다 지금 페이지를 연 때와, 크기가 바뀌어 새로 고치려는 프레임
+        opened: dict[str, float] = {}
         reloading: set[str] = set()
 
         def on_resized(_: Any) -> None:
             nonlocal resized
             resized = time.monotonic()
 
+        def on_opened(event: dict[str, Any]) -> None:
+            opened[event["frame"]["id"]] = time.monotonic()
+
         def on_leaving(event: dict[str, Any]) -> None:
-            by_size = event["reason"] == "reload" and time.monotonic() - resized < RESIZE_SECONDS
-            (reloading.add if by_size else reloading.discard)(event["frameId"])
+            frame = event["frameId"]
+            by_size = event["reason"] == "reload" and resized > max(self.pressed_at, opened.get(frame, -math.inf))
+            (reloading.add if by_size else reloading.discard)(frame)
 
         async def on_paused(event: dict[str, Any]) -> None:
             request = event["request"]
@@ -328,10 +333,13 @@ class Window:
                 await cdp.send("Fetch.continueRequest", answer)
 
         cdp.on("Page.frameResized", on_resized)
+        cdp.on("Page.frameNavigated", on_opened)
         cdp.on("Page.frameRequestedNavigation", on_leaving)
         cdp.on("Fetch.requestPaused", on_paused)
-        await cdp.send("Page.enable")
         await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document"}]})
+        # 막 열린 빈 창은 바로 답하지 않는다. 기다리면 그 창을 둘지 정하기 전에 첫 이동이 지나간다.
+        enabling = asyncio.ensure_future(cdp.send("Page.enable"))
+        enabling.add_done_callback(lambda done: done.cancelled() or done.exception())
         return cdp, target
 
     async def _on_route(self, route: Any) -> None:
