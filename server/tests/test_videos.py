@@ -1,6 +1,7 @@
 """영상을 승인받아 사용자의 AWS 에 맡기고, 다 되면 부탁한 대화에 붙인다. 실제 AWS 는 부르지 않는다."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -18,6 +19,7 @@ from app.aws import MAX_VIDEO_BYTES, Aws, signed_headers
 from app.store import MAIN_CONVERSATION_ID, InMemoryStore
 from app.tools.about import NO_IMAGES, NO_VIDEOS
 from app.tools.memory import DISPLAY_ZONE
+from app.turns import ADD_TO_ANSWER
 
 from .conftest import TOKEN
 from .test_about_me import about
@@ -38,6 +40,7 @@ from .test_images import (
 )
 from .test_resume import note_of, notices, restart, wait_until_running
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
+from .test_turns import say, talk, until  # noqa: F401
 from .test_vault import KEY as VAULT_KEY
 from .test_vault import PASSWORD, add, inject
 
@@ -103,16 +106,21 @@ class FakeBedrock(FakeAws):
             self.objects[f"{self.folder(arn)}/output.mp4"] = data
 
 
+def use_fake_aws(client):
+    fake = FakeBedrock()
+    aws = Aws(SecretStr(KEY_ID), SecretStr(SECRET), httpx.MockTransport(fake))
+    runtime = client.app.state.runtime
+    runtime.images.aws = runtime.videos.aws = aws
+    return fake
+
+
 @pytest.fixture
 def studio(deepseek, monkeypatch):  # noqa: F811
     monkeypatch.setattr(videos, "POLL_SECONDS", 0.02)
 
     def start(replies=(), **overrides):
         client, sent = deepseek([*replies] or [text_reply("네")], **AWS, **overrides)
-        fake = FakeBedrock()
-        aws = Aws(SecretStr(KEY_ID), SecretStr(SECRET), httpx.MockTransport(fake))
-        runtime = client.app.state.runtime
-        runtime.images.aws = runtime.videos.aws = aws
+        fake = use_fake_aws(client)
         client.post("/api/v1/devices/register", json={"device_id": "phone"})
         return client, sent, fake
 
@@ -366,6 +374,57 @@ def test_a_video_aws_did_not_take_costs_nothing(studio, answer, reason):
     assert "오늘 1/3개" in told(sent) or "오늘 1/1개" in told(sent)
 
 
+def hand_over(card):
+    return tool_reply(ADD_TO_ANSWER, json.dumps({"card": card}))
+
+
+def closed_card(client, approval_id):
+    """닫힌 승인 카드. 나중에 눌러도 실행되지 않는다."""
+    assert decide(client, approval_id, "approve").status_code == 409
+    return client.get(f"/api/v1/approvals/{approval_id}").json()
+
+
+def test_a_word_that_changes_a_waiting_video_brings_a_new_price(talk, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(videos, "POLL_SECONDS", 0.02)
+    # 10초는 만들 수 없어 9초로 고쳐 부른다.
+    replies = [film(), film(seconds=10), film(seconds=9), text_reply("만들고 있어요")]
+    client, old, _ = talk(replies, [hand_over("change")], **AWS)
+    fake = use_fake_aws(client)
+    first = say(client, "빵집 영상 만들어 줘")
+    old_card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    second = say(client, "10초로 바꿔 줘")
+    until(lambda: len(old) == 3)
+    wait_for_task(client, second["task_id"], "completed")
+    new_card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    closed = closed_card(client, old_card)
+    assert (closed["status"], closed["arguments"]) == ("rejected", ORDER)
+    assert not fake.headers and not video_log(client)
+    summary = client.get(f"/api/v1/approvals/{new_card}").json()["summary"]
+    assert summary == "약 $6.75 · 영상 만들기 · 빵집 소개 · 9초 540p"
+
+    decide(client, new_card, "approve")
+    wait_for_task(client, first["task_id"], "completed")
+    assert "오늘 1/3개, 이번 달 $6.75/$40" in told(old)
+    wait_for_log(client, "video.started")
+    ((_, body),) = fake.orders.values()
+    assert body["modelInput"]["duration"] == "9s"
+    assert video_log(client) == ["video.sent", "video.started"]
+
+
+def test_a_word_that_stops_a_waiting_video_costs_nothing(talk):  # noqa: F811
+    client, old, _ = talk([film(), text_reply("만들지 않을게요")], [hand_over("stop")], **AWS)
+    fake = use_fake_aws(client)
+    first = say(client, "빵집 영상 만들어 줘")
+    approval_id = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    second = say(client, "아니 하지 마")
+    answer = wait_for_task(client, first["task_id"], "completed")["result"]
+    wait_for_task(client, second["task_id"], "completed")
+    assert answer == "만들지 않을게요" and len(old) == 2
+    assert closed_card(client, approval_id)["status"] == "rejected"
+    wait_until_idle(client)
+    assert not fake.headers and not video_log(client) and not jobs(client)
+
+
 def test_one_video_is_made_at_a_time(studio):
     client, sent, fake = studio()
     waiting = card(client, sent)
@@ -490,7 +549,15 @@ def test_a_video_that_was_paid_for_can_be_received_again(studio, answer):
     (file,) = last_message(client)["attachments"]
     assert file["name"] == "빵집 소개.mp4"
     assert len(fake.orders) == 1 and video_log(client).count("video.sent") == 1
+    # 또 부탁해도 같은 파일을 다시 붙이지 않는다.
     assert "이미 받아" in receive(client, sent, job["id"])
+    wait_until_idle(client)
+    assert files_in_chat(client) == [file["id"]]
+
+
+def files_in_chat(client):
+    page = client.get("/api/v1/chat/messages", params={"conversation_id": MAIN_CONVERSATION_ID})
+    return [file["id"] for m in page.json()["items"] for file in m["attachments"]]
 
 
 def test_only_a_video_aws_still_has_can_be_received_again(studio):
@@ -514,6 +581,20 @@ def test_a_video_is_not_received_twice_at_once(studio):
     order(client, sent)
     (job,) = wait_for_job(client, "running")
     assert "아직 만들거나 받는 중" in receive(client, sent, job["id"])
+
+    cancel_last(client)
+    again = client.app.state.runtime.videos.receive_again
+
+    async def ask_twice():
+        asked = [again({"job_id": job["id"]}) for _ in range(2)]
+        return await asyncio.gather(*asked, return_exceptions=True)
+
+    first, second = client.portal.call(ask_twice)
+    assert "영상을 다시 받습니다" in first and "아직 만들거나 받는 중" in str(second)
+    fake.finish_video()
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert len(files_in_chat(client)) == len(fake.orders) == 1
 
 
 def test_a_video_that_never_comes_is_given_up(studio, monkeypatch):

@@ -137,6 +137,8 @@ CREATE TABLE IF NOT EXISTS conversation_notes (
     summarized_until  TIMESTAMPTZ,
     learned_until     TIMESTAMPTZ
 );
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_message_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS answered_by_task_id TEXT;
 ALTER TABLE memories ALTER COLUMN id TYPE TEXT;
 ALTER TABLE memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
@@ -652,6 +654,7 @@ class PostgresStore:
         text: str,
         title: str | None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
@@ -683,14 +686,16 @@ class PostgresStore:
                 return ChatRequestRecord(**dict(row)), False
             await conn.execute(
                 """
-                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at)
-                VALUES ($1, $2, 'user', $3, $4, $5)
+                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at,
+                                      reply_to_message_id)
+                VALUES ($1, $2, 'user', $3, $4, $5, $6)
                 """,
                 message_id,
                 conversation_id,
                 text,
                 task_id,
                 now,
+                reply_to_message_id,
             )
             await _attach_files(conn, message_id, file_ids)
             await conn.execute(
@@ -717,12 +722,14 @@ class PostgresStore:
         task_id: str | None = None,
         message_id: str | None = None,
         file_ids: list[str] | None = None,
+        reply_to_message_id: str | None = None,
     ) -> s.ChatMessage:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
-                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6) RETURNING *
+                INSERT INTO messages (id, conversation_id, role, text, task_id, created_at,
+                                      reply_to_message_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
                 """,
                 message_id or new_id("msg"),
                 conversation_id,
@@ -730,6 +737,7 @@ class PostgresStore:
                 text,
                 task_id,
                 utcnow(),
+                reply_to_message_id,
             )
             await _attach_files(conn, row["id"], file_ids)
             await conn.execute(
@@ -737,9 +745,22 @@ class PostgresStore:
             )
         return s.ChatMessage(**row)
 
+    async def get_message(self, message_id: str) -> s.ChatMessage | None:
+        row = await self.pool.fetchrow("SELECT * FROM messages WHERE id = $1", message_id)
+        return s.ChatMessage(**row) if row is not None else None
+
+    async def answer_with(self, message_id: str, task_id: str) -> None:
+        await self.pool.execute(
+            "UPDATE messages SET answered_by_task_id = $2 WHERE id = $1", message_id, task_id
+        )
+
     async def list_task_messages(self, task_id: str) -> list[s.ChatMessage]:
         rows = await self.pool.fetch(
-            "SELECT * FROM messages WHERE task_id = $1 ORDER BY created_at, id", task_id
+            """
+            SELECT * FROM messages WHERE task_id = $1 OR answered_by_task_id = $1
+            ORDER BY created_at, id
+            """,
+            task_id,
         )
         return [s.ChatMessage(**r) for r in rows]
 
@@ -862,7 +883,9 @@ class PostgresStore:
             JOIN LATERAL (
                 SELECT string_agg(m.text, E'\\n' ORDER BY m.created_at) AS talk
                 FROM messages asked JOIN messages m
-                  ON m.task_id = asked.task_id AND m.role IN ('user', 'assistant')
+                  ON coalesce(m.answered_by_task_id, m.task_id)
+                     = coalesce(asked.answered_by_task_id, asked.task_id)
+                 AND m.role IN ('user', 'assistant')
                 WHERE asked.id = files.message_id
             ) t ON talk IS NOT NULL
             WHERE NOT EXISTS (

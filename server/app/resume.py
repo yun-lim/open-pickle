@@ -52,8 +52,9 @@ class EarlierWork:
     read_untrusted: bool = False
     # 답을 만들기 시작한 횟수
     runs: int = 0
-    # 사용자가 보낸 글과, 저장까지 했지만 끝났다고 적지 못한 답
+    # 사용자가 보낸 글, 답을 기다리다 이어서 보내 이 답이 이어받은 글, 저장까지 했지만 끝났다고 적지 못한 답
     request: s.ChatMessage | None = None
+    more: tuple[s.ChatMessage, ...] = ()
     answer: s.ChatMessage | None = None
     # 예약 실행이면 스케줄의 id 와, 사용자가 "지금 실행"을 눌렀는지
     schedule: tuple[str, bool] | None = None
@@ -234,7 +235,8 @@ async def earlier_work(
         paid_video=paid_video,
         read_untrusted=any(tools.returns_untrusted(o.name) for o in outcomes if o.ok),
         runs=runs - 1,
-        request=next((m for m in messages if m.role == "user"), None),
+        request=next((m for m in messages if m.role == "user" and m.task_id == task_id), None),
+        more=tuple(m for m in messages if m.role == "user" and m.task_id != task_id),
         answer=next((m for m in messages if m.role == "assistant"), None),
         schedule=schedule,
         condition=condition,
