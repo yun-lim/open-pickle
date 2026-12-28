@@ -4,6 +4,8 @@ import com.openpickle.app.data.ConnectorInfo
 import com.openpickle.app.data.ConnectorState
 import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
+import com.openpickle.app.data.RuleItem
+import com.openpickle.app.data.RuleListState
 import com.openpickle.app.data.ScheduleListState
 import com.openpickle.app.data.VaultListState
 import org.junit.Assert.assertEquals
@@ -21,6 +23,15 @@ class SettingsStatusTest {
         assertEquals("없음", ScheduleListState.Available(emptyList()).statusText())
         assertEquals("없음", VaultListState.Available(emptyList()).statusText())
         assertEquals("쓸 수 없음", VaultListState.Disabled.statusText())
+    }
+
+    @Test
+    fun `규칙은 켜 둔 것만 센다`() {
+        fun rules(vararg on: Boolean) = RuleListState.Available(on.mapIndexed { index, it -> RuleItem("r$index", "규칙", enabled = it) }).statusText()
+        assertEquals("1개", rules(true, false))
+        assertEquals("모두 꺼짐", rules(false))
+        assertEquals("없음", rules())
+        assertEquals(null, RuleListState.Unsupported.statusText())
     }
 
     @Test
