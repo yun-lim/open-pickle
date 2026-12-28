@@ -502,7 +502,9 @@ App ── POST /api/v1/voice/sessions ──► {session_id, token, relay_webso
 | GET | `/api/v1/files/{file_id}` | 올린 그대로의 파일 |
 | GET | `/api/v1/conversations` | 대화 목록 (최근에 메시지가 오간 순서, Android 목록 복원) |
 | GET | `/api/v1/conversations/main` | 사용자와 하나로 이어지는 대화. 앱은 늘 이 대화를 연다 |
-| GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서) |
+| GET | `/api/v1/conversations/{conversation_id}/messages` | 한 대화의 메시지 (Android 히스토리 복원, `chat/messages` 와 같은 형식 + 커서). `from_message_id` 나 `since` 를 주면 거기서부터 뒤로 읽는다 |
+| POST | `/api/v1/conversations/{conversation_id}/messages/search` | 지난 글 찾기. 새것부터, 조사와 띄어쓰기가 달라도 찾는다. 찾는 말이 접근 기록에 남지 않게 본문으로 받는다 |
+| GET | `/api/v1/conversations/{conversation_id}/files` | 대화에서 주고받은 파일. 종류별로 새것부터 |
 | DELETE | `/api/v1/conversations/{conversation_id}` | 대화 삭제 (메시지·첨부 파일 CASCADE, 진행 중 태스크·대기 승인이 있으면 409) |
 | GET | `/api/v1/conversations/{conversation_id}/export` | 대화 전체 내보내기 (JSON 첨부 파일, 페이지 제한 없이 시간순, 첨부는 메타데이터만) |
 | GET | `/api/v1/tasks`, `/api/v1/tasks/{task_id}` | 태스크 목록/상태 |

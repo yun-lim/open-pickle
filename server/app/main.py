@@ -76,7 +76,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import ValidationError
+from pydantic import AwareDatetime, ValidationError
 from starlette.datastructures import UploadFile
 
 from . import schemas as s
@@ -123,6 +123,7 @@ from .files import (
     read_upload,
     with_images,
 )
+from .finding import matches, patterns
 from .images import ImageMaker
 from .jobs import (
     FINISHED,
@@ -589,6 +590,21 @@ async def _current_conversation(rt: Runtime, conversation_id: str | None) -> str
     if not conversation_id or await rt.store.was_merged(conversation_id):
         return MAIN_CONVERSATION_ID
     return conversation_id
+
+
+async def _messages_since(
+    rt: Runtime, conversation_id: str, since: datetime, limit: int
+) -> s.ChatMessageList:
+    """since 부터 뒤로 limit 건. 앞과 뒤에 글이 더 있으면 이어 읽을 자리도 준다."""
+    items, _ = await rt.store.list_messages(
+        conversation_id, limit=limit + 1, after=since - timedelta(microseconds=1), oldest=True
+    )
+    newer = items[limit].id if len(items) > limit else None
+    items = items[:limit]
+    earlier = items and (await rt.store.list_messages(conversation_id, 1, items[0].id))[0]
+    return s.ChatMessageList(
+        items=items, next_cursor=items[0].id if earlier else None, newer_cursor=newer
+    )
 
 
 async def _accept_chat(
@@ -2890,14 +2906,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _: AuthDep = None,
         limit: int = Query(default=100, ge=1, le=500),
         cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
+        from_message_id: str | None = Query(
+            default=None, description="이 메시지부터 뒤로 읽는다. 이전 응답의 newer_cursor 를 넣으면 이어 읽는다"
+        ),
+        since: AwareDatetime | None = Query(default=None, description="이때부터 뒤로 읽는다"),
     ) -> s.ChatMessageList:
         """한 대화의 메시지 (오래된 순). `GET /api/v1/chat/messages` 와 같은 형식이다.
 
-        최신 limit 건을 돌려주고, 더 오래된 메시지가 있으면 next_cursor 로 이어서 받는다.
+        최신 limit 건을 돌려주고, 더 오래된 메시지가 있으면 next_cursor 로 이어서 받는다. cursor,
+        from_message_id, since 는 하나만 쓴다. 뒤의 둘을 주면 거기서부터 limit 건을 돌려준다.
         """
+        if sum(value is not None for value in (cursor, from_message_id, since)) > 1:
+            raise HTTPException(status_code=400, detail="use one of cursor, from_message_id, since")
         conversation_id = await _current_conversation(rt, conversation_id)
         if await rt.store.get_conversation(conversation_id) is None:
             raise HTTPException(status_code=404, detail="conversation not found")
+        if from_message_id is not None:
+            first = await rt.store.get_message(from_message_id)
+            if first is None or first.conversation_id != conversation_id:
+                raise HTTPException(status_code=400, detail="invalid cursor")
+            since = first.created_at
+        if since is not None:
+            return await _messages_since(rt, conversation_id, since, limit)
         try:
             items, next_cursor = await rt.store.list_messages(
                 conversation_id, limit=limit, cursor=cursor
@@ -2905,6 +2935,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except CursorNotFound:
             raise HTTPException(status_code=400, detail="invalid cursor")
         return s.ChatMessageList(items=items, next_cursor=next_cursor)
+
+    @app.post(
+        "/api/v1/conversations/{conversation_id}/messages/search",
+        response_model=s.FoundMessageList,
+        tags=["chat"],
+    )
+    async def search_conversation_messages(
+        conversation_id: str, body: s.MessageSearchRequest, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.FoundMessageList:
+        """낱말이 모두 든 사용자와 비서의 글을 새것부터 돌려준다. 조사와 띄어쓰기는 달라도 된다.
+
+        툴 기록과 답 끝의 실행 기록에서는 찾지 않는다. 찾는 말이 접근 기록에 남지 않도록 본문으로 받는다.
+        """
+        wanted = patterns(body.text)
+        try:
+            items, next_cursor = await rt.store.find_messages(
+                await _current_conversation(rt, conversation_id),
+                wanted,
+                limit=body.limit,
+                cursor=body.cursor,
+            )
+        except CursorNotFound:
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        return s.FoundMessageList(
+            items=[
+                s.FoundMessage(
+                    id=m.id,
+                    role=m.role,  # type: ignore[arg-type]
+                    text=m.text,
+                    created_at=m.created_at,
+                    found=matches(wanted, m.text),
+                )
+                for m in items
+            ],
+            next_cursor=next_cursor,
+        )
+
+    @app.get(
+        "/api/v1/conversations/{conversation_id}/files",
+        response_model=s.SharedFileList,
+        tags=["files"],
+    )
+    async def list_conversation_files(
+        conversation_id: str,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+        kind: list[s.FileKind] = Query(..., description="여러 번 적으면 모두 돌려준다"),
+        limit: int = Query(default=60, ge=1, le=200),
+        cursor: str | None = Query(default=None, description="이전 응답의 next_cursor"),
+    ) -> s.SharedFileList:
+        """대화에서 주고받은 파일을 새것부터 돌려준다. 내용은 `GET /api/v1/files/{id}` 로 받는다."""
+        try:
+            items, next_cursor = await rt.store.list_shared_files(
+                await _current_conversation(rt, conversation_id), list(kind), limit=limit, cursor=cursor
+            )
+        except CursorNotFound:
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        return s.SharedFileList(items=items, next_cursor=next_cursor)
 
     @app.get(
         "/api/v1/conversations/{conversation_id}/export",
