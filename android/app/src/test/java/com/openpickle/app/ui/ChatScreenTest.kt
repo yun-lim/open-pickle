@@ -350,11 +350,11 @@ class ChatScreenTest {
     }
 
     /** 앱이 뒤에 있는 동안. 이벤트를 받아 화면의 상태는 바뀌지만 목록은 그려지지 않는다. */
-    private fun away(settle: Int = 60, events: () -> Unit) {
+    private fun away(events: () -> Unit) {
         activity.pause().stop()
         events()
         activity.restart().resume()
-        frames(settle)
+        frames(60)
     }
 
     private fun whileAway(event: () -> Unit) {
@@ -426,50 +426,47 @@ class ChatScreenTest {
     }
 
     /**
-     * 답 알림을 누른 뒤 목록을 쉬지 않고 바꾼다. 답으로 옮긴 뒤 그리기 전에 여러 번 바뀌도록, 못 본 글을 읽고도
-     * 스무 번은 화면을 그리지 않는다.
+     * 카드가 보이는 채로 답 알림이 처리되는 동안 목록을 쉬지 않고 바꾼다. 못 본 글을 읽은 뒤 스무 번은 화면을 그리지 않아,
+     * 답으로 옮기고 나서 그리기 전에 목록이 여러 번 바뀐다.
      */
     private fun changeWhileGoing(change: () -> Unit) {
-        val asked = server.log.count { it.endsWith("/messages") }
-        var undrawn = 20
-        while (undrawn > 0) {
+        assertCard("메일")
+        assertTrue("아직 옮기지 않았다", openTask != null)
+        server.releaseRecent()
+        repeat(40) {
             change()
-            frames(1, draw = false)
-            if (server.log.count { it.endsWith("/messages") } > asked) undrawn--
+            frames(1, draw = it >= 20)
         }
-        repeat(20) {
-            change()
-            frames(1)
-        }
-    }
-
-    @Test
-    fun `답 알림을 누른 사이 다른 글이 계속 와도 그사이 온 승인 카드가 아니라 답으로 간다`() {
-        server.fill(8) { "글 $it" to "g${it / 2}" }
-        open()
-        frames(20)
-        away(settle = 0) {
-            whileAway { server.answer("t9", found) }
-            whileAway { server.ask("메일") }
-        }
-        openTask = "t9"
-        changeWhileGoing { server.write("t8", "글 ") }
         assertAnswer()
     }
 
     @Test
-    fun `승인 카드를 보다가 답 알림을 눌러도, 하던 일의 진행이 바뀌는 사이 답으로 간다`() {
+    fun `앱이 뒤에 있는 동안 답과 승인이 오고 답 알림을 눌러 열면, 글이 계속 와도 카드가 아니라 답으로 간다`() {
+        server.fill(8) { "글 $it" to "g${it / 2}" }
+        open()
+        frames(20)
+        away {
+            whileAway { server.answer("t9", found) }
+            whileAway { server.ask("메일") }
+            server.holdRecent()
+            openTask = "t9"
+        }
+        changeWhileGoing { server.write("t8", "글 ") }
+    }
+
+    @Test
+    fun `승인 카드를 보다가 답 알림을 누르면, 하던 일의 진행이 계속 바뀌어도 답으로 간다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         open()
         server.answer("t9", found)
         server.ask("메일")
         waitFor("카드") { "메일 하기" in shown() }
         frames(60)
-        assertCard("메일")
+        server.holdRecent()
         openTask = "t9"
+        frames(20)
         var step = 0
         changeWhileGoing { server.step("t8", "찾는 중 ${step++}") }
-        assertAnswer()
     }
 
     @Test
@@ -528,6 +525,7 @@ private class ChatServer {
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
+    @Volatile private var recent: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
@@ -551,6 +549,7 @@ private class ChatServer {
         releaseOlder()
         releaseTasks()
         releaseApprovals()
+        releaseRecent()
         socket.close()
         live?.close()
     }
@@ -561,6 +560,8 @@ private class ChatServer {
     fun releaseOlder() { older?.countDown() }
     fun holdTasks() { tasks = CountDownLatch(1) }
     fun releaseTasks() { tasks?.countDown() }
+    fun holdRecent() { recent = CountDownLatch(1) }
+    fun releaseRecent() { recent?.countDown() }
     fun holdApprovals() { cards = CountDownLatch(1) }
     fun releaseApprovals() { cards?.countDown() }
     fun disconnect() { live?.close(); live = null }
@@ -686,6 +687,8 @@ private class ChatServer {
         if (cursor != null) {
             olderAsked = true
             older?.await(30, TimeUnit.SECONDS)
+        } else {
+            recent?.await(30, TimeUnit.SECONDS)
         }
         val all = saved.toList()
         val end = cursor ?: all.size
