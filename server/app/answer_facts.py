@@ -833,14 +833,19 @@ _REWORD = re.compile(r"번역|옮겨|고쳐|바꿔|바꾸|다듬|(?i:\b(?:transl
 
 # 맡긴 일의 지시에 든, 남에게 줄 글을 쓰는 일: "사과문을 세 가지 말투로 써 줘", "접수 확인 메일을 쓴다". "메일을 읽고 요약을 쓴다" 는 아니다.
 _LETTER_ORDER = re.compile(
-    rf"(?:{_LETTER}|안내|초안|초대장|[가-힣]문)(?:을|를|도)?\s(?:(?!\S*(?:[을를서고]|[으하되]면)\s)\S+\s){{0,5}}"
-    r"(?:쓰|쓴|써|적는|적어|작성|만들|만든|지어|짓|다듬|고치|고친|고쳐|뽑)"
+    rf"(?:{_LETTER}|안내|초안|초대장|템플릿|예시|답변|[가-힣]문)(?:을|를|도)?\s"
+    rf"(?:(?:개|가지|편|통|벌)[을를]\s|(?!{_FINDS}|\S*(?:[을를서고]|[으하되]면)\s)\S+\s){{0,5}}"
+    r"(?:쓰|쓴|써|적는|적어|작성|만들|만든|지어|짓|다듬|고치|고친|고쳐|뽑|제안)"
+    # "단톡방에 올릴 공지를 정리한다". "공지를 확인하고 정리한다" 는 아니다.
+    rf"|(?:{_POSTED.pattern})(?:\S+\s){{0,2}}?(?:{_LETTER}|안내)(?:을|를|도)?\s정리"
 )
+# "환율이 내려가는지 보고 결과를 메일로 써 줘". "면접 결과를 메일로 써 줘" 는 남에게 줄 글이다.
+_REPORT_ORDER = re.compile(r"(?:보고|(?:확인|체크|점검|조회|조사|검색|비교)(?:하고|해서?)|찾아서?)\s결과(?:를|만|도)?\s(?:이?메일|문자|카?톡|메시지)로\s")
 
 
 def asks_for_letter(order: str) -> bool:
     """맡긴 일의 결과가 남에게 줄 글인지. 거기 든 "재입고되면 알려 드리겠습니다" 는 비서의 말이 아니다."""
-    return _asks_to_write(order) or bool(_LETTER_ORDER.search(order))
+    return not _REPORT_ORDER.search(order) and (_asks_to_write(order) or bool(_LETTER_ORDER.search(order)))
 
 
 def _asks_to_write(asked: str, answer: str = "") -> bool:
