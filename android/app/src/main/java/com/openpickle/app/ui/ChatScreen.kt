@@ -222,6 +222,7 @@ internal fun ChatScreen(
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
             rowToHold(visible, listState.isScrollInProgress)?.let { row ->
                 val index = rowIndex(row.key)
+                println("TRACE hold ${row.key} index=$index " + listState.layoutInfo.let { i -> "first=${listState.firstVisibleItemIndex} total=${i.totalItemsCount} vis=${i.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}" })
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
         }
@@ -232,6 +233,7 @@ internal fun ChatScreen(
             if (height > 0 && bubbles.isNotEmpty() && followLatest && !listState.isScrollInProgress) {
                 val sent = sentAbove(bubbles, answerWhenSent, pendingApprovals.isNotEmpty())
                     ?.let { rowIndex(it.rowKey) } ?: -1
+                println("TRACE follow sent=$sent tail=$tailIndex " + listState.layoutInfo.let { i -> "first=${listState.firstVisibleItemIndex} total=${i.totalItemsCount} vis=${i.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}" })
                 if (sent < 0) {
                     listState.requestScrollToItem(tailIndex, SCROLL_TO_END)
                 } else {
@@ -261,6 +263,7 @@ internal fun ChatScreen(
         val before = shownApprovals
         val arrived = (pendingApprovals.keys - before).isNotEmpty()
         val settled = before.isNotEmpty() && pendingApprovals.isEmpty()
+        println("TRACE keys before=$before now=${pendingApprovals.keys} arrived=$arrived follow=$followLatest " + listState.layoutInfo.let { i -> "first=${listState.firstVisibleItemIndex} total=${i.totalItemsCount} vis=${i.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}" })
         if (arrived && before.isEmpty()) {
             followBeforeApproval = followLatest
             readingBeforeApproval = null
@@ -279,6 +282,7 @@ internal fun ChatScreen(
                 val key = "$APPROVAL_KEY${pendingApprovals.keys.firstOrNull()}"
                 val index = rowIndex(key)
                 approvalInView.wanted = key
+                println("TRACE want $key index=$index")
                 if (index >= 0) listState.requestScrollToItem(index)
             }
         } else if (settled) {

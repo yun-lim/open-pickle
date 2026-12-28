@@ -60,6 +60,7 @@ internal suspend fun LazyListState.keepApprovalInView(view: ApprovalInView, inde
     var covered: LazyListItemInfo? = null
     snapshotFlow { layoutInfo to isScrollInProgress }.collect { (info, scrolling) ->
         val end = info.viewportEndOffset - info.afterContentPadding
+        println("TRACE view wanted=${view.wanted} scrolling=$scrolling end=$end total=${info.totalItemsCount} vis=${info.visibleItemsInfo.map { it.key.toString().takeLast(8) + "@" + it.offset }}")
         val cards = info.visibleItemsInfo.filter { it.key.toString().startsWith(APPROVAL_KEY) }
         if (scrolling) {
             view.wanted = null

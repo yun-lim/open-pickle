@@ -1,0 +1,20 @@
+name: Open unit tests (scratch)
+on:
+  push:
+    branches: [capy/open-scratch]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - name: Look
+        run: |
+          (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest.look*') > /tmp/out.log 2>&1; echo "exit $?"; grep -E "^e:|FAILED|BUILD|went wrong|tests completed" -A2 /tmp/out.log
+          grep -hE "^(LOOK|TRACE)" android/app/build/test-results/testDebugUnitTest/*.xml | cut -c1-900
+        shell: bash {0}

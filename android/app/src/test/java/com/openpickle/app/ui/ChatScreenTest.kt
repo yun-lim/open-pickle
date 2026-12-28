@@ -267,6 +267,39 @@ class ChatScreenTest {
         frames(150)
         assertTrue(shown().toString(), "찾을 질문" in shown())
     }
+
+    private fun seen(label: String) = nodes().any { node -> label in node.words() && node.boundsInRoot.height > 0 }
+    private fun top() = nodes().filter { it.boundsInRoot.height > 0 }.flatMap { it.words() }.take(16)
+    private fun leave() { activity.pause().stop(); frames(5) }
+    private fun back() { activity.restart().resume() }
+    private fun look(what: String) { println("LOOK $what card=${seen("승인 필요, 위험도 HIGH")} button=${seen("승인")} ${top()}") }
+
+    private fun rounds(name: String, history: Int, wait: Int, answerFirst: Boolean = true) {
+        server.fill(history) { "글 $it" to "g${it / 2}" }
+        open()
+        frames(40)
+        for (round in 1..3) {
+            println("LOOK ---- $name round $round leave")
+            leave()
+            val names = (1..3).map { "r$round-$it" }
+            names.forEach { server.ask(it); frames(wait) }
+            if (answerFirst) { server.reject(names[0]); frames(wait) }
+            println("LOOK ---- $name round $round back")
+            back()
+            frames(120)
+            look("$name round=$round")
+            (if (answerFirst) names.drop(1) else names).forEach { server.reject(it); frames(20) }
+            frames(60)
+        }
+    }
+
+    @Test fun look1() = rounds("empty", 0, 20)
+    @Test fun look2() = rounds("four", 4, 20)
+    @Test fun look3() = rounds("eight", 8, 20)
+    @Test fun look4() = rounds("forty", 40, 20)
+    @Test fun look5() = rounds("empty-all", 0, 20, answerFirst = false)
+    @Test fun look6() = rounds("many", 100, 20)
+
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
@@ -278,6 +311,7 @@ private class ChatServer {
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
+    private val approvals = CopyOnWriteArrayList<String>()
     private val status = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
@@ -332,6 +366,24 @@ private class ChatServer {
         update(task, "completed")
     }
 
+    /** 다른 기기에서 보낸 말이 승인을 기다린다. */
+    fun ask(name: String) {
+        saved += Saved("q-$name", "user", "$name 해 줘", name)
+        emit("chat.accepted", """{"conversation_id":"c","task_id":"$name","message_id":"q-$name"}""")
+        update(name, "waiting_approval")
+        approvals += name
+        emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
+    }
+
+    fun reject(name: String) {
+        approvals -= name
+        emit("approval.resolved", """{"approval":${approvalJson(name, "rejected")}}""")
+        update(name, "canceled")
+    }
+
+    private fun approvalJson(name: String, status: String) =
+        """{"id":"apr-$name","task_id":"$name","tool_name":"demo","summary":"$name 하기","risk":"HIGH","status":"$status","expires_at":"2099-01-01T00:00:00Z"}"""
+
     /** [told] 가 아니면 chat.merged 를, [ended] 가 아니면 태스크가 끝났다는 이벤트를 보내지 않는다. */
     fun merge(task: String, into: String, told: Boolean = true, ended: Boolean = true) {
         saved.first { it.task == task }.answeredBy = into
@@ -374,6 +426,7 @@ private class ChatServer {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
+            path == "/approvals" -> """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
             path.startsWith("/tasks/") -> taskJson(path.removePrefix("/tasks/"))
             else -> """{"items":[]}"""
         }.toByteArray()
