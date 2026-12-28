@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from . import schemas as s
 from .tools.addresses import KnownAddresses
@@ -53,6 +54,11 @@ _STOP = re.compile(
 )
 
 
+def answer_message_id(task_id: str) -> str:
+    """태스크마다 하나로 정해, 이어서 한 답이 앱에 남은 쓰다 만 글을 대신하게 한다."""
+    return f"msg_{task_id.removeprefix('task_')}"
+
+
 def says_stop(text: str) -> bool:
     return _STOP.fullmatch(text.strip()) is not None
 
@@ -92,6 +98,12 @@ class Answer:
     older: list[Answer] = field(default_factory=list)
     # 지금까지 쓴 글
     written: Callable[[], str] = str
+    # 지금까지 앱에 보낸 조각과 툴 시작의 수. 마지막 것의 차례 번호(seq)이기도 하다.
+    pieces: int = 0
+    # 지금 도는 툴을 시작할 때 보낸 것(tool.started)
+    doing: dict[str, Any] | None = None
+    # 다 써서 저장하기 시작했다.
+    saved: bool = False
     # 사용자가 쓴 글과 읽은 페이지의 링크
     known: KnownAddresses = field(default_factory=KnownAddresses)
     # 사용자가 누르기를 기다리는 승인 카드
@@ -119,6 +131,12 @@ class Answer:
     _inbox: list[Said] = field(default_factory=list)
     _undecided: set[Answer] = field(default_factory=set)
     _news: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def number(self) -> int:
+        """앱에 보낼 다음 것의 차례 번호. 시간이 다 되어 끊긴 툴은 끝났다는 말 없이 글이 이어지므로 하던 툴도 여기서 지운다."""
+        self.pieces += 1
+        self.doing = None
+        return self.pieces
 
     def decide(self) -> None:
         """이 말을 하던 답에 넘길지 정했다."""
@@ -188,3 +206,6 @@ class Turns:
     def end(self, answer: Answer) -> None:
         self._answers.pop(answer.task_id, None)
         answer.end()
+
+    def __iter__(self) -> Iterator[Answer]:
+        return iter(list(self._answers.values()))
