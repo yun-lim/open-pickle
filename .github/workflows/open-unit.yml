@@ -7,10 +7,10 @@ permissions:
 jobs:
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {code: [always, never, noscroll, nodrag, nofound, after, after2, after3]}
+      matrix: {code: [main, fix], n: [1, 2, 3, 4]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -18,21 +18,13 @@ jobs:
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests
         run: |
-          M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *ChatScreenTest"
-          [ -d $S ] && cp -r $S/. $M/
-          case ${{ matrix.code }} in after*) ONLY="--continue" ;; esac
-          printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "failed" } } }' > /tmp/log.gradle
-          case ${{ matrix.code }} in after*) R=1 ;; *) R=3 ;; esac
-          set -f; for i in $(seq $R); do (cd android && timeout 900 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest --rerun $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} run $i exit $?"
-          grep -E "STARTED" /tmp/out.log | tail -3; awk '/STARTED/{print $1}' /tmp/out.log | uniq -c | head -80
-          grep -E "^e:|^w:.*(NoticeOver|MainActivity|ChatScreen|Sheet)|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-900
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as E
-          s = [E.parse(f).getroot() for f in glob.glob("android/app/build/test-results/testDebugUnitTest/*.xml")]
-          print("RESULT total", sum(int(x.get("tests")) for x in s), "failed", sum(int(x.get("failures")) + int(x.get("errors")) for x in s), "skipped", sum(int(x.get("skipped")) for x in s))
-          for x in s:
-              for c in x.iter("testcase"):
-                  for f in c.findall("failure"): print("RESULT fail", c.get("name"), "|", " ".join((f.get("message") or "").split())[:500])
-          PY
+          [ ${{ matrix.code }} = main ] && cp scratch/main/ui/ChatScreen.kt android/app/src/main/java/com/openpickle/app/ui/
+          printf 'allprojects { tasks.withType(Test).configureEach { ignoreFailures = true; testLogging { events "started", "failed" } } }' > /tmp/log.gradle
+          (cd android && bash ./gradlew --no-daemon :app:compileDebugUnitTestKotlin > /tmp/build.log 2>&1); echo "RESULT build $?"
+          for i in 1 2 3 4 5; do
+            (cd android && timeout 420 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest --rerun) > /tmp/out.log 2>&1 & P=$!
+            for s in $(seq 78); do sleep 5; kill -0 $P 2>/dev/null || break; done
+            if kill -0 $P 2>/dev/null; then echo "RESULT stuck ${{ matrix.code }} ${{ matrix.n }} $i at $(grep STARTED /tmp/out.log | tail -1)"; for t in $(pgrep -f GradleWorkerMain); do echo "=== dump $t"; jstack $t | grep -v "^$" | head -400; done; fi
+            wait $P; echo "RESULT ${{ matrix.code }} ${{ matrix.n }} run $i exit $? after $((s * 5))s, $(grep -c STARTED /tmp/out.log) started, $(grep -c 'FAILED$' /tmp/out.log) failed"; grep -a "FAILED$" /tmp/out.log | sed 's/^/RESULT /'
           done
         shell: bash {0}
