@@ -68,6 +68,7 @@ import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -143,6 +144,8 @@ internal fun ChatScreen(
     var input by rememberSaveable { mutableStateOf("") }
     var replyingTo by rememberSaveable(stateSaver = QuoteSaver) { mutableStateOf(null) }
     var drafts by rememberSaveable(stateSaver = DraftFilesSaver) { mutableStateOf(emptyList()) }
+    /** 고른 파일을 올리는 일. 그 파일을 빼면 그만둔다. */
+    val uploads = remember { mutableMapOf<Long, Job>() }
     var cameraPhoto by rememberSaveable { mutableStateOf("") }
     var showAttach by remember { mutableStateOf(false) }
     // 가로로 돌려 보아도 닫히지 않는다.
@@ -668,17 +671,22 @@ internal fun ChatScreen(
         fun update(change: (DraftFile) -> DraftFile) {
             drafts = drafts.map { if (it.key == draft.key) change(it) else it }
         }
-        update { it.copy(problem = null) }
-        scope.launch {
+        update { it.copy(progress = "", problem = null) }
+        uploads[draft.key] = scope.launch {
             val name = files.describe(uri).name
             update { it.copy(name = name) }
             try {
-                val file = files.upload(uri)
+                val file = files.upload(uri) { said -> scope.launch { update { it.copy(progress = said) } } }
                 update { it.copy(uploaded = file) }
             } catch (problem: AttachmentProblem) {
                 update { it.copy(problem = problem.message) }
             }
         }
+    }
+
+    fun remove(draft: DraftFile) {
+        uploads.remove(draft.key)?.cancel()
+        drafts = drafts.filter { it.key != draft.key }
     }
 
     fun attach(uris: List<Uri>) {
@@ -919,7 +927,7 @@ internal fun ChatScreen(
                             // 맡긴 일은 따로 만든 대화에서 한다.
                             if (d.taskId != null && (isCurrentConversation(conversationId, d.conversationId) || bubbles.hasJob(d.taskId))) {
                                 val step = ToolProgress(d.toolName, d.text).label
-                                bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step) }
+                                bubbles = updateLive(bubbles, d.taskId, uptime(), sending) { it.start(step, d.seq) }
                             }
                         }
                 }
@@ -1156,7 +1164,7 @@ internal fun ChatScreen(
                 if (allowed || !voiceInput.available) dictate() else askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
             },
             drafts = if (drafts.isEmpty()) null else ({
-                DraftStrip(drafts, files, onRemove = { drafts = drafts - it }, onRetry = { upload(it) })
+                DraftStrip(drafts, files, onRemove = { remove(it) }, onRetry = { upload(it) })
             }),
         )
     }
