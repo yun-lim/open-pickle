@@ -513,6 +513,33 @@ async def test_files_that_lost_nothing_are_given(content):
     documents._refuse_lost(content, _shown(_html(content)))
 
 
+@pytest.mark.parametrize(
+    "fence",
+    ['python title="a.py"', "bash {1,3}", "ts file=add-valid-todo.spec.ts", "파이썬", '파이썬 title="a.py"'],
+)
+async def test_what_follows_a_code_language_is_not_a_lost_word(fence):
+    for block in (f"~~~{fence}\nx = 1\n~~~", f"- 가\n\n  ```{fence}\n  x = 1\n  ```"):
+        content = f"앞\n\n{block}\n\n뒤"
+        for name in ("a.docx", "a.pptx"):
+            await made(name, content)
+        documents._refuse_lost(content, _shown(_html(content)))
+
+
+@pytest.mark.parametrize("fence", ["합계는 3,000원 입니다", "total is 3000", "파이썬 3000", "3,000원"])
+def test_words_written_on_a_code_fence_are_not_dropped(fence):
+    content = f"```{fence}\nx = 1\n```"
+    with pytest.raises(FileRejected, match="빠지는 글이 있어 만들지 않았습니다"):
+        documents._refuse_lost(content, _shown(_html(content)))
+
+
+@pytest.mark.parametrize("fence", [" " * 90_000 + "a b", "\t" * 90_000 + "a b", "a" + " b=c" * 22_000 + " !", "가" * 90_000 + " !"])
+def test_a_long_code_fence_is_compared_quickly(fence):
+    start = time.perf_counter()
+    with pytest.raises(FileRejected):
+        documents._refuse_lost(f"```{fence}\nx\n```", "x")
+    assert time.perf_counter() - start < 3
+
+
 async def test_the_files_can_be_read_back():
     file = await made("계획서.docx", REPORT)
     read = "\n".join((await read_upload("file_2", "계획서.docx", file.data)).pages)
