@@ -181,6 +181,7 @@ LONG = {
     "목록": "\n".join(f"{n}. {n}번째 할 일은 담당자가 일정과 예산을 확인한 뒤 문서로 남기는 것입니다" for n in range(1, 41)),
     "문단": " ".join(f"{n}번째 문장은 다음 장으로 이어져도 빠지지 않습니다." for n in range(1, 120)),
     "빈칸 없는 글": "".join(f"가나다{n:04}" for n in range(700)),
+    "낱말": "".join(f"가나다{n:04}" for n in range(300)) + " 끝",
     "줄바꿈": "\n".join(f"{n}번째 줄" for n in range(1, 60)),
     "코드": "```\n" + "\n".join(f"    {n}번째 코드" for n in range(1, 90)) + "\n```",
     "표": "| 번호 | 메모 |\n| ---: | --- |\n" + "\n".join(f"| {n} | {'조금 긴 설명입니다. ' * (n % 9)} |" for n in range(1, 60)),
@@ -210,7 +211,9 @@ async def test_long_slides_are_split_without_losing_or_repeating_words(kind):
 
 
 async def test_parts_of_a_split_table_keep_the_same_columns():
-    deck = await slides(f"## 표\n\n{LONG['표']}\n")
+    # 긴 설명은 첫 장에만 있다.
+    rows = "\n".join(f"| {n} | {'긴 설명입니다. ' * 9 if n < 3 else '짧음'} | 값 {n} |" for n in range(1, 60))
+    deck = await slides(f"## 표\n\n| 번호 | 메모 | 값 |\n| ---: | --- | --- |\n{rows}\n")
     widths = [[c.width for c in shape.table.columns] for slide in deck for shape in slide.shapes if shape.has_table]
     assert len(widths) == len(deck) > 2 and all(one == widths[0] for one in widths)
 
