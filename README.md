@@ -101,7 +101,7 @@ open-pickle/
 | 승인 게이트 | 고위험 작업 → 승인 요청 → 터치 승인/거절/TTL 만료(기본 거절) | 스캐폴딩 완료 |
 | Android 앱 | 하나로 이어지는 채팅(대화를 나누지 않으며 예약 결과도 여기로 온다), 승인 카드, WebSocket 스트리밍, 받아쓰기 | 스캐폴딩 완료 |
 | Android 스케줄 | 한 번·매일·매주·매월·간격 스케줄을 만들고 고치고 켜고 끄고 지우고 지금 실행. 조건, 다음 실행, 마지막 결과 표시 | 단위 시험 통과, 기기 확인 전 |
-| Android 볼트 | 저장한 항목의 이름·유형·허용 호스트·만든 날 표시, 확인을 받고 지우기, 추가 | 단위 시험 통과, 기기 확인 전 |
+| Android 볼트 | 저장한 항목의 이름·유형·허용 호스트·만든 날 표시, 확인을 받고 지우기, 추가, 값 고치기. 비서가 로그인 화면에서 멈추면 사이트가 적힌 카드에 아이디와 비밀번호만 적어 저장 | 단위 시험 통과, 기기 확인 전 |
 | Android Google 연결 | 연결된 계정·연결한 날·빠진 권한 표시, 브라우저로 연결, 해제 | 단위 시험 통과, 기기 확인 전 |
 | 브라우저 워커 | 읽기 전용 웹 읽기 툴 `browser_open_url`(헤드리스 Chromium, SSRF 가드, 도메인 허용목록). 본인 맥북 Chrome CDP 세션·사람 확인 인계는 스텁 | 읽기 v1 동작 |
 | 저장소/이벤트 버스 | docker-compose(Postgres+pgvector, Redis) + 초기 스키마, Week 1 은 인메모리 구현 | 준비 완료 |
@@ -207,8 +207,9 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 | `GEMINI_API_KEY` | 음성(실시간) 프로바이더 키 (BYOK) |
 | `DEEPSEEK_API_KEY` / `OPEN_PICKLE_DEEPSEEK_MODEL` | 추론·비전·툴콜 프로바이더 키와 모델 ID |
 | `OPEN_PICKLE_MODEL_MAX_CONCURRENT` | 한 모델 서버에 한 번에 보내는 요청 수. 기본 1, `0` 이면 제한하지 않는다. 넘으면 채팅, 예약 실행, 맡긴 일, 기억 정리 순서로 기다린다 |
+| `OPEN_PICKLE_MODEL_THINKING` | 답하기 전에 모델이 따로 생각할지. 기본 `true`. 답이 나아지지만 느려지고 토큰을 더 쓴다. 인사, 기억해 달라는 말, 한 번 알림, 날짜와 하루 일정을 묻는 짧은 말은 켜 두어도 생각하지 않고 바로 답한다 |
 | `OPEN_PICKLE_REQUEST_TIMEOUT_SECONDS` | 모델 요청 하나의 제한 시간(초). 기본 60 |
-| `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 180초, 300000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3) |
+| `OPEN_PICKLE_AGENT_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_SAME_FAILURES` | 메시지 하나를 처리하는 상한(기본 12단계, 300초, 450000토큰)과, 같은 실패가 몇 번 되풀이되면 멈출지(기본 3). `.env` 에 `OPEN_PICKLE_AGENT_MAX_SECONDS=180` 이나 `OPEN_PICKLE_AGENT_MAX_TOKENS=300000` 처럼 옛 기본값이 적혀 있으면 그 값이 쓰이므로, 새 기본값을 쓰려면 그 줄을 지운다 |
 | `OPEN_PICKLE_FORCE_STUB_MODELS` | `true` 면 키가 있어도 스텁 모델로 응답 |
 | `OPEN_PICKLE_APPROVAL_TTL_SECONDS` | 승인 대기 만료(초). 기본 300. 만료 시 기본 거절 |
 | `OPEN_PICKLE_JOB_MAX_STEPS` / `_SECONDS` / `_TOKENS` / `_RUNNING` | 뒤에서 하는 긴 작업 하나의 상한(기본 40단계, 1800초, 4000000토큰)과 함께 실행할 개수(기본 2) |
