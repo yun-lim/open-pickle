@@ -1,0 +1,32 @@
+name: Video (scratch)
+on:
+  push:
+    branches: [capy/video-screens-scratch]
+permissions:
+  contents: read
+jobs:
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - shell: bash {0}
+        run: |
+          sudo apt-get install -y -qq fonts-nanum python3-pil > /dev/null 2>&1 || (sudo apt-get update -qq; sudo apt-get install -y -qq fonts-nanum python3-pil > /dev/null)
+          python3 .github/scenes.py video-scenes $(fc-list | grep -i "NanumGothicBold.ttf" | head -1 | cut -d: -f1); ls video-scenes | wc -l
+          cd android; mkdir -p out
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*SentVideoTest*' --tests '*VideoCardTest*' --tests '*MessageFilesTest*' --tests '*AttachmentFilesTest*' --tests '*ChatScreenTest*' > out/tests.log 2>&1
+          grep -E "^e:|^BUILD|FAILED" out/tests.log | head -40; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest
+          shots() { for l in light dark large; do for try in 1 2 3 4 5; do bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*$1.$l" > out/$1-$l.log 2>&1 && break; echo "$1 $l $try again"; grep -E "^e:|Class not found" out/$1-$l.log | head -3; done; done; }
+          shots VideoPictures
+          cp -r app/build/video-pictures out/after; ls out/after
+          git fetch -q --depth 1 origin b533da5237beff2a5efbcbc4896f4a2f31882b5f && rm -rf app/src && git checkout FETCH_HEAD -- app/src && cp ../.github/VideoBefore.kt app/src/test/java/com/openpickle/app/ui/
+          shots VideoBefore; cp -r app/build/video-before out/before; ls out/before
+          git checkout -q HEAD -- app/src
+          for n in 15 16; do python3 ../.github/mutate.py android $n || true; done
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: screens, path: android/out, retention-days: 7}
