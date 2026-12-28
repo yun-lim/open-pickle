@@ -454,6 +454,11 @@ def _address(pair: tuple[str, str]) -> str:
     return f'"{label}" <{address}>' if label else address
 
 
+def _people(arguments: dict[str, Any]) -> str:
+    """누구에게 보내는 메일인지. 이름, 순서, 대소문자는 보지 않는다."""
+    return " ".join(sorted({a.lower() for name in ("to", "cc") for _, a in recipients(arguments, name)}))
+
+
 def _attachments(arguments: dict[str, Any]) -> list[tuple[str, str]]:
     files = arguments.get("attachments") or []
     if not isinstance(files, list) or len(files) > s.MAX_MESSAGE_FILES:
@@ -550,6 +555,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             handler=mail.save_draft,
             check=mail.check,
             describe=lambda arguments: mail.describe("메일 초안 저장", arguments),
+            about=_people,
         ),
         tool(
             "gmail_send",
@@ -563,6 +569,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             handler=mail.send,
             check=mail.check,
             describe=lambda arguments: mail.describe("메일 보내기", arguments),
+            about=_people,
         ),
     ]
 
