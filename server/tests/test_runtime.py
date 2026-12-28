@@ -11,8 +11,12 @@ from .conftest import TOKEN
 WS_URL = f"/ws/chat?token={TOKEN}"
 
 
+# 멈춘 것을 알아채는 한도다. 바쁜 기기에서는 Chromium 을 켜는 데만 5초가 넘기도 한다.
+PATIENCE = 30
+
+
 def wait_for_task(client, task_id, status):
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + PATIENCE
     while time.monotonic() < deadline:
         task = client.get(f"/api/v1/tasks/{task_id}").json()
         if task["status"] == status:
@@ -23,7 +27,7 @@ def wait_for_task(client, task_id, status):
 
 def wait_until_idle(client):
     """태스크는 끝난 것으로 보여도 기기 알림은 그 뒤에 쌓인다. 그것까지 끝나기를 기다린다."""
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + PATIENCE
     while client.app.state.runtime.background_tasks:
         assert time.monotonic() < deadline, "background work did not finish"
         time.sleep(0.02)
