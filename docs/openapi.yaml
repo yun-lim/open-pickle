@@ -1272,7 +1272,8 @@ components:
           description: 바이트
         kind:
           type: string
-          enum: [image, pdf, text]
+          enum: [image, pdf, text, video]
+          description: video 는 서버가 만든 MP4 입니다. 올릴 수는 없습니다
         created_at:
           type: string
           format: date-time
