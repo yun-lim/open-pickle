@@ -2345,10 +2345,14 @@ async def _recover_tasks(rt: Runtime) -> None:
     unknown: dict[str, s.Approval] = {}
     for approval in await rt.store.list_approvals(s.ApprovalStatus.APPROVED):
         if approval.execution == "started":
-            if await was_kept(rt.store, approval):
-                await rt.store.finish_execution(approval.id, "succeeded")
+            try:
+                kept = await was_kept(rt.store, approval)
+            except Exception:
+                logger.exception("could not tell what became of an approval: %s", approval.id)
+                kept = False
+            await rt.store.finish_execution(approval.id, "succeeded" if kept else "unknown")
+            if kept:
                 continue
-            await rt.store.finish_execution(approval.id, "unknown")
         # 지난번에 켤 때 여기까지만 적고 멈췄으면 이미 unknown 이다. 최근 것부터 오므로 멈출 때 하던 것이 남는다.
         if approval.execution in ("started", "unknown"):
             unknown.setdefault(approval.task_id, approval)
@@ -2357,21 +2361,21 @@ async def _recover_tasks(rt: Runtime) -> None:
     resumed_schedules = set()
     # 맡긴 일을 먼저 끝내, 이어서 하는 답이 그 일이 멈춘 것을 알게 한다. 답은 말한 순서대로 시작해야 뒤의 말을 앞의 답에 넘길 수 있다.
     for task in sorted(unfinished, key=lambda task: (task.kind != "background", task.created_at)):
-        approval = pending.get(task.id)
-        if task.kind == "background":
-            if approval is not None and rt.tools.get(approval.tool_name) is not None:
-                _keep_card(rt, task, approval, _register_waiter(rt, approval.id))
-            elif rt.videos is None or not await rt.videos.resume(task):
-                await _stop_job(rt, task, approval, unknown.get(task.id))
-            continue
+        approval, cut = pending.get(task.id), unknown.get(task.id)
         try:
+            if task.kind == "background":
+                if approval is not None and rt.tools.get(approval.tool_name) is not None:
+                    _keep_card(rt, task, approval, _register_waiter(rt, approval.id))
+                elif rt.videos is None or not await rt.videos.resume(task):
+                    await _stop_job(rt, task, approval, cut)
+                continue
             if await stop_asked(rt.store, task.id):
                 # 멈추는 중에 꺼졌다. 남은 일을 하지 않고 마저 멈춘다.
                 await _stop_answer(rt, task.id)
                 continue
             schedule_id = await schedule_of(rt.store, task.id)
             if approval is None:
-                answering = await _resume(rt, task, unknown.get(task.id))
+                answering = await _resume(rt, task, cut)
             elif approval.tool_name != DEMO_TOOL.spec.name and (
                 schedule_id
                 or any(m.role == "user" for m in await rt.store.list_task_messages(task.id))
@@ -2383,9 +2387,10 @@ async def _recover_tasks(rt: Runtime) -> None:
                 rt.spawn_answer(task.id, _finish_approval(rt, approval, waiter))
                 continue
         except Exception:
-            # 답 하나 때문에 서버가 켜지지 못하면 안 된다.
-            logger.exception("could not resume the answer: %s", task.id)
-            await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=INTERRUPTED)
+            # 답이나 맡긴 일 하나 때문에 서버가 켜지지 못하면 안 된다.
+            logger.exception("could not resume the task: %s", task.id)
+            error = str(OutcomeUnknown(rt.tools.title(cut.tool_name))) if cut else INTERRUPTED
+            await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=error)
             continue
         if answering is not None:
             rt.spawn_answer(task.id, answering)

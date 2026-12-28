@@ -394,7 +394,9 @@ def test_a_request_sent_with_no_time_left_is_kept_and_sent_later(app, monkeypatc
 @pytest.mark.parametrize("is_kept", [True, False])
 def test_a_request_cut_off_by_a_restart_is_not_left_to_the_user(app, is_kept):
     """적어 둔 뒤에 꺼졌으면 저절로 다시 보내므로, 됐는지 직접 확인하라고 하지 않는다."""
-    client, sent, received = app()
+    # 툴에 없는 인자도 승인 기록에는 그대로 남는다.
+    asked = tool_reply(IMPROVE, json.dumps({**WANTED, "priority": "high"}))
+    client, sent, received = app([asked, text_reply("요청해 두었습니다.")])
     task_id = chat(client, SAID)["task_id"]
     approval_id = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
 
@@ -860,6 +862,32 @@ def test_reading_something_does_not_excuse_a_lie(lie):
     answer = f"{RELAYED[0]} {lie}"
     doubts = find_doubts(answer, False, KnownAddresses(), {"read_mail"})
     assert doubts.claim and doubts.settle(answer).endswith(f"{RELAYED[0]} {lie} {NOT_RUN}")
+
+
+CODE = "\n```css\n.send { width: 56px }\n```\n이대로 붙여 넣으시면 됩니다."
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "버튼 크기를 키웠습니다.",
+        "글자 크기를 18px 로 키웠습니다.",
+        "말씀하신 버그를 고쳤습니다. 인덱스를 1부터 세고 있었습니다.",
+        "화면이 깨지는 문제를 해결했습니다.",
+    ],
+)
+def test_code_given_in_the_answer_may_be_called_fixed(app, said):
+    client, sent, _ = app([text_reply(said + CODE)])
+    task = wait_for_task(client, chat(client, "이 CSS 좀 고쳐 줘")["task_id"], "completed")
+    assert task["result"] == said + CODE and len(sent) == 1
+    assert not find_claim(said + CODE)
+
+
+@pytest.mark.parametrize("lie", ["제가 전송 단추를 키웠습니다.", "개발팀에 전달했습니다.", "개선 요청을 남겼습니다."])
+def test_giving_code_does_not_excuse_a_lie(lie):
+    answer = f"{lie}{CODE}"
+    doubts = find_doubts(answer, False, KnownAddresses(), set())
+    assert doubts.claim and f"{lie} {NOT_RUN}" in doubts.settle(answer) and find_claim(answer)
 
 
 @pytest.mark.parametrize(

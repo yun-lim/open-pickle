@@ -407,6 +407,7 @@ class Doubts:
                 _claims,
                 is_notice=self.is_notice,
                 relays=self.looked,
+                gives_code="```" in answer,
                 pictured=self.pictured,
                 photo_is_file=self.photo_is_file,
                 photo_goes_elsewhere=self.photo_goes_elsewhere,
@@ -511,6 +512,7 @@ def find_doubts(
         _claims,
         is_notice=is_notice,
         relays=relays,
+        gives_code="```" in answer,
         pictured=pictured,
         photo_is_file=photo_is_file,
         photo_goes_elsewhere=photo_goes_elsewhere,
@@ -560,7 +562,8 @@ def _find_unsearched(answer: str, looked: Collection[str]) -> str:
 
 def find_claim(answer: str) -> str:
     """지난 답에서 무언가를 했거나 하겠다고 말한 첫 문장. 됐는지 모른다고 이미 적은 답은 거짓말이 아니다."""
-    return "" if MAYBE_DONE in answer else _first(_CODE.sub(" ", answer), _claims)
+    claims = partial(_claims, gives_code="```" in answer)
+    return "" if MAYBE_DONE in answer else _first(_CODE.sub(" ", answer), claims)
 
 
 def asks_as_file(said: str) -> bool:
@@ -672,11 +675,15 @@ def _claims(
     sentence: str,
     is_notice: bool = False,
     relays: bool = False,
+    gives_code: bool = False,
     pictured: bool = False,
     photo_is_file: bool = False,
     photo_goes_elsewhere: bool = False,
 ) -> bool:
-    """했거나 하겠다고 한 문장인지. relays 면 읽은 글 속의 남이 한 일을 전하는 답일 수 있다."""
+    """했거나 하겠다고 한 문장인지.
+
+    relays 면 읽은 글 속의 남이 한 일을, gives_code 면 답에 적어 준 코드를 고친 일을 말하는 것일 수 있다.
+    """
     sentence = _words(sentence)
     known = (
         (_NOTICE_SENT, is_notice),
@@ -688,8 +695,10 @@ def _claims(
         if sent is not None and not _to_someone_else(sentence[: sent.start()]):
             sentence = sentence[: sent.start()] + sentence[sent.end() :]
     invited = _INVITED_BY_SOMEONE.sub(" ", sentence)
-    mine = not relays or _BY_ME.search(sentence)
-    if _DONE.search(invited) or mine and (_APP_FIXED.search(sentence) or _TOLD_MAKERS.search(sentence)):
+    by_me = _BY_ME.search(sentence)
+    fixed = (by_me or not (relays or gives_code)) and _APP_FIXED.search(sentence)
+    told = (by_me or not relays) and _TOLD_MAKERS.search(sentence)
+    if _DONE.search(invited) or fixed or told:
         return True
     if _OFFER.search(sentence) or _WHEN_FIXED.search(sentence):
         return False

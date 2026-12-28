@@ -276,7 +276,7 @@ async def was_kept(store: Store, approval: s.Approval) -> bool:
         return False
     return any(
         item.created_at >= approval.created_at
-        and all(getattr(item, name) == value for name, value in approval.arguments.items())
+        and all(getattr(item, name) == approval.arguments.get(name) for name in ("kind", "title", "body"))
         for item in await store.list_improvements()
     )
 
