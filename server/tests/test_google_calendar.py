@@ -465,8 +465,8 @@ def test_the_time_between_events_is_counted_for_the_model(connected, google):
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-19")["events"]
     assert [e.get("after_previous") for e in events] == [
         None,
-        "'가스 점검' 과 시간이 겹침",
-        "'가스 점검' 이 끝난 뒤 빈 시간은 20분",
+        "'가스 점검'(12:00~14:00) 과 시간이 겹침",
+        "'가스 점검'(12:00~14:00) 이 끝난 뒤 빈 시간은 20분",
         None,
     ]
 
@@ -484,13 +484,13 @@ def test_only_a_move_to_another_place_says_the_travel_time_is_unknown(connected,
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18")["events"]
     assert [e.get("after_previous") for e in events] == [
         None,
-        "'회의' 이 끝난 뒤 이동에 쓸 수 있는 시간은 20분. "
+        "'회의'(10:00~11:00) 이 끝난 뒤 이동에 쓸 수 있는 시간은 20분. "
         "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
         "leave_at 2027-01-18T11:00, arrive_by 2027-01-18T11:20 을 넣으면 늦는지 알 수 있음)",
-        "'치과' 이 끝난 뒤 빈 시간은 10분",
-        "'같은 건물 약국' 이 끝난 뒤 빈 시간은 220분",
-        "'팀 공유' 이 끝난 뒤 빈 시간은 90분",
-        "'저녁' 이 끝난 뒤 빈 시간은 60분",
+        "'치과'(11:20~12:00) 이 끝난 뒤 빈 시간은 10분",
+        "'같은 건물 약국'(12:10~12:20) 이 끝난 뒤 빈 시간은 220분",
+        "'팀 공유'(16:00~16:30) 이 끝난 뒤 빈 시간은 90분",
+        "'저녁'(18:00~19:00) 이 끝난 뒤 빈 시간은 60분",
     ]
 
 
@@ -556,13 +556,13 @@ def test_events_close_together_across_midnight_follow_each_other(connected, goog
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-20")["events"]
     assert [e.get("after_previous") for e in events] == [
         None,
-        "'공연' 이 끝난 뒤 이동에 쓸 수 있는 시간은 40분. "
+        "'공연'(22:00~23:50) 이 끝난 뒤 이동에 쓸 수 있는 시간은 40분. "
         "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
         "leave_at 2027-01-18T23:50, arrive_by 2027-01-19T00:30 을 넣으면 늦는지 알 수 있음)",
-        "'심야 버스' 이 끝난 뒤 이동에 쓸 수 있는 시간은 420분. "
+        "'심야 버스'(00:30~02:00) 이 끝난 뒤 이동에 쓸 수 있는 시간은 420분. "
         "장소가 다르게 적혀 있고 가는 데 걸리는 시간은 모름 (directions 에 "
         "leave_at 2027-01-19T02:00, arrive_by 2027-01-19T09:00 을 넣으면 늦는지 알 수 있음)",
-        "'아침 회의' 이 끝난 뒤 빈 시간은 480분",
+        "'아침 회의'(09:00~10:00) 이 끝난 뒤 빈 시간은 480분",
         None,
     ]
 
@@ -574,7 +574,7 @@ def test_an_overnight_trip_overlaps_the_next_day_and_a_copy_does_not_overlap_its
     google.add("치과", "2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
     google.add("치과", "2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
     events = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-19")["events"]
-    assert [e.get("after_previous") for e in events] == [None, "'출장' 과 시간이 겹침", None]
+    assert [e.get("after_previous") for e in events] == [None, "'출장'(01-18 09:00~01-19 18:00) 과 시간이 겹침", None]
 
 
 # --- 등록 ---
