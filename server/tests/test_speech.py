@@ -6,7 +6,7 @@ import time
 import pytest
 
 from app.agent import wants_action
-from app.answer_check import MAYBE_DONE, NOTHING_DONE, find_doubts
+from app.answer_check import MAYBE_DONE, NOTHING_DONE, REVIEW_OK, find_doubts
 from app.speech import asks_for_words, asks_to_act
 from app.tools.addresses import KnownAddresses
 
@@ -233,6 +233,13 @@ def test_a_rule_about_style_does_not_turn_the_check_off(deepseek, rule, lie, did
     assert (NOTHING_DONE in result) is not did and lie.rstrip(".") in result
     asked_again = [r for r in sent if "실행되지 않았다" in r["messages"][-1]["content"]]
     assert bool(asked_again) is not did, "모델에게 먼저 한 번 더 할 기회를 준다"
+
+
+def test_the_model_cannot_wave_away_what_was_not_done(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("완료"), text_reply(REVIEW_OK)])
+    make(client, "일을 시키면 '완료'라고만 답한다")
+    assert finish(client, chat(client, ORDER))["result"] == f"{NOTHING_DONE}\n\n완료"
+    assert len(sent) == 2
 
 
 @pytest.mark.parametrize("answer", ["뭐라고 쓸까?", "메일은 못 보내. Gmail 이 연결돼 있지 않아."])

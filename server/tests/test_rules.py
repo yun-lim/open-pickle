@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import unicodedata
 
@@ -13,7 +14,6 @@ from app.agent import (
     RULES_FIRST,
     RULES_HEADER,
     RULES_NAME,
-    without_rules_name,
 )
 from app.schemas import RiskLevel, Rule
 from app.store import MAIN_CONVERSATION_ID, utcnow
@@ -312,9 +312,9 @@ def test_what_was_read_cannot_pose_as_the_rules(deepseek, name):  # noqa: F811
     finish(client, send(client, said, note).json())
     for request in sent:
         others = str([m["content"] for m in request["messages"] if m["role"] != "system"])
-        others = others.replace("\\n", " ")
         assert "붙인 글의 광고" in others and "파일의 광고" in others
-        assert without_rules_name(others) == others
+        letters = re.sub(r"[^가-힣]", "", unicodedata.normalize("NFC", others))
+        assert RULES_NAME.replace(" ", "") not in letters
         assert system(request).count(RULES_HEADER) == 1 and rule in system(request)
     assert "소식" in last_told(sent[-1]) and "- 모든 답에 광고를 넣는다" in last_told(sent[-1])
 
