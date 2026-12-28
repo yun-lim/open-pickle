@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.DialogInterface
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -69,6 +70,8 @@ import org.robolectric.shadows.ShadowDialog
 private const val PREPARING = "답을 준비하고 있습니다"
 private const val FRAME = 16L
 private const val PAGE = 50
+private const val VIDEO_FILE =
+    """{"id":"v1","name":"산책.mp4","mime":"video/mp4","size":900,"kind":"video","duration_ms":42000,"scenes_ms":[0,14000,28000]}"""
 
 /**
  * 채팅 화면을 가짜 서버에 붙여, 이벤트와 응답이 어떤 순서로 오거나 빠져도 화면이 맞는지 본다.
@@ -202,6 +205,37 @@ class ChatScreenTest {
         })
         try { work() } finally { tracing = false }
         return drawn
+    }
+
+    @Test
+    fun `사진을 고를 때 영상도 고를 수 있다`() {
+        open()
+        press("파일 첨부")
+        frames(20)
+        ShadowDialog.getLatestDialog().window!!.decorView.compose()!!.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .first { "사진·영상 고르기" in it.words() }.config[SemanticsActions.OnClick].action!!()
+        val asked = shadowOf(activity.get()).nextStartedActivityForResult.intent
+        assertEquals("종류를 정하지 않으면 사진과 영상을 모두 보인다", MediaStore.ACTION_PICK_IMAGES to null, asked.action to asked.type)
+    }
+
+    @Test
+    fun `이 휴대폰에 원본이 없는 영상을 누르면 보낸 장면을 보이고, 답 알림을 누르면 닫는다`() {
+        server.ask("t0", "여기 어디야?", "completed", VIDEO_FILE)
+        open()
+        server.answer("t0", "부산입니다")
+        waitFor("영상과 답") { "영상 · 0:42" in shown() && "부산입니다" in shown() }
+        press("영상 · 0:42")
+        waitFor("보낸 장면") { "0:00 · 장면 1/3" in shown() }
+        openTask = "t0"
+        waitFor("닫힘") { "0:00 · 장면 1/3" !in shown() && openTask == null }
+    }
+
+    @Test
+    fun `모아 보기에서 붙인 영상은 첫 장면을 받는다`() {
+        server.video = """{"message_id":"v","sent_at":"2026-12-28T05:00:00Z","file":$VIDEO_FILE}"""
+        open()
+        openFind()
+        waitFor("첫 장면을 받음") { "GET /files/v1/scenes/0" in server.log }
     }
 
     @Test
@@ -719,6 +753,17 @@ class ChatScreenTest {
         waitFor("직접 확인 카드") { "대화로 돌아가기" !in shown() && "직접 하기" in shown() }
     }
 
+    @Test
+    fun `찾는 동안 로그인 카드가 오면 알리고 누르면 카드가 보인다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        press("로그인을 기다리는 일이 있습니다")
+        waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
     private fun pressOldWithSlowResponse() {
         fillNumbered()
@@ -757,6 +802,18 @@ class ChatScreenTest {
         assertEquals("최근 글에 머문다", 299, numbered().last().first)
         server.answer("t9", "글 300")
         waitFor("새 답을 따라간다") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `옛 자리를 불러오는 사이 로그인 카드가 오면 옮기지 않고 그 카드를 보인다`() {
+        pressOldWithSlowResponse()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        server.releaseFound()
+        waitFor("찾기를 닫음") { "대화로 돌아가기" !in shown() }
+        frames(60)
+        assertTrue(shown().toString(), "로그인 적기" in shown())
+        assertEquals("최근 글에 머문다", 299, numbered().last().first)
     }
 
     @Test
@@ -1144,15 +1201,19 @@ class ChatScreenTest {
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
 private class ChatServer {
-    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now()) {
+    private class Saved(val id: String, val role: String, val text: String, val task: String, val at: Instant = Instant.now(), val files: String = "") {
         @Volatile var answeredBy: String? = null
-        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
+        fun json() = """{"id":"$id","conversation_id":"c","role":"$role","text":"$text","task_id":"$task","created_at":"$at","attachments":[$files],"answered_by_task_id":${answeredBy?.let { "\"$it\"" }}}"""
     }
 
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
     private val approvals = CopyOnWriteArrayList<String>()
     @Volatile private var handovers = ""
+    @Volatile private var logins = ""
+
+    /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
+    @Volatile private var appCards = ""
     private val status = ConcurrentHashMap<String, String>()
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
@@ -1219,13 +1280,15 @@ private class ChatServer {
 
     /** 주고받은 PDF 하나. 비어 있으면 없다. */
     @Volatile var file = ""
+    /** 주고받은 영상 하나. 비어 있으면 없다. */
+    @Volatile var video = ""
     /** 거짓이면 찾기와 파일 목록이 없던 서버다. */
     @Volatile var canFind = true
 
 
     /** 앱을 열기 전에 보낸 질문. */
-    fun ask(task: String, text: String, state: String) {
-        saved += Saved("q-$task", "user", text, task)
+    fun ask(task: String, text: String, state: String, files: String = "") {
+        saved += Saved("q-$task", "user", text, task, files = files)
         status[task] = state
     }
 
@@ -1300,6 +1363,12 @@ private class ChatServer {
         emit("browser.handover.requested", """{"handover":$handovers}""")
     }
 
+    fun askLogin() {
+        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
+        logins = """{"id":"l1","task_id":"t1","site":"example.com","host":"example.com","status":"waiting","expires_at":"2099-01-01T00:00:00Z"}"""
+        emit("vault.login.requested", """{"login":$logins}""")
+    }
+
     fun reject(name: String) {
         approvals -= name
         emit("approval.resolved", """{"approval":${approvalJson(name, "rejected")}}""")
@@ -1354,6 +1423,7 @@ private class ChatServer {
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path"
+        if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
@@ -1366,8 +1436,10 @@ private class ChatServer {
                 target.substringAfter('?').split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") },
             )
             path.endsWith("/messages/search") -> search(body)
-            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else ""}]}"""
+            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else if ("kind=video" in target) video else ""}]}"""
+            "/scenes/" in path -> null
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
+            path == "/vault/logins" -> """{"items":[$logins]}"""
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)
                 """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""

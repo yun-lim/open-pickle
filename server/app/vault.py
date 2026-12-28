@@ -12,13 +12,14 @@ import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlparse
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import SecretStr
 
 from . import schemas as s
 from .router import ToolSpec
@@ -51,6 +52,8 @@ class VaultRecord:
     fields: list[str]
     ciphertext: bytes
     created_at: datetime
+    # 로그인 카드로 저장한 화면의 호스트. 승인 카드에 적는 글에만 쓰므로 aad 에 넣지 않는다.
+    login_host: str | None = None
 
     @property
     def aad(self) -> bytes:
@@ -65,6 +68,7 @@ class VaultRecord:
             label=self.label,
             domains=self.domains,
             fields=self.fields,
+            login_host=self.login_host,
             created_at=self.created_at,
         )
 
@@ -93,11 +97,10 @@ class Vault:
             raise VaultDisabled
         return self._cipher
 
-    async def add(self, request: s.VaultItemCreate) -> s.VaultItem:
-        cipher = self._require_cipher()
+    async def add(self, request: s.VaultItemCreate, login_host: str | None = None) -> s.VaultItem:
+        self._require_cipher()
         values = {name: value.get_secret_value() for name, value in request.fields.items()}
-        nonce = os.urandom(NONCE_BYTES)
-        draft = VaultRecord(
+        record = VaultRecord(
             id=new_id("vlt"),
             kind=request.kind,
             label=request.label,
@@ -105,11 +108,29 @@ class Vault:
             fields=sorted(values),
             ciphertext=b"",
             created_at=utcnow(),
+            login_host=login_host,
         )
-        sealed = cipher.encrypt(nonce, json.dumps(values).encode(), draft.aad)
-        record = VaultRecord(**{**vars(draft), "ciphertext": FORMAT_VERSION + nonce + sealed})
-        await self._store.add_vault_record(record)
+        await self._store.add_vault_record(self._seal(record, values))
         return record.public()
+
+    async def update(self, item_id: str, fields: dict[str, SecretStr]) -> s.VaultItem | None:
+        """적은 필드만 바꾼다. 도메인은 그대로라 다른 사이트에 쓰게 만들 수 없다. 없는 항목이면 None 이다."""
+        self._require_cipher()
+        record = await self._store.get_vault_record(item_id)
+        if record is None:
+            return None
+        required, optional = s.VAULT_FIELDS[record.kind]
+        if not set(fields) <= required | optional:
+            raise ToolError("이 항목에 없는 필드입니다")
+        values = {} if required <= set(fields) else self._decrypt(record)
+        values |= {name: value.get_secret_value() for name, value in fields.items()}
+        changed = self._seal(replace(record, fields=sorted(values)), values)
+        return changed.public() if await self._store.update_vault_record(changed) else None
+
+    def _seal(self, record: VaultRecord, values: dict[str, str]) -> VaultRecord:
+        nonce = os.urandom(NONCE_BYTES)
+        sealed = self._require_cipher().encrypt(nonce, json.dumps(values).encode(), record.aad)
+        return replace(record, ciphertext=FORMAT_VERSION + nonce + sealed)
 
     async def list(self) -> list[s.VaultItem]:
         self._require_cipher()
@@ -172,13 +193,18 @@ class Vault:
         """재시작 전에 입력했던 값을 다시 가릴 목록에 올린다. 툴을 실행하기 전에 부른다.
 
         입력 사실은 write 전에 감사 로그에 남으므로 입력 도중 멈췄어도 빠지지 않는다.
-        지웠거나 열 수 없는 항목은 가릴 값을 알 수 없다. 값을 입력하기 전에 저장한 툴 결과에는 원문이
+        지웠거나 고쳤거나 열 수 없는 항목은 그때 넣은 값을 알 수 없다. 값을 입력하기 전에 저장한 툴 결과에는 원문이
         남아 있을 수 있으므로, 마지막으로 입력한 시각을 남겨 그때까지의 결과를 모델에 보내지 않게 한다.
         """
         lost: set[str] = set()
+        updated = await self._store.list_vault_updates()
         for item_id, field, last_at in await self._store.list_vault_injections():
             if field not in REDACTED_FIELDS:
                 continue
+            if item_id in updated:
+                lost.add(item_id)
+                until = min(last_at, updated[item_id])
+                self.unredactable_until = max(self.unredactable_until or until, until)
             record = await self._store.get_vault_record(item_id)
             try:
                 if record is None:
@@ -194,6 +220,10 @@ class Vault:
                 ", ".join(sorted(lost)),
                 self.unredactable_until,
             )
+
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """redact 가 가릴 자리."""
+        return [m.span() for pattern in self._injected.values() for m in pattern.finditer(text)]
 
     def redact(self, text: str) -> str:
         """주입한 적이 있는 값을 가린다. 툴 결과를 저장하거나 모델에 보내기 전에 쓴다."""

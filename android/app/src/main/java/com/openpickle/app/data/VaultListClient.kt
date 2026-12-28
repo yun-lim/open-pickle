@@ -12,9 +12,12 @@ internal data class VaultItem(
     val label: String,
     val domains: List<String>,
     @SerialName("created_at") val createdAt: String? = null,
+    /** 로그인 카드로 저장했으면 그때 열린 페이지의 호스트. */
+    @SerialName("login_host") val loginHost: String? = null,
 ) {
-    /** 앱이 모르는 유형이어도 글을 돌려준다. */
-    val kindText: String get() = VaultItemKind.entries.find { it.apiName == kind }?.label ?: "유형 미확인"
+    /** 앱이 모르는 유형이면 null 이다. */
+    val knownKind: VaultItemKind? get() = VaultItemKind.entries.find { it.apiName == kind }
+    val kindText: String get() = knownKind?.label ?: "유형 미확인"
 }
 
 @Serializable
@@ -37,7 +40,7 @@ internal enum class VaultDelete {
     Unconfirmed,
 }
 
-/** 저장한 항목을 보고 지운다. 값을 보내는 일은 [VaultInputClient] 만 한다. */
+/** 저장한 항목을 보고 지운다. 값을 보내는 일은 [VaultInputClient] 와 [LoginClient] 만 한다. */
 internal class VaultListClient(settings: ConnectionSettings, client: OkHttpClient = OkHttpClient()) {
     private val http = RuntimeHttp(settings, client)
 

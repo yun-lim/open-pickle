@@ -41,6 +41,10 @@ HOLIDAYS = frozenset(
     "2027-10-04 2027-10-09 2027-10-11 2027-12-25 2027-12-27".split()
 )
 HOLIDAYS_UNTIL = date(2027, 12, 31)
+# HOLIDAYS 는 일요일과 겹친 공휴일을 뺀다. 전철은 어차피 일요일 시각표지만 기차는 다를 수 있다.
+SUNDAY_HOLIDAYS = frozenset("2027-02-07 2027-06-06 2027-08-15 2027-10-03".split())
+FEASTS = {date(2027, 2, 7): "설", date(2027, 9, 15): "추석"}
+AROUND_FEAST = timedelta(days=3)
 
 TRAIN = "기차"
 _WEEKDAY, _SATURDAY, _HOLIDAY = 1, 2, 4
@@ -686,6 +690,20 @@ def _service_day(moment: datetime) -> date:
     return moment.date() - timedelta(days=moment.hour < _NEW_DAY_HOUR)
 
 
+def holiday_note(*days: date) -> str:
+    """공휴일이나 명절 앞뒤의 날이 있으면 먼저 전할 말. 이런 날 다니는 기차는 시각표마다 다르게 적혀 있다."""
+    parts = []
+    for day in sorted(set(days)):
+        feast = next((middle for middle in FEASTS if abs(day - middle) <= AROUND_FEAST), None)
+        if feast is not None:
+            # 명절의 날짜를 잘못 알고 다른 날을 물었을 수 있어 그 날짜도 적는다.
+            when = f"({feast.month}월 {feast.day}일)" * (day != feast)
+            parts.append(f"{day.month}월 {day.day}일은 {FEASTS[feast]}{when} 연휴 무렵")
+        elif day.isoformat() in HOLIDAYS | SUNDAY_HOLIDAYS:
+            parts.append(f"{day.month}월 {day.day}일은 공휴일")
+    return f"{', '.join(parts)}이라 다니는 기차가 다를 수 있으니 예매에서 확인해야 합니다" if parts else ""
+
+
 def plan(
     origin: Spot, destination: Spot, origin_name: str, destination_name: str, *,
     origin_station: str, destination_station: str,
@@ -729,9 +747,12 @@ def plan(
         next_day = _service_day(begin) + timedelta(days=1)
         trips = find(datetime.combine(next_day, datetime.min.time().replace(hour=_NEW_DAY_HOUR)), False)
         missed = bool(trips)
+    asked_day = _service_day(begin or by)
     if not trips:
+        days = [asked_day, *([next_day] if begin is not None else [])]
+        note = no_trains or (holiday_note(*days) if far else "")
         return {"supported": False, "reason": (
-            "그 시각에 전철과 기차로 이어지는 길을 시각표에서 찾지 못했습니다." + f" {no_trains}." * bool(no_trains)
+            "그 시각에 전철과 기차로 이어지는 길을 시각표에서 찾지 못했습니다." + f" {note}." * bool(note)
         )}
 
     if trips[0].old_lines and not missed:
@@ -830,8 +851,13 @@ def plan(
         result["train_note"] = no_trains
     if on_foot <= best.minutes:
         result["walk_note"] = f"걸어가면 {on_foot}분쯤(직선거리로 어림)이라 더 빠를 수 있음"
-    if any(trip.leaves.date() > HOLIDAYS_UNTIL for trip in trips):
-        result["holiday_note"] = "이 해의 공휴일은 몰라 요일로만 셈함"
+    notes = ["이 해의 공휴일은 몰라 요일로만 셈함"] * any(trip.leaves.date() > HOLIDAYS_UNTIL for trip in trips)
+    rides = [ride for trip in (*trips, *([last] if last is not None else [])) for ride in trip.rides]
+    if far and not no_trains and (missed or any(ride.is_train for ride in rides)):
+        # 막차가 끊겼다는 말도 그날이 공휴일이면 틀릴 수 있어, 물은 날과 떠나는 날을 함께 본다.
+        notes.insert(0, holiday_note(asked_day, *(_service_day(trip.leaves) for trip in trips)))
+    if note := ". ".join(filter(None, notes)):
+        return {"supported": True, "holiday_note": note, **result}
     return result
 
 
