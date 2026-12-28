@@ -117,7 +117,7 @@ class Window:
     touched: bool = False
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
-    # 방금 닫힌 창의 호스트. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
+    # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
     closed: set[str] = field(default_factory=set)
     # 끊은 이동. 로그인하지 않은 창에서 이어서 연다.
     left: Departure | None = None
@@ -215,7 +215,7 @@ class Window:
     def follow(self, page: Any) -> None:
         def closed(_: Any) -> None:
             if self._target(page) not in self.strangers:
-                self.closed.add(_host(page.url))
+                self.closed.add(page.url.partition("#")[0])
 
         page.on("framenavigated", self._on_frame)
         page.on("close", closed)
@@ -417,7 +417,8 @@ class Window:
 
     def _led_by_page(self, referer: str, pages: list[str]) -> bool:
         """맨 위 페이지나 누른 프레임이 일으킨 이동인지. 승인 전에는 비서가 연 사이트의 페이지만 친다."""
-        every = {host for page in pages if (host := _host(page))} | self.closed
+        pages = [*pages, *self.closed]
+        every = {host for page in pages if (host := _host(page))}
         tops = {h for h in every if self.approved or self.same_site(h, _host(self.opened))}
         source = _host(referer)
         if not source:
