@@ -915,6 +915,8 @@ async def _run_chat(
         wait = limits.approval_ttl_seconds if job is None else limits.background_approval_ttl_seconds
         if cards_until is not None:
             wait = min(wait, max(int((cards_until - utcnow()).total_seconds()), 0))
+        if turn is not None:
+            turn.asking = summary
         approval, waiter = await _request_approval(
             rt,
             task_id=task_id,
@@ -933,7 +935,7 @@ async def _run_chat(
                 await _withdraw_card(rt, turn)
         approved = await _wait_for_approval(rt, approval, waiter)
         if turn is not None:
-            turn.card = None
+            turn.card, turn.asking = None, ""
             if turn.withdrawn == approval.id:
                 raise ApprovalWithdrawn(goes_on=not turn.closed)
         if not approved:
@@ -1518,7 +1520,7 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
                 result.running[answer] = _running_request(
                     rt, answer, len(result.running) + 1, unanswered, pending_tools
                 )
-                result.overheard |= bool(answer.written() or answer.card)
+                result.overheard |= bool(answer.written() or answer.asking)
             else:
                 for message in unanswered:
                     line, answered_since = await _ended_request(rt, message)
@@ -1633,8 +1635,8 @@ def _running_request(
         lines.append(_tool_history_block(rt, tools))
     if written := without_receipt(answer.written()).strip():
         lines.append(f"지금까지 쓴 글: {_clip(written, WRITTEN_MAX_CHARS)}")
-    if answer.card is not None:
-        lines.append(f"승인 카드 '{answer.card.summary}' 를 띄우고 사용자가 누르기를 기다리는 중이다.")
+    if answer.asking:
+        lines.append(f"승인 카드 '{answer.asking}' 를 띄우고 사용자가 누르기를 기다리는 중이다.")
     if answer.needs_hand:
         lines.append("사용자가 폰에서 화면을 직접 마치기를 기다리는 중이다. 그 화면에서 마치거나 그만둘 수 있다.")
     return "\n".join(lines)
