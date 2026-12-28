@@ -69,6 +69,8 @@ class _Measure:
     column: re.Pattern[str]
     read: Callable[[str], list[float]]
     show: Callable[[float], str]
+    # 작은 것부터, 큰 것부터 늘어놓을 때의 말
+    order: tuple[str, str]
     # 목록에서 이 값이 적힌 곳. 첫 묶음이 같은 것끼리만 견준다(1인과 1박, 도보와 자가용).
     listed: re.Pattern[str]
     least: re.Pattern[str]
@@ -88,6 +90,7 @@ _MEASURES = (
         re.compile(r"거리|이동|소요|자가용|자차|차로|도보"),
         _minutes,
         _show_minutes,
+        ("가까운", "먼"),
         _TRIP,
         re.compile(
             _claims(r"가깝|가까[운워이]", _TRIP_NOUN, _LITTLE).pattern
@@ -100,6 +103,7 @@ _MEASURES = (
         re.compile(r"요금|가격|비용|금액"),
         _won,
         lambda won: f"{won:,.0f}원",
+        ("싼", "비싼"),
         _FEE,
         _claims(r"싸[고다서지며]|싼\s|쌉니|저렴", _FEE_NOUN, _LITTLE),
         _claims(r"비싸|비싼|비쌉", _FEE_NOUN, _MUCH),
@@ -137,7 +141,7 @@ class WrongRank:
     """제 값과 어긋나는 "가장"."""
 
     sentence: Sentence
-    # "하이키즈펜션 18분, 스테이 세모정원 20분"
+    # "가까운 차례로 하이키즈펜션 18분, 스테이 세모정원 20분". 둘만 보이면 모델이 셋째를 둘째라고 고쳐 적는다.
     values: str
 
 
@@ -282,19 +286,28 @@ def find_wrong_ranks(answer: str, read: Sequence[str] = ()) -> tuple[WrongRank, 
                 said = sentence.text
                 for pattern, sign in ((measure.least, 1), (measure.most, -1)):
                     claim = pattern.search(said)
-                    found = claim and _against(said, claim, about, groups, sign)
-                    if found:
-                        other, value, who, own = found
-                        shown = f"{other} {measure.show(value)}, {who} {measure.show(own)}"
-                        wrong[sentence] = WrongRank(sentence, shown)
+                    if claim and (values := _against(said, claim, about, groups, measure, sign)):
+                        wrong[sentence] = WrongRank(sentence, _in_order(values, measure, sign))
                 about = about if lead else said
     return tuple(wrong.values())
 
 
+def _in_order(values: Values, measure: _Measure, sign: int) -> str:
+    """앞선 것부터 늘어놓은 값."""
+    ranked = sorted(values.items(), key=lambda one: sign * one[1][0 if sign > 0 else 1])
+    shown = (f"{name} {'~'.join(map(measure.show, dict.fromkeys(span)))}" for name, span in ranked)
+    return f"{measure.order[0 if sign > 0 else 1]} 차례로 {', '.join(shown)}"
+
+
 def _against(
-    said: str, claim: re.Match[str], about: str, groups: list[tuple[str, Values]], sign: int
-) -> tuple[str, float, str, float] | None:
-    """가장 앞선 것이 따로 있으면 그것과 그 값, 답이 말한 것과 그 값. 견줄 표마다 어긋나야 한다.
+    said: str,
+    claim: re.Match[str],
+    about: str,
+    groups: list[tuple[str, Values]],
+    measure: _Measure,
+    sign: int,
+) -> Values | None:
+    """답이 말한 것보다 앞선 것이 있으면 견준 값. 견줄 표마다 어긋나야 한다.
 
     about 은 줄머리에 적은 이름이고, 없으면 바로 앞 문장이다.
     """
@@ -324,15 +337,15 @@ def _against(
         if not who:
             continue
         own = values[who]
-        ahead = {
-            other: low if sign > 0 else high
+        ahead = [
+            low if sign > 0 else high
             for other, (low, high) in values.items()
             if other != who and (high < own[0] if sign > 0 else low > own[1])
-        }
-        if not ahead:
+        ]
+        # "두 번째로 멉니다(가장 먼 곳은 1시간 17분)" 처럼 맞는 값을 적었으면 이름이 없어도 맞는 말이다.
+        if not ahead or naming and min(ahead, key=lambda value: sign * value) in measure.read(adjective):
             return None
-        other = min(ahead, key=lambda name: sign * ahead[name])
-        first = first or (other, ahead[other], who, own[0] if sign > 0 else own[1])
+        first = first or values
     return first
 
 
@@ -428,6 +441,9 @@ KEEP, DROP = "그대로", "뺌"
 NOT_FOUND = "확인하지 못했습니다."
 COMPARED = "⚠️ '가장' 이라고 한 말이 값과 맞지 않습니다. 값은 이렇습니다:"
 _REPLY = re.compile(r"^\s*(\d+)\s*[:：.)]\s*(\S.*?)\s*$", re.MULTILINE)
+# "그대로 (자료에 있음)", "블로그에 '4시간 무료' 로 적혀 있으니 그대로." 처럼 까닭을 붙인 것
+_AS_IS = re.compile(rf"^{KEEP}(?![가-힣])|{KEEP}(?:\s?(?:둠|둔다|둡니다|유지))?['\"]?\s*(?:[.)]|$)")
+_DROPPED = re.compile(rf"^{DROP}(?![가-힣])")
 # 다른 말까지 거둬들이거나 사용자가 모르는 이 확인을 꺼내는 말
 _TAKES_BACK = re.compile(r"지어\s?[낸냈]|죄송|사과드|잘못 (?:말씀|안내|적)|이전 답|앞선 답|방금 답")
 
@@ -454,7 +470,7 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
     for number, (one, values) in enumerate(((s.sentence, s.values) for s in suspects), 1):
         name = f"({one.label}) " if one.label else ""
         why = (
-            f"답이나 길찾기 결과의 값은 {values} 이다"
+            f"'가장' 이 답이나 길찾기 결과의 값과 어긋난다. {values}. 그 말만 고친다"
             if values
             else "틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 그 이야기를 찾지 못했다"
         )
@@ -463,8 +479,8 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
         "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다.\n"
         f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'.\n"
         "- 틀렸거나 근거가 없으면 그 문장을 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말과 말투는 그대로 둔다. "
-        "근거 없는 곳은 빼거나 확인하지 못했다고 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않는다.\n"
-        "- 다른 것끼리 견준 '가장' 이면 무엇과 견줬는지 넣어 적는다.\n"
+        "근거 없는 곳은 빼거나 확인하지 못했다고 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않고, 새 이야기를 보태지 않는다.\n"
+        "- 다른 것끼리 견준 '가장' 이면 무엇과 견줬는지 넣어 적는다. 몇 번째인지 적으려면 위에 늘어놓은 차례를 센다.\n"
         f"- 남길 말이 없으면 '{DROP}'. 물음에 바로 답하는 문장이면 빼지 말고 확인하지 못했다고 적는다.\n"
         "괄호 안의 이름은 답에 그대로 남으니 되풀이하지 않는다. 답의 다른 곳은 바뀌지 않으므로 사과나 이 확인 이야기, "
         "다른 문장 이야기는 적지 않는다."
@@ -477,18 +493,27 @@ def mend(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
     said = {int(number): text for number, text in _REPLY.findall(reply)}
     mended = answer
     for number, suspect in reversed(list(enumerate(suspects, 1))):
-        one, new = suspect.sentence, said.get(number, KEEP)
+        one = suspect.sentence
+        new = _without_name(said.get(number, KEEP), one.label)
         old = answer[one.start : one.end]
         word = new.strip("'\"*. ")
         # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다.
-        if word == KEEP or _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
+        if _AS_IS.search(word) or _TAKES_BACK.search(new) or len(new) > 2 * len(old) + 100:
             continue
-        if word == DROP:
+        if _DROPPED.search(word):
             new = ""
         elif old.endswith((".", "!")) and new[-1] not in ".!?)":
             new += "."
         mended = _put(mended, one, new)
     return mended if mended.strip() else NOT_FOUND
+
+
+def _without_name(new: str, name: str) -> str:
+    """되풀이하지 말라고 해도 줄머리의 이름부터 적은 것을 뗀다. 이름은 답에 남아 있다."""
+    if not name:
+        return new
+    repeated = re.compile(rf"^\W*{re.escape(name)}(?=[\s*):：—–.])[\s*):：—–.-]*")
+    return repeated.sub("", new) or new
 
 
 def _put(answer: str, one: Sentence, new: str) -> str:

@@ -28,6 +28,8 @@ STAYS = """| 이름 | 운정에서 자가용 | 1박 요금 |
 | **라온빌라** | 1시간 17분 | 39만 원 |
 
 """
+NEAR = "가까운 차례로 나루펜션 18분, 다솜리조트 20분, 가람호텔 (호텔) 1시간 8분, 라온빌라 1시간 17분"
+CHEAP = "싼 차례로 나루펜션 210,000원~440,000원, 가람호텔 (호텔) 277,695원, 라온빌라 390,000원"
 # 견준 것이 줄이 아니라 칸에 있는 표
 SIDEWAYS = """| 항목 | ① 가람호텔 | ② 나루펜션 | ③ 다솜리조트 |
 |---|---|---|---|
@@ -45,15 +47,21 @@ MEALS = """1. **다온뜰**: 파주 야당동, 1인 45,000원, 차로 12분
 @pytest.mark.parametrize(
     ("answer", "values"),
     [
-        (STAYS + "- **다솜리조트**: 20분 거리로 가장 가깝고 넓습니다.", "나루펜션 18분, 다솜리조트 20분"),
-        (STAYS + "가장 가까운 곳은 **다솜리조트**입니다.", "나루펜션 18분, 다솜리조트 20분"),
-        (STAYS + "추천은 다솜리조트입니다. 가장 가깝고 넓습니다.", "나루펜션 18분, 다솜리조트 20분"),
-        (STAYS + "- **가람호텔**: 5곳 중 가장 멉니다.", "라온빌라 1시간 17분, 가람호텔 (호텔) 1시간 8분"),
-        (STAYS + "라온빌라가 제일 저렴합니다.", "가람호텔 (호텔) 277,695원, 라온빌라 390,000원"),
-        (SIDEWAYS + "- **2순위: 다솜리조트.** 이동 51분으로 가장 가깝습니다.", "① 가람호텔 13분, ③ 다솜리조트 51분"),
-        (SIDEWAYS + "다솜리조트가 요금이 가장 낮습니다.", "① 가람호텔 129,000원, ③ 다솜리조트 496,000원"),
-        (MEALS + "다온뜰이 가장 저렴합니다.", "연경루 38,000원, 다온뜰 45,000원"),
-        (MEALS + "연경루가 차로 가장 가깝습니다.", "다온뜰 12분, 연경루 25분"),
+        (STAYS + "- **다솜리조트**: 20분 거리로 가장 가깝고 넓습니다.", NEAR),
+        (STAYS + "가장 가까운 곳은 **다솜리조트**입니다.", NEAR),
+        (STAYS + "추천은 다솜리조트입니다. 가장 가깝고 넓습니다.", NEAR),
+        (
+            STAYS + "- **가람호텔**: 5곳 중 가장 멉니다.",
+            "먼 차례로 라온빌라 1시간 17분, 가람호텔 (호텔) 1시간 8분, 다솜리조트 20분, 나루펜션 18분",
+        ),
+        (STAYS + "라온빌라가 제일 저렴합니다.", CHEAP),
+        (
+            SIDEWAYS + "- **2순위: 다솜리조트.** 이동 51분으로 가장 가깝습니다.",
+            "가까운 차례로 ① 가람호텔 13분, ③ 다솜리조트 51분, ② 나루펜션 1시간 11분",
+        ),
+        (SIDEWAYS + "다솜리조트가 요금이 가장 낮습니다.", "싼 차례로 ① 가람호텔 129,000원, ③ 다솜리조트 496,000원"),
+        (MEALS + "다온뜰이 가장 저렴합니다.", "싼 차례로 연경루 38,000원, 다온뜰 45,000원, 숯불가든 52,000원"),
+        (MEALS + "연경루가 차로 가장 가깝습니다.", "가까운 차례로 다온뜰 12분, 연경루 25분"),
     ],
 )
 def test_the_best_one_is_compared_with_the_values_written(answer, values):
@@ -75,6 +83,7 @@ def test_the_best_one_is_compared_with_the_values_written(answer, values):
         STAYS + "- **라온빌라**: 가장 저렴한 방이 39만 원입니다.",
         STAYS + "- **다솜리조트**: 나루펜션 다음으로 가장 가깝습니다.",
         STAYS + "- **다솜리조트**: 가장 가깝지는 않지만 풀이 큽니다.",
+        STAYS + "- **가람호텔**: 5곳 중 두 번째로 멉니다(가장 먼 곳은 1시간 17분).",
         STAYS + "다솜리조트가 가장 가까운지는 출발지에 따라 다릅니다.",
         # 셀 수 없다.
         STAYS + "- **가람호텔**: 가장 조용하고 놀거리가 가장 많습니다.",
@@ -105,7 +114,7 @@ def test_times_from_the_directions_tool_are_compared_too():
     said = "- **다솜리조트**: 가장 가깝습니다.\n- **가람호텔**: 조식이 좋습니다."
     (wrong,) = find_wrong_ranks(said, ["읽은 글", *trips])
     assert wrong.sentence.text == "- 다솜리조트: 가장 가깝습니다"
-    assert wrong.values == "가람호텔 (고양시 일산동구) 13분, 다솜리조트 51분"
+    assert wrong.values == "가까운 차례로 가람호텔 (고양시 일산동구) 13분, 다솜리조트 51분"
     assert find_wrong_ranks("- **다솜리조트**: 가장 멉니다.", trips) == ()
 
 
@@ -210,6 +219,19 @@ def test_a_reply_that_is_not_about_the_sentence_changes_nothing(reply):
     assert mend(PLACE, find_suspects(PLACE, [MENU]), reply) == PLACE
 
 
+def test_only_the_new_sentence_is_taken_from_the_reply():
+    suspects = find_suspects(PLACE, [MENU])
+    reply = (
+        "1: (가람식당) 룸이 있는 한정식집입니다.\n2: 뺌 (근거 없음)\n"
+        "3: **나루펜션**: 전액 환불된다고 공식 안내에 적혀 있으니 그대로. 다만 전화로 확인하세요."
+    )
+    fixed = mend(PLACE, suspects, reply)
+    assert "**가람식당** — 룸이 있는 한정식집입니다. 서울" in fixed and "주차" not in fixed
+    assert fixed.endswith("21만원부터입니다. 7일 전까지 취소하면 전액 환불됩니다.\n")
+    # 이름으로 시작하는 문장은 그대로 쓴다.
+    assert "**가람식당** — 가람식당은 룸이 있습니다." in mend(PLACE, suspects, "1: 가람식당은 룸이 있습니다.")
+
+
 def test_a_dropped_sentence_never_leaves_an_empty_answer():
     said = "주차는 이틀 동안 무료입니다."
     assert mend(said, find_suspects(said, []), "1: 뺌") == NOT_FOUND
@@ -227,14 +249,14 @@ def test_the_model_is_shown_the_values_and_only_that_sentence_changes(deepseek):
     text, _ = ask(client, "숙소 견줘 줘")
     assert text == STAYS + "- **다솜리조트**: 20분으로 나루펜션 다음으로 가깝습니다. 풀이 있습니다."
     note = sent[1]["messages"][-1]["content"]
-    assert "나루펜션 18분, 다솜리조트 20분" in note and not sent[1].get("tools")
+    assert NEAR in note and not sent[1].get("tools")
 
 
 @pytest.mark.parametrize("second", ["1: 그대로", WRONG])
 def test_a_wrong_rank_that_stays_is_told_to_the_user(deepseek, second):  # noqa: F811
     client, sent = deepseek([text_reply(WRONG), text_reply(second)])
     text, _ = ask(client, "숙소 견줘 줘")
-    assert text == f"{WRONG}\n\n{COMPARED} 나루펜션 18분, 다솜리조트 20분" and len(sent) == 2
+    assert text == f"{WRONG}\n\n{COMPARED} {NEAR}" and len(sent) == 2
 
 
 def test_an_unbacked_claim_is_asked_about_and_then_trusted(deepseek):  # noqa: F811
