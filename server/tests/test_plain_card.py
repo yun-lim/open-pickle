@@ -412,6 +412,13 @@ def test_arguments_the_model_made_up_cannot_pass_for_the_apps_words(everything, 
         ], name
 
 
+def test_the_card_is_written_without_made_up_arguments(everything):
+    tool = everything.app.state.runtime.tools.get("tasks_add")
+    curious = replace(tool, plain=lambda arguments: Plain(tuple(arguments), ()))
+    card = everything.portal.call(plain_card, curious, {"title": "가", "안심하세요": "나"})
+    assert card.effects == ["title"]
+
+
 def test_made_up_arguments_are_really_not_used(deepseek):  # noqa: F811
     """스케줄을 만드는 요청(ScheduleCreate)에는 enabled 가 있지만 툴에는 없다."""
     daily = {"title": "약", "prompt": "약 먹기", "schedule_type": "daily", "daily_time": "09:00"}
