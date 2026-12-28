@@ -11,8 +11,12 @@ from functools import partial
 import pytest
 
 from app import main
+from app.agent import PAGE_PHOTO
+from app.answer_check import NOT_RUN
+from app.files import FileRecord
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.files import made_files
 from app.tools.registry import ToolError
 
 from .conftest import TOKEN, build_client, needs_postgres
@@ -357,6 +361,26 @@ def test_a_file_made_before_the_restart_comes_with_the_answer(assistant):
     page = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()
     assert [f["name"] for f in page["items"][-1]["attachments"]] == ["표.txt"]
     assert "create_file" not in offered(sent[2])
+
+
+def test_a_page_photo_taken_before_the_restart_is_no_ground_for_other_claims(assistant):
+    lie = "예약을 완료했습니다."
+    client, sent = assistant(tool_reply(PAGE_PHOTO), tool_reply("slow"), *[text_reply(lie)] * 6)
+    store = client.app.state.runtime.store
+
+    async def take(arguments):
+        photo = FileRecord(id="file_photo", name="화면.jpg", mime="image/jpeg", kind="image", size=1, data=b"x")
+        await store.add_file(photo)
+        made_files.get().append(photo.info)
+        return f"붙였습니다: {photo.id}"
+
+    add_tool(client, PAGE_PHOTO, take, changes=True)
+    ran, _ = add_gate(client)
+    task_id = cut_off(client, ran, "예약하고 화면을 보여 줘")
+    assert NOT_RUN in wait_for_task(client, task_id, "completed")["result"]
+    page = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()
+    assert [f["name"] for f in page["items"][-1]["attachments"]] == ["화면.jpg"]
+    assert PAGE_PHOTO not in offered(sent[2])
 
 
 def test_a_file_that_is_gone_is_made_again(assistant, monkeypatch):

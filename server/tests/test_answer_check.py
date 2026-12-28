@@ -20,10 +20,12 @@ from app.agent import (
 from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
+    NOT_MADE,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
     NOTHING_MADE,
+    NOTHING_NEW,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
@@ -31,9 +33,12 @@ from app.answer_check import (
     find_claim,
     find_doubts,
     is_ok,
+    needs_more_than_photo,
     only_announces,
+    photo_goes_elsewhere,
     with_right_links,
 )
+from app.documents import FORMATS
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -106,6 +111,146 @@ def test_bold_marks_do_not_hide_a_claim(text):
     doubts = find_doubts(text, False, KnownAddresses())
     assert doubts.claim and find_claim(text)
     assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
+
+
+@pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("화면 사진을 보냈습니다.", False),
+        ("예약 화면을 캡처해 보내 드렸습니다.", False),
+        ("**캡처**를 이번 답에 함께 보냈어요.", False),
+        ("예약을 완료했습니다.", True),
+        ("화면 사진을 보냈고 일정도 등록했습니다.", True),
+        ("화면 사진을 보내 드렸습니다. 알림도 걸었습니다.", True),
+        ("김대리님께 화면 사진을 보냈습니다.", True),
+        ("메일로 화면 사진을 보냈습니다.", True),
+    ],
+)
+def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True).claim) is claims
+    # 사진이 없으면 보냈다는 말도 거짓이다.
+    assert find_doubts(text, False, known).claim
+
+
+@pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("캡처해서 파일로 보내드렸어요.", False),
+        ("화면을 파일로 저장했습니다.", False),
+        ("파일로 저장했습니다.", False),
+        ("네, 보냈습니다.", False),
+        ("요청하신 대로 파일로 보내 드렸습니다.", False),
+        ("파일로 저장했고 예약을 완료했습니다.", True),
+        ("주문 내역 파일을 저장했습니다.", True),
+        ("예약을 저장했습니다.", True),
+        ("메일로 파일을 보냈습니다.", True),
+        ("김대리님께 캡처해서 파일로 보냈습니다.", True),
+        ("파일로 보내 드렸습니다. 알림도 걸었습니다.", True),
+    ],
+)
+def test_the_photo_that_was_asked_for_can_be_called_a_file(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True, photo_is_file=True).claim) is claims
+    # 부탁받은 파일이 사진이 아니면 "파일로 저장했습니다" 는 다른 파일 이야기이다.
+    assert find_doubts("파일로 저장했습니다.", False, known, pictured=True).claim
+
+
+@pytest.mark.parametrize(
+    "text, photo_is_file, claims",
+    [
+        ("화면을 캡처하고 엑셀 파일을 만들었습니다.", False, True),
+        ("화면 사진과 엑셀 파일을 붙였습니다.", False, True),
+        ("파일을 만들었어요.", False, True),
+        ("화면 사진 파일을 붙였습니다. 엑셀은 만들지 못했습니다.", False, False),
+        ("화면을 캡처해 파일로 첨부해 드렸습니다.", False, False),
+        ("캡처 파일을 만들었어요.", False, False),
+        ("네, 파일로 만들었어요. 원하시면 PDF 로 바꿔 드릴게요.", True, False),
+        ("화면을 **PDF** 파일로 만들었습니다.", True, True),
+        ("화면을 캡처해 PDF로 붙였습니다.", True, True),
+        ("화면의 표를 문서로 정리했습니다.", True, True),
+        ("화면의 글을 텍스트 파일로 만들었습니다.", True, True),
+        ("발표 자료를 만들었습니다.", True, True),
+        ("화면을 파일로 만들었습니다.", True, False),
+    ],
+)
+def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
+    doubts = find_doubts(
+        text, False, KnownAddresses(), pictured=True, photo_is_file=photo_is_file, no_file=True
+    )
+    assert bool(doubts.file_claim) is claims
+    if claims:
+        settled = doubts.settle(text)
+        assert settled.startswith(NOTHING_NEW) and settled.endswith(NOT_MADE) and "붙은 파일" not in settled
+        assert "화면의 사진뿐" in doubts.note([])
+
+
+@pytest.mark.parametrize(
+    "said, needs",
+    [
+        ("화면을 캡처하고 표를 엑셀로 정리해 줘", True),
+        ("화면을 PDF로 저장해 줘", True),
+        ("화면에 나온 내용을 문서로 정리해 줘", True),
+        ("화면을 찍고 표는 xlsx 파일로 줘", True),
+        ("화면 캡처하고 내용은 텍스트 파일로 만들어 줘", True),
+        ("화면 찍고 내용은 텍스트로 정리해서 파일로 줘", True),
+        ("화면을 캡처하고 한글 파일도 만들어 줘", True),
+        ("화면 캡처로 발표 자료 만들어 줘", True),
+        *((f"화면을 찍고 내용은 {suffix[1:]} 파일로 줘", True) for suffix in FORMATS),
+        ("화면을 파일로 줘", False),
+        ("MD 추천 화면을 캡처해 파일로 줘", False),
+        ("한글로 된 화면을 찍어 파일로 줘", False),
+        ("이 보고서 제출 화면을 캡처해 파일로 줘", False),
+        ("엑셀 화면 찍어서 파일로 보내 줘", False),
+        ("엑셀 만들고 화면도 찍어서 파일로 줘", True),
+        ("엑셀 파일, 화면 캡처 둘 다 파일로 줘", True),
+        ("화면 찍고 내용은 마크다운으로 정리해서 파일로 줘", True),
+        ("키워드 검색 화면을 캡처해 파일로 줘", False),
+        ("https://docs.example/a.pdf 화면을 찍어 파일로 줘", False),
+    ],
+)
+def test_words_a_page_photo_cannot_answer(said, needs):
+    assert needs_more_than_photo(said) is needs
+
+
+@pytest.mark.parametrize(
+    "said, elsewhere",
+    [
+        ("화면 캡처해서 김대리에게 메일로 보내 줘", True),
+        ("김대리한테 이 화면 캡처해서 보내줘", True),
+        ("화면 캡처해서 김대리 메일로 파일 보내 줘", True),
+        ("화면 캡처해서 메일 보내 줘", True),
+        ("kim@example.com으로 화면 찍어서 보내 줘", True),
+        ("화면 캡처해서 회사로 보내 줘", True),
+        ("화면 캡처해서 노션에 저장해 줘", True),
+        ("노션에 이 화면 캡처해서 저장해 줘", True),
+        ("화면 캡처해서 파일로 보내 주고 이 주소는 기억에 저장해 줘", True),
+        ("화면 캡처해서 파일로 주고 할 일에도 저장해 줘", True),
+        ("할 일에 저장하고 화면 캡처해서 파일로 보내 줘", True),
+        ("화면 캡처해서 보내 주고 예약 내역도 저장 좀 해 줘", True),
+        ("화면 캡처해 줘\n그리고 내일 일정 등록해 줘", True),
+        ("지금 화면 캡처해서 파일로 보내 줘.", False),
+        ("화면 캡처해 줘. 파일로 저장해 줘", False),
+        ("이거 캡처해서 저장하고 보내 줘", False),
+        ("주문 내역을 찍어서 파일로 저장해 줘", False),
+        ("화면에 나온 표를 캡처해서 저장해 줘", False),
+        ("기상청에 들어가서 화면 캡처해서 보내 줘", False),
+        ("아침 9시에 화면 캡처해서 파일로 보내 줘", False),
+        ("지메일에 들어가서 메일 화면 캡처해서 파일로 보내 줘", False),
+        ("저장 버튼 누르지 말고 등록 화면 캡처해서 보내 줘", False),
+        ("화면 캡처해서 나한테 보내 줘", False),
+        ("화면 캡처를 이번 답에 파일로 보내 줘", False),
+    ],
+)
+def test_where_the_photo_was_asked_to_go(said, elsewhere):
+    assert photo_goes_elsewhere(said) is elsewhere
+    sent = "화면 사진을 보냈습니다."
+    doubts = find_doubts(
+        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, photo_goes_elsewhere=elsewhere
+    )
+    assert bool(doubts.claim) is elsewhere
+    if elsewhere:
+        assert doubts.settle(sent).endswith(NOT_RUN)
 
 
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
