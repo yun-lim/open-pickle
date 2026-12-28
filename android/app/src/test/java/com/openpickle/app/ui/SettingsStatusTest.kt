@@ -2,15 +2,21 @@ package com.openpickle.app.ui
 
 import com.openpickle.app.data.ConnectorInfo
 import com.openpickle.app.data.ConnectorState
+import com.openpickle.app.data.JobListState
 import com.openpickle.app.data.MemoryItem
 import com.openpickle.app.data.MemoryListState
 import com.openpickle.app.data.ScheduleListState
+import com.openpickle.app.data.RuntimeApiClient.JobDto
 import com.openpickle.app.data.VaultListState
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** 설정의 줄마다 보이는 지금 상태. */
 class SettingsStatusTest {
+    private companion object {
+        const val DRIVE = "https://www.googleapis.com/auth/drive.readonly"
+    }
+
     private fun google(configured: Boolean = true, connected: Boolean = true, missing: List<String> = emptyList()) =
         ConnectorState.Available(ConnectorInfo("google", configured, connected, missingScopes = missing)).statusText()
 
@@ -21,6 +27,17 @@ class SettingsStatusTest {
         assertEquals("없음", ScheduleListState.Available(emptyList()).statusText())
         assertEquals("없음", VaultListState.Available(emptyList()).statusText())
         assertEquals("쓸 수 없음", VaultListState.Disabled.statusText())
+    }
+
+    @Test
+    fun `맡긴 일은 남은 것이 있는지, 모두 끝났는지 적는다`() {
+        fun jobs(vararg states: String) = JobListState.Available(
+            states.mapIndexed { index, status -> JobDto("j$index", "일", status) },
+        ).statusText()
+        assertEquals("없음", jobs())
+        assertEquals("모두 끝남", jobs("completed", "failed", "canceled"))
+        assertEquals("3개 남음", jobs("queued", "running", "waiting_approval", "completed"))
+        assertEquals(null, JobListState.Unavailable.statusText())
     }
 
     @Test
@@ -35,6 +52,8 @@ class SettingsStatusTest {
     fun `Google 은 연결됐어도 빠진 권한이 있으면 알린다`() {
         assertEquals("연결됨", google())
         assertEquals("권한 부족", google(missing = listOf("calendar")))
+        assertEquals("드라이브 빠짐", google(missing = listOf(DRIVE)))
+        assertEquals("권한 부족", google(missing = listOf("calendar", DRIVE)))
         assertEquals("연결 안 됨", google(connected = false))
         assertEquals("쓸 수 없음", google(configured = false, connected = false))
     }

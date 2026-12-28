@@ -99,6 +99,8 @@ DENIED = "{} 실행하지 않았습니다. 이 일 없이 할 수 있는 만큼 
 WRAP_UP_AT = 0.7
 ANSWER_NOW_AT = 0.85
 WRAP_UP_STEPS = 2
+# 맡긴 일의 조건이 바뀌면 상한을 다시 세는 횟수. 거듭 바꿔도 한 일이 끝없이 길어지지 않게 한다.
+MAX_RECOUNTS = 5
 # 한 단계에서 토큰 상한을 넘었어도 마지막 답에는 이만큼을 준다.
 ANSWER_TOKENS = 8_000
 # 상한이 큰 일도 모델 서버에 한 번에 달라고 하는 답은 이만큼까지다.
@@ -114,6 +116,9 @@ WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴
 FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
+DRIVE_ATTACH = "drive_attach"
+# 답에 붙일 뿐, 예약이나 등록처럼 무언가를 바꾼 일은 아닌 툴. 다시 부르지는 않게 한다.
+ONLY_ATTACHES = (PAGE_PHOTO, DRIVE_ATTACH)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -200,6 +205,8 @@ SYSTEM_PROMPT = (
     "네가 한 일, 할 수 있는 일, 부족한 점을 말할 때는 my_record 로 확인한 것만 말한다. "
     "네 모델, 버전, 앱 화면을 말할 때는 about_me 로 확인한 것만 말한다. "
     "다른 서비스나 제품과 견줄 때는 그쪽 공식 안내를 찾아본 뒤 말한다. "
+    "'A 보다 나은 것' 을 추천해 달라고 하면 뒤로 맡기지 않고 바로 찾아, 첫 줄이 A 이고 그 아래가 후보 셋 안팎인 표 하나로 견준다. "
+    "견주는 표의 돈은 모두 원으로 바꾸고, 쓴 환율과 그 날짜를 적는다. "
     "승인이 필요한 툴은 호출하면 시스템이 사용자에게 승인을 묻는다. "
     "로그인해 달라고 하면 되묻지 말고 그 사이트의 로그인 화면을 연다. 볼트에 없으면 바로 browser_ask_login 으로 저장 카드를 띄운다. "
     "'볼트', '볼트 열어' 라고만 해도 방금 이야기한 사이트로 그렇게 하고, 그런 사이트가 없으면 vault_ask_login 을 부른다. "
@@ -396,6 +403,8 @@ async def _run_tool(
         except ApprovalWithdrawn as exc:
             if not exc.goes_on:
                 raise
+            if gate.take_turn is not None:
+                await gate.take_turn()
             clock.reschedule(loop.time() + remaining)
             return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
         except CardLeft as exc:
@@ -427,8 +436,7 @@ async def _run_tool(
     if tool.waits_for_user:
         clock.reschedule(None)
         wait_for_user()
-    # 화면의 사진은 다시 부르지 않게 할 뿐, 예약이나 등록처럼 무언가를 바꾼 일이 아니다.
-    changes = changes and call.name != PAGE_PHOTO
+    changes = changes and call.name not in ONLY_ATTACHES
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -513,6 +521,8 @@ async def run_agent(
     on_more: Callable[[bool], Awaitable[More | None]] | None = None,
     resumed: EarlierWork | None = None,
     quick: bool = False,
+    in_back: bool = False,
+    hidden: Collection[str] = (),
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -536,6 +546,9 @@ async def run_agent(
     받았으면 그 말까지 반영해 처음부터 다시 쓴다.
     quick 이면 생각하는 단계를 끈 채 시작한다. QUICK_TOOLS 밖의 툴을 부르거나, 툴이 실패하거나, 이어서 온 말이 있거나,
     답을 고쳐 써야 하면 그때부터 켠다.
+    in_back 은 맡긴 일인지이다. on_more 는 시작하기 전에 바뀐 것까지 도중에 바뀐 조건을 돌려주고, 끝날 무렵에 바뀌어도
+    반영할 수 있게 상한을 그때부터 다시 센다(MAX_RECOUNTS 번까지).
+    hidden 은 지금은 쓸 데가 없어 모델에 보이지 않을 툴의 이름이다. 도중에 바뀔 수 있다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -576,7 +589,7 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
-    # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트에서 내려받아 붙인 파일의 이름
+    # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트나 드라이브에서 내려받아 붙인 파일의 이름
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     downloaded = resumed.downloaded if resumed else ()
     # 웹사이트나 메일에서 받아 답에 붙인 파일이 있는지와, 사용자가 이번에 파일을 보냈는지
@@ -593,6 +606,8 @@ async def run_agent(
     finished: frozenset[str] = frozenset()
     # 이어서 온 말을 받기 전에 다 쓴 답. 그 말에 답하지 못하면 이것이라도 보낸다.
     before_more = ""
+    # 상한의 단계를 세기 시작한 곳과, 다시 센 횟수
+    counted_from = recounts = 0
 
     def time_used(clock: asyncio.Timeout) -> float:
         left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
@@ -614,7 +629,9 @@ async def run_agent(
 
     async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
         nonlocal running
-        running = changes_something(tool, assess_risk(tool, arguments)) and tool.spec.name != PAGE_PHOTO
+        running = changes_something(tool, assess_risk(tool, arguments)) and (
+            tool.spec.name not in ONLY_ATTACHES
+        )
         await on_start(tool, arguments)
 
     def made_file() -> bool:
@@ -703,13 +720,18 @@ async def run_agent(
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
         nonlocal asked, asks_file, read_untrusted, pictures, quick, user_file
+        nonlocal counted_from, recounts, tokens, wrap_up_from
         if on_more is None:
             return None
         async with _off_the_clock(clock):
             more = await on_more(finishing)
         if more is not None:
             quick = False
-            asked = f"{asked}\n{more.text}"
+            if in_back and recounts < MAX_RECOUNTS:
+                counted_from, recounts, tokens, wrap_up_from = number, recounts + 1, 0, None
+                clock.reschedule(asyncio.get_running_loop().time() + limits.max_seconds)
+            if not in_back:
+                asked = f"{asked}\n{more.text}"
             read_untrusted = read_untrusted or more.read_untrusted
             if pictures is not None:
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
@@ -765,10 +787,11 @@ async def run_agent(
     try:
         async with asyncio.timeout(limits.max_seconds) as clock:
             for number in count():
-                hears = number or (resumed is not None and resumed.more)
+                hears = number or in_back or (resumed is not None and resumed.more)
                 if hears and draft is None and (more := await more_words(clock, False)):
                     messages.extend(more.messages)
-                left, spent = limits.max_steps + file.more_steps - number, used(clock)
+                left = limits.max_steps + file.more_steps - (number - counted_from)
+                spent = used(clock)
                 if not left:
                     break
                 started = wrap_up_from is not None
@@ -791,6 +814,7 @@ async def run_agent(
                     for tool in registry.tools
                     if not last
                     and tool.spec.name not in blocked
+                    and tool.spec.name not in hidden
                     and tool.spec.name not in used_before
                     and not (tool.spec.name in finished and changes_something(tool, tool.risk))
                     and (wrap_up_from is None or not _only_looks(tool))
@@ -877,17 +901,22 @@ async def run_agent(
                     if (right := with_right_links(final, known)) != final:
                         await replace_answer(right, before)
                         answer = before + right
-                    if draft is None and not last and left > 1:
+                    can_recount = in_back and recounts < MAX_RECOUNTS
+                    if draft is None and (can_recount or not last and left > 1):
                         if more := await more_words(clock, True):
                             messages += [{"role": "assistant", "content": answer}, *more.messages]
                             before_more = answer
                             before_aside = before and before.rstrip() + "\n\n"
                             continue
-                    if draft is not None and (is_ok(answer) or not answer.strip()):
+                    confirmed = draft is not None and is_ok(answer)
+                    if confirmed or draft is not None and not answer.strip():
                         # 툴로 확인해 보고 고칠 것이 없다고 했거나, 다시 쓴 답이 비었다.
                         answer = draft
                         await replace_answer(answer)
                     doubts = doubts_about(answer)
+                    if confirmed:
+                        # 사람 수를 곱한 것처럼 맞는 합계인지는 모델이 판단한다.
+                        doubts = replace(doubts, sums=())
                     if not doubts:
                         return await with_facts_checked(answer, thought, clock)
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
@@ -905,6 +934,8 @@ async def run_agent(
                         await replace_answer("")
                         continue
                     if draft is not None or last or left == 1 or used(clock) >= ANSWER_NOW_AT:
+                        if not replace(doubts, sums=()):
+                            answer = await with_facts_checked(answer, thought, clock)
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft, finished = doubts, answer, frozenset(changed)
@@ -1011,7 +1042,7 @@ async def run_agent(
                     read.append(outcome.content)
                     tool = registry.get(call.name)
                     received = received or bool(outcome.files) and call.name not in FILE_TOOLS
-                    if outcome.files and tool is not None and tool.returns_screen:
+                    if outcome.files and tool is not None and (tool.returns_screen or call.name == DRIVE_ATTACH):
                         downloaded += tuple(file.name for file in made_files.get([])[before:])
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
@@ -1091,7 +1122,11 @@ async def run_agent(
         if draft is not None:
             # 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
             draft = with_right_links(draft, known)
-            await replace_answer(doubts_about(draft).settle(draft))
+            doubts = doubts_about(draft)
+            if draft.endswith((ANSWER_CUT, FILE_MADE)):
+                # "= 총 8" 에서 끊긴 합계는 틀린 것이 아니다.
+                doubts = replace(doubts, sums=())
+            await replace_answer(doubts.settle(draft))
             return "".join(text)
         if isinstance(exc, TimeoutError):
             raise LimitExceeded(

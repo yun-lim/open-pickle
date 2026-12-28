@@ -13,6 +13,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import partial
 
+from . import sum_check
 from .tools.addresses import PARTICLES, KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
@@ -48,13 +49,35 @@ _DONE = re.compile(
     rf"(?:(?:완료)?(?:했|하였|됐|되었)|마쳤|해{_KEPT}){_ENDING}"
     r"|(?:등록|추가|저장|예약|설정|삭제|취소|변경|수정|전송|발송|주문|결제|신청|접수|제출)\s*완료"
     r"(?=\s*(?:입니다|[.!✅\n]|$))"
-    rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|켰){_ENDING}"
+    rf"|(?:보냈|넣었|걸었|지웠|바꿨|잡았|맞췄|옮겼|껐|(?<![가부]결시)(?<!통과시)켰){_ENDING}"
     rf"|(?:보내|넣어|걸어|지워|바꿔|잡아|맞춰|옮겨|적어|꺼|켜|올려){_KEPT}{_ENDING}"
     # "워크숍에 초대되었습니다" 와 "안내 메일이 나갔습니다" 는 읽은 메일을 전하는 말일 때가 많다.
     rf"|{_INVITED}"
     rf"|(?:초대|취소)\s?(?:\S+\s)?메일(?:이|도|은)?\s(?:\S+\s){{0,4}}나?갔{_ENDING}"
     # "표에서 광고는 뺐어요" 는 글을 고친 말이다.
     rf"|(?:님|(?<![날글])씨)(?:을|를|은|는|도)?\s(?:\S+\s){{0,8}}뺐{_ENDING}"
+)
+# "메일은 못 보냈어요" 는 하지 않았다는 말이다.
+_NOT_DONE = re.compile(r"(?:^|\s)(?:안|못)\s+$")
+# 메일에 적힌 "발송했습니다" 를 옮긴 말. 15" 같은 크기는 따옴표가 아니다.
+_QUOTING = re.compile(r'(?:메일|문자|안내|공지|기사)[^"“”]*(?:(?<![^\s(:,])"|“)(?!\s)[^"“”]*$')
+# 따옴표 뒤에 거기 적혀 있다는 말이 있을 때만 옮긴 말이다. '문자로 "취소했습니다"라고 답장했습니다' 는 비서가 했다는 말이다.
+_WRITTEN_THERE = re.compile(
+    r'[^"“”]*["”](?:(?!보내|답|회신|전달|알[리렸]|[했냈])[^"“”])*(?:적혀|쓰여|나와|있|왔|받았)'
+)
+_SOMEONE_ELSE = (
+    r"(?:님|(?<![날글])씨|대리|과장|부장|팀장|대표|사장|교수|원장|담당자|판매자|관계자|직원|회사|본사|업체|정부|국회|법원|검찰|경찰"
+    r"|[가-힣A-Z]{2}(?:보험|화재|해상|생명|은행|카드|증권|항공|전자|통신|공사|공단|협회))"
+)
+# "부모님이 묵을 호텔을 예약했습니다" 와 "병원은 3시로 예약했습니다" 는 비서가 했다는 말이라, 누가 했는지 분명한 것만 본다.
+_WHERE = r"(?:(?:\S+(?:(?<!기)에|께|한테|(?<![대므])로|(?<!때)(?:까지|부터))|\d+(?:시|분|월|일|건|개|편|명|장))\s+)"
+_BY_SOMEONE_ELSE = re.compile(
+    rf"{_SOMEONE_ELSE}[이가]\s{_WHERE}{{0,4}}(?:\S*[^\s먹묵받입읽앉있없찾맡않었았했들신좋닫걷맞많넘늦잊][을를]\s+)?{_WHERE}{{0,4}}$"
+)
+_ON_THEIR_PAGE = re.compile(
+    rf"(?:{_SOMEONE_ELSE}|병원|호텔|학교|매장)[은는이가]\s(?:\S+\s+){{0,3}}?(?:홈페이지|누리집|약관|설명서|FAQ)(?:\s?공지)?에(?:는|도)?\s"
+    # "홈페이지에 있는 번호를 연락처에 적어 두었습니다" 는 비서가 적었다는 말이다.
+    r"(?!\S*(?:[있없]는|[된한온린힌뜬])\s)(?!.*\S에\s).*(?:[다라]고|(?:불가|가능|문의|필요|제외)로)\s+$"
 )
 # 앱이나 서버를 고쳤다는 말. "표를 고쳤습니다" 처럼 답을 고친 말일 수 있어, 개선 요청만 보냈거나 앱의 무엇을 고쳤다고
 # 했을 때만 본다.
@@ -378,6 +401,8 @@ class Doubts:
     looked: bool = False
     # 보지 않은 장면이 남았는데 영상을 다 봤다고 한 문장
     watched: str = ""
+    # 적힌 값을 더한 것과 다른 합계
+    sums: tuple[sum_check.WrongSum, ...] = ()
     # 받거나 붙인 파일이 없는데 받았거나 붙였다고 한 문장
     received: str = ""
     # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
@@ -408,6 +433,7 @@ class Doubts:
             or self.links
             or self.unsearched
             or self.watched
+            or self.sums
         )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
@@ -432,7 +458,8 @@ class Doubts:
             lines.append(
                 f'- 답에 "{self.claim}" 라고 적었지만, 이번 요청에서 등록·전송·저장처럼 무언가를 바꾼 툴은 '
                 f"실행되지 않았다. 실행된 툴: {titles}. 네가 했다거나 하겠다고 한 말이면 할 수 있는 툴을 지금 "
-                "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다."
+                "부르고, 그런 툴이 없으면 하지 못했다고 첫 문장에 밝힌 뒤 사용자가 직접 할 방법을 알려 준다. 읽은 글 속의 사람이나 "
+                "회사가 한 일이면 '…했다고 합니다', '…라고 적혀 있습니다' 처럼 전하는 말로 적는다."
             )
         if self.file_claim:
             others = ["화면의 사진"] * self.pictured + ["내려받은 파일"] * bool(self.downloaded)
@@ -470,6 +497,8 @@ class Doubts:
                 f'- 답에 "{self.watched}" 라고 적었지만, 영상에서 뽑은 장면 가운데 일부만 보았다. read_file 로 보지 않은 '
                 "장면을 마저 보거나, 장면 몇 장만 보고 답한 것이라고 고쳐 쓴다."
             )
+        if self.sums:
+            lines.append(sum_check.note(self.sums))
         lines.append(
             "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
             f"일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면 '{REVIEW_OK}' 한 단어만 답한다."
@@ -520,6 +549,8 @@ class Doubts:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         if self.watched:
             answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
+        if off := sum_check.warning(self.sums, answer):
+            answer = f"{answer.rstrip()}\n\n{off}"
         return answer
 
 
@@ -628,6 +659,7 @@ def find_doubts(
         unsearched="" if looked is None else _find_unsearched(answer, looked),
         looked=relays,
         watched=_first(answer, _claims_all_watched) if partly_seen else "",
+        sums=sum_check.find_wrong_sums(answer),
         received=_first(answer, claims_received) if nothing_received else "",
         unsure=unsure,
         is_notice=is_notice,
@@ -832,6 +864,18 @@ def _claims_all_watched(sentence: str) -> bool:
     return bool(_WATCHED_ALL.search(_words(sentence)))
 
 
+def _not_by_me(before: str, done: str, after: str, relays: bool) -> bool:
+    """했다는 말(done)이 하지 않았다는 말이거나 남이 한 일을 전하는 말인 것이 앞뒤의 말에서 분명한지."""
+    before = before[-_BEFORE_NOTICE_CHARS:]
+    if _NOT_DONE.search(before):
+        return True
+    return relays and bool(
+        _QUOTING.search(before) and _WRITTEN_THERE.match(after[:_BEFORE_NOTICE_CHARS])
+        or not re.search("됐|되었", done) and _BY_SOMEONE_ELSE.search(before)
+        or done.startswith("적어") and _ON_THEIR_PAGE.search(before)
+    )
+
+
 def _claims(
     sentence: str,
     is_notice: bool = False,
@@ -861,7 +905,8 @@ def _claims(
     by_me = _BY_ME.search(sentence)
     fixed = (by_me or not (relays or gives_code)) and _APP_FIXED.search(sentence)
     told = (by_me or not relays) and _TOLD_MAKERS.search(sentence)
-    if _DONE.search(invited) or fixed or told:
+    done = any(not _not_by_me(invited[: x.start()], x[0], invited[x.end() :], relays) for x in _DONE.finditer(invited))
+    if done or fixed or told:
         return True
     if _OFFER.search(sentence) or _WHEN_FIXED.search(sentence):
         return False

@@ -116,6 +116,69 @@ def test_bold_marks_do_not_hide_a_claim(text):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "다온화재는 홈페이지 공지에 **온라인으로는 담보를 더할 수 없으니 담당자에게 문의**로 적어 두었습니다.",
+        "호텔은 누리집에 1월에는 수영장을 닫는다고 적어 두었습니다.",
+        "지수 님이 회의를 취소했습니다.",
+        "김 과장님이 3시에 파일을 메일로 보냈습니다.",
+        "판매자가 상품을 12월 26일 택배로 발송했습니다.",
+        "다온카드가 결제를 취소했습니다.",
+        '안내 메일에는 "주문하신 책을 발송했습니다"까지만 있습니다.',
+    ],
+)
+def test_what_someone_else_did_is_not_a_claim(text):
+    assert not find_doubts(text, False, KnownAddresses(), relays=True).claim
+    # 읽은 것이 없으면 지어낸 말일 수 있다.
+    assert find_doubts(text, False, KnownAddresses()).claim
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "제가 메일을 보내 두었습니다.",
+        "예약해 두었습니다.",
+        "일정에 적어 두었습니다.",
+        "호텔은 3시로 예약했습니다.",
+        "다온화재는 해지 신청을 접수했습니다.",
+        "다온화재 상담 시간은 메모에 적어 두었습니다.",
+        "지수 님이 부탁한 메일을 보냈습니다.",
+        "지수 님이 원하기에 회의를 취소했습니다.",
+        "지수 님이 일정에 등록됐습니다.",
+        "부모님이 묵을 호텔로 예약했습니다.",
+        "김대리님께 메일을 보냈습니다.",
+        "날씨가 추워 알림을 걸었습니다.",
+        '지수 님께 메일로 "내일 봐요"라고 보냈습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 답장했습니다.',
+        '지수 님께 메일로 "회의를 취소했습니다"라고 알렸습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 답장했고 읽음 표시도 있습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 보내고 답을 받았습니다.',
+        "지수 님이 부탁한대로 회의를 취소했습니다.",
+        "담당자가 없으므로 메일을 보냈습니다.",
+        "지수 님이 올때까지 알림을 등록했습니다.",
+        "지수 님이 들을 강의로 신청했습니다.",
+        "호텔은 홈페이지에 있는 번호를 연락처에 적어 두었습니다.",
+        "호텔은 홈페이지에 나온 시간을 적어 두었습니다.",
+        "호텔은 홈페이지에 적힌 대로 3시 입실이라고 적어 두었습니다.",
+        "호텔은 홈페이지에 3시 입실로 나와서 일정에 3시라고 적어 두었습니다.",
+        "메일은 못 보냈고 일정은 등록했습니다.",
+        "일정을 동기화시켰습니다.",
+    ],
+)
+def test_own_claims_that_mention_others_are_still_caught(text):
+    assert find_doubts(text, False, KnownAddresses(), relays=True).claim
+    assert find_doubts(text, False, KnownAddresses()).claim
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["메일은 못 보냈어요.", "초대는 아직 안 보냈습니다.", "알림은 한 번도 안 걸었어요.", "국회는 예산안을 통과시켰습니다."],
+)
+def test_what_was_not_done_is_not_a_claim(text):
+    assert not find_doubts(text, False, KnownAddresses()).claim
+
+
+@pytest.mark.parametrize(
     "text, claims",
     [
         ("화면 사진을 보냈습니다.", False),

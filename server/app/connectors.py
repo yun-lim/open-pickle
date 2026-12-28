@@ -51,8 +51,8 @@ class OAuthService:
     authorize_url: str
     token_url: str
     revoke_url: str
-    # 툴이 쓰는 권한. 사용자가 동의 화면에서 일부만 고를 수 있어 받은 권한과 비교한다.
-    scopes: tuple[str, ...]
+    # 툴이 쓰는 권한과 그 이름. 사용자가 동의 화면에서 일부만 고를 수 있고 나중에 더한 권한은 옛 연결에 없어, 받은 권한과 비교한다.
+    scopes: dict[str, str]
     # 어느 계정인지 알기 위한 권한
     identity_scopes: tuple[str, ...]
     authorize_params: dict[str, str]
@@ -63,6 +63,8 @@ CALENDAR_LIST = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 TASKS = "https://www.googleapis.com/auth/tasks"
+# 더 좁은 drive.file 은 사용자가 하나씩 고른 파일만 보이고, drive.metadata.readonly 로는 내용을 받지 못한다.
+DRIVE_READ = "https://www.googleapis.com/auth/drive.readonly"
 
 GOOGLE = OAuthService(
     name="google",
@@ -70,7 +72,14 @@ GOOGLE = OAuthService(
     authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
     token_url="https://oauth2.googleapis.com/token",
     revoke_url="https://oauth2.googleapis.com/revoke",
-    scopes=(CALENDAR_EVENTS, CALENDAR_LIST, GMAIL_READ, GMAIL_COMPOSE, TASKS),
+    scopes={
+        CALENDAR_EVENTS: "일정 보기와 고치기",
+        CALENDAR_LIST: "캘린더 목록 보기",
+        GMAIL_READ: "메일 읽기",
+        GMAIL_COMPOSE: "메일 쓰기와 보내기",
+        TASKS: "할 일 보기와 고치기",
+        DRIVE_READ: "드라이브 파일 보기",
+    },
     identity_scopes=("openid", "email"),
     # 갱신 토큰은 offline 으로 요청하고 매번 동의를 받아야 빠짐없이 온다.
     authorize_params={
@@ -297,8 +306,9 @@ class Connector:
                 )
             if scope not in record.scopes:
                 raise ToolError(
-                    f"{self.service.title} 연결에 필요한 권한이 빠졌습니다. 새 링크로 다시 연결하면서 "
-                    f"모든 항목에 체크해야 합니다 (연결 링크: connect_{self.service.name})"
+                    f"{self.service.title} 연결에 필요한 권한이 빠졌습니다: {self.service.scopes[scope]}. 이 권한을 쓰지 "
+                    "않는 일은 지금도 됩니다. 새 링크로 다시 연결하면서 모든 항목에 체크해야 합니다 "
+                    f"(연결 링크: connect_{self.service.name})"
                 )
             access = self._access
             if (

@@ -287,19 +287,21 @@ async def test_a_handover_after_the_card_ends_it(times):
 
 @needs_chromium
 @pytest.mark.parametrize("asked", [True, False], ids=["its own card", "looking around"])
-async def test_a_file_the_next_page_pushes_needs_its_own_card(times, sites, asked):  # noqa: F811
+async def test_a_file_the_next_page_pushes_needs_its_own_card(user, sites, asked):  # noqa: F811
     """'발급했습니다' 페이지가 보내는 파일은 그 누르기를 승인받았을 때만 붙인다."""
     where, seen = sites
-    times.sessions._store = InMemoryStore()
+    user.sessions._store = InMemoryStore()
     made_files.set(made := [])
+    browser_in_chat.set(True)
+    browser_user_text.set(where["shop"])
     seen.pages["/times"] = "<button>출발지 선택</button><button onclick=\"location = '/issued'\">다음 단계</button>"
     seen.pages["/issued"] = "<h1>발급했습니다</h1><script>location = '/receipt'</script>"
     seen.pages["/receipt"] = file("영수증.pdf", RECEIPT)
-    await times.call("browser_visit", url=f"{where['shop']}/times")
-    assert await looks(times, "다음 단계" if asked else "출발지 선택")
+    await user.call("browser_visit", url=f"{where['shop']}/times")
+    assert await looks(user, "다음 단계" if asked else "출발지 선택")
     if not asked:
-        assert await press(times, click("다음 단계")) is None
-    told = times.page.get("downloads") or (await times.call("browser_look"))["downloads"]
+        assert await press(user, click("다음 단계")) is None
+    told = user.page.get("downloads") or (await user.call("browser_look"))["downloads"]
     assert [one.endswith(UNASKED) for one in told] == [not asked] and len(made) == asked
 
 

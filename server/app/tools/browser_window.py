@@ -27,13 +27,18 @@ route 를 걸면 Playwright 가 그 창의 캐시를 끄고, 다른 CDP 연결�
 - 넘겨받기는 창을 폰 크기로 바꿨다가 되돌리고, 크기가 바뀌면 새로 고치는 페이지가 있다. 얼마나 기다렸다 새로 고치는지는
   페이지마다 다르므로, 크기가 바뀐 뒤로는 언제든 끊는다. 승인받아 누르거나 사용자가 누른 바로 뒤의 새로 고침 한 번만 눌러서
   한 것으로 보아 둔다.
+- 화면을 넘겨받은 사용자가 있으면 끊은 뒤에 다시 보낼지 묻고, 그러겠다고 하면 같은 이동을 한 번 한다. 요청을 붙들어 두고
+  물으면 그동안 Chromium 이 그 페이지로 가는 다른 명령에 답하지 않는다.
+- 돌려받은 뒤에는 보고 답할 사람이 없으므로, 누르지 않았는데 앞에서 보낸 폼을 다시 보내려는 것을 모두 끊는다.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -85,6 +90,16 @@ def _is_account_site(url: str) -> bool:
 def _blank(page: Any) -> bool:
     """아직 사이트를 열지 않은 창인지. about:blank#x 나 blob: 은 그 창을 연 프레임이 마음대로 채운다."""
     return not page.url.startswith(("http://", "https://"))
+
+
+def _form(request: dict[str, Any]) -> bytes | None:
+    """폼을 보내는 요청의 주소와 내용을 알아보는 표시. 비밀번호가 들어 있을 수 있어 내용은 두지 않는다."""
+    if request["method"] == "GET" or (request.get("hasPostData") and "postData" not in request):
+        return None
+    # 파일을 함께 보내는 폼은 같은 것을 보내도 칸을 나누는 글자가 매번 다르다.
+    boundary = request["headers"].get("Content-Type", "").partition("boundary=")[2]
+    body = (request.get("postData") or "").replace(boundary or "\0", "")
+    return hashlib.sha256(json.dumps([request["url"], body]).encode()).digest()
 
 
 @dataclass(frozen=True)
@@ -141,13 +156,22 @@ class Window:
     pressed_at: float = -math.inf
     # 폼을 다시 보내려는 새로 고침을 끊어 옛 화면이 남은 프레임. 새 페이지가 열리면 빠진다.
     stale: dict[Any, set[str]] = field(default_factory=dict)
-    # 뒤로나 앞으로 가면서 폼을 다시 보내려는 것을 끊은 횟수(모델에 알리면 비운다)와, 끊을 때 부를 것
+    # 뒤로나 앞으로 가면서 폼을 다시 보내려는 것을 끊은 횟수(모델에 알리면 비운다)
     backs: int = 0
-    on_back: Callable[[], None] = field(default=lambda: None, repr=False)
     # '이 사이트에서 찾아보기'를 승인받은 태스크와 페이지와 사이트(look_around)
     looking: tuple[str | None, Any, str] | None = field(default=None, repr=False)
     # 결제 화면이 떴거나 누구인지 적어, 찾아보기를 승인받지 않고 누를 때마다 묻는 사이트
     guarded: set[str] = field(default_factory=set)
+    # 폼을 다시 보내도 되는지 화면을 보고 있는 사용자에게 묻는 것. 비서가 혼자 쓰는 창이면 없다.
+    sends_again: Callable[[], Awaitable[bool]] | None = field(default=None, repr=False)
+    # 사용자에게 넘긴 적이 있는지. 그 뒤로는 크기가 바뀐 적이 없어도 스스로 폼을 다시 보내지 못한다.
+    lent: bool = False
+    # 이 창에서 보낸 폼. 돌려받은 뒤 스크립트가 같은 것을 다시 보내는지 본다.
+    sent: set[bytes] = field(default_factory=set, repr=False)
+    # 돌려받은 뒤 비서가 새로 연 페이지와, 그 화면부터 보낸 폼. 이런 페이지는 sent 말고 이것과 견준다. 다시 넘기면 비운다.
+    reopened: dict[Any, set[bytes]] = field(default_factory=dict, repr=False)
+    # 비서가 지금 주소를 열고 있는 페이지. 새 화면이 뜨면 비운다.
+    opening: Any = field(default=None, repr=False)
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
@@ -336,6 +360,13 @@ class Window:
         # 프레임마다 지금 페이지를 연 때와, 폼을 다시 보내는 것이면 끊을 이동("back" 이나 "reload")
         opened: dict[str, float] = {}
         again: dict[str, str] = {}
+        # 끊은 이동을 다시 하겠다고 사용자가 답한 때와 그 폼, 그 답으로 시작한 이동이 보내도 되는 폼
+        agreed: dict[str, tuple[float, bytes | None]] = {}
+        meant: dict[str, bytes | None] = {}
+        # 지금의 이동을 눌러서 시작한 프레임
+        by_press: set[str] = set()
+        # 페이지의 지금 이동이 보낸 폼
+        going: set[bytes] = set()
 
         def on_resized(_: Any) -> None:
             nonlocal resized
@@ -346,35 +377,98 @@ class Window:
             opened[frame["id"]] = time.monotonic()
             if "parentId" in frame:
                 self.stale.get(page, set()).discard(frame["id"])
-            else:
-                self.stale.pop(page, None)
+                return
+            self.stale.pop(page, None)
+            if self.sends_again is None and (self.opening is page or frame["id"] in by_press):
+                # 되풀이하던 화면은 없어졌다. 열 때마다 스크립트가 같은 폼을 보내 로그인을 확인하는 사이트가 있다. 누르거나 주소를
+                # 연 때에 잊으면, 화면이 그대로인데(파일을 받거나 아무 일도 없는 버튼) 옛 화면이 주문을 다시 보낸다.
+                self.reopened[page] = set(going)
+            if self.opening is page:
+                self.opening = None
 
         def on_leaving(event: dict[str, Any]) -> None:
             frame, kind = event["frameId"], event["navigationType"]
             if kind in ("sameDocument", "historySameDocument"):
                 return
-            began = opened.get(frame, -math.inf)
+            began, pressed = opened.get(frame, -math.inf), self.pressed_at
             asked = self._asked_since(max(resized, began + SETTLED_SECONDS))
             again.pop(frame, None)
+            meant.pop(frame, None)
+            by_press.discard(frame)
+            if frame == target["targetId"]:
+                going.clear()
+            answered, form = agreed.pop(frame, (-math.inf, None))
+            if time.monotonic() - answered < RELOAD_SECONDS:
+                meant[frame] = form
+                by_press.add(frame)
+                return
+            # 비서는 두 번 누르지 않으므로 막 열린 화면을 눌러도 누른 것이다.
+            if asked or (self.sends_again is None and began < pressed and time.monotonic() - pressed < RELOAD_SECONDS):
+                by_press.add(frame)
             if kind.startswith(("history", "restore")):
                 again[frame] = "back"
-            elif kind.startswith("reload") and resized > began and not asked:
+            elif kind.startswith("reload") and (self.lent or resized > began) and not asked:
                 again[frame] = "reload"
+
+        async def entry_now() -> int | None:
+            """방문 기록의 지금 항목. 뒤로나 앞으로 가는 요청이 멈춰 있으면 가려는 항목이다."""
+            with suppress(PlaywrightError):
+                history = await cdp.send("Page.getNavigationHistory")
+                return history["entries"][history["currentIndex"]]["id"]
+            return None
+
+        async def resend(frame: str, how: str, to: int | None, url: str, form: bytes | None) -> None:
+            """끊은 이동을 사용자가 그래도 하겠다고 하면 한 번 한다. to 는 뒤로나 앞으로 가려던 항목이다."""
+            began = opened.get(frame)
+            if how == "back":
+                # 끊은 뒤에도 잠깐은 가려던 항목을 지금 항목이라고 답한다. 계속 그러면 어디로 가려던 것인지 모르므로 묻지 않는다.
+                for _ in range(20):
+                    if await entry_now() != to:
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    return
+                if to is None:
+                    return
+            if not await self.sends_again() or opened.get(frame) != began:
+                return
+            agreed[frame] = time.monotonic(), form
+            if how == "reload":
+                world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame})
+                script = {"expression": "location.reload()", "contextId": world["executionContextId"]}
+                await cdp.send("Runtime.evaluate", script)
+                return
+            self.backs -= 1
+            if frame == target["targetId"]:
+                self.opened = url
+            await cdp.send("Page.navigateToHistoryEntry", {"entryId": to})
 
         async def on_paused(event: dict[str, Any]) -> None:
             request = event["request"]
             answer = {"requestId": event["requestId"]}
-            how = again.pop(event["frameId"], "")
+            form, frame = _form(request), event["frameId"]
+            how = again.pop(frame, "")
+            # 답한 것과 다른 폼이면 묻지 않고 끊는다.
+            other = meant.pop(frame, form) != form
+            how = "back" if other else how
+            redirected = event.get("redirectedRequestId")
+            # 돌려받은 뒤에는 새로 고치지 않고 스크립트로 같은 폼을 보내는 것도 끊는다. 결제사가 가게로 넘기는 폼은 처음 보내는 것이라 지나간다.
+            alone = self.lent and self.sends_again is None and frame not in by_press
+            if alone and not (how or redirected) and form in self.reopened.get(page, self.sent):
+                how = "reload"
             with suppress(PlaywrightError):
                 if how and request["method"] != "GET":
+                    # 주소로 찾으면, 주소 하나로 단계를 넘기는 가게에서 주문서 대신 결제를 다시 보낸다.
+                    to = await entry_now()
                     if how == "back":
                         self.backs += 1
-                        self.on_back()
                     else:
-                        self.stale.setdefault(page, set()).add(event["frameId"])
+                        self.stale.setdefault(page, set()).add(frame)
                     await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
+                    if self.sends_again is not None and not other:
+                        await resend(frame, how, to, request["url"], form)
                     return
-                if event.get("redirectedRequestId") and event["frameId"] == target["targetId"]:
+                if redirected and frame == target["targetId"]:
                     if self.sites and not self.leaving:
                         await self.learn_domains()
                     if not self.allows(
@@ -382,6 +476,12 @@ class Window:
                     ):
                         await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
                         return
+                if form is not None:
+                    self.sent.add(form)
+                    if page in self.reopened:
+                        self.reopened[page].add(form)
+                    if frame == target["targetId"]:
+                        going.add(form)
                 await cdp.send("Fetch.continueRequest", answer)
 
         cdp.on("Page.frameResized", on_resized)

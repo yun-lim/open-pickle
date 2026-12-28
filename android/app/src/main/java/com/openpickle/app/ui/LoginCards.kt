@@ -45,7 +45,9 @@ import com.openpickle.app.data.LoginRequest
 import com.openpickle.app.data.RuntimeJson
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
@@ -58,13 +60,16 @@ internal class LoginCards(
     val client: LoginClient,
     private val openedId: MutableState<String?>,
     private val onStatus: (String) -> Unit,
-    /** 직접 로그인하겠다고 했다. 그 태스크가 곧 화면을 넘긴다. */
+    /** 직접 로그인하겠다고 했다. 그 태스크가 곧 화면을 넘긴다. 알리지 못했으면 null 로 다시 부른다. */
     private val onDirect: (taskId: String?) -> Unit = {},
 ) {
     var waiting by mutableStateOf(emptyList<LoginRequest>())
         private set
 
     val opened: LoginRequest? get() = waiting.firstOrNull { it.id == openedId.value }
+
+    /** 연 카드가 아직 목록에 없다. 화면을 새로 만든 뒤 목록을 받기 전에 그렇다. */
+    val opening: Boolean get() = openedId.value != null && opened == null
 
     /** 연 카드를 닫은 뒤에 열 것. */
     private var next: String? = null
@@ -138,9 +143,12 @@ internal class LoginCards(
         untold = "저장됐는지 확인하지 못했습니다. 다시 눌러도 한 번만 저장합니다.",
     )
 
-    suspend fun finish(login: LoginRequest, direct: Boolean): String? =
+    /** 답이 오기 전에 이벤트로 시트가 닫히거나 폰을 돌려도 끝까지 알린다. 그때도 화면이 열리게 [onDirect] 는 보내기 전에 부른다. */
+    suspend fun finish(login: LoginRequest, direct: Boolean): String? = withContext(NonCancellable) {
+        if (direct) onDirect(login.taskId)
         settle(login, client.finish(login.id, direct), untold = "알리지 못했습니다. 다시 눌러 주세요.")
-            .also { if (it == null && direct) onDirect(login.taskId) }
+            .also { if (it != null && direct) onDirect(null) }
+    }
 
     private fun settle(login: LoginRequest, reply: LoginReply, untold: String): String? {
         when (reply) {
