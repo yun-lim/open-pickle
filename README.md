@@ -45,7 +45,8 @@
 ```
 
 자세한 설계는 [`docs/architecture.md`](docs/architecture.md), API 명세는 [`docs/openapi.yaml`](docs/openapi.yaml),
-1주차 일정은 [`docs/week1-mvp.md`](docs/week1-mvp.md) 를 보세요.
+1주차 일정은 [`docs/week1-mvp.md`](docs/week1-mvp.md), 채팅 안 자기개선 루프(Track A 규칙 · Track B 코드 개선 요청)는
+[`docs/self-improvement.md`](docs/self-improvement.md) 를 보세요.
 
 ---
 
@@ -59,6 +60,7 @@ open-pickle/
 │   ├── architecture.md           ← 전체 설계 (컴포넌트·데이터 흐름·보안·확장점)
 │   ├── openapi.yaml              ← 앱 ↔ 런타임 REST/WebSocket OpenAPI 3.1 명세
 │   ├── status-and-gaps.md        ← 파일별 구현 상태 매트릭스·갭·합격 테스트
+│   ├── self-improvement.md       ← 채팅 안 자기개선 루프 (Track A 규칙 / Track B 코드 개선 요청)
 │   └── week1-mvp.md              ← Day 1~7 체크리스트와 완료 기준(DoD)
 ├── server/                       ← 개인 런타임 (Python 3.12 + FastAPI)
 │   ├── pyproject.toml

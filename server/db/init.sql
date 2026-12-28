@@ -214,3 +214,36 @@ CREATE TABLE IF NOT EXISTS schedules (
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules (enabled, next_run_at);
+
+-- 자기개선 루프 (Track A: 즉시 반영 규칙 / Track B: 코드 개선 요청 큐)
+-- app/postgres_store.py 의 IMPROVEMENTS_SCHEMA_SQL 과 같은 정의를 유지한다.
+CREATE TABLE IF NOT EXISTS improvement_rules (
+    id              TEXT PRIMARY KEY,
+    scope           TEXT NOT NULL DEFAULT 'user',
+    title           TEXT NOT NULL,
+    instruction     TEXT NOT NULL,
+    source_request  TEXT,
+    enabled         BOOLEAN NOT NULL DEFAULT true,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS improvement_rules_enabled_idx
+    ON improvement_rules (enabled, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS improvement_requests (
+    id                   TEXT PRIMARY KEY,
+    title                TEXT NOT NULL,
+    kind                 TEXT NOT NULL CHECK (kind IN ('bug', 'feature', 'ux', 'prompt')),
+    user_request         TEXT NOT NULL,
+    repro_context        TEXT,
+    expected_behavior    TEXT,
+    status               TEXT NOT NULL CHECK (status IN (
+                             'queued', 'issue_opened', 'pr_opened', 'merged', 'rolled_back', 'failed')),
+    github_issue_number  INTEGER,
+    github_issue_url     TEXT,
+    github_pr_url        TEXT,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS improvement_requests_status_idx
+    ON improvement_requests (status, created_at DESC);

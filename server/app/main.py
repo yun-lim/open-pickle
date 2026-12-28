@@ -207,6 +207,11 @@ from .tools.schedules import (
     due_now,
 )
 from .tools.search import WebSearch
+from .tools.self_improve import (
+    GitHubIssuePublisher,
+    build_self_improve_tools,
+    improvement_rules_block,
+)
 from .turns import (
     ADD_RULE,
     ADD_TO_ANSWER,
@@ -312,6 +317,8 @@ class Runtime:
     before_restart: str | None = None
     # 외부 서비스 연결 (이름 -> 연결). 서버에 설정하지 않은 것도 상태를 보여 주려고 넣는다.
     connectors: dict[str, Connector] = field(default_factory=dict)
+    # 자기개선 Track B: 코드 개선 요청을 GitHub 이슈로 올리는 곳. 토큰이 없으면 configured 가 거짓이다.
+    self_improve: GitHubIssuePublisher | None = None
     # 경량 스케줄러 루프 (lifespan 에서 start/stop). 테스트는 run_once(now) 를 직접 부른다.
     scheduler: SchedulerService | None = None
     # 대화에서 맡겨 뒤에서 하는 일
@@ -436,6 +443,10 @@ def build_runtime(settings: Settings) -> Runtime:
     from .tools.places import build_places_tools
 
     runtime.tools.extend(build_places_tools(redact=vault.redact))
+    runtime.self_improve = GitHubIssuePublisher(settings)
+    runtime.tools.extend(
+        build_self_improve_tools(store, publisher=runtime.self_improve, redact=vault.redact)
+    )
     runtime.browser_sessions = BrowserSessions(
         browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
     )
@@ -1024,6 +1035,10 @@ async def _run_chat(
         # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
         said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
         memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
+        # 사용자가 요청한 개선 규칙(Track A)은 매 턴 시작에 시스템 컨텍스트로 들어간다(상한 있음).
+        rules = rt.vault.redact(
+            improvement_rules_block(await rt.store.list_improvement_rules(enabled=True))
+        )
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
@@ -1049,7 +1064,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            context="\n\n".join(filter(None, [now, memories, history.summary])),
+            context="\n\n".join(filter(None, [now, rules, memories, history.summary])),
             read_untrusted=origin.read_untrusted,
             asked=asked,
             pictures=pictures,

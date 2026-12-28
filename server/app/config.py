@@ -202,6 +202,13 @@ class Settings(BaseSettings):
     tidy_enabled: bool = True
     tidy_delay_seconds: float = Field(default=20.0, ge=0)
 
+    # --- 자기개선 루프 (Track B: 코드 개선 요청 -> GitHub 이슈) ---
+    # 저장소에 이슈를 만들 권한(Issues: write)이 있는 토큰. 비우면 이슈를 만들지 않고 DB 큐에만 쌓는다.
+    # 다른 일에 쓰는 흔한 이름(GITHUB_TOKEN 등)은 읽지 않고 OPEN_PICKLE_GITHUB_TOKEN 만 읽는다.
+    github_token: SecretStr | None = None
+    # 이슈를 만들 저장소(owner/name). 기본값은 이 프로젝트 저장소.
+    github_repo: str = "yun-lim/open-pickle"
+
     # --- CORS ---
     # 브라우저에서 이 API 를 부를 수 있는 웹 주소를 쉼표로 구분해 적는다. Android 앱에는 필요 없다.
     # 비어 있으면 dev 는 모두 허용하고, prod 는 모두 막는다. prod 에서는 * 를 쓸 수 없다.
@@ -264,6 +271,19 @@ class Settings(BaseSettings):
         if bool(self.browser_server_url) != bool(self.browser_proxy_url):
             raise ValueError("BROWSER_SERVER_URL 과 BROWSER_PROXY_URL 은 함께 정해야 합니다")
         return self
+
+    @field_validator("github_repo")
+    @classmethod
+    def _valid_github_repo(cls, value: str) -> str:
+        value = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+            raise ValueError("OPEN_PICKLE_GITHUB_REPO 는 owner/name 형식이어야 합니다")
+        return value
+
+    @property
+    def github_token_value(self) -> str:
+        """GitHub 토큰 값. 비어 있으면 빈 문자열. 이 값을 로그·이벤트·응답에 적지 않는다."""
+        return self.github_token.get_secret_value() if self.github_token else ""
 
     @property
     def _image_settings(self) -> tuple[str, ...]:

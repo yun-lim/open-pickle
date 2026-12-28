@@ -116,6 +116,31 @@ class ScheduleNotFound(KeyError):
     pass
 
 
+class ImprovementRuleNotFound(KeyError):
+    pass
+
+
+class ImprovementRequestNotFound(KeyError):
+    pass
+
+
+# update_improvement_rule 이 바꿀 수 있는 필드
+IMPROVEMENT_RULE_FIELDS = {"scope", "title", "instruction", "source_request", "enabled"}
+
+# update_improvement_request 가 바꿀 수 있는 필드
+IMPROVEMENT_REQUEST_FIELDS = {
+    "title",
+    "kind",
+    "user_request",
+    "repro_context",
+    "expected_behavior",
+    "status",
+    "github_issue_number",
+    "github_issue_url",
+    "github_pr_url",
+}
+
+
 # update_schedule 이 바꿀 수 있는 필드
 SCHEDULE_FIELDS = {
     "title",
@@ -519,6 +544,52 @@ class Store(Protocol):
         """
         ...
 
+    # --- 자기개선 루프 ---
+
+    async def add_improvement_rule(
+        self,
+        *,
+        title: str,
+        instruction: str,
+        source_request: str | None = None,
+        scope: str = "user",
+        enabled: bool = True,
+    ) -> s.ImprovementRule:
+        """Track A: 다음 턴부터 시스템 컨텍스트에 주입할 규칙을 저장한다."""
+        ...
+
+    async def get_improvement_rule(self, rule_id: str) -> s.ImprovementRule: ...
+
+    async def list_improvement_rules(self, *, enabled: bool | None = None) -> list[s.ImprovementRule]:
+        """최신 규칙부터. enabled 가 None 이면 켜진 것과 꺼진 것을 모두 돌려준다."""
+        ...
+
+    async def update_improvement_rule(self, rule_id: str, **fields: Any) -> s.ImprovementRule: ...
+
+    async def delete_improvement_rule(self, rule_id: str) -> None: ...
+
+    async def create_improvement_request(
+        self,
+        *,
+        title: str,
+        kind: s.ImprovementKind,
+        user_request: str,
+        repro_context: str | None = None,
+        expected_behavior: str | None = None,
+    ) -> s.ImprovementRequest:
+        """Track B: 민감정보를 가린 코드 개선 요청을 queued 상태로 접수한다."""
+        ...
+
+    async def get_improvement_request(self, request_id: str) -> s.ImprovementRequest: ...
+
+    async def list_improvement_requests(self, *, limit: int = 20) -> list[s.ImprovementRequest]:
+        """최신 요청부터 limit 개."""
+        ...
+
+    async def update_improvement_request(
+        self, request_id: str, **fields: Any
+    ) -> s.ImprovementRequest: ...
+
 
 class InMemoryStore:
     def __init__(self) -> None:
@@ -536,6 +607,8 @@ class InMemoryStore:
         self._outbox_seq = 0
         self.audit_log: list[dict[str, Any]] = []
         self.schedules: dict[str, s.Schedule] = {}
+        self.improvement_rules: dict[str, s.ImprovementRule] = {}
+        self.improvement_requests: dict[str, s.ImprovementRequest] = {}
         self.vault: dict[str, VaultRecord] = {}
         self.connections: dict[str, ConnectionRecord] = {}
         self.memories: dict[str, s.Memory] = {}
@@ -1425,6 +1498,123 @@ class InMemoryStore:
         updated = schedule.model_copy(update=fields)
         self.schedules[schedule_id] = updated
         self._audit("system", f"schedule.{status}", schedule_id, {})
+        return updated
+
+    # --- 자기개선 루프 ---
+
+    async def add_improvement_rule(
+        self,
+        *,
+        title: str,
+        instruction: str,
+        source_request: str | None = None,
+        scope: str = "user",
+        enabled: bool = True,
+    ) -> s.ImprovementRule:
+        now = utcnow()
+        rule = s.ImprovementRule(
+            id=new_id("imp_rule"),
+            scope=scope,
+            title=title,
+            instruction=instruction,
+            source_request=source_request,
+            enabled=enabled,
+            created_at=now,
+            updated_at=now,
+        )
+        self.improvement_rules[rule.id] = rule
+        self._audit("system", "improvement_rule.created", rule.id, {"enabled": rule.enabled})
+        return rule
+
+    async def get_improvement_rule(self, rule_id: str) -> s.ImprovementRule:
+        rule = self.improvement_rules.get(rule_id)
+        if rule is None:
+            raise ImprovementRuleNotFound(rule_id)
+        return rule
+
+    async def list_improvement_rules(self, *, enabled: bool | None = None) -> list[s.ImprovementRule]:
+        rules = [
+            rule
+            for rule in self.improvement_rules.values()
+            if enabled is None or rule.enabled == enabled
+        ]
+        rules.sort(key=lambda item: (item.created_at, item.id), reverse=True)
+        return rules
+
+    async def update_improvement_rule(self, rule_id: str, **fields: Any) -> s.ImprovementRule:
+        unknown = fields.keys() - IMPROVEMENT_RULE_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement rule fields: {sorted(unknown)}")
+        rule = self.improvement_rules.get(rule_id)
+        if rule is None:
+            raise ImprovementRuleNotFound(rule_id)
+        if not fields:
+            return rule
+        updated = rule.model_copy(update={**fields, "updated_at": utcnow()})
+        self.improvement_rules[rule_id] = updated
+        self._audit("system", "improvement_rule.updated", rule_id, {"enabled": updated.enabled})
+        return updated
+
+    async def delete_improvement_rule(self, rule_id: str) -> None:
+        if self.improvement_rules.pop(rule_id, None) is None:
+            raise ImprovementRuleNotFound(rule_id)
+        self._audit("system", "improvement_rule.deleted", rule_id, {})
+
+    async def create_improvement_request(
+        self,
+        *,
+        title: str,
+        kind: s.ImprovementKind,
+        user_request: str,
+        repro_context: str | None = None,
+        expected_behavior: str | None = None,
+    ) -> s.ImprovementRequest:
+        now = utcnow()
+        record = s.ImprovementRequest(
+            id=new_id("imp"),
+            title=title,
+            kind=kind,
+            user_request=user_request,
+            repro_context=repro_context,
+            expected_behavior=expected_behavior,
+            status="queued",
+            created_at=now,
+            updated_at=now,
+        )
+        self.improvement_requests[record.id] = record
+        self._audit("system", "improvement_request.created", record.id, {"kind": record.kind})
+        return record
+
+    async def get_improvement_request(self, request_id: str) -> s.ImprovementRequest:
+        record = self.improvement_requests.get(request_id)
+        if record is None:
+            raise ImprovementRequestNotFound(request_id)
+        return record
+
+    async def list_improvement_requests(self, *, limit: int = 20) -> list[s.ImprovementRequest]:
+        records = sorted(
+            self.improvement_requests.values(),
+            key=lambda item: (item.created_at, item.id),
+            reverse=True,
+        )
+        return records[:limit]
+
+    async def update_improvement_request(
+        self, request_id: str, **fields: Any
+    ) -> s.ImprovementRequest:
+        unknown = fields.keys() - IMPROVEMENT_REQUEST_FIELDS
+        if unknown:
+            raise ValueError(f"unknown improvement request fields: {sorted(unknown)}")
+        record = self.improvement_requests.get(request_id)
+        if record is None:
+            raise ImprovementRequestNotFound(request_id)
+        if not fields:
+            return record
+        updated = record.model_copy(update={**fields, "updated_at": utcnow()})
+        self.improvement_requests[request_id] = updated
+        self._audit(
+            "system", "improvement_request.updated", request_id, {"status": updated.status}
+        )
         return updated
 
 
