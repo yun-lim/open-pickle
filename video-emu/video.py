@@ -61,6 +61,8 @@ class Videos(smoke.Device):
     def wait(self, label):
         for _ in range(20):
             if (b := self.bounds(label)): return b
+            # 에뮬레이터가 느려 런처가 멈췄다는 창이나 처음 여는 앱의 안내가 화면을 가린다.
+            if (b := self.bounds("Close app") if self.bounds("isn't responding") else self.bounds("Got it")): self.shell("input", "tap", str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2))
             time.sleep(0.5)
         self.check(False, "waited for " + label, labels=[n.get("content-desc") or n.get("text") for n in self.nodes() if n.get("content-desc") or n.get("text")]); return (0, 0, 1, 1)
 
@@ -106,7 +108,7 @@ class Videos(smoke.Device):
         self.shot("02-photo-does-not-wait"); self.check(fx.gets == ["v1", "p1"], "a photo does not wait for a video", gets=list(fx.gets))
         before, line = self.card("빵집 소개.mp4"), self.wait("빵집 소개 영상을 만들었습니다.")
         gate(True); time.sleep(4); after, line2 = self.card("빵집 소개.mp4"), self.wait("빵집 소개 영상을 만들었습니다."); self.shot("03-first-scene")
-        self.check((before, line) == (after, line2), "nothing moves when the first scene arrives", card=after, dp=[round((after[2] - after[0]) / dp), round((after[3] - after[1]) / dp)])
+        self.check((before, line) == (after, line2) and after[3] - after[1] > 200 * dp, "nothing moves when the first scene arrives", card=after, dp=[round((after[2] - after[0]) / dp), round((after[3] - after[1]) / dp)])
         self.check(self.seen("영상 · "), "the label says it is a video")
 
         # 누르면 폰의 영상 앱으로 열고 다시 받지 않는다.
@@ -124,9 +126,9 @@ class Videos(smoke.Device):
 
         do(fx.answer("m3", "세로 영상입니다.", fx.file("v2", "세로 영상.mp4", tall))); time.sleep(4); self.shot("07-tall")
         do(fx.answer("m4", "읽지 못하는 영상입니다.", fx.file("v3", "깨진 영상.mp4", b"\0\0\0\x18ftypisom" + bytes(4000)))); time.sleep(4); self.shot("08-unreadable")
-        b = self.card("깨진 영상.mp4"); self.check((b[3] - b[1]) / dp < 90, "an unreadable video is a plain file card", height=round((b[3] - b[1]) / dp))
+        b = self.card("깨진 영상.mp4"); self.check(40 < (b[3] - b[1]) / dp < 90, "an unreadable video is a plain file card", height=round((b[3] - b[1]) / dp))
         fx.down = True; do(fx.answer("m5", "받지 못한 영상입니다.", fx.file("v4", "받지 못한 영상.mp4", wide))); time.sleep(4)
-        b = self.card("받지 못한 영상.mp4"); self.check((b[3] - b[1]) / dp < 90, "a video that did not arrive is a plain file card", height=round((b[3] - b[1]) / dp))
+        b = self.card("받지 못한 영상.mp4"); self.check(40 < (b[3] - b[1]) / dp < 90, "a video that did not arrive is a plain file card", height=round((b[3] - b[1]) / dp))
         self.press("받지 못한 영상.mp4 다른 앱으로 보내기"); self.shot("09-not-fetched"); self.check(self.seen("파일을 받지 못했습니다"), "it says why"); fx.down = False
 
         # 위로 올리면 그때 받는다.
