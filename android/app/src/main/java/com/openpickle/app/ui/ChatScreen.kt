@@ -180,6 +180,8 @@ internal fun ChatScreen(
     var canRetryNow by remember { mutableStateOf(false) }
     var approvalsSynced by remember { mutableStateOf(false) }
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
+    // 앱을 열고 처음 읽은 목록에 있던 승인. 그 뒤에 뜬 카드는 잠깐 터치를 받지 않는다.
+    var waitingAtOpen by remember { mutableStateOf<Set<String>?>(null) }
     var approvalEvents by remember { mutableStateOf(0) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
     // 됐는지 모르게 끝난 일 (UnsureActions.kt).
@@ -717,6 +719,7 @@ internal fun ChatScreen(
                 pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
                     .filter { it.status == "pending" }
                     .associateBy { it.id }
+                if (waitingAtOpen == null) waitingAtOpen = pendingApprovals.keys
                 approvalsSynced = true
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
@@ -1232,6 +1235,7 @@ internal fun ChatScreen(
                         approval = approval,
                         availability = approvalAvailability(approval, approvalsSynced, approval.id in decidingIds, now),
                         now = now,
+                        isNew = approval.id !in waitingAtOpen.orEmpty(),
                         onApprove = { decide(approval, "approve") },
                         onReject = { decide(approval, "reject") },
                     )
