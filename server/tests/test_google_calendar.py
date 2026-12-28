@@ -813,6 +813,39 @@ def test_adding_a_guest_keeps_the_others(connected, google, with_guest):
     assert "이미 초대한" in refused(connected, "calendar_update_event", **change)
 
 
+def test_an_old_note_is_not_shown_to_a_new_guest_without_asking(connected, google):
+    """'지수에게는 아직 말 안 함' 이 적힌 일정에 지수를 초대하면 그 메모가 지수에게 보인다."""
+    times = ("2027-01-18T15:00:00+09:00", "2027-01-18T16:00:00+09:00")
+    event_id = google.add("회의", *times, description="지수에게는 아직 말 안 함")
+    change = {"event_id": event_id, "title": "회의", "attendees": [JISU]}
+    google.friends = {"jisu@example.com"}
+    reason = refused(connected, "calendar_update_event", **change)
+    assert "상대에게도 보입니다" in reason and "말 안 함" not in reason
+    shown = card(connected, "calendar_update_event", **change, share_description=True).summary
+    assert shown.splitlines() == [
+        "일정 수정 · 회의",
+        "참석자에게 보이는 설명: 지수에게는 아직 말 안 함",
+        "참석자 1명에게 메일이 나감: 지수 <jisu@example.com>",
+    ]
+    cleared = card(connected, "calendar_update_event", **change, description="").summary
+    assert "참석자에게 보이는 설명: 없음" in cleared
+    run(connected, "calendar_update_event", **change, description="")
+    assert google.events[ACCOUNT][event_id]["description"] == ""
+
+
+def test_a_note_for_guests_is_shown_on_the_card(connected, google, with_guest):
+    line = "참석자에게 보이는 설명: 자료를 가져와 주세요"
+    note = {"description": "자료를 가져와 주세요"}
+    assert line in card(connected, "calendar_update_event", **with_guest, **note).summary
+    assert line in card(connected, "calendar_create_event", **MEETING, attendees=[JISU], **note).summary
+    long = card(connected, "calendar_update_event", **with_guest, description="가" * 900).summary
+    assert "가… (모두 900자)" in long
+    # 시간만 옮기거나 아무도 남지 않으면 새로 보이는 것이 없다.
+    google.events[ACCOUNT][with_guest["event_id"]]["description"] = "메모"
+    for change in ({"start": "2027-01-19T15:00"}, {"remove_attendees": [JISU], **note}):
+        assert "보이는 설명" not in card(connected, "calendar_update_event", **with_guest, **change).summary
+
+
 def test_one_guest_is_removed_and_the_others_stay(connected, google, with_guest):
     """'지수는 빼 줘'"""
     run(connected, "calendar_update_event", **with_guest, attendees=["minsu@example.com"])
