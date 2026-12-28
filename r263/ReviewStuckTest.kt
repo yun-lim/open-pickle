@@ -2,6 +2,8 @@ package com.openpickle.app.ui
 
 import android.content.ComponentName
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
@@ -13,6 +15,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
@@ -43,6 +50,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 internal class Probe {
     @Volatile var shown = "아직"
@@ -118,7 +126,7 @@ class ReviewStuckNowTest {
     private val compose = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val chain: RuleChain = RuleChain.outerRule(blank()).around(compose)
     @Test fun probe() = openOnce("지금 규칙", compose)
-    @Test fun many() = openMany("지금 규칙", compose)
+    
 }
 
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -138,6 +146,7 @@ class ReviewStuckFixedTest {
 @ConscryptMode(ConscryptMode.Mode.OFF)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ReviewStuckAppTest {
     @get:Rule val rule = blank()
 
@@ -153,4 +162,24 @@ class ReviewStuckAppTest {
         }
         println("#### 앱과 같은 방식 화면 '${probe.shown}', 값을 쓴 스레드 '${probe.writer}', 메인 '${Looper.getMainLooper().thread.name}'")
     }
+
+    /** 앱과 같은 방식으로 규칙 시트를 여러 번 연다. */
+    @Test
+    fun many() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        var round by mutableIntStateOf(0)
+        activity.get().setContent { OpenPickleTheme { key(round) { if (round > 0) RuleSheet(remember { client(round * 3L % 90, "규칙 $round 번") }, {}, {}) } } }
+        fun has(text: String) = ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window!!.decorView.root() }
+            .any { root -> root.semanticsOwner.getAllSemanticsNodes(true).any { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } } }
+        val stuck = (1..150).filter { n ->
+            round = n
+            val until = System.nanoTime() + 3_000_000_000
+            while (!has("규칙 $n 번") && System.nanoTime() < until) { shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS); Thread.sleep(1) }
+            !has("규칙 $n 번")
+        }
+        println("#### 앱과 같은 방식 규칙 시트를 150번 열어 멈춘 것 ${stuck.size}번 $stuck")
+    }
+
+    private fun View.root(): RootForTest? = this as? ViewRootForTest
+        ?: (this as? ViewGroup)?.run { (0 until childCount).firstNotNullOfOrNull { getChildAt(it).root() } }
 }

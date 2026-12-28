@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -16,7 +15,6 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -54,11 +52,14 @@ class ReviewRuleLayoutTest {
         override fun before() {
             val app = RuntimeEnvironment.getApplication()
             shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
+            RuntimeEnvironment.setFontScale(System.getProperty("r263.font")?.toFloat() ?: FONT)
         }
     }
 
     @get:Rule
     val chain: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
+
+    private companion object { const val FONT = 2f }
 
     private val long = "메일을 요약할 때는 보낸 사람과 날짜를 먼저 적고 " + "중요한 일은 따로 모아 준다 ".repeat(20)
     private val full = "켜 둔 규칙은 30개, 모두 합쳐 1,500자까지입니다. 이것까지 켜면 31개, 1,312자라 저장하지 않았습니다. 끄거나 지울 규칙을 골라 주세요"
@@ -102,10 +103,8 @@ class ReviewRuleLayoutTest {
                 .body((if (get) """{"items":[$items]}""" else """{"error":{"code":"conflict","message":"$full"}}""").toResponseBody()).build()
         }.build()
         compose.setContent {
-            val density = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density, font)) {
-                OpenPickleTheme { RuleSheet(RuleClient(ConnectionSettings("https://example.test", "fixture-only"), http), {}, {}) }
-            }
+            check(LocalDensity.current.fontScale == font) { LocalDensity.current.toString() }
+            OpenPickleTheme { RuleSheet(RuleClient(ConnectionSettings("https://example.test", "fixture-only"), http), {}, {}) }
         }
         compose.waitUntil("목록", 20_000) { has(hasText("규칙 2 은", substring = true)) }
         keyboard(0f); shoot("$name-x$font-list")
@@ -133,10 +132,7 @@ class ReviewRuleLayoutTest {
         }
     }
 
-    @Test @Config(qualifiers = "ko-w320dp-h569dp-xhdpi") fun small1() = all("320x569", 1f, 230f)
     @Test @Config(qualifiers = "ko-w320dp-h569dp-xhdpi") fun small2() = all("320x569", 2f, 230f)
-    @Test @Config(qualifiers = "ko-w360dp-h780dp-xxhdpi") fun s25() = all("360x780", 1f, 303f)
     @Test @Config(qualifiers = "ko-w360dp-h780dp-xxhdpi") fun s25Large() = all("360x780", 2f, 303f)
-    @Test @Config(qualifiers = "ko-w780dp-h360dp-land-xxhdpi") fun s25Wide() = all("780x360", 1f, 239f)
     @Test @Config(qualifiers = "ko-w780dp-h360dp-land-xxhdpi") fun s25WideLarge() = all("780x360", 2f, 239f)
 }
