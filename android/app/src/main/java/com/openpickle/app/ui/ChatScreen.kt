@@ -366,7 +366,11 @@ internal fun ChatScreen(
         if (!readMark.caughtUp) return@LaunchedEffect
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            val index = snapshotFlow { rowIndex(found.rowKey) }.first { it >= 0 }
+            // 방금 맞춘 글이 그려진 뒤에 옮긴다. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다.
+            val index = snapshotFlow {
+                val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
+                if (drawn == bubbles) rowIndex(found.rowKey) else -1
+            }.first { it >= 0 }
             followLatest = found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
             listState.requestScrollToItem(index)
