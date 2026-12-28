@@ -92,12 +92,15 @@ class ModelListResponse(APIModel):
 MAX_MESSAGE_FILES = 5
 
 
+FileKind = Literal["image", "pdf", "text", "video"]
+
+
 class FileInfo(APIModel):
     id: str
     name: str
     mime: str
     size: int
-    kind: Literal["image", "pdf", "text", "video"]
+    kind: FileKind
     created_at: datetime
     width: int | None = Field(default=None, description="사진을 바로 세웠을 때의 픽셀 크기")
     height: int | None = None
@@ -164,6 +167,46 @@ class ChatMessage(APIModel):
 
 class ChatMessageList(APIModel):
     items: list[ChatMessage]
+    next_cursor: str | None = Field(default=None, description="이보다 앞의 글을 이어 읽을 자리")
+    newer_cursor: str | None = Field(
+        default=None, description="from_message_id 나 since 로 읽었을 때, 그 뒤의 글을 이어 읽을 자리"
+    )
+
+
+class MessageSearchRequest(APIModel):
+    text: str = Field(max_length=100)
+    limit: int = Field(default=30, ge=1, le=100)
+    cursor: str | None = Field(default=None, description="이전 응답의 next_cursor")
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("text 는 공백만 있을 수 없습니다")
+        return value
+
+
+class FoundMessage(APIModel):
+    id: str
+    role: Literal["user", "assistant"]
+    text: str = Field(description="실행 기록을 뺀 글")
+    created_at: datetime
+    found: list[str] = Field(description="찾는 말과 맞은 부분. text 에 있는 그대로다")
+
+
+class FoundMessageList(APIModel):
+    items: list[FoundMessage]
+    next_cursor: str | None = None
+
+
+class SharedFile(APIModel):
+    message_id: str
+    sent_at: datetime
+    file: FileInfo
+
+
+class SharedFileList(APIModel):
+    items: list[SharedFile]
     next_cursor: str | None = None
 
 
@@ -207,6 +250,10 @@ class Task(APIModel):
     result: str | None = None
     error: str | None = None
     approval_id: str | None = None
+    steps: list[str] = Field(
+        default_factory=list,
+        description="지금까지 한 일과 지금 하는 일(마지막). 하고 있는 태스크를 조회할 때만 있다",
+    )
     created_at: datetime
     updated_at: datetime
 
