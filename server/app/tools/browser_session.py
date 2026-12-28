@@ -306,6 +306,8 @@ class Session:
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
     checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
+    # 방금 확인한 요청이 넣을 볼트 로그인을 저장한 곳. 지금 화면의 호스트와 다를 때만 있다.
+    saved_elsewhere: str | None = None
     stopped_by: str | None = None
     dialogs: list[str] = field(default_factory=list)
     timer: asyncio.TimerHandle | None = None
@@ -315,8 +317,17 @@ class Session:
     on_dialog: Callable[[Any], None] | None = None
     # 넘겨받은 사용자가 입력한 글. 여기에만 두고, 페이지에 다시 보이면 가린다.
     typed: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
-    # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
-    declined: tuple[str | None, str] | None = None
+    # 사용자가 넘겨받거나 로그인을 저장하지 않은 태스크와 그때 모델에 알린 말
+    declined: tuple[str | None, ToolError] | None = None
+
+    def decline(self, error: ToolError) -> ToolError:
+        """이 태스크에서는 사용자에게 다시 넘기지 않는다."""
+        self.declined = (browser_task_id.get(), error)
+        return error
+
+    def refuse_again(self) -> None:
+        if self.declined is not None and self.declined[0] == browser_task_id.get():
+            raise self.declined[1]
 
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
@@ -567,8 +578,7 @@ class BrowserSessions:
         """
         key, session = self._current()
         async with self._hold(session):
-            session.handed_over = session.lent = True
-            session.checked.clear()
+            session.handed_over = True
         if session.timer is not None:
             session.timer.cancel()
         try:
@@ -1042,9 +1052,13 @@ class BrowserSessions:
             plan.append((step, element))
         return plan
 
+    def plan(self, session: Session, arguments: dict[str, Any]) -> list[tuple[Step, Element]]:
+        return self._plan(session, self._parse(arguments))
+
     async def check(self, arguments: dict[str, Any]) -> None:
         """승인을 묻기 전에 실행할 수 있는 요청인지 확인한다."""
         _, session = self._current()
+        session.saved_elsewhere = None
         for step, element in self._plan(session, self._parse(arguments)):
             if step.action != "fill_vault":
                 continue
@@ -1055,6 +1069,8 @@ class BrowserSessions:
             url = element.frame.url
             if not url.startswith("https://") or not is_domain_allowed(_host(url), item.domains):
                 raise ToolError(f"볼트 항목 '{item.label}' 은(는) 이 사이트에 입력할 수 없습니다")
+            if item.login_host not in (None, _host(url)):
+                session.saved_elsewhere = item.login_host
 
     def assess(self, arguments: dict[str, Any]) -> RiskLevel:
         session = self._current()[1]
@@ -1093,7 +1109,10 @@ class BrowserSessions:
             parts.append(f"'{last.name}' 누르기{address}")
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
-        return f"{act.site}: {', '.join(parts)}"
+        card = f"{act.site}: {', '.join(parts)}"
+        if session.saved_elsewhere and any(step.action == "fill_vault" for step in act.steps):
+            card += f"\n저장한 곳({session.saved_elsewhere})과 다른 주소입니다"
+        return card
 
     async def act(self, arguments: dict[str, Any]) -> str:
         """단계를 차례로 실행한다.
