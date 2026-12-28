@@ -546,7 +546,11 @@ def test_another_fact_about_the_same_person_does_not_erase_the_first(
 ):
     old, new = "딸 서연이는 3월에 초등학교에 간다", "딸 서연이는 1월부터 태권도를 한다"
     client, sent = deepseek(
-        [facts({"quote": "태권도로 하자", "fact": new, "number": 1}), text_reply(verdict)]
+        [
+            facts({"quote": "태권도로 하자", "fact": new, "number": 1}),
+            text_reply(verdict),
+            text_reply("틀림"),
+        ]
     )
     client.post("/api/v1/memories", json={"content": old})
     say(client, ("태권도로 하자. 1월부터 보내려고", "네"))
@@ -570,6 +574,7 @@ def test_a_changed_fact_replaces_the_old_one(deepseek):  # noqa: F811
         [
             facts({"quote": "일산으로 이사했어", "fact": new, "number": 1}),
             text_reply("바뀜\n틀림: 사용자는 파주에 산다"),
+            text_reply("틀림"),
         ]
     )
     client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"})
@@ -600,6 +605,36 @@ def test_a_change_does_not_erase_the_other_fact_in_the_same_memory(deepseek):  #
     assert [new["content"], kept["content"]] == [MOVED, ALLERGY] and len(sent) == 3
     assert [x["content"] for x in new["previous"]] == ["사용자의 엄마는 대구에 산다"]
     assert kept["previous"] == []
+
+
+def test_a_childs_allergy_does_not_replace_the_users(deepseek):  # noqa: F811
+    old, new = "사용자는 땅콩 알레르기가 있다", "사용자의 딸은 땅콩 알레르기가 있다"
+    picked = {"quote": "딸도 땅콩 알레르기가 있대", "fact": new, "number": 1}
+    client, _ = deepseek([facts(picked), text_reply("그대로")])
+    client.post("/api/v1/memories", json={"content": old})
+    say(client, ("우리 딸도 땅콩 알레르기가 있대. 간식 뭐 줘?", "과일이요"))
+    tidy(client)
+    assert sorted(memories(client)) == [old, new]
+
+
+def test_what_the_user_asked_to_forget_is_not_kept_as_an_old_fact(deepseek):  # noqa: F811
+    """고친 말과 잊어 달라는 말이 이어지면, 앞서 틀리게 된 것까지 남기지 않는다."""
+    client, _ = deepseek(
+        [
+            facts(
+                {"quote": "대전으로 이사하셨어", "fact": MOVED, "number": 1},
+                {"quote": "올해 일흔이셔", "fact": "사용자의 엄마는 일흔 살이다", "number": 1},
+            ),
+            text_reply(f"바뀜\n틀림: 사용자의 엄마는 대구에 산다\n맞음: {ALLERGY}"),
+            text_reply("틀림"),
+            text_reply("그대로"),
+            text_reply(f"바뀜\n틀림: {MOVED}"),
+            text_reply("잊음"),
+        ]
+    )
+    items = moved(client, ("엄마 사는 데는 잊어 줬으면 해. 올해 일흔이셔", "네"))
+    assert [m["content"] for m in items] == ["사용자의 엄마는 일흔 살이다", ALLERGY]
+    assert [m["previous"] for m in items] == [[], []]
 
 
 @pytest.mark.parametrize("again", [f"바뀜\n틀림: 사용자의 엄마는 대구에 산다\n맞음: {ALLERGY}", None])
@@ -674,6 +709,7 @@ def test_two_changes_to_one_memory_each_change_their_own_part(deepseek):  # noqa
             text_reply("바뀜\n틀림: 사용자는 파주에 산다\n맞음: 사용자는 상암으로 출근한다"),
             text_reply("틀림"),
             text_reply("바뀜\n틀림: 사용자는 상암으로 출근한다"),
+            text_reply("틀림"),
             text_reply("그대로"),
         ]
     )
@@ -740,7 +776,9 @@ def test_a_correction_the_user_made_at_once_is_not_undone(deepseek):  # noqa: F8
 @pytest.mark.parametrize("corrected", ["사용자는 대전에 산다", None])
 def test_a_memory_changed_while_the_model_thinks_is_left_alone(deepseek, corrected):  # noqa: F811
     fact = {"quote": "부산으로 이사했어", "fact": "사용자는 부산에 산다", "number": 1}
-    client, sent = deepseek([facts(fact), text_reply("바뀜\n틀림: 사용자는 파주에 산다")])
+    client, sent = deepseek(
+        [facts(fact), text_reply("바뀜\n틀림: 사용자는 파주에 산다"), text_reply("틀림")]
+    )
     runtime = client.app.state.runtime
     old = client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"}).json()
     say(client, ("나 이번에 부산으로 이사했어", "축하합니다"))
@@ -757,7 +795,7 @@ def test_a_memory_changed_while_the_model_thinks_is_left_alone(deepseek, correct
 
     runtime.router.stream = change_while_answering
     tidy(client)
-    assert len(sent) == 2 and memories(client) == ([corrected] if corrected else [])
+    assert len(sent) == 3 and memories(client) == ([corrected] if corrected else [])
 
 
 @pytest.mark.parametrize("order", [1, -1])
@@ -770,7 +808,9 @@ def test_the_later_of_two_changes_to_one_memory_wins(deepseek, order):  # noqa: 
         [
             facts(*picked[::order]),
             text_reply("바뀜\n틀림: 사용자는 파주에 산다"),
+            text_reply("틀림"),
             text_reply("바뀜\n틀림: 사용자는 부산에 산다"),
+            text_reply("틀림"),
         ]
     )
     client.post("/api/v1/memories", json={"content": "사용자는 파주에 산다"})
@@ -809,6 +849,7 @@ def test_a_backlog_still_lets_later_words_change_earlier_ones(deepseek, monkeypa
             facts({"quote": "파주에 살아", "fact": "사용자는 파주에 산다"}),
             facts({"quote": "일산으로 이사했어", "fact": "사용자는 일산에 산다", "number": 1}),
             text_reply("바뀜\n틀림: 사용자는 파주에 산다"),
+            text_reply("틀림"),
         ]
     )
     say(client, ("나 파주에 살아", "네"), ("지난주에 일산으로 이사했어", "네"))

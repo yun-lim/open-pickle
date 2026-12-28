@@ -5,6 +5,7 @@ import asyncio
 import json
 import random
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import asyncpg
 import httpx
@@ -29,7 +30,7 @@ from app.tools.memory import (
     asking_message_id,
     memory_block,
 )
-from app.tools.registry import Tool
+from app.tools.registry import Tool, ToolError
 
 from .conftest import build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -118,7 +119,7 @@ def test_a_fact_told_in_one_conversation_reaches_the_next_one(deepseek):  # noqa
 
 
 def test_the_model_can_correct_a_memory_but_not_duplicate_it(deepseek):  # noqa: F811
-    client, _ = deepseek([text_reply("바뀜\n틀림: 사용자는 서울에 산다")])
+    client, _ = deepseek([text_reply("바뀜\n틀림: 사용자는 서울에 산다"), text_reply("틀림")])
     memory = remember(client, "사용자는 서울에 산다")
 
     async def save(arguments):
@@ -173,27 +174,133 @@ def test_a_memory_that_cannot_be_compared_is_left_alone(deepseek, reply):  # noq
     assert sorted(contents(client)) == sorted([TWO_FACTS, new["content"]])
 
 
-@pytest.mark.parametrize("reply", [LINES, "그대로", f"바뀜\n틀림: {HOME}"])
-def test_what_the_user_asks_to_forget_is_not_kept_anywhere(deepseek, reply):  # noqa: F811
-    client, _ = deepseek([text_reply(reply)])
+@pytest.mark.parametrize("reply", [text_reply("그대로"), httpx.ConnectError("끊김")])
+@pytest.mark.parametrize(
+    ("said", "old", "new"),
+    [
+        ("나 견과류 알레르기도 있으니까 견과류 든 건 빼 줘", FACT, "사용자는 견과류 알레르기가 있다"),
+        (
+            "장보기 목록에서 우유는 지워 줘. 그리고 엄마가 대전으로 이사하셨어",
+            TWO_FACTS,
+            "사용자의 엄마는 대전에 산다",
+        ),
+        ("우리 딸도 땅콩 알레르기가 있대", FACT, "사용자의 딸은 땅콩 알레르기가 있다"),
+    ],
+)
+def test_other_words_do_not_overwrite_a_memory(deepseek, said, old, new, reply):  # noqa: F811
+    """"빼 줘", "지워 줘"라고 했거나 낱말이 모두 같아도, 틀리게 됐다는 답이 없으면 옛 기억을 남긴다."""
+    client, _ = deepseek([reply])
+    memory = remember(client, old)
+    call(client, "memory_save", said, {"content": new, "memory_id": memory["id"]})
+    assert sorted(contents(client)) == sorted([old, new])
+
+
+def test_the_same_fact_about_someone_else_does_not_stand_in_for_the_users(deepseek):  # noqa: F811
+    old, new = f"사용자는 파주에 살고 {FACT[5:]}", "사용자는 일산에 살고 딸은 땅콩 알레르기가 있다"
+    client, _ = deepseek([text_reply(f"바뀜\n틀림: 사용자는 파주에 산다\n맞음: {FACT}"), text_reply("틀림")])
+    memory = remember(client, old)
+    said = "우리 일산으로 이사했어. 딸도 땅콩 알레르기가 있대"
+    call(client, "memory_save", said, {"content": new, "memory_id": memory["id"]})
+    assert contents(client) == [new, FACT]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["", "already in another memory"])
+@pytest.mark.parametrize(
+    "said",
+    ["잊어 줄래?", "지워 줄 수 있어?", "잊어 줬으면 해", "삭제 부탁해", "기억 안 해도 돼", "지우자"],
+)
+def test_a_memory_that_only_got_shorter_keeps_no_old_fact(deepseek, said, known):  # noqa: F811
+    """모델이 지우는 툴 대신 남길 글만 적어 고쳐도, 어떻게 말했든 뺀 사실은 어디에도 남지 않는다."""
+    client, _ = deepseek([text_reply(LINES), text_reply("틀림")])
     memory = remember(client, TWO_FACTS)
-    new = {"content": ALLERGY, "memory_id": memory["id"]}
-    call(client, "memory_save", "엄마 사는 데는 잊어 줘", new)
-    assert contents(client) == [ALLERGY] and "대구" not in client.get(URL).text
+    if known:
+        remember(client, ALLERGY)
+    said = f"엄마 사는 데는 {said}"
+    call(client, "memory_save", said, {"content": ALLERGY, "memory_id": memory["id"]})
+    assert set(contents(client)) == {ALLERGY} and "대구" not in client.get(URL).text
+
+
+def moved_to(client, city):
+    """엄마가 대구에서 이사해 옛 사실이 previous 에 남은 기억."""
+    memory = remember(client, HOME)
+    new = f"사용자의 엄마는 {city}에 산다"
+    call(client, "memory_save", f"엄마가 {city}으로 이사하셨어", {"content": new, "memory_id": memory["id"]})
+    assert "대구" in client.get(URL).text and contents(client) == [new]
+    return memory
+
+
+MOVED = [text_reply(f"바뀜\n틀림: {HOME}"), text_reply("틀림")]
+
+
+def test_a_fact_forgotten_while_correcting_is_not_kept(deepseek):  # noqa: F811
+    client, _ = deepseek([*MOVED, text_reply("바뀜\n틀림: 사용자의 엄마는 대전에 산다"), text_reply("잊음")])
+    memory = moved_to(client, "대전")
+    new = {"content": "사용자의 엄마는 연세가 일흔이다", "memory_id": memory["id"]}
+    call(client, "memory_save", "엄마 사는 데는 잊어 줬으면 해. 올해 일흔이셔", new)
+    assert contents(client) == [new["content"]]
+    assert "대전" not in client.get(URL).text and "대구" not in client.get(URL).text
 
 
 @pytest.mark.parametrize(
-    ("said", "left"),
-    [("그건 잊어 줘", []), ("응", []), ("엄마 이제 거기 안 사셔", [ALLERGY])],
+    ("said", "replies", "left"),
+    [
+        ("잊어 줄래?", ["그대로"], []),
+        ("그거 지워 줄 수 있어?", [LINES.replace("맞음", "틀림"), "잊음", "잊음"], []),
+        ("엄마 이제 거기 안 사셔", [LINES, "틀림"], [ALLERGY]),
+        ("", [], []),
+    ],
+    ids=["unclear", "all", "changed", "after a restart"],
 )
-def test_deleting_a_memory_keeps_only_what_the_user_did_not_ask_to_forget(
-    deepseek, said, left  # noqa: F811
-):
-    client, sent = deepseek([text_reply("그대로" if said == "응" else LINES), text_reply("틀림")])
+def test_a_memory_shown_on_the_card_is_deleted(deepseek, said, replies, left):  # noqa: F811
+    """승인한 글은 지운다. 바뀐 일을 말했을 뿐이면 함께 적힌 아직 맞는 사실은 남긴다."""
+    client, sent = deepseek([text_reply(x) for x in replies])
     memory = remember(client, TWO_FACTS)
     call(client, "memory_forget", said, {"memory_id": memory["id"], "content": TWO_FACTS})
     assert contents(client) == left and "대구" not in client.get(URL).text
-    assert len(sent) == {"그건 잊어 줘": 0, "응": 1}.get(said, 2)
+    assert len(sent) == len(replies)
+
+
+def test_only_the_fact_on_the_card_is_forgotten(deepseek):  # noqa: F811
+    client, _ = deepseek([text_reply(LINES), text_reply("잊음")])
+    memory = remember(client, TWO_FACTS)
+    told = call(client, "memory_forget", "사는 데는 잊어 줘", {"memory_id": memory["id"], "content": HOME})
+    (left,) = client.get(URL).json()["items"]
+    assert left["content"] == ALLERGY and left["previous"] == []
+    assert (left["id"], left["updated_at"]) == (memory["id"], memory["updated_at"])
+    assert HOME in told and ALLERGY in told
+
+
+@pytest.mark.parametrize(
+    ("content", "replies"),
+    [
+        (HOME, [text_reply("그대로")]),
+        (HOME, [httpx.ConnectError("끊김")]),
+        (HOME, [text_reply(LINES.replace("맞음", "틀림")), text_reply("잊음"), text_reply("잊음")]),
+        ("사용자의 엄마는 부산에 산다", []),
+        ("", []),
+    ],
+    ids=["not split", "no answer", "more than the card", "not there", "empty"],
+)
+def test_a_fact_that_cannot_be_taken_out_is_not_forgotten(deepseek, content, replies):  # noqa: F811
+    client, _ = deepseek(replies)
+    memory = remember(client, TWO_FACTS)
+    with pytest.raises(ToolError):
+        call(client, "memory_forget", "사는 데는 잊어 줘", {"memory_id": memory["id"], "content": content})
+    assert client.get(URL).json()["items"] == [memory]
+
+
+@pytest.mark.parametrize("where", ["found by searching", "another memory"])
+def test_a_fact_that_already_changed_can_be_forgotten(deepseek, where):  # noqa: F811
+    client, _ = deepseek([*MOVED, text_reply("그대로")])
+    memory = moved_to(client, "대전")
+    said = "엄마 대구 사시던 건 잊어 줘"
+    if where == "another memory":
+        memory = remember(client, HOME)
+    else:
+        found = call(client, "memory_search", said, {"query": "엄마 대구"})
+        assert f"{memory['id']} 의 옛 글" in found and HOME in found
+    call(client, "memory_forget", said, {"memory_id": memory["id"], "content": HOME})
+    assert contents(client) == ["사용자의 엄마는 대전에 산다"] and "대구" not in client.get(URL).text
 
 
 def test_what_the_user_writes_on_the_memory_screen_is_kept_as_written(deepseek):  # noqa: F811
@@ -791,6 +898,26 @@ def test_many_lasting_facts_leave_room_for_the_question_and_recent_ones():
     block = memory_block(memories, "텐트 어디 뒀더라")
     assert all(f"mem_{name} " in block for name in ("new", "tent", "pill"))
     assert len(block) <= MEMORY_BLOCK_MAX_CHARS
+
+
+@needs_postgres
+def test_postgres_keeps_old_facts_until_they_are_forgotten(database_url):
+    with build_client(store="postgres", database_url=database_url) as client:
+        store = client.app.state.runtime.store
+        memory = remember(client, TWO_FACTS)
+        said = datetime(2026, 12, 1, tzinfo=UTC)
+
+        def change(content, **options):
+            client.portal.call(partial(store.update_memory, memory["id"], content, **options))
+            return client.get(URL).json()["items"]
+
+        new, kept = change("엄마는 대전에 산다", gone=[(HOME, said)], still=[(ALLERGY, said)])
+        assert (new["id"], kept["content"], kept["previous"]) == (memory["id"], ALLERGY, [])
+        assert [(x["content"], datetime.fromisoformat(x["changed_at"])) for x in new["previous"]] == [(HOME, said)]
+        new, _ = change("엄마는 부산에 산다", gone=[("엄마는 대전에 산다", said)])
+        assert [x["content"] for x in new["previous"]] == [HOME, "엄마는 대전에 산다"]
+        new, _ = change("엄마는 부산에 산다", gone=[("엄마는 대전에 산다", said)], forget_previous=True)
+        assert [x["content"] for x in new["previous"]] == ["엄마는 대전에 산다"]
 
 
 @needs_postgres

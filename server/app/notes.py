@@ -24,7 +24,7 @@ from .answer_check import find_claim
 from .router import Capability, ModelChunk, ModelRequest, ProviderError, Work, working_on
 from .store import Dated, Store
 from .tools.addresses import find_addresses
-from .tools.memory import DISPLAY_ZONE, FORGET, NEVER_DONE, RIGHT, SAID_MAX_CHARS, compare
+from .tools.memory import DISPLAY_ZONE, NEVER_DONE, RIGHT, SAID_MAX_CHARS, compare
 
 logger = logging.getLogger("open_pickle.notes")
 
@@ -283,14 +283,15 @@ class Notes:
             if m.answer_task_id not in handled
         ]
         added: list[Dated] = []
-        # 바꿀 기억의 id 마다 그 자리에 적을 사실들(마지막 것이 그 기억을 대신한다)과 틀리게 된 사실들
-        changed: dict[str, tuple[list[Dated], list[Dated]]] = {}
+        # 바꿀 기억의 id 마다 그 자리에 적을 사실들(마지막 것이 그 기억을 대신한다)과 틀리게 된 사실들, 잊어 달라고 한 것이 있는지
+        changed: dict[str, tuple[list[Dated], list[Dated], bool]] = {}
         # 한 기억을 두 번 바꾸는 말이 있으면 모델이 적은 순서가 아니라 말한 차례로 바꾼다.
         picked = sorted(self._grounded(reply, sources), key=lambda item: item[2][0])
         for number, fact, (said_at, source) in picked:
-            if any(memory.content == fact for memory in memories):
-                continue
             old = memories[number - 1] if 0 < number <= len(memories) else None
+            known = any(memory.content == fact for memory in memories)
+            if known and (old is None or old.content == fact):
+                continue
             if old is not None and old.updated_at > said_at:
                 continue  # 그 말을 한 뒤에 사용자가 바로잡은 기억이다
             if not await self._really_said(fact, source):
@@ -298,24 +299,23 @@ class Notes:
             if old is None:
                 added.append((fact, said_at))
                 continue
-            facts, gone = changed.get(old.id, ([(self._redact(old.content), old.updated_at)], []))
-            still: list[Dated] = []
-            wrong: list[Dated] = []
-            for text, at in facts:
-                now = await compare(self._reply, text, fact, source)
-                still += [(x, at) for x in now.still]
-                wrong += [(x, said_at) for x in now.gone]
-            if wrong:
-                gone = gone if FORGET.search(source) else [*gone, *wrong]
-                changed[old.id] = ([*still, (fact, said_at)], gone)
-            else:
-                added.append((fact, said_at))
+            as_stored = [(self._redact(old.content), old.updated_at)]
+            facts, gone, forgets = changed.get(old.id, (as_stored, [], False))
+            compared = [(at, await compare(self._reply, text, fact, source)) for text, at in facts]
+            if not any(now.changed for _, now in compared):
+                added += [] if known else [(fact, said_at)]
+                continue
+            if any(now.forgotten for _, now in compared):
+                gone, forgets = [], True
+            still = [(x, at) for at, now in compared for x in now.still]
+            gone = [*gone, *((x, said_at) for _, now in compared for x in now.gone)]
+            changed[old.id] = ([*still, (fact, said_at)], gone, forgets)
         # 모델에 묻는 일을 모두 마친 뒤에 저장한다. 중간에 실패하면 다음에 처음부터 다시 고르기 때문이다.
         if (added or changed) and await self._store.list_memories() != memories:
             raise ProviderError("정리하는 동안 사용자가 기억을 바꿨습니다")
         for memory in memories:
             if memory.id in changed:
-                (*still, (fact, said_at)), gone = changed[memory.id]
+                (*still, (fact, said_at)), gone, forgets = changed[memory.id]
                 await self._store.update_memory(
                     memory.id,
                     fact,
@@ -324,6 +324,7 @@ class Notes:
                     unchanged_since=memory.updated_at,
                     gone=gone,
                     still=still,
+                    forget_previous=forgets,
                 )
         for fact, said_at in added:
             await self._store.add_memory(fact, actor="system", said_at=said_at)

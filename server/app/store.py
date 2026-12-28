@@ -456,26 +456,20 @@ class Store(Protocol):
         unchanged_since: datetime | None = None,
         gone: Sequence[Dated] = (),
         still: Sequence[Dated] = (),
+        forget_previous: bool = False,
     ) -> s.Memory | None:
         """없는 기억이면 None. unchanged_since 를 주면 updated_at 이 그대로일 때만 고친다.
 
-        gone 은 이제 맞지 않는 옛 사실과 바뀐 때이고 previous 에 남는다. still 은 함께 적혀 있던, 아직 맞는 사실과
-        그 말을 한 때이고 기억 하나씩으로 남는다. 고치는 것과 한 번에 저장한다.
+        gone 은 이제 맞지 않는 옛 사실과 바뀐 때이고 previous 에 더한다. forget_previous 면 전에 남긴 것은 지우고 gone 만
+        남긴다. still 은 함께 적혀 있던, 아직 맞는 사실과 그 말을 한 때이고 기억 하나씩으로 남는다. 고치는 것과 한 번에
+        저장한다.
         """
         ...
 
     async def delete_memory(
-        self,
-        memory_id: str,
-        *,
-        content: str | None = None,
-        actor: str = "user",
-        still: Sequence[Dated] = (),
+        self, memory_id: str, *, content: str | None = None, actor: str = "user"
     ) -> bool:
-        """content 를 주면 저장된 글이 그것과 같을 때만 지운다. 확인과 삭제는 한 번에 한다.
-
-        still 은 함께 적혀 있던, 지우지 않을 사실이다.
-        """
+        """content 를 주면 저장된 글이 그것과 같을 때만 지운다. 확인과 삭제는 한 번에 한다."""
         ...
 
     async def search_messages(
@@ -723,6 +717,7 @@ class InMemoryStore:
         unchanged_since: datetime | None = None,
         gone: Sequence[Dated] = (),
         still: Sequence[Dated] = (),
+        forget_previous: bool = False,
     ) -> s.Memory | None:
         memory = self.memories.get(memory_id)
         if memory is None or unchanged_since not in (None, memory.updated_at):
@@ -732,7 +727,7 @@ class InMemoryStore:
             update={
                 "content": content,
                 "updated_at": said_at or utcnow(),
-                "previous": [*memory.previous, *old],
+                "previous": old if forget_previous else [*memory.previous, *old],
             }
         )
         self.memories[memory_id] = memory
@@ -742,20 +737,13 @@ class InMemoryStore:
         return memory
 
     async def delete_memory(
-        self,
-        memory_id: str,
-        *,
-        content: str | None = None,
-        actor: str = "user",
-        still: Sequence[Dated] = (),
+        self, memory_id: str, *, content: str | None = None, actor: str = "user"
     ) -> bool:
         memory = self.memories.get(memory_id)
         if memory is None or content not in (None, memory.content):
             return False
         del self.memories[memory_id]
         self._audit(actor, "memory.deleted", memory_id, {})
-        for text, at in still:
-            await self.add_memory(text, actor=actor, said_at=at)
         return True
 
     async def search_messages(

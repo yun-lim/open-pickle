@@ -413,6 +413,7 @@ class PostgresStore:
         unchanged_since: datetime | None = None,
         gone: Sequence[Dated] = (),
         still: Sequence[Dated] = (),
+        forget_previous: bool = False,
     ) -> s.Memory | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -420,7 +421,9 @@ class PostgresStore:
                 UPDATE memories
                 SET content = $2, embedding = NULL, updated_at = COALESCE($3, now()),
                     metadata = metadata || jsonb_build_object(
-                        'previous', COALESCE(metadata->'previous', '[]'::jsonb) || $5::jsonb
+                        'previous',
+                        CASE WHEN $6 THEN '[]'::jsonb ELSE COALESCE(metadata->'previous', '[]'::jsonb) END
+                            || $5::jsonb
                     )
                 WHERE id = $1 AND updated_at = COALESCE($4, updated_at) RETURNING *
                 """,
@@ -429,6 +432,7 @@ class PostgresStore:
                 said_at,
                 unchanged_since,
                 [{"content": text, "changed_at": at.isoformat()} for text, at in gone],
+                forget_previous,
             )
             if row is None:
                 return None
@@ -438,12 +442,7 @@ class PostgresStore:
         return _memory(row)
 
     async def delete_memory(
-        self,
-        memory_id: str,
-        *,
-        content: str | None = None,
-        actor: str = "user",
-        still: Sequence[Dated] = (),
+        self, memory_id: str, *, content: str | None = None, actor: str = "user"
     ) -> bool:
         async with self.pool.acquire() as conn, conn.transaction():
             deleted = await conn.fetchval(
@@ -456,8 +455,6 @@ class PostgresStore:
             )
             if deleted is not None:
                 await _audit(conn, actor, "memory.deleted", memory_id, {})
-                for text, at in still:
-                    await _add_memory(conn, text, actor, at)
         return deleted is not None
 
     async def search_messages(
