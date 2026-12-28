@@ -1,11 +1,16 @@
 package com.openpickle.app.ui
 
+import android.app.DatePickerDialog
 import android.content.ComponentName
+import android.content.DialogInterface
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ViewRootForTest
@@ -23,9 +28,12 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -48,6 +56,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowDialog
 
 private const val PREPARING = "답을 준비하고 있습니다"
 private const val FRAME = 16L
@@ -65,6 +74,7 @@ private const val PAGE = 50
 class ChatScreenTest {
     private val server = ChatServer()
     private lateinit var activity: ActivityController<ComponentActivity>
+    private var openTask by mutableStateOf<String?>(null)
 
     @Before
     fun start() {
@@ -116,7 +126,9 @@ class ChatScreenTest {
     private fun open() {
         val api = RuntimeApiClient(server.url, "fixture-token")
         val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
-        activity.get().setContent { OpenPickleTheme { ChatScreen(api, handovers, {}) } }
+        activity.get().setContent {
+            OpenPickleTheme { ChatScreen(api, handovers, {}, openTask = openTask, onTaskOpened = { openTask = null }) }
+        }
         waitFor("연결") { "실시간 연결됨" in shown() }
     }
 
@@ -318,6 +330,194 @@ class ChatScreenTest {
         assertTrue("승인을 기다리고 있습니다." in shown())
     }
 
+    /** 찾기 화면은 채팅 위에 있어 뒤에 그려진다. */
+    private fun scroll(by: Float) {
+        nodes().mapNotNull { it.config.getOrNull(SemanticsActions.ScrollBy) }.last().action!!(0f, by)
+        frames(40)
+    }
+
+    /** 가려지지 않고 보이는 "글 N" 의 번호와 위 끝. 위에서부터다. */
+    private fun numbered(from: List<SemanticsNode> = nodes()): List<Pair<Int, Float>> = from.filter { it.boundsInRoot.height >= it.size.height - 1 }.mapNotNull { node ->
+        node.words().firstNotNullOfOrNull { Regex("글 (\\d+)").matchEntire(it) }
+            ?.let { it.groupValues[1].toInt() to node.boundsInRoot.top }
+    }.sortedBy { it.second }
+
+    private fun openFind() {
+        press("지난 글 찾기")
+        waitFor("찾기 화면") { "대화로 돌아가기" in shown() }
+    }
+
+    private fun find(text: String) {
+        nodes().first { "찾을 말" in it.words() }.config[SemanticsActions.SetText].action!!(AnnotatedString(text))
+        frames(3)
+    }
+
+    private fun waitForChat() = waitFor("찾은 자리") { "대화로 돌아가기" !in shown() && numbered().isNotEmpty() }
+
+    /** 글 300개 가운데 [number] 번째 글을 찾아간다. 채팅은 최근 50개만 읽었다. */
+    private fun goToOld(number: Int) {
+        open()
+        openFind()
+        find("글 $number")
+        waitFor("찾은 글") { "글 $number" in shown() }
+        press("글 $number")
+        waitForChat()
+        assertEquals(number, numbered().first().first)
+    }
+
+    /** [to] 번째 글이 보일 때까지 [by] 만큼씩 옮기며, 보이는 글이 늘 이어지고 [every] 를 모두 지나는지 본다. */
+    private fun assertPasses(every: IntRange, to: Int, by: Float) {
+        val seen = mutableSetOf<Int>()
+        repeat(150) {
+            waitFor("사이의 글") { shown().none { it.startsWith("사이의 대화를") } }
+            val visible = numbered().map { it.first }
+            assertEquals("이어짐", (visible.first()..visible.last()).toList(), visible)
+            seen += visible
+            if (to in visible) return assertEquals("빠진 글", emptySet<Int>(), every.toSet() - seen)
+            scroll(by)
+        }
+        throw AssertionError("$to 번째 글까지 가지 못함: $seen")
+    }
+
+    private fun fillNumbered(every: Long = 10) = server.fill(300, every) { "글 $it" to "g${it / 2}" }
+
+    @Test
+    fun `찾은 옛 글로 가고 아래로 내리면 지금까지 빠짐없이 이어진다`() {
+        fillNumbered()
+        goToOld(60)
+        val at = numbered().first()
+        waitFor("앞의 글을 부름") { server.olderAsked }
+        frames(60)
+        assertEquals("앞의 글이 위에 붙어도 그대로다", at, numbered().first { it.first == 60 })
+        assertPasses(60..299, to = 299, by = 900f)
+        assertPasses(10..299, to = 10, by = -900f)
+    }
+
+    @Test
+    fun `옛 글을 읽는 동안 새 답은 맨 아래에 오고 그 위로도 이어진다`() {
+        fillNumbered()
+        goToOld(60)
+        frames(60)
+        val reading = numbered()
+        server.answer("t9", "글 300")
+        frames(60)
+        assertEquals("읽던 자리는 그대로다", reading, numbered())
+        send("글 301")
+        waitFor("보낸 글") { numbered().any { it.first == 301 } }
+        assertPasses(50..301, to = 50, by = -900f)
+    }
+
+    @Test
+    fun `읽어 둔 글을 찾으면 다시 부르지 않고 간다`() {
+        fillNumbered()
+        open()
+        val read = server.log.count { it.endsWith("/messages") }
+        openFind()
+        find("글 260")
+        waitFor("찾은 글") { "글 260" in shown() }
+        press("글 260")
+        waitForChat()
+        assertEquals(260, numbered().first().first)
+        assertEquals(read, server.log.count { it.endsWith("/messages") })
+    }
+
+    @Test
+    fun `찾은 글은 새것부터 끝까지 이어 나온다`() {
+        fillNumbered()
+        open()
+        openFind()
+        find("글")
+        fun found() = numbered(nodes().filter { node -> node.words().any { it == "나" || it == "오픈 피클" } })
+        waitFor("찾은 글") { found().size > 5 }
+        val seen = mutableSetOf<Int>()
+        repeat(150) {
+            if (0 in seen) return@repeat
+            val visible = found().map { it.first }
+            assertEquals("새것부터", (visible.first() downTo visible.last()).toList(), visible)
+            seen += visible
+            scroll(900f)
+        }
+        assertEquals((0..299).toSet(), seen)
+    }
+
+    private fun pickDate(day: LocalDate) {
+        press("날짜로 가기")
+        val dialog = ShadowDialog.getLatestDialog() as DatePickerDialog
+        dialog.updateDate(day.year, day.monthValue - 1, day.dayOfMonth)
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+    }
+
+    @Test
+    fun `날짜로 가면 그날의 첫 글이 날짜와 함께 보인다`() {
+        fillNumbered(every = 6 * 3_600)
+        val days = (0..299).map { server.at("m$it").atZone(ZoneId.systemDefault()).toLocalDate() }
+        val first = (80..90).first { days[it] != days[it - 1] }
+        open()
+        openFind()
+        pickDate(days[first])
+        waitForChat()
+        assertEquals(first, numbered().first().first)
+        assertTrue(shown().toString(), dayLabel(days[first], LocalDate.now()) in shown())
+    }
+
+    @Test
+    fun `가려는 날부터 글이 없으면 알리고 채팅은 그대로 최근 글을 따라간다`() {
+        fillNumbered(every = 86_400 * 2)
+        open()
+        openFind()
+        pickDate(LocalDate.now())
+        waitFor("안내") { "그날부터 지금까지 나눈 글이 없습니다." in shown() }
+        press("대화로 돌아가기")
+        waitForChat()
+        server.answer("t9", "글 300")
+        waitFor("새 답") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `주고받은 파일을 누르면 그 글로 간다`() {
+        fillNumbered()
+        server.file = """{"message_id":"m60","sent_at":"${server.at("m60")}","file":{"id":"f1","name":"계약서.pdf","mime":"application/pdf","size":10,"kind":"pdf"}}"""
+        open()
+        openFind()
+        press("파일")
+        waitFor("파일") { "계약서.pdf" in shown() }
+        press("계약서.pdf")
+        waitForChat()
+        assertEquals(60, numbered().first().first)
+    }
+
+    @Test
+    fun `옛 글을 읽다가 사이에 있는 답의 알림을 눌러도 그 답으로 간다`() {
+        fillNumbered()
+        goToOld(60)
+        openTask = "g120"
+        waitFor("알림의 답") { numbered().firstOrNull()?.first == 241 }
+        assertPasses(241..299, to = 299, by = 900f)
+    }
+
+    @Test
+    fun `찾는 동안 승인을 기다리면 알리고 누르면 카드가 보인다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.requestApproval()
+        waitFor("승인 안내") { "승인을 기다리는 일이 있습니다" in shown() }
+        press("승인을 기다리는 일이 있습니다")
+        waitFor("승인 카드") { "대화로 돌아가기" !in shown() && "메일 보내기" in shown() }
+    }
+
+    @Test
+    fun `찾기가 없는 서버면 업데이트하라고 알린다`() {
+        fillNumbered()
+        server.canFind = false
+        open()
+        openFind()
+        waitFor("안내") { FIND_OLD_SERVER in shown() }
+        assertTrue(shown().toString(), "날짜로 가기" !in shown())
+        find("글")
+        waitFor("찾을 때의 안내") { FIND_OLD_SERVER in shown() }
+    }
+
     @Test
     fun `인용으로 옮기는 사이 지난 글이 붙어도 그 질문으로 간다`() {
         server.fill(100) { if (it == 52) "찾을 질문" to "far" else if (it == 67) "먼 답" to "far" else "글 $it" to "g${it / 2}" }
@@ -384,10 +584,22 @@ private class ChatServer {
     fun disconnect() { live?.close(); live = null }
 
     /** 묻고 답한 지난 글 [count] 개. [message] 는 몇 번째 글의 내용과 태스크다. */
-    fun fill(count: Int, message: (Int) -> Pair<String, String>) = repeat(count) {
+    fun fill(count: Int, every: Long = 10, message: (Int) -> Pair<String, String>) = repeat(count) {
         val (text, task) = message(it)
-        saved += Saved("m$it", if (it % 2 == 0) "user" else "assistant", text, task, Instant.now().minusSeconds(10L * (count - it)))
+        saved += Saved("m$it", if (it % 2 == 0) "user" else "assistant", text, task, Instant.now().minusSeconds(every * (count - it)))
     }
+
+    fun at(id: String): Instant = saved.first { it.id == id }.at
+
+    /** 주고받은 PDF 하나. 비어 있으면 없다. */
+    @Volatile var file = ""
+    /** 거짓이면 찾기와 파일 목록이 없던 서버다. */
+    @Volatile var canFind = true
+
+    fun requestApproval() = emit(
+        "approval.requested",
+        """{"approval":{"id":"apr","task_id":"t","tool_name":"demo","summary":"메일 보내기","risk":"HIGH","status":"pending","expires_at":"2099-01-01T00:00:00Z"}}""",
+    )
 
     /** 앱을 열기 전에 보낸 질문. */
     fun ask(task: String, text: String, state: String) {
@@ -455,7 +667,11 @@ private class ChatServer {
         val answer = when {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
-            path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
+            path.endsWith("/messages") -> messages(
+                target.substringAfter('?').split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") },
+            )
+            path.endsWith("/messages/search") -> search(body)
+            path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else ""}]}"""
             path.startsWith("/tasks/") -> {
                 tasks?.await(30, TimeUnit.SECONDS)
                 taskJson(path.removePrefix("/tasks/"))
@@ -463,22 +679,43 @@ private class ChatServer {
             else -> """{"items":[]}"""
         }.toByteArray()
         val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
+        val missing = !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         call.getOutputStream().run {
-            write("HTTP/1.1 ${if (refused) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
+            write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
         }
         call.close()
     }
 
-    private fun messages(cursor: Int?): String {
+    private fun messages(query: Map<String, String>): String {
+        val cursor = query["cursor"]
         if (cursor != null) {
             olderAsked = true
             older?.await(30, TimeUnit.SECONDS)
         }
         val all = saved.toList()
-        val end = cursor ?: all.size
-        val from = maxOf(0, end - PAGE)
-        return """{"items":[${all.subList(from, end).joinToString(",") { it.json() }}],"next_cursor":${if (from > 0) "\"$from\"" else null}}"""
+        fun place(id: String) = all.indexOfFirst { it.id == id }
+        val first = query["from_message_id"]?.let(::place)
+            ?: query["since"]?.let { since -> all.count { it.at < Instant.parse(since) } }
+        val end = if (first != null) minOf(all.size, first + PAGE) else cursor?.let(::place) ?: all.size
+        val from = first ?: maxOf(0, end - PAGE)
+        val next = if (from in 1 until end) "\"${all[from].id}\"" else null
+        val newer = if (first != null && end < all.size) "\"${all[end].id}\"" else null
+        return """{"items":[${all.subList(from, end).joinToString(",") { it.json() }}],"next_cursor":$next,"newer_cursor":$newer}"""
+    }
+
+    /** 찾는 말이 든 글을 새것부터 30개씩. */
+    private fun search(body: String): String {
+        fun field(name: String) = Regex("\"$name\":\"([^\"]*)\"").find(body)?.groupValues?.get(1)
+        val text = field("text")!!
+        val all = saved.filter { Regex("$text(?!\\d)").containsMatchIn(it.text) }.reversed()
+        val from = field("cursor")?.let { id -> all.indexOfFirst { it.id == id } + 1 } ?: 0
+        val page = all.drop(from).take(30)
+        val next = if (from + page.size < all.size) "\"${page.last().id}\"" else null
+        val items = page.joinToString(",") {
+            """{"id":"${it.id}","role":"${it.role}","text":"${it.text}","created_at":"${it.at}","found":["$text"]}"""
+        }
+        return """{"items":[$items],"next_cursor":$next}"""
     }
 
     private fun accept(body: String): String {

@@ -68,6 +68,7 @@
   - `MainActivity.kt` — Compose 진입점, 런타임 권한 요청(마이크·알림), `RuntimeApiClient` 생성
   - `data/RuntimeApiClient.kt` — REST(OkHttp) + `/ws/chat` WebSocket(Flow)
   - `ui/ChatScreen.kt` — 말풍선 목록, `ApprovalCard`, 입력 줄, 연결 상태
+  - `ui/FindScreen.kt` — 지난 글 찾기, 날짜로 가기, 주고받은 사진·영상과 파일. 찾은 옛 글과 최근 글 사이는 `ui/SkippedHistory.kt` 가 채운다
   - `ui/Voice.kt` — 휴대폰의 음성 인식으로 말을 글로 옮긴다(`VoiceInput`)
 - **권한(최소)**: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`,
   `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `BLUETOOTH_CONNECT/SCAN`(확장점, 미사용이어도 동작).
