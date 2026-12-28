@@ -18,11 +18,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -70,6 +73,10 @@ internal enum class LiveLink { Online, Connecting, Lost }
 
 /** 이보다 오래 걸리면 지난 시간을 보인다. */
 private const val SHOW_ELAPSED_AFTER = 10
+
+/** 펼칠 때 지금까지 한 일에 잡아 두는 줄 수. 그때까지 한 일이 많으면 [MOST_STEPS] 까지 늘린다. */
+private const val LEAST_STEPS = 3
+private const val MOST_STEPS = 6
 
 internal fun liveText(live: LiveAnswer, link: LiveLink): String = when {
     live.phase == LivePhase.Stopped -> "하지 않고 멈췄습니다."
@@ -169,6 +176,8 @@ private fun LiveLine(
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.bodyMedium
     val line = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
+    val row = with(LocalDensity.current) { style.lineHeight.toDp() }
+    val opened = steps && live.open
     val press = if (!steps) Modifier else Modifier.clickable(
         onClickLabel = if (live.open) "지금까지 한 일 접기" else "지금까지 한 일 보기", role = Role.Button, onClick = onToggleSteps,
     )
@@ -176,7 +185,7 @@ private fun LiveLine(
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.weight(1f, fill = false).then(press).padding(side, edge).heightIn(min = line).clearAndSetSemantics {
+                Modifier.weight(1f, fill = false).then(press).padding(side, edge).heightIn(min = if (opened) row * 2 else line).clearAndSetSemantics {
                     // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
                     contentDescription = listOfNotNull(
                         live.job?.let { "맡긴 일 $it" },
@@ -212,14 +221,27 @@ private fun LiveLine(
             }
             if (onStop != null) StopButton("${live.job ?: "답"} 멈추기", onStop)
         }
-        AnimatedVisibility(live.done.isNotEmpty() && live.open, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
-            Column(Modifier.padding(start = side, end = side, bottom = edge)) {
-                live.done.forEach { step ->
-                    Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Box(Modifier.size(MARK_WIDTH, 4.dp), Alignment.Center) { Dot(4, LocalOpenPickleColors.current.minor) }
-                        Text(step, style = style, color = quiet)
-                    }
-                }
+        AnimatedVisibility(opened, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
+            DoneSteps(live.done, row, Modifier.padding(horizontal = side))
+        }
+    }
+}
+
+/**
+ * 지금까지 한 일. 펼친 동안 높이가 그대로이고 새로 한 일은 안에서 밀려 올라온다. 목록은 맨 아래에 붙어 있어, 높이가 늘면
+ * 위에 있는 멈추기가 누르려는 순간에 올라가 버린다. 반 줄을 더 두어 위로 넘친 일이 있으면 잘린 줄로 알 수 있다.
+ */
+@Composable
+private fun DoneSteps(done: List<String>, line: Dp, modifier: Modifier) {
+    val style = MaterialTheme.typography.bodyMedium
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val rows = remember { done.size.coerceIn(LEAST_STEPS, MOST_STEPS) }
+    Column(modifier.height((line + 6.dp) * (rows + 0.5f)).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+        if (done.isEmpty()) Text("아직 끝낸 일이 없습니다.", Modifier.padding(vertical = 3.dp), style = style, color = quiet)
+        done.forEach { step ->
+            Row(Modifier.padding(vertical = 3.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Box(Modifier.size(MARK_WIDTH, 4.dp), Alignment.Center) { Dot(4, LocalOpenPickleColors.current.minor) }
+                Text(step, style = style, color = quiet)
             }
         }
     }

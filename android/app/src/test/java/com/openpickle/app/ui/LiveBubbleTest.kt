@@ -18,6 +18,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.util.concurrent.TimeUnit
@@ -218,6 +219,40 @@ class LiveBubbleTest {
         assertEquals(1, stops)
         live = LiveAnswer(0, LivePhase.Queued, job = "청소기 비교"); frames(20)
         assertNull(said("맡긴 일 청소기 비교, 순서를 기다리고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
+    }
+
+    private fun stopAt() = compose.onNode(hasContentDescription("청소기 비교 멈추기")).fetchSemanticsNode().boundsInRoot
+
+    /** 목록이 맨 아래에 붙어 있으면 아래 줄이, 아니면 위가 그대로다. 둘 다 그대로여야 어느 쪽이든 단추가 움직이지 않는다. */
+    @Test
+    fun `펼쳐 둔 동안 한 일이 늘거나 하는 일이 두 줄이 되어도 멈추기가 움직이지 않는다`() {
+        for (before in listOf(0, 2, 9)) {
+            live = (1..before).fold(LiveAnswer(0, job = "청소기 비교")) { live, step -> live.start("한 일 $step") }
+            if (before == 0) show()
+            live = live?.copy(open = true); frames(30)
+            val button = stopAt()
+            val below = below()
+            for (step in 1..10) {
+                live = live?.start(if (step % 3 == 0) "웹페이지 읽기 ·\nexample.com" else "할 일 $step"); frames(20)
+                assertEquals("$before + $step", button, stopAt())
+                assertEquals("$before + $step", below, below())
+            }
+            live = null; frames(30)
+        }
+    }
+
+    @Test
+    fun `새로 한 일이 보이고 넘친 일은 밀어 올려 본다`() {
+        live = LiveAnswer(0, job = "청소기 비교", open = true)
+        show()
+        fun seen(text: String) = compose.onNode(hasText(text)).fetchSemanticsNode().run { boundsInRoot.height >= size.height - 1 }
+        assertTrue(seen("아직 끝낸 일이 없습니다."))
+        for (step in 1..9) { live = live?.start("한 일 $step"); frames(20) }
+        assertEquals(listOf("한 일 6", "한 일 7", "한 일 8"), (1..8).map { "한 일 $it" }.filter(::seen))
+        compose.onNode(hasText("한 일 1")).performScrollTo(); frames(30)
+        assertEquals(listOf("한 일 1", "한 일 2", "한 일 3"), (1..8).map { "한 일 $it" }.filter(::seen))
+        live = live?.start("한 일 10"); frames(20)
+        assertFalse("읽던 줄에서 맨 아래로 끌려가지 않는다", seen("한 일 9"))
     }
 
     @Test

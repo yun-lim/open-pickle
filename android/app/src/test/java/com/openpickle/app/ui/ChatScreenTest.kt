@@ -980,6 +980,26 @@ class ChatScreenTest {
         assertEquals(emptyList<String>(), jobs())
     }
 
+    @Test
+    fun `맡긴 일을 펼쳐 둔 동안 한 일이 늘어도 멈추기가 그 자리에 있다`() {
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.startJob("j1", "청소기 비교", "웹 검색")
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        press(jobs().single())
+        waitFor("펼침") { tops("청소기 비교 멈추기").size == 1 }
+        frames(40)
+        val place = tops("청소기 비교 멈추기")
+        for (step in 1..5) {
+            server.step("j1", "웹페이지 읽기 $step")
+            waitFor("단계 $step") { "맡긴 일 청소기 비교, 지금 웹페이지 읽기 $step" in shown() }
+            frames(40)
+            assertEquals("단계 $step", place, tops("청소기 비교 멈추기"))
+        }
+        press("청소기 비교 멈추기")
+        waitFor("멈춤") { "맡기신 일을 멈췄습니다: 청소기 비교" in shown() }
+    }
+
     private fun assertCard(name: String) {
         val summary = tops("$name 하기").singleOrNull()
         assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
