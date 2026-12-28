@@ -13,7 +13,7 @@ import pytest
 from app import main
 from app.agent import CREATE_FILE
 from app.answer_check import MAYBE_DONE, NOTHING_DONE
-from app.images import NOT_LINKED
+from app.media import NOT_LINKED, TEXT_ONLY
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -537,7 +537,7 @@ def test_an_added_word_about_pictures_brings_their_rule(talk):
     until(lambda: new)
     release()
     wait_for_task(client, first["task_id"], "completed")
-    assert old[1]["messages"][-1]["content"] == f"{MORE_SAID}\n{NOT_LINKED}"
+    assert old[1]["messages"][-1]["content"] == f"{MORE_SAID}\n{NOT_LINKED} {TEXT_ONLY}"
 
 
 def add_guarded(client):

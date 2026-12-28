@@ -11,8 +11,11 @@ from PIL import Image, ImageChops
 from app import lettering
 from app.files import FileRecord
 from app.lettering import LARGEST, TALLEST, Lettering, page_with, put_text
+from app.media import NOT_LINKED, TEXT_ONLY
+from app.tools.about import NO_IMAGES
 from app.tools.browser_worker import BrowserUnavailable, WebPageReader
 
+from .test_about_me import about
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
 from .test_background_jobs import add_gate, jobs, offered, wait_for_job
 from .test_documents import needs_chromium
@@ -199,10 +202,16 @@ def test_a_finished_picture_is_attached_when_the_answer_goes_on(painter, pages):
     assert "write_on_image" not in offered(sent[-1])
 
 
-def test_the_tool_comes_with_pictures(deepseek):  # noqa: F811
+def test_text_goes_on_a_photo_when_pictures_are_not_linked(deepseek, pages):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
-    ask(client, "안녕")
-    assert "write_on_image" not in offered(sent[-1])
+    photo = attach(client, "지우.jpg", jpeg((400, 300)))
+    said = "이 사진에 생일 축하해 라고 넣어 줘"
+    say(client, sent, said, write(photo, "생일 축하해"), files=[photo])
+    assert "create_image" not in offered(sent[-1]) and "write_on_image" in offered(sent[-1])
+    # 그리기와 고치기만 연결되지 않았다고 한다.
+    assert f"{NOT_LINKED} {TEXT_ONLY}" in sent[-1]["messages"][0]["content"]
+    assert words(pages[0]) == ["생일 축하해"] and len(last_message(client)["attachments"]) == 1
+    assert "그림에 글자 넣기" in about(client) and NO_IMAGES in about(client)
 
 
 def luminance(color):

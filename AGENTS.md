@@ -160,7 +160,8 @@ open-pickle/
 │       ├── store.py               ← Store 인터페이스 + InMemoryStore
 │       ├── postgres_store.py      ← PostgresStore (OPEN_PICKLE_STORE=postgres)
 │       ├── jobs.py                ← 맡긴 일(뒤에서 하는 긴 작업)의 차례·취소·툴
-│       ├── images.py · aws.py     ← 그림 만들기: 사용자의 AWS 에 맡기고 받기 (준비 스크립트는 deploy/aws)
+│       ├── images.py · videos.py  ← 그림과 영상 만들기: 사용자의 AWS 에 맡기고 받기 (준비 스크립트는 deploy/aws)
+│       ├── media.py · aws.py      ← 둘이 함께 쓰는 글과 AWS 요청
 │       ├── lettering.py           ← 그림과 사진 위에 한글 글자 얹기 (PDF 를 만드는 브라우저가 쓴다)
 │       ├── events.py              ← EventBus(인프로세스) + RedisStreamsEventBus(XADD/XREAD)
 │       ├── router/model_router.py ← BYOK 프로바이더 인터페이스·Stub/DeepSeek/GeminiLive·폴백 라우터

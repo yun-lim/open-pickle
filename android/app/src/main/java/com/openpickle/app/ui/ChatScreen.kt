@@ -82,6 +82,10 @@ private const val PRELOAD_ROWS = 5
 
 private val ENDED = setOf("completed", "failed", "canceled")
 
+/** 태스크의 상태를 읽지 못했을 때 다시 묻는 횟수와 그 사이. */
+private const val TASK_RETRIES = 2
+private const val TASK_RETRY_MILLIS = 3_000L
+
 /** 알림이 가리키는 답을 찾으려고 앞의 글을 더 불러오는 횟수. */
 private const val SEEK_PAGES = 4
 
@@ -366,7 +370,11 @@ internal fun ChatScreen(
         if (!readMark.caughtUp) return@LaunchedEffect
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            val index = snapshotFlow { rowIndex(found.rowKey) }.first { it >= 0 }
+            // 방금 맞춘 글이 그려진 뒤에 옮긴다. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다.
+            val index = snapshotFlow {
+                val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
+                if (drawn == bubbles) rowIndex(found.rowKey) else -1
+            }.first { it >= 0 }
             followLatest = found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
             listState.requestScrollToItem(index)
@@ -404,21 +412,29 @@ internal fun ChatScreen(
         }
     }
 
-    /** 끊긴 사이 놓친 태스크의 상태를 맞춘다. 앱을 새로 열었으면 마지막 질문의 답이 아직 준비 중인지도 본다. */
-    suspend fun syncTasks() {
-        for (taskId in unansweredTasks(bubbles)) {
+    /**
+     * 끊긴 사이 놓친 태스크의 상태를 맞춘다. 앱을 새로 열었으면 답이 없는 최근 질문의 답이 아직 준비 중인지도 본다.
+     * 읽지 못한 것은 [retries] 번까지 잠시 뒤 다시 묻는다. 그사이 다시 연결되면 그때 모두 새로 묻는다.
+     */
+    suspend fun syncTasks(tasks: Set<String> = unansweredTasks(bubbles), retries: Int = TASK_RETRIES) {
+        val session = sessions
+        val missed = mutableSetOf<String>()
+        for (taskId in tasks) {
             val task = try {
                 readSettled({ taskEvents }) { apiClient.getTask(taskId) }
             } catch (error: Exception) {
                 if (error !is IOException && error !is IllegalArgumentException) throw error
                 // 서버가 모르는 태스크는 더 기다려도 답이 오지 않는다.
-                if (error is RuntimeHttpException && error.status == 404) bubbles = dropLive(bubbles, taskId)
+                if (error is RuntimeHttpException && error.status == 404) bubbles = dropLive(bubbles, taskId) else missed += taskId
                 continue
             }
             if (task.status == "completed") {
                 // 글을 읽은 뒤에 끝났을 수 있다. 답이 정말 없을 때만 말풍선을 없앤다.
                 syncHistory()
-                if (historyProblem != null) continue
+                if (historyProblem != null) {
+                    missed += taskId
+                    continue
+                }
             }
             if (bubbles.any { !it.fromUser && it.taskId == taskId && it.live == null }) continue
             val asked = bubbles.lastOrNull { it.fromUser && it.taskId == taskId }?.createdAt
@@ -428,6 +444,12 @@ internal fun ChatScreen(
             if (!known && task.status in ENDED) continue
             if (!known) bubbles = startLive(bubbles, taskId, uptime() - waited, taskId)
             showTask(task, serverClock.now() ?: Instant.now())
+        }
+        if (missed.isEmpty() || retries == 0) return
+        // 이벤트를 받는 곳에서 부르므로 기다리는 동안 이벤트를 막지 않는다.
+        scope.launch {
+            delay(TASK_RETRY_MILLIS)
+            if (online && sessions == session) syncTasks(missed intersect unansweredTasks(bubbles), retries - 1)
         }
     }
 
@@ -455,7 +477,8 @@ internal fun ChatScreen(
         } else {
             ConnectionStatus("실시간 연결됨 · $problem", ConnectionTone.Failed)
         }
-        syncTasks()
+        // 이벤트를 받는 곳에서 부르므로, 여러 태스크를 묻는 동안 새 글과 승인 카드를 막지 않는다.
+        scope.launch { syncTasks() }
     }
 
     // 앱을 떠난 사이 연결이 조용히 끊겼을 수 있다. 돌아오면 기다리지 않고 바로 다시 읽는다.
