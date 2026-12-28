@@ -199,7 +199,7 @@ class RvNotice230Test {
         if (notice == null) return say("다른 넘겨받기: 적은 글자 $typed, 앱을 보는 동안 뜬 알림 $seen (누를 알림이 없음)")
         activity.newIntent(shadowOf(notice.notification.contentIntent).savedIntent)
         frames(90)
-        val other = "other.example" in shown() to length("입력할 글")
+        val other = ("other.example" in shown()) to length("입력할 글")
         press("대화로 돌아가기")
         waitFor("닫힘") { !handoverOpen() }
         press("직접 하기")
