@@ -16,6 +16,7 @@ from .answer_check import (
     NOT_ON_THE_LIST,
     RECORD_SEARCHES,
     Doubts,
+    asks_as_file,
     find_doubts,
     is_ok,
     only_announces,
@@ -460,6 +461,7 @@ async def run_agent(
     answer_is_notice: bool = False,
     already_read: Iterable[str] = (),
     wants_file: bool = False,
+    asks_file: bool = False,
     on_more: Callable[[bool], Awaitable[More | None]] | None = None,
     resumed: EarlierWork | None = None,
 ) -> str:
@@ -470,7 +472,8 @@ async def run_agent(
     이번에 붙인 사진과 바로 앞의 그림의 id 이며, 실행 중에 외부 글을 읽으면 그 글이 시킨 것일 수 있어 None 이 된다. 외부 글을
     읽은 뒤에는 known 에 없는 주소를 승인 없이 열지 않는다. already_read 는 결과를 history 에 미리 넣어 둔 읽기 툴의 이름이다.
     answer_is_notice 는 예약 실행처럼 답이 그대로 폰 알림이 되는지이다. resumed 는 서버가 꺼지며 끊긴 답을 이어서 할 때,
-    끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다.
+    끊기기 전에 한 일이다. 그때 쓴 바꾸는 툴은 다시 부르지 못한다. asks_file 은 이번 말이 파일로 달라는 것인지이다. 그런데
+    만들지 않고 만들었다고 하면 거짓말로 본다.
 
     상한이 가까우면 답 없이 끊기지 않도록, 읽는 툴부터 빼고 마지막에는 툴 없이 답하게 한다. 부탁받은 파일을 아직
     만들지 못했으면(wants_file) 그 전에 만들 기회를 준다. 그러다 멈추면 조사한 것으로 답하고, 만든 파일은 답과 함께 간다.
@@ -500,6 +503,8 @@ async def run_agent(
     # 고쳐 써도 하지 않은 일을 했다고 하면 그 답을 버린다. 그때부터 무언가를 바꾸거나 ANSWER_ONLY 를 부를 때까지
     # 글로만 답하지 못하게 할 남은 단계 수
     must_act_left: int | None = None
+    # 버린 답이 파일을 만들었다는 말이었으면, 다른 것을 바꿨어도 파일을 만들 때까지이다.
+    must_make = False
     # 버릴 답을 쓰기 전까지의 메시지 수
     before_draft = 0
     # 바꾸는 툴이 하다가 멈춰, 다시 하면 두 번 할 수 있다. running 은 그런 툴이 지금 도는 중인지이다.
@@ -548,6 +553,10 @@ async def run_agent(
         running = changes_something(tool, assess_risk(tool, arguments))
         await on_start(tool, arguments)
 
+    def made_file() -> bool:
+        """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림도 뒤에서 만들어 나중에 붙는다."""
+        return not changed.isdisjoint((*FILE_TOOLS, START_JOB, CREATE_IMAGE))
+
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(
             answer,
@@ -556,6 +565,7 @@ async def run_agent(
             looked,
             unsure=unsure or running,
             is_notice=answer_is_notice,
+            no_file=asks_file and not made_file(),
         )
 
     async def emit(part: str) -> None:
@@ -568,7 +578,7 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, read_untrusted, pictures
+        nonlocal asked, asks_file, read_untrusted, pictures
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -584,6 +594,8 @@ async def run_agent(
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
             elif FILE_REFUSED.search(more.text):
                 file.over()
+                asks_file = False
+            asks_file = asks_file or asks_as_file(more.text)
             # 앞서 승인하지 않은 일도 이번 말로 다시 시킬 수 있다.
             denied.clear()
         return more
@@ -656,7 +668,9 @@ async def run_agent(
                     and not (tool.spec.name in finished and changes_something(tool, tool.risk))
                     and (wrap_up_from is None or not _only_looks(tool))
                 ]
-                must_act = bool(must_act_left) and not (changed or unsure or last)
+                can_make = any(spec.name == CREATE_FILE for spec in offered)
+                acted = made_file() or not can_make if must_make else bool(changed)
+                must_act = bool(must_act_left) and not (acted or unsure or last)
                 request = ModelRequest(
                     capability=Capability.TOOL_CALLING,
                     messages=messages,
@@ -741,10 +755,12 @@ async def run_agent(
                         return answer
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT
                     dropped = must_act_left is not None
-                    if doubts.claim and draft is not None and in_time and not (dropped or unsure):
+                    lied = doubts.claim or doubts.file_claim and can_make
+                    if lied and draft is not None and in_time and not (dropped or unsure):
                         # 거짓 답이 앞에 보이면 모델은 그 말을 되풀이하므로, 그 답과 확인 요청을 빼고 다시 시킨다.
                         # 다시 보는 동안 부른 툴의 결과는 남긴다.
                         must_act_left = MUST_ACT_STEPS
+                        must_make = bool(doubts.file_claim) and can_make
                         del messages[before_draft : before_draft + 2]
                         for message in messages[before_draft:]:
                             if "tool_calls" in message:

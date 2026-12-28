@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from app import main
+from app.agent import CREATE_FILE
 from app.images import NOT_LINKED
 from app.router import ToolSpec, build_default_router
 from app.schemas import RiskLevel
@@ -914,6 +915,38 @@ def test_a_card_from_a_finished_answer_does_not_hold_the_next_word(talk, waits_f
     assert len(old) == 3
     (card,) = client.get("/api/v1/approvals").json()["items"] or [None]
     assert card is None or card["status"] == "rejected"
+
+
+def test_a_file_asked_for_later_is_really_made(talk):
+    """이어서 파일로 달라고 했으면, 만들지 않고 만들었다는 답을 그대로 보내지 않는다."""
+    file = json.dumps({"name": "식단표.md", "content": "# 식단표\n두부조림"}, ensure_ascii=False)
+    client, old, new = talk(
+        [
+            tool_reply("slow"),
+            text_reply("식단표를 PDF로 만들었어요."),
+            tool_reply(CREATE_FILE, file),
+            text_reply("식단표를 파일로 만들었어요."),
+        ],
+        [HAND_OVER],
+    )
+    first, release = running(client, "이번 주 저녁 식단 짜 줘")
+    say(client, "그거 PDF로 줘")
+    until(lambda: new)
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+    answer = messages(client)[-1]
+    assert answer["text"] == "식단표를 파일로 만들었어요."
+    assert [f["name"] for f in answer["attachments"]] == ["식단표.md"]
+
+
+def test_a_file_no_longer_wanted_is_not_missed(talk):
+    client, old, new = talk([tool_reply("slow"), text_reply("네, 만들었어요.\n- 월: 두부조림")], [HAND_OVER])
+    first, release = running(client, "이번 주 저녁 식단표 PDF로 만들어 줘")
+    say(client, "파일은 필요 없고 여기 적어 줘")
+    until(lambda: new)
+    release()
+    result = wait_for_task(client, first["task_id"], "completed")["result"]
+    assert result == "네, 만들었어요.\n- 월: 두부조림" and len(old) == 2
 
 
 def test_a_reply_points_at_its_message(talk):

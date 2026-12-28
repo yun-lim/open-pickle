@@ -95,7 +95,7 @@ from .agent import (
     asks_for_file,
     run_agent,
 )
-from .answer_check import find_claim
+from .answer_check import asks_as_file, find_claim
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
@@ -967,7 +967,8 @@ async def _run_chat(
                 already_read.append(name)
             except Exception:
                 logger.exception("could not read %s", name)
-        wants_file = asks_for_file(text if job is None else job.instructions, history.messages)
+        order = text if job is None else job.instructions
+        wants_file = asks_for_file(order, history.messages)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):
@@ -1028,6 +1029,7 @@ async def _run_chat(
             answer_is_notice=answer_is_notice,
             already_read=already_read,
             wants_file=wants_file,
+            asks_file=asks_as_file(order),
             on_more=on_more if turn is not None else None,
             resumed=earlier,
         )
