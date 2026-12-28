@@ -366,14 +366,14 @@ async def _run_tool(
     if read_untrusted:
         url = arguments.get(tool.url_argument or "")
         made_up = tool.url_argument is not None and known.made_up(url)
-        if made_up and gate.unattended:
-            # 읽기만 하는 일로 승인을 기다리다 만료되면 알림 전체가 실패한다. 다른 길을 찾게 한다.
+        if made_up and (gate.unattended or not known.written(url)):
+            # 짐작한 주소는 사용자도 맞는지 알 수 없다. 앞에 없을 때는 승인을 기다리다 만료되면 알림 전체가 실패한다.
             return ToolOutcome(
                 call.name,
                 False,
                 # 주소를 적으면 모델이 본 주소가 되어, 답에 적어도 열어 보지 못했다는 표시가 붙지 않는다.
-                "읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다. "
-                "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
+                "읽은 페이지의 링크나 검색 결과에 없던 주소라 열지 않았습니다. 짐작하지 말고 검색으로 찾은 링크나 읽은 "
+                "페이지에 걸린 링크를 여세요. 찾지 못하면 열지 못했고 사용자가 주소를 적어 주면 열 수 있다고 답하세요",
             )
         told = _only_these(tool, arguments, pictures) or said_by_user(tool, arguments, asked)
         if made_up or (tool.confirm_after_untrusted and not told):
