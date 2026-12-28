@@ -2,12 +2,16 @@
 
 - 카드의 사이트는 서버가 지금 열린 페이지의 주소로 정한다. 이 툴에는 사이트나 카드의 글을 적는 인자가 없다.
 - 사용자가 적은 값은 볼트 API 로 바로 와서 암호화된다. 모델, 대화, 로그, 감사 로그, 알림에는 남지 않는다.
+- 카드에는 어느 칸에 넣고 무엇을 누르는지도 적는다. 사용자가 '저장하고 로그인' 을 고르면 그것이 승인이다. 주소, 칸, 버튼이
+  카드를 띄울 때와 모두 같을 때만 그대로 하고, 하나라도 다르면 넣지 않는다. 그때는 browser_act 가 다시 승인을 받는다.
 - 저장하지 않고 직접 로그인하겠다고 하면 같은 화면을 넘긴다(browser_handover).
 - 상태는 메모리에만 있다. 서버가 다시 시작하면 띄운 카드는 없던 것이 된다.
 """
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -18,24 +22,46 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
 from ..vault import Vault
-from .browser_handover import MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers, not_done
+from .browser_handover import MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers
 from .browser_session import (
-    ASK_USER,
+    MAX_STEPS,
     BrowserSessions,
+    Element,
     Session,
+    Step,
     _host,
     browser_conversation_id,
     browser_task_id,
 )
-from .registry import Tool, ToolError
+from .browser_worker import is_domain_allowed
+from .registry import Tool, ToolError, ToolUnsure
 from .sites import caution, registrable
+
+logger = logging.getLogger("open_pickle.browser")
 
 ASK_LOGIN = "browser_ask_login"
 DIRECT = "로그인 버튼까지 눌러 로그인해 주세요"
-SAVED = (
-    "사용자가 이 사이트의 로그인을 볼트에 저장했습니다. 아래 화면의 칸에 이 item_id 와 item_label 의 username, password 를 "
-    "fill_vault 로 넣고 로그인 버튼을 누르세요. 값은 볼 수 없습니다"
+LOGGED_IN = (
+    "사용자가 로그인을 볼트에 저장했고, 카드에 적은 대로 넣고 눌렀습니다. 아래 화면에서 로그인됐는지 확인하고 이어 가세요. 아이디나 "
+    "비밀번호가 틀렸다고 나올 때만 이 item_id 로 browser_ask_login 을 다시 부르세요"
 )
+SAVED = (
+    "사용자가 로그인을 볼트에 저장했습니다. 아직 칸에 넣지 않았습니다. 이어서 로그인해야 하면 아래 화면을 보고 이 item_id 와 "
+    "item_label 의 username, password 를 browser_act 의 fill_vault 로 넣으세요"
+)
+CHANGED = f"그사이 화면이 바뀌어 카드에 적은 대로 하지 않았습니다. {SAVED}"
+NOT_AGAIN = "이번 답에서는 다시 묻지 말고, 로그인 없이 할 수 있는 만큼 답하세요"
+CANCELED = f"사용자가 로그인을 저장하지 않겠다고 했습니다. {NOT_AGAIN}"
+EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 답하지 않아 로그인 카드를 닫았습니다. {NOT_AGAIN}"
+HAND_OVER = "browser_ask_user 로 화면을 넘기세요"
+FILLS = {"username": "field", "password": "password"}
+NAME_MAX_CHARS = 40
+
+
+def _quoted(name: str) -> str:
+    """페이지가 적은 이름. 글의 방향을 뒤집는 글자처럼 보이지 않는 것은 뺀다."""
+    shown = "".join(char for char in name if char.isprintable())
+    return f"'{shown[:NAME_MAX_CHARS]}{'…' if len(shown) > NAME_MAX_CHARS else ''}'"
 
 
 class LoginError(Exception):
@@ -49,8 +75,12 @@ class LoginError(Exception):
 @dataclass
 class _Login:
     info: s.LoginRequest
-    # 고치거나 새로 저장한 볼트 항목
-    item_id: str | None
+    # 고칠 볼트 항목. 저장하면 저장한 항목이다.
+    item: s.VaultItem | None
+    # 카드에 적은 단계와, 그때 페이지와 프레임의 주소
+    steps: list[Step]
+    urls: list[str]
+    page_site: str
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -73,76 +103,126 @@ class LoginRequests:
     # --- 모델 쪽: 카드를 띄우고 기다린다 ---
 
     async def ask(self, arguments: dict[str, Any]) -> str:
-        task_id = browser_task_id.get()
         async with self._sessions.lend() as session:
-            if session.declined is not None and session.declined[0] == task_id:
-                raise not_done(session.declined[1])
-            login = await self._card(session, arguments.get("item_id"))
+            session.refuse_again()
+            login, plan = await self._card(session, arguments)
             status = await self._wait(login)
             if status == "direct":
                 await self._handovers.hand_over(session, DIRECT)
             elif status != "saved":
-                session.declined = (task_id, status)
-                raise not_done(status)
+                raise session.decline(ToolError(EXPIRED if status == "expired" else CANCELED))
         if status == "direct":
             return await self._handovers.read_after()
-        item = next(i for i in await self._vault.list() if i.id == login.item_id)
-        return await self._handovers.read_after(
-            {"login": SAVED, "item_id": item.id, "item_label": item.label}
-        )
-
-    async def _card(self, session: Session, item_id: Any) -> _Login:
-        """지금 열린 페이지의 주소로 카드를 만든다."""
-        url = session.page.url
-        host = _host(url)
-        if session.stopped_by:
-            raise ToolError(f"사람 확인이 먼저 필요합니다 ({session.stopped_by}). {ASK_USER}")
-        if host != session.site:
-            raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요")
-        site = registrable(host) if url.startswith("https://") else None
-        if site is None:
+        saved = {"item_id": login.item.id, "item_label": login.item.label}
+        note = SAVED
+        if login.info.log_in:
+            if self._urls(session, plan) == login.urls:
+                try:
+                    page = json.loads(await self._sessions.act(self._filled(login)))
+                    return json.dumps({"login": LOGGED_IN, **saved, **page}, ensure_ascii=False)
+                except ToolUnsure:
+                    raise
+                except ToolError:
+                    note = CHANGED
+                except Exception as exc:
+                    # 오류의 글에는 넣은 값이 있을 수 있다.
+                    logger.warning("saved login could not be used: %s", type(exc).__name__)
+                    raise ToolUnsure(
+                        "로그인을 볼트에 저장하고 버튼을 눌렀지만 됐는지 알 수 없습니다. browser_look 으로 확인하세요"
+                    ) from None
+            else:
+                note = CHANGED
+        try:
+            return await self._handovers.read_after({"login": note, **saved})
+        except ToolError:
             raise ToolError(
-                "주소가 https 가 아니거나 도메인이 없어 로그인을 저장할 수 없는 페이지입니다. browser_ask_user 로 화면을 넘기세요"
-            )
-        # 다른 사이트의 프레임에 있는 칸이면 카드의 사이트와 넣을 사이트가 달라진다.
-        if not any(
-            element.kind in ("field", "password")
-            and element.frame.url.startswith("https://")
-            and registrable(_host(element.frame.url)) == site
-            for element in session.elements.values()
+                f"로그인은 볼트에 저장했지만({saved}) 화면을 읽지 못했습니다. browser_visit 으로 로그인 화면을 다시 여세요"
+            ) from None
+
+    @staticmethod
+    def _urls(session: Session, plan: list[tuple[Step, Element]]) -> list[str]:
+        return [session.page.url, *(element.frame.url for _, element in plan)]
+
+    @staticmethod
+    def _filled(login: _Login) -> dict[str, Any]:
+        """카드에 적은 단계에 방금 저장한 항목을 넣은 browser_act 의 인자."""
+        item = {"item_id": login.item.id, "item_label": login.item.label}
+        steps = [
+            step.model_dump(exclude_none=True) | (item if step.action == "fill_vault" else {})
+            for step in login.steps
+        ]
+        return {"site": login.page_site, "steps": steps}
+
+    async def _card(
+        self, session: Session, arguments: dict[str, Any]
+    ) -> tuple[_Login, list[tuple[Step, Element]]]:
+        """지금 열린 페이지의 주소, 칸, 버튼으로 카드를 만든다."""
+        if _host(session.page.url) != session.site:
+            raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요")
+        plan = self._sessions.plan(session, {"site": session.site, "steps": arguments.get("steps")})
+        *fills, (last, pressed) = plan
+        if (
+            not fills
+            or any(step.action != "fill_vault" or FILLS.get(step.field or "") != element.kind for step, element in fills)
+            or not (last.action == "enter" or (last.action == "click" and pressed.kind == "button"))
         ):
             raise ToolError(
-                "이 화면에는 이 사이트의 아이디나 비밀번호를 쓸 칸이 없습니다. 로그인 화면을 먼저 열고, "
-                "다른 사이트의 로그인 창이면 browser_ask_user 로 화면을 넘기세요"
+                "steps 에는 아이디 칸(username)과 비밀번호 칸(password)에 넣는 fill_vault 와, 마지막으로 로그인 버튼을 누르는 "
+                f"click 이나 enter 만 적습니다. 그런 칸이 없으면 로그인 화면을 먼저 열고, 그래도 없으면 {HAND_OVER}"
             )
-        logins = [item for item in await self._vault.list() if item.kind == "login"]
-        here = {
-            item.id: item for item in logins if any(registrable(d) == site for d in item.domains)
-        }
-        if item_id is not None and item_id not in here:
-            raise ToolError("item_id 는 이 사이트에 저장한 로그인이어야 합니다. vault_list 로 확인하세요")
-        if here and item_id is None:
-            saved = ", ".join(f"{item.label} (item_id: {item.id})" for item in here.values())
+        hosts = {_host(element.frame.url) for _, element in plan}
+        host = next(iter(hosts))
+        site = registrable(host)
+        if (
+            len(hosts) > 1
+            or site is None
+            or site != registrable(session.site)
+            or not all(url.startswith("https://") for url in self._urls(session, plan))
+        ):
             raise ToolError(
-                f"이 사이트에 저장한 로그인이 있습니다: {saved}. 먼저 fill_vault 로 넣어 보고, 틀렸다고 나오면 그 "
-                "item_id 를 적어 다시 부르세요"
+                "주소가 https 가 아니거나 도메인이 없거나, 다른 사이트의 로그인 창이라 저장할 수 없는 화면입니다. "
+                + HAND_OVER
             )
+        item, logins = await self._saved(host, arguments.get("item_id"))
+        # 다른 가게나 다른 사람의 하위 도메인일 수 있다. 저장만 하고, 넣을 때 다시 승인을 받는다.
+        moved = item is not None and item.login_host not in (None, host)
+        names = ", ".join(_quoted(element.name) for _, element in fills)
+        press = "에서 Enter 를" if last.action == "enter" else "을(를)"
         now = utcnow()
-        return _Login(
-            s.LoginRequest(
-                id=new_id("lgn"),
-                conversation_id=browser_conversation_id.get() or "",
-                task_id=browser_task_id.get() or "",
-                site=site,
-                host=host,
-                caution=caution(host, site, [d for item in logins for d in item.domains]),
-                item_label=here[item_id].label if item_id else None,
-                status="waiting",
-                created_at=now,
-                expires_at=now + timedelta(seconds=WAIT_SECONDS),
-            ),
-            item_id,
+        info = s.LoginRequest(
+            id=new_id("lgn"),
+            conversation_id=browser_conversation_id.get() or "",
+            task_id=browser_task_id.get() or "",
+            site=site,
+            host=host,
+            caution=f"저장한 곳({item.login_host})과 다른 주소입니다"
+            if moved
+            else caution(host, site, [d for saved in logins for d in saved.domains]),
+            action=None if moved else f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다",
+            item_label=item.label if item else None,
+            status="waiting",
+            created_at=now,
+            expires_at=now + timedelta(seconds=WAIT_SECONDS),
         )
+        steps = [step for step, _ in plan]
+        return _Login(info, item, steps, self._urls(session, plan), session.site), plan
+
+    async def _saved(self, host: str, item_id: Any) -> tuple[s.VaultItem | None, list[s.VaultItem]]:
+        """고칠 항목과, 저장해 둔 모든 로그인. 이 화면에 넣을 수 있는 것이 있으면 새로 저장하지 않는다."""
+        logins = [item for item in await self._vault.list() if item.kind == "login"]
+        here = [item for item in logins if is_domain_allowed(host, item.domains)]
+        if item_id is not None:
+            item = next((item for item in here if item.id == item_id), None)
+            if item is None:
+                raise ToolError("item_id 는 이 사이트에 저장한 로그인이어야 합니다. vault_list 로 확인하세요")
+            return item, logins
+        if here:
+            saved = ", ".join(f"{item.label} (item_id: {item.id})" for item in here)
+            raise ToolError(
+                f"이 사이트에 저장한 로그인이 있습니다: {saved}. 먼저 browser_act 의 fill_vault 로 넣어 보고, 틀렸다고 나오면 "
+                "그 item_id 를 적어 다시 부르세요"
+            )
+        return None, logins
 
     async def _wait(self, login: _Login) -> str:
         while len(self._logins) >= MAX_REMEMBERED:
@@ -193,17 +273,20 @@ class LoginRequests:
                 return login.info
             if login.info.status != "waiting":
                 raise LoginError(410, "이미 끝난 카드입니다")
-            if login.item_id is not None:
-                if await self._vault.update(login.item_id, fields) is None:
+            if login.item is not None:
+                item = await self._vault.update(login.item.id, fields)
+                if item is None:
                     raise LoginError(409, "그사이 볼트에서 지운 항목입니다")
             elif "username" not in fields:
                 raise LoginError(422, "아이디를 적어 주세요")
             else:
                 site = login.info.site
                 item = await self._vault.add(
-                    s.VaultItemCreate(kind="login", label=site, domains=[site], fields=fields)
+                    s.VaultItemCreate(kind="login", label=site, domains=[site], fields=fields),
+                    login_host=login.info.host,
                 )
-                login.item_id = item.id
+            login.item = item
+            login.info.log_in = values.log_in and login.info.action is not None
             self._set(login, "saved")
         await self._announce(login.info)
         return login.info
@@ -220,22 +303,39 @@ class LoginRequests:
     # --- 툴 ---
 
     def tools(self) -> list[Tool]:
+        step = {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["fill_vault", "click", "enter"]},
+                "ref": {"type": "integer", "description": "elements 의 [번호]"},
+                "name": {"type": "string", "description": "elements 에 나온 이름 그대로"},
+                "field": {
+                    "type": "string",
+                    "enum": list(FILLS),
+                    "description": "fill_vault: 그 칸에 넣을 것",
+                },
+            },
+            "required": ["action", "ref", "name"],
+        }
         return [
             Tool(
                 ToolSpec(
                     ASK_LOGIN,
                     "browser_visit 으로 열어 둔 로그인 화면의 사이트가 vault_list 에 없을 때, 사용자가 아이디와 비밀번호를 "
-                    "적어 볼트에 저장하는 카드를 띄운다. 카드의 사이트는 서버가 지금 열린 페이지의 주소로 적는다. 저장하면 "
-                    "볼트 항목과 지금 화면을, 사용자가 직접 로그인하면 바뀐 화면을 돌려준다. 아이디나 비밀번호를 대화로 "
-                    "묻지 않는다. 캡차와 2단계 인증에는 browser_ask_user 를 쓴다.",
+                    "적어 볼트에 저장하는 카드를 띄운다. 카드의 사이트는 서버가 지금 열린 페이지의 주소로 적는다. steps 에는 "
+                    "저장한 뒤 할 일(아이디 칸, 비밀번호 칸, 로그인 버튼)을 적는다. 사용자가 저장하고 로그인하기를 고르면 "
+                    "그대로 넣고 눌러 바뀐 화면을 돌려준다. 아이디나 비밀번호를 대화로 묻지 않는다. 캡차와 2단계 인증에는 "
+                    "browser_ask_user 를 쓴다.",
                     {
                         "type": "object",
                         "properties": {
+                            "steps": {"type": "array", "maxItems": MAX_STEPS, "items": step},
                             "item_id": {
                                 "type": "string",
                                 "description": "저장해 둔 로그인이 틀렸을 때만, 고칠 볼트 항목 id",
-                            }
+                            },
                         },
+                        "required": ["steps"],
                     },
                 ),
                 s.RiskLevel.LOW,

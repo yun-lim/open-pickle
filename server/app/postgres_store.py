@@ -43,6 +43,11 @@ _FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
 # 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
 _FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
 
+_VAULT_RECORDS = (
+    "SELECT id, kind, label, domains, fields, ciphertext, created_at, host AS login_host "
+    "FROM vault_items LEFT JOIN vault_login_hosts ON item_id = id"
+)
+
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
 SCHEDULES_SCHEMA_SQL = """
@@ -340,14 +345,20 @@ class PostgresStore:
                 record.ciphertext,
                 record.created_at,
             )
+            if record.login_host is not None:
+                await conn.execute(
+                    "INSERT INTO vault_login_hosts (item_id, host) VALUES ($1, $2)",
+                    record.id,
+                    record.login_host,
+                )
             await _audit(conn, "user", "vault.created", record.id, {"kind": record.kind})
 
     async def get_vault_record(self, item_id: str) -> VaultRecord | None:
-        row = await self.pool.fetchrow("SELECT * FROM vault_items WHERE id = $1", item_id)
+        row = await self.pool.fetchrow(f"{_VAULT_RECORDS} WHERE id = $1", item_id)
         return VaultRecord(**row) if row else None
 
     async def list_vault_records(self) -> list[VaultRecord]:
-        rows = await self.pool.fetch("SELECT * FROM vault_items ORDER BY created_at, id")
+        rows = await self.pool.fetch(f"{_VAULT_RECORDS} ORDER BY created_at, id")
         return [VaultRecord(**r) for r in rows]
 
     async def update_vault_record(self, record: VaultRecord) -> bool:

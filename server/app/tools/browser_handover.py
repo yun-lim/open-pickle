@@ -79,11 +79,6 @@ def _site(url: str) -> str:
     return _host(url) or "주소가 없는 화면"
 
 
-def not_done(status: str) -> ToolError:
-    """끝을 누르지 않고 시간이 지났으면 로그인이나 결제까지 해 두었을 수 있다."""
-    return ToolUnsure(EXPIRED) if status == "expired" else ToolError(CANCELED)
-
-
 class HandoverError(Exception):
     """사용자의 요청을 처리할 수 없다. 메시지는 앱에 그대로 보여 준다."""
 
@@ -154,13 +149,15 @@ class BrowserHandovers:
 
     async def hand_over(self, session: Session, reason: str) -> None:
         """lend 로 빌린 세션을 넘기고, 사용자가 끝냈다고 할 때까지 기다린다. 끝내지 않으면 ToolError 다."""
-        task_id = browser_task_id.get()
-        if session.declined is not None and session.declined[0] == task_id:
-            raise not_done(session.declined[1])
-        status = await self._hand_over(session, reason, task_id)
+        session.refuse_again()
+        session.lent = True
+        session.checked.clear()
+        status = await self._hand_over(session, reason, browser_task_id.get())
+        if status == "expired":
+            # 끝을 누르지 않았어도 로그인이나 결제까지 해 두었을 수 있다.
+            raise session.decline(ToolUnsure(EXPIRED))
         if status != "done":
-            session.declined = (task_id, status)
-            raise not_done(status)
+            raise session.decline(ToolError(CANCELED))
 
     async def read_after(self, note: dict[str, str] | None = None) -> str:
         """사용자가 끝낸 뒤의 화면을 모델에 돌려준다."""
@@ -476,7 +473,7 @@ class BrowserHandovers:
             Tool(
                 ToolSpec(
                     "browser_ask_user",
-                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트에 없는 로그인, "
+                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트로 안 되는 로그인, "
                     "캡차, 2단계 인증, 결제의 마지막 버튼에 쓴다. 사용자가 끝냈다고 하면 바뀐 화면을 돌려준다. "
                     "끝날 때까지 기다리므로 넘기기 전에 할 수 있는 입력은 먼저 해 둔다.",
                     {
