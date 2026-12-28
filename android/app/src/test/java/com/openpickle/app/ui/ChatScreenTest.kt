@@ -1096,7 +1096,7 @@ private class ChatServer {
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
-        val missing = gone && path.startsWith("/conversations/")
+        val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val answer = when {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
@@ -1117,7 +1117,6 @@ private class ChatServer {
             else -> """{"items":[]}"""
         }.toByteArray()
         val refused = refuseHistory && path.endsWith("/messages") || path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
-        val missing = !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         call.getOutputStream().run {
             write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()
