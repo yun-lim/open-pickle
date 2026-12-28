@@ -155,9 +155,11 @@ jobs:
           # 되돌리려고 api 를 멈추기를 기다리다 끊겨도 api 는 다시 켜져 있다.
           api=$(docker compose ps -q api)
           docker kill -s STOP $api
-          sudo ./restore.sh --apply --yes "$(sudo find $backups -name '*.dump' | head -1)" > /tmp/restore.log 2>&1 &
+          # sudo 까지 끊으면 그 뒤의 글이 기록에 남지 않으므로 스크립트만 끊는다.
+          sudo bash -c 'echo $$ > /tmp/restore.pid; exec ./restore.sh --apply --yes "$1"' _ \
+            "$(sudo find $backups -name '*.dump' | head -1)" > /tmp/restore.log 2>&1 &
           timeout 60 sh -c 'until grep -q 멈춥니다 /tmp/restore.log; do sleep 0.2; done'
-          sleep 2 && sudo pkill -TERM -f '[r]estore.sh --apply' && sleep 5 && docker kill -s CONT $api
+          sleep 2 && sudo kill -TERM "$(cat /tmp/restore.pid)" && sleep 5 && docker kill -s CONT $api
           if wait $!; then exit 1; fi
           cat /tmp/restore.log
           grep -q '답하는 것을 확인했습니다' /tmp/restore.log
