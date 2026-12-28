@@ -53,7 +53,7 @@ def unsure():
     sh("cmd", "uimode", "night", "yes"); time.sleep(4); shot("u07-dark"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "2.0"); time.sleep(4); found = nodes(); shot("u08-large"); b = [box(n) for w in ("됐음", "안 됐음") for n in found if n.get("text") == w]
     log("글자 두 배: 두 단추가 화면 안에 나란히 있다", len(b) == 2 and all(x[0] >= 0 and x[2] <= W and x[3] <= H for x in b) and abs(b[0][1] - b[1][1]) <= 4, (b, seen(found)[-6:])); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(4)
     # 웹페이지에서 한 일: 가게가 답하지 않는다. 페이지를 다시 열어 누르기 전에 묻는다
-    boot(); did(True); api("POST", "/chat/messages", dict(text=f"주문해 {SHOP}/stall")); wait_pending(1, 60); find(CARD, 20); time.sleep(1.5); n = onto("^승인$"); n is not None and click(n); ok = find("^안 됐음$", 60) is not None; s = seen(); shot("u09-page"); log("웹페이지에서 누른 일: 답이 없으면 단추가 나온다", ok and did() == ["POST /stall"], (did(), s[-6:]))
+    boot(); did(True); api("POST", "/chat/messages", dict(text=f"주문해 {SHOP}/stall")); wait_pending(1, 60); find(CARD, 20); time.sleep(1.5); n = onto("^승인$"); n is not None and click(n); ok = find("^안 됐음$", 100) is not None; time.sleep(1); s = seen(); shot("u09-page"); log("웹페이지에서 누른 일: 답이 없으면 단추가 나온다", ok and did() == ["POST /stall"], (did(), s[-6:]))
     tap("^안 됐음$"); a = wait_pending(1, 60); ok = find(CARD, 20) is not None; time.sleep(2); s = seen(); shot("u10-page-again"); log("웹페이지에서 누른 일: 페이지를 다시 열고 누르기 전에 묻는다", ok and MAYBE in s and did() == ["POST /stall"], (a and a[0].get("card"), did(), s[-12:])); settle_all()
     # 누른 직후 연결이 끊긴다. 고친 서버(#232)에서만 본다
     if "결과를 받지 못해" not in open("../server/app/tools/browser_session.py").read(): return

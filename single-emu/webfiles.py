@@ -6,9 +6,12 @@ from papers import NO_APP, front, on_phone, raw
 from waits import boot, has, pending, settle_all
 
 
+def answers(): return [m for m in api("GET", "/conversations/conv_main/messages?limit=6")["items"] if m["role"] == "assistant"]
 def bring(name, t=90):
-    api("POST", "/chat/messages", dict(text=f"받아줘 {SHOP}/orders {name}")); find("^(받은 파일을 붙였습니다|파일을 받지 못했습니다)", t); time.sleep(2)
-    last = [m for m in api("GET", "/conversations/conv_main/messages?limit=4")["items"] if m["role"] == "assistant"]; return last[-1] if last else {}
+    """이번 말의 답이 새로 올 때까지 기다린다. 앞 답에도 같은 글이 있어 화면의 글로는 알 수 없다."""
+    before = {m["id"] for m in answers()}; api("POST", "/chat/messages", dict(text=f"받아줘 {SHOP}/orders {name}")); end = time.time() + t
+    while time.time() < end and not [m for m in answers() if m["id"] not in before]: time.sleep(1)
+    time.sleep(3); new = [m for m in answers() if m["id"] not in before]; return new[-1] if new else {}
 
 
 def webfiles():
