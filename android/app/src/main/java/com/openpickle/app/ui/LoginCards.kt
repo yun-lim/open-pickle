@@ -292,13 +292,11 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
         unsaved = username.isNotEmpty() || password.isNotEmpty(),
         securePolicy = SecureFlagPolicy.SecureOn,
         actions = { close ->
-            if (login.action == null) {
-                SecondaryButton("닫기", close, Modifier.weight(1f), sending == null)
-                PrimaryButton(label(SAVE_ONLY, sending), { save(false) }, Modifier.weight(1.45f), open && filled)
-            } else {
-                SecondaryButton(label(SAVE_ONLY, sending), { save(false) }, Modifier.weight(1f), open && filled)
-                PrimaryButton(label(LOG_IN, sending), { save(true) }, Modifier.weight(1.45f), open && filled)
-            }
+            val logIn = login.action != null
+            SecondaryButton("닫기", close, Modifier.weight(1f), sending == null)
+            PrimaryButton(
+                label(if (logIn) LOG_IN else SAVE_ONLY, sending), { save(logIn) }, Modifier.weight(1.45f), open && filled,
+            )
         },
     ) {
         // 시트는 창이 따로라 입력 칸이 있는 곳에서 복사와 붙여넣기를 막는다.
@@ -347,12 +345,16 @@ private fun LoginInput(login: LoginRequest, logins: LoginCards) {
                     )
                     problem?.let { SheetNotice(it, isError = true) }
                 }
-                PlainTextButton(
-                    if (sending == DIRECT) "알리는 중…" else DIRECT,
-                    { send(DIRECT) { logins.finish(login, direct = true) } },
-                    Modifier.padding(top = 4.dp).offset(x = (-10).dp),
-                    enabled = sending == null && remaining != null,
-                )
+                Column(Modifier.padding(top = 4.dp).offset(x = (-10).dp)) {
+                    if (login.action != null) {
+                        PlainTextButton(label(SAVE_ONLY, sending), { save(false) }, enabled = open && filled)
+                    }
+                    PlainTextButton(
+                        if (sending == DIRECT) "알리는 중…" else DIRECT,
+                        { send(DIRECT) { logins.finish(login, direct = true) } },
+                        enabled = sending == null && remaining != null,
+                    )
+                }
             }
         }
     }
