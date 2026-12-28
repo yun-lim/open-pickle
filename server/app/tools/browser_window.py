@@ -19,10 +19,15 @@ CDP 가 어느 프레임이 이동을 일으켰는지 알려 주지 않기 때�
 요청은 두 곳에서 멈춘다. Playwright 의 route 는 302 로 이어진 요청을 놓치고, 페이지마다 거는 CDP 는 새 창의 첫 요청을
 놓친다. 브라우저 전체에 CDP 를 하나 걸면 다 보이지만, 서버가 죽어도 컨테이너의 브라우저에 남아 모든 페이지를 멈춘다.
 route 를 걸면 Playwright 가 그 창의 캐시를 끄고, 다른 CDP 연결로는 다시 켜지지 않는다.
+
+로그인과 상관없이, 창의 크기가 바뀌면 새로 고치는 페이지가 주문을 다시 보내지 못하게 한다. 넘겨받기는 창을 폰 크기로
+바꿨다가 되돌린다. 폼을 보내 받은 페이지를 스크립트가 새로 고치면 Chromium 은 묻지 않고 그 폼을 다시 보낸다.
 """
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -32,6 +37,9 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from .addresses import KnownAddresses
+
+# 창의 크기가 바뀐 뒤 이만큼 안에 새로 고치면 크기가 바뀌어서라고 본다. 조금 기다렸다 새로 고치는 페이지도 있다.
+RESIZE_SECONDS = 3
 
 
 def _host(url: str) -> str:
@@ -278,7 +286,7 @@ class Window:
         return watched.result()[1]["targetId"]
 
     def watch(self, page: Any) -> asyncio.Future[tuple[Any, dict[str, Any]]]:
-        """그 페이지에서 302 로 이어진 요청을 보내기 전에 본다."""
+        """그 페이지에서 302 로 이어진 요청과, 크기가 바뀌어 다시 보내는 폼을 보내기 전에 본다."""
         if page not in self.watching:
             self.watching[page] = asyncio.ensure_future(self._watch(page))
         return self.watching[page]
@@ -288,11 +296,27 @@ class Window:
 
         cdp = await self.context.new_cdp_session(page)
         target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
+        resized = -math.inf
+        # 크기가 바뀌어 새로 고치려는 프레임
+        reloading: set[str] = set()
+
+        def on_resized(_: Any) -> None:
+            nonlocal resized
+            resized = time.monotonic()
+
+        def on_leaving(event: dict[str, Any]) -> None:
+            by_size = event["reason"] == "reload" and time.monotonic() - resized < RESIZE_SECONDS
+            (reloading.add if by_size else reloading.discard)(event["frameId"])
 
         async def on_paused(event: dict[str, Any]) -> None:
             request = event["request"]
             answer = {"requestId": event["requestId"]}
+            by_size = event["frameId"] in reloading
+            reloading.discard(event["frameId"])
             with suppress(PlaywrightError):
+                if by_size and request["method"] != "GET":
+                    await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
+                    return
                 if event.get("redirectedRequestId") and event["frameId"] == target["targetId"]:
                     if self.sites and not self.leaving:
                         await self.learn_domains()
@@ -303,7 +327,10 @@ class Window:
                         return
                 await cdp.send("Fetch.continueRequest", answer)
 
+        cdp.on("Page.frameResized", on_resized)
+        cdp.on("Page.frameRequestedNavigation", on_leaving)
         cdp.on("Fetch.requestPaused", on_paused)
+        await cdp.send("Page.enable")
         await cdp.send("Fetch.enable", {"patterns": [{"resourceType": "Document"}]})
         return cdp, target
 
