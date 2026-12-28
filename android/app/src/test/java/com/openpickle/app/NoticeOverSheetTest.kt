@@ -295,6 +295,41 @@ class NoticeOverSheetTest {
     }
 
     @Test
+    fun `폰을 돌린 뒤 직접 로그인이나 그만두기를 알리지 못하면 새 화면에 알리고, 다시 누를 수 있다`() {
+        val untold = "알리지 못했습니다. 다시 눌러 주세요."
+        for (choice in listOf("저장하지 않고 직접 로그인", "그만두기")) {
+            /** 누르고 [times] 번째 요청의 답이 오기 전에 폰을 돌린다. */
+            fun pressAndTurn(server: ChatServer, times: Int) {
+                server.holdLogin()
+                press(choice)
+                while (server.log.count { it.endsWith("/vault/logins/l1/finish") } < times) frames(5)
+                val saved = Bundle()
+                activity.pause().stop().saveInstanceState(saved).destroy()
+                activity = Robolectric.buildActivity(MainActivity::class.java).setup(saved)
+                waitFor(choice)
+                assertTrue(nodes().none { untold in it.words() })
+            }
+            val direct = choice != "그만두기"
+            val server = ChatServer()
+            connect(server)
+            waitFor("실시간 연결됨")
+            server.askLogin()
+            waitFor("로그인 적기")
+            if (direct) press("로그인 적기")
+            pressAndTurn(server, times = 1)
+            server.releaseLogin(ok = false)
+            waitFor(untold)
+            val shown = if (direct) roots().drop(1) else roots()
+            assertTrue(shown.flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }.any { untold in it.words() })
+            pressAndTurn(server, times = 2)
+            server.endLogin("l1", if (direct) "direct" else "canceled")
+            waitFor(if (direct) "직접 로그인할 화면을 준비하고 있습니다." else "로그인하지 않기로 했습니다.")
+            server.releaseLogin()
+            server.close()
+        }
+    }
+
+    @Test
     fun `열어 보고 있는 넘겨받은 화면의 알림은 띄우지 않고 떠 있으면 치우며, 다른 화면의 알림은 띄운다`() {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)

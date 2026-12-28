@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
@@ -54,7 +56,9 @@ class ApprovalCardTest {
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(blankActivity).around(compose)
 
-    private fun show(card: String?) {
+    private val pressed = mutableListOf<String>()
+
+    private fun show(card: String?, isNew: Boolean = false) {
         val approval = """{"id":"a","task_id":"t","tool_name":"gmail_send","summary":"메일 보내기 · 주간 보고","risk":"high",
             "arguments":{"subject":"주간 보고"},"status":"pending","expires_at":"2026-12-28T10:45:00Z","card":$card}"""
         compose.setContent {
@@ -62,7 +66,7 @@ class ApprovalCardTest {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ApprovalCard(
                         Json.decodeFromString<ApprovalDto>(approval), ApprovalAvailability.Actionable,
-                        Instant.parse("2026-12-28T10:40:19Z"), {}, {},
+                        Instant.parse("2026-12-28T10:40:19Z"), isNew, { pressed += "승인" }, { pressed += "거절" },
                     )
                 }
             }
@@ -119,6 +123,37 @@ class ApprovalCardTest {
         show(card(line("받는 사람", people, false) + "," + line("내용", "10시에 봬요", true)))
         assertTrue("받는 사람 | $people" in read() && "내용 | 10시에 봬요" in read())
         compose.onAllNodes(hasText("나머지", substring = true)).assertCountEquals(0)
+    }
+
+    /** 새 카드가 뜨고 [millis] 가 지났다. */
+    private fun showNew(millis: Long) {
+        compose.mainClock.autoAdvance = false
+        show("null", isNew = true)
+        compose.mainClock.advanceTimeBy(millis)
+    }
+
+    @Test
+    fun `새 카드는 뜬 직후 손가락으로 누르면 아무 일도 없다`() {
+        showNew(500)
+        listOf("거절", "승인").forEach { compose.onNodeWithText(it).performClick() }
+        // 막는 동안 누른 것이 풀린 뒤에 눌리지도 않는다.
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(emptyList<String>(), pressed)
+    }
+
+    @Test
+    fun `새 카드도 잠깐 뒤에는 눌린다`() {
+        showNew(750)
+        listOf("거절", "승인").forEach { compose.onNodeWithText(it).performClick() }
+        compose.mainClock.advanceTimeBy(100)
+        assertEquals(listOf("거절", "승인"), pressed)
+    }
+
+    @Test
+    fun `새 카드도 TalkBack 으로는 바로 눌린다`() {
+        showNew(100)
+        listOf("거절", "승인").forEach { compose.onNodeWithText(it).performSemanticsAction(SemanticsActions.OnClick) }
+        assertEquals(listOf("거절", "승인"), pressed)
     }
 
     @Test
