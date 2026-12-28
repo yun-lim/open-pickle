@@ -627,7 +627,8 @@ class PostgresStore:
                 )
                 await conn.execute(
                     """
-                    UPDATE approvals SET summary = $2, arguments = '{}', decision_note = NULL
+                    UPDATE approvals
+                    SET summary = $2, arguments = '{}', card = NULL, decision_note = NULL
                     WHERE conversation_id = $1
                     """,
                     conversation_id,

@@ -878,7 +878,12 @@ class InMemoryStore:
             for approval in self.approvals.values():
                 if approval.conversation_id == conversation_id:
                     self.approvals[approval.id] = approval.model_copy(
-                        update={"summary": DELETED_TITLE, "arguments": {}, "decision_note": None}
+                        update={
+                            "summary": DELETED_TITLE,
+                            "arguments": {},
+                            "card": None,
+                            "decision_note": None,
+                        }
                     )
             # 승인 알림에는 대화 id 없이 태스크 id 만 있다.
             self.outbox = [
