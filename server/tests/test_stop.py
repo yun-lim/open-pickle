@@ -690,6 +690,40 @@ def test_a_job_starts_nothing_new_while_stopping(assistant, monkeypatch):  # noq
     )
 
 
+def test_a_job_starts_nothing_new_while_the_stop_looks_it_up(assistant, monkeypatch):  # noqa: F811
+    """승인이 필요 없는 일이 막 끝난 때이다. 닫을 카드가 없으면 태스크를 읽기 전부터 막는다."""
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [calling("look", "add"), text_reply("끝")]
+    )
+    looking, gate = [], asyncio.Event()
+
+    async def look(arguments):
+        looking.append(arguments)
+        await gate.wait()
+        return "찾음"
+
+    add_tool(client, "look", look)
+    added = counting(client, "add", changes=True)
+    ask(client)
+    (job,) = wait_for_job(client, "running")
+    until(lambda: looking)
+    runtime = client.app.state.runtime
+    run, read = runtime.jobs.get(job["id"]).run, runtime.store.get_task
+
+    async def read_late(task_id):
+        monkeypatch.setattr(runtime.store, "get_task", read)
+        gate.set()
+        async with asyncio.timeout(10):
+            while not (added or run.done()):
+                await asyncio.sleep(0)
+        return await read(task_id)
+
+    monkeypatch.setattr(runtime.store, "get_task", read_late)
+    client.portal.call(main._stop_task, runtime, job["id"])
+    wait_until_idle(client)
+    assert (added, jobs(client)[0]["status"]) == ([], "canceled")
+
+
 def test_a_job_that_is_telling_its_end_is_not_stopped(assistant, monkeypatch):  # noqa: F811
     """다시 켠 뒤 승인한 일의 결과를 적는 중에 멈춰도, 끝난 것과 멈춘 것을 함께 남기지 않는다."""
     client, _, _ = assistant([START, text_reply("시작했어요")], [tool_reply("mail"), text_reply("끝")])
