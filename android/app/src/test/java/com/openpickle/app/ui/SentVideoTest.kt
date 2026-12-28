@@ -197,6 +197,16 @@ class SentVideoTest {
     }
 
     @Test
+    fun `원본을 가진 앱이 오류를 내도 보낸 장면을 보인다`() {
+        giveScenes(42_000)
+        upload()
+        gallery.broken = true
+        card(files())
+        compose.waitUntil(5_000) { viewed == listOf("v1") }
+        assertNull(opened())
+    }
+
+    @Test
     fun `대화를 지우면 원본이 있는 자리와 읽을 권한을 지우고, 원본은 그대로 둔다`() {
         giveScenes(42_000)
         val ways = mapOf<String, suspend () -> Unit>(
@@ -241,6 +251,7 @@ class SentVideoTest {
 
     class Gallery : ContentProvider() {
         val original: File = File.createTempFile("original", ".mp4").apply { writeText(ORIGINAL); deleteOnExit() }
+        var broken = false
 
         override fun onCreate() = true
         override fun getType(uri: Uri) = "video/mp4"
@@ -250,6 +261,7 @@ class SentVideoTest {
         override fun delete(uri: Uri, where: String?, args: Array<String>?) = 0
         override fun update(uri: Uri, values: ContentValues?, where: String?, args: Array<String>?) = 0
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            check(!broken)
             if (!original.exists()) throw FileNotFoundException()
             return ParcelFileDescriptor.open(original, ParcelFileDescriptor.MODE_READ_ONLY)
         }
