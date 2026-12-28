@@ -1227,11 +1227,14 @@ class ChatScreenTest {
         openTask = "t9"
         open(wait = false)
         waitFor("먼저 답으로 감") { answerInView() }
+        // 다시 연결돼도 글을 읽지 못한 채로 두어, 손으로 옮긴 다음에 맞추게 한다.
+        server.holdRecent()
         server.disconnect()
         waitFor("끊김") { shown().any { it.startsWith("연결 끊김") || it.startsWith("실시간 연결 중") } }
         drag(400f)
         val held = placeOf("글 7")
         assertTrue("손으로 옮겼다: ${shown().map { it.take(20) }}", held.isNotEmpty())
+        server.releaseRecent()
         server.releaseApprovals()
         waitFor("연결") { "실시간 연결됨" in shown() }
         waitFor("알림 처리") { openTask == null }
