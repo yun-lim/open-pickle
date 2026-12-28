@@ -173,8 +173,12 @@ _CHECKBOX = re.compile(r"<li( class=\"numbered\"[^>]*)?>(\s*<p>)?\[([ xX])\] ")
 
 _WORD = re.compile(r"[^\W_]+|[%₩$€£¥℃°]+")
 _MARKS = str.maketrans("", "", "*_`~\\[]")
-# 파일에 글자로 나오지 않는 것: 코드의 언어 이름, 링크의 주소, 네모로 바뀌는 "[x]", 저절로 세는 "1.", 발표자 메모의 표시
-_LANGUAGE = re.compile(rf"^({_BEFORE}(?:`{{3,}}|~{{3,}}))[ \t]*[\w+#.-]*[ \t]*$", re.MULTILINE | re.ASCII)
+# 파일에 글자로 나오지 않는 것: 코드의 언어 이름과 설정(```python title="a.py"), 링크의 주소, 네모로 바뀌는 "[x]", 저절로 세는 "1.", 발표자 메모의 표시
+_LANGUAGE = re.compile(
+    rf"^({_BEFORE}(?:`{{3,}}|~{{3,}}))[ \t]*"
+    r"(?:(?:[\w+#.-]+|[가-힣]+)(?:[ \t]+(?:\{[^}\n]*\}|[\w-]+=(?:\"[^\"\n]*\"|\S+)))*[ \t]*)?$",
+    re.MULTILINE | re.ASCII,
+)
 _ADDRESS_PART = re.compile(
     r"(?<=\])\(\s*<?(?:https?|mailto|tel):(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)", re.IGNORECASE
 )
