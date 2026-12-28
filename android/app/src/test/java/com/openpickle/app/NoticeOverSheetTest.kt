@@ -109,7 +109,7 @@ class NoticeOverSheetTest {
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 설정과 목록 창이 닫힌다`() {
         val extras = listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)
-        for (extra in extras) for (row in listOf(null, "스케줄", "기억", "Google 연결", "볼트", "대화", "서버 연결")) {
+        for (extra in extras) for (row in listOf(null, "스케줄", "기억", "규칙", "Google 연결", "볼트", "대화", "서버 연결")) {
             openSettings()
             row?.let { press(it) }
             assertEquals("$row", 1, sheets().size)

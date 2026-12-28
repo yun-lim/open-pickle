@@ -148,7 +148,7 @@ class SettingsTest {
         open()
         press("설정")
         val pressed = sheetRoots().nodes().filter { SemanticsActions.OnClick in it.config }.map { it.words().first() }
-        val order = listOf("알림", "스케줄", "기억", "Google 연결", "볼트", "대화", "서버 연결", "닫기")
+        val order = listOf("알림", "스케줄", "기억", "규칙", "Google 연결", "볼트", "대화", "서버 연결", "닫기")
         assertEquals(order, pressed.filter { it in order })
         assertFalse(shown().toString(), shown().any { server.url in it })
         press("서버 연결")
@@ -159,7 +159,7 @@ class SettingsTest {
     fun `안쪽 창을 닫으면 설정으로 돌아오고, 설정을 닫으면 채팅이다`() {
         open()
         press("설정")
-        for (row in listOf("스케줄", "기억", "Google 연결", "볼트", "대화")) {
+        for (row in listOf("스케줄", "기억", "규칙", "Google 연결", "볼트", "대화")) {
             press(row)
             assertEquals(1, sheets().size)
             press("닫기")
