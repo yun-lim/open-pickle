@@ -227,6 +227,8 @@ def job_report(
         head, first = ASKED_HEAD, question
     elif stopped:
         head, first = "맡기신 일을 멈췄습니다", ""
+    elif undone_line(f"\n\n{body}"):
+        head, first = "맡기신 일이 끝났습니다. 못 한 일이 있습니다", ""
     else:
         head, first = "맡기신 일을 마쳤습니다", ""
     return "\n\n".join(filter(None, [f"{head}: {title}", "" if first in body else first, body]))
