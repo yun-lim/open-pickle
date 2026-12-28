@@ -719,6 +719,11 @@ def _time_argument(arguments: dict[str, Any], name: str) -> datetime | None:
     return moment if moment.tzinfo is None else moment.astimezone(DISPLAY_ZONE).replace(tzinfo=None)
 
 
+# 권하는 출발 시각에 더하는 시간. 실제 교통이 아니라 어림이다.
+SPARE = timedelta(minutes=10)
+TRAFFIC = 0.5
+
+
 def _arrival(
     leave: datetime | None, by: datetime | None, seconds: float | None, mode: str
 ) -> str:
@@ -736,18 +741,27 @@ def _arrival(
 
     # 길찾기 서버는 지금 길이 막히는지 모른다.
     drives = mode == "drive"
-    basis = "실시간 교통을 뺀 추정" if drives else "추정"
-    in_time = "제때 가려면 막히지 않아도" if drives else "제때 가려면"
+    basis = "길이 막히지 않을 때" if drives else "추정"
+    if by is not None:
+        latest = by - travel
+        advised = latest - SPARE - (travel * TRAFFIC if drives else timedelta())
+        advised -= timedelta(minutes=advised.minute % 5, seconds=advised.second)
+        why = "막힐 때와 주차, 걷기를" if drives else "헤매거나 기다릴 때를"
+        advice = f"권하는 출발: {show(advised)} ({why} 어림해 {length(latest - advised)} 더함"
+        advice += ". 출퇴근 시간이나 눈, 비면 더 일찍)" if drives else ")"
     if leave is None:
-        return f"{basis}: {show(by)} 에 {in_time} {show(by - travel)} 에는 출발"
+        return (
+            f"{advice}. {basis}: 이동 {length(travel)}. {show(latest)} 에 나서면 여유가 0분이니 출발 시각으로 권하지 "
+            "않는다"
+        )
     arrives = leave + travel
     text = f"{basis}: {show(leave)} 출발 + 이동 {length(travel)} = {show(arrives)} 예상 도착"
     if by is None:
         return text
-    if arrives <= by:
-        return f"{text}, {show(by)} 까지 {length(by - arrives)} 여유{'(막히면 줄어듦)' if drives else ''}"
-    late = length(arrives - by)
-    return f"{text}, {show(by)} 보다 {late} 늦음. {in_time} {late} 이른 {show(by - travel)} 에는 출발"
+    if arrives > by:
+        return f"{text}, {show(by)} 보다 {length(arrives - by)} 늦음. {advice}"
+    text += f", {show(by)} 까지 {length(by - arrives)} 여유"
+    return text if leave <= advised else f"{text}라 빠듯함. {advice}"
 
 
 def normalize_mode(mode: Any) -> str:
@@ -1689,8 +1703,8 @@ def build_directions_tool(*, client: PlacesClient | None = None) -> Tool:
             name="directions",
             description=(
                 "출발지와 도착지 사이의 이동 시간·거리를 계산한다. 나서는 시각이나 가야 하는 시각이 있으면 "
-                "leave_at, arrive_by 에 넣고, 두 일정 사이의 이동이면 둘 다 넣는다 — 도착 시각과 늦는 분, 여유를 "
-                "서버가 세어 arrival 로 주므로 직접 더하거나 빼지 않는다. mode 는 drive(자가용, 기본)·"
+                "leave_at, arrive_by 에 넣고, 두 일정 사이의 이동이면 둘 다 넣는다 — 도착 시각과 늦는 분, 여유, "
+                "권하는 출발을 서버가 세어 arrival 로 주므로 직접 더하거나 빼지 않는다. mode 는 drive(자가용, 기본)·"
                 "walk(도보)·bike(자전거)·transit(대중교통). OpenStreetMap Nominatim 지명 검색과 "
                 "FOSSGIS OSRM 무료 라우팅을 쓰며 API 키는 필요 없다. "
                 "drive·walk·bike 는 경로 거리와 예상 소요 시간을 돌려준다(실시간 교통·통행료 미반영, "
