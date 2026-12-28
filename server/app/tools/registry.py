@@ -38,6 +38,8 @@ said_now: ContextVar[str] = ContextVar("said_now", default="")
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
 # 그 카드에 사람이 읽게 적은 줄. 옛 서버가 띄운 카드면 없다 (as_shown).
 approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
+# 하는 사이에 사용자가 멈추라고 했는지. 승인받은 일은 결과가 나온 뒤에 멈추므로, 답을 오래 기다리는 툴은 이것을 보고 줄인다.
+stop_wanted: ContextVar[Callable[[], bool]] = ContextVar("stop_wanted", default=lambda: False)
 # 이번 답에 붙일, 모델이 만들었거나 받은 파일
 made_files: ContextVar[list[FileInfo]] = ContextVar("made_files")
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
