@@ -21,7 +21,7 @@ from PIL import Image
 from . import schemas as s
 from .agent import WRITE_ON_IMAGE
 from .documents import FONTS
-from .files import FileRecord, read_upload
+from .files import ONLY_FOR_USER, FileRecord, read_upload
 from .router import ToolSpec
 from .store import Store, new_id
 from .tools.browser_worker import BrowserLoadError, BrowserToolError
@@ -44,6 +44,7 @@ SIDE = 0.07
 # 이보다 긴 낱말은 줄을 나눠도 된다. 한글로 센 글자 수다.
 LONG_WORD = 12
 PLACES = {"top": "flex-start", "center": "center", "bottom": "flex-end"}
+PLACE_NAMES = {"top": "위", "center": "가운데", "bottom": "아래"}
 PARAMETERS = {
     "text": {
         "type": "string",
@@ -208,6 +209,8 @@ def build_text_tool(store: Store, redact: Callable[[str], str], draw: Draw) -> T
             raise ToolError("그런 파일이 없습니다. file_search 로 file_id 를 찾으세요")
         if picture.kind != "image":
             raise ToolError(f"사진이나 그림에만 넣을 수 있습니다: {picture.name}")
+        if not picture.images:
+            raise ToolError(f"{ONLY_FOR_USER} 글자를 넣을 수 없습니다: {picture.name}")
         title = Path(without_text(picture).name).stem.removesuffix(PLAIN)
         try:
             file = await put_text(draw, picture, lettering, file_id=new_id("file"), title=title)
