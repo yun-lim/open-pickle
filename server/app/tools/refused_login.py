@@ -35,6 +35,9 @@ OFFERED_JS = r"""() => {
       .some(el => offers(el) && shown(el));
 }"""
 
+BLOCKED = "'Google로 계속하기'는 Google이 막습니다."
+# 사이트가 빈 로그인 카드에 적을 말
+ANY_SITE = f"{BLOCKED} 그 사이트의 아이디와 비밀번호를 적어 주세요."
 # 툴 기록은 한 건에 500자까지 다음 답에 보인다. 까닭이 잘리지 않게 제목을 줄인다.
 TITLE_MAX_CHARS = 60
 
@@ -72,9 +75,7 @@ class GoogleLogin:
                 f"{self.site}의 아이디와 비밀번호로 로그인하고, 비밀번호가 없으면 '비밀번호 찾기'로 만들어 주세요."
             )
         else:
-            return (
-                f"'Google로 계속하기'는 Google이 막습니다. {self.site}의 아이디와 비밀번호로 로그인해 주세요."
-            )
+            return f"{BLOCKED} {self.site}의 아이디와 비밀번호로 로그인해 주세요."
         return f"Google은 프로그램이 여는 브라우저의 로그인을 막습니다. 직접 눌러도 같습니다. {instead}"
 
     def stopped(self, site: str, title: str) -> str:

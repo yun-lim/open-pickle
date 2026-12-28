@@ -103,12 +103,19 @@ class NoticeOverSheetTest {
         frames(60)
     }
 
+    /** 누르면 채팅에서 볼 것이 있는 알림. */
+    private val extras = listOf(
+        PhoneNotifications.EXTRA_TASK_ID,
+        PhoneNotifications.EXTRA_APPROVAL_ID,
+        PhoneNotifications.EXTRA_HANDOVER_ID,
+        PhoneNotifications.EXTRA_LOGIN_ID,
+    )
+
     /** 열린 창의 제목. */
     private fun sheets() = nodes().filter { SemanticsProperties.Heading in it.config }.flatMap { it.words() } - "오픈 피클"
 
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 설정과 목록 창이 닫힌다`() {
-        val extras = listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)
         for (extra in extras) for (row in listOf(null, "저장된 서버의 스케줄", "기억 관리", "Google 연결", "볼트")) {
             openSettings()
             row?.let { press(it) }
@@ -120,7 +127,7 @@ class NoticeOverSheetTest {
 
     @Test
     fun `답이나 승인이나 직접 확인 알림을 누르면 첨부 창이 닫힌다`() {
-        for (extra in listOf(PhoneNotifications.EXTRA_TASK_ID, PhoneNotifications.EXTRA_APPROVAL_ID, PhoneNotifications.EXTRA_HANDOVER_ID)) {
+        for (extra in extras) {
             press("파일 첨부")
             assertEquals(listOf("파일 첨부"), sheets())
             tapNotice(extra)

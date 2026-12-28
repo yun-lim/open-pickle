@@ -1,6 +1,7 @@
 """넘겨받은 화면의 Google 로그인: 가짜 거절 화면으로 확인한다. 실제 Google 에는 접속하지 않는다."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -13,6 +14,8 @@ from app.tools.registry import ToolError, ToolUnsure
 from . import test_browser_session
 from .test_browser_handover import PHONE, phone, pytestmark, settled  # noqa: F401
 from .test_browser_session import shop  # noqa: F401
+from .test_save_login import FORM as LOGIN
+from .test_save_login import desk  # noqa: F401
 
 REFUSED = "/v3/signin/rejected?continue=https%3A%2F%2Fshop.example%2Fcb%3Fstate%3Dsecret-state"
 CLOSE = '<button style="top:300px" onclick="window.close()">닫기</button>'
@@ -40,6 +43,8 @@ def pages(monkeypatch):
         "/ko": "<h1>로그인할 수 없음</h1><p>브라우저 또는 앱이 안전하지 않을 수 있습니다.</p>",
         "/en": "<h1>Couldn’t sign you in</h1><p>This browser or app may not be secure.</p>",
         "/ask": "<h1>로그인</h1><input aria-label='이메일'>",
+        "/card": f"{LOGIN}<button>Google로 계속하기</button>",
+        "/plain": LOGIN,
     }
     monkeypatch.setattr(
         test_browser_session, "page_for", lambda method, path, form: found.get(path, "<h1>기타</h1>")
@@ -118,6 +123,35 @@ async def test_a_refusal_is_remembered_when_the_user_tries_google_again(phone, s
     await phone.tap(handover, 350)
     await settled(lambda: phone.window.evaluate("location.pathname === '/ask'"))
     assert "Google 이 Google 로그인을 막았습니다" in await stop(phone, handover, running)
+
+
+async def test_the_login_card_and_the_screen_after_it_say_the_same(desk, shop):  # noqa: F811
+    await desk.call("browser_visit", url=f"{shop[0]}/card")
+    running, card = await desk.ask()
+    assert card.note == "'Google로 계속하기'는 Google이 막습니다. shop.example의 아이디와 비밀번호로 로그인해 주세요."
+    await desk.logins.finish(card.id, "direct")
+    while not desk.handovers.waiting():
+        await asyncio.sleep(0.02)
+    (screen,) = desk.handovers.waiting()
+    assert screen.note == card.note
+    await desk.handovers.finish(screen.id, "canceled")
+    with pytest.raises(ToolError, match="멈춘 화면: shop.example"):
+        await running
+
+
+async def test_a_login_card_warns_only_about_what_is_there(desk, shop):  # noqa: F811
+    await desk.call("browser_visit", url=f"{shop[0]}/plain")
+    running, card = await desk.ask()
+    assert card.note == ""
+    await desk.logins.finish(card.id, "canceled")
+    with pytest.raises(ToolError):
+        await running
+    # 사이트가 비어 있으면 어디서나 맞는 말만 한다.
+    running, card = await desk.ask("vault_ask_login")
+    assert card.note == "'Google로 계속하기'는 Google이 막습니다. 그 사이트의 아이디와 비밀번호를 적어 주세요."
+    await desk.logins.finish(card.id, "canceled")
+    with pytest.raises(ToolError):
+        await running
 
 
 async def test_other_screens_only_say_where_the_user_stopped(phone, shop, monkeypatch):  # noqa: F811

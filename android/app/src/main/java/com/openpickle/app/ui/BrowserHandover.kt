@@ -107,7 +107,7 @@ internal fun HandoverCards(handovers: BrowserHandovers) {
     val handover = handovers.waiting.firstOrNull() ?: return
     HandoverCard(
         handover = handover,
-        remaining = remainingTime(handover),
+        remaining = remainingTime(handover.expiresAt),
         others = handovers.waiting.size - 1,
         canceling = canceling == handover.id || handovers.sessions.finishing(handover.id),
         onOpen = { handovers.open(handover.id) },
@@ -182,7 +182,7 @@ private fun HandoverNote(handover: Handover, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RemainingTime(remaining: String?) = Text(
+internal fun RemainingTime(remaining: String?) = Text(
     if (remaining == null) "시간 지남" else "$remaining 남음",
     style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp).tabular(),
     color = if (remaining == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -190,14 +190,14 @@ private fun RemainingTime(remaining: String?) = Text(
 
 /** 1초마다 다시 센다. 시간이 지났으면 null 이다. */
 @Composable
-private fun remainingTime(handover: Handover): String? {
+internal fun remainingTime(expiresAt: String): String? {
     val now by produceState(Instant.now()) {
         while (true) {
             delay(1_000)
             value = Instant.now()
         }
     }
-    return approvalExpiry(handover.expiresAt, now)?.remaining
+    return approvalExpiry(expiresAt, now)?.remaining
 }
 
 /** 사용자가 연 브라우저 화면. 채팅 위를 모두 덮고, 연 것이 없으면 아무것도 그리지 않는다. */
@@ -277,7 +277,7 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
                     color = if (trouble == null) MaterialTheme.colorScheme.onSurfaceVariant
                     else LocalOpenPickleColors.current.warning,
                 )
-                RemainingTime(remainingTime(handover))
+                RemainingTime(remainingTime(handover.expiresAt))
             }
         }
     }

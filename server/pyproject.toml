@@ -21,6 +21,7 @@ dependencies = [
     "olefile>=0.47,<1",
     "openpyxl>=3.1,<4",
     "pillow>=11",
+    "publicsuffixlist>=1.0",
     "pypdfium2>=4.30,<6",
     "python-dateutil>=2.9,<3",
     "python-multipart>=0.0.18",
@@ -44,6 +45,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["tools/*.json.gz"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
