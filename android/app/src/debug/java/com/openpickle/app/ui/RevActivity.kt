@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
@@ -53,7 +55,7 @@ class RevActivity : ComponentActivity() {
         getSystemService(ClipboardManager::class.java).run {
             addPrimaryClipChangedListener { Log.i(TAG, "CLIP [" + primaryClip?.getItemAt(0)?.text.toString().replace("\n", "⏎").replace("\t", "⇥") + "]") }
         }
-        if (case == "scroll") setContent { Scrolling() } else read(case)
+        if (case == "scroll") setContent { Scrolling() } else if (case.startsWith("stream")) setContent { Streaming(case == "stream-long") } else read(case)
     }
 
     @androidx.compose.runtime.Composable
@@ -86,6 +88,33 @@ class RevActivity : ComponentActivity() {
             }
             Log.i(TAG, "HEIGHTS " + heights.filterKeys { it in listOf("b3", "b9", "b15", "b21") } + " 두 가지 넘게 나온 것=" + heights.filterValues { it.size > 1 })
             Log.i(TAG, "SCROLL done")
+        }
+    }
+
+    /** 앞의 답이 화면에 있는 채로 다음 답이 조각조각 온다. 앱처럼 조각마다 답장 동작을 새로 만든다. */
+    @androidx.compose.runtime.Composable
+    private fun Streaming(long: Boolean) = OpenPickleTheme {
+        val before = androidx.compose.runtime.remember { ChatBubble("before", false, if (long) RevCases.long else RevCases.replies.getValue("wide") + "\n\n" + RevCases.replies.getValue("table-only"), createdAt = java.time.Instant.EPOCH) }
+        var text by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+        val state = rememberLazyListState()
+        Surface(Modifier.fillMaxSize()) {
+            val now = text
+            LazyColumn(Modifier.systemBarsPadding(), state, contentPadding = PaddingValues(20.dp)) {
+                items(listOf(before, ChatBubble("now", false, now, live = LiveAnswer(0).type())), key = { it.id }) { b ->
+                    BubbleRow(b, onReply = if (b.createdAt != null) ({ Log.i(TAG, "REPLY $now") }) else null)
+                }
+            }
+        }
+        LaunchedEffect(Unit) {
+            delay(2_500); state.scrollToItem(1); state.scrollBy(-700f); delay(1_500)
+            repeat(4) { round ->
+                text = ""; delay(500); frames.clear(); ReviewCount.clear()
+                repeat(80) { text += "조각$it "; delay(48) }
+                delay(400)
+                val f = frames.toList().sorted()
+                Log.i(TAG, "STREAM round=$round frames=${f.size} p50=%.1f p90=%.1f max=%.1f over16=%d sum=%.0f %s 앞의 답 보임=%s".format(f[f.size / 2], f[f.size * 9 / 10], f.last(), f.count { it > 16.6 }, f.sum(), ReviewCount.toString(), state.layoutInfo.visibleItemsInfo.any { it.key == "before" }))
+            }
+            Log.i(TAG, "STREAM done")
         }
     }
 
