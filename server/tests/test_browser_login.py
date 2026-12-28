@@ -398,7 +398,7 @@ async def test_a_window_opened_by_the_window_of_an_ad(user, sites, monkeypatch, 
 
 
 async def test_a_window_that_opens_while_others_are_counted():
-    """창마다 정보를 기다리는 사이 다른 창이 열려도, 새 창의 첫 요청이 답 없이 멈추지 않는다."""
+    """창마다 정보를 기다리는 사이 다른 창이 열려도 새 창의 첫 요청이 답 없이 멈추지 않고, 그 창을 모르는 창으로 세지 않는다."""
 
     class Page:
         def is_closed(self):
@@ -406,16 +406,17 @@ async def test_a_window_that_opens_while_others_are_counted():
 
     class Cdp:
         async def send(self, method):
-            return {"targetInfos": [{"targetId": "new", "browserContextId": "b", "openerId": "first"}]}
+            infos = [{"targetId": t, "browserContextId": "b", "openerId": "first"} for t in ("second", "third", "new")]
+            return {"targetInfos": infos}
 
     window = browser_window.Window()
 
     async def info(target, *opens):
-        for page in opens:
-            window.watching[page] = asyncio.ensure_future(info("second"))
+        if opens:
+            window.watching[Page()] = asyncio.ensure_future(info(*opens))
         return Cdp(), {"targetId": target, "browserContextId": "b"}
 
-    window.watching[Page()] = asyncio.ensure_future(info("first", Page()))
+    window.watching[Page()] = asyncio.ensure_future(info("first", "second", "third"))
     assert [target["targetId"] for target in await window._opened(None)] == ["new"]
 
 
