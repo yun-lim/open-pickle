@@ -248,7 +248,9 @@ internal fun FindScreen(
                 QueryField(query, { onQuery(it.take(MAX_QUERY)) }, onDone = { focus.clearFocus() }, Modifier.weight(1f))
             }
             Column(Modifier.padding(horizontal = 20.dp)) {
-                WaitingRows(approvalWaiting, handoverWaiting, loginWaiting, onApproval, onClose)
+                if (approvalWaiting) SheetLinkRow(R.drawable.ic_shield, "승인을 기다리는 일이 있습니다", onApproval)
+                if (handoverWaiting) SheetLinkRow(R.drawable.ic_shield, "직접 확인을 기다리는 일이 있습니다", onClose)
+                if (loginWaiting) SheetLinkRow(R.drawable.ic_lock, "로그인을 기다리는 일이 있습니다", onClose)
             }
             (problem ?: if (opening) "그 자리를 불러오는 중…" else null)?.let {
                 Text(

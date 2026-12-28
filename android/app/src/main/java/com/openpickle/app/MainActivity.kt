@@ -68,10 +68,6 @@ class MainActivity : ComponentActivity() {
     /** 앱을 연 알림. 묶음을 고치면 비운다. */
     private var openedNotice: String? = null
     private var openSettingsIfDenied = false
-    private var started = false
-
-    /** 채팅을 사진이나 시트가 덮고 있는지. 화면을 그리기 전에는 몰라 null 이다. */
-    private var chatCovered: Boolean? = null
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -101,8 +97,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        started = true
-        updateChatVisible()
+        NotificationService.appVisible = true
+        PhoneNotifications(this).cancelSeen()
         if (notificationSettings.enabled) NotificationService.update(this)
     }
 
@@ -115,15 +111,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        started = false
-        updateChatVisible()
+        NotificationService.appVisible = false
         super.onStop()
-    }
-
-    /** 채팅이 보이는지 알림 서비스에 알리고, 보이면 거기서 볼 수 있는 알림을 치운다. */
-    private fun updateChatVisible() {
-        NotificationService.chatVisible = started && chatCovered != true
-        if (started && chatCovered == false) PhoneNotifications(this).cancelSeen()
     }
 
     /** 처음 연결했을 때 한 번 묻는다. 그 뒤에는 설정에서 바꾼다. */
@@ -197,13 +186,6 @@ class MainActivity : ComponentActivity() {
                         page = if (saved == null) SettingsPage.Server else null
                     }
 
-                    // 채팅 화면이 스스로 띄운 것이 채팅을 덮고 있는지. 아직 듣지 못했으면 null 이다.
-                    var coveredByChat by remember { mutableStateOf<Boolean?>(null) }
-                    LaunchedEffect(coveredByChat, page == null) {
-                        chatCovered = if (page != null) true else coveredByChat
-                        updateChatVisible()
-                    }
-
                     // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
                     key(active) {
                         val apiClient = remember {
@@ -222,7 +204,6 @@ class MainActivity : ComponentActivity() {
                             onHandoverOpened = { openedHandover = null },
                             openLogin = openedLogin,
                             onLoginOpened = { openedLogin = null },
-                            onCovered = { coveredByChat = it },
                         )
                     }
 

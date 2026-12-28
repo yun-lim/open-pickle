@@ -491,6 +491,19 @@ class ChatTimelineTest {
     }
 
     @Test
+    fun `바로 앞의 글을 아직 읽지 않은 맡긴 일의 줄은 읽을 때까지 보이지 않는다`() {
+        fun job(id: String, minute: Int) =
+            ChatBubble(id, false, "", createdAt = at(minute), taskId = id, live = LiveAnswer(0, LivePhase.Working, job = id))
+        fun shown(bubbles: List<ChatBubble>, after: String?, hasOlder: Boolean) =
+            chatRows(bubbles, skippedAfter = after, hasOlder = hasOlder).mapNotNull { (it as? ChatRow.Message)?.bubble?.id }
+        val old = listOf(job("j1", 1), ChatBubble("m2", true, "옛 글", createdAt = at(2)), job("j3", 3))
+        val recent = listOf(job("j5", 5), ChatBubble("m6", true, "최근 글", createdAt = at(6)), job("j7", 7))
+        assertEquals(listOf("j1", "m2", "j3", "j5", "m6", "j7"), shown(old + recent, after = null, hasOlder = false))
+        assertEquals(listOf("m2", "j3", "j5", "m6", "j7"), shown(old + recent, after = null, hasOlder = true))
+        assertEquals("빈 곳 뒤", listOf("j1", "m2", "m6", "j7"), shown(old + recent, after = "m2", hasOlder = false))
+    }
+
+    @Test
     fun `목록이 스스로 지키지 못하는 줄만 붙든다`() {
         val chat = VisibleRow("chat:m1", 40)
         val card = VisibleRow("approval:a", 500)

@@ -87,7 +87,7 @@ internal class PhoneNotifications(private val context: Context) {
     /** [id] 는 처리가 끝난 승인이나 넘겨받기, 로그인 카드의 id 다. */
     fun cancel(id: String) = manager.cancel(id, NOTICE_ID)
 
-    /** 채팅이 보이면 화면에서 볼 수 있는 승인 요청, 직접 확인, 답변 알림을 치운다. */
+    /** 앱을 열면 화면에서 볼 수 있는 승인 요청, 직접 확인, 답변 알림을 치운다. */
     fun cancelSeen() = cancelAll(APPROVAL, HANDOVER, ANSWER)
 
     /** 대화를 지웠다. 지운 답이 적힌 알림을 치운다. */
