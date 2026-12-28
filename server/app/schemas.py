@@ -183,7 +183,7 @@ class ConversationList(APIModel):
 class ConversationExport(APIModel):
     """대화 하나의 전체 기록(내보내기 파일 내용).
 
-    메시지는 페이지 제한 없이 시간순(오래된 순) 전부 담는다. 첨부는 FileInfo 메타데이터만
+    사용자와 비서의 글을 페이지 제한 없이 시간순(오래된 순) 전부 담는다. 첨부는 FileInfo 메타데이터만
     담고 본문은 담지 않는다 (본문은 `GET /api/v1/files/{id}`).
     """
 
