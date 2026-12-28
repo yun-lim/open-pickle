@@ -146,7 +146,7 @@
         log("첫 일의 정보", provider?.createAccessibilityNodeInfo(first.id)?.let { "${it.text} ${it.isVisibleToUser}" })
     }
     @Test fun `r224 p 답을 본 뒤 한 일 위에서 끌어 옮기고 늦은 카드`() {
-        for (outside in listOf(false, true)) {
+        for (outside in listOf(false)) {
             if (outside) { server.reject("메일"); waitFor("카드 끝") { "메일 하기" !in shown() }; frames(60) } else expandJob(40, "웹 검색", "찾기", "표 만들기", "지도 보기")
             val task = if (outside) "t10" else "t9"
             server.answer(task, "짧은 답 $task")

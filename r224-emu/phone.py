@@ -53,31 +53,6 @@ class Phone(smoke.Device):
                 time.sleep(1)
             else: self.shot("missing"); raise RuntimeError("no job row")
             row = found[0]; x1, y1, x2, y2 = self.b(row); self.shell("input", "tap", str(x1 + 60), str((y1 + y2) // 2)); time.sleep(3)
-        def do(what): asyncio.run_coroutine_threadsafe(what, loop).result(5); time.sleep(1.5)
-        def tail(what):
-            texts = [(n.get("text") or "")[:24] for n in self.nodes() if n.get("text")]
-            seen = [t for t in texts if t.startswith(("새 답", "덧붙인", "맡기신", "옛 글", "제품"))]
-            print("R224T", what, json.dumps(seen[-6:], ensure_ascii=False), flush=True); self.shot(re.sub(r"[ ,:]+", "-", what)[:40])
-        def finger(x, y, dx, dy, held):
-            self.shell("input", "motionevent", "DOWN", str(x), str(y))
-            for n in range(1, 11): self.shell("input", "motionevent", "MOVE", str(x + dx * n // 10), str(y + dy * n // 10))
-            held(); self.shell("input", "motionevent", "UP", str(x + dx), str(y + dy)); time.sleep(1)
-        fresh(STEPS); s = self.state(); y = s["steps"][-1][1] - 60
-        finger(190, y, 0, 60, lambda: do(fixture.finish())); tail("일 위에 손가락을 댄 채 끝남")
-        for n in range(1, 21): do(fixture.reply(f"새 답 {n}", task=f"r{n}")) if n % 5 == 0 else asyncio.run_coroutine_threadsafe(fixture.reply(f"새 답 {n}", task=f"r{n}"), loop).result(5)
-        time.sleep(2); tail("그 뒤 답 스무 개")
-        fixture.state = "running"
-        self.shell("am", "force-stop", smoke.APP); time.sleep(1); self.launch(); time.sleep(6)
-        do(fixture.write("| 제품 | 무게 | 소음 | 배터리 | 가격 | 특징 |\n| --- | --- | --- | --- | --- | --- |\n| 제품 가 | 2.1kg | 72dB | 60분 | 390,000원 | 물걸레가 함께 있습니다 |\n| 제품 나 | 1.8kg | 70dB | 50분 | 420,000원 | 먼지통이 큽니다 |\n\n")); tail("표가 나옴")
-        cell = [n for n in self.nodes() if (n.get("text") or "") == "제품 가"]
-        if cell:
-            x1, y1, x2, y2 = self.b(cell[0])
-            def more():
-                for n in range(8): do(fixture.write(f"덧붙인 글 {n}\n\n"))
-            finger(700, (y1 + y2) // 2, -400, 0, more); tail("표를 옆으로 미는 동안 글이 늘어남")
-            for n in range(8, 40): asyncio.run_coroutine_threadsafe(fixture.write(f"덧붙인 글 {n}\n\n"), loop).result(5)
-            time.sleep(3); tail("그 뒤 글이 더 늘어남")
-        else: print("R224T 표를 찾지 못함", flush=True); self.shot("no-table")
         for name, steps in (("많은 일", STEPS), ("적은 일", STEPS[:3])):
             fresh(steps); s = self.say(f"{name}: 펼침"); self.shot(f"{name}-1-open")
             y = s["steps"][-1][1] - 60 if s["steps"] else s["stop"][3] + 60
@@ -93,6 +68,33 @@ class Phone(smoke.Device):
         fresh(STEPS); self.shell("settings", "put", "system", "user_rotation", "1"); time.sleep(6); self.say("가로로 돌린 뒤"); self.shot("land"); self.shell("settings", "put", "system", "user_rotation", "0"); time.sleep(5)
         fresh(STEPS); self.shell("settings", "put", "system", "font_scale", "1.5"); time.sleep(6); self.say("글씨를 1.5배로 바꾼 뒤"); self.shot("font"); fresh(STEPS); self.say("1.5배에서 펼침"); self.shot("font-open"); self.shell("settings", "put", "system", "font_scale", "1.0"); time.sleep(5)
         fresh(STEPS); s = self.state(); x1, y1, x2, y2 = s["stop"]; self.shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)); time.sleep(3); self.say("멈춘 뒤"); self.shot("stopped")
+        def do(what): asyncio.run_coroutine_threadsafe(what, loop).result(5); time.sleep(1.5)
+        def tail(what):
+            texts = [(n.get("text") or "")[:24] for n in self.nodes() if n.get("text")]
+            seen = [t for t in texts if t.startswith(("새 답", "맡기신", "옛 글", "제품"))]
+            long = [n for n in self.nodes() if "덧붙인 글" in (n.get("text") or "")]
+            if long: seen.append("글의 자리 " + long[-1].get("bounds") + " 끝 " + long[-1].get("text").strip()[-9:])
+            print("R224T", what, json.dumps(seen[-6:], ensure_ascii=False), flush=True); self.shot(re.sub(r"[ ,:]+", "-", what)[:40])
+        def finger(x, y, dx, dy, held):
+            self.shell("input", "motionevent", "DOWN", str(x), str(y))
+            for n in range(1, 11): self.shell("input", "motionevent", "MOVE", str(x + dx * n // 10), str(y + dy * n // 10))
+            held(); self.shell("input", "motionevent", "UP", str(x + dx), str(y + dy)); time.sleep(1)
+        fixture.state = "running"; fresh(STEPS); s = self.state(); y = s["steps"][-1][1] - 60
+        finger(190, y, 0, 60, lambda: do(fixture.finish())); tail("일 위에 손가락을 댄 채 끝남")
+        for n in range(1, 21): do(fixture.reply(f"새 답 {n}", task=f"r{n}")) if n % 5 == 0 else asyncio.run_coroutine_threadsafe(fixture.reply(f"새 답 {n}", task=f"r{n}"), loop).result(5)
+        time.sleep(2); tail("그 뒤 답 스무 개")
+        fixture.state = "running"
+        self.shell("am", "force-stop", smoke.APP); time.sleep(1); self.launch(); time.sleep(6)
+        do(fixture.write("| 제품 | 무게 | 소음 | 배터리 | 가격 | 특징 |\n| --- | --- | --- | --- | --- | --- |\n| 제품 가 | 2.1kg | 72dB | 60분 | 390,000원 | 물걸레가 함께 있습니다 |\n| 제품 나 | 1.8kg | 70dB | 50분 | 420,000원 | 먼지통이 큽니다 |\n\n")); tail("표가 나옴")
+        cell = [n for n in self.nodes() if (n.get("text") or "") == "제품 가"]
+        if cell:
+            x1, y1, x2, y2 = self.b(cell[0])
+            def more():
+                for n in range(8): do(fixture.write(f"덧붙인 글 {n}\n\n"))
+            finger(700, (y1 + y2) // 2, -400, 0, more); tail("표를 옆으로 미는 동안 글이 늘어남")
+            for n in range(8, 40): asyncio.run_coroutine_threadsafe(fixture.write(f"덧붙인 글 {n}\n\n"), loop).result(5)
+            time.sleep(3); tail("그 뒤 글이 더 늘어남")
+        else: print("R224T 표를 찾지 못함", flush=True); self.shot("no-table")
 
 async def main():
     out = pathlib.Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True); fixture = Fixture()

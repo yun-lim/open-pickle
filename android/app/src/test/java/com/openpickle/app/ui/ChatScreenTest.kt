@@ -664,6 +664,29 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `앞의 글이 늦게 와도 맡긴 일의 줄은 다른 글 옆에 보이지 않고, 읽던 자리도 그대로다`() {
+        fillNumbered()
+        server.startJob("j1", "청소기 비교", at = server.at("m60"))
+        goToOld(58)
+        waitFor("맡긴 일") { jobs().size == 1 }
+        openFind()
+        find("글 110")
+        waitFor("찾은 글") { "글 110" in shown() }
+        frames(60)
+        server.holdOlder()
+        press("글 110")
+        waitForChat()
+        scroll(-300f)
+        assertEquals("앞의 글을 읽기 전", emptyList<String>(), jobs())
+        val reading = numbered()
+        assertEquals(110, reading.first().first)
+        server.releaseOlder()
+        waitFor("앞의 글") { numbered().first().first < 110 }
+        frames(60)
+        assertEquals(reading, numbered().filter { it.first >= 110 })
+    }
+
+    @Test
     fun `읽어 둔 글을 찾으면 다시 부르지 않고 간다`() {
         fillNumbered()
         open()
@@ -1113,10 +1136,15 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `답을 본 뒤 한 일 위에서 끌어 옮긴 자리는 늦은 카드가 와도 그대로 둔다`() {
-        openJob("웹 검색", "찾기", "표 만들기", "지도 보기")
-        server.answer("t9", "짧은 답")
-        waitFor("답") { "짧은 답" in shown() }
+    fun `답을 본 뒤 한 일 위에서 끌어 옮겼으면 늦은 카드가 와도 답으로 되돌아가지 않는다`() {
+        // 답과 그 아래의 맡긴 일은 한 화면에 들어가지만, 카드까지는 들어가지 않는다.
+        server.fill(40) { "글 $it" to "g${it / 2}" }
+        server.answer("t9", "표를 찾았습니다.\\n" + (1..17).joinToString("\\n") { "- 표 $it" })
+        server.startJob("j1", "청소기 비교", "웹 검색", "찾기", "표 만들기", "지도 보기", at = Instant.now())
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        press(jobs().single())
+        waitFor("펼침") { "청소기 비교 멈추기" in shown() }
         // 다시 연결됐지만 승인 목록은 아직이다.
         server.loseEvents()
         server.ask("메일")
@@ -1125,15 +1153,15 @@ class ChatScreenTest {
         openTask = "t9"
         waitFor("답으로 감") { server.log.count { it == "GET /approvals" } == 2 && openTask == null }
         frames(40)
-        drag(700f, from = middle("찾기"))
-        // 연결 상태 줄이 사라지면 목록 전체가 올라가므로, 목록 안의 자리로 견준다.
-        fun place() = tops("글 38").map { it - chat().boundsInRoot.top }
-        val held = place()
-        assertTrue("손으로 옮겼다: ${shown()}", held.isNotEmpty() && !atEnd())
+        assertTrue("답의 첫 줄이 보인다: ${shown()}", answerInView())
+        val place = stopAt().top
+        drag(300f, from = middle("찾기"))
+        assertTrue("손으로 옮겼다: $place ${stopAt().top}", stopAt().top > place + 100)
         server.releaseApprovals()
         waitFor("연결") { "실시간 연결됨" in shown() }
         frames(60)
-        assertEquals(held, place())
+        assertCard("메일")
+        assertFalse("답으로 되돌아갔다", answerInView())
     }
 
     @Test
