@@ -183,6 +183,22 @@ class LoginCardsTest {
     }
 
     @Test
+    fun `직접 로그인을 골랐다가 그만두거나 저장하면 그 일이 넘긴 화면만 저절로 열지 않는다`() = runTest {
+        for (save in listOf(true, false)) for (task in listOf("task_1", "task_2")) {
+            event(card())
+            // 폰을 돌린 뒤 알리지 못하면 고른 기억이 남는다.
+            handovers.openNext(task)
+            answer = { 200 to card(status = if (save) "saved" else "canceled") }
+            val login = logins.waiting.single()
+            assertNull(if (save) logins.save(login, "fixture-user", "fixture-password", logIn = true) else logins.finish(login, direct = false))
+            handovers.onEvent(handover(task))
+            assertEquals("save=$save", if (task == "task_1") null else "hov_task_2", handovers.opened?.id)
+            handovers.close()
+            handovers.ended("hov_$task")
+        }
+    }
+
+    @Test
     fun `그만두면 화면을 열지 않는다`() = runTest {
         event(card())
         answer = { 200 to card(status = "canceled") }
