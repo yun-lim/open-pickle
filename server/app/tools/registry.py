@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..config import Settings
 from ..router import ToolSpec
-from ..schemas import ApprovalCard, RiskLevel
+from ..schemas import ApprovalCard, FileInfo, RiskLevel
 from .browser_worker import (
     MAX_NAVIGATION_TIMEOUT_MS,
     MAX_PAGE_TEXT_CHARS,
@@ -36,6 +36,8 @@ answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
 # 그 카드에 사람이 읽게 적은 줄. 옛 서버가 띄운 카드면 없다 (as_shown).
 approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
+# 이번 답에 붙일, 모델이 만들었거나 받은 파일
+made_files: ContextVar[list[FileInfo]] = ContextVar("made_files")
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
 card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
 # 됐는지 모르던 일을 사용자가 안 됐다고 해서 다시 묻는 승인 카드에 더하는 말. summary 의 끝과 card 의 첫 줄에 둔다.
@@ -192,6 +194,8 @@ class ToolOutcome:
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
+    # 실행하는 동안 이번 답에 붙은 파일의 id
+    files: tuple[str, ...] = ()
     # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
     arguments: str = field(default="", repr=False)
 

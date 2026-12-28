@@ -21,10 +21,10 @@ from .answer_check import (
     Doubts,
     asks_as_file,
     find_doubts,
+    goes_elsewhere,
     is_ok,
     needs_more_than_photo,
     only_announces,
-    photo_goes_elsewhere,
     with_right_links,
     without_unseen,
 )
@@ -67,6 +67,7 @@ from .tools.registry import (
     ToolResult,
     ToolUnsure,
     answer_by,
+    made_files,
 )
 from .turns import HandedOver
 
@@ -575,8 +576,12 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
-    # 열어 둔 화면의 사진을 이번 답에 붙였는지
+    # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트에서 내려받아 붙인 파일의 이름
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
+    downloaded = resumed.downloaded if resumed else ()
+    # 웹사이트나 메일에서 받아 답에 붙인 파일이 있는지와, 사용자가 이번에 파일을 보냈는지
+    received = bool(downloaded)
+    user_file = any(FILES_HEADER in _text_of(message["content"]) for message in history[-1:])
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 이번 답을 쓰며 바깥의 글을 찾거나 읽었는지. 지난 대화와 기억, 제 기록만 본 것은 아니다.
@@ -629,11 +634,16 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             pictured=pictured,
+            downloaded=downloaded,
             photo_is_file=photo_is_file(),
-            photo_goes_elsewhere=photo_goes_elsewhere(asked),
+            goes_elsewhere=goes_elsewhere(asked, pictured, downloaded),
             no_file=asks_file and not made_file(),
             only_requested=changed == {IMPROVE},
             partly_seen=any(unseen_scenes.get({}).values()),
+            nothing_received=not received,
+            asked=asked,
+            other_file=pictured or made_file(),
+            user_file=user_file,
         )
 
     async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
@@ -692,7 +702,7 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, asks_file, read_untrusted, pictures, quick
+        nonlocal asked, asks_file, read_untrusted, pictures, quick, user_file
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -705,6 +715,7 @@ async def run_agent(
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
+                user_file = user_file or FILES_HEADER in _text_of(message["content"])
                 read.append(told_by_user(_text_of(message["content"])))
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
@@ -956,6 +967,7 @@ async def run_agent(
                         )
                         file.give(SEARCH_OVER)
                         continue
+                    before = len(made_files.get([]))
                     began = time.monotonic()
                     # 한 단계에서 같은 까닭으로 거듭 실패하면 나머지는 부르지 않는다. 툴은 막지 않아 다음 단계에서 고쳐 부를 수 있다.
                     stuck = [
@@ -989,6 +1001,7 @@ async def run_agent(
                         outcome,
                         content=redact(outcome.content),
                         target=target_of(registry.get(call.name), call.arguments),
+                        files=tuple(file.id for file in made_files.get([])[before:]),
                         arguments=call.arguments,
                     )
                     if registry.returns_untrusted(call.name):
@@ -997,6 +1010,9 @@ async def run_agent(
                     known.add_text(outcome.content)
                     read.append(outcome.content)
                     tool = registry.get(call.name)
+                    received = received or bool(outcome.files) and call.name not in FILE_TOOLS
+                    if outcome.files and tool is not None and tool.returns_screen:
+                        downloaded += tuple(file.name for file in made_files.get([])[before:])
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
                     if outcome.ok:
