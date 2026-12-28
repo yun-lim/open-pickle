@@ -66,13 +66,20 @@ internal class LoginCards(
 
     val opened: LoginRequest? get() = waiting.firstOrNull { it.id == openedId.value }
 
-    /** 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다. */
-    fun open(id: String) {
-        openedId.value = id
+    /** 연 카드를 닫은 뒤에 열 것. */
+    private var next: String? = null
+
+    /**
+     * 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다.
+     * [writing] 이면 다른 카드에 쓰던 글을 잃지 않게, 그것을 닫은 뒤에 연다.
+     */
+    fun open(id: String, writing: Boolean = false) {
+        if (writing && opened != null && opened?.id != id) next = id else openedId.value = id
     }
 
     fun close() {
-        openedId.value = null
+        openedId.value = next
+        next = null
     }
 
     /** 앱을 다시 열거나 다시 연결했을 때 놓친 것을 맞춘다. 확인하지 못하면 알던 것을 그대로 둔다. */
@@ -92,6 +99,7 @@ internal class LoginCards(
             val current = waiting === known
             if (current) {
                 waiting = listed
+                if (listed.none { it.id == next }) next = null
                 if (openedId.value != null && opened == null) {
                     close()
                     onStatus(ENDED)
@@ -150,6 +158,7 @@ internal class LoginCards(
         // 이벤트와 답이 함께 오면 한 번만 알린다.
         if (waiting.none { it.id == id } && openedId.value != id) return
         waiting = waiting.filter { it.id != id }
+        if (next == id) next = null
         if (openedId.value == id) close()
         onStatus(text)
     }
