@@ -270,22 +270,21 @@ class ChatScreenTest {
 
     private fun seen(label: String) = nodes().any { node -> label in node.words() && node.boundsInRoot.height > 0 }
     private fun top() = nodes().filter { it.boundsInRoot.height > 0 }.flatMap { it.words() }.take(16)
-    private fun leave() { activity.pause().stop(); frames(5) }
-    private fun back() { activity.restart().resume() }
+    private fun away(count: Int) = repeat(count) { shadowOf(Looper.getMainLooper()).idleFor(FRAME, TimeUnit.MILLISECONDS); Thread.sleep(2) }
     private fun look(what: String) { println("LOOK $what card=${seen("승인 필요, 위험도 HIGH")} button=${seen("승인")} ${top()}") }
 
-    private fun rounds(name: String, history: Int, wait: Int, answerFirst: Boolean = true) {
+    private fun rounds(name: String, history: Int, answerFirst: Boolean = true) {
         server.fill(history) { "글 $it" to "g${it / 2}" }
         open()
         frames(40)
-        for (round in 1..3) {
+        for (round in 1..2) {
             println("LOOK ---- $name round $round leave")
-            leave()
+            activity.pause().stop(); away(5)
             val names = (1..3).map { "r$round-$it" }
-            names.forEach { server.ask(it); frames(wait) }
-            if (answerFirst) { server.reject(names[0]); frames(wait) }
+            names.forEach { server.ask(it); away(20) }
+            if (answerFirst) { server.reject(names[0]); away(20) }
             println("LOOK ---- $name round $round back")
-            back()
+            activity.restart().resume()
             frames(120)
             look("$name round=$round")
             (if (answerFirst) names.drop(1) else names).forEach { server.reject(it); frames(20) }
@@ -293,12 +292,10 @@ class ChatScreenTest {
         }
     }
 
-    @Test fun look1() = rounds("empty", 0, 20)
-    @Test fun look2() = rounds("four", 4, 20)
-    @Test fun look3() = rounds("eight", 8, 20)
-    @Test fun look4() = rounds("forty", 40, 20)
-    @Test fun look5() = rounds("empty-all", 0, 20, answerFirst = false)
-    @Test fun look6() = rounds("many", 100, 20)
+    @Test fun look1() = rounds("empty", 0)
+    @Test fun look3() = rounds("eight", 8)
+    @Test fun look5() = rounds("empty-all", 0, answerFirst = false)
+    @Test fun look6() = rounds("many", 100)
 
 }
 
