@@ -2788,7 +2788,9 @@ components:
         seq:
           type: integer
           minimum: 1
-          description: 채팅의 답에서 몇 번째 이벤트인지. ChatDeltaData 의 `seq` 와 같다
+          description: >-
+            채팅의 답에서 몇 번째 이벤트인지. ChatDeltaData 의 `seq` 와 같다. 다시 연결한 앱에는 도는 툴을 같은 번호로
+            다시 알리므로, 마지막에 들은 번호면 새로 시작한 일이 아니다
 
     SessionReadyData:
       type: object
