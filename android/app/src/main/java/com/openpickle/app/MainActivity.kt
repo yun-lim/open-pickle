@@ -22,28 +22,21 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
-import com.openpickle.app.data.ConnectorClient
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.NotificationSettingsStore
 import com.openpickle.app.data.RuntimeApiClient
-import com.openpickle.app.data.MemoryClient
-import com.openpickle.app.data.ScheduleListClient
-import com.openpickle.app.data.VaultInputClient
-import com.openpickle.app.data.VaultListClient
 import com.openpickle.app.service.NotificationService
 import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
-import com.openpickle.app.ui.ConnectionSettingsDialog
-import com.openpickle.app.ui.GoogleSheet
 import com.openpickle.app.ui.LocalOpenSheet
 import com.openpickle.app.ui.NotificationRow
-import com.openpickle.app.ui.VaultSheet
-import com.openpickle.app.ui.MemorySheet
-import com.openpickle.app.ui.ScheduleListDialog
+import com.openpickle.app.ui.SettingsPage
+import com.openpickle.app.ui.SettingsSheets
 import com.openpickle.app.ui.theme.OpenPickleTheme
 
 /**
@@ -62,6 +55,9 @@ class MainActivity : ComponentActivity() {
 
     /** 알림을 눌러 열려는 넘겨받기. 채팅 화면이 열면 비운다. */
     private var openedHandover by mutableStateOf<String?>(null)
+
+    /** 알림을 눌러 열려는 로그인 카드. 채팅 화면이 열면 비운다. */
+    private var openedLogin by mutableStateOf<String?>(null)
 
     /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
     private var openedApproval by mutableStateOf<String?>(null)
@@ -94,8 +90,9 @@ class MainActivity : ComponentActivity() {
         openedTask = intent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
         openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
+        openedLogin = intent.getStringExtra(PhoneNotifications.EXTRA_LOGIN_ID)
         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
-        if (openedTask != null || openedHandover != null || openedApproval != null) noticesOpened++
+        if (listOf(openedTask, openedHandover, openedApproval, openedLogin).any { it != null }) noticesOpened++
     }
 
     override fun onStart() {
@@ -179,21 +176,14 @@ class MainActivity : ComponentActivity() {
             OpenPickleTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var saved by remember { mutableStateOf(store.load()) }
-                    var editing by remember { mutableStateOf(saved == null) }
-                    var viewingVault by remember { mutableStateOf(false) }
-                    var viewingSchedules by remember { mutableStateOf(false) }
-                    var viewingMemories by remember { mutableStateOf(false) }
-                    var viewingGoogle by remember { mutableStateOf(false) }
+                    // 저장할 곳을 고르거나 화면을 돌리는 사이 다시 만들어져도 보던 설정으로 돌아온다.
+                    var page by rememberSaveable { mutableStateOf(if (saved == null) SettingsPage.Server else null) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
                     val openSheet = LocalOpenSheet.current
                     LaunchedEffect(noticesOpened) {
                         if (noticesOpened == 0 || openSheet.busy) return@LaunchedEffect
-                        editing = saved == null
-                        viewingVault = false
-                        viewingSchedules = false
-                        viewingMemories = false
-                        viewingGoogle = false
+                        page = if (saved == null) SettingsPage.Server else null
                     }
 
                     // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
@@ -204,7 +194,7 @@ class MainActivity : ComponentActivity() {
                         ChatScreen(
                             apiClient = apiClient,
                             handoverClient = remember { HandoverClient(active) },
-                            onOpenSettings = { editing = true },
+                            onOpenSettings = { page = SettingsPage.Home },
                             modifier = Modifier.safeDrawingPadding(),
                             openTask = openedTask,
                             onTaskOpened = { openedTask = null },
@@ -212,58 +202,32 @@ class MainActivity : ComponentActivity() {
                             onApprovalOpened = { openedApproval = null },
                             openHandover = openedHandover,
                             onHandoverOpened = { openedHandover = null },
+                            openLogin = openedLogin,
+                            onLoginOpened = { openedLogin = null },
                         )
                     }
 
-                    if (viewingVault) {
-                        val vault = remember(active) { VaultListClient(active) }
-                        val vaultInput = remember(active) { VaultInputClient(active.runtimeUrl, active.apiToken) }
-                        VaultSheet(vault, vaultInput) { viewingVault = false }
-                    } else if (viewingSchedules) {
-                        val schedules = remember(active) { ScheduleListClient(active) }
-                        ScheduleListDialog(schedules) { viewingSchedules = false }
-                    } else if (viewingMemories) {
-                        val memories = remember(active) { MemoryClient(active) }
-                        MemorySheet(memories) { viewingMemories = false }
-                    } else if (viewingGoogle) {
-                        val connectors = remember(active) { ConnectorClient(active) }
-                        GoogleSheet(connectors) { viewingGoogle = false }
-                    } else if (editing) {
-                        ConnectionSettingsDialog(
-                            current = saved,
+                    page?.let { open ->
+                        SettingsSheets(
+                            page = open,
+                            saved = saved,
+                            onOpen = { page = it },
                             onSave = {
                                 store.save(it)
                                 saved = it
-                                editing = false
+                                page = null
                                 offerNotificationsOnce()
                                 NotificationService.update(this@MainActivity)
                             },
-                            onDismiss = { editing = false },
-                            onOpenMemories = if (saved == null) null else ({
-                                editing = false
-                                viewingMemories = true
-                            }),
-                            onOpenSchedules = if (saved == null) null else ({
-                                editing = false
-                                viewingSchedules = true
-                            }),
-                            onOpenGoogle = if (saved == null) null else ({
-                                editing = false
-                                viewingGoogle = true
-                            }),
-                            onOpenVault = {
-                                editing = false
-                                viewingVault = true
-                            },
-                            notificationRow = if (saved == null) null else ({
-                                NotificationRow(
-                                    enabled = notificationsOn,
-                                    batteryLimited = batteryLimited,
-                                    onChange = { if (it) turnOnNotifications(fromSwitch = true) else turnOffNotifications() },
-                                    onAllowBattery = { allowBattery() },
-                                )
-                            }),
-                        )
+                            onConversationDeleted = { PhoneNotifications(this@MainActivity).cancelAnswers() },
+                        ) {
+                            NotificationRow(
+                                enabled = notificationsOn,
+                                batteryLimited = batteryLimited,
+                                onChange = { if (it) turnOnNotifications(fromSwitch = true) else turnOffNotifications() },
+                                onAllowBattery = { allowBattery() },
+                            )
+                        }
                     }
                 }
             }

@@ -49,6 +49,7 @@ def times(tmp_path, monkeypatch):
             ("수서", 36.0), ("성남", 36.0), ("구성", 36.0), ("동탄", 36.0),
         )],
         "tracks": [[0, 1, 2200], [1, 2, 2200], [3, 4, 4400]],
+        "fares": {"dates": {"KTX": "2026-09-01"}, "tables": [], "of": []},
         "stations": STATIONS,
         "services": {"8": {
             "days": "1111100", "from": "20261101", "to": "20271101", "add": [], "drop": ["20270119"],
@@ -296,6 +297,45 @@ def test_far_places_use_trains_that_run_that_day(times):
     assert ask(0, 6, leave="08:30", day=MONDAY + timedelta(days=1))["routes"][0]["leave"] > "2027-01-20"
 
 
+@pytest.mark.parametrize(
+    ("day", "leave", "days"),
+    [
+        ("2027-01-01", "08:30", "1월 1일은 공휴일"),
+        ("2027-02-05", "08:30", "2월 5일은 설(2월 7일) 연휴 무렵"),
+        # 기차가 끝나 다음 날 첫차를 권할 때는 물은 날도 본다.
+        ("2027-03-02", "08:30", ""),
+        ("2027-03-01", "11:00", "3월 1일은 공휴일"),
+        ("2027-02-09", "11:00", "2월 9일은 설(2월 7일) 연휴 무렵, 2월 10일은 설(2월 7일) 연휴 무렵"),
+        ("2027-02-10", "11:00", "2월 10일은 설(2월 7일) 연휴 무렵"),
+        ("2027-01-20", "11:00", ""),
+    ],
+)
+def test_a_way_by_train_tells_of_the_holiday_first(times, day, leave, days):
+    result = ask(0, 6, leave=leave, day=datetime.fromisoformat(day))
+    assert result.get("holiday_note", "").partition("이라 다니는 기차가 다를 수 있으니")[0] == days
+    assert not days or list(result)[:2] == ["supported", "holiday_note"]
+
+
+def test_no_way_by_train_on_a_holiday_is_told_with_the_holiday(times):
+    # 금요일 기차가 끝났고 토요일에는 다니지 않는다.
+    result = ask(0, 6, leave="11:00", day=datetime(2027, 1, 1))
+    assert result["supported"] is False and "1월 1일은 공휴일이라 다니는 기차가 다를 수 있으니" in result["reason"]
+    assert "공휴일" not in ask(0, 6, leave="11:00", day=datetime(2027, 1, 22))["reason"]
+
+
+def test_the_metro_on_a_holiday_needs_no_notice(times):
+    # 전철은 공휴일 시각표가 따로 있다.
+    assert "holiday_note" not in ask(0, 2, leave="08:00", day=datetime(2027, 1, 1))
+
+
+def test_a_trip_by_train_costs_what_the_fare_table_says(times):
+    assert ask(5, 6, leave="09:30")["routes"][0]["fare"] == "미확인 (기차 요금은 코레일에서 확인)"
+    times._fare_tables.append({(5, 6): 54_400})
+    times._fare_of[2] = 0
+    assert ask(5, 6, leave="09:30")["routes"][0]["fare"] == "기차 54,400원 (어른 일반실)"
+    assert ask(0, 6, leave="09:00")["routes"][0]["fare"] == "기차 54,400원 (어른 일반실) + 전철 별도 요금"
+
+
 def test_without_a_station_in_walking_distance_there_is_no_time(times):
     result = rail.plan(
         (37.60, 127.00), (37.54, 127.00), "산", "다", origin_station="", destination_station="다",
@@ -345,7 +385,7 @@ def find(
         ("강남", "2호선", "서울", "4호선", 24, 40, "1,650원"),
         ("수원", "1호선", "시청", "1호선", 50, 75, "2,"),
         ("해운대", "부산 2호선", "부산", "부산 1호선", 38, 60, "1,800원"),
-        ("서울", "4호선", "부산", "부산 1호선", 130, 200, "미확인"),
+        ("서울", "4호선", "부산", "부산 1호선", 130, 200, "기차 5"),
         # 9호선은 시각표가 오래돼도 하루 내내 다니는 급행으로 셈한다. 각역 열차로는 한 시간쯤이다.
         ("김포공항", "9호선", "종합운동장", "9호선", 36, 46, "1,"),
         # 순환하는 노선의 요금은 순환 구간까지 넣은 가장 짧은 거리로 셈한다.

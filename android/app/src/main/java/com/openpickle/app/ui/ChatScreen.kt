@@ -46,6 +46,7 @@ import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.AttachmentProblem
 import com.openpickle.app.data.ChatConnectionEvent
 import com.openpickle.app.data.HandoverClient
+import com.openpickle.app.data.LoginClient
 import com.openpickle.app.data.MAX_ATTACHMENTS
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
@@ -54,6 +55,7 @@ import com.openpickle.app.data.RuntimeApiClient.ChatAcceptedData
 import com.openpickle.app.data.RuntimeApiClient.ChatCompletedData
 import com.openpickle.app.data.RuntimeApiClient.ChatDeltaData
 import com.openpickle.app.data.RuntimeApiClient.ChatMergedData
+import com.openpickle.app.data.RuntimeApiClient.ConversationDeletedData
 import com.openpickle.app.data.RuntimeApiClient.ErrorEventData
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.RuntimeApiClient.TaskDto
@@ -110,6 +112,7 @@ private const val SEEK_PAGES = 4
  * - [openTask] 는 알림을 눌러 보려는 답의 태스크 id 다. 찾아 보여 준 뒤 [onTaskOpened] 를 부른다.
  * - [openApproval] 은 알림을 눌러 보려는 승인의 id 다. 그 카드를 보여 준 뒤 [onApprovalOpened] 를 부른다.
  * - [openHandover] 는 알림을 눌러 열려는 넘겨받기의 id 다. 연 뒤 [onHandoverOpened] 를 부른다.
+ * - [openLogin] 은 알림을 눌러 열려는 로그인 카드의 id 다. 연 뒤 [onLoginOpened] 를 부른다.
  */
 @Composable
 internal fun ChatScreen(
@@ -123,6 +126,8 @@ internal fun ChatScreen(
     onApprovalOpened: () -> Unit = {},
     openHandover: String? = null,
     onHandoverOpened: () -> Unit = {},
+    openLogin: String? = null,
+    onLoginOpened: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -173,6 +178,8 @@ internal fun ChatScreen(
     // 파일, 마이크, 승인 기록처럼 답의 진행이 아닌 안내. 진행은 비서의 말풍선에 보인다.
     var notice by remember { mutableStateOf<String?>(null) }
     val handovers = rememberBrowserHandovers(handoverClient) { notice = it }
+    val loginClient = remember(handoverClient) { LoginClient(handoverClient.settings) }
+    val logins = rememberLoginCards(loginClient, onStatus = { notice = it }, onDirect = handovers::openNext)
     var sending by remember { mutableStateOf(false) }
     var nextLocalId by remember { mutableStateOf(0L) }
     var failedDraft by remember { mutableStateOf<FailedChatDraft?>(null) }
@@ -347,9 +354,11 @@ internal fun ChatScreen(
     suspend fun syncHistory() = readingHistory.withLock {
         readMark.lose(bubbles)
         try {
-            val page = apiClient.listMessages(openChat(), HISTORY_PAGE)
-            val gap = hasGap(readMark.until, page.items)
-            val merge = mergeServerHistory(bubbles, page.items, gap)
+            val page = apiClient.latestMessages(openChat(), HISTORY_PAGE)
+            // 서버의 글이 이것뿐이면, 그보다 앞의 글은 그사이 지운 것이다.
+            val gap = page.nextCursor == null || hasGap(readMark.until, page.items)
+            val shown = if (page.items.isEmpty()) dropDeleted(bubbles, readMark.until) else bubbles
+            val merge = mergeServerHistory(shown, page.items, gap)
             bubbles = merge.bubbles
             if (gap) {
                 olderCursor = page.nextCursor
@@ -413,18 +422,18 @@ internal fun ChatScreen(
         }
     }
 
-    /** 글이 그려지고 [ready] 가 된 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
-    suspend fun drawnIndex(bubble: ChatBubble, ready: () -> Boolean = { true }): Int = snapshotFlow {
+    /** 글이 그려진 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
+    suspend fun drawnIndex(bubble: ChatBubble): Int = snapshotFlow {
         val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-        if (ready() && drawn == bubbles) rowIndex(bubble.rowKey) else -1
+        if (drawn == bubbles) rowIndex(bubble.rowKey) else -1
     }.first { it >= 0 }
 
     /**
      * 찾은 글로 가서 잠깐 칠해 둔다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다. 가지 못했으면 까닭을 돌려준다.
-     * 그사이 승인이나 직접 확인할 일이 오면 가지 않고 찾기만 닫는다. 옛 글로 옮기면 그 카드가 온 것을 알 수 없다.
+     * 그사이 승인, 직접 확인, 로그인할 일이 오면 가지 않고 찾기만 닫는다. 옛 글로 옮기면 그 카드가 온 것을 알 수 없다.
      */
     suspend fun openFound(place: FoundPlace): String? {
-        fun asked() = pendingApprovals.keys + handovers.waiting.map { it.id }
+        fun asked() = pendingApprovals.keys + handovers.waiting.map { it.id } + logins.waiting.map { it.id }
         val before = asked()
         // 최근 글부터 맞춘다. 나중에 맞추면 못 본 글이 많을 때 찾아간 옛 글이 목록에서 빠진다.
         if (!readMark.caughtUp) {
@@ -494,19 +503,29 @@ internal fun ChatScreen(
         }
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            // 승인 목록도 다 읽은 뒤에 옮긴다. 먼저 옮기면 늦게 온 카드가 목록을 카드로 데려간다.
-            val index = drawnIndex(found) { (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys }
-            // 카드가 있으면 맨 아래는 답이 아니라 카드다.
-            followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
-            approvalInView.leave()
-            // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
-            val before = listState.layoutInfo
-            goingTo[0] = found.rowKey
-            listState.requestScrollToItem(index)
-            try {
-                snapshotFlow { listState.layoutInfo }.first { it !== before }
-            } finally {
-                goingTo[0] = null
+            fun cardsSeen() = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
+            suspend fun go() {
+                val index = drawnIndex(found)
+                // 카드가 있으면 맨 아래는 답이 아니라 카드다.
+                followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
+                approvalInView.leave()
+                // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
+                val before = listState.layoutInfo
+                goingTo[0] = found.rowKey
+                listState.requestScrollToItem(index)
+                try {
+                    snapshotFlow { listState.layoutInfo }.first { it !== before }
+                } finally {
+                    goingTo[0] = null
+                }
+            }
+            val early = !cardsSeen()
+            go()
+            if (early) {
+                // 승인 목록이 늦게 와 카드가 목록을 데려가면 답으로 되돌린다. 그사이 손으로 옮기거나 찾기를 열었으면 그대로 둔다.
+                val moved = snapshotFlow { (listState.isScrollInProgress || finding) to cardsSeen() }
+                    .first { (moving, seen) -> moving || seen }.first
+                if (!moved && pendingApprovals.isNotEmpty()) go()
             }
         }
         onTaskOpened()
@@ -610,6 +629,7 @@ internal fun ChatScreen(
         coroutineScope {
             launch { syncHistory() }
             launch { handovers.sync() }
+            launch { logins.sync() }
             try {
                 pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
                     .filter { it.status == "pending" }
@@ -974,7 +994,24 @@ internal fun ChatScreen(
                         }
                         }
                 }
+                "conversation.deleted" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ConversationDeletedData>(data) }
+                        .getOrNull()
+                        ?.takeIf { isCurrentConversation(conversationId, it.conversationId) }
+                        ?.let {
+                            replyingTo = null
+                            // 다시 읽지 못해도 지운 글이 남아 있지 않게 먼저 치운다.
+                            bubbles = dropDeleted(bubbles, serverTime(event.ts))
+                            olderCursor = null
+                            skipped = null
+                            scope.launch {
+                                files.forget()
+                                syncHistory()
+                            }
+                        }
+                }
                 "browser.handover.requested", "browser.handover.updated" -> handovers.onEvent(event.data)
+                "vault.login.requested", "vault.login.updated" -> logins.onEvent(event.data)
                 "error" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ErrorEventData>(data) }
                         .getOrNull()
@@ -1076,6 +1113,7 @@ internal fun ChatScreen(
         }
 
         HandoverCards(handovers)
+        LoginCardRow(logins) { notice = it }
         notice?.let { text ->
             Text(
                 text = text,
@@ -1127,6 +1165,7 @@ internal fun ChatScreen(
             apiClient, { openChat() }, files, findText,
             approvalWaiting = pendingApprovals.isNotEmpty(),
             handoverWaiting = handovers.waiting.isNotEmpty(),
+            loginWaiting = logins.waiting.isNotEmpty(),
             onQuery = { findText = it },
             onOpen = { openFound(it) },
             onApproval = {
@@ -1138,21 +1177,29 @@ internal fun ChatScreen(
     }
     viewing?.let { file -> PictureScreen(file, files) { viewing = null } }
     HandoverScreen(handovers)
+    LoginSheet(logins)
     // 넘겨받은 화면이 중지 버튼을 가린다. 비밀번호를 넣는 동안 마이크가 켜져 있지 않게 한다.
-    LaunchedEffect(handovers.opened != null, voiceInput.listening) {
-        if (handovers.opened != null) voiceInput.leave()
+    LaunchedEffect(handovers.opened != null || logins.opened != null, voiceInput.listening) {
+        if (handovers.opened != null || logins.opened != null) voiceInput.leave()
     }
     // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
-    LaunchedEffect(openTask, openApproval, openHandover) {
-        if (openTask == null && openApproval == null && openHandover == null) return@LaunchedEffect
+    val openSheet = LocalOpenSheet.current
+    LaunchedEffect(openTask, openApproval, openHandover, openLogin) {
+        if (openTask == null && openApproval == null && openHandover == null && openLogin == null) return@LaunchedEffect
         viewing = null
         finding = false
         showAttach = false
+        if (openLogin == null && !openSheet.busy) logins.close()
     }
     LaunchedEffect(openHandover) {
         if (openHandover == null) return@LaunchedEffect
         handovers.open(openHandover)
         onHandoverOpened()
+    }
+    LaunchedEffect(openLogin) {
+        if (openLogin == null) return@LaunchedEffect
+        logins.open(openLogin)
+        onLoginOpened()
     }
 
     if (showAttach) {
