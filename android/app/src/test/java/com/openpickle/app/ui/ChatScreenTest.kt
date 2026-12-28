@@ -719,6 +719,17 @@ class ChatScreenTest {
         waitFor("직접 확인 카드") { "대화로 돌아가기" !in shown() && "직접 하기" in shown() }
     }
 
+    @Test
+    fun `찾는 동안 로그인 카드가 오면 알리고 누르면 카드가 보인다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        press("로그인을 기다리는 일이 있습니다")
+        waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
     /** 찾은 옛 글을 눌렀고, 서버는 아직 그 자리를 보내지 않았다. */
     private fun pressOldWithSlowResponse() {
         fillNumbered()
@@ -757,6 +768,18 @@ class ChatScreenTest {
         assertEquals("최근 글에 머문다", 299, numbered().last().first)
         server.answer("t9", "글 300")
         waitFor("새 답을 따라간다") { numbered().any { it.first == 300 } }
+    }
+
+    @Test
+    fun `옛 자리를 불러오는 사이 로그인 카드가 오면 옮기지 않고 그 카드를 보인다`() {
+        pressOldWithSlowResponse()
+        server.askLogin()
+        waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
+        server.releaseFound()
+        waitFor("찾기를 닫음") { "대화로 돌아가기" !in shown() }
+        frames(60)
+        assertTrue(shown().toString(), "로그인 적기" in shown())
+        assertEquals("최근 글에 머문다", 299, numbered().last().first)
     }
 
     @Test
@@ -1153,6 +1176,10 @@ private class ChatServer {
     private val saved = CopyOnWriteArrayList<Saved>()
     private val approvals = CopyOnWriteArrayList<String>()
     @Volatile private var handovers = ""
+    @Volatile private var logins = ""
+
+    /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
+    @Volatile private var appCards = ""
     private val status = ConcurrentHashMap<String, String>()
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
@@ -1300,6 +1327,12 @@ private class ChatServer {
         emit("browser.handover.requested", """{"handover":$handovers}""")
     }
 
+    fun askLogin() {
+        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
+        logins = """{"id":"l1","task_id":"t1","site":"example.com","host":"example.com","status":"waiting","expires_at":"2099-01-01T00:00:00Z"}"""
+        emit("vault.login.requested", """{"login":$logins}""")
+    }
+
     fun reject(name: String) {
         approvals -= name
         emit("approval.resolved", """{"approval":${approvalJson(name, "rejected")}}""")
@@ -1354,6 +1387,7 @@ private class ChatServer {
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path"
+        if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
@@ -1368,6 +1402,7 @@ private class ChatServer {
             path.endsWith("/messages/search") -> search(body)
             path.endsWith("/files") -> """{"items":[${if ("kind=pdf" in target) file else ""}]}"""
             path == "/browser/handovers" -> """{"items":[$handovers]}"""
+            path == "/vault/logins" -> """{"items":[$logins]}"""
             path == "/approvals" -> {
                 cards?.await(30, TimeUnit.SECONDS)
                 """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
