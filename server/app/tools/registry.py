@@ -34,6 +34,8 @@ answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
 card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
+# 됐는지 모르던 일을 사용자가 안 됐다고 해서 다시 묻는 승인 카드의 마지막 줄
+FIRST_MAY_BE_DONE = "앞의 것이 실제로는 됐을 수 있습니다"
 
 
 class ToolError(Exception):

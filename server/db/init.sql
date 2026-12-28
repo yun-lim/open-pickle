@@ -99,7 +99,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     expires_at       TIMESTAMPTZ NOT NULL,
     decided_at       TIMESTAMPTZ,
     decision_note    TEXT,
-    execution        TEXT  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    execution        TEXT,  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    settled          TEXT  -- 결과를 모르는 일이 됐는지 사용자가 알려 준 것: done, not_done
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);
 

@@ -94,6 +94,7 @@ ALTER TABLE schedules
 # init.sql 은 DB 를 처음 만들 때만 적용되므로 v0.1 에서 만든 DB 에는 시작할 때 추가한다.
 MIGRATIONS = """
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution TEXT;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS settled TEXT;
 CREATE INDEX IF NOT EXISTS audit_log_target_idx ON audit_log (target, action);
 CREATE TABLE IF NOT EXISTS vault_items (
     id          TEXT PRIMARY KEY,
@@ -1137,13 +1138,17 @@ class PostgresStore:
             raise ApprovalNotFound(approval_id)
         return s.Approval(**row)
 
-    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
+    async def list_approvals(
+        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
+    ) -> list[s.Approval]:
         rows = await self.pool.fetch(
             """
-            SELECT * FROM approvals WHERE $1::text IS NULL OR status = $1
+            SELECT * FROM approvals
+            WHERE ($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR execution = $2)
             ORDER BY created_at DESC
             """,
             status.value if status else None,
+            execution,
         )
         return [s.Approval(**r) for r in rows]
 
@@ -1223,6 +1228,22 @@ class PostgresStore:
             approval_id,
             outcome,
         )
+
+    async def settle_approval(self, approval_id: str, done: bool) -> s.Approval | None:
+        settled = "done" if done else "not_done"
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
+                UPDATE approvals SET settled = $2
+                WHERE id = $1 AND execution = 'unknown' AND settled IS NULL RETURNING *
+                """,
+                approval_id,
+                settled,
+            )
+            if row is None:
+                return None
+            await _audit(conn, "user", "approval.settled", approval_id, {"settled": settled})
+        return s.Approval(**row)
 
     # --- 기기 / 알림 ---
 

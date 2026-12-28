@@ -124,6 +124,7 @@ CHANGED_MEANWHILE = "승인을 기다리는 동안 일정이 바뀌어 하지 �
 TOO_LATE = (
     "승인을 기다리는 사이 그 시각이 지나 하지 않았습니다. 참석자에게 메일이 가는 일이라 새 시각을 정해 다시 요청해야 합니다"
 )
+PASSED_SINCE = "그사이 그 시각이 지나 다시 할지 묻지 않았습니다. 아직 필요하면 새 시각을 정해 말해 주세요"
 MAYBE_ENDED = (
     "Google 이 답하지 않아 반복 일정이 바뀌었는지 알 수 없습니다. calendar_list_events 로 확인한 뒤 안 됐을 때만 다시 하세요"
 )
@@ -733,11 +734,12 @@ class GoogleCalendar:
     # --- 등록 ---
 
     async def check_new(self, arguments: dict[str, Any]) -> Card | None:
-        _new_event(arguments)
+        _, start, _ = _new_event(arguments)
         await self._google.require(CALENDAR_EVENTS)
         guests = _invited(arguments, me=await self._me())
         if not guests:
             return None
+        _still_ahead(start, _zone(arguments), PASSED_SINCE)
         card = [_describe_new(arguments), *_about_text({}, _optional_fields(arguments), guests)]
         card.append(_guest_line(guests, True, await self._strangers(guests)))
         return Card("\n".join(card), s.RiskLevel.HIGH)
@@ -928,6 +930,7 @@ class GoogleCalendar:
     async def check_update(self, arguments: dict[str, Any]) -> Card:
         """보여도 된다고 적었어도, 모델이 볼 수 없던 글이 있으면 한 번은 읽게 한다."""
         plan = await self._plan_update(arguments)
+        _in_time(plan, PASSED_SINCE)
         asked = (plan.event["id"], plan.ask)
         if plan.ask and (_unshared(arguments) or (plan.clipped and asked not in self._asked)):
             self._asked.add(asked)
@@ -936,7 +939,9 @@ class GoogleCalendar:
         return await self._card(plan)
 
     async def check_delete(self, arguments: dict[str, Any]) -> Card:
-        return await self._card(await self._plan_delete(arguments))
+        plan = await self._plan_delete(arguments)
+        _in_time(plan, PASSED_SINCE)
+        return await self._card(plan)
 
     async def update_event(self, arguments: dict[str, Any]) -> str:
         plan = _as_approved(await self._plan_update(arguments))
@@ -1158,18 +1163,22 @@ def _as_approved(plan: Plan) -> Plan:
         approved = approved.replace(note, "")
     if approved != plan.card():
         raise ToolError(CHANGED_MEANWHILE)
-    if plan.mails:
-        after = {**plan.event, **(plan.body or {})}
-        dates = plan.dates or [plan.since or _event_times(after, plan.zone)[0]]
-        _still_ahead(dates[0], plan.zone)
+    _in_time(plan)
     return plan
 
 
-def _still_ahead(start: Moment, zone: ZoneInfo) -> None:
-    """참석자에게 메일이 가는 일은, 승인을 기다리는 사이 그 시각이 지났으면 하지 않는다."""
+def _in_time(plan: Plan, why: str = TOO_LATE) -> None:
+    if plan.mails:
+        after = {**plan.event, **(plan.body or {})}
+        dates = plan.dates or [plan.since or _event_times(after, plan.zone)[0]]
+        _still_ahead(dates[0], plan.zone, why)
+
+
+def _still_ahead(start: Moment, zone: ZoneInfo, why: str = TOO_LATE) -> None:
+    """참석자에게 메일이 가는 일은, 승인을 기다리는 사이 그 시각이 지났으면 하지 않는다. 다시 묻는 카드는 띄우지도 않는다."""
     shown_at = card_shown_at.get()
     if shown_at is not None and shown_at < _aware(start, zone) <= datetime.now(zone):
-        raise ToolError(TOO_LATE)
+        raise ToolError(why)
 
 
 def _mails(arguments: dict[str, Any], guests: list[Guest], fields: Iterable[str] | None = None) -> bool:
