@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: rev158c
+  group: rev158d
   cancel-in-progress: true
 jobs:
   build:
@@ -19,9 +19,9 @@ jobs:
       - run: |
           cp -r tap-emu/ctl android/ctl && echo 'include(":ctl")' >> android/settings.gradle.kts
           (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug :ctl:assembleDebug)
-          mkdir built && cp android/app/build/outputs/apk/debug/app-debug.apk built/fixed.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
-          git apply -R tap-emu/pr158.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/plain.apk
-          git apply tap-emu/pr158.patch && python3 tap-emu/solo.py && git diff --stat && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk built/solo.apk
+          mkdir built && O=android/app/build/outputs/apk/debug/app-debug.apk && cp $O built/new.apk && cp android/ctl/build/outputs/apk/debug/ctl-debug.apk built/ctl.apk
+          python3 tap-emu/safe.py && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp $O built/safe.apk && git checkout android/app/src
+          git apply tap-emu/back-to-5ffd9e7.patch && (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp $O built/old.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: built, path: built, retention-days: 1}
   emulator:
@@ -32,11 +32,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 36, id: asks, parts: asks, build: fixed}
-          - {api: 36, id: asks, parts: asks, build: plain}
-          - {api: 36, id: asks, parts: asks, build: solo}
-          - {api: 35, id: asks, parts: asks, build: fixed}
-          - {api: 35, id: asks, parts: asks, build: solo}
+          - {api: 33, id: renew, parts: renew, build: new}
+          - {api: 34, id: renew, parts: renew, build: new}
+          - {api: 35, id: renew, parts: renew, build: new}
+          - {api: 36, id: renew, parts: renew, build: new}
+          - {api: 36, id: renew, parts: renew, build: old}
+          - {api: 36, id: renew, parts: renew, build: safe}
+          - {api: 36, id: asks, parts: asks lock, build: new}
+          - {api: 35, id: asks, parts: asks lock, build: new}
     name: ${{ matrix.api }}-${{ matrix.id }}-${{ matrix.build }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

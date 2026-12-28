@@ -430,6 +430,39 @@ def asks():
     see("승인 둘", [ask, ask]); see("승인 셋", [ask, ask, ask]); see("예약 알림 뒤 승인", [remind, ask]); see("예약 알림 둘 뒤 승인", [remind, remind, ask])
 
 
+def loud():
+    """묶음이 낸 소리와 배너."""
+    lines = [l for l in events().splitlines() if PKG in l and "|2003|" in l]
+    return [l[6:18] + " 소리" for l in lines if "notification_alert:" in l and l.split("notification_alert:")[1].split(",")[2] == "1"] + [l[6:18] + " 배너" for l in lines if "sysui_heads_up_status:" in l and l.rstrip().endswith(",1]")]
+def tap_child(names):
+    """names[0] 을 묶음에서 펼쳐 누른다."""
+    open_shade("cmd"); r = expand(names) if len(names) > 1 else row(names[0], 8)
+    if r is None: return None
+    clear_log(); press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, (r[1][1] + r[1][3]) // 2, 80); time.sleep(3.5); return tapped()
+
+
+def renew():
+    """새 head: 남은 묶음이 여는 답, 다시 띄운 묶음의 소리, 빈 묶음, 최근 앱에서 다시 열 때."""
+    build = os.environ.get("BUILD"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+    for where in ("뒤", "앞"):
+        n = pile("back" if where == "뒤" else "front", 3)
+        if where == "앞": launch(); scroll_up(3)
+        c = tap_child([n[2], n[0], n[1]]); quiet = loud(); left = mine(); at_answer(f"{build} 앱이 {where}에 있을 때 최근 알림을 누르면 그 답이 보인다", n[2], dict(clicked=c))
+        log(f"[{API}] {build} {where}: 다시 띄운 묶음이 소리도 배너도 내지 않는다", quiet == [] and len(left) == 3, dict(loud=quiet, left=left))
+        if where == "뒤": leave()
+        open_shade("cmd"); shot(f"renew-{where == '뒤'}"); c = press_bundle(n[:2]); quiet = loud(); at_answer(f"{build} {where}: 남은 묶음을 누르면 남은 것 가운데 최근 답이 보인다", n[1], dict(clicked=c, after=mine())); time.sleep(1)
+        log(f"[{API}] {build} {where}: 묶음을 누른 뒤 빈 묶음이 없다", mine() == [], mine()); leave(); wipe_all()
+    n = pile("one", 3); launch()
+    for k in (2, 1, 0): c = tap_child([n[k]] + n[:k]); at_answer(f"{build} 하나씩 누르면 그 답이 보인다 {k}", n[k], dict(clicked=c, left=mine(), loud=loud()))
+    log(f"[{API}] {build} 하나씩 다 누르면 빈 묶음이 없다", mine() == [], mine()); leave(); wipe_all()
+    n = pile("icon", 2); clear_log(); launch(); time.sleep(2); left = mine(); log(f"[{API}] {build} 아이콘으로 열면 예약 알림이 묶음과 함께 조용히 남는다", len(left) == 3 and loud() == [], dict(left=left, loud=loud())); home(); wipe_all()
+
+    n = pile("first", 2); close_app(); open_shade("cmd"); c = press_bundle(n); at_answer(f"{build} 닫은 앱을 묶음으로 연다", n[1], dict(clicked=c)); sh("input", "keyevent", "4"); time.sleep(2); print("뒤로 누른 뒤", front(), flush=True)
+    late = pile("late", 2); before = mine(); sh("input", "keyevent", "187"); time.sleep(3); shot("recents"); sh("input", "tap", str(W // 2), str(H // 2)); time.sleep(5); shot("recents-opened"); after = mine()
+    intent = [l.strip()[:200] for l in sh("dumpsys", "activity", "activities").splitlines() if "OPEN." in l and "Intent" in l or "launchedFromHistory" in l][:3]
+    log(f"[{API}] {build} 최근 앱에서 다시 열어도 아직 안 본 예약 알림이 남는다", all(any(x[1] == t for x in after) for t in late), dict(front=front(), before=before, after=after, intent=intent, seen=seen()[:6])); leave(); wipe_all()
+
+
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
 for b in BUFFERS: sh("cmd", "statusbar", "echo", "-b", f"{b}:VERBOSE")
 print("API", API, sh("getprop", "ro.build.fingerprint").strip(), (W, H), sh("wm", "density").strip(), flush=True)
