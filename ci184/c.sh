@@ -8,11 +8,11 @@ for gb in 300 1200; do
   docker volume create --driver local --opt type=ext4 --opt device=$loop --label com.docker.compose.project=open-pickle-prod --label com.docker.compose.volume=pgdata open-pickle-prod_pgdata >/dev/null
   sudo $oci/install.sh 2>&1 | tail -2
   psql_ -d openpickle -c "CREATE TABLE blob(b bytea); ALTER TABLE blob ALTER b SET STORAGE EXTERNAL; INSERT INTO blob SELECT (SELECT string_agg(sha256((g*100000+i)::text::bytea), ''::bytea) FROM generate_series(1,32768) i) FROM generate_series(1,$gb) g"
-  sudo $oci/backup.sh | tail -4
   # 오래 조용하던 DB 처럼 WAL 을 줄여 둔다. 설정은 되돌린다.
   psql_ -d postgres -c "ALTER SYSTEM SET max_wal_size='96MB'" -c "SELECT pg_reload_conf()" >/dev/null; sleep 1
   for _ in $(seq 12); do psql_ -d openpickle -c "SELECT pg_switch_wal()" -c "UPDATE blob SET b=b WHERE false" -c CHECKPOINT >/dev/null; done
   psql_ -d postgres -c "ALTER SYSTEM RESET max_wal_size" -c "SELECT pg_reload_conf()" >/dev/null
+  git show cc43d42:deploy/oci/backup.sh | sudo tee $oci/backup-old.sh >/dev/null; sudo chmod 755 $oci/backup-old.sh; sudo $oci/backup-old.sh | tail -2
   size=$(psql_ -d postgres -c "SELECT pg_database_size('openpickle')"); wal=$(psql_ -d postgres -c "SELECT sum(size) FROM pg_ls_waldir()")
   avail() { df --output=avail -B1 /mnt/pg | tail -1; }
   need=$((size * 6 / 5)); need=$((need + (need < 1073741824 ? need : 1073741824) + 536870912)); fill=$(( $(avail) - need - 30 * 1048576 ))

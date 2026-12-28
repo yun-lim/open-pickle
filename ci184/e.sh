@@ -45,13 +45,8 @@ slow_stop() { # 이름, 스크립트, 신호
   s=$(state); res "② [$2] $1, 1분 뒤: $s"; docker version -f '{{.Server.Version}}'; repair
 }
 
-sed 's/if docker start "\$api"/if docker stop "$api" >\/dev\/null \&\& docker start "$api"/' $oci/restore.sh | sudo tee $oci/restore-fixed.sh >/dev/null; sudo chmod 755 $oci/restore-fixed.sh; diff $oci/restore.sh $oci/restore-fixed.sh
-slow_stop "멈추기를 기다리다 TERM(제안)" restore-fixed.sh TERM
-slow_stop "멈추기를 기다리다 INT(제안)" restore-fixed.sh INT
-one "api 멈추기 실패(제안)" restore-fixed.sh '(^| )stop ' fail ''
-one "복원하는 동안 TERM(제안)" restore-fixed.sh 'pg_restore' slow TERM
 echo "=== SSH 가 끊겨 터미널이 사라짐"
-cat > /tmp/tty.py <<'P'
+cat > /tmp/drop_ssh.py <<'P'
 import os, pty, sys, time
 pid, fd = pty.fork()
 if pid == 0: os.execvp(sys.argv[1], sys.argv[1:])
@@ -62,16 +57,7 @@ time.sleep(2); os.close(fd); print("끝", os.waitpid(pid, 0)[1])
 P
 for at in 'pg_restore' 'openpickle_restore_swap" RENAME'; do
   sudo rm -f /tmp/hit; N=$(count)
-  sudo env PATH=/tmp/fake:$PATH FAIL_ON="$at" HOW=slow python3 /tmp/tty.py $oci/restore.sh --apply --yes "$dump"; sleep 30
+  sudo env PATH=/tmp/fake:$PATH FAIL_ON="$at" HOW=slow python3 /tmp/drop_ssh.py $oci/restore.sh --apply --yes "$dump"; sleep 30
   res "② SSH 끊김 [$at]: $(state)"; repair
 done
-echo "=== 매일 백업의 검증이 도중에 끊김"
-for how in "TERM 묶음" "TERM 하나" "KILL 묶음"; do
-  sudo rm -f /tmp/hit /tmp/pid; before=$(sudo sh -c "ls $bdir/*.dump | wc -l")
-  sudo setsid env PATH=/tmp/fake:$PATH FAIL_ON='pg_restore -U' HOW=slow bash -c 'echo $$ > /tmp/pid; exec "$@"' _ $oci/backup.sh >/tmp/out.txt 2>&1 & p=$!
-  for _ in $(seq 300); do [ -e /tmp/hit ] && break; sleep 0.1; done; sleep 2; g=$(cat /tmp/pid)
-  case "$how" in "TERM 묶음") sudo kill -TERM -- -$g ;; "TERM 하나") sudo kill -TERM $g ;; *) sudo kill -KILL -- -$g ;; esac
-  wait $p; rc=$?; sleep 1; sudo $oci/backup.sh >/tmp/again.txt 2>&1; again=$?
-  res "검증 도중 $how: 종료 $rc, 끊긴 직후 DB $(dbs), 바로 다시 백업: 종료 $again $(tail -1 /tmp/again.txt | cut -c1-90)"; sleep 30
-  sudo $oci/backup.sh >/tmp/again.txt 2>&1; res "  30초 뒤 다시: 종료 $?, DB $(dbs), .dump $before → $(sudo sh -c "ls $bdir/*.dump | wc -l"), .part $(sudo sh -c "ls $bdir/*.part 2>/dev/null | wc -l"), $(tail -1 /tmp/again.txt | cut -c1-90)"
-done
+grep -n 'api_stopped" -eq 1' $oci/restore.sh
