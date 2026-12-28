@@ -111,8 +111,9 @@ RECEIVE_VIDEO = "receive_video"
 MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
 WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
-# 만든 파일을 이번 답에 바로 붙이는 툴
-FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
+DRIVE_ATTACH = "drive_attach"
+# 만들거나 받은 파일을 이번 답에 바로 붙이는 툴
+FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO, DRIVE_ATTACH)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000

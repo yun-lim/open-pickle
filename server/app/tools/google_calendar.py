@@ -1841,7 +1841,7 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
         tool(
             "connect_google",
             "Google 연결 링크 만들기",
-            "사용자의 Google 계정(캘린더, Gmail, 할 일)을 연결할 링크를 만든다. 사용자가 연결해 달라고 하거나 툴이 "
+            "사용자의 Google 계정(캘린더, Gmail, 할 일, 드라이브)을 연결할 링크를 만든다. 사용자가 연결해 달라고 하거나 툴이 "
             "연결되지 않았거나 권한이 빠졌다고 하면 이 툴을 부르고 link 를 사용자에게 보여 준다.",
             {},
             [],

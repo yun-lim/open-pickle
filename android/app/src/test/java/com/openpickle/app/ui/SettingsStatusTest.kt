@@ -11,6 +11,10 @@ import org.junit.Test
 
 /** 설정의 줄마다 보이는 지금 상태. */
 class SettingsStatusTest {
+    private companion object {
+        const val DRIVE = "https://www.googleapis.com/auth/drive.readonly"
+    }
+
     private fun google(configured: Boolean = true, connected: Boolean = true, missing: List<String> = emptyList()) =
         ConnectorState.Available(ConnectorInfo("google", configured, connected, missingScopes = missing)).statusText()
 
@@ -35,6 +39,8 @@ class SettingsStatusTest {
     fun `Google 은 연결됐어도 빠진 권한이 있으면 알린다`() {
         assertEquals("연결됨", google())
         assertEquals("권한 부족", google(missing = listOf("calendar")))
+        assertEquals("드라이브 빠짐", google(missing = listOf(DRIVE)))
+        assertEquals("권한 부족", google(missing = listOf("calendar", DRIVE)))
         assertEquals("연결 안 됨", google(connected = false))
         assertEquals("쓸 수 없음", google(configured = false, connected = false))
     }
