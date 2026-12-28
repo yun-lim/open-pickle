@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 from ..agent import CREATE_FILE, CREATE_IMAGE, CREATE_VIDEO
@@ -82,8 +82,14 @@ def _names(connector: Connector, scopes: list[str]) -> str:
 
 
 def build_about_tool(
-    version: str, router: ModelRouter, tools: ToolRegistry, connectors: Mapping[str, Connector]
+    version: str,
+    router: ModelRouter,
+    tools: ToolRegistry,
+    connectors: Mapping[str, Connector],
+    unseen: Callable[[], Collection[str]] = tuple,
 ) -> Tool:
+    """unseen 은 지금 앱에서 쓸 수 없어 할 수 있는 일에 적지 않을 툴이다."""
+
     async def about_me(_arguments: dict[str, Any]) -> str:
         first, *others = [p.model for p in router.resolve(Capability.TOOL_CALLING)]
         spare = f" (안 되면 {', '.join(others)})" if others else ""
@@ -95,7 +101,7 @@ def build_about_tool(
                 f"- 서버 버전: {version}",
                 "- 지식 기준일(컷오프): 서버에도 적혀 있지 않아 모른다. 날짜를 짐작하지 말고 모른다고 한 뒤, 바뀌는 "
                 "사실은 찾아보고 답한다고 알린다",
-                f"[할 수 있는 일] {', '.join(t.title or t.spec.name for t in tools.tools)}",
+                f"[할 수 있는 일] {', '.join(t.title or t.spec.name for t in tools.without(*unseen()).tools)}",
                 *(
                     f"- {a.title} 일정, 메일, 할 일, 드라이브는 "
                     + (
