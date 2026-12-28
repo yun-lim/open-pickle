@@ -50,7 +50,7 @@ OPEN_PICKLE_DEEPSEEK_MODEL=deepseek-v4.1-flash-value
 
 ```bash
 OPEN_PICKLE_AGENT_MAX_STEPS=20
-OPEN_PICKLE_JOB_MAX_SECONDS=1800
+OPEN_PICKLE_JOB_MAX_SECONDS=3600
 ```
 
 ## Google 연결 (캘린더, Gmail, 할 일)
@@ -67,6 +67,10 @@ OPEN_PICKLE_JOB_MAX_SECONDS=1800
    OPEN_PICKLE_GOOGLE_CLIENT_SECRET=<보안 비밀번호>
    ```
 5. 앱에서 "구글 연결해 줘"라고 하고, 나온 링크를 Tailscale 이 켜진 기기에서 엽니다. 동의 화면에서는 모든 항목에 체크합니다. 예전에 캘린더만 연결했다면 캘린더는 그대로 되고, 메일과 할 일을 쓰려면 한 번 더 연결합니다.
+
+## 그림 만들기
+
+채팅에서 그림을 그리고 사진을 고치려면 본인의 AWS 계정에 그림 서버를 준비합니다. 만드는 스크립트, 드는 돈, 서버에 넣을 값은 [`deploy/aws/README.md`](../aws/README.md)에 있습니다.
 
 ## 웹페이지 읽기
 
@@ -86,20 +90,41 @@ OPEN_PICKLE_JOB_MAX_SECONDS=1800
 
 볼트는 암호문만 들어갑니다. `.env` 의 `OPEN_PICKLE_VAULT_KEY` 를 잃으면 볼트에 저장한 값은 복구할 수 없으니, 백업 파일과 다른 안전한 곳에 따로 보관하세요. 키를 바꿔도 기존 항목은 열리지 않습니다.
 
+업데이트는 하던 답과 뒤에서 하던 작업이 끝난 뒤에 서버를 바꿉니다. 5분까지 기다리고, 그래도 끝나지 않으면 바꿉니다. 더 짧게 하려면 `sudo OPEN_PICKLE_UPDATE_WAIT_SECONDS=30 ./install.sh` 처럼 적습니다. 끊긴 답은 새 서버가 30분 안에 한 번 이어서 하고, 뒤에서 하던 작업은 멈췄다고 알립니다.
+
 `docker compose down -v` 는 대화, 승인 기록, 볼트를 모두 지웁니다. 런타임은 한 개만 실행하세요.
 
 ### 이전 버전으로 되돌리기
 
-뒤에서 하는 긴 작업(`background` 태스크)이 생긴 버전에서 그 전 버전으로 돌아가면, 옛 서버가 그 태스크를 읽지 못해 켜지지 않거나 채팅이 막힙니다. `deploy/oci` 에서 서버를 멈추고 백업한 뒤 그 태스크를 보통 태스크로 바꾸고 옛 커밋을 설치합니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 승인을 기다리던 작업만은 옛 서버에서도 승인 카드가 남아, 만료되기 전에 승인하면 그 일이 실행됩니다. 원하지 않으면 거절합니다. 다시 최신으로 올릴 때는 `git checkout main` 뒤에 평소처럼 업데이트합니다.
+옛 서버는 새 버전이 DB 에 적은 것을 읽지 못할 수 있습니다. `deploy/oci` 에서 서버를 멈추고 백업한 뒤, 돌아갈 버전에 맞게 DB 를 고치고 옛 커밋을 설치합니다. 다시 최신으로 올릴 때는 `git checkout main` 뒤에 평소처럼 업데이트합니다.
 
 ```bash
 sudo docker compose stop api
 sudo ./backup.sh
+git ls-tree --name-only <돌아갈 커밋> ../../server/app/images.py ../../server/app/jobs.py
+```
+
+**`images.py` 가 나오지 않으면** 사진의 크기(`files` 의 `width`, `height`)를 적기 전 버전입니다. 그대로 돌아가면 파일을 받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 두 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기만 비어 있습니다.
+
+```bash
+sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
+ALTER TABLE files DROP COLUMN IF EXISTS width, DROP COLUMN IF EXISTS height;
+SQL
+```
+
+**`jobs.py` 도 나오지 않으면** 뒤에서 하는 긴 작업(`background` 태스크)이 생기기 전 버전입니다. 그대로 돌아가면 옛 서버가 켜지지 않거나 채팅이 막힙니다. 위의 것에 더해 그 태스크를 보통 태스크로 바꿉니다. 결과와 대화는 그대로 남고, 끝나지 않은 작업은 실패로 남습니다. 승인을 기다리던 작업만은 옛 서버에서도 승인 카드가 남아, 만료되기 전에 승인하면 그 일이 실행됩니다. 원하지 않으면 거절합니다.
+
+```bash
 sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
 DELETE FROM messages USING tasks
  WHERE tasks.id = messages.task_id AND tasks.kind = 'background' AND messages.role = 'user';
 UPDATE tasks SET kind = 'chat' WHERE kind = 'background';
 SQL
+```
+
+DB 를 고쳤으면 옛 커밋을 설치합니다.
+
+```bash
 git checkout <돌아갈 커밋> && sudo ./install.sh
 ```
 
