@@ -26,6 +26,7 @@ from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ..approvals import needs_approval
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
@@ -105,8 +106,8 @@ CHANGING_ADDRESS = re.compile(
     r"(?<![a-z])(?:add|change|update|modify|create|insert|save|submit|send|apply|approve|accept|agree)"
     r"(?![a-z])"
 )
-# 로그인한 사이트에서 다른 계정을 연결하거나 다른 계정으로 로그인한다. 승인 없이 열면 그 계정의 사이트를 새 창에서
-# 열게 되어, 마치고 돌아온 사이트에 로그인이 없다.
+# 로그인한 사이트에서 다른 계정을 연결하거나 다른 계정으로 로그인하는 링크의 주소와 이름. 둘 다 맞을 때만 본다.
+# 승인 없이 열면 그 계정의 사이트를 새 창에서 열게 되어, 마치고 돌아온 사이트에 로그인이 없다.
 CONNECTING_ADDRESS = re.compile(
     r"oauth|openid|(?<![a-z])(?:sso|connect|auth)(?![a-z])|(?:sns|social)[ /_-]?(?:log|sign)"
     r"|(?:log|sign)[ _-]?in/(?:naver|kakao|google|apple|facebook)"
@@ -169,14 +170,16 @@ elements => elements.map(el => {
 """
 
 
-# 새 창으로 여는 검색 폼의 결과를 지금 창에서 본다.
+# 새 창으로 여는 검색 폼의 결과를 지금 창에서 본다. 페이지 안의 프레임에 여는 것은 그대로 둔다.
 SAME_WINDOW_JS = """
 el => {
-  const blank = target => (target || '').toLowerCase() === '_blank';
+  const here = ['', '_self', '_top', '_parent',
+    ...[...document.querySelectorAll('iframe[name], frame[name]')].map(frame => frame.name)];
+  const leaves = target => !here.includes(target || '') && !here.includes((target || '').toLowerCase());
   const base = document.querySelector('base[target]')?.getAttribute('target');
-  if (blank(el.form.getAttribute('target') ?? base)) el.form.setAttribute('target', '_self');
+  if (leaves(el.form.getAttribute('target') ?? base)) el.form.setAttribute('target', '_self');
   for (const button of [el, ...el.form.querySelectorAll('[formtarget]')])
-    if (blank(button.getAttribute('formtarget'))) button.setAttribute('formtarget', '_self');
+    if (leaves(button.getAttribute('formtarget'))) button.setAttribute('formtarget', '_self');
 }
 """
 
@@ -264,6 +267,8 @@ class Session:
         사이트에는 로그인되지 않았을 수도 있으므로, 먼저 로그인한 창이 있으면 그 창으로 돌아간다.
         """
         await self.window.sign_in(*hosts)
+        if typed:
+            self.window.entered.update(filter(None, hosts))
         for host in filter(None, hosts):
             if typed or not any(window.is_home(host) for window in (self.window, *self.kept)):
                 self.window.homes.add(host)
@@ -286,12 +291,12 @@ class Session:
         return url if hidden == plain else hidden
 
 
+def _words(text: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()
+
+
 def _risky_address(url: str, *, logged_in: bool) -> bool:
     """여는 것만으로 무언가 바뀔 수 있는 주소인지. 사이트가 정한 경로와 ? 뒤의 명령만 보고 검색어는 보지 않는다."""
-
-    def words(text: str) -> str:
-        return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()
-
     address = urlsplit(url)
     path = "/".join(
         part
@@ -303,22 +308,35 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
         for pair in parse_qsl(address.query, keep_blank_values=True)
         if not SEARCH_KEY.fullmatch(pair[0])
     ]
-    command = words("/".join([path, *(v for k, v in query if COMMAND_KEY.fullmatch(k))]))
-    everything = words("/".join([path, *(f"{k}/{v}" for k, v in query)]))
+    command = _words("/".join([path, *(v for k, v in query if COMMAND_KEY.fullmatch(k))]))
+    everything = _words("/".join([path, *(f"{k}/{v}" for k, v in query)]))
     if RISKY_ADDRESS.search(everything):
         return True
-    if logged_in and (CHANGING_ADDRESS.search(command) or CONNECTING_ADDRESS.search(words(path))):
+    if logged_in and CHANGING_ADDRESS.search(command):
         return True
-    return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(words(path))
+    return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(_words(path))
 
 
 def _is_risky_link(element: Element, window: Window) -> bool:
     """열기만 해도 삭제나 결제처럼 무언가가 바뀔 수 있는 링크인지. 이름은 페이지가 마음대로 적으므로 주소도 본다."""
-    logged_in = window.carries(_host(element.href))
-    risky = RISKY_LINK.search(element.name) or (logged_in and CONNECTING_LINK.search(element.name))
-    if risky and not READ_ONLY_LINK.search(element.name):
+    if RISKY_LINK.search(element.name) and not READ_ONLY_LINK.search(element.name):
         return True
-    return _risky_address(element.href, logged_in=logged_in)
+    return _risky_address(element.href, logged_in=window.carries(_host(element.href)))
+
+
+def _connects(name: str, url: str) -> bool:
+    """다른 계정을 연결하거나 다른 계정으로 로그인하는 링크인지."""
+    path = _words(unquote_plus(urlsplit(url).path))
+    return bool(CONNECTING_LINK.search(name) and CONNECTING_ADDRESS.search(path))
+
+
+def _is_connecting_link(element: Element, window: Window) -> bool:
+    """로그인한 사이트의 계정 연결 링크인지. 이 때문에 승인받은 링크는 계정 사이트로 갈 때만 로그인을 이어 준다."""
+    return (
+        window.carries(_host(element.href))
+        and _connects(element.name, element.href)
+        and not _is_risky_link(element, window)
+    )
 
 
 def _element_name(
@@ -330,9 +348,12 @@ def _element_name(
 
 
 class BrowserSessions:
-    def __init__(self, reader: WebPageReader, vault: Any) -> None:
+    def __init__(
+        self, reader: WebPageReader, vault: Any, auto_approve_max_risk: RiskLevel = RiskLevel.LOW
+    ) -> None:
         self._reader = reader
         self._vault = vault
+        self._auto_approve = auto_approve_max_risk
         self._sessions: dict[str, Session] = {}
         # 대화마다 지금 브라우저를 쓰는 태스크
         self._users: dict[str, str] = {}
@@ -592,31 +613,35 @@ class BrowserSessions:
         url = str(arguments.get("url")).strip()
         return "웹페이지 열기" if self._login_for(url) is None else f"로그인된 {_host(url)} 열기"
 
-    async def _goto(
-        self, key: str, session: Session, url: str, *sources: str, approved: bool = False
-    ) -> str:
+    async def _goto(self, key: str, session: Session, url: str, *sources: str, **how: bool) -> str:
         from playwright.async_api import Error as PlaywrightError
 
         self._touch(key, session)
+        host = _host(url)
         try:
             await self._pick_window(session, url, *sources)
-            if not sources:
-                # 앞에 열린 다른 사이트의 창이 남아 있으면 이 창에서 한 로그인을 쓸 수 있다.
+            window = session.window
+            if not sources or not window.same_site(host, sources[0]):
+                # 앞에 열린 다른 사이트의 창이 남아 있으면 이 창에서 한 로그인을 쓸 수 있다. 링크로 갈 때는 결제창을 연
+                # 가게처럼 돌아갈 창일 수 있어, 갈 사이트의 창과 승인받아 누른 적이 있는 창은 둔다.
                 for page in session.context.pages:
-                    if page is not session.page:
+                    back = sources and (window.touched or window.same_site(host, _host(page.url)))
+                    if page is not session.page and not back:
                         await page.close()
-            await self._load(session, url, approved=approved)
+                window.entered.add(host)
+            await self._load(session, url, **how)
         except PlaywrightError:
             session.elements = {}
             raise ToolError("페이지를 열지 못했습니다. 주소를 확인하거나 잠시 뒤 다시 시도하세요") from None
         return await self._read_after(session)
 
-    async def _load(self, session: Session, url: str, *, approved: bool = False) -> None:
+    async def _load(self, session: Session, url: str, **how: bool) -> None:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
         from playwright.async_api import Error as PlaywrightError
 
-        await session.window.watch(session.page)
-        session.window.open(url, session.page, approved=approved)
+        _, target = await session.window.watch(session.page)
+        session.window.strangers.pop(target["targetId"], None)
+        session.window.open(url, session.page, **how)
         try:
             await session.page.goto(
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
@@ -628,7 +653,7 @@ class BrowserSessions:
 
     async def _leave(self, session: Session) -> None:
         left, session.window.left = session.window.left, None
-        await self._change_window(session, Window())
+        await self._change_window(session, Window(entered={_host(left.url)}))
         page = session.page
 
         async def post(route: Any) -> None:
@@ -809,7 +834,9 @@ class BrowserSessions:
             return RiskLevel.HIGH
         step, last = plan[-1]
         if step.action == "click" and last.kind == "link" and len(plan) == 1:
-            return RiskLevel.HIGH if _is_risky_link(last, session.window) else RiskLevel.LOW
+            window = session.window
+            high = _is_risky_link(last, window) or _is_connecting_link(last, window)
+            return RiskLevel.HIGH if high else RiskLevel.LOW
         if step.action not in ("click", "enter"):
             return RiskLevel.MEDIUM
         one_search_form = all(e.search and e.form == last.form for _, e in plan)
@@ -857,14 +884,18 @@ class BrowserSessions:
             if from_vault:
                 hosts = session.site, *(_host(e.frame.url) for e in from_vault)
                 await session.signed_in(*hosts, typed=True)
-            approved = self.assess(arguments) is RiskLevel.HIGH
+            window, sources = session.window, (session.site, _host(element.frame.url))
+            approved = needs_approval(self.assess(arguments), self._auto_approve)
+            # 결제창에서 QR코드 같은 링크를 열어도 앞의 승인은 이어진다.
+            goes_on = is_link and window.crossed(session.site) and all(
+                window.same_site(host, _host(element.href)) for host in sources
+            )
             if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
-                session.window.press(*(_host(frame.url) for frame in frames))
-            else:
+                window.press(session.page, *(_host(frame.url) for frame in frames))
+            elif not goes_on:
                 # 앞서 받은 승인은 이 동작으로 이어지지 않는다. 로그인하지 않은 창에는 지킬 것이 없어, 고르면
                 # 새 창을 여는 목록 같은 것을 막지 않는다.
-                window = session.window
                 window.open(session.page.url, session.page, approved=not window.sites)
             for number, (step, element) in enumerate(plan, 1):
                 try:
@@ -880,10 +911,13 @@ class BrowserSessions:
             if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url
-                sources = session.site, _host(element.frame.url)
-                risky = _is_risky_link(element, session.window)
+                connecting = _is_connecting_link(element, window)
+                risky = connecting or _is_risky_link(element, window)
+                goes_on = goes_on or (approved and not connecting)
                 try:
-                    return await self._goto(key, session, url, *sources, approved=approved)
+                    return await self._goto(
+                        key, session, url, *sources, approved=goes_on, connecting=connecting
+                    )
                 except ToolError:
                     if not risky:
                         raise

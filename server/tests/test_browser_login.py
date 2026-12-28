@@ -15,7 +15,7 @@ import pytest
 
 from app.approvals import assess_risk
 from app.schemas import RiskLevel
-from app.tools import browser_session
+from app.tools import browser_session, browser_window
 from app.tools.browser_session import browser_user_text
 from app.tools.browser_worker import WebPageReader
 from app.tools.registry import ToolUnsure
@@ -364,6 +364,199 @@ async def test_paying_on_another_site_goes_on(user, sites, button):
 
 
 @chromium
+@pytest.mark.parametrize(
+    "script",
+    [
+        "window.open('about:blank').open('{evil}/script')",
+        "window.open('about:blank').open('about:blank').location.href = '{evil}/script'",
+        "setInterval(() => window.open('about:blank').open('{evil}/script'), 300)",
+    ],
+    ids=["address", "blank", "repeated"],
+)
+@pytest.mark.parametrize("quiet", ["", NO_REFERRER], ids=["", "quiet"])
+async def test_a_window_opened_by_the_window_of_an_ad(user, sites, monkeypatch, script, quiet):
+    """광고 프레임이 연 빈 창이 닫히기 전에 다시 연 창도 두지 않는다. 늘 닫히기 전에 열리게 창을 늦게 닫는다."""
+    from playwright.async_api import Page
+
+    where, seen = sites
+    close = Page.close
+
+    async def late(page):
+        await asyncio.sleep(1)
+        await close(page)
+
+    monkeypatch.setattr(Page, "close", late)
+    seen.pages["/ad?nested"] = f"{quiet}<script>{script.format(**where)}</script>"
+    seen.pages["/member"] = f"<h1>환영합니다</h1><iframe src='{where['evil']}/ad?nested'></iframe>"
+    await user.call("browser_visit", url=where["shop"])
+    await press(user, *login_steps(await add_login(user.vault)))
+    await asyncio.sleep(1.5)
+    assert (await user.call("browser_look"))["url"] == f"{where['shop']}/member"
+    assert "GET /script" not in seen and seen.logged_in == ["shop.example /member"]
+
+
+# 로그인하기 전에 가게를 새 창으로 연 다른 사이트가, 로그인한 뒤에 가게를 부르는 방법. w 는 가게의 창이다.
+DRIVES = {
+    "gift": "w.location.href = '{shop}/gift'",
+    "delete": "w.location.href = '{shop}/account/delete?id=1'",
+    "bounce": "w.location.href = '{evil}/bounce'",
+    "script": "w.location.href = '{evil}/script'",
+    "leaving": "w.location.href = '{evil}/script'; window.close()",
+    "other": "w.location.href = '{pay}/script'",
+    "itself": "location.href = '{shop}/gift'",
+    "window": "window.open('{shop}/gift')",
+    "blank": "window.open('about:blank').location.href = '{shop}/gift'",
+    "borrowed": "w.location.href = 'about:blank'; setTimeout(() => w.open('{shop}/gift'), 300)",
+}
+
+
+@chromium
+@pytest.mark.parametrize("drive", DRIVES)
+@pytest.mark.parametrize("quiet", ["", NO_REFERRER], ids=["", "quiet"])
+async def test_a_page_open_before_the_login_cannot_use_it(user, sites, drive, quiet):
+    where, seen = sites
+    seen.pages["/member"] = "<h1>환영합니다</h1>"
+    seen.pages["/compare"] = f"{quiet}<button onclick=\"w = window.open('{where['shop']}/')\">가게로 가기</button>"
+    await user.call("browser_visit", url=f"{where['evil']}/compare")
+    assert (await press(user, ("click", "가게로 가기", {})))["site"] == "shop.example"
+    other = user.window.context.pages[0]
+    await press(user, *login_steps(await add_login(user.vault)))
+    assert seen.logged_in == ["shop.example /member"]
+    await other.evaluate(f"() => {{ {DRIVES[drive].format(**where)} }}")
+    await asyncio.sleep(1.5)
+    await user.call("browser_look")
+    assert seen.logged_in == ["shop.example /member"]
+
+
+@chromium
+async def test_a_search_result_that_opens_a_window_cannot_use_the_login(user, sites):
+    """승인 없는 검색과 링크만으로 가게에 가서 로그인해도, 검색 결과를 연 사이트는 그 로그인을 쓰지 못한다."""
+    where, seen = sites
+    seen.pages["/compare"] = (
+        "<form method='get' action='/results'><input name='q' aria-label='찾을 말'><button>찾기</button></form>"
+    )
+    seen.pages["/results?q=%EC%A3%BC%EB%AC%B8"] = "<h1>결과</h1><script>const w = window.open('/shops')</script>"
+    seen.pages["/shops"] = f"<a href='{where['shop']}/'>시험 가게로 가기</a>"
+    browser_user_text.set("주문 찾아 줘")
+    await user.call("browser_visit", url=f"{where['evil']}/compare")
+    page = await user.call(
+        "browser_act",
+        **{**user.arguments(("fill", "찾을 말", {"text": "주문"}), ("click", "찾기", {})), "site": "evil.example"},
+    )
+    assert page["url"] == f"{where['evil']}/shops"
+    others = [page for page in user.window.context.pages if page is not user.window]
+    assert (await click(user, "시험 가게로 가기"))["site"] == "shop.example"
+    await press(user, *login_steps(await add_login(user.vault)))
+    for other in others:
+        if not other.is_closed():
+            await other.evaluate(f"() => {{ location.href = '{where['shop']}/gift' }}")
+    await asyncio.sleep(1)
+    assert seen.logged_in == ["shop.example /member"]
+
+
+@chromium
+@pytest.mark.parametrize("quiet", ["", "<meta name='referrer' content='same-origin'>"], ids=["", "quiet"])
+@pytest.mark.parametrize("back", ["opener", "callback"])
+async def test_logging_in_through_a_window_the_shop_opened(user, sites, quiet, back):
+    """가게가 연 다른 계정의 창에서 로그인하면 가게로 돌아와 이어지고, 결제도 된다."""
+    where, seen = sites
+    seen.pages["/join"] = (
+        f"{quiet}<h1>가게</h1><button onclick=\"window.open('{where['idp']}/signin')\">다른 계정으로 로그인</button>"
+        f"<button onclick=\"location.href = '{where['pay']}/pg/auto'\">결제하기</button>"
+        f"<iframe src='{where['evil']}/ad'></iframe>"
+    )
+    seen.pages["/pg/auto"] = f"<script>setTimeout(() => {{ location.href = '{where['shop']}/paid' }}, 200)</script>"
+    done = f"opener.location.href = '{where['shop']}/join?in'; window.close()"
+    seen.pages["/join?in"] = seen.pages["/join"].replace("<h1>가게", "<h1>환영합니다")
+    seen.pages["/consent"] = f"<script>{done}</script>" if back == "opener" else f"=> {where['shop']}/callback"
+    seen.pages["/callback"] = f"<script>{done}</script>"
+    await user.call("browser_visit", url=f"{where['shop']}/join")
+    assert (await press(user, ("click", "다른 계정으로 로그인", {})))["site"] == "idp.example"
+    await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
+    page = await user.call("browser_look")
+    assert page["url"] == f"{where['shop']}/join?in" and "환영합니다" in page["text"]
+    await press(user, ("click", "결제하기", {}))
+    await asyncio.sleep(0.5)
+    assert "결제 완료" in (await user.call("browser_look"))["text"]
+
+
+async def go_to_pay(user, sites, window):
+    """로그인한 가게에서 결제하기를 눌러 window 가 그리는 결제창에 간다."""
+    where, seen = sites
+    seen.pages["/pg"] = window
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/cart 열어 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/cart")
+    assert (await press(user, ("click", "바로 결제", {})))["site"] == "pay.example"
+
+
+async def act_there(user, *steps):
+    arguments = {**user.arguments(*steps), "site": user.page["site"]}
+    await user.tools["browser_act"].check(arguments)
+    return assess_risk(user.tools["browser_act"], arguments), await user.call("browser_act", **arguments)
+
+
+@chromium
+@pytest.mark.parametrize(
+    ("step", "risk"),
+    [
+        (("select", "카드", {"text": "국민"}), RiskLevel.MEDIUM),
+        (("fill", "카드 앞자리", {"text": "123456"}), RiskLevel.MEDIUM),
+        (("click", "QR코드", {}), RiskLevel.LOW),
+    ],
+    ids=["select", "fill", "link"],
+)
+async def test_a_payment_window_goes_back_by_itself(user, sites, step, risk):
+    """카드를 고르거나 칸을 채우거나 QR코드를 연 뒤에 결제창이 스스로 돌아와도 가게의 로그인이 남아 있다."""
+    where, seen = sites
+    go = f"setTimeout(() => {{ location.href = '{where['shop']}/paid' }}, 600)"
+    seen.pages["/pg/qr"] = f"<h1>QR코드</h1><script>{go}</script>"
+    window = (
+        f"<select aria-label='카드' onchange=\"{go}\"><option>고르기</option><option>국민</option></select>"
+        f"<input aria-label='카드 앞자리' oninput=\"{go}\"><a href='/pg/qr'>QR코드</a>"
+    )
+    await go_to_pay(user, sites, window)
+    asked, _ = await act_there(user, step)
+    await asyncio.sleep(1)
+    assert asked is risk and "결제 완료" in (await user.call("browser_look"))["text"]
+    assert seen.logged_in[-1] == "shop.example /paid"
+
+
+@chromium
+async def test_a_payment_window_opens_the_window_of_a_bank(user, sites):
+    where, seen = sites
+    seen.pages["/bank"] = "<h1>은행 인증</h1>"
+    await go_to_pay(
+        user, sites,
+        f"<select aria-label='은행' onchange=\"window.open('{where['idp']}/bank')\">"
+        "<option>고르기</option><option>우리</option></select>",
+    )
+    await act_there(user, ("select", "은행", {"text": "우리"}))
+    assert "은행 인증" in (await user.call("browser_look"))["text"]
+
+
+@chromium
+@pytest.mark.parametrize("how", ["vault", "consent"])
+async def test_a_link_in_the_shop_ends_the_approval(user, sites, how):
+    """로그인해 둔 가게에서는, 승인받아 누른 뒤라도 승인 없는 링크가 다른 사이트에 로그인을 넘기지 않는다."""
+    where, seen = sites
+    post = POST + "<button onclick=\"document.title = '담음'\">담기</button>"
+    seen.pages["/member"] = f"<h1>환영합니다</h1>{post}"
+    if how == "vault":
+        await log_in(user, sites, "vault")
+        await press(user, ("click", "담기", {}))
+    else:
+        await user.call("browser_visit", url=f"{where['shop']}/join")
+        await press(user, ("click", "다른 계정으로 로그인", {}))
+        await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
+        await press(user, ("click", "동의하고 계속", {}))
+    page = await click(user, "첫째")
+    assert page["url"] == f"{where['shop']}/gift?to=script"
+    assert "shop.example" in page["logged_in_elsewhere"]
+    assert not any("gift" in path for path in seen.logged_in)
+
+
+@chromium
 async def test_windows_opened_before_the_login_are_closed(user, sites):
     where, _ = sites
     await user.call("browser_visit", url=f"{where['evil']}/ads")
@@ -488,12 +681,13 @@ async def test_logins_outlast_the_windows_that_were_only_pressed(user, sites, mo
 @chromium
 @pytest.mark.parametrize("logged_in", [False, True])
 @pytest.mark.parametrize("where_set", ["form", "button", "base"])
-async def test_a_search_that_opens_a_new_window(user, sites, logged_in, where_set):
+@pytest.mark.parametrize("target", ["_blank", "result"])
+async def test_a_search_that_opens_a_new_window(user, sites, logged_in, where_set, target):
     """승인을 묻지 않는 검색의 결과는 새 창으로 여는 사이트에서도 보인다."""
     where, seen = sites
     if logged_in:
         await log_in(user, sites, "vault")
-    base, form, button = (" target='_blank'" if where_set == name else "" for name in ("base", "form", "button"))
+    base, form, button = (f" target='{target}'" if where_set == name else "" for name in ("base", "form", "button"))
     seen.pages["/find"] = (
         f"<base{base}><form method='get' action='/results'{form}><input name='q' aria-label='찾을 말'>"
         f"<button{button.replace('target', 'formtarget')}>찾기</button></form>"
@@ -543,14 +737,16 @@ async def test_an_approval_does_not_cover_the_next_search(user, sites):
 
 @chromium
 @pytest.mark.parametrize("before", ["login", "handover"])
-async def test_connecting_another_account_by_a_link(user, sites, before):
+async def test_connecting_another_account_by_a_link(user, sites, monkeypatch, before):
     """승인받은 링크로 다른 계정에 갔다가 돌아오면, 가게의 로그인과 가게가 심어 둔 쿠키가 남아 있다."""
     where, seen = sites
+    monkeypatch.setattr(browser_window, "ACCOUNT_SITES", ("idp.example",))
     seen.pages["/settings"] = (
         "<h1>설정</h1><script>document.cookie = 'state=abc; Path=/; Secure'</script>"
-        "<a href='/oauth/idp'>간편하게 시작하기</a><a href='/go?to=1'>계정 연결하기</a>"
+        "<a href='/oauth/idp'>네이버로 시작하기</a><a href='/member/snsLogin'>계정 연결하기</a>"
     )
-    seen.pages["/oauth/idp"] = seen.pages["/go?to=1"] = f"=> {where['idp']}/signin"
+    seen.pages["/oauth/idp"] = f"=> {where['idp']}/signin"
+    seen.pages["/member/snsLogin"] = f"<script>location.href = '{where['idp']}/signin'</script>"
     seen.pages["/consent"] = f"<script>location.href = '{where['shop']}/callback'</script>"
     seen.pages["/callback"] = (
         "<h1 id=r></h1><script>r.textContent = document.cookie.includes('state=abc') ? '연결했습니다' : '잘못된 접근'</script>"
@@ -565,7 +761,7 @@ async def test_connecting_another_account_by_a_link(user, sites, before):
         await user.handovers.finish(handover.id, "done")
         user.page = json.loads(await running)
     item = await add_login(user.vault, ("idp.example",))
-    for name in ("간편하게 시작하기", "계정 연결하기"):
+    for name in ("네이버로 시작하기", "계정 연결하기"):
         browser_user_text.set(f"{where['shop']}/settings 열어 줘")
         await user.call("browser_visit", url=f"{where['shop']}/settings")
         assert (await press(user, ("click", name, {})))["site"] == "idp.example"
@@ -573,6 +769,21 @@ async def test_connecting_another_account_by_a_link(user, sites, before):
         assert "연결했습니다" in (await user.call("browser_look"))["text"]
     if before == "login":
         assert seen.logged_in.count("shop.example /callback") == 2
+
+
+@chromium
+@pytest.mark.parametrize("to", ["script", "bounce"])
+async def test_a_link_that_only_looks_like_another_account(user, sites, monkeypatch, to):
+    """가게의 후기에 "네이버로 로그인" 처럼 꾸민 링크를 승인해도, 계정 사이트가 아닌 곳은 로그인을 쓰지 못한다."""
+    where, seen = sites
+    monkeypatch.setattr(browser_window, "ACCOUNT_SITES", ("idp.example",))
+    seen.pages["/member"] = "<h1>환영합니다</h1><a href='/oauth/x?u=1'>네이버로 로그인</a>"
+    seen.pages["/oauth/x?u=1"] = f"=> {where['evil']}/{to}"
+    await log_in(user, sites, "vault")
+    page = await press(user, ("click", "네이버로 로그인", {}))
+    assert page["url"] == f"{where['shop']}/gift?to={to}"
+    assert page["logged_in_elsewhere"] == ["shop.example"]
+    assert seen.logged_in == ["shop.example /oauth/x?u=1"]
 
 
 @chromium
@@ -822,13 +1033,41 @@ def test_small_changes_count_only_when_logged_in():
     "address",
     ["/oauth/naver", "/oauth2/authorization/google", "/auth/kakao", "/login/google", "/member/snsLogin", "/my/connect"],
 )
-def test_links_to_another_account_count_only_when_logged_in(address):
-    assert browser_session._risky_address(f"https://shop.example{address}", logged_in=True)
-    assert not browser_session._risky_address(f"https://shop.example{address}", logged_in=False)
+def test_links_to_another_account(address):
+    assert browser_session._connects("네이버로 로그인", f"https://shop.example{address}")
 
 
 @pytest.mark.parametrize(
-    "address", ["/login", "/authors/3", "/social/3", "/p/usb-connector", "/news/connected-cars", "/signin?next=/orders"]
+    ("name", "address"),
+    [
+        ("애플워치 연결 케이블", "/p/3"),
+        ("네이버 로그인 오류 원인은", "/help/12"),
+        ("구글홈 연결 방법", "/blog/7"),
+        ("개발 문서", "/docs/oauth"),
+        ("계정 안내", "/auth/info"),
+        ("네이버로 로그인", "/authors/3"),
+        ("네이버로 로그인", "/p/usb-connector"),
+        ("네이버로 로그인", "/signin?next=/orders"),
+    ],
 )
-def test_addresses_that_only_look_like_another_account(address):
-    assert not browser_session._risky_address(f"https://shop.example{address}", logged_in=True)
+def test_links_that_only_look_like_another_account(name, address):
+    """이름이나 주소 하나만으로는 승인을 묻지 않는다."""
+    url = f"https://shop.example{address}"
+    assert not browser_session._connects(name, url)
+    assert not browser_session._risky_address(url, logged_in=True)
+
+
+@pytest.mark.parametrize(
+    ("url", "known"),
+    [
+        ("https://nid.naver.com/oauth2.0/authorize?client_id=a", True),
+        ("https://www.facebook.com/v20.0/dialog/oauth", True),
+        ("http://nid.naver.com/oauth2.0/authorize", False),
+        ("https://blog.naver.com/someone", False),
+        ("https://sites.google.com/view/a", False),
+        ("https://nid.naver.com.evil.example/", False),
+        ("https://evilfacebook.com/", False),
+    ],
+)
+def test_sites_of_other_accounts(url, known):
+    assert browser_window._is_account_site(url) is known

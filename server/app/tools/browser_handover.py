@@ -357,7 +357,7 @@ class BrowserHandovers:
         if isinstance(action, s.BrowserText):
             handover.wrote = True
             await handover.session.signed_in(host, typed=True)
-        window.press()
+        window.press(handover.session.page)
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
@@ -376,7 +376,7 @@ class BrowserHandovers:
         width, height = view["clientWidth"], view["clientHeight"]
         mouse, keyboard = page.mouse, page.keyboard
         if isinstance(action, s.BrowserTap):
-            window.press(*await self._frames_at(page, action.x * width, action.y * height))
+            window.press(page, *await self._frames_at(page, action.x * width, action.y * height))
 
         async def act() -> None:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
