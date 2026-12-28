@@ -1,6 +1,6 @@
 """묶음마다 results.json 을 모아 표 하나로 만든다. 끝까지 돌지 않은 묶음도 드러낸다."""
 import json, os, sys
-GROUPS = dict(chat="채팅", approvals="승인 카드", notices="알림", handover="넘겨받기", sheets="기억·볼트·스케줄", voice="받아쓰기", quote="인용과 답장", **{"close-now": "닫히는 시트(고치기 전)", "close-fixed": "닫히는 시트(고친 뒤)"}, finish="끝내고 닫기·돌리기·서버 바꾸기", **{"race-now": "시트 여닫기(고치기 전)", "race-fixed": "시트 여닫기(고친 뒤)"})
+GROUPS = dict(chat="채팅", approvals="승인 카드", cards="승인 알림", notices="알림", handover="넘겨받기", sheets="기억·볼트·스케줄", voice="받아쓰기", quote="인용과 답장", **{"close-now": "닫히는 시트(고치기 전)", "close-fixed": "닫히는 시트(고친 뒤)"}, finish="끝내고 닫기·돌리기·서버 바꾸기", **{"race-now": "시트 여닫기(고치기 전)", "race-fixed": "시트 여닫기(고친 뒤)"})
 root, lines, fails = sys.argv[1], ["| 묶음 | 확인 | 실패 | 끝까지 | 크래시 | 로그에 비밀값 |", "|---|---|---|---|---|---|"], []
 read = lambda p: open(p, encoding="utf8", errors="ignore").read() if os.path.exists(p) else ""
 for g, name in GROUPS.items():

@@ -2,7 +2,7 @@ name: Full app emulator (scratch)
 on:
   push:
     branches: [capy/single-chat-emulator]
-    paths: ['single-emu/**', 'quote-emu/**', 'voice-emu/**', 'hov-emu/**']
+    paths: ['single-emu/REF']
 permissions:
   contents: read
 jobs:
@@ -30,7 +30,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: {fail-fast: false, matrix: {group: [cards]}}
+    strategy: {fail-fast: false, matrix: {group: [chat, approvals, cards, notices, handover, sheets, voice, finish, quote]}}
     name: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

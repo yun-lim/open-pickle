@@ -107,6 +107,16 @@ def merging():
     say("2005"); time.sleep(1); say("2006"); time.sleep(1); ctl(task=dict(id="task_5", status="failed", error="시험 오류")); time.sleep(2); s = seen(); shot("34-failed"); log("두 질문: 끝내지 못한 답에도 어느 질문인지 보인다", "인용: 2005" in s and any("시험 오류" in x for x in s) and len(waiting(s)) == 1, s[-8:])
 
 
+def reading():
+    """제목, 표, 목록, 주소, 인용이 든 답. 서식 기호가 보이지 않고 표에서도 답장할 수 있는지, 모양은 사진으로 본다."""
+    reply = "## 토요일 제주행\n\n**아침 비행기**가 가장 쌉니다.\n\n| 출발 | 항공사 | 요금 |\n|---|---|---|\n| 07:10 | 가상항공 | 52,000원 |\n| 08:25 | 시험항공 | 61,000원 |\n\n1. 표를 먼저 고릅니다.\n2. [예약 안내](https://example.com/book)를 엽니다.\n\n> 수하물 값은 따로 냅니다."
+    ids = restart_with(U(FLIGHT, "t1", ago=9), A(reply, "t1", ago=8)); s = seen(); shot("45-reading"); every = "\n".join(s)
+    log("읽기: 서식 기호가 보이지 않는다", not any(x in every for x in ("**", "|--", "## ", "](", "| 07")), s); log("읽기: 표의 칸이 모두 있다", all(x in every for x in ("출발", "가상항공", "52,000원", "시험항공", "61,000원")), s)
+    hold(find("가상항공")); m = menu(); shot("46-table-menu"); log("읽기: 표를 꾹 눌러도 복사와 답장이 있다", "답장" in m and len(m) >= 2, m)
+    choose("답장"); time.sleep(1.5); s = seen(); log("읽기: 표에서 고른 답장도 그 답에 한다", any(x.startswith("답장할 글: ") for x in s), s); say("1400"); time.sleep(1); log("읽기: 그 답의 id 를 보낸다", got()[-1].get("reply_to_message_id") == ids[1], got()[-1])
+    sh("cmd", "uimode", "night", "yes"); time.sleep(2); shot("47-reading-dark"); sh("cmd", "uimode", "night", "no"); sh("settings", "put", "system", "font_scale", "1.6"); time.sleep(3); shot("48-reading-large"); sh("settings", "put", "system", "font_scale", "1.0"); time.sleep(2)
+
+
 def looks():
     restart_with(U(FLIGHT, "t1", ago=9), U(BILL, "t2", ago=8), A("지난달 전기요금은 48,200원입니다.", "t2", ago=7), a := A(FARES, "t1", ago=6)); m = ask("/_log")["msgs"][-1]["id"]; ctl(add=[U("07:10 걸로 예약해 줘", "t3", reply_to=m, ago=5)])
     restart(); find("^실시간 연결됨$", 30); time.sleep(1.5); shot("40-light"); hold(find("토요일 제주행은")); choose("답장"); time.sleep(1); sh("input", "keyevent", "4"); time.sleep(1); shot("41-light-replying")
@@ -114,7 +124,7 @@ def looks():
 
 
 fresh(); sh("cmd", "locale", "set-app-locales", PKG, "--locales", "ko-KR"); launch()
-for flow in [quoting, replying, copying, files, merging, looks]:
+for flow in [quoting, replying, copying, files, merging, reading, looks]:
     print("==", flow.__name__, flush=True)
     try: flow()
     except Exception as e: log(f"{flow.__name__} 가 멈췄다", False, repr(e))

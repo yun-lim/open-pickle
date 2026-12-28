@@ -1,7 +1,9 @@
-*.log
 *.apk
-out/
+*.log
 __pycache__/
-target
 cut
 hold-*
+out/
+target
+tls.key
+tls.pem
