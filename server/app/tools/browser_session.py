@@ -1338,5 +1338,6 @@ class BrowserSessions:
                 returns_screen=True,
                 check=self.check,
                 describe=self.describe,
+                about=lambda arguments: f"{arguments['site']} {arguments['steps'][-1]['name']}",
             ),
         ]

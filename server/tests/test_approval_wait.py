@@ -10,11 +10,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app import main
-from app.approvals import EXPIRED
+from app.agent import _only_looks
+from app.approvals import EXPIRED, NOT_ASKED, card_about
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools import browser_session
 from app.tools.browser_session import browser_task_id
+from app.tools.google_calendar import build_calendar_tools
+from app.tools.google_mail import build_mail_tools
 from app.tools.registry import ToolError, approved_card
 
 from .conftest import build_client, needs_postgres
@@ -39,6 +42,19 @@ BRIEFING = text_reply("오늘은 맑아요")
 def add_mail(client, **options):
     options = {"risk": RiskLevel.HIGH, "describe": lambda arguments: "김대리에게 메일 보내기", **options}
     return counting_tool(client, "mail", **options)
+
+
+def letter(to, subject, body="내용"):
+    return tool_reply("mail", json.dumps({"to": to, "subject": subject, "body": body}))
+
+
+def add_letters(client):
+    """받는 사람과 제목이 카드에 보이는 메일. 받는 사람이 같으면 같은 일이다."""
+    return add_mail(
+        client,
+        describe=lambda a: f"메일 보내기 · {a['to']} · {a['subject']}",
+        about=lambda a: a["to"],
+    )
 
 
 def cards(client, status="pending"):
@@ -357,6 +373,129 @@ def test_the_next_turn_of_a_schedule_runs_while_a_card_waits(briefing):
     decide(client, cards(client)[0]["id"], "approve")
     wait_for_job(client, "completed")
     assert len(mailed) == 1
+
+
+@pytest.fixture
+def mailing(assistant):  # noqa: F811
+    """차례마다 정한 메일을 보내려 하는 스케줄. 답은 그대로 두고 메일만 바꾼다."""
+
+    def start(*turns, then=(), **fields):
+        replies = [reply for turn in turns for reply in (*turn, text_reply("새 메일에 답했습니다"))]
+        client, sent = assistant(*replies, *then)
+        schedule_id = create_schedule(client, title="답장", prompt="새 메일에 답장해 줘", **fields)["id"]
+        return client, sent, add_letters(client), schedule_id
+
+    return start
+
+
+def test_the_next_turn_does_not_ask_again_about_the_same_person(mailing):
+    client, sent, mailed, schedule_id = mailing(
+        [letter("kim", "일정")], [letter("kim", "견적")], [letter("kim", "견적")]
+    )
+    run_due(client, schedule_id, times=2)
+    (card,) = cards(client)
+    missed = f"⚠️ 메일 보내기 · kim · 견적: {NOT_ASKED}"
+    assert said(client)[1] == f"새 메일에 답했습니다\n\n[실행 기록]\n{missed}"
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+    assert told == main.CARD_THERE_NOTE.format("메일 보내기 · kim · 일정")
+    decide(client, card["id"], "approve")
+    wait_for_job(client, "completed")
+    assert ("스케줄 · 답장", f"{missed}\n\n새 메일에 답했습니다") in notices(client)
+    run_due(client, schedule_id)
+    assert [x["subject"] for x in mailed] == ["일정"]
+    assert [card["summary"] for card in cards(client)] == ["메일 보내기 · kim · 견적"]
+
+
+def test_the_next_turn_asks_about_another_person(mailing):
+    client, _, mailed, schedule_id = mailing([letter("kim", "일정")], [letter("park", "견적")])
+    run_due(client, schedule_id, times=2)
+    assert {card["summary"] for card in cards(client)} == {
+        "메일 보내기 · kim · 일정", "메일 보내기 · park · 견적"
+    }
+    assert [NOT_ASKED in text for text in said(client)] == [False, False]
+    for card in cards(client):
+        decide(client, card["id"], "approve")
+    wait_for_job(client, "completed", 2)
+    assert sorted(x["to"] for x in mailed) == ["kim", "park"]
+
+
+def test_a_schedule_leaves_five_cards_at_most(mailing):
+    people = [letter(f"p{n}", "안내") for n in range(6)]
+    client, sent, _, schedule_id = mailing(people[:4], people[4:], people[5:])
+    run_due(client, schedule_id, times=2)
+    assert len(cards(client)) == 5 and "p5" not in str(cards(client))
+    assert said(client)[1].endswith(f"⏳ mail: 승인을 기다리는 중\n⚠️ 메일 보내기 · p5 · 안내: {NOT_ASKED}")
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+    assert all(f"메일 보내기 · p{n} · 안내" in told for n in range(5))
+    decide(client, cards(client)[0]["id"], "reject")
+    wait_for_job(client, "canceled")
+    run_due(client, schedule_id)
+    assert len(cards(client)) == 5 and "p5" in str(cards(client))
+
+
+def test_cards_of_other_schedules_do_not_count(mailing, monkeypatch):
+    monkeypatch.setattr(main, "MAX_LEFT_CARDS", 1)
+    client, _, _, schedule_id = mailing([letter("kim", "일정")], [letter("kim", "일정")])
+    run_due(client, schedule_id)
+    run_due(client, create_schedule(client, title="보고", prompt="메일 보내 줘")["id"])
+    assert len(cards(client)) == 2
+
+
+@pytest.mark.parametrize("conditional", [False, True])
+def test_a_quiet_schedule_tells_what_it_could_not_ask_once(mailing, conditional):
+    """답이 지난번과 같으면 알리지 않는 스케줄도, 카드 없이 빠진 일은 처음 한 번 알린다."""
+    met = [tool_reply("report_condition", '{"status": "met"}')] if conditional else []
+    fields = {"condition": "새 메일이 왔을 때"} if conditional else {}
+    turns = [[*met, letter("kim", subject)] for subject in ("일정", "견적", "견적", "계약")]
+    client, *_, schedule_id = mailing(*turns, silent_if_unchanged=True, **fields)
+    assert run_due(client, schedule_id, times=4) == [True, True, False, True]
+
+
+@pytest.mark.parametrize("again", ["kim", "park"])
+def test_a_run_goes_on_leaving_cards_after_a_restart(assistant, again):  # noqa: F811
+    """끊기기 전에 김대리의 카드를 남겼어도 박과장의 메일은 새로 묻는다. 글을 새로 써도 김대리의 카드는 하나다."""
+    client, _ = assistant(
+        letter("kim", "일정"), tool_reply("slow"), letter(again, "일정 안내"), BRIEFING
+    )
+    add_letters(client)
+    ran, _ = add_gate(client)
+    schedule_id = create_schedule(client, title="답장", prompt="새 메일에 답장해 줘")["id"]
+    runtime = client.app.state.runtime
+    call(client, runtime.store.update_schedule, schedule_id, next_run_at=datetime.now(UTC))
+    call(client, runtime.scheduler.run_once)
+    while not ran:
+        time.sleep(0.02)
+    restart(client)
+    wait_for_schedule(client, schedule_id, "completed")
+    subjects = {"메일 보내기 · kim · 일정"} | ({"메일 보내기 · park · 일정 안내"} if again == "park" else set())
+    assert {card["summary"] for card in cards(client)} == subjects
+    assert NOT_ASKED not in said(client)[-1] and "승인을 기다리는 중" in said(client)[-1]
+
+
+def test_a_run_started_by_hand_does_not_ask_what_is_already_asked(mailing):
+    client, _, _, schedule_id = mailing([letter("kim", "일정")], [letter("kim", "견적")])
+    run_due(client, schedule_id)
+    before = client.get(f"{SCHEDULES_URL}/{schedule_id}").json()["last_run_at"]
+    client.post(f"{SCHEDULES_URL}/{schedule_id}/run")
+    wait_for_schedule(client, schedule_id, "completed", after=before)
+    assert len(cards(client)) == 1 and f"kim · 견적: {NOT_ASKED}" in said(client)[-1]
+
+
+def test_a_run_by_hand_that_outlasted_its_turn_only_leaves_the_card(assistant):  # noqa: F811
+    """다음 차례가 지난 뒤에 이어서 하면 카드를 띄우자마자 닫게 된다."""
+    client, _ = assistant(tool_reply("slow"), MAIL, BRIEFING)
+    add_mail(client)
+    ran, _ = add_gate(client)
+    schedule_id = create_schedule(client, title="브리핑", prompt="메일 보내 줘")["id"]
+    client.post(f"{SCHEDULES_URL}/{schedule_id}/run")
+    while not ran:
+        time.sleep(0.02)
+    past = datetime.now(UTC) - timedelta(minutes=1)
+    call(client, client.app.state.runtime.store.update_schedule, schedule_id, next_run_at=past)
+    restart(client)
+    wait_for_schedule(client, schedule_id, "completed")
+    (card,) = cards(client)
+    assert lasts(card) == 12 * 3600 and "승인을 기다리는 중" in said(client)[-1]
 
 
 def test_one_run_can_leave_two_different_cards(briefing):

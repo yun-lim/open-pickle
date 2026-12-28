@@ -1495,6 +1495,7 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
             handler=calendar.create_event,
             check=calendar.check_new,
             describe=_describe_new,
+            about=lambda arguments: f"{arguments['title']} {arguments['start']}",
         ),
         tool(
             "calendar_update_event",

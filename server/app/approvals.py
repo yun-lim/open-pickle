@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from typing import Any
 
-from .schemas import RiskLevel
+from .schemas import Approval, RiskLevel
 from .store import Store
 from .tools.registry import (
     Tool,
@@ -33,6 +33,8 @@ REJECTED = "사용자가 승인을 거절해"
 NOT_IN_TIME = "시간 안에 승인하지 않아"
 # 시간이 지난 승인을 사용자에게 알리는 말. 답, 알림, 앱의 카드가 같은 말을 쓴다.
 EXPIRED = "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요"
+NOT_ASKED = "앞서 남긴 카드에 답하지 않아 이번에는 묻지 않음"
+CARD_SAID = "승인 카드에 적은 것: "
 # 사용자의 말을 "사용자는 …" 으로 옮겨 적을 때 붙는 말과, 있으면 뜻이 뒤집히는 말
 _FRAME = ("사용자", "이름", "현재", "지금", "평소", "항상")
 _WORD = re.compile(r"[가-힣]+|[a-z]+|[0-9]+")
@@ -51,7 +53,11 @@ class ApprovalDenied(Exception):
 
 
 class CardLeft(Exception):
-    """기다리지 않고 승인 카드만 남겼다. 승인하면 이 답과 따로 한다. 메시지는 모델에 알리는 말이다."""
+    """승인을 기다리지 않고 답을 계속한다. 카드만 남겼거나, 앞서 남긴 카드가 있어 묻지 않았다. outcome 을 모델에 알린다."""
+
+    def __init__(self, outcome: ToolOutcome) -> None:
+        super().__init__(outcome.content)
+        self.outcome = outcome
 
 
 class ApprovalWithdrawn(ApprovalDenied):
@@ -114,6 +120,22 @@ def target_of(tool: Tool | None, arguments: str) -> str | None:
         return str(json.loads(arguments)[required[0]]).strip()
     except (ValueError, TypeError, KeyError):
         return ""
+
+
+def card_about(tool: Tool, arguments: dict[str, Any]) -> str:
+    """승인 카드가 무엇에 대한 것인지. 툴과 이것이 같으면 같은 일로 본다. 읽을 수 없으면 인자 전부로 가린다."""
+    required = tool.spec.parameters.get("required") or [None]
+    try:
+        about = tool.about(arguments) if tool.about is not None else arguments[required[0]]
+    except (ToolError, LookupError, TypeError, AttributeError):
+        about = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+    return " ".join(str(about).split()).casefold()
+
+
+def card_note(approval: Approval) -> str:
+    """승인 카드에 적은 인자. "제목만 바꿔 줘" 라고 하면 모델이 나머지를 사용자가 본 글 그대로 쓰게 한다."""
+    arguments = json.dumps(approval.arguments, ensure_ascii=False)
+    return f"{CARD_SAID}{approval.tool_name} {arguments}"
 
 
 def raise_risk(risk: RiskLevel, floor: RiskLevel) -> RiskLevel:
@@ -237,13 +259,22 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
         if o.approval_id
     ]
     worked = {o.name for o in outcomes if o.ok}
-    lines += dict.fromkeys(
-        f"⏳ {tools.title(o.name)}: 승인을 기다리는 중"
-        if o.waiting
-        else f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
-        for o in _not_done(outcomes)
-    )
+
+    def undone(o: ToolOutcome) -> str:
+        if o.waiting:
+            return f"⏳ {tools.title(o.name)}: 승인을 기다리는 중"
+        if o.unasked:
+            return f"⚠️ {o.unasked.splitlines()[0]}: {NOT_ASKED}"
+        return f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
+
+    lines += dict.fromkeys(map(undone, _not_done(outcomes)))
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
+
+
+def unasked_in(reply: str) -> str:
+    """답 끝의 실행 기록에서, 앞서 남긴 카드 때문에 묻지 않은 일만."""
+    record = reply.rpartition(RECEIPT_HEADER)[2]
+    return "\n".join(line for line in record.splitlines() if line.endswith(NOT_ASKED))
 
 
 def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:

@@ -73,7 +73,8 @@ class EarlierWork:
 
     @property
     def denied(self) -> dict[str, ToolOutcome]:
-        return {o.name: o for o in self.outcomes if o.denied}
+        """사용자가 승인하지 않은 일. 카드만 남긴 툴로는 다른 일을 또 물을 수 있어 넣지 않는다."""
+        return {o.name: o for o in self.outcomes if o.denied and not o.waiting}
 
     def did(self, tools: ToolRegistry) -> str:
         """한 일의 이름."""
@@ -181,6 +182,8 @@ async def earlier_work(
             running = ""
         elif action == TOOL_EXECUTED:
             running = ""
+            if detail.get("unasked"):
+                continue  # 하지도 묻지도 않았으므로 이어서 답할 때 다시 부르면 된다
             condition = detail.get("condition", condition)
             ok, approval_id = bool(detail.get("ok")), detail.get("approval_id")
             recorded.add(approval_id)
