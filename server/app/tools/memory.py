@@ -22,7 +22,7 @@ from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
 from ..answer_check import NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store
-from .registry import Tool, ToolError, answer_by
+from .registry import Line, Plain, Tool, ToolError, answer_by
 
 logger = logging.getLogger("open_pickle.memory")
 
@@ -269,6 +269,26 @@ def build_memory_tools(
         memory = await store.add_memory(content, actor="system")
         return f"기억했습니다: {memory.id}: {memory.content}"
 
+    async def plain_save(arguments: dict[str, Any]) -> Plain:
+        content = Line("기억할 말", _content(arguments), ("content",), long=True)
+        memory_id = arguments.get("memory_id")
+        if not memory_id:
+            return Plain(("앞으로의 대화에서 기억함",), (content,))
+        old = [m.content for m in await store.list_memories() if m.id == str(memory_id)]
+        lines = (
+            *(Line("지금 기억", text, long=True) for text in old),
+            content,
+            Line("기억 ID", str(memory_id), ("memory_id",), aside=True),
+        )
+        return Plain(("지금 기억을 이 말로 바꿈",), lines)
+
+    def plain_forget(arguments: dict[str, Any]) -> Plain:
+        lines = (
+            Line("지울 기억", str(arguments.get("content")), ("content",), long=True),
+            Line("기억 ID", str(arguments.get("memory_id")), ("memory_id",), aside=True),
+        )
+        return Plain(("기억이 지워짐", "되돌릴 수 없음"), lines)
+
     async def forget(arguments: dict[str, Any]) -> str:
         memory_id, content = str(arguments.get("memory_id")), arguments.get("content")
         # 승인을 기다리는 동안 내용이 바뀌었으면 지우지 않도록 승인한 내용과 함께 지운다.
@@ -427,6 +447,7 @@ def build_memory_tools(
             s.RiskLevel.LOW,
             save,
             title="기억 저장",
+            plain=plain_save,
             changes=True,
             confirm_after_untrusted=True,
             from_user=("content", "memory_id"),
@@ -452,6 +473,7 @@ def build_memory_tools(
             s.RiskLevel.MEDIUM,
             forget,
             title="기억 삭제",
+            plain=plain_forget,
         ),
         Tool(
             ToolSpec(

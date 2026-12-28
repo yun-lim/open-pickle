@@ -323,6 +323,7 @@ class Store(Protocol):
         risk: s.RiskLevel,
         arguments: dict[str, Any],
         ttl_seconds: int,
+        card: s.ApprovalCard | None = None,
     ) -> s.Approval:
         """승인 요청을 만들고 태스크를 waiting_approval 로 함께 바꾼다.
 
@@ -1106,6 +1107,7 @@ class InMemoryStore:
         risk: s.RiskLevel,
         arguments: dict[str, Any],
         ttl_seconds: int,
+        card: s.ApprovalCard | None = None,
     ) -> s.Approval:
         now = utcnow()
         approval = s.Approval(
@@ -1119,6 +1121,7 @@ class InMemoryStore:
             status=s.ApprovalStatus.PENDING,
             created_at=now,
             expires_at=now + timedelta(seconds=ttl_seconds),
+            card=card,
         )
         self.approvals[approval.id] = approval
         task = self.tasks[task_id]

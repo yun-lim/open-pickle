@@ -18,7 +18,7 @@ from app.tools import browser_session
 from app.tools.browser_session import browser_task_id
 from app.tools.google_calendar import build_calendar_tools
 from app.tools.google_mail import build_mail_tools
-from app.tools.registry import ToolError, approved_card
+from app.tools.registry import Line, Plain, ToolError, approved_card
 
 from .conftest import build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -300,6 +300,27 @@ def test_the_answer_of_a_schedule_does_not_wait_for_its_card(briefing):
     assert said(client)[1:] == [done] and mailed == [{"to": "kim@example.com"}]
     assert notices(client)[-1] == ("승인하신 일을 했어요", "브리핑 · mail: 했습니다")
     assert len(sent) == 2, "승인한 일은 모델 없이 한다"
+
+
+def test_a_left_card_says_what_it_will_do_and_not_what_an_older_card_said(assistant):  # noqa: F811
+    """카드를 남기기 전에 앞서 남긴 카드들을 훑는다. 그 카드의 줄이 섞이면 읽고 승인한 것과 다른 일을 한다."""
+    letters = {to: {"to": to, "subject": subject, "body": f"{to} 에게"} for to, subject in (("kim", "일정"), ("park", "견적"))}
+    client, _ = assistant(*(reply for one in letters.values() for reply in (letter(**one), BRIEFING)))
+    mailed = add_mail(
+        client,
+        about=lambda a: a["to"],
+        plain=lambda a: Plain(("메일이 나감",), tuple(Line(f"{name}!", value, (name,)) for name, value in a.items())),
+    )
+    run_due(client, create_schedule(client, title="답장", prompt="새 메일에 답장해 줘")["id"], times=2)
+    left = {card["arguments"]["to"]: card for card in cards(client)}
+    assert left.keys() == letters.keys()
+    for to, arguments in letters.items():
+        assert {line["label"]: line["text"] for line in left[to]["card"]["lines"]} == {
+            f"{name}!": value for name, value in arguments.items()
+        }
+    decide(client, left["park"]["id"], "approve")
+    wait_for_job(client, "completed")
+    assert mailed == [letters["park"]]
 
 
 def test_the_chat_knows_of_a_card_that_is_waiting(briefing):

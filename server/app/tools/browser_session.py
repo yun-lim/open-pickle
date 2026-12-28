@@ -39,7 +39,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .human_check import find_human_check
-from .registry import Tool, ToolError, ToolUnsure, approved_card
+from .registry import Line, Plain, Tool, ToolError, ToolUnsure, approved_card
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -99,6 +99,12 @@ RISKY_LINK = re.compile(
 )
 READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", re.IGNORECASE)
 
+# 이름에 있으면 누를 때 돈이 들 수 있는 말
+PAYING = re.compile(
+    r"결제|구매|주문|송금|이체|충전|후원|(?<![a-z])(?:pay|buy|purchase|order|checkout)(?![a-z])", re.IGNORECASE
+)
+NOT_PAYING = re.compile(rf"취소|cancel|{READ_ONLY_LINK.pattern}", re.IGNORECASE)
+
 # 링크의 주소에 있으면 되돌리기 어려운 일로 보는 말. 이름은 페이지가 마음대로 적으므로 주소도 본다.
 # cancelling, remover 처럼 상품 이름에 흔한 꼴은 뺀다.
 RISKY_ADDRESS = re.compile(
@@ -147,6 +153,24 @@ SECRET_FIELD = re.compile(
     r"|credit|card[ _-]?(?:no|num|code|holder|exp|valid|cv|\d)|(?<![a-z])cc-|cvc|cvv|csc|expir|ssn"
     r"|account[ _-]?n(?:o|um)"
 )
+# 승인 카드에 적을 볼트 필드의 이름. 앱의 볼트 화면(VaultInputClient.kt)이 쓰는 말과 같다.
+VAULT_FIELD_NAMES = {
+    "username": "로그인 ID",
+    "password": "비밀번호",
+    "number": "카드 번호",
+    "exp_month": "만료 월",
+    "exp_year": "만료 연도",
+    "holder": "카드 명의",
+    "name": "받는 사람",
+    "line1": "주소",
+    "line2": "상세 주소",
+    "city": "도시",
+    "region": "지역",
+    "postal_code": "우편번호",
+    "country": "국가",
+    "phone": "전화번호",
+    "value": "비밀 키 값",
+}
 # 카드 번호나 주민등록번호만큼 긴 번호는 칸의 이름을 몰라도 알리지 않는다. 날짜는 세지 않는다.
 LONG_NUMBER_DIGITS = 13
 DATE = re.compile(r"(?<!\d)(?:19|20)\d\d\W{1,2}\d{1,2}\W{1,2}\d{1,2}(?!\d)")
@@ -435,6 +459,10 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
     if logged_in and CHANGING_ADDRESS.search(command):
         return True
     return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(_words(path))
+
+
+def _may_pay(element: Element) -> bool:
+    return bool(PAYING.search(element.name)) and not NOT_PAYING.search(element.name)
 
 
 def _is_risky_link(element: Element, window: Window) -> bool:
@@ -765,6 +793,16 @@ class BrowserSessions:
     def describe_visit(self, arguments: dict[str, Any]) -> str:
         url = str(arguments.get("url")).strip()
         return "웹페이지 열기" if self._login_for(url) is None else f"로그인된 {_host(url)} 열기"
+
+    def plain_visit(self, arguments: dict[str, Any]) -> Plain:
+        url = str(arguments.get("url")).strip()
+        lines = Line("사이트", _host(url)), Line("주소", url, ("url",))
+        if self._login_for(url) is None:
+            return Plain(("페이지를 열기만 함", "주소에 적힌 말이 그 사이트로 나감"), lines)
+        effects = ["로그인된 채로 열림"]
+        if self.assess_visit(arguments) is RiskLevel.HIGH:
+            effects.append("여는 것만으로 바뀌는 것이 있을 수 있음")
+        return Plain(tuple(effects), lines)
 
     async def _goto(self, key: str, session: Session, url: str, *sources: str, **how: Any) -> str:
         from playwright.async_api import Error as PlaywrightError
@@ -1113,6 +1151,52 @@ class BrowserSessions:
         card = f"{act.site}: {', '.join(parts)}"
         return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
 
+    def plain(self, arguments: dict[str, Any]) -> Plain:
+        act = self._parse(arguments)
+        session = self._current()[1]
+        plan = self._plan(session, act)
+        steps = [line for step, element in plan for line in self._plain_step(session, step, element)]
+        refs = ", ".join(f"[{step.ref}] {step.name}" for step, _ in plan)
+        lines = [Line("사이트", act.site, ("site",)), *steps, Line("화면 번호", refs, aside=True)]
+        if browser_task_id.get() in self._reopening:
+            lines.insert(1, Line("", REOPENED))
+
+        last, element = plan[-1]
+        presses = last.action in ("click", "enter")
+        effects = []
+        if any(step.action == "fill_vault" for step, _ in plan):
+            effects.append("볼트 값이 이 사이트에 들어감")
+        if not presses:
+            effects.append("입력만 하고 버튼은 누르지 않음")
+            return Plain(tuple(effects), tuple(lines), "웹페이지에 입력하기")
+        if _may_pay(element):
+            effects.append("돈이 들 수 있음")
+        final = self.assess(arguments) is RiskLevel.HIGH
+        effects.append("되돌리지 못할 수 있음" if final else "적은 말이 이 사이트로 나감")
+        return Plain(tuple(effects), tuple(lines), "웹페이지에서 누르기" if len(plan) == 1 else "")
+
+    def _plain_step(self, session: Session, step: Step, element: Element) -> list[Line]:
+        of = ("steps",)
+        if step.action == "fill":
+            return [Line("입력", f"'{step.name}' 칸에 \"{step.text}\"", of, long=True)]
+        if step.action == "fill_vault":
+            field = VAULT_FIELD_NAMES.get(step.field or "", step.field)
+            return [
+                Line("볼트 입력", f"'{step.name}' 칸에 볼트의 '{step.item_label}' {field}", of),
+                Line("볼트 항목 ID", step.item_id or "", aside=True),
+            ]
+        if step.action == "select":
+            return [Line("고르기", f"'{step.name}' 에서 \"{step.text}\"", of)]
+        if step.action in ("check", "uncheck"):
+            return [Line("체크" if step.action == "check" else "체크 풀기", f"'{step.name}'", of)]
+        if step.action == "enter":
+            return [Line("엔터", f"'{step.name}' 칸에서 엔터", of)]
+        if element.kind != "link":
+            return [Line("누르기", f"'{step.name}'", of)]
+        # 링크의 이름은 페이지가 마음대로 적는다. 어디로 가는지도 보고 승인하게 한다.
+        to = self._vault.redact(session.hide_url(element.href))
+        return [Line("누르기", f"'{step.name}' 링크", of), Line("여는 주소", to)]
+
     async def act(self, arguments: dict[str, Any]) -> str:
         """단계를 차례로 실행한다.
 
@@ -1286,6 +1370,7 @@ class BrowserSessions:
                 self.visit,
                 assess=self.assess_visit,
                 describe=self.describe_visit,
+                plain=self.plain_visit,
                 title="웹페이지 열기",
                 returns_untrusted=True,
                 url_argument="url",
@@ -1338,6 +1423,7 @@ class BrowserSessions:
                 returns_screen=True,
                 check=self.check,
                 describe=self.describe,
+                plain=self.plain,
                 about=lambda arguments: f"{arguments['site']} {arguments['steps'][-1]['name']}",
             ),
         ]

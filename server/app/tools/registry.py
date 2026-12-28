@@ -7,11 +7,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..config import Settings
 from ..router import ToolSpec
-from ..schemas import RiskLevel
+from ..schemas import ApprovalCard, RiskLevel
 from .browser_worker import (
     MAX_NAVIGATION_TIMEOUT_MS,
     MAX_PAGE_TEXT_CHARS,
@@ -32,6 +33,8 @@ from .search import (
 answer_by: ContextVar[float | None] = ContextVar("answer_by", default=None)
 # 지금 하는 일을 승인받은 카드의 글. 승인을 기다리는 동안 카드에 적은 것이 달라졌는지 툴이 견준다.
 approved_card: ContextVar[str | None] = ContextVar("approved_card", default=None)
+# 그 카드에 사람이 읽게 적은 줄. 옛 서버가 띄운 카드면 없다 (as_shown).
+approved_lines: ContextVar[ApprovalCard | None] = ContextVar("approved_lines", default=None)
 # 그 카드를 띄운 때. 몇 시간 뒤에 승인했으면 그사이 때가 지났거나 다른 일이 있었는지 툴이 본다.
 card_shown_at: ContextVar[datetime | None] = ContextVar("card_shown_at", default=None)
 
@@ -57,12 +60,53 @@ class ToolResult:
 
 
 @dataclass(frozen=True)
+class Line:
+    """승인 카드의 한 줄. 모델이 적은 값을 옮기지 않고, 툴이 그 값으로 실제로 할 일을 적는다."""
+
+    label: str
+    text: str
+    # 이 줄이 알려 주는 인자. 어느 줄에도 없는 인자는 카드가 원래 이름으로 보인다 (cards.plain_card).
+    of: tuple[str, ...] = ()
+    # 본문처럼 길 수 있는 글. 앱이 앞부분만 보이고 접는다.
+    long: bool = False
+    # id 처럼 사람이 봐도 알 수 없는 값. '자세히' 에 접어 둔다.
+    aside: bool = False
+
+
+@dataclass(frozen=True)
+class Plain:
+    """승인 카드에 사람이 읽게 적을 것."""
+
+    # 승인하면 일어나는 일. 툴이 확실히 아는 것만 짧게 적는다.
+    effects: tuple[str, ...]
+    lines: tuple[Line, ...]
+    # 툴의 title 로는 하려는 일과 맞지 않을 때만 적는다.
+    title: str = ""
+
+
+@dataclass(frozen=True)
 class Card:
     """툴이 실제 대상을 읽어 보고 쓴 승인 카드."""
 
     summary: str
     # 툴에 선언된 것보다 높을 때만 쓴다.
     risk: RiskLevel = RiskLevel.LOW
+    # 없으면 Tool.plain 을 쓴다.
+    plain: Plain | None = None
+
+
+def one_line(text: str) -> str:
+    """남이 적은 이름이나 제목의 줄바꿈이 카드의 다른 줄처럼 보이지 않게 한다."""
+    return " ".join(text.split())
+
+
+def as_shown(plain: Plain) -> bool:
+    """실행하기 직전에 다시 만든 줄이 모두 승인받은 카드에 있었는지. 줄이 없던 카드면 견줄 것이 없어 참이다."""
+    card = approved_lines.get()
+    if card is None:
+        return True
+    shown = {(line.label, line.text) for line in (*card.lines, *card.details)}
+    return all((line.label, line.text) in shown for line in plain.lines)
 
 
 @dataclass(frozen=True)
@@ -102,6 +146,8 @@ class Tool:
     check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.
     describe: Callable[[dict[str, Any]], str | Awaitable[str]] | None = None
+    # 승인 카드에 사람이 읽게 적을 것. handler 가 쓰는 것과 같은 함수로 인자를 읽어 만든다.
+    plain: Callable[[dict[str, Any]], Plain | Awaitable[Plain]] | None = None
     # 승인 카드가 무엇에 대한 것인지 (approvals.card_about). 없으면 꼭 넣어야 하는 첫 인자로 본다.
     about: Callable[[dict[str, Any]], str] | None = None
 
@@ -204,6 +250,12 @@ def _browser_open_url_handler(
         return json.dumps(page.to_dict(), ensure_ascii=False)
 
     return browser_open_url
+
+
+def _plain_open(arguments: dict[str, Any]) -> Plain:
+    url = str(arguments.get("url"))
+    lines = Line("사이트", urlsplit(url).hostname or ""), Line("주소", url, ("url",))
+    return Plain(("페이지를 열어 읽기만 함", "주소에 적힌 말이 그 사이트로 나감"), lines)
 
 
 def _web_search_handler(
@@ -313,6 +365,7 @@ def build_default_registry(
                 risk=RiskLevel.LOW,
                 handler=_browser_open_url_handler(browser_reader),
                 title="웹페이지 읽기",
+                plain=_plain_open,
                 returns_untrusted=True,
                 url_argument="url",
                 optional=True,

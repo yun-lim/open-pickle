@@ -45,8 +45,19 @@ from .calendar_series import (
     with_count,
 )
 from .google_api import error_text
-from .google_mail import MAX_RECIPIENTS, has_mailed, recipients
-from .registry import Card, Tool, ToolError, ToolUnsure, approved_card, card_shown_at
+from .google_mail import MAX_RECIPIENTS, STRANGER, has_mailed, recipients
+from .registry import (
+    Card,
+    Line,
+    Plain,
+    Tool,
+    ToolError,
+    ToolUnsure,
+    approved_card,
+    as_shown,
+    card_shown_at,
+    one_line,
+)
 
 API = "https://www.googleapis.com/calendar/v3"
 LIBRARY = "calendar-json.googleapis.com"
@@ -84,7 +95,8 @@ _ROOM = re.compile(r"\s+(?:지하\s?|B)?\d+\s?층(?:\s.*)?$|\s+\d{3,4}\s?호$|\s
 # 자정을 사이에 두어도 이만큼 안에 시작하면 이어지는 일정으로 본다.
 OVERNIGHT = timedelta(hours=3)
 
-THIS, FOLLOWING, ALL = SCOPES = ("this", "following", "all")
+SCOPES = {"this": "이 회차만", "following": "이번부터 모두", "all": "지난 회차까지 전체"}
+THIS, FOLLOWING, ALL = SCOPES
 ASK_SCOPE = (
     "반복 일정입니다. scope 에 this(이 회차만), following(이번부터 모두), all(지난 회차까지 전체) 가운데 하나를 적으세요. "
     "사용자의 말에서 분명하지 않으면 툴을 부르지 말고 어디까지인지 먼저 짧게 물어보세요"
@@ -120,6 +132,8 @@ NOT_YOURS = (
     "다른 사람이 초대한 일정이라 만든 사람만 바꿀 수 있습니다. 여기서는 내 알림(reminder_minutes)만 바꾸거나, 이 회차나 전체를 내 "
     "캘린더에서 지울 수 있습니다"
 )
+ERASED = "지움"
+SEEN_BY_GUESTS = "참석자에게 보이는 설명"
 CHANGED_MEANWHILE = "승인을 기다리는 동안 일정이 바뀌어 하지 않았습니다. 일정을 다시 확인하고 요청하세요"
 TOO_LATE = (
     "승인을 기다리는 사이 그 시각이 지나 하지 않았습니다. 참석자에게 메일이 가는 일이라 새 시각을 정해 다시 요청해야 합니다"
@@ -134,7 +148,6 @@ MAYBE_TWICE = (
 # Google 문서: sendUpdates 가 none 이면 "events not syncing to external calendars or events being lost altogether for some users"
 NOT_SYNCED = "메일을 보내지 않으면 다른 캘린더를 쓰는 참석자에게는 새 반복 일정이 보이지 않을 수 있음"
 MAILED_ANYWAY = "그사이 참석자에게 새 초대 메일과 취소 메일이 나갔을 수 있으니 사용자에게 알리세요"
-STRANGER = " (주고받은 적 없는 주소)"
 UNCHECKED = " (메일을 주고받았는지 확인 못 함)"
 # 승인 카드에 적을 날짜의 수
 CARD_DATES = 3
@@ -298,11 +311,23 @@ def _card_time(moment: Moment) -> str:
     day = f"{moment.year}년 {moment.month}월 {moment.day}일({WEEKDAYS[moment.weekday()]})"
     if not isinstance(moment, datetime):
         return day
-    half = "오전" if moment.hour < 12 else "오후"
-    minutes = f" {moment.minute}분" if moment.minute else ""
     here = moment.astimezone(ZoneInfo(DEFAULT_ZONE)).utcoffset() == moment.utcoffset()
     zone = "" if here else f" ({moment.tzinfo} 시각)"
-    return f"{day} {half} {moment.hour % 12 or 12}시{minutes}{zone}"
+    return f"{day} {_clock(moment)}{zone}"
+
+
+def _clock(moment: datetime) -> str:
+    half = "오전" if moment.hour < 12 else "오후"
+    minutes = f" {moment.minute}분" if moment.minute else ""
+    return f"{half} {moment.hour % 12 or 12}시{minutes}"
+
+
+def _card_span(start: Moment, end: Moment) -> str:
+    if start == end:
+        return f"{_card_time(start)} 하루 종일"
+    if isinstance(end, datetime) and end.date() == start.date():
+        return f"{_card_time(start)} ~ {_clock(end)}"
+    return f"{_card_time(start)} ~ {_card_time(end)}"
 
 
 def _card_dates(moments: Iterable[Moment]) -> str:
@@ -310,6 +335,10 @@ def _card_dates(moments: Iterable[Moment]) -> str:
     first, *others = islice(moments, CARD_DATES + 1)
     shown = [_card_time(first), *_short(others[: CARD_DATES - 1], first.year)]
     return ", ".join(shown) + (" …" if len(others) >= CARD_DATES else "")
+
+
+def _card_series(series: Series) -> str:
+    return f"{_card_dates(series)} ({_card_end(series, series.endless)})"
 
 
 def _short(moments: Iterable[Moment], year: int = 0) -> list[str]:
@@ -408,16 +437,86 @@ def _as_attendees(guests: Iterable[Guest]) -> list[dict[str, Any]]:
 
 def _guest_line(guests: list[Guest], mails: bool, notes: dict[str, str]) -> str:
     """메일을 받는 사람을 모두 적는다. notes 는 주소 뒤에 붙일 말이다."""
+    sent = "메일이 나감" if mails else "메일이 나가지 않음"
+    return f"참석자 {len(guests)}명에게 {sent}: {', '.join(_each_guest(guests, notes))}"
+
+
+def _each_guest(guests: list[Guest], notes: dict[str, str]) -> list[str]:
     mixed = len({guest.new for guest in guests}) > 1
-    shown = [
-        (f"{g.name} <{g.email}>" if g.name else g.email)
+    return [
+        (f"{one_line(g.name)} <{g.email}>" if g.name else g.email)
         + notes.get(g.email.lower(), "")
         + (" (새로 초대)" if mixed and g.new else "")
         + (" (초대 취소)" if g.gone else "")
         for g in guests
     ]
-    sent = "메일이 나감" if mails else "메일이 나가지 않음"
-    return f"참석자 {len(guests)}명에게 {sent}: {', '.join(shown)}"
+
+
+def _shown_guests(guests: list[Guest], notes: dict[str, str]) -> list[Line]:
+    of = ("attendees", "remove_attendees", "notify_guests")
+    return [Line("참석자", "\n".join(_each_guest(guests, notes)), of)] if guests else []
+
+
+def _told_guests(guests: list[Guest], mails: bool) -> tuple[str, ...]:
+    return (f"참석자에게 메일이 {'나감' if mails else '나가지 않음'}",) if guests else ()
+
+
+def _ago(minutes: int) -> str:
+    """시작 몇 분 전인지."""
+    days, rest = divmod(minutes, 1440)
+    hours, rest = divmod(rest, 60)
+    parts = [f"{n}{unit}" for n, unit in ((days, "일"), (hours, "시간"), (rest, "분")) if n]
+    return f"{' '.join(parts)} 전" if parts else "시작할 때"
+
+
+def _shown_fields(fields: dict[str, Any], guests: list[Guest]) -> list[Line]:
+    """Google 에 보낼 내용 가운데 때와 참석자가 아닌 것."""
+    lines = []
+    if "location" in fields:
+        lines.append(Line("장소", one_line(fields["location"]) or ERASED, ("location",)))
+    if "reminders" in fields:
+        times = [_ago(one["minutes"]) for one in fields["reminders"]["overrides"]]
+        lines.append(Line("알림", ", ".join(times) or "없음", ("reminder_minutes",)))
+    if "description" in fields:
+        label = "메모" if all(guest.gone for guest in guests) else SEEN_BY_GUESTS
+        lines.append(Line(label, fields["description"] or ERASED, ("description",), long=True))
+    if "recurrence" in fields:
+        rule = "\n".join(fields["recurrence"])
+        lines.append(Line("반복 규칙", rule, ("recurrence",), aside=True))
+    return lines
+
+
+def _shown_zone(arguments: dict[str, Any]) -> list[Line]:
+    if arguments.get("timezone") is None:
+        return []
+    zone = _zone(arguments).key
+    return [Line("시간대", zone, ("timezone",), aside=zone == DEFAULT_ZONE)]
+
+
+def _shown_title(arguments: dict[str, Any]) -> Line:
+    return Line("일정", one_line(text_argument(arguments, "title") or ""), ("title",))
+
+
+def _shown_range(scope: str) -> tuple[Line, ...]:
+    """지난 회차까지 바뀌는 것은 '전체: 끝나는 날 없이 계속' 만으로는 알 수 없다."""
+    return (Line("반복 범위", SCOPES[ALL], ("scope",)),) if scope == ALL else ()
+
+
+def _shown_aside(arguments: dict[str, Any]) -> list[Line]:
+    """일정을 가리키는 데 쓰거나, 반복이나 참석자가 없는 일정에는 뜻이 없는 인자."""
+    lines = []
+    for name, label in (("event_id", "일정 ID"), ("calendar_id", "캘린더 ID")):
+        if value := text_argument(arguments, name):
+            lines.append(Line(label, value, (name,), aside=True))
+    if scope := arguments.get("scope"):
+        lines.append(Line("반복 범위", SCOPES[scope], ("scope",), aside=True))
+    if (mails := arguments.get("notify_guests")) is not None:
+        asked = "보내지 않음" if mails is False else "보냄"
+        lines.append(Line("알림 메일", asked, ("notify_guests",), aside=True))
+    if (shared := arguments.get("share_description")) is not None:
+        asked = "보여도 된다고 확인함" if shared is True else "확인하지 않음"
+        lines.append(Line("적힌 설명", asked, ("share_description",), aside=True))
+    return lines
 
 
 def _new_event(arguments: dict[str, Any], me: str = "") -> tuple[dict[str, Any], Moment, Moment]:
@@ -568,8 +667,9 @@ def _like(moment: Moment, now: datetime) -> Moment:
 class Plan:
     """승인받을 일. 읽어 본 일정으로 만들고, 실행하기 직전에 다시 만들어 견준다."""
 
-    # 카드에 적을 글. 참석자 줄은 뺀다.
-    lines: list[str]
+    # 카드의 첫 줄과 그 아래에 적을 것. 참석자 줄은 뺀다. 글만 있는 것은 사람이 읽는 줄에서는 told 가 알려 준다.
+    head: str
+    notes: list[Line | str]
     guests: list[Guest]
     mails: bool
     calendar_id: str
@@ -587,6 +687,10 @@ class Plan:
     dates: list[Moment] | None = None
     # 원래 시리즈가 바뀐 뒤 갈 곳이 없어지는, 따로 고친 회차의 id
     orphans: tuple[str, ...] = ()
+    # 사람이 읽는 줄에서 notes 의 앞과 뒤에 더 적을 것
+    told: tuple[Line, ...] = ()
+    more: tuple[Line, ...] = ()
+    deletes: bool = False
     # 새로 초대하는 사람에게 보이는 글을 모델이 먼저 확인하게 하는 말
     ask: str = ""
     # 그 글에 목록에서 잘린 것이 있는지
@@ -594,7 +698,28 @@ class Plan:
 
     def card(self, notes: dict[str, str] | None = None) -> str:
         line = [_guest_line(self.guests, self.mails, notes or {})] if self.guests else []
-        return "\n".join([*self.lines, *line])
+        return "\n".join([self.head, *map(_as_text, self.notes), *line])
+
+    def plain(self, notes: dict[str, str] | None = None) -> Plain:
+        mine = self.calendar_id == "primary"
+        if self.deletes:
+            effect = "내 캘린더에서 지워짐" if mine else "캘린더에서 지워짐"
+        else:
+            effect = "내 캘린더만 바뀜" if mine and not self.guests else "일정이 바뀜"
+        told = [note for note in self.notes if isinstance(note, Line)]
+        guests = _shown_guests(self.guests, notes or {})
+        # 앞에 보인 것은 '자세히' 에 또 적지 않는다.
+        more = [line for line in self.more if line.label not in {first.label for first in self.told}]
+        return Plain(
+            (effect, *_told_guests(self.guests, self.mails)),
+            (*self.told, *told, *guests, *more),
+        )
+
+
+def _as_text(note: Line | str) -> str:
+    if isinstance(note, str):
+        return note
+    return f"{note.label}: {note.text}" if note.label else note.text
 
 
 def _send_updates(mails: bool) -> dict[str, str]:
@@ -738,9 +863,14 @@ class GoogleCalendar:
         guests = _invited(arguments, me=await self._me())
         if not guests:
             return None
-        card = [_describe_new(arguments), *_about_text({}, _optional_fields(arguments), guests)]
-        card.append(_guest_line(guests, True, await self._strangers(guests)))
-        return Card("\n".join(card), s.RiskLevel.HIGH)
+        me = await self._me()
+        notes = await self._strangers(guests)
+        about = _about_text({}, _optional_fields(arguments), guests)
+        card = [_describe_new(arguments), *map(_as_text, about), _guest_line(guests, True, notes)]
+        return Card("\n".join(card), s.RiskLevel.HIGH, _plain_new(arguments, me, notes))
+
+    async def plain_new(self, arguments: dict[str, Any]) -> Plain:
+        return _plain_new(arguments, await self._me(), {})
 
     async def create_event(self, arguments: dict[str, Any]) -> str:
         zone = _zone(arguments)
@@ -895,21 +1025,26 @@ class GoogleCalendar:
     async def _plan_delete(self, arguments: dict[str, Any]) -> Plan:
         zone = _zone(arguments)
         calendar_id, event = await self._target(arguments)
-        start, given = _event_times(event, zone)[0], _moment(arguments, "start", zone)
-        if given != start:
+        start, end = _event_times(event, zone)
+        if _moment(arguments, "start", zone) != start:
             raise ToolError(f"이 일정의 시작은 {_show(start)} 입니다. 어떤 일정인지 다시 확인하세요")
         scope = _scope(arguments, event)
         if scope == THIS:
-            return _event_delete(arguments, calendar_id, event, start)
-        try:
-            one = await self._repeating(calendar_id, event, zone)
-            return _series_delete(arguments, scope, calendar_id, one)
-        except OddRule:
-            raise ToolError(ODD_RULE) from None
+            plan = _event_delete(arguments, calendar_id, event, start)
+        else:
+            try:
+                one = await self._repeating(calendar_id, event, zone)
+                plan = _series_delete(arguments, scope, calendar_id, one)
+            except OddRule:
+                raise ToolError(ODD_RULE) from None
+        when = Line("언제", _card_span(start, end), ("start",))
+        told = (_shown_title(arguments), when, *_shown_zone(arguments), *_shown_range(scope))
+        return replace(plan, told=told, more=tuple(_shown_aside(arguments)))
 
     async def _card(self, plan: Plan) -> Card:
         notes = await self._strangers(plan.guests)
-        return Card(plan.card(notes), s.RiskLevel.HIGH if plan.mails else s.RiskLevel.LOW)
+        risk = s.RiskLevel.HIGH if plan.mails else s.RiskLevel.LOW
+        return Card(plan.card(notes), risk, plan.plain(notes))
 
     async def _strangers(self, guests: Iterable[Guest]) -> dict[str, str]:
         """새로 초대하는 주소 가운데 카드에 표시할 것. 모델이 지어낸 주소일 수 있다."""
@@ -1156,7 +1291,8 @@ def _as_approved(plan: Plan) -> Plan:
         return plan
     for note in (STRANGER, UNCHECKED):
         approved = approved.replace(note, "")
-    if approved != plan.card():
+    # 참석자는 앞의 글에 모두 있다. 줄에는 주소 뒤에 붙인 말이 있어 글자로는 견줄 수 없다.
+    if approved != plan.card() or not as_shown(replace(plan, guests=[]).plain()):
         raise ToolError(CHANGED_MEANWHILE)
     if plan.mails:
         after = {**plan.event, **(plan.body or {})}
@@ -1191,21 +1327,51 @@ def _event_update(
     if "recurrence" in fields and repeats:
         raise ToolError("반복 규칙을 바꾸려면 scope 를 following 이나 all 로 적으세요")
     title = text_argument(arguments, "title")
-    lines = [f"일정 수정 · {title}" + (f" → {_card_time(start)}" if start != old[0] else "")]
+    head = f"일정 수정 · {title}" + (f" → {_card_time(start)}" if start != old[0] else "")
+    notes: list[Line | str] = []
     if repeats:
-        lines.append(f"이 회차만 바꿈: {_card_time(old[0])}")
+        notes.append(Line("", f"이 회차만 바꿈: {_card_time(old[0])}", ("scope",)))
     if "recurrence" in fields:
-        series = _repeated(fields, start)
-        lines.append(f"반복: {_card_dates(series)} ({_card_end(series, series.endless)})")
+        notes.append(Line("반복", _card_series(_repeated(fields, start)), ("recurrence",)))
     if end - start != old[1] - old[0]:
-        lines.append(f"끝: {_card_time(end)}")
-    lines += _about_text(event, fields, guests)
+        notes.append(f"끝: {_card_time(end)}")
+    notes += _about_text(event, fields, guests)
     ask, clipped = _to_confirm(event, fields, guests)
     if (start, end) != old or "recurrence" in fields:
         fields |= {"start": _api_time(start, zone), "end": _api_time(end, zone, last_day=True)}
     _may_change(event, fields)
-    mails = _mails(arguments, guests, fields)
-    return Plan(lines, guests, mails, calendar_id, event, fields, zone, ask=ask, clipped=clipped)
+    return Plan(
+        head,
+        notes,
+        guests,
+        _mails(arguments, guests, fields),
+        calendar_id,
+        event,
+        fields,
+        zone,
+        ask=ask,
+        clipped=clipped,
+        told=_shown_change(arguments, fields, old, (start, end)),
+        more=(*_shown_fields(fields, guests), *_shown_aside(arguments)),
+    )
+
+
+def _shown_change(
+    arguments: dict[str, Any],
+    fields: dict[str, Any],
+    old: tuple[Moment, Moment],
+    new: tuple[Moment, Moment],
+) -> tuple[Line, ...]:
+    """무엇을 언제로 바꾸는지. 반복 일정이면 고른 회차의 때이다."""
+    of = ("start", "end", "weekday")
+    lines = [_shown_title(arguments)]
+    if "summary" in fields:
+        lines.append(Line("새 제목", one_line(fields["summary"]), ("new_title",)))
+    if new == old:
+        lines.append(Line("언제", _card_span(*old), of))
+    else:
+        lines += [Line("원래 시간", _card_span(*old)), Line("새 시간", _card_span(*new), of)]
+    return (*lines, *_shown_zone(arguments))
 
 
 def _repeated(fields: dict[str, Any], start: Moment) -> Series:
@@ -1274,44 +1440,46 @@ def _series_update(
     coming = (m for m in after if m not in skipping and (not whole or m >= _like(m, now)))
     dates = [one.seen(moment) for moment in islice(coming, CARD_DATES + 1)]
     title = text_argument(arguments, "title")
-    lines = [f"반복 일정 수정 · {title}"]
+    notes: list[Line | str] = []
     if whole:
-        lines.append(f"전체: {one.everything()}")
+        notes.append(Line("전체", one.everything(), ("scope",)))
     else:
-        lines.append(
-            f"이번부터 모두: {_card_time(one.seen(target))}부터 {one.how_many_left()}. "
-            f"그 앞의 {len(_kept(one))}회는 그대로"
-        )
-    lines.append(
-        f"{'바뀐 뒤' if timed else '바꾸는 날'}: {_card_dates(dates) if dates else '앞으로 남은 회차 없음'}"
-    )
+        since = f"{_card_time(one.seen(target))}부터 {one.how_many_left()}"
+        kept_before = f"그 앞의 {len(_kept(one))}회는 그대로"
+        notes.append(Line("", f"이번부터 모두: {since}. {kept_before}", ("scope",)))
     left = [] if after.endless else [one.seen(m) for m in after if m not in skipping]
     if not after.endless and not left:
         raise ToolError("그렇게 바꾸면 남는 회차가 없습니다. 지우려면 calendar_delete_event 를 쓰세요")
-    lines[-1] += f" ({_card_end(left, after.endless)})"
+    days = _card_dates(dates) if dates else "앞으로 남은 회차 없음"
+    until = _card_end(left, after.endless)
+    notes.append(Line("바뀐 뒤" if timed else "바꾸는 날", f"{days} ({until})"))
     if end - start != one.length:
-        lines.append(f"끝: {_card_time(end)}")
+        notes.append(f"끝: {_card_time(end)}")
     if isinstance(start, datetime) and start.utcoffset() != start.astimezone(one.zone).utcoffset():
-        lines.append(f"반복은 {zone} 시각을 따름: {_card_time(start.astimezone(zone))}")
+        there = _card_time(start.astimezone(zone))
+        notes.append(Line("", f"반복은 {zone} 시각을 따름: {there}"))
     if orphans:
-        lines.append(f"따로 고친 {_days(map(one.seen, orphans))}의 고친 내용은 없어짐")
+        notes.append(Line("", f"따로 고친 {_days(map(one.seen, orphans))}의 고친 내용은 없어짐"))
     if kept:
-        lines.append(f"따로 고친 {_days(map(one.seen, kept))}는 고친 내용이 남을 수 있음")
+        notes.append(Line("", f"따로 고친 {_days(map(one.seen, kept))}는 고친 내용이 남을 수 있음"))
     if skipping and (timed or not whole):
-        lines.append(f"지운 회차는 계속 빼 둠: {_days(map(one.seen, skipping))}")
+        notes.append(Line("", f"지운 회차는 계속 빼 둠: {_days(map(one.seen, skipping))}"))
     if forgotten:
-        lines.append(f"지웠던 {_days(map(one.seen, forgotten))}는 새 규칙과 날이 달라 반영하지 않음")
+        lost = _days(map(one.seen, forgotten))
+        notes.append(Line("", f"지웠던 {lost}는 새 규칙과 날이 달라 반영하지 않음"))
     for guest in guests:
         still = [m for m in kept if guest.gone and guest.email.lower() in _emails(changed[m])]
         if still:
             days = _days(map(one.seen, still))
-            lines.append(f"따로 고친 {days}에는 초대가 남을 수 있음: {_names([guest])[0]}")
+            notes.append(Line("", f"따로 고친 {days}에는 초대가 남을 수 있음: {_names([guest])[0]}"))
     apart = [changed[m] for m in sorted(kept)]
-    lines += _about_text(one.event, fields, guests, apart)
+    notes += _about_text(one.event, fields, guests, apart)
     ask, clipped = _to_confirm(one.event, fields, guests, apart)
 
+    seen_old = one.seen(old[0]), one.seen(old[1])
     plan = Plan(
-        lines,
+        f"반복 일정 수정 · {title}",
+        notes,
         guests,
         _mails(arguments, guests, fields if whole else None),
         calendar_id,
@@ -1323,6 +1491,8 @@ def _series_update(
         orphans=tuple(event["id"] for event in orphans.values()),
         ask=ask,
         clipped=clipped,
+        told=(*_shown_change(arguments, fields, seen_old, (start, end)), *_shown_range(scope)),
+        more=(*_shown_fields(fields, guests), *_shown_aside(arguments)),
     )
     if whole:
         return plan
@@ -1334,7 +1504,7 @@ def _series_update(
     made_from = json.dumps([one.event["etag"], new], sort_keys=True).encode()
     new["id"] = hashlib.sha256(made_from).hexdigest()[:32]
     if guests and not plan.mails:
-        lines.append(NOT_SYNCED)
+        notes.append(Line("", NOT_SYNCED))
     return replace(plan, new=new, body=_ended(one), before=one.upcoming())
 
 
@@ -1430,7 +1600,7 @@ def _about_text(
     fields: dict[str, Any],
     guests: list[Guest],
     edited: Collection[dict[str, Any]] = (),
-) -> list[str]:
+) -> list[Line | str]:
     """없어지는 설명과, 이번에 참석자에게 새로 보이는 글. edited 는 함께 초대되는, 따로 고친 회차."""
 
     def shown(text: str) -> str:
@@ -1439,16 +1609,19 @@ def _about_text(
 
     old = (event.get("description") or "").strip()
     text = fields.get("description", old)
-    lines = [f"없어지는 설명: {shown(old)}"] if old not in text else []
+    lines: list[Line | str] = [Line("없어지는 설명", shown(old), long=True)] if old not in text else []
     invites = any(guest.new for guest in guests)
     if all(guest.gone for guest in guests) or not (invites or "description" in fields):
         return lines
     if text or lines:
         # 전에 적어 둔 글이 새로 보이면, 사용자가 잊은 메모가 있을 수 있어 자르지 않는다.
-        lines.append(f"참석자에게 보이는 설명: {(text if invites and old else shown(text)) or '없음'}")
+        seen = (text if invites and old else shown(text)) or "없음"
+        # 새로 적은 설명은 _shown_fields 가 자르지 않고 적는다.
+        new = "description" in fields
+        lines.append(f"{SEEN_BY_GUESTS}: {seen}" if new else Line(SEEN_BY_GUESTS, seen, long=True))
     for name, what in (("summary", "제목"), ("location", "장소"), ("description", "설명")):
         if invites and (apart := _apart(name, event, edited)):
-            lines.append(f"따로 고친 회차의 {what}도 보일 수 있음: {' / '.join(apart)}")
+            lines.append(Line(f"따로 고친 회차의 {what}도 보일 수 있음", " / ".join(apart), long=True))
     return lines
 
 
@@ -1486,39 +1659,41 @@ def _unshared(arguments: dict[str, Any]) -> bool:
 def _event_delete(
     arguments: dict[str, Any], calendar_id: str, event: dict[str, Any], start: Moment
 ) -> Plan:
-    lines = [f"일정 삭제 · {_card_time(start)} · {text_argument(arguments, 'title')}"]
-    if event.get("recurringEventId"):
-        lines.append("이 회차만 지움")
-    return _deleting(arguments, lines, calendar_id, event, [event])
+    head = f"일정 삭제 · {_card_time(start)} · {text_argument(arguments, 'title')}"
+    only = [Line("", "이 회차만 지움", ("scope",))] if event.get("recurringEventId") else []
+    return _deleting(arguments, head, only, calendar_id, event, [event])
 
 
 def _series_delete(arguments: dict[str, Any], scope: str, calendar_id: str, one: Repeating) -> Plan:
     whole = scope == ALL or not one.ahead
-    lines = [f"반복 일정 삭제 · {text_argument(arguments, 'title')}"]
+    head = f"반복 일정 삭제 · {text_argument(arguments, 'title')}"
     missing = _days(map(one.seen, one.lost)) if one.lost else ""
     if missing and not whole:
         raise ToolError(NOT_FOUND.format(missing))
     if whole:
-        lines.append(f"전체: {one.everything()}")
+        notes = [Line("전체", one.everything(), ("scope",))]
         if missing:
-            lines.append(f"찾지 못한 {missing}도 지움. 멀리 옮겨 둔 것일 수 있고, 거기에만 초대한 사람은 여기 적지 못함")
+            far = "멀리 옮겨 둔 것일 수 있고, 거기에만 초대한 사람은 여기 적지 못함"
+            notes.append(Line("", f"찾지 못한 {missing}도 지움. {far}"))
+        seen = [one.event, *one.edited.values()]
         return replace(
-            _deleting(arguments, lines, calendar_id, one.event, [one.event, *one.edited.values()]),
+            _deleting(arguments, head, notes, calendar_id, one.event, seen),
             since=one.seen(one.target),
         )
     if _is_guest(one.event):
         raise ToolError(NOT_YOURS)
     changed = {m: e for m, e in one.edited.items() if m >= one.target}
     kept = _kept(one)
-    lines += [
-        f"이번부터 모두: {_card_time(one.seen(one.target))}부터 {one.how_many_left()}",
-        f"지우는 날: {_card_dates(map(one.seen, one.left()))}",
-        f"남는 회차: {len(kept)}회. 마지막은 {_card_time(one.seen(kept[-1]))}",
+    since = f"{_card_time(one.seen(one.target))}부터 {one.how_many_left()}"
+    notes = [
+        Line("", f"이번부터 모두: {since}", ("scope",)),
+        Line("지우는 날", _card_dates(map(one.seen, one.left()))),
+        Line("남는 회차", f"{len(kept)}회. 마지막은 {_card_time(one.seen(kept[-1]))}"),
     ]
     if changed:
-        lines.append(f"따로 고친 {_days(map(one.seen, changed))}도 지움")
+        notes.append(Line("", f"따로 고친 {_days(map(one.seen, changed))}도 지움"))
     return replace(
-        _deleting(arguments, lines, calendar_id, one.event, [one.event, *changed.values()]),
+        _deleting(arguments, head, notes, calendar_id, one.event, [one.event, *changed.values()]),
         body=_ended(one),
         since=one.seen(one.target),
         orphans=tuple(event["id"] for event in changed.values()),
@@ -1528,16 +1703,18 @@ def _series_delete(arguments: dict[str, Any], scope: str, calendar_id: str, one:
 
 def _deleting(
     arguments: dict[str, Any],
-    lines: list[str],
+    head: str,
+    notes: list[Line],
     calendar_id: str,
     event: dict[str, Any],
     seen: list[dict[str, Any]],
 ) -> Plan:
     guests = _guests(seen)
     if _is_guest(event):
-        lines.append("초대받은 일정이라 내 캘린더에서만 지움")
+        notes = [*notes, Line("", "초대받은 일정이라 내 캘린더에서만 지움")]
     mails = not _is_guest(event) and _mails(arguments, guests)
-    return Plan(lines, guests, mails, calendar_id, event, None, _zone(arguments))
+    zone = _zone(arguments)
+    return Plan(head, notes, guests, mails, calendar_id, event, None, zone, deletes=True)
 
 
 def _describe_new(arguments: dict[str, Any]) -> str:
@@ -1545,8 +1722,25 @@ def _describe_new(arguments: dict[str, Any]) -> str:
     card = f"캘린더에 추가 · {_card_time(start)} · {text_argument(arguments, 'title')}"
     if "recurrence" not in body:
         return card
-    series, _ = _opened(body)
-    return f"{card}\n반복: {_card_dates(series)} ({_card_end(series, series.endless)})"
+    return f"{card}\n반복: {_card_series(_opened(body)[0])}"
+
+
+def _plain_new(arguments: dict[str, Any], me: str, notes: dict[str, str]) -> Plain:
+    body, start, end = _new_event(arguments, me)
+    guests = _invited(arguments, me=me)
+    lines = [
+        Line("제목", one_line(body["summary"]), ("title",)),
+        Line("언제", _card_span(start, end), ("start", "end", "weekday")),
+        *_shown_zone(arguments),
+    ]
+    if "recurrence" in body:
+        lines.append(Line("반복", _card_series(_opened(body)[0]), ("recurrence",)))
+    lines += [*_shown_guests(guests, notes), *_shown_fields(body, guests)]
+    if not guests:
+        if arguments.get("attendees"):
+            lines.append(Line("참석자", "나 말고 없음", ("attendees",), aside=True))
+        return Plain(("내 캘린더만 바뀜",), tuple(lines))
+    return Plain(("내 캘린더에 추가됨", "참석자에게 초대 메일이 나감"), tuple(lines))
 
 
 _WHEN = "2027-01-18T10:00 형식. 하루 종일이면 날짜만"
@@ -1658,6 +1852,7 @@ def build_calendar_tools(google: Connector) -> list[Tool]:
             handler=calendar.create_event,
             check=calendar.check_new,
             describe=_describe_new,
+            plain=calendar.plain_new,
             about=lambda arguments: f"{arguments['title']} {arguments['start']}",
         ),
         tool(
