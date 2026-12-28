@@ -52,6 +52,8 @@ class VaultRecord:
     fields: list[str]
     ciphertext: bytes
     created_at: datetime
+    # 로그인 카드로 저장한 화면의 호스트. 승인 카드에 적는 글에만 쓰므로 aad 에 넣지 않는다.
+    login_host: str | None = None
 
     @property
     def aad(self) -> bytes:
@@ -66,6 +68,7 @@ class VaultRecord:
             label=self.label,
             domains=self.domains,
             fields=self.fields,
+            login_host=self.login_host,
             created_at=self.created_at,
         )
 
@@ -94,7 +97,7 @@ class Vault:
             raise VaultDisabled
         return self._cipher
 
-    async def add(self, request: s.VaultItemCreate) -> s.VaultItem:
+    async def add(self, request: s.VaultItemCreate, login_host: str | None = None) -> s.VaultItem:
         self._require_cipher()
         values = {name: value.get_secret_value() for name, value in request.fields.items()}
         record = VaultRecord(
@@ -105,6 +108,7 @@ class Vault:
             fields=sorted(values),
             ciphertext=b"",
             created_at=utcnow(),
+            login_host=login_host,
         )
         await self._store.add_vault_record(self._seal(record, values))
         return record.public()
@@ -199,7 +203,8 @@ class Vault:
                 continue
             if item_id in updated:
                 lost.add(item_id)
-                self.unredactable_until = max(self.unredactable_until or last_at, updated[item_id])
+                until = min(last_at, updated[item_id])
+                self.unredactable_until = max(self.unredactable_until or until, until)
             record = await self._store.get_vault_record(item_id)
             try:
                 if record is None:

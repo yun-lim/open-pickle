@@ -1749,7 +1749,9 @@ async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
     """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
     data = {"login": login.model_dump(mode="json")}
     if login.status != "waiting":
-        await rt.store.add_audit("system", "vault.login_ended", login.id, {"status": login.status})
+        # log_in 이면 카드에 적은 대로 넣고 누르는 것까지 사용자가 승인한 것이다.
+        detail = {"status": login.status, "log_in": login.log_in}
+        await rt.store.add_audit("system", "vault.login_ended", login.id, detail)
         await rt.publish("vault.login.updated", data)
         return
     ids = {"conversation_id": login.conversation_id, "task_id": login.task_id}
@@ -3104,6 +3106,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_vault_item(item_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
         if not await rt.vault.delete(item_id):
             raise HTTPException(status_code=404, detail="vault item not found")
+
+    @app.patch("/api/v1/vault/items/{item_id}", response_model=s.VaultItem, tags=["vault"])
+    async def update_vault_item(
+        item_id: str, body: s.VaultItemUpdate, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.VaultItem:
+        """적은 필드만 바꾼다. 이름과 도메인은 바꿀 수 없다."""
+        try:
+            item = await rt.vault.update(item_id, body.fields)
+        except ToolError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if item is None:
+            raise HTTPException(status_code=404, detail="vault item not found")
+        return item
+
+    @app.get("/api/v1/vault/logins", response_model=s.LoginRequestList, tags=["vault"])
+    async def list_login_requests(
+        response: Response, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.LoginRequestList:
+        """사용자를 기다리는 로그인 카드. 앱을 다시 열었을 때 쓴다."""
+        response.headers.update(NO_STORE)
+        return s.LoginRequestList(items=rt.logins.waiting())
+
+    @app.post(
+        "/api/v1/vault/logins/{login_id}/save", response_model=s.LoginRequest, tags=["vault"]
+    )
+    async def save_login(
+        login_id: str,
+        body: s.LoginValues,
+        response: Response,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.LoginRequest:
+        """카드에 적힌 사이트의 로그인을 볼트에 저장한다. 비서가 그 자리에서 이어 간다."""
+        response.headers.update(NO_STORE)
+        return await rt.logins.save(login_id, body)
+
+    @app.post(
+        "/api/v1/vault/logins/{login_id}/finish", response_model=s.LoginRequest, tags=["vault"]
+    )
+    async def finish_login(
+        login_id: str,
+        body: s.LoginRequestFinish,
+        response: Response,
+        rt: RuntimeDep,
+        _: AuthDep = None,
+    ) -> s.LoginRequest:
+        """저장하지 않고 직접 로그인하거나, 그만둔다."""
+        response.headers.update(NO_STORE)
+        return await rt.logins.finish(login_id, body.result)
 
     # --- 외부 서비스 연결 (토큰을 돌려주는 엔드포인트는 만들지 않는다) ---
 

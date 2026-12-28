@@ -478,6 +478,8 @@ class VaultItem(APIModel):
     label: str
     domains: list[str]
     fields: list[str]
+    # 로그인 카드로 저장했으면 그 화면의 호스트. 다른 호스트에 넣을 때 승인 카드에 알린다.
+    login_host: str | None = None
     created_at: datetime
 
 
@@ -505,9 +507,13 @@ class LoginRequest(APIModel):
     host: str
     # 주소를 다시 봐야 하는 까닭
     caution: str | None = None
+    # 저장한 뒤 바로 할 일 ("'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"). 없으면 저장만 할 수 있다.
+    action: str | None = None
     # 고칠 볼트 항목의 이름. 없으면 새로 저장한다.
     item_label: str | None = None
     status: Literal["waiting", "saved", "direct", "canceled", "expired"]
+    # 저장하면서 action 까지 하라고 했는지
+    log_in: bool = False
     created_at: datetime
     expires_at: datetime
 
@@ -520,6 +526,8 @@ class LoginValues(APIModel):
     # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
     username: VaultValue | None = None
     password: VaultValue
+    # 카드의 action 까지 승인한다. 거짓이면 저장만 한다.
+    log_in: bool = False
 
 
 class LoginRequestFinish(APIModel):
@@ -704,7 +712,12 @@ class OutboxNotification(APIModel):
     id: str
     device_id: str
     kind: Literal[
-        "approval_requested", "task_updated", "chat_completed", "browser_handover", "system"
+        "approval_requested",
+        "task_updated",
+        "chat_completed",
+        "browser_handover",
+        "vault_login",
+        "system",
     ]
     title: str
     body: str
@@ -779,6 +792,8 @@ class WsServerEvent(APIModel):
         "schedule.updated",
         "browser.handover.requested",
         "browser.handover.updated",
+        "vault.login.requested",
+        "vault.login.updated",
         "pong",
         "error",
     ]

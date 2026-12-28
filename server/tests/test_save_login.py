@@ -1,0 +1,553 @@
+"""로그인 화면에서 띄우는 저장 카드(browser_ask_login)와 저장한 로그인 고치기.
+
+실제 Chromium 과 로컬 시험 사이트로 확인한다. 외부 인터넷은 쓰지 않는다.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+
+import pytest
+
+from app import schemas as s
+from app.approvals import assess_risk
+from app.schemas import RiskLevel
+from app.store import InMemoryStore
+from app.tools import browser_login
+from app.tools.browser_handover import BrowserHandovers
+from app.tools.browser_login import LoginError, LoginRequests
+from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_task_id
+from app.tools.registry import ToolError
+from app.tools.sites import caution, registrable
+from app.vault import REDACTED, Vault
+
+from . import test_browser_session
+from .conftest import TOKEN, build_client, needs_postgres
+from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  # noqa: F401
+from .test_browser_egress import connect_public_to_local, public_resolver
+from .test_browser_session import KEY, Browser, add_login, login_steps, make_reader, shop  # noqa: F401
+from .test_runtime import wait_for_task
+from .test_vault import URL as ITEMS
+from .test_vault import add, inject, restarted_vault
+
+needs_chromium = pytest.mark.skipif(
+    os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1", reason="OPEN_PICKLE_TEST_CHROMIUM=1 이 필요하다"
+)
+CARDS = "/api/v1/vault/logins"
+USER_ID, PASSWORD, NEW = "lee-user", "Pa55-처음 것", "Pa55-바꾼 것"
+FORM = '<form action="/login" method="post"><input name="id" aria-label="아이디">' \
+    '<input name="pw" type="password" aria-label="비밀번호"><button>로그인</button></form>'
+# 시험 가게의 첫 화면(test_browser_session.HOME)에 나오는 번호
+STEPS = [
+    {"action": "fill_vault", "ref": 1, "name": "아이디", "field": "username"},
+    {"action": "fill_vault", "ref": 2, "name": "비밀번호", "field": "password"},
+    {"action": "click", "ref": 5, "name": "로그인"},
+]
+
+
+def values(password=PASSWORD, username=USER_ID, log_in=False):
+    return s.LoginValues(username=username, password=password, log_in=log_in)
+
+
+# --- 사이트의 주인과 비슷한 주소 ---
+
+
+@pytest.mark.parametrize(
+    ("host", "site"),
+    [
+        ("nid.naver.com", "naver.com"),
+        ("www.shop.co.kr", "shop.co.kr"),
+        ("co.kr", None),
+        ("naver.com.login-check.kr", "login-check.kr"),
+        # 하위 도메인마다 주인이 다른 곳은 그 주인의 주소까지다.
+        ("www.kim.github.io", "kim.github.io"),
+        ("m.kim.cafe24.com", "kim.cafe24.com"),
+        ("cafe24.com", "cafe24.com"),
+        ("127.0.0.1", None),
+        ("localhost", None),
+        ("", None),
+    ],
+)
+def test_a_login_belongs_to_whoever_registered_the_domain(host, site):
+    assert registrable(host) == site
+
+
+@pytest.mark.parametrize(
+    ("host", "told"),
+    [
+        ("nid.naver.com", None),
+        ("signin.aws.amazon.com", None),
+        ("www.korail.com", None),
+        ("naver.com.login-check.kr", "naver.com 이 있지만 이 사이트의 주인은 login-check.kr"),
+        ("www.mybank.co.kr.evil.net", "mybank.co.kr 이 있지만 이 사이트의 주인은 evil.net"),
+        ("nid.naver-login.com", "naver.com 과 이름이 비슷하지만"),
+        ("g00gle.com", "google.com 과 이름이 비슷하지만"),
+        # 저장해 둔 사이트와도 견준다.
+        ("mybonk.co.kr", "mybank.co.kr 과 이름이 비슷하지만"),
+        ("xn--nver-63d.com", "(nvаer.com)"),
+    ],
+)
+def test_an_address_made_to_look_like_another_is_pointed_out(host, told):
+    said = caution(host, registrable(host), ["login.mybank.co.kr"])
+    assert said is None if told is None else told in said
+
+
+# --- 카드 ---
+
+
+class Desk(Browser):
+    def __init__(self, sessions, vault, handovers, logins, announced):
+        super().__init__(sessions, vault)
+        self.tools |= {tool.spec.name: tool for tool in (*handovers.tools(), *logins.tools())}
+        self.handovers, self.logins, self.announced = handovers, logins, announced
+
+    def steps_of(self, username, password):
+        return [
+            {"action": "fill_vault", "ref": self.ref(name), "name": name, "field": field}
+            for name, field in ((username, "username"), (password, "password"))
+        ]
+
+    def steps(self):
+        return [*self.steps_of("아이디", "비밀번호"), {"action": "click", "ref": self.ref("로그인"), "name": "로그인"}]
+
+    async def ask(self, **arguments):
+        """카드를 띄우고 기다리는 툴 실행과 그 카드를 돌려준다."""
+        seen = len(self.announced)
+        arguments = {"steps": self.steps(), **arguments}
+        running = asyncio.ensure_future(self.tools["browser_ask_login"].handler(arguments))
+        while len(self.announced) == seen:
+            await asyncio.sleep(0.02)
+            if running.done():
+                await running
+        return running, self.announced[-1]
+
+
+@pytest.fixture
+async def desk(shop):  # noqa: F811
+    vault = Vault(InMemoryStore(), bytes.fromhex(KEY))
+    reader = make_reader()
+    sessions = BrowserSessions(reader, vault)
+    announced = []
+
+    async def announce(info, moved=False):
+        announced.append(info)
+
+    browser_conversation_id.set("conv_test")
+    browser_task_id.set("task_1")
+    handovers = BrowserHandovers(sessions, reader, announce)
+    yield Desk(sessions, vault, handovers, LoginRequests(sessions, handovers, vault, announce), announced)
+    await sessions.close()
+    await reader.close()
+
+
+@needs_chromium
+async def test_the_user_writes_only_the_login_and_the_model_goes_on(desk, shop):  # noqa: F811
+    url, seen = shop
+    await desk.call("browser_visit", url=url)
+    # 모델이 적은 사이트나 글은 카드에 들어가지 않는다.
+    running, card = await desk.ask(site="naver.com", reason="네이버에 로그인하세요", label="네이버")
+    assert (card.site, card.host, card.caution, card.item_label) == ("shop.example", "shop.example", None, None)
+    assert card.action == "'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"
+    assert "naver" not in card.model_dump_json() and "네이버" not in card.model_dump_json()
+    assert desk.logins.waiting() == [card] and card.status == "waiting"
+    with pytest.raises(ToolError, match="사용자가 지금"):
+        await desk.tools["browser_look"].handler({})
+
+    saved = await desk.logins.save(card.id, values(log_in=True))
+    # 답을 잃고 다시 보내도 한 번만 저장하고 한 번만 누른다.
+    assert await desk.logins.save(card.id, values(log_in=True)) == saved and saved.status == "saved"
+    result = await running
+    page = json.loads(result)
+    (item,) = await desk.vault.list()
+    assert (page["item_id"], page["item_label"]) == (item.id, item.label) == (item.id, "shop.example")
+    assert (item.domains, item.login_host) == (["shop.example"], "shop.example")
+    assert page["login"] == browser_login.LOGGED_IN and "환영합니다" in page["text"]
+    assert seen.count("POST /login") == 1 and desk.logins.waiting() == []
+    for text in (result, str(desk.announced), repr(desk.logins._logins)):
+        assert PASSWORD not in text
+
+
+@needs_chromium
+async def test_saving_only_leaves_the_page_alone(desk, shop):  # noqa: F811
+    url, seen = shop
+    await desk.call("browser_visit", url=url)
+    running, card = await desk.ask()
+    await desk.logins.save(card.id, values())
+    desk.page = page = json.loads(await running)
+    assert page["login"] == browser_login.SAVED and "POST /login" not in seen
+    (item,) = await desk.vault.list()
+    # 넣고 누르려면 전처럼 승인을 받는다.
+    assert await desk.risk(*login_steps(item)) == RiskLevel.HIGH
+    await desk.act(*login_steps(item))
+    assert "POST /login" in seen
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    "change",
+    [
+        "history.replaceState(null, '', '/?next=/pay')",
+        "document.querySelector('button').innerText = '탈퇴'",
+        "document.querySelector('[type=password]').placeholder = '새 비밀번호'",
+        "document.querySelector('form').outerHTML += ''",
+        "document.querySelector('[name=id]').style.display = 'none'",
+        "location.reload()",
+        "location.hostname = 'other.example'",
+    ],
+)
+async def test_a_page_changed_since_the_card_needs_its_own_approval(desk, shop, change):  # noqa: F811
+    """카드에 적은 것과 하나라도 다르면 저장만 하고, 넣거나 누르지 않는다."""
+    url, seen = shop
+    await desk.call("browser_visit", url=url)
+    running, card = await desk.ask()
+    (session,) = desk.sessions._sessions.values()
+    before = len(seen)
+    await session.page.evaluate(change)
+    if "location." in change:
+        async with asyncio.timeout(5):
+            while len(seen) == before:
+                await asyncio.sleep(0.02)
+        await session.page.wait_for_load_state()
+    await desk.logins.save(card.id, values(log_in=True))
+    page = json.loads(await running)
+    assert page["login"] == browser_login.CHANGED and "POST /login" not in seen
+    assert len(await desk.vault.list()) == 1
+    written = await session.page.evaluate("[...document.querySelectorAll('input')].map(el => el.value).join()")
+    assert USER_ID not in written and PASSWORD not in written
+
+
+@needs_chromium
+@pytest.mark.parametrize("wrong", ["search", "link", "visible", "no_press", "no_fill", "not_a_list"])
+async def test_the_card_takes_only_the_fields_and_the_button(desk, shop, wrong):  # noqa: F811
+    await desk.call("browser_visit", url=shop[0])
+    user, password, press = desk.steps()
+    steps = {
+        "search": [user, {**password, "action": "fill", "text": "x"}, press],
+        "link": [user, password, {"action": "click", "ref": desk.ref("주문 내역"), "name": "주문 내역"}],
+        # 비밀번호를 글이 보이는 칸에 넣게 할 수 없다.
+        "visible": [{**user, "field": "password"}, press],
+        "no_press": [user, password],
+        "no_fill": [press],
+        "not_a_list": None,
+    }[wrong]
+    with pytest.raises(ToolError):
+        await desk.tools["browser_ask_login"].handler({"steps": steps})
+    assert desk.announced == []
+
+
+@needs_chromium
+async def test_a_login_saved_on_another_host_is_pointed_out(desk, shop):  # noqa: F811
+    """목록에 없는 곳은 하위 도메인마다 주인이 다를 수 있다. 저장한 곳에서만 묻지 않고 이어서 한다."""
+    url, seen = shop
+    here, there = "a.mall.example", "b.mall.example"
+    await desk.call("browser_visit", url=url.replace("shop.example", here))
+    running, card = await desk.ask()
+    await desk.logins.save(card.id, values())
+    await running
+    (item,) = await desk.vault.list()
+    assert (item.domains, item.login_host) == (["mall.example"], here)
+
+    def press():
+        return {**desk.arguments(*login_steps(item)), "site": desk.page["site"]}
+
+    act = desk.tools["browser_act"]
+    told = {}
+    for host in (here, there):
+        await desk.call("browser_visit", url=url.replace("shop.example", host))
+        await act.check(press())
+        told[host] = act.describe(press())
+    assert "다른 주소" not in told[here]
+    assert told[there].endswith(f"\n저장한 곳({here})과 다른 주소입니다")
+    # 볼트 값을 넣지 않는 누르기에는 적지 않는다.
+    only = {"site": there, "steps": [press()["steps"][-1]]}
+    await act.check(only)
+    assert "다른 주소" not in act.describe(only)
+
+    running, card = await desk.ask(item_id=item.id)
+    assert (card.action, card.caution) == (None, f"저장한 곳({here})과 다른 주소입니다")
+    saved = await desk.logins.save(card.id, values(NEW, log_in=True))
+    assert not saved.log_in and json.loads(await running)["login"] == browser_login.SAVED
+    assert "POST /login" not in seen
+    assert [i.login_host for i in await desk.vault.list()] == [here]
+
+
+@needs_chromium
+@pytest.mark.parametrize("end", ["canceled", "expired"])
+async def test_a_card_that_was_not_used_is_not_shown_again(desk, shop, monkeypatch, end):  # noqa: F811
+    await desk.call("browser_visit", url=shop[0])
+    if end == "expired":
+        monkeypatch.setattr(browser_login, "WAIT_SECONDS", 0.2)
+    running, card = await desk.ask()
+    if end == "canceled":
+        await desk.logins.finish(card.id, "canceled")
+    with pytest.raises(ToolError, match="저장하지 않겠다고" if end == "canceled" else "답하지 않아"):
+        await running
+    assert desk.announced[-1].status == end and await desk.vault.list() == []
+    with pytest.raises(LoginError) as refused:
+        await desk.logins.save(card.id, values())
+    assert refused.value.status == 410 and await desk.vault.list() == []
+    for name, arguments in (("browser_ask_login", {"steps": desk.steps()}), ("browser_ask_user", {"reason": "로그인"})):
+        with pytest.raises(ToolError, match="이번 답에서는 다시"):
+            await desk.tools[name].handler(arguments)
+    # 다음 부탁에서는 다시 물을 수 있다.
+    browser_task_id.set("task_2")
+    desk.sessions.release("task_1")
+    monkeypatch.undo()
+    running, card = await desk.ask()
+    await desk.logins.finish(card.id, "canceled")
+    with pytest.raises(ToolError):
+        await running
+
+
+@needs_chromium
+async def test_the_user_can_log_in_without_saving(desk, shop):  # noqa: F811
+    await desk.call("browser_visit", url=shop[0])
+    running, card = await desk.ask()
+    assert (await desk.logins.finish(card.id, "direct")).status == "direct"
+    while not desk.handovers.waiting():
+        await asyncio.sleep(0.02)
+    (screen,) = desk.handovers.waiting()
+    assert (screen.site, screen.reason) == ("shop.example", "로그인 버튼까지 눌러 로그인해 주세요")
+    # 끝난 카드로는 저장할 수 없다.
+    with pytest.raises(LoginError):
+        await desk.logins.save(card.id, values())
+    await desk.handovers.finish(screen.id, "done")
+    page = json.loads(await running)
+    assert "끝냈다고" in page["handover"] and "item_id" not in page
+    assert await desk.vault.list() == []
+
+
+@needs_chromium
+async def test_a_stopped_run_closes_the_card(desk, shop):  # noqa: F811
+    await desk.call("browser_visit", url=shop[0])
+    running, card = await desk.ask()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert desk.announced[-1].status == "canceled" and desk.logins.waiting() == []
+    await desk.call("browser_look")
+
+
+@needs_chromium
+async def test_a_changed_password_is_written_over_the_old_one(desk, shop):  # noqa: F811
+    item = await add_login(desk.vault)
+    other = await add_login(desk.vault, ("other.example",))
+    await desk.call("browser_visit", url=shop[0])
+    with pytest.raises(ToolError, match=item.id):
+        await desk.ask()
+    for wrong in (other.id, "vlt_none", ["x"]):
+        with pytest.raises(ToolError, match="이 사이트에 저장한 로그인"):
+            await desk.ask(item_id=wrong)
+    running, card = await desk.ask(item_id=item.id)
+    assert (card.site, card.item_label) == ("shop.example", "시험 가게")
+    # 아이디를 비우면 저장해 둔 것을 그대로 쓴다.
+    await desk.logins.save(card.id, values(NEW, None))
+    assert json.loads(await running)["item_id"] == item.id
+    assert [i.id for i in await desk.vault.list()] == [item.id, other.id]
+    written = []
+
+    async def write(value):
+        written.append(value)
+
+    for field in ("username", "password"):
+        await desk.vault.inject(item.id, field, url="https://shop.example/", write=write)
+    assert written == ["kim-user", NEW]
+
+
+@needs_chromium
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_what_cannot_be_saved_is_told_on_the_card(desk, shop, deleted):  # noqa: F811
+    item = await add_login(desk.vault) if deleted else None
+    await desk.call("browser_visit", url=shop[0])
+    running, card = await desk.ask(**({"item_id": item.id} if item else {}))
+    if item:
+        await desk.vault.delete(item.id)
+    with pytest.raises(LoginError, match="지운 항목" if deleted else "아이디를 적어"):
+        await desk.logins.save(card.id, values(username=None))
+    assert desk.logins.waiting() == [card] and await desk.vault.list() == []
+    await desk.logins.finish(card.id, "canceled")
+    with pytest.raises(ToolError):
+        await running
+
+
+@needs_chromium
+async def test_the_card_names_who_owns_the_page(desk, shop, monkeypatch):  # noqa: F811
+    """페이지가 스스로를 무엇이라 부르든 주소의 주인을 적는다."""
+    odd = FORM.replace("로그인<", "로그인 \u202emoc.revan" + "가" * 60 + "<")
+    fake = "<title>네이버 : 로그인</title><h1>naver.com</h1>" + odd
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: fake)
+    await desk.call("browser_visit", url=shop[0].replace("shop.example", "nid.naver.com.login-check.example"))
+    button = next(line for line in desk.page["elements"] if "] button" in line)
+    name = button[button.index("'") + 1 : button.rindex("'")]
+    running, card = await desk.ask(
+        steps=[*desk.steps_of("아이디", "비밀번호"), {"action": "click", "ref": desk.ref(name), "name": name}]
+    )
+    assert "\u202e" not in card.action and "…' 을(를) 누릅니다" in card.action
+    assert (card.site, card.host) == ("login-check.example", "nid.naver.com.login-check.example")
+    assert "naver.com 이 있지만 이 사이트의 주인은 login-check.example" in card.caution
+    await desk.logins.save(card.id, values())
+    await running
+    (item,) = await desk.vault.list()
+    assert (item.domains, item.label) == (["login-check.example"], "login-check.example")
+
+
+@needs_chromium
+@pytest.mark.parametrize("kind", ["http", "other_frame", "human_check"])
+async def test_a_page_whose_login_cannot_be_saved_gets_no_card(desk, shop, monkeypatch, kind):  # noqa: F811
+    url = shop[0]
+    other = url.replace("shop.example", "login.other.example")
+    pages = {
+        "/other_frame": f"<h1>가게</h1><iframe src='{other}form'></iframe>",
+        "/human_check": "<iframe title='reCAPTCHA' style='width:300px;height:80px'"
+        " src='https://www.google.com/recaptcha/api2/anchor'></iframe>" + FORM,
+    }
+    monkeypatch.setattr(test_browser_session, "page_for", lambda _, path, __: pages.get(path, FORM))
+    await desk.call("browser_visit", url=f"{url}{kind}")
+    if kind == "http":
+        (session,) = desk.sessions._sessions.values()
+        monkeypatch.setattr(type(session.page), "url", "http://shop.example/")
+    frame = " (login.other.example)" if kind == "other_frame" else ""
+    names = [f"{name}{frame}" for name in ("아이디", "비밀번호", "로그인")]
+    press = {"action": "click", "ref": desk.ref(names[2]), "name": names[2]}
+    with pytest.raises(ToolError, match="browser_ask_user"):
+        await desk.ask(steps=[*desk.steps_of(*names[:2]), press])
+    assert desk.announced == []
+
+
+# --- 앱이 부르는 API ---
+
+
+@needs_chromium
+def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    url, seen = shop
+    client, sent = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": url})),
+            tool_reply("browser_ask_login", json.dumps({"steps": STEPS}, ensure_ascii=False)),
+            text_reply("로그인된 것을 확인했습니다"),
+        ],
+        vault_key=KEY,
+        # 사용자를 기다리는 시간은 실행 시간 상한에 들어가지 않는다.
+        agent_max_seconds=8,
+    )
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        accepted = chat(client, "시험 가게 주문 내역 보여 줘")
+        card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
+        assert (card["task_id"], card["conversation_id"]) == (
+            accepted["task_id"],
+            accepted["conversation_id"],
+        )
+        listed = client.get(CARDS)
+        assert listed.json() == {"items": [card]} and listed.headers["cache-control"] == "no-store"
+        time.sleep(8)
+        one = f"{CARDS}/{card['id']}"
+        login = {"username": USER_ID, "password": PASSWORD, "log_in": True}
+        for wrong in (
+            {"username": USER_ID},
+            {**login, "password": ""},
+            {**login, "site": "naver.com"},
+            {**login, "password": PASSWORD * 2000},
+            {"password": PASSWORD},
+        ):
+            refused = client.post(f"{one}/save", json=wrong)
+            assert refused.status_code == 422 and PASSWORD not in refused.text and USER_ID not in refused.text
+        assert client.post(f"{one}/save", json=login, headers={"Authorization": ""}).status_code == 401
+        saved = client.post(f"{one}/save", json=login)
+        assert saved.json() == {**card, "status": "saved", "log_in": True}
+        assert saved.headers["cache-control"] == "no-store"
+        assert receive_until(ws, "vault.login.updated")[-1]["data"]["login"]["status"] == "saved"
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert client.get(CARDS).json() == {"items": []}
+    assert client.post(f"{one}/finish", json={"result": "canceled"}).status_code == 409
+    assert client.post(f"{CARDS}/lgn_none/save", json=login).status_code == 404
+    (item,) = client.get(ITEMS).json()["items"]
+    assert item["domains"] == ["shop.example"] and item["id"] in sent[-1]["messages"][-1]["content"]
+
+    outbox = client.get("/api/v1/devices/phone/notifications/outbox").json()["items"]
+    notice = next(n for n in outbox if n["kind"] == "vault_login")
+    assert (notice["title"], notice["body"]) == (
+        "로그인이 필요해요",
+        "shop.example 의 아이디와 비밀번호를 적어 주세요",
+    )
+    assert notice["payload"]["login_id"] == card["id"]
+    audit = client.portal.call(client.app.state.runtime.store.list_audit)
+    ours = [(e["action"], e["detail"]) for e in audit if e["target"] == card["id"]]
+    assert ours == [
+        ("vault.login_asked", {"task_id": accepted["task_id"], "site": "shop.example"}),
+        ("vault.login_ended", {"status": "saved", "log_in": True}),
+    ]
+    stored = client.get(
+        "/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}
+    ).text
+    everything = (json.dumps(sent, ensure_ascii=False), stored, str(audit), str(outbox), caplog.text)
+    # 사이트가 넣은 값을 다시 보여 줘도 가려진다.
+    for text in everything:
+        assert USER_ID not in text and PASSWORD not in text
+    assert seen.count("POST /login") == 1 and client.get("/api/v1/approvals").json()["items"] == []
+
+
+def test_the_card_is_not_offered_without_a_vault(make_client):
+    assert make_client().app.state.runtime.tools.get("browser_ask_login") is None
+    tool = make_client(vault_key=KEY).app.state.runtime.tools.get("browser_ask_login")
+    assert assess_risk(tool, {}) == RiskLevel.LOW and "site" not in tool.spec.parameters["properties"]
+
+
+# --- 저장한 항목 고치기 ---
+
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=needs_postgres)])
+def client(request):
+    options = {"vault_key": KEY}
+    if request.param == "postgres":
+        options |= {"store": "postgres", "database_url": request.getfixturevalue("database_url")}
+    with build_client(**options) as client:
+        yield client
+
+
+def test_only_the_written_fields_change(client):
+    item = add(client)
+    changed = client.patch(f"{ITEMS}/{item['id']}", json={"fields": {"password": NEW}})
+    assert changed.json() == item and client.get(ITEMS).json()["items"] == [item]
+    assert inject(client, item["id"]) == [NEW]
+    assert inject(client, item["id"], field="username") == ["kim-user"]
+    store = client.app.state.runtime.store
+    audit = client.portal.call(store.list_audit)
+    assert [e["target"] for e in audit if e["action"] == "vault.updated"] == [item["id"]]
+    record = client.portal.call(store.get_vault_record, item["id"])
+    assert NEW.encode() not in record.ciphertext
+    for text in (changed.text, str(audit), repr(record)):
+        assert NEW not in text
+
+    for wrong in (
+        {"fields": {}},
+        {"fields": {"password": ""}},
+        {"fields": {"pin": NEW}},
+        {"fields": {"password": NEW}, "domains": ["evil.com"]},
+    ):
+        refused = client.patch(f"{ITEMS}/{item['id']}", json=wrong)
+        assert refused.status_code == 422 and NEW not in refused.text
+    missing = client.patch(f"{ITEMS}/vlt_none", json={"fields": {"password": NEW}})
+    assert missing.status_code == 404
+    assert client.get(ITEMS).json()["items"] == [item] and inject(client, item["id"]) == [NEW]
+
+
+def test_the_old_password_does_not_come_back_after_a_restart(client, caplog):
+    """옛 비밀번호는 다시 알 수 없어, 그것을 넣던 때까지의 툴 결과를 모델에 보내지 않는다."""
+    item, other = add(client), add(client, label="그대로")
+    inject(client, item["id"])
+    inject(client, other["id"])
+    store = client.app.state.runtime.store
+    before = {i: at for i, _, at in client.portal.call(store.list_vault_injections)}
+    client.patch(f"{ITEMS}/{item['id']}", json={"fields": {"password": NEW}})
+    assert restarted_vault(client).unredactable_until == before[item["id"]]
+    inject(client, item["id"])
+    vault = restarted_vault(client)
+    (updated,) = client.portal.call(store.list_vault_updates).values()
+    assert vault.unredactable_until == updated and vault.redact(NEW) == REDACTED
+    assert item["id"] in caplog.text and other["id"] not in caplog.text and NEW not in caplog.text
