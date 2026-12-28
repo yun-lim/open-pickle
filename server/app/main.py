@@ -287,7 +287,7 @@ from .tools.registry import (
     card_shown_at,
     stop_wanted,
 )
-from .tools.rules import Rules, RulesFull, build_rule_tools, rule_block
+from .tools.rules import Rules, RulesFull, build_rule_tools, dropped_block, rule_block
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -1337,6 +1337,11 @@ async def _run_chat(
                 return await _settle_as_told(rt, approval_id, done)
 
             registry = registry.with_tool(build_settle_tool(settle_told))
+        # 그만 지키기로 한 뒤의 대화만 남으면 그 말도, 그렇게 쓴 답도 없어 더 알리지 않아도 된다.
+        ended = [r for r in await rt.store.ended_rules() if history.since and r.updated_at >= history.since]
+        saved_rules = await rt.store.list_rules()
+        if dropped := rt.vault.redact(dropped_block(saved_rules, ended)):
+            history.messages.append({"role": "system", "content": dropped})
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
@@ -1349,7 +1354,7 @@ async def _run_chat(
         # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
         said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
         memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
-        rules = rt.vault.redact(rule_block(await rt.store.list_rules()))
+        rules = rt.vault.redact(rule_block(saved_rules))
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
