@@ -33,6 +33,7 @@ from .browser_session import (
 )
 from .browser_window import Window
 from .browser_worker import WebPageReader
+from .refused_login import GoogleLogin
 from .registry import Tool, ToolError, ToolUnsure
 
 logger = logging.getLogger(__name__)
@@ -53,8 +54,9 @@ NOT_AGAIN = "이번 답에서는 다시 넘기지 말고, 이 일 없이 할 수
 CANCELED = f"사용자가 직접 하지 않겠다고 했습니다. {NOT_AGAIN}"
 EXPIRED = f"{WAIT_SECONDS // 60}분 안에 사용자가 끝내지 않아 넘긴 화면을 닫았습니다. {NOT_AGAIN}"
 
-BACK_STOPPED = (
-    "돌아가면 앞에서 보낸 주문이나 신청이 한 번 더 들어갈 수 있어 멈췄습니다. 결과는 이 사이트의 주문 내역에서 확인해 주세요."
+SEND_AGAIN = (
+    "이 화면을 다시 열려면 앞에서 보낸 내용을 한 번 더 보내야 합니다. 주문이나 신청이 한 번 더 들어갈 수 있습니다.\n\n"
+    "결제가 됐는지는 이 사이트의 주문 내역에서 볼 수 있습니다."
 )
 
 # alert 와 confirm 창은 화면 그림에 나오지 않아 같은 자리에 그려서 보여 준다. 버튼이 놓인 세로 범위(비율)
@@ -97,11 +99,6 @@ def _site(url: str) -> str:
     return _host(url) or "주소가 없는 화면"
 
 
-def _not_done(status: str) -> ToolError:
-    """끝을 누르지 않고 시간이 지났으면 로그인이나 결제까지 해 두었을 수 있다."""
-    return ToolUnsure(EXPIRED) if status == "expired" else ToolError(CANCELED)
-
-
 class HandoverError(Exception):
     """사용자의 요청을 처리할 수 없다. 메시지는 앱에 그대로 보여 준다."""
 
@@ -121,16 +118,22 @@ class HandoverConflict(HandoverError):
 
 
 @dataclass
-class _Notice:
-    """페이지의 alert 창처럼 보여 줄 안내"""
+class _Resend:
+    """폼을 다시 보낼지 묻는 창. 페이지의 confirm 창처럼 보여 준다."""
 
-    message: str
-    type: str = "alert"
+    answer: asyncio.Future[bool]
+    message: str = SEND_AGAIN
+    type: str = "confirm"
 
     async def accept(self) -> None:
-        pass
+        self._settle(True)
 
-    dismiss = accept
+    async def dismiss(self) -> None:
+        self._settle(False)
+
+    def _settle(self, sends: bool) -> None:
+        if not self.answer.done():
+            self.answer.set_result(sends)
 
 
 @dataclass
@@ -154,15 +157,28 @@ class _Handover:
     run: str = ""
     # 사용자가 글을 입력한 적이 있는지. 만지기만 했으면 로그인하지 않았을 수 있다.
     wrote: bool = False
+    # 폼을 다시 보내지 않겠다고 한 뒤 아직 무언가를 누르지 않았는지
+    declined: bool = False
+    google: GoogleLogin = field(default_factory=GoogleLogin)
 
     def on_dialog(self, dialog: Any) -> None:
         self.dialogs.append(dialog)
         self.dialog_opened.set()
 
-    def on_back(self) -> None:
-        # 페이지가 되풀이해서 돌아가려 해도 안내는 하나만 띄운다.
-        if not any(isinstance(dialog, _Notice) for dialog in self.dialogs):
-            self.on_dialog(_Notice(BACK_STOPPED))
+    async def sends_again(self) -> bool:
+        """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다."""
+        # 스스로 되풀이해서 새로 고치는 페이지가 창으로 화면을 계속 가리지 않게, 누르기 전에는 또 묻지 않는다.
+        if self.declined:
+            return False
+        answer = asyncio.get_running_loop().create_future()
+        asking = next((dialog for dialog in self.dialogs if isinstance(dialog, _Resend)), None)
+        if asking is None:
+            self.on_dialog(_Resend(answer))
+        else:
+            # 창은 하나만 두고, 답은 마지막에 끊은 것에 쓴다.
+            await asking.dismiss()
+            asking.answer = answer
+        return await answer
 
 
 class BrowserHandovers:
@@ -184,22 +200,42 @@ class BrowserHandovers:
         reason = " ".join(str(arguments.get("reason") or "").split())[:REASON_MAX_CHARS]
         if not reason:
             raise ToolError("reason 에는 사용자가 직접 할 일을 짧게 적어야 합니다")
-        task_id = browser_task_id.get()
         async with self._sessions.lend() as session:
-            if session.declined is not None and session.declined[0] == task_id:
-                raise _not_done(session.declined[1])
-            status = await self._hand_over(session, reason, task_id)
-            if status != "done":
-                session.declined = (task_id, status)
-                raise _not_done(status)
+            seen = await self.hand_over(session, reason)
+        return await self.read_after({"handover": f"{DONE}. {seen}" if seen else DONE})
+
+    async def hand_over(self, session: Session, reason: str) -> str:
+        """lend 로 빌린 세션을 넘기고, 사용자가 끝냈다고 할 때까지 기다린다. 끝내지 않으면 ToolError 다.
+
+        넘긴 화면에서 본 것 가운데 모델에 알릴 말을 돌려준다. 없으면 비어 있다.
+        """
+        session.refuse_again()
+        session.lent = True
+        session.checked.clear()
+        session.picked.clear()
+        # 사용자가 누르는 것은 끊지 않는다.
+        await session.window.unhush()
+        status, seen = await self._hand_over(session, reason, browser_task_id.get())
+        if status == "expired":
+            # 끝을 누르지 않았어도 로그인이나 결제까지 해 두었을 수 있다.
+            raise session.decline(ToolUnsure(f"{EXPIRED}. {seen}"))
+        if status != "done":
+            raise session.decline(ToolError(f"{CANCELED}. {seen}"))
+        return seen
+
+    async def read_after(self, note: dict[str, str]) -> str:
+        """사용자가 끝낸 뒤의 화면을 모델에 돌려준다."""
         try:
             async with asyncio.timeout(READ_SECONDS):
                 page = json.loads(await self._sessions.look({}))
         except ToolError as exc:
             raise ToolUnsure(f"사용자는 끝냈다고 했지만 화면을 읽지 못해 됐는지 알 수 없습니다. {exc}") from None
-        return json.dumps({"handover": DONE, **page}, ensure_ascii=False)
+        return json.dumps({**note, **page}, ensure_ascii=False)
 
-    async def _hand_over(self, session: Session, reason: str, task_id: str | None) -> str:
+    async def _hand_over(
+        self, session: Session, reason: str, task_id: str | None
+    ) -> tuple[str, str]:
+        """넘기고 기다린다. 어떻게 끝났는지와, 그 화면에서 본 것을 모델에 알릴 말을 돌려준다."""
         now = utcnow()
         size = session.page.viewport_size
         async with asyncio.timeout(ACTION_SECONDS):
@@ -221,10 +257,11 @@ class BrowserHandovers:
             session,
         )
         session.on_dialog = handover.on_dialog
-        session.window.on_back = handover.on_back
+        session.window.sends_again = handover.sends_again
         try:
             async with asyncio.timeout(ACTION_SECONDS):
                 await self._window(handover)
+            handover.info.note = await self._google_note(handover)
             while len(self._handovers) >= MAX_REMEMBERED:
                 self._handovers.pop(next(iter(self._handovers)))
             self._handovers[handover.info.id] = handover
@@ -233,13 +270,37 @@ class BrowserHandovers:
                 async with asyncio.timeout(WAIT_SECONDS):
                     await handover.ended.wait()
             await self._end(handover, "expired")
+            await self._google_note(handover)
+            if handover.info.status == "done":
+                seen = handover.google.told(_site(session.page.url))
+            else:
+                seen = await self._stopped_at(handover)
         finally:
             # 태스크가 중단돼도 앱에 끝난 것으로 보이게 한다.
             try:
                 await self._end(handover, "canceled")
             finally:
                 await self._give_back(handover, size)
-        return handover.info.status
+        return handover.info.status, seen
+
+    async def _stopped_at(self, handover: _Handover) -> str:
+        """사용자가 끝내지 않은 화면. 입력한 글과 볼트 값이 제목에 있으면, 잘리기 전에 가린다."""
+        session, title = handover.session, ""
+        with suppress(Exception):
+            async with asyncio.timeout(READ_FIELD_SECONDS):
+                title = self._sessions.hide(session, await session.page.title())
+        return handover.google.stopped(_site(session.page.url), title)
+
+    async def _google_note(self, handover: _Handover) -> str:
+        """지금 화면에 Google 로그인이 있으면 앱에 보일 말. 이동하거나 창이 떠서 읽지 못하면 앞의 것을 둔다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        if not handover.dialogs:
+            with suppress(PlaywrightError, TimeoutError):
+                async with asyncio.timeout(READ_FIELD_SECONDS):
+                    look = handover.google.look(handover.session.page)
+                    await self._unless_dialog(handover, look)
+        return handover.google.note
 
     async def _end(
         self, handover: _Handover, status: Literal["done", "canceled", "expired"]
@@ -256,7 +317,7 @@ class BrowserHandovers:
         """모델이 보던 크기로 되돌리고, 답하지 않은 창은 닫는다."""
         session = handover.session
         session.on_dialog = None
-        session.window.on_back = lambda: None
+        session.window.sends_again = None
         if session.window.sites:
             host = _host(session.page.url)
             # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다.
@@ -357,9 +418,9 @@ class BrowserHandovers:
             if host == _host(handover.session.page.url):
                 break
         # 그림에는 주소가 없다. 다른 사이트로 옮겨 갔으면 그 그림을 보내기 전에 이름부터 알린다.
-        site = _site(handover.session.page.url)
-        if site != handover.info.site:
-            moved = handover.info.model_copy(update={"site": site})
+        seen = {"site": _site(handover.session.page.url), "note": await self._google_note(handover)}
+        moved = handover.info.model_copy(update=seen)
+        if moved != handover.info:
             await self._announce(moved, moved=True)
             handover.info = moved
         return image, host
@@ -374,10 +435,11 @@ class BrowserHandovers:
             if shot is not None:
                 return base64.b64decode(shot["data"])
         dialog = handover.dialogs[0]
-        labels = ["확인"] if dialog.type == "alert" else ["취소", "확인"]
+        asks_us = isinstance(dialog, _Resend)
+        labels = ["확인"] if dialog.type == "alert" else ["취소", "다시 보내기" if asks_us else "확인"]
         image = await self._reader.draw(
             DIALOG_HTML.format(
-                site="오픈 피클" if isinstance(dialog, _Notice) else html.escape(_site(handover.session.page.url)),
+                site="오픈 피클" if asks_us else html.escape(_site(handover.session.page.url)),
                 message=html.escape(dialog.message[:600] or "이 페이지에서 나갈까요?"),
                 buttons="".join(f"<b>{label}</b>" for label in labels),
             ),
@@ -433,6 +495,8 @@ class BrowserHandovers:
                 await self._remember_written(handover.session, page)
             if presses:
                 window.presses()
+            if presses or isinstance(action, s.BrowserBack):
+                handover.declined = False
             match action:
                 case s.BrowserTap():
                     await mouse.click(action.x * width, action.y * height)
@@ -491,7 +555,7 @@ class BrowserHandovers:
             try:
                 await page.go_back(wait_until="commit", timeout=ACTION_SECONDS * 1000)
             except PlaywrightError:
-                # 폼을 다시 보내지 않으려고 멈췄으면 그렇다고 화면에 알렸다.
+                # 폼을 다시 보내지 않으려고 멈췄으면 화면에서 사용자에게 묻는다.
                 if window.backs == backs:
                     raise
                 window.opened = opened
@@ -527,12 +591,11 @@ class BrowserHandovers:
         dialog = handover.dialogs.pop(0)
         if not handover.dialogs:
             handover.dialog_opened.clear()
-        if not isinstance(dialog, _Notice):
+        agrees = dialog.type == "alert" or action.x >= 0.5
+        handover.declined = isinstance(dialog, _Resend) and not agrees
+        if not isinstance(dialog, _Resend):
             handover.session.window.presses()
-        if dialog.type == "alert" or action.x >= 0.5:
-            await dialog.accept()
-        else:
-            await dialog.dismiss()
+        await (dialog.accept() if agrees else dialog.dismiss())
 
     # --- 툴 ---
 
@@ -541,9 +604,10 @@ class BrowserHandovers:
             Tool(
                 ToolSpec(
                     "browser_ask_user",
-                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트에 없는 로그인, "
+                    "browser_visit 으로 열어 둔 화면을 사용자의 폰으로 넘겨 직접 하게 한다. 볼트로 안 되는 로그인, "
                     "캡차, 2단계 인증, 결제의 마지막 버튼에 쓴다. 사용자가 끝냈다고 하면 바뀐 화면을 돌려준다. "
-                    "끝날 때까지 기다리므로 넘기기 전에 할 수 있는 입력은 먼저 해 둔다.",
+                    "끝날 때까지 기다리므로 넘기기 전에 할 수 있는 입력은 먼저 해 둔다. Google 로 로그인하는 길은 "
+                    "Google 이 막으므로 권하지 않는다.",
                     {
                         "type": "object",
                         "properties": {

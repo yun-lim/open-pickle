@@ -397,6 +397,29 @@ async def test_a_window_opened_by_the_window_of_an_ad(user, sites, monkeypatch, 
     assert "GET /script" not in seen and seen.logged_in == ["shop.example /member"]
 
 
+async def test_a_window_that_opens_while_others_are_counted():
+    """창마다 정보를 기다리는 사이 다른 창이 열려도 새 창의 첫 요청이 답 없이 멈추지 않고, 그 창을 모르는 창으로 세지 않는다."""
+
+    class Page:
+        def is_closed(self):
+            return False
+
+    class Cdp:
+        async def send(self, method):
+            infos = [{"targetId": t, "browserContextId": "b", "openerId": "first"} for t in ("second", "third", "new")]
+            return {"targetInfos": infos}
+
+    window = browser_window.Window()
+
+    async def info(target, *opens):
+        if opens:
+            window.watching[Page()] = asyncio.ensure_future(info(*opens))
+        return Cdp(), {"targetId": target, "browserContextId": "b"}
+
+    window.watching[Page()] = asyncio.ensure_future(info("first", "second", "third"))
+    assert [target["targetId"] for target in await window._opened(None)] == ["new"]
+
+
 # 로그인하기 전에 가게를 새 창으로 연 다른 사이트가, 로그인한 뒤에 가게를 부르는 방법. w 는 가게의 창이다.
 DRIVES = {
     "gift": "w.location.href = '{shop}/gift'",
@@ -1312,6 +1335,7 @@ def test_chat_shows_where_it_goes_before_using_the_login(deepseek, sites):  # no
     [
         "/account/delete?id=1", "/deleteAccount", "/member/memberOrderCancel.do", "/order/cancel?id=3",
         "/logout", "/member/dispMemberLogout", "/auth/sign-out", "/users/me/withdraw", "/member/secede",
+        "/member/secession",
         "/cart?action=remove&id=3", "/index.php?act=dispMemberLogout", "/order/checkout", "/order/pay?id=3",
         "/order?item=3", "/buy/3", "/api?cmd=buy", "/계정/탈퇴", "/%ED%83%88%ED%87%B4",
         "/unsubscribe?token=a", "/account/delete?ref=list", "/board/del.php?no=3", "/a?t=del",

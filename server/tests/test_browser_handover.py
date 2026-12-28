@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -485,6 +486,7 @@ async def test_an_order_is_sent_once_though_the_screen_changes_size(phone, shop,
     await asyncio.sleep(0.5)
     assert shop[1].count("POST /done") == 1
     assert ("완료" in page["text"]) is (target != "pay")
+    assert await phone.window.evaluate("[innerWidth, innerHeight, devicePixelRatio]") == [1280, 900, 1]
 
 
 async def test_an_order_the_model_sent_is_not_sent_again_by_handing_over(phone, shop, monkeypatch):  # noqa: F811
@@ -507,6 +509,8 @@ async def test_what_the_user_presses_is_sent(phone, shop, monkeypatch):  # noqa:
     await phone.act(("click", "확인", {}))
     running, handover = await phone.ask()
     for top, sent in (100, 2), (200, 3):
+        # 폰 크기로 바뀌거나 폰 크기로 새로 열릴 때마다 스스로 새로 고치려 하므로, 그것부터 취소한다.
+        await choose(phone, handover, sends=False)
         # 막 뜬 화면에 떨어진 누르기는 치지 않으므로 화면을 본 뒤에 누른다.
         await asyncio.sleep(browser_window.SETTLED_SECONDS)
         await phone.tap(handover, top)
@@ -515,6 +519,18 @@ async def test_what_the_user_presses_is_sent(phone, shop, monkeypatch):  # noqa:
     await running
     await asyncio.sleep(0.5)
     assert shop[1].count("POST /done") == 3
+
+
+async def choose(phone, handover, sends):
+    """폼을 다시 보낼지 묻는 창에서 '취소' 나 '다시 보내기' 를 누른다."""
+    dialogs = phone.handovers._find(handover.id).dialogs
+    await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
+    assert dialogs[0].message == browser_handover.SEND_AGAIN
+    for _ in range(2):
+        await phone.screen(handover)
+    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+    await phone.tap(handover, 500, x=0.75 if sends else 0.25)
+    assert dialogs == []
 
 
 def sold(script, *buttons):
@@ -580,6 +596,7 @@ async def test_a_press_reloads_once_even_a_little_later(phone, shop, monkeypatch
     monkeypatch.setattr(test_browser_session, "page_for", slowly)
     await order(phone, shop[0])
     running, handover = await phone.ask()
+    await choose(phone, handover, sends=False)
     for top, sent in (100, 2), (200, 3):
         await asyncio.sleep(browser_window.SETTLED_SECONDS)
         # 새로 고친 화면은 폰 크기로 열려, 처음처럼 크기가 바뀐 옛 화면으로 만든다.
@@ -609,7 +626,7 @@ async def test_the_second_tap_of_a_double_tap_is_not_a_reload(phone, shop, monke
 
 @pytest.mark.parametrize("by", ["app", "page", "forward"])
 async def test_going_back_does_not_send_the_order_again(phone, shop, monkeypatch, by):  # noqa: F811
-    """완료 화면에서 다른 화면으로 갔다가 돌아가도 주문을 다시 보내지 않고, 사용자와 모델에 멈췄다고 알린다."""
+    """완료 화면에서 다른 화면으로 갔다가 돌아가도 사용자가 고르기 전에는 주문을 다시 보내지 않고, 취소하면 모델에 알린다."""
     url, seen = shop
     here = f"{PHONE}<h1>다음 화면</h1><button style='top:100px' onclick='history.go({1 if by == 'forward' else -1})'>이동</button>"
     pages = sold("", "location.href = '/next'")
@@ -627,19 +644,204 @@ async def test_going_back_does_not_send_the_order_again(phone, shop, monkeypatch
         await phone.tap(handover, 100)
         await settled(lambda: phone.window.evaluate("document.body.innerText.includes('다음 화면')"))
         await (phone.send(handover, type="back") if by == "app" else phone.tap(handover, 100))
-    dialogs = phone.handovers._find(handover.id).dialogs
-    await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
-    assert seen.count("POST /done") == 1 and "멈췄습니다" in dialogs[0].message
-    notice = await phone.screen(handover)
+    await choose(phone, handover, sends=False)
+    assert seen.count("POST /done") == 1
     await phone.screen(handover)
-    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
-    await phone.tap(handover, 500)
-    assert dialogs == [] and await phone.screen(handover) != notice
     await phone.handovers.finish(handover.id, "done")
     page = json.loads(await running)
     assert page["url"].endswith("/order" if by == "forward" else "/next") and "주문 내역" in page["not_resent"]
     assert "not_resent" not in await phone.call("browser_look")
     assert seen.count("POST /done") == 1
+
+
+def posted(screen, first="보내기"):
+    """폼을 보낼 때마다 screen(몇 번째인지) 을 보여 주는 사이트"""
+    times = itertools.count(1)
+    form = f'{PHONE}<form action="/done" method="post"><button style="top:100px">{first}</button></form>'
+    return lambda method, path, sent: PHONE + screen(next(times)) if path == "/done" and method == "POST" else form
+
+
+async def reads(phone, words):
+    await settled(lambda: phone.window.evaluate("words => document.body.innerText.includes(words)", words))
+
+
+@pytest.mark.parametrize("wait", [0, 300, 1000])
+async def test_a_login_that_reloads_itself_goes_on_when_the_user_says_so(phone, shop, monkeypatch, wait):  # noqa: F811
+    once = f"<h1>로그인하는 중</h1><script>setTimeout(() => location.reload(), {wait})</script>"
+    monkeypatch.setattr(test_browser_session, "page_for", posted(lambda n: once if n == 1 else "<h1>로그인됨</h1>"))
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await choose(phone, handover, sends=True)
+    await reads(phone, "로그인됨")
+    await phone.handovers.finish(handover.id, "done")
+    page = await running
+    assert shop[1].count("POST /done") == 2 and "로그인됨" in page
+    assert "not_reloaded" not in page and "not_resent" not in page
+
+
+async def test_a_window_that_reloads_the_one_that_opened_it(phone, shop, monkeypatch):  # noqa: F811
+    """주문서에서 연 로그인 창이 주문서를 새로 고치고 닫힌다."""
+    sheet = "<h1>주문서 {}</h1><button style='top:100px' onclick=\"window.open('/in')\">로그인</button>"
+    pages = posted(lambda n: sheet.format("로그인 전" if n == 1 else "로그인됨"))
+    closes = "<script>setTimeout(() => { opener.location.reload(); close() }, 500)</script>"
+    monkeypatch.setattr(
+        test_browser_session, "page_for", lambda *request: closes if request[1] == "/in" else pages(*request)
+    )
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "로그인 전")
+    await phone.tap(handover, 100)
+    await choose(phone, handover, sends=True)
+    await reads(phone, "주문서 로그인됨")
+    await phone.handovers.finish(handover.id, "done")
+    assert "주문서 로그인됨" in await running
+
+
+@pytest.mark.parametrize("sends", [True, False], ids=["send", "cancel"])
+async def test_a_paid_sheet_does_not_silently_keep_its_pay_button(phone, shop, monkeypatch, sends):  # noqa: F811
+    """주문서 안에서 결제하고 조금 뒤에 새로 고친다. 그대로 두면 결제 버튼이 남아 한 번 더 누를 수 있다."""
+    pay = "<h1>주문서</h1><button style='top:100px' onclick='setTimeout(() => location.reload(), 2500)'>결제</button>"
+    monkeypatch.setattr(test_browser_session, "page_for", posted(lambda n: pay if n == 1 else "<h1>결제 완료</h1>"))
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "주문서")
+    await asyncio.sleep(browser_window.SETTLED_SECONDS)
+    await phone.tap(handover, 100)
+    await choose(phone, handover, sends)
+    if sends:
+        await reads(phone, "결제 완료")
+    await phone.handovers.finish(handover.id, "done")
+    page = json.loads(await running)
+    assert shop[1].count("POST /done") == 1 + sends
+    assert ("결제 완료" in page["text"], "not_reloaded" in page) == (sends, not sends)
+
+
+async def test_going_back_to_the_sheet_after_a_refused_payment(phone, shop, monkeypatch):  # noqa: F811
+    """결제하지 못한 까닭을 alert 로 알리고 폼으로 연 주문서로 돌아간다. 취소해도 뒤로를 누르면 또 묻는다."""
+    sheet = '<h1>주문서</h1><form action="/refused" method="post"><button style="top:100px">결제</button></form>'
+    refused = "<script>alert('배송지를 적어 주세요'); history.back()</script>"
+    pages = posted(lambda n: sheet)
+    monkeypatch.setattr(
+        test_browser_session, "page_for", lambda *request: refused if request[1] == "/refused" else pages(*request)
+    )
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    dialogs = phone.handovers._find(handover.id).dialogs
+    await phone.tap(handover, 100)
+    await reads(phone, "주문서")
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
+    assert dialogs[0].message == "배송지를 적어 주세요"
+    for _ in range(2):
+        await phone.screen(handover)
+    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+    await phone.tap(handover, 500)
+    await choose(phone, handover, sends=False)
+    assert shop[1].count("POST /done") == 1 and phone.window.url.endswith("/refused")
+    await phone.send(handover, type="back")
+    await choose(phone, handover, sends=True)
+    await reads(phone, "주문서")
+    assert shop[1].count("POST /done") == 2 and shop[1].count("POST /refused") == 1
+    await phone.handovers.finish(handover.id, "done")
+    assert "주문서" in await running
+
+
+async def test_a_page_that_keeps_reloading_asks_again_only_after_a_press(phone, shop, monkeypatch):  # noqa: F811
+    """창이 되풀이해서 화면을 가리면 사용자가 아무것도 할 수 없다."""
+    keeps = "<h1>처리 중</h1><button style='top:100px'>확인</button><script>setInterval(() => location.reload(), 300)</script>"
+    monkeypatch.setattr(test_browser_session, "page_for", posted(lambda n: keeps))
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    dialogs = phone.handovers._find(handover.id).dialogs
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, bool(dialogs)))
+    # 묻는 동안 또 새로 고치려 해도 창은 하나이고, 답은 그 뒤의 것에 쓰인다.
+    await asyncio.sleep(1)
+    await choose(phone, handover, sends=True)
+    await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
+    await choose(phone, handover, sends=False)
+    await asyncio.sleep(1)
+    for dy in 0.3, -0.3:
+        await phone.send(handover, type="scroll", dy=dy)
+    await asyncio.sleep(1)
+    assert dialogs == [] and shop[1].count("POST /done") == 2
+    # 누른 바로 뒤의 새로 고침 하나는 누른 것으로 보아 보내고, 그다음 것부터 다시 묻는다.
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, bool(dialogs)))
+    assert shop[1].count("POST /done") == 3
+    await phone.handovers.finish(handover.id, "done")
+    assert "not_reloaded" in await running
+    await asyncio.sleep(1)
+    # 끝난 뒤에는 볼 사람이 없으므로 묻지 않고 끊는다.
+    assert shop[1].count("POST /done") == 3 and dialogs == []
+
+
+@pytest.mark.parametrize("sends", [True, False], ids=["send", "cancel"])
+async def test_the_user_may_think_before_answering(phone, shop, monkeypatch, sends):  # noqa: F811
+    """입력 하나를 기다리는 시간보다 늦게 답해도 된다. 돌아간 화면이 비서가 연 화면이 된다."""
+    monkeypatch.setattr(browser_handover, "ACTION_SECONDS", 2)
+    pages = sold("", "location.href = '/next'")
+    monkeypatch.setattr(
+        test_browser_session, "page_for",
+        lambda *request: f"{PHONE}<h1>다음 화면</h1>" if request[1] == "/next" else pages(*request),
+    )
+    await order(phone, shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "다음 화면")
+    opened = phone.sessions._sessions["conv_test"].window.opened
+    await phone.send(handover, type="back")
+    await asyncio.sleep(2.5)
+    await choose(phone, handover, sends)
+    await reads(phone, "처리 중" if sends else "다음 화면")
+    window = phone.sessions._sessions["conv_test"].window
+    await settled(lambda: asyncio.sleep(0, window.opened.endswith("/done") if sends else window.opened == opened))
+    await phone.handovers.finish(handover.id, "done")
+    assert ("not_resent" in await running) is not sends
+    assert shop[1].count("POST /done") == 1 + sends
+
+
+@pytest.mark.parametrize("sends", [True, False], ids=["send", "cancel"])
+async def test_an_answer_for_a_page_that_moved_on_sends_nothing(phone, shop, monkeypatch, sends):  # noqa: F811
+    """묻는 사이 페이지가 스스로 다음 폼을 보냈다. 그 폼까지 다시 보내지 않는다."""
+    moves = """<h1>처리 중</h1><form action="/next" method="post"></form>
+<script>setTimeout(() => location.reload(), 300); setTimeout(() => document.forms[0].submit(), 900)</script>"""
+    pages = posted(lambda n: moves)
+    monkeypatch.setattr(
+        test_browser_session, "page_for", lambda *request: "<h1>주문 내역</h1>" if request[1] == "/next" else pages(*request)
+    )
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "주문 내역")
+    await choose(phone, handover, sends)
+    await asyncio.sleep(0.5)
+    await reads(phone, "주문 내역")
+    await phone.handovers.finish(handover.id, "done")
+    assert "not_reloaded" not in await running
+    assert shop[1].count("POST /done") == shop[1].count("POST /next") == 1
+
+
+async def test_the_question_says_what_may_happen(phone, shop, monkeypatch):  # noqa: F811
+    reader, drawn = phone.handovers._reader, []
+    draw = reader.draw
+
+    async def keep(html, **size):
+        drawn.append(html)
+        return await draw(html, **size)
+
+    monkeypatch.setattr(reader, "draw", keep)
+    monkeypatch.setattr(test_browser_session, "page_for", sold(RELOADS["now"]))
+    await order(phone, shop[0])
+    running, handover = await phone.ask()
+    await choose(phone, handover, sends=False)
+    assert "<b>취소</b><b>다시 보내기</b>" in drawn[-1]
+    assert "한 번 더 들어갈 수 있습니다" in drawn[-1] and "주문 내역" in drawn[-1]
+    await phone.handovers.finish(handover.id, "done")
+    await running
 
 
 async def test_the_model_cannot_send_the_order_again_by_going_back(phone, shop, monkeypatch):  # noqa: F811

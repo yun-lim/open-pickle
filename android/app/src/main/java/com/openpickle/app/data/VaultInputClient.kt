@@ -56,6 +56,21 @@ internal class VaultItemInput private constructor(
     }
 }
 
+/** 저장한 항목에서 바꿀 값. 비워 둔 것은 보내지 않아 그대로 남는다. */
+@Serializable
+internal class VaultItemChange private constructor(private val fields: Map<String, String>) {
+    override fun toString(): String = "VaultItemChange(redacted)"
+
+    companion object {
+        fun create(kind: VaultItemKind, fields: Map<String, String>): VaultItemChange? {
+            val known = kind.fields.map { it.name }
+            val written = fields.filterValues { it.isNotBlank() }
+            if (written.isEmpty() || written.any { (name, value) -> name !in known || value.length > 8_000 }) return null
+            return VaultItemChange(written)
+        }
+    }
+}
+
 private val hostLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 internal fun parseVaultDomains(text: String): List<String>? {
@@ -72,7 +87,24 @@ internal fun vaultItemsEndpoint(runtimeUrl: String): HttpUrl? {
     return url.newBuilder().encodedPath(url.encodedPath.trimEnd('/') + "/api/v1/vault/items").build()
 }
 
-internal enum class VaultSave { Saved, SignInRequired, Invalid, Unavailable, Unconfirmed }
+internal enum class VaultSave {
+    Saved, SignInRequired, Invalid, Unavailable, Unconfirmed,
+
+    /** 고치려던 항목이 이미 지워졌다. */
+    Gone,
+}
+
+/** 고친 항목의 이름표가 돌아와야만 고쳤다고 한다. */
+internal fun classifyVaultUpdate(status: Int, body: String, id: String): VaultSave = when (status) {
+    200 -> {
+        val changed = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        if ((changed?.get("id") as? JsonPrimitive)?.content == id) VaultSave.Saved else VaultSave.Unconfirmed
+    }
+    201 -> VaultSave.Unconfirmed
+    404 -> VaultSave.Gone
+    405 -> VaultSave.Unavailable
+    else -> classifyVaultSave(status, body)
+}
 
 internal fun classifyVaultSave(status: Int, body: String = "", expectedKind: String = ""): VaultSave {
     val data = if (status == 201 || status == 503) runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull() else null
@@ -91,6 +123,9 @@ internal fun classifyVaultSave(status: Int, body: String = "", expectedKind: Str
 
 private val JSON = "application/json; charset=utf-8".toMediaType()
 
+/** 본문을 읽어야 결과를 아는 응답. */
+private val RECEIPTS = setOf(200, 201, 503)
+
 /** A distinct, explicit channel. Never sends through chat and never copies a value into an error. */
 internal class VaultInputClient(
     runtimeUrl: String,
@@ -105,16 +140,29 @@ internal class VaultInputClient(
         .followRedirects(false)
         .build()
 
-    suspend fun save(item: VaultItemInput): VaultSave = suspendCancellableCoroutine { continuation ->
-        val destination = endpoint
+    suspend fun save(item: VaultItemInput): VaultSave =
+        send("POST", endpoint, Json.encodeToString(item)) { code, body -> classifyVaultSave(code, body, item.kind) }
+
+    /** 적은 필드만 바꾼다. 이름과 허용 호스트는 그대로다. */
+    suspend fun update(id: String, change: VaultItemChange): VaultSave {
+        val item = endpoint?.newBuilder()?.addPathSegment(id)?.build()
+        return send("PATCH", item, Json.encodeToString(change)) { code, body -> classifyVaultUpdate(code, body, id) }
+    }
+
+    private suspend fun send(
+        method: String,
+        destination: HttpUrl?,
+        json: String,
+        classify: (Int, String) -> VaultSave,
+    ): VaultSave = suspendCancellableCoroutine { continuation ->
         if (destination == null) {
             continuation.resume(VaultSave.Unavailable)
             return@suspendCancellableCoroutine
         }
-        val payload = Json.encodeToString(item).toRequestBody(JSON)
+        val payload = json.toRequestBody(JSON)
         val request = Request.Builder().url(destination)
             .header("Authorization", "Bearer $apiToken")
-            .post(object : RequestBody() {
+            .method(method, object : RequestBody() {
                 override fun contentType() = JSON
                 override fun contentLength() = payload.contentLength()
                 override fun isOneShot() = true
@@ -132,8 +180,8 @@ internal class VaultInputClient(
                 response.use {
                     // Inspect only the receipt fields; never show or log a response that could echo values.
                     val result = runCatching {
-                        val body = if (it.code == 201 || it.code == 503) it.peekBody(8_192).string() else ""
-                        classifyVaultSave(it.code, body, item.kind)
+                        val body = if (it.code in RECEIPTS) it.peekBody(8_192).string() else ""
+                        classify(it.code, body)
                     }.getOrDefault(VaultSave.Unconfirmed)
                     if (continuation.isActive) continuation.resume(result)
                 }
