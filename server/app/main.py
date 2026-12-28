@@ -2736,7 +2736,11 @@ async def _recover_tasks(rt: Runtime) -> None:
             # 답이나 맡긴 일 하나 때문에 서버가 켜지지 못하면 안 된다.
             logger.exception("could not resume the task: %s", task.id)
             error = str(OutcomeUnknown(rt.tools.title(cut.tool_name))) if cut else INTERRUPTED
-            await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=error)
+            try:
+                await _give_up(rt, task, approval, error)
+            except Exception:
+                logger.exception("could not tell that the task ended: %s", task.id)
+                await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=error)
             continue
         if answering is not None:
             rt.spawn_answer(task.id, answering)
@@ -2759,6 +2763,21 @@ async def _recover_tasks(rt: Runtime) -> None:
     said = await rt.store.list_task_messages(last) if last is not None else []
     # 하던 답에 이어진 말이었으면 그 답의 상태를 알린다.
     rt.before_restart = next((m.answer_task_id for m in said if m.task_id == last), last)
+
+
+async def _give_up(rt: Runtime, task: s.Task, approval: s.Approval | None, error: str) -> None:
+    """되살리지 못한 답이나 맡긴 일을 끝내고, 떠 있던 카드를 닫고 알린다."""
+    if approval is not None:
+        await rt.store.expire_approval(approval.id)
+    if task.kind == "background":
+        title = task.title or ""
+        report, record = job_report(title, "", failure=error), f"{JOB_RECORD}: {title}"
+        await _finish_job(rt, task.id, report, failure=error, record=record)
+        return
+    task = await rt.store.update_task(task.id, status=s.TaskStatus.FAILED, error=error)
+    if not (task.title or "").startswith(SCHEDULE_TITLE):
+        # 예약 실행은 스케줄에 적으면서 알린다(_announce_ended_run).
+        await _notify_answer(rt, task)
 
 
 async def _missed_while_down(rt: Runtime) -> s.Task | None:

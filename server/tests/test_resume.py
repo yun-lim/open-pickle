@@ -21,7 +21,16 @@ from app.tools.registry import ToolError
 
 from .conftest import TOKEN, build_client, needs_postgres
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_background_jobs import START, add_gate, add_tool, jobs, messages, offered, say_then_use
+from .test_background_jobs import (
+    START,
+    add_gate,
+    add_tool,
+    jobs,
+    messages,
+    offered,
+    say_then_use,
+    wait_for_job,
+)
 from .test_background_jobs import assistant as with_jobs  # noqa: F401
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, create_schedule, wait_for_schedule
@@ -458,6 +467,74 @@ def test_one_broken_job_does_not_keep_the_server_from_starting(with_jobs, monkey
     assert wait_for_task(client, task_id, "completed")["result"].startswith("끝")
     [job] = jobs(client)
     assert job["status"] == "failed" and job["error"] == main.INTERRUPTED
+
+
+def broken(monkeypatch, *names, times=None):
+    """서버를 켤 때 부르는 일이 실패하게 한다. times 면 그 횟수만."""
+    for name in names:
+        works, failed = getattr(main, name), []
+
+        async def fail(*args, _works=works, _failed=failed, **kwargs):
+            if times is not None and len(_failed) >= times:
+                return await _works(*args, **kwargs)
+            _failed.append(1)
+            raise ValueError("깨진 기록")
+
+        monkeypatch.setattr(main, name, fail)
+
+
+def test_an_answer_that_could_not_be_resumed_is_told(assistant, monkeypatch):
+    client, _ = assistant(tool_reply("slow"), text_reply("끝"))
+    ran, _ = add_gate(client)
+    broken(monkeypatch, "earlier_work")
+    task_id = cut_off(client, ran)
+    wait_for_task(client, task_id, "failed")
+    assert notices(client) == [("답하지 못했어요", main.INTERRUPTED)]
+
+
+@pytest.mark.parametrize("card", [False, True])
+def test_a_job_that_could_not_be_stopped_cleanly_is_told(with_jobs, monkeypatch, card):  # noqa: F811
+    """카드가 떠 있었으면 닫는다. 눌러도 아무 일이 없는 카드를 남기지 않는다."""
+    client, *_ = with_jobs([START, text_reply("시작했어요")], [tool_reply("work"), text_reply("끝")])
+    ran, _ = add_gate(client, "work", **({"risk": RiskLevel.HIGH} if card else {}))
+    chat(client, "청소기 비교해 줘")
+    if card:
+        (job,) = wait_for_job(client, "waiting_approval")
+    else:
+        wait_until_running(ran)
+    broken(monkeypatch, "_stop_job")
+    monkeypatch.setattr(main, "_keep_card", None)
+    restart(client)
+    (job,) = jobs(client)
+    assert (job["status"], job["error"]) == ("failed", main.INTERRUPTED)
+    assert client.get("/api/v1/approvals").json()["items"] == []
+    if card:
+        assert decide(client, job["approval_id"], "approve").status_code == 409 and ran == []
+    said = f"맡기신 일을 끝내지 못했습니다: 청소기 비교\n\n{main.INTERRUPTED}"
+    assert messages(client, MAIN_CONVERSATION_ID)[-1] == said
+    assert [title for title, _ in notices(client)].count("맡긴 일을 끝내지 못했어요") == 1
+
+
+@pytest.mark.parametrize("telling", ["_finish_job", "_notify_answer"])
+def test_the_server_starts_even_if_it_cannot_tell(with_jobs, monkeypatch, telling):  # noqa: F811
+    client, *_ = with_jobs([START, tool_reply("slow"), text_reply("끝")], [tool_reply("work")])
+    add_gate(client, "work")
+    ran, _ = add_gate(client)
+    broken(monkeypatch, "_stop_job", "earlier_work", telling)
+    task_id = cut_off(client, ran, "청소기 비교해 줘")
+    assert wait_for_task(client, task_id, "failed")["error"] == main.INTERRUPTED
+    assert [job["status"] for job in jobs(client)] == ["failed"]
+
+
+def test_a_schedule_that_could_not_be_resumed_is_told_once(assistant, monkeypatch):
+    client, _ = assistant(tool_reply("slow"), text_reply("끝"))
+    ran, _ = add_gate(client)
+    schedule_id, task_id = run_schedule(client, ran)
+    broken(monkeypatch, "_resume", times=1)
+    restart(client)
+    wait_for_schedule(client, schedule_id, "failed")
+    wait_for_task(client, task_id, "failed")
+    assert notices(client) == [("스케줄 · 브리핑", f"실패: {main.INTERRUPTED}")]
 
 
 # --- 승인 카드가 떠 있을 때 다시 켠 경우 ---
