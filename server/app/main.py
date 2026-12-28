@@ -216,6 +216,7 @@ from .tools.browser_photo import PagePhotos
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
+    browser_in_chat,
     browser_in_job,
     browser_task_id,
     browser_user_text,
@@ -1175,6 +1176,7 @@ async def _run_chat(
         browser_conversation_id.set(conversation_id)
         browser_task_id.set(task_id)
         browser_in_job.set(job is not None)
+        browser_in_chat.set(turn is not None)
         if turn is not None:
             turn.written = lambda: "".join(streamed)
         history = await _load_history(rt, conversation_id, user_message_id)
