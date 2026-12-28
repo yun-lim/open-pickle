@@ -63,6 +63,9 @@ open class LoginShots : ShotBase() {
             LoginCard(fake(), "9:43", onOpen = {}, onCancel = {})
         }
     }
+    private fun blank() = login().copy(site = null, host = null, action = null)
+    @Test fun blankcard() = shoot("blankcard") { Column(Modifier.fillMaxWidth().padding(vertical = 16.dp)) { LoginCard(blank(), "9:43", onOpen = {}, onCancel = {}) } }
+    @Test fun blank_sheet() = shoot("blank", { type("사이트 주소", "github.com"); fillLogin() }) { val c = remember { cards(blank()) }; LoginSheet(c) }
     @Test fun sheet() = shoot("sheet", ::fillLogin) { val c = remember { cards(login()) }; LoginSheet(c) }
     @Test fun lookalike() = shoot("lookalike") { val c = remember { cards(fake()) }; LoginSheet(c) }
     @Test fun moved_host() = shoot("moved") { val c = remember { cards(moved()) }; LoginSheet(c) }

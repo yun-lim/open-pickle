@@ -65,6 +65,10 @@ class LoginClientTest {
         client(200).save("lgn_1", "", "fixture", logIn = false)
         assertEquals(Json.parseToJsonElement("""{"password":"fixture","log_in":false}"""), sent().second)
         assertEquals(2, requests.size)
+        client(200).save("lgn_1", "fixture", "fixture", logIn = false, site = "github.com")
+        assertEquals(
+            Json.parseToJsonElement("""{"site":"github.com","username":"fixture","password":"fixture","log_in":false}"""), sent().second,
+        )
         client(200).finish("lgn_1", direct = true)
         assertEquals("POST /api/v1/vault/logins/lgn_1/finish" to Json.parseToJsonElement("""{"result":"direct"}"""), sent())
         client(200).finish("lgn_1", direct = false)
@@ -75,7 +79,9 @@ class LoginClientTest {
     fun `저장하지 못한 까닭을 나눈다`() = runBlocking {
         suspend fun save(code: Int?) = client(code).save("lgn_1", "fixture", "fixture", logIn = true)
         for (code in listOf(404, 409, 410)) assertEquals(LoginReply.Ended, save(code))
-        assertEquals(LoginReply.Rejected, save(422))
+        assertEquals(LoginReply.Rejected(null), save(422))
+        val told = client(422, """{"error":{"code":"validation_error","message":"사이트를 적어 주세요"}}""")
+        assertEquals(LoginReply.Rejected("사이트를 적어 주세요"), told.save("lgn_1", "fixture", "fixture", logIn = false, site = "a"))
         assertEquals(LoginReply.SignInRequired, save(401))
         for (code in listOf(302, 500, 503, null)) assertEquals(LoginReply.Unconfirmed, save(code))
         assertEquals(LoginReply.Unconfirmed, client(200, "{}").save("lgn_1", "fixture", "fixture", logIn = true))
