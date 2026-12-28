@@ -118,7 +118,7 @@ internal fun foundSnippet(text: String, fromUser: Boolean, found: List<String>):
     if (from > 0 && whole[from].isLowSurrogate()) from++
     var to = minOf(whole.length, from + SNIPPET_CHARS)
     if (to < whole.length && whole[to].isLowSurrogate()) to--
-    val cut = (if (from > 0) "…" else "") + whole.substring(from, to) + if (to < whole.length) "…" else ""
+    val cut = (if (from > 0) "…" else "") + whole.substring(from, to).trim() + if (to < whole.length) "…" else ""
     val marks = words.flatMap { word ->
         generateSequence(cut.indexOf(word)) { cut.indexOf(word, it + word.length) }.takeWhile { it >= 0 }.map { it until it + word.length }
     }

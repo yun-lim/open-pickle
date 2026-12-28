@@ -58,7 +58,7 @@ internal fun openPast(
     val last = lastShown(merged, page) ?: return PastHistory(bubbles, skipped, olderCursor)
     val older = skipped?.older ?: olderCursor
     val newer = page.newerCursor
-    val reached = older == null || newer == null || page.items.any { it.id == older }
+    val reached = older == null || newer == null || newer == older || page.items.any { it.id == older }
     return PastHistory(merged, if (reached) null else SkippedHistory(last, newer!!, older!!), page.nextCursor)
 }
 
@@ -73,7 +73,7 @@ internal fun fillSkipped(
     val next = if (fromAbove) page.newerCursor else page.nextCursor
     val end = if (fromAbove) skipped.older else skipped.newer
     val rest = when {
-        next == null || page.items.any { it.id == end } -> null
+        next == null || next == end || page.items.any { it.id == end } -> null
         fromAbove -> skipped.copy(after = lastShown(merged, page) ?: skipped.after, newer = next)
         else -> skipped.copy(older = next)
     }

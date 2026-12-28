@@ -7,8 +7,8 @@ LAST = 259
 
 
 class Phone(smoke.Device):
-    def ok(self, good, label, **more):
-        self.checks.append(bool(good)); print("OK  " if good else "FAIL", label, more or "", flush=True)
+    def ok(self, good, what, **more):
+        self.checks.append(bool(good)); print("OK  " if good else "FAIL", what, more or "", flush=True)
 
     def nodes(self):
         for _ in range(5):

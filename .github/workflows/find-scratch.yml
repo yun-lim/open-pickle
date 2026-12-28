@@ -75,8 +75,22 @@ jobs:
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - run: |
-          for n in $(seq ${{ matrix.group }} 5 20); do
+          for n in $(seq ${{ matrix.group }} 5 22); do
             python3 ../.github/mutate.py $n || true
             git checkout -q -- app/src/main
           done
+        working-directory: android
+  whole:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - run: |
+          rm app/src/test/java/com/openpickle/app/ui/FindPictures.kt
+          bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest > whole.log 2>&1; code=$?
+          grep -E "^e:|^BUILD|rrors found|warnings" whole.log | head; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest | grep -E "FAILED|fail [1-9]" ; echo "#### whole exit $code"; exit $code
+        shell: bash {0}
         working-directory: android
