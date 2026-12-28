@@ -76,6 +76,27 @@ def waits():
 def card_in(): return any(re.search(CARD, x) for x in seen())
 
 
+def restarts():
+    """승인 카드가 있을 때 앱을 되풀이해 껐다 켠다. 글과 승인 목록 가운데 하나를 늦춰 어느 순서에서 카드가 화면 밖에 남는지 가른다."""
+    counts = {}
+    def where():
+        """카드가 버튼까지 보이는지와 화면 맨 위의 글."""
+        time.sleep(5); s = seen(); return has(s, "승인 필요") and {"거절", "승인"} <= set(s), next((x for x in s if re.match(r"지난 글 \d", x)), "")
+    def note(what, k):
+        ok, first = where(); counts.setdefault(what, []).append("보임" if ok else f"안 보임({first}부터)")
+        if not ok: shot(f"r-{what.split()[0]}-{k}")
+    boot(); api("POST", "/chat/messages", dict(text="!demo-approval 합성 메일 보내기")); wait_pending(); find(CARD, 15); time.sleep(3); log("껐다 켜기: (전제) 카드가 버튼까지 보인다", where()[0], seen()[-8:])
+    for k in range(10): restart(); note("그대로", k)
+    for late, what in (("latest", "글이 3초 늦게 올 때"), ("approvals", "승인 목록이 3초 늦게 올 때")):
+        for k in range(5): sh("am", "force-stop", PKG); hold(late); launch(); time.sleep(3); free(late); note(what, k)
+    restart(); show_card(); time.sleep(2)
+    for k in range(6): sh("cmd", "uimode", "night", "no" if k % 2 else "yes"); note("화면 밝기를 바꿀 때", k)
+    sh("cmd", "uimode", "night", "no"); time.sleep(3); show_card()
+    for k in range(5): home(); time.sleep(3); launch(); note("홈에 갔다 올 때", k)
+    for what, got in counts.items(): log(f"껐다 켜기: {what} 카드가 버튼까지 보인다", all(x == "보임" for x in got), (f"{sum(x == '보임' for x in got)}/{len(got)}", got))
+    settle_all(); api("POST", "/_reset")
+
+
 def tap_now(title, name):
     sh("cmd", "statusbar", "expand-notifications"); time.sleep(2.5); shot(name); n = find(f"^{title}$", 20, True)
     if n is None: log(f"알림 창에 '{title}' 가 있다", False, seen(nodes(True)))

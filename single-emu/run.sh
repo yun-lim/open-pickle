@@ -22,7 +22,7 @@ case "$GROUP" in
   race-now|race-fixed) PARTS="race"; export APP_URL=https://localhost:8443 ;;
   close-now|close-fixed) PARTS="closing"; export APP_URL=https://localhost:8443 ;;
   cards) PARTS="carded" ;;
-  waits|answers) PARTS="$GROUP" ;;
+  waits|answers|restarts) PARTS="$GROUP" ;;
   stopping) PARTS="stopping jobs" ;;
   papers) PARTS="papers" ;;
   logins|plain) PARTS="$GROUP"; export APP_URL=https://localhost:8443 ;;

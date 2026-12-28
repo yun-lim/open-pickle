@@ -2,7 +2,7 @@
 # go.sh <커밋> [묶음…]. main 의 그 커밋으로 전체 실행 두 개(single-emulator, joined)를 시작한다. 묶음을 적으면 single-emulator 의 그 묶음만 돌린다. 결과는 collect.sh 로 모은다.
 set -euo pipefail; cd "$(dirname "$0")/.."; git fetch -q
 F="$(git rev-parse --verify "${1:?커밋을 적는다}^{commit}")"; shift
-ALL="chat approvals cards notices handover sheets voice finish quote waits answers stopping papers find"
+ALL="chat approvals cards notices handover sheets voice finish quote waits restarts answers stopping papers find"
 # 아직 main 에 없는 기능은 그 코드가 든 커밋에서만 돌린다.
 git cat-file -e "$F:server/app/tools/browser_login.py" 2>/dev/null && ALL="$ALL logins"; git cat-file -e "$F:server/app/cards.py" 2>/dev/null && ALL="$ALL plain"
 PICK="${*:-$ALL}"
