@@ -213,7 +213,8 @@ def test_a_total_cut_off_by_a_limit_is_not_added_up(assistant, replies, end):  #
     client, _, _ = assistant([asked, text_reply("시작했어요")], replies, job_max_tokens=100)
     conversation_id = ask(client)
     wait_for_job(client, "completed")
-    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 비교\n\n{HALF}\n\n{end}"
+    head = "맡기신 일이 끝났습니다. 못 한 일이 있습니다: 비교"
+    assert messages(client, conversation_id)[-1] == f"{head}\n\n{HALF}\n\n{end}"
 
 
 FREE = "총 11만 원 (1만 × 12개월, 첫 달 무료)"
