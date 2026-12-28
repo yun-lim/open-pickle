@@ -38,6 +38,10 @@ async def fill(rt):
     task = await store.create_task(kind="background", conversation_id=main, title="무선 청소기 비교")
     task = await store.update_task(task.id, status="running")
 
+    old = await store.create_task(kind="background", conversation_id=main, title="제주 항공권 지켜보기")
+    old = await store.update_task(old.id, status="running")
+    store.tasks[old.id] = old = store.tasks[old.id].model_copy(update={"created_at": start + timedelta(minutes=14 * 100 + 2)})
+
     async def work(job):
         rt.steps[job.id] = ["웹 검색", "웹페이지 읽기"]
         for n in range(3, 1000):
@@ -45,6 +49,7 @@ async def fill(rt):
             rt.steps[job.id].append(f"웹 검색 {n}")
 
     rt.jobs.resume(task, work, doing="웹 검색", still_costs="")
+    rt.jobs.resume(old, work, doing="웹 검색", still_costs="")
     print("filled", len(store.messages), flush=True)
 
 

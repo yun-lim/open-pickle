@@ -48,7 +48,8 @@ class Phone(smoke.Device):
         self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
         self.launch(); self.wait("파일 첨부", True); time.sleep(4)
 
-        self.press("설정"); time.sleep(2); self.shot("01-settings"); self.ok(self.box("1개 남음", True), "the row says one is left", labels=self.labels()[:30])
+        said = self.labels(); self.shot("00-chat"); self.ok(any("맡긴 일 무선 청소기 비교" in t for t in said) and not any("제주 항공권" in t for t in said), "the old job has no line in the chat yet", said=said[-12:])
+        self.press("설정"); time.sleep(2); self.shot("01-settings"); self.ok(self.box("2개 남음", True), "the row says two are left", labels=self.labels()[:30])
         self.press("맡긴 일"); self.wait("끝난 일", True); self.shot("02-jobs"); said = self.labels(); print("sheet", said, flush=True)
         self.ok(any("맡긴 일 무선 청소기 비교" in t for t in said) and any("물어보고 멈춤" in t for t in said) and any("끝내지 못함" in t for t in said), "running and ended ones")
         self.press("강릉 숙소 찾기"); time.sleep(0.5); self.shot("03-result"); said = self.labels(); print("result", said, flush=True)
@@ -56,6 +57,9 @@ class Phone(smoke.Device):
         time.sleep(3); self.shot("04-later"); self.ok(self.box("세인트존스: 31만 원"), "it stays there")
 
         self.sheet(); self.press("부모님 선물 고르기"); time.sleep(2); said = self.labels(); self.ok(any("예산은 얼마까지인가요" in t for t in said) and "글 121" in said, "another old result", said=said[:12]); self.shot("05-another")
+        self.sheet(); self.press("맡긴 일 제주 항공권 지켜보기", False); self.shot("05b-old-open"); self.press("제주 항공권 지켜보기 멈추기"); time.sleep(3); self.shot("05c-old-stopped"); said = self.labels()
+        self.ok(any(t.startswith("멈춤 · 오늘") for t in said) and not any("맡긴 일 제주 항공권" in t for t in said) and any("맡긴 일 무선 청소기 비교" in t for t in said), "the old job stops from the list alone", said=said[:20])
+        self.press("닫기")
         self.sheet(); self.press("맡긴 일 무선 청소기 비교", False); self.wait("무선 청소기 비교 멈추기", True); self.shot("06-open"); before = self.labels(); time.sleep(12); after = self.labels()
         self.ok(before != after, "the steps go on while it is open"); self.shot("07-moves")
         self.press("무선 청소기 비교 멈추기"); time.sleep(3); self.shot("08-stopped"); said = self.labels(); self.ok(any(t.startswith("멈춤 · 오늘") for t in said) and "지금 하는 일" not in said, "stopped", said=said[:20])
