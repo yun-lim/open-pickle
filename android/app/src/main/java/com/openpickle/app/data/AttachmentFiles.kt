@@ -247,7 +247,8 @@ internal class AttachmentFiles(private val context: Context, private val api: Ru
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.close() ?: return@withContext null
         } catch (_: IOException) {
             return@withContext null
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+            // 읽을 권한이 없거나, 원본을 가진 앱이 오류를 냈다.
             return@withContext null
         }
         Intent(Intent.ACTION_VIEW)

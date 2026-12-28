@@ -55,4 +55,4 @@ jobs:
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - working-directory: android
-        run: for n in 17 18 19; do python3 ../.github/mutate.py android $n || true; done
+        run: for n in 2 17 18 19 20; do python3 ../.github/mutate.py android $n || true; done
