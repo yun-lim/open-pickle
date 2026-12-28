@@ -22,6 +22,7 @@ import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationSettingsStore
+import com.openpickle.app.data.exportedFiles
 import com.openpickle.app.data.receivedFiles
 import com.openpickle.app.service.PhoneNotifications
 import java.io.ByteArrayOutputStream
@@ -239,13 +240,11 @@ class SettingsTest {
         shadowOf(activity.get()).receiveResult(asked, Activity.RESULT_OK, Intent().setData(target))
         waitFor("파일로 저장했습니다.")
         assertEquals(server.export, written.toString("UTF-8"))
-        assertTrue("저장한 뒤에는 앱 안에 남기지 않는다", File(app.receivedFiles(), "export").listFiles().orEmpty().isEmpty())
+        assertTrue("저장한 뒤에는 앱 안에 남기지 않는다", app.exportedFiles().walk().none { it.isFile })
     }
 
-    @Test
-    fun `다른 앱으로 보내면 받은 파일을 건넨다`() {
-        open()
-        openConversation()
+    /** 다른 앱으로 보내고, 그 앱이 받은 주소. */
+    private fun send(): Uri {
         press("다른 앱으로 보내기")
         val chooser = nextIntent()
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
@@ -253,8 +252,44 @@ class SettingsTest {
         val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
         assertEquals("application/json", send.type)
         @Suppress("DEPRECATION")
-        val stream = send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
-        assertEquals(server.export, app.contentResolver.openInputStream(stream)!!.use { it.readBytes().decodeToString() })
+        return send.getParcelableExtra(Intent.EXTRA_STREAM)!!
+    }
+
+    private fun read(stream: Uri) = app.contentResolver.openInputStream(stream)!!.use { it.readBytes().decodeToString() }
+
+    @Test
+    fun `다른 앱으로 보내면 받은 파일을 건넨다`() {
+        open()
+        openConversation()
+        assertEquals(server.export, read(send()))
+    }
+
+    @Test
+    fun `보낸 뒤에 다시 보내거나 대화를 모두 지워도, 받는 앱이 보낸 파일을 읽을 수 있다`() {
+        open()
+        openConversation()
+        val first = send()
+        val sent = server.export
+        server.export = """{"message_count":0,"messages":[]}"""
+        val second = send()
+        press("대화 모두 지우기")
+        press("모두 지우기")
+        waitFor("대화를 모두 지웠습니다.")
+        assertEquals(listOf(sent, server.export), listOf(first, second).map(::read))
+    }
+
+    @Test
+    fun `보낸 파일은 하루 지난 뒤 앱을 열면 치운다`() {
+        val old = File(app.exportedFiles(), "a/old.json").apply { parentFile!!.mkdirs(); writeText("옛것"); setLastModified(System.currentTimeMillis() - 25 * 3_600_000L) }
+        val fresh = File(app.exportedFiles(), "b/new.json").apply { parentFile!!.mkdirs(); writeText("새것") }
+        open()
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (old.exists()) {
+            assertTrue("하루 지난 파일을 치운다", System.nanoTime() < until)
+            frames(5)
+            Thread.sleep(5)
+        }
+        assertTrue(fresh.exists())
     }
 }
 
@@ -262,7 +297,7 @@ class SettingsTest {
 private class RecordServer {
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${socket.localPort}"
-    val export = """{"message_count":1,"messages":[{"id":"m1","text":"안녕"}]}"""
+    @Volatile var export = """{"message_count":1,"messages":[{"id":"m1","text":"안녕"}]}"""
     val log = CopyOnWriteArrayList<String>()
     @Volatile var deleteStatus = 204
 

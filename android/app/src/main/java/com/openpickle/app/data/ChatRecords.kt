@@ -7,6 +7,7 @@ import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,10 +24,9 @@ internal enum class ChatDelete {
 /** 하나뿐인 채팅의 기록을 파일로 내보내고 지운다. */
 internal class ChatRecords(private val context: Context, private val api: RuntimeApiClient) {
 
-    /** 대화를 모두 담은 파일을 이 앱 안에 받는다. 전에 받은 것은 지운다. */
+    /** 대화를 모두 담은 파일을 이 앱 안에 받는다. 전에 보낸 파일과 이름이 같아도 덮어쓰지 않는다. */
     suspend fun export(): File = withContext(Dispatchers.IO) {
-        val folder = File(context.receivedFiles(), "export")
-        folder.deleteRecursively()
+        val folder = File(context.exportedFiles(), UUID.randomUUID().toString())
         if (!folder.mkdirs()) throw IOException("파일을 둘 곳을 만들지 못했습니다")
         val time = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm").format(LocalDateTime.now())
         File(folder, "오픈피클-대화-$time.json").also { api.exportConversation(api.mainConversation().id, it) }

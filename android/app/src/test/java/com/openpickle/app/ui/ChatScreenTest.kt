@@ -405,6 +405,18 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `대화를 모두 지운 뒤 서버의 글을 다시 읽지 못해도 지운 글은 바로 없어진다`() {
+        server.fill(120) { "글 $it" to "g${it / 2}" }
+        open()
+        waitFor("지난 글") { "글 119" in shown() }
+        server.refuseHistory = true
+        server.clear()
+        waitFor("다시 읽지 못함") { shown().any { "실시간 연결됨 · " in it } || server.log.count { it.endsWith("/messages") } > 1 }
+        frames(60)
+        assertEquals(emptyList<String>(), shown().filter { it.startsWith("글 ") || "앞의 대화" in it })
+    }
+
+    @Test
     fun `연결이 끊긴 사이 대화를 지웠어도 다시 연결되면 지운 글이 남지 않는다`() {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         open()
@@ -607,6 +619,7 @@ private class ChatServer {
     @Volatile private var cards: CountDownLatch? = null
     @Volatile private var silent = false
     @Volatile private var gone = false
+    @Volatile var refuseHistory = false
     private val refusals = AtomicInteger()
     @Volatile var olderAsked = false
         private set
@@ -762,7 +775,7 @@ private class ChatServer {
             }
             else -> """{"items":[]}"""
         }.toByteArray()
-        val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
+        val refused = refuseHistory && path.endsWith("/messages") || path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
         call.getOutputStream().run {
             write("HTTP/1.1 ${if (refused) "500 Error" else if (missing) "404 Not Found" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()

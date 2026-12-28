@@ -830,6 +830,9 @@ internal fun ChatScreen(
                         ?.takeIf { isCurrentConversation(conversationId, it.conversationId) }
                         ?.let {
                             replyingTo = null
+                            // 다시 읽지 못해도 지운 글이 남아 있지 않게 먼저 치운다.
+                            bubbles = dropDeleted(bubbles, serverTime(event.ts))
+                            olderCursor = null
                             scope.launch {
                                 files.forget()
                                 syncHistory()

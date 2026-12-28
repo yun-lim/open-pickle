@@ -143,7 +143,7 @@ internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBa
             enabled = work == null,
         )
         HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
-        Note("모두 지우면 글과 주고받은 사진, 파일이 서버와 이 폰에서 없어집니다. 대화에서 배운 기억은 남고, 기억에서 따로 지울 수 있습니다.")
+        Note("모두 지우면 글과 주고받은 사진, 파일이 서버와 이 폰에서 없어집니다. 대화에서 배운 기억은 남고, 기억에서 따로 지울 수 있습니다. 다른 앱으로 보낸 파일은 이 폰에 하루쯤 남습니다.")
         PlainTextButton("대화 모두 지우기", { confirming = true }, Modifier.offset(x = (-10).dp), enabled = work == null && !confirming)
         notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(top = 4.dp)) }
     }
