@@ -304,21 +304,44 @@ class ChatScreenTest {
         assertTrue("$name 의 버튼이 보인다: ${shown()}", summary != null && tops("승인").any { it > summary })
     }
 
-    @Test
-    fun `앱이 뒤에 있는 동안 온 승인 가운데 첫째가 먼저 끝나도 열면 남은 카드가 보인다`() {
+    /** 앱이 뒤에 있는 동안 승인이 셋 오고, 열기 전에 첫째가 다른 곳에서 끝났다. [notice] 는 눌러서 연 알림의 승인이다. */
+    private fun openAfterFirstEnded(notice: String?) {
         server.fill(8) { "글 $it" to "g${it / 2}" }
         open()
         frames(20)
         away {
             listOf("메일", "일정", "송금").forEach { whileAway { server.ask(it) } }
             whileAway { server.reject("메일") }
+            tapped = notice?.let { "apr-$it" }
         }
+    }
+
+    @Test
+    fun `앱이 뒤에 있는 동안 온 승인 가운데 첫째가 먼저 끝나도 열면 남은 카드가 보인다`() {
+        openAfterFirstEnded(notice = null)
         assertCard("일정")
+    }
+
+    @Test
+    fun `첫째 승인이 먼저 끝난 뒤 둘째의 알림을 눌러 열면 둘째 카드가 보인다`() {
+        openAfterFirstEnded(notice = "일정")
+        assertCard("일정")
+    }
+
+    @Test
+    fun `첫째 승인이 먼저 끝난 뒤 셋째의 알림을 눌러 열면 셋째 카드가 보인다`() {
+        openAfterFirstEnded(notice = "송금")
+        assertCard("송금")
     }
 
     @Test
     fun `카드를 보다가 떠난 사이 그 승인이 끝나고 다른 승인이 와도 열면 새 카드가 보인다`() {
         open()
+        // 안내 줄이 미리 있어야 뒤에 있는 동안 화면의 높이가 바뀌지 않아, 앱을 열 때 목록이 아직 옛 카드를 보인 채다.
+        server.ask("예매")
+        waitFor("앞선 카드") { "예매 하기" in shown() }
+        server.reject("예매")
+        waitFor("안내 줄") { "거절 기록됨" in shown() }
         server.ask("메일")
         waitFor("첫 카드") { "메일 하기" in shown() }
         frames(20)

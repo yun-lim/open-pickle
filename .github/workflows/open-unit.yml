@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: {code: [before, nofilter, nohold, after]}
+      matrix: {code: [before, nofilter, after]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -21,7 +21,9 @@ jobs:
           M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *ChatScreenTest --tests *NoticeOverSheetTest"
           [ -f $S/ChatScreen.kt ] && cp $S/ChatScreen.kt $M/ui/; [ -f $S/MainActivity.kt ] && cp $S/MainActivity.kt $M/
           [ ${{ matrix.code }} = after ] && ONLY="--continue :app:assembleDebug"
-          set -f; (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} exit $?"
+          printf 'allprojects { tasks.withType(Test).configureEach { testLogging { events "started", "failed" } } }' > /tmp/log.gradle
+          set -f; (cd android && timeout 420 bash ./gradlew --no-daemon -I /tmp/log.gradle :app:testDebugUnitTest $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} exit $?"
+          grep -E "STARTED" /tmp/out.log | tail -3; awk '/STARTED/{print $1}' /tmp/out.log | uniq -c | head -80
           grep -E "^e:|^w:.*(NoticeOver|MainActivity|ChatScreen|Sheet)|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-900
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as E
