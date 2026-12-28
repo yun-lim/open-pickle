@@ -1,0 +1,30 @@
+name: Review 245 (scratch)
+on:
+  push:
+    branches: [capy/review245-scratch]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [base, pr, alt]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - shell: bash {0}
+        run: |
+          if [ ${{ matrix.how }} = base ]; then git fetch -q --depth 1 origin c1d04e3c3b3988794197352411adbfd37082137d && rm -rf android/app/src/main && git checkout FETCH_HEAD -- android/app/src/main; fi
+          python3 r245/patch.py ${{ matrix.how }} || exit 1
+          cd android
+          if [ ${{ matrix.how }} = base ]; then rm app/src/test/java/com/openpickle/app/data/NotificationInboxTest.kt; fi
+          for n in 1 2 3; do
+            bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "*NoticeOverSheetTest" --tests "*NotificationServiceTest" > run.log 2>&1; echo "#### ${{ matrix.how }} run $n exit $?"
+            grep -E "^e: " run.log | head -5; grep -E "FAILED$" run.log | head
+            grep -hE "^(<system-out><!\[CDATA\[)?#### " app/build/test-results/testDebugUnitTest/*.xml | sed 's/.*#### /#### /'
+          done
