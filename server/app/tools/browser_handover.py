@@ -351,6 +351,8 @@ class BrowserHandovers:
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
         window, host = handover.session.window, _host(handover.session.page.url)
         # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 보고 지킨다. 돌아올 창으로는 글을 쓴 곳만 본다.
         await window.sign_in(host)
@@ -402,7 +404,12 @@ class BrowserHandovers:
             if handover.writing:
                 await self._remember_written(handover.session, page)
 
-        await self._unless_dialog(handover, act())
+        try:
+            await self._unless_dialog(handover, act())
+        except PlaywrightError:
+            # 누른 버튼이 그 창을 닫으면, 이미 눌렸어도 다 눌렀다는 답을 받지 못한다.
+            if not page.is_closed():
+                raise
 
     @staticmethod
     async def _frames_at(page: Any, x: float, y: float) -> list[str]:
