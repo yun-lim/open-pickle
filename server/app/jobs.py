@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import START_JOB
+from .agent import CREATE_IMAGE, START_JOB
 from .router import ToolSpec
 from .store import ApprovalAlreadyDecided, ApprovalExpired, Store
 from .tools.addresses import KnownAddresses, find_addresses
@@ -81,6 +81,10 @@ class Job:
     doing: str = ""
     # 사용자에게 물을 것이 있어 멈췄으면 그 질문
     question: str = ""
+    # 모델 없이 결과를 기다리기만 하는 일이면 할 것. 그런 일에는 지시가 없다.
+    work: Callable[[Job], Awaitable[None]] | None = None
+    # 취소하면 함께 알릴 것
+    if_canceled: str = ""
 
     @property
     def prompt(self) -> str:
@@ -91,7 +95,7 @@ class Job:
 
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
-        tools = registry.without(*JOB_TOOLS, *SCHEDULING_TOOLS)
+        tools = registry.without(*JOB_TOOLS, CREATE_IMAGE, *SCHEDULING_TOOLS)
 
         async def ask(arguments: dict[str, Any]) -> str:
             self.question = _text(arguments, "question")
@@ -175,10 +179,43 @@ class BackgroundJobs:
 
     async def _run(self, job: Job) -> None:
         try:
-            async with self._slots:
-                await self._execute(job)
+            if job.work is not None:
+                await job.work(job)
+            else:
+                async with self._slots:
+                    await self._execute(job)
         finally:
             self._jobs.pop(job.id, None)
+
+    def check_room(self) -> None:
+        if len(self._jobs) >= MAX_UNFINISHED:
+            raise ToolError(f"끝나지 않은 일이 {MAX_UNFINISHED}개입니다. 끝나거나 취소한 뒤에 맡기세요")
+
+    async def _add(
+        self, title: str, origin: JobOrigin, instructions: str = "", **options: Any
+    ) -> Job:
+        task = await self._store.create_task(
+            kind="background", conversation_id=origin.conversation_id, title=title
+        )
+        job = Job(task.id, title, instructions, deepcopy(origin), **options)
+        self._jobs[job.id] = job
+        await self._publish("task.updated", {"task": task.model_dump(mode="json")})
+        job.run = self._spawn(self._run(job))
+        return job
+
+    async def begin(
+        self,
+        title: str,
+        work: Callable[[Job], Awaitable[None]],
+        *,
+        doing: str,
+        if_canceled: str = "",
+    ) -> Job:
+        """지금 대화에서 부탁받은, 모델이 필요 없는 일을 시작한다. 차례를 기다리지 않고 보기와 취소는 같다."""
+        origin = job_origin.get()
+        if origin is None:
+            raise ToolError("여기서는 일을 따로 맡길 수 없습니다")
+        return await self._add(title, origin, work=work, doing=doing, if_canceled=if_canceled)
 
     async def start(self, arguments: dict[str, Any]) -> str:
         origin = job_origin.get()
@@ -186,16 +223,9 @@ class BackgroundJobs:
             raise ToolError("여기서는 일을 따로 맡길 수 없습니다. 직접 하세요")
         title = " ".join(_text(arguments, "title").split())[:TITLE_MAX_CHARS]
         instructions = _text(arguments, "instructions")
-        if len(self._jobs) >= MAX_UNFINISHED:
-            raise ToolError(f"끝나지 않은 일이 {MAX_UNFINISHED}개입니다. 끝나거나 취소한 뒤에 맡기세요")
-        task = await self._store.create_task(
-            kind="background", conversation_id=origin.conversation_id, title=title
-        )
-        job = Job(task.id, title, instructions, deepcopy(origin))
-        self._jobs[job.id] = job
-        waits = len(self._jobs) > self._max_running
-        await self._publish("task.updated", {"task": task.model_dump(mode="json")})
-        job.run = self._spawn(self._run(job))
+        self.check_room()
+        job = await self._add(title, origin, instructions)
+        waits = sum(other.work is None for other in self._jobs.values()) > self._max_running
         return (
             f"{'앞선 일이 끝나면 시작합니다' if waits else '시작했습니다'} (job_id: {job.id}). "
             "끝나면 결과가 이 대화에 올라오고 알림이 갑니다. 여기서는 더 찾지 말고, 무엇을 맡았는지만 짧게 답하세요."
@@ -233,7 +263,7 @@ class BackgroundJobs:
             )
         await self._publish("task.updated", {"task": task.model_dump(mode="json")})
         done = await executed_before(self._store, job.id)
-        return "\n".join(filter(None, [f"취소했습니다: {job.title}", done]))
+        return "\n".join(filter(None, [f"취소했습니다: {job.title}", job.if_canceled, done]))
 
     async def _withdraw(self, approval_id: str) -> None:
         """기다리던 승인 카드를 닫는다. 나중에 눌러도 실행되지 않는다."""

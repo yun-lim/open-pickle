@@ -1271,6 +1271,14 @@ components:
         created_at:
           type: string
           format: date-time
+        width:
+          type: [integer, 'null']
+          description: |
+            사진의 가로 픽셀 수. 사진에 적힌 회전을 적용한, 눈에 보이는 크기입니다. 사진이 아니거나 이 값을
+            적기 전에 받은 파일이면 null 입니다
+        height:
+          type: [integer, 'null']
+          description: 사진의 세로 픽셀 수. 규칙은 width 와 같습니다
 
     ChatMessageRequest:
       type: object

@@ -45,16 +45,20 @@ def _jpeg(image: Any) -> str:
 
 
 def read_image(data: bytes) -> dict[str, Any]:
-    from PIL import Image, ImageOps
+    from PIL import ExifTags, Image, ImageOps
 
     Image.MAX_IMAGE_PIXELS = None
     image = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP"))
     if image.width * image.height > MAX_IMAGE_PIXELS:
         raise Unreadable("사진이 너무 큽니다. 크기를 줄여 다시 올려 주세요")
+    # 앱이 보일 크기. 옆으로 누운 사진은 바로 세우면 가로와 세로가 바뀐다. 회전 값이 숫자가 아닌 사진도 있다.
+    width, height = image.size
+    if image.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+        width, height = height, width
     image.draft("RGB", (IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
     image = ImageOps.exif_transpose(image)
     image.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
-    return {"pages": [], "images": [_jpeg(image)]}
+    return {"pages": [], "images": [_jpeg(image)], "width": width, "height": height}
 
 
 def read_pdf(data: bytes) -> dict[str, Any]:

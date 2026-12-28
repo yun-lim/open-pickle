@@ -36,7 +36,10 @@ CREATE TABLE IF NOT EXISTS files (
     pages       TEXT[] NOT NULL,
     images      BYTEA[] NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL,
-    position    INTEGER NOT NULL DEFAULT 0
+    position    INTEGER NOT NULL DEFAULT 0,
+    -- 사진을 바로 세웠을 때의 픽셀 크기
+    width       INTEGER,
+    height      INTEGER
 );
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 

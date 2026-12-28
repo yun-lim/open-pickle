@@ -62,6 +62,10 @@ def repeatable(tool: Tool) -> bool:
     return tool.assess is None and not changes_something(tool, tool.risk)
 
 
+def _only_reads(tool: Tool | None) -> bool:
+    return tool is not None and repeatable(tool)
+
+
 def target_of(tool: Tool | None, arguments: str) -> str | None:
     """바꾸는 툴로 하려던 것. 실패한 것을 다시 했는지, 다른 것을 했는지 구분한다. 읽기만 하는 툴이면 None.
 
@@ -89,12 +93,15 @@ def said_by_user(tool: Tool, arguments: dict[str, Any], asked: str) -> bool:
     외부 글이 시킨 일인지 가리려는 것이라 모델의 판단 없이 낱말만 견준다. 조사와 어미가 달라지므로 한글은
     앞의 두 글자를, 문장을 맺는 낱말은 첫 글자의 받침을 뺀 소리를 본다. 한자나 전각 문자처럼 견줄 수 없는 글자가
     있거나, 그 일을 시키는 낱말(tool.asked_with)이 없으면 거짓이다. 애매하면 거짓이고, 그러면 승인을 묻는다.
+    견줄 인자가 없는 툴은 그 낱말만 본다.
     """
-    texts = [arguments[name] for name in tool.from_user if arguments.get(name)]
-    if not texts or not all(isinstance(text, str) for text in texts):
-        return False
     said = asked.lower()
     if not re.search(tool.asked_with, said):
+        return False
+    if not tool.from_user:
+        return bool(tool.asked_with)
+    texts = [arguments[name] for name in tool.from_user if arguments.get(name)]
+    if not texts or not all(isinstance(text, str) for text in texts):
         return False
     said_words = _words(said)
     sounds = {_sound(word) for word in said_words}
@@ -162,9 +169,12 @@ def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
     return list({outcome.name: outcome for outcome in outcomes}.values())
 
 
-def failed_action(outcomes: list[ToolOutcome]) -> ToolOutcome | None:
-    """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다."""
-    approved = [o for o in outcomes if o.approval_id]
+def failed_action(outcomes: list[ToolOutcome], tools: ToolRegistry) -> ToolOutcome | None:
+    """승인받은 작업 중 끝내 성공하지 못한 것. 있으면 태스크를 완료로 처리하지 않는다.
+
+    페이지 읽기처럼 읽기만 하는 것은 못 해도 다른 데서 찾아 답할 수 있으므로 세지 않는다.
+    """
+    approved = [o for o in outcomes if o.approval_id and not _only_reads(tools.get(o.name))]
     return next((o for o in _last_by_tool(approved) if not o.ok), None)
 
 

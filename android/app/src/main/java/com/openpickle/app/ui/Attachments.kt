@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -45,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.R
@@ -57,6 +60,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+/** 대화에 놓을 사진을 읽는 크기(긴 쪽). */
+private const val SMALL_LONG_SIDE = 512
+private const val LARGE_LONG_SIDE = 1_024
 
 /** 아직 보내지 않은 파일. [uploaded] 가 있어야 보낼 수 있고, [problem] 은 올리지 못한 이유다. */
 internal data class DraftFile(
@@ -74,6 +81,11 @@ internal val DraftFilesSaver = Saver<List<DraftFile>, String>(
         Json.decodeFromString<List<FileDto>>(saved)
             .mapIndexed { index, file -> DraftFile(-1L - index, name = file.name, uploaded = file) }
     },
+)
+
+internal val FileSaver = Saver<FileDto?, String>(
+    save = { file -> file?.let { Json.encodeToString(it) } },
+    restore = { Json.decodeFromString<FileDto>(it) },
 )
 
 /** "PDF · 1.2MB" */
@@ -147,7 +159,7 @@ internal fun DraftStrip(
 private fun DraftTile(draft: DraftFile, files: AttachmentFiles?, onRemove: () -> Unit) {
     val extras = LocalOpenPickleColors.current
     val uploaded = draft.uploaded
-    val thumbnail = if (uploaded?.kind == "image") rememberThumbnail(uploaded, files) else null
+    val thumbnail = if (uploaded?.kind == "image") rememberPicture(uploaded, files, SMALL_LONG_SIDE).image else null
     val state = when {
         draft.problem != null -> "올리지 못함"
         uploaded == null -> "올리는 중"
@@ -208,20 +220,40 @@ private fun DraftTile(draft: DraftFile, files: AttachmentFiles?, onRemove: () ->
     }
 }
 
-/** 메시지에 붙은 파일들. 누르면 이 기기의 다른 앱으로 연다. */
+/** 그림이 오기 전에 잡아 둘 자리의 가로 ÷ 세로. 아주 길쭉한 그림도 누를 수 있는 크기로 둔다. */
+internal fun pictureRatio(file: FileDto): Float {
+    val width = file.width ?: 0
+    val height = file.height ?: 0
+    if (width <= 0 || height <= 0) return 4f / 3
+    return (width.toFloat() / height).coerceIn(0.25f, 6f)
+}
+
+/**
+ * 메시지에 붙은 파일들. 사진은 누르면 크게 보고, 나머지는 이 기기의 다른 앱으로 연다.
+ * [large] 이면 한 장뿐인 사진을 자르지 않고 너비에 맞춘다.
+ */
 @Composable
 internal fun MessageFiles(
     attachments: List<FileDto>,
     files: AttachmentFiles?,
     alignment: Alignment.Horizontal,
     onProblem: (String) -> Unit,
+    onView: (FileDto) -> Unit,
     modifier: Modifier = Modifier,
+    large: Boolean = false,
 ) {
     val (photos, others) = attachments.partition { it.kind == "image" }
     Column(modifier, horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        photos.chunked(2).forEach { pair ->
+        val single = photos.singleOrNull()?.takeIf { large }
+        if (single != null) {
+            val tallest = (LocalConfiguration.current.screenHeightDp / 2).dp
+            Photo(
+                single, files, LARGE_LONG_SIDE, ContentScale.Fit, onView,
+                Modifier.heightIn(max = tallest).aspectRatio(pictureRatio(single)),
+            )
+        } else photos.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                pair.forEach { PhotoTile(it, files, onProblem) }
+                pair.forEach { Photo(it, files, SMALL_LONG_SIDE, ContentScale.Crop, onView, Modifier.size(132.dp)) }
             }
         }
         others.forEach { FileCard(it, files, onProblem) }
@@ -229,29 +261,46 @@ internal fun MessageFiles(
 }
 
 @Composable
-private fun PhotoTile(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
+private fun Photo(
+    file: FileDto,
+    files: AttachmentFiles?,
+    longSide: Int,
+    scale: ContentScale,
+    onView: (FileDto) -> Unit,
+    modifier: Modifier,
+) {
     val extras = LocalOpenPickleColors.current
-    val opener = rememberOpener(file, files, onProblem)
-    val thumbnail = rememberThumbnail(file, files)
+    val picture = rememberPicture(file, files, longSide)
+    val image = picture.image
     Box(
-        Modifier
-            .size(132.dp)
+        modifier
             .clip(MaterialTheme.shapes.medium)
             .background(extras.surfaceSubtle)
             .border(1.dp, extras.hairline, MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button, onClickLabel = "열기") { opener.start(send = false) },
+            .clickable(role = Role.Button, onClickLabel = if (picture.failed) "다시 받기" else "크게 보기") {
+                if (picture.failed) picture.retry() else onView(file)
+            },
         contentAlignment = Alignment.Center,
     ) {
-        if (thumbnail != null) {
-            Image(thumbnail, "사진 ${file.name}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Icon(
+        when {
+            image != null -> Image(image, "사진 ${file.name}", Modifier.fillMaxSize(), contentScale = scale)
+            picture.failed -> PictureFailed()
+            else -> Icon(
                 painterResource(R.drawable.ic_photo), "사진 ${file.name}", Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
+
+@Composable
+internal fun PictureFailed() = Text(
+    "사진을 받지 못했습니다. 눌러서 다시 받기",
+    Modifier.padding(10.dp),
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textAlign = TextAlign.Center,
+)
 
 @Composable
 private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit) {
@@ -288,20 +337,27 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onProblem: (String)
     }
 }
 
+internal class Picture(val image: ImageBitmap?, val failed: Boolean, val retry: () -> Unit)
+
 @Composable
-private fun rememberThumbnail(file: FileDto, files: AttachmentFiles?): ImageBitmap? {
-    var bitmap by remember(file.id) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file.id, files) { bitmap = files?.thumbnail(file) }
-    return bitmap
+internal fun rememberPicture(file: FileDto, files: AttachmentFiles?, longSide: Int): Picture {
+    var image by remember(file.id, files) { mutableStateOf(files?.ready(file, longSide)) }
+    var failed by remember(file.id, files) { mutableStateOf(false) }
+    LaunchedEffect(file.id, files, failed) {
+        if (files == null || image != null || failed) return@LaunchedEffect
+        image = files.picture(file, longSide)
+        failed = image == null
+    }
+    return Picture(image, failed) { failed = false }
 }
 
 /** 파일을 받아 다른 앱으로 넘긴다. 받는 동안 [busy] 이고 두 번 눌러도 한 번만 연다. */
-private class Opener(val busy: Boolean, val start: (send: Boolean) -> Unit) {
+internal class Opener(val busy: Boolean, val start: (send: Boolean) -> Unit) {
     fun start(send: Boolean) = start.invoke(send)
 }
 
 @Composable
-private fun rememberOpener(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit): Opener {
+internal fun rememberOpener(file: FileDto, files: AttachmentFiles?, onProblem: (String) -> Unit): Opener {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember(file.id) { mutableStateOf(false) }
