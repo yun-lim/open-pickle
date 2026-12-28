@@ -17,6 +17,7 @@ from app.schemas import Memory, RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.memory import (
     FALSE_ANSWER,
+    GONE_PROMPT,
     HEALTH,
     LATER_NOTE,
     LATER_WINS,
@@ -28,6 +29,7 @@ from app.tools.memory import (
     SAID_NOTE,
     _memory_line,
     asking_message_id,
+    compare,
     memory_block,
 )
 from app.tools.registry import Tool, ToolError
@@ -197,11 +199,11 @@ def test_other_words_do_not_overwrite_a_memory(deepseek, said, old, new, reply):
 
 def test_the_same_fact_about_someone_else_does_not_stand_in_for_the_users(deepseek):  # noqa: F811
     old, new = f"사용자는 파주에 살고 {FACT[5:]}", "사용자는 일산에 살고 딸은 땅콩 알레르기가 있다"
-    client, _ = deepseek([text_reply(f"바뀜\n틀림: 사용자는 파주에 산다\n맞음: {FACT}"), text_reply("틀림")])
+    client, sent = deepseek([])
     memory = remember(client, old)
     said = "우리 일산으로 이사했어. 딸도 땅콩 알레르기가 있대"
     call(client, "memory_save", said, {"content": new, "memory_id": memory["id"]})
-    assert contents(client) == [new, FACT]
+    assert contents(client) == [new, old] and sent == [], "건강 앞에 적힌 것은 떼지 않는다"
 
 
 @pytest.mark.parametrize("known", [False, True], ids=["", "already in another memory"])
@@ -241,52 +243,62 @@ def test_a_fact_forgotten_while_correcting_is_not_kept(deepseek):  # noqa: F811
     assert "대전" not in client.get(URL).text and "대구" not in client.get(URL).text
 
 
-@pytest.mark.parametrize(
-    ("said", "replies", "left"),
-    [
-        ("잊어 줄래?", ["그대로"], []),
-        ("그거 지워 줄 수 있어?", [LINES.replace("맞음", "틀림"), "잊음", "잊음"], []),
-        ("엄마 이제 거기 안 사셔", [LINES, "틀림"], [ALLERGY]),
-        ("", [], []),
-    ],
-    ids=["unclear", "all", "changed", "after a restart"],
-)
-def test_a_memory_shown_on_the_card_is_deleted(deepseek, said, replies, left):  # noqa: F811
-    """승인한 글은 지운다. 바뀐 일을 말했을 뿐이면 함께 적힌 아직 맞는 사실은 남긴다."""
-    client, sent = deepseek([text_reply(x) for x in replies])
+@pytest.mark.parametrize("said", ["그거 지워 줄 수 있어?", "엄마 이제 거기 안 사셔", ""])
+def test_a_memory_shown_on_the_card_is_deleted(deepseek, said):  # noqa: F811
+    """승인한 뒤에는 모델에게 묻지 않는다. 카드에 보인 것을 그대로 지운다."""
+    client, sent = deepseek([])
     memory = remember(client, TWO_FACTS)
-    call(client, "memory_forget", said, {"memory_id": memory["id"], "content": TWO_FACTS})
-    assert contents(client) == left and "대구" not in client.get(URL).text
-    assert len(sent) == len(replies)
+    call(client, "memory_forget", said, {"memory_id": memory["id"], "content": TWO_FACTS, "keep": ""})
+    assert contents(client) == [] and sent == []
 
 
 def test_only_the_fact_on_the_card_is_forgotten(deepseek):  # noqa: F811
-    client, _ = deepseek([text_reply(LINES), text_reply("잊음")])
-    memory = remember(client, TWO_FACTS)
-    told = call(client, "memory_forget", "사는 데는 잊어 줘", {"memory_id": memory["id"], "content": HOME})
+    client, sent = deepseek([*MOVED, text_reply("그대로")])
+    memory = moved_to(client, "대전")
+    now = "사용자의 엄마는 대전에 살고 연세가 일흔이다"
+    memory = client.patch(f"{URL}/{memory['id']}", json={"content": now}).json()
+    keep = "사용자의 엄마는 연세가 일흔이다"
+    told = {"memory_id": memory["id"], "content": "사용자의 엄마는 대전에 산다", "keep": keep}
+    assert keep in call(client, "memory_forget", "사는 데는 잊어 줘", told) and len(sent) == 2
     (left,) = client.get(URL).json()["items"]
-    assert left["content"] == ALLERGY and left["previous"] == []
+    assert left["content"] == keep and left["previous"] == [], "바뀌기 전에 살던 곳도 잊는다"
     assert (left["id"], left["updated_at"]) == (memory["id"], memory["updated_at"])
-    assert HOME in told and ALLERGY in told
 
 
-@pytest.mark.parametrize(
-    ("content", "replies"),
-    [
-        (HOME, [text_reply("그대로")]),
-        (HOME, [httpx.ConnectError("끊김")]),
-        (HOME, [text_reply(LINES.replace("맞음", "틀림")), text_reply("잊음"), text_reply("잊음")]),
-        ("사용자의 엄마는 부산에 산다", []),
-        ("", []),
-    ],
-    ids=["not split", "no answer", "more than the card", "not there", "empty"],
-)
-def test_a_fact_that_cannot_be_taken_out_is_not_forgotten(deepseek, content, replies):  # noqa: F811
-    client, _ = deepseek(replies)
+@pytest.mark.parametrize("content", [HOME, "사용자의 엄마는 부산에 산다", ""])
+def test_a_fact_that_cannot_be_taken_out_is_not_forgotten(deepseek, content):  # noqa: F811
+    client, sent = deepseek([])
     memory = remember(client, TWO_FACTS)
     with pytest.raises(ToolError):
         call(client, "memory_forget", "사는 데는 잊어 줘", {"memory_id": memory["id"], "content": content})
-    assert client.get(URL).json()["items"] == [memory]
+    assert client.get(URL).json()["items"] == [memory] and sent == []
+
+
+def test_the_model_says_what_is_left_before_the_card_is_shown(deepseek):  # noqa: F811
+    """여러 사실이 적힌 기억을 통째로 지우는 카드는, 모델이 정말 모두라고 정했을 때만 뜬다."""
+    target = {}
+
+    class ForgetReply:
+        status_code = 200
+
+        def __init__(self, **more):
+            self.more = more
+
+        @property
+        def content(self):
+            return tool_reply("memory_forget", json.dumps(target | self.more, ensure_ascii=False)).content
+
+    keep = {"content": HOME, "keep": ALLERGY}
+    client, sent = deepseek([ForgetReply(), ForgetReply(**keep), text_reply("잊었어요")])
+    target.update(memory_id=remember(client, TWO_FACTS)["id"], content=TWO_FACTS)
+    accepted = chat(client, "엄마 사는 데는 잊어 줘")
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    assert "keep" in str(sent[1]["messages"][-1]) and contents(client) == [TWO_FACTS]
+    card = client.get(f"/api/v1/approvals/{task['approval_id']}").json()["card"]
+    assert [(line["label"], line["text"]) for line in card["lines"]] == [("지울 사실", HOME), ("남는 기억", ALLERGY)]
+    decide(client, task["approval_id"], "approve")
+    finish(client, accepted)
+    assert contents(client) == [ALLERGY]
 
 
 @pytest.mark.parametrize("where", ["found by searching", "another memory"])
@@ -309,6 +321,53 @@ def test_what_the_user_writes_on_the_memory_screen_is_kept_as_written(deepseek):
     edited = client.patch(f"{URL}/{memory['id']}", json={"content": "사용자의 엄마는 대전에 산다"}).json()
     assert edited["previous"] == [] and sent == []
     assert contents(client) == ["사용자의 엄마는 대전에 산다"]
+
+
+ALSO_ME = "사용자는 새우 알레르기가 있고 엄마는 대전에 산다"
+PEANUT = "사용자의 딸은 땅콩과 우유 알레르기가 있다"
+
+
+@pytest.mark.parametrize(
+    ("old", "news", "facts", "kept"),
+    [
+        (TWO_FACTS, ["사용자의 엄마는 대전에 산다", ALSO_ME, HOME, ""], [HOME], [ALLERGY]),
+        (ALLERGY, [ALSO_ME, "사용자의 엄마는 새우 알레르기가 이제 없다", ""], [], []),
+        (f"{PEANUT[:-1]}고 태권도를 다닌다", ["사용자의 딸은 태권도를 그만뒀다"], ["사용자의 딸은 태권도를 다닌다"], [PEANUT]),
+        ("사용자는 파주에 살고 땅콩 알레르기가 있다", ["사용자는 일산에 산다"], ["사용자는 파주에 산다"], []),
+        (
+            "사용자의 엄마는 대구에 살고 사용자는 새우 알레르기가 있고 개발자이다",
+            ["사용자의 엄마는 대전에 산다", "사용자는 요리사이다"],
+            [HOME, "사용자는 개발자이다"],
+            ["사용자의 엄마는 대구에 살고 사용자는 새우 알레르기가 있다"],
+        ),
+        ("사용자는 새우를 먹고 두드러기가 난 적이 있다", ["사용자는 새우를 먹지 않는다"], ["사용자는 새우를 먹는다"], []),
+        ("사용자는 매일 아침 혈압약을 먹고 수영을 한다", ["사용자는 수영을 그만뒀다"], ["사용자는 수영을 한다"], ["사용자는 매일 아침 혈압약을 먹는다"]),
+        ("사용자는 임신 중이고 판교로 출근한다", ["사용자는 아들을 낳았다"], ["사용자는 판교로 출근한다"], ["사용자는 임신 중이다"]),
+    ],
+)
+def test_no_answer_makes_a_health_fact_disappear(old, news, facts, kept):
+    """모델이 틀렸다고 하거나, 빠뜨리거나, 다른 사람의 것으로 적거나, 아무 말이나 해도 건강에 관한 글은 그대로 남는다."""
+    health = [*kept, "사용자의 엄마는 새우 알레르기가 있다", "사용자는 새우 알레르기가 있다", "사용자의 딸은 우유 알레르기가 있다"]
+    pool = [old, *facts, *health, "사용자의 엄마는 알레르기가 없다", "모두 바뀌었다"]
+    dice = random.Random(7)
+
+    async def reply(prompt, asked):
+        if prompt is GONE_PROMPT:
+            return dice.choice(["틀림", "틀림", "잊음", "맞음", ""])
+        lines = [f"{dice.choice(['틀림', '맞음'])}: {x}" for x in dice.sample(pool, dice.randrange(5))]
+        return "\n".join([dice.choice(["바뀜", "바뀜", "바뀜", "그대로", ""]), *lines])
+
+    async def ask():
+        return [
+            (new, await compare(reply, old, new, dice.choice(["", "나도 새우 알레르기 생겼어", "그건 잊어 줘"])))
+            for new in news * 500
+        ]
+
+    split = 0
+    for new, now in asyncio.run(ask()):
+        assert (old in now.still and not now.changed) or set(kept) & set(now.still), (new, now)
+        split += now.changed
+    assert bool(split) is bool(kept), "뒤에 이어 적은 것은 뗄 수 있어야 한다"
 
 
 def test_saving_after_reading_a_page_needs_approval(deepseek):  # noqa: F811

@@ -627,7 +627,6 @@ def test_what_the_user_asked_to_forget_is_not_kept_as_an_old_fact(deepseek):  # 
             ),
             text_reply(f"바뀜\n틀림: 사용자의 엄마는 대구에 산다\n맞음: {ALLERGY}"),
             text_reply("틀림"),
-            text_reply("그대로"),
             text_reply(f"바뀜\n틀림: {MOVED}"),
             text_reply("잊음"),
         ]
@@ -658,19 +657,14 @@ def test_a_bad_comparison_is_asked_again_and_loses_nothing(deepseek, bad, again)
     assert len(sent) == (4 if again else 3)
 
 
-@pytest.mark.parametrize(("verdict", "kept"), [("맞음", True), ("글쎄요", True), ("틀림", False)])
-def test_a_health_fact_goes_only_when_the_user_clearly_said_so(
-    deepseek, verdict, kept  # noqa: F811
-):
+@pytest.mark.parametrize("verdict", ["맞음", "틀림", "잊음"])
+def test_a_health_fact_stays_whatever_the_model_says(deepseek, verdict):  # noqa: F811
     picked = {"quote": "엄마가 대전으로 이사하셨어", "fact": MOVED, "number": 1}
     lines = f"바뀜\n틀림: {ALLERGY}\n틀림: 사용자의 엄마는 대구에 산다"
-    client, sent = deepseek(
-        [facts(picked), text_reply(lines), text_reply(verdict), text_reply("틀림")]
-    )
-    new, *rest = moved(client)
-    assert [m["content"] for m in rest] == ([ALLERGY] if kept else [])
-    assert (ALLERGY in [x["content"] for x in new["previous"]]) is not kept
-    assert sent[2]["messages"][1]["content"].endswith(f"[사실] {ALLERGY}")
+    client, _ = deepseek([facts(picked), text_reply(lines), text_reply(verdict)])
+    new, kept = moved(client)
+    assert [new["content"], kept["content"]] == [MOVED, MOTHER if verdict == "맞음" else ALLERGY]
+    assert ALLERGY not in [x["content"] for x in new["previous"]]
 
 
 JOBS = ["사용자는 개발자이다", "사용자는 재택근무를 한다"]

@@ -43,6 +43,7 @@ HEALTH = re.compile(
     r"(?:위|폐|간|유방|대장|췌장|전립선|갑상선|자궁|혈액)암|(?<![가-힣])암(?:을|이| 진단| 수술| 치료)|항암|"
     r"투석|(?:간|신장|심장|골수|각막) ?이식(?!당)|수술|임신|임산부|모유|수유|"
     r"쇼크|발작|호흡 ?곤란|숨이|실신|기절|어지럼|마취|복용|처방|(?<![가-힣])약(?:을|은|이) |약을 먹|혈압약|"
+    r"디스크(?:가|를|로)|편두통|빈혈|통풍|(?:비|관절|위|장|간|피부|방광|중이|결막)염|폐렴|녹내장|백내장|"
     r"[가-힣]린을 (?:먹|맞)|인슐린|와파린|아스피린|페니실린|항생제|스테로이드|주사를 맞|"
     r"(?:시각|청각|지체|발달|신체|지적|언어) ?장애|장애인|휠체어|보청기|색맹|색약|난청|혈액형"
 )
@@ -72,9 +73,9 @@ PICK_SECONDS = 20.0
 ASK_TOKENS = 400
 SAID_MAX_CHARS = 1_000
 NOT_THE_SAME = "memory_id 와 content 가 저장된 기억과 같아야 지울 수 있습니다"
-NOT_SPLIT = (
-    "그 사실만 떼어 내지 못해 아무것도 지우지 않았습니다. 이 기억을 모두 지워도 되는지 사용자에게 묻고, 된다고 하면 content 에 "
-    "저장된 글을 똑같이 적으세요"
+SAY_THE_REST = (
+    "여러 사실이 적힌 기억입니다. 그 기억에 남길 나머지 사실을 저장된 낱말 그대로 빠짐없이 keep 에 적어 다시 요청하세요. "
+    "모두 잊어 달라고 했으면 content 에 저장된 글을 똑같이 적고 keep 은 빈 글로 적으세요"
 )
 # 요청의 시간 상한이 가까우면 답을 쓸 시간을 이만큼 남기고 그만 고른다.
 ANSWER_SECONDS = 20.0
@@ -122,6 +123,11 @@ COMPARE_AGAIN = (
 JOINED = re.compile(r"[가-힣](?:(?<![최창광중재참경장금])고|며|면서|지만|는데)[ ,]+(?!있|했|한|싶)")
 # "빵과 우유". "아내와 산다"도 걸리므로 한 번만 더 물어보고 그 답을 쓴다.
 LISTED = re.compile(r"[가-힣](?:와|과|랑|하고|,) ")
+# 뒤의 사실을 떼어도 앞의 글이 그대로인 자리. "좋아하지만 먹으면"은 이어서 읽어야 뜻이 통해 넣지 않는다.
+JOINT = re.compile(r"[가-힣](?:(?<![최창광중재참경장금])고|며),? +(?!있|했|한|싶)")
+OLD_TEXT_NOTE = (
+    "(옛 글도 아직 저장돼 있다. 잊어 달라고 하면 memory_forget 에 그 기억의 id 와 옛 글을 똑같이 적어 지운다)"
+)
 NEVER_DONE = "실행 기록을 보면 이때 등록, 예약, 전송, 저장한 것은 없음"
 FALSE_ANSWER = "(하지 않은 일을 했다고 한 답이라 내용을 뺐다)"
 # 비서의 말과 요약에는 읽은 웹페이지의 거짓말이 옮겨 적혔을 수 있다.
@@ -268,16 +274,65 @@ def _missing(words: Iterable[str], texts: Iterable[str]) -> bool:
     )
 
 
+def _ends(word: str) -> set[str]:
+    """이어 적은 낱말("있고")과, 거기서 글을 끝냈을 때의 꼴("있다", "산다", "먹는다")."""
+    stem = re.sub(r"으?며$|고$", "", word)
+    if stem == word or not "가" <= stem[-1:] <= "힣":
+        return {word}
+    sound = (ord(stem[-1]) - 0xAC00) % 28
+    # 받침이 없거나 ㄹ 이면 ㄴ 으로 바뀐다.
+    short = {stem[:-1] + chr(ord(stem[-1]) - sound + 4) + "다"} if sound in (0, 8) else set()
+    return {word, stem + "다", stem + "는다"} | short
+
+
+def _spelled(text: str) -> str:
+    """이어 적은 낱말마다 글을 끝냈을 때의 꼴도 넣은 글. "먹고"가 있으면 "먹는다"도 있는 낱말로 본다."""
+    return " ".join(form for word in text.split() for form in _ends(word.strip(".,")))
+
+
+def _same(text: str, written: str) -> bool:
+    """written 이 text 와 같은 글인지. text 는 "있고"처럼 이어 적던 데서 끊은 것일 수 있다."""
+    one, other = (re.sub(r"^사용자[는의] ", "사용자 ", x.strip(" .,")).split() for x in (text, written))
+    return one[:-1] == other[:-1] and bool(one and other) and other[-1] in _ends(one[-1])
+
+
+def _begins(text: str, fact: str) -> bool:
+    """text 가 fact 를 그대로 적고 시작하는지."""
+    return _same(" ".join(text.split()[: len(fact.split())]), fact)
+
+
+def _pieces(text: str) -> list[tuple[str, str]]:
+    """이어 적은 글에서 뗄 수 있는 사실마다 그 사실과 나머지. 둘을 더하면 늘 text 의 모든 낱말이다."""
+    cuts = [0, *(m.end() for m in JOINT.finditer(text)), len(text)]
+    subject = re.match(r"(?:\S+ )*?\S*[은는] ", text[: cuts[1]])
+    if len(cuts) == 2 or subject is None:
+        return []
+    whose = subject[0]
+    pieces = [(text[: cuts[1]], whose + text[cuts[1] :])]
+    for start, end in zip(cuts[1:], cuts[2:], strict=False):
+        # 다른 사람의 일이 끼어 있으면 그 뒤가 누구의 일인지 알 수 없다.
+        if re.search(r"[은는] ", text[len(whose) : end if end < len(text) else start]):
+            break
+        pieces.append((whose + text[start:end], text[:start] + text[end:]))
+    return pieces
+
+
 def _covers(new: str, fact: str) -> bool:
     """남길 사실이 new 에 이미 적혀 있어 따로 적지 않아도 되는지.
 
     "사용자는 일산에 살고 딸은 땅콩 알레르기가 있다"에는 사용자의 땅콩 알레르기의 낱말이 모두 있다. 그래서 건강에 관한 것은
-    마지막 낱말의 어미만 빼고 이어서 그대로 적혀 있어야 한다.
+    new 가 그 글을 그대로 적고 시작해야 한다.
     """
-    if not HEALTH.search(fact):
-        return not _missing(_words(fact), [new])
-    *rest, last = _words(fact)
-    return _open(" ".join([*rest, last[0]])) in _open(" ".join(_words(new)))
+    return _begins(new, fact) if HEALTH.search(fact) else not _missing(_words(fact), [new])
+
+
+def _with_health(old: str) -> tuple[str, str]:
+    """건강에 관한 말이 마지막으로 나오는 사실까지와 그 뒤에 이어 적은 것. 건강에 관한 말이 없으면 둘 다 비어 있다."""
+    found = [m.end() for m in HEALTH.finditer(old)]
+    if not found:
+        return "", ""
+    joint = JOINT.search(old, found[-1] - 1)
+    return (old[: joint.end()], old[joint.end() :]) if joint else (old, "")
 
 
 async def compare(
@@ -285,31 +340,47 @@ async def compare(
 ) -> Compared:
     """기억 old 를 new 로 바꿀 때 무엇이 남고 무엇이 틀리게 되는지. said 는 그렇게 볼 까닭이 된 말이다.
 
-    모델은 엄마가 이사했다는 말에 같은 줄의 알레르기까지 빠뜨린다. 그래서 old 의 사실을 하나씩 나눠 적게 하고, 빠뜨린
-    낱말이 있거나, 틀렸다는 줄에 두 가지가 적혔거나, 같은 사실을 맞다고도 했으면 다시 묻는다. 그래도 그러면 old 를 모두
-    남긴다. 출근지가 바뀌었다는 말에 함께 적힌 직업을 틀렸다고도 하므로, 틀렸다는 사실은 하나씩 다시 묻는다.
+    건강에 관한 사실은 모델이 무엇이라고 답해도 남긴다. 모델은 엄마가 이사했다는 말에 같은 줄의 알레르기를 빠뜨리고, 내게도
+    생겼다는 말에 엄마의 것을 틀렸다고 한다. 그래서 건강에 관한 말이 나오는 데까지는 old 의 글을 그대로 두고 그 뒤에 이어
+    적은 것만 뗀다. 건강에 관한 기억을 없애는 길은 사용자가 승인한 memory_forget 뿐이다.
+
+    나머지는 사실을 하나씩 나눠 적게 하고, 빠뜨린 낱말이 있거나, 틀렸다는 줄에 두 가지가 적혔거나, 같은 사실을 맞다고도 했으면
+    다시 묻는다. 그래도 그러면 old 를 모두 남긴다. 출근지가 바뀌었다는 말에 함께 적힌 직업을 틀렸다고도 하므로, 틀렸다는 사실은
+    하나씩 다시 묻는다.
     """
-    # 더 자세히 적은 글이면 묻지 않는다. 낱말이 같아도 누구의 일인지 다를 수 있어 첫 낱말이 같아야 하고, 건강은 늘 묻는다.
     words = _words(old)
+    health, rest = _with_health(old)
+    # 더 자세히 적은 글이면 묻지 않는다. 낱말이 같아도 누구의 일인지 다를 수 있어 첫 낱말이 같아야 한다.
     if (
-        not HEALTH.search(old)
-        and words[:1] == _words(new)[:1]
-        and all(word[:2] in new for word in words)
+        _begins(new, old)
+        if health
+        else words[:1] == _words(new)[:1] and all(word[:2] in new for word in words)
     ):
         return Compared([], [old])
+    if health and not rest:
+        return Compared([old])
     asked = f"[기억] {old}\n[새로 안 것] {said} {new}".rstrip()
     for hint in ("", COMPARE_AGAIN):
         answer = await reply(COMPARE_PROMPT, asked + hint)
         if CHANGED not in answer:
             return Compared([old])
         lines = re.findall(rf"^\W*({RIGHT}|{WRONG})\W*:\s*(\S.*?)\s*$", answer, re.MULTILINE)
+        kept: list[str] = []
+        if health:
+            # 끝의 "있고"를 "있다"로 바꾸는 것만 모델이 적은 줄에서 가져온다.
+            spelled = _spelled(health)
+            *start, last = health.strip(" ,").split()
+            ends = (_ends(last) - {last}) & {word for _, fact in lines for word in _words(fact)[-1:]}
+            kept = [" ".join([*start, end]) + "." * old.endswith(".") for end in ends][:1]
+            lines = [(verdict, fact) for verdict, fact in lines if _missing(_words(fact), [spelled])]
         still = [fact for verdict, fact in lines if verdict == RIGHT]
         gone = [fact for verdict, fact in lines if verdict == WRONG]
-        left_out = _missing(words, [*still, *gone, new])
-        made_up = _missing(_long_words(" ".join(still)), [old])
-        both = any(not _missing(_words(fact), [kept]) for fact in gone for kept in still)
+        left_out = _missing(_words(rest) or words, [*still, *gone, new])
+        made_up = _missing(_long_words(" ".join(still)), [_spelled(old)])
+        both = any(not _missing(_words(fact), [x]) for fact in gone for x in still)
         lumped = any(JOINED.search(x) or (not hint and LISTED.search(x)) for x in gone)
-        if gone and not (left_out or made_up or both or lumped):
+        mixed = bool(health) and (not kept or any(HEALTH.search(x) for x in still + gone))
+        if gone and not (left_out or made_up or both or lumped or mixed):
             break
     else:
         return Compared([old])
@@ -319,11 +390,37 @@ async def compare(
         sure.get(verdict.strip(" .'\""), still).append(fact)
     if not any(sure.values()):
         return Compared([old])
+    still = [*kept, *still]
     left = [fact for fact in still if not _covers(new, fact)]
     if not _missing(_words(new), still):
         # 새 글에 남은 사실밖에 없으면 바뀐 것이 아니라 뺀 것이다.
         return Compared(left, [], sure[WRONG] + sure[FORGOTTEN])
     return Compared(left, sure[WRONG], sure[FORGOTTEN])
+
+
+@dataclass(frozen=True)
+class Forgetting:
+    """memory_forget 이 지울 것. 승인 카드와 실행이 함께 써서, 카드에 없는 것은 지워지지 않는다."""
+
+    memory: s.Memory
+    content: str
+    # 일부만 지울 때 그 기억에 남길 글
+    keep: str
+    # 함께 지울, 바뀌기 전의 글
+    old: list[tuple[s.Memory, list[s.OldFact]]]
+
+    @property
+    def only_old(self) -> bool:
+        """지금 기억은 두고 바뀌기 전의 글만 지운다."""
+        return self.content != self.memory.content and not self.keep
+
+    @property
+    def cut_out(self) -> bool:
+        """content 와 keep 이 저장된 글을 둘로 나눈 것과 똑같은지."""
+        return any(
+            _same(piece, self.content) and _same(rest, self.keep)
+            for piece, rest in _pieces(self.memory.content)
+        )
 
 
 def _snippet(text: str, terms: list[str], limit: int = SEARCH_SNIPPET_CHARS) -> str:
@@ -459,24 +556,9 @@ def build_memory_tools(
                     raise ToolError(CHANGED_MEANWHILE)
                 left = "".join(f"\n그대로 남긴 사실: {fact}" for fact in now.still)
                 return f"고쳤습니다: {memory.id}: {memory.content}{left}"
-            left = f"\n그대로 남긴 기억: {old.id}: {old.content}\n이 가운데 잊어 달라고 한 것이 있으면 memory_forget 으로 지운다"
+            left = f"\n그대로 남긴 기억: {old.id}: {old.content}\n이 가운데 사용자가 이제 아니라고 했거나 잊어 달라고 한 것이 있으면 memory_forget 으로 지운다"
         memory = same or await store.add_memory(content, actor="system")
         return f"기억했습니다: {memory.id}: {memory.content}{left}"
-
-    async def forget_old(content: str) -> None:
-        """바뀌기 전의 글로 남아 있던 것도 content 에 적힌 사실이면 지운다."""
-        for memory in await store.list_memories():
-            left = [x for x in memory.previous if _missing(_words(x.content), [content])]
-            if left != memory.previous and not await store.update_memory(
-                memory.id,
-                memory.content,
-                actor="system",
-                said_at=memory.updated_at,
-                unchanged_since=memory.updated_at,
-                gone=[(x.content, x.changed_at) for x in left],
-                forget_previous=True,
-            ):
-                raise ToolError(CHANGED_MEANWHILE)
 
     async def plain_save(arguments: dict[str, Any]) -> Plain:
         content = Line("기억할 말", _content(arguments), ("content",), long=True)
@@ -489,58 +571,94 @@ def build_memory_tools(
             content,
             Line("기억 ID", str(memory_id), ("memory_id",), aside=True),
         )
-        return Plain(("지금 기억을 이 말로 바꿈",), lines)
+        return Plain(("이 말을 기억하고 지금 기억에서 바뀐 것은 뺌",), lines)
 
-    def plain_forget(arguments: dict[str, Any]) -> Plain:
-        lines = (
-            Line("지울 기억", str(arguments.get("content")), ("content",), long=True),
-            Line("기억 ID", str(arguments.get("memory_id")), ("memory_id",), aside=True),
-        )
-        return Plain(("기억이 지워짐", "되돌릴 수 없음"), lines)
+    async def to_forget(arguments: dict[str, Any]) -> Forgetting | None:
+        """무엇을 지울지. 저장된 것과 맞지 않으면 None 이다."""
+        content, keep = arguments.get("content"), arguments.get("keep")
+        content = content.strip() if isinstance(content, str) else ""
+        keep = _content({"content": keep}) if keep else ""
+        memories = await store.list_memories()
+        memory = next((m for m in memories if m.id == str(arguments.get("memory_id"))), None)
+        if memory is None or not content:
+            return None
+        if content != memory.content and (keep or content not in [x.content for x in memory.previous]):
+            if _missing(_words(content), [memory.content]):
+                return None
+            if not keep:
+                raise ToolError(SAY_THE_REST)
+        plan = Forgetting(memory, content, keep, [])
+        facts = [content, *(piece for piece, _ in _pieces(content))]
+        for m in memories:
+            whole = m.id == memory.id and not plan.only_old
+            old = [x for x in m.previous if whole or any(_same(fact, x.content) for fact in facts)]
+            if old:
+                plan.old.append((m, old))
+        return plan
+
+    async def check_forget(arguments: dict[str, Any]) -> None:
+        """여러 사실이 적힌 기억을 모두 지우려고 하면, 정말 모두인지 카드를 띄우기 전에 모델에게 다시 정하게 한다."""
+        plan = await to_forget(arguments)
+        if plan and not plan.only_old and arguments.get("keep") is None:
+            if JOINED.search(plan.content) or LISTED.search(plan.content):
+                raise ToolError(SAY_THE_REST)
+
+    async def plain_forget(arguments: dict[str, Any]) -> Plain:
+        """지워지는 글은 모두, 접지 않고 적는다."""
+        plan = await to_forget(arguments)
+        effect, label, text = "기억이 지워짐", "지울 기억", str(arguments.get("content"))
+        lines = []
+        if plan and plan.only_old:
+            effect, label = "바뀌기 전의 글이 지워짐", "지울 옛 글"
+        elif plan and plan.cut_out:
+            effect, label = "이 사실만 지워짐", "지울 사실"
+            lines = [Line("남는 기억", plan.keep, ("keep",))]
+        elif plan and plan.keep:
+            effect, text = "기억을 통째로 지우고 남길 말을 다시 저장함", plan.memory.content
+            lines = [Line("다시 저장할 말", plan.keep, ("keep",))]
+            if plan.content != text:
+                lines.append(Line("잊을 것", plan.content))
+        old = dict.fromkeys(x.content for _, facts in (plan.old if plan else []) for x in facts)
+        lines += [Line("함께 지울 옛 글", x) for x in old if x != text]
+        lines.append(Line("기억 ID", str(arguments.get("memory_id")), ("memory_id",), aside=True))
+        told = ("content",) if arguments.get("keep") else ("content", "keep")
+        return Plain((effect, "되돌릴 수 없음"), (Line(label, text, told), *lines))
 
     async def forget(arguments: dict[str, Any]) -> str:
-        """승인 카드에 보인 글(content)만 지운다."""
-        memory_id, content = str(arguments.get("memory_id")), arguments.get("content")
-        old = next((m for m in await store.list_memories() if m.id == memory_id), None)
-        if old is None or not isinstance(content, str) or not content.strip():
+        plan = await to_forget(arguments)
+        if plan is None:
             raise ToolError(NOT_THE_SAME)
-        whole = content == old.content
-        if not whole and content in [x.content for x in old.previous]:
-            await forget_old(content)
-            return f"지웠습니다: {content}"
-        # 승인을 기다리는 동안 바뀐 기억은 지우지 않는다.
-        if not whole and _missing(_words(content), [old.content]):
-            raise ToolError(NOT_THE_SAME)
-        said = await user_said() if whole else f"'{content}' 이것은 기억에서 지워 줘"
-        now = Compared([])
-        # 한 가지만 적힌 기억을 모두 지울 때는 나눌 것이 없다.
-        if said and (not whole or JOINED.search(content) or LISTED.search(content)):
-            try:
-                now = await compare(ask_once, redact(old.content), "", said)
-            except (ProviderError, TimeoutError) as exc:
-                logger.warning("comparing a memory failed: %s", type(exc).__name__)
-        beyond = _missing(_long_words(" ".join(now.gone + now.forgotten)), [content])
-        if not whole and (not now.changed or beyond):
-            raise ToolError(NOT_SPLIT)
-        # "이제 그 동네 안 살아"에 여러 사실이 적힌 기억을 모두 지우려고 했으면, 아직 맞는 사실은 남긴다.
-        still = [(fact, old.updated_at) for fact in now.still] if now.changed else []
-        await forget_old(content)
-        if still:
-            done = await store.update_memory(
-                old.id,
-                still[0][0],
+        if not as_shown(await plain_forget(arguments)):
+            raise ToolError(CHANGED_MEANWHILE)
+        memory = plan.memory
+        for m, old in plan.old:
+            if (m.id != memory.id or plan.only_old) and not await store.update_memory(
+                m.id,
+                m.content,
                 actor="system",
-                said_at=old.updated_at,
-                unchanged_since=old.updated_at,
-                still=still[1:],
+                said_at=m.updated_at,
+                unchanged_since=m.updated_at,
+                gone=[(x.content, x.changed_at) for x in m.previous if x not in old],
+                forget_previous=True,
+            ):
+                raise ToolError(CHANGED_MEANWHILE)
+        if plan.keep:
+            done = await store.update_memory(
+                memory.id,
+                plan.keep,
+                actor="system",
+                said_at=memory.updated_at,
+                unchanged_since=memory.updated_at,
                 forget_previous=True,
             )
         else:
-            done = await store.delete_memory(old.id, content=old.content, actor="system")
+            done = plan.only_old or await store.delete_memory(
+                memory.id, content=memory.content, actor="system"
+            )
         if not done:
             raise ToolError(NOT_THE_SAME)
-        left = "".join(f"\n그대로 남긴 사실: {fact}" for fact, _ in still)
-        return f"지웠습니다: {', '.join(now.gone + now.forgotten) if still else content}{left}"
+        left = f"\n남긴 기억: {plan.keep}" if plan.keep else ""
+        return f"지웠습니다: {plan.content}{left}"
 
     async def records() -> tuple[list[s.Memory], str, list[s.ChatMessage]]:
         messages = await store.search_messages(
@@ -613,12 +731,13 @@ def build_memory_tools(
         facts += [m for m in same_words[:SEARCH_LIMIT] if m.id not in picked_ids]
         lines = [f"- 기억 {m.id} ({_when(m.updated_at)}): {m.content}" for m in facts]
         # 바뀐 사실을 잊어 달라고 할 때 찾아 지울 수 있게 한다.
-        lines += [
+        old_texts = [
             f"- 기억 {m.id} 의 옛 글 ({_when(old.changed_at)} 에 바뀌어 이제 맞지 않음): {old.content}"
             for m in await store.list_memories()
             for old in m.previous
             if any(t in old.content.lower() for t in terms)
         ][:SEARCH_LIMIT]
+        lines += [*old_texts, OLD_TEXT_NOTE] if old_texts else []
         lines += [f"- 지난 대화 요약: {item}" for item in picked if isinstance(item, str)]
         same_words_said = await store.search_messages(
             terms, exclude_id=asking_message_id.get(), limit=SEARCH_LIMIT
@@ -694,8 +813,9 @@ def build_memory_tools(
         Tool(
             ToolSpec(
                 "memory_forget",
-                "사용자가 잊어 달라고 한 사실을 기억에서 지운다. 되돌릴 수 없다. content 에 적은 것만 지우므로, 여러 사실이 "
-                "적힌 기억에서 일부만 잊어 달라고 했으면 그 사실만 적는다. 사실이 바뀐 것이면 지우지 말고 memory_save 로 고친다.",
+                "사용자가 잊어 달라고 한 사실을 기억에서 지운다. 되돌릴 수 없고, 사용자가 카드를 보고 승인한다. 여러 사실이 적힌 "
+                "기억에서 일부만 잊어 달라고 했으면 content 에 그 사실만, keep 에 나머지를 모두 적는다. "
+                "사실이 바뀐 것이면 지우지 말고 memory_save 로 고친다.",
                 {
                     "type": "object",
                     "properties": {
@@ -705,6 +825,11 @@ def build_memory_tools(
                             "description": "지울 사실. 모두 지울 때는 저장된 글과 똑같이, 일부만 지울 때는 그 부분만 "
                             "저장된 낱말 그대로 한 문장으로 적는다",
                         },
+                        "keep": {
+                            "type": "string",
+                            "description": "일부만 지울 때 그 기억에 남길 나머지 사실. 저장된 낱말 그대로 빠짐없이 한 문장으로 "
+                            "적는다. 여러 사실이 적힌 기억을 모두 지울 때는 빈 글로 적는다",
+                        },
                     },
                     "required": ["memory_id", "content"],
                 },
@@ -713,6 +838,7 @@ def build_memory_tools(
             forget,
             title="기억 삭제",
             plain=plain_forget,
+            check=check_forget,
         ),
         Tool(
             ToolSpec(
