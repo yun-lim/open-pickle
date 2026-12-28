@@ -225,7 +225,7 @@ class Limits:
 @dataclass(frozen=True)
 class ApprovalGate:
     auto_approve_max_risk: RiskLevel
-    # 승인을 요청하고 기다려 승인 ID 를 돌려준다. 거절이나 만료면 ApprovalDenied, 카드만 남겼으면 CardLeft 를 던진다.
+    # 승인을 요청하고 기다려 승인 ID 를 돌려준다. 거절이나 만료면 ApprovalDenied, 기다리지 않으면 CardLeft 를 던진다.
     approve: Callable[[Tool, dict[str, Any], RiskLevel], Awaitable[str]]
     # 승인 ID, 툴, 제한 시간(초)을 받아 저장된 인자로 한 번 실행한다.
     execute: Callable[[str, Tool, float], Awaitable[ToolOutcome]]
@@ -384,7 +384,7 @@ async def _run_tool(
             return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
         except CardLeft as exc:
             clock.reschedule(loop.time() + remaining)
-            return ToolOutcome(call.name, False, str(exc), denied=True, waiting=True)
+            return exc.outcome
         except ApprovalDenied as exc:
             if not (tool.optional or gate.goes_on or exc.goes_on):
                 raise ApprovalDenied(NOT_DONE.format(exc, tool.title or call.name)) from None
@@ -445,7 +445,7 @@ def asks_for_file(said: str, before: list[dict[str, Any]]) -> bool:
 
 def _only_looks(tool: Tool | None) -> bool:
     """마무리할 때 빼는, 찾아 읽기만 하는 툴. 쓰던 화면은 마칠 수 있게 둔다."""
-    return tool is not None and tool.returns_untrusted and not tool.returns_screen
+    return tool is not None and tool.returns_untrusted and not (tool.returns_screen or tool.changes)
 
 
 def _runs_a_look(tool: Tool | None) -> bool:
@@ -890,7 +890,7 @@ async def run_agent(
                         )
                         running = False
                     quick = quick and outcome.ok and call.name in QUICK_TOOLS
-                    if registry.returns_untrusted(call.name):
+                    if registry.returns_untrusted(call.name) or outcome.unasked:
                         read_untrusted, pictures = True, None
                     outcome = replace(
                         outcome,
