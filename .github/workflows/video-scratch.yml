@@ -51,8 +51,9 @@ jobs:
           sudo apt-get install -y -qq fonts-nanum python3-pil > /dev/null 2>&1 || (sudo apt-get update -qq; sudo apt-get install -y -qq fonts-nanum python3-pil > /dev/null)
           python3 .github/scenes.py video-scenes $(fc-list | grep -i "NanumGothicBold.ttf" | head -1 | cut -d: -f1); ls video-scenes | wc -l
           cd android; mkdir -p out
-          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*SentVideoTest*' --tests '*VideoCardTest*' --tests '*MessageFilesTest*' --tests '*AttachmentFilesTest*' --tests '*ChatScreenTest*' --tests '*VideoPictures*' > out/tests.log 2>&1
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*SentVideoTest*' --tests '*VideoCardTest*' --tests '*MessageFilesTest*' --tests '*AttachmentFilesTest*' --tests '*ChatScreenTest*' > out/tests.log 2>&1
           grep -E "^e:|^BUILD|FAILED" out/tests.log | head -40; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest
+          for l in light dark large; do bash ./gradlew --no-daemon :app:testDebugUnitTest --tests "*VideoPictures.$l" > out/$l.log 2>&1 || python3 ../.github/tr.py app/build/test-results/testDebugUnitTest; done
           cp -r app/build/video-pictures out/after; ls out/after
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

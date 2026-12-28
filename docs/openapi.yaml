@@ -194,11 +194,95 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/files/video:
+    post:
+      tags: [files]
+      operationId: uploadVideoScenes
+      summary: 영상에서 뽑은 장면 올리기
+      description: |
+        영상은 원본을 받지 않습니다. 폰이 고르게 뽑은 장면을 시각과 함께 올리면 파일 하나(`kind` 가 video)로 저장하고,
+        `file_ids` 로 메시지에 붙입니다. 소리는 올리지 않습니다. 장면은 사진처럼 긴 변 1,024px 이하의 JPEG 로 다시
+        저장하므로 촬영 위치가 남지 않습니다. 하루 안에 보내지 않으면 지웁니다.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [duration_ms, scenes_ms, scenes]
+              properties:
+                name:
+                  type: string
+                  description: 폰에 있는 영상의 이름
+                duration_ms:
+                  type: integer
+                  minimum: 1
+                  maximum: 86400000
+                  description: 영상의 길이
+                scenes_ms:
+                  type: array
+                  minItems: 1
+                  maxItems: 24
+                  description: 장면의 시각. 작은 것부터 scenes 와 같은 수만큼 되풀이해 넣습니다
+                  items:
+                    type: integer
+                scenes:
+                  type: array
+                  minItems: 1
+                  maxItems: 24
+                  description: 장면(JPEG, PNG, WebP). 모두 합쳐 20MB 까지
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '201':
+          description: 저장한 영상
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/files/{file_id}/scenes/{number}:
+    get:
+      tags: [files]
+      operationId: downloadScene
+      summary: 붙인 영상의 장면 하나 받기
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: number
+          in: path
+          required: true
+          description: "`scenes_ms` 에서의 순서. 0부터 셉니다"
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: 장면
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/files/{file_id}:
     get:
       tags: [files]
       operationId: downloadFile
       summary: 올린 그대로의 파일 받기
+      description: 붙인 영상은 원본이 폰에만 있어 404 입니다. 장면은 `/scenes/{number}` 로 받습니다.
       parameters:
         - name: file_id
           in: path
@@ -554,6 +638,13 @@ paths:
           required: false
           schema:
             $ref: '#/components/schemas/TaskStatus'
+        - name: unfinished
+          in: query
+          required: false
+          description: true 면 아직 끝나지 않은 것만 모두 돌려주고 status 와 limit 은 보지 않습니다.
+          schema:
+            type: boolean
+            default: false
         - name: limit
           in: query
           required: false
@@ -594,6 +685,38 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/tasks/{task_id}/cancel:
+    post:
+      tags: [tasks]
+      operationId: cancelTask
+      summary: 하고 있는 답이나 맡긴 일 멈추기
+      description: |
+        모델에 보낸 요청을 끊고 태스크를 `canceled` 로 끝냅니다. 답이면 그때까지 쓴 글에 "멈췄습니다." 를 붙여, 맡긴 일이면
+        "맡기신 일을 멈췄습니다: 제목" 으로 대화에 남기고 `chat.completed` 와 `task.updated` 로 알립니다. 이미 한 일과 됐는지
+        확인하지 못한 일이 있으면 함께 적습니다. 기다리던 승인 카드는 거절로 닫습니다.
+
+        승인받은 일을 실행하는 중이면 그 결과가 나온 뒤에 멈춥니다. 5초가 넘게 걸리면 지금 상태(`running`)로 먼저 답하고, 멈춘
+        것은 이벤트로 알립니다. 이미 끝난 태스크는 끝난 그대로 돌려주므로 다시 불러도 됩니다. 예약 실행은 409 입니다.
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 지금 상태의 태스크
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/approvals:
     get:
@@ -1424,8 +1547,8 @@ components:
           type: string
           enum: [image, pdf, text, video]
           description: |
-            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 입니다.
-            올릴 수는 없습니다
+            워드, 엑셀, 파워포인트, 한글 파일은 text 이고 `mime` 으로 가립니다. video 는 서버가 만든 MP4 이거나,
+            `scenes_ms` 가 있으면 사용자가 붙인 영상입니다
         created_at:
           type: string
           format: date-time
@@ -1437,6 +1560,14 @@ components:
         height:
           type: [integer, 'null']
           description: 사진의 세로 픽셀 수. 규칙은 width 와 같습니다
+        duration_ms:
+          type: [integer, 'null']
+          description: 붙인 영상의 길이. 다른 파일이면 null 입니다
+        scenes_ms:
+          type: array
+          description: 붙인 영상에서 뽑은 장면의 시각. 다른 파일이면 비어 있습니다
+          items:
+            type: integer
 
     ChatMessageRequest:
       type: object
@@ -1641,6 +1772,11 @@ components:
           type: [string, 'null']
         approval_id:
           type: [string, 'null']
+        steps:
+          type: array
+          items:
+            type: string
+          description: 지금까지 한 일과 지금 하는 일(마지막). 하고 있는 태스크를 `GET` 으로 조회할 때만 있다
         created_at:
           type: string
           format: date-time

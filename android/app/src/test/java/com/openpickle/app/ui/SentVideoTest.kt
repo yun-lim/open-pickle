@@ -91,6 +91,10 @@ class SentVideoTest {
         val head = buildString { while (!endsWith("\r\n\r\n")) append(input.read().toChar()) }
         val length = Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
         requests += Request(head.lineSequence().first(), String(input.readNBytes(length), Charsets.UTF_8))
+        if ("/scenes/" in head.lineSequence().first()) {
+            output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            return
+        }
         val reply = """{"id":"v1","name":"$NAME","mime":"video/mp4","size":900,"kind":"video","duration_ms":42000,"scenes_ms":[0,14000,28000]}"""
         output.write("HTTP/1.1 200 OK\r\nContent-Length: ${reply.toByteArray().size}\r\nConnection: close\r\n\r\n$reply".toByteArray())
     }
@@ -141,6 +145,14 @@ class SentVideoTest {
         assertEquals((0 until 24).map { "${it * 1_750}" }, fields.filter { it.first == "scenes_ms" }.map { it.second })
         assertEquals(24, Regex("name=\"scenes\"; filename=\"\\d+.jpg\"\r\nContent-Type: image/jpeg").findAll(request.body).count())
         assertTrue("원본은 보내지 않는다", Gallery.ORIGINAL !in request.body)
+    }
+
+    @Test
+    fun `사진 고르기가 이름 대신 준 번호는 보이지 않는다`() {
+        Robolectric.setupContentProvider(Gallery::class.java, "media")
+        val names = listOf("content://media/picker/0/com.android.providers.media.photopicker/media/22", "content://media/external/video/media/22")
+            .map { runBlocking { files().describe(Uri.parse(it)).name } }
+        assertEquals(listOf("영상.mp4", NAME), names)
     }
 
     @Test

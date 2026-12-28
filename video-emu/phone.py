@@ -92,7 +92,10 @@ class Phone(smoke.Device):
         print(); self.ok(not off, f"{name}: every scene is from its time", scenes=len(file["scenes_ms"]), off=off)
 
     def open(self, shot):
-        self.press("영상 · 0:24", False); time.sleep(9); top = self.top(); self.shot(shot); print("opened", top, self.labels()[:15], flush=True); return top
+        """맨 아래의 영상을 연다. 앞의 영상들은 원본을 지웠다."""
+        cards = [self.bounds(n) for n in self.nodes() if "영상 · 0:24" in (n.get("text") or "") + (n.get("content-desc") or "")]
+        if not cards: self.ok(False, "no video on the screen", labels=self.labels()[:30]); return ""
+        self.at(max(cards, key=lambda b: b[1])); time.sleep(9); top = self.top(); self.shot(shot); print("opened", top, self.labels()[:15], flush=True); return top
 
     def go(self):
         self.shell("pm", "clear", smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
