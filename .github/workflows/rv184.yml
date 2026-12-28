@@ -1,0 +1,16 @@
+name: rv184
+on:
+  push:
+    branches: [capy/rv184-scratch]
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a, b, c]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: bash ci184/${{ matrix.part }}.sh
