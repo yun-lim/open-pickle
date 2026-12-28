@@ -654,6 +654,15 @@ def test_a_rule_that_ended_before_the_talk_is_not_brought_up(deepseek):  # noqa:
         assert DROPPED_HEADER not in str(sent[-1])
 
 
+def test_deleting_a_rule_that_was_already_off_does_not_bring_it_up_again(client):
+    store = client.app.state.runtime.store
+    [rule] = make(client, RULE)
+    client.patch(f"{URL}/{rule}", json={"enabled": False})
+    before = client.portal.call(store.ended_rules)
+    client.delete(f"{URL}/{rule}")
+    assert client.portal.call(store.ended_rules) == before
+
+
 def test_only_the_last_few_ended_rules_are_kept(client):
     store = client.app.state.runtime.store
     ids = make(client, *(f"{n}번째 방식으로 답한다" for n in range(MAX_ENDED_RULES + 2)))
