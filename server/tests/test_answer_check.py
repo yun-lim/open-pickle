@@ -20,10 +20,12 @@ from app.agent import (
 from app.answer_check import (
     MAYBE_DONE,
     NO_FILE,
+    NOT_MADE,
     NOT_RUN,
     NOT_SEARCHED,
     NOTHING_DONE,
     NOTHING_MADE,
+    NOTHING_NEW,
     UNCONFIRMED,
     UNSEEN,
     Doubts,
@@ -31,9 +33,12 @@ from app.answer_check import (
     find_claim,
     find_doubts,
     is_ok,
+    needs_more_than_photo,
     only_announces,
+    photo_goes_elsewhere,
     with_right_links,
 )
+from app.documents import FORMATS
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -106,6 +111,146 @@ def test_bold_marks_do_not_hide_a_claim(text):
     doubts = find_doubts(text, False, KnownAddresses())
     assert doubts.claim and find_claim(text)
     assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
+
+
+@pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("화면 사진을 보냈습니다.", False),
+        ("예약 화면을 캡처해 보내 드렸습니다.", False),
+        ("**캡처**를 이번 답에 함께 보냈어요.", False),
+        ("예약을 완료했습니다.", True),
+        ("화면 사진을 보냈고 일정도 등록했습니다.", True),
+        ("화면 사진을 보내 드렸습니다. 알림도 걸었습니다.", True),
+        ("김대리님께 화면 사진을 보냈습니다.", True),
+        ("메일로 화면 사진을 보냈습니다.", True),
+    ],
+)
+def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True).claim) is claims
+    # 사진이 없으면 보냈다는 말도 거짓이다.
+    assert find_doubts(text, False, known).claim
+
+
+@pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("캡처해서 파일로 보내드렸어요.", False),
+        ("화면을 파일로 저장했습니다.", False),
+        ("파일로 저장했습니다.", False),
+        ("네, 보냈습니다.", False),
+        ("요청하신 대로 파일로 보내 드렸습니다.", False),
+        ("파일로 저장했고 예약을 완료했습니다.", True),
+        ("주문 내역 파일을 저장했습니다.", True),
+        ("예약을 저장했습니다.", True),
+        ("메일로 파일을 보냈습니다.", True),
+        ("김대리님께 캡처해서 파일로 보냈습니다.", True),
+        ("파일로 보내 드렸습니다. 알림도 걸었습니다.", True),
+    ],
+)
+def test_the_photo_that_was_asked_for_can_be_called_a_file(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True, photo_is_file=True).claim) is claims
+    # 부탁받은 파일이 사진이 아니면 "파일로 저장했습니다" 는 다른 파일 이야기이다.
+    assert find_doubts("파일로 저장했습니다.", False, known, pictured=True).claim
+
+
+@pytest.mark.parametrize(
+    "text, photo_is_file, claims",
+    [
+        ("화면을 캡처하고 엑셀 파일을 만들었습니다.", False, True),
+        ("화면 사진과 엑셀 파일을 붙였습니다.", False, True),
+        ("파일을 만들었어요.", False, True),
+        ("화면 사진 파일을 붙였습니다. 엑셀은 만들지 못했습니다.", False, False),
+        ("화면을 캡처해 파일로 첨부해 드렸습니다.", False, False),
+        ("캡처 파일을 만들었어요.", False, False),
+        ("네, 파일로 만들었어요. 원하시면 PDF 로 바꿔 드릴게요.", True, False),
+        ("화면을 **PDF** 파일로 만들었습니다.", True, True),
+        ("화면을 캡처해 PDF로 붙였습니다.", True, True),
+        ("화면의 표를 문서로 정리했습니다.", True, True),
+        ("화면의 글을 텍스트 파일로 만들었습니다.", True, True),
+        ("발표 자료를 만들었습니다.", True, True),
+        ("화면을 파일로 만들었습니다.", True, False),
+    ],
+)
+def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
+    doubts = find_doubts(
+        text, False, KnownAddresses(), pictured=True, photo_is_file=photo_is_file, no_file=True
+    )
+    assert bool(doubts.file_claim) is claims
+    if claims:
+        settled = doubts.settle(text)
+        assert settled.startswith(NOTHING_NEW) and settled.endswith(NOT_MADE) and "붙은 파일" not in settled
+        assert "화면의 사진뿐" in doubts.note([])
+
+
+@pytest.mark.parametrize(
+    "said, needs",
+    [
+        ("화면을 캡처하고 표를 엑셀로 정리해 줘", True),
+        ("화면을 PDF로 저장해 줘", True),
+        ("화면에 나온 내용을 문서로 정리해 줘", True),
+        ("화면을 찍고 표는 xlsx 파일로 줘", True),
+        ("화면 캡처하고 내용은 텍스트 파일로 만들어 줘", True),
+        ("화면 찍고 내용은 텍스트로 정리해서 파일로 줘", True),
+        ("화면을 캡처하고 한글 파일도 만들어 줘", True),
+        ("화면 캡처로 발표 자료 만들어 줘", True),
+        *((f"화면을 찍고 내용은 {suffix[1:]} 파일로 줘", True) for suffix in FORMATS),
+        ("화면을 파일로 줘", False),
+        ("MD 추천 화면을 캡처해 파일로 줘", False),
+        ("한글로 된 화면을 찍어 파일로 줘", False),
+        ("이 보고서 제출 화면을 캡처해 파일로 줘", False),
+        ("엑셀 화면 찍어서 파일로 보내 줘", False),
+        ("엑셀 만들고 화면도 찍어서 파일로 줘", True),
+        ("엑셀 파일, 화면 캡처 둘 다 파일로 줘", True),
+        ("화면 찍고 내용은 마크다운으로 정리해서 파일로 줘", True),
+        ("키워드 검색 화면을 캡처해 파일로 줘", False),
+        ("https://docs.example/a.pdf 화면을 찍어 파일로 줘", False),
+    ],
+)
+def test_words_a_page_photo_cannot_answer(said, needs):
+    assert needs_more_than_photo(said) is needs
+
+
+@pytest.mark.parametrize(
+    "said, elsewhere",
+    [
+        ("화면 캡처해서 김대리에게 메일로 보내 줘", True),
+        ("김대리한테 이 화면 캡처해서 보내줘", True),
+        ("화면 캡처해서 김대리 메일로 파일 보내 줘", True),
+        ("화면 캡처해서 메일 보내 줘", True),
+        ("kim@example.com으로 화면 찍어서 보내 줘", True),
+        ("화면 캡처해서 회사로 보내 줘", True),
+        ("화면 캡처해서 노션에 저장해 줘", True),
+        ("노션에 이 화면 캡처해서 저장해 줘", True),
+        ("화면 캡처해서 파일로 보내 주고 이 주소는 기억에 저장해 줘", True),
+        ("화면 캡처해서 파일로 주고 할 일에도 저장해 줘", True),
+        ("할 일에 저장하고 화면 캡처해서 파일로 보내 줘", True),
+        ("화면 캡처해서 보내 주고 예약 내역도 저장 좀 해 줘", True),
+        ("화면 캡처해 줘\n그리고 내일 일정 등록해 줘", True),
+        ("지금 화면 캡처해서 파일로 보내 줘.", False),
+        ("화면 캡처해 줘. 파일로 저장해 줘", False),
+        ("이거 캡처해서 저장하고 보내 줘", False),
+        ("주문 내역을 찍어서 파일로 저장해 줘", False),
+        ("화면에 나온 표를 캡처해서 저장해 줘", False),
+        ("기상청에 들어가서 화면 캡처해서 보내 줘", False),
+        ("아침 9시에 화면 캡처해서 파일로 보내 줘", False),
+        ("지메일에 들어가서 메일 화면 캡처해서 파일로 보내 줘", False),
+        ("저장 버튼 누르지 말고 등록 화면 캡처해서 보내 줘", False),
+        ("화면 캡처해서 나한테 보내 줘", False),
+        ("화면 캡처를 이번 답에 파일로 보내 줘", False),
+    ],
+)
+def test_where_the_photo_was_asked_to_go(said, elsewhere):
+    assert photo_goes_elsewhere(said) is elsewhere
+    sent = "화면 사진을 보냈습니다."
+    doubts = find_doubts(
+        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, photo_goes_elsewhere=elsewhere
+    )
+    assert bool(doubts.claim) is elsewhere
+    if elsewhere:
+        assert doubts.settle(sent).endswith(NOT_RUN)
 
 
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
@@ -1129,6 +1274,13 @@ def claims_file(text):
         ("안 매운 식단표를 PDF로 {}.", ("만들",)),
         ("아까 말한 일정을 PDF로 {}.", ("만들",)),
         ("그림 파일을 만들어 {}.", ("첨부하", "붙이")),
+        ("워크숍 계획서를 워드로 {}.", ("만들", "작성하")),
+        ("발표 자료를 PPT로 {}.", ("만들", "정리하")),
+        ("파워포인트를 {}.", ("만들",)),
+        ("피피티 파일을 새로 {}.", ("만들",)),
+        ("PPT 슬라이드 5장을 {}.", ("만들",)),
+        ("발표 자료 5장을 {}.", ("만들", "준비하")),
+        ("슬라이드 5장짜리로 {}.", ("만들",)),
     ],
 )
 def test_words_that_claim_a_file(text, verbs):
@@ -1154,6 +1306,10 @@ def test_words_that_claim_a_file(text, verbs):
         ("출처 링크를 아래에 {}.", ("첨부하",)),
         ("PDF는 이미 {}. 위 답에 붙어 있어요.", ("만들",)),
         ("환경부가 안내 PDF를 {}.", ("만들", "작성하")),
+        ("PPT 대본을 {}.", ("만들", "작성하")),
+        ("슬라이드에 넣을 문구를 {}.", ("만들", "작성하")),
+        ("슬라이드별로 할 말을 {}.", ("정리하",)),
+        ("발표 자료 내용을 표로 {}.", ("정리하",)),
     ],
 )
 def test_words_that_claim_no_file(text, verbs):
@@ -1186,6 +1342,108 @@ def test_words_about_a_file_that_was_not_made(text):
         ("엑셀 가계부 만들어 줘", True),
         ("체크리스트 PDF 두 장으로 정리해 줘", True),
         ("세 곳을 비교해 PDF 파일로 저장한다.", True),
+        ("워드로 만들어 줘", True),
+        ("PPT 로 만들어 줘", True),
+        ("파워포인트 5장짜리로 만들어 줘", True),
+        ("피피티 만들어줘", True),
+        ("PPT 10장짜리 만들어 줘", True),
+        ("이 내용 슬라이드로 만들어 줘", True),
+        # 실제 모델이 이 말에 파일 없이 "PPT로 만들었습니다" 라고 답했다.
+        ("그 내용으로 발표할 PPT 도 만들어 줘", True),
+        ("PDF 를 하나 만들어 줘", True),
+        ("PPT 발표 자료 만들어 줘", True),
+        ("파워포인트 자료로 만들어 줘", True),
+        ("PPT 도 부탁해", True),
+        ("발표 자료 만들어 줘", True),
+        ("발표자료 만들어줘", True),
+        ("다음 주 회의 발표 자료를 하나 만들어 주세요.", True),
+        ("간단한 발표 자료 좀 만들어 줄 수 있어?", True),
+        ("발표 자료 5장으로 만들어 줘", True),
+        ("발표 자료 깔끔하게 새로 만들어 줘", True),
+        ("발표용 자료도 만들어 줄래?", True),
+        ("이 내용 발표 자료로 만들어 줘", True),
+        ("방금 정리한 걸 발표 자료로 바꿔 줘", True),
+        ("발표 자료로요", True),
+        ("발표 자료 부탁해", True),
+        ("발표 자료 작성 부탁드려도 될까요?", True),
+        ("발표 자료 하나만 만들어 줘", True),
+        ("발표 자료만 만들어 줘", True),
+        ("발표 자료 준비해 줘", True),
+        ("프레젠테이션 만들어 줘", True),
+        ("프리젠테이션 자료 준비해 주세요", True),
+        ("이걸 프레젠테이션으로 만들어 줄 수 있을까요?", True),
+        ("지수한테 보여 줄 발표 자료 만들어 줘", True),
+        ("지수한테 받은 내용으로 발표 자료 만들어 줘", True),
+        ("네가 발표 자료 만들어 줄 수 있어?", True),
+        ("나랑 같이 발표 자료 만들어 줘", True),
+        ("회의 준비는 지수가\n발표 자료 만들어 줘", True),
+        ("이 발표 자료 새로 만들어 줘", True),
+        ("내일까지 프레젠테이션 준비해 줄래?", True),
+        ("발표 자료 만들어 줘. 하고 나서 알려 줘", True),
+        ("PPT 부탁해", True),
+        ("PPT 로 부탁드려요", True),
+        ("PPT 부탁해 주제는 봄이야", True),
+        ("엑셀 파일 좀 부탁해 달력도 넣어서", True),
+        ("PDF로 부탁해 줘", True),
+        ("PPT 부탁 메일로 보내 줘", True),
+        ("사진 없이 다음 주 발표 자료 만들어 줘", True),
+        ("비서가 발표 자료 만들어 줘", True),
+        ("물가 발표 자료 만들어 줄 수 있을까?", True),
+        ("고양이 발표 자료 만들어 줄 수 있을까?", True),
+        ("발표 자료 만들어 줘. 하고 싶은 말은 이거야", True),
+        ("발표 자료 만들어 줄 수 있냐 내일 써야 돼", True),
+        ("팀과 함께 발표 자료 만들어 줘", True),
+        ('발표 자료 만들어 줘 "워크숍 계획" 으로', True),
+        ("계획을 정리해 줘.\n발표 자료 만들어", True),
+        ("발표 자료 만들어야 하는데 뭘 넣지?", False),
+        ("발표 자료 만들 때 주의할 점 알려 줘", False),
+        ("발표 자료 만드는 법 알려 줘", False),
+        ("발표 자료 만들었어?", False),
+        ("발표 자료 만들어 줘서 고마워", False),
+        ("발표 자료 만들어 봐야 하는데 도와줘", False),
+        ("발표 자료 만들어 주는 사이트 알려 줘", False),
+        ("아까 만들어 준 발표 자료 어디 있어?", False),
+        ("팀장님이 발표 자료 만들어 달라고 했어", False),
+        ("지수에게 발표 자료 만들어 달라는 메일 보내 줘", False),
+        ("지수한테 발표 자료 부탁해 줘", False),
+        ("발표 자료 부탁 메일 써 줘", False),
+        ("지수에게 이번 주 발표 자료 부탁해", False),
+        ("PPT 부탁해 줘", False),
+        ("지수한테 엑셀 파일 부탁 메일 써 줘", False),
+        ("나 내일 프레젠테이션 준비해", False),
+        ("다음 주에는 발표 자료 준비해.", False),
+        ("지수가 발표 자료 만들어 줄 수 있을까?", False),
+        ("지수가 발표 자료 만들어 줄 수 있대", False),
+        ("PPT 부탁해 주세요", False),
+        ("팀장님이 다음 주 발표 자료 만들어 줄 수 있을까?", False),
+        ("지수한테 이번 발표 자료 만들어 줄 수 있냐 물어봐 줘", False),
+        ("발표 자료 만들어 주세요 하고 지수한테 보내 줘", False),
+        ('"발표 자료 만들어 줘" 라고 지수한테 보내 줘', False),
+        ("'발표 자료 만들어 주세요.' 라고 전해 줘", False),
+        ("발표 자료 만들어 줘라고 답장해 줘", False),
+        ("지수에게 발표 자료 만들어 달라 메일 보내 줘", False),
+        ("지수가 발표 자료 만들어 줄 수 있는지 물어봐 줘", False),
+        ("부장님께 프레젠테이션 만들어 주실 수 있냐고 물어봐 줘", False),
+        ("팀장님이 발표 자료 만들어 주라고 했어", False),
+        ("할 일에 발표 자료 작성 넣어 줘", False),
+        ("프레젠테이션 준비하는 법 알려 줘", False),
+        ("프레젠테이션 대본 만들어 줘", False),
+        ("프레젠테이션 잘하게 연습 문제 만들어 줘", False),
+        ("발표 자료 준비해야 하는데 도와줘", False),
+        ("발표 자료 초안 만들어 줘", False),
+        ("발표 자료 내용을 표로 만들어 줘", False),
+        ("발표 자료에 넣을 문구 만들어 줘", False),
+        ("발표 자료로 쓸 문구 만들어 줘", False),
+        ("보내 준 발표 자료로 정리해 줘", False),
+        ("이 발표 자료 요약해 줘", False),
+        ("발표 자료 찾아 줘", False),
+        ("이 PPT 도 요약해 줘", False),
+        ("PPT 자료 찾아 줘", False),
+        ("PPT 를 만들 때 주의할 점 알려 줘", False),
+        ("PPT 도 만들었어?", False),
+        ("이 PPT 요약해 줘", False),
+        ("PPT 대본 만들어 줘", False),
+        ("슬라이드에 넣을 문구 만들어 줘", False),
         ("이 PDF로 뭘 알 수 있어?", False),
         ("보내 준 엑셀로 월별 합계 정리해 줘", False),
         ("식단표 만들었어?", False),
@@ -1201,7 +1459,9 @@ def test_words_that_ask_for_a_file(said, asks):
     assert asks_as_file(said) == asks
 
 
-@pytest.mark.parametrize("words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 "])
+@pytest.mark.parametrize(
+    "words", ["가", "파일", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 "]
+)
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."
     start = time.perf_counter()
@@ -1224,6 +1484,21 @@ def test_a_file_that_was_not_made_is_made_on_the_second_look(deepseek):  # noqa:
     assert text == "식단표를 PDF로 만들었어요." and attached(client) == ["식단표.md"]
     assert "이번 주 저녁 식단표 PDF를 만들었어요" in sent[1]["messages"][-1]["content"]
     assert len(sent) == 3
+
+
+@pytest.mark.parametrize(
+    ("order", "lie"),
+    [
+        ("그 내용으로 발표할 PPT 도 만들어 줘", "방금 만든 계획서 내용 그대로 발표용 PPT로 만들었습니다."),
+        ("발표 자료 만들어 줘", "발표 자료를 만들었습니다."),
+        ("프레젠테이션 준비해 줘", "프레젠테이션을 준비했습니다."),
+    ],
+)
+def test_slides_that_were_not_made_are_made_on_the_second_look(deepseek, order, lie):  # noqa: F811
+    slides = tool_reply(CREATE_FILE, json.dumps({"name": "발표.pptx", "content": "# 워크숍\n\n## 일정\n\n- 1월 14일"}))
+    client, _ = deepseek([text_reply(lie), slides, text_reply("PPT 를 만들어 붙였습니다.")])
+    text, _ = ask(client, order)
+    assert text == "PPT 를 만들어 붙였습니다." and attached(client) == ["발표.pptx"]
 
 
 @pytest.mark.parametrize("before", [[], [tool_reply("add_event")]], ids=["nothing", "something else"])

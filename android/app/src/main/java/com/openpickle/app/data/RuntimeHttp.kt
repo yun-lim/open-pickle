@@ -34,14 +34,17 @@ internal sealed interface RuntimeReply {
  */
 internal fun OkHttpClient.Builder.freshConnections() = connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
 
-/** 설정 화면들이 함께 쓰는 서버 호출. HTTPS 로만 보내고, 다시 보내거나 다른 주소로 따라가지 않는다. */
+/**
+ * 설정 화면들이 함께 쓰는 서버 호출. HTTPS 로만 보내고, 다시 보내거나 다른 주소로 따라가지 않는다.
+ * 사용자의 값이 없는 요청만 [plain] 으로 HTTPS 가 아닌 서버에도 보낸다.
+ */
 internal class RuntimeHttp(private val settings: ConnectionSettings, client: OkHttpClient, callSeconds: Long = 20) {
     private val http = client.newBuilder().callTimeout(callSeconds, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .freshConnections().build()
 
-    suspend fun send(method: String, path: String, body: JsonObject? = null): RuntimeReply {
-        val base = normalizeRuntimeUrl(settings.runtimeUrl)?.takeIf { it.startsWith("https://") }
+    suspend fun send(method: String, path: String, body: JsonObject? = null, plain: Boolean = false): RuntimeReply {
+        val base = normalizeRuntimeUrl(settings.runtimeUrl)?.takeIf { plain || it.startsWith("https://") }
             ?: return RuntimeReply.InsecureConnection
         if (!isValidToken(settings.apiToken)) return RuntimeReply.SignInRequired
         // OkHttp 는 503 에 Retry-After: 0 이 오면 스스로 다시 보낸다. 쓰기는 본문이 없어도 한 번만 보내는 본문을 붙여 막는다.

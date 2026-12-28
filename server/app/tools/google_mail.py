@@ -13,9 +13,11 @@ import base64
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import getaddresses
+from functools import partial
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote
@@ -25,12 +27,30 @@ import httpx
 
 from .. import schemas as s
 from ..connectors import GMAIL_COMPOSE, GMAIL_READ, Connector
-from ..files import MAX_FILE_BYTES, READ_MAX_CHARS, FileRejected, read_pages, read_upload
+from ..files import (
+    MAX_FILE_BYTES,
+    ONLY_FOR_USER,
+    ONLY_FOR_USER_MARK,
+    READ_MAX_CHARS,
+    FileRejected,
+    read_pages,
+    read_upload,
+)
 from ..router import ToolSpec
 from ..store import Store, new_id
 from .files import made_files
 from .google_api import error_text
-from .registry import Tool, ToolError, ToolResult, ToolUnsure, card_shown_at
+from .registry import (
+    UNSEEN,
+    Line,
+    Plain,
+    Tool,
+    ToolError,
+    ToolResult,
+    ToolUnsure,
+    card_shown_at,
+    one_line,
+)
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 LIBRARY = "gmail.googleapis.com"
@@ -40,6 +60,8 @@ UNSURE = (
 ANSWERED_MEANWHILE = (
     "승인을 기다리는 사이 이 메일에 새 메일이 이어져 보내지 않았습니다. gmail_read 로 읽어 보고, 아직 필요하면 그에 맞춰 다시 쓰세요"
 )
+# 승인 카드의 주소 뒤에 붙인다. 모델이 지어낸 주소일 수 있다.
+STRANGER = " (주고받은 적 없는 주소)"
 ZONE = ZoneInfo("Asia/Seoul")
 WEEKDAYS = "월화수목금토일"
 SEARCH_DEFAULT = 10
@@ -314,10 +336,15 @@ class GoogleMail:
             file = await read_upload(new_id("file"), name, _decode(body.get("data") or ""))
         except FileRejected as exc:
             raise ToolError(f"{name}: {exc}") from None
+        only_for_user = file.kind == "image" and ONLY_FOR_USER_MARK in file.data[:1_000]
+        if only_for_user:
+            file.images.clear()
         await self._store.add_file(file)
         made.append(file.info)
         text, more = read_pages(file, 1, READ_MAX_CHARS)
         lines = [f"{file.name} (이번 답에 {file.id} 로 붙였습니다)", text]
+        if only_for_user:
+            lines.append(f"({ONLY_FOR_USER} 볼 수 없다)")
         if more is not None:
             lines.append(f"(더 있다. read_file 의 page={more} 로 이어 읽는다)")
         return ToolResult("\n".join(line for line in lines if line), tuple(file.images))
@@ -326,26 +353,17 @@ class GoogleMail:
 
     async def _compose(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """보낼 메일을 만든다. 답장이면 원래 메일에 이어지게 한다."""
-        to, cc = recipients(arguments, "to"), recipients(arguments, "cc")
-        subject, body = _text(arguments, "subject"), _text(arguments, "body")
-        if not to:
-            raise ToolError("to 에 받는 사람의 메일 주소가 필요합니다")
-        if len(to) + len(cc) > MAX_RECIPIENTS:
-            raise ToolError(f"받는 사람은 {MAX_RECIPIENTS}명까지입니다")
-        if not body or len(body) > MAX_BODY_CHARS:
-            raise ToolError(f"body 는 1~{MAX_BODY_CHARS:,}자여야 합니다")
-        if not subject or "\n" in subject or "\r" in subject:
-            raise ToolError("subject 에 한 줄 제목을 적으세요. 답장이면 'Re: 원래 제목' 입니다")
+        letter = _letter(arguments)
         mail = EmailMessage()
-        mail["To"] = ", ".join(_address(pair) for pair in to)
-        if cc:
-            mail["Cc"] = ", ".join(_address(pair) for pair in cc)
-        mail["Subject"] = subject
-        mail.set_content(body)
+        mail["To"] = ", ".join(_address(pair) for pair in letter.to)
+        if letter.cc:
+            mail["Cc"] = ", ".join(_address(pair) for pair in letter.cc)
+        mail["Subject"] = letter.subject
+        mail.set_content(letter.body)
         message: dict[str, Any] = {}
-        if reply_to := _text(arguments, "reply_to_message_id"):
+        if letter.reply_to:
             original = await self._get(
-                f"messages/{quote(reply_to, safe='')}",
+                f"messages/{quote(letter.reply_to, safe='')}",
                 [("format", "metadata"), ("metadataHeaders", "Message-ID"), ("metadataHeaders", "References")],
             )
             payload = original.get("payload") or {}
@@ -353,10 +371,15 @@ class GoogleMail:
                 mail["In-Reply-To"] = parent
                 mail["References"] = f"{_header(payload, 'References')} {parent}".strip()
             message["threadId"] = original.get("threadId")
-        for file_id, name in _attachments(arguments):
+        for file_id, name in letter.files:
             file = await self._store.get_file(file_id)
             if file is None or file.name != name:
                 raise ToolError(f"{file_id} 는 '{name}' 파일이 아닙니다. file_search 로 다시 확인하세요")
+            if file.scenes_ms:
+                raise ToolError(
+                    f"'{name}' 은 메일에 붙일 수 없습니다. 영상의 원본은 사용자의 폰에만 있고 서버에는 장면만 있습니다. "
+                    "사용자에게 그렇게 말하고, 폰의 메일 앱에서 직접 붙이게 하세요"
+                )
             kind, _, subtype = file.mime.partition("/")
             mail.add_attachment(file.data, maintype=kind, subtype=subtype, filename=file.name)
         message["raw"] = base64.urlsafe_b64encode(mail.as_bytes()).decode()
@@ -378,10 +401,35 @@ class GoogleMail:
     def describe(self, verb: str, arguments: dict[str, Any]) -> str:
         people = [a for name in ("to", "cc") for _, a in recipients(arguments, name)]
         shown = ", ".join(
-            f"{a} (주고받은 적 없는 주소)" if a.lower() in self._strangers else a for a in people[:3]
+            f"{a}{STRANGER}" if a.lower() in self._strangers else a for a in people[:3]
         )
         more = f" 외 {len(people) - 3}명" if len(people) > 3 else ""
-        return f"{verb} · {shown}{more} · {_text(arguments, 'subject')}"
+        return f"{verb} · {shown}{more} · {_subject(arguments)}"
+
+    def plain(self, effects: tuple[str, ...], arguments: dict[str, Any]) -> Plain:
+        letter = _letter(arguments)
+
+        def people(pairs: list[tuple[str, str]]) -> str:
+            return "\n".join(
+                (f"{one_line(name)} <{address}>" if name else address)
+                + (STRANGER if address.lower() in self._strangers else "")
+                for name, address in pairs
+            )
+
+        lines = [Line("받는 사람", people(letter.to), ("to",))]
+        if letter.cc:
+            lines.append(Line("참조", people(letter.cc), ("cc",)))
+        lines.append(Line("제목", letter.subject, ("subject",)))
+        lines.append(Line("내용", letter.body, ("body",), long=True))
+        if letter.files:
+            names = "\n".join(one_line(name) for _, name in letter.files)
+            ids = "\n".join(file_id for file_id, _ in letter.files)
+            lines.append(Line("첨부", names, ("attachments",)))
+            lines.append(Line("첨부 ID", ids, aside=True))
+        if letter.reply_to:
+            lines.append(Line("답장", "받은 메일에 이어서 보냄"))
+            lines.append(Line("원래 메일 ID", letter.reply_to, ("reply_to_message_id",), aside=True))
+        return Plain(effects, tuple(lines))
 
     async def _draft(self, body: dict[str, Any]) -> dict[str, Any]:
         response = await self._google.request(GMAIL_COMPOSE, "POST", f"{API}/drafts", json=body)
@@ -442,15 +490,49 @@ class GoogleMail:
         result = {
             "sent": True,
             "to": [a for _, a in recipients(arguments, "to")],
-            "subject": _text(arguments, "subject"),
+            "subject": _subject(arguments),
             "link": await self._link(thread_id),
         }
         return json.dumps(result, ensure_ascii=False)
 
 
+@dataclass(frozen=True)
+class Letter:
+    to: list[tuple[str, str]]
+    cc: list[tuple[str, str]]
+    subject: str
+    body: str
+    reply_to: str
+    files: list[tuple[str, str]]
+
+
+def _letter(arguments: dict[str, Any]) -> Letter:
+    """보낼 메일에 들어갈 것. 승인 카드의 줄도 이것으로 적는다."""
+    to, cc = recipients(arguments, "to"), recipients(arguments, "cc")
+    subject, body = _subject(arguments), _text(arguments, "body")
+    if not to:
+        raise ToolError("to 에 받는 사람의 메일 주소가 필요합니다")
+    if len(to) + len(cc) > MAX_RECIPIENTS:
+        raise ToolError(f"받는 사람은 {MAX_RECIPIENTS}명까지입니다")
+    if not body or len(body) > MAX_BODY_CHARS:
+        raise ToolError(f"body 는 1~{MAX_BODY_CHARS:,}자여야 합니다")
+    if not subject:
+        raise ToolError("subject 에 한 줄 제목을 적으세요. 답장이면 'Re: 원래 제목' 입니다")
+    reply_to = _text(arguments, "reply_to_message_id")
+    return Letter(to, cc, subject, body, reply_to, _attachments(arguments))
+
+
+def _subject(arguments: dict[str, Any]) -> str:
+    """보낼 제목. 받은 메일의 제목에서 옮겨 온, 보이지 않거나 글의 방향을 뒤집거나 줄을 나누는 글자를 뺀다."""
+    subject = _text(arguments, "subject")
+    if "\n" in subject or "\r" in subject:
+        return ""
+    return " ".join(UNSEEN.sub("", subject).splitlines()).strip()
+
+
 def _address(pair: tuple[str, str]) -> str:
     label, address = pair
-    label = re.sub(r"[\"\\\r\n]", "", label)
+    label = re.sub(r"[\"\\]", "", one_line(label))
     return f'"{label}" <{address}>' if label else address
 
 
@@ -555,6 +637,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             handler=mail.save_draft,
             check=mail.check,
             describe=lambda arguments: mail.describe("메일 초안 저장", arguments),
+            plain=partial(mail.plain, ("초안함에만 저장됨", "메일은 나가지 않음")),
             about=_people,
         ),
         tool(
@@ -569,6 +652,7 @@ def build_mail_tools(google: Connector, store: Store) -> list[Tool]:
             handler=mail.send,
             check=mail.check,
             describe=lambda arguments: mail.describe("메일 보내기", arguments),
+            plain=partial(mail.plain, ("메일이 나감", "되돌릴 수 없음")),
             about=_people,
         ),
     ]

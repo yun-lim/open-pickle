@@ -22,12 +22,21 @@ from .config import Settings
 from .events import utcnow
 from .files import FileRecord, FileRejected, image_part, read_upload
 from .jobs import BackgroundJobs, Job, job_origin
-from .lettering import PARAMETERS, PLAIN, Draw, Lettering, lettering_in, put_text, without_text
+from .lettering import (
+    PARAMETERS,
+    PLACE_NAMES,
+    PLAIN,
+    Draw,
+    Lettering,
+    lettering_in,
+    put_text,
+    without_text,
+)
 from .media import MEDIA_ASKED, ONLY_IN_CHAT, Made, MediaFailed, photo_of, text_in, title_in
 from .router import ToolSpec
 from .store import Store, new_id
 from .tools.memory import DISPLAY_ZONE
-from .tools.registry import Tool, ToolError
+from .tools.registry import Line, Plain, Tool, ToolError
 
 logger = logging.getLogger("open_pickle")
 
@@ -144,12 +153,35 @@ class ImageMaker:
             "대화에 올라오고 알림이 갑니다. 얼마나 걸리는지만 짧게 답하고, 벌써 만들었다고 하지 마세요."
         )
 
-    async def _photos(self, arguments: dict[str, Any]) -> list[bytes]:
+    async def _photo_files(self, arguments: dict[str, Any]) -> list[FileRecord]:
         file_ids = arguments.get("file_ids") or []
         if not isinstance(file_ids, list) or len(file_ids) > MAX_PHOTOS:
             raise ToolError(f"file_ids 에는 사진을 {MAX_PHOTOS}장까지 넣을 수 있습니다")
-        files = [without_text(await photo_of(self._store, file_id)) for file_id in file_ids]
+        return [await photo_of(self._store, file_id) for file_id in file_ids]
+
+    async def _photos(self, arguments: dict[str, Any]) -> list[bytes]:
+        files = map(without_text, await self._photo_files(arguments))
         return [photo for file in files for photo in file.images]
+
+    async def plain(self, arguments: dict[str, Any]) -> Plain:
+        lines = [Line("그림", title_in(arguments), ("title",))]
+        sent = "설명이"
+        if photos := await self._photo_files(arguments):
+            sent = f"설명과 사진 {len(photos)}장이"
+            names, ids = zip(*((photo.name, photo.id) for photo in photos), strict=True)
+            lines.append(Line("사진", "\n".join(names), ("file_ids",)))
+            lines.append(Line("사진 ID", "\n".join(ids), aside=True))
+        lettering = lettering_in(arguments, self._redact)
+        if lettering:
+            lines.append(Line("넣을 글자", "\n".join(lettering.lines), ("text",)))
+        if position := arguments.get("position"):
+            where = Line("글자 위치", PLACE_NAMES[position], ("position",), aside=not lettering)
+            lines.append(where)
+        if ratio := arguments.get("ratio"):
+            lines.append(Line("비율", str(ratio), ("ratio",)))
+        prompt = text_in(arguments, "prompt", PROMPT_MAX_CHARS)
+        lines.append(Line("설명", prompt, ("prompt",), long=True))
+        return Plain((f"{sent} 내 AWS 로 나감", "AWS 비용이 듦"), tuple(lines))
 
     def _request(self, prompt: str, ratio: object, photos: Iterable[bytes]) -> bytes:
         """비율을 적지 않으면 새 그림은 정사각형, 고친 그림은 첫 사진의 비율이 된다."""
@@ -348,4 +380,5 @@ class ImageMaker:
             pictures_argument="file_ids",
             optional=True,
             describe=_describe,
+            plain=self.plain,
         )

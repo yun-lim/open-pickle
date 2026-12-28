@@ -8,9 +8,21 @@ from typing import Any
 from .. import schemas as s
 from ..agent import CREATE_FILE
 from ..documents import FORMATS, make_file
-from ..files import READ_MAX_CHARS, FileRejected, label, read_pages
+from ..files import (
+    ONLY_FOR_USER,
+    READ_MAX_CHARS,
+    FileRejected,
+    clock_text,
+    label,
+    read_pages,
+    scene_pages,
+    scene_times,
+    scenes_on,
+    unseen_scenes,
+)
+from ..office_writer import count_slides
 from ..router import ToolSpec
-from ..store import Store, new_id
+from ..store import FileRecord, Store, new_id
 from .browser_worker import BrowserToolError
 from .memory import DISPLAY_ZONE
 from .registry import Tool, ToolError, ToolResult
@@ -18,6 +30,10 @@ from .registry import Tool, ToolError, ToolResult
 SEARCH_MAX_WORDS = 5
 SEARCH_TALK_CHARS = 200
 CONTENT_MAX_CHARS = 100_000
+NEW_FILE = (
+    "\n(새로 만든 파일이다. 사용자가 준 파일을 고친 것이면, 원래 파일은 그대로이고 글꼴, 색, 그림, 링크, "
+    "머리말, 쪽 배치는 옮겨지지 않았다고 답에 적는다)"
+)
 
 # 이번 답에 붙일, 모델이 만든 파일
 made_files: ContextVar[list[s.FileInfo]] = ContextVar("made_files")
@@ -49,26 +65,44 @@ def build_file_tools(
             raise ToolError(str(exc)) from None
         await store.add_file(file)
         made.append(file.info)
-        return f"만들어 이번 답에 붙였습니다: {file.id}: {file.name}"
+        # 긴 글은 저절로 여러 장으로 나뉜다. 모델이 쓴 장 수와 다를 수 있다.
+        count = f" (슬라이드 {count_slides(file.data)}장)" if file.name.lower().endswith(".pptx") else ""
+        return f"만들어 이번 답에 붙였습니다: {file.id}: {file.name}{count}{NEW_FILE}"
 
     async def read(arguments: dict[str, Any]) -> str | ToolResult:
         file = await store.get_file(str(arguments.get("file_id")))
         made = {info.id for info in made_files.get([])}
         if file is None or (file.message_id is None and file.id not in made):
             raise ToolError("그런 파일이 없습니다. file_search 로 file_id 를 찾으세요")
-        page = arguments.get("page", 1)
-        if not isinstance(page, int) or not 1 <= page <= max(len(file.pages), 1):
-            raise ToolError(f"page 는 1부터 {max(len(file.pages), 1)}까지입니다")
+        page, pages = arguments.get("page", 1), max(len(file.pages), scene_pages(file), 1)
+        if not isinstance(page, int) or not 1 <= page <= pages:
+            raise ToolError(f"page 는 1부터 {pages}까지입니다")
+        if file.scenes_ms:
+            return look(file, page, pages)
         text, more = read_pages(file, page, READ_MAX_CHARS)
         lines = [f"{file.name} ({label(file)})", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")
         if file.kind == "video":
             lines.append("(영상의 내용은 볼 수 없다)")
+        if file.kind == "image" and not file.images:
+            lines.append(f"({ONLY_FOR_USER} 볼 수 없다)")
         images = tuple(file.images) if page == 1 else ()
         if images:
             lines.append(f"(사진 {len(images)}장을 이어서 붙였다)")
         return ToolResult(redact("\n".join(line for line in lines if line)), images)
+
+    def look(file: FileRecord, page: int, pages: int) -> ToolResult:
+        scenes = scenes_on(file, page)
+        unseen = unseen_scenes.get({}).setdefault(file.id, set(range(len(file.scenes_ms))))
+        unseen.difference_update(scenes)
+        lines = [
+            f"{file.name} (영상 {clock_text(file.duration_ms or 0)}, 소리는 들을 수 없음)",
+            f"(장면 {len(scenes)}장을 이어서 붙였다. 차례로 {scene_times(file, scenes)})",
+        ]
+        if page < pages:
+            lines.append(f"(보지 않은 장면이 더 있다. page={page + 1} 로 이어 본다)")
+        return ToolResult(redact("\n".join(lines)), tuple(file.images[n] for n in scenes))
 
     async def search(arguments: dict[str, Any]) -> str:
         query = arguments.get("query")
@@ -88,10 +122,13 @@ def build_file_tools(
         Tool(
             ToolSpec(
                 CREATE_FILE,
-                "내려받을 문서나 표를 만들어 이번 답에 붙인다. 사용자가 파일, PDF, 엑셀, 문서로 달라고 "
-                "하거나 인쇄하고 제출할 글일 때 쓴다. 그냥 물어본 것은 파일 없이 답한다. "
-                "PDF 는 content 에 쓴 마크다운(제목, 목록, 표)을 조판하고, 엑셀(xlsx)은 쉼표로 나눈 표로 "
-                "만든다. 만든 파일을 고쳐 달라고 하면 read_file 로 읽고 고친 전체 내용으로 새로 만든다. "
+                "내려받을 문서나 표를 만들어 이번 답에 붙인다. 사용자가 파일, PDF, 워드, PPT, 엑셀, 문서로 "
+                "달라고 하거나 인쇄하고 제출할 글일 때 쓴다. 그냥 물어본 것은 파일 없이 답한다. "
+                "PDF, 워드(docx), 파워포인트(pptx)는 content 에 쓴 마크다운(제목, 목록, 표)을 조판하고, "
+                "엑셀(xlsx)은 쉼표로 나눈 표로 만든다. 그림, 차트, 애니메이션은 넣지 못한다. "
+                "한글(hwp, hwpx) 파일은 만들지 못하니, 한글에서 열 수 있는 워드로 만들지 물어본다. "
+                "파일을 고쳐 달라고 하면 read_file 로 끝까지 읽고 고친 전체 내용으로 새로 만든다. 사용자가 준 "
+                "파일도 글로 새로 만드는 것이라 원래의 글꼴, 색, 그림, 링크, 머리말, 쪽 배치는 지키지 못한다. "
                 "답에는 파일에 무엇을 담았는지만 짧게 적고 내용을 되풀이하지 않는다.",
                 {
                     "type": "object",
@@ -103,7 +140,9 @@ def build_file_tools(
                         },
                         "content": {
                             "type": "string",
-                            "description": "pdf 와 md 는 마크다운. xlsx 와 csv 는 첫 줄이 제목인, "
+                            "description": "pdf, docx, md 는 마크다운. pptx 도 마크다운이고 '# 제목' 은 표지, "
+                            "'## 제목' 마다 한 장이다. 한 장에는 짧은 목록 3~6개나 표 하나만 두고, 발표할 말은 "
+                            "그 장 끝에 '메모: …' 한 문단으로 적는다. xlsx 와 csv 는 첫 줄이 제목인, "
                             "쉼표로 나눈 표. 쉼표나 줄바꿈이 든 칸은 큰따옴표로 감싸고, "
                             "합계는 수식 대신 계산한 값을 적는다",
                         },
@@ -119,8 +158,8 @@ def build_file_tools(
         Tool(
             ToolSpec(
                 "read_file",
-                "사용자가 대화에 붙였던 파일의 글과 사진을 다시 읽는다. 이번 메시지에 붙은 파일은 이미 "
-                "보이므로, 앞선 대화의 파일이나 길어서 잘린 뒷부분을 읽을 때 쓴다.",
+                "사용자가 대화에 붙였던 파일의 글과 사진, 영상의 장면을 다시 본다. 이번 메시지에 붙은 파일은 이미 "
+                "보이므로, 앞선 대화의 파일이나 길어서 잘린 뒷부분, 아직 보지 않은 장면을 볼 때 쓴다.",
                 {
                     "type": "object",
                     "properties": {

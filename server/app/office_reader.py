@@ -68,6 +68,7 @@ FOR_READING_ONLY = "배포용으로 저장한 한글 파일은 읽지 못합니�
 
 SAME = "〃"
 PICTURE, CHART, OBJECT, VIDEO = "(그림)", "(차트)", "(차트나 끼워 넣은 개체)", "(영상)"
+HIDDEN = "(숨긴 글)"
 # 한글 문서의 개체. 이름은 .hwpx, 숫자는 .hwp 의 기록 종류다.
 _OBJECT_MARKS = {"pic": PICTURE, "chart": CHART, "ole": OBJECT, "video": VIDEO, 85: PICTURE, 84: OBJECT, 98: VIDEO}
 UNREAD_FORM, UNDECIDED = "(양식 칸을 읽지 못함)", "(골랐는지 정해지지 않은 칸)"
@@ -1239,7 +1240,8 @@ def _slide_blocks(
 ) -> list[Any]:
     blocks: list[Any] = []
     for shape in _children(shapes):
-        name = _name(shape)
+        name, before = _name(shape), len(blocks)
+        hidden = len(shape) > 0 and _attr(_child(shape[0], "cNvPr"), "hidden") in ("1", "true")
         if name == "AlternateContent":
             blocks += _slide_blocks(_choice(shape), package, links, only)
         elif name in ("grpSp", "twoCellAnchor", "oneCellAnchor", "absoluteAnchor"):
@@ -1249,8 +1251,8 @@ def _slide_blocks(
             role = _attr(holder, "type", "body") if holder is not None else ""
             if role in _SLIDE_FURNITURE or (only and role != only):
                 continue
-            texts = [_slide_text(p) for p in _all(_child(shape, "txBody"), "p")]
-            if role in ("title", "ctrTitle") and any(texts):
+            texts = _slide_texts(_all(_child(shape, "txBody"), "p"))
+            if role in ("title", "ctrTitle") and any(texts) and not hidden:
                 blocks.append(f"# {' '.join(' '.join(texts).split())}")
             else:
                 blocks += texts
@@ -1265,7 +1267,58 @@ def _slide_blocks(
                 blocks += _diagram(package, links, ids)
         elif name == "pic" and not only:
             blocks.append(PICTURE if next(_all(shape, "videoFile"), None) is None else VIDEO)
+        if hidden:
+            blocks[before:] = _marked_hidden(blocks[before:])
     return blocks
+
+
+def _marked_hidden(blocks: list[Any]) -> list[Any]:
+    """화면에 보이지 않는 도형의 글을 보이는 글과 가린다."""
+    marked: list[Any] = []
+    for block in blocks:
+        if isinstance(block, Table):
+            marked += [HIDDEN, block]
+        elif block in ("", PICTURE, VIDEO, CHART, OBJECT) or block.startswith(HIDDEN):
+            marked.append(block)
+        else:
+            marked.append("\n".join(f"{HIDDEN} {line.strip()}" for line in block.split("\n") if line.strip()))
+    return marked
+
+
+# 파워포인트의 번호 모양에서 세는 법과 글. "alphaLcPeriod" 는 a. 이다.
+_SLIDE_COUNTS = {
+    "alphaLc": "lowerLetter", "alphaUc": "upperLetter", "romanLc": "lowerRoman", "romanUc": "upperRoman",
+    "circleNum": "decimalEnclosedCircle",
+}
+_SLIDE_MARKS = {"ParenBoth": "(%1)", "ParenR": "%1)", "Period": "%1.", "Plain": "%1", "Minus": "%1 -"}
+_CHECK_MARKS = "☑☐☒✓✔✗✘"
+
+
+def _slide_texts(paragraphs: Iterable[ET.Element]) -> list[str]:
+    """문단들의 글. 저절로 붙는 번호와 점은 글자로 적혀 있지 않아 여기서 적는다."""
+    texts: list[str] = []
+    counts: dict[int, tuple[str, int, int]] = {}
+    for paragraph in paragraphs:
+        said, look = _slide_text(paragraph), _child(paragraph, "pPr")
+        if not said:
+            texts.append(said)
+            continue
+        level, auto = int(_attr(look, "lvl", "0")), _child(look, "buAutoNum")
+        counts = {one: count for one, count in counts.items() if one <= level}
+        mark, before = "", counts.pop(level, None)
+        if auto is not None:
+            kind, start = _attr(auto, "type"), int(_attr(auto, "startAt", "1"))
+            now = before[2] + 1 if before and before[:2] == (kind, start) else start
+            counts[level] = kind, start, now
+            count = next((name for prefix, name in _SLIDE_COUNTS.items() if kind.startswith(prefix)), "decimal")
+            shape = next((text for end, text in _SLIDE_MARKS.items() if kind.endswith(end)), "%1.")
+            mark = shape.replace("%1", NUMBER_FORMATS.get(count, str)(now)) + " "
+        elif (dot := _child(look, "buChar")) is not None:
+            shown = _symbols(_attr(dot, "char"), _attr(_child(look, "buFont"), "typeface"))
+            mark = f"- {shown} " if shown and shown in _CHECK_MARKS else "- "
+        inside = said.lstrip(" ")
+        texts.append(said[: len(said) - len(inside)] + mark + inside)
+    return texts
 
 
 def _slide_text(paragraph: ET.Element) -> str:
@@ -1295,7 +1348,7 @@ def _slide_table(table: ET.Element) -> Table:
             merged = "1" in (_attr(cell, "hMerge"), _attr(cell, "vMerge")) or "true" in (
                 _attr(cell, "hMerge"), _attr(cell, "vMerge")
             )
-            line.append(None if merged else [_slide_text(p) for p in _all(cell, "p")])
+            line.append(None if merged else _slide_texts(_all(cell, "p")))
         rows.append(line)
     return Table(rows)
 
