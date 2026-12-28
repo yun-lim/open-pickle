@@ -17,6 +17,7 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,6 +30,7 @@ import okhttp3.WebSocketListener
 import okio.BufferedSink
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -176,10 +178,49 @@ class RuntimeApiClient(
         @SerialName("answered_by_task_id") val answeredBy: String? = null,
     )
 
-    /** items 는 오래된 순이다. [nextCursor] 로 그보다 앞의 메시지를 이어 받고, null 이면 더 없다. */
+    /**
+     * items 는 오래된 순이다. [nextCursor] 로 그보다 앞의 메시지를 이어 받고, null 이면 더 없다.
+     * [newerCursor] 는 [messagesFrom] 과 [messagesSince] 에서 그 뒤의 메시지를 이어 받을 자리다.
+     */
     @Serializable
     data class ChatMessageList(
         val items: List<ChatMessageDto> = emptyList(),
+        @SerialName("next_cursor") val nextCursor: String? = null,
+        @SerialName("newer_cursor") val newerCursor: String? = null,
+    )
+
+    @Serializable
+    private data class MessageSearchRequest(val text: String, val cursor: String? = null)
+
+    /** 찾은 글. [found] 는 찾는 말과 맞은 부분이고 [text] 에 있는 그대로다. */
+    @Serializable
+    data class FoundMessageDto(
+        val id: String,
+        val role: String,
+        val text: String,
+        @SerialName("created_at") val createdAt: String,
+        val found: List<String> = emptyList(),
+    )
+
+    /** 새것부터다. */
+    @Serializable
+    data class FoundMessageList(
+        val items: List<FoundMessageDto> = emptyList(),
+        @SerialName("next_cursor") val nextCursor: String? = null,
+    )
+
+    /** 대화에서 주고받은 파일과, 그 파일이 붙은 메시지. */
+    @Serializable
+    data class SharedFileDto(
+        @SerialName("message_id") val messageId: String,
+        @SerialName("sent_at") val sentAt: String,
+        val file: FileDto,
+    )
+
+    /** 새것부터다. */
+    @Serializable
+    data class SharedFileList(
+        val items: List<SharedFileDto> = emptyList(),
         @SerialName("next_cursor") val nextCursor: String? = null,
     )
 
@@ -391,16 +432,47 @@ class RuntimeApiClient(
         json.decodeFromString(execute(authed("/api/v1/conversations/main").get().build()))
 
     /** 최근 메시지 [limit] 건(오래된 순). [cursor] 를 주면 그보다 앞의 [limit] 건이다. */
-    suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList {
-        val url = httpUrl("/api/v1/conversations").toHttpUrl().newBuilder()
-            .addPathSegment(conversationId).addPathSegment("messages")
+    suspend fun listMessages(conversationId: String, limit: Int = 100, cursor: String? = null): ChatMessageList =
+        readMessages(conversationId, limit, "cursor" to cursor)
+
+    /** [messageId] 부터 뒤로 [limit] 건. [ChatMessageList.newerCursor] 를 넣으면 이어 읽는다. */
+    suspend fun messagesFrom(conversationId: String, messageId: String, limit: Int): ChatMessageList =
+        readMessages(conversationId, limit, "from_message_id" to messageId)
+
+    /** [since] 부터 뒤로 [limit] 건. */
+    suspend fun messagesSince(conversationId: String, since: Instant, limit: Int): ChatMessageList =
+        readMessages(conversationId, limit, "since" to since.toString())
+
+    private suspend fun readMessages(conversationId: String, limit: Int, from: Pair<String, String?>): ChatMessageList {
+        val url = conversationUrl(conversationId, "messages")
             .addQueryParameter("limit", limit.coerceIn(1, 500).toString())
-            .apply { cursor?.let { addQueryParameter("cursor", it) } }
+            .apply { from.second?.let { addQueryParameter(from.first, it) } }
             .build()
-        val request = Request.Builder().url(url)
-            .header("Authorization", "Bearer $apiToken").get().build()
-        return json.decodeFromString(execute(request))
+        return json.decodeFromString(execute(authed(url).get().build()))
     }
+
+    /** 낱말이 모두 든 글을 새것부터. 찾는 말이 서버의 접근 기록에 남지 않게 본문으로 보낸다. */
+    suspend fun searchMessages(conversationId: String, text: String, cursor: String? = null): FoundMessageList {
+        val payload = json.encodeToString(MessageSearchRequest(text, cursor))
+        val url = conversationUrl(conversationId, "messages", "search").build()
+        return json.decodeFromString(execute(authed(url).post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()))
+    }
+
+    /** 대화에서 주고받은 [kinds] 의 파일을 새것부터. */
+    suspend fun sharedFiles(conversationId: String, kinds: List<String>, cursor: String? = null): SharedFileList {
+        val url = conversationUrl(conversationId, "files").apply {
+            kinds.forEach { addQueryParameter("kind", it) }
+            cursor?.let { addQueryParameter("cursor", it) }
+        }.build()
+        return json.decodeFromString(execute(authed(url).get().build()))
+    }
+
+    private fun conversationUrl(conversationId: String, vararg path: String): HttpUrl.Builder =
+        httpUrl("/api/v1/conversations").toHttpUrl().newBuilder().addPathSegment(conversationId)
+            .apply { path.forEach(::addPathSegment) }
+
+    private fun authed(url: HttpUrl): Request.Builder =
+        Request.Builder().url(url).header("Authorization", "Bearer $apiToken")
 
     suspend fun getTask(taskId: String): TaskDto =
         json.decodeFromString(execute(authed("/api/v1/tasks/$taskId").get().build()))
