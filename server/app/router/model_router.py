@@ -247,23 +247,24 @@ class DeepSeekProvider(ModelProvider):
                 logger.warning("model is busy: HTTP %s", response.status_code)
                 async with stepped_aside():
                     await _sleep(_retry_after(response, delay))
-            answered, refused = False, thinks and response.status_code == 400
+            again, blank = thinks and response.status_code == 400, True
             async with aclosing(response):
-                if response.status_code != 200 and not refused:
+                if response.status_code != 200 and not again:
                     raise ProviderError(_describe_status(response.status_code))
-                if not refused:
+                if not again:
                     lines = response.aiter_lines()
                     async for chunk in _parse_stream(lines):
-                        answered = answered or bool(
+                        blank = blank and not (
                             chunk.text.strip() or chunk.tool_calls or chunk.truncated
                         )
-                        yield chunk if answered else replace(chunk, reasoning="")
+                        again = thinks and blank and bool(chunk.reasoning)
+                        yield replace(chunk, reasoning="") if again else chunk
                     # [DONE] 뒤의 끝 표시까지 읽어야 이 연결을 다시 쓸 수 있다.
                     with suppress(TimeoutError, httpx.HTTPError):
                         async with asyncio.timeout(1):
                             async for _ in lines:
                                 pass
-            if thinks and not answered:
+            if again:
                 logger.warning("no answer with thinking on: HTTP %s", response.status_code)
                 async with aclosing(self.stream(_without_thinking(request))) as chunks:
                     async for chunk in chunks:
