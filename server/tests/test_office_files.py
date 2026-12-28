@@ -325,6 +325,47 @@ def test_what_lies_over_the_cells_is_told():
     assert boxed(book) == f"[시트: Sheet]\n행 | A | B\n1 | 합계 | 300\n{over}"
 
 
+def test_text_in_hidden_shapes_is_told_apart():
+    def box(text, hidden="", role=""):
+        holder = f'<x:nvPr><x:ph type="{role}"/></x:nvPr>' if role else ""
+        lines = "<a:br/>".join(f"<a:r><a:t>{line}</a:t></a:r>" for line in text.split("|"))
+        return (
+            f'<x:sp><x:nvSpPr><x:cNvPr id="2" name="a"{hidden}/>{holder}</x:nvSpPr>'
+            f"<x:txBody><a:p>{lines}</a:p></x:txBody></x:sp>"
+        )
+
+    off, on = ' hidden="1"', ' hidden="0"'
+    table = "<a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>옛 값</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>"
+    group = f'<x:grpSp><x:nvGrpSpPr><x:cNvPr id="3" name="b"{off}/></x:nvGrpSpPr>{box("묶음")}{box("안", off)}</x:grpSp>'
+    shapes = (
+        f'{box("새 합계 300")}{box("옛 합계 999|세금 빼고", off)}{box("보임", on)}{group}<x:pic/>'
+        f'<x:graphicFrame><x:nvGraphicFramePr><x:cNvPr id="4" name="c"{off}/></x:nvGraphicFramePr>{table}</x:graphicFrame>'
+    )
+    said = "새 합계 300\n(숨긴 글) 옛 합계 999\n(숨긴 글) 세금 빼고\n보임\n(숨긴 글) 묶음\n(숨긴 글) 안\n(그림)\n(숨긴 글)\n옛 값"
+
+    out = io.BytesIO()
+    Workbook().save(out)
+    with zipfile.ZipFile(out) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    parts["xl/worksheets/_rels/sheet1.xml.rels"] = links(("drawing", "../drawings/drawing1.xml"))
+    parts["xl/drawings/drawing1.xml"] = (
+        f'<x:wsDr xmlns:x="x" xmlns:a="a"><x:twoCellAnchor><x:from/>{shapes}</x:twoCellAnchor></x:wsDr>'
+    )
+    assert pages("견적.xlsx", zipped(parts))[0].endswith(f"(칸 밖에 얹은 글과 그림)\n{said}")
+
+    show = (
+        f'<p:presentation xmlns:p="p" xmlns:r="{RELATIONSHIPS}"><p:sldIdLst><p:sldId id="256" r:id="r1"/>'
+        "</p:sldIdLst></p:presentation>"
+    )
+    slide = (
+        f'<x:sld xmlns:x="x" xmlns:a="a"><x:cSld><x:spTree>{box("옛 제목", off, "title")}{shapes}</x:spTree></x:cSld></x:sld>'
+    )
+    data = zipped(office("ppt/presentation.xml", SLIDES_TYPE, show, **{
+        "ppt/_rels/presentation.xml.rels": links(("slide", "slides/slide1.xml")), "ppt/slides/slide1.xml": slide,
+    }))
+    assert pages("계획.pptx", data) == [f"[슬라이드 1]\n(숨긴 글) 옛 제목\n{said}"]
+
+
 def test_a_long_sheet_is_split_with_its_header_and_says_where_it_stopped():
     book = Workbook(write_only=True)
     sheet = book.create_sheet("거래")
