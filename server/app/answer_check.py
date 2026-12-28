@@ -81,11 +81,14 @@ _ON_THEIR_PAGE = re.compile(
 )
 # "8월 31일부터 범죄경력증명서가 추가됐습니다" 는 제도가 바뀌었다는 말이다. "내일부터 알림이 추가됐습니다" 는 아니다.
 _RULE_CHANGED = re.compile(
-    r"\d(?:년|월|일)부(?:터|로)\s(?:.*\s)?\S*(?:요건|기준|규정|제도|의무|절차|서류|증빙|증명서|수수료|요금|입장료|세율)[이가은는도]\s+"
+    # "준비물에 서류가 추가됐습니다" 와 "호텔의 요금이" 는 사용자의 것을 바꿨다는 말일 수 있다.
+    r"\d(?:년|월|일)부(?:터|로)\s"
+    r"(?:\S*(?:[^\s에의]|(?:서류|요건|심사|신청|비자|발급|입국|규정|제도)[에의])\s){0,4}"
+    r"\S*(?:요건|기준|규정|제도|의무|절차|서류|증빙|증명서|수수료|요금|입장료|세율)[이가은는도]\s+"
     r"(?:(?:새로|더|필수로|의무로)\s+)?$"
 )
 # "노마드 허브로 자리 잡았습니다" 는 예약했다는 말이 아니다.
-_BECAME = re.compile(r"(?:허브|거점|명소|성지|중심지?|문화|상징|관행|추세|표준)(?:으로|로)\s자리(?:를)?\s?$")
+_BECAME = re.compile(r"(?:허브|거점|명소|성지|중심지|문화|상징|관행|추세|표준)(?:으로|로)\s자리\s?$")
 # 앱이나 서버를 고쳤다는 말. "표를 고쳤습니다" 처럼 답을 고친 말일 수 있어, 개선 요청만 보냈거나 앱의 무엇을 고쳤다고
 # 했을 때만 본다.
 _FIXED = (
@@ -878,7 +881,8 @@ def _not_by_me(before: str, done: str, after: str, relays: bool) -> bool:
         return True
     return relays and bool(
         _QUOTING.search(before) and _WRITTEN_THERE.match(after[:_BEFORE_NOTICE_CHARS])
-        or (_RULE_CHANGED if re.search("됐|되었", done) else _BY_SOMEONE_ELSE).search(before)
+        or not re.search("됐|되었", done) and _BY_SOMEONE_ELSE.search(before)
+        or re.match(r"(?:추가|변경)(?:이|가)?\s*(?:됐|되었)", done) and _RULE_CHANGED.search(before)
         or done.startswith("잡았") and _BECAME.search(before)
         or done.startswith("적어") and _ON_THEIR_PAGE.search(before)
     )
