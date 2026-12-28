@@ -118,11 +118,12 @@ internal fun confirmSent(
     localId: String,
     messageId: String,
     createdAt: Instant?,
+    taskId: String? = null,
 ): List<ChatBubble> {
     val others = bubbles.filter { it.id != localId }
     if (others.any { it.id == messageId }) return others
     val sent = bubbles.firstOrNull { it.id == localId } ?: return bubbles
-    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt))
+    return addBubble(others, sent.copy(id = messageId, deliveryIssue = null, createdAt = createdAt, taskId = taskId))
 }
 
 /**
@@ -135,9 +136,11 @@ internal fun newBubble(
     attachments: List<FileDto>,
     shown: List<ChatBubble>,
     serverNow: Instant? = null,
+    replyTo: String? = null,
 ): ChatBubble {
     val last = shown.mapNotNull { it.createdAt }.maxOrNull()
-    return ChatBubble(id, true, text, attachments = attachments, sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) })
+    val sentAfter = last?.let { maxOf(it, serverNow?.minus(CLOCK_SLACK) ?: it) }
+    return ChatBubble(id, true, text, attachments = attachments, sentAfter = sentAfter, replyTo = replyTo)
 }
 
 /** 서버의 id 를 모르는 이 말풍선이 [saved] 로 저장된 것인지. 보내기 전부터 있던 같은 글은 아니다. */
@@ -152,7 +155,7 @@ private fun List<ChatMessageDto>.toBubbles(): List<ChatBubble> = this
     .map {
         ChatBubble(
             id = it.id, fromUser = it.role == "user", text = it.text, attachments = it.attachments,
-            createdAt = serverTime(it.createdAt), taskId = it.taskId,
+            createdAt = serverTime(it.createdAt), taskId = it.taskId, replyTo = it.replyTo, answeredBy = it.answeredBy,
         )
     }
 
@@ -185,8 +188,11 @@ internal fun mergeServerHistory(
     gap: Boolean = false,
 ): HistoryMerge {
     val read = server.toBubbles()
+    // 하던 답에 합쳐진 말의 답은 오지 않는다. 받던 글이 있어도 버린다.
+    val merged = read.filter { it.answeredBy != null }.mapNotNullTo(HashSet()) { it.taskId }
+    val expected = local.filterNot { !it.fromUser && it.taskId in merged }
     // 끊긴 사이 답이 저장됐으면 기다리던 말풍선이 그 답이 된다.
-    val held = read.filter { !it.fromUser }.fold(local) { bubbles, answer -> takeOver(bubbles, answer.id, answer.taskId) }
+    val held = read.filter { !it.fromUser }.fold(expected) { bubbles, answer -> takeOver(bubbles, answer.id, answer.taskId) }
     val slots = held.associate { it.id to it.slot }
     val fromServer = read.map { it.copy(slot = slots[it.id]) }
     val serverIds = fromServer.mapTo(HashSet()) { it.id }
