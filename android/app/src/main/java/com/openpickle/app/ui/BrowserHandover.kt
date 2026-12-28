@@ -232,11 +232,9 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
         val wide = LocalConfiguration.current.run {
             orientation == Configuration.ORIENTATION_LANDSCAPE && screenWidthDp >= WIDE_MIN_DP
         }
-        // 가로에서 큰 글씨로 쓰는 동안에는 옆에 입력 칸만 들어간다. 비밀번호를 쓰는 곳이 보이게 주소는 페이지 위로 옮긴다.
-        val tight = wide && typing && density.fontScale >= LARGE_TEXT
 
         val header = @Composable {
-            ScreenHeader(handover, site, session, brief = tight, onClose = { handovers.close() })
+            ScreenHeader(handover, site, session, onClose = { handovers.close() })
             // 글을 쓰는 동안에는 화면을 볼 자리를 먼저 남긴다.
             if (!typing) HandoverNote(handover, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         }
@@ -259,17 +257,18 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                 // 폰을 가로로 들면 높이가 모자란다. 페이지가 높이를 다 쓰게 나머지를 옆에 둔다.
                 Row(Modifier.safeDrawingPadding()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
-                        if (tight) header()
+                        // 키보드가 뜨면 옆에는 입력 칸만 들어간다. 비밀번호를 쓰는 곳이 늘 보이게 주소는 페이지 위에 둔다.
+                        if (typing) SiteLine(site, session)
                         page(Modifier.weight(1f).fillMaxWidth())
                     }
                     VerticalDivider(color = line)
                     Column(Modifier.width(SIDE_WIDTH).fillMaxHeight()) {
                         // 자리가 모자라면 위쪽만 민다. 글을 쓰는 칸과 끝내는 단추는 늘 보인다.
                         val scroll = rememberScrollState()
-                        // 주소가 바뀌거나 막히거나 글을 쓰기 시작하면 밀어 둔 것을 되돌려 보인다.
-                        LaunchedEffect(site, session.problem ?: session.notice, typing) { scroll.animateScrollTo(0) }
+                        // 주소가 바뀌거나 막히면 밀어 둔 것을 되돌려 보인다.
+                        LaunchedEffect(site, session.problem ?: session.notice) { scroll.animateScrollTo(0) }
                         Column(Modifier.weight(1f).verticalScroll(scroll)) {
-                            if (!tight) {
+                            if (!typing) {
                                 header()
                                 if (secure) PageButtons(session, typing, wide = true)
                             }
@@ -304,14 +303,14 @@ private fun SecureWindow() {
 }
 
 @Composable
-private fun ScreenHeader(handover: Handover, site: String, session: HandoverSession, brief: Boolean, onClose: () -> Unit) {
+private fun ScreenHeader(handover: Handover, site: String, session: HandoverSession, onClose: () -> Unit) {
     val trouble = session.problem ?: session.notice
     Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
         Column(Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)) {
             // 비밀번호를 넣을 곳이므로 주소는 줄이지 않고 다 보인다.
             Text(site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-            if (!brief || trouble != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     trouble ?: handover.reason,
                     Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
@@ -321,6 +320,22 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
                 )
                 RemainingTime(remainingTime(handover.expiresAt))
             }
+        }
+    }
+}
+
+/** 가로에서 글을 쓰는 동안의 주소. 페이지를 볼 자리가 남게 막힌 까닭만 함께 보인다. */
+@Composable
+private fun SiteLine(site: String, session: HandoverSession) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+        Text(site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+        (session.problem ?: session.notice)?.let {
+            Text(
+                it,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalOpenPickleColors.current.warning,
+            )
         }
     }
 }
@@ -404,7 +419,7 @@ private fun Page(handover: Handover, site: String, session: HandoverSession, typ
 @Composable
 private fun PageButtons(session: HandoverSession, typing: Boolean, wide: Boolean) {
     // 글자를 크게 쓰면 자리가 모자란다. 화면을 볼 자리를 먼저 남긴다.
-    val roomy = LocalDensity.current.fontScale < LARGE_TEXT
+    val roomy = LocalDensity.current.fontScale < 1.5f
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (roomy && !typing) {
             Text(
@@ -448,6 +463,7 @@ private fun Controls(site: String, session: HandoverSession, secure: Boolean, ty
                         value = text,
                         onValueChange = { text = it.take(MAX_TEXT) },
                         label = "입력할 글 · 저장하지 않습니다",
+                        labelLines = if (typing) 1 else Int.MAX_VALUE,
                         modifier = Modifier.weight(1f).onPreviewKeyEvent {
                             (it.isCtrlPressed || it.isMetaPressed) && (it.key == Key.C || it.key == Key.X)
                         },
@@ -523,7 +539,6 @@ private const val MAX_TEXT = 2_000
 
 /** 이보다 좁으면 가로가 길어도 옆에 나란히 두지 않는다. 화면을 위아래로 나눠 쓸 때가 그렇다. */
 private const val WIDE_MIN_DP = 600
-private const val LARGE_TEXT = 1.5f
 private val SIDE_WIDTH = 320.dp
 
 private val PAGE_BUTTONS = listOf<Pair<String, HandoverInput>>(
