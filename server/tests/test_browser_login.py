@@ -406,6 +406,8 @@ DRIVES = {
     "itself": "location.href = '{shop}/gift'",
     "window": "window.open('{shop}/gift')",
     "blank": "window.open('about:blank').location.href = '{shop}/gift'",
+    "same": "w.location.href = location.href;"
+    " setTimeout(() => {{ w.location.href = 'javascript:location.href = \"{shop}/gift\"' }}, 500)",
     "borrowed": "w.location.href = 'about:blank'; setTimeout(() => w.open('{shop}/gift'), 300)",
 }
 

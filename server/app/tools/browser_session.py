@@ -703,7 +703,8 @@ class BrowserSessions:
             await self._settle(session)
         page = session.page
         title = session.hide(await page.title())
-        body = session.hide(await page.inner_text("body"))
+        # 이동을 끊은 페이지에는 body 가 없을 수 있다.
+        body = session.hide(await page.inner_text("html"))
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
         session.elements = {}

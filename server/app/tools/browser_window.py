@@ -367,7 +367,8 @@ class Window:
                 for target in targets:
                     self.strangers.pop(target, None)
             elif self.strangers and self.approved:
-                if not self._stranger_may_go(host, referer, popup and not by_page):
+                its_own = popup or all(target in self.strangers for target in targets)
+                if not self._stranger_may_go(host, referer, its_own, popup and not by_page):
                     return False
                 self.strangers.update(dict.fromkeys(targets, host))
                 return True
@@ -385,14 +386,14 @@ class Window:
     def _own_pages(self) -> list[Any]:
         return [page for page in self.context.pages if self._target(page) not in self.strangers]
 
-    def _stranger_may_go(self, host: str, referer: str, by_frame: bool) -> bool:
+    def _stranger_may_go(self, host: str, referer: str, its_own: bool, by_frame: bool) -> bool:
         """로그인하기 전에 열려 있던 다른 사이트의 페이지가 일으켰거나, 일으켰을지 모르는 이동을 둘지.
 
-        자기 사이트로만 간다. 누가 일으켰는지 모르면 로그인이 실리지 않는 곳에만 간다.
+        자기 창에서 자기 사이트로만 간다. 누가 일으켰는지 모르면 로그인이 실리지 않는 곳에만 간다.
         """
         if not referer:
             return not (by_frame or self.carries(host))
-        return any(
+        return its_own and any(
             self.same_site(site, _host(referer)) and self.same_site(site, host)
             for site in self.strangers.values()
         )
