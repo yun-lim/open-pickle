@@ -287,6 +287,20 @@ async def test_text_shorter_than_cap_is_not_truncated():
     assert result.truncated is False
 
 
+def test_a_vault_value_where_the_page_is_cut_is_hidden(make_client):
+    runtime = make_client(vault_key="ab" * 32).app.state.runtime
+    runtime.vault._remember("password", "S3cret-pw-value")
+    body = "가" * (MAX_PAGE_TEXT_CHARS - 5) + "S3cret-pw-value"
+    reader = runtime.browser_reader
+    reader._resolver = make_resolver()[0]
+    reader._fetcher, _ = make_fetcher(
+        FetchedPage(final_url="https://example.com/", status_code=200, title="글", body=body)
+    )
+
+    result = asyncio.run(reader.read("https://example.com/"))
+    assert result.text.startswith("가" * (MAX_PAGE_TEXT_CHARS - 5)) and "S3" not in result.text
+
+
 # --- 비정상 응답 · 타임아웃 · 사람 확인 ---
 
 
