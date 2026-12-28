@@ -1196,9 +1196,13 @@ class BrowserSessions:
             )
         page = session.page
         title = session.hide(await page.title())
-        # 이동을 끊은 페이지에는 body 가, 답의 머리만 온 페이지에는 html 도 없을 수 있다. inner_text 는 그런 페이지와 옮겨 갈
-        # 페이지의 답을 기다리는 화면에서 30초 뒤에 실패한다.
-        body = await page.evaluate("document.documentElement?.innerText") or ""
+        # 이동을 끊은 페이지에는 body 가 없을 수 있다.
+        if session.answers is None and not session.half_read():
+            body = await page.inner_text("html")
+        else:
+            # 옮겨 갈 페이지의 답을 기다리는 동안 Chromium 은 지금 화면도 읽어 주지 않아, inner_text 는 30초 뒤에 실패한다.
+            # 답이 오거나 프록시가 연결을 끊을 때까지 기다린다. 답의 머리만 온 페이지에는 html 도 없을 수 있다.
+            body = await page.evaluate("document.documentElement?.innerText") or ""
         body = session.hide(body)
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
