@@ -49,9 +49,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -80,11 +82,12 @@ private const val SAVED = "사진첩에 저장했습니다."
 /** 영상이 화면에 이만큼 머물면 받기 시작한다. */
 private const val STAY_MILLIS = 500L
 
-/** 아직 보내지 않은 파일. [uploaded] 가 있어야 보낼 수 있고, [problem] 은 올리지 못한 이유다. */
+/** 아직 보내지 않은 파일. [uploaded] 가 있어야 보낼 수 있고, [progress] 는 영상을 어디까지 올렸는지, [problem] 은 올리지 못한 이유다. */
 internal data class DraftFile(
     val key: Long,
     val uri: Uri? = null,
     val name: String = "",
+    val progress: String = "",
     val uploaded: FileDto? = null,
     val problem: String? = null,
 )
@@ -195,14 +198,17 @@ private fun DraftTile(draft: DraftFile, files: AttachmentFiles?, onRemove: () ->
     val thumbnail = if (uploaded != null && (video || uploaded.kind == "image")) {
         rememberPicture(uploaded, files, SMALL_LONG_SIDE).image
     } else null
+    val progress = draft.progress.takeIf { uploaded == null && draft.problem == null }.orEmpty()
     val state = when {
         draft.problem != null -> "올리지 못함"
-        uploaded == null -> "올리는 중"
+        uploaded == null -> setOf("올리는 중", progress).filter { it.isNotEmpty() }.joinToString()
         else -> "올림"
     }
+    // 큰 글씨에서도 "장면 24/24" 가 한 줄에 들어간다.
+    val wide = 132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     Box(
         Modifier
-            .size(width = if (thumbnail != null) 72.dp else 132.dp, height = 72.dp)
+            .size(width = if (thumbnail != null) 72.dp else wide, height = 72.dp)
             .clip(MaterialTheme.shapes.medium)
             .background(extras.surfaceSubtle),
     ) {
@@ -231,12 +237,24 @@ private fun DraftTile(draft: DraftFile, files: AttachmentFiles?, onRemove: () ->
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text(
-                    draft.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column {
+                    Text(
+                        draft.name,
+                        Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (progress.isNotEmpty()) {
+                        Text(
+                            progress,
+                            Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extras.inkTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
         Box(
