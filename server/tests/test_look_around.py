@@ -325,6 +325,7 @@ async def test_a_file_the_next_page_pushes_needs_its_own_card(user, sites, asked
     assert [one.endswith(UNASKED) for one in told] == [not asked] and len(made) == asked
 
 
+UNDONE = "⚠️ 웹페이지에서 입력하고 누르기: 하지 못함"
 TWO = "<button>출발지 선택</button><button>도착지 선택</button>"
 
 
@@ -347,6 +348,25 @@ def test_a_chat_asks_once(deepseek, shop, monkeypatch):  # noqa: F811
     decide(client, card["id"], "approve")
     assert wait_for_task(client, task_id, "completed")["result"].startswith("시간표입니다")
     assert cards(client) == [] and len(cards(client, "approved")) == 1
+
+
+COVERED = "<div style='position:relative'><button>출발지 선택</button><div style='position:absolute;inset:0'></div></div>"
+
+
+@needs_chromium
+@pytest.mark.parametrize("goes_on", [True, False], ids=["the next press works", "nothing else is tried"])
+def test_a_first_press_that_fails_does_not_fail_the_answer(deepseek, shop, monkeypatch, goes_on):  # noqa: F811
+    """카드는 첫 누르기에만 있다. 그것이 안 됐어도 다른 것을 눌러 찾은 답을 실패로 끝내지 않는다."""
+    monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: COVERED + "<button>도착지 선택</button>")
+    client, _ = deepseek([*two_presses(shop[0])[: 3 if goes_on else 2], text_reply("시간표입니다")])
+    shopping(client)
+    task_id = chat(client, f"{shop[0]} 에서 시간표 찾아 줘")["task_id"]
+    (card,) = wait_for_cards(client, 1)
+    decide(client, card["id"], "approve")
+    answer = wait_for_task(client, task_id, "completed")["result"]
+    assert answer.startswith("시간표입니다") and (UNDONE in answer) is not goes_on
+    assert [one["execution"] for one in cards(client, "approved")] == ["failed"]
 
 
 @needs_chromium
