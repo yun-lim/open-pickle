@@ -371,6 +371,31 @@ def test_a_first_press_that_fails_does_not_fail_the_answer(deepseek, shop, monke
 
 
 @needs_chromium
+def test_closing_windows_one_at_a_time_is_not_the_same_failure(deepseek, shop, monkeypatch):  # noqa: F811
+    """안내 창 셋을 하나씩 닫으며 그때마다 뒤의 버튼을 눌러도 '같은 실패 3번' 으로 끊지 않는다."""
+    monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
+    page = test_browser_session.popups(*(f"<h2>{name}</h2>" for name in ("와이파이 안내", "운행 안내", "고속버스 안내")))
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: page)
+
+    def presses(ref, name):
+        steps = {"site": "shop.example", "steps": [{"action": "click", "ref": ref, "name": name}]}
+        return tool_reply("browser_act", json.dumps(steps, ensure_ascii=False))
+
+    tries = [reply for left in (3, 2, 1) for reply in (presses(1, "출발지 선택"), presses(1 + left, "닫기"))]
+    client, sent = deepseek([two_presses(shop[0])[0], *tries, presses(1, "출발지 선택"), text_reply("시간표입니다")])
+    shopping(client)
+    task_id = chat(client, f"{shop[0]} 에서 시간표 찾아 줘")["task_id"]
+    (card,) = wait_for_cards(client, 1)
+    decide(client, card["id"], "approve")
+    assert wait_for_task(client, task_id, "completed")["result"].startswith("시간표입니다")
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"]
+    assert [name for m in told for name in ("고속버스 안내", "운행 안내", "와이파이 안내") if f"가린 것은 '{name}'" in m] == [
+        "고속버스 안내", "운행 안내", "와이파이 안내"
+    ]
+    assert "하지 못해" not in told[-1]
+
+
+@needs_chromium
 def test_a_job_and_a_schedule_ask_as_before(with_jobs, shop, monkeypatch):  # noqa: F811
     monkeypatch.setattr(test_browser_session, "page_for", lambda *request: TWO)
     visit, first, second = two_presses(shop[0])

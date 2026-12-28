@@ -57,6 +57,7 @@ from .registry import (
     approved_card,
     approved_lines,
     made_files,
+    one_line,
     stop_wanted,
 )
 
@@ -343,12 +344,36 @@ class Act(BaseModel):
 
 # 요소를 만지지 못한 까닭. 오류의 글에는 페이지의 글도 섞여 있어 그대로 옮기지 않고 아는 말만 찾는다.
 COVERED = "가려졌거나 화면 밖에 있습니다. 먼저 닫을 창이나, 달력처럼 다음으로 넘기는 버튼이 있는지 보세요"
+INTERCEPTED = "intercepts pointer events"
 STUCK = {
-    "intercepts pointer events": COVERED,
+    INTERCEPTED: COVERED,
     "outside of the viewport": COVERED,
     "element is not enabled": "지금은 쓸 수 없습니다. 먼저 채우거나 골라야 할 것이 있는지 보세요",
     "element is not visible": "지금은 보이지 않습니다",
 }
+COVER_CHARS = 30
+# 요소의 가운데를 덮은 창의 제목. '닫기' 나 '오늘 하루 보지 않기' 는 창마다 있어 건너뛰고, 그림뿐인 창은 그림의 설명을 쓴다.
+# 글이 없는 어두운 막이 덮었으면 화면 가운데에 뜬 창을 본다.
+COVER_JS = """
+el => {
+  const every = /^(닫기|close|[x×✕]|.*(하루|오늘|다시).*(않|안).*)?$/i;
+  const title = top => [top.getAttribute('aria-label'), ...(top.innerText || '').split('\\n'),
+    ...[...top.querySelectorAll('img[alt]')].map(img => img.alt)].map(text => (text || '').trim())
+    .find(text => !every.test(text));
+  const cover = (top, floats) => {
+    let found = '';
+    for (; top && !top.contains(el); top = top.parentElement) {
+      found = title(top) || found;
+      if (found && /fixed|absolute/.test(getComputedStyle(top).position)) return found;
+    }
+    return floats ? '' : found;
+  };
+  const box = el.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (!top || el.contains(top)) return '';
+  return cover(top, false) || cover(document.elementFromPoint(innerWidth / 2, innerHeight / 2), true);
+}
+"""
 
 ALLOWED_KINDS = {
     "fill": {"field"},
@@ -681,11 +706,11 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 
 
-def _why_not(exc: Exception) -> str:
-    """요소를 만지지 못한 까닭. 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
+def _stuck(exc: Exception) -> str:
+    """요소를 만지지 못한 까닭(STUCK). 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
     log = str(exc)
     found = max(STUCK, key=log.rfind)
-    return f": {STUCK[found]}" if found in log else ""
+    return found if found in log else ""
 
 
 def _bare(text: str) -> str:
@@ -1676,7 +1701,8 @@ class BrowserSessions:
                     raise
                 except Exception as exc:
                     raise ToolError(
-                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
+                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다"
+                        f"{await self._why_not(session, element, exc)}. "
                         "버튼은 누르지 않았습니다"
                     ) from None
             if stop_wanted.get()():
@@ -1758,6 +1784,20 @@ class BrowserSessions:
             same = same and (REDACTED not in name or info["name"] == element.raw_name)
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
+
+    async def _why_not(self, session: Session, element: Element, exc: Exception) -> str:
+        """요소를 만지지 못한 까닭. 덮은 창이 달라지면 까닭도 달라져, 하나씩 닫으며 다시 누르는 것을 같은 실패로 세지 않는다."""
+        if not (stuck := _stuck(exc)):
+            return ""
+        cover = ""
+        if stuck == INTERCEPTED:
+            with suppress(Exception):
+                async with asyncio.timeout(STEP_TIMEOUT_MS / 1000):
+                    cover = await element.handle.evaluate(COVER_JS)
+        # 창의 이름은 페이지가 쓴 글이다. 따옴표를 닫고 지시를 이어 적지 못하게 한다.
+        cover = re.sub(r"['\"‘’“”]", "", one_line(self.hide(session, cover)))[:COVER_CHARS]
+        told = f". 앞을 가린 것은 '{cover}' (페이지에 적힌 말). 창이 겹쳐 있으면 모두 닫은 뒤에 누르세요" if cover else ""
+        return f": {STUCK[stuck]}{told}"
 
     async def _prepare(self, session: Session, step: Step, element: Element) -> None:
         handle = element.handle
