@@ -1,5 +1,6 @@
 package com.openpickle.app.ui
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,6 +63,28 @@ class ReplyBodyTest {
         )
         assertTrue(spans.filter { it.style == ReplyStyle.Link || it.style == ReplyStyle.Code }.all { it.strong })
         assertEquals("바디랩 (example.org)", spans.first { it.url == "https://example.org/" }.text)
+    }
+
+    /** 서버가 읽은 주소인지 보는 곳과 같아야 한다. server/tests/test_answer_check.py 의 OPENED 에 같은 글과 주소가 있다. */
+    @Test fun `the address that opens is the one the server checks`() {
+        listOf(
+            "[글](https://a.kr/x**?d=1)" to "https://a.kr/x**?d=1",
+            "[글](https://a.kr**.b.kr/1)" to "https://a.kr**.b.kr/1",
+            "[글](https://a.kr/x|1)" to "https://a.kr/x|1",
+            "[글](https://a.kr/x'1)" to "https://a.kr/x'1",
+            "[글](https://a.kr/x에서)" to "https://a.kr/x에서",
+            "[글](https://a.kr/x_(1)), 다음" to "https://a.kr/x_(1)",
+            "[a`](https://a.kr/x)`" to "https://a.kr/x",
+            "**https://a.kr/x**에서" to "https://a.kr/x",
+            "https://a.kr/x|1" to "https://a.kr/x",
+            "https://a.kr/x에서 확인" to "https://a.kr/x",
+            "https://a.kr에서." to "https://a.kr",
+            "(https://a.kr/x)에서" to "https://a.kr/x",
+            "https://a.kr/서울" to "https://a.kr/서울",
+            "`https://a.kr/x`" to null,
+        ).forEach { (text, url) ->
+            assertEquals(text, url?.toHttpUrl()?.toString(), parseAssistantReply(text).mapNotNull { it.url }.singleOrNull())
+        }
     }
 
     @Test fun `a quote is its own block`() {

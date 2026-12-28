@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
-from .tools.addresses import KnownAddresses, find_addresses
+from .tools.addresses import KnownAddresses, opened_addresses
 
 REVIEW_OK = "확인"
 NOTHING_DONE = "⚠️ 이번 요청에서 실제로 실행한 일은 없습니다."
@@ -198,7 +198,7 @@ class Doubts:
 
 def with_right_links(answer: str, known: KnownAddresses) -> str:
     """한두 글자 잘못 옮긴 링크를 실제로 본 주소로 바꾼다. 그 주소가 답에 따로 있으면 다른 페이지를 말한 것이다."""
-    written = dict.fromkeys(find_addresses(_CODE.sub(" ", answer)))
+    written = dict.fromkeys(url for line in _shown_lines(answer) for url in opened_addresses(line))
     for link in written:
         right = None if known.seen(link) else known.meant(link)
         if right and right not in written:
@@ -208,7 +208,19 @@ def with_right_links(answer: str, known: KnownAddresses) -> str:
 
 def _only(link: str) -> str:
     """더 긴 주소의 앞부분이 아니라 이 주소만 찾는 식."""
-    return rf"{re.escape(link)}(?![\w/?&=%#-])"
+    # "…/x에서" 의 조사는 주소가 아니지만 "…/서울특별시" 는 "…/서울" 이 아니다.
+    longer = "A-Za-z0-9_" if link.isascii() else r"\w"
+    return rf"{re.escape(link)}(?![{longer}/?&=%#-])"
+
+
+def _shown_lines(answer: str) -> Iterable[str]:
+    """앱이 코드로 보이는 줄을 뺀 답의 줄."""
+    in_code = False
+    for line in re.split(r"\r\n|\r|\n", answer):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        elif not in_code:
+            yield line
 
 
 def without_unseen(answer: str) -> str:
@@ -244,10 +256,10 @@ def find_doubts(
     """
     links: dict[str, None] = {}
     cites = False
-    for line in _CODE.sub(" ", answer).splitlines():
+    for line in _shown_lines(answer):
         cites = bool(_CITES.search(line) or cites and _LISTED.match(line))
         links.update(
-            (url, None) for url in find_addresses(line) if not known.seen(url, front_page=not cites)
+            (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
     return Doubts(
         "" if changed else _first_claim(answer, is_notice),

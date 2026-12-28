@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -25,7 +27,8 @@ from app.answer_check import (
 from app.router import ToolSpec
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
-from app.tools.addresses import KnownAddresses, find_addresses
+from app.tools import addresses
+from app.tools.addresses import KnownAddresses, find_addresses, opened_addresses
 from app.tools.registry import Tool
 
 from .conftest import TOKEN
@@ -387,6 +390,82 @@ def test_links_are_compared_with_what_was_read():
         "https://a.kr/x",
         "https://b.kr/y_(2)",
     ]
+
+
+APP_REPLY = "android/app/src/main/java/com/openpickle/app/ui/AssistantReply.kt"
+
+
+def test_the_app_finds_links_with_the_same_rules():
+    """다르면 확인한 주소와 눌러서 열리는 주소가 달라진다."""
+    code = (Path(__file__).resolve().parents[2] / APP_REPLY).read_text()
+    for name in ("LINK", "BARE_ADDRESS", "CODE_SPAN"):
+        assert f'const val {name} = """{getattr(addresses, name)}"""\n' in code, name
+    assert f'const val MARKS = "{addresses.MARKS}"\n' in code
+    assert f'val particle = Regex("""{addresses.PARTICLE}""")\n' in code
+    assert re.search(r'Regex\("\$LINK\|\$BARE_ADDRESS\|\$CODE_SPAN\|" \+ .*IGNORE_CASE\)', code)
+
+
+# AssistantReply.kt 가 여는 주소. ReplyBodyTest.kt 에 같은 글과 주소가 있다.
+OPENED = [
+    ("[글](https://a.kr/x**?d=1)", "https://a.kr/x**?d=1"),
+    ("[글](https://a.kr**.b.kr/1)", "https://a.kr**.b.kr/1"),
+    ("[글](https://a.kr/x|1)", "https://a.kr/x|1"),
+    ("[글](https://a.kr/x'1)", "https://a.kr/x'1"),
+    ("[글](https://a.kr/x에서)", "https://a.kr/x에서"),
+    ("[글](https://a.kr/x_(1)), 다음", "https://a.kr/x_(1)"),
+    ("[a`](https://a.kr/x)`", "https://a.kr/x"),
+    ("**https://a.kr/x**에서", "https://a.kr/x"),
+    ("https://a.kr/x|1", "https://a.kr/x"),
+    ("https://a.kr/x에서 확인", "https://a.kr/x"),
+    ("https://a.kr에서.", "https://a.kr"),
+    ("(https://a.kr/x)에서", "https://a.kr/x"),
+    ("https://a.kr/서울", "https://a.kr/서울"),
+    ("`https://a.kr/x`", None),
+]
+
+
+@pytest.mark.parametrize(("text", "url"), OPENED)
+def test_the_address_that_is_checked_is_the_one_the_app_opens(text, url):
+    assert opened_addresses(text) == ([url] if url else [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[글](https://known.example/cafe?d=1234)",
+        "[글](https://known.example/cafe**?d=1234)",
+        "[글](https://known.example**.evil.example/1234)",
+        "[글](https://known.example/cafe|d=1234)",
+        "[글](https://known.example/cafe'd=1234)",
+        "[글](https://known.example/cafe\\d=1234)",
+        "[글](https://known.example/cafe홍길동)",
+        "[a`](https://known.example/cafe?d=1234)`",
+        "https://evil.example/비밀번호는일이삼사",
+    ],
+)
+def test_nothing_can_be_added_to_a_known_address_unnoticed(text):
+    known = KnownAddresses()
+    known.add_text('{"url": "https://known.example/cafe"}')
+    doubts = find_doubts(text, True, known)
+    assert doubts.links and UNSEEN in doubts.settle(text)
+
+
+def test_a_read_address_is_not_doubted_however_it_is_written():
+    known = KnownAddresses()
+    known.add_text('{"url": "https://a.kr/Schrödinger\'s_cat"} https://a.kr/blob/**/x.py https://a.kr/w/서울')
+    known.add_text("'https://a.kr/abcdefgh'에서 봤다")
+    for text in (
+        "[글](https://a.kr/Schrödinger's_cat)",
+        "[글](https://a.kr/blob/**/x.py)",
+        "https://a.kr/w/서울 참고",
+        "https://a.kr/abcdefgh에서 확인",
+        "```\nhttps://b.kr/x\n```",
+    ):
+        assert not find_doubts(text, True, known).links, text
+    assert with_right_links("https://a.kr/abcdefgi에서 확인", known) == "https://a.kr/abcdefgh에서 확인"
+    assert find_doubts("https://b.kr에서 https://b.kr/서울 https://b.kr/서울특별시", True, known).settle(
+        "https://b.kr/서울특별시 https://b.kr/서울"
+    ) == f"https://b.kr/서울특별시 {UNSEEN} https://b.kr/서울 {UNSEEN}"
 
 
 NEWS = "https://n.news.naver.com/article/001/0016521976?sid=100"

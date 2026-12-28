@@ -196,6 +196,12 @@ async def test_bold_links_and_code_before_a_particle_are_typeset():
     assert body.count("**") == 2 and "<code>**그대로**</code>" in body
 
 
+async def test_many_links_with_stars_are_typeset_quickly():
+    start = time.perf_counter()
+    await typeset("[x](http://a**) " * 4000)
+    assert time.perf_counter() - start < 3
+
+
 async def typeset(content):
     """PDF 로 만들기 전의 본문. 끊지 않을 곳은 [ ], 끊어도 되는 주소는 { } 로 보인다."""
     pages = []

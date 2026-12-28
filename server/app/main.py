@@ -93,7 +93,7 @@ from .agent import (
     asks_for_file,
     run_agent,
 )
-from .answer_check import find_claim, without_emphasis
+from .answer_check import find_claim
 from .approvals import (
     ApprovalDenied,
     OutcomeUnknown,
@@ -200,6 +200,8 @@ from .tools.search import WebSearch
 from .vault import Vault, VaultDisabled, vault_list_tool
 
 logger = logging.getLogger("open_pickle")
+# 짝이 맞는 굵은 표시. "2**10" 이나 "~~취소~~" 는 뜻이 있는 글자라 그대로 둔다.
+_BOLD = re.compile(r"(?<![A-Za-z0-9*])\*\*([^*\s](?:[^*\n]*[^*\s])?)\*\*(?!\*)")
 
 # 채팅 텍스트가 이 접두사로 시작하면 고위험 작업 승인 흐름을 시뮬레이션한다 (스캐폴딩 데모용).
 # 예) "!demo-approval 받은편지함 정리 메일 발송"
@@ -1974,7 +1976,7 @@ async def _finish_schedule_run(
         for name in ("prompt", "condition", "enabled")
     )
     if check is None:
-        same = without_emphasis(result) == without_emphasis(previous.last_result or "")
+        same = _BOLD.sub(r"\1", result) == _BOLD.sub(r"\1", previous.last_result or "")
         unchanged = completed and result != "" and same
         notified = not (previous.silent_if_unchanged and unchanged)
     elif outdated:

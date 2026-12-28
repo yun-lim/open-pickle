@@ -12,7 +12,13 @@ internal data class ReplySpan(
     val strong: Boolean = false,
 )
 
-private val inlineMarkup = Regex("""\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)|https?://[^\s<>`\[\]\"*]+|`([^`\n]+)`|(?<!\*)\*{2,3}(?!\*)""", RegexOption.IGNORE_CASE)
+/** 답에서 링크로 여는 곳. 서버가 읽은 주소인지 볼 때 쓰는 식(server/app/tools/addresses.py)과 같아야 한다. */
+private const val LINK = """\[([^\[\]\n]{1,240})]\((https?://[^\s()<>]+)\)"""
+private const val BARE_ADDRESS = """https?://[^\s<>"'`|\\*\[\]]+"""
+private const val CODE_SPAN = """`([^`\n]+)`"""
+private val particle = Regex("""(?<=[A-Za-z0-9])[가-힣]+$""")
+private const val MARKS = ".,;:!?"
+private val inlineMarkup = Regex("$LINK|$BARE_ADDRESS|$CODE_SPAN|" + """(?<!\*)\*{2,3}(?!\*)""", RegexOption.IGNORE_CASE)
 private val boldMark = Regex("""(?<!\*)\*{2,3}(?!\*)""")
 private val heading = Regex("""^#{1,6}\s+""")
 private val bullet = Regex("""^(\s*)[-*]\s+""")
@@ -228,12 +234,15 @@ internal fun replyParagraphs(spans: List<ReplySpan>): List<ReplyParagraph> {
     }
 }
 
+/** 글에 그냥 적은 주소에서 뒤에 붙은 괄호, 문장부호, 조사를 뺀다. */
 private fun bareLinkText(text: String): String {
-    var candidate = text.trimEnd('.', ',', ';', ':', '!', '?')
-    while (candidate.endsWith(')') && candidate.count { it == ')' } > candidate.count { it == '(' }) {
-        candidate = candidate.dropLast(1).trimEnd('.', ',', ';', ':', '!', '?')
+    var depth = 0
+    val inside = text.takeWhile { char ->
+        depth += when (char) { '(' -> 1; ')' -> -1; else -> 0 }
+        depth >= 0
     }
-    return candidate
+    val marks = MARKS.toCharArray()
+    return particle.replace(inside.trimEnd(*marks), "").trimEnd(*marks)
 }
 
 private fun safeReplyUrl(text: String) = text.toHttpUrlOrNull()

@@ -38,7 +38,7 @@ _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("ta
 
 # 마크다운 규칙은 "**금액(3개월)**을" 처럼 괄호 바로 뒤에 한글이 오면 굵은 글씨로 보지 않는다.
 _LEFT_BOLD = re.compile(
-    r"(<pre\b.*?</pre>)|\*\*(?=\S)((?:<code>[^<]*</code>|</?a\b[^>]*>|[^*<])+?)(?<=\S)\*\*|<code>[^<]*</code>",
+    r"(<pre\b.*?</pre>)|\*\*(?=\S)((?:<code>[^<]*</code>|</?a\b[^>*]*>|[^*<])+?)(?<=\S)\*\*|<code>[^<]*</code>",
     re.DOTALL,
 )
 _CHECKBOX = re.compile(r"<li>(\s*<p>)?\[([ xX])\] ")
