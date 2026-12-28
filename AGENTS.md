@@ -119,7 +119,7 @@
 | DeepSeek·툴 루프 | 스트리밍, 툴 호출, 사용량 집계, 오류 구분, 실행 상한 (`app/agent.py`, `app/router/model_router.py`). 실제 키는 미검증, 승인이 필요한 툴은 #11 전까지 거부 |
 | Gemini Live | `stream()` 이 항상 `NotImplementedError` (`model_router.py:216`); `/ws/voice` 는 `voice.bridge.not_implemented` 만 반환 (`main.py:677,709`) |
 | 승인 게이트 | `!demo-approval` 시뮬레이션만 (`main.py:184,230`); 실제 툴 호출 경로·위험도 분류·범위 대조 없음 |
-| 브라우저 | 서버의 격리 브라우저로 읽기, 입력, 누르기, 볼트 로그인(`app/tools/browser_session.py`)과 사용자의 폰으로 넘긴 뒤 재개(`app/tools/browser_handover.py`)는 됨. 로그인 상태 유지는 없음 |
+| 브라우저 | 서버의 격리 브라우저로 읽기, 입력, 누르기, 볼트 로그인(`app/tools/browser_session.py`), 로그인 저장 카드(`app/tools/browser_login.py`), 사용자의 폰으로 넘긴 뒤 재개(`app/tools/browser_handover.py`)는 됨. 로그인 상태 유지는 없음 |
 | 맥북 Chrome 워커 | `browser_worker.py` 의 `BrowserWorker` 코드 있으나 어디서도 import 안 됨; Playwright CDP 실연결 미검증; `snapshot()` 의 `screenshot_path` 항상 None; `click/fill` 에 도메인 재검사 없음; `PROFILE` 모드·`max_steps_per_task` 미구현 |
 | docker-compose `browser-worker` | placeholder 명령만 실행 (`docker-compose.yml:62`) |
 | Android 음성 서비스 | 포그라운드 알림 껍데기만, `AudioRecord`/`AudioTrack`/WS 없음 (`VoiceSessionService.kt:32,74`) |
@@ -166,6 +166,8 @@ open-pickle/
 │       ├── events.py              ← EventBus(인프로세스) + RedisStreamsEventBus(XADD/XREAD)
 │       ├── router/model_router.py ← BYOK 프로바이더 인터페이스·Stub/DeepSeek/GeminiLive·폴백 라우터
 │       ├── tools/browser_session.py← 페이지를 열어 둔 채 입력·누르기·볼트 로그인
+│       ├── tools/browser_login.py  ← 로그인 화면에서 사이트가 적힌 저장 카드 띄우기
+│       ├── tools/sites.py          ← 등록 도메인과 비슷하게 꾸민 주소
 │       └── tools/browser_worker.py← 읽기 전용 웹 읽기, 맥북 Chrome CDP 워커(미연결)
 └── android/                       ← Thin Android APK (Kotlin 2.1 + Jetpack Compose, minSdk 26 / targetSdk 35)
     ├── README.md                  ← Android 구성·연결 설정·권한
