@@ -118,15 +118,23 @@ def test_a_restart_does_not_offer_the_briefing_again(offered):
 
 
 @pytest.mark.parametrize(
-    ("before", "enabled"),
+    ("before", "enabled", "told"),
     [
-        ([], True),
-        ([{"enabled": True, "daily_time": "06:30"}], True),
-        ([{"enabled": True}, {"enabled": False}], False),
+        ([], True, "매일 아침 07:00 에"),
+        ([{"enabled": True, "daily_time": "06:30"}], True, "매일 아침 06:30 에"),
+        ([{"enabled": True, "schedule_type": "weekly", "weekdays": [0]}], True, "이제 일정과 메일도 넣습니다"),
+        (
+            [{"enabled": True, "schedule_type": "interval", "interval_seconds": 7200}],
+            True,
+            "이제 일정과 메일도 넣습니다",
+        ),
+        ([{"enabled": True}, {"enabled": False}], False, "아침 브리핑은 꺼져 있습니다"),
     ],
-    ids=["never touched", "turned on", "turned off again"],
+    ids=["never touched", "turned on", "one weekday", "every two hours", "turned off again"],
 )
-def test_connecting_google_later_changes_the_same_briefing(offered, google, before, enabled):  # noqa: F811
+def test_connecting_google_later_changes_the_same_briefing(
+    offered, google, before, enabled, told  # noqa: F811
+):
     client, path = offered  # noqa: F811
     for change in before:
         client.patch(path, json=change)
@@ -136,7 +144,7 @@ def test_connecting_google_later_changes_the_same_briefing(offered, google, befo
     assert (briefing["id"], briefing["prompt"]) == (old["id"], BRIEFING.prompt)
     assert (briefing["enabled"], briefing["daily_time"]) == (enabled, old["daily_time"])
     assert (briefing["next_run_at"] is not None) is enabled
-    assert (f"매일 아침 {old['daily_time']}" in page.text) is enabled
+    assert told in page.text and "None" not in page.text
 
 
 def test_connecting_google_leaves_a_deleted_or_rewritten_briefing_alone(offered, google):  # noqa: F811
@@ -175,11 +183,11 @@ def test_only_the_first_briefing_without_google_tells_about_connecting(deepseek)
 
 def test_only_the_briefing_without_google_sees_the_background_jobs(deepseek):  # noqa: F811
     client, sent, path = turned_on(deepseek)  # noqa: F811
-    run_due(client, path.rpartition("/")[2])
-    client.patch(path, json={"prompt": BRIEFING.prompt})
-    run_due(client, path.rpartition("/")[2])
-    tools = [{tool["function"]["name"] for tool in body["tools"]} for body in sent]
-    assert tools[0] - tools[1] == {"list_background_jobs"} and "list_schedules" in tools[1]
+    for prompt in (WITHOUT_GOOGLE, f"{WITHOUT_GOOGLE} 주가도 넣어 줘", BRIEFING.prompt):
+        client.patch(path, json={"prompt": prompt})
+        run_due(client, path.rpartition("/")[2])
+    plain, longer, full = ({tool["function"]["name"] for tool in body["tools"]} for body in sent)
+    assert plain == longer and plain - full == {"list_background_jobs"} and "list_schedules" in full
 
 
 def test_only_a_default_prompt_the_user_did_not_touch_is_renewed(client, google, monkeypatch):  # noqa: F811
