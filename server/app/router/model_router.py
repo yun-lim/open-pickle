@@ -27,7 +27,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
 from typing import Any
@@ -226,13 +226,14 @@ class DeepSeekProvider(ModelProvider):
         return payload
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelChunk]:
+        """생각하게 한 요청을 거절하거나 생각만 하고 끝내면, 생각을 끄고 한 번 다시 보낸다."""
         if not self.configured():
             raise ProviderNotConfigured(self.name)
+        payload = self._payload(request)
+        thinks = payload["thinking"]["type"] == "enabled"
         url = f"{self._settings.deepseek_base_url.rstrip('/')}/chat/completions"
         headers = {"Authorization": f"Bearer {self._settings.deepseek_api_key}"}
-        http_request = self._client.build_request(
-            "POST", url, headers=headers, json=self._payload(request)
-        )
+        http_request = self._client.build_request("POST", url, headers=headers, json=payload)
         try:
             for delay in (*RETRY_DELAYS, *(PATIENT_DELAYS if request.patient else ()), None):
                 try:
@@ -246,21 +247,39 @@ class DeepSeekProvider(ModelProvider):
                 logger.warning("model is busy: HTTP %s", response.status_code)
                 async with stepped_aside():
                     await _sleep(_retry_after(response, delay))
+            answered, refused = False, thinks and response.status_code == 400
             async with aclosing(response):
-                if response.status_code != 200:
+                if response.status_code != 200 and not refused:
                     raise ProviderError(_describe_status(response.status_code))
-                lines = response.aiter_lines()
-                async for chunk in _parse_stream(lines):
-                    yield chunk
-                # [DONE] 뒤의 끝 표시까지 읽어야 이 연결을 다시 쓸 수 있다.
-                with suppress(TimeoutError, httpx.HTTPError):
-                    async with asyncio.timeout(1):
-                        async for _ in lines:
-                            pass
+                if not refused:
+                    lines = response.aiter_lines()
+                    async for chunk in _parse_stream(lines):
+                        answered = answered or bool(
+                            chunk.text.strip() or chunk.tool_calls or chunk.truncated
+                        )
+                        yield chunk if answered else replace(chunk, reasoning="")
+                    # [DONE] 뒤의 끝 표시까지 읽어야 이 연결을 다시 쓸 수 있다.
+                    with suppress(TimeoutError, httpx.HTTPError):
+                        async with asyncio.timeout(1):
+                            async for _ in lines:
+                                pass
+            if thinks and not answered:
+                logger.warning("no answer with thinking on: HTTP %s", response.status_code)
+                async with aclosing(self.stream(_without_thinking(request))) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
         except httpx.TimeoutException as exc:
             raise ProviderError("모델 응답이 너무 늦어 중단했습니다") from exc
         except httpx.HTTPError as exc:
             raise ProviderError("모델 서버에 연결하지 못했습니다") from exc
+
+
+def _without_thinking(request: ModelRequest) -> ModelRequest:
+    messages = [
+        {name: value for name, value in message.items() if name != "reasoning_content"}
+        for message in request.messages
+    ]
+    return replace(request, messages=messages, may_think=False)
 
 
 def _retry_after(response: httpx.Response, delay: float) -> float:

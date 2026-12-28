@@ -697,7 +697,9 @@ async def run_agent(
                     ),
                     patient=limits.patient,
                     must_call_tool=must_act,
-                    may_think=not (last or quick),
+                    # 마무리할 때는 생각하다가 상한에 닿아 찾은 것까지 버리지 않게, 툴을 강제할 때는 함께 받지 않는 모델
+                    # 서버가 있어 끈다.
+                    may_think=not (quick or must_act or wrap_up_from is not None),
                     clock=clock,
                 )
                 step: list[str] = []

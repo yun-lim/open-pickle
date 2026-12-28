@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import logging
 
+import httpx
 import pytest
 
 from app.config import Settings
+from app.main import NO_ANSWER
 from app.quick import is_quick
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
@@ -36,10 +38,11 @@ QUICK = [
     "잘 자",
     "나 커피는 디카페인만 마셔. 기억해 줘",
     "우리 딸 생일은 5월 3일이야 기억해 줘",
-    "차는 회색 아이오닉이라고 기억해 둬",
+    "내 차는 회색 아이오닉이야. 기억해 둬",
+    "제 여권 번호는 M1234예요. 기억해 주세요",
     "2분 뒤에 물 마시라고 알려 줘",
     "1시간 뒤에 회의 준비하라고 알려주세요",
-    "이따 3시 반에 약 먹으라고 말해 줘",
+    "이따 3시 반에 약 먹으라고 알려 줘",
     "내일 아침 7시 반에 깨워 줘",
     "오늘 무슨 요일이야?",
     "내일은 며칠이지?",
@@ -59,17 +62,42 @@ THINKS = [
     "그거 기억해 줘",
     "방금 말한 거 기억해 줘",
     "아까 그 식당 좋았어. 기억해 줘",
+    "두 번째 식당이 제일 좋았어. 기억해 줘",
+    "나 두 번째가 좋아. 기억해 줘",
+    "나 이제 고기 안 먹어. 기억해 줘",
+    "맞아. 기억해 줘",
+    "내 말 맞아. 기억해 줘",
+    "저 사람은 채식이야. 기억해 줘",
+    "나 앞에 말한 거 좋아해. 기억해 줘",
+    "내 번호는 그대로야. 기억해 줘",
+    "3시에 그거 하라고 알려 줘",
     "몇 시야?",
     "내일 몇 시야?",
     "그날 무슨 요일이야?",
     "어제 하던 거 이어서 하자",
-    # 되풀이, 조건, 전하기
+    # 되풀이
+    "30분 뒤에 30분 간격으로 물 마시라고 알려 줘",
+    "7시에 매일 약 먹으라고 알려 줘",
+    "7시에 월수금 깨워 줘",
+    "내일부터 7시에 깨워 줘",
+    "1시간 뒤에 계속 걸으라고 알려 줘",
     "평일 아침 7시 반마다 출근길 날씨 알려 줘",
     "매일 7시에 깨워 줘",
+    # 조건
     "비 오면 7시에 깨워 줘",
+    "7시에 비 오면, 우산 챙기라고 알려 줘",
+    "7시에 추우면 깨워 줘",
+    "7시에 비 올 때 우산 챙기라고 알려 줘",
     "달러가 1300원 아래로 내려가면 알려 줘",
+    # 남에게 전하기
     "7시에 엄마한테 저녁 먹으라고 말해 줘",
-    # 짧은 말에 다른 부탁이 붙은 말
+    "3시에 단톡방에 출발하라고 말해 줘",
+    "3시에 단톡방에 출발하라고 알려 줘",
+    "5시에 팀원들 모이라고 알려 줘",
+    # 두 문장이거나, 다른 부탁이 붙은 말
+    "3시에 약 먹으라고 알려 줘. 4시에 운동하라고 알려 줘",
+    "틀렸어. 생일은 3월 5일이야. 기억해 줘",
+    "고마워. 7시에 깨워 줘",
     "안녕, 내일 비 와?",
     "고마워. 그럼 예약해 줘",
     "좋은 아침! 오늘 할 일 정리해 줘",
@@ -275,14 +303,56 @@ def test_picking_memories_does_not_think(deepseek):  # noqa: F811
     assert modes(sent) == [ON, OFF]
 
 
-def test_the_last_step_answers_without_thinking(deepseek):  # noqa: F811
+def test_it_stops_thinking_when_the_limit_is_near(deepseek):  # noqa: F811
     client, sent = deepseek(
-        [*[thinking(tool_reply("get_current_time"))] * 2, text_reply("정리한 답")],
+        [thinking(tool_reply("get_current_time")), tool_reply("get_current_time"), text_reply("정리한 답")],
         agent_max_steps=3,
     )
     task = wait_for_task(client, chat(client, "뉴욕은 몇 시야?")["task_id"], "completed")
-    assert task["result"] == "정리한 답" and modes(sent) == [ON, ON, OFF]
+    # 두 단계만 남으면 마무리한다.
+    assert task["result"] == "정리한 답" and modes(sent) == [ON, OFF, OFF]
     assert not sent[-1].get("tools")
+
+
+NOTHING = thinking(text_reply())
+REFUSED = httpx.Response(400, json={"error": {"message": "reasoning_content must be passed back"}})
+
+
+@pytest.mark.parametrize("reply", [NOTHING, REFUSED], ids=["only a thought", "refused"])
+def test_it_asks_again_without_thinking_when_no_answer_comes(deepseek, reply):  # noqa: F811
+    client, sent = deepseek([thinking(tool_reply("look")), reply, text_reply("찾은 답")])
+    add_tool(client, "look")
+    task = wait_for_task(client, chat(client, "세탁기 냄새 없애는 법 알려 줘")["task_id"], "completed")
+    assert task["result"] == "찾은 답" and modes(sent) == [ON, ON, OFF]
+    thought = [m["reasoning_content"] for m in sent[1]["messages"] if "reasoning_content" in m]
+    assert thought == [THOUGHT] and "reasoning_content" not in str(sent[2]["messages"])
+
+
+@pytest.mark.parametrize(
+    "text, expected", [("세탁기 냄새 없애는 법 알려 줘", [ON, OFF]), ("안녕", [OFF])], ids=["on", "off"]
+)
+def test_it_asks_again_only_once(deepseek, text, expected):  # noqa: F811
+    client, sent = deepseek([REFUSED])
+    task = wait_for_task(client, chat(client, text)["task_id"], "failed")
+    assert "HTTP 400" in task["error"] and modes(sent) == expected
+
+
+@pytest.mark.parametrize("looks", [[], [tool_reply("look")]], ids=["at once", "after a tool"])
+def test_an_empty_answer_says_so(deepseek, looks):  # noqa: F811
+    client, sent = deepseek([*looks, NOTHING])
+    add_tool(client, "look")
+    task = wait_for_task(client, chat(client, "세탁기 냄새 없애는 법 알려 줘")["task_id"], "completed")
+    assert task["result"] == NO_ANSWER and modes(sent)[-2:] == [ON, OFF]
+
+
+def test_a_forced_tool_is_called_without_thinking(deepseek):  # noqa: F811
+    """둘을 함께 받지 않는 모델 서버가 있다."""
+    lie = text_reply("캘린더에 등록했습니다.")
+    client, sent = deepseek([lie, lie, tool_reply("add"), text_reply("등록했습니다.")])
+    add_tool(client, "add", changes=True)
+    wait_for_task(client, chat(client, "내일 3시 치과 넣어 줘")["task_id"], "completed")
+    assert modes(sent) == [ON, ON, OFF, ON]
+    assert [body.get("tool_choice") for body in sent] == [None, None, "required", None]
 
 
 BROKEN = sse({"choices": [{"delta": {"reasoning_content": THOUGHT}}]}, {"error": {"message": "broken"}})
