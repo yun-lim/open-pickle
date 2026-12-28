@@ -125,7 +125,7 @@ def counting(client, name, **options):
 )
 def test_an_approved_action_ends_before_the_answer_stops(talk, monkeypatch, end, told):  # noqa: F811
     monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
-    client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    client, _, _ = talk([tool_reply("mail"), Thinking()], [text_reply("끝")])
     began, gate = [], client.portal.call(asyncio.Event)
 
     async def send(arguments):
@@ -275,7 +275,7 @@ def test_a_word_said_right_after_stopping_a_thought_is_answered(talk, caplog, ho
 
 def test_stopping_the_word_stop_still_ends_what_it_stopped(talk, monkeypatch):  # noqa: F811
     monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
-    client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    client, _, _ = talk([tool_reply("mail"), Thinking()], [text_reply("끝")])
     ran, release = add_gate(client, "mail", risk=RiskLevel.HIGH)
     first = say(client, "메일 보내 줘")
     card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
