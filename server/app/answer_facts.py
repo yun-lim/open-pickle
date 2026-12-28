@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)|https?://\S+")
@@ -143,6 +144,17 @@ class WrongRank:
     sentence: Sentence
     # "가까운 차례로 하이키즈펜션 18분, 스테이 세모정원 20분". 둘만 보이면 모델이 셋째를 둘째라고 고쳐 적는다.
     values: str
+
+
+@dataclass(frozen=True)
+class Suspect:
+    """모델이 다시 볼 문장."""
+
+    sentence: Sentence
+    # 어긋나는 "가장" 이면 맞는 값
+    values: str = ""
+    # 근거를 찾지 못한 단정이면 그 말. "맵지 않고"
+    claim: str = ""
 
 
 Values = dict[str, tuple[float, float]]
@@ -393,22 +405,29 @@ def _stems(text: str) -> set[str]:
     return found - _STOP
 
 
-def find_unbacked(answer: str, read: Sequence[str]) -> tuple[Sentence, ...]:
+def find_unbacked(answer: str, read: Sequence[str]) -> tuple[Suspect, ...]:
     """음식, 약, 돈, 자격에 관한 단정 가운데 읽은 글에서 그 이야기를 찾지 못한 문장."""
     if not any(said.search(answer) for said, _ in _RISKS):
         return ()
     texts = [_plain(text) for text in read]
-    return tuple(
-        sentence
-        for line, sentences in _read(answer)
-        if not line.lstrip().startswith("#")
-        for sentence in sentences
-        if not _HEDGED.search(sentence.text) and _ASSERTS.search(sentence.text)
-        if any(
-            claim.search(sentence.text) and _backing(sentence.text, claim, source, texts) <= _TOO_FEW
-            for claim, source in _RISKS
-        )
-    )
+    found = []
+    for line, sentences in _read(answer):
+        if line.lstrip().startswith("#"):
+            continue
+        for sentence in sentences:
+            said = sentence.text
+            if _HEDGED.search(said) or not _ASSERTS.search(said):
+                continue
+            for claim, source in _RISKS:
+                if (match := claim.search(said)) and _backing(said, claim, source, texts) <= _TOO_FEW:
+                    found.append(Suspect(sentence, claim=_whole_words(said, match)))
+                    break
+    return tuple(found)
+
+
+def _whole_words(text: str, found: re.Match[str]) -> str:
+    start, end = text.rfind(" ", 0, found.start()) + 1, text.find(" ", found.end())
+    return text[start : end if end > 0 else len(text)].strip(",.!")
 
 
 def _backing(said: str, claim: re.Pattern[str], source: re.Pattern[str], texts: list[str]) -> float:
@@ -445,20 +464,19 @@ _REPLY = re.compile(r"^\s*(\d+)\s*[:：.)]\s*(\S.*?)\s*$", re.MULTILINE)
 _AS_IS = re.compile(rf"^{KEEP}(?![가-힣])|{KEEP}(?:\s?(?:둠|둔다|둡니다|유지))?['\"]?\s*(?:[.)]|$)")
 _DROPPED = re.compile(rf"^{DROP}(?![가-힣])")
 # 다른 말까지 거둬들이거나 사용자가 모르는 이 확인을 꺼내는 말
-_TAKES_BACK = re.compile(r"지어\s?[낸냈]|죄송|사과드|잘못 (?:말씀|안내|적)|이전 답|앞선 답|방금 답")
-
-
-@dataclass(frozen=True)
-class Suspect:
-    sentence: Sentence
-    # 어긋나는 "가장" 이면 맞는 값, 근거를 찾지 못한 단정이면 비어 있다.
-    values: str = ""
+_TAKES_BACK = re.compile(
+    r"지어\s?[낸냈]|죄송|사과드|잘못 (?:말씀|안내|적)|이전 답|앞선 답|방금 답"
+    # "미확인이라고 적는다." 는 사용자에게 할 말이 아니다.
+    r"|(?:적는|쓴|둔|뺀|고친|바꾼|남긴)다\W*$"
+)
+# 고친 글에 옆 문장의 말이 이만큼 있으면 옆 문장까지 다시 적은 것으로 본다.
+_REPEATED = 0.6
 
 
 def find_suspects(answer: str, read: Sequence[str]) -> tuple[Suspect, ...]:
     ranks = {rank.sentence: rank.values for rank in find_wrong_ranks(answer, read)}
-    unbacked = [one for one in find_unbacked(answer, read) if one not in ranks][:MAX_UNBACKED]
-    found = [Suspect(one, values) for one, values in [*ranks.items(), *((one, "") for one in unbacked)]]
+    unbacked = [one for one in find_unbacked(answer, read) if one.sentence not in ranks][:MAX_UNBACKED]
+    found = [*(Suspect(one, values) for one, values in ranks.items()), *unbacked]
     # 굵은 글이 문장 밖까지 이어지면 그 문장만 바꿀 수 없다.
     whole = (one for one in found if not answer[one.sentence.start : one.sentence.end].count("**") % 2)
     return tuple(sorted(whole, key=lambda one: one.sentence.start))
@@ -467,23 +485,25 @@ def find_suspects(answer: str, read: Sequence[str]) -> tuple[Suspect, ...]:
 def question(answer: str, suspects: Sequence[Suspect]) -> str:
     """모델에 보낼 확인 요청."""
     lines = ["[문장 확인] 방금 쓴 답에서 아래 문장만 다시 본다. 사용자는 이 확인을 모른다."]
-    for number, (one, values) in enumerate(((s.sentence, s.values) for s in suspects), 1):
+    for number, suspect in enumerate(suspects, 1):
+        one = suspect.sentence
         name = f"({one.label}) " if one.label else ""
         why = (
-            f"'가장' 이 답이나 길찾기 결과의 값과 어긋난다. {values}. 그 말만 고친다"
-            if values
-            else "틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 그 이야기를 찾지 못했다"
+            f"'가장' 이 답이나 길찾기 결과의 값과 어긋난다. {suspect.values}. 그 말만 고친다"
+            if suspect.values
+            else f"틀리면 다치거나 손해 보는 말인데, 읽은 자료와 앞선 대화에서 '{suspect.claim}' 의 근거를 찾지 못했다"
         )
         lines.append(f"{number}. {name}{_plain(answer[one.start : one.end])}\n   → {why}.")
     lines.append(
-        "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다.\n"
-        f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'.\n"
-        "- 틀렸거나 근거가 없으면 그 문장을 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말과 말투는 그대로 둔다. "
-        "근거 없는 곳은 빼거나 확인하지 못했다고 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않고, 새 이야기를 보태지 않는다.\n"
+        "툴은 부르지 않고, 문장마다 한 줄씩 '번호: 답' 만 적는다. 적은 글은 그 문장 자리에 그대로 들어가 사용자가 읽는다.\n"
+        f"- 자료, 앞선 대화, 기억에 그렇게 적혀 있으면 맞는 말이니 '{KEEP}'. 공식 안내가 아니라 후기나 블로그에 적힌 것이어도 "
+        "그렇다.\n"
+        "- 틀렸거나 근거가 없으면 그 문장 하나만 고쳐 적는다. 틀린 곳과 근거 없는 곳만 바꾸고 나머지 말과 말투는 그대로 둔다. "
+        "근거 없는 곳은 빼거나 '…은 확인하지 못했습니다' 처럼 적는다. 아는 대로 짐작한 것을 사실처럼 남기지 않고, 새 이야기를 "
+        "보태지 않는다.\n"
         "- 다른 것끼리 견준 '가장' 이면 무엇과 견줬는지 넣어 적는다. 몇 번째인지 적으려면 위에 늘어놓은 차례를 센다.\n"
         f"- 남길 말이 없으면 '{DROP}'. 물음에 바로 답하는 문장이면 빼지 말고 확인하지 못했다고 적는다.\n"
-        "괄호 안의 이름은 답에 그대로 남으니 되풀이하지 않는다. 답의 다른 곳은 바뀌지 않으므로 사과나 이 확인 이야기, "
-        "다른 문장 이야기는 적지 않는다."
+        "괄호 안의 이름과 앞뒤 문장은 답에 그대로 남으니 되풀이하지 않는다. 사과나 이 확인 이야기는 적지 않는다."
     )
     return "\n".join(lines)
 
@@ -491,10 +511,13 @@ def question(answer: str, suspects: Sequence[Suspect]) -> str:
 def mend(answer: str, suspects: Sequence[Suspect], reply: str) -> str:
     """모델이 고친 문장만 그 자리에 넣은 답. 알아볼 수 없는 것은 그대로 둔다."""
     said = {int(number): text for number, text in _REPLY.findall(reply)}
+    lines = [sentences for _, sentences in _read(answer)]
     mended = answer
     for number, suspect in reversed(list(enumerate(suspects, 1))):
         one = suspect.sentence
+        beside = next((line for line in lines if one in line), [])
         new = _without_name(said.get(number, KEEP), one.label)
+        new = _without_repeats(new, [other.text for other in beside if other != one])
         old = answer[one.start : one.end]
         word = new.strip("'\"*. ")
         # 한 문장을 물었는데 답을 새로 쓴 것은 받지 않는다.
@@ -514,6 +537,20 @@ def _without_name(new: str, name: str) -> str:
         return new
     repeated = re.compile(rf"^\W*{re.escape(name)}(?=[\s*):：—–.])[\s*):：—–.-]*")
     return repeated.sub("", new) or new
+
+
+def _without_repeats(new: str, beside: Iterable[str]) -> str:
+    """줄을 통째로 다시 적은 답에서, 답에 이미 있는 옆 문장을 뺀다."""
+    ends = [0, *(found.end() for found in _SENTENCE_END.finditer(new)), len(new)]
+    pieces = [piece for start, end in pairwise(ends) if (piece := new[start:end]).strip()]
+    told = [words for words in map(_stems, beside) if len(words) > 2]
+
+    def repeats(piece: str) -> bool:
+        words = _stems(_plain(piece))
+        return any(len(words & other) >= _REPEATED * len(other) for other in told)
+
+    fresh = [piece for piece in pieces if not repeats(piece)]
+    return "".join(fresh).strip() if len(pieces) > 1 and fresh else new
 
 
 def _put(answer: str, one: Sentence, new: str) -> str:

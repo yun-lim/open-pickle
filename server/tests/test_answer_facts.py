@@ -193,6 +193,7 @@ def test_only_the_doubted_sentences_are_shown_and_replaced():
     asked = question(PLACE, suspects)
     assert "1. (가람식당) 한정식 코스에 룸이 있고, 매운 음식 없이 상차림이 나옵니다." in asked
     assert "2. (주차) 이틀 동안 무료입니다." in asked
+    assert "'매운 음식 없이' 의 근거" in asked and "'무료입니다' 의 근거" in asked
     assert "3. (나루펜션) 7일 전까지 취소하면 전액 환불됩니다." in asked and "4." not in asked
     reply = "1: 한정식 코스에 룸이 있습니다. 매운 정도는 확인하지 못했습니다\n2: 뺌\n3. 환불 규정은 확인하지 못했습니다."
     assert mend(PLACE, suspects, reply) == """## 후보
@@ -212,6 +213,7 @@ def test_only_the_doubted_sentences_are_shown_and_replaced():
         # 맞는 말까지 거둬들이거나, 문장 하나를 물었는데 답을 새로 쓴 것
         "1: 앞에 적은 식당은 모두 제가 지어낸 것이니 믿지 마세요.\n2: 죄송합니다. 잘못 적었습니다.",
         "1: " + "다른 식당을 찾았습니다. " * 20,
+        "1: 매운지는 확인한 자료가 없어 미확인이라고 적는다.",
         "7: 뺌",
     ],
 )
@@ -230,6 +232,19 @@ def test_only_the_new_sentence_is_taken_from_the_reply():
     assert fixed.endswith("21만원부터입니다. 7일 전까지 취소하면 전액 환불됩니다.\n")
     # 이름으로 시작하는 문장은 그대로 쓴다.
     assert "**가람식당** — 가람식당은 룸이 있습니다." in mend(PLACE, suspects, "1: 가람식당은 룸이 있습니다.")
+
+
+def test_neighbours_written_again_are_not_repeated():
+    answer = STAYS + (
+        "- **가람호텔**: 조식과 수영장이 한 묶음이라 비 오는 날 머물기 좋습니다. 운정에서 1시간 8분으로 가장 멉니다. "
+        "온수를 쓰면 요금이 올라갑니다."
+    )
+    reply = (
+        "1: **가람호텔**: 조식과 수영장이 한 묶음이라 비 오는 날 머물기 좋습니다. 운정에서 1시간 8분으로 두 번째로 멉니다. "
+        "온수를 쓰면 요금이 올라가요."
+    )
+    fixed = mend(answer, find_suspects(answer, []), reply)
+    assert fixed == answer.replace("가장 멉니다", "두 번째로 멉니다")
 
 
 def test_a_dropped_sentence_never_leaves_an_empty_answer():
