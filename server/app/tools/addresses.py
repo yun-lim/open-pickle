@@ -2,7 +2,7 @@
 
 웹페이지에 숨은 지시는 모델이 대화 내용을 주소에 붙여 열게 할 수 있다. 그래서 사용자가 적은 주소,
 읽은 페이지에 걸려 있던 링크, 설정에 적은 검색·정보 페이지만 그냥 연다. 본문에 글로만 적힌 주소는
-검색어처럼 우리가 보낸 글이 되돌아온 것일 수 있어 치지 않는다.
+검색어처럼 우리가 보낸 글이 되돌아온 것일 수 있어 승인을 받는다. 어디에도 없던 주소는 모델이 짐작한 것이라 묻지 않고 돌려보낸다.
 """
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ class KnownAddresses:
     trusted_pages: tuple[str, ...] = ()
     user_text: str = ""
     links: set[SplitResult] = field(default_factory=set)
-    # 글에 적힌 것까지 본 주소 전부와 그때 적혀 있던 모양. 답의 링크가 진짜인지 볼 때만 쓰고 승인 판단에는 쓰지 않는다.
+    # 글에 적힌 것까지 본 주소 전부와 그때 적혀 있던 모양. 여기 있다고 승인 없이 열지는 않는다.
     mentioned: dict[SplitResult, str] = field(default_factory=dict)
 
     def add_text(self, text: str) -> None:
@@ -177,6 +177,13 @@ class KnownAddresses:
             and asked <= set(page.query.split("&"))
             for page in self.mentioned
         )
+
+    def written(self, url: Any) -> bool:
+        """본 글에 적혀 있던 주소인지. 아니면 모델이 짐작한 것이다."""
+        try:
+            return _plain(str(url)) in self.mentioned
+        except ValueError:
+            return False
 
     def add_result(self, content: str) -> None:
         """브라우저 툴 결과에서 연 주소와 페이지에 걸린 링크를 기억한다."""

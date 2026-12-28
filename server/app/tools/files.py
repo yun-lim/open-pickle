@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any
 
 from .. import schemas as s
@@ -13,6 +13,7 @@ from ..files import (
     READ_MAX_CHARS,
     FileRejected,
     clock_text,
+    hide_pieces,
     label,
     read_pages,
     scene_pages,
@@ -25,7 +26,7 @@ from ..router import ToolSpec
 from ..store import FileRecord, Store, new_id
 from .browser_worker import BrowserToolError
 from .memory import DISPLAY_ZONE
-from .registry import Tool, ToolError, ToolResult
+from .registry import Tool, ToolError, ToolResult, made_files
 
 SEARCH_MAX_WORDS = 5
 SEARCH_TALK_CHARS = 200
@@ -34,9 +35,6 @@ NEW_FILE = (
     "\n(새로 만든 파일이다. 사용자가 준 파일을 고친 것이면, 원래 파일은 그대로이고 글꼴, 색, 그림, 링크, "
     "머리말, 쪽 배치는 옮겨지지 않았다고 답에 적는다)"
 )
-
-# 이번 답에 붙일, 모델이 만든 파일
-made_files: ContextVar[list[s.FileInfo]] = ContextVar("made_files")
 
 
 def room_for_file() -> list[s.FileInfo]:
@@ -79,7 +77,7 @@ def build_file_tools(
             raise ToolError(f"page 는 1부터 {pages}까지입니다")
         if file.scenes_ms:
             return look(file, page, pages)
-        text, more = read_pages(file, page, READ_MAX_CHARS)
+        text, more = read_pages(replace(file, pages=hide_pieces(file.pages, redact)), page, READ_MAX_CHARS)
         lines = [f"{file.name} ({label(file)})", text]
         if more is not None:
             lines.append(f"(더 있다. page={more} 로 이어 읽는다)")

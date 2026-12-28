@@ -580,7 +580,7 @@ def build_runtime(settings: Settings) -> Runtime:
 
     runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(
-        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
+        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk), store
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
@@ -1618,6 +1618,8 @@ async def _record_tool(
     # 실패했는데 changed 면 됐는지 모르는 일이다.
     if outcome.changed != (outcome.ok and bool(outcome.approval_id)):
         detail["changed"] = outcome.changed
+    if outcome.files:
+        detail["files"] = list(outcome.files)
     if outcome.ok and outcome.name == REPORT_CONDITION:
         # 알릴지를 정하는 결과다. 대화를 지운 뒤에 꺼져도 되살릴 수 있게 함께 적는다.
         detail["condition"] = outcome.content
