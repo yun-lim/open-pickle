@@ -25,6 +25,7 @@ from .answer_check import (
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
+    OutcomeUnknown,
     ReceiptGuard,
     assess_risk,
     changes_something,
@@ -127,6 +128,7 @@ WITHDRAWN = (
     "사용자가 이어서 다른 말을 해 실행하지 않았습니다. 뒤에 나오는 그 말을 보고, 아직 필요한 일이면 그 말에 맞춰 다시 부르세요"
 )
 NOT_HEARD = "(이어서 보내신 말에는 답하지 못했습니다: {})"
+NOT_DONE = "{} '{}' 작업은 하지 않았습니다"
 ANSWER_CUT = "(시간이나 토큰 상한에 닿아 답이 여기서 끊겼습니다.)"
 FILE_MADE = "만든 파일을 붙였습니다. 시간이나 토큰 상한에 닿아 나머지는 마치지 못했습니다."
 BLOCKED = "{} (같은 이유로 {}번 실패해 이번 답에서는 더 쓸 수 없습니다. 다른 방법을 찾으세요)"
@@ -349,12 +351,14 @@ async def _run_tool(
         wait_for_user()
         try:
             approval_id = await gate.approve(tool, arguments, risk)
-        except ApprovalWithdrawn:
+        except ApprovalWithdrawn as exc:
+            if not exc.goes_on:
+                raise
             clock.reschedule(loop.time() + remaining)
             return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
         except ApprovalDenied as exc:
             if not (tool.optional or gate.goes_on):
-                raise
+                raise ApprovalDenied(NOT_DONE.format(exc, tool.title or call.name)) from None
             clock.reschedule(loop.time() + remaining)
             denied[call.name] = ToolOutcome(call.name, False, DENIED.format(exc), denied=True)
             return denied[call.name]
@@ -869,11 +873,17 @@ async def run_agent(
             raise LimitExceeded(
                 f"{limits.max_steps}단계 안에 끝나지 않아 중단했습니다. 요청을 더 작게 나눠 주세요"
             )
-    except (LimitExceeded, ProviderError, TimeoutError) as exc:
+    except (
+        ApprovalDenied, OutcomeUnknown, LimitExceeded, ProviderError, TimeoutError
+    ) as exc:
+        refused = isinstance(exc, (ApprovalDenied, OutcomeUnknown))
+        # 이어서 온 말의 일을 승인하지 않아도 그 전에 다 쓴 답은 보낸다. 그런 답이 없으면 여기서 끝난다.
+        if refused and not (before_more or isinstance(exc, ApprovalWithdrawn)):
+            raise
         made = CREATE_FILE in changed
         stopped_file = made or bool(file.given) or (file.due and bool(done))
         # 다시 보다가 멈췄으면 처음 답(draft)이 있다. 다만 그 뒤에 만든 파일은 거기에 적혀 있지 않다.
-        if stopped_file and (draft is None or CREATE_FILE in changed - finished):
+        if stopped_file and not refused and (draft is None or CREATE_FILE in changed - finished):
             left = (clock.when() or 0.0) - asyncio.get_running_loop().time()
             share = limits.max_seconds * (1 - ANSWER_NOW_AT)
             seconds = max(left, share, ANSWER_SECONDS)
@@ -887,7 +897,8 @@ async def run_agent(
                 draft = "\n\n".join(filter(None, [kept.rstrip(), FILE_MADE]))
         if draft is None and before_more:
             reason = str(exc) or "시간이 너무 오래 걸렸습니다"
-            draft = f"{before_more.rstrip()}\n\n{NOT_HEARD.format(reason)}"
+            note = f"({reason})" if isinstance(exc, ApprovalDenied) else NOT_HEARD.format(reason)
+            draft = f"{before_more.rstrip()}\n\n{note}"
         if draft is not None:
             # 멈췄을 뿐 답은 있다. 그 답에서 사실만 바로잡는다.
             draft = with_right_links(draft, known)

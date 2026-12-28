@@ -32,7 +32,14 @@ class ApprovalDenied(Exception):
 
 
 class ApprovalWithdrawn(ApprovalDenied):
-    """사용자가 이어서 다른 말을 해 승인 요청을 닫았다. 답은 그 말까지 듣고 계속한다."""
+    """사용자가 이어서 다른 말을 해 승인 요청을 닫았다.
+
+    goes_on 이면 답은 그 말까지 듣고 계속하고, 아니면 이미 다 써서 다시 보던 답이므로 거기서 마친다.
+    """
+
+    def __init__(self, goes_on: bool) -> None:
+        super().__init__()
+        self.goes_on = goes_on
 
 
 class OutcomeUnknown(Exception):

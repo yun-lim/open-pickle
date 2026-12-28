@@ -87,6 +87,10 @@ class Answer:
     heard: bool = False
     # 더 받지 않는다.
     closed: bool = False
+    # 더 받지 않는데 끝나기를 기다리는 말이 있다. 그 말이 막히지 않게 승인 카드를 띄워 두지 않는다.
+    awaited: bool = False
+    # 이어서 온 말 전에 다 쓴 답이 있다. 승인하지 않아도 그 답은 남긴다.
+    keeps_answer: bool = False
     # 끝났고 답도 저장했다.
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     # 이 말을 이어받은 답

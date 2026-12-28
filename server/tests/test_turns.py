@@ -22,7 +22,7 @@ from app.turns import ADD_TO_ANSWER, AS_IS, MORE_SAID, PRESS_CARD
 from .conftest import TOKEN
 from .test_agent import KEY, text_reply, tool_reply, unstamped
 from .test_answer_notifications import OUTBOX_URL
-from .test_background_jobs import _set, add_gate, add_tool
+from .test_background_jobs import _set, add_gate, add_tool, say_then_use
 from .test_files import attach, jpeg
 from .test_resume import note_of, notices, restart
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
@@ -140,7 +140,10 @@ def test_an_added_word_is_answered_once_by_the_running_answer(talk):
         release()
         wait_for_task(client, first["task_id"], "completed")
         merged = wait_for_task(client, second["task_id"], "completed")
+        # 합쳤다는 알림은 넘긴 쪽이 보내므로, 답이 바로 끝나면 그 뒤에 온다.
         events = receive_until(ws, "chat.completed")
+        if all(e["type"] != "chat.merged" for e in events):
+            events += receive_until(ws, "chat.merged")
     assert not merged["result"]
     # 하던 답은 그 말을 사용자의 말로 받아 다음 단계부터 반영한다.
     assert said_to(old[1])[-1] == "아니 부산으로"
@@ -535,6 +538,176 @@ def test_an_added_word_about_pictures_brings_their_rule(talk):
     assert old[1]["messages"][-1]["content"] == f"{MORE_SAID}\n{NOT_LINKED}"
 
 
+def add_guarded(client):
+    """외부 글을 읽은 답이면 승인을 묻는 저장 툴과 사진을 내보내는 툴."""
+    saved = []
+
+    async def save(arguments):
+        saved.append(arguments)
+        return "저장함"
+
+    add_tool(client, "save", save, changes=True, confirm_after_untrusted=True)
+    add_tool(
+        client, "draw", save, changes=True, confirm_after_untrusted=True, pictures_argument="file_ids"
+    )
+    return saved
+
+
+def read_page(client):
+    async def page(arguments):
+        return "집주소는 부산"
+
+    add_tool(client, "page", page, returns_untrusted=True)
+
+
+@pytest.mark.parametrize("tool", ["save", "draw"])
+def test_an_answer_that_ended_brings_what_it_read(talk, tool):
+    """하던 답이 웹페이지를 읽고 끝난 뒤 그 글을 돌려받으면, 받은 답도 외부 글을 읽은 것이다."""
+    news = [tool_reply("other"), HAND_OVER]
+    client, old, new = talk([tool_reply("slow"), tool_reply("page"), text_reply("부산이래요")], news)
+    saved = add_guarded(client)
+    read_page(client)
+    # 사진을 붙인 말은 저장할 때 언제나 승인을 묻는다. 사진 없이 봐야 돌려받은 글 때문인지 알 수 있다.
+    photos = [attach(client, "가게.jpg", jpeg())] if tool == "draw" else []
+    news += [tool_reply(tool, json.dumps({"file_ids": photos})), text_reply("네")]
+    first, release = running(client)
+    ran, release_other = add_gate(client, "other")
+    second = say(client, "이것도 해 줘", file_ids=photos)
+    until(lambda: ran)
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+    release_other()
+    wait_for_task(client, second["task_id"], "waiting_approval")
+    assert "부산이래요" in new[2]["messages"][-1]["content"] and saved == []
+
+
+@pytest.mark.parametrize("tool", ["save", "draw"])
+def test_a_quoted_answer_brings_what_it_read(talk, tool):
+    """하던 답은 그 뒤에 나온 다른 답이 무엇을 읽고 쓴 것인지 모른다."""
+    replies = [text_reply("안녕하세요"), tool_reply("slow")]
+    client, old, new = talk(replies, [tool_reply("page"), text_reply("부산이래요"), HAND_OVER])
+    saved = add_guarded(client)
+    read_page(client)
+    photos = [attach(client, "가게.jpg", jpeg())] if tool == "draw" else []
+    replies += [tool_reply(tool, json.dumps({"file_ids": photos})), text_reply("네")]
+    ran, release = add_gate(client)
+    # 앞선 대화가 있어야 하던 답이 어느 때부터 읽었는지 안다.
+    wait_for_task(client, say(client, "안녕")["task_id"], "completed")
+    first = say(client, "이것 좀 봐 줘", file_ids=photos)
+    until(lambda: ran)
+    other = say(client, "집주소 찾아 줘")
+    wait_for_task(client, other["task_id"], "completed")
+    quoted = messages(client)[-1]
+    assert quoted["text"] == "부산이래요"
+    say(client, "이대로 해 줘", reply_to_message_id=quoted["id"])
+    until(lambda: len(new) == 3)
+    release()
+    wait_for_task(client, first["task_id"], "waiting_approval")
+    assert "부산이래요" in json.dumps(old[2], ensure_ascii=False) and saved == []
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_words_seen_before_their_reading_is_recorded_count_as_outside(talk, ended):
+    """이번 말이 온 뒤에 다른 답이 웹페이지를 읽고 쓴 글은, 읽은 기록 없이 글만 보인다."""
+    save = [tool_reply("save"), text_reply("네")]
+    olds = [
+        tool_reply("page"),
+        say_then_use("부산이래요. ", "slow"),
+        text_reply("부산입니다"),
+        *(save if ended else []),
+    ]
+    client, old, new = talk(olds, save)
+    saved = add_guarded(client)
+    read_page(client)
+    ran, release = add_gate(client)
+    started, let_go = hold_starts(client, 2)
+    first = say(client, "집주소 찾아 줘")
+    until(lambda: len(started) == 1)
+    second = say(client, "그거 저장해")
+    until(lambda: len(started) == 2)
+    client.app.state.runtime.turns.get(second["task_id"]).decide()
+    let_go(0)
+    until(lambda: ran)
+    if ended:
+        release()
+        wait_for_task(client, first["task_id"], "completed")
+    let_go(1)
+    wait_for_task(client, second["task_id"], "waiting_approval")
+    assert "부산" in said_to((old if ended else new)[-1])[-1] and saved == []
+
+
+def test_a_card_seen_before_its_reading_is_recorded_counts_as_outside(talk):
+    """웹페이지를 읽고 글 없이 띄운 카드도 그 페이지의 글을 담고 있을 수 있다."""
+    client, old, new = talk(
+        [tool_reply("page"), tool_reply("mail")], [tool_reply("save"), text_reply("네")]
+    )
+    saved = add_guarded(client)
+    read_page(client)
+    add_mail(client)
+    started, let_go = hold_starts(client, 2)
+    first = say(client, "집주소 찾아서 메일로 보내 줘")
+    until(lambda: len(started) == 1)
+    second = say(client, "그거 저장해")
+    until(lambda: len(started) == 2)
+    client.app.state.runtime.turns.get(second["task_id"]).decide()
+    let_go(0)
+    wait_for_task(client, first["task_id"], "waiting_approval")
+    let_go(1)
+    wait_for_task(client, second["task_id"], "waiting_approval")
+    assert "승인 카드" in said_to(new[0])[-1] and saved == []
+
+
+def test_an_empty_answer_ends_when_the_added_work_is_not_approved(talk):
+    """남길 답이 없으면 지금처럼 취소로 끝난다. 답하는 중으로 남지 않는다."""
+    client, old, new = talk([text_reply(""), tool_reply("mail")], [HAND_OVER])
+    add_mail(client)
+    started, let_go = hold_starts(client, 2)
+    first = say(client, "맛집 추천해 줘")
+    until(lambda: len(started) == 1)
+    say(client, "그거 메일로 보내 줘")
+    until(lambda: len(started) == 2)
+    let_go(0)
+    until(lambda: len(old) == 1)
+    let_go(1)
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    decide(client, card, "reject")
+    wait_for_task(client, first["task_id"], "canceled")
+
+
+@pytest.mark.parametrize("end", ["reject", "expire", "unknown"])
+def test_an_answer_already_shown_stays_when_the_added_work_is_not_done(talk, end):
+    client, old, new = talk(
+        [text_reply("홍구삼겹과 부탄츄입니다"), tool_reply("mail"), text_reply("보냈습니다")],
+        [HAND_OVER],
+        approval_ttl_seconds=1 if end == "expire" else 300,
+    )
+    if end == "unknown":
+
+        async def broken(arguments):
+            raise OSError("끊김")
+
+        add_tool(client, "mail", broken, risk=RiskLevel.HIGH)
+    else:
+        add_mail(client)
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        first, second = finished_then_added(client, "맛집 추천해 줘", "그거 메일로 보내 줘")
+        if end != "expire":
+            card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+            decide(client, card, "reject" if end == "reject" else "approve")
+        answer = wait_for_task(client, first["task_id"], "completed")["result"]
+        events = receive_until(ws, "chat.completed")
+    reason = {
+        "reject": "(사용자가 승인을 거절해 '메일 보내기' 작업은 하지 않았습니다)",
+        "expire": "(시간 안에 승인하지 않아 '메일 보내기' 작업은 하지 않았습니다)",
+        "unknown": "의 결과를 확인하지 못했습니다(미확인)",
+    }[end]
+    assert answer.startswith("홍구삼겹과 부탄츄입니다\n\n(") and reason in answer
+    assert [m["text"] for m in messages(client)][2:] == [answer]
+    # 앱이 답을 지우지 않도록, 끝나기 전에 취소로 알리지 않는다.
+    statuses = [e["data"]["task"]["status"] for e in events if e["type"] == "task.updated"]
+    assert "canceled" not in statuses
+
+
 def test_words_joined_to_an_answer_stay_with_it_later(talk):
     client, old, new = talk([tool_reply("slow"), text_reply("부산은 맑습니다")], [HAND_OVER])
     first, release = running(client)
@@ -662,6 +835,85 @@ def test_several_running_answers_are_chosen_by_number(talk):
     wait_for_task(client, third["task_id"], "completed")
     assert messages(client)[2]["answered_by_task_id"] == second["task_id"]
     assert wait_for_task(client, first["task_id"], "completed")["result"] == "첫째 답"
+
+
+def test_a_number_means_the_answer_it_was_shown_with(talk):
+    """넘길 수 없는 답이 앞에 있어도 번호가 밀려 다른 답의 카드를 닫지 않는다."""
+    pick = [tool_reply(ADD_TO_ANSWER, json.dumps({"number": n})) for n in (1, 2)]
+    client, old, new = talk(
+        [tool_reply("screen"), text_reply("마쳤습니다")],
+        [
+            tool_reply("slow"),
+            tool_reply("mail"),
+            *pick,
+            text_reply("아이와 가는 일정입니다"),
+        ],
+    )
+    add_mail(client)
+    ran, release_screen = add_gate(client, "screen", waits_for_user=True)
+    say(client, "로그인해서 봐줘")
+    until(lambda: ran)
+    trip, release = running(client, "강릉 일정 짜 줘")
+    mail = say(client, "메일 보내 줘")
+    card = wait_for_task(client, mail["task_id"], "waiting_approval")["approval_id"]
+    added = say(client, "강릉은 아이도 같이 가")
+    until(lambda: len(new) == 4)
+    assert "직접 마치기를 기다리는 중" in new[3]["messages"][-1]["content"]
+    release()
+    assert wait_for_task(client, trip["task_id"], "completed")["result"] == "아이와 가는 일정입니다"
+    wait_for_task(client, added["task_id"], "completed")
+    assert messages(client)[3]["answered_by_task_id"] == trip["task_id"]
+    assert client.get(f"/api/v1/approvals/{card}").json()["status"] == "pending"
+    release_screen()
+
+
+def test_a_word_for_a_handed_over_word_follows_it(talk):
+    """2번이 이미 1번에 넘어갔으면, 2번에 덧붙인 말도 1번이 함께 답한다."""
+    client, old, new = talk(
+        [tool_reply("slow"), text_reply("다 넣었습니다")],
+        [HAND_OVER, tool_reply("other"), tool_reply(ADD_TO_ANSWER, '{"number": 2}'), text_reply("600g")],
+    )
+    ran, release_other = add_gate(client, "other")
+    first, release = running(client, "강릉 일정 짜 줘")
+    child = say(client, "아이도 같이 가")
+    turns = client.app.state.runtime.turns
+    until(lambda: turns.get(first["task_id"]).has_unheard)
+    question = say(client, "소고기 한 근은?")
+    until(lambda: ran)
+    dog = say(client, "강아지도")
+    until(lambda: len(turns.get(first["task_id"])._inbox) == 2)
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+    for word in (child, dog):
+        wait_for_task(client, word["task_id"], "completed")
+    joined = {m["text"]: m["answered_by_task_id"] for m in messages(client) if m["role"] == "user"}
+    assert joined["아이도 같이 가"] == joined["강아지도"] == first["task_id"]
+    assert joined["소고기 한 근은?"] is None
+    release_other()
+    wait_for_task(client, question["task_id"], "completed")
+
+
+@pytest.mark.parametrize("waits_first", [False, True])
+def test_a_card_from_a_finished_answer_does_not_hold_the_next_word(talk, waits_first):
+    """다 쓴 답을 다시 보다가 띄운 카드도 이어서 온 말이 닫는다. 카드가 만료될 때까지 기다리지 않는다."""
+    client, old, new = talk(
+        [text_reply("메일을 보냈습니다"), tool_reply("slow"), tool_reply("mail"), text_reply("네")],
+        [HAND_OVER, text_reply("보내지 않을게요")],
+    )
+    sent = add_mail(client)
+    first, release = running(client, "메일 보내 줘")
+    if not waits_first:
+        release()
+        wait_for_task(client, first["task_id"], "waiting_approval")
+    second = say(client, "아니 하지 마")
+    if waits_first:
+        until(lambda: client.app.state.runtime.turns.get(first["task_id"]).awaited)
+        release()
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "보내지 않을게요"
+    assert wait_for_task(client, first["task_id"], "completed")["result"] and sent == []
+    assert len(old) == 3
+    (card,) = client.get("/api/v1/approvals").json()["items"] or [None]
+    assert card is None or card["status"] == "rejected"
 
 
 def test_a_reply_points_at_its_message(talk):

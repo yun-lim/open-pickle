@@ -834,10 +834,10 @@ async def _run_chat(
     async def on_tool(outcome: ToolOutcome) -> None:
         if turn is not None:
             turn.needs_hand = False
+        origin.read_untrusted |= registry.returns_untrusted(outcome.name)
         if outcome.name == ADD_TO_ANSWER:
             return
         outcomes.append(outcome)
-        origin.read_untrusted |= registry.returns_untrusted(outcome.name)
         await _record_tool(rt, task_id, conversation_id, outcome, in_chat=job is None)
 
     async def approve(tool: Tool, arguments: dict[str, Any], risk: s.RiskLevel) -> str:
@@ -854,13 +854,13 @@ async def _run_chat(
         )
         if turn is not None:
             turn.card = approval
-            if turn.has_unheard:
+            if turn.has_unheard or turn.awaited:
                 await _withdraw_card(rt, turn)
         approved = await _wait_for_approval(rt, approval, waiter)
         if turn is not None:
             turn.card = None
             if turn.withdrawn == approval.id:
-                raise ApprovalWithdrawn
+                raise ApprovalWithdrawn(goes_on=not turn.closed)
         if not approved:
             raise ApprovalDenied(await _why_denied(rt, approval.id))
         return approval.id
@@ -875,7 +875,9 @@ async def _run_chat(
     async def on_more(finishing: bool) -> More | None:
         nonlocal outdated
         said = await turn.listen(finishing)
-        outdated = outdated or (finishing and bool(said))
+        if finishing and said:
+            outdated = True
+            turn.keeps_answer = bool(turn.written())
         try:
             return await hear(said) if said else None
         finally:
@@ -885,16 +887,16 @@ async def _run_chat(
     async def hear(said: list[Said]) -> More:
         """이어서 온 말을 이 부탁에 더한다. 여기까지 하면 그 말에는 이 답이 함께 답한다."""
         messages: list[dict[str, Any]] = []
-        read_untrusted = False
+        overheard = False
         attached: list[FileRecord] = []
         for one in said:
             new_files = await rt.store.list_message_files(one.message_id)
-            words, outside = await _spoken(
-                rt, one.message_id, one.text, new_files, history.since, one.sent_at
+            words, quoted = await _spoken(
+                rt, one.message_id, one.text, new_files, None, one.sent_at
             )
             messages.append({"role": "user", "content": with_images(words, new_images(new_files))})
             history.known.user_text += f"\n{one.text}"
-            read_untrusted = read_untrusted or outside
+            overheard = overheard or quoted
             attached += new_files
             if new_files and not files:
                 # 이제 맡기는 일은 이 파일을 본다.
@@ -902,6 +904,7 @@ async def _run_chat(
         browser_user_text.set(history.known.user_text)
         # "아니 5분 뒤에" 는 그 말을 한 때부터 센다.
         asked_at.set(said[-1].sent_at)
+        read_untrusted = overheard or bool(attached)
         origin.read_untrusted |= read_untrusted
         for one in said:
             await rt.store.answer_with(one.message_id, task_id)
@@ -909,7 +912,7 @@ async def _run_chat(
         text = "\n".join(one.text for one in said)
         rule = media_rule(text, linked, here)
         messages.append({"role": "system", "content": "\n".join(filter(None, [MORE_SAID, rule]))})
-        only_photos = all(file.kind == "image" for file in attached)
+        only_photos = all(file.kind == "image" for file in attached) and not overheard
         pictures = tuple(file.id for file in attached) if only_photos else None
         return More(messages, text, read_untrusted, pictures)
 
@@ -943,7 +946,7 @@ async def _run_chat(
         request = earlier.request if earlier else None
         sent_at = request.created_at if request else utcnow()
         asked_at.set(sent_at)
-        words, outside = await _spoken(rt, user_message_id, text, files, history.since, sent_at)
+        words, quoted = await _spoken(rt, user_message_id, text, files, history.since, sent_at)
         content = history.ended + words
         about_itself = [(ABOUT_NAME, ABOUT_NOW)] if asks_about_app(text) else []
         about_itself += [(RECORD_NAME, RECORD_NOW)] if asks_about_itself(text) else []
@@ -966,20 +969,20 @@ async def _run_chat(
             wants_file = wants_file and CREATE_FILE not in earlier.changed
             history.read_untrusted |= earlier.read_untrusted
         if turn is not None and history.running:
-            older = [a for a in turn.older if a.task_id in history.running]
-            open_answers = [a for a in older if a.handed_to is None and not a.needs_hand]
             block = "\n".join([RUNNING_HEADER, *history.running.values(), RUNNING_FOOTER])
             content = f"{block}\n\n{content}"
-            if open_answers:
+            shown = {n: a for n, a in enumerate(history.running, 1) if a in turn.older}
+            if any(a.handed_to is None and not a.needs_hand for a in shown.values()):
                 said = Said(user_message_id, text, sent_at)
-                registry = registry.with_tool(_add_tool(rt, turn, said, open_answers, outcomes))
+                registry = registry.with_tool(_add_tool(rt, turn, said, shown, outcomes))
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.
             history.known.user_text += text if written is None else written
         browser_user_text.set(history.known.user_text)
         origin.known = history.known
-        origin.read_untrusted = history.read_untrusted or outside
+        overheard = history.overheard or quoted
+        origin.read_untrusted = history.read_untrusted or overheard or bool(files)
         job_origin.set(None if job is not None else origin)
         # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
         said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
@@ -992,9 +995,10 @@ async def _run_chat(
         linked, here = (tools.get(CREATE_IMAGE) is not None for tools in (rt.tools, registry))
         if rule := media_rule(f"{said}\n{text}", linked, here):
             now += f"\n{rule}"
-        # 문서를 함께 붙였거나 끊기기 전에 외부 글을 읽었으면 그 글이 시킨 것일 수 있다.
+        # 문서를 함께 붙였거나, 끊기기 전에 외부 글을 읽었거나, 다른 답의 글이 섞였으면 그 글이 시킨 것일 수 있다.
         pictures = [file.id for file in files] + history.last_pictures
-        if any(file.kind != "image" for file in files) or (earlier and earlier.read_untrusted):
+        overheard = overheard or any(file.kind != "image" for file in files)
+        if overheard or (earlier and earlier.read_untrusted):
             pictures = None
         await run_agent(
             rt.router,
@@ -1097,18 +1101,20 @@ def _add_tool(
     rt: Runtime,
     turn: Answer,
     said: Said,
-    open_answers: list[Answer],
+    shown: dict[int, Answer],
     outcomes: list[ToolOutcome],
 ) -> Tool:
-    """이번 말을 하던 답에 넘기는 툴. 하던 답이 있을 때만 준다."""
+    """이번 말을 하던 답에 넘기는 툴. 하던 답이 있을 때만 준다. shown 은 모델에 보여 준 번호와 그 답이다."""
 
     async def add(arguments: dict[str, Any]) -> str:
-        number = arguments.get("number", 1)
-        if number not in range(1, len(open_answers) + 1):
-            raise ToolError(f"number 는 1 부터 {len(open_answers)} 까지입니다")
+        number = arguments.get("number") if len(shown) > 1 else next(iter(shown))
+        answer = shown.get(number)
+        if answer is None:
+            raise ToolError(f"number 는 {', '.join(map(str, shown))} 가운데 하나입니다")
+        while answer.handed_to is not None:
+            answer = answer.handed_to  # 그 말도 더 앞의 답에 넘겼다. 함께 답할 답에 넘긴다.
         if turn.heard or any(outcome.changed for outcome in outcomes):
             return "이 말로 이미 한 일이 있어 넘기지 않았습니다. 여기서 이어서 답하세요"
-        answer = open_answers[number - 1]
         if answer.card is not None and arguments.get("card") == AS_IS:
             return PRESS_CARD
         if answer.needs_hand:
@@ -1124,6 +1130,8 @@ def _add_tool(
                 raise HandedOver(task_id)
             turn.handed_to = None
         turn.decide()
+        answer.awaited = True
+        await _withdraw_card(rt, answer)
         await answer.ended.wait()
         task = await rt.store.get_task(answer.task_id)
         ended = (task.result or task.error or "") if task is not None else ""
@@ -1133,9 +1141,13 @@ def _add_tool(
         )
 
     asks: dict[str, Any] = {}
-    if len(open_answers) > 1:
-        asks["number"] = {"type": "integer", "description": "'지금 답하는 중' 에 적힌 번호"}
-    if any(answer.card for answer in open_answers):
+    if len(shown) > 1:
+        asks["number"] = {
+            "type": "integer",
+            "enum": list(shown),
+            "description": "'지금 답하는 중' 에 적힌 번호",
+        }
+    if any(answer.card for answer in shown.values()):
         asks["card"] = CARD
     return Tool(
         ToolSpec(
@@ -1148,6 +1160,8 @@ def _add_tool(
         add,
         title="하던 답에 더하기",
         waits_for_user=True,
+        # 하던 답이 웹페이지를 읽고 쓴 글을 돌려줄 수 있다.
+        returns_untrusted=True,
     )
 
 
@@ -1180,12 +1194,13 @@ async def _spoken(
     since: datetime | None,
     sent_at: datetime,
 ) -> tuple[str, bool]:
-    """사용자가 방금 한 말과, 거기에 외부 글이 섞였을 수 있는지.
+    """사용자가 방금 한 말과, 거기에 어떤 글을 읽고 썼는지 모르는 비서의 글이 섞였는지.
 
-    답장이면 어느 메시지에 한 것인지, 파일을 붙였으면 그 내용을 함께 적는다. since 는 모델에 보낸 대화의 첫 때이다.
+    답장이면 어느 메시지에 한 것인지, 파일을 붙였으면 그 내용을 함께 적는다. since 는 모델에 보낸 대화의 첫 때이고, 그
+    뒤의 답은 읽은 것이 대화의 툴 기록에 남아 있다. 답하는 중에 온 말이면 그 기록을 다시 읽지 않으므로 None 이다.
     """
     content = _said_at(sent_at, text if text.strip() else FILES_ONLY)
-    outside = bool(files)
+    outside = False
     message = await rt.store.get_message(message_id)
     if message is not None and message.reply_to_message_id:
         replied = await rt.store.get_message(message.reply_to_message_id)
@@ -1193,9 +1208,8 @@ async def _spoken(
             who = "사용자" if replied.role == "user" else "비서"
             quote = _clip(" ".join(rt.vault.redact(replied.text).split()), ENDED_TEXT_MAX_CHARS)
             content = f"({who}의 이 메시지에 답장: {quote})\n{content}"
-            # 보낸 대화보다 앞선 답이면 그 답이 외부 글을 읽고 쓴 것인지 알 수 없다.
             old = since is None or replied.created_at < since
-            outside = outside or (old and replied.role != "user")
+            outside = old and replied.role != "user"
     if files:
         content += "\n\n" + new_files_block(files, rt.vault.redact)
     return content, outside
@@ -1343,8 +1357,10 @@ class History:
     ended: str = ""
     # messages 보다 앞선 대화의 요약. 시스템 프롬프트 뒤에 붙인다.
     summary: str = ""
-    # 아직 만들고 있는 답이 무엇에 답하는 중이고 어디까지 했는지 (태스크 id -> 글)
-    running: dict[str, str] = field(default_factory=dict)
+    # 아직 만들고 있는 답이 무엇에 답하는 중이고 어디까지 했는지
+    running: dict[Answer, str] = field(default_factory=dict)
+    # 이번 말이 온 뒤에 비서가 다른 답으로 쓴 글이 들어 있다. 그 답이 읽은 것은 툴 기록에 없으므로 외부 글로 본다.
+    overheard: bool = False
     # 여기 담은 가장 오래된 메시지의 때
     since: datetime | None = None
     # 바로 앞의 비서 답에 붙은, 만든 그림의 id
@@ -1408,11 +1424,15 @@ async def _load_history(rt: Runtime, conversation_id: str, before_message_id: st
             pictures[:] = [picture for picture in pictures if picture[0] is not popped]
             answer = rt.turns.get(unanswered[0].answer_task_id)
             if answer is not None:
-                result.running[answer.task_id] = _running_request(
+                result.running[answer] = _running_request(
                     rt, answer, len(result.running) + 1, unanswered, pending_tools
                 )
+                result.overheard |= bool(answer.written() or answer.card)
             else:
-                ended.extend([await _ended_request(rt, message) for message in unanswered])
+                for message in unanswered:
+                    line, answered_since = await _ended_request(rt, message)
+                    ended.append(line)
+                    result.overheard |= answered_since
                 ended_tools.extend(pending_tools)
             unanswered.clear()
         pending_tools.clear()
@@ -1525,7 +1545,9 @@ def _running_request(
     return "\n".join(lines)
 
 
-async def _ended_request(rt: Runtime, message: s.ChatMessage) -> str:
+async def _ended_request(rt: Runtime, message: s.ChatMessage) -> tuple[str, bool]:
+    """답 없이 끝난 말과 그 까닭, 이번 말이 온 뒤에 나온 답을 옮겨 적었는지."""
+    answered = False
     task_id = message.answer_task_id
     task = await rt.store.get_task(task_id) if task_id else None
     if task is not None and task.error:
@@ -1537,11 +1559,11 @@ async def _ended_request(rt: Runtime, message: s.ChatMessage) -> str:
     ):
         state = "따로 처리하고 있습니다"
     elif task is not None and task.result:
-        # 이번 말이 온 뒤에 답이 나왔다.
+        answered = True
         state = f"답했습니다: {_clip(' '.join(task.result.split()), ENDED_TEXT_MAX_CHARS)}"
     else:
         state = "답하지 못하고 끝났습니다"
-    return f"- {_request_line(message)} → {state}"
+    return f"- {_request_line(message)} → {state}", answered
 
 
 def _register_waiter(rt: Runtime, approval_id: str) -> asyncio.Future[None]:
@@ -1672,13 +1694,18 @@ async def _announce_handover(
 
 
 async def _close_denied(rt: Runtime, approval: s.Approval, reason: str) -> s.Task:
-    """승인하지 않은 태스크를 취소한다. 그 일이 없어도 답할 수 있으면 계속 답하게 둔다.
+    """승인하지 않은 태스크를 취소한다. 그 일이 없어도 답할 수 있거나 이미 다 쓴 답이 있으면 계속 답하게 둔다.
 
     맡긴 일은 몇 분 동안 알아본 것을 버리지 않도록 언제나 계속하게 둔다.
     """
     tool = rt.tools.get(approval.tool_name)
     task = await rt.store.get_task(approval.task_id)
-    if (tool is not None and tool.optional) or (task is not None and task.kind == "background"):
+    answer = rt.turns.get(approval.task_id)
+    if (
+        (tool is not None and tool.optional)
+        or (task is not None and task.kind == "background")
+        or (answer is not None and answer.keeps_answer)
+    ):
         return await rt.store.update_task(
             approval.task_id, status=s.TaskStatus.RUNNING, progress=0.5
         )
