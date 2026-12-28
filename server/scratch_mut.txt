@@ -1,6 +1,6 @@
 """로그인 카드의 고침을 하나씩 빼고 새 시험이 실패하는지 본다. server 에서 돌린다."""
 import pathlib, subprocess, sys
-T = ["tests/test_save_login.py", "tests/test_vault.py"]
+T = ["tests/test_save_login.py", "tests/test_vault.py", "tests/test_old_database.py"]
 L, S, B, V = "app/tools/browser_login.py", "app/tools/sites.py", "app/tools/browser_session.py", "app/vault.py"
 M = [
  ("다른 호스트에서도 한 번에 진행", L, "        moved = item is not None and item.login_host not in (None, host)\n", "        moved = False\n"),
@@ -33,6 +33,19 @@ M = [
  ("로그인 화면을 열 때도 승인을 받음", "app/tools/addresses.py", " or address.netloc + address.path in LOGIN_PAGES:", ":"),
  ("로그인 화면의 ? 뒤를 보지 않음", "app/tools/addresses.py", "        if not (address.query or address.fragment):", "        if True:"),
  ("그 사이트의 다른 경로도 승인 없이 엶", "app/tools/addresses.py", "address.netloc + address.path in LOGIN_PAGES:", "address.netloc in LOGIN_PAGES:"),
+ ("탈퇴 버튼도 저장하고 바로 누름", L, "only_save = moved or RISKY_LINK.search(pressed.name) is not None", "only_save = moved"),
+ ("나눠 쓰는 주소 자체에 저장", S, " or host in SHARED_HOSTS:", ":"),
+ ("도중에 멈춘 것을 숨김", L, "CHANGED if session.acted is before else STOPPED", "CHANGED"),
+ ("넣지 않았는데 넣었을 수 있다고 함", L, "CHANGED if session.acted is before else STOPPED", "STOPPED"),
+ ("옛 앱에도 카드를 띄움", L, 'await self._wait(login) if self._app_draws() else "direct"', "await self._wait(login)"),
+ ("옛 앱에도 빈 카드를 띄움", L, "        if not self._app_draws():", "        if False:"),
+ ("앱이 알린 것을 보지 않음", "app/main.py", '"login" in runtime.app_cards', "True"),
+ ("앞서 연결한 앱까지 봄", "app/main.py", "        rt.app_cards = frozenset(", "        rt.app_cards |= frozenset("),
+ ("옛 DB 에 표를 만들지 않음", "app/postgres_store.py", """CREATE TABLE IF NOT EXISTS vault_login_hosts (
+    item_id  TEXT PRIMARY KEY REFERENCES vault_items(id) ON DELETE CASCADE,
+    host     TEXT NOT NULL
+);
+""", ""),
  ("이메일을 사이트로 봄", S, 'None if "@" in address.netloc else registrable(host)', "registrable(host)"),
 ]
 SHARD = int(sys.argv[1]); bad = 0

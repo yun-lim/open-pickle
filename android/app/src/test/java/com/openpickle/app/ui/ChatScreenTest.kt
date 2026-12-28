@@ -904,6 +904,9 @@ private class ChatServer {
     private val approvals = CopyOnWriteArrayList<String>()
     @Volatile private var handovers = ""
     @Volatile private var logins = ""
+
+    /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
+    @Volatile private var appCards = ""
     private val status = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
@@ -1012,6 +1015,7 @@ private class ChatServer {
     }
 
     fun askLogin() {
+        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
         logins = """{"id":"l1","task_id":"t1","site":"example.com","host":"example.com","status":"waiting","expires_at":"2099-01-01T00:00:00Z"}"""
         emit("vault.login.requested", """{"login":$logins}""")
     }
@@ -1061,6 +1065,7 @@ private class ChatServer {
         val headers = generateSequence { line(input).ifEmpty { null } }.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path"
+        if (path == "/ws/chat") appCards = target.substringAfter("cards=", "")
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
         val answer = when {

@@ -39,6 +39,7 @@ needs_chromium = pytest.mark.skipif(
     os.environ.get("OPEN_PICKLE_TEST_CHROMIUM") != "1", reason="OPEN_PICKLE_TEST_CHROMIUM=1 이 필요하다"
 )
 CARDS = "/api/v1/vault/logins"
+APP = f"/ws/chat?token={TOKEN}&cards=login"
 USER_ID, PASSWORD, NEW = "lee-user", "Pa55-처음 것", "Pa55-바꾼 것"
 FORM = '<form action="/login" method="post"><input name="id" aria-label="아이디">' \
     '<input name="pw" type="password" aria-label="비밀번호"><button>로그인</button></form>'
@@ -67,7 +68,9 @@ def values(password=PASSWORD, username=USER_ID, log_in=False):
         # 하위 도메인마다 주인이 다른 곳은 그 주인의 주소까지다.
         ("www.kim.github.io", "kim.github.io"),
         ("m.kim.cafe24.com", "kim.cafe24.com"),
-        ("cafe24.com", "cafe24.com"),
+        # 나눠 쓰는 주소 자체에 저장하면 모든 가게에 넣을 수 있다.
+        ("cafe24.com", None),
+        ("github.io", None),
         ("127.0.0.1", None),
         ("localhost", None),
         ("", None),
@@ -110,6 +113,7 @@ def test_an_address_made_to_look_like_another_is_pointed_out(host, told):
         ("github", None),
         ("me@naver.com", None),
         ("co.kr", None),
+        ("https://tistory.com/login", None),
         ("127.0.0.1", None),
         ("http://[", None),
         ("a..b", None),
@@ -144,10 +148,10 @@ def test_after_outside_text_only_known_login_pages_open_without_asking(url, asks
 
 
 class Desk(Browser):
-    def __init__(self, sessions, vault, handovers, logins, announced):
+    def __init__(self, sessions, vault, handovers, logins, announced, app):
         super().__init__(sessions, vault)
         self.tools |= {tool.spec.name: tool for tool in (*handovers.tools(), *logins.tools())}
-        self.handovers, self.logins, self.announced = handovers, logins, announced
+        self.handovers, self.logins, self.announced, self.app = handovers, logins, announced, app
 
     def steps_of(self, username, password):
         return [
@@ -184,7 +188,9 @@ async def desk(shop):  # noqa: F811
     browser_conversation_id.set("conv_test")
     browser_task_id.set("task_1")
     handovers = BrowserHandovers(sessions, reader, announce)
-    yield Desk(sessions, vault, handovers, LoginRequests(sessions, handovers, vault, announce), announced)
+    app = {"login"}
+    logins = LoginRequests(sessions, handovers, vault, announce, app_draws=lambda: "login" in app)
+    yield Desk(sessions, vault, handovers, logins, announced, app)
     await sessions.close()
     await reader.close()
 
@@ -252,7 +258,7 @@ async def test_the_user_also_writes_the_site_when_none_was_talked_about(desk):
     running, card = await desk.ask("vault_ask_login", site="naver.com")
     assert (card.site, card.host, card.action, card.caution, card.item_label) == (None,) * 5
     login = values(log_in=True)
-    for typed, told in ((None, "주소로 적어"), ("깃허브", "주소로 적어")):
+    for typed, told in ((None, "주소로 적어"), ("깃허브", "주소로 적어"), ("cafe24.com", "가게 주소까지 적어")):
         with pytest.raises(LoginError, match=told) as raised:
             await desk.logins.save(card.id, login.model_copy(update={"site": typed}))
         assert raised.value.status == 422
@@ -357,6 +363,34 @@ async def test_a_page_changed_since_the_card_needs_its_own_approval(desk, shop, 
 
 
 @needs_chromium
+async def test_a_login_written_only_halfway_is_told_so(desk, shop):  # noqa: F811
+    url, seen = shop
+    await desk.call("browser_visit", url=url)
+    running, card = await desk.ask()
+    (session,) = desk.sessions._sessions.values()
+    await session.page.evaluate(
+        "void (document.querySelector('[name=id]').oninput = () => document.querySelector('[type=password]').remove())"
+    )
+    await desk.logins.save(card.id, values(log_in=True))
+    page = json.loads(await running)
+    assert page["login"] == browser_login.STOPPED and "POST /login" not in seen
+    assert await session.page.evaluate("document.querySelector('[name=id]').value") == USER_ID
+
+
+@needs_chromium
+@pytest.mark.parametrize("name", ["회원 탈퇴", "주문하기", "Delete account"])
+async def test_a_button_that_does_more_than_log_in_needs_its_own_approval(desk, shop, monkeypatch, name):  # noqa: F811
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: FORM.replace("로그인", name))
+    await desk.call("browser_visit", url=shop[0])
+    press = {"action": "click", "ref": desk.ref(name), "name": name}
+    running, card = await desk.ask(steps=[*desk.steps_of("아이디", "비밀번호"), press])
+    assert card.action is None
+    saved = await desk.logins.save(card.id, values(log_in=True))
+    assert not saved.log_in and json.loads(await running)["login"] == browser_login.SAVED
+    assert "POST /login" not in shop[1]
+
+
+@needs_chromium
 @pytest.mark.parametrize("wrong", ["search", "link", "visible", "no_press", "no_fill", "not_a_list"])
 async def test_the_card_takes_only_the_fields_and_the_button(desk, shop, wrong):  # noqa: F811
     await desk.call("browser_visit", url=shop[0])
@@ -455,6 +489,21 @@ async def test_the_user_can_log_in_without_saving(desk, shop):  # noqa: F811
     page = json.loads(await running)
     assert "끝냈다고" in page["handover"] and "item_id" not in page
     assert await desk.vault.list() == []
+
+
+@needs_chromium
+async def test_an_app_that_cannot_draw_the_card_gets_the_screen(desk, shop):  # noqa: F811
+    """옛 앱에는 카드가 보이지 않는다. 기다리지 않고 전처럼 화면을 넘긴다."""
+    desk.app.clear()
+    await desk.call("browser_visit", url=shop[0])
+    running, screen = await desk.ask()
+    assert (screen.site, screen.reason) == ("shop.example", browser_login.DIRECT)
+    assert desk.logins.waiting() == [] and desk.handovers.waiting() == [screen]
+    await desk.handovers.finish(screen.id, "done")
+    assert "끝냈다고" in json.loads(await running)["handover"]
+    with pytest.raises(ToolError, match="옛 앱"):
+        await desk.tools["vault_ask_login"].handler({})
+    assert len(desk.announced) == 2 and await desk.vault.list() == []
 
 
 @needs_chromium
@@ -572,7 +621,7 @@ def test_the_login_stays_out_of_everything_but_the_vault(deepseek, shop, caplog)
     )
     reader = client.app.state.runtime.browser_reader
     reader._resolver, reader._connect = public_resolver, connect_public_to_local
-    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+    with client.websocket_connect(APP) as ws:
         accepted = chat(client, "시험 가게 주문 내역 보여 줘")
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert (card["task_id"], card["conversation_id"]) == (
@@ -640,7 +689,7 @@ def test_a_short_word_brings_the_card_with_an_empty_site(deepseek):  # noqa: F81
     client, sent = deepseek(
         [tool_reply("vault_ask_login", "{}"), text_reply("github.com 로그인을 저장했습니다")], vault_key=KEY
     )
-    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+    with client.websocket_connect(APP) as ws:
         task_id = chat(client, "볼트 열어")["task_id"]
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
         assert card["site"] is None and card["host"] is None
@@ -655,6 +704,19 @@ def test_a_short_word_brings_the_card_with_an_empty_site(deepseek):  # noqa: F81
     notice = next(n for n in outbox if n["kind"] == "vault_login")
     assert (notice["title"], notice["body"]) == ("로그인 저장", "저장할 사이트의 아이디와 비밀번호를 적어 주세요")
     assert PASSWORD not in json.dumps(sent, ensure_ascii=False) and USER_ID not in str(outbox)
+
+
+def test_the_app_that_connected_last_decides_whether_the_card_is_shown(deepseek):  # noqa: F811
+    client, sent = deepseek(
+        [tool_reply("vault_ask_login", "{}"), text_reply("앱의 볼트에서 추가해 주세요")], vault_key=KEY
+    )
+    with client.websocket_connect(APP):
+        pass
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        wait_for_task(client, chat(client, "볼트 열어")["task_id"], "completed")
+        ws.send_json({"type": "ping"})
+        assert "vault.login.requested" not in [event["type"] for event in receive_until(ws, "pong")]
+    assert "옛 앱" in [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
 
 
 # --- 저장한 항목 고치기 ---
