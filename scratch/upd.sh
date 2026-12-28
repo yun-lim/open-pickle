@@ -27,15 +27,15 @@ SHA=$2
 echo "START $SHA $(date -u +%FT%TZ)"
 trap 'code=$?; [ "$code" -eq 0 ] || echo "EXIT $code"' EXIT
 
-container() { # 멈춘 것도 찾는다. 켜지지 않는 버전 뒤에 고친 버전을 올릴 수 있어야 한다.
-  docker ps --all --quiet --filter label=com.docker.compose.project=open-pickle-prod \
+container() { # $1=서비스, $2=--all 이면 멈춘 것도 찾는다
+  docker ps --quiet ${2:-} --filter label=com.docker.compose.project=open-pickle-prod \
     --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False | sed -n 1p
 }
 setting_of() { # $1=컨테이너 $2=이름
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" | sed -n "s/^$2=//p"
 }
-API=$(container api); DB=$(container postgres)
-[ -n "$API" ] && [ -n "$DB" ] || fail "설치된 오픈 피클을 찾지 못했습니다"
+API=$(container api --all); DB=$(container postgres)
+[ -n "$API" ] && [ -n "$DB" ] || fail "설치된 오픈 피클이나 켜진 DB 를 찾지 못했습니다"
 db() { timeout -k 5 60 docker exec -i "$DB" psql -U openpickle -d openpickle -Atc "$1" </dev/null; }
 count() {
   local t n

@@ -24,24 +24,18 @@ jobs:
           say() { echo "#### $*"; }
           up() { sudo -u live sudo -n /usr/local/sbin/open-pickle-update $SHA; }
           done_() { for _ in $(seq 400); do systemctl is-active --quiet open-pickle-update || break; sleep 2; done; }
-          see() { sed 's/^/#### log /' $L | grep -E 'START|VERSION|WAIT|기다|BACKUP|저장 완료|before|after|messages|memories|INSTALL|FAILED|EXIT|DONE'; }
+          see() { sed 's/^/#### log /' $L | grep -E 'log (START|VERSION|WAIT|서버가|하던|BACKUP|-- |INSTALL|FAILED|EXIT|DONE)'; }
           state() { docker ps -a --filter label=com.docker.compose.project=open-pickle-prod --format '{{.Names}}={{.State}}' | paste -sd' '; }
           q "insert into messages (id,conversation_id,role,text) select 'rv-m',id,'user','남는지' from conversations limit 1"
           keep() { say "$1 메시지 [$(q "select text from messages where id='rv-m'")] 볼륨 $(docker volume ls -q | grep -c pgdata)"; }
 
+          OLDIMG=$(docker inspect --format '{{.Image}}' $(pg api) $(pg browser)); say "올리기 전 $(df -k / | tail -1 | awk '{print int($4/1024)"MB 남음"}')"
           say 처음; up; say "명령 끝 $?"; done_; see; keep 처음; ls -l $L; sudo stat -c '%a %U %n' /opt/open-pickle /opt/open-pickle/src/deploy/oci/.env; sudo ls -la /root/open-pickle-backups | sed 's/^/#### /'
           docker system df | sed 's/^/#### df /'
 
-          say 하는 중인 일이 있을 때
-          q "insert into tasks (id,kind,status) values ('rv-t','chat','running')"; up
-          for _ in $(seq 60); do grep -q WAIT $L && break; sleep 2; done; sleep 12; grep -c WAIT $L | sed 's/^/#### WAIT /'; q "update tasks set status='completed' where id='rv-t'"; done_; see; keep 하는중
-
-          say 네 시간 된 찌꺼기
-          q "update tasks set status='running', updated_at=now()-interval '4 hours' where id='rv-t'"; up
-          for _ in $(seq 90); do grep -q -- '-- before' $L && break; sleep 2; done; q "update tasks set status='completed' where id='rv-t'"; done_; see
-
-          say 서버가 죽었고 일이 남았을 때
-          q "update tasks set status='running', updated_at=now() where id='rv-t'"; docker stop $(pg api) >/dev/null; up; done_; see; keep 죽은뒤; q "select status from tasks where id='rv-t'" | sed 's/^/#### 남은 일 /'
+          set +e
+          disk() { sync; df -k / | tail -1 | awk '{print int($4/1024)"MB 남음"}'; }
+          say "옛 이미지 지우기 전 $(disk)"; docker image rm $OLDIMG 2>&1 | grep -c -i deleted | sed 's/^/#### 지운 층 /'; sleep 5; say "지운 뒤 $(disk)"; docker system df | sed 's/^/#### df /'; docker builder prune -f | tail -1 | sed 's/^/#### 만들기 캐시까지 /'; say "$(disk)"
 
           say 백업 도중에 끊기
           for t in 0.5 1 2; do sudo timeout -s KILL $t /usr/local/lib/open-pickle/backup.sh >/dev/null 2>&1; done; sudo /usr/local/lib/open-pickle/backup.sh >/dev/null 2>&1; say "다시 백업 $?"; keep 백업끊은뒤; sudo ls /root/open-pickle-backups | sed 's/^/#### /'
@@ -57,6 +51,3 @@ jobs:
             keep "$t"; say "$(state)"
           done
 
-          say 옛 이미지 치우기
-          docker images -a --format '{{.ID}} {{.Repository}}:{{.Tag}} {{.Size}}' | sed 's/^/#### img /'
-          docker image prune -f | tail -1 | sed 's/^/#### 이름표 없이 /'; docker system df | sed 's/^/#### df /'
