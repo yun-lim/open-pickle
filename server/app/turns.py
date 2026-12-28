@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -53,6 +53,11 @@ _STOP = re.compile(
 )
 
 
+def answer_message_id(task_id: str) -> str:
+    """태스크마다 하나로 정해, 이어서 한 답이 앱에 남은 쓰다 만 글을 대신하게 한다."""
+    return f"msg_{task_id.removeprefix('task_')}"
+
+
 def says_stop(text: str) -> bool:
     return _STOP.fullmatch(text.strip()) is not None
 
@@ -92,6 +97,10 @@ class Answer:
     older: list[Answer] = field(default_factory=list)
     # 지금까지 쓴 글
     written: Callable[[], str] = str
+    # 지금까지 앱에 보낸 조각의 수. 마지막 조각의 차례 번호(seq)이기도 하다.
+    pieces: int = 0
+    # 다 써서 저장하기 시작했다.
+    saved: bool = False
     # 사용자가 쓴 글과 읽은 페이지의 링크
     known: KnownAddresses = field(default_factory=KnownAddresses)
     # 사용자가 누르기를 기다리는 승인 카드
@@ -188,3 +197,6 @@ class Turns:
     def end(self, answer: Answer) -> None:
         self._answers.pop(answer.task_id, None)
         answer.end()
+
+    def __iter__(self) -> Iterator[Answer]:
+        return iter(list(self._answers.values()))

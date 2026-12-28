@@ -767,3 +767,33 @@ async def _hold_model(runtime):
         yield
 
     runtime.router.stream = stream
+
+
+def test_what_the_user_said_is_known_after_a_restart(assistant):
+    """승인을 기다리다 서버가 다시 켜져도, 부탁한 말을 보고 기억을 고친다."""
+    change = {"content": "사용자는 대전에 산다"}
+
+    class Save:
+        """기억의 id 는 클라이언트를 만든 뒤에야 정해지므로 보낼 때 응답을 만든다."""
+
+        status_code = 200
+
+        @property
+        def content(self):
+            return tool_reply("memory_save", json.dumps(change, ensure_ascii=False)).content
+
+    client, sent = assistant(
+        tool_reply("page"),
+        Save(),
+        text_reply("그대로"),
+        text_reply("기억했습니다"),
+    )
+    add_tool(client, "page", returns_untrusted=True)
+    memory = client.post("/api/v1/memories", json={"content": "사용자는 대구에 산다"}).json()
+    change["memory_id"] = memory["id"]
+    accepted = chat(client, "이거 읽어 줘. 그리고 나 이사했어")
+    waiting = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    restart(client)
+    decide(client, waiting["approval_id"], "approve")
+    wait_for_task(client, accepted["task_id"], "completed")
+    assert "그리고 나 이사했어" in sent[2]["messages"][1]["content"]

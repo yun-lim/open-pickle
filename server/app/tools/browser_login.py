@@ -24,7 +24,13 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
 from ..vault import Vault
-from .browser_handover import ACTION_SECONDS, MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers
+from .browser_handover import (
+    ACTION_SECONDS,
+    MAX_REMEMBERED,
+    READ_FIELD_SECONDS,
+    WAIT_SECONDS,
+    BrowserHandovers,
+)
 from .browser_session import (
     MAX_STEPS,
     RISKY_ADDRESS,
@@ -39,6 +45,7 @@ from .browser_session import (
     browser_task_id,
 )
 from .browser_worker import is_domain_allowed
+from .refused_login import ANY_SITE, GoogleLogin
 from .registry import Tool, ToolError, ToolUnsure
 from .sites import caution, registrable, typed_site
 
@@ -166,11 +173,12 @@ class LoginRequests:
             status = await self._wait(login) if draws else "direct"
             if status == "direct":
                 await self._waits(login.info.task_id, False)
-                await self._handovers.hand_over(session, DIRECT)
+                seen = await self._handovers.hand_over(session, DIRECT)
             elif status != "saved":
                 raise session.decline(ToolError(EXPIRED if status == "expired" else CANCELED))
         if status == "direct":
-            return await self._handovers.read_after({"handover": CHOSE_DIRECT if draws else NO_CARD_DIRECT})
+            told = CHOSE_DIRECT if draws else NO_CARD_DIRECT
+            return await self._handovers.read_after({"handover": f"{told}. {seen}" if seen else told})
         saved = {"item_id": login.item.id, "item_label": login.item.label}
         note = SAVED
         if login.info.log_in:
@@ -205,7 +213,7 @@ class LoginRequests:
             raise ToolError(CANCELED)
         if not (draws := await self._app()):
             raise ToolError(NO_APP if draws is None else NO_CARD)
-        login = _Login(self._info(), None, [], [], "")
+        login = _Login(self._info(note=ANY_SITE), None, [], [], "")
         if await self._wait(login) != "saved":
             self._refused = task_id
             raise ToolError(EXPIRED if login.info.status == "expired" else CANCELED)
@@ -284,9 +292,21 @@ class LoginRequests:
             else caution(host, site, [d for saved in logins for d in saved.domains]),
             action=None if only_save else f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다",
             item_label=item.label if item else None,
+            note=await self._google_note(session),
         )
         steps = [step for step, _ in plan]
         return _Login(info, item, steps, self._urls(session, plan), session.site), plan
+
+    @staticmethod
+    async def _google_note(session: Session) -> str:
+        """지금 화면에 Google 로그인이 있으면 카드에 적을 말. 읽지 못해도 카드는 띄운다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        google = GoogleLogin()
+        with suppress(PlaywrightError, TimeoutError):
+            async with asyncio.timeout(READ_FIELD_SECONDS):
+                await google.look(session.page)
+        return google.note
 
     @staticmethod
     async def _does_more(last: Step, pressed: Element) -> bool:

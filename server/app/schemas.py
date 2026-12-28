@@ -583,6 +583,8 @@ class LoginRequest(APIModel):
     action: str | None = None
     # 고칠 볼트 항목의 이름. 없으면 새로 저장한다.
     item_label: str | None = None
+    # 지금 화면에서 막히는 로그인과 다른 길. 없으면 빈 글이다.
+    note: str = ""
     status: Literal["waiting", "saved", "direct", "canceled", "expired"]
     # 저장하면서 action 까지 하라고 했는지
     log_in: bool = False
@@ -658,6 +660,8 @@ class BrowserHandover(APIModel):
     # 화면 그림의 크기 (CSS 픽셀)
     width: int
     height: int
+    # 지금 화면에서 막히는 길과 다른 길. 없으면 빈 글이다.
+    note: str = ""
     created_at: datetime
     expires_at: datetime
 
@@ -735,11 +739,20 @@ class MemoryWrite(APIModel):
         return value
 
 
+class OldFact(APIModel):
+    """사용자의 말로 바뀌어 이제 맞지 않는 사실. 비서가 잘못 바꿨을 때 볼 수 있게 남긴다."""
+
+    content: str
+    changed_at: datetime
+
+
 class Memory(APIModel):
     id: str
     content: str
     created_at: datetime
     updated_at: datetime
+    # 비서가 이 기억을 바꾸기 전에 적혀 있던 것. 오래된 것부터. 기억을 지우면 함께 지워진다.
+    previous: list[OldFact] = Field(default_factory=list)
 
 
 class MemoryList(APIModel):
