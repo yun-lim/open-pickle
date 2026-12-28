@@ -26,6 +26,7 @@ from app.tools.rules import (
     JUDGE_PROMPT,
     MAX_ENABLED,
     MAX_TOTAL_CHARS,
+    STAYS_OFF,
     TYPED_MAX_CHARS,
     rule_block,
 )
@@ -672,6 +673,26 @@ def test_undoing_a_delete_tells_whether_the_rule_is_on(deepseek, enabled, state)
     result = ask(client, "방금 지운 규칙 되돌려 줘")
     assert state in last_told(sent[-1]) and state in result
     assert [r["enabled"] for r in rules(client)] == [enabled]
+
+
+@pytest.mark.parametrize(("said", "enabled"), [("방금 지운 규칙 되돌려 줘", False), ("방금 지운 규칙 되돌려서 켜 줘", True)])
+def test_a_rule_that_came_back_off_is_not_turned_on_unasked(deepseek, said, enabled):  # noqa: F811
+    ids = []
+
+    class TurnOn:
+        status_code = 200
+
+        @property
+        def content(self):
+            return change("on", ids[0]).content
+
+    client, sent = deepseek([change("undo"), TurnOn(), text_reply("되돌렸어요")])
+    ids += make(client, RULE)
+    client.patch(f"{URL}/{ids[0]}", json={"enabled": False})
+    client.delete(f"{URL}/{ids[0]}")
+    ask(client, said)
+    assert [r["enabled"] for r in rules(client)] == [enabled]
+    assert (STAYS_OFF in last_told(sent[-1])) != enabled
 
 
 def test_undo_in_the_chat_needs_no_card_when_the_user_asked_for_it(deepseek):  # noqa: F811

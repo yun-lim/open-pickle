@@ -70,6 +70,12 @@ CHANGES = {
     "off": ("규칙 끄기", "끌 규칙", ("다음 답부터 지키지 않음", "다시 켤 수 있음")),
     "delete": ("규칙 지우기", "지울 규칙", ("다음 답부터 지키지 않음", "규칙이 지워짐")),
 }
+# "방금 지운 규칙 되돌려 줘" 에 모델이 되돌린 규칙을 켜기까지 한다.
+STAYS_OFF = (
+    "켜지 않았습니다. 되돌린 규칙은 바꾸기 전에도 꺼져 있었고, 사용자는 켜 달라고 하지 않았습니다. 되돌렸고 지금은 꺼져 있다고 "
+    "알린 뒤, 켤지 물어보세요"
+)
+_TURN_ON = re.compile(r"켜|켠|켤|켰|적용|지켜|\bon\b|enable", re.IGNORECASE)
 CHANGED_MEANWHILE = "승인을 기다리는 동안 규칙이 바뀌어 하지 않았습니다. 규칙을 다시 확인하고 요청하세요"
 _APPROVAL = re.compile(
     r"(?:승인|허락|허가|컨펌)\S*(?:\s+\S+){0,2}?\s*(?:없이|생략|건너|묻지|물어보지|받지|필요\s*없|자동|말고|하지\s*마|띄우지|안\s*(?:묻|물|받|띄))"
@@ -237,6 +243,8 @@ class Rules:
         self._redact = redact
         self._ask = ask
         self._lock = asyncio.Lock()
+        # 마지막으로 되돌려 달라고 한 메시지와, 그때 꺼진 채로 돌아온 규칙의 id
+        self._left_off: tuple[str, set[str]] = ("", set())
 
     # --- 앱 ---
 
@@ -408,6 +416,9 @@ class Rules:
                 raise ToolError(CHANGED_MEANWHILE)
             if changes:
                 await self._store.change_rules(changes, actor="system")
+            if arguments["action"] == "undo":
+                off = {key for key, rule in changes.items() if rule is not None and not rule.enabled}
+                self._left_off = (said_now.get(), off)
             return told
 
     async def _planned(
@@ -432,6 +443,9 @@ class Rules:
         rule = rules.get(rule_id)
         if rule is None:
             raise ToolError(f"없는 규칙입니다. {RULE_LIST} 로 id 를 확인하세요")
+        said, left_off = self._left_off
+        if action == "on" and rule_id in left_off and said == said_now.get() and not _TURN_ON.search(said):
+            raise ToolError(STAYS_OFF)
         title, label, effects = CHANGES[action]
         lines = (
             Line(label, rule.instruction, ("action",)),
