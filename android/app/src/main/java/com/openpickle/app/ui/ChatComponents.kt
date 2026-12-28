@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -64,6 +65,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openpickle.app.R
 import com.openpickle.app.data.AttachmentFiles
+import com.openpickle.app.data.RuntimeApiClient.ApprovalCardDto
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.ui.theme.ChatUserStyle
@@ -318,11 +323,17 @@ internal fun ApprovalCard(
             .border(1.dp, extras.hairline, MaterialTheme.shapes.large)
             .padding(start = 16.dp, top = 13.dp, end = 16.dp, bottom = 12.dp),
     ) {
+        val plain = approval.card
         val risk = approval.risk.uppercase()
+        val tone = when (risk) {
+            "LOW" -> scheme.onSurfaceVariant
+            "MEDIUM" -> extras.warning
+            else -> scheme.error
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clearAndSetSemantics { contentDescription = "승인 필요, 위험도 $risk" },
+                .clearAndSetSemantics { contentDescription = if (plain == null) "승인 필요, 위험도 $risk" else "승인 필요" },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(R.drawable.ic_shield), null, Modifier.size(13.dp), tint = scheme.onSurfaceVariant)
@@ -333,21 +344,22 @@ internal fun ApprovalCard(
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurfaceVariant,
             )
-            Text("위험도", style = MaterialTheme.typography.bodySmall, color = extras.inkTertiary)
-            Text(
-                risk,
-                modifier = Modifier.padding(start = 5.dp),
-                style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.5.sp),
-                fontWeight = FontWeight.Bold,
-                color = when (risk) {
-                    "LOW" -> scheme.onSurfaceVariant
-                    "MEDIUM" -> extras.warning
-                    else -> scheme.error
-                },
-            )
+            if (plain == null) {
+                Text("위험도", style = MaterialTheme.typography.bodySmall, color = extras.inkTertiary)
+                Text(
+                    risk,
+                    modifier = Modifier.padding(start = 5.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = tone,
+                )
+            }
         }
-        Text(approval.summary, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
-        Column(Modifier.padding(top = 7.dp)) {
+        Text(plain?.title ?: approval.summary, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
+        if (plain != null) {
+            ApprovalEffects(plain.effects, tone)
+            PlainApprovalLines(plain, approval.toolName, risk)
+        } else Column(Modifier.padding(top = 7.dp)) {
             ApprovalDetail("도구", approval.toolName, monospace = true)
             approval.arguments.forEach { (key, value) ->
                 // steps 는 JSON 이 아니라 한 줄씩 보여 준다.
@@ -380,6 +392,105 @@ internal fun ApprovalCard(
     }
 }
 
+/** 승인하면 일어나는 일. 낱말이 아니라 일 하나를 통째로 다음 줄로 내린다. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ApprovalEffects(effects: List<String>, tone: Color) {
+    FlowRow(
+        Modifier.padding(top = 2.dp).clearAndSetSemantics { contentDescription = effects.joinToString(", ") },
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        effects.forEachIndexed { index, effect ->
+            val text = if (index < effects.lastIndex) "$effect ·" else effect
+            Text(text, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), color = tone)
+        }
+    }
+}
+
+/** 서버가 사람이 읽게 적어 준 줄. 도구 이름, 위험도, id 는 '자세히' 에 접어 둔다. */
+@Composable
+private fun PlainApprovalLines(card: ApprovalCardDto, toolName: String, risk: String) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.padding(top = 7.dp)) {
+        card.lines.forEach { ApprovalDetail(it.label, it.text, folds = it.long) }
+        FoldRow(open, onClick = { open = !open }) {
+            Text(
+                "자세히",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (open) {
+            ApprovalDetail("도구", toolName, monospace = true)
+            ApprovalDetail("위험도", risk)
+            card.details.forEach { ApprovalDetail(it.label, it.text) }
+        }
+    }
+}
+
+private const val FOLDED_LINES = 6
+
+/** 긴 글은 앞의 몇 줄만 보이고, 가려진 글이 얼마나 되는지와 그 안의 링크와 메일 주소를 함께 알린다. */
+@Composable
+private fun FoldingText(text: String) {
+    var open by rememberSaveable(text) { mutableStateOf(false) }
+    // 접었을 때 보이는 글자 수. 모두 보이면 null 이다.
+    var cut by rememberSaveable(text) { mutableStateOf<Int?>(null) }
+    val hidden = cut?.let { hiddenText(text, it) }
+    Column {
+        Text(
+            text,
+            // 화면 읽기 프로그램도 접힌 곳까지만 읽고, 남은 글자 수를 이어 읽는다.
+            modifier = if (hidden == null || open) Modifier else Modifier.clearAndSetSemantics {
+                this.text = AnnotatedString(text.take(cut ?: text.length))
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = if (open) Int.MAX_VALUE else FOLDED_LINES,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = {
+                if (!open) cut = if (it.hasVisualOverflow) it.getLineEnd(it.lineCount - 1, visibleEnd = true) else null
+            },
+        )
+        if (hidden != null) FoldRow(
+            open,
+            onClick = { open = !open },
+            Modifier.padding(top = 4.dp).background(LocalOpenPickleColors.current.surfaceSubtle, MaterialTheme.shapes.small)
+                .padding(horizontal = 10.dp),
+        ) {
+            Text(if (open) "접기" else hidden.label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp))
+            if (!open) hidden.warning?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LocalOpenPickleColors.current.warning,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoldRow(open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, label: @Composable () -> Unit) {
+    val turned by animateFloatAsState(if (open) 180f else 0f, tween(150), label = "chevron")
+    Row(
+        Modifier
+            .clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { stateDescription = if (open) "펼침" else "접힘" }
+            .then(modifier)
+            .heightIn(min = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f, fill = false)) { label() }
+        Icon(
+            painterResource(R.drawable.ic_chevron_down), null,
+            Modifier.size(16.dp).graphicsLayer { rotationZ = turned }, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun ApprovalStepLine(number: Int, text: String) {
     Row(
@@ -397,21 +508,20 @@ private fun ApprovalStepLine(number: Int, text: String) {
 }
 
 @Composable
-private fun ApprovalDetail(key: String, value: String, monospace: Boolean = false) {
+private fun ApprovalDetail(key: String, value: String, monospace: Boolean = false, folds: Boolean = false) {
     // 글자를 키우면 이름 열도 함께 넓혀 짧은 인자 이름이 중간에서 끊기지 않게 한다.
     val keyWidth = (62.dp * (with(LocalDensity.current) { 12.sp.toDp() } / 12.dp)).coerceIn(62.dp, 104.dp)
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).semantics(mergeDescendants = true) {}) {
-        Text(
+        if (key.isNotEmpty()) Text(
             key,
             modifier = Modifier.width(keyWidth).padding(end = 6.dp).alignByBaseline(),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(
-            value,
-            modifier = Modifier.weight(1f).alignByBaseline(),
-            style = if (monospace) MonoStyle else MaterialTheme.typography.bodyMedium,
-        )
+        Box(Modifier.weight(1f).alignByBaseline()) {
+            if (folds) FoldingText(value)
+            else Text(value, style = if (monospace) MonoStyle else MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 

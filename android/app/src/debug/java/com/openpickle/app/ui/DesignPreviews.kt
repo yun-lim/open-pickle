@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.data.Handover
+import com.openpickle.app.data.RuntimeApiClient.ApprovalCardDto
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
+import com.openpickle.app.data.RuntimeApiClient.ApprovalLineDto
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,9 +34,18 @@ private fun ApprovalPreview() = PreviewFrame {
     Column(Modifier.padding(horizontal = 20.dp)) {
         ApprovalCard(
             approval = ApprovalDto(
-                id = "a", taskId = "t", toolName = "send_email", summary = "메일 발송 요청", risk = "high",
+                id = "a", taskId = "t", toolName = "gmail_send", summary = "메일 보내기 · 확인 요청", risk = "high",
                 arguments = mapOf("to" to JsonPrimitive("test@example.com"), "subject" to JsonPrimitive("확인 요청")),
                 status = "pending", expiresAt = "2026-12-26T19:45:00+09:00",
+                card = ApprovalCardDto(
+                    title = "메일 보내기",
+                    effects = listOf("메일이 나감", "되돌릴 수 없음"),
+                    lines = listOf(
+                        ApprovalLineDto("받는 사람", "test@example.com"),
+                        ApprovalLineDto("제목", "확인 요청"),
+                        ApprovalLineDto("내용", "안녕하세요.\n" + "자료를 확인해 주세요. ".repeat(20) + "https://example.com/guide", long = true),
+                    ),
+                ),
             ),
             availability = ApprovalAvailability.Actionable,
             now = now,

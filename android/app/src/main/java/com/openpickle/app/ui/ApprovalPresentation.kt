@@ -6,6 +6,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -28,11 +29,37 @@ internal fun approvalExpiry(expiresAt: String, now: Instant, zone: ZoneId = Zone
         !now.isBefore(expiry) -> null
         // 예약 실행과 맡긴 일의 카드는 12시간을 기다린다.
         left.toHours() >= 2 -> "${left.toHours()}시간 ${left.toMinutes() % 60}분"
-        else -> "%02d:%02d".format(java.util.Locale.ROOT, left.seconds / 60, left.seconds % 60)
+        else -> "%02d:%02d".format(Locale.ROOT, left.seconds / 60, left.seconds % 60)
     }
     val at = expiry.atZone(zone)
     val tomorrow = if (at.toLocalDate() == now.atZone(zone).toLocalDate().plusDays(1)) "내일 " else ""
     return ApprovalExpiry(remaining, tomorrow + at.format(expiryClock))
+}
+
+private val linkPattern = Regex(
+    """(?:https?://|www\.)\S+|(?<![A-Za-z0-9@._-])(?:[a-z0-9-]+\.)+(?:[a-z]{2,}/\S*|(?:com|net|org|kr)(?![a-z0-9]))""",
+    RegexOption.IGNORE_CASE,
+)
+private val mailPattern = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+""")
+
+/** 접은 글에서 가려진 것. */
+internal data class HiddenText(val chars: Int, val links: Int, val addresses: Int) {
+    val label: String get() = "나머지 %,d자 보기".format(Locale.ROOT, chars)
+
+    /** 가려진 채로 승인하면 안 될 만한 것. 없으면 null이다. */
+    val warning: String?
+        get() = listOfNotNull(
+            if (links > 0) "링크 ${links}개" else null,
+            if (addresses > 0) "메일 주소 ${addresses}개" else null,
+        ).takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "가려진 ")
+}
+
+/** [text]를 [visible]자까지만 보일 때 가려지는 것. 중간에서 잘린 링크와 주소는 끝을 볼 수 없으므로 가려진 것으로 센다. */
+internal fun hiddenText(text: String, visible: Int): HiddenText? {
+    val rest = text.substring(visible).trim()
+    if (rest.isEmpty()) return null
+    fun hidden(pattern: Regex) = pattern.findAll(text).count { it.range.last >= visible }
+    return HiddenText(rest.codePointCount(0, rest.length), hidden(linkPattern), hidden(mailPattern))
 }
 
 /**
