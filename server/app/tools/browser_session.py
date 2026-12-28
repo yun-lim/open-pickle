@@ -1027,9 +1027,11 @@ class BrowserSessions:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
         from playwright.async_api import Error as PlaywrightError
 
-        _, target = await session.window.watch(session.page)
-        session.window.strangers.pop(target["targetId"], None)
-        session.window.open(url, session.page, **how)
+        window = session.window
+        _, target = await window.watch(session.page)
+        window.strangers.pop(target["targetId"], None)
+        window.open(url, session.page, **how)
+        window.opening = session.page
         session.files.open(url)
         self._expect_answers(session)
         try:
@@ -1037,10 +1039,13 @@ class BrowserSessions:
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
             )
         except PlaywrightError as exc:
-            if session.window.left is not None:
+            if window.left is not None:
                 await self._leave(session)
             elif self._store is None or not (FILE_STARTED in str(exc) or session.files.cut_short):
                 raise
+        finally:
+            # 파일이거나 같은 페이지의 다른 자리(#)면 새 화면이 뜨지 않는다.
+            window.opening = None
         self._expect_nothing(session)
 
     async def _leave(self, session: Session) -> None:

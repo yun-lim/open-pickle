@@ -33,7 +33,7 @@ from app.tools.browser_session import (
     browser_conversation_id,
     browser_task_id,
 )
-from app.tools.registry import ToolError, ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure, made_files
 from app.vault import Vault
 
 from . import test_browser_session
@@ -1043,6 +1043,91 @@ async def test_a_script_does_not_send_the_same_form_after_the_window_is_given_ba
     await settled(lambda: asyncio.sleep(0, shop[1].count("POST /done") == 2))
     await phone.call("browser_visit", url=f"{shop[0]}/approved")
     await settled(lambda: asyncio.sleep(0, "POST /paid" in shop[1]))
+
+
+@pytest.mark.parametrize("saw", [False, True], ids=["only logged in", "saw one"])
+async def test_pages_that_check_the_login_with_a_form_open_after_the_window_is_given_back(phone, shop, monkeypatch, saw):  # noqa: F811
+    """열 때마다 스크립트가 같은 폼을 보내 로그인을 확인하는 사이트. 비서가 새로 연 화면이 보내는 것은 되풀이가 아니다."""
+    asked = []
+
+    def page(method, path, sent):
+        if path == "/check":
+            return PHONE + f"""<h1>{asked[-1]} 내용</h1><a href="/bills">청구서</a>
+<button style="top:100px" onclick="location = '/my'">내 주문</button>"""
+        if path in ("/my", "/bills"):
+            asked.append(path)
+            return """<p>로그인 확인 중</p><form action="/check" method="post"><input type="hidden" name="site" value="shop">
+</form><script>document.forms[0].submit()</script>"""
+        if path == "/login":
+            return PHONE + """<h1>로그인됨</h1><button style="top:100px" onclick="location = '/my'">내 주문</button>"""
+        return PHONE + '<form action="/login" method="post"><button style="top:100px">로그인</button></form>'
+
+    monkeypatch.setattr(test_browser_session, "page_for", page)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "로그인됨")
+    if saw:
+        await phone.tap(handover, 100)
+        await reads(phone, "/my 내용")
+    await phone.handovers.finish(handover.id, "done")
+    await running
+    for path in ("/my", "/bills", "/my"):
+        await phone.call("browser_visit", url=shop[0] + path)
+        await reads(phone, f"{path} 내용")
+        assert "not_reloaded" not in await phone.call("browser_look")
+    await phone.act(("click", "청구서", {}))
+    await reads(phone, "/bills 내용")
+    await phone.call("browser_look")
+    await phone.act(("click", "내 주문", {}))
+    await reads(phone, "/my 내용")
+    assert "not_reloaded" not in await phone.call("browser_look")
+    # 한 번 보낸 뒤에는 그 화면이 되풀이하는 것이다.
+    count = shop[1].count("POST /check")
+    await phone.window.evaluate("""document.body.innerHTML += '<form action="/check" method="post"><input name="site" value="shop">';
+document.forms[0].submit()""")
+    await asyncio.sleep(0.5)
+    assert shop[1].count("POST /check") == count and "not_reloaded" in await phone.call("browser_look")
+
+
+@pytest.mark.parametrize("does", ["opens a file", "presses a button"])
+async def test_the_screen_the_user_left_does_not_send_again_though_the_model_goes_on(phone, shop, monkeypatch, does):  # noqa: F811
+    """비서가 주소를 열거나 버튼을 눌렀어도 화면이 그대로면, 되풀이하던 옛 화면이 주문을 다시 보내지 못한다."""
+    monkeypatch.setattr(browser_window, "RELOAD_SECONDS", 0.3)
+    phone.sessions._store = InMemoryStore()
+    made_files.set([])
+
+    def receipt(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Disposition", "attachment; filename=receipt.csv")
+        handler.end_headers()
+        handler.wfile.write(b"1,100")
+
+    def page(method, path, sent):
+        if path == "/receipt":
+            return receipt
+        if method == "POST":
+            return PHONE + """<h1>결제 대기</h1><form action="/done" method="post"></form>
+<button style="top:300px" onclick="document.title = '눌림'">안내 닫기</button>"""
+        return PHONE + '<form action="/done" method="post"><button style="top:100px">보내기</button></form>'
+
+    monkeypatch.setattr(test_browser_session, "page_for", page)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await reads(phone, "결제 대기")
+    await phone.handovers.finish(handover.id, "done")
+    await running
+    if does == "opens a file":
+        assert "receipt.csv" in (await phone.call("browser_visit", url=f"{shop[0]}/receipt"))["downloads"][0]
+    else:
+        await phone.call("browser_look")
+        assert (await phone.act(("click", "안내 닫기", {})))["title"] == "눌림"
+    await asyncio.sleep(0.5)
+    await phone.window.evaluate("document.forms[0].submit()")
+    await asyncio.sleep(1)
+    assert shop[1].count("POST /done") == 1
+    assert "주문 내역" in (await phone.call("browser_look"))["not_reloaded"]
 
 
 async def test_the_question_says_what_may_happen(phone, shop, monkeypatch):  # noqa: F811

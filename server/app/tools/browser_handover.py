@@ -258,6 +258,7 @@ class BrowserHandovers:
         )
         session.on_dialog = handover.on_dialog
         session.window.sends_again, session.window.lent = handover.sends_again, True
+        session.window.reopened.clear()
         try:
             async with asyncio.timeout(ACTION_SECONDS):
                 await self._window(handover)

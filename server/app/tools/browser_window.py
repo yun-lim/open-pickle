@@ -163,6 +163,10 @@ class Window:
     lent: bool = False
     # 이 창에서 보낸 폼. 돌려받은 뒤 스크립트가 같은 것을 다시 보내는지 본다.
     sent: set[bytes] = field(default_factory=set, repr=False)
+    # 돌려받은 뒤 비서가 새로 연 페이지와, 그 화면부터 보낸 폼. 이런 페이지는 sent 말고 이것과 견준다. 다시 넘기면 비운다.
+    reopened: dict[Any, set[bytes]] = field(default_factory=dict, repr=False)
+    # 비서가 지금 주소를 열고 있는 페이지. 새 화면이 뜨면 비운다.
+    opening: Any = field(default=None, repr=False)
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
@@ -349,6 +353,8 @@ class Window:
         meant: dict[str, bytes | None] = {}
         # 지금의 이동을 눌러서 시작한 프레임
         by_press: set[str] = set()
+        # 페이지의 지금 이동이 보낸 폼
+        going: set[bytes] = set()
 
         def on_resized(_: Any) -> None:
             nonlocal resized
@@ -359,8 +365,14 @@ class Window:
             opened[frame["id"]] = time.monotonic()
             if "parentId" in frame:
                 self.stale.get(page, set()).discard(frame["id"])
-            else:
-                self.stale.pop(page, None)
+                return
+            self.stale.pop(page, None)
+            if self.sends_again is None and (self.opening is page or frame["id"] in by_press):
+                # 되풀이하던 화면은 없어졌다. 열 때마다 스크립트가 같은 폼을 보내 로그인을 확인하는 사이트가 있다. 누르거나 주소를
+                # 연 때에 잊으면, 화면이 그대로인데(파일을 받거나 아무 일도 없는 버튼) 옛 화면이 주문을 다시 보낸다.
+                self.reopened[page] = set(going)
+            if self.opening is page:
+                self.opening = None
 
         def on_leaving(event: dict[str, Any]) -> None:
             frame, kind = event["frameId"], event["navigationType"]
@@ -371,6 +383,8 @@ class Window:
             again.pop(frame, None)
             meant.pop(frame, None)
             by_press.discard(frame)
+            if frame == target["targetId"]:
+                going.clear()
             answered, form = agreed.pop(frame, (-math.inf, None))
             if time.monotonic() - answered < RELOAD_SECONDS:
                 meant[frame] = form
@@ -428,7 +442,7 @@ class Window:
             redirected = event.get("redirectedRequestId")
             # 돌려받은 뒤에는 새로 고치지 않고 스크립트로 같은 폼을 보내는 것도 끊는다. 결제사가 가게로 넘기는 폼은 처음 보내는 것이라 지나간다.
             alone = self.lent and self.sends_again is None and frame not in by_press
-            if alone and not (how or redirected) and form in self.sent:
+            if alone and not (how or redirected) and form in self.reopened.get(page, self.sent):
                 how = "reload"
             with suppress(PlaywrightError):
                 if how and request["method"] != "GET":
@@ -452,6 +466,10 @@ class Window:
                         return
                 if form is not None:
                     self.sent.add(form)
+                    if page in self.reopened:
+                        self.reopened[page].add(form)
+                    if frame == target["targetId"]:
+                        going.add(form)
                 await cdp.send("Fetch.continueRequest", answer)
 
         cdp.on("Page.frameResized", on_resized)
