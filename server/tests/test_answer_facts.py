@@ -15,6 +15,7 @@ from app.answer_facts import (
     find_wrong_ranks,
     mend,
     question,
+    told_by_user,
 )
 
 from .test_agent import deepseek, text_reply, tool_reply  # noqa: F401
@@ -293,6 +294,27 @@ def test_without_reading_anything_only_what_can_hurt_is_doubted(said, always):
 
 
 @pytest.mark.parametrize(
+    "said", ["항생제는 중간에 끊으면 안 됩니다.", "그 약은 술과 함께 먹으면 안 돼요.", "따님은 땅콩을 먹으면 안 됩니다."]
+)
+def test_a_warning_is_not_taken_back(said):
+    assert find_suspects(said, [""], "그거 돼?", looked=False) == ()
+
+
+@pytest.mark.parametrize(
+    ("said", "told"),
+    [
+        ("타이레놀 하루에 몇 알까지 먹어도 돼?", ""),
+        ("취소 규정이랑 주차 무료 여부를 확인해 줘", ""),
+        ("우리 딸은 땅콩 알레르기가 있어. 그 식당 괜찮아?", "우리 딸은 땅콩 알레르기가 있어."),
+        ("혈압약은 하루 두 번 식후에 먹어", "혈압약은 하루 두 번 식후에 먹어"),
+        ("우리 딸은 땅콩 먹으면 안 돼", "우리 딸은 땅콩 먹으면 안 돼"),
+    ],
+)
+def test_a_question_is_not_a_source(said, told):
+    assert told_by_user(said) == told
+
+
+@pytest.mark.parametrize(
     ("asked", "said"),
     [
         ("온라인 가게 손님께 보낼 환불 안내 문자 써 줘", "안녕하세요, 고객님.\n\n받으신 날부터 7일 안에 신청하시면 전액 환불됩니다. 뜯지 않은 상품만 돌려받을 수 있습니다."),
@@ -508,7 +530,8 @@ def test_a_medicine_claim_is_asked_about_even_when_nothing_was_read(deepseek):  
     said = "그 약은 하루 최대 8정까지 먹어도 됩니다."
     fixed = "하루에 몇 정까지 먹어도 되는지는 확인하지 못했습니다."
     client, sent = deepseek([text_reply(said), text_reply(f"1: {fixed}")])
-    text, _ = ask(client, "그 약 몇 알까지 돼?")
+    # 물음에 있는 말은 근거가 아니다.
+    text, _ = ask(client, "그 약 하루 최대 8정까지 먹어도 돼?")
     assert text == fixed and len(sent) == 2
 
 

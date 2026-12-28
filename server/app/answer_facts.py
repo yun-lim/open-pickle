@@ -465,7 +465,7 @@ _ALWAYS = (
         re.compile(_DRUG),
     ),
     _Risk(
-        re.compile(rf"{_FINE}|수 (?:있|없)|안 됩|위험"),
+        re.compile(rf"{_FINE}|수 (?:있|없)"),
         re.compile(_PREGNANT),
         re.compile(r"(?i)pregnan|breast-?feed|妊娠|授乳|孕|哺乳"),
         re.compile(_PREGNANT),
@@ -528,6 +528,8 @@ _OWN_WORDS = re.compile(
 # 확인하지 못했다고 이미 적었거나, 단정이 아니라 권하거나 묻는 말
 _HEDGED = re.compile(
     r"확인|미정|모르|모릅|문의|물어|여쭤|알려 ?(?:주|드)|주의|조심|챙기|피하|하세요|주세요|두세요|보세요|할까요|드릴게요|드릴까요|겠습니다|"
+    # "약을 끊으면 안 됩니다" 같은 주의는 틀려도 덜 해롭고, 맞는 주의를 거둬들이면 해롭다.
+    r"(?:면|서는) 안 (?:됩|돼|되)|"
     r"요청|달라고|구성|정리해|짜면|(?:넣|쓰)지 않(?:고|았)|뺐|나을|낫습|좋습니다|좋아요|추천|무난|원하시면|수 있으니|편입니다|편이에요|[?？]|때문에|있으니|반영"
 )
 _ASSERTS = re.compile(r"(?:니다|[어아여해예에네지]요|죠|음|됨|함|임|불가|가능)\W*$")
@@ -549,6 +551,17 @@ def _stems(text: str) -> set[str]:
         elif len(word) > 1:
             found.add(word[:2])
     return found - _STOP
+
+
+# "주차 무료야?", "하루에 몇 알까지 먹어도 돼", "취소 규정을 확인해 줘"
+_ASKED = re.compile(
+    r"[?？]|여부|[는은인될할]지(?=[\s,]|$)|확인|알려|찾아|(?:까|까요|나요|냐|(?<!안 )돼|되나|될까|가능해|어때|얼마\S{0,4}|뭐\S{0,4})\W*$"
+)
+
+
+def told_by_user(text: str) -> str:
+    """사용자가 알려 준 말. 물은 말은 그 답의 근거가 아니다."""
+    return "\n".join(part for part in re.split(r"(?<=[.!?？])\s+|\n", text) if not _ASKED.search(part))
 
 
 def find_unbacked(answer: str, read: Sequence[str], looked: bool = True) -> tuple[Suspect, ...]:

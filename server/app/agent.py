@@ -28,7 +28,7 @@ from .answer_check import (
     with_right_links,
     without_unseen,
 )
-from .answer_facts import find_suspects, mend, question, with_values
+from .answer_facts import find_suspects, mend, question, told_by_user, with_values
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
@@ -544,7 +544,7 @@ async def run_agent(
     for message in history:
         said = without_unseen(_text_of(message["content"]))
         known.add_text(said)
-        read.append(said)
+        read.append(told_by_user(said) if message["role"] == "user" else said)
     system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
@@ -705,7 +705,7 @@ async def run_agent(
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
-                read.append(_text_of(message["content"]))
+                read.append(told_by_user(_text_of(message["content"])))
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
             elif FILE_REFUSED.search(more.text):
