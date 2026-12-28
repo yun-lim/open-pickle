@@ -10,10 +10,10 @@ def raw(i):
     q = urllib.request.Request(f"http://127.0.0.1:8000/api/v1/files/{i}", headers={"Authorization": "Bearer " + TOKEN})
     with urllib.request.urlopen(q, timeout=20) as r: return r.read()
 def on_phone():
-    """폰에 받아 둔 파일: {이름: (크기, sha256)}"""
+    """폰에 받아 둔 파일: {이름: (크기, sha256)}. exec-out 은 빈칸이 든 이름을 스스로 묶으므로 따옴표를 넣지 않는다."""
     out = {}
     for path in sh("run-as", PKG, "find", SAVED, "-type", "f").splitlines():
-        data = adb("exec-out", "run-as", PKG, "cat", "'" + path + "'"); out[path.split("/")[-1]] = (len(data), hashlib.sha256(data).hexdigest())
+        data = adb("exec-out", "run-as", PKG, "cat", path); out[path.split("/")[-1]] = (len(data), hashlib.sha256(data).hexdigest())
     return out
 def words(data):
     with zipfile.ZipFile(io.BytesIO(data)) as z: return "".join(re.sub(r"<[^>]+>", " ", z.read(n).decode("utf8", "ignore")) for n in z.namelist() if re.search(r"word/document\.xml|slides/slide\d+\.xml|notesSlide\d+\.xml", n))
