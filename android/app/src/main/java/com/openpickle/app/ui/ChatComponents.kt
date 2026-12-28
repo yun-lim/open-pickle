@@ -213,6 +213,7 @@ internal fun BubbleRow(
     quote: Quote? = null,
     onOpenQuote: (String) -> Unit = {},
     onReply: (() -> Unit)? = null,
+    onStop: (() -> Unit)? = null,
     found: Boolean = false,
     onNotice: (String?) -> Unit = {},
 ) = ReplyMenu(onReply) {
@@ -234,6 +235,7 @@ internal fun BubbleRow(
                 link, still, clock, onToggleSteps,
                 // 답이 인용으로 시작하면 질문 인용의 옆줄과 이어져 하나로 보인다.
                 Modifier.padding(top = if (quote != null && bubble.text.startsWith(">")) 8.dp else 0.dp),
+                onStop,
             ) {
                 Column {
                     val reply = steadyReply(onReply)

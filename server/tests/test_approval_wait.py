@@ -7,11 +7,13 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from app import main
 from app.agent import _only_looks
-from app.approvals import EXPIRED, NOT_ASKED, card_about
+from app.approvals import ASKED_BEFORE_RESTART, EXPIRED, NOT_ASKED, card_about
+from app.resume import CARD_NOT_ASKED
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools import browser_session
@@ -27,7 +29,7 @@ from .test_background_jobs import assistant as with_jobs  # noqa: F401
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import browser, shop  # noqa: F401
 from .test_conditional_schedules import run_due
-from .test_resume import assistant, counting_tool, notices, restart  # noqa: F401
+from .test_resume import OUTBOX_URL, assistant, counting_tool, notices, restart  # noqa: F401
 from .test_runtime import decide, wait_for_task, wait_until_idle
 from .test_scheduler import SCHEDULES_URL, call, create_schedule, wait_for_schedule
 from .test_thinking import OFF, ON, modes
@@ -76,6 +78,11 @@ def lasts(card):
 
 def said(client):
     return messages(client, MAIN_CONVERSATION_ID)
+
+
+def bodies(client):
+    """폰에 간 알림. 카드가 떠 있으면 서버의 일이 끝나지 않으므로 notices 처럼 기다리지 않는다."""
+    return [n["body"] for n in client.get(OUTBOX_URL).json()["items"]]
 
 
 def let_expire(client, card):
@@ -445,9 +452,12 @@ def test_a_schedule_leaves_five_cards_at_most(mailing):
     client, sent, _, schedule_id = mailing(people[:4], people[4:], people[5:])
     run_due(client, schedule_id, times=2)
     assert len(cards(client)) == 5 and "p5" not in str(cards(client))
-    assert said(client)[1].endswith(f"⏳ mail: 승인을 기다리는 중\n⚠️ 메일 보내기 · p5 · 안내: {NOT_ASKED}")
+    # 방금 띄운 카드도 있으므로 "앞서 남긴 카드"라고 하지 않는다.
+    full = "⚠️ 메일 보내기 · p5 · 안내: 답을 기다리는 카드가 5장이라 이번에는 묻지 않음"
+    assert said(client)[1].endswith(f"⏳ mail: 승인을 기다리는 중\n{full}")
+    assert any(body.startswith(full) for body in bodies(client))
     told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
-    assert all(f"메일 보내기 · p{n} · 안내" in told for n in range(5))
+    assert told.startswith(main.NO_ROOM_NOTE.partition("{}")[0]) and all(f"메일 보내기 · p{n} · 안내" in told for n in range(5))
     decide(client, cards(client)[0]["id"], "reject")
     wait_for_job(client, "canceled")
     run_due(client, schedule_id)
@@ -464,12 +474,56 @@ def test_cards_of_other_schedules_do_not_count(mailing, monkeypatch):
 
 @pytest.mark.parametrize("conditional", [False, True])
 def test_a_quiet_schedule_tells_what_it_could_not_ask_once(mailing, conditional):
-    """답이 지난번과 같으면 알리지 않는 스케줄도, 카드 없이 빠진 일은 처음 한 번 알린다."""
+    """답이 지난번과 같으면 알리지 않는 스케줄도, 카드 없이 빠진 일은 앞의 카드에 답할 때까지 한 번 알린다."""
     met = [tool_reply("report_condition", '{"status": "met"}')] if conditional else []
     fields = {"condition": "새 메일이 왔을 때"} if conditional else {}
-    turns = [[*met, letter("kim", subject)] for subject in ("일정", "견적", "견적", "계약")]
+    # 모델은 같은 메일의 제목도 차례마다 조금씩 다르게 쓴다.
+    subjects = ("일정", "견적", "견적 회신", "Re: 견적", "일정", "계약", "계약서")
+    turns = [[*met, letter("kim", subject)] for subject in subjects]
     client, *_, schedule_id = mailing(*turns, silent_if_unchanged=True, **fields)
-    assert run_due(client, schedule_id, times=4) == [True, True, False, True]
+    assert run_due(client, schedule_id, times=4) == [True, True, False, False]
+    missed = client.get(f"{SCHEDULES_URL}/{schedule_id}").json()["last_result"]
+    assert missed.startswith(f"⚠️ 메일 보내기 · kim · Re: 견적: {NOT_ASKED}")
+    # 답하면 새로 묻고, 그 카드 때문에 또 빠지면 다시 한 번 알린다.
+    decide(client, cards(client)[0]["id"], "reject")
+    wait_for_job(client, "canceled")
+    assert run_due(client, schedule_id, times=3) == [False, True, False]
+
+
+def test_every_person_left_out_is_told_once(mailing, monkeypatch):
+    """카드가 꽉 차 묻지 못한 사람이 바뀌면 다시 알린다."""
+    monkeypatch.setattr(main, "MAX_LEFT_CARDS", 1)
+    turns = [[letter(to, "일정")] for to in ("kim", "park", "park", "lee", "park")]
+    client, *_, schedule_id = mailing(*turns, silent_if_unchanged=True)
+    assert run_due(client, schedule_id, times=5) == [True, True, False, True, False]
+
+
+def test_what_a_failed_turn_could_not_ask_is_told_by_the_next(mailing):
+    """묻지 못한 차례가 모델 오류로 끝나면 무엇이 빠졌는지 알리지 못했으므로 다음 차례가 알린다."""
+    left_out = letter("kim", "견적")
+    done = text_reply("새 메일에 답했습니다")
+    client, *_, schedule_id = mailing(
+        [letter("kim", "일정")],
+        then=(left_out, httpx.Response(402), left_out, done, left_out, done),
+        silent_if_unchanged=True,
+    )
+    assert run_due(client, schedule_id, times=4) == [True, True, True, False]
+    missed = f"⚠️ 메일 보내기 · kim · 견적: {NOT_ASKED}"
+    assert [body for body in bodies(client) if missed in body] == [f"{missed}\n\n새 메일에 답했습니다"]
+    # 감사 로그는 대화를 지워도 남으므로 받는 사람을 적지 않는다.
+    began = datetime.now(UTC) - timedelta(minutes=1)
+    noted = call(client, client.app.state.runtime.store.list_audit_since, began, CARD_NOT_ASKED)
+    assert len(noted) == 3 and "kim" not in str(noted)
+
+
+def test_a_long_answer_does_not_tell_again_what_was_not_asked(mailing, monkeypatch):
+    """제목의 길이에 따라 답이 다른 데서 잘리면 지난번과 다른 답으로 보인다."""
+    monkeypatch.setattr(main, "SCHEDULE_RESULT_MAX_CHARS", 5)
+    turns = [[letter("kim", subject)] for subject in ("일정", "견적", "견적 회신", "Re: 견적")]
+    client, *_, schedule_id = mailing(*turns, silent_if_unchanged=True)
+    assert run_due(client, schedule_id, times=4) == [True, True, False, False]
+    result = client.get(f"{SCHEDULES_URL}/{schedule_id}").json()["last_result"]
+    assert result == f"⚠️ 메일 보내기 · kim · Re: 견적: {NOT_ASKED}\n\n새 메일에"
 
 
 @pytest.mark.parametrize("again", ["kim", "park"])
@@ -491,6 +545,31 @@ def test_a_run_goes_on_leaving_cards_after_a_restart(assistant, again):  # noqa:
     subjects = {"메일 보내기 · kim · 일정"} | ({"메일 보내기 · park · 일정 안내"} if again == "park" else set())
     assert {card["summary"] for card in cards(client)} == subjects
     assert NOT_ASKED not in said(client)[-1] and "승인을 기다리는 중" in said(client)[-1]
+
+
+@pytest.mark.parametrize("answered", [False, True])
+def test_what_is_not_asked_after_a_restart_is_told(assistant, answered):  # noqa: F811
+    """이어서 하는 실행이 같은 사람에게 보내려는 것은 그 메일을 다시 쓴 것인지 다른 메일인지 모른다. 묻지 않되 숨기지 않는다."""
+    client, sent = assistant(letter("kim", "일정"), tool_reply("slow"), letter("kim", "견적"), BRIEFING)
+    mailed = add_letters(client)
+    ran, _ = add_gate(client)
+    schedule_id = create_schedule(client, title="답장", prompt="새 메일에 답장해 줘")["id"]
+    runtime = client.app.state.runtime
+    call(client, runtime.store.update_schedule, schedule_id, next_run_at=datetime.now(UTC))
+    call(client, runtime.scheduler.run_once)
+    while not ran:
+        time.sleep(0.02)
+    if answered:
+        decide(client, cards(client)[0]["id"], "approve")
+        wait_for_job(client, "completed")
+    restart(client)
+    wait_for_schedule(client, schedule_id, "completed")
+    missed = f"⚠️ 메일 보내기 · kim · 견적: {ASKED_BEFORE_RESTART}"
+    assert missed in said(client)[-1] and f"{missed}\n\n오늘은 맑아요" in bodies(client)
+    told = [m["content"] for m in sent[-1]["messages"] if m["role"] == "tool"][-1]
+    assert told == main.ASKED_BEFORE_NOTE.format("메일 보내기 · kim · 일정")
+    # 두 번 보내지는 않는다.
+    assert len(cards(client)) + len(mailed) == 1
 
 
 def test_a_run_started_by_hand_does_not_ask_what_is_already_asked(mailing):
