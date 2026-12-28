@@ -7,6 +7,8 @@ import com.openpickle.app.data.LoginClient
 import java.io.IOException
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -154,6 +156,21 @@ class LoginCardsTest {
         answer = { 200 to card(status = "direct") }
         logins.finish(logins.waiting.single(), direct = true)
         assertEquals("hov_task_1", handovers.opened?.id)
+    }
+
+    @Test
+    fun `끝났다는 이벤트가 답보다 먼저 와 시트가 닫혀도 연다`() = runTest {
+        event(card())
+        val sheet = Job()
+        answer = {
+            event(card(status = "direct"))
+            sheet.cancel()
+            200 to card(status = "direct")
+        }
+        launch(sheet) { logins.finish(logins.waiting.single(), direct = true) }.join()
+        handovers.onEvent(handover("task_1"))
+        assertEquals("hov_task_1", handovers.opened?.id)
+        assertEquals(listOf("직접 로그인할 화면을 준비하고 있습니다."), told)
     }
 
     @Test
