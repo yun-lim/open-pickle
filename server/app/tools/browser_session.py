@@ -1049,7 +1049,7 @@ class BrowserSessions:
         page = session.page
         title = session.hide(await page.title())
         # 이동을 끊은 페이지에는 body 가 없을 수 있다.
-        body = self.hide(session, await page.inner_text("html"))
+        body = session.hide(await page.inner_text("html"))
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
         session.site = _host(page.url)
         session.elements = {}
@@ -1109,12 +1109,14 @@ class BrowserSessions:
             lines.append(session.hide(self._line(session, ref, element, info)))
             if window.same_site(_host(element.frame.url), _host(info["href"])):
                 own.append(lines[-1])
+        long = len(text) > PAGE_TEXT_CHARS
         result: dict[str, Any] = {
             "site": session.site,
             "url": session.hide_url(page.url),
             "title": title,
-            "text": text[:PAGE_TEXT_CHARS],
-            "truncated": len(text) > PAGE_TEXT_CHARS,
+            # 온전한 볼트 값은 모델과 기록에 가기 전에 가려진다. 자를 글은 조각이 남지 않게 여기서 먼저 가린다.
+            "text": self._vault.redact(text)[:PAGE_TEXT_CHARS] if long else text,
+            "truncated": long,
             "elements": lines,
         }
         if words:
