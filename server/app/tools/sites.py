@@ -37,8 +37,11 @@ def _suffixes() -> PublicSuffixList:
 
 
 def registrable(host: str) -> str | None:
-    """한 주인이 등록한 도메인. nid.naver.com 이면 naver.com, me.github.io 이면 me.github.io 이다."""
-    if not HOST_PATTERN.fullmatch(host):
+    """한 주인이 등록한 도메인. nid.naver.com 이면 naver.com, me.github.io 이면 me.github.io 이다.
+
+    github.io 처럼 여럿이 나눠 쓰는 주소에는 없다. 거기에 저장하면 남의 가게에도 넣을 수 있다.
+    """
+    if not HOST_PATTERN.fullmatch(host) or host in SHARED_HOSTS:
         return None
     for shared in SHARED_HOSTS:
         if host.endswith(f".{shared}"):
