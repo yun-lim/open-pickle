@@ -44,6 +44,7 @@ def test_the_app_is_told_what_is_running_before_the_first_text(deepseek, url, te
         "task_id": accepted["task_id"],
         "tool_name": "open_page",
         "text": text,
+        "seq": 1,
     }
     types = [e["type"] for e in events]
     assert types.index("tool.started") < types.index("chat.delta")
