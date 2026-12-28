@@ -39,7 +39,9 @@ from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
 
-_FILE_INFO = "id, name, mime, kind, size, created_at"
+_FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
+# 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
+_FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
 
 # db/init.sql 의 schedules 테이블과 같은 정의. init.sql 이 적용되지 않은 DB 에서도
 # PostgresStore.open() 이 스스로 만들어 준다 (CREATE TABLE IF NOT EXISTS).
@@ -117,6 +119,8 @@ CREATE TABLE IF NOT EXISTS files (
     created_at  TIMESTAMPTZ NOT NULL
 );
 ALTER TABLE files ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS width INTEGER;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS height INTEGER;
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -273,6 +277,19 @@ class PostgresStore:
         return await self.pool.fetchval(
             "SELECT EXISTS (SELECT 1 FROM audit_log WHERE action = $1)", action
         )
+
+    async def list_audit_since(
+        self, since: datetime, *actions: str
+    ) -> list[tuple[str, str, datetime]]:
+        rows = await self.pool.fetch(
+            """
+            SELECT action, target, created_at FROM audit_log
+            WHERE action = ANY($2) AND created_at >= $1 ORDER BY id
+            """,
+            since,
+            list(actions),
+        )
+        return [(r["action"], r["target"], r["created_at"]) for r in rows]
 
     async def tool_usage(self) -> list[ToolUsage]:
         rows = await self.pool.fetch(
@@ -807,8 +824,9 @@ class PostgresStore:
         )
         await self.pool.execute(
             """
-            INSERT INTO files (id, name, mime, kind, size, data, pages, images, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            INSERT INTO files
+                (id, name, mime, kind, size, data, pages, images, created_at, width, height)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             """,
             file.id,
             file.name,
@@ -819,15 +837,19 @@ class PostgresStore:
             file.pages,
             file.images,
             file.created_at,
+            file.width,
+            file.height,
         )
 
     async def get_file(self, file_id: str) -> FileRecord | None:
-        row = await self.pool.fetchrow("SELECT * FROM files WHERE id = $1", file_id)
+        row = await self.pool.fetchrow(f"SELECT {_FILE_RECORD} FROM files WHERE id = $1", file_id)
         return FileRecord(**row) if row is not None else None
 
     async def list_message_files(self, message_id: str) -> list[FileRecord]:
         rows = await self.pool.fetch(
-            "SELECT * FROM files WHERE message_id = $1 ORDER BY position, created_at, id", message_id
+            f"SELECT {_FILE_RECORD} FROM files WHERE message_id = $1"
+            " ORDER BY position, created_at, id",
+            message_id,
         )
         return [FileRecord(**row) for row in rows]
 

@@ -108,6 +108,23 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: SecretStr | None = None
 
+    # --- 그림 만들기 (사용자의 AWS) ---
+    # deploy/aws 의 준비 스크립트가 만든 IAM 사용자의 열쇠와 버킷. 비워 두면 그림 툴을 넣지 않는다.
+    # 다른 일에 쓰는 열쇠를 집어 오지 않게 AWS_ACCESS_KEY_ID 같은 흔한 이름은 읽지 않는다.
+    aws_access_key_id: SecretStr | None = None
+    aws_secret_access_key: SecretStr | None = None
+    image_bucket: str = ""
+    # 준비 스크립트가 올린 모델과, 그림 하나를 다듬는 횟수. FLUX.2 [klein] 은 4번이고 0 이면 모델의 기본값을 쓴다.
+    image_model: str = "black-forest-labs/FLUX.2-klein-4B"
+    image_steps: int = Field(default=4, ge=0)
+    # 하루(한국 시각)에 맡길 장수와, 그림 서버(GPU)를 켜 둘 시간(분)
+    image_daily_count: int = Field(default=20, ge=1)
+    image_daily_minutes: int = Field(default=120, ge=1)
+    # 꺼진 서버가 켜지는 데 걸린다고 말할 시간(분)
+    image_warm_up_minutes: int = Field(default=10, ge=1)
+    # 마지막 그림 뒤에 켜 두는 시간(분). 끄는 일은 AWS 가 하므로 준비 스크립트의 --keep-warm 과 같아야 한다.
+    image_keep_warm_minutes: int = Field(default=15, ge=1)
+
     # --- 브라우저 워커 ---
     # 읽기 전용 웹 읽기 툴(browser_open_url)은 서버에서 헤드리스 Chromium(Playwright)을 직접 쓴다.
     # 아래 mode·cdp_url 은 사용자 맥북 Chrome 세션에 CDP 로 붙는 BrowserWorker 용(향후)이다.
@@ -229,10 +246,27 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _image_settings_go_together(self) -> Settings:
+        if any(self._image_settings) and not all(self._image_settings):
+            raise ValueError(
+                "AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, IMAGE_BUCKET 은 함께 정해야 합니다"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _browser_urls_go_together(self) -> Settings:
         if bool(self.browser_server_url) != bool(self.browser_proxy_url):
             raise ValueError("BROWSER_SERVER_URL 과 BROWSER_PROXY_URL 은 함께 정해야 합니다")
         return self
+
+    @property
+    def _image_settings(self) -> tuple[str, ...]:
+        keys = (self.aws_access_key_id, self.aws_secret_access_key)
+        return (*(key.get_secret_value() if key else "" for key in keys), self.image_bucket)
+
+    @property
+    def can_make_images(self) -> bool:
+        return all(self._image_settings)
 
     @property
     def is_prod(self) -> bool:
