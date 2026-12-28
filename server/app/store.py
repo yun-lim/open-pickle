@@ -352,6 +352,11 @@ class Store(Protocol):
 
     async def list_unfinished_tasks(self) -> list[s.Task]: ...
 
+    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
+        """맡긴 일과, 대화에 남긴 그 결과의 글 id. 끝나지 않은 일이 먼저이고, 그 안에서는 최근에 바뀐 것부터다.
+        맡긴 대화를 지운 일은 뺀다."""
+        ...
+
     async def create_approval(
         self,
         *,
@@ -1306,6 +1311,18 @@ class InMemoryStore:
             items = [t for t in items if t.kind == kind]
         items.sort(key=lambda t: t.created_at, reverse=True)
         return items[:limit]
+
+    async def list_jobs(self, limit: int) -> list[tuple[s.Task, str | None]]:
+        ended = {s.TaskStatus.COMPLETED, s.TaskStatus.FAILED, s.TaskStatus.CANCELED}
+        tasks = [t for t in self.tasks.values() if t.kind == "background" and t.conversation_id]
+        tasks.sort(key=lambda t: t.updated_at, reverse=True)
+        tasks.sort(key=lambda t: t.status in ended)
+        told = {
+            (m.task_id, m.conversation_id): m.id
+            for m in sorted(self.messages.values(), key=lambda m: (m.created_at, m.id))
+            if m.role == "assistant"
+        }
+        return [(t, told.get((t.id, t.conversation_id))) for t in tasks[:limit]]
 
     # --- 승인 ---
 

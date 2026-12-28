@@ -97,6 +97,7 @@ class ChatScreenTest {
     private lateinit var activity: ActivityController<ComponentActivity>
     private var tapped by mutableStateOf<String?>(null)
     private var openTask by mutableStateOf<String?>(null)
+    private var openMessage by mutableStateOf<String?>(null)
     private var openHandover by mutableStateOf<String?>(null)
 
     @Before
@@ -158,6 +159,7 @@ class ChatScreenTest {
                     openTask = openTask, onTaskOpened = { openTask = null },
                     openApproval = tapped, onApprovalOpened = { tapped = null },
                     openHandover = openHandover, onHandoverOpened = { openHandover = null },
+                    openMessage = openMessage, onMessageOpened = { openMessage = null },
                 )
             }
         }
@@ -660,6 +662,28 @@ class ChatScreenTest {
             scroll(-300f)
         }
         assertTrue("줄이 보일 때 곁에 있던 글: $near", 60 in near && near.all { it in 40..80 })
+    }
+
+    @Test
+    fun `맡긴 일 목록에서 고른 옛 결과로 가고 그 위와 아래도 이어진다`() {
+        fillNumbered()
+        open()
+        openMessage = "m61"
+        waitFor("그 결과") { openMessage == null }
+        frames(40)
+        assertEquals(61, numbered().first().first)
+        assertPasses(61..299, to = 299, by = 900f)
+    }
+
+    @Test
+    fun `맡긴 일의 결과를 불러오지 못하면 알리고 채팅은 그대로 둔다`() {
+        fillNumbered()
+        open()
+        server.refuseTasks(1, "from_message_id")
+        openMessage = "m61"
+        waitFor("알림") { "그 자리를 불러오지 못했습니다. 연결을 확인하세요." in shown() }
+        assertEquals(null, openMessage)
+        assertEquals("최근 글에 머문다", 299, numbered().last().first)
     }
 
     @Test

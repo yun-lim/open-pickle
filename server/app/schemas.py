@@ -277,6 +277,24 @@ class TaskList(APIModel):
     items: list[Task]
 
 
+class JobSummary(APIModel):
+    """맡긴 일 하나. 결과 전체는 message_id 의 글에 있다."""
+
+    id: str = Field(description="태스크 id. 멈출 때 쓴다")
+    title: str
+    status: TaskStatus
+    asks: bool = Field(description="사용자에게 물을 것이 있어 멈춘 채 끝났다. status 는 completed 이다")
+    line: str | None = Field(description="결과의 첫 문장. 끝내지 못했으면 그 까닭")
+    steps: list[str] = Field(description="지금까지 한 일과 지금 하는 일(마지막). 하고 있을 때만 있다")
+    message_id: str | None = Field(description="대화에 남긴 결과의 글")
+    created_at: datetime
+    updated_at: datetime = Field(description="끝났으면 끝난 때")
+
+
+class JobList(APIModel):
+    items: list[JobSummary] = Field(description="끝나지 않은 일 다음에 끝난 일을 최근에 끝난 것부터")
+
+
 # --- 승인 ---
 
 
