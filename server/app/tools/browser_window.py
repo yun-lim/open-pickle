@@ -352,7 +352,8 @@ class Window:
             by_script = _blank(page) and page is not self.opened_in
             target = (await self.watch(page))[1] if by_script else {}
             return [target] if target.get("openerId") else []
-        known = [await watched for page, watched in self.watching.items() if not page.is_closed()]
+        # 기다리는 사이 다른 창이 열려 watching 이 바뀔 수 있다.
+        known = [await watched for page, watched in list(self.watching.items()) if not page.is_closed()]
         if not known:
             return []
         cdp, here = known[0]

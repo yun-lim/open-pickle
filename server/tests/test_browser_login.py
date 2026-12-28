@@ -397,6 +397,28 @@ async def test_a_window_opened_by_the_window_of_an_ad(user, sites, monkeypatch, 
     assert "GET /script" not in seen and seen.logged_in == ["shop.example /member"]
 
 
+async def test_a_window_that_opens_while_others_are_counted():
+    """창마다 정보를 기다리는 사이 다른 창이 열려도, 새 창의 첫 요청이 답 없이 멈추지 않는다."""
+
+    class Page:
+        def is_closed(self):
+            return False
+
+    class Cdp:
+        async def send(self, method):
+            return {"targetInfos": [{"targetId": "new", "browserContextId": "b", "openerId": "first"}]}
+
+    window = browser_window.Window()
+
+    async def info(target, *opens):
+        for page in opens:
+            window.watching[page] = asyncio.ensure_future(info("second"))
+        return Cdp(), {"targetId": target, "browserContextId": "b"}
+
+    window.watching[Page()] = asyncio.ensure_future(info("first", Page()))
+    assert [target["targetId"] for target in await window._opened(None)] == ["new"]
+
+
 # 로그인하기 전에 가게를 새 창으로 연 다른 사이트가, 로그인한 뒤에 가게를 부르는 방법. w 는 가게의 창이다.
 DRIVES = {
     "gift": "w.location.href = '{shop}/gift'",
