@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from . import schemas as s
-from .agent import FILE_TOOLS, IMPROVE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
+from .agent import DRIVE_ATTACH, FILE_TOOLS, IMPROVE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
@@ -55,6 +55,8 @@ class EarlierWork:
     summaries: dict[str, str] = field(default_factory=dict)
     # 만들었지만 아직 답에 붙이지 못한 파일
     files: tuple[s.FileInfo, ...] = ()
+    # 그 가운데 웹사이트에서 내려받은 것의 이름
+    downloaded: tuple[str, ...] = ()
     # 맡긴 일이나 그림, 영상이 서버와 함께 멈췄는지
     lost_job: bool = False
     # 받지 못한 영상의 돈이 나갔을 수 있는지
@@ -192,7 +194,7 @@ async def earlier_work(
             runs += 1
             waited = running if waits else ""
             # 만들다 만 파일은 사용자에게 보이지 않으므로 다시 만들어도 된다.
-            if running and not waits and running not in FILE_TOOLS:
+            if running and not waits and running not in (*FILE_TOOLS, DRIVE_ATTACH):
                 outcomes.append(ToolOutcome(running, False, CUT_OFF, changed=True))
             running = ""
         elif action == TOOL_EXECUTED:
@@ -211,6 +213,7 @@ async def earlier_work(
                     denied=bool(detail.get("denied")),
                     waiting=bool(detail.get("waiting")),
                     changed=bool(detail.get("changed", ok and approval_id)),
+                    files=tuple(detail.get("files", ())),
                 )
             )
     approvals = [a for a in await store.list_approvals() if a.task_id == task_id]
@@ -225,6 +228,7 @@ async def earlier_work(
         outcomes.append(ToolOutcome(approval.tool_name, ok, content, approval.id, changed=changed))
 
     files: list[s.FileInfo] = []
+    downloaded: tuple[str, ...] = ()
     lost_job = paid_video = False
     for outcome in list(outcomes):
         if outcome.name in FILE_TOOLS and outcome.ok:
@@ -235,6 +239,11 @@ async def earlier_work(
             else:
                 # 답에 붙일 수 없으므로 다시 만들게 한다.
                 outcomes.remove(outcome)
+        elif (tool := tools.get(outcome.name)) is not None and (tool.returns_screen or outcome.name == DRIVE_ATTACH):
+            # 웹사이트나 드라이브에서 내려받은 파일. 열어 둔 페이지는 서버와 함께 사라져 다시 받지 못하므로 받은 것을 붙인다.
+            received = [file.info for id_ in outcome.files if (file := await store.get_file(id_))]
+            files += received
+            downloaded += tuple(info.name for info in received)
         if outcome.name in (START_JOB, *MEDIA_TOOLS) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
             job = await store.get_task(found[1]) if found else None
@@ -257,6 +266,7 @@ async def earlier_work(
         used=frozenset(used),
         summaries={a.id: a.summary for a in approvals},
         files=tuple(files),
+        downloaded=downloaded,
         lost_job=lost_job,
         paid_video=paid_video,
         read_untrusted=any(tools.returns_untrusted(o.name) for o in outcomes if o.ok),

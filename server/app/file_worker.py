@@ -23,6 +23,7 @@ IMAGE_MAX_SIDE = 2048
 SCENE_MAX_SIDE = 1024
 JPEG_QUALITY = 85
 
+PDF_MIME = "application/pdf"
 MAX_PDF_PAGES = 200
 # 글이 이보다 적은 쪽은 스캔한 그림으로 본다.
 SCANNED_PAGE_MAX_CHARS = 20
@@ -31,7 +32,11 @@ SCANNED_PAGE_SIDE = 1600
 
 
 class Unreadable(Exception):
-    """사용자에게 그대로 보여 줄 이유."""
+    """사용자에게 그대로 보여 줄 이유. mime 은 여기서만 읽지 못할 뿐 사용자는 열 수 있는 문서일 때 적는다."""
+
+    def __init__(self, reason: str, mime: str = "") -> None:
+        super().__init__(reason)
+        self.mime = mime
 
 
 def _jpeg(image: Any) -> str:
@@ -81,10 +86,10 @@ def read_pdf(data: bytes) -> dict[str, Any]:
         document = pypdfium2.PdfDocument(data)
     except pypdfium2.PdfiumError as exc:
         if "password" in str(exc).lower():
-            raise Unreadable("암호가 걸린 PDF 입니다. 암호를 푼 뒤 다시 올려 주세요") from None
+            raise Unreadable("암호가 걸린 PDF 입니다. 암호를 푼 뒤 다시 올려 주세요", PDF_MIME) from None
         raise
     if len(document) > MAX_PDF_PAGES:
-        raise Unreadable(f"PDF 는 {MAX_PDF_PAGES}쪽까지 읽습니다. 나눠서 올려 주세요")
+        raise Unreadable(f"PDF 는 {MAX_PDF_PAGES}쪽까지 읽습니다. 나눠서 올려 주세요", PDF_MIME)
     pages: list[str] = []
     images: list[str] = []
     for number in range(len(document)):
@@ -112,7 +117,7 @@ def main() -> None:
         readers = {"image": read_image, "scenes": read_scenes, "pdf": read_pdf, "office": read_office}
         result = readers[sys.argv[1]](data)
     except Unreadable as exc:
-        result = {"error": str(exc)}
+        result = {"error": str(exc), "mime": exc.mime}
     json.dump(result, sys.stdout)
 
 

@@ -25,7 +25,12 @@ SERVER = [
     ("읽기만 해도 붙음", D, '''        text, more = read_pages(''', '''        made_files.get().append(received.info)
         text, more = read_pages('''),
     ("다섯 개가 넘어도 붙음", D, "made = room_for_file()", "made = __import__('app.tools.files', fromlist=['x']).made_files.get()"),
-    ("붙인 것을 없다고 함", "app/agent.py", "PAGE_PHOTO, DRIVE_ATTACH)", "PAGE_PHOTO)"),
+    ("붙인 것을 없다고 함", "app/agent.py", "(tool.returns_screen or call.name == DRIVE_ATTACH)", "tool.returns_screen"),
+    ("붙인 것을 다른 일을 한 것으로 봄", "app/agent.py", "ONLY_ATTACHES = (PAGE_PHOTO, DRIVE_ATTACH)", "ONLY_ATTACHES = (PAGE_PHOTO,)"),
+    ("다시 켜면 붙인 파일을 잃음", "app/resume.py", "(tool.returns_screen or outcome.name == DRIVE_ATTACH)", "tool.returns_screen"),
+    ("붙이다 끊기면 다시 붙이지 않음", "app/resume.py", "running not in (*FILE_TOOLS, DRIVE_ATTACH)", "running not in FILE_TOOLS"),
+    ("쪽 사이에 걸친 볼트 값이 남음", D, "hide_pieces(received.pages, self._redact)", "[self._redact(text) for text in received.pages]"),
+    ("매크로가 든 문서도 붙임", D, "_about(_file_id(arguments)), read_download)", "_about(_file_id(arguments)), read_upload)"),
     ("권한이 없는 거절을 가르지 않음", G, 'if reason in ("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"):', "if False:"),
     ("빠진 권한의 이름을 말하지 않음", C, ": {self.service.scopes[scope]}. 이 권한을", ". 이 권한을"),
     ("드라이브가 없으면 브리핑도 없음", M, "needed.isdisjoint(google.missing_scopes)", "not google.missing_scopes"),

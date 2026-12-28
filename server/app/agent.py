@@ -21,10 +21,10 @@ from .answer_check import (
     Doubts,
     asks_as_file,
     find_doubts,
+    goes_elsewhere,
     is_ok,
     needs_more_than_photo,
     only_announces,
-    photo_goes_elsewhere,
     with_right_links,
     without_unseen,
 )
@@ -67,6 +67,7 @@ from .tools.registry import (
     ToolResult,
     ToolUnsure,
     answer_by,
+    made_files,
 )
 from .turns import HandedOver
 
@@ -111,9 +112,11 @@ RECEIVE_VIDEO = "receive_video"
 MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
 WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
+# 만든 파일을 이번 답에 바로 붙이는 툴
+FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
 DRIVE_ATTACH = "drive_attach"
-# 만들거나 받은 파일을 이번 답에 바로 붙이는 툴
-FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO, DRIVE_ATTACH)
+# 답에 붙일 뿐, 예약이나 등록처럼 무언가를 바꾼 일은 아닌 툴. 다시 부르지는 않게 한다.
+ONLY_ATTACHES = (PAGE_PHOTO, DRIVE_ATTACH)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -366,14 +369,14 @@ async def _run_tool(
     if read_untrusted:
         url = arguments.get(tool.url_argument or "")
         made_up = tool.url_argument is not None and known.made_up(url)
-        if made_up and gate.unattended:
-            # 읽기만 하는 일로 승인을 기다리다 만료되면 알림 전체가 실패한다. 다른 길을 찾게 한다.
+        if made_up and (gate.unattended or not known.written(url)):
+            # 짐작한 주소는 사용자도 맞는지 알 수 없다. 앞에 없을 때는 승인을 기다리다 만료되면 알림 전체가 실패한다.
             return ToolOutcome(
                 call.name,
                 False,
                 # 주소를 적으면 모델이 본 주소가 되어, 답에 적어도 열어 보지 못했다는 표시가 붙지 않는다.
-                "읽은 페이지에 없던 주소라 사용자가 보고 있지 않을 때는 열 수 없습니다. "
-                "읽은 페이지의 links 에 있는 주소를 열거나 검색으로 찾으세요",
+                "읽은 페이지의 링크나 검색 결과에 없던 주소라 열지 않았습니다. 짐작하지 말고 검색으로 찾은 링크나 읽은 "
+                "페이지에 걸린 링크를 여세요. 찾지 못하면 열지 못했고 사용자가 주소를 적어 주면 열 수 있다고 답하세요",
             )
         told = _only_these(tool, arguments, pictures) or said_by_user(tool, arguments, asked)
         if made_up or (tool.confirm_after_untrusted and not told):
@@ -427,8 +430,7 @@ async def _run_tool(
     if tool.waits_for_user:
         clock.reschedule(None)
         wait_for_user()
-    # 화면의 사진은 다시 부르지 않게 할 뿐, 예약이나 등록처럼 무언가를 바꾼 일이 아니다.
-    changes = changes and call.name != PAGE_PHOTO
+    changes = changes and call.name not in ONLY_ATTACHES
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -576,8 +578,12 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
-    # 열어 둔 화면의 사진을 이번 답에 붙였는지
+    # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트나 드라이브에서 내려받아 붙인 파일의 이름
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
+    downloaded = resumed.downloaded if resumed else ()
+    # 웹사이트나 메일에서 받아 답에 붙인 파일이 있는지와, 사용자가 이번에 파일을 보냈는지
+    received = bool(downloaded)
+    user_file = any(FILES_HEADER in _text_of(message["content"]) for message in history[-1:])
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 이번 답을 쓰며 바깥의 글을 찾거나 읽었는지. 지난 대화와 기억, 제 기록만 본 것은 아니다.
@@ -610,7 +616,9 @@ async def run_agent(
 
     async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
         nonlocal running
-        running = changes_something(tool, assess_risk(tool, arguments)) and tool.spec.name != PAGE_PHOTO
+        running = changes_something(tool, assess_risk(tool, arguments)) and (
+            tool.spec.name not in ONLY_ATTACHES
+        )
         await on_start(tool, arguments)
 
     def made_file() -> bool:
@@ -630,11 +638,16 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             pictured=pictured,
+            downloaded=downloaded,
             photo_is_file=photo_is_file(),
-            photo_goes_elsewhere=photo_goes_elsewhere(asked),
+            goes_elsewhere=goes_elsewhere(asked, pictured, downloaded),
             no_file=asks_file and not made_file(),
             only_requested=changed == {IMPROVE},
             partly_seen=any(unseen_scenes.get({}).values()),
+            nothing_received=not received,
+            asked=asked,
+            other_file=pictured or made_file(),
+            user_file=user_file,
         )
 
     async def with_facts_checked(answer: str, thought: dict[str, str], clock: asyncio.Timeout) -> str:
@@ -693,7 +706,7 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, asks_file, read_untrusted, pictures, quick
+        nonlocal asked, asks_file, read_untrusted, pictures, quick, user_file
         if on_more is None:
             return None
         async with _off_the_clock(clock):
@@ -706,6 +719,7 @@ async def run_agent(
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
+                user_file = user_file or FILES_HEADER in _text_of(message["content"])
                 read.append(told_by_user(_text_of(message["content"])))
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
@@ -957,6 +971,7 @@ async def run_agent(
                         )
                         file.give(SEARCH_OVER)
                         continue
+                    before = len(made_files.get([]))
                     began = time.monotonic()
                     # 한 단계에서 같은 까닭으로 거듭 실패하면 나머지는 부르지 않는다. 툴은 막지 않아 다음 단계에서 고쳐 부를 수 있다.
                     stuck = [
@@ -990,6 +1005,7 @@ async def run_agent(
                         outcome,
                         content=redact(outcome.content),
                         target=target_of(registry.get(call.name), call.arguments),
+                        files=tuple(file.id for file in made_files.get([])[before:]),
                         arguments=call.arguments,
                     )
                     if registry.returns_untrusted(call.name):
@@ -998,6 +1014,9 @@ async def run_agent(
                     known.add_text(outcome.content)
                     read.append(outcome.content)
                     tool = registry.get(call.name)
+                    received = received or bool(outcome.files) and call.name not in FILE_TOOLS
+                    if outcome.files and tool is not None and (tool.returns_screen or call.name == DRIVE_ATTACH):
+                        downloaded += tuple(file.name for file in made_files.get([])[before:])
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
                     if outcome.ok:

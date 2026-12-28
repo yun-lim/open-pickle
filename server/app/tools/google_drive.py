@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -29,6 +29,8 @@ from ..files import (
     READ_MAX_CHARS,
     FileRecord,
     FileRejected,
+    hide_pieces,
+    read_download,
     read_pages,
     read_upload,
 )
@@ -187,7 +189,10 @@ class GoogleDrive:
         if more:
             result["more"] = "이것이 전부가 아니다. 맞는 파일이 더 있으니, 찾는 것이 없으면 낱말을 더해 좁혀 다시 찾는다"
         if not shown:
-            result["note"] = "찾은 파일이 없습니다. 낱말을 줄이거나 다른 말로 찾으세요"
+            result["note"] = (
+                "찾은 파일이 없습니다. 낱말을 줄이거나 다른 말로 찾으세요. 이름이 IMG_1234.jpg 같은 사진이나 스캔본은 있어도 "
+                "나오지 않을 수 있으니, 끝내 못 찾으면 없다고 하지 말고 찾지 못했다고 답하세요"
+            )
         return json.dumps(result, ensure_ascii=False)
 
     # --- 받기 ---
@@ -211,7 +216,9 @@ class GoogleDrive:
             raise ToolError(f"{MAX_FILE_BYTES // 1024 // 1024}MB 보다 큰 파일은 읽을 수 없습니다. {OPEN_IT}")
         return file
 
-    async def _receive(self, file: dict[str, Any]) -> FileRecord:
+    async def _receive(
+        self, file: dict[str, Any], open_: Callable[[str, str, bytes], Awaitable[FileRecord]]
+    ) -> FileRecord:
         path, name = f"/{quote(file['id'], safe='')}", str(file.get("name") or "")
         if file["mimeType"] in EXPORTS:
             suffix = EXPORTS[file["mimeType"]]
@@ -222,9 +229,9 @@ class GoogleDrive:
             params = {"alt": "media", "supportsAllDrives": "true"}
         response = await self._get(path, params, timeout=DOWNLOAD_SECONDS)
         try:
-            received = await read_upload(new_id("file"), name, response.content)
+            received = await open_(new_id("file"), name, response.content)
         except FileRejected as exc:
-            raise ToolError(f"{name}: {exc}") from None
+            raise ToolError(f"{name}: {exc}. {OPEN_IT}") from None
         if received.kind == "image" and ONLY_FOR_USER_MARK in received.data[:1_000]:
             received.images.clear()
         return received
@@ -235,12 +242,12 @@ class GoogleDrive:
         if page != 1 and self._last is not None and self._last[:2] == (file["id"], version):
             received = self._last[2]
         else:
-            received = await self._receive(file)
+            received = await self._receive(file, read_upload)
             self._last = file["id"], version, replace(received, data=b"", images=[])
         pages = max(len(received.pages), 1)
         if type(page) is not int or not 1 <= page <= pages:
             raise ToolError(f"page 는 1부터 {pages}까지입니다")
-        hidden = replace(received, pages=[self._redact(text) for text in received.pages])
+        hidden = replace(received, pages=hide_pieces(received.pages, self._redact))
         text, more = read_pages(hidden, page, READ_MAX_CHARS)
         lines = [f"{file.get('name')} ({_kind(file)}, {_when(file)} 고침)", text]
         if more is not None:
@@ -254,7 +261,8 @@ class GoogleDrive:
 
     async def attach(self, arguments: dict[str, Any]) -> str:
         made = room_for_file()
-        file = await self._receive(await self._about(_file_id(arguments)))
+        # 사용자가 열어 볼 파일이라, 웹사이트에서 내려받은 것처럼 매크로가 든 문서는 막고 암호가 걸린 문서는 그대로 준다.
+        file = await self._receive(await self._about(_file_id(arguments)), read_download)
         await self._store.add_file(file)
         made.append(file.info)
         return f"이번 답에 붙였습니다: {file.id}: {file.name}"

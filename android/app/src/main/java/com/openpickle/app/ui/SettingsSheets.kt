@@ -143,7 +143,7 @@ private fun SettingsSheet(
         notificationRow()
         SettingsRow(R.drawable.ic_clock, "스케줄", "정해 둔 때에 알아서 할 일", status.schedules) { onOpen(SettingsPage.Schedules) }
         SettingsRow(R.drawable.ic_memory, "기억", "비서가 기억하는 나에 대한 것", status.memories) { onOpen(SettingsPage.Memories) }
-        SettingsRow(R.drawable.ic_link, "Google 연결", "일정, 메일, 할 일, 드라이브", status.google) { onOpen(SettingsPage.Google) }
+        SettingsRow(R.drawable.ic_link, "Google 연결", "일정, 메일, 할 일, 파일", status.google) { onOpen(SettingsPage.Google) }
         SettingsRow(R.drawable.ic_lock, "볼트", "비밀번호, 카드, 주소", status.vault) { onOpen(SettingsPage.Vault) }
         SettingsRow(R.drawable.ic_chat, "대화", "내보내기, 모두 지우기", null) { onOpen(SettingsPage.Conversation) }
         SettingsRow(R.drawable.ic_server, "서버 연결", "서버 주소와 토큰", status.server) { onOpen(SettingsPage.Server) }
