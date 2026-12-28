@@ -38,6 +38,7 @@ from .approvals import (
     without_receipt,
 )
 from .files import FILES_HEADER, with_images
+from .quick import QUICK_TOOLS
 from .router import (
     Capability,
     ModelChunk,
@@ -113,6 +114,8 @@ FILE_TOKENS = 30_000
 ANSWER_SECONDS = 30.0
 FILE_WORDS = "pdf|엑셀|xlsx|csv|워드|문서|파일|보고서|인쇄"
 FILE_ASKED = re.compile(FILE_WORDS, re.IGNORECASE)
+# 화면의 사진을 부탁했을 때만 그 사진을 부탁받은 파일로 본다.
+SCREEN_ASKED = re.compile(r"사진|캡처|캡쳐|스크린\s*샷|화면|찍")
 # "파일은 필요 없어요". 같은 줄에 만들라는 말이 이어지면 부탁으로 본다.
 FILE_REFUSED = re.compile(
     rf"(?:{FILE_WORDS})\s*(?:은|는|이|가|을|를|도|로|으로|까지)?\s*"
@@ -395,6 +398,8 @@ async def _run_tool(
     if tool.waits_for_user:
         clock.reschedule(None)
         wait_for_user()
+    # 화면의 사진은 다시 부르지 않게 할 뿐, 예약이나 등록처럼 무언가를 바꾼 일이 아니다.
+    changes = changes and call.name != PAGE_PHOTO
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -478,6 +483,7 @@ async def run_agent(
     asks_file: bool = False,
     on_more: Callable[[bool], Awaitable[More | None]] | None = None,
     resumed: EarlierWork | None = None,
+    quick: bool = False,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -498,6 +504,8 @@ async def run_agent(
     무언가를 바꾸는 툴은 답을 다 쓰면서 부르기도 하므로 그 앞의 말은 답으로 본다.
     on_more 는 다음 단계로 가기 전과 답을 다 쓴 뒤(참)에 불러, 그사이 사용자가 이어서 한 말을 받는다. 답을 다 쓴 뒤에
     받았으면 그 말까지 반영해 처음부터 다시 쓴다.
+    quick 이면 생각하는 단계를 끈 채 시작한다. QUICK_TOOLS 밖의 툴을 부르거나, 툴이 실패하거나, 이어서 온 말이 있거나,
+    답을 고쳐 써야 하면 그때부터 켠다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -534,8 +542,9 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
-    # 웹사이트에서 내려받은 것까지, 이번 답에 파일이 붙었는지
-    attached = resumed is not None and bool(resumed.files)
+    # 열어 둔 화면의 사진이나 웹사이트에서 내려받은 파일을 이번 답에 붙였는지
+    pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
+    downloaded = resumed is not None and resumed.downloaded
     # 이번 요청에서 부른, 찾거나 읽는 툴
     looked = set(already_read)
     # 모델이 방금 답(draft)을 다시 보는 중이면 의심한 곳. 한 번만 맡긴다.
@@ -566,21 +575,25 @@ async def run_agent(
 
     async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
         nonlocal running
-        running = changes_something(tool, assess_risk(tool, arguments))
+        running = changes_something(tool, assess_risk(tool, arguments)) and tool.spec.name != PAGE_PHOTO
         await on_start(tool, arguments)
 
     def made_file() -> bool:
         """파일을 만들었거나, 만드는 일을 뒤에 맡겼는지. 그림과 영상도 뒤에서 만들어 나중에 붙는다."""
-        return attached or not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
+        if pictured and SCREEN_ASKED.search(asked):
+            return True
+        return not changed.isdisjoint((*FILE_TOOLS, START_JOB, *MEDIA_TOOLS))
 
     def doubts_about(answer: str) -> Doubts:
         return find_doubts(
             answer,
-            bool(changed) or attached,
+            bool(changed),
             known,
             looked,
             unsure=unsure or running,
             is_notice=answer_is_notice,
+            pictured=pictured,
+            downloaded=downloaded,
             no_file=asks_file and not made_file(),
         )
 
@@ -594,12 +607,13 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, asks_file, read_untrusted, pictures
+        nonlocal asked, asks_file, read_untrusted, pictures, quick
         if on_more is None:
             return None
         async with _off_the_clock(clock):
             more = await on_more(finishing)
         if more is not None:
+            quick = False
             asked = f"{asked}\n{more.text}"
             read_untrusted = read_untrusted or more.read_untrusted
             if pictures is not None:
@@ -700,6 +714,9 @@ async def run_agent(
                     ),
                     patient=limits.patient,
                     must_call_tool=must_act,
+                    # 마무리할 때는 생각하다가 상한에 닿아 찾은 것까지 버리지 않게, 툴을 강제할 때는 함께 받지 않는 모델
+                    # 서버가 있어 끈다.
+                    may_think=not (quick or must_act or wrap_up_from is not None),
                     clock=clock,
                 )
                 step: list[str] = []
@@ -707,6 +724,7 @@ async def run_agent(
                 held: list[str] = []
                 guard = ReceiptGuard()
                 calls: list[ToolCall] = []
+                reasoning = ""
                 truncated = False
                 async with aclosing(router.stream(request)) as stream:
                     async for chunk in stream:
@@ -721,10 +739,13 @@ async def run_agent(
                             else:
                                 held.append(part)
                         calls.extend(chunk.tool_calls)
+                        reasoning += chunk.reasoning
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
                 if review is None and not must_act:
                     await emit(guard.flush())
+                # 생각한 글을 돌려주지 않으면 이어지는 요청을 거절하는 모델 서버가 있다.
+                thought = {"reasoning_content": reasoning} if reasoning else {}
                 if truncated:
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누어 다시 보내 주세요"
@@ -787,9 +808,10 @@ async def run_agent(
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft, finished = doubts, answer, frozenset(changed)
+                    quick = False
                     before_draft = len(messages)
                     messages += [
-                        {"role": "assistant", "content": answer},
+                        {"role": "assistant", "content": answer, **thought},
                         {"role": "system", "content": doubts.note(done, bool(changed))},
                     ]
                     continue
@@ -823,6 +845,7 @@ async def run_agent(
                     {
                         "role": "assistant",
                         "content": "".join(step),
+                        **thought,
                         "tool_calls": [
                             {
                                 "id": call.id,
@@ -862,6 +885,7 @@ async def run_agent(
                             used_before,
                         )
                         running = False
+                    quick = quick and outcome.ok and call.name in QUICK_TOOLS
                     if registry.returns_untrusted(call.name):
                         read_untrusted, pictures = True, None
                     outcome = replace(
@@ -874,8 +898,8 @@ async def run_agent(
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
                     tool = registry.get(call.name)
-                    if outcome.files and not repeatable(tool):
-                        attached = True
+                    if outcome.files and tool is not None and tool.returns_screen:
+                        downloaded = True
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
                     if outcome.ok:
@@ -886,6 +910,7 @@ async def run_agent(
                             leave_time(clock, ANSWER_SECONDS)
                         if outcome.changed:
                             changed.add(call.name)
+                        pictured = pictured or call.name == PAGE_PHOTO
                     elif call.name == CREATE_FILE and file.given:
                         # 만들지 못하는 형식처럼 고쳐 부르면 되는 실패가 많다.
                         file.give(CREATE_FILE)

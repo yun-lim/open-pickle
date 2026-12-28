@@ -9,13 +9,17 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from PIL import Image
 
 from app.answer_check import MAYBE_DONE
 from app.connectors import CALENDAR_EVENTS, CALENDAR_LIST
+from app.files import ONLY_FOR_USER
+from app.tools.browser_photo import _join
 from app.tools.files import made_files
 from app.tools.registry import ToolError
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_files import jpeg
 from .test_google_calendar import (  # noqa: F401
     ACCOUNT,
     SETTINGS,
@@ -211,6 +215,23 @@ def test_an_attached_document_is_read_like_an_uploaded_one(connected, google):  
     assert [(f.name, f.kind, f.mime) for f in made] == [("공고.hwp", "text", "application/x-hwp")]
     with pytest.raises(ToolError, match="옛 워드 형식"):
         connected.portal.call(call, "o1", "옛 문서.doc")
+
+
+def test_a_page_photo_read_back_from_a_mail_is_not_shown_to_the_model(connected, google):  # noqa: F811
+    photos = {"화면.jpg": _join([Image.new("RGB", (400, 300), "white")]).data, "영수증.jpg": jpeg()}
+    read = connected.app.state.runtime.tools.get("gmail_read_attachment").handler
+
+    async def call(message_id, name):
+        made_files.set([])
+        return await read({"message_id": message_id, "name": name})
+
+    for number, (name, data) in enumerate(photos.items()):
+        file = {**part("image/jpeg", "", name=name), "body": {"attachmentId": f"j{number}", "size": len(data)}}
+        google.files[f"j{number}"] = data
+        google.receive(f"j{number}", KIM, "사진", part("text/plain", "첨부합니다"), file, thread=f"j{number}")
+    shown = [connected.portal.call(call, f"j{number}", name) for number, name in enumerate(photos)]
+    assert [len(result.images) for result in shown] == [0, 1]
+    assert [ONLY_FOR_USER in result.text for result in shown] == [True, False]
 
 
 # --- 보내기 ---

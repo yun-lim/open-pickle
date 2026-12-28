@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote
 import pytest
 
 from app import schemas as s
+from app.answer_check import NOT_MADE, NOT_RUN
 from app.files import UNREAD, FileRejected, read_download
 from app.resume import TOOL_EXECUTED, earlier_work
 from app.schemas import RiskLevel
@@ -245,14 +246,15 @@ def test_programs_and_unknown_kinds_are_refused(name, data, why):
 
 async def test_a_file_received_before_a_restart_is_still_attached(client):
     store, tools = InMemoryStore(), client.app.state.runtime.tools
-    file = await read_download("file_1", "영수증.pdf", RECEIPT)
-    await store.add_file(file)
-    for name in ("browser_visit", "gmail_read_attachment"):
-        await store.add_audit(
-            "system", TOOL_EXECUTED, "task_1", {"tool_name": name, "ok": True, "files": [file.id, "file_gone"]}
-        )
-    # 메일의 첨부는 다시 읽을 수 있어 그때 다시 붙는다.
-    assert (await earlier_work(store, tools, "task_1")).files == (file.info,)
+    # 늦게 온 파일은 browser_look 에서 붙는다. 메일의 첨부는 다시 읽을 수 있어 그때 다시 붙는다.
+    files = []
+    for name in ("browser_visit", "browser_look", "gmail_read_attachment"):
+        files.append(await read_download(f"file_{name}", "영수증.pdf", RECEIPT))
+        await store.add_file(files[-1])
+        detail = {"tool_name": name, "ok": True, "files": [files[-1].id, "file_gone"]}
+        await store.add_audit("system", TOOL_EXECUTED, "task_1", detail)
+    work = await earlier_work(store, tools, "task_1")
+    assert work.files == tuple(file.info for file in files[:2]) and work.downloaded and not work.changed
 
 
 # --- 실제 브라우저 ---
@@ -434,6 +436,36 @@ async def test_files_come_from_a_browser_in_another_container(desk, shop, big, t
         await reader.close()
         os.killpg(browser.pid, signal.SIGTERM)
         await browser.wait()
+
+
+@chromium
+@pytest.mark.parametrize(
+    "asked, answer, mark",
+    [
+        ("예약하고 영수증도 줘", "예약을 완료했습니다.", NOT_RUN),
+        ("영수증으로 엑셀 파일 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
+        ("영수증 받아서 보내 줘", "영수증 PDF를 받아 보내 드렸습니다.", ""),
+    ],
+)
+def test_a_download_is_no_ground_for_other_claims(deepseek, shop, asked, answer, mark):  # noqa: F811
+    client, sent = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/receipt"})),
+            *[text_reply(answer)] * 6,
+        ]
+    )
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    accepted = chat(client, f"{shop[0]}/receipt {asked}")
+    wait_for_task(client, accepted["task_id"], "completed")
+    where = {"conversation_id": accepted["conversation_id"]}
+    messages = client.get("/api/v1/chat/messages", params=where).json()["items"]
+    told = next(m for m in messages if m["role"] == "assistant")
+    assert [file["name"] for file in told["attachments"]] == ["영수증.pdf"]
+    if mark:
+        assert mark in told["text"] and len(sent) > 2
+    else:
+        assert told["text"] == answer and len(sent) == 2
 
 
 @chromium

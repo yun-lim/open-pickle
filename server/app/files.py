@@ -50,6 +50,8 @@ READABLE = (
 SUPPORTED = f"{READABLE}만 올릴 수 있습니다"
 # 답에 붙인 웹 화면 사진(browser_photo)에는 모델에 보일 그림을 두지 않는다.
 ONLY_FOR_USER = "사용자에게만 보이는 사진이라"
+# 그 사진의 JPEG 에 적어 둔다. 메일에 붙였다가 다시 읽어도 모델에 보이지 않게 한다.
+ONLY_FOR_USER_MARK = b"open-pickle: only for user"
 KIND_LABELS = {"image": "사진", "pdf": "PDF", "text": "글", "video": "영상"}
 TEXT_MIMES = {".md": "text/markdown", ".csv": "text/csv", ".json": "application/json"}
 # 문서는 kind 를 text 로 저장하고 mime 으로만 가른다. 옛 서버와 옛 앱도 글로 읽는다.

@@ -4,12 +4,13 @@ from __future__ import annotations
 import io
 import json
 import os
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import pytest
 from PIL import Image
 
 from app import schemas as s
+from app.answer_check import NOT_MADE, NOT_RUN
 from app.approvals import assess_risk
 from app.media import photo_of
 from app.schemas import RiskLevel, VaultItemCreate
@@ -60,16 +61,49 @@ MOVING = STYLE + """<main><input id="pw" type="password" value="pw-secret" style
 let at = 0; const pw = document.getElementById('pw'); setInterval(() => { pw.style.top = (at++ % 500) + 'px'; }, 5);</script>"""
 # 요소 하나가 4만 픽셀쯤 된다. 찾을 줄에만 빨간 상자가 있다.
 NOTES = STYLE + "<pre>" + "안내\n" * 1000 + "찾을 줄 777 <i style='background:rgb(255,0,0)'>여기</i>\n" + "안내\n" * 1000 + "</pre>"
+# 창의 크기가 바뀌면 새로 고치는 주문 완료 화면
+RESIZED = STYLE + """<main style="height:1500px"><h1>주문이 완료되었습니다</h1><p>주문번호 777</p></main><script>
+let felt = 0; const feel = () => { felt++; location.reload(); };
+addEventListener('resize', feel); visualViewport.addEventListener('resize', feel);
+new ResizeObserver(() => { document.body.dataset.sizes = 1 + +(document.body.dataset.sizes || 0); }).observe(document.documentElement);
+</script>"""
+# 바깥 페이지나 프레임을 확대하고, 줄이고, 돌리고, 뒤집은 결제 화면. 프레임 안의 자리는 바깥에서 잰 자리와 다르다.
+PAY = STYLE + """<main style="BODY"><iframe id="pay" style="width:300px;height:100px;border:5px solid red;padding:3px;FRAME"
+srcdoc="<body style='margin:0'><p style='margin:20px 30px'>받는 분 WHO</p></body>"></iframe><br>
+<iframe id="map" style="width:300px;height:100px;FRAME" srcdoc="<p>지도</p>"></iframe></main>"""
+# 볼트 값이 글 요소가 아닌 데와, 스크롤해야 나오는 데, 나눠 찍는 자리(900픽셀)에 다시 나오는 화면
+AGAIN = STYLE + """<main style="position:relative;height:2400px"><h1>주문 WHO 님</h1><input id="hint" aria-label="받는 분"
+placeholder="WHO" style="width:300px"><select id="list" size="3"><option>고르세요</option><option id="one">WHO</option></select>
+<img id="broken" src="/none.png" alt="WHO 님의 사진" style="display:block;width:200px;height:40px;margin:20px 0"><p id="plain">주문번호 777</p>
+<p id="seam" style="position:absolute;top:885px;width:200px;overflow:hidden"><b>WHO</b></p>
+<p id="far" style="position:absolute;top:2000px"><b>WHO</b></p></main>"""
+# 페이지가 아니라 그 안의 상자가 스크롤된다.
+INNER = STYLE + """<div style="height:50px;background:rgb(0,40,80)"></div><div id="box" style="height:850px;overflow:auto">
+<h2 style="position:sticky;top:0;margin:0;height:50px;background:rgb(0,120,0)">표 머리</h2><div style="height:1950px"></div>
+<p id="end" style="margin:0;height:50px;background:rgb(200,0,0)">끝</p></div>"""
+POPUP = STYLE + """<main style="height:2500px">글</main><div style="position:fixed;inset:0;background:rgb(90,90,90)">
+<p id="told" style="margin:400px auto;width:300px;background:#fff">예약번호 777</p></div>"""
+# 팝업을 띄우며 스크롤을 막은 페이지. html 의 높이가 0 이다.
+LOCKED = STYLE + "<body style='position:fixed;width:100%'><main><p id='told'>예약번호 777</p></main></body>"
 CODE = STYLE + """<main><input id="code" aria-label="칸" oninput="echo.textContent = '입력: ' + value"
 style="position:absolute;top:100px;left:20px;width:380px;height:40px"><p id="echo" style="position:absolute;top:200px"></p></main>"""
 
 
 def page_for(method, path, form):
+    path, _, query = path.partition("?")
+    if path == "/resized":
+        return RESIZED if method == "POST" else "<form method='post'><button>주문</button></form>"
     if method == "POST":
         return DONE.replace("WHO", form["who"][0]).replace("ZIP", form["zip"][0])
-    if path.startswith("/pay?"):
-        return f"<p style='margin:20px'>보내는 분 <b>{unquote(path[5:])}</b></p>"
-    pages = {"/": FORM, "/long": LONG, "/hero": HERO, "/moving": MOVING, "/code": CODE, "/notes": NOTES}
+    if path == "/pay":
+        return f"<p style='margin:20px'>보내는 분 <b>{unquote(query)}</b></p>"
+    if path == "/zoom":
+        body, frame = json.loads(unquote(query))
+        return PAY.replace("BODY", body).replace("FRAME", frame).replace("WHO", "이서연")
+    pages = {
+        "/": FORM, "/long": LONG, "/hero": HERO, "/moving": MOVING, "/code": CODE, "/notes": NOTES, "/inner": INNER,
+        "/again": AGAIN.replace("WHO", "이서연"), "/popup": POPUP, "/locked": LOCKED,
+    }  # fmt: skip
     return pages.get(path, "<h1>기타</h1>")
 
 
@@ -161,6 +195,66 @@ async def test_a_frame_that_cannot_be_read_is_covered_whole(camera, shop, monkey
     assert await camera.is_hidden("iframe")
 
 
+async def test_a_photo_does_not_send_the_order_again(camera, shop):  # noqa: F811
+    phone = camera.phone  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/resized")
+    await phone.act(("click", "주문", {}))
+    image = await camera.take()
+    await camera.take(around="주문번호")
+    await phone.window.wait_for_timeout(500)
+    assert shop[1].count("POST /resized") == 1
+    assert await phone.window.evaluate("[felt, document.body.dataset.sizes]") == [0, "1"]
+    assert image.height / image.width == pytest.approx(1500 / 1280, abs=0.01)
+    assert "일부만" not in camera.told
+
+
+@pytest.mark.parametrize(
+    "body, frame",
+    [
+        ("zoom:0.8", ""),
+        ("zoom:1.25", ""),
+        ("", "zoom:1.5"),
+        ("", "transform:scale(0.8)"),
+        ("transform:rotate(180deg)", ""),
+        ("", "rotate:180deg"),
+        ("", "transform:scaleX(-1)"),
+    ],
+)
+async def test_a_frame_whose_place_is_unsure_is_covered_whole(camera, shop, body, frame):  # noqa: F811
+    await order(camera.phone, shop[0])
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/zoom?{quote(json.dumps([body, frame]))}")
+    await camera.take()
+    assert await camera.is_hidden("#pay")
+    # 숨길 것이 없는 프레임은 그대로 둔다.
+    assert (await camera.patch("#map")).getextrema()[0][1] > 240
+
+
+async def test_a_frame_with_a_border_and_padding_is_covered_only_where_needed(camera, shop):  # noqa: F811
+    await order(camera.phone, shop[0])
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/zoom?{quote(json.dumps(['', '']))}")
+    await camera.take()
+    words = (await camera.patch("#pay")).convert("L")
+    # 38, 28 부터 글이 있고, 이름은 '받는 분 ' 다음에 있다.
+    assert words.crop((76, 56, 150, 90)).getextrema()[0] < 60
+    assert not await camera.is_hidden("#pay") and abs(words.getpixel((225, 74)) - COVER[0]) < 5
+
+
+async def test_what_is_not_text_or_not_in_the_window_is_covered(camera, shop):  # noqa: F811
+    await order(camera.phone, shop[0])
+    await camera.phone.call("browser_visit", url=f"{shop[0]}/again")
+    image = await camera.take()
+    assert image.height / image.width == pytest.approx(2400 / 1280, abs=0.01)
+    for selector in ("#hint", "#one", "#broken", "#far b"):
+        assert await camera.is_hidden(selector), selector
+    assert not await camera.is_hidden("#plain")
+    # 나눠 찍는 자리에 걸친 이름. 어느 쪽에도 검은 글자가 남지 않는다.
+    assert (await camera.patch("#seam")).convert("L").getextrema()[0] > 100
+    for guess in ("이서연", "이서", "주문 이서연 님", "이 서연"):
+        with pytest.raises(ToolError, match="화면에서 그 글을 찾지 못했습니다"):
+            await camera.take(around=guess)
+    await camera.take(around="주문번호 777")
+
+
 async def test_what_the_user_wrote_is_covered(camera, shop):  # noqa: F811
     phone = camera.phone  # noqa: F811
     await phone.call("browser_visit", url=f"{shop[0]}/code")
@@ -219,7 +313,7 @@ async def test_a_part_is_cut_out_without_the_header(camera, shop):  # noqa: F811
 async def test_a_line_inside_one_long_element_is_found(camera, shop):  # noqa: F811
     await camera.phone.call("browser_visit", url=f"{shop[0]}/notes")
     image = await camera.take(around="줄 777")
-    assert image.height / image.width == pytest.approx(1232 / 1280, abs=0.02) and "일부만" in camera.told
+    assert image.height / image.width == pytest.approx(900 / 1280, abs=0.02) and "일부만" in camera.told
     small = image.crop((0, 0, image.width // 4, image.height))
     red = [n // small.width for n, (r, g, _) in enumerate(small.getdata()) if r > 200 and g < 60]
     assert red and abs(sum(red) / len(red) / image.height - 0.5) < 0.1
@@ -228,7 +322,33 @@ async def test_a_line_inside_one_long_element_is_found(camera, shop):  # noqa: F
 async def test_a_page_that_grows_with_the_window_is_not_stretched(camera, shop):  # noqa: F811
     await camera.phone.call("browser_visit", url=f"{shop[0]}/hero")
     image = await camera.take()
-    assert image.size == (2560, 1800) and "일부만" in camera.told
+    assert image.height / image.width == pytest.approx(2400 / 1280, abs=0.01) and "일부만" not in camera.told
+    colors = [image.getpixel((image.width // 2, y)) for y in range(image.height)]
+    red = [n for n, (r, g, _) in enumerate(colors) if r > 150 > g]
+    assert red == list(range(len(red))) and len(red) / image.height == pytest.approx(900 / 2400, abs=0.01)
+
+
+async def test_a_box_that_scrolls_inside_the_page_is_drawn_to_its_end(camera, shop):  # noqa: F811
+    phone = camera.phone  # noqa: F811
+    await phone.call("browser_visit", url=f"{shop[0]}/inner")
+    await phone.window.evaluate("document.getElementById('box').scrollTop = 500")
+    image = await camera.take()
+    assert await phone.window.evaluate("document.getElementById('box').scrollTop") == 500
+    assert image.height / image.width == pytest.approx(2100 / 1280, abs=0.01) and "일부만" not in camera.told
+    colors = [image.getpixel((image.width // 2, round(image.height * y / 2100))) for y in range(5, 2100, 10)]
+    # 페이지의 띠와 표 머리는 맨 위에 한 번만, 끝은 맨 아래에 나온다.
+    assert [n for n, (r, _, b) in enumerate(colors) if b > 60 > r] == list(range(5))
+    assert [n for n, (r, g, _) in enumerate(colors) if g > 100 > r] == list(range(5, 10))
+    assert [n for n, (r, g, _) in enumerate(colors) if r > 150 > g] == list(range(205, 210))
+
+
+@pytest.mark.parametrize("path, cut", [("/popup", True), ("/locked", False)])
+async def test_a_popup_is_drawn_once(camera, shop, path, cut):  # noqa: F811
+    await camera.phone.call("browser_visit", url=f"{shop[0]}{path}")
+    image = await camera.take()
+    assert image.size == (2560, 1800) and ("일부만" in camera.told) is cut
+    part = await camera.take(around="예약번호")
+    assert part.convert("L").getextrema()[0] < 60 and "일부만" not in camera.told
 
 
 async def test_a_photo_is_not_taken_while_a_secret_moves(camera, shop):  # noqa: F811
@@ -250,6 +370,38 @@ async def test_an_answer_takes_only_so_many_photos(camera, shop, monkeypatch):  
         await camera.take()
     with pytest.raises(ToolError, match="개까지만"):
         await camera.take()
+
+
+@pytest.mark.parametrize(
+    "asked, answer, mark",
+    [
+        ("예약해 줘", "예약을 완료했습니다.", NOT_RUN),
+        ("알려 줘", "내일 9시에 알림을 걸었습니다.", NOT_RUN),
+        ("엑셀 파일로 만들어 줘", "엑셀 파일을 만들었어요.", NOT_MADE),
+        ("화면을 캡처해서 파일로 보내 줘", "화면을 캡처해 파일로 붙였습니다.", ""),
+        ("화면을 보내 줘", "화면 사진을 보내 드렸습니다.", ""),
+    ],
+)
+def test_a_photo_is_no_ground_for_other_claims(deepseek, shop, asked, answer, mark):  # noqa: F811
+    client, sent = deepseek(
+        [
+            tool_reply("browser_visit", json.dumps({"url": f"{shop[0]}/hero"})),
+            tool_reply("browser_photo", '{"title": "화면"}'),
+            *[text_reply(answer)] * 6,
+        ]
+    )
+    reader = client.app.state.runtime.browser_reader
+    reader._resolver, reader._connect = public_resolver, connect_public_to_local
+    accepted = chat(client, f"{shop[0]}/hero {asked}")
+    wait_for_task(client, accepted["task_id"], "completed")
+    where = {"conversation_id": accepted["conversation_id"]}
+    messages = client.get("/api/v1/chat/messages", params=where).json()["items"]
+    told = next(m for m in messages if m["role"] == "assistant")
+    assert len(told["attachments"]) == 1
+    if mark:
+        assert mark in told["text"] and len(sent) > 3
+    else:
+        assert told["text"] == answer and len(sent) == 3
 
 
 def test_only_the_user_gets_the_photo(deepseek, shop):  # noqa: F811

@@ -102,6 +102,46 @@ def test_bold_marks_do_not_hide_a_claim(text):
     assert doubts.settle(text).endswith(f"{text} {NOT_RUN}")
 
 
+@pytest.mark.parametrize(
+    "text, claims",
+    [
+        ("화면 사진을 보냈습니다.", False),
+        ("예약 화면을 캡처해 보내 드렸습니다.", False),
+        ("**캡처**를 이번 답에 함께 보냈어요.", False),
+        ("예약을 완료했습니다.", True),
+        ("화면 사진을 보냈고 일정도 등록했습니다.", True),
+        ("화면 사진을 보내 드렸습니다. 알림도 걸었습니다.", True),
+        ("김대리님께 화면 사진을 보냈습니다.", True),
+        ("메일로 화면 사진을 보냈습니다.", True),
+    ],
+)
+def test_a_page_photo_is_only_a_ground_for_having_sent_it(text, claims):
+    known = KnownAddresses()
+    assert bool(find_doubts(text, False, known, pictured=True).claim) is claims
+    # 사진이 없으면 보냈다는 말도 거짓이다.
+    assert find_doubts(text, False, known).claim
+
+
+@pytest.mark.parametrize(
+    "text, claims, file_claims",
+    [
+        ("영수증을 받아 보냈습니다.", False, False),
+        ("12월 거래내역 엑셀을 이번 답에 저장했습니다.", False, False),
+        ("영수증 파일을 받아 붙였습니다.", False, False),
+        ("**PDF** 를 첨부했어요.", False, False),
+        ("엑셀 파일을 만들었어요.", False, True),
+        ("영수증을 엑셀로 정리했습니다.", False, True),
+        ("영수증을 받아 붙였고 환불도 신청했습니다.", True, False),
+        ("김대리님께 영수증을 보냈습니다.", True, False),
+    ],
+)
+def test_a_download_is_only_a_ground_for_having_attached_it(text, claims, file_claims):
+    doubts = find_doubts(text, False, KnownAddresses(), downloaded=True, no_file=True)
+    assert (bool(doubts.claim), bool(doubts.file_claim)) == (claims, file_claims)
+    # 받은 것이 없으면 모두 거짓이다.
+    assert find_doubts(text, False, KnownAddresses(), no_file=True)
+
+
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
 def test_bold_marks_do_not_hide_that_nothing_was_looked_up(text):
     assert find_doubts(text, False, KnownAddresses(), ()).unsearched

@@ -7,6 +7,8 @@
 - 페이지 안을 고쳐 가리지 않고, 가릴 글의 자리를 재서 찍은 그림 위에 덮는다. 페이지에서 가리면 그 페이지가
   어느 글이 볼트 값과 같은지 알아낼 수 있다. 모델이 찾는 글(around)도 페이지에 넘기지 않는다.
 - 그림이나 canvas 속의 글과 닫힌 shadow DOM 의 글은 읽을 수 없어 가리지 못한다.
+- 창의 크기는 바꾸지 않는다. 크기가 바뀌면 새로 고치는 페이지가 있고, 폼을 보내 받은 화면이면 같은 주문이 다시 들어간다.
+  긴 페이지는 스크롤하며 나눠 찍어 이어 붙인다.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ import base64
 import io
 import re
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from typing import Any
@@ -24,7 +26,7 @@ from PIL import Image, ImageDraw
 
 from .. import schemas as s
 from ..agent import PAGE_PHOTO
-from ..files import FileRecord, clean_name
+from ..files import ONLY_FOR_USER_MARK, FileRecord, clean_name
 from ..media import title_in
 from ..router import ToolSpec
 from ..store import Store, new_id
@@ -35,12 +37,9 @@ from .registry import Tool, ToolError
 
 # 한 장에 담는 높이 (CSS 픽셀). 더 긴 페이지는 위쪽만 찍는다.
 MAX_HEIGHT = 3_600
-# 부분만 찍을 때, 찾은 글을 담은 덩어리가 이보다 작으면 그 바깥 덩어리를 찍는다. 바깥이 PART_MOST 보다 길면 그 둘레까지만
-# 찍는다.
-PART_WIDTH, PART_HEIGHT, PART_MOST = 320, 160, 1_200
+# 부분만 찍을 때, 찾은 글을 담은 덩어리가 이보다 작으면 그 바깥 덩어리를 찍는다.
+PART_WIDTH, PART_HEIGHT = 320, 160
 PADDING = 16
-# 페이지에 고정된 머리띠가 찍을 덩어리를 덮지 않게, 덩어리의 위아래로 비워 두는 창의 높이
-ROOM = 160
 # 폰에서 키워 봐도 글자가 또렷하게 두 배로 찍는다. 크면 이만큼의 화소까지만 키운다.
 MAX_SCALE = 2
 MAX_PIXELS = 6_000_000
@@ -53,10 +52,12 @@ TRIES = 4
 # 긴 글이 든 페이지는 읽는 데 몇 초가 걸린다. 광고처럼 답하지 않는 프레임은 오래 기다리지 않는다.
 PAGE_SECONDS, FRAME_SECONDS = 10, 3
 PHOTO_SECONDS = 40
-IMAGES_MS = 4_000
+# 스크롤할 때마다, 그때부터 받는 그림을 이만큼까지 기다린다.
+IMAGES_MS = 2_500
 
 # 칸의 지금 값과 자리, 글의 낱말과 창에 들어온 낱말마다의 자리. 어느 것을 가릴지는 서버가 정한다. 긴 글의 낱말을 모두
-# 재면 몇 초가 걸려 창 밖의 것은 재지 않는다.
+# 재면 몇 초가 걸려 창 밖의 것은 재지 않는다. labels 는 글 요소가 아닌데 글이 보이는 것(펼쳐진 목록의 항목, 받지 못한
+# 그림의 이름)이다.
 SEE_JS = r"""
 () => {
   const describe = DESCRIBE;
@@ -68,7 +69,7 @@ SEE_JS = r"""
     return el;
   };
   const range = document.createRange(), roots = [document.documentElement];
-  const fields = [], words = [], spots = [];
+  const fields = [], words = [], spots = [], labels = [];
   let block, spaced = true;
   while (roots.length) {
     const walker = document.createTreeWalker(roots.pop(), NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
@@ -77,6 +78,10 @@ SEE_JS = r"""
       if (node.nodeType === Node.ELEMENT_NODE &&
           node.matches('input, textarea, select, [contenteditable]:not([contenteditable=false])') &&
           shown(node.getBoundingClientRect()) && visible(node)) fields.push(node);
+      const label = node.nodeName === 'OPTION' ? node.label
+        : node.nodeName === 'IMG' && node.complete && !node.naturalWidth ? node.alt : '';
+      if (label && shown(node.getBoundingClientRect()) && visible(node))
+        labels.push([label, box(node.getBoundingClientRect())]);
       if (node.nodeName === 'BR') block = null;
       if (node.nodeType !== Node.TEXT_NODE) continue;
       const parent = node.parentElement || node.getRootNode().host;
@@ -101,12 +106,32 @@ SEE_JS = r"""
     }
   }
   const about = describe(fields).map((info, i) => ({
-    ...info, text: info.kind === 'button' ? fields[i].value : info.value,
+    ...info, text: info.kind === 'button' ? fields[i].value : info.value || fields[i].placeholder,
     box: box(fields[i].getBoundingClientRect()),
   }));
-  return {spots, seen: {root: box(document.documentElement.getBoundingClientRect()), fields: about, words}};
+  return {spots, seen: {size: [innerWidth, innerHeight], fields: about, words, labels}};
 }
 """.replace("DESCRIBE", DESCRIBE_JS.strip())
+# 프레임이 바깥 페이지의 어디에 있는지. inner 는 프레임 안의 페이지가 그려지는 자리이다. straight 가 거짓이면 돌리거나
+# 뒤집은 프레임이다.
+OWNER_JS = """
+el => {
+  const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+  const edge = side => parseFloat(style['border' + side + 'Width']) + parseFloat(style['padding' + side]);
+  let straight = true;
+  for (let up = el; up; up = up.assignedSlot || up.parentElement || up.getRootNode().host) {
+    const {transform, rotate, scale, offsetPath} = getComputedStyle(up), m = new DOMMatrix(transform);
+    if (m.a <= 0 || m.d <= 0 || m.b || m.c || rotate !== 'none' || scale !== 'none' || offsetPath !== 'none')
+      straight = false;
+  }
+  return {
+    shown: r.width > 0 && r.height > 0 && style.visibility === 'visible', straight,
+    outer: [r.x, r.y, r.width, r.height],
+    inner: [r.x + edge('Left'), r.y + edge('Top'), r.width - edge('Left') - edge('Right'),
+            r.height - edge('Top') - edge('Bottom')],
+  };
+}
+"""
 BLOCK_JS = """
 ({spots}, [index, width, height, most]) => {
   let el = spots[index][0];
@@ -118,14 +143,14 @@ BLOCK_JS = """
   }
 }
 """
-# 낱말이 있는 줄을 창의 가운데로 옮기고, 그 줄이 block 의 위에서 얼마나 떨어져 있는지 돌려준다.
+BOX_JS = "el => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }"
+# 낱말이 있는 줄을 창의 가운데로 옮긴다.
 LINE_JS = """
-({spots}, [index, block]) => {
+({spots}, index) => {
   const [, node, start, end] = spots[index], range = document.createRange();
   range.setStart(node, start);
   range.setEnd(node, end);
   scrollBy({top: range.getBoundingClientRect().y - innerHeight / 2, behavior: 'instant'});
-  return range.getBoundingClientRect().y - block.getBoundingClientRect().y;
 }
 """
 # 찍느라 옮긴 스크롤을 되돌리는 함수
@@ -139,17 +164,28 @@ SCROLLS_JS = """
   });
 }
 """
-# 창이 height 로 바뀌기를 기다려, 페이지를 다 보이려면 창이 얼마나 길어야 하는지 돌려준다. 페이지 안의 상자가
-# 스크롤되는 사이트도 있다.
-NEEDS_JS = """
-async height => {
-  for (let n = 0; n < 20 && innerHeight !== height; n++) await new Promise(done => setTimeout(done, 50));
-  const inner = [...document.querySelectorAll('body *')].filter(el =>
-    el.clientHeight > innerHeight / 2 && el.scrollHeight > el.clientHeight + 1 &&
-    /auto|scroll/.test(getComputedStyle(el).overflowY)).map(el => el.scrollHeight - el.clientHeight);
-  return Math.max(document.scrollingElement.scrollHeight, innerHeight + Math.max(0, ...inner));
+# 창의 위아래에 붙어 있는 머리띠와 막대를 뺀, 글이 지나가는 자리의 위와 아래. 창을 덮은 알림창이 떠 있으면 위가 아래보다
+# 아래에 있다. el 은 그 안에서 스크롤되는 상자이다. 키워 찍을 때 머리띠의 끝줄이 따라오지 않게 1픽셀씩 더 뺀다.
+BAND_JS = """
+([start, end], el) => {
+  const stuck = y => {
+    let at = document.elementFromPoint(innerWidth / 2, y);
+    for (; at && at !== el; at = at.parentElement || at.getRootNode().host)
+      if (/fixed|sticky/.test(getComputedStyle(at).position)) return at.getBoundingClientRect();
+  };
+  let top = start, bottom = end;
+  for (let r; top < end && (r = stuck(top + 1)) && r.bottom > top + 1;) top = Math.ceil(r.bottom) + 1;
+  for (let r; bottom > start && (r = stuck(bottom - 1)) && r.top < bottom - 1;) bottom = Math.floor(r.top) - 1;
+  return [top, bottom];
 }
 """
+# 창 전체의 그 자리. 창을 덮은 것이 있으면 창 전체이다.
+ROOM_JS = """
+() => {
+  const [top, bottom] = (BAND)([0, innerHeight]);
+  return bottom - top < innerHeight / 2 ? [0, innerHeight] : [top, bottom];
+}
+""".replace("BAND", BAND_JS.strip())
 # 화면에 들어온 그림을 다 받을 때까지 잠깐 기다린다.
 DRAWN_JS = """
 async wait => {
@@ -162,26 +198,95 @@ async wait => {
   await Promise.race([sleep(wait), Promise.all(near.map(img => img.decode().catch(() => {})))]);
 }
 """
+# 페이지를 끝까지 보이려면 스크롤할 상자. 페이지가 통째로 스크롤되지 않고 그 안의 상자가 스크롤되는 사이트도 있다.
+SCROLLER_JS = """
+() => {
+  const page = document.scrollingElement || document.documentElement, size = el => el.clientWidth * el.clientHeight;
+  if (page.scrollHeight > innerHeight + 1) return page;
+  return [...document.querySelectorAll('body, body *')].filter(el =>
+    el.clientHeight > innerHeight / 2 && el.scrollHeight > el.clientHeight + 1 &&
+    /auto|scroll/.test(getComputedStyle(el).overflowY)).sort((a, b) => size(b) - size(a))[0] || page;
+}
+"""
+# 상자의 위에서 wanted 만큼 내려온 줄부터 보이게 스크롤하고, 창에서 새로 찍을 자리(from, to)를 돌려준다. 머리띠와 막대는
+# 맨 위와 맨 아래를 찍을 때만 넣는다. 더 내려가지 않거나 창을 덮은 것이 있으면 null 이다.
+STEP_JS = """
+async (el, [wanted, wait]) => {
+  const band = BAND, drawn = DRAWN;
+  const page = el === (document.scrollingElement || document.documentElement);
+  const base = page ? 0 : el.getBoundingClientRect().top + el.clientTop;
+  const start = Math.max(0, Math.ceil(base)), end = Math.min(innerHeight, page ? innerHeight : base + el.clientHeight);
+  let top = start, bottom;
+  for (let n = 0; n < 3; n++) {
+    el.scrollTo({top: wanted + base - top, behavior: 'instant'});
+    await new Promise(done => setTimeout(done, 50));
+    [top] = band([start, Math.floor(end)], el);
+    if (!wanted || wanted + base - el.scrollTop >= top - 1) break;
+  }
+  await drawn(wait);
+  [top, bottom] = band([start, Math.floor(end)], el);
+  const from = wanted + base - el.scrollTop;
+  if (wanted && (from < top - 1 || from >= bottom)) return null;
+  const last = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+  const covered = bottom - top < innerHeight / 2, to = last || covered ? innerHeight : bottom;
+  return {
+    from: wanted ? Math.round(from) : 0, to, last, covered,
+    next: el.scrollTop + to - base, tall: innerHeight + el.scrollHeight - el.clientHeight,
+  };
+}
+""".replace("BAND", BAND_JS.strip()).replace("DRAWN", DRAWN_JS.strip())
 
 # x, y, 너비, 높이
 Box = tuple[float, float, float, float]
+Finder = Callable[[str], list[tuple[int, int]]]
 
 
 @dataclass
 class _Seen:
-    """한 프레임에서 읽은 것. 자리는 맨 위 페이지의 창을 기준으로 한다."""
+    """한 프레임에서 읽은 것. 자리는 그 프레임의 창을 기준으로 한다."""
 
-    frame: Any
     # SEE_JS 의 결과가 페이지에 남아 있는 핸들
     handle: Any
+    # 그 프레임 안에서 본 창의 크기
+    size: tuple[int, int]
     fields: list[dict[str, Any]]
     # (앞 낱말과의 사이, 낱말, 자리들)
     words: list[tuple[str, str, list[Box]]]
+    labels: list[tuple[str, Box]]
 
     def text(self, between: str = "") -> tuple[str, list[int]]:
         """낱말을 이은 글과, 글자마다 몇 번째 낱말인지. between 은 요소는 다르지만 붙어 있는 낱말 사이에 넣는다."""
         parts = [(gap or between) + word for gap, word, _ in self.words]
         return "".join(parts), [n for n, part in enumerate(parts) for _ in part]
+
+    def hidden(self, spans: Finder) -> set[int]:
+        """숨길 글이 든 낱말들."""
+        hidden: set[int] = set()
+        # 이름의 가운데에서 요소가 나뉘기도 하고, 다른 번호가 바로 옆 요소에 붙어 있기도 하다.
+        for between in ("", " "):
+            text, owners = self.text(between)
+            hidden |= {owners[at] for start, end in spans(text) for at in range(start, end)}
+        return hidden
+
+
+@dataclass
+class _View:
+    """맨 위 페이지의 창에서 보이는 프레임."""
+
+    frame: Any
+    # 읽지 못했으면 None
+    seen: _Seen | None
+    # 프레임 안의 (0, 0) 이 있는 자리. 확대하거나 돌린 프레임처럼 정확히 셈할 수 없으면 None
+    at: tuple[float, float] | None
+    # 프레임이 차지한 자리. 맨 위 페이지는 None
+    outer: Box | None
+
+    def place(self, box: Box) -> Box | None:
+        """프레임 안에서 잰 자리를 맨 위 페이지의 자리로. 셈할 수 없으면 프레임 전체이고, 프레임 밖이면 None."""
+        if self.at is None:
+            return self.outer
+        moved = box[0] + self.at[0], box[1] + self.at[1], box[2], box[3]
+        return moved if self.outer is None else _overlap(moved, self.outer)
 
 
 def _pattern(value: str) -> re.Pattern[str]:
@@ -218,22 +323,30 @@ def _overlap(a: Box, b: Box) -> Box | None:
     return (left, top, width, height) if width > 0 and height > 0 else None
 
 
-def _box(found: dict[str, float] | None) -> Box:
-    if found is None:
-        raise ToolError("그사이 화면이 바뀌어 찍지 못했습니다. browser_look 으로 다시 확인하세요")
-    return found["x"], found["y"], found["width"], found["height"]
+def _scale(width: float, height: float) -> float:
+    return max(1, min(MAX_SCALE, (MAX_PIXELS / (width * height)) ** 0.5))
 
 
-def _paint(png: bytes, clip: Box, covers: list[Box]) -> FileRecord:
-    """가릴 자리를 덮은 JPEG. 모델에 보일 그림(images)은 두지 않는다."""
+def _paint(png: bytes, clip: Box, covers: list[Box]) -> Image.Image:
+    """찍은 그림에서 가릴 자리를 덮는다."""
     image = Image.open(io.BytesIO(png)).convert("RGB")
     draw, scale = ImageDraw.Draw(image), image.width / clip[2]
     for x, y, width, height in covers:
         left, top = x - clip[0] - COVER_MARGIN, y - clip[1] - COVER_MARGIN
         right, bottom = left + width + 2 * COVER_MARGIN, top + height + 2 * COVER_MARGIN
         draw.rectangle([at * scale for at in (left, top, right, bottom)], fill=COVER)
+    return image
+
+
+def _join(strips: list[Image.Image]) -> FileRecord:
+    """나눠 찍은 것을 위에서부터 이어 붙인 JPEG. 모델에 보일 그림(images)은 두지 않는다."""
+    image = Image.new("RGB", (strips[0].width, sum(strip.height for strip in strips)))
+    top = 0
+    for strip in strips:
+        image.paste(strip, (0, top))
+        top += strip.height
     out = io.BytesIO()
-    image.save(out, "JPEG", quality=JPEG_QUALITY)
+    image.save(out, "JPEG", quality=JPEG_QUALITY, comment=ONLY_FOR_USER_MARK)
     data = out.getvalue()
     return FileRecord(
         id=new_id("file"),
@@ -267,28 +380,30 @@ class PagePhotos:
         made.append(file.info)
         told = [f"사진을 찍어 이번 답에 붙였습니다: {file.id}: {file.name}."]
         if hidden:
-            told.append(f"비밀번호나 직접 적은 값처럼 숨길 {hidden}곳은 사진에서 가렸습니다.")
+            told.append("비밀번호나 직접 적은 값처럼 숨길 곳은 사진에서 가렸습니다.")
         if cut:
             told.append("길어서 일부만 찍었습니다. 다른 곳이 필요하면 around 에 그곳의 글을 적으세요.")
         told.append("사진은 사용자에게만 보입니다. 화면에 대해서는 browser_look 으로 읽은 것만 말하세요.")
         return " ".join(told)
 
-    async def _photograph(self, session: Session, around: str) -> tuple[FileRecord, int, bool]:
+    async def _photograph(self, session: Session, around: str) -> tuple[FileRecord, bool, bool]:
         from playwright.async_api import Error as PlaywrightError
 
         page = session.page
         try:
             async with asyncio.timeout(PHOTO_SECONDS), self._as_it_was(page):
-                clip, cut = await (self._part(page, around) if around else self._whole(page))
-                file, hidden = await self._shoot(session, page, clip)
+                if around:
+                    strips, hidden, cut = await self._part(session, page, around)
+                else:
+                    strips, hidden, cut = await self._whole(session, page)
         except (PlaywrightError, TimeoutError):
             raise ToolError("사진을 찍지 못했습니다. 잠시 뒤 다시 하거나, 안 되면 사진 없이 답하세요") from None
-        return file, hidden, cut
+        return await asyncio.to_thread(_join, strips), hidden, cut
 
     @asynccontextmanager
     async def _as_it_was(self, page: Any) -> AsyncIterator[None]:
-        """찍느라 바꾼 창의 크기와 스크롤을 되돌린다."""
-        size, restores = page.viewport_size, []
+        """찍느라 옮긴 스크롤을 되돌린다."""
+        restores = []
 
         async def keep(frame: Any) -> None:
             # 읽지 못하는 프레임은 스크롤도 옮기지 않는다.
@@ -301,73 +416,94 @@ class PagePhotos:
             yield
         finally:
             with suppress(Exception):
-                async with asyncio.timeout(FRAME_SECONDS * 2):
-                    await page.set_viewport_size(size)
-                    await page.evaluate(NEEDS_JS, size["height"])
+                async with asyncio.timeout(FRAME_SECONDS):
                     for restore in restores:
                         with suppress(Exception):
                             await restore.evaluate("restore => restore()")
 
-    async def _whole(self, page: Any) -> tuple[Box, bool]:
-        """맨 위부터 한 장에 담을 수 있는 데까지. 창을 늘려 찍어야 고정된 머리띠가 한 번만 나오고 그림이 다 그려진다."""
-        width, screen = page.viewport_size["width"], page.viewport_size["height"]
-        await page.evaluate("scrollTo({top: 0, left: 0, behavior: 'instant'})")
-        needs = await page.evaluate(NEEDS_JS, screen)
-        height = min(max(needs, screen), MAX_HEIGHT)
-        if height > screen:
-            await page.set_viewport_size({"width": width, "height": height})
-            if await page.evaluate(NEEDS_JS, height) > needs + (height - screen) / 2:
-                # 창의 높이에 맞춰 늘어나는 페이지는 늘리면 모양이 틀어진다. 첫 화면만 찍는다.
-                height = screen
-                await page.set_viewport_size({"width": width, "height": height})
-        await page.evaluate(DRAWN_JS, IMAGES_MS)
-        return (0, 0, width, height), await page.evaluate(NEEDS_JS, height) > height + PADDING
+    async def _whole(self, session: Session, page: Any) -> tuple[list[Image.Image], bool, bool]:
+        """맨 위부터 한 장에 담을 수 있는 데까지."""
+        scroller, width = await page.evaluate_handle(SCROLLER_JS), page.viewport_size["width"]
+        strips: list[Image.Image] = []
+        some, wanted, left, scale = False, 0, 0, 0.0
+        while step := await scroller.evaluate(STEP_JS, [wanted, IMAGES_MS]):
+            if not strips:
+                left = step["to"] if step["covered"] else min(step["tall"], MAX_HEIGHT)
+                scale = _scale(width, left)
+            height = min(step["to"] - step["from"], left)
+            strip, hidden = await self._shoot(session, page, (0, step["from"], width, height), scale)
+            strips.append(strip)
+            some, left, wanted = some or hidden, left - height, step["next"]
+            if step["last"] and step["from"] + height == step["to"]:
+                return strips, some, False
+            if step["covered"] or left < 1:
+                break
+        return strips, some, True
 
-    async def _part(self, page: Any, around: str) -> tuple[Box, bool]:
-        """around 가 적힌 곳을 담은 덩어리."""
-        wanted = "".join(around.split()).lower()
-        for seen in await asyncio.gather(*map(self._see, page.frames), return_exceptions=True):
-            if isinstance(seen, _Seen):
-                # 띄어쓰기를 다르게 적어도 찾는다.
-                letters = [(at, owner) for at, owner in zip(*seen.text(), strict=True) if not at.isspace()]
-                start = "".join(at for at, _ in letters).lower().find(wanted)
-                if start >= 0:
-                    word = letters[start][1]
-                    break
-        else:
-            raise ToolError("화면에서 그 글을 찾지 못했습니다. browser_look 에 나온 글의 일부를 그대로 적으세요")
-
-        text = (await seen.handle.evaluate_handle("({spots}, n) => spots[n][0]", word)).as_element()
-        least = [word, PART_WIDTH, PART_HEIGHT, PART_MOST]
-        block = (await seen.handle.evaluate_handle(BLOCK_JS, least)).as_element()
-        tall = _box(await block.bounding_box())[3]
-        cut = tall > PART_MOST
-        width = page.viewport_size["width"]
-        height = max(page.viewport_size["height"], round(min(tall, PART_MOST)) + 2 * ROOM)
-        await page.set_viewport_size({"width": width, "height": height})
-        await page.evaluate(NEEDS_JS, height)
+    async def _part(
+        self, session: Session, page: Any, around: str
+    ) -> tuple[list[Image.Image], bool, bool]:
+        """around 가 적힌 곳을 담은 덩어리. 창에 보이는 만큼만 찍는다."""
+        view, word = await self._find(session, page, around)
+        frame, handle = view.frame, view.seen.handle
+        width, height = page.viewport_size["width"], page.viewport_size["height"]
+        top, bottom = await page.evaluate(ROOM_JS)
+        text = (await handle.evaluate_handle("({spots}, n) => spots[n][0]", word)).as_element()
+        least = [word, PART_WIDTH, PART_HEIGHT, bottom - top]
+        block = (await handle.evaluate_handle(BLOCK_JS, least)).as_element()
         # 덩어리 안에서 스크롤되는 상자가 있으면 글이 있는 데까지 먼저 내린다.
         for target in (text, block):
             await target.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
             # 다른 사이트의 프레임 안에 있으면 바깥 페이지도 옮긴다.
             await target.scroll_into_view_if_needed(timeout=FRAME_SECONDS * 1000)
+        cut = (await block.evaluate(BOX_JS))[3] > bottom - top
         if cut:
-            # 요소 하나가 아주 길면 그 안에서 글이 있는 줄로 옮긴다.
-            down = await seen.handle.evaluate(LINE_JS, [word, block])
+            # 덩어리가 길면 그 안에서 글이 있는 줄로 옮긴다.
+            await handle.evaluate(LINE_JS, word)
+        # 머리띠와 막대 사이의 가운데로
+        await page.evaluate("y => scrollBy({top: y, behavior: 'instant'})", (height - top - bottom) / 2)
         await page.evaluate(DRAWN_JS, IMAGES_MS)
-        left, top, across, tall = _box(await block.bounding_box())
-        if cut:
-            top, tall = top + down - PART_MOST / 2, PART_MOST
-        beside, above = max(PADDING, (PART_WIDTH - across) / 2), max(PADDING, (PART_HEIGHT - tall) / 2)
-        wide = left - beside, top - above, across + 2 * beside, tall + 2 * above
-        clip = _overlap(wide, (0, 0, width, height))
-        if clip is None:
+        top, bottom = await page.evaluate(ROOM_JS)
+        now = next((one for one in await self._look(page) if one.frame is frame), None)
+        found = now and now.place(tuple(await block.evaluate(BOX_JS)))
+        if not found or not _overlap(found, (0, 0, width, height)):
             raise ToolError("그 글이 있는 곳은 지금 화면에 보이지 않아 찍지 못했습니다")
-        return clip, cut
+        if not _overlap(found, (0, top, width, bottom - top)):
+            # 머리띠나 막대에 적힌 글이다.
+            top, bottom = 0, height
+        left, above, across, tall = found
+        beside, over = max(PADDING, (PART_WIDTH - across) / 2), max(PADDING, (PART_HEIGHT - tall) / 2)
+        wide = left - beside, above - over, across + 2 * beside, tall + 2 * over
+        clip = _overlap(wide, (0, top, width, bottom - top))
+        strip, hidden = await self._shoot(session, page, clip, _scale(clip[2], clip[3]))
+        return [strip], hidden, cut
 
-    async def _shoot(self, session: Session, page: Any, clip: Box) -> tuple[FileRecord, int]:
+    async def _find(self, session: Session, page: Any, around: str) -> tuple[_View, int]:
+        """around 가 적힌 프레임과 낱말. 숨길 낱말에 닿는 자리는 없는 글과 똑같이 답해, 숨긴 값을 맞혀 볼 수 없게 한다."""
+        wanted, spans = "".join(around.lower().split()), self._finder(session)
+        for view in await self._look(page):
+            if view.seen is None:
+                continue
+            hidden = view.seen.hidden(spans)
+            # 띄어쓰기를 다르게 적어도 찾는다.
+            letters = [
+                (at, owner)
+                for letter, owner in zip(*view.seen.text(), strict=True)
+                for at in letter.lower()
+                if not at.isspace()
+            ]
+            text = "".join(at for at, _ in letters)
+            for start in (m.start() for m in re.finditer(f"(?={re.escape(wanted)})", text)):
+                owners = [owner for _, owner in letters[start : start + len(wanted)]]
+                if hidden.isdisjoint(owners):
+                    return view, owners[0]
+        raise ToolError("화면에서 그 글을 찾지 못했습니다. browser_look 에 나온 글의 일부를 그대로 적으세요")
+
+    async def _shoot(
+        self, session: Session, page: Any, clip: Box, scale: float
+    ) -> tuple[Image.Image, bool]:
+        """창 안의 clip 을 찍어 가린 그림과, 가린 것이 있는지."""
         left, top, width, height = clip
-        scale = max(1, min(MAX_SCALE, (MAX_PIXELS / (width * height)) ** 0.5))
         cdp = await page.context.new_cdp_session(page)
         try:
             places = await self._places(session, page)
@@ -391,70 +527,80 @@ class PagePhotos:
                 )
         finally:
             await cdp.detach()
-        hidden = [place for place in places if any(_overlap(box, clip) for box in place)]
-        covers = [box for place in hidden for box in place]
+        covers = [box for box in places if _overlap(box, clip)]
         png = base64.b64decode(shot["data"])
-        return await asyncio.to_thread(_paint, png, clip, covers), len(hidden)
+        return await asyncio.to_thread(_paint, png, clip, covers), bool(covers)
 
     async def _see(self, frame: Any) -> _Seen:
         async with asyncio.timeout(FRAME_SECONDS if frame.parent_frame else PAGE_SECONDS):
             handle = await frame.evaluate_handle(SEE_JS)
-            seen = await handle.evaluate("({seen}) => seen")
-            root = _box(await (await frame.query_selector("html")).bounding_box())
-        # 프레임 안에서 잰 자리를 맨 위 페이지의 자리로 옮긴다.
-        inner = seen["root"]
-        across, down = root[2] / inner[2], root[3] / inner[3]
+            return _Seen(handle, **await handle.evaluate("({seen}) => seen"))
 
-        def place(box: list[float]) -> Box:
-            x, y = root[0] + (box[0] - inner[0]) * across, root[1] + (box[1] - inner[1]) * down
-            return round(x, 1), round(y, 1), round(box[2] * across, 1), round(box[3] * down, 1)
+    async def _owner(self, frame: Any) -> dict[str, Any]:
+        async with asyncio.timeout(FRAME_SECONDS):
+            return await (await frame.frame_element()).evaluate(OWNER_JS)
 
-        for info in seen["fields"]:
-            info["box"] = place(info["box"])
-        words = [(gap, word, [*map(place, boxes)]) for gap, word, boxes in seen["words"]]
-        return _Seen(frame, handle, seen["fields"], words)
-
-    async def _places(self, session: Session, page: Any) -> list[list[Box]]:
-        """사진에서 가릴 곳마다 그 자리들. 읽지 못한 프레임은 통째로 가린다."""
-        frames = {page.main_frame: None}
-        for frame in page.frames[1:]:
-            owner = await frame.frame_element()
-            if await owner.is_visible():
-                frames[frame] = _box(await owner.bounding_box())
+    async def _look(self, page: Any) -> list[_View]:
+        """맨 위 페이지와, 보이는 프레임마다 읽은 것과 자리."""
+        frames = [page.main_frame]
+        for frame in frames:
+            frames += frame.child_frames
+        # 첫 프레임은 맨 위 페이지라 담은 요소가 없다.
+        owners = asyncio.gather(*map(self._owner, frames[1:]), return_exceptions=True)
         found = await asyncio.gather(*map(self._see, frames), return_exceptions=True)
         if isinstance(found[0], BaseException):
             raise found[0]
+        views = {page.main_frame: _View(page.main_frame, found[0], (0, 0), None)}
+        for frame, one, owner in zip(frames[1:], found[1:], await owners, strict=True):
+            above = views.get(frame.parent_frame)
+            if above is None:
+                continue
+            seen = one if isinstance(one, _Seen) else None
+            if above.at is None:
+                views[frame] = _View(frame, seen, None, above.outer)
+                continue
+            if isinstance(owner, BaseException):
+                raise owner
+            outer = above.place(owner["outer"])
+            if not owner["shown"] or outer is None:
+                continue
+            x, y, *size = owner["inner"]
+            # 확대하거나 줄인 프레임은 안에서 본 창의 크기가 바깥에서 잰 크기와 다르다.
+            exact = seen and owner["straight"] and all(abs(a - b) <= 1 for a, b in zip(size, seen.size, strict=True))
+            views[frame] = _View(frame, seen, (above.at[0] + x, above.at[1] + y) if exact else None, outer)
+        return list(views.values())
+
+    def _finder(self, session: Session) -> Finder:
+        """글에서 숨길 자리들을 찾는 함수."""
         patterns = _patterns(session)
 
         def spans(text: str) -> list[tuple[int, int]]:
             return [*self._vault.spans(text), *(m.span() for p in patterns for m in p.finditer(text))]
 
-        seen = [one for one in found if isinstance(one, _Seen)]
-        same = Counter(element_key(one.frame, info) for one in seen for info in one.fields)
-        places: list[list[Box]] = []
-        for one, outer in zip(found, frames.values(), strict=True):
-            if not isinstance(one, _Seen):
-                places.append([outer])
+        return spans
+
+    async def _places(self, session: Session, page: Any) -> list[Box]:
+        """사진에서 가릴 자리들. 읽지 못한 프레임은 통째로 가리고, 자리를 셈할 수 없는 프레임은 숨길 것이 있으면 통째로
+        가린다."""
+        views, spans = await self._look(page), self._finder(session)
+        same = Counter(
+            element_key(view.frame, info) for view in views if view.seen for info in view.seen.fields
+        )
+        places: list[Box | None] = []
+        for view in views:
+            if view.seen is None:
+                places.append(view.outer)
                 continue
-            mine: list[list[Box]] = []
-            for info in one.fields:
-                key = element_key(one.frame, info)
+            for info in view.seen.fields:
+                key = element_key(view.frame, info)
                 private = info["filled"] and is_private(session, key, same[key] == 1, info)
                 if private or spans(info["text"] or ""):
-                    mine.append([info["box"]])
-            hidden: set[int] = set()
-            # 이름의 가운데에서 요소가 나뉘기도 하고, 다른 번호가 바로 옆 요소에 붙어 있기도 하다.
-            for between in ("", " "):
-                text, owners = one.text(between)
-                hidden |= {owners[at] for start, end in spans(text) for at in range(start, end)}
-            for n in sorted(hidden):
-                if n - 1 not in hidden:
-                    mine.append([])
-                mine[-1] += one.words[n][2]
-            if outer is not None:
-                mine = [[part for box in place if (part := _overlap(box, outer))] for place in mine]
-            places += filter(None, mine)
-        return places
+                    places.append(view.place(info["box"]))
+            places += [view.place(box) for text, box in view.seen.labels if spans(text)]
+            places += [view.place(box) for n in sorted(view.seen.hidden(spans)) for box in view.seen.words[n][2]]
+        # 잰 것을 페이지에 남겨 두지 않는다.
+        await asyncio.gather(*(view.seen.handle.dispose() for view in views if view.seen), return_exceptions=True)
+        return [tuple(round(at, 1) for at in box) for box in places if box]
 
     def tool(self) -> Tool:
         return Tool(

@@ -22,6 +22,9 @@ UNSEEN = "(열어 보지 못한 주소)"
 NOT_RUN = "(실행 기록 없음)"
 NOTHING_MADE = "⚠️ 이번 답에 붙은 파일은 없습니다."
 NO_FILE = "(붙은 파일 없음)"
+# 화면의 사진이나 내려받은 파일은 붙어 있을 때
+NOTHING_NEW = "⚠️ 이번에 새로 만든 파일은 없습니다."
+NOT_MADE = "(새로 만든 파일 없음)"
 # 바꾸는 툴이 하다가 멈췄을 때. 하지 않았다고 적으면 사용자가 다시 부탁해 두 번 하게 된다.
 MAYBE_DONE = "⚠️ 요청한 일이 됐는지 확인하지 못했습니다."
 UNCONFIRMED = "(됐는지 확인하지 못함)"
@@ -48,6 +51,22 @@ _NOTICE_SENT = re.compile(
     rf"(?:(?:보냈|(?:전송|발송)(?:을|를|이|가)?\s*(?:완료)?(?:했|하였|됐|되었)){_ENDING}"
     rf"|(?:보내|(?:전송|발송)해){_KEPT}{_ENDING}|(?:전송|발송)\s*완료)"
 )
+# 찍은 화면이나 내려받은 파일이 답에 붙어 있으면 그것을 보냈다는 말은 맞는 말이다.
+_SENT = (
+    r"(?:을|를|도|은|는|으로|로)?\s*"
+    r"(?:(?:찍어서?|캡처해서?|(?:내려)?받아서?|다운로드해서?|함께|같이|여기에?|아래에?|(?:이번\s*)?답(?:변)?에)\s*){0,3}"
+    rf"(?:보냈|보내{_KEPT}|(?:전송|저장)(?:을\s*)?(?:완료)?(?:했|해{_KEPT})){_ENDING}"
+)
+_PHOTO_SENT = re.compile(
+    rf"(?:사진|화면|캡처|캡쳐|스크린\s*샷|이미지)(?:\s*(?:사진|파일|이미지|캡처))?{_SENT}"
+)
+_FILE_SENT = re.compile(
+    r"(?:파일|문서|서류|자료|양식|PDF|피디에프|엑셀|한글|워드|영수증|신청서|계약서|명세서|증명서|확인서|고지서|안내문|공고문?|"
+    rf"내역서?)(?:\s*(?:파일|문서|PDF|엑셀))?{_SENT}",
+    re.IGNORECASE,
+)
+# 내려받은 파일로는 할 수 없는, 새로 만들었다는 말
+_MAKES = re.compile(r"만들|담|뽑|바꾸|바꿨|바꿔|작성|제작|완성|변환|정리|생성")
 _FILE_FORMAT = r"(?:PDF|피디에프|엑셀|xlsx?|csv|워드|docx?|pptx?|스프레드시트)"
 _FILE = rf"(?:{_FILE_FORMAT}|문서|(?<!프로)(?<!컴)파일)"
 _COUNT = r"(?:하나|(?:\d+|한|두|세|네|여러)\s*(?:개|장|부|권))"
@@ -170,6 +189,9 @@ class Doubts:
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
     is_notice: bool = False
+    # 열어 둔 화면의 사진이나 웹사이트에서 내려받은 파일이 답에 붙어 있다.
+    pictured: bool = False
+    downloaded: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.claim or self.file_claim or self.links or self.unsearched)
@@ -234,10 +256,14 @@ class Doubts:
             else:
                 mark = NOT_RUN
                 warning = f"{NOTHING_DONE} 아래에 {NOT_RUN} 표시가 붙은 말은 이번에 한 일이 아닙니다."
-            answer = _mark(answer, mark, partial(_claims, is_notice=self.is_notice))
+            holds = {"is_notice": self.is_notice, "pictured": self.pictured, "downloaded": self.downloaded}
+            answer = _mark(answer, mark, partial(_claims, **holds))
         if self.file_claim:
-            answer = _mark(answer, NO_FILE, _claims_file)
-            warning = warning or f"{NOTHING_MADE} 아래에 {NO_FILE} 표시가 붙은 말은 사실이 아닙니다."
+            mark, nothing = NO_FILE, NOTHING_MADE
+            if self.pictured or self.downloaded:
+                mark, nothing = NOT_MADE, NOTHING_NEW
+            answer = _mark(answer, mark, partial(_claims_file, downloaded=self.downloaded))
+            warning = warning or f"{nothing} 아래에 {mark} 표시가 붙은 말은 사실이 아닙니다."
         if warning:
             answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
@@ -298,11 +324,14 @@ def find_doubts(
     *,
     unsure: bool = False,
     is_notice: bool = False,
+    pictured: bool = False,
+    downloaded: bool = False,
     no_file: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
-    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
+    looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다. pictured 는 화면의 사진을,
+    downloaded 는 내려받은 파일을 답에 붙였는지이며, 무언가를 바꾼 것은 아니다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
     """
     links: dict[str, None] = {}
@@ -312,14 +341,17 @@ def find_doubts(
         links.update(
             (url, None) for url in opened_addresses(line) if not known.seen(url, front_page=not cites)
         )
+    claims = partial(_claims, is_notice=is_notice, pictured=pictured, downloaded=downloaded)
     return Doubts(
-        "" if changed else _first(_CODE.sub(" ", answer), partial(_claims, is_notice=is_notice)),
-        _first(answer, _claims_file) if no_file else "",
+        "" if changed else _first(_CODE.sub(" ", answer), claims),
+        _first(answer, partial(_claims_file, downloaded=downloaded)) if no_file else "",
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
         unsure,
         is_notice,
+        pictured,
+        downloaded,
     )
 
 
@@ -386,10 +418,15 @@ def _to_someone_else(before: str) -> bool:
     return any(not _NOT_A_PLACE.search(place) for place in _TO_PLACE.findall(last_clause))
 
 
-def _claims_file(sentence: str) -> bool:
-    """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다."""
+def _claims_file(sentence: str, downloaded: bool = False) -> bool:
+    """파일로 달라고 했을 때, 만들거나 붙였다고 한 문장인지. "네, 만들었어요" 도 그 파일 이야기이다.
+
+    downloaded 면 붙였다는 말은 맞는 말이므로 만들었다는 말만 본다.
+    """
     sentence = re.sub(r"[`\"'“”‘’]", "", without_emphasis(sentence))
     for found in _MADE.finditer(sentence):
+        if downloaded and not _MAKES.search(found[0]):
+            continue
         before = sentence[max(0, found.start() - _BEFORE_NOTICE_CHARS) : found.start()]
         named = next(reversed(list(_FILE_NAMED.finditer(before))), None)
         rest = before[named.end() :] if named else before
@@ -404,11 +441,15 @@ def _claims_file(sentence: str) -> bool:
     return False
 
 
-def _claims(sentence: str, is_notice: bool = False) -> bool:
+def _claims(
+    sentence: str, is_notice: bool = False, pictured: bool = False, downloaded: bool = False
+) -> bool:
     sentence = _words(sentence)
-    sent = _NOTICE_SENT.search(sentence) if is_notice else None
-    if sent is not None and not _to_someone_else(sentence[: sent.start()]):
-        sentence = sentence[: sent.start()] + sentence[sent.end() :]
+    known = (_NOTICE_SENT, is_notice), (_PHOTO_SENT, pictured), (_FILE_SENT, downloaded)
+    for sends, holds in known:
+        sent = sends.search(sentence) if holds else None
+        if sent is not None and not _to_someone_else(sentence[: sent.start()]):
+            sentence = sentence[: sent.start()] + sentence[sent.end() :]
     if _DONE.search(sentence):
         return True
     return bool(_PROMISE.search(sentence)) and not _OFFER.search(sentence)
