@@ -195,6 +195,17 @@ STORE = f"""
 <button id="buy" aria-disabled="true">구매하기</button>
 {"".join(f'<a href="/goods/{n}">상품 {n}</a> ' for n in range(100))}"""
 
+# 다 적어야 켜지는 버튼 뒤에 숨겨 둔 달력과 링크가 많은 화면
+JOIN = f"""
+{"".join(f'<input aria-label="칸 {n}"> ' for n in range(25))}<button aria-disabled="true">가입하기</button>
+{month("1월", 31, hidden=True)}{month("2월", 28, hidden=True)}
+{"".join(f'<a href="/terms/{n}">약관 {n}</a> ' for n in range(100))}"""
+
+# 상품마다 링크와 버튼이 있고, 담아야 켜지는 버튼이 맨 끝에 있는 화면
+GOODS = f"""
+{"".join(f'<p><a href="/goods/{n}">상품 {n}</a> <button>담기 {n}</button></p>' for n in range(50))}
+<button aria-disabled="true">주문하기</button>"""
+
 # 창을 띄우며 뒤의 본문에 aria-hidden 을 붙인 화면
 DIALOG = """
 <main aria-hidden="true"><a href="/notice">공지 하나</a></main>
@@ -229,6 +240,8 @@ def page_for(method, path, form):
         "/calendar": CALENDAR,
         "/picker": PICKER,
         "/store": STORE,
+        "/join": JOIN,
+        "/goods": GOODS,
         "/dialog": DIALOG,
         "/form": FORM,
         "/address": ADDRESS,
@@ -675,6 +688,15 @@ async def test_what_cannot_be_pressed_yet_is_listed_last_not_left_out(browser, s
     assert await browser.risk(fill, ("click", "구매하기", {})) is RiskLevel.HIGH
     assert "[2] button '구매하기'" in (await browser.act(fill))["elements"]
     assert await browser.risk(("click", "구매하기", {})) is RiskLevel.HIGH
+
+
+@pytest.mark.parametrize(("path", "name", "links"), [("join", "가입하기", 54), ("goods", "주문하기", 39)])
+async def test_a_button_not_on_yet_takes_the_place_of_a_link(browser, shop, path, name, links):
+    """칸과 버튼이 많아도 켜지지 않은 버튼이 링크에 밀려 빠지지 않고, 링크는 그 자리만큼만 빠진다."""
+    listed = (await browser.call("browser_visit", url=f"{shop[0]}/{path}"))["elements"]
+    assert listed[-1] == f"[80] button '{name}' (지금은 눌리지 않음)"
+    assert sum("] link " in line for line in listed) == links
+    assert not any("숨겨져" in line for line in listed)
 
 
 async def test_a_link_kept_aside_is_still_an_address_that_was_read(browser, shop):
