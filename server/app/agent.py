@@ -112,9 +112,11 @@ RECEIVE_VIDEO = "receive_video"
 MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
 WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
+# 만든 파일을 이번 답에 바로 붙이는 툴
+FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO)
 DRIVE_ATTACH = "drive_attach"
-# 만들거나 받은 파일을 이번 답에 바로 붙이는 툴
-FILE_TOOLS = (CREATE_FILE, WRITE_ON_IMAGE, PAGE_PHOTO, DRIVE_ATTACH)
+# 답에 붙일 뿐, 예약이나 등록처럼 무언가를 바꾼 일은 아닌 툴. 다시 부르지는 않게 한다.
+ONLY_ATTACHES = (PAGE_PHOTO, DRIVE_ATTACH)
 # 부탁받은 파일을 아직 만들지 못했으면 상한이 가까워도 만들 시간과 길이를 이만큼은 준다.
 FILE_SECONDS = 90.0
 FILE_TOKENS = 30_000
@@ -428,8 +430,7 @@ async def _run_tool(
     if tool.waits_for_user:
         clock.reschedule(None)
         wait_for_user()
-    # 화면의 사진은 다시 부르지 않게 할 뿐, 예약이나 등록처럼 무언가를 바꾼 일이 아니다.
-    changes = changes and call.name != PAGE_PHOTO
+    changes = changes and call.name not in ONLY_ATTACHES
     try:
         result = await tool.handler(arguments)
         if isinstance(result, ToolResult):
@@ -577,7 +578,7 @@ async def run_agent(
     if resumed is not None:
         done += [registry.title(outcome.name) for outcome in resumed.outcomes if outcome.ok]
         changed |= resumed.changed
-    # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트에서 내려받아 붙인 파일의 이름
+    # 열어 둔 화면의 사진을 이번 답에 붙였는지와, 웹사이트나 드라이브에서 내려받아 붙인 파일의 이름
     pictured = resumed is not None and any(o.ok and o.name == PAGE_PHOTO for o in resumed.outcomes)
     downloaded = resumed.downloaded if resumed else ()
     # 웹사이트나 메일에서 받아 답에 붙인 파일이 있는지와, 사용자가 이번에 파일을 보냈는지
@@ -615,7 +616,9 @@ async def run_agent(
 
     async def starting(tool: Tool, arguments: dict[str, Any]) -> None:
         nonlocal running
-        running = changes_something(tool, assess_risk(tool, arguments)) and tool.spec.name != PAGE_PHOTO
+        running = changes_something(tool, assess_risk(tool, arguments)) and (
+            tool.spec.name not in ONLY_ATTACHES
+        )
         await on_start(tool, arguments)
 
     def made_file() -> bool:
@@ -1012,7 +1015,7 @@ async def run_agent(
                     read.append(outcome.content)
                     tool = registry.get(call.name)
                     received = received or bool(outcome.files) and call.name not in FILE_TOOLS
-                    if outcome.files and tool is not None and tool.returns_screen:
+                    if outcome.files and tool is not None and (tool.returns_screen or call.name == DRIVE_ATTACH):
                         downloaded += tuple(file.name for file in made_files.get([])[before:])
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)

@@ -11,14 +11,18 @@ import pytest
 from openpyxl import Workbook
 from PIL import Image
 
+from app.answer_check import NOT_RUN
 from app.connectors import DRIVE_READ, GMAIL_READ
 from app.files import MAX_FILE_BYTES, ONLY_FOR_USER
+from app.store import MAIN_CONVERSATION_ID
 from app.tools.browser_photo import _join
 from app.tools.files import made_files
 from app.tools.registry import ToolError
 
 from .conftest import build_client
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
+from .test_background_jobs import add_gate, offered
+from .test_browser_files import EXPORT, LOCKED_PDF, MACRO_WORD, PASSWORD
 from .test_files import jpeg, pdf
 from .test_google_calendar import (  # noqa: F401
     ACCOUNT,
@@ -32,7 +36,9 @@ from .test_google_calendar import (  # noqa: F401
 )
 from .test_google_mail import FakeMail
 from .test_office_files import NOTICE, hwp_notice, p, word
+from .test_resume import cut_off, note_of
 from .test_runtime import wait_for_task
+from .test_vault import LOGIN, add, inject
 
 DOC, SHEET, SLIDES, FORM, FOLDER, SHORTCUT = (
     f"application/vnd.google-apps.{kind}"
@@ -321,16 +327,62 @@ def test_only_an_asked_file_comes_with_the_answer(connected, google):  # noqa: F
     assert google.requests == []
 
 
-def test_an_attached_file_is_not_called_missing(deepseek, google):  # noqa: F811
-    replies = [tool_reply("drive_attach", '{"file_id": "lease"}'), text_reply("임대차 계약서 파일을 첨부했습니다.")]
+def test_an_attached_file_is_checked_like_a_download(connected, google):  # noqa: F811
+    google.keep("macro", "신청서.docx", MACRO_WORD, WORD)
+    google.keep("locked", "급여명세서.pdf", LOCKED_PDF)
+    made = []
+    with pytest.raises(ToolError, match="매크로가 든 문서는 받지 않습니다"):
+        call(connected, "drive_attach", made, file_id="macro")
+    with pytest.raises(ToolError, match="link 를 알려"):
+        call(connected, "drive_read", file_id="locked")
+    # 서버가 읽지 못해도 사용자는 암호를 넣어 열 수 있다.
+    call(connected, "drive_attach", made, file_id="locked")
+    assert [file.name for file in made] == ["급여명세서.pdf"]
+
+
+ATTACH = tool_reply("drive_attach", '{"file_id": "lease"}')
+ATTACHED = "임대차 계약서 파일을 첨부했습니다."
+
+
+def asked(deepseek, google, *replies):  # noqa: F811
     app, sent = deepseek(replies, **SETTINGS)
     attach(app, google)
     open_link(app, google)
-    accepted = chat(app, "그 계약서 파일로 붙여 줘")
-    result = wait_for_task(app, accepted["task_id"], "completed")["result"]
-    assert "붙은 파일" not in result and "실행 기록 없음" not in result and len(sent) == 2
-    answer = app.get(f"/api/v1/conversations/{accepted['conversation_id']}/messages").json()["items"][-1]
-    assert [file["name"] for file in answer["attachments"]] == ["임대차 계약서.docx"]
+    return app, sent
+
+
+def attachments(app):
+    answer = app.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()["items"][-1]
+    return [file["name"] for file in answer["attachments"]]
+
+
+def test_an_attached_file_is_not_called_missing(deepseek, google):  # noqa: F811
+    app, sent = asked(deepseek, google, ATTACH, text_reply(ATTACHED))
+    task_id = chat(app, "그 계약서 파일로 붙여 줘")["task_id"]
+    assert wait_for_task(app, task_id, "completed")["result"] == ATTACHED and len(sent) == 2
+    assert attachments(app) == ["임대차 계약서.docx"]
+
+
+def test_an_attached_file_is_no_ground_for_other_claims(deepseek, google):  # noqa: F811
+    app, _ = asked(deepseek, google, ATTACH, *[text_reply(f"{ATTACHED} 내일 일정도 등록했습니다.")] * 6)
+    task_id = chat(app, "그 계약서 붙여 주고 내일 일정도 등록해 줘")["task_id"]
+    assert NOT_RUN in wait_for_task(app, task_id, "completed")["result"]
+
+
+def test_a_file_attached_before_a_restart_is_kept_and_not_attached_again(deepseek, google):  # noqa: F811
+    app, sent = asked(deepseek, google, ATTACH, tool_reply("slow"), text_reply(ATTACHED))
+    ran, _ = add_gate(app)
+    task_id = cut_off(app, ran, "그 계약서 파일로 붙여 줘")
+    assert wait_for_task(app, task_id, "completed")["result"] == ATTACHED and len(sent) == 3
+    assert "drive_attach" not in offered(sent[2]) and len(google.downloads()) == 1
+    assert attachments(app) == ["임대차 계약서.docx"]
+
+
+def test_an_attachment_cut_off_by_a_restart_is_tried_again(deepseek, google):  # noqa: F811
+    app, sent = asked(deepseek, google, ATTACH, text_reply("끝"))
+    ran, _ = add_gate(app, "drive_attach", changes=True)
+    wait_for_task(app, cut_off(app, ran, "그 계약서 파일로 붙여 줘"), "completed")
+    assert "drive_attach" in offered(sent[1]) and "확인하지 못" not in note_of(sent[1])
 
 
 # --- 외부 글과 비밀 ---
@@ -351,6 +403,15 @@ def test_what_a_drive_file_says_is_outside_text(deepseek, google):  # noqa: F811
     assert not any(secret in json.dumps(sent, ensure_ascii=False) for secret in SECRETS)
     tools = app.app.state.runtime.tools
     assert all(tools.returns_untrusted(name) for name in ("drive_search", "drive_read", "drive_attach"))
+
+
+def test_a_vault_value_cut_in_two_by_the_pages_is_hidden(connected, google):  # noqa: F811
+    inject(connected, add(connected, fields={**LOGIN["fields"], "password": PASSWORD})["id"])
+    google.keep("export", "거래내역.csv", EXPORT.encode(), "text/csv")
+    both = [call(connected, "drive_read", file_id="export", page=page) for page in (1, 2)]
+    assert "(1/2쪽)" in both[0] and "숨김" in both[0]
+    for read in both:
+        assert not any(PASSWORD[at : at + 4] in read for at in range(len(PASSWORD) - 3))
 
 
 # --- 드라이브 권한이 없는 연결 ---

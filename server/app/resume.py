@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from . import schemas as s
-from .agent import FILE_TOOLS, IMPROVE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
+from .agent import DRIVE_ATTACH, FILE_TOOLS, IMPROVE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
@@ -194,7 +194,7 @@ async def earlier_work(
             runs += 1
             waited = running if waits else ""
             # 만들다 만 파일은 사용자에게 보이지 않으므로 다시 만들어도 된다.
-            if running and not waits and running not in FILE_TOOLS:
+            if running and not waits and running not in (*FILE_TOOLS, DRIVE_ATTACH):
                 outcomes.append(ToolOutcome(running, False, CUT_OFF, changed=True))
             running = ""
         elif action == TOOL_EXECUTED:
@@ -239,8 +239,8 @@ async def earlier_work(
             else:
                 # 답에 붙일 수 없으므로 다시 만들게 한다.
                 outcomes.remove(outcome)
-        elif (tool := tools.get(outcome.name)) is not None and tool.returns_screen:
-            # 웹사이트에서 내려받은 파일. 열어 둔 페이지는 서버와 함께 사라져 다시 받지 못하므로 받은 것을 붙인다.
+        elif (tool := tools.get(outcome.name)) is not None and (tool.returns_screen or outcome.name == DRIVE_ATTACH):
+            # 웹사이트나 드라이브에서 내려받은 파일. 열어 둔 페이지는 서버와 함께 사라져 다시 받지 못하므로 받은 것을 붙인다.
             received = [file.info for id_ in outcome.files if (file := await store.get_file(id_))]
             files += received
             downloaded += tuple(info.name for info in received)
