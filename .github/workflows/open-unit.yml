@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: {code: [before, after]}
+      matrix: {code: [before, nofilter, nohold, after]}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: {persist-credentials: false}
@@ -18,7 +18,14 @@ jobs:
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests
         run: |
-          if [ ${{ matrix.code }} = before ]; then cp scratch/ChatScreen.before android/app/src/main/java/com/openpickle/app/ui/ChatScreen.kt; fi
-          (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest' --tests '*OpenTaskTest' --tests '*PhoneNotificationsTest' --tests '*ApprovalScrollTest') > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} exit $?"
-          grep -E "^e:|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-700
+          M=android/app/src/main/java/com/openpickle/app; S=scratch/${{ matrix.code }}; ONLY="--tests *ChatScreenTest --tests *NoticeOverSheetTest"
+          [ -f $S/ChatScreen.kt ] && cp $S/ChatScreen.kt $M/ui/; [ -f $S/MainActivity.kt ] && cp $S/MainActivity.kt $M/
+          [ ${{ matrix.code }} = after ] && ONLY=":app:assembleDebug"
+          set -f; (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest $ONLY) > /tmp/out.log 2>&1; echo "RESULT ${{ matrix.code }} exit $?"
+          grep -E "^e:|^w:.*(NoticeOver|MainActivity|ChatScreen|Sheet)|FAILED|BUILD|went wrong|tests completed" -A3 /tmp/out.log | cut -c1-900
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as E
+          s = [E.parse(f).getroot() for f in glob.glob("android/app/build/test-results/testDebugUnitTest/*.xml")]
+          print("RESULT total", sum(int(x.get("tests")) for x in s), "failed", sum(int(x.get("failures")) + int(x.get("errors")) for x in s), "skipped", sum(int(x.get("skipped")) for x in s))
+          PY
         shell: bash {0}

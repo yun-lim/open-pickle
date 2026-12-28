@@ -16,8 +16,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +39,7 @@ import com.openpickle.app.service.PhoneNotifications
 import com.openpickle.app.ui.ChatScreen
 import com.openpickle.app.ui.ConnectionSettingsDialog
 import com.openpickle.app.ui.GoogleSheet
+import com.openpickle.app.ui.LocalOpenSheet
 import com.openpickle.app.ui.NotificationRow
 import com.openpickle.app.ui.VaultSheet
 import com.openpickle.app.ui.MemorySheet
@@ -62,6 +65,9 @@ class MainActivity : ComponentActivity() {
 
     /** 알림을 눌러 보려는 승인. 채팅 화면이 카드를 보여 주면 비운다. */
     private var openedApproval by mutableStateOf<String?>(null)
+
+    /** 볼 것이 있는 알림을 누른 횟수. 바뀌면 열린 설정·목록 창을 닫는다. */
+    private var noticesOpened by mutableIntStateOf(0)
 
     /** 앱을 연 알림. 묶음을 고치면 비운다. */
     private var openedNotice: String? = null
@@ -89,6 +95,7 @@ class MainActivity : ComponentActivity() {
         openedHandover = intent.getStringExtra(PhoneNotifications.EXTRA_HANDOVER_ID)
         openedApproval = intent.getStringExtra(PhoneNotifications.EXTRA_APPROVAL_ID)
         openedNotice = intent.getStringExtra(PhoneNotifications.EXTRA_NOTICE_ID)
+        if (openedTask != null || openedHandover != null || openedApproval != null) noticesOpened++
     }
 
     override fun onStart() {
@@ -179,6 +186,15 @@ class MainActivity : ComponentActivity() {
                     var viewingGoogle by remember { mutableStateOf(false) }
                     val active = saved
                         ?: ConnectionSettings(BuildConfig.RUNTIME_URL, BuildConfig.API_TOKEN)
+                    val openSheet = LocalOpenSheet.current
+                    LaunchedEffect(noticesOpened) {
+                        if (noticesOpened == 0 || openSheet.busy) return@LaunchedEffect
+                        editing = saved == null
+                        viewingVault = false
+                        viewingSchedules = false
+                        viewingMemories = false
+                        viewingGoogle = false
+                    }
 
                     // 서버가 바뀌면 이전 서버의 대화와 승인 카드를 남기지 않는다.
                     key(active) {

@@ -935,9 +935,9 @@ internal fun ChatScreen(
     LaunchedEffect(handovers.opened != null, voiceInput.listening) {
         if (handovers.opened != null) voiceInput.leave()
     }
-    // 알림을 눌러 답을 보러 왔으면 채팅을 가리지 않는다. 카드는 남는다.
-    LaunchedEffect(openTask) {
-        if (openTask == null) return@LaunchedEffect
+    // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
+    LaunchedEffect(openTask, openApproval) {
+        if (openTask == null && openApproval == null) return@LaunchedEffect
         handovers.close()
         viewing = null
     }

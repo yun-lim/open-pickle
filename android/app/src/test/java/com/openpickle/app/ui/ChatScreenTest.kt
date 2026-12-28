@@ -68,6 +68,7 @@ class ChatScreenTest {
     private val server = ChatServer()
     private lateinit var activity: ActivityController<ComponentActivity>
     private var tapped by mutableStateOf<String?>(null)
+    private var openTask by mutableStateOf<String?>(null)
 
     @Before
     fun start() {
@@ -120,7 +121,13 @@ class ChatScreenTest {
         val api = RuntimeApiClient(server.url, "fixture-token")
         val handovers = HandoverClient(ConnectionSettings(server.url, "fixture-token"))
         activity.get().setContent {
-            OpenPickleTheme { ChatScreen(api, handovers, {}, openApproval = tapped, onApprovalOpened = { tapped = null }) }
+            OpenPickleTheme {
+                ChatScreen(
+                    api, handovers, {},
+                    openTask = openTask, onTaskOpened = { openTask = null },
+                    openApproval = tapped, onApprovalOpened = { tapped = null },
+                )
+            }
         }
         waitFor("연결") { "실시간 연결됨" in shown() }
     }
@@ -337,6 +344,19 @@ class ChatScreenTest {
         assertCard("삭제")
         assertEquals("보여 준 뒤에는 비운다", null, tapped)
     }
+
+    @Test
+    fun `넘겨받은 화면에서 쓰던 중에 답 알림을 눌러도 그 화면을 닫지 않는다`() {
+        server.handOver()
+        open()
+        waitFor("직접 확인 카드") { "직접 하기" in shown() }
+        press("직접 하기")
+        waitFor("넘겨받은 화면") { "대화로 돌아가기" in shown() }
+        openTask = "t1"
+        waitFor("알림 처리") { openTask == null }
+        frames(20)
+        assertTrue(shown().toString(), "대화로 돌아가기" in shown())
+    }
 }
 
 /** 채팅 화면이 쓰는 만큼만 답하는 서버. 태스크 id 는 보낸 순서대로 t1, t2 다. 지난 글은 [PAGE] 개씩 준다. */
@@ -349,6 +369,7 @@ private class ChatServer {
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
     private val approvals = CopyOnWriteArrayList<String>()
+    @Volatile private var handovers = ""
     private val status = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
@@ -412,6 +433,10 @@ private class ChatServer {
         emit("approval.requested", """{"approval":${approvalJson(name, "pending")}}""")
     }
 
+    fun handOver() {
+        handovers = """{"id":"h1","site":"example.com","reason":"로그인","status":"waiting","width":400,"height":800,"expires_at":"2099-01-01T00:00:00Z"}"""
+    }
+
     /** 다른 기기에서 오간 글 [count] 개. */
     fun say(count: Int) = repeat(count) {
         saved += Saved("s$it", "assistant", "다른 기기의 글 $it", "s$it")
@@ -469,6 +494,7 @@ private class ChatServer {
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
+            path == "/browser/handovers" -> """{"items":[$handovers]}"""
             path == "/approvals" -> """{"items":[${approvals.joinToString(",") { approvalJson(it, "pending") }}]}"""
             path.startsWith("/tasks/") -> taskJson(path.removePrefix("/tasks/"))
             else -> """{"items":[]}"""
