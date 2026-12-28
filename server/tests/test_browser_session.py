@@ -104,7 +104,7 @@ NEW_ADS = """
 <nav>{menu}<a href="/basket">장바구니</a></nav>
 <input aria-label="수량" value="1"><button onclick="show()">옵션</button>
 <div id="late"></div><div id="ads"></div><script>
-const again = () => {{ document.getElementById('ads').innerHTML = '<iframe src="/links?{links}"></iframe>'; }};
+let again = () => {{ document.getElementById('ads').innerHTML = '<iframe src="/links?{links}"></iframe>'; }};
 const show = () => {{
   document.getElementById('late').innerHTML = '<input aria-label="문구" oninput="again()"><button>결제하기</button>';
   again();
