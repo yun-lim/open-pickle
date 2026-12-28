@@ -1,0 +1,72 @@
+package com.openpickle.app.service
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.service.notification.StatusBarNotification
+import com.openpickle.app.data.Notice
+import com.openpickle.app.data.NoticeKind
+import java.time.Instant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
+
+/** 알림이나 묶음을 눌렀을 때 어느 답이 열리는지. */
+@RunWith(RobolectricTestRunner::class)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@Config(sdk = [34])
+class PhoneNotificationsTest {
+    private val app = RuntimeEnvironment.getApplication()
+    private val manager = app.getSystemService(NotificationManager::class.java)
+    private val phone = PhoneNotifications(app)
+
+    private fun reminder(n: Int) = Notice("r$n", NoticeKind.Reminder, "약 먹기 $n", "약 먹을 시간", taskId = "task-r$n")
+    private fun answer(n: Int) = Notice("a$n", NoticeKind.Answer, "답변이 왔어요", "다 했습니다", taskId = "task-a$n")
+
+    private fun posted(channel: String) = manager.activeNotifications.filter { it.notification.channelId == channel }
+    private val StatusBarNotification.isBundle get() = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+    private val StatusBarNotification.opens
+        get() = shadowOf(notification.contentIntent).savedIntent.getStringExtra(PhoneNotifications.EXTRA_TASK_ID)
+
+    @Test
+    fun `묶음을 누르면 가장 최근 답이 열린다`() {
+        (1..3).forEach { phone.show(reminder(it)) }
+        val (bundles, notices) = posted("reminder").partition { it.isBundle }
+        assertEquals("task-r3", bundles.single().opens)
+        assertEquals(setOf("task-r1", "task-r2", "task-r3"), notices.map { it.opens }.toSet())
+        assertEquals(1, posted("reminder").map { it.notification.group }.toSet().size)
+    }
+
+    @Test
+    fun `묶음은 소리나 배너를 따로 내지 않는다`() {
+        phone.show(reminder(1))
+        val (bundles, notices) = posted("reminder").partition { it.isBundle }
+        assertEquals(Notification.GROUP_ALERT_CHILDREN, bundles.single().notification.groupAlertBehavior)
+        assertEquals(Notification.GROUP_ALERT_ALL, notices.single().notification.groupAlertBehavior)
+    }
+
+    @Test
+    fun `앱을 열면 답변은 묶음까지 치우고 예약 알림은 남긴다`() {
+        (1..2).forEach { phone.show(answer(it)) }
+        (1..2).forEach { phone.show(reminder(it)) }
+        phone.cancelSeen()
+        assertTrue(posted("answer").isEmpty())
+        assertEquals("task-r2", posted("reminder").single { it.isBundle }.opens)
+        assertEquals(2, posted("reminder").count { !it.isBundle })
+    }
+
+    @Test
+    fun `승인과 직접 확인은 묶지 않는다`() {
+        val soon = Instant.now().plusSeconds(600)
+        phone.show(Notice("n1", NoticeKind.Approval, "승인이 필요해요", "메일", approvalId = "ap1", expiresAt = soon))
+        phone.show(Notice("n2", NoticeKind.Handover, "직접 확인해 주세요", "로그인", handoverId = "h1", expiresAt = soon))
+        assertEquals(2, manager.activeNotifications.size)
+        manager.activeNotifications.forEach { assertNull(it.notification.group) }
+    }
+}
