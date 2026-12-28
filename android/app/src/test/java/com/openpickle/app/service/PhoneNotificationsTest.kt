@@ -3,6 +3,7 @@ package com.openpickle.app.service
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
+import android.os.Looper
 import android.service.notification.StatusBarNotification
 import com.openpickle.app.MainActivity
 import com.openpickle.app.data.Notice
@@ -79,9 +80,12 @@ class PhoneNotificationsTest {
         manager.cancelAll()
         (2..3).forEach { phone.show(reminder(it)); ShadowSystemClock.advanceBy(Duration.ofSeconds(1)) }
         val again = Intent(tapped).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
-        Robolectric.buildActivity(MainActivity::class.java, again).create().start().resume()
+        val reopened = Robolectric.buildActivity(MainActivity::class.java, again).create().start().resume()
         assertEquals("task-r3", posted("reminder").single { it.isBundle }.opens)
         assertEquals(2, posted("reminder").count { !it.isBundle })
+        // 화면을 치우지 않고 끝내면 같은 프로세스에서 이어 도는 화면 시험이 멈출 수 있다.
+        reopened.close()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test
