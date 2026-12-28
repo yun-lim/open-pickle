@@ -103,7 +103,7 @@ ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 �
 TYPED = "[사용자가 입력한 값 숨김]"
 
 NOT_RELOADED = (
-    "창의 크기가 바뀌자 이 화면이 스스로 새로 고치려 했습니다. 그러면 앞에서 보낸 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
+    "누르지 않았는데 이 화면이 앞에서 보낸 것을 스스로 다시 보내려 했습니다. 그러면 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
     "이 화면은 새로 고쳐지지 않은 옛것이라 '처리 중' 이라고 적혀 있어도 이미 끝났을 수 있습니다. 결과는 이 화면으로 말하지 말고 "
     "그 사이트의 주문 내역 같은 곳에서 확인하세요. 같은 것을 다시 보내지 마세요"
 )
@@ -1027,9 +1027,11 @@ class BrowserSessions:
         """주소를 연다. 승인 없이 연 주소가 로그인한 사이트 밖으로 보내면 로그인하지 않은 창에서 이어 간다."""
         from playwright.async_api import Error as PlaywrightError
 
-        _, target = await session.window.watch(session.page)
-        session.window.strangers.pop(target["targetId"], None)
-        session.window.open(url, session.page, **how)
+        window = session.window
+        _, target = await window.watch(session.page)
+        window.strangers.pop(target["targetId"], None)
+        window.open(url, session.page, **how)
+        window.opening = session.page
         session.files.open(url)
         self._expect_answers(session)
         try:
@@ -1037,10 +1039,13 @@ class BrowserSessions:
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
             )
         except PlaywrightError as exc:
-            if session.window.left is not None:
+            if window.left is not None:
                 await self._leave(session)
             elif self._store is None or not (FILE_STARTED in str(exc) or session.files.cut_short):
                 raise
+        finally:
+            # 파일이거나 같은 페이지의 다른 자리(#)면 새 화면이 뜨지 않는다.
+            window.opening = None
         self._expect_nothing(session)
 
     async def _leave(self, session: Session) -> None:
