@@ -520,8 +520,12 @@ async def run_agent(
     """
     known = known or KnownAddresses()
     known.add_text(context)
+    # 단정의 근거가 될 수 있는, 이번 답을 쓰며 본 글
+    read = [context]
     for message in history:
-        known.add_text(without_unseen(_text_of(message["content"])))
+        said = without_unseen(_text_of(message["content"]))
+        known.add_text(said)
+        read.append(said)
     system = f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}, *history]
     text: list[str] = []
@@ -599,6 +603,7 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             no_file=asks_file and not made_file(),
+            read=read,
         )
 
     async def emit(part: str) -> None:
@@ -624,6 +629,7 @@ async def run_agent(
                 pictures = None if more.pictures is None else (*pictures, *more.pictures)
             for message in more.messages:
                 known.add_text(_text_of(message["content"]))
+                read.append(_text_of(message["content"]))
             if asks_for_file(more.text, [{"role": "assistant", "content": "".join(text)}]):
                 file.due = registry.get(CREATE_FILE) is not None and CREATE_FILE not in used_before
             elif FILE_REFUSED.search(more.text):
@@ -760,9 +766,11 @@ async def run_agent(
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
-                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
-                        if review.links:
-                            await replace_answer(Doubts(links=review.links).settle("".join(text)))
+                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로, 어느 값이 앞서는지는
+                        # 세어서 알 수 있다.
+                        if review.links or review.ranks:
+                            sure = Doubts(links=review.links, ranks=review.ranks)
+                            await replace_answer(sure.settle("".join(text)))
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)
@@ -901,6 +909,7 @@ async def run_agent(
                     if registry.returns_untrusted(call.name):
                         known.add_result(outcome.content)
                     known.add_text(outcome.content)
+                    read.append(outcome.content)
                     tool = registry.get(call.name)
                     if _runs_a_look(tool) and (outcome.ok or call.name not in RECORD_SEARCHES):
                         looked.add(call.name)
