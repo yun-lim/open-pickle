@@ -162,6 +162,28 @@ FORM = f"""
 """
 
 
+def month(name, days, off=(), hidden=False):
+    cells = "".join(
+        f"""<button role="gridcell"{' aria-disabled="true"' if day in off else ""} onclick="took.textContent = '{name} {day}일'">{day}</button>"""
+        for day in range(1, days + 1)
+    )
+    return f'<section style="flex:0 0 300px" aria-hidden="{str(hidden).lower()}"><h2>{name}</h2>{cells}</section>'
+
+
+# 다음 달을 옆에 숨겨 두고 버튼으로 넘기는 달력. 지난 날짜는 눌리지 않는다.
+CALENDAR = f"""
+<div style="width:300px;overflow:clip"><div id="months" style="display:flex">
+{month("12월", 31, off=range(1, 28))}{month("1월", 31, hidden=True)}</div></div>
+<button onclick="turn()">다음 달</button><p id="took"></p>
+<div style="position:relative"><button>확인</button><div style="position:absolute;inset:0">안내</div></div>
+<script>
+const turn = () => {{
+  months.style.transform = 'translateX(-300px)';
+  [...months.children].forEach((month, n) => month.setAttribute('aria-hidden', String(n === 0)));
+}};
+</script>"""
+
+
 def page_for(method, path, form):
     if method == "POST" and path == "/login":
         return f"<h1>환영합니다 {form['id'][0]}</h1><p>입력한 비밀번호: {form['pw'][0]}</p>"
@@ -187,6 +209,7 @@ def page_for(method, path, form):
         "/popup": "<h1>새 창입니다</h1><button onclick='window.close()'>닫기</button>",
         "/robot": "<h1>로봇이 아닙니다</h1><button>확인</button>",
         "/trains": TRAINS,
+        "/calendar": CALENDAR,
         "/form": FORM,
         "/address": ADDRESS,
         "/copy": COPY,
@@ -585,6 +608,32 @@ async def test_a_field_that_only_opens_a_list_is_pressed_not_typed(browser, shop
         await browser.risk(("click", "역 검색", {}))
     assert await browser.risk(("click", "출발역", {})) is RiskLevel.HIGH
     assert (await browser.act(("click", "출발역", {})))["new_elements"] == 60
+
+
+async def test_days_of_a_month_kept_aside_come_after_the_ones_shown(browser, shop):
+    """달력이 옆에 숨겨 둔 다음 달의 2일과 지난 날짜는 뒤에 나오고, 넘긴 뒤에는 앞에 나와 눌린다."""
+    page = await browser.call("browser_visit", url=f"{shop[0]}/calendar")
+    assert page["elements"][:2] == ["[1] button '28'", "[2] button '29'"]
+    listed = "\n".join(page["elements"])
+    assert "button '27' (지금은 눌리지 않음)" in listed
+    assert "button '2' (지금 화면에는 숨겨져 있을 수 있음)" in listed
+    aside = next(n for n, line in enumerate(page["elements"], 1) if "'2' (지금 화면에는" in line)
+    with pytest.raises(ToolError, match="'2'.* 가려졌거나 화면 밖에 있습니다.* 다음으로 넘기는 버튼"):
+        await browser.call(
+            "browser_act", site="shop.example", steps=[{"action": "click", "ref": aside, "name": "2"}]
+        )
+    await browser.act(("click", "다음 달", {}))
+    assert browser.page["elements"][1] == "[2] button '2'"
+    page = await browser.act(("click", "2", {}))
+    assert "1월 2일" in page["text"]
+
+
+async def test_a_press_that_failed_says_why(browser, shop):
+    await browser.call("browser_visit", url=f"{shop[0]}/calendar")
+    with pytest.raises(ToolError, match="'확인'.* 가려졌거나 화면 밖에 있습니다.* 버튼은 누르지 않았습니다"):
+        await browser.act(("click", "확인", {}))
+    with pytest.raises(ToolError, match="'27'.* 지금은 쓸 수 없습니다"):
+        await browser.act(("click", "27", {}))
 
 
 async def test_risk_follows_the_element_not_the_model(browser, shop):
