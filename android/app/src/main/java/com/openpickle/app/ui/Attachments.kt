@@ -57,11 +57,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.R
 import com.openpickle.app.data.AttachmentFiles
 import com.openpickle.app.data.RuntimeApiClient.FileDto
 import com.openpickle.app.data.VIDEO
+import com.openpickle.app.data.isScenes
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
 import java.io.IOException
 import java.util.Locale
@@ -109,8 +111,17 @@ private val DOCUMENT_TYPES = mapOf(
     "x-hwp" to "한글", "hwp+zip" to "한글",
 )
 
-/** "PDF · 1.2MB" */
+/** 영상 안의 때. 0:07, 12:30, 1:02:03 */
+internal fun clockText(millis: Int): String {
+    val seconds = millis / 1_000
+    val rest = String.format(Locale.ROOT, "%02d", seconds % 60)
+    val minutes = seconds / 60
+    return if (minutes < 60) "$minutes:$rest" else String.format(Locale.ROOT, "%d:%02d:%s", minutes / 60, minutes % 60, rest)
+}
+
+/** "PDF · 1.2MB". 붙인 영상은 원본을 올리지 않으므로 "영상 · 0:42" 처럼 길이를 적는다. */
 internal fun fileLabel(file: FileDto): String {
+    if (file.isScenes) return "영상 · ${clockText(file.durationMs ?: 0)}"
     val type = when {
         file.kind == "image" -> "사진"
         file.kind == "pdf" -> "PDF"
@@ -134,12 +145,12 @@ internal fun AttachSheet(onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: ()
     ) {
         SheetTitle("파일 첨부")
         Text(
-            "사진, PDF, 워드·엑셀·한글 같은 문서를 한 번에 5개까지 보낼 수 있습니다.",
+            "사진, 영상, PDF, 워드·엑셀·한글 같은 문서를 한 번에 5개까지 보낼 수 있습니다. 영상은 소리 없이 장면만 보냅니다.",
             Modifier.padding(top = 4.dp, bottom = 8.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        SheetLinkRow(R.drawable.ic_photo, "사진 고르기", onPhotos)
+        SheetLinkRow(R.drawable.ic_photo, "사진·영상 고르기", onPhotos)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         SheetLinkRow(R.drawable.ic_camera, "사진 찍기", onCamera)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -180,7 +191,10 @@ internal fun DraftStrip(
 private fun DraftTile(draft: DraftFile, files: AttachmentFiles?, onRemove: () -> Unit) {
     val extras = LocalOpenPickleColors.current
     val uploaded = draft.uploaded
-    val thumbnail = if (uploaded?.kind == "image") rememberPicture(uploaded, files, SMALL_LONG_SIDE).image else null
+    val video = uploaded?.isScenes == true
+    val thumbnail = if (uploaded != null && (video || uploaded.kind == "image")) {
+        rememberPicture(uploaded, files, SMALL_LONG_SIDE).image
+    } else null
     val state = when {
         draft.problem != null -> "올리지 못함"
         uploaded == null -> "올리는 중"
@@ -194,6 +208,7 @@ private fun DraftTile(draft: DraftFile, files: AttachmentFiles?, onRemove: () ->
     ) {
         if (thumbnail != null) {
             Image(thumbnail, "${draft.name}, $state", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (video) PlayMark(24.dp, Modifier.align(Alignment.Center))
         } else {
             Row(
                 Modifier
@@ -280,7 +295,7 @@ internal fun MessageFiles(
                 }
             }
         }
-        others.forEach { FileCard(it, files, onNotice, onReply) }
+        others.forEach { FileCard(it, files, onNotice, onView, onReply) }
     }
 }
 
@@ -333,12 +348,21 @@ internal fun PictureFailed() = Text(
     textAlign = TextAlign.Center,
 )
 
-/** 파일 하나. 영상이면 위에 첫 장면을 두고, 첫 장면을 뽑지 못하면 다른 파일과 같은 모양이다. */
+/**
+ * 파일 하나. 영상이면 위에 첫 장면을 두고, 첫 장면을 뽑지 못하면 다른 파일과 같은 모양이다.
+ * 붙인 영상은 이 휴대폰의 원본을 열고, 원본이 없으면 [onView] 로 보낸 장면들을 보인다.
+ */
 @Composable
-private fun FileCard(file: FileDto, files: AttachmentFiles?, onNotice: (String?) -> Unit, onReply: (() -> Unit)?) {
+private fun FileCard(
+    file: FileDto,
+    files: AttachmentFiles?,
+    onNotice: (String?) -> Unit,
+    onView: (FileDto) -> Unit,
+    onReply: (() -> Unit)?,
+) {
     val extras = LocalOpenPickleColors.current
-    val opener = rememberOpener(file, files, onNotice)
     val isVideo = file.kind == VIDEO
+    val opener = if (file.isScenes) rememberOriginal(file, files, onView) else rememberOpener(file, files, onNotice)
     var onScreen by remember(file.id) { mutableStateOf(false) }
     var stayed by remember(file.id) { mutableStateOf(false) }
     // 목록은 곧 보일 칸도 미리 만들고, 대화를 열 때는 맨 위를 잠깐 그린 뒤 내려간다. 화면에 머문 영상만 받는다.
@@ -378,17 +402,22 @@ private fun FileCard(file: FileDto, files: AttachmentFiles?, onNotice: (String?)
             Column(
                 Modifier
                     .weight(1f, fill = playable)
-                    .padding(start = if (playable) 0.dp else 10.dp, top = 9.dp, bottom = 9.dp),
+                    .padding(
+                        start = if (playable) 0.dp else 10.dp, end = if (file.isScenes) 14.dp else 0.dp,
+                        top = 9.dp, bottom = 9.dp,
+                    ),
             ) {
                 Text(
                     file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(fileLabel(file), style = MaterialTheme.typography.bodySmall, color = extras.inkTertiary)
             }
-            if (isVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                IconAction(R.drawable.ic_download, "${file.name} 사진첩에 저장", rememberSaver(file, files, onNotice))
+            if (!file.isScenes) {
+                if (isVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    IconAction(R.drawable.ic_download, "${file.name} 사진첩에 저장", rememberSaver(file, files, onNotice))
+                }
+                IconAction(R.drawable.ic_share, "${file.name} 다른 앱으로 보내기", { opener.start(send = true) })
             }
-            IconAction(R.drawable.ic_share, "${file.name} 다른 앱으로 보내기", { opener.start(send = true) })
         }
     }
 }
@@ -400,21 +429,33 @@ private fun FirstScene(scene: ImageBitmap?, busy: Boolean, modifier: Modifier) =
     contentAlignment = Alignment.Center,
 ) {
     if (scene != null) Image(scene, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-    Box(Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-        if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
-        else Icon(painterResource(R.drawable.ic_play), null, Modifier.size(26.dp), tint = Color.White)
-    }
+    PlayMark(48.dp, busy = busy)
+}
+
+@Composable
+internal fun PlayMark(size: Dp, modifier: Modifier = Modifier, busy: Boolean = false) = Box(
+    modifier.size(size).background(Color.Black.copy(alpha = 0.6f), CircleShape),
+    contentAlignment = Alignment.Center,
+) {
+    if (busy) CircularProgressIndicator(Modifier.size(size * 0.46f), color = Color.White, strokeWidth = 2.dp)
+    else Icon(painterResource(R.drawable.ic_play), null, Modifier.size(size * 0.55f), tint = Color.White)
 }
 
 internal class Picture(val image: ImageBitmap?, val failed: Boolean, val retry: () -> Unit)
 
 @Composable
-internal fun rememberPicture(file: FileDto, files: AttachmentFiles?, longSide: Int, wanted: Boolean = true): Picture {
-    var image by remember(file.id, files) { mutableStateOf(files?.ready(file, longSide)) }
-    var failed by remember(file.id, files) { mutableStateOf(false) }
-    LaunchedEffect(file.id, files, failed, wanted) {
+internal fun rememberPicture(
+    file: FileDto,
+    files: AttachmentFiles?,
+    longSide: Int,
+    wanted: Boolean = true,
+    scene: Int = 0,
+): Picture {
+    var image by remember(file.id, files, scene) { mutableStateOf(files?.ready(file, longSide, scene)) }
+    var failed by remember(file.id, files, scene) { mutableStateOf(false) }
+    LaunchedEffect(file.id, files, scene, failed, wanted) {
         if (files == null || image != null || failed || !wanted) return@LaunchedEffect
-        image = files.picture(file, longSide)
+        image = files.picture(file, longSide, scene)
         failed = image == null
     }
     return Picture(image, failed) { failed = false }
@@ -440,6 +481,29 @@ internal fun rememberOpener(file: FileDto, files: AttachmentFiles?, onProblem: (
                 onProblem("파일을 받지 못했습니다. 연결을 확인하세요.")
             } catch (_: ActivityNotFoundException) {
                 onProblem("이 파일을 열 앱이 없습니다. 보내기로 다른 앱에 저장할 수 있습니다.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+/** 붙인 영상의 원본을 영상 앱으로 연다. 원본이나 열 앱이 없으면 [onMissing] 이 대신 보인다. */
+@Composable
+private fun rememberOriginal(file: FileDto, files: AttachmentFiles?, onMissing: (FileDto) -> Unit): Opener {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(file.id) { mutableStateOf(false) }
+    return Opener(busy) {
+        if (files == null || busy) return@Opener
+        busy = true
+        scope.launch {
+            try {
+                files.original(file)?.let(context::startActivity) ?: onMissing(file)
+            } catch (_: ActivityNotFoundException) {
+                onMissing(file)
+            } catch (_: SecurityException) {
+                onMissing(file)
             } finally {
                 busy = false
             }

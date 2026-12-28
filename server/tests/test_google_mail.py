@@ -34,6 +34,7 @@ from .test_google_calendar import (  # noqa: F401
 )
 from .test_office_files import NOTICE, hwp_notice, ole
 from .test_runtime import decide, wait_for_task
+from .test_video_scenes import attach_video
 
 KIM = "kim@example.com"
 
@@ -330,6 +331,13 @@ def test_a_draft_is_not_sent(connected, google):  # noqa: F811
 )
 def test_bad_mail_is_refused_before_asking(connected, google, change, reason):  # noqa: F811
     assert reason in refused(connected, "gmail_send", **{**NOTE, **change})
+    assert google.drafts == {} and google.sent_mail == []
+
+
+def test_a_video_from_the_phone_cannot_be_attached(connected, google):  # noqa: F811
+    video = {"file_id": attach_video(connected, 1), "name": "산책.mp4"}
+    reason = refused(connected, "gmail_send", **NOTE, attachments=[video])
+    assert "원본은 사용자의 폰에만" in reason and "메일 앱에서 직접" in reason
     assert google.drafts == {} and google.sent_mail == []
 
 

@@ -104,7 +104,7 @@ sudo ./backup.sh
 git ls-tree --name-only <돌아갈 커밋> ../../server/app/{videos,images,jobs}.py
 ```
 
-**`videos.py` 가 나오지 않으면** 만든 영상을 모르는 버전입니다. 그대로 돌아가면 영상이 있는 대화를 읽지 못합니다. 영상을 보통 파일로 바꿉니다. 옛 버전에서도 받을 수 있고, 다시 최신으로 올린 뒤에도 보통 파일로 남습니다.
+**`videos.py` 가 나오지 않으면** 영상을 모르는 버전입니다. 그대로 돌아가면 영상이 있는 대화를 읽지 못합니다. 영상을 보통 파일로 바꿉니다. 만든 영상은 옛 버전에서도 받을 수 있습니다. 붙인 영상은 원본이 서버에 없어 빈 파일로 받아집니다. 다시 최신으로 올린 뒤에도 보통 파일로 남습니다.
 
 ```bash
 sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
@@ -112,11 +112,12 @@ UPDATE files SET kind = 'text' WHERE kind = 'video';
 SQL
 ```
 
-**`images.py` 도 나오지 않으면** 사진의 크기(`files` 의 `width`, `height`)를 적기 전 버전입니다. 그대로 돌아가면 파일을 내려받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 위의 것에 더해 두 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기만 비어 있습니다.
+**`images.py` 도 나오지 않으면** 사진의 크기와 붙인 영상의 장면(`files` 의 `width`, `height`, `duration_ms`, `scenes_ms`)을 적기 전 버전입니다. 그대로 돌아가면 파일을 내려받지 못하고, 사진이 있는 대화에서는 어떤 말에도 답하지 못합니다. 위의 것에 더해 네 칸을 지웁니다. 파일은 그대로 남고, 다시 최신으로 올리면 그 전에 받은 사진의 크기와 붙인 영상의 장면 시각만 비어 있습니다.
 
 ```bash
 sudo docker compose exec -T postgres psql -U openpickle -d openpickle -1 -v ON_ERROR_STOP=1 <<'SQL'
-ALTER TABLE files DROP COLUMN IF EXISTS width, DROP COLUMN IF EXISTS height;
+ALTER TABLE files DROP COLUMN IF EXISTS width, DROP COLUMN IF EXISTS height,
+    DROP COLUMN IF EXISTS duration_ms, DROP COLUMN IF EXISTS scenes_ms;
 SQL
 ```
 
