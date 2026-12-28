@@ -1473,7 +1473,9 @@ class BrowserSessions:
                 break
             name = _element_name(self.hide(session, info["name"]), index, _host(element.frame.url))
             same = same and info["visible"] and (info["kind"], name) == (element.kind, element.name)
-            same = same and info["href"] == element.href and info["name"] == element.raw_name
+            same = same and info["href"] == element.href
+            # 가린 값이 다른 값으로 바뀐 것은 가린 이름으로는 알 수 없다.
+            same = same and (REDACTED not in name or info["name"] == element.raw_name)
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
 

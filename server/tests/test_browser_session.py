@@ -851,6 +851,22 @@ async def test_buttons_that_differ_only_in_a_hidden_value_are_not_pressed(browse
     await browser.act(("click", "닫기", {}))
 
 
+async def test_a_long_name_with_a_live_tail_is_still_pressed(browser, shop, monkeypatch):
+    """이름의 80자 뒤가 저절로 바뀌어도 누를 수 있다."""
+    url, seen = shop
+    name = "나" * 90
+    html = (
+        "<button id=b onclick=\"fetch('/bought', {method: 'POST'})\"></button><script>let n = 3;"
+        f"const draw = () => b.textContent = '{name} ' + n++ + '명이 보는 중'; draw(); setInterval(draw, 200);</script>"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: html)
+    await browser.call("browser_visit", url=url)
+    await asyncio.sleep(1)
+    await browser.act(("click", name[:80], {}))
+    await asyncio.sleep(0.5)
+    assert "POST /bought" in seen
+
+
 async def test_a_new_window_is_followed_and_left_when_closed(browser, shop):
     await browser.call("browser_visit", url=shop[0])
     assert "새 창입니다" in (await browser.act(("click", "새 창", {})))["text"]
