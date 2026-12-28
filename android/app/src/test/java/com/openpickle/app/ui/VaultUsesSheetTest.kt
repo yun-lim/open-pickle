@@ -3,6 +3,7 @@ package com.openpickle.app.ui
 import android.content.ComponentName
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -11,6 +12,7 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.VaultInputClient
 import com.openpickle.app.data.VaultListClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import kotlinx.coroutines.test.StandardTestDispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -36,7 +38,9 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
 class VaultUsesSheetTest {
-    private val compose = createAndroidComposeRule<ComponentActivity>()
+    /** 기본 규칙은 답이 온 HTTP 스레드에서 화면의 값을 바꿔, 바뀐 것을 가끔 놓친다. */
+    @OptIn(ExperimentalTestApi::class)
+    private val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
 
     /** 시험에서만 쓰는 빈 화면이다. 앱의 manifest 에 넣지 않으려고 여기서 알린다. */
     private val blankActivity = object : ExternalResource() {
