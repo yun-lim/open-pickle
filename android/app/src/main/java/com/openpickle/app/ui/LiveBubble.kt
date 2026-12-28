@@ -185,7 +185,8 @@ private fun LiveLine(
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.weight(1f, fill = false).then(press).padding(side, edge).heightIn(min = if (opened) row * 2 else line).clearAndSetSemantics {
+                // 단추가 있으면 너비를 채운다. 하는 일의 글이 짧아지거나 길어질 때 단추가 옆으로 움직이지 않는다.
+                Modifier.weight(1f, fill = onStop != null).then(press).padding(side, edge).heightIn(min = if (opened) row * 2 else line).clearAndSetSemantics {
                     // 지난 시간은 분이 바뀔 때만 고친다. 도구가 바뀌거나 점이 움직일 때는 읽지 않고, 기다리거나 멈출 때만 알린다.
                     contentDescription = listOfNotNull(
                         live.job?.let { "맡긴 일 $it" },
@@ -222,7 +223,7 @@ private fun LiveLine(
             if (onStop != null) StopButton("${live.job ?: "답"} 멈추기", onStop)
         }
         AnimatedVisibility(opened, enter = fadeIn(tween(150)), exit = ExitTransition.None) {
-            DoneSteps(live.done, row, Modifier.padding(horizontal = side))
+            DoneSteps(live.done, row, Modifier.padding(start = side, end = side, bottom = edge))
         }
     }
 }

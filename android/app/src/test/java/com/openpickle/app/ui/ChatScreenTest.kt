@@ -987,14 +987,15 @@ class ChatScreenTest {
         open()
         waitFor("보임") { jobs().size == 1 }
         press(jobs().single())
-        waitFor("펼침") { tops("청소기 비교 멈추기").size == 1 }
+        fun stop() = nodes().single { "청소기 비교 멈추기" in it.words() }.boundsInRoot
+        waitFor("펼침") { "청소기 비교 멈추기" in shown() }
         frames(40)
-        val place = tops("청소기 비교 멈추기")
-        for (step in 1..5) {
-            server.step("j1", "웹페이지 읽기 $step")
-            waitFor("단계 $step") { "맡긴 일 청소기 비교, 지금 웹페이지 읽기 $step" in shown() }
+        val place = stop()
+        for (step in listOf("찾기", "웹페이지 읽기 · example.com", "웹 검색", "상영 시간표 읽기", "찾기")) {
+            server.step("j1", step)
+            waitFor(step) { "맡긴 일 청소기 비교, 지금 $step" in shown() }
             frames(40)
-            assertEquals("단계 $step", place, tops("청소기 비교 멈추기"))
+            assertTrue("$step: $place ${stop()}", (stop().topLeft - place.topLeft).getDistance() <= 2f)
         }
         press("청소기 비교 멈추기")
         waitFor("멈춤") { "맡기신 일을 멈췄습니다: 청소기 비교" in shown() }

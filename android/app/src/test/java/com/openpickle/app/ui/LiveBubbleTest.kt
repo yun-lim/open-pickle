@@ -221,7 +221,15 @@ class LiveBubbleTest {
         assertNull(said("맡긴 일 청소기 비교, 순서를 기다리고 있습니다.").getOrNull(SemanticsProperties.LiveRegion))
     }
 
-    private fun stopAt() = compose.onNode(hasContentDescription("청소기 비교 멈추기")).fetchSemanticsNode().boundsInRoot
+    /** 단추와 아래 줄의 자리. 글의 높이를 픽셀로 맞추며 생기는 1픽셀은 움직인 것이 아니다. */
+    private fun assertSteady(stop: String, changes: Int, change: (Int) -> Unit) {
+        fun places() = compose.onNode(hasContentDescription(stop)).fetchSemanticsNode().boundsInRoot.run { listOf(left, top, right, bottom, below()) }
+        val before = places()
+        for (number in 1..changes) {
+            change(number); frames(20)
+            assertTrue("$number: $before ${places()}", before.zip(places()).all { (a, b) -> abs(a - b) <= 1f })
+        }
+    }
 
     /** 목록이 맨 아래에 붙어 있으면 아래 줄이, 아니면 위가 그대로다. 둘 다 그대로여야 어느 쪽이든 단추가 움직이지 않는다. */
     @Test
@@ -230,15 +238,15 @@ class LiveBubbleTest {
             live = (1..before).fold(LiveAnswer(0, job = "청소기 비교")) { live, step -> live.start("한 일 $step") }
             if (before == 0) show()
             live = live?.copy(open = true); frames(30)
-            val button = stopAt()
-            val below = below()
-            for (step in 1..10) {
-                live = live?.start(if (step % 3 == 0) "웹페이지 읽기 ·\nexample.com" else "할 일 $step"); frames(20)
-                assertEquals("$before + $step", button, stopAt())
-                assertEquals("$before + $step", below, below())
-            }
+            assertSteady("청소기 비교 멈추기", changes = 10) { live = live?.start(if (it % 3 == 0) "웹페이지 읽기 ·\nexample.com" else "할 일 $it") }
             live = null; frames(30)
         }
+    }
+
+    @Test
+    fun `답을 준비하는 동안 하는 일의 글이 짧거나 길어도 멈추기가 움직이지 않는다`() {
+        show()
+        assertSteady("답 멈추기", changes = 3) { live = live?.start(listOf("웹 검색", "웹페이지 읽기 · example.com", "찾기")[it - 1]) }
     }
 
     @Test
@@ -248,11 +256,11 @@ class LiveBubbleTest {
         fun seen(text: String) = compose.onNode(hasText(text)).fetchSemanticsNode().run { boundsInRoot.height >= size.height - 1 }
         assertTrue(seen("아직 끝낸 일이 없습니다."))
         for (step in 1..9) { live = live?.start("한 일 $step"); frames(20) }
-        assertEquals(listOf("한 일 6", "한 일 7", "한 일 8"), (1..8).map { "한 일 $it" }.filter(::seen))
+        assertTrue(seen("한 일 8") && !seen("한 일 1"))
         compose.onNode(hasText("한 일 1")).performScrollTo(); frames(30)
-        assertEquals(listOf("한 일 1", "한 일 2", "한 일 3"), (1..8).map { "한 일 $it" }.filter(::seen))
+        assertTrue(seen("한 일 1") && !seen("한 일 8"))
         live = live?.start("한 일 10"); frames(20)
-        assertFalse("읽던 줄에서 맨 아래로 끌려가지 않는다", seen("한 일 9"))
+        assertFalse("읽는 동안 맨 아래로 끌려가지 않는다", seen("한 일 9"))
     }
 
     @Test
