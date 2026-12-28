@@ -27,13 +27,15 @@ route 를 걸면 Playwright 가 그 창의 캐시를 끄고, 다른 CDP 연결�
 - 넘겨받기는 창을 폰 크기로 바꿨다가 되돌리고, 크기가 바뀌면 새로 고치는 페이지가 있다. 얼마나 기다렸다 새로 고치는지는
   페이지마다 다르므로, 크기가 바뀐 뒤로는 언제든 끊는다. 승인받아 누르거나 사용자가 누른 바로 뒤의 새로 고침 한 번만 눌러서
   한 것으로 보아 둔다.
+- 화면을 넘겨받은 사용자가 있으면 끊은 뒤에 다시 보낼지 묻고, 그러겠다고 하면 같은 이동을 한 번 한다. 요청을 붙들어 두고
+  물으면 그동안 Chromium 이 그 페이지로 가는 다른 명령에 답하지 않는다.
 """
 from __future__ import annotations
 
 import asyncio
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -140,9 +142,10 @@ class Window:
     pressed_at: float = -math.inf
     # 폼을 다시 보내려는 새로 고침을 끊어 옛 화면이 남은 프레임. 새 페이지가 열리면 빠진다.
     stale: dict[Any, set[str]] = field(default_factory=dict)
-    # 뒤로나 앞으로 가면서 폼을 다시 보내려는 것을 끊은 횟수(모델에 알리면 비운다)와, 끊을 때 부를 것
+    # 뒤로나 앞으로 가면서 폼을 다시 보내려는 것을 끊은 횟수(모델에 알리면 비운다)
     backs: int = 0
-    on_back: Callable[[], None] = field(default=lambda: None, repr=False)
+    # 폼을 다시 보내도 되는지 화면을 보고 있는 사용자에게 묻는 것. 비서가 혼자 쓰는 창이면 없다.
+    sends_again: Callable[[], Awaitable[bool]] | None = field(default=None, repr=False)
     # 지금 페이지에 있는 다른 사이트의 프레임
     frames: set[str] = field(default_factory=set)
     # 방금 닫힌 창의 주소. 결제창은 원래 창을 옮기고 곧바로 닫힌다.
@@ -324,6 +327,8 @@ class Window:
         # 프레임마다 지금 페이지를 연 때와, 폼을 다시 보내는 것이면 끊을 이동("back" 이나 "reload")
         opened: dict[str, float] = {}
         again: dict[str, str] = {}
+        # 끊은 이동을 다시 하겠다고 사용자가 답한 때
+        agreed: dict[str, float] = {}
 
         def on_resized(_: Any) -> None:
             nonlocal resized
@@ -344,10 +349,36 @@ class Window:
             began = opened.get(frame, -math.inf)
             asked = self._asked_since(max(resized, began + SETTLED_SECONDS))
             again.pop(frame, None)
+            if time.monotonic() - agreed.pop(frame, -math.inf) < RELOAD_SECONDS:
+                return
             if kind.startswith(("history", "restore")):
                 again[frame] = "back"
             elif kind.startswith("reload") and resized > began and not asked:
                 again[frame] = "reload"
+
+        async def resend(frame: str, how: str, url: str) -> None:
+            """끊은 이동을 사용자가 그래도 하겠다고 하면 한 번 한다."""
+            began = opened.get(frame)
+            if not await self.sends_again() or opened.get(frame) != began:
+                return
+            agreed[frame] = time.monotonic()
+            if how == "reload":
+                world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame})
+                script = {"expression": "location.reload()", "contextId": world["executionContextId"]}
+                await cdp.send("Runtime.evaluate", script)
+                return
+            history = await cdp.send("Page.getNavigationHistory")
+            here, entries = history["currentIndex"], history["entries"]
+            top = frame == target["targetId"]
+            same = [n for n, entry in enumerate(entries) if n != here and entry["url"].partition("#")[0] == url]
+            # 프레임만 옮긴 것이면 주소로 찾을 수 없으므로 바로 앞으로 간다.
+            to = min(same, key=lambda n: (abs(n - here), n)) if top and same else here - 1
+            if to < 0:
+                return
+            self.backs -= 1
+            if top:
+                self.opened = url
+            await cdp.send("Page.navigateToHistoryEntry", {"entryId": entries[to]["id"]})
 
         async def on_paused(event: dict[str, Any]) -> None:
             request = event["request"]
@@ -357,10 +388,11 @@ class Window:
                 if how and request["method"] != "GET":
                     if how == "back":
                         self.backs += 1
-                        self.on_back()
                     else:
                         self.stale.setdefault(page, set()).add(event["frameId"])
                     await cdp.send("Fetch.failRequest", {**answer, "errorReason": "Aborted"})
+                    if self.sends_again is not None:
+                        await resend(event["frameId"], how, request["url"])
                     return
                 if event.get("redirectedRequestId") and event["frameId"] == target["targetId"]:
                     if self.sites and not self.leaving:
