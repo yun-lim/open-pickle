@@ -14,6 +14,7 @@ from app import main
 from app.agent import PAGE_PHOTO
 from app.answer_check import NOT_RUN
 from app.files import FileRecord
+from app.jobs import CHANGE_JOB
 from app.schemas import RiskLevel
 from app.store import MAIN_CONVERSATION_ID
 from app.tools.files import made_files
@@ -471,6 +472,27 @@ def test_one_broken_approval_does_not_keep_the_server_from_starting(assistant, m
     restart(client)
     assert "직접 확인해 주세요" in wait_for_task(client, task_id, "failed")["error"]
     assert client.get(f"/api/v1/approvals/{approval_id}").json()["execution"] == "unknown"
+
+
+def test_an_answer_that_changed_a_job_lost_in_a_restart_says_so(with_jobs):  # noqa: F811
+    """조건을 전하고 답을 쓰다가 꺼졌다. 그 일은 서버와 함께 멈췄으니, 이어서 하고 있다고 답하지 않게 한다."""
+
+    async def change(arguments):
+        jobs_now = client.app.state.runtime.jobs
+        (job,) = jobs_now.unfinished()
+        return await jobs_now.change({"job_id": job.id, "change": "비용이 중요하다"})
+
+    client, sent, _ = with_jobs(
+        [START, text_reply("시작했어요"), tool_reply(CHANGE_JOB), tool_reply("slow"), text_reply("끝")],
+        [tool_reply("work"), text_reply("끝")],
+    )
+    add_gate(client, "work")
+    add_tool(client, CHANGE_JOB, change, changes=True)
+    ran, _ = add_gate(client)
+    wait_for_task(client, chat(client, "청소기 비교해 줘")["task_id"], "completed")
+    task_id = cut_off(client, ran, "비용이 제일 중요해")
+    wait_for_task(client, task_id, "completed")
+    assert "서버와 함께 멈췄고" in note_of(sent[-1])
 
 
 def test_one_broken_job_does_not_keep_the_server_from_starting(with_jobs, monkeypatch):  # noqa: F811

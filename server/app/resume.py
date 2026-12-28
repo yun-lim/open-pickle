@@ -15,6 +15,7 @@ from datetime import datetime
 from . import schemas as s
 from .agent import FILE_TOOLS, IMPROVE, MEDIA_TOOLS, START_JOB, TOOL_HISTORY_NAME
 from .approvals import repeatable
+from .jobs import CHANGE_JOB
 from .store import Store
 from .tools.registry import ToolOutcome, ToolRegistry
 from .videos import may_have_paid
@@ -244,8 +245,10 @@ async def earlier_work(
             received = [file.info for id_ in outcome.files if (file := await store.get_file(id_))]
             files += received
             downloaded += tuple(info.name for info in received)
-        if outcome.name in (START_JOB, *MEDIA_TOOLS) and outcome.ok:
+        if outcome.name in (START_JOB, CHANGE_JOB, *MEDIA_TOOLS) and outcome.ok:
             found = _JOB_ID.search(outcome.content)
+            if found is None and outcome.name == CHANGE_JOB:
+                continue  # 먼저 끝난 일이라 전하지 않았다
             job = await store.get_task(found[1]) if found else None
             if job is None or job.status is s.TaskStatus.FAILED:
                 paid = job is not None and await may_have_paid(store, job.id)
