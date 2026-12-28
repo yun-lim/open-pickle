@@ -105,7 +105,7 @@ from .approvals import (
     receipt,
     without_receipt,
 )
-from .briefing import add_briefing_once
+from .briefing import add_briefing_once, renew_briefing
 from .config import Settings, get_settings
 from .connectors import ConnectError, Connector, build_connectors
 from .events import EventBus, RedisStreamsEventBus, utcnow
@@ -2603,6 +2603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if merged := await runtime.store.merge_conversations(MAIN_CONVERSATION_ID):
                 logger.info("merged %d conversations into one", merged)
             await _recover_tasks(runtime)
+            await renew_briefing(runtime.store)
             google = await runtime.connectors["google"].status()
             if google.connected and not google.missing_scopes:
                 await add_briefing_once(runtime.store)
