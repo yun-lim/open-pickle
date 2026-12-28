@@ -12,7 +12,7 @@ cd open-pickle
 sudo ./deploy/oci/install.sh
 ```
 
-처음 실행할 때 임의의 토큰과 DB 비밀번호를 만들어 `deploy/oci/.env` 에 저장합니다. 이 파일은 커밋하지 마세요. 8010 포트를 이미 쓰고 있다면 첫 실행 때 `sudo OPEN_PICKLE_HOST_PORT=8011 ./deploy/oci/install.sh` 로 바꿉니다.
+처음 실행할 때 임의의 토큰과 DB 비밀번호를 만들어 `deploy/oci/.env` 에 저장합니다. 이 파일은 커밋하지 마세요. `sudo` 로 실행하면 [매일 백업](#매일-백업)도 겁니다. 8010 포트를 이미 쓰고 있다면 첫 실행 때 `sudo OPEN_PICKLE_HOST_PORT=8011 ./deploy/oci/install.sh` 로 바꿉니다.
 
 ## 2. 폰에서 접속할 HTTPS 주소 만들기
 
@@ -138,20 +138,48 @@ git checkout <돌아갈 커밋> && sudo ./install.sh
 
 ## 백업과 복원
 
-`backup.sh` 는 DB 전체를 `pg_dump -Fc`(사용자 지정 형식)로 `/root/open-pickle-backups/openpickle-<UTC 타임스탬프>.dump` 에 저장합니다. 폴더는 `700`, 파일은 `600` 권한으로 만들고, 기본 7일(`RETENTION_DAYS`)이 지난 `.dump` 는 지웁니다. `pg_dump` 가 실패하거나 빈 파일이 나오면 불완전한 파일을 지우고 비정상 종료합니다.
+`backup.sh` 는 DB 전체를 `pg_dump -Fc`(사용자 지정 형식)로 `/root/open-pickle-backups/openpickle-<UTC 타임스탬프>.dump` 에 저장합니다. 폴더는 `700`, 파일은 `600` 권한으로 만듭니다.
+
+디스크에 DB 크기의 1.2배만큼 자리가 없으면 시작하지 않습니다. 다 만든 파일은 끝까지 읽어 보고, `restore.sh` 로 임시 DB 에 복원해 봅니다. 도중에 실패하면 만들던 파일을 지웁니다.
+
+| 그날의 복원 검증 | 새 백업 | 지난 백업 |
+| --- | --- | --- |
+| 통과 | `.dump` | 최근 7개(`KEEP_LAST`)는 나이와 관계없이 남기고, 나머지 가운데 7일(`RETENTION_DAYS`)이 지난 것을 지웁니다 |
+| 자리가 모자라 못 했거나 복원되지 않음 | `.dump.unverified` | `.dump` 는 하나도 지우지 않습니다. 지난 `.dump.unverified` 는 지워 새것 하나만 남깁니다 |
+
+통과하지 못하는 날이 이어져도 백업은 매일 새로 만들어지고, 쌓여서 디스크를 채우지 않습니다. `.dump.unverified` 로도 되돌릴 수 있지만 끝까지 복원된다는 보장은 없습니다. 이때는 기록에 `복원 검증을 마치지 못했습니다` 가 남고, 까닭은 그 위에 적힙니다.
+
+- DB 를 잃고 다시 설치했다면 **일주일 안에** 옛 백업을 다른 폴더로 옮기거나 되돌리세요. 빈 DB 의 백업이 7개 쌓이면 옛 백업이 지워집니다.
+- 기록에 `디스크가 모자랍니다` 가 보이면 백업이나 검증을 하지 못한 것입니다. 디스크를 비우거나 `BACKUP_DIR` 을 다른 디스크로 옮기세요.
 
 ```bash
 sudo ./deploy/oci/backup.sh
 sudo BACKUP_DIR=/mnt/open-pickle-backups RETENTION_DAYS=14 ./deploy/oci/backup.sh
 ```
 
-하루 한 번 새벽 4시에 백업하고 이어서 복원 검증까지 하려면 `sudo crontab -e` 에 아래 한 줄을 넣습니다. 저장소를 받은 경로에 맞게 `/home/ubuntu/open-pickle` 부분을 바꿉니다.
+### 매일 백업
 
-```cron
-0 4 * * * /home/ubuntu/open-pickle/deploy/oci/backup.sh >> /var/log/open-pickle-backup.log 2>&1 && /home/ubuntu/open-pickle/deploy/oci/restore.sh >> /var/log/open-pickle-backup.log 2>&1
+`sudo` 로 실행한 `install.sh` 는 매일 한국 시각 새벽 4시에 `backup.sh` 를 돌리도록 `/etc/cron.d/open-pickle-backup` 을 만듭니다. 이 파일이 있거나 다른 cron 이나 systemd 타이머에 손으로 건 백업이 있으면 예약을 바꾸지 않습니다. 기록은 `/var/log/open-pickle-backup.log` 에 남습니다. 실패해도 따로 알리지 않으니 가끔 확인하세요.
+
+cron 은 root 로 돌기 때문에 저장소 폴더의 스크립트를 바로 돌리지 않습니다. `install.sh` 가 root 만 고칠 수 있는 `/usr/local/lib/open-pickle` 에 `backup.sh` 와 `restore.sh` 를 복사하고, 설치할 때마다 새로 복사합니다. 손으로 건 백업이 다른 곳의 스크립트를 돌리면 그 파일은 바꾸지 않습니다.
+
+| 할 일 | 방법 |
+| --- | --- |
+| 지난 백업 확인 | `sudo tail /var/log/open-pickle-backup.log` |
+| 시각, 폴더, 보관 일수와 개수 바꾸기 | `/etc/cron.d/open-pickle-backup` 의 시각을 고치거나 `BACKUP_DIR=`, `RETENTION_DAYS=`, `KEEP_LAST=` 줄을 넣습니다 |
+| 끄기 | `sudo sed -i 's/^[0-9]/# &/' /etc/cron.d/open-pickle-backup` |
+| 손으로 건 것을 이것으로 바꾸기 | 손으로 건 줄이나 파일을 지우고 `sudo ./deploy/oci/daily-backup.sh` |
+
+끄려고 파일을 지우면 다음 `install.sh` 가 다시 겁니다. 서버를 아예 치울 때는 예약, 복사본, 기록을 지웁니다. 백업까지 지우면 대화를 되살릴 수 없습니다.
+
+```bash
+sudo rm -rf /etc/cron.d/open-pickle-backup /usr/local/lib/open-pickle /var/log/open-pickle-backup.log
+sudo rm -r /root/open-pickle-backups
 ```
 
-`restore.sh` 는 기본적으로 **검증 모드**입니다. 본 DB 는 건드리지 않고 임시 DB `openpickle_restore_check` 에 복원해 본 뒤, 핵심 테이블(`conversations`, `messages`, `files`, `memories`)의 행 수를 원본과 비교해 출력하고 임시 DB 를 지웁니다. 파일을 주지 않으면 `BACKUP_DIR` 에서 가장 최근 `.dump` 를 씁니다.
+### 복원
+
+`restore.sh` 는 기본적으로 **검증 모드**입니다. 본 DB 는 건드리지 않고 임시 DB `openpickle_restore_check` 에 복원해 본 뒤, 핵심 테이블(`conversations`, `messages`, `files`, `memories`)의 행 수를 원본과 비교해 출력하고 임시 DB 를 지웁니다. DB 크기의 1.2배에 복원하는 동안 쌓이는 WAL 과 여유 512MB 를 더한 만큼 자리가 없으면 시작하지 않습니다. 파일을 주지 않으면 `BACKUP_DIR` 에서 가장 최근 `.dump` 를 씁니다.
 
 ```bash
 sudo ./deploy/oci/restore.sh
@@ -160,7 +188,7 @@ sudo ./deploy/oci/restore.sh /root/open-pickle-backups/openpickle-20261227T19000
 
 복원된 행이 0 인데 원본에는 있으면 검증 실패로 끝납니다. 백업 이후 원본에 대화가 쌓이거나 지워져 행 수가 다른 경우에는 차이를 `참고` 로 표시하고 통과합니다.
 
-본 DB 를 실제로 되돌리려면 `--apply` 와 `--yes` 를 **둘 다** 줍니다. `--yes` 가 없으면 아무것도 바꾸지 않고 거부합니다. 이 모드는 `api` 컨테이너를 멈추고, 임시 DB 에 복원을 끝낸 뒤 DB 이름을 맞바꿉니다. 원래 DB 는 `openpickle_before_restore_<타임스탬프>` 로 남으니 새 DB 를 확인한 뒤 지웁니다.
+본 DB 를 실제로 되돌리려면 `--apply` 와 `--yes` 를 **둘 다** 줍니다. `--yes` 가 없으면 아무것도 바꾸지 않고 거부합니다. 이 모드는 `api` 컨테이너를 멈추고, 임시 DB 에 복원을 끝낸 뒤 DB 이름을 맞바꿉니다. 끝나거나 도중에 끊기면 `api` 를 다시 켜고 답하는지 확인합니다. 멈추는 중에 끊으면 다 멈출 때까지 1분쯤 걸리니 마지막 줄이 나올 때까지 기다리세요. 원래 DB 는 `openpickle_before_restore_<타임스탬프>` 로 남으니 새 DB 를 확인한 뒤 지웁니다.
 
 ```bash
 sudo ./deploy/oci/restore.sh --apply --yes /root/open-pickle-backups/openpickle-20261227T190000Z.dump
