@@ -17,7 +17,7 @@ from app.approvals import assess_risk
 from app.main import _announce_handover
 from app.schemas import RiskLevel
 from app.store import InMemoryStore, utcnow
-from app.tools import browser_handover, browser_session
+from app.tools import browser_handover, browser_session, browser_window
 from app.tools.browser_handover import (
     BrowserHandovers,
     HandoverConflict,
@@ -507,9 +507,10 @@ async def test_what_the_user_presses_is_sent(phone, shop, monkeypatch):  # noqa:
     await phone.act(("click", "확인", {}))
     running, handover = await phone.ask()
     for top, sent in (100, 2), (200, 3):
+        # 막 뜬 화면에 떨어진 누르기는 치지 않으므로 화면을 본 뒤에 누른다.
+        await asyncio.sleep(browser_window.SETTLED_SECONDS)
         await phone.tap(handover, top)
         await settled(lambda sent=sent: asyncio.sleep(0, shop[1].count("POST /done") == sent))
-        await asyncio.sleep(0.5)
     await phone.handovers.finish(handover.id, "done")
     await running
     await asyncio.sleep(0.5)
@@ -580,6 +581,7 @@ async def test_a_press_reloads_once_even_a_little_later(phone, shop, monkeypatch
     await order(phone, shop[0])
     running, handover = await phone.ask()
     for top, sent in (100, 2), (200, 3):
+        await asyncio.sleep(browser_window.SETTLED_SECONDS)
         # 새로 고친 화면은 폰 크기로 열려, 처음처럼 크기가 바뀐 옛 화면으로 만든다.
         await phone.window.set_viewport_size({"width": 430, "height": 800})
         await phone.tap(handover, top)

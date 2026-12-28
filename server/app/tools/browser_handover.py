@@ -159,6 +159,11 @@ class _Handover:
         self.dialogs.append(dialog)
         self.dialog_opened.set()
 
+    def on_back(self) -> None:
+        # 페이지가 되풀이해서 돌아가려 해도 안내는 하나만 띄운다.
+        if not any(isinstance(dialog, _Notice) for dialog in self.dialogs):
+            self.on_dialog(_Notice(BACK_STOPPED))
+
 
 class BrowserHandovers:
     def __init__(
@@ -216,7 +221,7 @@ class BrowserHandovers:
             session,
         )
         session.on_dialog = handover.on_dialog
-        session.window.on_back = lambda: handover.on_dialog(_Notice(BACK_STOPPED))
+        session.window.on_back = handover.on_back
         try:
             async with asyncio.timeout(ACTION_SECONDS):
                 await self._window(handover)
