@@ -228,8 +228,9 @@ internal fun BubbleRow(
                 onStop,
             ) {
                 Column {
-                    SelectionContainer(Modifier.replyAction(onReply)) {
-                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true)
+                    val reply = steadyReply(onReply)
+                    SelectionContainer {
+                        AssistantReplyText(bubble.text, arriving = bubble.live?.typing == true, reply)
                     }
                     if (bubble.attachments.isNotEmpty()) {
                         MessageFiles(
