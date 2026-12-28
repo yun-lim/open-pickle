@@ -1,62 +1,22 @@
-"""고침을 하나씩 빼고 새 시험이 실패하는지 본다. server 에서 돌린다."""
+"""#183 뒤의 고침을 하나씩 되돌려 시험이 잡는지 본다."""
 import pathlib, subprocess, sys
-T = ["tests/test_approval_wait.py", "tests/test_google_mail.py", "tests/test_google_calendar.py"]
+T = ["tests/test_approval_wait.py", "tests/test_conditional_schedules.py"]
+A, P = "app/main.py", "app/approvals.py"
 M = [
- ("맡긴 일이 자리를 내놓지 않음", "app/jobs.py", "            job.placed = False\n            self._slots.release()\n", "            pass\n"),
- ("승인 뒤 자리를 다시 얻지 않음", "app/main.py", "        take_turn=partial(rt.jobs.take_turn, job) if job is not None else None,\n", ""),
- ("예약 실행이 제자리에서 기다림", "app/main.py", "        if leave_card is not None:\n            instead", "        if False:\n            instead"),
- ("다음 차례에 비키지 않음", "app/main.py", "                cards_until=schedule.next_run_at,\n", ""),
- ("같은 카드를 또 남김", "app/main.py", "    if same:\n        note", "    if False:\n        note"),
- ("다른 사람의 일도 묻지 않음", "app/main.py", "        alike = card.tool_name == name and card_about(tool, card.arguments) == about\n", "        alike = card.tool_name == name\n"),
- ("다섯 장을 넘김", "app/main.py", "    if len(waiting) >= MAX_LEFT_CARDS and not waits_here:", "    if False:"),
- ("다른 예약의 카드도 셈", "app/main.py", 'if left is None or left["schedule_id"] != schedule.id:', "if left is None:"),
- ("이어서 할 때 같은 사람을 또 물음", "app/main.py", "if alike and (before or card.arguments == arguments):", "if alike and card.arguments == arguments:"),
- ("이어서 할 때 다른 사람도 막음", "app/resume.py", " if o.denied and not o.waiting}", " if o.denied}"),
- ("빠진 일을 기록에 밝히지 않음", "app/approvals.py", "        if o.unasked:\n            return", "        if False:\n            return"),
- ("빠진 일을 알림에 적지 않음", "app/main.py", "    if answer and missed:", "    if False:"),
- ("조용한 스케줄이 빠진 일을 숨김", "app/main.py", "previous.condition_met and told)", "previous.condition_met)"),
- ("앞 카드의 글을 믿음(실행)", "app/agent.py", " or outcome.unasked:", ":"),
- ("앞 카드의 글을 믿음(채팅)", "app/main.py", "        name = JOB_RECORD if outcome.unasked else outcome.name\n", "        name = outcome.name\n"),
- ("다시 켜면 승인한 때부터 셈", "app/main.py", "                asked_at.set(asked[-1].created_at)\n", ""),
- ("다시 켠 뒤 왜 또 묻는지 모름", "app/main.py", "            browser_task_id.set(task_id)\n            asked", "            asked"),
- ("다시 켜면 페이지를 열지 못함", "app/resume.py", " and not _only_opened(tools, o))", ")"),
- ("닫은 카드의 글을 돌려주지 않음", "app/jobs.py", "{card}\" if card else \"\"", "\" if card else \"\""),
- ("목록에 카드의 글이 없음", "app/jobs.py", '                state += f". {card[:LISTED_CARD_MAX_CHARS]}"\n', "                pass\n"),
- ("승인하지 않은 카드의 글을 남기지 않음", "app/main.py", "    if tool is not None and not tool.optional and conversation_id is not None:", "    if False:"),
- ("거절한 예약 카드의 글을 믿음", "app/main.py", "        name = JOB_RECORD if in_back else approval.tool_name\n", "        name = approval.tool_name\n"),
- ("카드의 글을 500자에서 자름", "app/main.py", "        if CARD_SAID in cleaned:", "        if False:"),
- ("거절한 예약 카드를 다음 말에 알리지 않음", "app/main.py", "            ended_tools.extend(record for record in pending_tools if CARD_SAID in record)\n", "            pass\n"),
- ("승인한 카드의 결과를 믿음", "app/main.py", '    record = rt.vault.redact(f"{JOB_RECORD}: {card_note(approval)}")\n', '    record = ""\n'),
- ("멈춘 일의 결과를 믿음", "app/main.py", '    record = record or f"{JOB_RECORD}: {title}"\n', ""),
- ("제목으로 예약인지 봄", "app/main.py", "(late and await schedule_of(rt.store, approval.task_id) is not None)", '(late and (task.title or "").startswith(SCHEDULE_TITLE))'),
- ("지난 차례에도 제자리에서 기다림", "app/main.py", "    waits_here = manual and (schedule.next_run_at is None or schedule.next_run_at > utcnow())", "    waits_here = manual"),
- ("지금 실행이 또 물음", "app/main.py", "        elif alike and pending:", "        elif alike and pending and not manual:"),
- ("거절한 뒤의 짧은 말도 생각함", "app/main.py", "ENDED_HEADER in history.ended", "history.ended"),
- ("같은 제목의 다른 날을 같게 봄", "app/tools/google_calendar.py", "            about=lambda arguments: f\"{arguments['title']} {arguments['start']}\",\n", ""),
- ("카드의 글을 본 것을 표시하지 않음", "app/jobs.py", "                # 승인 카드의 글과 끝내지 못한 까닭에는 모델이 외부 글을 보고 적은 것이 섞인다.\n                returns_untrusted=True,\n", ""),
- ("맡긴 일도 1시간", "app/main.py", "limits.approval_ttl_seconds if job is None else limits.background_approval_ttl_seconds", "limits.approval_ttl_seconds"),
- ("남긴 카드도 1시간", "app/main.py", "        ttl_seconds=rt.settings.background_approval_ttl_seconds,\n", "        ttl_seconds=rt.settings.approval_ttl_seconds,\n"),
- ("만료를 대화에 남기지 않음", "app/main.py", "        await _tell_expired(rt, approval)\n", "        pass\n"),
- ("만료 안내를 답처럼 보냄", "app/main.py", "            if unanswered and answer.endswith(EXPIRED):", "            if False:"),
- ("지금 실행의 만료가 전체를 끝냄", "app/main.py", "goes_on=answer_is_notice and why == NOT_IN_TIME", "goes_on=False"),
- ("다시 켜면 카드를 닫음", "app/main.py", "            if approval is not None and rt.tools.get(approval.tool_name) is not None:\n                _keep_card", "            if False:\n                _keep_card"),
- ("다시 열 주소를 모름", "app/main.py", "                filter(None, [schedule.prompt, schedule.condition, site])\n", "                []\n"),
- ("채팅이 카드를 모름", "app/main.py", "            if waiting := rt.jobs.waiting():", "            if waiting := []:"),
- ("기다리는 일도 열 개에 셈", "app/jobs.py", "len(self._jobs) - len(self.waiting()) >=", "len(self._jobs) >="),
- ("바뀐 화면에서도 누름", "app/tools/browser_session.py", "        if approved_card.get() is not None:\n            self._still_shown()\n", ""),
- ("닫힌 화면을 계속 맡음", "app/tools/browser_session.py", "            self._users.pop(key, None)\n            task = ", "            task = "),
- ("지난 시각을 보지 않음", "app/tools/google_calendar.py", "    if shown_at is not None and shown_at < ", "    if False and shown_at < "),
- ("이어진 메일을 보지 않음", "app/tools/google_mail.py", "        if newest > shown_at.timestamp() * 1000:", "        if False:"),
- ("오래 기다린 뒤 시각을 알리지 않음", "app/agent.py", "                    if time.monotonic() - began > LONG_WAIT_SECONDS:", "                    if False:"),
- ("기다린 시간을 상한에 셈", "app/agent.py", "        remaining -= loop.time() - began\n", "        remaining -= 1.2\n"),
- ("떠 있는 카드를 답에 늦게 적음", "app/main.py", "            turn.asking = summary\n", "            pass\n"),
- ("맡긴 일의 카드를 늦게 적음", "app/main.py", "            rt.jobs.step_aside(job)\n        approval, waiter = await _request_approval(", "            pass\n        approval, waiter = await _request_approval("),
- ("남긴 카드를 알린 뒤에 적음", "app/main.py", "        made(approval, waiter)\n    task = await rt.store.get_task(task_id)\n    await rt.publish(\"task.updated\", {\"task\": task.model_dump(mode=\"json\")})\n    await rt.publish(\"approval.requested\", {\"approval\": approval.model_dump(mode=\"json\")})\n", "        asyncio.get_running_loop().call_later(3, made, approval, waiter)\n    task = await rt.store.get_task(task_id)\n    await rt.publish(\"task.updated\", {\"task\": task.model_dump(mode=\"json\")})\n    await rt.publish(\"approval.requested\", {\"approval\": approval.model_dump(mode=\"json\")})\n"),
+ ("제목이 다르면 또 알림", A, "    first = not any(run != run_id and what.items() <= detail.items() for _, run, detail, _ in noted)", "    first = True"),
+ ("답이 같아도 제목만 다르면 알림", A, "without_unasked(text)) for text", "text) for text"),
+ ("조건 없는 스케줄이 빠진 일을 숨김", A, " and told == last and not newly_missed", " and told == last"),
+ ("조건 있는 스케줄이 빠진 일을 숨김", A, "previous.condition_met and not newly_missed", "previous.condition_met"),
+ ("다른 사람이 빠진 것을 숨김", A, '"tool_name": name, "about": about}', '"tool_name": name}'),
+ ("답한 뒤에도 앞의 기록을 셈", A, "    noted = await rt.store.list_audit_since(since, CARD_NOT_ASKED)", "    noted = await rt.store.list_audit_since(since - timedelta(days=1), CARD_NOT_ASKED)"),
+ ("다시 켠 뒤 말없이 넘어감", A, "            if card.tool_name == name and card.arguments == arguments:", "            if alike and (card.arguments == arguments or (began is not None and card.created_at < began)):"),
+ ("다시 켠 뒤 또 물음", A, "                earlier.append(card)", "                pass"),
+ ("다시 켠 뒤를 앞서 남긴 카드라고 함", A, "        (earlier, ASKED_BEFORE_RESTART, ASKED_BEFORE_NOTE),", "        (earlier, NOT_ASKED, CARD_THERE_NOTE),"),
+ ("꽉 찬 것을 앞서 남긴 카드라고 함", A, "waiting, no_room, NO_ROOM_NOTE)", "waiting, NOT_ASKED, CARD_THERE_NOTE)"),
+ ("꽉 차도 물음", A, "len(waiting) < MAX_LEFT_CARDS else", "True else"),
 ]
-SHARD = int(sys.argv[1])
-T.insert(1, "tests/test_turns.py")
-bad = 0
-for name, path, old, new in [("그대로", "app/main.py", "", "")][:SHARD == 0] + M[SHARD::6]:
+SHARD = int(sys.argv[1]); bad = 0
+for name, path, old, new in [("그대로", A, "", "")][:SHARD == 0] + M[SHARD::6]:
     p = pathlib.Path(path); src = p.read_text()
     if old and src.count(old) != 1:
         print(f"#### 적용 못 함 ({src.count(old)}): {name}", flush=True); bad += 1; continue
