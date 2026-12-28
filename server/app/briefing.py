@@ -1,12 +1,17 @@
-"""아침 브리핑. 구글 계정을 처음 연결하면 매일 아침 스케줄을 하나 만들어 준다."""
+"""아침 브리핑. 구글 계정을 처음 연결하면 매일 아침 스케줄을 하나 만들어 준다.
+
+연결하지 않았으면 구글 없이 쓰는 브리핑을 꺼 둔 채로 스케줄 목록에 넣어, 사용자가 켜면 보낸다.
+"""
 from __future__ import annotations
 
 from hashlib import sha256
 
 from . import schemas as s
+from .scheduler import merge_schedule_update, utcnow
 from .store import Store
 
 CREATED = "briefing.created"
+OFFERED = "briefing.offered"
 RENEWED = "briefing.renewed"
 # 전에 쓰던 기본 지시문의 sha256. 지시문을 고치면 고치기 전 것의 값을 더한다.
 OLD_PROMPTS = frozenset({
@@ -43,6 +48,31 @@ BRIEFING = s.ScheduleCreate(
         "없는 항목은 적지 않는다. 확인하지 못한 것은 확인하지 못했다고 적는다."
     ),
 )
+WITHOUT_GOOGLE = (
+    "아침 브리핑을 쓴다. 폰에서 30초 안에 읽게 500자 안으로 쓰고, 넘으면 덜 급한 것부터 뺀다. 구글 계정 없이 쓰는 "
+    "브리핑이라 캘린더, 메일, 할 일은 열지 않는다. 거기서 본 것처럼 쓰지 않고, 보지 못한다는 말도 적지 않는다.\n"
+    "먼저 확인한다.\n"
+    "1. 기억과 지난 대화(memory_search)에서 사용자가 오늘 하기로 했거나 오늘까지인 일\n"
+    "2. 스케줄(list_schedules)에서 오늘 할 것과 어제 아침 뒤에 나온 결과, 맡긴 일(list_background_jobs)에서 어제 아침 "
+    "뒤에 끝났거나 실패했거나 승인을 기다리는 것. 이 브리핑과 꺼진 스케줄은 뺀다\n"
+    "3. 기억에 있는 사는 곳의 오늘 날씨\n"
+    "4. 사용자가 관심 있다고 말한 주제의 어제오늘 소식 두 개까지. 말한 주제가 없으면 찾지 않는다\n"
+    "이 순서로 항목마다 줄을 바꿔, 한 가지에 한 문장씩 쓴다. 찾은 과정과 뺀 것은 적지 않는다.\n"
+    "- 오늘 챙길 것: 오늘 하기로 한 일, 답을 기다리는 승인, 준비물, 눈이나 비. 언제 한 말인지 분명하지 않으면 그렇다고 "
+    "적는다\n"
+    "- 스케줄과 맡긴 일의 결과\n"
+    "- 날씨. 사는 곳을 모르면 어디 날씨를 볼지 알려 달라고 한 문장으로 적는다\n"
+    "- 관심 있는 주제의 소식과 그 기사의 링크\n"
+    "없는 항목은 적지 않는다. 확인하지 못한 것은 확인하지 못했다고 적는다."
+)
+CONNECT_HINT = "맨 끝에 '구글을 연결하면 일정과 메일도 함께 봅니다.' 라고 그대로 한 줄 적는다."
+
+
+def asked_now(schedule: s.Schedule) -> str:
+    """이번 실행에 할 부탁. 구글 없는 브리핑을 처음 보낼 때만 연결하면 더 볼 수 있다고 알린다."""
+    if schedule.prompt == WITHOUT_GOOGLE and schedule.last_result is None:
+        return f"{schedule.prompt}\n{CONNECT_HINT}"
+    return schedule.prompt
 
 
 async def renew_briefing(store: Store) -> None:
@@ -54,15 +84,47 @@ async def renew_briefing(store: Store) -> None:
 
 
 async def add_briefing_once(store: Store) -> s.Schedule | None:
-    """처음 한 번만 만든다. 사용자가 끄거나 지운 뒤에는 다시 만들지 않는다."""
+    """처음 한 번만 만든다. 사용자가 끄거나 지운 뒤에는 다시 만들지 않는다.
+
+    구글 없이 쓰던 것이 있으면 새로 만들지 않고 그것을 바꾼다. 사용자가 끄거나 지웠거나 지시문을 고쳤으면 그대로 둔다.
+    """
     if await store.was_recorded(CREATED):
         return None
-    schedule = await store.create_schedule(
+    if await store.was_recorded(OFFERED):
+        schedule = await _with_google(store)
+    else:
+        schedule = await _create(store, BRIEFING.prompt)
+    await store.add_audit("system", CREATED, schedule.id if schedule else "", {})
+    return schedule
+
+
+async def offer_briefing_once(store: Store) -> None:
+    """구글 없이 쓰는 브리핑을 목록에 한 번 넣는다. 부탁하지 않은 알림이 가지 않게 꺼 두고, 켜는 것은 사용자가 한다."""
+    if await store.was_recorded(CREATED) or await store.was_recorded(OFFERED):
+        return
+    schedule = await _create(store, WITHOUT_GOOGLE, enabled=False)
+    await store.add_audit("system", OFFERED, schedule.id, {})
+
+
+async def _create(store: Store, prompt: str, *, enabled: bool = True) -> s.Schedule:
+    return await store.create_schedule(
         title=BRIEFING.title,
-        prompt=BRIEFING.prompt,
+        prompt=prompt,
         schedule_type=BRIEFING.schedule_type,
         daily_time=BRIEFING.daily_time,
         timezone=BRIEFING.timezone,
+        enabled=enabled,
     )
-    await store.add_audit("system", CREATED, schedule.id, {})
-    return schedule
+
+
+async def _with_google(store: Store) -> s.Schedule | None:
+    """넣어 둔 브리핑이 일정과 메일도 보게 한다. 앞으로 아침마다 가는 것만 돌려준다."""
+    for schedule in await store.list_schedules():
+        if schedule.prompt == WITHOUT_GOOGLE:
+            # 한 번도 건드리지 않았으면 꺼 달라고 한 적이 없는 것이다.
+            on = schedule.enabled or schedule.updated_at == schedule.created_at
+            patch = s.ScheduleUpdate(prompt=BRIEFING.prompt, enabled=on)
+            fields = merge_schedule_update(schedule, patch, utcnow())
+            schedule = await store.update_schedule(schedule.id, **fields)
+            return schedule if on else None
+    return None
