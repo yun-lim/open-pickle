@@ -41,7 +41,8 @@ from .tools.registry import Tool, ToolError, ToolRegistry
 from .tools.schedules import SCHEDULING_TOOLS, asked_at
 from .turns import Answer, Said
 
-JOB_TOOLS = (START_JOB, "list_background_jobs", "cancel_background_job")
+LIST_JOBS = "list_background_jobs"
+JOB_TOOLS = (START_JOB, LIST_JOBS, "cancel_background_job")
 # 맡긴 일이 있을 때만 모델에 준다.
 CHANGE_JOB = "change_background_job"
 ASK_USER = "ask_user"
@@ -588,7 +589,7 @@ class BackgroundJobs:
             ),
             Tool(
                 ToolSpec(
-                    "list_background_jobs",
+                    LIST_JOBS,
                     "맡아서 뒤에서 하고 있는 일과 최근에 끝난 일의 id, 제목, 상태, 떠 있는 승인 카드의 글, 그리고 남긴 개선 "
                     "요청을 본다. 맡긴 일이나 고쳐 달라고 한 것이 어떻게 됐는지 물으면 짐작하지 말고 여기서 확인한다.",
                     {"type": "object", "properties": {}},

@@ -131,7 +131,13 @@ from .approvals import (
     without_receipt,
     without_unasked,
 )
-from .briefing import add_briefing_once, renew_briefing
+from .briefing import (
+    WITHOUT_GOOGLE,
+    add_briefing_once,
+    asked_now,
+    offer_briefing_once,
+    renew_briefing,
+)
 from .cards import plain_card
 from .config import Settings, get_settings
 from .connectors import (
@@ -172,6 +178,7 @@ from .jobs import (
     JOB_RULE,
     JOB_TOOLS,
     JOBS_RULE,
+    LIST_JOBS,
     START_JOB,
     TITLE_MAX_CHARS,
     BackgroundJobs,
@@ -3608,10 +3615,11 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(
-        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS
-    )
-    prompt = due_now(schedule.prompt, manual=manual)
+    hidden = {IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS}
+    if schedule.prompt == WITHOUT_GOOGLE:
+        hidden.remove(LIST_JOBS)
+    tools = rt.tools.without(*hidden)
+    prompt = due_now(asked_now(schedule), manual=manual)
     try:
         if ended:
             if check and earlier:
@@ -3875,6 +3883,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await renew_briefing(runtime.store)
             if _can_brief(await runtime.connectors["google"].status()):
                 await add_briefing_once(runtime.store)
+            elif settings.scheduler_enabled:
+                await offer_briefing_once(runtime.store)
             if settings.scheduler_enabled and runtime.scheduler is not None:
                 await runtime.scheduler.start()
             # 꺼지기 전에 못 한 정리와 합친 대화를 이어서 정리한다.
