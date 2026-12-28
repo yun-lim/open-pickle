@@ -1,0 +1,212 @@
+"""답을 쓰는 중에 앱이 다시 연결하면, 여기까지의 글을 한 번 받고 그 뒤를 이어 받는다."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.relay import Relay
+from app.schemas import TaskStatus
+from app.turns import Turns, answer_message_id
+
+from .conftest import TOKEN
+from .test_agent import text_reply
+from .test_background_jobs import say_then_use
+from .test_runtime import receive_until, wait_for_task
+from .test_turns import running, say, talk, until  # noqa: F401
+
+SOCKET = f"/ws/chat?token={TOKEN}"
+
+
+class Writing:
+    """조각을 하나씩, allow 로 허락한 만큼만 보내는 모델의 답."""
+
+    status_code = 200
+
+    def __init__(self, *parts):
+        self.parts, self.allowed = parts, 0
+
+    def allow(self, count):
+        self.allowed += count
+
+    @property
+    async def content(self):
+        for number, part in enumerate(self.parts):
+            while self.allowed <= number:
+                await asyncio.sleep(0.005)
+            yield text_reply(part).content.split(b"\n\n")[1] + b"\n\n"
+        yield text_reply("").content
+
+
+def joined(events):
+    """앱이 하는 대로 조각을 이은 글."""
+    text = ""
+    for event in events:
+        if event["type"] == "chat.delta":
+            data = event["data"]
+            text = data["delta"] if data.get("replace") else text + data["delta"]
+    return text
+
+
+def deltas(events):
+    return [e["data"] for e in events if e["type"] == "chat.delta"]
+
+
+def written(client, task_id):
+    turn = client.app.state.runtime.turns.get(task_id)
+    return turn.written() if turn is not None else ""
+
+
+PARTS = ("첫째 문장입니다. ", "둘째 👩‍💻 문장입니다. ", "셋째 문장입니다. ", "넷째 문장입니다.")
+
+
+@pytest.mark.parametrize("seen", [1, 3])
+def test_a_reconnected_app_gets_the_answer_so_far_once(talk, seen):  # noqa: F811
+    reply = Writing(*PARTS)
+    client, _, _ = talk([reply], [text_reply("끝")])
+    with client.websocket_connect(SOCKET) as first:
+        task_id = say(client, "길게 써 줘")["task_id"]
+        reply.allow(seen)
+        until(lambda: written(client, task_id) == "".join(PARTS[:seen]))
+        with client.websocket_connect(SOCKET) as second:
+            ready, so_far = second.receive_json(), second.receive_json()
+            reply.allow(len(PARTS))
+            events = [so_far, *receive_until(second, "chat.completed")]
+        whole = receive_until(first, "chat.completed")
+    assert ready["type"] == "session.ready"
+    assert so_far["data"]["delta"] == "".join(PARTS[:seen]) and so_far["data"]["replace"] is True
+    assert [d["seq"] for d in deltas(events)] == list(range(seen, len(PARTS) + 1))
+    assert [d["seq"] for d in deltas(whole)] == list(range(1, len(PARTS) + 1))
+    done = events[-1]["data"]
+    assert joined(events) == joined(whole) == done["text"] == "".join(PARTS)
+    assert {d["message_id"] for d in deltas(events)} == {done["message_id"]}
+
+
+def test_every_answer_being_written_is_sent(talk):  # noqa: F811
+    reply = Writing("부산은 ", "흐립니다.")
+    client, _, _ = talk([say_then_use("서울을 찾아볼게요. ", "slow"), text_reply("맑습니다.")], [reply])
+    first, release = running(client)
+    second = say(client, "부산 날씨도 알려 줘")
+    reply.allow(1)
+    until(lambda: written(client, second["task_id"]) == "부산은 ")
+    with client.websocket_connect(SOCKET) as ws:
+        ws.receive_json()
+        so_far = deltas([ws.receive_json(), ws.receive_json()])
+        reply.allow(1)
+        release()
+        for task in (first, second):
+            wait_for_task(client, task["task_id"], "completed")
+    assert {d["task_id"]: d["delta"].split()[0] for d in so_far} == {
+        first["task_id"]: "서울을",
+        second["task_id"]: "부산은",
+    }
+
+
+def test_words_said_before_a_tool_are_sent_while_it_runs(talk):  # noqa: F811
+    client, _, _ = talk([say_then_use("찾아볼게요. ", "slow"), text_reply("맑습니다.")], [text_reply("끝")])
+    first, release = running(client)
+    with client.websocket_connect(SOCKET) as ws:
+        assert ws.receive_json()["type"] == "session.ready"
+        so_far = ws.receive_json()
+        release()
+        events = [so_far, *receive_until(ws, "chat.completed")]
+    assert so_far["data"]["delta"].startswith("찾아볼게요.")
+    assert joined(events).strip() == events[-1]["data"]["text"]
+
+
+def test_nothing_is_sent_before_the_first_word_or_after_the_last(talk):  # noqa: F811
+    reply = Writing("맑습니다.")
+    client, _, _ = talk([reply], [text_reply("끝")])
+    task_id = say(client, "날씨 알려 줘")["task_id"]
+    until(lambda: client.app.state.runtime.turns.get(task_id))
+    with client.websocket_connect(SOCKET) as ws:
+        reply.allow(1)
+        events = receive_until(ws, "chat.completed")
+    assert [(d["delta"], d.get("replace")) for d in deltas(events)] == [("맑습니다.", None)]
+    wait_for_task(client, task_id, "completed")
+    until(lambda: client.app.state.runtime.turns.get(task_id) is None)
+    with client.websocket_connect(SOCKET) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+
+
+# --- 연결마다 맞추기 ---
+
+
+def answer_in(turns, *parts, task_id="task_1"):
+    """조각을 여럿 쓴 답과, 그 조각을 버스가 나르는 이벤트들."""
+    answer = turns.start(task_id, "conv_main")
+    text, events = [], []
+    answer.written = lambda: "".join(text)
+    for part in parts:
+        text.append(part)
+        answer.pieces += 1
+        events.append(delta(answer, part))
+    return answer, events
+
+
+def delta(answer, part, **more):
+    data = {"task_id": answer.task_id, "message_id": answer_message_id(answer.task_id), "delta": part, **more}
+    return {"type": "chat.delta", "ts": "2026-12-28T00:00:00+00:00", "data": {**data, "seq": answer.pieces}}
+
+
+def sent(relay, events):
+    return [e for e in map(relay.fit, events) if e is not None]
+
+
+async def test_pieces_still_on_the_way_are_not_sent_twice():
+    """Redis 를 거치면 여기까지의 글에 이미 든 조각이 그 뒤에 온다."""
+    turns = Turns()
+    _, events = answer_in(turns, "가", "나", "다")
+    relay = Relay(turns)
+    (so_far,) = relay.catch_up()
+    assert (so_far["delta"], so_far["seq"]) == ("가나다", 3)
+    assert sent(relay, events) == []
+
+
+async def test_a_piece_the_bus_dropped_is_made_up_for():
+    turns = Turns()
+    answer, events = answer_in(turns, "가", "나", "다", "라")
+    relay = Relay(turns)
+    out = sent(relay, [events[0], events[2], events[3]])
+    assert joined(out) == "가나다라" == answer.written()
+    assert [e["data"].get("replace") for e in out] == [None, True]
+
+
+async def test_a_rewritten_answer_replaces_what_was_dropped():
+    turns = Turns()
+    answer, events = answer_in(turns, "가", "나")
+    answer.pieces += 1
+    out = sent(Relay(turns), [events[0], delta(answer, "고쳐 쓴 답", replace=True)])
+    assert joined(out) == "고쳐 쓴 답" and len(out) == 2
+
+
+async def test_an_answer_being_saved_is_left_to_the_saved_text():
+    """저장한 글에는 붙은 파일이 있다. 쓰다 만 글로 덮으면 파일이 사라져 보인다."""
+    turns = Turns()
+    answer, events = answer_in(turns, "가", "나")
+    answer.saved = True
+    relay = Relay(turns)
+    assert list(relay.catch_up()) == []
+    assert sent(relay, events[1:]) == events[1:]
+
+
+async def test_events_without_a_number_pass_as_they_are():
+    """맡긴 일과 예약 실행의 조각, 다른 서버가 쓰는 답, 답이 아닌 이벤트."""
+    turns = Turns()
+    answer, events = answer_in(Turns(), "가", "나")
+    unnumbered = delta(answer, "다")
+    del unnumbered["data"]["seq"]
+    other = {"type": "tool.started", "ts": "", "data": {"task_id": answer.task_id}}
+    given = [unnumbered, unnumbered, events[1], other]
+    assert sent(Relay(turns), given) == given
+
+
+async def test_a_finished_answer_is_forgotten():
+    turns = Turns()
+    answer, events = answer_in(turns, "가")
+    relay = Relay(turns)
+    assert sent(relay, events) == events and relay._sent == {answer.task_id: 1}
+    done = {"type": "task.updated", "ts": "", "data": {"task": {"id": answer.task_id, "status": TaskStatus.COMPLETED.value}}}
+    assert sent(relay, [done]) == [done] and relay._sent == {}

@@ -159,6 +159,7 @@ from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
 from .quick import is_quick
+from .relay import Relay
 from .resume import (
     CARD_LEFT,
     CARD_NOT_ASKED,
@@ -244,6 +245,7 @@ from .turns import (
     HandedOver,
     Said,
     Turns,
+    answer_message_id,
     says_stop,
 )
 from .vault import Vault, VaultDisabled, vault_list_tool
@@ -913,8 +915,7 @@ async def _run_chat(
         await _run_approval_demo(rt, task_id, conversation_id, text)
         return ""
 
-    # 태스크마다 하나로 정해, 이어서 한 답이 앱에 남은 쓰다 만 글을 대신하게 한다.
-    message_id = f"msg_{task_id.removeprefix('task_')}"
+    message_id = answer_message_id(task_id)
     registry = tools or rt.tools
     busy = job.busy if job is not None else rt.busy(task_id)
     origin = (
@@ -934,6 +935,10 @@ async def _run_chat(
     answer = ""
 
     async def send(delta: str, **extra: Any) -> None:
+        if turn is not None:
+            # 글을 더한 뒤 기다리지 않고 센다. 그 사이에 연결한 앱이 이 조각을 두 번 받거나 놓치지 않는다.
+            turn.pieces += 1
+            extra["seq"] = turn.pieces
         await rt.publish(
             "chat.delta",
             {
@@ -1480,6 +1485,8 @@ async def _complete_chat(
     files: list[s.FileInfo] | None = None,
     finish_task: bool = True,
 ) -> None:
+    if (turn := rt.turns.get(task_id)) is not None:
+        turn.saved = True
     await rt.store.add_message(
         conversation_id,
         "assistant",
@@ -2503,7 +2510,7 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
             rt,
             task_id,
             task.conversation_id,
-            f"msg_{task_id.removeprefix('task_')}",
+            answer_message_id(task_id),
             "\n\n".join(filter(None, [written, ending])),
             files=list(earlier.files),
             finish_task=False,
@@ -4208,6 +4215,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
+        relay = Relay(rt.turns)
 
         async def sender() -> None:
             try:
@@ -4220,9 +4228,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if (task := await _missed_while_down(rt)) is not None:
                     data = {"task": task.model_dump(mode="json")}
                     await websocket.send_json(_ws_event("task.updated", data))
+                for so_far in relay.catch_up():
+                    await websocket.send_json(_ws_event("chat.delta", so_far))
                 while True:
-                    event = await queue.get()
-                    await websocket.send_json(event)
+                    if (event := relay.fit(await queue.get())) is not None:
+                        await websocket.send_json(event)
             except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
                 return
 
