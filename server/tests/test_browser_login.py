@@ -10,6 +10,7 @@ import socket
 import sys
 import time
 from contextlib import suppress
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
@@ -577,6 +578,29 @@ async def test_a_link_in_a_payment_window_goes_back_to_the_shop(user, sites, but
 
 
 @chromium
+@pytest.mark.parametrize("button", ["바로 결제", "새 창에서 결제"])
+@pytest.mark.parametrize("by", ["redirect", "script", "receipt", "frame"])
+async def test_a_shop_finishes_the_order_after_a_link_back(user, sites, button, by):
+    """링크로 돌아온 가게가 결제 사이트에 한 번 더 들르거나 영수증을 새 창으로 열어도 로그인이 남아 있다."""
+    where, seen = sites
+    done = f"{where['shop']}/order/done"
+    seen.pages["/pg"] = f"<h1>결제창</h1><a href='{where['shop']}/paid'>가게로 돌아가기</a>"
+    seen.pages["/pg/ok"] = f"=> {done}" if by == "redirect" else f"<script>location.href = '{done}'</script>"
+    seen.pages["/hidden"] = f"<script>top.location.href = '{done}'</script>"
+    seen.pages["/paid"] = {
+        "receipt": f"<h1>결제 완료</h1><script>window.open('{done}')</script>",
+        "frame": "<h1>결제 완료</h1><iframe src='/hidden'></iframe>",
+    }.get(by, f"=> {where['pay']}/pg/ok")
+    seen.pages["/order/done"] = "<h1>주문을 마쳤습니다</h1>"
+    await go_to_pay(user, sites, seen.pages["/pg"], button)
+    await click(user, "가게로 돌아가기")
+    await asyncio.sleep(0.5)
+    page = await user.call("browser_look")
+    assert page["url"] == done and "주문을 마쳤습니다" in page["text"]
+    assert seen.logged_in[-1] == "shop.example /order/done"
+
+
+@chromium
 async def test_a_payment_window_goes_back_to_an_address_that_asks(user, sites):
     """돌아갈 주소가 무언가를 바꿀 수 있으면 묻고, 승인하면 로그인한 채로 연다."""
     where, seen = sites
@@ -613,6 +637,32 @@ async def test_a_link_in_a_post_does_not_pass_the_login_on(user, sites, name, to
     assert asked is risk and page["url"].endswith("/account/delete?id=1")
     assert "shop.example" in page["logged_in_elsewhere"]
     assert not any("delete" in path for path in seen.logged_in)
+
+
+@chromium
+@pytest.mark.parametrize("by", ["shop", "board"])
+@pytest.mark.parametrize("over", ["evil", "board"])
+async def test_a_link_in_a_post_that_goes_over_a_redirect(user, sites, by, over):
+    """승인받아 간 게시판의 글이 가게나 게시판의 바깥 보내기 주소를 걸었을 때.
+
+    거친 적 없는 사이트로 나가면 거기서 끊긴다. 게시판 자신을 거쳐 가게로 오는 것은 결제 사이트를 거쳐 돌아오는 것과
+    구분할 수 없어, 가게의 주소가 로그인한 채로 열린다.
+    """
+    where, seen = sites
+    bad = f"{where['shop']}/account/delete?id=1"
+    seen.pages["/run"] = f"<script>location.href = '{bad}'</script>"
+    seen.pages["/away"] = f"=> {bad}"
+    seen.pages["/out?u=1"] = f"=> {where['evil']}/run" if over == "evil" else f"=> {where['idp']}/away"
+    seen.pages["/event"] = f"<h1>행사</h1><button onclick=\"location.href = '{where['idp']}/board'\">후기 보러 가기</button>"
+    seen.pages["/board"] = f"<h1>후기</h1><a href='{where['shop' if by == 'shop' else 'idp']}/out?u=1'>자세히 보기</a>"
+    await log_in(user, sites, "vault")
+    browser_user_text.set(f"{where['shop']}/event 열어 줘")
+    await user.call("browser_visit", url=f"{where['shop']}/event")
+    assert (await press(user, ("click", "후기 보러 가기", {})))["site"] == "idp.example"
+    await click(user, "자세히 보기")
+    await asyncio.sleep(1)
+    assert (await user.call("browser_look"))["url"] == bad
+    assert any("delete" in path for path in seen.logged_in) is (over == "board")
 
 
 @chromium
@@ -988,6 +1038,57 @@ async def test_a_link_that_sends_a_form_to_another_site(user, sites, monkeypatch
     if kind.endswith("urlencoded"):
         assert got[0][1] == {"no": ["송장 7&8"]}
     assert not any("gift" in path or "trace" in path for path in seen.logged_in)
+
+
+@chromium
+@pytest.mark.parametrize("wait", [0, 300], ids=["loading", "loaded"])
+async def test_a_form_the_shop_passes_on_may_have_been_taken(user, sites, monkeypatch, wait):
+    """가게가 폼을 받고 307 로 다른 사이트에 넘기면 끊지만, 이미 접수됐을 수 있어 다시 하라고 하지 않는다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    seen.pages["/member"] = "<h1>환영합니다</h1><a href='/track'>배송 조회</a>"
+    seen.pages["/track"] = (
+        "<h1>보내는 중</h1><form method='post' action='/pass'><input name='no' value='1'></form>"
+        f"<script>setTimeout(() => document.forms[0].submit(), {wait})</script>"
+    )
+    page_for, answer = test_browser_session.page_for, BaseHTTPRequestHandler.send_response
+    monkeypatch.setattr(
+        test_browser_session, "page_for",
+        lambda method, path, form: f"=> {where['evil']}/trace" if path == "/pass" else page_for(method, path, form),
+    )
+    monkeypatch.setattr(
+        BaseHTTPRequestHandler, "send_response",
+        lambda self, code, message=None: answer(self, 307 if self.path == "/pass" else code, message),
+    )
+    await user.call("browser_visit", url=f"{where['shop']}/member")
+    with pytest.raises(ToolUnsure, match="shop.example 이 폼을 받아 evil.example 로 .* 접수됐는지 알 수 없습니다"):
+        await click(user, "배송 조회")
+    assert seen.count("POST /pass") == 1 and "POST /trace" not in seen
+
+
+@chromium
+async def test_reading_waits_for_a_page_that_moves_meanwhile(user, sites, monkeypatch):
+    """읽는 동안 페이지가 옮겨 가도 오류로 끝내지 않고 다시 읽는다. 누르기는 다시 하지 않는다."""
+    from playwright.async_api import Error as PlaywrightError
+
+    where, seen = sites
+    seen.pages["/start"] = "<h1>시작</h1><button onclick=\"fetch('/pressed'); document.title = '눌림'\">넘어가기</button>"
+    for n in range(3):
+        seen.pages[f"/step{n}"] = f"<h1>{n}번째</h1>"
+    await user.call("browser_visit", url=f"{where['shop']}/start")
+    steps, find = iter(range(3)), browser_session.find_human_check
+
+    async def move_first(page):
+        if (n := next(steps, None)) is not None:
+            await page.goto(f"{where['shop']}/step{n}")
+            await page.query_selector_all("h1")
+            raise PlaywrightError("Execution context was destroyed, most likely because of a navigation")
+        return await find(page)
+
+    monkeypatch.setattr(browser_session, "find_human_check", move_first)
+    page = await press(user, ("click", "넘어가기", {}))
+    assert page["url"].endswith("/step2") and "2번째" in page["text"]
+    assert seen.count("GET /pressed") == 1
 
 
 @chromium

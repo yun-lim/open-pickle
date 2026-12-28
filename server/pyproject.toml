@@ -18,6 +18,7 @@ dependencies = [
     "asyncpg>=0.29,<1.0",
     "cryptography>=43",
     "markdown-it-py>=3,<5",
+    "olefile>=0.47,<1",
     "openpyxl>=3.1,<4",
     "pillow>=11",
     "pypdfium2>=4.30,<6",
