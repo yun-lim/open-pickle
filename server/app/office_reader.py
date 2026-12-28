@@ -67,7 +67,11 @@ SAVE_AS = (
 FOR_READING_ONLY = "배포용으로 저장한 한글 파일은 읽지 못합니다. 원래 파일이나 PDF 로 올려 주세요"
 
 SAME = "〃"
-PICTURE, CHART = "(그림)", "(차트)"
+PICTURE, CHART, OBJECT, VIDEO = "(그림)", "(차트)", "(차트나 끼워 넣은 개체)", "(영상)"
+# 한글 문서의 개체. 이름은 .hwpx, 숫자는 .hwp 의 기록 종류다.
+_OBJECT_MARKS = {"pic": PICTURE, "chart": CHART, "ole": OBJECT, "video": VIDEO, 85: PICTURE, 84: OBJECT, 98: VIDEO}
+UNREAD_FORM, UNDECIDED = "(양식 칸을 읽지 못함)", "(골랐는지 정해지지 않은 칸)"
+_CHECKS = {"1": "☑", "0": "☐", "CHECKED": "☑", "UNCHECKED": "☐"}
 
 
 class Unreadable(Exception):
@@ -180,6 +184,41 @@ def _document(lines: list[str]) -> list[str]:
         if line or (kept and kept[-1]):
             kept.append(line)
     return _paged("", "\n".join(kept).strip("\n").split("\n"))
+
+
+# --- 첨자 ---
+
+# 앞뒤 글에 따라 적는 법이 달라, 문단을 다 모을 때까지 문서에 올 수 없는 글자로 감싸 둔다.
+_SCRIPTS = {"superscript": "\x0e{}\x0f", "supscript": "\x0e{}\x0f", "subscript": "\x10{}\x11"}
+_SCRIPT = re.compile("([\x0e\x10])([^\x0e-\x11]*)[\x0f\x11]")
+# "1)", "주1)", "(1)"
+_NOTE_MARK = re.compile(r"(?:\(?[^()]*\))+")
+
+
+def _script(text: str, place: str) -> str:
+    return _SCRIPTS.get(place, "{}").format(text) if text else ""
+
+
+def _joined(parts: Iterable[str]) -> str:
+    """글을 잇는다. "10⁶" 이 "106" 이, "1,234¹⁾" 이 "1,2341)" 이 되지 않게 첨자를 숫자와 떼어 적는다."""
+    said = "".join(parts).replace("\x0f\x0e", "").replace("\x11\x10", "")
+
+    def written(found: re.Match[str]) -> str:
+        text = found[2].strip()
+        before = said[max(0, found.start() - 1) : found.start()].isdecimal()
+        after = said[found.end() : found.end() + 1].isdecimal()
+        shown = text
+        if found[1] == "\x10":
+            # H₂O 는 H2O 로 두고, log₂8 처럼 숫자끼리 붙을 때만 나눈다.
+            if (before and text[:1].isdecimal()) or (after and text[-1:].isdecimal()):
+                shown = f"_({text})"
+        elif _NOTE_MARK.fullmatch(text):
+            shown = f"[{text}]" if before or after else text
+        elif any(letter.isdecimal() or letter.isalpha() for letter in text):
+            shown = f"^({text})"
+        return found[2].replace(text, shown, 1)
+
+    return _SCRIPT.sub(written, said)
 
 
 # --- 표 ---
@@ -577,20 +616,29 @@ def _word_paragraph(word: _Word, paragraph: ET.Element) -> list[Any]:
     text: list[str] = []
     after: list[Any] = []
 
-    def walk(parent: ET.Element, font: str = "") -> None:
+    def walk(parent: ET.Element, font: str = "", place: str = "") -> None:
         for element in parent:
             name = _name(element)
             if name == "t":
-                text.append(_symbols(element.text or "", font))
+                text.append(_script(_symbols(element.text or "", font), place))
             elif name == "r":
-                walk(element, _attr(_child(element, "rPr", "rFonts"), "ascii"))
+                look = _child(element, "rPr")
+                style = word.styles.get(_attr(_child(look, "rStyle"), "val"))
+                raised = _attr(_child(look, "vertAlign"), "val") or _attr(_child(style, "rPr", "vertAlign"), "val")
+                walk(element, _attr(_child(look, "rFonts"), "ascii"), raised)
             elif name == "sym":
                 code = int(_attr(element, "char", "0"), 16)
-                text.append(_symbols(chr(code), _attr(element, "font")) if code < 0x10000 else "•")
+                text.append(_script(_symbols(chr(code), _attr(element, "font")) if code < 0x10000 else "•", place))
             elif name == "checkBox":
                 checked = _child(element, "checked")
                 state = _child(element, "default") if checked is None else checked
                 text.append("☑" if state is not None and _attr(state, "val", "1") in ("1", "true", "on") else "☐")
+            elif name == "ddList":
+                names = [_attr(entry, "val") for entry in _all(element, "listEntry")]
+                picked = _child(element, "default") if _child(element, "result") is None else _child(element, "result")
+                text.append(f"[{''.join(names[int(_attr(picked, 'val', '0')) :][:1]) or '빈칸'}]")
+            elif name == "textpath":  # 옛 워드아트
+                text.append(_attr(element, "string"))
             elif name == "oMath":
                 text.append(_equation(element))
             elif name == "chart":
@@ -618,7 +666,7 @@ def _word_paragraph(word: _Word, paragraph: ET.Element) -> list[Any]:
                 walk(element)
 
     walk(paragraph)
-    said = "".join(text).strip("\n")
+    said = _joined(text).strip("\n")
     heading, number, level = _word_style(word, paragraph)
     if number in word.lists:
         key, levels = word.lists[number]
@@ -671,6 +719,8 @@ def _math(element: ET.Element | None) -> str:
         return f"({group('num')}/{group('den')})"
     if name in ("sSup", "sSub", "sSubSup"):
         return f"{group('e')}{low}{high}"
+    if name == "sPre":
+        return f"{low}{high}{group('e')}"
     if name == "nary":
         return f"{mark('chr', '∫')}{low}{high} {part('e')}"
     if name == "rad":
@@ -728,7 +778,7 @@ _BUILTIN: dict[int, Any] = {22: _BOTH, 46: _PASSED} | {
     for number in numbers
 }
 _LITERAL = re.compile(r'"[^"]*"|\\.|[_*].')
-_FORMAT_PART = re.compile(r'"([^"]*)"|\\(.)|[_*].|\[([^\]]*)\]|(General)|(.)', re.S | re.I)
+_FORMAT_PART = re.compile(r'"([^"]*)"|\\(.)|[_*].|\[([^\]]*)\]|(General|G/표준)|(.)', re.S | re.I)
 _CONDITION = re.compile(r"(<=|>=|<>|<|>|=)\s*(-?\d+\.?\d*)")
 _MEETS: dict[str, Callable[[float, float], bool]] = {
     "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge, "=": operator.eq, "<>": operator.ne,
@@ -745,6 +795,8 @@ class NumberShape:
     when: tuple[str, float] | None = None
     before: str = ""
     after: str = ""
+    # 숫자 대신 보이는 글. "예";"아니오"
+    word: str = ""
     # 전화번호처럼 자리마다 채우는 모양: "0" 은 모자라면 0, "#" 은 모자라면 빈칸, 그 밖은 적힌 글자
     slots: list[str] = field(default_factory=list)
     percent: bool = False
@@ -790,7 +842,7 @@ def _number_shape(tokens: list[re.Match[str]]) -> NumberShape:
         # 값에 따라 글만 보이는 형식("예";"아니오"). 글 뒤에 값도 적는다.
         said = "".join(text for kind, text in marks if kind == "text").strip()
         if re.search(r"\w", said):
-            shape.before, shape.after = f"{said}(", ")"
+            shape.word = said
         return shape
     inside = marks[places[0] : places[-1] + 1]
     shape.before = "".join(text for kind, text in marks[: places[0]] if kind == "text").strip()
@@ -837,12 +889,14 @@ def _number(text: str, shapes: list[NumberShape]) -> str:
         shape = next((x for x in shapes if x.when is None or _MEETS[x.when[0]](value, x.when[1])), NumberShape())
     else:
         shape = shapes[1 if value < 0 and len(shapes) > 1 else 2 if value == 0 and len(shapes) > 2 else 0]
+    if shape.word:
+        return f"{shape.word}({plain})"
     if shape.slots and plain.isdigit():
         return f"{shape.before}{_fill(shape.slots, plain)}{shape.after}"
     before, after = shape.before, shape.after
-    if value < 0:
-        # 음수를 괄호나 세모로 보이는 형식도 빼기로 적는다.
-        before, after = (re.sub(r"[()\-+△▲▽▼−]", "", side).strip() for side in (before, after))
+    if value < 0 or (value == 0 and len(shapes) > 2):
+        # 음수를 괄호나 세모로, 0 을 줄표로 보이는 형식도 숫자로 적는다. "(예정)" 처럼 안에 글이 있는 괄호는 둔다.
+        before, after = (re.sub(r"(\([^()]+\))|[()\-+△▲▽▼−]", r"\1", side).strip() for side in (before, after))
     if shape.percent:
         shown = f"{_plain(round(value * 100, 10))}%"
     else:
@@ -859,7 +913,8 @@ def _format_kind(code: str) -> str | list[NumberShape]:
         return _PASSED
     shape = re.sub(r"\[[^\]]*\]|am/pm|a/p|general|g/", "", shape)
     clock = "h" in shape or "s" in shape
-    day = "y" in shape or "d" in shape or ("m" in shape and not clock)
+    # "aaa" 는 요일이다.
+    day = "y" in shape or "d" in shape or "aaa" in shape or ("m" in shape and not clock)
     if day or clock:
         return _BOTH if day and clock else _DATE if day else _TIME
     return _number_shapes(code)
@@ -905,8 +960,11 @@ def _string(element: ET.Element | None) -> str:
     """글자마다 모양이 달라 나뉜 글을 잇는다. 한자 위의 읽는 법(rPh)은 뺀다."""
     if element is None:
         return ""
-    return "".join(
-        _symbols(part.text or "", _attr(_child(run, "rPr", "rFont"), "val"))
+    return _joined(
+        _script(
+            _symbols(part.text or "", _attr(_child(run, "rPr", "rFont"), "val")),
+            _attr(_child(run, "rPr", "vertAlign"), "val"),
+        )
         for run in element
         if _name(run) in ("t", "r")
         for part in ([run] if _name(run) == "t" else run)
@@ -973,11 +1031,11 @@ def _read_xlsx(package: Package, main: str) -> list[str]:
     pages: list[str] = []
     index: list[str] = []
     cut: list[str] = []
-    left = MAX_CHARS
+    left = MAX_CHARS - 10_000  # 맨 앞에 적는 시트 목록의 몫
     for sheet in _all(workbook, "sheet"):
         kind, part = links.get(_link_id(sheet), ("", ""))
         name = " ".join(_attr(sheet, "name").split())[:100]
-        if kind != "worksheet" or part not in package:
+        if kind not in ("worksheet", "chartsheet") or part not in package:
             continue
         if left <= 0:
             cut.append(f"시트 '{name}' 은 읽지 않았다")
@@ -986,20 +1044,45 @@ def _read_xlsx(package: Package, main: str) -> list[str]:
         if _attr(sheet, "state") in ("hidden", "veryHidden"):
             title = f"[시트: {name} (숨긴 시트)]"
         lines, top, stopped = _sheet_lines(package.raw_xml(part) or b"", book, min(left, MAX_SHEET_CHARS))
-        left -= sum(map(len, lines))
+        beside = _beside_cells(package, part)
+        filled = bool(lines)
+        if beside and not filled:
+            top = "(칸에 적은 글은 없음)"
+        while True:
+            # 이어지는 쪽에서도 칸의 뜻을 알 수 있게 첫 줄을 다시 적는다.
+            head = [top, *(line[:500] for line in lines[:1])]
+            told = [f"(여기까지만 읽었다. {stopped} 뒤는 읽지 않았다)"] if stopped else []
+            made = _paged(title, [top, *lines, *told, *beside], head)
+            size = sum(map(len, made))
+            if size <= left or not lines:
+                break
+            # 다시 적은 머리줄까지 세면 넘친다. 어디까지 읽었는지 맞게 적도록 뒤의 줄을 뺀다.
+            lines = lines[: len(lines) * left // size]
+            stopped = f"{int(lines[-1].split(' ')[0].split('(')[0]):,}행" if lines else "0행"
+        if pages and (size > left or (filled and not lines)):
+            cut.append(f"시트 '{name}' 은 읽지 않았다")
+            continue
         if stopped:
             cut.append(f"시트 '{name}' 은 {stopped}까지만 읽었다")
-            lines.append(f"(여기까지만 읽었다. {stopped} 뒤는 읽지 않았다)")
+        left -= size
         index.append(f"{name}({len(pages) + 1}쪽)")
-        # 이어지는 쪽에서도 칸의 뜻을 알 수 있게 첫 줄을 다시 적는다.
-        head = [top, *(line[:500] for line in lines[:1])]
-        pages += _paged(title, [top, *lines], head)
+        pages += made
     notes = [f"(글이 많아 다 읽지 못했다. {', '.join(cut[:20])})"] if cut else []
     if len(index) > 1:
         notes.append(f"(시트 {len(index)}개: {', '.join(index[:50])})")
     if notes and pages:
         pages[0] = "\n".join([*notes, pages[0]])
     return pages
+
+
+def _beside_cells(package: Package, sheet: str) -> list[str]:
+    """시트 위에 얹은 글 상자, 그림, 차트. 제목을 여기에 적은 시트가 많다."""
+    links = dict(package.links(sheet).values())
+    drawing = links.get("drawing", "")
+    lines = [line for line in _lines(_slide_blocks(package.xml(drawing), package, package.links(drawing))) if line]
+    if "ctrlProp" in links:
+        lines.append("(확인란과 목록 단추에서 고른 값은 읽지 못함)")
+    return ["(칸 밖에 얹은 글과 그림)", *lines] if lines else []
 
 
 _MERGED = re.compile(rb'<(?:\w+:)?mergeCell\s[^>]*?ref="([A-Z]{1,3})(\d{1,7}):([A-Z]{1,3})(\d{1,7})"')
@@ -1128,11 +1211,8 @@ def _read_pptx(package: Package, main: str) -> list[str]:
     links = package.links(main)
     pages: list[str] = []
     slides = [links.get(_link_id(e), ("", ""))[1] for e in _all(package.xml(main), "sldId")]
-    left = MAX_CHARS
+    left = MAX_CHARS - 100  # 맨 앞에 적는 말의 몫
     for number, part in enumerate(slides, start=1):
-        if left <= 0:
-            pages[0] = f"(글이 많아 다 읽지 못했다. {len(slides)}쪽 가운데 {number - 1}쪽까지 읽었다)\n{pages[0]}"
-            break
         slide = package.xml(part)
         title = f"[슬라이드 {number}{' (숨긴 쪽)' if _attr(slide, 'show') in ('0', 'false') else ''}]"
         inside = package.links(part)
@@ -1141,9 +1221,12 @@ def _read_pptx(package: Package, main: str) -> list[str]:
             said = _lines(_slide_blocks(_child(package.xml(notes), "cSld", "spTree"), package, {}, only="body"))
             if any(said):
                 lines += ["메모:", *said]
-        lines = [line for line in lines if line]
-        left -= sum(map(len, lines))
-        pages += _paged(title, lines or ["(글이 없는 쪽)"])
+        made = _paged(title, [line for line in lines if line] or ["(글이 없는 쪽)"])
+        left -= sum(map(len, made))
+        if pages and left < 0:
+            pages[0] = f"(글이 많아 다 읽지 못했다. {len(slides)}쪽 가운데 {number - 1}쪽까지 읽었다)\n{pages[0]}"
+            break
+        pages += made
     return pages
 
 
@@ -1159,7 +1242,7 @@ def _slide_blocks(
         name = _name(shape)
         if name == "AlternateContent":
             blocks += _slide_blocks(_choice(shape), package, links, only)
-        elif name == "grpSp":
+        elif name in ("grpSp", "twoCellAnchor", "oneCellAnchor", "absoluteAnchor"):
             blocks += _slide_blocks(shape, package, links, only)
         elif name == "sp":
             holder = _child(shape, "nvSpPr", "nvPr", "ph")
@@ -1176,10 +1259,12 @@ def _slide_blocks(
                 blocks.append(_slide_table(table))
             if next(_all(shape, "chart"), None) is not None:
                 blocks.append(CHART)
+            if next(_all(shape, "oleObj"), None) is not None:
+                blocks.append(OBJECT)
             for ids in _all(shape, "relIds"):
                 blocks += _diagram(package, links, ids)
         elif name == "pic" and not only:
-            blocks.append(PICTURE)
+            blocks.append(PICTURE if next(_all(shape, "videoFile"), None) is None else VIDEO)
     return blocks
 
 
@@ -1190,12 +1275,14 @@ def _slide_text(paragraph: ET.Element) -> str:
         if name in ("r", "fld"):
             style = _child(run, "rPr")
             font = _attr(_child(style, "sym"), "typeface") or _attr(_child(style, "latin"), "typeface")
-            text.append(_symbols(getattr(_child(run, "t"), "text", "") or "", font))
+            raised = _attr(style, "baseline").rstrip("%")
+            place = "" if not raised.strip("-0.") else "subscript" if raised[0] == "-" else "superscript"
+            text.append(_script(_symbols(getattr(_child(run, "t"), "text", "") or "", font), place))
         elif name == "br":
             text.append("\n")
         elif name in ("AlternateContent", "m"):
             text += [_equation(e) for e in _all(_choice(run) if name != "m" else run, "oMath")]
-    said = "".join(text).strip()
+    said = _joined(text).strip()
     level = _attr(_child(paragraph, "pPr"), "lvl", "0")
     return f"{'  ' * min(int(level), 8)}{said}" if said else ""
 
@@ -1225,6 +1312,8 @@ class _Hangul:
     # 문단 모양 번호 -> (번호의 종류, 번호 id, 단계)
     heads: dict[int, tuple[str, int, int]] = field(default_factory=dict)
     lists: dict[int, dict[int, Level]] = field(default_factory=dict)
+    # 위첨자나 아래첨자인 글자 모양의 번호 -> _SCRIPTS 의 이름
+    scripts: dict[int, str] = field(default_factory=dict)
     # 이 구역의 개요가 쓰는 번호 id
     outline: int = 1
     numbers: Numbers = field(default_factory=Numbers)
@@ -1267,6 +1356,9 @@ def _read_hwpx(package: Package) -> list[str]:
             )
             for level in _all(one, "paraHead")
         }
+    for shape in _all(header, "charPr"):
+        if place := next((name for one in shape if (name := _name(one)) in _SCRIPTS), None):
+            hangul.scripts[int(_attr(shape, "id"))] = place
     sections = sorted(
         (int(found[1]), name)
         for name in package.names
@@ -1304,21 +1396,23 @@ class _Hwpx:
             if said and not self.deleted:
                 text.append(said)
 
-        def walk(parent: ET.Element) -> None:
+        def walk(parent: ET.Element, place: str = "") -> None:
             for element in parent:
                 name = _name(element)
-                if name == "t":
-                    add(element.text)
+                if name == "run":
+                    walk(element, self.hangul.scripts.get(int(_attr(element, "charPrIDRef", "0")), ""))
+                elif name == "t":
+                    add(_script(element.text or "", place))
                     for mark in element:
                         kind = _name(mark)
                         if kind in ("deleteBegin", "deleteEnd"):
                             self.deleted = kind == "deleteBegin"
                         add({"tab": "\t", "lineBreak": "\n", "nbSpace": " ", "fwSpace": " ", "hyphen": "-"}.get(kind))
-                        add(mark.tail)
+                        add(_script(mark.tail or "", place))
                 elif name == "secPr":
                     self.hangul.outline = int(_attr(element, "outlineShapeIDRef", "1"))
                 elif name == "tbl":
-                    blocks.append("".join(text))
+                    blocks.append(_joined(text))
                     text.clear()
                     blocks.extend(self.caption(element))
                     blocks.append(self.table(element))
@@ -1337,18 +1431,32 @@ class _Hwpx:
                     add(getattr(_child(element, "mainText"), "text", ""))
                     if sub := getattr(_child(element, "subText"), "text", ""):
                         add(f"({sub})")
-                elif name == "pic":
-                    add(PICTURE)
+                elif name in _OBJECT_MARKS:
+                    add(_OBJECT_MARKS[name])
                     after.extend(self.caption(element))
+                elif name == "textart":
+                    # 한글은 글맵시의 줄바꿈을 눈에 보이는 글자로 적는다.
+                    add(_attr(element, "text").replace("␍␊", "\n"))
+                    after.extend(self.caption(element))
+                elif name == "switch":  # 새 한글이 볼 차트와 옛 한글이 볼 개체를 나란히 둔 것
+                    walk(element[:1])
                 elif name in ("checkBtn", "radioBtn"):
-                    add(f"{'☑' if _attr(element, 'value') == 'CHECKED' else '☐'} {_attr(element, 'caption')} ")
+                    add(f"{_CHECKS.get(_attr(element, 'value'), UNDECIDED)} {_attr(element, 'caption')} ")
+                elif name in ("btn", "edit"):
+                    add(f"[{getattr(_child(element, 'text'), 'text', '') or _attr(element, 'caption') or '빈칸'}] ")
+                elif name in ("comboBox", "listBox"):
+                    chosen = _attr(element, "selectedValue")
+                    shown = {_attr(item, "value"): _attr(item, "displayText") for item in _all(element, "listItem")}
+                    add(f"[{shown.get(chosen) or chosen or '빈칸'}] ")
+                elif name == "scrollBar":
+                    add(UNREAD_FORM)
                 elif name == "drawText":
                     after.extend(self.inner(element))
                 elif name not in self.IGNORED:
                     walk(element)
 
         walk(paragraph)
-        blocks.append("".join(text))
+        blocks.append(_joined(text))
         shape = int(_attr(paragraph, "paraPrIDRef", "0"))
         blocks = self.hangul.paragraph(blocks, shape)
         return [block for block in blocks if block or len(blocks) == 1] + after
@@ -1376,9 +1484,9 @@ class _Hwpx:
 
 # --- 한글 (.hwp 5.x) ---
 
-_NUMBERING, _PARA_SHAPE = 23, 25
-_PARA_HEADER, _PARA_TEXT, _CTRL_HEADER, _LIST_HEADER, _TABLE = 66, 67, 71, 72, 77
-_PICTURE, _EQUATION = 85, 88
+_CHAR_SHAPE, _NUMBERING, _PARA_SHAPE = 21, 23, 25
+_PARA_HEADER, _PARA_TEXT, _PARA_CHAR_SHAPE, _CTRL_HEADER, _LIST_HEADER, _TABLE = 66, 67, 68, 71, 72, 77
+_EQUATION, _TEXT_ART, _FORM = 88, 90, 91
 # 여덟 자리를 차지하는 제어 문자. 앞의 것은 문단에 딸린 개체를 가리킨다.
 _OBJECTS = frozenset((1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23))
 _WIDE = _OBJECTS | frozenset((4, 5, 6, 7, 8, 9, 19, 20))
@@ -1474,10 +1582,15 @@ def _hwp_shapes(records: list[Record]) -> _Hangul:
             yield record
             yield from walk(record.children)
 
-    shapes = 0
+    shapes = letters = 0
     for record in walk(records):
         if record.tag == _NUMBERING:
             hangul.lists[len(hangul.lists) + 1] = _hwp_levels(record.data)
+        elif record.tag == _CHAR_SHAPE:
+            place = struct.unpack_from("<I", record.data, 46)[0] >> 15 & 3 if len(record.data) >= 50 else 0
+            if place:
+                hangul.scripts[letters] = "superscript" if place & 1 else "subscript"
+            letters += 1
         elif record.tag == _PARA_SHAPE:
             style = struct.unpack_from("<I", record.data)[0]
             kind = ("", OUTLINE, NUMBER, BULLET)[style >> 23 & 3]
@@ -1521,7 +1634,7 @@ def _hwp_paragraph(hangul: _Hangul, paragraph: Record) -> list[Any]:
         if name == b"secd" and len(control.data) >= 20:
             hangul.outline = struct.unpack_from("<H", control.data, 18)[0]
         elif name == b"tbl ":
-            blocks.append("".join(text))
+            blocks.append(_joined(text))
             text.clear()
             # 표의 기록보다 앞에 있는 문단은 표의 제목이다. "(단위: 백만원)" 도 여기에 적는다.
             table = next((n for n, r in enumerate(control.children) if r.tag == _TABLE), 0)
@@ -1546,6 +1659,8 @@ def _hwp_paragraph(hangul: _Hangul, paragraph: Record) -> list[Any]:
                 text.append(f"({small})")
         elif name == b"tcps":  # 글자 겹침
             text.append(_hwp_text(control.data, 4)[0])
+        elif name == b"form":
+            text.append(_hwp_form(next((r.data for r in control.children if r.tag == _FORM), b"")))
         elif name == b"gso ":
             draw(control.children)
 
@@ -1554,29 +1669,68 @@ def _hwp_paragraph(hangul: _Hangul, paragraph: Record) -> list[Any]:
         for record in records:
             if record.tag == _PARA_HEADER:
                 after.extend(_hwp_paragraph(hangul, record))
-            elif record.tag == _PICTURE:
-                text.append(PICTURE)
+            elif record.tag in _OBJECT_MARKS:
+                text.append(_OBJECT_MARKS[record.tag])
+            elif record.tag == _TEXT_ART:
+                text.append(_hwp_text(record.data, 32)[0])
             else:
                 draw(record.children)
 
     raw = next((r.data for r in paragraph.children if r.tag == _PARA_TEXT), b"")
+    marks = next((r.data for r in paragraph.children if r.tag == _PARA_CHAR_SHAPE), b"")
+    shapes = [*struct.iter_unpack("<II", marks[: len(marks) // 8 * 8]), (len(raw) // 2, -1)]
+    scripts = [
+        (first * 2, last * 2, hangul.scripts[shape])
+        for (first, shape), (last, _) in zip(shapes, shapes[1:]) if shape in hangul.scripts
+    ]
+
+    def letters(start: int, end: int) -> str:
+        """raw 의 한 토막. 첨자인 곳만 나눠 읽는다."""
+        said = ""
+        for first, last, place in scripts:
+            first, last = max(first, start), min(last, end)
+            if first < last:
+                said += raw[start:first].decode("utf-16-le", "replace")
+                said += _script(raw[first:last].decode("utf-16-le", "replace"), place)
+                start = last
+        return said + raw[start:end].decode("utf-16-le", "replace")
+
     at = start = 0
     while at + 2 <= len(raw):
         code = raw[at] | raw[at + 1] << 8
         if code >= 32:
             at += 2
             continue
-        text.append(raw[start:at].decode("utf-16-le", "replace"))
+        text.append(letters(start, at))
         text.append(_MARKS.get(code, ""))
         if code in _OBJECTS and (control := next(objects, None)) is not None:
             put(control)
         at += 16 if code in _WIDE else 2
         start = at
-    text.append(raw[start:at].decode("utf-16-le", "replace"))
-    blocks.append("".join(text))
+    text.append(letters(start, at))
+    blocks.append(_joined(text))
     shape = struct.unpack_from("<H", paragraph.data, 8)[0]
     blocks = hangul.paragraph(blocks, shape)
     return [block for block in blocks if block or len(blocks) == 1] + after
+
+
+def _hwp_form(data: bytes) -> str:
+    """양식 개체. 앞에 종류가, 뒤에 "Caption:wstring:5:선택 상자 Value:int:1" 처럼 이름과 값이 적혀 있다."""
+    kind, said = data[3::-1], _hwp_text(data, 12)[0]
+    words: dict[str, str] = {}
+    at = 0
+    while found := re.compile(r"\s*(\w+):(\w+):(-?\d+):?").match(said, at):
+        name, type_, word = found.groups()
+        at = found.end()
+        if type_ == "wstring":
+            size = max(0, int(word))
+            word, at = said[at : at + size], at + size
+        words.setdefault(name, word)
+    if kind in (b"+cbt", b"+rbt") and "Value" in words:
+        return f"{_CHECKS.get(words['Value'], UNDECIDED)} {words.get('Caption', '')} "
+    if kind in (b"+cob", b"+edt", b"+pbt") and ("Text" in words or "Caption" in words):
+        return f"[{words.get('Text') or words.get('Caption') or '빈칸'}] "
+    return UNREAD_FORM
 
 
 def _hwp_text(data: bytes, at: int) -> tuple[str, int]:

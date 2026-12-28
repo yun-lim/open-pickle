@@ -29,6 +29,7 @@ from .browser_session import (
     browser_conversation_id,
     browser_task_id,
 )
+from .browser_window import Window
 from .browser_worker import WebPageReader
 from .registry import Tool, ToolError, ToolUnsure
 
@@ -120,6 +121,8 @@ class _Handover:
     writing: bool = False
     # 이어서 보낸 글. 인증번호처럼 칸이 나뉘어도 하나로 가린다.
     run: str = ""
+    # 사용자가 글을 입력한 적이 있는지. 만지기만 했으면 로그인하지 않았을 수 있다.
+    wrote: bool = False
 
     def on_dialog(self, dialog: Any) -> None:
         self.dialogs.append(dialog)
@@ -214,7 +217,12 @@ class BrowserHandovers:
 
     async def _give_back(self, handover: _Handover, size: Any) -> None:
         """모델이 보던 크기로 되돌리고, 답하지 않은 창은 닫는다."""
-        handover.session.on_dialog = None
+        session = handover.session
+        session.on_dialog = None
+        if session.window.sites:
+            host = _host(session.page.url)
+            # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다.
+            await (session.signed_in(host) if handover.wrote else session.window.sign_in(host))
         with suppress(Exception):
             async with asyncio.timeout(ACTION_SECONDS):
                 for dialog in handover.dialogs:
@@ -343,6 +351,13 @@ class BrowserHandovers:
         return image
 
     async def _apply(self, handover: _Handover, action: s.BrowserInput, sent_at: float) -> None:
+        window, host = handover.session.window, _host(handover.session.page.url)
+        # 무엇을 하려고 만졌는지는 알 수 없으므로 로그인한 것으로 보고 지킨다. 돌아올 창으로는 글을 쓴 곳만 본다.
+        await window.sign_in(host)
+        if isinstance(action, s.BrowserText):
+            handover.wrote = True
+            await handover.session.signed_in(host, typed=True)
+        window.press(handover.session.page)
         if handover.dialogs:
             await self._answer_dialog(handover, action, sent_at)
             return
@@ -360,6 +375,8 @@ class BrowserHandovers:
         view = (await cdp.send("Page.getLayoutMetrics"))["cssVisualViewport"]
         width, height = view["clientWidth"], view["clientHeight"]
         mouse, keyboard = page.mouse, page.keyboard
+        if isinstance(action, s.BrowserTap):
+            window.press(page, *await self._frames_at(page, action.x * width, action.y * height))
 
         async def act() -> None:
             # 엔터나 버튼으로 페이지가 넘어가기 전에, 사이트가 고쳐 쓴 것까지 읽어 둔다.
@@ -381,17 +398,31 @@ class BrowserHandovers:
                     await mouse.move(width / 2, height / 2)
                     await mouse.wheel(0, action.dy * height)
                 case s.BrowserBack():
-                    await self._back(page, cdp)
+                    await self._back(window, page, cdp)
             if handover.writing:
                 await self._remember_written(handover.session, page)
 
         await self._unless_dialog(handover, act())
 
     @staticmethod
-    async def _back(page: Any, cdp: Any) -> None:
+    async def _frames_at(page: Any, x: float, y: float) -> list[str]:
+        """누른 자리에 있는 프레임의 호스트."""
+        from playwright.async_api import Error as PlaywrightError
+
+        hosts = []
+        for frame in page.frames[1:]:
+            with suppress(PlaywrightError):
+                box = await (await frame.frame_element()).bounding_box()
+                if box and 0 <= x - box["x"] <= box["width"] and 0 <= y - box["y"] <= box["height"]:
+                    hosts.append(_host(frame.url))
+        return hosts
+
+    @staticmethod
+    async def _back(window: Window, page: Any, cdp: Any) -> None:
         history = await cdp.send("Page.getNavigationHistory")
         before = history["entries"][: history["currentIndex"]]
         if before and before[-1]["url"] != "about:blank":
+            window.opened = before[-1]["url"]
             await page.go_back(wait_until="commit", timeout=ACTION_SECONDS * 1000)
         elif len(page.context.pages) > 1:
             await page.close()

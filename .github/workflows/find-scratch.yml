@@ -5,6 +5,32 @@ on:
 permissions:
   contents: read
 jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: |
+          pip install --quiet -e server aiohttp pillow
+          (cd android && bash ./gradlew --no-daemon -q :app:assembleDebug) && cp android/app/build/outputs/apk/debug/app-debug.apk find-emu/app.apk
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Asia/Seoul
+          script: bash find-emu/find.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: emulator, path: find-emu/out, retention-days: 7}
   screens:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -14,7 +40,7 @@ jobs:
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests and pictures
-        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest*' --tests '*SkippedHistoryTest*' --tests '*FoundTextTest*' --tests '*ChatTimelineTest*' --tests '*ChatHistoryApiTest*' --tests '*OpenTaskTest*' --continue > screens.log 2>&1
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ChatScreenTest*' --tests '*SkippedHistoryTest*' --tests '*FoundTextTest*' --tests '*ChatTimelineTest*' --tests '*ChatHistoryApiTest*' --tests '*OpenTaskTest*' --tests '*NoticeOverSheetTest*' --tests '*PhoneNotificationsTest*' --continue > screens.log 2>&1
         working-directory: android
       - if: always()
         run: |
@@ -26,7 +52,7 @@ jobs:
       - name: Pictures of the old app
         if: always()
         run: |
-          git checkout -q 85531cb -- app/src/main app/src/debug
+          git checkout -q origin/main -- app/src/main app/src/debug
           rm -f app/src/main/java/com/openpickle/app/ui/{FindScreen,SkippedHistory}.kt
           find app/src/test -name '*.kt' ! -name FindPictures.kt -delete
           rm -rf app/build/find-pictures; mkdir -p app/build/before
@@ -36,3 +62,21 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: find, path: "android/screens.log\nandroid/before.log\nandroid/out", retention-days: 7}
+  mutant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: {group: [0, 1, 2, 3, 4]}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - run: |
+          for n in $(seq ${{ matrix.group }} 5 20); do
+            python3 ../.github/mutate.py $n || true
+            git checkout -q -- app/src/main
+          done
+        working-directory: android

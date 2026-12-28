@@ -149,17 +149,18 @@ class FindPictures {
         frames(30)
         shoot("4-files")
         type("치과 예약")
-        waitFor("결과") { shown().any { "10월" in it } }
+        frames(5)
+        waitFor("결과") { "찾는 중…" !in shown() && "오픈 피클" in shown() && shown().any { "도보 4분" in it } }
         frames(30)
         shoot("5-results")
-        press("바른치과")
+        press("도보 4분")
         waitFor("자리") { "찾을 말" !in shown() }
         frames(30)
         shoot("6-place")
         frames(200)
         shoot("7-place-after")
         press("지난 글 찾기")
-        frames(40)
+        waitFor("다시 열림") { "찾을 말" in shown() }
         type("하와이")
         server.requestApproval()
         waitFor("없음") { "맞는 글이 없습니다." in shown() && "승인을 기다리는 일이 있습니다" in shown() }

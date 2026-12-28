@@ -1,0 +1,127 @@
+"""임시: 지난 글 찾기를 에뮬레이터에서 진짜 서버로 본다."""
+import pathlib, re, subprocess, sys, time
+sys.path.insert(0, "android")
+import chat_ui_smoke as smoke
+
+LAST = 259
+
+
+class Phone(smoke.Device):
+    def ok(self, good, label, **more):
+        self.checks.append(bool(good)); print("OK  " if good else "FAIL", label, more or "", flush=True)
+
+    def nodes(self):
+        for _ in range(5):
+            try: return super().nodes()
+            except Exception: time.sleep(1)
+        return []
+
+    def box(self, label, exact=False):
+        for n in self.nodes():
+            for t in (n.get("text") or "", n.get("content-desc") or ""):
+                if t == label or (not exact and label in t): return tuple(map(int, re.findall(r"\d+", n.get("bounds"))))
+
+    def wait(self, label, exact=False):
+        for _ in range(25):
+            if (b := self.box(label, exact)): return b
+            if (b := self.box("Close app") if self.box("isn't responding") else self.box("Got it")): self.at(b)
+            time.sleep(0.5)
+        self.ok(False, "waited for " + label, labels=[n.get("content-desc") or n.get("text") for n in self.nodes() if n.get("content-desc") or n.get("text")]); return (0, 0, 1, 1)
+
+    def at(self, b): self.shell("input", "tap", str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2))
+    def press(self, label, exact=True): self.at(self.wait(label, exact))
+
+    def rows(self):
+        out = {}
+        for n in self.nodes():
+            m = re.fullmatch(r"글 (\d+)", n.get("text") or "")
+            t = n.get("text") or ""
+            number = int(m[1]) if m else 120 if t.startswith("KTX 부산") else 121 if t.startswith("KTX 는") else 230 if t.startswith("그때 KTX") else None
+            if number is not None: out[number] = tuple(map(int, re.findall(r"\d+", n.get("bounds"))))
+        return dict(sorted(out.items()))
+
+    def drag(self, up=True, by=0.45):
+        w, h = self.size; a, b = int(h * 0.75), int(h * (0.75 - by))
+        if not up: a, b = b, a
+        self.shell("input", "swipe", str(w // 2), str(a), str(w // 2), str(b), "700"); time.sleep(0.8)
+
+    def keyboard(self): return "mInputShown=true" in self.shell("dumpsys", "input_method")
+
+    def look(self, night, scale):
+        self.shell("cmd uimode night " + ("yes" if night else "no") + "; true"); self.shell("settings", "put", "system", "font_scale", str(scale)); time.sleep(4)
+
+    def through(self, first, last, up, label):
+        seen, joined = set(), True
+        for _ in range(60):
+            if self.box("사이의 대화를"): time.sleep(1); continue
+            now = list(self.rows()); 
+            if now and now != list(range(now[0], now[-1] + 1)): joined = False; print("not joined", now)
+            seen |= set(now)
+            if (last if up else first) in seen: break
+            self.drag(up)
+        missing = sorted(set(range(first, last + 1)) - seen)
+        self.ok(joined and not missing, label, missing=missing[:10])
+
+    def go(self):
+        self.shell("pm", "clear", smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
+        for k, v in (("accelerometer_rotation", "0"), ("user_rotation", "0"), ("font_scale", "1.0")): self.shell("settings", "put", "system", k, v)
+        self.shell("cmd uimode night no; true"); self.shell("run-as", smoke.APP, "mkdir", "-p", "shared_prefs")
+        self.shell(f"pm grant {smoke.APP} android.permission.POST_NOTIFICATIONS 2>/dev/null; true"); self.shell("dumpsys", "deviceidle", "whitelist", "+" + smoke.APP)
+        prefs = f'<map><string name="runtime_url">http://127.0.0.1:{smoke.PORT}</string><string name="api_token">{smoke.TOKEN}</string></map>'
+        self.adb("shell", "-T", "run-as", smoke.APP, "tee", "shared_prefs/connection.xml", data=prefs.encode())
+        self.size = tuple(map(int, re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))[-1]))
+        self.launch(); self.wait(f"글 {LAST}"); time.sleep(2); self.shot("01-chat")
+
+        self.press("지난 글 찾기"); self.wait("날짜로 가기"); time.sleep(4)
+        self.ok(self.keyboard(), "the keyboard is open for typing"); self.shot("02-find")
+        self.shell("input", "text", "KTX"); self.wait("그때 KTX"); time.sleep(1); self.shot("03-results")
+        order = [self.box(t)[1] for t in ("그때 KTX", "KTX 는 오전", "KTX 부산") if self.box(t)]
+        self.ok(len(order) == 3 and order == sorted(order), "newest first", tops=order)
+        self.press("KTX 부산", False); time.sleep(0.9); self.shot("04-place-marked")
+        time.sleep(3); self.shot("05-place"); rows = self.rows(); top = next(iter(rows), None)
+        self.ok(self.box("찾을 말", True) is None and top in (119, 120) and 120 in rows and rows[120][1] < self.size[1] * 0.25, "the found message is at the top", top=top, at=rows.get(120))
+        self.ok(not self.keyboard(), "the keyboard is closed")
+        self.through(120, LAST, True, "scrolling down joins up with now")
+        self.shot("06-now")
+
+        self.press("지난 글 찾기"); self.wait("그때 KTX"); time.sleep(2); self.ok(not self.keyboard(), "opening it again keeps the results in view"); self.shot("07-again")
+        self.press("찾을 말 지우기"); self.wait("날짜로 가기"); time.sleep(1)
+        if self.keyboard(): self.shell("input", "keyevent", "KEYCODE_BACK"); time.sleep(1)
+        self.ok(self.box("날짜로 가기") is not None, "back closes only the keyboard")
+        self.shot("08-media"); self.press("파일"); self.wait("임대차 계약서.pdf"); time.sleep(1); self.shot("09-files")
+        self.press("임대차 계약서.pdf"); time.sleep(4); rows = self.rows()
+        self.ok(124 in rows and rows[124][1] < self.size[1] * 0.45, "a file opens its message", rows=list(rows)[:4]); self.shot("10-file-place")
+
+        self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2); self.shot("11-date")
+        self.press("Previous month"); time.sleep(2)
+        day = next(n for n in self.nodes() if re.fullmatch(r"0?6 \w+ 2026", n.get("content-desc") or "")); said = day.get("content-desc")
+        self.at(tuple(map(int, re.findall(r"\d+", day.get("bounds"))))); self.press("OK"); time.sleep(4); self.shot("12-date-place")
+        label = next((n.get("text") for n in self.nodes() if re.fullmatch(r"\d+월 \d+일 .요일", n.get("text") or "")), None)
+        self.ok(label and " 6일" in label, "the day is at the top", picked=said, label=label)
+
+        # 옛 자리에서 찾기와 날짜 고르기를 연 채 답 알림을 누른다.
+        self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2)
+        self.shell("am", "start", "-n", smoke.ACTIVITY, "--es", "notice_id", "n1", "--es", "task_id", f"task_{LAST // 2}"); time.sleep(6); self.shot("13-from-notification")
+        self.ok(LAST in self.rows() and self.box("OK", True) is None and self.box("찾을 말", True) is None, "a notification closes the finder and shows the newest answer", rows=list(self.rows())[-3:])
+        self.through(130, LAST, False, "scrolling up from now joins up with the past")
+
+        for name, night, scale in (("dark", True, 1.0), ("large", False, 1.6)):
+            self.look(night, scale); self.launch(); time.sleep(2)
+            self.press("지난 글 찾기"); self.wait("날짜로 가기"); time.sleep(2)
+            if self.keyboard(): self.shell("input", "keyevent", "KEYCODE_BACK"); time.sleep(1)
+            self.shot(f"20-{name}-find"); self.press("찾을 말"); time.sleep(2); self.shell("input", "text", "KTX"); self.wait("그때 KTX"); time.sleep(1); self.shot(f"21-{name}-results")
+            self.press("KTX 부산", False); time.sleep(0.9); self.shot(f"22-{name}-place"); time.sleep(3)
+            self.press("지난 글 찾기"); time.sleep(1); self.press("찾을 말 지우기"); time.sleep(1)
+            for _ in range(3):
+                if self.box("찾을 말", True): self.shell("input", "keyevent", "KEYCODE_BACK"); time.sleep(1)
+        self.look(False, 1.0)
+        self.shell("svc wifi disable; svc data disable; true"); self.adb("reverse", "--remove-all"); time.sleep(2)
+        self.press("지난 글 찾기"); time.sleep(3); self.shot("30-offline"); self.ok(self.box("다시 불러오기") is not None, "a failure offers a retry")
+
+
+out = pathlib.Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)
+phone = Phone(sys.argv[1], out)
+try:
+    phone.go()
+except Exception as error:
+    phone.shot("99-stopped"); print("FAIL stopped", repr(error), flush=True); raise

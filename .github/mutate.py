@@ -21,6 +21,8 @@ M = [
     ("끝에 닿아도 빈 곳을 남김", SKIP, "        next == null || page.items.any { it.id == end } -> null\n", "        next == null -> null\n"),
     ("빈 곳 뒤에 날짜를 다시 보이지 않음", LINE, "            add(ChatRow.Skipped)\n            day = null\n", "            add(ChatRow.Skipped)\n"),
     ("보일 글이 없는 쪽에서 목록을 바꿈", SKIP, "lastShown(merged, page) ?: return PastHistory(bubbles, skipped, olderCursor)", "lastShown(merged, page) ?: return PastHistory(merged, null, page.nextCursor)"),
+    ("알림을 눌러도 찾기를 닫지 않음", CHAT, "        viewing = null\n        finding = false\n", "        viewing = null\n"),
+    ("날짜 고르기를 닫지 않음", FIND, "onDispose { picker?.dismiss() }", "onDispose { }"),
     ("찾는 중 줄에 이름을 줌", FIND, "pages.items.isEmpty()) line(null) {", 'pages.items.isEmpty()) line("end") {'),
     ("맞은 부분의 둘레를 보이지 않음", FIND, "    var from = if (first <= SNIPPET_LEAD) 0 else first - SNIPPET_LEAD\n", "    var from = 0\n"),
 ]
