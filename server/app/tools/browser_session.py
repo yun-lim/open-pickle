@@ -652,6 +652,8 @@ class BrowserSessions:
             await self._leave(session)
 
     async def _leave(self, session: Session) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
         left, session.window.left = session.window.left, None
         await self._change_window(session, Window(entered={_host(left.url)}))
         page = session.page
@@ -667,6 +669,13 @@ class BrowserSessions:
         await page.route("**/*", post, times=1)
         try:
             await self._load(session, left.url)
+        except PlaywrightError:
+            # 보냈는데 답만 받지 못했을 수 있다. 다시 하라고 하면 주문이나 접수가 두 번 될 수 있다.
+            session.elements = {}
+            raise ToolUnsure(
+                f"{_host(left.url)} 에 폼을 보냈지만 답을 받지 못해 접수됐는지 알 수 없습니다. 다시 열거나 누르지 말고, "
+                "그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
+            ) from None
         finally:
             if not page.is_closed():
                 await page.unroute("**/*")

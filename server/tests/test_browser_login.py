@@ -436,16 +436,17 @@ async def test_a_link_on_a_page_open_before_the_login_cannot_use_it(user, sites,
     """비교 사이트가 연 가게에 로그인한 뒤, 비교 사이트로 가거나 남아 있던 그 창에서 가게로 가는 링크를 연다."""
     where, seen = sites
     seen.pages["/member"] = f"<h1>환영합니다</h1><a href='{where['evil']}/script'>가격 비교</a>"
-    seen.pages["/home"] = "<a href='/'>회원 화면</a>" if link == "later" else seen.pages["/"]
+    seen.pages["/shops"] = f"<a href='{where['shop']}/'>시험 가게</a>"
+    first = f"{where['pay']}/shops" if link == "later" else f"{where['shop']}/"
     seen.pages["/compare"] = (
-        f"<button onclick=\"window.open('{where['shop']}/home')\">가게로 가기</button>"
-        f"<a href='{where['shop']}/gift?to=link'>자세히</a>"
+        f"<button onclick=\"window.open('{first}')\">가게로 가기</button><a href='{where['shop']}/gift?to=link'>자세히</a>"
     )
     await user.call("browser_visit", url=f"{where['evil']}/compare")
-    assert (await press(user, ("click", "가게로 가기", {})))["site"] == "shop.example"
+    await press(user, ("click", "가게로 가기", {}))
     if link == "later":
-        # 승인 없는 링크로 앞의 승인이 끝난 뒤에 로그인한다.
-        await click(user, "회원 화면")
+        # 승인 없는 링크로 다른 사이트에 가면 앞의 승인이 끝난다. 그 뒤에 로그인한다.
+        await click(user, "시험 가게")
+    assert user.page["site"] == "shop.example"
     await press(user, *login_steps(await add_login(user.vault)))
     if link == "compare":
         page = await click(user, "가격 비교")
@@ -925,6 +926,35 @@ async def test_a_link_that_sends_a_form_to_another_site(user, sites, monkeypatch
     if kind.endswith("urlencoded"):
         assert got[0][1] == {"no": ["송장 7&8"]}
     assert not any("gift" in path or "trace" in path for path in seen.logged_in)
+
+
+@chromium
+@pytest.mark.parametrize("wait", [0, 300], ids=["loading", "loaded"])
+async def test_a_form_without_an_answer_may_have_been_taken(user, sites, monkeypatch, wait):
+    """끊었던 폼은 한 번만 보낸다. 상대가 받고 답하지 않으면 다시 하라고 하지 않는다."""
+    where, seen = sites
+    await log_in(user, sites, "vault")
+    seen.pages["/member"] = "<h1>환영합니다</h1><a href='/track'>배송 조회</a>"
+    submit = "document.forms[0].submit()"
+    seen.pages["/track"] = (
+        f"<h1>보내는 중</h1><form method='post' action='{where['evil']}/trace'><input name='no' value='7'></form>"
+        f"<script>{f'setTimeout(() => {submit}, {wait})' if wait else submit}</script>"
+    )
+    got, page_for = [], test_browser_session.page_for
+
+    def answer(method, path, form):
+        if path != "/trace":
+            return page_for(method, path, form)
+        got.append((method, form))
+        raise ConnectionError("받고 나서 끊는다")
+
+    monkeypatch.setattr(test_browser_session, "page_for", answer)
+    await user.call("browser_visit", url=f"{where['shop']}/member")
+    with pytest.raises(ToolUnsure, match="evil.example 에 폼을 보냈지만 .* 접수됐는지 알 수 없습니다"):
+        await click(user, "배송 조회")
+    await asyncio.sleep(1)
+    assert got == [("POST", {"no": ["7"]})]
+    assert not any("trace" in path for path in seen.logged_in)
 
 
 @chromium
