@@ -46,7 +46,9 @@ def lost(said):
 def box(n): return list(map(int, re.findall(r"\d+", n.get("bounds"))))
 def center(n): a, b, c, e = box(n); return (a + c) // 2, (b + e) // 2
 def click(n): sh("input", "tap", *map(str, center(n))); time.sleep(1.2)
-def label(n): return n.get("text") or n.get("content-desc") or ""
+def label(n):
+    """인용은 글이 질문과 같으므로 설명("인용: …")을 준다."""
+    desc = n.get("content-desc") or ""; return desc if desc.startswith("인용: ") else n.get("text") or desc
 def seen(found=None): return [label(n) for n in (nodes() if found is None else found) if label(n)]
 def find(pattern, t=25, everything=False):
     end = time.time() + t

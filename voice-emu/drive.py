@@ -56,9 +56,10 @@ def wait_messages(n, t=25):
 def api(method, path, body=None):
     q = urllib.request.Request("http://127.0.0.1:8000/api/v1" + path, method=method, data=json.dumps(body).encode() if body else None, headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     with urllib.request.urlopen(q, timeout=10) as r: b = r.read(); return json.loads(b) if b else None
-def start(token=TOKEN):
+def start(token=TOKEN, keep=False):
+    # 앱은 직접 마이크를 여는 인식기를 기기에 적어 두고 다시 켜도 기억한다. 흐름마다 처음 쓰는 폰에서 시작하려고 지운다.
     prefs = f'<map><string name="runtime_url">http://127.0.0.1:8000</string><string name="api_token">{token}</string></map>'
-    sh("am", "force-stop", PKG); adb("shell", "-T", "run-as", PKG, "tee", "shared_prefs/connection.xml", data=prefs.encode())
+    sh("am", "force-stop", PKG); keep or sh("run-as", PKG, "rm", "-f", "shared_prefs/dictation.xml"); adb("shell", "-T", "run-as", PKG, "tee", "shared_prefs/connection.xml", data=prefs.encode())
     sh("am", "start", "-W", "-n", PKG + "/.MainActivity"); time.sleep(4)
 def fake(**extra):
     args = []
@@ -167,7 +168,8 @@ def main():
     # 소리를 읽지 않는 인식기: 직접 듣게 하고 이어 듣는다
     fake(mode="pipe=0"); n = len(heard()); listen(); line = wait_line("^ears listen.*audio=false", n, 12); time.sleep(1); r = now_recording(); log("a recognizer that ignores the pipe listens by itself", line and not ours(r) and any_in(seen(), LISTENING), (line, r))
     fake(rms="6"); fake(final="스스로"); time.sleep(1); fake(error="6"); time.sleep(1); fake(final="듣는 말"); time.sleep(1); fake(partial="끝"); tap(STOP); time.sleep(2); t = field(); log("and goes on joining until stopped", t == "스스로 듣는 말 끝", (t, heard()[n:])); clear(); hide()
-    n = len(heard()); line = listen(); log("the next time it is asked to listen by itself at once", line and "audio=false" in line, line); tap(CANCEL); fake(mode="pipe=1")
+    n = len(heard()); line = listen(); log("the next time it is asked to listen by itself at once", line and "audio=false" in line, line); tap(CANCEL)
+    start(keep=True); line = listen(); log("a restarted app still asks it to listen by itself at once", line and "audio=false" in line, line); tap(CANCEL); fake(mode="pipe=1")
     review(); switched()
     # 1분 조용히
     start(); listen(); fake(segment="일 분 전에 한 말"); time.sleep(66); t = field(); s = seen(); shot("13-one-minute"); log("one quiet minute ends it, says so, keeps the words", t == "일 분 전에 한 말" and any_in(s, "1분 동안 말소리가 없어") and not now_recording(), (t, s)); clear(); hide()
