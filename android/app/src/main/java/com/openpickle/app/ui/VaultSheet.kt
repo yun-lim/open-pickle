@@ -43,7 +43,7 @@ private fun VaultItem.createdText(now: ZonedDateTime): String = momentText(creat
 
 /** 볼트 시트. 저장한 항목을 보고 지운다. 값은 서버가 돌려주지 않는다. 추가는 [VaultInputDialog] 에서 한다. */
 @Composable
-internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onBack: () -> Unit, onDismiss: () -> Unit) {
+internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDismiss: () -> Unit) {
     var generation by remember(client) { mutableIntStateOf(0) }
     var state by remember(client, generation) { mutableStateOf<VaultListState?>(null) }
     var adding by remember { mutableStateOf(false) }
@@ -89,7 +89,6 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onBack
 
     OpenPickleSheet(
         onDismiss = onDismiss,
-        onBack = onBack,
         dismissible = !busy,
         securePolicy = SecureFlagPolicy.SecureOn,
         confirm = deleting?.let { item ->
