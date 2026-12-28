@@ -63,6 +63,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -2148,6 +2149,44 @@ class ChatScreenTest {
         waitFor("단추") { "안 됐음" in shown() }
         frames(20)
         assertEquals(before, tops("승인"))
+    }
+
+    /** 손가락으로 한 번 누른다. */
+    private fun tap(label: String) {
+        val view = activity.get().window.decorView
+        val (x, y) = middle(label)
+        val at = SystemClock.uptimeMillis()
+        listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEach { action ->
+            MotionEvent.obtain(at, at, action, x, y, 0).let { event -> view.dispatchTouchEvent(event).also { event.recycle() } }
+        }
+        frames(5)
+    }
+
+    private fun decisions() = server.log.count { it.endsWith("/decision") }
+
+    @Test
+    fun `쓰는 중에 뜬 승인 카드는 이어 누른 손가락을 잠깐 무시한다`() {
+        open()
+        val asked = System.nanoTime()
+        server.ask("메일")
+        waitFor("카드") { "거절" in shown() }
+        tap("거절")
+        // 화면의 delay 는 이 시험에서도 실제 시간으로 센다.
+        assumeTrue("기기가 느려 이미 눌려도 되는 때이다", System.nanoTime() - asked < TimeUnit.MILLISECONDS.toNanos(600))
+        Thread.sleep(700)
+        frames(5)
+        assertEquals(server.log.toString(), 0, decisions())
+        tap("거절")
+        waitFor("거절") { decisions() == 1 }
+    }
+
+    @Test
+    fun `앱을 열 때 이미 기다리던 승인 카드는 바로 눌린다`() {
+        server.ask("메일")
+        open(wait = false)
+        waitFor("카드") { "거절" in shown() }
+        tap("거절")
+        waitFor("거절") { decisions() == 1 }
     }
 
     @Test

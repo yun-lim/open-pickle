@@ -174,6 +174,15 @@ class LoginCardsTest {
     }
 
     @Test
+    fun `직접 로그인하겠다고 알리지 못했으면 화면이 와도 저절로 열지 않는다`() = runTest {
+        event(card())
+        answer = { 500 to "{}" }
+        assertEquals("알리지 못했습니다. 다시 눌러 주세요.", logins.finish(logins.waiting.single(), direct = true))
+        handovers.onEvent(handover("task_1"))
+        assertNull(handovers.opened)
+    }
+
+    @Test
     fun `그만두면 화면을 열지 않는다`() = runTest {
         event(card())
         answer = { 200 to card(status = "canceled") }

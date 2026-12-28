@@ -83,6 +83,7 @@ class ConnectorClientTest {
     @Test
     fun `모르는 권한은 이름을 그대로 보인다`() {
         assertEquals("메일 읽기", scopeText("https://www.googleapis.com/auth/gmail.readonly"))
+        assertEquals("드라이브 파일 보기", scopeText("https://www.googleapis.com/auth/drive.readonly"))
         assertEquals("drive.file", scopeText("https://www.googleapis.com/auth/drive.file"))
     }
 }
