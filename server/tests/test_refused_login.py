@@ -16,6 +16,7 @@ from .test_browser_session import shop  # noqa: F401
 
 REFUSED = "/v3/signin/rejected?continue=https%3A%2F%2Fshop.example%2Fcb%3Fstate%3Dsecret-state"
 CLOSE = '<button style="top:300px" onclick="window.close()">닫기</button>'
+RETRY = """<button style="top:350px" onclick="location = '/ask'">다시 시도</button>"""
 FORM = '<input name="id" aria-label="아이디" style="top:200px"><input type="password" style="top:250px">'
 TITLED = PHONE + """<input aria-label="아이디" style="top:100px" oninput="document.title = '다시 확인: ' + this.value">"""
 
@@ -34,7 +35,7 @@ def pages(monkeypatch):
         "/": button(f"location = {google(REFUSED)}"),
         "/popup": button(f"window.open({google('/o/oauth2/auth?client_id=1')})"),
         "/o/oauth2/auth?client_id=1": f"=> {REFUSED}",
-        REFUSED: PHONE + CLOSE + "<script>document.title = '로그인 - Google 계정'</script>",
+        REFUSED: PHONE + CLOSE + RETRY + "<script>document.title = '로그인 - Google 계정'</script>",
         "/titled": TITLED,
         "/ko": "<h1>로그인할 수 없음</h1><p>브라우저 또는 앱이 안전하지 않을 수 있습니다.</p>",
         "/en": "<h1>Couldn’t sign you in</h1><p>This browser or app may not be secure.</p>",
@@ -106,6 +107,17 @@ async def test_a_refusal_in_a_closed_window_is_remembered(phone, shop):  # noqa:
     await phone.handovers.finish(handover.id, "done")
     done = json.loads(await running)["handover"]
     assert done.startswith(browser_handover.DONE) and "Google 이 Google 로그인을 막았습니다" in done
+
+
+async def test_a_refusal_is_remembered_when_the_user_tries_google_again(phone, shop):  # noqa: F811
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await settled(lambda: phone.window.evaluate("document.title.startsWith('로그인')"))
+    await phone.screen(handover)
+    await phone.tap(handover, 350)
+    await settled(lambda: phone.window.evaluate("location.pathname === '/ask'"))
+    assert "Google 이 Google 로그인을 막았습니다" in await stop(phone, handover, running)
 
 
 async def test_other_screens_only_say_where_the_user_stopped(phone, shop, monkeypatch):  # noqa: F811
