@@ -174,6 +174,7 @@ from .tools.about import ABOUT_NOW, asks_about_app, build_about_tool
 from .tools.about import NAME as ABOUT_NAME
 from .tools.addresses import KnownAddresses
 from .tools.browser_handover import BrowserHandovers, HandoverError
+from .tools.browser_login import LoginError, LoginRequests
 from .tools.browser_session import (
     BrowserSessions,
     browser_conversation_id,
@@ -296,6 +297,7 @@ class Runtime:
     browser_sessions: BrowserSessions | None = None
     # 그 페이지를 잠시 사용자의 폰으로 넘긴 것
     handovers: BrowserHandovers | None = None
+    logins: LoginRequests | None = None
     # 승인 대기 중인 태스크 코루틴이 기다리는 Future
     approval_waiters: dict[str, asyncio.Future[None]] = field(default_factory=dict)
     voice_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -440,6 +442,11 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.browser_sessions, browser_reader, partial(_announce_handover, runtime)
     )
     runtime.tools.extend(runtime.handovers.tools())
+    runtime.logins = LoginRequests(
+        runtime.browser_sessions, runtime.handovers, vault, partial(_announce_login, runtime)
+    )
+    if vault.enabled:
+        runtime.tools.extend(runtime.logins.tools())
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
@@ -1738,6 +1745,27 @@ async def _announce_handover(
     )
 
 
+async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
+    """로그인 카드를 띄웠거나 끝났다고 알린다. 감사 로그에는 띄운 것과 끝난 것만 남긴다."""
+    data = {"login": login.model_dump(mode="json")}
+    if login.status != "waiting":
+        await rt.store.add_audit("system", "vault.login_ended", login.id, {"status": login.status})
+        await rt.publish("vault.login.updated", data)
+        return
+    ids = {"conversation_id": login.conversation_id, "task_id": login.task_id}
+    await rt.store.add_audit(
+        "system", "vault.login_asked", login.id, {"task_id": login.task_id, "site": login.site}
+    )
+    await rt.publish("vault.login.requested", data)
+    await _notify(
+        rt,
+        kind="vault_login",
+        title="로그인이 필요해요",
+        body=f"{login.site} 의 아이디와 비밀번호를 적어 주세요",
+        payload={"login_id": login.id, **ids},
+    )
+
+
 async def _close_denied(rt: Runtime, approval: s.Approval, reason: str) -> s.Task:
     """승인하지 않은 태스크를 취소한다. 그 일이 없어도 답할 수 있거나 이미 다 쓴 답이 있으면 계속 답하게 둔다.
 
@@ -2730,6 +2758,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(HandoverError)
     async def handover_error_handler(request: Request, exc: HandoverError) -> JSONResponse:
+        return await http_exception_handler(
+            request, HTTPException(exc.status, detail=str(exc), headers=NO_STORE)
+        )
+
+    @app.exception_handler(LoginError)
+    async def login_error_handler(request: Request, exc: LoginError) -> JSONResponse:
         return await http_exception_handler(
             request, HTTPException(exc.status, detail=str(exc), headers=NO_STORE)
         )
