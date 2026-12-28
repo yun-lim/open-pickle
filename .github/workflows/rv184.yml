@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [a, b, c, d]
+        part: [c, e]
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
