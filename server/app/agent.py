@@ -42,6 +42,7 @@ from .approvals import (
     without_receipt,
 )
 from .files import FILES_HEADER, with_images
+from .quick import QUICK_TOOLS
 from .router import (
     Capability,
     ModelChunk,
@@ -493,6 +494,7 @@ async def run_agent(
     asks_file: bool = False,
     on_more: Callable[[bool], Awaitable[More | None]] | None = None,
     resumed: EarlierWork | None = None,
+    quick: bool = False,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -513,6 +515,8 @@ async def run_agent(
     무언가를 바꾸는 툴은 답을 다 쓰면서 부르기도 하므로 그 앞의 말은 답으로 본다.
     on_more 는 다음 단계로 가기 전과 답을 다 쓴 뒤(참)에 불러, 그사이 사용자가 이어서 한 말을 받는다. 답을 다 쓴 뒤에
     받았으면 그 말까지 반영해 처음부터 다시 쓴다.
+    quick 이면 생각하는 단계를 끈 채 시작한다. QUICK_TOOLS 밖의 툴을 부르거나, 툴이 실패하거나, 이어서 온 말이 있거나,
+    답을 고쳐 써야 하면 그때부터 켠다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -607,12 +611,13 @@ async def run_agent(
         await on_text(part)
 
     async def more_words(clock: asyncio.Timeout, finishing: bool) -> More | None:
-        nonlocal asked, asks_file, read_untrusted, pictures
+        nonlocal asked, asks_file, read_untrusted, pictures, quick
         if on_more is None:
             return None
         async with _off_the_clock(clock):
             more = await on_more(finishing)
         if more is not None:
+            quick = False
             asked = f"{asked}\n{more.text}"
             read_untrusted = read_untrusted or more.read_untrusted
             if pictures is not None:
@@ -713,6 +718,9 @@ async def run_agent(
                     ),
                     patient=limits.patient,
                     must_call_tool=must_act,
+                    # 마무리할 때는 생각하다가 상한에 닿아 찾은 것까지 버리지 않게, 툴을 강제할 때는 함께 받지 않는 모델
+                    # 서버가 있어 끈다.
+                    may_think=not (quick or must_act or wrap_up_from is not None),
                     clock=clock,
                 )
                 step: list[str] = []
@@ -720,6 +728,7 @@ async def run_agent(
                 held: list[str] = []
                 guard = ReceiptGuard()
                 calls: list[ToolCall] = []
+                reasoning = ""
                 truncated = False
                 async with aclosing(router.stream(request)) as stream:
                     async for chunk in stream:
@@ -734,10 +743,13 @@ async def run_agent(
                             else:
                                 held.append(part)
                         calls.extend(chunk.tool_calls)
+                        reasoning += chunk.reasoning
                         truncated = truncated or chunk.truncated
                         tokens += chunk.usage.total if chunk.usage else 0
                 if review is None and not must_act:
                     await emit(guard.flush())
+                # 생각한 글을 돌려주지 않으면 이어지는 요청을 거절하는 모델 서버가 있다.
+                thought = {"reasoning_content": reasoning} if reasoning else {}
                 if truncated:
                     raise LimitExceeded(
                         "토큰 상한에 닿아 중단했습니다. 질문을 나누어 다시 보내 주세요"
@@ -800,9 +812,10 @@ async def run_agent(
                         await replace_answer(doubts.settle(answer))
                         return "".join(text)
                     review, draft, finished = doubts, answer, frozenset(changed)
+                    quick = False
                     before_draft = len(messages)
                     messages += [
-                        {"role": "assistant", "content": answer},
+                        {"role": "assistant", "content": answer, **thought},
                         {"role": "system", "content": doubts.note(done, bool(changed))},
                     ]
                     continue
@@ -836,6 +849,7 @@ async def run_agent(
                     {
                         "role": "assistant",
                         "content": "".join(step),
+                        **thought,
                         "tool_calls": [
                             {
                                 "id": call.id,
@@ -875,6 +889,7 @@ async def run_agent(
                             used_before,
                         )
                         running = False
+                    quick = quick and outcome.ok and call.name in QUICK_TOOLS
                     if registry.returns_untrusted(call.name):
                         read_untrusted, pictures = True, None
                     outcome = replace(

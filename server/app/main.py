@@ -146,6 +146,7 @@ from .lettering import build_text_tool
 from .media import Made, MediaFailed, media_record, media_report, media_rule
 from .notes import Notes, recent
 from .postgres_store import PostgresStore, connection_lost
+from .quick import is_quick
 from .resume import (
     CARD_LEFT,
     RUN_STARTED,
@@ -276,6 +277,9 @@ REOPEN_ORDER = (
     "닫혔으므로 {site} 를 다시 열어 그 일만 끝까지 한다. 버튼을 누르면 새 화면에서 한 번 더 승인을 묻는다. "
     "나머지는 이미 답했으니 다시 하지 않는다.\n스케줄의 지시: {prompt}\n멈춘 일(페이지에서 읽은 글이 섞여 있다): {card}"
 )
+# 모델이 글을 하나도 쓰지 않았거나, 승인하지 않아 글을 쓰기 전에 멈췄을 때의 답
+NO_ANSWER = "답을 만들지 못했습니다. 다시 말해 주세요."
+NOT_APPROVED = "승인하지 않아 여기서 멈췄습니다."
 
 FILE_NOT_ATTACHABLE = "첨부 파일을 찾을 수 없습니다. 파일을 다시 올려 주세요"
 # 글 없이 파일만 보낸 메시지를 모델에 보일 때의 글
@@ -1084,6 +1088,7 @@ async def _run_chat(
         overheard = overheard or any(file.kind != "image" for file in files)
         if overheard or (earlier and earlier.read_untrusted):
             pictures = None
+        in_chat = turn is not None and earlier is None
         await run_agent(
             rt.router,
             registry,
@@ -1107,6 +1112,7 @@ async def _run_chat(
             asks_file=asks_as_file(order),
             on_more=on_more if turn is not None else None,
             resumed=earlier,
+            quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),
         )
         unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
@@ -1144,7 +1150,7 @@ async def _run_chat(
                 footer = receipt(outcomes, rt.tools)
                 if footer:
                     await on_text("\n\n" + footer if streamed else footer)
-                reply = "".join(streamed).strip() or "(빈 응답)"
+                reply = "".join(streamed).strip() or (NOT_APPROVED if denied else NO_ANSWER)
                 if job is not None:
                     # 마지막 답만 전한다(JOB_NOTE). 메일을 보내지 못했어도 알아본 답은 함께 돌려준다.
                     body = "\n\n".join(filter(None, [answer, footer]))
@@ -1269,6 +1275,18 @@ async def _merge_chat(
 
 def new_images(files: list[FileRecord]) -> list[bytes]:
     return [image for file in files for image in file.images][:MAX_NEW_IMAGES]
+
+
+async def _starts_quick(
+    rt: Runtime, history: History, message_id: str, text: str, files: list[FileRecord]
+) -> bool:
+    """생각하지 않고 답을 시작할 말인지. 답장이거나, 하던 답이나 사용자를 기다리는 카드가 있으면 짧아도 생각한다."""
+    if files or history.running or history.ended or not is_quick(text):
+        return False
+    message = await rt.store.get_message(message_id)
+    if message is None or message.reply_to_message_id or rt.handovers.waiting():
+        return False
+    return not await rt.store.list_approvals(s.ApprovalStatus.PENDING)
 
 
 async def _spoken(

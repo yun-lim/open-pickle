@@ -343,7 +343,7 @@ def names(answer):
 
 
 def test_a_file_cut_off_by_the_token_limit_leaves_the_findings(deepseek):  # noqa: F811
-    replies = [look(290_000), CUT, text_reply("찾은 것은 이렇습니다")]
+    replies = [look(440_000), CUT, text_reply("찾은 것은 이렇습니다")]
     answer, sent = run_with_real_files(deepseek, replies, "비교해서 PDF 로 줘")
     assert answer["text"].startswith("찾은 것은 이렇습니다") and "표를" not in answer["text"]
     assert [body["max_tokens"] for body in sent[1:]] == [FILE_TOKENS, ANSWER_TOKENS]
@@ -351,18 +351,18 @@ def test_a_file_cut_off_by_the_token_limit_leaves_the_findings(deepseek):  # noq
 
 
 def test_an_answer_cut_off_after_the_file_step_says_so(deepseek):  # noqa: F811
-    answer, sent = run_with_real_files(deepseek, [look(290_000), CUT], "비교해서 PDF 로 줘")
+    answer, sent = run_with_real_files(deepseek, [look(440_000), CUT], "비교해서 PDF 로 줘")
     assert answer["text"].startswith(f"표를 \n\n{ANSWER_CUT}") and len(sent) == 3
 
 
 def test_only_a_promise_to_search_more_is_not_an_answer(deepseek):  # noqa: F811
     more = say_then_use("가격을 더 찾아볼게요.", "search")
-    client, sent = deepseek([look(290_000), CUT, more])
+    client, sent = deepseek([look(440_000), CUT, more])
     client.app.state.runtime.tools = with_file([])
     task = wait_for_task(client, chat(client, "비교해서 PDF 로 줘")["task_id"], "failed")
     assert "토큰 상한에 닿아" in task["error"] and len(sent) == 3
     # 만든 파일이 있으면 그 말 대신 파일을 붙였다고 적는다.
-    replies = [look(290_000), create("비교.md"), more]
+    replies = [look(440_000), create("비교.md"), more]
     answer, _ = run_with_real_files(deepseek, replies, "문서로 줘")
     assert answer["text"].startswith(FILE_MADE) and names(answer) == ["비교.md"]
 
@@ -386,7 +386,7 @@ def test_a_file_said_to_be_made_twice_is_then_really_made(deepseek):  # noqa: F8
 
 
 def test_the_answer_after_a_stopped_file_keeps_the_place_of_the_chat(deepseek, monkeypatch):  # noqa: F811
-    client, _ = deepseek([look(290_000), CUT, text_reply("찾은 것은 이렇습니다")])
+    client, _ = deepseek([look(440_000), CUT, text_reply("찾은 것은 이렇습니다")])
     client.app.state.runtime.tools = with_file([])
     router = client.app.state.runtime.router
     stream, held = router.stream, []
