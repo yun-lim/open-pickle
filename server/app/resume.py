@@ -27,6 +27,7 @@ TOOL_EXECUTED = "tool.executed"
 SCHEDULE_STARTED = "schedule.started"
 # 예약 실행이 기다리지 않고 남긴 승인 카드의 태스크에, 어느 스케줄의 어느 실행이 남겼는지 적는다.
 CARD_LEFT = "schedule.card_left"
+CARD_NOT_ASKED = "schedule.card_not_asked"
 
 CUT_OFF = "하는 도중에 서버가 꺼져 됐는지 알 수 없습니다"
 _FILE_ID = re.compile(r"\bfile_\w+")

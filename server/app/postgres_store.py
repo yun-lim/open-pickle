@@ -105,6 +105,10 @@ CREATE TABLE IF NOT EXISTS vault_items (
     ciphertext  BYTEA NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL
 );
+CREATE TABLE IF NOT EXISTS vault_login_hosts (
+    item_id  TEXT PRIMARY KEY REFERENCES vault_items(id) ON DELETE CASCADE,
+    host     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS connections (
     name          TEXT PRIMARY KEY,
     account       TEXT NOT NULL,
