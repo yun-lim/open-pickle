@@ -310,6 +310,9 @@ class Approval(APIModel):
     decision_note: str | None = None
     # 승인된 작업의 실행 상태. 아직 시작하지 않았으면 None, 결과를 모르면 unknown.
     execution: Literal["started", "succeeded", "failed", "unknown"] | None = None
+    # 결과를 모르는 일이 됐는지 사용자가 알려 준 것. 서버가 확인한 것이 아니므로 execution 은 unknown 으로 둔다.
+    # redone 은 사용자가 알려 주기 전에 같은 일을 다시 해서 된 것이다.
+    settled: Literal["done", "not_done", "redone"] | None = None
     # 없으면 앱은 summary, risk, tool_name, arguments 를 그대로 보인다.
     card: ApprovalCard | None = None
 
@@ -321,6 +324,10 @@ class ApprovalList(APIModel):
 class ApprovalDecisionRequest(APIModel):
     decision: Literal["approve", "reject"]
     note: str | None = Field(default=None, max_length=500)
+
+
+class ApprovalSettleRequest(APIModel):
+    done: bool = Field(description="됐으면 true. false 면 같은 내용으로 다시 할지 새 승인 카드로 묻는다")
 
 
 class ApprovalDecisionResponse(APIModel):
@@ -919,6 +926,7 @@ class WsServerEvent(APIModel):
         "tool.started",
         "approval.requested",
         "approval.resolved",
+        "approval.updated",
         "notification.created",
         "schedule.run_requested",
         "schedule.updated",

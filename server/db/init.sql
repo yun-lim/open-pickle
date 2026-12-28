@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_at       TIMESTAMPTZ,
     decision_note    TEXT,
     execution        TEXT,  -- started, succeeded, failed, unknown (시작 전이면 NULL)
+    settled          TEXT,  -- 결과를 모르는 일이 됐는지 사용자가 알려 준 것: done, not_done. 다시 해서 됐으면 redone
     card             JSONB  -- 카드에 보인 쉬운 말. 줄을 만들지 못했거나 대화를 지웠으면 NULL
 );
 CREATE INDEX IF NOT EXISTS approvals_pending_idx ON approvals (status, expires_at);

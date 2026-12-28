@@ -35,6 +35,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -178,6 +182,10 @@ internal fun ChatScreen(
     var pendingApprovals by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
     var approvalEvents by remember { mutableStateOf(0) }
     var decidingIds by remember { mutableStateOf(emptySet<String>()) }
+    // 됐는지 모르게 끝난 일 (UnsureActions.kt).
+    var unsure by remember { mutableStateOf(emptyMap<String, ApprovalDto>()) }
+    var unsureEvents by remember { mutableStateOf(0) }
+    var tellingIds by remember { mutableStateOf(emptySet<String>()) }
     /** 태스크의 상태를 읽는 사이 이벤트가 왔는지 본다. */
     var taskEvents by remember { mutableStateOf(0) }
     // 파일, 마이크, 승인 기록처럼 답의 진행이 아닌 안내. 진행은 비서의 말풍선에 보인다.
@@ -215,10 +223,33 @@ internal fun ChatScreen(
             }
         }
     }
+    // 말풍선 안의 밀리는 목록(지금까지 한 일)에서 시작한 끌기는, 남은 만큼 채팅을 옮기지만 isScrollInProgress 를 바꾸지 않는다.
+    val dragged = remember(listState) {
+        object : NestedScrollConnection {
+            var before = 0 to 0
+            fun place() = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                before = place()
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // 표를 옆으로 밀거나 한 일만 움직인 것은 채팅을 옮긴 것이 아니다.
+                if (place() != before && !listState.isScrollInProgress) {
+                    returnTo = null
+                    answerWhenSent = null
+                    followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+                }
+                return Offset.Zero
+            }
+        }
+    }
     val rows = remember(bubbles, skipped, olderCursor == null) {
         chatRows(bubbles, skippedAfter = skipped?.after, hasOlder = olderCursor != null)
     }
     val quotes = remember(bubbles) { quotes(bubbles) }
+    val unsureByTask = remember(unsure) { unsure.values.groupBy { it.taskId } }
     val currentRows by rememberUpdatedState(rows)
     val listedBubbles by rememberUpdatedState(bubbles)
     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
@@ -261,7 +292,7 @@ internal fun ChatScreen(
     }
 
     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
-    val listed = remember(rows, olderCursor == null) { Any() }
+    val listed = remember(rows, olderCursor == null, unsure) { Any() }
     val drawn = remember { arrayOf(listed) }
     // 알림을 눌러 옮겨 가는 답의 줄. 그려지기 전에 글이 또 바뀌면, 보던 줄로 되돌아가지 않고 이 줄로 간다.
     val goingTo = remember { arrayOf<String?>(null) }
@@ -280,7 +311,7 @@ internal fun ChatScreen(
         }
         drawn[0] = listed
     }
-    LaunchedEffect(listState, bubbles, tailIndex, followLatest, answerWhenSent) {
+    LaunchedEffect(listState, bubbles, unsure, tailIndex, followLatest, answerWhenSent) {
         snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
             if (height > 0 && bubbles.isNotEmpty() && followLatest && !listState.isScrollInProgress) {
                 val sent = sentAbove(bubbles, answerWhenSent, pendingApprovals.isNotEmpty())
@@ -503,6 +534,7 @@ internal fun ChatScreen(
 
     suspend fun goToAnswer(answer: ChatBubble) {
         val index = drawnIndex(answer)
+        val hadCards = shownApprovals.isNotEmpty()
         followLatest = false
         approvalInView.leave()
         // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
@@ -515,7 +547,12 @@ internal fun ChatScreen(
             goingTo[0] = null
         }
         // 끝까지 보일 때만 따라간다. 긴 답을 따라가면 읽던 첫 줄에서 끝으로 옮겨 간다.
-        followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+        val whole = listState.layoutInfo.run {
+            visibleItemsInfo.any { it.key == currentRows.last().key && it.offset + it.size <= viewportEndOffset - afterContentPadding }
+        }
+        followLatest = whole && shownApprovals.isEmpty()
+        // 옮기는 사이 첫 카드가 왔으면 잠시 멈춘 값이 적혀 있다.
+        if (whole || !hadCards) followBeforeApproval = whole
     }
 
     LaunchedEffect(returnTo) {
@@ -643,6 +680,15 @@ internal fun ChatScreen(
         }
     }
 
+    /** 됐는지 모르게 끝난 일을 다시 읽는다. 읽지 못했으면 보이던 대로 둔다. */
+    suspend fun syncUnsure() {
+        try {
+            unsure = readSettled({ unsureEvents }) { apiClient.listUnsureApprovals() }.items.unsure()
+        } catch (error: Exception) {
+            if (error !is IOException && error !is IllegalArgumentException) throw error
+        }
+    }
+
     /** 대기 중인 승인과 최근 글을 서버에서 다시 읽는다. */
     suspend fun syncChat() {
         approvalsSynced = false
@@ -650,6 +696,7 @@ internal fun ChatScreen(
             launch { syncHistory() }
             launch { handovers.sync() }
             launch { logins.sync() }
+            launch { syncUnsure() }
             try {
                 pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
                     .filter { it.status == "pending" }
@@ -865,6 +912,33 @@ internal fun ChatScreen(
         }
     }
 
+    /** 됐는지 모르게 끝난 일이 됐는지 알려 준다. 안 됐다고 하면 다시 할지 서버가 새 카드로 묻는다. */
+    fun tell(approval: ApprovalDto, done: Boolean) {
+        if (approval.id in tellingIds) return
+        tellingIds = tellingIds + approval.id
+        scope.launch {
+            try {
+                val told = apiClient.settleApproval(approval.id, done)
+                unsureEvents++
+                unsure = unsure + (told.id to told)
+                clearNotice()
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                // 응답만 놓쳤거나 다른 기기에서 먼저 알려 줬으면 그대로 보인다.
+                syncUnsure()
+                if (unsure[approval.id]?.settled == null) {
+                    notice = if (error is RuntimeHttpException && error.status == 503) {
+                        "다시 할 수 있는 일인지 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요."
+                    } else {
+                        "알려 주신 것을 적지 못했습니다. 다시 눌러 주세요."
+                    }
+                }
+            } finally {
+                tellingIds = tellingIds - approval.id
+            }
+        }
+    }
+
     /** 답이나 맡긴 일을 멈춘다. 그때까지의 글과 한 일은 서버가 글로 보낸다. */
     fun stop(taskId: String) {
         fun mark(stopping: Boolean) {
@@ -1021,6 +1095,14 @@ internal fun ChatScreen(
                         }
                         }
                 }
+                "approval.updated" -> event.data?.let { data ->
+                    runCatching { json.decodeFromJsonElement<ApprovalEventData>(data) }
+                        .getOrNull()
+                        ?.let { d ->
+                            unsureEvents++
+                            unsure = unsure + listOf(d.approval).unsure()
+                        }
+                }
                 "conversation.deleted" -> event.data?.let { data ->
                     runCatching { json.decodeFromJsonElement<ConversationDeletedData>(data) }
                         .getOrNull()
@@ -1095,7 +1177,8 @@ internal fun ChatScreen(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .nestedScroll(dragged),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
         ) {
             if (olderCursor != null) {
@@ -1125,6 +1208,7 @@ internal fun ChatScreen(
                         found = row.bubble.id == foundId,
                     ) { notice = it }
                 }
+                if (row is ChatRow.Message) UnsureActions(unsureUnder(row.bubble, unsureByTask), tellingIds) { item, done -> tell(item, done) }
             }
             items(pendingApprovals.values.toList(), key = { "$APPROVAL_KEY${it.id}" }, contentType = { "approval" }) { approval ->
                 Box(Modifier.padding(top = 10.dp)) {

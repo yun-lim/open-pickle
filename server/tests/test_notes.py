@@ -5,6 +5,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from functools import partial
 
 import pytest
 
@@ -13,10 +14,11 @@ from app.agent import SUMMARY_HEADER
 from app.approvals import said_by_user
 from app.schemas import RiskLevel, TaskStatus
 from app.store import MAIN_CONVERSATION_ID, utcnow
-from app.tools.memory import NEVER_DONE
+from app.tools.memory import NEVER_DONE, NOT_YET
 
 from .test_agent import chat, deepseek, text_reply, tool_reply, unstamped  # noqa: F401
 from .test_answer_notifications import wait_for_outbox
+from .test_memory import DO_NOT_KEEP, NOT_DONE_AFTER_ALL, STILL_KEEP
 from .test_runtime import wait_for_task, wait_until_idle
 
 
@@ -68,6 +70,11 @@ def say(client, *turns):
         return ids
 
     return client.portal.call(save)
+
+
+def record(client, task_id, text):
+    """그 요청에 답하면서 쓴 툴의 기록을 남긴다."""
+    client.portal.call(partial(store_of(client).add_message, MAIN_CONVERSATION_ID, "tool", text, task_id=task_id))
 
 
 # --- 하나로 이어지는 대화 ---
@@ -519,8 +526,203 @@ def test_facts_said_in_passing_are_remembered(deepseek):  # noqa: F811
     assert len(sent) == 1, "이미 본 말은 다시 보지 않는다"
 
 
+WANTED = "사용자는 운전자보험에 가입하고 싶어 한다"
+
+
 @pytest.mark.asks
-@pytest.mark.parametrize(("verdict", "kept"), [("맞음", True), ("아님", False), ("글쎄요", False)])
+@pytest.mark.parametrize(
+    ("written", "left"),
+    [(WANTED, [WANTED]), ("사용자는 운전자보험에 가입했다", []), ("사용자는 보험이 있다", []), ("아님", [])],
+)
+def test_something_the_user_wants_is_not_saved_as_done(deepseek, written, left):  # noqa: F811
+    said, fact = "운전자보험도 하나 들고 싶은데 어디가 싸?", "사용자는 운전자보험에 가입해 이용 중이다"
+    client, _ = deepseek(
+        [
+            facts({"quote": said, "fact": fact}),
+            text_reply("아님"),
+            text_reply(written),
+            text_reply("맞음"),
+        ]
+    )
+    say(client, (said, "다이렉트가 쌉니다"))
+    tidy(client)
+    assert memories(client) == left
+
+
+@pytest.mark.asks
+@pytest.mark.parametrize(
+    ("said", "fact"),
+    [
+        ("땅콩 알레르기 때문에 과자 고를 때마다 고민이야", "사용자는 땅콩 알레르기가 있다"),
+        ("고민 끝에 테슬라 샀어. 보험 뭐가 좋아?", "사용자는 테슬라를 샀다"),
+        ("전부터 사고 싶었던 맥북 드디어 샀어!", "사용자는 맥북을 샀다"),
+        ("아빠가 치매라 요양원 알아보는 중이야", "사용자의 아버지는 치매를 앓고 있다"),
+    ],
+)
+def test_a_fact_said_with_a_wish_is_saved_as_it_is(deepseek, said, fact):  # noqa: F811
+    client, sent = deepseek([facts({"quote": said, "fact": fact}), text_reply("맞음")])
+    say(client, (said, "네"))
+    tidy(client)
+    assert memories(client) == [fact] and len(sent) == 2, "맞다고 한 것은 고쳐 적게 하지 않는다"
+
+
+@pytest.mark.asks
+@pytest.mark.parametrize(("said", "fact"), NOT_DONE_AFTER_ALL)
+def test_a_past_time_does_not_make_it_done(deepseek, said, fact):  # noqa: F811
+    client, sent = deepseek([facts({"quote": said, "fact": fact}), text_reply("아님")])
+    say(client, (said, "네"))
+    tidy(client)
+    assert memories(client) == []
+    assert sent[1]["messages"][1]["content"] == f"[말] {said}\n[사실] {fact}", "고른 사실은 모두 묻는다"
+
+
+@pytest.mark.parametrize(("result", "left"), [(NOT_YET, True), ("기억했습니다: 1: 아반떼", False)])
+def test_what_was_not_saved_while_answering_is_looked_at_later(deepseek, result, left):  # noqa: F811
+    said, fact = "고민 끝에 테슬라 샀어", "사용자는 테슬라를 샀다"
+    client, _ = deepseek([facts({"quote": said, "fact": fact})])
+    (task_id,) = say(client, (said, "축하합니다"))
+    record(client, task_id, f"memory_save: {result}")
+    tidy(client)
+    assert memories(client) == ([fact] if left else [])
+
+
+def test_a_pasted_chat_is_not_what_the_user_said(deepseek):  # noqa: F811
+    pasted = "[민지] [오후 3:12] 나 다음 달에 대구로 이사 가\n집은 구했어\n[나] [오후 3:13] 진짜?"
+    mine = {"quote": "나 땅콩 알레르기 있는데", "fact": "사용자는 땅콩 알레르기가 있다"}
+    theirs = {"quote": "나 다음 달에 대구로 이사 가", "fact": "사용자는 대구로 이사 간다"}
+    client, sent = deepseek([facts(theirs, {**theirs, "quote": "집은 구했어"}, mine)])
+    say(client, (f"뭐라고 답할까?\n{pasted}\n\n그리고 나 땅콩 알레르기 있는데 떡 추천해 줘", "네"))
+    tidy(client)
+    assert memories(client) == [mine["fact"]] and "대구" not in sent[0]["messages"][1]["content"]
+
+
+def test_a_request_that_is_over_is_not_saved(deepseek):  # noqa: F811
+    always, pills = "사용자는 앞으로 메일을 존댓말로 써 달라고 했다", "사용자는 혈압약을 8시에 먹게 알려 달라고 했다"
+    client, _ = deepseek(
+        [
+            facts(
+                {"quote": "구글 캘린더 연결해 줘", "fact": "사용자는 구글 캘린더를 연결해 달라고 했다"},
+                {"quote": "앞으로 메일은 존댓말로 써 줘", "fact": always},
+                {"quote": "혈압약 8시에 먹게 알려 줘", "fact": pills},
+            )
+        ]
+    )
+    asked = ("구글 캘린더 연결해 줘", "앞으로 메일은 존댓말로 써 줘", "혈압약 8시에 먹게 알려 줘")
+    say(client, *((text, "네") for text in asked))
+    tidy(client)
+    assert sorted(memories(client)) == sorted([always, pills]), "건강에 관한 것은 거르지 않는다"
+
+
+def test_a_fact_the_model_passed_over_is_looked_at_again(deepseek):  # noqa: F811
+    said, fact = "서연이 생일이 2월 14일인데 선물 뭐가 좋을까", "서연이는 생일이 2월 14일이다"
+    client, sent = deepseek([facts(), facts({"quote": "서연이 생일이 2월 14일인데", "fact": fact}), facts()])
+    say(client, (said, "인형이요"), ("오늘 뭐 먹지", "국수요"))
+    tidy(client)
+    all_said, again = sent[1]["messages"][1]["content"].split("[다시 볼 말]\n", 1)
+    assert "오늘 뭐 먹지" in all_said, "뒤에서 농담이라고 했을 수 있으므로 다른 말도 보인다"
+    assert memories(client) == [fact] and said in again and "오늘 뭐 먹지" not in again
+    say(client, ("서연이 생일 케이크는 어디서 사?", "빵집이요"))
+    tidy(client)
+    assert len(sent) == 3, "이미 아는 것을 다시 말했으면 한 번만 본다"
+
+
+PILLS = "나 요즘 우울증 약 먹는데 잠이 안 와"
+
+
+@pytest.mark.parametrize(
+    ("asked", "tool"),
+    [
+        *((asked, None) for asked in DO_NOT_KEEP),
+        ("약 얘기는 빼 줘", "memory_forget: 지웠습니다: 사용자는 우울증 약을 먹는다"),
+    ],
+)
+def test_what_the_user_asked_to_forget_is_not_looked_at_again(deepseek, asked, tool):  # noqa: F811
+    pills = {"quote": "우울증 약 먹는데", "fact": "사용자는 우울증 약을 먹는다"}
+    client, sent = deepseek([facts(), facts(pills)])
+    ids = say(client, (PILLS, "힘드시겠어요"), (asked, "네"))
+    if tool:
+        record(client, ids[-1], tool)
+    tidy(client)
+    assert memories(client) == [] and len(sent) == 1
+    say(client, ("엄마 생신이 5월 3일인데 뭐 사지", "꽃이요"))
+    tidy(client)
+    assert len(sent) == 3 and PILLS not in str(sent[1:]), "그 뒤에 한 말은 다시 본다"
+
+
+@pytest.mark.asks
+@pytest.mark.parametrize(("verdict", "left"), [("아님", False), ("맞음", True)])
+def test_what_was_said_next_is_shown_when_asking_about_a_fact(deepseek, verdict, left):  # noqa: F811
+    """어떤 말투로 남기지 말라고 해도 알아듣게, 낱말로 가리지 않고 모델에게 함께 보인다."""
+    fact = "사용자는 우울증 약을 먹는다"
+    client, sent = deepseek([facts({"quote": "우울증 약 먹는데", "fact": fact}), text_reply(verdict)])
+    say(client, (PILLS, "힘드시겠어요"), ("너만 알고 있어 줘", "네"))
+    tidy(client)
+    assert memories(client) == ([fact] if left else [])
+    asked = sent[1]["messages"][1]["content"]
+    assert asked == f"[말] {PILLS}\n[그 뒤에 한 말] 너만 알고 있어 줘\n[사실] {fact}"
+
+
+def test_a_lasting_request_not_to_write_something_is_picked(deepseek):  # noqa: F811
+    said, fact = "앞으로 일정 제목에 병원 이름은 적지 마", "사용자는 앞으로 일정 제목에 병원 이름은 적지 말라고 했다"
+    client, _ = deepseek([facts({"quote": said, "fact": fact})])
+    say(client, (said, "네"))
+    tidy(client)
+    assert memories(client) == [fact]
+
+
+@pytest.mark.parametrize("asked", STILL_KEEP)
+def test_asking_about_a_memory_is_not_asking_to_forget(deepseek, asked):  # noqa: F811
+    pills = {"quote": "우울증 약 먹는데", "fact": "사용자는 우울증 약을 먹는다"}
+    client, sent = deepseek([facts(), facts(pills)])
+    say(client, (PILLS, "힘드시겠어요"), (asked, "네"))
+    tidy(client)
+    assert memories(client) == [pills["fact"]] and len(sent) == 2
+
+
+@pytest.mark.parametrize(("then", "left"), [("방금 말한 건 기억 안 해도 돼", False), ("그거 저장 안 됐어?", True)])
+def test_what_was_not_saved_is_not_looked_at_later_if_asked_to_forget(deepseek, then, left):  # noqa: F811
+    said, fact = "고민 끝에 테슬라 샀어", "사용자는 테슬라를 샀다"
+    client, _ = deepseek([facts({"quote": said, "fact": fact})])
+    task_id, _ = say(client, (said, "축하합니다"), (then, "네"))
+    record(client, task_id, f"memory_save: {NOT_YET}")
+    tidy(client)
+    assert memories(client) == ([fact] if left else [])
+
+
+def test_the_second_look_happens_once_for_each_tidying(deepseek):  # noqa: F811
+    client, sent = deepseek([facts()])
+    say(client, *((f"우리 {who} 선물 뭐가 좋을까", "꽃이요") for who in ("엄마", "아빠", "아내") * 7))
+    tidy(client)
+    looks = ["[다시 볼 말]" in x["messages"][1]["content"] for x in sent]
+    assert looks == [False, True, False, False]
+
+
+@pytest.mark.parametrize(
+    "again", [text_reply("없습니다"), facts(), text_reply('[{"quote"', finish="length")]
+)
+def test_the_second_look_does_not_lose_the_first(deepseek, again):  # noqa: F811
+    fact = "사용자는 땅콩 알레르기가 있다"
+    client, _ = deepseek([facts({"quote": "땅콩 알레르기 있어", "fact": fact}), again])
+    say(client, ("나 땅콩 알레르기 있어", "네"), ("엄마 생신에 뭐 하지", "외식이요"))
+    tidy(client)
+    assert memories(client) == [fact] and notes_of(client).learned_until is not None
+
+
+def test_the_second_look_does_not_save_the_same_fact_twice(deepseek):  # noqa: F811
+    fact = "사용자의 어머니 생신은 5월 3일이다"
+    client, _ = deepseek(
+        [
+            facts({"quote": "엄마 생신 5월 3일이야", "fact": fact}),
+            facts({"quote": "엄마 생신이 5월 3일인데", "fact": fact}),
+        ]
+    )
+    say(client, ("엄마 생신 5월 3일이야", "네"), ("엄마 생신이 5월 3일인데 뭐 사지", "꽃이요"))
+    tidy(client)
+    assert memories(client) == [fact]
+
+
+@pytest.mark.asks
+@pytest.mark.parametrize(("verdict", "kept"), [("맞음", True), ("맞음, 그렇게 말했다", True), ("아님", False), ("글쎄요", False)])
 def test_each_picked_fact_is_asked_about_once_more(deepseek, verdict, kept):  # noqa: F811
     said, fact = "나는 비행기 조종사야 라고 하면 뭐라고 답해?", "사용자는 비행기 조종사이다"
     client, sent = deepseek(

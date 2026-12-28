@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
 from typing import Any
 
 from .. import schemas as s
@@ -25,7 +24,7 @@ from ..router import ToolSpec
 from ..store import FileRecord, Store, new_id
 from .browser_worker import BrowserToolError
 from .memory import DISPLAY_ZONE
-from .registry import Tool, ToolError, ToolResult
+from .registry import Tool, ToolError, ToolResult, made_files
 
 SEARCH_MAX_WORDS = 5
 SEARCH_TALK_CHARS = 200
@@ -34,9 +33,6 @@ NEW_FILE = (
     "\n(새로 만든 파일이다. 사용자가 준 파일을 고친 것이면, 원래 파일은 그대로이고 글꼴, 색, 그림, 링크, "
     "머리말, 쪽 배치는 옮겨지지 않았다고 답에 적는다)"
 )
-
-# 이번 답에 붙일, 모델이 만든 파일
-made_files: ContextVar[list[s.FileInfo]] = ContextVar("made_files")
 
 
 def room_for_file() -> list[s.FileInfo]:

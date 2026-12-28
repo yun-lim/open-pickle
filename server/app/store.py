@@ -373,7 +373,9 @@ class Store(Protocol):
 
     async def get_approval(self, approval_id: str) -> s.Approval: ...
 
-    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]: ...
+    async def list_approvals(
+        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
+    ) -> list[s.Approval]: ...
 
     async def decide_approval(
         self, approval_id: str, decision: str, note: str | None = None
@@ -391,6 +393,12 @@ class Store(Protocol):
         self, approval_id: str, outcome: Literal["succeeded", "failed", "unknown"]
     ) -> None:
         """시작한 실행의 결과를 기록한다. 이미 결과가 있으면 바꾸지 않는다."""
+        ...
+
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
+        """결과를 모르는 일을 매듭짓는다. 모르는 일이 아니거나 이미 매듭지었으면 None."""
         ...
 
     async def register_device(self, req: s.DeviceRegisterRequest) -> s.DeviceRegisterResponse: ...
@@ -1359,10 +1367,14 @@ class InMemoryStore:
             raise ApprovalNotFound(approval_id)
         return approval
 
-    async def list_approvals(self, status: s.ApprovalStatus | None = None) -> list[s.Approval]:
+    async def list_approvals(
+        self, status: s.ApprovalStatus | None = None, *, execution: str | None = None
+    ) -> list[s.Approval]:
         items = list(self.approvals.values())
         if status is not None:
             items = [a for a in items if a.status == status]
+        if execution is not None:
+            items = [a for a in items if a.execution == execution]
         items.sort(key=lambda a: a.created_at, reverse=True)
         return items
 
@@ -1424,6 +1436,17 @@ class InMemoryStore:
         approval = await self.get_approval(approval_id)
         if approval.execution == "started":
             self.approvals[approval_id] = approval.model_copy(update={"execution": outcome})
+
+    async def settle_approval(
+        self, approval_id: str, settled: Literal["done", "not_done", "redone"]
+    ) -> s.Approval | None:
+        approval = await self.get_approval(approval_id)
+        if approval.execution != "unknown" or approval.settled is not None:
+            return None
+        updated = approval.model_copy(update={"settled": settled})
+        self.approvals[approval_id] = updated
+        self._audit("system" if settled == "redone" else "user", "approval.settled", approval_id, {"settled": settled})
+        return updated
 
     # --- 기기 / 알림 ---
 

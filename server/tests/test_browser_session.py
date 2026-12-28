@@ -272,7 +272,8 @@ class Seen(list):
 def shop(tmp_path, monkeypatch):
     """https://shop.example:<포트> 시험 사이트. 받은 요청을 'METHOD 경로' 로 남긴다.
 
-    /login 에 보내면 로그인 쿠키를 준다. page_for 가 '=> 주소' 를 돌려주면 그 주소로 돌려보낸다.
+    /login 에 보내면 로그인 쿠키를 준다. page_for 가 '=> 주소' 를 돌려주면 그 주소로 돌려보내고, 함수를 돌려주면 그
+    함수가 답을 쓴다.
     """
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "shop.example")])
@@ -306,6 +307,9 @@ def shop(tmp_path, monkeypatch):
                 if "login=" in self.headers.get("Cookie", ""):
                     seen.logged_in.append(f"{self.headers['Host'].split(':')[0]} {self.path}")
             html = page_for(self.command, self.path, parse_qs(body))
+            if callable(html):
+                html(self)
+                return
             moved = html.startswith("=> ")
             self.send_response(302 if moved else 200)
             if moved:
@@ -789,6 +793,158 @@ async def test_a_risky_link_that_did_not_open_may_have_worked(browser, shop, mon
         assert isinstance(failure.value, ToolUnsure) is unsure
         assert seen[-1] == f"GET {path}"
     assert "'회원 탈퇴'" in str(failure.value) and "알 수 없습니다" in str(failure.value)
+
+
+def cut_shop(monkeypatch, order):
+    """/order 에 order 를 보이고, 주소에 cut 이 있으면 요청을 받은 뒤 답 없이 끊는 가게."""
+    answer = page_for
+
+    def cut(method, path, form):
+        if "cut" in path:
+            raise ConnectionError("받고 나서 끊는다")
+        return {"/order": order, "/moved": "=> /cut", "/paid": "<h1>주문을 받았습니다</h1>"}.get(
+            path
+        ) or answer(method, path, form)
+
+    monkeypatch.setitem(globals(), "page_for", cut)
+
+
+def pay_form(action, more="", target=""):
+    return f"<form method='post' action='{action}' target='{target}'><button>결제하기</button></form>{more}"
+
+
+def pay_script(script):
+    return f'<button onclick="{script}">결제하기</button>'
+
+
+SEND_CUT = "fetch('/cut', {method: 'POST', body: '1'})"
+
+
+@pytest.mark.parametrize(
+    ("order", "last"),
+    [
+        (pay_form("/cut"), "POST /cut"),
+        (pay_form("/cut", target="_blank"), "POST /cut"),
+        (pay_form("/cut", "<iframe name='pay' src='/paid'></iframe>", "pay"), "POST /cut"),
+        (pay_script(f"{SEND_CUT}.catch(() => 0)"), "POST /cut"),
+        (pay_script(f"{SEND_CUT}.catch(() => location.href = '/orders')"), "GET /orders"),
+        (pay_form("/moved"), "GET /cut"),
+        (pay_script("location.href = '/order/pay?cut'"), "GET /order/pay?cut"),
+    ],
+    ids=["same window", "new window", "frame", "script", "script then page", "taken then cut", "paying address"],
+)
+async def test_a_press_cut_off_before_the_answer_may_have_worked(browser, shop, monkeypatch, order, last):
+    """가게가 받고 답 없이 끊으면, 빈 화면이나 앞의 화면이 남아도 됐다고 하지 않고 다시 하라고도 하지 않는다."""
+    url, seen = shop
+    cut_shop(monkeypatch, order)
+    await browser.call("browser_visit", url=f"{url}/order")
+    with pytest.raises(ToolUnsure, match="shop.example 에 보냈지만 결과를 받지 못해 됐는지 알 수 없습니다"):
+        await browser.act(("click", "결제하기", {}))
+    assert seen[-1] == last
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        pay_script("location.href = '/cut'"),
+        pay_script("window.open('/cut')"),
+        pay_form("https://10.0.0.5/pay"),
+    ],
+    ids=["only reads", "only reads in a new window", "never reached"],
+)
+async def test_a_press_that_changed_nothing_can_be_done_again(browser, shop, monkeypatch, order):
+    url, _ = shop
+    cut_shop(monkeypatch, order)
+    await browser.call("browser_visit", url=f"{url}/order")
+    with pytest.raises(ToolError, match="잠시 뒤 다시 시도하세요") as failure:
+        await browser.act(("click", "결제하기", {}))
+    assert not isinstance(failure.value, ToolUnsure)
+
+
+@pytest.mark.parametrize(
+    ("code", "length"), [(200, None), (404, None), (500, None), (200, "9999")], ids=["200", "404", "500", "cut short"]
+)
+async def test_any_answer_to_a_press_is_an_answer(browser, shop, monkeypatch, code, length):
+    url, _ = shop
+    cut_shop(monkeypatch, pay_form("/paid"))
+    send = BaseHTTPRequestHandler.send_response
+
+    def answer(self, given, message=None):
+        paid = self.path == "/paid"
+        send(self, code if paid else given, message)
+        if paid and length:
+            self.send_header("Content-Length", length)
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", answer)
+    await browser.call("browser_visit", url=f"{url}/order")
+    page = await browser.act(("click", "결제하기", {}))
+    assert page["url"] == f"{url}/paid" and "주문을 받았습니다" in page["text"]
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "navigator.sendBeacon('/cut', '1')",
+        "new Image().src = '/cut'",
+        "fetch('https://127.0.0.1:14430/', {method: 'POST', body: '1'}).catch(() => 0)",
+        "const stop = new AbortController(); fetch('/search', {method: 'POST', signal: stop.signal}).catch(() => 0); stop.abort()",
+    ],
+    ids=["visit signal", "image", "blocked address", "stopped by the page"],
+)
+async def test_what_a_page_sends_beside_the_order_is_not_the_order(browser, shop, monkeypatch, beside):
+    url, seen = shop
+    order = f"{beside}; fetch('/paid', {{method: 'POST'}}).then(() => document.body.append('주문을 받았습니다'))"
+    cut_shop(monkeypatch, pay_script(order))
+    await browser.call("browser_visit", url=f"{url}/order")
+    page = await browser.act(("click", "결제하기", {}))
+    assert "주문을 받았습니다" in page["text"] and "POST /paid" in seen
+
+
+@pytest.mark.parametrize("wait", [None, 100], ids=["at once", "later"])
+async def test_a_form_the_opened_page_sends_may_have_worked(browser, shop, monkeypatch, wait):
+    """결제창으로 넘기는 화면처럼 열자마자 스스로 폼을 보내는 페이지도 받고 끊으면 됐는지 모른다."""
+    url, seen = shop
+    submit = "document.forms[0].submit()"
+    script = submit if wait is None else f"setTimeout(() => {submit}, {wait})"
+    cut_shop(monkeypatch, pay_form("/cut", f"<script>{script}</script>"))
+    with pytest.raises(ToolUnsure, match="결과를 받지 못해 됐는지 알 수 없습니다"):
+        await browser.call("browser_visit", url=f"{url}/order")
+    assert seen == ["GET /order", "POST /cut"]
+
+
+async def test_a_form_sent_while_the_page_was_opening_may_have_worked(browser, shop, monkeypatch):
+    """다 열리기 전에 폼을 보낸 페이지는 열지 못했어도 다시 열라고 하지 않는다."""
+    url, seen = shop
+    script = "<script>setTimeout(() => document.forms[0].submit())</script><script src='/slow'></script>"
+    cut_shop(monkeypatch, pay_form("/slow", script))
+    answer = page_for
+
+    def slow(method, path, form):
+        if path == "/slow":
+            time.sleep(3)
+        return answer(method, path, form)
+
+    monkeypatch.setitem(globals(), "page_for", slow)
+    monkeypatch.setattr(browser.sessions._reader, "timeout_ms", 1_500)
+    with pytest.raises(ToolUnsure, match="결과를 받지 못해 됐는지 알 수 없습니다"):
+        await browser.call("browser_visit", url=f"{url}/order")
+    assert seen.count("POST /slow") == 1
+
+
+async def test_opening_a_page_does_not_mind_what_it_sends_behind(browser, shop, monkeypatch):
+    url, seen = shop
+    cut_shop(monkeypatch, f"<h1>주문서</h1><script>{SEND_CUT}.catch(() => 0)</script>")
+    page = await browser.call("browser_visit", url=f"{url}/order")
+    assert "주문서" in page["text"] and seen[-1] == "POST /cut"
+
+
+async def test_what_the_page_said_about_a_cut_off_press_is_still_told(browser, shop, monkeypatch):
+    url, _ = shop
+    cut_shop(monkeypatch, pay_script(f"{SEND_CUT}.catch(() => alert('주문 내역을 확인하세요'))"))
+    await browser.call("browser_visit", url=f"{url}/order")
+    with pytest.raises(ToolUnsure):
+        await browser.act(("click", "결제하기", {}))
+    assert (await browser.call("browser_look"))["dismissed_dialogs"] == ["주문 내역을 확인하세요"]
 
 
 async def test_confirm_dialogs_are_dismissed_and_reported(browser, shop):
