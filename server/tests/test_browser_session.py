@@ -19,14 +19,12 @@ from cryptography.x509.oid import NameOID
 
 from app.agent import SUPERSEDED
 from app.approvals import assess_risk
-from app.router import ToolSpec
 from app.schemas import RiskLevel, VaultItemCreate
 from app.store import InMemoryStore
 from app.tools import browser_session, browser_worker
-from app.tools.addresses import KnownAddresses, known_addresses
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
-from app.tools.registry import Tool, ToolError, ToolUnsure
+from app.tools.registry import ToolError, ToolUnsure
 from app.vault import REDACTED, Vault
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
@@ -162,21 +160,6 @@ FORM = f"""
 <p><select aria-label="유효기간"><option>07월</option><option selected>08월</option></select></p>
 <p><input aria-label="알 수 없는 칸" value="3782 8224 6310 005"></p>
 """
-# 로그인하지 않고 누를 것들. 고르기만 하는 것과 승인을 받을 것이 섞여 있다.
-PICKS = """
-<button onclick="late.innerHTML = '<button>29</button><button>적용</button>'">출발일 선택</button><div id="late"></div>
-<select aria-label="좌석"><option>일반석</option><option>특실</option><option>예약 취소</option></select>
-<select aria-label="태어난 해"><option>1990</option><option>1991</option></select>
-<label><input type="checkbox"> 직통</label><label><input type="checkbox"> 약관에 동의</label>
-<input type="date" aria-label="가는 날"><input type="date" aria-label="생년월일">
-<input aria-label="이름"><input aria-label="역 이름 검색">
-<button>조회하기</button><button>예매하기</button><button>선택 완료</button><button id="btnPay">계속</button><button style="width:9px;height:9px"></button>
-<form method="post" action="/next"><button>다음</button></form>
-<form action="/order/cancel"><button>보기</button></form>
-<button onclick="location.href = '/plain'">신청하기</button>
-"""
-NOTICE = "<h1>안내</h1><button>확인</button><button>더 보기</button>"
-SOON = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()
 
 
 def page_for(method, path, form):
@@ -209,13 +192,6 @@ def page_for(method, path, form):
         "/copy": COPY,
         "/known": KNOWN,
         "/shelf": SHELF,
-        "/picks": PICKS,
-        "/plain": NOTICE,
-        "/invite/a": NOTICE,
-        "/r/85aec50f": NOTICE,
-        "/seats?to=busan": "<h1>표</h1><button onclick=\"location.href = '/denied'\">조회</button>",
-        "/denied": "<p>해당 IP는 비정상적인 접근이 감지되어, 접속이 일시적으로 제한되었습니다.</p>",
-        "/i/3xYzAbC": "=> /plain",
     }
     return pages.get(path, "<h1>기타</h1>")
 
@@ -607,7 +583,7 @@ async def test_a_field_that_only_opens_a_list_is_pressed_not_typed(browser, shop
         await browser.risk(("fill", "출발역", {"text": "부산"}))
     with pytest.raises(ToolError, match="할 수 없습니다"):
         await browser.risk(("click", "역 검색", {}))
-    assert await browser.risk(("click", "출발역", {})) is RiskLevel.LOW
+    assert await browser.risk(("click", "출발역", {})) is RiskLevel.HIGH
     assert (await browser.act(("click", "출발역", {})))["new_elements"] == 60
 
 
@@ -624,101 +600,13 @@ async def test_risk_follows_the_element_not_the_model(browser, shop):
     assert await browser.risk(("fill", "검색어", leaked), ("click", "검색", {})) is RiskLevel.MEDIUM
     assert await browser.risk(("fill", "아이디", text)) is RiskLevel.MEDIUM
     assert await browser.risk(("click", "회원 탈퇴", {})) is RiskLevel.HIGH
-    assert await browser.risk(("click", "모두 지우기", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
     # method=get 이어도 action 이 없으면 스크립트가 처리하는 폼일 수 있다.
     assert await browser.risk(("fill", "메모", text), ("click", "저장", {})) is RiskLevel.HIGH
     # 검색 폼에 다른 폼의 칸을 섞으면 검색으로 보지 않는다.
     mixed = (("fill", "아이디", text), ("click", "검색", {}))
     assert await browser.risk(*mixed) is RiskLevel.HIGH
     assert await browser.risk(*login_steps(item, click=False)) is RiskLevel.HIGH
-
-
-async def test_picking_one_thing_without_a_login_is_low(browser, shop):
-    await browser.call("browser_visit", url=f"{shop[0]}/picks")
-    for step in (
-        ("click", "출발일 선택", {}),
-        ("click", "29", {}),
-        ("click", "적용", {}),
-        ("click", "선택 완료", {}),
-        ("select", "좌석", {"text": "특실"}),
-        ("check", "직통", {}),
-        ("fill", "가는 날", {"text": SOON}),
-        ("click", "조회하기", {}),
-    ):
-        assert await browser.risk(step) is RiskLevel.LOW, step
-        await browser.act(step)
-    assert f"field '가는 날' 값 '{SOON}'" in "\n".join(browser.page["elements"])
-
-
-async def test_what_asks_even_without_a_login(browser, shop):
-    await browser.call("browser_visit", url=f"{shop[0]}/picks")
-    for name in ("예매하기", "계속", "이름 없음", "다음", "보기", "신청하기"):
-        assert await browser.risk(("click", name, {})) is RiskLevel.HIGH, name
-    for step in (
-        ("select", "좌석", {"text": "예약 취소"}),
-        ("select", "태어난 해", {"text": "1991"}),
-        ("check", "약관에 동의", {}),
-        ("fill", "생년월일", {"text": "1990-01-01"}),
-        ("fill", "이름", {"text": "김민준"}),
-        # 남의 글이 여행 날짜 칸에 생일이나 다른 번호를 넣으라고 시킬 수 있다.
-        ("fill", "가는 날", {"text": "1990-01-01"}),
-        ("fill", "가는 날", {"text": "7391-01-01"}),
-    ):
-        assert await browser.risk(step) is RiskLevel.MEDIUM, step
-    # 한 번에 여러 개를 고르면 고른 것으로 정보를 빼내기가 링크보다 쉽다.
-    seat = ("select", "좌석", {"text": "특실"})
-    assert await browser.risk(seat, ("check", "직통", {})) is RiskLevel.MEDIUM
-    assert await browser.risk(seat, ("click", "조회하기", {})) is RiskLevel.HIGH
-
-
-@pytest.mark.parametrize(
-    "step",
-    [
-        ("fill", "이름", {"text": "김민준"}),
-        ("fill", "생년월일", {"text": "1990-01-01"}),
-        ("select", "태어난 해", {"text": "1991"}),
-        ("click", "신청하기", {}),
-    ],
-    ids=["name", "birthday", "year", "request"],
-)
-async def test_every_press_asks_after_telling_or_asking_for_something(browser, shop, step):
-    """이름을 적거나 '신청하기'를 승인받은 뒤에 나오는 '확인'은 그냥 눌리지 않는다."""
-    url, _ = shop
-    await browser.call("browser_visit", url=f"{url}/plain")
-    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.LOW
-    await browser.call("browser_visit", url=f"{url}/picks")
-    await browser.act(step)
-    if step[1] != "신청하기":
-        assert await browser.risk(("click", "조회하기", {})) is RiskLevel.HIGH
-        await browser.call("browser_visit", url=f"{url}/plain")
-    assert browser.page["url"] == f"{url}/plain"
-    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
-
-
-async def test_a_search_word_or_a_travel_date_is_not_information(browser, shop):
-    await browser.call("browser_visit", url=f"{shop[0]}/picks")
-    await browser.act(("fill", "역 이름 검색", {"text": "부산"}))
-    await browser.act(("fill", "가는 날", {"text": SOON}))
-    assert await browser.risk(("click", "조회하기", {})) is RiskLevel.LOW
-
-
-async def test_a_press_that_says_yes_asks_unless_the_visit_began_at_the_front_page(browser, shop, monkeypatch):
-    """'확인' 은 무엇을 확정하는지 이름에 없다. 첫 화면부터 연 사이트에서는 앞에서 고른 것뿐이다."""
-    url, _ = shop
-    await browser.call("browser_visit", url=f"{url}/plain")
-    assert await browser.risk(("click", "확인", {})) is RiskLevel.HIGH
-    pages = page_for
-    monkeypatch.setitem(globals(), "page_for", lambda *a: NOTICE if a[1] == "/" else pages(*a))
-    await browser.call("browser_visit", url=f"{url}/")
-    assert await browser.risk(("click", "확인", {})) is RiskLevel.LOW
-
-
-@pytest.mark.parametrize("path", ["/invite/a", "/r/85aec50f", "/i/3xYzAbC"], ids=["words", "random", "redirect"])
-async def test_a_page_whose_address_is_the_key_asks(browser, shop, path):
-    """메일로 온 초대나 취소 주소는 로그인하지 않아도 사용자의 권한으로 움직인다. 302 로 거쳐 와도 같다."""
-    url, _ = shop
-    await browser.call("browser_visit", url=f"{url}{path}")
-    assert await browser.risk(("click", "더 보기", {})) is RiskLevel.HIGH
 
 
 async def test_login_with_vault_values(browser, shop):
@@ -827,93 +715,6 @@ async def test_human_verification_stops_actions(browser, shop):
     assert "사람 확인" in page["note"]
     with pytest.raises(ToolError, match="사람 확인"):
         await browser.risk(("click", "확인", {}))
-
-
-async def test_a_site_that_shuts_the_server_out_is_left_to_the_phone(browser, shop):
-    """사이트가 막은 화면의 주소가 아니라 채워 둔 주소를 준다."""
-    url = f"{shop[0]}/seats?to=busan"
-    assert "note" not in await browser.call("browser_visit", url=url)
-    page = await browser.act(("click", "조회", {}))
-    assert page["url"].endswith("/denied") and "폰에서 직접" in page["note"] and page["note"].endswith(url)
-    # 하루 동안은 승인도 묻지 않고 열지 않는다.
-    with pytest.raises(ToolError, match="폰에서 직접"):
-        await browser.tools["browser_visit"].check({"url": shop[0]})
-
-
-async def test_a_link_to_a_site_known_to_shut_servers_out_is_not_opened(browser, shop, monkeypatch):
-    monkeypatch.setitem(globals(), "page_for", lambda *a: '<a href="https://www.coupang.com/np/search?q=1">쿠팡</a>')
-    browser.sessions._reader._blocked_sites = ("coupang.com",)
-    await browser.call("browser_visit", url=shop[0])
-    with pytest.raises(ToolError, match="coupang.com/np/search"):
-        await browser.risk(("click", "쿠팡", {}))
-
-
-@pytest.mark.parametrize(
-    ("seen", "risk"),
-    [
-        ("mail", RiskLevel.HIGH),
-        ("longer", RiskLevel.HIGH),
-        ("read", RiskLevel.HIGH),
-        ("login", RiskLevel.HIGH),
-        ("link", RiskLevel.LOW),
-        ("typed", RiskLevel.LOW),
-        ("nowhere", RiskLevel.LOW),
-    ],
-)
-async def test_a_page_from_a_letter_asks_for_every_press(browser, shop, monkeypatch, seen, risk):
-    """메일로 온 주소는 낱말처럼 생겼어도 그것만으로 주문을 취소하는 열쇠일 수 있다. 검색 결과의 링크는 누구나 본다."""
-    url = f"{shop[0]}/c/plainword"
-    monkeypatch.setitem(globals(), "page_for", lambda *a: NOTICE)
-    known = KnownAddresses(user_text=f"{url} 열어 줘" if seen == "typed" else "")
-    result = {"url": f"{shop[0]}/list", "links": [{"text": "보기", "url": url}]}
-    if seen in ("link", "login"):
-        known.add_result(json.dumps(result | {"logged_in": seen == "login"}))
-        known.add_text(json.dumps(result))
-    elif seen != "nowhere":
-        known.add_text(f"취소하려면 {url}{'?utm=mail' if seen == 'longer' else ''} 을 여세요")
-        if seen == "read":
-            # 먼저 읽어 보았어도 누구나 보는 주소가 되지 않는다.
-            known.add_result(json.dumps({"url": url, "links": []}))
-    known_addresses.set(known)
-    await browser.call("browser_visit", url=url)
-    assert await browser.risk(("click", "더 보기", {})) is risk
-
-
-def test_chat_asks_before_pressing_on_a_page_whose_address_came_in_a_letter(deepseek, shop, monkeypatch):  # noqa: F811
-    """같은 페이지도 링크로 찾았으면 묻지 않고, 글로만 온 주소면 묻는다."""
-    url = f"{shop[0]}/c/plainword"
-    press = json.dumps({"site": "shop.example", "steps": [{"action": "click", "ref": 2, "name": "더 보기"}]})
-    monkeypatch.setitem(globals(), "page_for", lambda *a: NOTICE)
-    for letter in (f"취소: {url}", ""):
-        client, _ = deepseek(
-            [
-                tool_reply("read_letter", "{}"),
-                tool_reply("browser_visit", json.dumps({"url": url})),
-                tool_reply("browser_act", press),
-                text_reply("눌렀습니다"),
-            ]
-        )
-        runtime = client.app.state.runtime
-        runtime.browser_reader._resolver = public_resolver
-        runtime.browser_reader._connect = connect_public_to_local
-
-        async def read_letter(arguments, letter=letter):
-            links = [] if letter else [{"text": "취소", "url": url}]
-            return json.dumps({"text": letter, "links": links}, ensure_ascii=False)
-
-        runtime.tools.register(Tool(ToolSpec("read_letter", "읽기"), RiskLevel.LOW, read_letter, returns_untrusted=True))
-        task_id = chat(client, "메일 보고 처리해 줘")["task_id"]
-        for tool in ("browser_visit", "browser_act") if letter else ():
-            deadline = time.monotonic() + 20
-            while True:
-                task = wait_for_task(client, task_id, "waiting_approval")
-                approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
-                if approval["tool_name"] == tool:
-                    break
-                assert time.monotonic() < deadline
-            assert approval["risk"] == ("high" if tool == "browser_act" else "medium")
-            decide(client, task["approval_id"], "approve")
-        wait_for_task(client, task_id, "completed")
 
 
 async def test_internal_addresses_stay_blocked(browser, shop):

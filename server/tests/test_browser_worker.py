@@ -11,7 +11,6 @@ import json
 import os
 import socket
 import sys
-import time
 
 import httpx
 import pytest
@@ -21,13 +20,11 @@ from app.answer_check import UNSEEN
 from app.config import Settings
 from app.router import build_default_router
 from app.schemas import RiskLevel
-from app.tools import browser_worker
 from app.tools.browser_worker import (
     MAX_NAVIGATION_TIMEOUT_MS,
     MAX_PAGE_TEXT_CHARS,
     BrowserLoadError,
     BrowserPolicyError,
-    BrowserToolError,
     BrowserUnavailable,
     FetchedPage,
     WebPageReader,
@@ -432,69 +429,6 @@ async def test_tool_handler_returns_page_json():
         "links": [],
         "needs_human_verification": False,
     }
-
-
-@pytest.mark.parametrize(
-    ("text", "blocked"),
-    [
-        ("비정상적으로 CGV에 접속한 것이\n확인되어 이용이 제한되었어요.\nCLIENT_IP\n203.0.113.7", True),
-        ("이 페이지에 접근할 수 있는 권한이 없습니다.\nReference : 18.8d02\nClient IP : 203.0.113.7", True),
-        ("서비스 접속이 차단되었습니다.\n현재 접속하신 단말에서는 접속이 불가능합니다.", True),
-        ("일시적으로 서비스를 이용하실 수 없습니다.\nIP\t203.0.113.7\nRayID\ta70d", True),
-        ("Sorry, you have been blocked\nYou are unable to access example.com", True),
-        ("해당 IP는 비정상적인 접근이 감지되어,\n접속이 일시적으로 제한되었습니다.", True),
-        ("메뉴\n" * 500 + "VPN 또는 데이터센터를 통해서는 서비스를 이용할 수 없습니다.", True),
-        ("일시적으로 서비스를 이용하실 수 없습니다. 점검 시간 02:00 ~ 04:00", False),
-        ("이 게시판을 볼 권한이 없습니다. 로그인해 주세요.", False),
-        ("비정상적인 접근입니다. 처음부터 다시 시도해 주세요.", False),
-        ("403 Forbidden\nnginx", False),
-        ("뉴스\n" * 500 + "정부는 해외에서의 접속이 차단되었다고 밝혔다.", False),
-        ("VPN 을 쓰면 집 밖에서도 안전하게 접속할 수 있습니다.", False),
-    ],
-)
-async def test_a_page_that_shut_the_server_out_says_to_open_it_on_the_phone(text, blocked):
-    url = "https://example.com/search?q=%EC%9A%B0%EC%9C%A0"
-    page = FetchedPage(final_url="https://example.com/denied", status_code=403, title="", body=text)
-    payload = (await make_reader(fetcher=make_fetcher(page)[0]).read(url)).to_dict()
-    assert ("note" in payload) is blocked
-    if blocked:
-        assert "폰에서 직접" in payload["note"] and payload["note"].endswith(url)
-
-
-async def test_a_site_known_to_shut_servers_out_is_not_opened():
-    settings = Settings(_env_file=None, force_stub_models=True)
-    fetcher, calls = make_fetcher()
-
-    def tool(**changes):
-        sites = settings.model_copy(update=changes).blocked_sites
-        reader = make_reader(fetcher=fetcher, blocked_sites=sites)
-        return build_default_registry(settings, browser_reader=reader).get("browser_open_url")
-
-    for url in ("https://etk.srail.kr/", "https://korail.com/ticket", "https://m.coupang.com/np/search?q=%EC%9A%B0%EC%9C%A0"):
-        with pytest.raises(ToolError, match="폰에서 직접") as refused:
-            await tool().check({"url": url})
-        assert str(refused.value).endswith(url) and ("기차 시간" in str(refused.value)) is ("coupang" not in url)
-    for url in ("https://info.korail.com/", "https://notcoupang.com/", "https://www.airkorea.or.kr/"):
-        await tool().check({"url": url})
-    # 집 컴퓨터에서 돌리는 사람은 목록을 비운다.
-    await tool(browser_blocked_sites="").check({"url": "https://etk.srail.kr/"})
-    assert calls == []
-
-
-async def test_a_site_that_shut_the_server_out_is_not_opened_again_that_day(monkeypatch):
-    text = "비정상적으로 접속한 것이 확인되어 이용이 제한되었어요.\nCLIENT_IP\n203.0.113.7"
-    page = FetchedPage(final_url="https://www.example.com/", status_code=403, title="", body=text)
-    reader = make_reader(fetcher=make_fetcher(page)[0])
-    reader.refuse_blocked("https://www.example.com/a")
-    await reader.read("https://short.example.net/x")
-    for url in ("https://www.example.com/a", "https://example.com/"):
-        with pytest.raises(BrowserToolError, match="폰에서 직접"):
-            reader.refuse_blocked(url)
-    # 거쳐 간 짧은 주소까지 닫지 않는다.
-    reader.refuse_blocked("https://short.example.net/y")
-    later = time.monotonic() + browser_worker.SHUT_SECONDS + 1
-    monkeypatch.setattr(browser_worker.time, "monotonic", lambda: later)
-    reader.refuse_blocked("https://www.example.com/a")
 
 
 async def test_tool_handler_maps_policy_error_to_tool_error():

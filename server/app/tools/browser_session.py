@@ -7,7 +7,8 @@
   번호, 이름, 사이트가 실제 페이지와 같은지 확인한다. 그래서 승인 카드에 보인 이름 그대로 실행된다.
 - 위험도는 모델이 아니라 요소를 보고 정한다. 다른 페이지로 가는 링크와 사용자가 쓴 말로 하는
   검색은 low, 칸을 채우기만 하거나 다른 말로 검색하면 medium, 버튼을 누르거나 볼트 값을 넣으면 high 다.
-  로그인하지 않았고 아직 아무것도 적거나 신청하지 않은 창에서 하나를 누르거나 고르는 것도 low 다(_only_picks).
+  로그인하지 않은 창에서 하나만 누르거나 고르는 것도 low 다(_only_picks). 대신 누른 페이지가 무언가를 보내려 하면
+  끊고, 같은 것을 다시 누를 때 승인을 받는다(Window.hush).
 - 사람 확인(캡차, 2단계 인증)이 보이면 멈춘다. 풀거나 우회하지 않고 사용자에게 넘긴다(browser_handover).
 - 로그인한 창과 다른 사이트를 여는 창은 쿠키를 나누지 않는다(Window). 다른 사이트의 글에 있던 링크나
   그 페이지가 돌려보낸 주소가 로그인된 채로 열리지 않게 한다.
@@ -23,7 +24,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
 
@@ -33,8 +33,7 @@ from ..approvals import needs_approval
 from ..router import ToolSpec
 from ..schemas import RiskLevel
 from ..vault import MIN_REDACTED_LENGTH, _redaction_pattern
-from .addresses import known_addresses
-from .browser_window import Window, _host
+from .browser_window import Window, _blank, _host
 from .browser_worker import (
     BrowserPolicyError,
     BrowserToolError,
@@ -64,6 +63,9 @@ MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
 MAX_FRAMES = 6
+# 승인 카드와 결과에 적는, 앞서 고른 것과 끊은 요청의 수
+MAX_PICKED = 8
+MAX_STOPPED = 3
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
 # 읽는 동안 페이지가 다른 곳으로 가면 이만큼까지 처음부터 다시 읽는다.
@@ -85,6 +87,11 @@ REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
 
+# 승인 없이 누른 페이지가 보내려던 것을 끊었을 때
+STOPPED = (
+    "'{name}' 을(를) 누르자 페이지가 사이트에 무언가를 보내려고 해서 멈췄습니다. 하려면 승인이 필요합니다. 화면이 바라던 대로 "
+    "바뀌었으면 그대로 이어 가고, 아니면 같은 것을 다시 누르세요. 그때 사용자에게 승인을 묻습니다. 보내려던 것: {sent}"
+)
 CHECK_FIRST = "다시 열거나 누르지 말고, 그 사이트에서 확인한 뒤 되어 있지 않을 때만 다시 하세요"
 
 browser_conversation_id: ContextVar[str | None] = ContextVar(
@@ -103,29 +110,16 @@ RISKY_LINK = re.compile(
     re.IGNORECASE,
 )
 READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", re.IGNORECASE)
-
-# 로그인하지 않은 창에서도 승인을 받을 버튼과 선택지의 말. 넓게 잡아도 전처럼 한 번 더 물을 뿐이다.
+# 보낼 것이 뻔해 눌러 보지 않고 바로 승인을 받을 버튼과 선택지의 말. 덧대는 막이일 뿐이다. 여기 없는 말이어도 보내려는
+# 요청에서 끊긴다.
 RISKY_BUTTON = re.compile(
     rf"{RISKY_LINK.pattern}|지우|예약|예매|가입|등록|접수|제출|보내|전송|발송|저장|작성|게시|댓글|추천|좋아요|투표|신고"
     r"|구독|팔로우|상담|문의|로그인|인증|입금|충전|후원|기부|응모|참여|전화|통화|업로드|수락|승인|거절|철회|환불|참석"
     r"|(?<![a-z])(?:book(?:ing)?|reserv\w*|register|subscribe|submit|send|post|save|vote|like|follow|report|donate"
     r"|upload|join|apply|agree|accept|call|(?:sign|log)[ _-]?(?:up|in))(?![a-z])"
 )
-# 앞에서 벌어진 일을 확정하는 말. 첫 화면부터 들어간 사이트가 아니면 무엇을 확정하는지 알 수 없다.
-CONSENT_BUTTON = re.compile(
-    r"확인|(?<!선택)(?<!선택 )완료|계속|진행|허용|(?<![가-힣])[예네](?![가-힣])|(?<![a-z])(?:ok(?:ay)?|yes|continue|proceed|done|allow)(?![a-z])"
-)
-# 고르기만 해도 사용자의 정보가 되는 칸. 이름, 이름표, 가까이 적힌 글에서 찾는다.
-PERSONAL_FIELD = re.compile(
-    r"이름|성명|성함|생년|생일|태어난|성별|나이|연령|국적|전화|휴대|연락처|메일|주소|우편"
-    r"|(?<![a-z])(?:name|birth\w*|dob|bday\S*|gender|sex|age|phone|tel|mobile|e-?mail|address|postal\S*|zip)(?![a-z])"
-)
-SEARCH_FIELD = re.compile(r"검색|search|query|keyword")
-# 주소를 가진 것만으로 사용자의 일을 처리할 수 있는 페이지의 말 (메일로 온 초대, 본인 확인, 비밀번호 바꾸기)
-KEY_ADDRESS = re.compile(
-    r"token|secret|passcode|verif|invit|(?<![a-z])(?:activat\w*|reset|key|sig|signature|otp|auth|hash|magic)(?![a-z])"
-    r"|인증|초대"
-)
+# 이름에 위의 말이 있어도 묻지 않는 파일. 그림과 스크립트를 받는 것으로는 아무것도 바뀌지 않는다.
+STATIC_FILE = re.compile(r"\.(?:js|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm)$", re.IGNORECASE)
 
 # 링크의 주소에 있으면 되돌리기 어려운 일로 보는 말. 이름은 페이지가 마음대로 적으므로 주소도 본다.
 # cancelling, remover 처럼 상품 이름에 흔한 꼴은 뺀다.
@@ -232,16 +226,13 @@ DESCRIBE_JS = """
     }
     about = [...names, el.name, el.id, el.autocomplete, near].filter(Boolean).join(' ');
   }
-  const form = el.form;
+  const form = el.form, submit = type === 'submit' || type === 'image';
   const search = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
     form.hasAttribute('action') && !form.querySelector('input[type=password]');
-  const submit = type === 'submit' || type === 'image';
   return {
-    visible, kind, href, name: name.slice(0, 500), submit,
+    visible, kind, href, name: name.slice(0, 500), submit, names: names.filter(Boolean).join(' '),
     posts: submit && !!form &&
       (el.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase() === 'post',
-    action: submit && form ? el.getAttribute('formaction') || form.getAttribute('action') || '' : '',
-    dated: ['date', 'month', 'week', 'time'].includes(type),
     form: form ? [...document.forms].indexOf(form) : -1, search,
     checked: kind === 'toggle' ? el.checked : null,
     options: kind === 'select' ? [...el.options].map(o => o.label.trim()) : [],
@@ -263,6 +254,12 @@ el => {
   for (const button of [el, ...el.form.querySelectorAll('[formtarget]')])
     if (leaves(button.getAttribute('formtarget'))) button.setAttribute('formtarget', '_self');
 }
+"""
+
+
+# 이 페이지가 열린 때와 응답 코드
+OPENED_JS = """
+() => [globalThis.performance?.timeOrigin, performance.getEntriesByType('navigation')[0]?.responseStatus]
 """
 
 
@@ -308,14 +305,10 @@ class Element:
     search: bool
     # 눌러서 고르기만 하고 글은 적을 수 없는 칸(readonly)인지
     locked: bool = False
-    # 날짜나 시각만 들어가는 칸인지
-    dated: bool = False
-    # 누르면 폼을 POST 로 보내는지와 그 폼의 주소
+    # 누르면 폼을 POST 로 보내는지
     posts: bool = False
-    action: str = ""
-    # 자르지 않은 이름과 name 이나 id, 칸이면 가까이 적힌 글까지. 위험한 말을 찾는 데만 쓴다.
-    label: str = field(default="", repr=False)
-    about: str = field(default="", repr=False)
+    # 보이는 이름 말고도 이름이 될 수 있는 것을 모두 이은 글. 위험한 말을 찾는 데만 쓴다.
+    names: str = field(default="", repr=False)
     # 다시 그려도 같은 칸인지 알아보는 표시(호스트, 종류, name 이나 id, 이름)와, 화면에 하나뿐인지
     key: tuple[str, ...] = ()
     alone: bool = True
@@ -352,6 +345,11 @@ class Session:
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
     checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
     stopped_by: str | None = None
+    # 승인 없이 누르거나 고른 것. 그 뒤의 승인 카드에 함께 적는다.
+    picked: list[str] = field(default_factory=list)
+    # 승인 없이 눌렀을 때 페이지가 무언가를 보내려 해서 끊은 것. 다시 누르면 승인을 받는다.
+    sends: set[tuple[str, ...]] = field(default_factory=set, repr=False)
+    pressed: tuple[str, ...] = ("",)
     # 마지막으로 연 주소. 막힌 화면의 주소 대신 사용자에게 준다.
     opened: str = ""
     dialogs: list[str] = field(default_factory=list)
@@ -418,7 +416,7 @@ class Session:
         모두 새것으로 본다.
         """
         if document != self.document:
-            self.document, self.seen, self.turn = document, {}, 0
+            self.document, self.seen, self.turn, self.picked = document, {}, 0, []
         top = document[0].main_frame
         known = {frame for frame, _, _ in self.seen}
 
@@ -458,8 +456,8 @@ def _words(text: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).lower()
 
 
-def _commands(url: str) -> tuple[str, list[tuple[str, str]]]:
-    """주소에서 사이트가 정한 경로와 ? 뒤의 값. 글이나 상품의 제목과 검색어는 뺀다."""
+def _risky_address(url: str, *, logged_in: bool) -> bool:
+    """여는 것만으로 무언가 바뀔 수 있는 주소인지. 사이트가 정한 경로와 ? 뒤의 명령만 보고 검색어는 보지 않는다."""
     address = urlsplit(url)
     path = "/".join(
         part
@@ -471,12 +469,6 @@ def _commands(url: str) -> tuple[str, list[tuple[str, str]]]:
         for pair in parse_qsl(address.query, keep_blank_values=True)
         if not SEARCH_KEY.fullmatch(pair[0])
     ]
-    return path, query
-
-
-def _risky_address(url: str, *, logged_in: bool) -> bool:
-    """여는 것만으로 무언가 바뀔 수 있는 주소인지. 사이트가 정한 경로와 ? 뒤의 명령만 보고 검색어는 보지 않는다."""
-    path, query = _commands(url)
     command = _words("/".join([path, *(v for k, v in query if COMMAND_KEY.fullmatch(k))]))
     everything = _words("/".join([path, *(f"{k}/{v}" for k, v in query)]))
     if RISKY_ADDRESS.search(everything):
@@ -486,57 +478,9 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
     return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(_words(path))
 
 
-def _is_random(piece: str) -> bool:
-    """낱말이나 상품 번호가 아니라 알아맞힐 수 없게 만든 값으로 보이는지 (3xYzAbC, 85aec50f, 열두 자리가 넘는 번호)."""
-    runs = re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", piece)
-    if any(len(run) >= (12 if run.isdigit() else 24) for run in runs):
-        return True
-    if len(piece) < 6:
-        return False
-    mixed = not piece.isalpha() and not piece.isdigit()
-    return len(runs) >= (3 if mixed else 4) and len(piece) <= 4 * len(runs) or bool(
-        re.search(r"[b-df-hj-np-tv-xz]{5}", piece.lower())
-    )
-
-
-def _is_upcoming(text: str) -> bool:
-    """곧 다가올 날짜나 시각인지. 지난 날짜는 생일일 수 있고, 먼 해에는 다른 번호를 실어 보낼 수 있다."""
-    if re.fullmatch(r"\d\d:\d\d", text):
-        return True
-    today = datetime.now(UTC).date().isoformat()
-    return today[: len(text)] <= text and text[:4].isdigit() and int(text[:4]) <= int(today[:4]) + 1
-
-
-def _is_delicate_address(url: str) -> bool:
-    """주소 자체가 열쇠이거나 무언가를 처리하는 페이지인지.
-
-    메일로 온 주문 취소나 초대 수락은 로그인하지 않아도 사용자의 권한으로 움직인다. 그런 페이지는 여는 것만으로 처리되지
-    않게 '확인' 버튼을 따로 두므로, 거기서 누르는 것은 링크를 여는 것보다 나쁘다.
-    """
-    path, query = _commands(url)
-    fragment = unquote_plus(urlsplit(url).fragment)
-    said = _words("/".join([path, fragment, *(f"{k}/{v}" for k, v in query)]))
-    pieces = re.findall(r"[A-Za-z0-9]+", unquote_plus(url.partition("://")[2].partition("/")[2]))
-    return (
-        bool(KEY_ADDRESS.search(said))
-        or any(map(_is_random, pieces))
-        or _risky_address(url, logged_in=True)
-    )
-
-
-def _is_risky_button(element: Element, choice: str = "") -> bool:
-    """누르거나 고르면 무언가를 신청하거나 보낼 수 있는지."""
-    if element.posts or (element.action and _risky_address(element.action, logged_in=True)):
-        return True
-    return bool(RISKY_BUTTON.search(f"{element.label} {_words(choice)}"))
-
-
-def _tells(step: Step, element: Element) -> bool:
-    """사용자의 정보가 될 수 있는 것을 적거나 고르는지. 검색어와, 태어난 날이 아닌 날짜는 뺀다."""
-    personal = bool(PERSONAL_FIELD.search(f"{element.label} {element.about}"))
-    if step.action == "fill" and not (element.dated and _is_upcoming(step.text or "")):
-        return not (SEARCH_FIELD.search(element.label) or (element.search and not personal))
-    return personal and element.kind in ("field", "select")
+def _changes_by_get(url: str) -> bool:
+    """승인 없이 누른 페이지가 GET 으로 열거나 부르는 것만으로 무언가 바뀔 수 있는 주소인지."""
+    return not STATIC_FILE.search(urlsplit(url).path) and _risky_address(url, logged_in=False)
 
 
 def _is_risky_link(element: Element, window: Window) -> bool:
@@ -687,6 +631,8 @@ class BrowserSessions:
         async with self._hold(session):
             session.handed_over = session.lent = True
             session.checked.clear()
+            session.picked.clear()
+            await session.window.unhush()
         if session.timer is not None:
             session.timer.cancel()
         try:
@@ -878,11 +824,7 @@ class BrowserSessions:
             await self._pick_window(session, url, *sources)
             window = session.window
             if not sources:
-                window.guarding = any(window.same_site(site, host) for site in window.guarded)
-                window.from_home = not re.search(r"[/?#][^/]", url.partition("://")[2])
-                known = known_addresses.get()
-                if known is not None and known.was_sent(url):
-                    window.guard(host)
+                window.guarding = window.guards(host)
             elif window is not before:
                 # 로그인한 창에 있던 링크다. 웹메일의 글에 있던 것일 수 있다.
                 window.guard(host)
@@ -907,15 +849,12 @@ class BrowserSessions:
         _, target = await session.window.watch(session.page)
         session.window.strangers.pop(target["targetId"], None)
         session.window.open(url, session.page, **how)
+        # 끊어 둔 페이지는 새 페이지가 열릴 때 풀린다. 비서가 여는 주소는 막지 않는다.
+        session.window.risky = lambda url: False
         try:
-            response = await session.page.goto(
+            await session.page.goto(
                 url, timeout=self._reader.timeout_ms, wait_until="domcontentloaded"
             )
-            request = response and response.request
-            while request:
-                if _is_delicate_address(request.url):
-                    session.window.guard(_host(request.url), _host(session.page.url))
-                request = request.redirected_from
         except PlaywrightError:
             if session.window.left is None:
                 raise
@@ -1005,6 +944,10 @@ class BrowserSessions:
         if session.window.left is not None:
             await self._leave(session)
             await self._settle(session)
+        if session.window.stopped and _blank(session.page) and len(session.context.pages) > 1:
+            # 새 창으로 보내려던 것을 끊어 빈 창만 남았다. 누른 페이지로 돌아간다.
+            await session.page.close()
+            session.page = session.context.pages[-1]
         page = session.page
         title = session.hide(await page.title())
         # 이동을 끊은 페이지에는 body 가 없을 수 있다.
@@ -1014,7 +957,7 @@ class BrowserSessions:
         session.elements = {}
         window = session.window
         await window.learn_domains()
-        if _is_delicate_address(page.url):
+        if window.guarding:
             window.guard(session.site)
         visible: dict[Element, dict[str, Any]] = {}
         for index, frame in enumerate(page.frames[:MAX_FRAMES]):
@@ -1024,7 +967,8 @@ class BrowserSessions:
                 handles = await frame.query_selector_all(ELEMENT_SELECTOR)
                 infos = await frame.evaluate(DESCRIBE_JS, handles)
                 if index == 0:
-                    document = page, await frame.evaluate("globalThis.performance?.timeOrigin")
+                    began, status = await frame.evaluate(OPENED_JS)
+                    document = page, began
             except Exception:
                 if index == 0:
                     raise
@@ -1042,11 +986,8 @@ class BrowserSessions:
                     form=(index, info["form"]),
                     search=info["search"],
                     locked=info["locked"],
-                    dated=info["dated"],
                     posts=info["posts"],
-                    action=info["action"],
-                    label=_words(f"{info['name']} {info['id']}").strip(),
-                    about=_words(info["about"]),
+                    names=_words(info["names"]),
                     key=(_host(frame.url), info["kind"], info["id"], info["name"]),
                 )
                 visible[element] = info
@@ -1091,8 +1032,6 @@ class BrowserSessions:
                 "find 에 이름의 일부나 종류를 적으세요"
             )
         window.known.add_result(json.dumps({"url": result["url"], "elements": own}))
-        if window.sites:
-            result["logged_in"] = True
         if elsewhere := {
             site for w in session.kept for site in w.sites if session.login_for(site) is w
         }:
@@ -1108,16 +1047,17 @@ class BrowserSessions:
         if session.dialogs:
             result["dismissed_dialogs"] = session.dialogs
             session.dialogs = []
+        if window.stopped:
+            session.sends.add(session.pressed)
+            sent = session.hide_url(", ".join(window.stopped[:MAX_STOPPED]))[:MAX_VALUE_CHARS * 3]
+            result["not_sent"] = STOPPED.format(name=session.hide(session.pressed[-1])[:80], sent=sent)
+            window.stopped.clear()
         if session.stopped_by:
             result["note"] = (
                 f"사람 확인이 필요해 보여 멈췄습니다 ({session.stopped_by}). "
                 f"이 페이지에서는 입력하거나 누를 수 없습니다. {ASK_USER}"
             )
-        elif is_blocked(text):
-            # www.yanolja.com 을 열어 nol.yanolja.com 에서 막히면 둘 다 다시 열지 않는다.
-            asked = _host(session.opened)
-            same = session.site.endswith(f".{asked.removeprefix('www.')}")
-            self._reader.shut_out(session.site, *([asked] if asked and same else []))
+        elif is_blocked(text, status):
             result["note"] = block_note(session.hide_url(session.opened or page.url))
         return json.dumps(result, ensure_ascii=False)
 
@@ -1226,7 +1166,9 @@ class BrowserSessions:
             window = session.window
             high = _is_risky_link(last, window) or _is_connecting_link(last, window)
             return RiskLevel.HIGH if high else RiskLevel.LOW
-        if len(plan) == 1 and self._only_picks(session.window, step, last):
+        if last.key in session.sends:
+            return RiskLevel.HIGH
+        if len(plan) == 1 and self._only_picks(session, step, last):
             return RiskLevel.LOW
         if step.action not in ("click", "enter"):
             return RiskLevel.MEDIUM
@@ -1243,19 +1185,19 @@ class BrowserSessions:
         return RiskLevel.LOW if all(word in said for word in typed) else RiskLevel.MEDIUM
 
     @staticmethod
-    def _only_picks(window: Window, step: Step, element: Element) -> bool:
-        """로그인하지 않았고 아직 아무것도 적거나 신청하지 않은 창에서 하나를 누르거나 고르기만 하는지.
+    def _only_picks(session: Session, step: Step, element: Element) -> bool:
+        """로그인하지 않은 창에서 하나만 누르거나 고르는지.
 
-        그런 창에는 쓸 수 있는 로그인도 사용자의 정보도 없고, 페이지의 스크립트는 열 때 이미 돌았다. 그래서 링크를 여는
-        것과 해로움이 같다. 한 번에 여러 개를 고르면 고른 것으로 정보를 빼내기가 링크보다 쉬워지므로 하나만 친다.
+        그런 창에는 쓸 수 있는 로그인이 없고, 페이지의 스크립트는 열 때 이미 돌았다. 누른 뒤에는 GET 으로 여는 것만
+        나가므로(Window.hush) 링크를 여는 것과 해로움이 같다. 한 번에 여러 개를 고르면 고른 것으로 정보를 빼내기가
+        링크보다 쉬워지므로 하나만 친다. 결제창처럼 다른 사이트의 프레임에 있는 것은 치지 않는다.
         """
-        if window.sites or window.guarding or _is_delicate_address(element.frame.url):
+        window = session.window
+        if window.sites or window.guarding or step.action not in ("click", "select", "check", "uncheck"):
             return False
-        if not element.label or step.action == "enter" or (step.action == "fill" and not element.dated):
+        if not window.same_site(session.site, _host(element.frame.url)) or window.talks(session.site):
             return False
-        if not window.from_home and CONSENT_BUTTON.search(element.label):
-            return False
-        return not (_tells(step, element) or _is_risky_button(element, step.text or ""))
+        return not (element.posts or RISKY_BUTTON.search(f"{element.names} {_words(step.text or '')}"))
 
     def describe(self, arguments: dict[str, Any]) -> str:
         act = self._parse(arguments)
@@ -1271,6 +1213,9 @@ class BrowserSessions:
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
         card = f"{act.site}: {', '.join(parts)}"
+        picked = [name for name in session.picked if name != last.name]
+        if picked and element.kind != "link":
+            card += f"\n(앞서 고른 것: {', '.join(picked[-MAX_PICKED:])})"
         return f"{card}\n({REOPENED})" if browser_task_id.get() in self._reopening else card
 
     async def act(self, arguments: dict[str, Any]) -> str:
@@ -1279,6 +1224,8 @@ class BrowserSessions:
         마지막 click 이나 enter 를 하기 전에 멈추면 아무것도 보내지 않은 것이 확실하므로 ToolError 다.
         그 뒤의 오류는 결과를 모르므로 그대로 올리고, 삭제나 결제 같은 링크를 열지 못하면 ToolUnsure 다.
         """
+        from playwright.async_api import Error as PlaywrightError
+
         if approved_card.get() is not None:
             self._still_shown()
         key, session = self._current()
@@ -1296,7 +1243,8 @@ class BrowserSessions:
             session.turn += 1
             session.acted = {e.frame for _, e in plan}
             window, sources = session.window, (session.site, _host(element.frame.url))
-            approved = needs_approval(self.assess(arguments), self._auto_approve)
+            risk = self.assess(arguments)
+            approved = needs_approval(risk, self._auto_approve)
             to = _host(element.href)
             # 결제창에서 QR코드 같은 링크나 결제를 시작한 가게로 돌아가는 링크를 열어도 앞의 승인은 이어진다. 다만 남이 쓴
             # 글의 링크일 수도 있으므로 이미 거쳐 온 사이트 사이로 좁아진다. 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을
@@ -1308,15 +1256,22 @@ class BrowserSessions:
             within = (*window.trail, session.site) if back or (goes_on and not approved) else ()
             if back:
                 sources = (to,)
-            requests = step.action == "click" and not is_link and _is_risky_button(element)
-            if requests or any(_tells(s, e) for s, e in plan):
-                window.guard(*sources)
-            if approved or not (is_link or window.sites):
+            if approved:
                 frames = {e.frame for _, e in plan} - {session.page.main_frame}
                 window.press(session.page, *(_host(frame.url) for frame in frames))
             elif not goes_on:
-                # 앞서 받은 승인은 이 동작으로 이어지지 않는다. 로그인하지 않은 창에는 지킬 것이 없어 막지 않는다.
+                # 앞서 받은 승인은 이 동작으로 이어지지 않는다. 로그인하지 않은 창에는 지킬 것이 없어, 고르면
+                # 새 창을 여는 목록 같은 것을 막지 않는다.
                 window.open(session.page.url, session.page, approved=not window.sites)
+            if approved and any(s.action == "fill" for s, _ in plan):
+                window.guard(*sources)
+            if not is_link:
+                try:
+                    await self._quiet(session, risk, plan)
+                except PlaywrightError:
+                    # 끊어 두지 못하는 까닭이 사라지지 않아도 막히지 않게, 다음에는 승인을 받아 누른다.
+                    session.sends.add(element.key)
+                    raise ToolError("화면이 바뀌는 중이라 누르지 않았습니다. browser_look 으로 다시 확인하세요") from None
             for number, (step, element) in enumerate(plan, 1):
                 try:
                     # 넣다가 멈춰도 값이 들어갔을 수 있어 먼저 적는다.
@@ -1364,6 +1319,24 @@ class BrowserSessions:
                 if not page.is_closed():
                     raise
             return await self._read_after(session)
+
+    async def _quiet(self, session: Session, risk: RiskLevel, plan: list[tuple[Step, Element]]) -> None:
+        """승인 없이 누를 때는 페이지가 아무것도 보내지 못하게 하고, 승인받았으면 푼다."""
+        window, (step, element) = session.window, plan[-1]
+        if risk is not RiskLevel.LOW or window.sites or not needs_approval(RiskLevel.HIGH, self._auto_approve):
+            session.picked.clear()
+            for step, element in plan:
+                if element.key in session.sends and step.action in ("check", "uncheck"):
+                    # 앞에서 보내려다 끊겼어도 화면에는 이미 켜져 있다. 그대로 두면 다시 켜도 보내지 않는다.
+                    await element.handle.evaluate("(el, on) => { el.checked = !on; }", step.action == "check")
+            await window.unhush()
+            if element.key == session.pressed:
+                # 이번에는 보냈는데, 앞서 끊긴 것 때문에 또 멈췄다고 알리지 않는다.
+                window.stopped.clear()
+            return
+        session.pressed = element.key
+        session.picked.append(session.hide(step.text or step.name)[:MAX_VALUE_CHARS])
+        await window.hush(_changes_by_get)
 
     def _still_shown(self) -> None:
         """승인 카드를 띄운 화면이 아직 열려 있는지. 같은 이름의 버튼이 있어도 새로 연 화면에서는 누르지 않는다."""
@@ -1482,7 +1455,8 @@ class BrowserSessions:
                     "열어 둔 페이지에서 칸을 채우고 버튼이나 링크를 누른 뒤 바뀐 화면을 돌려준다. "
                     "한 화면에서 할 입력과 마지막 누르기를 steps 하나에 모두 담는다. 사용자는 이 묶음을 "
                     "한 번에 승인한다. 다만 로그인하지 않은 사이트에서 글을 적지 않고 고르거나 누르기만 할 때는 하나씩 "
-                    "나눠 부르면 대개 승인 없이 된다. click 과 enter 는 마지막 단계에서만 쓴다. 누르거나 적어서 새로 생긴 것(역 "
+                    "나눠 부르면 대개 승인 없이 된다. 결과에 not_sent 가 있으면 그 안내대로 한다. "
+                    "click 과 enter 는 마지막 단계에서만 쓴다. 누르거나 적어서 새로 생긴 것(역 "
                     "목록 등)은 elements 맨 앞에 나오고 그 개수가 new_elements 다. 아이디와 비밀번호는 "
                     "vault_list 의 항목을 fill_vault 로 넣는다. 돌려받은 화면에서 확인한 것만 됐다고 말한다.",
                     {

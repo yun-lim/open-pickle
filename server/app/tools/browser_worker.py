@@ -47,7 +47,6 @@ import ipaddress
 import logging
 import re
 import socket
-import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -129,29 +128,25 @@ def detect_human_verification(title: str, text: str) -> str | None:
     return None
 
 
-# 사이트가 이 서버의 접속을 막았을 때 대신 보이는 글. 기사나 안내에도 나오는 말이라 짧은 화면에서만 본다.
+# 사이트가 이 서버의 접속을 막았을 때 대신 보이는 글. 기사나 댓글에도 나오는 말이라, 거절하는 응답 코드와 함께 온 아주 짧은
+# 화면에서만 본다.
 BLOCKED = re.compile(r"접속이 ?(?:일시적으로 ?)?(?:차단|제한)되|자동화된 요청|you have been blocked")
-# 점검, 로그인, 페이지 하나의 권한에도 쓰는 말이라, 접속한 IP 나 요청 번호를 함께 적은 화면에서만 본다.
+# 로그인이나 페이지 하나의 권한에도 쓰는 말이라, 접속한 IP 나 요청 번호를 함께 적은 화면에서만 본다.
 REFUSED = re.compile(
     r"이용하실 수 없|(?:이용|접근)이 (?:차단|제한)|권한이 없|비정상적(?:인|으로)"
     r"|access(?: is| was)? denied|permission to access|403 forbidden"
 )
 TRACE = re.compile(r"(?<![a-z])ip(?![a-z])|ray[ _]?id|reference")
-# 보통 화면 위에 띄우는 안내 (코레일)
-NO_SERVERS = re.compile(r"(?:vpn|데이터 ?센터)[^\n]{0,40}(?:이용|접속)[^\n]{0,10}(?:없|제한|차단)")
+BLOCK_STATUS = frozenset({403, 429})
 MAX_BLOCK_CHARS = 1_000
-# 막는 것을 알아본 사이트를 다시 열지 않는 시간
-SHUT_SECONDS = 24 * 60 * 60
 TRAIN_SITES = ("korail.com", "letskorail.com", "srail.kr")
 
 
-def is_blocked(text: str) -> bool:
+def is_blocked(text: str, status: int | None) -> bool:
     """사이트가 이 서버의 접속을 막은 화면으로 보이는지."""
-    text = text.lower()
-    if NO_SERVERS.search(text):
-        return True
-    if len(text) > MAX_BLOCK_CHARS:
+    if status not in BLOCK_STATUS or len(text) > MAX_BLOCK_CHARS:
         return False
+    text = text.lower()
     return bool(BLOCKED.search(text) or (REFUSED.search(text) and TRACE.search(text)))
 
 
@@ -451,7 +446,7 @@ class WebPage:
         }
         if self.needs_human_verification:
             payload["note"] = WebPageReader.human_verification_note(self.verification_reason)
-        elif is_blocked(self.text):
+        elif is_blocked(self.text, self.status_code):
             payload["note"] = block_note(self.url)
         return payload
 
@@ -614,22 +609,16 @@ class WebPageReader:
         # 프록시에 닿는다. 둘 다 없으면 이 서버에서 브라우저를 띄우고 루프백 프록시를 쓴다.
         self._server_url = server_url
         self._blocked_sites = tuple(blocked_sites)
-        self._shut: dict[str, float] = {}
         self._proxy_url = proxy_url
         self._connect = connect
         self._proxy: EgressProxy | None = None
         self._proxy_address = ""
 
-    def shut_out(self, *hosts: str) -> None:
-        """사이트가 이 서버를 막은 것을 알아봤다. 서버가 켜져 있는 동안 하루는 다시 열지 않는다."""
-        self._shut.update(dict.fromkeys(hosts, time.monotonic() + SHUT_SECONDS))
-
     def refuse_blocked(self, url: Any) -> None:
         """막는다고 알려진 사이트면 열기 전에, 승인도 묻지 않고 그만둔다."""
         host = (urlsplit(url.strip()).hostname if isinstance(url, str) else "") or ""
-        shut = [site for site, until in self._shut.items() if until > time.monotonic()]
         # 목록에 www.korail.com 이 있으면 korail.com 도 친다.
-        if any(is_domain_allowed(name, [*self._blocked_sites, *shut]) for name in (host, f"www.{host}")):
+        if any(is_domain_allowed(name, self._blocked_sites) for name in (host, f"www.{host}")):
             raise BrowserToolError(block_note(url.strip()))
 
     async def read(self, url: str) -> WebPage:
@@ -653,8 +642,6 @@ class WebPageReader:
             body = body[: self.max_text_chars]
         title = (fetched.title or "").strip()
         reason = detect_human_verification(title, body)
-        if reason is None and is_blocked(body):
-            self.shut_out(urlsplit(fetched.final_url).hostname or "")
         return WebPage(
             url=requested,
             final_url=fetched.final_url,
@@ -781,7 +768,7 @@ class WebPageReader:
         storage_state 는 닫은 컨텍스트에서 받아 둔 쿠키와 저장소다.
         """
         browser = await self._ensure_browser()
-        return await browser.new_context(
+        context = await browser.new_context(
             viewport={"width": 1280, "height": 900},
             locale="ko-KR",
             timezone_id="Asia/Seoul",
@@ -791,6 +778,9 @@ class WebPageReader:
             accept_downloads=False,
             storage_state=storage_state,
         )
+        # 이것이 보내는 요청은 가로챌 수 없다. 없는 브라우저도 많아 사이트는 없을 때를 대비한다.
+        await context.add_init_script("delete globalThis.SharedWorker")
+        return context
 
     async def _stop_playwright(self) -> None:
         playwright, self._playwright = self._playwright, None

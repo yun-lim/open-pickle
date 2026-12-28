@@ -211,11 +211,11 @@ def free_port():
         return sock.getsockname()[1]
 
 
-async def press(user, *steps, risk=RiskLevel.HIGH):
-    """승인을 받는 버튼을 누른다. 로그인하지 않은 창에서 하나만 누르는 것은 low 다."""
+async def press(user, *steps):
+    """승인을 받는 버튼을 누른다."""
     arguments = {**user.arguments(*steps), "site": user.page["site"]}
     await user.tools["browser_act"].check(arguments)
-    assert assess_risk(user.tools["browser_act"], arguments) is risk
+    assert assess_risk(user.tools["browser_act"], arguments) is RiskLevel.HIGH
     return await user.call("browser_act", **arguments)
 
 
@@ -422,7 +422,7 @@ async def test_a_page_open_before_the_login_cannot_use_it(user, sites, drive, qu
     seen.pages["/member"] = "<h1>환영합니다</h1>"
     seen.pages["/compare"] = f"{quiet}<button onclick=\"w = window.open('{where['shop']}/')\">가게로 가기</button>"
     await user.call("browser_visit", url=f"{where['evil']}/compare")
-    assert (await press(user, ("click", "가게로 가기", {}), risk=RiskLevel.LOW))["site"] == "shop.example"
+    assert (await press(user, ("click", "가게로 가기", {})))["site"] == "shop.example"
     other = user.window.context.pages[0]
     await press(user, *login_steps(await add_login(user.vault)))
     assert seen.logged_in == ["shop.example /member"]
@@ -444,7 +444,7 @@ async def test_a_link_on_a_page_open_before_the_login_cannot_use_it(user, sites,
         f"<button onclick=\"window.open('{first}')\">가게로 가기</button><a href='{where['shop']}/gift?to=link'>자세히</a>"
     )
     await user.call("browser_visit", url=f"{where['evil']}/compare")
-    await press(user, ("click", "가게로 가기", {}), risk=RiskLevel.LOW)
+    await press(user, ("click", "가게로 가기", {}))
     if link == "later":
         # 승인 없는 링크로 다른 사이트에 가면 앞의 승인이 끝난다. 그 뒤에 로그인한다.
         await click(user, "시험 가게")
@@ -525,20 +525,6 @@ async def act_there(user, *steps):
     arguments = {**user.arguments(*steps), "site": user.page["site"]}
     await user.tools["browser_act"].check(arguments)
     return assess_risk(user.tools["browser_act"], arguments), await user.call("browser_act", **arguments)
-
-
-@chromium
-async def test_a_payment_that_ends_without_the_login_says_to_check(user, sites):
-    """결제창의 링크 뒤에 은행을 거쳐 온 가게에는 로그인이 없다. 거기 보인 글로 결제가 됐다고 말하지 않게 한다."""
-    where, seen = sites
-    seen.pages["/bank"] = f"=> {where['shop']}/paid"
-    seen.pages["/pg/next"] = f"=> {where['idp']}/bank"
-    await go_to_pay(user, sites, "<h1>결제창</h1><a href='/pg/next'>카드 고르기</a>")
-    risk, page = await act_there(user, ("click", "카드 고르기", {}))
-    assert risk is RiskLevel.LOW and page["url"] == f"{where['shop']}/paid"
-    assert "shop.example 를 열어" in page["not_logged_in"] and "다시 주문하거나 결제하지" in page["not_logged_in"]
-    page = await user.call("browser_visit", url=f"{where['shop']}/")
-    assert "not_logged_in" not in page
 
 
 @chromium
@@ -798,7 +784,7 @@ async def test_windows_opened_before_the_login_are_closed(user, sites):
     await user.call("browser_visit", url=f"{where['evil']}/ads")
     context = user.window.context
     assert len(context.pages) == 1
-    await press(user, ("click", "새 창", {}), risk=RiskLevel.LOW)
+    await press(user, ("click", "새 창", {}))
     assert len(context.pages) == 2
     await log_in(user, sites, "vault")
     assert user.window.context is context and len(context.pages) == 1
@@ -844,20 +830,6 @@ async def log_in_to_mail(user, sites):
     await user.call("browser_visit", url=f"{where['idp']}/signin")
     await press(user, *login_steps(await add_login(user.vault, ("idp.example",))))
     assert "메일 3통" in (await user.call("browser_visit", url=f"{where['idp']}/mail"))["text"]
-
-
-@chromium
-async def test_a_link_in_a_mail_asks_for_every_press(user, sites):
-    """웹메일의 글에 있던 링크는 로그인하지 않은 창에서 열려도 그 주소가 열쇠일 수 있다."""
-    where, seen = sites
-    await log_in_to_mail(user, sites)
-    seen.pages["/mail"] = f"<h1>메일</h1><a href='{where['shop']}/c/plainword'>자세히</a>"
-    seen.pages["/c/plainword"] = "<h1>예약</h1><button>더 보기</button>"
-    page = await user.call("browser_visit", url=f"{where['idp']}/mail")
-    assert page["logged_in"] is True
-    page = await click(user, "자세히")
-    assert page["site"] == "shop.example" and "logged_in" not in page
-    assert (await act_there(user, ("click", "더 보기", {})))[0] is RiskLevel.HIGH
 
 
 @chromium
@@ -1114,7 +1086,7 @@ async def test_reading_waits_for_a_page_that_moves_meanwhile(user, sites, monkey
         return await find(page)
 
     monkeypatch.setattr(browser_session, "find_human_check", move_first)
-    page = await press(user, ("click", "넘어가기", {}), risk=RiskLevel.LOW)
+    page = await press(user, ("click", "넘어가기", {}))
     assert page["url"].endswith("/step2") and "2번째" in page["text"]
     assert seen.count("GET /pressed") == 1
 

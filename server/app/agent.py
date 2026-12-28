@@ -55,7 +55,7 @@ from .router import (
     wait_for_user,
 )
 from .schemas import RiskLevel
-from .tools.addresses import KnownAddresses, known_addresses
+from .tools.addresses import KnownAddresses
 from .tools.registry import (
     Tool,
     ToolError,
@@ -519,7 +519,6 @@ async def run_agent(
     답을 고쳐 써야 하면 그때부터 켠다.
     """
     known = known or KnownAddresses()
-    known_addresses.set(known)
     known.add_text(context)
     for message in history:
         known.add_text(without_unseen(_text_of(message["content"])))
