@@ -8,7 +8,7 @@ M = [
     ("사이를 아래에서 채우지 않음", SKIP, "    else -> firstVisible < at", "    else -> if (firstVisible < at) true else null"),
     ("빈 곳을 보이지 않음", CHAT, "skippedAfter = skipped?.after", "skippedAfter = null"),
     ("옛 글을 넣어도 앞의 자리를 바꾸지 않음", CHAT, "                olderCursor = past.olderCursor\n", ""),
-    ("그린 뒤 옮기지 않음", CHAT, "        val index = drawnIndex(bubble)\n        // 날짜로", "        val index = rowIndex(bubble.rowKey).coerceAtLeast(0)\n        // 날짜로"),
+    ("그린 뒤 옮기지 않음", CHAT, "        val index = drawnIndex(bubble)\n        if (!before", "        val index = rowIndex(bubble.rowKey).coerceAtLeast(0)\n        if (!before"),
     ("읽어 둔 글도 다시 부름", CHAT, "                if (bubbles.any { it.id == place.messageId }) return@withLock place.messageId\n", ""),
     ("옛 글을 읽어도 맨 아래를 따라감", CHAT, "        followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward\n        foundId", "        followLatest = true\n        foundId"),
     ("날짜 줄을 보이지 않음", CHAT, 'if (place.messageId == null) rowIndex("$DAY_KEY${bubble.id}") else -1', "-1"),
@@ -27,6 +27,13 @@ M = [
     ("날짜 고르기를 닫지 않음", FIND, "onDispose { picker?.dismiss() }", "onDispose { }"),
     ("찾는 중 줄에 이름을 줌", FIND, "pages.items.isEmpty()) line(null) {", 'pages.items.isEmpty()) line("end") {'),
     ("맞은 부분의 둘레를 보이지 않음", FIND, "    var from = if (first <= SNIPPET_LEAD) 0 else first - SNIPPET_LEAD\n", "    var from = 0\n"),
+    ("부르는 사이 온 카드를 보지 않음", CHAT, "if (!before.containsAll(asked())) {", "if (before.isEmpty() && asked().size > 99) {"),
+    ("부르는 사이 온 직접 확인을 세지 않음", CHAT, "pendingApprovals.keys + handovers.waiting.map { it.id }", "pendingApprovals.keys"),
+    ("옮기지 않은 뒤 최근 글을 따라가지 않음", CHAT, "            followLatest = following && pendingApprovals.isEmpty()\n", ""),
+    ("직접 확인을 알리지 않음", CHAT, "handoverWaiting = handovers.waiting.isNotEmpty()", "handoverWaiting = false"),
+    ("승인 안내를 눌러도 카드로 가지 않음", CHAT, "                pendingApprovals.keys.firstOrNull()?.let(::showCard)\n", ""),
+    ("직접 확인 알림에 창을 닫지 않음", CHAT, "if (openTask == null && openApproval == null && openHandover == null)", "if (openTask == null && openApproval == null)"),
+    ("승인 목록을 기다리지 않고 답으로 옮김", CHAT, "if (ready() && drawn == bubbles)", "if (drawn == bubbles)"),
 ]
 if sys.argv[1] == "count":
     print(list(range(len(M)))); sys.exit()

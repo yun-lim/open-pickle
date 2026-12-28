@@ -213,6 +213,14 @@ internal fun ChatScreen(
         return if (card >= 0) head + currentRows.size + card else -1
     }
 
+    /** 이 승인의 카드로 간다. 버튼까지 보일 때까지 옮긴다(ApprovalScroll.kt). */
+    fun showCard(id: String) {
+        val key = "$APPROVAL_KEY$id"
+        val index = rowIndex(key)
+        approvalInView.wanted = key
+        if (index >= 0) listState.requestScrollToItem(index)
+    }
+
     fun goTo(messageId: String) {
         fun index() = bubbles.firstOrNull { it.id == messageId }?.let { rowIndex(it.rowKey) } ?: -1
         val index = index()
@@ -236,10 +244,12 @@ internal fun ChatScreen(
     // 화면을 그리기 전에 불러, 목록이 바뀌어도 읽던 글과 승인 버튼이 움직이지 않게 한다.
     val listed = remember(rows, olderCursor == null) { Any() }
     val drawn = remember { arrayOf(listed) }
+    // 알림을 눌러 옮겨 가는 답의 줄. 그려지기 전에 글이 또 바뀌면, 보던 줄로 되돌아가지 않고 이 줄로 간다.
+    val goingTo = remember { arrayOf<String?>(null) }
     SideEffect {
         if (drawn[0] !== listed && !followLatest) {
             val visible = listState.layoutInfo.visibleItemsInfo.map { VisibleRow(it.key.toString(), it.offset) }
-            rowToHold(visible, listState.isScrollInProgress)?.let { row ->
+            (goingTo[0]?.let { VisibleRow(it, 0) } ?: rowToHold(visible, listState.isScrollInProgress))?.let { row ->
                 val index = rowIndex(row.key)
                 if (index >= 0) listState.requestScrollToItem(index, -row.offset)
             }
@@ -299,12 +309,7 @@ internal fun ChatScreen(
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
             val seen = before.filter { it in pendingApprovals }.map { "$APPROVAL_KEY$it" }
-            if (tapped != null || visible.none { it.key in seen }) {
-                val key = "$APPROVAL_KEY${tapped ?: pendingApprovals.keys.firstOrNull()}"
-                val index = rowIndex(key)
-                approvalInView.wanted = key
-                if (index >= 0) listState.requestScrollToItem(index)
-            }
+            if (tapped != null || visible.none { it.key in seen }) (tapped ?: pendingApprovals.keys.firstOrNull())?.let(::showCard)
             if (tapped != null) onApprovalOpened()
         } else if (settled) {
             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
@@ -406,14 +411,19 @@ internal fun ChatScreen(
         }
     }
 
-    /** 글이 그려진 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
-    suspend fun drawnIndex(bubble: ChatBubble): Int = snapshotFlow {
+    /** 글이 그려지고 [ready] 가 된 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
+    suspend fun drawnIndex(bubble: ChatBubble, ready: () -> Boolean = { true }): Int = snapshotFlow {
         val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-        if (drawn == bubbles) rowIndex(bubble.rowKey) else -1
+        if (ready() && drawn == bubbles) rowIndex(bubble.rowKey) else -1
     }.first { it >= 0 }
 
-    /** 찾은 글로 가서 잠깐 칠해 둔다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다. 가지 못했으면 까닭을 돌려준다. */
+    /**
+     * 찾은 글로 가서 잠깐 칠해 둔다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다. 가지 못했으면 까닭을 돌려준다.
+     * 그사이 승인이나 직접 확인할 일이 오면 가지 않고 찾기만 닫는다. 옛 글로 옮기면 그 카드가 온 것을 알 수 없다.
+     */
     suspend fun openFound(place: FoundPlace): String? {
+        fun asked() = pendingApprovals.keys + handovers.waiting.map { it.id }
+        val before = asked()
         // 최근 글부터 맞춘다. 나중에 맞추면 못 본 글이 많을 때 찾아간 옛 글이 목록에서 빠진다.
         if (!readMark.caughtUp) {
             syncHistory()
@@ -441,8 +451,14 @@ internal fun ChatScreen(
             return FOUND_FAILED
         }
         val bubble = bubbles.firstOrNull { it.id == target } ?: return "그날부터 지금까지 나눈 글이 없습니다."
+        val following = followLatest
         followLatest = false
         val index = drawnIndex(bubble)
+        if (!before.containsAll(asked())) {
+            followLatest = following && pendingApprovals.isEmpty()
+            finding = false
+            return null
+        }
         // 날짜로 갔으면 그 글 위의 날짜부터 보인다.
         val day = if (place.messageId == null) rowIndex("$DAY_KEY${bubble.id}") else -1
         approvalInView.leave()
@@ -476,10 +492,20 @@ internal fun ChatScreen(
         }
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            val index = drawnIndex(found)
-            followLatest = found.id == bubbles.last { !it.preparing }.id
+            // 승인 목록도 다 읽은 뒤에 옮긴다. 먼저 옮기면 늦게 온 카드가 목록을 카드로 데려간다.
+            val index = drawnIndex(found) { (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys }
+            // 카드가 있으면 맨 아래는 답이 아니라 카드다.
+            followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
+            // 답이 그려질 때까지 붙든다. 앱을 막 열었으면 그리기 전에 글이 여러 번 바뀔 수 있다.
+            val before = listState.layoutInfo
+            goingTo[0] = found.rowKey
             listState.requestScrollToItem(index)
+            try {
+                snapshotFlow { listState.layoutInfo }.first { it !== before }
+            } finally {
+                goingTo[0] = null
+            }
         }
         onTaskOpened()
     }
@@ -1052,8 +1078,13 @@ internal fun ChatScreen(
         FindScreen(
             apiClient, { openChat() }, files, findText,
             approvalWaiting = pendingApprovals.isNotEmpty(),
+            handoverWaiting = handovers.waiting.isNotEmpty(),
             onQuery = { findText = it },
             onOpen = { openFound(it) },
+            onApproval = {
+                finding = false
+                pendingApprovals.keys.firstOrNull()?.let(::showCard)
+            },
             onClose = { finding = false },
         )
     }
@@ -1064,8 +1095,8 @@ internal fun ChatScreen(
         if (handovers.opened != null) voiceInput.leave()
     }
     // 알림을 눌러 답이나 승인을 보러 왔으면 채팅을 가리지 않는다. 쓰던 글이 있을 수 있는 넘겨받은 화면은 닫지 않는다.
-    LaunchedEffect(openTask, openApproval) {
-        if (openTask == null && openApproval == null) return@LaunchedEffect
+    LaunchedEffect(openTask, openApproval, openHandover) {
+        if (openTask == null && openApproval == null && openHandover == null) return@LaunchedEffect
         viewing = null
         finding = false
         showAttach = false

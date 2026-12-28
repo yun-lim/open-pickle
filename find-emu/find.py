@@ -62,6 +62,41 @@ class Phone(smoke.Device):
         missing = sorted(set(range(first, last + 1)) - seen)
         self.ok(joined and not missing, label, missing=missing[:10])
 
+    def korean(self):
+        """폰의 말을 한국어로 바꾸고 다시 켠 뒤 고르기 창들을 본다."""
+        self.adb("root"); time.sleep(6); self.adb("wait-for-device")
+        self.shell("setprop", "persist.sys.locale", "ko-KR"); self.shell("setprop", "sys.boot_completed", "0")
+        self.shell("stop"); time.sleep(4); self.shell("start")
+        for _ in range(60):
+            time.sleep(3)
+            if self.shell("getprop", "sys.boot_completed") == "1": break
+        time.sleep(25)
+        self.shell("svc wifi enable; svc data enable; true"); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
+        self.ok("ko" in self.shell("am", "get-config"), "the phone speaks Korean", config=self.shell("am", "get-config")[:120])
+        for name, night, scale in (("light", False, 1.0), ("dark", True, 1.0), ("large", False, 1.6)):
+            self.look(night, scale); self.launch(); self.wait("지난 글 찾기", True); time.sleep(3)
+            self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2); self.shot(f"40-{name}-date")
+            self.ok(self.box("취소", True) and self.box("확인", True) and not self.box("OK", True), f"{name}: the date window is in Korean")
+            if name == "light":
+                self.press("이전 달"); time.sleep(2)
+                day = next((n for n in self.nodes() if re.search(r"(^|\D)0?6일", n.get("content-desc") or "")), None)
+                self.ok(day is not None, "a day has a Korean name", said=day is not None and day.get("content-desc"))
+                self.at(tuple(map(int, re.findall(r"\d+", day.get("bounds"))))); time.sleep(1); self.shot("41-picked"); self.press("확인"); time.sleep(4); self.shot("42-day")
+                label = next((n.get("text") for n in self.nodes() if re.fullmatch(r"\d+월 \d+일 .요일", n.get("text") or "")), None)
+                self.ok(label and " 6일" in label, "the picked day is at the top", label=label)
+                self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2)
+                year = next(n for n in self.nodes() if (n.get("resource-id") or "").endswith("date_picker_header_year")); self.at(tuple(map(int, re.findall(r"\d+", year.get("bounds"))))); time.sleep(2); self.shot("43-year")
+            for _ in range(3):
+                if self.box("지난 글 찾기", True): break
+                self.shell("input", "keyevent", "KEYCODE_BACK"); time.sleep(1.5)
+            self.press("서버 연결 설정"); self.press("저장된 서버의 스케줄"); time.sleep(2); self.press("추가"); time.sleep(2)
+            for field, shot in (("날짜", "44"), ("시각", "45")):
+                self.press(field); time.sleep(2); self.shot(f"{shot}-{name}-schedule")
+                if field == "시각" and (keys := next((n for n in self.nodes() if (n.get("resource-id") or "").endswith("toggle_mode")), None)) is not None:
+                    self.at(tuple(map(int, re.findall(r"\d+", keys.get("bounds"))))); time.sleep(2); self.shot(f"46-{name}-typed")
+                self.press("취소"); time.sleep(1)
+            self.shell("am", "force-stop", smoke.APP)
+
     def go(self):
         self.shell("pm", "clear", smoke.APP); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
         for k, v in (("accelerometer_rotation", "0"), ("user_rotation", "0"), ("font_scale", "1.0")): self.shell("settings", "put", "system", k, v)
@@ -123,5 +158,6 @@ out = pathlib.Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)
 phone = Phone(sys.argv[1], out)
 try:
     phone.go()
+    phone.korean()
 except Exception as error:
     phone.shot("99-stopped"); print("FAIL stopped", repr(error), flush=True); raise
