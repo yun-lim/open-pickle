@@ -67,7 +67,9 @@ SAVE_AS = (
 FOR_READING_ONLY = "배포용으로 저장한 한글 파일은 읽지 못합니다. 원래 파일이나 PDF 로 올려 주세요"
 
 SAME = "〃"
-PICTURE, CHART = "(그림)", "(차트)"
+PICTURE, CHART, OBJECT, VIDEO = "(그림)", "(차트)", "(차트나 끼워 넣은 개체)", "(영상)"
+# 한글 문서의 개체. 이름은 .hwpx, 숫자는 .hwp 의 기록 종류다.
+_OBJECT_MARKS = {"pic": PICTURE, "chart": CHART, "ole": OBJECT, "video": VIDEO, 85: PICTURE, 84: OBJECT, 98: VIDEO}
 UNREAD_FORM, UNDECIDED = "(양식 칸을 읽지 못함)", "(골랐는지 정해지지 않은 칸)"
 _CHECKS = {"1": "☑", "0": "☐", "CHECKED": "☑", "UNCHECKED": "☐"}
 
@@ -631,6 +633,12 @@ def _word_paragraph(word: _Word, paragraph: ET.Element) -> list[Any]:
                 checked = _child(element, "checked")
                 state = _child(element, "default") if checked is None else checked
                 text.append("☑" if state is not None and _attr(state, "val", "1") in ("1", "true", "on") else "☐")
+            elif name == "ddList":
+                names = [_attr(entry, "val") for entry in _all(element, "listEntry")]
+                picked = _child(element, "default") if _child(element, "result") is None else _child(element, "result")
+                text.append(f"[{''.join(names[int(_attr(picked, 'val', '0')) :][:1]) or '빈칸'}]")
+            elif name == "textpath":  # 옛 워드아트
+                text.append(_attr(element, "string"))
             elif name == "oMath":
                 text.append(_equation(element))
             elif name == "chart":
@@ -1027,7 +1035,7 @@ def _read_xlsx(package: Package, main: str) -> list[str]:
     for sheet in _all(workbook, "sheet"):
         kind, part = links.get(_link_id(sheet), ("", ""))
         name = " ".join(_attr(sheet, "name").split())[:100]
-        if kind != "worksheet" or part not in package:
+        if kind not in ("worksheet", "chartsheet") or part not in package:
             continue
         if left <= 0:
             cut.append(f"시트 '{name}' 은 읽지 않았다")
@@ -1036,12 +1044,15 @@ def _read_xlsx(package: Package, main: str) -> list[str]:
         if _attr(sheet, "state") in ("hidden", "veryHidden"):
             title = f"[시트: {name} (숨긴 시트)]"
         lines, top, stopped = _sheet_lines(package.raw_xml(part) or b"", book, min(left, MAX_SHEET_CHARS))
+        beside = _beside_cells(package, part)
         filled = bool(lines)
+        if beside and not filled:
+            top = "(칸에 적은 글은 없음)"
         while True:
             # 이어지는 쪽에서도 칸의 뜻을 알 수 있게 첫 줄을 다시 적는다.
             head = [top, *(line[:500] for line in lines[:1])]
             told = [f"(여기까지만 읽었다. {stopped} 뒤는 읽지 않았다)"] if stopped else []
-            made = _paged(title, [top, *lines, *told], head)
+            made = _paged(title, [top, *lines, *told, *beside], head)
             size = sum(map(len, made))
             if size <= left or not lines:
                 break
@@ -1062,6 +1073,16 @@ def _read_xlsx(package: Package, main: str) -> list[str]:
     if notes and pages:
         pages[0] = "\n".join([*notes, pages[0]])
     return pages
+
+
+def _beside_cells(package: Package, sheet: str) -> list[str]:
+    """시트 위에 얹은 글 상자, 그림, 차트. 제목을 여기에 적은 시트가 많다."""
+    links = dict(package.links(sheet).values())
+    drawing = links.get("drawing", "")
+    lines = [line for line in _lines(_slide_blocks(package.xml(drawing), package, package.links(drawing))) if line]
+    if "ctrlProp" in links:
+        lines.append("(확인란과 목록 단추에서 고른 값은 읽지 못함)")
+    return ["(칸 밖에 얹은 글과 그림)", *lines] if lines else []
 
 
 _MERGED = re.compile(rb'<(?:\w+:)?mergeCell\s[^>]*?ref="([A-Z]{1,3})(\d{1,7}):([A-Z]{1,3})(\d{1,7})"')
@@ -1221,7 +1242,7 @@ def _slide_blocks(
         name = _name(shape)
         if name == "AlternateContent":
             blocks += _slide_blocks(_choice(shape), package, links, only)
-        elif name == "grpSp":
+        elif name in ("grpSp", "twoCellAnchor", "oneCellAnchor", "absoluteAnchor"):
             blocks += _slide_blocks(shape, package, links, only)
         elif name == "sp":
             holder = _child(shape, "nvSpPr", "nvPr", "ph")
@@ -1238,10 +1259,12 @@ def _slide_blocks(
                 blocks.append(_slide_table(table))
             if next(_all(shape, "chart"), None) is not None:
                 blocks.append(CHART)
+            if next(_all(shape, "oleObj"), None) is not None:
+                blocks.append(OBJECT)
             for ids in _all(shape, "relIds"):
                 blocks += _diagram(package, links, ids)
         elif name == "pic" and not only:
-            blocks.append(PICTURE)
+            blocks.append(PICTURE if next(_all(shape, "videoFile"), None) is None else VIDEO)
     return blocks
 
 
@@ -1408,9 +1431,15 @@ class _Hwpx:
                     add(getattr(_child(element, "mainText"), "text", ""))
                     if sub := getattr(_child(element, "subText"), "text", ""):
                         add(f"({sub})")
-                elif name == "pic":
-                    add(PICTURE)
+                elif name in _OBJECT_MARKS:
+                    add(_OBJECT_MARKS[name])
                     after.extend(self.caption(element))
+                elif name == "textart":
+                    # 한글은 글맵시의 줄바꿈을 눈에 보이는 글자로 적는다.
+                    add(_attr(element, "text").replace("␍␊", "\n"))
+                    after.extend(self.caption(element))
+                elif name == "switch":  # 새 한글이 볼 차트와 옛 한글이 볼 개체를 나란히 둔 것
+                    walk(element[:1])
                 elif name in ("checkBtn", "radioBtn"):
                     add(f"{_CHECKS.get(_attr(element, 'value'), UNDECIDED)} {_attr(element, 'caption')} ")
                 elif name in ("btn", "edit"):
@@ -1457,7 +1486,7 @@ class _Hwpx:
 
 _CHAR_SHAPE, _NUMBERING, _PARA_SHAPE = 21, 23, 25
 _PARA_HEADER, _PARA_TEXT, _PARA_CHAR_SHAPE, _CTRL_HEADER, _LIST_HEADER, _TABLE = 66, 67, 68, 71, 72, 77
-_PICTURE, _EQUATION, _FORM = 85, 88, 91
+_EQUATION, _TEXT_ART, _FORM = 88, 90, 91
 # 여덟 자리를 차지하는 제어 문자. 앞의 것은 문단에 딸린 개체를 가리킨다.
 _OBJECTS = frozenset((1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23))
 _WIDE = _OBJECTS | frozenset((4, 5, 6, 7, 8, 9, 19, 20))
@@ -1640,8 +1669,10 @@ def _hwp_paragraph(hangul: _Hangul, paragraph: Record) -> list[Any]:
         for record in records:
             if record.tag == _PARA_HEADER:
                 after.extend(_hwp_paragraph(hangul, record))
-            elif record.tag == _PICTURE:
-                text.append(PICTURE)
+            elif record.tag in _OBJECT_MARKS:
+                text.append(_OBJECT_MARKS[record.tag])
+            elif record.tag == _TEXT_ART:
+                text.append(_hwp_text(record.data, 32)[0])
             else:
                 draw(record.children)
 

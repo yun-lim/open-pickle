@@ -302,6 +302,29 @@ def test_columns_of_a_wide_sheet_keep_their_names():
     assert len(read) > 2 and all(page.splitlines()[-1].startswith((" | ", "1 | ")) for page in read[1:])
 
 
+def test_what_lies_over_the_cells_is_told():
+    def boxed(book):
+        out = io.BytesIO()
+        book.save(out)
+        with zipfile.ZipFile(out) as archive:
+            parts = {name: archive.read(name) for name in archive.namelist()}
+        parts["xl/worksheets/_rels/sheet1.xml.rels"] = links(
+            ("drawing", "../drawings/drawing1.xml"), ("ctrlProp", "../ctrlProps/ctrlProp1.xml")
+        )
+        parts["xl/drawings/drawing1.xml"] = (
+            '<x:wsDr xmlns:x="x" xmlns:a="a"><x:twoCellAnchor><x:sp><x:txBody><a:p><a:r><a:t>2027년 견적서</a:t></a:r></a:p>'
+            "</x:txBody></x:sp></x:twoCellAnchor><x:oneCellAnchor><x:pic/></x:oneCellAnchor><x:absoluteAnchor>"
+            "<x:graphicFrame><a:chart/></x:graphicFrame></x:absoluteAnchor></x:wsDr>"
+        )
+        return "\n".join(pages("견적.xlsx", zipped(parts)))
+
+    over = "(칸 밖에 얹은 글과 그림)\n2027년 견적서\n(그림)\n(차트)\n(확인란과 목록 단추에서 고른 값은 읽지 못함)"
+    book = Workbook()
+    assert boxed(book) == f"[시트: Sheet]\n(칸에 적은 글은 없음)\n{over}"
+    book.active.append(["합계", 300])
+    assert boxed(book) == f"[시트: Sheet]\n행 | A | B\n1 | 합계 | 300\n{over}"
+
+
 def test_a_long_sheet_is_split_with_its_header_and_says_where_it_stopped():
     book = Workbook(write_only=True)
     sheet = book.create_sheet("거래")
@@ -450,6 +473,18 @@ def test_raised_and_lowered_text_does_not_join_the_number_beside_it():
     assert [line.partition(" | ")[2] for line in sheet_rows(cells)[2:]] == wanted
 
 
+def test_word_keeps_chosen_entries_and_old_word_art():
+    def chosen(picked):
+        entries = '<w:listEntry w:val="서울"/><w:listEntry w:val="부산"/>'
+        return word_text(f"<w:p><w:r><w:fldChar><w:ffData><w:ddList>{picked}{entries}</w:ddList></w:ffData></w:fldChar></w:r></w:p>")
+
+    assert chosen('<w:result w:val="1"/><w:default w:val="0"/>') == "[부산]"
+    assert chosen('<w:default w:val="1"/>') == "[부산]"
+    assert chosen("") == "[서울]"
+    art = '<w:p><w:r><w:pict><v:shape xmlns:v="v"><v:textpath string="사업 공고"/></v:shape></w:pict></w:r></w:p>'
+    assert word_text(art) == "사업 공고"
+
+
 def test_word_counts_empty_numbered_paragraphs_and_tells_of_charts():
     numbering = (
         '<w:numbering xmlns:w="w"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">'
@@ -489,12 +524,15 @@ def test_slides_come_in_order_with_their_notes():
     data = zipped(office("ppt/presentation.xml", SLIDES_TYPE, show, **{
         "ppt/_rels/presentation.xml.rels": links(("slide", "slides/slide1.xml"), ("slide", "slides/slide2.xml")),
         "ppt/slides/slide1.xml": slide(shape("일정", "title"), shape("3월 출시", "body"), check, shape("2", "sldNum")),
-        "ppt/slides/slide2.xml": slide(shape("사업 계획", "ctrTitle")),
+        "ppt/slides/slide2.xml": slide(
+            shape("사업 계획", "ctrTitle"), "<p:graphicFrame><p:oleObj/></p:graphicFrame>",
+            "<p:pic><p:nvPicPr><p:nvPr><a:videoFile/></p:nvPr></p:nvPicPr></p:pic>",
+        ),
         "ppt/slides/_rels/slide1.xml.rels": links(("notesSlide", "../notesSlides/notesSlide1.xml")),
         "ppt/notesSlides/notesSlide1.xml": slide(shape("날짜를 강조한다", "body"), root="notes"),
     }))
     assert pages("계획.pptx", data) == [
-        "[슬라이드 1]\n# 사업 계획", "[슬라이드 2]\n# 일정\n3월 출시\n☑ 승인\n메모:\n날짜를 강조한다"
+        "[슬라이드 1]\n# 사업 계획\n(차트나 끼워 넣은 개체)\n(영상)", "[슬라이드 2]\n# 일정\n3월 출시\n☑ 승인\n메모:\n날짜를 강조한다"
     ]
 
 
@@ -594,6 +632,23 @@ def test_form_boxes_say_what_is_chosen_or_that_it_is_unknown():
     ]
     read = pages("신청서.hwpx", hwpx("".join(f"<p><run>{form}</run></p>" for form, _ in new)))
     assert "".join(read).split("\n") == [shown for _, shown in new]
+
+
+def test_hangul_word_art_is_read_and_charts_and_videos_are_told():
+    marked = ["2027 사업 공고\n지원 안내", "(차트나 끼워 넣은 개체)", "(영상)"]
+
+    def drawn(tag, data):
+        inside = record(76, 2, bytes(196)) + record(tag, 3, data)
+        return hwp_paragraph(struct.pack("<H12xH", 11, 11)) + record(71, 1, b" osg".ljust(46, b"\0")) + inside
+
+    art = bytes(32) + struct.pack("<H", 16) + "2027 사업 공고\n지원 안내".encode("utf-16-le")
+    old = pages("공고.hwp", hwp(drawn(90, art) + drawn(84, bytes(30)) + drawn(98, bytes(8))))
+    assert old == ["\n".join(marked)]
+
+    chart = "<switch><case><chart/></case><default><ole/></default></switch>"
+    forms = ('<textart text="2027 사업 공고␍␊지원 안내"/>', "<ole/>", "<video/>", chart)
+    new = pages("공고.hwpx", hwpx("".join(f"<p><run>{one}</run></p>" for one in forms)))
+    assert new == ["\n".join([*marked, "(차트)"])]
 
 
 def test_a_document_that_carries_a_pdf_is_still_a_document():
