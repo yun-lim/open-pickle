@@ -7,12 +7,14 @@ ADD_TO_ANSWER 로 넘기고 끝나며, 다른 질문이면 그대로 답한다. 
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import schemas as s
+from .tools.addresses import KnownAddresses
 
 ADD_TO_ANSWER = "add_to_answer"
 # 새 말이 어떤 말인지 정해지기를 하던 답이 기다리는 시간. 넘으면 하던 대로 간다.
@@ -40,6 +42,19 @@ MORE_SAID = (
     "바로 위 사용자의 말은 이 답을 기다리다 이어서 보낸 것이다. 앞의 부탁에 이 말을 반영해 답 하나로 마친다. "
     "이미 쓴 답이 있으면 사용자에게는 새로 쓰는 답만 보이므로 처음부터 다시 쓴다."
 )
+
+
+# 하던 답을 그만두라는 말뿐인 글. "알림 그만 보내 줘" 처럼 다른 말이 있으면 모델이 무슨 뜻인지 본다.
+_STOP = re.compile(
+    r"(?:이제|됐어|야)?[\s,.]*"
+    r"(?:그만(?:\s*좀)?(?:\s*(?:해|하자|하세요|둬|두세요))?|멈춰|멈추세요|(?:중지|중단)(?:\s*(?:해|하세요))?|스톱|stop)"
+    r"(?:\s*(?:줘|주세요|라))?요?[\s.,!~…]*",
+    re.IGNORECASE,
+)
+
+
+def says_stop(text: str) -> bool:
+    return _STOP.fullmatch(text.strip()) is not None
 
 
 class HandedOver(Exception):
@@ -77,6 +92,8 @@ class Answer:
     older: list[Answer] = field(default_factory=list)
     # 지금까지 쓴 글
     written: Callable[[], str] = str
+    # 사용자가 쓴 글과 읽은 페이지의 링크
+    known: KnownAddresses = field(default_factory=KnownAddresses)
     # 사용자가 누르기를 기다리는 승인 카드
     card: s.Approval | None = None
     # 이어서 온 말 때문에 닫은 승인 카드의 id
@@ -114,6 +131,8 @@ class Answer:
 
     @property
     def has_unheard(self) -> bool:
+        # 넘기고 기다리던 답을 사용자가 멈췄으면 그 말은 듣지 않는다.
+        self._inbox = [said for said in self._inbox if not said.taken_by.cancelled()]
         return bool(self._inbox)
 
     async def has_news(self) -> bool:

@@ -1,0 +1,361 @@
+"""앱에서 답이나 맡긴 일을 멈춘다. 그때까지의 글과 실제로 한 일은 대화에 남는다."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app import main
+from app.answer_check import NOT_RUN
+from app.schemas import RiskLevel
+from app.store import MAIN_CONVERSATION_ID
+from app.tools.registry import ToolUnsure
+from app.turns import says_stop
+
+from .conftest import TOKEN
+from .test_agent import text_reply, tool_reply
+from .test_answer_notifications import OUTBOX_URL
+from .test_background_jobs import (  # noqa: F401
+    START,
+    add_gate,
+    add_tool,
+    ask,
+    assistant,
+    jobs,
+    say_then_use,
+    wait_for_job,
+)
+from .test_background_jobs import messages as texts
+from .test_resume import restart
+from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
+from .test_scheduler import SCHEDULES_URL, create_schedule
+from .test_turns import HAND_OVER, messages, running, said_to, say, talk, until  # noqa: F401
+
+
+def cancel(client, task_id):
+    return client.post(f"/api/v1/tasks/{task_id}/cancel")
+
+
+def stop(client, task_id):
+    response = cancel(client, task_id)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def last_said(client):
+    return messages(client)[-1]["text"]
+
+
+def test_a_stopped_answer_keeps_what_was_written(talk):  # noqa: F811
+    client, old, _ = talk([say_then_use("서울은 맑습니다. ", "slow"), text_reply("끝")], [text_reply("끝")])
+    client.post("/api/v1/devices/register", json={"device_id": "phone"})
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        first, release = running(client)
+        task = stop(client, first["task_id"])
+        events = receive_until(ws, "chat.completed") + receive_until(ws, "task.updated")
+    assert (task["status"], task["result"]) == ("canceled", "서울은 맑습니다.")
+    assert task["error"] == "사용자가 답을 멈췄습니다."
+    written = {e["data"]["message_id"] for e in events if e["type"] == "chat.delta"}
+    done = next(e["data"] for e in events if e["type"] == "chat.completed")
+    # 쓰던 말풍선이 그대로 이 글이 된다.
+    assert written == {done["message_id"]} and done["text"] == "서울은 맑습니다.\n\n멈췄습니다."
+    assert events[-1]["data"]["task"]["status"] == "canceled"
+    release()
+    wait_until_idle(client)
+    # 다시 눌러도 그대로이고, 하던 일을 이어서 하거나 폰에 알리지 않는다.
+    assert stop(client, first["task_id"]) == task
+    assert [m["text"] for m in messages(client)] == ["내일 서울 날씨 알려줘", done["text"]]
+    assert len(old) == 1 and client.get(OUTBOX_URL).json()["items"] == []
+
+
+def test_the_next_answer_knows_it_was_stopped(talk):  # noqa: F811
+    client, old, _ = talk([say_then_use("서울은 맑습니다. ", "slow"), text_reply("네")], [text_reply("네")])
+    first, _ = running(client)
+    stop(client, first["task_id"])
+    second = say(client, "계속해 줘")
+    wait_for_task(client, second["task_id"], "completed")
+    (asked,) = said_to(old[-1])
+    assert "내일 서울 날씨 알려줘 → 사용자가 답을 멈췄습니다. 그때까지 쓴 글: 서울은 맑습니다." in asked
+    assert [m["role"] for m in old[-1]["messages"]].count("assistant") == 0
+
+
+def test_stopping_closes_the_card(talk):  # noqa: F811
+    client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    first = say(client, "메일 보내 줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    assert stop(client, first["task_id"])["status"] == "canceled"
+    assert client.get("/api/v1/approvals").json()["items"] == []
+    assert decide(client, card, "approve").status_code == 409
+    wait_until_idle(client)
+    assert sent == [] and last_said(client) == "멈췄습니다."
+
+
+def test_an_action_approved_just_before_the_stop_is_told_as_not_done(talk):  # noqa: F811
+    client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    first = say(client, "메일 보내 줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    # 결정은 저장됐지만 기다리던 답은 아직 깨지 않았다.
+    client.portal.call(client.app.state.runtime.store.decide_approval, card, "approve")
+    stop(client, first["task_id"])
+    assert (sent, last_said(client)) == ([], "멈췄습니다. 하지 못한 일: mail.")
+
+
+def counting(client, name, **options):
+    ran = []
+
+    async def run(arguments):
+        ran.append(arguments)
+        return "했음"
+
+    add_tool(client, name, run, **options)
+    return ran
+
+
+@pytest.mark.parametrize(
+    "end, told",
+    [
+        (None, "멈추기 전에 한 일: mail."),
+        (ToolUnsure("답이 오지 않음"), "됐는지 확인하지 못한 일: mail."),
+        (OSError("끊김"), "됐는지 확인하지 못한 일: mail."),
+    ],
+)
+def test_an_approved_action_ends_before_the_answer_stops(talk, monkeypatch, end, told):  # noqa: F811
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    began, gate = [], client.portal.call(asyncio.Event)
+
+    async def send(arguments):
+        began.append(arguments)
+        await gate.wait()
+        if end is not None:
+            raise end
+        return "보냄"
+
+    add_tool(client, "mail", send, RiskLevel.HIGH)
+    first = say(client, "메일 보내 줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    decide(client, card, "approve")
+    until(lambda: began)
+    # 보내는 중에는 끊지 않는다. 두 번 눌러도 한 번만 멈춘다.
+    assert [stop(client, first["task_id"])["status"] for _ in range(2)] == ["running"] * 2
+    client.portal.call(_release, gate)
+    wait_for_task(client, first["task_id"], "canceled")
+    wait_until_idle(client)
+    assert [m["text"] for m in messages(client)] == ["메일 보내 줘", f"멈췄습니다. {told}"]
+    assert len(began) == 1
+
+
+async def _release(gate):
+    gate.set()
+
+
+def test_an_action_cut_in_the_middle_is_not_told_as_done(talk):  # noqa: F811
+    client, _, _ = talk([tool_reply("add"), tool_reply("save")], [text_reply("끝")])
+    counting(client, "add", changes=True)
+    ran, _ = add_gate(client, "save", changes=True)
+    first = say(client, "저장해 줘")
+    until(lambda: ran)
+    stop(client, first["task_id"])
+    assert last_said(client) == "멈췄습니다. 멈추기 전에 한 일: add. 됐는지 확인하지 못한 일: save."
+
+
+def test_a_claim_in_a_stopped_answer_is_marked(talk):  # noqa: F811
+    """다 쓴 답만 확인하므로, 멈춘 답에 남은 하지 않은 일은 여기서 표시한다."""
+    client, _, _ = talk([say_then_use("알림을 등록했습니다. ", "slow")], [text_reply("끝")])
+    first, _ = running(client)
+    stop(client, first["task_id"])
+    assert f"알림을 등록했습니다. {NOT_RUN}" in last_said(client)
+
+
+def test_words_joined_to_a_stopped_answer_are_not_answered_later(talk):  # noqa: F811
+    client, old, new = talk(
+        [tool_reply("slow"), tool_reply("other"), text_reply("네")], [HAND_OVER]
+    )
+    first, release = running(client)
+    other, _ = add_gate(client, "other")
+    second = say(client, "아니 부산으로")
+    until(lambda: new)
+    release()
+    until(lambda: other)
+    stop(client, first["task_id"])
+    wait_for_task(client, second["task_id"], "completed")
+    assert last_said(client) == "멈췄습니다."
+    third = say(client, "고마워")
+    wait_for_task(client, third["task_id"], "completed")
+    (asked,) = said_to(old[-1])
+    assert asked.count("→ 사용자가 답을 멈췄습니다.") == 2
+
+
+def test_a_stopped_word_does_not_reach_the_running_answer(talk):  # noqa: F811
+    client, old, new = talk([tool_reply("slow"), text_reply("맑습니다")], [HAND_OVER])
+    first, release = running(client)
+    second = say(client, "아니 부산으로")
+    turns = client.app.state.runtime.turns
+    until(lambda: (word := turns.get(second["task_id"])) and word.handed_to)
+    assert stop(client, second["task_id"])["status"] == "canceled"
+    release()
+    wait_for_task(client, first["task_id"], "completed")
+    assert "부산" not in str(old[-1]["messages"])
+
+
+def test_an_answer_waiting_since_before_a_restart_can_be_stopped(talk):  # noqa: F811
+    client, old, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    sent = counting(client, "mail", risk=RiskLevel.HIGH)
+    first = say(client, "메일 보내 줘")
+    wait_for_task(client, first["task_id"], "waiting_approval")
+    restart(client)
+    assert stop(client, first["task_id"])["status"] == "canceled"
+    wait_until_idle(client)
+    assert (sent, len(old), last_said(client)) == ([], 1, "멈췄습니다.")
+
+
+class Thinking:
+    """앞부분을 보낸 뒤 끊을 때까지 끝나지 않는 모델의 답. 끊겼으면 cut 이 참이다."""
+
+    status_code = 200
+
+    def __init__(self, first=""):
+        self.first, self.cut = first, False
+        self.asked = False
+
+    @property
+    async def content(self):
+        self.asked = True
+        yield text_reply(self.first).content.replace(b"data: [DONE]\n\n", b"")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            self.cut = True
+
+
+@pytest.mark.parametrize("how", ["button", "그만", "그만해"])
+def test_stopping_cuts_the_request_the_model_is_thinking_on(talk, how):  # noqa: F811
+    thinking = Thinking()
+    client, old, new = talk([thinking], [text_reply("네")])
+    first = say(client, "세 곳을 비교해 줘")
+    until(lambda: thinking.asked)
+    if how == "button":
+        stop(client, first["task_id"])
+    else:
+        second = say(client, how)
+        wait_for_task(client, second["task_id"], "completed")
+        # 그 말에는 멈춘 답이 함께 답한다. 모델에 묻지 않는다.
+        assert messages(client)[1]["answered_by_task_id"] == first["task_id"]
+    until(lambda: thinking.cut)
+    assert wait_for_task(client, first["task_id"], "canceled")
+    wait_until_idle(client)
+    assert last_said(client) == "멈췄습니다." and len(old) == 1 and new == []
+
+
+def test_stopping_the_word_stop_still_ends_what_it_stopped(talk, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(main, "STOP_WAIT_SECONDS", 0.05)
+    client, _, _ = talk([tool_reply("mail"), text_reply("보냈습니다")], [text_reply("끝")])
+    ran, release = add_gate(client, "mail", risk=RiskLevel.HIGH)
+    first = say(client, "메일 보내 줘")
+    card = wait_for_task(client, first["task_id"], "waiting_approval")["approval_id"]
+    decide(client, card, "approve")
+    until(lambda: ran)
+    second = say(client, "그만해")
+    until(lambda: len(client.app.state.runtime.answers) == 2)
+    assert stop(client, second["task_id"])["status"] == "canceled"
+    release()
+    wait_for_task(client, first["task_id"], "canceled")
+    assert last_said(client) == "멈췄습니다. 멈추기 전에 한 일: mail."
+
+
+def test_stop_said_after_the_answer_is_an_ordinary_word(talk):  # noqa: F811
+    client, old, _ = talk([text_reply("맑습니다"), text_reply("네, 그만할게요")], [text_reply("끝")])
+    first = say(client, "날씨 알려 줘")
+    wait_for_task(client, first["task_id"], "completed")
+    second = say(client, "그만해")
+    assert wait_for_task(client, second["task_id"], "completed")["result"] == "네, 그만할게요"
+
+
+@pytest.mark.parametrize(
+    "text", ["그만", "그만해", "그만 해 줘", "그만해주세요!", "이제 그만", "됐어, 그만해", "멈춰", "멈춰 줘", "중지", "중단해", "Stop."]
+)
+def test_words_that_only_mean_stop(text):
+    assert says_stop(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["알림 그만 보내 줘", "그만큼", "그만둔 회사가 어디야?", "멈춰 있는 알림 켜 줘", "취소해 줘", "그만해도 돼?", "stopwatch"]
+)
+def test_words_that_mean_something_else(text):
+    assert not says_stop(text)
+
+
+def test_a_job_is_stopped_and_the_other_goes_on(assistant):  # noqa: F811
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")] * 2,
+        [tool_reply("mail"), tool_reply("slow"), tool_reply("slow"), text_reply("끝")],
+    )
+    counting(client, "mail", risk=RiskLevel.HIGH)
+    ran, release = add_gate(client)
+    ask(client)
+    (first,) = wait_for_job(client, "waiting_approval")
+    decide(client, first["approval_id"], "approve")
+    until(lambda: ran)
+    ask(client)
+    until(lambda: len(ran) == 2)
+    with client.websocket_connect(f"/ws/chat?token={TOKEN}") as ws:
+        assert stop(client, first["id"])["status"] == "canceled"
+        said = receive_until(ws, "chat.completed")[-1]["data"]
+    assert (said["task_id"], said["conversation_id"]) == (first["id"], MAIN_CONVERSATION_ID)
+    assert said["text"] == "맡기신 일을 멈췄습니다: 청소기 비교\n\n멈추기 전에 한 일: mail."
+    assert texts(client, MAIN_CONVERSATION_ID)[-1] == said["text"]
+    assert [t["status"] for t in jobs(client)] == ["running", "canceled"]
+    release()
+    wait_for_job(client, "completed")
+
+
+def test_a_stopped_job_tells_what_it_still_costs(client):
+    runtime = client.app.state.runtime
+
+    async def begin():
+        origin = main.JobOrigin(await runtime.store.ensure_conversation(None), "", main.KnownAddresses())
+        main.job_origin.set(origin)
+        job = await runtime.jobs.begin(
+            "'바다' 영상", lambda job: asyncio.Event().wait(), doing="만드는 중", still_costs="영상의 값"
+        )
+        return job.id, origin.conversation_id
+
+    job_id, conversation_id = client.portal.call(begin)
+    stop(client, job_id)
+    assert texts(client, conversation_id) == ["맡기신 일을 멈췄습니다: '바다' 영상\n\n영상의 값은 취소해도 듭니다."]
+
+
+def test_what_is_being_done_is_listed(assistant):  # noqa: F811
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("add"), tool_reply("slow"), text_reply("끝")]
+    )
+    counting(client, "add")
+    ran, release = add_gate(client)
+    ask(client)
+    until(lambda: ran)
+    (job,) = client.get("/api/v1/tasks", params={"unfinished": True}).json()["items"]
+    assert (job["kind"], job["title"], job["steps"]) == ("background", "청소기 비교", ["add", "slow"])
+    release()
+    wait_for_job(client, "completed")
+    assert client.get("/api/v1/tasks", params={"unfinished": True}).json()["items"] == []
+    assert client.get(f"/api/v1/tasks/{job['id']}").json()["steps"] == []
+
+
+def test_what_cannot_be_stopped(client):
+    assert cancel(client, "task_none").status_code == 404
+    done = say(client, "안녕")
+    task = wait_for_task(client, done["task_id"], "completed")
+    assert stop(client, done["task_id"]) == task
+
+
+def test_a_scheduled_run_is_not_stopped_here(talk):  # noqa: F811
+    client, _, _ = talk([tool_reply("slow"), text_reply("끝")], [text_reply("끝")])
+    ran, release = add_gate(client)
+    schedule = create_schedule(client)
+    run = client.post(f"{SCHEDULES_URL}/{schedule['id']}/run").json()
+    until(lambda: ran)
+    assert cancel(client, run["task_id"]).status_code == 409
+    release()
+    wait_for_task(client, run["task_id"], "completed")

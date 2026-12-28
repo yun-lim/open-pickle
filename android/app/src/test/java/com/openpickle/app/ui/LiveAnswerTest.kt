@@ -1,6 +1,7 @@
 package com.openpickle.app.ui
 
 import com.openpickle.app.data.RuntimeApiClient.ChatMessageDto
+import com.openpickle.app.data.RuntimeApiClient.TaskDto
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -175,6 +176,54 @@ class LiveAnswerTest {
         // 전에 실패한 질문이 쌓여 있어도 최근 것부터 정한 만큼만 묻는다.
         val failed = List(9) { saved("q$it", "user", it, "t$it") }
         assertEquals((4..8).map { "t$it" }, unansweredTasks(mergeServerHistory(emptyList(), failed).bubbles).toList())
+    }
+
+    private fun job(id: String, status: String = "running", steps: List<String> = emptyList()) =
+        TaskDto(id, kind = "background", status = status, title = "$id 비교", steps = steps)
+
+    @Test
+    fun `맡긴 일은 맡긴 자리에 하나씩 있고 대화를 이어 가도 움직이지 않는다`() {
+        var bubbles = showJob(asked(task = "t1"), job("j1", "queued"), 0, at(2))
+        bubbles = finalizeBubble(bubbles, "a1", "맡았습니다", createdAt = at(3), taskId = "t1")
+        assertEquals("사이에 진행이 있어도 바로 이어진 답이다", emptyMap<String, Quote>(), quotes(bubbles))
+        bubbles = showJob(bubbles, job("j2"), 0, at(4))
+        bubbles = asked("u-2", "t2", bubbles, minute = 5)
+        val order = listOf("q-t1", "live-j1", "a1", "live-j2", "q-t2", "live-u-2")
+        assertEquals(order, bubbles.ids())
+        assertEquals(listOf("j1 비교", "j2 비교"), bubbles.live().mapNotNull { it.job })
+        // 상태가 바뀌거나, 다음 툴을 쓰거나, 서버의 글과 다시 합쳐도 그 자리다.
+        bubbles = showJob(bubbles, job("j1"), 0, at(2))
+        bubbles = updateLive(bubbles, "j1", 0) { it.start("웹 검색") }
+        bubbles = mergeServerHistory(bubbles, listOf(saved("q-t1", "user", 1, "t1"), saved("a1", "assistant", 3, "t1"), saved("q-t2", "user", 5, "t2"))).bubbles
+        assertEquals(order, bubbles.ids())
+        assertEquals("웹 검색", bubbles[1].live?.doing)
+        assertEquals("답을 기다리는 질문만 따로 묻는다", setOf("t2"), unansweredTasks(bubbles))
+    }
+
+    @Test
+    fun `맡긴 일이 끝나면 그 줄은 없어지고 결과는 새 줄로 맨 뒤에 온다`() {
+        val running = asked("u-2", "t2", showJob(emptyList(), job("j1"), 0, at(1)), minute = 2)
+        val told = finalizeBubble(running, "r1", "마쳤습니다", createdAt = at(3), taskId = "j1")
+        assertEquals(listOf("q-t2", "r1", "live-u-2"), told.ids())
+        // 줄을 이어받으면 그 줄을 보던 목록이 맨 뒤로 끌려간다.
+        assertTrue(told.none { it.rowKey == running.first().rowKey })
+        assertEquals(told, showJob(told, job("j1", "completed"), 0, at(1)))
+        assertEquals("결과가 온 뒤에 늦게 들은 상태", told, showJob(told, job("j1"), 0, at(1)))
+        for (end in listOf("canceled", "failed", "completed")) {
+            assertEquals(listOf("q-t2", "live-u-2"), showJob(running, job("j1", end), 0, at(1)).ids())
+        }
+    }
+
+    @Test
+    fun `앱을 새로 열면 그때까지 한 일도 보이고 그 뒤에 들은 것은 지우지 않는다`() {
+        val live = LiveAnswer(0)
+        val read = live.catchUp(listOf("웹 검색", "웹페이지 읽기"))
+        assertEquals(listOf("웹 검색") to "웹페이지 읽기", read.done to read.doing)
+        assertEquals("다시 연결된 뒤에도 하던 일이 보인다", read, read.settle().catchUp(listOf("웹 검색", "웹페이지 읽기")))
+        val later = read.start("표 만들기")
+        assertEquals(later, later.catchUp(listOf("웹 검색", "웹페이지 읽기")))
+        assertEquals("이벤트에는 한 일이 없다", read, read.catchUp(emptyList()))
+        assertTrue(read.type().catchUp(listOf("웹 검색", "웹페이지 읽기", "표 만들기")).typing)
     }
 
     @Test

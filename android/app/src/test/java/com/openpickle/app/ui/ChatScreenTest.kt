@@ -28,6 +28,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -318,6 +319,103 @@ class ChatScreenTest {
         assertTrue("승인을 기다리고 있습니다." in shown())
     }
 
+    private fun waitForStop(label: String) {
+        waitFor("멈추기") { label in shown() }
+        press(label)
+        waitFor("멈추는 중") { shown().any { "멈추고 있습니다." in it } && label !in shown() }
+    }
+
+    @Test
+    fun `쓰던 답을 멈추면 그때까지의 글이 남고 멈춘 것이 보인다`() {
+        open()
+        send("표 찾아 줘")
+        accepted()
+        server.write("t1", "표를 찾는")
+        waitFor("받던 글") { "표를 찾는" in shown() }
+        server.holdTasks()
+        waitForStop("답 멈추기")
+        server.releaseTasks()
+        waitFor("멈춤") { shown().joinToString("\n").let { "표를 찾는" in it && "멈췄습니다." in it } }
+        assertEquals(1, server.log.count { it == "POST /tasks/t1/cancel" })
+        assertTrue(shown().toString(), shown().none { "멈추고 있습니다" in it || it == "답 멈추기" })
+    }
+
+    @Test
+    fun `이벤트가 닿지 않아도 멈춘 것이 보인다`() {
+        open()
+        send("표 찾아 줘")
+        accepted()
+        server.loseEvents()
+        waitFor("멈추기") { "답 멈추기" in shown() }
+        press("답 멈추기")
+        waitFor("멈춤") { "멈췄습니다." in shown() }
+        assertEquals(0, preparing())
+    }
+
+    @Test
+    fun `멈추지 못하면 알리고 다시 누를 수 있다`() {
+        open()
+        send("표 찾아 줘")
+        accepted()
+        server.refuseTasks(1)
+        waitFor("멈추기") { "답 멈추기" in shown() }
+        press("답 멈추기")
+        waitFor("못 멈춤") { "멈추지 못했습니다. 다시 눌러 주세요." in shown() && "답 멈추기" in shown() }
+        press("답 멈추기")
+        waitFor("멈춤") { "멈췄습니다." in shown() && preparing() == 0 }
+    }
+
+    private fun jobs() = shown().filter { it.startsWith("맡긴 일 ") }
+
+    @Test
+    fun `맡긴 일 둘은 앱을 새로 열어도 보이고 하나를 멈춰도 다른 하나는 이어진다`() {
+        server.ask("t0", "둘 다 비교해 줘", "completed")
+        server.startJob("j1", "청소기 비교", "웹 검색")
+        server.startJob("j2", "숙소 비교")
+        open()
+        waitFor("둘 다 보임") { jobs() == listOf("맡긴 일 청소기 비교, 지금 웹 검색", "맡긴 일 숙소 비교, 준비하고 있습니다") }
+        server.step("j2", "웹페이지 읽기")
+        waitFor("지금 하는 일") { "맡긴 일 숙소 비교, 지금 웹페이지 읽기" in jobs() }
+        send("고마워")
+        server.answer("t1", "네")
+        waitFor("답") { "네" in shown() }
+        assertEquals("맡긴 일은 새 말보다 앞에 있다", 2, jobs().size)
+        assertTrue(shown().indexOf(jobs().last()) < shown().indexOf("고마워"))
+
+        server.holdTasks()
+        press("맡긴 일 청소기 비교, 지금 웹 검색")
+        waitForStop("청소기 비교 멈추기")
+        server.releaseTasks()
+        waitFor("멈춤") { "맡기신 일을 멈췄습니다: 청소기 비교" in shown() }
+        assertEquals(listOf("맡긴 일 숙소 비교, 지금 웹페이지 읽기"), jobs())
+        server.answer("j2", "맡기신 일을 마쳤습니다: 숙소 비교")
+        waitFor("결과") { "맡기신 일을 마쳤습니다: 숙소 비교" in shown() }
+        assertEquals(emptyList<String>(), jobs())
+    }
+
+    @Test
+    fun `맡긴 일을 읽지 못하면 잠시 뒤 다시 묻고 끊긴 사이 끝난 일은 없앤다`() {
+        server.startJob("j1", "청소기 비교")
+        server.refuseTasks(1, "/tasks")
+        open()
+        waitFor("다시 물음") { jobs().size == 1 }
+        server.loseEvents()
+        server.answer("j1", "맡기신 일을 마쳤습니다: 청소기 비교")
+        server.disconnect()
+        waitFor("결과") { "맡기신 일을 마쳤습니다: 청소기 비교" in shown() && jobs().isEmpty() }
+    }
+
+    @Test
+    fun `끊긴 사이 결과 글 없이 끝난 맡긴 일도 없앤다`() {
+        server.startJob("j1", "청소기 비교")
+        open()
+        waitFor("보임") { jobs().size == 1 }
+        server.loseEvents()
+        server.fail("j1")
+        server.disconnect()
+        waitFor("없앰") { jobs().isEmpty() }
+    }
+
     @Test
     fun `인용으로 옮기는 사이 지난 글이 붙어도 그 질문으로 간다`() {
         server.fill(100) { if (it == 52) "찾을 질문" to "far" else if (it == 67) "먼 답" to "far" else "글 $it" to "g${it / 2}" }
@@ -347,12 +445,16 @@ private class ChatServer {
     private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val saved = CopyOnWriteArrayList<Saved>()
     private val status = ConcurrentHashMap<String, String>()
+    /** 맡긴 일의 제목과 지금까지 한 일. */
+    private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
+    private val written = ConcurrentHashMap<String, String>()
     @Volatile private var live: Socket? = null
     @Volatile private var slow: CountDownLatch? = null
     @Volatile private var older: CountDownLatch? = null
     @Volatile private var tasks: CountDownLatch? = null
     @Volatile private var silent = false
     private val refusals = AtomicInteger()
+    @Volatile private var refused = "/tasks/"
     @Volatile var olderAsked = false
         private set
     @Volatile var connections = 0
@@ -395,8 +497,31 @@ private class ChatServer {
         status[task] = state
     }
 
-    /** 태스크를 묻는 요청 [count] 번에 오류로 답한다. */
-    fun refuseTasks(count: Int) { refusals.set(count) }
+    fun startJob(id: String, title: String, vararg steps: String) {
+        jobs[id] = title to steps.toList()
+        run(id)
+    }
+
+    /** 맡긴 일은 따로 만든 대화에서 한다. */
+    fun step(job: String, text: String) {
+        jobs.computeIfPresent(job) { _, (title, steps) -> title to steps + text }
+        emit("tool.started", """{"conversation_id":"work","task_id":"$job","tool_name":"tool","text":"$text"}""")
+    }
+
+    private fun cancel(task: String): String {
+        if (status[task] !in setOf("completed", "canceled")) {
+            val text = jobs[task]?.let { "맡기신 일을 멈췄습니다: ${it.first}" } ?: listOfNotNull(written[task], "멈췄습니다.").joinToString("\\n\\n")
+            save(task, text)
+            update(task, "canceled")
+        }
+        return taskJson(task)
+    }
+
+    /** 태스크를 묻거나 멈추는 요청 [count] 번에 오류로 답한다. */
+    fun refuseTasks(count: Int, path: String = "/tasks/") {
+        refused = path
+        refusals.set(count)
+    }
 
     /** 다시 연결할 때까지 보내는 이벤트가 앱에 닿지 않는다. */
     fun loseEvents() { silent = true }
@@ -405,13 +530,19 @@ private class ChatServer {
 
     fun fail(task: String) = update(task, "failed")
 
-    fun write(task: String, delta: String) =
+    fun write(task: String, delta: String) {
+        written.merge(task, delta, String::plus)
         emit("chat.delta", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","delta":"$delta"}""")
+    }
 
     fun answer(task: String, text: String) {
+        save(task, text)
+        update(task, "completed")
+    }
+
+    private fun save(task: String, text: String) {
         saved += Saved("a-$task", "assistant", text, task)
         emit("chat.completed", """{"conversation_id":"c","task_id":"$task","message_id":"a-$task","text":"$text"}""")
-        update(task, "completed")
     }
 
     /** [told] 가 아니면 chat.merged 를, [ended] 가 아니면 태스크가 끝났다는 이벤트를 보내지 않는다. */
@@ -426,7 +557,15 @@ private class ChatServer {
         emit("task.updated", """{"task":${taskJson(task)}}""")
     }
 
-    private fun taskJson(task: String) = """{"id":"$task","kind":"chat","status":"${status[task]}","conversation_id":"c"}"""
+    private val opened = Instant.now()
+
+    private fun taskJson(task: String): String {
+        val job = jobs[task]
+        val steps = job?.second.orEmpty().joinToString(",") { "\"$it\"" }
+        return """{"id":"$task","kind":"${if (job == null) "chat" else "background"}","status":"${status[task]}","conversation_id":"c","title":"${job?.first}","steps":[$steps],"created_at":"$opened"}"""
+    }
+
+    private fun unfinished() = jobs.keys.filter { status[it] !in setOf("completed", "canceled", "failed") }.joinToString(",", transform = ::taskJson)
 
     @Synchronized
     private fun emit(type: String, data: String) {
@@ -452,17 +591,21 @@ private class ChatServer {
         log += "$method $path"
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
-        val answer = when {
+        val reply = when {
+            path.startsWith(refused) && refusals.getAndDecrement() > 0 -> null
             path == "/conversations/main" -> """{"id":"c","updated_at":"${Instant.now()}"}"""
             path == "/chat/messages" -> accept(body)
             path.endsWith("/messages") -> messages(Regex("[?&]cursor=(\\d+)").find(target)?.groupValues?.get(1)?.toInt())
             path.startsWith("/tasks/") -> {
                 tasks?.await(30, TimeUnit.SECONDS)
-                taskJson(path.removePrefix("/tasks/"))
+                val task = path.removePrefix("/tasks/")
+                if (task.endsWith("/cancel")) cancel(task.removeSuffix("/cancel")) else taskJson(task)
             }
+            path == "/tasks" -> """{"items":[${unfinished()}]}"""
             else -> """{"items":[]}"""
-        }.toByteArray()
-        val refused = path.startsWith("/tasks/") && refusals.getAndDecrement() > 0
+        }
+        val refused = reply == null
+        val answer = reply.orEmpty().toByteArray()
         call.getOutputStream().run {
             write("HTTP/1.1 ${if (refused) "500 Error" else "200 OK"}\r\nContent-Type: application/json\r\nContent-Length: ${answer.size}\r\nConnection: close\r\n\r\n".toByteArray() + answer)
             flush()

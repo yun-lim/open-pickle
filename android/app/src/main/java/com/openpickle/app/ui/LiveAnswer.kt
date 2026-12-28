@@ -1,9 +1,10 @@
 package com.openpickle.app.ui
 
+import com.openpickle.app.data.RuntimeApiClient.TaskDto
 import java.time.Instant
 
-/** 답을 준비하는 태스크의 상태. */
-internal enum class LivePhase { Working, Approval, Stopped }
+/** 답을 준비하는 태스크의 상태. Queued 는 맡긴 일이 앞선 일이 끝나기를 기다리는 것이다. */
+internal enum class LivePhase { Queued, Working, Approval, Stopped }
 
 /** 답을 준비하는 동안 비서의 말풍선에 보일 것. 답을 다 쓰면 없어진다. */
 internal data class LiveAnswer(
@@ -18,6 +19,10 @@ internal data class LiveAnswer(
     val typing: Boolean = false,
     /** 사용자가 지금까지 한 일을 펼쳤다. */
     val open: Boolean = false,
+    /** 맡긴 일이면 그 제목. */
+    val job: String? = null,
+    /** 사용자가 멈추기를 눌렀다. 승인받은 일을 하는 중이면 그 일이 끝나야 멈춘다. */
+    val stopping: Boolean = false,
 ) {
     fun start(step: String) = settle().copy(phase = LivePhase.Working, doing = step)
 
@@ -27,6 +32,10 @@ internal data class LiveAnswer(
 
     /** 하던 일을 한 일로 옮긴다. 무엇을 하는지 다시 들을 때까지는 준비하는 중으로만 보인다. */
     fun settle() = copy(doing = null, done = done + listOfNotNull(doing), typing = false)
+
+    /** 서버에 물은 [steps] 로 맞춘다. 그사이 이벤트로 더 들은 것이 있거나 글이 나오는 중이면 그대로 둔다. */
+    fun catchUp(steps: List<String>) = if (typing || steps.isEmpty() || steps.size < done.size + listOfNotNull(doing).size) this
+    else copy(doing = steps.last(), done = steps.dropLast(1))
 }
 
 /** 첫 글자를 기다리는 말풍선인지. */
@@ -71,8 +80,28 @@ internal fun updateLive(
         else -> startLive(bubbles, taskId, since, taskId)
     }
     return held.map {
-        if (it.answers(taskId) && it.live != null) it.copy(live = change(it.live), createdAt = if (it.waiting) null else it.createdAt) else it
+        // 맡긴 일은 부탁한 때의 자리에 그대로 둔다.
+        val time = if (it.waiting && it.live?.job == null) null else it.createdAt
+        if (it.answers(taskId) && it.live != null) it.copy(live = change(it.live), createdAt = time) else it
     }
+}
+
+/** 하고 있는 맡긴 일의 말풍선인지. */
+internal fun List<ChatBubble>.hasJob(taskId: String): Boolean = any { it.answers(taskId) && it.live?.job != null }
+
+/** 맡긴 일의 말풍선을 맡긴 때([at])의 자리에 두고 상태를 맞춘다. 끝나면 없앤다. 결과는 새 글로 온다. */
+internal fun showJob(bubbles: List<ChatBubble>, task: TaskDto, since: Long, at: Instant): List<ChatBubble> {
+    val phase = when (task.status) {
+        "queued" -> LivePhase.Queued
+        "running" -> LivePhase.Working
+        "waiting_approval" -> LivePhase.Approval
+        else -> return dropLive(bubbles, task.id)
+    }
+    val held = if (bubbles.any { it.answers(task.id) }) bubbles else {
+        val live = LiveAnswer(since, phase, job = task.title.orEmpty())
+        addBubble(bubbles, ChatBubble("live-${task.id}", fromUser = false, text = "", createdAt = at, taskId = task.id, live = live))
+    }
+    return updateLive(held, task.id, since) { it.enter(phase).catchUp(task.steps) }
 }
 
 /** 답 없이 끝난 태스크의 말풍선을 없앤다. 쓰던 글이 있으면 글은 남긴다. */
@@ -104,6 +133,8 @@ internal fun failLive(bubbles: List<ChatBubble>, error: ChatBubble): List<ChatBu
 internal fun takeOver(bubbles: List<ChatBubble>, messageId: String, taskId: String?): List<ChatBubble> {
     if (bubbles.any { it.id == messageId }) return bubbles
     val held = bubbles.firstOrNull { it.answers(taskId) && it.waiting } ?: return bubbles
+    // 맡긴 일의 결과는 맨 뒤에 온다. 자리를 이어받으면 그 줄을 보던 목록이 함께 맨 뒤로 간다.
+    if (held.live?.job != null) return bubbles - held
     return bubbles.map { if (it === held) it.copy(id = messageId, slot = it.slot ?: it.id) else it }
 }
 
@@ -112,7 +143,7 @@ private const val UNANSWERED_LIMIT = 5
 
 /** 서버에 상태를 물어볼 태스크. 준비 중인 것과, 아직 답이 없는 최근 질문에 답하는 태스크다. */
 internal fun unansweredTasks(bubbles: List<ChatBubble>): Set<String> {
-    val waiting = bubbles.filter { it.live != null && it.live.phase != LivePhase.Stopped }.mapNotNull { it.taskId }
+    val waiting = bubbles.filter { it.live != null && it.live.job == null && it.live.phase != LivePhase.Stopped }.mapNotNull { it.taskId }
     val answered = bubbles.filter { !it.fromUser }.mapNotNullTo(HashSet()) { it.taskId }
     val asked = bubbles.filter { it.fromUser }.mapNotNull { it.answeredBy ?: it.taskId }.distinct()
     return (waiting + asked.filter { it !in answered }.takeLast(UNANSWERED_LIMIT)).toSet()
