@@ -50,6 +50,8 @@ SEND_TRIES = 5
 DOWNLOAD_SECONDS = 180.0
 # S3 에 남는 동안은 서버가 다시 시작해도 받을 수 있다.
 KEPT = timedelta(days=3)
+# 이미 다 만든 영상을 다시 받을 때 답하기 전에 기다리는 시간
+RECEIVE_SECONDS = 30.0
 # 감사 로그에 맡긴 일의 id 로 남기는, 영상을 맡기려 할 때와 AWS 가 받았을 때와 받지 않았을 때
 SENT = "video.sent"
 STARTED = "video.started"
@@ -133,12 +135,14 @@ class VideoMaker:
         jobs: BackgroundJobs,
         run: Callable[[Job, str, Callable[[], Awaitable[Made]]], Awaitable[None]],
         redact: Callable[[str], str],
+        when_store_answers: Callable[[Callable[[], Awaitable[None]]], Awaitable[None]],
     ) -> None:
         self._settings = settings
         self._store = store
         self._jobs = jobs
         self._run = run
         self._redact = redact
+        self._when_store_answers = when_store_answers
         self.aws = Aws(settings.aws_access_key_id, settings.aws_secret_access_key)
         # 확인하고 맡기는 사이에 다른 부탁이 끼어들지 않게 한다.
         self._starting = asyncio.Lock()
@@ -251,8 +255,14 @@ class VideoMaker:
         with _telling(MAYBE_PAID):
             arn = await self._send(task_id, request)
             started = {"arn": arn, "title": order.title}
-            await self._store.add_audit("system", STARTED, task_id, started)
+            await self._write(STARTED, task_id, started)
         return await self._receive(task_id, **started)
+
+    async def _write(self, action: str, task_id: str, detail: dict[str, Any]) -> None:
+        """AWS 의 답을 적는다. DB 가 끊겼으면 돌아올 때까지 다시 해, 값을 낸 영상을 받을 수 있게 한다."""
+        await self._when_store_answers(
+            partial(self._store.add_audit, "system", action, task_id, detail)
+        )
 
     async def _send(self, task_id: str, request: dict[str, Any]) -> str:
         """맡긴 영상의 이름. AWS 는 같은 token 을 한 번만 받으므로, 답을 잃으면 다시 보내도 두 번 만들지 않는다."""
@@ -265,7 +275,7 @@ class VideoMaker:
                 if isinstance(exc, AwsUnreachable) and not isinstance(exc, AwsBusy):
                     lost = exc
                 if lost is None:
-                    await self._store.add_audit("system", REFUSED, task_id, {})
+                    await self._write(REFUSED, task_id, {})
                     raise MediaFailed(NOT_TAKEN if isinstance(exc, AwsBusy) else str(exc)) from None
                 if not left or not isinstance(exc, AwsUnreachable):
                     # 다시 보낸 것은 받지 않았어도 답을 잃은 것은 받았을 수 있다.
@@ -305,9 +315,13 @@ class VideoMaker:
         log = await self._store.list_audit_since(utcnow() - KEPT, STARTED)
         return next((detail for _, target, detail, _ in log if target == task_id), None)
 
-    def _go_on(self, task: s.Task, taken: dict[str, str]) -> None:
+    async def any_taken(self) -> bool:
+        """다시 받아 달라고 할 수 있는 영상이 남아 있을 수 있는지."""
+        return bool(await self._store.list_audit_since(utcnow() - KEPT, STARTED))
+
+    def _go_on(self, task: s.Task, taken: dict[str, str]) -> Job:
         receive = partial(self._receive, task.id, **taken)
-        self._jobs.resume(
+        return self._jobs.resume(
             task,
             lambda job: self._run(job, CREATE_VIDEO, receive),
             doing="영상을 만드는 중",
@@ -337,7 +351,19 @@ class VideoMaker:
                     "list_background_jobs 에서 job_id 를 확인하세요"
                 )
             task = await self._store.update_task(job_id, status=s.TaskStatus.RUNNING, error=None)
-            self._go_on(task, taken)
+            job = self._go_on(task, taken)
+        # 이미 끝난 영상은 답보다 먼저 올라올 수 있으므로, 받은 뒤에 답하게 한다.
+        with suppress(AwsError):
+            if (await self.aws.video_status(taken["arn"]))[0] != "InProgress":
+                await asyncio.wait({job.run}, timeout=RECEIVE_SECONDS)
+        task = await self._store.get_task(job_id) or task
+        if task.status is s.TaskStatus.COMPLETED:
+            return (
+                f"영상을 다시 받아 대화에 올렸습니다 (job_id: {task.id}). 돈은 더 들지 않았습니다. 이번 답 바로 위에 보이므로 "
+                "위에 올렸다고 짧게 답하세요. 받는 중이라거나 곧 올라온다고 하지 마세요."
+            )
+        if task.status in FINISHED:
+            raise ToolError(f"다시 받지 못했고, 그 까닭을 대화에 이미 알렸습니다. {task.error}")
         return (
             f"영상을 다시 받습니다 (job_id: {task.id}). 돈은 더 들지 않습니다. 다 받으면 영상이 이 대화에 올라오고 알림이 "
             "갑니다. 벌써 받았다고 하지 마세요."
@@ -391,7 +417,10 @@ class VideoMaker:
             check=self.check,
             describe=self.describe,
         )
-        receive = Tool(
+        return [create, self.receive_tool()]
+
+    def receive_tool(self) -> Tool:
+        return Tool(
             ToolSpec(
                 RECEIVE_VIDEO,
                 "값은 냈지만 받지 못하고 끝난 영상을 AWS 에서 다시 받는다. 사용자가 다시 받아 달라고 할 때 쓴다. 새로 만들지 "
@@ -412,4 +441,3 @@ class VideoMaker:
             title="영상 다시 받기",
             changes=True,
         )
-        return [create, receive]
