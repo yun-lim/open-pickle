@@ -211,11 +211,11 @@ def free_port():
         return sock.getsockname()[1]
 
 
-async def press(user, *steps):
-    """승인을 받는 버튼을 누른다."""
+async def press(user, *steps, risk=RiskLevel.HIGH):
+    """승인을 받는 버튼을 누른다. 로그인하지 않은 창에서 하나만 누르는 것은 low 다."""
     arguments = {**user.arguments(*steps), "site": user.page["site"]}
     await user.tools["browser_act"].check(arguments)
-    assert assess_risk(user.tools["browser_act"], arguments) is RiskLevel.HIGH
+    assert assess_risk(user.tools["browser_act"], arguments) is risk
     return await user.call("browser_act", **arguments)
 
 
@@ -422,7 +422,7 @@ async def test_a_page_open_before_the_login_cannot_use_it(user, sites, drive, qu
     seen.pages["/member"] = "<h1>환영합니다</h1>"
     seen.pages["/compare"] = f"{quiet}<button onclick=\"w = window.open('{where['shop']}/')\">가게로 가기</button>"
     await user.call("browser_visit", url=f"{where['evil']}/compare")
-    assert (await press(user, ("click", "가게로 가기", {})))["site"] == "shop.example"
+    assert (await press(user, ("click", "가게로 가기", {}), risk=RiskLevel.LOW))["site"] == "shop.example"
     other = user.window.context.pages[0]
     await press(user, *login_steps(await add_login(user.vault)))
     assert seen.logged_in == ["shop.example /member"]
@@ -444,7 +444,7 @@ async def test_a_link_on_a_page_open_before_the_login_cannot_use_it(user, sites,
         f"<button onclick=\"window.open('{first}')\">가게로 가기</button><a href='{where['shop']}/gift?to=link'>자세히</a>"
     )
     await user.call("browser_visit", url=f"{where['evil']}/compare")
-    await press(user, ("click", "가게로 가기", {}))
+    await press(user, ("click", "가게로 가기", {}), risk=RiskLevel.LOW)
     if link == "later":
         # 승인 없는 링크로 다른 사이트에 가면 앞의 승인이 끝난다. 그 뒤에 로그인한다.
         await click(user, "시험 가게")
@@ -798,7 +798,7 @@ async def test_windows_opened_before_the_login_are_closed(user, sites):
     await user.call("browser_visit", url=f"{where['evil']}/ads")
     context = user.window.context
     assert len(context.pages) == 1
-    await press(user, ("click", "새 창", {}))
+    await press(user, ("click", "새 창", {}), risk=RiskLevel.LOW)
     assert len(context.pages) == 2
     await log_in(user, sites, "vault")
     assert user.window.context is context and len(context.pages) == 1
@@ -1100,7 +1100,7 @@ async def test_reading_waits_for_a_page_that_moves_meanwhile(user, sites, monkey
         return await find(page)
 
     monkeypatch.setattr(browser_session, "find_human_check", move_first)
-    page = await press(user, ("click", "넘어가기", {}))
+    page = await press(user, ("click", "넘어가기", {}), risk=RiskLevel.LOW)
     assert page["url"].endswith("/step2") and "2번째" in page["text"]
     assert seen.count("GET /pressed") == 1
 
