@@ -180,6 +180,7 @@ def test_a_meeting_moves_from_the_chosen_week_on(connected, google):
     result = approve(connected, "calendar_update_event", **change)
     assert result["next"] == ["2037-01-20(화) 10:00", "2037-01-27(화) 10:00", "2037-02-03(화) 10:00"]
     assert "note" not in result and result["saved"] is True
+    assert "2037-01-12(월) 10:00 회차가 마지막" in result["before"]
     assert days(google) == [
         f"{day}T10:00" for day in ("01-05", "01-12", "01-20", "01-27", "02-03", "02-10", "02-17", "02-24")
     ]
