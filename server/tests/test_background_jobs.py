@@ -1228,6 +1228,31 @@ def test_the_notice_does_not_call_a_job_done_when_something_is_left(assistant, a
     assert (note["kind"], note["title"]) == ("chat_completed", title)
 
 
+@pytest.mark.parametrize(("failing", "title", "line"), [
+    (True, "맡긴 일이 끝났어요. 못 한 일이 있어요", "⚠️ cart: 하지 못함"),
+    (False, "맡긴 일을 마쳤어요", "✅ mail: 승인 후 실행됨"),
+])
+def test_the_notice_says_what_is_left_when_the_answer_is_empty(assistant, failing, title, line):
+    """답이 비었으면 결과의 머리("맡기신 일을 마쳤습니다")가 아니라 목록에 보이는 줄을 알린다."""
+    cart = [tool_reply("cart")] if failing else []
+    client, _, _ = assistant(
+        [START, text_reply("시작했어요")], [tool_reply("mail"), *cart, text_reply(""), text_reply("")]
+    )
+
+    async def fail(arguments):
+        raise ToolError("응답이 없습니다")
+
+    add_tool(client, "mail", risk=RiskLevel.HIGH, changes=True)
+    add_tool(client, "cart", fail, changes=True)
+    ask(client)
+    (job,) = wait_for_job(client, "waiting_approval")
+    decide(client, job["approval_id"], "approve")
+    wait_until_idle(client)
+    note = last_notice(client)
+    assert (note["title"], note["body"]) == (title, f"청소기 비교: {line}")
+    assert [job["line"] for job in listed(client)] == [line]
+
+
 @pytest.mark.parametrize("before", ["", "A 가 가장 가볍습니다."])
 def test_the_list_does_not_call_a_job_done_when_nothing_was_answered(assistant, before):
     """툴을 부르기 전에 쓴 글이 있으면 버리지 않고 결과에 남긴다."""

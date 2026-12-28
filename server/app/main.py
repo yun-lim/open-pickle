@@ -3228,11 +3228,13 @@ async def _finish_job(
                 title = "물어볼 것이 있어요" if asks else title
                 fields = {"status": s.TaskStatus.COMPLETED, "progress": 1.0, "result": report}
             task = await rt.store.update_task(task_id, **fields)
+            # 모델이 답을 비웠으면 다 했다는 결과의 머리 대신 목록에 보이는 줄을 알린다.
+            told = failure or notice or job_summary(task, None).line or report
             notices = await _save_notices(
                 rt,
                 kind="task_updated" if failure else "chat_completed",
                 title=heading or title,
-                body=f"{task.title}: {failure or notice or report}"[:NOTIFY_BODY_MAX_CHARS],
+                body=f"{task.title}: {told}"[:NOTIFY_BODY_MAX_CHARS],
                 payload={"task_id": task_id, "conversation_id": task.conversation_id},
             )
             saved = task, message, notices
