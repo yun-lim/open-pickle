@@ -159,9 +159,11 @@ CREATE TABLE IF NOT EXISTS rules (
     updated_at   TIMESTAMPTZ NOT NULL
 );
 -- 규칙을 마지막으로 바꾸기 전의 모습 {id: 규칙 또는 null}. "방금 그 규칙 취소해" 에 쓴다.
+-- ended 는 더는 지키지 않는 규칙들이다. 대화에 남은 그 말을 따르지 말라고 알리는 데 쓴다.
 CREATE TABLE IF NOT EXISTS rule_undo (
     only_row  BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
-    before    JSONB NOT NULL
+    before    JSONB NOT NULL,
+    ended     JSONB NOT NULL DEFAULT '[]'
 );
 
 -- 코드를 바꿔야 하는 개선 요청. kind, title, body 만 밖으로 나가고, 어느 말에서 나왔는지(message_id)는 여기에만 둔다.
