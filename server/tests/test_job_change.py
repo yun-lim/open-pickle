@@ -11,6 +11,7 @@ import pytest
 
 from app import jobs as jobs_module
 from app import main
+from app.agent import MAX_RECOUNTS
 from app.jobs import CHANGE_JOB, JOB_CHANGED, JOB_NOTE, JOBS_RULE
 from app.router import build_default_router
 from app.schemas import RiskLevel
@@ -316,6 +317,24 @@ def test_a_change_after_the_answer_was_written_is_still_in_the_result(assistant,
     wait_until_idle(client)
     assert messages(client, conversation_id)[-1] == f"{HEAD}\n\n{RESULT}"
     assert len(job_sent) == 3 and "나래가 낫습니다" in str(job_sent[2]["messages"])
+
+
+def test_a_job_changed_over_and_over_still_ends(assistant, monkeypatch):
+    """답을 다 쓸 때마다 조건이 또 바뀐다. 상한은 정한 횟수까지만 다시 센다."""
+    client, _, job_sent = assistant([START, STARTED], [text_reply(RESULT)], job_max_steps=2)
+    runtime, listen = client.app.state.runtime, main.Answer.listen
+
+    async def again(self, finishing):
+        if finishing and (job := runtime.jobs.get(self.task_id)):
+            self.give(main.Said(job.origin.message_id, CHANGED, main.utcnow()))
+        return await listen(self, finishing)
+
+    monkeypatch.setattr(main.Answer, "listen", again)
+    conversation_id = ask(client)
+    wait_for_job(client, "completed")
+    wait_until_idle(client)
+    assert len(job_sent) == 1 + MAX_RECOUNTS and len(told(job_sent[-1])) == MAX_RECOUNTS
+    assert messages(client, conversation_id)[-1] == f"{HEAD}\n\n{RESULT}"
 
 
 @pytest.mark.parametrize("ends", [True, False])

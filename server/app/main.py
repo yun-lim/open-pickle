@@ -990,8 +990,7 @@ async def _run_chat(
 
     message_id = answer_message_id(task_id)
     registry = tools or rt.tools
-    if turn is not None and not rt.jobs.unfinished():
-        registry = registry.without(CHANGE_JOB)
+    hidden = set() if rt.jobs.unfinished() else {CHANGE_JOB}
     # 이어서 온 말을 듣는 곳. 맡긴 일은 대화의 답이 전한 바뀐 조건만 듣는다.
     talk = job.turn if job is not None else turn
     busy = job.busy if job is not None else rt.busy(task_id)
@@ -1176,9 +1175,9 @@ async def _run_chat(
         read_untrusted = overheard or bool(attached)
         origin.read_untrusted |= read_untrusted
         leave_if_stopping()
-        if registry.get(START_JOB) is not None and rt.jobs.unfinished():
+        if rt.jobs.unfinished():
             # 이 답이 방금 맡긴 일의 조건을 바꾸는 말일 수 있다.
-            registry.register(rt.tools.get(CHANGE_JOB))
+            hidden.clear()
         for one in said:
             await rt.store.answer_with(one.message_id, task_id)
             one.settle(task_id)
@@ -1360,6 +1359,7 @@ async def _run_chat(
             resumed=earlier,
             quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),
             in_back=job is not None,
+            hidden=hidden,
         )
         unfinished = failed_action(outcomes, rt.tools)
         if unfinished is not None:
