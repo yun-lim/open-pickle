@@ -64,15 +64,9 @@ class Phone(smoke.Device):
 
     def korean(self):
         """폰의 말을 한국어로 바꾸고 다시 켠 뒤 고르기 창들을 본다."""
-        self.adb("root"); time.sleep(6); self.adb("wait-for-device")
-        self.shell("setprop", "persist.sys.locale", "ko-KR"); self.shell("setprop", "sys.boot_completed", "0")
-        self.shell("stop"); time.sleep(4); self.shell("start")
-        for _ in range(60):
-            time.sleep(3)
-            if self.shell("getprop", "sys.boot_completed") == "1": break
-        time.sleep(25)
-        self.shell("svc wifi enable; svc data enable; true"); self.adb("reverse", f"tcp:{smoke.PORT}", f"tcp:{smoke.PORT}")
-        self.ok("ko" in self.shell("am", "get-config"), "the phone speaks Korean", config=self.shell("am", "get-config")[:120])
+        self.shell("cmd", "locale", "set-app-locales", "com.openpickle.app", "--user", "0", "--locales", "ko-KR"); time.sleep(2)
+        got = self.shell("cmd", "locale", "get-app-locales", "com.openpickle.app", "--user", "0")
+        self.ok("ko" in got, "the app speaks Korean", got=got[:160])
         for name, night, scale in (("light", False, 1.0), ("dark", True, 1.0), ("large", False, 1.6)):
             self.look(night, scale); self.launch(); self.wait("지난 글 찾기", True); time.sleep(3)
             self.press("지난 글 찾기"); self.press("날짜로 가기"); time.sleep(2); self.shot(f"40-{name}-date")

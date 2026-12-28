@@ -41,51 +41,11 @@ jobs:
         with: {distribution: temurin, java-version: '17', cache: gradle}
       - name: Tests and pictures
         run: |
-          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PickerPictures*' --tests '*FindPictures*' > pictures.log 2>&1
+          bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PickerPictures*' > pictures.log 2>&1
           grep -E "^e:|^BUILD" pictures.log | head; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest; grep -rhoE "#### [a-z]+-p[0-9].*" app/build/test-results/testDebugUnitTest | cut -c1-1500
-          mkdir -p out && cp -r app/build/find-pictures out/after || true
-        shell: bash {0}
-        working-directory: android
-      - name: Tests
-        run: |
-          code=0
-          for i in 1 2 3; do bash ./gradlew --no-daemon :app:testDebugUnitTest --rerun --continue --tests '*ChatScreenTest*' --tests '*Review191Test*' --tests '*NoticeOverSheetTest*' > tests.log 2>&1 || code=1; grep -E "^e:|^BUILD" tests.log | head; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest | cut -c1-900; done
-          exit $code
+          mkdir -p out && cp -r app/build/find-pictures out/after; cp pictures.log out/; ls out/after
         shell: bash {0}
         working-directory: android
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: find, path: "android/*.log
-android/out", retention-days: 7}
-  mutant:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix: {group: ["3 4", "8 9", "19 20", "23 24", "25 26", "27 28 29"]}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false}
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with: {distribution: temurin, java-version: '17', cache: gradle}
-      - run: |
-          for n in ${{ matrix.group }}; do
-            python3 ../.github/mutate.py $n || true
-            git checkout -q -- app/src/main
-          done
-        working-directory: android
-  whole:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: {persist-credentials: false}
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with: {distribution: temurin, java-version: '17', cache: gradle}
-      - run: |
-          rm app/src/test/java/com/openpickle/app/ui/{FindPictures,PickerPictures,Review191Test}.kt
-          bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest > whole.log 2>&1; code=$?
-          grep -E "^e:|^BUILD|rrors found|warnings" whole.log | head; python3 ../.github/tr.py app/build/test-results/testDebugUnitTest | grep -E "FAILED|fail [1-9]" ; echo "#### whole exit $code"; exit $code
-        shell: bash {0}
-        working-directory: android
+        with: {name: find, path: android/out, retention-days: 7}

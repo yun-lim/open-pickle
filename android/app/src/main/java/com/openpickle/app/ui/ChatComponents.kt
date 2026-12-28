@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -365,7 +367,7 @@ internal fun ApprovalCard(
         HorizontalDivider(Modifier.padding(top = 7.dp, bottom = 8.dp), color = extras.hairlineSoft)
         when (availability) {
             ApprovalAvailability.Submitting -> ApprovalStatusLine("처리 중…", scheme.onSurfaceVariant)
-            ApprovalAvailability.Expired -> ApprovalStatusLine("만료된 승인 요청입니다.", scheme.error)
+            ApprovalAvailability.Expired -> ApprovalStatusLine(APPROVAL_EXPIRED, scheme.error)
             ApprovalAvailability.RefreshRequired ->
                 ApprovalStatusLine("대기 목록을 확인한 뒤 처리할 수 있습니다.", extras.warning)
             ApprovalAvailability.Actionable -> Unit
@@ -428,15 +430,17 @@ private fun ApprovalStatusLine(text: String, color: Color) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalExpiryRow(expiresAt: String, now: Instant) {
     val extras = LocalOpenPickleColors.current
     val quiet = MaterialTheme.typography.bodySmall.tabular()
     val expiry = approvalExpiry(expiresAt, now)
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    // 글자를 크게 쓰면 한 줄에 다 들어가지 않는다. 낱말이 아니라 만료 시각을 통째로 다음 줄로 내린다.
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         if (expiry == null) {
             Text("만료: $expiresAt", style = quiet, color = extras.inkTertiary)
-            return@Row
+            return@FlowRow
         }
         expiry.remaining?.let { remaining ->
             Text(

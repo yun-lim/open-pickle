@@ -351,10 +351,10 @@ v2는 종이빛 표면 + 딜 그린 액센트 + 클레이/앰버 의미색으로
   - `MEDIUM` → `warning`, `LOW` → `inkSecondary`.
 - **요약**: `approval.summary`, 17sp/24 600, `ink`.
 - **2열 리스트**: 배경 박스 없음. 첫 행 `도구` → `approval.toolName`(mono 13sp). 이후 `approval.arguments.forEach { (key, value) }` 한 행씩: 키 62dp 열(12sp 500 `inkSecondary`), 값 `ink` 14sp `overflow-wrap:anywhere` 줄바꿈. **인자는 전부 표시(누락 금지)**.
-- **만료 행**: 구분선 `hairlineSoft` 아래 한 줄. `mm:ss 남음` 13sp 600 tabular("04:41 남음") · `·` `minor` · `HH:mm 만료` 12sp 400 tabular `inkTertiary`. 기존 1초 틱(`now`)과 `expiresAt` 파싱으로 계산, 파싱 불가 → `RefreshRequired` 상태 줄로 대체(기존 `approvalAvailability` 로직 그대로).
+- **만료 행**: 구분선 `hairlineSoft` 아래 한 줄. `mm:ss 남음` 13sp 600 tabular("04:41 남음") · `·` `minor` · `HH:mm 만료` 12sp 400 tabular `inkTertiary`. 두 시간 넘게 남았으면 "11시간 58분 남음", 다음 날이면 "내일 07:38 만료". 기존 1초 틱(`now`)과 `expiresAt` 파싱으로 계산, 파싱 불가 → `RefreshRequired` 상태 줄로 대체(기존 `approvalAvailability` 로직 그대로).
 - **상태 줄** (`when (availability)`, 만료 행 자리에 표시 — 문구·조건 100% 동일):
   - `Submitting` → "처리 중…" (`inkSecondary`)
-  - `Expired` → "만료된 승인 요청입니다." (`danger`)
+  - `Expired` → "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요" (`danger`)
   - `RefreshRequired` → "대기 목록을 확인한 뒤 처리할 수 있습니다." (`warning`)
   - `Actionable` → 상태 줄 없음(만료 행만)
 - **액션**: `Row(gap 8dp, margin-top 10dp)`, 둘 다 높이 46dp(터치 48dp), r12dp, `labelLarge` 14/600, `enabled = availability == Actionable`.
@@ -628,7 +628,7 @@ cgv-main                              지우기    16/24 600 · 오른쪽은 글
 | 5 | **전송 거절(Rejected) vs 전송 미확인(Unconfirmed) 구분** | `ChatDeliveryIssue`, `chatExplicitlyRejected` 분류 | 말풍선 태그 "전송되지 않음"(danger)/"전송 미확인"(warning) + 복구 카드 문구 그대로 |
 | 6 | **자동 재전송 금지**, 사용자 터치로만 재시도 | `FailedChatDraft`, `clientMessageId` | 복구 카드의 "삭제" / "재시도"(같은 `client_message_id` 재사용, 전송 중 비활성). 전송 실패해도 입력은 잠그지 않는다(#37) |
 | 7 | 승인 카드의 **위험도·요약·도구·인자·만료** 항상 표시 | `ApprovalCard()`: `approval.risk`, `summary`, `toolName`, `arguments`, `expiresAt` | 헤더("승인 필요" + `위험도 HIGH`)·요약·2열 리스트(도구 + 모든 인자)·만료 행(`mm:ss 남음` + `HH:mm 만료`). 항목 누락 없음 |
-| 8 | 승인 상태 4종 문구·조건 | `ApprovalAvailability`: Submitting "처리 중…", Expired "만료된 승인 요청입니다.", RefreshRequired "대기 목록을 확인한 뒤 처리할 수 있습니다.", Actionable | §6.3 상태 줄, 문구 그대로. 버튼은 `Actionable`일 때만 활성 |
+| 8 | 승인 상태 4종 문구·조건 | `ApprovalAvailability`: Submitting "처리 중…", Expired "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요", RefreshRequired "대기 목록을 확인한 뒤 처리할 수 있습니다.", Actionable | §6.3 상태 줄, 문구 그대로. 버튼은 `Actionable`일 때만 활성 |
 | 9 | 승인 결정 로직 불변 | `decide()` 최신 승인 대조, `decidingIds`, 결과 문구("승인 기록됨 · 도구 실행 결과는 별도 확인" 등) | 그대로. 버튼 표현만 변경(거절 → 승인 순서 유지) |
 | 10 | 만료 시각은 서버 `expires_at` 기준, 만료 후 결정 불가 | `approvalAvailability(now)`, `resolveApprovalExpiry` | 1초 틱(`now`) 카운트다운. 만료 시 Expired 상태 + 버튼 비활성. 새 결정 경로 없음 |
 | 11 | 연결 상태 문구 정직성 | "실시간 연결 중…", "연결 끊김 · N초 후 재연결", "연결할 수 없음 · 런타임 연결 설정을 확인하세요", "실시간 연결됨 · 승인 확인 중…", "실시간 연결됨 · 승인 목록 확인 실패", "실시간 연결됨" | 정상 = 6px 점(`contentDescription "실시간 연결됨"`), 비정상 = §6.2 얇은 상태 줄에 문구 그대로. "다시 연결"(`canRetryNow`) 유지 |
