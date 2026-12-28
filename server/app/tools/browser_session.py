@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -58,6 +59,8 @@ MAX_KEPT = 20
 MAX_OPTIONS = 40
 MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
+# 무언가를 바꾸지 않는 요청
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -333,6 +336,22 @@ class Session:
     typed: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
     # 사용자가 넘겨받지 않겠다고 한 태스크와 그때 모델에 알린 말
     declined: tuple[str | None, str] | None = None
+    # 페이지마다 지금 문서가 스스로 보낸, 무언가를 바꿀 수 있는 요청의 주소. 결제 상태를 계속 묻는 화면의 요청은 사진을 찍는
+    # 동안에도 보낸다(browser_photo). 찍는 동안(photographed) 처음 보낸 것은 넣지 않는다.
+    sent: WeakKeyDictionary[Any, set[str]] = field(default_factory=WeakKeyDictionary, repr=False)
+    photographed: bool = False
+
+    def hear(self, request: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        # 새 창의 첫 요청은 어느 페이지의 것인지 아직 모른다.
+        with suppress(PlaywrightError):
+            page = request.frame.page
+            if request.is_navigation_request():
+                if request.frame is page.main_frame:
+                    self.sent.pop(page, None)
+            elif not self.photographed and request.method not in SAFE_METHODS:
+                self.sent.setdefault(page, set()).add(request_address(request))
 
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
@@ -477,6 +496,12 @@ def _element_name(
     """이름은 승인 카드에 그대로 보인다. 다른 사이트의 프레임이면 어디로 가는지도 함께 적는다."""
     name = session.hide(info["name"])[:80] or "이름 없음"
     return f"{name} ({frame_host})" if frame_index and frame_host else name
+
+
+def request_address(request: Any) -> str:
+    """뒤에 붙는 값(?)을 뺀 요청의 주소."""
+    url = urlsplit(request.url)
+    return f"{request.method} {url.scheme}://{url.netloc}{url.path}"
 
 
 def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
@@ -717,6 +742,7 @@ class BrowserSessions:
         window.follow(first)
         await adopt(first)
         context.on("page", on_page)
+        context.on("request", session.hear)
         context.on("dialog", dismiss)
 
     async def _pick_window(self, session: Session, url: str, *sources: str) -> None:
