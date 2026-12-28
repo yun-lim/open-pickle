@@ -2292,6 +2292,7 @@ async def _as_asked(rt: Runtime, task_id: str) -> None:
         job_origin.set(origin)
         # "30분 뒤에" 는 승인한 때가 아니라 그 말을 한 때부터 센다.
         asked_at.set(asked[-1].created_at)
+        asking_message_id.set(asked[0].id)
 
 
 async def _finish_approval(

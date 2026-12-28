@@ -15,6 +15,7 @@ from app.main import CANNOT_ASK_AGAIN
 from app.schemas import RiskLevel
 from app.settling import NAME, UNSURE_HEADER
 from app.store import MAIN_CONVERSATION_ID
+from app.tools.memory import asking_message_id
 from app.tools.registry import FIRST_MAY_BE_DONE, Card, Line, Plain, ToolError, ToolUnsure
 from app.tools.schedules import asked_at
 
@@ -332,7 +333,7 @@ def test_the_second_try_counts_from_when_it_was_asked(lost, restarted):
     seen = []
 
     async def mail(arguments):
-        seen.append(asked_at.get())
+        seen.append((asked_at.get(), asking_message_id.get()))
         return "보냈습니다"
 
     add_tool(client, "mail", mail, risk=RiskLevel.HIGH)
@@ -343,8 +344,8 @@ def test_the_second_try_counts_from_when_it_was_asked(lost, restarted):
     decide(client, card["id"], "approve")
     wait_for_task(client, card["task_id"], "completed")
     items = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()["items"]
-    (asked,) = [m["created_at"] for m in items if m["role"] == "user"]
-    assert seen == [datetime.fromisoformat(asked)]
+    (asked,) = [m for m in items if m["role"] == "user"]
+    assert seen == [(datetime.fromisoformat(asked["created_at"]), asked["id"])]
 
 
 @pytest.mark.parametrize("why", ["passed", "gone"])
