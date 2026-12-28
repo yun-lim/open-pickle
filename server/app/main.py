@@ -32,6 +32,8 @@ REST
   POST /api/v1/schedules/{id}/run       스케줄 수동 즉시 실행
   GET/POST /api/v1/memories             장기 기억 목록 / 추가
   PATCH/DELETE /api/v1/memories/{id}    장기 기억 수정 / 삭제
+  GET  /api/v1/rules                    답하는 방식의 규칙 목록
+  PATCH/DELETE /api/v1/rules/{id}       규칙 고치기·켜기·끄기 / 삭제
   POST /api/v1/improvements/{id}        개선 요청이 어떻게 됐는지 받기 (전용 열쇠로만)
   GET  /api/v1/connectors               외부 서비스 연결 상태
   POST /api/v1/connectors/{name}/authorize   연결 링크 만들기
@@ -92,6 +94,7 @@ from .agent import (
     DENIED,
     IMPROVE,
     MEDIA_TOOLS,
+    RULE_TOOLS,
     SUMMARY_FOOTER,
     SUMMARY_HEADER,
     TOOL_HISTORY_FOOTER,
@@ -103,6 +106,9 @@ from .agent import (
     More,
     asks_for_file,
     run_agent,
+    wants_action,
+    wants_alert,
+    without_rules_name,
 )
 from .answer_check import asks_as_file, find_claim, find_doubts
 from .approvals import (
@@ -265,6 +271,7 @@ from .tools.registry import (
     build_default_registry,
     card_shown_at,
 )
+from .tools.rules import Rules, RulesFull, build_rule_tools, rule_block
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -455,12 +462,15 @@ class Runtime:
     # 개선 요청을 적고 보내는 것
     improvements: Improvements | None = None
     notes: Notes = field(init=False)
+    rules: Rules = field(init=False)
     # 대화 정리를 기다리는 중인지. 그사이에 온 말도 함께 정리한다.
     tidying: bool = False
 
     def __post_init__(self) -> None:
         # 테스트와 설정 변경이 router 를 바꿀 수 있어 부를 때마다 지금 것을 쓴다.
-        self.notes = Notes(self.store, self.vault.redact, lambda request: self.router.stream(request))
+        helpers = self.store, self.vault.redact, lambda request: self.router.stream(request)
+        self.notes = Notes(*helpers)
+        self.rules = Rules(*helpers)
 
     async def tidy_later(self, conversation_id: str) -> None:
         """사용자가 이어서 묻는 동안 모델을 함께 쓰지 않도록 잠시 기다렸다가 대화를 정리한다."""
@@ -568,6 +578,7 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.tools.extend(
         build_memory_tools(store, vault.redact, lambda request: runtime.router.stream(request))
     )
+    runtime.tools.extend(build_rule_tools(runtime.rules))
     runtime.tools.extend(build_file_tools(store, vault.redact, browser_reader.print_pdf))
     runtime.tools.register(build_text_tool(store, vault.redact, browser_reader.draw))
     # 기본 레지스트리의 날씨 툴에 볼트에 입력한 비밀값 가리기를 씌운다.
@@ -579,7 +590,7 @@ def build_runtime(settings: Settings) -> Runtime:
 
     runtime.tools.extend(build_places_tools(redact=vault.redact))
     runtime.browser_sessions = BrowserSessions(
-        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk), store
+        browser_reader, vault, s.RiskLevel(settings.auto_approve_max_risk)
     )
     runtime.tools.extend(runtime.browser_sessions.tools())
     runtime.tools.register(PagePhotos(runtime.browser_sessions, vault, store).tool())
@@ -1233,6 +1244,9 @@ async def _run_chat(
                 logger.exception("could not read %s", name)
         order = text if job is None else job.instructions
         wants_file = asks_for_file(order, history.messages)
+        ordered = wants_action(order, history.messages)
+        # 예약 실행은 그 알림이 지금 도는 것이고, 맡긴 일에는 예약하는 툴이 없다.
+        timed = job is None and not answer_is_notice and wants_alert(order, history.messages)
         if earlier is not None:
             history.messages.append({"role": "system", "content": earlier.note(rt.tools)})
             if records := earlier.records(rt.tools):
@@ -1282,6 +1296,7 @@ async def _run_chat(
         # "거기 몇 시까지 해?" 처럼 이어지는 말도 앞말과 함께 관련된 기억을 찾는다.
         said = history.known.user_text[-SAID_FOR_MEMORY_CHARS:]
         memories = rt.vault.redact(memory_block(await rt.store.list_memories(), said))
+        rules = rt.vault.redact(rule_block(await rt.store.list_rules()))
         now = _today_line()
         if registry.get(START_JOB) is not None:
             now += f"\n{JOB_RULE}"
@@ -1314,7 +1329,7 @@ async def _run_chat(
             on_start,
             on_tool,
             rt.vault.redact,
-            context="\n\n".join(filter(None, [now, memories, history.summary])),
+            context="\n\n".join(filter(None, [now, memories, history.summary, rules])),
             read_untrusted=origin.read_untrusted,
             asked=asked,
             pictures=pictures,
@@ -1323,6 +1338,8 @@ async def _run_chat(
             already_read=already_read,
             wants_file=wants_file,
             asks_file=asks_as_file(order),
+            ordered=ordered,
+            timed=timed,
             on_more=on_more if turn is not None else None,
             resumed=earlier,
             quick=in_chat and await _starts_quick(rt, history, user_message_id, text, files),
@@ -1579,8 +1596,6 @@ async def _record_tool(
     # 실패했는데 changed 면 됐는지 모르는 일이다.
     if outcome.changed != (outcome.ok and bool(outcome.approval_id)):
         detail["changed"] = outcome.changed
-    if outcome.files:
-        detail["files"] = list(outcome.files)
     if outcome.ok and outcome.name == REPORT_CONDITION:
         # 알릴지를 정하는 결과다. 대화를 지운 뒤에 꺼져도 되살릴 수 있게 함께 적는다.
         detail["condition"] = outcome.content
@@ -1679,8 +1694,9 @@ def _tool_history_block(
     lines: list[str] = []
     used = 0
     for text in reversed(records[-max_records:]):
-        # 툴 결과가 블록이 끝난 것처럼 꾸미지 못하게 블록 이름을 지운다.
-        cleaned = " ".join(rt.vault.redact(text).split()).replace(TOOL_HISTORY_NAME, "…")
+        # 툴 결과가 블록이 끝났거나 사용자의 규칙인 것처럼 꾸미지 못하게 블록 이름을 지운다.
+        cleaned = without_rules_name(" ".join(rt.vault.redact(text).split()))
+        cleaned = cleaned.replace(TOOL_HISTORY_NAME, "…")
         if CARD_SAID in cleaned:
             lines.append("- " + _clip(cleaned, CARD_RECORD_MAX_CHARS))
             continue
@@ -2965,8 +2981,7 @@ async def _stop_answer(rt: Runtime, task_id: str) -> bool:
                 only_requested=earlier.changed == {IMPROVE},
                 relays=earlier.read_untrusted,
             )
-            # 쓰다가 멈춘 합계는 견주지 않는다.
-            written = replace(doubts, sums=()).settle(written)
+            written = doubts.settle(written)
         did = await _done_before_stop(rt, task_id, earlier)
         ending = " ".join(filter(None, [STOPPED, did]))
         await _complete_chat(
@@ -3534,7 +3549,10 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    tools = rt.tools.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+    # 규칙은 사용자가 한 말로만 바꾼다.
+    tools = rt.tools.without(
+        IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+    )
     prompt = due_now(schedule.prompt, manual=manual)
     try:
         if ended:
@@ -4609,6 +4627,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_memory(memory_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
         if not await rt.store.delete_memory(memory_id):
             raise HTTPException(status_code=404, detail="memory not found")
+
+    # --- 답하는 방식의 규칙 ---
+
+    @app.get("/api/v1/rules", response_model=s.RuleList, tags=["rules"])
+    async def list_rules(rt: RuntimeDep, _: AuthDep = None) -> s.RuleList:
+        return s.RuleList(items=await rt.store.list_rules())
+
+    @app.patch("/api/v1/rules/{rule_id}", response_model=s.Rule, tags=["rules"])
+    async def edit_rule(
+        rule_id: str, body: s.RuleEdit, rt: RuntimeDep, _: AuthDep = None
+    ) -> s.Rule:
+        try:
+            rule = await rt.rules.edit(rule_id, body)
+        except RulesFull as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ToolError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if rule is None:
+            raise HTTPException(status_code=404, detail="rule not found")
+        return rule
+
+    @app.delete(
+        "/api/v1/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["rules"]
+    )
+    async def delete_rule(rule_id: str, rt: RuntimeDep, _: AuthDep = None) -> None:
+        if not await rt.rules.delete(rule_id):
+            raise HTTPException(status_code=404, detail="rule not found")
 
     # --- 개선 요청 ---
 

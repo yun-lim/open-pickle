@@ -64,11 +64,7 @@ def test_denying_a_page_still_answers(deepseek):  # noqa: F811
         [*(tool_reply("browser_open_url", json.dumps({"url": url})) for url in pages), text_reply("끝")],
         browser_allowed_domains="none.example",
     )
-    # 글에 적혀 있던 주소는 카드로 묻는다. 짐작한 주소면 묻지 않는다.
-    store = client.app.state.runtime.store
-    client.portal.call(store.ensure_conversation, "conv_page")
-    client.portal.call(store.add_message, "conv_page", "assistant", f"{pages[1]} 에 있습니다")
-    accepted = chat(client, "찾아봐 줘", "conv_page")
+    accepted = chat(client, "찾아봐 줘")
     task = wait_for_task(client, accepted["task_id"], "waiting_approval")
     decide(client, task["approval_id"], "reject")
     result = wait_for_task(client, accepted["task_id"], "completed")["result"]

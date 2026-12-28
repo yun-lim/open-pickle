@@ -383,25 +383,6 @@ def test_a_page_photo_taken_before_the_restart_is_no_ground_for_other_claims(ass
     assert PAGE_PHOTO not in offered(sent[2])
 
 
-def test_a_download_before_the_restart_may_be_said_to_be_attached(assistant):
-    said = "영수증을 받아 붙였습니다."
-    client, sent = assistant(tool_reply("browser_visit"), tool_reply("slow"), text_reply(said))
-    store = client.app.state.runtime.store
-
-    async def visit(arguments):
-        receipt = FileRecord(id="file_receipt", name="영수증.pdf", mime="application/pdf", kind="pdf", size=1, data=b"x")
-        await store.add_file(receipt)
-        made_files.get().append(receipt.info)
-        return "받아서 붙였습니다"
-
-    add_tool(client, "browser_visit", visit, returns_screen=True)
-    ran, _ = add_gate(client)
-    task_id = cut_off(client, ran, "영수증 받아 줘")
-    assert wait_for_task(client, task_id, "completed")["result"] == said and len(sent) == 3
-    page = client.get(f"/api/v1/conversations/{MAIN_CONVERSATION_ID}/messages").json()
-    assert [f["name"] for f in page["items"][-1]["attachments"]] == ["영수증.pdf"]
-
-
 def test_a_file_that_is_gone_is_made_again(assistant, monkeypatch):
     make = tool_reply("create_file", json.dumps({"name": "표.txt", "format": "txt", "content": "표"}))
     client, _ = assistant(make, tool_reply("slow"), make, text_reply("만들었습니다"))

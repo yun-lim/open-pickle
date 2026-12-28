@@ -12,7 +12,7 @@
 - 결과 URL 은 http/https 공개 주소만 남긴다(localhost·사설 IP·내부 이름 제외).
 - 타임아웃·응답 크기 상한이 있고 재시도하지 않는다. 실패는 가짜 결과 대신 이유를 돌려준다.
 - 결과의 `links` 는 `KnownAddresses.add_result` 가 읽어, 검색으로 찾은 주소는 승인 없이 열 수
-  있게 한다(PR #49 계약). `returns_untrusted=True` 라서 검색 뒤 모델이 짐작한 주소는 열지 않는다.
+  있게 한다(PR #49 계약). `returns_untrusted=True` 라서 검색 뒤 모델이 지어낸 주소는 승인 대상이다.
 """
 
 from __future__ import annotations

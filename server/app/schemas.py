@@ -794,6 +794,46 @@ class MemoryList(APIModel):
     items: list[Memory]
 
 
+# --- 답하는 방식의 규칙 ---
+
+RULE_MAX_CHARS = 300
+
+
+class Rule(APIModel):
+    """앞으로의 모든 답에서 지킬 방식 하나.
+
+    said 는 근거가 된 사용자의 말이고 message_id 는 그 메시지이다. 그 대화를 지우면 함께 지워진다.
+    """
+
+    id: str
+    instruction: str
+    said: str = ""
+    message_id: str | None = None
+    enabled: bool = True
+    created_at: datetime
+    # 고치거나 켜고 끈 때. 규칙이나 기억과 어긋나면 늦은 쪽이 맞다.
+    updated_at: datetime
+
+
+class RuleList(APIModel):
+    items: list[Rule]
+
+
+class RuleEdit(APIModel):
+    """앱에서 사용자가 직접 고친 것. 적은 것만 바꾼다."""
+
+    instruction: str | None = Field(default=None, min_length=1, max_length=RULE_MAX_CHARS)
+    enabled: bool | None = None
+
+    @field_validator("instruction")
+    @classmethod
+    def _single_line(cls, value: str | None) -> str | None:
+        value = " ".join(value.split()) if value is not None else None
+        if value == "":
+            raise ValueError("instruction 은 공백만 보낼 수 없습니다")
+        return value
+
+
 # --- 개선 요청 ---
 
 

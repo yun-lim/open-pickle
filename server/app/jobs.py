@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import schemas as s
-from .agent import IMPROVE, MEDIA_TOOLS, START_JOB
+from .agent import IMPROVE, MEDIA_TOOLS, RULE_TOOLS, START_JOB
 from .approvals import card_note
 from .router import ToolSpec
 from .store import (
@@ -49,7 +49,7 @@ JOB_NOTE = (
     "[맡긴 일] 사용자가 맡기고 자리를 비운 일이다. 앞선 대화는 보이지 않으므로 아래 지시만 보고 한다. "
     "중간 보고 없이 끝까지 하고, 결과를 바로 쓸 수 있게 정리해 답한다. 마지막 답은 끝나자마자 사용자의 대화와 "
     "폰 알림으로 저절로 가므로 알리는 일은 따로 하지 않는다. 그 답만 가므로 거기에 결과를 모두 적고, "
-    "파일은 지시에 있을 때만 만든다. 직접 더한 합계는 calculate 로 더한 값만 적는다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
+    "파일은 지시에 있을 때만 만든다. 정할 수 있는 것은 무난한 쪽으로 정하고 답에 적는다. 사용자만 아는 것이 없어 더 할 수 없을 때만 ask_user 로 묻는다."
 )
 
 STATUS_LABELS = {
@@ -127,7 +127,9 @@ class Job:
 
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
-        tools = registry.without(IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS)
+        tools = registry.without(
+            IMPROVE, *JOB_TOOLS, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+        )
 
         async def ask(arguments: dict[str, Any]) -> str:
             self.question = _text(arguments, "question")

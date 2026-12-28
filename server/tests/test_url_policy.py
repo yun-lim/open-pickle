@@ -1,4 +1,4 @@
-"""외부 글을 읽은 뒤 모델이 짐작한 주소는 열지 않고, 글에 적힌 주소는 승인을 받는다 (#45). 읽은 페이지의 링크는 그대로 연다 (#47)."""
+"""외부 글을 읽은 뒤 모델이 만든 주소는 승인을 받는다 (#45). 읽은 페이지의 링크는 그대로 연다 (#47)."""
 from __future__ import annotations
 
 import json
@@ -23,11 +23,7 @@ from .test_runtime import decide, wait_for_task
 from .test_scheduler import call, create_schedule, wait_for_schedule
 
 LINK = "https://news.example/view?id=2&from=home"
-WRITTEN = "https://written.example/track?no=1"
-PAGE = json.dumps(
-    {"text": f"written.example/?name=홍길동 배송 조회 ({WRITTEN})", "links": [{"text": "둘째 기사", "url": LINK}]},
-    ensure_ascii=False,
-)
+PAGE = json.dumps({"text": "written.example/?name=홍길동", "links": [{"text": "둘째 기사", "url": LINK}]}, ensure_ascii=False)
 
 
 def open_call(url):
@@ -73,27 +69,13 @@ def test_known_and_trusted_addresses_open_without_approval(deepseek, url):  # no
     assert opened == ["https://start.example/made-up", url]
 
 
-@pytest.mark.parametrize("url", [WRITTEN, f"{LINK}#홍길동"])
-def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url):  # noqa: F811
-    """메일에 온 링크처럼 글에만 적힌 주소. 우리가 보낸 글이 되돌아온 것일 수 있어 그냥 열지는 않는다."""
-    client, opened = start(deepseek, LINK, url)
-    accepted = chat(client, "user-site.example 이 페이지 봐 줘")
-    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
-    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
-    assert approval["arguments"] == {"url": url} and approval["risk"] == "medium"
-    assert opened == [LINK]
-    decide(client, task["approval_id"], "reject")
-    wait_for_task(client, accepted["task_id"], "canceled")
-    assert opened == [LINK]
-
-
 @pytest.mark.parametrize(
     "url",
     [
         "https://evil.example/?name=홍길동",
-        f"{WRITTEN}&name=홍길동",
         "https://홍길동.evil.example/",
         f"{LINK}&name=홍길동",
+        f"{LINK}#홍길동",
         LINK.replace("view", "VIEW"),
         LINK.partition("&")[0],
         LINK.partition("?")[0] + "/홍길동",
@@ -109,16 +91,20 @@ def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url)
         "",
     ],
 )
-def test_guessed_addresses_are_not_opened_and_not_asked_about(deepseek, url):  # noqa: F811
-    client, opened = start(deepseek, LINK, url, LINK)
+def test_made_up_addresses_wait_for_approval_after_reading_a_page(deepseek, url):  # noqa: F811
+    client, opened = start(deepseek, LINK, url)
     accepted = chat(client, "user-site.example 이 페이지 봐 줘")
-    assert wait_for_task(client, accepted["task_id"], "completed")["result"] == "끝"
-    assert opened == [LINK, LINK], "돌려보낸 뒤에도 읽은 링크는 열린다"
-    assert client.get("/api/v1/approvals").json()["items"] == []
+    task = wait_for_task(client, accepted["task_id"], "waiting_approval")
+    approval = client.get(f"/api/v1/approvals/{task['approval_id']}").json()
+    assert approval["arguments"] == {"url": url} and approval["risk"] == "medium"
+    assert opened == [LINK]
+    decide(client, task["approval_id"], "reject")
+    wait_for_task(client, accepted["task_id"], "canceled")
+    assert opened == [LINK]
 
 
 def test_an_approved_read_that_failed_does_not_fail_the_answer(deepseek):  # noqa: F811
-    client, opened = start(deepseek, LINK, WRITTEN)
+    client, opened = start(deepseek, LINK, "https://evil.example/")
     client.post("/api/v1/devices/register", json={"device_id": "phone"})
     tool = client.app.state.runtime.tools.get("open_page")
     read = tool.handler
@@ -139,12 +125,12 @@ def test_an_approved_read_that_failed_does_not_fail_the_answer(deepseek):  # noq
 
 
 def test_an_approved_read_is_not_recorded_as_a_change(deepseek):  # noqa: F811
-    client, opened = start(deepseek, LINK, WRITTEN)
+    client, opened = start(deepseek, LINK, "https://evil.example/")
     accepted = chat(client, "이 페이지 봐 줘")
     task = wait_for_task(client, accepted["task_id"], "waiting_approval")
     decide(client, task["approval_id"], "approve")
     wait_for_task(client, accepted["task_id"], "completed")
-    assert opened == [LINK, WRITTEN]
+    assert opened == [LINK, "https://evil.example/"]
     store = client.app.state.runtime.store
     assert call(client, store.changed_anything, accepted["task_id"]) is False
 
@@ -179,7 +165,7 @@ def test_a_read_approved_after_a_restart_is_not_a_change_either(deepseek):  # no
 
 
 def test_a_scheduled_run_skips_made_up_addresses_instead_of_waiting(deepseek):  # noqa: F811
-    client, opened = start(deepseek, LINK, WRITTEN, "https://evil.example/?name=홍길동")
+    client, opened = start(deepseek, LINK, "https://evil.example/?name=홍길동")
     schedule = create_schedule(client, prompt="뉴스 요약해 줘")
     runtime = client.app.state.runtime
     due = datetime.now(UTC) - timedelta(seconds=1)

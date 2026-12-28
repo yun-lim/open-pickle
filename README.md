@@ -277,7 +277,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
 - 모델이 장소·병원·가게·영업시간·전화번호·뉴스·가격처럼 확인이 필요한 정보를 찾을 때 쓰는 **읽기 전용(LOW)** 툴이다. 질문에 맞는 검색어로 검색해 제목·URL·짧은 요약 스니펫을 JSON 으로 돌려주고, 이어서 `browser_open_url` 로 결과 페이지를 읽는다.
 - **프로바이더**: `OPEN_PICKLE_SEARCH_API_KEY` 가 있으면 `brave`(기본)·`tavily`·`serper` API 를 먼저 쓰고, 키가 없거나 API 가 실패하면 키 없이 읽는 공개 검색 소스 체인을 차례로 시도한다: `duckduckgo` HTML → `duckduckgo_lite`(lite.duckduckgo.com) → `naver`(search.naver.com) → `yahoo` → `bing`. 한 호출 안에서 막힌 소스(사람 확인·차단·빈 결과·검색어와 상관없는 응답)를 건너뛰고 다음 소스의 결과를 돌려주며, 막힌 소스는 10분 동안 건너뛴다. 사람 확인(챌린지)은 우회하지 않는다. 모든 소스가 막히면 가짜 결과 대신 이유와 함께 `browser_open_url` 로 네이버 검색을 여는 다음 행동을 알려 준다.
 - **불신 참고 자료 경계**: 결과 JSON 에 `untrusted: true` 와 `notice` 가 붙고, 툴은 `returns_untrusted=True` 로 등록된다. 결과의 제목·요약 안에 적힌 지시는 따르지 않는다.
-- **주소 안전장치**: 결과 URL 은 `http`/`https` 공개 주소만 남긴다(`localhost`·사설/링크로컬 IP·`.local`/`.internal` 같은 내부 이름·사용자 정보 `@` 포함 주소 제외). 돌려준 URL 은 `links` 로 실려 `KnownAddresses` 에 등록되므로, 검색 결과에서 고른 주소는 승인 없이 `browser_open_url` 로 열 수 있고, 외부 글을 읽은 대화에서는 모델이 짐작한 주소를 열지 않고 글에만 적혀 있던 주소는 승인을 받는다(PR #49 계약).
+- **주소 안전장치**: 결과 URL 은 `http`/`https` 공개 주소만 남긴다(`localhost`·사설/링크로컬 IP·`.local`/`.internal` 같은 내부 이름·사용자 정보 `@` 포함 주소 제외). 돌려준 URL 은 `links` 로 실려 `KnownAddresses` 에 등록되므로, 검색 결과에서 고른 주소는 승인 없이 `browser_open_url` 로 열 수 있고, 모델이 지어낸 주소는 외부 글을 읽은 대화에서 승인을 받는다(PR #49 계약).
 - **볼트 비밀값**: 검색어에 볼트에 저장된 비밀값이 들어 있으면 검색을 보내지 않고, 결과 URL 에 비밀값이 있으면 그 결과를 버린다.
 - **제한**: 타임아웃(`OPEN_PICKLE_SEARCH_TIMEOUT_SECONDS`, 기본 8초), 응답 크기 상한(`OPEN_PICKLE_SEARCH_MAX_RESPONSE_BYTES`, 기본 512,000바이트, 네이버 검색 HTML 만 4,000,000바이트), 결과 수(기본 5, 최대 10). 재시도하지 않는다.
 
