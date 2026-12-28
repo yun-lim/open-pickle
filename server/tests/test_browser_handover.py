@@ -183,6 +183,11 @@ class Phone(Browser):
     async def screen(self, handover):
         return (await self.handovers.screen(handover.id))[0]
 
+    async def look(self, handover):
+        """창에 답한 뒤 앱처럼 새 화면을 받고, 연달아 누른 것으로 치지 않을 때까지 기다린다."""
+        await self.screen(handover)
+        await asyncio.sleep(browser_handover.BEHIND_SECONDS)
+
     async def tap(self, handover, top, x=0.5):
         """세로 위치가 top 픽셀인 요소의 가운데."""
         await self.send(handover, type="tap", x=x, y=(top + 20) / 800)
@@ -514,6 +519,7 @@ async def test_what_the_user_presses_is_sent(phone, shop, monkeypatch):  # noqa:
     for top, sent in (100, 2), (200, 3):
         # 폰 크기로 바뀌거나 폰 크기로 새로 열릴 때마다 스스로 새로 고치려 하므로, 그것부터 취소한다.
         await choose(phone, handover, sends=False)
+        await phone.look(handover)
         # 막 뜬 화면에 떨어진 누르기는 치지 않으므로 화면을 본 뒤에 누른다.
         await asyncio.sleep(browser_window.SETTLED_SECONDS)
         await phone.tap(handover, top)
@@ -600,6 +606,7 @@ async def test_a_press_reloads_once_even_a_little_later(phone, shop, monkeypatch
     await order(phone, shop[0])
     running, handover = await phone.ask()
     await choose(phone, handover, sends=False)
+    await phone.look(handover)
     for top, sent in (100, 2), (200, 3):
         await asyncio.sleep(browser_window.SETTLED_SECONDS)
         # 새로 고친 화면은 폰 크기로 열려, 처음처럼 크기가 바뀐 옛 화면으로 만든다.
@@ -771,6 +778,7 @@ async def test_a_page_that_keeps_reloading_asks_again_only_after_a_press(phone, 
         await phone.send(handover, type="scroll", dy=dy)
     await asyncio.sleep(1)
     assert dialogs == [] and shop[1].count("POST /done") == 2
+    await phone.look(handover)
     # 누른 바로 뒤의 새로 고침 하나는 누른 것으로 보아 보내고, 그다음 것부터 다시 묻는다.
     await phone.tap(handover, 100)
     await settled(lambda: asyncio.sleep(0, bool(dialogs)))
@@ -858,12 +866,93 @@ async def test_what_follows_an_answer_does_not_press_what_was_behind_it(phone, s
                 await phone.send(handover, **what)
         await asyncio.sleep(0.15)
     await reads(phone, "주문서")
-    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+    await phone.look(handover)
     assert "POST /paid" not in shop[1] and shop[1].count("POST /done") == 1 + (answer == "send")
     await phone.tap(handover, 500, x)
     await settled(lambda: asyncio.sleep(0, shop[1].count("POST /paid") == 1))
     await phone.handovers.finish(handover.id, "done")
     await running
+
+
+class App:
+    """앱의 순서대로 누른다. 화면을 계속 받고, 앞서 보낸 입력이 모두 담긴 화면이 보일 때만 누른 것을 보낸다. trip 은 오가는 시간이다."""
+
+    def __init__(self, phone, handover, trip):  # noqa: F811
+        self.phone, self.handover, self.trip = phone, handover, trip
+        self.sent = self.settled = 0
+        # 보이는 화면을 청할 때까지 끝난 입력의 수
+        self.shown = -1
+        self.refresh = asyncio.Event()
+        self.sending = []
+
+    async def watch(self):
+        while True:
+            settled_before = self.settled
+            await asyncio.sleep(self.trip / 2)
+            await self.phone.screen(self.handover)
+            await asyncio.sleep(self.trip / 2)
+            self.shown = settled_before
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.refresh.wait(), 1)
+            self.refresh.clear()
+
+    def tap(self, top, x):
+        if self.shown == self.sent:
+            self.sent += 1
+            self.sending.append(asyncio.ensure_future(self._send(top, x)))
+
+    async def _send(self, top, x):
+        await asyncio.sleep(self.trip / 2)
+        await self.phone.tap(self.handover, top, x)
+        await asyncio.sleep(self.trip / 2)
+        self.settled += 1
+        self.refresh.set()
+
+
+@contextlib.asynccontextmanager
+async def asked_over_a_pay_button(phone, shop, monkeypatch, trip):  # noqa: F811
+    """'취소' 자리에 결제 버튼이 있는 화면을 다시 보낼지 묻는 창이 앱에 보인다."""
+    pays = '<h1>주문서</h1><form action="/paid" method="post"><button style="top:500px">결제하기</button></form>'
+    pages = posted(lambda n: pays + "<script>setTimeout(() => location.reload(), 300)</script>" * (n == 1))
+    monkeypatch.setattr(test_browser_session, "page_for", pages)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    state, app = phone.handovers._find(handover.id), App(phone, handover, trip)
+    await phone.tap(handover, 100)
+    await settled(lambda: asyncio.sleep(0, len(state.dialogs) == 1))
+    watching = asyncio.ensure_future(app.watch())
+    await settled(lambda: asyncio.sleep(0, state.dialog_seen_at is not None))
+    await asyncio.sleep(browser_handover.DIALOG_SECONDS)
+    yield app
+    assert state.dialogs == []
+    watching.cancel()
+    await asyncio.gather(*app.sending)
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
+@pytest.mark.parametrize(("trip", "gap", "times"), [(0.1, 0.4, 3), (0.35, 0.5, 3), (0.25, 0.5, 6)])
+async def test_pressing_cancel_again_and_again_does_not_pay(phone, shop, monkeypatch, trip, gap, times):  # noqa: F811
+    """취소를 여러 번 누르면 뒤의 것은 창 뒤의 결제 버튼에 떨어진다. 앱은 새 화면이 올 때까지 보내지 않아 띄엄띄엄 온다."""
+    async with asked_over_a_pay_button(phone, shop, monkeypatch, trip) as app:
+        for _ in range(times):
+            app.tap(500, x=0.25)
+            await asyncio.sleep(gap)
+        await asyncio.sleep(trip)
+        assert "POST /paid" not in shop[1]
+        # 화면을 보고 나서 누르면 결제된다.
+        await asyncio.sleep(trip + browser_handover.BEHIND_SECONDS)
+        app.tap(500, x=0.25)
+        await settled(lambda: asyncio.sleep(0, shop[1].count("POST /paid") == 1))
+
+
+async def test_pressing_slowly_after_an_answer_is_not_ignored_for_long(phone, shop, monkeypatch):  # noqa: F811
+    """버릴 때마다 다시 세기만 하면, 눌리지 않아 1초마다 다시 누르는 사용자는 아무것도 누르지 못한다."""
+    async with asked_over_a_pay_button(phone, shop, monkeypatch, 0.25) as app:
+        for _ in range(7):
+            app.tap(500, x=0.25)
+            await asyncio.sleep(1)
+        assert shop[1].count("POST /paid") == 1
 
 
 @pytest.mark.parametrize("twice", [False, True], ids=["one", "same twice"])
@@ -1106,7 +1195,7 @@ async def test_the_screen_the_user_left_does_not_send_again_though_the_model_goe
     def page(method, path, sent):
         if path == "/receipt":
             return receipt
-        if method == "POST":
+        if method == "POST" or path == "/wait":
             return PHONE + """<h1>결제 대기</h1><form action="/done" method="post"></form>
 <button style="top:300px" onclick="document.title = '눌림'">안내 닫기</button>"""
         return PHONE + '<form action="/done" method="post"><button style="top:100px">보내기</button></form>'
@@ -1128,6 +1217,41 @@ async def test_the_screen_the_user_left_does_not_send_again_though_the_model_goe
     await asyncio.sleep(1)
     assert shop[1].count("POST /done") == 1
     assert "주문 내역" in (await phone.call("browser_look"))["not_reloaded"]
+    # 옛 화면이 스스로 옮겨 간 곳도 비서가 연 것이 아니다.
+    await phone.window.evaluate("location = '/wait'")
+    await phone.window.wait_for_url("**/wait")
+    await phone.window.evaluate("document.forms[0].submit()")
+    await asyncio.sleep(1)
+    assert shop[1].count("POST /done") == 1
+
+
+async def test_an_order_in_a_new_window_is_not_sent_again_by_the_page_that_opened_it(phone, shop, monkeypatch):  # noqa: F811
+    """돌려받아 비서가 연 화면을 다시 넘겼다. 사용자가 새 창에서 보낸 주문을 그 화면이 되풀이하지 못한다."""
+    form = '<form action="/done" method="post"><button style="top:{}px">보내기</button></form>'
+
+    def page(method, path, sent):
+        if method == "POST":
+            return PHONE + "<h1>주문 완료</h1>"
+        opens = """<button style="top:100px" onclick="window.open('/sheet')">주문서</button>""" if path == "/" else ""
+        return PHONE + opens + form.format(300 if opens else 100)
+
+    monkeypatch.setattr(test_browser_session, "page_for", page)
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    await phone.handovers.finish(handover.id, "done")
+    await running
+    await phone.call("browser_visit", url=shop[0])
+    opener = phone.window
+    running, handover = await phone.ask()
+    await phone.tap(handover, 100)
+    await settled(lambda: phone.window.evaluate("location.pathname === '/sheet' && document.readyState === 'complete'"))
+    await phone.tap(handover, 100)
+    await reads(phone, "주문 완료")
+    await phone.handovers.finish(handover.id, "done")
+    await running
+    await opener.evaluate("document.forms[0].submit()")
+    await asyncio.sleep(1)
+    assert shop[1].count("POST /done") == 1
 
 
 async def test_the_question_says_what_may_happen(phone, shop, monkeypatch):  # noqa: F811
