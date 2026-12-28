@@ -114,7 +114,7 @@ class RuleSheetTest {
             }
             val threads = Thread.getAllStackTraces().filterKeys { it.name.contains("OkHttp") || it.name.contains("example") || it.name.contains("main", true) || it.name.contains("Test") || it.name.contains("Default") }
                 .map { (k, v) -> "${k.name} ${k.state}: " + v.take(12).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" } }
-            throw AssertionError("TRACE asked=$asked shown=$shown trace=$trace threads=${threads.joinToString(" ## ")}", e)
+            throw AssertionError("TRACE asked=$asked shown=$shown trace=$trace", e)
         }
     }
 
