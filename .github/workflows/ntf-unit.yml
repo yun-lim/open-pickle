@@ -1,0 +1,23 @@
+name: Notification unit tests (scratch)
+on:
+  push:
+    branches: [capy/ntf-unit-scratch]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: '17', cache: gradle}
+      - name: Before and after the fix
+        run: |
+          M=android/app/src/main/java/com/openpickle/app/MainActivity.kt; cp $M /tmp/M.kt
+          sed -i '/FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY/d' $M
+          (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PhoneNotificationsTest') > /tmp/before.log 2>&1; echo "BEFORE exit $?"; grep -E "^e:|PhoneNotificationsTest|BUILD|went wrong|tests completed" -A1 /tmp/before.log
+          cp /tmp/M.kt $M
+          (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*PhoneNotificationsTest') > /tmp/after.log 2>&1; echo "AFTER exit $?"; grep -E "^e:|PhoneNotificationsTest|BUILD|went wrong|tests completed" -A1 /tmp/after.log
+        shell: bash {0}
