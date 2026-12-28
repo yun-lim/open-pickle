@@ -35,6 +35,7 @@ from app.answer_check import (
     is_ok,
     needs_more_than_photo,
     only_announces,
+    photo_goes_elsewhere,
     with_right_links,
 )
 from app.documents import FORMATS
@@ -235,6 +236,46 @@ def test_a_page_photo_is_not_another_file(text, photo_is_file, claims):
 )
 def test_words_a_page_photo_cannot_answer(said, needs):
     assert needs_more_than_photo(said) is needs
+
+
+@pytest.mark.parametrize(
+    "said, elsewhere",
+    [
+        ("화면 캡처해서 김대리에게 메일로 보내 줘", True),
+        ("김대리한테 이 화면 캡처해서 보내줘", True),
+        ("화면 캡처해서 김대리 메일로 파일 보내 줘", True),
+        ("화면 캡처해서 메일 보내 줘", True),
+        ("kim@example.com으로 화면 찍어서 보내 줘", True),
+        ("화면 캡처해서 회사로 보내 줘", True),
+        ("화면 캡처해서 노션에 저장해 줘", True),
+        ("노션에 이 화면 캡처해서 저장해 줘", True),
+        ("화면 캡처해서 파일로 보내 주고 이 주소는 기억에 저장해 줘", True),
+        ("화면 캡처해서 파일로 주고 할 일에도 저장해 줘", True),
+        ("할 일에 저장하고 화면 캡처해서 파일로 보내 줘", True),
+        ("화면 캡처해서 보내 주고 예약 내역도 저장 좀 해 줘", True),
+        ("화면 캡처해 줘\n그리고 내일 일정 등록해 줘", True),
+        ("지금 화면 캡처해서 파일로 보내 줘.", False),
+        ("화면 캡처해 줘. 파일로 저장해 줘", False),
+        ("이거 캡처해서 저장하고 보내 줘", False),
+        ("주문 내역을 찍어서 파일로 저장해 줘", False),
+        ("화면에 나온 표를 캡처해서 저장해 줘", False),
+        ("기상청에 들어가서 화면 캡처해서 보내 줘", False),
+        ("아침 9시에 화면 캡처해서 파일로 보내 줘", False),
+        ("지메일에 들어가서 메일 화면 캡처해서 파일로 보내 줘", False),
+        ("저장 버튼 누르지 말고 등록 화면 캡처해서 보내 줘", False),
+        ("화면 캡처해서 나한테 보내 줘", False),
+        ("화면 캡처를 이번 답에 파일로 보내 줘", False),
+    ],
+)
+def test_where_the_photo_was_asked_to_go(said, elsewhere):
+    assert photo_goes_elsewhere(said) is elsewhere
+    sent = "화면 사진을 보냈습니다."
+    doubts = find_doubts(
+        sent, False, KnownAddresses(), pictured=True, photo_is_file=True, photo_goes_elsewhere=elsewhere
+    )
+    assert bool(doubts.claim) is elsewhere
+    if elsewhere:
+        assert doubts.settle(sent).endswith(NOT_RUN)
 
 
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
