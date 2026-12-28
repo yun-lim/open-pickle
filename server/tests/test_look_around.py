@@ -366,6 +366,7 @@ def test_a_first_press_that_fails_does_not_fail_the_answer(deepseek, shop, monke
     decide(client, card["id"], "approve")
     answer = wait_for_task(client, task_id, "completed")["result"]
     assert answer.startswith("시간표입니다") and (UNDONE in answer) is not goes_on
+    assert answer.count("⚠️") == (not goes_on)
     assert [one["execution"] for one in cards(client, "approved")] == ["failed"]
 
 
