@@ -710,6 +710,7 @@ async def run_agent(
     before_more = ""
     # 상한의 단계를 세기 시작한 곳과, 다시 센 횟수
     counted_from = recounts = 0
+    rules_first = RULES_FIRST if RULES_HEADER in context else ""
     # 이번 답을 쓰며 검색한 말과, 그것을 모아 보여 줄 횟수
     searched: list[str] = []
     look_back_at = SEARCHES_AT
@@ -933,7 +934,8 @@ async def run_agent(
                     look_back_at = len(searched) + SEARCHES_MORE
                     # 검색한 말은 읽은 페이지의 링크에서 오기도 하므로 지시로 읽히지 않게 툴 결과에 적는다.
                     result["content"] += f"\n\n{SEARCHED}" + "\n".join(f"- {words}" for words in searched)
-                    messages.append({"role": "system", "content": LOOK_BACK.format(len(searched))})
+                    look_back = LOOK_BACK.format(len(searched)) + rules_first
+                    messages.append({"role": "system", "content": look_back})
                 offered = [
                     tool.spec
                     for tool in registry.tools
@@ -1103,8 +1105,7 @@ async def run_agent(
                 if any(_runs_a_look(registry.get(c.name)) for c in calls if c.id not in over):
                     on_calls()
                 if number == 0:
-                    shape = ANSWER_SHAPE + (RULES_FIRST if RULES_HEADER in context else "")
-                    messages.append({"role": "system", "content": shape})
+                    messages.append({"role": "system", "content": ANSWER_SHAPE + rules_first})
                 messages.append(
                     {
                         "role": "assistant",

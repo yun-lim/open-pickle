@@ -9,11 +9,13 @@ import unicodedata
 import pytest
 
 from app.agent import (
+    LOOK_BACK,
     MEMORY_HEADER,
     RULE_TOOLS,
     RULES_FIRST,
     RULES_HEADER,
     RULES_NAME,
+    SEARCHES_AT,
 )
 from app.schemas import RiskLevel, Rule
 from app.store import MAIN_CONVERSATION_ID, utcnow
@@ -141,6 +143,14 @@ def test_the_shape_of_an_answer_gives_way_to_the_rules(deepseek):  # noqa: F811
     make(client, "굵은 글씨를 쓰지 않는다")
     ask(client, "몇 시야?")
     assert any(m["content"].endswith(RULES_FIRST) for m in sent[1]["messages"] if m["role"] == "system")
+
+
+def test_what_is_asked_after_many_searches_gives_way_to_the_rules(deepseek):  # noqa: F811
+    client, sent = deepseek([tool_reply("web_search", '{"query": "보험"}')] * SEARCHES_AT + [text_reply("없습니다")])
+    add_tool(client, "web_search", returns_untrusted=True)
+    make(client, "답은 한 줄로 쓴다")
+    ask(client, "보험 있어?")
+    assert sent[-1]["messages"][-1] == {"role": "system", "content": LOOK_BACK.format(SEARCHES_AT) + RULES_FIRST}
 
 
 def test_schedules_and_jobs_keep_the_rules_but_cannot_change_them(assistant):  # noqa: F811
