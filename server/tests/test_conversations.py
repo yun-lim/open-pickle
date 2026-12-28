@@ -221,6 +221,30 @@ def test_deleting_waits_for_a_message_being_saved(database_url):
         client.portal.call(race)
 
 
+@needs_postgres
+def test_a_message_sent_while_deleting_starts_the_chat_anew(database_url):
+    with build_client(store="postgres", database_url=database_url) as client:
+        store = client.app.state.runtime.store
+
+        async def race():
+            conv_id = await store.ensure_conversation("conv_race")
+            await store.add_message(conv_id, "user", "앞의 말")
+            async with store.pool.acquire() as conn, conn.transaction():
+                await conn.execute("DELETE FROM conversations WHERE id = $1", conv_id)
+                sending = asyncio.create_task(
+                    store.claim_chat_request(
+                        conv_id, "req_race", message_id="msg_race", task_id="task_race",
+                        run_id="run_race", text="방금 보낸 말", title="방금 보낸 말",
+                    )
+                )
+                await asyncio.sleep(0.3)
+                assert not sending.done()
+            assert (await sending)[1]
+            assert [m.text for m in await store.export_conversation(conv_id)] == ["방금 보낸 말"]
+
+        client.portal.call(race)
+
+
 def test_deleting_conversation_with_unfinished_work_conflicts(make_client):
     client = make_client()
     accepted = client.post("/api/v1/chat/messages", json={"text": "바쁜 대화"}).json()

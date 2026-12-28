@@ -710,6 +710,14 @@ class PostgresStore:
     ) -> tuple[ChatRequestRecord, bool]:
         now = utcnow()
         async with self.pool.acquire() as conn, conn.transaction():
+            # 대화를 모두 지우는 중이면 끝날 때까지 기다렸다가, 새로 만든 대화에서 받는다.
+            await conn.execute(
+                """
+                INSERT INTO conversations (id) VALUES ($1)
+                ON CONFLICT (id) DO UPDATE SET updated_at = conversations.updated_at
+                """,
+                conversation_id,
+            )
             row = await conn.fetchrow(
                 """
                 INSERT INTO chat_requests (conversation_id, client_message_id, message_id,
