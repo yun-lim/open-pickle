@@ -39,7 +39,7 @@ from .vault import VaultRecord
 
 TASK_FIELDS = {"status", "title", "progress", "result", "error", "approval_id"}
 
-_FILE_INFO = "id, name, mime, kind, size, created_at, width, height"
+_FILE_INFO = "id, name, mime, kind, size, created_at, width, height, duration_ms, scenes_ms"
 # 새 버전이 칸을 더한 DB 도 이전 버전이 읽도록 아는 칸만 읽는다.
 _FILE_RECORD = ", ".join(f.name for f in dataclass_fields(FileRecord))
 
@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS files (
 ALTER TABLE files ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE files ADD COLUMN IF NOT EXISTS width INTEGER;
 ALTER TABLE files ADD COLUMN IF NOT EXISTS height INTEGER;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS duration_ms INTEGER;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS scenes_ms INTEGER[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -846,8 +848,9 @@ class PostgresStore:
         await self.pool.execute(
             """
             INSERT INTO files
-                (id, name, mime, kind, size, data, pages, images, created_at, width, height)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                (id, name, mime, kind, size, data, pages, images, created_at, width, height,
+                 duration_ms, scenes_ms)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             """,
             file.id,
             file.name,
@@ -860,6 +863,8 @@ class PostgresStore:
             file.created_at,
             file.width,
             file.height,
+            file.duration_ms,
+            file.scenes_ms,
         )
 
     async def get_file(self, file_id: str) -> FileRecord | None:

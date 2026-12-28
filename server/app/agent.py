@@ -41,7 +41,7 @@ from .approvals import (
     target_of,
     without_receipt,
 )
-from .files import FILES_HEADER, with_images
+from .files import FILES_HEADER, unseen_scenes, with_images
 from .quick import QUICK_TOOLS
 from .router import (
     Capability,
@@ -599,6 +599,7 @@ async def run_agent(
             unsure=unsure or running,
             is_notice=answer_is_notice,
             no_file=asks_file and not made_file(),
+            partly_seen=any(unseen_scenes.get({}).values()),
         )
 
     async def emit(part: str) -> None:
@@ -761,8 +762,9 @@ async def run_agent(
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
                         # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
-                        if review.links:
-                            await replace_answer(Doubts(links=review.links).settle("".join(text)))
+                        kept = Doubts(links=review.links, watched=review.watched)
+                        if kept:
+                            await replace_answer(kept.settle("".join(text)))
                         return "".join(text)
                     if fixed or calls:
                         await replace_answer(fixed)

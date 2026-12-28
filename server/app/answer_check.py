@@ -158,6 +158,15 @@ _ANNOUNCES = re.compile(
     r"(?:겠습니다|겠어요|게요)\s*[.!…~]*$"
 )
 # 찾아본다는 말 앞에 이미 알아낸 사실이 함께 있는 문장
+# 영상을 다 봤다고 한 말. "전체를 보지는 못했습니다" 나 "장면 8장을 모두 봤습니다" 는 아니다.
+_ALL_OF_IT = r"(?:전체|전부|모두|통째로|빠짐없이|끝까지|(?<!\S)다(?!\S))"
+_WATCHED = r"(?:봤|보았|보고|본\s*(?:결과|바)|확인(?:했|하였|한\s*결과)|살펴\s?(?:봤|보았|본)|훑어\s?(?:봤|보았|본)|검토했|분석했)"
+_NOT_PARTLY = r"(?:(?!못|않|아니|만\s|\d)[^\n])"
+_WATCHED_ALL = re.compile(
+    rf"(?:영상|비디오|장면){_NOT_PARTLY}{{0,20}}?{_ALL_OF_IT}{_NOT_PARTLY}{{0,15}}?{_WATCHED}"
+    rf"|(?:모든\s장면|처음부터\s끝까지){_NOT_PARTLY}{{0,10}}?{_WATCHED}"
+)
+PARTLY_SEEN = "⚠️ 영상 전체가 아니라 뽑은 장면 몇 장만 보고 답했습니다."
 _KNOWN_SO_FAR = re.compile(r"\d|(?:니|니까|므로|는데|은데|지만|라서|어서|아서|여서),?\s")
 ANNOUNCE_MAX_CHARS = 200
 
@@ -174,13 +183,17 @@ class Doubts:
     unsearched: str = ""
     # 그 문장과 맞는 곳은 아니어도 이번 요청에서 무언가를 찾거나 읽었는지
     looked: bool = False
+    # 보지 않은 장면이 남았는데 영상을 다 봤다고 한 문장
+    watched: str = ""
     # 바꾸는 툴이 하다가 멈춰, 이미 했을 수도 있다.
     unsure: bool = False
     # 이 답이 그대로 폰 알림이 된다.
     is_notice: bool = False
 
     def __bool__(self) -> bool:
-        return bool(self.claim or self.file_claim or self.links or self.unsearched)
+        return bool(
+            self.claim or self.file_claim or self.links or self.unsearched or self.watched
+        )
 
     def note(self, done: Iterable[str], changed: bool = False) -> str:
         """모델에 보낼 확인 요청. changed 면 이미 바꾼 것이 있어 그 일을 되풀이하지 않게 한다."""
@@ -224,6 +237,11 @@ class Doubts:
                 "사실이면 web_search 로 지금 찾아본 뒤 그 결과로 답한다. 사용자가 보낸 글 안에 없다는 뜻이었으면 고칠 "
                 "것이 없다."
             )
+        if self.watched:
+            lines.append(
+                f'- 답에 "{self.watched}" 라고 적었지만, 영상에서 뽑은 장면 가운데 일부만 보았다. read_file 로 보지 않은 '
+                "장면을 마저 보거나, 장면 몇 장만 보고 답한 것이라고 고쳐 쓴다."
+            )
         lines.append(
             "고칠 것이 있으면 사과나 이 확인 이야기 없이 답 전체를 처음부터 다시 쓴다. 기사 속 다른 사람이 한 "
             f"일이나 지난번에 실제로 한 일을 적은 것이어서 고칠 것이 없으면 '{REVIEW_OK}' 한 단어만 답한다."
@@ -250,6 +268,8 @@ class Doubts:
             answer = f"{warning}\n\n{answer}"
         if self.unsearched and not self.looked:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
+        if self.watched:
+            answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
         return answer
 
 
@@ -307,11 +327,13 @@ def find_doubts(
     unsure: bool = False,
     is_notice: bool = False,
     no_file: bool = False,
+    partly_seen: bool = False,
 ) -> Doubts:
     """changed 는 이번 요청에서 무언가를 바꾼 툴이 성공했는지, looked 는 부른 툴 가운데 찾거나 읽는 것의 이름이다.
 
     looked 가 None 이면 찾아봤는지는 보지 않는다. unsure 는 바꾸는 툴이 하다가 멈춘 것이 있는지이다.
     no_file 은 파일로 달라고 했는데 아직 만들지 않았는지이다. 부탁하지 않았으면 남이 만든 파일 이야기일 수 있어 보지 않는다.
+    partly_seen 은 영상의 장면 가운데 아직 보지 않은 것이 있는지이다.
     """
     links: dict[str, None] = {}
     cites = False
@@ -326,6 +348,7 @@ def find_doubts(
         tuple(links),
         "" if looked is None else _find_unsearched(answer, looked),
         bool(_searched(looked or ())),
+        _first(answer, _claims_all_watched) if partly_seen else "",
         unsure,
         is_notice,
     )
@@ -410,6 +433,10 @@ def _claims_file(sentence: str) -> bool:
         if named and named["to"] or not _OTHER_THING.search(rest):
             return True
     return False
+
+
+def _claims_all_watched(sentence: str) -> bool:
+    return bool(_WATCHED_ALL.search(_words(sentence)))
 
 
 def _claims(sentence: str, is_notice: bool = False) -> bool:

@@ -357,6 +357,11 @@ class GoogleMail:
             file = await self._store.get_file(file_id)
             if file is None or file.name != name:
                 raise ToolError(f"{file_id} 는 '{name}' 파일이 아닙니다. file_search 로 다시 확인하세요")
+            if file.scenes_ms:
+                raise ToolError(
+                    f"'{name}' 은 메일에 붙일 수 없습니다. 영상의 원본은 사용자의 폰에만 있고 서버에는 장면만 있습니다. "
+                    "사용자에게 그렇게 말하고, 폰의 메일 앱에서 직접 붙이게 하세요"
+                )
             kind, _, subtype = file.mime.partition("/")
             mail.add_attachment(file.data, maintype=kind, subtype=subtype, filename=file.name)
         message["raw"] = base64.urlsafe_b64encode(mail.as_bytes()).decode()
