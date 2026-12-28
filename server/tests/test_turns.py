@@ -659,6 +659,18 @@ def test_a_card_seen_before_its_reading_is_recorded_counts_as_outside(talk):
     assert "승인 카드" in said_to(new[0])[-1] and saved == []
 
 
+def test_a_card_counts_as_soon_as_it_can_be_seen(talk, monkeypatch):
+    """카드는 DB 에 생긴 순간 보인다. 알림까지 보내기 전에 온 말도 그 카드를 안다."""
+    notify = main._notify
+
+    async def slow(rt, **notice):
+        await asyncio.sleep(0.3)
+        await notify(rt, **notice)
+
+    monkeypatch.setattr(main, "_notify", slow)
+    test_a_card_seen_before_its_reading_is_recorded_counts_as_outside(talk)
+
+
 def test_an_empty_answer_ends_when_the_added_work_is_not_approved(talk):
     """남길 답이 없으면 지금처럼 취소로 끝난다. 답하는 중으로 남지 않는다."""
     client, old, new = talk([text_reply(""), tool_reply("mail")], [HAND_OVER])

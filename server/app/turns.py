@@ -96,6 +96,8 @@ class Answer:
     known: KnownAddresses = field(default_factory=KnownAddresses)
     # 사용자가 누르기를 기다리는 승인 카드
     card: s.Approval | None = None
+    # 띄우기 시작한 승인 카드의 글. 알림을 보내기 전에도 사용자는 카드를 볼 수 있으므로 card 보다 먼저 적는다.
+    asking: str = ""
     # 이어서 온 말 때문에 닫은 승인 카드의 id
     withdrawn: str = ""
     # 사용자가 폰에서 화면을 마치기를 기다리는 중
@@ -104,6 +106,8 @@ class Answer:
     heard: bool = False
     # 더 받지 않는다.
     closed: bool = False
+    # 사용자가 멈추라고 했다. 하던 일의 결과가 나오면 끝나고, 그사이 넘겨받은 말은 듣지 않고 돌려준다.
+    stopping: bool = False
     # 더 받지 않는데 끝나기를 기다리는 말이 있다. 그 말이 막히지 않게 승인 카드를 띄워 두지 않는다.
     awaited: bool = False
     # 이어서 온 말 전에 다 쓴 답이 있다. 승인하지 않아도 그 답은 남긴다.
