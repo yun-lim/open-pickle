@@ -44,7 +44,7 @@
 - **되돌리기 어려운 행동** — 메시지·메일 발송, 공유, 공개 게시, 결제·구매, 예약, 삭제, 전화, 계정 설정 변경, 폼 제출 — 은 **기본 거절**. 사용자의 터치 승인 없이 실행하지 않는다.
 - 승인 범위는 **대상·수신자·본문·금액**까지. 승인 뒤에 계정·받는 사람·본문·금액이 달라지면 **다시 승인받는다.**
 - 허용된 조회·정리·비교·초안은 먼저 해도 된다. 실행은 승인받은 만큼만.
-- TTL(기본 300초, `OPEN_PICKLE_APPROVAL_TTL_SECONDS`) 안에 결정이 없으면 `expired` 로 기록하고 태스크를 취소한다(기본 거절). 이미 결정/만료된 승인에 반대 결정은 `409 Conflict`.
+- TTL(채팅 1시간 `OPEN_PICKLE_APPROVAL_TTL_SECONDS`, 예약 실행과 맡긴 일 12시간 `OPEN_PICKLE_BACKGROUND_APPROVAL_TTL_SECONDS`) 안에 결정이 없으면 `expired` 로 기록하고 그 일을 하지 않는다(기본 거절). 이미 결정/만료된 승인에 반대 결정은 `409 Conflict`.
 - **코드 강제**: 승인 생성, `expires_at` 검사, 결정 API, **도구 실행 직전 승인 범위 대조**는 서버·도구 코드가 한다. 프롬프트에는 "도구가 거부하면 우회하지 마라"만 둔다.
 - 현재: `!demo-approval` 데모(`server/app/main.py:230`)에서 승인/거절/TTL/409 가 동작한다(검증됨). 실제 툴, 위험도 분류기(`app/approvals.py`), 범위 대조는 없다. `OPEN_PICKLE_AUTO_APPROVE_MAX_RISK` 는 정의만 있고 쓰이지 않는다(`server/app/config.py:62`).
 

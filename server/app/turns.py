@@ -79,6 +79,8 @@ class Answer:
     written: Callable[[], str] = str
     # 사용자가 누르기를 기다리는 승인 카드
     card: s.Approval | None = None
+    # 띄우기 시작한 승인 카드의 글. 알림을 보내기 전에도 사용자는 카드를 볼 수 있으므로 card 보다 먼저 적는다.
+    asking: str = ""
     # 이어서 온 말 때문에 닫은 승인 카드의 id
     withdrawn: str = ""
     # 사용자가 폰에서 화면을 마치기를 기다리는 중
