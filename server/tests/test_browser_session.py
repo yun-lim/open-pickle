@@ -542,8 +542,10 @@ async def test_values_are_listed_except_passwords_and_cards(browser, shop):
                  "field 'a2'", "field '번호'", "field '뒷자리'", "field '알 수 없는 칸'"):
         assert f"{name} {hidden}" in listed
     assert f"select '유효기간' 선택지: 07월, 08월 {hidden}" in listed
+    # 시험 가게의 포트에 같은 숫자가 있을 수 있다.
+    told = json.dumps(page, ensure_ascii=False).replace(shop[0], "")
     for secret in ("pw-secret", "4111", "2222", "5555", "737", "3782"):
-        assert secret not in json.dumps(page, ensure_ascii=False)
+        assert secret not in told
 
 
 async def test_a_field_filled_from_the_vault_never_shows_its_value(browser, shop, monkeypatch):
