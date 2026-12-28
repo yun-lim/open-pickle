@@ -11,3 +11,36 @@ if sys.argv[1] == "alt":
     a = "mutableStateOf(handovers.opening || logins.opening)"
     assert s.count(a) == 1
     open(p, "w").write(s.replace(a, "mutableStateOf(handovers.opening || logins.opening || openHandover != null || openLogin != null)"))
+    s = open(p).read()
+    a = """            launch { syncHistory() }
+            launch { handovers.sync() }
+            launch { logins.sync() }
+            try {
+                pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
+                    .filter { it.status == "pending" }
+                    .associateBy { it.id }
+                approvalsSynced = true
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+            }
+        }
+        reopening = false
+"""
+    b = """            launch { syncHistory() }
+            coroutineScope {
+                launch { handovers.sync() }
+                launch { logins.sync() }
+                try {
+                    pendingApprovals = readSettled({ approvalEvents }) { apiClient.listPendingApprovals() }.items
+                        .filter { it.status == "pending" }
+                        .associateBy { it.id }
+                    approvalsSynced = true
+                } catch (error: Exception) {
+                    if (error !is IOException && error !is IllegalArgumentException) throw error
+                }
+            }
+            reopening = false
+        }
+"""
+    assert s.count(a) == 1
+    open(p, "w").write(s.replace(a, b))
