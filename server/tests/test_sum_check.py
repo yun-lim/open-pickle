@@ -6,13 +6,23 @@ import time
 import pytest
 
 from app import sum_check
-from app.answer_check import NOT_RUN
+from app.answer_check import NOT_RUN, Doubts
 from app.jobs import JOB_NOTE
-from app.sum_check import find_wrong_sums, with_right_sums
+from app.sum_check import find_wrong_sums
 
 from .test_agent import chat, deepseek, text_reply, tool_reply  # noqa: F401
-from .test_background_jobs import START, ask, assistant, messages, wait_for_job  # noqa: F401
+from .test_background_jobs import (  # noqa: F401
+    START,
+    add_gate,
+    ask,
+    assistant,
+    messages,
+    say_then_use,
+    wait_for_call,
+    wait_for_job,
+)
 from .test_runtime import wait_for_task
+from .test_turns import say, talk  # noqa: F401
 
 
 @pytest.mark.parametrize(
@@ -41,10 +51,9 @@ from .test_runtime import wait_for_task
 )
 def test_a_total_that_does_not_add_up_is_found(text, right):
     (wrong,) = find_wrong_sums(text)
-    assert (wrong.right, wrong.sure) == (right, True)
-    fixed = with_right_sums(text)
-    assert fixed.startswith(f"{text[: wrong.start]}{right}{text[wrong.end :]}")
-    assert fixed.count(f"{wrong.total} → {right}") == 1 and not find_wrong_sums(fixed)
+    assert (wrong.right, wrong.sure) == (right, True) and wrong.total in text
+    fixed = text.replace(wrong.total, right)
+    assert not find_wrong_sums(fixed)
 
 
 @pytest.mark.parametrize(
@@ -83,7 +92,14 @@ def test_a_total_that_does_not_add_up_is_found(text, right):
         "1인 50만 원 (숙박 60만 + 식비 40만, 2인)",
         "1인당 50만 원 (숙박 60만 + 식비 40만)",
         "월 90만 원 (하루 1만 + 2만)",
+        "6개월 총 180만 원 (월세 25만 + 관리비 5만)",
+        "총 30만 원 (항공 10만 + 숙박 5만, 2명)",
+        # 빼거나, 다른 안의 값이거나, 다른 통화로도 적었다.
+        "100만 - 30만 + 5만 = 75만 원",
+        "총 30만 원 (A 코스 20만 + 식사 10만, B 코스면 +5만)",
+        "총 1,000달러, 약 138만 원 (항공 600 + 숙박 400)",
         # 남의 글이나 틀렸다고 알려 주는 말이다.
+        "견적서의 합계 560만 원 (도배 180만 + 바닥 350만)은 더하면 530만 원이라 30만 원이 많습니다.",
         "영수증에는 총 10만 원 (3만 + 5만)으로 적혀 있는데 실제로는 8만 원입니다.",
         "\"총 10만 원 (3만 + 5만)\"",
         "> 총 10만 원 (3만 + 5만)",
@@ -92,14 +108,20 @@ def test_a_total_that_does_not_add_up_is_found(text, right):
     ],
 )
 def test_a_total_that_may_be_right_is_left_alone(text):
-    assert find_wrong_sums(text) == () and with_right_sums(text) == text
+    assert find_wrong_sums(text) == ()
 
 
 def test_what_may_not_be_a_total_is_only_asked_about():
-    """'약' 만 있고 적은 값이 모자라면 빠뜨린 것이 있을 수 있다. 모델에 묻기만 하고 서버가 고치지는 않는다."""
+    """'약' 만 있고 적은 값이 모자라면 빠뜨린 것이 있을 수 있다. 모델에 묻기만 하고 사용자에게 알리지는 않는다."""
     text = "월세 약 70만 원 (관리비 10만 + 주차 5만)"
-    (wrong,) = find_wrong_sums(text)
-    assert not wrong.sure and with_right_sums(text) == text
+    sums = find_wrong_sums(text)
+    assert [one.sure for one in sums] == [False] and Doubts(sums=sums).settle(text) == text
+
+
+def test_a_long_list_of_totals_is_cut():
+    text = "\n".join(f"총 {n}만 원 (1만 + 1만)" for n in range(10, 17))
+    settled = Doubts(sums=find_wrong_sums(text)).settle(text)
+    assert settled.startswith(text) and settled.endswith("14만 원 (더하면 2만 원) 외 2곳")
 
 
 @pytest.mark.parametrize(
@@ -122,22 +144,24 @@ def table(first, second, end):
 
 WRONG = table("120만 원", "110만 원", "가장 싼 곳은 나래입니다.")
 RIGHT = table("133.5만~192.5만 원", "291.2만~371.2만 원", "가장 싼 곳은 가온입니다.")
-MENDED = table("133.5만~192.5만 원", "291.2만~371.2만 원", "가장 싼 곳은 나래입니다.")
-FIXES = "120만 원 → 133.5만~192.5만 원, 110만 원 → 291.2만~371.2만 원"
+OFF = "120만 원 (더하면 133.5만~192.5만 원), 110만 원 (더하면 291.2만~371.2만 원)"
+MARKED = f"{WRONG}\n\n{sum_check.OFF.format(OFF)}"
 
 
 @pytest.mark.parametrize(
-    ("second", "expected"),
+    ("then", "expected"),
     [
-        (RIGHT, RIGHT),
-        (WRONG, f"{MENDED}\n\n{sum_check.FIXED.format(FIXES)}"),
-        ("확인", f"{MENDED}\n\n{sum_check.FIXED.format(FIXES)}"),
+        ([text_reply(RIGHT)], RIGHT),
+        ([text_reply(WRONG)], MARKED),
+        ([text_reply("확인")], WRONG),
+        ([tool_reply("get_current_time"), text_reply("확인")], WRONG),
     ],
-    ids=["rewritten", "wrong again", "called right"],
+    ids=["rewritten", "wrong again", "called right", "called right after looking"],
 )
 @pytest.mark.parametrize("in_job", [False, True])
-def test_a_wrong_total_is_rewritten_once_and_then_added_up(assistant, in_job, second, expected):  # noqa: F811
-    replies = [text_reply(WRONG), text_reply(second)]
+def test_a_wrong_total_is_asked_about_once_and_never_changed(assistant, in_job, then, expected):  # noqa: F811
+    """맞는 합계일 수 있어 서버가 숫자를 바꾸지 않는다. 다시 써도 다르면 더한 값을 끝에 알린다."""
+    replies = [text_reply(WRONG), *then]
     chatting = [START, text_reply("시작했어요")] if in_job else replies
     client, sent, job_sent = assistant(chatting, replies)
     conversation_id = ask(client)
@@ -145,9 +169,20 @@ def test_a_wrong_total_is_rewritten_once_and_then_added_up(assistant, in_job, se
         wait_for_job(client, "completed")
         expected = f"맡기신 일을 마쳤습니다: 청소기 비교\n\n{expected}"
     asked = job_sent if in_job else sent
-    assert messages(client, conversation_id)[-1] == expected and len(asked) == 2
+    assert messages(client, conversation_id)[-1] == expected and len(asked) == len(replies)
     noted = asked[1]["messages"][-1]["content"]
     assert "더하면 133.5만~192.5만 원" in noted and "더하면 291.2만~371.2만 원" in noted
+    assert "맞는 합계이면 고치지 말고" in noted and "원래 그렇게 적혀" in noted
+
+
+def test_a_total_cut_off_by_stopping_is_not_added_up(talk):  # noqa: F811
+    text = "숙박 60만 + 식비 20만 = 총 8"
+    client, _, _ = talk([say_then_use(text, "slow")], [text_reply("네")])
+    ran, _ = add_gate(client)
+    task_id = say(client, "얼마야?")["task_id"]
+    wait_for_call(ran)
+    client.post(f"/api/v1/tasks/{task_id}/cancel")
+    assert wait_for_task(client, task_id, "canceled")["result"] == text
 
 
 def test_a_right_total_is_not_asked_about(deepseek):  # noqa: F811
@@ -160,12 +195,12 @@ def test_a_wrong_total_does_not_hide_a_false_claim(deepseek):  # noqa: F811
     lie = f"일정을 등록했습니다.\n\n{WRONG}"
     client, _ = deepseek([text_reply(lie)])
     result = wait_for_task(client, chat(client, "비교해서 일정에 넣어 줘")["task_id"], "completed")["result"]
-    assert f"일정을 등록했습니다. {NOT_RUN}" in result and MENDED in result and FIXES in result
+    assert f"일정을 등록했습니다. {NOT_RUN}" in result and WRONG in result and OFF in result
 
 
 def test_a_job_adds_up_with_the_calculator(assistant):  # noqa: F811
     client, _, job_sent = assistant([START, text_reply("시작했어요")], [text_reply("끝")])
     ask(client)
     wait_for_job(client, "completed")
-    assert "합계는 calculate 로" in JOB_NOTE
+    assert "직접 더한 합계는 calculate 로" in JOB_NOTE
     assert "calculate" in {tool["function"]["name"] for tool in job_sent[0]["tools"]}

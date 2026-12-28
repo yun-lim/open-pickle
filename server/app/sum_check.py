@@ -16,8 +16,8 @@ from math import prod
 CLOSE = 0.02
 # 합계의 끝자리에 맞춰 반올림한 값이면 이만큼까지 봐준다. 133.5만 을 130만 이라고 적기도 한다.
 ROUNDED = 0.05
-SHOWN_FIXES = 5
-FIXED = "⚠️ 합계가 맞지 않아 적힌 값을 다시 더해 고쳤습니다: {}. 이 합계로 견준 순위나 평가는 다시 확인해 주세요."
+SHOWN_SUMS = 5
+OFF = "⚠️ 옆에 적은 값만 더하면 합계와 다릅니다: {}"
 
 _SCALES = {"억": 1e8, "천만": 1e7, "백만": 1e6, "십만": 1e5, "만": 1e4, "천": 1e3, "백": 1e2}
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -93,14 +93,12 @@ class _Amount:
 class WrongSum:
     """적힌 값들을 더한 것과 다른 합계."""
 
-    # 답에서 합계의 자리. '약' 은 들어 있지 않다.
-    start: int
-    end: int
+    # '약' 은 들어 있지 않다.
     total: str
     # 합계와 값들이 있는 곳의 글
     said: str
     right: str
-    # 합계라는 것이 분명해 모델 없이 고쳐도 되는지
+    # 합계라는 것이 분명해 사용자에게 알려도 되는지
     sure: bool
 
 
@@ -183,7 +181,8 @@ def _sums(text: str, amounts: list[_Amount]) -> list[_Sum]:
     for one, after in zip(amounts, amounts[1:], strict=False):
         gap = text[one.end : after.start]
         plus, times = gap.count("+"), len(_TIMES.findall(gap))
-        if plus + times != 1 or len(gap) > MAX_LABEL or re.search(r"[=≈≒()]", gap):
+        # "식사 10만, B 코스면 +5만" 은 이어서 더한 것이 아니다.
+        if plus + times != 1 or len(gap) > MAX_LABEL or re.search(r"[=≈≒(),]", gap):
             linked = False
             continue
         if not linked:
@@ -241,7 +240,7 @@ def _fits(total: _Amount, low: float, high: float, about: bool) -> bool:
 
 def _may_fit(text: str, total: _Amount, one: _Sum, low: float, high: float) -> bool:
     """몇 명이나 며칠로 곱하거나 나눈 값일 수 있는지. "3박 12만" 은 하루 값일 수도 있다."""
-    counts = {x.high for x in _amounts(text) if x.counts and x.high > 1} | {n for x in one.amounts for n in x.near if n > 1}
+    counts = {x.high for x in _amounts(text) if x.counts and x.high > 1} | {n for x in (total, *one.amounts) for n in x.near if n > 1}
     if low == high:
         counts.update(n for word, usual in _PER if word.search(text) for n in usual)
     if any(_fits(total, low * n, high * n, False) or _fits(total, low / n, high / n, False) for n in counts):
@@ -253,6 +252,15 @@ def _may_fit(text: str, total: _Amount, one: _Sum, low: float, high: float) -> b
         if right and _fits(total, *right, False):
             return True
     return False
+
+
+def _is_written(text: str, total: _Amount, one: _Sum, low: float, high: float) -> bool:
+    """더한 값도 적어, 합계와 다르다고 이미 알려 주는 말인지. "총 1,000달러, 약 138만 원 (600 + 400)" 은 앞의 합계이다."""
+    used = {x.start for x in one.amounts}
+    sizes = (1.0,) if any(x.is_money for x in one.amounts) else (1.0, total.scale)
+    return any(
+        x.start not in used and (x.low, x.high) == (low / size, high / size) for x in _amounts(text) for size in sizes
+    )
 
 
 def _written(value: float) -> str:
@@ -307,10 +315,9 @@ def find_wrong_sums(answer: str) -> tuple[WrongSum, ...]:
         part = shown[start:end]
         if len(part) <= MAX_PART and ("+" in part or _TIMES.search(part)):
             for total, right, sure in _wrong_in(part, title):
-                a, b = start + total.start, start + total.end
                 said = " ".join(answer[start:end].split()).strip("*|- ")[:SAID_MAX_CHARS]
-                text = answer[a:b]
-                found.setdefault(a, WrongSum(a, b, text, said, _show(*right, text, total.scale), sure))
+                text = answer[start + total.start : start + total.end]
+                found.setdefault(start + total.start, WrongSum(text, said, _show(*right, text, total.scale), sure))
     return tuple(found[a] for a in sorted(found))
 
 
@@ -375,8 +382,10 @@ def _judge(
     about = bool(_ABOUT.search(part[: total.start]) or _ROUGHLY.match(part, total.end))
     if right is None or total.counts or not money or _fits(total, *right, about):
         return
-    if _may_fit(whole, total, one, *right):
+    if _may_fit(whole, total, one, *right) or _is_written(whole, total, one, *right):
         return
+    if re.search(r"[\d원만억천]\s*[-−–]\s*$", part[: one.start]):
+        return  # 100만 - 30만 + 5만
     text = part
     # 값 앞의 "임대 제외", "조식 포함" 은 그 값의 이름이다.
     starts = [span[0] if span[0] else one.start - MAX_LABEL, *(term[-1].end for term in one.terms)]
@@ -399,21 +408,18 @@ def _judge(
 
 def note(sums: tuple[WrongSum, ...]) -> str:
     """모델에 보낼 확인 요청의 한 줄."""
-    wrong = "\n".join(f"  · {one.said} → 적힌 값을 더하면 {one.right}" for one in sums)
+    wrong = "\n".join(f"  · {one.said} → 옆에 적은 값을 더하면 {one.right}" for one in sums)
     return (
-        f"- 합계가 답에 적은 값을 더한 것과 다르다.\n{wrong}\n  합계를 더한 값으로 고친다(따로 적은 값이 틀렸으면 그 값을 고치고, "
-        "빠뜨린 것이 있으면 그것도 적는다). 답의 다른 곳에 적은 같은 합계와, 그 합계로 정한 순위, '저렴하다' 같은 평가, 결론도 "
-        "새 합계에 맞게 고친다. 나머지 내용과 표의 모양은 그대로 둔다."
+        f"- 합계가 답에 적은 값을 더한 것과 다르다.\n{wrong}\n  잘못 더했으면 합계를 더한 값으로 고친다(따로 적은 값이 틀렸으면 "
+        "그 값을 고치고, 빠뜨린 것이 있으면 그것도 적는다). 답의 다른 곳에 적은 같은 합계와, 그 합계로 정한 순위, '저렴하다' 같은 "
+        "평가, 결론도 새 합계에 맞게 고친다. 나머지 내용과 표의 모양은 그대로 둔다. 몇 명, 몇 달, 몇 개를 곱했거나 할인이나 덤이 들어간 "
+        "맞는 합계이면 고치지 말고 그 말을 옆에 적는다. 사용자가 준 글을 옮긴 합계이면 적힌 값을 그대로 두고, 원래 그렇게 적혀 "
+        "있으며 더하면 얼마인지 밝힌다."
     )
 
 
-def with_right_sums(answer: str) -> str:
-    """다시 써도 어긋난 합계를 더한 값으로 바꾸고, 바꿨다고 끝에 적는다."""
-    sums = [one for one in find_wrong_sums(answer) if one.sure]
-    for one in reversed(sums):
-        answer = answer[: one.start] + one.right + answer[one.end :]
-    if not sums:
-        return answer
-    fixes = [f"{one.total} → {one.right}" for one in sums]
-    more = f" 외 {len(fixes) - SHOWN_FIXES}곳" if len(fixes) > SHOWN_FIXES else ""
-    return f"{answer.rstrip()}\n\n{FIXED.format(', '.join(fixes[:SHOWN_FIXES]) + more)}"
+def warning(sums: tuple[WrongSum, ...]) -> str:
+    """다시 써도 어긋난 합계를 답 끝에 알리는 말. 무엇을 곱하거나 뺀 맞는 합계일 수 있어 답의 숫자는 바꾸지 않는다."""
+    off = list(dict.fromkeys(f"{one.total} (더하면 {one.right})" for one in sums if one.sure))
+    more = f" 외 {len(off) - SHOWN_SUMS}곳" if len(off) > SHOWN_SUMS else ""
+    return OFF.format(", ".join(off[:SHOWN_SUMS]) + more) if off else ""

@@ -789,8 +789,8 @@ async def run_agent(
                 if review is not None:
                     fixed = ("".join(held) + guard.flush()).strip()
                     if not calls and is_ok(fixed):
-                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소와 합계는 기록과 셈으로 알 수 있다.
-                        kept = Doubts(links=review.links, watched=review.watched, sums=review.sums)
+                        # 누가 한 일이고 어디에 없다는 말인지는 모델이 판단하지만, 보지 못한 주소는 기록으로 알 수 있다.
+                        kept = Doubts(links=review.links, watched=review.watched)
                         if kept:
                             await replace_answer(kept.settle("".join(text)))
                         return "".join(text)
@@ -817,11 +817,15 @@ async def run_agent(
                             before_more = answer
                             before_aside = before and before.rstrip() + "\n\n"
                             continue
-                    if draft is not None and (is_ok(answer) or not answer.strip()):
+                    confirmed = draft is not None and is_ok(answer)
+                    if confirmed or draft is not None and not answer.strip():
                         # 툴로 확인해 보고 고칠 것이 없다고 했거나, 다시 쓴 답이 비었다.
                         answer = draft
                         await replace_answer(answer)
                     doubts = doubts_about(answer)
+                    if confirmed:
+                        # 사람 수를 곱한 것처럼 맞는 합계인지는 모델이 판단한다.
+                        doubts = replace(doubts, sums=())
                     if not doubts:
                         return answer
                     in_time = not last and left > 1 and used(clock) < ANSWER_NOW_AT

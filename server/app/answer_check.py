@@ -400,8 +400,6 @@ class Doubts:
     def settle(self, answer: str) -> str:
         """다시 써도 남았을 때, 모델의 말을 믿지 않고 바로잡은 답."""
         warning = ""
-        if self.sums:
-            answer = sum_check.with_right_sums(answer)
         for link in self.links:
             answer = re.sub(rf"{_only(link)}\)?", rf"\g<0> {UNSEEN}", answer)
         if self.claim:
@@ -435,6 +433,8 @@ class Doubts:
             answer = f"{answer.rstrip()}\n\n{NOT_SEARCHED}"
         if self.watched:
             answer = f"{answer.rstrip()}\n\n{PARTLY_SEEN}"
+        if off := sum_check.warning(self.sums):
+            answer = f"{answer.rstrip()}\n\n{off}"
         return answer
 
 
