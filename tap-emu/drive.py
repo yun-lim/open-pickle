@@ -312,14 +312,42 @@ def lock():
     sh("input", "keyevent", "224"); sh("wm", "dismiss-keyguard"); time.sleep(1.5); sh("input", "text", "1111"); sh("input", "keyevent", "66"); time.sleep(2); sh("locksettings", "clear", "--old", "1111"); leave(); wipe_all()
 
 
+def banner_up(title, t=12):
+    """배너가 떠 있는지. uiautomator 는 배너의 창을 읽지 못해 시스템이 적는 기록으로 본다."""
+    if alerted(title, t) is None: return False
+    time.sleep(1.2); return [l for l in events().splitlines() if "sysui_heads_up_status" in l][-1].rstrip().endswith(",1]")
+# 배너의 자리(밀도 420, 1080x2400). 화면 사진에서 쟀다: 배너 y 149~366, 제목 x 179 부터 y 229, 본문 y 285.
+AT = dict(title=229, body=285)
+def direct():
+    """비교용 앱의 배너를 바로 누른다."""
+    sh("settings", "put", "secure", "accessibility_interactive_ui_timeout_ms", "30000"); k = 500
+    for where, dx in (("title", 4), ("title", 30), ("title", 90), ("body", 30), ("title", 400)) * 2:
+        k += 1; title = f"n{k}"; ctl_clear(); leave(); time.sleep(2); clear_log(); ctl_post(title, "plain"); up = banner_up(title); shot(f"direct-{k}") if k < 506 else None
+        press(179 + dx, AT[where], 80); time.sleep(1.8); s = events(); hit = "notification_clicked" in s; gone = "sysui_heads_up_status" in s and [l for l in s.splitlines() if "sysui_heads_up_status" in l][-1].rstrip().endswith(",0]")
+        R.append(dict(check=f"[{API}] 배너 바로", ok=True, note=dict(where=where, dx=dx, up=up, opened=hit))); print(f"DIRECT [{API}] {where} dx={dx} 배너={up} 누른 뒤 사라짐={gone} -> {'열림' if hit else '안 열림'}", flush=True)
+    sh("settings", "delete", "secure", "accessibility_interactive_ui_timeout_ms"); ctl_clear(); leave(); json.dump(R, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1, default=str)
+
+
 def closed():
-    """화면을 닫은 앱의 배너를 바로 누른다. 배너가 화면에 있는 것을 본 뒤에 그 자리를 누른다."""
+    """화면을 닫은 앱의 배너를 바로 누른다."""
     api("POST", "/_reset"); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8); sh("settings", "put", "secure", "accessibility_interactive_ui_timeout_ms", "30000")
     for k in range(3):
-        t = f"c{k}"; gone = close_app(); app_note(t); r = row(t, 12); shot(f"closed-{k}"); on_shade = "mExpandedFraction=1.0" in panel()
-        if r is None: log(f"[{API}] 화면을 닫은 앱의 배너 {k}", False, "배너를 찾지 못했다"); continue
-        clear_log(); press(*spot(r, t, body_of(t), "body"), 80); time.sleep(1.5); at_answer(f"화면을 닫은 앱의 배너 {k}: 누르면 그 답이 보인다", t, dict(clicked=tapped(), row=r[1], closed=gone[1], shade=on_shade)); leave()
+        t = f"c{k}"; gone = close_app(); i = schedule(t); clear_log(); run_schedule(i); up = banner_up(t); newer(t, 40); shot(f"closed-{k}"); clear_log(); press(400, AT["body"], 80); time.sleep(1.8)
+        at_answer(f"화면을 닫은 앱의 배너 {k}: 누르면 그 답이 보인다", t, dict(clicked=tapped(), up=up, closed=gone[1])); leave(); wipe_all()
     sh("settings", "delete", "secure", "accessibility_interactive_ui_timeout_ms")
+
+
+def watching():
+    """날짜 줄이 맨 위인 채팅을 보고 있는 채로 답 셋이 온다. 알림창을 내려 가장 오래된 것을 누른다."""
+    for k in range(4):
+        api("POST", "/_reset"); newer(f"old{k}", 45); fresh(); launch(); find("^실시간 연결됨$", 30); time.sleep(8)
+        for _ in range(12): swipe(.3, .8, 80, .2)
+        time.sleep(2); at_top = any("요일" in x for x in seen()); names = [f"f{k}-{i}" for i in (1, 2, 3)]; ids = [schedule(x) for x in names]
+        for i, x in zip(ids, names): run_schedule(i); wait_note(x)
+        newer(f"new{k}", 30); time.sleep(10); open_shade("cmd"); r = expand(names)
+        if r is None: log(f"[{API}] 날짜 줄이 맨 위인 채팅을 보는 중 {k}", False, "알림을 찾지 못했다"); leave(); wipe_all(); continue
+        clear_log(); press(r[1][0] + (r[1][2] - r[1][0]) * 65 // 100, (r[1][1] + r[1][3]) // 2, 80); time.sleep(1.5); c = tapped()
+        at_answer(f"날짜 줄이 맨 위인 채팅을 보는 중 {k}: 가장 오래된 알림을 누르면 그 답이 보인다", names[0], dict(clicked=c, at_top=at_top)); leave(); wipe_all()
 
 
 sh("settings", "put", "global", "heads_up_notifications_enabled", "1")
