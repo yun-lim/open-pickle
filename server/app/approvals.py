@@ -22,12 +22,17 @@ from .tools.registry import (
     ToolRegistry,
     ToolUnsure,
     approved_card,
+    card_shown_at,
 )
 
 logger = logging.getLogger("open_pickle.approvals")
 
 RISK_ORDER = (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH)
 RECEIPT_HEADER = "[실행 기록]"
+REJECTED = "사용자가 승인을 거절해"
+NOT_IN_TIME = "시간 안에 승인하지 않아"
+# 시간이 지난 승인을 사용자에게 알리는 말. 답, 알림, 앱의 카드가 같은 말을 쓴다.
+EXPIRED = "시간이 지나 하지 않았습니다. 다시 하려면 말해 주세요"
 # 사용자의 말을 "사용자는 …" 으로 옮겨 적을 때 붙는 말과, 있으면 뜻이 뒤집히는 말
 _FRAME = ("사용자", "이름", "현재", "지금", "평소", "항상")
 _WORD = re.compile(r"[가-힣]+|[a-z]+|[0-9]+")
@@ -35,7 +40,18 @@ _NEGATION = re.compile(r"없|않|못|싫|안(?=\s)|말고|말아|마라|지 ?마
 
 
 class ApprovalDenied(Exception):
-    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다. 없어도 답할 수 있는 툴이 아니면 태스크는 이미 canceled 다."""
+    """사용자가 거절했거나 시간이 지났다. 메시지는 그 이유다.
+
+    goes_on 이거나 없어도 답할 수 있는 툴이면 그 일만 빼고 계속하고, 아니면 태스크는 이미 canceled 다.
+    """
+
+    def __init__(self, reason: str = "", goes_on: bool = False) -> None:
+        super().__init__(reason)
+        self.goes_on = goes_on
+
+
+class CardLeft(Exception):
+    """기다리지 않고 승인 카드만 남겼다. 승인하면 이 답과 따로 한다. 메시지는 모델에 알리는 말이다."""
 
 
 class ApprovalWithdrawn(ApprovalDenied):
@@ -45,8 +61,7 @@ class ApprovalWithdrawn(ApprovalDenied):
     """
 
     def __init__(self, goes_on: bool) -> None:
-        super().__init__()
-        self.goes_on = goes_on
+        super().__init__(goes_on=goes_on)
 
 
 class OutcomeUnknown(Exception):
@@ -166,7 +181,7 @@ async def execute_approved(
     name = tool.spec.name
     # 실행한 뒤에는 화면이 바뀌어 위험도를 다시 판단할 수 없다.
     changes = changes_something(tool, assess_risk(tool, approval.arguments))
-    card = approved_card.set(approval.summary)
+    card, shown_at = approved_card.set(approval.summary), card_shown_at.set(approval.created_at)
     try:
         try:
             async with asyncio.timeout(timeout):
@@ -184,6 +199,7 @@ async def execute_approved(
         raise OutcomeUnknown(tool.title or name) from exc
     finally:
         approved_card.reset(card)
+        card_shown_at.reset(shown_at)
 
 
 def _last_by_tool(outcomes: Iterable[ToolOutcome]) -> list[ToolOutcome]:
@@ -222,7 +238,9 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
     ]
     worked = {o.name for o in outcomes if o.ok}
     lines += dict.fromkeys(
-        f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
+        f"⏳ {tools.title(o.name)}: 승인을 기다리는 중"
+        if o.waiting
+        else f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
         for o in _not_done(outcomes)
     )
     return RECEIPT_HEADER + "\n" + "\n".join(lines) if lines else ""
@@ -255,7 +273,8 @@ def _not_done(outcomes: list[ToolOutcome]) -> list[ToolOutcome]:
 
 def _why_not(outcome: ToolOutcome) -> str:
     if outcome.denied:
-        return "승인하지 않아 하지 않음"
+        late = f" ({EXPIRED})" if outcome.content.startswith(NOT_IN_TIME) else ""
+        return f"승인하지 않아 하지 않음{late}"
     return "됐는지 확인하지 못함" if outcome.changed else "하지 못함"
 
 

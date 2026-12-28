@@ -25,6 +25,8 @@ TOOL_STARTED = "tool.started"
 TOOL_EXECUTED = "tool.executed"
 # 예약 실행의 태스크가 어느 스케줄의 것인지 남긴다.
 SCHEDULE_STARTED = "schedule.started"
+# 예약 실행이 기다리지 않고 남긴 승인 카드의 태스크에, 어느 스케줄의 어느 실행이 남겼는지 적는다.
+CARD_LEFT = "schedule.card_left"
 
 CUT_OFF = "하는 도중에 서버가 꺼져 됐는지 알 수 없습니다"
 _FILE_ID = re.compile(r"\bfile_\w+")
@@ -189,6 +191,7 @@ async def earlier_work(
                     contents[name].popleft() if contents[name] else "",
                     approval_id,
                     denied=bool(detail.get("denied")),
+                    waiting=bool(detail.get("waiting")),
                     changed=bool(detail.get("changed", ok and approval_id)),
                 )
             )
@@ -247,6 +250,11 @@ async def schedule_of(store: Store, task_id: str) -> str | None:
     """예약 실행의 태스크면 그 스케줄의 id."""
     log = await store.task_log(task_id)
     return next((str(d["schedule_id"]) for action, d in log if action == SCHEDULE_STARTED), None)
+
+
+async def left_by(store: Store, task_id: str) -> dict[str, str] | None:
+    """예약 실행이 남긴 승인 카드의 태스크면 그 스케줄(schedule_id)과 실행(run)."""
+    return next((d for action, d in await store.task_log(task_id) if action == CARD_LEFT), None)
 
 
 def _acts(tools: ToolRegistry, name: str) -> bool:

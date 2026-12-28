@@ -1,7 +1,7 @@
 """맡긴 일: 몇 분 걸릴 부탁을 작업용 대화에서 따로 하고, 끝나면 맡긴 대화로 결과를 옮긴다.
 
 실행은 채팅과 같은 길(main._run_chat)을 지나 승인, 외부 글 규칙, 실행 기록이 그대로 적용된다. 여기서는
-차례와 취소, 모델이 쓰는 툴만 다룬다. 서버가 다시 시작하면 이어서 하지 않는다.
+차례와 취소, 모델이 쓰는 툴만 다룬다. 서버가 다시 시작하면 이어서 하지 않고, 떠 있던 승인 카드만 살린다.
 """
 from __future__ import annotations
 
@@ -77,11 +77,15 @@ class Job:
     run: asyncio.Task[None] | None = None
     # 승인받은 일을 실행하거나 결과를 저장하는 동안 잡는다. 그 사이에는 취소하지 않는다.
     busy: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 함께 실행할 자리를 얻었는지
+    placed: bool = False
+    # 사용자의 승인을 기다리느라 그 자리를 내놓았는지
+    aside: bool = False
     # 지금 쓰는 툴 (목록에 보인다)
     doing: str = ""
     # 사용자에게 물을 것이 있어 멈췄으면 그 질문
     question: str = ""
-    # 모델 없이 결과를 기다리기만 하는 일이면 할 것. 그런 일에는 지시가 없다.
+    # 모델 없이 결과나 승인을 기다리기만 하는 일이면 할 것. 끝난 뒤 모델이 할 일이 남았으면 instructions 에 적는다.
     work: Callable[[Job], Awaitable[None]] | None = None
     # 취소하면 함께 알릴 것
     if_canceled: str = ""
@@ -181,11 +185,26 @@ class BackgroundJobs:
         try:
             if job.work is not None:
                 await job.work(job)
-            else:
-                async with self._slots:
-                    await self._execute(job)
+            if job.instructions:
+                await self.take_turn(job)
+                await self._execute(job)
         finally:
+            self.step_aside(job)
             self._jobs.pop(job.id, None)
+
+    async def take_turn(self, job: Job) -> None:
+        """함께 실행할 자리가 날 때까지 기다린다. 이미 있으면 그대로 간다."""
+        job.aside = False
+        if not job.placed:
+            await self._slots.acquire()
+            job.placed = True
+
+    def step_aside(self, job: Job) -> None:
+        """자리를 내놓는다. 사용자가 몇 시간 뒤에 승인해도 그동안 다른 일을 할 수 있다."""
+        job.aside = True
+        if job.placed:
+            job.placed = False
+            self._slots.release()
 
     def check_room(self) -> None:
         if len(self._jobs) >= MAX_UNFINISHED:
@@ -220,7 +239,7 @@ class BackgroundJobs:
     def resume(
         self, task: s.Task, work: Callable[[Job], Awaitable[None]], *, doing: str, if_canceled: str
     ) -> Job:
-        """서버가 다시 시작하기 전에 begin 으로 시작한 일을 이어서 한다."""
+        """태스크가 이미 있는, 모델이 필요 없는 일을 한다. 서버가 다시 시작하기 전에 하던 것과 남은 승인 카드이다."""
         origin = JobOrigin(task.conversation_id or "", "", KnownAddresses())
         job = Job(
             task.id, task.title or "", "", origin, work=work, doing=doing, if_canceled=if_canceled
@@ -237,7 +256,8 @@ class BackgroundJobs:
         instructions = _text(arguments, "instructions")
         self.check_room()
         job = await self._add(title, origin, instructions)
-        waits = sum(other.work is None for other in self._jobs.values()) > self._max_running
+        ahead = [other for other in self._jobs.values() if other.instructions and not other.aside]
+        waits = len(ahead) > self._max_running
         return (
             f"{'앞선 일이 끝나면 시작합니다' if waits else '시작했습니다'} (job_id: {job.id}). "
             "끝나면 결과가 이 대화에 올라오고 알림이 갑니다. 여기서는 더 찾지 말고, 무엇을 맡았는지만 짧게 답하세요."

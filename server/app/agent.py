@@ -26,6 +26,7 @@ from .answer_check import (
 from .approvals import (
     ApprovalDenied,
     ApprovalWithdrawn,
+    CardLeft,
     OutcomeUnknown,
     ReceiptGuard,
     assess_risk,
@@ -217,7 +218,7 @@ class Limits:
 @dataclass(frozen=True)
 class ApprovalGate:
     auto_approve_max_risk: RiskLevel
-    # 승인을 요청하고 기다려 승인 ID 를 돌려준다. 거절이나 만료면 ApprovalDenied 를 던진다.
+    # 승인을 요청하고 기다려 승인 ID 를 돌려준다. 거절이나 만료면 ApprovalDenied, 카드만 남겼으면 CardLeft 를 던진다.
     approve: Callable[[Tool, dict[str, Any], RiskLevel], Awaitable[str]]
     # 승인 ID, 툴, 제한 시간(초)을 받아 저장된 인자로 한 번 실행한다.
     execute: Callable[[str, Tool, float], Awaitable[ToolOutcome]]
@@ -229,6 +230,8 @@ class ApprovalGate:
     goes_on: bool = False
     # 이 답을 기다리던 사용자가 이어서 한 말이 있는지. 있으면 무언가를 바꾸기 전에 그 말부터 듣는다.
     has_news: Callable[[Tool], Awaitable[bool]] | None = None
+    # 승인을 기다리며 내놓은 자리를 다시 얻는다. 승인한 일을 한 뒤, 다음 단계로 가기 전에 부른다.
+    take_turn: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -372,16 +375,24 @@ async def _run_tool(
                 raise
             clock.reschedule(loop.time() + remaining)
             return ToolOutcome(call.name, False, WITHDRAWN, skipped=True)
+        except CardLeft as exc:
+            clock.reschedule(loop.time() + remaining)
+            return ToolOutcome(call.name, False, str(exc), denied=True, waiting=True)
         except ApprovalDenied as exc:
-            if not (tool.optional or gate.goes_on):
+            if not (tool.optional or gate.goes_on or exc.goes_on):
                 raise ApprovalDenied(NOT_DONE.format(exc, tool.title or call.name)) from None
+            if gate.take_turn is not None:
+                await gate.take_turn()
             clock.reschedule(loop.time() + remaining)
             denied[call.name] = ToolOutcome(call.name, False, DENIED.format(exc), denied=True)
             return denied[call.name]
-        deadline = loop.time() + remaining
+        began = loop.time()
         await on_start(tool, arguments)
         outcome = await gate.execute(approval_id, tool, remaining)
-        clock.reschedule(deadline)
+        remaining -= loop.time() - began
+        if gate.take_turn is not None:
+            await gate.take_turn()
+        clock.reschedule(loop.time() + remaining)
         return outcome
 
     await on_start(tool, arguments)
