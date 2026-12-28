@@ -275,6 +275,9 @@ paths:
         최신 `limit` 건을 오래된 순으로 돌려주고, 더 오래된 메시지가 있으면 `next_cursor` 를
         다음 요청의 `cursor` 로 넘겨 이어 받습니다. `role` 이 `tool` 인 메시지(툴 실행 기록)도
         포함되므로 앱은 말풍선을 그릴 때 걸러도 됩니다.
+
+        찾은 글이나 고른 날짜로 갈 때는 `from_message_id` 나 `since` 를 줍니다. 거기서부터 뒤로 `limit` 건을
+        돌려주고, 앞의 글은 `next_cursor` 로, 뒤의 글은 `newer_cursor` 로 이어 읽습니다.
       parameters:
         - name: conversation_id
           in: path
@@ -295,6 +298,19 @@ paths:
           description: 이전 응답의 `next_cursor`. 그 메시지보다 오래된 메시지를 돌려줍니다.
           schema:
             type: string
+        - name: from_message_id
+          in: query
+          required: false
+          description: 이 메시지부터 뒤로 읽습니다. 이전 응답의 `newer_cursor` 를 넣으면 이어 읽습니다.
+          schema:
+            type: string
+        - name: since
+          in: query
+          required: false
+          description: 이때부터 뒤로 읽습니다. 시간대를 함께 적습니다. 그 뒤로 글이 없으면 빈 목록입니다.
+          schema:
+            type: string
+            format: date-time
       responses:
         '200':
           description: 메시지 목록 (오래된 순). 더 오래된 메시지가 있으면 `next_cursor` 가 채워집니다.
@@ -303,7 +319,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ChatMessageList'
         '400':
-          description: 잘못된 `cursor`
+          description: 잘못된 `cursor` 나 `from_message_id`, 또는 셋 가운데 둘 이상을 함께 준 것
           content:
             application/json:
               schema:
@@ -316,6 +332,138 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/conversations/{conversation_id}/messages/search:
+    post:
+      tags: [chat]
+      operationId: searchConversationMessages
+      summary: 지난 글 찾기
+      description: |
+        찾는 말의 낱말이 모두 든 사용자와 비서의 글을 새것부터 돌려줍니다. 조사와 띄어쓰기는 달라도 됩니다.
+        툴 기록과 답 끝의 실행 기록에서는 찾지 않습니다. 찾는 말이 접근 기록에 남지 않도록 주소가 아니라
+        본문으로 받습니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  maxLength: 100
+                  description: 앞의 여덟 낱말까지 봅니다. 공백만 있으면 422
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 30
+                cursor:
+                  type: [string, 'null']
+                  description: 이전 응답의 `next_cursor`
+      responses:
+        '200':
+          description: 찾은 글 (새것부터)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FoundMessage'
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          description: 잘못된 `cursor`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/conversations/{conversation_id}/files:
+    get:
+      tags: [files]
+      operationId: listConversationFiles
+      summary: 대화에서 주고받은 파일
+      description: |
+        사용자와 비서의 메시지에 붙은 파일을 새것부터 돌려줍니다. 내용은 `GET /api/v1/files/{file_id}` 로 받습니다.
+      parameters:
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: kind
+          in: query
+          required: true
+          description: 여러 번 적으면 모두 돌려줍니다. 예) `kind=image&kind=video`
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [image, pdf, text, video]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 60
+        - name: cursor
+          in: query
+          required: false
+          description: 이전 응답의 `next_cursor`
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 파일 목록 (새것부터)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [message_id, sent_at, file]
+                      properties:
+                        message_id:
+                          type: string
+                        sent_at:
+                          type: string
+                          format: date-time
+                        file:
+                          $ref: '#/components/schemas/FileInfo'
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          description: 잘못된 `cursor`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '422':
           $ref: '#/components/responses/ValidationError'
 
@@ -1516,6 +1664,30 @@ components:
             $ref: '#/components/schemas/ChatMessage'
         next_cursor:
           type: [string, 'null']
+        newer_cursor:
+          type: [string, 'null']
+          description: 그 뒤의 글을 이어 읽을 자리. `from_message_id` 나 `since` 로 읽었을 때만 있습니다
+
+    FoundMessage:
+      type: object
+      required: [id, role, text, created_at, found]
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum: [user, assistant]
+        text:
+          type: string
+          description: 실행 기록을 뺀 글
+        created_at:
+          type: string
+          format: date-time
+        found:
+          type: array
+          description: 찾는 말과 맞은 부분. `text` 에 있는 그대로입니다
+          items:
+            type: string
 
     Conversation:
       type: object

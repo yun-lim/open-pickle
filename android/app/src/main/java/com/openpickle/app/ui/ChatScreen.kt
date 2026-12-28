@@ -87,6 +87,11 @@ private val ENDED = setOf("completed", "failed", "canceled")
 private const val TASK_RETRIES = 2
 private const val TASK_RETRY_MILLIS = 3_000L
 
+/** 찾아간 글을 칠해 두는 시간. */
+private const val FOUND_MILLIS = 2_000L
+
+private const val FOUND_FAILED = "그 자리를 불러오지 못했습니다. 연결을 확인하세요."
+
 /** 알림이 가리키는 답을 찾으려고 앞의 글을 더 불러오는 횟수. */
 private const val SEEK_PAGES = 4
 
@@ -148,6 +153,13 @@ internal fun ChatScreen(
     val readMark = remember { ReadMark() }
     var olderCursor by remember { mutableStateOf<String?>(null) }
     var olderFailed by remember { mutableStateOf(false) }
+    // 찾은 옛 글과 최근 글 사이의 아직 읽지 않은 곳 (SkippedHistory.kt).
+    var skipped by remember { mutableStateOf<SkippedHistory?>(null) }
+    var skippedFailed by remember { mutableStateOf(false) }
+    var finding by rememberSaveable { mutableStateOf(false) }
+    var findText by rememberSaveable { mutableStateOf("") }
+    // 찾아가서 잠깐 칠해 둔 글.
+    var foundId by remember { mutableStateOf<String?>(null) }
     // 이 채팅에서 물어 도는 일. 뒤에서 도는 일과 구분한다.
     val chatTasks = remember { mutableSetOf<String>() }
     var online by remember { mutableStateOf(false) }
@@ -193,7 +205,7 @@ internal fun ChatScreen(
             }
         }
     }
-    val rows = remember(bubbles) { chatRows(bubbles) }
+    val rows = remember(bubbles, skipped) { chatRows(bubbles, skippedAfter = skipped?.after) }
     val quotes = remember(bubbles) { quotes(bubbles) }
     val currentRows by rememberUpdatedState(rows)
     val tailIndex = (if (olderCursor == null) 0 else 1) + rows.size + pendingApprovals.size - 1
@@ -205,6 +217,14 @@ internal fun ChatScreen(
         if (row >= 0) return head + row
         val card = pendingApprovals.keys.indexOfFirst { "$APPROVAL_KEY$it" == key }
         return if (card >= 0) head + currentRows.size + card else -1
+    }
+
+    /** 이 승인의 카드로 간다. 버튼까지 보일 때까지 옮긴다(ApprovalScroll.kt). */
+    fun showCard(id: String) {
+        val key = "$APPROVAL_KEY$id"
+        val index = rowIndex(key)
+        approvalInView.wanted = key
+        if (index >= 0) listState.requestScrollToItem(index)
     }
 
     fun goTo(messageId: String) {
@@ -295,12 +315,7 @@ internal fun ChatScreen(
             }
             // 이미 카드를 보고 있으면 그대로 둔다. 누르려던 버튼이 다른 카드의 버튼으로 바뀌면 안 된다.
             val seen = before.filter { it in pendingApprovals }.map { "$APPROVAL_KEY$it" }
-            if (tapped != null || visible.none { it.key in seen }) {
-                val key = "$APPROVAL_KEY${tapped ?: pendingApprovals.keys.firstOrNull()}"
-                val index = rowIndex(key)
-                approvalInView.wanted = key
-                if (index >= 0) listState.requestScrollToItem(index)
-            }
+            if (tapped != null || visible.none { it.key in seen }) (tapped ?: pendingApprovals.keys.firstOrNull())?.let(::showCard)
             if (tapped != null) onApprovalOpened()
         } else if (settled) {
             // 카드를 보고 있을 때만 원래대로 따라간다. 사용자가 카드를 두고 지난 글을 읽는 중이면
@@ -343,6 +358,7 @@ internal fun ChatScreen(
             if (gap) {
                 olderCursor = page.nextCursor
                 olderFailed = false
+                skipped = null
             }
             // 미확인으로 남은 초안이 서버 기록에서 확인되면 안내 행을 지운다.
             failedDraft?.let { draft -> if (draft.bubbleId in merge.confirmedLocalIds) failedDraft = null }
@@ -379,21 +395,111 @@ internal fun ChatScreen(
         loadOlder()
     }
 
+    LaunchedEffect(skipped, skippedFailed) {
+        if (skipped == null || skippedFailed) return@LaunchedEffect
+        val fromAbove = snapshotFlow {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) null
+            else nearSkipped(visible.first().index, visible.last().index, rowIndex(ChatRow.Skipped.key), PRELOAD_ROWS)
+        }.first { it != null }!!
+        readingHistory.withLock {
+            val gap = skipped ?: return@withLock
+            try {
+                val page = if (fromAbove) apiClient.messagesFrom(openChat(), gap.newer, HISTORY_PAGE)
+                else apiClient.listMessages(openChat(), HISTORY_PAGE, gap.older)
+                val (filled, rest) = fillSkipped(bubbles, gap, page, fromAbove)
+                bubbles = filled
+                skipped = rest
+            } catch (error: Exception) {
+                if (error !is IOException && error !is IllegalArgumentException) throw error
+                skippedFailed = true
+            }
+        }
+    }
+
+    /** 글이 그려지고 [ready] 가 된 뒤의 줄 번호. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다. */
+    suspend fun drawnIndex(bubble: ChatBubble, ready: () -> Boolean = { true }): Int = snapshotFlow {
+        val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
+        if (ready() && drawn == bubbles) rowIndex(bubble.rowKey) else -1
+    }.first { it >= 0 }
+
+    /**
+     * 찾은 글로 가서 잠깐 칠해 둔다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다. 가지 못했으면 까닭을 돌려준다.
+     * 그사이 승인, 직접 확인, 로그인할 일이 오면 가지 않고 찾기만 닫는다. 옛 글로 옮기면 그 카드가 온 것을 알 수 없다.
+     */
+    suspend fun openFound(place: FoundPlace): String? {
+        fun asked() = pendingApprovals.keys + handovers.waiting.map { it.id } + logins.waiting.map { it.id }
+        val before = asked()
+        // 최근 글부터 맞춘다. 나중에 맞추면 못 본 글이 많을 때 찾아간 옛 글이 목록에서 빠진다.
+        if (!readMark.caughtUp) {
+            syncHistory()
+            if (historyProblem != null) return FOUND_FAILED
+        }
+        val target = try {
+            readingHistory.withLock {
+                if (bubbles.any { it.id == place.messageId }) return@withLock place.messageId
+                var page = if (place.messageId != null) apiClient.messagesFrom(openChat(), place.messageId, HISTORY_PAGE)
+                else apiClient.messagesSince(openChat(), place.at, HISTORY_PAGE)
+                // 툴 기록만 있어 보일 글이 없는 쪽이면 이어서 더 읽는다.
+                while (page.items.toBubbles().isEmpty()) {
+                    page = apiClient.messagesFrom(openChat(), page.newerCursor ?: return@withLock null, HISTORY_PAGE)
+                }
+                val past = openPast(bubbles, skipped, olderCursor, page)
+                bubbles = past.bubbles
+                skipped = past.skipped
+                skippedFailed = false
+                olderCursor = past.olderCursor
+                olderFailed = false
+                place.messageId ?: page.items.toBubbles().first().id
+            }
+        } catch (error: Exception) {
+            if (error !is IOException && error !is IllegalArgumentException) throw error
+            return FOUND_FAILED
+        }
+        val bubble = bubbles.firstOrNull { it.id == target } ?: return "그날부터 지금까지 나눈 글이 없습니다."
+        val following = followLatest
+        followLatest = false
+        val index = drawnIndex(bubble)
+        if (!before.containsAll(asked())) {
+            followLatest = following && pendingApprovals.isEmpty()
+            finding = false
+            return null
+        }
+        // 날짜로 갔으면 그 글 위의 날짜부터 보인다.
+        val day = if (place.messageId == null) rowIndex("$DAY_KEY${bubble.id}") else -1
+        approvalInView.leave()
+        listState.scrollToItem(if (day < 0) index else day)
+        followLatest = pendingApprovals.isEmpty() && !listState.canScrollForward
+        foundId = bubble.id
+        finding = false
+        return null
+    }
+    LaunchedEffect(foundId, finding) {
+        if (foundId == null || finding) return@LaunchedEffect
+        delay(FOUND_MILLIS)
+        foundId = null
+    }
+
     LaunchedEffect(openTask, historyLoaded, online) {
         if (openTask == null || !historyLoaded || !online) return@LaunchedEffect
         fun answer() = bubbles.lastOrNull { !it.fromUser && it.taskId == openTask && !it.preparing }
         // 못 본 글부터 맞춘다. 답을 찾은 뒤에 맞추면 그 답이 빈 구간과 함께 목록에서 빠질 수 있다.
         syncHistory()
         if (!readMark.caughtUp) return@LaunchedEffect
+        // 답이 찾아간 옛 글과 최근 글 사이에 있으면 최근 글에서 위로 찾는다.
+        readingHistory.withLock {
+            val gap = skipped
+            if (gap != null && answer() == null) {
+                bubbles = recentOnly(bubbles, gap)
+                olderCursor = gap.older
+                olderFailed = false
+                skipped = null
+            }
+        }
         repeat(SEEK_PAGES) { if (answer() == null && olderCursor != null && !olderFailed) loadOlder() }
         answer()?.let { found ->
-            // 방금 맞춘 글이 그려진 뒤에 옮긴다. 먼저 옮기면 그 글을 그릴 때 목록이 읽던 자리로 되돌아간다.
             // 승인 목록도 다 읽은 뒤에 옮긴다. 먼저 옮기면 늦게 온 카드가 목록을 카드로 데려간다.
-            val index = snapshotFlow {
-                val drawn = currentRows.filterIsInstance<ChatRow.Message>().map { it.bubble }
-                val cardsSeen = (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys
-                if (cardsSeen && drawn == bubbles) rowIndex(found.rowKey) else -1
-            }.first { it >= 0 }
+            val index = drawnIndex(found) { (approvalsSynced || canRetryNow) && shownApprovals == pendingApprovals.keys }
             // 카드가 있으면 맨 아래는 답이 아니라 카드다.
             followLatest = pendingApprovals.isEmpty() && found.id == bubbles.last { !it.preparing }.id
             approvalInView.leave()
@@ -852,6 +958,10 @@ internal fun ChatScreen(
                 voiceInput.leave()
                 onOpenSettings()
             },
+            onFind = {
+                voiceInput.leave()
+                finding = true
+            },
         )
         ConnectionStatusLine(connection, canRetryNow) {
             canRetryNow = false
@@ -893,6 +1003,7 @@ internal fun ChatScreen(
             items(rows, key = { it.key }, contentType = { (it as? ChatRow.Message)?.bubble?.fromUser }) { row ->
                 when (row) {
                     is ChatRow.Day -> DayRow(row.label)
+                    ChatRow.Skipped -> SkippedRow(skippedFailed, onRetry = { skippedFailed = false })
                     is ChatRow.Message -> BubbleRow(
                         row.bubble, files, link, still = pendingApprovals.isNotEmpty(), uptime,
                         onToggleSteps = {
@@ -907,6 +1018,7 @@ internal fun ChatScreen(
                         quote = quotes[row.bubble.id],
                         onOpenQuote = { goTo(it) },
                         onReply = if (canReply(row.bubble)) ({ replyTo(row.bubble) }) else null,
+                        found = row.bubble.id == foundId,
                     ) { notice = it }
                 }
             }
@@ -971,6 +1083,21 @@ internal fun ChatScreen(
         )
     }
 
+    if (finding) {
+        FindScreen(
+            apiClient, { openChat() }, files, findText,
+            approvalWaiting = pendingApprovals.isNotEmpty(),
+            handoverWaiting = handovers.waiting.isNotEmpty(),
+            loginWaiting = logins.waiting.isNotEmpty(),
+            onQuery = { findText = it },
+            onOpen = { openFound(it) },
+            onApproval = {
+                finding = false
+                pendingApprovals.keys.firstOrNull()?.let(::showCard)
+            },
+            onClose = { finding = false },
+        )
+    }
     viewing?.let { file -> PictureScreen(file, files) { viewing = null } }
     HandoverScreen(handovers)
     LoginSheet(logins)
@@ -983,6 +1110,7 @@ internal fun ChatScreen(
     LaunchedEffect(openTask, openApproval, openHandover, openLogin) {
         if (openTask == null && openApproval == null && openHandover == null && openLogin == null) return@LaunchedEffect
         viewing = null
+        finding = false
         showAttach = false
         if (openLogin == null && !openSheet.busy) logins.close()
     }
