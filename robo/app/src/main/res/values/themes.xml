@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose Material3 가 화면을 그리므로 플랫폼 NoActionBar 테마만 최소로 지정 -->
+    <style name="Theme.OpenPickle" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/canvas</item>
+    </style>
+
+    <!-- 시스템 날짜·시각 선택기 -->
+    <style name="Theme.OpenPickle.Picker" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/ink</item>
+    </style>
+</resources>
