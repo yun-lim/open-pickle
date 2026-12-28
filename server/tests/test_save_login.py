@@ -655,6 +655,19 @@ async def test_a_page_whose_login_cannot_be_saved_gets_no_card(desk, shop, monke
     assert desk.announced == []
 
 
+@needs_chromium
+@pytest.mark.parametrize("script", ["location.reload()", "for (const end = Date.now() + 2000; Date.now() < end;);"])
+async def test_a_page_that_reloads_or_hangs_gets_no_card(desk, shop, monkeypatch, script):  # noqa: F811
+    monkeypatch.setattr(browser_login, "ACTION_SECONDS", 0.5)
+    await desk.call("browser_visit", url=shop[0])
+    (session,) = desk.sessions._sessions.values()
+    await session.page.evaluate(f"setTimeout(() => {{ {script} }}); 0")
+    await asyncio.sleep(0.3)
+    with pytest.raises(ToolError, match="browser_look 으로 다시 확인"):
+        await desk.ask()
+    assert desk.announced == []
+
+
 # --- 앱이 부르는 API ---
 
 

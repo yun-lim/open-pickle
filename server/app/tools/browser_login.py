@@ -24,7 +24,7 @@ from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
 from ..vault import Vault
-from .browser_handover import MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers
+from .browser_handover import ACTION_SECONDS, MAX_REMEMBERED, WAIT_SECONDS, BrowserHandovers
 from .browser_session import (
     MAX_STEPS,
     RISKY_ADDRESS,
@@ -282,7 +282,13 @@ class LoginRequests:
     @staticmethod
     async def _does_more(last: Step, pressed: Element) -> bool:
         """'회원 탈퇴' 처럼 로그인이 아닌 일일 수 있는지. 그런 것을 '저장하고 로그인' 으로 누르게 하지 않는다."""
-        found = await pressed.handle.evaluate(PRESSES_JS)
+        from playwright.async_api import Error as PlaywrightError
+
+        try:
+            async with asyncio.timeout(ACTION_SECONDS):
+                found = await pressed.handle.evaluate(PRESSES_JS)
+        except (PlaywrightError, TimeoutError):
+            raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
         names = [pressed.name, *(found["buttons"] if last.action == "enter" else [])]
         # ? 뒤에는 로그인한 다음에 갈 주소가 있기도 하다.
         paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, found["action"])]
