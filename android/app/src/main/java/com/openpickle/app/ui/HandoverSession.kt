@@ -54,6 +54,21 @@ internal class BrowserHandovers(
 
     val opened: Handover? get() = waiting.firstOrNull { it.id == openedId.value }
 
+    /** 직접 로그인하겠다고 해서 곧 화면을 넘길 태스크. */
+    private var expected: String? = null
+
+    /** [taskId] 가 화면을 넘기면 카드를 누르지 않아도 연다. */
+    fun openNext(taskId: String?) {
+        expected = taskId
+        openExpected()
+    }
+
+    private fun openExpected() {
+        val next = waiting.firstOrNull { it.taskId != null && it.taskId == expected } ?: return
+        expected = null
+        open(next.id)
+    }
+
     /** 알림에서 왔으면 아직 모르는 [id] 일 수 있다. 그때는 [sync] 로 확인되면 열린다. */
     fun open(id: String) {
         openedId.value = id
@@ -77,6 +92,7 @@ internal class BrowserHandovers(
             val current = waiting === known
             if (current) {
                 waiting = listed
+                openExpected()
                 if (openedId.value != null && opened == null) {
                     close()
                     onStatus(ENDED)
@@ -108,6 +124,7 @@ internal class BrowserHandovers(
         } else {
             waiting + handover
         }
+        openExpected()
     }
 
     /** 서버가 끝났다고만 하고 어떻게 끝났는지는 알려 주지 않았다. */

@@ -26,6 +26,9 @@ internal data class Handover(
     val height: Int,
     @SerialName("expires_at") val expiresAt: String,
 ) {
+    /** 화면을 넘긴 태스크. */
+    @SerialName("task_id") val taskId: String? = null
+
     val waiting: Boolean get() = status == "waiting"
 }
 

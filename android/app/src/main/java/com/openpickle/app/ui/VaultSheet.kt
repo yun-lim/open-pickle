@@ -37,16 +37,17 @@ import kotlinx.coroutines.launch
 
 private data class VaultNotice(val text: String, val isError: Boolean = true)
 
-private val VaultItem.hostsText: String get() = domains.joinToString(", ")
+internal val VaultItem.hostsText: String get() = domains.joinToString(", ")
 
 private fun VaultItem.createdText(now: ZonedDateTime): String = momentText(createdAt, now) ?: "확인할 수 없음"
 
-/** 볼트 시트. 저장한 항목을 보고 지운다. 값은 서버가 돌려주지 않는다. 추가는 [VaultInputDialog] 에서 한다. */
+/** 볼트 시트. 저장한 항목을 보고 지운다. 값은 서버가 돌려주지 않는다. 추가와 고치기는 [VaultInputDialog] 에서 한다. */
 @Composable
 internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDismiss: () -> Unit) {
     var generation by remember(client) { mutableIntStateOf(0) }
     var state by remember(client, generation) { mutableStateOf<VaultListState?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var fixing by remember { mutableStateOf<VaultItem?>(null) }
     var deleting by remember { mutableStateOf<VaultItem?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<VaultNotice?>(null) }
@@ -54,10 +55,11 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDism
 
     LaunchedEffect(client, generation) { state = client.list() }
 
-    if (adding) {
+    if (adding || fixing != null) {
         // 저장됐는지 모르는 채로 닫아도 목록에서 바로 확인할 수 있게 다시 읽는다.
-        VaultInputDialog(input) {
+        VaultInputDialog(input, fixing) {
             adding = false
+            fixing = null
             generation++
         }
         return
@@ -149,10 +151,18 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDism
                 val now = ZonedDateTime.now()
                 current.items.forEachIndexed { index, item ->
                     if (index > 0) HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
-                    VaultRow(item, now, enabled = !busy) {
-                        notice = null
-                        deleting = item
-                    }
+                    VaultRow(
+                        item, now, enabled = !busy,
+                        onFix = {
+                            notice = null
+                            deleting = null
+                            fixing = item
+                        },
+                        onDelete = {
+                            notice = null
+                            deleting = item
+                        },
+                    )
                 }
             }
         }
@@ -160,7 +170,13 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onDism
 }
 
 @Composable
-private fun VaultRow(item: VaultItem, now: ZonedDateTime, enabled: Boolean, onDelete: () -> Unit) {
+private fun VaultRow(
+    item: VaultItem,
+    now: ZonedDateTime,
+    enabled: Boolean,
+    onFix: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val ink = MaterialTheme.colorScheme.onSurface
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(
@@ -170,14 +186,22 @@ private fun VaultRow(item: VaultItem, now: ZonedDateTime, enabled: Boolean, onDe
             Text(item.label, style = MaterialTheme.typography.titleSmall)
             SheetValueRow("유형", item.kindText, ink)
             SheetValueRow("허용 호스트", item.hostsText, ink)
+            item.loginHost?.let { SheetValueRow("저장한 곳", it, ink) }
             SheetValueRow("만든 날", item.createdText(now), ink)
         }
-        PlainTextButton(
-            text = "지우기",
-            onClick = onDelete,
-            modifier = Modifier.padding(top = 2.dp).offset(x = 10.dp)
-                .semantics { contentDescription = "${item.label} 지우기" },
-            enabled = enabled,
-        )
+        Column(Modifier.padding(top = 2.dp).offset(x = 10.dp), horizontalAlignment = Alignment.End) {
+            PlainTextButton(
+                text = "지우기",
+                onClick = onDelete,
+                modifier = Modifier.semantics { contentDescription = "${item.label} 지우기" },
+                enabled = enabled,
+            )
+            if (item.knownKind != null) PlainTextButton(
+                text = "고치기",
+                onClick = onFix,
+                modifier = Modifier.semantics { contentDescription = "${item.label} 고치기" },
+                enabled = enabled,
+            )
+        }
     }
 }
