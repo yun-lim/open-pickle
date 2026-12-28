@@ -13,7 +13,7 @@ from .conftest import TOKEN
 from .test_agent import text_reply
 from .test_background_jobs import _set, say_then_use
 from .test_runtime import receive_until, wait_for_task
-from .test_turns import running, say, talk, until  # noqa: F401
+from .test_turns import add_gate, running, say, talk, until  # noqa: F401
 
 SOCKET = f"/ws/chat?token={TOKEN}"
 
@@ -112,7 +112,8 @@ def test_every_answer_being_written_is_sent(talk):  # noqa: F811
     until(lambda: written(client, second["task_id"]) == "부산은 ")
     with client.websocket_connect(SOCKET) as ws:
         ws.receive_json()
-        so_far = deltas([ws.receive_json(), ws.receive_json()])
+        # 첫 답의 글과 도는 툴, 둘째 답의 글
+        so_far = deltas([ws.receive_json() for _ in range(3)])
         reply.allow(1)
         release()
         for task in (first, second):
@@ -133,6 +134,72 @@ def test_words_said_before_a_tool_are_sent_while_it_runs(talk):  # noqa: F811
         events = [so_far, *receive_until(ws, "chat.completed")]
     assert so_far["data"]["delta"].startswith("찾아볼게요.")
     assert joined(events).strip() == events[-1]["data"]["text"]
+
+
+def started(events):
+    return [e["data"] for e in events if e["type"] == "tool.started"]
+
+
+def turn_of(client, task):
+    return client.app.state.runtime.turns.get(task["task_id"])
+
+
+def test_the_tool_running_now_is_told_again_after_the_words(talk):  # noqa: F811
+    """앱은 글을 받으면 하는 일을 감춘다. 처음에 보낸 것을 그대로 다시 보내므로 새로 나가는 글은 없다."""
+    client, _, _ = talk([say_then_use("찾아볼게요. ", "slow"), text_reply("맑습니다.")], [text_reply("끝")])
+    with client.websocket_connect(SOCKET) as first:
+        _, release = running(client)
+        told = started(receive_until(first, "tool.started"))
+        with client.websocket_connect(SOCKET) as second:
+            events = [second.receive_json() for _ in range(3)]
+            release()
+            events += receive_until(second, "chat.completed")
+    assert [e["type"] for e in events[:3]] == ["session.ready", "chat.delta", "tool.started"]
+    assert started(events) == told and len(told) == 1
+
+
+def test_only_the_last_of_two_tools_is_told_again(talk):  # noqa: F811
+    client, _, _ = talk(
+        [say_then_use("찾아볼게요. ", "slow"), say_then_use("", "slower"), text_reply("맑습니다.")], [text_reply("끝")]
+    )
+    ran, release_second = add_gate(client, "slower")
+    _, release = running(client)
+    release()
+    until(lambda: ran)
+    with client.websocket_connect(SOCKET) as ws:
+        ws.receive_json()
+        release_second()
+        events = receive_until(ws, "chat.completed")
+    assert [e["type"] for e in events[:2]] == ["chat.delta", "tool.started"]
+    assert [d["tool_name"] for d in started(events)] == ["slower"]
+
+
+def test_a_tool_that_ended_is_not_told_again(talk):  # noqa: F811
+    reply = Writing("맑습니다.")
+    client, _, _ = talk([say_then_use("찾아볼게요. ", "slow"), reply], [text_reply("끝")])
+    first, release = running(client)
+    assert turn_of(client, first).doing["tool_name"] == "slow"
+    release()
+    until(lambda: turn_of(client, first).doing is None)
+    with client.websocket_connect(SOCKET) as ws:
+        ws.receive_json()
+        reply.allow(1)
+        events = receive_until(ws, "chat.completed")
+    assert deltas(events)[0]["delta"].startswith("찾아볼게요.") and started(events) == []
+
+
+def test_a_tool_running_before_the_first_word_is_in_the_steps(talk):  # noqa: F811
+    """글이 없으면 앱이 연결할 때 묻는 태스크에서 안다. 여기서도 보내면 앱은 같은 일을 두 번 한 것으로 적는다."""
+    client, _, _ = talk([say_then_use("", "slow"), text_reply("맑습니다.")], [text_reply("끝")])
+    first, release = running(client)
+    label = turn_of(client, first).doing["text"]
+    with client.websocket_connect(SOCKET) as ws:
+        ws.receive_json()
+        task = client.get(f"/api/v1/tasks/{first['task_id']}", headers={"Authorization": f"Bearer {TOKEN}"}).json()
+        release()
+        events = receive_until(ws, "chat.completed")
+    assert task["steps"] == [label] and started(events) == []
+    assert joined(events) == "맑습니다."
 
 
 def test_nothing_is_sent_before_the_first_word_or_after_the_last(talk):  # noqa: F811
@@ -194,8 +261,15 @@ def delta(answer, part, **more):
     return {"type": "chat.delta", "ts": "2026-12-28T00:00:00+00:00", "data": {**data, "seq": answer.pieces}}
 
 
+def tool(answer, text):
+    """툴을 시작했다."""
+    answer.pieces += 1
+    answer.doing = {"task_id": answer.task_id, "tool_name": "web_search", "text": text, "seq": answer.pieces}
+    return {"type": "tool.started", "ts": "2026-12-28T00:00:00+00:00", "data": answer.doing}
+
+
 def sent(relay, events):
-    return [e for e in map(relay.fit, events) if e is not None]
+    return [e for event in events for e in relay.fit(event)]
 
 
 async def test_pieces_still_on_the_way_are_not_sent_twice():
@@ -203,7 +277,7 @@ async def test_pieces_still_on_the_way_are_not_sent_twice():
     turns = Turns()
     _, events = answer_in(turns, "가", "나", "다")
     relay = Relay(turns)
-    (so_far,) = relay.catch_up()
+    ((_, so_far),) = relay.catch_up()
     assert (so_far["delta"], so_far["seq"]) == ("가나다", 3)
     assert sent(relay, events) == []
 
@@ -215,6 +289,27 @@ async def test_a_piece_the_bus_dropped_is_made_up_for():
     out = sent(relay, [events[0], events[2], events[3]])
     assert joined(out) == "가나다라" == answer.written()
     assert [e["data"].get("replace") for e in out] == [None, True]
+
+
+async def test_a_tool_still_on_the_way_is_not_started_again():
+    """앱은 같은 툴을 두 번 들으면 한 번 끝낸 것으로 적는다."""
+    turns = Turns()
+    answer, events = answer_in(turns, "찾아볼게요. ")
+    events += [tool(answer, "웹 검색"), tool(answer, "웹페이지 읽기")]
+    relay = Relay(turns)
+    assert [(kind, data.get("text")) for kind, data in relay.catch_up()] == [("chat.delta", None), ("tool.started", "웹페이지 읽기")]
+    assert sent(relay, events) == []
+    third = tool(answer, "지도 보기")
+    assert sent(relay, [third]) == [third]
+
+
+async def test_a_piece_dropped_before_a_tool_is_made_up_for():
+    turns = Turns()
+    answer, events = answer_in(turns, "찾아", "볼게요. ")
+    started = tool(answer, "웹 검색")
+    out = sent(Relay(turns), [events[0], started])
+    assert joined(out) == answer.written() and out[-1] == started
+    assert [e["type"] for e in out] == ["chat.delta", "chat.delta", "tool.started"]
 
 
 async def test_a_rewritten_answer_replaces_what_was_dropped():
@@ -235,7 +330,7 @@ async def test_an_answer_begun_again_replaces_the_old_one_on_the_same_connection
     assert joined(sent(relay, [*old, *new])) == "다시 쓴 글"
     # 여기까지의 글을 이미 받은 연결에 그 조각들이 늦게 와도 끝은 같다.
     late = Relay(turns)
-    first = [{"type": "chat.delta", "data": so_far} for so_far in late.catch_up()]
+    first = [{"type": kind, "data": data} for kind, data in late.catch_up()]
     assert joined([*first, *sent(late, new)]) == "다시 쓴 글" == answer.written()
 
 

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from . import schemas as s
 from .tools.addresses import KnownAddresses
@@ -97,8 +98,10 @@ class Answer:
     older: list[Answer] = field(default_factory=list)
     # 지금까지 쓴 글
     written: Callable[[], str] = str
-    # 지금까지 앱에 보낸 조각의 수. 마지막 조각의 차례 번호(seq)이기도 하다.
+    # 지금까지 앱에 보낸 조각과 툴 시작의 수. 마지막 것의 차례 번호(seq)이기도 하다.
     pieces: int = 0
+    # 지금 도는 툴을 시작할 때 보낸 것(tool.started)
+    doing: dict[str, Any] | None = None
     # 다 써서 저장하기 시작했다.
     saved: bool = False
     # 사용자가 쓴 글과 읽은 페이지의 링크
