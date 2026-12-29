@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.RuleClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -31,6 +32,8 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -69,6 +72,11 @@ class RuleSheetTest {
     @Volatile private var refusal: Pair<Int, String>? = null
     @Volatile private var checking: CountDownLatch? = null
 
+    /** 쓰기의 답을 잃는다. true 면 서버는 바꾼 뒤다. */
+    @Volatile private var lost: Boolean? = null
+    @Volatile private var listing: CountDownLatch? = null
+    @Volatile private var listFails = false
+
     private fun rule(id: String, instruction: String, said: String, enabled: Boolean) = JsonObject(
         mapOf(
             "id" to JsonPrimitive(id), "instruction" to JsonPrimitive(instruction),
@@ -77,14 +85,19 @@ class RuleSheetTest {
     )
 
     private fun answer(method: String, id: String, body: String): Pair<Int, String> {
-        if (method == "GET") return 200 to """{"items":$saved}"""
+        if (method == "GET") {
+            listing?.await(20, TimeUnit.SECONDS)
+            return if (listFails) 500 to "" else 200 to """{"items":$saved}"""
+        }
         writes += "$method $id $body".trim()
+        if (lost == false) throw IOException("fixture")
         checking?.await(20, TimeUnit.SECONDS)
         refusal?.let { return it.first to """{"error":{"message":"${it.second}"}}""" }
         val at = saved.indexOfFirst { it.getValue("id").jsonPrimitive.content == id }
         if (at < 0) return 404 to """{"error":{"message":"rule not found"}}"""
         if (method == "DELETE") return (204 to "").also { saved.removeAt(at) }
         saved[at] = JsonObject(saved[at] + Json.parseToJsonElement(body).jsonObject)
+        if (lost == true) throw IOException("fixture")
         return 200 to saved[at].toString()
     }
 
@@ -128,6 +141,45 @@ class RuleSheetTest {
         press("존댓말로 답하기 켜기")
         waitFor("켜 둔 규칙이 30개입니다. 하나를 끄고 켜 주세요.")
         assertEquals(1, compose.onAllNodes(hasText("꺼짐")).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `답을 잃으면 새로 읽은 목록을 보고 바뀌었는지 알린다`() {
+        open()
+        waitFor("답은 세 줄 안으로")
+        // 서버에서는 꺼졌다. 목록이 오면 옛 글을 지운다. 남겨 두면 그 글을 믿고 [켜기]를 눌러 도로 켠다.
+        lost = true
+        listing = CountDownLatch(1)
+        press("답은 세 줄 안으로 끄기")
+        waitFor("바뀌었는지 확인하지 못했습니다")
+        listing?.countDown()
+        waitFor("답은 세 줄 안으로 켜기")
+        compose.waitUntil("옛 글이 사라진다", 20_000) { !has("바뀌었는지 확인하지 못했습니다") }
+        assertFalse(has("바뀌지 않았습니다"))
+        // 서버에서는 그대로다. 다시 누르면 같은 것을 보낸다.
+        lost = false
+        press("존댓말로 답하기 켜기")
+        waitFor("바뀌지 않았습니다. 다시 눌러 주세요.")
+        lost = null
+        press("존댓말로 답하기 켜기")
+        waitFor("존댓말로 답하기 끄기")
+        assertFalse(has("바뀌지 않았습니다"))
+        assertEquals(listOf("""PATCH r1 {"enabled":false}""", """PATCH r2 {"enabled":true}""", """PATCH r2 {"enabled":true}"""), writes)
+    }
+
+    @Test
+    fun `목록도 읽지 못하면 모른다고 두고, 새로고침해 읽은 뒤에 알린다`() {
+        open()
+        waitFor("답은 세 줄 안으로")
+        lost = false
+        listFails = true
+        press("답은 세 줄 안으로 끄기")
+        waitFor("규칙을 확인하지 못했습니다")
+        assertTrue(has("바뀌었는지 확인하지 못했습니다"))
+        listFails = false
+        press("새로고침")
+        waitFor("바뀌지 않았습니다. 다시 눌러 주세요.")
+        assertTrue(has("답은 세 줄 안으로"))
     }
 
     @Test

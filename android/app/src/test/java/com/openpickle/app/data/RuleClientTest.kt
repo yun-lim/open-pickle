@@ -14,7 +14,9 @@ import org.junit.Test
 
 class RuleClientTest {
     private val requests = mutableListOf<String>()
-    private var waits = 0L
+
+    /** 서버가 아무 답이 없을 때 기다리는 시간과, 답을 다 받을 때까지의 시간(초). */
+    private var waits = 0 to 0L
     private val rule = """{"id":"rule_1","instruction":"답은 짧게","said":"앞으로 짧게 답해 줘","message_id":"msg_1","enabled":true}"""
 
     /** 한 요청에 [code] 와 [body] 로 답한다. [code] 가 null 이면 연결이 끊긴다. */
@@ -24,7 +26,7 @@ class RuleClientTest {
             ConnectionSettings("https://example.test", "fixture-only"),
             OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
-                waits = TimeUnit.NANOSECONDS.toSeconds(chain.call().timeout().timeoutNanos())
+                waits = chain.readTimeoutMillis() / 1000 to TimeUnit.NANOSECONDS.toSeconds(chain.call().timeout().timeoutNanos())
                 val sent = Buffer().also { request.body?.writeTo(it) }.readUtf8()
                 requests += "${request.method} ${request.url.encodedPath} $sent".trim()
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code ?: throw IOException("fixture"))
@@ -61,13 +63,13 @@ class RuleClientTest {
     @Test
     fun `모델에 물어 확인하는 고치기만 오래 기다린다`() = runBlocking {
         client(200, rule).update("rule_1", "답은 짧게")
-        assertEquals(60, waits)
+        assertEquals(60 to 60L, waits)
         client(200, rule).setEnabled("rule_1", false)
-        assertEquals(20, waits)
+        assertEquals(10 to 20L, waits)
         client(204).delete("rule_1")
-        assertEquals(20, waits)
+        assertEquals(10 to 20L, waits)
         client(200, "{}").list()
-        assertEquals(20, waits)
+        assertEquals(10 to 20L, waits)
     }
 
     @Test
