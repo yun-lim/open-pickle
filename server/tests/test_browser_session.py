@@ -26,6 +26,7 @@ from app.schemas import RiskLevel, VaultItemCreate
 from app.store import InMemoryStore
 from app.tools import browser_session, browser_worker
 from app.tools.addresses import KnownAddresses
+from app.tools.browser_files import made_files
 from app.tools.browser_session import BrowserSessions, browser_conversation_id, browser_user_text
 from app.tools.browser_worker import WebPageReader
 from app.tools.registry import ToolError, ToolUnsure, stop_saved, stop_wanted
@@ -385,6 +386,8 @@ async def browser(shop):
     reader = make_reader()
     sessions = BrowserSessions(reader, vault)
     browser_conversation_id.set("conv_test")
+    # 앞의 시험이 붙인 파일이 화면에 함께 적히지 않게 한다.
+    made_files.set([])
     yield Browser(sessions, vault)
     await sessions.close()
     await reader.close()
@@ -542,8 +545,10 @@ async def test_values_are_listed_except_passwords_and_cards(browser, shop):
                  "field 'a2'", "field '번호'", "field '뒷자리'", "field '알 수 없는 칸'"):
         assert f"{name} {hidden}" in listed
     assert f"select '유효기간' 선택지: 07월, 08월 {hidden}" in listed
+    # 시험 가게의 포트에 같은 숫자가 있을 수 있다.
+    told = json.dumps(page, ensure_ascii=False).replace(shop[0], "")
     for secret in ("pw-secret", "4111", "2222", "5555", "737", "3782"):
-        assert secret not in json.dumps(page, ensure_ascii=False)
+        assert secret not in told
 
 
 async def test_a_field_filled_from_the_vault_never_shows_its_value(browser, shop, monkeypatch):

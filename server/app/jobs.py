@@ -38,6 +38,7 @@ from .store import (
 )
 from .tools.addresses import KnownAddresses, find_addresses
 from .tools.memory import DISPLAY_ZONE
+from .tools.phone import PHONE_TOOLS
 from .tools.registry import Tool, ToolError, ToolRegistry
 from .tools.schedules import SCHEDULING_TOOLS, asked_at
 from .turns import Answer, Said
@@ -180,7 +181,7 @@ class Job:
         대신 ask_user 가 있고, 물은 뒤에는 그것만 남아 답을 쓰고 끝낸다.
         """
         tools = registry.without(
-            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+            IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS, *PHONE_TOOLS
         )
 
         async def ask(arguments: dict[str, Any]) -> str:
@@ -296,6 +297,16 @@ async def executed_before(store: Store, task_id: str, before: str = "멈추기 �
         if approval.task_id == task_id and approval.execution == "succeeded"
     ]
     return f"{before} 승인받아 실행한 일: {', '.join(done)}" if done else ""
+
+
+def _ended_note(task: s.Task | None) -> str:
+    """바뀐 조건을 전하기 전에 끝난 일의 결과. 대화에서 이것을 고쳐 답한다."""
+    ended = (task.result or task.error or "") if task is not None else ""
+    return (
+        "그 일이 먼저 끝나 전하지 못했고, 결과는 이미 대화에 올라갔습니다. 이 조건에 맞추려면 이미 찾은 것은 그대로 쓰고 "
+        f"달라지는 것만 여기서 고쳐 답하거나, 더 찾을 것이 많으면 아래 결과와 바뀐 조건을 함께 적어 {START_JOB} 으로 "
+        f"맡기세요.\n끝난 결과: {ended[:ENDED_MAX_CHARS]}"
+    )
 
 
 def _text(arguments: dict[str, Any], name: str) -> str:
@@ -450,7 +461,13 @@ class BackgroundJobs:
         origin = job_origin.get()
         if origin is None:
             raise ToolError("여기서는 맡긴 일을 바꿀 수 없습니다")
-        job, change = self._find(arguments), _text(arguments, "change")
+        job_id, change = _text(arguments, "job_id"), _text(arguments, "change")
+        if job_id not in self._jobs:
+            # 모델이 고르는 사이에 끝난 일이면 그 결과를 돌려준다.
+            task = await self._store.get_task(job_id)
+            if task is not None and task.kind == "background" and task.status in (s.TaskStatus.COMPLETED, s.TaskStatus.FAILED):
+                return _ended_note(task)
+        job = self._find(arguments)
         if not job.instructions:
             if not job.aside:
                 raise ToolError(
@@ -501,13 +518,7 @@ class BackgroundJobs:
                 "이미 결과를 정리하는 중이라 전하지 못했습니다. 곧 올라올 결과에는 이 조건이 들어 있지 않으니, 결과를 "
                 "받은 뒤 다시 말해 달라고 답하세요"
             )
-        task = await self._store.get_task(job.id)
-        ended = (task.result or task.error or "") if task is not None else ""
-        return (
-            "그 일이 먼저 끝나 전하지 못했고, 결과는 이미 대화에 올라갔습니다. 이 조건에 맞추려면 이미 찾은 것은 그대로 쓰고 "
-            f"달라지는 것만 여기서 고쳐 답하거나, 더 찾을 것이 많으면 아래 결과와 바뀐 조건을 함께 적어 {START_JOB} 으로 "
-            f"맡기세요.\n끝난 결과: {ended[:ENDED_MAX_CHARS]}"
-        )
+        return _ended_note(await self._store.get_task(job.id))
 
     async def cancel(self, arguments: dict[str, Any]) -> str:
         job = self._find(arguments)
