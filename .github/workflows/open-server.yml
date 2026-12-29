@@ -29,4 +29,4 @@ jobs:
         with: {python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml}
       - run: pip install -e ".[dev,browser]"
       - run: playwright install --with-deps --only-shell chromium
-      - run: pytest -q -n 4 --dist worksteal tests/test_save_card.py -k 'box_by_box or would_be_wrong or left_alone or shown_in_pieces'
+      - run: pytest -q -n 4 --dist worksteal tests/test_browser_handover.py tests/test_save_card.py tests/test_vault.py tests/test_browser_photo.py tests/test_improvements.py tests/test_save_login.py tests/test_browser_session.py

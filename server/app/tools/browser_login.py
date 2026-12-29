@@ -42,6 +42,7 @@ from .browser_session import (
     RISKY_ADDRESS,
     RISKY_LINK,
     BrowserSessions,
+    CardDoesNotFit,
     Element,
     Session,
     Step,
@@ -114,6 +115,10 @@ CARD_STOPPED = (
     "사용자가 카드를 볼트에 저장했고, 칸에 넣다가 도중에 멈췄습니다. 일부는 이미 들어갔을 수 있습니다. 버튼은 누르지 않았습니다. "
     "아래 화면을 보고 이 item_id 와 item_label 로 browser_act 의 fill_vault 를 처음부터 다시 하거나, 넣을 수 없는 칸이면 "
     "browser_ask_user 로 넘기세요"
+)
+CARD_NOT_TAKEN = (
+    "사용자가 카드를 볼트에 저장했지만, 이 화면의 칸에는 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. "
+    "버튼은 누르지 않았습니다. 다시 넣지 말고 browser_ask_user 로 화면을 넘기세요"
 )
 CARD_DIRECT_DONE = (
     "끝냈다고 했습니다. 볼트에는 아무것도 저장하지 않았습니다. 아래 화면에서 결제됐는지 확인하고 이어 가세요"
@@ -298,6 +303,8 @@ class LoginRequests:
                     return json.dumps({kind.name: kind.used, **saved, **page}, ensure_ascii=False)
                 except ToolUnsure:
                     raise
+                except CardDoesNotFit:
+                    note = CARD_NOT_TAKEN
                 except ToolError:
                     # 칸에 넣기 시작할 때 acted 를 새로 적는다(BrowserSessions.act).
                     note = kind.changed if session.acted is before else kind.stopped
@@ -621,9 +628,10 @@ class LoginRequests:
                     ASK_CARD,
                     "browser_visit 으로 연 결제 화면에 카드 번호와 유효기간이 필요하고 vault_list 에 이 사이트의 card 가 없을 때, "
                     "사용자가 카드를 적어 볼트에 저장하는 카드를 띄운다. 카드의 사이트는 서버가 지금 열린 페이지의 주소로 적는다. "
-                    "steps 에는 저장한 뒤 채울 칸만 적는다. 달과 해를 한 칸에 적으면 expiry 를 쓴다. 사용자가 저장하고 넣기를 "
-                    "고르면 그 칸에 넣고 화면을 돌려준다. 버튼은 누르지 않는다. CVC 는 저장하지 않으므로, 끝에 CVC 와 마지막 결제 "
-                    "버튼을 browser_ask_user 로 함께 넘긴다. 카드 번호, 유효기간, CVC 를 대화로 묻지 않는다.",
+                    "steps 에는 저장한 뒤 채울 칸만 적는다. 번호 칸이 여러 개로 나뉘어 있으면 첫 칸만 적는다. 달과 해를 한 칸에 "
+                    "적으면 expiry 를 쓴다. 사용자가 저장하고 넣기를 고르면 그 칸에 넣고 화면을 돌려준다. 버튼은 누르지 않는다. "
+                    "CVC 는 저장하지 않으므로, 끝에 CVC 와 마지막 결제 버튼을 browser_ask_user 로 함께 넘긴다. 카드 번호, "
+                    "유효기간, CVC 를 대화로 묻지 않는다.",
                     {
                         "type": "object",
                         "properties": {

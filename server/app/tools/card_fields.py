@@ -9,49 +9,89 @@ from typing import Any
 
 CARD_FIELDS = ("number", "exp_month", "exp_year", "expiry")
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-# 칸이 받는 글자 수, 이름, 선택지와, 같은 폼에서 그 뒤에 이어지는 칸들이 받는 글자 수
+# 칸이 받는 글자 수, 이름, 선택지와, 같은 폼에서 바로 앞에 있는 칸들과 이 칸부터 이어지는 칸들이 받는 글자 수와 든 글
 FIELD_JS = """
 el => {
   const names = [el.placeholder, el.getAttribute('aria-label'), ...[...(el.labels ?? [])].map(label => label.innerText)];
+  const inputs = (INPUTS)(el), at = inputs.indexOf(el), all = inputs.map(one => [one.maxLength, one.value]);
   return {
     max: el.maxLength ?? -1, name: names.filter(Boolean).join(' '), options: [...(el.options ?? [])].map(o => [o.label, o.value]),
-    boxes: (BOXES)(el).map(box => box.maxLength),
+    before: at < 0 ? [] : all.slice(Math.max(0, at - 4), at), boxes: at < 0 ? [[-1, el.value ?? '']] : all.slice(at),
   };
 }
 """
-BOXES_JS = """
-el => {
-  const inputs = [...(el.form ?? document).querySelectorAll('input')].filter(one =>
-    ['text', 'tel', 'number', 'password'].includes(one.type) && one.getBoundingClientRect().width > 0);
-  return inputs.includes(el) ? inputs.slice(inputs.indexOf(el)) : [];
-}
+INPUTS_JS = """
+el => [...(el.form ?? document).querySelectorAll('input')].filter(one =>
+  ['text', 'tel', 'number', 'password'].includes(one.type) && one.getBoundingClientRect().width > 0)
 """
-FIELD_JS = FIELD_JS.replace("BOXES", BOXES_JS.strip())
+FIELD_JS = FIELD_JS.replace("INPUTS", INPUTS_JS.strip())
+NEXT_BOXES_JS = f"el => {{ const inputs = ({INPUTS_JS.strip()})(el); return inputs.slice(inputs.indexOf(el)); }}"
+
+
+class DoesNotFit(ValueError):
+    """칸이 카드의 값을 다 받지 않는다."""
 
 
 async def write_card(handle: Any, field: str, value: str, timeout: int) -> None:
-    """값을 적거나 고른다. 맞는 선택지가 없으면 오류를 낸다. 오류에는 값이 들어 있을 수 있다."""
+    """값을 적거나 고른다. 맞는 선택지가 없거나 칸에 다 들어가지 않으면 오류를 낸다. 오류에는 값이 들어 있을 수 있다."""
     found = await handle.evaluate(FIELD_JS)
     if found["options"]:
         await handle.select_option(index=_option(found["options"], field, value), timeout=timeout)
-    elif field == "number" and (count := _boxes(found["boxes"], len(digits := re.sub(r"[\s-]", "", value)))):
-        boxes = await (await handle.evaluate_handle(BOXES_JS)).get_properties()
-        for box, size in zip(list(boxes.values())[:count], found["boxes"], strict=False):
-            await box.as_element().fill(digits[:size], timeout=timeout)
-            digits = digits[size:]
+    elif field == "number":
+        await _write_number(handle, re.sub(r"[\s-]", "", value), found, timeout)
     else:
-        await handle.fill(_written(field, value, found["max"], found["name"]), timeout=timeout)
+        text = _written(field, value, found["max"], found["name"])
+        if 0 <= found["max"] < len(text):
+            raise DoesNotFit
+        await handle.fill(text, timeout=timeout)
+
+
+async def _write_number(handle: Any, number: str, found: dict[str, Any], timeout: int) -> None:
+    """번호 칸이 나뉘어 있으면 이어지는 칸까지 나누어 적는다. 모델은 첫 칸만 고르기도, 칸마다 한 단계씩 적기도 한다."""
+    before, sizes = found["before"], [size for size, _ in found["boxes"]]
+    left = number[_written_before(before, number) :]
+    count = _boxes(sizes, len(left))
+    if len(left) == len(number) and before:
+        size, text = before[-1]
+        # 바로 앞 칸이 번호의 첫 칸이거나 번호가 이미 다 들어 있으면, 여기서부터 적은 번호는 틀린 번호다.
+        if (not text and _boxes([size, *sizes], len(number))) or re.sub(r"\D", "", text) == number:
+            raise DoesNotFit
+    if not count and (len(left) < len(number) or 0 <= found["max"] < len(number)):
+        raise DoesNotFit
+    if count:
+        boxes = await (await handle.evaluate_handle(NEXT_BOXES_JS)).get_properties()
+        rest = left
+        for box, size in zip(list(boxes.values())[:count], sizes, strict=False):
+            await box.as_element().fill(rest[:size], timeout=timeout)
+            rest = rest[size:]
+    else:
+        await handle.fill(number, timeout=timeout)
+    # 글자 수를 적어 두지 않고 스크립트로 자르는 칸도 있다. 사이트가 * 로 가려 보이는 칸은 확인할 수 없다.
+    texts = [text for _, text in (await handle.evaluate(FIELD_JS))["boxes"]]
+    if re.search(r"[*•●]", "".join(texts[: count or 1])) is None and not re.sub(r"\D", "", "".join(texts)).startswith(left):
+        raise DoesNotFit
+
+
+def _written_before(before: list[list[Any]], number: str) -> int:
+    """바로 앞의 나뉜 칸들에 이미 들어간 번호의 자릿수."""
+    for start in range(len(before)):
+        text = "".join(text for _, text in before[start:])
+        if all(4 <= size <= 6 and len(text) == size for size, text in before[start:]) and number.startswith(text):
+            return len(text)
+    return 0
 
 
 def _boxes(sizes: list[int], length: int) -> int:
-    """번호가 나뉘어 들어갈 칸의 수. 나뉜 칸이 아니면 0 이다."""
+    """번호가 나뉘어 들어갈 칸의 수. 나뉜 칸이 아니면 0 이다. 세 자리보다 짧은 칸은 유효기간의 칸이다."""
     total = 0
     for count, size in enumerate(sizes, 1):
-        if not 2 <= size <= 6:
-            return 0
         total += size
-        if total >= length:
-            return count if total == length else 0
+        if not 3 <= size <= 6 or total > length:
+            return 0
+        if total == length:
+            return count
+        if size == 3:
+            return 0
     return 0
 
 
