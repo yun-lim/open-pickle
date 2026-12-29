@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import date, datetime, timedelta
+from itertools import product
 from urllib.parse import parse_qs
 
 import httpx
@@ -15,12 +17,14 @@ from app.agent import LEARN, LEARN_TOOLS
 from app.answer_check import find_claim
 from app.jobs import JOB_RECORD, Job, JobOrigin
 from app.learning import (
+    _YES,
     HOW_TO_DROP,
     NOT_ASKED,
     NOTHING_FOUND,
     OFFER,
     PICK_PROMPT,
     QUESTION,
+    YES_MAX_CHARS,
     count_letters,
 )
 from app.main import _offer_learning
@@ -185,6 +189,10 @@ def refused(client, sent, google, said):
         *("내일 일정 알아봐 줘", "금요일 3시 미용실 일정 기억해 둬", "어제 온 메일 기억나?", "구글에서 맛집 알아봐 줘"),
         *("회의 메일 내용 파악해 줘", "내 메일은 기억하지 마", "내 메일이랑 일정 보고 나에 대해 알아 둬"),
         *("좋아, 메일은 보지 말고 일정만", "응 근데 메일은 빼고 해 줘"),
+        # 좋다는 말처럼 시작하거나 끝나는 거절과 딴말
+        *("안 해도 돼", "안 봐도 돼요", "해도 돼?", "해도 되는데 지금은 말고", "진행하지 마", "진행 상황 알려 줘", "물론 싫지", "물론 아니지"),
+        *("당연하지 않아", "그럼요 하지 마세요", "좋지만 나중에", "👎", "👌 말고", "ㅋㅋ", "아니 ㅎㅎ", "네 괜찮아요 ^^"),
+        *("ㅇㅎ", "ㅇㅎㅎ", "아 ㅇㅎ", "네 ㅇㅎ", "네ㅇㅎ", "아,ㅇㅎ", "ㅇㅇ ㅇㅎ"),
     ],
 )
 def test_only_a_short_yes_lets_it_look(pickle, google, said):
@@ -219,11 +227,27 @@ def test_a_yes_after_the_result_does_not_look_again(pickle, google):
     assert len(wait_for_job(client, "completed")) == 1 and len(listed(sent)) == 1
 
 
-@pytest.mark.parametrize("said", ["응", "ㅇㅇ 좋아", "네, 부탁드려요!", "응 찾아봐 줘", "그래 그렇게 하자"])
+@pytest.mark.parametrize(
+    "said",
+    [
+        *("응", "ㅇㅇ 좋아", "네, 부탁드려요!", "응 찾아봐 줘", "그래 그렇게 하자", "네ㅎㅎ", "네 ^^", "ㅇㅋ", "ㅇㅋㅋㅋ", "ㅇㅇㅎㅎ", "해도 돼", "네 찾아봐도 돼요"),
+        *("네 ㅎㅎ", "ㅇㅇ ㅎㅎ", "네네ㅎㅎ", "네 진행해 주세요", "물론", "물론이죠", "그럼요", "당연하지", "당연하죠!", "좋지", "👌", "네 👍"),
+    ],
+)
 def test_a_yes_starts_it(pickle, google, said):
     google.meet("필라테스", 1, 8, 15)
     client, _ = pickle(*GO, picks=[PILATES])
     assert "필라테스" in learn(client, said)
+
+
+def test_a_repeated_yes_is_judged_quickly():
+    """한 낱말을 두 가지로 읽을 수 있으면 되풀이한 말에서 경우의 수가 두 배씩 늘어 서버가 멈춘다."""
+    words = "응 네 ㅇ ㅇㅋ ㅇㅎ ㅇㅇㅎ ㄱㄱ 👌 그래요 하자 좋아요 좋지 물론 당연하지 해줘 찾아봐 찾아봐줘 해도돼 진행해줘 부탁해요 일정만".split()
+    for pair in product(words, words):
+        said = ("".join(pair) * YES_MAX_CHARS)[: YES_MAX_CHARS - 1] + "?"
+        began = time.perf_counter()
+        assert not _YES.fullmatch(said)
+        assert time.perf_counter() - began < 0.2, said
 
 
 def test_a_request_is_asked_about_first(pickle, google):
@@ -303,6 +327,9 @@ def test_once_or_long_ago_is_not_a_habit(pickle, google):
         ("일정에서 기억해 둘 것을 찾아볼까요?", "응", None, "일정"),
         ("메일에서 기억해 둘 것을 찾아볼까요?", "응", None, "메일"),
         (QUESTION, "응", "calendar", "일정"),
+        # 모델이 글이 아닌 것을 주면 적지 않은 것으로 본다.
+        (QUESTION, "일정만", ["mail"], "일정"),
+        ("메일에서 기억해 둘 것을 찾아볼까요?", "응", {"a": 1}, "메일"),
         # 어긋나면 읽지 않는다.
         (QUESTION, "일정만", "mail", ""),
         ("일정에서 기억해 둘 것을 찾아볼까요?", "메일만", None, ""),
