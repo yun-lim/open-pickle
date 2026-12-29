@@ -31,6 +31,7 @@ from ..store import new_id, utcnow
 from ..totp import BadKey, read_key
 from ..vault import EXPIRY, Vault, can_fill
 from .browser_handover import (
+    ACTION_SECONDS,
     MAX_REMEMBERED,
     READ_FIELD_SECONDS,
     WAIT_SECONDS,
@@ -387,7 +388,7 @@ class LoginRequests:
         if kind is CARD:
             only_save, action = moved, f"{names} 칸에 넣습니다. 버튼은 누르지 않습니다"
         else:
-            only_save = moved or await does_more(last, pressed)
+            only_save = moved or await does_more(last, pressed, ACTION_SECONDS)
             press = "에서 Enter 를" if last.action == "enter" else "을(를)"
             code_too = f". {CODE_ON_CARD}" if item and "totp" in item.fields else ""
             action = f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다{code_too}"

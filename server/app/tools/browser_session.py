@@ -920,12 +920,12 @@ async def _write_code(field: Any, code: str) -> None:
         await box.fill(digit, timeout=STEP_TIMEOUT_MS)
 
 
-async def does_more(last: Step, pressed: Element) -> bool:
+async def does_more(last: Step, pressed: Element, seconds: float) -> bool:
     """누르는 것이 '회원 탈퇴' 처럼 로그인이 아닌 일일 수 있는지. 로그인의 승인만으로 그런 것을 누르지 않게 한다."""
     from playwright.async_api import Error as PlaywrightError
 
     try:
-        async with asyncio.timeout(PRESS_READ_SECONDS):
+        async with asyncio.timeout(seconds):
             found = await pressed.handle.evaluate(PRESSES_JS)
     except (PlaywrightError, TimeoutError):
         raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
@@ -1772,7 +1772,7 @@ class BrowserSessions:
             last, pressed = plan[-1]
             alone = all(step is code[0] or step.action in ("click", "enter") for step in act.steps)
             # 확인 버튼이 아니라 탈퇴나 결제 버튼이면 따로 승인을 받는다.
-            if alone and (last.action == "fill_vault" or not await does_more(last, pressed)):
+            if alone and (last.action == "fill_vault" or not await does_more(last, pressed, PRESS_READ_SECONDS)):
                 session.with_login = act
 
     def assess(self, arguments: dict[str, Any]) -> RiskLevel:
