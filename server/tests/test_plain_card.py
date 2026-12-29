@@ -352,7 +352,7 @@ def show_shop(sessions, *, risky="59,800원 결제하기", href="", enabled=True
             href=href if kind == "link" else "",
             submit=False,
             form=(0, 0),
-            search=False,
+            search="",
         )
         for ref, (kind, name) in enumerate(kinds, 1)
     }

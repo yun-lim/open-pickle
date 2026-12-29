@@ -78,10 +78,15 @@ MAX_VALUE_CHARS = 80
 MAX_FIND_CHARS = 100
 # 무언가를 바꾸지 않는 요청
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
-# 사이트에 닿기 전에 끝난 요청의 오류. 막힌 주소와 연결하지 못한 주소는 검사 프록시가 TUNNEL 로 끝낸다.
-NOT_SENT = re.compile(r"ERR_(TUNNEL_|PROXY_|CERT_|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))")
+# 사이트에 닿기 전에 끝난 요청의 오류. 막힌 주소와 연결하지 못한 주소는 검사 프록시가 TUNNEL 로 끝낸다. https 페이지가
+# http 로 보내 브라우저가 막은 것에는 ERR_ 가 붙지 않는다. 암호 연결의 다른 오류(SSL_PROTOCOL_ERROR 등)는 가게가 주문을
+# 받은 뒤에도 난다.
+NOT_SENT = re.compile(
+    r"mixed-content|ERR_(TUNNEL_|PROXY_|CERT_|SSL_(VERSION_OR_CIPHER_MISMATCH|UNRECOGNIZED_NAME_ALERT)"
+    r"|UNSAFE_PORT|UNKNOWN_URL_SCHEME|BLOCKED_BY_(CLIENT|CSP))"
+)
 # 페이지가 그만뒀거나, 온 답을 브라우저가 페이지에 주지 않은 요청의 오류. 연결이 끊긴 것이 아니다.
-NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE)")
+NOT_CUT = re.compile(r"ERR_(ABORTED|FAILED|BLOCKED_BY_RESPONSE|CONTENT_DECODING_FAILED)")
 MAX_FRAMES = 6
 PAGE_TEXT_CHARS = 3_000
 STEP_TIMEOUT_MS = 5_000
@@ -139,6 +144,18 @@ RISKY_LINK = re.compile(
     re.IGNORECASE,
 )
 READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", re.IGNORECASE)
+
+# 검색 폼의 버튼이 찾기만 한다는 말
+SEEKS = re.compile(rf"검색|찾기|{READ_ONLY_LINK.pattern}|search|find", re.IGNORECASE)
+# 뒤에 '안내' 같은 말이 더 있어도 하려는 일이 분명한 말
+DOING = re.compile(r"(?:삭제|탈퇴|해지|취소|로그아웃|결제|구매|주문|송금|이체|신청|동의|확정)\s?하기")
+# 글이 없는 버튼과 칸이 검색용이라는 표시. 이름이 아니라 name, id, class 에서도 찾는다.
+SEEKS_HINT = re.compile(rf"{SEEKS.pattern}|srch|sch|query|keyword|[🔍🔎]", re.IGNORECASE)
+# 폼에 있으면 검색이 아닌 칸. '카드 검색' 은 검색이다.
+PAYING_FIELD = re.compile(
+    r"카드 ?번호|비밀 ?번호|패스워드|유효 ?기간|pass ?(?:word|wd|code)|pwd|card[ _-]?(?:no|num|code|holder|exp|cv)"
+    r"|(?<![a-z])cc-|cvc|cvv"
+)
 
 # 이름에 있으면 누를 때 돈이 들 수 있는 말
 PAYING = re.compile(
@@ -239,7 +256,7 @@ ELEMENT_SELECTOR = (
 )
 
 DESCRIBE_JS = """
-(elements, texts = new Map(), size = text => text.replace(/\\s+/g, '').length) => elements.map(el => {
+(elements, texts = new Map(), size = text => text.replace(/\\s+/g, '').length, sending = new Map()) => elements.map(el => {
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' || tag === 'button' ? (el.type || '').toLowerCase() : '';
   const rect = el.getBoundingClientRect();
@@ -268,6 +285,33 @@ DESCRIBE_JS = """
     el.title, el.querySelector?.('img[alt]')?.alt, el.alt, el.name, el.id,
   ];
   const name = (names.find(value => value && value.trim()) || '').replace(/\\s+/g, ' ').trim();
+  // 주소로 보내는 폼(method=get)이면 무엇이 보내는지 본다. 칸에서 엔터를 치면 그 폼의 첫 제출 버튼을 누른 것과 같다.
+  let sends = null;
+  if ((el.form?.getAttribute('method') || '').toLowerCase() === 'get') {
+    const submits = b => b.form === el.form && ['submit', 'image'].includes(b.type);
+    const key = submits(el) ? el : el.form;
+    if (!sending.has(key)) {
+      const said = [...document.querySelectorAll('button, input, select, textarea')].filter(b => b.form === el.form);
+      const button = submits(el) ? el : said.find(submits), url = el.form.getAttribute('action') || '';
+      const inside = button ? [button, ...button.querySelectorAll('[alt], [aria-label], [title]')] : [];
+      const byIds = (button?.getAttribute('aria-labelledby') || '').split(/\\s+/).map(id => id && document.getElementById(id));
+      sending.set(key, button && {
+        says: [
+          ...[...byIds, ...(button.labels || [])].map(label => label?.textContent),
+          button.tagName === 'INPUT' ? button.type === 'submit' && button.value : button.textContent,
+          ...inside.flatMap(part => ['aria-label', 'alt', 'title'].map(key => part.getAttribute(key))),
+        ].filter(text => text && text.trim()).map(text => text.replace(/\\s+/g, ' ').trim().slice(0, 500)),
+        hint: ['name', 'id', 'class'].map(key => button.getAttribute(key) || '').join(' '),
+        elsewhere: button.hasAttribute('formaction') || !/^(get)?$/i.test(button.getAttribute('formmethod') || ''),
+        to: URL.canParse(url, document.baseURI) ? new URL(url, document.baseURI).href : '',
+        fields: said.map(field => [
+          field.getAttribute('aria-label'), field.placeholder, field.getAttribute('name'), field.id,
+          field.getAttribute('autocomplete'), ...[...(field.labels || [])].map(label => label.textContent),
+        ].filter(Boolean).join(' ')),
+      });
+    }
+    sends = sending.get(key) || null;
+  }
   const writes = kind === 'field' || kind === 'password';
   const masked = kind === 'password' || (style.webkitTextSecurity || 'none') !== 'none';
   let value = null, about = '';
@@ -286,8 +330,11 @@ DESCRIBE_JS = """
     about = [...names, el.name, el.id, el.autocomplete, near].filter(Boolean).join(' ');
   }
   const form = el.form;
-  const search = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
-    form.hasAttribute('action') && !form.querySelector('input[type=password]');
+  // 이름이 action 인 칸이 있으면 form.action 은 그 칸이다.
+  const action = form && form.getAttribute('action');
+  const searches = !!form && (form.getAttribute('method') || '').toLowerCase() === 'get' &&
+    form.hasAttribute('action') && !form.querySelector('input[type=password]') && URL.canParse(action, document.baseURI);
+  const search = searches ? new URL(action, document.baseURI).href : '';
   return {
     visible, kind, href, name: name.slice(0, 500), submit: type === 'submit' || type === 'image',
     form: form ? [...document.forms].indexOf(form) : -1, search,
@@ -296,6 +343,7 @@ DESCRIBE_JS = """
     locked: writes && (el.readOnly === true || el.getAttribute('aria-readonly') === 'true'),
     off: kind !== 'link' && !!el.closest('[aria-disabled="true"]'), aside: !!el.closest('[aria-hidden="true"]'),
     id: el.name || el.id || '', about, masked, filled: !!value?.trim(), value: masked ? '' : value,
+    sends,
   };
 })
 """
@@ -363,7 +411,8 @@ class Element:
     href: str
     submit: bool
     form: tuple[int, int]
-    search: bool
+    # 검색 폼에 든 것이면 그 폼을 보낼 주소
+    search: str
     # 눌러서 고르기만 하고 글은 적을 수 없는 칸(readonly)인지
     locked: bool = False
     # 다시 그려도 같은 칸인지 알아보는 표시(호스트, 종류, name 이나 id, 이름)와, 화면에 하나뿐인지
@@ -373,6 +422,8 @@ class Element:
     since: int = 0
     # 가리지 않은 이름. 누르기 전에 견주는 데만 쓴다.
     raw_name: str = field(default="", repr=False)
+    # 검색 폼에 있으면 누르거나 엔터를 칠 때 그 폼을 보내는 버튼 (_may_not_search)
+    sends: dict[str, Any] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -438,13 +489,21 @@ class Session:
         if self.declined is not None and self.declined[0] == browser_task_id.get():
             raise self.declined[1]
 
-    def requests(self, pressed: bool) -> list[Any]:
-        """비서가 보낸 요청. 누르지 않고 연 것이면 페이지가 뒤에서 스스로 보내는 요청(접속 기록)은 뺀다."""
+    def finds(self, searched: str) -> bool:
+        """찾기만 했는지. 검색 폼의 주소(searched)로 옮겨 갔을 때만이다. 같은 폼의 버튼이 스크립트로 주문을 보내기도 한다."""
+        wanted = f"GET {_address(searched)}"
+        return bool(searched) and any(
+            r.is_navigation_request() and request_address(r) == wanted for r in self.asked or ()
+        )
+
+    def requests(self, pressed: bool, searched: str = "") -> list[Any]:
+        """비서가 보낸 요청. 누르지 않고 연 것이나 찾기만 한 것이면 페이지가 뒤에서 스스로 보내는 요청(접속 기록)은 뺀다."""
+        pressed = pressed and not self.finds(searched)
         return [r for r in self.asked or () if pressed or r.is_navigation_request()]
 
-    def awaits_order(self, pressed: bool) -> bool:
+    def awaits_order(self, pressed: bool, searched: str) -> bool:
         """무언가를 바꿀 수 있는 것을 보냈고, 그 뒤에 올 페이지가 아직 오지 않았는지."""
-        sent = any(r.method not in SAFE_METHODS for r in self.requests(pressed))
+        sent = any(r.method not in SAFE_METHODS for r in self.requests(pressed, searched))
         return sent and self.answers is not None and self.answers.page_due
 
     def hear(self, request: Any) -> None:
@@ -462,6 +521,10 @@ class Session:
                     self.sent.pop(page, None)
             elif not self.photographed and request.method not in SAFE_METHODS:
                 self.sent.setdefault(page, set()).add(request_address(request))
+
+    def half_read(self) -> bool:
+        """맨 위 페이지의 답이 오다 끊겼는지. 온 데까지는 보이지만, 다 열렸다는 신호는 오지 않는다."""
+        return any(_cut_off(r) and _came_to_page(r) for r in self.asked or ())
 
     def login_for(self, host: str) -> Window | None:
         """비서가 그 사이트로 돌아갈 때 쓸 창. 로그인한 창이 없으면 만지기만 한 창이다."""
@@ -605,6 +668,41 @@ def _is_risky_link(element: Element, window: Window) -> bool:
     return _risky_address(element.href, logged_in=window.carries(_host(element.href)))
 
 
+def _does_more(name: str) -> bool:
+    """검색 폼에 든 버튼의 이름이 결제나 삭제처럼 찾기가 아닌 일인지.
+
+    우리말은 하는 일이 끝에 온다. '결제 내역 조회' 는 찾기이고 '구매 안내 확인 후 결제' 는 아니다.
+    """
+    if DOING.search(name):
+        return True
+    does, seeks = (max((m.start() for m in kind.finditer(name)), default=-1) for kind in (RISKY_LINK, SEEKS))
+    return does > seeks and not re.match(r"(?:search|find)\b", name, re.IGNORECASE)
+
+
+def _may_not_search(element: Element, window: Window) -> bool:
+    """검색 폼(method=get)을 보내는 버튼이 찾기 말고 다른 일을 할 수 있는지.
+
+    상품 화면을 통째로 그런 폼에 넣고, 버튼이 누르는 순간 post 로 바꾸거나 스크립트로 주문을 보내는 가게가 있다. 스크립트가
+    할 일은 알 수 없으므로 버튼이 스스로 밝힌 것을 모두 본다. 글이 없는 버튼은 검색 버튼이라는 표시가 있을 때만 검색으로 본다.
+    """
+    button = element.sends
+    if button is None:
+        return False
+    if button["elsewhere"] or any(map(_does_more, button["says"])):
+        return True
+    if any(PAYING_FIELD.search(_words(field)) for field in button["fields"]):
+        return True
+    if _risky_address(button["to"], logged_in=window.carries(_host(button["to"]))):
+        return True
+    if any(re.search(r"[^\W_]", name) for name in button["says"]):
+        return False
+    hints = [*button["says"], button["hint"]]
+    if not element.submit:
+        # 엔터를 친 칸이 검색 칸이면 옆의 그림 버튼도 검색 버튼이다.
+        hints += [element.name, "search" if SEARCH_KEY.fullmatch(element.key[2]) else ""]
+    return not any(map(SEEKS_HINT.search, hints))
+
+
 def _connects(name: str, url: str) -> bool:
     """다른 계정을 연결하거나 다른 계정으로 로그인하는 링크인지."""
     path = _words(unquote_plus(urlsplit(url).path))
@@ -628,14 +726,23 @@ def _element_name(hidden: str, frame_index: int, frame_host: str) -> str:
 
 def request_address(request: Any) -> str:
     """뒤에 붙는 값(?)을 뺀 요청의 주소."""
-    url = urlsplit(request.url)
-    return f"{request.method} {url.scheme}://{url.netloc}{url.path}"
+    return f"{request.method} {_address(request.url)}"
+
+
+def _address(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}{parts.path}"
 
 
 def _cut_off(request: Any) -> bool:
-    """보냈지만 답이 오기 전에 연결이 끊긴 요청인지."""
-    failure = request.failure
-    return bool(failure) and not NOT_CUT.search(failure) and request.timing["responseStart"] < 0
+    """보냈지만 답이 오기 전이나 오는 도중에 연결이 끊긴 요청인지."""
+    return bool(request.failure) and not NOT_CUT.search(request.failure)
+
+
+def _came_to_page(request: Any) -> bool:
+    """맨 위 페이지를 옮기는 요청이고 답이 오기 시작했는지."""
+    began = request.timing["responseStart"] >= 0
+    return began and request.is_navigation_request() and request.frame.parent_frame is None
 
 
 def element_key(frame: Any, info: dict[str, Any]) -> tuple[str, ...]:
@@ -1129,7 +1236,7 @@ class BrowserSessions:
         if session.answers is not None and await session.answers.wait():
             self._expect_nothing(session)
         for state, timeout in (("domcontentloaded", self._reader.timeout_ms), ("networkidle", 3_000)):
-            if state == "domcontentloaded" and session.files.cut_short:
+            if state == "domcontentloaded" and (session.files.cut_short or session.half_read()):
                 continue
             try:
                 await session.page.wait_for_load_state(state, timeout=timeout)
@@ -1138,25 +1245,34 @@ class BrowserSessions:
         if session.answers is not None and session.answers.all_came:
             self._expect_nothing(session)
 
-    async def _read_after(self, session: Session, pressed: bool) -> str:
-        """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다."""
+    async def _read_after(self, session: Session, pressed: bool, searched: str = "") -> str:
+        """비서가 열거나 누른 뒤의 페이지를 읽는다. pressed 는 버튼이나 승인받은 링크를 누른 것인지다.
+
+        searched 는 사용자가 말한 낱말로 찾은 검색 폼의 주소다. 페이지가 함께 보낸 방문 기록이 끊겨도 결과를 읽어 준다.
+        """
         dialogs, ended, downloads = session.dialogs, session.ended, session.downloads
         result = await self._read(session)
         no_screen = session.page.url.startswith("chrome-error:")
+        if session.half_read():
+            # 답의 머리만 왔거나 보일 글이 오기 전에 끊겼다.
+            no_screen = no_screen or not json.loads(result)["text"]
         if session.window.sites and session.window.approved and not no_screen:
             # 다른 사이트의 계정으로 로그인하면 돌아온 사이트에도 로그인된다. 동의 화면을 거치기도 한다.
             await session.signed_in(session.site)
-        if error := self._unanswered(session, pressed, no_screen):
+        if error := self._unanswered(session, pressed, no_screen, searched):
             # 읽은 화면은 버려지므로, 한 번만 알리는 것은 다음에 읽을 때 알린다.
             session.dialogs, session.ended, session.downloads = dialogs, ended, downloads
             raise error
         return result
 
-    async def _in_time(self, session: Session, reading: Coroutine[Any, Any, str], pressed: bool) -> str:
+    async def _in_time(
+        self, session: Session, reading: Coroutine[Any, Any, str], pressed: bool, searched: str = ""
+    ) -> str:
         """누르거나 링크를 연 뒤의 화면. 사이트가 끝내 답하지 않거나 사용자가 멈추라고 하면 더 기다리지 않는다.
 
         새 페이지의 답이 올 때까지 Chromium 은 지금 화면도 읽어 주지 않아, 그냥 두면 프록시가 연결을 끊는 60초까지 막힌다.
-        보낸 것은 끊지 않으므로 늦게 온 결과는 browser_look 으로 볼 수 있다. pressed 는 버튼을 누른 것인지다.
+        보낸 것은 끊지 않으므로 늦게 온 결과는 browser_look 으로 볼 수 있다. pressed 는 버튼을 누른 것인지고,
+        searched 는 그 버튼이 든 검색 폼의 주소다.
         """
         loop, stopped = asyncio.get_running_loop(), None
         work, began = asyncio.ensure_future(reading), loop.time()
@@ -1168,7 +1284,7 @@ class BrowserSessions:
                 patience = STOP_READING_SECONDS if session.answers is None else STOP_SECONDS
                 if stopped is not None and now - stopped > patience:
                     break
-                if session.awaits_order(pressed) and now - began > SENT_SECONDS:
+                if session.awaits_order(pressed, searched) and now - began > SENT_SECONDS:
                     break
             else:
                 return work.result()
@@ -1176,17 +1292,20 @@ class BrowserSessions:
             if not work.done():
                 work.cancel()
                 await asyncio.wait({work})
-        error = self._unanswered(session, pressed, no_screen=True)
+        error = self._unanswered(session, pressed, True, searched)
         if stopped is not None:
-            raise ToolUnsure(STOPPED_AFTER) if pressed and not isinstance(error, ToolUnsure) else error
+            unsure = pressed and not session.finds(searched) and not isinstance(error, ToolUnsure)
+            raise ToolUnsure(STOPPED_AFTER) if unsure else error
         raise ToolUnsure(f"{error}. {LOOK_LATER}")
 
     @staticmethod
-    def _unanswered(session: Session, pressed: bool, no_screen: bool) -> ToolError | None:
+    def _unanswered(
+        session: Session, pressed: bool, no_screen: bool, searched: str = ""
+    ) -> ToolError | None:
         """보낸 것이 답을 받지 못했으면 올릴 오류. 됐을 수 있으면 ToolUnsure, 다시 해도 되면 ToolError 다."""
-        asked = [r for r in session.requests(pressed) if not NOT_SENT.search(r.failure or "")]
+        asked = [r for r in session.requests(pressed, searched) if not NOT_SENT.search(r.failure or "")]
         sent = [r for r in asked if r.method not in SAFE_METHODS]
-        maybe = [r for r in sent if _cut_off(r)]
+        maybe = [r for r in sent if _cut_off(r) and not _came_to_page(r)]
         if no_screen:
             session.elements = {}
             carries = session.window.carries
@@ -1229,11 +1348,11 @@ class BrowserSessions:
         page = session.page
         title = session.hide(await page.title())
         # 이동을 끊은 페이지에는 body 가 없을 수 있다.
-        if session.answers is None:
+        if session.answers is None and not session.half_read():
             body = await page.inner_text("html")
         else:
             # 옮겨 갈 페이지의 답을 기다리는 동안 Chromium 은 지금 화면도 읽어 주지 않아, inner_text 는 30초 뒤에 실패한다.
-            # 답이 오거나 프록시가 연결을 끊을 때까지 기다린다.
+            # 답이 오거나 프록시가 연결을 끊을 때까지 기다린다. 답의 머리만 온 페이지에는 html 도 없을 수 있다.
             body = await page.evaluate("document.documentElement?.innerText") or ""
         body = session.hide(body)
         text = "\n".join(line for line in (raw.strip() for raw in body.splitlines()) if line)
@@ -1269,6 +1388,7 @@ class BrowserSessions:
                     search=info["search"],
                     locked=info["locked"],
                     key=element_key(frame, info),
+                    sends=info["sends"],
                 )
                 visible[element] = info
         session.stopped_by = await find_human_check(page)
@@ -1474,6 +1594,8 @@ class BrowserSessions:
         one_search_form = all(e.search and e.form == last.form for _, e in plan)
         if not one_search_form or not (step.action == "enter" or last.submit):
             return RiskLevel.HIGH
+        if _may_not_search(last, session.window):
+            return RiskLevel.HIGH
         # 로그인한 창에 열린 다른 사이트나 광고 프레임의 검색 폼은 로그인한 사이트로 보낼 수 있다.
         window, hosts = session.window, {_host(e.frame.url) for _, e in plan}
         if window.sites and not all(window.carries(host) for host in hosts):
@@ -1577,7 +1699,8 @@ class BrowserSessions:
             session.turn += 1
             session.acted = {e.frame for _, e in plan}
             window, sources = session.window, (session.site, _host(element.frame.url))
-            approved = needs_approval(self.assess(arguments), self._auto_approve)
+            risk = self.assess(arguments)
+            approved = needs_approval(risk, self._auto_approve)
             to = _host(element.href)
             # 결제창에서 QR코드 같은 링크나 결제를 시작한 가게로 돌아가는 링크를 열어도 앞의 승인은 이어진다. 다만 남이 쓴
             # 글의 링크일 수도 있으므로 이미 거쳐 온 사이트 사이로 좁아진다. 바깥 보내기 주소를 거쳐 다른 사이트에 로그인을
@@ -1654,7 +1777,11 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
-            return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
+            # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다.
+            finds = risk is RiskLevel.LOW and not _risky_address(element.search, logged_in=bool(window.sites))
+            searched = element.search if finds else ""
+            reading = self._read_after(session, pressed=True, searched=searched)
+            return await self._in_time(session, reading, pressed=True, searched=searched)
 
     def _expect_answers(self, session: Session) -> None:
         self._expect_nothing(session)

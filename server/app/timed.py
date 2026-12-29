@@ -10,6 +10,12 @@ import re
 
 from .speech import ANYTHING_ELSE, QUOTED, YES
 
+
+def _ending_in(*finals: int) -> str:
+    """받침이 finals 인 글자를 모두 이은 것. ㄴ 은 4, ㄹ 은 8 이다."""
+    return "".join(chr(x) for x in range(0xAC00, 0xD7A4) if (x - 0xAC00) % 28 in finals)
+
+
 # 시킨 말은 짧다. 붙여 넣은 긴 글은 끝만 본다.
 _MAX_CHARS = 200
 _AFTER_MAX_CHARS = 40
@@ -63,10 +69,12 @@ _CHANGE = re.compile(
 )
 # "비 오면 알려 줘". "다 되면", "결과 나오면" 은 하던 일이고 "틀린 게 있으면" 은 지금 볼 것이다.
 _WHEN_IT_HAPPENS = re.compile(
-    r"(?:(?<![가-힣])(?:오|내리|오르|그치|넘으|뜨|(?<!결과 )(?<!결과가 )(?<!답 )(?<!답이 )나오|바뀌|변하|열리|생기|들어오|올라오|내려가|올라가|풀리|나쁘|심하|추우|더우|높으|낮으|강하|막히|늦어지"
+    r"(?:(?:(?<![가-힣])(?:오|내리|오르|그치|넘으|뜨|(?<!결과 )(?<!결과가 )(?<!답 )(?<!답이 )나오|바뀌|변하|열리|생기|들어오|올라오|내려가|올라가|풀리|나쁘|심하|추우|더우|높으|낮으|강하|막히|늦어지"
     r"|(?:표|자리|공석)(?:가|이)?\s나|(?:올|내릴|추울|더울)\s것\s같으)"
     r"|(?<!고쳐)(?<!만들어)지|\d\S{0,6}\s?되|(?:도착|시작|재입고|입고|품절|공개|발표|출시|출발|개봉|오픈|할인|세일|마감|지연|취소|연기|결항|파업)\s?[하되])면\s"
-    rf"(?:(?:꼭|바로|좀|다시|폰으로|나한테|{_DATE}에)\s){{0,2}}(?:(?:\S{{1,10}}\s){{0,3}}\S{{1,10}}라고\s)?{_TELL}{_PLEASE}"
+    # "취소표가 나올 때마다". "필요할 때마다", "물어볼 때마다" 는 사용자가 말할 때이다.
+    rf"|(?:(?<![가-힣])올|내릴|오를|뜰|나올|바뀔|변할|열릴|생길|들어올|올라올|내려갈|올라갈|풀릴)\s?때(?:마다)?\s)"
+    rf"(?:(?:꼭|바로|좀|다시|폰으로|나한테|[가-힣]{{1,4}}해서|{_DATE}에)\s){{0,2}}(?:(?:\S{{1,10}}\s){{0,3}}\S{{1,10}}라고\s)?{_TELL}{_PLEASE}"
 )
 _SUBJECT = re.compile(r"(?:^|\s)(?:나|난|전)\s|[가-힣][이가은는]\s")
 _ADVERB = re.compile(
@@ -81,9 +89,7 @@ _MODIFIES = re.compile(
     r"(?:[가-힣]는|[가-힣]을|(?<![가-힣])(?:할(?!\s일)|볼|쓸|갈|탈|올|살|칠|[가-힣]{1,3}(?:할|킬|릴|만한)))(?=\s)|[가-힣]기(?:에|가)?\s(?:좋|쉬|편|딱|적당)"
 )
 # "3시에 온 메일", "3시에 잡힌 회의". 받침이 ㄴ, ㄹ 인 지역과 날은 아니다.
-_DESCRIBED = re.compile(r"(?<!\S)(?!(?:서울|울산|부산|대전|인천|수원|천안|오늘|내일|주간|월간)\s)\S*[" + "".join(
-    chr(x) for x in range(0xAC00, 0xD7A4) if (x - 0xAC00) % 28 in (4, 8)
-) + r"]\s")
+_DESCRIBED = re.compile(rf"(?<!\S)(?!(?:서울|울산|부산|대전|인천|수원|천안|오늘|내일|주간|월간)\s)\S*[{_ending_in(4, 8)}]\s")
 _ASKS_NOW = re.compile(r"뭐|무엇|뭘|몇|어디|언제|누구|누가|얼마|어떤|어떻|어느|왜|무슨|(?:데|니까|려고|려면)(?:\s|$)|(?<!라)(?<!냉)면\s")
 # "매일 운동하는 법", "매주 월요일 회의 시간" 은 지금 답할 것이다.
 _ABOUT = re.compile(
@@ -120,6 +126,41 @@ _ENGLISH_ASK = re.compile(
 _ENGLISH_EVERY = re.compile(_EVERY, re.IGNORECASE)
 _ENGLISH_NOW = re.compile(r"\b(?:i|we|people|which|that|what|why|how|who)\b(?:\s+\w+)*?\s+(?:every|each|daily|weekly)\b|\b(?:how|why)\b", re.IGNORECASE)
 
+# 맡긴 일은 답을 쓰면 끝난다. 그 답에 적은 "내려가면 알려드림" 은 지킬 수 없는 말이다.
+_ON_AND_ON = r"(?<![가-힣])(?:앞으로도?|계속|수시로|주기적으로|정기적으로|꾸준히|틈틈이)"
+_LATER = re.compile(
+    rf"{_EACH}|{_MOMENT}|{_THEN}|{_DATE}{_AT}|(?:{_ON_AND_ON}|(?<![가-힣])(?:나중에|다음에|또))(?=\s)"
+    rf"|[가-힣](?:면|는\s?(?:대로|즉시))\s|[{_ending_in(8)}]\s?때(?:마다)?\s"
+)
+_I_WILL = re.compile(
+    rf"(?:{_TELL}|챙겨)\s?(?:드리겠|드릴[게께]|드릴\s?예정|줄[게께]|주겠|줄\s?예정)"
+    r"|(?:연락|말씀|보고|안내|공지|알림(?:을|도)?|소식(?:을|도)?)\s?(?:드리겠|드릴[게께]|드릴\s?예정|하겠|할[게께]|보내겠|보낼[게께]|보낼\s?예정)|알리겠|알릴[게께]"
+    r"|(?<![가-힣])말(?:하겠|할[게께])"
+)
+# "앞으로도 계속 확인하겠습니다"
+_KEEPS_LOOKING = re.compile(
+    rf"(?:{_EACH}|{_ON_AND_ON})\s(?:\S+\s){{0,4}}?(?:(?:확인|체크|점검|조회|추적|모니터링)(?:을|를)?\s?"
+    r"(?:하겠|할[게께]|해\s?(?:드리겠|드릴[게께]|줄[게께]))|(?:지켜|살펴)\s?(?:보겠|볼[게께]))"
+)
+# "재입고되면 알려 드립니다" 는 가게의 안내를 옮긴 말일 수도 있어, 나중에 알려 달라고 했을 때만 비서의 말로 본다.
+_I_DO = re.compile(
+    rf"(?:{_TELL}|(?:연락|말씀|보고|안내|알림))\s?(?:드립니다|드려요|드림)(?![가-힣])|(?:확인|체크|점검|조회|지켜)\S*\s(?:\S+\s){{0,4}}{_TELL}\s?줌(?![가-힣])"
+    r"|(?:(?:바로|즉시|꼭|다시)\s(?:알림|연락|보고|안내)|(?:알림|연락|보고|안내)\s?예정)(?=\W*$)"
+)
+# "필요하시면 더 찾아 드릴게요" 는 사용자가 말하면 하겠다는 말이다.
+_IF_YOU_ASK = re.compile(
+    r"(?:필요|원|바라|괜찮|궁금|말씀|말|얘기|요청|부탁|답|답장|허락|승인|골라|정해|알려|보내|눌러)(?:하|해|만)?\s?\S{0,3}(?:시면|주면|하면|으면|면)\s"
+)
+_ENGLISH_LATER = re.compile(
+    r"\bI(?:['’]ll| will|['’]m going to)\b[^.\n]*\b(?:(?:let you know|notify|alert|ping|tell you|update you|message you|text you|e-?mail you|remind you|send you)\b"
+    r"[^.\n]*\b(?:if|when|once|as soon as|every|each|daily|weekly|tomorrow|tonight|later)|keep (?:checking|watching|monitoring|an eye|you (?:posted|updated)))\b"
+    r"|\bI(?:['’]ll| will)\b[^.\n]*\b(?:every|each|daily|weekly|tomorrow)\b[^.\n]*\b(?:let you know|notify|alert|ping|tell you|update you|send you)\b"
+    r"|\byou(?:['’]ll| will) (?:get|receive|hear)\b[^.\n]*\b(?:every|each|daily|weekly|from me)\b",
+    re.IGNORECASE,
+)
+# "You'll get a confirmation email once the order ships" 는 가게의 안내를 옮긴 말일 수 있다.
+_YOU_WILL_GET = re.compile(r"\byou(?:['’]ll| will) (?:get|receive|hear)\b[^.\n]*\b(?:if|when|once|as soon as)\b", re.IGNORECASE)
+_ENGLISH_IF_YOU_ASK = re.compile(r"\bif you(?:['’]d)?\s(?:want|like|need|prefer|wish|tell|ask|say|let)\b|\blet me know\b", re.IGNORECASE)
 _SENTENCE = re.compile(r"[^.!?？\n]+[?？]?")
 _OFFER = re.compile(r"\s?(?:드릴까요|줄까요?|둘까요?|드려요|드려도 될까요)\s?[?？]")
 _ENGLISH_OFFER = re.compile(r"\b(?:shall|should|do you want|would you like)\b.*\b(?:remind|wake|every|daily)\b.*\?", re.IGNORECASE)
@@ -146,6 +187,22 @@ def asks_to_set(said: str, before: str = "", answered: str = "") -> bool:
     if offered and (YES.fullmatch(said) or _WHEN.match(said)):
         return True
     return not _NEW_ASK.search(said) and _sets(before)
+
+
+def promises_later(sentence: str, asked: bool) -> bool:
+    """나중에 확인하거나 알려 주겠다고 한 문장인지. asked 는 때를 정한 알림이나 되풀이되는 일을 시켰는지이다."""
+    sentence = QUOTED.sub(" ", sentence)[-_MAX_CHARS:]
+    if sentence.rstrip().endswith(("?", "？")):
+        return False
+    if _ENGLISH_LATER.search(sentence) or asked and _YOU_WILL_GET.search(sentence):
+        return not _ENGLISH_IF_YOU_ASK.search(sentence)
+    if looks := _KEEPS_LOOKING.search(sentence):
+        return not _IF_YOU_ASK.search(sentence[: looks.start()])
+    told = _I_WILL.search(sentence) or asked and _I_DO.search(sentence)
+    if not told:
+        return False
+    before = sentence[: told.start()]
+    return _LATER.search(before) is not None and not _IF_YOU_ASK.search(before)
 
 
 def _sets(said: str) -> bool:

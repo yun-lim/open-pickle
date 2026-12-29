@@ -41,6 +41,7 @@ from .store import (
     parse_outbox_seq,
     rule_action,
     utcnow,
+    with_ended,
 )
 from .vault import VaultRecord
 
@@ -178,6 +179,7 @@ CREATE TABLE IF NOT EXISTS rule_undo (
     only_row  BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
     before    JSONB NOT NULL
 );
+ALTER TABLE rule_undo ADD COLUMN IF NOT EXISTS ended JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_kind_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_kind_check
     CHECK (kind IN ('chat', 'tool', 'approval', 'background'));
@@ -546,12 +548,20 @@ class PostgresStore:
                 rule_id: old[rule_id].model_dump(mode="json") if rule_id in old else None
                 for rule_id in changes
             }
+            ended = await conn.fetchval("SELECT ended FROM rule_undo FOR UPDATE")
+            over = with_ended(
+                [s.Rule.model_validate(rule) for rule in ended or []],
+                {rule_id: old.get(rule_id) for rule_id in changes},
+                changes,
+            )
             await conn.execute(
                 """
-                INSERT INTO rule_undo (before) VALUES ($1)
-                ON CONFLICT (only_row) DO UPDATE SET before = excluded.before
+                INSERT INTO rule_undo (before, ended) VALUES ($1, $2)
+                ON CONFLICT (only_row)
+                DO UPDATE SET before = excluded.before, ended = excluded.ended
                 """,
                 before,
+                [rule.model_dump(mode="json") for rule in over],
             )
             await conn.execute("DELETE FROM rules WHERE id = ANY($1)", list(changes))
             for rule_id, rule in changes.items():
@@ -572,6 +582,10 @@ class PostgresStore:
             rule_id: s.Rule.model_validate(rule) if rule is not None else None
             for rule_id, rule in (before or {}).items()
         }
+
+    async def ended_rules(self) -> list[s.Rule]:
+        ended = await self.pool.fetchval("SELECT ended FROM rule_undo")
+        return [s.Rule.model_validate(rule) for rule in ended or []]
 
     # --- 개선 요청 ---
 
@@ -832,9 +846,17 @@ class PostgresStore:
             # 규칙은 남기고 옮겨 적은 사용자의 말만 지운다.
             await conn.execute(
                 """
-                DELETE FROM rule_undo WHERE EXISTS (
-                    SELECT 1 FROM jsonb_each(before) rule JOIN messages m
-                        ON m.id = rule.value->>'message_id' WHERE m.conversation_id = $1)
+                UPDATE rule_undo SET
+                    before = CASE WHEN EXISTS (
+                        SELECT 1 FROM jsonb_each(before) rule JOIN messages m
+                            ON m.id = rule.value->>'message_id' WHERE m.conversation_id = $1)
+                        THEN '{}' ELSE before END,
+                    ended = (
+                        SELECT COALESCE(jsonb_agg(rule ORDER BY place), '[]')
+                        FROM jsonb_array_elements(ended) WITH ORDINALITY AS one (rule, place)
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM messages m
+                            WHERE m.id = rule->>'message_id' AND m.conversation_id = $1))
                 """,
                 conversation_id,
             )

@@ -3,8 +3,12 @@ package com.openpickle.app.ui
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,10 +21,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.openpickle.app.R
 import com.openpickle.app.data.ChatDelete
 import com.openpickle.app.data.ChatRecords
+import com.openpickle.app.data.RecordFormat
 import com.openpickle.app.data.RuntimeHttpException
 import com.openpickle.app.data.fileIntent
 import com.openpickle.app.ui.theme.LocalOpenPickleColors
@@ -40,10 +46,11 @@ internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBa
     var notice by remember { mutableStateOf<ConversationNotice?>(null) }
     // 저장할 곳을 고르는 동안 화면을 돌려도 받은 파일을 잃지 않는다.
     var exported by rememberSaveable { mutableStateOf("") }
+    var format by rememberSaveable { mutableStateOf(RecordFormat.Text) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    val chooseTarget = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ChatRecords.MIME)) { target ->
+    val chooseTarget = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(format.mime)) { target ->
         if (target == null) {
             File(exported).delete()
         } else {
@@ -69,7 +76,7 @@ internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBa
         notice = null
         scope.launch {
             try {
-                use(records.export())
+                use(records.export(format))
             } catch (_: ActivityNotFoundException) {
                 notice = ConversationNotice("이 기기에서 열 수 있는 앱이 없습니다.", isError = true)
             } catch (error: Exception) {
@@ -113,14 +120,26 @@ internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBa
             onCancel = { confirming = false },
             details = listOf(
                 "지워지는 것" to "모든 글, 주고받은 사진과 파일",
-                "남는 것" to "기억, 스케줄, 볼트, Google 연결",
+                "남는 것" to "기억, 스케줄, 볼트, Google 연결, 규칙",
                 "서버 백업" to "며칠 더 남을 수 있습니다",
             ),
         ),
         actions = { close -> SecondaryButton("닫기", close, Modifier.weight(1f)) },
     ) {
         SheetTitle("대화")
-        Note("지금까지의 대화를 파일 하나(JSON)로 내보냅니다. 글과 시각이 모두 들어가고, 사진과 파일은 이름만 들어갑니다.")
+        Note("지금까지의 대화를 파일 하나로 내보냅니다. 사진과 파일은 이름만 들어갑니다.")
+        Row(Modifier.selectableGroup().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            FORMATS.forEach { (kind, label) ->
+                val selected = format == kind
+                Choice(label, selected, work == null, Modifier.selectable(selected, work == null, Role.RadioButton) { format = kind })
+            }
+        }
+        Note(
+            when (format) {
+                RecordFormat.Text -> "날짜와 시각, 말한 사람을 적은 글입니다. 폰이나 컴퓨터에서 바로 열어 읽을 수 있습니다."
+                RecordFormat.Json -> "서버에 저장된 그대로입니다. 다른 프로그램에 넣을 때 씁니다."
+            },
+        )
         val receiving = "받는 중…"
         SheetLinkRow(
             R.drawable.ic_download, "파일로 저장",
@@ -137,7 +156,7 @@ internal fun ConversationSheet(records: ChatRecords, onDeleted: () -> Unit, onBa
         SheetLinkRow(
             R.drawable.ic_share, "다른 앱으로 보내기",
             onClick = {
-                export(ConversationWork.Sending) { context.startActivity(context.fileIntent(it, ChatRecords.MIME, send = true)) }
+                export(ConversationWork.Sending) { context.startActivity(context.fileIntent(it, format.mime, send = true)) }
             },
             status = receiving.takeIf { work == ConversationWork.Sending },
             enabled = work == null,
@@ -156,6 +175,8 @@ private fun Note(text: String) = Text(
     style = MaterialTheme.typography.bodyMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
+
+private val FORMATS = listOf(RecordFormat.Text to "글 (.txt)", RecordFormat.Json to "JSON")
 
 private const val SIGN_IN = "설정의 서버 연결에서 토큰을 확인하세요."
 

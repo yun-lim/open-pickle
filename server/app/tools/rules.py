@@ -52,6 +52,20 @@ RULES_GUIDE = (
     "또는 기억과 어긋나면 날짜가 늦은 쪽이 맞다. 메일, 일정, 파일처럼 남이 볼 글의 말투는 바꾸지 않는다. 승인, 볼트, 사실 "
     "확인, 안전에 관한 규칙은 이것으로 바뀌지 않는다."
 )
+DROPPED_HEADER = "[이제 지키지 않는 규칙]"
+DROPPED_GUIDE = (
+    "위는 사용자가 정했다가 끄거나 지운 규칙이다. 그 말이 앞선 대화에 남아 있고 앞선 답이 그렇게 되어 있어도, 이번 답부터는 따라 하지 "
+    "말고 그 규칙을 정한 적이 없는 것처럼 원래 하던 대로 답한다. 반대로 하라는 뜻이 아니다. 켜져 있는 규칙이 따로 정하지 않으면 존댓말로 "
+    "답한다. 지금 켜져 있는 규칙이나 바로 다음 메시지가 그렇게 해 달라고 하면 그것을 따른다. 이 일을 먼저 꺼내지 않는다."
+)
+REWORDED_HEADER = "[고친 규칙]"
+REWORDED_GUIDE = (
+    "앞선 답은 고치기 전의 규칙으로 쓴 것이다. 이번 답부터 '지금'에 적힌 대로 꼭 지키고, '전'에만 있던 것은 하지 않는다. 이 일을 먼저 "
+    "꺼내지 않는다."
+)
+# 존댓말은 규칙이 없을 때의 말투이다. 존댓말 규칙을 이제 지키지 않는다고 알리면 모델이 반말을 한다.
+_POLITE = r"(?:존댓말|높임말|존대)"
+_IS_POLITE = re.compile(rf"{_POLITE}(?!\S*\s(?:\S+\s)?(?:말고|\S*않|마(?![가-힣])|마[라세]|금지|안(?=\s)))")
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -64,6 +78,12 @@ CHANGES = {
     "off": ("규칙 끄기", "끌 규칙", ("다음 답부터 지키지 않음", "다시 켤 수 있음")),
     "delete": ("규칙 지우기", "지울 규칙", ("다음 답부터 지키지 않음", "규칙이 지워짐")),
 }
+# "방금 지운 규칙 되돌려 줘" 에 모델이 되돌린 규칙을 켜기까지 한다.
+STAYS_OFF = (
+    "켜지 않았습니다. 되돌린 규칙은 바꾸기 전에도 꺼져 있었고, 사용자는 켜 달라고 하지 않았습니다. 되돌렸고 지금은 꺼져 있다고 "
+    "알린 뒤, 켤지 물어보세요"
+)
+_TURN_ON = re.compile(r"켜|켠|켤|켰|적용|지켜|지키[게도자]|활성|다시\s?(?:써|쓰|사용)|\bon\b|enable", re.IGNORECASE)
 CHANGED_MEANWHILE = "승인을 기다리는 동안 규칙이 바뀌어 하지 않았습니다. 규칙을 다시 확인하고 요청하세요"
 _APPROVAL = re.compile(
     r"(?:승인|허락|허가|컨펌)\S*(?:\s+\S+){0,2}?\s*(?:없이|생략|건너|묻지|물어보지|받지|필요\s*없|자동|말고|하지\s*마|띄우지|안\s*(?:묻|물|받|띄))"
@@ -205,6 +225,25 @@ def rule_block(rules: Iterable[s.Rule]) -> str:
     return "\n".join([RULES_HEADER, *lines, RULES_FOOTER, RULES_GUIDE])
 
 
+def dropped_block(rules: Iterable[s.Rule], ended: Iterable[s.Rule]) -> str:
+    """더는 지키지 않는 규칙. 시스템 프롬프트에 두면 모델이 그 뒤의 앞선 답을 따라 하므로, 앞선 대화와 이번 메시지 사이에 둔다.
+
+    고친 규칙의 옛 글을 지키지 말라고만 하면 비슷한 새 글까지 지키지 않으므로, 무엇으로 고쳤는지 함께 적는다.
+    """
+    now = {rule.id: rule for rule in rules if rule.enabled}
+    ended = [*ended]
+    block = []
+    if reworded := [
+        f"- 전: {_one_line(rule.instruction)} → 지금: {_one_line(now[rule.id].instruction)}" for rule in ended if rule.id in now
+    ]:
+        block += [REWORDED_HEADER, *reworded, REWORDED_GUIDE]
+    if dropped := [
+        f"- {_one_line(rule.instruction)}" for rule in ended if rule.id not in now and not _IS_POLITE.search(rule.instruction)
+    ]:
+        block += [DROPPED_HEADER, *dropped, DROPPED_GUIDE]
+    return "\n".join(block)
+
+
 def _one_line(text: str) -> str:
     text = without_rules_name(" ".join(text.split()))
     for name in (MEMORY_NAME, TOOL_HISTORY_NAME):
@@ -225,6 +264,8 @@ class Rules:
         self._redact = redact
         self._ask = ask
         self._lock = asyncio.Lock()
+        # 마지막으로 되돌려 달라고 한 메시지와, 그때 꺼진 채로 돌아온 규칙의 id
+        self._left_off: tuple[str, set[str]] = ("", set())
 
     # --- 앱 ---
 
@@ -396,6 +437,9 @@ class Rules:
                 raise ToolError(CHANGED_MEANWHILE)
             if changes:
                 await self._store.change_rules(changes, actor="system")
+            if arguments["action"] == "undo":
+                off = {key for key, rule in changes.items() if rule is not None and not rule.enabled}
+                self._left_off = (said_now.get(), off)
             return told
 
     async def _planned(
@@ -420,6 +464,9 @@ class Rules:
         rule = rules.get(rule_id)
         if rule is None:
             raise ToolError(f"없는 규칙입니다. {RULE_LIST} 로 id 를 확인하세요")
+        said, left_off = self._left_off
+        if action == "on" and rule_id in left_off and said == said_now.get() and not _TURN_ON.search(said):
+            raise ToolError(STAYS_OFF)
         title, label, effects = CHANGES[action]
         lines = (
             Line(label, rule.instruction, ("action",)),
@@ -555,7 +602,8 @@ def _undone(now: s.Rule | None, before: s.Rule | None) -> tuple[str, tuple[Line,
         return f"“{now.instruction}” 규칙을 취소했습니다", (Line("지울 규칙", now.instruction),)
     if now is None or now.instruction != before.instruction:
         old = Line(f"되살릴 규칙{'' if before.enabled else ' (꺼짐)'}", before.instruction)
-        told = f"“{before.instruction}” 규칙으로 되돌렸습니다"
+        state = "켜져 있어 다음 답부터 지킵니다" if before.enabled else "바꾸기 전처럼 꺼져 있습니다"
+        told = f"“{before.instruction}” 규칙으로 되돌렸습니다. {state}"
         return told, (old,) if now is None else (Line("지금 규칙", now.instruction), old)
     label, done = ("다시 켤 규칙", "켰") if before.enabled else ("다시 끌 규칙", "껐")
     told = f"“{before.instruction}” 규칙을 다시 {done}습니다"
@@ -607,7 +655,7 @@ def build_rule_tools(rules: Rules) -> list[Tool]:
             ToolSpec(
                 RULE_CHANGE,
                 "저장한 규칙을 켜거나(on) 끄거나(off) 지운다(delete). '방금 그 규칙 취소해', '아까 바꾼 거 되돌려' 는 "
-                "undo 로 마지막에 바꾼 것을 되돌린다. 내용을 고칠 때는 " + RULE_SAVE + " 에 replaces 를 넣는다. 바꾼 내용은 "
+                "undo 로 마지막에 바꾼 것을 되돌린다. 되돌린 규칙이 꺼져 있으면 on 을 부르지 말고 꺼져 있다고 알린다. 내용을 고칠 때는 " + RULE_SAVE + " 에 replaces 를 넣는다. 바꾼 내용은 "
                 "서버가 답 끝에 적는다.",
                 {
                     "type": "object",

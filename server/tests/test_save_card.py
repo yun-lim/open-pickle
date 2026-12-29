@@ -314,7 +314,7 @@ def test_the_card_stays_out_of_everything_but_the_vault(deepseek, pay, caplog): 
     audit = str(app.portal.call(runtime.store.list_audit))
     assert "'field': 'number'" in audit
     for text in (json.dumps(sent, ensure_ascii=False), stored, audit, str(outbox), caplog.text, refused.text, saved.text):
-        assert NUMBER not in text and "4111 1111" not in text and "MINJUN" not in text and "737" not in re.sub(r"[\da-f]{8,}", "", text)
+        assert NUMBER not in text and "4111 1111" not in text and "MINJUN" not in text and not re.search(r"(?<![\w.])737(?!\w)", text)
 
 
 def test_what_was_not_rewritten_stays(client):  # noqa: F811
