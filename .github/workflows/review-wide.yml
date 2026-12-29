@@ -1,0 +1,59 @@
+name: Review wide (scratch)
+on:
+  push:
+    branches: [capy/review-wide-scratch]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [wide-after, wide-before, wide-reverted, phone-with, phone-without]
+    env:
+      WIDE: 1ac0d41e4053de9599fac32745295427d1150888
+      PHONE: 9dff677f58d907be702e1fe36deda38e3a7ea662
+      MAIN: 8bd78ebbad29747925943fddd6144deb51d3cd6f
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with: {distribution: temurin, java-version: "17", cache: gradle}
+      - shell: bash {0}
+        run: |
+          H=${{ matrix.how }}; A=android/app/src; J=java/com/openpickle/app; mkdir -p /tmp/scr; cp scr/* /tmp/scr/
+          git config user.name scratch; git config user.email scratch@example.test
+          git switch -q --detach $MAIN
+          case $H in
+            wide-after|wide-reverted) git merge -q --no-edit $WIDE || echo "#### $H merge FAILED";;
+            phone-*) git merge -q --no-edit $PHONE || echo "#### $H merge FAILED";;
+          esac
+          case $H in
+            wide-after) T="ReviewWideTest LowSheetTest BrowserHandoverTest SheetOpenTest RuleSheetTest LoginSheetTest";;
+            wide-before) T="ReviewWideTest";;
+            wide-reverted) git checkout -q $MAIN -- $A/main/$J/ui/SheetComponents.kt $A/main/$J/ui/BrowserHandover.kt; T="LowSheetTest BrowserHandoverTest";;
+            phone-with) T="ReviewPhoneTest PhoneContactsTest PhoneLookupsTest PhoneCalendarTest PhoneSheetTest";;
+            phone-without) sed -i '/one.emails.any { plain(it) == whole }/d' $A/main/$J/data/PhoneContacts.kt; T="PhoneContactsTest";;
+          esac
+          case $H in wide-after|wide-before) cp /tmp/scr/ReviewWideTest.kt $A/test/$J/ui/;; phone-with) cp /tmp/scr/ReviewPhoneTest.kt $A/test/$J/data/;; esac
+          echo "#### $H tree"; git diff --stat HEAD | tail -3
+          cd android; ARGS=(); for t in $T; do ARGS+=(--tests "*$t"); done
+          bash ./gradlew --no-daemon :app:testDebugUnitTest "${ARGS[@]}" > run.log 2>&1; echo "#### $H run exit $?"
+          grep -E "^e: " run.log | head -20
+          python3 - <<'P'
+          import glob, re, xml.etree.ElementTree as E
+          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              r = E.parse(f).getroot()
+              print("#### SUM", r.get("name").split(".")[-1], "tests", r.get("tests"), "fail", r.get("failures"), "err", r.get("errors"))
+              for c in r.iter("testcase"):
+                  bad = c.find("failure")
+                  if bad is not None: print("#### FAILED", r.get("name").split(".")[-1], c.get("name"), (bad.get("message") or "")[:240])
+              for l in (r.findtext("system-out") or "").splitlines():
+                  if l.startswith("####"): print(l)
+          P
+          mkdir -p app/build/pictures; cp run.log app/build/pictures/
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "${{ matrix.how }}", path: android/app/build/pictures, retention-days: 7}
