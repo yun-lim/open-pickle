@@ -43,8 +43,10 @@ public struct PhoneCard: Equatable, Sendable, Identifiable {
     }
 
     init(_ login: LoginRequest) {
-        let site = login.site.map { "\($0) 로그인" } ?? "로그인"
-        (id, title, reason, expiresAt) = (login.id, site, "아이디와 비밀번호를 기다리고 있습니다.", login.expiresAt)
+        let card = login.kind == "card"
+        let what = card ? "결제 카드" : "로그인"
+        (id, title, expiresAt) = (login.id, login.site.map { "\($0) \(what)" } ?? what, login.expiresAt)
+        reason = card ? "카드 번호와 유효기간을 기다리고 있습니다." : "아이디와 비밀번호를 기다리고 있습니다."
     }
 }
 

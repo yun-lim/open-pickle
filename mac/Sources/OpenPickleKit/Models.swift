@@ -159,6 +159,8 @@ public struct Handover: Codable, Equatable, Sendable, Identifiable {
 
 public struct LoginRequest: Codable, Equatable, Sendable, Identifiable {
     public let id: String
+    /// 볼트에 저장할 것. `card` 면 결제 카드다.
+    public var kind: String?
     public let site: String?
     public let status: String
     public let expiresAt: String
