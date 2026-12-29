@@ -22,13 +22,13 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
 
 from pydantic import SecretStr
 
 from .. import schemas as s
 from ..router import ToolSpec
 from ..store import new_id, utcnow
+from ..totp import BadKey, read_key
 from ..vault import EXPIRY, Vault, can_fill
 from .browser_handover import (
     ACTION_SECONDS,
@@ -39,16 +39,14 @@ from .browser_handover import (
 )
 from .browser_session import (
     MAX_STEPS,
-    RISKY_ADDRESS,
-    RISKY_LINK,
     BrowserSessions,
     Element,
     Session,
     Step,
     _host,
-    _words,
     browser_conversation_id,
     browser_task_id,
+    does_more,
 )
 from .browser_worker import is_domain_allowed
 from .refused_login import ANY_SITE, GoogleLogin
@@ -99,6 +97,7 @@ NO_APP = (
     "설정의 '볼트' 에서 추가할 수 있다고 알리세요"
 )
 HAND_OVER = "browser_ask_user 로 화면을 넘기세요"
+CODE_ON_CARD = "이어서 인증번호를 물으면 저장해 둔 키로 만든 인증 앱 코드도 넣습니다"
 CARD_DIRECT = "카드 정보를 적고 결제 버튼까지 직접 눌러 주세요"
 CARD_FILLED = (
     "사용자가 카드를 볼트에 저장했고, 카드에 적은 칸에 넣었습니다. 아무 버튼도 누르지 않았습니다. 할부나 동의처럼 남은 것을 채운 "
@@ -123,18 +122,6 @@ CARD_EXPIRED = (
     f"{WAIT_SECONDS // 60}분 안에 사용자가 답하지 않아 카드 저장 카드를 닫았습니다. 이번 답에서는 다시 묻지 말고, 결제하지 않고 할 "
     "수 있는 만큼 답하세요"
 )
-# 누를 것의 폼이 보내는 주소와, Enter 를 누르면 눌릴 버튼의 이름. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
-PRESSES_JS = """
-el => {
-  const form = el.form, root = form ?? el.getRootNode();
-  let buttons = [...(form?.elements ?? []), ...(form?.querySelectorAll('input[type=image]') ?? [])];
-  buttons = buttons.filter(b => ['submit', 'image'].includes(b.type));
-  if (!buttons.length) buttons = [...root.querySelectorAll('button, [role=button], input[type=button]')];
-  const name = b => [b.innerText, b.value, b.getAttribute('aria-label'), b.title, b.alt].join(' ');
-  const action = el.getAttribute('formaction') ?? form?.getAttribute('action') ?? '';
-  return {action: URL.canParse(action, document.baseURI) ? new URL(action, document.baseURI).href : '', buttons: buttons.map(name)};
-}
-"""
 FILLS = {"username": ("field",), "password": ("password",)}
 # 카드 번호를 점으로 가리는 칸도 있다.
 CARD_FILLS = {
@@ -401,9 +388,10 @@ class LoginRequests:
         if kind is CARD:
             only_save, action = moved, f"{names} 칸에 넣습니다. 버튼은 누르지 않습니다"
         else:
-            only_save = moved or await self._does_more(last, pressed)
+            only_save = moved or await does_more(last, pressed, ACTION_SECONDS)
             press = "에서 Enter 를" if last.action == "enter" else "을(를)"
-            action = f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다"
+            code_too = f". {CODE_ON_CARD}" if item and "totp" in item.fields else ""
+            action = f"{names} 칸에 넣고 {_quoted(pressed.name)} {press} 누릅니다{code_too}"
         info = self._info(
             kind=kind.name,
             site=site,
@@ -428,21 +416,6 @@ class LoginRequests:
             async with asyncio.timeout(READ_FIELD_SECONDS):
                 await google.look(session.page)
         return google.note
-
-    @staticmethod
-    async def _does_more(last: Step, pressed: Element) -> bool:
-        """'회원 탈퇴' 처럼 로그인이 아닌 일일 수 있는지. 그런 것을 '저장하고 로그인' 으로 누르게 하지 않는다."""
-        from playwright.async_api import Error as PlaywrightError
-
-        try:
-            async with asyncio.timeout(ACTION_SECONDS):
-                found = await pressed.handle.evaluate(PRESSES_JS)
-        except (PlaywrightError, TimeoutError):
-            raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
-        names = [pressed.name, *(found["buttons"] if last.action == "enter" else [])]
-        # ? 뒤에는 로그인한 다음에 갈 주소가 있기도 하다.
-        paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, found["action"])]
-        return any(map(RISKY_LINK.search, names)) or any(map(RISKY_ADDRESS.search, paths))
 
     async def _saved(
         self, host: str, item_id: Any, kind: _Kind
@@ -507,14 +480,14 @@ class LoginRequests:
     async def save(self, login_id: str, values: s.LoginValues) -> s.LoginRequest:
         """카드의 사이트에만 쓸 수 있게 저장한다. 답을 잃고 다시 보내도 한 번만 저장한다."""
         login = self._find(login_id)
-        sent = {name: getattr(values, name) for name in (*FILLS, *CARD_FILLS) if name != EXPIRY}
+        sent = {name: getattr(values, name) for name in (*FILLS, "totp", *CARD_FILLS) if name != EXPIRY}
         fields = {name: value for name, value in sent.items() if value is not None}
         async with login.lock:
             if login.info.status == "saved":
                 return login.info
             if login.info.status != "waiting":
                 raise LoginError(410, "이미 끝난 카드입니다")
-            if not set(fields) <= set(login.kind.fills):
+            if not set(fields) <= {*login.kind.fills, *(["totp"] if login.kind is LOGIN else [])}:
                 raise LoginError(422, "이 카드에서 저장할 수 없는 값입니다")
             if login.kind is CARD:
                 fields = _card_fields(fields)
@@ -524,6 +497,11 @@ class LoginRequests:
                 raise LoginError(422, "비밀번호를 적어 주세요")
             elif login.item is None and "username" not in fields:
                 raise LoginError(422, "아이디를 적어 주세요")
+            if values.totp is not None:
+                try:
+                    read_key(values.totp.get_secret_value())
+                except BadKey as exc:
+                    raise LoginError(422, str(exc)) from None
             site = login.info.site or await self._typed(values.site)
             await self._waits(login.info.task_id, False)
             if login.item is not None:
@@ -594,7 +572,7 @@ class LoginRequests:
                     "적어 볼트에 저장하는 카드를 띄운다. 카드의 사이트는 서버가 지금 열린 페이지의 주소로 적는다. steps 에는 "
                     "저장한 뒤 할 일(아이디 칸, 비밀번호 칸, 로그인 버튼)을 적는다. 사용자가 저장하고 로그인하기를 고르면 "
                     "그대로 넣고 눌러 바뀐 화면을 돌려준다. 아이디나 비밀번호를 대화로 묻지 않는다. 캡차와 2단계 인증에는 "
-                    "browser_ask_user 를 쓴다.",
+                    "browser_ask_user 를 쓴다. 화면의 note 가 인증 앱 코드를 넣으라고 하면 그대로 한다.",
                     {
                         "type": "object",
                         "properties": {

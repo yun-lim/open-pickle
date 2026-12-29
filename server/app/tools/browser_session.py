@@ -9,6 +9,8 @@
   검색은 low, 칸을 채우기만 하거나 다른 말로 검색하면 medium, 버튼을 누르거나 볼트 값을 넣으면 high 다.
   로그인하지 않은 창에서 찾아보기를 한 번 승인받으면 그 답에서 글을 적지 않는 누르기는 low 다(look_around).
 - 사람 확인(캡차, 2단계 인증)이 보이면 멈춘다. 풀거나 우회하지 않고 사용자에게 넘긴다(browser_handover).
+- 사용자가 볼트에 인증 앱 설정 키를 맡긴 로그인만 다르다. 승인받아 로그인한 바로 뒤에 그 사이트가 코드를 물으면 승인을 또
+  묻지 않고 넣는다(CodePass). 두 번 넣어도 넘어가지 않으면 사용자에게 넘긴다.
 - 로그인한 창과 다른 사이트를 여는 창은 쿠키를 나누지 않는다(Window). 다른 사이트의 글에 있던 링크나
   그 페이지가 돌려보낸 주소가 로그인된 채로 열리지 않게 한다.
 - 페이지가 내려받게 하는 파일은 화면을 읽을 때 이번 답에 붙인다(browser_files).
@@ -19,13 +21,14 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import parse_qsl, unquote_plus, urldefrag, urlsplit
+from urllib.parse import parse_qsl, unquote, unquote_plus, urldefrag, urlsplit
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -46,7 +49,7 @@ from .browser_worker import (
     is_domain_allowed,
 )
 from .card_fields import CARD_FIELDS, DoesNotFit, write_card
-from .human_check import find_human_check
+from .human_check import CODE_CHECKS, asks_app_code, find_human_check
 from .look_around import site_of
 from .registry import (
     FIRST_MAY_BE_DONE,
@@ -62,6 +65,7 @@ from .registry import (
     stop_saved,
     stop_wanted,
 )
+from .sites import registrable
 
 logger = logging.getLogger("open_pickle.browser")
 
@@ -100,6 +104,10 @@ STEP_TIMEOUT_MS = 5_000
 SENT_SECONDS = 30
 # 사용자가 멈추라고 한 뒤 답을 기다리는 시간과, 답이 이미 와서 화면을 마저 읽는 시간
 STOP_SECONDS, STOP_READING_SECONDS = 3, 10
+# 로그인을 승인받은 뒤 인증 앱 코드를 넣어도 되는 시간과 횟수. 두 번째는 시계가 어긋났을 때를 위해 다음 코드를 넣는다.
+CODE_SECONDS = 180
+CODE_TRIES = 2
+PRESS_READ_SECONDS = 10
 # 읽는 동안 페이지가 다른 곳으로 가면 이만큼까지 처음부터 다시 읽는다.
 READ_TRIES = 4
 
@@ -122,6 +130,13 @@ CARD_DOES_NOT_FIT = (
     "'{}' 칸에 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. 버튼은 누르지 않았습니다. 다시 하지 말고 "
     "browser_ask_user 로 화면을 넘기세요"
 )
+CODE_TOO = "인증번호를 물으면 볼트의 키로 만든 인증 앱 코드도 넣음 (틀리면 한 번 더)"
+NO_CODE = f"인증 앱 코드는 승인받아 로그인한 바로 뒤에, 그 사이트가 물을 때만 넣을 수 있습니다. {ASK_USER}"
+CODE_WITH_LINK = (
+    "인증 앱 코드와 함께는 버튼이나 Enter 만 누를 수 있습니다. '{}' 은(는) 버튼이 아닙니다. 코드를 보낼 버튼이 없으면 "
+    "browser_ask_user 로 화면을 넘기세요"
+)
+NOT_APP_CODE = f"인증 앱의 코드를 묻는 칸이 아니거나, 문자나 메일로 보낸 번호 또는 로봇 확인을 묻는 화면입니다. {ASK_USER}"
 
 NOT_RELOADED = (
     "누르지 않았는데 이 화면이 앞에서 보낸 것을 스스로 다시 보내려 했습니다. 그러면 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
@@ -157,6 +172,23 @@ RISKY_LINK = re.compile(
     re.IGNORECASE,
 )
 READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", re.IGNORECASE)
+
+# 로그인을 확인할 방법을 고르는 말과, 그런 말이 있어도 다른 일을 하는 것
+WAY = re.compile(
+    r"(?:인증|otp)(?:용)? ?(?:앱|어플|애플리케이션)|(?<![a-z])t?otp(?![a-z])|authenticat(?:or|ion app)"
+    r"|다른 ?(?:인증 ?|확인 ?)?(?:방법|방식|수단)|다른 ?인증|(?:another|other|different) (?:way|method|option)",
+    re.IGNORECASE,
+)
+NOT_WAY = re.compile(
+    r"등록|추가|설정|변경|관리|켜기|끄기|해제|연결|초기화|발급|설치|내려 ?받|다운로드|보내|안내|도움말"
+    r"|(?<![a-z])(?:set ?up|add|enable|disable|manage|register|turn|connect|change|reset|install|download|send|help|learn)(?![a-z])",
+    re.IGNORECASE,
+)
+GOES_ON = re.compile(r"^\W*(?:다음|계속|확인|선택|next|continue|ok)(?:하기)?\W*$", re.IGNORECASE)
+CLOSES = re.compile(
+    r"^\W*(?:(?:창|팝업|레이어) ?)?(?:닫기|close|x|×)\W*$|(?:보지|열지|띄우지) ?않|안 ?보기|그만 ?보기|don.?t show", re.IGNORECASE
+)
+LOG_OUT = re.compile(r"로그아웃|(?<![a-z])(?:log|sign)[ -]?out(?![a-z])", re.IGNORECASE)
 
 # 검색 폼의 버튼에서만 보는 말. '충전소 찾기' 나 '예약 확인' 은 뺀다.
 RISKY_BUTTON = re.compile(
@@ -258,6 +290,7 @@ SECRET_FIELD = re.compile(
 VAULT_FIELD_NAMES = {
     "username": "로그인 ID",
     "password": "비밀번호",
+    "totp": "인증 앱 코드",
     "number": "카드 번호",
     "exp_month": "만료 월",
     "exp_year": "만료 연도",
@@ -409,6 +442,30 @@ el => {
 }
 """
 
+# 누르면 가는 주소와, Enter 를 누르면 눌릴 버튼의 이름과 주소. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
+PRESSES_JS = """
+el => {
+  const form = el.form, root = form ?? el.getRootNode();
+  let buttons = [...(form?.elements ?? []), ...(form?.querySelectorAll('input[type=image]') ?? [])];
+  buttons = buttons.filter(b => ['submit', 'image'].includes(b.type));
+  if (!buttons.length) buttons = [...root.querySelectorAll('button, [role=button], input[type=button]')];
+  const name = b => [b.innerText, b.value, b.getAttribute('aria-label'), b.title, b.alt].join(' ');
+  // 버튼처럼 만든 링크도 있다. "javascript:" 는 주소가 아니다.
+  const link = b => b.closest('a')?.href || '';
+  const goes = b => [b.getAttribute('formaction') ?? form?.getAttribute('action'), /^https?:/.test(link(b)) ? link(b) : '']
+    .filter(url => url && URL.canParse(url, document.baseURI)).map(url => new URL(url, document.baseURI).href);
+  return {goes: goes(el), buttons: buttons.map(b => ({name: name(b), goes: goes(b)}))};
+}
+"""
+# 한 자리씩 나뉜 인증번호 칸이면 그 칸들, 아니면 그 칸 하나
+CODE_BOXES_JS = """
+el => {
+  const boxes = [...(el.form ?? document).querySelectorAll('input')]
+    .filter(one => one.maxLength === 1 && one.getBoundingClientRect().width > 0);
+  return boxes.includes(el) ? boxes : [el];
+}
+"""
+
 
 class Step(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -511,6 +568,20 @@ class Element:
 
 
 @dataclass
+class CodePass:
+    """승인받은 로그인에 이어서 인증 앱 코드를 넣어도 되는 것. 그 태스크, 사이트, 볼트 항목, 시간에만 쓴다.
+
+    로그인이 끝나면 없앤다. 송금이나 기기 등록이 묻는 코드는 그 로그인의 승인에 들어 있지 않다.
+    """
+
+    task_id: str | None
+    item: Any
+    site: str
+    until: float
+    left: int = CODE_TRIES
+
+
+@dataclass
 class Session:
     context: Any = None
     page: Any = None
@@ -546,6 +617,11 @@ class Session:
     checked: dict[tuple[str, ...], bool] = field(default_factory=dict)
     # 방금 확인한 요청이 넣을 볼트 로그인을 저장한 곳. 지금 화면의 호스트와 다를 때만 있다.
     saved_elsewhere: str | None = None
+    # 방금 확인한 요청의 로그인에 인증 앱 설정 키가 있는지. 승인 카드에 코드도 넣는다고 적는다.
+    code_too: bool = False
+    # 승인받은 로그인과, 그 승인으로 바로 해도 된다고 확인한 코드 넣기
+    code_pass: CodePass | None = field(default=None, repr=False)
+    with_login: Act | None = field(default=None, repr=False)
     stopped_by: str | None = None
     dialogs: list[str] = field(default_factory=list)
     # 받고 있는 파일, 이미 받았거나 받지 못했지만 아직 모델에 알리지 않은 파일, 마지막으로 누른 뒤에 보낸 요청
@@ -576,6 +652,13 @@ class Session:
     def refuse_again(self) -> None:
         if self.declined is not None and self.declined[0] == browser_task_id.get():
             raise self.declined[1]
+
+    def may_enter_code(self, frame: Any) -> CodePass | None:
+        """이 프레임에 승인을 또 묻지 않고 인증 앱 코드를 넣어도 되면 그 승인."""
+        given = self.code_pass
+        if given is None or given.task_id != browser_task_id.get() or time.monotonic() > given.until:
+            return None
+        return given if _site(_host(frame.url)) == given.site else None
 
     def finds(self, searched: str) -> bool:
         """찾기만 했는지. 검색 폼의 주소(searched)로 옮겨 갔을 때만이다. 같은 폼의 버튼이 스크립트로 주문을 보내기도 한다."""
@@ -740,6 +823,50 @@ def _risky_address(url: str, *, logged_in: bool) -> bool:
     if logged_in and CHANGING_ADDRESS.search(command):
         return True
     return bool(ORDER_ADDRESS.search(command)) and not READ_ONLY_ADDRESS.search(_words(path))
+
+
+def _site(host: str) -> str:
+    return registrable(host) or host
+
+
+def _enters(plan: list[tuple[Step, Element]], what: str) -> tuple[Step, Element] | None:
+    """볼트의 그 필드를 넣는 단계."""
+    return next((s for s in plan if s[0].action == "fill_vault" and s[0].field == what), None)
+
+
+def _is_way(element: Element, window: Window, text: str | None = None) -> bool:
+    """'인증 앱으로 받기' 나 '다른 방법으로 인증' 처럼 로그인을 확인할 방법을 고르는 것인지. text 는 고를 선택지다."""
+    name = text or element.name
+    if WAY.search(name) is None or NOT_WAY.search(name) or _does_more(name):
+        return False
+    return element.kind != "link" or not _is_risky_link(element, window)
+
+
+def _closes(step: Step) -> bool:
+    return step.action == "click" and CLOSES.search(step.name) is not None
+
+
+def _still_logs_in(session: Session, plan: list[tuple[Step, Element]]) -> bool:
+    """로그인을 확인하는 화면에서 방법을 고르거나 앞을 가린 창을 닫는 것뿐인지. 그 밖의 것을 누르면 다른 일을 시작한 것이다."""
+    window, (last, pressed) = session.window, plan[-1]
+    if len(plan) == 1 and _closes(last):
+        return True
+    ways = [_is_way(e, window, s.text if s.action == "select" else None) for s, e in plan]
+    if all(ways):
+        return True
+    # 방법을 켜 두고 '다음' 을 누르는 화면
+    picked = any(ways[:-1]) or any(
+        session.checked.get(e.key) and _is_way(e, window) for e in session.elements.values() if e.kind == "toggle"
+    )
+    return picked and all(ways[:-1]) and last.action == "click" and GOES_ON.search(pressed.name) is not None
+
+
+def _card_notes(session: Session, steps: list[Step]) -> list[str]:
+    """승인 카드에 더할, 볼트 로그인을 넣을 때 알아야 할 것."""
+    notes = [_saved_elsewhere(session, steps)]
+    if session.code_too and any(step.action == "fill_vault" for step in steps):
+        notes.append(CODE_TOO)
+    return [note for note in notes if note]
 
 
 def _saved_elsewhere(session: Session, steps: list[Step]) -> str:
@@ -925,6 +1052,34 @@ def is_private(
         or SECRET_FIELD.search(_words(info["about"]))
         or len(re.sub(r"\D", "", DATE.sub("", value))) >= LONG_NUMBER_DIGITS
     )
+
+
+async def _write_code(field: Any, code: str) -> None:
+    """한 자리씩 나뉜 칸이면 나누어 넣는다."""
+    boxes = await field.evaluate_handle(CODE_BOXES_JS)
+    fields = [box.as_element() for box in (await boxes.get_properties()).values()]
+    if len(fields) != len(code):
+        await field.fill(code, timeout=STEP_TIMEOUT_MS)
+        return
+    for box, digit in zip(fields, code, strict=True):
+        await box.fill(digit, timeout=STEP_TIMEOUT_MS)
+
+
+async def does_more(last: Step, pressed: Element, seconds: float) -> bool:
+    """누르는 것이 '회원 탈퇴' 처럼 로그인이 아닌 일일 수 있는지. 로그인의 승인만으로 그런 것을 누르지 않게 한다."""
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        async with asyncio.timeout(seconds):
+            found = await pressed.handle.evaluate(PRESSES_JS)
+    except (PlaywrightError, TimeoutError):
+        raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
+    others = found["buttons"] if last.action == "enter" else []
+    names = [pressed.name, *(button["name"] for button in others)]
+    goes = [url for one in (found, *others) for url in one["goes"]]
+    # ? 뒤에는 로그인한 다음에 갈 주소가 있기도 하다.
+    paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, *goes)]
+    return any(map(RISKY_LINK.search, names)) or any(map(RISKY_ADDRESS.search, paths))
 
 
 class BrowserSessions:
@@ -1218,6 +1373,7 @@ class BrowserSessions:
                 session = await self._open(key)
             async with self._hold(session):
                 session.files.ask()
+                session.code_pass = None
                 return await self._goto(key, session, url.strip())
         except BrowserPolicyError as exc:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
@@ -1605,7 +1761,41 @@ class BrowserSessions:
                 f"사람 확인이 필요해 보여 멈췄습니다 ({session.stopped_by}). "
                 f"이 페이지에서는 입력하거나 누를 수 없습니다. {ASK_USER}"
             )
+        if note := await self._code_note(session):
+            result["note"] = note
         return json.dumps(result, ensure_ascii=False)
+
+    async def _code_note(self, session: Session) -> str | None:
+        """방금 승인받은 로그인이 인증 앱 코드를 묻고 있으면 모델에 알릴 말."""
+        if session.code_pass is None or session.stopped_by not in (None, *CODE_CHECKS):
+            return None
+        for ref, element in session.elements.items():
+            given = session.may_enter_code(element.frame) if element.kind in ("field", "password") else None
+            if given is None or not await asks_app_code(element.handle):
+                continue
+            if not given.left:
+                return f"인증 앱 코드를 {CODE_TRIES}번 넣었지만 넘어가지 않았습니다. {ASK_USER}"
+            again = "방금 넣은 인증 앱 코드로 넘어가지 않았습니다. 다음 코드로 한 번만 더 넣을 수 있습니다. "
+            return (
+                f"{again if given.left < CODE_TRIES else ''}사용자가 볼트에 맡긴 인증 앱 코드를 넣을 수 있는 화면입니다. 로그인할 때 "
+                f"승인받았으므로 묻지 말고 browser_act 로 [{ref}] 칸에 fill_vault(item_id: {given.item.id}, item_label: "
+                f"{given.item.label}, field: totp)를 하고 확인 버튼을 누르세요. 문자나 메일로 보낸 번호를 묻는 화면이면 넣지 말고 "
+                "browser_ask_user 로 넘기세요"
+            )
+        if not self._logging_in(session):
+            session.code_pass = None
+        return None
+
+    @staticmethod
+    def _logging_in(session: Session) -> bool:
+        """인증 앱 코드를 묻지 않는 화면이 아직 로그인하는 중인지. 다른 번호나 방법을 묻거나, 다 열리지 않은 것이다."""
+        elements = session.elements.values()
+        if session.answers is not None or session.stopped_by or not elements:
+            return True
+        # 사이트의 답이 늦으면 로그인 화면이 그대로 있다.
+        if any(e.kind == "password" for e in elements):
+            return True
+        return any(_is_way(e, session.window) for e in elements) and not any(LOG_OUT.search(e.name) for e in elements)
 
     def _line(self, session: Session, ref: int, element: Element, info: dict[str, Any]) -> str:
         line = f"[{ref}] {element.kind} '{element.name}'"
@@ -1654,7 +1844,11 @@ class BrowserSessions:
 
     def _plan(self, session: Session, act: Act) -> list[tuple[Step, Element]]:
         """모델이 고른 번호와 이름이 마지막으로 읽은 페이지와 같은지 확인한다."""
-        if session.stopped_by:
+        codes = [step for step in act.steps if step.action == "fill_vault" and step.field == "totp"]
+        only_code = codes and all(step.action in ("fill_vault", "click", "enter") for step in act.steps)
+        # 코드를 넣을 화면을 덮은 창은 닫을 수 있다.
+        uncovers = session.code_pass is not None and len(act.steps) == 1 and _closes(act.steps[0])
+        if session.stopped_by and not ((only_code or uncovers) and session.stopped_by in CODE_CHECKS):
             raise ToolError(
                 f"사람 확인이 필요한 페이지라 멈췄습니다 ({session.stopped_by}). {ASK_USER}"
             )
@@ -1686,7 +1880,30 @@ class BrowserSessions:
             if step.action in ("click", "enter") and number != len(act.steps):
                 raise ToolError("click 과 enter 는 마지막 단계에서 한 번만 할 수 있습니다")
             plan.append((step, element))
+        if codes:
+            self._check_code(session, plan, codes)
         return plan
+
+    @staticmethod
+    def _check_code(session: Session, plan: list[tuple[Step, Element]], codes: list[Step]) -> None:
+        """인증 앱 코드는 같은 로그인의 비밀번호와 함께 승인받거나, 방금 승인받은 로그인에 이어서만 넣는다."""
+        (step, element), password = _enters(plan, "totp"), _enters(plan, "password")
+        if len(codes) > 1:
+            raise ToolError("인증 앱 코드는 한 칸에만 넣습니다. 칸이 여러 개로 나뉘어 있으면 첫 칸에 넣으세요")
+        last, pressed = plan[-1]
+        if last.action == "click" and pressed.kind != "button":
+            raise ToolError(CODE_WITH_LINK.format(last.name))
+        if password is not None and password[0].item_id == step.item_id:
+            return
+        given = session.may_enter_code(element.frame)
+        if given is None or given.item.id != step.item_id or not given.left:
+            raise ToolError(NO_CODE)
+
+    @staticmethod
+    async def _check_box(session: Session, element: Element) -> None:
+        """코드를 넣을 칸이 지금도 인증 앱의 코드를 묻고, 로봇 확인이 함께 있지 않은지."""
+        if await find_human_check(session.page) not in (None, *CODE_CHECKS) or not await asks_app_code(element.handle):
+            raise ToolError(NOT_APP_CODE)
 
     def plan(self, session: Session, arguments: dict[str, Any]) -> list[tuple[Step, Element]]:
         return self._plan(session, self._parse(arguments))
@@ -1697,8 +1914,9 @@ class BrowserSessions:
 
         _, session = self._current()
         self._shown[browser_task_id.get()] = session
-        session.saved_elsewhere = None
-        plan = self._plan(session, self._parse(arguments))
+        session.saved_elsewhere, session.code_too, session.with_login = None, False, None
+        act = self._parse(arguments)
+        plan = self._plan(session, act)
         # 뒤의 단계는 앞 단계에서 칸을 채우면 켜질 수 있어 첫 단계만 본다.
         first, target = plan[0]
         if first.action != "enter" and target.kind != "link":
@@ -1718,16 +1936,27 @@ class BrowserSessions:
                 raise ToolError(f"볼트 항목 '{item.label}' 은(는) 이 사이트에 입력할 수 없습니다")
             if item.login_host not in (None, _host(url)):
                 session.saved_elsewhere = item.login_host
+            if step.field == "password":
+                session.code_too = "totp" in item.fields
+        if code := _enters(plan, "totp"):
+            await self._check_box(session, code[1])
+            last, pressed = plan[-1]
+            alone = all(step is code[0] or step.action in ("click", "enter") for step in act.steps)
+            # 확인 버튼이 아니라 탈퇴나 결제 버튼이면 따로 승인을 받는다.
+            if alone and (last.action == "fill_vault" or not await does_more(last, pressed, PRESS_READ_SECONDS)):
+                session.with_login = act
 
     def assess(self, arguments: dict[str, Any]) -> RiskLevel:
         session = self._current()[1]
-        plan = self._plan(session, self._parse(arguments))
-        return RiskLevel.LOW if self._looking(session, plan) else self._risk(session, plan)
+        act = self._parse(arguments)
+        plan = self._plan(session, act)
+        return RiskLevel.LOW if self._looking(session, plan) else self._risk(session, act, plan)
 
-    def _risk(self, session: Session, plan: list[tuple[Step, Element]]) -> RiskLevel:
+    def _risk(self, session: Session, act: Act, plan: list[tuple[Step, Element]]) -> RiskLevel:
         """찾아보기를 승인받지 않았을 때의 위험도."""
         if any(step.action == "fill_vault" for step, _ in plan):
-            return RiskLevel.HIGH
+            # 방금 승인받은 로그인에 이어지는 인증 앱 코드는 그 승인에 들어 있다.
+            return RiskLevel.LOW if act == session.with_login else RiskLevel.HIGH
         step, last = plan[-1]
         if step.action == "click" and last.kind == "link" and len(plan) == 1:
             window = session.window
@@ -1809,11 +2038,9 @@ class BrowserSessions:
             parts.append(f"'{last.name}' 누르기{address}")
         elif last.action == "enter":
             parts.append(f"'{last.name}' 에서 Enter")
-        card = f"{act.site}: {', '.join(parts)}"
+        card = "\n".join([f"{act.site}: {', '.join(parts)}", *_card_notes(session, act.steps)])
         if self._can_look(session, plan):
             card += f"\n{look_around.TITLE}: {'. '.join(look_around.EFFECTS)}"
-        if elsewhere := _saved_elsewhere(session, act.steps):
-            card += f"\n{elsewhere}"
         if browser_task_id.get() in self._reopening:
             card += f"\n({REOPENED})"
         return f"{card}\n{FIRST_MAY_BE_DONE}" if browser_task_id.get() in self._again else card
@@ -1827,8 +2054,7 @@ class BrowserSessions:
         lines = [Line("사이트", act.site, ("site",)), *steps, Line("화면 번호", refs, aside=True)]
         if browser_task_id.get() in self._reopening:
             lines.insert(1, Line("", REOPENED))
-        if elsewhere := _saved_elsewhere(session, act.steps):
-            lines.insert(1, Line("", elsewhere))
+        lines[1:1] = [Line("", note) for note in _card_notes(session, act.steps)]
         if browser_task_id.get() in self._again:
             lines.insert(0, Line("", FIRST_MAY_BE_DONE))
 
@@ -1887,6 +2113,10 @@ class BrowserSessions:
             await self._verify(session, plan, looking=self._looking(session, plan))
             step, element = plan[-1]
             is_link = step.action == "click" and element.kind == "link"
+            code = _enters(plan, "totp")
+            if code:
+                await self._check_box(session, code[1])
+            await self._pass_code(session, plan)
             from_vault = [e for s, e in plan if s.action == "fill_vault"]
             if from_vault:
                 hosts = session.site, *(_host(e.frame.url) for e in from_vault)
@@ -1894,8 +2124,8 @@ class BrowserSessions:
             session.turn += 1
             session.acted = {e.frame for _, e in plan}
             window, sources = session.window, (session.site, _host(element.frame.url))
-            looking, risk = self._looking(session, plan), self._risk(session, plan)
-            approved = looking or needs_approval(risk, self._auto_approve)
+            looking, risk = self._looking(session, plan), self._risk(session, act, plan)
+            approved = looking or bool(code) or needs_approval(risk, self._auto_approve)
             if not looking:
                 self._notice(session, plan, risk, approved)
             to = _host(element.href)
@@ -1928,10 +2158,19 @@ class BrowserSessions:
                     await self._prepare(session, step, element)
                     if step.action in ("click", "enter") and not (approved or is_link):
                         await element.handle.evaluate(SAME_WINDOW_JS)
+                    if code and step is code[0] and await self._sent_itself(session, element):
+                        return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
                 except ToolError:
                     raise
                 except Exception as exc:
                     stuck, cover, first = _stuck(exc), "", ""
+                    if code and step.action in ("click", "enter"):
+                        if stuck != INTERCEPTED or session.asked:
+                            # 마지막 자리를 넣자마자 확인하면서 버튼을 치우거나 가리는 화면이다.
+                            return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
+                        if session.code_pass is not None:
+                            # 다른 창이 버튼을 덮고 있어 아무것도 보내지 않았다.
+                            session.code_pass.left += 1
                     if stuck == INTERCEPTED:
                         cover = await self._cover(session, element)
                         if session.covered_by is None:
@@ -1985,10 +2224,38 @@ class BrowserSessions:
                     raise
             session.covered_by = None
             # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다. 찾아보기 카드로 누른 것(looking)은 risk 에 들지 않는다.
-            finds = risk is RiskLevel.LOW and not _risky_address(element.search, logged_in=bool(window.sites))
+            finds = risk is RiskLevel.LOW and not code and not _risky_address(element.search, logged_in=bool(window.sites))
             searched = element.search if finds else ""
             reading = self._read_after(session, pressed=True, searched=searched)
             return await self._in_time(session, reading, pressed=True, searched=searched)
+
+    async def _pass_code(self, session: Session, plan: list[tuple[Step, Element]]) -> None:
+        """승인받아 비밀번호를 넣으면, 바로 뒤에 묻는 인증 앱 코드까지 넣어도 되게 한다."""
+        if (password := _enters(plan, "password")) is None:
+            if _enters(plan, "totp") is None and not _still_logs_in(session, plan):
+                session.code_pass = None
+            return
+        session.code_pass = None
+        step, element = password
+        items = {item.id: item for item in await self._vault.list()} if self._vault.enabled else {}
+        item, card = items.get(step.item_id or ""), approved_card.get()
+        # 카드를 띄운 뒤에 키를 저장했으면 그 카드에는 코드를 넣는다는 말이 없었다.
+        if item is not None and "totp" in item.fields and (card is None or CODE_TOO in card):
+            until = time.monotonic() + CODE_SECONDS
+            session.code_pass = CodePass(browser_task_id.get(), item, _site(_host(element.frame.url)), until)
+
+    @staticmethod
+    async def _sent_itself(session: Session, element: Element) -> bool:
+        """마지막 자리를 넣자마자 스스로 보내는 화면인지. 버튼까지 누르면 같은 코드가 두 번 간다."""
+        from playwright.async_api import Error as PlaywrightError
+
+        await asyncio.sleep(0.3)
+        for request in session.asked or ():
+            # 새 창의 첫 요청은 어느 프레임의 것인지 아직 모른다.
+            with suppress(PlaywrightError):
+                if request.is_navigation_request() and request.frame in (session.page.main_frame, element.frame):
+                    return True
+        return False
 
     def _expect_answers(self, session: Session) -> None:
         self._expect_nothing(session)
@@ -2051,6 +2318,12 @@ class BrowserSessions:
         elif step.action == "fill_vault":
             fits = True
 
+            if step.field == "totp":
+                # 넣자마자 스스로 보내는 화면도 답을 기다렸다가 읽는다.
+                self._expect_answers(session)
+                if session.code_pass is not None:
+                    session.code_pass.left -= 1
+
             async def write(value: str) -> None:
                 nonlocal fits
                 if step.field == EXPIRY:
@@ -2064,6 +2337,8 @@ class BrowserSessions:
                     except DoesNotFit:
                         fits = False
                         raise
+                elif step.field == "totp":
+                    await _write_code(handle, value)
                 elif element.kind == "select":
                     await handle.select_option(value, timeout=STEP_TIMEOUT_MS)
                 else:
@@ -2095,8 +2370,8 @@ class BrowserSessions:
                 "item_label": {"type": "string", "description": "fill_vault: 볼트 항목 이름"},
                 "field": {
                     "type": "string",
-                    "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry. "
-                    "카드 번호가 여러 칸으로 나뉘어 있으면 첫 칸에만 넣는다. 나머지 칸은 저절로 채운다",
+                    "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry, 인증 앱 코드는 totp "
+                    "(서버가 지금의 코드를 만들어 넣는다). 카드 번호가 여러 칸으로 나뉘어 있으면 첫 칸에만 넣는다. 나머지 칸은 저절로 채운다",
                 },
             },
             "required": ["action", "ref", "name"],

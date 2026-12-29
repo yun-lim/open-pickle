@@ -512,7 +512,7 @@ private fun PageButton(text: String, session: HandoverSession, input: HandoverIn
 /** 쓴 글을 자판이 배우거나 클립보드로 복사하지 않게 한다. 인증 코드를 옮길 수 있게 붙여넣기는 둔다. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun PrivateTextInput(content: @Composable () -> Unit) {
+internal fun PrivateTextInput(content: @Composable () -> Unit) {
     val system = LocalTextToolbar.current
     val pasteOnly = remember(system) {
         object : TextToolbar by system {
