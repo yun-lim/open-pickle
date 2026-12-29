@@ -18,6 +18,7 @@ from app.schemas import RiskLevel, VaultItemCreate
 from app.tools import browser_login
 from app.tools.browser_login import LoginError
 from app.tools.browser_photo import _patterns
+from app.tools.browser_session import browser_in_chat
 from app.tools.registry import ToolError
 from app.vault import REDACTED
 
@@ -26,6 +27,7 @@ from .conftest import TOKEN
 from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  # noqa: F401
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import KEY, shop  # noqa: F401
+from .test_look_around import asks_every_time, click, looks, press
 from .test_runtime import wait_for_task
 from .test_save_login import CARDS, client, desk, needs_chromium, saved_values, values  # noqa: F401
 from .test_vault import URL as ITEMS
@@ -200,6 +202,28 @@ async def test_a_card_the_page_does_not_take_is_not_written_again(desk, pay):  #
     await desk.logins.save(card.id, s.LoginValues(**CARD, log_in=True))
     page = json.loads(await running)
     assert page["card"] == browser_login.CARD_NOT_TAKEN and "다시 넣지 말고 browser_ask_user" in page["card"]
+
+
+@needs_chromium
+@pytest.mark.parametrize("then", ["filled", "stopped", "only_saved"])
+async def test_a_card_in_the_page_ends_looking_around(desk, pay, then):  # noqa: F811
+    """'이 사이트에서 찾아보기' 로 묻지 않고 누르던 창도, 카드가 칸에 들어가면 그 뒤로는 누를 때마다 묻는다."""
+    cuts = '<input aria-label="카드번호" oninput="this.value = this.value.slice(0, 4)">'
+    pay.asks = "<button>다음</button>" + (cuts if then == "stopped" else PAY)
+    browser_in_chat.set(True)
+    # 주소가 /pay 이면 결제 화면이라 처음부터 누를 때마다 묻는다.
+    await desk.call("browser_visit", url=f"{pay.url}/pays")
+    assert await looks(desk, "다음") and await press(desk, click("다음")) is None
+    running, card = await desk.ask("browser_ask_card", steps=fills(desk, number="카드번호"))
+    await desk.logins.save(card.id, s.LoginValues(**CARD, log_in=then != "only_saved"))
+    desk.page = json.loads(await running)
+    assert (await written(desk))[0] == {"filled": NUMBER, "stopped": NUMBER[:4], "only_saved": ""}[then]
+    if then == "only_saved":
+        assert await press(desk, click("다음")) is None
+        return
+    assert await asks_every_time(desk, "다음")
+    await desk.call("browser_visit", url=f"{pay.url}/pays")
+    assert await asks_every_time(desk, "다음")
 
 
 @needs_chromium
