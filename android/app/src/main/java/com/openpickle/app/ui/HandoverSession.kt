@@ -37,6 +37,7 @@ private const val SIGN_IN = "서버 연결 인증을 확인하세요."
 private const val NOT_OPENED = "직접 확인할 화면을 불러오지 못했습니다. 앱을 나갔다가 다시 열어 주세요."
 private const val OPENS_NEXT = "이 화면을 닫으면 방금 누른 직접 확인이 열립니다."
 private const val NOT_YET = "화면이 바뀌고 있습니다. 새 화면이 오면 다시 눌러 주세요."
+private const val WAIT = "잠시 뒤 눌러 주세요."
 private val eventJson = Json { ignoreUnknownKeys = true }
 
 /** 사용자를 기다리는 브라우저 화면들과 지금 연 화면. 끝난 것은 [onStatus] 로 한 번만 알린다. */
@@ -271,6 +272,12 @@ internal class HandoverSession(
 
     /** 마지막 입력을 하지 못한 이유. */
     var notice by mutableStateOf<String?>(null)
+
+    /** 방금 답한 창 뒤의 화면이라, 눌러도 서버가 아직 받지 않는다. */
+    private var holding by mutableStateOf(false)
+
+    /** 지금 할 수 없는 이유 가운데 사용자에게 보일 것. */
+    val trouble: String? get() = problem ?: notice ?: WAIT.takeIf { holding }
     var finishing by mutableStateOf(false)
         private set
     val ready: Boolean get() = frame != null && problem == null && !finishing
@@ -312,6 +319,8 @@ internal class HandoverSession(
      */
     fun send(input: HandoverInput, seen: Frame? = frame): Boolean {
         if (!ready) return false
+        // 누르기는 보내야 서버가 연달아 누르는 것을 안다. 글과 키는 보내면 버려지므로 쓴 것을 남긴다.
+        if (holding && (input is HandoverInput.Text || input is HandoverInput.Key)) return false
         if ((input is HandoverInput.Tap || input is HandoverInput.Drag) && !isCurrent(seen)) {
             notice = NOT_YET
             return false
@@ -358,6 +367,7 @@ internal class HandoverSession(
 
     private suspend fun refreshForever() {
         while (true) {
+            var pause = REFRESH_MILLIS
             val after = settled
             when (val reply = screen()) {
                 is HandoverReply.Ok -> {
@@ -365,6 +375,9 @@ internal class HandoverSession(
                     frame = next
                     problem = null
                     if (notice == NOT_YET && isCurrent(next)) notice = null
+                    // 눌러도 되는 때가 더 이르면 그때 새 화면을 받아 안내를 지운다.
+                    holding = reply.waitMillis > 0
+                    if (holding) pause = minOf(pause, reply.waitMillis)
                 }
                 // 끝났다고 알리는 중이면 그 답이 어떻게 끝났는지 말해 준다.
                 HandoverReply.Ended -> if (!finishing) return onEnd(null)
@@ -372,7 +385,7 @@ internal class HandoverSession(
                 HandoverReply.SignInRequired -> problem = SIGN_IN
                 else -> problem = "화면을 받지 못했습니다. 다시 시도하고 있습니다."
             }
-            withTimeoutOrNull(REFRESH_MILLIS) { refresh.receive() }
+            withTimeoutOrNull(pause) { refresh.receive() }
         }
     }
 
