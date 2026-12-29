@@ -510,7 +510,7 @@ async def _run_tool(
         raise
     except ToolError as exc:
         # 링크를 여는 low 동작도 폼을 보낸 뒤 답을 받지 못할 수 있다.
-        return ToolOutcome(call.name, False, str(exc), changed=isinstance(exc, ToolUnsure))
+        return ToolOutcome(call.name, False, str(exc), changed=isinstance(exc, ToolUnsure), same_as=exc.same_as)
     except Exception:
         logger.exception("tool failed: %s", call.name)
         return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다", changed=changes)
@@ -1222,7 +1222,7 @@ async def run_agent(
                             screen["content"] = SUPERSEDED
                         screen = result
                     if not (outcome.ok or outcome.denied or outcome.skipped):
-                        failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
+                        failure = (outcome.name, outcome.same_as or outcome.content, _failed_at(tool, call.arguments))
                         # 한꺼번에 부른 길찾기 셋이 같은 출발지를 못 찾은 것은, 까닭을 보고 고칠 기회가 없었으므로 한 번으로 센다.
                         # 승인받고 실패한 것은 하나씩 센다. 카드를 거듭 누르게 하지 않는다.
                         tried = failed.setdefault(failure, set())
