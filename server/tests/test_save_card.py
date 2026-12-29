@@ -160,7 +160,8 @@ async def test_a_number_written_box_by_box_is_whole(desk, pay):  # noqa: F811
     await desk.logins.save(card.id, s.LoginValues(**{**CARD, "number": APART}, log_in=True))
     page = json.loads(await running)
     assert page["card"] == browser_login.CARD_FILLED and await written(desk) == [*WHOLE, "0839", ""]
-    assert not any(part in json.dumps(page) for part in WHOLE)
+    told = json.dumps({**page, "item_id": ""}, ensure_ascii=False).replace(pay.url, "")
+    assert not any(part in told for part in WHOLE)
 
     await desk.call("browser_visit", url=f"{pay.url}/pay")
     more = {"item_id": page["item_id"], "item_label": page["item_label"], "field": "number"}
@@ -233,6 +234,8 @@ async def test_a_number_shown_in_pieces_is_hidden(desk, pay):  # noqa: F811
         await session.page.evaluate("html => document.body.innerHTML = html + '<p>주문 1488번, 끝자리 6467</p>'", shown)
         # 툴 결과는 저장하거나 모델에 보내기 전에 가린다(run_agent).
         seen = desk.vault.redact(json.dumps(await desk.call("browser_look"), ensure_ascii=False))
+        # 시험 서버의 포트가 44539 처럼 번호의 한 묶음과 겹치기도 한다.
+        seen = seen.replace(pay.url, "")
         assert REDACTED in seen and "4539" not in seen and "0343" not in seen, seen
         assert "주문 1488번, 끝자리 6467" in seen
 

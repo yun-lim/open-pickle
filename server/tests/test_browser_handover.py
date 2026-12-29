@@ -561,9 +561,11 @@ async def choose(phone, handover, sends):
     """폼을 다시 보낼지 묻는 창에서 '취소' 나 '다시 보내기' 를 누른다."""
     dialogs = phone.handovers._find(handover.id).dialogs
     await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
-    assert dialogs[0].message == browser_handover.SEND_AGAIN
+    asked = dialogs[0]
+    assert asked.message == browser_handover.SEND_AGAIN
     await answered(phone, handover, 0.75 if sends else 0.25)
-    assert dialogs == []
+    # 답한 창은 닫힌다. 스스로 되풀이해 새로 고치는 화면이면 벌써 다음 것을 묻고 있을 수 있다.
+    assert all(dialog is not asked for dialog in dialogs)
 
 
 def sold(script, *buttons):
@@ -821,8 +823,10 @@ async def test_a_page_that_keeps_reloading_asks_again_only_after_a_press(phone, 
     # 묻는 동안 또 새로 고치려 해도 창은 하나이고, 답은 그 뒤의 것에 쓰인다.
     await asyncio.sleep(1)
     while shop[1].count("POST /done") == 1:
-        # 답한 것을 보내기 바로 전에 또 새로 고치면 보내지 않고 다시 묻기도 한다.
-        await choose(phone, handover, sends=True)
+        # 답한 것을 보내기 바로 전에 또 새로 고치면 보내지 않고 다시 묻기도 한다. 보낸 화면도 곧 다시 물으므로, 답한 바로 뒤에
+        # 창이 없는지는 보지 않는다.
+        await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
+        await answered(phone, handover, 0.75)
         await settled(lambda: asyncio.sleep(0, bool(dialogs) or shop[1].count("POST /done") == 2))
     await choose(phone, handover, sends=False)
     await asyncio.sleep(1)
