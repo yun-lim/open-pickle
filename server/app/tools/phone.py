@@ -33,6 +33,8 @@ ANSWER_SECONDS = 10.0
 ASKING_SECONDS = 60.0
 MAX_NAMES = 5
 NAME_MAX_CHARS = 40
+# 메일 주소는 이름보다 길 수 있다.
+EMAIL_MAX_CHARS = 254
 MAX_CONTACTS = 10
 MAX_EVENTS = 50
 
@@ -150,7 +152,10 @@ class PhoneLookups:
         if (
             not isinstance(names, list)
             or not 1 <= len(names) <= MAX_NAMES
-            or not all(isinstance(n, str) and len(n) <= NAME_MAX_CHARS and re.search(r"[^\W_]", n) for n in names)
+            or not all(
+                isinstance(n, str) and len(n) <= (EMAIL_MAX_CHARS if "@" in n else NAME_MAX_CHARS) and re.search(r"[^\W_]", n)
+                for n in names
+            )
         ):
             raise ToolError(f"names 에는 찾을 이름을 {NAME_MAX_CHARS}자 안으로 1~{MAX_NAMES}개 적으세요")
         answer = await self._ask("contacts", names=names, limit=MAX_CONTACTS)
@@ -195,7 +200,7 @@ class PhoneLookups:
                                 "minItems": 1,
                                 "maxItems": MAX_NAMES,
                                 "items": {"type": "string"},
-                                "description": "찾을 이름, 호칭, 회사, 전화번호. 하나라도 맞으면 찾는다. 가족처럼 저장한 이름이 여러 "
+                                "description": "찾을 이름, 호칭, 회사, 전화번호, 메일 주소. 하나라도 맞으면 찾는다. 가족처럼 저장한 이름이 여러 "
                                 "가지일 수 있으면 함께 적는다(엄마면 엄마, 어머니, 맘). '김대리' 는 그대로 적으면 이름이 김철수이고 "
                                 "직함이 대리인 사람도 찾는다",
                             }

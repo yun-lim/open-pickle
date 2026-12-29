@@ -198,6 +198,19 @@ def test_a_search_for_nothing_is_not_sent_to_the_phone(names):
         asyncio.run(lookups(s.PhoneAnswer(status="found")).contacts({"names": names}))
 
 
+def test_a_long_mail_address_is_looked_for_whole():
+    async def look():
+        found = lookups()
+        looking = asyncio.create_task(found.contacts({"names": [address]}))
+        await asyncio.sleep(0)
+        asked = found.waiting()[0]
+        found.answer(asked.id, s.PhoneAnswer(status="found", contacts=[KIM], total=1))
+        return asked.names, json.loads(await looking)["contacts"][0]["name"]
+
+    address = "firstname.lastname@overseas-sales.example.com"
+    assert asyncio.run(look()) == ([address], KIM["name"])
+
+
 @pytest.mark.parametrize(
     ("before", "status", "after"),
     [("ask", "found", "on"), ("ask", "denied", "off"), ("on", "off", "off"), ("off", "found", "on"), ("ask", "closed", "ask")],

@@ -98,6 +98,15 @@ class PhoneContactsTest {
     }
 
     @Test
+    fun `메일 주소로도 찾지만 주소의 일부로는 찾지 않는다`() {
+        val saved = people + one("정하늘").copy(emails = listOf("sky@example.org", "Kim@Example.com"))
+        fun found(name: String) = saved.matching(listOf(name)).map { it.name }
+        assertEquals(listOf("정하늘"), found("kim@example.com"))
+        assertEquals(listOf("Kim, Jane"), found("kim"))
+        assertEquals(emptyList<String>(), found("lee@example.com"))
+    }
+
+    @Test
     fun `같은 사람을 두 번 저장했으면 하나고 번호가 다르면 둘이다`() {
         val twice = listOf(one("김철수", numbers = arrayOf("010-1234-5678")), one("김철수", numbers = arrayOf("+82 10 1234 5678")))
         assertEquals(1, twice.matching(listOf("김철수")).size)

@@ -88,6 +88,7 @@ private class WantedPerson(name: String) {
         return when {
             number != null && one.phones.any { number in digits(it.number) } -> 0
             whole.isEmpty() -> null
+            one.emails.any { plain(it) == whole } -> 0
             whole == name || whole == nickname || bare == name || bare == nickname -> 0
             // "맘" 으로 "맘스터치" 를 찾지 않는다.
             bare.length == 1 -> if (bare in words(one.name) + words(one.nickname)) 1 else null
