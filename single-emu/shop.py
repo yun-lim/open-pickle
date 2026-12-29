@@ -44,6 +44,21 @@ CARD = LOGIN.split("<h1")[0] + '<h1 style="margin:30px 20px">주문서</h1><form
 <script>document.querySelectorAll('input,select').forEach(e=>e.oninput=()=>fetch('/did?'+encodeURIComponent(e.name+'='+(e.options?e.value:e.value.length))))</script>"""
 
 
+ASK_CODE = LOGIN.split("<h1")[0] + """<h1 style="margin:30px 20px">2단계 인증</h1><p style="margin:0 20px">HOW</p><form method=post action=/code>
+<input class=at style="top:150px" name=code placeholder=인증번호 autocomplete=off><button class=at style="top:220px">확인</button></form>"""
+def asks_code(path, form):
+    """로그인한 뒤 인증번호를 묻는 화면. 앱의 코드는 시험용 키로 실제로 맞춰 본다."""
+    import time
+    from app.totp import read_key
+    if path in ("/app", "/sms"): return LOGIN.replace("action=/login", "action=/in" + path)
+    if path == "/in/app": return ASK_CODE.replace("HOW", "인증 앱에 표시된 코드를 입력하세요")
+    if path == "/in/sms": return ASK_CODE.replace("HOW", "010-****-5678 문자로 인증번호를 보냈습니다")
+    if path != "/code": return None
+    totp = read_key("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"); turn = totp.turn(time.time()); code = form.get("code", [""])[0]
+    right = code in [totp.code(turn + n) for n in (-1, 0, 1)]; SEEN.append("CODE " + ("맞음" if right else "틀림"))
+    return ("<!doctype html><meta charset=utf-8><title>시험 가게</title><h1>환영합니다 " + code + "</h1>") if right else ASK_CODE.replace("HOW", "인증 앱의 코드가 틀렸습니다")
+
+
 class Shop(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -76,6 +91,7 @@ class Shop(BaseHTTPRequestHandler):
         elif self.command == "POST":
             name, word = form.get("id", [""])[0], form.get("pw", [""])[0]; SEEN.append(f"POST {self.path} {name} {len(word)}")
             page = f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>시험 가게</title><h1>환영합니다 {name}</h1>'
+        page = asks_code(self.path, form) or page
         self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers(); self.wfile.write(page.encode())
     do_GET = do_POST = answer
 
