@@ -4731,10 +4731,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def browser_handover_screen(
         handover_id: str, rt: RuntimeDep, _: AuthDep = None
     ) -> Response:
-        """지금 보이는 화면 (JPEG). 그 그림의 사이트를 X-Handover-Site 에 싣는다."""
-        image, host = await rt.handovers.screen(handover_id)
+        """지금 보이는 화면 (JPEG). 그 그림의 사이트와 눌러도 되기까지 남은 시간을 머리말에 싣는다."""
+        image, host, wait_ms = await rt.handovers.screen(handover_id)
         return Response(
-            image, media_type="image/jpeg", headers={**NO_STORE, "X-Handover-Site": host}
+            image,
+            media_type="image/jpeg",
+            headers={**NO_STORE, "X-Handover-Site": host, "X-Handover-Wait-Ms": str(wait_ms)},
         )
 
     @app.post(
