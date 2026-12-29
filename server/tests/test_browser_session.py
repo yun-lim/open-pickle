@@ -769,6 +769,16 @@ NO_WORDS = "<button class='go'></button>", "<input type='image' src='/go.png'>",
         (FIND, "<button>주문내역 삭제</button>", "/goods"),
         (FIND, "<button>구매 안내 확인 후 결제</button>", "/goods"),
         (FIND, "<button>결제하기 (환불 안내)</button>", "/goods"),
+        (FIND, "<button>구 매</button>", "/goods"),
+        (FIND, "<button>바로 구 매 하 기</button>", "/goods"),
+        (FIND, "<button>후원하기</button>", "/goods"),
+        (FIND, "<button>10,000원 충전</button>", "/goods"),
+        (FIND, "<button>지금 예약하기</button>", "/goods"),
+        (FIND, "<button>Subscribe</button>", "/goods"),
+        (FIND, "<button id='orderBtn'>다음</button>", "/goods"),
+        (FIND, "<button name='order'>다음</button>", "/goods"),
+        (FIND, "<button class='btn btn_buy'>다음</button>", "/goods"),
+        (FIND, "<button><img src='/img/btn_order.gif'></button>", "/goods"),
         *((FIND, button, "/goods") for button in NO_WORDS),
         (FIND, "<button formmethod='post'>검색</button>", "/goods"),
         (FIND, "<button formaction='/buy'>검색</button>", "/goods"),
@@ -810,6 +820,18 @@ async def test_a_button_of_a_search_form_that_may_do_more_is_asked_about(
         "<button id='srchBtn'><svg></svg></button>",
         "<button>🔍</button>",
         "<input type='image' src='/go.png' alt='검색'>",
+        "<input type='image' src='/img/btn_search.gif?v=2'>",
+        "<button class='btn'><i class='fa fa-search'></i></button>",
+        "<button><i class='fa-solid fa-magnifying-glass'></i></button>",
+        "<button><img src='/img/ico_search.png'></button>",
+        "<button><svg><use href='/icons.svg#search'></use></svg></button>",
+        "<button>제주 문화</button>",
+        "<button>충전소 보기</button>",
+        "<button>예약 확인</button>",
+        "<button id='orderBtn'>주문 조회</button>",
+        "<button id='orderListBtn'>확인</button>",
+        "<button name='order' value='low'>낮은가격순</button>",
+        "<button class='border order-2 order-md-1'>적용</button>",
         "",
     ],
 )
@@ -823,6 +845,37 @@ async def test_a_search_is_still_not_asked_about(browser, shop, monkeypatch, but
         if "] button " in line:
             assert await browser.risk(fill, ("click", line.partition("] button '")[2][:-1], {})) is RiskLevel.LOW
     assert await browser.risk(fill, ("enter", "검색어", {})) is RiskLevel.LOW
+
+
+async def test_a_button_without_words_in_a_form_marked_as_search_is_a_search(browser, shop, monkeypatch):
+    svg = "<button><svg><path d='M0 0h9v9z'></path></svg></button>"
+    form = f"<form role='search' method='get' action='/goods'>{FIND}{svg}<button class='btn_buy'></button></form>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    await browser.call("browser_visit", url=shop[0])
+    session = browser.sessions._sessions["conv_test"]
+    risks = [browser_session._may_not_search(e, session.window) for e in session.elements.values() if e.submit]
+    assert risks == [False, True]
+
+
+async def test_enter_in_a_shadow_form_is_asked_about(browser, shop, monkeypatch):
+    form = f"<form method='get' action='/goods'>{FIND}<button>구매하기</button></form>"
+    page = f'<div id="host"></div><script>host.attachShadow({{mode: "open"}}).innerHTML = "{form}"</script>'
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: page)
+    browser_user_text.set("운동화 찾아 줘")
+    await browser.call("browser_visit", url=shop[0])
+    assert await browser.risk(("fill", "검색어", {"text": "운동화"}), ("enter", "검색어", {})) is RiskLevel.HIGH
+
+
+async def test_the_fields_of_a_form_are_read_once_for_all_its_buttons(browser, shop, monkeypatch):
+    """상품마다 버튼이 있는 폼은 버튼이 수백 개다. 버튼마다 칸을 모두 다시 읽으면 화면 하나에 십여 초가 걸린다."""
+    count = "Object.defineProperty(card, 'placeholder', {get() { window.reads = (window.reads || 0) + 1; return '' }})"
+    buttons = "".join(f"<button>{number}번</button>" for number in range(50))
+    form = f"<form method='get' action='/goods'>{FIND}<input id='card' name='cardNo'>{buttons}</form><script>{count}</script>"
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: form)
+    await browser.call("browser_visit", url=shop[0])
+    assert await browser.risk(("click", "0번", {})) is RiskLevel.HIGH
+    assert await browser.risk(("click", "49번", {})) is RiskLevel.HIGH
+    assert await browser.sessions._sessions["conv_test"].page.evaluate("window.reads") < 10
 
 
 async def test_login_with_vault_values(browser, shop):
