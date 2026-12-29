@@ -205,6 +205,7 @@ FORGET = re.compile(
     r"(?:(?<!지우)(?<!잊)(?<!먹)(?<!버리)(?<!놓치)지(?:는|도)? ?(?:마|말|않아도)|말아|빼 ?[줘주]|지워(?!졌|진)|안 \S+으면 ?[좋해한]|"
     r"(?:필요\S* ?없|면 안 ?[돼되]|안 [^\s.?!,]*(?: [^\s.?!,]+)??도 ?(?:돼|되|괜찮))(?!\S*\?))"
 )
+DELETED = "지웠습니다: "
 ASKED_TO_KEEP = r"기억|잊지|외워|외우|저장|메모|적어"
 RECENT_SAID = 40
 NEVER_DONE = "실행 기록을 보면 이때 등록, 예약, 전송, 저장한 것은 없음"
@@ -828,7 +829,7 @@ def build_memory_tools(
         if not done:
             raise ToolError(NOT_THE_SAME)
         left = f"\n남긴 기억: {plan.keep}" if plan.keep else ""
-        return f"지웠습니다: {plan.content}{left}"
+        return f"{DELETED}{plan.content}{left}"
 
     async def records() -> tuple[list[s.Memory], str, list[s.ChatMessage]]:
         messages = await store.search_messages(
