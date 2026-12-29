@@ -47,6 +47,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from .addresses import KnownAddresses
+from .look_around import site_of, takes_payment
 
 # 눌러서 한 새로 고침으로 볼 시간. 0.7초 뒤에 새로 고치는 버튼까지 되게 한다.
 RELOAD_SECONDS = 1.5
@@ -157,6 +158,10 @@ class Window:
     stale: dict[Any, set[str]] = field(default_factory=dict)
     # 뒤로나 앞으로 가면서 폼을 다시 보내려는 것을 끊은 횟수(모델에 알리면 비운다)
     backs: int = 0
+    # '이 사이트에서 찾아보기'를 승인받은 태스크와 페이지와 사이트(look_around)
+    looking: tuple[str | None, Any, str] | None = field(default=None, repr=False)
+    # 글을 적었거나, 약속이 될 것을 승인받았거나, 결제 화면이 떠서 찾아보기 없이 누를 때마다 묻는 사이트
+    guarded: set[str] = field(default_factory=set)
     # 폼을 다시 보내도 되는지 화면을 보고 있는 사용자에게 묻는 것. 비서가 혼자 쓰는 창이면 없다.
     sends_again: Callable[[asyncio.Future[None]], Awaitable[bool]] | None = field(default=None, repr=False)
     # 사용자에게 넘긴 적이 있는지. 그 뒤로는 크기가 바뀐 적이 없어도 스스로 폼을 다시 보내지 못한다.
@@ -296,6 +301,15 @@ class Window:
     def _on_frame(self, frame: Any) -> None:
         """프레임이 다른 페이지로 갔다. 이동을 일으키고 곧바로 떠난 프레임도 남긴다."""
         top = _host(frame.page.url)
+        if takes_payment(frame.url):
+            # 누른 사이트에서 옮겨 왔거나, 그 사이트가 창이나 프레임으로 띄웠다.
+            hosts = {*self.trail, _host(self.opened), *(_host(page.url) for page in self.context.pages)}
+            self.guarded |= {site_of(host) for host in hosts if host}
+            self.looking = None
+        elif self.looking is not None:
+            _, page, site = self.looking
+            if page is not frame.page or (frame.parent_frame is None and site_of(top) != site):
+                self.looking = None
         moved = [frame] if frame.parent_frame else frame.page.frames[1:]
         hosts = {host for f in moved if (host := _host(f.url)) and not self.same_site(host, top)}
         if frame.parent_frame is None:

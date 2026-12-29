@@ -544,9 +544,11 @@ async def choose(phone, handover, sends):
     """폼을 다시 보낼지 묻는 창에서 '취소' 나 '다시 보내기' 를 누른다."""
     dialogs = phone.handovers._find(handover.id).dialogs
     await settled(lambda: asyncio.sleep(0, len(dialogs) == 1))
-    assert dialogs[0].message == browser_handover.SEND_AGAIN
+    asked = dialogs[0]
+    assert asked.message == browser_handover.SEND_AGAIN
     await answered(phone, handover, 0.75 if sends else 0.25)
-    assert dialogs == []
+    # 답한 창은 닫힌다. 스스로 되풀이해 새로 고치는 화면이면 벌써 다음 것을 묻고 있을 수 있다.
+    assert all(dialog is not asked for dialog in dialogs)
 
 
 def sold(script, *buttons):
