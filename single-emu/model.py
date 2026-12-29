@@ -33,6 +33,21 @@ class H(BaseHTTPRequestHandler):
             if len(heard) == 1: return call("browser_ask_card", {"steps": [{"action": "fill_vault", **spot(kind, name), "field": f} for kind, name, f in (("field", "카드번호", "number"), ("select", "월", "exp_month"), ("select", "년", "exp_year"), ("field", "명의", "holder"))]})
             if "아무 버튼도 누르지 않았습니다" in heard[-1]: return call("browser_ask_user", {"reason": "CVC 를 적고 결제하기를 눌러 주세요"})
             return done("결제했습니다." if "결제 완료" in heard[-1] else "저장만 했습니다." if "아직 칸에 넣지 않았습니다" in heard[-1] else "결제하지 않았습니다.")
+        # 인증 앱 코드: 코드로그인 <주소>(저장 카드), 다시로그인 <주소>(저장해 둔 것)
+        if re.match(r"(코드|다시)로그인 https://shop.example", asked):
+            print(json.dumps({"heard": [t[:1500] for t in heard]}, ensure_ascii=False), flush=True)
+            url = asked.split()[1]
+            if not heard: return call("browser_visit", {"url": url})
+            last = heard[-1]; given = re.search(r"\[\d+\] 칸에 fill_vault\(item_id: ([^,]+), item_label: ([^,]+), field: totp\)", last)
+            if given: return call("browser_act", {"site": "shop.example", "steps": [{"action": "fill_vault", **spot("field", "인증번호"), "item_id": given[1], "item_label": given[2], "field": "totp"}, {"action": "click", **spot("button", "확인")}]})
+            if "사람 확인이 필요해 보여" in last: return call("browser_ask_user", {"reason": "인증번호를 넣고 확인을 눌러 주세요"})
+            both = (("field", "아이디", "username"), ("password", "비밀번호", "password"))
+            if len(heard) == 1 and asked.startswith("코드"): return call("browser_ask_login", {"steps": [*({"action": "fill_vault", **spot(k, n), "field": f} for k, n, f in both), {"action": "click", **spot("button", "로그인")}]})
+            if len(heard) == 1: return call("vault_list", {})
+            if len(heard) == 2 and asked.startswith("다시"):
+                heard.append(heard[0]); saved = re.search(r'"id": ?"([^"]+)"', heard[1]); name = re.search(r'"label": ?"([^"]+)"', heard[1])
+                return call("browser_act", {"site": "shop.example", "steps": [*({"action": "fill_vault", **spot(k, n), "item_id": saved[1], "item_label": name[1], "field": f} for k, n, f in both), {"action": "click", **spot("button", "로그인")}]})
+            return done("로그인했습니다." if "환영합니다" in last else "로그인하지 않았습니다.")
         if asked == "볼트 열어":
             if not heard: return call("vault_ask_login", {})
             return done("저장했습니다." if "직접 적어" in heard[-1] else "저장하지 않았습니다.")

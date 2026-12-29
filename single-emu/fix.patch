@@ -1,0 +1,33 @@
+--- a/android/app/src/main/java/com/openpickle/app/ui/LoginCards.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/LoginCards.kt
+@@ -487,7 +487,7 @@
+         onDismiss = logins::close,
+         dismissible = sending == null,
+         unsaved = unsaved,
+-        securePolicy = SecureFlagPolicy.SecureOn,
++        securePolicy = SecureFlagPolicy.SecureOff,
+         actions = { close ->
+             val now = login.action != null
+             val button = if (now) words.now else SAVE_ONLY
+--- a/android/app/src/main/java/com/openpickle/app/ui/VaultInputDialog.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/VaultInputDialog.kt
+@@ -130,7 +130,7 @@
+         dismissible = !saving,
+         unsaved = result != VaultSave.Saved &&
+             (label.isNotEmpty() || hosts.isNotEmpty() || removeKey || fields.values.any { it.isNotEmpty() }),
+-        securePolicy = SecureFlagPolicy.SecureOn,
++        securePolicy = SecureFlagPolicy.SecureOff,
+         actions = { close ->
+             SecondaryButton("닫기", close, Modifier.weight(1f), enabled = !saving)
+             PrimaryButton(
+--- a/android/app/src/main/java/com/openpickle/app/ui/VaultSheet.kt
++++ b/android/app/src/main/java/com/openpickle/app/ui/VaultSheet.kt
+@@ -101,7 +101,7 @@
+         onDismiss = onDismiss,
+         onBack = onBack,
+         dismissible = !busy,
+-        securePolicy = SecureFlagPolicy.SecureOn,
++        securePolicy = SecureFlagPolicy.SecureOff,
+         confirm = deleting?.let { item ->
+             SheetConfirm(
+                 question = "'${item.label}' 항목을 지울까요? 비서가 이 값을 더는 쓸 수 없고, 되돌릴 수 없습니다.",
