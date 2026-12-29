@@ -199,6 +199,7 @@ from .learning import (
     OFFERED,
     Learned,
     Learner,
+    learned_notice,
     learned_record,
     learned_report,
 )
@@ -425,8 +426,9 @@ NO_STORE = {"Cache-Control": "no-store"}
 # 스케줄 실행 결과로 저장·알림에 싣는 최대 글자 수
 SCHEDULE_RESULT_MAX_CHARS = 2000
 NOTIFY_BODY_MAX_CHARS = 500
-# 마지막 말의 끝 이만큼에 물음표가 있으면 사용자의 답을 기다리는 것으로 본다.
+# 마지막 말의 끝 이만큼에 이런 말이 있으면 사용자의 답을 기다리는 것으로 본다. "어느 날로 잡을지 알려 주세요."
 ASKING_CHARS = 200
+ASKING = re.compile(r"\?|주세요|주시면|주십시오")
 # 서버가 꺼지며 끊긴 답은 부탁한 지 이만큼 안이면 이어서 한다. 더 지났으면 때가 지났을 수 있어 알리기만 한다.
 RESUME_WITHIN = timedelta(minutes=30)
 JOB_INTERRUPTED = "서버가 다시 시작돼 멈췄습니다. 저절로 다시 하지 않으니 필요하면 다시 부탁해 주세요"
@@ -3264,7 +3266,7 @@ async def _run_learning(
             rt,
             job.id,
             job_report(job.title, body),
-            notice=body,
+            notice=learned_notice(learned),
             # 일정과 메일의 제목이 섞여 있어 다음 답이 외부 글로 다루게 한다.
             record=rt.vault.redact(learned_record(learned)),
             also=partial(rt.learner.save, job.id, learned),
@@ -3281,7 +3283,7 @@ async def _offer_learning(rt: Runtime) -> None:
     main = await rt.store.ensure_conversation(MAIN_CONVERSATION_ID)
     messages, _ = await rt.store.list_messages(main, limit=20)
     last = next((m for m in reversed(messages) if m.role != "tool"), None)
-    if last is not None and (last.role == "user" or "?" in last.text[-ASKING_CHARS:]):
+    if last is not None and (last.role == "user" or ASKING.search(last.text[-ASKING_CHARS:])):
         return
     async with rt.store.atomic():
         message = await rt.store.add_message(main, "assistant", OFFER, task_id=new_id("offer"))

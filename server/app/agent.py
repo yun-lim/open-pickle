@@ -64,6 +64,7 @@ from .speech import asks_for_words, asks_to_act
 from .timed import asks_to_set
 from .tools.addresses import KnownAddresses
 from .tools.registry import (
+    AskFirst,
     Tool,
     ToolError,
     ToolOutcome,
@@ -423,7 +424,7 @@ async def _run_tool(
         try:
             card = await tool.check(arguments)
         except ToolError as exc:
-            return ToolOutcome(call.name, False, str(exc))
+            return ToolOutcome(call.name, False, str(exc), skipped=isinstance(exc, AskFirst))
     risk = assess_risk(tool, arguments)
     if card is not None:
         risk = raise_risk(risk, card.risk)

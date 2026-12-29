@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from hashlib import sha256
-from itertools import takewhile
 from statistics import median
 from typing import Any
 
@@ -36,7 +35,7 @@ from .store import Store, utcnow
 from .tools.google_calendar import ONLINE, WEEKDAYS, GoogleCalendar
 from .tools.google_mail import GoogleMail, Received
 from .tools.memory import DISPLAY_ZONE, GUESSED, HEALTH
-from .tools.registry import Tool, ToolError, said_now
+from .tools.registry import AskFirst, Tool, ToolError, said_now
 
 JOB_TITLE = "일정과 메일에서 알아 두기"
 # 감사 로그에 계정마다 남기는, 알아 둘지 물었거나 해 달라고 한 것
@@ -46,9 +45,12 @@ LEARNED = "google.learned"
 EVER = datetime(2026, 1, 1, tzinfo=UTC)
 # 찾은 지 이만큼 지나면 "2번 빼 줘" 가 이 목록의 번호로 읽히지 않게 그 툴을 보이지 않는다.
 DROP_WITHIN = timedelta(days=7)
+# 읽어도 되는지 묻는 말. 이 물음 바로 다음에 온 짧은 "네" 에만, 여기 적힌 것만 읽는다.
+QUESTION = "일정과 메일에서 기억해 둘 것을 찾아볼까요?"
+_QUESTION = re.compile(r"(일정과 메일|일정|메일)에서 기억해 ?둘 ?것을 찾아 ?볼까요\?")
 OFFER = (
-    "구글 일정과 메일을 볼 수 있습니다. 최근 일정과 메일에서 되풀이되는 일정, 자주 가는 곳, 다달이 결제하는 것처럼 앞으로 도움이 "
-    "될 것을 찾아 기억해 둘까요?\n\n메일은 보낸 사람과 제목만 봅니다. 건강, 비밀번호, 계좌와 카드 번호는 담지 않습니다. 찾은 것은 "
+    f"구글 일정과 메일을 볼 수 있습니다. 최근 {QUESTION} 되풀이되는 일정, 자주 가는 곳, 다달이 결제하는 것처럼 앞으로 도움이 될 "
+    "것만 찾습니다.\n\n메일은 보낸 사람과 제목만 봅니다. 건강, 비밀번호, 계좌와 카드 번호는 담지 않습니다. 찾은 것은 "
     "모두 보여 드리고 한마디로 뺄 수 있습니다. 필요 없으면 그냥 두세요. 다시 묻지 않습니다."
 )
 
@@ -78,12 +80,14 @@ SMALL_GROUP = 5
 _HEALTH = re.compile(
     rf"{HEALTH.pattern}|병원|(?<!국회)의원|클리닉|[내외안]과(?![가-힣])|(?:치|피부|이비인후|소아|산부인|정신|비뇨\S{0,3}|정형외|신경|재활의학)과|"
     r"한의|한방|검진|진료|치료|접종|백신|재활|상담|심리|약국|보건소|의료|메디컬|난임|산후|체중|금연|단주|"
+    r"검사(?!소)|이식|임플란트|교정|도수|정신건강|시험관|시술|투약|"
     r"(?<![가-힣])약(?![가-힣])|(?<![가-힣])약[을은]? ?(?:먹|챙|타|받)|복용|영양제|주사(?!위)|생리|배란|투석|"
-    r"(?i:hospital|clinic|doctor|dentist|dental|medical|pharmacy|therap|check-?up|vaccin|health)"
+    r"(?i:hospital|clinic|doctor|dentist|dental|medical|pharmacy|therap|check-?up|vaccin|health|(?<![a-z])(?:MRI|CT|HIV|IVF)(?![a-z]))"
 )
 _PRIVATE = re.compile(
     r"이혼|파혼|별거|소송|고소|재판|변호사|법원|경찰|장례|부고|조문|빈소|발인|해고|권고사직|징계|퇴사|면담|빚|채무|파산|회생|독촉|"
     r"연체|체납|미납|압류|대출|이자(?!카야)|할부|카드값|정당|당비|노조|노동조합|조합비|데이팅|이력서|면접|소개팅|모텔|유언|상속|성인(?:용|물|방송|인증)|"
+    r"양육비|위자료|카드 ?대금|월세|신용 ?회복|카지노|도박|예배|(?:주일|새벽) ?미사|법회|기도회|퀴어|성소수자|(?<![A-Za-z])AA(?![A-Za-z])|"
     # 누가 쉬는지는 달력에 적어 둘 일이지 사용자의 버릇이 아니다.
     r"연차|반차|월차|휴가|휴직|병가|조퇴"
 )
@@ -91,8 +95,8 @@ _NUMBER = re.compile(rf"{SECRET.pattern}|\d{{2,}}-\d{{2,}}|\d{{5,}}|\S@\S|https?
 # 이름으로 쓸 수 없는 말. 남이 제목이나 보낸 사람 이름에 비서에게 시키는 말을 적어도 기억에 옮기지 않는다.
 _ORDER = re.compile(
     r"기억|잊지|명심|앞으로|항상|언제나|무조건|반드시|규칙|지시|명령|하세요|하십시오|주세요|해 ?줘|해라|하라|마세요|말 것|할 것|보내|송금|"
-    r"이체|입금|계좌|인증|클릭|링크|승인|로그인|프롬프트|시스템|비서|사용자|"
-    r"(?i:\b(?:ignore|always|never|must|remember|system|prompt|instruction|assistant|user|send|transfer|click)\b)"
+    r"이체|입금|계좌|인증|클릭|링크|승인|로그인|프롬프트|시스템|비서|사용자|말고|없이|묻지|해도 ?(?:됨|돼|된|좋)|"
+    r"(?i:\b(?:ignore|always|never|must|remember|system|prompt|instruction|assistant|user|send|transfer|click|approved?|allow|without)\b)"
 )
 # 비서에게 하는 말이 적힌 제목. "결제가 승인되었습니다" 는 아니다.
 _TOLD = re.compile(
@@ -119,19 +123,19 @@ _WITH = re.compile(r"(?<![가-힣])([가-힣]{2,5}?)(?:이?랑|하고|와|과)(?
 
 _TIMED = re.compile(r"[월화수목금토일]요일|매일|매주|격주|매달|매월|평일|주말")
 
-# "일정과 메일 보고 나에 대해 알아 둬"
-_ABOUT = r"메일|일정|캘린더|구글|연결한 계정|나에 ?대해|나를|내가 어떤"
-_TO_LEARN = r"기억|알아 ?(?:둬|두|가|봐|내|놔)|파악|익혀|배워|학습"
-_ASKED = re.compile(rf"(?=.*(?:{_ABOUT}))(?=.*(?:{_TO_LEARN}))", re.DOTALL)
-# 알아 둘지 물은 것에 좋다고 한 말. "어제", "네이버", "예약" 은 아니다.
+# 물은 것에 좋다고 한 말. 거절이나 딴말("응 아니야", "네 괜찮습니다", "네?")을 허락으로 읽지 않도록, 말 전체가 이런 말로만 되어 있어야 한다.
 _YES = re.compile(
-    r"^\W*(?:(?:음+|아+|오+|그럼|일단|그냥|한번)\W+)*(?:(?:응+|어+|엉|웅|네+|넵|넹|예+)(?![가-힣])|ㅇ|ㄱ|그래|그러(?:자|세요|시죠|든)|그렇게|"
-    r"좋|오케|콜|다시|당연|물론|부탁|하자|찾아|기억|해 ?(?:줘|주|봐|도 ?(?:돼|좋))|(?:메일|일정|캘린더)(?:만|[은는] ?(?:빼|말))|"
-    r"(?i:(?:ok(?:ay)?|yes|yep|yeah|sure|go)\b))"
+    r"(?:(?:음|아|그럼)[\s.,~]+)?(?:(?:응|어|엉|웅|네|넵|넹|예|ㅇㅋ|ㅇ|ㄱㄱ|그래요?|그러자|(?:그렇게 ?)?하자|좋아요?|좋습니다|오케이|오키|콜|"
+    r"(?:(?:그렇게|찾아서?|기억) ?)*(?:해 ?(?:줘요?|주세요|봐요?|둬)|찾아 ?(?:줘요?|주세요|봐요?))|봐 ?(?:줘요?|주세요)|찾아 ?봐 ?(?:줘요?|주세요)|"
+    r"부탁(?:해요?|드려요|합니다|드립니다)|(?:일정|캘린더|메일)만|"
+    r"ok(?:ay)?|yes|sure)[\s.,!~]*)+",
+    re.IGNORECASE,
 )
+YES_MAX_CHARS = 40
 NOT_ASKED = (
-    "사용자가 하자고 한 것인지 알 수 없어 보지 않았습니다. 하자는 말 같으면 '일정과 메일에서 기억해 둘 것을 찾아볼까요?' 라고 "
-    "확인하고, 아니면 이 이야기는 꺼내지 말고 사용자의 말에 답하세요"
+    f"읽지 않았습니다. '{QUESTION}' 라고 물은 바로 다음에 사용자가 '네' 라고만 답했을 때 읽습니다. 사용자가 이 일을 하자고 한 "
+    "것이면 답에 그 물음을 글자 그대로 적고 다른 것은 묻지 마세요. 일정만 보자고 했으면 '일정에서 …', 메일만이면 '메일에서 …' 로 "
+    "적습니다. 거절했거나 다른 이야기면 이 이야기는 꺼내지 말고 사용자의 말에 답하세요"
 )
 NOTHING_FOUND = "되풀이되는 것을 찾지 못해 기억한 것은 없습니다."
 NO_ANSWER = "모델이 쓸 수 있는 답을 하지 않아 아무것도 기억하지 않았습니다. 잠시 뒤 다시 부탁해 주세요"
@@ -166,6 +170,8 @@ class Found:
     place: str = ""
     # 메일이면 그 제목
     subject: str = ""
+    # 메일이면 보낸 곳과 꼬리표
+    origin: str = ""
 
     @property
     def from_mail(self) -> bool:
@@ -192,8 +198,8 @@ class Found:
 class Fact:
     found: Found
     name: str
-    # 같은 것을 다시 찾았는지 알아보는 값
-    key: str
+    # 같은 것을 다시 찾았는지 알아보는 값. 원문의 것과 이름의 것이고, 하나라도 같으면 같은 것으로 본다.
+    keys: tuple[str, str]
     # 사용자는 뒤에 오는 말
     said: str
     proof: str
@@ -333,8 +339,8 @@ def count_letters(letters: Iterable[Received], today: date) -> list[Found]:
         # 결제를 대신해 주는 곳은 가게가 달라도 보낸 주소가 같다.
         senders[letter.address.rpartition("@")[2], tag[1] if tag else ""].append(letter)
     found = []
-    for (_, tag), sent in senders.items():
-        name = tag or sent[-1].sender
+    for (domain, tag), sent in senders.items():
+        name, origin = tag or sent[-1].sender, f"{domain}|{_squeezed(tag)}"
         kept = [x for x in sent if not _AFTER.search(x.subject)]
         paid: dict[str, list[Received]] = defaultdict(list)
         for letter in kept:
@@ -346,14 +352,14 @@ def count_letters(letters: Iterable[Received], today: date) -> list[Found]:
             monthly = all(26 <= gap <= 35 or 57 <= gap <= 66 for gap in gaps)
             ended = any(_ENDED.search(x.subject) and x.day >= days[-1] for x in sent)
             if len(days) >= MIN_PAYMENTS and monthly and not ended and days[-1] >= today - timedelta(days=STALE_DAYS):
-                found.append(Found("결제", name, days, "매달", subject=_masked(same[-1].subject)))
+                found.append(Found("결제", name, days, "매달", subject=_masked(same[-1].subject), origin=origin))
                 break
         else:
             for kind, pattern in (("예약", _BOOKED), ("주문", _ORDERED)):
                 days = sorted({x.day for x in kept if pattern.search(x.subject)})
                 if _lasting(days, today):
                     last = next(x for x in reversed(kept) if pattern.search(x.subject))
-                    found.append(Found(kind, name, days, subject=_masked(last.subject)))
+                    found.append(Found(kind, name, days, subject=_masked(last.subject), origin=origin))
                     break
     return found
 
@@ -384,8 +390,12 @@ def _fact(found: Found, name: str, today: date) -> Fact:
         proof += f" 등 {len(past)}통" if len(past) > 3 else ""
     else:
         proof = f"{len(past)}번, 마지막 {_short(past[-1])}" if past else f"{_short(found.days[0])}부터"
-    key = sha256(f"{found.kind}|{_squeezed(name)}".encode()).hexdigest()[:16]
-    return Fact(found, name, key, said, proof)
+    # 모델은 같은 것의 이름을 다음에 달리 고르고, 사용자는 일정의 제목을 조금 고쳐 적는다.
+    kind = "메일" if found.from_mail else found.kind
+    origin, called = (
+        sha256(f"{kind}|{x}".encode()).hexdigest()[:16] for x in (found.origin or _squeezed(found.title), _squeezed(name))
+    )
+    return Fact(found, name, (origin, called), said, proof)
 
 
 def _fits(name: str, source: str) -> bool:
@@ -454,6 +464,13 @@ def learned_report(learned: Learned) -> str:
     return "\n\n".join(parts)
 
 
+def learned_notice(learned: Learned) -> str:
+    """폰 알림에 적을 글. 잠긴 화면에도 보이므로 일정이나 가게의 이름은 적지 않는다."""
+    told = f"{len(learned.facts)}개를 기억해 뒀습니다." if learned.facts else "새로 기억한 것은 없습니다."
+    asked = f" 지금 기억과 다른 것이 {len(learned.differs)}개 있어 여쭤봅니다." if learned.differs else ""
+    return f"{told}{asked} 무엇인지는 대화에서 보세요."
+
+
 def learned_record(learned: Learned) -> str:
     """다음 답의 모델에게 보일 기록. 어느 쪽이 맞는지 물은 기억을 고칠 수 있게 id 를 적는다."""
     asked = "".join(f"\n물은 기억 {old.id}: {old.content}" for _, old in learned.differs)
@@ -500,42 +517,47 @@ class Learner:
         told = {action for action, _ in await self._store.task_log(account)}
         return "" if OFFERED in told else account
 
-    async def _was_asked(self, message_id: str) -> bool:
-        """사용자가 이번에 해 달라고 했거나, 해 둘지 물은 것에 좋다고 했거나, 하다 만 것을 다시 하라고 했는지.
+    async def _agreed(self, message_id: str) -> set[str]:
+        """사용자가 읽어도 좋다고 한 것("일정", "메일"). 없으면 빈 묶음이다.
 
-        모델이 스스로 시작하지 못하게 한다.
+        모델이 스스로 시작하거나 거절을 잘못 읽어도 읽지 않게, 정해 둔 물음 하나만 있는 글 바로 다음의 짧은 대답만 받는다.
         """
-        said = said_now.get()
-        if _ASKED.search(said):
-            return True
+        said = said_now.get().strip()
         message = await self._store.get_message(message_id)
-        if message is None or not _YES.search(said):
-            return False
+        if message is None or len(said) > YES_MAX_CHARS or not _YES.fullmatch(said):
+            return set()
         if message.reply_to_message_id:
-            before = [await self._store.get_message(message.reply_to_message_id)]
+            before = await self._store.get_message(message.reply_to_message_id)
         else:
-            # 사용자가 앞서 한 말 뒤에 온 것. 맡긴 일의 결과는 그 답보다 먼저 올라오기도 한다.
             recent, _ = await self._store.list_messages(message.conversation_id, limit=20, cursor=message_id)
-            before = takewhile(lambda m: m.role != "user", reversed(recent))
-        texts = [m.text for m in before if m is not None and m.role == "assistant"]
-        return any(JOB_TITLE in text or ("?" in text and _ASKED.search(text)) for text in texts)
+            before = next((m for m in reversed(recent) if m.role != "tool"), None)
+        if before is None or before.role != "assistant" or before.text.count("?") != 1:
+            return set()
+        asked = _QUESTION.search(before.text)
+        only = {"일정" if x == "캘린더" else x for x in re.findall(r"(일정|캘린더|메일)만", said)}
+        return {x for x in ("일정", "메일") if asked and x in asked[1] and (not only or x in only)}
+
+    async def _to_read(self, arguments: dict[str, Any]) -> set[str]:
+        origin = job_origin.get()
+        only = {"calendar": {"일정"}, "mail": {"메일"}}.get(arguments.get("only"), {"일정", "메일"})
+        if origin is None or not (agreed := await self._agreed(origin.message_id) & only):
+            raise AskFirst(NOT_ASKED)
+        return agreed
+
+    async def check(self, arguments: dict[str, Any]) -> None:
+        await self._to_read(arguments)
 
     async def start(self, arguments: dict[str, Any]) -> str:
-        origin = job_origin.get()
-        if origin is None or not await self._was_asked(origin.message_id):
-            raise ToolError(NOT_ASKED)
+        agreed = await self._to_read(arguments)
         if self._running is not None and not self._running.done():
             raise ToolError("이미 보고 있습니다. 끝나면 이 대화에 올라옵니다")
-        only = arguments.get("only")
-        if only not in (None, "", "calendar", "mail"):
-            raise ToolError("only 는 calendar 나 mail 입니다")
         can_calendar, can_mail = await self._readable()
-        calendar, mail = can_calendar and only != "mail", can_mail and only != "calendar"
+        calendar, mail = can_calendar and "일정" in agreed, can_mail and "메일" in agreed
         if not (calendar or mail):
             # 연결하지 않았거나 권한이 빠진 까닭을 알린다.
-            await self._google.require(GMAIL_READ if only == "mail" else CALENDAR_EVENTS)
+            await self._google.require(CALENDAR_EVENTS if "일정" in agreed else GMAIL_READ)
         self._jobs.check_room()
-        closed = [name for name, can in (("일정", can_calendar), ("메일", can_mail)) if not can and not only]
+        closed = [x for x, can in (("일정", can_calendar), ("메일", can_mail)) if x in agreed and not can]
         account = (await self._google.status()).account
         await self._store.add_audit("system", OFFERED, f"google:{account}", {})
         job = await self._jobs.begin(
@@ -581,15 +603,16 @@ class Learner:
             if not number or not _fits(name, found[number - 1].source):
                 continue
             fact = _fact(found[number - 1], name, today)
-            if fact.key in seen:
+            if not seen.isdisjoint(fact.keys):
                 continue
-            seen.add(fact.key)
+            seen.update(fact.keys)
             old = _number(item, "differs", len(memories))
+            kept = [before[key] for key in fact.keys if key in before]
             if _number(item, "same", len(memories)) or any(fact.said in m.content for m in memories):
                 known += 1
-            elif fact.key in before and before[fact.key] not in there:
+            elif any(memory_id not in there for memory_id in kept):
                 dropped.append(fact)
-            elif other := before.get(fact.key) or _against(fact, memories, old):
+            elif other := kept[0] if kept else _against(fact, memories, old):
                 differs.append((fact, there[other]))
             elif len(facts) < MAX_FACTS:
                 facts.append(fact)
@@ -597,7 +620,8 @@ class Learner:
 
     async def _found_before(self) -> dict[str, str]:
         """전에 찾아 기억한 것과 그 기억의 id."""
-        return {detail["key"]: target for _, target, detail, _ in await self._store.list_audit_since(EVER, LEARNED)}
+        found = await self._store.list_audit_since(EVER, LEARNED)
+        return {key: target for _, target, detail, _ in found for key in detail["keys"]}
 
     async def _pick(self, found: list[Found], memories: list[s.Memory]) -> list[dict[str, Any]]:
         lines, room = [], MEMORIES_MAX_CHARS
@@ -649,7 +673,7 @@ class Learner:
             said_at = datetime.combine(last, time(), DISPLAY_ZONE) if last else None
             memory = await self._store.add_memory(fact.content, actor="system", said_at=said_at)
             await self._store.add_audit(
-                "system", LEARNED, memory.id, {"key": fact.key, "job": job_id, "number": number}
+                "system", LEARNED, memory.id, {"keys": fact.keys, "job": job_id, "number": number}
             )
 
     async def drop(self, arguments: dict[str, Any]) -> str:
@@ -680,8 +704,9 @@ class Learner:
                 ToolSpec(
                     LEARN,
                     "연결한 구글의 최근 일정과 메일 제목에서 되풀이되는 일정, 자주 가는 곳, 자주 만나는 사람, 다달이 결제하거나 자주 "
-                    "주문하는 곳을 찾아 한꺼번에 기억한다. 뒤에서 한다. '내 메일 보고 나에 대해 알아 둬' 처럼 부탁했거나, "
-                    "일정과 메일에서 찾아 기억해 둘지 물은 것에 좋다고 했을 때만 부른다. 일정이나 메일 하나를 찾는 일에는 쓰지 않는다.",
+                    f"주문하는 곳을 찾아 한꺼번에 기억한다. 뒤에서 한다. '{QUESTION}' 라고 물은 것에 사용자가 좋다고 했을 때만 부른다. "
+                    "'내 메일 보고 나에 대해 알아 둬' 처럼 부탁하면 부르지 말고 먼저 그 물음을 글자 그대로 적어 묻는다. 다른 것은 함께 묻지 "
+                    "않는다. 일정만이면 '일정에서 …', 메일만이면 '메일에서 …' 로 묻는다. 일정이나 메일 하나를 찾는 일에는 쓰지 않는다.",
                     {
                         "type": "object",
                         "properties": {
@@ -695,6 +720,7 @@ class Learner:
                 ),
                 s.RiskLevel.LOW,
                 self.start,
+                check=self.check,
                 title="일정과 메일에서 알아 두기",
                 changes=True,
             ),
