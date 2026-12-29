@@ -46,7 +46,7 @@ from .browser_worker import (
     WebPageReader,
     is_domain_allowed,
 )
-from .card_fields import CARD_FIELDS, write_card
+from .card_fields import CARD_FIELDS, DoesNotFit, write_card
 from .human_check import CODE_CHECKS, asks_app_code, find_human_check
 from .registry import (
     FIRST_MAY_BE_DONE,
@@ -120,6 +120,10 @@ SCREEN_GONE = (
 REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
+CARD_DOES_NOT_FIT = (
+    "'{}' 칸에 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. 버튼은 누르지 않았습니다. 다시 하지 말고 "
+    "browser_ask_user 로 화면을 넘기세요"
+)
 CODE_TOO = "인증번호를 물으면 볼트의 키로 만든 인증 앱 코드도 넣음 (틀리면 한 번 더)"
 NO_CODE = f"인증 앱 코드는 승인받아 로그인한 바로 뒤에, 그 사이트가 물을 때만 넣을 수 있습니다. {ASK_USER}"
 NOT_APP_CODE = f"인증 앱의 코드를 묻는 칸이 아니거나, 문자나 메일로 보낸 번호 또는 로봇 확인을 묻는 화면입니다. {ASK_USER}"
@@ -2055,6 +2059,7 @@ class BrowserSessions:
         elif step.action in ("check", "uncheck"):
             await handle.set_checked(step.action == "check", timeout=STEP_TIMEOUT_MS)
         elif step.action == "fill_vault":
+            fits = True
 
             if step.field == "totp":
                 # 넣자마자 스스로 보내는 화면도 답을 기다렸다가 읽는다.
@@ -2063,13 +2068,18 @@ class BrowserSessions:
                     session.code_pass.left -= 1
 
             async def write(value: str) -> None:
+                nonlocal fits
                 if step.field == EXPIRY:
                     session.vault_values += zip(("exp_month", "exp_year"), value.split("/"), strict=True)
                 else:
                     session.vault_values.append((step.field, value))
                 session.expiry = _expiry(dict(session.vault_values))
                 if step.field in CARD_FIELDS:
-                    await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
+                    try:
+                        await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
+                    except DoesNotFit:
+                        fits = False
+                        raise
                 elif step.field == "totp":
                     await _write_code(handle, value)
                 elif element.kind == "select":
@@ -2077,7 +2087,12 @@ class BrowserSessions:
                 else:
                     await handle.fill(value, timeout=STEP_TIMEOUT_MS)
 
-            await self._vault.inject(step.item_id, step.field, url=element.frame.url, write=write)
+            try:
+                await self._vault.inject(step.item_id, step.field, url=element.frame.url, write=write)
+            except RuntimeError:
+                if fits:
+                    raise
+                raise ToolError(CARD_DOES_NOT_FIT.format(step.name)) from None
         elif step.action == "click" and element.kind != "link":
             await handle.click(trial=True, timeout=STEP_TIMEOUT_MS)
 
@@ -2099,7 +2114,7 @@ class BrowserSessions:
                 "field": {
                     "type": "string",
                     "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry, 인증 앱 코드는 totp "
-                    "(서버가 지금의 코드를 만들어 넣는다)",
+                    "(서버가 지금의 코드를 만들어 넣는다). 카드 번호가 여러 칸으로 나뉘어 있으면 첫 칸에만 넣는다. 나머지 칸은 저절로 채운다",
                 },
             },
             "required": ["action", "ref", "name"],

@@ -177,6 +177,9 @@ def test_injected_values_are_redacted(client):
     inject(client, card["id"], field="number")
     inject(client, card["id"], field="exp_year")
     assert redact(page) == f"{REDACTED} | {REDACTED} | {REDACTED} | 2030"
+    # 네 자리만 보이거나 다른 번호의 가운데에 있으면 그대로 둔다.
+    for shown in ("끝자리 1111", "4111 **** **** 1111", "14111 1111 2 1111"):
+        assert redact(shown) == shown
 
 
 @needs_postgres

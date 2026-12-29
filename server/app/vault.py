@@ -81,6 +81,11 @@ class VaultRecord:
         )
 
 
+# 번호의 숫자 사이에 있을 수 있는 것. 툴 결과는 JSON 으로 바꾼 뒤에도 가려 줄바꿈이 \n 이라는 두 글자일 수 있다.
+_BETWEEN_DIGITS = r"(?:[\s.·•|/–—-]|\\[nrt]){0,4}"
+CARD_NUMBER_DIGITS = range(13, 20)
+
+
 def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
     """이 항목으로 칸에 넣을 수 있는 필드인지."""
     return field in item.fields or (field == EXPIRY and item.kind == "card")
@@ -88,7 +93,13 @@ def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
 
 def _redaction_pattern(value: str) -> str:
     if value.isdigit() and len(value) >= 8:
-        return r"[\s-]?".join(value)
+        whole = _BETWEEN_DIGITS.join(value)
+        if len(value) not in CARD_NUMBER_DIGITS:
+            return whole
+        # 카드 번호는 네 자리씩 다른 줄이나 표의 칸에, 칸의 이름을 끼워 보여 주기도 한다.
+        ends = {14: (4, 10, 14), 15: (4, 10, 15)}.get(len(value), (4, 8, 12, 16, 19))
+        parts = filter(None, (value[start:end] for start, end in zip((0, *ends), ends, strict=False)))
+        return whole + r"|(?<!\d)" + r"(?!\d)[\s\S]{0,40}?(?<!\d)".join(parts) + r"(?!\d)"
     variants = {value, quote(value, safe=""), json.dumps(value)[1:-1]}
     return "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
 
@@ -257,10 +268,11 @@ class Vault:
         return totp.code(turn)
 
     def _remember(self, field: str, value: str) -> None:
+        if field == "number":
+            value = re.sub(r"[\s-]", "", value)
         if field == "totp":
-            # 페이지가 띄어 보여 줄 수 있다. 짧은 숫자라 더 긴 번호의 일부는 가리지 않는다.
-            digits = r"[\s-]?".join(value)
-            self._injected[value] = re.compile(rf"(?<!\d){digits}(?!\d)")
+            # 짧은 숫자라 더 긴 번호의 일부는 가리지 않는다.
+            self._injected[value] = re.compile(rf"(?<!\d){_BETWEEN_DIGITS.join(value)}(?!\d)")
         elif field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
             self._injected[value] = re.compile(_redaction_pattern(value))
 
