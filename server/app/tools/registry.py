@@ -162,6 +162,8 @@ class Tool:
     optional: bool = False
     # 성공하면 돌려준 글이 사용자에게도 보인다. 모델이 빠뜨려도 답 끝의 실행 기록에 남는다.
     tells: bool = False
+    # 돌려준 글을 대화의 툴 기록에 남기지 않는다. 다음 답은 불렀다는 것만 본다.
+    private: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다. 카드를 돌려주면 describe 대신 쓴다.
     check: Callable[[dict[str, Any]], Awaitable[Card | None]] | None = None
     # 승인 카드의 제목을 인자에 맞게 만든다. 없으면 title 을 쓴다.

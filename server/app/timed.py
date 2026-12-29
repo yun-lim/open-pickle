@@ -186,7 +186,9 @@ def asks_to_set(said: str, before: str = "", answered: str = "") -> bool:
     if not questions or _NEVER_MIND.fullmatch(said):
         return False
     offered = any(_ENGLISH_OFFER.search(x) or _sets(_OFFER.sub(" 줘", x)) for x in questions)
-    if offered and (YES.fullmatch(said) or _WHEN.match(said)):
+    # "아침마다 날씨를 보내 드릴까요?" 에 "내일은?" 은 새로 묻는 말이고, "8시로 해 줄래?" 는 시키는 말이다.
+    timed = _WHEN.match(said) and (re.search(_HOUR, said) or not _NEW_ASK.search(said))
+    if offered and (YES.fullmatch(said) or timed):
         return True
     return not _NEW_ASK.search(said) and _sets(before)
 

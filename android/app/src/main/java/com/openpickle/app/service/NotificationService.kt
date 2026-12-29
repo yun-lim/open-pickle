@@ -24,6 +24,7 @@ import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationInbox
 import com.openpickle.app.data.NotificationSettingsStore
+import com.openpickle.app.data.PhoneLookups
 import com.openpickle.app.data.RuntimeApiClient
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -123,7 +124,7 @@ class NotificationService : Service() {
         listenedAt = SystemClock.elapsedRealtime()
         connected = false
         listening = scope.launch {
-            val api = RuntimeApiClient(target.runtimeUrl, target.apiToken)
+            val api = RuntimeApiClient(target.runtimeUrl, target.apiToken, PhoneLookups(applicationContext))
             val store = NotificationSettingsStore(this@NotificationService)
             val state = store.inbox(target.runtimeUrl)
             val handovers = HandoverClient(target)
