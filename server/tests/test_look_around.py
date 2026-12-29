@@ -541,6 +541,26 @@ def test_closing_windows_one_at_a_time_is_not_the_same_failure(deepseek, shop, m
 
 
 @needs_chromium
+@pytest.mark.parametrize(("name", "asked"), [("출발지 선택", 1), ("예매하기", 3)])
+def test_a_window_whose_title_keeps_changing_does_not_ask_forever(deepseek, shop, monkeypatch, name, asked):  # noqa: F811
+    """창을 닫지 않고 거듭 누르면 제목이 바뀌어도 세 번에서 멈춘다. 카드를 거듭 누르게 하지 않는다."""
+    monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
+    page = f"<button>{name}</button><div style='position:fixed;inset:0;background:#fff'><h2 id=left>마감 91</h2></div>" + (
+        "<script>let n = 90; const box = left; setInterval(() => box.innerText = '마감 ' + n--, 50)</script>"
+    )
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: page)
+    steps = {"site": "shop.example", "steps": [{"action": "click", "ref": 1, "name": name}]}
+    client, sent = deepseek([two_presses(shop[0])[0], tool_reply("browser_act", json.dumps(steps, ensure_ascii=False))])
+    shopping(client)
+    task_id = chat(client, f"{shop[0]} 에서 시간표 찾아 줘")["task_id"]
+    for _ in range(asked):
+        (card,) = wait_for_cards(client, 1)
+        decide(client, card["id"], "approve")
+    assert "같은 실패가 3번 반복되어" in wait_for_task(client, task_id, "failed")["error"]
+    assert len(cards(client, "approved")) == asked and cards(client) == []
+
+
+@needs_chromium
 def test_a_job_and_a_schedule_ask_as_before(with_jobs, shop, monkeypatch):  # noqa: F811
     monkeypatch.setattr(test_browser_session, "page_for", lambda *request: TWO)
     visit, first, second = two_presses(shop[0])

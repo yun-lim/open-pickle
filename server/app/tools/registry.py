@@ -55,6 +55,9 @@ class ToolError(Exception):
     예외를 그대로 올려야 '미확인' 으로 기록된다.
     """
 
+    # 글에 저절로 바뀌는 것이 들어 있으면, 같은 실패인지 이 글로 견준다.
+    same_as: str = ""
+
 
 class ToolUnsure(ToolError):
     """요청을 보냈지만 답을 받지 못해 됐는지 알 수 없는 실패. 다시 하면 두 번 할 수 있다."""
@@ -213,6 +216,8 @@ class ToolOutcome:
     arguments: str = field(default="", repr=False)
     # '이 사이트에서 찾아보기' 카드로 승인받은 것. 이어지는 누르기에는 승인이 없으므로 승인 없이 한 것처럼 센다.
     looks_around: bool = False
+    # 실패가 앞의 것과 같은지 content 대신 견줄 글 (ToolError.same_as)
+    same_as: str = field(default="", repr=False)
 
 
 class ToolRegistry:
