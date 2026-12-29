@@ -1826,20 +1826,44 @@ async def test_the_screen_comes_while_the_page_moves_on(phone, shop, monkeypatch
 
     그다음에 누른 것도 보이는 단추에 닿는다.
     """
-    presses = {
-        "/": "window.open('/sheet')" if moves == "closes" else "location = '/next'",
-        "/sheet": "setTimeout(() => { opener.location = '/'; window.close() }, 30)",
-        "/next": "location = '/'",
-    }
-    monkeypatch.setattr(test_browser_session, "page_for", lambda method, path, sent: f"""{PHONE}<button
-style="top:100px" onclick="{presses.get(path, '')}">다음</button>""")
+    from playwright.async_api import CDPSession
+
+    draws, send = threading.Event(), CDPSession.send
+
+    async def sent(cdp, method, params=None):
+        if method == "Page.captureScreenshot":
+            draws.set()
+        return await send(cdp, method, params)
+
+    def page(presses):
+        return f"""{PHONE}<button style="top:100px" onclick="{presses}">다음</button>"""
+
+    def held(handler):
+        """그림을 그리기 시작하면 답한다."""
+        draws.wait(5)
+        body = page("location = '/held/' + Date.now()").encode()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def page_for(method, path, sent):
+        if path.startswith("/held"):
+            return held
+        if path == "/sheet":
+            return page("fetch('/held').then(() => { opener.location = '/'; window.close() })")
+        return page("window.open('/sheet')" if moves == "closes" else "location = '/held/1'")
+
+    monkeypatch.setattr(CDPSession, "send", sent)
+    monkeypatch.setattr(test_browser_session, "page_for", page_for)
     await phone.call("browser_visit", url=shop[0])
     running, handover = await phone.ask()
-    # 겹치는 때는 기기마다 달라 조금씩 바꿔 가며 여러 번 한다.
-    for wait in (0, 0.01, 0.02, 0.03, 0.04) * 4:
-        before = phone.window.url
+    for _ in range(8):
+        before, asked = phone.window.url, len(shop[1])
+        draws.clear()
         await phone.tap(handover, 100)
-        await asyncio.sleep(wait)
+        await settled(lambda asked=asked: asyncio.sleep(0, len(shop[1]) > asked))
         await phone.screen(handover)
         await settled(lambda before=before: asyncio.sleep(0, phone.window.url != before))
         await phone.window.wait_for_load_state()
