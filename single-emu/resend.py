@@ -23,7 +23,12 @@ def settled(t=40):
     while time.time() < end:
         if not any(w in x for x in seen() for w in ("화면이 늦게 오고", "화면을 받지 못했습니다", "새 화면을 받고 있습니다")): return
         time.sleep(1)
-def pick(where, a): time.sleep(2.5); press(*where, a); time.sleep(1.5)
+AGES = []
+def pick(where, a):
+    """창의 단추를 누른다. 서버는 폰이 창을 본 지 0.7초가 지나야 받으므로 그때까지 기다린다. 2.5초 뒤에 몇 초였는지는 적어 둔다."""
+    time.sleep(2.5); ages = api("POST", "/_dialog")["seen"]; AGES.append(ages); end = time.time() + 15
+    while time.time() < end and not (ages and ages[0] is not None and ages[0] >= 1): time.sleep(.3); ages = api("POST", "/_dialog")["seen"]
+    press(*where, a); time.sleep(1.5)
 
 
 def resend():
@@ -47,4 +52,5 @@ def resend():
     log("취소를 이어서 여러 번 누르면: 창만 닫히고 그 뒤의 결제는 눌리지 않는다", ok and asking() == [] and "POST /paid" not in did() and did().count("POST /again") == 1, (took, asking(), did()))
     press(*NO, a); time.sleep(4); picture("r09-paid"); log("쉬었다가 결제를 누르면: 한 번 나간다", did().count("POST /paid") == 1, did())
     for h in waiting(): api("POST", f"/browser/handovers/{h['id']}/finish", dict(result="canceled"))
+    print("2.5초 뒤 폰이 창을 본 지 몇 초였는지:", AGES, flush=True)
     api("POST", "/_reset")

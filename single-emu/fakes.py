@@ -77,4 +77,7 @@ async def dialog():
     """넘긴 화면에 그려진 창의 글. 폰에서는 그림이라 글로 읽히지 않는다."""
     found = getattr(rt.handovers, "_handovers", None) if getattr(rt, "handovers", None) is not None else None
     items = list(found.values()) if isinstance(found, dict) else list(found or [])
-    return {"dialogs": [d.message for h in items for d in h.dialogs]}
+    now = asyncio.get_running_loop().time()
+    # 폰이 창을 본 것으로 친 지 몇 초인지. 0.7초가 지나야 서버가 단추를 받는다. 아직 보지 않았으면 None 이다.
+    ages = [None if h.dialog_seen_at is None else round(now - h.dialog_seen_at, 2) for h in items if h.dialogs]
+    return {"dialogs": [d.message for h in items for d in h.dialogs], "seen": ages}
