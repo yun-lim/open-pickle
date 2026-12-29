@@ -129,6 +129,7 @@ class ReviewTypeTest(private val device: String, private val font: Float, privat
                 action = "'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다",
             ),
         )
+        compose.mainClock.autoAdvance = false
         compose.setContent {
             OpenPickleTheme {
                 when (sheet) {
@@ -141,7 +142,14 @@ class ReviewTypeTest(private val device: String, private val font: Float, privat
                 }
             }
         }
+        // 폰에서는 시트의 창이 처음 그려질 때부터 상태 표시줄의 높이를 안다.
+        repeat(3) { compose.mainClock.advanceTimeByFrame(); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
+        val d = compose.density.density
+        val bar = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, (24 * d).toInt(), 0, 0)).build()
+        ShadowDialog.getLatestDialog()?.window?.decorView?.let { compose.runOnUiThread { ViewCompat.dispatchApplyWindowInsets(it, bar) } }
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
+        println("#### 연 뒤 $device x$font $sheet 버튼 " + compose.onAllNodes(hasText(if (sheet == "server") "취소" else "닫기") and hasClickAction()).fetchSemanticsNodes().map { it.boundsInWindow.height > 0 })
         when (sheet) {
             "rule" -> { wait("목록", hasText(RULE) and hasClickAction()); press(hasText(RULE) and hasClickAction()); wait("고치기", hasText("규칙 고치기")) }
             "memory" -> { wait("추가", button("추가") and isEnabled()); press(button("추가")); wait("기억 추가", hasText("기억 추가")) }
