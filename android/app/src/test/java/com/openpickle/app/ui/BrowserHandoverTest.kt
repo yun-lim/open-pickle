@@ -67,13 +67,14 @@ class BrowserHandoverTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun open(fontScale: Float = 1f, site: String = SITE) {
+    private fun open(fontScale: Float = 1f, site: String = SITE, waitMillis: Long = 0) {
         val picture = ByteArrayOutputStream().also {
             Bitmap.createBitmap(420, 800, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 50, it)
         }.toByteArray()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
-                .header("X-Handover-Site", site).body(picture.toResponseBody()).build()
+                .header("X-Handover-Site", site).header("X-Handover-Wait-Ms", "$waitMillis")
+                .body(picture.toResponseBody()).build()
         }.build()
         val client = HandoverClient(ConnectionSettings("https://example.test", "fixture-only"), http)
         val handovers = BrowserHandovers(client, mutableStateOf("h1"), HandoverSessions(scope), {})
@@ -193,6 +194,15 @@ class BrowserHandoverTest {
         val page = at(PAGE)
         assertTrue("$page", page.width == window().width && page.height >= window().height * 0.6f)
         assertTrue(at(hasText("뒤로 가기")).top >= page.bottom && at(hasText("끝났어요")).top >= page.bottom)
+    }
+
+    /** 창에 답한 직후에 누른 것은 서버가 버린다. 모르면 고장 난 줄 알고 계속 누른다. */
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-420dpi")
+    fun `눌러도 아직 받지 않는 동안에는 잠시 뒤 누르라고 보인다`() {
+        open(waitMillis = 1_500)
+        assertSeen("안내", hasText("잠시 뒤 눌러 주세요."))
+        assertSeen("주소", hasText(SITE))
     }
 
     @Test

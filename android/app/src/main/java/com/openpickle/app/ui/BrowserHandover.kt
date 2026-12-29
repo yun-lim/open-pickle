@@ -266,7 +266,7 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                         // 자리가 모자라면 위쪽만 민다. 글을 쓰는 칸과 끝내는 단추는 늘 보인다.
                         val scroll = rememberScrollState()
                         // 주소가 바뀌거나 막히면 밀어 둔 것을 되돌려 보인다.
-                        LaunchedEffect(site, session.problem ?: session.notice) { scroll.animateScrollTo(0) }
+                        LaunchedEffect(site, session.trouble) { scroll.animateScrollTo(0) }
                         Column(Modifier.weight(1f).verticalScroll(scroll)) {
                             if (!typing) {
                                 header()
@@ -304,7 +304,7 @@ private fun SecureWindow() {
 
 @Composable
 private fun ScreenHeader(handover: Handover, site: String, session: HandoverSession, onClose: () -> Unit) {
-    val trouble = session.problem ?: session.notice
+    val trouble = session.trouble
     Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
         Column(Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)) {
@@ -329,7 +329,7 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
 private fun SiteLine(site: String, session: HandoverSession) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
         Text(site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        (session.problem ?: session.notice)?.let {
+        session.trouble?.let {
             Text(
                 it,
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },

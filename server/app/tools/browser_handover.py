@@ -184,6 +184,11 @@ class _Handover:
         if not self.dialogs:
             self.dialog_opened.clear()
 
+    def wait_ms(self) -> int:
+        """방금 답한 창 뒤의 화면을 눌러도 되기까지 남은 시간. 지금 보내는 화면이 그 뒤의 첫 화면일 수도 있다."""
+        since = max(0, asyncio.get_running_loop().time() - self.behind_at)
+        return math.ceil(max(0, BEHIND_SECONDS - since) * 1000)
+
     async def sends_again(self, leaves: asyncio.Future[None]) -> bool:
         """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다. 묻던 화면이 없어지면(leaves) 창을 닫고 보내지 않는다."""
         # 스스로 되풀이해서 새로 고치는 페이지가 창으로 화면을 계속 가리지 않게, 누르기 전에는 또 묻지 않는다.
@@ -379,8 +384,8 @@ class BrowserHandovers:
             raise HandoverConflict("이미 끝난 화면입니다")
         return handover.info
 
-    async def screen(self, handover_id: str) -> tuple[bytes, str]:
-        """지금 화면 (JPEG) 과 그 그림에 나온 페이지의 호스트. 주소가 없는 페이지면 빈 글이다."""
+    async def screen(self, handover_id: str) -> tuple[bytes, str, int]:
+        """지금 화면 (JPEG), 그 그림에 나온 페이지의 호스트, 눌러도 되기까지 남은 밀리초. 주소가 없는 페이지면 호스트는 빈 글이다."""
         handover = self._find(handover_id)
         if handover.dialog_sent and handover.dialog_seen_at is None:
             handover.dialog_seen_at = asyncio.get_running_loop().time()
@@ -439,7 +444,7 @@ class BrowserHandovers:
                 task.cancel()
         return task.result() if task.done() else None
 
-    async def _draw(self, handover: _Handover) -> tuple[bytes, str]:
+    async def _draw(self, handover: _Handover) -> tuple[bytes, str, int]:
         while True:
             host = _host(handover.session.page.url)
             image = await self._capture(handover)
@@ -452,7 +457,7 @@ class BrowserHandovers:
         if moved != handover.info:
             await self._announce(moved, moved=True)
             handover.info = moved
-        return image, host
+        return image, host, 0 if handover.dialogs else handover.wait_ms()
 
     async def _shoot(self, handover: _Handover) -> dict[str, Any]:
         """지금 창의 그림. 그리는 사이 새 페이지가 열리거나 창이 닫히면 다시 그린다."""

@@ -1209,6 +1209,39 @@ async def test_a_screen_that_comes_late_after_an_answer_is_not_pressed_at_once(p
     await running
 
 
+async def test_the_app_is_told_how_long_a_press_is_ignored(phone, shop, monkeypatch):  # noqa: F811
+    """그동안 앱이 '잠시 뒤 눌러 주세요'를 보인다. 그 시간이 지난 뒤에 누르면 한 번에 눌린다."""
+    asks = "if (confirm('하나')) confirm('둘')"
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *_: f"""{PHONE}<button style="top:500px" onclick="{asks}">확인</button>""")
+    await phone.call("browser_visit", url=shop[0])
+    running, handover = await phone.ask()
+    dialogs, full = phone.handovers._find(handover.id).dialogs, browser_handover.BEHIND_SECONDS * 1000
+
+    async def wait_ms():
+        return (await phone.handovers.screen(handover.id))[2]
+
+    assert await wait_ms() == 0
+    await phone.tap(handover, 500)
+    for message in "하나", "둘":
+        await settled(lambda message=message: asyncio.sleep(0, [d.message for d in dialogs] == [message]))
+        # 앞의 창에 막 답했어도 새 창의 단추는 누를 수 있다.
+        assert await wait_ms() == 0
+        await answered(phone, handover, 0.75)
+    assert full - 200 < await wait_ms() <= full
+    await asyncio.sleep(0.5)
+    assert 0 < await wait_ms() <= full - 500
+    # 그동안 누른 것은 버리고 다시 센다.
+    await phone.tap(handover, 500)
+    assert dialogs == []
+    left = await wait_ms()
+    assert full - 200 < left <= full
+    await asyncio.sleep(left / 1000)
+    await phone.tap(handover, 500)
+    assert len(dialogs) == 1
+    await phone.handovers.finish(handover.id, "done")
+    await running
+
+
 async def test_a_dialog_after_another_is_answered_too(phone, shop, monkeypatch):  # noqa: F811
     """창에 답하자마자 다음 창이 뜬다. 창 뒤의 화면이 아니므로 새 창의 답은 버리지 않는다."""
     asks = "if (confirm('하나') && confirm('둘')) document.title = '끝'"
@@ -1952,7 +1985,7 @@ def test_chat_hands_the_screen_over_and_goes_on(deepseek, shop, caplog):  # noqa
         one = f"{base}/{handover['id']}"
         screen = client.get(f"{one}/screen")
         assert (screen.headers["content-type"], screen.headers["cache-control"]) == ("image/jpeg", "no-store")
-        assert screen.headers["x-handover-site"] == "shop.example"
+        assert (screen.headers["x-handover-site"], screen.headers["x-handover-wait-ms"]) == ("shop.example", "0")
         for action in (
             {"type": "tap", "x": 0.5, "y": 0.15},
             {"type": "text", "text": USER_ID},
