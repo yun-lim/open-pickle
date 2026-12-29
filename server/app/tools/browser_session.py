@@ -61,6 +61,7 @@ from .registry import (
     approved_card,
     approved_lines,
     made_files,
+    one_line,
     stop_wanted,
 )
 from .sites import registrable
@@ -130,6 +131,10 @@ CARD_DOES_NOT_FIT = (
 )
 CODE_TOO = "인증번호를 물으면 볼트의 키로 만든 인증 앱 코드도 넣음 (틀리면 한 번 더)"
 NO_CODE = f"인증 앱 코드는 승인받아 로그인한 바로 뒤에, 그 사이트가 물을 때만 넣을 수 있습니다. {ASK_USER}"
+CODE_WITH_LINK = (
+    "인증 앱 코드와 함께는 버튼이나 Enter 만 누를 수 있습니다. '{}' 은(는) 버튼이 아닙니다. 코드를 보낼 버튼이 없으면 "
+    "browser_ask_user 로 화면을 넘기세요"
+)
 NOT_APP_CODE = f"인증 앱의 코드를 묻는 칸이 아니거나, 문자나 메일로 보낸 번호 또는 로봇 확인을 묻는 화면입니다. {ASK_USER}"
 
 NOT_RELOADED = (
@@ -165,6 +170,23 @@ RISKY_LINK = re.compile(
     re.IGNORECASE,
 )
 READ_ONLY_LINK = re.compile(r"내역|목록|조회|안내|history|list|status", re.IGNORECASE)
+
+# 로그인을 확인할 방법을 고르는 말과, 그런 말이 있어도 다른 일을 하는 것
+WAY = re.compile(
+    r"(?:인증|otp)(?:용)? ?(?:앱|어플|애플리케이션)|(?<![a-z])t?otp(?![a-z])|authenticat(?:or|ion app)"
+    r"|다른 ?(?:인증 ?|확인 ?)?(?:방법|방식|수단)|다른 ?인증|(?:another|other|different) (?:way|method|option)",
+    re.IGNORECASE,
+)
+NOT_WAY = re.compile(
+    r"등록|추가|설정|변경|관리|켜기|끄기|해제|연결|초기화|발급|설치|내려 ?받|다운로드|보내|안내|도움말"
+    r"|(?<![a-z])(?:set ?up|add|enable|disable|manage|register|turn|connect|change|reset|install|download|send|help|learn)(?![a-z])",
+    re.IGNORECASE,
+)
+GOES_ON = re.compile(r"^\W*(?:다음|계속|확인|선택|next|continue|ok)(?:하기)?\W*$", re.IGNORECASE)
+CLOSES = re.compile(
+    r"^\W*(?:(?:창|팝업|레이어) ?)?(?:닫기|close|x|×)\W*$|(?:보지|열지|띄우지) ?않|안 ?보기|그만 ?보기|don.?t show", re.IGNORECASE
+)
+LOG_OUT = re.compile(r"로그아웃|(?<![a-z])(?:log|sign)[ -]?out(?![a-z])", re.IGNORECASE)
 
 # 검색 폼의 버튼에서만 보는 말. '충전소 찾기' 나 '예약 확인' 은 뺀다.
 RISKY_BUTTON = re.compile(
@@ -418,7 +440,7 @@ el => {
 }
 """
 
-# 누를 것의 폼이 보내는 주소와, Enter 를 누르면 눌릴 버튼의 이름. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
+# 누르면 가는 주소와, Enter 를 누르면 눌릴 버튼의 이름과 주소. 제출 버튼이 없으면 무엇이 눌릴지 알 수 없어 모든 버튼을 본다.
 PRESSES_JS = """
 el => {
   const form = el.form, root = form ?? el.getRootNode();
@@ -426,8 +448,11 @@ el => {
   buttons = buttons.filter(b => ['submit', 'image'].includes(b.type));
   if (!buttons.length) buttons = [...root.querySelectorAll('button, [role=button], input[type=button]')];
   const name = b => [b.innerText, b.value, b.getAttribute('aria-label'), b.title, b.alt].join(' ');
-  const action = el.getAttribute('formaction') ?? form?.getAttribute('action') ?? '';
-  return {action: URL.canParse(action, document.baseURI) ? new URL(action, document.baseURI).href : '', buttons: buttons.map(name)};
+  // 버튼처럼 만든 링크도 있다. "javascript:" 는 주소가 아니다.
+  const link = b => b.closest('a')?.href || '';
+  const goes = b => [b.getAttribute('formaction') ?? form?.getAttribute('action'), /^https?:/.test(link(b)) ? link(b) : '']
+    .filter(url => url && URL.canParse(url, document.baseURI)).map(url => new URL(url, document.baseURI).href);
+  return {goes: goes(el), buttons: buttons.map(b => ({name: name(b), goes: goes(b)}))};
 }
 """
 # 한 자리씩 나뉜 인증번호 칸이면 그 칸들, 아니면 그 칸 하나
@@ -461,12 +486,40 @@ class Act(BaseModel):
 
 # 요소를 만지지 못한 까닭. 오류의 글에는 페이지의 글도 섞여 있어 그대로 옮기지 않고 아는 말만 찾는다.
 COVERED = "가려졌거나 화면 밖에 있습니다. 먼저 닫을 창이나, 달력처럼 다음으로 넘기는 버튼이 있는지 보세요"
+INTERCEPTED = "intercepts pointer events"
 STUCK = {
-    "intercepts pointer events": COVERED,
+    INTERCEPTED: COVERED,
     "outside of the viewport": COVERED,
     "element is not enabled": "지금은 쓸 수 없습니다. 먼저 채우거나 골라야 할 것이 있는지 보세요",
     "element is not visible": "지금은 보이지 않습니다",
 }
+COVER_CHARS = 30
+# 요소의 가운데를 덮은 창의 제목. '닫기' 나 '오늘 하루 보지 않기' 는 창마다 있어 건너뛰고, 그림뿐인 창은 그림의 설명을 쓴다.
+# 글이 없는 어두운 막이 덮었으면 화면 가운데에 뜬 창을 본다. 투명한 막이면 무엇이 가렸는지 알 수 없다.
+COVER_JS = r"""
+el => {
+  const every =
+    /^((창|팝업|레이어)?\s*(닫기|close)|[x×✕]|.*((보지|열지|띄우지|표시하지)\s*(않|말)|안\s*(보기|열기)|그만\s*보기|don.?t show).*)?$/i;
+  const around = [];
+  for (let at = el; at; at = at.parentNode || at.host) around.push(at);
+  const title = top => [top.getAttribute('aria-label'), ...(top.innerText || '').split('\n'),
+    ...[...top.querySelectorAll('img[alt]')].map(img => img.alt)].map(text => (text || '').trim())
+    .find(text => !every.test(text));
+  const cover = (top, floats) => {
+    let found = '';
+    for (; top && !around.includes(top); top = top.parentElement) {
+      found = title(top) || found;
+      if (found && /fixed|absolute/.test(getComputedStyle(top).position)) return found;
+    }
+    return floats ? '' : found;
+  };
+  const box = el.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (!top || el.contains(top)) return '';
+  const clear = /^rgba\(.*, 0\)$/.test(getComputedStyle(top).backgroundColor);
+  return cover(top, false) || (clear ? '' : cover(document.elementFromPoint(innerWidth / 2, innerHeight / 2), true));
+}
+"""
 
 ALLOWED_KINDS = {
     "fill": {"field"},
@@ -514,7 +567,10 @@ class Element:
 
 @dataclass
 class CodePass:
-    """승인받은 로그인에 이어서 인증 앱 코드를 넣어도 되는 것. 그 태스크, 사이트, 볼트 항목, 시간에만 쓴다."""
+    """승인받은 로그인에 이어서 인증 앱 코드를 넣어도 되는 것. 그 태스크, 사이트, 볼트 항목, 시간에만 쓴다.
+
+    로그인이 끝나면 없앤다. 송금이나 기기 등록이 묻는 코드는 그 로그인의 승인에 들어 있지 않다.
+    """
 
     task_id: str | None
     item: Any
@@ -547,6 +603,8 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
+    # 마지막으로 누른 뒤 처음 본, 누르려던 것을 덮은 창의 이름. 저절로 바뀌는 제목을 다른 실패로 세지 않는다.
+    covered_by: str | None = None
     # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름도 사진에서는 가린다(browser_photo).
     vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
     # 그 가운데 카드의 유효기간을 찾는 식(_expiry)
@@ -774,6 +832,33 @@ def _enters(plan: list[tuple[Step, Element]], what: str) -> tuple[Step, Element]
     return next((s for s in plan if s[0].action == "fill_vault" and s[0].field == what), None)
 
 
+def _is_way(element: Element, window: Window, text: str | None = None) -> bool:
+    """'인증 앱으로 받기' 나 '다른 방법으로 인증' 처럼 로그인을 확인할 방법을 고르는 것인지. text 는 고를 선택지다."""
+    name = text or element.name
+    if WAY.search(name) is None or NOT_WAY.search(name) or _does_more(name):
+        return False
+    return element.kind != "link" or not _is_risky_link(element, window)
+
+
+def _closes(step: Step) -> bool:
+    return step.action == "click" and CLOSES.search(step.name) is not None
+
+
+def _still_logs_in(session: Session, plan: list[tuple[Step, Element]]) -> bool:
+    """로그인을 확인하는 화면에서 방법을 고르거나 앞을 가린 창을 닫는 것뿐인지. 그 밖의 것을 누르면 다른 일을 시작한 것이다."""
+    window, (last, pressed) = session.window, plan[-1]
+    if len(plan) == 1 and _closes(last):
+        return True
+    ways = [_is_way(e, window, s.text if s.action == "select" else None) for s, e in plan]
+    if all(ways):
+        return True
+    # 방법을 켜 두고 '다음' 을 누르는 화면
+    picked = any(ways[:-1]) or any(
+        session.checked.get(e.key) and _is_way(e, window) for e in session.elements.values() if e.kind == "toggle"
+    )
+    return picked and all(ways[:-1]) and last.action == "click" and GOES_ON.search(pressed.name) is not None
+
+
 def _card_notes(session: Session, steps: list[Step]) -> list[str]:
     """승인 카드에 더할, 볼트 로그인을 넣을 때 알아야 할 것."""
     notes = [_saved_elsewhere(session, steps)]
@@ -934,11 +1019,19 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 
 
-def _why_not(exc: Exception) -> str:
-    """요소를 만지지 못한 까닭. 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
+def _stuck(exc: Exception) -> str:
+    """요소를 만지지 못한 까닭(STUCK). 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
     log = str(exc)
     found = max(STUCK, key=log.rfind)
-    return f": {STUCK[found]}" if found in log else ""
+    return found if found in log else ""
+
+
+def _not_done(number: int, step: Step, stuck: str, cover: str = "") -> str:
+    """하지 못한 단계와 그 까닭. stuck 은 STUCK 의 말이고 모르면 비었다."""
+    why = f": {STUCK[stuck]}" if stuck else ""
+    if cover:
+        why += f". 앞을 가린 것은 '{cover}' (페이지에 적힌 말). 창이 겹쳐 있으면 모두 닫은 뒤에 누르세요"
+    return f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{why}. 버튼은 누르지 않았습니다"
 
 
 def _bare(text: str) -> str:
@@ -979,9 +1072,11 @@ async def does_more(last: Step, pressed: Element, seconds: float) -> bool:
             found = await pressed.handle.evaluate(PRESSES_JS)
     except (PlaywrightError, TimeoutError):
         raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
-    names = [pressed.name, *(found["buttons"] if last.action == "enter" else [])]
+    others = found["buttons"] if last.action == "enter" else []
+    names = [pressed.name, *(button["name"] for button in others)]
+    goes = [url for one in (found, *others) for url in one["goes"]]
     # ? 뒤에는 로그인한 다음에 갈 주소가 있기도 하다.
-    paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, found["action"])]
+    paths = [_words(unquote(urlsplit(url).path)) for url in (pressed.frame.url, *goes)]
     return any(map(RISKY_LINK.search, names)) or any(map(RISKY_ADDRESS.search, paths))
 
 
@@ -1276,6 +1371,7 @@ class BrowserSessions:
                 session = await self._open(key)
             async with self._hold(session):
                 session.files.ask()
+                session.code_pass = None
                 return await self._goto(key, session, url.strip())
         except BrowserPolicyError as exc:
             raise ToolError(f"이 URL은 열 수 없습니다: {exc}") from None
@@ -1684,7 +1780,20 @@ class BrowserSessions:
                 f"{given.item.label}, field: totp)를 하고 확인 버튼을 누르세요. 문자나 메일로 보낸 번호를 묻는 화면이면 넣지 말고 "
                 "browser_ask_user 로 넘기세요"
             )
+        if not self._logging_in(session):
+            session.code_pass = None
         return None
+
+    @staticmethod
+    def _logging_in(session: Session) -> bool:
+        """인증 앱 코드를 묻지 않는 화면이 아직 로그인하는 중인지. 다른 번호나 방법을 묻거나, 다 열리지 않은 것이다."""
+        elements = session.elements.values()
+        if session.answers is not None or session.stopped_by or not elements:
+            return True
+        # 사이트의 답이 늦으면 로그인 화면이 그대로 있다.
+        if any(e.kind == "password" for e in elements):
+            return True
+        return any(_is_way(e, session.window) for e in elements) and not any(LOG_OUT.search(e.name) for e in elements)
 
     def _line(self, session: Session, ref: int, element: Element, info: dict[str, Any]) -> str:
         line = f"[{ref}] {element.kind} '{element.name}'"
@@ -1735,7 +1844,9 @@ class BrowserSessions:
         """모델이 고른 번호와 이름이 마지막으로 읽은 페이지와 같은지 확인한다."""
         codes = [step for step in act.steps if step.action == "fill_vault" and step.field == "totp"]
         only_code = codes and all(step.action in ("fill_vault", "click", "enter") for step in act.steps)
-        if session.stopped_by and not (only_code and session.stopped_by in CODE_CHECKS):
+        # 코드를 넣을 화면을 덮은 창은 닫을 수 있다.
+        uncovers = session.code_pass is not None and len(act.steps) == 1 and _closes(act.steps[0])
+        if session.stopped_by and not ((only_code or uncovers) and session.stopped_by in CODE_CHECKS):
             raise ToolError(
                 f"사람 확인이 필요한 페이지라 멈췄습니다 ({session.stopped_by}). {ASK_USER}"
             )
@@ -1777,6 +1888,9 @@ class BrowserSessions:
         (step, element), password = _enters(plan, "totp"), _enters(plan, "password")
         if len(codes) > 1:
             raise ToolError("인증 앱 코드는 한 칸에만 넣습니다. 칸이 여러 개로 나뉘어 있으면 첫 칸에 넣으세요")
+        last, pressed = plan[-1]
+        if last.action == "click" and pressed.kind != "button":
+            raise ToolError(CODE_WITH_LINK.format(last.name))
         if password is not None and password[0].item_id == step.item_id:
             return
         given = session.may_enter_code(element.frame)
@@ -2047,13 +2161,22 @@ class BrowserSessions:
                 except ToolError:
                     raise
                 except Exception as exc:
+                    stuck, cover, first = _stuck(exc), "", ""
                     if code and step.action in ("click", "enter"):
-                        # 마지막 자리를 넣자마자 확인하면서 버튼을 치우는 화면이다.
-                        return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
-                    raise ToolError(
-                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
-                        "버튼은 누르지 않았습니다"
-                    ) from None
+                        if stuck != INTERCEPTED or session.asked:
+                            # 마지막 자리를 넣자마자 확인하면서 버튼을 치우거나 가리는 화면이다.
+                            return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
+                        if session.code_pass is not None:
+                            # 다른 창이 버튼을 덮고 있어 아무것도 보내지 않았다.
+                            session.code_pass.left += 1
+                    if stuck == INTERCEPTED:
+                        cover = await self._cover(session, element)
+                        if session.covered_by is None:
+                            session.covered_by = cover
+                        first = session.covered_by
+                    failed = ToolError(_not_done(number, step, stuck, cover))
+                    failed.same_as = _not_done(number, step, stuck, first)
+                    raise failed from None
             if stop_wanted.get()():
                 raise ToolError(STOPPED_BEFORE)
             if is_link:
@@ -2094,6 +2217,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
+            session.covered_by = None
             # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다. 찾아보기 카드로 누른 것(looking)은 risk 에 들지 않는다.
             finds = risk is RiskLevel.LOW and not code and not _risky_address(element.search, logged_in=bool(window.sites))
             searched = element.search if finds else ""
@@ -2103,6 +2227,8 @@ class BrowserSessions:
     async def _pass_code(self, session: Session, plan: list[tuple[Step, Element]]) -> None:
         """승인받아 비밀번호를 넣으면, 바로 뒤에 묻는 인증 앱 코드까지 넣어도 되게 한다."""
         if (password := _enters(plan, "password")) is None:
+            if _enters(plan, "totp") is None and not _still_logs_in(session, plan):
+                session.code_pass = None
             return
         session.code_pass = None
         step, element = password
@@ -2166,6 +2292,15 @@ class BrowserSessions:
             same = same and (REDACTED not in name or info["name"] == element.raw_name)
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
+
+    async def _cover(self, session: Session, element: Element) -> str:
+        """누르려던 것을 덮은 창의 이름. 알 수 없으면 비었다."""
+        cover = ""
+        with suppress(Exception):
+            async with asyncio.timeout(STEP_TIMEOUT_MS / 1000):
+                cover = one_line(self.hide(session, await element.handle.evaluate(COVER_JS)))
+        # 창의 이름은 페이지가 쓴 글이다. 따옴표를 닫고 지시를 이어 적지 못하게 한다.
+        return re.sub(r"['\"‘’“”＇＂´`]", "", cover)[:COVER_CHARS]
 
     async def _prepare(self, session: Session, step: Step, element: Element) -> None:
         handle = element.handle

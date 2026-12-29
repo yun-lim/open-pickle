@@ -55,6 +55,13 @@ class ToolError(Exception):
     예외를 그대로 올려야 '미확인' 으로 기록된다.
     """
 
+    # 글에 저절로 바뀌는 것이 들어 있으면, 같은 실패인지 이 글로 견준다.
+    same_as: str = ""
+
+
+class AskFirst(ToolError):
+    """사용자에게 먼저 물어야 해 시작하지 않았다. 실패한 일이 아니므로 답의 실행 기록에 남기지 않는다. check 에서만 던진다."""
+
 
 class ToolUnsure(ToolError):
     """요청을 보냈지만 답을 받지 못해 됐는지 알 수 없는 실패. 다시 하면 두 번 할 수 있다."""
@@ -203,7 +210,7 @@ class ToolOutcome:
     changed: bool = False
     # 모델에 함께 보일 사진 (JPEG)
     images: tuple[bytes, ...] = ()
-    # 이미 한 일을 되풀이하지 않으려고 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
+    # 이미 한 일을 되풀이하지 않으려고, 또는 먼저 물어야 해서 부르지 않았다. 한 일도 실패한 일도 아니므로 기록에 남기지 않는다.
     skipped: bool = False
     # 바꾸는 툴로 하려던 것 (approvals.target_of). 찾거나 읽기만 하는 툴이면 None 이다.
     target: str | None = None
@@ -213,6 +220,8 @@ class ToolOutcome:
     arguments: str = field(default="", repr=False)
     # '이 사이트에서 찾아보기' 카드로 승인받은 것. 이어지는 누르기에는 승인이 없으므로 승인 없이 한 것처럼 센다.
     looks_around: bool = False
+    # 실패가 앞의 것과 같은지 content 대신 견줄 글 (ToolError.same_as)
+    same_as: str = field(default="", repr=False)
 
 
 class ToolRegistry:

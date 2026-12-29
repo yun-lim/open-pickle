@@ -620,6 +620,15 @@ def _new_fields(
     return fields
 
 
+def _is_mine(event: dict[str, Any], me: str) -> bool:
+    """내가 만들었거나 가겠다고 한 일정인지."""
+    if event.get("status") == "cancelled" or event.get("eventType", "default") != "default":
+        return False
+    answer = next((a.get("responseStatus") for a in event.get("attendees") or [] if a.get("self")), None)
+    made = str((event.get("creator") or {}).get("email") or "").lower() == me
+    return answer == "accepted" or (made and answer != "declined")
+
+
 def _is_guest(event: dict[str, Any]) -> bool:
     """다른 사람이 만들어 나를 초대한 일정인지."""
     organizer = event.get("organizer")
@@ -846,6 +855,35 @@ class GoogleCalendar:
         if not query:
             _add_gaps(items)
         return [shown for _, _, shown in items], incomplete
+
+    async def own_events(
+        self, start: datetime, end: datetime, limit: int
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """내 캘린더에서 내가 만들었거나 가겠다고 한 일정의 회차와, 다 읽지 못한 캘린더의 이름.
+
+        답하지 않은 초대와 메일에서 저절로 생긴 일정은 남이 쓴 글이라 뺀다.
+        """
+        me, found, incomplete = await self._me(), [], []
+        for calendar in await self._calendars():
+            if not calendar.get("primary") and calendar.get("accessRole") != "owner":
+                continue
+            params = {
+                "timeMin": start.isoformat(),
+                "timeMax": end.isoformat(),
+                "singleEvents": "true",
+                "orderBy": "startTime",
+                "maxResults": "250",
+            }
+            while True:
+                page = await self._read(self._events(calendar["id"]), params)
+                found += [e for e in page.get("items", []) if _is_mine(e, me)]
+                if not page.get("nextPageToken"):
+                    break
+                if len(found) >= limit:
+                    incomplete.append(calendar.get("summary") or calendar["id"])
+                    break
+                params["pageToken"] = page["nextPageToken"]
+        return found, incomplete
 
     def _show_event(self, event: dict[str, Any], zone: ZoneInfo) -> dict[str, Any]:
         start, end = _event_times(event, zone)
