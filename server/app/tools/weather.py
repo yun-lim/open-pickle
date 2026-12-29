@@ -22,15 +22,18 @@ import asyncio
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as date_type
+from datetime import datetime
 from typing import Any
+from urllib.parse import unquote_plus
 
 import httpx
 
 from ..router import ToolSpec
 from ..schemas import RiskLevel
-from .registry import Tool, ToolError
+from .memory import DISPLAY_ZONE
+from .registry import Tool, ToolError, ToolOutcome
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -101,6 +104,11 @@ DAILY_FIELDS = (
     "sunset",
 )
 
+_FORECAST_WORDS = re.compile("날씨|기온|예보|weather|forecast", re.IGNORECASE)
+# 연 페이지의 글을 돌려주는 툴. 검색 요약이나 메일에는 지난 기온이 흔하다.
+_OPENS_PAGES = ("browser_open_url", "browser_visit")
+# 날씨를 보여 주는 화면은 지금 기온에 '현재' 를 붙인다. 글에 섞인 평균 기온이나 지난 기온과 나눈다.
+_DEGREES_NOW = re.compile(r"현재\D{0,12}\d+(?:\.\d+)?\s?(?:°|℃|도(?![가-힣]))")
 _WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 _HANGUL_CHAR = re.compile(r"[가-힣]")
 _HANGUL_WORD = re.compile(r"[가-힣]+")
@@ -123,6 +131,13 @@ _ADMIN_UNIT_SUFFIXES = (
     "구",
     "주",
 )
+# 지명 자료에는 이 정식 이름으로만 있다. '서울시' 는 비어 있고 '부산' 은 충주의 동네를 먼저 돌려준다.
+_METROPOLITAN = {
+    "서울": "서울특별시",
+    **{name: f"{name}광역시" for name in ("부산", "대구", "인천", "광주", "대전", "울산")},
+}
+_CITY_SUFFIX = re.compile(r"(?:특별자치|특별|광역)?시$")
+_DISTRICT = re.compile(r"(?!대구)[가-힣]{1,4}구")
 # 이 이상 인구의 후보를 찾으면 충분히 큰 곳으로 보고 더 찾지 않는다.
 _MAJOR_POPULATION = 100_000
 
@@ -177,6 +192,8 @@ class Place:
     admin3: str = ""
     timezone: str = ""
     population: int = 0
+    # 지명 자료에 없어 이 시의 날씨로 대신한 곳 (예: '중구')
+    stands_for: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -366,6 +383,11 @@ def _has_major_place(places: list[Place]) -> bool:
     return any(place.population >= _MAJOR_POPULATION for place in places)
 
 
+def _official(token: str) -> str:
+    """'서울시' 를 '서울특별시' 로. '광주시' 는 경기도에도 있어 그대로 둔다."""
+    return _METROPOLITAN.get(token[:-1], token) if token.endswith("시") and token != "광주시" else token
+
+
 class WeatherClient:
     """Open-Meteo 지명 검색과 예보를 감싸는 읽기 전용 날씨 조회기.
 
@@ -449,8 +471,8 @@ class WeatherClient:
         return places
 
     async def _resolve(self, client: httpx.AsyncClient, text: str, language: str) -> Place:
-        tokens = text.split()[:MAX_QUERY_TOKENS]
-        terms = list(dict.fromkeys([text, *tokens]))
+        tokens = [_official(token) for token in text.split()[:MAX_QUERY_TOKENS]]
+        terms = list(dict.fromkeys([" ".join(tokens), *tokens]))
         candidates: list[Place] = []
         found_major = False
         for term in terms:
@@ -458,7 +480,9 @@ class WeatherClient:
             candidates.extend(found)
             if _has_major_place(found):
                 found_major = True
-                break
+                # '서울특별시 봉천동' 은 시만 찾고 그치지 않고 동까지 찾는다.
+                if any(_matched_tokens(place, tokens) == len(tokens) for place in found):
+                    break
         # 두 낱말 이상이 모두 들어맞는 후보가 있으면(예: 파주시의 운정) 접미사까지 더 찾지 않는다.
         strong = len(tokens) > 1 and any(
             _matched_tokens(place, tokens) == len(tokens) for place in candidates
@@ -486,6 +510,8 @@ class WeatherClient:
             place for place in candidates if _matched_tokens(place, tokens) == len(tokens)
         ]
         if not matched:
+            if (city := await self._city_of_district(client, tokens, candidates)) is not None:
+                return city
             raise WeatherError(
                 f"'{_clip(self._clean(text), MAX_LOCATION_CHARS)}' 의 낱말이 모두 맞는 후보가 "
                 "없어 조회하지 않았습니다. "
@@ -493,6 +519,26 @@ class WeatherClient:
                 "시/도+구/동을 함께 적어 다시 조회해 주세요 (예: '경기도 파주시 운정')"
             )
         return self._choose(text, tokens, matched)
+
+    async def _city_of_district(
+        self, client: httpx.AsyncClient, tokens: list[str], candidates: list[Place]
+    ) -> Place | None:
+        """'부산 중구' 의 구는 지명 자료에 없으므로 바로 앞에 적은 시로 대신한다. 앞이 큰 시의 이름이 아니면 None."""
+        at = next((n for n, token in enumerate(tokens) if n and _DISTRICT.fullmatch(token)), 0)
+        if not at:
+            return None
+        city = _CITY_SUFFIX.sub("", tokens[at - 1])
+        name = _METROPOLITAN.get(city, f"{city}시")
+        found = [place for place in candidates if place.name == name]
+        for place in found or await self._search_places(client, name, "ko"):
+            around = tokens[: at - 1]
+            if (
+                place.name == name
+                and place.population >= _MAJOR_POPULATION
+                and _matched_tokens(place, around) == len(around)
+            ):
+                return replace(place, stands_for=" ".join(tokens[at:]))
+        return None
 
     def _candidate_list(self, places: list[Place], tokens: list[str], text: str) -> str:
         """실패 메시지에 실을 후보 목록(맞는 낱말 수·인구순, 최대 MAX_CANDIDATES_IN_ERROR 곳)."""
@@ -652,6 +698,14 @@ class WeatherClient:
             "utc_offset_seconds": utc_offset_seconds,
             "requested_location": _clip(self._clean(query), MAX_LOCATION_CHARS),
             "location": location,
+            **(
+                {
+                    "location_note": f"지명 자료에 없는 곳({self._clean(place.stands_for)})이라 {place.name}의 "
+                    f"날씨로 대신했다. 답에 {place.name} 기준이라고 밝힌다"
+                }
+                if place.stands_for
+                else {}
+            ),
             "date": target,
             "weekday": _weekday(target),
             "current": self._current(current_raw, hourly_raw),
@@ -780,6 +834,31 @@ class WeatherClient:
         return detail
 
 
+def found_elsewhere(failed: ToolOutcome, other: ToolOutcome) -> bool:
+    """찾지 못한 곳의 오늘 날씨를 다른 툴이 읽어 왔는지.
+
+    그곳의 날씨를 보려고 연 페이지에 그곳의 이름과 지금 기온이 있어야 한다. 다른 날을 물었으면 페이지의 기온이 그날의
+    것인지 알 수 없어 찾지 못한 것으로 둔다.
+    """
+    try:
+        asked = json.loads(failed.arguments)
+        words = str(asked["location"]).lower().split()
+        day = str(asked.get("date") or "").strip()
+        looked_for = unquote_plus(json.dumps(json.loads(other.arguments), ensure_ascii=False)).lower()
+    except (ValueError, TypeError, KeyError):
+        return False
+    places = [_CITY_SUFFIX.sub("", word) for word in words if not word.endswith("도")] or words
+    page = other.content.lower()
+    return (
+        other.name in _OPENS_PAGES
+        and day in ("", datetime.now(DISPLAY_ZONE).date().isoformat())
+        and bool(places)
+        and all(place and place in looked_for and place in page for place in places)
+        and _FORECAST_WORDS.search(looked_for) is not None
+        and _DEGREES_NOW.search(page) is not None
+    )
+
+
 def build_weather_tool(
     *,
     client: WeatherClient | None = None,
@@ -816,7 +895,7 @@ def build_weather_tool(
                 "location 은 한국어나 영어 지명(예: '뉴욕', 'New York', '파주 운정')을 쓴다. "
                 "동네 이름만 쓰면 다른 지역이 잡힐 수 있으니 '파주 운정', '서울 강남구'처럼 시·도와 "
                 "구·동을 함께 적는다. 돌려준 location 이 요청한 곳과 다르거나 후보 목록과 함께 "
-                "실패하면 더 구체적인 지명으로 다시 조회한다. "
+                "실패하면 더 구체적인 지명으로 다시 조회한다. location_note 가 있으면 다시 조회하지 말고 그대로 따른다. "
                 "date 는 YYYY-MM-DD 이며 생략하면 조회 지역의 현지 오늘, 오늘부터 10일 이내만 "
                 "조회할 수 있다. Open-Meteo 무료 API 를 쓰며 API 키는 필요 없다. "
                 "조회한 지역의 현지 시각(timezone) 기준으로 날짜·시각·일출·일몰을 돌려준다. "
@@ -842,4 +921,5 @@ def build_weather_tool(
         handler=get_weather,
         title="날씨 조회",
         returns_untrusted=True,
+        found_elsewhere=found_elsewhere,
     )

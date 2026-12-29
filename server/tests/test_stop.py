@@ -49,6 +49,12 @@ def stop(client, task_id):
     return response.json()
 
 
+def stop_later(client, task_id):
+    """하던 일이 끝난 뒤에 멈추게 한다. 저장이 늦으면 멈추라고 한 것이 적히기 전에 응답이 먼저 온다."""
+    assert stop(client, task_id)["status"] == "running"
+    until(lambda: client.app.state.runtime.turns.get(task_id).stopping)
+
+
 def last_said(client):
     return messages(client)[-1]["text"]
 
@@ -146,7 +152,8 @@ def test_an_approved_action_ends_before_the_answer_stops(talk, monkeypatch, end,
     decide(client, card, "approve")
     until(lambda: began)
     # 보내는 중에는 끊지 않는다. 두 번 눌러도 한 번만 멈춘다.
-    assert [stop(client, first["task_id"])["status"] for _ in range(2)] == ["running"] * 2
+    for _ in range(2):
+        stop_later(client, first["task_id"])
     client.portal.call(_release, gate)
     wait_for_task(client, first["task_id"], "canceled")
     wait_until_idle(client)
@@ -315,7 +322,9 @@ def test_stopping_the_word_stop_still_ends_what_it_stopped(talk, monkeypatch):  
     until(lambda: ran)
     second = say(client, "그만해")
     until(lambda: len(client.app.state.runtime.answers) == 2)
-    assert stop(client, second["task_id"])["status"] == "canceled"
+    stop(client, second["task_id"])
+    wait_for_task(client, second["task_id"], "canceled")
+    until(lambda: client.app.state.runtime.turns.get(first["task_id"]).stopping)
     release()
     wait_for_task(client, first["task_id"], "canceled")
     assert last_said(client) == "멈췄습니다. 멈추기 전에 한 일: mail."
@@ -350,7 +359,7 @@ def test_a_word_said_while_stopping_is_answered_on_its_own(talk, monkeypatch, wh
         # 하던 답에 넘겼지만 그 답이 아직 듣지 않았다.
         second = say(client, "부산 날씨도 알려 줘")
         until(lambda: (word := client.app.state.runtime.turns.get(second["task_id"])) and word.handed_to)
-    assert stop(client, first)["status"] == "running"
+    stop_later(client, first)
     if when == "after":
         second = say(client, "부산 날씨도 알려 줘")
         until(lambda: new)
@@ -458,8 +467,7 @@ def test_an_approved_action_that_did_not_begin_before_the_stop_is_not_done(talk,
     client.portal.call(busy.acquire)
     decide(client, card, "approve")
     until(lambda: busy._waiters)
-    assert stop(client, first["task_id"])["status"] == "running"
-    until(lambda: client.app.state.runtime.turns.get(first["task_id"]).stopping)
+    stop_later(client, first["task_id"])
     client.portal.call(_unlock, busy)
     wait_for_task(client, first["task_id"], "canceled")
     assert (sent, last_said(client)) == ([], "멈췄습니다. 하지 못한 일: mail.")
@@ -513,7 +521,7 @@ def test_an_answer_being_stopped_does_not_go_on_after_a_restart(talk, monkeypatc
     client, old, _ = talk([tool_reply("mail"), tool_reply("add"), text_reply("끝")], [text_reply("끝")])
     added = counting(client, "add", changes=True)
     first, _ = sending(client, monkeypatch)
-    assert stop(client, first)["status"] == "running"
+    stop_later(client, first)
     restart(client)
     task = wait_for_task(client, first, "canceled")
     wait_until_idle(client)

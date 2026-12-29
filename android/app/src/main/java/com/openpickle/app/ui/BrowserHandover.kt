@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -267,10 +268,12 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                         val scroll = rememberScrollState()
                         // 주소가 바뀌거나 막히면 밀어 둔 것을 되돌려 보인다.
                         LaunchedEffect(site, session.problem ?: session.notice) { scroll.animateScrollTo(0) }
-                        Column(Modifier.weight(1f).verticalScroll(scroll)) {
-                            if (!typing) {
-                                header()
-                                if (secure) PageButtons(session, typing, wide = true)
+                        BoxWithConstraints(Modifier.weight(1f)) {
+                            // 태블릿처럼 키보드가 떠도 자리가 남으면 "다음 칸" 과 "엔터" 를 그대로 둔다.
+                            val roomy = !typing || maxHeight >= PAGE_BUTTONS_ROOM
+                            Column(Modifier.verticalScroll(scroll)) {
+                                if (!typing) header()
+                                if (secure && roomy) PageButtons(session, typing, wide = true)
                             }
                         }
                         Controls(site, session, secure, typing)
@@ -538,8 +541,11 @@ internal fun PrivateTextInput(content: @Composable () -> Unit) {
 private const val MAX_TEXT = 2_000
 
 /** 이보다 좁으면 가로가 길어도 옆에 나란히 두지 않는다. 화면을 위아래로 나눠 쓸 때가 그렇다. */
-private const val WIDE_MIN_DP = 600
+internal const val WIDE_MIN_DP = 600
 private val SIDE_WIDTH = 320.dp
+
+/** 페이지를 움직이는 단추 세 줄이 다 들어가는 높이. */
+private val PAGE_BUTTONS_ROOM = 150.dp
 
 private val PAGE_BUTTONS = listOf<Pair<String, HandoverInput>>(
     "뒤로 가기" to HandoverInput.Back,
