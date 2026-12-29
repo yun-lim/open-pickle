@@ -43,7 +43,7 @@ from .browser_worker import (
     WebPageReader,
     is_domain_allowed,
 )
-from .card_fields import CARD_FIELDS, write_card
+from .card_fields import CARD_FIELDS, DoesNotFit, write_card
 from .human_check import find_human_check
 from .registry import (
     FIRST_MAY_BE_DONE,
@@ -112,6 +112,10 @@ SCREEN_GONE = (
 REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
+CARD_DOES_NOT_FIT = (
+    "'{}' 칸에 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. 버튼은 누르지 않았습니다. 다시 하지 말고 "
+    "browser_ask_user 로 화면을 넘기세요"
+)
 
 NOT_RELOADED = (
     "누르지 않았는데 이 화면이 앞에서 보낸 것을 스스로 다시 보내려 했습니다. 그러면 주문이나 결제가 한 번 더 들어가므로 막았습니다. "
@@ -1869,21 +1873,32 @@ class BrowserSessions:
         elif step.action in ("check", "uncheck"):
             await handle.set_checked(step.action == "check", timeout=STEP_TIMEOUT_MS)
         elif step.action == "fill_vault":
+            fits = True
 
             async def write(value: str) -> None:
+                nonlocal fits
                 if step.field == EXPIRY:
                     session.vault_values += zip(("exp_month", "exp_year"), value.split("/"), strict=True)
                 else:
                     session.vault_values.append((step.field, value))
                 session.expiry = _expiry(dict(session.vault_values))
                 if step.field in CARD_FIELDS:
-                    await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
+                    try:
+                        await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
+                    except DoesNotFit:
+                        fits = False
+                        raise
                 elif element.kind == "select":
                     await handle.select_option(value, timeout=STEP_TIMEOUT_MS)
                 else:
                     await handle.fill(value, timeout=STEP_TIMEOUT_MS)
 
-            await self._vault.inject(step.item_id, step.field, url=element.frame.url, write=write)
+            try:
+                await self._vault.inject(step.item_id, step.field, url=element.frame.url, write=write)
+            except RuntimeError:
+                if fits:
+                    raise
+                raise ToolError(CARD_DOES_NOT_FIT.format(step.name)) from None
         elif step.action == "click" and element.kind != "link":
             await handle.click(trial=True, timeout=STEP_TIMEOUT_MS)
 
@@ -1904,7 +1919,8 @@ class BrowserSessions:
                 "item_label": {"type": "string", "description": "fill_vault: 볼트 항목 이름"},
                 "field": {
                     "type": "string",
-                    "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry",
+                    "description": "fill_vault: 볼트 필드 이름. 카드의 달과 해를 한 칸에 적는 곳은 expiry. "
+                    "카드 번호가 여러 칸으로 나뉘어 있으면 첫 칸에만 넣는다. 나머지 칸은 저절로 채운다",
                 },
             },
             "required": ["action", "ref", "name"],
