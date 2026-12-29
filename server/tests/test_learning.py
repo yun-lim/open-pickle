@@ -185,6 +185,9 @@ def refused(client, sent, google, said):
         *("내일 일정 알아봐 줘", "금요일 3시 미용실 일정 기억해 둬", "어제 온 메일 기억나?", "구글에서 맛집 알아봐 줘"),
         *("회의 메일 내용 파악해 줘", "내 메일은 기억하지 마", "내 메일이랑 일정 보고 나에 대해 알아 둬"),
         *("좋아, 메일은 보지 말고 일정만", "응 근데 메일은 빼고 해 줘"),
+        # 좋다는 말처럼 시작하거나 끝나는 거절과 딴말
+        *("안 해도 돼", "안 봐도 돼요", "해도 돼?", "해도 되는데 지금은 말고", "진행하지 마", "진행 상황 알려 줘", "물론 싫지", "물론 아니지"),
+        *("당연하지 않아", "그럼요 하지 마세요", "좋지만 나중에", "👎", "👌 말고", "ㅋㅋ", "아니 ㅎㅎ", "네 괜찮아요 ^^"),
     ],
 )
 def test_only_a_short_yes_lets_it_look(pickle, google, said):
@@ -219,7 +222,13 @@ def test_a_yes_after_the_result_does_not_look_again(pickle, google):
     assert len(wait_for_job(client, "completed")) == 1 and len(listed(sent)) == 1
 
 
-@pytest.mark.parametrize("said", ["응", "ㅇㅇ 좋아", "네, 부탁드려요!", "응 찾아봐 줘", "그래 그렇게 하자"])
+@pytest.mark.parametrize(
+    "said",
+    [
+        *("응", "ㅇㅇ 좋아", "네, 부탁드려요!", "응 찾아봐 줘", "그래 그렇게 하자", "네ㅎㅎ", "네 ^^", "ㅇㅋㅋㅋ", "해도 돼", "네 찾아봐도 돼요"),
+        *("네 진행해 주세요", "물론", "물론이죠", "그럼요", "당연하지", "당연하죠!", "좋지", "👌", "네 👍"),
+    ],
+)
 def test_a_yes_starts_it(pickle, google, said):
     google.meet("필라테스", 1, 8, 15)
     client, _ = pickle(*GO, picks=[PILATES])
@@ -303,6 +312,9 @@ def test_once_or_long_ago_is_not_a_habit(pickle, google):
         ("일정에서 기억해 둘 것을 찾아볼까요?", "응", None, "일정"),
         ("메일에서 기억해 둘 것을 찾아볼까요?", "응", None, "메일"),
         (QUESTION, "응", "calendar", "일정"),
+        # 모델이 글이 아닌 것을 주면 적지 않은 것으로 본다.
+        (QUESTION, "일정만", ["mail"], "일정"),
+        ("메일에서 기억해 둘 것을 찾아볼까요?", "응", {"a": 1}, "메일"),
         # 어긋나면 읽지 않는다.
         (QUESTION, "일정만", "mail", ""),
         ("일정에서 기억해 둘 것을 찾아볼까요?", "메일만", None, ""),
