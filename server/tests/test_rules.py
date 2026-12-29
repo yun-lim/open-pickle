@@ -796,6 +796,21 @@ def test_turning_off_polite_words_does_not_ask_for_casual_ones(deepseek, instruc
     assert told_ended(sent[-1]) == ([told] if told else [])
 
 
+def test_only_what_a_reworded_rule_became_is_told_last(deepseek):  # noqa: F811
+    """고친 규칙을 고친 때의 자리에 적으면 그다음 답부터 옛 모양이 다시 붙는다. 끈 규칙은 여전히 끈 뒤에 부탁한 말보다 앞이다."""
+    client, sent = deepseek([text_reply("네"), text_reply("네"), judged(), text_reply("네")])
+    ask(client, "안녕")
+    casual, summary = make(client, "반말로 답한다", RULE)
+    client.patch(f"{URL}/{casual}", json={"enabled": False})
+    ask(client, "이 얘기 하는 동안만 반말로 해 줘")
+    client.patch(f"{URL}/{summary}", json={"instruction": "답 첫머리에 결론을 적는다"})
+    for text in ("뭐 해?", "잘 자"):
+        ask(client, text)
+        said = [str(m["content"]) for m in sent[-1]["messages"][1:]]
+        off, asked, new = (next(n for n, m in enumerate(said) if x in m) for x in (DROPPED_HEADER, "이 얘기 하는", REWORDED_HEADER))
+        assert off < asked < new == len(said) - 2
+
+
 def test_a_rule_like_the_one_that_ended_is_still_kept(deepseek):  # noqa: F811
     """끈 규칙과 비슷한 켜진 규칙은 나중에 읽은 '이제 지키지 않는다' 에 묻힌다. 그래서 그 뒤에 한 번 더 적는다."""
     client, sent = deepseek([text_reply("네")])

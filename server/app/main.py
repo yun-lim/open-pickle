@@ -298,7 +298,14 @@ from .tools.registry import (
     card_shown_at,
     stop_wanted,
 )
-from .tools.rules import Rules, RulesFull, build_rule_tools, dropped_block, rule_block
+from .tools.rules import (
+    Rules,
+    RulesFull,
+    build_rule_tools,
+    dropped_block,
+    reworded_block,
+    rule_block,
+)
 from .tools.schedules import (
     REPORT_CONDITION,
     SCHEDULING_TOOLS,
@@ -1363,10 +1370,13 @@ async def _run_chat(
         saved_rules = await rt.store.list_rules()
         if dropped := rt.vault.redact(dropped_block(saved_rules, ended)):
             # 그만둔 뒤에 한 말보다 앞에 둔다. 맨 끝에 두면 그 뒤에 부탁한 "이 얘기 하는 동안만 반말로" 까지 그만두라는 말이 된다.
-            over_at = max(rule.updated_at for rule in ended)
+            now_on = {rule.id for rule in saved_rules if rule.enabled}
+            over_at = max(rule.updated_at for rule in ended if rule.id not in now_on)
             later = [id(entry) for at, entry in history.asked if at > over_at]
             place = next((n for n, m in enumerate(history.messages) if id(m) in later), len(history.messages))
             history.messages.insert(place, {"role": "system", "content": dropped})
+        if reworded := rt.vault.redact(reworded_block(saved_rules, ended)):
+            history.messages.append({"role": "system", "content": reworded})
         history.messages.append({"role": "user", "content": with_images(content, new_images(files))})
         if job is None:
             # 맡긴 일의 지시는 모델이 쓴 글이라 사용자가 한 말로 치지 않는다.

@@ -271,22 +271,31 @@ def rule_block(rules: Iterable[s.Rule]) -> str:
 
 
 def dropped_block(rules: Iterable[s.Rule], ended: Iterable[s.Rule]) -> str:
-    """더는 지키지 않는 규칙. 시스템 프롬프트에 두면 모델이 그 뒤의 앞선 답을 따라 하므로, 앞선 대화와 이번 메시지 사이에 둔다.
-
-    고친 규칙의 옛 글을 지키지 말라고만 하면 비슷한 새 글까지 지키지 않으므로, 무엇으로 고쳤는지 함께 적는다.
-    """
+    """더는 지키지 않는 규칙. 시스템 프롬프트에 두면 모델이 그 뒤의 앞선 답을 따라 하므로, 앞선 대화 사이에 둔다."""
     now = {rule.id: rule for rule in rules if rule.enabled}
     ended = [*ended]
-    block = []
-    if reworded := [rule for rule in ended if rule.id in now]:
-        lines = [f"- 전: {_one_line(r.instruction)} → 지금: {_one_line(now[r.id].instruction)}" for r in reworded]
-        block += [REWORDED_HEADER, *lines, REWORDED_GUIDE]
-    if dropped := [text for rule in ended if rule.id not in now and (text := _but_polite(_one_line(rule.instruction)))]:
-        block += [DROPPED_HEADER, *(f"- {text}" for text in dropped), DROPPED_GUIDE]
-        told = {rule.id for rule in reworded}
-        if still_on := [f"- {_one_line(rule.instruction)}" for rule in now.values() if rule.id not in told]:
-            block += [STILL_ON_HEADER, *still_on, STILL_ON_GUIDE]
+    dropped = [text for rule in ended if rule.id not in now and (text := _but_polite(_one_line(rule.instruction)))]
+    if not dropped:
+        return ""
+    block = [DROPPED_HEADER, *(f"- {text}" for text in dropped), DROPPED_GUIDE]
+    told = {rule.id for rule in ended}
+    if still_on := [f"- {_one_line(rule.instruction)}" for rule in now.values() if rule.id not in told]:
+        block += [STILL_ON_HEADER, *still_on, STILL_ON_GUIDE]
     return "\n".join(block)
+
+
+def reworded_block(rules: Iterable[s.Rule], ended: Iterable[s.Rule]) -> str:
+    """고친 규칙. 옛 글을 지키지 말라고만 하면 비슷한 새 글까지 지키지 않으므로, 무엇으로 고쳤는지 함께 적는다.
+
+    새 글도 켜져 있어 앞선 답을 따라 하기 쉬우므로, 고친 때가 아니라 이번 메시지 바로 앞에 둔다.
+    """
+    now = {rule.id: rule for rule in rules if rule.enabled}
+    lines = [
+        f"- 전: {_one_line(rule.instruction)} → 지금: {_one_line(now[rule.id].instruction)}"
+        for rule in ended
+        if rule.id in now
+    ]
+    return "\n".join([REWORDED_HEADER, *lines, REWORDED_GUIDE]) if lines else ""
 
 
 def _but_polite(instruction: str) -> str:
