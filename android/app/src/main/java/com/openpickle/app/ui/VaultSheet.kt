@@ -3,7 +3,9 @@ package com.openpickle.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -47,6 +49,7 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onBack
     var generation by remember(client) { mutableIntStateOf(0) }
     var state by remember(client, generation) { mutableStateOf<VaultListState?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var showingUses by remember { mutableStateOf(false) }
     var fixing by remember { mutableStateOf<VaultItem?>(null) }
     var deleting by remember { mutableStateOf<VaultItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -62,6 +65,11 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onBack
             fixing = null
             generation++
         }
+        return
+    }
+
+    if (showingUses) {
+        VaultUsesSheet(client, onBack = { showingUses = false }, onDismiss)
         return
     }
 
@@ -134,10 +142,24 @@ internal fun VaultSheet(client: VaultListClient, input: VaultInputClient, onBack
         }
         Text(
             "서버에 암호화해 저장한 항목 · 값은 다시 볼 수 없습니다",
-            modifier = Modifier.padding(bottom = 10.dp),
             style = MaterialTheme.typography.bodySmall,
             color = LocalOpenPickleColors.current.inkTertiary,
         )
+        // 항목을 모두 지웠어도 그전에 쓴 기록은 볼 수 있다.
+        if (state is VaultListState.Available) {
+            PlainTextButton(
+                "쓴 기록 보기",
+                {
+                    notice = null
+                    deleting = null
+                    showingUses = true
+                },
+                Modifier.offset(x = (-10).dp),
+                enabled = !busy,
+            )
+        } else {
+            Spacer(Modifier.height(10.dp))
+        }
         notice?.let { SheetNotice(it.text, it.isError, Modifier.padding(bottom = 10.dp)) }
         HorizontalDivider(color = LocalOpenPickleColors.current.hairline)
         when (val current = state) {
