@@ -18,6 +18,8 @@ app/src/main/java/com/openpickle/app/
 ├── ui/ScheduleListDialog.kt       스케줄 목록, 켜고 끄기, 지우기, 지금 실행 (입력은 ScheduleEditor.kt)
 ├── ui/VaultSheet.kt               볼트 항목 목록, 지우기 (입력은 VaultInputDialog.kt)
 ├── ui/GoogleSheet.kt              Google 계정 연결 상태, 브라우저로 연결, 해제
+├── data/PhoneLookups.kt           폰에서 찾기: 서버가 물은 것에 답하고 권한 묻기 (찾는 일은 PhoneContacts.kt, PhoneCalendar.kt)
+├── ui/PhoneSheet.kt               폰에서 찾기를 켜고 끄기
 └── ui/Voice.kt                    받아쓰기
 ```
 
@@ -66,6 +68,7 @@ bash ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | --- | --- |
 | `INTERNET`, `ACCESS_NETWORK_STATE` | 개인 런타임 통신 |
 | `RECORD_AUDIO` | 받아쓰기. 마이크를 처음 누를 때 묻는다 |
+| `READ_CONTACTS`, `READ_CALENDAR` | 폰에서 찾기. 처음 찾을 때나 설정에서 켤 때 묻는다. 읽기만 하고 맞는 것만 서버로 보낸다 |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | 앱을 닫아도 알림 받기 |
 | `POST_NOTIFICATIONS` | 승인 요청/완료 알림 |
 | `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` | AR 글래스 BLE 허브 확장 포인트 (미사용이어도 동작) |

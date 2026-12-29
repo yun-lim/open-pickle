@@ -871,6 +871,19 @@ class ChatScreenTest {
         waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
     }
 
+    @Test
+    fun `찾는 동안 결제 카드를 적을 일이 오면 로그인이라고 하지 않고 알린다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.askLogin(kind = "card")
+        waitFor("카드 안내") { "카드 정보를 기다리는 일이 있습니다" in shown() }
+        assertTrue("로그인을 기다리는 일이 있습니다" !in shown())
+        press("카드 정보를 기다리는 일이 있습니다")
+        waitFor("카드") { "대화로 돌아가기" !in shown() && "카드 적기" in shown() }
+        assertTrue("카드 정보 필요" in shown())
+    }
+
     private fun openPhoto() {
         press("사진 바다.png")
         waitFor("크게 보기") { "사진첩에 저장" in shown() }
@@ -2373,6 +2386,11 @@ internal class ChatServer {
 
     /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
     @Volatile private var appCards = ""
+
+    /** 앱이 연결하면서 폰에서 볼 수 있다고 알린 것과, 폰에서 찾아 돌려준 답. */
+    @Volatile var appPhone = ""
+        private set
+    val phoneAnswers = CopyOnWriteArrayList<String>()
     private val status = ConcurrentHashMap<String, String>()
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
@@ -2600,11 +2618,15 @@ internal class ChatServer {
         emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
-    fun askLogin(id: String = "l1") {
-        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
-        logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
-        emit("vault.login.requested", """{"login":${loginJson(id)}}""")
+    fun askLogin(id: String = "l1", kind: String = "login") {
+        check(appCards == "login,card") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
+        val login = loginJson(id).replaceFirst("\"task_id\"", "\"kind\":\"$kind\",\"task_id\"")
+        logins = listOf(logins, login).filter { it.isNotEmpty() }.joinToString(",")
+        emit("vault.login.requested", """{"login":$login}""")
     }
+
+    fun askPhone(id: String, name: String) =
+        emit("phone.lookup.requested", """{"lookup":{"id":"$id","kind":"contacts","names":["$name"],"start":null,"end":null,"query":"","limit":10}}""")
 
     /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
     fun endHandover(id: String) {
@@ -2679,8 +2701,10 @@ internal class ChatServer {
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path" + if ("execution=" in target) "?execution" else ""
         if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
+        if (path == "/ws/chat") appPhone = headers["x-app-phone"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
+        if (path.startsWith("/phone/lookups/")) phoneAnswers += body
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
         val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {

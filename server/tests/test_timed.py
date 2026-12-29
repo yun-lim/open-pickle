@@ -153,6 +153,8 @@ def test_the_answer_to_a_question_carries_the_request_on():
 
     assert wants_alert("서울", after(ORDER, "어느 지역이에요?"))
     assert wants_alert("7시", after("매일 아침 날씨 알려 줘", "몇 시에 알려 드릴까요?"))
+    for said in ("8시로 해 줄래?", "저녁 9시쯤?", "내일 아침 7시 반?", "8시 어때?"):
+        assert wants_alert(said, after("매일 물 마시라고 알려 줘", "몇 시에 알려 드릴까요?")), said
     assert wants_alert("응", after("내일 비 와?", "네, 와요. 내일 아침 7시에 다시 알려 드릴까요?"))
     assert not wants_alert("응", after("날씨 알려 줘", "내일 날씨도 알려 드릴까요?"))
     assert not wants_alert("아니 됐어", after(ORDER, "어느 지역이에요?"))
@@ -243,6 +245,13 @@ def test_an_alert_that_is_already_there_is_told_after_looking():
         "더 내려가면 바로 말할게",
         "변동 있으면 바로 알림",
         "매일 아침 7시 알림 예정",
+        "풀리면 문자드릴게요",
+        "내일 아침에 다시 확인해 드리겠습니다.",
+        "일주일 동안 지켜본 뒤 결과를 알려 드리겠습니다.",
+        "며칠 지켜보고 알려 드리겠습니다.",
+        "자리가 나면 바로 문자 드리겠습니다.",
+        "재입고되면 연락드리겠습니다.",
+        "I'll let you know as soon as it's back in stock.",
     ],
 )
 def test_a_promise_for_later_is_seen_in_any_style(answer):
@@ -282,6 +291,19 @@ def test_a_promise_for_later_is_seen_in_any_style(answer):
         "가격이 내려갈 때 사는 것을 권합니다.",
         "계속 확인한 결과 30만 원이 가장 쌉니다.",
         "매주 월요일 공지 예정",
+        "말씀하시면 다시 확인해 드리겠습니다.",
+        "지금 바로 확인해 드리겠습니다.",
+        "로그인이 끝나면 다시 확인해 드리겠습니다.",
+        "화면에서 로그인을 마치시면 이어서 확인해 드릴게요.",
+        "내일 날씨를 확인해 드리겠습니다.",
+        "지켜본 결과 가격은 그대로입니다.",
+        "세 곳을 지켜본 결과를 알려 드리겠습니다. 가격은 모두 30만 원입니다.",
+        "펜션에서 자리가 나면 문자 드리겠다고 했습니다.",
+        "가게는 재입고되면 바로 연락드리겠다고 합니다.",
+        "가게에서 재입고되면 문자 드리겠습니다라고 답했습니다.",
+        "숙소에서는 자리가 나면 알려 주겠대요.",
+        "수정할 곳이 없으시면 메일 보내겠습니다.",
+        "The store says 'I'll email you when it ships'.",
     ],
 )
 def test_a_result_that_promises_nothing_is_left_alone(answer):
@@ -413,6 +435,13 @@ def test_a_job_that_takes_its_promise_back_is_not_marked(assistant):  # noqa: F8
         ("배송 지연 사과문을 세 가지 말투로 써 줘", "출고되면 송장 번호를 문자로 보내 드리겠습니다."),
         ("재고를 확인하고 재입고 답장 초안을 작성한다", "> 재입고되면 바로 알려 드리겠습니다."),
         ("휴무 안내문을 만든다", "다시 열면 문자로 알려 드리겠습니다."),
+        ("면접 결과를 메일로 써 줘", "자리가 나면 바로 알려 드리겠습니다."),
+        ("손님에게 보낼 답장을 읽기 쉽게 다듬는다", "재입고되면 바로 알려 드리겠습니다."),
+        ("배송 지연 사과문을 읽기 쉽게 고친다", "다시 들어오면 바로 알려 드리겠습니다."),
+        ("예약 확정 문자 템플릿을 만든다", "자리가 바뀌면 바로 알려 드리겠습니다."),
+        ("고객 문의 답변 예시 세 개를 적는다", "재입고되면 바로 알려 드리겠습니다."),
+        ("고객 공지 문구 다섯 개를 제안한다", "다시 열면 문자로 알려 드리겠습니다."),
+        ("단톡방에 올릴 공지를 정리한다", "장소가 바뀌면 바로 알려 드리겠습니다."),
     ],
 )
 def test_a_letter_for_someone_else_may_promise(assistant, order, letter):  # noqa: F811
@@ -427,6 +456,9 @@ def test_a_letter_for_someone_else_may_promise(assistant, order, letter):  # noq
         "청소기 세 개를 비교해서 요약을 써 줘",
         "받은 메일을 읽고 요약을 쓴다",
         "공지를 확인해서 표로 만든다",
+        "메일 세 통을 요약해 적는다",
+        "호텔 다섯 곳의 취소 규정 안내를 비교해 적는다",
+        "환율이 1300원 아래로 가는지 보고 결과를 메일로 써 줘",
         "손님에게 보낼 답장 써 줘. 그리고 가격을 매일 확인해서 알려 줘",
     ],
 )

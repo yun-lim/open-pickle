@@ -175,8 +175,8 @@ private class Pages<T>(private val read: suspend (cursor: String?) -> Pair<List<
 /**
  * 지난 글 찾기 화면. 채팅 위를 모두 덮는다. 말을 적으면 맞는 글이 새것부터 나오고, 적지 않았으면 날짜로 가기와
  * 주고받은 사진·영상, 파일이 보인다. 무엇을 누르든 [onOpen] 으로 채팅의 그 자리로 간다. 가지 못했으면 까닭을 돌려준다.
- * [query] 는 화면을 닫아도 남아, 다시 열면 다른 결과를 이어 볼 수 있다. 이 화면은 승인, 직접 확인, 로그인 카드를 가리므로
- * 기다리는 카드가 있으면([approvalWaiting], [handoverWaiting], [loginWaiting]) 알린다. 승인 카드는 목록 안에 있어
+ * [query] 는 화면을 닫아도 남아, 다시 열면 다른 결과를 이어 볼 수 있다. 이 화면은 승인, 직접 확인, 로그인, 결제 카드를
+ * 가리므로 기다리는 것이 있으면([approvalWaiting], [handoverWaiting], [loginWaiting], [paymentWaiting]) 알린다. 승인 카드는 목록 안에 있어
  * [onApproval] 이 그 자리로 옮기고, 나머지 카드는 늘 입력창 위에 있어 이 화면만 닫으면 보인다.
  */
 @Composable
@@ -188,6 +188,7 @@ internal fun FindScreen(
     approvalWaiting: Boolean,
     handoverWaiting: Boolean,
     loginWaiting: Boolean,
+    paymentWaiting: Boolean,
     onQuery: (String) -> Unit,
     onOpen: suspend (FoundPlace) -> String?,
     onApproval: () -> Unit,
@@ -248,7 +249,7 @@ internal fun FindScreen(
                 QueryField(query, { onQuery(it.take(MAX_QUERY)) }, onDone = { focus.clearFocus() }, Modifier.weight(1f))
             }
             Column(Modifier.padding(horizontal = 20.dp)) {
-                WaitingRows(approvalWaiting, handoverWaiting, loginWaiting, onApproval, onClose)
+                WaitingRows(approvalWaiting, handoverWaiting, loginWaiting, paymentWaiting, onApproval, onClose)
             }
             (problem ?: if (opening) "그 자리를 불러오는 중…" else null)?.let {
                 Text(
