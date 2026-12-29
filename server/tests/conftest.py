@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
+from zlib import crc32
 
 import asyncpg
 import pytest
@@ -26,6 +27,19 @@ TABLES = (
 needs_postgres = pytest.mark.skipif(
     not DATABASE_URL, reason="OPEN_PICKLE_TEST_DATABASE_URL is not set"
 )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """CI 는 시험을 나눠 동시에 돌린다. OPEN_PICKLE_TEST_PART 가 "0/3" 이면 셋 가운데 첫 조각만 남긴다.
+
+    조각은 시험의 이름으로만 정하므로, 새 시험도 저절로 꼭 한 조각에 들어간다.
+    """
+    if not (which := os.environ.get("OPEN_PICKLE_TEST_PART")):
+        return
+    part, parts = map(int, which.split("/"))
+    others = [item for item in items if crc32(item.nodeid.encode()) % parts != part]
+    items[:] = [item for item in items if crc32(item.nodeid.encode()) % parts == part]
+    config.hook.pytest_deselected(items=others)
 
 
 @pytest.fixture(autouse=True)
