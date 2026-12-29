@@ -1,0 +1,74 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: ask (scratch)
+
+on:
+  push:
+    branches: [capy/ask-scratch]
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [full, hand, sweep, taps, moves, again, where, pop]
+    name: ${{ matrix.code }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_USER: openpickle, POSTGRES_PASSWORD: openpickle, POSTGRES_DB: openpickle }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U openpickle" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      OPEN_PICKLE_TEST_DATABASE_URL: postgresql://openpickle:openpickle@localhost:5432/openpickle
+      OPEN_PICKLE_TEST_REDIS_URL: redis://localhost:6379/0
+      OPEN_PICKLE_TEST_CHROMIUM: "1"
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: server/pyproject.toml }
+      - run: pip install -q -e ".[dev,browser]" && playwright install --with-deps --only-shell chromium
+      - if: matrix.code == 'full'
+        run: rm tests/mutate_taps.py tests/mutate_moves.py tests/zz_sweep.py tests/zz_where.py tests/zz_pop.py tests/zz_scr.py && ruff check . && pytest -q -n 4 --dist worksteal --tb=short
+      - if: matrix.code == 'hand'
+        run: pytest -q -n 2 --tb=short tests/test_browser_handover.py tests/test_refused_login.py
+      - if: matrix.code == 'sweep'
+        run: mv tests/zz_sweep.py tests/test_zz_sweep.py && pytest -q -rP -n 2 --tb=short tests/test_zz_sweep.py
+      - if: matrix.code == 'taps'
+        run: mv tests/mutate_taps.py /tmp/m.py && python /tmp/m.py
+      - if: matrix.code == 'moves'
+        run: mv tests/mutate_moves.py /tmp/m.py && python /tmp/m.py
+      - if: matrix.code == 'again'
+        run: for i in $(seq 20); do pytest -q -n 3 --tb=short tests/test_browser_handover.py -k "moves_on or told_how_long" | tail -3; done
+      - if: matrix.code == 'where'
+        run: mv tests/zz_where.py tests/test_zz_where.py && pytest -q -rP -n 2 --tb=short tests/test_zz_where.py
+      - if: matrix.code == 'pop'
+        run: mv tests/zz_pop.py tests/test_zz_pop.py && mv tests/zz_scr.py tests/test_zz_scr.py && pytest -q -rP -n 3 --tb=short tests/test_zz_pop.py tests/test_zz_scr.py
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults: { run: { working-directory: android } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
+      - uses: android-actions/setup-android@v3
+        with: { cmdline-tools-version: '11076708', packages: 'platform-tools platforms;android-35 build-tools;34.0.0' }
+      - run: bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest --console=plain
+      - name: 고침을 하나씩 빼 보기
+        run: |
+          S=app/src/main/java/com/openpickle/app/ui/HandoverSession.kt; cp $S /tmp/s.kt
+          one() { cp /tmp/s.kt $S; sed -i "$2" $S; cmp -s /tmp/s.kt $S && echo "== $1: 바꾸지 못함"; bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*HandoverSessionTest' --tests '*BrowserHandoverTest' --tests '*HandoverClientTest' --console=plain > /tmp/o.txt 2>&1 && echo "== $1: !!! 통과함" || { echo "== $1: 실패"; grep -E "FAILED|error:|^e: " /tmp/o.txt | head -6; }; cp /tmp/s.kt $S; }
+          one "안내를 보이지 않음" 's/ ?: WAIT.takeIf { holding }//'
+          one "1초마다만 새로 받음" 's/if (holding) pause = .*//'
+          one "글도 그대로 보냄" 's/if (holding \&\& (input is .*//'
