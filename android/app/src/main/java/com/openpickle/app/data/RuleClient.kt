@@ -48,8 +48,10 @@ internal sealed interface RuleWriteResult {
 
 /** 규칙 목록·고치기·켜고 끄기·지우기(`/api/v1/rules`). 새 규칙은 채팅에서 한 말로만 생긴다. */
 internal class RuleClient(settings: ConnectionSettings, client: OkHttpClient = OkHttpClient()) {
+    private val http = RuntimeHttp(settings, client)
+
     // 글을 고치면 서버가 모델에 물어 확인하느라 20초쯤 걸릴 수 있다.
-    private val http = RuntimeHttp(settings, client.newBuilder().readTimeout(WAIT_SECONDS, TimeUnit.SECONDS).build(), WAIT_SECONDS)
+    private val slow = RuntimeHttp(settings, client.newBuilder().readTimeout(WAIT_SECONDS, TimeUnit.SECONDS).build(), WAIT_SECONDS)
 
     suspend fun list(): RuleListState = when (val reply = http.send("GET", PATH)) {
         RuntimeReply.SignInRequired -> RuleListState.SignInRequired
@@ -64,7 +66,7 @@ internal class RuleClient(settings: ConnectionSettings, client: OkHttpClient = O
         }
     }
 
-    suspend fun update(id: String, instruction: String) = patch(id, buildJsonObject { put("instruction", instruction) })
+    suspend fun update(id: String, instruction: String) = patch(id, buildJsonObject { put("instruction", instruction) }, slow)
 
     suspend fun setEnabled(id: String, enabled: Boolean) = patch(id, buildJsonObject { put("enabled", enabled) })
 
@@ -72,7 +74,7 @@ internal class RuleClient(settings: ConnectionSettings, client: OkHttpClient = O
         if (it.code == 204 || it.code == 200) RuleWriteResult.Deleted else RuleWriteResult.Unavailable
     }
 
-    private suspend fun patch(id: String, body: JsonObject) = write("PATCH", id, body) {
+    private suspend fun patch(id: String, body: JsonObject, http: RuntimeHttp = this.http) = write("PATCH", id, body, http) {
         when (it.code) {
             200 -> runCatching { RuleWriteResult.Saved(RuntimeJson.decodeFromString<RuleItem>(it.body)) }
                 .getOrDefault(RuleWriteResult.Unconfirmed)
@@ -85,6 +87,7 @@ internal class RuleClient(settings: ConnectionSettings, client: OkHttpClient = O
         method: String,
         id: String,
         body: JsonObject?,
+        http: RuntimeHttp = this.http,
         read: (RuntimeReply.Answered) -> RuleWriteResult,
     ): RuleWriteResult = when (val reply = http.send(method, "$PATH/${pathSegment(id)}", body)) {
         RuntimeReply.SignInRequired -> RuleWriteResult.SignInRequired

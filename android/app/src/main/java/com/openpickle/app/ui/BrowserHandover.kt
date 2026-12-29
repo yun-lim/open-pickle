@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -266,11 +267,13 @@ internal fun HandoverScreen(handovers: BrowserHandovers) {
                         // 자리가 모자라면 위쪽만 민다. 글을 쓰는 칸과 끝내는 단추는 늘 보인다.
                         val scroll = rememberScrollState()
                         // 주소가 바뀌거나 막히면 밀어 둔 것을 되돌려 보인다.
-                        LaunchedEffect(site, session.problem ?: session.notice) { scroll.animateScrollTo(0) }
-                        Column(Modifier.weight(1f).verticalScroll(scroll)) {
-                            if (!typing) {
-                                header()
-                                if (secure) PageButtons(session, typing, wide = true)
+                        LaunchedEffect(site, session.trouble) { scroll.animateScrollTo(0) }
+                        BoxWithConstraints(Modifier.weight(1f)) {
+                            // 태블릿처럼 키보드가 떠도 자리가 남으면 "다음 칸" 과 "엔터" 를 그대로 둔다.
+                            val roomy = !typing || maxHeight >= PAGE_BUTTONS_ROOM
+                            Column(Modifier.verticalScroll(scroll)) {
+                                if (!typing) header()
+                                if (secure && roomy) PageButtons(session, typing, wide = true)
                             }
                         }
                         Controls(site, session, secure, typing)
@@ -304,7 +307,7 @@ private fun SecureWindow() {
 
 @Composable
 private fun ScreenHeader(handover: Handover, site: String, session: HandoverSession, onClose: () -> Unit) {
-    val trouble = session.problem ?: session.notice
+    val trouble = session.trouble
     Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(R.drawable.ic_close, "대화로 돌아가기", onClose)
         Column(Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)) {
@@ -329,7 +332,7 @@ private fun ScreenHeader(handover: Handover, site: String, session: HandoverSess
 private fun SiteLine(site: String, session: HandoverSession) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
         Text(site, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        (session.problem ?: session.notice)?.let {
+        session.trouble?.let {
             Text(
                 it,
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -538,8 +541,11 @@ private fun PrivateTextInput(content: @Composable () -> Unit) {
 private const val MAX_TEXT = 2_000
 
 /** 이보다 좁으면 가로가 길어도 옆에 나란히 두지 않는다. 화면을 위아래로 나눠 쓸 때가 그렇다. */
-private const val WIDE_MIN_DP = 600
+internal const val WIDE_MIN_DP = 600
 private val SIDE_WIDTH = 320.dp
+
+/** 페이지를 움직이는 단추 세 줄이 다 들어가는 높이. */
+private val PAGE_BUTTONS_ROOM = 150.dp
 
 private val PAGE_BUTTONS = listOf<Pair<String, HandoverInput>>(
     "뒤로 가기" to HandoverInput.Back,
