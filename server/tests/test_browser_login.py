@@ -1115,16 +1115,16 @@ async def test_reading_waits_for_a_page_that_moves_meanwhile(user, sites, monkey
 
 
 @chromium
-@pytest.mark.parametrize("wait", [0, 300], ids=["loading", "loaded"])
-async def test_a_form_without_an_answer_may_have_been_taken(user, sites, monkeypatch, wait):
+@pytest.mark.parametrize("when", ["{}", "onload = () => setTimeout(() => {}, 100)"], ids=["loading", "loaded"])
+async def test_a_form_without_an_answer_may_have_been_taken(user, sites, monkeypatch, when):
     """끊었던 폼은 한 번만 보낸다. 상대가 받고 답하지 않으면 다시 하라고 하지 않는다."""
     where, seen = sites
     await log_in(user, sites, "vault")
     seen.pages["/member"] = "<h1>환영합니다</h1><a href='/track'>배송 조회</a>"
-    submit = "document.forms[0].submit()"
+    submit = when.replace("{}", "document.forms[0].submit()")
     seen.pages["/track"] = (
         f"<h1>보내는 중</h1><form method='post' action='{where['evil']}/trace'><input name='no' value='7'></form>"
-        f"<script>{f'setTimeout(() => {submit}, {wait})' if wait else submit}</script>"
+        f"<script>{submit}</script>"
     )
     got, page_for = [], test_browser_session.page_for
 

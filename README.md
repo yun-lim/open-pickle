@@ -255,7 +255,7 @@ websocat "ws://localhost:8000/ws/chat?token=$TOKEN"
   ```
 
 - Playwright/Chromium 이 없는 환경(최소 컨테이너·CI)에서도 서버는 정상 기동한다. 이때 툴을 호출하면 설치 안내 메시지를 모델에게 돌려주고 다른 기능은 그대로 동작한다.
-- **CI**(`.github/workflows/server.yml`)는 Playwright 없이 `pip install -e ".[dev]"` 로 돌고, `server/tests/test_browser_worker.py` 는 가짜 resolver/fetcher 로만 검증한다.
+- **CI**(`.github/workflows/server.yml`)는 Chromium, Postgres, Redis 까지 갖추고 서버 시험을 셋으로 나눠 동시에 돌린다. 한 조각만 돌리려면 `OPEN_PICKLE_TEST_PART=0/3 pytest`(0, 1, 2 가운데 하나)로 한다.
 - **Docker**: 기본 `server/Dockerfile` 은 가벼운 `pip install .` 을 유지한다(브라우저 미포함). 브라우저 툴까지 쓰는 이미지를 만들려면 Dockerfile 의 `pip install .` 을 `pip install ".[browser]" && playwright install --with-deps chromium` 으로 바꿔 빌드한다. OCI 컨테이너에서 Chromium 메모리 사용량은 아직 미검증이다.
 
 ### 내 맥북 Chrome 세션 (CDP — 스텁)
