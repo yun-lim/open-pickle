@@ -1,0 +1,21 @@
+# 임시 브랜치에서만 쓴다. main 에 넣지 않는다.
+name: shot (scratch)
+on:
+  push:
+    branches: [capy/look-scratch]
+permissions:
+  contents: read
+jobs:
+  shot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: { run: { working-directory: android } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
+      - uses: android-actions/setup-android@v3
+        with: { cmdline-tools-version: '11076708', packages: 'platform-tools platforms;android-35 build-tools;34.0.0' }
+      - run: mv ../server/tests/ZzShotTest.kt app/src/test/java/com/openpickle/app/ui/ && mv ../server/tests/page.jpg app/zz_page.jpg && bash ./gradlew --no-daemon :app:testDebugUnitTest --tests '*ZzShotTest' --console=plain
+      - uses: actions/upload-artifact@v4
+        with: { name: shots, path: android/app/zz_*.png, if-no-files-found: error, retention-days: 3 }
