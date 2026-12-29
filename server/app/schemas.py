@@ -606,6 +606,20 @@ class VaultItemList(APIModel):
     items: list[VaultItem]
 
 
+class VaultUse(APIModel):
+    """볼트 항목을 사이트에 넣은 기록 하나. 값은 없다."""
+
+    item_id: str
+    label: str | None = Field(description="항목의 이름. 지운 항목이면 null")
+    host: str = Field(description="값을 넣은 칸이 있던 페이지나 프레임의 호스트")
+    fields: list[str] = Field(description="넣은 필드의 이름")
+    used_at: datetime = Field(description="마지막 칸에 넣은 때")
+
+
+class VaultUseList(APIModel):
+    items: list[VaultUse] = Field(description="최근 것부터")
+
+
 VaultValue = Annotated[SecretStr, Field(min_length=1, max_length=8000)]
 
 
@@ -625,15 +639,17 @@ class VaultItemUpdate(APIModel):
 
 
 class LoginRequest(APIModel):
-    """비서가 로그인 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
+    """비서가 로그인이나 결제 화면에서 멈추고 띄운 카드. 사이트는 서버가 지금 열린 페이지의 주소로 정한다.
 
     이야기하던 사이트 없이 띄운 카드는 site 와 host 가 비어 있고, 사이트도 사용자가 적는다.
     """
 
     id: str
+    # 볼트에 저장할 것. card 는 결제 카드다.
+    kind: Literal["login", "card"] = "login"
     conversation_id: str
     task_id: str
-    # 저장한 로그인을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
+    # 저장한 것을 쓸 수 있는 도메인과, 지금 열린 페이지의 호스트 (ASCII)
     site: str | None = None
     host: str | None = None
     # 주소를 다시 봐야 하는 까닭
@@ -656,13 +672,19 @@ class LoginRequestList(APIModel):
 
 
 class LoginValues(APIModel):
+    """카드에 적은 값. 로그인이면 앞의 넷, 결제 카드면 그다음 넷만 받는다. 저장한 것을 고칠 때 비운 값은 그대로 둔다."""
+
     # 사이트가 빈 카드에서만 쓴다. 카드에 사이트가 적혀 있으면 바꾸지 못한다.
     site: str | None = Field(default=None, max_length=2000)
-    # 저장한 로그인을 고칠 때 비우면 그대로 둔다.
     username: VaultValue | None = None
-    password: VaultValue
-    # 인증 앱 설정 키. 비우면 그대로 둔다. 읽을 수 없는 키는 LoginRequests.save 가 까닭과 함께 거절한다.
+    # 로그인을 고칠 때도 있어야 한다.
+    password: VaultValue | None = None
+    # 인증 앱 설정 키. 읽을 수 없는 키는 LoginRequests.save 가 까닭과 함께 거절한다.
     totp: VaultValue | None = None
+    number: VaultValue | None = None
+    exp_month: VaultValue | None = None
+    exp_year: VaultValue | None = None
+    holder: VaultValue | None = None
     # 카드의 action 까지 승인한다. 거짓이면 저장만 한다.
     log_in: bool = False
 
@@ -818,6 +840,46 @@ class Memory(APIModel):
 
 class MemoryList(APIModel):
     items: list[Memory]
+
+
+# --- 답하는 방식의 규칙 ---
+
+RULE_MAX_CHARS = 300
+
+
+class Rule(APIModel):
+    """앞으로의 모든 답에서 지킬 방식 하나.
+
+    said 는 근거가 된 사용자의 말이고 message_id 는 그 메시지이다. 그 대화를 지우면 함께 지워진다.
+    """
+
+    id: str
+    instruction: str
+    said: str = ""
+    message_id: str | None = None
+    enabled: bool = True
+    created_at: datetime
+    # 고치거나 켜고 끈 때. 규칙이나 기억과 어긋나면 늦은 쪽이 맞다.
+    updated_at: datetime
+
+
+class RuleList(APIModel):
+    items: list[Rule]
+
+
+class RuleEdit(APIModel):
+    """앱에서 사용자가 직접 고친 것. 적은 것만 바꾼다."""
+
+    instruction: str | None = Field(default=None, min_length=1, max_length=RULE_MAX_CHARS)
+    enabled: bool | None = None
+
+    @field_validator("instruction")
+    @classmethod
+    def _single_line(cls, value: str | None) -> str | None:
+        value = " ".join(value.split()) if value is not None else None
+        if value == "":
+            raise ValueError("instruction 은 공백만 보낼 수 없습니다")
+        return value
 
 
 # --- 개선 요청 ---

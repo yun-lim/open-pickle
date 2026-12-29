@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime
 import json
@@ -17,6 +18,7 @@ import pytest
 from app import schemas as s
 from app import vault as vault_module
 from app.schemas import RiskLevel, VaultItemCreate
+from app.tools.browser_login import LoginError
 from app.tools.browser_photo import _patterns
 from app.tools.browser_session import CODE_TOO, browser_task_id
 from app.tools.registry import ToolError, approved_card
@@ -24,7 +26,7 @@ from app.totp import IS_A_CODE, NOT_A_KEY, NOT_BY_TIME, TOO_SHORT, BadKey, Totp,
 from app.vault import REDACTED
 
 from . import test_browser_session
-from .test_agent import deepseek, receive_until, text_reply, tool_reply  # noqa: F401
+from .test_agent import chat, deepseek, receive_until, text_reply, tool_reply  # noqa: F401
 from .test_browser_egress import connect_public_to_local, public_resolver
 from .test_browser_session import KEY, PASSWORD, shop  # noqa: F401
 from .test_runtime import wait_for_task
@@ -266,9 +268,9 @@ async def test_the_code_goes_nowhere_but_into_the_approved_login(login, shop, mo
         browser_task_id.set("task_2")
         login.sessions._users.clear()
     elif wrong == "handed_over":
-        running = asyncio_ensure(login.tools["browser_ask_user"].handler({"reason": "확인"}))
+        running = asyncio.ensure_future(login.tools["browser_ask_user"].handler({"reason": "확인"}))
         while len(login.announced) == 0:
-            await asyncio_sleep()
+            await asyncio.sleep(0.01)
         await login.handovers.finish(login.announced[-1].id, "done")
         await running
     elif wrong == "other_item":
@@ -294,6 +296,12 @@ async def test_the_code_goes_nowhere_but_into_the_approved_login(login, shop, mo
         f"<p>Enter the verification code. We sent it to k***@example.com</p>{FIELD}<button>확인</button>",
         f"<p>자동입력 방지 문자</p><input aria-label='문자'>{FIELD}<button>확인</button>",
         "<p>검색</p><input name='q' aria-label='인증번호'><button>확인</button>",
+        # 인증 앱은 다른 방법으로 바꾸는 링크일 뿐이고, 지금 묻는 것은 보낸 번호다.
+        f"<p>인증번호를 보냈습니다</p>{FIELD}<button>확인</button><a href='/otp'>인증 앱으로 확인하기</a>",
+        f"<p>인증번호를 입력하세요</p>{FIELD}<button>확인</button><button type='button'>인증번호 재전송</button>",
+        f"<p>휴대폰 인증</p>{FIELD}<button>확인</button>",
+        f"<p>카드 인증번호(CVC)</p>{FIELD}<button>확인</button>",
+        f"<p>로봇이 아닙니다</p><input type='checkbox' aria-label='확인'><p>인증 앱의 코드</p>{FIELD}<button>확인</button>",
     ],
 )
 async def test_what_is_not_the_code_of_the_app_is_left_to_the_user(login, asks):
@@ -304,6 +312,24 @@ async def test_what_is_not_the_code_of_the_app_is_left_to_the_user(login, asks):
         with pytest.raises(ToolError, match="browser_ask_user"):
             await run(*login.code)
     assert login.site.sent == []
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    "words",
+    [
+        "인증 앱에 표시된 코드나 문자로 받은 번호를 입력하세요",
+        "OTP 번호를 입력하세요",
+        "Open your authenticator app to view your verification code",
+        "인증번호를 입력하세요</p><button type='button'>문자로 인증번호 받기</button><p>",
+    ],
+)
+async def test_the_ways_a_page_asks_for_the_code_of_the_app(login, words):
+    login.site.asks = f"<p>{words}</p>{FIELD}<button>확인</button>"
+    page = await login.log_in()
+    assert "묻지 말고" in page["note"] and await login.risk(*login.code) is RiskLevel.LOW
+    await login.act(*login.code)
+    assert login.site.sent == [FIRST]
 
 
 @needs_chromium
@@ -357,7 +383,7 @@ async def test_the_card_saves_the_key_and_the_login_goes_on(login, shop):  # noq
     await login.vault.delete(login.item.id)
     running, card = await login.ask()
     assert card.action == "'아이디', '비밀번호' 칸에 넣고 '로그인' 을(를) 누릅니다"
-    with pytest.raises(browser_login_error()) as refused:
+    with pytest.raises(LoginError) as refused:
         await login.logins.save(card.id, values().model_copy(update={"totp": s.SecretStr("123456")}))
     assert refused.value.status == 422 and str(refused.value) == IS_A_CODE
     await login.logins.save(card.id, s.LoginValues(username="lee", password=PASSWORD, totp=SECRET, log_in=True))
@@ -390,7 +416,7 @@ def test_the_key_and_the_code_stay_out_of_everything(deepseek, shop, clock, monk
             return tool_reply("browser_act", json.dumps(plan, ensure_ascii=False)).content
 
     monkeypatch.setattr(test_browser_session, "page_for", page_for)
-    client, sent = deepseek(
+    app, sent = deepseek(
         [
             tool_reply("browser_visit", json.dumps({"url": shop[0]})),
             tool_reply("browser_ask_login", json.dumps({"steps": STEPS}, ensure_ascii=False)),
@@ -399,10 +425,10 @@ def test_the_key_and_the_code_stay_out_of_everything(deepseek, shop, clock, monk
         ],
         vault_key=KEY,
     )
-    runtime = client.app.state.runtime
+    runtime = app.app.state.runtime
     runtime.browser_reader._resolver, runtime.browser_reader._connect = public_resolver, connect_public_to_local
-    with client.websocket_connect(**APP) as ws:
-        accepted = test_chat(client, "시험 가게에 로그인해 줘")
+    with app.websocket_connect(**APP) as ws:
+        accepted = chat(app, "시험 가게에 로그인해 줘")
         card = receive_until(ws, "vault.login.requested")[-1]["data"]["login"]
 
         # 볼트 항목의 id 는 저장할 때 정해진다. 모델이 화면의 note 를 보고 부르는 것처럼 채운다.
@@ -414,13 +440,13 @@ def test_the_key_and_the_code_stay_out_of_everything(deepseek, shop, clock, monk
             await add_record(record)
 
         monkeypatch.setattr(runtime.store, "add_vault_record", remember)
-        saved = client.post(f"{CARDS}/{card['id']}/save", json={**LOGIN, "log_in": True})
+        saved = app.post(f"{CARDS}/{card['id']}/save", json={**LOGIN, "log_in": True})
         assert saved.status_code == 200 and SECRET not in saved.text
-    wait_for_task(client, accepted["task_id"], "completed")
-    assert received == [FIRST] and client.get("/api/v1/approvals").json()["items"] == []
-    stored = client.get("/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}).text
-    outbox = client.get("/api/v1/devices/phone/notifications/outbox").text
-    audit = str(client.portal.call(runtime.store.list_audit))
+    wait_for_task(app, accepted["task_id"], "completed")
+    assert received == [FIRST] and app.get("/api/v1/approvals").json()["items"] == []
+    stored = app.get("/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}).text
+    outbox = app.get("/api/v1/devices/phone/notifications/outbox").text
+    audit = str(app.portal.call(runtime.store.list_audit))
     assert "'field': 'totp'" in audit and "환영합니다" in json.dumps(sent, ensure_ascii=False)
     for text in (json.dumps(sent, ensure_ascii=False), stored, outbox, audit, caplog.text):
         assert SECRET not in text and FIRST not in text and PASSWORD not in text

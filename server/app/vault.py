@@ -14,7 +14,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -39,6 +39,12 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
+# 카드의 달과 해를 한 칸에 적는 곳에 넣는 08/29. 저장하지 않고 넣을 때 만든다.
+EXPIRY = "expiry"
+INJECTED = "vault.injected"
+USES_LIMIT = 100
+# 아이디와 비밀번호처럼 이만큼 안에 이어서 넣은 칸은 한 번 쓴 것으로 본다.
+SAME_USE = timedelta(minutes=1)
 
 
 class VaultDisabled(Exception):
@@ -73,6 +79,11 @@ class VaultRecord:
             login_host=self.login_host,
             created_at=self.created_at,
         )
+
+
+def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
+    """이 항목으로 칸에 넣을 수 있는 필드인지."""
+    return field in item.fields or (field == EXPIRY and item.kind == "card")
 
 
 def _redaction_pattern(value: str) -> str:
@@ -152,6 +163,33 @@ class Vault:
         self._require_cipher()
         return [record.public() for record in await self._store.list_vault_records()]
 
+    async def uses(self) -> list[s.VaultUse]:
+        """어느 항목을 언제 어느 사이트에 넣었는지. 넣기 직전에 남긴 기록이라 넣다가 실패한 것도 들어 있다."""
+        self._require_cipher()
+        labels = {record.id: record.label for record in await self._store.list_vault_records()}
+        uses: list[s.VaultUse] = []
+        for _, item_id, detail, at in await self._store.list_audit_since(
+            datetime.fromtimestamp(0, UTC), INJECTED
+        ):
+            host, names = detail["host"], [detail["field"]]
+            if names == [EXPIRY]:
+                names = ["exp_month", "exp_year"]
+            last = uses[-1] if uses else None
+            if last and (last.item_id, last.host) == (item_id, host) and at - last.used_at <= SAME_USE:
+                fields = list(dict.fromkeys([*last.fields, *names]))
+                uses[-1] = last.model_copy(update={"fields": fields, "used_at": at})
+            else:
+                uses.append(
+                    s.VaultUse(
+                        item_id=item_id,
+                        label=labels.get(item_id),
+                        host=host,
+                        fields=names,
+                        used_at=at,
+                    )
+                )
+        return uses[: -USES_LIMIT - 1 : -1]
+
     async def delete(self, item_id: str) -> bool:
         self._require_cipher()
         return await self._store.delete_vault_record(item_id)
@@ -182,18 +220,22 @@ class Vault:
         record = await self._store.get_vault_record(item_id)
         if record is None:
             raise ToolError("볼트에 없는 항목입니다")
-        if field not in record.fields:
+        if not can_fill(record, field):
             raise ToolError("볼트 항목에 없는 필드입니다")
         target = urlparse(url)
         host = target.hostname or ""
         if target.scheme != "https" or not is_domain_allowed(host, record.domains):
             raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
-        value = self._decrypt(record)[field]
-        if field == "totp":
-            value = self._code(item_id, value)
+        values = self._decrypt(record)
+        if field == EXPIRY:
+            value = f"{values['exp_month'].strip().zfill(2)}/{values['exp_year'].strip()[-2:]}"
+        elif field == "totp":
+            value = self._code(item_id, values[field])
+        else:
+            value = values[field]
         self._remember(field, value)
         await self._store.add_audit(
-            "system", "vault.injected", item_id, {"field": field, "host": host}
+            "system", INJECTED, item_id, {"field": field, "host": host}
         )
         failed = False
         try:

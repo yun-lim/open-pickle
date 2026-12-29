@@ -457,6 +457,15 @@ def test_events_from_every_shown_calendar_are_listed_in_order(connected, google)
     assert "after_previous" not in meeting
 
 
+def test_a_word_no_event_has_is_not_an_empty_calendar(connected, google):
+    google.add("바른미소덴탈 스케일링", "2027-01-18T18:30:00+09:00", "2027-01-18T19:00:00+09:00")
+    missed = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18", query="치과")
+    assert missed["events"] == [] and "query 를 빼고" in missed["note"]
+    found = run(connected, "calendar_list_events", start="2027-01-18", end="2027-01-18", query="덴탈")
+    assert len(found["events"]) == 1 and "note" not in found
+    assert "note" not in run(connected, "calendar_list_events", start="2027-01-20", end="2027-01-20")
+
+
 def test_the_time_between_events_is_counted_for_the_model(connected, google):
     google.add("가스 점검", "2027-01-18T12:00:00+09:00", "2027-01-18T14:00:00+09:00")
     google.add("전화 회의", "2027-01-18T13:00:00+09:00", "2027-01-18T13:30:00+09:00")

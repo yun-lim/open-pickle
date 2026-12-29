@@ -7,6 +7,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Looper
@@ -41,6 +42,7 @@ import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.HandoverClient
 import com.openpickle.app.data.RuntimeApiClient
 import com.openpickle.app.ui.theme.OpenPickleTheme
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -258,7 +260,7 @@ class ChatScreenTest {
     }
 
     @Test
-    @Config(shadows = [HeldRetriever::class])
+    @Config(shadows = [HeldRetriever::class, UnreadablePicture::class])
     fun `영상을 올리는 동안 몇 번째 장면인지 보이고, 빼면 남은 장면을 뽑지도 보내지도 않는다`() {
         val uri = Uri.parse("content://picked/video/7")
         Robolectric.setupContentProvider(SentVideoTest.Gallery::class.java, "picked")
@@ -867,6 +869,19 @@ class ChatScreenTest {
         waitFor("로그인 안내") { "로그인을 기다리는 일이 있습니다" in shown() }
         press("로그인을 기다리는 일이 있습니다")
         waitFor("로그인 카드") { "대화로 돌아가기" !in shown() && "로그인 적기" in shown() }
+    }
+
+    @Test
+    fun `찾는 동안 결제 카드를 적을 일이 오면 로그인이라고 하지 않고 알린다`() {
+        fillNumbered()
+        open()
+        openFind()
+        server.askLogin(kind = "card")
+        waitFor("카드 안내") { "카드 정보를 기다리는 일이 있습니다" in shown() }
+        assertTrue("로그인을 기다리는 일이 있습니다" !in shown())
+        press("카드 정보를 기다리는 일이 있습니다")
+        waitFor("카드") { "대화로 돌아가기" !in shown() && "카드 적기" in shown() }
+        assertTrue("카드 정보 필요" in shown())
     }
 
     private fun openPhoto() {
@@ -2311,6 +2326,14 @@ class ChatScreenTest {
     }
 }
 
+/** 읽을 수 없는 사진에 폰처럼 IOException 을 낸다. 시험의 그래픽은 NullPointerException 을 내고, 그 오류가 뒤의 다른 시험을 깨뜨린다. */
+@Implements(ImageDecoder::class)
+object UnreadablePicture {
+    @Implementation
+    @JvmStatic
+    fun decodeBitmap(source: ImageDecoder.Source, listener: ImageDecoder.OnHeaderDecodedListener): Bitmap = throw IOException()
+}
+
 /** 장면을 뽑는 데 오래 걸리는 영상. [hold] 로 정한 장면에서 [release] 할 때까지 멈춘다. */
 @Implements(MediaMetadataRetriever::class)
 class HeldRetriever : ShadowMediaMetadataRetriever() {
@@ -2590,10 +2613,11 @@ internal class ChatServer {
         emit("browser.handover.updated", """{"handover":$handovers}""")
     }
 
-    fun askLogin(id: String = "l1") {
-        check(appCards == "login") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
-        logins = listOf(logins, loginJson(id)).filter { it.isNotEmpty() }.joinToString(",")
-        emit("vault.login.requested", """{"login":${loginJson(id)}}""")
+    fun askLogin(id: String = "l1", kind: String = "login") {
+        check(appCards == "login,card") { "서버는 그릴 수 있다고 알린 앱에만 로그인 카드를 띄운다: $appCards" }
+        val login = loginJson(id).replaceFirst("\"task_id\"", "\"kind\":\"$kind\",\"task_id\"")
+        logins = listOf(logins, login).filter { it.isNotEmpty() }.joinToString(",")
+        emit("vault.login.requested", """{"login":$login}""")
     }
 
     /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */

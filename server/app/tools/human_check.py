@@ -4,7 +4,7 @@
 요구하는 짧은 글 바로 곁에 빈 칸(로봇 확인은 버튼도)이 있을 때만 찾은 것으로 본다. 풀거나 우회하지 않는다.
 
 사용자가 볼트에 맡긴 인증 앱의 코드를 넣어도 되는 칸인지도 가린다(asks_app_code). 문자나 메일로 보낸 번호를 묻는
-칸은 아니다.
+칸, 로봇 확인이 함께 있는 화면은 아니다.
 """
 from __future__ import annotations
 
@@ -31,7 +31,8 @@ SOLVED_JS = """
 )].some(el => el.value)
 """
 
-# 칸(target)을 주면, 무엇을 찾았는지 대신 그 칸이 인증 앱의 코드를 묻는지 답한다. 틀린 코드가 남아 있는 칸도 본다.
+# 로봇 확인과 인증번호가 함께 보이면 로봇 확인이다. 칸(target)을 주면, 무엇을 찾았는지 대신 그 칸이 인증 앱의 코드를 묻는지
+# 답한다. 틀린 코드가 남아 있는 칸도 본다.
 ASKS_JS = r"""
 (target = null) => {
   const ROBOT = /로봇이 ?아닙니다|로봇이 ?아님|not a robot|are you (a robot|human)|you are (a )?human/i;
@@ -61,28 +62,35 @@ ASKS_JS = r"""
   const robotControl = el => el.type === 'checkbox' ? !el.checked :
     emptyField(el) || el.matches('button, [role=button], [role=checkbox], input[type=submit], input[type=button]');
   const APP = /(?:인증|otp)(?:용)? ?(?:앱|어플|애플리케이션)|google otp|authenticat(?:or|ion app)|totp/i;
-  // "문자로 받기" 는 다른 방법으로 바꾸는 버튼일 뿐이라 이미 보냈다는 말만 본다.
   const SENT = new RegExp([
     /(?:문자|sms|메일|메시지|휴대폰|휴대 ?전화|핸드폰|톡)(?:으)?로 ?(?:받은|받으신|온|도착한|보낸|보냈|발송된|전송된)/,
-    /보냈습니다|보냈어요|보내 ?드렸|(?:발송|전송)(?:했|하였|됐|되었|해 ?드렸)/,
+    /(?:문자|sms|메일|휴대폰|휴대 ?전화|핸드폰|톡) ?인증|보냈습니다|보냈어요|보내 ?드렸|(?:발송|전송)(?:했|하였|됐|되었|해 ?드렸)/,
     /\b(?:we|we've|we have|was|been|just) (?:just )?(?:sent|texted|emailed)|\bsent (?:to|you|a|an|the)\b/,
+    /\bcheck your (?:e-?mail|inbox|phone|messages)/,
   ].map(one => one.source).join('|'), 'i');
+  const AGAIN = /재 ?(?:전송|발송|요청)|다시 ?(?:보내|받기)|^(?:인증 ?)?(?:번호|코드) ?(?:받기|발송|요청)|resend|send (?:it )?again/i;
+  // "문자로 받기", "인증 앱으로 확인하기" 처럼 다른 방법으로 바꾸는 것은 지금 묻는 번호의 이야기가 아니다.
   const fromApp = () => {
-    let near = words(target);
-    for (let up = 0, box = target.parentElement; up < 5 && box && box.innerText.length <= 400; up++, box = box.parentElement)
-      near = words(target) + ' ' + box.innerText;
-    return APP.test(near) || !SENT.test(near);
+    let box = target.parentElement;
+    for (let up = box; up && up.innerText.length <= 1500; up = up.parentElement) box = up;
+    const links = [...box.querySelectorAll('a, button, [role=button], [role=link], [role=tab]')];
+    if (links.some(el => shown(el) && AGAIN.test(el.innerText.trim()))) return false;
+    const near = links.reduce((text, el) => text.replace(el.innerText, ' '), words(target) + ' ' + box.innerText);
+    return !/\bcv[cv]2?\b/i.test(near) && (APP.test(near) || !SENT.test(near));
   };
-  const found = (code, fields) => !target ? code[0] : code === CODES[0] ? false :
-    fields.includes(target) ? fromApp() : null;
+  let first = null;
+  const found = (code, fields) => {
+    if (!target) first = first || code[0];
+    else if (fields.includes(target)) first = !isSearch(target) && fromApp();
+  };
 
   for (const el of document.querySelectorAll('input')) {
     if (!emptyField(el) || !shown(el)) continue;
     const sure = el.autocomplete === 'one-time-code' ? CODES[1] : /captcha/i.test(el.name) ? CODES[0] : null;
     const asked = sure || CODES.find(([, pattern]) => pattern.test(words(el)));
     if (!asked || !(sure || asked === CODES[0] || !ordinary(words(el), el))) continue;
-    const told = found(asked, [el]);
-    if (told !== null) return told;
+    if (asked === CODES[0]) return target ? false : asked[0];
+    found(asked, [el]);
   }
 
   const walker = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
@@ -105,11 +113,12 @@ ASKS_JS = r"""
       if (!code || !fields.length) continue;
       // 로그인 폼 곁의 "2단계 인증을 켜세요" 같은 안내는 지금 입력하라는 말이 아니다.
       if (code !== CODES[0] && fields.length > 1 && fields.some(el => el.type === 'password')) break;
-      const told = found(code, fields);
-      if (told !== null) return told;
+      if (code === CODES[0]) return target ? false : code[0];
+      found(code, fields);
+      if (first !== null) break;
     }
   }
-  return target ? false : null;
+  return target ? Boolean(first) : first;
 }
 """
 
@@ -146,11 +155,13 @@ async def find_human_check(page: Any) -> str | None:
                 return "캡차"
         except PlaywrightError:
             continue
+    code = None
     for frame in await _content_frames(page):
         try:
             asked = await frame.evaluate(ASKS_JS)
         except PlaywrightError:
             continue
-        if asked:
+        if asked and asked not in CODE_CHECKS:
             return asked
-    return None
+        code = code or asked
+    return code

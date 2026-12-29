@@ -19,8 +19,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .. import schemas as s
-from ..agent import MEMORY_FOOTER, MEMORY_HEADER, MEMORY_NAME, TOOL_HISTORY_NAME
-from ..answer_check import NOTHING_DONE, find_claim
+from ..agent import (
+    MEMORY_FOOTER,
+    MEMORY_HEADER,
+    MEMORY_NAME,
+    RULE_SAVE,
+    TOOL_HISTORY_NAME,
+    without_rules_name,
+)
+from ..answer_check import NO_ALERT, NOTHING_DONE, find_claim
 from ..router import Capability, ModelChunk, ModelRequest, ProviderError, ToolSpec
 from ..store import MAIN_CONVERSATION_ID, Store, utcnow
 from .registry import Line, Plain, Tool, ToolError, answer_by, as_shown
@@ -233,7 +240,7 @@ def _when(value: datetime) -> str:
 
 def _memory_line(memory: s.Memory) -> str:
     # 기억 속 글에 구분 블록 이름이 있어도 블록을 닫거나 다른 블록을 열지 못하게 바꾼다.
-    content = " ".join(memory.content.split())
+    content = without_rules_name(" ".join(memory.content.split()))
     for name in (MEMORY_NAME, TOOL_HISTORY_NAME):
         content = content.replace(name, "…")
     line = f"- {memory.id} ({_day(memory.updated_at)}): {content}"
@@ -932,7 +939,7 @@ def build_memory_tools(
                     snippet += f" → {NEVER_DONE}"
                 else:
                     who += f"({NEVER_DONE})"
-                    if NOTHING_DONE in answer:
+                    if NOTHING_DONE in answer or NO_ALERT in answer:
                         snippet = FALSE_ANSWER
             lines.append(f"- 대화 {_when(message.created_at)} {who}: {snippet}")
         if left_out := sum(map(passed_over, others)):
@@ -950,6 +957,7 @@ def build_memory_tools(
             ToolSpec(
                 "memory_save",
                 "앞으로의 모든 대화에서 쓸 사용자의 사실, 선호, 약속을 한 문장으로 기억한다. "
+                f"비서가 답하는 방식은 기억이 아니라 {RULE_SAVE} 로 저장한다. "
                 "하고 싶거나 하려는 일은 이미 한 일로 적지 않고 '…하고 싶어 한다'처럼 말한 그대로 적는다. 한 번 하고 끝나는 부탁은 "
                 "저장하지 않는다. 이미 있는 기억이 일부라도 바뀌었으면 memory_id 를 넣어 바뀐 사실만 적는다. 함께 적혀 있던 다른 사실은 "
                 "시스템이 따로 남긴다. 잊어 달라고 한 것은 memory_forget 으로 지운다. "

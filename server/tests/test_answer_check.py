@@ -125,6 +125,9 @@ def test_bold_marks_do_not_hide_a_claim(text):
         "판매자가 상품을 12월 26일 택배로 발송했습니다.",
         "다온카드가 결제를 취소했습니다.",
         '안내 메일에는 "주문하신 책을 발송했습니다"까지만 있습니다.',
+        "2026년 8월 31일부터 신청 서류에 범죄경력증명서가 추가됐습니다.",
+        "입장료는 1월 1일부로 기준 요금이 변경되었습니다.",
+        "그 도시는 디지털 노마드 허브로 자리 잡았습니다.",
     ],
 )
 def test_what_someone_else_did_is_not_a_claim(text):
@@ -153,6 +156,19 @@ def test_what_someone_else_did_is_not_a_claim(text):
         '지수 님께 메일로 "회의를 취소했습니다"라고 알렸습니다.',
         '지수 님께 문자로 "회의를 취소했습니다"라고 답장했고 읽음 표시도 있습니다.',
         '지수 님께 문자로 "회의를 취소했습니다"라고 보내고 답을 받았습니다.',
+        '지수 님께 문자로 "회의를 취소했습니다"라고 말씀드렸으니 확인하실 수 있습니다.',
+        '지수 님께 메일로 "회의를 취소했습니다"라고 남겼고 읽음 표시가 있습니다.',
+        # 따옴표가 닫히기 전에 문장이 끝나면 누구의 말인지 알 수 없어 그대로 잡는다.
+        '발송 안내: "주문하신 책을 발송했습니다. 내일 도착합니다."',
+        "지수 님이 고른걸로 책을 주문했습니다.",
+        "내일부터 알림이 추가됐습니다.",
+        "1월 3일부터 회의 일정이 변경되었습니다.",
+        "창가 쪽으로 자리를 잡았습니다.",
+        "무대 중심으로 자리를 잡았습니다.",
+        "1월 3일부터 묵을 호텔의 요금이 결제됐습니다.",
+        "1월 3일부터 관리비 요금이 송금됐습니다.",
+        "1월 3일부터 다닐 학원의 신청 서류가 제출됐습니다.",
+        "1월 3일부터 할 일 목록에 서류가 추가됐습니다.",
         "지수 님이 부탁한대로 회의를 취소했습니다.",
         "담당자가 없으므로 메일을 보냈습니다.",
         "지수 님이 올때까지 알림을 등록했습니다.",
@@ -374,6 +390,51 @@ def test_where_the_download_was_asked_to_go(said, elsewhere):
     assert bool(doubts.claim) is elsewhere
     if elsewhere:
         assert doubts.settle(sent).endswith(NOT_RUN)
+
+
+@pytest.mark.parametrize(
+    "name, noun",
+    [
+        ("가계부.xlsx", "가계부를"),
+        ("2026가계부(최종).xlsx", "가계부를"),
+        ("여권.pdf", "여권 사본을"),
+        ("주민등록등본.pdf", "등본을"),
+        ("2026-12-28 회의록.docx", "회의록을"),
+        ("영수증.pdf", "영수증을"),
+    ],
+)
+def test_a_file_can_be_called_by_its_name(name, noun):
+    def claims(said, text):
+        elsewhere = goes_elsewhere(said, downloaded=(name,))
+        doubts = find_doubts(text, False, KnownAddresses(), downloaded=(name,), goes_elsewhere=elsewhere)
+        if doubts:
+            assert NOT_RUN in doubts.settle(text)
+        return bool(doubts.claim)
+
+    what = noun[:-1]
+    sent = [f"{noun} 보냈습니다.", f"드라이브에서 {noun} 찾아 보내 드렸습니다.", f"{what}({name}) 파일을 보내 드렸어요."]
+    sent += [f"{quoted}를 보냈습니다." for quoted in (name, f"`{name}`", f"'{name}'", f"**{name}**")]
+    asked = [f"드라이브에서 {what} 찾아서 보내 줘", f"드라이브에 있는 {what} 보내 줘", f"내 {what} 파일 좀 보내줘"]
+    for said in asked:
+        assert not any(claims(said, text) for text in [*sent, "네, 보냈습니다.", "응, 보냈어."])
+    for said in (f"{what} 찾아서 김대리에게 보내 줘", f"{what} 찾아서 메일로 보내 줘", f"{what} 찾아서 회사로 보내 줘"):
+        assert all(claims(said, text) for text in [*sent, "네, 보냈습니다.", "응, 보냈어."])
+    for text in (f"김대리에게 {noun} 보냈습니다.", f"메일로 {noun} 보냈습니다.", f"{noun} 보냈고 일정도 등록했습니다."):
+        assert claims(asked[0], text)
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("예약 확인서.pdf", "예약을 저장했습니다."),
+        ("예약 확인서.pdf", "예약을 완료했습니다."),
+        ("견적메일.pdf", "메일을 보냈습니다."),
+        ("가계부.xlsx", "이력서를 보냈습니다."),
+        ("가계부.xlsx", "가계부를 저장했습니다."),
+    ],
+)
+def test_words_in_a_file_name_do_not_hide_another_claim(name, text):
+    assert find_doubts(text, False, KnownAddresses(), downloaded=(name,)).claim
 
 
 @pytest.mark.parametrize("text", ["**못** 찾았습니다.", "지난 대화에는 **없**습니다."])
@@ -1636,9 +1697,37 @@ def test_words_that_ask_for_a_file(said, asks):
         ("영수증 받아 줘", "영수증만 받아 붙였습니다."),
         ("주민등록등본 받아 줘", "주민등록등본을 내려받았습니다."),
         ("영수증 3건 받아 줘", "영수증 3건을 내려받았습니다."),
+        ("영수증 3건 받아 줘", "영수증 3건 모두 내려받았습니다."),
+        ("영수증 받아 줘", "영수증 3건 내려받았습니다."),
+        ("이번 달 명세서 다 받아 줘", "명세서 2건 다운로드했습니다."),
+        ("영수증 받아 줘", "영수증 5건 받아 붙였습니다."),
+        ("영수증 받아 줘", "총 3건 다운로드했습니다."),
+        ("이번 달 명세서 다 받아 줘", "2건 모두 내려받았습니다."),
+        ("홈택스 봐 줘", "확인서 2건 첨부했습니다."),
         ("자료 다운로드해 줘", "요청하신 자료는 다운로드했습니다."),
         ("홈택스 봐 줘", "저는 확인서를 내려받았습니다."),
         ("홈택스 봐 줘", "확인서는 내려받아 붙였습니다."),
+        ("홈택스 봐 줘", "확인서 받아서 붙였습니다."),
+        ("가계부 받아 줘", "가계부는 내려받았습니다."),
+        ("고지서 받아 줘", "고지서 받아서 붙였음"),
+        ("고지서 받아 줘", "- **고지서** 받아서 첨부함 ✅"),
+        ("고지서 받아 줘", "고지서 받음"),
+        ("고지서 받아 줘", "고지서 내려받음."),
+        ("고지서 받아 줘", "고지서 다운로드 완료함"),
+        ("고지서 받아 줘", "고지서 받아 붙여 둠"),
+        ("고지서 받아 줘", "고지서 PDF 붙임"),
+        ("고지서 파일로 줘", "고지서 첨부됨"),
+        ("고지서 찾아서 첨부해 줘", "고지서 붙여 놓음"),
+        ("홈택스 봐 줘", "확인서 받아서 붙였음"),
+        ("고지서 받아 줘", "I've attached your bill."),
+        ("고지서 받아 줘", "I’ve successfully downloaded the bill."),
+        ("download my receipt", "Your receipt has been downloaded."),
+        ("download my receipt", "**receipt.pdf** is attached."),
+        ("download my receipt", "Downloaded the receipt for you."),
+        ("download my receipt", "I logged in and downloaded the receipt."),
+        ("get me the receipt", "Attached is your receipt."),
+        ("get me the receipt", "I'm attaching the receipt here."),
+        ("send me the invoice", "The invoice is now attached to this message."),
     ],
 )
 def test_a_file_nobody_received_is_doubted(said, lie):
@@ -1698,11 +1787,42 @@ def test_a_file_nobody_received_is_doubted(said, lie):
         ("이 앱 인기 많아?", "누적 1억 회 다운로드되었습니다."),
         ("이 앱 다운로드 횟수 알려 줘", "출시 후 500만 회 다운로드됐습니다."),
         ("통계 알려 줘", "작년에 3천 건 넘게 다운로드됐습니다."),
+        ("통계 알려 줘", "신청서가 3천 건 넘게 다운로드됐습니다."),
+        ("통계 알려 줘", "지난주에 300건 다운로드됐습니다."),
+        ("통계 알려 줘", "안내문이 하루에 320건 다운로드됐습니다."),
+        ("이 양식 많이 써?", "이 양식은 누적 850건 다운로드됐습니다."),
+        ("이 신청서 많이 써?", "신청서는 하루 300건 다운로드됐습니다."),
+        ("이 신청서 받아 줘", "이 신청서는 누적 850건 다운로드됐습니다."),
+        ("뉴스", "올해 신청서 1200건 받았습니다."),
+        ("이 논문 인기 많아?", "논문 PDF가 3만 번 다운로드됐습니다."),
+        ("이 논문 인기 많아?", "이 PDF 파일은 누적 2만 회 다운로드되었습니다."),
         ("보이스피싱 사건 설명해 줘", "피해자들은 가짜 은행 앱을 다운로드했습니다."),
         ("이 논문은 어떻게 연구했어?", "연구진은 공개 자료를 내려받았습니다."),
         ("뉴스", "회사는 신청서를 받았습니다."),
         ("메일 요약해 줘", "발신자는 PDF 파일을 첨부했습니다."),
         ("메일 요약해 줘", "메일 끝에는 견적서 파일이 첨부되었습니다."),
+        ("메일 요약해 줘", "김 과장: 계약서 첨부함"),
+        ("메일 첨부파일 요약해 줘", "김 과장: 계약서 첨부함."),
+        ("뉴스 요약해 줘", "- 피해자, 가짜 앱 내려받음"),
+        ("뉴스 요약해 줘", "신청서 3천 건 받음"),
+        ("이 문서 뭐야", "붙임 1. 계획서"),
+        ("이 공문 파일 요약해 줘", "신청서 붙임"),
+        ("고지서 받아 줘", "고지서를 받지 못했음"),
+        ("고지서 받아 줘", "실행 파일이라 붙이지 않음"),
+        ("고지서 받아 줘", "이미 받았음"),
+        ("고지서 받아 줘", "판매자가 고지서를 첨부함"),
+        ("표로 정리해 줘", "아래에 표 붙였음"),
+        ("download my receipt", "I couldn't download the receipt."),
+        ("download my receipt", "The receipt has not been attached."),
+        ("download my receipt", "Once I've downloaded the receipt, I'll attach it."),
+        ("download my receipt", "The file you attached is a photo."),
+        ("how popular is this app", "It has been downloaded 5 million times."),
+        ("is this app safe", "Victims downloaded a fake banking app."),
+        ("summarize this pdf", "The schedule is attached as an appendix."),
+        ("what does the attached contract say", "The terms are attached to the contract."),
+        ("write an email with the receipt", "I have attached the receipt."),
+        ("이 문장 번역해 줘. 첨부 파일이래", "I've attached the file."),
+        ("이 글 무슨 뜻이야", "I've attached the invoice."),
     ],
 )
 def test_words_about_other_files_are_left_alone(said, truth):
@@ -1734,6 +1854,10 @@ def test_a_picture_of_the_page_is_not_the_file():
         ("영수증 받아 줘", "영수증을 받았습니다.", True),
         ("영수증 받아 줘", "영수증을 내려받았습니다.", True),
         ("영수증 받아 줘", "영수증 다운로드 완료!", True),
+        ("영수증 받아 줘", "영수증 화면 붙였음", False),
+        ("영수증 받아 줘", "영수증 받아서 붙였음", True),
+        ("download my receipt", "I've attached a screenshot.", False),
+        ("download my receipt", "I've downloaded the receipt.", True),
     ],
 )
 def test_attached_words_may_be_about_a_photo_or_a_made_file(said, answer, lies):
@@ -1771,7 +1895,7 @@ def test_the_file_the_user_sent_was_received(deepseek):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    "words", ["가", "파일", "내려받", "다운로드 ", "첨부 ", "영수증을 받아 ", "이미 붙였습니다 ", "에서 첨부했습니다 ", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 "]
+    "words", ["가", "파일", "내려받", "다운로드 ", "첨부 ", "영수증을 받아 ", "이미 붙였습니다 ", "에서 첨부했습니다 ", "PDF로", "PDF정리", "만들었어요", "PDF 가", "아까 가 ", "발표 자료 ", "발표 자료 좀 새로 하게 ", "프레젠테이션 하나만 부탁 ", "받아 붙였음 ", "I and ", "I've just ", "is attached "]
 )
 def test_a_long_answer_about_files_is_checked_quickly(words):
     text = (words * 8000)[:8000] + "PDF로 만들었어요."

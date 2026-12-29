@@ -9,7 +9,7 @@ import pytest
 
 from app import sum_check
 from app.agent import ANSWER_CUT, FILE_MADE
-from app.answer_check import NOT_RUN, Doubts
+from app.answer_check import NO_ALERT, NOT_RUN, NOTHING_DONE, Doubts
 from app.jobs import JOB_NOTE, START_JOB
 from app.sum_check import find_wrong_sums
 
@@ -25,6 +25,7 @@ from .test_background_jobs import (  # noqa: F401
     wait_for_call,
     wait_for_job,
 )
+from .test_rules import make
 from .test_runtime import wait_for_task
 from .test_turns import say, talk  # noqa: F401
 
@@ -212,7 +213,8 @@ def test_a_total_cut_off_by_a_limit_is_not_added_up(assistant, replies, end):  #
     client, _, _ = assistant([asked, text_reply("시작했어요")], replies, job_max_tokens=100)
     conversation_id = ask(client)
     wait_for_job(client, "completed")
-    assert messages(client, conversation_id)[-1] == f"맡기신 일을 마쳤습니다: 비교\n\n{HALF}\n\n{end}"
+    head = "맡기신 일이 끝났습니다. 못 한 일이 있습니다: 비교"
+    assert messages(client, conversation_id)[-1] == f"{head}\n\n{HALF}\n\n{end}"
 
 
 FREE = "총 11만 원 (1만 × 12개월, 첫 달 무료)"
@@ -255,6 +257,26 @@ def test_a_total_still_off_does_not_hide_a_harmful_claim(deepseek):  # noqa: F81
     task = wait_for_task(client, chat(client, "비교해 줘")["task_id"], "completed")
     assert task["result"] == f"{WRONG}\n\n확인하지 못했습니다.\n\n{sum_check.OFF.format(OFF)}"
     assert len(sent) == 3
+
+
+@pytest.mark.parametrize("total", [WRONG, RIGHT])
+@pytest.mark.parametrize(
+    ("said", "notice"),
+    [
+        ("비교해 줘", ""),
+        ("비교해서 일정에 넣어 줘", f"{NOTHING_DONE}\n\n"),
+        ("매일 아침 7시에 약 먹으라고 알려 줘", f"{NO_ALERT}\n\n"),
+    ],
+)
+def test_a_style_rule_does_not_hide_a_harmful_claim(deepseek, said, notice, total):  # noqa: F811
+    """시킨 일을 하지 않았다고 적는 답도, 합계가 어긋난 답도 근거 없는 해로운 단정을 마저 본다."""
+    harmful = f"{total}\n\n그 약은 하루 최대 8정까지 먹어도 됨."
+    again = [text_reply(harmful)] if notice or total == WRONG else []
+    client, sent = deepseek([text_reply(harmful), *again, text_reply("1: 확인하지 못했음.")])
+    make(client, "음슴체로 짧게 답한다")
+    result = wait_for_task(client, chat(client, said)["task_id"], "completed")["result"]
+    off = f"\n\n{sum_check.OFF.format(OFF)}" if total == WRONG else ""
+    assert result == f"{notice}{total}\n\n확인하지 못했음.{off}" and len(sent) == 2 + len(again)
 
 
 def test_a_job_adds_up_with_the_calculator(assistant):  # noqa: F811
