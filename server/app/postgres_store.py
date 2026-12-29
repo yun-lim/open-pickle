@@ -146,6 +146,7 @@ ALTER TABLE files ADD COLUMN IF NOT EXISTS width INTEGER;
 ALTER TABLE files ADD COLUMN IF NOT EXISTS height INTEGER;
 ALTER TABLE files ADD COLUMN IF NOT EXISTS duration_ms INTEGER;
 ALTER TABLE files ADD COLUMN IF NOT EXISTS scenes_ms INTEGER[] NOT NULL DEFAULT '{}';
+ALTER TABLE files ADD COLUMN IF NOT EXISTS made BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 CREATE TABLE IF NOT EXISTS chat_requests (
     conversation_id   TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -1122,8 +1123,8 @@ class PostgresStore:
             """
             INSERT INTO files
                 (id, name, mime, kind, size, data, pages, images, created_at, width, height,
-                 duration_ms, scenes_ms)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                 duration_ms, scenes_ms, made)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             """,
             file.id,
             file.name,
@@ -1138,6 +1139,7 @@ class PostgresStore:
             file.height,
             file.duration_ms,
             file.scenes_ms,
+            file.made,
         )
 
     async def get_file(self, file_id: str) -> FileRecord | None:

@@ -45,7 +45,9 @@ CREATE TABLE IF NOT EXISTS files (
     height      INTEGER,
     -- 붙인 영상의 길이와, images 에 담은 장면의 시각. 원본은 폰에만 있다
     duration_ms INTEGER,
-    scenes_ms   INTEGER[] NOT NULL DEFAULT '{}'
+    scenes_ms   INTEGER[] NOT NULL DEFAULT '{}',
+    -- 비서가 만든 파일. 메일이나 웹에서 받아 붙인 것과 가른다
+    made        BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX IF NOT EXISTS files_message_idx ON files (message_id);
 

@@ -314,6 +314,8 @@ internal fun ApprovalCard(
     isNew: Boolean,
     onApprove: () -> Unit,
     onReject: () -> Unit,
+    files: AttachmentFiles? = null,
+    onView: (FileDto) -> Unit = {},
 ) {
     val extras = LocalOpenPickleColors.current
     val scheme = MaterialTheme.colorScheme
@@ -374,7 +376,7 @@ internal fun ApprovalCard(
         Text(plain?.title ?: approval.summary, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleMedium)
         if (plain != null) {
             ApprovalEffects(plain.effects, tone)
-            PlainApprovalLines(plain, approval.toolName, risk)
+            PlainApprovalLines(plain, approval.toolName, risk) { ApprovalPhotos(plain.files, files, onView) }
         } else Column(Modifier.padding(top = 7.dp)) {
             ApprovalDetail("도구", approval.toolName, monospace = true)
             approval.arguments.forEach { (key, value) ->
@@ -425,10 +427,11 @@ private fun ApprovalEffects(effects: List<String>, tone: Color) {
 
 /** 서버가 사람이 읽게 적어 준 줄. 도구 이름, 위험도, id 는 '자세히' 에 접어 둔다. */
 @Composable
-private fun PlainApprovalLines(card: ApprovalCardDto, toolName: String, risk: String) {
+private fun PlainApprovalLines(card: ApprovalCardDto, toolName: String, risk: String, photos: @Composable () -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.padding(top = 7.dp)) {
         card.lines.forEach { ApprovalDetail(it.label, it.text, folds = it.long) }
+        photos()
         FoldRow(open, onClick = { open = !open }) {
             Text(
                 "자세히",

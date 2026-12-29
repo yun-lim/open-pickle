@@ -137,6 +137,8 @@ class FileRecord:
     # 붙인 영상의 길이와, images 에 담은 장면의 시각. 원본은 폰에만 있어 data 가 비어 있다.
     duration_ms: int | None = None
     scenes_ms: list[int] = field(default_factory=list)
+    # 비서가 만든 파일인지. 메일, 드라이브, 웹에서 받아 답에 붙인 것과 화면 사진은 아니다 (browser_upload).
+    made: bool = False
 
     @property
     def info(self) -> s.FileInfo:
@@ -393,7 +395,7 @@ def video_file(file_id: str, name: str, data: bytes) -> FileRecord:
     if data[4:8] != b"ftyp":
         raise FileRejected("MP4 영상이 아닙니다")
     return FileRecord(
-        id=file_id, name=clean_name(name), mime="video/mp4", kind="video", size=len(data), data=data
+        id=file_id, name=clean_name(name), mime="video/mp4", kind="video", size=len(data), data=data, made=True
     )
 
 

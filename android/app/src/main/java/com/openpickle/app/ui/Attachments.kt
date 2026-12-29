@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -314,6 +316,21 @@ internal fun MessageFiles(
             }
         }
         others.forEach { FileCard(it, files, onNotice, onView, onReply) }
+    }
+}
+
+/** 승인하면 밖으로 나갈 사진들. 이름과 크기는 카드의 줄에 있어 작게만 보이고, 누르면 크게 본다. 가려지는 것이 없게 줄을 바꾼다. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ApprovalPhotos(attachments: List<FileDto>, files: AttachmentFiles?, onView: (FileDto) -> Unit) {
+    val photos = attachments.filter { it.kind == "image" }
+    if (photos.isEmpty()) return
+    FlowRow(
+        Modifier.padding(top = 5.dp, bottom = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        photos.forEach { Photo(it, files, SMALL_LONG_SIDE, ContentScale.Crop, onView, null, Modifier.size(72.dp)) }
     }
 }
 

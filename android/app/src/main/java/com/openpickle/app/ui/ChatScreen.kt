@@ -1254,6 +1254,11 @@ internal fun ChatScreen(
                         isNew = approval.id !in waitingAtOpen.orEmpty(),
                         onApprove = { decide(approval, "approve") },
                         onReject = { decide(approval, "reject") },
+                        files = files,
+                        onView = {
+                            voiceInput.leave()
+                            viewing = it
+                        },
                     )
                 }
             }

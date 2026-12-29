@@ -309,6 +309,8 @@ class RuntimeApiClient internal constructor(
         val effects: List<String> = emptyList(),
         val lines: List<ApprovalLineDto> = emptyList(),
         val details: List<ApprovalLineDto> = emptyList(),
+        /** 승인하면 밖으로 나갈 파일. 이름과 크기는 [lines]에도 있다. */
+        val files: List<FileDto> = emptyList(),
     )
 
     /** [label]이 비었으면 [text]만으로 읽히는 문장이다. [long]이면 접어도 되는 긴 글이다. */

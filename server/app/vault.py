@@ -37,6 +37,10 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
+# 사용자가 붙인 파일에 적혀 있으면 사이트에 올리지 않을 필드. 신청서에는 이름, 주소, 전화번호가 있는 것이 당연하다.
+SECRET_FIELDS = {"password", "number", "value"}
+# 이보다 짧은 값(네 자리 비밀번호)은 전화번호나 날짜의 일부와 가릴 수 없다.
+MIN_SECRET_LENGTH = 6
 # 카드의 달과 해를 한 칸에 적는 곳에 넣는 08/29. 저장하지 않고 넣을 때 만든다.
 EXPIRY = "expiry"
 INJECTED = "vault.injected"
@@ -281,6 +285,18 @@ class Vault:
                 ", ".join(sorted(lost)),
                 self.unredactable_until,
             )
+
+    async def keeps_in(self, text: str) -> bool:
+        """볼트에 저장한 비밀번호, 카드 번호, 비밀 값이 글에 있는지. redact 와 달리 아직 넣은 적이 없는 값도 본다."""
+        for record in await self._store.list_vault_records() if self.enabled else ():
+            try:
+                values = self._decrypt(record)
+            except ToolError:
+                continue
+            for field in SECRET_FIELDS & set(values):
+                if len(values[field]) >= MIN_SECRET_LENGTH and re.search(_redaction_pattern(values[field]), text):
+                    return True
+        return False
 
     def spans(self, text: str) -> list[tuple[int, int]]:
         """redact 가 가릴 자리."""
