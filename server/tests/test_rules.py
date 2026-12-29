@@ -683,7 +683,8 @@ def told_ended(request):
 
 def told_still_on(request):
     """끈 규칙을 알린 자리에 켜져 있다고 한 번 더 적은 규칙들."""
-    block = str(request["messages"][-2]["content"]).partition(f"{STILL_ON_HEADER}\n")[2]
+    [block] = [str(m["content"]) for m in request["messages"][1:] if DROPPED_HEADER in str(m["content"])]
+    block = block.partition(f"{STILL_ON_HEADER}\n")[2]
     return [line.removeprefix("- ") for line in block.removesuffix(STILL_ON_GUIDE).splitlines()]
 
 
