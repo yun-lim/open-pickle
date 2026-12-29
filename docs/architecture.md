@@ -77,6 +77,15 @@
 - **비밀 관리**: 앱은 `OPEN_PICKLE_API_TOKEN` 하나만 `BuildConfig` 로 주입받는다.
   모델 API 키는 절대 앱에 넣지 않는다.
 
+### 3.1.1 맥 앱 (`mac/`)
+
+폰 앱과 같은 채팅 하나를 맥에서 이어 보는 Swift 앱이다. 폰과 같은 API 를 쓰고, 서버가 정본인 것도 같다.
+
+- `/ws/chat` 에 `X-App: mac` 으로 연결한다. 폰이 할 수 있다고 알린 것(폰에서 찾기, 로그인 카드)은 그대로 남는다.
+- `POST /api/v1/devices/register` 에 `mac-` 으로 시작하는 자기 id 로 등록해 알림을 따로 받는다. 폰의 알림 목록은 줄지 않는다. 어느 기기에서 보고 있는지는 서버가 모르므로, 맥에서 보고 있는 답도 폰에서 울린다.
+- 승인은 카드의 단추를 직접 눌러야 한다. 알림에는 승인 단추를 두지 않는다.
+- 직접 확인과 로그인 카드는 아직 폰에서만 할 수 있고, 맥에는 폰에서 이어 하라고 보인다.
+
 ### 3.2 개인 런타임 (`server/`, FastAPI/Python)
 
 | 모듈 | 책임 | Week 1 상태 |
@@ -557,12 +566,12 @@ AR 글래스 (BLE peripheral)
 Android (BLE central hub — VoiceSessionService 옆 HubService 로 추가)
      ├─ 음성 업링크: 글래스 마이크 → BLE → Android → /ws/voice → 런타임 → Gemini Live
      ├─ 음성 다운링크: Gemini Live → 런타임 → /ws/voice → Android → BLE → 글래스 스피커
-     └─ 이벤트 표시: approval.requested / chat.completed → 글래스 HUD (승인은 폰 터치로)
+     └─ 이벤트 표시: approval.requested / chat.completed → 글래스 HUD (승인은 폰이나 맥에서 직접 눌러서)
 ```
 
 - 확장 지점: `service/` 아래 `BleGlassesHub` (GATT 클라이언트, 오디오 라우팅) + `ChatScreen` 이 구독하는 `SessionEventBus`.
 - 권한: `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` (`neverForLocation`), `uses-feature bluetooth_le required=false`.
-- 보안: 글래스는 페어링된 기기만, 승인 같은 되돌리기 어려운 결정은 글래스에서 하지 않고 폰 터치 승인으로 유지한다.
+- 보안: 글래스는 페어링된 기기만, 승인 같은 되돌리기 어려운 결정은 글래스에서 하지 않고, 폰이나 맥에서 카드의 단추를 직접 누르는 것으로 유지한다.
 
 ---
 

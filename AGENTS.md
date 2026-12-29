@@ -31,7 +31,7 @@
 | P3 | 플랫폼 규칙 준수 | 캡차·2FA 우회 금지, 본인 Chrome 세션 + 사람 확인 인계 | 허용 도메인·사람 확인 감지·우회 코드 0줄 | 🟡 감지·허용목록 함수만 / 오케스트레이터 미연결 |
 | P4 | 증거·상태 기반 실행 | 클릭≠완료, 실제 스레드/페이지 확인, 모르면 `'미확인'` + 사용자 확인 출구 | 외부 상태 저장, 발송 후 스레드 검증, 재발송 차단 | ❌ 원칙만 있음 |
 | P5 | 안전 장치 | 루프 상한, OAuth 동의 기준, 이벤트 멱등성 | 동일 실패 N회/시간/토큰 상한, 중복 접수·재실행 차단 | ❌ 대부분 누락 (409·알림 중복만 있음) |
-| P6 | 하드웨어 입출력 (스마트글래스) | 빠른 음성 입력 + 병렬 텍스트 HUD 출력 | 승인은 글래스가 아니라 폰 터치 | ❌ Manifest BLE 선언만 |
+| P6 | 하드웨어 입출력 (스마트글래스) | 빠른 음성 입력 + 병렬 텍스트 HUD 출력 | 승인은 글래스가 아니라 폰이나 맥에서 카드를 직접 눌러서 | ❌ Manifest BLE 선언만 |
 
 ### 2.1 사용자 소유·제어 (P1)
 
@@ -77,7 +77,7 @@
 
 - 입력은 **빠른 음성**(마이크·스피커), 출력은 **병렬 텍스트 HUD 디스플레이**. 듣기는 순차라 느리고 읽기는 병렬이라 빠르므로 **마이크·스피커와 디스플레이가 둘 다 있어야 한다**(디스플레이 없는 음성 전용 글래스는 대상이 아니다).
 - 경로: 글래스 마이크 → BLE → Android 허브 → `/ws/voice` → 런타임 → Gemini Live (BYOK), 응답은 역방향 + HUD 로 이벤트 표시.
-- 승인처럼 되돌리기 어려운 결정은 글래스가 아니라 **폰 터치**로 한다. 글래스는 페어링된 기기만.
+- 승인처럼 되돌리기 어려운 결정은 글래스가 아니라 **폰이나 맥에서 카드의 단추를 직접 눌러서** 한다. 말, 단축키, Return 으로는 되지 않는다. 글래스는 페어링된 기기만.
 - 현재: `AndroidManifest.xml` 에 `BLUETOOTH_CONNECT`/`BLUETOOTH_SCAN`(neverForLocation)·`uses-feature bluetooth_le required=false` 만 선언. `BleGlassesHub` 없음.
 
 ### 2.7 그 밖의 운영 지침 (프롬프트 레이어 — 평가·테스트로 강제)
@@ -170,6 +170,7 @@ open-pickle/
 │       ├── tools/sites.py          ← 등록 도메인과 비슷하게 꾸민 주소
 │       ├── tools/phone.py          ← 폰의 연락처와 일정을 앱에 물어 찾기 (앱은 data/PhoneLookups.kt)
 │       └── tools/browser_worker.py← 읽기 전용 웹 읽기, 맥북 Chrome CDP 워커(미연결)
+├── mac/                           ← 네이티브 맥 앱 (Swift, SwiftUI + AppKit, macOS 15 이상)
 └── android/                       ← Thin Android APK (Kotlin 2.1 + Jetpack Compose, minSdk 26 / targetSdk 35)
     ├── README.md                  ← Android 구성·연결 설정·권한
     ├── settings.gradle.kts · build.gradle.kts · gradle.properties · gradle/libs.versions.toml

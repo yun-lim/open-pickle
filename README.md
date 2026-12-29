@@ -75,6 +75,7 @@ open-pickle/
 │       ├── events.py             ← 인프로세스 이벤트 버스 (Day 2 Redis Streams로 교체)
 │       ├── router/model_router.py← BYOK 프로바이더 인터페이스 + 라우터 (Stub/DeepSeek/Gemini Live)
 │       └── tools/browser_worker.py ← 읽기 전용 웹 읽기(헤드리스 Chromium·SSRF 가드) + 맥북 Chrome CDP 워커 스텁
+├── mac/                          ← 네이티브 맥 앱 (Swift). 만드는 법은 mac/README.md
 └── android/                      ← Thin Android APK (Kotlin + Jetpack Compose)
     ├── settings.gradle.kts · build.gradle.kts · gradle.properties
     ├── gradle/libs.versions.toml
@@ -156,7 +157,16 @@ gradle wrapper          # wrapper 파일이 없는 경우 한 번 생성 (Androi
 - 실기기 + Tailscale: `https://<런타임-호스트>.ts.net` (HTTPS 강제, 평문은 localhost/10.0.2.2/*.ts.net 만 허용)
 - 사이트가 로그인이나 사람 확인을 요구하면 채팅에 카드가 뜹니다. **직접 하기**를 누르면 폰에서 그 브라우저 화면을 직접 만지고, **끝났어요**를 누르면 비서가 이어서 합니다. HTTPS 연결에서만 되며, 화면과 입력한 글은 폰에 저장하지 않습니다.
 
-### 4) 동작 확인 (curl)
+### 4) 맥 앱
+
+```bash
+cd open-pickle/mac
+./build-app.sh          # dist/Open Pickle.app
+```
+
+폰과 같은 채팅을 맥에서 이어 봅니다. 자세한 것은 [`mac/README.md`](mac/README.md) 를 보세요.
+
+### 5) 동작 확인 (curl)
 
 ```bash
 cd open-pickle/server
