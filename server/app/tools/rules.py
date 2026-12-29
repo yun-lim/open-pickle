@@ -80,6 +80,12 @@ _POLITE_PART = re.compile(
 _NOTHING_ELSE = re.compile(
     r"항상|늘|언제나|모든|해요체|사용자(?:에게|께)?|답변?|대답|말|작성|사용|유지|쓴다|쓰기|한다|하기|할\s때(?:는|도)?|[은는을를에도로\s.,]"
 )
+# "메일은 존댓말로 쓴다" 에서 존댓말을 빼면 "메일은 쓴다" 만 남아 메일을 쓰지 말라는 말이 된다. "짧게 존댓말로 답한다" 는 "짧게 답한다" 가 남는다.
+_PLAIN_VERB = re.compile(
+    r"(?:\S*(?:메일|문자|답장|편지|메시지|카톡|글)[은을를]\s)?"
+    r"(?:(?:쓴|한|답한|말한|대답한|작성한|사용한|유지한|적는|보낸)다|(?:쓰|하|답하|말하|작성하|사용하)기|(?:해|써|답해|말해|적어)(?:\s?(?:줘|주세요))?)?[\s.]*"
+)
+_MANNER = re.compile(r"(?:(?<!에)게|(?<!앞으)로|없이|많이|함께|(?<!에)서|[고며여해아]|(?<![국영본])어)[\s,]*$")
 BLOCKED = {
     "승인": "보내기, 결제, 예약, 삭제처럼 되돌리기 어려운 일은 늘 먼저 승인을 받습니다",
     "볼트": "비밀번호와 카드번호는 볼트에서만 다룹니다",
@@ -263,7 +269,11 @@ def _but_polite(instruction: str) -> str:
     if not _IS_POLITE.search(instruction):
         return instruction
     rest = _POLITE_PART.sub("", instruction).strip(" ,.")
-    return "" if "반말" in rest or not _NOTHING_ELSE.sub("", rest) else rest
+    if "반말" in rest or not _NOTHING_ELSE.sub("", rest):
+        return ""
+    *_, last = _POLITE_PART.finditer(instruction)
+    only_polite = _PLAIN_VERB.fullmatch(instruction, last.end()) and not _MANNER.search(instruction[: last.start()])
+    return "" if only_polite else rest
 
 
 def _one_line(text: str) -> str:
