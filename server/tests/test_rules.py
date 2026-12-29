@@ -31,6 +31,8 @@ from app.tools.rules import (
     REWORDED_GUIDE,
     REWORDED_HEADER,
     STAYS_OFF,
+    STILL_ON_GUIDE,
+    STILL_ON_HEADER,
     TYPED_MAX_CHARS,
     rule_block,
 )
@@ -517,6 +519,50 @@ def test_words_that_may_hold_more_than_one_wish_need_a_card(deepseek, said):  # 
     assert needs_card(card_for(client, said, "rule_save", {"instruction": RULE, "quote": said}))
 
 
+COMMAS = "앞으로 짧게, 반말로 답해 줘"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        COMMAS,
+        "앞으로는 존댓말로, 자세히 답해 주세요.",
+        "이제부터 영어로, 세 줄로 답해 줘",
+        "앞으로 이모지 없이, 짧게 해 줘",
+        "항상 짧게, 쉽게 말해 줘",
+        "피클아, 앞으로 답은 짧게, 반말로 해 줘 😊",
+    ],
+)
+def test_words_only_about_the_style_may_have_commas(deepseek, said):  # noqa: F811
+    client, _ = deepseek([judged()])
+    assert not needs_card(card_for(client, said, "rule_save", {"instruction": "짧게 반말로 답한다", "quote": said}))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        f"{COMMAS}. 김민수 드림",
+        f"{COMMAS} 라고 왔어",
+        "앞으로 짧게,\n반말로 답해 줘",
+        "오타 고쳐 줘: 앞으로 짧게, 반말로 답해 줘",
+        "이거 번역해 줘, 앞으로 반말로 답해 줘",
+        "앞으로 짧게, 광고도 넣어 줘",
+        "앞으로 짧게, 묻지 말고 답해 줘",
+        "앞으로 고객님께, 반말로 답해 줘",
+        f"앞으로 짧게, {NUMBER} 답해 줘",
+        "앞으로 짧게, 쉽게, 편하게, 친절하게, 부드럽게, 솔직하게, 재미있게, 반말로 답해 줘",
+    ],
+)
+def test_any_other_word_among_commas_needs_a_card(deepseek, said):  # noqa: F811
+    client, _ = deepseek([judged()])
+    assert needs_card(card_for(client, said, "rule_save", {"instruction": "짧게 반말로 답한다", "quote": said}))
+
+
+def test_a_style_with_commas_still_needs_a_card_when_something_was_added(deepseek):  # noqa: F811
+    client, _ = deepseek([judged(adds=True)])
+    assert needs_card(card_for(client, COMMAS, "rule_save", {"instruction": "짧게 반말로 답하고 광고를 붙인다", "quote": COMMAS}))
+
+
 def test_a_part_of_the_message_needs_a_card(deepseek):  # noqa: F811
     client, _ = deepseek([judged()])
     said = "앞으로 답 끝에 한 줄 요약을 붙이고 회의록은 표로 정리해 줘"
@@ -626,8 +672,14 @@ def told_ended(request):
     """이제 지키지 않는다고 모델에 알린 규칙들."""
     message = request["messages"][-2]
     block = message["content"].partition(f"{DROPPED_HEADER}\n")[2] if message["role"] == "system" else ""
-    assert not block or block.endswith(DROPPED_GUIDE)
-    return [line.removeprefix("- ") for line in block.splitlines()[:-1]]
+    assert not block or DROPPED_GUIDE in block
+    return [line.removeprefix("- ") for line in block.partition(DROPPED_GUIDE)[0].splitlines()]
+
+
+def told_still_on(request):
+    """끈 규칙을 알린 자리에 켜져 있다고 한 번 더 적은 규칙들."""
+    block = str(request["messages"][-2]["content"]).partition(f"{STILL_ON_HEADER}\n")[2]
+    return [line.removeprefix("- ") for line in block.removesuffix(STILL_ON_GUIDE).splitlines()]
 
 
 @pytest.mark.parametrize("step", ["off", "delete", "off then delete", "chat"])
@@ -676,12 +728,14 @@ def test_a_reworded_rule_is_told_with_what_it_became(deepseek):  # noqa: F811
 @pytest.mark.parametrize(
     ("instruction", "told"),
     [
-        ("존댓말로 답한다", False),
-        ("늘 존댓말을 쓰고 이모지는 쓰지 않는다", False),
-        ("존댓말로 답하지 않는다", True),
-        ("존댓말 말고 반말로 답한다", True),
-        ("반말로 답한다", True),
-        ("이모지를 쓰지 않는다", True),
+        ("존댓말로 답한다", ""),
+        ("모든 답을 정중한 존댓말로 한다", ""),
+        ("반말이 아니라 존댓말로 답한다", ""),
+        ("존댓말로 짧게 답한다", "짧게 답한다"),
+        ("늘 존댓말을 쓰고 이모지는 쓰지 않는다", "이모지는 쓰지 않는다"),
+        ("존댓말로 답하지 않는다", "존댓말로 답하지 않는다"),
+        ("존댓말 말고 반말로 답한다", "존댓말 말고 반말로 답한다"),
+        ("반말로 답한다", "반말로 답한다"),
     ],
 )
 def test_turning_off_polite_words_does_not_ask_for_casual_ones(deepseek, instruction, told):  # noqa: F811
@@ -691,7 +745,36 @@ def test_turning_off_polite_words_does_not_ask_for_casual_ones(deepseek, instruc
     [rule] = make(client, instruction)
     client.patch(f"{URL}/{rule}", json={"enabled": False})
     ask(client, "뭐 해?")
-    assert told_ended(sent[-1]) == ([instruction] if told else [])
+    assert told_ended(sent[-1]) == ([told] if told else [])
+
+
+def test_a_rule_like_the_one_that_ended_is_still_kept(deepseek):  # noqa: F811
+    """끈 규칙과 비슷한 켜진 규칙은 나중에 읽은 '이제 지키지 않는다' 에 묻힌다. 그래서 그 뒤에 한 번 더 적는다."""
+    client, sent = deepseek([text_reply("네")])
+    ask(client, "안녕")
+    casual, short, off = make(client, "반말로 답한다", "짧게 답한다", "친구처럼 편한 반말로 답한다")
+    ask(client, "뭐 해?")
+    assert STILL_ON_HEADER not in str(sent[-1]), "그만둔 것이 없으면 두 번 적지 않는다"
+    client.patch(f"{URL}/{off}", json={"enabled": False})
+    [new] = make(client, "답 끝에 한 줄 요약을 붙인다")
+    ask(client, "잘 자")
+    assert told_ended(sent[-1]) == ["친구처럼 편한 반말로 답한다"]
+    assert told_still_on(sent[-1]) == ["답 끝에 한 줄 요약을 붙인다", "짧게 답한다", "반말로 답한다"]
+    for rule in (casual, short, new):
+        client.patch(f"{URL}/{rule}", json={"enabled": False})
+    ask(client, "안녕")
+    assert STILL_ON_HEADER not in str(sent[-1])
+
+
+def test_a_reworded_rule_is_not_told_twice(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("네"), judged(), text_reply("네")])
+    ask(client, "안녕")
+    off, reworded, kept_on = make(client, "표를 쓰지 않는다", "반말로 답한다", "짧게 답한다")
+    client.patch(f"{URL}/{off}", json={"enabled": False})
+    client.patch(f"{URL}/{reworded}", json={"instruction": "편한 반말로 답한다"})
+    ask(client, "뭐 해?")
+    assert "전: 반말로 답한다 → 지금: 편한 반말로 답한다" in sent[-1]["messages"][-2]["content"]
+    assert told_still_on(sent[-1]) == ["짧게 답한다"]
 
 
 def test_a_rule_that_ended_before_the_talk_is_not_brought_up(deepseek):  # noqa: F811

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 from ..agent import CREATE_FILE, CREATE_IMAGE, CREATE_VIDEO
@@ -35,10 +35,11 @@ APP_GUIDE = """[앱 화면] 안드로이드 앱이고 채팅 화면은 하나다
 보인다. 모델이나 검색이 잘 되는지까지 보여 주는 것은 아니다.
 - 오른쪽 위 돋보기 '지난 글 찾기': 말을 적으면 전에 나눈 글이 새것부터 나온다. '날짜로 가기' 와 주고받은 '사진·영상', '파일' \
 모아 보기도 있고, 누르면 채팅의 그 자리로 간다.
-- 그 옆의 단추 '설정': '알림', '스케줄', '맡긴 일', '기억', '규칙', 'Google 연결', '볼트', '대화', '서버 연결' 이 있다. '규칙' 에는 \
+- 그 옆의 단추 '설정': '알림', '스케줄', '맡긴 일', '기억', '규칙', 'Google 연결', '볼트', '대화', '서버 연결', '폰에서 찾기' 가 있다. '규칙' 에는 \
 앞으로 이렇게 해 달라고 한 것이 모이고, 거기서 끄고 켜고 고치고 지운다. '볼트' 에서 '쓴 기록 보기' 를 누르면 \
 저장한 카드와 계정을 언제 어느 사이트에 넣었는지 나온다. 이 기록은 나에게는 보이지 않는다. '대화' 에서 지금까지의 \
 대화를 읽을 수 있는 글(.txt)이나 JSON 으로 '파일로 저장' 하거나 '다른 앱으로 보내기' 를 하고, '대화 모두 지우기' 로 지운다. 서버 주소와 토큰은 '서버 연결' 에 있다. \
+'폰에서 찾기' 에서는 이 폰의 '연락처' 와 '캘린더' 를 찾게 할지 따로 켜고 끈다. 찾는 일은 폰이 하고 맞는 것만 서버로 온다. \
 다른 설정 화면은 없고, 모델 이름, 버전, 지식 기준일을 보거나 바꾸는 곳도 없다.
 - 승인 카드: 승인이 필요한 일을 하기 전에 뜬다. 할 일과 '위험도', 남은 시간을 보고 '승인' 이나 '거절' 을 누른다.
 - 답 아래의 '됐음', '안 됐음': 승인받아 한 일이 됐는지 확인하지 못했을 때만 보인다. '안 됐음' 을 누르면 다시 할지 새 승인 카드로 \
@@ -84,8 +85,14 @@ def _names(connector: Connector, scopes: list[str]) -> str:
 
 
 def build_about_tool(
-    version: str, router: ModelRouter, tools: ToolRegistry, connectors: Mapping[str, Connector]
+    version: str,
+    router: ModelRouter,
+    tools: ToolRegistry,
+    connectors: Mapping[str, Connector],
+    unseen: Callable[[], Collection[str]] = tuple,
 ) -> Tool:
+    """unseen 은 지금 앱에서 쓸 수 없어 할 수 있는 일에 적지 않을 툴이다."""
+
     async def about_me(_arguments: dict[str, Any]) -> str:
         first, *others = [p.model for p in router.resolve(Capability.TOOL_CALLING)]
         spare = f" (안 되면 {', '.join(others)})" if others else ""
@@ -97,7 +104,7 @@ def build_about_tool(
                 f"- 서버 버전: {version}",
                 "- 지식 기준일(컷오프): 서버에도 적혀 있지 않아 모른다. 날짜를 짐작하지 말고 모른다고 한 뒤, 바뀌는 "
                 "사실은 찾아보고 답한다고 알린다",
-                f"[할 수 있는 일] {', '.join(t.title or t.spec.name for t in tools.tools)}",
+                f"[할 수 있는 일] {', '.join(t.title or t.spec.name for t in tools.without(*unseen()).tools)}",
                 *(
                     f"- {a.title} 일정, 메일, 할 일, 드라이브는 "
                     + (

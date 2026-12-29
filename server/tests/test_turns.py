@@ -30,6 +30,7 @@ from .test_background_jobs import _set, add_gate, add_tool, say_then_use
 from .test_files import attach, jpeg
 from .test_resume import note_of, notices, restart
 from .test_runtime import decide, receive_until, wait_for_task, wait_until_idle
+from .test_wrap_up import search, shown_back
 
 NEW, OLD = True, False
 
@@ -518,6 +519,30 @@ def test_the_added_word_counts_as_the_users_word(talk):
     release()
     wait_for_task(client, first["task_id"], "completed")
     assert opened == ["https://example.com/a?b=1"]
+
+
+def test_searches_are_counted_again_from_an_added_word(talk):
+    """앞의 부탁을 찾은 것만 보고, 이어서 부탁한 것을 찾지 않은 채 답하게 하지 않는다."""
+    words = [f"보험 {n}" for n in range(11)]
+    client, old, new = talk([*map(search, words), text_reply("답")], [HAND_OVER], agent_max_steps=20)
+    ran, gate = [], asyncio.Event()
+
+    async def find(arguments):
+        ran.append(arguments["query"])
+        if len(ran) == 6:
+            await gate.wait()
+        return "찾은 글"
+
+    add_tool(client, "web_search", find, returns_untrusted=True)
+    first = say(client, "보험 찾아 줘")
+    until(lambda: len(ran) == 6)
+    say(client, "여행자 보험도")
+    until(lambda: new)
+    client.portal.call(_set, gate)
+    wait_for_task(client, first["task_id"], "completed")
+    assert said_to(old[6])[-1] == "여행자 보험도" and ran == words
+    assert [len(shown_back(body)[1]) for body in old[5:]] == [1] * 6 + [2]
+    assert shown_back(old[-1])[0] == [words[:5], words[6:]]
 
 
 @pytest.mark.parametrize(
