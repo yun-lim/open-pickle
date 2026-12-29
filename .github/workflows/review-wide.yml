@@ -41,7 +41,7 @@ jobs:
           esac
           case $H in wide-after|wide-before) cp /tmp/scr/ReviewTypeTest.kt $A/test/$J/ui/;; phone-with) cp /tmp/scr/ReviewPhoneTest.kt $A/test/$J/data/;; esac
           echo "#### $H tree"; git diff --stat HEAD | tail -3
-          printf '\nafterEvaluate { tasks.withType(Test).configureEach { maxHeapSize = "5g" } }\n' >> android/app/build.gradle.kts
+          sed -i 's/^            test.dependsOn(robolectricAndroid)$/&\n            test.maxHeapSize = "5g"/' android/app/build.gradle.kts; grep -c 'maxHeapSize' android/app/build.gradle.kts
           cd android; ARGS=(); for t in $T; do ARGS+=(--tests "*$t"); done
           bash ./gradlew --no-daemon :app:testDebugUnitTest "${ARGS[@]}" > run.log 2>&1; echo "#### $H run exit $?"
           grep -E "^e: " run.log | head -20
