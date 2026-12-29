@@ -162,6 +162,8 @@ class Tool:
     optional: bool = False
     # 성공하면 돌려준 글이 사용자에게도 보인다. 모델이 빠뜨려도 답 끝의 실행 기록에 남는다.
     tells: bool = False
+    # 찾기만 하는 툴의 실패(앞)를 다른 툴(뒤)이 메웠는지. 찾던 것을 찾아왔으면 답 끝에 하지 못했다고 적지 않는다.
+    found_elsewhere: Callable[[ToolOutcome, ToolOutcome], bool] | None = None
     # 돌려준 글을 대화의 툴 기록에 남기지 않는다. 다음 답은 불렀다는 것만 본다.
     private: bool = False
     # 승인을 묻기 전에 실행할 수 있는 요청인지 확인한다. 안 되면 ToolError 를 던진다. 카드를 돌려주면 describe 대신 쓴다.
@@ -209,6 +211,8 @@ class ToolOutcome:
     files: tuple[str, ...] = ()
     # 부른 인자(JSON). 실패한 것을 다시 한 것인지 견줄 때만 쓴다.
     arguments: str = field(default="", repr=False)
+    # '이 사이트에서 찾아보기' 카드로 승인받은 것. 이어지는 누르기에는 승인이 없으므로 승인 없이 한 것처럼 센다.
+    looks_around: bool = False
 
 
 class ToolRegistry:

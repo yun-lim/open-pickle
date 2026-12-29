@@ -83,6 +83,20 @@ def test_an_app_that_cannot_look_is_not_offered_the_tools(deepseek):  # noqa: F8
         assert "폰 연락처 찾기" not in about
 
 
+def test_a_mac_does_not_change_what_the_phone_can_do(deepseek):  # noqa: F811
+    client, sent = deepseek([text_reply("네")])
+    runtime = client.app.state.runtime
+    mac = {"url": URL, "headers": {"X-App": "mac", "X-App-Phone": "contacts=off", "X-App-Cards": ""}}
+    with client.websocket_connect(**mac):
+        assert not runtime.app_connected.is_set()
+    phone_app = {"X-App-Phone": "contacts=on, calendar=ask", "X-App-Cards": "login"}
+    with client.websocket_connect(URL, headers=phone_app), client.websocket_connect(**mac) as ws:
+        chat(client)
+        receive_until(ws, "chat.completed")
+    assert offered(sent[-1]).keys() >= {*PHONE_TOOLS}
+    assert runtime.app_cards == {"login"}
+
+
 def test_how_often_the_calendar_is_read_depends_on_what_the_user_allowed(deepseek):  # noqa: F811
     client, sent = deepseek([text_reply("네")])
     for state, when in (("ask", phone.ONLY_WHEN_NEEDED), ("off", phone.ONLY_WHEN_NAMED), ("on", phone.WITH_GOOGLE)):
