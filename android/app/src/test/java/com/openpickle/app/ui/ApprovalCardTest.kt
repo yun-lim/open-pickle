@@ -21,9 +21,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import com.openpickle.app.data.RuntimeApiClient.ApprovalDto
+import com.openpickle.app.data.RuntimeJson
 import com.openpickle.app.ui.theme.OpenPickleTheme
 import java.time.Instant
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,7 +67,7 @@ class ApprovalCardTest {
             OpenPickleTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ApprovalCard(
-                        Json.decodeFromString<ApprovalDto>(approval), ApprovalAvailability.Actionable,
+                        RuntimeJson.decodeFromString<ApprovalDto>(approval), ApprovalAvailability.Actionable,
                         Instant.parse("2026-12-28T10:40:19Z"), isNew, { pressed += "승인" }, { pressed += "거절" },
                         onView = { viewed += it.id },
                     )
