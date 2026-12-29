@@ -1,7 +1,12 @@
 package com.openpickle.app.data
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import okhttp3.OkHttpClient
 
 /** 볼트에 저장한 항목. 서버는 값을 돌려주지 않는다. 여기 없는 필드는 와도 읽지 않고 버린다. */
@@ -12,14 +17,22 @@ internal data class VaultItem(
     val label: String,
     val domains: List<String>,
     @SerialName("created_at") val createdAt: String? = null,
-    /** 저장한 값의 이름. */
-    val fields: List<String> = emptyList(),
+    /** 인증 앱 설정 키도 저장했는지. 서버가 주는 필드 이름에서 이것만 읽는다. */
+    @SerialName("fields") @Serializable(HasTotpKey::class) val hasKey: Boolean = false,
     /** 로그인 카드로 저장했으면 그때 열린 페이지의 호스트. */
     @SerialName("login_host") val loginHost: String? = null,
 ) {
     /** 앱이 모르는 유형이면 null 이다. */
     val knownKind: VaultItemKind? get() = VaultItemKind.entries.find { it.apiName == kind }
     val kindText: String get() = knownKind?.label ?: "유형 미확인"
+}
+
+internal object HasTotpKey : KSerializer<Boolean> {
+    private val names = ListSerializer(String.serializer())
+    override val descriptor = names.descriptor
+    override fun deserialize(decoder: Decoder) = TOTP.name in decoder.decodeSerializableValue(names)
+    override fun serialize(encoder: Encoder, value: Boolean) =
+        encoder.encodeSerializableValue(names, if (value) listOf(TOTP.name) else emptyList())
 }
 
 @Serializable

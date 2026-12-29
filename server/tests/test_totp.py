@@ -10,6 +10,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import time
 from urllib.parse import quote
 
@@ -415,13 +416,23 @@ def test_the_key_and_the_code_stay_out_of_everything(deepseek, shop, clock, monk
         def content(self):
             return tool_reply("browser_act", json.dumps(plan, ensure_ascii=False)).content
 
+    class SayWhatItSaw:
+        """화면이 다시 보여 준 코드의 줄을 그대로 답에 옮긴다."""
+
+        status_code = 200
+
+        @property
+        def content(self):
+            seen = re.search(r"코드 [^\\\"]+", sent[-1]["messages"][-1]["content"])
+            return text_reply(f"로그인했습니다. {seen[0]}").content
+
     monkeypatch.setattr(test_browser_session, "page_for", page_for)
     app, sent = deepseek(
         [
             tool_reply("browser_visit", json.dumps({"url": shop[0]})),
             tool_reply("browser_ask_login", json.dumps({"steps": STEPS}, ensure_ascii=False)),
             EnterCode(),
-            text_reply(f"로그인했습니다. 코드는 {FIRST} 였습니다"),
+            SayWhatItSaw(),
         ],
         vault_key=KEY,
     )
@@ -447,6 +458,6 @@ def test_the_key_and_the_code_stay_out_of_everything(deepseek, shop, clock, monk
     stored = app.get("/api/v1/chat/messages", params={"conversation_id": accepted["conversation_id"]}).text
     outbox = app.get("/api/v1/devices/phone/notifications/outbox").text
     audit = str(app.portal.call(runtime.store.list_audit))
-    assert "'field': 'totp'" in audit and "환영합니다" in json.dumps(sent, ensure_ascii=False)
+    assert "'field': 'totp'" in audit and f"로그인했습니다. 코드 {REDACTED}" in stored
     for text in (json.dumps(sent, ensure_ascii=False), stored, outbox, audit, caplog.text):
         assert SECRET not in text and FIRST not in text and PASSWORD not in text

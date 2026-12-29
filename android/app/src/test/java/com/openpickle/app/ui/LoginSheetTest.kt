@@ -335,7 +335,7 @@ class LoginSheetTest {
     @Test
     fun `저장해 둔 인증 앱 설정 키만 지울 수 있다`() {
         reply = """{"id":"vlt_1","kind":"login"}"""
-        val item = VaultItem("vlt_1", "login", "cgv-main", listOf("cgv.co.kr"), fields = listOf("password", "totp", "username"))
+        val item = VaultItem("vlt_1", "login", "cgv-main", listOf("cgv.co.kr"), hasKey = true)
         compose.setContent {
             OpenPickleTheme { VaultInputDialog(VaultInputClient("https://example.test", "fixture-only", http), item) {} }
         }
