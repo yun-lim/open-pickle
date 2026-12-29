@@ -734,7 +734,7 @@ naver.com                                       16/600 고정폭
 | # | 계약 | 코드 근거 (main `2fb228e`) | v3 UI에서의 위치·보존 방식 |
 |---|---|---|---|
 | 1 | 볼트 시트는 **FLAG_SECURE**(캡처·최근 앱 차단) | `VaultInputDialog.kt`, `VaultSheet.kt` `DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)` | `ModalBottomSheet(properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn))`. 미지원 BOM이면 볼트만 기존 AlertDialog 유지. 상단 캡션 "FLAG_SECURE · 복사/캡처 차단" |
-| 2 | 볼트 입력에서 **복사/붙여넣기/잘라내기 차단** | `noVaultTextToolbar`, `noClipboardWrites`(Ctrl/Cmd+C·X) | 그대로. `LocalTextToolbar` 제공, 키 이벤트 차단. 새 시트에서도 동일 Modifier. 소유자가 2026-12-29 에 예외 하나를 허용했다: "인증 앱 설정 키" 칸(`TotpKeyField`)만 붙여넣기를 켠다. 그 칸에서도 복사와 잘라내기는 막는다 |
+| 2 | 볼트 입력에서 **복사/붙여넣기/잘라내기 차단** | `noVaultTextToolbar`, `noClipboardWrites`(Ctrl/Cmd+C·X) | 그대로. `LocalTextToolbar` 제공, 키 이벤트 차단. 새 시트에서도 동일 Modifier. 우리가 정한 예외가 하나 있다: "인증 앱 설정 키" 칸(`TotpKeyField`)만 붙여넣기를 켠다. 사이트가 복사하라고 주는 32자쯤 되는 키라, 손으로 옮기다 한 글자만 틀려도 코드가 맞지 않는다. 붙여넣은 값은 볼트로 들어갈 뿐이고, 그 칸에서도 복사와 잘라내기는 막는다 |
 | 3 | 볼트 비밀값은 **`rememberSaveable` 금지**·마스킹 | `remember`만, `PasswordVisualTransformation()` 전 필드 | 그대로. 초안/상태 저장 없음 |
 | 4 | 볼트 저장 결과 6갈래 상태 구분 + 차단 | `VaultSave.Saved/SignInRequired/Invalid/Unavailable/Unconfirmed`, `blocked` | §6.9 인라인 안내 스트립, 문구·활성 조건 동일. `Unconfirmed`는 자동 재시도 없이 서버 목록 확인 안내 |
 | 5 | **전송 거절(Rejected) vs 전송 미확인(Unconfirmed) 구분** | `ChatDeliveryIssue`, `chatExplicitlyRejected` 분류 | 말풍선 태그 "전송되지 않음"(danger)/"전송 미확인"(warning) + 복구 카드 문구 그대로 |

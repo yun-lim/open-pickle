@@ -62,12 +62,25 @@ ASKS_JS = r"""
   const robotControl = el => el.type === 'checkbox' ? !el.checked :
     emptyField(el) || el.matches('button, [role=button], [role=checkbox], input[type=submit], input[type=button]');
   const APP = /(?:인증|otp)(?:용)? ?(?:앱|어플|애플리케이션)|google otp|authenticat(?:or|ion app)|totp/i;
-  const SENT = new RegExp([
-    /(?:문자|sms|메일|메시지|휴대폰|휴대 ?전화|핸드폰|톡)(?:으)?로 ?(?:받은|받으신|온|도착한|보낸|보냈|발송된|전송된)/,
-    /(?:문자|sms|메일|휴대폰|휴대 ?전화|핸드폰|톡) ?인증|보냈습니다|보냈어요|보내 ?드렸|(?:발송|전송)(?:했|하였|됐|되었|해 ?드렸)/,
-    /\b(?:we|we've|we have|was|been|just) (?:just )?(?:sent|texted|emailed)|\bsent (?:to|you|a|an|the)\b/,
-    /\bcheck your (?:e-?mail|inbox|phone|messages)/,
+  // 번호를 받는 곳. "영문자", "6자리 문자", "보안 문자" 는 글자를 말한다.
+  const PLACE = new RegExp([
+    /(?<![가-힣]|보안 ?)문자(?! ?(?:\d|열|와|및|[·,]|또는 ?숫자|(?:를|로) ?(?:입력|된|구성)))|휴대 ?(?:폰|전화)|핸드폰/,
+    /(?:알림|카|카카오)톡|톡(?:으로|에|을)|(?:메일|전화|톡) ?인증|sms|mms|\bars\b/,
+    /\btext(?:ed)? (?:message|you)|\btexted\b|whatsapp/,
   ].map(one => one.source).join('|'), 'i');
+  // 계정이나 연락처로도 적으므로, 같은 줄에 번호를 보내거나 받는다는 말이 있을 때만 본다.
+  const REACH = /메일|메시지|전화|e-?mail|inbox|\b(?:phone|messages?|call(?:ed)?|text(?:s|ed)?)\b/i;
+  const TOLD = /인증 ?(?:번호|코드)|코드|보[내냈낸]|발송|전송|받|수신|도착|들은|확인 ?(?:하|해)|\bcode\b|\bcheck\b|receiv/i;
+  const SENT = new RegExp([
+    /보냈습니다|보냈어요|보내 ?드렸|(?:발송|전송)(?:했|하였|됐|되었|된|한|해 ?드렸)/,
+    /\b(?:we|we've|we have|was|been|just) (?:just )?(?:sent|emailed)|\bsent (?:to|you|via|by|a|an|the)\b/,
+  ].map(one => one.source).join('|'), 'i');
+  // 010-****-1234, k***@example.com
+  const MASKED = /01[016-9][-. )]*(?:[*•●]|\d{3,4}[-. ])|[*•●]{2,}[-. ]?\d{2,4}(?!\d)|[*•●]{2,}[\w.*•●]*@/;
+  // "고객센터 1588-0000" 은 번호를 받는 곳이 아니다.
+  const CONTACT = /고객|문의|상담|대표 ?(?:번호|전화)|\b1[5-8]\d\d-?\d{4}\b|\b0(?:2|[3-7]\d)[-)] ?\d{3,4}-\d{4}|\b(?:support|contact|help)\b/i;
+  const elsewhere = text => MASKED.test(text) || text.split('\n').some(line => SENT.test(line) ||
+    !CONTACT.test(line) && (PLACE.test(line) || REACH.test(line) && TOLD.test(line)));
   const AGAIN = /재 ?(?:전송|발송|요청)|다시 ?(?:보내|받기)|^(?:인증 ?)?(?:번호|코드) ?(?:받기|발송|요청)|resend|send (?:it )?again/i;
   // "문자로 받기", "인증 앱으로 확인하기" 처럼 다른 방법으로 바꾸는 것은 지금 묻는 번호의 이야기가 아니다.
   const fromApp = () => {
@@ -75,8 +88,8 @@ ASKS_JS = r"""
     for (let up = box; up && up.innerText.length <= 1500; up = up.parentElement) box = up;
     const links = [...box.querySelectorAll('a, button, [role=button], [role=link], [role=tab]')];
     if (links.some(el => shown(el) && AGAIN.test(el.innerText.trim()))) return false;
-    const near = links.reduce((text, el) => text.replace(el.innerText, ' '), words(target) + ' ' + box.innerText);
-    return !/\bcv[cv]2?\b/i.test(near) && (APP.test(near) || !SENT.test(near));
+    const near = [...box.querySelectorAll('footer'), ...links].reduce((text, el) => text.replace(el.innerText, ' '), words(target) + ' ' + box.innerText);
+    return !/\bcv[cv]2?\b/i.test(near) && (APP.test(near) || !elsewhere(near));
   };
   let first = null;
   const found = (code, fields) => {

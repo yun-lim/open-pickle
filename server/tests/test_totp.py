@@ -19,9 +19,11 @@ import pytest
 from app import schemas as s
 from app import vault as vault_module
 from app.schemas import RiskLevel, VaultItemCreate
+from app.tools import browser_session
 from app.tools.browser_login import LoginError
 from app.tools.browser_photo import _patterns
 from app.tools.browser_session import CODE_TOO, browser_task_id
+from app.tools.human_check import asks_app_code
 from app.tools.registry import ToolError, approved_card
 from app.totp import IS_A_CODE, NOT_A_KEY, NOT_BY_TIME, TOO_SHORT, BadKey, Totp, read_key
 from app.vault import REDACTED
@@ -185,19 +187,25 @@ document.querySelector('[name=code]').oninput = event => event.target.value.leng
 
 @pytest.fixture
 async def login(desk, shop, clock, monkeypatch):  # noqa: F811
-    """비밀번호 다음에 코드를 묻는 사이트. site 의 asks 를 바꾸면 그 화면이 나오고, takes 에 있는 코드만 받는다."""
+    """비밀번호 다음에 코드를 묻는 사이트. site 의 asks 를 바꾸면 그 화면이 나오고, takes 에 있는 코드만 받는다.
+
+    pages 에 적은 주소는 그 화면이고, home 은 코드가 맞은 뒤의 화면이다.
+    """
 
     class Site:
-        asks, takes, sent = ASK, (FIRST,), []
+        asks, takes, home = ASK, (FIRST,), ""
 
     site, original = Site(), test_browser_session.page_for
-    site.sent = []
+    site.sent, site.pages = [], {}
 
     def page_for(method, path, form):
         page = f'<form action="/code" method="post">{site.asks}</form>'
         if (method, path) == ("POST", "/code"):
             site.sent.append(form.get("code", [""])[0])
-            return f"<h1>환영합니다</h1><p>코드 {site.sent[-1]}</p>" if site.sent[-1] in site.takes else f"<p>틀렸습니다</p>{page}"
+            welcome = f"<h1>환영합니다</h1><p>코드 {site.sent[-1]}</p>{site.home}"
+            return welcome if site.sent[-1] in site.takes else f"<p>틀렸습니다</p>{page}"
+        if path in site.pages:
+            return site.pages[path]
         return page if path in ("/login", "/code") else original(method, path, form)
 
     monkeypatch.setattr(test_browser_session, "page_for", page_for)
@@ -286,6 +294,165 @@ async def test_the_code_goes_nowhere_but_into_the_approved_login(login, shop, mo
         with pytest.raises(ToolError, match="browser_ask_user"):
             await run(*login.code)
     assert login.site.sent == []
+
+
+async def refused(login):
+    """코드를 넣으라고 알리지 않고, 넣으려 해도 보내지 않는다."""
+    assert "item_id" not in login.page.get("note", "")
+    sent = [*login.site.sent]
+    for run in (login.risk, login.act):
+        with pytest.raises(ToolError, match="browser_ask_user"):
+            await run(*login.code)
+    assert login.site.sent == sent
+
+
+SEND = f'<form action="/code" method="post"><p>100,000원 보내기</p>{ASK}</form>'
+RADIO = '<form action="/way" method="post"><label><input type="radio" name="way">인증 앱</label><button>다음</button></form>'
+MEMBER = """<h1>회원</h1><button onclick="location.href = '/send'">다음</button> <a href="/send">새 기기</a> """
+
+
+@needs_chromium
+@pytest.mark.parametrize("asked", [False, True], ids=["no_code", "after_code"])
+@pytest.mark.parametrize("how", ["button", "link", "visit"])
+async def test_the_approval_ends_with_the_login(login, shop, asked, how):  # noqa: F811
+    """로그인이 끝난 뒤 송금이나 기기 등록이 묻는 코드는 승인한 로그인에 들어 있지 않다."""
+    login.site.pages["/send"], login.site.home = SEND, MEMBER
+    if not asked:
+        login.site.pages["/login"] = MEMBER
+    await login.log_in()
+    if asked:
+        await login.act(*login.code)
+    if how == "visit":
+        await login.call("browser_visit", url=f"{shop[0]}/send")
+    else:
+        await login.act(("click", "다음" if how == "button" else "새 기기", {}))
+    assert "100,000원 보내기" in login.page["text"]
+    await refused(login)
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("page", "steps"),
+    [
+        ("<button>문자로 받기</button> <a href='/code'>인증 앱으로 받기</a>", ["인증 앱으로 받기"]),
+        ("""<button onclick="location.href = '/code'">Use your authenticator app</button>""", ["Use your authenticator app"]),
+        ("<a href='/ways'>다른 방법으로 인증</a>", ["다른 방법으로 인증", "OTP 로 인증"]),
+        (RADIO, ["인증 앱", "다음"]),
+    ],
+    ids=["link", "button", "other_way", "radio"],
+)
+async def test_choosing_the_way_goes_on_with_the_login(login, page, steps):
+    login.site.pages |= {"/login": f"<h1>본인 확인</h1>{page}", "/ways": "<a href='/code'>OTP 로 인증</a>"}
+    login.site.pages["/way"] = f'<form action="/code" method="post">{ASK}</form>'
+    await login.log_in()
+    for name in steps:
+        await login.act(("check" if name == "인증 앱" else "click", name, {}))
+    assert "묻지 말고" in login.page["note"] and await login.risk(*login.code) is RiskLevel.LOW
+    await login.act(*login.code)
+    assert login.site.sent == [FIRST]
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("page", "name"),
+    [
+        ("<a href='/code'>인증 앱 등록</a>", "인증 앱 등록"),
+        ("<a href='/code'>다른 방법으로 송금</a>", "다른 방법으로 송금"),
+        # 로그아웃할 수 있으면 로그인은 끝났다.
+        ("<button>로그아웃</button> <a href='/code'>인증 앱으로 확인</a>", "인증 앱으로 확인"),
+        (RADIO, "다음"),
+    ],
+    ids=["set_up", "send", "logged_in", "not_chosen"],
+)
+async def test_what_only_looks_like_a_way_ends_the_approval(login, page, name):
+    login.site.pages |= {"/login": page, "/way": f'<form action="/code" method="post">{ASK}</form>'}
+    await login.log_in()
+    await login.act(("click", name, {}))
+    assert "인증 앱에 표시된 코드" in login.page["text"]
+    await refused(login)
+
+
+@needs_chromium
+async def test_a_link_is_not_pressed_with_the_code(login, shop):  # noqa: F811
+    login.site.asks = ASK.replace("<button>확인</button>", '<a href="/account/delete?sure=1">확인</a>')
+    await login.log_in()
+    for run in (login.risk, login.act):
+        with pytest.raises(ToolError, match="버튼이나 Enter 만"):
+            await run(*login.code)
+    assert login.site.sent == [] and not any("/account" in one for one in shop[1])
+
+
+@needs_chromium
+@pytest.mark.parametrize(
+    ("button", "enter"),
+    [
+        ('<a role="button" href="/account/delete?sure=1">확인</a>', False),
+        ('<button formaction="/account/delete">확인</button>', True),
+    ],
+    ids=["link_as_button", "enter"],
+)
+async def test_a_button_that_goes_elsewhere_needs_its_own_approval(login, button, enter):
+    login.site.asks = ASK.replace("<button>확인</button>", button)
+    await login.log_in()
+    code, press = login.code
+    assert await login.risk(code, ("enter", "인증번호", {}) if enter else press) is RiskLevel.HIGH
+
+
+@needs_chromium
+async def test_a_covered_button_says_what_covers_it_and_does_not_use_up_a_try(login, monkeypatch):
+    monkeypatch.setattr(browser_session, "STEP_TIMEOUT_MS", 500)
+    login.site.takes = (NEXT,)
+    login.site.asks = ASK + """<div style="position:fixed;inset:0;background:#fff"><h2>점검 안내</h2>
+<button type="button" onclick="this.parentElement.remove()">닫기</button></div>"""
+    await login.log_in()
+    with pytest.raises(ToolError, match="앞을 가린 것은 '점검 안내'"):
+        await login.act(*login.code)
+    page = await login.act(("click", "닫기", {}))
+    assert "묻지 말고" in page["note"] and "한 번만 더" not in page["note"] and login.site.sent == []
+    assert await login.risk(*login.code) is RiskLevel.LOW
+    assert "환영합니다" in (await login.act(*login.code))["text"] and login.site.sent == [NEXT]
+
+
+ELSEWHERE = [
+    "010-****-1234 로 발송된 인증번호 6자리를 입력해 주세요",
+    "휴대폰(010-****-1234)으로 전송된 인증번호를 입력해 주세요",
+    "휴대폰으로 발송한 인증번호를 입력하세요",
+    "SMS로 수신한 인증번호를 입력하세요",
+    "문자 메시지에 적힌 인증번호를 입력하세요",
+    "이메일(k***@example.com)로 받은 인증번호",
+    "ARS 전화로 들은 인증번호를 입력하세요",
+    "Enter the 6-digit code sent via SMS",
+    "Enter the code from your text message",
+    "카카오톡 인증번호를 입력하세요",
+    "메시지로 받은 코드를 입력하세요",
+    "메일함을 확인해 주세요. 인증번호가 있습니다",
+    "Check your email for a verification code",
+    "We texted you a code",
+    "Need help? We just sent the code",
+    "휴대폰 번호 010-1234-5678</p><p>인증번호를 입력하세요",
+]
+UNSAID = [
+    "인증번호를 입력하세요",
+    "6자리 인증 코드를 입력하세요",
+    "일회용 비밀번호 6자리",
+    "Enter the 6-digit code",
+    "Open your authenticator app on your phone and enter the code",
+    # 연락처와 계정, 글자를 말하는 '문자' 는 번호를 받는 곳이 아니다.
+    "인증번호를 입력하세요</p><p>고객센터 전화 1588-1234",
+    "인증번호를 입력하세요</p><p>이메일 kim@example.com",
+    "인증번호를 입력하세요</p><p>영문자와 숫자로 된 문자 6자리",
+    "인증번호를 입력하세요</p><footer>휴대폰 이용 안내, 이메일로 받기</footer><p>",
+]
+
+
+@needs_chromium
+async def test_a_page_that_says_where_the_number_went_is_left_to_the_user(login):
+    page, wrong = login.sessions._sessions["conv_test"].page, []
+    for words in (*ELSEWHERE, *UNSAID):
+        await page.set_content(f"<form><p>{words}</p>{FIELD}<button>확인</button></form>")
+        if await asks_app_code(await page.query_selector("input")) is not (words in UNSAID):
+            wrong.append(words)
+    assert wrong == []
 
 
 @needs_chromium
