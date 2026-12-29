@@ -878,6 +878,31 @@ async def test_the_fields_of_a_form_are_read_once_for_all_its_buttons(browser, s
     assert await browser.sessions._sessions["conv_test"].page.evaluate("window.reads") < 10
 
 
+# Map 을 자바처럼 고쳐 쓰는 오래된 사이트
+OWN_MAP = """<script>Map = function () { this.map = new Object() };
+Map.prototype = { put(key, value) { this.map[key] = value }, get(key) { return this.map[key] }, size() { return 0 } }</script>"""
+
+
+async def test_a_page_that_replaced_map_is_opened_and_pressed(browser, shop, monkeypatch):
+    """국립중앙도서관이 그렇다. 칸과 버튼을 읽지 못해 페이지가 통째로 열리지 않았다."""
+    page = (
+        f"{OWN_MAP}<div><input aria-label='메모' value='적힌 글'></div><a href='/orders'>국립중앙도서관 소장 자료 안내</a>"
+        f"<form method='get' action='/goods'>{FIND}<button>검색</button><button>바로 구매하기</button></form>"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "page_for", lambda *_: page)
+    opened = await browser.call("browser_visit", url=shop[0])
+    assert [line.partition("] ")[2] for line in opened["elements"]] == [
+        "field '메모' 값 '적힌 글'", f"link '국립중앙도서관 소장 자료 안내' -> {shop[0]}/orders",
+        "field '검색어' (비어 있음)", "button '검색'", "button '바로 구매하기'",
+    ]
+    assert await browser.risk(("click", "바로 구매하기", {})) is RiskLevel.HIGH
+    browser_user_text.set("고래")
+    await browser.act(("fill", "검색어", {"text": "고래"}), ("click", "검색", {}))
+    assert shop[1][-1].startswith("GET /goods?q=")
+    read = await browser.sessions._reader.read(shop[0])
+    assert [link["text"] for link in read.links] == ["국립중앙도서관 소장 자료 안내"]
+
+
 async def test_login_with_vault_values(browser, shop):
     url, seen = shop
     await browser.call("browser_visit", url=url)

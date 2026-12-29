@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import socket
 from collections.abc import Awaitable, Callable, Sequence
@@ -286,21 +287,35 @@ MAX_LINKS = 40
 MIN_TITLE_CHARS = 12
 LINKS_JS = """
 limit => {
-  const here = location.href.split('#')[0], found = new Map();
+  const here = location.href.split('#')[0], found = Object.create(null);
   for (const a of document.querySelectorAll('a[href]')) {
     const text = (a.innerText || a.title || '').replace(/\\s+/g, ' ')
       .replace(/ ?새 ?창 ?(에서 )?열림/g, '').trim().slice(0, 80);
     const url = a.href.split('#')[0];
     if (!text || url === here || !/^https?:/.test(url) || url.length > 300) continue;
     // 같은 기사로 가는 링크는 제목, 요약, 댓글 순으로 여럿일 때가 많다. 먼저 나온 긴 글을 쓴다.
-    const known = found.get(url) || '';
-    if (known.length < 12 && known.length < text.length) found.set(url, text);
+    const known = found[url] || '';
+    if (known.length < 12 && known.length < text.length) found[url] = text;
   }
-  const links = [...found].map(([url, text]) => ({text, url}));
+  const links = Object.entries(found).map(([url, text]) => ({text, url}));
   const isTitle = link => link.text.length >= 12;
   return [...links.filter(isTitle), ...links.filter(link => !isTitle(link))].slice(0, limit);
 }
 """
+
+
+async def read_value(target: Any, script: str, arg: Any = None) -> Any:
+    """페이지의 스크립트가 돌려주는 목록이나 객체.
+
+    Map 을 제 것으로 바꿔 쓰는 오래된 사이트가 있다(국립중앙도서관). Playwright 는 돌려줄 값을 페이지의 Map 으로 옮겨 적다가
+    실패하면 말없이 None 을 준다. 글자 하나는 그대로 오므로 JSON 으로 다시 받는다.
+    """
+    value = await target.evaluate(script, arg)
+    if value is not None:
+        return value
+    text = await target.evaluate(f"async (...args) => JSON.stringify(await ({script})(...args))", arg)
+    return None if text is None else json.loads(text)
+
 
 # 네이버 지도의 검색 결과나 카페 글처럼 본문이 iframe 안에 있는 페이지가 있다. 이보다 작은 것은 광고나
 # 버튼으로 보고 읽지 않는다.
@@ -870,7 +885,7 @@ class WebPageReader:
                 await _unfold_hours(frame)
                 try:
                     texts.append(await frame.inner_text("body", timeout=_FRAME_TIMEOUT_MS))
-                    links += await frame.evaluate(LINKS_JS, MAX_LINKS)
+                    links += await read_value(frame, LINKS_JS, MAX_LINKS)
                 except PlaywrightError:
                     continue
             links.sort(key=lambda link: len(link["text"]) < MIN_TITLE_CHARS)

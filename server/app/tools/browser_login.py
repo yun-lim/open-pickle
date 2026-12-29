@@ -44,7 +44,7 @@ from .browser_session import (
     browser_conversation_id,
     browser_task_id,
 )
-from .browser_worker import is_domain_allowed
+from .browser_worker import is_domain_allowed, read_value
 from .refused_login import ANY_SITE, GoogleLogin
 from .registry import Tool, ToolError, ToolUnsure
 from .sites import caution, registrable, typed_site
@@ -315,7 +315,7 @@ class LoginRequests:
 
         try:
             async with asyncio.timeout(ACTION_SECONDS):
-                found = await pressed.handle.evaluate(PRESSES_JS)
+                found = await read_value(pressed.handle, PRESSES_JS)
         except (PlaywrightError, TimeoutError):
             raise ToolError("그사이 페이지가 바뀌었습니다. browser_look 으로 다시 확인하세요") from None
         names = [pressed.name, *(found["buttons"] if last.action == "enter" else [])]
