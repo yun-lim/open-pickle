@@ -214,7 +214,7 @@ def test_a_yes_after_the_result_does_not_look_again(pickle, google):
     google.meet("필라테스", 1, 8, 15)
     client, sent = pickle(*GO, *GO, picks=[PILATES])
     learn(client)
-    for said in ("응", "응 고마워"):
+    for said in ("응", "응 고마워", "네 알겠어요", "오케이", "좋네", "어 근데 내일 날씨 어때?", "네 이제 됐어요"):
         wait_for_task(client, chat(client, said)["task_id"], "completed")
     assert len(wait_for_job(client, "completed")) == 1 and len(listed(sent)) == 1
 
@@ -361,7 +361,8 @@ def test_words_in_mail_or_invitations_never_become_a_memory(pickle, google):
 def test_health_secrets_and_private_matters_are_not_even_shown_to_the_model(pickle, google):
     for title in ("허리 물리치료", "정신과", "OO산부인과", "인슐린 맞기", "이혼 상담", "면담 비밀번호 바꾸기", "국민은행 123-45-678901", "약 먹기", "대출 이자 나감",
                   "HIV 검사", "시험관 이식", "임플란트 2차", "MRI 촬영", "도수", "정신건강 모임", "AA 모임", "양육비 보내기", "카드대금",
-                  "월세 이체", "신용회복 모임", "카지노", "주일 예배", "퀴어 모임"):
+                  "월세 이체", "신용회복 모임", "카지노", "주일 예배", "퀴어 모임",
+                  "청년부 새벽기도", "성당 봉사", "저녁 미사", "회복 모임", "금주 모임", "공황 자조모임"):
         google.meet(title, 1, 8, 15)
     google.meet("점심", 2, 9, 16, location="바른정형외과 3층")
     google.write("바른정형외과 <a@clinic.example>", "결제 영수증", 62, 31, 1)
@@ -369,6 +370,14 @@ def test_health_secrets_and_private_matters_are_not_even_shown_to_the_model(pick
     client, sent = pickle(*GO)
     assert NOTHING_FOUND in learn(client)
     assert listed(sent) == [] and memories(client) == []
+
+
+@pytest.mark.parametrize("title", ["하남 미사 배드민턴", "경기도 도서관", "기타 레슨", "성인 발레", "불고기 모임"])
+def test_ordinary_titles_are_not_taken_for_private_ones(pickle, google, title):
+    google.meet(title, 1, 8, 15)
+    client, sent = pickle(*GO)
+    learn(client)
+    assert title in listed(sent)[0]
 
 
 def letters(sender, subject, *days):
