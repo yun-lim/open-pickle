@@ -119,7 +119,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
 }
 
 @MainActor
-@Test func onlyAPressOnTheButtonApproves() async throws {
+@Test(.focus) func onlyAPressOnTheButtonApproves() async throws {
     let server = FakeServer()
     server.on("POST /approvals/ap1/decision", #"{"approval":\#(approval(status: "approved"))}"#)
     let chat = await waiting(server, [approval()])
@@ -191,7 +191,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
 // MARK: 입력 칸
 
 @MainActor
-@Test func returnSendsTheLastKoreanLetterOnce() async throws {
+@Test(.focus) func returnSendsTheLastKoreanLetterOnce() async throws {
     let server = FakeServer()
     let taken = #"{"message_id":"m9","conversation_id":"conv_main","task_id":"t9","status":"queued","created_at":"2026-12-29T05:01:00Z"}"#
     server.on("POST /chat/messages", taken)
@@ -223,7 +223,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
 }
 
 @MainActor
-@Test func typingGoesToTheComposerFromAnywhere() async throws {
+@Test(.focus) func typingGoesToTheComposerFromAnywhere() async throws {
     let stage = Stage(chat: await waiting(FakeServer(), [approval(card: false)]))
     await stage.raise()
     #expect(stage.window.initialFirstResponder === stage.composer)
@@ -240,7 +240,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
 }
 
 @MainActor
-@Test func shiftReturnBreaksTheLine() async throws {
+@Test(.focus) func shiftReturnBreaksTheLine() async throws {
     let server = FakeServer()
     let stage = Stage(chat: await opened(server, []))
     await stage.settle()
@@ -254,7 +254,7 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
 // MARK: 찾기와 맨 아래로
 
 @MainActor
-@Test func aFoundMessageIsShownAndTheEndIsOneClickAway() async throws {
+@Test(.focus) func aFoundMessageIsShownAndTheEndIsOneClickAway() async throws {
     let server = FakeServer()
     let all = (0..<50).map { message("m\($0)", $0 % 2 == 0 ? "user" : "assistant", "\($0)번째 글입니다. 치과 예약을 이야기했습니다.", at: $0) }
     server.on("POST /conversations/conv_main/messages/search") { _ in

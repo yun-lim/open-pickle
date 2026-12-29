@@ -196,6 +196,8 @@ public struct ServerEvent: Decodable, Sendable {
         case handover(Handover)
         case login(LoginRequest)
         case notification
+        /// 스케줄이 생기거나, 바뀌거나, 지워졌다.
+        case schedules
         case failure(Failure)
         case other
     }
@@ -259,6 +261,7 @@ public struct ServerEvent: Decodable, Sendable {
             case "browser.handover.requested", "browser.handover.updated": .handover(try data(HandoverData.self).handover)
             case "vault.login.requested", "vault.login.updated": .login(try data(LoginData.self).login)
             case "notification.created": .notification
+            case "schedule.updated": .schedules
             case "error": .failure(try data(Failure.self))
             default: .other
             }

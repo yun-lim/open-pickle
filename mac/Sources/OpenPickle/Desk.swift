@@ -8,6 +8,7 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let app = AppModel()
     private let hotKey = HotKey()
     private lazy var window = makeWindow()
+    private lazy var manage = makeManage()
     private lazy var quick = QuickPanel(app: app, onOpenChat: { [weak self] in self?.showChat() })
     /// 알림을 눌렀지만 서버에 닿지 못해 아직 찾지 못한 답.
     private var wantedAnswer: String?
@@ -31,7 +32,14 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { app.notifier?.clearSeen() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if notification.object as? NSWindow === window { app.notifier?.clearSeen() } else if let manage = app.manage { Task { await manage.refresh() } }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let changed = notification.object as? NSWindow, changed !== window else { return }
+        app.manage?.shown = changed.occlusionState.contains(.visible)
+    }
 
     func showChat() {
         quick.hide()
@@ -40,6 +48,12 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func showQuick() { quick.show() }
+
+    func showManage() {
+        quick.hide()
+        NSApp.activate()
+        manage.makeKeyAndOrderFront(nil)
+    }
 
     func find() {
         showChat()
@@ -82,28 +96,51 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
+        let window = window("오픈 피클", NSSize(width: 760, height: 820), ChatWindow(app: app), name: "chat")
+        let buttons = NSTitlebarAccessoryViewController()
+        buttons.layoutAttribute = .trailing
+        buttons.view = NSHostingView(rootView: TitleButtons(app: app, onManage: { [weak self] in self?.showManage() }))
+        buttons.view.setFrameSize(NSSize(width: 72, height: 28))
+        window.addTitlebarAccessoryViewController(buttons)
+        return window
+    }
+
+    private func makeManage() -> NSWindow {
+        let window = window("관리", NSSize(width: 780, height: 620), ManageView(app: app, onOpenResult: { [weak self] in self?.openResult($0) }), name: "manage")
+        window.styleMask.insert(.fullSizeContentView)
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        return window
+    }
+
+    private func window(_ title: String, _ size: NSSize, _ view: some View, name: String) -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered, defer: false
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
         )
-        let content = NSHostingController(rootView: ChatWindow(app: app))
+        let content = NSHostingController(rootView: view)
         content.sizingOptions = .minSize
         window.contentViewController = content
-        window.setContentSize(NSSize(width: 760, height: 820))
-        window.title = "오픈 피클"
+        window.setContentSize(size)
+        window.title = title
         window.titlebarAppearsTransparent = true
         window.backgroundColor = Ink.canvas
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.center()
-        window.setFrameAutosaveName("chat")
+        window.setFrameAutosaveName(name)
         window.delegate = self
-        let search = NSTitlebarAccessoryViewController()
-        search.layoutAttribute = .trailing
-        search.view = NSHostingView(rootView: FindButton(app: app))
-        search.view.setFrameSize(NSSize(width: 40, height: 28))
-        window.addTitlebarAccessoryViewController(search)
         return window
+    }
+
+    /// 맡긴 일의 결과로 간다. 아직 불러오지 않은 옛 글이면 그 자리부터 불러온다.
+    private func openResult(_ message: String) {
+        showChat()
+        app.pane.finding = false
+        guard let chat = app.chat else { return }
+        Task {
+            let find = FindModel(chat: chat)
+            if await find.open(message) { app.pane.list?.go(to: message, mark: true) } else if let problem = find.problem { chat.tell(problem) }
+        }
     }
 }
 
@@ -122,11 +159,17 @@ private struct ChatWindow: View {
     }
 }
 
-private struct FindButton: View {
+private struct TitleButtons: View {
     let app: AppModel
+    let onManage: () -> Void
 
     var body: some View {
-        if app.chat != nil { IconButton(symbol: "magnifyingglass", label: "지난 글 찾기", size: 13) { app.pane.finding.toggle() } }
+        if app.chat != nil {
+            HStack(spacing: 2) {
+                IconButton(symbol: "slider.horizontal.3", label: "스케줄, 맡긴 일, 기억, 규칙, 볼트", size: 13, action: onManage)
+                IconButton(symbol: "magnifyingglass", label: "지난 글 찾기", size: 13) { app.pane.finding.toggle() }
+            }
+        }
     }
 }
 

@@ -18,6 +18,7 @@ struct OpenPickleApp: App {
                 CommandGroup(replacing: .newItem) {
                     Button("채팅 창") { desk.showChat() }.keyboardShortcut("1")
                     Button("작은 창") { desk.showQuick() }.keyboardShortcut("2")
+                    Button("관리 창") { desk.showManage() }.keyboardShortcut("3")
                 }
                 CommandGroup(after: .pasteboard) {
                     Divider()
@@ -47,6 +48,7 @@ private struct MenuBarItems: View {
         }
         Button("채팅 창 열기") { desk.showChat() }
         Button("작은 창 열기" + (app.shortcut.map { "  \($0.label)" } ?? "")) { desk.showQuick() }
+        Button("관리 창 열기") { desk.showManage() }
         Divider()
         Text(app.chat?.status.label ?? "연결하지 않음")
         Button("설정…") {

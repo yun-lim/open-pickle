@@ -10,6 +10,7 @@ final class AppModel {
     private(set) var settings: ServerSettings?
     private(set) var chat: ChatModel?
     private(set) var files: FileStore?
+    private(set) var manage: ManageModel?
     private(set) var shortcut: KeyCombo?
     /// 다른 앱이 먼저 잡아 단축키를 쓸 수 없으면 true.
     private(set) var shortcutTaken = false
@@ -104,9 +105,15 @@ final class AppModel {
         let chat = ChatModel(api: api, saved: saved)
         chat.onEvent = { [weak self] event in
             self?.notifier?.hear(event)
-            if case .ready = event.body { self?.onReady() }
+            switch event.body {
+            case .ready: self?.onReady()
+            case .schedules: if let list = self?.manage?.schedules.list, list.loaded { Task { await list.refresh() } }
+            case .task(let task) where task.isJob: if let list = self?.manage?.jobs.list, list.loaded { Task { await list.refresh() } }
+            default: break
+            }
         }
         self.chat = chat
+        manage = ManageModel(api: api)
         files = FileStore(api: api, folder: caches.appending(path: "attachments"))
         notifier?.follow(chat)
         chat.connect()
@@ -118,7 +125,7 @@ final class AppModel {
         files?.forget()
         notifier?.stop()
         pane.finding = false
-        (settings, chat, files) = (nil, nil, nil)
+        (settings, chat, files, manage) = (nil, nil, nil, nil)
     }
 }
 
