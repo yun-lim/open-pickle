@@ -14,9 +14,9 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
-from email.utils import getaddresses
+from email.utils import getaddresses, parseaddr
 from functools import partial
 from html.parser import HTMLParser
 from typing import Any
@@ -244,6 +244,16 @@ async def has_mailed(google: Connector, address: str) -> bool:
     return bool((await _get(google, "messages", query)).get("messages"))
 
 
+@dataclass(frozen=True)
+class Received:
+    """받은 메일 한 통의 겉. 본문과 미리보기는 없다."""
+
+    sender: str
+    address: str
+    subject: str
+    day: date
+
+
 class GoogleMail:
     def __init__(self, google: Connector, store: Store, redact: Callable[[str], str]) -> None:
         self._google = google
@@ -289,6 +299,42 @@ class GoogleMail:
         if not found:
             result["note"] = "찾은 메일이 없습니다. 조건을 줄이거나 다른 낱말로 찾으세요"
         return json.dumps(result, ensure_ascii=False)
+
+    async def recent(self, query: str, limit: int) -> list[Received]:
+        """query 에 맞는 최근 메일의 보낸 사람과 제목. 오래된 것부터."""
+        ids: list[str] = []
+        params = {"q": query, "maxResults": str(limit)}
+        while len(ids) < limit:
+            page = await self._get("messages", params)
+            ids += [m["id"] for m in page.get("messages") or []]
+            if not page.get("nextPageToken"):
+                break
+            params["pageToken"] = page["nextPageToken"]
+        gate = asyncio.Semaphore(AT_ONCE)
+
+        async def letter(message_id: str) -> Received:
+            async with gate:
+                message = await self._get(
+                    f"messages/{quote(message_id, safe='')}",
+                    [
+                        ("format", "metadata"),
+                        ("metadataHeaders", "From"),
+                        ("metadataHeaders", "Subject"),
+                        ("fields", "internalDate,payload/headers"),
+                    ],
+                )
+            payload = message.get("payload") or {}
+            name, address = parseaddr(_header(payload, "From"))
+            moment = datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+            subject = " ".join(_header(payload, "Subject").split())
+            return Received(name.strip("'\" "), address.lower(), subject, moment.astimezone(ZONE).date())
+
+        read = await asyncio.gather(*(letter(x) for x in ids[:limit]), return_exceptions=True)
+        found = [x for x in read if isinstance(x, Received)]
+        # 그사이 지워진 메일은 건너뛰고, 하나도 읽지 못했으면 까닭을 알린다.
+        if read and not found:
+            raise read[0]
+        return sorted(found, key=lambda x: x.day)
 
     async def read(self, arguments: dict[str, Any]) -> str:
         thread_id = _text(arguments, "thread_id")

@@ -61,6 +61,7 @@ from .registry import (
     approved_card,
     approved_lines,
     made_files,
+    one_line,
     stop_wanted,
 )
 from .sites import registrable
@@ -461,12 +462,40 @@ class Act(BaseModel):
 
 # 요소를 만지지 못한 까닭. 오류의 글에는 페이지의 글도 섞여 있어 그대로 옮기지 않고 아는 말만 찾는다.
 COVERED = "가려졌거나 화면 밖에 있습니다. 먼저 닫을 창이나, 달력처럼 다음으로 넘기는 버튼이 있는지 보세요"
+INTERCEPTED = "intercepts pointer events"
 STUCK = {
-    "intercepts pointer events": COVERED,
+    INTERCEPTED: COVERED,
     "outside of the viewport": COVERED,
     "element is not enabled": "지금은 쓸 수 없습니다. 먼저 채우거나 골라야 할 것이 있는지 보세요",
     "element is not visible": "지금은 보이지 않습니다",
 }
+COVER_CHARS = 30
+# 요소의 가운데를 덮은 창의 제목. '닫기' 나 '오늘 하루 보지 않기' 는 창마다 있어 건너뛰고, 그림뿐인 창은 그림의 설명을 쓴다.
+# 글이 없는 어두운 막이 덮었으면 화면 가운데에 뜬 창을 본다. 투명한 막이면 무엇이 가렸는지 알 수 없다.
+COVER_JS = r"""
+el => {
+  const every =
+    /^((창|팝업|레이어)?\s*(닫기|close)|[x×✕]|.*((보지|열지|띄우지|표시하지)\s*(않|말)|안\s*(보기|열기)|그만\s*보기|don.?t show).*)?$/i;
+  const around = [];
+  for (let at = el; at; at = at.parentNode || at.host) around.push(at);
+  const title = top => [top.getAttribute('aria-label'), ...(top.innerText || '').split('\n'),
+    ...[...top.querySelectorAll('img[alt]')].map(img => img.alt)].map(text => (text || '').trim())
+    .find(text => !every.test(text));
+  const cover = (top, floats) => {
+    let found = '';
+    for (; top && !around.includes(top); top = top.parentElement) {
+      found = title(top) || found;
+      if (found && /fixed|absolute/.test(getComputedStyle(top).position)) return found;
+    }
+    return floats ? '' : found;
+  };
+  const box = el.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (!top || el.contains(top)) return '';
+  const clear = /^rgba\(.*, 0\)$/.test(getComputedStyle(top).backgroundColor);
+  return cover(top, false) || (clear ? '' : cover(document.elementFromPoint(innerWidth / 2, innerHeight / 2), true));
+}
+"""
 
 ALLOWED_KINDS = {
     "fill": {"field"},
@@ -547,6 +576,8 @@ class Session:
     # 넘어가는 칸, 화면 속 숫자판, 옮겨 적는 페이지, 새 창) 비서가 적거나 고른 글(wrote)과 같은 값만 모델에 알린다.
     lent: bool = False
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
+    # 마지막으로 누른 뒤 처음 본, 누르려던 것을 덮은 창의 이름. 저절로 바뀌는 제목을 다른 실패로 세지 않는다.
+    covered_by: str | None = None
     # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름도 사진에서는 가린다(browser_photo).
     vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
     # 그 가운데 카드의 유효기간을 찾는 식(_expiry)
@@ -934,11 +965,19 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 
 
-def _why_not(exc: Exception) -> str:
-    """요소를 만지지 못한 까닭. 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
+def _stuck(exc: Exception) -> str:
+    """요소를 만지지 못한 까닭(STUCK). 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
     log = str(exc)
     found = max(STUCK, key=log.rfind)
-    return f": {STUCK[found]}" if found in log else ""
+    return found if found in log else ""
+
+
+def _not_done(number: int, step: Step, stuck: str, cover: str = "") -> str:
+    """하지 못한 단계와 그 까닭. stuck 은 STUCK 의 말이고 모르면 비었다."""
+    why = f": {STUCK[stuck]}" if stuck else ""
+    if cover:
+        why += f". 앞을 가린 것은 '{cover}' (페이지에 적힌 말). 창이 겹쳐 있으면 모두 닫은 뒤에 누르세요"
+    return f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{why}. 버튼은 누르지 않았습니다"
 
 
 def _bare(text: str) -> str:
@@ -2050,10 +2089,15 @@ class BrowserSessions:
                     if code and step.action in ("click", "enter"):
                         # 마지막 자리를 넣자마자 확인하면서 버튼을 치우는 화면이다.
                         return await self._in_time(session, self._read_after(session, pressed=True), pressed=True)
-                    raise ToolError(
-                        f"{number}번째 단계('{step.name}')를 하지 못해 멈췄습니다{_why_not(exc)}. "
-                        "버튼은 누르지 않았습니다"
-                    ) from None
+                    stuck, cover, first = _stuck(exc), "", ""
+                    if stuck == INTERCEPTED:
+                        cover = await self._cover(session, element)
+                        if session.covered_by is None:
+                            session.covered_by = cover
+                        first = session.covered_by
+                    failed = ToolError(_not_done(number, step, stuck, cover))
+                    failed.same_as = _not_done(number, step, stuck, first)
+                    raise failed from None
             if stop_wanted.get()():
                 raise ToolError(STOPPED_BEFORE)
             if is_link:
@@ -2094,6 +2138,7 @@ class BrowserSessions:
                 # 누른 뒤 스스로 닫히는 창은 오류로 끝난다. 남은 창을 읽어 결과를 확인한다.
                 if not page.is_closed():
                     raise
+            session.covered_by = None
             # 결제나 삭제로 보이는 주소면 GET 이어도 찾기로 보지 않는다. 찾아보기 카드로 누른 것(looking)은 risk 에 들지 않는다.
             finds = risk is RiskLevel.LOW and not code and not _risky_address(element.search, logged_in=bool(window.sites))
             searched = element.search if finds else ""
@@ -2166,6 +2211,15 @@ class BrowserSessions:
             same = same and (REDACTED not in name or info["name"] == element.raw_name)
         if not same:
             raise ToolError("그사이 페이지가 바뀌어 실행하지 않았습니다. browser_look 으로 다시 확인하세요")
+
+    async def _cover(self, session: Session, element: Element) -> str:
+        """누르려던 것을 덮은 창의 이름. 알 수 없으면 비었다."""
+        cover = ""
+        with suppress(Exception):
+            async with asyncio.timeout(STEP_TIMEOUT_MS / 1000):
+                cover = one_line(self.hide(session, await element.handle.evaluate(COVER_JS)))
+        # 창의 이름은 페이지가 쓴 글이다. 따옴표를 닫고 지시를 이어 적지 못하게 한다.
+        return re.sub(r"['\"‘’“”＇＂´`]", "", cover)[:COVER_CHARS]
 
     async def _prepare(self, session: Session, step: Step, element: Element) -> None:
         handle = element.handle
