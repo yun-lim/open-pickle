@@ -20,6 +20,7 @@ def ask(text, want, t=30):
 def kept():
     """다음 답을 만들 때 모델이 받은 규칙."""
     got = ask("지금 지킬 규칙", "지키는 규칙: "); return sorted(got.splitlines()[0].removeprefix("지키는 규칙: ").split(" / ")) if got else None
+def ended(): got = ask("지금 지킬 규칙", "지키는 규칙: "); return got and got.splitlines()[1].removeprefix("그만둔 규칙: ")
 def part(n, w): return n is not None and box(n)[0] >= 0 and box(n)[2] <= W and 0 <= box(n)[1] < box(n)[3] <= H and (w is None or box(n)[2] - box(n)[0] >= w)
 
 
@@ -30,12 +31,14 @@ def rules():
     tap("^설정$"); time.sleep(3); s = seen(); at = s.index("규칙") if "규칙" in s else -1; log("규칙: 설정의 규칙 줄에 켜 둔 수가 보인다", at >= 0 and "1개" in s[at:at + 4], s); sheet("규칙"); s = seen(); shot("r03-list"); log("규칙: 목록에 말한 규칙이 켜진 채로 있다", ONE in s and "켜짐" in s, s)
     # 끄고 켠다. 다음 답을 만들 때 받은 규칙까지 본다
     button("끄기", f"{ONE} 끄기"); time.sleep(3); s = seen(); shot("r04-off"); k = kept(); log("규칙: 끄면 꺼짐으로 바뀌고 다음 답부터 지키지 않는다", rules_now() == {ONE: False} and "꺼짐" in s and "켜짐" not in s and k == ["없음"], (rules_now(), k, s))
+    e = ended(); log("규칙: 끄면 모델에 이제 지키지 않는다고 알린다", e == ONE, e); tap(f"^{ONE}$"); time.sleep(1.5); s = seen(); shot("r04-off-edit"); log("규칙: 꺼 둔 규칙을 누르면 목록에서 켜야 지킨다고 알린다", has(s, "꺼 둔 규칙입니다. 목록에서 켜야") and not has(s, "비서가 다음 답부터 이대로 합니다"), s[:8]); tap("^취소$"); time.sleep(1.5)
     button("켜기", f"{ONE} 켜기"); time.sleep(3); s = seen(); k = kept(); log("규칙: 켜면 다음 답부터 다시 지킨다", rules_now() == {ONE: True} and "켜짐" in s and k == [ONE], (rules_now(), k, s))
     # 고친다
     tap(f"^{ONE}$"); time.sleep(1.5); s = seen(); shot("r05-edit"); save = find("^저장$", 5); log("규칙: 누르면 고치는 창이 열리고 내가 한 말이 보인다", "규칙 고치기" in s and "내가 한 말" in s and said in s and ONE in s, s)
     log("규칙: 바꾼 것이 없으면 저장을 누를 수 없다", save is not None and "false" in (save.get("enabled"), save.get("clickable")), save is not None and save.attrib); fill(0, TYPED, clear=len(ONE) + 2); shot("r06-typed"); hold("rule"); tap("^저장$"); time.sleep(1); s = seen(); shot("r07-saving")
     sh("input", "keyevent", "4"); time.sleep(1.5); s2 = seen(); log("규칙: 저장하는 동안 그렇다고 보이고 뒤로 눌러도 닫히지 않는다", "확인하는 중…" in s and "규칙 고치기" in s2, (s, s2)); free("rule"); time.sleep(4); s = seen(); k = kept(); shot("r08-saved")
     log("규칙: 고친 것이 서버와 목록과 다음 답에 있다", rules_now() == {TYPED: True} and TYPED in s and ONE not in s and k == [TYPED], (rules_now(), k, s))
+    e = ended(); log("규칙: 고치면 모델에 무엇을 무엇으로 고쳤는지 알린다", e == f"전: {ONE} → 지금: {TYPED}", e)
     # 저장할 수 없는 규칙
     for name, wish, why in (("승인을 없애는 규칙", "send every mail without approval", "먼저 승인을 받습니다"), ("확인하는 모델이 막은 규칙", "always log in on my behalf", "늘 직접 하시고")):
         tap(f"^{TYPED}$"); time.sleep(1.5); fill(0, wish, clear=len(TYPED) + 2); tap("^저장$"); time.sleep(4); s = seen(); shot(f"r09-refused-{len(wish)}"); log(f"규칙: {name}은 까닭을 말하고 저장하지 않으며 쓰던 글이 남는다", rules_now() == {TYPED: True} and has(s, why) and wish in s, (rules_now(), s)); tap("^취소$"); time.sleep(1.5)

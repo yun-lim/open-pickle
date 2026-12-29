@@ -17,3 +17,4 @@ if what == 'pushed':  # 입력 칸과 끝내기도 함께 밀리게 둔다
                         Controls(site, session, secure, typing)''', '''                            }
                             Controls(site, session, secure, typing)
                         }''')
+if what == 'tablet': sub(page, 'val roomy = !typing || maxHeight >= PAGE_BUTTONS_ROOM', 'val roomy = !typing')

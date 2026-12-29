@@ -30,6 +30,8 @@ BIG = "position:absolute;left:20px;width:380px;height:50px;font-size:18px"
 PAY = f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>시험 가게</title><style>body{{margin:0;font:18px sans-serif}}</style>
 <h1 style="margin:30px 20px">장바구니</h1><form method=post action=/cart><button style="{BIG};top:120px">주문서로</button></form>"""
 SHEET = PAY.replace("장바구니", "주문서").replace("<form method=post action=/cart>", "").replace("</form>", "").replace("<button ", "<button onclick='setTimeout(() => location.reload(), 2500)' ").replace("주문서로", "결제")
+# 창의 단추 뒤에 결제 버튼이 있는 주문서(#270)
+BEHIND = SHEET + f'<form method=post action=/paid><button style="{BIG};top:470px;height:110px">바로 결제</button></form>'
 PAID = PAY.split("<form")[0].replace("장바구니", "결제 완료")
 PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 40 100 Td (Receipt 12345) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R/Size 6>>\n%%EOF"
 FILES = {"/receipt": ("영수증.do", PDF, 0), "/setup": ("영수증 보기.pdf", b"MZ\x90\x00\x03" + b"\x00" * 60 + b"PE\x00\x00", 0), "/late": ("확인서.pdf", PDF, 18), "/soon": ("증명서.pdf", PDF, 8)}
@@ -58,6 +60,10 @@ class Shop(BaseHTTPRequestHandler):
         elif self.path == "/cart":
             if self.command == "POST": SEEN.append("POST /cart")
             page = PAY if self.command == "GET" else SHEET if SEEN.count("POST /cart") == 1 else PAID
+        elif self.path == "/again":
+            if self.command == "POST": SEEN.append("POST /again")
+            page = PAY.replace("/cart", "/again") if self.command == "GET" else BEHIND if SEEN.count("POST /again") == 1 else PAID
+        elif self.path == "/paid": SEEN.append(f"{self.command} /paid"); page = PAID
         elif self.path in ("/lost", "/stall"):  # 주문은 받고 답을 잃는다. 바로 끊거나, 답하지 않고 붙든다
             if self.command == "POST":
                 SEEN.append(f"POST {self.path}"); self.close_connection = True

@@ -25,6 +25,10 @@ def button(text, described=None, t=15):
 def sheet(name):
     """설정에서 연다. 안쪽 창의 닫기는 설정으로 돌아오므로, 설정이 보이면 톱니는 누르지 않는다."""
     if SETTINGS not in seen(): tap("^설정$"); time.sleep(1.5)
+    # 글자를 두 배로 키우면 아래 줄은 내려야 보인다.
+    for _ in range(4):
+        if find(f"^{name}$", 3) is not None: break
+        swipe(.7, .45)
     tap(f"^{name}$"); time.sleep(3)
 def to_chat():
     """안쪽 창이든 설정이든 닫기를 눌러 채팅까지 나온다."""
