@@ -152,6 +152,28 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     #expect(chat.approvals.isEmpty)
 }
 
+// MARK: 폰에서 이어 할 일
+
+@MainActor
+@Test func whatOnlyThePhoneCanDoIsSaidSoAndGoesAwayWhenDone() async throws {
+    let server = FakeServer()
+    let soon = serverText(.now.addingTimeInterval(540))
+    server.on("GET /vault/logins", #"{"items":[{"id":"l1","site":"shop.example","status":"waiting","expires_at":"\#(soon)"}]}"#)
+    server.on("GET /browser/handovers", #"{"items":[{"id":"h1","site":"shop.example","reason":"문자로 온 번호를 적어 주세요","status":"waiting","expires_at":"\#(soon)"}]}"#)
+    server.on("GET /tasks/t1", #"{"id":"t1","conversation_id":"conv_main","kind":"chat","status":"running","steps":["로그인 부탁하기"],"created_at":"2026-12-29T04:59:00Z"}"#)
+    let chat = await opened(server, [message("m1", "user", "지난주에 산 우산 어디쯤 왔어?", at: 299, task: "t1")])
+    let stage = Stage(chat: chat)
+    for _ in 0..<30 where chat.bubbles.last?.live == nil { await stage.settle(0.1) }
+    await stage.settle()
+    stage.picture("phone-cards")
+    #expect(chat.bubbles.last?.live?.phase == .working)
+    #expect(chat.phoneCards.map(\.title) == ["shop.example에서 직접 확인", "shop.example 로그인"])
+
+    await chat.receive(.message(ServerEvent(.login(LoginRequest(id: "l1", site: "shop.example", status: "saved", expiresAt: soon)))))
+    await chat.receive(.message(ServerEvent(.handover(Handover(id: "h1", site: "shop.example", reason: "", status: "done", expiresAt: soon)))))
+    #expect(chat.phoneCards.isEmpty)
+}
+
 // MARK: 입력 칸
 
 @MainActor
