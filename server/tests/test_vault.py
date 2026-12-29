@@ -358,14 +358,6 @@ def test_uses_tell_where_each_item_was_typed(client, monkeypatch):
     assert len(uses(client)) == 5, "사이를 두고 넣었으면 따로 쓴 것이다"
 
 
-def test_an_expiry_typed_into_one_box_is_shown_as_its_two_fields(client):
-    number = {"number": "4111222233334444", "exp_month": "07", "exp_year": "2031"}
-    card = add(client, kind="card", label="신한 카드", domains=["shop.example"], fields=number)
-    for field in ("number", "expiry"):
-        inject(client, card["id"], field, "https://pay.shop.example/")
-    assert uses(client) == [("신한 카드", "pay.shop.example", ["number", "exp_month", "exp_year"])]
-
-
 def test_uses_keep_a_deleted_item_and_stop_at_the_limit(client, monkeypatch):
     item = add(client)
     inject(client, item["id"])

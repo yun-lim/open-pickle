@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,7 +18,6 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +41,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.openpickle.app.R
-import com.openpickle.app.data.TOTP
 import com.openpickle.app.data.VaultInputClient
 import com.openpickle.app.data.VaultItem
 import com.openpickle.app.data.VaultItemChange
@@ -65,16 +62,6 @@ internal val noVaultTextToolbar = object : TextToolbar {
     ) = Unit
 }
 
-private val LocalSystemToolbar = compositionLocalOf<TextToolbar> { noVaultTextToolbar }
-
-/** 안의 칸에서 복사, 붙여넣기, 잘라내기를 할 수 없다. [TotpKeyField] 에만 붙여넣을 수 있다. */
-@Composable
-internal fun WithoutClipboard(content: @Composable () -> Unit) = CompositionLocalProvider(
-    LocalSystemToolbar provides LocalTextToolbar.current,
-    LocalTextToolbar provides noVaultTextToolbar,
-    content = content,
-)
-
 internal val noClipboardWrites = Modifier.onPreviewKeyEvent {
     (it.isCtrlPressed || it.isMetaPressed) && (it.key == Key.C || it.key == Key.X)
 }
@@ -89,25 +76,6 @@ internal fun SecureCaption() = Row(
     Text("FLAG_SECURE · 복사/캡처 차단", style = MaterialTheme.typography.bodySmall, color = quiet)
 }
 
-/** 인증 앱 설정 키를 적는 칸. 사이트가 보여 주는 긴 글자를 옮길 수 있게 붙여넣기만 연다. */
-@Composable
-internal fun TotpKeyField(value: String, onValueChange: (String) -> Unit, enabled: Boolean, fixing: Boolean = false) =
-    CompositionLocalProvider(LocalTextToolbar provides LocalSystemToolbar.current) {
-        PrivateTextInput {
-            SheetField(
-                value = value,
-                onValueChange = { onValueChange(it.take(8_000)) },
-                label = TOTP.label + if (fixing) "" else " (선택)",
-                modifier = noClipboardWrites,
-                hint = "사이트가 인증 앱을 등록할 때 QR코드와 함께 보여 주는 키입니다. 비밀번호와 한 서버에 두는 것이라, 은행이나 메일처럼 " +
-                    "중요한 계정은 적지 않는 편이 좋습니다.",
-                enabled = enabled,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            )
-        }
-    }
-
 /** 볼트에 값을 적는 시트. [item] 이 있으면 그 항목의 적은 값만 바꾼다. 이름과 허용 호스트는 바꾸지 않는다. */
 @Composable
 internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null, onDismiss: () -> Unit) {
@@ -117,7 +85,6 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
     var label by remember { mutableStateOf("") }
     var hosts by remember { mutableStateOf("") }
     var fields by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var removeKey by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<VaultSave?>(null) }
     val host = client.host
@@ -128,8 +95,7 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
     OpenPickleSheet(
         onDismiss = onDismiss,
         dismissible = !saving,
-        unsaved = result != VaultSave.Saved &&
-            (label.isNotEmpty() || hosts.isNotEmpty() || removeKey || fields.values.any { it.isNotEmpty() }),
+        unsaved = result != VaultSave.Saved && (label.isNotEmpty() || hosts.isNotEmpty() || fields.values.any { it.isNotEmpty() }),
         securePolicy = SecureFlagPolicy.SecureOn,
         actions = { close ->
             SecondaryButton("닫기", close, Modifier.weight(1f), enabled = !saving)
@@ -139,7 +105,7 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
                     val send: (suspend () -> VaultSave)? = if (item == null) {
                         VaultItemInput.create(kind, label, hosts, fields)?.let { { client.save(it) } }
                     } else {
-                        VaultItemChange.create(kind, fields, if (removeKey) setOf(TOTP.name) else emptySet())?.let { { client.update(item.id, it) } }
+                        VaultItemChange.create(kind, fields)?.let { { client.update(item.id, it) } }
                     }
                     if (send == null) {
                         result = VaultSave.Invalid
@@ -161,7 +127,7 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
         },
     ) {
         // The sheet has its own window and composition; provide the toolbar where the fields are.
-        WithoutClipboard {
+        CompositionLocalProvider(LocalTextToolbar provides noVaultTextToolbar) {
             Column {
                 SecureCaption()
                 SheetTitle(if (item == null) "볼트 보안 입력" else "저장한 값 고치기", Modifier.padding(top = 4.dp))
@@ -210,12 +176,7 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
                         )
                     }
                     kind.fields.forEach { field ->
-                        if (field == TOTP) {
-                            TotpKeyField(
-                                fields[TOTP.name].orEmpty(), { fields = fields + (TOTP.name to it) },
-                                enabled = !blocked && !removeKey, fixing = item != null,
-                            )
-                        } else SheetField(
+                        SheetField(
                             value = fields[field.name].orEmpty(),
                             onValueChange = { fields = fields + (field.name to it.take(8_000)) },
                             label = field.label + if (field.required || item != null) "" else " (선택)",
@@ -223,18 +184,6 @@ internal fun VaultInputDialog(client: VaultInputClient, item: VaultItem? = null,
                             enabled = !blocked,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                        )
-                    }
-                    if (item?.hasKey == true && result != VaultSave.Saved) {
-                        if (removeKey) Notice("저장하면 인증 앱 설정 키를 지웁니다. 그 뒤로는 인증번호를 직접 넣습니다.", MaterialTheme.colorScheme.onSurface)
-                        PlainTextButton(
-                            if (removeKey) "설정 키를 지우지 않기" else "저장해 둔 설정 키 지우기",
-                            {
-                                removeKey = !removeKey
-                                fields = fields - TOTP.name
-                            },
-                            Modifier.offset(x = (-10).dp),
-                            enabled = !blocked,
                         )
                     }
                     result?.let { VaultResultNotice(it, fixing = item != null) }
@@ -304,11 +253,6 @@ private fun VaultResultNotice(result: VaultSave, fixing: Boolean) {
         VaultSave.SignInRequired -> Notice("서버 연결 인증을 확인하세요.", danger)
         VaultSave.Invalid -> Notice(
             if (fixing) "바꿀 값을 적어 주세요." else "필수 항목과 허용 호스트를 확인하고 값을 다시 입력하세요.",
-            danger,
-        )
-        VaultSave.WrongKey -> Notice(
-            "인증 앱 설정 키로 읽을 수 없어 저장하지 않았습니다. 인증 앱에 잠깐 나오는 숫자가 아니라, QR코드와 함께 나오는 글자나 " +
-                "otpauth:// 주소를 넣어 주세요. 값은 다시 적어야 합니다.",
             danger,
         )
         VaultSave.Gone -> Notice("이미 지워진 항목입니다.", danger)

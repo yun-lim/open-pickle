@@ -6,8 +6,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -22,14 +20,10 @@ import okio.BufferedSink
 import java.io.IOException
 import kotlin.coroutines.resume
 
-/** [used] 는 사이트에 넣은 기록에서 부르는 이름이다. */
-internal data class VaultField(val name: String, val label: String, val required: Boolean = true, val used: String = label)
-
-/** 인증 앱 설정 키. 사이트에는 키가 아니라 그때의 코드를 넣는다. */
-internal val TOTP = VaultField("totp", "인증 앱 설정 키", required = false, used = "인증 앱 코드")
+internal data class VaultField(val name: String, val label: String, val required: Boolean = true)
 
 internal enum class VaultItemKind(val apiName: String, val label: String, val fields: List<VaultField>) {
-    Login("login", "웹 로그인", listOf(VaultField("username", "로그인 ID"), VaultField("password", "비밀번호"), TOTP)),
+    Login("login", "웹 로그인", listOf(VaultField("username", "로그인 ID"), VaultField("password", "비밀번호"))),
     Card("card", "카드", listOf(VaultField("number", "카드 번호"), VaultField("exp_month", "만료 월"),
         VaultField("exp_year", "만료 연도"), VaultField("holder", "카드 명의", required = false))),
     Address("address", "주소", listOf(VaultField("name", "받는 사람"), VaultField("line1", "주소"),
@@ -62,21 +56,17 @@ internal class VaultItemInput private constructor(
     }
 }
 
-/** 저장한 항목에서 바꿀 값과 지울 선택 값([remove]). 비워 둔 것은 보내지 않아 그대로 남는다. */
+/** 저장한 항목에서 바꿀 값. 비워 둔 것은 보내지 않아 그대로 남는다. */
 @Serializable
-internal class VaultItemChange private constructor(
-    private val fields: Map<String, String>,
-    private val remove: Set<String> = emptySet(),
-) {
+internal class VaultItemChange private constructor(private val fields: Map<String, String>) {
     override fun toString(): String = "VaultItemChange(redacted)"
 
     companion object {
-        fun create(kind: VaultItemKind, fields: Map<String, String>, remove: Set<String> = emptySet()): VaultItemChange? {
+        fun create(kind: VaultItemKind, fields: Map<String, String>): VaultItemChange? {
             val known = kind.fields.map { it.name }
             val written = fields.filterValues { it.isNotBlank() }
-            if (written.isEmpty() && remove.isEmpty()) return null
-            if (written.any { (name, value) -> name !in known || value.length > 8_000 }) return null
-            return VaultItemChange(written, remove)
+            if (written.isEmpty() || written.any { (name, value) -> name !in known || value.length > 8_000 }) return null
+            return VaultItemChange(written)
         }
     }
 }
@@ -102,9 +92,6 @@ internal enum class VaultSave {
 
     /** 고치려던 항목이 이미 지워졌다. */
     Gone,
-
-    /** 인증 앱 설정 키로 읽을 수 없는 값이라 서버가 저장하지 않았다. */
-    WrongKey,
 }
 
 /** 고친 항목의 이름표가 돌아와야만 고쳤다고 한다. */
@@ -120,12 +107,12 @@ internal fun classifyVaultUpdate(status: Int, body: String, id: String): VaultSa
 }
 
 internal fun classifyVaultSave(status: Int, body: String = "", expectedKind: String = ""): VaultSave {
-    val data = if (status in RECEIPTS) runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull() else null
+    val data = if (status == 201 || status == 503) runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull() else null
     fun field(obj: JsonObject?, name: String) = (obj?.get(name) as? JsonPrimitive)?.content
     return when (status) {
         201 -> if (field(data, "id")?.startsWith("vlt_") == true && field(data, "kind") == expectedKind) VaultSave.Saved else VaultSave.Unconfirmed
         401, 403 -> VaultSave.SignInRequired
-        400, 422 -> if (isWrongKey(data)) VaultSave.WrongKey else VaultSave.Invalid
+        400, 422 -> VaultSave.Invalid
         404 -> VaultSave.Unavailable
         503 -> if (field(data, "code") == "vault_disabled" || field(data, "detail") == "vault_disabled" ||
             field(data?.get("detail") as? JsonObject, "code") == "vault_disabled" ||
@@ -134,15 +121,10 @@ internal fun classifyVaultSave(status: Int, body: String = "", expectedKind: Str
     }
 }
 
-private fun isWrongKey(data: JsonObject?): Boolean = runCatching {
-    val errors = data!!.getValue("error").jsonObject.getValue("details").jsonObject.getValue("errors").jsonArray
-    errors.any { it.jsonObject["type"] == JsonPrimitive("totp_key") }
-}.getOrDefault(false)
-
 private val JSON = "application/json; charset=utf-8".toMediaType()
 
 /** 본문을 읽어야 결과를 아는 응답. */
-private val RECEIPTS = setOf(200, 201, 422, 503)
+private val RECEIPTS = setOf(200, 201, 503)
 
 /** A distinct, explicit channel. Never sends through chat and never copies a value into an error. */
 internal class VaultInputClient(

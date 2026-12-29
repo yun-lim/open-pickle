@@ -9,7 +9,7 @@ import re
 
 # 끈 채 시작한 답이 이 툴만 부르고 모두 됐으면 끝까지 생각하지 않는다.
 QUICK_TOOLS = frozenset(
-    {"calendar_list_events", "create_schedule", "get_current_time", "memory_save", "phone_calendar"}
+    {"calendar_list_events", "create_schedule", "get_current_time", "memory_save"}
 )
 
 _GREETING = (

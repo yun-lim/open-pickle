@@ -3,19 +3,13 @@ package com.openpickle.app.service
 import android.Manifest
 import android.app.NotificationManager
 import android.os.Looper
-import android.provider.ContactsContract
 import com.openpickle.app.data.ConnectionSettings
 import com.openpickle.app.data.ConnectionSettingsStore
 import com.openpickle.app.data.Notice
 import com.openpickle.app.data.NoticeKind
 import com.openpickle.app.data.NotificationSettingsStore
-import com.openpickle.app.data.PhoneRows
-import com.openpickle.app.data.person
 import com.openpickle.app.ui.ChatServer
 import java.util.concurrent.TimeUnit
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -81,26 +75,6 @@ class NotificationServiceTest {
         assertEquals("끝났다는 이벤트를 받지 못했다", cards + rest, posted())
         server.disconnect()
         waitFor("끝난 것을 치움") { posted() == setOf("apr-일정", "h2") + rest }
-    }
-
-    @Test
-    fun `앱을 닫아 두어도 허용한 연락처는 찾아 맞는 사람만 보낸다`() {
-        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_CONTACTS)
-        Robolectric.setupContentProvider(PhoneRows::class.java, ContactsContract.AUTHORITY).run {
-            person(1, "김철수", "phone_v2" to listOf("010-1234-5678", 2, null))
-            person(2, "박지훈", "phone_v2" to listOf("010-0000-0000", 2, null))
-        }
-        ConnectionSettingsStore(app).save(ConnectionSettings(server.url, "fixture-only"))
-        NotificationSettingsStore(app).enabled = true
-        service.create().startCommand(0, 1)
-        waitFor("연결") { server.connections == 1 }
-        assertEquals("contacts=on, calendar=ask", server.appPhone)
-        server.askPhone("phl_service", "철수")
-        waitFor("답") { server.phoneAnswers.isNotEmpty() }
-        assertTrue("POST /phone/lookups/phl_service/answer" in server.log)
-        val answer = Json.parseToJsonElement(server.phoneAnswers.single()).jsonObject
-        assertEquals(setOf("status", "contacts", "total"), answer.keys)
-        assertEquals(listOf("\"김철수\""), answer.getValue("contacts").jsonArray.map { it.jsonObject.getValue("name").toString() })
     }
 
     private fun frames() = repeat(40) {

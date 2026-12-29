@@ -210,20 +210,6 @@ def _moment(arguments: dict[str, Any], name: str, zone: ZoneInfo) -> Moment | No
     return parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed.astimezone(zone)
 
 
-def read_span(arguments: dict[str, Any]) -> tuple[datetime, datetime]:
-    """일정을 볼 기간. 비우면 오늘부터 7일이고, 날짜만 적은 end 는 그날 끝까지다."""
-    zone = _zone(arguments)
-    start = _moment(arguments, "start", zone) or datetime.now(zone).date()
-    end = _moment(arguments, "end", zone)
-    if end is None:
-        end = start + timedelta(days=LIST_DAYS)
-    begins = start if isinstance(start, datetime) else datetime.combine(start, time(), zone)
-    ends = end if isinstance(end, datetime) else datetime.combine(end + timedelta(days=1), time(), zone)
-    if ends <= begins or ends - begins > timedelta(days=LIST_MAX_DAYS + 1):
-        raise ToolError("end 는 start 보다 뒤이고 1년 안이어야 합니다")
-    return begins, ends
-
-
 def _all_day(moment: Moment) -> bool:
     return not isinstance(moment, datetime)
 
@@ -869,7 +855,18 @@ class GoogleCalendar:
 
     async def list_events(self, arguments: dict[str, Any]) -> str:
         zone = _zone(arguments)
-        begins, ends = read_span(arguments)
+        start = _moment(arguments, "start", zone) or datetime.now(zone).date()
+        end = _moment(arguments, "end", zone)
+        if end is None:
+            end = start + timedelta(days=LIST_DAYS)
+        begins = start if isinstance(start, datetime) else datetime.combine(start, time(), zone)
+        ends = (
+            end
+            if isinstance(end, datetime)
+            else datetime.combine(end + timedelta(days=1), time(), zone)
+        )
+        if ends <= begins or ends - begins > timedelta(days=LIST_MAX_DAYS + 1):
+            raise ToolError("end 는 start 보다 뒤이고 1년 안이어야 합니다")
         query = text_argument(arguments, "query")
         events, incomplete = await self._between(begins, ends, zone, query)
         result: dict[str, Any] = {

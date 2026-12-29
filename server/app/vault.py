@@ -1,7 +1,6 @@
 """암호화 볼트: 비밀을 암호화해 저장하고, 모델을 거치지 않고 서버가 직접 입력한다.
 
 - 저장한 값을 돌려주는 함수나 API 는 없다. 쓰는 길은 inject() 하나뿐이다.
-- 인증 앱 설정 키(totp)는 넣는 길도 없다. inject() 는 키로 만든 그 순간의 코드를 넣는다.
 - 항목의 id, 종류, 이름, 도메인을 인증 데이터(AAD)로 묶는다. DB 에서 도메인만 바꿔 다른
   사이트에 입력하게 만들면 복호화가 실패한다.
 - 키는 DB 가 아니라 서버 환경 변수에 둔다. 키를 잃으면 저장한 값은 복구할 수 없다.
@@ -12,7 +11,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -27,7 +26,6 @@ from .router import ToolSpec
 from .store import Store, new_id, utcnow
 from .tools.browser_worker import is_domain_allowed
 from .tools.registry import Tool, ToolError
-from .totp import BadKey, read_key
 
 logger = logging.getLogger("open_pickle.vault")
 
@@ -39,8 +37,6 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
-# 카드의 달과 해를 한 칸에 적는 곳에 넣는 08/29. 저장하지 않고 넣을 때 만든다.
-EXPIRY = "expiry"
 INJECTED = "vault.injected"
 USES_LIMIT = 100
 # 아이디와 비밀번호처럼 이만큼 안에 이어서 넣은 칸은 한 번 쓴 것으로 본다.
@@ -81,11 +77,6 @@ class VaultRecord:
         )
 
 
-def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
-    """이 항목으로 칸에 넣을 수 있는 필드인지."""
-    return field in item.fields or (field == EXPIRY and item.kind == "card")
-
-
 def _redaction_pattern(value: str) -> str:
     if value.isdigit() and len(value) >= 8:
         return r"[\s-]?".join(value)
@@ -98,8 +89,6 @@ class Vault:
         self._store = store
         self._cipher = AESGCM(key) if key else None
         self._injected: dict[str, re.Pattern[str]] = {}
-        # 항목마다 마지막으로 넣은 인증 앱 코드가 몇 번째 것인지. 사이트는 한 번 받은 코드를 다시 받지 않는다.
-        self._last_turn: dict[str, int] = {}
         # 이 시각까지 저장된 툴 결과에는 가릴 수 없게 된 볼트 값이 남아 있을 수 있다.
         self.unredactable_until: datetime | None = None
 
@@ -128,28 +117,16 @@ class Vault:
         await self._store.add_vault_record(self._seal(record, values))
         return record.public()
 
-    async def update(
-        self, item_id: str, fields: dict[str, SecretStr], remove: Collection[str] = ()
-    ) -> s.VaultItem | None:
-        """적은 필드만 바꾸고 remove 의 선택 필드를 지운다. 도메인은 그대로라 다른 사이트에 쓰게 만들 수 없다.
-
-        없는 항목이면 None 이다.
-        """
+    async def update(self, item_id: str, fields: dict[str, SecretStr]) -> s.VaultItem | None:
+        """적은 필드만 바꾼다. 도메인은 그대로라 다른 사이트에 쓰게 만들 수 없다. 없는 항목이면 None 이다."""
         self._require_cipher()
         record = await self._store.get_vault_record(item_id)
         if record is None:
             return None
         required, optional = s.VAULT_FIELDS[record.kind]
-        if not set(fields) <= required | optional or not set(remove) <= optional:
-            raise ToolError("이 항목에 없는 필드이거나 지울 수 없는 필드입니다")
-        try:
-            values = self._decrypt(record)
-        except ToolError:
-            # 볼트 키가 바뀌어 열 수 없는 항목도 필수 값을 모두 다시 적으면 쓸 수 있다.
-            if not required <= set(fields):
-                raise
-            values = {}
-        values = {name: value for name, value in values.items() if name not in remove}
+        if not set(fields) <= required | optional:
+            raise ToolError("이 항목에 없는 필드입니다")
+        values = {} if required <= set(fields) else self._decrypt(record)
         values |= {name: value.get_secret_value() for name, value in fields.items()}
         changed = self._seal(replace(record, fields=sorted(values)), values)
         return changed.public() if await self._store.update_vault_record(changed) else None
@@ -171,12 +148,10 @@ class Vault:
         for _, item_id, detail, at in await self._store.list_audit_since(
             datetime.fromtimestamp(0, UTC), INJECTED
         ):
-            host, names = detail["host"], [detail["field"]]
-            if names == [EXPIRY]:
-                names = ["exp_month", "exp_year"]
+            host, name = detail["host"], detail["field"]
             last = uses[-1] if uses else None
             if last and (last.item_id, last.host) == (item_id, host) and at - last.used_at <= SAME_USE:
-                fields = list(dict.fromkeys([*last.fields, *names]))
+                fields = list(dict.fromkeys([*last.fields, name]))
                 uses[-1] = last.model_copy(update={"fields": fields, "used_at": at})
             else:
                 uses.append(
@@ -184,7 +159,7 @@ class Vault:
                         item_id=item_id,
                         label=labels.get(item_id),
                         host=host,
-                        fields=names,
+                        fields=[name],
                         used_at=at,
                     )
                 )
@@ -211,7 +186,7 @@ class Vault:
     async def inject(
         self, item_id: str, field: str, *, url: str, write: Callable[[str], Awaitable[Any]]
     ) -> None:
-        """url 이 항목의 도메인일 때만 값을 풀어 write 에 넘긴다. 값은 돌려주지 않는다. totp 는 키 대신 지금의 코드다.
+        """url 이 항목의 도메인일 때만 값을 풀어 write 에 넘긴다. 값은 돌려주지 않는다.
 
         write 를 부르기 전에 막히면 ToolError, write 가 실패하면 결과를 알 수 없으므로
         RuntimeError 다. write 의 오류에는 값이 들어 있을 수 있어 내용을 전달하지 않는다.
@@ -220,19 +195,13 @@ class Vault:
         record = await self._store.get_vault_record(item_id)
         if record is None:
             raise ToolError("볼트에 없는 항목입니다")
-        if not can_fill(record, field):
+        if field not in record.fields:
             raise ToolError("볼트 항목에 없는 필드입니다")
         target = urlparse(url)
         host = target.hostname or ""
         if target.scheme != "https" or not is_domain_allowed(host, record.domains):
             raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
-        values = self._decrypt(record)
-        if field == EXPIRY:
-            value = f"{values['exp_month'].strip().zfill(2)}/{values['exp_year'].strip()[-2:]}"
-        elif field == "totp":
-            value = self._code(item_id, values[field])
-        else:
-            value = values[field]
+        value = self._decrypt(record)[field]
         self._remember(field, value)
         await self._store.add_audit(
             "system", INJECTED, item_id, {"field": field, "host": host}
@@ -245,23 +214,8 @@ class Vault:
         if failed:
             raise RuntimeError("vault value could not be written")
 
-    def _code(self, item_id: str, key: str) -> str:
-        """지금의 인증 앱 코드. 방금 넣은 것이면 다음 것이다. 서버 시계가 조금 늦어도 다음 것은 맞을 수 있다."""
-        try:
-            totp = read_key(key)
-        except BadKey as exc:
-            raise ToolError(str(exc)) from None
-        now = totp.turn(utcnow().timestamp())
-        turn = min(max(now, self._last_turn.get(item_id, now - 1) + 1), now + 1)
-        self._last_turn[item_id] = turn
-        return totp.code(turn)
-
     def _remember(self, field: str, value: str) -> None:
-        if field == "totp":
-            # 페이지가 띄어 보여 줄 수 있다. 짧은 숫자라 더 긴 번호의 일부는 가리지 않는다.
-            digits = r"[\s-]?".join(value)
-            self._injected[value] = re.compile(rf"(?<!\d){digits}(?!\d)")
-        elif field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
+        if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
             self._injected[value] = re.compile(_redaction_pattern(value))
 
     async def restore_redactions(self) -> None:
