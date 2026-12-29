@@ -9,7 +9,7 @@ public struct HTTPFailure: Error, Equatable {
         self.status = status
         let root = try? JSONDecoder().decode([String: JSONValue].self, from: body)
         var said: [String: JSONValue] = [:]
-        if case .object(let error)? = root?["error"] { said = error }
+        if case .object(let error)? = root?["error"] ?? root?["detail"] { said = error }
         code = said["code"]?.string
         message = said["message"]?.string ?? root?["detail"]?.string
     }
