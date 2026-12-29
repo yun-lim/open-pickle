@@ -19,6 +19,7 @@ from logins import logins
 from turn import turned
 from wide import wide
 from low import low
+from uses import uses
 from plain import plain
 from race import race
 from closing import closing
