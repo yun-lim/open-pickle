@@ -25,9 +25,10 @@ final class ChatPane {
     func cancel() { if finding { finding = false } else { onCancel() } }
 
     /// 어디를 눌러 두었든 글자를 치면 입력 칸에 쓴다. 그대로 두면 SwiftUI 가 빈칸을 화면의 첫 단추를 누른 것으로 본다.
+    /// 키보드로 단추를 고르게 설정한 맥에서는 빈칸이 고른 단추를 누른다.
     func redirect(_ event: NSEvent) -> Bool {
         guard let composer, let window = composer.window, event.window === window, window.attachedSheet == nil,
-              !(window.firstResponder is NSText), !NSApp.isFullKeyboardAccessEnabled else { return false }
+              !(window.firstResponder is NSText), !(event.keyCode == 49 && NSApp.isFullKeyboardAccessEnabled) else { return false }
         return composer.take(event)
     }
 

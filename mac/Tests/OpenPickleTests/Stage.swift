@@ -51,6 +51,9 @@ final class Stage {
         await settle()
     }
 
+    /// Tab 으로 고른 SwiftUI 의 단추.
+    var heldButton: NSView? { (window.firstResponder as? NSView).flatMap { $0.className.contains("KeyViewProxy") ? $0 : nil } }
+
     func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(

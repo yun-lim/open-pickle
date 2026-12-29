@@ -130,9 +130,22 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     // 입력 칸, 목록, 창, 카드 어디에 초점이 있어도 글쇠만으로는 승인도 거절도 되지 않는다.
     let row = try #require(stage.list.rows.lastIndex { $0.key == "approval:ap1" })
     let inside = stage.list.table.view(atColumn: 0, row: row, makeIfNecessary: false)?.subviews.first
+    let card = stage.list.table.convert(stage.list.table.rect(ofRow: row), to: nil)
+    let decisions = CGRect(x: card.minX, y: card.minY, width: card.width, height: 60)
     for focus in [stage.composer, stage.list.table, stage.window.contentView, inside, nil] as [NSResponder?] {
         stage.window.makeFirstResponder(focus)
+        for _ in 0..<12 {
+            stage.press("\t", 48)
+            if let button = stage.heldButton { #expect(!decisions.intersects(button.convert(button.bounds, to: nil))) }
+        }
+        stage.window.makeFirstResponder(focus)
         for (characters, code, flags) in [("\t", 48, []), ("\r", 36, []), ("\u{3}", 76, []), (" ", 49, []), ("\t", 48, []), (" ", 49, []), ("\r", 36, .command)] as [(String, UInt16, NSEvent.ModifierFlags)] {
+            // 키보드로 단추를 고르게 설정한 맥에서는 Tab 이 단추로도 간다. 승인과 거절에는 서지 않는다.
+            // 다른 단추에서 빈칸을 치면 파일 고르는 창이 진짜로 뜨므로 치지 않는다.
+            if let button = stage.heldButton {
+                #expect(!decisions.intersects(button.convert(button.bounds, to: nil)))
+                if characters == " " { continue }
+            }
             stage.press(characters, code, flags)
         }
         await stage.settle(0.1)
@@ -207,6 +220,23 @@ private func waiting(_ server: FakeServer, _ approvals: [String]) async -> ChatM
     #expect(!text.hasMarkedText())
     await stage.until { !stage.chat.sending }
     #expect(server.requests("POST /chat/messages").map { $0.body["text"] } == [.string("안녕하세요"), .string("또 만나요")])
+}
+
+@MainActor
+@Test func typingGoesToTheComposerFromAnywhere() async throws {
+    let stage = Stage(chat: await waiting(FakeServer(), [approval(card: false)]))
+    await stage.raise()
+    #expect(stage.window.initialFirstResponder === stage.composer)
+
+    for focus in [stage.composer, stage.list.table, stage.window.contentView, nil] as [NSResponder?] {
+        stage.window.makeFirstResponder(focus)
+        stage.press("a", 0)
+        #expect(stage.window.firstResponder === stage.composer)
+    }
+    stage.press("\t", 48)
+    stage.press("b", 11)
+    stage.press("\t", 48, .shift)
+    #expect(stage.composer.string == "aaaab")
 }
 
 @MainActor

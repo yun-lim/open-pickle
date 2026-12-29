@@ -1,7 +1,7 @@
 import OpenPickleKit
 import SwiftUI
 
-/// 승인 카드 (docs/DESIGN.md 6.3). 사람이 단추를 직접 눌러야만 승인된다. Return 이나 단축키로는 되지 않는다.
+/// 승인 카드 (docs/DESIGN.md 6.3). 사람이 단추를 직접 눌러야만 승인된다. Return 이나 빈칸이나 단축키로는 되지 않는다.
 struct ApprovalCardView: View {
     let approval: Approval
     let availability: ApprovalAvailability
@@ -14,8 +14,6 @@ struct ApprovalCardView: View {
     let onDecide: (Bool) -> Void
 
     @State private var guarded = false
-    /// 카드를 눌러 초점이 온 채로 빈칸을 쳐도 결정되지 않게 한다. 키보드로 단추를 누르겠다고 설정한 맥에서만 초점을 받는다.
-    private let byKeyboard = NSApp.isFullKeyboardAccessEnabled
 
     private var tone: NSColor {
         switch approval.risk.uppercased() {
@@ -76,8 +74,8 @@ struct ApprovalCardView: View {
             }
             TimelineView(.periodic(from: .now, by: 1)) { expiry(ApprovalExpiry(approval.expiresAt, now: $0.date)) }
             HStack(spacing: 8) {
-                Button("거절") { onDecide(false) }.buttonStyle(WideButton()).focusable(byKeyboard)
-                Button("승인") { onDecide(true) }.buttonStyle(WideButton(primary: true)).focusable(byKeyboard)
+                Button("거절") { onDecide(false) }.buttonStyle(WideButton()).focusable(false)
+                Button("승인") { onDecide(true) }.buttonStyle(WideButton(primary: true)).focusable(false)
             }
             .disabled(availability != .actionable).allowsHitTesting(!guarded).padding(.top, 10)
         }

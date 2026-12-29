@@ -58,6 +58,12 @@ final class ComposerTextView: NSTextView {
 
     func focus() { window?.makeFirstResponder(self) }
 
+    /// 키보드로 단추를 고르게 설정한 맥에서는 창을 처음 띄울 때 첫 단추가 초점을 가져간다.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.initialFirstResponder = self
+    }
+
     /// 답을 읽다가 글자를 치면 여기에 쓴다.
     func take(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.isDisjoint(with: [.command, .control]), let typed = event.characters?.unicodeScalars.first,
@@ -77,6 +83,8 @@ final class ComposerTextView: NSTextView {
     override func doCommand(by selector: Selector) {
         switch selector {
         case #selector(insertNewline(_:)): if shifted { insertNewlineIgnoringFieldEditor(nil) } else { submit() }
+        case #selector(insertTab(_:)): window?.selectNextKeyView(self)
+        case #selector(insertBacktab(_:)): window?.selectPreviousKeyView(self)
         case #selector(cancelOperation(_:)), #selector(complete(_:)): onCancel()
         default: super.doCommand(by: selector)
         }
