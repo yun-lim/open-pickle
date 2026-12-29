@@ -43,6 +43,14 @@ class VaultListClientTest {
     }
 
     @Test
+    fun `인증 앱 설정 키도 저장했는지 안다`() = runBlocking {
+        val state = client(200, """{"items":[
+            {"id":"vlt_1","kind":"login","label":"a","domains":["a.com"],"fields":["password","totp","username"]},
+            {"id":"vlt_2","kind":"login","label":"b","domains":["b.com"],"fields":["password","username"]}]}""").list()
+        assertEquals(listOf(true, false), (state as VaultListState.Available).items.map { it.hasKey })
+    }
+
+    @Test
     fun `목록을 읽지 못한 이유를 나눈다`() = runBlocking {
         assertEquals(VaultListState.Available(emptyList()), client(200, """{"items":[]}""").list())
         assertEquals(VaultListState.Disabled, client(503, disabled).list())
@@ -63,6 +71,7 @@ class VaultListClientTest {
         val items = (state as VaultUsesState.Available).items
         assertEquals(VaultUse("cgv-main", "m.cgv.co.kr", listOf("username", "password"), "2026-12-27T00:00:00Z"), items[0])
         assertEquals(listOf("로그인 ID, 비밀번호", "카드 번호, cvc"), items.map { it.fieldsText })
+        assertEquals("인증 앱 코드", VaultUse(host = "m.cgv.co.kr", fields = listOf("totp")).fieldsText)
         assertEquals(null, items[1].label)
         assertFalse(state.toString().contains("fixture-secret"))
         assertEquals("GET https://example.test/api/v1/vault/uses", requests.single().let { "${it.method} ${it.url}" })
