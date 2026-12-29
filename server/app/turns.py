@@ -122,8 +122,10 @@ class Answer:
     stopping: bool = False
     # 멈추라고 한 것을 저장하는 동안 잡는다. 저장하지 못하면 이어서 하므로, 그사이 이 답은 다음 일을 시작하지 않고 기다린다.
     being_stopped: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # 마지막으로 승인한 뒤에 멈추라고 했다. 저장하지 못해 답을 이어서 해도 그 승인으로는 버튼을 누르지 않는다.
-    stop_asked: bool = False
+    # 멈추라고 했는데 저장소가 답하지 않아 멈추지 못한 때와, 승인을 저장하기 시작한 때. 답은 이어서 하지만, 멈추지 못하기 전에 한
+    # 승인으로는 버튼을 누르지 않는다.
+    unstopped_at: float = 0
+    approved_at: float = 0
     # 더 받지 않는데 끝나기를 기다리는 말이 있다. 그 말이 막히지 않게 승인 카드를 띄워 두지 않는다.
     awaited: bool = False
     # 이어서 온 말 전에 다 쓴 답이 있다. 승인하지 않아도 그 답은 남긴다.

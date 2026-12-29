@@ -7,8 +7,10 @@ import time
 
 import pytest
 
+from app import main
 from app.approvals import assess_risk, needs_approval
 from app.cards import plain_card
+from app.resume import STOP_ASKED
 from app.schemas import RiskLevel
 from app.store import InMemoryStore
 from app.tools import browser_session, look_around
@@ -513,6 +515,44 @@ def test_a_first_press_that_fails_does_not_fail_the_answer(deepseek, shop, monke
     assert answer.startswith("시간표입니다") and (UNDONE in answer) is not goes_on
     assert answer.count("⚠️") == (not goes_on)
     assert [one["execution"] for one in cards(client, "approved")] == ["failed"]
+
+
+@needs_chromium
+@pytest.mark.parametrize("at", [1, 2], ids=["the approved press", "a press without a card"])
+def test_a_stop_that_could_not_be_saved_ends_it(deepseek, shop, monkeypatch, at):  # noqa: F811
+    """누르기 바로 전에 멈추라고 했는데 저장하지 못했다. 앞서 받은 카드로는 더 누르지 않고, 누르지 않았다고 답에 남긴다."""
+    monkeypatch.setattr(test_browser_session, "page_for", lambda *request: DID + TIMES)
+    first, second = ("from", "출발지 선택"), ("to", "도착지 선택")
+    visit, *presses = two_presses(shop[0])
+    client, _ = deepseek([visit, *presses, presses[1], text_reply("시간표입니다")])
+    shopping(client)
+    runtime, prepare, tries = client.app.state.runtime, browser_session.BrowserSessions._prepare, []
+    add_audit = runtime.store.add_audit
+
+    async def not_saved(actor, action, *rest):
+        if action == STOP_ASKED:
+            raise RuntimeError("저장소가 답하지 않는다")
+        return await add_audit(actor, action, *rest)
+
+    async def stop_first(*args):
+        tries.append(args)
+        if len(tries) == at:
+            with pytest.raises(RuntimeError):
+                await main._stop_answer(runtime, task_id)
+        await prepare(*args)
+
+    monkeypatch.setattr(runtime.store, "add_audit", not_saved)
+    monkeypatch.setattr(browser_session.BrowserSessions, "_prepare", stop_first)
+    task_id = chat(client, f"{shop[0]} 에서 시간표 찾아 줘")["task_id"]
+    for n in (1, 2):
+        (card,) = wait_for_cards(client, 1)
+        assert card["card"]["title"] == look_around.TITLE and len(cards(client, "approved")) == n - 1
+        decide(client, card["id"], "approve")
+    answer = wait_for_task(client, task_id, "completed")["result"]
+    assert "⚠️ 웹페이지에서 입력하고 누르기: 실패 - 멈추라는 말을 저장하지 못해 누르지 않았습니다" in answer
+    done = [name for name, _ in (first, second, second)]
+    del done[at - 1]
+    assert [seen for seen in shop[1] if "did" in seen] == [f"GET /did?{name}" for name in done]
 
 
 @needs_chromium

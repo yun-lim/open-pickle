@@ -583,6 +583,36 @@ def test_a_press_approved_after_a_failed_stop_is_pressed(talk, monkeypatch):  # 
     assert (len(began), len(pressed)) == (2, 1)
 
 
+@pytest.mark.parametrize("first", ["stop", "approval"])
+def test_a_press_approved_while_the_stop_is_being_saved_is_not_made(talk, monkeypatch, first):  # noqa: F811
+    """멈추라고 한 것과 승인한 것을 함께 저장하다가, 어느 쪽을 먼저 눌렀든 멈추라고 한 것은 저장하지 못했다."""
+    client, _, _ = talk([tool_reply("press"), text_reply("끝")], [text_reply("끝")])
+    _, pressed, press = add_press(client)
+    press()
+    task_id = say(client, "주문해 줘")["task_id"]
+    card = wait_for_task(client, task_id, "waiting_approval")["approval_id"]
+    saving, gate = saving_slowly(client, monkeypatch, saved=False)
+    if first == "stop":
+        stop(client, task_id)
+        until(lambda: saving)
+        assert decide(client, card, "approve").status_code == 200
+        client.portal.call(_release, gate)
+    else:
+        store = client.app.state.runtime.store
+        decide_approval = store.decide_approval
+
+        async def stopped_first(*args):
+            gate.set()
+            with pytest.raises(RuntimeError):
+                await main._stop_answer(client.app.state.runtime, task_id)
+            return await decide_approval(*args)
+
+        monkeypatch.setattr(store, "decide_approval", stopped_first)
+        assert decide(client, card, "approve").status_code == 200
+    wait_for_task(client, task_id, "failed")
+    assert (pressed, execution(client, card)) == ([], "failed")
+
+
 @pytest.mark.parametrize("limit", ["save", "action"])
 def test_a_press_does_not_wait_long_for_the_stop_to_be_saved(talk, monkeypatch, limit):  # noqa: F811
     """저장이 오래 걸리면 기다리기를 그만둔다. 일의 제한 시간이 먼저 지나 '미확인' 이 되면 안 된다."""

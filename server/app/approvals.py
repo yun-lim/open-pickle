@@ -249,7 +249,7 @@ async def execute_approved(
                 logger.exception("could not record that it was not done: %s", name)
             return ToolOutcome(
                 name, False, str(exc), approval_id,
-                changed=changes and unsure, looks_around=looks, same_as=exc.same_as,
+                changed=changes and unsure, looks_around=looks, same_as=exc.same_as, told=exc.told,
             )
         await store.finish_execution(approval_id, "succeeded")
         return ToolOutcome(name, True, content, approval_id, changed=changes, looks_around=looks)
@@ -314,6 +314,8 @@ def receipt(outcomes: list[ToolOutcome], tools: ToolRegistry) -> str:
             return f"⏳ {tools.title(o.name)}: 승인을 기다리는 중"
         if o.unasked:
             return f"⚠️ {o.unasked}"
+        if o.told:
+            return f"⚠️ {tools.title(o.name)}: 실패 - {o.content}"
         return f"⚠️ {tools.title(o.name)}: {'일부는 ' if o.name in worked else ''}{_why_not(o)}"
 
     lines += dict.fromkeys(map(undone, _not_done(outcomes, tools)))
@@ -335,7 +337,8 @@ def _not_done(outcomes: list[ToolOutcome], tools: ToolRegistry) -> list[ToolOutc
     """승인 없이 부른 것 중 끝내 하지 못한 것.
 
     찾거나 읽는 툴은 한 곳이 안 되면 다른 곳을 보므로 한 번이라도 됐거나 다른 툴이 찾아왔으면 뺀다. 바꾸는 툴은
-    다른 것이 됐다고 실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것과 됐는지 모르는 것은 언제나 남긴다.
+    다른 것이 됐다고 실패를 숨기지 않게, 같은 것을 다시 해서 됐을 때만 뺀다. 승인하지 않은 것, 됐는지 모르는 것, 멈추라고 해서
+    누르지 않은 것(told)은 언제나 남긴다.
     승인받아 바꾼 것은 앞의 실패를 지우지 않는다. 제목이 같은 다른 날 일정이나 같은 사람에게 보내는 다른 메일일 수 있다.
     실패한 인자를 그대로 두고 모자란 것만 더해 다시 했으면 같은 일이다.
     """
@@ -357,7 +360,7 @@ def _not_done(outcomes: list[ToolOutcome], tools: ToolRegistry) -> list[ToolOutc
         o
         for n, o in enumerate(outcomes)
         if not (o.ok or (o.approval_id and not o.looks_around))
-        and (o.denied or o.changed or not made_up_for(n, o))
+        and (o.denied or o.changed or o.told or not made_up_for(n, o))
     ]
 
 

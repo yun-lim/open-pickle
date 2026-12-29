@@ -1940,11 +1940,14 @@ class BrowserSessions:
                     failed = ToolError(_not_done(number, step, stuck, cover))
                     failed.same_as = _not_done(number, step, stuck, first)
                     raise failed from None
-            saved = (stop_was_saved := stop_saved.get()) is None or await stop_was_saved()
+            saved = not approved or (stop_was_saved := stop_saved.get()) is None or await stop_was_saved()
             if stop_wanted.get()():
                 raise ToolError(STOPPED_BEFORE)
             if not saved:
-                raise ToolError(STOP_NOT_SAVED)
+                window.looking = None  # 찾아보기도 다시 승인받아야 누른다
+                not_pressed = ToolError(STOP_NOT_SAVED)
+                not_pressed.told = True
+                raise not_pressed
             if is_link:
                 # 페이지의 스크립트를 거치지 않고 주소로 이동한다.
                 url = urldefrag(element.href).url

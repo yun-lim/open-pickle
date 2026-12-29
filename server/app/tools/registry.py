@@ -60,6 +60,8 @@ class ToolError(Exception):
 
     # 글에 저절로 바뀌는 것이 들어 있으면, 같은 실패인지 이 글로 견준다.
     same_as: str = ""
+    # 까닭을 답의 실행 기록에도 적는다. 승인 없이 부른 툴의 까닭은 보통 모델에게만 알린다.
+    told: bool = False
 
 
 class ToolUnsure(ToolError):
@@ -221,6 +223,8 @@ class ToolOutcome:
     looks_around: bool = False
     # 실패가 앞의 것과 같은지 content 대신 견줄 글 (ToolError.same_as)
     same_as: str = field(default="", repr=False)
+    # content 를 답의 실행 기록에도 적는 실패 (ToolError.told)
+    told: bool = False
 
 
 class ToolRegistry:
