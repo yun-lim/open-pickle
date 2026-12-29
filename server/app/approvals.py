@@ -241,7 +241,10 @@ async def execute_approved(
         except ToolError as exc:
             unsure = isinstance(exc, ToolUnsure)
             await store.finish_execution(approval_id, "unknown" if unsure else "failed")
-            return ToolOutcome(name, False, str(exc), approval_id, changed=changes and unsure, looks_around=looks)
+            return ToolOutcome(
+                name, False, str(exc), approval_id,
+                changed=changes and unsure, looks_around=looks, same_as=exc.same_as,
+            )
         await store.finish_execution(approval_id, "succeeded")
         return ToolOutcome(name, True, content, approval_id, changed=changes, looks_around=looks)
     except Exception as exc:

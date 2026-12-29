@@ -37,6 +37,8 @@ REDACTED_FIELDS = {
     "username", "password", "number", "holder", "value", "name", "line1", "line2", "phone",
 }
 MIN_REDACTED_LENGTH = 4
+# 카드의 달과 해를 한 칸에 적는 곳에 넣는 08/29. 저장하지 않고 넣을 때 만든다.
+EXPIRY = "expiry"
 INJECTED = "vault.injected"
 USES_LIMIT = 100
 # 아이디와 비밀번호처럼 이만큼 안에 이어서 넣은 칸은 한 번 쓴 것으로 본다.
@@ -77,9 +79,25 @@ class VaultRecord:
         )
 
 
+# 번호의 숫자 사이에 있을 수 있는 것. 툴 결과는 JSON 으로 바꾼 뒤에도 가려 줄바꿈이 \n 이라는 두 글자일 수 있다.
+_BETWEEN_DIGITS = r"(?:[\s.·•|/–—-]|\\[nrt]){0,4}"
+CARD_NUMBER_DIGITS = range(13, 20)
+
+
+def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
+    """이 항목으로 칸에 넣을 수 있는 필드인지."""
+    return field in item.fields or (field == EXPIRY and item.kind == "card")
+
+
 def _redaction_pattern(value: str) -> str:
     if value.isdigit() and len(value) >= 8:
-        return r"[\s-]?".join(value)
+        whole = _BETWEEN_DIGITS.join(value)
+        if len(value) not in CARD_NUMBER_DIGITS:
+            return whole
+        # 카드 번호는 네 자리씩 다른 줄이나 표의 칸에, 칸의 이름을 끼워 보여 주기도 한다.
+        ends = {14: (4, 10, 14), 15: (4, 10, 15)}.get(len(value), (4, 8, 12, 16, 19))
+        parts = filter(None, (value[start:end] for start, end in zip((0, *ends), ends, strict=False)))
+        return whole + r"|(?<!\d)" + r"(?!\d)[\s\S]{0,40}?(?<!\d)".join(parts) + r"(?!\d)"
     variants = {value, quote(value, safe=""), json.dumps(value)[1:-1]}
     return "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
 
@@ -126,7 +144,13 @@ class Vault:
         required, optional = s.VAULT_FIELDS[record.kind]
         if not set(fields) <= required | optional:
             raise ToolError("이 항목에 없는 필드입니다")
-        values = {} if required <= set(fields) else self._decrypt(record)
+        try:
+            values = self._decrypt(record)
+        except ToolError:
+            # 볼트 키가 바뀌어 열 수 없는 항목도 필수 값을 모두 다시 적으면 쓸 수 있다.
+            if not required <= set(fields):
+                raise
+            values = {}
         values |= {name: value.get_secret_value() for name, value in fields.items()}
         changed = self._seal(replace(record, fields=sorted(values)), values)
         return changed.public() if await self._store.update_vault_record(changed) else None
@@ -148,10 +172,12 @@ class Vault:
         for _, item_id, detail, at in await self._store.list_audit_since(
             datetime.fromtimestamp(0, UTC), INJECTED
         ):
-            host, name = detail["host"], detail["field"]
+            host, names = detail["host"], [detail["field"]]
+            if names == [EXPIRY]:
+                names = ["exp_month", "exp_year"]
             last = uses[-1] if uses else None
             if last and (last.item_id, last.host) == (item_id, host) and at - last.used_at <= SAME_USE:
-                fields = list(dict.fromkeys([*last.fields, name]))
+                fields = list(dict.fromkeys([*last.fields, *names]))
                 uses[-1] = last.model_copy(update={"fields": fields, "used_at": at})
             else:
                 uses.append(
@@ -159,7 +185,7 @@ class Vault:
                         item_id=item_id,
                         label=labels.get(item_id),
                         host=host,
-                        fields=[name],
+                        fields=names,
                         used_at=at,
                     )
                 )
@@ -195,13 +221,17 @@ class Vault:
         record = await self._store.get_vault_record(item_id)
         if record is None:
             raise ToolError("볼트에 없는 항목입니다")
-        if field not in record.fields:
+        if not can_fill(record, field):
             raise ToolError("볼트 항목에 없는 필드입니다")
         target = urlparse(url)
         host = target.hostname or ""
         if target.scheme != "https" or not is_domain_allowed(host, record.domains):
             raise ToolError("이 볼트 항목은 현재 페이지에 입력할 수 없습니다. 등록한 도메인이 아닙니다")
-        value = self._decrypt(record)[field]
+        values = self._decrypt(record)
+        if field == EXPIRY:
+            value = f"{values['exp_month'].strip().zfill(2)}/{values['exp_year'].strip()[-2:]}"
+        else:
+            value = values[field]
         self._remember(field, value)
         await self._store.add_audit(
             "system", INJECTED, item_id, {"field": field, "host": host}
@@ -215,6 +245,8 @@ class Vault:
             raise RuntimeError("vault value could not be written")
 
     def _remember(self, field: str, value: str) -> None:
+        if field == "number":
+            value = re.sub(r"[\s-]", "", value)
         if field in REDACTED_FIELDS and len(value) >= MIN_REDACTED_LENGTH:
             self._injected[value] = re.compile(_redaction_pattern(value))
 

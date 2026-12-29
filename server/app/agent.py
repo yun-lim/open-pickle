@@ -64,6 +64,7 @@ from .speech import asks_for_words, asks_to_act
 from .timed import asks_to_set
 from .tools.addresses import KnownAddresses
 from .tools.registry import (
+    AskFirst,
     Tool,
     ToolError,
     ToolOutcome,
@@ -128,6 +129,9 @@ CREATE_IMAGE = "create_image"
 CREATE_VIDEO = "create_video"
 RECEIVE_VIDEO = "receive_video"
 MEDIA_TOOLS = (CREATE_IMAGE, CREATE_VIDEO, RECEIVE_VIDEO)
+LEARN = "learn_from_google"
+DROP_LEARNED = "drop_learned"
+LEARN_TOOLS = (LEARN, DROP_LEARNED)
 WRITE_ON_IMAGE = "write_on_image"
 PAGE_PHOTO = "browser_photo"
 # 만든 파일을 이번 답에 바로 붙이는 툴
@@ -251,7 +255,8 @@ SYSTEM_PROMPT = (
     "로그인해 달라고 하면 되묻지 말고 그 사이트의 로그인 화면을 연다. 볼트에 없으면 바로 browser_ask_login 으로 저장 카드를 띄운다. "
     "'볼트', '볼트 열어' 라고만 해도 방금 이야기한 사이트로 그렇게 하고, 그런 사이트가 없으면 vault_ask_login 을 부른다. "
     "그 툴이 없거나 캡차, 2단계 인증이면 browser_ask_user 로 사용자에게 넘기고, "
-    "결제의 마지막 버튼은 늘 사용자가 직접 누르게 넘긴다. "
+    "결제 화면에 카드 정보가 필요하면 볼트의 카드를 넣고, 없으면 browser_ask_card 로 저장 카드를 띄운다. "
+    "CVC 와 결제의 마지막 버튼은 늘 사용자가 직접 하게 넘긴다. "
     "사용자가 기억해 달라고 하면 memory_save 로 저장하고 무엇을 기억했는지 짧게 알린다. 저장하지 않았으면 "
     "기억했다고 말하지 않는다. 말하다 나온 사실은 답한 뒤 시스템이 따로 골라 기억하므로 저장하지 않아도 된다. "
     "비밀번호와 카드번호는 기억에 저장하지 말고 앱의 볼트에 넣으라고 안내한다. "
@@ -420,7 +425,7 @@ async def _run_tool(
         try:
             card = await tool.check(arguments)
         except ToolError as exc:
-            return ToolOutcome(call.name, False, str(exc))
+            return ToolOutcome(call.name, False, str(exc), skipped=isinstance(exc, AskFirst))
     risk = assess_risk(tool, arguments)
     if card is not None:
         risk = raise_risk(risk, card.risk)
@@ -509,7 +514,7 @@ async def _run_tool(
         raise
     except ToolError as exc:
         # 링크를 여는 low 동작도 폼을 보낸 뒤 답을 받지 못할 수 있다.
-        return ToolOutcome(call.name, False, str(exc), changed=isinstance(exc, ToolUnsure))
+        return ToolOutcome(call.name, False, str(exc), changed=isinstance(exc, ToolUnsure), same_as=exc.same_as)
     except Exception:
         logger.exception("tool failed: %s", call.name)
         return ToolOutcome(call.name, False, "툴 실행 중 오류가 발생했습니다", changed=changes)
@@ -626,6 +631,7 @@ async def run_agent(
     quick: bool = False,
     in_back: bool = False,
     hidden: Collection[str] = (),
+    on_busy: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -652,6 +658,7 @@ async def run_agent(
     in_back 은 맡긴 일인지이다. on_more 는 시작하기 전에 바뀐 것까지 도중에 바뀐 조건을 돌려주고, 끝날 무렵에 바뀌어도
     반영할 수 있게 상한을 그때부터 다시 센다(MAX_RECOUNTS 번까지).
     hidden 은 지금은 쓸 데가 없어 모델에 보이지 않을 툴의 이름이다. 도중에 바뀔 수 있다.
+    on_busy 는 바쁜 모델 서버를 기다리기 시작할 때마다 부른다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -892,6 +899,7 @@ async def run_agent(
             messages=messages,
             max_tokens=ANSWER_TOKENS,
             patient=patient,
+            on_busy=on_busy,
         )
         chunks: list[ModelChunk] = []
         cut = False
@@ -970,6 +978,7 @@ async def run_agent(
                         REPLY_MAX_TOKENS,
                     ),
                     patient=limits.patient,
+                    on_busy=on_busy,
                     must_call_tool=must_act,
                     # 마무리할 때는 생각하다가 상한에 닿아 찾은 것까지 버리지 않게, 툴을 강제할 때는 함께 받지 않는 모델
                     # 서버가 있어 끈다.
@@ -1217,7 +1226,7 @@ async def run_agent(
                             screen["content"] = SUPERSEDED
                         screen = result
                     if not (outcome.ok or outcome.denied or outcome.skipped):
-                        failure = (outcome.name, outcome.content, _failed_at(tool, call.arguments))
+                        failure = (outcome.name, outcome.same_as or outcome.content, _failed_at(tool, call.arguments))
                         # 한꺼번에 부른 길찾기 셋이 같은 출발지를 못 찾은 것은, 까닭을 보고 고칠 기회가 없었으므로 한 번으로 센다.
                         # 승인받고 실패한 것은 하나씩 센다. 카드를 거듭 누르게 하지 않는다.
                         tried = failed.setdefault(failure, set())
