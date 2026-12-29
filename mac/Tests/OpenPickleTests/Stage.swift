@@ -76,6 +76,13 @@ final class Stage {
         }
     }
 
+    /// `point` 로 끌어 온 것을 받을 칸. 앞에 있는 것부터, 받겠다고 한 가장 안쪽의 것이다.
+    func takesDrags(at point: NSPoint, _ view: NSView) -> NSView? {
+        guard !view.isHidden, view.convert(view.bounds, to: nil).contains(point) else { return nil }
+        for inside in view.subviews.reversed() { if let found = takesDrags(at: point, inside) { return found } }
+        return view.registeredDraggedTypes.isEmpty ? nil : view
+    }
+
     func picture(_ name: String) { OpenPickleTests.picture(window.contentView, name) }
 }
 
@@ -94,6 +101,34 @@ private final class KeyWindow: NSWindow {
     override var isMainWindow: Bool { true }
     /// 아무도 받지 않은 키로 소리를 내지 않는다.
     override func noResponder(for eventSelector: Selector) {}
+}
+
+/// 끌어 온 것.
+final class Drag: NSObject, NSDraggingInfo {
+    private let board: NSPasteboard
+    private let window: NSWindow
+    private let point: NSPoint
+
+    init(_ board: NSPasteboard, _ window: NSWindow, _ point: NSPoint) { (self.board, self.window, self.point) = (board, window, point) }
+
+    var draggingPasteboard: NSPasteboard { board }
+    var draggingDestinationWindow: NSWindow? { window }
+    var draggingLocation: NSPoint { point }
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggedImageLocation: NSPoint { point }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }
 
 extension SelectableText {

@@ -125,17 +125,15 @@ final class ComposerTextView: NSTextView {
         return true
     }
 
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        sender.draggingPasteboard.types?.contains(.fileURL) == true ? .copy : super.draggingEntered(sender)
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        sender.draggingPasteboard.types?.contains(.fileURL) == true ? .copy : super.draggingUpdated(sender)
-    }
-
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { brings(sender) ? .copy : super.draggingEntered(sender) }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { brings(sender) ? .copy : super.draggingUpdated(sender) }
+    /// NSTextView 에 맡기면 파일은 놓지 못하게 한다.
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { brings(sender) || super.prepareForDragOperation(sender) }
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        sender.draggingPasteboard.types?.contains(.fileURL) == true ? attach(from: sender.draggingPasteboard) : super.performDragOperation(sender)
+        brings(sender) ? attach(from: sender.draggingPasteboard) : super.performDragOperation(sender)
     }
+
+    private func brings(_ files: any NSDraggingInfo) -> Bool { files.draggingPasteboard.types?.contains(.fileURL) == true }
 }
 
 struct ComposerText: NSViewRepresentable {

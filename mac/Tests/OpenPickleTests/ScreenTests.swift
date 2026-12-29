@@ -349,6 +349,35 @@ private func png(_ width: Int, _ height: Int) throws -> Data {
 }
 
 @MainActor
+@Test func aFileCanBeDroppedAnywhereInTheWindow() async throws {
+    let server = FakeServer()
+    server.on("POST /files", #"{"id":"file_1","name":"메모.txt","mime":"text/plain","size":3,"kind":"text"}"#)
+    let stage = Stage(chat: await opened(server, (0..<30).map { message("m\($0)", $0 % 2 == 0 ? "user" : "assistant", "\($0)번째 글입니다.", at: $0) }))
+    await stage.raise()
+    let file = URL.temporaryDirectory.appending(path: "op-mac-test-\(UUID().uuidString).txt")
+    try Data("abc".utf8).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let board = NSPasteboard(name: .init("op-mac-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.writeObjects([file as NSURL])
+
+    let places = [NSPoint(x: 400, y: 400), NSPoint(x: 700, y: 300), stage.composer.convert(NSPoint(x: 30, y: 8), to: nil)]
+    for (number, point) in places.enumerated() {
+        let target = try #require(stage.takesDrags(at: point, stage.window.contentView!))
+        let drag = Drag(board, stage.window, point)
+        #expect(target.draggingEntered(drag) == .copy)
+        #expect(target.draggingUpdated(drag) == .copy)
+        #expect(target.prepareForDragOperation(drag))
+        #expect(target.performDragOperation(drag))
+        target.concludeDragOperation(drag)
+        await stage.until { server.requests("POST /files").count == number + 1 }
+        #expect(server.requests("POST /files").count == number + 1)
+    }
+    #expect(stage.composer.string.isEmpty)
+}
+
+@MainActor
 @Test func filesInAnswersAreShownWithoutMovingTheList() async throws {
     let server = FakeServer()
     server.on("GET /files/f1", try png(1_200, 800))
