@@ -662,7 +662,8 @@ def test_what_the_user_asked_to_forget_is_not_kept_by_the_second_look(deepseek, 
         {"role": "system", "content": ABOUT_PROMPT},
         {
             "role": "user",
-            "content": f"[앞의 대화]\n말1 (바로 앞): {PILLS}\n   비서의 답: 힘드시겠어요\n[/앞의 대화]\n[부탁] {after}",
+            "content": f"[앞의 대화]\n말1 (바로 앞): {PILLS}\n   비서의 답: 힘드시겠어요\n[/앞의 대화]\n[부탁] {after}\n"
+            "[그 뒤의 대화]\n비서의 답: 네\n[/그 뒤의 대화]",
         },
     ]
     assert questions(sent) == [f"[말] {PILLS}\n[그 뒤에 한 말] {after}\n[사실] {PILLS_FACT['fact']}"]
@@ -687,13 +688,51 @@ def test_asking_not_to_keep_one_thing_does_not_lose_the_others(deepseek, said, f
 
 
 @pytest.mark.asks
-@pytest.mark.parametrize("reply", ["말3", "모르겠습니다", "말1, 말2"])
+@pytest.mark.parametrize(
+    "reply",
+    ["말3", "모르겠습니다", "말1, 말2", "말1,말2.", "말1, 2", "말1~2", "말1-2", "말1과 2", "말1, 말3", "말1 (약 이야기)", "없음, 말1", ""],
+)
 def test_when_it_is_not_clear_what_to_forget_everything_before_is_asked(deepseek, reply):  # noqa: F811
     client, sent = deepseek([facts(BIRTHDAY_FACT, PILLS_FACT), text_reply(reply), text_reply("아님")])
     say(client, (BIRTHDAY, "인형이요"), (PILLS, "힘드시겠어요"), ("그거 잊어 줘", "네"))
     tidy(client)
     assert memories(client) == [] and len(sent) == 4, "무엇을 두고 한 말인지는 한 번만 묻는다"
     assert ["그거 잊어 줘" in x for x in questions(sent)] == [True, True]
+
+
+@pytest.mark.asks
+@pytest.mark.parametrize(
+    ("then", "about", "left"),
+    [
+        ([("둘 다", "네, 둘 다 저장하지 않겠습니다")], "말1, 말2", []),
+        ([("아니 약 말고 생일", "네, 생일을 저장하지 않겠습니다")], "말1", [PILLS_FACT["fact"]]),
+        ([("잠깐만", "네"), ("생일 얘기도", "네, 생일도요"), ("고마워", "네")], "말1, 말2", []),
+    ],
+)
+def test_what_to_forget_can_be_made_clear_afterwards(deepseek, then, about, left):  # noqa: F811
+    asked, meant = "그건 저장하지 마", "약 이야기만요, 생일도요?"
+    # '생일' 이 든 말은 한 번 더 본다.
+    looks = [facts(BIRTHDAY_FACT, PILLS_FACT), *[facts()] * ("생일" in str(then))]
+    client, sent = deepseek([*looks, text_reply(about), text_reply("아님"), text_reply("맞음" if left else "아님")])
+    say(client, (BIRTHDAY, "인형이요"), (PILLS, "힘드시겠어요"), (asked, meant), *then)
+    tidy(client)
+    later = "".join(f"사용자: {text}\n비서의 답: {answer}\n" for text, answer in then[:2])
+    assert sent[len(looks)]["messages"][1]["content"].endswith(
+        f"[부탁] {asked}\n[그 뒤의 대화]\n비서의 답: {meant}\n{later}[/그 뒤의 대화]"
+    )
+    assert memories(client) == left and [asked in x for x in questions(sent)] == [True, not left]
+
+
+@pytest.mark.asks
+def test_every_memory_that_was_deleted_is_shown(deepseek):  # noqa: F811
+    client, sent = deepseek([facts(BIRTHDAY_FACT, PILLS_FACT), text_reply("말1, 말2"), text_reply("아님")])
+    *_, task_id = say(client, (PILLS, "힘드시겠어요"), (BIRTHDAY, "인형이요"), ("아까 저장한 거 지워 줘", "두 가지를 지웠습니다"))
+    for fact in (PILLS_FACT, BIRTHDAY_FACT):
+        record(client, task_id, f"memory_forget: 지웠습니다: {fact['fact']}")
+    tidy(client)
+    gone = f"아까 저장한 거 지워 줘 (이때 지운 기억: {PILLS_FACT['fact']} / {BIRTHDAY_FACT['fact']})"
+    assert f"[부탁] {gone}\n" in sent[1]["messages"][1]["content"]
+    assert memories(client) == [] and [gone in x for x in questions(sent)] == [True, True]
 
 
 @pytest.mark.asks
