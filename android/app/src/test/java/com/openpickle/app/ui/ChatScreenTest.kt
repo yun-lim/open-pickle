@@ -2373,6 +2373,11 @@ internal class ChatServer {
 
     /** 앱이 연결하면서 그릴 수 있다고 알린 카드. */
     @Volatile private var appCards = ""
+
+    /** 앱이 연결하면서 폰에서 볼 수 있다고 알린 것과, 폰에서 찾아 돌려준 답. */
+    @Volatile var appPhone = ""
+        private set
+    val phoneAnswers = CopyOnWriteArrayList<String>()
     private val status = ConcurrentHashMap<String, String>()
     /** 맡긴 일의 제목과 지금까지 한 일. */
     private val jobs = ConcurrentSkipListMap<String, Pair<String, List<String>>>()
@@ -2606,6 +2611,9 @@ internal class ChatServer {
         emit("vault.login.requested", """{"login":${loginJson(id)}}""")
     }
 
+    fun askPhone(id: String, name: String) =
+        emit("phone.lookup.requested", """{"lookup":{"id":"$id","kind":"contacts","names":["$name"],"start":null,"end":null,"query":"","limit":10}}""")
+
     /** 다른 기기에서 끝냈거나, 이 앱이 끝낸 답보다 이벤트가 먼저 왔다. */
     fun endHandover(id: String) {
         handovers = without(handovers, id)
@@ -2679,8 +2687,10 @@ internal class ChatServer {
         val path = target.removePrefix("/api/v1").substringBefore('?')
         log += "$method $path" + if ("execution=" in target) "?execution" else ""
         if (path == "/ws/chat") appCards = headers["x-app-cards"].orEmpty()
+        if (path == "/ws/chat") appPhone = headers["x-app-phone"].orEmpty()
         if (path == "/ws/chat") return stream(call, headers.getValue("sec-websocket-key"))
         val body = String(input.readNBytes(headers["content-length"]?.toInt() ?: 0))
+        if (path.startsWith("/phone/lookups/")) phoneAnswers += body
         if (path == "/conversations/main" || path == "/chat/messages") gone = false
         val missing = gone && path.startsWith("/conversations/") || !canFind && (path.endsWith("/search") || path.endsWith("/files"))
         val reply = when {

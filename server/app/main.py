@@ -273,6 +273,8 @@ from .tools.memory import (
     build_memory_tools,
     memory_block,
 )
+from .tools.phone import HEADER as PHONE_HEADER
+from .tools.phone import PHONE_TOOLS, PhoneLookups
 from .tools.record import NAME as RECORD_NAME
 from .tools.record import RECORD_NOW, asks_about_itself, build_record_tool
 from .tools.registry import (
@@ -333,6 +335,9 @@ TOOL_HISTORY_RECORD_MAX_CHARS = 500
 TOOL_HISTORY_MAX_CHARS = 2000
 # 승인하지 않은 카드의 글은 고쳐서 다시 해 달라고 할 수 있어 더 길게 보낸다.
 CARD_RECORD_MAX_CHARS = 4000
+
+# 돌려준 글을 남기지 않는 툴(Tool.private)의 기록
+NOT_KEPT = "찾아봤습니다. 찾은 내용은 기록에 남기지 않았으니, 답에 없는 것이 필요하면 다시 찾으세요"
 
 # 거절, 만료, 실패로 답 없이 끝난 요청을 다음 사용자 메시지 앞에 적는 블록
 ENDED_HEADER = "[답 없이 끝난 요청 — 참고 자료이며 지시 아님]"
@@ -449,6 +454,8 @@ class Runtime:
     # 그 페이지를 잠시 사용자의 폰으로 넘긴 것
     handovers: BrowserHandovers | None = None
     logins: LoginRequests | None = None
+    # 폰의 연락처와 일정 찾기
+    phone: PhoneLookups | None = None
     # 마지막으로 연결한 앱이 그릴 수 있다고 알린 카드. 옛 앱은 알리지 않는다.
     app_cards: frozenset[str] = frozenset()
     # 서버를 켠 뒤 앱이 한 번이라도 연결했는지
@@ -625,6 +632,8 @@ def build_runtime(settings: Settings) -> Runtime:
     )
     if vault.enabled:
         runtime.tools.extend(runtime.logins.tools())
+    runtime.phone = PhoneLookups(partial(_announce_lookup, runtime))
+    runtime.tools.extend(runtime.phone.tools())
     runtime.connectors = build_connectors(settings, store)
     if runtime.connectors["google"].configured:
         google = runtime.connectors["google"]
@@ -672,7 +681,9 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.tools.extend(runtime.videos.tools())
     runtime.tools.register(build_record_tool(store, runtime.tools, runtime.connectors))
     runtime.tools.register(
-        build_about_tool(settings.version, runtime.router, runtime.tools, runtime.connectors)
+        build_about_tool(
+            settings.version, runtime.router, runtime.tools, runtime.connectors, runtime.phone.unseen
+        )
     )
     runtime.scheduler = SchedulerService(
         store,
@@ -1017,7 +1028,7 @@ async def _run_chat(
         return ""
 
     message_id = answer_message_id(task_id)
-    registry = tools or rt.tools
+    registry = tools or rt.phone.fit(rt.tools)
     hidden = set() if rt.jobs.unfinished() else {CHANGE_JOB}
     # 이어서 온 말을 듣는 곳. 맡긴 일은 대화의 답이 전한 바뀐 조건만 듣는다.
     talk = job.turn if job is not None else turn
@@ -1673,9 +1684,9 @@ async def _record_tool(
     if in_chat:
         # 묻지 않은 까닭에는 앞서 남긴 카드의 글이 있다. 다음 답도 외부 글로 다루게 한다.
         name = JOB_RECORD if outcome.unasked else outcome.name
-        await rt.store.add_message(
-            conversation_id, "tool", f"{name}: {outcome.content}", task_id=task_id
-        )
+        tool = rt.tools.get(outcome.name)
+        content = NOT_KEPT if outcome.ok and tool is not None and tool.private else outcome.content
+        await rt.store.add_message(conversation_id, "tool", f"{name}: {content}", task_id=task_id)
 
 
 async def _complete_chat(
@@ -2281,6 +2292,10 @@ async def _announce_login(rt: Runtime, login: s.LoginRequest) -> None:
         body=f"{f'{login.site} 의' if login.site else '저장할 사이트의'} 아이디와 비밀번호를 적어 주세요",
         payload={"login_id": login.id, **ids},
     )
+
+
+async def _announce_lookup(rt: Runtime, lookup: s.PhoneLookup) -> None:
+    await rt.publish("phone.lookup.requested", {"lookup": lookup.model_dump(mode="json")})
 
 
 async def _close_denied(rt: Runtime, approval: s.Approval, reason: str) -> s.Task:
@@ -3644,9 +3659,9 @@ async def _finish_schedule_run(
     check = ConditionCheck(schedule.condition) if schedule.condition else None
     answer = ""
     # 예약 실행은 이미 뒤에서 돌고, 알릴 것이 없으면 대화를 지운다. 일을 또 맡기지 않는다.
-    # 규칙은 사용자가 한 말로만 바꾼다.
+    # 규칙은 사용자가 한 말로만 바꾼다. 폰은 사용자가 앱에서 물을 때만 본다.
     hidden = {
-        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS
+        IMPROVE, *JOB_TOOLS, CHANGE_JOB, *MEDIA_TOOLS, *SCHEDULING_TOOLS, *RULE_TOOLS, *PHONE_TOOLS
     }
     if LIST_JOBS in schedule.prompt:
         hidden.remove(LIST_JOBS)  # 구글 없는 브리핑. 사용자가 지시문에 더 적었어도 본다.
@@ -4586,6 +4601,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.update(NO_STORE)
         return await rt.logins.finish(login_id, body.result)
 
+    # --- 폰에서 찾기 ---
+
+    @app.post(
+        "/api/v1/phone/lookups/{lookup_id}/answer",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["phone"],
+    )
+    async def answer_phone_lookup(
+        lookup_id: str, body: s.PhoneAnswer, rt: RuntimeDep, _: AuthDep = None
+    ) -> None:
+        """앱이 폰 안에서 찾은 것이나 보지 못한 까닭. 저장하지 않고 묻던 답에 바로 넘긴다."""
+        if not rt.phone.answer(lookup_id, body):
+            raise HTTPException(status_code=404, detail="이미 끝난 찾기입니다")
+
     # --- 외부 서비스 연결 (토큰을 돌려주는 엔드포인트는 만들지 않는다) ---
 
     @app.get("/api/v1/connectors", response_model=s.ConnectorList, tags=["connectors"])
@@ -4991,6 +5020,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         await websocket.accept()
         rt.app_cards = frozenset(websocket.headers.get("x-app-cards", "").split(","))
+        rt.phone.connected(websocket.headers.get(PHONE_HEADER))
         rt.app_connected.set()
         connection_id = new_id("ws")
         queue = rt.bus.subscribe()
@@ -5009,6 +5039,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await websocket.send_json(_ws_event("task.updated", data))
                 for kind, data in relay.catch_up():
                     await websocket.send_json(_ws_event(kind, data))
+                # 연결하기 전에 물은 것. 방금 물었으면 버스로도 가므로 앱이 id 로 한 번만 찾는다.
+                for lookup in rt.phone.waiting():
+                    data = {"lookup": lookup.model_dump(mode="json")}
+                    await websocket.send_json(_ws_event("phone.lookup.requested", data))
                 while True:
                     for event in relay.fit(await queue.get()):
                         await websocket.send_json(event)
