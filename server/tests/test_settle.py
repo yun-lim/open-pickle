@@ -187,6 +187,17 @@ def test_the_new_card_says_it_first_in_plain_words(lost, checked):
     assert len(ran) == 2
 
 
+@pytest.mark.parametrize(("done", "line"), [(None, "확인하지 못한 일: mail."), (True, "한 일: mail."), (False, "")])
+def test_what_was_settled_is_no_longer_told_as_unknown(lost, done, line):
+    client, sent, _, approval_id = lost()
+    if done is not None:
+        settle(client, approval_id, done)
+    wait_for_task(client, chat(client, "이어서 해 줘")["task_id"], "completed")
+    lines = [x for x in told(sent[-1]).splitlines() if main.DONE_ONCE in x]
+    assert len(lines) == bool(line)
+    assert all(line in x and ("확인하지 못한" in x) == (done is None) for x in lines)
+
+
 def test_two_presses_at_once_make_one_card(lost):
     client, _, _, approval_id = lost()
 
