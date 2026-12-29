@@ -524,6 +524,8 @@ class Session:
     from_vault: set[tuple[str, ...]] = field(default_factory=set)
     # 이 세션에서 넣은 볼트 값과 그 필드. 본문에서 가리지 않는 짧은 이름도 사진에서는 가린다(browser_photo).
     vault_values: list[tuple[str, str]] = field(default_factory=list, repr=False)
+    # 그 가운데 카드의 유효기간을 찾는 식(_expiry)
+    expiry: re.Pattern[str] | None = field(default=None, repr=False)
     # 칸마다 비서가 마지막에 적거나 고른 글(_bare). 여럿을 기억하면 한 칸에 차례로 적어 다른 칸의 값을 짐작해 맞힌다.
     wrote: dict[tuple[str, ...], str] = field(default_factory=dict, repr=False)
     # 비서가 켜거나 끈 칸. 사용자가 넘겨받으면 비운다.
@@ -690,22 +692,21 @@ class Session:
     def hide(self, text: str) -> str:
         for value in sorted(self.typed, key=len, reverse=True):
             text = self.typed[value].sub(TYPED, text)
-        expiry = self.expiry()
-        return text if expiry is None else expiry.sub(REDACTED, text)
-
-    def expiry(self) -> re.Pattern[str] | None:
-        """이 세션에서 넣은 카드의 유효기간. 달과 해는 날짜에도 나와 카드에 적힌 꼴(08/27)로 이어진 것만 찾는다."""
-        filled = dict(self.vault_values)
-        month, year = filled.get("exp_month", "").strip().lstrip("0"), filled.get("exp_year", "").strip()[-2:]
-        if not month or not year:
-            return None
-        return re.compile(rf"(?<![\d/])0?{re.escape(month)}\s*/\s*(?:20)?{re.escape(year)}(?![\d/])")
+        return text if self.expiry is None else self.expiry.sub(REDACTED, text)
 
     def hide_url(self, url: str) -> str:
         """검색 폼처럼 입력한 글이 주소에 들어가면 풀어서 가린다."""
         plain = unquote_plus(url)
         hidden = self.hide(plain)
         return url if hidden == plain else hidden
+
+
+def _expiry(filled: dict[str, str]) -> re.Pattern[str] | None:
+    """넣은 카드의 유효기간. 달과 해는 날짜에도 나와 카드에 적힌 꼴(08/27)로 이어진 것만 찾는다."""
+    month, year = filled.get("exp_month", "").strip().lstrip("0"), filled.get("exp_year", "").strip()[-2:]
+    if not month or not year:
+        return None
+    return re.compile(rf"(?<![\d/])0?{re.escape(month)}\s*/\s*(?:20)?{re.escape(year)}(?![\d/])")
 
 
 def _words(text: str) -> str:
@@ -2066,6 +2067,7 @@ class BrowserSessions:
                     session.vault_values += zip(("exp_month", "exp_year"), value.split("/"), strict=True)
                 else:
                     session.vault_values.append((step.field, value))
+                session.expiry = _expiry(dict(session.vault_values))
                 if step.field in CARD_FIELDS:
                     await write_card(handle, step.field, value, STEP_TIMEOUT_MS)
                 elif step.field == "totp":

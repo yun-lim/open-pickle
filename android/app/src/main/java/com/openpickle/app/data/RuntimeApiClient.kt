@@ -66,6 +66,19 @@ internal class RuntimeHttpException(val status: Int, body: String) : IOException
 /** 매 전송마다 새로 만드는 멱등키. 같은 초안의 재시도는 이 값을 그대로 쓴다. */
 internal fun newClientMessageId(): String = UUID.randomUUID().toString()
 
+/** 연결을 기다리는 사이에 [allowed] 가 아니게 됐으면 내보내지 않고 실패한다. */
+internal fun postIfStill(payload: String, allowed: () -> Boolean): RequestBody {
+    val delegate = payload.toRequestBody(JSON_MEDIA_TYPE)
+    return object : RequestBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength() = delegate.contentLength()
+        override fun writeTo(sink: BufferedSink) {
+            if (!allowed()) throw IOException("보내기 전에 껐습니다")
+            delegate.writeTo(sink)
+        }
+    }
+}
+
 /** An ambiguous response must not replay user chat or an approval decision. */
 internal fun oneShotRuntimePost(payload: String): RequestBody {
     val delegate = payload.toRequestBody(JSON_MEDIA_TYPE)
@@ -83,10 +96,12 @@ internal fun oneShotRuntimePost(payload: String): RequestBody {
  * - 인증: 모든 요청에 `Authorization: Bearer <OPEN_PICKLE_API_TOKEN>`
  * - 스트리밍: `WS /ws/chat` 에서 chat.delta / approval.requested 등을 수신
  * - 모델 API 키는 앱에 존재하지 않는다 (BYOK 키는 런타임에만 보관)
+ * - [phone] 이 있으면 서버가 폰의 연락처나 일정을 물을 때 화면에 알리지 않고 여기서 답한다.
  */
-class RuntimeApiClient(
+class RuntimeApiClient internal constructor(
     private val baseUrl: String,
     private val apiToken: String,
+    private val phone: PhoneLookups? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -646,6 +661,18 @@ class RuntimeApiClient(
         return json.decodeFromString(execute(authed(query).get().build()))
     }
 
+    /** 서버가 아직 기다리고 있었는지 돌려준다. */
+    private suspend fun answerLookup(id: String, answer: PhoneAnswer, allowed: () -> Boolean): Boolean {
+        val body = postIfStill(json.encodeToString(answer), allowed)
+        return try {
+            execute(authed("/api/v1/phone/lookups/$id/answer").post(body).build())
+            true
+        } catch (error: RuntimeHttpException) {
+            if (error.status != 404) throw error
+            false
+        }
+    }
+
     // ------------------------------------------------------------------ WebSocket
 
     /** One socket session; callers that need recovery collect [chatConnection] instead. */
@@ -655,6 +682,7 @@ class RuntimeApiClient(
                 .header("Authorization", "Bearer $apiToken")
                 // 이 앱이 그릴 수 있는 카드. 서버는 알리지 않은 앱에 그 카드를 띄우지 않는다.
                 .header("X-App-Cards", "login,card")
+                .apply { phone?.let { header("X-App-Phone", it.header()) } }
                 .build()
         } catch (_: IllegalArgumentException) {
             close(ChatReconnectStopped())
@@ -664,6 +692,10 @@ class RuntimeApiClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val event = runCatching { json.decodeFromString<WsEvent>(text) }.getOrNull()
                     ?: return
+                if (event.type == "phone.lookup.requested") {
+                    phone?.onAsked(event.data, ::answerLookup)
+                    return
+                }
                 if (trySend(event).isFailure) {
                     close(IOException("WebSocket 이벤트 버퍼 초과"))
                 }

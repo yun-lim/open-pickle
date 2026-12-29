@@ -169,6 +169,7 @@ open-pickle/
 │       ├── tools/browser_session.py← 페이지를 열어 둔 채 입력·누르기·볼트 로그인
 │       ├── tools/browser_login.py  ← 로그인 화면에서 사이트가 적힌 저장 카드 띄우기
 │       ├── tools/sites.py          ← 등록 도메인과 비슷하게 꾸민 주소
+│       ├── tools/phone.py          ← 폰의 연락처와 일정을 앱에 물어 찾기 (앱은 data/PhoneLookups.kt)
 │       └── tools/browser_worker.py← 읽기 전용 웹 읽기, 맥북 Chrome CDP 워커(미연결)
 └── android/                       ← Thin Android APK (Kotlin 2.1 + Jetpack Compose, minSdk 26 / targetSdk 35)
     ├── README.md                  ← Android 구성·연결 설정·권한

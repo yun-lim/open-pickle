@@ -8,6 +8,10 @@
     <!-- 받아쓰기. 휴대폰에 설치된 음성 인식이 소리를 글로 바꾼다 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- 물어볼 때 폰 안에서 연락처와 일정을 찾는다. 읽기만 하고 맞는 것만 서버로 보낸다 -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
     <!-- 승인 요청/태스크 완료 알림 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
