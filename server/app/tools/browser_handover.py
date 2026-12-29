@@ -46,6 +46,8 @@ PIXEL_RATIO = 2
 JPEG_QUALITY = 70
 ACTION_SECONDS = 10
 READ_SECONDS = 60
+# 새 페이지로 바뀌는 동안 그리다 오류가 나면 이만큼까지 쉬며 다시 그린다. 다음 페이지를 기다린 시간은 세지 않는다.
+MOVING_SECONDS = 3
 REASON_MAX_CHARS = 200
 READ_FIELD_SECONDS = 2
 MAX_REMEMBERED = 100
@@ -181,6 +183,11 @@ class _Handover:
         self.answered_at, self.behind_at = asyncio.get_running_loop().time(), math.inf
         if not self.dialogs:
             self.dialog_opened.clear()
+
+    def wait_ms(self) -> int:
+        """방금 답한 창 뒤의 화면을 눌러도 되기까지 남은 시간. 지금 보내는 화면이 그 뒤의 첫 화면일 수도 있다."""
+        since = max(0, asyncio.get_running_loop().time() - self.behind_at)
+        return math.ceil(max(0, BEHIND_SECONDS - since) * 1000)
 
     async def sends_again(self, leaves: asyncio.Future[None]) -> bool:
         """폼을 다시 보내도 되는지 사용자가 고를 때까지 기다린다. 묻던 화면이 없어지면(leaves) 창을 닫고 보내지 않는다."""
@@ -379,8 +386,8 @@ class BrowserHandovers:
             raise HandoverConflict("이미 끝난 화면입니다")
         return handover.info
 
-    async def screen(self, handover_id: str) -> tuple[bytes, str]:
-        """지금 화면 (JPEG) 과 그 그림에 나온 페이지의 호스트. 주소가 없는 페이지면 빈 글이다."""
+    async def screen(self, handover_id: str) -> tuple[bytes, str, int]:
+        """지금 화면 (JPEG), 그 그림에 나온 페이지의 호스트, 눌러도 되기까지 남은 밀리초. 주소가 없는 페이지면 호스트는 빈 글이다."""
         handover = self._find(handover_id)
         if handover.dialog_sent and handover.dialog_seen_at is None:
             handover.dialog_seen_at = asyncio.get_running_loop().time()
@@ -409,17 +416,26 @@ class BrowserHandovers:
         if failed:
             raise HandoverError("지금은 화면을 다룰 수 없습니다. 잠시 뒤 다시 해 주세요")
 
-    async def _window(self, handover: _Handover) -> Any:
-        """지금 창을 폰 크기로 바꾸고 CDP 연결을 돌려준다. 폭이 고정된 페이지는 폰처럼 줄여서 다 보인다."""
+    async def _window(self, handover: _Handover, waits: bool = True) -> Any:
+        """지금 창을 폰 크기로 바꾸고 CDP 연결을 돌려준다. 폭이 고정된 페이지는 폰처럼 줄여서 다 보인다.
+
+        다음 페이지가 늦게 오는 동안에는 그 페이지가 열릴 때까지 답이 오지 않는다. 지금 화면을 그릴 때는 기다리지
+        않는다(waits). 보낸 차례대로 되므로 그다음에 그리는 것에는 이미 맞아 있다.
+        """
         page = handover.session.page
         cdp = handover.windows.get(page)
         if cdp is None:
             await page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
             cdp = handover.windows[page] = await page.context.new_cdp_session(page)
-            await cdp.send(
-                "Emulation.setDeviceMetricsOverride",
-                {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True},
-            )
+            enabling = asyncio.ensure_future(cdp.send("Page.enable"))
+            enabling.add_done_callback(lambda t: t.cancelled() or t.exception())
+        # Chromium 은 그림을 그리는 동안 배율을 바꿔 둔다. 그리다 페이지가 넘어가면 되돌리지 않아, 그 뒤에 누른 것이
+        # 보이는 곳이 아닌 다른 곳에 떨어진다. 그리거나 누르기 전마다 다시 맞춘다. 그대로면 아무것도 바뀌지 않는다.
+        size = {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": PIXEL_RATIO, "mobile": True}
+        sizing = asyncio.ensure_future(cdp.send("Emulation.setDeviceMetricsOverride", size))
+        sizing.add_done_callback(lambda t: t.cancelled() or t.exception())
+        if waits:
+            await sizing
         return cdp
 
     async def _unless_dialog(self, handover: _Handover, work: Awaitable[Any]) -> Any:
@@ -435,7 +451,7 @@ class BrowserHandovers:
                 task.cancel()
         return task.result() if task.done() else None
 
-    async def _draw(self, handover: _Handover) -> tuple[bytes, str]:
+    async def _draw(self, handover: _Handover) -> tuple[bytes, str, int]:
         while True:
             host = _host(handover.session.page.url)
             image = await self._capture(handover)
@@ -448,15 +464,47 @@ class BrowserHandovers:
         if moved != handover.info:
             await self._announce(moved, moved=True)
             handover.info = moved
-        return image, host
+        return image, host, 0 if handover.dialogs else handover.wait_ms()
+
+    @staticmethod
+    async def _shoot(cdp: Any) -> dict[str, Any] | None:
+        """페이지의 그림. 그리는 사이 새 페이지가 열리면 Chromium 이 끝내 답하지 않기도 하므로 기다리지 않고 None 을 준다."""
+        moved = asyncio.Event()
+
+        def on_opened(event: dict[str, Any]) -> None:
+            if "parentId" not in event["frame"]:
+                moved.set()
+
+        cdp.on("Page.frameNavigated", on_opened)
+        shot = asyncio.ensure_future(
+            cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY})
+        )
+        leaves = asyncio.ensure_future(moved.wait())
+        try:
+            await asyncio.wait({shot, leaves}, return_when=asyncio.FIRST_COMPLETED)
+            return shot.result() if shot.done() else None
+        finally:
+            cdp.remove_listener("Page.frameNavigated", on_opened)
+            shot.cancel()
+            leaves.cancel()
 
     async def _capture(self, handover: _Handover) -> bytes:
+        from playwright.async_api import Error as PlaywrightError
+
+        rested = 0.0
         while not handover.dialogs:
-            cdp = await self._window(handover)
-            shot = await self._unless_dialog(
-                handover,
-                cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": JPEG_QUALITY}),
-            )
+            page = handover.session.page
+            try:
+                cdp = await self._window(handover, waits=False)
+                shot = await self._unless_dialog(handover, self._shoot(cdp))
+            except PlaywrightError:
+                # 창이 닫혔으면 남은 창을 그린다. 남은 창이 없으면 기다려도 그릴 것이 없다.
+                gone = page.is_closed() and handover.session.page is page
+                if gone or rested > MOVING_SECONDS:
+                    raise
+                await asyncio.sleep(0.05)
+                rested += 0.05
+                continue
             if shot is not None:
                 handover.behind_at = min(handover.behind_at, asyncio.get_running_loop().time())
                 return base64.b64decode(shot["data"])
