@@ -180,6 +180,10 @@ def test_injected_values_are_redacted(client):
     # 네 자리만 보이거나 다른 번호의 가운데에 있으면 그대로 둔다.
     for shown in ("끝자리 1111", "4111 **** **** 1111", "14111 1111 2 1111"):
         assert redact(shown) == shown
+    # 카드 번호가 아니면 넓게 찾지 않는다. 날짜로 지은 비밀번호가 화면의 날짜를 가리지 않는다.
+    date = add(client, label="날짜 비밀번호", fields={"username": "kim-user", "password": "20261229"})
+    inject(client, date["id"])
+    assert redact("20261229 | 2026/12/29 | 2026. 12. 29") == f"{REDACTED} | 2026/12/29 | 2026. 12. 29"
 
 
 @needs_postgres

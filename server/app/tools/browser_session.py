@@ -112,7 +112,7 @@ SCREEN_GONE = (
 REOPENED = "화면이 닫혀 다시 열었습니다"
 ASK_USER = "풀거나 우회하지 말고 browser_ask_user 로 사용자에게 화면을 넘기세요"
 TYPED = "[사용자가 입력한 값 숨김]"
-CARD_DOES_NOT_FIT = (
+DOES_NOT_FIT = (
     "'{}' 칸에 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. 버튼은 누르지 않았습니다. 다시 하지 말고 "
     "browser_ask_user 로 화면을 넘기세요"
 )
@@ -631,11 +631,18 @@ class Session:
         for element in elements:
             element.since = seen[key_of(element)][1]
 
-    def remember(self, written: str) -> None:
-        """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다."""
+    def remember(self, written: str, *, secret: bool = False) -> None:
+        """가릴 글에 더한다. 여러 줄이면 한 줄만 다시 보일 수 있어 줄마다 더한다.
+
+        짧은 글은 가격이나 수량과 겹쳐 가리지 않지만, 비밀번호나 카드의 칸(secret)에 적은 세 자리 숫자는 CVC 일 수 있다.
+        """
         for value in (written.strip(), *(line.strip() for line in written.splitlines())):
-            if len(value) >= MIN_REDACTED_LENGTH and value not in self.typed:
+            if value in self.typed:
+                continue
+            if len(value) >= MIN_REDACTED_LENGTH:
                 self.typed[value] = re.compile(_redaction_pattern(value), re.IGNORECASE)
+            elif secret and re.fullmatch(r"\d{3}", value):
+                self.typed[value] = re.compile(rf"(?<!\d)(?<!\d[,.]){value}(?!\d|[,.]\d)")
 
     def hide(self, text: str) -> str:
         for value in sorted(self.typed, key=len, reverse=True):
@@ -647,6 +654,10 @@ class Session:
         plain = unquote_plus(url)
         hidden = self.hide(plain)
         return url if hidden == plain else hidden
+
+
+class CardDoesNotFit(ToolError):
+    """칸이 카드의 값을 온전히 받지 않는다. 다시 해도 같다."""
 
 
 def _expiry(filled: dict[str, str]) -> re.Pattern[str] | None:
@@ -1898,7 +1909,7 @@ class BrowserSessions:
             except RuntimeError:
                 if fits:
                     raise
-                raise ToolError(CARD_DOES_NOT_FIT.format(step.name)) from None
+                raise CardDoesNotFit(DOES_NOT_FIT.format(step.name)) from None
         elif step.action == "click" and element.kind != "link":
             await handle.click(trial=True, timeout=STEP_TIMEOUT_MS)
 

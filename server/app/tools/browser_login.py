@@ -42,6 +42,7 @@ from .browser_session import (
     RISKY_ADDRESS,
     RISKY_LINK,
     BrowserSessions,
+    CardDoesNotFit,
     Element,
     Session,
     Step,
@@ -114,6 +115,10 @@ CARD_STOPPED = (
     "사용자가 카드를 볼트에 저장했고, 칸에 넣다가 도중에 멈췄습니다. 일부는 이미 들어갔을 수 있습니다. 버튼은 누르지 않았습니다. "
     "아래 화면을 보고 이 item_id 와 item_label 로 browser_act 의 fill_vault 를 처음부터 다시 하거나, 넣을 수 없는 칸이면 "
     "browser_ask_user 로 넘기세요"
+)
+CARD_NOT_TAKEN = (
+    "사용자가 카드를 볼트에 저장했지만, 이 화면의 칸에는 카드의 값이 온전히 들어가지 않아 멈췄습니다. 일부만 들어 있을 수 있습니다. "
+    "버튼은 누르지 않았습니다. 다시 넣지 말고 browser_ask_user 로 화면을 넘기세요"
 )
 CARD_DIRECT_DONE = (
     "끝냈다고 했습니다. 볼트에는 아무것도 저장하지 않았습니다. 아래 화면에서 결제됐는지 확인하고 이어 가세요"
@@ -298,6 +303,8 @@ class LoginRequests:
                     return json.dumps({kind.name: kind.used, **saved, **page}, ensure_ascii=False)
                 except ToolUnsure:
                     raise
+                except CardDoesNotFit:
+                    note = CARD_NOT_TAKEN
                 except ToolError:
                     # 칸에 넣기 시작할 때 acted 를 새로 적는다(BrowserSessions.act).
                     note = kind.changed if session.acted is before else kind.stopped

@@ -91,9 +91,9 @@ def can_fill(item: s.VaultItem | VaultRecord, field: str) -> bool:
 
 def _redaction_pattern(value: str) -> str:
     if value.isdigit() and len(value) >= 8:
-        whole = _BETWEEN_DIGITS.join(value)
         if len(value) not in CARD_NUMBER_DIGITS:
-            return whole
+            return r"[\s-]?".join(value)
+        whole = _BETWEEN_DIGITS.join(value)
         # 카드 번호는 네 자리씩 다른 줄이나 표의 칸에, 칸의 이름을 끼워 보여 주기도 한다.
         ends = {14: (4, 10, 14), 15: (4, 10, 15)}.get(len(value), (4, 8, 12, 16, 19))
         parts = filter(None, (value[start:end] for start, end in zip((0, *ends), ends, strict=False)))
