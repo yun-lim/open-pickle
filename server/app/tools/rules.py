@@ -144,6 +144,8 @@ _ONE_WISH = re.compile(
 STYLE_MAX_CHARS = 40
 _ONLY_STYLE = re.compile(
     r"(?:앞으로(?:는|도)?|이제(?:부터)?(?:는)?|(?:다음|지금|오늘) ?부터(?:는)?|항상|늘|언제나)"
+    # "앞으로 네, 다 해 줘" 는 비서가 물은 다른 것에 한 대답일 수 있다.
+    r"(?=.*(?:게|히|로|만|없이|말고|빼고)[ ,])"
     r"(?:,? (?:(?:좀|더|꼭|모든|네|모두|다|그리고)|(?:답|대답|답변|말)(?:은|을|도)?"
     r"|(?:짧|간단하|간결하|길|쉽|편하|친절하|친근하|부드럽|딱딱하|정중하|공손하|솔직하|귀엽|재미있)게(?:만)?|간단히|자세히|천천히"
     r"|(?:반말|존댓말|높임말|음슴체|해요체|영어|한국어|한글|목록|표)(?:로|으로)(?:만)?"
@@ -152,6 +154,7 @@ _ONLY_STYLE = re.compile(
     r",? ?(?:(?:답|대답|말)해|해|써|말해) ?(?:줘요?|주세요|줄래|주라)?",
 )
 _REQUEST = re.compile(r"(?:줘요?|세요|시오|줄래|주라|달라|해라|하자|지 ?마)(?![가-힣])")
+_VAGUE = re.compile(r"(?<!\S)(?:네|다|모두|전부|꼭|더|좀|그냥|해)(?!\S)")
 # 문장이 둘이거나, 남의 글이나 앞에 나온 것을 가리키는 말
 _NOT_ALONE = re.compile(
     r"[.!?。？！\n\r:;,，、\[\](){}<>\"'“”‘’「」『』`|*#=→>]"
@@ -237,8 +240,8 @@ def _is_only(said: str, quote: str) -> bool:
         _NOT_ALONE.search(wish) is None
         and _ONE_WISH.fullmatch(" ".join(wish.split())) is not None
         and len(_REQUEST.findall(wish)) <= 1
-        # "앞으로 계속 해 줘" 만으로는 무엇을 하라는지 알 수 없다.
-        and len(_squeezed(_REQUEST.sub("", _LASTING.sub("", wish)))) > 1
+        # "앞으로 계속 해 줘", "앞으로 다 해 줘" 만으로는 무엇을 하라는지 알 수 없다.
+        and len(_squeezed(_VAGUE.sub("", _REQUEST.sub("", _LASTING.sub("", wish))))) > 1
     )
 
 
