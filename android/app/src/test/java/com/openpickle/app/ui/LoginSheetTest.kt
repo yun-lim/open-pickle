@@ -1,9 +1,17 @@
 package com.openpickle.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
@@ -68,10 +76,11 @@ class LoginSheetTest {
 
     private val sent = CopyOnWriteArrayList<String>()
     private var reply = "{}"
+    private var code = 200
     private val http = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         sent += "${request.url.pathSegments.last()} " + Buffer().also { request.body!!.writeTo(it) }.readUtf8()
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
             .body(reply.toResponseBody()).build()
     }.build()
     private val expires = Instant.now().plusSeconds(600).toString()
@@ -120,6 +129,69 @@ class LoginSheetTest {
             Json.parseToJsonElement("""{"username":"fixture-user","password":"fixture-password","log_in":true}"""),
             Json.parseToJsonElement(body),
         )
+    }
+
+    @Test
+    fun `인증 앱 설정 키를 적으면 코드도 넣는다고 알리고 함께 저장한다`() {
+        open(login)
+        val also = "이어서 인증번호를 물으면 이 키로 만든 인증 앱 코드도 넣습니다"
+        compose.onNode(hasText("중요한 계정은 적지 않는 편이 좋습니다", substring = true)).assertExists()
+        compose.onAllNodesWithText(also, substring = true).assertCountEquals(0)
+        field("아이디 또는 이메일").performTextInput("fixture-user")
+        field("비밀번호").performTextInput("fixture-password")
+        field("인증 앱 설정 키 (선택)").performTextInput(" FIXTUREKEY ")
+        compose.onAllNodesWithText("FIXTUREKEY", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("'저장하고 로그인'을 누르면 저장한 뒤 바로 ${login.action}. $also").assertExists()
+        button("저장하고 로그인").press()
+        waitForSent()
+        assertEquals(
+            Json.parseToJsonElement("""{"username":"fixture-user","password":"fixture-password","totp":"FIXTUREKEY","log_in":true}"""),
+            Json.parseToJsonElement(sent.first().substringAfter(" ")),
+        )
+    }
+
+    @Test
+    fun `저장해 둔 키로 넣는다고 서버가 적었으면 다시 적지 않는다`() {
+        val action = "${login.action}. 이어서 인증번호를 물으면 저장해 둔 키로 만든 인증 앱 코드도 넣습니다"
+        open(login.copy(itemLabel = "naver.com", action = action))
+        field("인증 앱 설정 키 (선택)").performTextInput("FIXTUREKEY")
+        compose.onNodeWithText("'저장하고 로그인'을 누르면 저장한 뒤 바로 $action").assertExists()
+    }
+
+    @Test
+    fun `인증 앱 설정 키 칸에만 붙여넣을 수 있고 복사는 어디서도 못한다`() {
+        val menus = mutableListOf<List<Boolean>>()
+        val system = object : TextToolbar {
+            override val status = TextToolbarStatus.Hidden
+            override fun hide() = Unit
+            override fun showMenu(
+                rect: Rect, onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?,
+            ) {
+                menus += listOf(onCopyRequested, onPasteRequested, onCutRequested).map { it != null }
+            }
+        }
+        compose.setContent {
+            OpenPickleTheme {
+                CompositionLocalProvider(LocalTextToolbar provides system) {
+                    WithoutClipboard {
+                        Column {
+                            TotpKeyField("fixture", {}, enabled = true)
+                            SheetField("fixture", {}, "비밀번호")
+                        }
+                    }
+                }
+            }
+        }
+        RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText("", "fixture"))
+        for (label in listOf("비밀번호", "인증 앱 설정 키 (선택)")) {
+            field(label).performSemanticsAction(SemanticsActions.OnLongClick)
+            compose.waitForIdle()
+            if (label == "비밀번호") assertTrue(menus.isEmpty())
+        }
+        assertTrue(menus.isNotEmpty())
+        assertEquals(setOf(listOf(false, true, false)), menus.toSet())
     }
 
     @Test
@@ -182,6 +254,64 @@ class LoginSheetTest {
         button("저장하지 않고 직접 로그인").assertIsNotEnabled()
     }
 
+    private val card = LoginRequest(
+        "lgn_1", "shop.example", "pay.shop.example", "waiting", expires,
+        action = "'카드번호', '월', '년' 칸에 넣습니다. 버튼은 누르지 않습니다", kind = "card",
+    )
+
+    @Test
+    fun `결제 카드는 번호와 유효기간만 적고 칸에 넣기까지만 맡긴다`() {
+        val logins = open(card)
+        reply = """{"id":"lgn_1","kind":"card","site":"shop.example","host":"shop.example","status":"saved","log_in":true,"expires_at":"$expires"}"""
+        assertTrue(isSecure())
+        compose.onNodeWithText("카드 저장").assertExists()
+        compose.onNodeWithText("지금 열린 주소 pay.shop.example").assertExists()
+        compose.onNodeWithText("'저장하고 넣기'를 누르면 저장한 뒤 바로 ${card.action}").assertExists()
+        compose.onNode(hasText("CVC는 저장하지 않으니 결제할 때 직접 적어 주세요.", substring = true)).assertExists()
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(4)
+        val go = button("저장하고 넣기")
+        for ((label, value) in listOf("카드 번호" to "4111 1111 1111 1111", "만료 월" to "8", "만료 연도" to "39")) {
+            go.assertIsNotEnabled()
+            field(label).performTextInput(value)
+            compose.onAllNodesWithText(value).assertCountEquals(0)
+        }
+        go.press()
+        compose.waitUntil(5_000) { logins.opened == null }
+        val (what, body) = sent.single().split(" ", limit = 2)
+        assertEquals("save", what)
+        assertEquals(
+            Json.parseToJsonElement("""{"number":"4111 1111 1111 1111","exp_month":"8","exp_year":"39","log_in":true}"""),
+            Json.parseToJsonElement(body),
+        )
+    }
+
+    @Test
+    fun `가려져 보이지 않는 카드 번호를 잘못 적은 것 같으면 알리고 막지는 않는다`() {
+        open(card)
+        val doubt = "잘못 적은 숫자가 있는 것 같습니다. 한 번 더 확인해 주세요"
+        field("만료 월").performTextInput("8")
+        field("만료 연도").performTextInput("39")
+        field("카드 번호").performTextInput("411111111111111")
+        compose.onAllNodesWithText(doubt).assertCountEquals(0)
+        field("카드 번호").performTextInput("2")
+        compose.onNodeWithText(doubt).assertExists()
+        button("저장하고 넣기").assertIsEnabled()
+        for ((number, wrong) in listOf("378282246310005" to false, "378282246310006" to true, "5555 5555 5555 4444" to false)) {
+            assertEquals(number, wrong, cardNumberLooksWrong(number))
+        }
+    }
+
+    @Test
+    fun `저장한 카드는 적은 값만 바꾼다`() {
+        open(card.copy(itemLabel = "내 카드", action = null))
+        compose.onNodeWithText("저장한 카드 고치기").assertExists()
+        button("저장만 하기").assertIsNotEnabled()
+        field("만료 연도").performTextInput("2041")
+        button("저장만 하기").press()
+        waitForSent()
+        assertEquals("""save {"exp_year":"2041","log_in":false}""", sent.single())
+    }
+
     @Test
     fun `저장한 항목은 이름과 호스트를 보여 주고 적은 값만 바꾼다`() {
         reply = """{"id":"vlt_1","kind":"login"}"""
@@ -200,5 +330,40 @@ class LoginSheetTest {
         button("볼트에 저장").press()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("볼트에 저장했습니다.").fetchSemanticsNodes().isNotEmpty() }
         assertEquals("""vlt_1 {"fields":{"password":"fixture-new"}}""", sent.single())
+    }
+
+    @Test
+    fun `저장해 둔 인증 앱 설정 키만 지울 수 있다`() {
+        reply = """{"id":"vlt_1","kind":"login"}"""
+        val item = VaultItem("vlt_1", "login", "cgv-main", listOf("cgv.co.kr"), hasKey = true)
+        compose.setContent {
+            OpenPickleTheme { VaultInputDialog(VaultInputClient("https://example.test", "fixture-only", http), item) {} }
+        }
+        field("인증 앱 설정 키").performTextInput("FIXTUREKEY")
+        button("저장해 둔 설정 키 지우기").press()
+        compose.onNodeWithText("저장하면 인증 앱 설정 키를 지웁니다. 그 뒤로는 인증번호를 직접 넣습니다.").assertExists()
+        button("설정 키를 지우지 않기").press()
+        button("저장해 둔 설정 키 지우기").press()
+        button("볼트에 저장").press()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("볼트에 저장했습니다.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("""vlt_1 {"fields":{},"remove":["totp"]}""", sent.single())
+        compose.onAllNodesWithText("저장해 둔 설정 키 지우기").assertCountEquals(0)
+    }
+
+    @Test
+    fun `읽을 수 없는 설정 키면 까닭을 알린다`() {
+        code = 422
+        reply = """{"error":{"code":"validation_error","details":{"errors":[{"type":"totp_key","loc":["body"],"msg":"fixture"}]}}}"""
+        val item = VaultItem("vlt_1", "login", "cgv-main", listOf("cgv.co.kr"))
+        compose.setContent {
+            OpenPickleTheme { VaultInputDialog(VaultInputClient("https://example.test", "fixture-only", http), item) {} }
+        }
+        compose.onAllNodesWithText("저장해 둔 설정 키 지우기").assertCountEquals(0)
+        field("인증 앱 설정 키").performTextInput("123456")
+        button("볼트에 저장").press()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("인증 앱 설정 키로 읽을 수 없어", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        button("볼트에 저장").assertIsEnabled()
     }
 }

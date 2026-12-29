@@ -74,6 +74,8 @@ class RuleSheetTest {
 
     /** 쓰기의 답을 잃는다. true 면 서버는 바꾼 뒤다. */
     @Volatile private var lost: Boolean? = null
+
+    /** 목록의 답을 붙잡는다. 화면을 기다리는 20초보다 오래 붙잡아, 답이 오기 전에 보인 글만 본 것으로 친다. */
     @Volatile private var listing: CountDownLatch? = null
     @Volatile private var listFails = false
 
@@ -86,7 +88,7 @@ class RuleSheetTest {
 
     private fun answer(method: String, id: String, body: String): Pair<Int, String> {
         if (method == "GET") {
-            listing?.await(20, TimeUnit.SECONDS)
+            listing?.await(90, TimeUnit.SECONDS)
             return if (listFails) 500 to "" else 200 to """{"items":$saved}"""
         }
         writes += "$method $id $body".trim()
@@ -116,6 +118,10 @@ class RuleSheetTest {
     private fun has(text: String) = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
 
     private fun waitFor(text: String) = compose.waitUntil("'$text'", 20_000) { has(text) }
+
+    private fun waitForButton(label: String) = compose.waitUntil("'$label' 버튼", 20_000) {
+        compose.onAllNodes(hasContentDescription(label) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+    }
 
     private fun press(label: String) =
         compose.onNode((hasText(label) or hasContentDescription(label)) and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
@@ -149,11 +155,15 @@ class RuleSheetTest {
         waitFor("답은 세 줄 안으로")
         // 서버에서는 꺼졌다. 목록이 오면 옛 글을 지운다. 남겨 두면 그 글을 믿고 [켜기]를 눌러 도로 켠다.
         lost = true
-        listing = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        listing = held
         press("답은 세 줄 안으로 끄기")
+        // 목록이 오기 전에도 바로 알린다. 그때 다시 눌러도 같은 "꺼라"가 간다.
         waitFor("바뀌었는지 확인하지 못했습니다")
-        listing?.countDown()
-        waitFor("답은 세 줄 안으로 켜기")
+        assertEquals(1, held.count)
+        assertTrue(compose.onAllNodes(hasContentDescription("답은 세 줄 안으로 끄기")).fetchSemanticsNodes().isNotEmpty())
+        held.countDown()
+        waitForButton("답은 세 줄 안으로 켜기")
         compose.waitUntil("옛 글이 사라진다", 20_000) { !has("바뀌었는지 확인하지 못했습니다") }
         assertFalse(has("바뀌지 않았습니다"))
         // 서버에서는 그대로다. 다시 누르면 같은 것을 보낸다.
@@ -162,7 +172,7 @@ class RuleSheetTest {
         waitFor("바뀌지 않았습니다. 다시 눌러 주세요.")
         lost = null
         press("존댓말로 답하기 켜기")
-        waitFor("존댓말로 답하기 끄기")
+        waitForButton("존댓말로 답하기 끄기")
         assertFalse(has("바뀌지 않았습니다"))
         assertEquals(listOf("""PATCH r1 {"enabled":false}""", """PATCH r2 {"enabled":true}""", """PATCH r2 {"enabled":true}"""), writes)
     }
