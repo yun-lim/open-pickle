@@ -32,6 +32,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -106,6 +107,9 @@ class BrowserHandoverTest {
         return window().bottom - tall
     }
 
+    /** 글을 쓰는 줄의 높이. */
+    private fun typedLine() = compose.onNode(hasText("화면에서 칸을 누른 뒤 쓰세요"), useUnmergedTree = true).fetchSemanticsNode().size.height
+
     private fun window() = compose.onRoot().fetchSemanticsNode().boundsInRoot
 
     /** 놓인 자리. 화면이나 미는 칸에 가려진 곳도 센다. */
@@ -177,14 +181,28 @@ class BrowserHandoverTest {
     @Config(qualifiers = LOW)
     fun `높이가 낮은 폰에서 글자를 조금 키워도 긴 주소가 끝까지 보인다`() = assertTypable(fontScale = 1.4f, keyboard = 272, site = LONG_SITE)
 
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
+    fun `태블릿처럼 자리가 남으면 글을 쓰는 동안에도 다음 칸과 엔터가 보인다`() {
+        open()
+        val top = showKeyboard(350)
+        listOf("다음 칸", "엔터", "뒤로 가기").forEach {
+            val spot = assertSeen(it, hasText(it))
+            assertTrue("$it $spot 이 키보드($top) 위에 있다", spot.bottom <= top)
+        }
+        assertSeen("입력 칸", hasSetTextAction())
+    }
+
     /** 비밀번호를 쓰는 동안 어느 사이트인지 늘 보여야 한다. [keyboard] 에는 위아래 줄의 높이도 들어 있다. */
     private fun assertTypable(fontScale: Float, keyboard: Int, site: String = SITE) {
         open(fontScale, site)
+        val line = typedLine()
         val top = showKeyboard(keyboard)
         listOf("주소" to hasText(site), "입력 칸" to hasSetTextAction(), "페이지" to PAGE).forEach { (what, matcher) ->
             val spot = assertSeen(what, matcher)
             assertTrue("$what $spot 이 키보드($top) 위에 있다", spot.bottom <= top)
         }
+        assertEquals("쓰는 줄이 눌리지 않는다", line, typedLine())
     }
 
     @Test
@@ -203,6 +221,18 @@ class BrowserHandoverTest {
         open(waitMillis = 1_500)
         assertSeen("안내", hasText("잠시 뒤 눌러 주세요."))
         assertSeen("주소", hasText(SITE))
+    }
+
+    @Test
+    @Config(qualifiers = LOW)
+    fun `가로에서 글을 쓰는 동안에도 잠시 뒤 누르라는 안내가 입력 칸과 함께 보인다`() {
+        open(waitMillis = 1_500)
+        val top = showKeyboard(272)
+        listOf("안내" to hasText("잠시 뒤 눌러 주세요."), "주소" to hasText(SITE), "입력 칸" to hasSetTextAction(), "페이지" to PAGE)
+            .forEach { (what, matcher) ->
+                val spot = assertSeen(what, matcher)
+                assertTrue("$what $spot 이 키보드($top) 위에 있다", spot.bottom <= top)
+            }
     }
 
     @Test
