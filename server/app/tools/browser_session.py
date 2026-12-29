@@ -72,6 +72,8 @@ MAX_JOB_SESSIONS = 1
 MAX_KEPT_LOGINS = 5
 # 떠나는 창의 IndexedDB 를 이 안에 읽지 못하면 쿠키와 localStorage 만 둔다.
 STATE_SECONDS = 5
+# 돌아온 창에 IndexedDB 가 되살아나지 않았으면 이만큼까지 다시 연다.
+RESTORE_TRIES = 3
 MAX_STEPS = 12
 MAX_ELEMENTS = 80
 # 새로 생긴 것이 많아도 맨 위 페이지에 원래 있던 칸과 버튼에 남겨 두는 자리. 코레일의 역 목록은 버튼이 53개다.
@@ -892,6 +894,16 @@ def _in_order(elements: list[Element], waits: Callable[[Element], int]) -> list[
     return [*late, *(e for e in elements if e in shown), *(e for e in rest if e not in shown)]
 
 
+def _indexed(state: Any) -> list[tuple[str, str, str, int]]:
+    """창의 저장소에 있는 IndexedDB 의 표와 그 안에 든 것의 수."""
+    return sorted(
+        (origin["origin"], database["name"], table["name"], len(table["records"]))
+        for origin in (state or {}).get("origins", [])
+        for database in origin.get("indexedDB", [])
+        for table in database["stores"]
+    )
+
+
 def _stuck(exc: Exception) -> str:
     """요소를 만지지 못한 까닭(STUCK). 여러 번 다시 해 보므로 마지막 까닭을 쓴다."""
     log = str(exc)
@@ -1104,7 +1116,7 @@ class BrowserSessions:
         """새 컨텍스트를 열어 그 창으로 바꾼다. 떠났던 창이면 로그인을 되살린다."""
         from playwright.async_api import Error as PlaywrightError
 
-        context = await self._reader.new_context(window.state, downloads=self._store is not None)
+        context = await self._restored(window)
         await window.enter(context)
         if self._store is not None:
             await session.files.watch(context.browser)
@@ -1187,6 +1199,20 @@ class BrowserSessions:
                         session.ended.add(site)
         now.leaving = True
         await now.context.close()
+
+    async def _restored(self, window: Window) -> Any:
+        """창을 열 새 컨텍스트. 떠났던 창이면 쿠키와 저장소를 되살린다.
+
+        Playwright 는 IndexedDB 에 쓴 것이 저장되기를 기다리지 않고 쓰던 페이지를 닫아 가끔 잃는다. 남았는지 보고, 없으면
+        새로 되살린다.
+        """
+        kept, tries = _indexed(window.state), 0
+        while True:
+            context = await self._reader.new_context(window.state, downloads=self._store is not None)
+            tries += 1
+            if not kept or tries == RESTORE_TRIES or _indexed(await self._state_of(context)) == kept:
+                return context
+            await context.close()
 
     @staticmethod
     async def _state_of(context: Any) -> Any:
