@@ -34,7 +34,7 @@ SCHEDULE_STARTED = "schedule.started"
 CARD_LEFT = "schedule.card_left"
 CARD_NOT_ASKED = "schedule.card_not_asked"
 
-CUT_OFF = "하는 도중에 서버가 꺼져 됐는지 알 수 없습니다"
+CUT_OFF = "하는 도중에 끊겨 됐는지 알 수 없습니다"
 KEPT = (
     "적어 두었고, 아직 보내지 못했으면 저절로 다시 보냅니다. 또 요청하지 마세요. 아직 고쳐진 것은 없으니 고쳤다고 하지 말고, "
     "무엇을 요청했는지만 짧게 답하세요."

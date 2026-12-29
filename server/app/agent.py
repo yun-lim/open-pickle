@@ -627,6 +627,7 @@ async def run_agent(
     quick: bool = False,
     in_back: bool = False,
     hidden: Collection[str] = (),
+    on_busy: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     """최종 답까지 실행하고 스트리밍한 전체 텍스트를 돌려준다.
 
@@ -653,6 +654,7 @@ async def run_agent(
     in_back 은 맡긴 일인지이다. on_more 는 시작하기 전에 바뀐 것까지 도중에 바뀐 조건을 돌려주고, 끝날 무렵에 바뀌어도
     반영할 수 있게 상한을 그때부터 다시 센다(MAX_RECOUNTS 번까지).
     hidden 은 지금은 쓸 데가 없어 모델에 보이지 않을 툴의 이름이다. 도중에 바뀔 수 있다.
+    on_busy 는 바쁜 모델 서버를 기다리기 시작할 때마다 부른다.
     """
     known = known or KnownAddresses()
     known.add_text(context)
@@ -893,6 +895,7 @@ async def run_agent(
             messages=messages,
             max_tokens=ANSWER_TOKENS,
             patient=patient,
+            on_busy=on_busy,
         )
         chunks: list[ModelChunk] = []
         cut = False
@@ -971,6 +974,7 @@ async def run_agent(
                         REPLY_MAX_TOKENS,
                     ),
                     patient=limits.patient,
+                    on_busy=on_busy,
                     must_call_tool=must_act,
                     # 마무리할 때는 생각하다가 상한에 닿아 찾은 것까지 버리지 않게, 툴을 강제할 때는 함께 받지 않는 모델
                     # 서버가 있어 끈다.
